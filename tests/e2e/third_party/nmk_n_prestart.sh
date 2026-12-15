@@ -20,13 +20,20 @@
 #         missing so no PTY opens) is reported once, not retried by later recomputes, and the
 #         user opening the N starts it; after that a later item prepares it again.
 # 2       A provider failure of a prepare digest re-delivers it after a backoff with the prepare
-#         note, and that turn still refuses spec edit.
-# 8       An unattended N may draft (answer a decision, return / accept / amend, ask-n) but not
-#         answer its own local question at once nor discard a draft.
-# 1       A later item to an unattended N that already prepared: its digest has the note and its
-#         turn refuses spec edit and request.
-# 3       After the user opens that N: `prepare opened` (read), no prepare note, spec edit and
-#         discard work.
+#         note, and in that turn spec edit becomes a draft (checked, nothing committed).
+# 8       An unattended N changes nothing at once: besides answers, return / accept / amend and
+#         ask-n, answering its own local question and discard become drafts too (no refusal).
+# 1       A later item to an unattended N that already prepared: its digest has the note; spec
+#         edit and request become drafts.
+# done    The user opens that N from the reply list: `prepare opened` (read); the pending area
+#         lists all five drafts numbered in run order with gsdv's labels (spec edit, amend, the
+#         two answers, the request); `show` lists them the same way in `awaiting_user`. One
+#         `done` runs them in that order: the spec edit commits first (journal `spec` before
+#         m1's amend mail), then c4's plan 1, the answers, the request. Dispatching plan 1
+#         records a snapshot holding the new spec.
+# 3       After the user opened that N: no prepare note; its spec edit commits at once.
+# stale   India's drafted spec edit no longer applies (the user changed that text): its one
+#         `done` stops at it with the reason; the answer drafted after it stays queued.
 # Example: sh tests/e2e/third_party/nmk_n_prestart.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -131,11 +138,50 @@ def in_turn(id, args)
   until_true("#{id} did not run #{args.first}") { JSON.parse(File.read(ran)) if File.exist?(ran) }
 end
 
-# A command an unattended N ran was refused as acting for the absent user.
-# Example: refused!(charlie, ['spec', 'edit', ...], 'spec edit').
-def refused!(id, args, what)
+# A command an unattended N ran became a draft for the user's `done` instead of taking effect;
+# returns its reply. Example: drafted!(india, ['spec', 'edit', ...], 'spec edit')['draft'].
+def drafted!(id, args, what)
   ran = in_turn(id, args)
-  abort "FAIL #{what} by unattended #{id}: #{ran}" unless ran['status'] != 0 && ran['err'].include?('用户还没来到这个 N')
+  reply = (JSON.parse(ran['out']) rescue {})
+  abort "FAIL #{what} by unattended #{id} did not become a draft: #{ran}" unless ran['status'].zero? && reply['pending'] == true
+  reply
+end
+
+# Whether a screen line is the reply-list row of `label` (its title cell, then its count).
+# Example: reply_row?("Foxtrot          3│…", 'Foxtrot') -> true.
+def reply_row?(line, label)
+  line.split('│').any? { |cell| (title = cell.strip.sub(/\s+\d+\z/, '')) != cell.strip && title == label }
+end
+
+# Open an N's reply pane from the reply list and wait until the pane shows `text`.
+# Example: open_reply('Foxtrot', 'Pending · type done to send').
+def open_reply(label, text)
+  4.times do
+    # The list shows one page of rows: wheel down over it until the row is on screen.
+    frame = until_true("reply row #{label}") do
+      now = screen
+      next now if now.lines.any? { |line| reply_row?(line, label) }
+      list = now.lines.index { |line| line.include?('Awaiting reply') }
+      tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<65;3;#{list + 3}M") if list
+      sleep 0.2
+      nil
+    end
+    row = frame.lines.index { |line| reply_row?(line, label) }
+    x = frame.lines[row].index(label) + 2
+    tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+    return if (Timeout.timeout(5) { sleep 0.1 until screen.include?(text); true } rescue false)
+    tmux('send-keys', '-t', 'np:0.0', 'Escape')
+  end
+  abort "FAIL reply pane of #{label} did not show #{text.inspect}:\n#{screen}"
+end
+
+# Type `done` once in the open reply pane of N `id` and return the `done` journal row it wrote.
+# Example: type_done(foxtrot)['items'] -> ["已发出 改规格 …", …].
+def type_done(id)
+  from = journal.size
+  tmux('send-keys', '-l', '-t', 'np:0.0', 'done')
+  tmux('send-keys', '-t', 'np:0.0', 'Enter')
+  until_true("#{id} did not run done") { journal.drop(from).find { |row| row['ev'] == 'done' && row['agent'] == id } }
 end
 
 # A command an N ran went through; returns its JSON reply. Example: ok!(echo, ['accept', 'c3', '1']).
@@ -382,15 +428,20 @@ begin
   until_true('Bravo still in the tree') { !screen.include?('Bravo') }
   puts 'PASS 5: removing a preparing N\'s step stops it; the next candidate starts'
 
-  # 2. India's prepare digest fails at the provider: re-delivered with the prepare note; its
-  # turn still refuses spec edit.
+  # 2. India's prepare digest fails at the provider: re-delivered with the prepare note; in that
+  # turn its spec edit becomes a draft (checked against the spec branch, not committed), and it
+  # drafts its answer after it.
   until_true('India did not fail its turn') { File.exist?(prefix(india) + '.failed') }
   retried = received(india, '上一轮被 provider 中断')
   abort "FAIL retried digest lacks the prepare note: #{retried}" unless retried.start_with?('[NMK prepare]') && retried.include?(decisions[india])
   File.write(File.join(root, 'india-old.md'), 'India 的行为。')
   File.write(File.join(root, 'india-new.md'), 'India 的行为（改）。')
-  refused!(india, ['spec', 'edit', 'iiiiii', '--old-file', File.join(root, 'india-old.md'), '--new-file', File.join(root, 'india-new.md')], 'spec edit after a retry')
-  puts 'PASS 2: a provider retry of a prepare digest keeps [NMK prepare] and the restriction'
+  spec_rows = journal.count { |row| row['ev'] == 'spec' }
+  india_spec = drafted!(india, ['spec', 'edit', 'iiiiii', '--old-file', File.join(root, 'india-old.md'), '--new-file', File.join(root, 'india-new.md')], 'spec edit after a retry')
+  abort "FAIL India's spec draft label: #{india_spec}" unless india_spec['draft'] == '改规格 India：「India 的行为。」→「India 的行为（改）。」'
+  abort 'FAIL an unattended spec edit was committed' unless journal.count { |row| row['ev'] == 'spec' } == spec_rows && git(@workspace, 'show', "main:#{task_doc.delete_prefix(@workspace + '/')}").include?('India 的行为。')
+  ok!(india, ['answer', decisions[india], 'India 取 10 秒'], 'answer draft')
+  puts 'PASS 2: a provider retry of a prepare digest keeps [NMK prepare]; its spec edit becomes a draft (改规格 India：…), nothing committed'
 
   # Pause: Foxtrot's prepare turn ends while paused, Kilo waits until the resume.
   until_true('Juliet did not start after India\'s turn') { started(rows).include?(juliet) }
@@ -406,20 +457,25 @@ begin
   until_true('Kilo did not start after the resume') { started(rows).include?(kilo) }
   puts 'PASS 6: an N waiting during a pause starts after the resume'
 
-  # 8. Unattended Foxtrot and Hotel may draft, not settle at once (at most three turns per
-  # digest each: more turns without new input trip the repeat breaker).
+  # 8. Unattended Foxtrot and Hotel settle nothing at once: everything is a draft (at most three
+  # turns per digest each: more turns without new input trip the repeat breaker).
   local = ok!(foxtrot, ['ask-n', 'c4', 'Foxtrot 自己要问用户的'], 'ask-n').fetch('decision_id')
-  refused!(foxtrot, ['answer', local, '用户没说'], 'answer of its own local question')
+  drafted!(foxtrot, ['answer', local, '用户没说'], 'answer of its own local question')
   ok!(foxtrot, ['answer', decisions[foxtrot], '草稿：建议取 30 秒'], 'answer draft')
   received(hotel, 'delivery c6 round 1')
   ok!(hotel, ['return', 'c6', '1', '缺一张截图'], 'return draft')
   ok!(hotel, ['accept', 'c6', '1'], 'accept draft')
-  refused!(hotel, ['discard', 'c6'], 'discard')
-  drafts = registry['drafts']
-  abort "FAIL drafts #{drafts}" unless drafts.dig(foxtrot).to_a.any? && drafts.dig(hotel).to_a.any?
+  discard = drafted!(hotel, ['discard', 'c6'], 'discard')
+  abort "FAIL discard label #{discard}" unless discard['draft'] == '放弃 c6 的待发出项'
+  # The store writer flushes after a short delay.
+  until_true("drafts of Foxtrot and Hotel: #{registry['drafts']}") do
+    drafts = registry['drafts']
+    drafts.dig(foxtrot).to_a.size == 2 && drafts.dig(hotel).to_a.map { |d| d['action'].keys.first } == %w[Review Discard]
+  end
   abort 'FAIL a local question was settled without the user' if registry.dig('decisions', local, 'answer')
 
-  # 1. A later item to Foxtrot, which prepared but the user never came: still restricted.
+  # 1. A later item to Foxtrot, which prepared but the user never came: its spec edit and
+  # request become drafts too.
   seen = digests(foxtrot).size
   second = cli(m1, 'escalate', 'c4', 'Foxtrot 第二个问题').fetch('decision_id')
   digest = received(foxtrot, second, seen)
@@ -427,22 +483,100 @@ begin
   File.write(File.join(root, 'foxtrot-old.md'), 'Foxtrot 的行为。')
   File.write(File.join(root, 'foxtrot-new.md'), 'Foxtrot 的行为（用户确认）。')
   edit = ['spec', 'edit', 'ffffff', '--old-file', File.join(root, 'foxtrot-old.md'), '--new-file', File.join(root, 'foxtrot-new.md')]
-  refused!(foxtrot, edit, 'spec edit on a later digest')
-  refused!(foxtrot, ['request', task, 'Foxtrot 要改契约'], 'request on a later digest')
+  drafted!(foxtrot, edit, 'spec edit on a later digest')
+  drafted!(foxtrot, ['request', task, 'Foxtrot 要改契约'], 'request on a later digest')
   ok!(foxtrot, ['amend', 'c4', 'Foxtrot 的补充'], 'amend draft')
-  puts 'PASS 8: unattended Ns draft answers, return / accept / amend and ask-n; answering their own local question and discard are refused'
-  puts 'PASS 1: a later item to an unattended N that already prepared still has the note and the restriction'
+  doc = task_doc.delete_prefix(@workspace + '/')
+  abort 'FAIL an unattended spec edit was committed' if git(@workspace, 'show', "main:#{doc}").include?('Foxtrot 的行为（用户确认）。')
+  requests = ->() { registry['decisions'].select { |_, d| d['kind'] == 'request' && d['manager'] == foxtrot } }
+  abort "FAIL an unattended request was sent: #{requests.()}" unless requests.().empty?
+  abort "FAIL c4 amended before done: #{registry.dig('changes', 'c4', 'amendments')}" unless registry.dig('changes', 'c4', 'amendments').to_a.empty?
+  puts 'PASS 8: unattended Ns settle nothing at once: answers, return / accept / amend, their own local question and discard are all drafts'
+  puts 'PASS 1: a later item to an unattended N that already prepared has the note; spec edit and request become drafts, nothing committed or sent'
 
-  # 3. The user opens Foxtrot: no note from now on, immediate commands work.
-  open_node('Foxtrot')
+  # done: the user opens Foxtrot from the reply list. The pending area lists its five drafts
+  # numbered in run order with gsdv's labels; `show` says the same; one `done` runs them all.
+  open_reply('Foxtrot', 'Pending · type done to send 5 items in this order')
   until_true('Foxtrot not opened') { prepares(rows, foxtrot).any? { |row| row['state'] == 'opened' && row['read'] } }
+  labels = [
+    '改规格 Foxtrot：「Foxtrot 的行为。」→「Foxtrot 的行为（用户确认）。」',
+    '修订 c4：Foxtrot 的补充',
+    "回答 #{local}（你登记的待确认：Foxtrot 自己要问用户的）：用户没说",
+    "回答 #{decisions[foxtrot]}（m1 问：c4 要用户定的问题）：草稿：建议取 30 秒",
+    '请求 flow 修改：Foxtrot 要改契约'
+  ]
+  pane = screen
+  # Each row starts with its number and its label (a long row is cut at the pane's edge).
+  at = labels.each_with_index.map do |label, n|
+    head = "#{n + 1}. #{label}"[0, 14]
+    pane.lines.index { |line| line.include?(head) } or abort "FAIL pending row #{head.inspect} missing:\n#{pane}"
+  end
+  abort "FAIL pending rows out of run order #{at}:\n#{pane}" unless at == at.sort
+  puts "PASS done (TUI): the pending area lists the drafts in run order:\n#{pane.lines.values_at(*at).map(&:rstrip).join("\n")}"
   seen = digests(foxtrot).size
   third = cli(m1, 'escalate', 'c4', 'Foxtrot 第三个问题').fetch('decision_id')
   digest = received(foxtrot, third, seen)
   abort "FAIL the opened N got the prepare note: #{digest}" if digest.include?('[NMK prepare]')
-  ok!(foxtrot, edit, 'spec edit after the user came')
-  ok!(foxtrot, ['discard', decisions[foxtrot]], 'discard after the user came')
-  puts 'PASS 3: after the user opens the N, no prepare note; spec edit and discard work'
+  view = ok!(foxtrot, ['show'], 'show')
+  awaiting = view['awaiting_user'].select { |item| item['kind'] == 'draft' }.map { |item| item['description'] }
+  abort "FAIL show drafts #{view['drafts']} / awaiting_user #{awaiting}, expected #{labels}" unless view['drafts'] == labels && awaiting == labels
+  from = journal.size
+  row = type_done(foxtrot)
+  ran = journal.drop(from)
+  spec_at = ran.index { |r| r['ev'] == 'spec' && r['agent'] == foxtrot } or abort "FAIL no spec commit by done: #{ran}"
+  amend_at = ran.index { |r| r['ev'] == 'mail' && r['agent'] == 'm1' && r['head'].to_s.start_with?('amend c4 plan 1') } or abort "FAIL no amend mail: #{ran}"
+  done_at = ran.index(row)
+  abort "FAIL order spec #{spec_at} amend #{amend_at} done #{done_at}" unless spec_at < amend_at && amend_at < done_at
+  abort "FAIL done items #{row['items']}" unless row['items'] == labels.map { |label| "已发出 #{label}" } && row['kept'].empty?
+  commit = ran[spec_at]['commit']
+  until_true("Foxtrot drafts left #{registry.dig('drafts', foxtrot)}") { registry.dig('drafts', foxtrot).to_a.empty? }
+  until_true('answers not sent') { registry.dig('decisions', local, 'answer') == '用户没说' && registry.dig('decisions', decisions[foxtrot], 'answer') == '草稿：建议取 30 秒' }
+  until_true("c4 amendments #{registry.dig('changes', 'c4', 'amendments')}") { registry.dig('changes', 'c4', 'amendments') == ['Foxtrot 的补充'] }
+  until_true("the request was not sent: #{requests.()}") { requests.().values.map { |d| [d['source_n'], d['question']] } == [[task, 'Foxtrot 要改契约']] }
+  abort 'FAIL the spec edit is not on main' unless git(@workspace, 'show', "main:#{doc}").include?('Foxtrot 的行为（用户确认）。')
+  # The request is a new item of the task N, which gsdv starts to prepare; the user goes there
+  # (it is attended from now on and leaves the prepare cap to the Ns below).
+  until_true('the task N was not prepared for the request') { prepares(from, task).any? { |r| r['state'] == 'started' } }
+  open_node('flow')
+  until_true('the task N was not opened') { prepares(from, task).any? { |r| r['state'] == 'opened' } }
+  received(foxtrot, '[NMK done] 已发出 改规格 Foxtrot', seen)
+  puts "PASS done: one done ran #{row['items'].size} drafts in order; journal spec #{commit[0, 8]} (row #{spec_at}) < amend c4 plan 1 mail (row #{amend_at}) < done (row #{done_at})"
+  # Plan 1 opened by the amend works from the spec that commit wrote.
+  cli(m1, 'dispatch', 'c4', 'Foxtrot 的工作', '--plan', '1', '--new')
+  snapshot = cli(m1, 'show', 'c4').fetch('spec')
+  abort "FAIL plan 1 snapshot #{snapshot}" unless snapshot['plan'] == 1 && snapshot['commit'] == commit && git(@workspace, 'show', "#{snapshot['commit']}:#{doc}").include?('Foxtrot 的行为（用户确认）。')
+  puts "PASS done: plan 1's spec snapshot is #{commit[0, 8]}, holding the new spec"
+
+  # 3. Attended now: Foxtrot's spec edit commits at once (no draft), and discard works at once.
+  File.write(File.join(root, 'foxtrot-old.md'), 'Foxtrot 的行为（用户确认）。')
+  File.write(File.join(root, 'foxtrot-new.md'), 'Foxtrot 的行为（第二版）。')
+  committed = ok!(foxtrot, edit, 'spec edit after the user came')
+  abort "FAIL attended spec edit #{committed}" unless committed['commit'] && !committed['pending']
+  ok!(foxtrot, ['answer', third, '第三个先这样'], 'answer draft')
+  ok!(foxtrot, ['discard', third], 'discard after the user came')
+  until_true("discard left #{registry.dig('drafts', foxtrot)}") { registry.dig('drafts', foxtrot).to_a.empty? }
+  tmux('send-keys', '-t', 'np:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
+  puts 'PASS 3: after the user opens the N, no prepare note; its spec edit commits at once and discard works'
+
+  # stale: the user rewrote India's text after India drafted its spec edit. India's one done
+  # stops at that edit with the reason; the answer drafted after it stays queued.
+  File.write(task_doc, File.read(task_doc).sub('India 的行为。', 'India 的行为（用户先改了）。'))
+  git(@workspace, 'commit', '-q', '-am', 'rewrite India')
+  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[I")
+  open_reply('India', 'Pending · type done to send 2 items in this order')
+  identity(india)
+  sleep 1
+  seen = digests(india).size
+  row = type_done(india)
+  stopped = row['items'].first.to_s
+  answer = "回答 #{decisions[india]}（m1 问：c7 要用户定的问题）：India 取 10 秒"
+  abort "FAIL stale done items #{row}" unless row['items'].size == 2 && row['items'][1] == "仍待发出（处理好上面那一项后再输入 done）：#{answer}" && stopped.start_with?('未执行 改规格 India：「India 的行为。」→「India 的行为（改）。」（') && row['kept'] == [answer]
+  abort "FAIL India drafts #{registry['drafts'][india]}" unless registry.dig('drafts', india).to_a.size == 2
+  abort 'FAIL the queued answer was sent' if registry.dig('decisions', decisions[india], 'answer')
+  receipt = received(india, '[NMK done] 未执行 改规格 India', seen)
+  abort "FAIL receipt lacks what is still queued: #{receipt}" unless receipt.include?("仍待发出") && receipt.include?(answer)
+  tmux('send-keys', '-t', 'np:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
+  puts "PASS stale: done stopped at the spec edit (#{stopped}); kept: #{row['kept'].join('；')}"
 
   # 5. Saving the NMK settings stops every agent, three of them preparing: Echo, waiting behind
   # them, starts.
