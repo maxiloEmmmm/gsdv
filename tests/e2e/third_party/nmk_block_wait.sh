@@ -23,6 +23,7 @@
 # r12 --user 阻塞（c5）：在回复列表里，标签「c5 m1 需要你：…」，点 [Continue] 放行，M 收到用户放行。
 # r13 旧格式（waits_for 为单个对象）的 store：gsdv 报 store 不可读，不覆盖文件。
 # r14 N 改 step 时 spec edit 的 note：K 还被挡着时 d1 的答复「将随放行到 K」，放行后「已经到 K」。
+# r15 N 预备启动：没被打开过的 N 唯一的事项是等待项时不启动；同一个 N 有 --user 阻塞时 gsdv 为它预备启动。
 # 台账只存给阻塞项的全部目标（waits_for 不缩短）；还剩哪些按台账算（脚本里的 left 同样算）。
 # NMK_BW_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_block_wait.sh [gsdv 二进制]
 set -eu
@@ -53,6 +54,7 @@ EXPECT = {
   r12: {in_reply_list: true, label: true, released: true, m_note: true},
   r13: {banner: true, file_kept: true},
   r14: {held_says_coming: true, released_says_arrived: true},
+  r15: {waiting_only_prepared: false, user_block_prepared: true, waiting_still_held: true},
 }.freeze
 
 # 打印屏幕并结束（NMK_BW_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
@@ -466,6 +468,22 @@ begin
               entry_n_prepared: !entry_rows.empty?, k_card: card.lines.any? { |line| line.include?('等 c1、c2') }},
         ["reply: #{reply.to_json}", "ledger block: #{block.to_json}", "journal rows of #{entry_n} (prepare/start): #{entry_rows.to_json}",
          "card line: #{card.lines.find { |line| line.include?('等 c1、c2') }.to_s.strip}"])
+
+  # r15. N 预备启动：入口 N 没被打开过、唯一的事项是 c3 上的等待项（r1：没有 prepare / start）；同一个 N
+  # 再有一条 --user 阻塞（M 自己在 c3 上的工作）时，gsdv 立即为它预备启动。随后用户在它的回复面板点
+  # [Continue] 放行这条，入口 N 又没有待处理项。
+  rows = journal.size
+  cli(m1, 'block', 'c3', '请确认入口的配色', '--user')
+  prepared = until_true('entry N was not started to prepare for a --user block', 30) do
+    journal.drop(rows).find { |row| row['ev'] == 'prepare' && row['agent'] == entry_n && row['state'] == 'started' }
+  end
+  open_reply('入口') { |text| text.include?('c3 m1 需要你：请确认入口的配色') }
+  click_continue('c3 m1 需要你：')
+  until_true('c3 user hold not released') { work_block('c3', 'm1').nil? }
+  tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
+  judge(:r15, {waiting_only_prepared: !entry_rows.empty?, user_block_prepared: !prepared.nil?,
+               waiting_still_held: !work_block('c3', ke).nil?},
+        ["before (only the waiting hold): #{entry_rows.to_json}", "after the --user block: #{prepared.to_json}"])
 
   # 合包 N 由用户打开：它登记两个本地待确认问题 d1、d2。
   row_menu('合包', 'Start agent')

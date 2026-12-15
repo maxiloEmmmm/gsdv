@@ -39,11 +39,11 @@
 
 ## 准备轮次
 
-digest 以 `[NMK prepare]` 开头时，这一轮由 gsdv 开启：你有待处理项，用户还没来。读相关文档，逐项分析，能起草的答复先 `answer`（进入待发出），最后用一条简短消息说明在等什么、你的建议。用户到来之前不改动任何东西：`spec edit` / `spec add-*`、`request`、`submit`、`accept` / `return` / `amend`、`notify`、`handoff` 都会被 gsdv 拒绝，打算改的写进那条消息，等用户来了再做。
+digest 以 `[NMK prepare]` 开头时，用户还没打开你，是 gsdv 先启动你为待处理项做准备。读相关文档，逐项分析，能起草的先起草（`answer` 决策、`accept` / `return` / `amend` 都进入待发出，等用户 `done`），最后用一条简短消息说明在等什么、你的建议。用户来之前不做立即生效的改动：`spec edit` / `spec add-*`、`request`、`notify`、`handoff`、`withdraw`、`start-steps`、`submit`、`answer` 你自己的待确认问题、`discard` 都会被拒，打算改的写进那条消息。用户打开你或在你这里输入之后，限制解除，digest 也不再带这个开头。
 
 ## 请用户确认
 
-要用户确认一个改动时，先把你提议的改动做好（`spec edit`）并起草答复，再只问一句「确认就输入 done」；不要先问「是否」再让用户输入 done。准备轮次里以上一节为准：spec 编辑等用户来了再做。
+要用户确认一个改动时，先把你提议的改动做好（`spec edit`）并起草答复，再只问一句「确认就输入 done」；不要先问「是否」再让用户输入 done。digest 带 `[NMK prepare]` 时以上一节为准：spec 编辑等用户来了再做。
 
 ## 对话范围
 

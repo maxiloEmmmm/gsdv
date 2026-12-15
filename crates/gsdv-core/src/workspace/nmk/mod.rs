@@ -103,6 +103,9 @@ pub enum RuntimeEvent {
     SpecCreated(Box<spec::SpecCreated>),
     /// A coalescing delay ended: hand this agent's mailbox over if it is idle.
     Flush(PathBuf, String),
+    /// Something that decides prepare starts changed in this workspace (a node stopped, a
+    /// turn ended, an item arrived): recompute which Ns gsdv starts to prepare.
+    PrepareNs(PathBuf),
     /// How an agent's turn ended, read from its Codex rollout (generation-tagged), e.g. a
     /// 429 -> its last batch is re-delivered after a backoff (O-21).
     TurnEnded(PathBuf, String, u128, Option<crate::codex_turns::TurnEnd>),
@@ -386,6 +389,11 @@ impl WorkspaceRuntime {
                 self.nmk_terminal_error(&path, &id, generation, error)
             }
             RuntimeEvent::Flush(path, agent) => self.nmk_flush(&path, &agent),
+            RuntimeEvent::PrepareNs(path) => {
+                if let Some(index) = self.slot_index_by_path(&path) {
+                    self.nmk_prepare_pump(index);
+                }
+            }
             RuntimeEvent::TurnEnded(path, agent, generation, end) => {
                 self.nmk_turn_ended(&path, &agent, generation, end)
             }

@@ -133,6 +133,16 @@ if ENV['GSDV_NMK_ROLE'] == 'k' && (File.exist?(claim) || (File.rename(File.join(
   puts 'Trust this folder? (fixture dialog)'
   sleep 0.1 while File.exist?(claim)
 end
+# A test drops <folder>/hang-n-<suffix> to hold the N whose ID ends with -<suffix> the same way
+# (never connecting) until the file is deleted.
+hang_n = Dir.glob(File.join(folder, 'hang-n-*')).find do |path|
+  id.end_with?('-' + File.basename(path).delete_prefix('hang-n-'))
+end
+if ENV['GSDV_NMK_ROLE'] == 'n' && hang_n
+  File.write(prefix + '.hang.json', scope.merge(facts).to_json)
+  puts 'Trust this folder? (fixture dialog)'
+  sleep 0.1 while File.exist?(hang_n)
+end
 # A test drops <folder>/connect-turn-<suffix> (seconds) to make the N whose ID ends with
 # -<suffix> run its `nmk connect` inside a turn of that length (title Working ... Ready), like
 # Codex running the startup `! "$GSDV_BIN" nmk connect` command.

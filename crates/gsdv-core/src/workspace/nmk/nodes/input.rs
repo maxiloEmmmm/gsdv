@@ -90,6 +90,10 @@ impl WorkspaceRuntime {
             (Some(_), NmkInput::Reply(_)) => None,
             (_, input) => Some(input),
         };
+        // The user is at this N now: its turns act for the user.
+        if let Some(index) = self.slot_index_by_path(path) {
+            self.nmk_attend(index, id);
+        }
         let Some(live) = self
             .nmk_view_mut(path)
             .and_then(|view| view.live.get_mut(id))
