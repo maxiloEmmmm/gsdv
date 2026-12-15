@@ -106,6 +106,13 @@ impl CheckboxProgress {
     }
 }
 
+/// The N ID of node `local` below the node of N `parent`: the one rule for project, task and
+/// step Ns, also for a node an N's queued draft will create.
+/// Example: ("n-root-r001-p001", "t002") -> "n-root-r001-p001-t002".
+pub fn child_n_id(parent: &str, local: &str) -> String {
+    format!("{parent}-{local}")
+}
+
 /// Project the loaded workflow tree in display order, e.g. repo/project/task/step -> five
 /// requirements: the workspace N `n-ws` first, then the repo under it. `repos` names each
 /// repository's graph prefix (`spec_id`), which also names the repo level in labels and paths,
@@ -167,7 +174,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
             completed: false,
         });
         for project in workflow_projects_for_display(repo) {
-            let project_id = format!("{repo_id}-{}", project.id);
+            let project_id = child_n_id(&repo_id, &project.id);
             let project_path = format!("{repo_name} / {}", project.label);
             let project_index = out.len();
             let mut project_progress = CheckboxProgress::default();
@@ -186,7 +193,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
                 completed: false,
             });
             for task in workflow_tasks_for_display(project) {
-                let task_id = format!("{project_id}-{}", task.id);
+                let task_id = child_n_id(&project_id, &task.id);
                 let task_path = format!("{project_path} / {}", task.label);
                 let task_index = out.len();
                 out.push(NmkRequirement {
@@ -226,7 +233,7 @@ fn append_steps(
     for step in workflow_steps_for_display(steps) {
         let progress = CheckboxProgress::from_checkbox(step.checkable.then_some(step.checked));
         out.push(NmkRequirement {
-            id: format!("{}-{}", task.id, step.id),
+            id: child_n_id(&task.id, &step.id),
             label: step.title.clone(),
             kind: WorkflowAgentTargetKind::Step,
             parent: Some(task.id.clone()),
@@ -2710,6 +2717,23 @@ impl NmkState {
         }
     }
 
+    /// Whether `actor` may withdraw `decision_id`: a local question by its own N, any other
+    /// decision by its manager (the requesting N for a request) or by the K that asked it.
+    /// Example: ("m1", d1 escalated by m1) -> Ok; ("n-a", d2 asked by m1 of n-a) -> Err.
+    pub fn may_withdraw(&self, actor: &str, decision_id: &str) -> Result<(), String> {
+        let decision = self.decisions.get(decision_id).ok_or("Unknown decision")?;
+        if decision.kind == NmkDecisionKind::LocalQuestion {
+            if decision.source_n != actor {
+                return Err("Only its source N may withdraw a local question".into());
+            }
+        } else if decision.manager != actor
+            && !(decision.worker_plan.is_some() && decision.worker.as_deref() == Some(actor))
+        {
+            return Err("Only the decision's manager or asking worker may withdraw".into());
+        }
+        Ok(())
+    }
+
     /// Close an obsolete question and retain its explanation, e.g. m1 withdraws d1 after resolving it with K.
     pub fn withdraw_decision(
         &mut self,
@@ -2718,19 +2742,11 @@ impl NmkState {
         reason: &str,
     ) -> Result<Option<String>, String> {
         require_text(reason)?;
+        self.may_withdraw(manager, decision_id)?;
         let decision = self
             .decisions
             .get_mut(decision_id)
             .ok_or("Unknown decision")?;
-        if decision.kind == NmkDecisionKind::LocalQuestion {
-            if decision.source_n != manager {
-                return Err("Only its source N may withdraw a local question".into());
-            }
-        } else if decision.manager != manager
-            && !(decision.worker_plan.is_some() && decision.worker.as_deref() == Some(manager))
-        {
-            return Err("Only the decision's manager or asking worker may withdraw".into());
-        }
         if decision.withdrawal_reason.as_deref() == Some(reason) {
             return Ok(None);
         }

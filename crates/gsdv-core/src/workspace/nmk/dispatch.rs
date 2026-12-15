@@ -170,6 +170,15 @@ impl WorkspaceRuntime {
                 self.nmk_execute_spec(job, journal, reply);
                 return;
             }
+            Handled::SpecDraft {
+                job,
+                actor,
+                named,
+                earlier,
+            } => {
+                self.nmk_draft_spec(earlier, job, &actor, &named, journal, reply);
+                return;
+            }
             Handled::Check(path, begin) => {
                 // Journaled and answered once the branch check is done.
                 let command = journal.map(|(_, _, command)| command).unwrap_or_default();
@@ -224,10 +233,6 @@ impl WorkspaceRuntime {
         {
             return Err(crate::nmk_model::WORKSPACE_N_NO_NODE.into());
         }
-        // An N the user has not come to yet acts on nothing for the user at once.
-        if let Some(refusal) = self.nmk_prepare_refusal(index, actor, &req.command) {
-            return Err(refusal);
-        }
         let passive = matches!(
             &req.command,
             Command::Show { .. }
@@ -243,7 +248,32 @@ impl WorkspaceRuntime {
         if !passive && self.slots[index].data.nmk.environment_pause.is_some() {
             return Err("NMK is paused pending workspace environment confirmation".into());
         }
-        let reply = match req.command {
+        // An N the user has not come to yet changes nothing on the user's behalf: what would
+        // take effect at once waits as a draft for the user's one `done`, like an answer.
+        let command = match self.nmk_unattended_draft(index, actor, req.command)? {
+            Ok(super::prepare::Deferred::Draft(action)) => {
+                return Ok(Handled::Now(self.nmk_draft(index, actor, action)));
+            }
+            Ok(super::prepare::Deferred::Spec(job, named, earlier)) => {
+                return Ok(Handled::SpecDraft {
+                    job,
+                    actor: req.agent_id,
+                    named,
+                    earlier,
+                });
+            }
+            Err(command) => command,
+        };
+        // A spec write (edit, add-step, init, add-project, add-task) commits in the background.
+        let command = match super::prepare::spec_command(command) {
+            Ok((named, edit)) => {
+                return self
+                    .nmk_spec_job(index, SpecActor::Node(actor), &named, edit, &[])
+                    .map(Handled::Spec);
+            }
+            Err(command) => command,
+        };
+        let reply = match command {
             Command::RegisterSession {
                 kind,
                 session_id,
@@ -279,7 +309,7 @@ impl WorkspaceRuntime {
             }
             Command::Halt { reason } => self.nmk_halt(index, actor, &reason),
             Command::Submit { kind, text } => {
-                let source = self.nmk_check_submitter(index, actor, kind)?;
+                let source = self.nmk_check_submitter(index, actor, kind, false)?;
                 if kind == NmkTaskKind::Development {
                     // Cases are read from the step's repository on its spec branch.
                     let branch = self.nmk_spec_branch(index, &source.repo)?;
@@ -295,7 +325,7 @@ impl WorkspaceRuntime {
                         agent: None,
                     }));
                 }
-                self.nmk_submit(index, actor, kind, &text)
+                self.nmk_submit(index, actor, kind, &text, false)
             }
             Command::StartSteps { parts } => {
                 if !self.nmk_user_turn(index, actor) {
@@ -308,59 +338,12 @@ impl WorkspaceRuntime {
             Command::AgentAddStep { .. } | Command::AgentSubmit { .. } => {
                 unreachable!("plain agent commands are handled before node validation")
             }
-            Command::SpecEdit { node, old, new } => {
-                return self
-                    .nmk_spec_job(
-                        index,
-                        SpecActor::Node(actor),
-                        &node,
-                        crate::nmk_spec::Edit::Replace { old, new },
-                    )
-                    .map(Handled::Spec);
-            }
-            Command::SpecAddStep { task, title, body } => {
-                return self
-                    .nmk_spec_job(
-                        index,
-                        SpecActor::Node(actor),
-                        &task,
-                        crate::nmk_spec::Edit::AddStep { title, body },
-                    )
-                    .map(Handled::Spec);
-            }
-            Command::SpecInit { repo, body } => {
-                return self
-                    .nmk_spec_job(
-                        index,
-                        SpecActor::Node(actor),
-                        &repo,
-                        crate::nmk_spec::Edit::Init { body },
-                    )
-                    .map(Handled::Spec);
-            }
-            Command::SpecAddProject { repo, name, body } => {
-                return self
-                    .nmk_spec_job(
-                        index,
-                        SpecActor::Node(actor),
-                        &repo,
-                        crate::nmk_spec::Edit::AddProject { name, body },
-                    )
-                    .map(Handled::Spec);
-            }
-            Command::SpecAddTask {
-                project,
-                name,
-                body,
-            } => {
-                return self
-                    .nmk_spec_job(
-                        index,
-                        SpecActor::Node(actor),
-                        &project,
-                        crate::nmk_spec::Edit::AddTask { name, body },
-                    )
-                    .map(Handled::Spec);
+            Command::SpecEdit { .. }
+            | Command::SpecAddStep { .. }
+            | Command::SpecInit { .. }
+            | Command::SpecAddProject { .. }
+            | Command::SpecAddTask { .. } => {
+                unreachable!("spec commands are handled before the command match")
             }
             Command::Amend { change_id, text } => {
                 let change = self.slots[index]
@@ -476,35 +459,7 @@ impl WorkspaceRuntime {
             Command::Withdraw {
                 decision_id,
                 reason,
-            } => {
-                let source =
-                    self.slots[index]
-                        .data
-                        .nmk
-                        .withdraw_decision(actor, &decision_id, &reason)?;
-                if let Some(source) = source {
-                    self.mark_nmk_topology_dirty(index);
-                    if self.slots[index].data.nmk.decisions[&decision_id].kind
-                        != NmkDecisionKind::LocalQuestion
-                    {
-                        self.nmk_notify(
-                        index,
-                        &source,
-                        None,
-                        MailEntry::new(
-                            None,
-                            format!("decision {decision_id} withdrawn by {actor}: {reason}. It no longer needs an answer."),
-                        )
-                        .about(crate::nmk_mailbox::Question::Withdrawn(
-                            decision_id.clone(),
-                        )),
-                    );
-                    }
-                    // Holds waiting for it go on now, told it was withdrawn (O-53).
-                    self.nmk_release_decision_waiters(index, &decision_id);
-                }
-                Ok(json!({"decision_id":decision_id, "withdrawn":true}))
-            }
+            } => self.nmk_withdraw(index, actor, &decision_id, &reason),
             Command::Await { change_id } => self.nmk_await(index, actor, &change_id),
             Command::Block {
                 change_id,
@@ -684,6 +639,45 @@ impl WorkspaceRuntime {
         Ok(Handled::Now(reply))
     }
 
+    /// Close a decision `actor` may withdraw, tell the N it was addressed to (not for a local
+    /// question) and release the holds waiting for it (O-53).
+    /// Example: m1 withdraws d1 -> {"decision_id":"d1","withdrawn":true}; n-a's N reads
+    /// "decision d1 withdrawn by m1: …".
+    pub(super) fn nmk_withdraw(
+        &mut self,
+        index: usize,
+        actor: &str,
+        decision_id: &str,
+        reason: &str,
+    ) -> Reply {
+        let source = self.slots[index]
+            .data
+            .nmk
+            .withdraw_decision(actor, decision_id, reason)?;
+        if let Some(source) = source {
+            self.mark_nmk_topology_dirty(index);
+            if self.slots[index].data.nmk.decisions[decision_id].kind
+                != NmkDecisionKind::LocalQuestion
+            {
+                self.nmk_notify(
+                    index,
+                    &source,
+                    None,
+                    MailEntry::new(
+                        None,
+                        format!("decision {decision_id} withdrawn by {actor}: {reason}. It no longer needs an answer."),
+                    )
+                    .about(crate::nmk_mailbox::Question::Withdrawn(
+                        decision_id.to_owned(),
+                    )),
+                );
+            }
+            // Holds waiting for it go on now, told it was withdrawn (O-53).
+            self.nmk_release_decision_waiters(index, decision_id);
+        }
+        Ok(json!({"decision_id":decision_id, "withdrawn":true}))
+    }
+
     /// Count `show` calls in the current turn, e.g. the 4th call -> rejected with a nudge.
     pub(super) fn nmk_count_show(&mut self, index: usize, actor: &str) -> Result<(), String> {
         let path = self.slots[index].data.path.clone();
@@ -732,8 +726,10 @@ impl WorkspaceRuntime {
             })
     }
 
-    /// Validate the source and user-started turn, e.g. development from a project is refused.
-    fn nmk_check_submitter(
+    /// The node a submit of `actor` is for: an N's own node; development only from a step.
+    /// Also the check of an unattended N's submit draft.
+    /// Example: a step N, Development -> Ok(its step); a task N, Development -> Err.
+    pub(super) fn nmk_submit_source(
         &self,
         index: usize,
         actor: &str,
@@ -748,10 +744,25 @@ impl WorkspaceRuntime {
         if kind == NmkTaskKind::Development && source.kind != data::WorkflowAgentTargetKind::Step {
             return Err("开发变更由 step 的 N 提交".into());
         }
+        Ok(source)
+    }
+
+    /// Validate the source and the user's authority: a turn the user started, the step's
+    /// submit permission (development), or `confirmed` (the user's `done` runs the N's submit
+    /// draft). Example: development from a project is refused; a digest turn without a
+    /// permission is refused; the same submit from `done` -> Ok.
+    fn nmk_check_submitter(
+        &self,
+        index: usize,
+        actor: &str,
+        kind: NmkTaskKind,
+        confirmed: bool,
+    ) -> Result<crate::nmk_model::NmkRequirement, String> {
+        let source = self.nmk_submit_source(index, actor, kind)?;
         // The user started this step earlier (O-46): any turn may use that permission.
         let state = &self.slots[index].data.nmk;
         let delegated = kind == NmkTaskKind::Development && state.submit_grant(actor).is_some();
-        if delegated || self.nmk_user_turn(index, actor) {
+        if confirmed || delegated || self.nmk_user_turn(index, actor) {
             return Ok(source);
         }
         // A permission that was withdrawn (O-51) is named with its reason: the N must settle
@@ -774,15 +785,17 @@ impl WorkspaceRuntime {
         )
     }
 
-    /// Open a change for the source N after validation, e.g. development wakes M.
+    /// Open a change for the source N after validation, e.g. development wakes M; `confirmed`
+    /// when the user's `done` runs it (see [`Self::nmk_check_submitter`]).
     pub(super) fn nmk_submit(
         &mut self,
         index: usize,
         actor: &str,
         kind: NmkTaskKind,
         text: &str,
+        confirmed: bool,
     ) -> Reply {
-        let source = self.nmk_check_submitter(index, actor, kind)?;
+        let source = self.nmk_check_submitter(index, actor, kind, confirmed)?;
         let state = &mut self.slots[index].data.nmk;
         let change_id = state.submit_change(&source, kind, text)?;
         let manager = state.changes[&change_id].manager.clone();

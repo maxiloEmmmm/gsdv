@@ -68,14 +68,26 @@ pub fn awaiting_user(state: &NmkState) -> impl Iterator<Item = (&str, AwaitingIt
                     (change.source_n.as_str(), AwaitingItem::Hold(id, block))
                 }),
         )
-        .chain(state.drafts.iter().flat_map(|(id, rows)| {
-            rows.iter()
+        .chain(state.drafts.keys().flat_map(|id| {
+            drafts_of(state, id)
+                .into_iter()
                 .map(|draft| (id.as_str(), AwaitingItem::Draft(draft)))
         }))
 }
 
-/// The items awaiting the user in N `n`, in reply order (questions, holds, reviews, drafts;
-/// numeric IDs in order). Example: n-a with d10, d9 and review c4 -> [d9, d10, c4].
+/// N `n`'s drafts in the order its next `done` runs them ([`crate::nmk_draft::in_order`]), as
+/// every view lists them. Example: n-a with an answer and a spec edit -> [spec edit, answer].
+pub fn drafts_of<'a>(state: &'a NmkState, n: &str) -> Vec<&'a Draft> {
+    state
+        .drafts
+        .get(n)
+        .map(|rows| crate::nmk_draft::in_order(rows))
+        .unwrap_or_default()
+}
+
+/// The items awaiting the user in N `n`, in reply order (questions, holds, reviews, then drafts
+/// in the order `done` runs them; numeric IDs in order). Example: n-a with d10, d9 and review
+/// c4 -> [d9, d10, c4].
 pub fn awaiting_user_of<'a>(state: &'a NmkState, n: &str) -> Vec<AwaitingItem<'a>> {
     let mut items: Vec<AwaitingItem<'a>> = awaiting_user(state)
         .filter(|(source, _)| *source == n)
@@ -87,7 +99,8 @@ pub fn awaiting_user_of<'a>(state: &'a NmkState, n: &str) -> Vec<AwaitingItem<'a
 
 impl<'a> AwaitingItem<'a> {
     /// Questions first, then holds, reviews and drafts; numeric IDs in order, e.g. d9 before
-    /// d10. Example: Hold on c84 -> (1, 3, "c84").
+    /// d10; drafts all sort alike, so a stable sort keeps their `done` order.
+    /// Example: Hold on c84 -> (1, 3, "c84"); any draft -> (3, 0, "").
     fn order(&self) -> (u8, usize, String) {
         let rank = match self {
             Self::Decision(..) => 0,
@@ -98,6 +111,7 @@ impl<'a> AwaitingItem<'a> {
         // A hold sorts by its change, so holds read in change order.
         let key = match self {
             Self::Hold(change, _) => (*change).to_owned(),
+            Self::Draft(_) => String::new(),
             _ => self.id(),
         };
         (rank, key.len(), key)
@@ -132,7 +146,7 @@ impl<'a> AwaitingItem<'a> {
             Self::Draft(draft) => match &draft.action {
                 crate::nmk_draft::Action::Review { change, .. }
                 | crate::nmk_draft::Action::Amend { change, .. } => change.as_str(),
-                crate::nmk_draft::Action::Answer { .. } => "",
+                _ => "",
             },
         };
         (!change.is_empty()).then_some(change)
@@ -146,18 +160,18 @@ impl<'a> AwaitingItem<'a> {
         }
     }
 
-    /// One line in its original words, as the reply list, the hold list and `show` say it.
-    /// Example: d1 -> "d1  <first line of the question>"; a hold -> "Blocked  c84 合入被挡：…";
-    /// a draft -> "回答 d3：…".
-    pub fn description(&self, language: AppLanguage, state: &NmkState) -> String {
+    /// One line in its original words, as the reply list, the hold list and `show` say it;
+    /// `nodes` name the Ns a draft is about. Example: d1 -> "d1  <first line of the question>";
+    /// a hold -> "Blocked  c84 合入被挡：…"; a draft -> "回答 d3（m1 问：…）：…".
+    pub fn description(
+        &self,
+        language: AppLanguage,
+        state: &NmkState,
+        nodes: &[NmkRequirement],
+    ) -> String {
         match self {
             // A stale amend is marked 「已过时」 (O-48).
-            Self::Draft(draft) => draft
-                .shown_label(state)
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned(),
+            Self::Draft(draft) => draft.headline(state, nodes),
             Self::Hold(id, block) => {
                 let label = match language {
                     AppLanguage::English => "Blocked",
@@ -213,6 +227,8 @@ pub struct ReplyTab<'a> {
     pub count: usize,
     /// The ledger the items are read from (a block's label reads what is done).
     state: &'a NmkState,
+    /// The workflow's nodes, naming the Ns a draft is about.
+    requirements: &'a [NmkRequirement],
 }
 
 /// Return actionable tabs in workflow order. Example: d9 is shown before d10 for the same N.
@@ -245,6 +261,7 @@ pub fn pending_tabs<'a>(
                 first,
                 count,
                 state,
+                requirements,
             })
         })
         .collect()
@@ -376,7 +393,8 @@ impl ReplyTab<'_> {
 
     /// Describe the current item in its original words, e.g. d1 and its question.
     pub fn description(&self, language: AppLanguage) -> String {
-        self.first.description(language, self.state)
+        self.first
+            .description(language, self.state, self.requirements)
     }
 }
 
@@ -405,14 +423,15 @@ pub fn holds_heading(count: usize, language: AppLanguage) -> String {
     crate::i18n::text_with_arg(language, source, "{count}", count.to_string())
 }
 
-/// The heading of an N's pending (draft) list for `count` items, singular for one (O-72).
+/// The heading of an N's pending (draft) list for `count` items, singular for one (O-72); the
+/// list below it is in the order `done` runs them.
 /// Example: (English, 1) -> "Pending · type done to send 1 item"; (Chinese, 3) -> "待发出 · 输入
-/// done 发出 3 项".
+/// done 按此顺序执行 3 项".
 pub fn pending_heading(count: usize, language: AppLanguage) -> String {
     let source = if count == 1 {
         "Pending · type done to send {count} item"
     } else {
-        "Pending · type done to send {count} items"
+        "Pending · type done to send {count} items in this order"
     };
     crate::i18n::text_with_arg(language, source, "{count}", count.to_string())
 }

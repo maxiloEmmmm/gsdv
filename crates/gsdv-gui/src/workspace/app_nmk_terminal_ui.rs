@@ -9,20 +9,26 @@ impl GsdvGuiApp {
         let language = self.ctl.app_language;
         self.nmk_provider_retry_banner(ui, path, id);
         let mut discard = None;
-        if let Some((state, rows)) = self
+        // Every draft, numbered in the order the next `done` runs them, by gsdv's one line for
+        // it; hovering shows the whole text behind it.
+        if let Some((index, state)) = self
             .ctl
             .workspace
             .slots
             .iter()
-            .map(|slot| &slot.data)
-            .find(|workspace| workspace.path == path)
-            .and_then(|workspace| Some((&workspace.nmk, workspace.nmk.drafts.get(id)?)))
-            .filter(|(_, rows)| !rows.is_empty())
+            .position(|slot| slot.data.path == path)
+            .map(|index| (index, &self.ctl.workspace.slots[index].data.nmk))
         {
-            ui.collapsing(
-                gsdv_core::nmk_replies::pending_heading(rows.len(), language),
-                |ui| {
-                    for draft in rows {
+            let nodes = self.ctl.workspace.nmk_requirements(index);
+            let rows = gsdv_core::nmk_replies::drafts_of(state, id);
+            if !rows.is_empty() {
+                egui::CollapsingHeader::new(gsdv_core::nmk_replies::pending_heading(
+                    rows.len(),
+                    language,
+                ))
+                .default_open(true)
+                .show(ui, |ui| {
+                    for (number, draft) in rows.iter().enumerate() {
                         ui.horizontal(|ui| {
                             if ui
                                 .small_button("×")
@@ -32,11 +38,19 @@ impl GsdvGuiApp {
                                 discard = Some(draft.id);
                             }
                             // An amend a delivery overtook is marked 「已过时」 (O-48).
-                            ui.label(draft.shown_label(state));
+                            let label = ui.label(format!(
+                                "{}. {}",
+                                number + 1,
+                                draft.headline(state, nodes)
+                            ));
+                            let details = draft.action.details(state);
+                            if !details.is_empty() {
+                                label.on_hover_text(details);
+                            }
                         });
                     }
-                },
-            );
+                });
+            }
         }
         if let Some(draft) = discard {
             self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
