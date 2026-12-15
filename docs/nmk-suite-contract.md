@@ -56,7 +56,7 @@ make 会把任何失败配方的退出码统一变成 2。gsdv 从 make 的诊�
 
 - 未知字段、解析失败、名字非法或重复、同一个 case 出现在两个 Suite 里，都算 Suite 违反契约：本次运行 `failed`。
 - gsdv 只运行声明了本 step 某个 case 的 Suite，同一个 Suite 只跑一次。不属于本 step 的 case 照常由 Suite 自己处理，gsdv 不看。
-- gsdv 按源码树缓存 Catalog，供 M 的 K 画像统计「case 已实现 x / y」。
+- gsdv 按源码树缓存 Catalog，供 M 的 K 画像统计「case 已实现 x / y」；实测 case 不需要 Suite，总算已实现，全是实测的 step 不需要 Catalog。
 
 ### case 与 step 文档的对应
 
@@ -77,7 +77,7 @@ step 文档的验证段：
 - 每个 step 最多一个 `### 需要验证如下`；其中每个 `####` 是一个 case，标题以 `case` 结尾，末尾的 `{#xxxx}` 是 gsdv 写入的 4 位 case ID（小写字母和数字）。
 - case 全名是 `<step ID>/<case ID>`，例如 `aaaaaa/k3f9`。Catalog 的 `cases` 和结果的键都用这个名字。
 - 以 `benchmark ` 开头的 case 必须写 `需要达到 <目标>`。`需要达到 ` 之后、`{#` 之前的文字是目标原文，例如 `p95 ≤ 300ms`。
-- 以 `实测 ` 开头的是实测 case，不进 Catalog，见下节。
+- 标题以 `实测` 加一个空格（半角或全角）开头的是实测 case，例如 `实测 搜索框焦点 case`、`实测　搜索框焦点 case`；不进 Catalog，见下节。`实测` 后面紧跟文字（如 `实测数据统计 case`）是普通 case。
 - case 描述不写 Suite 的实现：不出现代码块、仓库里的文件路径或 `nmk-*` 目标。
 
 ### 实测 case
@@ -90,7 +90,9 @@ gsdv nmk result CHANGE TEXT --plan P --case aaaaaa/f2m8=passed --case b9x1=faile
 
 - `NAME` 是 case 全名或 case ID；只接受本 step 的实测 case，未知的、非实测的或重复的 case 让 `result` 直接被拒。
 - `--case` 只属于 `result`；自测 `run` 不接受，实测 case 在自测里总是 `missing`。
-- 用户验收后的复跑沿用门槛通过时报告的结论。
+- 一次 `result` 由文字和结论共同确定：文字和结论都相同是重复，直接答复 `duplicate`；只改结论（漏写了 `--case`，或门槛通过后发现实测 case 其实不成立）和改文字一样是新的 `result`。门槛还在排队或运行时，新的 `result` 被拒，等这次门槛的结论；门槛通过后，新的 `result` 再过一次门槛。
+- 结论记下它判定的 case 文本（标题与正文）。门槛和用户验收后的复跑都拿它和规格分支上当前的 case 比较：K 报告之后 case 改过，这个 case 判 `missing`，需要重新验证并报告。
+- 用户验收后的复跑只沿用这次合入的交付（落地的那些分支）在门槛通过时报告的结论。
 - step 的 case 全是实测时，gsdv 不调用 `nmk-catalog` 和 `nmk-run`，仓库不需要 Makefile；混合 step 只跑非实测 case 的 Suite。
 
 ## 结果
@@ -121,6 +123,7 @@ gsdv nmk result CHANGE TEXT --plan P --case aaaaaa/f2m8=passed --case b9x1=faile
 | step 文档没有任何 case | 整体 `missing` |
 | 实测 case，K 报告了结论 | 报告的 `passed` / `failed`（原因作为说明） |
 | 实测 case，K 没有报告 | `missing` |
+| 实测 case，K 报告之后 case 的标题或正文改过 | `missing`（the case changed after the K verified it） |
 | 没有 Suite 在 Catalog 里声明这个 case | `missing` |
 | 声明它的 Suite 结果里没有这个 case | `failed` |
 | benchmark 的 `target` 缺失或与文档不一致 | `failed: target mismatch`，防止实现悄悄放宽目标 |
