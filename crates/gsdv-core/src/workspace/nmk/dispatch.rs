@@ -638,7 +638,12 @@ impl WorkspaceRuntime {
                     .changes
                     .get(&change_id)
                     .and_then(|change| change.blocks.held(&action))
-                    .map(|block| (block.reason_line(), block.waits_for.clone()))
+                    .map(|block| {
+                        (
+                            block.reason_line(&self.slots[index].data.nmk),
+                            block.waits_for.clone(),
+                        )
+                    })
                     .unwrap_or_default();
                 let next = format!(
                     "End this turn; gsdv continues your work once {} (or the user continues it earlier).",

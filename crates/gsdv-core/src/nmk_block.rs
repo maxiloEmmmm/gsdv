@@ -9,6 +9,7 @@
 //! them landed, or was answered or withdrawn (O-53). M's `block` is one or the other: it
 //! waits for targets given as arguments, or it is `--user` and its reason is what the user
 //! must do. The reason is text for people; gsdv never reads IDs out of it.
+use crate::nmk_model::NmkState;
 use serde::{Deserialize, Serialize};
 
 /// The held action of a change; continuing redoes exactly this once.
@@ -45,16 +46,12 @@ pub struct NmkBlock {
     pub reason: String,
     /// Unix milliseconds when it was first produced.
     pub since: u64,
-    /// What this hold still waits for (`depend`, M's `block --wait`, O-25 / O-53): each change
-    /// is removed when it lands, each decision when it is answered or withdrawn, and gsdv
-    /// continues the hold once by itself when the last one is gone, e.g. [Change("c11"),
-    /// Change("c13")] -> [Change("c13")] after c11 landed; empty for holds the user releases.
+    /// Every target this hold was given (`depend`, M's `block --wait`, O-25 / O-53); it never
+    /// shrinks while the hold lives. Which are done is read from the ledger (a change landed,
+    /// a decision answered or withdrawn); gsdv continues the hold once by itself when all are,
+    /// e.g. [Change("c11"), Change("c13")]; empty for holds the user releases.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits_for: Vec<WaitTarget>,
-    /// Every target this hold was given, done or not, for its label (「还剩」) and for the
-    /// answers its release note carries, e.g. [Change("c11"), Change("c13")] all along.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub waited_for: Vec<WaitTarget>,
     /// M's `block --user`: the reason is what the user must do and only the user releases
     /// it ([Continue] / `done`), e.g. true for "接上测试设备"; a user hold waits for nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -112,7 +109,6 @@ impl Blocks for Vec<NmkBlock> {
             reason: reason.to_owned(),
             since: now,
             waits_for: Vec::new(),
-            waited_for: Vec::new(),
             user: false,
         });
         true
@@ -152,50 +148,50 @@ pub fn wait_reason(targets: &[WaitTarget]) -> String {
 }
 
 impl NmkBlock {
-    /// Every target the hold was given (`waited_for`, or its open list when that is missing).
-    /// Example: given [c11, c13], c11 landed -> [c11, c13].
-    pub fn waited(&self) -> &[WaitTarget] {
-        if self.waited_for.is_empty() {
-            &self.waits_for
-        } else {
-            &self.waited_for
-        }
+    /// The targets not done yet, read from the ledger (a change not landed, a decision neither
+    /// answered nor withdrawn). Example: [c11, c13] with c11 landed -> [c13]; a user hold -> [].
+    pub fn left(&self, state: &NmkState) -> Vec<WaitTarget> {
+        self.waits_for
+            .iter()
+            .filter(|target| !state.wait_done(target))
+            .cloned()
+            .collect()
     }
 
     /// One-line label for pending lists, trees and cards. Examples: Land -> "c84 合入被挡：
     /// uncommitted edits touch src/a.rs"; k5 waiting for [c11, c13] after c11 landed -> "c15 k5
     /// 等 c11、c13 合入（还剩 c13）：外壳已完成"; k5 held with `--user` -> "c15 k5 需要你：接上测试设备".
-    pub fn label(&self, change: &str) -> String {
+    pub fn label(&self, change: &str, state: &NmkState) -> String {
         let what = match &self.action {
             // A wait or the user's action already says what holds it.
-            BlockedAction::Work { agent } if self.user || !self.waited().is_empty() => {
-                return format!("{change} {agent} {}", self.reason_line());
+            BlockedAction::Work { agent } if self.user || !self.waits_for.is_empty() => {
+                return format!("{change} {agent} {}", self.reason_line(state));
             }
             BlockedAction::Land => format!("{change} 合入被挡"),
             BlockedAction::Suite => format!("{change} Suite 被挡"),
             BlockedAction::Work { agent } => format!("{change} {agent} 的工作被挡"),
             BlockedAction::Ready { agent } => format!("{change} {agent} 未就绪"),
         };
-        format!("{what}：{}", self.reason_line())
+        format!("{what}：{}", self.reason_line(state))
     }
 
     /// First line of the reason, led by what holds it (O-60), so a list cut short keeps the
-    /// IDs: 「需要你」 for a user hold, 「等 X」 for a waiting one with 「（还剩 Y）」 once some
-    /// target is done. Examples: [c11, c13] with [c13] left, "外壳已完成" -> "等 c11、c13 合入
-    /// （还剩 c13）：外壳已完成"; `depend d28` (no reason) -> "等 d28 答复"; user "接上测试设备" ->
-    /// "需要你：接上测试设备"; a Land hold -> its reason as is.
-    pub fn reason_line(&self) -> String {
+    /// IDs: 「需要你」 for a user hold, 「等 X」 for a waiting one with 「（还剩 Y）」 while some
+    /// targets are done and others not. Examples: [c11, c13] with c11 landed, "外壳已完成" ->
+    /// "等 c11、c13 合入（还剩 c13）：外壳已完成"; `depend d28` (no reason) -> "等 d28 答复"; user
+    /// "接上测试设备" -> "需要你：接上测试设备"; a Land hold -> its reason as is.
+    pub fn reason_line(&self, state: &NmkState) -> String {
         let line = self.reason.lines().next().unwrap_or_default();
         if self.user {
             return format!("需要你：{line}");
         }
-        let waited = self.waited();
-        if waited.is_empty() {
+        if self.waits_for.is_empty() {
             return line.to_owned();
         }
-        let mut text = wait_reason(waited);
-        if !self.waits_for.is_empty() && self.waits_for.len() < waited.len() {
-            text.push_str(&format!("（还剩 {}）", wait_ids(&self.waits_for)));
+        let mut text = wait_reason(&self.waits_for);
+        let left = self.left(state);
+        if !left.is_empty() && left.len() < self.waits_for.len() {
+            text.push_str(&format!("（还剩 {}）", wait_ids(&left)));
         }
         if !line.is_empty() {
             text.push('：');

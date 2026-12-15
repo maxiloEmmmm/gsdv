@@ -263,7 +263,7 @@ impl WorkspaceRuntime {
         let blocks: Vec<_> = crate::nmk_replies::blocks_for(state, requirement)
             .into_iter()
             .filter(|(_, block)| block.waits_for.is_empty())
-            .map(|(change, block)| json!({"change":change,"label":block.label(change)}))
+            .map(|(change, block)| json!({"change":change,"label":block.label(change, state)}))
             .collect();
         let mut view = json!({"role":"n","manager":state.manager_for(requirement),"changes":changes,
             "pending_decisions":decisions,"decisions_in_flight":in_flight,"drafts":drafts,

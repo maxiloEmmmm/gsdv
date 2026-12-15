@@ -74,7 +74,7 @@ impl GsdvGuiApp {
                             {
                                 resume = Some((change.to_string(), block.id));
                             }
-                            ui.label(block.label(change));
+                            ui.label(block.label(change, &workspace.nmk));
                         });
                     }
                 });

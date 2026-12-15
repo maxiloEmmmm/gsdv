@@ -387,6 +387,7 @@ impl NmkTui {
                 frame,
                 reply_body,
                 &blocks,
+                &ws.nmk,
                 &mut self.block_resume,
             );
             reply_body.y += rows;

@@ -36,6 +36,8 @@ pub struct ReplyTab<'a> {
     first: ReplyItem<'a>,
     /// Total actionable items belonging to this N.
     pub count: usize,
+    /// The ledger the items are read from (a block's label reads what is done).
+    state: &'a NmkState,
 }
 
 /// Read the current actionable entries, e.g. accepting or returning a review removes that round.
@@ -94,6 +96,7 @@ pub fn pending_tabs<'a>(
                 requirement,
                 first,
                 count,
+                state,
             })
         })
         .collect()
@@ -203,7 +206,7 @@ impl ReplyTab<'_> {
                     AppLanguage::Chinese => "阻塞",
                     AppLanguage::Japanese => "ブロック",
                 };
-                format!("{label}  {}", block.label(id))
+                format!("{label}  {}", block.label(id, self.state))
             }
             ReplyItem::Decision(id, decision) => {
                 let first_line = decision.question.lines().next().unwrap_or_default();

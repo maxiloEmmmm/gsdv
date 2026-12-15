@@ -39,8 +39,8 @@ impl WorkspaceRuntime {
         self.nmk_hold_waiting(index, change_id, action, reason, HoldWait::Keep)
     }
 
-    /// [`Self::nmk_hold`] for M's `block` and K's `depend`: the one writer of `waits_for`,
-    /// `waited_for` and `user` (see [`HoldWait`]). The N is told how the hold is settled (O-61)
+    /// [`Self::nmk_hold`] for M's `block` and K's `depend`: the one writer of `waits_for` and
+    /// `user` (see [`HoldWait`]). The N is told how the hold is settled (O-61)
     /// when it is new or just stopped waiting (now a pending item there): a decision where it
     /// is answered, a change when it lands, the user's action. Returns true when it is new.
     /// Example: k3 `depend d28` on c34 -> api N hears "等 d28：去 orbit-api / api / task-due 的 N 答复…".
@@ -68,32 +68,27 @@ impl WorkspaceRuntime {
                 HoldWait::Keep => {}
                 HoldWait::Set(targets, user) => {
                     block.user = user;
-                    block.waited_for = targets.clone();
                     block.waits_for = targets;
                 }
                 HoldWait::Add(target) => {
-                    // A user hold, or one whose targets were all done, starts a new list.
-                    if block.user || block.waits_for.is_empty() {
-                        block.waited_for.clear();
-                    } else if block.waited_for.is_empty() {
-                        block.waited_for = block.waits_for.clone();
+                    // A user hold starts a list of its own.
+                    if block.user {
+                        block.waits_for.clear();
                     }
                     block.user = false;
                     if !block.waits_for.contains(&target) {
-                        block.waits_for.push(target.clone());
-                    }
-                    if !block.waited_for.contains(&target) {
-                        block.waited_for.push(target);
+                        block.waits_for.push(target);
                     }
                 }
             }
         }
         let source = change.source_n.clone();
-        let (label, id, waits, user) = change
+        let state = &self.slots[index].data.nmk;
+        let (label, id, waits, user) = state.changes[change_id]
             .blocks
             .held(&action)
             .map(|block| {
-                let label = block.label(change_id);
+                let label = block.label(change_id, state);
                 (label, block.id, block.waits_for.clone(), block.user)
             })
             .unwrap_or_default();
@@ -289,7 +284,10 @@ impl WorkspaceRuntime {
             .find(|block| block.id == id)
             .cloned()
             .ok_or("This block item is gone")?;
-        let label = block.label(change_id);
+        let state = &self.slots[index].data.nmk;
+        let label = block.label(change_id, state);
+        // What it waited for and why, for the release note.
+        let reason = block.reason_line(state);
         let plan = change.plan_round();
         let manager = change.manager.clone();
         match auto {
@@ -335,7 +333,6 @@ impl WorkspaceRuntime {
             }
             BlockedAction::Work { agent } => {
                 self.nmk_unhold(index, change_id, &block.action);
-                let reason = block.reason_line();
                 let text = match auto {
                     None => format!(
                         "The user released the hold on {change_id} ({reason}). Continue the work."
@@ -419,32 +416,26 @@ impl WorkspaceRuntime {
             .collect()
     }
 
-    /// `target` is done (landed, answered or withdrawn, `why` says which): take it out of every
-    /// hold's list. A hold left with nothing to wait for is continued once (`auto_continue`, its
-    /// note also carries the outcome of the other decisions it waited for); one still waiting is
-    /// only refreshed (`wait_done`), so nobody is told. Released Ks resume together.
-    /// Example: c11 landed, k5 waits for [c11, c13] -> [c13] (label 「…（还剩 c13）」); then c13
-    /// landed -> k5 hears "gsdv released the hold on c15 (等 c11、c13 合入): c13 landed. …".
+    /// `target` is done in the ledger (landed, answered or withdrawn, `why` says which): every
+    /// waiting hold is checked against the ledger. One whose targets are all done is continued
+    /// once (`auto_continue`, its note also carries the outcome of the other decisions it waited
+    /// for); one that waits for `target` among others still open is only refreshed (`wait_done`,
+    /// its label shows what is left), so nobody is told. Released Ks resume together.
+    /// Example: c11 landed, k5 waits for [c11, c13] -> label 「…（还剩 c13）」; then c13 landed ->
+    /// k5 hears "gsdv released the hold on c15 (等 c11、c13 合入): c13 landed. …".
     fn nmk_release_target(&mut self, index: usize, target: &WaitTarget, why: &str) {
         let path = self.slots[index].data.path.clone();
+        let state = &self.slots[index].data.nmk;
         let mut released = Vec::new();
         let mut refreshed = Vec::new();
-        for (id, change) in self.slots[index].data.nmk.changes.iter_mut() {
-            for block in change.blocks.iter_mut() {
-                if !block.waits_for.contains(target) {
-                    continue;
-                }
-                // Keep every target given for the label and the note (an item without the full
-                // list gets it now, before this one leaves the open list).
-                if block.waited_for.is_empty() {
-                    block.waited_for = block.waits_for.clone();
-                }
-                block.waits_for.retain(|waited| waited != target);
-                if block.waits_for.is_empty() {
-                    released.push((id.clone(), block.id, block.waited_for.clone()));
-                } else {
+        for (id, change) in &state.changes {
+            for block in change.blocks.iter().filter(|b| !b.waits_for.is_empty()) {
+                let left = block.left(state);
+                if left.is_empty() {
+                    released.push((id.clone(), block.id, block.waits_for.clone()));
+                } else if block.waits_for.contains(target) {
                     refreshed.push(json!({"change": id, "block": block.id,
-                        "done": target.id(), "left": block.waits_for}));
+                        "done": target.id(), "left": left}));
                 }
             }
         }
@@ -454,7 +445,7 @@ impl WorkspaceRuntime {
         for row in refreshed {
             nmk_journal::record(&path, NmkEvent::WaitDone, row);
         }
-        self.mark_workspace_store_dirty();
+        // Nothing stored changes for a refresh; only what is shown.
         self.mark_nmk_topology_dirty(index);
         if released.is_empty() {
             return;
@@ -469,8 +460,8 @@ impl WorkspaceRuntime {
         self.nmk_resume_workers(index);
     }
 
-    /// The note of a hold released by `done`: `why`, then the outcome of every other decision
-    /// the hold waited for, settled before (its answer reaches the K here, O-58).
+    /// The note of a hold released when `done` was done: `why`, then the outcome of every other
+    /// decision the hold waited for, settled before (its answer reaches the K here, O-58).
     /// Example: ([d3, c13], c13, "c13 landed") with d3 answered -> "c13 landed\nd3 已答复（…）：…".
     fn nmk_release_note(
         &self,
@@ -508,15 +499,15 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// A change landed: drop it from every hold that waits for it (`depend FIX`, M's `block`,
-    /// O-25); holds left with nothing to wait for continue once.
+    /// A change landed: it is done for every hold that waits for it (`depend FIX`, M's `block`,
+    /// O-25); holds whose targets are all done continue once.
     /// Example: c7 landed on common main -> k3's "等 c7 合入" on c8 is released.
     pub(super) fn nmk_release_dependents(&mut self, index: usize, landed: &str) {
         let target = WaitTarget::Change(landed.to_owned());
         self.nmk_release_target(index, &target, &format!("{landed} landed"));
     }
 
-    /// A decision was settled (answered by the user's `done`, or withdrawn): drop it from every
+    /// A decision was settled (answered by the user's `done`, or withdrawn): it is done for every
     /// hold that waits for it (`depend dX`, M's `block … 等 dX`, O-53), in the same step. Its
     /// answer joins the plan basis of each held K now (O-58); a K released by it, or later by
     /// the last thing it waits for, reads the answer (or the withdrawal) in its release note,

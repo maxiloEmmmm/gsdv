@@ -136,13 +136,13 @@ pub fn worker_held(state: &NmkState, worker: &str) -> bool {
 
 /// What a held K waits for, for its card: the changes and decisions its hold still waits for,
 /// else the first line of the hold's reason (「需要你：…」 for a user hold). Example: [k1 waits
-/// for c20] -> "c20"; [k5 waits for c11 and c13] -> "c11、c13"; [k2 waits for d24] -> "d24".
-pub fn hold_subject(holds: &[&NmkBlock]) -> String {
+/// for c20] -> "c20"; [k5 waits for c11 and c13, c11 landed] -> "c13"; [k2 waits for d24] -> "d24".
+pub fn hold_subject(state: &NmkState, holds: &[&NmkBlock]) -> String {
     holds
         .iter()
         .find(|block| !block.waits_for.is_empty())
-        .map(|block| crate::nmk_block::wait_ids(&block.waits_for))
-        .or_else(|| holds.first().map(|block| block.reason_line()))
+        .map(|block| crate::nmk_block::wait_ids(&block.left(state)))
+        .or_else(|| holds.first().map(|block| block.reason_line(state)))
         .unwrap_or_default()
 }
 
