@@ -16,6 +16,8 @@
 #         the next candidate starts.
 # 5       A preparing N whose step is removed from the spec stops; the next candidate starts.
 #         Saving the NMK settings stops preparing Ns too; the waiting N starts.
+# fail    A prepare start that fails is reported once, not retried by later recomputes, and
+#         the user opening the N starts it.
 # 2       A provider failure of a prepare digest re-delivers it after a backoff with the prepare
 #         note, and that turn still refuses spec edit.
 # 8       An unattended N may draft (answer a decision, return / accept / amend, ask-n) but not
@@ -441,6 +443,30 @@ begin
   end
   until_true('Echo did not start after the settings save') { started(saved).include?(echo) }
   puts 'PASS 5: saving the NMK settings stops the preparing Ns; the waiting N starts'
+
+  # A prepare start that fails (Charlie quits before connecting) is reported once and kept:
+  # later recomputes do not start it again; the user opening it starts it.
+  old_charlie = identity(charlie).fetch('GSDV_NMK_TOKEN')
+  failing = File.join(@log, 'fail-start-cccccc')
+  File.write(failing, 'account/read failed: fixture start failure')
+  failed_from = journal.size
+  cli(m1, 'escalate', 'c1', 'Charlie 第三个问题')
+  until_true('Charlie start failure not reported') do
+    journal.drop(failed_from).any? { |row| row['ev'] == 'not_ready' && row['agent'] == charlie && row['exited'] }
+  end
+  cli(m1, 'escalate', 'c8', 'Juliet 第二个问题')
+  until_true('Juliet did not start') { started(failed_from).include?(juliet) }
+  received(echo, 'Echo 的新问题')
+  ok!(echo, ['show'], 'show')
+  sleep 2
+  charlie_starts = journal.drop(failed_from).count { |row| row['ev'] == 'start' && row['agent'] == charlie }
+  charlie_notices = journal.drop(failed_from).count { |row| row['ev'] == 'not_ready' && row['agent'] == charlie }
+  abort "FAIL a failed start was retried: #{charlie_starts} starts, #{charlie_notices} notices" unless charlie_starts == 1 && charlie_notices == 1
+  File.delete(failing)
+  open_node('Charlie')
+  identity(charlie, old_charlie)
+  abort 'FAIL the user open was not recorded' unless prepares(failed_from, charlie).any? { |row| row['state'] == 'opened' }
+  puts 'PASS start failure: reported once, not started again by later recomputes; the user opening it starts it'
 
   abort "FAIL more than three preparing after the restart:#{journal.drop(rows).select { |r| r['ev'] == 'prepare' }}" unless most_preparing(rows) <= 3
   puts 'PASS cap: never more than three Ns preparing after the restart (journal replay)'
