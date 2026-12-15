@@ -54,9 +54,12 @@ fn pending_items(state: &NmkState) -> impl Iterator<Item = (&str, ReplyItem<'_>)
             let review = change.pending_review()?;
             Some((change.source_n.as_str(), ReplyItem::Review(id, review)))
         }))
+        // A hold that waits for changes or decisions goes on by itself: nothing for the user
+        // (its K card and tree row still show the wait).
         .chain(
             state
                 .blocks()
+                .filter(|(_, _, block)| block.waits_for.is_empty())
                 .map(|(id, change, block)| (change.source_n.as_str(), ReplyItem::Block(id, block))),
         )
         .chain(
@@ -242,7 +245,7 @@ impl BlocksHeading {
     pub fn of(blocks: &[(&str, &NmkBlock)]) -> Self {
         let waiting = blocks
             .iter()
-            .filter(|(_, block)| block.waits_for.is_some())
+            .filter(|(_, block)| !block.waits_for.is_empty())
             .count();
         match waiting {
             0 => Self::Retry,

@@ -216,14 +216,15 @@ impl Facts {
                 phase,
                 workers: change.workers.join(", "),
                 blocks: change.blocks.len(),
-                waits: change.blocks.iter().fold(Vec::new(), |mut ids, block| {
-                    if let Some(id) = &block.waits
-                        && !ids.contains(id)
-                    {
-                        ids.push(id.clone());
-                    }
-                    ids
-                }),
+                waits: change.blocks.iter().flat_map(|block| &block.waits).fold(
+                    Vec::new(),
+                    |mut ids, id| {
+                        if !ids.contains(id) {
+                            ids.push(id.clone());
+                        }
+                        ids
+                    },
+                ),
                 unready: !waits.is_empty(),
             });
             if let Some(at) = at {

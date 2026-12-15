@@ -5,8 +5,10 @@
 //! Sources: a landing refused by uncommitted edits or another checked-out branch, a Suite
 //! run without valid evidence, M's `block`, a K that never connected after its launch. None
 //! of them is released by itself, except the last once that K's session registers, and a hold
-//! that names what it waits for (`depend`, or M's `block` whose reason names one change or one
-//! decision): once that change lands, or that decision is answered or withdrawn (O-53).
+//! that waits for changes or decisions (K's `depend`, M's `block --wait`): once every one of
+//! them landed, or was answered or withdrawn (O-53). M's `block` is one or the other: it
+//! waits for targets given as arguments, or it is `--user` and its reason is what the user
+//! must do. The reason is text for people; gsdv never reads IDs out of it.
 use serde::{Deserialize, Serialize};
 
 /// The held action of a change; continuing redoes exactly this once.
@@ -30,22 +32,33 @@ pub enum BlockedAction {
     },
 }
 
-/// One block item on a change, shown in its N's pending list with [Continue].
+/// One block item on a change, shown in its N's pending list with [Continue] unless it waits
+/// for changes or decisions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkBlock {
     /// Stable identity for clicks and `done`; kept while the reason is updated, e.g. 7313.
     pub id: u64,
     /// What is held.
     pub action: BlockedAction,
-    /// Why, in the words of whoever produced it, e.g. "uncommitted edits touch src/a.rs".
+    /// Why, in the words of whoever produced it, e.g. "uncommitted edits touch src/a.rs";
+    /// empty for a K's `depend` (its targets say it all).
     pub reason: String,
     /// Unix milliseconds when it was first produced.
     pub since: u64,
-    /// What this hold waits for (`depend`, O-25 / O-53): when that change lands, or that
-    /// decision is answered or withdrawn, gsdv continues the hold once by itself, e.g.
-    /// Some(Change("c7")), Some(Decision("d24")); None for holds only the user releases.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waits_for: Option<WaitTarget>,
+    /// What this hold still waits for (`depend`, M's `block --wait`, O-25 / O-53): each change
+    /// is removed when it lands, each decision when it is answered or withdrawn, and gsdv
+    /// continues the hold once by itself when the last one is gone, e.g. [Change("c11"),
+    /// Change("c13")] -> [Change("c13")] after c11 landed; empty for holds the user releases.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits_for: Vec<WaitTarget>,
+    /// Every target this hold was given, done or not, for its label (「还剩」) and for the
+    /// answers its release note carries, e.g. [Change("c11"), Change("c13")] all along.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waited_for: Vec<WaitTarget>,
+    /// M's `block --user`: the reason is what the user must do and only the user releases
+    /// it ([Continue] / `done`), e.g. true for "接上测试设备"; a user hold waits for nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user: bool,
 }
 
 /// What a hold waits for: a change to land or a decision to be settled (O-53). The ledger
@@ -53,10 +66,10 @@ pub struct NmkBlock {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitTarget {
-    /// A change; the hold is continued when it lands, e.g. Change("c7").
+    /// A change; it leaves the hold's list when it lands, e.g. Change("c7").
     Change(String),
-    /// A decision of an N; the hold is continued with its answer once the user sent it, or
-    /// with the reason once it is withdrawn, e.g. Decision("d24").
+    /// A decision of an N; it leaves the hold's list once the user sent its answer, or once
+    /// it is withdrawn, e.g. Decision("d24").
     Decision(String),
 }
 
@@ -98,7 +111,9 @@ impl Blocks for Vec<NmkBlock> {
             action,
             reason: reason.to_owned(),
             since: now,
-            waits_for: None,
+            waits_for: Vec::new(),
+            waited_for: Vec::new(),
+            user: false,
         });
         true
     }
@@ -111,42 +126,51 @@ impl Blocks for Vec<NmkBlock> {
     }
 }
 
-/// The one change or decision a free-text hold names as what it waits for, e.g. "等 c13 合入：
-/// deploy 配套" on c11 -> Some(Change("c13")), "等 d24 的时区结论" -> Some(Decision("d24")).
-/// Words are split on anything but ASCII letters and digits, so "c13，" and "(d24)" count; the
-/// held change itself and IDs `waitable` rejects (unknown, already landed or settled) are
-/// skipped. Two or more candidates name no single one -> None (the user releases it).
-pub fn named_wait(
-    reason: &str,
-    held: &str,
-    waitable: impl Fn(&str) -> Option<WaitTarget>,
-) -> Option<WaitTarget> {
-    let mut named: Vec<WaitTarget> = reason
-        .split(|ch: char| !ch.is_ascii_alphanumeric())
-        .filter(|word| *word != held)
-        .filter_map(waitable)
-        .collect();
-    named.sort_unstable_by(|a, b| a.id().cmp(b.id()));
-    named.dedup();
-    match named.len() {
-        1 => named.pop(),
-        _ => None,
-    }
+/// The IDs of `targets` joined for labels. Example: [c11, c13] -> "c11、c13".
+pub fn wait_ids(targets: &[WaitTarget]) -> String {
+    targets
+        .iter()
+        .map(WaitTarget::id)
+        .collect::<Vec<_>>()
+        .join("、")
 }
 
-/// The reason a `depend` hold records: what it waits for first, so a narrow list cut short
-/// still names it (O-60). Example: Decision("d28") -> "等 d28 答复"; Change("c32") -> "等 c32 合入".
-pub fn wait_reason(target: &WaitTarget) -> String {
-    match target {
-        WaitTarget::Change(id) => format!("等 {id} 合入"),
-        WaitTarget::Decision(id) => format!("等 {id} 答复"),
-    }
+/// What a hold on `targets` waits for, in words. Example: [Decision("d28")] -> "等 d28 答复";
+/// [Change("c11"), Change("c13")] -> "等 c11、c13 合入"; [Change("c32"), Decision("d28")] ->
+/// "等 c32、d28 合入或答复".
+pub fn wait_reason(targets: &[WaitTarget]) -> String {
+    let changes = targets
+        .iter()
+        .filter(|target| matches!(target, WaitTarget::Change(_)))
+        .count();
+    let what = match changes {
+        0 => "答复",
+        all if all == targets.len() => "合入",
+        _ => "合入或答复",
+    };
+    format!("等 {} {what}", wait_ids(targets))
 }
 
 impl NmkBlock {
-    /// One-line label for pending lists, e.g. "c84 合入被挡：uncommitted edits touch src/a.rs".
+    /// Every target the hold was given (`waited_for`, or its open list when that is missing).
+    /// Example: given [c11, c13], c11 landed -> [c11, c13].
+    pub fn waited(&self) -> &[WaitTarget] {
+        if self.waited_for.is_empty() {
+            &self.waits_for
+        } else {
+            &self.waited_for
+        }
+    }
+
+    /// One-line label for pending lists, trees and cards. Examples: Land -> "c84 合入被挡：
+    /// uncommitted edits touch src/a.rs"; k5 waiting for [c11, c13] after c11 landed -> "c15 k5
+    /// 等 c11、c13 合入（还剩 c13）：外壳已完成"; k5 held with `--user` -> "c15 k5 需要你：接上测试设备".
     pub fn label(&self, change: &str) -> String {
         let what = match &self.action {
+            // A wait or the user's action already says what holds it.
+            BlockedAction::Work { agent } if self.user || !self.waited().is_empty() => {
+                return format!("{change} {agent} {}", self.reason_line());
+            }
             BlockedAction::Land => format!("{change} 合入被挡"),
             BlockedAction::Suite => format!("{change} Suite 被挡"),
             BlockedAction::Work { agent } => format!("{change} {agent} 的工作被挡"),
@@ -155,17 +179,28 @@ impl NmkBlock {
         format!("{what}：{}", self.reason_line())
     }
 
-    /// First line of the reason, led by 「等 X」 when the hold waits for a change or decision
-    /// and its words do not already start with it (M's free text), so a list cut short keeps
-    /// the ID (O-60). Example: waits_for d28 with "c34 needs the due format" -> "等 d28：c34
-    /// needs the due format"; "等 d28 答复" stays as it is.
+    /// First line of the reason, led by what holds it (O-60), so a list cut short keeps the
+    /// IDs: 「需要你」 for a user hold, 「等 X」 for a waiting one with 「（还剩 Y）」 once some
+    /// target is done. Examples: [c11, c13] with [c13] left, "外壳已完成" -> "等 c11、c13 合入
+    /// （还剩 c13）：外壳已完成"; `depend d28` (no reason) -> "等 d28 答复"; user "接上测试设备" ->
+    /// "需要你：接上测试设备"; a Land hold -> its reason as is.
     pub fn reason_line(&self) -> String {
         let line = self.reason.lines().next().unwrap_or_default();
-        match &self.waits_for {
-            Some(target) if !line.starts_with(&format!("等 {}", target.id())) => {
-                format!("等 {}：{line}", target.id())
-            }
-            _ => line.to_owned(),
+        if self.user {
+            return format!("需要你：{line}");
         }
+        let waited = self.waited();
+        if waited.is_empty() {
+            return line.to_owned();
+        }
+        let mut text = wait_reason(waited);
+        if !self.waits_for.is_empty() && self.waits_for.len() < waited.len() {
+            text.push_str(&format!("（还剩 {}）", wait_ids(&self.waits_for)));
+        }
+        if !line.is_empty() {
+            text.push('：');
+            text.push_str(line);
+        }
+        text
     }
 }

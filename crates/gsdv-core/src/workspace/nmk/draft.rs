@@ -185,7 +185,7 @@ impl WorkspaceRuntime {
                             state
                                 .blocks()
                                 .filter(|(_, change, block)| {
-                                    change.source_n == actor && block.waits_for.is_none()
+                                    change.source_n == actor && block.waits_for.is_empty()
                                 })
                                 .map(|(_, _, block)| block.id),
                         )
@@ -295,7 +295,7 @@ impl WorkspaceRuntime {
             .filter(|(_, change, block)| {
                 // A hold that came to wait for something after Enter is passed over too.
                 change.source_n == actor
-                    && block.waits_for.is_none()
+                    && block.waits_for.is_empty()
                     && candidate.ids.contains(&block.id)
             })
             .map(|(id, _, block)| (id.to_owned(), block.id))

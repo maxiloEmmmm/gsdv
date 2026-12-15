@@ -24,7 +24,7 @@
 - 标题以 `实测` 加一个空格（半角或全角）开头的 case 没有 Suite（`实测数据统计 case` 这种紧跟文字的不算）：交付前在运行中的系统上实际操作验证（方式自选），`result` 时逐个用 `--case NAME=passed` 或 `--case NAME=failed:原因` 报告结论（NAME 写 case 全名或 case ID）。漏报的 case 判 `missing`，报 failed 的判 failed，门槛都不通过；`run` 自测不覆盖实测 case。漏写或要改结论时，同样的文字带上新的 `--case` 再 `result` 一次（门槛还在跑时先等它的结论）。报告之后 case 的文字改了，结论作废（`missing`），重新验证再报。step 的 case 全是实测时门槛不调用 Makefile，不需要为它们写 Suite。
 - Suite 按 `"${GSDV_BIN:-gsdv}" nmk --help` 末尾的契约实现：变更所在仓库根 Makefile 的 `nmk-catalog` 列出 Suite 及其 case 全名 `<step>/<case>`；`nmk-run` 先校验 `NMK_SUITE` 等输入（非法时退出 2），跑完把每个 case 的最终结论打印成一个 JSON，日志走 stderr，证据写进 `NMK_OUTPUT_DIR`。多轮测量、benchmark 基线由项目自己判定。证据由 gsdv 保存到仓库外；项目代码和 Suite 定义照常进 Git。
 - 分支与目标分支冲突时，按消息解决标记并提交。仅与其他待验变更重叠时，gsdv 等待对方的裁定。
-- 当前变更必须等另一个变更（修复、前置部分）合入，或等一个还没答复的决策 dX 时，用 `depend FIX --change CHANGE --plan P`（FIX 写变更号或决策号），然后结束本轮。它生成一条阻塞项；FIX 合入目标分支时，或 dX 的答复由用户发出时，gsdv 自动放行一次，你会收到继续的通知，决策的答复正文就在通知里，它从此是本 plan 的规格依据（`spec.decisions`）；dX 被撤回时同样放行并说明「dX 已撤回」（用户也可以提前点 [继续]）。dX 已答复时 `depend` 被拒，拒绝原因里就是答复。
+- 当前变更必须等另一个变更（修复、前置部分）合入，或等一个还没答复的决策 dX 时，用 `depend FIX --change CHANGE --plan P`（FIX 写变更号或决策号），然后结束本轮。它生成一条阻塞项；FIX 合入目标分支时，或 dX 的答复由用户发出时，gsdv 自动放行一次，你会收到继续的通知，决策的答复正文就在通知里，它从此是本 plan 的规格依据（`spec.decisions`）；dX 被撤回时同样放行并说明「dX 已撤回」（用户也可以提前点 [继续]）。dX 已答复时 `depend` 被拒，拒绝原因里就是答复。要等几样时逐个 `depend`：它们加进同一条阻塞项，全部完成才放行，决策的答复都在放行通知里。
 - `depend` 之后结束本轮即可。等待期间别的 K 要 worktree 时，gsdv 可能收回你的 worktree：未提交的改动以 `wip (gsdv)` 提交在你的分支上，进程停下；放行后 gsdv 从分支重建 worktree、合入目标分支，你在重建的树里接着做。`result` 前清掉 wip 里不该交付的杂文件。
 - 新 plan 到来时，gsdv 把最新目标分支合入本分支，保留你的工作；文档改了目标分支时，从这个 plan 起合入新的目标分支。
 

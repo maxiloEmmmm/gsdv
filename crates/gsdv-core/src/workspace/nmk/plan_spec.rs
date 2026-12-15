@@ -292,8 +292,9 @@ impl WorkspaceRuntime {
         let waiting: Vec<&str> = change
             .blocks
             .iter()
-            .filter_map(|block| match &block.waits_for {
-                Some(WaitTarget::Decision(decision))
+            .flat_map(|block| &block.waits_for)
+            .filter_map(|target| match target {
+                WaitTarget::Decision(decision)
                     if state
                         .decisions
                         .get(decision)

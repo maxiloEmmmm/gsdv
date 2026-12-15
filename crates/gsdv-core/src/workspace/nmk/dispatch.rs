@@ -16,7 +16,7 @@ use super::draft::Action;
 use super::result::Handled;
 use super::spec::SpecActor;
 use super::*;
-use crate::nmk_block::WaitTarget;
+use crate::nmk_block::{Blocks, WaitTarget};
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{NmkDecisionKind, NmkTaskKind};
@@ -48,15 +48,75 @@ fn ask_n_form(actor: &str, plan: Option<u64>) -> Result<(), String> {
     }
 }
 
-/// What releases a hold waiting for `target`, for the `depend` / `block` replies (O-53).
-/// Example: Change("c7") -> "c7 lands"; Decision("d24") -> "the user sends the answer to d24 …".
-fn wait_event(target: &WaitTarget) -> String {
-    match target {
-        WaitTarget::Change(id) => format!("{id} lands"),
-        WaitTarget::Decision(id) => format!(
-            "the user sends the answer to {id} (it comes in the release note) or {id} is withdrawn"
-        ),
+/// What releases a hold waiting for `targets`, for the `depend` / `block` replies (O-53).
+/// Example: [Change("c7")] -> "c7 lands"; [Decision("d24")] -> "the user sends the answer to
+/// d24 …"; [c11, c13] -> "all of these happened: c11 lands; c13 lands".
+fn wait_event(targets: &[WaitTarget]) -> String {
+    let events: Vec<String> = targets
+        .iter()
+        .map(|target| match target {
+            WaitTarget::Change(id) => format!("{id} lands"),
+            WaitTarget::Decision(id) => format!(
+                "the user sends the answer to {id} (it comes in the release note) or {id} is withdrawn"
+            ),
+        })
+        .collect();
+    match events.as_slice() {
+        [one] => one.clone(),
+        _ => format!("all of these happened: {}", events.join("; ")),
     }
+}
+
+/// What M's `block` on `held` says it waits for: exactly one of `--wait` targets (each an open
+/// change or a pending decision, repeats dropped) or `--user` (no targets). Anything else is
+/// refused with what to do instead, naming the bad target; nothing is stored then.
+/// Example: (["c11", "c13"], false) -> Ok([Change("c11"), Change("c13")]); ([], true) -> Ok([]);
+/// ([], false) -> Err("block needs --wait … or --user …"); (["c3"], false) with c3 landed ->
+/// Err("--wait c3: c3 has already landed …"); (["k12"], false) -> Err("--wait k12: k12 is a K …").
+fn block_targets(
+    state: &crate::nmk_model::NmkState,
+    held: &str,
+    waits: &[String],
+    user: bool,
+) -> Result<Vec<WaitTarget>, String> {
+    const HOW: &str = "Give what it waits for with --wait (repeatable: an open change cN or a pending decision dN; gsdv releases it once all of them landed or were settled). A shared exclusive resource (a device, an environment) is queued with the project's lease entry, not a block. If only the user can clear it, use --user and write in REASON what the user must do. REASON is for people only; gsdv reads no IDs from it.";
+    match (waits.is_empty(), user) {
+        (true, false) => return Err(format!("block needs --wait or --user. {HOW}")),
+        (false, true) => {
+            return Err(format!("block takes --wait or --user, not both. {HOW}"));
+        }
+        _ => {}
+    }
+    let mut targets = Vec::new();
+    for id in waits {
+        if id == held {
+            return Err(format!(
+                "--wait {id}: a hold cannot wait for its own change. {HOW}"
+            ));
+        }
+        let target = match state.wait_target(id) {
+            Some(target) => target,
+            None if state.workers.contains_key(id) => {
+                let works = match state.active_assignment(id) {
+                    Some(change) => format!("its open change is {change} (--wait {change})"),
+                    None => "it has no open change".to_owned(),
+                };
+                return Err(format!(
+                    "--wait {id}: {id} is a K, not a change; {works}. {HOW}"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "--wait {id}: {}; nothing is left to wait for. {HOW}",
+                    state.wait_refusal(id)
+                ));
+            }
+        };
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    Ok(targets)
 }
 
 impl WorkspaceRuntime {
@@ -478,34 +538,46 @@ impl WorkspaceRuntime {
                 change_id,
                 reason,
                 worker,
+                waits,
+                user,
             } => {
                 // Validated by the ledger; the item itself is made like every other hold.
-                self.slots[index].data.nmk.check_block_work(
-                    actor,
-                    &change_id,
-                    worker.as_deref(),
-                    &reason,
-                )?;
+                let state = &self.slots[index].data.nmk;
+                state.check_block_work(actor, &change_id, worker.as_deref(), &reason)?;
+                // `--wait` targets wait like `depend`: gsdv continues the hold once the last one
+                // landed or was settled (O-53); `--user` is the user's. A re-block replaces the
+                // hold wholly.
+                let targets = block_targets(state, &change_id, &waits, user)?;
                 let agent = worker.unwrap_or_else(|| actor.to_owned());
                 let action = crate::nmk_block::BlockedAction::Work {
                     agent: agent.clone(),
                 };
-                // A reason naming one open change ("等 c13 合入") or one pending decision ("等 d24
-                // 的结论") waits for it like `depend`: gsdv continues the hold once that change
-                // lands or that decision is settled (O-53).
-                let state = &self.slots[index].data.nmk;
-                let waits = crate::nmk_block::named_wait(&reason, &change_id, |word| {
-                    state.wait_target(word)
-                });
-                self.nmk_hold_waiting(index, &change_id, action, reason.trim(), waits.clone());
-                let next = match &waits {
-                    Some(target) => format!(
-                        "The change's N shows it as blocked; gsdv releases it once {} (or the user earlier).",
-                        wait_event(target)
-                    ),
-                    None => "The change's N shows it as blocked; only the user releases it (name the change or decision it waits for, e.g. 等 c13 合入 / 等 d24 的结论, and gsdv releases it once that lands or is answered).".to_owned(),
+                self.nmk_hold_waiting(
+                    index,
+                    &change_id,
+                    action.clone(),
+                    reason.trim(),
+                    super::block::HoldWait::Set(targets, user),
+                );
+                let waits = self.slots[index]
+                    .data
+                    .nmk
+                    .changes
+                    .get(&change_id)
+                    .and_then(|change| change.blocks.held(&action))
+                    .map(|block| block.waits_for.clone())
+                    .unwrap_or_default();
+                let next = if waits.is_empty() {
+                    "It is in the change's N's pending list as what the user must do; it is released when the user clicks [Continue] there or types done in that N.".to_owned()
+                } else {
+                    format!(
+                        "gsdv releases it once {} (the user may continue it earlier); it is not in the N's pending list.",
+                        wait_event(&waits)
+                    )
                 };
-                Ok(json!({"change_id":change_id,"held":agent,"waits_for":waits,"next":next}))
+                Ok(
+                    json!({"change_id":change_id,"held":agent,"waits_for":waits,"user":user,"next":next}),
+                )
             }
             Command::Tell {
                 to,
@@ -546,20 +618,35 @@ impl WorkspaceRuntime {
                 let target = state
                     .wait_target(&fix)
                     .ok_or_else(|| state.wait_refusal(&fix))?;
-                // 「等 d28 答复」 / 「等 c32 合入」: what it waits for leads (O-60).
-                let reason = crate::nmk_block::wait_reason(&target);
-                state.check_block_work(&manager, &change_id, Some(actor), &reason)?;
-                // A hold that names what it waits for: gsdv continues it once the fix lands
-                // (O-25) or the decision is settled (O-53); the user can still continue it earlier.
                 let action = crate::nmk_block::BlockedAction::Work {
                     agent: actor.to_owned(),
                 };
-                self.nmk_hold_waiting(index, &change_id, action, &reason, Some(target.clone()));
+                state.check_block_work(&manager, &change_id, Some(actor), &fix)?;
+                // A hold on its targets (no reason text: 「等 d28 答复」 leads its label, O-60); a
+                // second `depend` on the same held work adds to them. gsdv continues it once the
+                // last fix landed (O-25) or decision was settled (O-53).
+                self.nmk_hold_waiting(
+                    index,
+                    &change_id,
+                    action.clone(),
+                    "",
+                    super::block::HoldWait::Add(target),
+                );
+                let (reason, waits) = self.slots[index]
+                    .data
+                    .nmk
+                    .changes
+                    .get(&change_id)
+                    .and_then(|change| change.blocks.held(&action))
+                    .map(|block| (block.reason_line(), block.waits_for.clone()))
+                    .unwrap_or_default();
                 let next = format!(
                     "End this turn; gsdv continues your work once {} (or the user continues it earlier).",
-                    wait_event(&target)
+                    wait_event(&waits)
                 );
-                Ok(json!({"change_id": change_id, "held": actor, "reason": reason, "next": next}))
+                Ok(
+                    json!({"change_id": change_id, "held": actor, "reason": reason, "waits_for": waits, "next": next}),
+                )
             }
             Command::Run { change_id, plan } => {
                 return self.nmk_probe_suite(index, actor, &change_id, plan);

@@ -58,8 +58,8 @@ pub struct Block {
     pub reason: String,
     /// 首次产生的时间（Unix 毫秒）。
     pub since: u64,
-    /// 在等的变更或决策号（`depend` / M 的 `block … 等 X`），例：`Some("d28")`。
-    pub waits: Option<String>,
+    /// 还在等的变更或决策号（`depend` / M 的 `block --wait`），例：`["c11", "c13"]`。
+    pub waits: Vec<String>,
 }
 
 /// 还没送达的一条交接（工作区 N 交给某节点的 N，2.12）：它的 N 还没打开过（O-56）。
@@ -228,14 +228,18 @@ impl Ledger {
 }
 
 /// 一个阻塞项的摘要；在等变更 / 决策的以「等 X」开头（O-60）。
-/// 例：Land "前置未完成：a\n…" -> `Block{action: Land, reason: "前置未完成：a", waits: None}`；
-/// `depend d28` -> `reason: "等 d28 答复", waits: Some("d28")`。
+/// 例：Land "前置未完成：a\n…" -> `Block{action: Land, reason: "前置未完成：a", waits: []}`；
+/// `depend d28` -> `reason: "等 d28 答复", waits: ["d28"]`。
 fn block(item: &NmkBlock) -> Block {
     Block {
         action: item.action.clone(),
         reason: item.reason_line(),
         since: item.since,
-        waits: item.waits_for.as_ref().map(|target| target.id().to_owned()),
+        waits: item
+            .waits_for
+            .iter()
+            .map(|target| target.id().to_owned())
+            .collect(),
     }
 }
 

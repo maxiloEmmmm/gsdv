@@ -110,6 +110,9 @@ pub enum NmkEvent {
     Request,
     /// gsdv continued a hold once by itself after the event it waited for (O-16 / O-25).
     AutoContinue,
+    /// One target of a hold that waits for several was done; the hold stays with the rest
+    /// (change, block, done, left).
+    WaitDone,
     /// A provider failed an agent's turn; its messages are re-delivered after a backoff (O-21).
     ProviderRetry,
     /// A provider failed an N's own turn (nothing of gsdv's in it): nothing is re-sent, the
@@ -194,6 +197,7 @@ impl NmkEvent {
             Self::Report => "report",
             Self::Request => "request",
             Self::AutoContinue => "auto_continue",
+            Self::WaitDone => "wait_done",
             Self::ProviderRetry => "provider_retry",
             Self::ProviderFailed => "provider_failed",
             Self::TurnCheck => "turn_check",
