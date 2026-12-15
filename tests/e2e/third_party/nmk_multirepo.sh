@@ -9,6 +9,10 @@
 # A. Agents 视图与 NMK 解耦（先跑的独立 gsdv，NMK_MR_ONLY=agent 只跑这段、=main 跳过）：从未需要 NMK 时
 #    没有 M、没有规格检出；没有 ok 时 submit 被拒；git 过旧时 submit 报「NMK 无法启动」、界面提示、视图仍是
 #    Agents；换回可用 git 后同一轮 submit 成功，M 按需拉起并派工；进出 N:M:K 视图不停止在跑的 K。
+# X. 同意图跨仓库的混入检查（独立 gsdv，自建 alpha / beta 两个仓库，NMK_MR_ONLY=xrepo 只跑这段）：同一意图
+#    的 step 在两个仓库里分支同名（nmk/main-shared-x）；alpha 的变更有 worktree 并提交，beta 的变更排队等
+#    worktree（还没有车道）时，alpha 的 result 照常进门槛，不把 beta 的同名分支当成混入；同一仓库里分支真的
+#    合进另一个变更的提交时仍被拒。
 # 0. 台账为空：N:M:K 视图加载完规格检出、git 检查结束后 M 不启动。
 # 6. 普通 agent（主 Agent 终端，桩 provider 当 Claude）：没有 ok 时 `gsdv spec add-step|submit` 被拒；
 #    用户在该终端（经典视图）输入 ok 回车、UserPromptSubmit hook 带上原文后，add-step 新 step 进该仓库
@@ -529,7 +533,7 @@ begin
   #    不启动任何东西；普通 agent 没有 ok 时 submit 被拒；git 过旧时 submit 报「NMK 无法启动」、界面提示、
   #    视图仍是 Agents；换回可用 git 后同一轮 submit 成功，M 被按需拉起、派工启动 K；进出 N:M:K
   #    视图不停止在跑的 K，回到 Agents 后 K 仍收到消息。
-  unless %w[main parts r8].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main parts r8 xrepo].include?(ENV['NMK_MR_ONLY'])
     aroot = File.join(@tmp, 'a')
     aws = File.join(aroot, 'aws')
     @log = File.join(aroot, 'providers')
@@ -637,6 +641,101 @@ begin
     system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'agent'
+  end
+
+  # X. 同意图跨仓库（独立 gsdv，自建 alpha / beta，NMK_MR_ONLY=xrepo 只跑这段）：变更的仓库取自它的节点，
+  #    不取车道（车道在有 worktree 时才有）。最多 2 个 worktree：alpha 的 as0001、as0002 先占满，beta 的
+  #    bs0001 排队（有分支名、没有车道）。as0001 的 result 进门槛（以前把 bs0001 的同名分支在 alpha 里解析成
+  #    as0001 自己的分支，报「contains commit … of <bs0001 的变更>」）；as0002 合进 as0001 的分支后被拒。
+  unless %w[main agent parts r8].include?(ENV['NMK_MR_ONLY'])
+    xroot = File.join(@tmp, 'x')
+    xws = File.join(xroot, 'xws')
+    @log = File.join(xroot, 'providers')
+    @store = File.join(xroot, 'store', 'store.json')
+    @home = File.join(xroot, 'home')
+    @binary = File.join(xroot, 'gsdv')
+    xbin = File.join(xroot, 'bin')
+    FileUtils.mkdir_p([xws, @log, File.dirname(@store), @home, xbin], mode: 0o700)
+    abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+    system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+    %w[codex claude].each { |name| File.symlink(fixture, File.join(xbin, name)) }
+    File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = MR Fixture\n\temail = mr@example.test\n")
+    # 一个带验证 case 的 step；两个仓库的 task 都写同一个意图，于是分支同名（2.9）。
+    xstep = ->(id) { "## [ ]#{id} Step #{id}\nWork of #{id}.\n\n### 需要验证如下\n#### Check #{id} case {#c#{id[-3..]}}\n\n" }
+    xrepo = lambda do |name, root_id, steps|
+      dir = File.join(xws, name)
+      folder = File.join(dir, 'gsdv-spec', 'ps', 'px01.core')
+      FileUtils.mkdir_p(folder)
+      File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{name}\n\n目标分支：main\n")
+      File.write(File.join(folder, 'root.md'), "# core\n\nProject.\n")
+      File.write(File.join(folder, 'tx01.task-share.md'), "# share\n\n意图：shared-x\n\n#{steps.map(&xstep).join}")
+      File.write(File.join(dir, 'Makefile'), makefile)
+      File.write(File.join(dir, 'suite.rb'), suite)
+      git(dir, 'init', '-q', '-b', 'main')
+      git(dir, 'add', '-A')
+      git(dir, 'commit', '-q', '-m', 'fixture')
+      dir
+    end
+    xrepo.('alpha', 'a1r1', %w[as0001 as0002])
+    xrepo.('beta', 'b1r1', %w[bs0001])
+    File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                        nmk_defaults: {agent: 'codex'},
+                        workspaces: [{path: xws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}}}]}.to_json)
+    xenv = ['env', '-i', "HOME=#{@home}", "PATH=#{xbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{xroot}",
+            "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+            'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'NMK_FIXTURE_PLAIN_TURNS=1', 'GSDV_NMK_TICK_MS=200',
+            'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=2']
+    tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', xws, '-s', 'nmk',
+         "exec #{Shellwords.join([*xenv, @binary, 'tui', '--fps', '30', '--agent=claude'])}")
+    xplain_file = File.join(@log, 'plain.json')
+    xplain = until_true('plain agent did not start') { JSON.parse(File.read(xplain_file)) if File.size?(xplain_file) }
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', 'ok')
+    tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+    @nmk_dir = until_true('journal folder missing') do
+      Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
+    end
+    until_true('ok not confirmed') { journal.find { |row| row['ev'] == 'spec_ok' && row['confirmed'] } }
+    xchanges = {'as0001' => 'alpha#as0001', 'as0002' => 'alpha#as0002', 'bs0001' => 'beta#bs0001'}
+               .transform_values { |target| spec_ok(xplain, 'submit', target, "Implement #{target}").fetch('change_id') }
+    xm1 = identity('m1')
+    xk = {} # K of each step, e.g. {'as0001' => 'k1'}; a K starts only once it has a worktree.
+    xtree = ->(step) { registry.dig('worktrees', xk[step], 'path') }
+    xdispatch = lambda do |step|
+      reply = cli(xm1, 'dispatch', xchanges[step], "Implement #{step}", '--plan', '0', '--new')
+      xk[step] = reply.fetch('worker_id')
+      reply.fetch('branch')
+    end
+    # alpha 的两个先占满 2 个 worktree；第二个同意图变更在 alpha 里得到 -<stepid>。
+    {'as0001' => 'nmk/main-shared-x', 'as0002' => 'nmk/main-shared-x-as0002'}.each do |step, name|
+      branch = xdispatch.(step)
+      fail("#{step} branch #{branch}, expected #{name}") unless branch == name
+      until_true("#{step} has no worktree") { xtree.(step) && File.directory?(xtree.(step)) }
+      until_true("#{step} has no lane") { registry.dig('changes', xchanges[step], 'base') == {'repo' => 'alpha', 'branch' => 'main'} }
+    end
+    # beta 的 bs0001：同一个分支名，排队等 worktree，没有车道。
+    branch = xdispatch.('bs0001')
+    fail("bs0001 branch #{branch}, expected nmk/main-shared-x") unless branch == 'nmk/main-shared-x'
+    until_true('bs0001 branch not in the ledger') { registry.dig('changes', xchanges['bs0001'], 'branches')&.values == ['nmk/main-shared-x'] }
+    sleep 1
+    queued = registry
+    fail("bs0001 got a lane: #{queued.dig('changes', xchanges['bs0001'], 'base')}") if queued.dig('changes', xchanges['bs0001'], 'base')
+    fail('bs0001 got a worktree') if queued.dig('worktrees', xk['bs0001'])
+    # as0001 提交并交付：beta 的同名分支不参与 alpha 的混入检查，result 进门槛。
+    deliver(identity(xk['as0001']), xchanges['as0001'], 'as0001.txt')
+    fail('bs0001 got a lane before as0001 delivered') if registry.dig('changes', xchanges['bs0001'], 'base')
+    puts "PASS same intent across repositories: #{xchanges['as0001']} (alpha) delivers on nmk/main-shared-x while #{xchanges['bs0001']} (beta, queued, no lane) holds the same name"
+    # 对照：同一仓库里 as0002 的分支合进了 as0001 的提交 -> 仍被拒。
+    ctree = xtree.('as0002')
+    git(ctree, 'merge', '-q', '--no-edit', 'nmk/main-shared-x')
+    File.write(File.join(ctree, 'as0002.txt'), "as0002 work\n")
+    git(ctree, 'add', '--', 'as0002.txt')
+    git(ctree, 'commit', '-q', '-m', 'as0002 work')
+    err = rejected(identity(xk['as0002']), "of #{xchanges['as0001']} (nmk/main-shared-x)", 'result', xchanges['as0002'], 'done', '--plan', '0')
+    fail("refusal: #{err}") unless err.include?('contains commit')
+    puts "PASS same repository: #{xchanges['as0002']}'s branch carrying #{xchanges['as0001']}'s commit is still refused"
+    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    @nmk_dir = nil
+    exit if ENV['NMK_MR_ONLY'] == 'xrepo'
   end
 
   # O-44（orbit 01:20:39 ner8「开始全部，四个都提交开发」）：协同 task 的 N 在用户开启的一轮里跑

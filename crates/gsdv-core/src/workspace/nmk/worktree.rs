@@ -208,7 +208,12 @@ impl WorkspaceRuntime {
                         .and_then(|at| facts.graph.intent(at))
                         .map(str::to_owned);
                     let step = node.id.rsplit('-').next().unwrap_or_default();
-                    let taken = self.nmk_repo_branches(index, &node.repo, change_id);
+                    let taken: Vec<String> = self
+                        .nmk_repo_branches(index, &node.repo)
+                        .into_iter()
+                        .filter(|(change, _, _)| *change != change_id)
+                        .map(|(_, _, branch)| branch.to_owned())
+                        .collect();
                     nmk_branch::name(intent.as_deref(), &lane.branch, step, change_id, &taken)
                 }
                 _ => nmk_branch::name(None, "", "", change_id, &[]),
@@ -221,30 +226,6 @@ impl WorkspaceRuntime {
             .branches
             .insert(worker.to_owned(), name.clone());
         Some(name)
-    }
-
-    /// Branches of the other in-flight changes in one repository, e.g. svc/a -> ["nmk/main-x"].
-    fn nmk_repo_branches(&self, index: usize, repo: &Path, except: &str) -> Vec<String> {
-        let state = &self.slots[index].data.nmk;
-        state
-            .changes
-            .iter()
-            .filter(|(id, change)| {
-                id.as_str() != except && (!change.accepted() || state.landing(id))
-            })
-            .filter(|(_, change)| {
-                let repo_of = change
-                    .base
-                    .as_ref()
-                    .map(|base| base.repo.clone())
-                    .or_else(|| {
-                        self.nmk_requirement(index, change.target())
-                            .map(|node| node.repo.clone())
-                    });
-                repo_of.as_deref() == Some(repo)
-            })
-            .flat_map(|(_, change)| change.branches.values().cloned())
-            .collect()
     }
 
     /// Worktrees that exist or are being created, e.g. 2 installed + 1 preparing -> 3.
