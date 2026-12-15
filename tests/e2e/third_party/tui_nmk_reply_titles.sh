@@ -117,7 +117,7 @@ begin
   changes = sources.to_h do |id, source|
     [id, {source_n: source, manager: 'm1', kind: 'development', text: "work #{id}", workers: [], results: {}, reviews: []}]
   end
-  decisions = sources.to_h.with_index do |(id, source), index|
+  decisions = sources.each_with_index.to_h do |(id, source), index|
     ["d#{index + 1}", {source_n: source, manager: 'm1', change_id: id, question: "Question #{index + 1}?", answer: nil}]
   end
   nmk = {enabled: true, managers: {m1: 'M1'}, changes: changes, decisions: decisions}
@@ -126,7 +126,7 @@ begin
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{store}", "NMK_FIXTURE_DIR=#{log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color']
   command = Shellwords.join([*env, binary, 'tui', '--fps', '30'])
-  tmux('new-session', '-d', '-x', '200', '-y', '48', '-c', workspace, '-s', 'rt', "exec #{command}")
+  tmux('new-session', '-d', '-x', '200', '-y', '72', '-c', workspace, '-s', 'rt', "exec #{command}")
   until_true('NMK view did not open') do
     text = screen
     tmux('send-keys', '-t', 'rt:0.0', 'F8') if text.include?('[Ctrl+Q]') && !text.include?('Awaiting reply')
@@ -170,7 +170,7 @@ begin
 
   # 3. Narrow terminal: keep the end of the long title.
   hover(150, 3)
-  tmux('resize-window', '-t', 'rt', '-x', '80', '-y', '48')
+  tmux('resize-window', '-t', 'rt', '-x', '80', '-y', '72')
   cut = until_true('long title not cut at its start') do
     found = reply_rows(screen).find { |_, text| text.start_with?('…') && long.end_with?(text.delete_prefix('…')) }
     found if found && found[1].length > 3
