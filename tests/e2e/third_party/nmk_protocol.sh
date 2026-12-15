@@ -1139,7 +1139,7 @@ def round7(tmp, binary)
   shown('[Ctrl+Q]')
   # The project N's reply count includes c90 once the restarted gsdv projected the workflow.
   until_true('restarted gsdv did not load the workflow') do
-    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('Root / desktop') && line.match?(/\s2│/) }
+    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.match?(%r{(?:\A|[\s/])desktop\s+2│}) }
   end
   sleep 1
   abort "an old --node change moved: #{registry.dig('changes', 'c90')}" unless registry.dig('changes', 'c90', 'source_n') == project_n

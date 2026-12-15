@@ -69,11 +69,23 @@ def reply(*args)
   result
 end
 
+# The reply tab of the only pending N: its title is the node name alone, then the count.
+# Example: "Search project        5│…".
+REPLY_TAB = /(?:\A|[\s│])Search project\s+\d+│/
+
+# Wait for the reply tab and click its title. Example: click_reply -> opens the source N.
+def click_reply
+  frame = until_true('missing the Search project reply tab') { text = screen; text if text.lines.any? { |row| row.match?(REPLY_TAB) } }
+  line, y = frame.lines.each_with_index.find { |row, _| row.match?(REPLY_TAB) }
+  x = line.index('Search project') + 3
+  tmux('send-keys','-l','-t',@target,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
+end
+
 # Drive the lower panel and verify questions stay attached to the same native session.
 def verify_reply_panel
-  first = shown('search / Search project')
+  first = until_true('missing the Search project reply tab') { text = screen; text if text.lines.any? { |row| row.match?(REPLY_TAB) } }
   split = first.lines.index { |row| row.match?(/─{20,}│/) }
-  tab = first.lines.index { |row| row.include?('search / Search project') }
+  tab = first.lines.index { |row| row.match?(REPLY_TAB) }
   abort 'reply list must occupy the lower left half' unless split && tab > split && (split - first.lines.length / 2).abs <= 2 && first.lines[split].count('─') < 70
   abort 'reply source started before the tab was opened' if registry.dig('sessions', @reply_node)
   until_true('fixture managers did not initialize their provider store') do
@@ -92,7 +104,7 @@ def verify_reply_panel
     tmux('send-keys','-l','-t',@target,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
     shown('Requirements')
   end
-  click('search / Search project')
+  click_reply
   shown('d9  Keep the search order?')
   shown('Search project  ·  codex')
   n_session = until_true('source N did not register') { registry.dig('sessions', @reply_node, 'codex') }
@@ -119,14 +131,14 @@ def verify_reply_panel
   key('F7')
   until_true('closing the terminal must keep the reply tab') do
     frame = screen
-    frame.include?('search / Search project') && !frame.include?('Draft survives closing the reply')
+    frame.lines.any? { |row| row.match?(REPLY_TAB) } && !frame.include?('Draft survives closing the reply')
   end
-  click('search / Search project')
+  click_reply
   shown('Draft survives closing the reply')
   key('C-u')
   reply('answer','d9','Keep the original sort order.')
   second = shown('d10  Remember the query?')
-  abort 'first reply did not decrement the tab' unless second.lines.any? { |row| row.match?(/search \/ Search project\s+4│/) }
+  abort 'first reply did not decrement the tab' unless second.lines.any? { |row| row.match?(/(?:\A|[\s│])Search project\s+4│/) }
   abort 'source N was restarted between decisions' unless registry.dig('sessions',@reply_node,'codex') == n_session
   reply('answer','d10','Remember the last query.')
   shown('d11  Use a shortcut?')
@@ -489,7 +501,7 @@ begin
     key('Enter')
     until_true('next-launch default was not saved') { JSON.parse(File.read(@store)).dig('nmk_defaults','provider') == 'next' }
     # The pending list covers the manager tabs until the user answers it: accept c1 in its N.
-    click('search / Search project')
+    click_reply
     # Type `done` only after the source N finished its opening digest turn.
     until_true('source N did not finish its opening turn', 60) do
       registry.dig('sessions', @reply_node, 'codex') && screen.include?('Worked for')

@@ -415,6 +415,8 @@ impl NmkTui {
             notify,
             busy_frame,
         );
+        // The full path of a hovered reply title covers the graph and terminals.
+        self.tabs.draw_tip(frame, area);
         if let Some(notice) = self.notice
             && area.height > 0
         {
@@ -582,6 +584,12 @@ impl NmkTui {
                 ),
             )));
         }
+    }
+
+    /// Follow the pointer over reply titles; None when it is outside the NMK view or under an
+    /// overlay. Returns true when the full-path tip changes. Example: onto "a / … / s" -> true.
+    pub(super) fn hover(&mut self, pointer: Option<(u16, u16)>) -> bool {
+        self.tabs.hover_at(pointer)
     }
 
     /// Route pointer input by viewport, e.g. clicking M focuses M while the lower N remains open.

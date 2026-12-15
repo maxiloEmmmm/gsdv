@@ -3756,6 +3756,10 @@ impl TuiState {
             } else if self.output_hover.take().is_some() {
                 self.dirty = true;
             }
+            // A reply title's full-path tip follows the pointer and goes when it leaves.
+            let over = (app.ctl.top_input_layer().is_none() && app.tui_nmk_active())
+                .then_some((event.column, event.row));
+            self.dirty |= self.nmk.hover(over);
         }
         if matches!(
             app.tui_layer(),
