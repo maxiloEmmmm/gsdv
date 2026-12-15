@@ -469,6 +469,10 @@ pub struct NmkDelivery {
     /// message says why.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conflict: bool,
+    /// The K's verdicts on the step's 实测 cases that passed its gate; a landing Suite rerun
+    /// judges those cases by them, e.g. {"marjie/r4p2": passed}.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reported: BTreeMap<String, crate::nmk_contract::Reported>,
 }
 
 /// Where a worker's delivered branch stands: trial worktree, then trunk.

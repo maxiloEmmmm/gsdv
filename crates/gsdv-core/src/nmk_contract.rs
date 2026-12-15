@@ -107,14 +107,102 @@ pub struct CaseResult {
     pub target: Option<String>,
 }
 
-/// Outcome the project reports for one case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// Outcome the project (or, for a 实测 case, the K) reports for one case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     /// The case held.
     Passed,
     /// The case did not hold.
     Failed,
+}
+
+/// The K's verdict on one 实测 case from `result --case NAME=passed|failed[:reason]`,
+/// e.g. `failed:刷新后状态丢失`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reported {
+    /// Passed or failed.
+    pub status: Status,
+    /// The K's reason or note, e.g. "刷新后状态丢失".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+impl Reported {
+    /// Parse one `--case` value into (name as written, verdict).
+    /// Example: "r4p2=failed:刷新后状态丢失" -> ("r4p2", Failed "刷新后状态丢失"); "r4p2=ok" -> Err.
+    pub fn parse(value: &str) -> Result<(String, Self), String> {
+        let (name, verdict) = value
+            .split_once('=')
+            .filter(|(name, _)| !name.trim().is_empty())
+            .ok_or_else(|| format!("--case {value:?}: expected NAME=passed|failed[:reason]"))?;
+        let (status, detail) = verdict.split_once(':').unwrap_or((verdict, ""));
+        let status = match status.trim() {
+            "passed" => Status::Passed,
+            "failed" => Status::Failed,
+            other => {
+                return Err(format!(
+                    "--case {value:?}: verdict {other:?} is not passed or failed"
+                ));
+            }
+        };
+        Ok((
+            name.trim().to_owned(),
+            Self {
+                status,
+                detail: detail.trim().to_owned(),
+            },
+        ))
+    }
+}
+
+/// Map the K's `--case` names onto the step's 实测 cases: a name is the case full name
+/// `<step>/<id>` or its bare ID. Unknown, Suite-judged or repeated cases are refused.
+/// Example: step marjie with 实测 r4p2, [("r4p2", passed)] -> {"marjie/r4p2": passed};
+/// [("marjie/k3f9", passed)] for a Suite case -> Err("… is not a 实测 case …").
+pub fn resolve_reported(
+    cases: &[Case],
+    step: &str,
+    raw: &[(String, Reported)],
+) -> Result<BTreeMap<String, Reported>, String> {
+    let expected = || {
+        let names = cases
+            .iter()
+            .filter(|case| case.reported)
+            .map(|case| case.name.as_str())
+            .collect::<Vec<_>>();
+        if names.is_empty() {
+            "the step has no 实测 cases".to_owned()
+        } else {
+            format!("the step's 实测 cases: {}", names.join(", "))
+        }
+    };
+    let mut resolved = BTreeMap::new();
+    for (name, verdict) in raw {
+        let full = if name.contains('/') {
+            name.clone()
+        } else {
+            format!("{step}/{name}")
+        };
+        let case = cases.iter().find(|case| case.name == full).ok_or_else(|| {
+            format!(
+                "--case {name}: step {step} has no such case; {}",
+                expected()
+            )
+        })?;
+        if !case.reported {
+            return Err(format!(
+                "--case {name}: {} is not a 实测 case (its title does not start with `实测 `), so its Suite judges it; {}",
+                case.name,
+                expected()
+            ));
+        }
+        if resolved.insert(full, verdict.clone()).is_some() {
+            return Err(format!("--case {name}: {} is reported twice", case.name));
+        }
+    }
+    Ok(resolved)
 }
 
 /// A case, suite gate, or infrastructure verdict.
@@ -125,7 +213,7 @@ pub enum Verdict {
     Passed,
     /// A case or target failed, or the Suite broke the contract.
     Failed,
-    /// No Suite in the Catalog declares the case.
+    /// No Suite in the Catalog declares the case, or the K reported no verdict for a 实测 case.
     Missing,
     /// The environment did not let the run produce a result.
     Invalid,
@@ -206,9 +294,15 @@ impl Catalog {
     }
 }
 
-/// Judge every step case against the results of the Suites that declare it.
-/// Example: a case no Suite declares -> Missing; a benchmark with another target -> Failed.
-pub fn judge(cases: &[Case], runs: &[(&Suite, RunResult)]) -> Report {
+/// Judge every step case: a 实测 case by the K's verdict in `reported` (keyed by full name),
+/// any other case against the results of the Suites that declare it.
+/// Example: a case no Suite declares -> Missing; a benchmark with another target -> Failed;
+/// a 实测 case reported `failed:x` -> Failed "x"; an unreported 实测 case -> Missing.
+pub fn judge(
+    cases: &[Case],
+    runs: &[(&Suite, RunResult)],
+    reported: &BTreeMap<String, Reported>,
+) -> Report {
     let mut report = Report {
         verdict: Verdict::Passed,
         cases: BTreeMap::new(),
@@ -220,15 +314,19 @@ pub fn judge(cases: &[Case], runs: &[(&Suite, RunResult)]) -> Report {
         return report;
     }
     for case in cases {
-        let assessment = match runs
-            .iter()
-            .find(|(suite, _)| suite.cases.contains(&case.name))
-        {
-            Some((suite, result)) => assess(case, suite, result),
-            None => CaseReport {
-                verdict: Verdict::Missing,
-                detail: "no Suite in the Catalog declares this case".into(),
-            },
+        let assessment = if case.reported {
+            assess_reported(reported.get(&case.name))
+        } else {
+            match runs
+                .iter()
+                .find(|(suite, _)| suite.cases.contains(&case.name))
+            {
+                Some((suite, result)) => assess(case, suite, result),
+                None => CaseReport {
+                    verdict: Verdict::Missing,
+                    detail: "no Suite in the Catalog declares this case".into(),
+                },
+            }
         };
         // Failed outranks Missing, which outranks Passed.
         if report.verdict == Verdict::Passed || assessment.verdict == Verdict::Failed {
@@ -237,6 +335,23 @@ pub fn judge(cases: &[Case], runs: &[(&Suite, RunResult)]) -> Report {
         report.cases.insert(case.name.clone(), assessment);
     }
     report
+}
+
+/// Judge a 实测 case by the K's verdict, e.g. Some(failed "x") -> Failed "x"; None -> Missing.
+fn assess_reported(verdict: Option<&Reported>) -> CaseReport {
+    match verdict {
+        Some(verdict) => CaseReport {
+            verdict: match verdict.status {
+                Status::Passed => Verdict::Passed,
+                Status::Failed => Verdict::Failed,
+            },
+            detail: verdict.detail.clone(),
+        },
+        None => CaseReport {
+            verdict: Verdict::Missing,
+            detail: "the K did not report a verdict for this 实测 case".into(),
+        },
+    }
 }
 
 /// Judge one declared case, e.g. a passed benchmark reporting "p95 ≤ 500ms" for "p95 ≤ 300ms" -> Failed.

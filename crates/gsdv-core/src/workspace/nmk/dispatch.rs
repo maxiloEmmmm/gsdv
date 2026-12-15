@@ -564,9 +564,10 @@ impl WorkspaceRuntime {
                 change_id,
                 text,
                 plan,
+                cases,
             } => {
                 return Ok(
-                    match self.nmk_result(index, actor, &change_id, &text, plan)? {
+                    match self.nmk_result(index, actor, &change_id, &text, plan, cases)? {
                         Some(begin) => Handled::Check(req.workspace.clone(), begin),
                         None => {
                             Handled::Now(Ok(json!({"change_id": change_id, "duplicate": true})))
