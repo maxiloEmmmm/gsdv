@@ -1,15 +1,19 @@
 #!/bin/sh
 # NMK reply titles in the TUI: two clones (repos/zettos-task, repos/thumb-assets) with the same
 # project and task names each have a pending decision on the same-named step "解析配置", another
-# pair differs only at the task (task-api / task-app), and one step is unique. Private tmux server,
-# stub providers (nmk_provider.rb), isolated HOME / GSDV_STORE_PATH.
+# pair differs only at the task (task-api / task-app), one step is unique, one step's label holds
+# " / " ("输入 / 输出格式"), and the workspace directory is named like the repo "thumb-assets",
+# whose repo N also has a pending decision. Private tmux server, stub providers (nmk_provider.rb),
+# isolated HOME / GSDV_STORE_PATH.
 #
 # Proves (each prints PASS):
 # 1. The lone step shows just its node name; the pair across repos shows "repo / … / 解析配置";
-#    the pair across tasks shows "task-api / 验收用例" and "task-app / 验收用例".
+#    the pair across tasks shows "task-api / 验收用例" and "task-app / 验收用例"; the label
+#    "输入 / 输出格式" stays whole (titles come from the tree's labels, not the split path); the
+#    workspace N reads "Workspace thumb-assets" as on the tree, apart from the repo N "thumb-assets".
 # 2. Moving the mouse onto an abbreviated title paints a box with the full path
 #    ("zettos-task / task重构 / task-api / 解析配置"); moving it away removes the box; the
-#    workspace N, whose title is its whole path ("ws"), shows no box.
+#    workspace N, whose title is its whole name ("Workspace thumb-assets"), shows no box.
 # 3. In a narrow terminal the long lone title keeps its end after "…", and hovering it shows the
 #    whole name.
 # Example: sh tests/e2e/third_party/tui_nmk_reply_titles.sh [gsdv binary]
@@ -78,7 +82,8 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @socket = "gsdv-reply-titles-#{Process.pid}"
 begin
   root = File.join(@tmp, 'r')
-  workspace = File.join(root, 'ws')
+  # Named like the repo repos/thumb-assets: the workspace N and that repo N must read apart.
+  workspace = File.join(root, 'thumb-assets')
   log = File.join(root, 'providers')
   store = File.join(root, 'store', 'store.json')
   @home = File.join(root, 'home')
@@ -87,6 +92,7 @@ begin
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = RT Fixture\n\temail = rt@example.test\n")
   long = '断点续传校验并重新生成全部缩略图'
+  slashed = '输入 / 输出格式'
   # One repository with project a1b2.task重构 and the given task files, committed on main.
   # Example: spec_repo.('repos/zettos-task', 'zt01', {'c3d4.task-task-api.md' => text}).
   spec_repo = lambda do |rel, root_id, tasks|
@@ -102,7 +108,7 @@ begin
   end
   spec_repo.('repos/zettos-task', 'zt01',
              'c3d4.task-task-api.md' => "## [ ]aaaa01 解析配置\n说明。\n\n## [ ]aaaa02 验收用例\n说明。\n",
-             'e5f6.task-task-app.md' => "## [ ]aaaa03 验收用例\n说明。\n")
+             'e5f6.task-task-app.md' => "## [ ]aaaa03 验收用例\n说明。\n\n## [ ]aaaa04 #{slashed}\n说明。\n")
   spec_repo.('repos/thumb-assets', 'ta01',
              'c3d4.task-task-api.md' => "## [ ]bbbb01 解析配置\n说明。\n\n## [ ]bbbb02 #{long}\n说明。\n")
   n = ->(rel, repo, task, step) { "n-#{Xxh3.hex(rel)}-#{repo}-a1b2-#{task}-#{step}" }
@@ -112,7 +118,9 @@ begin
     'c3' => n.('repos/zettos-task', 'zt01', 'c3d4', 'aaaa02'),
     'c4' => n.('repos/zettos-task', 'zt01', 'e5f6', 'aaaa03'),
     'c5' => n.('repos/thumb-assets', 'ta01', 'c3d4', 'bbbb02'),
-    'c6' => 'n-ws'
+    'c6' => 'n-ws',
+    'c7' => n.('repos/zettos-task', 'zt01', 'e5f6', 'aaaa04'),
+    'c8' => "n-#{Xxh3.hex('repos/thumb-assets')}-ta01"
   }
   changes = sources.to_h do |id, source|
     [id, {source_n: source, manager: 'm1', kind: 'development', text: "work #{id}", workers: [], results: {}, reviews: []}]
@@ -136,14 +144,17 @@ begin
 
   # 1. Titles over all tabs.
   expected = ['zettos-task / … / 解析配置', 'thumb-assets / … / 解析配置', 'task-api / 验收用例',
-              'task-app / 验收用例', long, 'ws']
+              'task-app / 验收用例', long, 'Workspace thumb-assets', 'thumb-assets', slashed]
   rows = until_true('reply titles') do
     found = reply_rows(screen)
     found if expected.all? { |title| found.any? { |_, text| text == title } }
   end
   fail("old two-segment title still shown: #{rows}") if rows.any? { |_, text| text.include?('task-api / 解析配置') }
+  fail("a label holding ' / ' was split: #{rows}") if rows.any? { |_, text| text == '输出格式' }
+  fail("the workspace N reads like the repo: #{rows}") if rows.count { |_, text| text == 'thumb-assets' } != 1
   puts "PASS titles: lone -> #{long.inspect}; across repos -> \"zettos-task / … / 解析配置\" and " \
-       "\"thumb-assets / … / 解析配置\"; across tasks -> \"task-api / 验收用例\" and \"task-app / 验收用例\""
+       "\"thumb-assets / … / 解析配置\"; across tasks -> \"task-api / 验收用例\" and \"task-app / 验收用例\"; " \
+       "#{slashed.inspect} whole; \"Workspace thumb-assets\" apart from the repo N \"thumb-assets\""
 
   # 2. Hover tip.
   full = 'zettos-task / task重构 / task-api / 解析配置'
@@ -160,11 +171,15 @@ begin
   lone_row, = rows.find { |_, text| text == long }
   hover(3, lone_row + 1)
   until_true('the lone step showed no full path') { screen.include?("thumb-assets / task重构 / task-api / #{long}") }
-  ws_row, = rows.find { |_, text| text == 'ws' }
+  # The slashed label is one segment: its tip is its ancestry plus the whole label.
+  slashed_row, = rows.find { |_, text| text == slashed }
+  hover(3, slashed_row + 1)
+  until_true('the slashed step showed no full path') { screen.include?("zettos-task / task重构 / task-app / #{slashed}") }
+  ws_row, = rows.find { |_, text| text == 'Workspace thumb-assets' }
   hover(2, ws_row + 1)
-  until_true('the lone tip stayed') { !screen.include?("task-api / #{long}") }
+  until_true('the slashed tip stayed') { !screen.include?("task-app / #{slashed}") }
   sleep 1
-  fail('the workspace N, shown whole, showed a tip') if screen.lines.any? { |l| l.match?(/│ ws\s*│/) }
+  fail('the workspace N, shown whole, showed a tip') if screen.lines.any? { |l| l.match?(/│ Workspace thumb-assets\s*│/) }
   puts "PASS hover: \"#{expected[0]}\" shows a box with #{full.inspect}; it goes when the pointer leaves; " \
        'a lone step shows its path; the workspace N shows none'
 

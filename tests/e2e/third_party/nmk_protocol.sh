@@ -32,8 +32,8 @@
 # the hold reads 「等 dX 答复」 and leads the overview rows (O-60), its N is told where dX is
 # answered (O-61), the step N and its K see the decisions already open above them (O-57). Round 7
 # decisions: a released answer joins the plan basis (show, edit notes, delivery note, O-58), and
-# `done` passes over holds that wait for a decision, and the block list of only waiting holds is headed
-# as waiting (they continue by themselves), not 「Continue or type done to retry」. The main gsdv's
+# `done` passes over holds that wait for a decision, and holds that wait are not in the N's block
+# list at all (they are not items awaiting the user). The main gsdv's
 # return re-dispatch is signed by gsdv and journaled as `redispatch` (O-67).
 # Step-starts also covers O-62 (a permission withdrawn before its N saw it is not delivered with
 # the withdrawal); the main gsdv covers `notify --to` (O-56).
@@ -318,12 +318,17 @@ end
 
 # Confirm drafts in the N's terminal and wait for them to be applied before leaving.
 # Example: confirm_drafts('Keyboard', keyboard).
-def confirm_drafts(label, id, expect: nil)
+def confirm_drafts(label, id, expect: nil, absent: nil)
   until_true("#{id} drafts were not persisted") { registry.dig('drafts', id).to_a.any? }
   focus_reply_tab(label)
   shown('Pending · type done to send')
   # Something the reply area must show before done, e.g. the block list heading.
   shown(expect) if expect
+  # Something it must not show, e.g. a block list of holds that wait for a decision.
+  if absent
+    frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    abort "the reply area shows #{absent.inspect}:\n#{frame}" if frame.include?(absent)
+  end
   receipts = count(id, '[NMK done]')
   input = prefix(id) + '.stdin'
   prior = File.size?(input).to_i
@@ -1791,10 +1796,9 @@ def round_decisions(tmp, binary)
   rows = journal.size
   drafted = cli(n, 'amend', works[2], '口径不含已归档的任务')
   abort "amend did not draft: #{drafted}" unless drafted['pending']
-  # Orbit round 7 leftover: both block items wait for d1, so the heading says they continue by
-  # themselves instead of 「Continue or type done to retry」.
-  confirm_drafts('Keyboard', leaf,
-                 expect: 'Blocked · 2 items wait and continue by themselves when what they wait for is done')
+  # Both holds wait for d1: they are not items awaiting the user, so the N view lists no holds
+  # (no 「Continue or type done to retry」); their K cards still read 等 d1.
+  confirm_drafts('Keyboard', leaf, absent: 'Blocked ·')
   receipt = digests(leaf).select { |digest| digest.include?('[NMK done]') }.last
   abort "done receipt #{receipt}" unless receipt.include?('已发出') && !receipt.include?('已继续')
   abort 'done continued a hold that waits for d1' if journal.drop(rows).any? { |row| row['ev'] == 'continue' }
