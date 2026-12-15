@@ -108,7 +108,8 @@ impl CheckboxProgress {
 
 /// Project the loaded workflow tree in display order, e.g. repo/project/task/step -> five
 /// requirements: the workspace N `n-ws` first, then the repo under it. `repos` names each
-/// repository's graph prefix (`spec_id`). The workspace node's label (the directory name) is
+/// repository's graph prefix (`spec_id`), which also names the repo level in labels and paths,
+/// e.g. "zettos-task / task重构 / task-api". The workspace node's label (the directory name) is
 /// filled in when the projection is installed, which knows the workspace path.
 pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequirement> {
     let mut out = vec![NmkRequirement {
@@ -140,8 +141,13 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
             )
         };
         let repo_id = format!("{}{scope}-{}", NmkRole::N.prefix(), repo.id);
+        // A repository is named by its graph prefix, as on the canvas and in `repo#id`
+        // references, e.g. "zettos-task" rather than "repos/zettos-task"; the workspace's own
+        // repository keeps ROOT_LABEL. A repo the index does not know keeps its relative path.
         let repo_name = if repo.repo_path.as_os_str().is_empty() {
             ROOT_LABEL.to_owned()
+        } else if !prefix.is_empty() {
+            prefix.clone()
         } else {
             repo.repo_path.display().to_string()
         };
