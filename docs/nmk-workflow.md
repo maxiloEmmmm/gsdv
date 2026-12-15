@@ -51,6 +51,8 @@ Codex Provider 在单个节点的右键菜单中设置。留空时依次继承�
 
 台账为每个会话记下它建立时的 Provider（`session_providers`，空串表示 CLI 默认）。续接已有会话一律用这个 Provider，新会话才按上面的继承链取值；两者不一致时写台账事件 `session_provider` 并弹出提示。没有记录的旧 Codex 会话，启动前从它的 rollout（`session_meta.model_provider`）读出 Provider 并补记。当前打开的 N 会重新挂载，其他 N 仍按需启动。
 
+切换 Provider 后 Codex 开的新会话（N、M、K 和普通 agent 一样）会在 developer instructions 里收到一句接续提示：旧 session id 与它的 rollout 路径，让它先读记录再接着做。Claude 跨 Provider 续接同一会话，不需要这句。gsdv 给 Codex 的 developer instructions 统一这样拼：用户自己的值、空一行、gsdv 的内容（节点的角色规则，再接续提示）。用户的值取自 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）：启动参数里的 `-c developer_instructions=…` 优先，其次是当前 profile 的 `[profiles.<名字>].developer_instructions`，再次是顶层的 `developer_instructions`；当前 profile 是启动参数的 `-p` / `--profile`，没有时是配置里的 `profile = "…"`。因为 `-c developer_instructions` 会盖掉配置里的值，gsdv 没有内容要加时（续接旧会话的普通 agent）不传它；配置读不了或解析失败时只用 gsdv 的内容，日志里警告一次。developer instructions 不会开启一轮，所以普通 agent 另外收到一条可见的首条消息 `goon`，立即开工；节点仍由 digest 开工。Claude 节点的角色规则走 `--append-system-prompt`，追加在系统提示后面，不覆盖用户配置。
+
 ## 角色分工
 
 用户是架构师，只在 N 中讨论文档、决定架构。多条需求线并行：
