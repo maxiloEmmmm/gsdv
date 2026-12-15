@@ -210,7 +210,7 @@ begin
 
   # 1. Six pending items of every kind for six Ns that are not running.
   question = cli(m1, 'escalate', 'c1', 'Charlie 的超时取多少？').fetch('decision_id')
-  cli(m1, 'block', 'c2', '等部署环境就绪')
+  cli(m1, 'block', 'c2', '等部署环境就绪', '--user')
   cli(m1, 'review', 'c3', 'Echo 已完成，证据见集成目录', '--plan', '0')
   report = cli(m1, 'report', 'c1', 'bbbbbb', 'Bravo 的输入在空列表时报错').fetch('decision_id')
   request = cli(a, 'request', task, 'Flow 的契约加一行超时说明').fetch('decision_id')
@@ -229,7 +229,7 @@ begin
   puts 'PASS 1: six non-running Ns get an escalation, a block, a delivery, a report, a request and a request n-ws; three start, three wait'
 
   # 2. Each prepared N's first digest opens with the prepare note and lists its item.
-  { charlie => question, delta => 'c2 m1 的工作被挡', echo => 'delivery c3 round 1' }.each do |id, item|
+  { charlie => question, delta => 'c2 m1 需要你：等部署环境就绪', echo => 'delivery c3 round 1' }.each do |id, item|
     digest = received(id, item)
     abort "FAIL #{id} digest lacks the prepare note: #{digest}" unless digest.include?('[NMK prepare]')
   end

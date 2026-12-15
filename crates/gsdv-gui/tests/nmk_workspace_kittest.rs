@@ -56,8 +56,8 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
             // Waits for c2 (a `depend`): it continues by itself when c2 lands.
             "c3": {"source_n": "n-root-r001-p001-t002-dddddd", "manager": "m1", "kind": "development",
                    "text": "Delete confirm", "workers": [], "results": {}, "reviews": [],
-                   "blocks": [{"id": 9, "action": {"work": {"agent": "m1"}}, "reason": "等 c2 合入", "since": 0,
-                               "waits_for": {"change": "c2"}}]}
+                   "blocks": [{"id": 9, "action": {"work": {"agent": "m1"}}, "reason": "", "since": 0,
+                               "waits_for": [{"change": "c2"}]}]}
         },
         "workers": {"k1": {"manager": "m1", "label": "Probe"}},
         "worktrees": {"k1": {"path": k1_tree, "cwd": k1_tree, "change": "c2", "plan": 0}},

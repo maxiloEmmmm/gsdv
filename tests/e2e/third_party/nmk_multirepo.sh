@@ -57,7 +57,7 @@
 #    「provider 繁忙」；不是 digest 开启的轮次失败（并发上限）-> K 收到继续说明。
 # 第三轮（orbit 体验）：
 # O-35 `done` 由 gsdv 截下执行（N 正忙时也一样）：模型收不到这一行（输入被擦掉，没有回车）。
-# M 的 block 原因写了在等的变更号：该变更合入时自动放行（与 depend 一致）。
+# M 的 block --wait 在等的变更：该变更合入时自动放行（与 depend 一致）。
 # O-30 N 的 Codex 启动即退出（连接前）：journal not_ready 带最后一行输出，终端标题显示「未就绪：启动失败」；
 #    再次打开正常启动。
 # O-36 / step 标题：step N 用 `仓库名#stepid` 指自己（同一节点），标题行作为片段首行时可改标题文字（ID 与
@@ -772,7 +772,7 @@ begin
     asked = cli(part_ns.fetch('bs0001'), 'request', task_n, 'due 的格式与时区写进契约？').fetch('decision_id')
     cli(identity(kids['bs0001']), 'depend', asked, '--change', bs, '--plan', '0')
     until_true("#{bs} does not wait for #{asked}") do
-      registry.dig('changes', bs, 'blocks').to_a.any? { |block| block['waits_for'] == {'decision' => asked} }
+      registry.dig('changes', bs, 'blocks').to_a.any? { |block| block['waits_for'] == [{'decision' => asked}] }
     end
     # 协同 task 的改动：去掉 O-44 用过的未解析引用 [4]（规格写入只接受能解析的引用）。
     contract_old = File.join(proot, 'contract-old.md')
@@ -1511,12 +1511,12 @@ begin
   held = cli(audit_k, 'depend', changes['mbliyd'], '--change', changes[audit_step], '--plan', '0')
   fail("depend reply #{held}") unless held['held'] == audit_k['GSDV_AGENT_ID']
   depend_block = until_true('depend block missing') do
-    registry.dig('changes', changes[audit_step], 'blocks').to_a.find { |block| block['waits_for'] == {'change' => changes['mbliyd']} }
+    registry.dig('changes', changes[audit_step], 'blocks').to_a.find { |block| block['waits_for'] == [{'change' => changes['mbliyd']}] }
   end
   fail("depend block #{depend_block}") unless depend_block['action'] == {'work' => {'agent' => audit_k['GSDV_AGENT_ID']}}
-  # M 的 block 写明等 [1] 的变更：它也记着等这个变更（合入时自动放行）。
-  m_block = cli(m1, 'block', changes[audit_step], "等 #{changes['mbliyd']} 合入：审计依赖删除接口")
-  fail("M block reply #{m_block}") unless m_block['waits_for'] == {'change' => changes['mbliyd']}
+  # M 的 block --wait [1] 的变更：它也记着等这个变更（合入时自动放行）。
+  m_block = cli(m1, 'block', changes[audit_step], '审计依赖删除接口', '--wait', changes['mbliyd'])
+  fail("M block reply #{m_block}") unless m_block['waits_for'] == [{'change' => changes['mbliyd']}]
 
   # 2+3. [3] 先验收：前置未完成的 Land 阻塞项；同车道后面的 sort_step 照样合入（目录在 feature，只移引用）。
   accept_change('orbit-web', 'board', '收藏删除按钮', sources['6r6z1y'], changes['6r6z1y'])
@@ -2129,7 +2129,7 @@ begin
   waited = cli(identity(akid), 'depend', cli_change, '--change', audit_change, '--plan', '0')
   fail("depend reply #{waited}") unless waited['held'] == akid
   until_true('the depend hold is missing') do
-    registry.dig('changes', audit_change, 'blocks').to_a.any? { |block| block['waits_for'] == {'change' => cli_change} }
+    registry.dig('changes', audit_change, 'blocks').to_a.any? { |block| block['waits_for'] == [{'change' => cli_change}] }
   end
   rows = journal.size
   undelivered_before = count('m1', "#{akid} 一轮结束但没交付")

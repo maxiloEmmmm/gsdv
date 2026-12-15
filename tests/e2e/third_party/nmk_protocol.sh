@@ -1737,15 +1737,15 @@ def round_decisions(tmp, binary)
     abort "#{k} depend: #{ran}" unless ran['status'].zero? && ran['out'].include?("the user sends the answer to #{d1}")
     File.delete(prefix(k) + '.ran')
     until_true("#{k} hold does not wait for #{d1}") do
-      registry.dig('changes', works[i], 'blocks').to_a.any? { |block| block['waits_for'] == {'decision' => d1} }
+      registry.dig('changes', works[i], 'blocks').to_a.any? { |block| block['waits_for'] == [{'decision' => d1}] }
     end
-    # O-60: the hold's reason leads with what it waits for (Chinese, as the rest of the label).
+    # O-60: a `depend` hold has no reason text; its label leads with what it waits for (below).
     reason = registry.dig('changes', works[i], 'blocks').to_a.find { |block| block['waits_for'] }['reason']
-    abort "#{k} hold reason #{reason.inspect}" unless reason == "等 #{d1} 答复"
+    abort "#{k} hold reason #{reason.inspect}" unless reason == ''
   end
   # O-61 (orbit 00:24:33: 「…click [Continue] there or type done here」 for k3's wait on d29): the
   # step N is told where d1 is answered (the task N it was requested from), not to continue it.
-  hold_note = received(leaf, "#{works[0]} k1 的工作被挡：等 #{d1} 答复")
+  hold_note = received(leaf, "#{works[0]} k1 等 #{d1} 答复")
   abort "hold note #{hold_note}" unless hold_note.include?("等 #{d1}：去 ") && hold_note.include?('t001') &&
                                        hold_note.include?('的 N 答复') && !hold_note.include?('tries it once more') &&
                                        hold_note.include?('`done` here does not touch it')
@@ -1777,14 +1777,14 @@ def round_decisions(tmp, binary)
   # M's block naming a decision registers it too; withdrawing it releases the K with the reason.
   d2 = cli(n, 'request', task, '统计口径要不要含已归档的任务？').fetch('decision_id')
   received('k3', "assignment #{works[2]} plan 0")
-  blocked = cli(m1, 'block', works[2], "等 #{d2} 的口径结论", '--worker', 'k3')
-  abort "block reply #{blocked}" unless blocked['waits_for'] == {'decision' => d2}
+  blocked = cli(m1, 'block', works[2], '口径没定', '--worker', 'k3', '--wait', d2)
+  abort "block reply #{blocked}" unless blocked['waits_for'] == [{'decision' => d2}]
   cli(n, 'withdraw', d2, '口径已在 step 里写明')
   released = received('k3', "released the hold on #{works[2]}")
   abort "k3 release lacks the withdrawal: #{released}" unless released.include?("#{d2} 已撤回：口径已在 step 里写明")
   received('m1', "#{d2} 已撤回")
   abort 'k1 was released by the withdrawal of another decision' if count('k1', 'released the hold') > 0
-  puts "PASS O-53: m1's block 「等 #{d2}…」 waits for the decision; withdrawing #{d2} releases k3 with 「#{d2} 已撤回」 and tells m1"
+  puts "PASS O-53: m1's block --wait #{d2} waits for the decision; withdrawing #{d2} releases k3 with 「#{d2} 已撤回」 and tells m1"
 
   # Orbit round 7 addendum: `done` in the step N sends its other pending item (an amend of the third
   # change) but passes over the holds that wait for d1 (their release is gsdv's, on d1's answer).
@@ -1800,7 +1800,7 @@ def round_decisions(tmp, binary)
   abort 'done continued a hold that waits for d1' if journal.drop(rows).any? { |row| row['ev'] == 'continue' }
   abort 'k1 or k2 was released by done' if count('k1', 'released the hold') + count('k2', 'released the hold') > 0
   works[0, 2].each do |change|
-    held = registry.dig('changes', change, 'blocks').to_a.any? { |block| block['waits_for'] == {'decision' => d1} }
+    held = registry.dig('changes', change, 'blocks').to_a.any? { |block| block['waits_for'] == [{'decision' => d1}] }
     abort "#{change} lost its wait for #{d1} on done" unless held
   end
   puts "PASS done: the step N's done sends the amend of #{works[2]} and leaves the holds that wait for #{d1} alone"
