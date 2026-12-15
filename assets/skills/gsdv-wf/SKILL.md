@@ -32,7 +32,8 @@ Behavior spec…
 ```
 
 - A step heading is one line: checkbox, ID, space, title. `[x]` means every acceptance condition of the step has passed.
-- The step body is everything up to the next step heading.
+- The step body is everything up to the next step heading (or the task's trailing `## References`).
+- Only step headings and the trailing `## References` divide a task file; any other heading (`## 验收范围`, `### 附录`) may appear anywhere and belongs to the node around it: the introduction before the first step, otherwise that step.
 - A step is the smallest requirement unit and has no child steps. Work too big for one step becomes several sibling steps in the same task.
 - Generate new IDs randomly and retry until unique. Never change an existing ID or derive identity from a name.
 - Malformed checkboxes, invalid or duplicate IDs, several repo roots or mixed legacy/stable roots are invalid data: report them, do not parse around them. gsdv migrates legacy `root.md`, `ps/<name>`, `task-*.md` and `## [ ] title` lazily; never create legacy data.

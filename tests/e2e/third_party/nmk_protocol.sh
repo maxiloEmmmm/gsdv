@@ -23,7 +23,7 @@
 # dispatch must name `--to K` or `--new`; smoke is still dispatched by gsdv directly.
 # Round seven also checks: Enter typed while N's turn runs does not open a user turn; a flat
 # the K launches with its per-role effort; M's `dispatch --provider` does not override the user's menu choice; spec
-# lint skips legacy verification lines and rejects level-2 headings and IDs next to `.`.
+# lint skips legacy verification lines and rejects step headings and IDs next to `.`.
 # Round yield (a separate gsdv first; NMK_PROTOCOL_ONLY=yield runs only it, O-47): held idle Ks
 # give their worktree to a K that needs a slot and get it back, rebuilt from their branch.
 # Round decisions (a separate gsdv first; NMK_PROTOCOL_ONLY=decisions runs only it, O-53 / O-54):
@@ -1153,8 +1153,9 @@ def round7(tmp, binary)
   old_fragment = File.join(root, 'old.md')
   new_fragment = File.join(root, 'new.md')
   File.write(old_fragment, 'Shortcut opens case')
-  File.write(new_fragment, "Shortcut opens case\n## Background")
-  rejected(kb, 'level-2 heading', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
+  # A plain `## ` heading is step text now; a step heading is a node boundary and stays refused.
+  File.write(new_fragment, "Shortcut opens case\n## [ ]eeeeee Background")
+  rejected(kb, 'node boundary', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
   File.write(new_fragment, "Shortcut opens case (see #{change}.)")
   rejected(kb, 'ledger ID', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
   File.write(new_fragment, 'Shortcut and menu open case')
