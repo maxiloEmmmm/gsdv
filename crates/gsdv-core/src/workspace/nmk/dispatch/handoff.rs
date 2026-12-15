@@ -32,7 +32,7 @@ impl WorkspaceRuntime {
             return Err("hand a node over to its own N, not to yourself".into());
         }
         // The node's graph ID and readable path, so the workspace N can name it to the user,
-        // e.g. ("zettos-download#8din/0imm", "zettos-download / download-standalone / …").
+        // e.g. ("webapp#k7p2/m4q9", "webapp / 协同改造 / …").
         let (spec_id, path) = self
             .nmk_requirement(index, &target)
             .map(|node| (node.spec_id.clone(), node.path.clone()))

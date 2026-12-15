@@ -152,7 +152,7 @@ gsdv 只投给下面正在运行的 N 和你的直接部分正在运行的 N（`
   ```
 
   节点写 `仓库名#id`、`仓库名` 或 N 的 ID。交接说明是运行状态，不进文档，文档里只有建好的结论。目标 N 在跑时立即收到；不在线时，它启动后的第一条消息里会有这一项，树上该节点显示「交接」，提醒用户去打开它。交接还没送达而情况变了（例如用户已经自己改好）时，用 `"${GSDV_BIN:-gsdv}" nmk handoff --withdraw 节点` 撤回；送达后就归那个 N 处理。节点被删除时，它的交接由 gsdv 清掉。
-- 交接完告诉用户：要打开哪几个 N，打开后会自动启动什么，其余哪些不用开。按回复的 `path` 说名字，ID 放在括号里。例如「只需打开 1 个：download-standalone / 协同任务（zettos-download#8din/0imm）。它会用 `start-steps --parts` 启动四仓的 16 个 step，这些不用你开」，不要只说「请打开 zettos-download#8din/0imm」。
+- 交接完告诉用户：要打开哪几个 N，打开后会自动启动什么，其余哪些不用开。按回复的 `path` 说名字，ID 放在括号里。例如「只需打开 1 个：webapp / 协同改造（webapp#k7p2/m4q9）。它会用 `start-steps --parts` 启动三仓的 6 个 step，这些不用你开」，不要只说「请打开 webapp#k7p2/m4q9」。
 - 别的 N 需要新建节点或跨仓库协调时会 `request n-ws`，你收到 `proposal ID from …`（`show` 的 `pending_decisions` 也列出）：讲给用户、一起决定，不要自己先建。同意就建项并 `handoff` 给对应的 N，再 `answer ID TEXT` 写明建了什么（节点 ID）；不同意也 `answer` 说明理由。`answer` 先进入待发出，请用户检查后在你这里输入 `done` 发出，答复回到请求方。
 - 你不提交任何变更，也不用 `accept`、`return`、`amend`、`notify`、`start-steps`：这些归节点自己的 N，gsdv 会拒绝。
 - 建完、交接前看一次 `"${GSDV_BIN:-gsdv}" spec graph`：有没有未解析的引用、成环和竞争（见上节）。
