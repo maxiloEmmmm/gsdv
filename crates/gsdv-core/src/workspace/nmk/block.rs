@@ -431,9 +431,23 @@ impl WorkspaceRuntime {
     }
 
     /// Continue holds once by gsdv itself, on an event that may have removed their cause:
-    /// `held` lists (change, block ID). Journaled as `auto_continue` with the event.
-    /// Example: c7 landed -> [("c8", 7313)] continues k3's `depend c7` hold.
+    /// `held` lists (change, block ID). Journaled as `auto_continue` with the event. A hold that
+    /// still waits for changes or decisions is skipped: its waits own it.
+    /// Example: prerequisites done -> [("c8", 7313)] redoes c8's held Suite gate; c9's Suite
+    /// waiting for c1 (open) is left alone.
     pub(super) fn nmk_auto_continue(&mut self, index: usize, held: Vec<(String, u64)>, why: &str) {
+        // A hold that still waits is continued only by its waits (single owner).
+        let state = &self.slots[index].data.nmk;
+        let held: Vec<(String, u64)> = held
+            .into_iter()
+            .filter(|(change, id)| {
+                !state
+                    .changes
+                    .get(change)
+                    .and_then(|entry| entry.blocks.iter().find(|block| block.id == *id))
+                    .is_some_and(|block| block.waiting(state))
+            })
+            .collect();
         for (change, id) in held {
             if let Err(error) = self.nmk_redo(index, &change, id, Some(why)) {
                 log::warn!("auto continue {change}: {error}");

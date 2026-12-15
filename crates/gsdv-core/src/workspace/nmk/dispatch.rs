@@ -88,7 +88,7 @@ fn block_targets(
         }
         _ => {}
     }
-    wait::wait_targets(state, held, waits, HOW)
+    wait::wait_targets(state, &WaitTarget::Change(held.to_owned()), waits, HOW)
 }
 
 impl WorkspaceRuntime {
@@ -598,6 +598,13 @@ impl WorkspaceRuntime {
                 let target = state
                     .wait_target(&fix)
                     .ok_or_else(|| state.wait_refusal(&fix))?;
+                // The one cycle check of the wait graph (a change waits for its holds' targets).
+                wait::cycle_refusal(
+                    state,
+                    &WaitTarget::Change(change_id.clone()),
+                    std::slice::from_ref(&target),
+                    "End this turn and ask M (`gsdv nmk ask`) how to break it.",
+                )?;
                 let action = crate::nmk_block::BlockedAction::Work {
                     agent: actor.to_owned(),
                 };

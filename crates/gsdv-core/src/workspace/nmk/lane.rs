@@ -504,14 +504,16 @@ impl WorkspaceRuntime {
     /// for prerequisites once (G4=b; event-driven, never polled). One still waiting refreshes
     /// its item quietly. Example: zettos-build#c77e01 checked -> c91 lands.
     pub(super) fn nmk_retry_prerequisites(&mut self, index: usize) {
-        let held: Vec<u64> = self.slots[index]
-            .data
-            .nmk
+        let state = &self.slots[index].data.nmk;
+        let held: Vec<u64> = state
             .changes
             .values()
             .flat_map(|change| change.blocks.iter())
             .filter(|block| {
-                block.action == BlockedAction::Land && block.reason.starts_with(PREREQ_PREFIX)
+                // One that still waits for changes or decisions is continued only by its waits.
+                block.action == BlockedAction::Land
+                    && block.reason.starts_with(PREREQ_PREFIX)
+                    && !block.waiting(state)
             })
             .map(|block| block.id)
             .collect();

@@ -3,11 +3,11 @@
 //! CHANGE --hold suite|land|ready[:K] --wait ID...`). Both share the targets and the done
 //! rule of held work (`depend`, `block --wait`): while one target is open the item is not
 //! awaiting the user; when the last one is done the decision comes back to the user's list
-//! with the outcomes, and gsdv redoes its held action once.
+//! with the outcomes, and gsdv redoes its held action once. Every way of attaching waits goes
+//! through [`wait_targets`] / [`cycle_refusal`]: one wait graph, one cycle check.
 use super::*;
 use crate::nmk_block::{BlockedAction, NmkBlock};
 use crate::nmk_model::{NmkRole, NmkState};
-use std::collections::BTreeSet;
 
 /// How an N keeps a decision out of the user's list, for refusals of `depend --decision`.
 const DECISION_HOW: &str = "Usage: `gsdv nmk depend ID... --decision dX` where dX is a pending decision addressed to you and each ID an open change cN or a pending decision dN it can only be answered after (e.g. a request you forwarded). gsdv brings dX back to the user's list, with the outcomes, once all of them landed or were answered or withdrawn.";
@@ -15,20 +15,21 @@ const DECISION_HOW: &str = "Usage: `gsdv nmk depend ID... --decision dX` where d
 /// How M attaches waits to gsdv's own hold, for refusals of `block --hold`.
 const HOLD_HOW: &str = "Usage: `gsdv nmk block CHANGE --hold suite|land|ready[:K] --wait ID...` on a hold gsdv made on your change (a held Suite run, a held landing, a K that did not connect), each ID an open change cN or a pending decision dN it can only clear after. gsdv redoes the held action once when all are done; held again it goes to the user with the new reason.";
 
-/// The targets `ids` name for an item `own` (a change or a decision ID), each an open change or
-/// a pending decision, repeats dropped; anything else is refused with `how`, naming the bad ID.
-/// Example: (c12, ["c2", "d3"]) -> Ok([Change("c2"), Decision("d3")]); (c12, ["c12"]) ->
-/// Err("--wait c12: an item cannot wait for itself …"); (["c1"]) with c1 landed -> Err("--wait
-/// c1: c1 has already landed …"); (["k12"]) -> Err("--wait k12: k12 is a K, not a change …").
+/// The targets `ids` name for `item` (a decision, or the change of a hold), each an open change
+/// or a pending decision, repeats dropped, closing no cycle ([`cycle_refusal`]); anything else
+/// is refused with `how`, naming the bad ID.
+/// Example: (Change c12, ["c2", "d3"]) -> Ok([Change("c2"), Decision("d3")]); (c12, ["c12"])
+/// -> Err("--wait c12: an item cannot wait for itself …"); (["c1"]) with c1 landed ->
+/// Err("--wait c1: c1 has already landed …"); (["k12"]) -> Err("--wait k12: k12 is a K …").
 pub(super) fn wait_targets(
     state: &NmkState,
-    own: &str,
+    item: &WaitTarget,
     ids: &[String],
     how: &str,
 ) -> Result<Vec<WaitTarget>, String> {
     let mut targets = Vec::new();
     for id in ids {
-        if id == own {
+        if id == item.id() {
             return Err(format!(
                 "--wait {id}: an item cannot wait for itself. {how}"
             ));
@@ -55,32 +56,29 @@ pub(super) fn wait_targets(
             targets.push(target);
         }
     }
+    cycle_refusal(state, item, &targets, how)?;
     Ok(targets)
 }
 
-/// Whether decision `from` waits for decision `to`, directly or through the open waits of
-/// other decisions (attaching `to` -> `from` then would hold both forever).
-/// Example: d5 waits for d6, d6 waits for d7 -> waits_on(d5, d7) = true; waits_on(d7, d5) = false.
-fn waits_on(state: &NmkState, from: &str, to: &str) -> bool {
-    let mut seen = BTreeSet::new();
-    let mut stack = vec![from.to_owned()];
-    while let Some(id) = stack.pop() {
-        if id == to {
-            return true;
-        }
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        let Some(decision) = state.decisions.get(&id) else {
-            continue;
-        };
-        for target in crate::nmk_block::left(&decision.waits_for, state) {
-            if let WaitTarget::Decision(next) = target {
-                stack.push(next);
-            }
-        }
-    }
-    false
+/// Refuse waits that would close a cycle through the wait graph of all item kinds (decisions,
+/// held work, gsdv's holds; see [`crate::nmk_block::wait_cycle`]), naming the cycle.
+/// Example: item d1, targets [c7] while k7 on c7 waits for d1 -> Err("--wait c7: d1 → c7 → d1
+/// would wait in a circle …"); no path back -> Ok(()).
+pub(super) fn cycle_refusal(
+    state: &NmkState,
+    item: &WaitTarget,
+    targets: &[WaitTarget],
+    how: &str,
+) -> Result<(), String> {
+    let Some(cycle) = crate::nmk_block::wait_cycle(state, item, targets) else {
+        return Ok(());
+    };
+    let path: Vec<&str> = cycle.iter().map(WaitTarget::id).collect();
+    Err(format!(
+        "--wait {}: {} would wait in a circle (a decision waits for its N's targets, a change for every hold on it): none of them could ever be done. {how}",
+        path.get(1).copied().unwrap_or_default(),
+        path.join(" → ")
+    ))
 }
 
 /// The gsdv hold on `change` that `hold` names: "suite", "land", "ready" (the change's only
@@ -177,15 +175,8 @@ impl WorkspaceRuntime {
                 state.wait_refusal(decision_id)
             ));
         }
-        let targets = wait_targets(state, decision_id, ids, DECISION_HOW)?;
-        if let Some(cycle) = targets.iter().find_map(|target| match target {
-            WaitTarget::Decision(other) if waits_on(state, other, decision_id) => Some(other),
-            _ => None,
-        }) {
-            return Err(format!(
-                "--wait {cycle}: {cycle} already waits for {decision_id}; each waiting for the other would hold both forever. {DECISION_HOW}"
-            ));
-        }
+        let item = WaitTarget::Decision(decision_id.to_owned());
+        let targets = wait_targets(state, &item, ids, DECISION_HOW)?;
         if let Some(decision) = self.slots[index].data.nmk.decisions.get_mut(decision_id) {
             decision.waits_for = targets.clone();
         }
@@ -229,7 +220,8 @@ impl WorkspaceRuntime {
         }
         let block = held_action(state, &change.blocks, change_id, hold)?;
         let (action, reason) = (block.action.clone(), block.reason.clone());
-        let targets = wait_targets(state, change_id, ids, HOLD_HOW)?;
+        let item = WaitTarget::Change(change_id.to_owned());
+        let targets = wait_targets(state, &item, ids, HOLD_HOW)?;
         self.nmk_hold_waiting(
             index,
             change_id,

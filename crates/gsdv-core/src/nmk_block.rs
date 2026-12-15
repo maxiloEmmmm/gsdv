@@ -13,7 +13,8 @@
 //! One wait mechanism serves three kinds of items: a K's or M's held work, gsdv's own holds
 //! (M attaches waits with `block CHANGE --hold …`; gsdv redoes the action once all are done)
 //! and an N's pending decision (`depend … --decision dX`). [`left`] and [`wait_line`] read
-//! from the ledger what is done for all of them.
+//! from the ledger what is done for all of them; [`wait_cycle`] is the one cycle check over
+//! the wait graph they form together. While a hold waits, only the wait mechanism continues it.
 use crate::nmk_model::NmkState;
 use serde::{Deserialize, Serialize};
 
@@ -148,6 +149,66 @@ pub fn wait_line(targets: &[WaitTarget], state: &NmkState) -> String {
     text
 }
 
+/// What an open target waits for in turn, one hop of the wait graph shared by every item kind:
+/// a decision -> its N's open waits; a change -> the open waits of every hold on it (held work
+/// and gsdv's own holds: the change cannot land while they hold). Example: Decision("d1")
+/// waiting for d2 -> [Decision("d2")]; Change("c7") with k7's `depend d1` -> [Decision("d1")].
+fn next_hops(state: &NmkState, node: &WaitTarget) -> Vec<WaitTarget> {
+    match node {
+        WaitTarget::Decision(id) => state
+            .decisions
+            .get(id)
+            .map(|decision| left(&decision.waits_for, state))
+            .unwrap_or_default(),
+        WaitTarget::Change(id) => state
+            .changes
+            .get(id)
+            .map(|change| change.blocks.iter().flat_map(|b| b.left(state)).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// The cycle that waiting for `targets` would close for `item` (a decision, or a change for a
+/// hold on it), found by walking the whole wait graph across kinds ([`next_hops`]); None when
+/// no target leads back to `item`. The path starts and ends with `item`.
+/// Example: item Decision("d2"), targets [c7], c7's k7 waits for d1, d1 waits for d2 ->
+/// Some([d2, c7, d1, d2]); item Decision("d3"), same graph -> None.
+pub fn wait_cycle(
+    state: &NmkState,
+    item: &WaitTarget,
+    targets: &[WaitTarget],
+) -> Option<Vec<WaitTarget>> {
+    // Breadth first from the new targets; `from` maps a reached node to the one before it.
+    let mut from: std::collections::BTreeMap<String, Option<WaitTarget>> =
+        std::collections::BTreeMap::new();
+    let mut queue: std::collections::VecDeque<WaitTarget> = std::collections::VecDeque::new();
+    for target in targets {
+        if from.insert(target.id().to_owned(), None).is_none() {
+            queue.push_back(target.clone());
+        }
+    }
+    while let Some(node) = queue.pop_front() {
+        if &node == item {
+            let mut path = vec![node.clone()];
+            let mut at = from.get(node.id()).cloned().flatten();
+            while let Some(previous) = at {
+                at = from.get(previous.id()).cloned().flatten();
+                path.push(previous);
+            }
+            path.push(item.clone());
+            path.reverse();
+            return Some(path);
+        }
+        for hop in next_hops(state, &node) {
+            if !from.contains_key(hop.id()) {
+                from.insert(hop.id().to_owned(), Some(node.clone()));
+                queue.push_back(hop);
+            }
+        }
+    }
+    None
+}
+
 /// The IDs of `targets` joined for labels. Example: [c11, c13] -> "c11、c13".
 pub fn wait_ids(targets: &[WaitTarget]) -> String {
     targets
@@ -186,6 +247,13 @@ impl NmkBlock {
     /// c2 still open, or no waits -> false.
     pub fn spent(&self, state: &NmkState) -> bool {
         !self.waits_for.is_empty() && self.left(state).is_empty()
+    }
+
+    /// Some target is still open: only the wait mechanism continues this hold (single owner),
+    /// no other event of gsdv redoes it. Example: Suite waiting for [c1], c1 open -> true;
+    /// c1 landed, or no waits -> false.
+    pub fn waiting(&self, state: &NmkState) -> bool {
+        !self.left(state).is_empty()
     }
 
     /// One-line label for pending lists, trees and cards. Examples: Land -> "c84 合入被挡：
