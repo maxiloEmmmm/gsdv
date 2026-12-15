@@ -131,8 +131,6 @@ struct DiskFacts {
     dir_spec: bool,
     /// 仓库目录 root.md 的 `目标分支：`（未提交也算）。
     dir_decl: Option<String>,
-    /// 规格检出 root.md 的 `目标分支：`。
-    checkout_decl: Option<String>,
 }
 
 /// 一个仓库这次从规格分支读到了什么。
@@ -270,8 +268,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
     let (top_spec, disk) = {
         let workspace = workspace.clone();
         let repos = repos.clone();
-        let dir = dir.clone();
-        crate::task::spawn_blocking(move || disk_facts(&workspace, &repos, dir.as_deref()))
+        crate::task::spawn_blocking(move || disk_facts(&workspace, &repos))
             .await
             .unwrap_or_default()
     };
@@ -319,7 +316,19 @@ pub async fn load(request: LoadRequest) -> Loaded {
         };
         let checkout = Checkout::of(dir, repo);
         // 声明稳定读取：检出里有声明用它，否则读仓库目录里的 root.md（未提交也算，用来引导没有 origin 的仓库）。
-        let decl = facts.checkout_decl.clone().or(facts.dir_decl.clone());
+        // 先读检出记录、再读它的 root.md：记录在文件之后写（`spec_source::sync`），有记录就有文件；同一份
+        // 记录也决定下面「读到过它」，两者不会因为加载中途别的同步建好了检出而不一致。
+        let recorded = checkout.current().await;
+        let checkout_decl = match recorded {
+            Some(_) => {
+                let root = checkout.root.clone();
+                crate::task::spawn_blocking(move || root_decl(&root))
+                    .await
+                    .unwrap_or_default()
+            }
+            None => None,
+        };
+        let decl = checkout_decl.or(facts.dir_decl.clone());
         let read = match crate::nmk_target::pick_default(
             decl.as_deref(),
             origin_heads.get(&repo.rel).map(String::as_str),
@@ -371,8 +380,13 @@ pub async fn load(request: LoadRequest) -> Loaded {
         // Not read from the branch head this time. A repository read from its spec branch
         // before keeps the checkout's last synced content, marked as such (its nodes and their
         // N stay; dropping them would stop the N); one git failed on says so; only one that
-        // never had a spec stays out quietly (G6=b, left to the workspace N's `spec init`).
-        let recorded = checkout.current().await;
+        // never had a spec stays out quietly (G6=b, left to the workspace N's `spec init`). The
+        // record is the one read before the branch was chosen; a sync that ran since (Blocked
+        // keeps it) only moves it to the commit the checkout now holds.
+        let recorded = match recorded {
+            Some(_) => checkout.current().await,
+            None => None,
+        };
         let branch = branch.or_else(|| {
             nmk.known_heads
                 .get(&repo.rel)
@@ -441,10 +455,11 @@ pub fn root_decl(root: &Path) -> Option<String> {
     })
 }
 
-/// 读磁盘上的规格事实：顶层是否有不属于仓库的规格，以及每个仓库（与 `repos.list` 同序）的目录 / 检出声明。
+/// 读磁盘上的规格事实：顶层是否有不属于仓库的规格，以及每个仓库（与 `repos.list` 同序）目录里的规格与声明
+/// （检出的声明在每个仓库自己那一步、读过检出记录之后读）。
 ///
 /// 例：`/w`（非 git）有 `gsdv-spec/`、`svc/b` 有规格 -> `(true, [DiskFacts{dir_spec: true, ..}])`。
-fn disk_facts(workspace: &Path, repos: &Repos, dir: Option<&Path>) -> (bool, Vec<DiskFacts>) {
+fn disk_facts(workspace: &Path, repos: &Repos) -> (bool, Vec<DiskFacts>) {
     let top_spec = repos.by_rel(Path::new("")).is_none() && workflow::has_workflow_spec(workspace);
     let decl = root_decl;
     let facts = repos
@@ -453,7 +468,6 @@ fn disk_facts(workspace: &Path, repos: &Repos, dir: Option<&Path>) -> (bool, Vec
         .map(|repo| DiskFacts {
             dir_spec: workflow::has_workflow_spec(&repo.path),
             dir_decl: decl(&repo.path),
-            checkout_decl: dir.and_then(|dir| decl(&Checkout::of(dir, repo).root)),
         })
         .collect();
     (top_spec, facts)
