@@ -22,6 +22,8 @@
 # r11 手动出口：TUI 里等待项只在它的 N 还有别的待处理项、回复面板打开时列出，可单独点 [Continue] 放行（c4）。
 # r12 --user 阻塞（c5）：在回复列表里，标签「c5 m1 需要你：…」，点 [Continue] 放行，M 收到用户放行。
 # r13 旧格式（waits_for 为单个对象）的 store：gsdv 报 store 不可读，不覆盖文件。
+# r14 N 改 step 时 spec edit 的 note：K 还被挡着时 d1 的答复「将随放行到 K」，放行后「已经到 K」。
+# 台账只存给阻塞项的全部目标（waits_for 不缩短）；还剩哪些按台账算（脚本里的 left 同样算）。
 # NMK_BW_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_block_wait.sh [gsdv 二进制]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -38,7 +40,7 @@ require 'digest'
 EXPECT = {
   r1: {stored: [{'change' => 'c1'}, {'change' => 'c2'}], reply_waits_for: [{'change' => 'c1'}, {'change' => 'c2'}],
        in_reply_list: false, entry_n_prepared: false, k_card: true},
-  r2: {left: [{'change' => 'c2'}], label_left: true, release_mail: 0, wait_done: true, in_reply_list: false},
+  r2: {stored: [{'change' => 'c1'}, {'change' => 'c2'}], left: [{'change' => 'c2'}], label_left: true, release_mail: 0, wait_done: true, in_reply_list: false},
   r3: {released: true, auto_continue: true, k_note: true, rebuild_note: true, worktree_back: true, m_note: true},
   r4: {left_after_answer: [{'change' => 'c2'}], answer_recorded: true, released: true, k_note_answer: true},
   r5: {left_after_c1: [{'decision' => 'd2'}], released_on_withdraw: true, m_note_withdrawn: true},
@@ -50,6 +52,7 @@ EXPECT = {
   r11: {listed_with_continue: true, released: true, journal_continue: true},
   r12: {in_reply_list: true, label: true, released: true, m_note: true},
   r13: {banner: true, file_kept: true},
+  r14: {held_says_coming: true, released_says_arrived: true},
 }.freeze
 
 # 打印屏幕并结束（NMK_BW_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
@@ -203,6 +206,32 @@ end
 # 一个变更上 agent 的 Work 阻塞项。示例：work_block('c3', 'k3') -> {"waits_for" => […], "id" => 7313}。
 def work_block(change, agent)
   registry.dig('changes', change, 'blocks').to_a.find { |block| block['action'] == {'work' => {'agent' => agent}} }
+end
+
+# 一个阻塞项还没完成的目标，按台账算（gsdv 只存给它的全部目标）：变更没合入、决策既没答复也没撤回。
+# 示例：left({'waits_for' => [{'change' => 'c1'}, {'change' => 'c2'}]}) -> [{'change' => 'c2'}]（c1 已合入）。
+def left(block)
+  ledger = registry
+  block.to_h['waits_for'].to_a.reject do |target|
+    if target['change']
+      ledger.dig('changes', target['change'], 'landed_at')
+    else
+      decision = ledger.dig('decisions', target['decision']).to_h
+      decision['answer'] || decision['withdrawal_reason']
+    end
+  end
+end
+
+# N 用 spec edit 改自己 step 文档里的一段，返回 note 里某个变更的那一行。
+# 示例：spec_note(pack, '合包的说明。', '合包的说明（一）。', 'c6') -> "c6（demo-ui）正由 k4 按 plan 0 …"。
+def spec_note(n, old, new, change)
+  files = [old, new].each_with_index.map do |text, i|
+    path = File.join(@tmp, "spec-#{i}-#{Digest::SHA256.hexdigest(text)[0, 8]}.md")
+    File.write(path, text)
+    path
+  end
+  reply = cli(n, 'spec', 'edit', n.fetch('GSDV_AGENT_ID'), '--old-file', files[0], '--new-file', files[1])
+  reply['note'].to_s.lines.find { |line| line.start_with?("#{change}（") }.to_s.strip
 end
 
 # 「Awaiting reply」列表里某个节点的标题行（节点名，或 `仓库 / … / 节点`，或截断后的 `…节点`，后跟计数）。
@@ -521,7 +550,7 @@ begin
   end
   release_mail = watched.sum { |id| digests(id).count { |d| d.include?('released the hold') } - released_before[id] }
   wait_done = journal.drop(rows).select { |row| row['ev'] == 'wait_done' }
-  judge(:r2, {left: c3_now['waits_for'], label_left: overview.include?('等 c1、c2 合入（还剩 c2）：外壳已完成'),
+  judge(:r2, {stored: c3_now['waits_for'], left: left(c3_now), label_left: overview.include?('等 c1、c2 合入（还剩 c2）：外壳已完成'),
               release_mail: release_mail, wait_done: wait_done.any? { |row| row['change'] == 'c3' },
               in_reply_list: in_reply_list?('入口')},
         ["c3 block: #{c3_now.to_json}", "overview row: #{overview.lines.grep(/还剩/).first.to_s.strip}",
@@ -539,7 +568,7 @@ begin
          "--wait c1 (landed): #{landed[1].strip.lines.first}", "c9 reply (reason names c10, d1): #{c9.to_json}"])
 
   # r5：c8 剩 d2；合包 N 撤回 d2。
-  c8_left = work_block('c8', 'm1')['waits_for']
+  c8_left = left(work_block('c8', 'm1'))
   cli(pack, 'withdraw', d2, '目录已在 step 里写明')
   until_true('c8 not released on withdraw') { work_block('c8', 'm1').nil? }
   withdrawn = received('m1', "#{d2} 已撤回")
@@ -548,9 +577,11 @@ begin
 
   # r4（前半）：d1 先答复（N 自己的本地待确认问题，answer 即时生效）。
   cli(pack, 'answer', d1, '带调试符号')
-  until_true('c6 still waits for d1') { work_block('c6', workers['c6'])['waits_for'] == [{'change' => 'c2'}] }
-  c6_left = work_block('c6', workers['c6'])['waits_for']
+  until_true('d1 not answered') { registry.dig('decisions', d1, 'answer') }
+  c6_left = left(work_block('c6', workers['c6']))
   answers = registry.dig('changes', 'c6', 'plan_answers')
+  # r14（前半）：c6 的 K 还被挡着（还剩 c2），合包 N 改自己的 step：note 说 d1 的答复将随放行到 K。
+  held_note = spec_note(pack, '合包的说明。', '合包的说明（一）。', 'c6')
 
   # r10：c1 合入之后重启。
   beta_n = sources['beta01']
@@ -558,11 +589,13 @@ begin
   drafted = cli(identity(beta_n), 'accept', 'c2', '1')
   fail("accept c2: #{drafted}") unless drafted['pending']
   holds = %w[c3 c6 c7 c9 c10].to_h { |c| [c, registry.dig('changes', c, 'blocks')] }
-  c7_after_c1 = work_block('c7', workers['c7'])['waits_for']
-  c9_after_c1 = work_block('c9', 'm1')['waits_for']
+  holds_left = holds.transform_values { |b| b.to_a.map { |x| left(x) } }
+  c7_after_c1 = left(work_block('c7', workers['c7']))
+  c9_after_c1 = left(work_block('c9', 'm1'))
   c10_touched = journal.any? { |row| row['ev'] == 'wait_done' && row['change'] == 'c10' }
   restart
   persisted = %w[c3 c6 c7 c9 c10].to_h { |c| [c, registry.dig('changes', c, 'blocks')] }
+  persisted_left = persisted.transform_values { |b| b.to_a.map { |x| left(x) } }
   m1 = identity('m1')
 
   # c2 合入（接受在重启前已起草，这里只 done）：r3、r4、r7、r8、r9。
@@ -571,9 +604,9 @@ begin
   until_true('c2 did not land', 60) { registry.dig('changes', 'c2', 'landed_at') }
   until_true('holds waiting for c2 were not released', 60) { %w[c3 c6 c7 c9 c10].all? { |c| registry.dig('changes', c, 'blocks').to_a.empty? } }
   auto = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' }
-  judge(:r10, {persisted: persisted == holds, released_after_restart: auto.map { |row| row['change'] }.sort == %w[c10 c3 c6 c7 c9]},
-        ["before restart: #{holds.transform_values { |b| b.to_a.map { |x| x['waits_for'] } }.to_json}",
-         "after restart:  #{persisted.transform_values { |b| b.to_a.map { |x| x['waits_for'] } }.to_json}",
+  judge(:r10, {persisted: persisted == holds && persisted_left == holds_left && holds_left.values.flatten.uniq == [{'change' => 'c2'}], released_after_restart: auto.map { |row| row['change'] }.sort == %w[c10 c3 c6 c7 c9]},
+        ["before restart: stored #{holds.transform_values { |b| b.to_a.map { |x| x['waits_for'] } }.to_json}, left #{holds_left.to_json}",
+         "after restart:  stored #{persisted.transform_values { |b| b.to_a.map { |x| x['waits_for'] } }.to_json}, left #{persisted_left.to_json}",
          "auto_continue after c2 landed: #{auto.map { |row| row['change'] }.to_json}"])
 
   k_note = received(ke, 'gsdv released the hold on c3', 60)
@@ -589,6 +622,14 @@ begin
   judge(:r4, {left_after_answer: c6_left, answer_recorded: answers.to_a.flatten.to_json.include?(d1) && answers.to_json.include?('带调试符号'),
               released: work_block('c6', workers['c6']).nil?, k_note_answer: k6_note.include?("#{d1} 已答复") && k6_note.include?('带调试符号')},
         ["plan_answers after d1 was answered: #{answers.to_json}", "#{workers['c6']} note: #{k6_note.gsub("\n", ' ⏎ ')[0, 300]}"])
+
+  # r14（后半）：c6 的 K 已放行，再改一次：note 说 d1 的答复已经到 K。
+  row_menu('合包', 'Start agent')
+  pack = identity(pack_n)
+  released_note = spec_note(pack, '合包的说明（一）。', '合包的说明（二）。', 'c6')
+  judge(:r14, {held_says_coming: held_note.include?("#{d1} 的答复将随放行到 K") && !held_note.include?("#{d1} 的答复已经到 K"),
+               released_says_arrived: released_note.include?("#{d1} 的答复已经到 K") && !released_note.include?("#{d1} 的答复将随放行到 K")},
+        ["while held:  #{held_note}", "after release: #{released_note}"])
 
   judge(:r7, {user_pending: user_block['user'] == true && user_block['waits_for'].nil?, user_label: !user_listed.nil?,
               back_to_wait: back['waits_for'], untouched_by_c1: !c10_touched, released: work_block('c10', 'm1').nil?},
