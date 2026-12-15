@@ -11,7 +11,7 @@ const HANDOFF_SENDERS: &str = "handoff is for the workspace N, and for the N tha
 
 impl WorkspaceRuntime {
     /// Record and deliver one handoff, e.g. n-ws `handoff zettos-task#a1b2/c3d4 '背景…'` ->
-    /// {"node":"n-…-c3d4","delivered":"now"}; the gy4g task N handing its new step 085292 ->
+    /// {"node":"n-…-c3d4","path":"zettos-task / upload / retry","delivered":"now"}; the gy4g task N handing its new step 085292 ->
     /// the same; the same note twice -> {"duplicate":true}.
     pub(in crate::workspace::nmk) fn nmk_handoff(
         &mut self,
@@ -31,9 +31,11 @@ impl WorkspaceRuntime {
         if target == actor {
             return Err("hand a node over to its own N, not to yourself".into());
         }
-        let spec_id = self
+        // The node's graph ID and readable path, so the workspace N can name it to the user,
+        // e.g. ("zettos-download#8din/0imm", "zettos-download / download-standalone / …").
+        let (spec_id, path) = self
             .nmk_requirement(index, &target)
-            .map(|node| node.spec_id.clone())
+            .map(|node| (node.spec_id.clone(), node.path.clone()))
             .unwrap_or_default();
         let creator = self.slots[index].data.nmk.creator(&spec_id);
         // The workspace N hands over any node; another N only one it created and still owns.
@@ -73,7 +75,7 @@ impl WorkspaceRuntime {
             self.nmk_notify(index, &target, Some(actor), entry);
         }
         self.mark_nmk_topology_dirty(index);
-        Ok(json!({"node": target,
+        Ok(json!({"node": target, "path": path,
             "delivered": if running { "now" } else { "when the user opens that N" }}))
     }
 

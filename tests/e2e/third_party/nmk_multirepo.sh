@@ -1672,6 +1672,8 @@ begin
   # O-06：交接已有的 orbit-worker 仓库节点（顶栏显示 Handoff 与 No default branch），送达前撤回。
   handed = cli(nws, 'handoff', 'orbit-worker', '请和用户定默认分支。')
   worker_n = handed.fetch('node')
+  # The reply names the node by its readable path (repo name, no `repos/`-style prefix).
+  fail("handoff reply lacks the readable path: #{handed}") unless handed['path'] == 'orbit-worker'
   until_true('worker handoff not in the ledger') { registry.dig('handoffs', worker_n).to_a.size == 1 }
   fail('worker handoff marked as created') if registry.dig('handoffs', worker_n).first['created']
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
