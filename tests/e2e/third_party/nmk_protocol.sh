@@ -1958,7 +1958,7 @@ begin
   # c0 was accepted long ago: the restart summary and the first ledger delta leave it out.
   # Its legacy.txt is already in the initial trunk commit.
   accepted = {source_n: leaf, manager: 'm1', kind: 'development', text: 'Old accepted work', workers: ['k1'],
-              results: {k1: 'old'}, merges: {k1: {merged: {files: ['legacy.txt']}}},
+              results: {k1: 'old'}, merges: {k1: {landed: {files: ['legacy.txt']}}},
               reviews: [{round: 1, summary: 'done', results: {}, status: 'accepted'}]}
   # The ledger also carries the removed desktop queue (`resources`); loading ignores it.
   nmk = {enabled: false, managers: {m1: 'M1'}, workers: {k1: {manager: 'm1', label: 'Legacy', active: {change: 'c1', seq: 0}}},
