@@ -2371,6 +2371,13 @@ pub fn is_step_heading(line: &str) -> bool {
     parse_step_line(line).is_some()
 }
 
+/// step 标题行里的六位 step ID；不是 step 标题（普通 `## 验收范围`、坏掉的勾选框）时为 `None`。
+///
+/// 适用场景：需求编辑按 step 标题划分节点。例：`## [x]a1b2c3 上传 -> Some(a1b2c3)`；`## 附录 -> None`。
+pub fn step_heading_id(line: &str) -> Option<String> {
+    parse_step_line(line).map(|parsed| parsed.id)
+}
+
 /// 解析单行 Markdown 二级 checkbox step 标题。
 fn parse_step_line(line: &str) -> Option<ParsedStepLine> {
     let (checked, rest) = checkbox_step_rest(line)?;
