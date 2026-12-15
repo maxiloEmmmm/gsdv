@@ -840,5 +840,3 @@ pub(super) fn status_dot(ui: &mut Ui, color: Color32) {
 pub(super) fn separator_dot(ui: &mut Ui) {
     ant::typography(ui, ant::TextKind::Secondary, "•");
 }
-
-pub(super) use gsdv_core::workspace::model::helpers::*;
