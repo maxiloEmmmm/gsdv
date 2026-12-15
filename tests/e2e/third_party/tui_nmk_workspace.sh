@@ -14,6 +14,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require 'digest'
 
 # Run only against the private tmux server. Example: capture the pane.
@@ -21,11 +22,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# Visible terminal cells. Example: screen.include?('协同').
-def screen
-  tmux('capture-pane', '-p', '-t', 'ws:0.0')
 end
 
 # Poll until the block returns a value. Example: wait for the workspace row.
@@ -99,6 +95,7 @@ end
 FileUtils.mkdir_p(@images) if @images
 fixture = File.realpath('tests/e2e/fixtures/nmk_provider.rb')
 @socket = "gsdv-nmk-ws-#{Process.pid}"
+@pane = 'ws:0.0'
 dir = Dir.mktmpdir('nmk-ws', '/tmp')
 begin
   tmp = File.realpath(dir)
@@ -223,7 +220,11 @@ begin
   facts = JSON.parse(File.read(File.join(@providers, Digest::SHA256.hexdigest('n-ws') + '.json')))
   prompt = facts['argv'].to_s
   abort 'workspace N prompt lacks the repository list' unless prompt.include?('svc-c · svc-c · 无 spec') && prompt.include?('Scope: workspace')
-  abort 'workspace N prompt lacks its n.md section' unless prompt.include?('## 工作区 N') && !prompt.include?('## 验收')
+  # The workspace N gets n.md's workspace section, not the step N's 验收 section (a heading line;
+  # the same words may appear inside prose, e.g. an example heading like `## 验收范围`).
+  # The recorded argv escapes newlines (once or more): turn every `\\…n` back into a line break.
+  headings = facts['argv'].to_s.gsub(/\\+n/, "\n").lines.map(&:strip)
+  abort 'workspace N prompt lacks its n.md section' unless headings.include?('## 工作区 N') && !headings.include?('## 验收')
   task_n = 'n-root-r001-p001-t001'
   ok, reply = invoke('n-ws', 'handoff', 'orbitws#p001/t001', '背景：后端已在 svc-b 完成；下一步和用户定前端验收')
   abort "handoff failed: #{reply}" unless ok && reply['node'] == task_n && reply['delivered'] != 'now'

@@ -3,7 +3,7 @@
 use super::*;
 pub(super) use crate::nmk_draft::{Action, Draft};
 use crate::nmk_keys::Key;
-use crate::{nmk_journal, nmk_mailbox::MailEntry, nmk_socket::Reply};
+use crate::{nmk_mailbox::MailEntry, nmk_socket::Reply};
 use serde_json::json;
 
 /// The word the user types to send N's pending items.
@@ -56,15 +56,32 @@ impl WorkspaceRuntime {
             );
         }
         action.validate(state, actor)?;
-        let label = action.label();
         let rows = state.drafts.entry(actor.to_owned()).or_default();
-        rows.retain(|existing| existing.action.key() != action.key());
-        rows.push(Draft {
+        // A newer draft for the same key replaces the older one; a new draft for a target ends
+        // an earlier discard of that target.
+        let discard = matches!(action, Action::Discard { .. });
+        rows.retain(|existing| {
+            let replaced = existing.action.key().is_some() && existing.action.key() == action.key();
+            let undone = !discard
+                && matches!(existing.action, Action::Discard { .. })
+                && existing.action.target() == action.target();
+            !replaced && !undone
+        });
+        let draft = Draft {
             id: rand::random(),
             action,
-        });
+        };
+        let label = draft.headline(&self.slots[index].data.nmk, self.nmk_requirements(index));
+        self.slots[index]
+            .data
+            .nmk
+            .drafts
+            .entry(actor.to_owned())
+            .or_default()
+            .push(draft);
         self.mark_nmk_topology_dirty(index);
-        Ok(json!({"pending": true, "draft": label, "next": "请用户检查待发出项后输入 done。"}))
+        Ok(json!({"pending": true, "draft": label,
+            "next": "已进入待发出，不会立即生效。用户输入 done 后 gsdv 按待发出列表的顺序执行（规格修改最先，其次 amend，再发消息与结论）；请用户检查后输入 done。"}))
     }
 
     /// Discard an N's draft by target ID, e.g. `discard c84`.
@@ -104,11 +121,12 @@ impl WorkspaceRuntime {
 
     /// Drop draft actions whose review, plan, or decision stopped being current.
     pub(super) fn nmk_prune_drafts(&mut self, index: usize) {
-        let state = &mut self.slots[index].data.nmk;
-        if state.drafts.is_empty() {
+        if self.slots[index].data.nmk.drafts.is_empty() {
             return;
         }
-        let mut drafts = std::mem::take(&mut state.drafts);
+        let mut drafts = std::mem::take(&mut self.slots[index].data.nmk.drafts);
+        let state = &self.slots[index].data.nmk;
+        let nodes = self.nmk_requirements(index);
         let mut notices = Vec::new();
         drafts.retain(|actor, rows| {
             rows.retain(|draft| match draft.action.validate(state, actor) {
@@ -116,14 +134,17 @@ impl WorkspaceRuntime {
                 Err(reason) => {
                     notices.push((
                         actor.clone(),
-                        format!("待发出项已失效：{}（{reason}）", draft.action.label()),
+                        format!(
+                            "待发出项已失效：{}（{reason}）",
+                            draft.headline(state, nodes)
+                        ),
                     ));
                     false
                 }
             });
             !rows.is_empty()
         });
-        state.drafts = drafts;
+        self.slots[index].data.nmk.drafts = drafts;
         if !notices.is_empty() {
             self.mark_nmk_topology_dirty(index);
         }
@@ -266,21 +287,12 @@ impl WorkspaceRuntime {
         {
             return;
         }
-        let rows = self.slots[index]
-            .data
-            .nmk
-            .drafts
-            .entry(actor.to_owned())
-            .or_default();
-        let mut picked = Vec::new();
-        rows.retain(|draft| {
-            if candidate.ids.contains(&draft.id) {
-                picked.push(draft.action.clone());
-                false
-            } else {
-                true
-            }
-        });
+        // The drafts present at the Enter, in the order they run.
+        let picked: Vec<u64> = crate::nmk_replies::drafts_of(&self.slots[index].data.nmk, actor)
+            .into_iter()
+            .map(|draft| draft.id)
+            .filter(|id| candidate.ids.contains(id))
+            .collect();
         let held: Vec<(String, u64)> = self.slots[index]
             .data
             .nmk
@@ -296,7 +308,18 @@ impl WorkspaceRuntime {
         if picked.is_empty() && held.is_empty() {
             return;
         }
-        let mut results: Vec<String> = self
+        // One `done` at a time per N: its drafts run in order, some in the background.
+        if self
+            .nmk_view(path)
+            .is_some_and(|view| view.done_runs.contains_key(actor))
+        {
+            self.push_toast(
+                "done：上一次 done 还在执行，结束后再输入 done".to_owned(),
+                ToastLevel::Warning,
+            );
+            return;
+        }
+        let results: Vec<String> = self
             .nmk_continue_all(index, held)
             .into_iter()
             .map(|(change, result)| match result {
@@ -304,43 +327,76 @@ impl WorkspaceRuntime {
                 Err(error) => format!("跳过 {change}（{error}）"),
             })
             .collect();
-        for action in picked {
-            let label = action.label();
-            let result = action
-                .validate(&self.slots[index].data.nmk, actor)
-                .and_then(|()| match action {
-                    Action::Review {
-                        change,
-                        round,
-                        feedback,
-                    } => self
-                        .resolve_nmk_review(index, actor, &change, round, feedback.as_deref())
-                        .map(|_| ()),
-                    Action::Amend { change, text, .. } => {
-                        self.nmk_amend(index, actor, &change, &text).map(|_| ())
-                    }
-                    Action::Answer { decision, text } => {
-                        self.answer_nmk_decision(index, actor, &decision, &text)
-                    }
-                });
-            results.push(match result {
-                Ok(()) => format!("已发出 {label}"),
-                Err(error) => format!("跳过 {label}（{error}）"),
-            });
+        self.nmk_done_start(index, actor, picked, results);
+    }
+
+    /// The job of one spec draft of `actor`: the edit on its target, its new node under the ID
+    /// the draft took. `planned` are the nodes `actor`'s queued drafts will create; this
+    /// draft's own node is left out of them (that ID is its own, not taken).
+    /// Example: add-step drafted as e5f6a7 into a task an earlier draft creates -> a job adding
+    /// step e5f6a7 there.
+    pub(super) fn nmk_spec_draft_job(
+        &self,
+        index: usize,
+        actor: &str,
+        target: &str,
+        edit: &crate::nmk_spec::Edit,
+        created: Option<&crate::nmk_draft::Created>,
+        planned: &[crate::nmk_model::NmkRequirement],
+    ) -> Result<super::spec::Job, String> {
+        let own = created.map(|created| crate::nmk_model::child_n_id(target, &created.id));
+        let others: Vec<crate::nmk_model::NmkRequirement> = planned
+            .iter()
+            .filter(|node| Some(&node.id) != own.as_ref())
+            .cloned()
+            .collect();
+        Ok(self
+            .nmk_spec_job(
+                index,
+                super::spec::SpecActor::Node(actor),
+                target,
+                edit.clone(),
+                &others,
+            )?
+            .with_id(created.map(|created| created.id.clone())))
+    }
+
+    /// The jobs of `actor`'s queued spec drafts that write repository `rel`, in run order: a
+    /// new spec draft is checked on top of them. A queued draft that no longer resolves makes
+    /// the new one fail with its reason.
+    /// Example: n-ws queued add-task retry (c3d4) in orbit -> [that job]; a new add-step into
+    /// c3d4 is checked against the task file it writes.
+    pub(super) fn nmk_queued_spec_jobs(
+        &self,
+        index: usize,
+        actor: &str,
+        planned: &[crate::nmk_model::NmkRequirement],
+        rel: &Path,
+    ) -> Result<Vec<super::spec::Job>, String> {
+        let state = &self.slots[index].data.nmk;
+        let nodes = self.nmk_requirements(index);
+        let mut jobs = Vec::new();
+        for draft in crate::nmk_replies::drafts_of(state, actor) {
+            let Action::Spec {
+                target,
+                edit,
+                created,
+            } = &draft.action
+            else {
+                continue;
+            };
+            let job = self
+                .nmk_spec_draft_job(index, actor, target, edit, created.as_ref(), planned)
+                .map_err(|error| {
+                    format!(
+                        "an earlier pending draft ({}) no longer applies: {error}; discard or redraft it first",
+                        draft.headline(state, nodes)
+                    )
+                })?;
+            if job.rel() == rel {
+                jobs.push(job);
+            }
         }
-        self.mark_nmk_topology_dirty(index);
-        nmk_journal::record(
-            path,
-            nmk_journal::NmkEvent::Done,
-            json!({"agent": actor, "items": results}),
-        );
-        // Visible right away, also while the N's turn still runs (O-35).
-        self.push_toast(format!("done：{}", results.join("；")), ToastLevel::Success);
-        self.nmk_notify(
-            index,
-            actor,
-            None,
-            MailEntry::new(None, format!("[NMK done] {}", results.join("。"))),
-        );
+        Ok(jobs)
     }
 }

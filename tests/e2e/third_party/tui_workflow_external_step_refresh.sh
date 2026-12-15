@@ -52,12 +52,12 @@ tmux -L "$socket_name" new-session -d -x 120 -y 40 -s "$session_name" \
   "cd '$workspace' && exec env HOME='$test_home' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 60"
 
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null || {
+tmux_capture "$socket_name" "$target" | grep -F '[Ctrl+Q]' >/dev/null || {
   echo 'FAIL: TUI main view did not become ready' >&2
   exit 1
 }
@@ -65,7 +65,7 @@ tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/n
 # Open Workflow, select Project, then select the task while it still has no steps.
 tui_quick_action "$socket_name" "$target" Workflow
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'project' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F 'project' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -73,7 +73,7 @@ done
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;25;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;25;2m'
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '01-example' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F '01-example' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -82,7 +82,7 @@ tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;50;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;50;2m'
 sleep 0.2
 
-pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
+pane="$(tmux_capture "$socket_name" "$target")"
 grep -F 'Task body before external steps.' <<<"$pane" >/dev/null || {
   echo 'FAIL: task did not open before the external write' >&2
   exit 1
@@ -98,13 +98,13 @@ printf '%s\n' \
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[I'
 
 for _ in $(seq 1 400); do
-  pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
+  pane="$(tmux_capture "$socket_name" "$target")"
   if sed -n '2,8p' <<<"$pane" | grep -F 'NEW_STEP' >/dev/null; then
     break
   fi
   sleep 0.025
 done
-pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
+pane="$(tmux_capture "$socket_name" "$target")"
 sed -n '2,8p' <<<"$pane" | grep -F 'NEW_STEP' >/dev/null || {
   printf 'FAIL: Step column kept the stale workflow tree\n%s\n' "$pane" >&2
   exit 1

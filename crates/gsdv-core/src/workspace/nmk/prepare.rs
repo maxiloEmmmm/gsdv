@@ -2,9 +2,11 @@
 //!
 //! - Attended: the user came to the N's running process (opened it, its menu, typed into it);
 //!   `LiveNode::attended`, written only by [`WorkspaceRuntime::nmk_attend`], ends with the
-//!   process. While an N is not attended, every turn of it is restricted (commands that take
-//!   effect at once on the user's behalf are refused) and every digest opens with the prepare
-//!   note.
+//!   process. While an N is not attended, nothing it does takes effect on the user's behalf:
+//!   a command that would (a spec write, a message, a withdrawal, a start, a submit, a discard)
+//!   becomes a draft in the same queue as its answers and verdicts, and the user's one `done`
+//!   runs them all ([`WorkspaceRuntime::nmk_unattended_draft`]); every digest opens with the
+//!   prepare note.
 //! - Candidate: an N with no process, not stopped by the user, not held by the breaker, with an
 //!   item awaiting the user that it has not read yet (drafts do not count).
 //! - Preparing: an unattended N whose process runs, has not stalled before connecting, and whose
@@ -13,6 +15,8 @@
 //! The pump starts candidates in workflow order until [`MAX_PREPARING`] Ns are preparing. It
 //! is scheduled (never run inside the caller) on every event that can change these facts, so a
 //! gsdv restart, a pause or a stop needs no queue of its own.
+use super::draft::Action;
+use super::spec::SpecActor;
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_model::{NmkDecisionKind, NmkRole, NmkTaskKind};
@@ -22,39 +26,35 @@ use serde_json::json;
 /// Ns preparing at once, e.g. a fourth N with a new question waits until one of three is done.
 const MAX_PREPARING: usize = 3;
 
-/// What gsdv answers a command that would take effect on the user's behalf before the user came.
-const UNATTENDED_REFUSAL: &str = "用户还没来到这个 N（这一轮不是用户开启的，gsdv 先启动你做准备）：不能替用户做立即生效的改动（spec 编辑 / add-* / init、request、notify、handoff、withdraw、start-steps、submit、answer 自己的待确认问题、discard 草稿）。只读文档、分析待处理项、起草答复（`answer` 决策、`accept` / `return` / `amend` 进入待发出），打算改的写进给用户的消息，等用户来了再做。";
-
 /// The head of every digest to an N the user has not come to yet.
-const PREPARE_NOTE: &str = "[NMK prepare] 用户还没打开你：gsdv 先启动你，为待处理项做准备。读相关文档，逐项分析，起草答复（`answer` 决策、`accept` / `return` / `amend` 进入待发出），最后用一条简短消息说明在等什么、你的建议。用户来之前不做立即生效的改动（spec 编辑、request、notify、handoff、withdraw、start-steps、submit、answer 自己的待确认问题、discard 都会被拒）。";
+const PREPARE_NOTE: &str = "[NMK prepare] 用户还没打开你：gsdv 先启动你，为待处理项做准备。读相关文档，逐项分析，把你提议的全部改动照常用命令做出来（`spec edit` / `add-step`、`amend`、`answer`、`accept` / `return`、`request`、`notify` …）：用户来之前它们都不生效，只进入待发出，用户输入一次 `done` 后 gsdv 按顺序执行（规格修改最先，其次 amend，再发消息与结论）。最后用一条消息讲清：谁问了什么（ID 放括号里）、你的提议和理由，然后「确认就输入 done（会：…）」。不要让用户先输入别的。";
 
-/// Whether `command` of an N takes effect at once on the user's behalf (an unattended N may
-/// not run it); a command that only drafts for the user's `done` does not.
-/// Example: `spec edit` -> true; `accept` (a draft) or `show` -> false; `answer d3` -> true
-/// only when d3 is the N's own local question (answered at once).
-fn immediate(state: &crate::nmk_model::NmkState, command: &Command) -> bool {
-    match command {
-        Command::Answer { id, .. } => state
-            .decisions
-            .get(id)
-            .is_some_and(|decision| decision.kind == NmkDecisionKind::LocalQuestion),
-        command => matches!(
-            command,
-            Command::SpecEdit { .. }
-                | Command::SpecAddStep { .. }
-                | Command::SpecInit { .. }
-                | Command::SpecAddProject { .. }
-                | Command::SpecAddTask { .. }
-                | Command::Request { .. }
-                | Command::Notify { .. }
-                | Command::Handoff { .. }
-                | Command::HandoffWithdraw { .. }
-                | Command::Withdraw { .. }
-                | Command::StartSteps { .. }
-                | Command::Submit { .. }
-                | Command::Discard { .. }
-        ),
-    }
+/// What an unattended N's command becomes instead of taking effect: a draft now, or a spec
+/// write that is first checked against its spec branch in the background.
+pub(super) enum Deferred {
+    /// A draft to queue now.
+    Draft(Action),
+    /// An authorized spec edit to check, then draft; with the node as the N wrote it and the
+    /// jobs of its spec drafts queued before it in the same repository (checked on top of them).
+    Spec(super::spec::Job, String, Vec<super::spec::Job>),
+}
+
+/// A spec command as (the node it names, the edit), or the command back when it is not one.
+/// Example: SpecEdit { node: "ffffff", old, new } -> Ok(("ffffff", Replace { old, new })).
+pub(super) fn spec_command(command: Command) -> Result<(String, crate::nmk_spec::Edit), Command> {
+    use crate::nmk_spec::Edit;
+    Ok(match command {
+        Command::SpecEdit { node, old, new } => (node, Edit::Replace { old, new }),
+        Command::SpecAddStep { task, title, body } => (task, Edit::AddStep { title, body }),
+        Command::SpecInit { repo, body } => (repo, Edit::Init { body }),
+        Command::SpecAddProject { repo, name, body } => (repo, Edit::AddProject { name, body }),
+        Command::SpecAddTask {
+            project,
+            name,
+            body,
+        } => (project, Edit::AddTask { name, body }),
+        command => return Err(command),
+    })
 }
 
 /// A digest with the prepare note in front, e.g. "[NMK digest …]" -> "[NMK prepare] …\n\n[NMK digest …]".
@@ -229,33 +229,84 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Refuse a command of an N the user has not come to when it takes effect at once on the
-    /// user's behalf. A step's submit permission (O-46) is the user's and still works.
-    /// Example: unattended n-a `spec edit` -> Some(refusal); `answer d3` (a draft) -> None.
-    pub(super) fn nmk_prepare_refusal(
+    /// What an N the user has not come to does instead of a command that would take effect
+    /// at once on the user's behalf: the same command as a draft for the user's `done`, checked
+    /// now as far as it can be (the node it names, who may send it, a spec edit against the
+    /// spec branch). `Err(command)` gives the command back to run as usual: an attended N, a
+    /// read, a command that drafts anyway, a step's development submit under its permission
+    /// (O-46). Example: unattended n-a `spec edit ffffff` -> Ok(Spec(job, "ffffff")); `request
+    /// n-ws TEXT` -> Ok(Draft(Request { node: "n-ws", … })); `accept c3 1` -> Err(command).
+    pub(super) fn nmk_unattended_draft(
         &self,
         index: usize,
         actor: &str,
-        command: &Command,
-    ) -> Option<String> {
-        if NmkRole::of(actor) != Some(NmkRole::N) {
-            return None;
+        command: Command,
+    ) -> Result<Result<Deferred, Command>, String> {
+        let attended = NmkRole::of(actor) != Some(NmkRole::N)
+            || self
+                .nmk_view(&self.slots[index].data.path)
+                .and_then(|view| view.live.get(actor))
+                .is_none_or(|live| live.attended);
+        if attended {
+            return Ok(Err(command));
         }
-        let attended = self
-            .nmk_view(&self.slots[index].data.path)
-            .and_then(|view| view.live.get(actor))
-            .is_none_or(|live| live.attended);
+        // Nodes its queued drafts will create may be named already (a step into a new task, a
+        // handoff of a new step).
         let state = &self.slots[index].data.nmk;
-        if attended || !immediate(state, command) {
-            return None;
-        }
-        let granted = matches!(
-            command,
+        let planned = crate::nmk_draft::planned(state, actor, self.nmk_requirements(index));
+        let command = match spec_command(command) {
+            Ok((named, edit)) => {
+                let job =
+                    self.nmk_spec_job(index, SpecActor::Node(actor), &named, edit, &planned)?;
+                let earlier = self.nmk_queued_spec_jobs(index, actor, &planned, job.rel())?;
+                return Ok(Ok(Deferred::Spec(job, named, earlier)));
+            }
+            Err(command) => command,
+        };
+        let local = |id: &str| {
+            state
+                .decisions
+                .get(id)
+                .is_some_and(|decision| decision.kind == NmkDecisionKind::LocalQuestion)
+        };
+        let action = match command {
+            // Its own local question is answered at once otherwise; now `done` answers it.
+            Command::Answer { id, text } if local(&id) => Action::Answer { decision: id, text },
+            Command::Request { node, text } => Action::Request {
+                node: self.nmk_request_target(index, actor, &node)?,
+                text,
+            },
+            Command::Notify { text, to } => {
+                self.nmk_notify_targets(index, actor, &text, &to)?;
+                Action::Notify { text, to }
+            }
+            Command::Handoff { node, text } => Action::Handoff {
+                node: self.nmk_handoff_target(index, actor, &node, &text, &planned)?,
+                text,
+            },
+            Command::HandoffWithdraw { node } => Action::HandoffWithdraw {
+                node: self.nmk_node_target(index, &node)?,
+            },
+            Command::Withdraw {
+                decision_id,
+                reason,
+            } => Action::Withdraw {
+                decision: decision_id,
+                reason,
+            },
+            Command::StartSteps { parts } => Action::StartSteps { parts },
+            // The user started this step earlier (O-46): its permission is the user's.
             Command::Submit {
                 kind: NmkTaskKind::Development,
                 ..
+            } if state.submit_grant(actor).is_some() => return Ok(Err(command)),
+            Command::Submit { kind, text } => {
+                self.nmk_submit_source(index, actor, kind)?;
+                Action::Submit { kind, text }
             }
-        ) && state.submit_grant(actor).is_some();
-        (!granted).then(|| UNATTENDED_REFUSAL.to_owned())
+            Command::Discard { target } => Action::Discard { target },
+            command => return Ok(Err(command)),
+        };
+        Ok(Ok(Deferred::Draft(action)))
     }
 }

@@ -57,7 +57,7 @@ tmux -L "$socket_name" new-session -d -x 120 -y 40 -s "$session_name" \
   "cd '$workspace' && exec env HOME='$test_home' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' E2E_ENV_LOG='$env_log' all_proxy= http_proxy= https_proxy= no_proxy= '$binary' tui --fps 60"
 
 for _ in $(seq 1 300); do
-  if [[ -s "$env_log" ]] && tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
+  if [[ -s "$env_log" ]] && tmux_capture "$socket_name" "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -66,7 +66,7 @@ done
   echo 'FAIL: fake Agent did not start' >&2
   exit 1
 }
-tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null || {
+tmux_capture "$socket_name" "$target" | grep -F '[Ctrl+Q]' >/dev/null || {
   echo 'FAIL: TUI main view did not become ready' >&2
   exit 1
 }
@@ -74,13 +74,13 @@ tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/n
 # Open Settings in the quick-action palette and verify the first settings surface.
 tui_quick_action "$socket_name" "$target" Settings
 for _ in $(seq 1 200); do
-  pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
+  pane="$(tmux_capture "$socket_name" "$target")"
   if grep -F 'Network Proxy' <<<"$pane" >/dev/null && grep -F 'Additional no_proxy' <<<"$pane" >/dev/null; then
     break
   fi
   sleep 0.02
 done
-pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
+pane="$(tmux_capture "$socket_name" "$target")"
 for label in 'Network Proxy' 'Enable proxy' 'Proxy URL' 'Mirror protocol' 'Additional no_proxy'; do
   grep -F "$label" <<<"$pane" >/dev/null || {
     printf 'FAIL: proxy form is missing %s\n%s\n' "$label" "$pane" >&2

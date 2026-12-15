@@ -96,28 +96,40 @@ pub(super) struct DraftHits {
     pub(super) toggle: Vec<(TuiRect, u64)>,
 }
 
-/// Show pending items above the N terminal and reserve the painted rows. A collapsed item
-/// shows its first line with `▸`; clicking it shows the whole text wrapped (`▾`), so the user
-/// reads everything before typing `done`; an amend a delivery overtook starts with
-/// 「已过时（起草于 plan N）」 (O-48). Example: a return with three feedback lines.
+/// Show pending items above the N terminal, numbered in the order the next `done` runs them,
+/// and reserve the painted rows. A collapsed item shows its headline (gsdv's one line for it)
+/// with `▸`; clicking it shows the headline and the whole text behind it wrapped (`▾`), so the
+/// user reads everything before typing `done`; an amend a delivery overtook starts with
+/// 「已过时（起草于 plan N）」 (O-48). `ledger` is the state and the workflow's nodes the
+/// headlines name. Example: a spec edit and an answer -> "1. 改规格 …", "2. 回答 d3（m1 问：…）：…".
 pub(super) fn draw_drafts(
     language: AppLanguage,
     frame: &mut [RenderLine],
     area: TuiRect,
-    state: &gsdv_core::nmk_model::NmkState,
-    drafts: &[gsdv_core::nmk_draft::Draft],
+    ledger: (
+        &gsdv_core::nmk_model::NmkState,
+        &[gsdv_core::nmk_model::NmkRequirement],
+    ),
+    drafts: &[&gsdv_core::nmk_draft::Draft],
     expanded: &std::collections::BTreeSet<u64>,
     hits: &mut DraftHits,
 ) -> u16 {
     if drafts.is_empty() || area.height < 3 {
         return 0;
     }
+    let (state, nodes) = ledger;
     // Leave at least two rows for the terminal below.
     let budget = area.height.saturating_sub(2);
     let text_width = area.width.saturating_sub(5).max(1);
     let mut rows = Vec::new();
-    for draft in drafts {
-        let label = draft.shown_label(state);
+    for (number, draft) in drafts.iter().enumerate() {
+        let headline = format!("{}. {}", number + 1, draft.headline(state, nodes));
+        let details = draft.action.details(state);
+        let label = if details.is_empty() {
+            headline
+        } else {
+            format!("{headline}\n{details}")
+        };
         let open = expanded.contains(&draft.id);
         let lines: Vec<String> = if open {
             label
@@ -162,8 +174,9 @@ pub(super) fn draw_drafts(
 }
 
 impl ReplyTabs {
-    /// Paint the full-width split and its tabs; startup progress replaces the title while it
-    /// runs. Example: four pending Ns fit in four list rows.
+    /// Paint the full-width split, its tabs and the full-width divider on the last row that
+    /// parts them from the manager tabs below; startup progress replaces the title while it
+    /// runs. Example: a 12-row area -> rule, title, four Ns (two rows each), divider.
     pub(super) fn draw(
         &mut self,
         frame: &mut [RenderLine],
@@ -174,7 +187,8 @@ impl ReplyTabs {
         language: AppLanguage,
     ) {
         let width = area.width;
-        self.rect = TuiRect::new(area.x, area.y + 1, width, area.height.saturating_sub(1));
+        // The list sits between the top rule and the bottom divider, so neither takes a click.
+        self.rect = TuiRect::new(area.x, area.y + 1, width, area.height.saturating_sub(2));
         self.count = tabs.len();
         self.hits.clear();
         self.resume.clear();
@@ -183,13 +197,12 @@ impl ReplyTabs {
         let page = usize::from(self.rect.height.saturating_sub(1)) / 2;
         self.offset = self.offset.min(self.count.saturating_sub(page));
         termframe::frame::fill(frame, area, termframe::Style::new().bg(SURFACE));
-        draw_text(
-            frame,
-            area,
-            &"─".repeat(usize::from(area.width)),
-            MUTED,
-            SURFACE,
-        );
+        let rule = "─".repeat(usize::from(area.width));
+        draw_text(frame, area, &rule, MUTED, SURFACE);
+        if area.height > 1 {
+            let divider = TuiRect::new(area.x, area.bottom() - 1, width, 1);
+            draw_text(frame, divider, &rule, MUTED, SURFACE);
+        }
         // The reply list covers the manager tabs, so startup work agents wait for is named
         // here instead, e.g. "NMK startup · Checking git · agents wait".
         match startup {

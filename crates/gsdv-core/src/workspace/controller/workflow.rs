@@ -617,7 +617,6 @@ impl WorkspaceController {
             return;
         }
         state.loading = true;
-        state.started_loads += 1;
         state.load_error = None;
         let repos = state.repos.clone().filter(|_| !scan_sub_workflows);
         // 不论视图、不论引擎，需求树都从规格检出加载（O-19）：仓库目录切分支不影响树与交接。
@@ -662,7 +661,6 @@ impl WorkspaceController {
         request: crate::workflow_load::LoadRequest,
     ) {
         let ws = self.workspace.slots[index].id;
-        let generation = self.workspace.slots[index].workflow.started_loads;
         let tx = self.events.clone();
         let repaint_ctx = self.port.clone();
 
@@ -691,7 +689,6 @@ impl WorkspaceController {
                 spec_branches: std::sync::Arc::new(loaded.spec_branches),
                 spec_heads: std::sync::Arc::new(loaded.spec_heads),
                 unread: std::sync::Arc::new(loaded.unread),
-                generation,
                 moves: loaded.moves,
                 sources: std::sync::Arc::new(loaded.sources),
                 notices: loaded.notices,

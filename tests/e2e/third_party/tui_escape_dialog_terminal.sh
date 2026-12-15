@@ -32,7 +32,7 @@ trap cleanup EXIT
 
 # Read the current rendered cells, e.g. "Quick actions" in the palette title.
 screen() {
-  tmux -L "$socket" capture-pane -p -t "$pane"
+  tmux_capture "$socket" "$pane"
 }
 
 # Await presence or disappearance of a rendered label, e.g. wait_label yes 'Quick actions'.

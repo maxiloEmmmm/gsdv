@@ -37,11 +37,11 @@ cleanup() {
 trap cleanup EXIT
 
 capture() {
-  tmux -L "$socket_name" capture-pane -p -t "$target"
+  tmux_capture "$socket_name" "$target"
 }
 
 capture_ansi() {
-  tmux -L "$socket_name" capture-pane -p -e -t "$target"
+  tmux_capture "$socket_name" "$target" -e
 }
 
 snapshot() {

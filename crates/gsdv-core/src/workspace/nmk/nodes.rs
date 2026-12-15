@@ -110,6 +110,8 @@ pub struct WorkspaceNodes {
     pub(super) git_checking: bool,
     /// Local terminal input awaiting a provider user-message confirmation per N.
     pub(super) draft_input: BTreeMap<String, super::draft::Input>,
+    /// The `done` each N is carrying out, one draft at a time; written only by `done`.
+    pub(super) done_runs: BTreeMap<String, super::done::DoneRun>,
     /// The git check passed in this process: git is new enough and has an identity.
     pub(super) git_ready: bool,
     /// A look at lane heads and repositories' uncommitted paths is running; it runs on demand
@@ -678,6 +680,9 @@ impl WorkspaceRuntime {
             self.nmk_drop_stale_grants(index);
             // Spec commands that created a node answer once it is loaded (O-56).
             self.nmk_release_spec_replies(path);
+            // A `done` waiting for its spec write to be loaded goes on (its amend's plan
+            // snapshot reads the loaded spec).
+            self.nmk_done_loaded(path);
             if self.slots[index].nmk.as_ref().map(WorkspaceNodes::engine)
                 == Some(EngineStage::Ready)
             {

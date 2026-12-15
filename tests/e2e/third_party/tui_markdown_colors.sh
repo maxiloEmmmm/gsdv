@@ -104,12 +104,12 @@ tmux -L "$socket_name" new-session -d -x 120 -y 60 -s "$session_name" \
 tmux -L "$socket_name" pipe-pane -O -t "$target" "cat >'$raw_output'"
 
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null || {
+tmux_capture "$socket_name" "$target" | grep -F '[Ctrl+Q]' >/dev/null || {
   echo 'FAIL: TUI main view did not become ready' >&2
   exit 1
 }
@@ -117,7 +117,7 @@ tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/n
 # SGR mouse coordinates are one-based: open Dir, workspace root, then README.md.
 tui_quick_action "$socket_name" "$target" Dir
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'Root' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F 'Root' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -125,7 +125,7 @@ done
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;1;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;1;2m'
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'README.md' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F 'README.md' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -134,25 +134,25 @@ tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;2m'
 
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'Code palette fixture.' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F 'Code palette fixture.' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'Code palette fixture.' >/dev/null || {
-  tmux -L "$socket_name" capture-pane -p -t "$target" >&2 || true
+tmux_capture "$socket_name" "$target" | grep -F 'Code palette fixture.' >/dev/null || {
+  tmux_capture "$socket_name" "$target" >&2 || true
   echo 'FAIL: Markdown preview did not load' >&2
   exit 1
 }
 
 # Shared parse options: CJK-friendly emphasis, footnotes and smart punctuation lose no text.
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'Footnote body fixture.' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F 'Footnote body fixture.' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-preview="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
+preview="$(tmux_capture "$socket_name" "$target")"
 for expected in \
   'TFM（TeX Font Metric）是一个文件' \
   'Footnote anchor fixture[^n] ends here.' \
@@ -244,12 +244,12 @@ fi
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;55;1M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;55;1m'
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '# Palette heading' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F '# Palette heading' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '# Palette heading' >/dev/null || {
+tmux_capture "$socket_name" "$target" | grep -F '# Palette heading' >/dev/null || {
   echo 'FAIL: Markdown editor did not open' >&2
   exit 1
 }

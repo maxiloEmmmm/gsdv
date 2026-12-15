@@ -1,5 +1,6 @@
 //! Stable case names from a step's verification section.
 
+use super::workflow::{is_step_heading, step_heading_id};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 
@@ -21,8 +22,9 @@ const CASE_SUFFIX: &str = " case";
 pub const STEP_OPEN: &str = "## [ ]";
 /// Headings of a step whose checkbox is ticked.
 const STEP_DONE: [&str; 2] = ["## [x]", "## [X]"];
-/// Any level-2 heading; it ends a step body.
-const SECTION: &str = "## ";
+/// Prefix of every step-heading-like line, valid or malformed, e.g. `## [ ]a1b2c3 上传`. New text
+/// never carries one: only gsdv writes step headings.
+const STEP_MARK: &str = "## [";
 /// Prefix of the Suite contract's make targets, e.g. `nmk-run`; cases never name them.
 const TARGET_PREFIX: &str = "nmk-";
 
@@ -65,34 +67,75 @@ fn fingerprint(title: &str, body: &[&str]) -> String {
         .collect()
 }
 
-/// A step's body in a task document: after its heading, up to the next level-2 heading.
-/// Example: "## [ ]aaaaaa 标题\n正文\n## [x]bbbbbb 下一个" + "aaaaaa" -> Some("正文\n").
-pub fn step_body<'a>(text: &'a str, step: &str) -> Option<&'a str> {
-    let mut start = None;
+/// End of a node's text in a task document: the first node boundary at or after byte `from` (a
+/// line start), else the text end. The only boundaries are step headings (the workflow loader's
+/// recognizer) and the task's trailing `## References`; every other heading, of any level, is
+/// content of the node around it (design 0.1).
+/// Example: ("引言\n## 验收范围\n段落\n## [ ]a1b2c3 上传\n", 0) -> the step heading's offset;
+/// ("## [ ]a1b2c3 上传\n正文\n## 附录\n## References\n", 20) -> the `## References` offset.
+fn node_end(text: &str, from: usize) -> usize {
+    let references = references_offset(text).filter(|&at| at >= from);
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
-        let heading = line.starts_with(SECTION);
-        if let Some(begin) = start
-            && heading
-        {
-            return Some(&text[begin..offset]);
-        }
-        if heading && start.is_none() {
-            let id = std::iter::once(STEP_OPEN)
-                .chain(STEP_DONE)
-                .find_map(|mark| line.strip_prefix(mark));
-            if id.is_some_and(|id| id.starts_with(step)) {
-                start = Some(offset + line.len());
-            }
+        if offset >= from && (Some(offset) == references || is_step_heading(line)) {
+            return offset;
         }
         offset += line.len();
     }
-    start.map(|begin| &text[begin..])
+    text.len()
+}
+
+/// A step's body in a task document: after its heading, up to the next node boundary (see
+/// [`node_end`]); plain headings like `## 附录` stay in the body.
+/// Example: "## [ ]aaaaaa 标题\n正文\n## 附录\n## [x]bbbbbb 下一个" + "aaaaaa"
+/// -> Some("正文\n## 附录\n").
+pub fn step_body<'a>(text: &'a str, step: &str) -> Option<&'a str> {
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        offset += line.len();
+        if step_heading_id(line).as_deref() == Some(step) {
+            return Some(&text[offset..node_end(text, offset)]);
+        }
+    }
+    None
+}
+
+/// The task's own text in its document: the introduction before the first step (plain sections
+/// like `## 验收范围` included) and the trailing `## References` section, e.g.
+/// "引言\n## 验收范围\n段落\n## [ ]a1b2c3 上传\n正文\n## References\n[1] x\n"
+/// -> ["引言\n## 验收范围\n段落\n", "## References\n[1] x\n"].
+fn task_text(doc: &str) -> Vec<&str> {
+    let intro = &doc[..node_end(doc, 0)];
+    std::iter::once(intro)
+        .chain(references_offset(doc).map(|at| &doc[at..]))
+        .collect()
+}
+
+/// Whether two versions of a task document have the same node boundaries: the same step IDs in
+/// the same order, and a trailing `## References` on both sides or on neither.
+/// Example: ("## [ ]a1b2c3 x\n", "## [ ]a1b2c3 y\n") -> true; ("a\n## [ ]a1b2c3 x\n",
+/// "a## [ ]a1b2c3 x\n") -> false (text glued onto the heading line).
+fn same_boundaries(before: &str, after: &str) -> bool {
+    let ids = |text: &str| text.lines().filter_map(step_heading_id).collect::<Vec<_>>();
+    ids(before) == ids(after)
+        && references_offset(before).is_some() == references_offset(after).is_some()
+}
+
+/// Whether a line closes a verification section and the case in it: a heading of level 1 to 3.
+/// Example: "## 附录" -> true; "### 需要验证如下" -> true; "#### 重开 case" -> false.
+fn closes_cases(line: &str) -> bool {
+    let level = line.bytes().take_while(|&byte| byte == b'#').count();
+    (1..=3).contains(&level)
+        && matches!(
+            line.as_bytes().get(level),
+            None | Some(b' ' | b'\t' | b'\r' | b'\n')
+        )
 }
 
 /// Read the declared cases from committed Markdown, e.g. heading `case {#k3f9}`
 /// in step `marjie` -> case `marjie/k3f9`; `实测 重开 case {#op01}` -> a reported case.
-/// A case's body is every line under its heading up to the next `###` or `####` heading.
+/// A case's body is every line under its heading up to the next heading of level 1 to 4; a heading
+/// of level 1 to 3 (e.g. `## 附录` in the step) ends the verification section.
 pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
     let body = step_body(text, step).context("step not found")?;
     let mut verification = false;
@@ -103,9 +146,11 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
     // The case the next plain line belongs to.
     let mut current = None;
     for line in body.lines() {
-        if let Some(title) = line.strip_prefix("### ") {
+        if closes_cases(line) {
             current = None;
-            verification = title.trim() == VERIFICATION_TITLE;
+            verification = line
+                .strip_prefix("### ")
+                .is_some_and(|title| title.trim() == VERIFICATION_TITLE);
             if verification && std::mem::replace(&mut seen, true) {
                 bail!("step {step} has more than one verification section");
             }
@@ -168,7 +213,9 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
     Ok(all.into_values().collect())
 }
 
-/// A scoped request to update a committed requirement document.
+/// A scoped request to update a committed requirement document; an unattended N's spec
+/// command waits as a draft holding it (`nmk_draft::Action::Spec`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Edit {
     /// Replace one unambiguous fragment within an N's own node.
     Replace {
@@ -238,6 +285,12 @@ fn references_start(doc: &str) -> Option<usize> {
     super::workflow::task_references_line(&lines)
 }
 
+/// Byte offset of the task's trailing `## References` line, e.g.
+/// "## [ ]a1b2c3 上传\n## References\n" -> Some(20); no reference list -> None.
+fn references_offset(doc: &str) -> Option<usize> {
+    references_start(doc).map(|line| line_offset(doc, line))
+}
+
 /// Byte offset of a line start, e.g. ("a\nb\n", 1) -> 2; past the end -> text length.
 fn line_offset(text: &str, line: usize) -> usize {
     text.split_inclusive('\n').take(line).map(str::len).sum()
@@ -250,13 +303,16 @@ pub type SpecFiles = Vec<(String, Vec<u8>)>;
 ///
 /// `paths` are the spec branch's files (repository-relative); `parent` is the repository-relative
 /// document of the target node: none for Init, the repository root.md for AddProject, the project
-/// root.md for AddTask. Example: AddTask { name: "retry" } under `gsdv-spec/ps/a1b2.p/root.md`
-/// -> ([("gsdv-spec/ps/a1b2.p/c3d4.task-retry.md", body)], "c3d4").
+/// root.md for AddTask. `id` is the node's ID taken when an N drafted it (it must still be free),
+/// None for a new one. Example: AddTask { name: "retry" } under `gsdv-spec/ps/a1b2.p/root.md`
+/// -> ([("gsdv-spec/ps/a1b2.p/c3d4.task-retry.md", body)], "c3d4"); with Some("e5f6") ->
+/// "…/e5f6.task-retry.md".
 pub fn create(
     change: &Edit,
     parent: Option<&std::path::Path>,
     ledger: &std::collections::BTreeSet<String>,
     paths: &std::collections::BTreeSet<String>,
+    id: Option<&str>,
 ) -> Result<(SpecFiles, String)> {
     use super::workflow::{
         GSDV_SPEC_DIR, WORKFLOW_PROJECTS_DIR, is_repo_root_path, new_workflow_project_dir,
@@ -275,7 +331,7 @@ pub fn create(
                 bail!("this repository already has a spec root; edit it through its N");
             }
             lint(body, ledger, paths, Lint::Document)?;
-            let root = new_workflow_root_file();
+            let root = new_workflow_root_file(id);
             let id = root.trim_end_matches(".root.md").to_owned();
             Ok((
                 vec![(format!("{spec}{root}"), body.clone().into_bytes())],
@@ -290,7 +346,7 @@ pub fn create(
                 .filter(|dir| !dir.contains('/'))
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
-            let dir = new_workflow_project_dir(&existing, name).map_err(anyhow::Error::msg)?;
+            let dir = new_workflow_project_dir(&existing, name, id).map_err(anyhow::Error::msg)?;
             lint(body, ledger, paths, Lint::Document)?;
             let id = dir.split('.').next().unwrap_or_default().to_owned();
             Ok((
@@ -313,7 +369,7 @@ pub fn create(
                 .filter(|name| !name.contains('/') && name.ends_with(".md") && *name != "root.md")
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
-            let file = new_workflow_task_file(&existing, name).map_err(anyhow::Error::msg)?;
+            let file = new_workflow_task_file(&existing, name, id).map_err(anyhow::Error::msg)?;
             // A task body has no steps yet: step IDs are generated by add-step.
             lint(body, ledger, paths, Lint::Document)?;
             let id = file.split('.').next().unwrap_or_default().to_owned();
@@ -328,7 +384,10 @@ pub fn create(
 
 /// Apply a complete scoped edit, e.g. step `marjie` replaces one sentence in its body.
 /// `repo_steps` are the step IDs already used anywhere in the node's repository: a new step's
-/// ID is unique in the repository (design 0.2).
+/// ID is unique in the repository (design 0.2). `step_id` is the new step's ID taken when an N
+/// drafted the add-step (it must still be free), None for a new one.
+/// Example: AddStep "导出" into task t001 with Some("a1b2c3") -> the task text with
+/// `## [ ]a1b2c3 导出`, "a1b2c3"; the same when a1b2c3 is already used -> Err.
 pub fn edit(
     doc: &str,
     node: &super::nmk_model::NmkRequirement,
@@ -336,9 +395,11 @@ pub fn edit(
     ledger: &std::collections::BTreeSet<String>,
     paths: &std::collections::BTreeSet<String>,
     repo_steps: &std::collections::BTreeSet<String>,
+    step_id: Option<&str>,
 ) -> Result<(String, String, bool)> {
     use super::data::WorkflowAgentTargetKind::{Step, Task};
     let id = node.id.rsplit('-').next().unwrap_or(&node.id);
+    let free = |candidate: &str| !doc.contains(candidate) && !repo_steps.contains(candidate);
     match change {
         Edit::AddStep { title, body } => {
             if node.kind != Task || title.trim().is_empty() || title.lines().count() != 1 {
@@ -346,11 +407,17 @@ pub fn edit(
             }
             lint(title, ledger, paths, Lint::Section)?;
             lint(body, ledger, paths, Lint::Section)?;
-            let step = loop {
-                let candidate = format!("{:06x}", rand::random::<u32>() & 0x00ff_ffff);
-                if !doc.contains(&candidate) && !repo_steps.contains(&candidate) {
-                    break candidate;
+            let step = match step_id {
+                Some(step) if free(step) => step.to_owned(),
+                Some(step) => {
+                    bail!("step ID {step} 已被占用（起草之后又有同 ID 的 step 进了规格）")
                 }
+                None => loop {
+                    let candidate = format!("{:06x}", rand::random::<u32>() & 0x00ff_ffff);
+                    if free(&candidate) {
+                        break candidate;
+                    }
+                },
             };
             let body = assign_cases(body, "", ledger, paths)?;
             let block = format!("{STEP_OPEN}{step} {}\n{}\n", title.trim(), body.trim_end());
@@ -371,7 +438,7 @@ pub fn edit(
         }
         Edit::Replace { old, new } => {
             // A step N renames its own step (O-36): the fragment starts with the heading line.
-            if node.kind == Step && old.starts_with(SECTION) {
+            if node.kind == Step && old.starts_with(STEP_MARK) {
                 return rename_step(doc, id, old, new, ledger, paths);
             }
             if old.is_empty() {
@@ -392,22 +459,11 @@ pub fn edit(
                 }
                 bail!("the old fragment must contain text");
             }
-            // A task owns its introduction and its trailing `## References` (design 0.1).
-            let intro = doc
-                .split_inclusive('\n')
-                .scan(0, |offset, line| {
-                    let start = *offset;
-                    *offset += line.len();
-                    Some((start, line))
-                })
-                .find(|(_, line)| line.starts_with(SECTION))
-                .map_or(doc, |(start, _)| &doc[..start]);
-            let tail = references_start(doc)
-                .map(|line| &doc[line_offset(doc, line)..])
-                .filter(|_| node.kind == Task);
+            // A task owns its introduction and its trailing `## References`, a step its body; only
+            // step headings and that `## References` bound them (design 0.1, see `node_end`).
             let candidates = match node.kind {
                 Step => vec![step_body(doc, id).context("step not found")?],
-                Task => std::iter::once(intro).chain(tail).collect(),
+                Task => task_text(doc),
                 _ => vec![doc],
             };
             let found = candidates
@@ -415,14 +471,24 @@ pub fn edit(
                 .map(|scope| scope.match_indices(old.as_str()).count())
                 .sum::<usize>();
             if found != 1 {
-                // A heading line is never part of a task's own text (step headings belong to
-                // the step's N): say so instead of a bare count (O-36).
-                let heading = old
-                    .lines()
-                    .any(|line| line.starts_with(SECTION) && line.trim_end() != DOC_REFERENCES);
-                if found == 0 && heading {
+                // A node boundary is never inside a node's text: say which one instead of a bare
+                // count (O-36). Plain headings like `## 验收范围` are text and get no hint.
+                if found == 0
+                    && old
+                        .lines()
+                        .any(|line| line.trim_start().starts_with(STEP_MARK))
+                {
                     bail!(
-                        "fragment appears 0 times in this node: 标题行不属于本节点的正文。正确写法：old 与 new 都去掉标题行，只写正文片段；step 的标题由那个 step 的 N 改，old 与 new 的第一行都是完整的标题行"
+                        "fragment appears 0 times in this node: step 标题行（`## [ ]<id> 标题`）是节点边界，不属于本节点的正文。正确写法：old 与 new 都去掉 step 标题行，只写正文片段（普通标题如 `## 验收范围` 属于所在节点，可以带上）；step 的标题由那个 step 的 N 改，old 与 new 的第一行都是完整的标题行"
+                    );
+                }
+                let references = old
+                    .lines()
+                    .skip(usize::from(node.kind == Task))
+                    .any(|line| line.trim_end() == DOC_REFERENCES);
+                if found == 0 && references {
+                    bail!(
+                        "fragment appears 0 times in this node: `{DOC_REFERENCES}` 是 task 文件尾引用列表的标题行，只归 task 的 N：片段要么 old 与 new 都以它开头，要么都不带（只改引用条目）"
                     );
                 }
                 bail!("fragment appears {found} times in this node; expected exactly once");
@@ -433,7 +499,7 @@ pub fn edit(
                 .expect("exactly one match");
             let matches = scope.match_indices(old).collect::<Vec<_>>();
             let at = matches[0].0;
-            // A level-2 heading in a step or task would cut the node short. A task fragment may
+            // A new node boundary in a step or task would cut the node short. A task fragment may
             // keep its `## References` heading on both sides (O-28): it stays the first line of
             // the trailing list, only the entries below it change.
             let rules = match node.kind {
@@ -465,6 +531,11 @@ pub fn edit(
                 replacement,
                 &doc[scope_start + scope.len()..]
             );
+            if matches!(node.kind, Step | Task) && !same_boundaries(doc, &next) {
+                bail!(
+                    "the edit would remove or create a node boundary (a step heading or the task's `{DOC_REFERENCES}`): keep the line break before the next heading"
+                );
+            }
             let changed_cases =
                 node.kind == Step && verification_body(scope) != verification_body(&replacement);
             let mut unticked = false;
@@ -535,6 +606,11 @@ fn rename_step(
         &doc[..header_start],
         &doc[body_end..]
     );
+    if !same_boundaries(doc, &next) {
+        bail!(
+            "the edit would remove or create a node boundary (a step heading or the task's `{DOC_REFERENCES}`): keep the line break before the next heading"
+        );
+    }
     let ticked = STEP_DONE.iter().any(|done| mark.starts_with(done));
     let unticked = ticked && verification_body(body) != verification_body(&assigned);
     if unticked {
@@ -548,14 +624,16 @@ fn rename_step(
 enum Lint {
     /// A whole document: no generated step headings.
     Document,
-    /// A step or task body: no level-2 heading at all.
+    /// A step or task body: no node boundary (step heading or `## References`); other headings
+    /// are fine.
     Section,
     /// A line of a verification section: also no Suite implementation detail.
     Verification,
 }
 
-/// Check new text for active ledger IDs, headings that break the node, and Suite
-/// implementation detail. Example: "see c84." -> rejected; "## 背景" in a step -> rejected.
+/// Check new text for active ledger IDs, node boundaries, and Suite implementation detail.
+/// Example: "see c84." -> rejected; "## [ ]a1b2c3 x" -> rejected; "## References" in a step
+/// -> rejected; "## 背景" in a step -> fine (a plain section of that step).
 fn lint(
     fragment: &str,
     ledger: &std::collections::BTreeSet<String>,
@@ -565,9 +643,11 @@ fn lint(
     let verification = rules == Lint::Verification;
     for (line_no, line) in fragment.lines().enumerate() {
         let line = line.trim_start();
-        if line.starts_with(SECTION) && (line.starts_with("## [") || rules != Lint::Document) {
+        if line.starts_with(STEP_MARK)
+            || (rules != Lint::Document && line.trim_end() == DOC_REFERENCES)
+        {
             bail!(
-                "line {} adds a level-2 heading or changes the step heading",
+                "line {} adds or changes a node boundary (a step heading or the task's `{DOC_REFERENCES}`); other headings are body text",
                 line_no + 1
             );
         }
@@ -600,7 +680,9 @@ fn lint(
     Ok(())
 }
 
-/// An existing verification section without its heading, e.g. the case descriptions.
+/// An existing verification section without its heading, e.g. the case descriptions; it ends at
+/// the next heading of level 1 to 3. Example: "### 需要验证如下\n#### a case\n## 附录\nx"
+/// -> ["#### a case"].
 fn verification_body(body: &str) -> Vec<&str> {
     body.lines()
         .skip_while(|line| {
@@ -608,7 +690,7 @@ fn verification_body(body: &str) -> Vec<&str> {
                 .is_none_or(|title| title.trim() != VERIFICATION_TITLE)
         })
         .skip(1)
-        .take_while(|line| !line.starts_with("### "))
+        .take_while(|line| !closes_cases(line))
         .collect()
 }
 
@@ -626,8 +708,10 @@ fn assign_cases(
     // Lines already in the old section are not linted again; only new text must comply.
     let old_lines = verification_body(previous);
     for line in body.split_inclusive('\n') {
-        if let Some(title) = line.strip_prefix("### ") {
-            current = title.trim() == VERIFICATION_TITLE;
+        if closes_cases(line) {
+            current = line
+                .strip_prefix("### ")
+                .is_some_and(|title| title.trim() == VERIFICATION_TITLE);
             if current && std::mem::replace(&mut seen, true) {
                 bail!("step already has a verification section");
             }

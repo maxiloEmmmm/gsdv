@@ -1,5 +1,14 @@
-//! Durable N decisions queued while awaiting confirmation.
+//! Durable N decisions queued while awaiting the user's `done`: what each one runs, the order
+//! one `done` runs them in ([`in_order`]), and the one line each shows the user
+//! ([`Draft::headline`]), which every view (reply list, `show`, the list above the N's
+//! terminal, the `done` receipt) takes from here.
+use crate::data::WorkflowAgentTargetKind;
+use crate::nmk_model::{NmkDecisionKind, NmkRequirement, NmkState, NmkTaskKind};
+use crate::nmk_spec::Edit;
 use serde::{Deserialize, Serialize};
+
+/// Characters of a quoted question or changed line kept in a headline, e.g. 40.
+const QUOTE_CHARS: usize = 40;
 
 /// One queued N decision; the identifier distinguishes later replacements.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -10,7 +19,15 @@ pub struct Draft {
     pub action: Action,
 }
 
-/// An action awaiting the user's confirmation.
+/// An action awaiting the user's confirmation. The first three are drafts in every turn; the
+/// others are what an N the user has not come to yet does at once otherwise (spec writes,
+/// messages, withdrawals, starts, submits, discards): they wait here until the user's `done`.
+///
+/// A new kind (e.g. an N's `depend … --decision dX`) is one variant here plus its arms in
+/// this file (`key`, `target`, `phase` — messages and verdicts by default — `headline` with
+/// one line function, `details`, `validate`), one arm in
+/// `WorkspaceRuntime::nmk_unattended_draft` (what the command becomes) and one in
+/// `nmk_run_draft` (how `done` runs it with the command's own function).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Action {
     /// Accept or return one review.
@@ -35,78 +52,541 @@ pub enum Action {
         /// Amendment text.
         text: String,
     },
-    /// Answer an open decision.
+    /// Answer an open decision (also the N's own local question).
     Answer {
         /// Decision ID.
         decision: String,
         /// Answer text.
         text: String,
     },
+    /// A spec command (`spec edit`, `add-step`, `init`, `add-project`, `add-task`), checked
+    /// against the spec branch when drafted; `done` commits it before anything else.
+    Spec {
+        /// The node named to `nmk_spec_job`: the resolved N's ID, or the repository name of
+        /// `spec init`, e.g. "n-root-r001-p001-t001-cccccc".
+        target: String,
+        /// The edit exactly as the N gave it.
+        edit: Edit,
+        /// The node it creates, with the ID taken when it was drafted (`done` commits it under
+        /// that ID); None for an edit that creates nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created: Option<Created>,
+    },
+    /// `request NODE TEXT`: ask another N to change its document.
+    Request {
+        /// The asked node's N ID.
+        node: String,
+        /// What to change and why.
+        text: String,
+    },
+    /// `notify TEXT [--to …]`: tell the Ns below that documents changed.
+    Notify {
+        /// What changed.
+        text: String,
+        /// `--to` nodes as given; empty for every N below.
+        to: Vec<String>,
+    },
+    /// `handoff NODE TEXT`: hand a node over to its N.
+    Handoff {
+        /// The node's N ID.
+        node: String,
+        /// The handoff note.
+        text: String,
+    },
+    /// `handoff --withdraw NODE`: withdraw the N's handoffs to a node.
+    HandoffWithdraw {
+        /// The node's N ID.
+        node: String,
+    },
+    /// `withdraw DECISION REASON`: close the N's own question or request.
+    Withdraw {
+        /// Decision ID.
+        decision: String,
+        /// Why it is no longer needed.
+        reason: String,
+    },
+    /// `start-steps [--parts]`: start the task's unfinished steps.
+    StartSteps {
+        /// Also the steps of the task's References parts.
+        parts: bool,
+    },
+    /// `submit KIND TEXT` without a submit permission.
+    Submit {
+        /// Development, smoke or research.
+        kind: NmkTaskKind,
+        /// The submission text.
+        text: String,
+    },
+    /// `discard TARGET`: drop the drafts for a target; `done` runs it first.
+    Discard {
+        /// The target the N named, e.g. "c84".
+        target: String,
+    },
 }
 
-impl Draft {
-    /// The label shown in the pending list, marked when it is stale (O-48).
-    /// Example: stale `amend c20` from plan 2 -> "已过时（起草于 plan 2）修订 c20：…".
-    pub fn shown_label(&self, state: &crate::nmk_model::NmkState) -> String {
-        match self.action.stale_plan(state) {
-            Some(plan) => format!("已过时（起草于 plan {plan}）{}", self.action.label()),
-            None => self.action.label(),
-        }
+/// The node a spec draft creates, fixed when it was drafted, so later drafts of the same N can
+/// name it before `done` commits it. Example: add-task "retry" -> {id: "c3d4", file:
+/// Some("gsdv-spec/ps/a1b2.p/c3d4.task-retry.md")}; add-step -> {id: "e5f6a7", file: None}.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Created {
+    /// The node's own ID (project, task or step part), e.g. "c3d4".
+    pub id: String,
+    /// The repository-relative file it creates; None for a step (it goes into its task file).
+    pub file: Option<String>,
+}
+
+/// The nodes N `n`'s queued spec drafts will create, in run order, each shaped as the
+/// workflow load will project it (same N ID rule, `child_n_id`): a later draft of the same N
+/// may name them (add-step into a new task, handoff of a new step). A draft whose parent is
+/// neither loaded nor planned before it creates nothing here. `spec init` is not planned (its
+/// repository node gets an ID only from the load).
+/// Example: n-ws drafted add-task "retry" (c3d4) in project p of repo r, then add-step "导出"
+/// (e5f6a7) into it -> [task "n-…-p-c3d4", step "n-…-p-c3d4-e5f6a7"].
+pub fn planned(state: &NmkState, n: &str, loaded: &[NmkRequirement]) -> Vec<NmkRequirement> {
+    use crate::nmk_model::child_n_id;
+    use WorkflowAgentTargetKind::{Project, Step, Task};
+    let mut out: Vec<NmkRequirement> = Vec::new();
+    let Some(rows) = state.drafts.get(n) else {
+        return out;
+    };
+    for draft in in_order(rows) {
+        let Action::Spec {
+            target,
+            edit,
+            created: Some(created),
+        } = &draft.action
+        else {
+            continue;
+        };
+        let Some(parent) = loaded
+            .iter()
+            .chain(out.iter())
+            .find(|node| node.id == *target)
+            .cloned()
+        else {
+            continue;
+        };
+        let (kind, label, spec_id) = match edit {
+            Edit::AddStep { title, .. } => (
+                Step,
+                title.trim().to_owned(),
+                format!("{}/{}", parent.spec_id, created.id),
+            ),
+            Edit::AddTask { name, .. } => (
+                Task,
+                name.trim().to_owned(),
+                format!("{}/{}", parent.spec_id, created.id),
+            ),
+            Edit::AddProject { name, .. } => (
+                Project,
+                name.trim().to_owned(),
+                format!("{}#{}", parent.spec_id, created.id),
+            ),
+            Edit::Init { .. } | Edit::Replace { .. } => continue,
+        };
+        // A step lives in its task's file; a project or task in the file it creates.
+        let repo_document = created
+            .file
+            .as_ref()
+            .map_or_else(|| parent.repo_document.clone(), std::path::PathBuf::from);
+        // The same checkout as the parent's document: its path minus the repository part.
+        let document = match &created.file {
+            Some(file) => {
+                let mut root = parent.document.clone();
+                for _ in parent.repo_document.components() {
+                    root.pop();
+                }
+                root.join(file)
+            }
+            None => parent.document.clone(),
+        };
+        out.push(NmkRequirement {
+            id: child_n_id(&parent.id, &created.id),
+            path: format!("{} / {label}", parent.path),
+            label,
+            kind,
+            parent: Some(parent.id.clone()),
+            document,
+            repo: parent.repo.clone(),
+            repo_document,
+            spec_id,
+            step_path: None,
+            has_children: kind != Step,
+            completed: false,
+        });
     }
+    out
+}
+
+/// The planned node `text` names: its N ID, its graph ID (`仓库名#pppp/tttt/ssssss`) or, for a
+/// step, its bare step ID. Example: "e5f6a7" -> the step an add-step draft creates; "x" -> None.
+pub fn planned_named<'a>(planned: &'a [NmkRequirement], text: &str) -> Option<&'a NmkRequirement> {
+    let text = text.trim();
+    planned.iter().find(|node| {
+        node.id == text
+            || node.spec_id == text
+            || (node.kind == WorkflowAgentTargetKind::Step
+                && node.spec_id.rsplit('/').next() == Some(text))
+    })
 }
 
 /// What a draft decides about; a newer draft for the same key replaces the older one.
-/// Example: two returns of c84 round 1 -> one key, the later wins.
+/// Example: two returns of c84 round 1 -> one key, the later wins; an answer and a withdraw
+/// of d3 -> one key (both settle d3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key<'a> {
     /// One review round of a change.
     Review(&'a str, u64),
     /// The requirements of a change.
     Amend(&'a str),
-    /// One decision.
-    Answer(&'a str),
+    /// How one decision is settled (answer or withdraw).
+    Decision(&'a str),
+    /// The handoff to one node (send or withdraw).
+    Handoff(&'a str),
+    /// Starting the task's steps.
+    StartSteps,
+    /// The submission of one kind.
+    Submit(NmkTaskKind),
+    /// Dropping one target's drafts.
+    Discard(&'a str),
+}
+
+/// An N's drafts in the order one `done` runs them: discards, spec writes, plan changes
+/// (amend), then messages and verdicts; drafting order within each group.
+/// Example: [answer d3, amend c4, spec edit, discard c9] -> [discard c9, spec edit, amend c4,
+/// answer d3].
+pub fn in_order(rows: &[Draft]) -> Vec<&Draft> {
+    let mut ordered: Vec<&Draft> = rows.iter().collect();
+    ordered.sort_by_key(|draft| draft.action.phase());
+    ordered
+}
+
+impl Draft {
+    /// The one line every view shows for it, marked when it is stale (O-48).
+    /// Example: stale `amend c20` from plan 2 -> "已过时（起草于 plan 2）修订 c20：…".
+    pub fn headline(&self, state: &NmkState, nodes: &[NmkRequirement]) -> String {
+        match self.action.stale_plan(state) {
+            Some(plan) => format!(
+                "已过时（起草于 plan {plan}）{}",
+                self.action.headline(state, nodes)
+            ),
+            None => self.action.headline(state, nodes),
+        }
+    }
+}
+
+/// The first non-empty line of a text, trimmed. Example: "\n  a\nb" -> "a".
+fn first_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+}
+
+/// A text cut to `max` characters with "…". Example: ("abcdef", 3) -> "abc…".
+fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_owned(),
+    }
+}
+
+/// How a node or agent is named to the user: a node's label (the workspace N as 「工作区
+/// <目录>」; a node a queued draft will create by its planned label), any other agent by its
+/// ID. Example: "n-…-cccccc" -> "Charlie"; a task an add-task draft creates -> "retry"; "m1" ->
+/// "m1".
+fn name(state: &NmkState, nodes: &[NmkRequirement], id: &str) -> String {
+    match nodes.iter().find(|node| node.id == id) {
+        Some(node) if node.kind == WorkflowAgentTargetKind::Workspace => {
+            format!("工作区 {}", node.label)
+        }
+        Some(node) => node.label.clone(),
+        None => state
+            .drafts
+            .keys()
+            .flat_map(|n| planned(state, n, nodes))
+            .find(|node| node.id == id)
+            .map_or_else(|| id.to_owned(), |node| node.label),
+    }
+}
+
+/// An accept or return: change, round, what the change is, and the feedback.
+/// Example: ("c84", 1, None) -> "通过 c84 第 1 轮（删除分类）"; with feedback "缺截图" ->
+/// "退回 c84 第 1 轮（删除分类）：缺截图".
+fn review_line(state: &NmkState, change: &str, round: u64, feedback: Option<&str>) -> String {
+    let what = state
+        .changes
+        .get(change)
+        .map(|found| format!("（{}）", clip(first_line(&found.text), QUOTE_CHARS)))
+        .unwrap_or_default();
+    match feedback {
+        None => format!("通过 {change} 第 {round} 轮{what}"),
+        Some(text) => format!("退回 {change} 第 {round} 轮{what}：{}", first_line(text)),
+    }
+}
+
+/// An amend. Example: ("c15", "case 标题加「实测」\n…") -> "修订 c15：case 标题加「实测」".
+fn amend_line(change: &str, text: &str) -> String {
+    format!("修订 {change}：{}", first_line(text))
+}
+
+/// An answer: who asked what, then the answer.
+/// Example: d21 asked by m1 -> "回答 d21（m1 问：超时取多少？）：30 秒"; a request from step
+/// Bravo -> "回答 d22（Bravo 请求：契约加一行）：已加"; the N's own question -> "回答 d23（你登记
+/// 的待确认：…）：…".
+fn answer_line(state: &NmkState, nodes: &[NmkRequirement], decision: &str, text: &str) -> String {
+    let Some(found) = state.decisions.get(decision) else {
+        return format!("回答 {decision}：{}", first_line(text));
+    };
+    let asked = clip(first_line(&found.question), QUOTE_CHARS);
+    let who = name(state, nodes, found.asked_by());
+    let context = match found.kind {
+        NmkDecisionKind::Question => format!("{who} 问：{asked}"),
+        NmkDecisionKind::LocalQuestion => format!("你登记的待确认：{asked}"),
+        NmkDecisionKind::Report => format!("{who} 报告：{asked}"),
+        NmkDecisionKind::Request => format!("{who} 请求：{asked}"),
+    };
+    format!("回答 {decision}（{context}）：{}", first_line(text))
+}
+
+/// A spec write: the node and what changes, read from the edit itself.
+/// Example: one case title changed in step 独立入口 -> "改规格 独立入口：「#### 独立入口 case」→
+/// 「#### 实测 独立入口 case」"; add-step -> "改规格 Flow：新增 step「导出」".
+fn spec_line(state: &NmkState, nodes: &[NmkRequirement], target: &str, edit: &Edit) -> String {
+    let what = match edit {
+        Edit::Replace { old, new } => fragment_summary(old, new),
+        Edit::AddStep { title, .. } => format!("新增 step「{}」", title.trim()),
+        Edit::Init { .. } => "写入首份仓库规格".to_owned(),
+        Edit::AddProject { name, .. } => format!("新增 project「{}」", name.trim()),
+        Edit::AddTask { name, .. } => format!("新增 task「{}」", name.trim()),
+    };
+    format!("改规格 {}：{what}", name(state, nodes, target))
+}
+
+/// What replacing `old` by `new` changes, from a line diff: the first changed lines, and the
+/// count when there is more than one line or place.
+/// Example: ("A\nB\n", "A\nB2\n") -> "「B」→「B2」"; three case titles changed -> "3 处改动（删 3
+/// 行、加 3 行），首处「#### a case」→「#### 实测 a case」"; ("", "正文\n") -> "写入正文（1 行）".
+fn fragment_summary(old: &str, new: &str) -> String {
+    use similar::{ChangeTag, TextDiff};
+    if old.trim().is_empty() {
+        return format!("写入正文（{} 行）", new.lines().count());
+    }
+    let diff = TextDiff::from_lines(old, new);
+    let (mut places, mut removed, mut added) = (0usize, 0usize, 0usize);
+    let (mut before, mut after) = (None, None);
+    let mut changing = false;
+    for change in diff.iter_all_changes() {
+        let line = change.value().trim();
+        match change.tag() {
+            ChangeTag::Equal => changing = false,
+            tag => {
+                if !changing {
+                    places += 1;
+                    changing = true;
+                }
+                // Only the first place is quoted.
+                let slot = if tag == ChangeTag::Delete {
+                    removed += 1;
+                    &mut before
+                } else {
+                    added += 1;
+                    &mut after
+                };
+                if places == 1 && slot.is_none() {
+                    *slot = Some(clip(line, QUOTE_CHARS));
+                }
+            }
+        }
+    }
+    let first = match (before, after) {
+        (Some(old), Some(new)) => format!("「{old}」→「{new}」"),
+        (Some(old), None) => format!("删「{old}」"),
+        (None, Some(new)) => format!("加「{new}」"),
+        (None, None) => return "没有改动".to_owned(),
+    };
+    if places == 1 && removed <= 1 && added <= 1 {
+        first
+    } else {
+        format!("{places} 处改动（删 {removed} 行、加 {added} 行），首处{first}")
+    }
+}
+
+/// A request. Example: ("n-…-t001", "契约加一行") -> "请求 Flow 修改：契约加一行".
+fn request_line(state: &NmkState, nodes: &[NmkRequirement], node: &str, text: &str) -> String {
+    format!(
+        "请求 {} 修改：{}",
+        name(state, nodes, node),
+        first_line(text)
+    )
+}
+
+/// A notify. Example: ("接口改了", []) -> "通知下层：接口改了"; with --to ["ea1429"] ->
+/// "通知 ea1429：接口改了".
+fn notify_line(text: &str, to: &[String]) -> String {
+    match to {
+        [] => format!("通知下层：{}", first_line(text)),
+        to => format!("通知 {}：{}", to.join("、"), first_line(text)),
+    }
+}
+
+/// A handoff. Example: ("n-…-c3d4", "背景…") -> "交接 retry：背景…".
+fn handoff_line(state: &NmkState, nodes: &[NmkRequirement], node: &str, text: &str) -> String {
+    format!("交接 {}：{}", name(state, nodes, node), first_line(text))
+}
+
+/// A handoff withdrawal. Example: "n-…-c3d4" -> "撤回给 retry 的交接".
+fn handoff_withdraw_line(state: &NmkState, nodes: &[NmkRequirement], node: &str) -> String {
+    format!("撤回给 {} 的交接", name(state, nodes, node))
+}
+
+/// A withdrawal. Example: ("d12", "已不需要") -> "撤回 d12（契约加一行）：已不需要".
+fn withdraw_line(state: &NmkState, decision: &str, reason: &str) -> String {
+    let what = state
+        .decisions
+        .get(decision)
+        .map(|found| format!("（{}）", clip(first_line(&found.question), QUOTE_CHARS)))
+        .unwrap_or_default();
+    format!("撤回 {decision}{what}：{}", first_line(reason))
+}
+
+/// A start of the task's steps. Example: true -> "开始本 task 与各部分的全部未完成 step".
+fn start_steps_line(parts: bool) -> String {
+    if parts {
+        "开始本 task 与各部分的全部未完成 step".to_owned()
+    } else {
+        "开始本 task 的全部未完成 step".to_owned()
+    }
+}
+
+/// A submit. Example: (Development, "实现删除\n…") -> "提交 development：实现删除".
+fn submit_line(kind: NmkTaskKind, text: &str) -> String {
+    format!("提交 {kind}：{}", first_line(text))
+}
+
+/// A discard. Example: "c84" -> "放弃 c84 的待发出项".
+fn discard_line(target: &str) -> String {
+    format!("放弃 {target} 的待发出项")
 }
 
 impl Action {
-    /// Key used to replace an earlier draft for the same target.
-    pub fn key(&self) -> Key<'_> {
-        match self {
+    /// Key used to replace an earlier draft for the same target; None for drafts that each
+    /// stand alone (spec writes, requests, notifies).
+    pub fn key(&self) -> Option<Key<'_>> {
+        Some(match self {
             Self::Review { change, round, .. } => Key::Review(change, *round),
             Self::Amend { change, .. } => Key::Amend(change),
-            Self::Answer { decision, .. } => Key::Answer(decision),
-        }
+            Self::Answer { decision, .. } | Self::Withdraw { decision, .. } => {
+                Key::Decision(decision)
+            }
+            Self::Handoff { node, .. } | Self::HandoffWithdraw { node } => Key::Handoff(node),
+            Self::StartSteps { .. } => Key::StartSteps,
+            Self::Submit { kind, .. } => Key::Submit(*kind),
+            Self::Discard { target } => Key::Discard(target),
+            Self::Spec { .. } | Self::Request { .. } | Self::Notify { .. } => return None,
+        })
     }
 
-    /// The change or decision ID the user names to discard it, e.g. `discard c84`.
+    /// The name the N gives to `discard` it: the change, decision or node it is about, or
+    /// the command word. Example: `amend c84` -> "c84"; a notify -> "notify".
     pub fn target(&self) -> &str {
         match self {
             Self::Review { change, .. } | Self::Amend { change, .. } => change,
-            Self::Answer { decision, .. } => decision,
+            Self::Answer { decision, .. } | Self::Withdraw { decision, .. } => decision,
+            Self::Spec { target, .. } | Self::Discard { target } => target,
+            Self::Request { node, .. }
+            | Self::Handoff { node, .. }
+            | Self::HandoffWithdraw { node } => node,
+            Self::Notify { .. } => "notify",
+            Self::StartSteps { .. } => "start-steps",
+            Self::Submit { .. } => "submit",
         }
     }
 
-    /// Display the exact decision, e.g. `退回 c84 第 1 轮：修正冲突`.
-    pub fn label(&self) -> String {
+    /// When one `done` runs it: 0 discards, 1 spec writes (so the plan an amend opens and
+    /// the messages that follow see the new spec), 2 plan changes, 3 messages and verdicts.
+    /// Example: Spec -> 1; Amend -> 2; Answer -> 3.
+    pub fn phase(&self) -> u8 {
+        match self {
+            Self::Discard { .. } => 0,
+            Self::Spec { .. } => 1,
+            Self::Amend { .. } => 2,
+            _ => 3,
+        }
+    }
+
+    /// The one line for this action, one function per kind (see [`Draft::headline`]).
+    /// Example: `return c84 1 缺截图` -> "退回 c84 第 1 轮（删除分类）：缺截图".
+    pub fn headline(&self, state: &NmkState, nodes: &[NmkRequirement]) -> String {
         match self {
             Self::Review {
                 change,
                 round,
-                feedback: None,
-            } => format!("通过 {change} 第 {round} 轮"),
+                feedback,
+            } => review_line(state, change, *round, feedback.as_deref()),
+            Self::Amend { change, text, .. } => amend_line(change, text),
+            Self::Answer { decision, text } => answer_line(state, nodes, decision, text),
+            Self::Spec { target, edit, .. } => spec_line(state, nodes, target, edit),
+            Self::Request { node, text } => request_line(state, nodes, node, text),
+            Self::Notify { text, to } => notify_line(text, to),
+            Self::Handoff { node, text } => handoff_line(state, nodes, node, text),
+            Self::HandoffWithdraw { node } => handoff_withdraw_line(state, nodes, node),
+            Self::Withdraw { decision, reason } => withdraw_line(state, decision, reason),
+            Self::StartSteps { parts } => start_steps_line(*parts),
+            Self::Submit { kind, text } => submit_line(*kind, text),
+            Self::Discard { target } => discard_line(target),
+        }
+    }
+
+    /// The whole text behind the headline, for the user to read before `done`: the full
+    /// question and answer, feedback, notes, or a spec edit's removed (`-`) and added (`+`)
+    /// lines; empty when the headline says it all.
+    /// Example: answer d3 -> "问：…\n答：…"; a spec edit of one line -> "- B\n+ B2".
+    pub fn details(&self, state: &NmkState) -> String {
+        match self {
+            Self::Answer { decision, text } => match state.decisions.get(decision) {
+                Some(found) => format!("问：{}\n答：{text}", found.question),
+                None => text.clone(),
+            },
             Self::Review {
-                change,
-                round,
                 feedback: Some(text),
-            } => format!("退回 {change} 第 {round} 轮：{text}"),
-            Self::Amend { change, text, .. } => format!("修订 {change}：{text}"),
-            Self::Answer { decision, text } => format!("回答 {decision}：{text}"),
+                ..
+            }
+            | Self::Amend { text, .. }
+            | Self::Request { text, .. }
+            | Self::Notify { text, .. }
+            | Self::Handoff { text, .. }
+            | Self::Submit { text, .. }
+            | Self::Withdraw { reason: text, .. } => text.clone(),
+            Self::Spec { edit, .. } => match edit {
+                Edit::Replace { old, new } => {
+                    use similar::{ChangeTag, TextDiff};
+                    TextDiff::from_lines(old, new)
+                        .iter_all_changes()
+                        .filter_map(|change| match change.tag() {
+                            ChangeTag::Equal => None,
+                            ChangeTag::Delete => Some(format!("- {}", change.value().trim_end())),
+                            ChangeTag::Insert => Some(format!("+ {}", change.value().trim_end())),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+                Edit::AddStep { body, .. }
+                | Edit::Init { body }
+                | Edit::AddProject { body, .. }
+                | Edit::AddTask { body, .. } => body.clone(),
+            },
+            Self::Review { feedback: None, .. }
+            | Self::HandoffWithdraw { .. }
+            | Self::StartSteps { .. }
+            | Self::Discard { .. } => String::new(),
         }
     }
 
     /// The plan an amend was drafted at, once a delivery arrived or the plan moved on since
     /// (O-48); None for a current amend and for other actions.
     /// Example: `amend c20` drafted at plan 2 before c20's round 3 arrived -> Some(2).
-    pub fn stale_plan(&self, state: &crate::nmk_model::NmkState) -> Option<u64> {
+    pub fn stale_plan(&self, state: &NmkState) -> Option<u64> {
         let Self::Amend {
             change,
             plan,
@@ -121,8 +601,11 @@ impl Action {
             .then_some(*plan)
     }
 
-    /// Refuse a stale or unauthorized decision before storing or executing it.
-    pub fn validate(&self, state: &crate::nmk_model::NmkState, actor: &str) -> Result<(), String> {
+    /// Refuse a stale or unauthorized decision before storing or executing it. The commands
+    /// an unattended N drafts are checked by the ledger here only as far as it can tell
+    /// (non-empty text, a withdrawable decision); `done` runs them with every check of the
+    /// command itself. Example: `answer d3` after d3 was answered -> Err.
+    pub fn validate(&self, state: &NmkState, actor: &str) -> Result<(), String> {
         match self {
             Self::Review {
                 change,
@@ -173,6 +656,25 @@ impl Action {
                     ));
                 }
             }
+            Self::Withdraw { decision, reason } => {
+                state.may_withdraw(actor, decision)?;
+                let found = state.decisions.get(decision).ok_or("Unknown decision")?;
+                if !found.pending() || reason.trim().is_empty() {
+                    return Err("withdraw needs your pending decision and a reason".into());
+                }
+            }
+            Self::Request { text, .. }
+            | Self::Notify { text, .. }
+            | Self::Handoff { text, .. }
+            | Self::Submit { text, .. } => {
+                if text.trim().is_empty() {
+                    return Err("A nonempty message is required".into());
+                }
+            }
+            Self::Spec { .. }
+            | Self::HandoffWithdraw { .. }
+            | Self::StartSteps { .. }
+            | Self::Discard { .. } => {}
         }
         Ok(())
     }

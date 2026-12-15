@@ -40,7 +40,7 @@ trap cleanup EXIT
 wait_label() {
   local label=$1 cells
   for _ in $(seq 1 250); do
-    cells=$(tmux -L "$socket" capture-pane -p -t "$pane") || break
+    cells=$(tmux_capture "$socket" "$pane") || break
     [[ "$cells" == *"$label"* ]] && return 0
     sleep 0.04
   done
@@ -53,11 +53,11 @@ wait_gone() {
   local label=$1 limit=$2 start now
   start=$(perl -MTime::HiRes=time -e 'printf "%.1f", time')
   while :; do
-    [[ "$(tmux -L "$socket" capture-pane -p -t "$pane")" != *"$label"* ]] && break
+    [[ "$(tmux_capture "$socket" "$pane")" != *"$label"* ]] && break
     now=$(perl -MTime::HiRes=time -e 'printf "%.1f", time')
     if perl -e "exit !($now - $start > $limit)"; then
       printf 'FAIL: %s still shown after %s s\n' "$label" "$limit" >&2
-      tmux -L "$socket" capture-pane -p -t "$pane" >&2
+      tmux_capture "$socket" "$pane" >&2
       return 1
     fi
     sleep 0.1
@@ -118,11 +118,11 @@ LC_ALL=C grep -a -F -- "$warning_sgr" "$raw" >/dev/null || { echo 'FAIL: warning
 # Keys go to the agent while the notice shows: the stub's pty echoes them.
 tmux -L "$socket" send-keys -t "$pane" -l 'typed-under-toast'
 wait_label 'typed-under-toast'
-[[ "$(tmux -L "$socket" capture-pane -p -t "$pane")" == *"$warning_text"* ]] ||
+[[ "$(tmux_capture "$socket" "$pane")" == *"$warning_text"* ]] ||
   { echo 'FAIL: typing dismissed the warning' >&2; exit 1; }
 # Still there past the 4 s info lifetime, gone by the 8 s warning lifetime.
 sleep 5
-[[ "$(tmux -L "$socket" capture-pane -p -t "$pane")" == *"$warning_text"* ]] ||
+[[ "$(tmux_capture "$socket" "$pane")" == *"$warning_text"* ]] ||
   { echo 'FAIL: warning left before 5 s' >&2; exit 1; }
 gone=$(wait_gone "$warning_text" 5)
 echo "warning dismissed $gone s after the 5 s check"

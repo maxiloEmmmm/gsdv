@@ -14,6 +14,30 @@ use crate::spec_source::{self, Checkout, Synced};
 use crate::workflow::{self, SpecRead, WorkflowTree};
 use crate::workspace_repos::{self, Repos};
 
+/// 测试接缝：这个文件存在时，一次加载读完规格（分支头已定）后先停住、不交回结果，E2E 借此造出「加载读的是
+/// 提交之前的分支头、提交之后才装入」的情形。例：`GSDV_WORKFLOW_LOAD_HOLD_FILE=/tmp/hold`。
+const HOLD_ENV: &str = "GSDV_WORKFLOW_LOAD_HOLD_FILE";
+
+/// 有 [`HOLD_ENV`] 的文件时等它被删（最多 60 秒），停住期间留一个 `<文件>.held` 标记让 E2E 知道有加载
+/// 停在这里；没设或文件不存在时立即返回。例：文件存在 -> 写 `/tmp/hold.held`，等 `/tmp/hold` 被删后删掉标记。
+async fn hold() {
+    let Some(file) = std::env::var_os(HOLD_ENV) else {
+        return;
+    };
+    let file = PathBuf::from(file);
+    if !file.exists() {
+        return;
+    }
+    let mut marker = file.clone().into_os_string();
+    marker.push(".held");
+    let _ = tokio::fs::write(&marker, b"").await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while file.exists() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let _ = tokio::fs::remove_file(&marker).await;
+}
+
 /// 非 git 顶层下不属于任何仓库的旧规格的提示（设计第 4 节第 6 条）。
 pub const TOP_LEVEL_NOTICE: &str = "顶层规格不参与 NMK：请交给工作区 N 移入某个仓库";
 
@@ -391,6 +415,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
         );
         tree
     });
+    hold().await;
     Loaded {
         repos,
         scanned,

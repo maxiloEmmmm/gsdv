@@ -1820,11 +1820,33 @@ fn init_workflow_root(workspace_root: &Path) -> Result<(), String> {
     }
 }
 
-/// 新 project 的目录名 `<id>.<key>`：ID 在已有 project 里唯一，名字不能重复。
+/// 新节点的 ID：给定 `id`（N 起草时就分配好的）时用它，它必须仍不在 `used` 里；否则生成一个新的。
+///
+/// 例：`(Some("c3d4"), ["a1b2"])` -> `Ok("c3d4")`；`(Some("a1b2"), ["a1b2"])` -> Err；
+/// `(None, ["a1b2"])` -> 一个新的 4 位 ID。
+fn node_id<'a>(
+    id: Option<&str>,
+    mut used: impl Iterator<Item = &'a str>,
+) -> Result<String, String> {
+    match id {
+        Some(id) if used.any(|taken| taken == id) => Err(format!(
+            "ID {id} 已被占用（起草之后又有同 ID 的节点进了规格）"
+        )),
+        Some(id) => Ok(id.to_owned()),
+        None => Ok(generate_short_id(NODE_ID_LEN, used)),
+    }
+}
+
+/// 新 project 的目录名 `<id>.<key>`：ID 在已有 project 里唯一，名字不能重复；给定 `id` 时用它。
 ///
 /// 适用场景：右键新建 project 与工作区 N 的 `spec add-project` 共用同一规则。
-/// 例：`(["a1b2.base"], "upload")` -> `Ok("c3d4.upload")`；`(["a1b2.base"], "base")` -> Err。
-pub fn new_workflow_project_dir(existing: &[String], key: &str) -> Result<String, String> {
+/// 例：`(["a1b2.base"], "upload", None)` -> `Ok("c3d4.upload")`；`(["a1b2.base"], "base", None)`
+/// -> Err；`(["a1b2.base"], "up", Some("a1b2"))` -> Err（ID 被占用）。
+pub fn new_workflow_project_dir(
+    existing: &[String],
+    key: &str,
+    id: Option<&str>,
+) -> Result<String, String> {
     let key = validate_workflow_key(key)?;
     let identities = existing
         .iter()
@@ -1833,15 +1855,20 @@ pub fn new_workflow_project_dir(existing: &[String], key: &str) -> Result<String
     if identities.iter().any(|(_, label)| *label == key) {
         return Err(format!("workflow project already exists: {key}"));
     }
-    let id = generate_short_id(NODE_ID_LEN, identities.iter().map(|(id, _)| *id));
+    let id = node_id(id, identities.iter().map(|(id, _)| *id))?;
     Ok(format!("{id}.{key}"))
 }
 
-/// 新 task 的文件名 `<id>.task-<key>.md`：ID 在 project 内唯一，名字不能重复。
+/// 新 task 的文件名 `<id>.task-<key>.md`：ID 在 project 内唯一，名字不能重复；给定 `id` 时用它。
 ///
 /// 适用场景：右键新建 task 与工作区 N 的 `spec add-task` 共用同一规则。
-/// 例：`(["e5f6.task-a.md"], "b")` -> `Ok("a7b8.task-b.md")`。
-pub fn new_workflow_task_file(existing: &[String], key: &str) -> Result<String, String> {
+/// 例：`(["e5f6.task-a.md"], "b", None)` -> `Ok("a7b8.task-b.md")`；`(…, "b", Some("c3d4"))` ->
+/// `Ok("c3d4.task-b.md")`。
+pub fn new_workflow_task_file(
+    existing: &[String],
+    key: &str,
+    id: Option<&str>,
+) -> Result<String, String> {
     let key = validate_workflow_key(key)?;
     let identities = existing
         .iter()
@@ -1850,15 +1877,19 @@ pub fn new_workflow_task_file(existing: &[String], key: &str) -> Result<String, 
     if identities.iter().any(|(_, label)| label == key) {
         return Err(format!("task already exists: {key}"));
     }
-    let id = generate_short_id(NODE_ID_LEN, identities.iter().map(|(id, _)| id.as_str()));
+    let id = node_id(id, identities.iter().map(|(id, _)| id.as_str()))?;
     Ok(format!("{id}.{TASK_PREFIX}{key}.{MARKDOWN_EXT}"))
 }
 
-/// 新仓库规格的根文件名 `<id>.root.md`（不带 `.gitignore`：gsdv 不往仓库写运行文件的忽略规则）。
+/// 新仓库规格的根文件名 `<id>.root.md`（不带 `.gitignore`：gsdv 不往仓库写运行文件的忽略规则）；
+/// 给定 `id` 时用它。
 ///
-/// 适用场景：工作区 N 的 `spec init`。例：-> `"c3d4.root.md"`。
-pub fn new_workflow_root_file() -> String {
-    let id = generate_short_id(NODE_ID_LEN, std::iter::empty());
+/// 适用场景：工作区 N 的 `spec init`。例：None -> `"c3d4.root.md"`；Some("e5f6") -> `"e5f6.root.md"`。
+pub fn new_workflow_root_file(id: Option<&str>) -> String {
+    let id = id.map_or_else(
+        || generate_short_id(NODE_ID_LEN, std::iter::empty()),
+        str::to_owned,
+    );
     format!("{id}.root.md")
 }
 
@@ -1878,7 +1909,7 @@ fn add_workflow_project(
         .filter(|path| path.join(LEGACY_ROOT_MD).is_file())
         .filter_map(|path| path.file_name()?.to_str().map(str::to_string))
         .collect::<Vec<_>>();
-    let project_dir = projects_dir.join(new_workflow_project_dir(&existing, project_key)?);
+    let project_dir = projects_dir.join(new_workflow_project_dir(&existing, project_key, None)?);
     let root_path = project_dir.join(LEGACY_ROOT_MD);
     if root_path.exists() {
         return Err(format!("workflow project already exists: {project_key}"));
@@ -1910,7 +1941,7 @@ fn add_workflow_task(
         .into_iter()
         .filter_map(|path| path.file_name()?.to_str().map(str::to_string))
         .collect::<Vec<_>>();
-    let task_path = project_dir.join(new_workflow_task_file(&existing, task_key)?);
+    let task_path = project_dir.join(new_workflow_task_file(&existing, task_key, None)?);
     if task_path.exists() {
         return Err(format!("task already exists: {task_key}"));
     }
@@ -2369,6 +2400,13 @@ fn collect_step_lines(lines: &[String]) -> Vec<StepLine> {
 /// 适用场景：引用解析区分 task 引言与 step 正文。例：`## [ ]a1b2c3 上传 -> true`；`## References -> false`。
 pub fn is_step_heading(line: &str) -> bool {
     parse_step_line(line).is_some()
+}
+
+/// step 标题行里的六位 step ID；不是 step 标题（普通 `## 验收范围`、坏掉的勾选框）时为 `None`。
+///
+/// 适用场景：需求编辑按 step 标题划分节点。例：`## [x]a1b2c3 上传 -> Some(a1b2c3)`；`## 附录 -> None`。
+pub fn step_heading_id(line: &str) -> Option<String> {
+    parse_step_line(line).map(|parsed| parsed.id)
 }
 
 /// 解析单行 Markdown 二级 checkbox step 标题。

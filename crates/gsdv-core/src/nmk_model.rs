@@ -106,6 +106,13 @@ impl CheckboxProgress {
     }
 }
 
+/// The N ID of node `local` below the node of N `parent`: the one rule for project, task and
+/// step Ns, also for a node an N's queued draft will create.
+/// Example: ("n-root-r001-p001", "t002") -> "n-root-r001-p001-t002".
+pub fn child_n_id(parent: &str, local: &str) -> String {
+    format!("{parent}-{local}")
+}
+
 /// Project the loaded workflow tree in display order, e.g. repo/project/task/step -> five
 /// requirements: the workspace N `n-ws` first, then the repo under it. `repos` names each
 /// repository's graph prefix (`spec_id`), which also names the repo level in labels and paths,
@@ -167,7 +174,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
             completed: false,
         });
         for project in workflow_projects_for_display(repo) {
-            let project_id = format!("{repo_id}-{}", project.id);
+            let project_id = child_n_id(&repo_id, &project.id);
             let project_path = format!("{repo_name} / {}", project.label);
             let project_index = out.len();
             let mut project_progress = CheckboxProgress::default();
@@ -186,7 +193,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
                 completed: false,
             });
             for task in workflow_tasks_for_display(project) {
-                let task_id = format!("{project_id}-{}", task.id);
+                let task_id = child_n_id(&project_id, &task.id);
                 let task_path = format!("{project_path} / {}", task.label);
                 let task_index = out.len();
                 out.push(NmkRequirement {
@@ -226,7 +233,7 @@ fn append_steps(
     for step in workflow_steps_for_display(steps) {
         let progress = CheckboxProgress::from_checkbox(step.checkable.then_some(step.checked));
         out.push(NmkRequirement {
-            id: format!("{}-{}", task.id, step.id),
+            id: child_n_id(&task.id, &step.id),
             label: step.title.clone(),
             kind: WorkflowAgentTargetKind::Step,
             parent: Some(task.id.clone()),
@@ -1363,33 +1370,6 @@ impl NmkState {
             tree.change = None;
             tree.plan = None;
         }
-    }
-
-    /// (change, branch) of every in-flight branch of the same repository as `change_id`
-    /// except one K's own on it: open changes and accepted ones not yet landed, e.g.
-    /// [("c85", "nmk/c85")]. Branches of other repositories are left out (the same intent
-    /// gives the same name in each repository, 2.9).
-    pub fn other_branches(&self, change_id: &str, worker: &str) -> Vec<(String, String)> {
-        let repo = self
-            .changes
-            .get(change_id)
-            .and_then(|change| change.base.as_ref())
-            .map(|base| base.repo.clone());
-        self.changes
-            .iter()
-            .filter(|(id, change)| !change.accepted() || self.landing(id))
-            .filter(|(_, change)| match (&repo, change.base.as_ref()) {
-                (Some(repo), Some(base)) => &base.repo == repo,
-                _ => true,
-            })
-            .flat_map(|(id, change)| {
-                change
-                    .branches
-                    .iter()
-                    .filter(move |(k, _)| !(id.as_str() == change_id && k.as_str() == worker))
-                    .map(move |(_, branch)| (id.clone(), branch.clone()))
-            })
-            .collect()
     }
 
     /// Whether an accepted change still waits to be squashed into the trunk, e.g. c4 queued -> true.
@@ -2729,6 +2709,23 @@ impl NmkState {
         }
     }
 
+    /// Whether `actor` may withdraw `decision_id`: a local question by its own N, any other
+    /// decision by its manager (the requesting N for a request) or by the K that asked it.
+    /// Example: ("m1", d1 escalated by m1) -> Ok; ("n-a", d2 asked by m1 of n-a) -> Err.
+    pub fn may_withdraw(&self, actor: &str, decision_id: &str) -> Result<(), String> {
+        let decision = self.decisions.get(decision_id).ok_or("Unknown decision")?;
+        if decision.kind == NmkDecisionKind::LocalQuestion {
+            if decision.source_n != actor {
+                return Err("Only its source N may withdraw a local question".into());
+            }
+        } else if decision.manager != actor
+            && !(decision.worker_plan.is_some() && decision.worker.as_deref() == Some(actor))
+        {
+            return Err("Only the decision's manager or asking worker may withdraw".into());
+        }
+        Ok(())
+    }
+
     /// Close an obsolete question and retain its explanation, e.g. m1 withdraws d1 after resolving it with K.
     pub fn withdraw_decision(
         &mut self,
@@ -2737,19 +2734,11 @@ impl NmkState {
         reason: &str,
     ) -> Result<Option<String>, String> {
         require_text(reason)?;
+        self.may_withdraw(manager, decision_id)?;
         let decision = self
             .decisions
             .get_mut(decision_id)
             .ok_or("Unknown decision")?;
-        if decision.kind == NmkDecisionKind::LocalQuestion {
-            if decision.source_n != manager {
-                return Err("Only its source N may withdraw a local question".into());
-            }
-        } else if decision.manager != manager
-            && !(decision.worker_plan.is_some() && decision.worker.as_deref() == Some(manager))
-        {
-            return Err("Only the decision's manager or asking worker may withdraw".into());
-        }
         if decision.withdrawal_reason.as_deref() == Some(reason) {
             return Ok(None);
         }

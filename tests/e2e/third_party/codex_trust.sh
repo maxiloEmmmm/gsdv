@@ -19,6 +19,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'open3'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 
 # 打印原因并退出。示例：fail('x') -> stderr "FAIL: x"。
 def fail(message)
@@ -44,7 +45,7 @@ def run_codex(home, cwd, extra, want, seconds = 40)
   text = ''
   deadline = Time.now + seconds
   while Time.now < deadline
-    text = Open3.capture2('tmux', '-L', socket, 'capture-pane', '-p', '-t', 'c:0.0').first
+    text = (TmuxCapture.capture(socket, 'c:0.0') rescue '')
     break if want.any? { |w| text.include?(w) } || text.include?('CODEX-EXITED')
     sleep 0.3
   end

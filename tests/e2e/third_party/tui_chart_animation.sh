@@ -33,7 +33,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-capture() { tmux -L "$socket_name" capture-pane -p -t "$target"; }
+capture() { tmux_capture "$socket_name" "$target"; }
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2

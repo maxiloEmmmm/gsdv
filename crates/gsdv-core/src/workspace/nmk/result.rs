@@ -76,6 +76,18 @@ pub enum Handled {
     Check(PathBuf, ResultBegin),
     /// A spec edit is authorized and needs a background Git transaction.
     Spec(super::spec::Job),
+    /// The spec command of an N the user has not come to: checked against the spec branch in
+    /// the background, then drafted for the user's `done`.
+    SpecDraft {
+        /// The authorized edit.
+        job: super::spec::Job,
+        /// The N that gave it.
+        actor: String,
+        /// The node as the N wrote it (kept for `init`).
+        named: String,
+        /// Jobs of its spec drafts queued before it in the same repository, checked first.
+        earlier: Vec<super::spec::Job>,
+    },
     /// Verify the committed cases before creating a development change.
     Submit(super::spec::SubmitJob),
 }
@@ -96,7 +108,7 @@ pub struct ResultBegin {
     tree: PathBuf,
     /// Trunk branch, e.g. "main".
     trunk: String,
-    /// Other in-flight branches, e.g. [("c85", "nmk/c85")].
+    /// Other in-flight branches of the change's repository, e.g. [("c85", "nmk/c85")].
     others: Vec<(String, String)>,
     /// Gate job of a development result: where the step's cases are read.
     job: Option<nmk_runs::Job>,
@@ -226,6 +238,19 @@ impl WorkspaceRuntime {
             .and_then(|change| change.base.as_ref())
             .map(|base| base.branch.clone())
             .ok_or("this assignment has no target branch yet; wait for its worktree")?;
+        // The branch may not carry commits of another change of its own repository; other
+        // repositories reuse the name for the same intent (2.9), so they are not compared.
+        // The change has a lane here, so its repository is known.
+        let others = self
+            .nmk_change_repo(index, &state.changes[change_id])
+            .map(|repo| {
+                self.nmk_repo_branches(index, repo)
+                    .into_iter()
+                    .filter(|(change, worker, _)| !(*change == change_id && *worker == actor))
+                    .map(|(change, _, branch)| (change.to_owned(), branch.to_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let job = if state.changes[change_id].kind == NmkTaskKind::Development {
             // The gate needs the step's committed cases; refuse early when it cannot run.
             Some(self.nmk_suite_job(index, change_id, Purpose::Gate)?)
@@ -241,7 +266,7 @@ impl WorkspaceRuntime {
             change_id: change_id.to_owned(),
             text: text.to_owned(),
             plan,
-            others: state.other_branches(change_id, actor),
+            others,
             branch,
             tree,
             trunk,

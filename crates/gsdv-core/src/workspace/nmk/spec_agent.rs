@@ -435,6 +435,7 @@ impl WorkspaceRuntime {
                     super::spec::SpecActor::Agent,
                     &task,
                     crate::nmk_spec::Edit::AddStep { title, body },
+                    &[],
                 )
                 .map(super::result::Handled::Spec),
             Command::AgentSubmit { step, text } => {

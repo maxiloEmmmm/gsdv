@@ -36,16 +36,16 @@ tui_graph_keys() {
   done
   if [[ -z "$found" ]]; then
     printf 'FAIL: no keys badge while hovering %s,%s\n' "$col" "$row" >&2
-    tmux -L "$socket" capture-pane -p -t "$pane" >&2
+    tmux_capture "$socket" "$pane" >&2
     return 1
   fi
   tmux -L "$socket" send-keys -t "$pane" -l \
     "$(printf '\033[<0;%d;%dM\033[<0;%d;%dm' "$TUI_COL" "$TUI_ROW" "$TUI_COL" "$TUI_ROW")"
   for _ in {1..200}; do
-    tmux -L "$socket" capture-pane -p -t "$pane" | grep -F ' keys · Esc' >/dev/null && return 0
+    tmux_capture "$socket" "$pane" | grep -F ' keys · Esc' >/dev/null && return 0
     sleep 0.02
   done
   printf 'FAIL: the keys badge did not enter keyboard mode\n' >&2
-  tmux -L "$socket" capture-pane -p -t "$pane" >&2
+  tmux_capture "$socket" "$pane" >&2
   return 1
 }
