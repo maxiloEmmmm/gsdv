@@ -54,6 +54,11 @@ pub struct SpecFacts {
     /// 读自规格检出的仓库：检出这次加载时所在的提交（加载任务单一负责）；派工时记成该 plan 的规格
     /// 快照（O-54）。例：`{"svc/a": "3f2a…"}`。
     pub spec_heads: Arc<BTreeMap<PathBuf, String>>,
+    /// 这次没能从规格分支读到最新内容的仓库与原因（加载任务单一负责）：新节点等不到时回复里说这个原因。
+    /// 例：`{"svc/a": "规格检出同步失败：…"}`。
+    pub unread: Arc<BTreeMap<PathBuf, String>>,
+    /// 产出这些事实的加载的代号（`WorkflowUiState::started_loads`）：spec 回复等的那次加载装入了没有。
+    pub generation: u64,
 }
 
 /// Inputs addressed to the shared NMK runtime by either frontend or its background jobs.

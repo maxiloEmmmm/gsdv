@@ -91,8 +91,11 @@ pub struct Loaded {
     pub moves: Vec<SpecMove>,
     /// 树里每个仓库的规格来源（相对路径为键）。
     pub sources: BTreeMap<PathBuf, SpecSource>,
-    /// 不致命的提示：顶层规格、退回读目录的原因、同步被挡住、子仓库加载失败。
+    /// 不致命的提示：顶层规格、退回读目录的原因、同步被挡住、读不到规格分支、子仓库加载失败。
     pub notices: Vec<String>,
+    /// 这次没能从规格分支读到最新内容的仓库与原因（相对路径为键）：树里要么是检出停留的旧提交（带提示），
+    /// 要么没有它。例：`{"svc/a": "规格检出同步失败：git rev-parse: …"}`。
+    pub unread: BTreeMap<PathBuf, String>,
     /// 规格树；主树（工作区根）读不出来时 Err。
     pub tree: Result<WorkflowTree, String>,
 }
@@ -106,6 +109,104 @@ struct DiskFacts {
     dir_decl: Option<String>,
     /// 规格检出 root.md 的 `目标分支：`。
     checkout_decl: Option<String>,
+}
+
+/// 一个仓库这次从规格分支读到了什么。
+#[derive(Debug)]
+enum Read {
+    /// 检出已在分支头：读它。
+    Current {
+        /// 规格分支，例：`main`。
+        branch: String,
+        /// 分支头（检出所在的提交）。
+        head: String,
+    },
+    /// 检出里的未提交改动挡住了同步，检出留在旧提交上。
+    Blocked {
+        /// 规格分支。
+        branch: String,
+        /// 给人看的原因（挡住的路径）。
+        reason: String,
+    },
+    /// 这次没读到分支头的规格：没有默认分支、分支不存在、分支上没有规格，或 git 出错。
+    Unread {
+        /// 规格分支；定不出时 None。
+        branch: Option<String>,
+        /// 给人看的原因。
+        reason: String,
+        /// git 没能回答（同步出错、读不了 origin/HEAD），而不是确定的「没有」。
+        failed: bool,
+    },
+}
+
+/// 同步一个仓库的规格检出到 `branch` 的头，并记下分支相对上一次装入的变化（O-64 / O-66）。
+///
+/// 适用场景：加载里每个能定出规格分支的仓库。例：`main` 前进了一个只改规格的提交 -> `Current`，没有 move；
+/// git 同步出错 -> `Failed{reason: "规格检出同步失败：…"}`。
+async fn sync_branch(
+    repo: &workspace_repos::Repo,
+    checkout: &Checkout,
+    branch: String,
+    nmk: &NmkLoad,
+    moves: &mut Vec<SpecMove>,
+) -> Read {
+    // The head seen before: the last installed load's, else the checkout's own record.
+    let before = match nmk.known_heads.get(&repo.rel) {
+        Some((seen, head)) if *seen == branch => Some(head.clone()),
+        // The spec branch itself changed (a new `目标分支：`): nothing to compare.
+        Some(_) => None,
+        None => checkout.current().await,
+    };
+    let synced = spec_source::sync(&repo.path, checkout, &branch).await;
+    if let (Some(old), Ok(Synced::Ready(new))) = (before, &synced)
+        && old != *new
+    {
+        let rewritten = crate::nmk_trunk::left_branch(&repo.path, &old, new).await;
+        let code = crate::nmk_trunk::code_moved(&repo.path, &old, new).await;
+        if rewritten || code {
+            moves.push(SpecMove {
+                repo: repo.rel.clone(),
+                branch: branch.clone(),
+                old,
+                new: new.clone(),
+                rewritten,
+                code,
+            });
+        }
+    }
+    match synced {
+        Ok(Synced::Ready(head)) => Read::Current { branch, head },
+        Ok(Synced::Blocked(paths)) => Read::Blocked {
+            reason: format!(
+                "规格检出 {} 里的未提交改动挡住了同步（{}）",
+                checkout.work.display(),
+                paths.join(", ")
+            ),
+            branch,
+        },
+        Ok(Synced::NoBranch) => Read::Unread {
+            reason: format!("规格分支 {branch} 还不存在（仓库没有提交？）"),
+            branch: Some(branch),
+            failed: false,
+        },
+        Ok(Synced::NoSpec) => Read::Unread {
+            reason: format!(
+                "规格分支 {branch} 上还没有 gsdv-spec（提交到 {branch} 后 NMK 才看得见）"
+            ),
+            branch: Some(branch),
+            failed: false,
+        },
+        Err(error) => Read::Unread {
+            reason: format!("规格检出同步失败：{error:#}"),
+            branch: Some(branch),
+            failed: true,
+        },
+    }
+}
+
+/// 提交的短名（前 12 位）。例：`"3f2a9c0d1e2b4a5c…"` -> `"3f2a9c0d1e2b"`。
+fn short(commit: &str) -> &str {
+    commit.get(..12).unwrap_or(commit)
 }
 
 /// 加载工作区的规格树。
@@ -127,11 +228,18 @@ pub async fn load(request: LoadRequest) -> Loaded {
             (Arc::new(found), true)
         }
     };
-    // 各仓库 `origin/HEAD`（只读本地引用，G12）。
+    // 各仓库 `origin/HEAD`（只读本地引用，G12）；git 读失败的原因留给「读不到规格分支」的提示。
     let mut origin_heads = BTreeMap::new();
+    let mut origin_errors = BTreeMap::new();
     for repo in &repos.list {
-        if let Ok(Some(branch)) = crate::nmk_target::origin_head(&repo.path).await {
-            origin_heads.insert(repo.rel.clone(), branch);
+        match crate::nmk_target::origin_head(&repo.path).await {
+            Ok(Some(branch)) => {
+                origin_heads.insert(repo.rel.clone(), branch);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                origin_errors.insert(repo.rel.clone(), error.to_string());
+            }
         }
     }
     let dir = nmk.as_ref().and_then(|nmk| nmk.dir.clone());
@@ -149,6 +257,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
     let mut spec_heads = BTreeMap::new();
     let mut moves = Vec::new();
     let mut notices = Vec::new();
+    let mut unread = BTreeMap::new();
     if top_spec {
         // 非 git 顶层的旧规格：照旧显示在树里，但不进 NMK（投影与图都跳过不属于仓库的树）。
         plan.push(SpecRead {
@@ -187,95 +296,85 @@ pub async fn load(request: LoadRequest) -> Loaded {
         let checkout = Checkout::of(dir, repo);
         // 声明稳定读取：检出里有声明用它，否则读仓库目录里的 root.md（未提交也算，用来引导没有 origin 的仓库）。
         let decl = facts.checkout_decl.clone().or(facts.dir_decl.clone());
-        let branch = match crate::nmk_target::pick_default(
+        let read = match crate::nmk_target::pick_default(
             decl.as_deref(),
             origin_heads.get(&repo.rel).map(String::as_str),
         ) {
-            Ok(branch) => branch,
-            Err(error) => {
-                if facts.dir_spec {
-                    notices.push(format!("{}：{error}；暂读仓库目录", repo.name));
-                    plan.push(directory);
-                    sources.insert(repo.rel.clone(), SpecSource::Directory);
-                }
-                continue;
+            Ok(branch) => {
+                spec_branches.insert(repo.rel.clone(), branch.clone());
+                sync_branch(repo, &checkout, branch, nmk, &mut moves).await
             }
+            // git could not read origin/HEAD: the branch is unknown this time, not absent.
+            Err(error) => match origin_errors.get(&repo.rel) {
+                Some(git) => Read::Unread {
+                    branch: None,
+                    reason: format!("{error}（读 origin/HEAD 失败：{git}）"),
+                    failed: true,
+                },
+                None => Read::Unread {
+                    branch: None,
+                    reason: error.to_string(),
+                    failed: false,
+                },
+            },
         };
-        spec_branches.insert(repo.rel.clone(), branch.clone());
-        // The head seen before: the last installed load's, else the checkout's own record.
-        let before = match nmk.known_heads.get(&repo.rel) {
-            Some((seen, head)) if *seen == branch => Some(head.clone()),
-            // The spec branch itself changed (a new `目标分支：`): nothing to compare.
-            Some(_) => None,
-            None => checkout.current().await,
-        };
-        let synced = spec_source::sync(&repo.path, &checkout, &branch).await;
-        if let (Some(old), Ok(Synced::Ready(new))) = (before, &synced)
-            && old != *new
-        {
-            let rewritten = crate::nmk_trunk::left_branch(&repo.path, &old, new).await;
-            let code = crate::nmk_trunk::code_moved(&repo.path, &old, new).await;
-            if rewritten || code {
-                moves.push(SpecMove {
-                    repo: repo.rel.clone(),
-                    branch: branch.clone(),
-                    old,
-                    new: new.clone(),
-                    rewritten,
-                    code,
-                });
-            }
-        }
-        // The commit the tree is read from: the branch head, or the old commit a blocked sync
-        // left the checkout on.
-        let head = match &synced {
-            Ok(Synced::Ready(head)) => Some(head.clone()),
-            Ok(Synced::Blocked(_)) => checkout.current().await,
-            _ => None,
-        };
-        let fallback = match synced {
-            Ok(Synced::Ready(_)) => None,
-            Ok(Synced::Blocked(paths)) => {
-                notices.push(format!(
-                    "{}：规格检出 {} 里的未提交改动挡住了同步（{}），显示的是旧提交的内容",
-                    repo.name,
-                    checkout.work.display(),
-                    paths.join(", ")
-                ));
-                None
-            }
-            Ok(Synced::NoBranch) => Some(format!(
-                "{}：规格分支 {branch} 还不存在（仓库没有提交？），暂读仓库目录",
-                repo.name
-            )),
-            Ok(Synced::NoSpec) => Some(format!(
-                "{}：规格分支 {branch} 上还没有 gsdv-spec，暂读仓库目录（提交到 {branch} 后 NMK 才看得见）",
-                repo.name
-            )),
-            Err(error) => Some(format!(
-                "{}：规格检出同步失败：{error:#}；暂读仓库目录",
-                repo.name
-            )),
-        };
-        match fallback {
-            None => {
+        // (branch if known, reason, git failed rather than answered)
+        let (branch, reason, failed) = match read {
+            Read::Current { branch, head } => {
                 plan.push(SpecRead {
                     rel: repo.rel.clone(),
                     root: checkout.root.clone(),
                     migrate: false,
                 });
-                if let Some(head) = head {
-                    spec_heads.insert(repo.rel.clone(), head);
-                }
+                spec_heads.insert(repo.rel.clone(), head);
                 sources.insert(repo.rel.clone(), SpecSource::Checkout { checkout, branch });
+                continue;
             }
-            Some(reason) if facts.dir_spec => {
-                notices.push(reason);
+            // Edits in the checkout hold it on its commit: never read from the directory.
+            Read::Blocked { branch, reason } => (Some(branch), reason, true),
+            Read::Unread {
+                branch,
+                reason,
+                failed,
+            } if !facts.dir_spec => (branch, reason, failed),
+            Read::Unread { reason, .. } => {
+                notices.push(format!("{}：{reason}；暂读仓库目录", repo.name));
                 plan.push(directory);
                 sources.insert(repo.rel.clone(), SpecSource::Directory);
+                continue;
             }
-            // 仓库目录也没有规格：这个仓库不进树（G6=b），留给工作区 N `spec init`。
-            Some(_) => {}
+        };
+        // Not read from the branch head this time. A repository read from its spec branch
+        // before keeps the checkout's last synced content, marked as such (its nodes and their
+        // N stay; dropping them would stop the N); one git failed on says so; only one that
+        // never had a spec stays out quietly (G6=b, left to the workspace N's `spec init`).
+        let recorded = checkout.current().await;
+        let branch = branch.or_else(|| {
+            nmk.known_heads
+                .get(&repo.rel)
+                .map(|(branch, _)| branch.clone())
+        });
+        match (recorded, branch) {
+            (Some(at), Some(branch)) => {
+                notices.push(format!(
+                    "{}：{reason}；显示的是规格检出停留的 {} 的内容，不是 {branch} 的最新提交",
+                    repo.name,
+                    short(&at)
+                ));
+                plan.push(SpecRead {
+                    rel: repo.rel.clone(),
+                    root: checkout.root.clone(),
+                    migrate: false,
+                });
+                spec_heads.insert(repo.rel.clone(), at);
+                sources.insert(repo.rel.clone(), SpecSource::Checkout { checkout, branch });
+                unread.insert(repo.rel.clone(), reason);
+            }
+            (recorded, _) if recorded.is_some() || failed => {
+                notices.push(format!("{}：{reason}；这次加载不含它", repo.name));
+                unread.insert(repo.rel.clone(), reason);
+            }
+            _ => {}
         }
     }
     let loaded = {
@@ -301,6 +400,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
         moves,
         sources,
         notices,
+        unread,
         tree,
     }
 }

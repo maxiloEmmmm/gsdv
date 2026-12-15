@@ -48,6 +48,9 @@ pub struct WorkflowUiState {
     pub collapsed_project_keys: BTreeSet<String>,
     /// 当前是否正在后台加载 workflow tree。
     pub loading: bool,
+    /// 已启动的加载次数，也是最近一次启动的加载的代号（只由启动加载处写）；spec 回复据此等「提交之后启动的
+    /// 那次加载」。例：第 3 次加载启动后为 3。
+    pub started_loads: u64,
     /// 最近一次 workflow tree 加载错误。
     pub load_error: Option<String>,
     /// 最近一次扫描得到的仓库清单（单一所有者；None 表示下次加载先扫描）。

@@ -839,6 +839,33 @@ begin
       git(dir, 'branch', 'dev')
       git(dir, 'switch', '-q', 'dev') if name == 'hotel'
     end
+    # kilo（真实现场的形状）：从本地 bare 远端 `--filter=blob:none` 克隆的部分克隆，开着 cone 模式的
+    # sparse-checkout（只要 src/），目录停在不相关的第三个分支 fix/one（没有规格），origin/HEAD ->
+    # origin/rel，本地另有 dev/two；规格分支 rel 的对象先取到本地，之后远端不可达。
+    kseed = File.join(iroot, 'kilo-seed')
+    FileUtils.mkdir_p(File.join(kseed, 'src'))
+    5.times { |n| File.write(File.join(kseed, 'src', "base#{n}.txt"), "base #{n}\n") }
+    git(kseed, 'init', '-q', '-b', 'rel')
+    git(kseed, 'add', '-A')
+    git(kseed, 'commit', '-q', '-m', 'base')
+    git(kseed, 'branch', 'fix/one')
+    git(kseed, 'branch', 'dev/two')
+    5.times { |n| File.write(File.join(kseed, 'src', "rel#{n}.txt"), "rel only #{n}\n") }
+    File.write(File.join(kseed, 'VERSION'), "1.15.0\n")
+    git(kseed, 'add', '-A')
+    git(kseed, 'commit', '-q', '-m', 'release work')
+    kbare = File.join(iroot, 'kilo.git')
+    git(iroot, 'clone', '-q', '--bare', kseed, kbare)
+    git(kbare, 'config', 'uploadpack.allowFilter', 'true')
+    git(kbare, 'config', 'uploadpack.allowAnySHA1InWant', 'true')
+    kilo = File.join(iws, 'kilo')
+    git(iroot, 'clone', '-q', '--filter=blob:none', '--no-checkout', "file://#{kbare}", kilo)
+    git(kilo, 'switch', '-q', 'rel')
+    git(kilo, 'switch', '-q', 'fix/one')
+    git(kilo, 'branch', 'dev/two', 'origin/dev/two')
+    git(kilo, 'sparse-checkout', 'set', 'src')
+    fail('kilo origin/HEAD') unless git(kilo, 'symbolic-ref', 'refs/remotes/origin/HEAD').strip == 'refs/remotes/origin/rel'
+    File.rename(kbare, "#{kbare}.gone")
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
                         workspaces: [{path: iws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
@@ -854,26 +881,62 @@ begin
     nws = identity('n-ws')
     body = File.join(iroot, 'body.md')
     # 工作区 N 的一条命令，只跑一次（不重试）：失败或回复带 note 即结束。示例：ws_once.('spec', 'init', 'echo', …)。
+    # 回复最多等 60 秒：等不到就杀掉这条命令并失败，不挂住整个脚本。示例：ws_reply.('spec', 'init', 'echo', …)。
+    ws_reply = lambda do |*args|
+      env = nws.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
+      Open3.popen3(env, @binary, 'nmk', *args) do |stdin, stdout, stderr, waiter|
+        stdin.close
+        unless waiter.join(60)
+          Process.kill('KILL', waiter.pid)
+          fail("n-ws #{args.join(' ')} got no reply within 60 s")
+        end
+        fail("nmk #{args.join(' ')}: #{stderr.read}") unless waiter.value.success?
+        JSON.parse(stdout.read)
+      end
+    end
     ws_once = lambda do |*args|
-      reply = cli(nws, *args)
+      reply = ws_reply.(*args)
       fail("n-ws #{args.join(' ')} replied with a note: #{reply}") if reply['note']
       reply
     end
-    {'echo' => 'main', 'juliet' => 'main', 'golf' => 'dev', 'hotel' => 'dev'}.each do |name, branch|
+    projects = {}
+    # (仓库, root.md 的 `目标分支：`（nil 不写）, 期望的规格分支)；kilo 不写声明，规格分支取 origin/HEAD。
+    [['echo', 'main', 'main'], ['juliet', 'main', 'main'], ['golf', 'dev', 'dev'], ['hotel', 'dev', 'dev'],
+     ['kilo', nil, 'rel']].each do |name, declared, branch|
       dir = name == 'juliet' ? File.join(iws, 'svc', 'juliet') : File.join(iws, name)
-      File.write(body, "# #{name}\n\n目标分支：#{branch}\n")
+      File.write(body, declared ? "# #{name}\n\n目标分支：#{declared}\n" : "# #{name}\n\n首份规格。\n")
       ws_once.('spec', 'init', name, '--file', body)
       File.write(body, "# 运维\n\n部署运维。\n")
       project = ws_once.('spec', 'add-project', name, '--name', 'ops', '--file', body).fetch('node')
+      projects[name] = project
       File.write(body, "# 灰度\n\n分批灰度发布。\n")
       task = ws_once.('spec', 'add-task', "#{name}##{project}", '--name', 'rollout', '--file', body)
       fail("#{name} task on #{task['branch']}") unless task['branch'] == branch
       files = git(dir, 'ls-tree', '-r', '--name-only', branch, '--', 'gsdv-spec').lines.map(&:strip)
       fail("#{name} #{branch} lacks the task: #{files}") unless files.include?("gsdv-spec/ps/#{project}.ops/#{task['node']}.task-rollout.md")
     end
+    fail('kilo directory left its branch') unless git(kilo, 'symbolic-ref', '--short', 'HEAD').strip == 'fix/one'
     failed = journal.select { |row| row['ev'] == 'cmd' && !row['ok'] }
     fail("workspace N commands failed: #{failed}") unless failed.empty?
-    puts 'PASS spec init: a repository without a spec (no remote, nested, origin with a local-only branch) takes init, add-project and an immediate add-task into the new project, each answered once without a note'
+    puts 'PASS spec init: a repository without a spec (no remote, nested, origin with a local-only branch, a sparse partial clone on a third branch without a declaration) takes init, add-project and an immediate add-task into the new project, each answered once without a note'
+
+    # 加载读不到规格分支时要说出来：kilo 的检出记录指向一个不存在的提交（同步必然出错）。新 project 的回复
+    # 不挂住、不让重试，而是说明那次加载为什么读不到 kilo；日志有 WARN（仓库 + 原因），树里 kilo 仍是检出
+    # 停留的内容并标明不是分支头（它的节点不消失）。
+    kilo_head = Dir.glob(File.join(@nmk_dir, 'spec', 'kilo-*.head')).first || fail('kilo spec checkout missing')
+    File.write(kilo_head, "#{'0' * 40}\n")
+    File.write(body, "# 告警\n\n告警规则。\n")
+    broken = ws_reply.('spec', 'add-project', 'kilo', '--name', 'alerts', '--file', body)
+    note = broken['note'].to_s
+    fail("unreadable kilo reply: #{broken}") unless note.include?("kilo##{broken['node']} is committed on rel") &&
+                                                note.include?("could not read kilo's spec branch") &&
+                                                note.include?('规格检出同步失败')
+    log = File.read(File.join(File.dirname(@store), 'gsdv.log'))
+    warned = log.lines.find { |line| line.include?('WARN') && line.include?('kilo：规格检出同步失败') }
+    fail("no WARN for the unreadable kilo:\n#{log.lines.last(20).join}") unless warned&.include?("不是 rel 的最新提交")
+    # The ops project read before the failure is still a node: add-task into it resolves.
+    ws_reply.('spec', 'add-task', "kilo##{projects.fetch('kilo')}", '--name', 'probe', '--file', body)
+    puts "PASS unreadable spec branch: kilo's broken checkout gives the add-project reply a note with the load's reason (#{note[0, 80]}…), a WARN in the log, and keeps kilo's nodes"
 
     # golf 的 `dev` 从没 push：打开它新 task 的 N 时 fetch 车道（golf, dev），远端没有这个分支不是失败。
     pick_repo('golf')
