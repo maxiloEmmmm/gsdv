@@ -11,7 +11,7 @@ mod request;
 mod show;
 mod steps;
 mod target;
-mod wait;
+pub(super) mod wait;
 
 use super::draft::Action;
 use super::result::Handled;

@@ -27,6 +27,8 @@
 #     d1 带着「[等待结束]」与 d2 的答复恰好一次；`show` 里 d1 不再 waiting。
 # s2  d2 定下也是 c4 等的：gsdv 自动重做一次 c4 的 Suite（auto_continue），仍无效（还没有 catalog）：
 #     等待清空、原因是新的、回到复验的回复列表，复验 N 收到「d2 已完成，gsdv 重做了一次，仍被挡…」。
+# u1  预备启动（用户没来）的甲方 N `depend c1 --decision d1` 只起草「挂等待 d1：等 c1 合入」，d1 仍在列表；
+#     用户一次 done 后挂上，d1 离开列表（c1 合入时再回来）。
 # s3  c3（补上 nmk-catalog）合入：gsdv 自动重跑 c2 的门槛，通过，交付送验（reviews 有一轮），阻塞项消失。
 # o1  单一所有者：c3 合入使后续、收尾的前置完成（journal released），但前置完成的重做跳过仍在等 c1 的 c5 门槛与
 #     c6 合入：没有它们的 auto_continue，等待原样，c6 没合入。
@@ -67,6 +69,8 @@ EXPECT = {
   x2: {rejected: true, unchanged: true},
   o1: {released: true, redone: [], c5_waits: [{'change' => 'c1'}], c6_waits: [{'change' => 'c1'}], c6_landed: nil},
   o2: {redone_by_wait: [['c5', 'c1 landed'], ['c6', 'c1 landed']], c5_delivered: true, c6_landed: true},
+  u1: {drafted: true, label: true, before_done: {waits: nil, listed: true, awaiting: true},
+       after_waits: [{'change' => 'c1'}], after_listed: false, drafts_left: 0},
 }.freeze
 
 # 打印屏幕并结束（NMK_WI_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
@@ -610,6 +614,24 @@ begin
   judge(:s2, {auto_continue: !auto4.nil?, waits_after: again['waits_for'], reason_changed: again['reason'] != reason_before,
               listed: until_true('复验 not back', 15) { in_reply_list?('复验') }, notice: notice4.include?("#{d2} 已完成，gsdv 重做了一次，仍被挡")},
         ["auto_continue: #{auto4.to_json}", "hold now: #{again.to_json[0, 300]}", "复验 N: #{notice4.lines.first.to_s.strip[0, 200]}"])
+
+  # u1. 甲方 N 还是 gsdv 预备启动的（用户没来）：它让 d1 等 c1 只起草「挂等待 d1：等 c1 合入」，d1 仍在
+  # 回复列表与 awaiting_user；用户在甲方输入一次 done 后才挂上，d1 离开列表。
+  unattended = nmk(alpha, 'depend', 'c1', '--decision', d1)
+  sleep 1.5
+  shown_u = cli(alpha, 'show')
+  draft_rows = registry.dig('drafts', sources['alph01']).to_a
+  before_done = {waits: registry.dig('decisions', d1, 'waits_for'), listed: in_reply_list?('甲方'),
+                 awaiting: shown_u['awaiting_user'].any? { |item| item['id'] == d1 }}
+  confirm_done('甲方', sources['alph01'])
+  until_true("#{d1} was not attached by done", 30) { registry.dig('decisions', d1, 'waits_for') }
+  sleep 1.5
+  judge(:u1, {drafted: unattended[0] && unattended[1]['pending'] == true,
+              label: unattended[0] && unattended[1]['draft'].to_s.include?("挂等待 #{d1}：等 c1 合入"),
+              before_done: before_done, after_waits: registry.dig('decisions', d1, 'waits_for'),
+              after_listed: in_reply_list?('甲方'), drafts_left: registry.dig('drafts', sources['alph01']).to_a.size},
+        ["depend c1 --decision #{d1} (unattended): #{unattended.to_json[0, 300]}", "drafts: #{draft_rows.to_json[0, 300]}",
+         "show drafts: #{shown_u['drafts'].to_json[0, 200]}"])
 
   # s3 / o1. c3 补上 nmk-catalog（全部 step 的 case）并合入（目录勾选，后续与收尾的前置完成）：gsdv 自动重跑 c2
   # 的门槛，通过并送验；前置完成的重做（[前置完成]、前置挡住的合入）跳过仍在等 c1 的 c5 门槛与 c6 合入。

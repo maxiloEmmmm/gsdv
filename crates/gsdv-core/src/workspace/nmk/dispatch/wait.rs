@@ -141,12 +141,49 @@ fn held_action<'a>(
     })
 }
 
+/// The targets N `actor` may make decision `decision_id` wait for (`depend ID... --decision
+/// dX`), with every check of the command: the caller is the N it is addressed to, it is still
+/// pending, and each ID passes [`wait_targets`]. Also checks an unattended N's draft when it is
+/// drafted. Example: (n-a, d40 to n-a, ["d46"]) -> Ok([Decision("d46")]); (n-b, d40 to n-a, _)
+/// -> Err("--decision d40: it is addressed to n-a …").
+pub(in crate::workspace::nmk) fn decision_wait_targets(
+    state: &NmkState,
+    actor: &str,
+    decision_id: &str,
+    ids: &[String],
+) -> Result<Vec<WaitTarget>, String> {
+    if NmkRole::of(actor) != Some(NmkRole::N) {
+        return Err(format!(
+            "depend --decision is for the N a decision is addressed to; a K uses `depend FIX --change CHANGE --plan PLAN`. {DECISION_HOW}"
+        ));
+    }
+    let decision = state
+        .decisions
+        .get(decision_id)
+        .ok_or_else(|| format!("--decision {decision_id}: unknown decision. {DECISION_HOW}"))?;
+    if decision.source_n != actor {
+        return Err(format!(
+            "--decision {decision_id}: it is addressed to {}, not to you; only that N may make it wait. {DECISION_HOW}",
+            decision.source_n
+        ));
+    }
+    if !state.decision_pending(decision) {
+        return Err(format!(
+            "--decision {decision_id}: {}; it no longer awaits the user. {DECISION_HOW}",
+            state.wait_refusal(decision_id)
+        ));
+    }
+    let item = WaitTarget::Decision(decision_id.to_owned());
+    wait_targets(state, &item, ids, DECISION_HOW)
+}
+
 impl WorkspaceRuntime {
     /// N `actor` keeps decision `decision_id`, addressed to it, out of the user's list until
     /// every one of `ids` is done (`depend ID... --decision dX`); a repeat replaces the waits.
+    /// An attended N runs it at once; an unattended N's is a draft that `done` runs here.
     /// Example: n-a forwarded d40 to n-ws as d46, `depend d46 --decision d40` -> d40 leaves
     /// n-a's reply list, {"waiting": "d40 等 d46 答复", …}; d46 answered -> d40 is back.
-    pub(super) fn nmk_depend_decision(
+    pub(in crate::workspace::nmk) fn nmk_depend_decision(
         &mut self,
         index: usize,
         actor: &str,
@@ -154,29 +191,7 @@ impl WorkspaceRuntime {
         ids: &[String],
     ) -> Reply {
         let state = &self.slots[index].data.nmk;
-        if NmkRole::of(actor) != Some(NmkRole::N) {
-            return Err(format!(
-                "depend --decision is for the N a decision is addressed to; a K uses `depend FIX --change CHANGE --plan PLAN`. {DECISION_HOW}"
-            ));
-        }
-        let decision = state
-            .decisions
-            .get(decision_id)
-            .ok_or_else(|| format!("--decision {decision_id}: unknown decision. {DECISION_HOW}"))?;
-        if decision.source_n != actor {
-            return Err(format!(
-                "--decision {decision_id}: it is addressed to {}, not to you; only that N may make it wait. {DECISION_HOW}",
-                decision.source_n
-            ));
-        }
-        if !state.decision_pending(decision) {
-            return Err(format!(
-                "--decision {decision_id}: {}; it no longer awaits the user. {DECISION_HOW}",
-                state.wait_refusal(decision_id)
-            ));
-        }
-        let item = WaitTarget::Decision(decision_id.to_owned());
-        let targets = wait_targets(state, &item, ids, DECISION_HOW)?;
+        let targets = decision_wait_targets(state, actor, decision_id, ids)?;
         if let Some(decision) = self.slots[index].data.nmk.decisions.get_mut(decision_id) {
             decision.waits_for = targets.clone();
         }

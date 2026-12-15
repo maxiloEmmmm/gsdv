@@ -305,6 +305,14 @@ impl WorkspaceRuntime {
                 Action::Submit { kind, text }
             }
             Command::Discard { target } => Action::Discard { target },
+            // It hides a question from the user: checked now, attached by the user's `done`.
+            Command::DependDecision { decision_id, waits } => {
+                super::dispatch::wait::decision_wait_targets(state, actor, &decision_id, &waits)?;
+                Action::Depend {
+                    decision: decision_id,
+                    waits,
+                }
+            }
             command => return Ok(Err(command)),
         };
         Ok(Ok(Deferred::Draft(action)))
