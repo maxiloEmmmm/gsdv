@@ -43,8 +43,9 @@ pub(super) fn current_item(
     }
 }
 
-/// Show this N's block items above its terminal, each with a [Continue] control, and reserve
-/// the painted rows. Example: "c84 合入被挡：…  [Continue]".
+/// Show this N's holds above its terminal (the hold items awaiting the user,
+/// `nmk_replies::holds_of`), each with a [Continue] control, and reserve the painted rows.
+/// Example: "c84 合入被挡：…  [Continue]".
 pub(super) fn draw_blocks(
     language: AppLanguage,
     frame: &mut [RenderLine],
@@ -60,9 +61,7 @@ pub(super) fn draw_blocks(
     draw_text(
         frame,
         TuiRect::new(area.x, area.y, area.width, 1),
-        // The heading says what `done` / [Continue] do for these items (waiting ones continue
-        // by themselves).
-        &gsdv_core::nmk_replies::BlocksHeading::text(blocks, language),
+        &gsdv_core::nmk_replies::holds_heading(blocks.len(), language),
         GOLD,
         SURFACE,
     );
@@ -180,7 +179,7 @@ impl ReplyTabs {
         self.hits.clear();
         self.resume.clear();
         self.titles.clear();
-        let shorts = gsdv_core::nmk_replies::short_titles(tabs);
+        let shorts = gsdv_core::nmk_replies::short_titles(tabs, language);
         let page = usize::from(self.rect.height.saturating_sub(1)) / 2;
         self.offset = self.offset.min(self.count.saturating_sub(page));
         termframe::frame::fill(frame, area, termframe::Style::new().bg(SURFACE));

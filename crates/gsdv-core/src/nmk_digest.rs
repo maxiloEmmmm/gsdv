@@ -1,4 +1,5 @@
 //! Text an agent receives: one digest per turn, a ledger delta for M, and restart summaries.
+use super::nmk_block::{BlockedAction, NmkBlock};
 use super::nmk_mailbox::{MailEntry, Question};
 use super::nmk_model::{
     NmkChange, NmkDecision, NmkDecisionKind, NmkMergeStatus, NmkReviewStatus, NmkRole, NmkState,
@@ -465,8 +466,11 @@ pub fn request_answer_entry(id: &str, decision: &NmkDecision) -> Option<MailEntr
 
 /// Everything a requirement still owes the user, as the events it would have received
 /// online: its development submit permission first (O-46), or the note that it was withdrawn
-/// (O-51), then pending reviews and unanswered questions, oldest first.
-/// Example: N offline while c80 went to review -> [delivery c80 round 1 …].
+/// (O-51), then the message of every item awaiting the user there
+/// ([`crate::nmk_replies::awaiting_user_of`]: questions, holds, reviews; drafts are the
+/// user's to send), the answers to its own requests and its handoffs.
+/// Example: N offline while c80 went to review -> [delivery c80 round 1 …]; an N whose only
+/// item is a `block --user` hold -> [its hold notice].
 pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry> {
     let grant = state
         .submit_grant(requirement)
@@ -476,20 +480,12 @@ pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry
                 .submit_revocation(requirement)
                 .map(|revoked| MailEntry::submit_revoked(requirement, revoked))
         });
-    let mut decisions: Vec<(&String, &NmkDecision)> = state
-        .decisions
-        .iter()
-        .filter(|(_, decision)| {
-            decision.source_n == requirement && state.decision_pending(decision)
-        })
-        .collect();
-    decisions.sort_by_key(|(id, _)| serial(id));
     let mut entries: Vec<MailEntry> = grant
         .into_iter()
         .chain(
-            decisions
-                .into_iter()
-                .filter_map(|(id, decision)| decision_entry(id, decision)),
+            crate::nmk_replies::awaiting_user_of(state, requirement)
+                .iter()
+                .filter_map(|item| item.message(state)),
         )
         .collect();
     // Answers to this N's own document change requests (delivered once, by content hash).
@@ -501,23 +497,6 @@ pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry
             .filter_map(|(id, decision)| request_answer_entry(id, decision))
             .filter(|entry| !state.was_delivered(requirement, entry.hash)),
     );
-    let mut reviews: Vec<(&String, &NmkChange)> = state
-        .changes
-        .iter()
-        .filter(|(_, change)| change.source_n == requirement)
-        .collect();
-    reviews.sort_by_key(|(id, _)| serial(id));
-    for (id, change) in reviews {
-        if let Some(review) = change.pending_review() {
-            entries.push(review_entry(
-                state,
-                id,
-                review.round,
-                &change.manager,
-                &review.summary,
-            ));
-        }
-    }
     // Handoffs from the workspace N, each once (by content hash); delivered ones are dropped.
     entries.extend(
         state
@@ -528,6 +507,27 @@ pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry
             .map(handoff_entry),
     );
     entries
+}
+
+/// The event N receives for a hold that waits for no change or decision (an item in its
+/// pending list), the same text online and in the catch-up digest so it is delivered once. A
+/// `--user` hold's reason is what the user must do; any other hold is tried once more.
+/// Example: k5 held with `--user` on c15 -> "c15 k5 需要你：接上测试设备\nIt is in your pending
+/// list: only the user can clear it …"; a refused landing -> "c84 合入被挡：…\nIt is in your
+/// pending list. Tell the user; …".
+pub fn hold_entry(change_id: &str, block: &NmkBlock, state: &NmkState) -> MailEntry {
+    let who = match &block.action {
+        BlockedAction::Work { agent } | BlockedAction::Ready { agent } => agent.as_str(),
+        BlockedAction::Land | BlockedAction::Suite => "it",
+    };
+    let how = if block.user {
+        format!(
+            "It is in your pending list: only the user can clear it, the reason is what they must do. Tell the user exactly that; once it is done they click [Continue] there or type done here, and gsdv releases {who}."
+        )
+    } else {
+        "It is in your pending list. Tell the user; once they dealt with it they click [Continue] there or type done here, and gsdv tries it once more.".to_owned()
+    };
+    MailEntry::new(None, format!("{}\n{how}", block.label(change_id, state)))
 }
 
 /// The event an N receives for a handoff, the same text online and in the catch-up digest so

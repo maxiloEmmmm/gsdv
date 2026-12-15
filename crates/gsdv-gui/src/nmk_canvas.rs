@@ -134,7 +134,7 @@ pub fn show<'s>(
                     .max_height(most)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        let shorts = gsdv_core::nmk_replies::short_titles(&replies);
+                        let shorts = gsdv_core::nmk_replies::short_titles(&replies, view.language);
                         for (reply, short) in replies.iter().zip(shorts) {
                             let description = reply.description(view.language);
                             let count = format!("  ({})", reply.count);

@@ -19,7 +19,10 @@ pub(super) fn row<'s>(
         ui.spacing_mut().item_spacing.x = 4.0;
         let theme = ant::Theme::current(ui);
         let selected = view.selected == Some(node.id.as_str());
-        let caption = format!("◆ {} {}", tr(view.language, "Workspace"), node.label);
+        let caption = format!(
+            "◆ {}",
+            gsdv_core::nmk_canvas::workspace_title(view.language, &node.label)
+        );
         let title = ui.add(
             ant::Button::new(caption.as_str())
                 .size(ant::Size::Small)

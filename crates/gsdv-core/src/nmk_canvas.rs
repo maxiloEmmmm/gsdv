@@ -137,6 +137,12 @@ pub fn coord_label(coord: Coord, language: AppLanguage) -> String {
     text
 }
 
+/// The workspace N's title wherever it is named (tree row, reply list), so it never reads like
+/// a repository of the same name. Example: (Chinese, "gsdv") -> "工作区 gsdv".
+pub fn workspace_title(language: AppLanguage, label: &str) -> String {
+    format!("{} {label}", crate::i18n::text(language, "Workspace"))
+}
+
 /// Label of the root repository row, as the TUI columns also show it.
 pub const ROOT_FILE: &str = "root.md";
 
@@ -310,20 +316,20 @@ fn graph(
     let coord_index = Index::new(state, requirements, &facts.graph);
     let mut nodes: Vec<Node> = Vec::new();
     let mut workspace_row = None;
+    // Question and review badges count the awaiting items of each N.
     let mut questions = BTreeMap::<&str, usize>::new();
-    for decision in state
-        .decisions
-        .values()
-        .filter(|d| state.decision_pending(d))
-    {
-        *questions.entry(&decision.source_n).or_default() += 1;
-    }
     let mut reviews = BTreeMap::<&str, usize>::new();
+    for (source, item) in crate::nmk_replies::awaiting_user(state) {
+        match item.kind() {
+            crate::nmk_replies::AwaitingKind::Decision => {
+                *questions.entry(source).or_default() += 1
+            }
+            crate::nmk_replies::AwaitingKind::Review => *reviews.entry(source).or_default() += 1,
+            _ => {}
+        }
+    }
     let mut assignments = BTreeMap::<&str, &str>::new();
     for change in state.changes.values() {
-        if change.pending_review().is_some() {
-            *reviews.entry(&change.source_n).or_default() += 1;
-        }
         for worker in &change.workers {
             if change.worker_has_open_assignment(worker) {
                 let instructions = change.instructions.get(worker).unwrap_or(&change.text);

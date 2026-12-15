@@ -16,7 +16,10 @@ pub(super) fn draw_row(
 ) {
     let bg = if chosen { ACTIVE } else { SURFACE };
     termframe::frame::fill(frame, rect, termframe::Style::new().bg(bg));
-    let name = format!("◆ {} {}", tr(language, "Workspace"), node.label);
+    let name = format!(
+        "◆ {}",
+        gsdv_core::nmk_canvas::workspace_title(language, &node.label)
+    );
     let action = ">_";
     let title = TuiRect::new(
         rect.x,

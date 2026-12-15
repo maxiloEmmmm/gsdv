@@ -1,29 +1,196 @@
-//! Pending NMK replies for the desktop and terminal workspaces.
+//! What awaits the user for each N: the one definition ([`awaiting_user`]) that the reply list,
+//! the N's `show` (`awaiting_user`), its startup backlog, the prepare pump, `done`, the hold
+//! list above its terminal and the tree's badges all derive from.
 use crate::data::AppLanguage;
 use crate::nmk_block::NmkBlock;
+use crate::nmk_draft::Draft;
+use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{NmkDecision, NmkRequirement, NmkReview, NmkState};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-/// An actionable reply in an N's inbox, e.g. a decision or an open review round.
-#[derive(Clone, Copy)]
-enum ReplyItem<'a> {
-    /// A held action of a change, continued by the user, keyed by change ID.
-    Block(&'a str, &'a NmkBlock),
-    /// A question keyed by decision ID.
-    Decision(&'a str, &'a NmkDecision),
-    /// The current delivery keyed by change ID.
-    Review(&'a str, &'a NmkReview),
-    /// Keeps an N with queued amendments visible even without a separate reply.
-    Drafts(&'a str),
+
+/// What kind of thing awaits the user, as `show` writes it, e.g. "hold".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AwaitingKind {
+    /// A question, report or request addressed to the N.
+    Decision,
+    /// A delivery waiting for the user's verdict.
+    Review,
+    /// A hold the user releases ([Continue] / `done`): `--user` and gsdv's own holds.
+    Hold,
+    /// The N's own reply waiting for the user's `done`.
+    Draft,
 }
 
-impl<'a> ReplyItem<'a> {
-    /// Keep questions first, then held work, and sort numeric IDs, e.g. d9 before d10.
-    fn order(&self) -> (u8, usize, &'a str) {
+/// One item awaiting the user in an N, e.g. decision d3 or the `--user` hold on c84.
+#[derive(Clone, Copy)]
+pub enum AwaitingItem<'a> {
+    /// A pending decision keyed by its ID, e.g. ("d3", question).
+    Decision(&'a str, &'a NmkDecision),
+    /// The pending delivery of a change keyed by the change ID, e.g. ("c4", round 1).
+    Review(&'a str, &'a NmkReview),
+    /// A hold that waits for no change or decision, keyed by its change ID, e.g. ("c84", Land).
+    Hold(&'a str, &'a NmkBlock),
+    /// A draft the user sends with `done`.
+    Draft(&'a Draft),
+}
+
+/// Every item awaiting the user, as (source N, item), in ledger order. Holds that wait for
+/// changes or decisions go on by themselves and are not here (their K card and tree row show
+/// the wait). Example: d3 to n-a, a `--user` hold on n-b's c5, `block --wait c2` on n-c's c6
+/// -> [("n-a", d3), ("n-b", c5 hold)].
+pub fn awaiting_user(state: &NmkState) -> impl Iterator<Item = (&str, AwaitingItem<'_>)> {
+    state
+        .decisions
+        .iter()
+        .filter(|(_, decision)| state.decision_pending(decision))
+        .map(|(id, decision)| {
+            (
+                decision.source_n.as_str(),
+                AwaitingItem::Decision(id, decision),
+            )
+        })
+        .chain(state.changes.iter().filter_map(|(id, change)| {
+            let review = change.pending_review()?;
+            Some((change.source_n.as_str(), AwaitingItem::Review(id, review)))
+        }))
+        .chain(
+            state
+                .blocks()
+                .filter(|(_, _, block)| block.waits_for.is_empty())
+                .map(|(id, change, block)| {
+                    (change.source_n.as_str(), AwaitingItem::Hold(id, block))
+                }),
+        )
+        .chain(state.drafts.iter().flat_map(|(id, rows)| {
+            rows.iter()
+                .map(|draft| (id.as_str(), AwaitingItem::Draft(draft)))
+        }))
+}
+
+/// The items awaiting the user in N `n`, in reply order (questions, holds, reviews, drafts;
+/// numeric IDs in order). Example: n-a with d10, d9 and review c4 -> [d9, d10, c4].
+pub fn awaiting_user_of<'a>(state: &'a NmkState, n: &str) -> Vec<AwaitingItem<'a>> {
+    let mut items: Vec<AwaitingItem<'a>> = awaiting_user(state)
+        .filter(|(source, _)| *source == n)
+        .map(|(_, item)| item)
+        .collect();
+    items.sort_by_key(AwaitingItem::order);
+    items
+}
+
+impl<'a> AwaitingItem<'a> {
+    /// Questions first, then holds, reviews and drafts; numeric IDs in order, e.g. d9 before
+    /// d10. Example: Hold on c84 -> (1, 3, "c84").
+    fn order(&self) -> (u8, usize, String) {
+        let rank = match self {
+            Self::Decision(..) => 0,
+            Self::Hold(..) => 1,
+            Self::Review(..) => 2,
+            Self::Draft(_) => 3,
+        };
+        // A hold sorts by its change, so holds read in change order.
+        let key = match self {
+            Self::Hold(change, _) => (*change).to_owned(),
+            _ => self.id(),
+        };
+        (rank, key.len(), key)
+    }
+
+    /// Its kind. Example: Hold(..) -> AwaitingKind::Hold.
+    pub fn kind(&self) -> AwaitingKind {
         match self {
-            Self::Block(id, _) => (1, id.len(), id),
-            Self::Decision(id, _) => (0, id.len(), id),
-            Self::Review(id, _) => (2, id.len(), id),
-            Self::Drafts(id) => (3, id.len(), id),
+            Self::Decision(..) => AwaitingKind::Decision,
+            Self::Review(..) => AwaitingKind::Review,
+            Self::Hold(..) => AwaitingKind::Hold,
+            Self::Draft(_) => AwaitingKind::Draft,
+        }
+    }
+
+    /// Its ID: the decision ID, the reviewed change, the hold's or the draft's number.
+    /// Example: Decision("d3") -> "d3"; Review("c4") -> "c4"; hold 7313 -> "7313".
+    pub fn id(&self) -> String {
+        match self {
+            Self::Decision(id, _) => (*id).to_owned(),
+            Self::Review(change, _) => (*change).to_owned(),
+            Self::Hold(_, block) => block.id.to_string(),
+            Self::Draft(draft) => draft.id.to_string(),
+        }
+    }
+
+    /// The change it is about, if any. Example: a hold on c84 -> Some("c84"); a request -> None.
+    pub fn change(&self) -> Option<&'a str> {
+        let change = match self {
+            Self::Decision(_, decision) => decision.change_id.as_str(),
+            Self::Review(change, _) | Self::Hold(change, _) => change,
+            Self::Draft(draft) => match &draft.action {
+                crate::nmk_draft::Action::Review { change, .. }
+                | crate::nmk_draft::Action::Amend { change, .. } => change.as_str(),
+                crate::nmk_draft::Action::Answer { .. } => "",
+            },
+        };
+        (!change.is_empty()).then_some(change)
+    }
+
+    /// The hold as (change, block ID), for its [Continue]. Example: Some(("c84", 7313)).
+    pub fn hold(&self) -> Option<(&'a str, u64)> {
+        match self {
+            Self::Hold(change, block) => Some((change, block.id)),
+            _ => None,
+        }
+    }
+
+    /// One line in its original words, as the reply list, the hold list and `show` say it.
+    /// Example: d1 -> "d1  <first line of the question>"; a hold -> "Blocked  c84 合入被挡：…";
+    /// a draft -> "回答 d3：…".
+    pub fn description(&self, language: AppLanguage, state: &NmkState) -> String {
+        match self {
+            // A stale amend is marked 「已过时」 (O-48).
+            Self::Draft(draft) => draft
+                .shown_label(state)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+            Self::Hold(id, block) => {
+                let label = match language {
+                    AppLanguage::English => "Blocked",
+                    AppLanguage::Chinese => "阻塞",
+                    AppLanguage::Japanese => "ブロック",
+                };
+                format!("{label}  {}", block.label(id, state))
+            }
+            Self::Decision(id, decision) => {
+                let first_line = decision.question.lines().next().unwrap_or_default();
+                format!("{id}  {first_line}")
+            }
+            Self::Review(id, review) => {
+                let label = crate::i18n::text(language, "Review");
+                let first_line = review.summary.lines().next().unwrap_or_default();
+                format!("{label}  {id}/{}  {first_line}", review.round)
+            }
+        }
+    }
+
+    /// The message the N reads about it, the same text online and in its startup backlog so
+    /// it arrives once (same hash); None for a draft (the user sends it) and for the N's own
+    /// question (it asked it). Example: Review("c4") -> Some("delivery c4 round 1 from m1 …").
+    pub fn message(&self, state: &NmkState) -> Option<MailEntry> {
+        match self {
+            Self::Decision(id, decision) => crate::nmk_digest::decision_entry(id, decision),
+            Self::Review(id, review) => {
+                let manager = state.changes.get(*id).map_or("", |c| c.manager.as_str());
+                Some(crate::nmk_digest::review_entry(
+                    state,
+                    id,
+                    review.round,
+                    manager,
+                    &review.summary,
+                ))
+            }
+            Self::Hold(id, block) => Some(crate::nmk_digest::hold_entry(id, block, state)),
+            Self::Draft(_) => None,
         }
     }
 }
@@ -32,44 +199,15 @@ impl<'a> ReplyItem<'a> {
 pub struct ReplyTab<'a> {
     /// Workflow node that owns the reply.
     pub requirement: &'a NmkRequirement,
+    /// Labels from its repository down to it, e.g. ["a", "p", "t", "s"]; empty for the
+    /// workspace N, whose title is its tree title.
+    ancestry: Vec<&'a str>,
     /// The first actionable item in the current ordering.
-    first: ReplyItem<'a>,
+    first: AwaitingItem<'a>,
     /// Total actionable items belonging to this N.
     pub count: usize,
     /// The ledger the items are read from (a block's label reads what is done).
     state: &'a NmkState,
-}
-
-/// Read the current actionable entries, e.g. accepting or returning a review removes that round.
-fn pending_items(state: &NmkState) -> impl Iterator<Item = (&str, ReplyItem<'_>)> {
-    state
-        .decisions
-        .iter()
-        .filter(|(_, decision)| state.decision_pending(decision))
-        .map(|(id, decision)| {
-            (
-                decision.source_n.as_str(),
-                ReplyItem::Decision(id, decision),
-            )
-        })
-        .chain(state.changes.iter().filter_map(|(id, change)| {
-            let review = change.pending_review()?;
-            Some((change.source_n.as_str(), ReplyItem::Review(id, review)))
-        }))
-        // A hold that waits for changes or decisions goes on by itself: nothing for the user
-        // (its K card and tree row still show the wait).
-        .chain(
-            state
-                .blocks()
-                .filter(|(_, _, block)| block.waits_for.is_empty())
-                .map(|(id, change, block)| (change.source_n.as_str(), ReplyItem::Block(id, block))),
-        )
-        .chain(
-            state
-                .drafts
-                .iter()
-                .flat_map(|(id, rows)| rows.iter().map(|_| (id.as_str(), ReplyItem::Drafts(id)))),
-        )
 }
 
 /// Return actionable tabs in workflow order. Example: d9 is shown before d10 for the same N.
@@ -77,8 +215,8 @@ pub fn pending_tabs<'a>(
     state: &'a NmkState,
     requirements: &'a [NmkRequirement],
 ) -> Vec<ReplyTab<'a>> {
-    let mut pending = BTreeMap::new();
-    for (source, item) in pending_items(state) {
+    let mut pending: BTreeMap<&str, (AwaitingItem<'a>, usize)> = BTreeMap::new();
+    for (source, item) in awaiting_user(state) {
         let (first, count) = pending.entry(source).or_insert((item, 0));
         *count += 1;
         if item.order() < first.order() {
@@ -88,18 +226,45 @@ pub fn pending_tabs<'a>(
     if pending.is_empty() {
         return Vec::new();
     }
+    let by_id: BTreeMap<&str, &NmkRequirement> = requirements
+        .iter()
+        .map(|requirement| (requirement.id.as_str(), requirement))
+        .collect();
     requirements
         .iter()
         .filter_map(|requirement| {
             let (first, count) = pending.remove(requirement.id.as_str())?;
             Some(ReplyTab {
                 requirement,
+                ancestry: ancestry(requirement, &by_id),
                 first,
                 count,
                 state,
             })
         })
         .collect()
+}
+
+/// The labels from a node's repository down to it, walking `parent` links; the workspace N is
+/// above every repository and has none. Example: step "s" under task "t", project "p", repo
+/// "a" -> ["a", "p", "t", "s"]; a label "x / y" stays one segment; the workspace N -> [].
+fn ancestry<'a>(
+    requirement: &'a NmkRequirement,
+    by_id: &BTreeMap<&str, &'a NmkRequirement>,
+) -> Vec<&'a str> {
+    let mut labels = Vec::new();
+    let mut node = Some(requirement);
+    while let Some(current) =
+        node.filter(|current| current.kind != crate::data::WorkflowAgentTargetKind::Workspace)
+    {
+        labels.push(current.label.as_str());
+        node = current
+            .parent
+            .as_deref()
+            .and_then(|id| by_id.get(id).copied());
+    }
+    labels.reverse();
+    labels
 }
 
 /// The first line of a reply tab, e.g. "zettos-task / … / 解析配置" for a step whose name
@@ -115,13 +280,25 @@ pub struct ShortTitle {
 }
 
 /// Name each tab by its node and only the ancestors that tell it apart from same-named tabs,
-/// like editor tabs, over all current tabs (not just a visible page). Example: "a / p / t / s"
-/// and "b / p / t / s" -> "a / … / s" and "b / … / s"; a lone "a / p / t / x" -> "x"; the
-/// workspace N -> its label.
-pub fn short_titles(tabs: &[ReplyTab<'_>]) -> Vec<ShortTitle> {
+/// like editor tabs, over all current tabs (not just a visible page). Segments are node labels
+/// from the requirement tree, so a label holding " / " stays whole. Example: a/p/t/s and
+/// b/p/t/s -> "a / … / s" and "b / … / s"; a lone a/p/t/x -> "x"; the workspace N of a
+/// directory "gsdv" -> "Workspace gsdv" (the tree's title), apart from a repo "gsdv".
+pub fn short_titles(tabs: &[ReplyTab<'_>], language: AppLanguage) -> Vec<ShortTitle> {
+    let workspace: Vec<String> = tabs
+        .iter()
+        .map(|tab| crate::nmk_canvas::workspace_title(language, &tab.requirement.label))
+        .collect();
     let paths: Vec<Vec<&str>> = tabs
         .iter()
-        .map(|tab| title_segments(tab.requirement))
+        .zip(&workspace)
+        .map(|(tab, title)| {
+            if tab.ancestry.is_empty() {
+                vec![title.as_str()]
+            } else {
+                tab.ancestry.clone()
+            }
+        })
         .collect();
     paths
         .iter()
@@ -171,135 +348,56 @@ pub fn short_titles(tabs: &[ReplyTab<'_>]) -> Vec<ShortTitle> {
         .collect()
 }
 
-/// Path segments a title is made of, e.g. "a / p / t" -> ["a", "p", "t"]; the workspace N is
-/// its label alone (its path is the scope word "workspace").
-fn title_segments(requirement: &NmkRequirement) -> Vec<&str> {
-    if requirement.kind == crate::data::WorkflowAgentTargetKind::Workspace
-        && !requirement.label.is_empty()
-    {
-        return vec![requirement.label.as_str()];
-    }
-    requirement.path.split(" / ").collect()
-}
-
 /// Check a selected N before forwarding input, e.g. the final answer removes keyboard ownership.
 pub fn has_pending(state: &NmkState, id: &str) -> bool {
-    pending_items(state).any(|(source, _)| source == id)
+    awaiting_user(state).any(|(source, _)| source == id)
 }
 
-/// Ns with an item awaiting the user that needs the N's analysis: a pending decision, a
-/// delivery to review or a block item the user releases. Drafts (the N's own replies waiting
-/// for `done`) and holds that wait for changes or decisions (they go on by themselves) do not
-/// count. Example: n-a with d3 pending, n-b with only a draft, n-c with only `block --wait c2`
-/// -> {"n-a"}; n-c with a `block --user` -> {"n-a", "n-c"}.
+/// Ns with an item awaiting the user that needs the N's analysis: every item but drafts (the
+/// N's own replies waiting for `done`). Example: n-a with d3 pending, n-b with only a draft,
+/// n-c with only `block --wait c2` -> {"n-a"}; n-c with a `block --user` -> {"n-a", "n-c"}.
 pub fn awaiting_analysis(state: &NmkState) -> BTreeSet<&str> {
-    pending_items(state)
-        .filter(|(_, item)| !matches!(item, ReplyItem::Drafts(_)))
+    awaiting_user(state)
+        .filter(|(_, item)| item.kind() != AwaitingKind::Draft)
         .map(|(source, _)| source)
         .collect()
 }
 
 impl ReplyTab<'_> {
-    /// The block item shown first, for a [Continue] on the row, e.g. Some(("c84", 7313)).
+    /// The hold shown first, for a [Continue] on the row, e.g. Some(("c84", 7313)).
     pub fn block(&self) -> Option<(&str, u64)> {
-        match self.first {
-            ReplyItem::Block(change, block) => Some((change, block.id)),
-            _ => None,
-        }
+        self.first.hold()
     }
 
     /// Describe the current item in its original words, e.g. d1 and its question.
     pub fn description(&self, language: AppLanguage) -> String {
-        match &self.first {
-            ReplyItem::Drafts(_) => String::new(),
-            ReplyItem::Block(id, block) => {
-                let label = match language {
-                    AppLanguage::English => "Blocked",
-                    AppLanguage::Chinese => "阻塞",
-                    AppLanguage::Japanese => "ブロック",
-                };
-                format!("{label}  {}", block.label(id, self.state))
-            }
-            ReplyItem::Decision(id, decision) => {
-                let first_line = decision.question.lines().next().unwrap_or_default();
-                format!("{id}  {first_line}")
-            }
-            ReplyItem::Review(id, review) => {
-                let label = crate::i18n::text(language, "Review");
-                let first_line = review.summary.lines().next().unwrap_or_default();
-                format!("{label}  {id}/{}  {first_line}", review.round)
-            }
-        }
+        self.first.description(language, self.state)
     }
 }
 
-/// Block items an N continues, e.g. "n-…-marjie" -> [("c84", landing item)].
-pub fn blocks_for<'a>(state: &'a NmkState, id: &str) -> Vec<(&'a str, &'a NmkBlock)> {
-    state
-        .blocks()
-        .filter(|(_, change, _)| change.source_n == id)
-        .map(|(change, _, block)| (change, block))
+/// The holds an N lists above its terminal, each with [Continue]: exactly the hold items of
+/// [`awaiting_user_of`]. Example: n-a with a `--user` hold on c5 and `block --wait c2` on c6
+/// -> [("c5", hold)].
+pub fn holds_of<'a>(state: &'a NmkState, n: &str) -> Vec<(&'a str, &'a NmkBlock)> {
+    awaiting_user_of(state, n)
+        .into_iter()
+        .filter_map(|item| match item {
+            AwaitingItem::Hold(change, block) => Some((change, block)),
+            _ => None,
+        })
         .collect()
 }
 
-/// What the heading of an N's block list says, by what its items wait for: `done` and
-/// [Continue] retry an item that waits for nothing, while one that waits for a decision or a
-/// change (`waits_for`) continues by itself when that is done (orbit round 7 leftover).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BlocksHeading {
-    /// No item waits: Continue or `done` retries them.
-    Retry,
-    /// Every item waits for a decision or a change: they continue by themselves.
-    Waiting,
-    /// Some wait, some do not.
-    Mixed,
-}
-
-impl BlocksHeading {
-    /// The heading for these items. Example: [c37 等 c36, c39 等 d37] -> Waiting.
-    pub fn of(blocks: &[(&str, &NmkBlock)]) -> Self {
-        let waiting = blocks
-            .iter()
-            .filter(|(_, block)| !block.waits_for.is_empty())
-            .count();
-        match waiting {
-            0 => Self::Retry,
-            all if all == blocks.len() => Self::Waiting,
-            _ => Self::Mixed,
-        }
-    }
-
-    /// The i18n source text for `count` items, with `{count}` for the number; one item reads
-    /// in the singular (O-72: 「1 items wait…」). A mixed list has at least two items.
-    /// Example: (Waiting, 2) -> "Blocked · {count} items wait and continue by themselves when
-    /// what they wait for is done"; (Waiting, 1) -> "Blocked · {count} item waits and continues
-    /// by itself when what it waits for is done".
-    pub fn source(self, count: usize) -> &'static str {
-        match (self, count == 1) {
-            (Self::Retry, false) => "Blocked · Continue or type done to retry {count} items",
-            (Self::Retry, true) => "Blocked · Continue or type done to retry {count} item",
-            (Self::Waiting, false) => {
-                "Blocked · {count} items wait and continue by themselves when what they wait for is done"
-            }
-            (Self::Waiting, true) => {
-                "Blocked · {count} item waits and continues by itself when what it waits for is done"
-            }
-            (Self::Mixed, _) => {
-                "Blocked · {count} items: Continue or type done retries those not waiting; waiting ones continue by themselves"
-            }
-        }
-    }
-
-    /// The heading in `language` for these items.
-    /// Example: (Chinese, two waiting items) -> "已阻塞 · 2 项在等待，等的事完成时自动放行".
-    pub fn text(blocks: &[(&str, &NmkBlock)], language: AppLanguage) -> String {
-        crate::i18n::text_with_arg(
-            language,
-            Self::of(blocks).source(blocks.len()),
-            "{count}",
-            blocks.len().to_string(),
-        )
-    }
+/// The heading of an N's hold list for `count` items, singular for one (O-72): [Continue] or
+/// `done` retries them. Example: (English, 1) -> "Blocked · Continue or type done to retry 1
+/// item"; (Chinese, 2) -> "已阻塞 · 点继续或输入 done 重试 2 项".
+pub fn holds_heading(count: usize, language: AppLanguage) -> String {
+    let source = if count == 1 {
+        "Blocked · Continue or type done to retry {count} item"
+    } else {
+        "Blocked · Continue or type done to retry {count} items"
+    };
+    crate::i18n::text_with_arg(language, source, "{count}", count.to_string())
 }
 
 /// The heading of an N's pending (draft) list for `count` items, singular for one (O-72).
