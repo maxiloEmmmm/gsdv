@@ -218,7 +218,7 @@ NMK 的检出、合并、提交和推进主干只搬运用户的字节，结果�
 | `report-environment-failure` | `halt REASON` | |
 | — | `await CHANGE` | M 登记后结束本轮，结果到达时唤醒 |
 | `result … [--plan]` | `result … --plan P` | development 交付前由 gsdv 跑 Suite gate；`--evidence` 已删除 |
-| — | `request NODE TEXT` | N：自己的工作需要改别处的文档（常见：step 要求改上层 project / task 的契约）时，请那个文档的 N 修改，而不是越权或让用户转达。请求作为目标 N 的待决项（`kind: request`），离线时它打开后的第一条 digest 补齐；目标 N 与用户确认、`spec edit` 并 `notify` 后 `answer`，答复回到请求方（离线时它下次启动补投）。请求方可 `withdraw` |
+| — | `request NODE TEXT` | N：自己的工作需要改别处的文档（常见：step 要求改上层 project / task 的契约）时，请那个文档的 N 修改，而不是越权或让用户转达。请求作为目标 N 的待决项（`kind: request`），离线时它打开后的第一条 digest 补齐；目标 N 与用户确认、`spec edit` 并 `notify` 后 `answer`，答复回到请求方（离线时它下次启动补投）。请求方可 `withdraw`。NODE 写 `n-ws` 时是给工作区 N 的提议（digest 为 `proposal ID from …`）：要一个还没有的 project / task，或跨仓库协调；工作区 N 与用户确认后新建、`handoff` 给对应的 N，再 `answer` |
 | — | `report CHANGE STEP TEXT` | M：做 CHANGE 时发现另一个 step 的缺陷，告知那个 step 的 N。STEP 是 6 位 step ID 或 N 的 ID（同一 step ID 出现在多个 task 时要用 N 的 ID）。报告作为待决项（`kind: report`）投给目标 N，离线时它打开后的第一条 digest 补齐；N 的 `answer` 回到 M。CHANGE 自己的 step、非 step 节点、非 M 调用被拒；同一报告重复提交返回原 ID |
 
 Unix socket 协议不变：一次连接一条请求，4 字节大端长度 + `nmk:` + JSON，`command` 的 `op` 为上表命令名（连字符换成下划线，如 `ask_n`），服务端回一行 `{"Ok":…}` 或 `{"Err":"…"}`。

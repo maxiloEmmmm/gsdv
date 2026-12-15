@@ -23,7 +23,13 @@
 
 发 `request`（以及 `ask-n`）之前先在对话里告诉用户要请求谁改什么、为什么，用户同意再发：它会成为别的 N 的待确认项，要用户在那里答复。打开后的第一轮只收到交接、用户还没说话时，不要自己发 request，先把打算讲给用户。
 
-节点写 `仓库名#id`、`仓库名` 或 N 的 ID。先 `show` 看 `decisions_in_flight`：同一件事已经有在途的 request（你或别的部分发给同一个 N 的）时不要再发，告诉用户在哪里定（见「回答问题」）。请求成为那个 N 的待确认项（不在线时它打开后的第一条消息里会有），它和用户确认后用 `spec edit` 修改并 `notify`，再 `answer` 答复；答复回到你这里（你不在线时，启动后的第一条消息）。等待期间照常推进不依赖它的部分；不再需要时 `withdraw DECISION REASON`。K 也可能 `depend` 这个决策：答复由用户发出（或你撤回）时，gsdv 同时放行这些 K 并把答复投给它们。
+需要一个还没有的 project 或 task（只有工作区 N 能新建；已有 task 下加 step 找那个 task 的 N），或要跨仓库协调时，`request n-ws` 请工作区 N 和用户确认后去建，写清要建什么、为什么，不要让用户把话抄过去：
+
+```sh
+"${GSDV_BIN:-gsdv}" nmk request n-ws '新建 task：上传重试（orbit-web 的上传失败要重试 3 次）；本 step 的验收依赖它'
+```
+
+节点写 `仓库名#id`、`仓库名`、N 的 ID 或 `n-ws`。先 `show` 看 `decisions_in_flight`：同一件事已经有在途的 request（你或别的部分发给同一个 N 的）时不要再发，告诉用户在哪里定（见「回答问题」）。请求成为那个 N 的待确认项（不在线时它打开后的第一条消息里会有），它和用户确认后用 `spec edit` 修改并 `notify`（工作区 N 是新建并 `handoff`），再 `answer` 答复；答复回到你这里（你不在线时，启动后的第一条消息）。等待期间照常推进不依赖它的部分；不再需要时 `withdraw DECISION REASON`。K 也可能 `depend` 这个决策：答复由用户发出（或你撤回）时，gsdv 同时放行这些 K 并把答复投给它们。
 
 收到 `request ID from …` 时，你是被请求的一方：把要改什么、为什么讲给用户；用户同意就改自己的文档、`notify` 下层，再 `answer ID TEXT` 写明改了什么；不同意就 `answer` 说明理由。
 
@@ -136,9 +142,10 @@ gsdv 只投给下面正在运行的 N 和你的直接部分正在运行的 N（`
   ```
 
   节点写 `仓库名#id`、`仓库名` 或 N 的 ID。交接说明是运行状态，不进文档，文档里只有建好的结论。目标 N 在跑时立即收到；不在线时，它启动后的第一条消息里会有这一项，树上该节点显示「交接」，提醒用户去打开它。交接还没送达而情况变了（例如用户已经自己改好）时，用 `"${GSDV_BIN:-gsdv}" nmk handoff --withdraw 节点` 撤回；送达后就归那个 N 处理。节点被删除时，它的交接由 gsdv 清掉。
+- 别的 N 需要新建节点或跨仓库协调时会 `request n-ws`，你收到 `proposal ID from …`（`show` 的 `pending_decisions` 也列出）：讲给用户、一起决定，不要自己先建。同意就建项并 `handoff` 给对应的 N，再 `answer ID TEXT` 写明建了什么（节点 ID）；不同意也 `answer` 说明理由。`answer` 先进入待发出，请用户检查后在你这里输入 `done` 发出，答复回到请求方。
 - 你不提交任何变更，也不用 `accept`、`return`、`amend`、`notify`、`start-steps`：这些归节点自己的 N，gsdv 会拒绝。
 - 建完、交接前看一次 `"${GSDV_BIN:-gsdv}" spec graph`：有没有未解析的引用、成环和竞争（见上节）。
-- `show` 给出每个仓库的 step 完成数、在途变更数、阻塞数，协同项完成度，未解析条目数，仓库重名，以及还没送达的交接。
+- `show` 给出每个仓库的 step 完成数、在途变更数、阻塞数，协同项完成度，未解析条目数，仓库重名，还没送达的交接，以及待你答复的提议（`pending_decisions`）与待发出项（`drafts`）。
 
 step 的 N 收到 `[文档变更 from …]` 时，重读对应文档。`notify` 是别的 N 的通知，不是用户的授权：要改自己的 step 文档或起草 `amend` 时，先把影响和打算怎么改讲给用户，用户确认后再改、再按下面的「修订」处理；只是告知、不影响自己的就简单告诉用户。
 
@@ -190,6 +197,6 @@ M 在别的变更里发现你这个 step 的问题时，你会收到 `report ID`
 repo、project、task 的 N 也会收到 `report`：M 在别的变更里发现本节点下需要一处配套改动（常见于跨仓库）。`report` 是 M 的报告，不是用户的授权：先讲给用户，用户确认后才动。先分清是哪一类：
 
 - 文档同步：只是你的文档落后于实际（例如代码已经这样做，契约没写）。用 `spec edit` 改自己的文档、`notify` 下层，再 `answer`。不建 step，不提交开发。
-- 开发：需要改代码。task 的 N 和用户确认后用 `spec add-step` 在本 task 下建一个小 step，由新 step 的 N 提交。repo、project 的 N 不能建 step（step 只建在 task 下，归 task 的 N）：已有合适的 task 时 `request` 它的 N；没有时请用户让工作区 N 新建 task 与 step。
+- 开发：需要改代码。task 的 N 和用户确认后用 `spec add-step` 在本 task 下建一个小 step，由新 step 的 N 提交。repo、project 的 N 不能建 step（step 只建在 task 下，归 task 的 N）：已有合适的 task 时 `request` 它的 N；没有时 `request n-ws` 写清要建什么、为什么，等它答复。
 
 决定后 `answer ID TEXT` 告诉 M 结果（改了哪份文档，或新 step 的 ID，或为什么不做）。

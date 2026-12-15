@@ -25,6 +25,8 @@
 # 3b. 目标分支被另一个（非 gsdv）工作树检出时，合入得到「is checked out in」阻塞项，main 不动。
 # 7. 工作区 N `n-ws`：submit 被拒；add-project / add-task / add-step 在 orbit-deploy 新建节点（进规格分支），
 #    handoff 给不在线的 task N，该 N 打开后第一条 digest 收到「[交接 from n-ws]」，只一次。
+#    给工作区 N 的提议：task N `request n-ws` 成为 n-ws 的待确认项（proposal digest、show、回复区），下层
+#    step N 看不到；n-ws answer + done 后答复回到 task N。
 # 5. 仓库重名：再放一个 `old/orbit-api`，`gsdv spec graph` 报冲突并列出路径、引用变为未解析；
 #    Refresh 重新扫描后工作区汇总显示重名，`spec add-step orbit-api#…` 报重名并列出路径。
 # O-01 工作区汇总有默认分支一列，orbit-worker 标「No default branch」并给补法；日志里是 WARN、不逐次重复。
@@ -1820,6 +1822,34 @@ begin
   tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
   puts "PASS O-08: a message typed during the N's connect turn opens the next turn as the user's; submit development succeeds"
   puts 'PASS O-05/O-02: a step N runs in its repository root (the workspace N in the workspace root) and gets the current gsdv-wf'
+
+  # 给工作区 N 的提议（第 23 节）：rollout task N 要一个还没有的 task，`request n-ws`（以前被拒「has no
+  # document」）。它是 n-ws 的待确认项：digest 是 proposal（不是 change your document）、show 列出、回复区
+  # 有工作区一行；下面的 step N（av2kfp）看不到它（上层在途决策只到仓库）；n-ws answer + done 后答复回到 rollout N。
+  rollout = identity(task_n)
+  proposal = cli(rollout, 'request', 'n-ws', '新建 task：上传重试（orbit-web 上传失败重试 3 次）')
+  asked = proposal.fetch('decision_id')
+  fail("proposal reply #{proposal}") unless proposal['source_n'] == 'n-ws' && proposal['next'].to_s.include?('已交给工作区 N') &&
+                                            proposal['next'].include?('不要自己建')
+  until_true("#{asked} is not a request in the ledger") { registry.dig('decisions', asked, 'kind') == 'request' }
+  told = received('n-ws', "proposal #{asked} from #{task_n}; reply_to=#{task_n}")
+  fail("n-ws got the document wording: #{told}") if told.include?('change your document')
+  fail("proposal lacks handoff / answer: #{told}") unless told.include?('gsdv nmk handoff') && told.include?("gsdv nmk answer #{asked}")
+  pending = cli(nws, 'show').fetch('pending_decisions')
+  fail("n-ws show pending_decisions #{pending}") unless pending.dig(asked, 'kind') == 'request' && pending.dig(asked, 'from') == task_n
+  fail('rollout N does not see its own proposal') unless cli(rollout, 'show').dig('decisions_in_flight', asked, 'scope') == 'own'
+  below = cli(deploy_n, 'show').fetch('decisions_in_flight')
+  fail("the step N below sees the proposal to n-ws: #{below}") if below.key?(asked)
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
+  until_true('the reply list lacks the workspace row with the proposal') do
+    screen.lines.each_cons(2).any? { |row, detail| row.start_with?('workspace') && detail.include?("#{asked}  新建 task：上传重试") }
+  end
+  drafted = cli(nws, 'answer', asked, '已建 orbit-web 的 task upload-retry 并交接给它的 N')
+  fail("answer did not draft: #{drafted}") unless drafted['pending']
+  confirm_done('workspace', 'n-ws')
+  until_true('proposal not answered') { registry.dig('decisions', asked, 'answer') }
+  received(task_n, "answer #{asked} to your request from n-ws")
+  puts "PASS workspace N proposal: a task N's request n-ws (#{asked}) is the workspace N's pending item (proposal digest, show, reply row), not seen below; its answer returns to the task N"
 
   # O-14：step N（mbliyd）请上层 task（fav-delete）修改文档。task N 不在线：请求是它打开后的第一条
   # digest 里的待确认项；请求方随后下线，task N done 后的答复在请求方下次启动时补投。
