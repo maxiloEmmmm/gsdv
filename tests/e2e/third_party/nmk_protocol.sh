@@ -1388,7 +1388,7 @@ def round_blocks(tmp, binary)
   end
   until_true('the pending list lacks the block item') do
     frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
-    frame.include?('first / Alpha') && frame.include?('Blocked  c1 Suite 被挡') && frame.include?('[Continue]')
+    frame.lines.any? { |line| reply_tab?(line, 'Alpha') } && frame.include?('Blocked  c1 Suite 被挡') && frame.include?('[Continue]')
   end
   puts 'PASS round blocks: steps, task, pending list and rail show the block items'
 
