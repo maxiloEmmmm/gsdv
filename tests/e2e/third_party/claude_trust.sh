@@ -16,6 +16,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'open3'
 require 'shellwords'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 
 # 打印原因并退出。示例：fail('x') -> stderr "FAIL: x"。
 def fail(message)
@@ -48,7 +49,7 @@ begin
   screen = ''
   deadline = Time.now + 40
   while Time.now < deadline
-    screen = Open3.capture2('tmux', '-L', socket, 'capture-pane', '-p', '-t', 'c:0.0').first
+    screen = (TmuxCapture.capture(socket, 'c:0.0') rescue '')
     break if screen.include?('part of the repository')
     sleep 0.3
   end

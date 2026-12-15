@@ -18,10 +18,11 @@ require 'fileutils'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 
 # Print the screen, keep nothing and stop. Example: fail('no reply').
 def fail(message)
-  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'cd:0.0').first rescue '')
+  screen = (TmuxCapture.capture(@socket, 'cd:0.0') rescue '')
   abort "FAIL: #{message}\nscreen:\n#{screen}"
 end
 
@@ -37,11 +38,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# The visible TUI. Example: screen.include?('ReplyFromFixture').
-def screen
-  tmux('capture-pane', '-p', '-t', 'cd:0.0')
 end
 
 # Minimal Responses API stream with one assistant message. Example: reply_stream('hi').
@@ -71,6 +67,7 @@ Thread.new { server.start }
 # Short /tmp root: gsdv's hook socket path must fit the Unix socket limit.
 @tmp = File.realpath(Dir.mktmpdir('gcd', '/tmp'))
 @socket = "gsdv-codex-daemon-#{Process.pid}"
+@pane = 'cd:0.0'
 home = File.join(@tmp, 'h')
 codex_home = File.join(home, '.codex')
 workspace = File.join(@tmp, 'ws')

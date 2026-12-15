@@ -77,12 +77,12 @@ tmux -L "$socket_name" new-session -d -x 120 -y 40 -s "$session_name" \
 tmux -L "$socket_name" pipe-pane -O -t "$target" "cat >'$raw_output'"
 
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null || {
+tmux_capture "$socket_name" "$target" | grep -F '[Ctrl+Q]' >/dev/null || {
   echo 'FAIL: TUI main view did not become ready' >&2
   exit 1
 }
@@ -90,7 +90,7 @@ tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/n
 # Open Workflow, then select the first visible Project and Task rows.
 tui_quick_action "$socket_name" "$target" Workflow
 for _ in $(seq 1 300); do
-  pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
+  pane="$(tmux_capture "$socket_name" "$target")"
   if grep -F 'a-repo' <<<"$pane" >/dev/null && grep -F 'alpha' <<<"$pane" >/dev/null; then
     break
   fi
@@ -100,7 +100,7 @@ done
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;2m'
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '10-alpha' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F '10-alpha' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -109,13 +109,13 @@ tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;45;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;45;2m'
 
 for _ in $(seq 1 200); do
-  pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
+  pane="$(tmux_capture "$socket_name" "$target")"
   if sed -n '2p' <<<"$pane" | grep '10-alpha.*10-alpha' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
+pane="$(tmux_capture "$socket_name" "$target")"
 line_one="$(sed -n '2p' <<<"$pane")"
 line_two="$(sed -n '3p' <<<"$pane")"
 line_three="$(sed -n '4p' <<<"$pane")"

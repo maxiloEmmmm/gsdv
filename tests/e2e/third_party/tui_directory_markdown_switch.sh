@@ -60,12 +60,12 @@ tmux -L "$socket_name" new-session -d -x 120 -y 40 -s "$session_name" \
 tmux -L "$socket_name" pipe-pane -O -t "$target" "cat >'$raw_output'"
 
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null || {
+tmux_capture "$socket_name" "$target" | grep -F '[Ctrl+Q]' >/dev/null || {
   echo 'FAIL: TUI main view did not become ready' >&2
   exit 1
 }
@@ -73,7 +73,7 @@ tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/n
 # Open Dir, select workspace root, then load a.md.
 tui_quick_action "$socket_name" "$target" Dir
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'Root' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F 'Root' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -81,7 +81,7 @@ done
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;1;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;1;2m'
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'a.md' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F 'a.md' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -89,12 +89,12 @@ done
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;2m'
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'OLD_FILE_MARKER' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F 'OLD_FILE_MARKER' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'OLD_FILE_MARKER' >/dev/null || {
+tmux_capture "$socket_name" "$target" | grep -F 'OLD_FILE_MARKER' >/dev/null || {
   echo 'FAIL: first Markdown did not load' >&2
   exit 1
 }
@@ -103,12 +103,12 @@ tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'OLD_FILE_MARKER' 
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;3M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;3m'
 for _ in $(seq 1 500); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'NEW_FILE_MARKER' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F 'NEW_FILE_MARKER' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
+pane="$(tmux_capture "$socket_name" "$target")"
 grep -F 'NEW_FILE_MARKER' <<<"$pane" >/dev/null || {
   printf 'FAIL: second Markdown required another click\n%s\n' "$pane" >&2
   exit 1

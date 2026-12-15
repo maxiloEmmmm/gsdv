@@ -44,13 +44,14 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require 'digest'
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
 def until_true(label, seconds = 40)
   Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.1 } }
 rescue Timeout::Error
-  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'np:0.0').first rescue '')
+  screen = (TmuxCapture.capture(@socket, 'np:0.0') rescue '')
   abort "FAIL timed out: #{label}\njournal:\n#{journal.last(40).map(&:to_json).join("\n") rescue ''}\nscreen:\n#{screen}"
 end
 
@@ -59,11 +60,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# The current screen. Example: screen.include?('Alpha').
-def screen
-  tmux('capture-pane', '-p', '-t', 'np:0.0')
 end
 
 # Wait for terminal text. Example: shown('Alpha').
@@ -297,6 +293,7 @@ end
 
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 @socket = "gsdv-nmk-prestart-#{Process.pid}"
+@pane = 'np:0.0'
 dir = Dir.mktmpdir('nmk-prestart', '/tmp')
 begin
   root = File.realpath(dir)

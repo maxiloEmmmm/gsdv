@@ -29,12 +29,13 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/xxh3.rb')
 
 # 打印屏幕并结束（NMK_OV_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
 def fail(message)
-  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'ov:0.0').first rescue '')
+  screen = (TmuxCapture.capture(@socket, 'ov:0.0') rescue '')
   @keep = ENV['NMK_OV_KEEP'] == '1'
   warn "kept: socket #{@socket}, dir #{@tmp}" if @keep
   abort "FAIL: #{message}\nscreen:\n#{screen}"
@@ -52,11 +53,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# 当前屏幕文本。示例：screen.include?('阻塞清单')。
-def screen
-  tmux('capture-pane', '-p', '-t', 'ov:0.0')
 end
 
 # 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
@@ -164,6 +160,7 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @shots = File.expand_path(ARGV.fetch(1, File.join(@tmp, 'shots')))
 FileUtils.mkdir_p(@shots)
 @socket = "gsdv-nmk-overview-#{Process.pid}"
+@pane = 'ov:0.0'
 begin
   root = File.join(@tmp, 'r')
   @workspace = File.join(root, 'ws')

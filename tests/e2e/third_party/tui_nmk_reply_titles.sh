@@ -1,21 +1,25 @@
 #!/bin/sh
-# NMK reply titles in the TUI: two clones (repos/zettos-task, repos/thumb-assets) with the same
-# project and task names each have a pending decision on the same-named step "解析配置", another
-# pair differs only at the task (task-api / task-app), one step is unique, one step's label holds
-# " / " ("输入 / 输出格式"), and the workspace directory is named like the repo "thumb-assets",
+# NMK reply titles in the TUI: two clones (repos/webapp, repos/webapp-fork) with the same
+# project and task names each have a pending decision on the same-named step "读取设置", another
+# pair differs only at the task (接口 / 应用), one step is unique, one step's label holds
+# " / " ("输入 / 输出格式"), and the workspace directory is named like the repo "webapp-fork",
 # whose repo N also has a pending decision. Private tmux server, stub providers (nmk_provider.rb),
 # isolated HOME / GSDV_STORE_PATH.
 #
 # Proves (each prints PASS):
-# 1. The lone step shows just its node name; the pair across repos shows "repo / … / 解析配置";
-#    the pair across tasks shows "task-api / 验收用例" and "task-app / 验收用例"; the label
+# 1. The lone step shows just its node name; the pair across repos shows "repo / … / 读取设置";
+#    the pair across tasks shows "接口 / 验收用例" and "应用 / 验收用例"; the label
 #    "输入 / 输出格式" stays whole (titles come from the tree's labels, not the split path); the
-#    workspace N reads "Workspace thumb-assets" as on the tree, apart from the repo N "thumb-assets".
+#    workspace N reads "Workspace webapp-fork" as on the tree, apart from the repo N "webapp-fork".
 # 2. Moving the mouse onto an abbreviated title paints a box with the full path
-#    ("zettos-task / task重构 / task-api / 解析配置"); moving it away removes the box; the
-#    workspace N, whose title is its whole name ("Workspace thumb-assets"), shows no box.
-# 3. In a narrow terminal the long lone title keeps its end after "…", and hovering it shows the
+#    ("webapp / 重构 / 接口 / 读取设置"); moving it away removes the box; the
+#    workspace N, whose title is its whole name ("Workspace webapp-fork"), shows no box.
+# 3. A full-width divider row, as wide as the rule above "Awaiting reply", parts the last reply
+#    row from the M tab row ("[○ M1 ›]"); clicking it opens nothing, clicking the last reply's
+#    detail row just above it opens that N, and the M1 tab's "›]" opens M1.
+# 4. In a narrow terminal the long lone title keeps its end after "…", and hovering it shows the
 #    whole name.
+# 5. With nothing pending there is no reply list and no divider row above the M tab row.
 # Example: sh tests/e2e/third_party/tui_nmk_reply_titles.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -26,6 +30,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/xxh3.rb')
 
 # Print the screen and stop. Example: fail('x').
@@ -47,11 +52,6 @@ def tmux(*args)
   out
 end
 
-# Visible terminal cells. Example: screen.include?('Awaiting reply').
-def screen
-  tmux('capture-pane', '-p', '-t', 'rt:0.0')
-end
-
 # Commit a directory with the test HOME's identity. Example: git(dir, 'init', '-q', '-b', 'main').
 def git(dir, *args)
   _, err, status = Open3.capture3({'HOME' => @home, 'GIT_CONFIG_NOSYSTEM' => '1'}, 'git', '-C', dir, *args)
@@ -59,7 +59,7 @@ def git(dir, *args)
 end
 
 # Reply rows below the "Awaiting reply" heading: [row index, title] with the count and the
-# column divider cut off. Example: [[30, "zettos-task / … / 解析配置"], …].
+# column divider cut off. Example: [[30, "webapp / … / 读取设置"], …].
 def reply_rows(frame)
   lines = frame.lines
   head = lines.index { |line| line.include?('Awaiting reply') }
@@ -76,14 +76,35 @@ def hover(x, y)
   tmux('send-keys', '-l', '-t', 'rt:0.0', "\e[<35;#{x};#{y}M")
 end
 
+# One SGR left press and release. Example: click(3, 30).
+def click(x, y)
+  tmux('send-keys', '-l', '-t', 'rt:0.0', "\e[<0;#{x};#{y}M\e[<0;#{x};#{y}m")
+end
+
+# Left-column cells of a screen row (before the column divider). Example: left("ab  │x") -> "ab  ".
+def left(line)
+  line.to_s.chomp.split('│', 2).first.to_s
+end
+
+# Index of the M tab row ("[○ M1 ›]" in the left column). Example: m_tab_row(frame) -> 52.
+def m_tab_row(frame)
+  frame.lines.index { |line| left(line).match?(/\A\[\S M1 ›\]/) }
+end
+
+# Whether a left column is a full rule. Example: rule?("─────") -> true.
+def rule?(cells)
+  cells.length >= 20 && cells.delete('─').empty?
+end
+
 binary = File.expand_path(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @tmp = Dir.mktmpdir('grt', '/tmp')
 @socket = "gsdv-reply-titles-#{Process.pid}"
+@pane = 'rt:0.0'
 begin
   root = File.join(@tmp, 'r')
-  # Named like the repo repos/thumb-assets: the workspace N and that repo N must read apart.
-  workspace = File.join(root, 'thumb-assets')
+  # Named like the repo repos/webapp-fork: the workspace N and that repo N must read apart.
+  workspace = File.join(root, 'webapp-fork')
   log = File.join(root, 'providers')
   store = File.join(root, 'store', 'store.json')
   @home = File.join(root, 'home')
@@ -91,36 +112,36 @@ begin
   FileUtils.mkdir_p([workspace, log, File.dirname(store), @home, bin], mode: 0o700)
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = RT Fixture\n\temail = rt@example.test\n")
-  long = '断点续传校验并重新生成全部缩略图'
+  long = '重新校验全部设置并生成新索引文件'
   slashed = '输入 / 输出格式'
-  # One repository with project a1b2.task重构 and the given task files, committed on main.
-  # Example: spec_repo.('repos/zettos-task', 'zt01', {'c3d4.task-task-api.md' => text}).
+  # One repository with project a1b2.重构 and the given task files, committed on main.
+  # Example: spec_repo.('repos/webapp', 'wa01', {'c3d4.task-接口.md' => text}).
   spec_repo = lambda do |rel, root_id, tasks|
     dir = File.join(workspace, rel)
-    project = File.join(dir, 'gsdv-spec', 'ps', 'a1b2.task重构')
+    project = File.join(dir, 'gsdv-spec', 'ps', 'a1b2.重构')
     FileUtils.mkdir_p(project)
     File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{File.basename(rel)}\n\n目标分支：main\n")
-    File.write(File.join(project, 'root.md'), "# task重构\n")
+    File.write(File.join(project, 'root.md'), "# 重构\n")
     tasks.each { |file, text| File.write(File.join(project, file), text) }
     git(dir, 'init', '-q', '-b', 'main')
     git(dir, 'add', '-A')
     git(dir, 'commit', '-q', '-m', 'fixture')
   end
-  spec_repo.('repos/zettos-task', 'zt01',
-             'c3d4.task-task-api.md' => "## [ ]aaaa01 解析配置\n说明。\n\n## [ ]aaaa02 验收用例\n说明。\n",
-             'e5f6.task-task-app.md' => "## [ ]aaaa03 验收用例\n说明。\n\n## [ ]aaaa04 #{slashed}\n说明。\n")
-  spec_repo.('repos/thumb-assets', 'ta01',
-             'c3d4.task-task-api.md' => "## [ ]bbbb01 解析配置\n说明。\n\n## [ ]bbbb02 #{long}\n说明。\n")
+  spec_repo.('repos/webapp', 'wa01',
+             'c3d4.task-接口.md' => "## [ ]aaaa01 读取设置\n说明。\n\n## [ ]aaaa02 验收用例\n说明。\n",
+             'e5f6.task-应用.md' => "## [ ]aaaa03 验收用例\n说明。\n\n## [ ]aaaa04 #{slashed}\n说明。\n")
+  spec_repo.('repos/webapp-fork', 'wf01',
+             'c3d4.task-接口.md' => "## [ ]bbbb01 读取设置\n说明。\n\n## [ ]bbbb02 #{long}\n说明。\n")
   n = ->(rel, repo, task, step) { "n-#{Xxh3.hex(rel)}-#{repo}-a1b2-#{task}-#{step}" }
   sources = {
-    'c1' => n.('repos/zettos-task', 'zt01', 'c3d4', 'aaaa01'),
-    'c2' => n.('repos/thumb-assets', 'ta01', 'c3d4', 'bbbb01'),
-    'c3' => n.('repos/zettos-task', 'zt01', 'c3d4', 'aaaa02'),
-    'c4' => n.('repos/zettos-task', 'zt01', 'e5f6', 'aaaa03'),
-    'c5' => n.('repos/thumb-assets', 'ta01', 'c3d4', 'bbbb02'),
+    'c1' => n.('repos/webapp', 'wa01', 'c3d4', 'aaaa01'),
+    'c2' => n.('repos/webapp-fork', 'wf01', 'c3d4', 'bbbb01'),
+    'c3' => n.('repos/webapp', 'wa01', 'c3d4', 'aaaa02'),
+    'c4' => n.('repos/webapp', 'wa01', 'e5f6', 'aaaa03'),
+    'c5' => n.('repos/webapp-fork', 'wf01', 'c3d4', 'bbbb02'),
     'c6' => 'n-ws',
-    'c7' => n.('repos/zettos-task', 'zt01', 'e5f6', 'aaaa04'),
-    'c8' => "n-#{Xxh3.hex('repos/thumb-assets')}-ta01"
+    'c7' => n.('repos/webapp', 'wa01', 'e5f6', 'aaaa04'),
+    'c8' => "n-#{Xxh3.hex('repos/webapp-fork')}-wf01"
   }
   changes = sources.to_h do |id, source|
     [id, {source_n: source, manager: 'm1', kind: 'development', text: "work #{id}", workers: [], results: {}, reviews: []}]
@@ -134,7 +155,8 @@ begin
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{store}", "NMK_FIXTURE_DIR=#{log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color']
   command = Shellwords.join([*env, binary, 'tui', '--fps', '30'])
-  tmux('new-session', '-d', '-x', '200', '-y', '72', '-c', workspace, '-s', 'rt', "exec #{command}")
+  # 80 rows: the lower half fits all eight replies (rule, title, 16 rows, divider) unscrolled.
+  tmux('new-session', '-d', '-x', '200', '-y', '80', '-c', workspace, '-s', 'rt', "exec #{command}")
   until_true('NMK view did not open') do
     text = screen
     tmux('send-keys', '-t', 'rt:0.0', 'F8') if text.include?('[Ctrl+Q]') && !text.include?('Awaiting reply')
@@ -143,25 +165,30 @@ begin
   end
 
   # 1. Titles over all tabs.
-  expected = ['zettos-task / … / 解析配置', 'thumb-assets / … / 解析配置', 'task-api / 验收用例',
-              'task-app / 验收用例', long, 'Workspace thumb-assets', 'thumb-assets', slashed]
+  expected = ['webapp / … / 读取设置', 'webapp-fork / … / 读取设置', '接口 / 验收用例',
+              '应用 / 验收用例', long, 'Workspace webapp-fork', 'webapp-fork', slashed]
   rows = until_true('reply titles') do
     found = reply_rows(screen)
     found if expected.all? { |title| found.any? { |_, text| text == title } }
   end
-  fail("old two-segment title still shown: #{rows}") if rows.any? { |_, text| text.include?('task-api / 解析配置') }
+  fail("old two-segment title still shown: #{rows}") if rows.any? { |_, text| text.include?('接口 / 读取设置') }
   fail("a label holding ' / ' was split: #{rows}") if rows.any? { |_, text| text == '输出格式' }
-  fail("the workspace N reads like the repo: #{rows}") if rows.count { |_, text| text == 'thumb-assets' } != 1
-  puts "PASS titles: lone -> #{long.inspect}; across repos -> \"zettos-task / … / 解析配置\" and " \
-       "\"thumb-assets / … / 解析配置\"; across tasks -> \"task-api / 验收用例\" and \"task-app / 验收用例\"; " \
-       "#{slashed.inspect} whole; \"Workspace thumb-assets\" apart from the repo N \"thumb-assets\""
+  fail("the workspace N reads like the repo: #{rows}") if rows.count { |_, text| text == 'webapp-fork' } != 1
+  puts "PASS titles: lone -> #{long.inspect}; across repos -> \"webapp / … / 读取设置\" and " \
+       "\"webapp-fork / … / 读取设置\"; across tasks -> \"接口 / 验收用例\" and \"应用 / 验收用例\"; " \
+       "#{slashed.inspect} whole; \"Workspace webapp-fork\" apart from the repo N \"webapp-fork\""
 
   # 2. Hover tip.
-  full = 'zettos-task / task重构 / task-api / 解析配置'
+  full = 'webapp / 重构 / 接口 / 读取设置'
   fail("full path shown before hovering: #{full}") if screen.include?(full)
   row, = rows.find { |_, text| text == expected[0] }
   hover(3, row + 1)
-  tip = until_true('hover did not show the full path') { text = screen; text if text.include?(full) }
+  # Wait for the tooltip's bottom border too: the assertion is about the rows around the path.
+  tip = until_true('hover did not show the full path') do
+    text = screen
+    at = text.lines.index { |l| l.include?(full) }
+    text if at && text.lines[at + 1].to_s.include?('└')
+  end
   line = tip.lines.index { |l| l.include?(full) }
   fail('the full path is not boxed') unless tip.lines[line].match?(/│ #{Regexp.escape(full)} │/) &&
                                             tip.lines[line - 1].include?('┌') && tip.lines[line + 1].include?('└')
@@ -170,29 +197,90 @@ begin
   # A lone step drops its ancestors too: its tip tells where it lives.
   lone_row, = rows.find { |_, text| text == long }
   hover(3, lone_row + 1)
-  until_true('the lone step showed no full path') { screen.include?("thumb-assets / task重构 / task-api / #{long}") }
+  until_true('the lone step showed no full path') { screen.include?("webapp-fork / 重构 / 接口 / #{long}") }
   # The slashed label is one segment: its tip is its ancestry plus the whole label.
   slashed_row, = rows.find { |_, text| text == slashed }
   hover(3, slashed_row + 1)
-  until_true('the slashed step showed no full path') { screen.include?("zettos-task / task重构 / task-app / #{slashed}") }
-  ws_row, = rows.find { |_, text| text == 'Workspace thumb-assets' }
+  until_true('the slashed step showed no full path') { screen.include?("webapp / 重构 / 应用 / #{slashed}") }
+  ws_row, = rows.find { |_, text| text == 'Workspace webapp-fork' }
   hover(2, ws_row + 1)
-  until_true('the slashed tip stayed') { !screen.include?("task-app / #{slashed}") }
+  until_true('the slashed tip stayed') { !screen.include?("应用 / #{slashed}") }
   sleep 1
-  fail('the workspace N, shown whole, showed a tip') if screen.lines.any? { |l| l.match?(/│ Workspace thumb-assets\s*│/) }
+  fail('the workspace N, shown whole, showed a tip') if screen.lines.any? { |l| l.match?(/│ Workspace webapp-fork\s*│/) }
   puts "PASS hover: \"#{expected[0]}\" shows a box with #{full.inspect}; it goes when the pointer leaves; " \
        'a lone step shows its path; the workspace N shows none'
 
-  # 3. Narrow terminal: keep the end of the long title.
+  # 3. Divider between the reply list and the M tabs.
   hover(150, 3)
-  tmux('resize-window', '-t', 'rt', '-x', '80', '-y', '72')
+  until_true('the tip stayed before the divider check') { !screen.include?("应用 / #{slashed}") }
+  frame = screen
+  lines = frame.lines
+  top = lines.index { |line| line.include?('Awaiting reply') } - 1
+  last = reply_rows(frame).map(&:first).max
+  tab = m_tab_row(frame) or fail('no M1 tab row')
+  divider = tab - 1
+  fail("the row above \"Awaiting reply\" is not the rule: #{left(lines[top]).inspect}") unless rule?(left(lines[top]))
+  fail("no full-width divider above the M tab row: #{left(lines[divider]).inspect}") unless
+    rule?(left(lines[divider])) && left(lines[divider]) == left(lines[top])
+  fail("the divider does not follow the last reply (title #{last}, divider #{divider})") unless
+    divider > last + 1 && ((last + 2)...divider).all? { |i| left(lines[i]).strip.empty? }
+  detail = left(lines[last + 1]).strip
+  fail("the last reply's detail row is empty: #{lines[last + 1].inspect}") if detail.empty?
+  # The divider row is no click target.
+  click(3, divider + 1)
+  sleep 1
+  fail('clicking the divider opened a pane') if screen.match?(/·\s+codex/)
+  click(3, last + 2)
+  until_true('clicking the last reply detail row did not open its N') do
+    text = screen
+    text.match?(/·\s+codex/) && text.scan(detail).size >= 2
+  end
+  tmux('send-keys', '-t', 'rt:0.0', 'F7')
+  until_true('F7 did not close the reply pane') { !screen.match?(/·\s+codex/) }
+  frame = screen
+  tab = m_tab_row(frame) or fail('no M1 tab row after closing the reply')
+  click(left(frame.lines[tab]).index('›]') + 1, tab + 1)
+  until_true('clicking the M1 tab did not open M1') { screen.match?(/M1\s+·\s+codex/) }
+  puts "PASS divider: rows #{top + 1} and #{divider + 1} are the same full-width rule, row #{divider + 1} " \
+       "sits between the last reply (#{detail.inspect}) and \"#{left(frame.lines[tab]).strip}\"; " \
+       'the divider takes no click, the reply row and the M1 tab open their panes'
+  tmux('send-keys', '-t', 'rt:0.0', 'F7')
+  until_true('F7 did not close the M1 pane') { !screen.match?(/M1\s+·\s+codex/) }
+
+  # 4. Narrow terminal: keep the end of the long title.
+  tmux('resize-window', '-t', 'rt', '-x', '80', '-y', '80')
   cut = until_true('long title not cut at its start') do
     found = reply_rows(screen).find { |_, text| text.start_with?('…') && long.end_with?(text.delete_prefix('…')) }
     found if found && found[1].length > 3
   end
   hover(3, cut[0] + 1)
-  until_true('hovering the cut title did not show its whole name') { screen.include?("task-api / #{long}") }
+  until_true('hovering the cut title did not show its whole name') { screen.include?("接口 / #{long}") }
   puts "PASS narrow: the long title reads #{cut[1].inspect} and its tip shows the whole name"
+
+  # 5. Nothing pending: no reply list and no divider above the M tab row (a fresh store).
+  tmux('kill-session', '-t', 'rt')
+  quiet = File.join(root, 'quiet', 'store.json')
+  FileUtils.mkdir_p(File.dirname(quiet), mode: 0o700)
+  File.write(quiet, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                     nmk_defaults: {agent: 'codex'},
+                     workspaces: [{path: workspace, agent_kind: 'codex',
+                                   nmk: {enabled: true, managers: {m1: 'M1'}, changes: changes}}]}.to_json)
+  quiet_env = env.map { |arg| arg.start_with?('GSDV_STORE_PATH=') ? "GSDV_STORE_PATH=#{quiet}" : arg }
+  tmux('new-session', '-d', '-x', '200', '-y', '80', '-c', workspace, '-s', 'rt',
+       "exec #{Shellwords.join([*quiet_env, binary, 'tui', '--fps', '30'])}")
+  until_true('NMK view without pending items did not open') do
+    text = screen
+    tmux('send-keys', '-t', 'rt:0.0', 'F8') if text.include?('[Ctrl+Q]') && !m_tab_row(text)
+    sleep 0.5 unless m_tab_row(text)
+    m_tab_row(text)
+  end
+  sleep 1
+  frame = screen
+  tab = m_tab_row(frame) or fail('no M1 tab row with nothing pending')
+  fail('a reply list shows with nothing pending') if frame.include?('Awaiting reply')
+  above = frame.lines[0...tab].count { |line| rule?(left(line)) }
+  fail("#{above} rule rows above the M tab row with nothing pending") unless above.zero?
+  puts "PASS no pending: no reply list and no divider above \"#{left(frame.lines[tab]).strip}\" (row #{tab + 1})"
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   FileUtils.rm_rf(@tmp)

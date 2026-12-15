@@ -12,6 +12,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require 'digest'
 require 'socket'
 
@@ -20,11 +21,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# Visible terminal cells. Example: screen.include?('K9').
-def screen
-  tmux('capture-pane', '-p', '-t', 'menu:0.0')
 end
 
 # Poll until the block returns a value. Example: wait for the menu.
@@ -79,6 +75,7 @@ KEYBOARD_N = 'n-root-r001-p001-t001-aaaaaa'
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 fixture = File.realpath('tests/e2e/fixtures/nmk_provider.rb')
 @socket = "gsdv-nmk-menu-#{Process.pid}"
+@pane = 'menu:0.0'
 dir = Dir.mktmpdir('nmk-menu', '/tmp')
 begin
   tmp = File.realpath(dir)

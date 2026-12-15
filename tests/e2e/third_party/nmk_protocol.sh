@@ -23,7 +23,7 @@
 # dispatch must name `--to K` or `--new`; smoke is still dispatched by gsdv directly.
 # Round seven also checks: Enter typed while N's turn runs does not open a user turn; a flat
 # the K launches with its per-role effort; M's `dispatch --provider` does not override the user's menu choice; spec
-# lint skips legacy verification lines and rejects level-2 headings and IDs next to `.`.
+# lint skips legacy verification lines and rejects step headings and IDs next to `.`.
 # Round yield (a separate gsdv first; NMK_PROTOCOL_ONLY=yield runs only it, O-47): held idle Ks
 # give their worktree to a K that needs a slot and get it back, rebuilt from their branch.
 # Round decisions (a separate gsdv first; NMK_PROTOCOL_ONLY=decisions runs only it, O-53 / O-54):
@@ -52,6 +52,8 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 require 'securerandom'
 require 'time'
@@ -60,7 +62,7 @@ require 'time'
 def until_true(label, seconds = 30)
   Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.1 } }
 rescue Timeout::Error
-  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'nmk:0.0').first rescue '')
+  screen = (TmuxCapture.capture(@socket, 'nmk:0.0') rescue '')
   abort "timed out: #{label}\n#{File.read(@store) rescue ''}\nscreen:\n#{screen}"
 end
 
@@ -73,7 +75,7 @@ end
 
 # Wait for terminal text. Example: shown('Keyboard').
 def shown(text)
-  until_true("missing #{text}") { tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?(text) }
+  until_true("missing #{text}") { screen('nmk:0.0').include?(text) }
 end
 
 # Save a positive limit through the real NMK settings form, e.g. 1 -> 3 while a run is queued.
@@ -81,7 +83,7 @@ def suite_limit(old_value, value)
   target = 'nmk:0.0'
   click_text = lambda do |pattern|
     line, y = until_true("visible #{pattern.inspect}") do
-      tmux('capture-pane', '-p', '-t', target).lines.each_with_index.find { |row, _| row.match?(pattern) }
+      screen(target).lines.each_with_index.find { |row, _| row.match?(pattern) }
     end
     x = line.match(pattern).end(0)
     tmux('send-keys', '-l', '-t', target, "\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
@@ -108,7 +110,7 @@ end
 
 # Click the first visible occurrence of a text, e.g. click_on('[Continue]').
 def click_on(text, target = 'nmk:0.0')
-  frame = until_true("visible #{text}") { screen = tmux('capture-pane', '-p', '-t', target); screen if screen.include?(text) }
+  frame = until_true("visible #{text}") { screen = screen(target); screen if screen.include?(text) }
   row = frame.lines.index { |line| line.include?(text) }
   x = column(frame.lines[row], text) + 2
   tmux('send-keys', '-l', '-t', target, "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
@@ -120,14 +122,14 @@ def settings_table_renders
   target = 'nmk:0.0'
   click = lambda do |text|
     line, y = until_true("visible #{text}") do
-      tmux('capture-pane', '-p', '-t', target).lines.each_with_index.find { |row, _| row.include?(text) }
+      screen(target).lines.each_with_index.find { |row, _| row.include?(text) }
     end
     x = line.index(text) + text.length / 2 + 1
     tmux('send-keys', '-l', '-t', target, "\e[<0;#{x};#{y + 1}M\e[<0;#{x};#{y + 1}m")
   end
   click.call('NMK Settings')
   table = until_true('settings table') do
-    screen = tmux('capture-pane', '-p', '-t', target)
+    screen = screen(target)
     screen if screen.include?('Shared Codex provider') && screen.include?('[Cancel]')
   end
   rows = table.lines
@@ -137,7 +139,7 @@ def settings_table_renders
   end
   abort "global K defaults: #{table}" unless rows.any? { |l| l.match?(/\bK\s+gpt-6\.2-sol\s+high ▾\s+claude-opus-5-5\s+high ▾/) }
   click.call('[Cancel]')
-  until_true('Cancel did not close the table') { !tmux('capture-pane', '-p', '-t', target).include?('Shared Codex provider') }
+  until_true('Cancel did not close the table') { !screen(target).include?('Shared Codex provider') }
 end
 
 # Read the private ledger. Example: registry['changes']['c1'].
@@ -219,7 +221,7 @@ def detached_child(id)
   File.write(prefix + '.spawn', '')
   pid = until_true("#{id} did not spawn its runner") { File.size?(prefix + '.child') && File.read(prefix + '.child').to_i }
   abort "#{id} runner #{pid} is not running" unless alive?(pid)
-  @children << pid
+  @children.concat(E2eCleanup.claim([pid]))
   pid
 end
 
@@ -241,21 +243,21 @@ end
 # ends the prepare mode: the user is here) and go back to the tree. Example: open_prepared('Mouse').
 def open_prepared(label)
   tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
-  until_true('quick actions did not close') { !tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?('Quick actions') }
+  until_true('quick actions did not close') { !screen('nmk:0.0').include?('Quick actions') }
   tree = /#{Regexp.escape(label)}[^│]*>_/
-  frame = until_true("no >_ for #{label}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.match?(tree) }
+  frame = until_true("no >_ for #{label}") { text = screen('nmk:0.0'); text if text.match?(tree) }
   row = frame.lines.index { |line| line.match?(tree) }
   line = frame.lines[row]
   x = column(line, line[line.index('>_', line.index(label))..]) + 1
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-  until_true("#{label} terminal did not open") { tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?('[F7 Back]') }
+  until_true("#{label} terminal did not open") { screen('nmk:0.0').include?('[F7 Back]') }
   tmux('send-keys', '-t', 'nmk:0.0', 'F7')
-  until_true("#{label} terminal did not close") { !tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?('[F7 Back]') }
+  until_true("#{label} terminal did not close") { !screen('nmk:0.0').include?('[F7 Back]') }
 end
 
 # Right-click a visible label and pick a menu item. Example: node_menu('Keyboard', 'Pause workspace').
 def node_menu(label, item)
-  screen = until_true("missing #{label}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(label) }
+  screen = until_true("missing #{label}") { text = screen('nmk:0.0'); text if text.include?(label) }
   # Prefer the tree row (label then its >_ button) over an open terminal's title.
   tree = /#{Regexp.escape(label)} >_/
   row = screen.lines.index { |line| line.match?(tree) } || screen.lines.index { |line| line.include?(label) }
@@ -265,7 +267,7 @@ def node_menu(label, item)
   # (O-52); the menu entry is the occurrence that does not follow "→ ".
   entry = /(?<!→ )#{Regexp.escape(item)}/
   menu = until_true("menu lacks #{item}") do
-    text = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    text = screen('nmk:0.0')
     text if text.match?(entry) || prepared_menu?(item, text)
   end
   return open_prepared(label) unless menu.match?(entry)
@@ -277,7 +279,7 @@ end
 # Type a user instruction in a particular N's actual terminal before submit.
 def user_submit_turn(label, id, reply_tab: false, prompt: 'Submit the change')
   screen = until_true("visible N #{label}") do
-    frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    frame = screen('nmk:0.0')
     frame if frame.lines.any? { |line| reply_tab ? reply_tab?(line, label) : line.include?(label) }
   end
   row = screen.lines.index { |line| reply_tab ? reply_tab?(line, label) : line.include?(label) }
@@ -309,7 +311,7 @@ end
 # Open the named N in the native reply viewport.
 def focus_reply_tab(label)
   screen = until_true("reply tab missing for #{label}") do
-    text = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    text = screen('nmk:0.0')
     text if text.lines.any? { |line| reply_tab?(line, label) }
   end
   row = screen.lines.index { |line| reply_tab?(line, label) }
@@ -326,7 +328,7 @@ def confirm_drafts(label, id, expect: nil, absent: nil)
   shown(expect) if expect
   # Something it must not show, e.g. a block list of holds that wait for a decision.
   if absent
-    frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    frame = screen('nmk:0.0')
     abort "the reply area shows #{absent.inspect}:\n#{frame}" if frame.include?(absent)
   end
   receipts = count(id, '[NMK done]')
@@ -342,7 +344,7 @@ def confirm_drafts(label, id, expect: nil, absent: nil)
   until_true("#{id} did not apply the drafts after done") { registry.dig('drafts', id).to_a.empty? }
   # A later user turn starts after the provider receives this confirmation digest.
   until_true("#{id} did not receive the confirmation receipt") { count(id, '[NMK done]') > receipts }
-  frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+  frame = screen('nmk:0.0')
   key = frame.include?('Typing is paused') ? 'Escape' : 'F7'
   tmux('send-keys', '-t', 'nmk:0.0', key)
 end
@@ -581,7 +583,7 @@ def round7(tmp, binary)
     abort "permission source #{grants.call}" unless grants.call.values.all? { |grant| grant['by'] == task_n }
     # The step row carries the mark: 「Submit granted」, or ⇡ when the column is too narrow.
     until_true('the step rows lack the permission mark') do
-      tmux('capture-pane', '-p', '-t', 'nmk:0.0').match?(/Touch >_ (Submit granted|⇡)/)
+      screen('nmk:0.0').match?(/Touch >_ (Submit granted|⇡)/)
     end
     # O-46 (orbit 01:43:36 / 01:43:41): a second digest right after start-steps (the task N's
     # notify) no longer takes the permission away; Touch submits in a turn the user did not open.
@@ -612,7 +614,7 @@ def round7(tmp, binary)
     abort "submit_revocations #{registry['submit_revocations']}" unless revocation && revocation['why'] == 'stopped_by_user' &&
       revocation.dig('grant', 'by') == task_n
     # O-52: opening the stopped N says so and names its start entry instead of a blank terminal.
-    screen = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    screen = screen('nmk:0.0')
     row = screen.lines.index { |line| line.include?('Swipe >_') }
     x = screen.lines[row].index('Swipe >_') + 'Swipe '.length + 1
     tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
@@ -621,7 +623,7 @@ def round7(tmp, binary)
     puts 'PASS O-52: the terminal of a stopped N reads "Agent is stopped. Right-click → Start agent"'
     # Close the pane first: node_menu clicks the first visible "Start agent", which would be the hint.
     tmux('send-keys', '-t', 'nmk:0.0', 'F7')
-    until_true('the stopped pane did not close') { !tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?('Right-click → Start agent') }
+    until_true('the stopped pane did not close') { !screen('nmk:0.0').include?('Right-click → Start agent') }
     node_menu('Swipe', 'Start agent')
     received(swipe, '[提交授权已作废]')
     received(swipe, '用户停止了本 step 的 N')
@@ -685,7 +687,7 @@ def round7(tmp, binary)
   identity(repo_n)
   # The workspace N's row sits above the repository row.
   header, row = until_true('project picker') do
-    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.each_with_index.find { |l, _| l.include?('▤') && l.include?('▾') }
+    screen('nmk:0.0').lines.each_with_index.find { |l, _| l.include?('▤') && l.include?('▾') }
   end
   x = header.index('▾', header.index('▤') + 1) + 1
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
@@ -704,7 +706,7 @@ def round7(tmp, binary)
     # An animated title colors each character, so its raw row no longer holds the label
     # as one run; the idle sibling Mouse stays plain.
     until_true('Step N animates its own title, Task and Project in the tree') do
-      raw = tmux('capture-pane','-p','-e','-t','nmk:0.0').lines
+      raw = screen('nmk:0.0', '-e').lines
       plain = raw.map { |r| r.gsub(/\e\[[0-9;:]*m/, '') }
       %w[desktop navigation Keyboard].all? do |label|
         at = plain.index { |r| r.include?(label) }
@@ -715,7 +717,7 @@ def round7(tmp, binary)
     FileUtils.rm_f(hold_n)
   end
   until_true('Step N titles return to their normal color') do
-    raw = tmux('capture-pane','-p','-e','-t','nmk:0.0').lines
+    raw = screen('nmk:0.0', '-e').lines
     plain = raw.map { |r| r.gsub(/\e\[[0-9;:]*m/, '') }
     %w[desktop navigation Keyboard].all? { |label| (at = plain.index { |r| r.include?(label) }) && raw[at].include?(label) }
   end
@@ -1012,7 +1014,7 @@ def round7(tmp, binary)
   abort 'draft already sent the answer' if registry.dig('decisions', report_id, 'answer')
   focus_reply_tab('Mouse')
   shown('[×]')
-  frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+  frame = screen('nmk:0.0')
   discard_row = frame.lines.index { |line| line.include?('[×]') }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;159;#{discard_row + 1}M\e[<0;159;#{discard_row + 1}m")
   until_true('the draft discard control did not remove the draft') { registry.dig('drafts', mouse).to_a.empty? }
@@ -1121,7 +1123,7 @@ def round7(tmp, binary)
   begin
     # Show the Step column in the running terminal while the landing recipe holds its lease.
     tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
-    until_true('Step landing badge') { tmux('capture-pane','-p','-t','nmk:0.0').lines.any? { |row| row.include?('Keyb') && row.match?(/Merge recheck|⟳/) } }
+    until_true('Step landing badge') { screen('nmk:0.0').lines.any? { |row| row.include?('Keyb') && row.match?(/Merge recheck|⟳/) } }
   ensure
     FileUtils.rm_f(pause)
   end
@@ -1144,7 +1146,7 @@ def round7(tmp, binary)
   abort 'squash used the wrong git identity' unless git(@workspace, 'log', '-1', '--format=%ae').strip == 'nmk@example.test'
   abort 'an unrelated staged file was lost' unless git(@workspace, 'diff', '--cached', '--name-only').split == ['notes.txt']
   abort 'the delivered file did not land' unless File.read(File.join(@workspace, 'keys.txt')) == "keys\n"
-  until_true('landing badge did not clear') { tmux('capture-pane','-p','-t','nmk:0.0').lines.none? { |row| row.include?('Keyb') && row.match?(/Merge recheck|⟳/) } }
+  until_true('landing badge did not clear') { screen('nmk:0.0').lines.none? { |row| row.include?('Keyb') && row.match?(/Merge recheck|⟳/) } }
   git(@workspace, 'restore', '--staged', '--', 'notes.txt')
   File.delete(File.join(@workspace, 'notes.txt'))
   evidence = Dir.glob(File.join(nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
@@ -1153,8 +1155,9 @@ def round7(tmp, binary)
   old_fragment = File.join(root, 'old.md')
   new_fragment = File.join(root, 'new.md')
   File.write(old_fragment, 'Shortcut opens case')
-  File.write(new_fragment, "Shortcut opens case\n## Background")
-  rejected(kb, 'level-2 heading', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
+  # A plain `## ` heading is step text now; a step heading is a node boundary and stays refused.
+  File.write(new_fragment, "Shortcut opens case\n## [ ]eeeeee Background")
+  rejected(kb, 'node boundary', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
   File.write(new_fragment, "Shortcut opens case (see #{change}.)")
   rejected(kb, 'ledger ID', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
   File.write(new_fragment, 'Shortcut and menu open case')
@@ -1201,7 +1204,7 @@ def round7(tmp, binary)
   shown('[Ctrl+Q]')
   # The project N's reply count includes c90 once the restarted gsdv projected the workflow.
   until_true('restarted gsdv did not load the workflow') do
-    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.match?(%r{(?:\A|[\s/])desktop\s+2│}) }
+    screen('nmk:0.0').lines.any? { |line| line.match?(%r{(?:\A|[\s/])desktop\s+2│}) }
   end
   sleep 1
   abort "an old --node change moved: #{registry.dig('changes', 'c90')}" unless registry.dig('changes', 'c90', 'source_n') == project_n
@@ -1354,7 +1357,7 @@ def round_blocks(tmp, binary)
 
   # Open a reply tab by its node name (the rail shifts the list), e.g. open_tab.('Echo').
   open_tab = lambda do |tab|
-    frame = until_true("reply tab #{tab}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.lines.any? { |line| reply_tab?(line, tab) } }
+    frame = until_true("reply tab #{tab}") { text = screen('nmk:0.0'); text if text.lines.any? { |line| reply_tab?(line, tab) } }
     row = frame.lines.index { |line| reply_tab?(line, tab) }
     x = column(frame.lines[row], tab) + 2
     tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
@@ -1362,7 +1365,7 @@ def round_blocks(tmp, binary)
   # Click the [Continue] of the reply tab led by a block item, e.g. continue_tab.('Alpha').
   continue_tab = lambda do |tab|
     frame = until_true("[Continue] for #{tab}") do
-      text = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+      text = screen('nmk:0.0')
       row = text.lines.index { |line| reply_tab?(line, tab) }
       text if row && text.lines[row + 1].to_s.include?('[Continue]')
     end
@@ -1427,20 +1430,20 @@ def round_blocks(tmp, binary)
 
   # The canvas and the rail show the held work: the steps, their task, the workspace entry.
   until_true('the rail does not count the block items') do
-    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('b/ws Blocked 3') }
+    screen('nmk:0.0').lines.any? { |line| line.include?('b/ws Blocked 3') }
   end
   tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right')
   until_true('the task does not show its held changes') do
-    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('first >_') && line.match?(/(Blocked |×)c1, c8/) }
+    screen('nmk:0.0').lines.any? { |line| line.include?('first >_') && line.match?(/(Blocked |×)c1, c8/) }
   end
   tmux('send-keys', '-t', 'nmk:0.0', 'Right')
   until_true('the held steps are not marked') do
-    frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    frame = screen('nmk:0.0')
     frame.lines.any? { |line| line.include?('Alpha') && line.include?('Blocked c1') } &&
       frame.lines.any? { |line| line.include?('Hotel') && line.include?('Blocked c8') }
   end
   until_true('the pending list lacks the block item') do
-    frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    frame = screen('nmk:0.0')
     frame.lines.any? { |line| reply_tab?(line, 'Alpha') } && frame.include?('Blocked  c1 Suite 被挡') && frame.include?('[Continue]')
   end
   puts 'PASS round blocks: steps, task, pending list and rail show the block items'
@@ -1518,7 +1521,7 @@ def round_blocks(tmp, binary)
   # The held K was not resumed at the start; it starts now and hears why.
   received('k3', 'The user released the hold on c8')
   until_true('the rail does not count the remaining item') do
-    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('b/ws Blocked 1') }
+    screen('nmk:0.0').lines.any? { |line| line.include?('b/ws Blocked 1') }
   end
   puts 'PASS round blocks: no polling; [Continue] redoes once and refreshes the reason; done continues (only moving main while the directory is on another branch); a hold is released'
   tmux('kill-session', '-t', 'nmk')
@@ -1786,7 +1789,7 @@ def round_decisions(tmp, binary)
   abort "overview open-change flag: #{overview}" unless overview.include?("| 等 #{d1}，阻塞 1 |")
   puts "PASS O-60: the overview's blocked list and open changes lead with 等 #{d1}"
   # A card's status line is exactly 「等 d1」 (the dispatch text it replaces also names d1).
-  card_waits = -> { tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.count { |line| line.split('│').first.to_s.strip == "等 #{d1}" } }
+  card_waits = -> { screen('nmk:0.0').lines.count { |line| line.split('│').first.to_s.strip == "等 #{d1}" } }
   until_true('the K cards lack 等 d1') { card_waits.call == 2 }
   puts "PASS O-53: k1 and k2 depend on #{d1} (a decision, not a change); a quiet turn is not undelivered; cards and overview read 等 #{d1}"
 
@@ -1856,7 +1859,7 @@ def round_decisions(tmp, binary)
   rows = journal.size
   tab = until_true('task N reply tab') do
     # The reply tab, not the tree row (which reads 「navigation >_ …」 now that a title keeps 10 cells, O-56).
-    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.find { |line| !line.include?('>_') && line.match?(/\A\S+ \/ [Nn]avigation\b|\A[Nn]avigation\b/) }
+    screen('nmk:0.0').lines.find { |line| !line.include?('>_') && line.match?(/\A\S+ \/ [Nn]avigation\b|\A[Nn]avigation\b/) }
   end
   confirm_drafts(tab[/\A\S+(?: \/ [Nn]avigation)?/], task)
   %w[k1 k2].each_with_index do |k, i|
@@ -2623,7 +2626,7 @@ k6 work
   shown('NMK startup · Checking git')
   abort 'm1 started before the startup checks' unless identity('m1')['GSDV_NMK_TOKEN'] == old_token
   File.delete(@hold)
-  until_true('startup status left on screen') { !tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?('NMK startup') }
+  until_true('startup status left on screen') { !screen('nmk:0.0').include?('NMK startup') }
   m1 = until_true('m1 did not restart with gsdv') { identity('m1').then { |id| id if id['GSDV_NMK_TOKEN'] != old_token } }
   until_true('trial worktree not checked after restart') do
     journal.drop(rows_before).any? { |row| row['ev'] == 'integration' && row['entries'] == before }
@@ -2691,15 +2694,8 @@ e
   abort "gsdv.log time is not local with offset: #{line}" unless line.split(' ').first.match?(stamp)
   puts 'PASS journal has timestamped events; gsdv.log uses local timestamps'
 ensure
-  (@children || []).each { |pid| Process.kill('KILL', pid) rescue nil }
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-  Timeout.timeout(8) do
-    begin
-      FileUtils.remove_entry_secure(dir) if File.exist?(dir)
-    rescue Errno::ENOTEMPTY
-      sleep 0.1
-      retry
-    end
-  end
+  E2eCleanup.kill_and_wait(@children || [])
+  E2eCleanup.stop_tmux(@socket)
+  E2eCleanup.remove_dir(dir)
 end
 RUBY

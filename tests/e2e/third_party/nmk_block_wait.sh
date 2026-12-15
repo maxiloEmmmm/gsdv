@@ -40,6 +40,8 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
 # 每一行的期望。键是该行观察到的事实。示例：EXPECT[:r1][:stored] -> [{'change'=>'c1'}, {'change'=>'c2'}]。
@@ -68,7 +70,7 @@ EXPECT = {
 
 # 打印屏幕并结束（NMK_BW_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
 def fail(message)
-  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'nmk:0.0').first rescue '')
+  screen = (TmuxCapture.capture(@socket, 'nmk:0.0') rescue '')
   @keep = ENV['NMK_BW_KEEP'] == '1'
   warn "kept: socket #{@socket}, dir #{@tmp}" if @keep
   abort "FAIL: #{message}\nscreen:\n#{screen}"
@@ -96,11 +98,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# 当前屏幕文本。示例：screen.include?('[ ▤ ]')。
-def screen
-  tmux('capture-pane', '-p', '-t', 'nmk:0.0')
 end
 
 # 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
@@ -411,7 +408,7 @@ def restart
   rescue Errno::ESRCH
     true
   end
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+  E2eCleanup.stop_tmux(@socket)
   Dir.glob(File.join(@log, '*.json')).each { |file| File.delete(file) }
   yield if block_given?
   launch
@@ -422,6 +419,7 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 # 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
 @tmp = Dir.mktmpdir('gbw', '/tmp')
 @socket = "gsdv-nmk-block-wait-#{Process.pid}"
+@pane = 'nmk:0.0'
 begin
   root = File.join(@tmp, 'r')
   @workspace = File.join(root, 'ws')
@@ -715,7 +713,7 @@ begin
   judge(:r17, {prepared: !prepared17.nil?, notice_once: notices == 1,
                same_text_as_online: notice.include?("c3 m1 需要你：#{hold_reason}\nIt is in your pending list: only the user can clear it")},
         ["prepare row: #{prepared17.to_json}", "digest: #{notice.gsub("\n", ' ⏎ ')[0, 400]}", "times seen: #{notices}"])
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+  E2eCleanup.stop_tmux(@socket)
 
   # r13. 旧格式的 store：waits_for 是单个对象。
   old = File.join(root, 'old-store', 'store.json')
@@ -737,15 +735,8 @@ begin
   puts 'PASS all rows'
 ensure
   unless @keep
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-    Timeout.timeout(8) do
-      begin
-        FileUtils.remove_entry_secure(@tmp) if File.exist?(@tmp)
-      rescue Errno::ENOTEMPTY
-        sleep 0.1
-        retry
-      end
-    end
+    E2eCleanup.stop_tmux(@socket)
+    E2eCleanup.remove_dir(@tmp)
   end
 end
 RUBY

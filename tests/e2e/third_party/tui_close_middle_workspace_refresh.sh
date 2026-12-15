@@ -27,7 +27,7 @@ trap cleanup EXIT
 
 # Read the current rendered cells.
 screen() {
-  tmux -L "$socket" capture-pane -p -t "$pane"
+  tmux_capture "$socket" "$pane"
 }
 
 # Await presence or disappearance of a rendered label, e.g. wait_label yes 'gamma-late'.

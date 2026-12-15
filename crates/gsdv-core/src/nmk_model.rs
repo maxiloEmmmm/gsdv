@@ -109,7 +109,7 @@ impl CheckboxProgress {
 /// Project the loaded workflow tree in display order, e.g. repo/project/task/step -> five
 /// requirements: the workspace N `n-ws` first, then the repo under it. `repos` names each
 /// repository's graph prefix (`spec_id`), which also names the repo level in labels and paths,
-/// e.g. "zettos-task / task重构 / task-api". The workspace node's label (the directory name) is
+/// e.g. "webapp / 重构 / 接口". The workspace node's label (the directory name) is
 /// filled in when the projection is installed, which knows the workspace path.
 pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequirement> {
     let mut out = vec![NmkRequirement {
@@ -142,7 +142,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
         };
         let repo_id = format!("{}{scope}-{}", NmkRole::N.prefix(), repo.id);
         // A repository is named by its graph prefix, as on the canvas and in `repo#id`
-        // references, e.g. "zettos-task" rather than "repos/zettos-task"; the workspace's own
+        // references, e.g. "webapp" rather than "repos/webapp"; the workspace's own
         // repository keeps ROOT_LABEL. A repo the index does not know keeps its relative path.
         let repo_name = if repo.repo_path.as_os_str().is_empty() {
             ROOT_LABEL.to_owned()
@@ -1363,33 +1363,6 @@ impl NmkState {
             tree.change = None;
             tree.plan = None;
         }
-    }
-
-    /// (change, branch) of every in-flight branch of the same repository as `change_id`
-    /// except one K's own on it: open changes and accepted ones not yet landed, e.g.
-    /// [("c85", "nmk/c85")]. Branches of other repositories are left out (the same intent
-    /// gives the same name in each repository, 2.9).
-    pub fn other_branches(&self, change_id: &str, worker: &str) -> Vec<(String, String)> {
-        let repo = self
-            .changes
-            .get(change_id)
-            .and_then(|change| change.base.as_ref())
-            .map(|base| base.repo.clone());
-        self.changes
-            .iter()
-            .filter(|(id, change)| !change.accepted() || self.landing(id))
-            .filter(|(_, change)| match (&repo, change.base.as_ref()) {
-                (Some(repo), Some(base)) => &base.repo == repo,
-                _ => true,
-            })
-            .flat_map(|(id, change)| {
-                change
-                    .branches
-                    .iter()
-                    .filter(move |(k, _)| !(id.as_str() == change_id && k.as_str() == worker))
-                    .map(move |(_, branch)| (id.clone(), branch.clone()))
-            })
-            .collect()
     }
 
     /// Whether an accepted change still waits to be squashed into the trunk, e.g. c4 queued -> true.
