@@ -298,7 +298,7 @@ begin
   x = column(opened.lines[row], 'K 忙 / 总数') + 2
   tables = until_true('panel lacks the block list and the open changes', 30) do
     t = screen
-    next t if t.include?('阻塞清单') && t.include?('在途') && t.match?(/c3\s+apps\/orbit-web/) && t.include?('c5')
+    next t if t.include?('阻塞清单') && t.include?('在途') && t.match?(/c3\s+orbit-web \/ board/) && t.include?('c5')
     tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 1}M" * 5)
     sleep 0.3
     nil
@@ -347,7 +347,7 @@ begin
 
   # 3. 状态变化：M block c6 -> 同一面板原地更新（面板停在表格处）。
   # 阻塞清单里 c6 的行（左侧待确认列表也会出现 c6，只认面板表格里的「c6  infra/orbit-deploy」）。
-  row_c6 = /c6\s+infra\/orbit-deploy/
+  row_c6 = /c6\s+orbit-deploy \/ local/
   fail('c6 already blocked') if screen.match?(row_c6)
   reply = JSON.parse(run_as(m1, 'nmk', 'block', 'c6', '等部署环境'))
   fail("block failed: #{reply}") unless reply['held'] == 'm1'
@@ -387,7 +387,7 @@ begin
   tables70 = until_true('70-column panel lacks both tables', 30) do
     t = screen
     # 表格在块内收窄：编号列完整，长的需求路径截成省略号。
-    next t if t.include?('在途变更') && t.match?(/│ c3\s+apps\/orbit-w/) && t.match?(/│ c6\s+infra\/orbit/)
+    next t if t.include?('在途变更') && t.match?(/│ c3\s+orbit-w/) && t.match?(/│ c6\s+orbit-de/)
     tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 4}M" * 5)
     sleep 0.3
     nil

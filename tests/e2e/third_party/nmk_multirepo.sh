@@ -1600,7 +1600,7 @@ begin
   shown = cli(release_scope, 'show')
   fail("show lacks the stale draft: #{shown['drafts']}") unless shown['drafts'].to_a.any? { |label| label.start_with?('已过时（起草于 plan 0）修订') }
   # 回复区：这个 N 的待发出区里，草稿标「已过时（起草于 plan 0）」。
-  tab = '1.0 线'
+  tab = '1.0 线：完成不存在的任务返回 404'
   frame = until_true("reply tab #{tab}") { text = screen; text if text.lines.any? { |line| reply_tab?(line, tab) } }
   row = frame.lines.index { |line| reply_tab?(line, tab) }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
