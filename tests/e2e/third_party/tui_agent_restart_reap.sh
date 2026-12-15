@@ -34,7 +34,7 @@ trap cleanup EXIT
 wait_label() {
   local label=$1 cells
   for _ in $(seq 1 250); do
-    cells=$(tmux -L "$socket" capture-pane -p -t "$pane") || break
+    cells=$(tmux_capture "$socket" "$pane") || break
     [[ "$cells" == *"$label"* ]] && return 0
     sleep 0.04
   done

@@ -33,7 +33,7 @@ cleanup() {
 trap cleanup EXIT
 
 capture() {
-  tmux -L "$socket_name" capture-pane -p -t "$target"
+  tmux_capture "$socket_name" "$target"
 }
 
 # Saves the current screen when a capture directory was given.
@@ -41,7 +41,7 @@ snapshot() {
   if [[ -n "$capture_dir" ]]; then
     mkdir -p "$capture_dir"
     capture >"$capture_dir/$1.txt"
-    tmux -L "$socket_name" capture-pane -p -e -t "$target" >"$capture_dir/$1.ansi"
+    tmux_capture "$socket_name" "$target" -e >"$capture_dir/$1.ansi"
   fi
 }
 

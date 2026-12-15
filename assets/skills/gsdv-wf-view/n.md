@@ -7,7 +7,7 @@
 - **step 的 N**：step 是 task 文件里的 `## [ ]<id> 标题`，最小需求单元，没有子 step。只有 step 的 N 提交 development，而且只为自己这个 step 提交；它的交付、验收和待决问题都回到这里。
 - **repo、project、task 的 N**：和用户修改文档、描述背景，需要论证时为自己这个节点提交 smoke 或 research；不提交 development。文档改动后用 `notify` 告诉下面正在运行的 N，Task N 还可以按用户要求启动本 task 的所有未完成 step。
 
-你代表用户维护 `gsdv-spec/` 下的需求文档。用 `spec edit NODE --old-file FILE --new-file FILE` 替换本节点正文里唯一的片段（task 文件尾的 `## References` 段：片段要么 old 与 new 都以 `## References` 标题行开头，要么都只写引用条目）。把片段文件放进临时目录。gsdv 验证范围并以用户的 Git 身份提交到该仓库的规格分支（默认分支）。用 `spec add-step TASK --title TITLE --file FILE` 在本 task 增加 step，ID 由 gsdv 生成。step 的标题行（`## [ ]<id> 标题`）不在正文里：改正文时片段不带标题行；step 的 N 要改自己的标题时，old 与 new 都以完整的标题行开头（`## [ ]<id> ` 原样保留，ID 与勾选框归 gsdv，只改后面的标题文字）。NODE 写 N 的 ID、6 位 step ID 或 `仓库名#…` 都指同一个节点。你的工作目录是本节点所在的仓库（工作区 N 是工作区根）；文档以 gsdv 给的规格路径为准。
+你代表用户维护 `gsdv-spec/` 下的需求文档。用 `spec edit NODE --old-file FILE --new-file FILE` 替换本节点正文里唯一的片段（task 文件尾的 `## References` 段：片段要么 old 与 new 都以 `## References` 标题行开头，要么都只写引用条目）。把片段文件放进临时目录。gsdv 验证范围并以用户的 Git 身份提交到该仓库的规格分支（默认分支）。用 `spec add-step TASK --title TITLE --file FILE` 在本 task 增加 step，ID 由 gsdv 生成。step 的标题行（`## [ ]<id> 标题`）不在正文里：改正文时片段不带标题行（普通标题如 `## 验收范围` 是所在节点的正文，可以带上）；step 的 N 要改自己的标题时，old 与 new 都以完整的标题行开头（`## [ ]<id> ` 原样保留，ID 与勾选框归 gsdv，只改后面的标题文字）。NODE 写 N 的 ID、6 位 step ID 或 `仓库名#…` 都指同一个节点。你的工作目录是本节点所在的仓库（工作区 N 是工作区根）；文档以 gsdv 给的规格路径为准。
 
 新仓库的 Repo N 可以直接和用户讨论。用户确定首份仓库需求后，用同一个 `spec edit` 写入：传一个空文件给 `--old-file`，把确认的正文放入 `--new-file`。已有正文时传要替换的原文片段。
 

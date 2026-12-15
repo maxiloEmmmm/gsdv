@@ -11,6 +11,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
+source "$repo_root/tests/e2e/fixtures/tmux_capture.sh"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
 binary="$(realpath "$binary")"
 capture_dir="${2:-}"
@@ -34,13 +35,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-capture() { tmux -L "$socket_name" capture-pane -p -t "$target"; }
+capture() { tmux_capture "$socket_name" "$target"; }
 
 snapshot() {
   if [[ -n "$capture_dir" ]]; then
     mkdir -p "$capture_dir"
     capture >"$capture_dir/$1.txt"
-    tmux -L "$socket_name" capture-pane -p -e -t "$target" >"$capture_dir/$1.ansi"
+    tmux_capture "$socket_name" "$target" -e >"$capture_dir/$1.ansi"
   fi
 }
 
@@ -65,10 +66,10 @@ wait_colored() {
   local esc=$'\033'
   local pattern="38;2;$1(;[0-9;:]*)?m(${esc}\\[[0-9;:]*m)*$2"
   for _ in $(seq 1 400); do
-    tmux -L "$socket_name" capture-pane -p -e -t "$target" | grep -E -- "$pattern" >/dev/null && return 0
+    tmux_capture "$socket_name" "$target" -e | grep -E -- "$pattern" >/dev/null && return 0
     sleep 0.025
   done
-  tmux -L "$socket_name" capture-pane -p -e -t "$target" | grep -F -- "$2" | cat -v >&2 || true
+  tmux_capture "$socket_name" "$target" -e | grep -F -- "$2" | cat -v >&2 || true
   fail "$2 not painted in rgb($1)"
 }
 

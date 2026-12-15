@@ -1,5 +1,8 @@
 # Terminal-cell helpers and quick-action clicks shared by the TUI E2E scripts (pure bash).
 
+# Finished-frame pane captures (tmux_capture).
+source "$(dirname "${BASH_SOURCE[0]}")/tmux_capture.sh"
+
 # Code points terminals draw two cells wide (East Asian Wide/Fullwidth: Hangul, CJK, kana, fullwidth forms).
 TUI_WIDE_CHARS='ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿ꀀ-꓏가-힣豈-﫿︐-︙︰-﹫！-｠￠-￦'
 
@@ -39,7 +42,7 @@ tui_capture() {
   TUI_ROWS=()
   while IFS= read -r line; do
     TUI_ROWS+=("$line")
-  done < <(tmux -L "$1" capture-pane -p -t "$2")
+  done < <(tmux_capture "$1" "$2")
 }
 
 # First row showing `label` in TUI_ROWS: sets TUI_COL (1-based cell) and TUI_ROW (1-based); fails when absent.
@@ -108,6 +111,6 @@ tui_click_palette_tile() {
     sleep 0.04
   done
   printf 'Missing quick action %s\n' "$label" >&2
-  tmux -L "$socket" capture-pane -p -t "$pane" >&2
+  tmux_capture "$socket" "$pane" >&2
   return 1
 }

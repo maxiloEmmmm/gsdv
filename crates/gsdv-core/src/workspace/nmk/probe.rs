@@ -30,15 +30,8 @@ impl WorkspaceRuntime {
             if change.accepted() && !state.landing(id) {
                 continue;
             }
-            match &change.base {
-                Some(base) => {
-                    repos.insert(base.repo.clone());
-                }
-                None => {
-                    if let Some(node) = self.nmk_requirement(index, change.target()) {
-                        repos.insert(node.repo.clone());
-                    }
-                }
+            if let Some(repo) = self.nmk_change_repo(index, change) {
+                repos.insert(repo.to_path_buf());
             }
         }
         repos

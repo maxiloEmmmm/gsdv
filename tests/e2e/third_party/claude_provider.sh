@@ -4,6 +4,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
+source "$repo_root/tests/e2e/fixtures/tmux_capture.sh"
 binary="$(realpath "${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}")"
 claude="$(command -v claude)"
 fixture="$(mktemp -d)"
@@ -33,13 +34,13 @@ wait_for() {
     sleep 0.03
   done
   printf 'Timed out waiting for %s\n' "$*" >&2
-  tmux -L "$socket" capture-pane -p -t "$target" >&2 || true
+  tmux_capture "$socket" "$target" >&2 || true
   return 1
 }
 
 # Tests rendered TUI text. Example: pane_has gateway -> status 0.
 pane_has() {
-  tmux -L "$socket" capture-pane -p -t "$target" | grep -F -- "$1" >/dev/null
+  tmux_capture "$socket" "$target" | grep -F -- "$1" >/dev/null
 }
 
 # Emits a click at one-based coordinates. Example: click 2 31 1 -> right click tab.
@@ -49,14 +50,36 @@ click() {
   tmux -L "$socket" send-keys -t "$target" -l "$sequence"
 }
 
+# Prints "ROW COL" (one-based terminal cells) of the middle of the first occurrence of a label,
+# counting wide characters as two cells. Example: label_cell 'Set model provider' -> "12 47".
+label_cell() {
+  tmux_capture "$socket" "$target" | python3 -c '
+import sys, unicodedata
+label = sys.argv[1]
+for row, line in enumerate(sys.stdin, 1):
+    at = line.find(label)
+    if at >= 0:
+        width = lambda text: sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+        print(row, width(line[:at]) + width(label) // 2 + 1)
+        break
+' "$1"
+}
+
+# Clicks a provider in the open submenu by its label (the submenu lays providers out side by side,
+# so arrow keys do not walk a list). Example: choose gateway -> gateway is selected.
+choose() {
+  local cell
+  cell="$(label_cell "$1")"
+  click 0 "${cell#* }" "${cell% *}"
+}
+
 # Opens the model provider submenu. Example: on the Agent tab -> None and gateway.
 open_providers() {
   click 2 31 1
   wait_for pane_has 'Set model provider'
-  local row
-  row="$(tmux -L "$socket" capture-pane -p -t "$target" |
-    awk 'index($0,"Set model provider") {print NR; exit}')"
-  click 0 33 "$row"
+  local cell
+  cell="$(label_cell 'Set model provider')"
+  click 0 "${cell#* }" "${cell% *}"
   wait_for pane_has 'gateway'
 }
 
@@ -74,12 +97,12 @@ tmux -L "$socket" new-session -d -x 120 -y 40 -s provider \
   "cd '$workspace' && exec env HOME='$test_home' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' PROVIDER_ARG_LOG='$fixture/args' '$binary' tui --fps 60"
 wait_for pane_has 'Claude fixture ready'
 open_providers
-tmux -L "$socket" send-keys -t "$target" Down Enter
+choose gateway
 wait_for grep -qFx -- "$profile" "$fixture/args"
 grep -qFx -- '--settings' "$fixture/args"
 wait_for jq -e '.workspaces[0].agent_model_provider == "gateway"' "$store" >/dev/null
 open_providers
-tmux -L "$socket" send-keys -t "$target" Enter
+choose None
 wait_for jq -e '.workspaces[0].agent_model_provider == null' "$store" >/dev/null
 wait_for awk '/^--end--$/ { count++ } END { exit(count < 3) }' "$fixture/args"
 awk '/^--settings$/ { count++ } END { exit(count != 1) }' "$fixture/args"
@@ -117,10 +140,16 @@ jq -n --arg url "$base_url/selected" '{env: {
   ANTHROPIC_BASE_URL: $url, ANTHROPIC_AUTH_TOKEN: "selected-key"
 }}' >"$profile"
 
+# Runs a command with a time limit on both Linux and macOS (macOS has no `timeout`): perl's
+# alarm survives exec. Example: with_timeout 20 sleep 30 -> killed after 20 s, status 142.
+with_timeout() {
+  perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!"' "$@"
+}
+
 # Probes the real CLI with synthetic credentials. Example: --settings PATH -> selected gateway.
 probe_claude() (
   cd "$workspace"
-  timeout 20 env -i HOME="$test_home" PATH="$PATH" TERM=xterm \
+  with_timeout 20 env -i HOME="$test_home" PATH="$PATH" TERM=xterm \
     DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     ANTHROPIC_BASE_URL="$base_url/shell" ANTHROPIC_AUTH_TOKEN=shell-key \
     "$claude" --setting-sources user --no-session-persistence --print \

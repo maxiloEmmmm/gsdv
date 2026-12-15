@@ -2,7 +2,7 @@
 //! node lives in, its default (spec) branch and a change's target branch, from the latest
 //! workflow load (`SpecFacts`) and the ledger. No git runs here.
 use super::*;
-use crate::nmk_model::{LaneKey, NmkRequirement};
+use crate::nmk_model::{LaneKey, NmkChange, NmkRequirement};
 
 impl WorkspaceRuntime {
     /// The facts of the latest workflow load (cheap `Arc` clones), e.g. for a background job.
@@ -27,6 +27,42 @@ impl WorkspaceRuntime {
         self.nmk_requirements(index)
             .iter()
             .find(|node| node.id == id)
+    }
+
+    /// Repository a change works in, fixed when it is created: its node's. The node ID embeds
+    /// its repository (`n-<hash of the repo path>-…`), and a lane is cut from that node, so the
+    /// lane's repository (`base`) is only a copy; it answers alone once the node left the
+    /// workflow. None when neither is known: the change never got a worktree, so NMK made no
+    /// branch of it in any repository. Example: c18 queued on a step of svc/b -> Some("svc/b").
+    pub(super) fn nmk_change_repo<'a>(
+        &'a self,
+        index: usize,
+        change: &'a NmkChange,
+    ) -> Option<&'a Path> {
+        self.nmk_requirement(index, change.target())
+            .map(|node| node.repo.as_path())
+            .or_else(|| change.base.as_ref().map(|base| base.repo.as_path()))
+    }
+
+    /// (change, worker, branch) of every in-flight branch in one repository: open changes and
+    /// accepted ones not yet landed. Changes of one intent share a branch name in every
+    /// repository (2.9), so only a change's own repository counts; one whose repository is
+    /// unknown made no branch anywhere and is left out.
+    /// Example: svc/a with c16 (k2) open, c18 of svc/b -> [("c16", "k2", "nmk/main-x")].
+    pub(super) fn nmk_repo_branches(&self, index: usize, repo: &Path) -> Vec<(&str, &str, &str)> {
+        let state = &self.slots[index].data.nmk;
+        state
+            .changes
+            .iter()
+            .filter(|(id, change)| !change.accepted() || state.landing(id))
+            .filter(|(_, change)| self.nmk_change_repo(index, change) == Some(repo))
+            .flat_map(|(id, change)| {
+                change
+                    .branches
+                    .iter()
+                    .map(move |(worker, branch)| (id.as_str(), worker.as_str(), branch.as_str()))
+            })
+            .collect()
     }
 
     /// Default branch of a repository, which is also its spec branch (G2=c+a), as the latest

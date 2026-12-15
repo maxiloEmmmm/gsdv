@@ -469,12 +469,9 @@ impl WorkspaceRuntime {
     /// unknown. Example: c91 in svc/a (spec branch main) -> svc/a · main.
     fn nmk_tick_lane(&self, index: usize, change_id: &str) -> Option<LaneKey> {
         let change = self.slots[index].data.nmk.changes.get(change_id)?;
-        let repo = match &change.base {
-            Some(base) => base.repo.clone(),
-            None => self.nmk_requirement(index, change.target())?.repo.clone(),
-        };
-        let branch = self.nmk_spec_branch(index, &repo).ok()?;
-        Some(LaneKey::new(repo, branch))
+        let repo = self.nmk_change_repo(index, change)?;
+        let branch = self.nmk_spec_branch(index, repo).ok()?;
+        Some(LaneKey::new(repo.to_path_buf(), branch))
     }
 
     /// Why a development change may not land yet: prerequisites (`前置`) of its step, or of a

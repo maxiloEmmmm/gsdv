@@ -1040,14 +1040,11 @@ impl WorkspaceRuntime {
         change.results.remove(worker);
         change.merges.remove(worker);
         let development = change.kind == NmkTaskKind::Development;
-        // The change's branch for this K, made from the target branch head when its tree gets it.
+        // The repository whose uncommitted paths the K is told about.
         let repo = self
-            .nmk_requirement(
-                index,
-                self.slots[index].data.nmk.changes[change_id].target(),
-            )
-            .map(|node| node.repo.clone())
-            .unwrap_or_default();
+            .nmk_change_repo(index, &self.slots[index].data.nmk.changes[change_id])
+            .map(Path::to_path_buf);
+        // The change's branch for this K, made from the target branch head when its tree gets it.
         let branch = self.nmk_assign_branch(index, change_id, worker);
         if by != manager {
             // M's own dispatches are its `dispatch` command rows; this one is gsdv's (O-67).
@@ -1063,7 +1060,11 @@ impl WorkspaceRuntime {
         let holding = state.workers[worker].active.clone();
         let mut response = json!({"change_id":change_id, "worker_id":worker, "plan":round,
             "queued":true, "branch":branch});
-        if development && let Some(hint) = self.nmk_dirty_hint(index, &repo) {
+        if development
+            && let Some(hint) = repo
+                .as_deref()
+                .and_then(|repo| self.nmk_dirty_hint(index, repo))
+        {
             response["shared_uncommitted"] = json!(hint);
         }
         // O-64: the K's branch is cut from the local target branch; say when it is behind its
