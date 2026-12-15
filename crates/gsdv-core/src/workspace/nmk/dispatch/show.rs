@@ -198,6 +198,32 @@ impl WorkspaceRuntime {
             "worktree":state.worktrees.get(worker).map(|t| &t.path)})
     }
 
+    /// Open decisions addressed to N `n`, e.g. "n-ws" with proposal d22 ->
+    /// {"d22": {kind: "request", question: "新建 task：…", from: "n-…-daux"}}.
+    fn nmk_pending_decisions<'a>(
+        state: &'a crate::nmk_model::NmkState,
+        n: &str,
+    ) -> BTreeMap<&'a String, Value> {
+        state
+            .decisions
+            .iter()
+            .filter(|(_, d)| d.source_n == n && state.decision_pending(d))
+            .map(|(id, d)| (id, json!({"kind":d.kind,"change_id":d.change_id,"question":d.question,"from":d.asked_by()})))
+            .collect()
+    }
+
+    /// N `n`'s pending items as the user sees them, stale amends marked (O-48), e.g. an answer
+    /// drafted for d22 -> ["回答 d22：已建 …"].
+    fn nmk_shown_drafts(state: &crate::nmk_model::NmkState, n: &str) -> Vec<String> {
+        state
+            .drafts
+            .get(n)
+            .into_iter()
+            .flatten()
+            .map(|draft| draft.shown_label(state))
+            .collect()
+    }
+
     /// N: its changes with review rounds, open decisions, and its node with the nodes below it.
     fn nmk_requirement_view(&self, index: usize, requirement: &str) -> Value {
         let state = &self.slots[index].data.nmk;
@@ -213,12 +239,7 @@ impl WorkspaceRuntime {
                 )
             })
             .collect();
-        let decisions: BTreeMap<_, _> = state
-            .decisions
-            .iter()
-            .filter(|(_, d)| d.source_n == requirement && state.decision_pending(d))
-            .map(|(id, d)| (id, json!({"kind":d.kind,"change_id":d.change_id,"question":d.question,"from":d.asked_by()})))
-            .collect();
+        let decisions = Self::nmk_pending_decisions(state, requirement);
         // This node and every node below it, e.g. a task N sees its steps (notify reaches the
         // running ones).
         let nodes: Vec<_> = std::iter::once(requirement)
@@ -229,14 +250,7 @@ impl WorkspaceRuntime {
             )
             .map(|id| self.nmk_node_json(index, id))
             .collect();
-        // Its pending items as the user sees them, stale amends marked (O-48).
-        let drafts: Vec<String> = state
-            .drafts
-            .get(requirement)
-            .into_iter()
-            .flatten()
-            .map(|draft| draft.shown_label(state))
-            .collect();
+        let drafts = Self::nmk_shown_drafts(state, requirement);
         // What is already asked elsewhere about this node (O-57): its own requests and the open
         // decisions of the nodes above it; the ones addressed to it are `pending_decisions`.
         let in_flight: BTreeMap<_, _> = self
@@ -261,7 +275,10 @@ impl WorkspaceRuntime {
     /// common step 3538f0 waits for its request d28 to bftc -> {"d28": {scope: "upper", to: bftc…}}.
     fn nmk_decisions_around(&self, index: usize, n: &str) -> BTreeMap<String, Value> {
         let state = &self.slots[index].data.nmk;
-        let upper = self.nmk_upper_nodes(index, n);
+        let mut upper = self.nmk_upper_nodes(index, n);
+        // Up to the repository: the workspace N above it has no document, so its proposals
+        // (`request n-ws`) concern only their requester.
+        upper.remove(crate::nmk_model::WORKSPACE_N);
         let touches = |d: &crate::nmk_model::NmkDecision, node: &str| {
             d.source_n == node || (d.kind == NmkDecisionKind::Request && d.manager == node)
         };
@@ -287,7 +304,8 @@ impl WorkspaceRuntime {
     }
 
     /// Workspace N: the repositories with their progress, coordination nodes, unresolved
-    /// references, name collisions and the handoffs still waiting (2.12). No document nodes:
+    /// references, name collisions, the handoffs still waiting (2.12), and the proposals other
+    /// Ns sent it (`request n-ws`) with its drafted answers. No document nodes:
     /// `gsdv spec graph` shows the whole graph.
     fn nmk_workspace_view(&self, index: usize) -> Value {
         let state = &self.slots[index].data.nmk;
@@ -295,9 +313,12 @@ impl WorkspaceRuntime {
         let summary =
             super::super::coord::Index::new(state, self.nmk_requirements(index), &facts.graph)
                 .summary(&facts);
+        let n = crate::nmk_model::WORKSPACE_N;
         json!({"role":"n","scope":crate::nmk_model::WORKSPACE_SCOPE,
             "manager":crate::nmk_model::FIRST_MANAGER,"workspace":summary,
             "handoffs":state.handoffs,
+            "pending_decisions":Self::nmk_pending_decisions(state, n),
+            "drafts":Self::nmk_shown_drafts(state, n),
             "graph":"run `\"${GSDV_BIN:-gsdv}\" spec graph` for every node and reference"})
     }
 }

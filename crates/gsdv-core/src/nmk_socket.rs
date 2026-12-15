@@ -367,7 +367,8 @@ N (requirement):
   gsdv nmk spec edit NODE --old-file FILE --new-file FILE
   gsdv nmk spec add-step TASK --title TITLE --file FILE   TASK: your task, or REPO#pppp/tttt
   gsdv nmk request NODE TEXT                   ask the N of another document (仓库名#id | 仓库名 | N ID) to change
-                                               it; the answer comes back to you
+                                               it (n-ws: ask the workspace N to create a node);
+                                               the answer comes back to you
   gsdv nmk accept CHANGE ROUND
   gsdv nmk return CHANGE ROUND FEEDBACK
   gsdv nmk answer DECISION TEXT

@@ -198,6 +198,7 @@ K 发现需要别的仓库里的一行配套改动时：K `ask` M → M `report 
 | `spec add-project 仓库名 --name N --file F`、`spec add-task 仓库名#pppp --name N --file F`、`spec add-step 仓库名#pppp/tttt --title T --file F` | 可以，任一仓库 | 只能新建；lint 与其他 N 相同 |
 | `spec edit` 已有节点 | 见 G14 | 默认语义：拒绝，提示「交给 <N>」 |
 | `handoff 节点 TEXT` | 可以 | 见下 |
+| `answer ID TEXT`：别的 N `request n-ws` 的提议 | 可以 | 别的 N 要一个还没有的 project / task 或跨仓库协调时请工作区 N 建（第 23 节）；工作区 N 与用户确认后新建、`handoff`，再 `answer`（待发出，用户 `done`），答复回到请求方 |
 | `submit`（任何类型）、`accept` / `return` / `amend`、`notify`、`start-steps` | 不可以 | 它没有节点；development 只由 step 的 N 提交 |
 
 - **交接**：`handoff 仓库名#id TEXT` 把一段交接说明（背景、拆分理由、下一步要和用户谈什么）存进台账 `handoffs[目标 N]`。目标 N 在跑时立即投递；不在线时，作为它启动后第一条 digest 的一项补投（按内容哈希只投一次），投递后删除。目标节点在树上显示「交接」标记，提醒用户去打开那个 N。交接说明是运行状态，不进文档；文档里只有建好的结论。
@@ -846,3 +847,11 @@ func render(profiles)
 - 取舍（O-71）：「gsdv 自己写文件」里，规格写入（spec 命令、编辑器保存规格文件、合入）本来就直接重新加载规格树，加载即比较分支头；编辑器保存非规格文件不排 stat（保存的文档会被当成外部改动重读），它也不会让分支头变化。
 - 已知限制（O-71）：用户在 gsdv 内置终端里 pull 之后，如果没有切视图、没有任何 agent 一轮结束，也没有回到 gsdv 的焦点事件，仍要等下一个时机（不加轮询的代价）。
 - E2E：`tests/e2e/third_party/nmk_multirepo.sh` 第九轮段（接在第八轮的 delta 仓库、本地 bare 远端与同事克隆之后，`NMK_MR_ONLY=r8` 时一起跑）。
+
+## 23. 给工作区 N 的提议（2026-12-15，用户确认）
+
+| 问题 | 根因 | 修订 |
+|---|---|---|
+| 多仓库工作区里某个仓库的 N 需要新建 project / task / step（或跨仓库协调）时，`request n-ws` 被拒「the workspace N has no document」，用户只能把话手抄给工作区 N | `request` 只当「改你的文档」用，工作区 N 没有文档就一律拒绝 | `request n-ws TEXT` 照常成为工作区 N 的待确认项（`kind: request`，同一套去重、投递、离线补投、回复区、`answer` 经 `request_answer_entry` 回到请求方）。只换话术：digest 为 `proposal ID from …`（讲给用户、一起决定；同意就建项并 `handoff`，再 `answer` 写明建了什么），请求方回复的 `next` 是「已交给工作区 N…不要自己建」。工作区 N 的 `show` 加 `pending_decisions` 与 `drafts`；O-57 的「上层在途决策」只到仓库为止，不含 `n-ws`（提议只关系请求方，不让全工作区的 N 与 K 都看到）。report 给 repo / project N 的「开发」说明与 spec 拒绝 project / task 新建时都指向 `request n-ws` |
+
+- E2E：`tests/e2e/third_party/nmk_multirepo.sh` 第 7 段（工作区 N）之后：rollout task N `request n-ws`，n-ws 收到 `proposal`（不是「change your document」）、`show` 列出、回复区有工作区一行，`answer` + `done` 后答复回到 rollout N。

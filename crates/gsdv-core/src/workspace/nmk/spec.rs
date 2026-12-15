@@ -492,7 +492,7 @@ impl WorkspaceRuntime {
                         .filter(|_| own.kind == Step)
                         .unwrap_or(&own.id),
                     Edit::Init { .. } | Edit::AddProject { .. } | Edit::AddTask { .. } => {
-                        return Err("只有工作区 N 新建仓库规格、project 与 task".into());
+                        return Err("只有工作区 N 新建仓库规格、project 与 task：`gsdv nmk request n-ws TEXT` 写清要建什么、为什么".into());
                     }
                 };
                 let node = nodes

@@ -410,7 +410,8 @@ fn integration_note(state: &NmkState, change_id: &str) -> String {
 }
 
 /// The event N receives for an open question, shared by the online and catch-up paths.
-/// Example: d3 from k2 -> "decision d3 about c4 from k2; reply_to=k2 …".
+/// Example: d3 from k2 -> "decision d3 about c4 from k2; reply_to=k2 …"; a request d22 to
+/// n-ws -> "proposal d22 from n-…-daux; reply_to=n-…-daux …".
 pub fn decision_entry(id: &str, decision: &NmkDecision) -> Option<MailEntry> {
     let from = decision.asked_by();
     let text = match decision.kind {
@@ -427,6 +428,11 @@ pub fn decision_entry(id: &str, decision: &NmkDecision) -> Option<MailEntry> {
             decision.recipient(),
             decision.question,
             decision.change_id
+        ),
+        // The workspace N has no document: a request to it proposes a node to create.
+        NmkDecisionKind::Request if decision.source_n == crate::nmk_model::WORKSPACE_N => format!(
+            "proposal {id} from {from}; reply_to={from}\n{}\nShow it to the user and decide together. If agreed: create the project/task/step it needs (your spec commands), `gsdv nmk handoff` it to its N, then `gsdv nmk answer {id} TEXT` with what you created (or why not); the answer goes back to {from}.",
+            decision.question
         ),
         NmkDecisionKind::Request => format!(
             "request {id} from {from}: change your document; reply_to={from}\n{}\nShow it to the user and decide together. To do it: change your document with `gsdv nmk spec edit`, `gsdv nmk notify` the parts below, then `gsdv nmk answer {id} TEXT` with what changed (or why not); the answer goes back to {from}.",
