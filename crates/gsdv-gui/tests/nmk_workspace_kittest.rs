@@ -159,12 +159,13 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
         (nmk["agent_configs"][task_n]["stopped"] != true).then_some(())
     });
 
-    // 5. The Delete button N's reply row opens its terminal; the heading of its block list says
+    // 5. The Delete button N's reply row counts only c1 (a hold waiting for c2 is no pending
+    // item) and opens its terminal; the heading of its block list (both holds) says
     // what done does for these items: c1 waits for nothing, c3 waits for c2.
     let reply = wait_for(&mut gui, "the Delete button reply row", 30, |h| {
         texts(h)
             .into_iter()
-            .find(|(text, _)| text.contains("Delete button") && text.contains("(2)"))
+            .find(|(text, _)| text.contains("Delete button") && text.contains("(1)"))
             .map(|(_, rect)| rect)
     });
     click(&mut gui, reply.center());
