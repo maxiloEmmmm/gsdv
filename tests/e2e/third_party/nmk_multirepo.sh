@@ -126,9 +126,17 @@ def tmux(*args)
   out
 end
 
-# 当前屏幕文本。示例：screen.include?('Repo')。
+# 当前屏幕文本，只取画完的帧。gsdv 每帧包在同步输出（DEC 2026）里，tmux 收到一半时
+# synchronized_output_flag 为 1，此时的 capture-pane 是半帧（上半是新帧、下半是旧帧）；
+# 标志与截屏在同一条 tmux 命令里取，中间不会插进新的输出（见 tmux_sync_capture.sh；帧停住约 1 秒
+# tmux 会清掉标志，所以要断言某块内容时仍等到那块画出来）。示例：screen.include?('Repo')。
 def screen
-  tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+  loop do
+    flag, text = tmux('display-message', '-p', '-t', 'nmk:0.0', '#{synchronized_output_flag}', ';',
+                      'capture-pane', '-p', '-t', 'nmk:0.0').split("\n", 2)
+    return text.to_s if flag == '0'
+    sleep 0.01
+  end
 end
 
 # 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
@@ -2067,7 +2075,8 @@ begin
     click('Set model provider')
     until_true('provider submenu lacks openai and Other...') { text = screen; text.include?('openai') && text.include?('Other...') }
     click('Other...')
-    form = until_true('provider form') { text = screen; text if text.include?('Value') }
+    # 等表单画到底部提示行（任一种提示）再断言提示内容。
+    form = until_true('provider form') { text = screen; text if text.include?('Value') && text.match?(/Enter: Submit|Tab: Next|↑↓: Choose/) }
     fail("provider form hint names keys it does not use: #{form}") if form.include?('↑↓') || !form.include?('Enter: Submit  Esc: Cancel')
     tmux('send-keys', '-t', 'nmk:0.0', *(['BSpace'] * erase)) if erase.positive?
     tmux('send-keys', '-l', '-t', 'nmk:0.0', name)
