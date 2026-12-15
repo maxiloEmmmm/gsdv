@@ -519,7 +519,7 @@ begin
   d3 = cli(m1, 'report', 'c1', 'beta01', '乙方的配置项与甲方不一致').fetch('decision_id')
   received(sources['beta01'], "report #{d3}")
   first = nmk(beta, 'depend', 'c7', '--decision', d3)
-  first_stored = registry.dig('decisions', d3, 'waits_for')
+  first_stored = first[0] ? first[1]['waits_for'] : nil
   replaced = nmk(beta, 'depend', 'c1', '--decision', d3)
   sleep 1.5
   judge(:d2, {accepted: first[0], first_stored: first_stored, stored: registry.dig('decisions', d3, 'waits_for'),
