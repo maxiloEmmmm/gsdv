@@ -340,9 +340,12 @@ impl WorkspaceRuntime {
                 view.idle_since.remove(id);
                 view.statuses.insert(id.to_owned(), error.clone());
                 self.pause_nmk_for_delivery_failure(path, id, &error);
-                // No prepare pump here: the same start would fail again at once; a later
-                // event's pump tries it again.
                 self.push_toast(format!("{id}: {error}"), ToastLevel::Error);
+                // Like an N that exited by itself: not started to prepare again until the
+                // user opens it.
+                if let Some(index) = self.slot_index_by_path(path) {
+                    self.nmk_start_failed(index, id);
+                }
             }
         }
     }

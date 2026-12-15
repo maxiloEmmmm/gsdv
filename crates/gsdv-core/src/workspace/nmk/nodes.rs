@@ -144,6 +144,11 @@ pub struct WorkspaceNodes {
     /// Replies of creating spec edits held until a workflow load shows the new node (O-56),
     /// so the caller's next command (add-step into a new task, handoff) finds it.
     pub(super) spec_replies: Vec<super::spec::SpecReplyWait>,
+    /// Ns whose last start failed before a process ran (the launch was refused, or its PTY did
+    /// not open). Like an N that exited by itself, gsdv does not start them to prepare again
+    /// until the user opens one; written only by `prepare` (`nmk_start_failed`, `nmk_attend`),
+    /// e.g. {"n-…-cd34"}.
+    pub(super) start_failed: BTreeSet<String>,
 }
 
 /// A process and the capability bound to its lifetime.

@@ -87,6 +87,10 @@ impl WorkspaceRuntime {
             return;
         }
         let read = live.delivered_at.is_some();
+        // The user's start went through: an earlier failed start no longer holds it back.
+        if let Some(view) = self.nmk_view_mut(&path) {
+            view.start_failed.remove(id);
+        }
         nmk_journal::record(
             &path,
             NmkEvent::Prepare,
@@ -120,9 +124,22 @@ impl WorkspaceRuntime {
             && (live.busy || live.delivered_at.is_some() || reading)
     }
 
-    /// Whether gsdv may start `id` to prepare: an N with no process (a process that exited
-    /// keeps its status until the user opens it again), not stopped by the user, not held by
-    /// the breaker, with an item awaiting the user (`awaiting`) and something it has not read.
+    /// An N's start failed before a process ran (refused launch, PTY not opened): it keeps
+    /// its failed status and is not started to prepare again until the user opens it.
+    /// Example: n-c's PTY failed to open -> no retry on later pumps, no repeated notice.
+    pub(super) fn nmk_start_failed(&mut self, index: usize, id: &str) {
+        if NmkRole::of(id) != Some(NmkRole::N) {
+            return;
+        }
+        if let Some(view) = self.slots.get_mut(index).and_then(|slot| slot.nmk.as_mut()) {
+            view.start_failed.insert(id.to_owned());
+        }
+    }
+
+    /// Whether gsdv may start `id` to prepare: an N with no process and no failed start (a
+    /// process that exited, or a start that failed, keeps its status until the user opens it
+    /// again), not stopped by the user, not held by the breaker, with an item awaiting the
+    /// user (`awaiting`) and something it has not read.
     /// Example: n-b with escalation d3 never delivered to it -> true; the same N after it read
     /// d3 in an earlier session -> false.
     fn nmk_prepare_candidate(&self, index: usize, id: &str, awaiting: &BTreeSet<&str>) -> bool {
@@ -131,6 +148,7 @@ impl WorkspaceRuntime {
             return false;
         };
         if view.live.contains_key(id)
+            || view.start_failed.contains(id)
             || !awaiting.contains(id)
             || state.agent_config(id).stopped
             || state.unhealthy.contains_key(id)
@@ -147,7 +165,7 @@ impl WorkspaceRuntime {
 
     /// Start candidates in workflow order until [`MAX_PREPARING`] Ns are preparing; nothing
     /// while NMK is paused or before the engine and the first workflow load are in. A start
-    /// that fails is shown on the node and tried again on a later pump.
+    /// that fails is shown on the node once and not tried again until the user opens it.
     /// Example: 5 candidates, none preparing -> the first 3 start (`prepare started`); one
     /// of them ends its first digest turn -> the 4th starts.
     pub(super) fn nmk_prepare_pump(&mut self, index: usize) {
@@ -189,6 +207,12 @@ impl WorkspaceRuntime {
                     .statuses
                     .insert(id.clone(), error.clone());
                 self.push_toast(format!("{id}: {error}"), ToastLevel::Error);
+                self.nmk_start_failed(index, &id);
+                nmk_journal::record(
+                    &path,
+                    NmkEvent::Prepare,
+                    json!({"agent": id, "state": "failed", "error": error}),
+                );
                 continue;
             }
             nmk_journal::record(
