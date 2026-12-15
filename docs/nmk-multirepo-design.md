@@ -694,7 +694,7 @@ func render(profiles)
 | O-35 | N 忙时输入的 `done` 被喂给模型 | `done` 要等 provider 的用户消息记录确认 | 键入路由能完整跟踪的一行恰好是 `done`、且有待发出项 / 阻塞项时，gsdv 截下直接执行（忙闲都一样），擦掉提示行，不回车；跟踪不了的行仍走 provider 记录确认 |
 | M 的 block | 「等 c13」不随 c13 合入解除 | `block` 不记目标 | 原因里恰好写了一个未合入的变更号时记为 `waits_for`，与 `depend` 一样合入时自动放行 |
 | O-31 | 恢复的旧会话不知道新规则 | 注入只在新会话 | 台账按节点记角色规则（SKILL.md + 角色细则 + gsdv-wf）的哈希；恢复会话时哈希不同（或从未记录）就先投一条「[NMK 规则已更新]」附现行规则 |
-| 切 provider | 新会话不知道旧会话做到哪 | — | 仅 Codex：新会话启动时 N / M / K 在 developer_instructions、普通 agent 在首条消息里收到旧 session id 与 rollout 路径，读记录接着干。不另做重投。旧 thread 从哪来见第 14 节 O-40 |
+| 切 provider | 新会话不知道旧会话做到哪 | — | 仅 Codex：新会话启动时 N / M / K 和普通 agent 都在 developer_instructions（排在用户 config.toml 自己的值之后，拼法见 nmk-workflow.md）里收到旧 session id 与 rollout 路径，读记录接着干；普通 agent 的首条消息只有 `goon`。不另做重投。旧 thread 从哪来见第 14 节 O-40 |
 | O-38 | 普通 agent 的 provider 改了仍续旧会话 | — | 普通 agent 在 tab / 终端右键「Set model provider…」改 provider：Codex 开新会话，按上面接续 |
 | O-30 | Codex 启动即退出，节点无感知 | 连接检查只看在跑的进程 | 进程在连接前退出：节点标未就绪，状态为「agent 未就绪：启动失败：<最后一行输出>（退出状态…）」，journal `not_ready` 带输出；再次打开重新启动 |
 | O-39 | 全局视图在 70 列窄栏难用 | 并排的块被挤出可视区 | 统计之下各块从上到下排；车道标签去掉各仓库共有的前缀（`api · main`、`api · release/1.0`），窄栏截断后仍分得开；阻塞清单不重复同一变更；显示「空闲 · 未交付」。E2E 夹具改为自建仓库，不再复制演示工作区 |

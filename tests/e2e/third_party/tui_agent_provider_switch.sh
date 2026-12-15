@@ -1,6 +1,7 @@
 #!/bin/sh
 # O-38：普通 agent（工作区主 Agent，Codex 桩）在界面上改 provider：右键 Agent -> Set model provider，
-# 选新 provider 后以新会话启动（不再 resume 旧会话），首条消息告诉它旧 session id 与 rollout 路径。
+# 选新 provider 后以新会话启动（不再 resume 旧会话），developer_instructions 告诉它旧 session id 与 rollout 路径，
+# 排在用户自己的值（config.toml 当前 profile 的，压过顶层的）之后；首条消息只有 `goon`。
 # O-50：子菜单列出 None、内置 openai 与 ~/.codex/config.toml 的 model_providers（当前项带 ●），另有 Other...
 # 自由输入；自由输入的表单底部只提示 Enter / Esc（没有可选项就不提 ↑↓）。
 # 私有 tmux server、隔离 HOME / GSDV_STORE_PATH，不启动真实 Codex；结束时清理（PV_KEEP=1 失败时保留现场）。
@@ -75,7 +76,10 @@ begin
   rollout = File.join(home, '.codex', 'sessions', '2026', '12', '10', "rollout-2026-12-10T19-27-10-#{old}.jsonl")
   FileUtils.mkdir_p(File.dirname(rollout))
   File.write(rollout, {type: 'session_meta', payload: {id: old, model_provider: 'frank'}}.to_json + "\n")
+  # 用户自己的 developer_instructions：顶层一份，当前 profile（work）一份，后者生效。
   File.write(File.join(home, '.codex', 'config.toml'),
+             "profile = \"work\"\ndeveloper_instructions = \"USER TOP RULES\"\n" \
+             "[profiles.work]\ndeveloper_instructions = \"USER WORK RULES\"\n" \
              "[model_providers.frank]\nname = \"frank\"\n[model_providers.next]\nname = \"next\"\n")
   File.write(store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                      workspaces: [{path: workspace, agent_kind: 'codex', agent_model_provider: 'frank',
@@ -88,6 +92,8 @@ begin
   first = until_true('the Agent did not start') { launches.first }
   fail("first launch did not resume the frank thread: #{first}") unless first.include?('resume') && first.include?(old) &&
                                                                         first.include?('model_provider="frank"')
+  # 续接旧会话时 gsdv 没有要加的：不传 developer_instructions，用户的配置原样生效。
+  fail("the resumed launch overrides developer_instructions: #{first}") if first.any? { |arg| arg.start_with?('developer_instructions=') }
   # 右键 Agent -> Set model provider 子菜单；返回子菜单画面。
   open_providers = lambda do
     frame = until_true('agent pane') { text = screen; text if text.include?('Workspace terminal') }
@@ -122,15 +128,20 @@ begin
   second = until_true('the Agent did not restart on the new provider') { launches[1] }
   fail("restart resumed the old thread: #{second}") if second.include?('resume')
   fail("restart lacks the new provider: #{second}") unless second.include?('model_provider="next"')
-  note = second.last.to_s
-  fail("first prompt lacks the old thread and its rollout: #{note}") unless note.include?(old) && note.include?(rollout)
+  given = second.find { |arg| arg.start_with?('developer_instructions=') } || fail("no developer_instructions: #{second}")
+  note = JSON.parse(given.delete_prefix('developer_instructions='))
+  fail("developer_instructions do not start with the work profile's value: #{note[0, 200]}") unless note.start_with?("USER WORK RULES\n\n[gsdv] 这是新会话")
+  fail("developer_instructions lack the old thread and its rollout: #{note}") unless note.include?(old) && note.include?(rollout)
+  fail("the top-level value was used despite the work profile: #{note[0, 200]}") if note.include?('USER TOP RULES')
+  fail("the first prompt is not goon: #{second.last}") unless second.last == 'goon'
+  fail("the note is visible outside developer_instructions: #{second}") if (second - [given]).any? { |arg| arg.include?(old) }
   saved = until_true('provider not saved') do
     workspace_row = JSON.parse(File.read(store)).fetch('workspaces').first
     workspace_row if workspace_row['agent_model_provider'] == 'next'
   end
   fail("the old session id is still stored: #{saved['session_id']}") if saved['session_id'] == old
   puts "PASS O-50: the Codex provider submenu lists None, openai and the config.toml providers (● frank); Other... is a free-text form whose footer says Enter: Submit  Esc: Cancel (no ↑↓)"
-  puts "PASS O-38: the plain Codex Agent's provider changed from its menu (frank -> next) starts a new session whose first prompt names the old thread #{old[0, 8]}… and its rollout"
+  puts "PASS O-38: the plain Codex Agent's provider changed from its menu (frank -> next) starts a new session told in developer_instructions (after the user's work-profile value) about the old thread #{old[0, 8]}… and its rollout; its first prompt is goon"
 ensure
   unless @keep
     system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)

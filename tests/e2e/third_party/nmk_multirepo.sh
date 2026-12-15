@@ -1634,6 +1634,10 @@ begin
   told = JSON.parse(nws.fetch('argv')).find { |arg| arg.start_with?('developer_instructions=') }.to_s
   fail("n-ws not told its frank thread: #{told[-500..]}") unless told.include?(legacy_thread) && told.include?(legacy_rollout) &&
                                                                told.include?('还没处理完的消息')
+  # 用户的 Codex 配置里没有 developer_instructions：只有 gsdv 的（角色规则 + 接续提示）；节点由 digest 开工，没有 `goon`。
+  told_text = JSON.parse(told.delete_prefix('developer_instructions='))
+  fail("n-ws instructions do not start with its role: #{told_text[0, 200]}") unless told_text.start_with?('Your gsdv NMK role is')
+  fail('n-ws got the plain agent prompt goon') if JSON.parse(nws.fetch('argv')).include?('goon')
   until_true('n-ws session not registered') { registry.dig('sessions', 'n-ws', 'codex') == first['thread'] }
   fail('the legacy continue_sessions field survived a save') if registry.key?('continue_sessions')
   fail('the frank thread left the ledger') unless registry.dig('inactive_codex_sessions', 'frank', 'n-ws') == legacy_thread
@@ -1992,6 +1996,9 @@ begin
   end
   label = registry.dig('workers', akid, 'label').to_s
   label = akid.upcase if label.empty?
+  # 用户自己的顶层 developer_instructions：新会话里排在 gsdv 的前面（gsdv 的 `-c` 会盖掉配置里的值）。
+  user_config = File.join(@home, '.codex', 'config.toml')
+  File.write(user_config, "developer_instructions = \"USER RULES\"\n")
   # K 卡片右键 -> Set model provider -> Other...（自由输入），表单底部只提示它真能用的键（O-50）。
   switch_provider = lambda do |name, erase|
     frame = until_true("K card #{label}") { text = screen; text if text.include?(label) }
@@ -2017,6 +2024,10 @@ begin
   fail("#{akid} launch lacks the new provider: #{argv}") unless argv.include?('model_provider="next"')
   instructions = argv.find { |arg| arg.start_with?('developer_instructions=') }.to_s
   fail("new session not told the old thread: #{instructions[-400..]}") unless instructions.include?(old_thread) && instructions.include?(rollout)
+  instructions_text = JSON.parse(instructions.delete_prefix('developer_instructions='))
+  fail("#{akid} instructions do not start with the user's: #{instructions_text[0, 200]}") unless instructions_text.start_with?("USER RULES\n\nYour gsdv NMK role is")
+  fail("#{akid} got the plain agent prompt goon") if argv.include?('goon')
+  File.delete(user_config)
   until_true('the new session did not register') { registry.dig('sessions', akid, 'codex') == fresh['thread'] }
   fail('the old thread is not kept with its provider') unless registry['inactive_codex_sessions'].to_h.values.any? { |threads| threads[akid] == old_thread }
   # 注册之后再启动：resume 新会话，不再提示旧 thread。
