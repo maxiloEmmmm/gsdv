@@ -4,6 +4,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
+source "$repo_root/tests/e2e/fixtures/tmux_capture.sh"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
 binary="$(realpath "$binary")"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/gsdv-tui-ime.XXXXXX")"
@@ -128,7 +129,7 @@ for _ in $(seq 1 300); do
   sleep 0.02
 done
 [[ -f "$ready_file" ]] || {
-  tmux -L "$socket_name" capture-pane -p -t "$target" >&2 || true
+  tmux_capture "$socket_name" "$target" >&2 || true
   echo "FAIL: fake Agent did not start" >&2
   exit 1
 }
@@ -156,12 +157,12 @@ done
 }
 
 for _ in $(seq 1 100); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F -e '◐' -e '◓' -e '◑' -e '◒' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F -e '◐' -e '◓' -e '◑' -e '◒' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F -e '◐' -e '◓' -e '◑' -e '◒' >/dev/null
+tmux_capture "$socket_name" "$target" | grep -F -e '◐' -e '◓' -e '◑' -e '◒' >/dev/null
 
 touch "$move_file"
 while [[ ! -f "$done_file" ]]; do

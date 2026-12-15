@@ -7,6 +7,7 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/../../.." && pwd)
+source "$repo_root/tests/e2e/fixtures/tmux_capture.sh"
 binary=$(realpath "${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}")
 # Keep the isolated Unix socket path within the native sockaddr limit on macOS.
 scratch=$(mktemp -d "/tmp/gsdv-tui-badstore.XXXXXXXX")
@@ -25,7 +26,7 @@ trap cleanup EXIT
 
 # Read the current rendered cells, e.g. the banner on the top rows.
 screen() {
-  tmux -L "$socket" capture-pane -p -t "$pane"
+  tmux_capture "$socket" "$pane"
 }
 
 # Await a rendered label, e.g. wait_label 'Store unreadable'.

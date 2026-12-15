@@ -106,11 +106,13 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
 # 打印屏幕并结束（NMK_MR_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
 def fail(message)
-  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'nmk:0.0').first rescue '')
+  screen = (TmuxCapture.capture(@socket, 'nmk:0.0') rescue '')
   @keep = ENV['NMK_MR_KEEP'] == '1'
   warn "kept: socket #{@socket}, dir #{@tmp}" if @keep
   abort "FAIL: #{message}\nscreen:\n#{screen}"
@@ -128,11 +130,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# 当前屏幕文本。示例：screen.include?('Repo')。
-def screen
-  tmux('capture-pane', '-p', '-t', 'nmk:0.0')
 end
 
 # 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
@@ -491,6 +488,7 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 # 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
 @tmp = Dir.mktmpdir('gmr', '/tmp')
 @socket = "gsdv-nmk-multirepo-#{Process.pid}"
+@pane = 'nmk:0.0'
   # 通用 Suite 夹具：每个 step 一个 Suite `s<step>`，case 从规格分支（main）的文档读；候选里有
   # `suite-fail` 时失败。nmk-* 入口只用 exec（Suite 契约）。
   makefile = ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n"
@@ -638,7 +636,7 @@ begin
     fail("#{kid} restarted across the view switch") unless File.readlines(prefix(kid) + '.pids').map(&:to_i) == pids
     fail("#{kid} process gone") unless (Process.kill(0, pids.last) rescue false)
     puts "PASS view switch: entering and leaving N:M:K keeps #{kid} running; it still gets M's message in the Agents view"
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'agent'
   end
@@ -887,7 +885,7 @@ begin
       fail("coord note for #{c}: #{line}") unless line.include?("#{asked} 的答复将随放行到 K") == (s == 'bs0001')
     end
     puts "PASS O-59: the coordination task's edit note lists #{submitted.values.join(', ')} in beta / gamma; #{bs}'s line says #{asked}'s answer comes with the release"
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'parts'
   end
@@ -1291,7 +1289,7 @@ begin
     fail("the landing brought the old document back: #{landed_doc}") unless landed_doc.include?('第八轮任务（e4）。') && !landed_doc.include?('（e1）')
     fail('a landing conflicted') if journal.drop(rows).any? { |row| row['ev'] == 'land' && row['outcome'] == 'conflict' }
     puts "PASS O-69: #{c2} lands on the rebased main; main keeps its own task document"
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
     @typed_after_done = nil
     exit if ENV['NMK_MR_ONLY'] == 'r8'
@@ -2166,7 +2164,8 @@ begin
     click('Set model provider')
     until_true('provider submenu lacks openai and Other...') { text = screen; text.include?('openai') && text.include?('Other...') }
     click('Other...')
-    form = until_true('provider form') { text = screen; text if text.include?('Value') }
+    # 等表单画到底部提示行（任一种提示）再断言提示内容。
+    form = until_true('provider form') { text = screen; text if text.include?('Value') && text.match?(/Enter: Submit|Tab: Next|↑↓: Choose/) }
     fail("provider form hint names keys it does not use: #{form}") if form.include?('↑↓') || !form.include?('Enter: Submit  Esc: Cancel')
     tmux('send-keys', '-t', 'nmk:0.0', *(['BSpace'] * erase)) if erase.positive?
     tmux('send-keys', '-l', '-t', 'nmk:0.0', name)
@@ -2291,15 +2290,8 @@ begin
   puts 'PASS O-50: Ctrl+Q with an N terminal holding the keyboard quits gsdv (the N never gets 0x11)'
 ensure
   unless @keep
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-    Timeout.timeout(8) do
-      begin
-        FileUtils.remove_entry_secure(@tmp) if File.exist?(@tmp)
-      rescue Errno::ENOTEMPTY
-        sleep 0.1
-        retry
-      end
-    end
+    E2eCleanup.stop_tmux(@socket)
+    E2eCleanup.remove_dir(@tmp)
   end
 end
 RUBY

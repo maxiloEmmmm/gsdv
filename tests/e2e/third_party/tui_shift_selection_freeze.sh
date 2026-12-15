@@ -4,6 +4,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
+source "$repo_root/tests/e2e/fixtures/tmux_capture.sh"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
 binary="$(realpath "$binary")"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/gsdv-tui-shift-selection.XXXXXX")"
@@ -56,7 +57,7 @@ tmux -L "$socket_name" pipe-pane -O -t "$target" "cat >'$raw_output'"
 
 for _ in $(seq 1 300); do
   if [[ -s "$agent_counter" ]] \
-    && tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'selection target text' >/dev/null; then
+    && tmux_capture "$socket_name" "$target" | grep -F 'selection target text' >/dev/null; then
     break
   fi
   sleep 0.02

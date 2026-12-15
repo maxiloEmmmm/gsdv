@@ -30,6 +30,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/xxh3.rb')
 
 # Print the screen and stop. Example: fail('x').
@@ -49,11 +50,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# Visible terminal cells. Example: screen.include?('Awaiting reply').
-def screen
-  tmux('capture-pane', '-p', '-t', 'rt:0.0')
 end
 
 # Commit a directory with the test HOME's identity. Example: git(dir, 'init', '-q', '-b', 'main').
@@ -104,6 +100,7 @@ binary = File.expand_path(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_bin
 fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @tmp = Dir.mktmpdir('grt', '/tmp')
 @socket = "gsdv-reply-titles-#{Process.pid}"
+@pane = 'rt:0.0'
 begin
   root = File.join(@tmp, 'r')
   # Named like the repo repos/webapp-fork: the workspace N and that repo N must read apart.
@@ -186,7 +183,12 @@ begin
   fail("full path shown before hovering: #{full}") if screen.include?(full)
   row, = rows.find { |_, text| text == expected[0] }
   hover(3, row + 1)
-  tip = until_true('hover did not show the full path') { text = screen; text if text.include?(full) }
+  # Wait for the tooltip's bottom border too: the assertion is about the rows around the path.
+  tip = until_true('hover did not show the full path') do
+    text = screen
+    at = text.lines.index { |l| l.include?(full) }
+    text if at && text.lines[at + 1].to_s.include?('└')
+  end
   line = tip.lines.index { |l| l.include?(full) }
   fail('the full path is not boxed') unless tip.lines[line].match?(/│ #{Regexp.escape(full)} │/) &&
                                             tip.lines[line - 1].include?('┌') && tip.lines[line + 1].include?('└')

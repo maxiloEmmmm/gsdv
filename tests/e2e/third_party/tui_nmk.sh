@@ -9,6 +9,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require 'digest'
 
 # Run only against the isolated tmux server. Example: capture-pane -> visible terminal cells.
@@ -25,11 +26,6 @@ rescue Timeout::Error
   abort "#{label}\n#{screen}"
 end
 
-# Read plain terminal cells for matching. Example: sidebar -> Accept / Return buttons.
-def screen
-  tmux('capture-pane','-p','-t',@target)
-end
-
 # Verify rendered content after a key or delivery, e.g. Right -> the child's name.
 def shown(text)
   until_true("missing #{text}") { frame=screen; frame if frame.include?(text) }
@@ -37,7 +33,7 @@ end
 
 # Send a keyboard event through the terminal, e.g. F8 switches between agents and NMK.
 def key(name)
-  tmux('send-keys','-t',@target,name)
+  tmux('send-keys','-t',@pane,name)
 end
 
 # Read the active fixture store without exposing its terminal capabilities.
@@ -61,7 +57,7 @@ def reply(*args)
   result = JSON.parse(out)
   if result['pending'] && result['draft']
     shown('Pending · type done')
-    tmux('send-keys','-l','-t',@target,'done')
+    tmux('send-keys','-l','-t',@pane,'done')
     shown('› done')
     sleep 0.5
     key('Enter')
@@ -78,7 +74,7 @@ def click_reply
   frame = until_true('missing the Search project reply tab') { text = screen; text if text.lines.any? { |row| row.match?(REPLY_TAB) } }
   line, y = frame.lines.each_with_index.find { |row, _| row.match?(REPLY_TAB) }
   x = line.index('Search project') + 3
-  tmux('send-keys','-l','-t',@target,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
+  tmux('send-keys','-l','-t',@pane,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
 end
 
 # Drive the lower panel and verify questions stay attached to the same native session.
@@ -101,7 +97,7 @@ def verify_reply_panel
     click('desktop')
     shown('Desktop')
     x = line.index(scope) + offset + 1
-    tmux('send-keys','-l','-t',@target,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
+    tmux('send-keys','-l','-t',@pane,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
     shown('Requirements')
   end
   click_reply
@@ -110,15 +106,15 @@ def verify_reply_panel
   n_session = until_true('source N did not register') { registry.dig('sessions', @reply_node, 'codex') }
   abort 'reply opened a second viewer' if screen.include?('M1  ·  codex')
   capture('tui-replies-open')
-  bottom = tmux('display-message','-p','-t',@target,'#{pane_height}').to_i
-  tmux('send-keys','-l','-t',@target,"\e[<2;2;#{bottom}M\e[<2;2;#{bottom}m")
+  bottom = tmux('display-message','-p','-t',@pane,'#{pane_height}').to_i
+  tmux('send-keys','-l','-t',@pane,"\e[<2;2;#{bottom}M\e[<2;2;#{bottom}m")
   palette = shown('Quick actions')
   abort 'single-workspace NMK offered the hidden rail' if palette.match?(/(?:Collapse|Expand) sidebar/)
   abort 'the active NMK terminal has no close action' unless palette.lines.any? { |row| row.match?(/\bClose\b/) && !row.include?('F7') }
   key('Escape')
   until_true('return to the NMK reply terminal') { !screen.include?('Quick actions') }
 
-  tmux('send-keys','-l','-t',@target,'Check local workspace before deciding')
+  tmux('send-keys','-l','-t',@pane,'Check local workspace before deciding')
   shown('Check local workspace before deciding')
   sleep 0.5
   key('Enter')
@@ -126,7 +122,7 @@ def verify_reply_panel
   abort 'discussion advanced the question' unless screen.include?('d9  Keep the search order?')
   abort 'discussion wrote an answer' if registry.dig('decisions','d9','answer')
 
-  tmux('send-keys','-l','-t',@target,'Draft survives closing the reply')
+  tmux('send-keys','-l','-t',@pane,'Draft survives closing the reply')
   shown('Draft survives closing the reply')
   key('F7')
   until_true('closing the terminal must keep the reply tab') do
@@ -182,7 +178,7 @@ end
 def click_global_provider(value)
   line, y = shown('Agent / Provider').lines.each_with_index.find { |row, _| row.include?('Agent / Provider') }
   x = line.index(value, line.index('Agent / Provider') + 'Agent / Provider'.length) + 1
-  tmux('send-keys','-l','-t',@target,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
+  tmux('send-keys','-l','-t',@pane,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
 end
 
 # Click the effort cell under its column heading, e.g. M selects the second role row.
@@ -191,14 +187,14 @@ def click_role_effort(role)
   header = lines.index { |line| line.match?(/Agent\s+Model\s+Effort\s+Provider/) }
   x = lines.fetch(header).index('Effort') + 1
   y = header + %w[N M K].index(role) + 2
-  tmux('send-keys', '-l', '-t', @target, "\e[<0;#{x};#{y}M\e[<0;#{x};#{y}m")
+  tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{x};#{y}M\e[<0;#{x};#{y}m")
 end
 
 # Type one Agent's provider through its right-click menu: Set model provider -> Other... (free text).
 def open_model_provider(label)
   line, y = shown(label).lines.each_with_index.find { |row, _| row.include?(label) }
   x = line.index(label) + 2
-  tmux('send-keys','-l','-t',@target,"\e[<2;#{x};#{y+1}M\e[<2;#{x};#{y+1}m")
+  tmux('send-keys','-l','-t',@pane,"\e[<2;#{x};#{y+1}M\e[<2;#{x};#{y+1}m")
   shown('Set model provider')
   click('Set model provider')
   shown('Other...')
@@ -208,7 +204,7 @@ end
 
 # Read the native CLI descendants of the test pane without including the shared daemon.
 def codex_children
-  root=tmux('display-message','-p','-t',@target,'#{pane_pid}').to_i
+  root=tmux('display-message','-p','-t',@pane,'#{pane_pid}').to_i
   rows=IO.popen(%w[ps -axww -o pid=,ppid=,command=], &:read).lines.map { |line| line.strip.split(/\s+/,3) }
   descendants=[root]
   loop do
@@ -226,7 +222,7 @@ end
 def click(label)
   line,y=shown(label).lines.each_with_index.find { |row,_| row.include?(label) }
   x=line.index(label)+label.length/2+1
-  tmux('send-keys','-l','-t',@target,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
+  tmux('send-keys','-l','-t',@pane,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
 end
 
 # Pair each visible character with its foreground SGR. Example: "\e[38;2;1;2;3mKe" -> [["38;2;1;2;3","K"],["38;2;1;2;3","e"]].
@@ -251,7 +247,7 @@ def busy_animation_periods(title, seconds)
   clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
   deadline = clock.call + seconds
   while (now = clock.call) < deadline
-    rows = tmux('capture-pane','-e','-p','-t',@target).lines
+    rows = screen(@pane, '-e').lines
     plain = rows.map { |row| row.gsub(/\e\[[0-9;]*m/, '') }
     glyph = plain.join[header, 1]
     # The tree column is left of the first divider; the header repeats the name to its right.
@@ -274,10 +270,10 @@ end
 def capture(name)
   return unless @images
   FileUtils.mkdir_p(@images)
-  ansi=tmux('capture-pane','-e','-p','-t',@target).lines.map(&:chomp).join("\r\n")
+  ansi=screen(@pane, '-e').lines.map(&:chomp).join("\r\n")
   cast=File.join(@tmp,name+'.cast')
   gif=File.join(@tmp,name+'.gif')
-  width,height=tmux('display-message','-p','-t',@target,'#{pane_width} #{pane_height}').split.map(&:to_i)
+  width,height=tmux('display-message','-p','-t',@pane,'#{pane_width} #{pane_height}').split.map(&:to_i)
   File.write(cast,[{version:2,width:width,height:height}.to_json,[0.1,'o',ansi].to_json].join("\n")+"\n")
   font_dir = ENV['GSDV_TUI_CAPTURE_FONT_DIR']
   fonts = font_dir ? ['--font-dir',font_dir] : []
@@ -294,7 +290,7 @@ def start_tui
   command=Shellwords.join([*env,@binary,'tui','--fps','60','--agent=codex','--coder-arg=-c',
     '--coder-arg=model_provider="fixture"'])
   if @external
-    tmux('respawn-pane','-k','-t',@target,'-c',@workspace,"exec #{command}")
+    tmux('respawn-pane','-k','-t',@pane,'-c',@workspace,"exec #{command}")
   else
     tmux('new-session','-d','-x','160','-y','52','-c',@workspace,'-s','nmk',"exec #{command}")
   end
@@ -302,11 +298,11 @@ end
 
 binary=File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 @images=File.expand_path(ARGV[1]) if ARGV[1]
-@socket="gsdv-nmk-#{Process.pid}"
 @external=ENV['GSDV_TUI_E2E_PANE']
+@socket=@external ? nil : "gsdv-nmk-#{Process.pid}"
 @server=@external ? [] : ['-L',@socket]
-@target=@external || 'nmk:0.0'
-abort 'external target must be an explicitly allocated %pane id' if @external && !@target.match?(/\A%\d+\z/)
+@pane=@external || 'nmk:0.0'
+abort 'external target must be an explicitly allocated %pane id' if @external && !@pane.match?(/\A%\d+\z/)
 dir=Dir.mktmpdir('tui-nmk','/tmp')
 begin
   @tmp=File.realpath(dir)
@@ -428,7 +424,7 @@ begin
     key('Escape')
     root_line,root_y=shown('[ ▤ ]').lines.each_with_index.find { |line,_| line.include?('[ ▤ ]') }
     root_x=root_line.index('[ ▤ ]')+3
-    tmux('send-keys','-l','-t',@target,"\e[<2;#{root_x};#{root_y+1}M\e[<2;#{root_x};#{root_y+1}m")
+    tmux('send-keys','-l','-t',@pane,"\e[<2;#{root_x};#{root_y+1}M\e[<2;#{root_x};#{root_y+1}m")
     node_menu = shown('Quick actions')
     abort 'one M per workspace: the node still offers Assign scheduler' if node_menu.include?('Assign scheduler')
     capture('tui-node-menu')
@@ -450,18 +446,18 @@ begin
     navigation = project+'/t001.task-navigation.md'
     File.write(navigation+'.new', "# Navigation\n\n## [x]aaaaaa Keyboard\n\n## [ ]cccccc Live step\n")
     File.rename(navigation+'.new', navigation)
-    tmux('send-keys','-l','-t',@target,"\e[I")
+    tmux('send-keys','-l','-t',@pane,"\e[I")
     shown('Live step')
     if !@external
       # The tree and reply list take 3/10 of the width, 28 to 45 cells; the Agent gets the rest.
       { 139 => 41, 220 => 45, 90 => 28 }.each do |columns, tree|
-        tmux('resize-window','-t',@target,'-x',columns.to_s,'-y','40')
+        tmux('resize-window','-t',@pane,'-x',columns.to_s,'-y','40')
         until_true("#{columns} columns must give the tree #{tree} cells") do
           screen.lines.any? { |row| row.start_with?('Task') && row.index('│') == tree }
         end
         capture("tui-columns-#{columns}")
       end
-      tmux('resize-window','-t',@target,'-x','139','-y','40')
+      tmux('resize-window','-t',@pane,'-x','139','-y','40')
     end
     capture('tui-graph')
     key('Enter')
@@ -485,7 +481,7 @@ begin
       path = File.join(@tmp, 'manager-recoveries')
       File.file?(path) && (%w[m1] - File.readlines(path,chomp:true)).empty?
     end
-    tmux('send-keys','-l','-t',@target,'Check local workspace animation')
+    tmux('send-keys','-l','-t',@pane,'Check local workspace animation')
     shown('Check local workspace animation')
     sleep 0.5
     key('Enter')
@@ -497,7 +493,7 @@ begin
     key('F7')
     # A busy node's title cycles its colors; read the Keyboard row with its SGR sequences.
     styled_row = lambda do
-      tmux('capture-pane','-e','-p','-t',@target).lines.find { |line| line.include?('K') && line.gsub(/\e\[[0-9;]*m/, '').include?('Keyboard') }
+      screen(@pane, '-e').lines.find { |line| line.include?('K') && line.gsub(/\e\[[0-9;]*m/, '').include?('Keyboard') }
     end
     frames=[]
     until_true('the hidden Codex turn did not animate in the graph') do
@@ -543,7 +539,7 @@ begin
     # The inherited name can already be the new backend while the old generation still runs.
     open_models
     click_global_provider('fixture')
-    tmux('send-keys','-l','-t',@target,'next')
+    tmux('send-keys','-l','-t',@pane,'next')
     key('Enter')
     until_true('next-launch default was not saved') { JSON.parse(File.read(@store)).dig('nmk_defaults','provider') == 'next' }
     # The pending list covers the manager tabs until the user answers it: accept c1 in its N.
@@ -567,7 +563,7 @@ begin
     abort 'unchanged empty override pinned a provider' if registry.dig('agent_configs','m1','model_provider')
     abort 'unchanged empty override restarted M1' unless (running_before_pin - codex_children).empty?
     open_model_provider('M1')
-    tmux('send-keys','-l','-t',@target,'next')
+    tmux('send-keys','-l','-t',@pane,'next')
     key('Enter')
     until_true('M1 provider was not persisted') do
       JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','agent_configs','m1','model_provider') == 'next'
@@ -612,28 +608,28 @@ begin
     shown('Ask Codex to do anything')
     probe='Check local workspace after resume'
 
-    tmux('send-keys','-l','-t',@target,probe)
+    tmux('send-keys','-l','-t',@pane,probe)
     shown(probe)
     sleep 0.5 # The native paste detector finishes its burst before accepting Enter.
     key('Enter')
     shown('Resumed workspace verified.')
-    tmux('send-keys','-l','-t',@target,'/')
+    tmux('send-keys','-l','-t',@pane,'/')
     shown('/model')
     capture('tui-codex')
     key('Escape')
     key('C-u')
-    tmux('send-keys','-l','-t',@target,'Keep my draft')
+    tmux('send-keys','-l','-t',@pane,'Keep my draft')
     shown('Keep my draft')
     key('F7')
     until_true('terminal hidden') { !screen.include?('Keep my draft') }
     key('Enter')
     shown('Keep my draft')
-    width,height=tmux('display-message','-p','-t',@target,'#{pane_width} #{pane_height}').split.map(&:to_i)
+    width,height=tmux('display-message','-p','-t',@pane,'#{pane_width} #{pane_height}').split.map(&:to_i)
     x=width-12
     frame = screen
     divider = frame.lines.index { |line| line.start_with?('─' * 100) }
     y = divider ? divider / 2 : height / 2
-    tmux('send-keys','-l','-t',@target,"\e[<2;#{x};#{y}M\e[<2;#{x};#{y}m")
+    tmux('send-keys','-l','-t',@pane,"\e[<2;#{x};#{y}M\e[<2;#{x};#{y}m")
     shown('Restart')
     capture('tui-agent-menu')
     click('Restart agent')
@@ -646,7 +642,7 @@ begin
     until_true('Codex did not relaunch') { !(codex_children - before_resume).empty? }
     shown('Ask Codex to do anything')
     abort 'restart did not retain the selected session' unless registry.dig('sessions',node_id,'codex') == session_id
-    tmux('send-keys','-l','-t',@target,"\e[<2;#{x};#{y}M\e[<2;#{x};#{y}m")
+    tmux('send-keys','-l','-t',@pane,"\e[<2;#{x};#{y}M\e[<2;#{x};#{y}m")
     shown('Restart')
     click('Switch agent')
     click('claude')
@@ -658,7 +654,7 @@ begin
       key('Enter')
     end
     shown('Claude Code v')
-    tmux('send-keys','-l','-t',@target,probe)
+    tmux('send-keys','-l','-t',@pane,probe)
     shown(probe)
     sleep 0.5 # The native paste detector finishes its burst before accepting Enter.
     key('Enter')
@@ -667,11 +663,11 @@ begin
       sessions = JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','sessions') || {}
       sessions.any? { |node,providers| node.start_with?('n-') && providers['codex'] && providers['claude'] }
     end
-    tmux('send-keys','-l','-t',@target,'/')
+    tmux('send-keys','-l','-t',@pane,'/')
     shown('/add-dir')
     capture('tui-claude')
-    puts "PASS installed Codex and Claude native PTYs, slash menus, right-click, local replies and draft restore in #{@target}"
-    puts "Interactive acceptance pane #{@target} · #{@tmp}" if @external
+    puts "PASS installed Codex and Claude native PTYs, slash menus, right-click, local replies and draft restore in #{@pane}"
+    puts "Interactive acceptance pane #{@pane} · #{@tmp}" if @external
   ensure
     unless @external
       system('tmux','-L',@socket,'kill-server',out:File::NULL,err:File::NULL)

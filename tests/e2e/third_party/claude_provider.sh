@@ -4,6 +4,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
+source "$repo_root/tests/e2e/fixtures/tmux_capture.sh"
 binary="$(realpath "${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}")"
 claude="$(command -v claude)"
 fixture="$(mktemp -d)"
@@ -33,13 +34,13 @@ wait_for() {
     sleep 0.03
   done
   printf 'Timed out waiting for %s\n' "$*" >&2
-  tmux -L "$socket" capture-pane -p -t "$target" >&2 || true
+  tmux_capture "$socket" "$target" >&2 || true
   return 1
 }
 
 # Tests rendered TUI text. Example: pane_has gateway -> status 0.
 pane_has() {
-  tmux -L "$socket" capture-pane -p -t "$target" | grep -F -- "$1" >/dev/null
+  tmux_capture "$socket" "$target" | grep -F -- "$1" >/dev/null
 }
 
 # Emits a click at one-based coordinates. Example: click 2 31 1 -> right click tab.
@@ -54,7 +55,7 @@ open_providers() {
   click 2 31 1
   wait_for pane_has 'Set model provider'
   local row
-  row="$(tmux -L "$socket" capture-pane -p -t "$target" |
+  row="$(tmux_capture "$socket" "$target" |
     awk 'index($0,"Set model provider") {print NR; exit}')"
   click 0 33 "$row"
   wait_for pane_has 'gateway'

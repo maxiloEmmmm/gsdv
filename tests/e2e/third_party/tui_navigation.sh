@@ -22,7 +22,7 @@ trap cleanup EXIT
 
 # Read the current rendered cells, e.g. "[Settings]" in the bottom row.
 screen() {
-  tmux -L "$socket" capture-pane -p -t "$pane"
+  tmux_capture "$socket" "$pane"
 }
 
 # Await presence or disappearance of a rendered label, e.g. wait_label yes '[Exit]'.
@@ -162,7 +162,7 @@ cell_on "$TUI_ROW" 'Dir'
 [[ $sidebar_cell -lt $REPLY ]]
 wait_label no 'Stop agent'
 if [[ -n "${GSDV_QUICK_CAPTURE:-}" ]]; then
-  tmux -L "$socket" capture-pane -e -p -t "$pane" > "$GSDV_QUICK_CAPTURE"
+  tmux_capture "$socket" "$pane" -e > "$GSDV_QUICK_CAPTURE"
 fi
 tui_click_palette_tile "$socket" "$pane" 'Quick actions' 'Collapse sidebar'
 wait_label no 'Quick actions'

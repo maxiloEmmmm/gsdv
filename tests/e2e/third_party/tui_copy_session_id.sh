@@ -29,7 +29,7 @@ trap cleanup EXIT
 # Fail with the current screen, e.g. fail 'no copy'.
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
-  tmux -L "$socket" capture-pane -p -t "$pane" >&2 || true
+  tmux_capture "$socket" "$pane" >&2 || true
   exit 1
 }
 
@@ -37,7 +37,7 @@ fail() {
 wait_label() {
   local label=$1 cells
   for _ in $(seq 1 250); do
-    cells=$(tmux -L "$socket" capture-pane -p -t "$pane") || break
+    cells=$(tmux_capture "$socket" "$pane") || break
     [[ "$cells" == *"$label"* ]] && return 0
     sleep 0.04
   done
@@ -48,7 +48,7 @@ wait_label() {
 wait_gone() {
   local label=$1 cells
   for _ in $(seq 1 300); do
-    cells=$(tmux -L "$socket" capture-pane -p -t "$pane") || break
+    cells=$(tmux_capture "$socket" "$pane") || break
     [[ "$cells" != *"$label"* ]] && return 0
     sleep 0.04
   done
@@ -92,7 +92,7 @@ wait_label 'STUB_AGENT_READY'
 
 # 1. With a session: the enabled tile copies exactly the recorded id.
 open_agent_actions
-screen=$(tmux -L "$socket" capture-pane -p -t "$pane")
+screen=$(tmux_capture "$socket" "$pane")
 [[ "$screen" != *'Copy session ID ('* ]] || fail 'the (after chat) tile is shown although a session exists'
 tui_click_palette_tile "$socket" "$pane" 'Quick actions' 'Copy session ID'
 for _ in $(seq 1 100); do
@@ -121,12 +121,12 @@ tui_capture "$socket" "$pane"
 tui_palette_tile 'Quick actions' 'Copy session ID (' || fail 'no (after chat) tile without a session'
 row=$TUI_ROW
 # The disabled caption is drawn in the dimmed ink (100,116,139).
-styled=$(tmux -L "$socket" capture-pane -p -e -t "$pane" | sed -n "${row}p")
+styled=$(tmux_capture "$socket" "$pane" -e | sed -n "${row}p")
 [[ "$styled" == *'38;2;100;116;139'* ]] || fail 'the (after chat) tile is not dimmed'
 tui_click_palette_tile "$socket" "$pane" 'Quick actions' 'Copy session ID ('
 sleep 0.5
 [[ -z "$(copied)" ]] || fail "the disabled tile copied '$(copied)'"
-screen=$(tmux -L "$socket" capture-pane -p -t "$pane")
+screen=$(tmux_capture "$socket" "$pane")
 [[ "$screen" != *'Session ID copied'* ]] || fail 'the disabled tile showed the copied toast'
 tui_capture "$socket" "$pane"
 tui_palette_tile 'Quick actions' 'Copy session ID (' || fail 'clicking the disabled tile closed the palette'

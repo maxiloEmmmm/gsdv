@@ -8,6 +8,7 @@ require 'fileutils'
 require 'json'
 require 'open3'
 require 'tmpdir'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 
 # Wait until the real runtime exposes a condition, e.g. the provider reports its identity.
 def wait_for(description)
@@ -80,12 +81,13 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
   }
   File.write(store, JSON.generate(active: 0, runtime_settings: {remote_server_enabled: false},
                                  workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]))
-  server = ['tmux', '-L', "gsdv-store-fault-#{Process.pid}", '-f', '/dev/null']
+  socket = "gsdv-store-fault-#{Process.pid}"
+  server = ['tmux', '-L', socket, '-f', '/dev/null']
   env = {'PATH' => bin + File::PATH_SEPARATOR + ENV.fetch('PATH'),
          'NMK_FIXTURE_DIR' => @peers, 'GSDV_STORE_PATH' => store, 'TMPDIR' => run,
          'GSDV_NMK_TICK_MS' => '300', 'GSDV_NMK_PARK_AFTER_SECS' => '2',
          'HOME' => File.join(run, 'home'), 'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil}
-  raise 'could not start isolated TUI' unless system(env, *server, 'new-session', '-d', '-x', '120', '-y', '40',
+  raise 'could not start isolated TUI' unless system(env, *server, 'new-session', '-d', '-s', 'fault', '-x', '120', '-y', '40',
     '-c', workspace, @binary, 'tui', '--fps', '60')
   begin
     manager = identity('m1')
@@ -137,7 +139,7 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     end
     cli(worker, 'progress', 'c1', 'Checkpoint recorded before save failed', '--plan', '0')
     wait_for('manager pending confirmation') do
-      `#{server.join(' ')} capture-pane -p`.include?('Confirm recovery')
+      TmuxCapture.capture(socket, 'fault:0.0').include?('Confirm recovery')
     end
     old_worker_pid = File.readlines(peer_file('k1', '.pids')).last.to_i
     wait_for('worker process stopped') do
@@ -170,7 +172,7 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     rejected(manager, 'environment confirmation', 'dispatch', 'c1', 'Must remain stopped', '--plan', '0')
     system(*server, 'send-keys', 'F7')
     wait_for('recovery control is visible') do
-      system(*server, 'capture-pane', '-p', out: File.join(run, 'frame'))
+      File.write(File.join(run, 'frame'), TmuxCapture.capture(socket, 'fault:0.0'))
       File.read(File.join(run, 'frame')).include?('Confirm recovery')
     end
     # Recovery is a click on its control; a typed `r` (as in stray text) must not confirm it.
@@ -206,7 +208,7 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
         true
       end
       stopped && state.dig('workers', 'k1', 'parked') &&
-        !Open3.capture3(*server, 'capture-pane', '-p').first.include?('K1 Worker')
+        !TmuxCapture.capture(socket, 'fault:0.0').include?('K1 Worker')
     end
     rejected(manager, 'parked', 'tell', 'k1', 'Stay parked')
     cli(manager, 'dispatch', 'c2', 'Verify settings reload', '--plan', '0', '--to', 'k1', '--label', 'Verify reload')
@@ -219,7 +221,7 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     wait_for('new name is shown and the old result is preserved') do
       state = JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk')
       !state.dig('workers', 'k1', 'parked') && state.dig('changes', 'c1', 'results', 'k1') == 'Native save path verified' &&
-        Open3.capture3(*server, 'capture-pane', '-p').first.include?('K1 Verify reload')
+        TmuxCapture.capture(socket, 'fault:0.0').include?('K1 Verify reload')
     end
     # A provider that keeps refusing the same digest trips the breaker instead of retrying forever.
     File.write(File.join(@peers, 'reject-queue'), '')
@@ -231,12 +233,12 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     cli(manager, 'halt', 'Shared toolchain is unavailable')
     # The compact tree names the pause under the manager tab; the reason is in the ledger.
     wait_for('halt pause appears on the manager tab with its reason') do
-      `#{server.join(' ')} capture-pane -p`.include?('Workspace paused') &&
+      TmuxCapture.capture(socket, 'fault:0.0').include?('Workspace paused') &&
         JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk').dig('environment_pause', 'reason').to_s.include?('Shared toolchain')
     end
     puts 'PASS NMK auto-resumes, auto-parks and reuses workers, breaks on failing delivery, with shared-fault recovery'
   rescue
-    system(*server, 'capture-pane', '-p', '-S', '-40')
+    puts(TmuxCapture.capture(socket, 'fault:0.0', '-S', '-40')) rescue nil
     raise
   ensure
     system(*server, 'kill-server', err: File::NULL)
