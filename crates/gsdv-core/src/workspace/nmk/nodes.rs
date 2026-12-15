@@ -144,6 +144,8 @@ pub struct WorkspaceNodes {
     /// Replies of creating spec edits held until a workflow load shows the new node (O-56),
     /// so the caller's next command (add-step into a new task, handoff) finds it.
     pub(super) spec_replies: Vec<super::spec::SpecReplyWait>,
+    /// Ns gsdv started (or will start) to prepare for the user; written only by `prepare`.
+    pub(super) prepare: super::prepare::PrepareQueue,
 }
 
 /// A process and the capability bound to its lifetime.
@@ -969,8 +971,13 @@ impl WorkspaceRuntime {
     }
 
     /// Start or reuse a real provider, e.g. a second click on N reuses its live session.
-    /// A new M or K generation gets one recovery summary instead of its old backlog.
+    /// A new M or K generation gets one recovery summary instead of its old backlog. Every
+    /// start of an N through here is the user's (opening it, its menu): it bypasses the prepare
+    /// queue and ends a prepare mode, e.g. a queued n-e opened -> started now.
     pub fn start_nmk_node(&mut self, index: usize, id: &str) -> Result<(), String> {
+        if NmkRole::of(id) == Some(NmkRole::N) {
+            self.nmk_prepare_user_opened(index, id);
+        }
         self.launch_nmk_node(index, id, true)
     }
 

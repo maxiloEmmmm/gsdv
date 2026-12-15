@@ -192,6 +192,10 @@ impl WorkspaceRuntime {
         {
             return Err(crate::nmk_model::WORKSPACE_N_NO_NODE.into());
         }
+        // A turn gsdv opened to prepare an N changes nothing for the absent user.
+        if let Some(refusal) = self.nmk_prepare_refusal(index, actor, &req.command) {
+            return Err(refusal);
+        }
         let passive = matches!(
             &req.command,
             Command::Show { .. }
