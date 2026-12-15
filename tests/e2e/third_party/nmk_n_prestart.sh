@@ -16,8 +16,9 @@
 #         the next candidate starts.
 # 5       A preparing N whose step is removed from the spec stops; the next candidate starts.
 #         Saving the NMK settings stops preparing Ns too; the waiting N starts.
-# fail    A prepare start that fails is reported once, not retried by later recomputes, and
-#         the user opening the N starts it.
+# fail    A prepare start that fails (the N quits before connecting; its provider binary is
+#         missing so no PTY opens) is reported once, not retried by later recomputes, and the
+#         user opening the N starts it; after that a later item prepares it again.
 # 2       A provider failure of a prepare digest re-delivers it after a backoff with the prepare
 #         note, and that turn still refuses spec edit.
 # 8       An unattended N may draft (answer a decision, return / accept / amend, ask-n) but not
@@ -197,6 +198,28 @@ def most_preparing(from)
   peak
 end
 
+# Save the NMK settings like the user: close an open terminal (so no N is reopened), open
+# [NMK Settings] and pick the next K effort. Every running agent stops (reason settings).
+def save_settings
+  before = registry.dig('models', 'roles', 2, 'codex', 'effort')
+  tmux('send-keys', '-t', 'np:0.0', 'F7') if screen.include?('[F7 Back]')
+  until_true('the terminal did not close') { !screen.include?('[F7 Back]') }
+  frame = until_true('no [NMK Settings]') { text = screen; text if text.include?('[NMK Settings]') }
+  row = frame.lines.index { |line| line.include?('[NMK Settings]') }
+  x = frame.lines[row].index('[NMK Settings]') + 2
+  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+  lines = until_true('NMK settings table did not open') { text = screen; text if text.include?('Shared Codex provider') }.lines
+  header = lines.index { |line| line.match?(/Agent\s+Model\s+Effort\s+Provider/) }
+  x = lines.fetch(header).index('Effort') + 1
+  y = header + 2 + 2
+  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x};#{y}M\e[<0;#{x};#{y}m")
+  sleep 0.5
+  tmux('send-keys', '-t', 'np:0.0', 'Down')
+  tmux('send-keys', '-t', 'np:0.0', 'Enter')
+  tmux('send-keys', '-t', 'np:0.0', 'Enter')
+  until_true('the settings were not saved') { (now = registry.dig('models', 'roles', 2, 'codex', 'effort')) && now != before }
+end
+
 # Start gsdv in the private tmux server and show the expanded workflow tree.
 # Example: launch(env) -> the tree lists Alpha … Kilo.
 def launch(env)
@@ -267,7 +290,10 @@ begin
   nmk = {enabled: false, managers: {m1: 'M1'}, changes: changes}
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
-  env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
+  # The stub providers only: directories holding a real codex or claude are left out, so a
+  # stub removed from `bin` leaves that provider missing (no PTY opens for it).
+  host_path = ENV.fetch('PATH').split(':').reject { |path| %w[codex claude].any? { |name| File.executable?(File.join(path, name)) } }
+  env = ['env', '-i', "HOME=#{@home}", "PATH=#{[bin, *host_path].join(':')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600',
          'GSDV_NMK_CONNECT_TIMEOUT_SECS=6', 'GSDV_NMK_PROVIDER_RETRY_SECS=1']
@@ -321,6 +347,11 @@ begin
 
   # Restart gsdv. Golf will hang at a dialog; India's first digest will fail at the provider.
   quit
+  # Delta runs Claude from now on, whose binary is not on PATH: its next start cannot open a PTY.
+  data = JSON.parse(File.read(@store))
+  (data['workspaces'][0]['nmk']['providers'] ||= {})[delta] = 'claude'
+  File.write(@store, data.to_json)
+  File.delete(File.join(bin, 'claude'))
   File.write(File.join(@log, 'hang-n-gggggg'), '')
   File.write(prefix(india) + '.fail-next', 'exceeded retry limit, last status: 429 Too Many Requests')
   rows = journal.size
@@ -421,22 +452,7 @@ begin
   sleep 2
   abort "FAIL Echo started past the cap: #{started(rows)}" if started(rows).include?(echo)
   saved = journal.size
-  tmux('send-keys', '-t', 'np:0.0', 'F7') if screen.include?('[F7 Back]')
-  until_true('the terminal did not close') { !screen.include?('[F7 Back]') }
-  frame = until_true('no [NMK Settings]') { text = screen; text if text.include?('[NMK Settings]') }
-  row = frame.lines.index { |line| line.include?('[NMK Settings]') }
-  x = frame.lines[row].index('[NMK Settings]') + 2
-  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-  lines = until_true('NMK settings table did not open') { text = screen; text if text.include?('Shared Codex provider') }.lines
-  header = lines.index { |line| line.match?(/Agent\s+Model\s+Effort\s+Provider/) }
-  x = lines.fetch(header).index('Effort') + 1
-  y = header + 2 + 2
-  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x};#{y}M\e[<0;#{x};#{y}m")
-  sleep 0.5
-  tmux('send-keys', '-t', 'np:0.0', 'Down')
-  tmux('send-keys', '-t', 'np:0.0', 'Enter')
-  tmux('send-keys', '-t', 'np:0.0', 'Enter')
-  until_true('the settings were not saved') { registry.dig('models', 'roles', 2, 'codex', 'effort') }
+  save_settings
   until_true('no settings stop for the preparing Ns') do
     stops = journal.drop(saved).select { |row| row['ev'] == 'stop' && row['reason'] == 'settings' }.map { |row| row['agent'] }
     ([juliet, kilo, charlie] - stops).empty?
@@ -469,6 +485,37 @@ begin
   identity(charlie, old_charlie)
   abort 'FAIL the user open was not recorded' unless prepares(failed_from, charlie).any? { |row| row['state'] == 'opened' }
   puts 'PASS start failure: reported once, not started again by later recomputes; the user opening it starts it'
+
+  # A prepare start whose PTY does not open (Delta's provider binary is missing): one notice,
+  # journal `prepare failed`, no retry on later recomputes; the user opens it once the binary
+  # is back, which clears the record: a later item prepares it again.
+  old_delta = identity(delta).fetch('GSDV_NMK_TOKEN')
+  pty_from = journal.size
+  cli(m1, 'escalate', 'c2', 'Delta 要用户定的问题')
+  failed = until_true('Delta start failure not journaled') do
+    prepares(pty_from, delta).find { |row| row['state'] == 'failed' }
+  end
+  abort "FAIL failure row #{failed}" if failed['error'].to_s.empty?
+  cli(m1, 'escalate', 'c2', 'Delta 第二个问题')
+  ok!(juliet, ['show'], 'show')
+  sleep 2
+  delta_rows = prepares(pty_from, delta).map { |row| row['state'] }
+  delta_starts = journal.drop(pty_from).count { |row| row['ev'] == 'start' && row['agent'] == delta }
+  abort "FAIL a PTY failure was retried: #{delta_rows}, #{delta_starts} starts" unless delta_rows == %w[started failed] && delta_starts <= 1
+  File.symlink(fixture, File.join(bin, 'claude'))
+  open_node('Delta')
+  identity(delta, old_delta)
+  abort "FAIL the user open was not recorded: #{prepares(pty_from, delta)}" unless prepares(pty_from, delta).last['state'] == 'opened'
+  received(delta, 'Delta 第二个问题')
+  cleared_from = journal.size
+  save_settings
+  until_true('Delta not stopped by the settings save') do
+    journal.drop(cleared_from).any? { |row| row['ev'] == 'stop' && row['agent'] == delta && row['reason'] == 'settings' }
+  end
+  m1 = identity('m1', m1.fetch('GSDV_NMK_TOKEN'))
+  cli(m1, 'escalate', 'c2', 'Delta 第三个问题')
+  until_true('Delta was not prepared again after the user cleared its failure') { started(cleared_from).include?(delta) }
+  puts 'PASS PTY failure: journaled once, not retried; the user opening it clears the record and a later item prepares it again'
 
   abort "FAIL more than three preparing after the restart:#{journal.drop(rows).select { |r| r['ev'] == 'prepare' }}" unless most_preparing(rows) <= 3
   puts 'PASS cap: never more than three Ns preparing after the restart (journal replay)'
