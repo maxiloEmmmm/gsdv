@@ -1061,9 +1061,16 @@ begin
     fail("unreadable kilo reply: #{broken}") unless note.include?("kilo##{broken['node']} is committed on rel") &&
                                                 note.include?("could not read kilo's spec branch") &&
                                                 note.include?('规格检出同步失败')
-    log = File.read(File.join(File.dirname(@store), 'gsdv.log'))
-    warned = log.lines.find { |line| line.include?('WARN') && line.include?('kilo：规格检出同步失败') }
-    fail("no WARN for the unreadable kilo:\n#{log.lines.last(20).join}") unless warned&.include?("不是 rel 的最新提交")
+    # The load's warning is written by the background load, which may finish after the reply.
+    log_path = File.join(File.dirname(@store), 'gsdv.log')
+    warned = (Timeout.timeout(20) do
+      loop do
+        line = File.read(log_path).lines.find { |l| l.include?('WARN') && l.include?('kilo：规格检出同步失败') }
+        break line if line
+        sleep 0.2
+      end
+    end rescue nil)
+    fail("no WARN for the unreadable kilo:\n#{File.read(log_path).lines.last(20).join}") unless warned&.include?("不是 rel 的最新提交")
     # The ops project read before the failure is still a node: add-task into it resolves.
     ws_reply.('spec', 'add-task', "kilo##{projects.fetch('kilo')}", '--name', 'probe', '--file', body)
     puts "PASS unreadable spec branch: kilo's broken checkout gives the add-project reply a note with the load's reason (#{note[0, 80]}…), a WARN in the log, and keeps kilo's nodes"

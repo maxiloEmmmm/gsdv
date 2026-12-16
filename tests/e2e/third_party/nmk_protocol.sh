@@ -1155,7 +1155,7 @@ def round7(tmp, binary)
   end
   abort 'invalid landing advanced the worktree' if File.exist?(File.join(@workspace, 'keys.txt'))
   # `run` is the K's self-check only; it no longer resumes a held landing.
-  rejected(m1, 'active development assignment', 'run', change, '--plan', '0')
+  rejected(m1, 'Worker is not assigned this change', 'run', change, '--plan', '0')
   git(@workspace, 'rm', '--', 'invalid-suite')
   git(@workspace, 'commit', '--only', '-m', 'Restore Suite environment', '--', 'invalid-suite')
   before = git(@workspace, 'rev-parse', 'HEAD').strip
