@@ -184,6 +184,7 @@ watch 默认填自己的 id）。
 {"op": "remove", "id": "eta"}
 {"op": "insert", "after": "status", "block": {"id": "warn", "type": "md", "text": "⚠ 丢包"}}
 {"op": "status", "state": "running|ok|failed", "text": "…"}
+{"op": "scroll", "block": "d-7"}               // 正文滚到顶层块 d-7 的顶端（前端各应用一次，之后归用户滚动）
 {"op": "close"}
 ```
 

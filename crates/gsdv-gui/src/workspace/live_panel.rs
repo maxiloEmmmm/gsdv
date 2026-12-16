@@ -499,6 +499,20 @@ struct PanelMarkdown {
     base: Option<std::path::PathBuf>,
 }
 
+/// 连续几帧位置不变的目标块才算滚到（Markdown 排版在头几帧还会改变块高）。
+const SCROLL_STEADY: u8 = 3;
+
+/// 一个 `scroll` 请求的进度。示例：{seq: 3, offset: 1840.0, steady: 3} -> 已滚到，交还用户。
+#[derive(Default)]
+struct ScrollTo {
+    /// 请求序号（`Panel::scroll_to` 的第一项）。
+    seq: u64,
+    /// 目标块顶端在内容里的位置（points），上一帧测得。
+    offset: f32,
+    /// 位置连续不变的帧数。
+    steady: u8,
+}
+
 /// GUI 面板视图状态（绘制缓存，归 app 所有）。
 #[derive(Default)]
 pub(crate) struct LivePanelView {
@@ -512,6 +526,9 @@ pub(crate) struct LivePanelView {
     pub drawn: Option<(String, PlacementKind)>,
     /// 待执行的键盘滚动（面板 id、动作）：事件处理只记下，绘制时在面板的 ScrollArea 里执行一次。
     scroll: Option<(String, PanelScroll)>,
+    /// 每个面板 `scroll` 请求（`Panel::scroll_to`）的进度：Markdown 块的高度在头几帧还会变，
+    /// 目标块在内容里的位置连续几帧不变才算滚到，之后归用户滚动。
+    scrolled_to: HashMap<String, ScrollTo>,
     /// 上一帧实测的正文视口（作用域、面板 id、points）：回执视口优先用它。
     pub measured: Option<(String, String, Vec2)>,
     /// 图表 GPU 后端（`AppEvent::ChartGpuReady` 设置；`None` = CPU 路径）。
@@ -1437,11 +1454,41 @@ pub(crate) fn render_panel(
             if panel.blocks.is_empty() {
                 ant::typography(ui, ant::TextKind::Secondary, "Waiting for content…");
             }
+            // `scroll` 请求：它点名的顶层块画完后滚到视口顶端，直到它在内容里的位置稳定。
+            let target = panel.scroll_to.as_ref().filter(|(seq, _)| {
+                view.scrolled_to
+                    .get(&panel.id)
+                    .is_none_or(|state| state.seq != *seq || state.steady < SCROLL_STEADY)
+            });
+            let origin = ui.min_rect().top();
             for (index, block) in panel.blocks.iter().enumerate() {
                 if index > 0 {
                     ui.add_space(BLOCK_GAP);
                 }
+                let top = ui.cursor().top();
                 render_block(ui, view, panel, block, &index.to_string(), width, ctx, out);
+                if let Some((seq, id)) = target
+                    && block.id.as_deref() == Some(id.as_str())
+                {
+                    let left = ui.min_rect().left();
+                    let mark = egui::Rect::from_min_max(
+                        egui::pos2(left, top),
+                        egui::pos2(left + 1.0, top + 1.0),
+                    );
+                    ui.scroll_to_rect(mark, Some(Align::TOP));
+                    let offset = top - origin;
+                    let state = view.scrolled_to.entry(panel.id.clone()).or_default();
+                    if state.seq == *seq && (state.offset - offset).abs() < 0.5 {
+                        state.steady += 1;
+                    } else {
+                        *state = ScrollTo {
+                            seq: *seq,
+                            offset,
+                            steady: 0,
+                        };
+                    }
+                    ui.ctx().request_repaint();
+                }
             }
             ui.add_space(BLOCK_GAP);
         });

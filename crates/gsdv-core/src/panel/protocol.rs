@@ -377,6 +377,11 @@ pub enum PanelOp {
         state: RunState,
         text: Option<String>,
     },
+    /// 把正文滚到顶层块 `block` 的顶端（前端各自应用一次）。
+    /// 示例：`{"op":"scroll","block":"d-7"}` -> 第 7 号草稿在视口顶端。
+    Scroll {
+        block: String,
+    },
     Close,
     /// 回传（§6.4）预留：v1 解析但不处理。
     Action(Value),
@@ -392,6 +397,7 @@ impl PanelOp {
             Self::Insert { .. } => "insert",
             Self::Remove { .. } => "remove",
             Self::Status { .. } => "status",
+            Self::Scroll { .. } => "scroll",
             Self::Close => "close",
             Self::Action(_) => "action",
         }
@@ -401,6 +407,7 @@ impl PanelOp {
     pub fn target_block(&self) -> Option<&str> {
         match self {
             Self::Set { id, .. } | Self::Append { id, .. } | Self::Remove { id } => Some(id),
+            Self::Scroll { block } => Some(block),
             Self::Insert { anchor, .. } => match anchor {
                 InsertAnchor::After(id) | InsertAnchor::Before(id) | InsertAnchor::Parent(id) => {
                     Some(id)
@@ -555,10 +562,16 @@ pub fn parse_event(value: &Value) -> Result<PanelEvent, ProtocolError> {
             }
         }
         "close" => PanelOp::Close,
+        "scroll" => match object.get("block") {
+            Some(Value::String(block)) if !block.is_empty() => PanelOp::Scroll {
+                block: block.clone(),
+            },
+            _ => return err("scroll: missing `block` (a top-level block id)"),
+        },
         "action" => PanelOp::Action(value.clone()),
         other => {
             return err(format!(
-                "unknown op `{other}` (expected layout, set, append, insert, remove, status or close)"
+                "unknown op `{other}` (expected layout, set, append, insert, remove, status, scroll or close)"
             ));
         }
     };
