@@ -862,7 +862,7 @@ begin
   row = type_done(task)
   item = row['items'].first.to_s
   # Every other step of the task already has its development change: Charlie c1, Alpha c10 ….
-  outcome = '已发出 开始本 task 的全部未完成 step → 启动 12 个 step：已排队 Lima、Mike；已有变更 '
+  outcome = '已发出 开始本 task 的全部未完成 step：E2E start-steps → 启动 12 个 step：已排队 Lima、Mike；已有变更 '
   missed << "done items #{row['items']}" unless row['items'].size == 1 && item.start_with?(outcome) && item.include?('Charlie（c1）') && item.include?('Alpha（c10）')
   receipt = received(task, '[NMK done]', seen)
   missed << "done receipt #{receipt}" unless receipt.include?(outcome)
