@@ -2,8 +2,8 @@
 use super::*;
 pub(super) use crate::nmk_graph::ContextTarget;
 use crate::workspace::nmk_canvas::NmkCanvasAction;
-use gsdv_core::workspace::controller::DraftsPanelEvent;
-use nmk_replies::{ReplyTabs, has_pending, pending_tabs};
+use gsdv_core::workspace::controller::DocChangeEvent;
+use nmk_replies::{ReplyTabs, RowHit, has_pending, pending_tabs};
 
 /// Which NMK area owns input. Example: clicking a reply tab moves typing to the lower terminal.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Hash)]
@@ -62,10 +62,8 @@ pub(super) struct NmkTui {
     graph: nmk_graph::NmkGraph,
     /// Last upper workflow area.
     graph_rect: TuiRect,
-    /// Reply list and its hit targets.
+    /// Reply area (questions and document changes, progress) and its hit targets.
     tabs: ReplyTabs,
-    /// Click targets of the holds and drafts painted above either pane's terminal.
-    panel: nmk_n_panel::PanelHits,
     /// Lower terminal owner, independent of the graph's selected agent.
     reply: Option<String>,
     /// Upper native terminal viewport.
@@ -108,7 +106,7 @@ impl NativePane {
         frame: &mut [RenderLine],
         header: TuiRect,
         rect: TuiRect,
-        (name, hint): (Option<&str>, Option<&gsdv_core::nmk_replies::KindText>),
+        name: Option<&str>,
         workspace: &Path,
         app: &mut WorkspaceApp,
         notify: Option<&(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
@@ -138,7 +136,7 @@ impl NativePane {
         self.close = draw_terminal_header(
             frame,
             header,
-            (name.unwrap_or(id), hint),
+            name.unwrap_or(id),
             *kind,
             provider.as_deref(),
             node_activity(app, id, busy_frame),
@@ -234,9 +232,8 @@ impl NmkTui {
             .ctl
             .workspace
             .nmk_requirements(app.ctl.active_workspace());
-        // An N whose items are all answered (e.g. by `done`) stays open with its terminal, so
-        // its reply to `[NMK done]` is visible and typing goes on (O-41); only its row leaves the
-        // reply list. The pane closes when the N itself leaves the workflow.
+        // An N whose questions are all answered stays open with its terminal, so its reply is
+        // visible and typing goes on (O-41); only its row leaves the reply list. The pane closes when the N itself leaves the workflow.
         if self
             .reply
             .as_deref()
@@ -304,6 +301,8 @@ impl NmkTui {
             .workspace
             .nmk_requirements(app.ctl.active_workspace());
         let tabs = pending_tabs(&ws.nmk, requirements);
+        let rows = self.tabs.build(&ws.nmk, requirements, app.ctl.app_language);
+        let wanted = self.tabs.wanted(&rows, &ws.nmk);
         self.graph_rect = area;
         let preview = view.previewed_step();
         let main_area = self.graph.draw(
@@ -326,20 +325,18 @@ impl NmkTui {
             preview
                 .filter(|_| self.reply.is_none())
                 .map(|node| node.id.as_str()),
-            tabs.len(),
+            wanted,
             app.ctl.app_language,
             shimmer_frame,
             &view.active_workflow_titles(&ws.nmk),
             &|id| app.ctl.workspace.nmk_node_stalled(&ws.path, id),
             |id| node_activity(app, id, busy_frame),
         );
-        if tabs.is_empty() {
-            self.tabs = ReplyTabs::default();
-        } else {
+        if wanted > 0 {
             self.tabs.draw(
                 frame,
                 self.graph.lower_area,
-                &tabs,
+                &rows,
                 self.reply.as_deref(),
                 view.startup.as_ref(),
                 app.ctl.app_language,
@@ -374,44 +371,13 @@ impl NmkTui {
             .reply
             .as_deref()
             .and_then(|id| self.graph.node_label(id));
-        // One rule for both panes, whatever way the N was opened: its holds and drafts sit
-        // above its terminal, and its title row says it has drafts.
-        self.panel = Default::default();
-        let language = app.ctl.app_language;
-        let main_id = self
-            .main_terminal
-            .target
-            .as_ref()
-            .map(|(id, _)| id.as_str());
-        let mut main_body = pane_body(main_area);
-        let mut reply_body = pane_body(reply_area);
-        let mut hints: [Option<gsdv_core::nmk_replies::KindText>; 2] = [None, None];
-        for (at, (body, id)) in [
-            (&mut main_body, main_id),
-            (&mut reply_body, self.reply.as_deref()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let Some(id) = id else { continue };
-            hints[at] = nmk_n_panel::title_hint(&ws.nmk, id, language);
-            let rows = nmk_n_panel::draw(
-                frame,
-                *body,
-                language,
-                (&ws.nmk, requirements),
-                id,
-                &mut self.panel,
-            );
-            body.y += rows;
-            body.height -= rows;
-        }
-        let [main_hint, reply_hint] = hints;
+        let main_body = pane_body(main_area);
+        let reply_body = pane_body(reply_area);
         let main_cursor = self.main_terminal.draw(
             frame,
             pane_row(main_area, 1),
             main_body,
-            (main_name, main_hint.as_ref()),
+            main_name,
             &self.workspace,
             app,
             notify,
@@ -421,7 +387,7 @@ impl NmkTui {
             frame,
             pane_row(reply_area, 0),
             reply_body,
-            (reply_name, reply_hint.as_ref()),
+            reply_name,
             &self.workspace,
             app,
             notify,
@@ -612,42 +578,25 @@ impl NmkTui {
             // A click names the input owner again, e.g. on the upper terminal.
             self.notice = None;
         }
-        let resume = self
-            .panel
-            .resume
-            .iter()
-            .chain(&self.tabs.resume)
-            .find(|(rect, _, _)| rect.contains(x, y))
-            .map(|(_, change, id)| (change.clone(), *id));
-        let discard = self
-            .panel
-            .discard
-            .iter()
-            .find(|(rect, _, _)| rect.contains(x, y))
-            .map(|(_, owner, draft)| (owner.clone(), *draft));
-        let open = self
-            .panel
-            .open
-            .iter()
-            .find(|(rect, _, _)| rect.contains(x, y))
-            .map(|(_, owner, draft)| (owner.clone(), *draft));
-        if click && let Some((change, id)) = resume {
-            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::ContinueBlock(self.workspace.clone(), change, id),
-            )));
-        } else if click && let Some((owner, draft)) = discard {
-            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::DiscardDraft(self.workspace.clone(), owner, draft),
-            )));
-        } else if click && let Some((n, draft)) = open {
-            // The whole text is read in the drafts Live Panel, scrolled to this draft.
-            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkDrafts(
-                DraftsPanelEvent::Open {
-                    workspace: self.workspace.clone(),
-                    n,
-                    draft,
-                },
-            )));
+        let (taken, hit) = if click {
+            self.tabs.click(x, y)
+        } else {
+            (false, None)
+        };
+        if taken {
+            match hit {
+                Some(RowHit::Reply(id)) => self.open_reply(id, app),
+                Some(RowHit::Doc(id)) => {
+                    // The diff shows in the right Live Panel; the row is read from now on.
+                    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkDocChange(
+                        DocChangeEvent::Open {
+                            workspace: self.workspace.clone(),
+                            id,
+                        },
+                    )));
+                }
+                None => {}
+            }
         } else if click && self.reply_terminal.close.contains(x, y) {
             self.close(Focus::ReplyTerminal, app);
         } else if click && self.main_terminal.close.contains(x, y) {
@@ -662,8 +611,6 @@ impl NmkTui {
                 self.focus = Focus::MainTerminal;
             }
             self.main_terminal.mouse(event, app, &self.workspace);
-        } else if click && let Some(id) = self.tabs.node_at(x, y).map(str::to_owned) {
-            self.open_reply(id, app);
         } else if self.tabs.scroll(event) {
             return true;
         } else if self.graph_rect.contains(x, y) {
@@ -840,13 +787,12 @@ fn attention_banner(frame: &mut [RenderLine], area: TuiRect, status: &str) -> u1
     rows as u16
 }
 
-/// Paint the agent identity, the N's pending hint (kept whole before the close control; the
-/// title is cut first; its kind word in its color) and native close control.
-/// Example: ("seedhub", Some("待发出 1 项 · 输入 done")) -> "○ seedhub · codex   待发出 1 项 · 输入 done [F7 Back]".
+/// Paint the agent identity and native close control.
+/// Example: "seedhub" -> "○ seedhub · codex   [F7 Back]".
 fn draw_terminal_header(
     frame: &mut [RenderLine],
     area: TuiRect,
-    (name, hint): (&str, Option<&gsdv_core::nmk_replies::KindText>),
+    name: &str,
     kind: AgentKind,
     provider: Option<&str>,
     (marker, color, _): nmk_graph::Activity,
@@ -864,23 +810,8 @@ fn draw_terminal_header(
         (11, 16, 22),
         false,
     );
-    // The hint ends one column before the close control.
-    let mut end = close.x;
-    if let Some(hint) = hint {
-        let room = usize::from(close.x.saturating_sub(area.x + 1));
-        let whole = hint.text();
-        let hint_width =
-            termframe::text::display_width(termframe::text::clip_text_to(&whole, room)) as u16;
-        end = close.x.saturating_sub(hint_width + 1);
-        nmk_kind::draw_line(
-            frame,
-            TuiRect::new(end, y, hint_width, 1),
-            hint,
-            (232, 179, 57),
-            (11, 16, 22),
-            true,
-        );
-    }
+    // The title ends one column before the close control.
+    let end = close.x.saturating_sub(1);
     if end > area.x + 2 {
         styled_overlay_text(frame, y, area.x, marker, color, (11, 16, 22), true);
         let agent = kind.title();

@@ -52,8 +52,6 @@ mod nmk_settings;
 use crate::nmk_graph;
 #[path = "tui/nmk_kind.rs"]
 mod nmk_kind;
-#[path = "tui/nmk_n_panel.rs"]
-mod nmk_n_panel;
 #[path = "tui/nmk_replies.rs"]
 mod nmk_replies;
 #[path = "tui/nmk_terminal.rs"]
@@ -6006,16 +6004,16 @@ impl TuiState {
                 let selected = *index == app.ctl.active_workspace();
                 let prefix = if selected { "›" } else { " " };
                 let activity = super::app_chrome::workspace_effective_activity(workspace);
-                // Held NMK work after the name, e.g. "demo Blocked 2".
-                let held = if workspace.nmk.mode.is_nmk() {
-                    gsdv_core::nmk_replies::block_count(&workspace.nmk)
+                // Questions for the user after the name, e.g. "demo 问题 2".
+                let asked = if workspace.nmk.mode.is_nmk() {
+                    gsdv_core::nmk_replies::question_count(&workspace.nmk)
                 } else {
                     0
                 };
-                let blocked = if held > 0 {
+                let blocked = if asked > 0 {
                     format!(
-                        " {} {held}",
-                        gsdv_core::i18n::text(app.ctl.app_language, "Blocked")
+                        " {} {asked}",
+                        gsdv_core::i18n::text(app.ctl.app_language, "Question")
                     )
                 } else {
                     String::new()

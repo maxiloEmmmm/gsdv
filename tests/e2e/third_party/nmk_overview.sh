@@ -17,7 +17,9 @@
 #    project / task / step；面板同样不横向溢出。
 # 第六轮（O-55）：另起一个只有已合入变更的台账：车道图的数值轴从 0 起（不是 -1 0 1）。
 # 第七轮（O-60 / O-56）：等决策 d9 的阻塞项在阻塞清单读「等 d9 答复：…」、在途变更「等 d9，阻塞 1」，70 列面板
-#    截断后 c7 行仍有「等 d9」；没人打开的交接列在「待打开的交接」表里。
+#    截断后 c7 行仍有「等 d9」。
+# 自治重设计：交接是 N 的消息、送达即结束：gsdv 为信箱里有交接的 N 做准备启动，交接送达后离开台账，
+#    全局视图的「待打开的交接」表里不再有它。
 # 运行在私有 tmux server、隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_OV_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_overview.sh [gsdv 二进制] [截图目录]
 set -eu
@@ -329,10 +331,16 @@ begin
   open_rows = markdown[/#### 在途变更\n(.*?)(####|\z)/m, 1].to_s
   fail("c7 open-change flag: #{open_rows}") unless open_rows.lines.any? { |line| line.start_with?('| c7 |') && line.include?('| 等 d9，阻塞 1 |') }
   puts 'PASS O-60: a hold waiting for d9 reads 「等 d9 答复：…」 in the block list and 「等 d9，阻塞 1」 in the open changes'
-  # O-56（第三轮起没人打开的交接）：全局视图列出待打开的交接（需求路径、说明首行、时间）。
-  handoffs = markdown[/#### 待打开的交接\n(.*)\z/m, 1].to_s
-  fail("handoff table: #{handoffs}") unless handoffs.include?('| orbit-deploy / local / local | 先和用户定 status 的版本格式 | 2 小时前 |')
-  puts 'PASS O-56: the overview lists the handoff its N never opened (path, first line, age)'
+  # 自治重设计：交接送达即结束。部署 task 的 N 被 gsdv 为信箱里的交接启动，交接送达后离开台账与全局视图。
+  deploy_dir = File.join(@log, Digest::SHA256.hexdigest(deploy_task_n))
+  until_true('the handoff did not reach the deploy task N', 60) do
+    File.read(deploy_dir + '.messages').include?('先和用户定 status 的版本格式') rescue false
+  end
+  until_true('the delivered handoff stayed in the ledger', 60) { registry.fetch('handoffs', {})[deploy_task_n].nil? }
+  later = run_as(m1, 'nmk', 'overview', '--markdown')
+  handoffs = later[/#### 待打开的交接\n(.*)\z/m, 1].to_s
+  fail("a delivered handoff is still listed: #{handoffs}") if handoffs.include?('先和用户定 status 的版本格式')
+  puts 'PASS autonomy: the handoff reached its N (prepare start) and left the ledger and the overview'
   # O-47：k3 的 K 卡片显示排队位置。
   until_true('the K3 card lacks 等 worktree') { screen.include?('等 worktree：前面 0 个') }
   puts 'PASS O-47: the K card of a K waiting for a free worktree shows 等 worktree：前面 0 个'

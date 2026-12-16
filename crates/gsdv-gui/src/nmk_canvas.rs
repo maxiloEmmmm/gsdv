@@ -2,6 +2,7 @@
 
 pub mod kind_word;
 mod navigation;
+mod replies;
 mod title_activity;
 mod workspace;
 pub use workspace::summary as workspace_summary;
@@ -96,10 +97,12 @@ impl<'a> NodeActivity<'a> {
     }
 }
 
-/// Draw the compact Workflow tree and the active manager group, returning at most one command.
+/// Draw the compact Workflow tree, the reply area and the active manager group, returning at
+/// most one command; a click on a document change row sets `open_doc` to that row.
 pub fn show<'s>(
     ui: &mut Ui,
     view: DesktopView<'_>,
+    open_doc: &mut Option<u64>,
     activity: impl Fn(&str) -> NodeActivity<'s>,
     mut node_menu: impl FnMut(&mut Ui, &str),
 ) -> Option<NmkCanvasAction> {
@@ -124,77 +127,10 @@ pub fn show<'s>(
                 },
             );
             ui.separator();
-            let replies = gsdv_core::nmk_replies::pending_tabs(view.state, view.requirements);
-            // Pending items take at most half of the lower area and scroll; the manager group
-            // (M tabs, K cards and their terminals) stays reachable below them (O-27).
-            if !replies.is_empty() {
-                let most = (ui.available_height() * 0.5).floor();
-                ui.strong(gsdv_core::i18n::text(view.language, "Awaiting reply"));
-                ant::AntScrollArea::vertical()
-                    .id_salt("nmk-replies")
-                    .max_height(most)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        let shorts = gsdv_core::nmk_replies::short_titles(&replies, view.language);
-                        let now = gsdv_core::file_sink::now_ms();
-                        for (reply, short) in replies.iter().zip(shorts) {
-                            // What waits on its items, one short segment; the hover has all.
-                            let blocks = reply
-                                .blocks(view.language, 2)
-                                .map(|blocks| format!("  {blocks}"))
-                                .unwrap_or_default();
-                            // The oldest item's age, then the count, after the title.
-                            let count = match reply.waited(view.language, now) {
-                                Some(waited) => format!("  · {waited}  ({})", reply.count),
-                                None => format!("  ({})", reply.count),
-                            };
-                            let font = egui::TextStyle::Button.resolve(ui.style());
-                            let room = ui.available_width()
-                                - 2.0 * ui.spacing().button_padding.x
-                                - text_width(ui, &count, &font);
-                            let (title, cut) = left_elide(ui, &short.text, &font, room);
-                            // The first item's kind word leads the second line in its color.
-                            let text = kind_word::job(
-                                ui,
-                                egui::TextStyle::Button,
-                                &format!("{title}{count}\n"),
-                                &reply.line(view.language),
-                                &blocks,
-                            );
-                            let row = ui.selectable_label(
-                                view.selected == Some(&reply.requirement.id),
-                                text,
-                            );
-                            // The hover lists every item with its age and what waits on it,
-                            // under the full path when the title is abbreviated or cut.
-                            let mut tip = reply.tip(view.language, now).join("\n");
-                            if short.abbreviated || cut {
-                                tip = format!("{}\n{tip}", short.full);
-                            }
-                            let row = row.on_hover_text(tip);
-                            if row.clicked() {
-                                action =
-                                    Some(NmkCanvasAction::Select(reply.requirement.id.clone()));
-                            }
-                            // A block item shown first is continued right here.
-                            if let Some((change, id)) = reply.block() {
-                                let label = gsdv_core::i18n::text(view.language, "Continue");
-                                let hint = gsdv_core::i18n::text(
-                                    view.language,
-                                    "Retry the blocked action once",
-                                );
-                                let button = ui.add(
-                                    ant::Button::new(label)
-                                        .size(ant::Size::Small)
-                                        .color(ant::ButtonColor::Primary),
-                                );
-                                if ant::tooltip(button, hint).clicked() {
-                                    action = Some(NmkCanvasAction::Continue(change.to_owned(), id));
-                                }
-                            }
-                        }
-                    });
-                ui.separator();
+            // The reply area takes at most half of the lower area and scrolls; the manager
+            // group (M tabs, K cards and their terminals) stays reachable below it (O-27).
+            if let Some(next) = replies::reply_area(ui, &view, open_doc) {
+                action = Some(next);
             }
             if let Some(next) = manager_group(ui, &view, graph, &activity, &mut node_menu) {
                 action = Some(next);
@@ -329,9 +265,7 @@ fn tree_row<'s>(
     const ICON_GAP: f32 = 2.0;
     let fallback_label = (!node.description.is_empty()).then_some(node.description.as_str());
     let pending = if node.questions > 0 {
-        Some(gsdv_core::i18n::text(view.language, "Decision"))
-    } else if node.reviews > 0 {
-        Some(gsdv_core::i18n::text(view.language, "Review"))
+        Some(gsdv_core::i18n::text(view.language, "Question"))
     } else if node.hidden > 0 {
         Some(gsdv_core::i18n::text(view.language, "Pending below"))
     } else {
@@ -340,9 +274,6 @@ fn tree_row<'s>(
     let blocked = !node.blocked.is_empty();
     let recheck = (node.is_step && node.rechecking)
         .then(|| gsdv_core::i18n::text(view.language, "Merge recheck"));
-    let handoff = node
-        .handoff
-        .then(|| gsdv_core::i18n::text(view.language, "Handoff"));
     // The narrow tree row shows done/total; the blocked count is in the workspace aggregate.
     let coord = node.coord.map(|coord| {
         gsdv_core::nmk_canvas::coord_label(
@@ -360,14 +291,7 @@ fn tree_row<'s>(
     let granted = node
         .granted
         .then(|| gsdv_core::i18n::text(view.language, "Submit granted"));
-    let parts = [
-        handoff,
-        branch_unknown,
-        granted,
-        recheck,
-        coord.as_deref(),
-        pending,
-    ];
+    let parts = [branch_unknown, granted, recheck, coord.as_deref(), pending];
     let trailing = parts.into_iter().flatten().collect::<Vec<_>>().join("  ");
     let trailing = if trailing.is_empty() {
         fallback_label.map(str::to_owned)

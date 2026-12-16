@@ -99,7 +99,7 @@ impl WorkspaceRuntime {
             ));
         }
         // Still on its tree: a hold that waits for changes or decisions is not in the change's
-        // pending list, so the card says what is left.
+        // N inbox, so the card says what is left.
         holds
             .iter()
             .find(|block| !block.waits_for.is_empty())

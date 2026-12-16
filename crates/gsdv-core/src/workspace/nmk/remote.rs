@@ -1,5 +1,5 @@
 //! Read-only remote status of each lane (O-64, G12=b). At moments gsdv already has — a
-//! dispatch, a delivery shown to N, an N opened, an accept drafted, a branch move found by a
+//! dispatch, a delivery shown to N, an N opened, an accept, a branch move found by a
 //! spec load — it fetches the lane's remote in the background (`nmk_remote::fetch`); the result
 //! comes back as an event and is the only writer of `WorkspaceNodes::remotes`. A local target
 //! branch behind its remote is shown (dispatch reply, accept reply, the N of each delivery

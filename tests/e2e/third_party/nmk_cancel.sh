@@ -1,27 +1,26 @@
 #!/bin/sh
-# NMK 取消变更：`gsdv nmk cancel CHANGE REASON`（变更的来源 N，用户确认后）在真实 TUI、私有 tmux server、
+# NMK 取消变更：`gsdv nmk cancel CHANGE REASON`（变更的来源 N，立即生效）在真实 TUI、私有 tmux server、
 # 隔离 HOME / GSDV_STORE_PATH 与桩 provider（nmk_provider.rb）下逐行论证。
 #
 # 夹具：仓库 demo-ui（main），task「功能」七个 step，各由自己的 N 在用户开启的一轮里提交：
-# 甲 c1（k1 在做）、乙 c2（排在 k1 队列里 c1 之后）、丙 c3（k2 独做，树里有未提交改动）、
-# 丁 c4（k3 独做，树目录与分支被人手动删掉）、戊 c5（k4 排队等 worktree 名额，上限 3）、
-# 己 c6（没派工：M 自己的工作 `block --wait c1`；M 问己 N 的 d2，己 N `depend c1 --decision d2`）、
-# 庚 c7（重启后用户没来的 N 起草取消，done 执行）。
+# 甲 c1（k1 在做；M 问甲 N 的 d1；M 在 c1 上 `block --user`，转成给甲 N 的问题 dU）、乙 c2（排在 k1 队列里 c1 之后）、
+# 丙 c3（k2 独做，树里有未提交改动）、丁 c4（k3 独做，树目录与分支被人手动删掉）、戊 c5（k4 排队等 worktree 名额，
+# 上限 3）、己 c6（没派工：M 自己的工作 `block --wait c1`；M 问己 N 的 d2，己 N `depend c1 --decision d2`）、
+# 庚 c7（重启后用户没来的 N 取消，立即生效）。
 #
 # 每一行打印 OBSERVED 与证据，再和 EXPECT 表比较（PASS rN）：
 # r0  （NMK_CANCEL_BASELINE=1，旧二进制）没有取消的办法：cancel 命令不认识；c1 照旧开放、k1 仍在做它。
 # r1  戊 N 取消 c5：k4 离开 worktree 排队、没有活动派工；之后 c3 让出名额时 k4 也不拿树。
-# r2  甲 N（用户在场）取消 c1（k1 正在做，c2 在它队列里）：k1 收到「c1 已取消：…，停止这项工作」，
-#     随即拿到 c2 的派工，树切到 c2 的分支，k1 进程没被结束；c1 的 user 阻塞、待发出 amend、d1 全不见，
-#     d1 撤回原因「c1 已取消」；甲 N 不在回复列表；M 收到一条 [NMK cancel]。
-# r3  等 c1 的东西按已完成放行：M 在 c6 上的等待被放行（通知带「c1 已取消：…」）；己 N 的 d2 回到列表，
+# r2  甲 N 取消 c1（k1 正在做，c2 在它队列里）：k1 收到「c1 已取消：…，停止这项工作」，随即拿到 c2 的派工，
+#     树切到 c2 的分支，k1 进程没被结束；c1 的阻塞项不见，d1 与转给用户的 dU 都撤回（原因「c1 已取消」），
+#     甲 N 不在回复列表、信箱为空；M 收到一条 [NMK cancel]。
+# r3  等 c1 的东西按已完成放行：M 在 c6 上的等待被放行（通知带「c1 已取消：…」）；己 N 的 d2 回到它的信箱，
 #     「[等待结束]」里写「- c1 已取消：…」。
 # r4  丙 N 取消 c3（k2 独做、树里有未提交文件）：k2 收到停止说明（信箱），树目录删除、台账不再有 k2 的树，
-#     未提交文件以 wip (gsdv) 提交在 c3 的分支上（分支保留），k2 进程停下；丙 N 的 awaiting_user 为空。
+#     未提交文件以 wip (gsdv) 提交在 c3 的分支上（分支保留），k2 进程停下；丙 N 的信箱为空。
 # r5  丁 N 取消 c4，而 k3 的树目录与 c4 的分支已被人手动删掉：照样成功，没有 worktree_failed，台账不再有 k3 的树。
-# r6  取消之后在甲 N 输入 done：什么也不复活（c1 没有阻塞项、没有 continue、k1 没收到放行）。
-# r7  拒绝：非来源 N、K、M 取消别人的变更；重复取消；已合入的变更（c2 合入后）。
-# r8  用户没来的庚 N 的 cancel 成为待发出「取消 c7 → m1」，c7 仍开放；一次 done 执行它。
+# r7  拒绝：非来源 N、K、M 取消别人的变更；重复取消；已合入的变更（c2 交付、自动验收合入后）。
+# r8  重启后用户没来的庚 N 在 gsdv 启动的一轮里取消 c7：立即生效（cancelled by 庚 N），台账没有草稿。
 # r9  重启：c1 c3 c4 c5 c7 仍是 cancelled；k2 k3 k4 没被接续、没收到任何派工；M 的恢复摘要不列它们。
 # NMK_CANCEL_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_cancel.sh [gsdv 二进制]
 set -eu
@@ -34,7 +33,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require 'digest'
-require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_attend.rb')
@@ -45,15 +44,14 @@ EXPECT = {
   r0: {refused: true, c1_open: true, k1_active: 'c1'},
   r1: {queued_before: true, k4_active: nil, k4_queued: [], no_tree_later: true, cancelled: true},
   r2: {k1_told: true, k1_next: 'c2', tree_on_c2: true, k1_same_process: true, user_hold_gone: true,
-       draft_gone: true, d1_withdrawn: 'c1 已取消', in_reply_list: false, awaiting: [], m_note: true,
+       d1_withdrawn: 'c1 已取消', user_question_withdrawn: 'c1 已取消', in_reply_list: false, inbox: [], m_note: true,
        m_open_lacks: true, m_cancelled_has: true, branch_kept: true},
   r3: {m_hold_released: true, m_note_reason: true, d2_back: true, d2_outcome: true},
   r4: {k2_told: true, tree_dir_gone: true, tree_entry_gone: true, wip_on_branch: true, k2_stopped: true,
-       awaiting: [], k2_free: true},
+       inbox: [], k2_free: true},
   r5: {ok: true, worktree_failed: 0, tree_entry_gone: true},
-  r6: {blocks: [], continue_rows: 0, k1_released: false},
   r7: {non_source: true, k: true, m: true, again: true, landed: true},
-  r8: {pending: true, draft_line: true, still_open: true, cancelled_after_done: true, receipt: true},
+  r8: {immediate: true, cancelled_by_n: true, no_drafts: true},
   r9: {still_cancelled: %w[c1 c3 c4 c5 c7], no_assignment: true, not_resumed: true, recovery_lacks: true},
 }.freeze
 
@@ -173,7 +171,7 @@ end
 # 以 NMK agent 身份跑 `gsdv nmk`，返回 (成功?, 解析后的 stdout 或 stderr)。示例：nmk(m1, 'show')。
 def nmk(scope, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkWhy.args(args))
   status.success? ? [true, JSON.parse(out)] : [false, err + out]
 end
 
@@ -231,37 +229,9 @@ def submit_in_turn(step, title, text)
   JSON.parse(ran['out']).fetch('change_id')
 end
 
-# 用户打开树上一行的 N、说一句话再回到树：之后它的命令立即生效。示例：present('甲', n1)。
+# 用户打开树上一行的 N、说一句话再回到树（N 的命令本来就立即生效；这里只是用户来过）。示例：present('甲', n1)。
 def present(title, n_id)
   talk_to_n(title, @log, n_id)
-end
-
-# 点回复列表里某个 N 的标签页，打开它的回复面板。示例：open_reply('庚') { |t| t.include?('done') }。
-def open_reply(tab)
-  4.times do
-    frame = until_true("reply tab #{tab}") { text = screen; text if text.lines.any? { |line| reply_tab?(line, tab) } }
-    row = frame.lines.index { |line| reply_tab?(line, tab) }
-    click_at(row, column(frame.lines[row], frame.lines[row][/\S/]) + 2)
-    return if (Timeout.timeout(5) { sleep 0.1 until yield(screen); true } rescue false)
-    tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
-  end
-  fail("reply pane of #{tab} did not open")
-end
-
-# 在某个 N 的回复面板输入 done，等它的待发出项执行与 [NMK done] 回执。示例：confirm_done('庚', n7)。
-def confirm_done(tab, n_id)
-  open_reply(tab) { |text| text.include?('type done to send') }
-  identity(n_id)
-  sleep 1
-  receipts = digests(n_id).count { |digest| digest.include?('[NMK done]') }
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
-  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
-  until_true("#{n_id} did not apply the drafts") { registry.dig('drafts', n_id).to_a.empty? }
-  receipt = until_true("#{n_id} did not get the done receipt") do
-    digests(n_id).select { |digest| digest.include?('[NMK done]') }.drop(receipts).first
-  end
-  tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
-  receipt
 end
 
 # K 在自己的 worktree 里提交一个文件并交付，等门槛 Suite 通过、交付到 N。示例：deliver(k1, 'c2', 'b.txt')。
@@ -420,12 +390,9 @@ begin
   end
   kid = {k1 => identity(k1), k2 => identity(k2), k3 => identity(k3)}
 
-  # 甲 c1 周围的东西：M 问甲 N 的 d1、M 在 c1 上的 --user 阻塞、甲 N 起草的 amend。
+  # 甲 c1 周围的东西：M 问甲 N 的 d1、M 在 c1 上的 --user 阻塞（转给甲 N 的问题 dU）。
   d1 = cli(m1, 'escalate', 'c1', '甲的设备型号？').fetch('decision_id')
-  cli(m1, 'block', 'c1', '用户确认设备', '--user')
-  present('甲', n1)
-  amend = cli(identity(n1), 'amend', 'c1', '改一下范围')
-  fail("amend c1 not a draft: #{amend}") unless amend['pending']
+  du = cli(m1, 'block', 'c1', '用户确认设备', '--user').fetch('waits_for').first.fetch('decision')
   # 己 c6：M 自己的工作等 c1；M 问己 N 的 d2，己 N 让 d2 等 c1。
   cli(m1, 'block', 'c6', '等甲的接口', '--wait', 'c1')
   d2 = cli(m1, 'escalate', 'c6', '己的接口名？').fetch('decision_id')
@@ -441,7 +408,7 @@ begin
   FileUtils.rm_rf(tree3)
   git(ui, 'worktree', 'prune')
   git(ui, 'branch', '-D', branch4)
-  puts "PASS fixture: d1 #{d1}, d2 #{d2}, #{k2} half.txt, #{k3} tree and #{branch4} removed by hand"
+  puts "PASS fixture: d1 #{d1}, dU #{du}, d2 #{d2}, #{k2} half.txt, #{k3} tree and #{branch4} removed by hand"
 
   # r1. 戊 N 取消 c5：k4 在 worktree 排队。
   present('戊', n5)
@@ -450,7 +417,7 @@ begin
   facts1 = {queued_before: !queued_row.nil?, k4_active: shown.dig('workers', k4, 'active'),
             k4_queued: shown.dig('workers', k4, 'queued'), cancelled: reply5.dig('cancelled', 'reason') == '戊不做了'}
 
-  # r2 / r3. 甲 N（用户在场）取消 c1。
+  # r2 / r3. 甲 N 取消 c1。
   present('甲', n1)
   k1_digests = digests(k1).size
   m_digests = digests('m1').size
@@ -463,25 +430,26 @@ begin
   head1 = git(tree1['path'], 'rev-parse', '--abbrev-ref', 'HEAD').strip
   note = received('m1', '[NMK cancel] c1', 30, from: m_digests)
   shown = cli(m1, 'show')
-  awaiting1 = cli(identity(n1), 'show').fetch('awaiting_user')
+  inbox1 = cli(identity(n1), 'show').fetch('inbox')
   c1 = registry.dig('changes', 'c1')
   branch1 = c1.dig('branches', k1)
   judge(:r2, {k1_told: !stop.nil?, k1_next: next_assignment[/assignment (c\d+) plan/, 1], tree_on_c2: head1 == registry.dig('changes', 'c2', 'branches', k1),
               k1_same_process: alive?(k1) && File.readlines(prefix(k1) + '.pids').size == pids_before,
-              user_hold_gone: c1['blocks'].to_a.empty?, draft_gone: registry.dig('drafts', n1).to_a.empty?,
-              d1_withdrawn: registry.dig('decisions', d1, 'withdrawal_reason'), in_reply_list: in_reply_list?('甲'),
-              awaiting: awaiting1, m_note: note.include?("撤回：#{d1}") && note.include?("#{k1} → c2"),
+              user_hold_gone: c1['blocks'].to_a.empty?,
+              d1_withdrawn: registry.dig('decisions', d1, 'withdrawal_reason'),
+              user_question_withdrawn: registry.dig('decisions', du, 'withdrawal_reason'), in_reply_list: in_reply_list?('甲'),
+              inbox: inbox1, m_note: note.include?("撤回：#{d1}") && note.include?("#{k1} → c2"),
               m_open_lacks: !shown['changes'].key?('c1'), m_cancelled_has: shown.dig('cancelled', 'c1', 'reason') == '用户改主意了',
               branch_kept: !git(ui, 'branch', '--list', branch1).strip.empty?},
         ["reply: #{reply1.to_json[0, 300]}", "#{k1} digest: #{stop.gsub("\n", ' ⏎ ')[0, 300]}",
          "#{k1} tree: #{tree1.to_json} HEAD #{head1}", "m1 note: #{note[note.index('[NMK cancel] c1')..].lines.first(8).map(&:strip).join(' ⏎ ')}",
-         "c1 ledger: cancelled=#{c1['cancelled'].to_json} blocks=#{c1['blocks'].to_json}", "#{n1} awaiting_user: #{awaiting1}"])
+         "c1 ledger: cancelled=#{c1['cancelled'].to_json} blocks=#{c1['blocks'].to_json}", "#{n1} inbox: #{inbox1}"])
 
   hold_note = received('m1', 'gsdv released the hold on c6', 30, from: m_digests)
   back = received(n6, '[等待结束]', 30, from: n6_digests)
   judge(:r3, {m_hold_released: registry.dig('changes', 'c6', 'blocks').to_a.empty?,
               m_note_reason: hold_note.include?('c1 已取消：用户改主意了'),
-              d2_back: cli(identity(n6), 'show').fetch('awaiting_user').any? { |item| item['id'] == d2 },
+              d2_back: cli(identity(n6), 'show').fetch('inbox').any? { |item| item['id'] == d2 },
               d2_outcome: back.include?('- c1 已取消：用户改主意了')},
         ["m1: #{hold_note.lines.grep(/c6/).first.to_s.strip[0, 200]}", "#{n6}: #{back.gsub("\n", ' ⏎ ')[0, 300]}"])
 
@@ -497,7 +465,7 @@ begin
   shown = cli(m1, 'show')
   judge(:r4, {k2_told: !told.nil?, tree_dir_gone: !File.exist?(tree2), tree_entry_gone: registry.dig('worktrees', k2).nil?,
               wip_on_branch: wip == 'wip (gsdv)' && files.include?('half.txt'), k2_stopped: !alive?(k2),
-              awaiting: cli(identity(n3), 'show').fetch('awaiting_user'), k2_free: shown.dig('workers', k2, 'free')},
+              inbox: cli(identity(n3), 'show').fetch('inbox'), k2_free: shown.dig('workers', k2, 'free')},
         ["reply: #{reply3.slice('workers', 'released').to_json}", "mail row: #{told.to_json[0, 200]}",
          "#{branch3}: #{wip} #{files}"])
   # r1 的后半：k2 让出名额后 k4 也不拿树（它已不在排队）。
@@ -517,29 +485,13 @@ begin
         ["reply: #{out4.is_a?(Hash) ? out4.slice('workers').to_json : out4}",
          "journal after: #{journal.drop(rows).map { |row| row['ev'] }.uniq}"])
 
-  # r6. 取消之后在甲 N 输入 done：什么也不复活。
-  rows = journal.size
-  k1_seen = digests(k1).size
-  open_terminal('甲')
-  until_true('甲 terminal did not open') { screen.include?('[F7 Back]') }
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
-  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
-  sleep 3
-  tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
-  judge(:r6, {blocks: registry.dig('changes', 'c1', 'blocks').to_a,
-              continue_rows: journal.drop(rows).count { |row| %w[continue auto_continue].include?(row['ev']) && row['change'] == 'c1' },
-              k1_released: digests(k1).drop(k1_seen).any? { |digest| digest.include?('released the hold on c1') }},
-        ["journal after done: #{journal.drop(rows).map { |row| row['ev'] }.uniq}"])
-
-  # r7. 拒绝。c2 由 k1 交付、乙 N 验收合入后再试取消。
+  # r7. 拒绝。c2 由 k1 交付、gsdv 自动验收合入后再试取消。
   present('乙', n2)
   non_source = refused(identity(n2), 'cancel', 'c7', '乙替庚取消')
   as_k = refused(kid[k1], 'cancel', 'c2', 'K 取消')
   as_m = refused(m1, 'cancel', 'c2', 'M 取消')
   again = refused(identity(n1), 'cancel', 'c1', '再取消一次')
   deliver(kid[k1], 'c2', 'b.txt')
-  cli(identity(n2), 'accept', 'c2', '1')
-  confirm_done('乙', n2)
   until_true('c2 did not land', 60) { registry.dig('changes', 'c2', 'landed_at') }
   landed = refused(identity(n2), 'cancel', 'c2', '已合入还想取消')
   judge(:r7, {non_source: non_source.include?("Only c7's source N"), k: as_k.include?("Only c2's source N"),
@@ -548,7 +500,7 @@ begin
         ["乙 N on c7: #{non_source.strip.lines.first}", "K: #{as_k.strip.lines.first}", "M: #{as_m.strip.lines.first}",
          "again: #{again.strip.lines.first}", "landed: #{landed.strip.lines.first}"])
 
-  # r8. 重启后用户没来的庚 N：cancel 进待发出，一次 done 执行。
+  # r8. 重启后用户没来的庚 N 在 gsdv 启动的一轮里取消 c7：立即生效。
   restart
   m1 = identity('m1')
   row_menu('庚', 'Start agent')
@@ -556,16 +508,13 @@ begin
   File.delete(prefix(n7) + '.ran') rescue nil
   publish_trigger(prefix(n7) + '.run', %w[cancel c7 用户不要庚了].to_json)
   ran = until_true('庚 cancel did not run') { JSON.parse(File.read(prefix(n7) + '.ran')) if File.size?(prefix(n7) + '.ran') }
-  drafted = JSON.parse(ran['out']) rescue {}
-  open_before = registry.dig('changes', 'c7', 'cancelled').nil?
-  shown7 = cli(m1, 'show')
-  receipt = confirm_done('庚', n7)
-  until_true('c7 not cancelled after done') { registry.dig('changes', 'c7', 'cancelled') }
-  judge(:r8, {pending: drafted['pending'] == true, draft_line: drafted['draft'].to_s.start_with?('取消 c7 → m1'),
-              still_open: open_before && shown7['changes'].key?('c7'),
-              cancelled_after_done: registry.dig('changes', 'c7', 'cancelled', 'by') == n7,
-              receipt: receipt.include?('已发出 取消 c7')},
-        ["drafted: #{ran['out'].to_s.strip[0, 300]}", "receipt: #{receipt.gsub("\n", ' ⏎ ')[0, 300]}"])
+  reply7 = JSON.parse(ran['out']) rescue {}
+  # The store writer catches up with the cancel.
+  until_true('c7 cancel not saved') { registry.dig('changes', 'c7', 'cancelled') }
+  judge(:r8, {immediate: ran['status'].zero? && reply7.dig('cancelled', 'reason') == '用户不要庚了',
+              cancelled_by_n: registry.dig('changes', 'c7', 'cancelled', 'by') == n7,
+              no_drafts: registry['drafts'].nil?},
+        ["reply: #{ran['out'].to_s.strip[0, 300]}"])
 
   # r9. 再重启：取消的仍是取消，k2 k3 k4 不接续、不收派工；M 的恢复摘要不列它们。
   seen = {k2 => digests(k2).size, k3 => digests(k3).size, k4 => digests(k4).size}

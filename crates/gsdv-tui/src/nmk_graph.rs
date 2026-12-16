@@ -150,8 +150,8 @@ pub struct NmkGraph {
     rect: TuiRect,
     /// Right-hand Markdown viewport, empty when the manager group or a PTY is visible.
     pub preview_area: TuiRect,
-    /// Left lower area for pending items (only the rows they need, at most half); the M / K
-    /// tabs and cards keep the rest, e.g. one pending N -> 5 rows, M1 and its Ks below (O-27).
+    /// Left lower area for the reply area (only the rows it wants, at most half); the M / K
+    /// tabs and cards keep the rest, e.g. one question -> 5 rows, M1 and its Ks below (O-27).
     pub lower_area: TuiRect,
     /// Visible interactive portions, ordered from least to most specific.
     hits: Vec<(TuiRect, Hit)>,
@@ -159,8 +159,8 @@ pub struct NmkGraph {
     workspace: Option<usize>,
 }
 
-/// Rows pending items get when any are open: the top rule, the title, one N and the divider
-/// above the manager tabs.
+/// Rows the reply area gets at least when it shows: the top rule, the header, two rows and the
+/// divider above the manager tabs.
 const MIN_REPLY_ROWS: u16 = 5;
 
 /// Rows the manager tabs and at least one worker card need to be drawn under pending items.
@@ -284,7 +284,7 @@ impl NmkGraph {
         active_manager: &str,
         selected: Option<&str>,
         preview: Option<&str>,
-        pending: usize,
+        replies_wanted: usize,
         language: AppLanguage,
         shimmer_frame: usize,
         active_titles: &std::collections::BTreeSet<&str>,
@@ -309,12 +309,12 @@ impl NmkGraph {
         let width = (rect.width * 3 / 10).clamp(28, 45).min(rect.width / 2);
         let mut top = TuiRect::new(rect.x, rect.y, width, rect.height / 2);
         let lower = TuiRect::new(rect.x, top.bottom(), width, rect.height - top.height);
-        // Pending items (top rule, title row, two rows per N, divider row) never take the whole
+        // The reply area (top rule, header, its rows, divider row) never takes the whole
         // lower area: the manager tabs, worker cards and their terminals stay reachable (O-27).
-        let replies = if pending == 0 {
+        let replies = if replies_wanted == 0 {
             0
         } else {
-            let wanted = 3u16.saturating_add(2u16.saturating_mul(pending.min(64) as u16));
+            let wanted = replies_wanted.min(200) as u16;
             wanted
                 .min(lower.height / 2)
                 .max(lower.height.min(MIN_REPLY_ROWS))

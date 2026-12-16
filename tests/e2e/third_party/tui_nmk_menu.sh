@@ -10,7 +10,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
-require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
@@ -164,75 +164,62 @@ begin
     invoke = lambda do |agent, *args|
       path = File.join(tmp,'providers',Digest::SHA256.hexdigest(agent)+'.json')
       scope = JSON.parse(until_true("scope for #{agent}") { File.read(path) if File.size?(path) })
-      out, err, ok = Open3.capture3(scope, binary, 'nmk', *NmkForUser.args(args))
+      out, err, ok = Open3.capture3(scope, binary, 'nmk', *NmkWhy.args(args))
       abort "#{args.first} failed: #{err}" unless ok.success?
       JSON.parse(out)
     end
-    # M holds three changes for the user (--user): generic block items, shown on their own
-    # steps; only the user releases them, c4's landing does not.
-    %w[c1 c2 c3].each { |c| invoke.call('m1','block',c,'Plug the test device in','--user') }
+    # M holds three changes on what only the user can do (--user): each becomes a question to the
+    # user through the step's N, and the hold waits for its answer; marks stay on the steps.
+    asked = %w[c1 c2 c3].to_h do |c|
+      held_reply = invoke.call('m1','block',c,'Plug the test device in','--user')
+      [c, held_reply.fetch('waits_for').first.fetch('decision')]
+    end
     # The row mark is 「Blocked c1」, or 「×c1」 when the title keeps its 10 cells (O-56).
     marked = ->(text, c) { text.match?(/(Blocked |×)#{c}\b/) }
     held = ->(text) { %w[c1 c2 c3].all? { |c| marked.(text, c) } }
     until_true('three blocked steps') { held.(screen) }
-    frame = screen
-    row = frame.lines.rindex { |line| line.include?('Keyboard') }
-    click(frame.lines[row].index('Keyboard')+2,row+1,0)
-    at('Review  c4/1')
+    until_true('three relayed questions in the list') { screen.scan('Question Plug the test device').size == 3 }
+    # The Keyboard N accepts c4 by itself: it takes effect at once; the landing is held by the
+    # user's Cargo.lock edit (gsdv's hold: the N's inbox, not the user's list).
     invoke.call(KEYBOARD_N,'accept','c4','1')
-    until_true('acceptance draft displayed') { screen.include?('type done') }
-    tmux('send-keys','-l','-t','menu:0.0','done')
-    tmux('send-keys','-t','menu:0.0','Enter')
-    # In the 21-cell Step column 「Keyboard」 keeps its 8 cells (O-56), so c4's mark is the short 「×c4」.
     until_true('accepted but not landed') do
       text = screen
       registry.dig('changes','c4','blocks')&.any? { |b| b['action'] == 'land' && b['reason'].include?('Cargo.lock') } &&
         held.(text) && marked.(text, 'c4')
     end
-    tmux('send-keys','-t','menu:0.0','Escape')
+    abort 'gsdv\'s hold reached the user\'s list' if screen.include?('[Continue]') || screen.include?('Cargo.lock')
+    # Only the user can say whether to keep their edit: the N asks (`ask-user`), once.
     question = 'Keep the local Cargo.lock edits?'
-    id = invoke.call(KEYBOARD_N,'ask-n','c4',question).fetch('decision_id')
-    duplicate = invoke.call(KEYBOARD_N,'ask-n','c4',question)
-    abort 'duplicated local question' unless duplicate['duplicate'] && duplicate['decision_id'] == id
-    frame = until_true('reply tab reappeared') { text=screen; text if text.include?('Awaiting reply') }
-    row = frame.lines.rindex { |line| line.include?('Keyboard') }
-    click(frame.lines[row].index('Keyboard')+2,row+1,0)
-    at("#{id}  #{question}")
-    tmux('send-keys','-t','menu:0.0','F7')
-    # The reply pane closes; the question stays only as its tab's description.
-    until_true('question survives switching away') { screen.include?('Awaiting reply') && screen.scan(question).size == 1 }
-    frame = screen
-    row = frame.lines.rindex { |line| line.include?('Keyboard') }
-    click(frame.lines[row].index('Keyboard')+2,row+1,0)
-    at("#{id}  #{question}")
+    id = invoke.call(KEYBOARD_N,'ask-user',question,'--option','Keep','--option','Restore','--recommend','Restore').fetch('decision_id')
+    duplicate = invoke.call(KEYBOARD_N,'ask-user',question,'--option','Keep','--option','Restore','--recommend','Restore')
+    abort 'duplicated question to the user' unless duplicate['duplicate'] && duplicate['decision_id'] == id
+    # The row may be cut at the column edge; its start names the question.
+    until_true('the question in the list') { screen.include?('Question Keep the local') }
     invoke.call(KEYBOARD_N,'answer',id,'Restore the fixture file.')
-    until_true('only the question clears') { text=screen; !text.include?(question) && held.(text) && registry.dig('decisions',id,'answer') }
+    until_true('only the question clears') { text=screen; !text.include?('Keep the local') && held.(text) && registry.dig('decisions',id,'answer') }
     messages = Dir.glob(File.join(File.dirname(@store),'nmk','*','events.jsonl')).flat_map { |path| File.readlines(path).map { |line| JSON.parse(line) } }
-    abort 'local decision generated peer mail' if messages.any? { |ev| ev['ev']=='mail' && ev['head'].to_s.match?(/(?:decision|answer) #{id}\b/) }
+    abort 'the N\'s own question generated peer mail' if messages.any? { |ev| ev['ev']=='mail' && ev['head'].to_s.match?(/(?:decision|answer) #{id}\b/) }
     git.call('restore','Cargo.lock')
-    # Nothing retries by itself: the user continues the landing from the pending list.
+    # Nothing retries by itself: the N continues the landing once the cause is gone.
     sleep 1
-    abort 'the landing retried without the user' if registry.dig('changes','c4','landed_at')
-    continue_for = lambda do |change|
-      frame = until_true("[Continue] for #{change}") do
-        text = screen
-        text if text.lines.any? { |line| line.include?("Blocked  #{change} ") && line.include?('[Continue]') }
-      end
-      row = frame.lines.index { |line| line.include?("Blocked  #{change} ") && line.include?('[Continue]') }
-      click(cells(frame.lines[row].split('[Continue]', 2).first) + 2, row + 1, 0)
-    end
-    tmux('send-keys','-t','menu:0.0','F7') if screen.include?('Typing is paused')
-    continue_for.('c4')
+    abort 'the landing retried by itself' if registry.dig('changes','c4','landed_at')
+    invoke.call(KEYBOARD_N,'continue','c4')
     until_true('continued landing') { registry.dig('changes','c4','landed_at') && registry.dig('changes','c4','blocks').to_a.empty? }
     abort 'delivery missing from trunk' unless git.call('show','HEAD:Cargo.lock') == 'delivery'
-    # M's holds stay until the user continues each of them; gsdv does not tie them to c4.
+    # M's holds wait for their questions; landing c4 does not touch them.
     abort 'landing c4 released the holds' unless held.(screen)
-    %w[c1 c2 c3].each do |c|
-      continue_for.(c)
-      until_true("hold on #{c} released") { registry.dig('changes',c,'blocks').to_a.empty? }
+    %w[c1 c2 c3].each_with_index do |c, i|
+      step = "n-root-r001-p001-t001-#{%w[bbbbbb cccccc dddddd][i]}"
+      # gsdv prepares at most three Ns at once: the user opens the step's N (its `>_`), as the
+      # user does to answer it there.
+      name = %w[Alpha Beta Gamma][i]
+      x, y = at("#{name} >_", cells("#{name} "))
+      click(x, y, 0)
+      invoke.call(step,'answer',asked.fetch(c),'Plugged in.')
+      until_true("hold on #{c} released by its answer") { registry.dig('changes',c,'blocks').to_a.empty? }
     end
-    until_true('released steps clear') { text=screen; text.include?('Gamma') && %w[c1 c2 c3 c4].none? { |c| marked.(text, c) } }
-    puts 'PASS local confirmation, silent answer, continued landing and three released holds in the TUI'
+    until_true('released steps clear') { text=screen; text.include?('Gamma') && %w[c1 c2 c3 c4].none? { |c| marked.(text, c) } && !text.include?('Plug the test device') }
+    puts 'PASS --user holds asked through their Ns and released by the answers, the N\'s own question, its accept and continue in the TUI'
     exit
   end
   if ARGV[1] == 'i18n'
@@ -475,7 +462,7 @@ begin
   puts 'PASS no scheduler deletion is offered'
   tmux('kill-session', '-t', 'menu')
 
-  # 7. The reply pane closes under the user (its N answered the last item) while the repo N's
+  # 7. The reply pane closes under the user (its N answered the last question) while the repo N's
   # terminal is open above: keys are held with a visible notice, reach neither that terminal
   # nor the Workflow, and Esc hands them back.
   # A runnable NMK workspace needs a committed branch and a local commit identity.
@@ -488,7 +475,7 @@ begin
   change = {source_n: KEYBOARD_N, manager: 'm1', kind: 'development', text: 'Keyboard', workers: [], results: {}, reviews: []}
   nmk = {enabled: true, managers: {m1: 'M1'},
          changes: {c1: change},
-         decisions: {d1: {source_n: KEYBOARD_N, manager: 'm1', change_id: 'c1', question: 'Which key opens search?', answer: nil}}}
+         decisions: {d1: {source_n: KEYBOARD_N, manager: '', change_id: '', kind: 'user', question: 'Which key opens search?', answer: nil}}}
   File.write(reply_store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                            workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   @store = reply_store
@@ -504,16 +491,13 @@ begin
   frame = until_true('reply tab missing') { text = screen; text if text.include?('Which key opens search?') || text.include?('Keyboard') }
   row = frame.lines.rindex { |line| line.include?('Keyboard') }
   click(frame.lines[row].index('Keyboard') + 2, row + 1, 0)
-  until_true('reply pane did not open') { screen.include?('d1  Which key opens search?') }
+  until_true('reply pane did not open') { screen.include?("codex native session #{KEYBOARD_N}") && screen.include?('Question Which key opens search?') }
   n_env = File.join(providers, Digest::SHA256.hexdigest(KEYBOARD_N) + '.json')
   scope = JSON.parse(until_true('keyboard N did not start') { File.size?(n_env) && File.read(n_env) })
   scope = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  _, err, status = Open3.capture3(scope, binary, 'nmk', 'answer', 'd1', 'Ctrl+K', '--for-user', '搜索用 Ctrl+K 打开')
+  _, err, status = Open3.capture3(scope, binary, 'nmk', 'answer', 'd1', 'Ctrl+K')
   abort "answer failed: #{err}" unless status.success?
-  until_true('answer draft missing from the reply pane') { screen.include?('Ctrl+K') }
-  tmux('send-keys', '-l', '-t', 'menu:0.0', 'done')
-  tmux('send-keys', '-t', 'menu:0.0', 'Enter')
-  until_true('the answer was not sent') { registry.dig('decisions', 'd1', 'answer') }
+  until_true('the answer did not take effect') { registry.dig('decisions', 'd1', 'answer') }
   # O-41: the answered N keeps its terminal (its row leaves the reply list); typing goes on to it.
   until_true('the answered N lost its terminal') { screen.include?("codex native session #{KEYBOARD_N}") }
   abort 'typing paused after the last item was answered' if screen.include?('Typing is paused')
@@ -521,11 +505,11 @@ begin
   prior = File.size?(keyboard_typed).to_i
   tmux('send-keys', '-l', '-t', 'menu:0.0', 'marjie macOS')
   tmux('send-keys', '-t', 'menu:0.0', 'Enter')
-  until_true('typing after done did not reach the answered N') do
+  until_true('typing after the answer did not reach the answered N') do
     File.size?(keyboard_typed).to_i > prior && File.binread(keyboard_typed).byteslice(prior..).include?("marjie macOS\r")
   end
   typed = File.join(providers, Digest::SHA256.hexdigest(ROOT_N) + '.stdin')
-  abort "typing after done reached the upper terminal: #{File.read(typed)}" if File.exist?(typed)
+  abort "typing after the answer reached the upper terminal: #{File.read(typed)}" if File.exist?(typed)
   ledger = registry
   # Typing created no scheduler.
   abort "typing created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys == %w[m1]
@@ -535,7 +519,7 @@ begin
   tmux('send-keys', '-l', '-t', 'menu:0.0', 'zq7')
   tmux('send-keys', '-t', 'menu:0.0', 'Enter')
   until_true('after F7 the upper terminal did not get input') { File.exist?(typed) && File.read(typed) == "zq7\r" }
-  puts 'PASS O-41: after done the reply pane keeps the answered N and typing goes on to it; F7 hands input back to the upper terminal'
+  puts 'PASS O-41: after the answer the reply pane keeps the answered N and typing goes on to it; F7 hands input back to the upper terminal'
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   Timeout.timeout(8) do

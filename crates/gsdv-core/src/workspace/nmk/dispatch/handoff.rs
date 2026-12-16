@@ -1,10 +1,8 @@
 //! `gsdv nmk handoff NODE TEXT`: the workspace N hands a node to that node's N (2.12), and the
 //! N that created a node (a task N's new step, O-65) hands it over before it is handed over or
-//! submitted on. The note is an item awaiting the user in that N
-//! ([`crate::nmk_replies::awaiting_user`]): delivered once (at once when the N runs, else in
-//! the first digest of a prepare start or of the user's open), it stays in the ledger, the
-//! reply list and the tree's 「交接」 mark until the user's `done` there settles it
-//! ([`WorkspaceRuntime::nmk_handoffs_settled`]).
+//! submitted on. The note is news in that N's inbox ([`crate::nmk_replies::inbox`]): delivered
+//! once (at once when the N runs, else in the first digest of a prepare start or of the user's
+//! open), then it leaves the ledger ([`crate::nmk_digest::drop_delivered_news`]).
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_model::{NmkHandoff, WORKSPACE_N};
@@ -24,7 +22,7 @@ impl WorkspaceRuntime {
         text: &str,
     ) -> Reply {
         let text = text.trim();
-        let target = self.nmk_handoff_target(index, actor, node, text, &[])?;
+        let target = self.nmk_handoff_target(index, actor, node, text)?;
         // The node's graph ID and readable path, so the workspace N can name it to the user,
         // e.g. ("webapp#k7p2/m4q9", "webapp / 协同改造 / …").
         let (spec_id, path) = self
@@ -70,24 +68,17 @@ impl WorkspaceRuntime {
 
     /// The N a handoff of `actor` goes to, with the command's checks: a note, a node with its
     /// own N other than the sender, and a sender that may hand it over (the workspace N, or
-    /// the N that created it and still owns it). Also the check of an unattended N's handoff
-    /// draft, which may name a node its own queued drafts will create (`planned`: created by
-    /// it, so it may hand it over). Example: n-ws, "zettos-task#a1b2/c3d4" -> Ok("n-…-c3d4"); a
-    /// task N naming a step it did not create -> Err; n-ws naming the step its add-step draft
-    /// creates -> Ok(that step's future N ID).
+    /// the N that created it and still owns it). Example: n-ws, "zettos-task#a1b2/c3d4" ->
+    /// Ok("n-…-c3d4"); a task N naming a step it did not create -> Err.
     pub(in crate::workspace::nmk) fn nmk_handoff_target(
         &self,
         index: usize,
         actor: &str,
         node: &str,
         text: &str,
-        planned: &[crate::nmk_model::NmkRequirement],
     ) -> Result<String, String> {
         if text.trim().is_empty() {
             return Err("handoff needs the note for the next N".into());
-        }
-        if let Some(mine) = crate::nmk_draft::planned_named(planned, node) {
-            return Ok(mine.id.clone());
         }
         let target = self.nmk_node_target(index, node)?;
         if target == WORKSPACE_N {
@@ -152,48 +143,5 @@ impl WorkspaceRuntime {
             self.mark_nmk_topology_dirty(index);
         }
         Ok(json!({"node": target, "withdrawn": withdrawn}))
-    }
-
-    /// The user's `done` in N `actor` settles the handoffs to it that were listed at the Enter
-    /// (`ids`): they leave the ledger, the reply list and the tree's mark; one line each for
-    /// the `done` receipt. Example: [7313] -> ["已确认 交接 导出按钮：背景…"].
-    pub(in crate::workspace::nmk) fn nmk_handoffs_settled(
-        &mut self,
-        index: usize,
-        actor: &str,
-        ids: &[u64],
-    ) -> Vec<String> {
-        let state = &self.slots[index].data.nmk;
-        let nodes = self.nmk_requirements(index);
-        let lines: Vec<String> = state
-            .handoffs
-            .get(actor)
-            .into_iter()
-            .flatten()
-            .filter(|handoff| ids.contains(&handoff.id))
-            .map(|handoff| {
-                let item = crate::nmk_replies::AwaitingItem::Handoff(actor, handoff);
-                let line = item.description(crate::data::AppLanguage::Chinese, state, nodes);
-                format!("已确认 {line}")
-            })
-            .collect();
-        if lines.is_empty() {
-            return lines;
-        }
-        let state = &mut self.slots[index].data.nmk;
-        if let Some(list) = state.handoffs.get_mut(actor) {
-            list.retain(|handoff| !ids.contains(&handoff.id));
-            if list.is_empty() {
-                state.handoffs.remove(actor);
-            }
-        }
-        nmk_journal::record(
-            &self.slots[index].data.path,
-            NmkEvent::Handoff,
-            json!({"agent": actor, "node": actor, "settled": lines.len()}),
-        );
-        self.mark_workspace_store_dirty();
-        self.mark_nmk_topology_dirty(index);
-        lines
     }
 }

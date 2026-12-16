@@ -94,12 +94,12 @@ impl MailEntry {
         }
     }
 
-    /// Tell a step's N about its one-time development submit permission (O-46); one entry per
-    /// grant, so the same grant is delivered once (online, or in its startup backlog).
-    /// Example: grant by n-…-ner8 at 01:43:33 -> "用户指令：提交开发（来源 n-…-ner8，…）…".
+    /// Tell a step's N its step was started (O-46): submit development now; one entry per start,
+    /// so it is delivered once (online, or in its startup backlog).
+    /// Example: started by n-…-ner8 at 01:43:33 -> "开工：提交开发（来源 n-…-ner8，…）…".
     pub fn development_request(step: &str, grant: &crate::nmk_model::NmkSubmitGrant) -> Self {
         let text = format!(
-            "用户指令：提交开发（来源 {}，{}）。gsdv 已为本 step 记下一次提交授权，之后任意一轮 `gsdv nmk submit development TEXT` 都有效，用掉即止。读本 step 的规格，用工作范围作 TEXT 提交。",
+            "开工：提交开发（来源 {}，{}）。",
             grant.by,
             crate::file_sink::local_stamp(grant.at)
         );
@@ -110,13 +110,12 @@ impl MailEntry {
         }
     }
 
-    /// Tell a step's N that its development submit permission was withdrawn (O-51), so an
-    /// earlier 「任意一轮都有效」 no longer holds; one entry per withdrawal, delivered once
-    /// (online, or first thing when its session is resumed).
-    /// Example: user Stop at 18:24:20 -> "[提交授权已作废] 你之前收到的提交授权…".
+    /// Tell a step's N that its start was withdrawn before it submitted (O-51); one entry per
+    /// withdrawal, delivered once (online, or first thing when its session is resumed).
+    /// Example: user Stop at 18:24:20 -> "[开工已撤回] 你之前收到的开工…".
     pub fn submit_revoked(step: &str, revocation: &crate::nmk_model::NmkSubmitRevocation) -> Self {
         let text = format!(
-            "[提交授权已作废] 你之前收到的提交授权（来源 {}，{}）已于 {} 作废：{}。之前「任意一轮 submit development 都有效」的指令不再成立。提交开发前先和用户确认：交接与待办里的事项（例如还没定的规格）讲给用户，由用户在本对话里决定是否、何时提交。",
+            "[开工已撤回] 你之前收到的开工（来源 {}，{}）已于 {} 撤回：{}。",
             revocation.grant.by,
             crate::file_sink::local_stamp(revocation.grant.at),
             crate::file_sink::local_stamp(revocation.at),
@@ -142,9 +141,9 @@ impl MailEntry {
             format!("{}（{}）", result.label, result.spec_id)
         };
         let text = match &result.outcome {
-            NmkGrantOutcome::Submitted { change } => format!(
-                "[已提交] {step}已提交为 {change}（来自你的 start-steps）。你在等它的变更号（例如要答复的问题）就现在答复；否则不用回应。"
-            ),
+            NmkGrantOutcome::Submitted { change } => {
+                format!("[已提交] {step}已提交为 {change}（来自你的 start-steps）。")
+            }
             NmkGrantOutcome::Withdrawn { why } => {
                 let why = match why {
                     NmkGrantRevoke::StoppedByUser => "用户停止了它的 N",
@@ -152,7 +151,7 @@ impl MailEntry {
                     NmkGrantRevoke::StepRemoved => "它已从规格里删除",
                 };
                 format!(
-                    "[未提交] {step}的提交授权已作废（{why}），你的 start-steps 不会再从它得到变更号。你在等它的变更号就告诉用户；要不要重新开始由用户决定。"
+                    "[未提交] {step}的开工已撤回（{why}），你的 start-steps 不会再从它得到变更号。"
                 )
             }
         };

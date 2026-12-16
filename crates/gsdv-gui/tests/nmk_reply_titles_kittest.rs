@@ -2,9 +2,10 @@
 //! ancestors that tell it apart from same-named Ns (two clones with the same project and task
 //! names), keeps a node label holding " / " whole, names the workspace N as the tree does
 //! ("Workspace <dir>", apart from a repo of the same name), cuts a title that does not fit at its
-//! start, and shows the full path on hover. Each row's first item starts with its kind word
-//! (问题 / 报告 / 请求 / 待验收 / 阻塞 / 待发出 / 交接), and only that word takes its kind's color,
-//! in the light and the dark theme and on the selected row.
+//! start, and shows the full path on hover. Only the user's questions (`ask-user`, M's
+//! `block --user` relayed) reach the list: M's questions, reports, requests, deliveries, gsdv's
+//! holds, handoffs and old drafts never do. A question row starts with 「问题」, the only run in
+//! the primary color, in the light and the dark theme and on the selected row.
 
 #[path = "common/runs.rs"]
 mod runs;
@@ -73,7 +74,7 @@ fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
                     active_manager: "m1",
                     language: AppLanguage::English,
                 };
-                let _ = nmk_canvas::show(ui, view, |_| NodeActivity::Idle, |_, _| {});
+                let _ = nmk_canvas::show(ui, view, &mut None, |_| NodeActivity::Idle, |_, _| {});
             })
     };
 
@@ -150,16 +151,16 @@ fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
         "hover over {cut:?} lacks the full path: {rows:?}"
     );
 
-    kind_words_take_their_colors(egui::Theme::Light);
-    kind_words_take_their_colors(egui::Theme::Dark);
+    only_user_questions_reach_the_list(egui::Theme::Light);
+    only_user_questions_reach_the_list(egui::Theme::Dark);
 }
 
-/// One N per kind in Chinese, Hotel's row selected: each reply row's detail line starts with its
-/// kind word drawn in its kind's palette color, and no other run of the row takes that color.
+/// One N per kind of inbox item in Chinese, Quebec's row selected: only Quebec's question to the
+/// user is a row, 「问题」 in the primary color before the question and its recommended choice;
+/// nothing of the other Ns' items is painted.
 ///
-/// Example (light): "阻塞" in #DC2626 before "  c5 合入被挡…" in the text color; (dark) "待发出"
-/// in #A78BFA before " 通知下层：导出接口改了".
-fn kind_words_take_their_colors(theme: egui::Theme) {
+/// Example (light): "问题" in #2563EB before " 导出要带表头吗？（推荐：带）".
+fn only_user_questions_reach_the_list(theme: egui::Theme) {
     use WorkflowAgentTargetKind::*;
     let steps = [
         ("n-q", "Quebec"),
@@ -188,14 +189,20 @@ fn kind_words_take_their_colors(theme: egui::Theme) {
         json!({"source_n": source, "manager": "m1", "change_id": "", "question": question,
                "answer": null, "kind": kind})
     };
+    // The N's own question to the user, with its choices and pick.
+    let mut user = ask("n-q", "user", "导出要带表头吗？");
+    user["manager"] = json!("");
+    user["options"] = json!(["带", "不带"]);
+    user["recommend"] = json!("带");
     let state: NmkState = serde_json::from_value(json!({
         "enabled": true,
         "managers": {"m1": "M1"},
         "changes": {"c4": review, "c5": hold},
         "decisions": {
-            "d1": ask("n-q", "question", "导出要带表头吗？"),
+            "d1": user,
             "d2": ask("n-r", "report", "导入在空文件上崩溃"),
-            "d3": ask("n-x", "request", "契约加一行")
+            "d3": ask("n-x", "request", "契约加一行"),
+            "d4": ask("n-v", "question", "超时定多少？")
         },
         "drafts": {"n-d": [{"id": 1, "action": {"Notify": {"text": "导出接口改了", "to": []}}}]},
         "handoffs": {"n-o": [{"id": 9, "from": "n-ws", "text": "背景：Oscar 负责导出",
@@ -218,11 +225,11 @@ fn kind_words_take_their_colors(theme: egui::Theme) {
                 requirements: &requirements,
                 facts: &facts,
                 navigation: None,
-                selected: Some("n-h"),
+                selected: Some("n-q"),
                 active_manager: "m1",
                 language: AppLanguage::Chinese,
             };
-            let _ = nmk_canvas::show(ui, view, |_| NodeActivity::Idle, |_, _| {});
+            let _ = nmk_canvas::show(ui, view, &mut None, |_| NodeActivity::Idle, |_, _| {});
         });
     harness.run_steps(3);
     let dark = theme == egui::Theme::Dark;
@@ -230,32 +237,43 @@ fn kind_words_take_their_colors(theme: egui::Theme) {
         let hex = if dark { night } else { light };
         Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
     };
-    let (primary, success, danger) = (
-        rgb(0x2563EB, 0x60A5FA),
-        rgb(0x16A34A, 0x34D399),
-        rgb(0xDC2626, 0xFB7185),
-    );
-    let (accent, warning) = (rgb(0x7C3AED, 0xA78BFA), rgb(0xD97706, 0xF5B84B));
+    let primary = rgb(0x2563EB, 0x60A5FA);
     let runs = runs::colored_runs(&harness.output().shapes);
-    for (word, color, line) in [
-        ("问题", primary, "问题 d1  导出要带表头吗？"),
-        ("报告", primary, "报告 d2  导入在空文件上崩溃"),
-        ("请求", primary, "请求 d3  契约加一行"),
-        ("待验收", success, "待验收  c4/1  导出按钮已完成"),
-        ("阻塞", danger, "阻塞  c5 "),
-        ("待发出", accent, "待发出 通知下层：导出接口改了"),
-        ("交接", warning, "交接 Oscar：背景：Oscar 负责导出"),
+    let line = "问题 导出要带表头吗？（推荐：带）";
+    let row = runs::word_in_color(&runs, "问题", primary, line).unwrap_or_else(|| {
+        panic!("{theme:?}: no row {line:?} with only 「问题」 in {primary:?}: {runs:?}")
+    });
+    println!("PASS {theme:?} 「问题」 {primary:?}: {row:?}");
+    let painted: Vec<String> = runs
+        .iter()
+        .map(|galley| galley.iter().map(|(run, _)| run.as_str()).collect())
+        .collect();
+    for absent in [
+        "导入在空文件上崩溃",
+        "契约加一行",
+        "超时定多少",
+        "导出按钮已完成",
+        "等用户确认测试机",
+        "导出接口改了",
+        "背景：Oscar",
+        "Romeo",
+        "Hotel",
+        "待发出",
+        "待验收",
+        "交接",
     ] {
-        let row = runs::word_in_color(&runs, word, color, line).unwrap_or_else(|| {
-            panic!("{theme:?}: no row {line:?} with only 「{word}」 in {color:?}: {runs:?}")
-        });
-        println!("PASS {theme:?} 「{word}」 {color:?}: {row:?}");
+        assert!(
+            !painted.iter().any(|text| text.contains(absent)),
+            "{theme:?}: {absent:?} reached the user's list: {painted:?}"
+        );
     }
+    println!("PASS {theme:?} only the user's question is listed");
 }
 
-/// Ledger JSON of a pending question from `source`, e.g. ("n-ws", 6) -> question "Question 6?".
+/// Ledger JSON of a pending question for the user from `source`, e.g. ("n-ws", 6) -> question
+/// "Question 6?".
 fn decision(source: &str, number: u32) -> serde_json::Value {
-    json!({"source_n": source, "manager": "m1", "change_id": format!("c{number}"),
+    json!({"source_n": source, "manager": "", "change_id": "", "kind": "user",
            "question": format!("Question {number}?"), "answer": null})
 }
 

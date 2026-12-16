@@ -107,7 +107,7 @@ impl CheckboxProgress {
 }
 
 /// The N ID of node `local` below the node of N `parent`: the one rule for project, task and
-/// step Ns, also for a node an N's queued draft will create.
+/// step Ns.
 /// Example: ("n-root-r001-p001", "t002") -> "n-root-r001-p001-t002".
 pub fn child_n_id(parent: &str, local: &str) -> String {
     format!("{parent}-{local}")
@@ -843,15 +843,19 @@ pub enum NmkReviewStatus {
     },
 }
 
-/// What an N is asked to decide, e.g. a question on its own change or a defect report.
+/// What an N is asked to decide, e.g. a question on its own change or a defect report. Only
+/// [`NmkDecisionKind::User`] reaches the user; the others are the N's inbox.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NmkDecisionKind {
-    /// A question about the N's own change (escalate, ask-n).
+    /// M's question about the N's own change (`escalate`), for the N to settle.
     #[default]
     Question,
-    /// A question N already asked in its own conversation; the UI tracks the reply.
-    LocalQuestion,
+    /// A product question for the user: an N's `ask-user`, or M's `block --user` (what only the
+    /// user can do) relayed to the change's N. The N answers it with `answer` after talking to
+    /// the user. Ledgers before this called an N's own question `local_question`.
+    #[serde(alias = "local_question")]
+    User,
     /// A defect in the N's step found while M worked on another step's change (`report`).
     Report,
     /// Another N asks this N to change its document (`request`, O-14); `manager` holds the
@@ -892,19 +896,26 @@ pub struct NmkDecision {
     #[serde(default, skip_serializing_if = "NmkDecisionKind::is_question")]
     pub kind: NmkDecisionKind,
     /// What its N waits for before the user can answer (`depend … --decision`), e.g.
-    /// [Decision("d46")]; while one is not done the decision is not awaiting the user. Replaced
+    /// [Decision("d46")]; while one is not done the decision is not in its N's inbox. Replaced
     /// wholly by the next `depend`; done ones are read from the ledger, never removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits_for: Vec<crate::nmk_block::WaitTarget>,
     /// Unix milliseconds when it was asked; 0 in ledgers older than this field.
     #[serde(default)]
     pub at: u64,
+    /// A user question's choices as the N wrote them (`--option`), e.g. ["只要 CSV", "CSV 和 Excel"].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    /// The N's recommended choice (`--recommend`), e.g. Some("只要 CSV").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommend: Option<String>,
 }
 
 impl NmkDecision {
-    /// Identify the author shown in the ledger, e.g. a local question -> its source N.
+    /// Identify the author shown in the ledger, e.g. an N's `ask-user` -> that N; M's
+    /// `block --user` -> the M.
     pub fn asked_by(&self) -> &str {
-        if self.kind == NmkDecisionKind::LocalQuestion {
+        if self.kind == NmkDecisionKind::User && self.manager.is_empty() {
             &self.source_n
         } else {
             self.worker.as_deref().unwrap_or(&self.manager)
@@ -925,12 +936,12 @@ impl NmkDecision {
 }
 
 /// A handoff note from the workspace N to the N of a node it created (2.12): background, why
-/// the work was split this way, what to discuss with the user next; it awaits the user in that
-/// N until the user's `done` there. Runtime state, never in a document.
+/// the work was split this way, what comes next; it is news for that N, gone once delivered.
+/// Runtime state, never in a document.
 /// Example: n-ws -> zettos-task#a1b2/c3d4 "协同文档已建好，下一步和用户定验收".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkHandoff {
-    /// Stable identity for the user's `done` that settles it, e.g. 7313; a handoff from a
+    /// Stable identity, e.g. 7313; a handoff from a
     /// ledger older than this field gets a fresh one when loaded.
     #[serde(default = "crate::nmk_model::handoff_id")]
     pub id: u64,
@@ -1089,7 +1100,7 @@ impl NmkEnvironmentPause {
     pub fn requirement_text(&self) -> String {
         let reason = self.reason.lines().next().unwrap_or_default();
         format!(
-            "[NMK workspace paused]\nThe workspace was paused at {} by {} (reason: {reason}). gsdv stopped every M and K and the processes they started; you keep running and this conversation is not affected. Until the user resumes the workspace (M tab, or Resume workspace in a node menu), commands that change work (submit, amend, accept, return, answer) are refused. Tell the user, keep discussing and writing documents, and run those commands after the resume.",
+            "[NMK workspace paused]\nThe workspace was paused at {} by {} (reason: {reason}). gsdv stopped every M and K and the processes they started; you keep running and this conversation is not affected. Until the user resumes the workspace (M tab, or Resume workspace in a node menu), commands that change work (submit, amend, accept, return, answer) are refused. Keep writing documents and run those commands after the resume.",
             clock(self.at),
             self.reported_by,
         )
@@ -1287,9 +1298,9 @@ pub struct NmkState {
     pub mode: WorkspaceMode,
     /// Shared model defaults and backend for all NMK sessions in the workspace.
     pub models: NmkWorkspaceModels,
-    /// Explicit manager IDs and user-visible names: m1 -> "M1", then one M per intent named
-    /// after it, e.g. m2 -> "dark-mode". New entries are written only by
-    /// [`NmkState::route_intent`].
+    /// Explicit manager IDs and user-visible names: m1 -> "M1" until it takes the first intent
+    /// line, then one M per intent named after it, e.g. m1 -> "standalone", m2 -> "dark-mode".
+    /// Intent names are written only by [`NmkState::route_intent`].
     pub managers: BTreeMap<String, String>,
     /// The M of each intent line, e.g. "dark-mode" -> "m2". Written only by
     /// [`NmkState::route_intent`], except older changes seeded into their M by
@@ -1302,9 +1313,18 @@ pub struct NmkState {
     pub changes: BTreeMap<String, NmkChange>,
     /// Questions and their correlated answers, keyed by stable ID.
     pub decisions: BTreeMap<String, NmkDecision>,
-    /// Pending user confirmations owned by each N.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub drafts: BTreeMap<String, Vec<crate::nmk_draft::Draft>>,
+    /// Drafts of ledgers written before N commands took effect at once, kept as read (also
+    /// through saves) until the workspace's NMK is restored, which tells each N what was
+    /// dropped ([`crate::nmk_legacy_drafts::drop_into_news`]) and empties it for good.
+    #[serde(rename = "drafts", skip_serializing_if = "BTreeMap::is_empty")]
+    pub legacy_drafts: BTreeMap<String, Vec<serde_json::Value>>,
+    /// One-time notes owed to an N until they reach it, e.g. n-a -> ["升级说明：…"]: read in its
+    /// next digest (or startup backlog) and dropped once delivered.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub news: BTreeMap<String, Vec<String>>,
+    /// The document change feed, oldest first ([`crate::nmk_doc_change`]).
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    pub doc_changes: VecDeque<crate::nmk_doc_change::NmkDocChange>,
     /// Internal execution questions, keyed by stable ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub manager_questions: BTreeMap<String, NmkManagerQuestion>,
@@ -1314,9 +1334,8 @@ pub struct NmkState {
     /// The last resumed pause, until every agent it stopped has been told.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_note: Option<NmkResumeNote>,
-    /// Handoffs waiting for their target N and its user, e.g. n-…-c3d4 -> [one note]: each
-    /// is an item awaiting the user there until the user's `done` in that N settles it, and
-    /// is delivered to the N once meanwhile (2.12).
+    /// Handoffs on their way to their target N, e.g. n-…-c3d4 -> [one note]: each is in that
+    /// N's inbox until it was delivered there, then it is gone (2.12).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub handoffs: BTreeMap<String, Vec<NmkHandoff>>,
     /// Development submit permissions per step N, e.g. n-…-3231bf -> {by: n-…-ner8} (O-46);
@@ -1405,7 +1424,9 @@ impl Default for NmkState {
             workers: Default::default(),
             changes: Default::default(),
             decisions: Default::default(),
-            drafts: Default::default(),
+            legacy_drafts: Default::default(),
+            news: Default::default(),
+            doc_changes: Default::default(),
             manager_questions: Default::default(),
             environment_pause: None,
             resume_note: None,
@@ -1803,18 +1824,31 @@ impl NmkState {
         self.forget_session_provider(id, kind);
     }
 
-    /// The M of an intent line, created the first time the intent is seen: the one writer of
-    /// `intents` and of new `managers` entries (seeding older changes aside). Returns the M and
-    /// whether it was created now. Example: {export-csv: m1}, "dark-mode" -> ("m2", true) with
-    /// managers m2 -> "dark-mode"; "dark-mode" again -> ("m2", false).
+    /// The M of an intent line, given the first time the intent is seen: the one writer of
+    /// `intents` and of the intent-named `managers` entries (seeding older changes aside). A
+    /// new intent goes to m1 while m1 owns no intent and no change (a fresh workspace), else to
+    /// a new M. Returns the M and whether it was created now; m1 takes its name from the intent.
+    /// Example: fresh, "standalone" -> ("m1", false) with managers m1 -> "standalone";
+    /// {export-csv: m1}, "dark-mode" -> ("m2", true); "dark-mode" again -> ("m2", false).
     pub fn route_intent(&mut self, intent: &str) -> (String, bool) {
         if let Some(manager) = self.intents.get(intent) {
             return (manager.clone(), false);
         }
-        let manager = next_id(&self.managers, NmkRole::M.prefix());
+        // An idle tab next to the real M is noise: the first line goes to the untouched m1.
+        let first_free = !self.intents.values().any(|owner| owner == FIRST_MANAGER)
+            && !self
+                .changes
+                .values()
+                .any(|change| change.manager == FIRST_MANAGER);
+        let manager = if first_free {
+            FIRST_MANAGER.to_owned()
+        } else {
+            next_id(&self.managers, NmkRole::M.prefix())
+        };
+        let created = !self.managers.contains_key(&manager);
         self.managers.insert(manager.clone(), intent.to_owned());
         self.intents.insert(intent.to_owned(), manager.clone());
-        (manager, true)
+        (manager, created)
     }
 
     /// Seed the intent of a change routed before intents existed (an older ledger): the
@@ -2603,34 +2637,90 @@ impl NmkState {
         Ok(self.record_decision(change_id, question, NmkDecisionKind::Question, None))
     }
 
-    /// Track a question already shown by its N, e.g. repeating an open c4 question -> same d1.
-    pub fn ask_local(
+    /// Register `actor`'s product question for the user (`ask-user`): one plain line, its
+    /// choices and the recommended one; repeating the same pending question returns it.
+    /// Example: ("n-a", "导出要不要 Excel？", ["只要 CSV", "CSV 和 Excel"], Some("只要 CSV")) ->
+    /// ("d7", true); the same again -> ("d7", false).
+    pub fn ask_user(
         &mut self,
         actor: &str,
-        change_id: &str,
         question: &str,
+        options: Vec<String>,
+        recommend: Option<String>,
     ) -> Result<(String, bool), String> {
         require_text(question)?;
-        let change = self.changes.get(change_id).ok_or("Unknown change")?;
-        change.refuse_cancelled(change_id)?;
-        if change.source_n != actor {
-            return Err(
-                "Only the source N may register its own question; K must supply --plan PLAN".into(),
-            );
+        let question = question.trim();
+        if question.contains('\n') {
+            return Err("ask-user takes one line: the phenomenon in plain words; put the choices in --option".into());
+        }
+        let options: Vec<String> = options
+            .iter()
+            .map(|option| option.trim().to_owned())
+            .filter(|option| !option.is_empty())
+            .collect();
+        let recommend = recommend.map(|choice| choice.trim().to_owned());
+        if let Some(choice) = &recommend
+            && !options.is_empty()
+            && !options.contains(choice)
+        {
+            return Err(format!(
+                "--recommend {choice:?} is not one of the --option values"
+            ));
         }
         if let Some((id, _)) = self.decisions.iter().find(|(_, d)| {
-            d.kind == NmkDecisionKind::LocalQuestion
-                && d.change_id == change_id
+            d.kind == NmkDecisionKind::User
                 && d.source_n == actor
+                && d.manager.is_empty()
                 && d.question == question
                 && d.pending()
         }) {
             return Ok((id.clone(), false));
         }
-        Ok((
-            self.record_decision(change_id, question, NmkDecisionKind::LocalQuestion, None),
-            true,
-        ))
+        let id = next_id(&self.decisions, "d");
+        self.decisions.insert(
+            id.clone(),
+            NmkDecision {
+                source_n: actor.to_owned(),
+                manager: String::new(),
+                worker: None,
+                worker_plan: None,
+                change_id: String::new(),
+                question: question.to_owned(),
+                answer: None,
+                withdrawal_reason: None,
+                kind: NmkDecisionKind::User,
+                waits_for: Vec::new(),
+                at: crate::file_sink::now_ms(),
+                options,
+                recommend,
+            },
+        );
+        Ok((id, true))
+    }
+
+    /// Relay M's `block --user` on `change_id` as a question to the change's N: what only
+    /// the user can do, e.g. ("m1", "c15", "接上测试设备") -> "d9"; the same pending relay again
+    /// returns it.
+    pub fn ask_user_for_manager(
+        &mut self,
+        manager: &str,
+        change_id: &str,
+        reason: &str,
+    ) -> Result<String, String> {
+        require_text(reason)?;
+        let reason = reason.trim();
+        let change = self.change_of_manager(manager, change_id)?;
+        change.refuse_cancelled(change_id)?;
+        if let Some((id, _)) = self.decisions.iter().find(|(_, d)| {
+            d.kind == NmkDecisionKind::User
+                && d.change_id == change_id
+                && d.manager == manager
+                && d.question == reason
+                && d.pending()
+        }) {
+            return Ok(id.clone());
+        }
+        Ok(self.record_decision(change_id, reason, NmkDecisionKind::User, None))
     }
 
     /// Keep a worker's execution question before notifying M. Example: retrying the same question returns q1.
@@ -2711,45 +2801,6 @@ impl NmkState {
         Ok(true)
     }
 
-    /// A worker can ask its own source N on the current plan. Example: K1/c1/0 -> c1's N.
-    pub fn ask_source(
-        &mut self,
-        worker: &str,
-        change_id: &str,
-        question: &str,
-        plan: u64,
-    ) -> Result<(String, bool), String> {
-        require_text(question)?;
-        let change = self.changes.get(change_id).ok_or("Unknown change")?;
-        change.refuse_cancelled(change_id)?;
-        if !change.workers.contains(worker) {
-            return Err("Only a worker assigned to this change may ask its source N".into());
-        }
-        change.check_worker_plan(change_id, worker, Some(plan))?;
-        if !self.current_worker_decision(change_id, worker, plan) {
-            return Err("Ask the source N only while this assignment is open".into());
-        }
-        self.require_active(worker, change_id)?;
-        if let Some((id, _)) = self.decisions.iter().find(|(_, decision)| {
-            decision.change_id == change_id
-                && decision.worker.as_deref() == Some(worker)
-                && decision.worker_plan == Some(plan)
-                && decision.question == question
-                && decision.withdrawal_reason.is_none()
-        }) {
-            return Ok((id.clone(), false));
-        }
-        Ok((
-            self.record_decision(
-                change_id,
-                question,
-                NmkDecisionKind::Question,
-                Some((worker, plan)),
-            ),
-            true,
-        ))
-    }
-
     /// Save a question after authorization. Example: no worker records an M decision.
     fn record_decision(
         &mut self,
@@ -2774,6 +2825,8 @@ impl NmkState {
                 kind,
                 waits_for: Vec::new(),
                 at: crate::file_sink::now_ms(),
+                options: Vec::new(),
+                recommend: None,
             },
         );
         id
@@ -2821,6 +2874,8 @@ impl NmkState {
                 kind: NmkDecisionKind::Report,
                 waits_for: Vec::new(),
                 at: crate::file_sink::now_ms(),
+                options: Vec::new(),
+                recommend: None,
             },
         );
         Ok((id, true))
@@ -2860,6 +2915,8 @@ impl NmkState {
                 kind: NmkDecisionKind::Request,
                 waits_for: Vec::new(),
                 at: crate::file_sink::now_ms(),
+                options: Vec::new(),
+                recommend: None,
             },
         );
         Ok((id, true))
@@ -2970,9 +3027,12 @@ impl NmkState {
     /// Example: ("m1", d1 escalated by m1) -> Ok; ("n-a", d2 asked by m1 of n-a) -> Err.
     pub fn may_withdraw(&self, actor: &str, decision_id: &str) -> Result<(), String> {
         let decision = self.decisions.get(decision_id).ok_or("Unknown decision")?;
-        if decision.kind == NmkDecisionKind::LocalQuestion {
-            if decision.source_n != actor {
-                return Err("Only its source N may withdraw a local question".into());
+        if decision.kind == NmkDecisionKind::User {
+            // The N that asked the user, or the M whose `block --user` it relays.
+            if decision.source_n != actor && decision.manager != actor {
+                return Err(
+                    "Only the N that asks the user (or the M it relays) may withdraw it".into(),
+                );
             }
         } else if decision.manager != actor
             && !(decision.worker_plan.is_some() && decision.worker.as_deref() == Some(actor))

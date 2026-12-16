@@ -221,7 +221,7 @@ fn retry_note(moved: &SpecMove, change: &str, round: u64) -> String {
         "有了新提交（例如 pull 进了别人的改动）"
     };
     format!(
-        "[目标分支已变化] 本地 {target} {how}：{} -> {}。{change} 第 {round} 轮交付的试用目录还基于旧的 {target}，需要重新试用：gsdv 正按新的 {target} 重建试用目录，重建完告诉用户重新试用；合不进新的 {target} 时 gsdv 会撤回这一轮、派回 K，那时不用验收。",
+        "[目标分支已变化] 本地 {target} {how}：{} -> {}。{change} 第 {round} 轮交付的试用目录还基于旧的 {target}，需要重新试用：gsdv 正按新的 {target} 重建试用目录，重建完再验收；合不进新的 {target} 时 gsdv 会撤回这一轮、派回 K，那时不用验收。",
         short(&moved.old),
         short(&moved.new),
     )

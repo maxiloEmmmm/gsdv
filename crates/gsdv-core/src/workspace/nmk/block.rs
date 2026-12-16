@@ -1,36 +1,36 @@
 //! Generic block items in the runtime: produce or refresh one, drop it when its action
-//! succeeds, and redo the held action once when the user continues (a click on [Continue]
-//! or `done` in the change's N). gsdv continues one by itself only on an event the block is
-//! structurally tied to: the last change or decision it waits for (K's `depend`, M's `block
-//! --wait`) landed, was answered or withdrawn (O-53), a prerequisite of the change's part
-//! completed (Land and Suite holds, G4=b / O-16). M's `block --user` is the user's to release.
+//! succeeds, and redo the held action once when the change's N continues it (`gsdv nmk
+//! continue CHANGE`). gsdv continues one by itself only on an event the block is structurally
+//! tied to: the last change or decision it waits for (K's `depend`, M's `block --wait`, M's
+//! `block --user`, which waits for the user's answer to its relayed question) landed, was
+//! answered or withdrawn (O-53), a prerequisite of the change's part completed (Land and Suite
+//! holds, G4=b / O-16). A hold that waits for nothing is in the N's inbox, never the user's.
 use super::*;
 use crate::nmk_block::{BlockedAction, Blocks, WaitTarget};
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::NmkRole;
+use crate::nmk_socket::Reply;
 use serde_json::json;
 
-/// How a hold's targets and user flag are written; [`WorkspaceRuntime::nmk_hold_waiting`] is
-/// the one writer.
+/// How a hold's targets are written; [`WorkspaceRuntime::nmk_hold_waiting`] is the one writer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum HoldWait {
     /// gsdv's own hold (a refused landing, a worktree failure): what the item has stays,
     /// except a wait that is spent (all done, the action redone and held again): it is dropped
-    /// and the hold is the user's.
+    /// and the hold is in the N's inbox.
     Keep,
     /// M's `block` (also `block --hold` on gsdv's own hold): the hold is replaced wholly, e.g.
-    /// Set([c11, c13], false) or Set([], true) for `--user`.
-    Set(Vec<WaitTarget>, bool),
-    /// K's `depend`: one more target for the same held work (a repeat is ignored), and the
-    /// hold is no longer the user's, e.g. Add(c7).
+    /// Set([c11, c13]) or Set([d9]) for `--user` (its relayed question).
+    Set(Vec<WaitTarget>),
+    /// K's `depend`: one more target for the same held work (a repeat is ignored), e.g. Add(c7).
     Add(WaitTarget),
 }
 
 impl WorkspaceRuntime {
     /// Hold `action` of a change with a reason, or refresh the reason of its item; a new
     /// item tells the change's N. Returns true when it is new.
-    /// Example: c84 landing refused by src/a.rs -> item in the N's pending list.
+    /// Example: c84 landing refused by src/a.rs -> item in the N's inbox.
     pub(super) fn nmk_hold(
         &mut self,
         index: usize,
@@ -41,11 +41,10 @@ impl WorkspaceRuntime {
         self.nmk_hold_waiting(index, change_id, action, reason, HoldWait::Keep)
     }
 
-    /// [`Self::nmk_hold`] for M's `block` and K's `depend`: the one writer of `waits_for` and
-    /// `user` (see [`HoldWait`]). The N is told how the hold is settled (O-61)
-    /// when it is new, starts waiting (it leaves the pending list there) or stops waiting (now
-    /// a pending item there): a decision where it is answered, a change when it lands, the
-    /// user's action. Returns true when it is new.
+    /// [`Self::nmk_hold`] for M's `block` and K's `depend`: the one writer of `waits_for` (see
+    /// [`HoldWait`]). The N is told how the hold is settled (O-61) when it is new, starts
+    /// waiting (it leaves its inbox) or stops waiting (now in its inbox): a decision where it is
+    /// answered, a change when it lands. Returns true when it is new.
     /// Example: k3 `depend d28` on c34 -> api N hears "等 d28：去 orbit-api / api / task-due 的 N 答复…".
     pub(super) fn nmk_hold_waiting(
         &mut self,
@@ -81,16 +80,8 @@ impl WorkspaceRuntime {
                         block.waits_for.clear();
                     }
                 }
-                HoldWait::Set(targets, user) => {
-                    block.user = user;
-                    block.waits_for = targets;
-                }
+                HoldWait::Set(targets) => block.waits_for = targets,
                 HoldWait::Add(target) => {
-                    // A user hold starts a list of its own.
-                    if block.user {
-                        block.waits_for.clear();
-                    }
-                    block.user = false;
                     if !block.waits_for.contains(&target) {
                         block.waits_for.push(target);
                     }
@@ -103,9 +94,9 @@ impl WorkspaceRuntime {
             _ => change.source_n.clone(),
         };
         let state = &self.slots[index].data.nmk;
-        // A hold that waits for nothing is an item awaiting the user: its notice is the one
-        // its startup backlog also carries.
-        let (label, notice, id, waits, user) = state.changes[change_id]
+        // A hold that waits for nothing is an inbox item: its notice is the one its startup
+        // backlog also carries.
+        let (label, notice, id, waits) = state.changes[change_id]
             .blocks
             .held(&action)
             .map(|block| {
@@ -114,7 +105,7 @@ impl WorkspaceRuntime {
                     .waits_for
                     .is_empty()
                     .then(|| crate::nmk_digest::hold_entry(change_id, block, state));
-                (label, notice, block.id, block.waits_for.clone(), block.user)
+                (label, notice, block.id, block.waits_for.clone())
             })
             .unwrap_or_default();
         // Back from a spent wait the first line may read as before (the N read it already):
@@ -123,14 +114,14 @@ impl WorkspaceRuntime {
             (Some(entry), Some(waited)) if kept => Some(MailEntry::new(
                 None,
                 format!(
-                    "{waited} 已完成，gsdv 重做了一次，仍被挡，回到你的待处理项：\n{}",
+                    "{waited} 已完成，gsdv 重做了一次，仍被挡，回到你的信箱：\n{}",
                     entry.text
                 ),
             )),
             (notice, _) => notice,
         };
-        // A waiting hold turned into the user's is a new pending item for the N; a pending one
-        // that starts waiting leaves its list, and the N hears how it is settled now.
+        // A waiting hold that stops waiting is a new inbox item for the N; one that starts
+        // waiting leaves its inbox, and the N hears how it is settled now.
         let tell = fresh || was_waiting != !waits.is_empty();
         // A continued action that is held again has had its one try.
         if let Some(view) = self.nmk_view_mut(&path) {
@@ -140,7 +131,7 @@ impl WorkspaceRuntime {
             &path,
             NmkEvent::Block,
             json!({"change": change_id, "action": action, "reason": reason, "new": fresh,
-                "waits_for": waits, "user": user}),
+                "waits_for": waits}),
         );
         self.mark_workspace_store_dirty();
         self.mark_nmk_topology_dirty(index);
@@ -154,10 +145,10 @@ impl WorkspaceRuntime {
         fresh
     }
 
-    /// How the N of a hold that waits for changes or decisions tells the user it is settled
-    /// (O-61); a hold that waits for nothing is told by [`crate::nmk_digest::hold_entry`]. A
-    /// hold on decisions is answered where each decision lives (here, or the N it was requested
-    /// from), one on changes goes on once they land, by itself when the last one is done.
+    /// How a hold that waits for changes or decisions is settled, for its N (O-61); a hold
+    /// that waits for nothing is told by [`crate::nmk_digest::hold_entry`]. A hold on decisions
+    /// goes on once each is answered where it lives (here, or the N it was requested from), one
+    /// on changes once they land, by itself when the last one is done.
     /// Example: [d28] requested from the bftc task N -> "等 d28：去 orbit-api / api / task-due
     /// （orbit-api#cmyr/bftc）的 N 答复 …"; [c11, c13] -> "等 c11、c13：c11 合入目标分支；c13 …";
     /// c12's Suite hold on [c2] -> "等 c2 合入：c2 合入目标分支时 gsdv 重做一次 c12 的 Suite …".
@@ -178,16 +169,13 @@ impl WorkspaceRuntime {
             // Never waits for changes or decisions: only an intent written in the spec releases it.
             BlockedAction::Route { .. } => ("it".to_owned(), format!("把 {change_id} 交给 M")),
         };
-        // Held again after its redo, gsdv's own hold comes back to the pending list.
+        // Held again after its redo, gsdv's own hold comes back to the inbox.
         let again = match action {
             BlockedAction::Work { .. } => "",
-            _ => "；仍被挡就带着新原因回到你的待处理项",
+            _ => "；仍被挡就带着新原因回到你的信箱",
         };
-        // A waiting hold is not an item awaiting the user: no [Continue], and `done` passes
-        // over it.
-        let skip = format!(
-            "It is not in your pending list, it has no [Continue], and `done` here does not touch it: {who} goes on by itself once that is done."
-        );
+        // A waiting hold is nothing to handle: it goes on by itself.
+        let skip = format!("Nothing to do for it: {who} goes on by itself once that is done.");
         match waits {
             [WaitTarget::Decision(id)] => {
                 let place = self.nmk_decision_place(index, source, id);
@@ -196,19 +184,19 @@ impl WorkspaceRuntime {
                     _ => ("", "如此"),
                 };
                 format!(
-                    "等 {id}：{place}。用户在那里答复、输入 done 发出后，gsdv 自动{release}{with}；{id} 被撤回时同样{same}{again}。Tell the user exactly this. {skip}"
+                    "等 {id}：{place}。答复后 gsdv 自动{release}{with}；{id} 被撤回时同样{same}{again}。{skip}"
                 )
             }
-            [WaitTarget::Change(id)] => format!(
-                "等 {id} 合入：{id} 合入目标分支时 gsdv 自动{release}{again}。Tell the user. {skip}"
-            ),
+            [WaitTarget::Change(id)] => {
+                format!("等 {id} 合入：{id} 合入目标分支时 gsdv 自动{release}{again}。{skip}")
+            }
             many => {
                 let parts: Vec<String> = many
                     .iter()
                     .map(|target| match target {
                         WaitTarget::Change(id) => format!("{id} 合入目标分支"),
                         WaitTarget::Decision(id) => format!(
-                            "{id} {}、输入 done 发出（或被撤回）",
+                            "{id} {}（或被撤回）",
                             self.nmk_decision_place(index, source, id)
                         ),
                     })
@@ -218,7 +206,7 @@ impl WorkspaceRuntime {
                     _ => format!("{release}{again}"),
                 };
                 format!(
-                    "等 {}：{}。全部完成时 gsdv 自动{then}；完成一项只更新这一条。Tell the user exactly this. {skip}",
+                    "等 {}：{}。全部完成时 gsdv 自动{then}；完成一项只更新这一条。{skip}",
                     crate::nmk_block::wait_ids(many),
                     parts.join("；")
                 )
@@ -226,9 +214,9 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Where the user answers decision `id` for the N `source` (O-61).
-    /// Example: d28 of the bftc task N -> "去 orbit-api / api / task-due（orbit-api#cmyr/bftc）
-    /// 的 N 答复"; a decision of `source` itself -> "就在你这里答复（你的待确认项 d28）".
+    /// Where decision `id` is answered, for the N `source` (O-61).
+    /// Example: d28 of the bftc task N -> "由 orbit-api / api / task-due（orbit-api#cmyr/bftc）
+    /// 的 N 答复"; a decision of `source` itself -> "由你答复（你信箱里的 d28）".
     fn nmk_decision_place(&self, index: usize, source: &str, id: &str) -> String {
         let owner = self.slots[index]
             .data
@@ -237,15 +225,15 @@ impl WorkspaceRuntime {
             .get(id)
             .map(|decision| decision.source_n.as_str());
         match owner {
-            Some(owner) if owner == source => format!("就在你这里答复（你的待确认项 {id}）"),
+            Some(owner) if owner == source => format!("由你答复（你信箱里的 {id}）"),
             Some(owner) => match self.nmk_requirement(index, owner) {
                 Some(node) if !node.spec_id.is_empty() => {
-                    format!("去 {}（{}）的 N 答复", node.path, node.spec_id)
+                    format!("由 {}（{}）的 N 答复", node.path, node.spec_id)
                 }
-                Some(node) => format!("去 {} 的 N 答复", node.path),
-                None => format!("去 {owner} 答复"),
+                Some(node) => format!("由 {} 的 N 答复", node.path),
+                None => format!("由 {owner} 答复"),
             },
-            None => "去提出它的 N 那里答复".to_owned(),
+            None => "由提出它的 N 答复".to_owned(),
         }
     }
 
@@ -278,42 +266,52 @@ impl WorkspaceRuntime {
         true
     }
 
-    /// The user continues one item: its action is redone once. Landing and Suite items stay
-    /// until that try finishes (refreshed when still held, gone when it went through); M's
-    /// hold on work is released, since gsdv cannot tell what it waited for.
-    /// Example: c84 landing item continued -> the lane tries c84 again.
-    pub(super) fn nmk_continue(
+    /// The change's N continues its holds that wait for nothing (`gsdv nmk continue CHANGE`):
+    /// each action is redone once, then the released Ks resume together, so one released K
+    /// never takes the worktree of another K released by the same call (O-47). Landing and
+    /// Suite items stay until that try finishes (refreshed when still held, gone when it went
+    /// through). Example: n-a `continue c84` with its landing held -> the lane tries c84 again.
+    pub(super) fn nmk_continue_by_n(
         &mut self,
         index: usize,
+        actor: &str,
         change_id: &str,
-        id: u64,
-    ) -> Result<String, String> {
-        let result = self.nmk_redo(index, change_id, id, None);
-        self.nmk_resume_workers(index);
-        result
-    }
-
-    /// The user continues several items at once (`done`): each is redone once, then the
-    /// released Ks resume together, so one released K never takes the worktree of another K
-    /// released by the same batch (O-47). Example: [c21 k1, c22 k5] -> both unheld, then resumed.
-    pub(super) fn nmk_continue_all(
-        &mut self,
-        index: usize,
-        held: Vec<(String, u64)>,
-    ) -> Vec<(String, Result<String, String>)> {
-        let results = held
-            .into_iter()
-            .map(|(change, id)| {
-                let result = self.nmk_redo(index, &change, id, None);
-                (change, result)
+    ) -> Reply {
+        let state = &self.slots[index].data.nmk;
+        let change = state.changes.get(change_id).ok_or("Unknown change")?;
+        if change.source_n != actor {
+            return Err(format!(
+                "{change_id} belongs to {}: only its N continues it",
+                change.source_n
+            ));
+        }
+        let held: Vec<u64> = change
+            .blocks
+            .iter()
+            .filter(|block| {
+                block.waits_for.is_empty() && !matches!(block.action, BlockedAction::Route { .. })
             })
+            .map(|block| block.id)
             .collect();
+        if held.is_empty() {
+            return Err(format!(
+                "{change_id} has nothing held that waits for you: holds waiting for changes or decisions go on by themselves"
+            ));
+        }
+        let mut continued = Vec::new();
+        let mut errors = Vec::new();
+        for id in held {
+            match self.nmk_redo(index, change_id, id, None) {
+                Ok(label) => continued.push(label),
+                Err(error) => errors.push(error),
+            }
+        }
         self.nmk_resume_workers(index);
-        results
+        Ok(json!({"change_id": change_id, "continued": continued, "errors": errors}))
     }
 
-    /// Redo a held action once: `auto` is None for the user's [Continue] / `done` (journal
-    /// `continue`), or the event gsdv continued it on (journal `auto_continue`).
+    /// Redo a held action once: `auto` is None for the N's `continue` (journal `continue`), or
+    /// the event gsdv continued it on (journal `auto_continue`).
     /// Example: (c8, 7313, Some("c7 landed")) -> k3 hears "gsdv released the hold on c8 …".
     fn nmk_redo(
         &mut self,
@@ -392,7 +390,7 @@ impl WorkspaceRuntime {
                 self.nmk_unhold(index, change_id, &block.action);
                 let text = match auto {
                     None => format!(
-                        "The user released the hold on {change_id} ({reason}). Continue the work."
+                        "The N released the hold on {change_id} ({reason}). Continue the work."
                     ),
                     Some(why) => format!(
                         "gsdv released the hold on {change_id} ({reason}): {why}. Continue the work."
@@ -472,7 +470,7 @@ impl WorkspaceRuntime {
     /// for; gsdv's own held action is redone); one that waits for `target` among others still
     /// open is only refreshed (`wait_done`, its label shows what is left), so nobody is told.
     /// A pending decision whose N waited for `target` is refreshed the same way; with all done it
-    /// is back in the user's list and its N reads it once more with the outcomes. Released Ks
+    /// is back in its N's inbox and the N reads it once more with the outcomes. Released Ks
     /// resume together.
     /// Example: c11 landed, k5 waits for [c11, c13] -> label 「…（还剩 c13）」; then c13 landed ->
     /// k5 hears "gsdv released the hold on c15 (等 c11、c13 合入): c13 landed. …"; d46 answered,
@@ -499,7 +497,7 @@ impl WorkspaceRuntime {
                 }
             }
         }
-        // Decisions back in the user's list, as (decision, its N).
+        // Decisions back in their N's inbox, as (decision, its N).
         let mut returned = Vec::new();
         for (id, decision) in &state.decisions {
             if !decision.waits_for.contains(target) || !state.decision_pending(decision) {
@@ -598,7 +596,7 @@ impl WorkspaceRuntime {
         self.nmk_release_target(index, &target, why);
     }
 
-    /// A decision was settled (answered by the user's `done`, or withdrawn): it is done for every
+    /// A decision was settled (answered, or withdrawn): it is done for every
     /// hold that waits for it (`depend dX`, M's `block … 等 dX`, O-53), in the same step. Its
     /// answer joins the plan basis of each held K now (O-58); a K released by it, or later by
     /// the last thing it waits for, reads the answer (or the withdrawal) in its release note,
@@ -666,30 +664,5 @@ impl WorkspaceRuntime {
         if recorded {
             self.mark_workspace_store_dirty();
         }
-    }
-
-    /// Continue the item the user clicked, e.g. [Continue] on "c84 合入被挡".
-    pub(super) fn nmk_continue_clicked(&mut self, path: &Path, change_id: &str, id: u64) {
-        let Some(index) = self
-            .slots
-            .iter()
-            .map(|slot| &slot.data)
-            .position(|w| w.path == path)
-        else {
-            return;
-        };
-        if self.slots[index].data.nmk.environment_pause.is_some()
-            || *self.workspace_store_paused.borrow()
-        {
-            self.push_toast(
-                "NMK is paused; resume it before continuing",
-                ToastLevel::Warning,
-            );
-            return;
-        }
-        if let Err(error) = self.nmk_continue(index, change_id, id) {
-            self.push_toast(error, ToastLevel::Warning);
-        }
-        self.mark_render_dirty();
     }
 }

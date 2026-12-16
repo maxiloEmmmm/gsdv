@@ -1,14 +1,14 @@
 //! Generic block items: gsdv does not interpret why something is held, it only records
 //! which action of which change is held, the reason text, and redoes that action once when
-//! the user continues (a click on [Continue] or `done` in the change's N).
+//! the change's N continues it (`gsdv nmk continue CHANGE`).
 //!
 //! Sources: a landing refused by uncommitted edits or another checked-out branch, a Suite
 //! run without valid evidence, M's `block`, a K that never connected after its launch. None
 //! of them is released by itself, except the last once that K's session registers, and a hold
 //! that waits for changes or decisions (K's `depend`, M's `block --wait`): once every one of
-//! them landed, or was answered or withdrawn (O-53). M's `block` is one or the other: it
-//! waits for targets given as arguments, or it is `--user` and its reason is what the user
-//! must do. The reason is text for people; gsdv never reads IDs out of it.
+//! them landed, or was answered or withdrawn (O-53). M's `block` always waits: for targets given
+//! as arguments, or with `--user` for the answer to the question gsdv relays to the user
+//! through the change's N. The reason is text for people; gsdv never reads IDs out of it.
 //!
 //! One wait mechanism serves three kinds of items: a K's or M's held work, gsdv's own holds
 //! (M attaches waits with `block CHANGE --hold …`; gsdv redoes the action once all are done)
@@ -38,7 +38,7 @@ pub enum BlockedAction {
         agent: String,
     },
     /// The submitted change has no intent, so gsdv gave it to no M (`manager == ""`). One
-    /// pending item per anchor, in the anchor's N; no [Continue]: only a spec load that
+    /// inbox item per anchor, in the anchor's N; only a spec load that
     /// resolves the intent releases it to that intent's M. Written by the hold path, removed
     /// only by [`crate::nmk_model::NmkState::release_route`]. Stored as
     /// `{"route":{"anchor":"shop-web#p003","n":"n-shop-web-p003"}}`.
@@ -50,11 +50,11 @@ pub enum BlockedAction {
     },
 }
 
-/// One block item on a change, shown in its N's pending list with [Continue] unless it waits
-/// for changes or decisions.
+/// One block item on a change, in its N's inbox (the N continues it) unless it waits for
+/// changes or decisions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkBlock {
-    /// Stable identity for clicks and `done`; kept while the reason is updated, e.g. 7313.
+    /// Stable identity; kept while the reason is updated, e.g. 7313.
     pub id: u64,
     /// What is held.
     pub action: BlockedAction,
@@ -66,13 +66,9 @@ pub struct NmkBlock {
     /// Every target this hold was given (`depend`, M's `block --wait`, O-25 / O-53); it never
     /// shrinks while the hold lives. Which are done is read from the ledger (a change landed,
     /// a decision answered or withdrawn); gsdv continues the hold once by itself when all are,
-    /// e.g. [Change("c11"), Change("c13")]; empty for holds the user releases.
+    /// e.g. [Change("c11"), Change("c13")]; empty for holds its N continues.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits_for: Vec<WaitTarget>,
-    /// M's `block --user`: the reason is what the user must do and only the user releases
-    /// it ([Continue] / `done`), e.g. true for "接上测试设备"; a user hold waits for nothing.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub user: bool,
 }
 
 /// What a hold waits for: a change to land or a decision to be settled (O-53). The ledger
@@ -82,8 +78,8 @@ pub struct NmkBlock {
 pub enum WaitTarget {
     /// A change; it leaves the hold's list when it lands, e.g. Change("c7").
     Change(String),
-    /// A decision of an N; it leaves the hold's list once the user sent its answer, or once
-    /// it is withdrawn, e.g. Decision("d24").
+    /// A decision of an N; it leaves the hold's list once it is answered or withdrawn, e.g.
+    /// Decision("d24").
     Decision(String),
 }
 
@@ -126,7 +122,6 @@ impl Blocks for Vec<NmkBlock> {
             reason: reason.to_owned(),
             since: now,
             waits_for: Vec::new(),
-            user: false,
         });
         true
     }
@@ -292,14 +287,14 @@ pub fn wait_reason(targets: &[WaitTarget]) -> String {
 
 impl NmkBlock {
     /// The targets not done yet, read from the ledger (a change not landed, a decision neither
-    /// answered nor withdrawn). Example: [c11, c13] with c11 landed -> [c13]; a user hold -> [].
+    /// answered nor withdrawn). Example: [c11, c13] with c11 landed -> [c13]; no waits -> [].
     pub fn left(&self, state: &NmkState) -> Vec<WaitTarget> {
         left(&self.waits_for, state)
     }
 
     /// gsdv's own hold (Land / Suite) whose waits are all done: gsdv redoes its action (the
     /// release did, or the next resume after a restart does) and the hold no longer stops it;
-    /// held again, it becomes the user's. Example: Suite waiting for [c2], c2 landed -> true;
+    /// held again, it is back in its N's inbox. Example: Suite waiting for [c2], c2 landed -> true;
     /// c2 still open, or no waits -> false.
     pub fn spent(&self, state: &NmkState) -> bool {
         !self.waits_for.is_empty() && self.left(state).is_empty()
@@ -312,18 +307,17 @@ impl NmkBlock {
         !self.left(state).is_empty()
     }
 
-    /// One-line label for pending lists, trees and cards. Examples: Land -> "c84 合入被挡：
+    /// One-line label for inboxes, trees and cards. Examples: Land -> "c84 合入被挡：
     /// uncommitted edits touch src/a.rs"; k5 waiting for [c11, c13] after c11 landed -> "c15 k5
-    /// 等 c11、c13 合入（还剩 c13）：外壳已完成"; k5 held with `--user` -> "c15 k5 需要你：接上测试设备";
-    /// a Suite hold waiting for c2 -> "c12 Suite 等 c2 合入：gate Suite produced no valid …";
+    /// 等 c11、c13 合入（还剩 c13）：外壳已完成"; a Suite hold waiting for c2 -> "c12 Suite 等 c2 合入：gate Suite produced no valid …";
     /// c8 without an intent under shop-web#p003 -> "c8 等意图（shop-web#p003）".
     pub fn label(&self, change: &str, state: &NmkState) -> String {
         // Waiting for an intent has no reason text: the anchor says where it is written.
         if let BlockedAction::Route { anchor, .. } = &self.action {
             return format!("{change} 等意图（{anchor}）");
         }
-        // A wait or the user's action already says what holds it.
-        if self.user || !self.waits_for.is_empty() {
+        // A wait already says what holds it.
+        if !self.waits_for.is_empty() {
             let what = match &self.action {
                 BlockedAction::Work { agent } => agent.clone(),
                 BlockedAction::Land => "合入".to_owned(),
@@ -344,15 +338,11 @@ impl NmkBlock {
     }
 
     /// First line of the reason, led by what holds it (O-60), so a list cut short keeps the
-    /// IDs: 「需要你」 for a user hold, 「等 X」 for a waiting one with 「（还剩 Y）」 while some
-    /// targets are done and others not. Examples: [c11, c13] with c11 landed, "外壳已完成" ->
-    /// "等 c11、c13 合入（还剩 c13）：外壳已完成"; `depend d28` (no reason) -> "等 d28 答复"; user
-    /// "接上测试设备" -> "需要你：接上测试设备"; a Land hold -> its reason as is.
+    /// IDs: 「等 X」 for a waiting one with 「（还剩 Y）」 while some targets are done and others
+    /// not. Examples: [c11, c13] with c11 landed, "外壳已完成" -> "等 c11、c13 合入（还剩 c13）：
+    /// 外壳已完成"; `depend d28` (no reason) -> "等 d28 答复"; a Land hold -> its reason as is.
     pub fn reason_line(&self, state: &NmkState) -> String {
         let line = self.reason.lines().next().unwrap_or_default();
-        if self.user {
-            return format!("需要你：{line}");
-        }
         if self.waits_for.is_empty() {
             return line.to_owned();
         }

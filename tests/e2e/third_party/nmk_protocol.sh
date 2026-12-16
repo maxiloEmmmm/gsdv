@@ -3,43 +3,43 @@
 # (no desktop window): restart summary, digests, await, deterministic routing, K<->K CC,
 # worktree cap, repeat breaker, process cleanup, user pause and the disk guard, halt keeping
 # its caller until the turn ends, every resume restarting open work, the offline N catch-up
-# digest, session providers, project-owned build settings, and holding a K's worktree until a verdict.
+# digest, session providers, project-owned build settings. Every N command takes effect at once.
 # Each change has a branch. Delivery runs its Suite gate before joining the trial worktree;
-# the gate is in the ledger before it runs and a repeated result is a duplicate. Held work
-# (landing, Suite environment, M's block) becomes a block item the user continues once.
+# the gate is in the ledger before it runs and a repeated result is a duplicate. A development
+# delivery whose gate passed is accepted by gsdv (journal `auto_accept`, the N reads one
+# 「[自动验收]」 line) and squashed into trunk; a smoke delivery reaches the N, whose accept takes
+# effect at once. `await` keeps a delivery in the trial worktree until M reviews it. Held work
+# (landing, Suite environment, M's block) is in its N's inbox; the N retries it with `continue`.
 # Round blocks (a separate gsdv; NMK_PROTOCOL_ONLY=blocks) covers the lane with block items.
-# A confirmed acceptance squashes that branch into trunk. Returns remove only their own
-# delivery. Overlaps with a pending delivery wait, while conflicts with trunk go back to K.
+# A trunk commit that conflicts with a delivery in the trial worktree returns it to its K
+# (signed by gsdv); a failed squash of an accepted change returns it too.
 # Worktrees, trial and landing preserve bytes under hostile Git config and attributes.
 # During startup the status line shows the Git checks and agents wait. First starts journal
 # the real provider. A question withdrawn before N sees it leaves no message in its inbox.
 # Round seven (a separate gsdv first; NMK_PROTOCOL_ONLY=round7 stops after it): only a
-# step's N submits development and gets the delivery back; `--node` is refused; notify
-# reaches only running descendants; a step N gets its open change and question on opening.
+# step's N submits development and its delivery is accepted for it; `--node` is refused;
+# notify reaches only running descendants; a step N gets its open change and question on opening.
 # Round eight (inside the same separate gsdv): M reports a defect in another step to that
-# step's N, which gets it once on opening, submits its own fix and answers M.
+# step's N, which gets it once on opening, submits its own fix and answers M at once.
 # Round nine (v2 batch 4, same gsdv): a development submit reaches M with a bounded K portrait
 # (Ks of the step first, in-flight overlaps, paths named in the step body); development
 # dispatch must name `--to K` or `--new`; smoke is still dispatched by gsdv directly.
-# Round seven also checks: Enter typed while N's turn runs does not open a user turn; a flat
-# the K launches with its per-role effort; M's `dispatch --provider` does not override the user's menu choice; spec
-# lint skips legacy verification lines and rejects step headings and IDs next to `.`.
+# Round seven also checks: the K launches with its per-role effort; M's `dispatch --provider`
+# does not override the user's menu choice; spec lint skips legacy verification lines and
+# rejects step headings and IDs next to `.`; a landing held by the user's uncommitted edit and
+# then by an invalid landing Suite goes on with the N's `continue`.
 # Round yield (a separate gsdv first; NMK_PROTOCOL_ONLY=yield runs only it, O-47): held idle Ks
 # give their worktree to a K that needs a slot and get it back, rebuilt from their branch.
 # Round decisions (a separate gsdv first; NMK_PROTOCOL_ONLY=decisions runs only it, O-53 / O-54):
-# Ks `depend` on a pending decision and go on with its answer once the user sends it (or its
-# withdrawal); each plan works from the spec commit recorded at its first dispatch. Orbit round 7:
+# Ks `depend` on a pending decision and go on with its answer once it is answered (or
+# withdrawn); each plan works from the spec commit recorded at its first dispatch. Orbit round 7:
 # the hold reads 「等 dX 答复」 and leads the overview rows (O-60), its N is told where dX is
 # answered (O-61), the step N and its K see the decisions already open above them (O-57). Round 7
-# decisions: a released answer joins the plan basis (show, edit notes, delivery note, O-58), and
-# `done` passes over holds that wait for a decision, and holds that wait are not in the N's block
-# list at all (they are not items awaiting the user). The main gsdv's
-# return re-dispatch is signed by gsdv and journaled as `redispatch` (O-67).
-# Step-starts also covers O-62 (a permission withdrawn before its N saw it is not delivered with
-# the withdrawal); the main gsdv covers `notify --to` (O-56).
-# NMK_PROTOCOL_ONLY=step-starts (round 7 only) also covers O-46's one-time submit permission,
-# its withdrawal told to the resumed N (O-51), a stopped N's terminal hint (O-52) and the N form
-# of `ask-n` (O-55).
+# decisions: a released answer joins the plan basis (show, edit notes, O-58); an amend takes
+# effect at once and leaves holds that wait for a decision alone.
+# Step-starts (NMK_PROTOCOL_ONLY=step-starts, round 7 only) covers start-steps' submit requests
+# (O-46), their withdrawal told to the resumed N (O-51, O-62), a stopped N's terminal hint (O-52)
+# and that an N's submits take effect at once whoever opened the turn.
 # NMK_PROTOCOL_ONLY also accepts worktree and landing to stop after the corresponding cases,
 # blocks to run only the round of block items, and main to run only the main gsdv.
 # Example: nmk_protocol.sh target/debug/gsdv
@@ -50,7 +50,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
-require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
@@ -101,7 +101,7 @@ def suite_limit(old_value, value)
 end
 
 # Terminal column of a text in a captured line; CJK and full-width characters take two cells.
-# Example: column("│c1 合入：x [Continue]", '[Continue]') -> 11.
+# Example: column("│c1 合入：x Progress", 'Progress') -> 11.
 def column(line, text)
   line[0, line.index(text)].each_char.sum do |char|
     code = char.ord
@@ -110,7 +110,7 @@ def column(line, text)
   end
 end
 
-# Click the first visible occurrence of a text, e.g. click_on('[Continue]').
+# Click the first visible occurrence of a text, e.g. click_on('Progress').
 def click_on(text, target = 'nmk:0.0')
   frame = until_true("visible #{text}") { screen = screen(target); screen if screen.include?(text) }
   row = frame.lines.index { |line| line.include?(text) }
@@ -196,7 +196,7 @@ end
 # Run `gsdv nmk` as an agent. Example: cli(m1, 'show').
 def cli(scope, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkWhy.args(args))
   abort "nmk #{args.join(' ')} as #{env['GSDV_AGENT_ID']} via #{env['GSDV_HOOK_ENDPOINT']}: #{err}" unless status.success?
   JSON.parse(out)
 end
@@ -204,7 +204,7 @@ end
 # Expect a rejection. Example: rejected(k1, 'tell goes', 'tell', 'm1', 'hi').
 def rejected(scope, reason, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  _, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
+  _, err, status = Open3.capture3(env, @binary, 'nmk', *NmkWhy.args(args))
   abort "#{args.join(' ')}: expected #{reason.inspect}, got #{err.inspect}" unless !status.success? && err.include?(reason)
 end
 
@@ -310,52 +310,22 @@ def reply_tab?(line, node)
   end
 end
 
-# Open the named N in the native reply viewport.
-def focus_reply_tab(label)
-  screen = until_true("reply tab missing for #{label}") do
-    text = screen('nmk:0.0')
-    text if text.lines.any? { |line| reply_tab?(line, label) }
-  end
-  row = screen.lines.index { |line| reply_tab?(line, label) }
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
-end
-
-# Confirm drafts in the N's terminal and wait for them to be applied before leaving.
-# Example: confirm_drafts('Keyboard', keyboard).
-def confirm_drafts(label, id, expect: nil, absent: nil)
-  until_true("#{id} drafts were not persisted") { registry.dig('drafts', id).to_a.any? }
-  focus_reply_tab(label)
-  shown('Pending · type done to send')
-  # Something the reply area must show before done, e.g. the block list heading.
-  shown(expect) if expect
-  # Something it must not show, e.g. a block list of holds that wait for a decision.
-  if absent
-    frame = screen('nmk:0.0')
-    abort "the reply area shows #{absent.inspect}:\n#{frame}" if frame.include?(absent)
-  end
-  receipts = count(id, '[NMK done]')
-  input = prefix(id) + '.stdin'
-  prior = File.size?(input).to_i
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
-  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
-  # gsdv runs `done` itself (O-35): the provider sees it typed and erased, never submitted.
-  until_true("#{id} did not see done typed and erased on its terminal") do
-    File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("done\x7f\x7f\x7f\x7f")
-  end
-  abort "#{id} received a submitted done" if File.binread(input).byteslice(prior..).include?("\r")
-  until_true("#{id} did not apply the drafts after done") { registry.dig('drafts', id).to_a.empty? }
-  # A later user turn starts after the provider receives this confirmation digest.
-  until_true("#{id} did not receive the confirmation receipt") { count(id, '[NMK done]') > receipts }
-  frame = screen('nmk:0.0')
-  key = frame.include?('Typing is paused') ? 'Escape' : 'F7'
-  tmux('send-keys', '-t', 'nmk:0.0', key)
-end
-
-# Draft a verdict and confirm it in the source N's reply tab. Example: verdict(n, 'return', 'c1', 1, 'Try again').
-def verdict(n, action, change, round, *feedback)
+# Run an N's verdict on a delivery; it takes effect at once (no draft, no `done`).
+# Example: act(n, 'accept', 'c3', 1) -> {"accepted" => true, …}.
+def act(n, action, change, round, *feedback)
   response = cli(n, action, change, round.to_s, *feedback)
-  abort "#{action} did not draft a verdict for #{change}: #{response}" unless response['pending']
-  confirm_drafts('Keyboard', n.fetch('GSDV_AGENT_ID'))
+  abort "#{action} did not take effect for #{change}: #{response}" if response['pending']
+  response
+end
+
+# Wait until gsdv accepted a delivery by itself (journal `auto_accept`) and its N read the line.
+# Example: auto_accepted('c4', leaf) -> the journal row.
+def auto_accepted(change, n, round = 1)
+  row = until_true("#{change} round #{round} was not accepted by gsdv", 60) do
+    journal.find { |r| r['ev'] == 'auto_accept' && r['change'] == change && r['round'] == round }
+  end
+  received(n, "[自动验收] #{change} 第 #{round} 轮", 60)
+  row
 end
 
 # Worktree folders on disk right now. Example: ["k1", "k2", "k3"].
@@ -559,42 +529,35 @@ def round7(tmp, binary)
     touch = "#{task_n}-eeeeee"
     swipe = "#{task_n}-gggggg"
     shipped = "#{task_n}-ffffff"
-    request = '用户指令：提交开发'
+    request = '开工：提交开发'
     tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
     node_menu('Mouse', 'Start scheduling')
     received(mouse, request)
     mn = identity(mouse)
-    # Start scheduling opens the N but the user has not typed there: a submit its permission does
-    # not cover is only a draft for the user's done (it creates no change).
-    silent_draft = lambda do |scope, *args|
-      reply = cli(scope, *args)
-      abort "#{args.join(' ')} of a silent N did not draft: #{reply}" unless reply['pending']
-      reply
-    end
+    # The user has not typed into the N: its submits take effect at once all the same.
     owned = ->(id) { registry.fetch('changes', {}).count { |_, c| c['source_n'] == id } }
     mouse_before = owned.(mouse)
-    silent_draft.(mn, 'submit', 'smoke', 'Different request')
-    abort 'a drafted smoke made a change' unless owned.(mouse) == mouse_before
+    smoke = cli(mn, 'submit', 'smoke', 'Different request')
+    abort "a smoke submit did not take effect: #{smoke}" if smoke['pending'] || !smoke['change_id']
+    until_true('the smoke change was not saved') { owned.(mouse) == mouse_before + 1 }
     change = cli(mn, 'submit', 'development', 'Mouse scrolling').fetch('change_id')
     received('m1', "submit #{change} development")
-    # The permission is used up: a second development submit is a draft too, not a second change.
-    silent_draft.(mn, 'submit', 'development', 'Duplicate')
-    abort 'the used permission made another change' unless owned.(mouse) == mouse_before + 1
-    # O-55: an N that copies K's `ask-n … --plan` form is told the N form, not "only a worker".
-    rejected(mn, '不带 --plan', 'ask-n', change, 'Which wheel step?', '--plan', '0')
+    until_true('the development change was not saved') { owned.(mouse) == mouse_before + 2 }
+    # `ask-n` is gone: an N asks the user with `ask-user` (one line, choices, its pick).
+    rejected(mn, 'ask-user QUESTION', 'ask-n', change, 'Which wheel step?')
+    asked = cli(mn, 'ask-user', '滚轮一格滚几行？', '--option', '1', '--option', '3', '--recommend', '3')
+    question = until_true('the question was not saved') { registry.dig('decisions', asked.fetch('decision_id')) }
+    abort "ask-user #{question}" unless question['kind'] == 'user' && question['options'] == %w[1 3] && question['recommend'] == '3'
+    cli(mn, 'withdraw', asked.fetch('decision_id'), '文档里写明了 3 行')
     node_menu('navigation', 'Start agent')
     tn = identity(task_n)
-    # Opened, not talked to: start-steps is a draft and starts nothing; the user's 开始全部 below
-    # is a user turn, where it runs at once.
-    silent_draft.(tn, 'start-steps')
-    abort "a drafted start-steps granted #{registry['submit_grants']}" unless (registry['submit_grants'] || {}).empty?
-    user_submit_turn('navigation', task_n, prompt: '开始全部')
+    # Nobody typed into the task N: start-steps takes effect at once.
     result = cli(tn, 'start-steps')
     abort "wrong Task start result #{result}" unless result.fetch('queued').sort == [touch, swipe].sort &&
       result.fetch('active').sort == [keyboard, mouse].sort && result.fetch('failed').empty?
     received(touch, request)
     received(swipe, request)
-    # O-46: each started step holds a one-time submit permission in the ledger, shown on the tree.
+    # O-46: each started step holds its start request in the ledger, shown on the tree.
     grants = -> { registry['submit_grants'] || {} }
     until_true('start-steps did not record the permissions') { grants.call.keys.sort == [swipe, touch].sort }
     abort "permission source #{grants.call}" unless grants.call.values.all? { |grant| grant['by'] == task_n }
@@ -615,11 +578,6 @@ def round7(tmp, binary)
     # Results go back to whoever started the work: the task N hears the change number once.
     touch_result = received(task_n, '[已提交] Touch（')
     abort "Touch's result #{touch_result}" unless touch_result.include?("已提交为 #{touch_change}（来自你的 start-steps）")
-    touch_before = owned.(touch)
-    silent_draft.(identity(touch), 'submit', 'development', 'Second change')
-    abort 'the used permission of Touch made another change' unless owned.(touch) == touch_before
-    # The result's digest was a gsdv turn of the task N: the user asks again in a turn of theirs.
-    user_submit_turn('navigation', task_n, prompt: '再开始全部')
     repeated = cli(tn, 'start-steps')
     abort "repeat queued duplicate work #{repeated}" unless repeated.fetch('queued').empty? &&
       repeated.fetch('active').sort == [touch, swipe, keyboard, mouse].sort
@@ -652,21 +610,11 @@ def round7(tmp, binary)
     tmux('send-keys', '-t', 'nmk:0.0', 'F7')
     until_true('the stopped pane did not close') { !screen('nmk:0.0').include?('Right-click → Start agent') }
     node_menu('Swipe', 'Start agent')
-    received(swipe, '[提交授权已作废]')
-    received(swipe, '用户停止了本 step 的 N')
-    # The user answers a provider approval in Swipe while a turn runs: Swipe is present from now
-    # on (its submit is judged, not drafted) and the turn stays gsdv's.
-    long_turn(swipe, 3)
-    File.write(prefix(swipe) + '.approval', '')
-    user_submit_turn('Swipe', swipe, prompt: 'Approve')
-    # The old 「任意一轮有效」 no longer holds: the refusal names the withdrawal and its reason,
-    # not "ask the user to say it again".
-    rejected(identity(swipe), '提交授权已作废', 'submit', 'development', 'Swipe gestures')
-    _, refusal, = Open3.capture3(identity(swipe).slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
-                                 @binary, 'nmk', 'submit', 'development', 'Swipe gestures')
-    abort "the refusal still suggests saying it again: #{refusal}" if refusal.include?('再发一条') || !refusal.include?('用户停止了本 step 的 N')
-    abort "the withdrawal note came twice: #{digests(swipe)}" unless count(swipe, '[提交授权已作废]') == 1
-    puts 'PASS O-51: a withdrawn permission reaches the resumed N once ([提交授权已作废] + reason); its submit is refused with the withdrawal, not "say it again"'
+    withdrawn = received(swipe, '[开工已撤回]')
+    abort "the withdrawal note #{withdrawn}" unless withdrawn.include?('用户停止了本 step 的 N') && !withdrawn.include?('和用户确认')
+    sleep 1
+    abort "the withdrawal note came twice: #{digests(swipe)}" unless count(swipe, '[开工已撤回]') == 1
+    puts 'PASS O-51: a withdrawn start reaches the resumed N once ([开工已撤回] + reason), with nothing to confirm'
     # The Quick actions grid truncates long captions to its column width.
     node_menu('navigation', 'Schedule all unfinished')
     until_true('Task menu resumed Swipe and sent again') { count(swipe, request) == 2 }
@@ -693,10 +641,10 @@ def round7(tmp, binary)
     File.delete(connect)
     abort "the permission went out before the Stop: #{digests(swipe).last}" unless count(swipe, request) == 2
     node_menu('Swipe', 'Start agent')
-    until_true('the withdrawal did not reach the restarted N') { count(swipe, '[提交授权已作废]') == 2 }
+    until_true('the withdrawal did not reach the restarted N') { count(swipe, '[开工已撤回]') == 2 }
     sleep 1.5
     abort "the withdrawn permission came with its withdrawal: #{digests(swipe).last}" unless count(swipe, request) == 2
-    puts 'PASS O-62: a permission withdrawn before its N saw it is dropped; the restarted N gets only [提交授权已作废]'
+    puts 'PASS O-62: a start withdrawn before its N saw it is dropped; the restarted N gets only [开工已撤回]'
     # The user's own grants (tree menu) report to nobody; the task N's results came once each.
     abort "task N results #{digests(task_n).grep(/\[(已|未)提交\]/)}" unless count(task_n, '[已提交] Touch（') == 1 && count(task_n, '[未提交] Swipe（') == 1
     puts 'PASS results: the task N got [已提交] Touch（…）已提交为 c… and [未提交] Swipe（…）once each; the user-granted withdrawals told it nothing'
@@ -714,7 +662,7 @@ def round7(tmp, binary)
     node_menu('Mouse', 'Start scheduling')
     until_true('explicit Step request delivered for an open change') { count(mouse, request) == 2 }
     puts 'PASS Step context submit, Task chat and context start, completed-only stop'
-    puts 'PASS O-46: start-steps records one-time permissions that survive a following digest; a submit uses one up; the user Stop revokes it'
+    puts 'PASS O-46: start-steps records start requests that survive a following digest; a submit uses one up; the user Stop revokes it; every submit and start-steps takes effect at once'
     tmux('kill-session', '-t', 'nmk')
     return
   end
@@ -778,22 +726,7 @@ def round7(tmp, binary)
   rejected(pn, '开发变更由 step 的 N 提交', 'submit', 'development', 'Project-wide work')
   rejected(pn, '--node', 'submit', 'development', 'For the step', '--node', keyboard)
   rejected(pn, '--node', 'submit', 'smoke', 'For the step', '--node', keyboard)
-  # Enter while the N's turn runs answers the provider (an approval, a queued message); it
-  # reaches the terminal through the input event but does not open a user turn. That Enter is
-  # the user's first line here, so Keyboard is present from now on (before it, a submit of this
-  # silent N would only be a draft) and the submits below are judged by who opened the turn.
-  long_turn(keyboard, 3)
-  # An approval answers a provider dialog: the provider records no user message for it, so
-  # the turn stays gsdv's (a message steered into the turn would count, see nmk_multirepo O-24).
-  File.write(prefix(keyboard) + '.approval', '')
-  user_submit_turn('Keyboard', keyboard, reply_tab: true, prompt: 'Approve')
-  rejected(kb, '不是由用户开启', 'submit', 'development', 'Typed during a turn')
-  rejected(kb, '不是由用户开启', 'submit', 'development', 'Automatic checkout')
-  until_true('the keyboard turn did not end') { File.exist?(prefix(keyboard) + '.busy-done') }
-  until_true('the keyboard N did not become idle') do
-    journal.reverse.find { |row| row['agent'] == keyboard && %w[busy idle].include?(row['ev']) }&.fetch('ev') == 'idle'
-  end
-  user_submit_turn('Keyboard', keyboard, reply_tab: true)
+  # The N's submit takes effect at once, whoever opened the turn.
   submitted = cli(kb, 'submit', 'development', 'Keyboard shortcuts')
   change = submitted.fetch('change_id')
   abort "development source #{submitted}" unless submitted['source_n'] == keyboard
@@ -840,10 +773,10 @@ def round7(tmp, binary)
   end
   abort "held gate left the ledger: #{registry.dig('changes', change, 'suite')}" unless registry.dig('changes', change, 'suite', 'state') == 'queued'
   abort 'a held gate recorded the result' if registry.dig('changes', change, 'results', worker)
-  # The user continues it: one more run, still without valid evidence, so the item stays
+  # The step N continues it: one more run, still without valid evidence, so the item stays
   # with its reason updated (a new evidence directory) and its identity kept.
   rows = journal.size
-  click_on('[Continue]')
+  cli(kb, 'continue', change)
   until_true('continue did not run the gate once more') do
     block = registry.dig('changes', change, 'blocks')&.find { |item| item['action'] == 'suite' }
     journal.drop(rows).any? { |row| row['ev'] == 'continue' && row['change'] == change } &&
@@ -949,6 +882,9 @@ def round7(tmp, binary)
   abort 'the lease was not released' if File.exist?(File.join(nmk_dir, 'fixture-desktop-lease'))
   # The gate is in the ledger before it runs: hold it before its lease, then check the
   # record, a repeat (duplicate) and another text (refused while the gate is in flight).
+  # The user meanwhile has an untracked keys.txt of their own in the repository directory:
+  # the landing that follows gsdv's acceptance is held by it (an item in the step N's inbox).
+  File.write(File.join(@workspace, 'keys.txt'), "user keys\n")
   hold = File.join(nmk_dir, 'hold-catalog')
   File.write(hold, '')
   begin
@@ -966,8 +902,17 @@ def round7(tmp, binary)
   ensure
     FileUtils.rm_f(hold)
   end
-  delivery = received(keyboard, "delivery #{change} round 1")
-  abort "missing Suite evidence: #{delivery}" unless delivery.include?('aaaaaa/k3f9: Passed')
+  # Every case passed: gsdv accepts the delivery itself; the step N reads one line, no verdict.
+  auto_accepted(change, keyboard)
+  abort 'the step N was asked to judge the delivery' if digests(keyboard).any? { |d| d.include?("delivery #{change} round 1") }
+  abort "missing Suite evidence: #{registry.dig('changes', change, 'results', worker)}" unless
+    registry.dig('changes', change, 'results', worker).to_s.include?('aaaaaa/k3f9: Passed')
+  land_hold = until_true("the landing of #{change} was not held by the user's keys.txt") do
+    registry.dig('changes', change, 'blocks')&.find { |block| block['action'] == 'land' }
+  end
+  abort "land hold reason #{land_hold}" unless land_hold['reason'].include?('keys.txt')
+  received(keyboard, "#{change} 合入被挡：")
+  abort "the user's keys.txt was overwritten" unless File.read(File.join(@workspace, 'keys.txt')) == "user keys\n"
   runs = Dir.glob(File.join(nmk_dir, 'evidence', change, '*', 'meta.json')).to_h { |f| [File.dirname(f), JSON.parse(File.read(f))] }
   evidence = runs.values
   abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 11 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 4 && evidence.count { |item| item['purpose'] == 'probe' } == 3
@@ -988,7 +933,7 @@ def round7(tmp, binary)
   abort "smoke was not dispatched directly: #{smoke}" unless smoke['worker_id']
   abort 'smoke reached M' if digests('m1').any? { |d| d.include?("submit #{smoke['change_id']}") }
   until_true('task smoke not saved') { registry.dig('changes', smoke.fetch('change_id'), 'source_n') == task_n }
-  puts 'PASS round 7: development only from a step N and its delivery returns there; --node is refused'
+  puts 'PASS round 7: development only from a step N, accepted for it by gsdv; its held landing is in its inbox; --node is refused'
 
   # Round 8: while working on the keyboard change, M finds a defect in the mouse step. It
   # reports it to the mouse step's N (not running yet) instead of fixing it inside the change.
@@ -1023,8 +968,6 @@ def round7(tmp, binary)
   until_true('mouse N not stopped') { registry.dig('agent_configs', mouse, 'stopped') }
   # notify reaches the running descendants only (task N, keyboard N), not the stopped mouse
   # N nor the running repo and server Ns; a step N cannot notify.
-  # The user talks to the project N first (opening it is not presence), so its notify goes out.
-  user_submit_turn('desktop', project_n, prompt: '看看')
   rows = journal.size
   note = 'Project root: shortcuts move to the settings page'
   reply = cli(pn, 'notify', note)
@@ -1049,21 +992,11 @@ def round7(tmp, binary)
   abort "report digest #{first}" unless first.include?(defect) && first.include?("while working on #{change}") &&
                                          first.include?("#{change} will not carry the fix")
   abort "pending report #{cli(mn, 'show')['pending_decisions']}" unless cli(mn, 'show').dig('pending_decisions', report_id, 'kind') == 'report'
-  user_submit_turn('Mouse', mouse, reply_tab: true)
   fix = cli(mn, 'submit', 'development', 'Fix the double wheel scroll').fetch('change_id')
   fixes = [fix] + 6.times.map { |i| cli(mn, 'submit', 'development', "Mouse fix #{i + 2}").fetch('change_id') }
-  drafted = cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
-  abort 'answer skipped draft confirmation' unless drafted['pending']
-  abort 'draft already sent the answer' if registry.dig('decisions', report_id, 'answer')
-  focus_reply_tab('Mouse')
-  shown('[×]')
-  frame = screen('nmk:0.0')
-  discard_row = frame.lines.index { |line| line.include?('[×]') }
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;159;#{discard_row + 1}M\e[<0;159;#{discard_row + 1}m")
-  until_true('the draft discard control did not remove the draft') { registry.dig('drafts', mouse).to_a.empty? }
-  abort 'discard applied the draft' if registry.dig('decisions', report_id, 'answer')
-  cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
-  confirm_drafts('Mouse', mouse)
+  answered = cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
+  abort "the answer did not take effect: #{answered}" unless answered['answered']
+  until_true('the answer was not saved') { registry.dig('decisions', report_id, 'answer') == "Fix submitted as #{fix}" }
   answer = received('m1', "answer #{report_id} about #{change} from #{mouse}")
   abort "answer to M #{answer}" unless answer.include?("Report: #{defect}") && answer.include?("Fix submitted as #{fix}")
   abort "fix source #{registry.dig('changes', fix)}" unless registry.dig('changes', fix, 'source_n') == mouse
@@ -1108,7 +1041,6 @@ def round7(tmp, binary)
     rollout = File.join(@home, '.codex', 'sessions', 'fixture', "rollout-#{thread}.jsonl")
     thread && File.file?(rollout) && File.read(rollout).include?('token_count')
   end
-  user_submit_turn('Keyboard', keyboard, reply_tab: true)
   followup = cli(kb, 'submit', 'development', 'Keyboard follow-up').fetch('change_id')
   digest = received('m1', "submit #{followup} development plan 0")
   portrait = digest[digest.index("K 画像（#{followup}")..]
@@ -1120,10 +1052,10 @@ def round7(tmp, binary)
   abort "k2 lacks the same-task change: #{rows[1]}" unless rows[1].include?("同 task：#{fix}")
   abort "context/worktree columns: #{rows[1]}" unless rows[1].include?('上下文：10%') && rows[1].include?('worktree：. 落后')
   conflicts = portrait[portrait.index('在途冲突：')..]
-  # Each overlap names its lane (repository `.`, branch main).
+  # Each overlap names its lane (repository `.`, branch main); the keyboard change is accepted
+  # already (its landing waits), so it is no in-flight overlap.
   abort "in-flight overlaps: #{conflicts}" unless conflicts.include?("- #{fix} · . · main · k2：keys.txt 1") &&
-                                                  conflicts.include?("- #{fixes[1]} · . · main · k3：src/keys/ 1") &&
-                                                  conflicts.include?("- #{change} · . · main · k1：keys.txt 1")
+                                                  conflicts.include?("- #{fixes[1]} · . · main · k3：src/keys/ 1")
   abort "case status / hint: #{portrait}" unless portrait.include?('case 状态：2/2 已实现') && portrait.include?('（仅供参考）')
   row = until_true('profile not journaled') { journal.find { |r| r['ev'] == 'profile' && r['change'] == followup } }
   abort "profile row #{row}" unless row['rows'] == 6 && row['ms'].is_a?(Integer)
@@ -1140,16 +1072,17 @@ def round7(tmp, binary)
   until_true('the old K still owns the change') { registry.dig('changes', fix, 'workers') == ['k1'] }
   puts 'PASS round 9: development submit carries a bounded K portrait; show --workers; dispatch names --to or --new'
 
-  abort 'an unaccepted change reached trunk' if File.exist?(File.join(@workspace, 'keys.txt'))
+  _, _, landed_early = Open3.capture3('git', '-C', @workspace, 'cat-file', '-e', 'main:keys.txt')
+  abort 'the held landing reached trunk' if landed_early.success?
   File.write(File.join(@workspace, 'invalid-suite'), "invalid on landing")
   git(@workspace, 'add', '--', 'gsdv-spec', 'src', 'invalid-suite')
   git(@workspace, 'commit', '-m', 'Advance trunk after gate')
   File.write(File.join(@workspace, 'notes.txt'), "staged user notes\n")
   git(@workspace, 'add', '--', 'notes.txt')
-  drafted = cli(kb, 'accept', change, '1')
-  abort 'accept skipped draft confirmation' unless drafted['pending']
-  abort 'draft landed before user confirmation' if File.exist?(File.join(@workspace, 'keys.txt'))
-  confirm_drafts('Keyboard', keyboard)
+  # The user's keys.txt is gone; the step N continues the held landing. The trunk moved in code
+  # meanwhile, so the landing Suite runs, without valid evidence: held again, now as a Suite item.
+  File.delete(File.join(@workspace, 'keys.txt'))
+  cli(kb, 'continue', change)
   until_true('invalid landing did not hold the change') do
     registry.dig('changes', change, 'blocks')&.any? { |block| block['action'] == 'suite' } &&
       registry.dig('changes', change, 'suite', 'purpose') == 'land'
@@ -1162,8 +1095,7 @@ def round7(tmp, binary)
   before = git(@workspace, 'rev-parse', 'HEAD').strip
   File.write(pause, '')
   advances = journal.count { |row| row['ev'] == 'trunk_advance' && row['change'] == change }
-  focus_reply_tab('Keyboard')
-  click_on('[Continue]')
+  cli(kb, 'continue', change)
   begin
     # Show the Step column in the running terminal while the landing recipe holds its lease.
     tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
@@ -1184,7 +1116,7 @@ def round7(tmp, binary)
     rows if rows.size > advances
   end
   abort "expected one trunk advance: #{landed}" unless landed.size == advances + 1 && landed.last['new'] == head
-  abort "the landed change kept its block item: #{registry.dig('changes', change, 'blocks')}" if registry.dig('changes', change, 'blocks')&.any?
+  until_true("the landed change kept its block items: #{registry.dig('changes', change, 'blocks')}") { registry.dig('changes', change, 'blocks').to_a.empty? }
   abort 'the landing reset nothing' unless registry.dig('changes', change, 'suite_failures').to_a.empty?
   abort 'accepted step was not checked' unless File.read(doc).include?('## [x]aaaaaa Keyboard')
   abort 'squash used the wrong git identity' unless git(@workspace, 'log', '-1', '--format=%ae').strip == 'nmk@example.test'
@@ -1246,10 +1178,8 @@ def round7(tmp, binary)
   File.write(@store, JSON.generate(data))
   tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, "exec #{command}")
   shown('[Ctrl+Q]')
-  # The project N's reply count includes c90 once the restarted gsdv projected the workflow.
-  until_true('restarted gsdv did not load the workflow') do
-    screen('nmk:0.0').lines.any? { |line| line.match?(%r{(?:\A|[\s/])desktop\s+2│}) }
-  end
+  # The restarted gsdv projected the workflow (c90 is the project N's inbox, not a user question).
+  until_true('restarted gsdv did not load the workflow') { screen('nmk:0.0').include?('desktop') }
   sleep 1
   abort "an old --node change moved: #{registry.dig('changes', 'c90')}" unless registry.dig('changes', 'c90', 'source_n') == project_n
   until_true('expired evidence was not pruned') { !File.exist?(expired_dir) }
@@ -1265,10 +1195,11 @@ end
 # development change whose candidate changed in code (its landing Suite runs, squash and
 # check-off in one advance), one whose candidate changed only in another step's document
 # (no Suite), one refused by an uncommitted edit (a block item) and one whose step document
-# is edited (lands without its check-off). The gate runs again after the restart and records
-# its result. No timer looks at the shared checkout: a user commit stays unseen until a
-# continue. [Continue] redoes an action once (still held: same item, new reason), `done` in
-# the N continues its items, M's hold is released and its K told; the rail counts the items.
+# is edited (lands without its check-off). The gate runs again after the restart, records its
+# result and gsdv accepts it. No timer looks at the shared checkout: a user commit stays unseen
+# until a continue. The held items are their Ns' inbox, not the user's list (no rail count, no
+# reply row; the Progress tab shows them); the N's `continue` redoes an action once (still
+# held: same item, new reason), M's hold is released and its K told.
 # Example: round_blocks(tmp, binary) in the tmux session "blocks".
 def round_blocks(tmp, binary)
   root = File.join(tmp, 'b')
@@ -1370,7 +1301,7 @@ def round_blocks(tmp, binary)
          suite_failures: ['an earlier gate failure'],
          suite: {purpose: 'gate', worker: 'k2', plan: 0, head: heads.fetch('c7'), branch: 'nmk/c7',
                  text: 'Gate ready', state: 'running', attempt: 7}},
-    # M's hold on k3's work until c1 lands: a block item only the user releases.
+    # M's hold on k3's work until c1 lands: a block item its N continues.
     c8: {source_n: "#{task}-hhhhhh", manager: 'm1', kind: 'development', text: 'c8 work', workers: ['k3'],
          dispatch_rounds: {k3: 0}, dispatch_seq: {k3: 2}, results: {},
          blocks: [{id: 8, action: {work: {agent: 'k3'}}, reason: 'waits for c1', since: 0}]},
@@ -1399,24 +1330,9 @@ def round_blocks(tmp, binary)
   end
   landed = ->(id) { registry.dig('changes', id, 'landed_at') }
 
-  # Open a reply tab by its node name (the rail shifts the list), e.g. open_tab.('Echo').
-  open_tab = lambda do |tab|
-    frame = until_true("reply tab #{tab}") { text = screen('nmk:0.0'); text if text.lines.any? { |line| reply_tab?(line, tab) } }
-    row = frame.lines.index { |line| reply_tab?(line, tab) }
-    x = column(frame.lines[row], tab) + 2
-    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-  end
-  # Click the [Continue] of the reply tab led by a block item, e.g. continue_tab.('Alpha').
-  continue_tab = lambda do |tab|
-    frame = until_true("[Continue] for #{tab}") do
-      text = screen('nmk:0.0')
-      row = text.lines.index { |line| reply_tab?(line, tab) }
-      text if row && text.lines[row + 1].to_s.include?('[Continue]')
-    end
-    row = frame.lines.index { |line| reply_tab?(line, tab) } + 1
-    x = column(frame.lines[row], '[Continue]') + 2
-    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-  end
+  # The step N of a held change continues it at once (gsdv started it to work its inbox),
+  # e.g. continue_held.("#{task}-aaaaaa", 'c1').
+  continue_held = ->(n, change) { cli(identity(n), 'continue', change) }
   suite_rows = ->(id) { journal.select { |row| row['ev'] == 'suite' && row['change'] == id } }
 
   # The recorded gate starts again (a new attempt); the queue head's landing Suite runs and
@@ -1464,18 +1380,15 @@ def round_blocks(tmp, binary)
   until_true('the resumed gate did not record the result') { registry.dig('changes', 'c7', 'results', 'k2').to_s.start_with?("Gate ready\n\nSuite gate:\n") }
   abort 'the gate kept its ledger record' if registry.dig('changes', 'c7', 'suite')
   abort 'a passing gate cleared the failure count' unless registry.dig('changes', 'c7', 'suite_failures') == ['an earlier gate failure']
-  # c7's delivery awaits a verdict: the lane rebuilt its trial worktree at the new path.
-  trial = until_true('the lane did not rebuild its trial worktree') do
-    lane['trial'] if lane.dig('trial', 'entries').to_a.any? { |entry| entry['change_id'] == 'c7' }
-  end
-  abort "trial path #{trial['path']}" unless File.fnmatch(File.join(nmk_dir, 'trial', 'ws-*', 'main-*'), trial['path']) &&
-                                             File.exist?(File.join(trial['path'], 'g.txt'))
-  puts 'PASS round blocks: gate record resumed; strict FIFO; held changes skipped; code-only vs document-only Suite; one advance per landing; deferred check-off'
+  # c7's gate passed every case: gsdv accepts it and it lands behind the held head.
+  until_true('the resumed gate was not accepted by gsdv') { journal.any? { |row| row['ev'] == 'auto_accept' && row['change'] == 'c7' } }
+  until_true('c7 did not land') { landed.('c7') && git(@workspace, 'show', 'main:g.txt') == "gate\n" }
+  puts 'PASS round blocks: gate record resumed and accepted by gsdv; strict FIFO; held changes skipped; code-only vs document-only Suite; one advance per landing; deferred check-off'
 
-  # The canvas and the rail show the held work: the steps, their task, the workspace entry.
-  until_true('the rail does not count the block items') do
-    screen('nmk:0.0').lines.any? { |line| line.include?('b/ws Blocked 3') }
-  end
+  # The canvas shows the held work on the steps and their task; the rail and the reply list do
+  # not (the holds are their Ns' inbox), the Progress tab names them.
+  frame = screen('nmk:0.0')
+  abort "the rail counts holds:\n#{frame}" if frame.lines.any? { |line| line.include?('b/ws Blocked') || line.include?('b/ws Question') }
   tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right')
   until_true('the task does not show its held changes') do
     screen('nmk:0.0').lines.any? { |line| line.include?('first >_') && line.match?(/(Blocked |×)c1, c8/) }
@@ -1486,12 +1399,27 @@ def round_blocks(tmp, binary)
     frame.lines.any? { |line| line.include?('Alpha') && line.include?('Blocked c1') } &&
       frame.lines.any? { |line| line.include?('Hotel') && line.include?('Blocked c8') }
   end
-  until_true('the pending list lacks the block item') do
+  frame = screen('nmk:0.0')
+  abort "a hold reached the user's list:\n#{frame}" if frame.include?('[Continue]') || frame.lines.any? { |line| reply_tab?(line, 'Alpha') }
+  click_on('Progress')
+  until_true('Progress does not name the holds') do
     frame = screen('nmk:0.0')
-    frame.lines.any? { |line| reply_tab?(line, 'Alpha') } && frame.include?('Blocked  c1 Suite 被挡') && frame.include?('[Continue]')
+    frame.include?('Alpha · Held:') && frame.include?('Echo · Held:') && frame.include?('Hotel · Held: waits for c1')
   end
-  puts 'PASS round blocks: steps, task, pending list and rail show the block items'
+  puts 'PASS round blocks: steps and task show the block items; the rail and the user list do not; Progress names them'
 
+  # gsdv started the Ns of the held changes to work their inbox (each read its hold); an N turn
+  # is one of the moments the shared checkout is looked at, so wait until they are idle.
+  held_ns = ["#{task}-aaaaaa", "#{second}-eeeeee", "#{task}-hhhhhh"]
+  # A hold reaches its N as its label only ("c1 Suite 被挡：…", "c5 合入被挡：…", "c8 合入 等 c1 …").
+  held_ns.each do |id|
+    identity(id)
+    until_true("#{id} never read its hold; got #{digests(id).inspect}") { digests(id).any? { |d| d.match?(/^\d+\. c\d+ .*(被挡：|等 )/) } }
+  end
+  until_true('the Ns of the held changes did not go idle') do
+    held_ns.all? { |id| journal.reverse.find { |r| r['agent'] == id && %w[busy idle].include?(r['ev']) }&.fetch('ev') == 'idle' }
+  end
+  sleep 1
   # Nothing polls the shared checkout: a user commit stays unseen without a trigger. The
   # landing of c6 allowed one check-off try; it found the document edited and waits.
   until_true('the check-off of c6 was not tried') { journal.any? { |row| row['ev'] == 'land' && row['change'] == 'c6' && row['outcome'] == 'check_waits' } }
@@ -1505,12 +1433,12 @@ def round_blocks(tmp, binary)
   sleep 3
   abort 'something polled the shared checkout' unless lane['head'] == seen && seen != user_head
 
-  # [Continue] on c1: its Suite runs once more, still without valid evidence: same item,
+  # The Alpha N continues c1: its Suite runs once more, still without valid evidence: same item,
   # new reason. The continue also looks at the shared checkout (the user commit) and lets the
   # deferred check-off of c6 go in now that its document is committed.
   first = registry.dig('changes', 'c1', 'blocks').find { |b| b['action'] == 'suite' }
   rows = journal.size
-  continue_tab.('Alpha')
+  continue_held.("#{task}-aaaaaa", 'c1')
   until_true('continue did not redo the Suite once') do
     now = registry.dig('changes', 'c1', 'blocks')&.find { |b| b['action'] == 'suite' }
     now && now['id'] == first['id'] && now['reason'] != first['reason'] &&
@@ -1522,8 +1450,7 @@ def round_blocks(tmp, binary)
   # c5: the user reverts e.txt but edits e2.txt; continue -> still refused, reason updated.
   git(@workspace, 'checkout', '--', 'e.txt')
   File.write(File.join(@workspace, 'e2.txt'), "another user edit\n")
-  open_tab.('Echo')
-  continue_tab.('Echo')
+  continue_held.("#{second}-eeeeee", 'c5')
   until_true('the still-refused landing kept its old reason') do
     now = registry.dig('changes', 'c5', 'blocks')&.find { |b| b['action'] == 'land' }
     now && now['id'] == c5['id'] && now['reason'].include?('e2.txt') && now['reason'] != c5['reason']
@@ -1531,21 +1458,15 @@ def round_blocks(tmp, binary)
   until_true('the deferred check-off did not go in') { !registry.dig('changes', 'c6', 'tick_pending') }
   abort 'c6 was not checked off' unless git(@workspace, 'show', 'HEAD:gsdv-spec/ps/p001.desktop/t003.task-third.md').include?('## [x]ffffff Foxtrot')
 
-  # `done` in the Echo N continues its block items with its drafts. The user has meanwhile
-  # switched the repository directory to a branch of their own: the directory no longer holds
-  # main, so the landing only moves main (one CAS) and leaves the directory as it is.
+  # The Echo N continues c5 again. The user has meanwhile switched the repository directory to
+  # a branch of their own: the directory no longer holds main, so the landing only moves main
+  # (one CAS) and leaves the directory as it is.
   git(@workspace, 'checkout', '--', 'e2.txt')
   git(@workspace, 'switch', '-q', '-c', 'user-topic')
   echo = "#{second}-eeeeee"
-  identity(echo)
-  receipts = count(echo, '[NMK done]')
-  input = prefix(echo) + '.stdin'
-  prior = File.size?(input).to_i
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
-  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
-  until_true('the Echo N did not see done typed and erased') { File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("done\x7f\x7f\x7f\x7f") }
-  until_true('done did not continue the landing') { landed.('c5') }
-  until_true('done did not report the continue') { count(echo, '[NMK done]') > receipts }
+  rows = journal.size
+  continue_held.(echo, 'c5')
+  until_true('the continue did not land c5') { landed.('c5') }
   abort 'c5 did not land on main' unless git(@workspace, 'show', 'main:e.txt') == "echo\n"
   abort 'c5 was not checked off on main' unless git(@workspace, 'show', 'main:gsdv-spec/ps/p001.desktop/t002.task-second.md').include?('## [x]eeeeee Echo')
   abort 'the landing moved the directory off its branch' unless git(@workspace, 'branch', '--show-current').strip == 'user-topic'
@@ -1555,19 +1476,14 @@ def round_blocks(tmp, binary)
   abort "c5 kept its item: #{registry.dig('changes', 'c5', 'blocks')}" if registry.dig('changes', 'c5', 'blocks')&.any?
   git(@workspace, 'switch', '-q', 'main')
   abort 'c5 did not land' unless File.read(File.join(@workspace, 'e.txt')) == "echo\n"
-  done = journal.reverse.find { |row| row['ev'] == 'done' && row['agent'] == echo }
-  abort "done row #{done}" unless done && done['items'].any? { |item| item.include?('已继续') }
-  tmux('send-keys', '-t', 'nmk:0.0', 'F7')
+  abort 'the continue was not journaled' unless journal.drop(rows).any? { |row| row['ev'] == 'continue' && row['change'] == 'c5' }
 
-  # M's hold on c8: [Continue] releases it (gsdv cannot tell what it waited for).
-  continue_tab.('Hotel')
+  # M's hold on c8: the Hotel N's continue releases it (gsdv cannot tell what it waited for).
+  continue_held.("#{task}-hhhhhh", 'c8')
   until_true('the hold on c8 was not released') { registry.dig('changes', 'c8', 'blocks').to_a.empty? }
   # The held K was not resumed at the start; it starts now and hears why.
-  received('k3', 'The user released the hold on c8')
-  until_true('the rail does not count the remaining item') do
-    screen('nmk:0.0').lines.any? { |line| line.include?('b/ws Blocked 1') }
-  end
-  puts 'PASS round blocks: no polling; [Continue] redoes once and refreshes the reason; done continues (only moving main while the directory is on another branch); a hold is released'
+  received('k3', 'The N released the hold on c8')
+  puts 'PASS round blocks: no polling; the N\'s continue redoes once and refreshes the reason, lands (only moving main while the directory is on another branch) and releases a hold'
   tmux('kill-session', '-t', 'nmk')
 end
 
@@ -1682,20 +1598,18 @@ def round_yield(tmp, binary)
   abort 'overview' unless overview
   puts 'PASS O-47: a tell to the yielded K is deferred (it is not started); the overview shows 已让出 worktree · 等 the fix'
 
-  # The user accepts the fix with `done`, which also continues the three holds of this N (the
-  # release a landing of the fix would do by itself). The released Ks resume together: k2 and k3
-  # keep their trees (no K released in the same batch takes another's), k1 waits for a slot and
-  # gets the fix K's once that K is free, rebuilt from its branch with its wip, then reads the
-  # release note and the deferred tell.
+  # The fix passes its gate and gsdv accepts it; its landing releases the three holds that wait
+  # for it. The released Ks resume together: k2 and k3 keep their trees (no K released in the
+  # same batch takes another's), k1 waits for a slot and gets the fix K's once that K is free,
+  # rebuilt from its branch with its wip, then reads the release note and the deferred tell.
   k4_tree = k4.fetch('cwd')
   File.write(File.join(k4_tree, 'fix.txt'), "fix\n")
   git(k4_tree, 'add', '--', 'fix.txt')
   git(k4_tree, 'commit', '-qm', 'Shared fix')
-  cli(k4, 'result', fix, 'Fix done', '--plan', '0')
-  received(leaf, "delivery #{fix} round 1", 60)
   rows = journal.size
   starts = journal.count { |row| row['ev'] == 'start' && row['agent'] == 'k1' }
-  verdict(n, 'accept', fix, 1)
+  cli(k4, 'result', fix, 'Fix done', '--plan', '0')
+  auto_accepted(fix, leaf)
   received('k1', "released the hold on #{works[0]}", 60)
   note = received('k1', 'Your worktree was taken back while you waited on a hold')
   abort "release note lacks the branch: #{note}" unless note.include?(branch)
@@ -1712,7 +1626,7 @@ def round_yield(tmp, binary)
   end
   abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
   until_true('the fix did not land', 60) { Open3.capture2('git', '-C', @workspace, 'show', 'main:fix.txt').first == "fix\n" }
-  puts 'PASS O-47: done releases the holds; the released Ks resume together (no churn); k1 gets the free slot, rebuilt from its branch with its wip, then the deferred tell'
+  puts 'PASS O-47: the fix lands by itself and releases the holds; the released Ks resume together (no churn); k1 gets the free slot, rebuilt from its branch with its wip, then the deferred tell'
   tmux('kill-session', '-t', 'nmk')
 end
 
@@ -1799,7 +1713,7 @@ def round_decisions(tmp, binary)
     received(k, "assignment #{works[i]} plan 0")
     publish_trigger(prefix(k) + '.run', ['depend', d1, '--change', works[i], '--plan', '0'].to_json)
     ran = until_true("#{k} depend did not run") { JSON.parse(File.read(prefix(k) + '.ran')) if File.exist?(prefix(k) + '.ran') }
-    abort "#{k} depend: #{ran}" unless ran['status'].zero? && ran['out'].include?("the user sends the answer to #{d1}")
+    abort "#{k} depend: #{ran}" unless ran['status'].zero? && ran['out'].include?("#{d1} is answered")
     File.delete(prefix(k) + '.ran')
     until_true("#{k} hold does not wait for #{d1}") do
       registry.dig('changes', works[i], 'blocks').to_a.any? { |block| block['waits_for'] == [{'decision' => d1}] }
@@ -1808,13 +1722,13 @@ def round_decisions(tmp, binary)
     reason = registry.dig('changes', works[i], 'blocks').to_a.find { |block| block['waits_for'] }['reason']
     abort "#{k} hold reason #{reason.inspect}" unless reason == ''
   end
-  # O-61 (orbit 00:24:33: 「…click [Continue] there or type done here」 for k3's wait on d29): the
-  # step N is told where d1 is answered (the task N it was requested from), not to continue it.
+  # O-61 (orbit 00:24:33): the step N is told where d1 is answered (the task N it was requested
+  # from) and that the hold goes on by itself, not to continue it.
   hold_note = received(leaf, "#{works[0]} k1 等 #{d1} 答复")
-  abort "hold note #{hold_note}" unless hold_note.include?("等 #{d1}：去 ") && hold_note.include?('t001') &&
-                                       hold_note.include?('的 N 答复') && !hold_note.include?('tries it once more') &&
-                                       hold_note.include?('`done` here does not touch it')
-  puts "PASS O-61: the N of a change whose K waits for #{d1} is told to answer it at the task N, not [Continue] / done"
+  abort "hold note #{hold_note}" unless hold_note.include?("等 #{d1}：由 ") && hold_note.include?('t001') &&
+                                       hold_note.include?('的 N 答复') && !hold_note.include?('continue') &&
+                                       hold_note.include?('goes on by itself')
+  puts "PASS O-61: the N of a change whose K waits for #{d1} is told the task N answers it and the hold goes on by itself"
   # A quiet turn of a K that waits for d1 is not 「未交付」 (O-42 applied to decisions).
   rows = journal.size
   File.delete(prefix('k1') + '.busy-done') if File.exist?(prefix('k1') + '.busy-done')
@@ -1851,31 +1765,24 @@ def round_decisions(tmp, binary)
   abort 'k1 was released by the withdrawal of another decision' if count('k1', 'released the hold') > 0
   puts "PASS O-53: m1's block --wait #{d2} waits for the decision; withdrawing #{d2} releases k3 with 「#{d2} 已撤回」 and tells m1"
 
-  # Orbit round 7 addendum: `done` in the step N sends its other pending item (an amend of the third
-  # change) but passes over the holds that wait for d1 (their release is gsdv's, on d1's answer).
+  # Orbit round 7 addendum: the step N's amend of the third change takes effect at once and
+  # leaves the holds that wait for d1 alone (their release is gsdv's, on d1's answer).
   rows = journal.size
-  drafted = cli(n, 'amend', works[2], '口径不含已归档的任务')
-  abort "amend did not draft: #{drafted}" unless drafted['pending']
-  # Both holds wait for d1: they are not items awaiting the user, so the N view lists no holds
-  # (no 「Continue or type done to retry」); their K cards still read 等 d1.
-  confirm_drafts('Keyboard', leaf, absent: 'Blocked ·')
-  receipt = digests(leaf).select { |digest| digest.include?('[NMK done]') }.last
-  abort "done receipt #{receipt}" unless receipt.include?('已发出') && !receipt.include?('已继续')
-  abort 'done continued a hold that waits for d1' if journal.drop(rows).any? { |row| row['ev'] == 'continue' }
-  abort 'k1 or k2 was released by done' if count('k1', 'released the hold') + count('k2', 'released the hold') > 0
+  amended = cli(n, 'amend', works[2], '口径不含已归档的任务')
+  abort "amend did not take effect: #{amended}" if amended['pending']
+  until_true("#{works[2]} not on plan 1") { registry.dig('changes', works[2], 'amendments').to_a.size == 1 }
+  abort 'the amend continued a hold that waits for d1' if journal.drop(rows).any? { |row| row['ev'] == 'continue' }
+  abort 'k1 or k2 was released by the amend' if count('k1', 'released the hold') + count('k2', 'released the hold') > 0
   works[0, 2].each do |change|
     held = registry.dig('changes', change, 'blocks').to_a.any? { |block| block['waits_for'] == [{'decision' => d1}] }
     abort "#{change} lost its wait for #{d1} on done" unless held
   end
-  puts "PASS done: the step N's done sends the amend of #{works[2]} and leaves the holds that wait for #{d1} alone"
+  puts "PASS immediate: the step N's amend of #{works[2]} takes effect at once and leaves the holds that wait for #{d1} alone"
 
-  # 21:55:46 wj47 `answer d24` -> 21:55:57 the user's done: k1 and k2 go on with the answer.
+  # 21:55:46 wj47 `answer d24`: k1 and k2 go on with the answer at once.
   node_menu('navigati', 'Start agent') # the task column truncates its title
   tn = identity(task)
   received(task, "request #{d1}")
-  # Opening is not presence: the user talks to the task N, so its request, withdraw and spec
-  # edit below take effect at once.
-  user_submit_turn('navigati', task, prompt: '看看')
   # O-57 (orbit 00:22:45: the api step N asked d29/d30 again while d28 to the task above it was
   # open; k3 then depended on d29): the step N's show lists what is already asked around it, its
   # own request and the open decisions of the nodes above; a K's show CHANGE lists them too.
@@ -1903,14 +1810,9 @@ def round_decisions(tmp, binary)
                                                         line.include?("告诉 #{change} 的 N")
   end
   puts "PASS O-58: the task N's contract edit while k1 / k2 wait for #{d1} says the answer comes with the release, the rest needs the step N's amend"
-  drafted = cli(tn, 'answer', d1, 'Asia/Shanghai：日界按 Asia/Shanghai 的 00:00')
-  abort "answer did not draft: #{drafted}" unless drafted['pending']
   rows = journal.size
-  tab = until_true('task N reply tab') do
-    # The reply tab, not the tree row (which reads 「navigation >_ …」 now that a title keeps 10 cells, O-56).
-    screen('nmk:0.0').lines.find { |line| !line.include?('>_') && line.match?(/\A\S+ \/ [Nn]avigation\b|\A[Nn]avigation\b/) }
-  end
-  confirm_drafts(tab[/\A\S+(?: \/ [Nn]avigation)?/], task)
+  answered = cli(tn, 'answer', d1, 'Asia/Shanghai：日界按 Asia/Shanghai 的 00:00')
+  abort "answer did not take effect: #{answered}" unless answered['answered']
   %w[k1 k2].each_with_index do |k, i|
     note = received(k, "released the hold on #{works[i]}")
     abort "#{k} release lacks the answer: #{note}" unless note.include?("#{d1} 已答复") && note.include?('Asia/Shanghai')
@@ -1920,7 +1822,7 @@ def round_decisions(tmp, binary)
   released = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' && row['why'].to_s.include?(d1) }.map { |row| row['change'] }
   abort "auto_continue rows for #{d1}: #{released}" unless released.sort == works[0, 2].sort
   until_true('the cards still read 等 d1') { card_waits.call.zero? }
-  puts "PASS O-53: done on #{d1}'s answer releases k1 and k2 in the same step with 「Asia/Shanghai」, tells m1, and the requester gets the answer"
+  puts "PASS O-53: #{d1}'s answer releases k1 and k2 in the same step with 「Asia/Shanghai」, tells m1, and the requester gets the answer"
   # O-58: the release records d1's answer on the plan each K was on; it is part of that plan's basis
   # (show's spec.decisions, the release note says so). The withdrawn d2 recorded nothing.
   works[0, 2].each_with_index do |change, i|
@@ -1947,7 +1849,7 @@ def round_decisions(tmp, binary)
   line = edited['note'].to_s.lines.find { |l| l.start_with?("#{works[0]}（") }
   abort "spec edit lacks the in-development note: #{edited}" unless line&.include?('正由 k1 按 plan 0 的规格快照开发') &&
                                                                   line.include?("#{d1} 的答复已经到 K（plan 0 的规格依据）") &&
-                                                                  line.include?("和用户确认后发 `gsdv nmk amend #{works[0]} TEXT`")
+                                                                  line.include?("就发 `gsdv nmk amend #{works[0]} TEXT`")
   shown_c1 = cli(identity('k1'), 'show', works[0])
   abort "k1 show is not the plan 0 snapshot: #{shown_c1['spec']}" unless shown_c1.dig('spec', 'plan') == 0 && shown_c1.dig('spec', 'commit') == plan0
   abort "k1 show still gives the latest document: #{shown_c1['node']}" if shown_c1['node'].key?('document')
@@ -1957,10 +1859,9 @@ def round_decisions(tmp, binary)
   abort "k1's own show: #{mine}" unless mine == plan0
   puts "PASS O-54: the step N's edit during development is told it does not reach k1 (amend); k1's show keeps the plan 0 snapshot without daily_window_end"
 
-  # The user sends the amend: plan 1 starts, and its first dispatch carries the new commit.
-  drafted = cli(n, 'amend', works[0], '加 daily_window_end：数组末项日期')
-  abort "amend did not draft: #{drafted}" unless drafted['pending']
-  confirm_drafts('Keyboard', leaf)
+  # The amend takes effect at once: plan 1 starts, and its first dispatch carries the new commit.
+  amended = cli(n, 'amend', works[0], '加 daily_window_end：数组末项日期')
+  abort "amend did not take effect: #{amended}" if amended['pending']
   until_true("#{works[0]} not on plan 1") { registry.dig('changes', works[0], 'amendments').to_a.size == 1 }
   # k1 still works on plan 0 and M has not redispatched: no --plan value works, and the refusal
   # says to stop and wait for the new assignment instead of retrying a plan number.
@@ -1979,23 +1880,24 @@ def round_decisions(tmp, binary)
   shown_c1 = cli(identity('k1'), 'show', works[0])
   read = Open3.capture2(*Shellwords.split(shown_c1.dig('spec', 'read'))).first
   abort "plan 1 snapshot read: #{read}" unless shown_c1.dig('spec', 'plan') == 1 && read.include?('daily_window_end')
-  puts "PASS O-54: after the user sends the amend, plan 1's dispatch records the new commit; k1 reads daily_window_end only from plan 1"
+  puts "PASS O-54: after the amend, plan 1's dispatch records the new commit; k1 reads daily_window_end only from plan 1"
   abort "plan 1 basis lost #{d1}" unless shown_c1.dig('spec', 'decisions').to_a.map { |d| d['decision'] } == [d1]
 
   # O-58 (orbit 00:29: the api N offered to amend c34 for what k3 already had from d28): k2 delivers
-  # its plan 0; the delivery note says the plan basis includes d1's answer and no amend is needed.
+  # its plan 0 with every case passed, so gsdv accepts it; the N's show keeps d1's answer as
+  # that plan's basis.
   k2 = identity('k2')
   k2_tree = k2.fetch('cwd')
   File.write(File.join(k2_tree, 'stats-b.txt'), "Asia/Shanghai\n")
   git(k2_tree, 'add', '--', 'stats-b.txt')
   git(k2_tree, 'commit', '-qm', 'Stats B')
   cli(k2, 'result', works[1], '按 d1 的日界统计', '--plan', '0')
-  delivery = received(leaf, "delivery #{works[1]} round 1", 60)
-  abort "delivery note lacks the plan basis: #{delivery}" unless delivery.include?("plan 依据包含放行时 K 收到的决策答复：#{d1}（#{task}）") &&
-                                                                 delivery.include?('不要为 K 已收到的答复再发 amend')
+  auto_accepted(works[1], leaf)
+  abort "the N was asked to judge #{works[1]}" if digests(leaf).any? { |d| d.include?("delivery #{works[1]} round 1") }
+  until_true("#{works[1]} did not land") { Open3.capture2('git', '-C', @workspace, 'show', 'main:stats-b.txt').first == "Asia/Shanghai\n" }
   reviewed = cli(n, 'show', works[1]).dig('spec', 'decisions').to_a
   abort "the N's show of #{works[1]}: #{reviewed}" unless reviewed.map { |d| d['decision'] } == [d1]
-  puts "PASS O-58: #{works[1]}'s delivery tells the step N its plan 0 basis includes #{d1}'s answer (no amend); the N's show lists it"
+  puts "PASS auto-accept: #{works[1]}'s delivery with every case passed is accepted and lands without the N; its plan 0 basis keeps #{d1}'s answer"
   tmux('kill-session', '-t', 'nmk')
 end
 
@@ -2127,7 +2029,7 @@ begin
   sleep 1
   abort "m1 got more than the summary: #{digests('m1')}" unless digests('m1').size == 1
   abort "k1 got more than the summary: #{digests('k1')}" unless digests('k1').size == 1
-  # Only open changes, no ledger dump of accepted work, and each closing tail exactly once.
+  # Only open changes, no ledger dump of accepted work, and no closing tail (the skills say it).
   # The stored sessions predate the recorded role rules (an older gsdv): the same digest first
   # gives each resumed session the current rules once (O-31), then its recovery summary.
   %w[m1 k1].each do |id|
@@ -2137,8 +2039,8 @@ begin
   summary = digests('m1').first
   summary = summary[summary.index('[NMK recovery for m1]')..]
   abort "m1 summary lists accepted c0 or a full ledger: #{summary}" if summary.include?('c0 ') || summary.include?('Ledger delta')
-  abort 'm1 tail repeated' unless summary.scan('gsdv already handled the mechanical routing').size == 1
-  abort 'k1 tail repeated' unless digests('k1').first.scan('Act on the current plan only').size == 1
+  abort "m1 summary has a closing tail: #{summary}" if summary.include?('gsdv already handled the mechanical routing')
+  abort "k1 summary has a closing tail: #{digests('k1').first}" if digests('k1').first.include?('Act on the current plan only')
   [m1_thread, k1_thread].each do |thread|
     left = JSON.parse(File.read(File.join(@log, thread + '.pending'))).map { |entry| entry['id'] }
     abort "backlog not dropped for #{thread}: #{left}" unless left == ['user']
@@ -2248,54 +2150,60 @@ begin
   exit if ENV['NMK_PROTOCOL_ONLY'] == 'worktree'
 
   # 5. k1 resumes its open c1 from trunk with the previously accepted c0 already there.
-  # A passing Suite and one K send the result straight to N.
+  # A passing Suite and one K: gsdv accepts the delivery itself, without M and without a verdict.
   abort 'k1 resumed without the landed c0' unless File.read(File.join(k1_tree, 'legacy.txt')) == "legacy\n"
   quiet('m1') do
     cli(k1, 'result', 'c1', 'Legacy done', '--plan', '0')
-    received(leaf, 'delivery c1 round 1')
+    auto_accepted('c1', leaf)
   end
   until_true('legacy work was sent again') { registry.dig('changes', 'c1', 'merges', 'k1') == 'empty' }
-  # 6. Return goes back to the same K with the user's words; M is not woken.
-  quiet('m1') do
-    verdict(n, 'return', 'c1', 1, 'Please also handle the empty state.')
-    received('k1', "Their feedback, verbatim:\nPlease also handle the empty state.")
-  end
-  # O-67: gsdv re-dispatched the return itself, so the assignment is signed by gsdv, not m1, and
-  # the journal says so (M's own dispatches are its `dispatch` command rows).
-  received('k1', 'assignment c1 plan 1 from gsdv')
-  abort 'the return re-dispatch is signed by m1' if digests('k1').any? { |digest| digest.include?('assignment c1 plan 1 from m1') }
-  until_true('no redispatch row by gsdv') do
-    journal.any? { |row| row['ev'] == 'redispatch' && row['change'] == 'c1' && row['by'] == 'gsdv' && row['agent'] == 'k1' }
-  end
-  until_true('return did not open plan 1 on k1') { registry.dig('changes', 'c1', 'dispatch_rounds', 'k1') == 1 }
-  # The redispatch reset k1's tree to the latest shared state in place; k1 keeps running there.
-  until_true('k1 left its worktree') { identity('k1')['cwd'] == k1_tree }
-  k1 = identity('k1')
-  # 7. Smoke goes to the K that last delivered on this leaf and is free (k2), without M.
-  user_submit_turn('Keyboard', leaf)
+  abort 'the N was asked to judge c1' if digests(leaf).any? { |d| d.include?('delivery c1 round 1') }
+  # 7. Smoke goes to a free K that delivered on this leaf, without M. A smoke delivery has no
+  # Suite evidence: M reviews it and it reaches the N, whose accept takes effect at once.
+  c3 = nil
+  smoker = nil
+  peer = nil
   quiet('m1') do
     c3 = cli(n, 'submit', 'smoke', 'Smoke the keyboard leaf').fetch('change_id')
-    until_true('smoke not routed to k2') { registry.dig('changes', c3, 'workers') == ['k2'] }
-    received('k2', 'Smoke the keyboard leaf')
+    smoker = until_true('smoke not routed') { registry.dig('changes', c3, 'workers')&.first }
+    abort "smoke went to #{smoker}" unless %w[k1 k2].include?(smoker)
+    received(smoker, 'Smoke the keyboard leaf')
+    peer = smoker == 'k1' ? 'k2' : 'k1'
     # 8. K<->K note: delivered to the peer, copied to the ledger, M not woken.
-    cli(k1, 'tell', 'k2', 'The empty-state API is empty_view()', '--change', 'c1')
-    received('k2', 'note from k1 about c1')
+    cli(identity(smoker), 'tell', peer, 'The empty-state API is empty_view()', '--change', c3)
+    received(peer, "note from #{smoker} about #{c3}")
   end
   rejected(k1, 'tell goes from M', 'tell', 'm1', 'freeform to M')
-  until_true('note missing from ledger') { registry.fetch('log', []).any? { |note| note['from'] == 'k1' && note['to'] == 'k2' } }
+  until_true('note missing from ledger') { registry.fetch('log', []).any? { |note| note['from'] == smoker && note['to'] == peer } }
   # The next M digest carries the CC and the ledger delta.
-  cli(k1, 'ask', 'c1', 'Which empty-state copy?', '--plan', '1')
+  question = cli(identity(smoker), 'ask', c3, 'Which empty-state copy?', '--plan', '0').fetch('question_id')
   digest = received('m1', 'Which empty-state copy?')
-  abort "digest lacks CC/delta: #{digest}" unless digest.include?('k1 -> k2: The empty-state API') && digest.include?('Ledger delta')
-  puts 'PASS deterministic review, return redispatch, smoke routing and K<->K CC without waking M'
+  abort "digest lacks CC/delta: #{digest}" unless digest.include?("#{smoker} -> #{peer}: The empty-state API") && digest.include?('Ledger delta')
+  cli(m1, 'answer', question, 'The default copy')
+  received(smoker, 'The default copy')
+  # A smoke result has no gate: M reviews it, and the delivery goes to the N.
+  cli(identity(smoker), 'result', c3, 'Smoke walked: the leaf works', '--plan', '0')
+  received('m1', "result #{c3} plan 0")
+  cli(m1, 'review', c3, 'Smoke walked: the leaf works', '--plan', '0')
+  received(leaf, "delivery #{c3} round 1")
+  abort "gsdv accepted a smoke delivery: #{journal.select { |r| r['ev'] == 'auto_accept' && r['change'] == c3 }}" if
+    journal.any? { |r| r['ev'] == 'auto_accept' && r['change'] == c3 }
+  accepted = act(n, 'accept', c3, 1)
+  abort "smoke accept #{accepted}" unless accepted['accepted']
+  until_true('the smoke accept was not recorded') { registry.dig('changes', c3, 'reviews', 0, 'status') == 'accepted' }
+  puts 'PASS gsdv accepts a passing development delivery itself; smoke routing, its delivery to the N and an accept that takes effect at once; K<->K CC without waking M'
 
   # 9. A result that conflicts with trunk leaves conflict markers in the K's tree.
   # The merge brings in the user's commit without feature A of another change.
+  c4 = cli(n, 'submit', 'development', 'Empty state').fetch('change_id')
+  cli(m1, 'dispatch', c4, 'Handle the empty state', '--plan', '0', '--to', 'k1')
+  received('k1', 'Handle the empty state')
+  until_true('k1 tree not on the empty-state change') { registry.dig('worktrees', 'k1', 'change') == c4 }
   File.write(File.join(@workspace, 'shared.txt'), "line one from the shared checkout\n")
   git(@workspace, 'commit', '-qm', 'Edit on trunk', '--', 'shared.txt')
   File.write(File.join(k1_tree, 'shared.txt'), "line one from k1\n")
-  git(k1_tree, 'commit', '-qam', 'Edit on c1')
-  rejected(k1, 'conflicts with the trunk', 'result', 'c1', 'Empty state handled', '--plan', '1')
+  git(k1_tree, 'commit', '-qam', 'Edit on the empty state')
+  rejected(k1, 'conflicts with the trunk', 'result', c4, 'Empty state handled', '--plan', '0')
   abort 'conflict markers missing' unless File.read(File.join(k1_tree, 'shared.txt')).include?('<<<<<<<')
   abort 'conflict reached the shared checkout' unless File.read(File.join(@workspace, 'shared.txt')).include?('shared checkout')
   abort "k1's tree got pending feature A of #{c2} merged in" if File.exist?(File.join(k1_tree, 'feature.txt'))
@@ -2304,89 +2212,49 @@ begin
   File.binwrite(File.join(k1_tree, 'eol.cfg'), "a=1\nb=2\n")
   stage_exact(k1_tree, 'shared.txt', 'mixed.md', 'eol.cfg')
   git(k1_tree, 'commit', '-qm', 'Resolve the trunk conflict')
-  cli(k1, 'result', 'c1', 'Empty state handled after merge', '--plan', '1')
-  until_true('resolved result not in the integration worktree') { File.read(File.join(@integration, 'shared.txt')).include?('line two from k1') }
-  c1_files = until_true('resolved c1 not recorded as integrated') { integrated.('c1', 'k1') }['files']
-  abort "c1's patch carries other changes' files: #{c1_files}" unless c1_files.sort == %w[eol.cfg mixed.md shared.txt]
-  abort 'resolved result reached the shared checkout before acceptance' if File.read(File.join(@workspace, 'shared.txt')).include?('line two')
-  delivery = received(leaf, 'delivery c1 round 2')
-  abort "delivery lacks the trial path: #{delivery}" unless delivery.include?("Try it in the trial worktree #{@integration}")
-  # 9b. Accepting lands only c1 in the shared checkout; pending feature A stays in integration.
-  verdict(n, 'accept', 'c1', 2)
-  until_true('accepted c1 did not reach the shared checkout') { File.read(File.join(@workspace, 'shared.txt')).include?('line two from k1') }
-  until_true('c1 not recorded in the shared checkout') do
-    registry.dig('changes', 'c1', 'merges', 'k1', 'landed', 'files')&.sort == %w[eol.cfg mixed.md shared.txt]
+  cli(k1, 'result', c4, 'Empty state handled after merge', '--plan', '0')
+  # 9b. gsdv accepts it and lands only it in the shared checkout; feature A, which waits for
+  # M's review (`await`), stays in the trial worktree.
+  auto_accepted(c4, leaf)
+  until_true('accepted change did not reach the shared checkout') { File.read(File.join(@workspace, 'shared.txt')).include?('line two from k1') }
+  until_true('the change not recorded in the shared checkout') do
+    registry.dig('changes', c4, 'merges', 'k1', 'landed', 'files')&.sort == %w[eol.cfg mixed.md shared.txt]
   end
-  abort 'pending feature A reached the shared checkout with c1' if File.exist?(File.join(@workspace, 'feature.txt'))
+  abort 'pending feature A reached the shared checkout' if File.exist?(File.join(@workspace, 'feature.txt'))
   # Landed byte for byte: CRLF and mixed lines kept, the eol=crlf attribute ignored, and the
-  # files c1 did not touch (including k2's pending win.bat edit) unchanged.
+  # files the change did not touch (including k2's pending win.bat edit) unchanged.
   { 'mixed.md' => "one\r\ntwo\nthree\r\n", 'eol.cfg' => "a=1\nb=2\n", 'win.bat' => @exact['win.bat'],
     'logo.bin' => @exact['logo.bin'] }.each do |name, bytes|
     got = File.binread(File.join(@workspace, name))
     abort "landing changed #{name}: #{got.inspect}" unless got == bytes
   end
   until_true("integration should hold only feature A: #{entries.()}") { entries.() == ["#{c2}/k2"] }
-  abort 'integration lost the landed c1 content' unless File.read(File.join(@integration, 'shared.txt')).include?('line two from k1')
-  until_true('landing not journaled') { journal.any? { |row| row['ev'] == 'land' && row['change'] == 'c1' && row['outcome'] == 'landed' } }
-  puts 'PASS a conflict merges only trunk into the K branch; acceptance lands only the selected change'
+  until_true('integration lacks the landed content') { File.read(File.join(@integration, 'shared.txt')).include?('line two from k1') }
+  until_true('landing not journaled') { journal.any? { |row| row['ev'] == 'land' && row['change'] == c4 && row['outcome'] == 'landed' } }
+  puts 'PASS a conflict merges only trunk into the K branch; gsdv accepts and lands only that change; an awaited delivery stays in the trial worktree'
 
-  # 9c. Overlap with another pending delivery: k1 delivers cA (wait.txt, a-only.txt), then cB
-  # also writing wait.txt. cB applies on the shared checkout but not next to cA, so it waits
-  # (no review, no conflict markers, nothing of cA in k1's tree for cB). The user returns cA:
-  # cB enters the integration worktree and goes to review holding only wait.txt; accepting it
-  # lands wait.txt alone, never cA's file.
-  user_submit_turn('Keyboard', leaf)
+  # 9d. The N amends an open change (at once); M's plan 1 dispatch merges the latest trunk into
+  # the same worktree and keeps the K's work.
   ca = cli(n, 'submit', 'development', 'Feature W1').fetch('change_id')
-  cb = cli(n, 'submit', 'development', 'Feature W2').fetch('change_id')
-  cli(m1, 'dispatch', ca, 'Write wait.txt as A', '--plan', '0', '--to', 'k1')
-  received('k1', 'Write wait.txt as A')
+  cli(m1, 'dispatch', ca, 'Write a-only.txt', '--plan', '0', '--to', 'k1')
+  received('k1', 'Write a-only.txt')
   until_true('k1 tree not on cA') { registry.dig('worktrees', 'k1', 'change') == ca }
-  File.write(File.join(k1_tree, 'wait.txt'), "A\n")
   File.write(File.join(k1_tree, 'a-only.txt'), "only A\n")
-  git(k1_tree, 'add', '--', 'wait.txt', 'a-only.txt')
+  git(k1_tree, 'add', '--', 'a-only.txt')
   git(k1_tree, 'commit', '-qm', 'Feature W1')
-  cli(k1, 'result', ca, 'wait.txt A', '--plan', '0')
-  received(leaf, "delivery #{ca} round 1")
-  cli(m1, 'dispatch', cb, 'Write wait.txt as B', '--plan', '0', '--to', 'k1')
-  received('k1', 'Write wait.txt as B')
-  until_true('k1 tree not on cB') { registry.dig('worktrees', 'k1', 'change') == cb }
-  abort "k1's tree for #{cb} holds #{ca}'s files" if File.exist?(File.join(k1_tree, 'a-only.txt')) || File.exist?(File.join(k1_tree, 'wait.txt'))
-  File.write(File.join(k1_tree, 'wait.txt'), "B\n")
-  git(k1_tree, 'add', '--', 'wait.txt')
-  git(k1_tree, 'commit', '-qm', 'Feature W2')
-  quiet(leaf) do
-    cli(k1, 'result', cb, 'wait.txt B', '--plan', '0')
-    received('k1', "result #{cb} plan 0 by k1 is checked")
-  end
-  waiting = until_true("#{cb} not recorded as waiting") { registry.dig('changes', cb, 'merges', 'k1').then { |st| st if st.is_a?(Hash) && st.key?('waiting') } }
-  abort "#{cb} is not waiting behind #{ca}: #{waiting}" unless waiting.is_a?(Hash) && waiting.dig('waiting', 'behind') == [ca]
-  abort "waiting #{cb} entered the integration worktree" if entries.().include?("#{cb}/k1")
-  abort "#{cb} went to review while waiting" if registry.dig('changes', cb, 'reviews')
-  abort "k1's tree got conflict markers for a pending overlap" if File.read(File.join(k1_tree, 'wait.txt')).include?('<<<<<<<')
-  verdict(n, 'return', ca, 1, 'Not now')
-  received(leaf, "delivery #{cb} round 1")
-  cb_files = until_true("#{cb} not integrated after #{ca} was returned") { integrated.(cb, 'k1') }['files']
-  abort "#{cb}'s patch carries other files: #{cb_files}" unless cb_files == ['wait.txt']
-  abort "integration still holds returned #{ca}" if File.exist?(File.join(@integration, 'a-only.txt'))
-  verdict(n, 'accept', cb, 1)
-  until_true("#{cb} did not land") { File.exist?(File.join(@workspace, 'wait.txt')) && File.read(File.join(@workspace, 'wait.txt')) == "B\n" }
-  abort "returned #{ca} landed with #{cb}" if File.exist?(File.join(@workspace, 'a-only.txt'))
-  puts 'PASS an overlap with a pending delivery waits for its verdict; returned work never lands with the waiting change'
-
-  # 9d. The returned cA is k1's active change again. Amending cA and redispatching
-  # merges the latest trunk into the same worktree and keeps its own work.
-  until_true('k1 tree not back on cA') { registry.dig('worktrees', 'k1', 'change') == ca && File.exist?(File.join(k1_tree, 'a-only.txt')) }
   File.write(File.join(@workspace, 'trunk.txt'), "trunk update\n")
   git(@workspace, 'add', '--', 'trunk.txt')
-  git(@workspace, 'commit', '-qm', 'Advance trunk after return')
+  git(@workspace, 'commit', '-qm', 'Advance trunk during the work')
   amended = cli(n, 'amend', ca, 'Also keep A short')
-  abort "amend was not drafted: #{amended}" unless amended['pending']
-  confirm_drafts('Keyboard', leaf)
+  abort "amend did not take effect: #{amended}" if amended['pending']
   until_true('amend was not applied') { registry.dig('changes', ca, 'amendments') == ['Also keep A short'] }
-  cli(m1, 'dispatch', ca, 'Plan 2 of W1', '--plan', '2', '--to', 'k1')
-  received('k1', 'Plan 2 of W1')
-  until_true('k1 tree not refreshed for plan 2') { registry.dig('worktrees', 'k1', 'plan') == 2 && File.exist?(File.join(k1_tree, 'trunk.txt')) }
-  abort 'redispatch did not merge current trunk' unless git(k1_tree, 'rev-parse', 'MERGE_HEAD') == git(@workspace, 'rev-parse', 'HEAD')
+  cli(m1, 'dispatch', ca, 'Plan 1 of W1', '--plan', '1', '--to', 'k1')
+  received('k1', 'Plan 1 of W1')
+  until_true('k1 tree not refreshed for plan 1') { registry.dig('worktrees', 'k1', 'plan') == 1 && File.exist?(File.join(k1_tree, 'trunk.txt')) }
+  trunk_head = git(@workspace, 'rev-parse', 'HEAD').strip
+  merge_head = Open3.capture2('git', '-C', k1_tree, 'rev-parse', '-q', '--verify', 'MERGE_HEAD').first.strip
+  _, _, in_branch = Open3.capture3('git', '-C', k1_tree, 'merge-base', '--is-ancestor', trunk_head, 'HEAD')
+  abort 'redispatch did not merge current trunk' unless merge_head == trunk_head || in_branch.success?
   abort "k1 lost its #{ca} work on the refresh" unless File.read(File.join(k1_tree, 'a-only.txt')) == "only A\n"
   abort 'k1 was moved by the refresh' unless identity('k1')['cwd'] == k1_tree
   puts 'PASS a new plan of the same change refreshes the K tree from the shared checkout and keeps its work'
@@ -2404,7 +2272,7 @@ begin
   until_true('breaker did not trip on k2') { registry.dig('unhealthy', 'k2') }
   until_true("k2's detached runner #{k2_child} survived the breaker", 10) { !alive?(k2_child) }
   received('m1', 'breaker tripped on k2')
-  rejected(m1, 'repeat breaker', 'dispatch', 'c1', 'x', '--plan', '1', '--to', 'k2')
+  rejected(m1, 'repeat breaker', 'dispatch', ca, 'x', '--plan', '1', '--to', 'k2')
   # Provider replay storm: k1 starts 4 turns with no new input -> stopped.
   publish_trigger(File.join(@log, Digest::SHA256.hexdigest('k1') + '.storm'), '5')
   until_true('turn-loop breaker did not trip on k1', 20) { registry.dig('unhealthy', 'k1') }
@@ -2431,6 +2299,7 @@ begin
 
   # 12. One active change per K: c6 queues behind k3's c5 and reaches k3 only after c5 is
   # delivered; k3's tree then holds c6 alone, so c6's patch carries none of c5's work (I-13).
+  # Both pass their gate: gsdv accepts and lands each.
   queued = cli(m1, 'dispatch', c6, 'Feature C on the same K', '--plan', '0', '--to', 'k3')
   abort "c6 did not queue behind c5: #{queued}" unless queued['queued_behind'] == c5
   rejected(k3, 'waits in your queue', 'result', c6, 'too early', '--plan', '0')
@@ -2441,51 +2310,24 @@ begin
   abort 'k3 got c6 before delivering c5' if digests('k3').any? { |d| d.include?('Feature C on the same K') }
   k3_child = detached_child('k3')
   cli(k3, 'result', c5, 'Feature B done', '--plan', '0')
-  received(leaf, "delivery #{c5} round 1")
+  auto_accepted(c5, leaf)
   received('k3', 'Feature C on the same K')
   until_true('k3 tree still holds c5') { registry.dig('worktrees', 'k3', 'change') == c6 && !File.exist?(File.join(k3_tree, 'b.txt')) }
   File.write(File.join(k3_tree, 'c.txt'), "c\n")
   git(k3_tree, 'add', '--', 'c.txt')
   git(k3_tree, 'commit', '-qm', 'Feature C')
   cli(k3, 'result', c6, 'Feature C done', '--plan', '0')
-  second = until_true("k3's c6 not integrated") { integrated.(c6, 'k3') }
+  auto_accepted(c6, leaf)
+  second = until_true("k3's c6 did not land") { registry.dig('changes', c6, 'merges', 'k3').then { |st| st['landed'] if st.is_a?(Hash) } }
   abort "c6 carried c5's work: #{second}" unless second['files'] == ['c.txt']
-  received(leaf, "delivery #{c6} round 1")
-  %w[b.txt c.txt].each { |f| abort "#{f} reached the shared checkout before acceptance" if File.exist?(File.join(@workspace, f)) }
-  %w[b.txt c.txt feature.txt].each { |f| abort "#{f} missing from the integration worktree" unless File.exist?(File.join(@integration, f)) }
-  puts "PASS a second change queues behind the K's active one and starts on a clean tree"
-
-  # 12b. k3's c6 result waits for the user's verdict: its tree stays although k4 is queued and
-  # k3 idles past GSDV_NMK_EVICT_IDLE_SECS. A return goes back to k3 in place (no queue, no
-  # restart) and takes only c6 out of the integration worktree; accepting round 2 lands c6 alone.
-  sleep 2.5
-  abort 'k3 tree evicted while its review is pending' unless File.directory?(k3_tree)
-  abort 'k4 started before the verdict on c6' if File.exist?(prefix('k4') + '.json')
-  k3_token = identity('k3').fetch('GSDV_NMK_TOKEN')
-  verdict(n, 'return', c6, 1, 'Also add d.txt')
-  received('k3', "Their feedback, verbatim:\nAlso add d.txt")
-  abort 'k3 was restarted or moved by the return' unless identity('k3')['GSDV_NMK_TOKEN'] == k3_token &&
-    registry.dig('worktrees', 'k3', 'path') == k3_tree
-  until_true('the return did not take c6 out of the integration worktree') { !File.exist?(File.join(@integration, 'c.txt')) }
-  %w[b.txt feature.txt].each { |f| abort "the return removed #{f} of another pending change" unless File.exist?(File.join(@integration, f)) }
-  abort 'k3 lost its c6 work on the return' unless File.exist?(File.join(k3_tree, 'c.txt'))
-  abort 'k4 took the slot of the returned K' if File.exist?(prefix('k4') + '.json')
-  File.write(File.join(k3_tree, 'd.txt'), "d\n")
-  git(k3_tree, 'add', '--', 'd.txt')
-  git(k3_tree, 'commit', '-qm', 'Address return of Feature C')
-  cli(k3, 'result', c6, 'd.txt added', '--plan', '1')
-  received(leaf, "delivery #{c6} round 2")
-  # The ledger file is written behind the digest; wait for it.
-  round2 = until_true("c6 round 2 not recorded as integrated") { integrated.(c6, 'k3') }
-  abort "c6 round 2 patch: #{round2}" unless round2 && round2['files'].sort == %w[c.txt d.txt]
-  verdict(n, 'accept', c6, 2)
-  until_true('accepted c6 not in the shared checkout') { %w[c.txt d.txt].all? { |f| File.exist?(File.join(@workspace, f)) } }
-  abort 'pending c5 reached the shared checkout with c6' if File.exist?(File.join(@workspace, 'b.txt'))
-  verdict(n, 'accept', c5, 1)
-  puts 'PASS a K keeps its tree while its result is ruled on; a return reuses it in place and removes only that change'
+  until_true('b.txt and c.txt did not land') { %w[b.txt c.txt].all? { |f| File.exist?(File.join(@workspace, f)) } }
+  abort 'feature A reached the shared checkout' if File.exist?(File.join(@workspace, 'feature.txt'))
+  abort 'feature A left the integration worktree' unless File.exist?(File.join(@integration, 'feature.txt'))
+  puts "PASS a second change queues behind the K's active one, starts on a clean tree, and each lands once gsdv accepted it"
 
   # 13. k3 is free now: its tree, TMPDIR and detached runner go, and the oldest queued K (k4)
-  # starts in the freed slot; k5 and k6 follow one by one, each adding its own file.
+  # starts in the freed slot; k5 and k6 follow one by one, each adding its own file, each
+  # delivery accepted by gsdv.
   k4 = identity('k4')
   abort "k4 not in its worktree: #{k4['cwd']}" unless k4.fetch('cwd') == File.join(nmk_dir, 'worktrees', 'k4')
   until_true("k3's detached runner survived its eviction", 10) { !alive?(k3_child) }
@@ -2500,8 +2342,7 @@ begin
     git(worktree, 'commit', '-qm', "Feature for #{current}")
     change = queued_changes.fetch(index)
     cli(identity(current), 'result', change, "#{current} done", '--plan', '0')
-    received(leaf, "delivery #{change} round 1")
-    verdict(n, 'accept', change, 1)
+    auto_accepted(change, leaf)
     abort "#{following} not in its worktree" unless identity(following).fetch('cwd') == File.join(nmk_dir, 'worktrees', following)
     abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
   end
@@ -2510,49 +2351,42 @@ begin
   File.write(tree_file.('k6', 'k6.txt'), "k6 work\n")
   git(k6_tree, 'add', '--', 'k6.txt')
   git(k6_tree, 'commit', '-qm', 'Feature for k6')
+  # M awaits c5d: its delivery stays in the trial worktree until M reviews it.
+  cli(m1, 'await', c5d)
   cli(identity('k6'), 'result', c5d, 'k6 done', '--plan', '0')
-  received(leaf, "delivery #{c5d} round 1")
+  received('m1', "result #{c5d} plan 0")
+  until_true("#{c5d} not in the trial worktree") { entries.().include?("#{c5d}/k6") }
   puts 'PASS queued Ks start in order as slots free; evicted K loses its tree, TMPDIR and runners'
 
-  # 13b. A new trunk commit makes a pending delivery conflict. The next trial rebuild
-  # returns that delivery to k6 and keeps the unrelated entries.
-  File.write(File.join(@workspace, 'k6.txt'), "user version
-")
+  # 13b. A new trunk commit makes a delivery in the trial worktree conflict. The next trial
+  # rebuild returns that delivery to k6 and keeps the unrelated entries.
+  File.write(File.join(@workspace, 'k6.txt'), "user version\n")
   git(@workspace, 'add', '--', 'k6.txt')
   git(@workspace, 'commit', '-qm', 'Add k6.txt on trunk')
-  user_submit_turn('Keyboard', leaf)
   c8 = cli(n, 'submit', 'development', 'Feature E').fetch('change_id')
   cli(m1, 'dispatch', c8, 'Feature E work', '--plan', '0', '--to', 'k6')
   received('k6', 'Feature E work')
   until_true('k6 tree not switched to c8') { registry.dig('worktrees', 'k6', 'change') == c8 }
-  File.write(tree_file.('k6', 'e.txt'), "e
-")
+  File.write(tree_file.('k6', 'e.txt'), "e\n")
   git(k6_tree, 'add', '--', 'e.txt')
   git(k6_tree, 'commit', '-qm', 'Feature E')
   cli(identity('k6'), 'result', c8, 'Feature E done', '--plan', '0')
-  received(leaf, "delivery #{c8} round 1")
-  received(leaf, "delivery #{c5d} round 1 withdrawn")
+  auto_accepted(c8, leaf)
   until_true("k6's tree not back on #{c5d} with conflict markers") do
     registry.dig('worktrees', 'k6', 'change') == c5d && File.read(tree_file.('k6', 'k6.txt')).include?('<<<<<<<')
   end
   held = entries.()
   abort "bounced delivery still in trial worktree: #{held}" if held.include?("#{c5d}/k6")
-  abort "other deliveries dropped by the rebuild: #{held}" unless (["#{c2}/k2", "#{c8}/k6"] - held).empty?
-  File.write(tree_file.('k6', 'k6.txt'), "user version
-k6 work
-")
+  abort "other deliveries dropped by the rebuild: #{held}" unless held.include?("#{c2}/k2")
+  until_true('c8 did not land') { File.exist?(File.join(@workspace, 'e.txt')) }
+  File.write(tree_file.('k6', 'k6.txt'), "user version\nk6 work\n")
   git(k6_tree, 'add', '--', 'k6.txt')
   git(k6_tree, 'commit', '-qm', 'Resolve k6.txt conflict')
-  cli(identity('k6'), 'result', c5d, 'k6.txt conflict resolved', '--plan', '1')
-  received(leaf, "delivery #{c5d} round 2")
-  until_true('rebased k6 delivery not integrated') { integrated.(c5d, 'k6') && entries.().include?("#{c5d}/k6") }
-  abort 'trial worktree lacks the resolved k6 delivery' unless File.read(File.join(@integration, 'k6.txt')) == "user version
-k6 work
-"
-  abort 'the shared checkout changed before acceptance' unless File.read(File.join(@workspace, 'k6.txt')) == "user version
-"
+  cli(identity('k6'), 'result', c5d, 'k6.txt conflict resolved', '--plan', '0')
+  auto_accepted(c5d, leaf)
+  until_true('the resolved k6 delivery did not land') { File.read(File.join(@workspace, 'k6.txt')) == "user version\nk6 work\n" }
   until_true('bounce not journaled') { journal.any? { |row| row['ev'] == 'bounce' && row['change'] == c5d && row['agent'] == 'k6' } }
-  puts 'PASS a conflicting trunk commit returns one pending delivery and preserves the others'
+  puts 'PASS a conflicting trunk commit returns one delivery of the trial worktree and preserves the others'
 
   # 14. The user pauses and resumes the workspace from a node's menu; pausing also stops
   # processes an agent detached (M here). k6 holds open work: every resume restarts it, and
@@ -2636,18 +2470,18 @@ k6 work
   puts 'PASS halt returns to its caller before it stops; every resume restarts open work with the pause explained'
   puts 'PASS a halt neither stops nor cuts N; N hears of the pause after its turn and of the resume'
 
-  # 14c. N is offline (the user stopped it) when M escalates a question and k6 delivers:
-  # opening N gives one digest with both, and opening it again later repeats nothing.
+  # 14c. N is offline (the user stopped it) when M escalates a question and k6 delivers, which
+  # gsdv accepts: opening N gives one digest with both, and opening it again repeats nothing.
   node_menu('Keyboard', 'Stop agent')
   until_true('N did not stop') do
     Open3.capture3(n.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'), @binary, 'nmk', 'show')[1].include?('Unknown live agent')
   end
   ask = cli(m1, 'escalate', c7, 'Which accent color?')
   cli(k6, 'result', c7, 'Feature D done', '--plan', '0')
-  until_true('c7 did not reach review') { registry.dig('changes', c7, 'reviews', 0, 'status') == 'pending' }
+  until_true('c7 was not accepted by gsdv', 60) { journal.any? { |row| row['ev'] == 'auto_accept' && row['change'] == c7 } }
   node_menu('Keyboard', 'Start agent')
   n = identity(leaf)
-  digest = received(leaf, "delivery #{c7} round 1")
+  digest = received(leaf, "[自动验收] #{c7} 第 1 轮")
   abort "catch-up digest lacks the question: #{digest}" unless digest.include?("decision #{ask.fetch('decision_id')}") && digest.include?('Which accent color?')
   old_token = m1.fetch('GSDV_NMK_TOKEN')
   node_menu('Keyboard', 'Pause workspace')
@@ -2660,8 +2494,8 @@ k6 work
   node_menu('Keyboard', 'Start agent')
   n = until_true('N did not restart') { identity(leaf).then { |id| id if id['GSDV_NMK_TOKEN'] != old_n } }
   sleep 2.5
-  abort 'catch-up digest repeated' unless digests(leaf).count { |d| d.include?("delivery #{c7} round 1") } == 1
-  puts 'PASS an N opened after missing a delivery and a question gets them once'
+  abort 'catch-up digest repeated' unless digests(leaf).count { |d| d.include?("[自动验收] #{c7}") } == 1
+  puts 'PASS an N opened after missing an auto-acceptance and a question gets them once'
 
   # 14c2. M asks N something and withdraws it while N is in a turn: N never sees either.
   long_turn(leaf, 2)
@@ -2675,9 +2509,21 @@ k6 work
   abort "N received the withdrawn question: #{digests(leaf).last}" if digests(leaf).any? { |d| d.include?("decision #{asked}") }
   puts 'PASS a question withdrawn in the same batch reaches N neither as a question nor as a withdrawal'
 
-  # 14d. Pending branches survive a restart. Agents wait for Git startup to finish.
-  before = entries.()
-  abort "nothing pending before the restart: #{before}" unless before.include?("#{c8}/k6")
+  # 14d. Pending branches survive a restart. Agents wait for Git startup to finish. M awaits
+  # c9, so its delivery stays in the trial worktree with feature A.
+  n = identity(leaf)
+  c9 = cli(n, 'submit', 'development', 'Feature F').fetch('change_id')
+  cli(m1, 'dispatch', c9, 'Feature F work', '--plan', '0', '--to', 'k6')
+  received('k6', 'Feature F work')
+  until_true('k6 tree not switched to c9') { registry.dig('worktrees', 'k6', 'change') == c9 }
+  File.write(tree_file.('k6', 'f.txt'), "f\n")
+  git(k6_tree, 'add', '--', 'f.txt')
+  git(k6_tree, 'commit', '-qm', 'Feature F')
+  cli(m1, 'await', c9)
+  cli(identity('k6'), 'result', c9, 'Feature F done', '--plan', '0')
+  received('m1', "result #{c9} plan 0")
+  before = until_true('c9 not in the trial worktree') { e = entries.(); e if e.include?("#{c9}/k6") }
+  abort "nothing pending before the restart: #{before}" unless before.include?("#{c2}/k2")
   old_token = m1.fetch('GSDV_NMK_TOKEN')
   rows_before = journal.size
   File.write(@hold, '')
@@ -2691,40 +2537,40 @@ k6 work
     journal.drop(rows_before).any? { |row| row['ev'] == 'integration' && row['entries'] == before }
   end
   abort "trial worktree entries changed by the restart: #{entries.()} vs #{before}" unless entries.() == before
-  %w[e.txt k6.txt feature.txt].each { |f| abort "#{f} lost from the trial worktree" unless File.exist?(File.join(@integration, f)) }
+  %w[f.txt feature.txt].each { |f| abort "#{f} lost from the trial worktree" unless File.exist?(File.join(@integration, f)) }
   tmux('send-keys', '-t', 'nmk:0.0', 'Home')
   %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
   node_menu('Keyboard', 'Start agent')
   fresh = ->(id) { until_true("#{id} did not start after the restart") { identity(id).then { |x| x if x['GSDV_HOOK_ENDPOINT'] == m1['GSDV_HOOK_ENDPOINT'] } } }
   n = fresh.(leaf)
-  # A conflicting trunk commit after the trial is prepared returns the accepted round.
-  File.write(File.join(@workspace, 'e.txt'), "user e
-")
-  git(@workspace, 'add', '--', 'e.txt')
-  git(@workspace, 'commit', '-qm', 'Add e.txt on trunk while delivery is under review')
-  verdict(n, 'accept', c8, 1)
-  received(leaf, "accepted #{c8} round 1 could not be squashed into main")
-  until_true('the failed landing did not return the round') { registry.dig('changes', c8, 'reviews', -1, 'status').then { |s| s.is_a?(Hash) && s.key?('returned') } }
-  abort 'the failed landing changed the shared checkout' unless File.read(File.join(@workspace, 'e.txt')) == "user e
-"
+  # A conflicting trunk commit after the trial is prepared: M reviews c9, gsdv accepts it, the
+  # squash fails, and the accepted round goes back to k6, signed by gsdv (O-67).
+  File.write(File.join(@workspace, 'f.txt'), "user f\n")
+  git(@workspace, 'add', '--', 'f.txt')
+  git(@workspace, 'commit', '-qm', 'Add f.txt on trunk while the delivery waits for review')
+  cli(m1, 'review', c9, 'Feature F ready', '--plan', '0')
+  auto_accepted(c9, leaf)
+  received(leaf, "accepted #{c9} round 1 could not be squashed into main")
+  until_true('the failed landing did not return the round') { registry.dig('changes', c9, 'reviews', -1, 'status').then { |s| s.is_a?(Hash) && s.key?('returned') } }
+  abort 'the failed landing changed the shared checkout' unless File.read(File.join(@workspace, 'f.txt')) == "user f\n"
   received('k6', 'Accepted, but gsdv could not squash it into main')
-  until_true("k6's tree not back on c8 with conflict markers") do
-    registry.dig('worktrees', 'k6', 'change') == c8 && File.read(tree_file.('k6', 'e.txt')).include?('<<<<<<<')
+  received('k6', "assignment #{c9} plan 1 from gsdv")
+  abort 'the return re-dispatch is signed by m1' if digests('k6').any? { |digest| digest.include?("assignment #{c9} plan 1 from m1") }
+  until_true('no redispatch row by gsdv') do
+    journal.any? { |row| row['ev'] == 'redispatch' && row['change'] == c9 && row['by'] == 'gsdv' && row['agent'] == 'k6' }
   end
-  File.write(tree_file.('k6', 'e.txt'), "user e
-e
-")
-  git(k6_tree, 'add', '--', 'e.txt')
-  git(k6_tree, 'commit', '-qm', 'Resolve e.txt conflict')
-  cli(fresh.('k6'), 'result', c8, 'Feature E on top of the user edit', '--plan', '1')
-  received(leaf, "delivery #{c8} round 2")
-  verdict(n, 'accept', c8, 2)
-  until_true('c8 did not land after the restart') { File.read(File.join(@workspace, 'e.txt')) == "user e
-e
-" }
-  until_true('c8 still in the trial worktree') { !entries.().include?("#{c8}/k6") }
-  abort 'pending c2 landed with c8' if File.exist?(File.join(@workspace, 'feature.txt'))
-  puts 'PASS startup holds agents; pending deliveries survive restart; a conflicting landing returns and redelivers'
+  until_true("k6's tree not back on c9 with conflict markers") do
+    registry.dig('worktrees', 'k6', 'change') == c9 && File.read(tree_file.('k6', 'f.txt')).include?('<<<<<<<')
+  end
+  File.write(tree_file.('k6', 'f.txt'), "user f\nf\n")
+  git(k6_tree, 'add', '--', 'f.txt')
+  git(k6_tree, 'commit', '-qm', 'Resolve f.txt conflict')
+  cli(fresh.('k6'), 'result', c9, 'Feature F on top of the user edit', '--plan', '1')
+  auto_accepted(c9, leaf, 2)
+  until_true('c9 did not land after the restart') { File.read(File.join(@workspace, 'f.txt')) == "user f\nf\n" }
+  until_true('c9 still in the trial worktree') { !entries.().include?("#{c9}/k6") }
+  abort 'pending feature A landed with c9' if File.exist?(File.join(@workspace, 'feature.txt'))
+  puts 'PASS startup holds agents; pending deliveries survive restart; a conflicting landing returns (signed by gsdv) and redelivers'
 
   # 15. Disk guard: free space under the floor pauses the workspace and refuses commands.
   File.write(@free, '10')

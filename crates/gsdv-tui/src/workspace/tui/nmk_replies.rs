@@ -1,6 +1,10 @@
-//! The lower reply tabs in the NMK terminal workspace.
+//! The lower reply area in the NMK terminal workspace, two tabs under one header:
+//! 待确认 (the user's questions, two rows per N, then the document change feed, newest first,
+//! unread rows bold) and 进度 (per intent line, one row per change). Rows are built once per
+//! frame from the ledger ([`ReplyTabs::build`]) so the graph can size the area before painting.
 
 use super::*;
+use gsdv_core::nmk_replies::KindText;
 pub(super) use gsdv_core::nmk_replies::{ReplyTab, has_pending, pending_tabs};
 
 const SURFACE: (u8, u8, u8) = (11, 16, 22);
@@ -8,32 +12,99 @@ const SELECTED: (u8, u8, u8) = (29, 55, 83);
 pub(super) const TEXT: (u8, u8, u8) = (216, 225, 237);
 pub(super) const MUTED: (u8, u8, u8) = (151, 166, 184);
 pub(super) const GOLD: (u8, u8, u8) = (232, 179, 57);
+/// Ink of a failed or held change in the progress tab.
+const ALARM: (u8, u8, u8) = (251, 113, 133);
+/// Feed rows shown at most, newest first; older ones are in the ledger only.
+const FEED_ROWS: usize = 30;
 
-/// Visible reply tabs and their scroll position, e.g. wheel over the list to reveal another N.
+/// Which tab of the reply area shows.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum View {
+    /// The user's questions and the document change feed.
+    #[default]
+    Replies,
+    /// One row per change, per intent line.
+    Progress,
+}
+
+/// What clicking a row does.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum RowHit {
+    /// Open this N's conversation in the reply pane, e.g. "n-…-ab12".
+    Reply(String),
+    /// Open this feed row's diff in the right panel.
+    Doc(u64),
+}
+
+/// The left text of a row: plain, or a line whose kind word takes its ink.
+pub(super) enum Left {
+    /// Drawn in the row's ink, e.g. "导出按钮：导出只保留 CSV".
+    Plain(String),
+    /// 「问题」 in its ink, the rest in the row's ink.
+    Kind(KindText),
+}
+
+/// One painted row of the area, built before painting.
+pub(super) struct Row {
+    /// Text from the left edge.
+    left: Left,
+    /// Ink of the left text.
+    ink: (u8, u8, u8),
+    /// Drawn bold, e.g. an unread feed row or a heading.
+    bold: bool,
+    /// Right-aligned text and its ink, e.g. ("3 分钟前", MUTED).
+    right: Option<(String, (u8, u8, u8))>,
+    /// Text a hover shows, e.g. the question's choices and ID.
+    tip: Option<String>,
+    /// What a click does.
+    hit: Option<RowHit>,
+    /// The N this row belongs to, for the selected background.
+    owner: Option<String>,
+    /// A title the hover shows in full when it was cut.
+    full: Option<String>,
+}
+
+impl Row {
+    /// A heading row, e.g. 「文档变更」 or an intent name.
+    fn heading(text: String) -> Self {
+        Self {
+            left: Left::Plain(text),
+            ink: MUTED,
+            bold: true,
+            right: None,
+            tip: None,
+            hit: None,
+            owner: None,
+            full: None,
+        }
+    }
+}
+
+/// The reply area: its tab, rows, scroll position and hit targets.
 #[derive(Default)]
 pub(super) struct ReplyTabs {
-    /// Last painted reply list bounds.
+    /// The tab the user picked.
+    view: View,
+    /// Last painted list bounds (between the header and the divider).
     rect: TuiRect,
-    /// First visible item.
+    /// First visible row.
     offset: usize,
-    /// Number of current tabs, including items outside the viewport.
+    /// Rows of the current tab, including those outside the viewport.
     count: usize,
-    /// Last painted item IDs for pointer input.
-    hits: Vec<String>,
-    /// Painted [Continue] controls of tabs led by a block item: (rect, change, item ID).
-    pub(super) resume: Vec<(TuiRect, String, u64)>,
-    /// Painted rows of the visible tabs and the text a hover shows: a title row's full path,
-    /// present only when the title is abbreviated or cut, e.g. (row, Some("a / p / t / s")); a
-    /// detail row's items, each with how long it has waited and the whole list of what waits on
-    /// it, e.g. (row, Some("d42  … · 已等 3 分钟 · d42 → 挡住 c2、c11、c13")).
+    /// Painted header tabs.
+    heads: Vec<(TuiRect, View)>,
+    /// Painted rows with their click targets.
+    hits: Vec<(TuiRect, RowHit)>,
+    /// Painted rows and the text a hover shows.
     tips: Vec<(TuiRect, Option<String>)>,
     /// Index into `tips` of the row under the pointer whose tip is shown.
     hover: Option<usize>,
+    /// Questions waiting, for the header count.
+    questions: usize,
 }
 
-/// Draw the current reply above the native PTY, its kind word in its color, e.g. answering the
-/// final question can reveal a review. Handoffs, holds and drafts are skipped: the panel below
-/// lists each of them.
+/// Draw the current question above the N's terminal in the reply pane, its kind word in its
+/// color, e.g. answering the last question leaves the line empty.
 pub(super) fn current_item(
     frame: &mut [RenderLine],
     area: TuiRect,
@@ -41,44 +112,155 @@ pub(super) fn current_item(
     selected: &str,
     language: AppLanguage,
 ) {
-    use gsdv_core::nmk_replies::AwaitingKind;
-    if let Some(tab) = tabs.iter().find(|tab| {
-        tab.requirement.id == selected
-            && matches!(
-                tab.first_kind(),
-                AwaitingKind::Decision | AwaitingKind::Review
-            )
-    }) {
+    if let Some(tab) = tabs.iter().find(|tab| tab.requirement.id == selected) {
         nmk_kind::draw_line(frame, area, &tab.line(language), GOLD, SURFACE, false);
     }
 }
 
 impl ReplyTabs {
-    /// Paint the full-width split, its tabs and the full-width divider on the last row that
-    /// parts them from the manager tabs below; startup progress replaces the title while it
-    /// runs. A tab's title row ends with how long its oldest item has waited and its count; its
-    /// detail row starts with the first item's kind word in its color and ends with what waits
-    /// on its items. Example: a 12-row area -> rule, title, four Ns (two rows each: "Alpha …
-    /// 已等 10 小时  2", "问题 d42  … d42 → 挡住 c2、c11"), divider.
+    /// Build the current tab's rows from the ledger. Example: two Ns with questions and three
+    /// feed rows on 待确认 -> 4 question rows, the 「文档变更」 heading, 3 feed rows.
+    pub(super) fn build(
+        &mut self,
+        state: &gsdv_core::nmk_model::NmkState,
+        requirements: &[gsdv_core::nmk_model::NmkRequirement],
+        language: AppLanguage,
+    ) -> Vec<Row> {
+        let now = gsdv_core::file_sink::now_ms();
+        let tabs = pending_tabs(state, requirements);
+        self.questions = tabs.iter().map(|tab| tab.count).sum();
+        let mut rows = Vec::new();
+        match self.view {
+            View::Replies => {
+                let shorts = gsdv_core::nmk_replies::short_titles(&tabs, language);
+                for (tab, short) in tabs.iter().zip(shorts) {
+                    let id = tab.requirement.id.clone();
+                    let mut right = tab.waited(language, now).unwrap_or_default();
+                    right.push_str(&format!("  {}", tab.count));
+                    rows.push(Row {
+                        left: Left::Plain(short.text.clone()),
+                        ink: TEXT,
+                        bold: false,
+                        right: Some((right, GOLD)),
+                        tip: short.abbreviated.then(|| short.full.clone()),
+                        hit: Some(RowHit::Reply(id.clone())),
+                        owner: Some(id.clone()),
+                        full: Some(short.full.clone()),
+                    });
+                    rows.push(Row {
+                        left: Left::Kind(tab.line(language)),
+                        ink: MUTED,
+                        bold: false,
+                        right: tab.blocks(language, 1).map(|blocks| (blocks, GOLD)),
+                        tip: Some(tab.tip(language, now).join("\n")),
+                        hit: Some(RowHit::Reply(id.clone())),
+                        owner: Some(id),
+                        full: None,
+                    });
+                }
+                if tabs.is_empty() {
+                    let none = gsdv_core::i18n::text(language, "No questions for you");
+                    rows.push(Row {
+                        ink: MUTED,
+                        bold: false,
+                        ..Row::heading(none.to_owned())
+                    });
+                }
+                if !state.doc_changes.is_empty() {
+                    let unread = state.unread_doc_changes();
+                    let mut heading =
+                        gsdv_core::i18n::text(language, "Document changes").to_owned();
+                    if unread > 0 {
+                        heading.push_str(&format!(" {unread}"));
+                    }
+                    rows.push(Row::heading(heading));
+                }
+                for change in state.doc_changes_newest().take(FEED_ROWS) {
+                    let ago = gsdv_core::nmk_replies::ago_text(language, change.at, now);
+                    rows.push(Row {
+                        left: Left::Plain(change.line()),
+                        ink: if change.read { MUTED } else { TEXT },
+                        bold: !change.read,
+                        right: Some((ago, MUTED)),
+                        tip: Some(format!(
+                            "{} · {} · {}",
+                            change.line(),
+                            change.n,
+                            &change.commit[..change.commit.len().min(8)]
+                        )),
+                        hit: Some(RowHit::Doc(change.id)),
+                        owner: None,
+                        full: None,
+                    });
+                }
+            }
+            View::Progress => {
+                let groups = gsdv_core::nmk_progress::lines(state, requirements);
+                if groups.is_empty() {
+                    let none = gsdv_core::i18n::text(language, "Nothing in progress");
+                    rows.push(Row {
+                        bold: false,
+                        ..Row::heading(none.to_owned())
+                    });
+                }
+                for group in groups {
+                    rows.push(Row::heading(group.title(language)));
+                    for line in &group.changes {
+                        use gsdv_core::nmk_progress::ChangeState;
+                        let ink = if line.state.alarming() {
+                            ALARM
+                        } else if matches!(line.state, ChangeState::Landed | ChangeState::Cancelled)
+                        {
+                            MUTED
+                        } else {
+                            TEXT
+                        };
+                        rows.push(Row {
+                            left: Left::Plain(format!(" {}", line.text(language))),
+                            ink,
+                            bold: false,
+                            right: None,
+                            tip: Some(format!("{} · {}", line.change, line.text(language))),
+                            hit: None,
+                            owner: None,
+                            full: None,
+                        });
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    /// Rows the area wants: the top rule, the header, its rows and the divider; none when
+    /// there is nothing to show in either tab. Example: 5 rows -> 8.
+    pub(super) fn wanted(&self, rows: &[Row], state: &gsdv_core::nmk_model::NmkState) -> usize {
+        if self.questions == 0 && state.doc_changes.is_empty() && state.changes.is_empty() {
+            0
+        } else {
+            rows.len() + 3
+        }
+    }
+
+    /// Paint the rule, the header (tabs, or startup progress while it runs), the visible rows
+    /// and the divider above the manager tabs. Example: a 12-row area on 待确认 -> rule,
+    /// 「待确认 2 │ 进度」, nine rows, divider.
     pub(super) fn draw(
         &mut self,
         frame: &mut [RenderLine],
         area: TuiRect,
-        tabs: &[ReplyTab<'_>],
+        rows: &[Row],
         selected: Option<&str>,
         startup: Option<&gsdv_core::nmk_startup::StartupTask>,
         language: AppLanguage,
     ) {
         let width = area.width;
-        // The list sits between the top rule and the bottom divider, so neither takes a click.
-        self.rect = TuiRect::new(area.x, area.y + 1, width, area.height.saturating_sub(2));
-        self.count = tabs.len();
+        self.rect = TuiRect::new(area.x, area.y + 2, width, area.height.saturating_sub(3));
+        self.count = rows.len();
+        self.heads.clear();
         self.hits.clear();
-        self.resume.clear();
         self.tips.clear();
-        let now = gsdv_core::file_sink::now_ms();
-        let shorts = gsdv_core::nmk_replies::short_titles(tabs, language);
-        let page = usize::from(self.rect.height.saturating_sub(1)) / 2;
+        let page = usize::from(self.rect.height);
         self.offset = self.offset.min(self.count.saturating_sub(page));
         termframe::frame::fill(frame, area, termframe::Style::new().bg(SURFACE));
         let rule = "─".repeat(usize::from(area.width));
@@ -87,134 +269,120 @@ impl ReplyTabs {
             let divider = TuiRect::new(area.x, area.bottom() - 1, width, 1);
             draw_text(frame, divider, &rule, MUTED, SURFACE);
         }
-        // The reply list covers the manager tabs, so startup work agents wait for is named
-        // here instead, e.g. "NMK startup · Checking git · agents wait".
-        match startup {
-            Some(task) => draw_text(frame, self.rect, &task.text(language), GOLD, SURFACE),
-            None => draw_text(
-                frame,
-                self.rect,
-                gsdv_core::i18n::text(language, "Awaiting reply"),
-                MUTED,
-                SURFACE,
-            ),
+        if area.height < 2 {
+            return;
         }
-        for (row, (tab, short)) in tabs
-            .iter()
-            .zip(&shorts)
-            .skip(self.offset)
-            .take(page)
-            .enumerate()
-        {
-            let bg = if selected == Some(tab.requirement.id.as_str()) {
+        let header = TuiRect::new(area.x, area.y + 1, width, 1);
+        // Startup work agents wait for is named here while it runs.
+        if let Some(task) = startup {
+            draw_text(frame, header, &task.text(language), GOLD, SURFACE);
+        } else {
+            let mut replies = gsdv_core::i18n::text(language, "Awaiting reply").to_owned();
+            if self.questions > 0 {
+                replies.push_str(&format!(" {}", self.questions));
+            }
+            let progress = gsdv_core::i18n::text(language, "Progress").to_owned();
+            let mut x = header.x;
+            for (at, (text, view)) in [(replies, View::Replies), (progress, View::Progress)]
+                .into_iter()
+                .enumerate()
+            {
+                if at > 0 {
+                    x += draw_cell(frame, x, header, " │ ", MUTED, false);
+                }
+                let active = view == self.view;
+                let ink = if active { TEXT } else { MUTED };
+                let size = draw_cell(frame, x, header, &text, ink, active);
+                self.heads.push((TuiRect::new(x, header.y, size, 1), view));
+                x += size;
+            }
+        }
+        for (at, row) in rows.iter().skip(self.offset).take(page).enumerate() {
+            let line = TuiRect::new(self.rect.x, self.rect.y + at as u16, width, 1);
+            let bg = if row.owner.is_some() && row.owner.as_deref() == selected {
                 SELECTED
             } else {
                 SURFACE
             };
-            let line = TuiRect::new(self.rect.x, self.rect.y + 1 + row as u16 * 2, width, 1);
-            let count = tab.count.to_string();
-            let count_width = count.len() as u16;
             termframe::frame::fill(frame, line, termframe::Style::new().bg(bg));
-            // The oldest item's age sits left of the count when the title leaves room for it.
-            let waited = tab.waited(language, now).unwrap_or_default();
-            let waited_width = termframe::text::display_width(&waited) as u16;
-            let waited_width = if waited_width > 0 && width >= count_width + waited_width + 12 {
-                waited_width + 2
-            } else {
-                0
-            };
-            let title = TuiRect::new(
+            // The right text keeps its place when the row leaves room for it.
+            let right = row.right.as_ref().filter(|(text, _)| {
+                termframe::text::display_width(text) + 12 <= usize::from(width)
+            });
+            let right_width =
+                right.map_or(0, |(text, _)| termframe::text::display_width(text) as u16);
+            let left = TuiRect::new(
                 line.x,
                 line.y,
-                width.saturating_sub(count_width + 1 + waited_width),
+                width.saturating_sub(right_width + u16::from(right_width > 0)),
                 1,
             );
-            let (name, cut) = tail_fit(&short.text, usize::from(title.width));
-            draw_text(frame, title, &name, TEXT, bg);
-            // An abbreviated or cut title shows its full path on hover.
-            let tip = (short.abbreviated || cut).then(|| short.full.clone());
-            self.tips.push((title, tip));
-            if waited_width > 0 {
-                let at = line.right().saturating_sub(count_width + waited_width);
+            let mut cut = false;
+            match &row.left {
+                // A title keeps its end (the node name); other rows keep their start.
+                Left::Plain(text) if row.full.is_some() => {
+                    let (shown, was_cut) = tail_fit(text, usize::from(left.width));
+                    cut = was_cut;
+                    styled_overlay_text(frame, line.y, line.x, &shown, row.ink, bg, row.bold);
+                }
+                Left::Plain(text) => {
+                    let shown = termframe::text::clip_text_to(text, usize::from(left.width));
+                    styled_overlay_text(frame, line.y, line.x, shown, row.ink, bg, row.bold);
+                }
+                Left::Kind(text) => nmk_kind::draw_line(frame, left, text, row.ink, bg, row.bold),
+            }
+            if let Some((text, ink)) = right {
+                let at = line.right().saturating_sub(right_width);
                 draw_text(
                     frame,
-                    TuiRect::new(at, line.y, waited_width - 1, 1),
-                    &waited,
-                    MUTED,
+                    TuiRect::new(at, line.y, right_width, 1),
+                    text,
+                    *ink,
                     bg,
                 );
             }
-            draw_text(
-                frame,
-                TuiRect::new(
-                    line.right().saturating_sub(count_width),
-                    line.y,
-                    count_width,
-                    1,
-                ),
-                &count,
-                GOLD,
-                bg,
-            );
-            let detail = TuiRect::new(line.x, line.y + 1, width, 1);
-            // A block item shown first is continued from its row.
-            let button = tab.block().map(|(change, id)| {
-                let text = format!("[{}]", gsdv_core::i18n::text(language, "Continue"));
-                let size = termframe::text::display_width(&text) as u16;
-                (text, size, change.to_owned(), id)
-            });
-            let reserved = button.as_ref().map_or(0, |(_, size, _, _)| size + 1);
-            // What waits on the items: one short segment at the end of the row with as many
-            // IDs (two, one, none) as fit in three fifths of it, so the description stays
-            // readable; the hover lists everything.
-            let room = width.saturating_sub(reserved);
-            let blocks = [2, 1, 0]
-                .into_iter()
-                .filter_map(|shown| tab.blocks(language, shown))
-                .find(|text| termframe::text::display_width(text) <= usize::from(room) * 3 / 5)
-                .unwrap_or_default();
-            let blocks_width = termframe::text::display_width(&blocks) as u16;
-            if blocks_width > 0 {
-                let at = detail.x + room - blocks_width;
-                draw_text(
-                    frame,
-                    TuiRect::new(at, detail.y, blocks_width, 1),
-                    &blocks,
-                    GOLD,
-                    bg,
-                );
+            let tip = match (&row.tip, cut.then_some(row.full.as_ref()).flatten()) {
+                (Some(tip), _) => Some(tip.clone()),
+                (None, Some(full)) => Some(full.clone()),
+                (None, None) => None,
+            };
+            self.tips.push((line, tip));
+            if let Some(hit) = &row.hit {
+                self.hits.push((line, hit.clone()));
             }
-            let text = TuiRect::new(
-                detail.x,
-                detail.y,
-                room.saturating_sub(blocks_width + u16::from(blocks_width > 0) * 2),
-                1,
-            );
-            nmk_kind::draw_line(frame, text, &tab.line(language), MUTED, bg, false);
-            self.tips
-                .push((text, Some(tab.tip(language, now).join("\n"))));
-            if let Some((text, size, change, id)) = button
-                && width > size
-            {
-                let hit = TuiRect::new(detail.right() - size, detail.y, size, 1);
-                draw_text(frame, hit, &text, GOLD, bg);
-                self.resume.push((hit, change, id));
-            }
-            self.hits.push(tab.requirement.id.clone());
         }
     }
 
-    /// Resolve a visible tab. Example: first row click -> its source N ID.
-    pub(super) fn node_at(&self, x: u16, y: u16) -> Option<&str> {
-        self.rect.contains(x, y).then_some(())?;
-        let index = y.checked_sub(self.rect.y + 1)?;
-        self.hits.get(usize::from(index) / 2).map(String::as_str)
+    /// What a click at (x, y) does: switch the tab (handled here, true) or a row's action.
+    /// Example: a click on 「进度」 -> (true, None); on a feed row -> (true, Some(Doc(17))).
+    pub(super) fn click(&mut self, x: u16, y: u16) -> (bool, Option<RowHit>) {
+        if let Some((_, view)) = self.heads.iter().find(|(rect, _)| rect.contains(x, y)) {
+            if self.view != *view {
+                self.view = *view;
+                self.offset = 0;
+            }
+            return (true, None);
+        }
+        match self.hits.iter().find(|(rect, _)| rect.contains(x, y)) {
+            Some((_, hit)) => (true, Some(hit.clone())),
+            None => (false, None),
+        }
     }
 
-    /// Track the row under the pointer whose tip is shown (a cut title's full path, a detail
-    /// row's items); None means the pointer left the NMK view. Returns true when the tip
-    /// changes and needs a repaint. Example: moving onto "a / … / s" -> true, moving along the
-    /// same row -> false.
+    /// The N of the question row at (x, y), for its context menu. Example: a question's title
+    /// row -> Some("n-…-ab12"); a feed row -> None.
+    pub(super) fn node_at(&self, x: u16, y: u16) -> Option<&str> {
+        self.hits
+            .iter()
+            .find(|(rect, _)| rect.contains(x, y))
+            .and_then(|(_, hit)| match hit {
+                RowHit::Reply(id) => Some(id.as_str()),
+                RowHit::Doc(_) => None,
+            })
+    }
+
+    /// Track the row under the pointer whose tip is shown; None means the pointer left the
+    /// NMK view. Returns true when the tip changes and needs a repaint.
     pub(super) fn hover_at(&mut self, pointer: Option<(u16, u16)>) -> bool {
         let hover = pointer.and_then(|(x, y)| {
             self.tips
@@ -293,7 +461,7 @@ impl ReplyTabs {
         );
     }
 
-    /// Handle wheel scrolling over the tabs. Example: scroll down to the last source N.
+    /// Handle wheel scrolling over the rows. Example: scroll down to the oldest feed row.
     pub(super) fn scroll(&mut self, event: MouseEvent) -> bool {
         if !self.rect.contains(event.column, event.row) {
             return false;
@@ -301,13 +469,31 @@ impl ReplyTabs {
         match event.kind {
             MouseEventKind::ScrollUp => self.offset = self.offset.saturating_sub(1),
             MouseEventKind::ScrollDown => {
-                let page = usize::from(self.rect.height.saturating_sub(1)) / 2;
+                let page = usize::from(self.rect.height);
                 self.offset = (self.offset + 1).min(self.count.saturating_sub(page));
             }
             _ => return false,
         }
         true
     }
+}
+
+/// Draw `text` at column `x` of `row` (clipped to the row) and return its width.
+/// Example: ("进度", x 10) -> 4.
+fn draw_cell(
+    frame: &mut [RenderLine],
+    x: u16,
+    row: TuiRect,
+    text: &str,
+    ink: (u8, u8, u8),
+    bold: bool,
+) -> u16 {
+    let room = usize::from(row.right().saturating_sub(x));
+    let shown = termframe::text::clip_text_to(text, room);
+    if !shown.is_empty() {
+        styled_overlay_text(frame, row.y, x, shown, ink, SURFACE, bold);
+    }
+    termframe::text::display_width(shown) as u16
 }
 
 /// Fit a title into `width` columns keeping its end, since the node name is last; returns the

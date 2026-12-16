@@ -1,9 +1,9 @@
-# The user talks to an NMK N in its terminal, the way attendance counts it (docs/nmk-workflow.md
-# 准备启动): an N acts on the user's behalf at once only after the user sent a line into it in its
-# current process; opening, looking and Start / Restart do not count, so its immediate commands
-# are drafts until then. Script shorthands on top of tmux_capture.rb's `screen` (@socket, @pane).
-# The stub provider (nmk_provider.rb) appends what its terminal received to
-# `<NMK_FIXTURE_DIR>/<sha256(N id)>.stdin`; a line counts once it is there with its Enter.
+# The user talks to an NMK N in its terminal: open its `>_`, type a line, leave. Since the
+# autonomy redesign this changes nothing about what the N's commands do (they take effect at
+# once either way); scripts use it to put a user turn in front of the N. Shorthands on top of
+# tmux_capture.rb's `screen` (@socket, @pane). The stub provider (nmk_provider.rb) appends what
+# its terminal received to `<NMK_FIXTURE_DIR>/<sha256(N id)>.stdin`; a line counts once it is
+# there with its Enter.
 # Example: require File.expand_path('tests/e2e/fixtures/nmk_attend.rb'); talk_to_n('flow', @log, task)
 require 'digest'
 require 'open3'
@@ -50,8 +50,8 @@ def open_n_terminal(label)
 end
 
 # Type `text` + Enter into the N terminal open in @pane and wait until the stub provider of N
-# `id` (fixture directory `log`) has the line: from then on that N's commands act at once.
-# Example: say_to_n(@log, 'n-root-r001-p001-t001') -> journal `prepare` `attended`.
+# `id` (fixture directory `log`) has the line.
+# Example: say_to_n(@log, 'n-root-r001-p001-t001') -> the stub's stdin ends with "看看\r".
 def say_to_n(log, id, text = '看看')
   NmkAttend.wait("no N terminal open for #{id}", @socket, @pane) { screen.include?('[F7 Back]') }
   input = File.join(log, Digest::SHA256.hexdigest(id) + '.stdin')
@@ -71,7 +71,7 @@ def leave_n_terminal
 end
 
 # The user opens the N on the tree row `label`, says one line to it and goes back to the tree.
-# Example: talk_to_n('flow', @log, 'n-root-r001-p001-t001') -> flow's spec edits commit at once.
+# Example: talk_to_n('flow', @log, 'n-root-r001-p001-t001') -> flow's stub received "看看".
 def talk_to_n(label, log, id, text = '看看')
   open_n_terminal(label)
   say_to_n(log, id, text)

@@ -40,6 +40,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         }
         "Awaiting reply" => "待确认",
         "waited {age}" => "已等 {age}",
+        "{age} ago" => "{age}前",
         "<1 min" => "不到 1 分钟",
         "{n} min" => "{n} 分钟",
         "{n} h" => "{n} 小时",
@@ -140,23 +141,26 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Off" => "关",
         "On" => "开",
         "Open" => "打开",
-        "{kind} · type done to send {count} items in this order" => {
-            "{kind} · 输入 done 按此顺序执行 {count} 项"
-        }
-        "{kind} · type done to send {count} item" => "{kind} · 输入 done 执行 {count} 项",
-        "{count} {kind} · type done" => "{kind} {count} 项 · 输入 done",
         "Question" => "问题",
-        "Report" => "报告",
-        "Request" => "请求",
-        "Pending" | "pending" => "待发出",
-        "Open in the drafts panel" => "在待发出面板里看全文",
-        "… {count} more rows" => "… 还有 {count} 行",
-        "{kind} · Continue or type done to retry {count} items"
-        | "{kind} · Continue or type done to retry {count} item" => {
-            "{kind} · 点继续或输入 done 重试 {count} 项"
-        }
-        "Continue" => "继续",
-        "Retry the blocked action once" => "重做一次被挡的动作",
+        "(recommended: {choice})" => "（推荐：{choice}）",
+        "Options" => "选项",
+        "Document changes" => "文档变更",
+        "Progress" => "进度",
+        "No intent" => "未定意图",
+        "Nothing in progress" => "没有进行中的变更",
+        "No questions for you" => "没有要你回答的问题",
+        "Waiting for a K" => "等派工",
+        "Developing" => "开发中",
+        "Verifying" => "验证中",
+        "Being accepted" => "验收中",
+        "Landing" => "合入中",
+        "Waiting for {detail}" => "等 {detail}",
+        "Waiting for an intent" => "等意图",
+        "Held: {detail}" => "受阻：{detail}",
+        "Failed: {detail}" => "失败：{detail}",
+        "Landed" => "已合入",
+        "Cancelled" => "已取消",
+        "Loading diff…" => "正在读取差异…",
         "Pomodoro Settings" => "番茄钟设置",
         "Proxy URL" => "代理地址",
         "Remove registration" => "取消登记",
@@ -790,6 +794,7 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "Awaiting reply" => "返信待ち",
         "waited {age}" => "{age} 待ち",
+        "{age} ago" => "{age}前",
         "<1 min" => "1 分未満",
         "{n} min" => "{n} 分",
         "{n} h" => "{n} 時間",
@@ -900,23 +905,26 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Off" => "オフ",
         "On" => "オン",
         "Open" => "開く",
-        "{kind} · type done to send {count} items in this order" => {
-            "{kind} · done を入力してこの順に {count} 件を実行"
-        }
-        "{kind} · type done to send {count} item" => "{kind} · done を入力して {count} 件を実行",
-        "{count} {kind} · type done" => "{kind} {count} 件 · done を入力",
         "Question" => "質問",
-        "Report" => "報告",
-        "Request" => "依頼",
-        "Pending" | "pending" => "送信待ち",
-        "Open in the drafts panel" => "送信待ちパネルで全文を表示",
-        "… {count} more rows" => "… あと {count} 行",
-        "{kind} · Continue or type done to retry {count} items"
-        | "{kind} · Continue or type done to retry {count} item" => {
-            "{kind} · 続行か done で {count} 件を再試行"
-        }
-        "Continue" => "続行",
-        "Retry the blocked action once" => "ブロックされた操作を一度やり直す",
+        "(recommended: {choice})" => "（推奨：{choice}）",
+        "Options" => "選択肢",
+        "Document changes" => "ドキュメント変更",
+        "Progress" => "進捗",
+        "No intent" => "意図未定",
+        "Nothing in progress" => "進行中の変更はありません",
+        "No questions for you" => "回答待ちの質問はありません",
+        "Waiting for a K" => "割り当て待ち",
+        "Developing" => "開発中",
+        "Verifying" => "検証中",
+        "Being accepted" => "検収中",
+        "Landing" => "マージ中",
+        "Waiting for {detail}" => "{detail} 待ち",
+        "Waiting for an intent" => "意図待ち",
+        "Held: {detail}" => "保留：{detail}",
+        "Failed: {detail}" => "失敗：{detail}",
+        "Landed" => "マージ済み",
+        "Cancelled" => "取り消し済み",
+        "Loading diff…" => "差分を読み込み中…",
         "Pomodoro Settings" => "ポモドーロ設定",
         "Proxy URL" => "プロキシ URL",
         "Remove registration" => "登録を解除",

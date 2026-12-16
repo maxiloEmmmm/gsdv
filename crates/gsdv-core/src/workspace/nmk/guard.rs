@@ -3,9 +3,11 @@
 use super::*;
 use crate::nmk_guard::{self, TickReport, TickWatch};
 use crate::nmk_journal::NmkEvent;
+use crate::nmk_model::NmkRole;
 use crate::nmk_scheduler;
 
-/// Idle time before a K without work is parked, e.g. `GSDV_NMK_PARK_AFTER_SECS=60` -> 60 s.
+/// Idle time before a K without work is parked, or an unneeded M or unopened N is stopped,
+/// e.g. `GSDV_NMK_PARK_AFTER_SECS=60` -> 60 s.
 fn park_after() -> Duration {
     Duration::from_secs(
         std::env::var("GSDV_NMK_PARK_AFTER_SECS")
@@ -97,15 +99,17 @@ impl WorkspaceRuntime {
                 self.push_toast(reason, ToastLevel::Error);
             }
         }
-        // The reply list says how long each item has waited in whole minutes: the tick that
-        // crosses a minute repaints it (stateless; a late tick at worst skips one minute).
+        // The reply list says how long each question has waited and how old each document
+        // change is, in whole minutes: the tick that crosses a minute repaints it (stateless; a
+        // late tick at worst skips one minute).
         let now = crate::file_sink::now_ms();
         let step = nmk_guard::tick_interval().as_millis() as u64;
         if now / 60_000 != now.saturating_sub(step) / 60_000
             && self.slots.iter().any(|slot| {
-                crate::nmk_replies::awaiting_user(&slot.data.nmk)
+                crate::nmk_replies::questions(&slot.data.nmk)
                     .next()
                     .is_some()
+                    || !slot.data.nmk.doc_changes.is_empty()
             })
         {
             self.mark_render_dirty();
@@ -118,17 +122,16 @@ impl WorkspaceRuntime {
             // A halting agent whose provider never reported the turn end stops at its deadline.
             self.nmk_finish_halt(index, None);
             self.nmk_park_idle(index);
-            self.nmk_stop_idle_managers(index);
+            self.nmk_stop_idle(index);
             // Catch-all for Ks queued on the worktree cap: a K can become free without a
             // merge (review verdict, reassignment), which frees its slot only here.
             self.nmk_drain_worktree_queue(index);
             // Catch-all for K queues (a K that went idle after delivering) and the lane (a
             // verdict or amend that changed what the trial worktree should hold). Held
-            // landings and Suite runs wait for the user's continue, not for this tick.
+            // landings and Suite runs wait for their N's continue, not for this tick.
             self.nmk_advance_all(index);
             self.nmk_run_merge(index);
             self.nmk_sweep_evidence(index);
-            self.nmk_prune_drafts(index);
             let waiting: Vec<String> = self
                 .nmk_view(&path)
                 .map(|view| {
@@ -233,39 +236,49 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Stop Ms with no open change once idle past the park limit: every running session counts
-    /// against the account's concurrency, and an M is only needed while its line has work. Its
-    /// session is kept; the next mail (a submit, a K's question) starts it again. An M with
-    /// mail waiting, a turn running or a K portrait being built for it stays.
+    /// Stop live Ms and Ns nobody needs once idle past the park limit with an empty mailbox:
+    /// every running session counts against the account's concurrency. An M goes when it has no
+    /// open change and no K portrait is being built for it (reason "no open change"); an N goes
+    /// when gsdv started it to prepare and the user never opened it (reason "idle"; a stalled N
+    /// waits for the user). The session is kept: the next mail starts an M again, the next
+    /// inbox item prepares an N again. Ks park on their own path ([`Self::nmk_park_idle`]).
     /// Example: m2 idle 20 min after its last change was accepted -> `stop {agent: m2, reason:
-    /// "no open change"}`; the next submit of dark-mode starts m2 on the same session.
-    fn nmk_stop_idle_managers(&mut self, index: usize) {
+    /// "no open change"}`; n-…-p001 prepared, idle 20 min -> `stop {agent: n-…-p001, reason:
+    /// "idle"}`; an N the user opened -> stays.
+    fn nmk_stop_idle(&mut self, index: usize) {
         let limit = park_after();
         let slot = &self.slots[index];
         let Some(view) = slot.nmk.as_ref() else {
             return;
         };
         let state = &slot.data.nmk;
-        let idle: Vec<String> = state
-            .managers
-            .keys()
-            .filter(|id| {
-                view.idle_since
-                    .get(*id)
-                    .is_some_and(|since| since.elapsed() >= limit)
-                    && view.live.get(*id).is_some_and(|live| !live.busy)
+        let idle: Vec<(String, &'static str)> = view
+            .live
+            .iter()
+            .filter(|(id, live)| {
+                !live.busy
+                    && view
+                        .idle_since
+                        .get(*id)
+                        .is_some_and(|since| since.elapsed() >= limit)
                     && view.mailboxes.get(*id).is_none_or(|m| !m.has_pending())
-                    && !view.profiling.iter().any(|(manager, _)| manager == *id)
-                    && !nmk_scheduler::manager_has_open_work(state, id)
             })
-            .cloned()
+            .filter_map(|(id, live)| match NmkRole::of(id) {
+                Some(NmkRole::M)
+                    if state.managers.contains_key(id)
+                        && !view.profiling.iter().any(|(manager, _)| manager == id)
+                        && !nmk_scheduler::manager_has_open_work(state, id) =>
+                {
+                    Some((id.clone(), crate::nmk_journal::STOP_NO_OPEN_CHANGE))
+                }
+                Some(NmkRole::N) if !live.opened && !live.stalled => {
+                    Some((id.clone(), crate::nmk_journal::STOP_IDLE))
+                }
+                _ => None,
+            })
             .collect();
-        for manager in idle {
-            self.stop_nmk_node_because(
-                index,
-                &manager,
-                Some(crate::nmk_journal::STOP_NO_OPEN_CHANGE),
-            );
+        for (agent, reason) in idle {
+            self.stop_nmk_node_because(index, &agent, Some(reason));
         }
     }
 

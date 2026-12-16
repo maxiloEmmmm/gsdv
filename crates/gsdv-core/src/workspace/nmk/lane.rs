@@ -249,7 +249,9 @@ async fn tick_commit(repo: &Path, base: &str, document: &str, step: &str) -> Opt
 /// (by who has it checked out); on success the change's branches are archived. A development
 /// change whose candidate differs from the tested one in paths the Suite may read asks for its
 /// Suite first. When only the step document is in the way, the code lands alone and the
-/// check-off waits (G2). Example: c84 on main 1b42a4e -> commit 7c0d9e1 + check-off.
+/// check-off waits (G2). A change with no heads (every delivery changed nothing) squashes
+/// nothing and only checks off. Example: c84 on main 1b42a4e -> commit 7c0d9e1 + check-off;
+/// c4 with an empty delivery -> check-off only.
 async fn land(repo: &Path, branch: &str, input: &LandInput) -> Result<Landed, anyhow::Error> {
     let Some(old) = nmk_trunk::branch_head(repo, branch).await? else {
         anyhow::bail!("target branch {branch} is gone");
@@ -377,12 +379,16 @@ impl LandOutcome {
     }
 }
 impl WorkspaceRuntime {
-    /// Queue an accepted change for its target branch when its round has merged branches;
-    /// false when there is nothing to squash (no branch changed anything). Example: c4 accepted -> queued.
+    /// Queue an accepted change for its target branch when its round has merged branches or
+    /// it is a development change, whose step the landing checks off even with nothing to
+    /// squash; false when there is neither (a smoke or research change).
+    /// Example: c4 accepted -> queued; c4 development whose delivery changed nothing -> queued
+    /// (lands as a check-off only); c5 smoke -> false.
     pub(super) fn nmk_queue_land(&mut self, index: usize, change_id: &str) -> bool {
         let path = self.slots[index].data.path.clone();
+        let tick = self.nmk_step_spec(index, change_id).is_some();
         let state = &mut self.slots[index].data.nmk;
-        if landing_deliveries(state, change_id).is_empty() {
+        if landing_deliveries(state, change_id).is_empty() && !tick {
             return false;
         }
         if !state.landing(change_id) {

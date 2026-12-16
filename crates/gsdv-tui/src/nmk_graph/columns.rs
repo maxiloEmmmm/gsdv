@@ -63,13 +63,9 @@ impl Columns {
             siblings.rows.push(index);
             let badges = row_badges(node, false).iter().filter(|b| b.0).count();
             let width = 1 + display_width(row_label(node)) + 2;
-            // Use the column's existing width budget when a prerequisite, a coordination badge
-            // or a handoff needs a visible label.
-            if !node.blocked.is_empty()
-                || node.is_step && node.rechecking
-                || node.coord.is_some()
-                || node.handoff
-            {
+            // Use the column's existing width budget when a prerequisite or a coordination
+            // badge needs a visible label.
+            if !node.blocked.is_empty() || node.is_step && node.rechecking || node.coord.is_some() {
                 siblings.width = usize::from(MAX_COLUMN_WIDTH - 1);
             } else {
                 siblings.width = siblings.width.max(width + 2 * badges);
@@ -299,16 +295,10 @@ impl Columns {
     }
 }
 
-/// Marks on a Repo / Project title in the top bar and its picker: 「交接」 and, for a
-/// repository, 「未定默认分支」. Example: orbit-cli with a handoff -> [" 交接"].
+/// Marks on a Repo / Project title in the top bar and its picker: for a repository,
+/// 「未定默认分支」. Example: orbit-cli without a default branch -> [" 未定默认分支"].
 fn title_badges(node: &Node, language: AppLanguage) -> Vec<(String, (u8, u8, u8))> {
     let mut badges = Vec::new();
-    if node.handoff {
-        badges.push((
-            format!(" {}", gsdv_core::i18n::text(language, "Handoff")),
-            CYAN,
-        ));
-    }
     if node.branch_unknown {
         badges.push((
             format!(" {}", gsdv_core::i18n::text(language, "No default branch")),
@@ -327,18 +317,13 @@ fn row_label(node: &Node) -> &str {
     }
 }
 
-/// Choose visible badges, e.g. a collapsed task shows a descendant's pending review.
-fn row_badges(node: &Node, chosen: bool) -> [(bool, &'static str, (u8, u8, u8)); 3] {
+/// Choose visible badges, e.g. a collapsed task shows a descendant's question for the user.
+fn row_badges(node: &Node, chosen: bool) -> [(bool, &'static str, (u8, u8, u8)); 2] {
     [
         (
             node.questions > 0 || !chosen && node.descendant_questions > 0,
             " !",
             GOLD,
-        ),
-        (
-            node.reviews > 0 || !chosen && node.descendant_reviews > 0,
-            " ↺",
-            CYAN,
         ),
         (node.completed, " ✓", GOLD),
     ]
@@ -447,17 +432,6 @@ fn draw_row(
             }
         }
     };
-    // 「交接」 first: it asks the user to open this N.
-    let handoff = node
-        .handoff
-        .then(|| format!(" {}", gsdv_core::i18n::text(language, "Handoff")))
-        .and_then(|full| {
-            if reserve(&full) {
-                Some(full)
-            } else {
-                reserve(" ⇢").then(|| " ⇢".to_owned())
-            }
-        });
     // Full "协同 1/2 · 阻塞 1", then without the blocked count (the color still tells), then ⋈1/2.
     let coord = node.coord.and_then(|coord| {
         let full = format!(" {}", gsdv_core::nmk_canvas::coord_label(coord, language));
@@ -505,10 +479,6 @@ fn draw_row(
     }
     if let Some(blocked) = blocked {
         let width = print(frame, next, &blocked, GOLD, bg, true);
-        next = after(next, width);
-    }
-    if let Some(handoff) = handoff {
-        let width = print(frame, next, &handoff, CYAN, bg, true);
         next = after(next, width);
     }
     if let Some(coord) = coord {

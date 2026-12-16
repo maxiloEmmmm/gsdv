@@ -1,13 +1,15 @@
 #!/bin/sh
 # NMK 一条意图线一个 M：gsdv 从文档读出变更的意图，按台账 `intents` 交给该意图的 M（第一次见到就新建），
-# 没有意图的变更挂起等意图（每个锚点一条待确认项）；在真实 TUI、私有 tmux server、隔离 HOME /
+# 没有意图的变更挂起等意图（每个锚点在锚点 N 的信箱里一条，N 自己起意图名写进文档）；在真实 TUI、私有 tmux server、隔离 HOME /
 # GSDV_STORE_PATH 与桩 provider（nmk_provider.rb）下逐行论证。
 #
 # 夹具：仓库 shop-web（main），project app 没有意图，task「功能」六个 step：甲 乙 正文写 `意图：export-csv`，
 # 丙 丁 写 `意图：dark-mode`（丁的正文提到 src/settings/theme.rs），戊 己 没写。锚点是 shop-web#p001（app）。
 #
 # 每一行打印 OBSERVED 与证据，再和 EXPECT 表比较（PASS rN）：
-# r0  （NMK_MULTI_BASELINE=1，旧二进制）丙提交的 dark-mode 变更照旧给 m1，台账只有 m1。
+# r0  全新工作区（另一套现场）：第一条意图 dark-mode（丙提交）交给还空着的 m1（intents dark-mode → m1，
+#     managers m1 = dark-mode，没有 manager_created），TUI 的 tab 显示「M1 · dark-…」；第二条意图 export-csv
+#     （甲提交）才新建 m2。
 # r1  旧账本：store 里 c1–c3（甲，m1，没有 intents）加载后逐个种入 export-csv → m1（intent_seeded × 3）；
 #     乙提交 export-csv 的 c4 交给 m1（route by submit，没有 manager_created）。
 # r2  丙提交 c5：新建 m2（managers m2 = dark-mode，intents dark-mode → m2），journal route + manager_created；
@@ -15,12 +17,16 @@
 # r3  m1 对 c5 的 dispatch / answer / block / tell / show 一律被拒：「c5 belongs to m2」。
 # r4  m2 dispatch / tell m1 的 k1 被拒：「k1 belongs to m1」。
 # r5  k1（m1，c3）的树改了 src/settings/theme.rs；丁提交 c6：m2 的 K 画像在途冲突行写「c3 … k1（属 m1：…）」。
-# r6  戊提交 c7、己提交 c8：都没有 M（manager ""，Route 挂起，回复 held.anchor shop-web#p001）；回复列表里只有
-#     app 一条「shop-web#p001 没有意图：c7、c8 在等」，没有 [Continue]，戊 己 不在列表；app 的 N 被启动准备。
-# r7  戊 N 起草 amend c7（待发出「修订 c7 → 等意图…」），用户在戊 N done：amend 执行（plan 1），没有信投给任何 M，c7 仍挂起（done 不放行它）。
-# r8  重启：managers、intents、c7 c8 的 Route 挂起与回复列表里的那一条都还在。
-# r9  app 的 N（用户没来）起草 spec edit 写 `意图：misc-fix`，用户 done：规格加载后 c7 c8 交给新建的 m3（route by
-#     load × 2 + manager_created），那一条消失，戊 己 被告知；m3 的 submit c7 是 plan 1 并带着 amend。
+# r6  戊提交 c7、己提交 c8：都没有 M（manager ""，Route 挂起，回复 held.anchor shop-web#p001）；app 的 N 被启动准备，
+#     它的 `show` inbox 里一条「shop-web#p001 没有意图：c7、c8 在等」；用户的列表里没有它，戊 己 也不在。
+# r6i app 的 N 是 gsdv 准备启动的（用户没打开），空闲过 park_after、信箱空了就停下（stop reason "idle"，会话保留）；
+#     用户打开过的 乙 丙 丁 戊 己 的 N 一直在跑。m1 report 给 shop-web#p001：它的信箱有了新的一项，gsdv 以同一个
+#     会话把它准备启动，它收到这条 report。
+# r7  戊 N amend c7：立即生效（plan 1），没有信投给任何 M，c7 仍挂起。
+# r8  重启：managers、intents、c7 c8 的 Route 挂起都还在，用户的列表里仍没有它。
+# r9  app 的 N（用户没来）自己起意图名，`spec edit --why` 写 `意图：misc-fix`，立即提交（文档变更流多一行）：规格加载后
+#     c7 c8 交给新建的 m3（route by load × 2 + manager_created），挂起消失，戊 己 被告知；m3 的 submit c7 是 plan 1
+#     并带着 amend。
 # r10 丙 丁取消 c5 c6：m2 没有未完成变更、空闲过 park_after 后停下（stop reason "no open change"，会话保留）；
 #     丙再提交 c9：m2 续上同一个会话并收到 submit c9。
 # r11 暂停工作区（M1 记为暂停的 M），切到 M2 的 tab：那里也有 [Confirm recovery]，点它恢复。
@@ -35,7 +41,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require 'digest'
-require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_attend.rb')
@@ -43,7 +49,8 @@ require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 
 # 每一行的期望。键是该行观察到的事实。示例：EXPECT[:r2][:manager] -> 'm2'。
 EXPECT = {
-  r0: {manager: 'm1', managers: ['m1']},
+  r0: {first: 'm1', label: 'dark-mode', tab: true, intents: {'dark-mode' => 'm1', 'export-csv' => 'm2'},
+       second: 'm2', created: ['m2']},
   r1: {intents: {'export-csv' => 'm1'}, seeded: %w[c1 c2 c3], c4_manager: 'm1', c4_intent: 'export-csv',
        route_by: 'submit', created_rows: 0},
   r2: {manager: 'm2', label: 'dark-mode', intents: {'dark-mode' => 'm2', 'export-csv' => 'm1'},
@@ -52,11 +59,13 @@ EXPECT = {
   r4: {dispatch: true, tell: true},
   r5: {conflict: true},
   r6: {managers: ['', ''], anchors: ['shop-web#p001', 'shop-web#p001'], reply_anchor: 'shop-web#p001',
-       item_lines: 1, item_text: true, no_continue: true, sources_listed: false, anchor_prepared: true},
-  r7: {draft_label: true, amended_plan: 1, mail_to_m: 0, still_held: true, continue_rows: 0},
-  r8: {intents: {'dark-mode' => 'm2', 'export-csv' => 'm1'}, managers: %w[m1 m2], held: %w[c7 c8], item: true},
-  r9: {draft: true, managers: %w[m3 m3], intents: %w[misc-fix misc-fix], load_routes: %w[c7 c8], created_m3: true,
-       item_gone: true, blocks: [[], []], told: true, submit_plan1_amend: true, label: 'misc-fix'},
+       inbox_item: true, in_user_list: false, sources_listed: false, anchor_prepared: true},
+  r7: {immediate: true, amended_plan: 1, mail_to_m: 0, still_held: true, continue_rows: 0},
+  r6i: {stopped: true, reason: 'idle', dead: true, quiet: true, opened_alive: true, opened_stops: 0, restarted: true,
+        resumed_session: true, report: true},
+  r8: {intents: {'dark-mode' => 'm2', 'export-csv' => 'm1'}, managers: %w[m1 m2], held: %w[c7 c8], in_user_list: false},
+  r9: {committed: true, feed_row: true, managers: %w[m3 m3], intents: %w[misc-fix misc-fix], load_routes: %w[c7 c8],
+       created_m3: true, blocks: [[], []], told: true, submit_plan1_amend: true, label: 'misc-fix'},
   r10: {stopped: true, reason: 'no open change', dead: true, restarted: true, resumed_session: true, submit: true},
   r11: {paused_by: 'm1', recover_on_m2: true, resumed: true},
 }.freeze
@@ -184,7 +193,7 @@ end
 # 以 NMK agent 身份跑 `gsdv nmk`，返回 (成功?, 解析后的 stdout 或 stderr)。示例：nmk(m1, 'show')。
 def nmk(scope, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkWhy.args(args))
   status.success? ? [true, JSON.parse(out)] : [false, err + out]
 end
 
@@ -248,37 +257,9 @@ def start_n(title, step)
   agent_ending(step).fetch('GSDV_AGENT_ID')
 end
 
-# 用户打开树上一行的 N、说一句话再回到树：之后它的命令立即生效。示例：present('丙', n3)。
+# 用户打开树上一行的 N、说一句话再回到树（N 的命令本来就立即生效）。示例：present('丙', n3)。
 def present(title, n_id)
   talk_to_n(title, @log, n_id)
-end
-
-# 点回复列表里某个 N 的标签页，打开它的回复面板。示例：open_reply('app') { |t| t.include?('done') }。
-def open_reply(tab)
-  4.times do
-    frame = until_true("reply tab #{tab}") { text = screen; text if text.lines.any? { |line| reply_tab?(line, tab) } }
-    row = frame.lines.index { |line| reply_tab?(line, tab) }
-    click_at(row, column(frame.lines[row], frame.lines[row][/\S/]) + 2)
-    return if (Timeout.timeout(5) { sleep 0.1 until yield(screen); true } rescue false)
-    tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
-  end
-  fail("reply pane of #{tab} did not open")
-end
-
-# 在某个 N 的回复面板输入 done，等它的待发出项执行与 [NMK done] 回执。示例：confirm_done('app', np)。
-def confirm_done(tab, n_id)
-  open_reply(tab) { |text| text.include?('type done to send') }
-  identity(n_id)
-  sleep 1
-  receipts = digests(n_id).count { |digest| digest.include?('[NMK done]') }
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
-  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
-  until_true("#{n_id} did not apply the drafts") { registry.dig('drafts', n_id).to_a.empty? }
-  receipt = until_true("#{n_id} did not get the done receipt") do
-    digests(n_id).select { |digest| digest.include?('[NMK done]') }.drop(receipts).first
-  end
-  tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
-  receipt
 end
 
 # 一个 agent 的进程是否还活着（fixture 记下的最后一个 pid）。示例：alive?('m2') -> true。
@@ -345,14 +326,10 @@ def restart
   launch
 end
 
-binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
-fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
-# 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
-@tmp = Dir.mktmpdir('gmm', '/tmp')
-@socket = "gsdv-nmk-multi-#{Process.pid}"
-@pane = 'nmk:0.0'
-begin
-  root = File.join(@tmp, 'r')
+# 一套隔离的现场：工作区里的仓库 shop-web（六个 step）、只有 m1 的 store、provider 记录目录和启动命令；
+# 之后的 launch / journal / registry 都指向它。示例：site(File.join(@tmp, 'r'), binary, fixture)。
+def site(root, binary, fixture)
+  @nmk_dir = nil
   @workspace = File.join(root, 'ws')
   @log = File.join(root, 'providers')
   @store = File.join(root, 'store', 'store.json')
@@ -384,20 +361,35 @@ begin
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',
          'GSDV_NMK_PARK_AFTER_SECS=6', 'GSDV_NMK_MAX_WORKTREES=6', 'GSDV_NMK_EVICT_IDLE_SECS=600']
   @command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
-  launch
+  root
+end
 
-  # r0. 旧二进制：丙提交的 dark-mode 变更给了 m1。
-  if ENV['NMK_MULTI_BASELINE'] == '1'
-    start_n('丙', 'dark01')
-    reply = submit_in_turn('dark01', '丙', '暗色开关')
-    change = reply.fetch('change_id')
-    manager = until_true("#{change} not saved") { registry.dig('changes', change, 'manager') }
-    judge(:r0, {manager: manager, managers: registry['managers'].keys},
-          ["submit reply: #{reply.to_json[0, 200]}", "ledger managers: #{registry['managers'].to_json}",
-           "intents: #{registry['intents'].to_json}"])
-    puts 'PASS baseline'
-    exit 0
-  end
+binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
+fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
+# 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
+@tmp = Dir.mktmpdir('gmm', '/tmp')
+@socket = "gsdv-nmk-multi-#{Process.pid}"
+@pane = 'nmk:0.0'
+begin
+  # r0. 全新工作区：第一条意图交给空着的 m1，第二条才新建 m2。
+  site(File.join(@tmp, 'f'), binary, fixture)
+  launch
+  start_n('丙', 'dark01')
+  first = submit_in_turn('dark01', '丙', '暗色开关').fetch('change_id')
+  until_true("#{first} not saved") { registry.dig('changes', first, 'manager') }
+  tab0 = until_true('M1 tab') { screen.include?('M1 · dark-') }
+  start_n('甲', 'expo01')
+  second = submit_in_turn('expo01', '甲', '导出 CSV').fetch('change_id')
+  until_true("#{second} not saved") { registry.dig('changes', second, 'manager') }
+  judge(:r0, {first: registry.dig('changes', first, 'manager'), label: registry.dig('managers', 'm1'), tab: tab0,
+              intents: registry['intents'], second: registry.dig('changes', second, 'manager'),
+              created: journal.select { |row| row['ev'] == 'manager_created' }.map { |row| row['manager'] }},
+        ["managers: #{registry['managers'].to_json}", "routes: #{journal.select { |row| row['ev'] == 'route' }.to_json}",
+         "screen tab row: #{screen.lines.find { |line| line.include?('M1 ·') }.to_s.strip[0, 160]}"])
+  quit
+
+  root = site(File.join(@tmp, 'r'), binary, fixture)
+  launch
 
   # r1. 旧账本：c1–c3 由甲 N 提交、归 m1、没有 intents；重启后逐个种入，乙的新提交归 m1。
   n1 = start_n('甲', 'expo01')
@@ -478,49 +470,71 @@ begin
   judge(:r5, {conflict: conflict.to_s.include?("#{k1}（属 m1：不能派给它的 K，合入按集成顺序等待）")},
         ["m2 portrait conflicts: #{submit6.lines.drop_while { |l| !l.start_with?('在途冲突') }.first(3).map(&:strip).join(' ⏎ ')}"])
 
-  # r6. 戊、己（没有意图）提交：挂起，app 的 N 有一条待确认项。
+  # r6. 戊、己（没有意图）提交：挂起，app 的 N 的信箱里一条，用户的列表里没有。
   n5 = start_n('戊', 'misc01')
   reply7 = submit_in_turn('misc01', '戊', '修一个小问题')
   c7 = reply7.fetch('change_id')
   n6 = start_n('己', 'misc02')
   reply8 = submit_in_turn('misc02', '己', '再修一个')
   c8 = reply8.fetch('change_id')
-  item = until_true('one intent item') { screen.lines.find { |line| line.include?("没有意图：#{c7}、#{c8} 在等") } }
   until_true('holds not saved') { [c7, c8].all? { |c| registry.dig('changes', c, 'blocks').to_a.any? { |b| b.dig('action', 'route') } } }
   np = agent_ending('p001', 40).fetch('GSDV_AGENT_ID')
+  line6 = "shop-web#p001 没有意图：#{c7}、#{c8} 在等"
+  inbox6 = until_true('the intent item is not in the anchor N inbox') do
+    items = cli(identity(np), 'show').fetch('inbox')
+    items if items.any? { |item| item['description'] == line6 }
+  end
   anchors = [c7, c8].map { |c| registry.dig('changes', c, 'blocks').to_a.map { |b| b.dig('action', 'route', 'anchor') }.first }
   judge(:r6, {managers: [c7, c8].map { |c| registry.dig('changes', c, 'manager') }, anchors: anchors,
-              reply_anchor: reply8.dig('held', 'anchor'), item_lines: screen.lines.count { |line| line.include?('没有意图') },
-              item_text: item.include?("Blocked  shop-web#p001 没有意图：#{c7}、#{c8} 在等"),
-              no_continue: !item.include?('Continue'), sources_listed: in_reply_list?('戊') || in_reply_list?('己'),
+              reply_anchor: reply8.dig('held', 'anchor'), inbox_item: !inbox6.nil?,
+              in_user_list: screen.include?('没有意图'), sources_listed: in_reply_list?('戊') || in_reply_list?('己'),
               anchor_prepared: journal.any? { |row| row['ev'] == 'prepare' && row['agent'] == np && row['state'] == 'started' }},
-        ["reply #{c8}: #{reply8.to_json[0, 400]}", "reply list: #{item.strip}",
+        ["reply #{c8}: #{reply8.to_json[0, 400]}", "anchor inbox: #{inbox6.to_json[0, 300]}",
          "#{c7} blocks: #{registry.dig('changes', c7, 'blocks').to_json}", "anchor N #{np}"])
 
-  # r7. 戊 N 起草 amend c7，用户 done：amend 执行，没有 M 收到，c7 仍挂起。
-  present('戊', n5)
-  drafted = cli(identity(n5), 'amend', c7, '补充：顺手把日志级别调低')
-  fail("amend #{c7} not a draft: #{drafted}") unless drafted['pending']
+  # r6i. gsdv 准备启动的 app N 空闲后停下，用户打开过的 N 不停；它的信箱有新的一项时以同一个会话再准备启动。
+  stop_np = until_true('the prepared app N did not stop', 60) { journal.find { |row| row['ev'] == 'stop' && row['agent'] == np } }
+  until_true('the prepared app N is still alive') { !alive?(np) }
+  dead_np = !alive?(np)
+  sleep 2
+  # Stopped means stopped: nothing prepares it again until its inbox has something new.
+  quiet = journal.drop(journal.index(stop_np) + 1).none? { |row| row['ev'] == 'start' && row['agent'] == np }
+  opened = [n2, n3, n4, n5, n6]
   rows = journal.size
-  receipt7 = confirm_done('戊', n5)
+  seen_np = digests(np).size
+  sessions_np = File.readlines(prefix(np) + '.sessions').size
+  File.delete(prefix(np) + '.json') rescue nil
+  report = cli(m1, 'report', c4, 'shop-web#p001', '导出列名和 app 的术语表不一致').fetch('decision_id')
+  got = received(np, "report #{report} from m1", 30, from: seen_np)
+  start_np = journal.drop(rows).find { |row| row['ev'] == 'start' && row['agent'] == np }
+  session_np = JSON.parse(File.readlines(prefix(np) + '.sessions').drop(sessions_np).first.to_s) rescue {}
+  judge(:r6i, {stopped: !stop_np.nil?, reason: stop_np['reason'], dead: dead_np, quiet: quiet, opened_alive: opened.all? { |n| alive?(n) },
+               opened_stops: journal.count { |row| row['ev'] == 'stop' && opened.include?(row['agent']) },
+               restarted: !start_np.nil?, resumed_session: session_np['resumed'] == true, report: !got.nil?},
+        ["stop row: #{stop_np.to_json}", "start row: #{start_np.to_json}", "session: #{session_np.to_json}",
+         "digest: #{got.to_s.lines.first(3).map(&:strip).join(' ⏎ ')}"])
+
+  # r7. 戊 N amend c7：立即生效，没有 M 收到，c7 仍挂起。
+  rows = journal.size
+  amended = cli(identity(n5), 'amend', c7, '补充：顺手把日志级别调低')
   until_true("#{c7} not amended") { registry.dig('changes', c7, 'amendments').to_a.size == 1 }
   sleep 1
-  judge(:r7, {draft_label: drafted["draft"].to_s.start_with?("修订 #{c7} → 等意图"), amended_plan: registry.dig('changes', c7, 'amendments').to_a.size,
+  judge(:r7, {immediate: !amended.key?('pending'), amended_plan: registry.dig('changes', c7, 'amendments').to_a.size,
               mail_to_m: journal.drop(rows).count { |row| row['ev'] == 'mail' && row['agent'].to_s.match?(/\A(m\d+)?\z/) && row['head'].to_s.include?(c7) },
               still_held: registry.dig('changes', c7, 'manager') == '' && registry.dig('changes', c7, 'blocks').to_a.any? { |b| b.dig('action', 'route') },
               continue_rows: journal.drop(rows).count { |row| %w[continue auto_continue].include?(row['ev']) }},
-        ["drafted: #{drafted.to_json[0, 160]}", "receipt: #{receipt7.gsub("\n", ' ⏎ ')[0, 300]}"])
+        ["amend reply: #{amended.to_json[0, 200]}"])
 
-  # r8. 重启：路由、意图、挂起都还在。
+  # r8. 重启：路由、意图、挂起都还在，用户的列表里仍没有它。
   restart
-  item8 = until_true('intent item after restart') { screen.lines.find { |line| line.include?("没有意图：#{c7}、#{c8} 在等") } }
+  sleep 3
   judge(:r8, {intents: registry['intents'], managers: registry['managers'].keys.sort,
               held: registry['changes'].select { |_, c| c['blocks'].to_a.any? { |b| b.dig('action', 'route') } }.keys,
-              item: item8.include?('shop-web#p001')},
-        ["managers: #{registry['managers'].to_json}", "reply list: #{item8.strip}"])
+              in_user_list: screen.include?('没有意图')},
+        ["managers: #{registry['managers'].to_json}"])
 
-  # r9. app 的 N（用户没来）起草 spec edit，用户 done：c7 c8 交给 m3。重启后它读过那一条，不再被自动
-  # 启动准备时，用户从菜单启动它（启动不算用户来过）。
+  # r9. app 的 N 自己起意图名并写进文档（立即提交）：c7 c8 交给 m3。重启后它读过那一条，不再被自动启动准备时，
+  # 用户从菜单启动它。
   started = Timeout.timeout(15) { sleep 0.1 until Dir.glob(File.join(@log, '*.json')).any? { |f| (JSON.parse(File.read(f))['GSDV_AGENT_ID'].to_s.end_with?('-p001') rescue false) }; true } rescue false
   row_menu('app', 'Start agent') unless started
   np = agent_ending('p001', 40).fetch('GSDV_AGENT_ID')
@@ -529,25 +543,29 @@ begin
   File.write(old_file, '项目说明。')
   File.write(new_file, "意图：misc-fix\n项目说明。")
   File.delete(prefix(np) + '.ran') rescue nil
-  publish_trigger(prefix(np) + '.run', ['spec', 'edit', 'shop-web#p001', '--old-file', old_file, '--new-file', new_file].to_json)
-  ran = until_true('spec edit did not run') { JSON.parse(File.read(prefix(np) + '.ran')) if File.size?(prefix(np) + '.ran') }
-  draft = (JSON.parse(ran['out']) rescue {})
   rows = journal.size
-  receipt9 = confirm_done('app', np)
+  publish_trigger(prefix(np) + '.run', ['spec', 'edit', 'shop-web#p001', '--old-file', old_file, '--new-file', new_file,
+                                        '--why', '没有意图的小修归到 misc-fix'].to_json)
+  ran = until_true('spec edit did not run') { JSON.parse(File.read(prefix(np) + '.ran')) if File.size?(prefix(np) + '.ran') }
+  committed = (JSON.parse(ran['out']) rescue {})
   until_true("#{c7} not routed") { registry.dig('changes', c7, 'manager') == 'm3' && registry.dig('changes', c8, 'manager') == 'm3' }
   submit7 = received('m3', "submit #{c7} development plan 1")
-  gone = until_true('intent item still shown') { !screen.include?('没有意图') }
-  told = [n5, n6].zip([c7, c8]).all? do |n, c|
-    journal.drop(rows).any? { |row| row['ev'] == 'mail' && row['agent'] == n && row['head'].to_s.include?("#{c} 已按意图 misc-fix 交给 m3") }
+  told = until_true('戊 己 were not told', 30) do
+    [n5, n6].zip([c7, c8]).all? do |n, c|
+      journal.drop(rows).any? { |row| row['ev'] == 'mail' && row['agent'] == n && row['head'].to_s.include?("#{c} 已按意图 misc-fix 交给 m3") }
+    end
   end
   routes = journal.drop(rows).select { |row| row['ev'] == 'route' && row['by'] == 'load' }
-  judge(:r9, {draft: draft['pending'] == true, managers: [c7, c8].map { |c| registry.dig('changes', c, 'manager') },
+  feed = registry['doc_changes'].to_a.last.to_h
+  judge(:r9, {committed: ran['status'].zero? && committed['commit'].is_a?(String),
+              feed_row: feed['n'] == np && feed['why'] == '没有意图的小修归到 misc-fix' && feed['commit'] == committed['commit'],
+              managers: [c7, c8].map { |c| registry.dig('changes', c, 'manager') },
               intents: [c7, c8].map { |c| registry.dig('changes', c, 'intent') }, load_routes: routes.map { |row| row['change'] },
               created_m3: journal.drop(rows).any? { |row| row['ev'] == 'manager_created' && row['manager'] == 'm3' },
-              item_gone: gone, blocks: [c7, c8].map { |c| registry.dig('changes', c, 'blocks').to_a }, told: told,
+              blocks: [c7, c8].map { |c| registry.dig('changes', c, 'blocks').to_a }, told: told,
               submit_plan1_amend: submit7.include?('intent=misc-fix') && submit7.include?('- 补充：顺手把日志级别调低'),
               label: registry.dig('managers', 'm3')},
-        ["draft: #{ran['out'].to_s.strip[0, 200]}", "receipt: #{receipt9.gsub("\n", ' ⏎ ')[0, 300]}",
+        ["spec edit: #{ran['out'].to_s.strip[0, 200]}", "feed row: #{feed.to_json[0, 300]}",
          "routes: #{routes.to_json}", "m3 digest: #{submit7.lines.first(5).map(&:strip).join(' ⏎ ')}"])
 
   # r10. 丙 丁取消 c5 c6：m2 空闲后停下；丙再提交，m2 续上。

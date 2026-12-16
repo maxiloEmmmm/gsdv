@@ -30,11 +30,6 @@ pub struct Request {
     pub token: String,
     /// Role-specific action and its parameters.
     pub command: Command,
-    /// `--for-user TEXT`: one or two plain sentences telling the user what the command does
-    /// and why, required when it becomes a draft for the user's `done`, e.g. "同意用 nas-lab-02
-    /// 下载，失败先停下问你".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub for_user: Option<String>,
 }
 
 /// Operations accepted by the workspace registry, grouped by the role allowed to call them.
@@ -62,11 +57,6 @@ pub enum Command {
         session_id: String,
         /// Provider-submitted prompt.
         prompt: String,
-    },
-    /// N: drop a draft by its change or decision ID.
-    Discard {
-        /// Draft target, e.g. c84 or d19.
-        target: String,
     },
     /// Any role: read the caller's own slice of the ledger. Limited to 3 calls per turn.
     Show {
@@ -113,6 +103,10 @@ pub enum Command {
         old: String,
         /// Replacement fragment.
         new: String,
+        /// `--why TEXT`: the N's one plain line for the document change feed, e.g. "导出只保留
+        /// CSV"; required (checked by the drain).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// N: add a sibling step to its task; the workspace N adds to any task (`仓库名#pppp/tttt`).
     SpecAddStep {
@@ -122,6 +116,10 @@ pub enum Command {
         title: String,
         /// New step body.
         body: String,
+        /// `--why TEXT`: the N's one plain line for the document change feed, e.g. "导出只保留
+        /// CSV"; required (checked by the drain).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// Plain agent, after the user's `ok` in this turn: add a step to any task (2.11).
     AgentAddStep {
@@ -146,6 +144,10 @@ pub enum Command {
         repo: String,
         /// root.md body.
         body: String,
+        /// `--why TEXT`: the N's one plain line for the document change feed, e.g. "导出只保留
+        /// CSV"; required (checked by the drain).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// Workspace N: add a project to a repository's spec.
     SpecAddProject {
@@ -155,6 +157,10 @@ pub enum Command {
         name: String,
         /// Project root.md body.
         body: String,
+        /// `--why TEXT`: the N's one plain line for the document change feed, e.g. "导出只保留
+        /// CSV"; required (checked by the drain).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// Workspace N: add a task to a project (`仓库名#pppp`).
     SpecAddTask {
@@ -164,6 +170,10 @@ pub enum Command {
         name: String,
         /// Task file body.
         body: String,
+        /// `--why TEXT`: the N's one plain line for the document change feed, e.g. "导出只保留
+        /// CSV"; required (checked by the drain).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// N: report a document edit for an open change; starts a new plan.
     Amend {
@@ -179,7 +189,7 @@ pub enum Command {
         /// Delivery round shown to the user.
         round: u64,
     },
-    /// N: return a delivered round with the user's feedback; gsdv redispatches.
+    /// N: return a delivered round with what fails; gsdv redispatches.
     Return {
         /// Change reviewed by the user.
         change_id: String,
@@ -234,7 +244,7 @@ pub enum Command {
         question: String,
     },
     /// M: tell another node's N about a defect or a needed companion change found while working
-    /// on a change; that N decides with the user (a fix, or a new step) and answers M.
+    /// on a change; that N decides (a fix, or a new step) and answers M.
     Report {
         /// Change during which it was found.
         change_id: String,
@@ -254,7 +264,7 @@ pub enum Command {
     Handoff {
         /// The node: `仓库名#id`, `仓库名` or the N's ID.
         node: String,
-        /// Background, why it was split this way, what to discuss with the user next.
+        /// Background, why it was split this way, what comes next.
         text: String,
     },
     /// The sender: withdraw its handoffs to a node that its N has not received yet.
@@ -262,7 +272,7 @@ pub enum Command {
         /// The node: `仓库名#id`, `仓库名` or the N's ID.
         node: String,
     },
-    /// The change's source N, with the user's confirmation: end the change for good (it is
+    /// The change's source N: end the change for good (it is
     /// cancelled, not landed; its K stops, every item tied to it leaves every list).
     Cancel {
         /// Change to cancel.
@@ -282,8 +292,9 @@ pub enum Command {
         /// Change to watch.
         change_id: String,
     },
-    /// M: hold unfinished work with a reason; it shows in the change's N pending list and
-    /// only the user releases it ([Continue] or `done`).
+    /// M: hold unfinished work with a reason until what it waits for is done: `--wait`
+    /// changes or decisions, or `--user` (what only the user can do, relayed as a question to
+    /// the change's N, answered there).
     Block {
         /// Change containing the held work.
         change_id: String,
@@ -296,13 +307,14 @@ pub enum Command {
         /// once all of them landed or were settled.
         #[serde(default)]
         waits: Vec<String>,
-        /// `--user`: the reason is what the user must do; only the user releases it.
+        /// `--user`: the reason is what only the user can do; gsdv asks the user through the
+        /// change's N and releases the hold with the answer.
         #[serde(default)]
         user: bool,
     },
     /// M: one of gsdv's own holds on its change (a held Suite run, landing, or a K that did not
     /// connect) can only clear after other changes or decisions: gsdv redoes the held action
-    /// once they are all done; held again, it is the user's with the new reason.
+    /// once they are all done; held again, it goes back to the N's inbox with the new reason.
     BlockHold {
         /// Change whose action gsdv holds, e.g. "c12".
         change_id: String,
@@ -342,8 +354,8 @@ pub enum Command {
         plan: u64,
     },
     /// N: a pending decision addressed to it can only be answered after other changes or
-    /// decisions (e.g. it forwarded a request and waits for its answer): it leaves the user's
-    /// list until all are done, then comes back with their outcomes.
+    /// decisions (e.g. it asked the user, or forwarded a request): it leaves the N's inbox
+    /// until all are done, then comes back with their outcomes.
     DependDecision {
         /// The decision addressed to the caller, e.g. "d40".
         decision_id: String,
@@ -379,14 +391,23 @@ pub enum Command {
         /// Current plan.
         plan: u64,
     },
-    /// N: mark a local question pending; K: ask the source N about its requirement.
-    AskN {
-        /// Assignment's change.
-        change_id: String,
-        /// Question visible in the source N's reply list.
+    /// N: ask the user one product question the documents and the intent cannot decide; it is
+    /// the only thing in the user's list. Answered with `answer` after the user replied.
+    AskUser {
+        /// The phenomenon in one plain line, e.g. "导出要不要同时给 Excel？".
         question: String,
-        /// Required for K's assignment; omitted for N's own question.
-        plan: Option<u64>,
+        /// `--option` (repeatable): the choices, e.g. ["只要 CSV", "CSV 和 Excel"].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<String>,
+        /// `--recommend`: the N's recommended choice, one of the options.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recommend: Option<String>,
+    },
+    /// N: retry gsdv's held action on one of its changes once the cause is gone (a refused
+    /// landing, a Suite environment failure, a K that did not connect).
+    Continue {
+        /// The held change, e.g. "c84".
+        change_id: String,
     },
 }
 
@@ -399,15 +420,13 @@ Any role:
   gsdv nmk show --workers CHANGE               M: K portrait of CHANGE (counts as a show)
   gsdv nmk overview [--panel ID] [--markdown]  Live Panel of the whole workspace's NMK state
                                                (graph, lanes, K activity, blocks, open changes)
-N (requirement):
-  --for-user TEXT                              on any command that becomes a draft (accept, return,
-                                               amend, answer always; the others until the user typed
-                                               to you): one or two plain sentences, at most 120
-                                               characters, saying what it does and why. The user reads
-                                               it above your terminal before `done`; without it the
-                                               draft is refused
-  gsdv nmk ask-n CHANGE QUESTION               mark your own spoken question as awaiting reply
-  gsdv nmk withdraw DECISION REASON            clear your obsolete local question
+N (requirement; every command takes effect at once):
+  gsdv nmk ask-user QUESTION [--option A]... [--recommend A]
+                                               one product question the documents and the intent cannot
+                                               decide: one plain line, its choices and your pick. It is the
+                                               only thing the user's list shows; answer it with `answer`
+                                               after the user replied
+  gsdv nmk withdraw DECISION REASON            withdraw your question to the user
   gsdv nmk submit development|smoke|research TEXT   development: step N only
   gsdv nmk start-steps [--parts]               task N: start all unfinished Steps; --parts also the
                                                unfinished Steps of its References parts (each Step N
@@ -415,27 +434,31 @@ N (requirement):
   gsdv nmk notify TEXT [--to NODE,...]         repo/project/task N: tell running Ns below; --to
                                                only those nodes' Ns and the Ns between
   gsdv nmk amend CHANGE TEXT
-  gsdv nmk cancel CHANGE REASON                step N, user confirmed: drop your change for good (not
-                                               landed; its K stops, its holds, questions and drafts go,
-                                               waits on it are released; branch and commits stay)
-  gsdv nmk spec edit NODE --old-file FILE --new-file FILE
-  gsdv nmk spec add-step TASK --title TITLE --file FILE   TASK: your task, or REPO#pppp/tttt
+  gsdv nmk cancel CHANGE REASON                step N: drop your change for good (not landed; its K
+                                               stops, its holds and questions go, waits on it are
+                                               released; branch and commits stay)
+  gsdv nmk spec edit NODE --old-file FILE --new-file FILE --why TEXT
+  gsdv nmk spec add-step TASK --title TITLE --file FILE --why TEXT   TASK: your task, or REPO#pppp/tttt
+                                               --why (every spec write): one plain line, at most 120
+                                               characters, what changed and why; the user reads it in
+                                               the document change feed and opens the diff
   gsdv nmk request NODE TEXT                   ask the N of another document (仓库名#id | 仓库名 | N ID) to change
                                                it (n-ws: ask the workspace N to create a node);
                                                the answer comes back to you
   gsdv nmk depend ID... --decision DECISION    a pending decision to you that can only be answered
-                                               after IDs (open changes / pending decisions): it leaves
-                                               the user's list and comes back with their outcomes once
-                                               all landed / were answered or withdrawn; again replaces
-  gsdv nmk accept CHANGE ROUND
+                                               after IDs (open changes / pending decisions): it comes
+                                               back with their outcomes once all landed / were answered
+                                               or withdrawn; again replaces
+  gsdv nmk accept CHANGE ROUND                 a delivery gsdv did not accept by itself
   gsdv nmk return CHANGE ROUND FEEDBACK
   gsdv nmk answer DECISION TEXT
+  gsdv nmk continue CHANGE                     retry gsdv's held action on your change once its cause is gone
 Workspace N (n-ws; no document; edits only nodes it created until handoff or their first change):
-  gsdv nmk spec init REPO --file FILE          first root.md of a repository without a spec
-  gsdv nmk spec add-project REPO --name NAME --file FILE
-  gsdv nmk spec add-task REPO#pppp --name NAME --file FILE
-  gsdv nmk spec add-step REPO#pppp/tttt --title TITLE --file FILE
-  gsdv nmk spec edit NODE --old-file FILE --new-file FILE   a node it created and still owns
+  gsdv nmk spec init REPO --file FILE --why TEXT          first root.md of a repository without a spec
+  gsdv nmk spec add-project REPO --name NAME --file FILE --why TEXT
+  gsdv nmk spec add-task REPO#pppp --name NAME --file FILE --why TEXT
+  gsdv nmk spec add-step REPO#pppp/tttt --title TITLE --file FILE --why TEXT
+  gsdv nmk spec edit NODE --old-file FILE --new-file FILE --why TEXT   a node it created and still owns
   gsdv nmk handoff NODE TEXT                   hand a node (仓库名#id | 仓库名 | N ID) to its N with a note
   gsdv nmk handoff --withdraw NODE             withdraw your handoffs to NODE its N has not received yet
 M (manager):
@@ -447,20 +470,20 @@ M (manager):
   gsdv nmk withdraw DECISION REASON
   gsdv nmk report CHANGE TARGET TEXT           defect or companion change found during CHANGE; TARGET is a
                                                step ID, N ID, 仓库名, 仓库名#id or the repository's relative
-                                               path (infra/orbit-deploy[#id]); its N decides with the user
+                                               path (infra/orbit-deploy[#id]); its N decides
   gsdv nmk await CHANGE
   gsdv nmk block CHANGE REASON [--worker K] (--wait ID... | --user)
                                                hold work. --wait (repeatable) an open change or pending
                                                decision: released once all landed / were answered or
-                                               withdrawn. --user: REASON is what the user must do; the
-                                               user releases it. One of them is required; REASON is for
-                                               people only. A shared device or environment is a lease,
-                                               not a block
+                                               withdrawn. --user: REASON is what only the user can do (in
+                                               plain words); gsdv asks the user through the change's N and
+                                               releases it with the answer. One of them is required. A
+                                               shared device or environment is a lease, not a block
   gsdv nmk block CHANGE --hold suite|land|ready[:K] --wait ID...
                                                gsdv's own hold on CHANGE (held Suite run, landing, K
-                                               not ready) that only clears after IDs: not the user's
-                                               until then; gsdv redoes it once when all are done, held
-                                               again it is the user's with the new reason
+                                               not ready) that only clears after IDs: gsdv redoes it
+                                               once when all are done; held again it is in the N's
+                                               inbox with the new reason
   gsdv nmk tell K TEXT [--change CHANGE]
 K (worker):
   gsdv nmk progress CHANGE TEXT --plan PLAN
@@ -468,12 +491,10 @@ K (worker):
                                                FIX: a change (released when it lands) or a pending
                                                decision dX (released with its answer, or on withdrawal)
   gsdv nmk run CHANGE --plan PLAN             self-check: follow Suite progress until its verdict (Ctrl-C cancels)
-  gsdv nmk discard TARGET
   gsdv nmk result CHANGE TEXT --plan PLAN [--case NAME=passed|failed[:reason]]...
                                                --case: your verdict on one 实测 case (NAME: STEP/CASE
                                                or CASE), found by operating the running system; once per case
   gsdv nmk ask CHANGE QUESTION --plan PLAN
-  gsdv nmk ask-n CHANGE QUESTION --plan PLAN
   gsdv nmk tell K TEXT [--change CHANGE]
 K or M:
   gsdv nmk halt REASON
@@ -486,7 +507,7 @@ Suites (run, result gate, landing) call two targets of the project's root Makefi
   make nmk-run                                 env NMK_SUITE, NMK_OUTPUT_DIR, NMK_LEASE (held lease IDs)
                                                stdout: {\"cases\":{\"STEP/CASE\":{\"status\":\"passed|failed\",\"detail\",\"target\"}}}
 Logs go to stderr. Exit 0 = ran (verdict in the JSON), 2 = input rejected (fails), other = no result
-(retried once, then held for the user). A 实测 case (title `实测 … case`) has no Suite: the gate
+(retried once, then held in the N's inbox). A 实测 case (title `实测 … case`) has no Suite: the gate
 judges it by result --case (unreported = missing); a step of only 实测 cases calls no make target.
 Full contract: gsdv docs/nmk-suite-contract.md.
 ";
@@ -503,14 +524,7 @@ pub fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
     if let ["overview", rest @ ..] = words.as_slice() {
         return crate::nmk_overview::request::run_cli(rest);
     }
-    let (words, for_user) = match for_user_flag(&words) {
-        Ok(split) => split,
-        Err(error) => {
-            eprintln!("gsdv nmk: {error:#}");
-            return 1;
-        }
-    };
-    match parse(&words).and_then(|command| call(command, for_user)) {
+    match parse(&words).and_then(call) {
         Ok(reply) => {
             println!("{reply}");
             0
@@ -520,25 +534,6 @@ pub fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
             1
         }
     }
-}
-
-/// Take `--for-user TEXT` out of the words wherever it stands.
-/// Example: ["answer","d1","x","--for-user","同意"] -> (["answer","d1","x"], Some("同意")).
-fn for_user_flag<'a>(words: &[&'a str]) -> Result<(Vec<&'a str>, Option<String>)> {
-    let mut rest = Vec::with_capacity(words.len());
-    let mut for_user = None;
-    let mut iter = words.iter();
-    while let Some(word) = iter.next() {
-        if *word == "--for-user" {
-            let text = iter.next().context("--for-user needs TEXT")?;
-            if for_user.replace((*text).to_owned()).is_some() {
-                bail!("--for-user given twice");
-            }
-        } else {
-            rest.push(*word);
-        }
-    }
-    Ok((rest, for_user))
 }
 
 /// Split `--flag value` pairs off the end, e.g. ["--plan","2","--to","k3"] -> {plan:2, to:k3}.
@@ -687,9 +682,6 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["submit", _, _, rest @ ..] => bail!(
             "unexpected arguments {rest:?}: submit takes no flags. `--node` was removed: each N submits for its own node, development only from a step's N"
         ),
-        ["discard", target] => Command::Discard {
-            target: text(target),
-        },
         ["start-steps"] => Command::StartSteps { parts: false },
         ["start-steps", "--parts"] => Command::StartSteps { parts: true },
         ["notify", body, rest @ ..] => {
@@ -710,7 +702,7 @@ fn parse(args: &[&str]) -> Result<Command> {
             }
         }
         ["spec", "edit", node, rest @ ..] => {
-            let options = flags(rest, &["--old-file", "--new-file"])?;
+            let options = flags(rest, &["--old-file", "--new-file", "--why"])?;
             Command::SpecEdit {
                 node: text(node),
                 old: spec_fragment(
@@ -723,10 +715,11 @@ fn parse(args: &[&str]) -> Result<Command> {
                         .get("--new-file")
                         .context("--new-file FILE is required")?,
                 )?,
+                why: options.get("--why").map(|why| text(why)),
             }
         }
         ["spec", "add-step", task, rest @ ..] => {
-            let options = flags(rest, &["--title", "--file"])?;
+            let options = flags(rest, &["--title", "--file", "--why"])?;
             Command::SpecAddStep {
                 task: text(task),
                 title: text(
@@ -735,29 +728,33 @@ fn parse(args: &[&str]) -> Result<Command> {
                         .context("--title TITLE is required")?,
                 ),
                 body: spec_fragment(options.get("--file").context("--file FILE is required")?)?,
+                why: options.get("--why").map(|why| text(why)),
             }
         }
         ["spec", "init", repo, rest @ ..] => {
-            let options = flags(rest, &["--file"])?;
+            let options = flags(rest, &["--file", "--why"])?;
             Command::SpecInit {
                 repo: text(repo),
                 body: spec_fragment(options.get("--file").context("--file FILE is required")?)?,
+                why: options.get("--why").map(|why| text(why)),
             }
         }
         ["spec", "add-project", repo, rest @ ..] => {
-            let options = flags(rest, &["--name", "--file"])?;
+            let options = flags(rest, &["--name", "--file", "--why"])?;
             Command::SpecAddProject {
                 repo: text(repo),
                 name: text(options.get("--name").context("--name NAME is required")?),
                 body: spec_fragment(options.get("--file").context("--file FILE is required")?)?,
+                why: options.get("--why").map(|why| text(why)),
             }
         }
         ["spec", "add-task", project, rest @ ..] => {
-            let options = flags(rest, &["--name", "--file"])?;
+            let options = flags(rest, &["--name", "--file", "--why"])?;
             Command::SpecAddTask {
                 project: text(project),
                 name: text(options.get("--name").context("--name NAME is required")?),
                 body: spec_fragment(options.get("--file").context("--file FILE is required")?)?,
+                why: options.get("--why").map(|why| text(why)),
             }
         }
         ["amend", change, body] => Command::Amend {
@@ -934,35 +931,36 @@ fn parse(args: &[&str]) -> Result<Command> {
             question: text(question),
             plan: plan(&flags(rest, &["--plan"])?)?,
         },
-        ["ask-n", change, question] => Command::AskN {
+        ["ask-user", question, rest @ ..] => {
+            let (options, rest) = repeated(rest, "--option");
+            let flags = flags(&rest, &["--recommend"])?;
+            Command::AskUser {
+                question: text(question),
+                options: options.into_iter().map(text).collect(),
+                recommend: flags.get("--recommend").map(|choice| text(choice)),
+            }
+        }
+        ["continue", change] => Command::Continue {
             change_id: text(change),
-            question: text(question),
-            plan: None,
-        },
-        ["ask-n", change, question, rest @ ..] => Command::AskN {
-            change_id: text(change),
-            question: text(question),
-            plan: Some(plan(&flags(rest, &["--plan"])?)?),
         },
         _ => bail!("{HELP}"),
     })
 }
 
 /// Send a single RPC using the host-injected identity. Example: a rejected dispatch exits with the drain's error.
-/// `for_user` is the `--for-user` text a draft carries.
 #[cfg(unix)]
-pub fn call(command: Command, for_user: Option<String>) -> Result<Value> {
+pub fn call(command: Command) -> Result<Value> {
     // No NMK identity: point plain agents at `gsdv spec` instead of a missing token.
     if std::env::var_os(TOKEN_ENV).is_none_or(|token| token.is_empty()) {
         bail!("{NOT_NMK}");
     }
-    call_with(TOKEN_ENV, command, for_user)
+    call_with(TOKEN_ENV, command)
 }
 
 /// Send one command with the capability in `token_env`, e.g. a plain agent's
 /// `GSDV_SPEC_TOKEN` for `gsdv spec add-step`.
 #[cfg(unix)]
-pub fn call_with(token_env: &str, command: Command, for_user: Option<String>) -> Result<Value> {
+pub fn call_with(token_env: &str, command: Command) -> Result<Value> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let required = |name| {
         std::env::var(name)
@@ -976,7 +974,6 @@ pub fn call_with(token_env: &str, command: Command, for_user: Option<String>) ->
         agent_id: required("GSDV_AGENT_ID")?,
         token: required(token_env)?,
         command,
-        for_user,
     };
     let follow = matches!(request.command, Command::Run { .. });
     let frame = hook::encode_hook_frame(KEY, &serde_json::to_string(&request)?)?;
@@ -1005,13 +1002,13 @@ pub fn call_with(token_env: &str, command: Command, for_user: Option<String>) ->
 
 /// Report the transport availability on other platforms, e.g. --help still works on Windows.
 #[cfg(not(unix))]
-pub fn call(_: Command, _: Option<String>) -> Result<Value> {
+pub fn call(_: Command) -> Result<Value> {
     bail!("NMK requires a Unix socket")
 }
 
 /// Non-Unix builds have no socket.
 #[cfg(not(unix))]
-pub fn call_with(_: &str, _: Command, _: Option<String>) -> Result<Value> {
+pub fn call_with(_: &str, _: Command) -> Result<Value> {
     bail!("NMK requires a Unix socket")
 }
 

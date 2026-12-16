@@ -13,7 +13,6 @@ mod steps;
 mod target;
 pub(super) mod wait;
 
-use super::draft::Action;
 use super::result::Handled;
 use super::spec::SpecActor;
 use super::*;
@@ -31,35 +30,17 @@ const SHOW_LIMIT: u32 = 3;
 /// Rejection of a development dispatch that names no K (D9).
 const DEVELOPMENT_NEEDS_TARGET: &str = "development dispatch needs --to K or --new: pick the K from the K portrait in the submit digest (`gsdv nmk show --workers CHANGE` rebuilds it)";
 
-/// Check that `ask-n` has the form of the caller's role (O-55): an N registers its own question
-/// without `--plan`, a K asks its source N with `--plan`; a wrong form is refused in that
-/// role's terms. Example: (n-…-ogbyv0, Some(0)) -> Err("N 登记…不带 --plan…"); (k2, Some(1)) -> Ok.
-fn ask_n_form(actor: &str, plan: Option<u64>) -> Result<(), String> {
-    use crate::nmk_model::NmkRole;
-    match (NmkRole::of(actor), plan) {
-        (Some(NmkRole::N), None) | (Some(NmkRole::K), Some(_)) => Ok(()),
-        (Some(NmkRole::N), Some(_)) => Err(
-            "N 登记本会话的待确认问题不带 --plan：`gsdv nmk ask-n CHANGE QUESTION`（--plan 是 K 向来源 N 提问用的）".into(),
-        ),
-        (Some(NmkRole::K), None) => Err(
-            "K 向来源 N 提问要带当前派工的计划：`gsdv nmk ask-n CHANGE QUESTION --plan PLAN`"
-                .into(),
-        ),
-        _ => Err("ask-n 只给 N（登记待确认）和 K（向来源 N 提问）用；M 用 escalate 或 answer".into()),
-    }
-}
-
 /// What releases a hold waiting for `targets`, for the `depend` / `block` replies (O-53).
-/// Example: [Change("c7")] -> "c7 lands"; [Decision("d24")] -> "the user sends the answer to
-/// d24 …"; [c11, c13] -> "all of these happened: c11 lands; c13 lands".
+/// Example: [Change("c7")] -> "c7 lands"; [Decision("d24")] -> "d24 is answered …"; [c11, c13]
+/// -> "all of these happened: c11 lands; c13 lands".
 fn wait_event(targets: &[WaitTarget]) -> String {
     let events: Vec<String> = targets
         .iter()
         .map(|target| match target {
             WaitTarget::Change(id) => format!("{id} lands"),
-            WaitTarget::Decision(id) => format!(
-                "the user sends the answer to {id} (it comes in the release note) or {id} is withdrawn"
-            ),
+            WaitTarget::Decision(id) => {
+                format!("{id} is answered (the answer comes in the release note) or withdrawn")
+            }
         })
         .collect();
     match events.as_slice() {
@@ -80,12 +61,13 @@ fn block_targets(
     waits: &[String],
     user: bool,
 ) -> Result<Vec<WaitTarget>, String> {
-    const HOW: &str = "Give what it waits for with --wait (repeatable: an open change cN or a pending decision dN; gsdv releases it once all of them landed or were settled). A shared exclusive resource (a device, an environment) is queued with the project's lease entry, not a block. If only the user can clear it, use --user and write in REASON what the user must do. REASON is for people only; gsdv reads no IDs from it.";
+    const HOW: &str = "Give what it waits for with --wait (repeatable: an open change cN or a pending decision dN; gsdv releases it once all of them landed or were settled). A shared exclusive resource (a device, an environment) is queued with the project's lease entry, not a block. If only the user can do it (plug in a device, sign in), use --user and write in REASON, in plain words, what the user must do: gsdv asks the user through the change's N. REASON is for people only; gsdv reads no IDs from it.";
     match (waits.is_empty(), user) {
         (true, false) => return Err(format!("block needs --wait or --user. {HOW}")),
         (false, true) => {
             return Err(format!("block takes --wait or --user, not both. {HOW}"));
         }
+        (true, true) => return Ok(Vec::new()),
         _ => {}
     }
     wait::wait_targets(state, &WaitTarget::Change(held.to_owned()), waits, HOW)
@@ -170,16 +152,6 @@ impl WorkspaceRuntime {
                 self.nmk_execute_spec(job, journal, reply);
                 return;
             }
-            Handled::SpecDraft {
-                job,
-                actor,
-                named,
-                earlier,
-                for_user,
-            } => {
-                self.nmk_draft_spec(earlier, job, (&actor, for_user), &named, journal, reply);
-                return;
-            }
             Handled::Check(path, begin) => {
                 // Journaled and answered once the branch check is done.
                 let command = journal.map(|(_, _, command)| command).unwrap_or_default();
@@ -216,8 +188,6 @@ impl WorkspaceRuntime {
             return self.spec_agent_command(req);
         }
         let actor = req.agent_id.as_str();
-        // `--for-user`: the N's words for the user, required by every command that drafts.
-        let for_user = req.for_user.as_deref();
         let index = self.nmk_validate_caller(&req.workspace, actor, &req.token)?;
         if !self.nmk_node_exists(index, actor) {
             return Err("The calling agent is no longer registered in this workspace".into());
@@ -251,30 +221,12 @@ impl WorkspaceRuntime {
         if !passive && self.slots[index].data.nmk.environment_pause.is_some() {
             return Err("NMK is paused pending workspace environment confirmation".into());
         }
-        // An N the user has not typed into yet changes nothing on the user's behalf: what would
-        // take effect at once waits as a draft for the user's one `done`, like an answer.
-        let command = match self.nmk_unattended_draft(index, actor, req.command)? {
-            Ok(super::prepare::Deferred::Draft(action)) => {
-                return Ok(Handled::Now(self.nmk_draft(index, actor, action, for_user)));
-            }
-            Ok(super::prepare::Deferred::Spec(job, named, earlier)) => {
-                // Refused at once, before the spec branch is checked in the background.
-                let for_user = crate::nmk_draft_view::check_for_user(for_user)?;
-                return Ok(Handled::SpecDraft {
-                    job,
-                    actor: req.agent_id.clone(),
-                    named,
-                    earlier,
-                    for_user,
-                });
-            }
-            Err(command) => command,
-        };
         // A spec write (edit, add-step, init, add-project, add-task) commits in the background.
-        let command = match super::prepare::spec_command(command) {
-            Ok((named, edit)) => {
+        // Every command takes effect at once; an N acts within the user's intent by itself.
+        let command = match super::prepare::spec_command(req.command) {
+            Ok((named, edit, why)) => {
                 return self
-                    .nmk_spec_job(index, SpecActor::Node(actor), &named, edit, &[])
+                    .nmk_spec_job(index, SpecActor::Node(actor), &named, edit, why.as_deref())
                     .map(Handled::Spec);
             }
             Err(command) => command,
@@ -303,19 +255,18 @@ impl WorkspaceRuntime {
                 if self.slots[index].data.nmk.session(actor, AgentKind::Claude)
                     == Some(session_id.as_str())
                 {
+                    let _ = prompt;
                     self.nmk_claude_activity(&req.workspace, actor, true);
-                    self.nmk_confirm_drafts(&req.workspace, actor, None, &prompt);
                 }
                 Ok(json!({}))
             }
-            Command::Discard { target } => self.nmk_discard(index, actor, &target),
             Command::Show { change_id, .. } => {
                 self.nmk_count_show(index, actor)?;
                 self.nmk_show(index, actor, change_id.as_deref())
             }
             Command::Halt { reason } => self.nmk_halt(index, actor, &reason),
             Command::Submit { kind, text } => {
-                let source = self.nmk_check_submitter(index, actor, kind, false)?;
+                let source = self.nmk_submit_source(index, actor, kind)?;
                 if kind == NmkTaskKind::Development {
                     // Cases are read from the step's repository on its spec branch.
                     let branch = self.nmk_spec_branch(index, &source.repo)?;
@@ -331,12 +282,9 @@ impl WorkspaceRuntime {
                         agent: None,
                     }));
                 }
-                self.nmk_submit(index, actor, kind, &text, false)
+                self.nmk_submit(index, actor, kind, &text)
             }
             Command::StartSteps { parts } => {
-                if !self.nmk_user_turn(index, actor) {
-                    return Err("开始全部需要用户在 Task 对话中发起".into());
-                }
                 self.nmk_start_task_steps(index, actor, actor, parts)
                     .map(|result| json!(result))
             }
@@ -351,46 +299,19 @@ impl WorkspaceRuntime {
             | Command::SpecAddTask { .. } => {
                 unreachable!("spec commands are handled before the command match")
             }
-            Command::Amend { change_id, text } => {
-                let change = self.slots[index]
-                    .data
-                    .nmk
-                    .changes
-                    .get(&change_id)
-                    .ok_or("Unknown change")?;
-                // What the draft was written against, so a later delivery marks it stale (O-48).
-                let (plan, deliveries) = (change.plan_round(), change.reviews.len() as u64);
-                self.nmk_draft(
-                    index,
-                    actor,
-                    Action::Amend {
-                        change: change_id,
-                        plan,
-                        deliveries,
-                        text,
-                    },
-                    for_user,
-                )
-            }
+            Command::Amend { change_id, text } => self.nmk_amend(index, actor, &change_id, &text),
             Command::Accept { change_id, round } => {
                 let lane = self.nmk_lane_of(index, &change_id);
-                let mut reply = self.nmk_draft(
-                    index,
-                    actor,
-                    Action::Review {
-                        change: change_id,
-                        round,
-                        feedback: None,
-                    },
-                    for_user,
-                )?;
-                // O-64: before the user accepts, say when the local target branch is behind its
+                // O-64: before the change lands, say when the local target branch is behind its
                 // remote (last fetch), and fetch again.
+                let remote = lane.as_ref().and_then(|lane| self.nmk_remote_hint(index, lane));
+                self.resolve_nmk_review(index, actor, &change_id, round, None)?;
                 if let Some(lane) = lane {
-                    if let Some(hint) = self.nmk_remote_hint(index, &lane) {
-                        reply["remote"] = json!(hint);
-                    }
                     self.nmk_fetch_lane(index, &lane);
+                }
+                let mut reply = json!({"change_id": change_id, "round": round, "accepted": true});
+                if let Some(hint) = remote {
+                    reply["remote"] = json!(hint);
                 }
                 Ok(reply)
             }
@@ -398,16 +319,11 @@ impl WorkspaceRuntime {
                 change_id,
                 round,
                 feedback,
-            } => self.nmk_draft(
-                index,
-                actor,
-                Action::Review {
-                    change: change_id,
-                    round,
-                    feedback: Some(feedback),
-                },
-                for_user,
-            ),
+            } => self
+                .resolve_nmk_review(index, actor, &change_id, round, Some(&feedback))
+                .map(|worker| {
+                    json!({"change_id": change_id, "round": round, "returned": true, "redispatched": worker})
+                }),
             Command::Answer { id, text } => {
                 if self.slots[index]
                     .data
@@ -416,22 +332,9 @@ impl WorkspaceRuntime {
                     .contains_key(&id)
                 {
                     self.nmk_answer(index, actor, &id, &text)
-                } else if self.slots[index]
-                    .data
-                    .nmk
-                    .decisions
-                    .get(&id)
-                    .is_some_and(|d| d.kind == NmkDecisionKind::LocalQuestion)
-                {
+                } else {
                     self.answer_nmk_decision(index, actor, &id, &text)?;
                     Ok(json!({"decision_id":id, "answered":true}))
-                } else {
-                    self.nmk_draft(
-                        index,
-                        actor,
-                        Action::Answer { decision: id, text },
-                        for_user,
-                    )
                 }
             }
             Command::Dispatch {
@@ -489,19 +392,31 @@ impl WorkspaceRuntime {
                 let state = &self.slots[index].data.nmk;
                 state.check_block_work(actor, &change_id, worker.as_deref(), &reason)?;
                 // `--wait` targets wait like `depend`: gsdv continues the hold once the last one
-                // landed or was settled (O-53); `--user` is the user's. A re-block replaces the
-                // hold wholly.
-                let targets = block_targets(state, &change_id, &waits, user)?;
+                // landed or was settled (O-53). `--user` becomes a question to the user through
+                // the change's N and the hold waits for its answer. A re-block replaces the hold
+                // wholly.
+                let mut targets = block_targets(state, &change_id, &waits, user)?;
+                if user {
+                    let asked = self.slots[index].data.nmk.ask_user_for_manager(
+                        actor,
+                        &change_id,
+                        &reason,
+                    )?;
+                    self.notify_nmk_decision(index, actor, &asked);
+                    targets.push(WaitTarget::Decision(asked));
+                }
                 let agent = worker.unwrap_or_else(|| actor.to_owned());
                 let action = crate::nmk_block::BlockedAction::Work {
                     agent: agent.clone(),
                 };
+                // The questions an earlier `--user` of this hold relayed to the user.
+                let relayed = self.nmk_relayed_questions(index, actor, &change_id, &action);
                 self.nmk_hold_waiting(
                     index,
                     &change_id,
                     action.clone(),
                     reason.trim(),
-                    super::block::HoldWait::Set(targets, user),
+                    super::block::HoldWait::Set(targets),
                 );
                 let waits = self.slots[index]
                     .data
@@ -511,13 +426,25 @@ impl WorkspaceRuntime {
                     .and_then(|change| change.blocks.held(&action))
                     .map(|block| block.waits_for.clone())
                     .unwrap_or_default();
-                let next = if waits.is_empty() {
-                    "It is in the change's N's pending list as what the user must do; it is released when the user clicks [Continue] there or types done in that N.".to_owned()
-                } else {
+                // Replaced wholly: a relayed question the hold no longer waits for is withdrawn
+                // (after the hold changed, so withdrawing it does not release the hold).
+                for id in relayed {
+                    if !waits.contains(&WaitTarget::Decision(id.clone())) {
+                        self.nmk_withdraw(
+                            index,
+                            actor,
+                            &id,
+                            "M 改了这项等待，不再需要用户做这件事",
+                        )?;
+                    }
+                }
+                let next = if user {
                     format!(
-                        "gsdv releases it once {} (the user may continue it earlier); it is not in the N's pending list.",
+                        "gsdv asked the user through the change's N and releases it once {}.",
                         wait_event(&waits)
                     )
+                } else {
+                    format!("gsdv releases it once {}.", wait_event(&waits))
                 };
                 Ok(
                     json!({"change_id":change_id,"held":agent,"waits_for":waits,"user":user,"next":next}),
@@ -602,7 +529,7 @@ impl WorkspaceRuntime {
                     })
                     .unwrap_or_default();
                 let next = format!(
-                    "End this turn; gsdv continues your work once {} (or the user continues it earlier).",
+                    "End this turn; gsdv continues your work once {}.",
                     wait_event(&waits)
                 );
                 Ok(
@@ -632,29 +559,38 @@ impl WorkspaceRuntime {
                 question,
                 plan,
             } => self.nmk_ask_manager(index, actor, &change_id, &question, plan),
-            Command::AskN {
-                change_id,
+            Command::AskUser {
                 question,
-                plan,
+                options,
+                recommend,
             } => {
-                ask_n_form(actor, plan)?;
-                let state = &mut self.slots[index].data.nmk;
-                let (id, created) = match plan {
-                    Some(plan) => state.ask_source(actor, &change_id, &question, plan)?,
-                    None => state.ask_local(actor, &change_id, &question)?,
-                };
+                if crate::nmk_model::NmkRole::of(actor) != Some(crate::nmk_model::NmkRole::N) {
+                    return Err("ask-user is for an N; K asks its M with `ask`, M asks the change's N with `escalate`".into());
+                }
+                let (id, created) = self.slots[index]
+                    .data
+                    .nmk
+                    .ask_user(actor, &question, options, recommend)?;
                 if created {
-                    Ok(self.notify_nmk_decision(index, actor, &id))
+                    crate::nmk_journal::record(
+                        &self.slots[index].data.path,
+                        NmkEvent::AskUser,
+                        json!({"agent": actor, "decision": id, "question": question}),
+                    );
+                    self.mark_nmk_topology_dirty(index);
+                    Ok(json!({"decision_id": id,
+                        "next": "It is in the user's list now. When the user answers in this conversation, write the conclusion into the document (spec edit --why) if it changes it, then run `gsdv nmk answer DECISION TEXT`; whatever waits for it goes on then."}))
                 } else {
-                    Ok(json!({"decision_id":id, "duplicate":true}))
+                    Ok(json!({"decision_id": id, "duplicate": true}))
                 }
             }
+            Command::Continue { change_id } => self.nmk_continue_by_n(index, actor, &change_id),
         };
         Ok(Handled::Now(reply))
     }
 
-    /// Close a decision `actor` may withdraw, tell the N it was addressed to (not for a local
-    /// question) and release the holds waiting for it (O-53).
+    /// Close a decision `actor` may withdraw, tell the N it was addressed to (not when the N
+    /// withdraws its own question to the user) and release the holds waiting for it (O-53).
     /// Example: m1 withdraws d1 -> {"decision_id":"d1","withdrawn":true}; n-a's N reads
     /// "decision d1 withdrawn by m1: …".
     pub(super) fn nmk_withdraw(
@@ -670,9 +606,7 @@ impl WorkspaceRuntime {
             .withdraw_decision(actor, decision_id, reason)?;
         if let Some(source) = source {
             self.mark_nmk_topology_dirty(index);
-            if self.slots[index].data.nmk.decisions[decision_id].kind
-                != NmkDecisionKind::LocalQuestion
-            {
+            if source != actor {
                 self.nmk_notify(
                     index,
                     &source,
@@ -690,6 +624,42 @@ impl WorkspaceRuntime {
             self.nmk_release_decision_waiters(index, decision_id);
         }
         Ok(json!({"decision_id":decision_id, "withdrawn":true}))
+    }
+
+    /// The pending questions M `actor`'s `block --user` relayed to the user for the hold on
+    /// `action` of `change_id` (its waits that are such questions).
+    /// Example: c10's k1 hold waiting for [c1, d4] with d4 relayed by m1 -> ["d4"].
+    fn nmk_relayed_questions(
+        &self,
+        index: usize,
+        actor: &str,
+        change_id: &str,
+        action: &crate::nmk_block::BlockedAction,
+    ) -> Vec<String> {
+        let state = &self.slots[index].data.nmk;
+        let Some(block) = state
+            .changes
+            .get(change_id)
+            .and_then(|change| change.blocks.held(action))
+        else {
+            return Vec::new();
+        };
+        block
+            .waits_for
+            .iter()
+            .filter_map(|target| match target {
+                WaitTarget::Decision(id) => Some(id),
+                WaitTarget::Change(_) => None,
+            })
+            .filter(|id| {
+                state.decisions.get(*id).is_some_and(|decision| {
+                    decision.kind == NmkDecisionKind::User
+                        && decision.manager == actor
+                        && decision.pending()
+                })
+            })
+            .cloned()
+            .collect()
     }
 
     /// Count `show` calls in the current turn, e.g. the 4th call -> rejected with a nudge.
@@ -724,21 +694,7 @@ impl WorkspaceRuntime {
             "next":"Recorded. End this turn now; gsdv stops your session when the turn ends. The user resumes the workspace; you will be told when that happens. Do not run halt again for this failure."}))
     }
 
-    /// Detect a user-started turn, e.g. typing “开始全部” in the Task N.
-    pub(super) fn nmk_user_turn(&self, index: usize, actor: &str) -> bool {
-        let workspace = &self.slots[index].data;
-        self.nmk_view(&workspace.path)
-            .and_then(|view| view.live.get(actor))
-            .is_some_and(|live| {
-                live.user_enter_at.is_some_and(|entered| {
-                    live.delivered_at
-                        .is_none_or(|delivered| entered > delivered)
-                })
-            })
-    }
-
     /// The node a submit of `actor` is for: an N's own node; development only from a step.
-    /// Also the check of an unattended N's submit draft.
     /// Example: a step N, Development -> Ok(its step); a task N, Development -> Err.
     pub(super) fn nmk_submit_source(
         &self,
@@ -758,48 +714,10 @@ impl WorkspaceRuntime {
         Ok(source)
     }
 
-    /// Validate the source and the user's authority: a turn the user started, the step's
-    /// submit permission (development), or `confirmed` (the user's `done` runs the N's submit
-    /// draft). Example: development from a project is refused; a digest turn without a
-    /// permission is refused; the same submit from `done` -> Ok.
-    fn nmk_check_submitter(
-        &self,
-        index: usize,
-        actor: &str,
-        kind: NmkTaskKind,
-        confirmed: bool,
-    ) -> Result<crate::nmk_model::NmkRequirement, String> {
-        let source = self.nmk_submit_source(index, actor, kind)?;
-        // The user started this step earlier (O-46): any turn may use that permission.
-        let state = &self.slots[index].data.nmk;
-        let delegated = kind == NmkTaskKind::Development && state.submit_grant(actor).is_some();
-        if confirmed || delegated || self.nmk_user_turn(index, actor) {
-            return Ok(source);
-        }
-        // A permission that was withdrawn (O-51) is named with its reason: the N must settle
-        // the open points with the user, not ask for the same sentence again.
-        if let Some(revoked) = state
-            .submit_revocation(actor)
-            .filter(|_| kind == NmkTaskKind::Development)
-        {
-            return Err(format!(
-                "提交授权已作废：{} 的授权（{}）于 {} 作废，原因：{}。先和用户确认交接与待办里的事项（例如还没定的规格）以及要不要现在提交；由用户在本对话里决定",
-                revoked.grant.by,
-                crate::file_sink::local_stamp(revoked.grant.at),
-                crate::file_sink::local_stamp(revoked.at),
-                revoked.why.reason_zh()
-            ));
-        }
-        Err(
-            "这一轮不是由用户开启：请用户在本对话再发一条要求提交的消息，在它开启的那一轮提交"
-                .into(),
-        )
-    }
-
     /// Open a change for the source N after validation and route it by its intent: development
     /// wakes the intent's M, smoke and research go to one of its Ks; without an intent the
-    /// change waits for one at its anchor (see [`Self::nmk_held_reply`]). `confirmed` when the
-    /// user's `done` runs it (see [`Self::nmk_check_submitter`]).
+    /// change waits for one at its anchor (see [`Self::nmk_held_reply`]). It takes effect at once:
+    /// the N submits within the user's intent by itself.
     /// Example: a step under dark-mode -> {"change_id":"c7","manager":"m2",…}; one under a
     /// project without an intent -> {"change_id":"c8","manager":null,"held":{…}}.
     pub(super) fn nmk_submit(
@@ -808,9 +726,8 @@ impl WorkspaceRuntime {
         actor: &str,
         kind: NmkTaskKind,
         text: &str,
-        confirmed: bool,
     ) -> Reply {
-        let source = self.nmk_check_submitter(index, actor, kind, confirmed)?;
+        let source = self.nmk_submit_source(index, actor, kind)?;
         let (change_id, route) = self.nmk_open_change(index, &source, kind, text)?;
         if kind == NmkTaskKind::Development {
             self.nmk_use_submit_grant(index, actor, &change_id);
@@ -975,7 +892,7 @@ impl WorkspaceRuntime {
             .and_then(|change| state.blocking_change(change, worker))
         {
             return Err(format!(
-                "This assignment is held: {blocker}. The user releases it from the pending list."
+                "This assignment is held: {blocker}. It goes on once that hold is released."
             ));
         }
         // A redispatch of work the K already holds keeps its place in the queue.
@@ -1104,7 +1021,7 @@ impl WorkspaceRuntime {
             .and_then(|change| state.blocking_change(change, actor))
         {
             return Err(format!(
-                "This change is held: {blocker}. The user releases it from the pending list."
+                "This change is held: {blocker}. It goes on once its N continues it."
             ));
         }
         if let Some((worker, _)) = state.changes.get(change_id).and_then(|change| {
@@ -1122,7 +1039,8 @@ impl WorkspaceRuntime {
         Ok(json!({"change_id":change_id,"source_n":source,"round":round}))
     }
 
-    /// Queue a delivery for the source N, e.g. "delivery c4 round 1 from m1".
+    /// Accept a delivery whose cases all passed ([`super::auto_accept`]), or queue it for the
+    /// source N, e.g. "delivery c4 round 1 from m1".
     fn nmk_publish_review(
         &mut self,
         index: usize,
@@ -1134,10 +1052,16 @@ impl WorkspaceRuntime {
         let state = &mut self.slots[index].data.nmk;
         state.awaits.remove(change_id);
         let source = state.changes[change_id].source_n.clone();
+        // Every case has passing evidence: gsdv accepts it; the N only reads one line.
+        if self.nmk_auto_accept(index, change_id, round) {
+            self.mark_nmk_topology_dirty(index);
+            return source;
+        }
+        let state = &self.slots[index].data.nmk;
         // Same text as N's catch-up digest, so a delivery reaches N exactly once.
         let mut entry = crate::nmk_digest::review_entry(state, change_id, round, from, summary);
         // O-68: a lane already behind its remote says so in the delivery itself (outside the
-        // hash, like the stale-draft note: the catch-up copy without it is the same delivery).
+        // hash: the catch-up copy without it is the same delivery).
         entry
             .text
             .push_str(&self.nmk_review_remote_note(index, change_id, round));
@@ -1378,7 +1302,8 @@ impl WorkspaceRuntime {
         state.awaits.remove(change_id);
         self.mark_nmk_topology_dirty(index);
         let Some(feedback) = feedback else {
-            // Accepted: the change goes into the trunk now (nothing to do without branches).
+            // Accepted: the change goes into the trunk now; a development change with nothing
+            // to squash still lands as its step's check-off.
             self.nmk_queue_land(index, change_id);
             return Ok(None);
         };
@@ -1479,7 +1404,8 @@ impl WorkspaceRuntime {
         if decision.source_n == origin && decision.answer.as_deref() == Some(text) {
             return Ok(false);
         }
-        if decision.kind == NmkDecisionKind::LocalQuestion {
+        // The N's own question to the user: nobody else asked it; what waits on it goes on.
+        if decision.kind == NmkDecisionKind::User && decision.manager.is_empty() {
             state.answer(origin, id, text)?;
             self.mark_nmk_topology_dirty(index);
             return Ok(true);
@@ -1501,10 +1427,10 @@ impl WorkspaceRuntime {
         let scope = decision
             .worker_plan
             .map(|plan| (decision.change_id.clone(), plan));
-        let asked = if decision.kind == NmkDecisionKind::Report {
-            "Report"
-        } else {
-            "Question"
+        let asked = match decision.kind {
+            NmkDecisionKind::Report => "Report",
+            NmkDecisionKind::User => "Asked the user",
+            _ => "Question",
         };
         let message = format!(
             "answer {id} about {} from {origin}\n{asked}: {}\nAnswer: {text}",

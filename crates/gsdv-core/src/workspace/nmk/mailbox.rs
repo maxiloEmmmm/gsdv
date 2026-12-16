@@ -210,9 +210,9 @@ impl WorkspaceRuntime {
         {
             return;
         }
-        // The user has not typed into this N yet: the digest says so (derived each time, so a
-        // re-delivered batch never carries a stale note).
-        let unattended = role == NmkRole::N && !live.attended;
+        // gsdv started this N to work its inbox and the user has not opened it: the digest says
+        // so (derived each time, so a re-delivered batch never carries a stale note).
+        let prepared = role == NmkRole::N && !live.opened;
         // A submit permission withdrawn before its N saw it (O-62: started, stopped before the
         // first digest, started again): only the withdrawal note goes out, not the permission.
         let revoked = state
@@ -233,8 +233,8 @@ impl WorkspaceRuntime {
             );
         }
         if entries.is_empty() {
-            // Nothing left to read: an unattended N no longer counts as preparing.
-            if unattended {
+            // Nothing left to read: a prepared N no longer counts as preparing.
+            if prepared {
                 self.nmk_prepare_soon(index);
             }
             return;
@@ -265,8 +265,8 @@ impl WorkspaceRuntime {
             (Vec::new(), Vec::new())
         };
         let granted = role == NmkRole::N && state.submit_grant(agent).is_some();
-        let text = nmk_digest::digest(agent, role, &entries, &ledger, &notes, granted);
-        let text = if unattended {
+        let text = nmk_digest::digest(agent, &entries, &ledger, &notes, granted);
+        let text = if prepared {
             super::prepare::with_prepare_note(text)
         } else {
             text
@@ -377,9 +377,9 @@ impl WorkspaceRuntime {
                 for entry in entries.iter().filter(|entry| entry.dedupe) {
                     state.remember_delivery(agent, entry.hash);
                 }
-                // A delivered grant result leaves the ledger: it is news, not an item awaiting
-                // the user (a handoff stays until the user's done settles it).
-                nmk_digest::drop_delivered_grant_results(state, agent);
+                // Grant results, news and handoffs are settled by delivery.
+                nmk_digest::drop_delivered_news(state, agent);
+                self.mark_nmk_topology_dirty(index);
                 self.mark_workspace_store_dirty();
                 if more {
                     self.nmk_schedule_flush(path, agent);
@@ -477,14 +477,6 @@ impl WorkspaceRuntime {
         }
         let mut trip = None;
         if busy && !was {
-            // A message the user queued during the previous turn starts this one, unless gsdv
-            // handed a digest over after it (then the digest may be what runs).
-            if let Some(queued) = live.queued_enter_at.take()
-                && live.delivered_at.is_none_or(|delivered| delivered < queued)
-            {
-                live.user_enter_at = Some(Instant::now());
-            }
-            live.queued_enter_wall = None;
             live.turns_without_input += 1;
             // A new turn: protocol calls are counted afresh and an undelivered mark is moot.
             live.protocol_called = false;

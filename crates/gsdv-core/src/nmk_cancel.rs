@@ -52,7 +52,7 @@ pub fn check(state: &NmkState, actor: &str, change_id: &str, reason: &str) -> Re
         .ok_or_else(|| format!("Unknown change {change_id}"))?;
     if NmkRole::of(actor) != Some(NmkRole::N) || change.source_n != actor {
         return Err(format!(
-            "Only {change_id}'s source N ({}) cancels it, with the user's confirmation. M: ask that N (`escalate {change_id} …`) when the user may want it dropped; K: ask M. Never fake a cancellation with block --user or by deleting branches or worktrees.",
+            "Only {change_id}'s source N ({}) cancels it. M: ask that N (`escalate {change_id} …`) when it may need dropping; K: ask M. Never fake a cancellation with block or by deleting branches or worktrees.",
             change.source_n
         ));
     }
