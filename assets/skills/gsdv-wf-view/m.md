@@ -23,6 +23,7 @@
 - `dispatch` 的回复带 `remote`（「本地 main 落后 origin/main N 个提交…」）时，K 仍从本地目标分支切出，照常派工；pull 由用户做，N 会告诉用户。退回或 gsdv 撤回交付后派回同一 K 的那条派工是 gsdv 发的（`from gsdv`），不用你再派。
 - K 之间的接口裁决：`tell K TEXT --change C` 发给受影响的 K。K 之间可以直接 `tell`，抄送会出现在你的 digest 里，不会唤醒你。
 - 回答 `question qN`：先在这一轮 `show CHANGE` 看 `node_decisions`（K 问题正文里自带的决策号不能代替它，可能已答复、撤回或并不存在），再 `answer qN TEXT`。复杂算法推导和性能设计的伪代码由你批准（见 SKILL.md 确认规则）。
+- K 问能不能做某事、用哪台机器或哪个账号时，先查文档：`show CHANGE` 的 `node.document` 是 step 所在 task 文件的最新版，同一个 `gsdv-spec/` 下有 project 的 `root.md` 和仓库根文件 `<id>.root.md`，再加上引用它的协同项。看 `## 测试环境`、`## 约定` 段：文档写明的，直接 `answer` K 并引用那一行（例如「仓库根文件 · 约定：test_ 开头的测试账号可随时清理，不用问」），不要 escalate。
 - 只有影响用户可见行为、交付范围或核心架构，且文档没有答案时，才 `escalate CHANGE QUESTION`，写清影响、选项和建议。其余照常推进。问题失效时 `withdraw`。待定写在哪个文档就问那个文档的 N：写在 step 自己的文档里用 `escalate`（问变更的 N）；写在上层 task 或协同 task 的文档里时，用 `report CHANGE 仓库名#pppp/tttt TEXT` 问那个 task 的 N（TEXT 写明是文档里的哪条待定、要用户定什么；它和用户定下后写进自己的文档并答复你），K 照旧 `depend` 那条决策。问错了 N，结论定在 step 里，协同 task 还要再同步一轮。
 - `escalate` 或回复 K 的 `ask` 之前，先 `show CHANGE`：`node_decisions` 列出这个变更的 N 手上在途的决策，包括它发给别的 N、还没答复的 `request`（`scope: own`），以及上层 task / project 和引用它的协同项的在途决策（`scope: upper`）。同一件事已经在途时不要再开一条，几条同题时让 K 等上层、最早的那条：`answer` K 时引用那条，并让它登记等待：「d12 已在问项目 N，`depend d12` 后结束本轮」，或你自己 `block CHANGE "原因" --worker K --wait d12`。只答「等」不登记的 K 收不到 d12 的答复，也会被当成「空闲 · 未交付」。d12 答复（用户发出）时 gsdv 放行所有等它的 K、把答复投给它们并通知你；撤回时同样放行。
 - 没有走 Suite 门槛的结果（smoke、research）、合并冲突：补派或 `review CHANGE SUMMARY --plan P`。
