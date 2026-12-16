@@ -139,6 +139,13 @@ pub enum Action {
         /// The changes or decisions it waits for, as the N gave them, e.g. ["d46"].
         waits: Vec<String>,
     },
+    /// `cancel CHANGE REASON`: end the N's own change for good (it takes the user's word).
+    Cancel {
+        /// The change, e.g. "c22".
+        change: String,
+        /// Why, as the user said it, e.g. "需求取消".
+        reason: String,
+    },
 }
 
 /// The node a spec draft creates, fixed when it was drafted, so later drafts of the same N can
@@ -268,6 +275,8 @@ pub enum Key<'a> {
     Discard(&'a str),
     /// The waits attached to one decision (a later `depend --decision` replaces them).
     Wait(&'a str),
+    /// Cancelling one change (a later `cancel` of it replaces the reason).
+    Cancel(&'a str),
 }
 
 /// An N's drafts in the order one `done` runs them: discards, spec writes, plan changes
@@ -538,6 +547,11 @@ pub(crate) fn depend_line(state: &NmkState, decision: &str, waits: &[String]) ->
     )
 }
 
+/// A cancel. Example: ("c22", "需求取消\n…") -> "取消 c22：需求取消".
+pub(crate) fn cancel_line(change: &str, reason: &str) -> String {
+    format!("取消 {change}：{}", first_line(reason))
+}
+
 /// A discard. Example: "c84" -> "放弃 c84 的待发出项".
 pub(crate) fn discard_line(target: &str) -> String {
     format!("放弃 {target} 的待发出项")
@@ -558,6 +572,7 @@ impl Action {
             Self::Submit { kind, .. } => Key::Submit(*kind),
             Self::Discard { target } => Key::Discard(target),
             Self::Depend { decision, .. } => Key::Wait(decision),
+            Self::Cancel { change, .. } => Key::Cancel(change),
             Self::Spec { .. } | Self::Request { .. } | Self::Notify { .. } => return None,
         })
     }
@@ -566,7 +581,9 @@ impl Action {
     /// the command word. Example: `amend c84` -> "c84"; a notify -> "notify".
     pub fn target(&self) -> &str {
         match self {
-            Self::Review { change, .. } | Self::Amend { change, .. } => change,
+            Self::Review { change, .. }
+            | Self::Amend { change, .. }
+            | Self::Cancel { change, .. } => change,
             Self::Answer { decision, .. }
             | Self::Withdraw { decision, .. }
             | Self::Depend { decision, .. } => decision,
@@ -581,13 +598,13 @@ impl Action {
     }
 
     /// When one `done` runs it: 0 discards, 1 spec writes (so the plan an amend opens and
-    /// the messages that follow see the new spec), 2 plan changes, 3 messages and verdicts.
-    /// Example: Spec -> 1; Amend -> 2; Answer -> 3.
+    /// the messages that follow see the new spec), 2 plan changes (amend, cancel), 3 messages
+    /// and verdicts. Example: Spec -> 1; Amend -> 2; Cancel -> 2; Answer -> 3.
     pub fn phase(&self) -> u8 {
         match self {
             Self::Discard { .. } => 0,
             Self::Spec { .. } => 1,
-            Self::Amend { .. } => 2,
+            Self::Amend { .. } | Self::Cancel { .. } => 2,
             _ => 3,
         }
     }
@@ -614,6 +631,30 @@ impl Action {
             Self::Submit { kind, text } => submit_line(*kind, text),
             Self::Discard { target } => discard_line(target),
             Self::Depend { decision, waits } => depend_line(state, decision, waits),
+            Self::Cancel { change, reason } => cancel_line(change, reason),
+        }
+    }
+
+    /// Whether this draft is about change `change`: a review, amend or cancel of it, an answer,
+    /// withdrawal or wait of one of its decisions, or a wait for it. A cancel drops these.
+    /// Example: amend c22 -> true for "c22"; answer d5 asked on c22 -> true; `depend c22
+    /// --decision d9` -> true; a notify -> false.
+    pub fn about_change(&self, change: &str, state: &NmkState) -> bool {
+        let of_change = |decision: &str| {
+            state
+                .decisions
+                .get(decision)
+                .is_some_and(|found| found.change_id == change)
+        };
+        match self {
+            Self::Review { change: id, .. }
+            | Self::Amend { change: id, .. }
+            | Self::Cancel { change: id, .. } => id == change,
+            Self::Answer { decision, .. } | Self::Withdraw { decision, .. } => of_change(decision),
+            Self::Depend { decision, waits } => {
+                of_change(decision) || waits.iter().any(|id| id == change)
+            }
+            _ => false,
         }
     }
 
@@ -648,7 +689,8 @@ impl Action {
             | Self::Notify { text, .. }
             | Self::Handoff { text, .. }
             | Self::Submit { text, .. }
-            | Self::Withdraw { reason: text, .. } => text.clone(),
+            | Self::Withdraw { reason: text, .. }
+            | Self::Cancel { reason: text, .. } => text.clone(),
             Self::Spec { edit, .. } => match edit {
                 Edit::Replace { old, new } => {
                     use similar::{ChangeTag, TextDiff};
@@ -723,7 +765,7 @@ impl Action {
             // current plan.
             Self::Amend { change, text, .. } => {
                 let change = state.changes.get(change).ok_or("Unknown change")?;
-                if change.source_n != actor || change.accepted() || text.trim().is_empty() {
+                if change.source_n != actor || !change.open() || text.trim().is_empty() {
                     return Err("Amend requires your open change".into());
                 }
             }
@@ -773,6 +815,9 @@ impl Action {
                 if text.trim().is_empty() {
                     return Err("A nonempty message is required".into());
                 }
+            }
+            Self::Cancel { change, reason } => {
+                crate::nmk_cancel::check(state, actor, change, reason)?;
             }
             Self::Spec { .. }
             | Self::HandoffWithdraw { .. }

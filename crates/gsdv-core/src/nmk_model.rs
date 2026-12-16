@@ -406,6 +406,10 @@ pub struct NmkChange {
     /// first worktree is prepared; a changed target applies from the next plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<LaneKey>,
+    /// The terminal state its source N put it in with `cancel` (reason, at, by); None while
+    /// it is not cancelled. The only writer is [`crate::nmk_cancel::apply`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancelled: Option<crate::nmk_cancel::NmkCancel>,
 }
 
 /// Where a plan's spec is (O-54): the commit of the step's repository's spec branch that
@@ -684,10 +688,28 @@ impl NmkChange {
             .is_some_and(|review| review.status == NmkReviewStatus::Accepted)
     }
 
+    /// Still open for work: neither accepted nor cancelled. Example: c22 cancelled -> false;
+    /// c4 accepted -> false; c7 in development -> true.
+    pub fn open(&self) -> bool {
+        !self.accepted() && self.cancelled.is_none()
+    }
+
+    /// Refuse a command on a cancelled change, naming who cancelled it and why.
+    /// Example: c22 cancelled "不做了" by n-a -> Err("c22 was cancelled by n-a: 不做了 …"); open -> Ok.
+    pub fn refuse_cancelled(&self, id: &str) -> Result<(), String> {
+        match &self.cancelled {
+            Some(done) => Err(format!(
+                "{id} was cancelled by {}: {}. It takes no more work, holds or questions.",
+                done.by, done.reason
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Check for unfinished work in the current plan. Example: a reported K is free for reuse.
     pub fn worker_has_open_assignment(&self, worker: &str) -> bool {
         self.workers.contains(worker)
-            && !self.accepted()
+            && self.open()
             && self.pending_review().is_none()
             && self
                 .dispatch_rounds
@@ -1467,6 +1489,7 @@ impl NmkState {
         if change.manager != manager {
             return Err("Only the owning manager may block this change".into());
         }
+        change.refuse_cancelled(change_id)?;
         let plan = change.plan_round();
         if change.accepted()
             || change.pending_review().is_some()
@@ -1937,6 +1960,7 @@ impl NmkState {
                 plan_specs: BTreeMap::new(),
                 plan_answers: BTreeMap::new(),
                 base: None,
+                cancelled: None,
             },
         );
         Ok(id)
@@ -1951,6 +1975,7 @@ impl NmkState {
     ) -> Result<bool, String> {
         require_text(text)?;
         let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
+        change.refuse_cancelled(change_id)?;
         if change.source_n != source_n {
             return Err("Only the originating requirement may amend this change".into());
         }
@@ -2029,6 +2054,7 @@ impl NmkState {
         plan: Option<u64>,
     ) -> Result<(), String> {
         let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
+        change.refuse_cancelled(change_id)?;
         if manager != change.manager
             || self
                 .workers
@@ -2156,6 +2182,7 @@ impl NmkState {
     /// Validate the reporting worker against its current assignment, read-only.
     fn check_report(&self, worker: &str, change_id: &str, plan: Option<u64>) -> Result<(), String> {
         let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        change.refuse_cancelled(change_id)?;
         if !change.workers.contains(worker) {
             return Err("Worker is not assigned this change".into());
         }
@@ -2328,6 +2355,7 @@ impl NmkState {
     ) -> Result<u64, String> {
         require_text(summary)?;
         let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
+        change.refuse_cancelled(change_id)?;
         if change.manager != manager {
             return Err("Only the change's manager may submit it for review".into());
         }
@@ -2418,6 +2446,7 @@ impl NmkState {
     pub fn ask(&mut self, actor: &str, change_id: &str, question: &str) -> Result<String, String> {
         require_text(question)?;
         let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        change.refuse_cancelled(change_id)?;
         if actor != change.manager {
             return Err("Only the assigned manager can open a user decision".into());
         }
@@ -2433,6 +2462,7 @@ impl NmkState {
     ) -> Result<(String, bool), String> {
         require_text(question)?;
         let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        change.refuse_cancelled(change_id)?;
         if change.source_n != actor {
             return Err(
                 "Only the source N may register its own question; K must supply --plan PLAN".into(),
@@ -2537,6 +2567,7 @@ impl NmkState {
     ) -> Result<(String, bool), String> {
         require_text(question)?;
         let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        change.refuse_cancelled(change_id)?;
         if !change.workers.contains(worker) {
             return Err("Only a worker assigned to this change may ask its source N".into());
         }
@@ -2604,6 +2635,7 @@ impl NmkState {
     ) -> Result<(String, bool), String> {
         require_text(text)?;
         let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        change.refuse_cancelled(change_id)?;
         if change.manager != manager {
             return Err("Only the change's manager may report from it".into());
         }
@@ -2729,16 +2761,14 @@ impl NmkState {
         Ok(())
     }
 
-    /// What a hold may wait for under this ID (O-53): a change not landed yet, or a decision the
-    /// user can still answer; None for anything settled or unknown. The ledger decides the kind,
-    /// not the spelling. Example: "c7" open -> Some(Change("c7")); "d24" pending ->
-    /// Some(Decision("d24")); "d24" answered -> None.
+    /// What a hold may wait for under this ID (O-53): a change neither landed nor cancelled, or
+    /// a decision the user can still answer; None for anything settled or unknown. The ledger
+    /// decides the kind, not the spelling. Example: "c7" open -> Some(Change("c7")); "c22"
+    /// cancelled -> None; "d24" pending -> Some(Decision("d24")); "d24" answered -> None.
     pub fn wait_target(&self, id: &str) -> Option<crate::nmk_block::WaitTarget> {
         use crate::nmk_block::WaitTarget;
         if let Some(change) = self.changes.get(id) {
-            return change
-                .landed_at
-                .is_none()
+            return (change.landed_at.is_none() && change.cancelled.is_none())
                 .then(|| WaitTarget::Change(id.to_owned()));
         }
         self.decisions
@@ -2747,16 +2777,17 @@ impl NmkState {
             .map(|_| WaitTarget::Decision(id.to_owned()))
     }
 
-    /// Whether a hold's target is done (O-53): its change landed, or its decision was answered
-    /// or withdrawn; an ID no longer in the ledger counts as done. Example: Change("c7") landed
-    /// -> true; Decision("d24") pending -> false.
+    /// Whether a hold's target is done (O-53): its change landed or was cancelled, or its
+    /// decision was answered or withdrawn; an ID no longer in the ledger counts as done.
+    /// Example: Change("c7") landed -> true; Change("c22") cancelled -> true; Decision("d24")
+    /// pending -> false.
     pub fn wait_done(&self, target: &crate::nmk_block::WaitTarget) -> bool {
         use crate::nmk_block::WaitTarget;
         match target {
             WaitTarget::Change(id) => self
                 .changes
                 .get(id)
-                .is_none_or(|change| change.landed_at.is_some()),
+                .is_none_or(|change| change.landed_at.is_some() || change.cancelled.is_some()),
             WaitTarget::Decision(id) => self.decisions.get(id).is_none_or(|decision| {
                 decision.answer.is_some() || decision.withdrawal_reason.is_some()
             }),
@@ -2764,10 +2795,13 @@ impl NmkState {
     }
 
     /// Why `id` is nothing to wait for (the refusal of `depend`), e.g. "d24 is already answered:
-    /// Asia/Shanghai" — the K continues with that answer instead.
+    /// Asia/Shanghai" — the K continues with that answer instead; "c22 was cancelled: 不做了".
     pub fn wait_refusal(&self, id: &str) -> String {
-        if self.changes.contains_key(id) {
-            return format!("{id} has already landed");
+        if let Some(change) = self.changes.get(id) {
+            return match &change.cancelled {
+                Some(done) => format!("{id} was cancelled: {}", done.reason),
+                None => format!("{id} has already landed"),
+            };
         }
         match self.decisions.get(id) {
             Some(decision) => match (&decision.answer, &decision.withdrawal_reason) {

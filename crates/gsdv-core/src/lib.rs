@@ -12,6 +12,7 @@ pub mod hook;
 pub mod nmk_audit;
 pub mod nmk_block;
 pub mod nmk_branch;
+pub mod nmk_cancel;
 pub mod nmk_canvas;
 pub mod nmk_contract;
 pub mod nmk_digest;

@@ -54,7 +54,7 @@ impl WorkspaceRuntime {
         state
             .changes
             .iter()
-            .filter(|(id, change)| !change.accepted() || state.landing(id))
+            .filter(|(id, change)| change.open() || state.landing(id))
             .filter(|(_, change)| self.nmk_change_repo(index, change) == Some(repo))
             .flat_map(|(id, change)| {
                 change

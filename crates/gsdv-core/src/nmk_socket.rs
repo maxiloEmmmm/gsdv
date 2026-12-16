@@ -262,6 +262,14 @@ pub enum Command {
         /// The node: `仓库名#id`, `仓库名` or the N's ID.
         node: String,
     },
+    /// The change's source N, with the user's confirmation: end the change for good (it is
+    /// cancelled, not landed; its K stops, every item tied to it leaves every list).
+    Cancel {
+        /// Change to cancel.
+        change_id: String,
+        /// Why, as the user said it.
+        reason: String,
+    },
     /// M: retire a decision that no longer needs an answer.
     Withdraw {
         /// Decision ID.
@@ -407,6 +415,9 @@ N (requirement):
   gsdv nmk notify TEXT [--to NODE,...]         repo/project/task N: tell running Ns below; --to
                                                only those nodes' Ns and the Ns between
   gsdv nmk amend CHANGE TEXT
+  gsdv nmk cancel CHANGE REASON                step N, user confirmed: drop your change for good (not
+                                               landed; its K stops, its holds, questions and drafts go,
+                                               waits on it are released; branch and commits stay)
   gsdv nmk spec edit NODE --old-file FILE --new-file FILE
   gsdv nmk spec add-step TASK --title TITLE --file FILE   TASK: your task, or REPO#pppp/tttt
   gsdv nmk request NODE TEXT                   ask the N of another document (仓库名#id | 仓库名 | N ID) to change
@@ -801,6 +812,10 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["handoff", node, body] => Command::Handoff {
             node: text(node),
             text: text(body),
+        },
+        ["cancel", change, reason] => Command::Cancel {
+            change_id: text(change),
+            reason: text(reason),
         },
         ["withdraw", decision, reason] => Command::Withdraw {
             decision_id: text(decision),

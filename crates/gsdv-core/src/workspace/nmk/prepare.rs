@@ -344,6 +344,14 @@ impl WorkspaceRuntime {
                     waits,
                 }
             }
+            // It ends a change for good: checked now, run by the user's `done`.
+            Command::Cancel { change_id, reason } => {
+                crate::nmk_cancel::check(state, actor, &change_id, &reason)?;
+                Action::Cancel {
+                    change: change_id,
+                    reason,
+                }
+            }
             command => return Ok(Err(command)),
         };
         Ok(Ok(Deferred::Draft(action)))

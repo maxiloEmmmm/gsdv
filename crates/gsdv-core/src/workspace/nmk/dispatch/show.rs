@@ -89,7 +89,7 @@ impl WorkspaceRuntime {
         let open: BTreeMap<_, _> = state
             .changes
             .iter()
-            .filter(|(_, c)| c.manager == manager && !c.accepted())
+            .filter(|(_, c)| c.manager == manager && c.open())
             .map(|(id, c)| {
                 (id, json!({"plan":c.plan_round(),"kind":c.kind,"source_n":c.source_n,
                     "node":self.nmk_node_json(index, c.target()),"text":c.text,"amendments":c.amendments,
@@ -104,6 +104,13 @@ impl WorkspaceRuntime {
             .iter()
             .filter(|(_, c)| c.manager == manager && c.accepted())
             .map(|(id, _)| id)
+            .collect();
+        // Cancelled by their N (terminal, not landed): no more work, holds or questions.
+        let cancelled: BTreeMap<_, _> = state
+            .changes
+            .iter()
+            .filter(|(_, c)| c.manager == manager)
+            .filter_map(|(id, c)| Some((id, c.cancelled.as_ref()?)))
             .collect();
         let workers: BTreeMap<_, _> = state
             .workers
@@ -131,7 +138,7 @@ impl WorkspaceRuntime {
                     && state.decision_pending(d)
             })
             .collect();
-        json!({"role":"m","changes":open,"accepted":accepted,"workers":workers,
+        json!({"role":"m","changes":open,"accepted":accepted,"cancelled":cancelled,"workers":workers,
         "pending_questions":questions,"pending_decisions":decisions,
         "land_queue":state.land_queue,
         "lanes":state.lanes.iter().map(|lane| {
@@ -149,7 +156,7 @@ impl WorkspaceRuntime {
         let assignments: BTreeMap<_, _> = state
             .changes
             .iter()
-            .filter(|(_, c)| c.workers.contains(worker) && !c.accepted())
+            .filter(|(_, c)| c.workers.contains(worker) && c.open())
             .map(|(id, c)| {
                 let plan = c.plan_round();
                 let answers: Vec<_> = state
@@ -272,7 +279,8 @@ impl WorkspaceRuntime {
                 (
                     id,
                     json!({"kind":c.kind,"plan":c.plan_round(),"node":c.target(),"text":c.text,
-                    "reviews":c.reviews,"pending_review":c.pending_review().map(|r| r.round)}),
+                    "reviews":c.reviews,"pending_review":c.pending_review().map(|r| r.round),
+                    "cancelled":c.cancelled}),
                 )
             })
             .collect();
