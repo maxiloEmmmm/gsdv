@@ -856,7 +856,7 @@ begin
   digest = received(task, ask)
   abort "FAIL the task N's digest lacks the prepare note: #{digest}" unless digest.start_with?('[NMK prepare]')
   steps_draft = drafted!(task, ['start-steps'], 'start-steps')
-  abort "FAIL start-steps draft #{steps_draft}" unless steps_draft['draft'] == '开始本 task 的全部未完成 step'
+  abort "FAIL start-steps draft #{steps_draft}" unless steps_draft['draft'] == '开始本 task 的全部未完成 step：E2E start-steps'
   open_reply('flow', 'Pending · type done to send')
   seen = digests(task).size
   row = type_done(task)
