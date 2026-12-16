@@ -2015,7 +2015,7 @@ begin
   until_true("#{asked} is not a request in the ledger") { registry.dig('decisions', asked, 'kind') == 'request' }
   told = received('n-ws', "proposal #{asked} from #{task_n}; reply_to=#{task_n}")
   fail("n-ws got the document wording: #{told}") if told.include?('change your document')
-  fail("proposal lacks handoff / answer: #{told}") unless told.include?('gsdv nmk handoff') && told.include?("gsdv nmk answer #{asked}")
+  fail("proposal repeats the skill: #{told}") if told.include?('gsdv nmk handoff') || told.include?('Decide it within the intent')
   pending = cli(nws, 'show').fetch('pending_decisions')
   fail("n-ws show pending_decisions #{pending}") unless pending.dig(asked, 'kind') == 'request' && pending.dig(asked, 'from') == task_n
   fail('rollout N does not see its own proposal') unless cli(rollout, 'show').dig('decisions_in_flight', asked, 'scope') == 'own'

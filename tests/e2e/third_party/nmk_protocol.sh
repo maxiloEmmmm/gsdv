@@ -911,7 +911,7 @@ def round7(tmp, binary)
     registry.dig('changes', change, 'blocks')&.find { |block| block['action'] == 'land' }
   end
   abort "land hold reason #{land_hold}" unless land_hold['reason'].include?('keys.txt')
-  received(keyboard, 'gsdv nmk continue')
+  received(keyboard, "#{change} 合入被挡：")
   abort "the user's keys.txt was overwritten" unless File.read(File.join(@workspace, 'keys.txt')) == "user keys\n"
   runs = Dir.glob(File.join(nmk_dir, 'evidence', change, '*', 'meta.json')).to_h { |f| [File.dirname(f), JSON.parse(File.read(f))] }
   evidence = runs.values
@@ -1411,7 +1411,11 @@ def round_blocks(tmp, binary)
   # gsdv started the Ns of the held changes to work their inbox (each read its hold); an N turn
   # is one of the moments the shared checkout is looked at, so wait until they are idle.
   held_ns = ["#{task}-aaaaaa", "#{second}-eeeeee", "#{task}-hhhhhh"]
-  held_ns.each { |id| identity(id); received(id, 'gsdv nmk continue') }
+  # A hold reaches its N as its label only ("c1 Suite 被挡：…", "c5 合入被挡：…", "c8 合入 等 c1 …").
+  held_ns.each do |id|
+    identity(id)
+    until_true("#{id} never read its hold; got #{digests(id).inspect}") { digests(id).any? { |d| d.match?(/^\d+\. c\d+ .*(被挡：|等 )/) } }
+  end
   until_true('the Ns of the held changes did not go idle') do
     held_ns.all? { |id| journal.reverse.find { |r| r['agent'] == id && %w[busy idle].include?(r['ev']) }&.fetch('ev') == 'idle' }
   end
