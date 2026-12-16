@@ -149,7 +149,7 @@ pub struct WorkspaceNodes {
     pub(super) spec_replies: Vec<super::spec::SpecReplyWait>,
     /// Ns whose last start failed before a process ran (the launch was refused, or its PTY did
     /// not open). Like an N that exited by itself, gsdv does not start them to prepare again
-    /// until the user opens one; written only by `prepare` (`nmk_start_failed`, `nmk_attend`),
+    /// until the user opens one; written only by `prepare` (`nmk_start_failed`, `nmk_open`),
     /// e.g. {"n-…-cd34"}.
     pub(super) start_failed: BTreeSet<String>,
 }
@@ -219,9 +219,14 @@ pub struct LiveNode {
     pub(super) undelivered: Option<String>,
     /// Shared checkout snapshot for the current N turn.
     pub(super) audit: Option<super::audit::Turn>,
-    /// The user came to this N process (opened it, its menu, typed into it); until then its
-    /// turns may not act on the user's behalf. Written only by `nmk_attend`; ends with the
-    /// process, e.g. false for an N gsdv started to prepare.
+    /// The user opened this N process (clicked it, its `>_`, menu Start / Restart, a restart for
+    /// its settings): scheduling only, it bypasses and leaves the prepare cap; it gives the N no
+    /// authority (`attended`). Written only by `nmk_open`; ends with the process, e.g. false for
+    /// an N gsdv started to prepare.
+    pub(super) opened: bool,
+    /// The user has typed into this N process (sent a line with Enter, a quick reply, `done`);
+    /// until then nothing its turns do takes effect on the user's behalf, it drafts. Written
+    /// only by `nmk_attend`; ends with the process, e.g. false for an N the user only opened.
     pub(super) attended: bool,
     /// A turn that began after a digest was handed over has ended (its first digest turn is
     /// over, also when the provider failed it); written only at the turn edge in `nmk_set_busy`.
@@ -1015,12 +1020,12 @@ impl WorkspaceRuntime {
 
     /// Start or reuse a real provider, e.g. a second click on N reuses its live session.
     /// A new M or K generation gets one recovery summary instead of its old backlog. Every
-    /// start of an N through here is the user's (opening it, its menu), never capped: the N
-    /// is attended from now on, e.g. n-e not running -> started and attended; n-a prepared by
-    /// gsdv -> the same process, now attended.
+    /// start of an N through here is the user's (opening it, a settings restart), never capped:
+    /// the N is opened, which is not consent (it drafts until the user types into it), e.g.
+    /// n-e not running -> started and opened; n-a prepared by gsdv -> the same process, opened.
     pub fn start_nmk_node(&mut self, index: usize, id: &str) -> Result<(), String> {
         self.launch_nmk_node(index, id, true)?;
-        self.nmk_attend(index, id);
+        self.nmk_open(index, id);
         Ok(())
     }
 
@@ -1463,6 +1468,7 @@ impl WorkspaceRuntime {
                 user_typed: false,
                 undelivered: None,
                 audit: None,
+                opened: false,
                 attended: false,
                 digest_turn_ended: false,
                 launch,

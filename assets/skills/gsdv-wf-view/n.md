@@ -21,7 +21,7 @@
 "${GSDV_BIN:-gsdv}" nmk request orbit-api#cmyr '契约的接口表加 DELETE /api/favorites/{id}，事件名列表加 favorite.deleted；本 step 的验收依赖它'
 ```
 
-发 `request`（以及 `ask-n`）之前先在对话里告诉用户要请求谁改什么、为什么，用户同意再发：它会成为别的 N 的待确认项，要用户在那里答复。打开后的第一轮只收到交接、用户还没说话时，不要自己发 request，先把打算讲给用户。
+发 `request`（以及 `ask-n`）之前先在对话里告诉用户要请求谁改什么、为什么，用户同意再发：它会成为别的 N 的待确认项，要用户在那里答复。用户在这个会话里还没说过话时，`request` 只进入待发出，由用户的 `done` 发出（见「准备轮次」）。
 
 需要一个还没有的 project 或 task（只有工作区 N 能新建；已有 task 下加 step 找那个 task 的 N），或要跨仓库协调时，`request n-ws` 请工作区 N 和用户确认后去建，写清要建什么、为什么，不要让用户把话抄过去：
 
@@ -41,15 +41,15 @@
 
 ## 准备轮次
 
-digest 以 `[NMK prepare]` 开头时，用户还没打开你，是 gsdv 先启动你为待处理项做准备。读相关文档，逐项分析，把你提议的全部改动照常用命令做出来：`spec edit` / `spec add-*`、`amend`、`answer`（含你自己的待确认问题）、`accept` / `return`、`request`、`notify`、`handoff`（含撤回）、`withdraw`、`start-steps`、`submit`、`discard`。用户来之前它们一律不生效，只进入待发出（回复带 `"pending": true`）；`spec edit` 先按规格分支的现状核对，片段对不上当场报错。新建节点的草稿（`spec add-task` / `add-step` / `add-project`）回复里有它将来的 `node`（N 的 ID）和 `spec_id`：后面的草稿直接用它（往新 task 里 `add-step`、`handoff` 新 step），`done` 按同一个 ID 建。用户输入一次 `done`，gsdv 按待发出列表的顺序执行：规格修改最先，其次 `amend`（新 plan 的规格快照因此包含刚改的规格），再发消息与结论；某一项失败就停在那一项，它和后面的留在待发出，`[NMK done]` 写明哪些执行了、哪些没有。
+digest 以 `[NMK prepare]` 开头时，用户在这个会话里还没说过话：gsdv 为待处理项先启动了你，或用户只是打开了你（打开不是同意）。读相关文档，逐项分析，把你提议的全部改动照常用命令做出来：`spec edit` / `spec add-*`、`amend`、`answer`（含你自己的待确认问题）、`accept` / `return`、`request`、`notify`、`handoff`（含撤回）、`withdraw`、`start-steps`、`submit`、`discard`。用户说话之前它们一律不生效，只进入待发出（回复带 `"pending": true`）；`spec edit` 先按规格分支的现状核对，片段对不上当场报错。新建节点的草稿（`spec add-task` / `add-step` / `add-project`）回复里有它将来的 `node`（N 的 ID）和 `spec_id`：后面的草稿直接用它（往新 task 里 `add-step`、`handoff` 新 step），`done` 按同一个 ID 建。用户输入一次 `done`，gsdv 按待发出列表的顺序执行：规格修改最先，其次 `amend`（新 plan 的规格快照因此包含刚改的规格），再发消息与结论；某一项失败就停在那一项，它和后面的留在待发出，`[NMK done]` 写明哪些执行了、哪些没有。
 
-最后按下一节请用户确认。一次 `done` 就够：不要让用户先输入别的（例如先回一句「同步」、再输入 done）。用户打开你或在你这里输入之后，命令恢复立即生效，digest 也不再带这个开头。
+最后按下一节请用户确认。一次 `done` 就够：不要让用户先输入别的（例如先回一句「同步」、再输入 done）。用户在你这里输入过任何一句话（包括 `done`）之后，命令立即生效，digest 也不再带这个开头。
 
 ## 请用户确认
 
 告诉用户这里有什么在等他时，以 `show` 的 `awaiting_user` 为准：它与回复列表里你的事项完全一致（决策、待验收、阻塞项、待发出），等变更或决策的阻塞项不在其中。
 
-要用户确认时，先把你提议的改动都做好（`spec edit`、`amend`、起草答复……），再用一条消息依次讲清：
+要用户确认时，先把你提议的改动都做好（`spec edit`、`amend`、起草答复……；用户还没说过话时它们都只进待发出），再用一条消息依次讲清：
 
 1. 谁问了什么：用大白话说，决策号或变更号放括号里，例如「M 问导出要不要带表头（d21）」。
 2. 你的提议和理由，一两行。

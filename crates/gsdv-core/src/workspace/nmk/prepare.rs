@@ -1,16 +1,20 @@
 //! Prepare starts of N, derived from facts the runtime already owns; nothing here is stored.
 //!
-//! - Attended: the user came to the N's running process (opened it, its menu, typed into it);
-//!   `LiveNode::attended`, written only by [`WorkspaceRuntime::nmk_attend`], ends with the
-//!   process. While an N is not attended, nothing it does takes effect on the user's behalf:
-//!   a command that would (a spec write, a message, a withdrawal, a start, a submit, a discard)
-//!   becomes a draft in the same queue as its answers and verdicts, and the user's one `done`
-//!   runs them all ([`WorkspaceRuntime::nmk_unattended_draft`]); every digest opens with the
-//!   prepare note.
+//! - Opened: the user opened the N's running process (clicked it, its `>_`, menu Start /
+//!   Restart, a restart for its settings); `LiveNode::opened`, written only by
+//!   [`WorkspaceRuntime::nmk_open`]. Scheduling only: the N starts at once and leaves the cap.
+//! - Attended: the user has typed into the N's running process (a line sent with Enter, a
+//!   quick reply, `done`); `LiveNode::attended`, written only by
+//!   [`WorkspaceRuntime::nmk_attend`]. Both end with the process. Opening is not consent: while
+//!   an N is not attended, nothing it does takes effect on the user's behalf: a command that
+//!   would (a spec write, a message, a withdrawal, a start, a submit, a discard) becomes a
+//!   draft in the same queue as its answers and verdicts, and the user's one `done` runs them
+//!   all ([`WorkspaceRuntime::nmk_unattended_draft`]); every digest opens with the prepare note.
 //! - Candidate: an N with no process, not stopped by the user, not held by the breaker, with an
 //!   item awaiting the user that it has not read yet (drafts do not count).
-//! - Preparing: an unattended N whose process runs, has not stalled before connecting, and whose
-//!   first digest turn has not ended yet while it has something to read.
+//! - Preparing: an N the user neither opened nor typed into, whose process runs, has not
+//!   stalled before connecting, and whose first digest turn has not ended yet while it has
+//!   something to read.
 //!
 //! The pump starts candidates in workflow order until [`MAX_PREPARING`] Ns are preparing. It
 //! is scheduled (never run inside the caller) on every event that can change these facts, so a
@@ -26,8 +30,9 @@ use serde_json::json;
 /// Ns preparing at once, e.g. a fourth N with a new question waits until one of three is done.
 const MAX_PREPARING: usize = 3;
 
-/// The head of every digest to an N the user has not come to yet.
-const PREPARE_NOTE: &str = "[NMK prepare] 用户还没打开你：gsdv 先启动你，为待处理项做准备。读相关文档，逐项分析，把你提议的全部改动照常用命令做出来（`spec edit` / `add-step`、`amend`、`answer`、`accept` / `return`、`request`、`notify` …）：用户来之前它们都不生效，只进入待发出，用户输入一次 `done` 后 gsdv 按顺序执行（规格修改最先，其次 amend，再发消息与结论）。最后用一条消息讲清：谁问了什么（ID 放括号里）、你的提议和理由，然后「确认就输入 done（会：…）」。不要让用户先输入别的。";
+/// The head of every digest to an N the user has not typed into yet (gsdv started it, or the
+/// user only opened it).
+const PREPARE_NOTE: &str = "[NMK prepare] 用户在这个会话里还没说过话：读相关文档，逐项分析，把你提议的全部改动照常用命令做出来（`spec edit` / `add-step`、`amend`、`answer`、`accept` / `return`、`request`、`notify` …）：用户说话之前它们都不生效，只进入待发出，用户输入一次 `done` 后 gsdv 按顺序执行（规格修改最先，其次 amend，再发消息与结论）。最后用一条消息讲清：谁问了什么（ID 放括号里）、你的提议和理由，然后「确认就输入 done（会：…）」。不要让用户先输入别的。";
 
 /// What an unattended N's command becomes instead of taking effect: a draft now, or a spec
 /// write that is first checked against its spec branch in the background.
@@ -72,10 +77,11 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// The user came to `id`'s running process (opened it, used its menu, typed into it): its
-    /// turns are the user's from now on and it no longer takes a prepare slot. Only Ns are
+    /// The user opened `id`'s running process (clicked it, its `>_`, menu Start / Restart, a
+    /// settings restart): it no longer takes a prepare slot and an earlier failed start no
+    /// longer holds it back. Its turns still draft until the user types into it. Only Ns are
     /// tracked. Example: n-e prepared by gsdv, user clicks it -> `prepare opened`, pump.
-    pub(super) fn nmk_attend(&mut self, index: usize, id: &str) {
+    pub(super) fn nmk_open(&mut self, index: usize, id: &str) {
         if NmkRole::of(id) != Some(NmkRole::N) {
             return;
         }
@@ -83,7 +89,7 @@ impl WorkspaceRuntime {
         let Some(live) = self.nmk_live_mut(&path, id) else {
             return;
         };
-        if std::mem::replace(&mut live.attended, true) {
+        if std::mem::replace(&mut live.opened, true) {
             return;
         }
         let read = live.delivered_at.is_some();
@@ -99,8 +105,32 @@ impl WorkspaceRuntime {
         self.nmk_prepare_soon(index);
     }
 
-    /// Whether `id` counts against the prepare cap: an unattended N whose process runs, has
-    /// not stalled, has not ended its first digest turn, and has something to read or is at it.
+    /// The user sent a line to `id`'s running process: its turns act for the user from now on
+    /// (no prepare note, no drafts beyond answers and verdicts) and it no longer takes a prepare
+    /// slot. Only Ns are tracked. Example: n-e opened, user types "看看" + Enter ->
+    /// `prepare attended`, pump; its next `spec edit` commits.
+    pub(super) fn nmk_attend(&mut self, index: usize, id: &str) {
+        if NmkRole::of(id) != Some(NmkRole::N) {
+            return;
+        }
+        let path = self.slots[index].data.path.clone();
+        let Some(live) = self.nmk_live_mut(&path, id) else {
+            return;
+        };
+        if std::mem::replace(&mut live.attended, true) {
+            return;
+        }
+        nmk_journal::record(
+            &path,
+            NmkEvent::Prepare,
+            json!({"agent": id, "state": "attended"}),
+        );
+        self.nmk_prepare_soon(index);
+    }
+
+    /// Whether `id` counts against the prepare cap: an N the user neither opened nor typed into
+    /// whose process runs, has not stalled, has not ended its first digest turn, and has
+    /// something to read or is at it.
     /// Example: n-a started by the pump, digest delivered, turn running -> true; after that
     /// turn ended, once the user opened it, or m1 -> false.
     fn nmk_preparing(&self, index: usize, id: &str) -> bool {
@@ -118,6 +148,7 @@ impl WorkspaceRuntime {
             .get(id)
             .is_some_and(|mailbox| mailbox.has_pending() || mailbox.in_flight);
         self.nmk_host_running(index, id)
+            && !live.opened
             && !live.attended
             && !live.stalled
             && !live.digest_turn_ended
@@ -229,7 +260,7 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// What an N the user has not come to does instead of a command that would take effect
+    /// What an N the user has not typed into does instead of a command that would take effect
     /// at once on the user's behalf: the same command as a draft for the user's `done`, checked
     /// now as far as it can be (the node it names, who may send it, a spec edit against the
     /// spec branch). `Err(command)` gives the command back to run as usual: an attended N, a

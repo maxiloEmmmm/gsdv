@@ -109,6 +109,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
@@ -381,7 +382,7 @@ def confirm_done(tab, n_id, busy: false)
   # O-35：busy 时先让这个 N 进入一个长轮次，done 在轮次进行中输入。
   if busy
     File.delete(prefix(n_id) + '.busy-done') rescue nil
-    File.write(prefix(n_id) + '.busy', '12')
+    publish_trigger(prefix(n_id) + '.busy', '12')
     until_true("#{n_id} did not start its long turn") { journal.reverse.find { |row| row['agent'] == n_id && %w[busy idle].include?(row['ev']) }&.dig('ev') == 'busy' }
   end
   # 列表在重排时一次点击可能落空（或开了别的浮层）：Escape 后重点，最多 4 次。
@@ -463,6 +464,20 @@ def open_terminal(label)
   row, x, line = tree_row(label)
   x = column(line, line[line.index('>_', line.index(label[0, 5]))..]) + 1
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+end
+
+# 用户在树上一行的 N 终端里说一句话（打开不算用户在场，说过话之后它的命令才立即生效），再回到树。
+# 示例：talk('rwtask', 'n-…-td01')。
+def talk(label, n_id)
+  open_terminal(label)
+  until_true("#{label} terminal did not open") { screen.include?('[F7 Back]') }
+  input = prefix(n_id) + '.stdin'
+  prior = File.size?(input).to_i
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', '看看')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  until_true("#{n_id} did not get the line") { File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("看看\r".b) }
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7')
+  until_true("#{label} terminal did not close") { !screen.include?('[F7 Back]') }
 end
 
 # `gsdv spec graph` 的 JSON（CLI 进程，与 agent 同样的环境）。示例：spec_graph['sources']。
@@ -799,7 +814,17 @@ begin
     row_menu('coord', 'Start agent')
     task = agent_ending('tq01')
     task_n = task.fetch('GSDV_AGENT_ID')
-    rejected(task, '用户', 'start-steps', '--parts')
+    # Before the user has said anything here, start-steps is only a draft (opening is not
+    # presence); the user removes it with its [×] in coord's pending area.
+    drafted = cli(task, 'start-steps', '--parts')
+    fail("start-steps of the silent task N did not draft: #{drafted}") unless drafted['pending']
+    frame = until_true('coord reply tab') { text = screen; text if text.lines.any? { |line| reply_tab?(line, 'coord') } }
+    row = frame.lines.index { |line| reply_tab?(line, 'coord') }
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
+    until_true('coord pending area') { screen.include?('Pending · type done to send') }
+    click('[×]', 1)
+    until_true("coord draft not removed: #{registry.dig('drafts', task_n)}") { registry.dig('drafts', task_n).to_a.empty? }
+    tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7') if screen.include?('[F7 Back]')
     say_start = lambda do |words|
       File.delete(prefix(task_n) + '.ran') rescue nil
       open_terminal('coord')
@@ -869,6 +894,10 @@ begin
     # 的 K 在等 coord N 的决策时，coord N 改契约；note 列出 beta / gamma 的三个在途变更（各自的 K、由各自的
     # N 发 amend），bs0001 的那条写明决策的答复将随放行到 K。
     bs = submitted.fetch('bs0001')
+    # gsdv started bs0001's N; the user talks to it there so its request goes out at once.
+    pick_repo('beta')
+    browse('one')
+    talk('Beta 单步', part_ns.fetch('bs0001').fetch('GSDV_AGENT_ID'))
     asked = cli(part_ns.fetch('bs0001'), 'request', task_n, 'due 的格式与时区写进契约？').fetch('decision_id')
     cli(identity(kids['bs0001']), 'depend', asked, '--change', bs, '--plan', '0')
     until_true("#{bs} does not wait for #{asked}") do
@@ -977,6 +1006,8 @@ begin
     end
     node_menu('Workspace iws', 'Start agent')
     nws = identity('n-ws')
+    # Opening is not presence: the user talks to the workspace N, so its spec writes commit at once.
+    talk('Workspace iws', 'n-ws')
     body = File.join(iroot, 'body.md')
     # 工作区 N 的一条命令，只跑一次（不重试）：失败或回复带 note 即结束。示例：ws_once.('spec', 'init', 'echo', …)。
     # 回复最多等 60 秒：等不到就杀掉这条命令并失败，不挂住整个脚本。示例：ws_reply.('spec', 'init', 'echo', …)。
@@ -1123,6 +1154,8 @@ begin
     row_menu('rwtask', 'Start agent')
     task = agent_ending('td01')
     task_n = task.fetch('GSDV_AGENT_ID')
+    # 打开不算用户在场：用户先和 task N 说一句，它的规格修改才立即提交。
+    talk('rwtask', task_n)
     # NMK 在本地 main 上的规格提交（还没 push）。
     s1 = cli(task, 'spec', 'edit', task_n, *fragment.('第八轮任务。', '第八轮任务（e1）。')).fetch('commit')
     fail("spec commit #{s1} is not main") unless head(delta, 'main') == s1
@@ -1213,7 +1246,7 @@ begin
     cli(wm1, 'tell', busy_k, cut, '--change', changes['ds0001'])
     received(busy_k, cut)
     File.delete(prefix(busy_k) + '.busy-done') rescue nil
-    File.write(prefix(busy_k) + '.busy', '30')
+    publish_trigger(prefix(busy_k) + '.busy', '30')
     until_true("#{busy_k} did not start its long turn") { journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == busy_k } }
     (['m1', task_n, step3_n] + kids.values + steps.values.map { |env| env.fetch('GSDV_AGENT_ID') }).each { |id| fresh.(id) }
     back.call
@@ -1256,6 +1289,8 @@ begin
                                     @binary, 'nmk', 'overview', '--markdown')
     fail("overview lacks the remote hint: #{out}") unless status.success? && out.include?('本地 main 落后 origin/main 1 个提交')
     puts 'PASS O-64: a read-only fetch when an N opens finds main 1 behind origin/main; the overview lists it'
+    # The settings save started a new task N process: the user talks to it before its spec edits.
+    talk('rwtask', task_n)
     before = head(delta, 'main')
     rows = journal.size
     git(delta, 'pull', '-q', '--rebase', 'origin', 'main')
@@ -1370,7 +1405,7 @@ begin
     rows = journal.size
     # 像 17:02 的 task N 一样在它的一轮里改文档：一轮结束时 gsdv 看一眼分支头，试用目录随 main 重建。
     File.delete(prefix(task_n) + '.ran') rescue nil
-    File.write(prefix(task_n) + '.run', ['spec', 'edit', task_n, *fragment.('第八轮任务（e1）。', '第八轮任务（e4）。')].to_json)
+    publish_trigger(prefix(task_n) + '.run', ['spec', 'edit', task_n, *fragment.('第八轮任务（e1）。', '第八轮任务（e4）。')].to_json)
     ran = until_true('the spec edit turn did not run') do
       JSON.parse(File.read(prefix(task_n) + '.ran')) if File.exist?(prefix(task_n) + '.ran')
     end
@@ -1419,7 +1454,7 @@ begin
     told = received(k2, cut)
     fail("#{k2} did not read the rewrite note with it: #{told}") unless told.include?('[目标分支被改写]') && told.include?("#{c2} 的交付照常等待验收")
     File.delete(prefix(k2) + '.busy-done') rescue nil
-    File.write(prefix(k2) + '.busy', '30')
+    publish_trigger(prefix(k2) + '.busy', '30')
     until_true("#{k2} did not start its long turn") { journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == k2 } }
     fresh.(k2)
     label = registry.dig('workers', k2, 'label').to_s
@@ -1889,7 +1924,9 @@ begin
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
   until_true('the pending list does not mark the amend stale') { screen.include?('已过时（起草于 plan 0）修订') }
   tmux('send-keys', '-t', 'nmk:0.0', 'F7')
-  # 用户决定丢弃，再验收这一轮（直接 done 会先发 amend、作废这次交付）。
+  # 用户决定丢弃，再验收这一轮（直接 done 会先发 amend、作废这次交付）。用户在这个 N 里说过话，discard
+  # 才立即生效（没说过话时它也只是待发出，done 会先执行它、连同验收一起丢掉）。
+  talk('1.0 线', release_n)
   cli(release_scope, 'discard', release_change)
   accepted = cli(release_scope, 'accept', release_change, '1')
   fail("accept did not draft: #{accepted}") unless accepted['pending']
@@ -1951,6 +1988,9 @@ begin
   rejected(nws, '工作区 N', 'submit', 'development', 'Not mine')
   File.write(body, "# 运维\n\n部署运维。\n")
   rejected(nws, '无法确定默认分支', 'spec', 'add-task', 'orbit-worker#putf', '--name', 'daily', '--file', body)
+  # The user talks to the workspace N (opening it is not presence): its handoffs and spec writes
+  # below take effect at once.
+  talk('Workspace mrws', 'n-ws')
 
   # O-06：交接已有的 orbit-worker 仓库节点（顶栏显示 Handoff 与 No default branch），送达前撤回。
   # gsdv starts the handed-over N to prepare; it hangs before connecting, so the note waits.
@@ -2131,6 +2171,12 @@ begin
   # 给工作区 N 的提议（第 23 节）：rollout task N 要一个还没有的 task，`request n-ws`（以前被拒「has no
   # document」）。它是 n-ws 的待确认项：digest 是 proposal（不是 change your document）、show 列出、回复区
   # 有工作区一行；下面的 step N（av2kfp）看不到它（上层在途决策只到仓库）；n-ws answer + done 后答复回到 rollout N。
+  # The user talks to the rollout task N first (its restarted process has not heard the user yet),
+  # so its request goes out at once.
+  pick_repo('orbit-deploy')
+  pick(1, 'ops') unless screen.include?('>_ ops▾')
+  until_true('ops project not selected') { screen.include?('>_ ops▾') }
+  talk('rollout', task_n)
   rollout = identity(task_n)
   proposal = cli(rollout, 'request', 'n-ws', '新建 task：上传重试（orbit-web 上传失败重试 3 次）')
   asked = proposal.fetch('decision_id')
@@ -2206,6 +2252,8 @@ begin
   tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
   puts 'PASS O-30: a Codex N that exits before connecting is not ready (journal not_ready with its last line; its tree row is marked, the full reason shows above its terminal, O-55); opening it again starts it'
   # O-36 / step 标题：step N 用 `仓库名#stepid` 指自己；片段以标题行开头时改标题文字（ID 与勾选框不变）。
+  # 重新启动的 step N 还没听用户说过话：用户先说一句，改标题才立即提交。
+  talk('删除收藏接口', sources['mbliyd'])
   requester = identity(sources['mbliyd'])
   daux_doc = 'gsdv-spec/ps/cmyr.api/daux.task-fav-delete.md'
   heading = git(api, 'show', "main:#{daux_doc}").lines.find { |line| line.match?(/\A## \[[ x]\]mbliyd /) }.chomp
@@ -2228,14 +2276,14 @@ begin
 
   # O-24：task N 在一轮进行中（provider 把用户消息并进这一轮，不开新轮）里 submit：没插话被拒，插话算用户开启。
   rows = journal.size
-  File.write(prefix(daux_n) + '.busy-run', ['submit', 'smoke', '按删除流程走一遍'].to_json)
+  publish_trigger(prefix(daux_n) + '.busy-run', ['submit', 'smoke', '按删除流程走一遍'].to_json)
   until_true('task N turn did not start') { File.exist?(prefix(daux_n) + '.busy-running') }
   File.write(prefix(daux_n) + '.go', '')
   ran = until_true('the in-turn submit did not run') { JSON.parse(File.read(prefix(daux_n) + '.ran')) if File.size?(prefix(daux_n) + '.ran') }
   fail("submit in a gsdv turn without the user: #{ran}") if ran['status'] == 0 || !ran['err'].include?('这一轮不是由用户开启')
   File.delete(prefix(daux_n) + '.ran')
   until_true('task N turn did not end') { !File.exist?(prefix(daux_n) + '.busy-running') }
-  File.write(prefix(daux_n) + '.busy-run', ['submit', 'smoke', '按删除流程走一遍'].to_json)
+  publish_trigger(prefix(daux_n) + '.busy-run', ['submit', 'smoke', '按删除流程走一遍'].to_json)
   until_true('task N second turn did not start') { File.exist?(prefix(daux_n) + '.busy-running') }
   open_terminal('fav-delete')
   sleep 0.5
@@ -2251,7 +2299,7 @@ begin
 
   # O-21：消费 digest 的那一轮被 provider 以 429 结束 -> 这批消息带中断说明按退避重投；终端标题显示原因。
   akid = audit_k.fetch('GSDV_AGENT_ID')
-  File.write(prefix(akid) + '.fail-next', 'exceeded retry limit, last status: 429 Too Many Requests')
+  publish_trigger(prefix(akid) + '.fail-next', 'exceeded retry limit, last status: 429 Too Many Requests')
   cli(m1, 'tell', akid, 'provider failure probe', '--change', changes[audit_step])
   until_true('the failing turn did not run') { File.exist?(prefix(akid) + '.failed') }
   retry_row = until_true('no provider_retry row') { journal.find { |row| row['ev'] == 'provider_retry' && row['agent'] == akid } }
@@ -2271,7 +2319,7 @@ begin
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
   puts 'PASS O-21: a digest turn failed with 429 -> the same messages come back after the backoff with a note; the K terminal header names the provider failure'
   # O-26：不是 digest 开启的轮次（长时间工作）被账号并发上限打断 -> K 收到继续说明，不静默停摆。
-  File.write(prefix(akid) + '.fail-turn', 'stream disconnected before completion: Concurrency limit exceeded for account, please retry later')
+  publish_trigger(prefix(akid) + '.fail-turn', 'stream disconnected before completion: Concurrency limit exceeded for account, please retry later')
   note = until_true('no continue note after the interrupted turn', 30) do
     digests(akid).find { |digest| digest.include?('Concurrency limit exceeded') }
   end
@@ -2281,7 +2329,7 @@ begin
   # O-29：K 的一轮没有任何协议调用就结束（派工还没交付）：M 的 digest 有一行，K 卡片显示「空闲 · 未交付」。
   audit_change = changes[audit_step]
   rows = journal.size
-  File.write(prefix(akid) + '.busy', '0.5')
+  publish_trigger(prefix(akid) + '.busy', '0.5')
   quiet = until_true('no undelivered row after the quiet turn', 30) do
     journal.drop(rows).find { |row| row['ev'] == 'undelivered' && row['agent'] == akid }
   end
@@ -2292,7 +2340,7 @@ begin
   # 下一轮有协议调用（progress）：不再报，标记消失。
   File.delete(prefix(akid) + '.ran') rescue nil
   rows = journal.size
-  File.write(prefix(akid) + '.run', ['progress', audit_change, '继续补齐审计用例', '--plan', '0'].to_json)
+  publish_trigger(prefix(akid) + '.run', ['progress', audit_change, '继续补齐审计用例', '--plan', '0'].to_json)
   ran = until_true('the progress turn did not run') { JSON.parse(File.read(prefix(akid) + '.ran')) if File.size?(prefix(akid) + '.ran') }
   fail("progress in the K turn: #{ran}") unless ran['status'] == 0
   until_true('the K card still shows 空闲 · 未交付') { !screen.include?('空闲 · 未交付') }
@@ -2407,7 +2455,7 @@ begin
   rows = journal.size
   undelivered_before = count('m1', "#{akid} 一轮结束但没交付")
   File.delete(prefix(akid) + '.busy-done') rescue nil
-  File.write(prefix(akid) + '.busy', '0.5')
+  publish_trigger(prefix(akid) + '.busy', '0.5')
   until_true('the quiet turn after depend did not run') { File.exist?(prefix(akid) + '.busy-done') }
   until_true('the quiet turn after depend did not end') do
     journal.drop(rows).any? { |row| row['agent'] == akid && row['ev'] == 'idle' }

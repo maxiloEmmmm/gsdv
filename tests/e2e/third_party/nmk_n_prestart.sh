@@ -7,8 +7,8 @@
 # cap     Three unattended Ns prepare at once; the others wait until a first digest turn ends
 #         (replayed from the journal: never more than three preparing).
 # note    Every digest to an N the user has not come to opens with [NMK prepare] and lists its item.
-# bypass  The user opens a waiting N past the cap: it starts at once, no prepare note, its
-#         immediate commands (spec edit) work.
+# bypass  The user opens a waiting N past the cap: it starts at once; opening is not presence, so
+#         its digest still has the prepare note; once the user sends it a line its spec edit commits.
 # 6       A gsdv restart with six unattended Ns holding unread items starts three; Ns that already
 #         read their items are not started again; items waiting during a pause start after resume.
 # 7       An N holding only a draft (Alpha) is not started.
@@ -25,13 +25,15 @@
 #         ask-n, answering its own local question and discard become drafts too (no refusal).
 # 1       A later item to an unattended N that already prepared: its digest has the note; spec
 #         edit and request become drafts.
-# done    The user opens that N from the reply list: `prepare opened` (read); the pending area
+# done    The user opens that N from the reply list: `prepare opened` (read), its next digest still
+#         has the prepare note (the user has not typed there yet); the pending area
 #         lists all five drafts numbered in run order with gsdv's labels (spec edit, amend, the
 #         two answers, the request); `show` lists them the same way in `awaiting_user`. One
 #         `done` runs them in that order: the spec edit commits first (journal `spec` before
 #         m1's amend mail), then c4's plan 1, the answers, the request. Dispatching plan 1
 #         records a snapshot holding the new spec.
-# 3       After the user opened that N: no prepare note; its spec edit commits at once.
+# 3       After the user's `done` in that N (input, so the user is present): its spec edit commits
+#         at once.
 # stale   India's drafted spec edit no longer applies (the user changed that text): its one
 #         `done` stops at it with the reason; the answer drafted after it stays queued.
 # load    A workflow load held (fixture seam) across done: after the spec commit nothing runs
@@ -51,6 +53,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require 'digest'
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
@@ -136,7 +139,7 @@ end
 def in_turn(id, args)
   ran = prefix(id) + '.ran'
   File.delete(ran) if File.exist?(ran)
-  File.write(prefix(id) + '.run', args.to_json)
+  publish_trigger(prefix(id) + '.run', args.to_json)
   until_true("#{id} did not run #{args.first}") { JSON.parse(File.read(ran)) if File.exist?(ran) }
 end
 
@@ -219,6 +222,17 @@ def open_node(label)
   x = line.index('>_', line.index(label))
   # Columns count terminal cells; the tree's box characters are one cell each.
   tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
+end
+
+# Send a line to N `id` in its open terminal like the user, and wait until its provider has it.
+# Example: say(alpha, '看看').
+def say(id, text)
+  until_true("no terminal open for #{id}") { screen.include?('[F7 Back]') }
+  input = prefix(id) + '.stdin'
+  before = File.size?(input).to_i
+  tmux('send-keys', '-l', '-t', 'np:0.0', text)
+  tmux('send-keys', '-t', 'np:0.0', 'Enter')
+  until_true("#{id} did not get #{text}") { File.size?(input).to_i > before && File.binread(input).byteslice(before..).include?((text + "\r").b) }
 end
 
 # Run git in a directory as the user would. Example: git(@workspace, 'status').
@@ -355,6 +369,12 @@ begin
   m1 = identity('m1')
   node_menu('Alpha', 'Start agent')
   a = identity(alpha)
+  # Alpha's request below must go out at once: the user talks to Alpha first (opening it is not
+  # presence).
+  open_node('Alpha')
+  say(alpha, '看看')
+  tmux('send-keys', '-t', 'np:0.0', 'F7')
+  until_true('the terminal did not close') { !screen.include?('[F7 Back]') }
   sleep 1
   abort "FAIL an N was prepared before any item: #{prepares(0)}" unless started(0).empty?
 
@@ -380,12 +400,15 @@ begin
   until_true('the task N did not start') { journal.any? { |row| row['ev'] == 'start' && row['agent'] == task } }
   abort "FAIL task N rows #{prepares(0, task)}" unless prepares(0, task).map { |row| [row['state'], row['read']] } == [['opened', false]]
   digest = received(task, "request #{request}")
-  abort "FAIL the task N opened by the user got the prepare note: #{digest}" if digest.include?('[NMK prepare]')
+  abort "FAIL the task N opened but not talked to lacks the prepare note: #{digest}" unless digest.start_with?('[NMK prepare]')
+  say(task, '看看')
+  until_true('the task N is not attended') { prepares(0, task).any? { |row| row['state'] == 'attended' } }
   File.write(File.join(root, 'task-old.md'), '流程任务。')
   File.write(File.join(root, 'task-new.md'), '流程任务（用户确认）。')
-  ok!(task, ['spec', 'edit', task, '--old-file', File.join(root, 'task-old.md'), '--new-file', File.join(root, 'task-new.md')], 'spec edit')
+  edited = ok!(task, ['spec', 'edit', task, '--old-file', File.join(root, 'task-old.md'), '--new-file', File.join(root, 'task-new.md')], 'spec edit')
+  abort "FAIL the spec edit after the user spoke did not commit: #{edited}" unless edited['commit'] && !edited['pending']
   abort "FAIL bypass moved the cap: #{started(0)}" unless started(0) == first
-  puts 'PASS bypass: the user opens a waiting N past the cap; no prepare note, its spec edit works'
+  puts 'PASS bypass: the user opens a waiting N past the cap; it has the prepare note until the user speaks, then its spec edit commits'
 
   # Six more unread items while three Ns prepare: they all wait. Alpha drafts an amend.
   decisions = {}
@@ -407,7 +430,7 @@ begin
   File.write(@store, data.to_json)
   File.delete(File.join(bin, 'claude'))
   File.write(File.join(@log, 'hang-n-gggggg'), '')
-  File.write(prefix(india) + '.fail-next', 'exceeded retry limit, last status: 429 Too Many Requests')
+  publish_trigger(prefix(india) + '.fail-next', 'exceeded retry limit, last status: 429 Too Many Requests')
   rows = journal.size
   launch(env)
   m1 = identity('m1', m1.fetch('GSDV_NMK_TOKEN'))
@@ -524,7 +547,7 @@ begin
   seen = digests(foxtrot).size
   third = cli(m1, 'escalate', 'c4', 'Foxtrot 第三个问题').fetch('decision_id')
   digest = received(foxtrot, third, seen)
-  abort "FAIL the opened N got the prepare note: #{digest}" if digest.include?('[NMK prepare]')
+  abort "FAIL the opened, silent N lacks the prepare note: #{digest}" unless digest.start_with?('[NMK prepare]')
   view = ok!(foxtrot, ['show'], 'show')
   awaiting = view['awaiting_user'].select { |item| item['kind'] == 'draft' }.map { |item| item['description'] }
   abort "FAIL show drafts #{view['drafts']} / awaiting_user #{awaiting}, expected #{labels}" unless view['drafts'] == labels && awaiting == labels
@@ -576,7 +599,7 @@ begin
   abort "FAIL plan 1 snapshot #{snapshot}" unless snapshot['plan'] == 1 && snapshot['commit'] == commit && git(@workspace, 'show', "#{snapshot['commit']}:#{doc}").include?('Foxtrot 的行为（用户确认）。')
   puts "PASS done: plan 1's spec snapshot is #{commit[0, 8]}, holding the new spec"
 
-  # 3. Attended now: Foxtrot's spec edit commits at once (no draft), and discard works at once.
+  # 3. The user's done was input: Foxtrot's spec edit commits at once (no draft), and discard works at once.
   File.write(File.join(root, 'foxtrot-old.md'), 'Foxtrot 的行为（用户确认）。')
   File.write(File.join(root, 'foxtrot-new.md'), 'Foxtrot 的行为（第二版）。')
   committed = ok!(foxtrot, edit, 'spec edit after the user came')
@@ -585,7 +608,8 @@ begin
   ok!(foxtrot, ['discard', third], 'discard after the user came')
   until_true("discard left #{registry.dig('drafts', foxtrot)}") { registry.dig('drafts', foxtrot).to_a.empty? }
   tmux('send-keys', '-t', 'np:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
-  puts 'PASS 3: after the user opens the N, no prepare note; its spec edit commits at once and discard works'
+  abort "FAIL done did not make Foxtrot attended: #{prepares(from, foxtrot)}" unless prepares(from, foxtrot).any? { |r| r['state'] == 'attended' }
+  puts "PASS 3: after the user's done in the N (prepare attended), its spec edit commits at once and discard works"
 
   # stale: the user rewrote India's text after India drafted its spec edit. India's one done
   # stops at that edit with the reason; the answer drafted after it stays queued.
