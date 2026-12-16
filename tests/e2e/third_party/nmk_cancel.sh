@@ -532,12 +532,12 @@ begin
         ["journal after done: #{journal.drop(rows).map { |row| row['ev'] }.uniq}"])
 
   # r7. 拒绝。c2 由 k1 交付、乙 N 验收合入后再试取消。
+  present('乙', n2)
   non_source = refused(identity(n2), 'cancel', 'c7', '乙替庚取消')
   as_k = refused(kid[k1], 'cancel', 'c2', 'K 取消')
   as_m = refused(m1, 'cancel', 'c2', 'M 取消')
   again = refused(identity(n1), 'cancel', 'c1', '再取消一次')
   deliver(kid[k1], 'c2', 'b.txt')
-  present('乙', n2)
   cli(identity(n2), 'accept', 'c2', '1')
   confirm_done('乙', n2)
   until_true('c2 did not land', 60) { registry.dig('changes', 'c2', 'landed_at') }
@@ -550,7 +550,7 @@ begin
 
   # r8. 重启后用户没来的庚 N：cancel 进待发出，一次 done 执行。
   restart
-  identity('m1')
+  m1 = identity('m1')
   row_menu('庚', 'Start agent')
   identity(n7)
   File.delete(prefix(n7) + '.ran') rescue nil
