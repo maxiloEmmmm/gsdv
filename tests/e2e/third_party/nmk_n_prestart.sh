@@ -509,14 +509,15 @@ begin
   labels = [
     '改规格 Foxtrot：「Foxtrot 的行为。」→「Foxtrot 的行为（用户确认）。」',
     '修订 c4：Foxtrot 的补充',
-    "回答 #{local}（你登记的待确认：Foxtrot 自己要问用户的）：用户没说",
-    "回答 #{decisions[foxtrot]}（m1 问：c4 要用户定的问题）：草稿：建议取 30 秒",
+    "回答 #{local}：用户没说（你登记的待确认：Foxtrot 自己要问用户的）",
+    "回答 #{decisions[foxtrot]}：草稿：建议取 30 秒（m1 问：c4 要用户定的问题）",
     '请求 flow 修改：Foxtrot 要改契约'
   ]
   pane = screen
-  # Each row starts with its number and its label (a long row is cut at the pane's edge).
+  # Each row starts with its number and its label up to what it answers, which has a row of
+  # its own (a long row is cut at the pane's edge).
   at = labels.each_with_index.map do |label, n|
-    head = "#{n + 1}. #{label}"[0, 14]
+    head = "#{n + 1}. #{label.split('（').first}"[0, 14]
     pane.lines.index { |line| line.include?(head) } or abort "FAIL pending row #{head.inspect} missing:\n#{pane}"
   end
   abort "FAIL pending rows out of run order #{at}:\n#{pane}" unless at == at.sort
@@ -598,7 +599,7 @@ begin
   seen = digests(india).size
   row = type_done(india)
   stopped = row['items'].first.to_s
-  answer = "回答 #{decisions[india]}（m1 问：c7 要用户定的问题）：India 取 10 秒"
+  answer = "回答 #{decisions[india]}：India 取 10 秒（m1 问：c7 要用户定的问题）"
   abort "FAIL stale done items #{row}" unless row['items'].size == 2 && row['items'][1] == "仍待发出（处理好上面那一项后再输入 done）：#{answer}" && stopped.start_with?('未执行 改规格 India：「India 的行为。」→「India 的行为（改）。」（') && row['kept'] == [answer]
   abort "FAIL India drafts #{registry['drafts'][india]}" unless registry.dig('drafts', india).to_a.size == 2
   abort 'FAIL the queued answer was sent' if registry.dig('decisions', decisions[india], 'answer')
@@ -634,7 +635,7 @@ begin
   open_reply('Workspace workspace', 'Pending · type done to send 4 items in this order')
   identity(ws)
   pane = screen
-  ws_rows = ['1. 改规格 desktop：新增 task「export」', '2. 改规格 export：新增 step「导出按钮」', '3. 交接 导出按钮：', "4. 回答 #{proposal}（Foxtrot 请求："]
+  ws_rows = ['1. 改规格 desktop：新增 task「export」', '2. 改规格 export：新增 step「导出按钮」', '3. 交接 导出按钮：', "4. 回答 #{proposal}：已建 task export"]
   at = ws_rows.map { |text| pane.lines.index { |line| line.include?(text) } or abort "FAIL pending row #{text.inspect} missing:\n#{pane}" }
   abort "FAIL pending rows out of order #{at}:\n#{pane}" unless at == at.sort
   from = journal.size

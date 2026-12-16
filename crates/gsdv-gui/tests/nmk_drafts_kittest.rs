@@ -1,7 +1,8 @@
 //! GUI E2E: what one `done` of an N will do is listed by gsdv, not by the N's wording. The
 //! pending area above an N's terminal lists every draft, numbered in the order `done` runs them
 //! (spec writes, then amends, then messages and verdicts), each by the one line gsdv makes from
-//! the draft and its target; the reply list names an N's first item by the same line. Agents
+//! the draft and its target (the action and its content first, what it answers on a line below);
+//! the reply list names an N's first item by the same line. Agents
 //! are offline stubs (no real Codex / Claude, no `gsdv nmk connect`).
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
@@ -19,7 +20,7 @@ use std::path::Path;
 ///
 /// Example: Export holds [answer d1, amend c1, spec edit] -> its pending area reads "Pending ·
 /// type done to send 3 items in this order", "1. 改规格 Export：「导出 CSV。」→「导出 CSV，带表头。」",
-/// "2. 修订 c1：表头随导出一起", "3. 回答 d1（m1 问：导出要带表头吗？）：要，第一行是列名", top to
+/// "2. 修订 c1：表头随导出一起", "3. 回答 d1：要，第一行是列名" and under it "↳ m1 问：导出要带表头吗？", top to
 /// bottom; Import, holding only [amend c2, spec edit], shows "改规格 Import：…" in its reply row.
 #[test]
 fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
@@ -84,7 +85,9 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
     let lines = [
         "1. 改规格 Export：「导出 CSV。」→「导出 CSV，带表头。」",
         "2. 修订 c1：表头随导出一起",
-        "3. 回答 d1（m1 问：导出要带表头吗？）：要，第一行是列名",
+        "3. 回答 d1：要，第一行是列名",
+        // What the answer answers has a line of its own, after the answer.
+        "↳ m1 问：导出要带表头吗？",
     ];
     let rows = wait_for(&mut gui, "the three drafts under the heading", 30, |h| {
         let found: Option<Vec<egui::Rect>> = lines
