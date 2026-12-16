@@ -5,10 +5,10 @@
 # open change each (c1 … c4); the ledger already holds d1, a question to Alpha asked 10 hours ago.
 #
 # Rows (each prints PASS):
-# handoff  The user's task N adds step 导出按钮 and hands it over while that step's N is not
-#          running: the reply list shows 「交接 导出按钮：<note>」 at once, gsdv starts the step N
-#          to prepare, its digest has the prepare note and the handoff, its `show` lists the
-#          handoff in `awaiting_user` (with its age).
+# handoff  The user opens the task N and says a line in it; it adds step 导出按钮 and hands it
+#          over while that step's N is not running: the reply list shows 「交接 导出按钮：<note>」
+#          at once, gsdv starts the step N to prepare, its digest has the prepare note and the
+#          handoff, its `show` lists the handoff in `awaiting_user` (with its age).
 # draft    The prepared step N drafts its next step (submit development): pending, not run.
 # done     The user opens it from the reply list and types done once: the handoff is settled
 #          (「已确认 交接 …」), the submit runs (a development change of that step), the row goes.
@@ -31,6 +31,7 @@ require 'shellwords'
 require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_attend.rb')
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
 def until_true(label, seconds = 40)
@@ -255,7 +256,8 @@ begin
   # handoff: the user's task N adds a step and hands it over; the step's N is not running.
   open_node('flow')
   t = identity(task)
-  sleep 1
+  # The user talks to it, so its add-step and handoff act at once (an opened, silent N drafts them).
+  say_to_n(@log, task)
   back
   File.write(File.join(root, 'step-export.md'), "点导出按钮的行为。\n\n### 需要验证如下\n#### 导出按钮 case\n点导出按钮，得到一份 CSV。\n")
   added = cli(t, 'spec', 'add-step', task, '--title', '导出按钮', '--file', File.join(root, 'step-export.md'))

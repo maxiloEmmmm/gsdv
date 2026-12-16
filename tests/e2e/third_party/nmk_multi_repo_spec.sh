@@ -6,7 +6,8 @@
 #    别的分支、改了目录里的规格，检出与 NMK 读到的仍是 main 上的内容；仓库配置不变、没有注册 worktree。
 # 2. 顶层不属于任何仓库的旧规格不参与 NMK：Workflow 视图显示提示「顶层规格不参与 NMK」。
 # 3. task N 的 `spec add-step` 提交进它自己仓库的规格分支（不是工作区、不是另一个仓库），新 step 插在 task 尾部
-#    `## References` 之前；仓库目录（在 feature 上）不受影响；检出随之更新。
+#    `## References` 之前；仓库目录（在 feature 上）不受影响；检出随之更新。用户启动 task N 后在它的终端里
+#    说过一句话（在场），它的 add-step 才立即提交。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理。
 # 示例：sh tests/e2e/third_party/nmk_multi_repo_spec.sh target/debug/gsdv
 set -eu
@@ -20,6 +21,7 @@ require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_attend.rb')
 require 'digest'
 
 # 轮询直到块返回真值；超时打印屏幕。示例：until_true('x') { File.exist?(path) }。
@@ -220,6 +222,7 @@ begin
   end
   node_menu('alpha-one', 'Start agent')
   an = task_n.('a001')
+  talk_to_n('alpha-one', @log, an.fetch('GSDV_AGENT_ID'))
   ok, out, err = nmk(an, 'spec', 'add-step', 't001', '--title', 'Second', '--file', body)
   abort "alpha add-step failed: #{err}" unless ok
   added = JSON.parse(out)
@@ -250,6 +253,7 @@ begin
   until_true('beta not selected') { screen.include?('[ ▤ ] beta') }
   node_menu('beta-one', 'Start agent')
   bn = task_n.('b001')
+  talk_to_n('beta-one', @log, bn.fetch('GSDV_AGENT_ID'))
   ok, out, err = nmk(bn, 'spec', 'add-step', 'beta#p001/t001', '--title', 'Second', '--file', body)
   abort "beta add-step failed: #{err}" unless ok
   step = JSON.parse(out).fetch('node')
@@ -301,6 +305,7 @@ begin
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
   node_menu('solo', 'Start agent')
   sn = identity('n-root-r001-p001-t001')
+  talk_to_n('solo', @log, 'n-root-r001-p001-t001')
   ok, out, err = nmk(sn, 'spec', 'add-step', 't001', '--title', 'Second', '--file', body)
   abort "single-repo add-step failed: #{err}" unless ok
   step = JSON.parse(out).fetch('node')

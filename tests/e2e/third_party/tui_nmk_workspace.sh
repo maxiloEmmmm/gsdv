@@ -1,7 +1,7 @@
 #!/bin/sh
 # Drive the multi-repo NMK roles in a private tmux server: the workspace node row above the
-# Repo level and its aggregate, coordination badges, the workspace N (refused submit, handoff
-# with its 「交接」 mark until the target N opens), report to a repository, `show` parts, and the
+# Repo level and its aggregate, coordination badges, the workspace N the user talked to (refused
+# submit, handoff with its 「交接」 mark until the user types done in the target N), report to a repository, `show` parts, and the
 # one-time merge into a single M (no scheduler menus left). O-56: a long task title next to the
 # 交接 mark keeps at least 10 cells in a narrow Task column (the mark falls back to ⇢ first).
 # Example: tui_nmk_workspace.sh target/debug/gsdv [/tmp/screens]
@@ -15,6 +15,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_attend.rb')
 require 'digest'
 
 # Run only against the private tmux server. Example: capture the pane.
@@ -211,6 +212,8 @@ begin
   # 4. The workspace N: no node of its own, hands the coordination task over.
   x, y = at(row, cells(row) + 1)
   click(x, y, 0)
+  # The user says a line to it, so its handoffs act at once (an opened, silent N drafts them).
+  say_to_n(@providers, 'n-ws')
   ok, reply = invoke('n-ws', 'submit', 'smoke', 'check')
   abort "workspace N submit was not refused: #{reply}" if ok || !reply.include?('工作区 N 没有节点')
   ok, reply = invoke('n-ws', 'notify', 'x')
@@ -251,14 +254,25 @@ begin
   until_true('the long task handoff stayed') { registry.dig('handoffs', long_n).nil? }
   puts 'PASS O-56: a long task title keeps 10 cells next to its handoff mark in a narrow column'
 
-  # 5. Opening the task N delivers the handoff in its first digest; the mark goes away.
+  # 5. Opening the task N delivers the handoff in its first digest. It still awaits the user
+  #    (ledger, 交接 mark) until the user types done in that N.
   x, y = at('fav >_', cells('fav '))
   click(x, y, 0)
   messages = File.join(@providers, Digest::SHA256.hexdigest(task_n) + '.messages')
-  until_true('handoff delivered to the task N') { File.exist?(messages) && File.read(messages).include?('[交接 from n-ws]') }
-  until_true('handoff left the ledger') { registry['handoffs'].nil? }
-  until_true('handoff mark gone') { screen.lines.none? { |l| l.include?('fav >_') && l.include?('交接') } }
-  puts 'PASS the task N gets the handoff once when opened and the 交接 mark disappears'
+  delivered = -> { File.exist?(messages) ? File.readlines(messages).count { |line| line.include?('[交接 from n-ws]') } : 0 }
+  until_true('handoff delivered to the task N') { delivered.call.positive? }
+  sleep 1
+  abort "the handoff was delivered #{delivered.call} times" unless delivered.call == 1
+  abort 'the delivered handoff left the ledger before done' unless registry.dig('handoffs', task_n)&.size == 1
+  abort 'the 交接 mark left before done' unless screen.lines.any? { |l| l.include?('fav >_') && l.include?('交接') }
+  from = journal.size
+  tmux('send-keys', '-l', '-t', 'ws:0.0', 'done')
+  tmux('send-keys', '-t', 'ws:0.0', 'Enter')
+  done = until_true('the task N did not run done') { journal.drop(from).find { |r| r['ev'] == 'done' && r['agent'] == task_n } }
+  abort "done did not settle the handoff: #{done}" unless done['items'].to_a.any? { |item| item.start_with?('已确认 交接 fav：') }
+  until_true('handoff left the ledger after done') { registry['handoffs'].nil? }
+  until_true('handoff mark gone after done') { screen.lines.none? { |l| l.include?('fav >_') && l.include?('交接') } }
+  puts 'PASS the task N gets the handoff once when opened; done there settles it and the 交接 mark disappears'
 
   # 6. The task N sees its direct parts; the single M reports a companion change to a repo.
   ok, view = invoke(task_n, 'show')
