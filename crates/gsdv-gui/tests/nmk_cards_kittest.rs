@@ -64,7 +64,7 @@ fn k_cards_show_provider_retry_undelivered_and_worktree_wait() {
                 "k4" => NodeActivity::of(false, None, Some(DECISION), true),
                 _ => NodeActivity::Idle,
             };
-            let _ = nmk_canvas::show(ui, view, activity, |_, _| {});
+            let _ = nmk_canvas::show(ui, view, &mut None, activity, |_, _| {});
         });
     harness.run_steps(3);
 

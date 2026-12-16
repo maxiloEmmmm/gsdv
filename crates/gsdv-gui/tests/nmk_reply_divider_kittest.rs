@@ -1,6 +1,7 @@
 //! GUI E2E (component): in the NMK view's lower left area a full-width separator parts the
 //! "Awaiting reply" list from the manager group below it (M tabs, NMK Settings, K cards); with
-//! nothing pending there is no list and no extra separator, only the one under the tree.
+//! nothing to show (no question, no document change, no change in progress) there is no list
+//! and no extra separator, only the one under the tree.
 
 use egui_kittest::Harness;
 use gsdv_core::data::{AppLanguage, WorkflowAgentTargetKind};
@@ -13,11 +14,11 @@ use std::path::PathBuf;
 /// Shortest painted horizontal line counted as a panel separator; shorter ones are decorations.
 const FULL_WIDTH: f32 = 150.0;
 
-/// Two Ns with a pending question each: one separator lies between the last reply row and the
+/// Two Ns with a question for the user each: one separator lies between the last reply row and the
 /// manager bar, and two full-width separators lie above the bar (tree | replies | managers).
 /// The same view with no pending items paints only the tree separator above the bar.
 ///
-/// Example: `Awaiting reply` … `d2  Question 2?` ── `[M1] [NMK Settings]`.
+/// Example: `Awaiting reply 2` … `Question Question 2?` ── `[M1] [NMK Settings]`.
 #[test]
 fn reply_list_is_parted_from_the_manager_group_only_when_items_are_pending() {
     let requirements = requirements();
@@ -26,9 +27,9 @@ fn reply_list_is_parted_from_the_manager_group_only_when_items_are_pending() {
         "managers": {"m1": "M1"},
         "workers": {"k1": {"manager": "m1", "label": "Probe"}},
         "decisions": {
-            "d1": {"source_n": "n-ws", "manager": "m1", "change_id": "c1",
+            "d1": {"source_n": "n-ws", "manager": "", "change_id": "", "kind": "user",
                    "question": "Question 1?", "answer": null},
-            "d2": {"source_n": "n-a", "manager": "m1", "change_id": "c2",
+            "d2": {"source_n": "n-a", "manager": "", "change_id": "", "kind": "user",
                    "question": "Question 2?", "answer": null}
         }
     }))
@@ -43,7 +44,7 @@ fn reply_list_is_parted_from_the_manager_group_only_when_items_are_pending() {
     let rows = render(&pending, &requirements);
     let (texts, lines) = (&rows.0, &rows.1);
     let settings = row_rect(texts, |text| text == "NMK Settings");
-    let heading = row_rect(texts, |text| text == "Awaiting reply");
+    let heading = row_rect(texts, |text| text.starts_with("Awaiting reply"));
     let last = texts
         .iter()
         .filter(|(text, _)| text.contains("Question"))
@@ -77,7 +78,9 @@ fn reply_list_is_parted_from_the_manager_group_only_when_items_are_pending() {
     let rows = render(&empty, &requirements);
     let (texts, lines) = (&rows.0, &rows.1);
     assert!(
-        !texts.iter().any(|(text, _)| text == "Awaiting reply"),
+        !texts
+            .iter()
+            .any(|(text, _)| text.starts_with("Awaiting reply")),
         "{texts:?}"
     );
     let settings = row_rect(texts, |text| text == "NMK Settings");
@@ -123,7 +126,7 @@ fn render(
                 active_manager: "m1",
                 language: AppLanguage::English,
             };
-            let _ = nmk_canvas::show(ui, view, |_| NodeActivity::Idle, |_, _| {});
+            let _ = nmk_canvas::show(ui, view, &mut None, |_| NodeActivity::Idle, |_, _| {});
         });
     harness.run_steps(3);
     let mut texts = Vec::new();

@@ -25,8 +25,10 @@ pub enum ChangeState {
     Accepting,
     /// Accepted, landing on its target branch.
     Landing,
-    /// Waiting for something, e.g. "c13 合入" or "d7 答复" or "意图".
+    /// Waiting for changes to land or decisions to be answered, e.g. "c13、d7".
     Waiting(String),
+    /// Waiting for an intent written at its anchor.
+    NoIntent,
     /// Held by gsdv until its N continues it, with the reason's first line.
     Held(String),
     /// Its last Suite gate failed and its K is on it again: the failed cases, e.g. "a/r4p2".
@@ -109,7 +111,7 @@ pub fn lines(state: &NmkState, requirements: &[NmkRequirement]) -> Vec<ProgressG
 }
 
 /// Where change `id` is. Example: k2 working, last gate failed on a/r4p2 -> Failed("a/r4p2");
-/// k5 `depend c13` -> Waiting("c13 合入"); landing refused by uncommitted edits ->
+/// k5 `depend c13` -> Waiting("c13"); landing refused by uncommitted edits ->
 /// Held("uncommitted edits touch src/a.rs").
 fn change_state(state: &NmkState, id: &str, change: &NmkChange) -> ChangeState {
     if change.cancelled.is_some() {
@@ -124,18 +126,11 @@ fn change_state(state: &NmkState, id: &str, change: &NmkChange) -> ChangeState {
     }
     for block in &change.blocks {
         if let BlockedAction::Route { .. } = block.action {
-            return ChangeState::Waiting("意图".to_owned());
+            return ChangeState::NoIntent;
         }
         let left = block.left(state);
         if !left.is_empty() {
-            let what: Vec<String> = left
-                .iter()
-                .map(|target| match target {
-                    crate::nmk_block::WaitTarget::Change(id) => format!("{id} 合入"),
-                    crate::nmk_block::WaitTarget::Decision(id) => format!("{id} 答复"),
-                })
-                .collect();
-            return ChangeState::Waiting(what.join("、"));
+            return ChangeState::Waiting(crate::nmk_block::wait_ids(&left));
         }
         if block.waits_for.is_empty() {
             let reason = block.reason.lines().next().unwrap_or_default().to_owned();
@@ -177,7 +172,7 @@ fn failed_cases(summary: &str) -> String {
 }
 
 impl ChangeState {
-    /// The state in the user's words. Example: (Chinese, Waiting("c13 合入")) -> "等 c13 合入";
+    /// The state in the user's words. Example: (Chinese, Waiting("c13")) -> "等 c13";
     /// (Chinese, Failed("a/r4p2")) -> "失败：a/r4p2".
     pub fn text(&self, language: AppLanguage) -> String {
         let plain = |source: &'static str| crate::i18n::text(language, source).to_owned();
@@ -191,6 +186,7 @@ impl ChangeState {
             Self::Accepting => plain("Being accepted"),
             Self::Landing => plain("Landing"),
             Self::Waiting(what) => with("Waiting for {detail}", what),
+            Self::NoIntent => plain("Waiting for an intent"),
             Self::Held(reason) => with("Held: {detail}", reason),
             Self::Failed(cases) => with("Failed: {detail}", cases),
             Self::Landed => plain("Landed"),

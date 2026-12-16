@@ -1,6 +1,6 @@
-//! GUI E2E (component): each "Awaiting reply" row says how long its N's oldest item has waited
-//! and what waits on its items, derived from the one wait graph; the hover lists every item with
-//! its age and the whole list of what waits on it.
+//! GUI E2E (component): each "Awaiting reply" row says how long its N's oldest question to the
+//! user has waited and what waits on it, derived from the one wait graph; the hover lists every
+//! question with its ID, age and the whole list of what waits on it.
 
 use egui_kittest::Harness;
 use gsdv_core::data::{AppLanguage, WorkflowAgentTargetKind};
@@ -10,9 +10,10 @@ use gsdv_gui::nmk_canvas::{self, DesktopView, NodeActivity};
 use serde_json::json;
 use std::path::PathBuf;
 
-/// d1, asked of Alpha 10 hours ago, holds up c2, c3 and c4 (M's holds waiting for it): Alpha's
-/// row reads "Alpha  · 已等 10 小时  (1)" over "问题 d1  Alpha 的超时取多少？  d1 → 挡住 c2、c3 等 3 项";
-/// hovering it shows "… · 已等 10 小时 · d1 → 挡住 c2、c3、c4". The held changes' Ns have no row.
+/// d1, Alpha's question to the user 10 hours ago, holds up c2, c3 and c4 (M's holds waiting for
+/// it): Alpha's row reads "Alpha  · 已等 10 小时  (1)" over "问题 Alpha 的超时取多少？  d1 → 挡住
+/// c2、c3 等 3 项"; hovering it shows "d1 · … · 已等 10 小时 · d1 → 挡住 c2、c3、c4". The held
+/// changes' Ns have no row.
 ///
 /// Example: rows `Alpha  · 已等 10 小时  (1)` and, on hover, `d1 → 挡住 c2、c3、c4`.
 #[test]
@@ -40,7 +41,7 @@ fn reply_row_shows_age_and_what_waits_on_its_items() {
             "c4": held("n-delta", 13)
         },
         "decisions": {
-            "d1": {"source_n": "n-alpha", "manager": "m1", "change_id": "c1",
+            "d1": {"source_n": "n-alpha", "manager": "", "change_id": "", "kind": "user",
                    "question": "Alpha 的超时取多少？", "answer": null, "at": asked}
         }
     }))
@@ -65,12 +66,12 @@ fn reply_row_shows_age_and_what_waits_on_its_items() {
                 active_manager: "m1",
                 language: AppLanguage::Chinese,
             };
-            let _ = nmk_canvas::show(ui, view, |_| NodeActivity::Idle, |_, _| {});
+            let _ = nmk_canvas::show(ui, view, &mut None, |_| NodeActivity::Idle, |_, _| {});
         });
     harness.run_steps(3);
     let rows = painted_rows(&harness);
     let title = "Alpha  · 已等 10 小时  (1)";
-    let detail = "问题 d1  Alpha 的超时取多少？  d1 → 挡住 c2、c3 等 3 项";
+    let detail = "问题 Alpha 的超时取多少？  d1 → 挡住 c2、c3 等 3 项";
     for row in [title, detail] {
         assert!(
             rows.iter().any(|(text, _)| text == row),
@@ -85,7 +86,7 @@ fn reply_row_shows_age_and_what_waits_on_its_items() {
             "a held change's N has a row: {rows:?}"
         );
     }
-    let full = "d1  Alpha 的超时取多少？ · 已等 10 小时 · d1 → 挡住 c2、c3、c4";
+    let full = "d1 · Alpha 的超时取多少？ · 已等 10 小时 · d1 → 挡住 c2、c3、c4";
     assert!(!rows.iter().any(|(text, _)| text == full), "{rows:?}");
     harness.hover_at(row_rect(&rows, detail).center());
     harness.run_steps(4);

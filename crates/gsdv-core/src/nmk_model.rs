@@ -1313,9 +1313,10 @@ pub struct NmkState {
     pub changes: BTreeMap<String, NmkChange>,
     /// Questions and their correlated answers, keyed by stable ID.
     pub decisions: BTreeMap<String, NmkDecision>,
-    /// Drafts of ledgers written before N commands took effect at once, read only to tell
-    /// each N what was dropped ([`crate::nmk_legacy_drafts::drop_into_news`]); never saved.
-    #[serde(rename = "drafts", skip_serializing)]
+    /// Drafts of ledgers written before N commands took effect at once, kept as read (also
+    /// through saves) until the workspace's NMK is restored, which tells each N what was
+    /// dropped ([`crate::nmk_legacy_drafts::drop_into_news`]) and empties it for good.
+    #[serde(rename = "drafts", skip_serializing_if = "BTreeMap::is_empty")]
     pub legacy_drafts: BTreeMap<String, Vec<serde_json::Value>>,
     /// One-time notes owed to an N until they reach it, e.g. n-a -> ["升级说明：…"]: read in its
     /// next digest (or startup backlog) and dropped once delivered.
