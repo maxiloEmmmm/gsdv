@@ -163,8 +163,10 @@ pub struct WorkspaceNodes {
 pub struct LiveNode {
     /// Interactive terminal attached to this generation once the background launch finishes.
     host: Option<WorkspaceTerminalHost>,
-    /// Keyboard and paste events received while the asynchronous PTY is opening.
-    input: Vec<NmkInput>,
+    /// User input the node does not take yet, in arrival order: the PTY is still opening, the
+    /// CLI has not left canonical mode, or a submit waits for Codex's startup turn to end.
+    /// Written by `nmk_input`, emptied by `LiveNode::release_input`.
+    input: Vec<input::HeldInput>,
     /// Independent peer queue addressed to the same running provider session.
     pub(super) delivery: NativeDelivery,
     /// Capability supplied to this process's CLI calls.
@@ -216,6 +218,10 @@ pub struct LiveNode {
     /// The current turn started after the session connected; the startup turn that runs
     /// `nmk connect` is not a work turn (O-29).
     pub(super) turn_connected: bool,
+    /// The startup turn that ran `nmk connect` is over: a turn ended after the session
+    /// registered. Until then a Codex node holds the user's submit. Written only at the turn edge
+    /// in `nmk_set_busy`, e.g. false while Codex still runs `nmk connect`.
+    pub(super) startup_turn_ended: bool,
     /// The user typed into this terminal since its last turn ended: a turn about that is the
     /// user's conversation with the K, not a quiet work turn (O-29).
     pub(super) user_typed: bool,
@@ -1471,6 +1477,7 @@ impl WorkspaceRuntime {
                 stalled: false,
                 protocol_called: false,
                 turn_connected: false,
+                startup_turn_ended: false,
                 user_typed: false,
                 undelivered: None,
                 audit: None,

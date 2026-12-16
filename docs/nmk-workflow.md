@@ -206,7 +206,7 @@ NMK 的检出、合并、提交和推进主干只搬运用户的字节，结果�
 ## Provider hook
 
 - NMK 的 Codex 会话另带一次性 `-c 'projects={"<cwd>"={trust_level="trusted"}}'`：Codex 先按 cwd、再按链接 worktree 的主仓库根判断目录信任，K worktree 与仓库 N 的目录多半从未被信任，会停在「Trust this folder?」。覆盖只对这次启动生效，不写 `~/.codex/config.toml`（`-c` 的键按 `.` 切分、不认引号，只能整表内联）。任何节点启动后 `GSDV_NMK_CONNECT_TIMEOUT_SECS`（默认 60 s）内没有 `nmk connect`，gsdv 只检查一次：记 journal `not_ready`、提示并在状态里写原因；K 有活动变更时在该变更上生成 `Ready` 阻塞项（[继续] 重启一次），会话随后连上即自动消失。Claude 的信任规则相同（cwd 向上到仓库根；链接 worktree 看主仓库根），但没有一次性参数，只靠这个检查提示用户。
-- N 的 cwd：仓库 / project / task / step 的 N 在所在仓库根，工作区 N 在工作区根。N 的启动注入同时带当前版本的 gsdv-wf。用户在 gsdv 的轮次（启动连接、digest）进行中输入并排队的消息，开始时算用户开启的轮次。
+- N 的 cwd：仓库 / project / task / step 的 N 在所在仓库根，工作区 N 在工作区根。N 的启动注入同时带当前版本的 gsdv-wf。用户在 gsdv 的轮次（启动连接、digest）进行中输入并排队的消息，开始时算用户开启的轮次。Codex 节点的启动连接（`! "$GSDV_BIN" nmk connect`）是不调用模型的 shell 轮次，这一轮里提交的行可能被并进去而得不到回复：节点启动期间用户打的字照常进输入框，回车（及其后的输入）由 gsdv 留到这一轮结束（会话注册后的第一个空闲边沿）才交给 Codex；节点在连接前卡住（连接检查判为未就绪，多半是对话框）时立即放行。Claude 没有这样的启动轮次，只等 CLI 进入原始模式。
 - NMK 的 Codex 会话以 `-c features.hooks=false` 启动：它的忙闲来自终端标题，会话由 `nmk connect` 绑定，全局 gsdv hook 在这里本来就立即返回。不关掉的话，每次模型请求前后 Codex 都要起一次 `$SHELL -c` 加 gsdv 进程，高负载下就是 `hook timed out after 5s` 的来源。代价是这些会话也不跑用户自己装的 Codex hook。
 - Claude 节点的 `--nmk` hook（会话绑定、轮次忙闲）是单向信号：gsdv 收到入队后立即应答，不等 UI drain 处理。
 

@@ -160,13 +160,13 @@ if ENV['GSDV_NMK_ROLE'] == 'n' && hang_n
   puts 'Trust this folder? (fixture dialog)'
   sleep 0.1 while File.exist?(hang_n)
 end
-# A test drops <folder>/connect-turn-<suffix> (seconds) to make the N whose ID ends with
-# -<suffix> run its `nmk connect` inside a turn of that length (title Working ... Ready), like
-# Codex running the startup `! "$GSDV_BIN" nmk connect` command.
+# Codex runs `nmk connect` as its startup turn (the `! "$GSDV_BIN" nmk connect` command, title
+# Working ... Ready). A test drops <folder>/connect-turn-<suffix> (seconds) to make the N whose
+# ID ends with -<suffix> run its `nmk connect` inside a turn of that length.
 connect_turn = Dir.glob(File.join(folder, 'connect-turn-*')).find do |path|
   id.end_with?('-' + File.basename(path).delete_prefix('connect-turn-'))
 end
-print "\e]0;Working\a" if connect_turn
+startup_turn = kind == 'codex' || connect_turn
 # A test drops <folder>/fail-start-<suffix> holding an error line: the node whose ID ends with
 # -<suffix> prints it and exits before `nmk connect`, like Codex quitting on "account/read
 # failed"; every start fails until the test deletes the file.
@@ -178,6 +178,7 @@ if fail_start
   puts File.read(fail_start)
   exit 1
 end
+print "\e]0;Working\a" if startup_turn
 _, error, status = if server
   Open3.capture3({'CLAUDE_CODE_MESSAGING_SOCKET'=>socket_path}, ENV.fetch('GSDV_BIN'), 'agent-status-hook', '--nmk',
     stdin_data: {hook_event_name:'SessionStart',session_id:thread}.to_json)
@@ -192,8 +193,8 @@ File.open(prefix + '.sessions', 'a') do |file|
   file.puts({thread:thread,resumed:!resume_arg.nil?, pending_on_open:pending_on_open.map { |entry| entry.fetch('id') }}.to_json)
 end
 puts "#{kind} native session #{id}"
-if connect_turn
-  sleep File.read(connect_turn).to_f
+if startup_turn
+  sleep File.read(connect_turn).to_f if connect_turn
   print "\e]0;Ready\a"
 end
 if server

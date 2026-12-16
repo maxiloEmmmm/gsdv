@@ -52,8 +52,6 @@ pub struct WorkspaceTerminalHost {
     /// NMK nodes, shells and Helix.
     pub launch_id: Option<String>,
     pub backend: TerminalBackend,
-    /// Pending input for an NMK CLI that has not yet installed its terminal mode.
-    startup_input: Vec<NodeTerminalInput>,
     /// terminal runtime 独立消费 PTY 后写入的轻量 UI 状态。
     pub runtime_state: Arc<Mutex<TerminalRuntimeState>>,
     /// 当前主题，供 terminal runtime 回复 OSC dynamic color query。
@@ -290,8 +288,9 @@ impl WorkspaceTerminalHost {
             },
             env,
         )?;
-        // A child may flush canonical input when it first enters raw mode, even after PTY creation.
-        // Probe only at startup and use a weak file reference so closing a node cancels the probe.
+        // A child may flush canonical input when it first enters raw mode, even after PTY creation,
+        // so the node holds user input until then; this probe reports that moment. Probe only at
+        // startup and use a weak file reference so closing a node cancels the probe.
         #[cfg(unix)]
         if let Some(tty) = &backend.startup_tty {
             let tty = Arc::downgrade(tty);
@@ -351,7 +350,6 @@ impl WorkspaceTerminalHost {
             tui_output_tx,
             remote_output_tx,
             session_metadata,
-            startup_input: Vec::new(),
             persist_history: true,
         })
     }
@@ -428,7 +426,6 @@ impl WorkspaceTerminalHost {
             tui_output_tx,
             remote_output_tx,
             session_metadata,
-            startup_input: Vec::new(),
             persist_history: true,
         })
     }
@@ -618,14 +615,6 @@ pub enum TerminalRemoteKey {
     Enter,
     /// Escape from the current terminal interaction.
     Escape,
-}
-
-/// Ordered native keystrokes and literal paste received before the interactive CLI is ready.
-enum NodeTerminalInput {
-    /// Bytes from the active keyboard encoder.
-    Bytes(Vec<u8>),
-    /// Text encoded using bracketed paste once the terminal is ready.
-    Paste(String),
 }
 
 /// terminal runtime 写入、UI 绘制读取的共享状态。
@@ -2340,8 +2329,10 @@ impl WorkspaceTerminalHost {
             .and_then(|state| state.exited_status.map(exit_status_label))
     }
 
-    /// Release startup input once the native CLI owns its line discipline. Example: Enter + first text in one batch.
-    pub fn flush_node_input(&mut self) -> bool {
+    /// Whether the NMK CLI reads keys itself yet: it left canonical mode, so input written now
+    /// is not flushed when it does. Hosts without that check are always ready.
+    /// Example: Codex still loading -> false; Codex composer drawn -> true; a shell -> true.
+    pub fn input_ready(&mut self) -> bool {
         #[cfg(unix)]
         if let Some(file) = &self.backend.startup_tty {
             if !node_tty_ready(file) {
@@ -2349,22 +2340,11 @@ impl WorkspaceTerminalHost {
             }
             self.backend.startup_tty = None;
         }
-        for input in std::mem::take(&mut self.startup_input) {
-            match input {
-                NodeTerminalInput::Bytes(bytes) => self.backend.write_bytes(bytes),
-                NodeTerminalInput::Paste(text) => self.paste_text(&text),
-            }
-        }
         true
     }
 
     pub fn paste_text(&mut self, text: &str) {
         if text.is_empty() {
-            return;
-        }
-        if !self.flush_node_input() {
-            self.startup_input
-                .push(NodeTerminalInput::Paste(text.to_owned()));
             return;
         }
         if self.terminal_mode().contains(TermMode::BRACKETED_PASTE) {
@@ -2439,11 +2419,6 @@ impl WorkspaceTerminalHost {
 
     pub fn write_bytes(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
-            return;
-        }
-        if !self.flush_node_input() {
-            self.startup_input
-                .push(NodeTerminalInput::Bytes(bytes.to_vec()));
             return;
         }
         self.backend.write_bytes(bytes.to_vec());

@@ -58,6 +58,7 @@ server.mount_proc('/') do |req,res|
   res['Content-Type']='text/event-stream'
   receipt = is_probe ? 'Workspace verified locally.' : 'Ready.'
   receipt = 'Resumed workspace verified.' if client == 'codex' && user_text.include?('Check local workspace after resume')
+  receipt = 'Startup line answered.' if client == 'codex' && user_text.include?('Check local workspace during startup')
   res.body=reply_stream(client,receipt)
 end
 File.write(File.join(root,'port'),server.config[:Port].to_s)

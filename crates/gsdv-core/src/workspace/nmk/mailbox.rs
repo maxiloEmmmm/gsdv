@@ -498,6 +498,9 @@ impl WorkspaceRuntime {
             }
         } else if !busy && was {
             live.show_calls = 0;
+            // The session registers inside the startup `nmk connect` turn, so the first turn
+            // to end after that is the startup turn.
+            live.startup_turn_ended |= live.registered;
             // Digests are handed over only while idle, so a turn ending after one began after it.
             live.digest_turn_ended |= live.delivered_at.is_some();
             view.idle_since.insert(id.to_owned(), Instant::now());
@@ -645,14 +648,5 @@ impl WorkspaceRuntime {
                 )
             },
         );
-    }
-
-    /// Note human typing so its turns do not count as replays (nor as quiet work turns, O-29),
-    /// e.g. Enter in K2's terminal.
-    pub(super) fn nmk_user_input(&mut self, path: &Path, id: &str) {
-        if let Some(live) = self.nmk_live_mut(path, id) {
-            live.turns_without_input = 0;
-            live.user_typed = true;
-        }
     }
 }

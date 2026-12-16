@@ -318,6 +318,10 @@ begin
   slow_resume = Shellwords.escape(File.join(@tmp, 'delay-manager-resume'))
   @reply_node = 'n-root-r001-p001-t002-bbbbbb'
   reply_scope = Shellwords.escape(File.join(@tmp, 'reply-scope'))
+  # The node named in this file runs its startup `nmk connect` turn through a shim that keeps
+  # that turn running until the test deletes the file (startup-turn-running marks the wait).
+  @startup_hold = File.join(@tmp, 'hold-startup-turn')
+  startup_hold = Shellwords.escape(@startup_hold)
   File.write(@tmp+'/bin/codex', <<~SH)
     #!/bin/sh
     if [ "${GSDV_AGENT_ID:-}" = #{@reply_node} ] && [ -n "${GSDV_NMK_TOKEN:-}" ]; then
@@ -333,9 +337,23 @@ begin
         fi
       done
     fi
+    if [ -f #{startup_hold} ] && [ "${GSDV_AGENT_ID:-}" = "$(cat #{startup_hold})" ]; then
+      GSDV_REAL_BIN=$GSDV_BIN GSDV_BIN=#{Shellwords.escape(@tmp+'/bin/hold-startup-turn')}
+      export GSDV_REAL_BIN GSDV_BIN
+    fi
     exec #{Shellwords.escape(codex.strip)} "$@"
   SH
   File.chmod(0700, @tmp+'/bin/codex')
+  File.write(@tmp+'/bin/hold-startup-turn', <<~SH)
+    #!/bin/sh
+    "$GSDV_REAL_BIN" "$@" || exit
+    if [ "$1 $2" = 'nmk connect' ]; then
+      : > #{Shellwords.escape(@tmp+'/startup-turn-running')}
+      while [ -f #{startup_hold} ]; do sleep 0.05; done
+      rm #{Shellwords.escape(@tmp+'/startup-turn-running')}
+    fi
+  SH
+  File.chmod(0700, @tmp+'/bin/hold-startup-turn')
   FileUtils.cp(binary,@binary)
   if RUBY_PLATFORM.include?('darwin')
     abort 'cannot sign private executable' unless system('codesign','--force','--sign','-',@binary)
@@ -639,10 +657,30 @@ begin
     node_id = 'n-root-r001-p001-t001-aaaaaa'
     session_id = registry.fetch('sessions').fetch(node_id).fetch('codex')
     before_resume = codex_children
+    File.write(@startup_hold, node_id)
     key('Enter')
     until_true('Codex did not relaunch') { !(codex_children - before_resume).empty? }
     shown('Ask Codex to do anything')
     abort 'restart did not retain the selected session' unless registry.dig('sessions',node_id,'codex') == session_id
+    # A line submitted while Codex runs its startup `nmk connect` turn (a shell turn, no model
+    # call) can be folded into that turn and never answered: gsdv shows the typing but keeps the
+    # Enter until the turn ends, then the line opens a turn of its own.
+    startup_turn = File.join(@tmp, 'startup-turn-running')
+    until_true('the resumed node did not start its startup turn', 60) { File.exist?(startup_turn) }
+    startup_line = 'Check local workspace during startup'
+    tmux('send-keys','-l','-t',@pane,startup_line)
+    shown(startup_line)
+    sleep 0.5 # The native paste detector finishes its burst before accepting Enter.
+    key('Enter')
+    deadline = Time.now + 1.5
+    while Time.now < deadline
+      frame = screen
+      abort "the Enter reached Codex during its startup turn\n#{frame}" if frame.include?('Queued follow-up')
+      sleep 0.1
+    end
+    abort 'the startup turn ended before the check' unless File.exist?(startup_turn)
+    File.delete(@startup_hold)
+    shown('Startup line answered.')
     tmux('send-keys','-l','-t',@pane,"\e[<2;#{x};#{y}M\e[<2;#{x};#{y}m")
     shown('Restart')
     click('Switch agent')
