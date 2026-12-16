@@ -562,15 +562,30 @@ def round7(tmp, binary)
     node_menu('Mouse', 'Start scheduling')
     received(mouse, request)
     mn = identity(mouse)
-    rejected(mn, '不是由用户开启', 'submit', 'smoke', 'Different request')
+    # Start scheduling opens the N but the user has not typed there: a submit its permission does
+    # not cover is only a draft for the user's done (it creates no change).
+    silent_draft = lambda do |scope, *args|
+      reply = cli(scope, *args)
+      abort "#{args.join(' ')} of a silent N did not draft: #{reply}" unless reply['pending']
+      reply
+    end
+    owned = ->(id) { registry.fetch('changes', {}).count { |_, c| c['source_n'] == id } }
+    mouse_before = owned.(mouse)
+    silent_draft.(mn, 'submit', 'smoke', 'Different request')
+    abort 'a drafted smoke made a change' unless owned.(mouse) == mouse_before
     change = cli(mn, 'submit', 'development', 'Mouse scrolling').fetch('change_id')
     received('m1', "submit #{change} development")
-    rejected(mn, '不是由用户开启', 'submit', 'development', 'Duplicate')
+    # The permission is used up: a second development submit is a draft too, not a second change.
+    silent_draft.(mn, 'submit', 'development', 'Duplicate')
+    abort 'the used permission made another change' unless owned.(mouse) == mouse_before + 1
     # O-55: an N that copies K's `ask-n … --plan` form is told the N form, not "only a worker".
     rejected(mn, '不带 --plan', 'ask-n', change, 'Which wheel step?', '--plan', '0')
     node_menu('navigation', 'Start agent')
     tn = identity(task_n)
-    rejected(tn, '用户', 'start-steps')
+    # Opened, not talked to: start-steps is a draft and starts nothing; the user's 开始全部 below
+    # is a user turn, where it runs at once.
+    silent_draft.(tn, 'start-steps')
+    abort "a drafted start-steps granted #{registry['submit_grants']}" unless (registry['submit_grants'] || {}).empty?
     user_submit_turn('navigation', task_n, prompt: '开始全部')
     result = cli(tn, 'start-steps')
     abort "wrong Task start result #{result}" unless result.fetch('queued').sort == [touch, swipe].sort &&
@@ -595,7 +610,9 @@ def round7(tmp, binary)
     until_true('the used permission stayed') { !grants.call.key?(touch) }
     used = journal.find { |row| row['ev'] == 'submit_grant_used' && row['step'] == touch }
     abort "submit_grant_used #{used}" unless used && used['change'] == touch_change && used['by'] == task_n
-    rejected(identity(touch), '不是由用户开启', 'submit', 'development', 'Second change')
+    touch_before = owned.(touch)
+    silent_draft.(identity(touch), 'submit', 'development', 'Second change')
+    abort 'the used permission of Touch made another change' unless owned.(touch) == touch_before
     repeated = cli(tn, 'start-steps')
     abort "repeat queued duplicate work #{repeated}" unless repeated.fetch('queued').empty? &&
       repeated.fetch('active').sort == [touch, swipe, keyboard, mouse].sort
@@ -627,6 +644,11 @@ def round7(tmp, binary)
     node_menu('Swipe', 'Start agent')
     received(swipe, '[提交授权已作废]')
     received(swipe, '用户停止了本 step 的 N')
+    # The user answers a provider approval in Swipe while a turn runs: Swipe is present from now
+    # on (its submit is judged, not drafted) and the turn stays gsdv's.
+    long_turn(swipe, 3)
+    File.write(prefix(swipe) + '.approval', '')
+    user_submit_turn('Swipe', swipe, prompt: 'Approve')
     # The old 「任意一轮有效」 no longer holds: the refusal names the withdrawal and its reason,
     # not "ask the user to say it again".
     rejected(identity(swipe), '提交授权已作废', 'submit', 'development', 'Swipe gestures')
@@ -669,8 +691,12 @@ def round7(tmp, binary)
     identity(shipped)
     node_menu('navigation', 'Stop completed Step agen')
     until_true('only completed Step stopped') { registry.dig('agent_configs', shipped, 'stopped') }
-    # Keyboard was already developing (c1): nothing to send, so its N was never started.
-    abort 'started a Step N with nothing to send' if File.exist?(prefix(keyboard) + '.json')
+    # Keyboard was already developing (c1): the scheduling menus had nothing to send it. Its
+    # pending delivery may make gsdv start it to prepare, never with a submit request.
+    abort 'sent a submit request to a Step N with nothing to send' if count(keyboard, request) > 0
+    keyboard_starts = journal.select { |row| row['ev'] == 'start' && row['agent'] == keyboard }.size
+    keyboard_prepares = journal.count { |row| row['ev'] == 'prepare' && row['agent'] == keyboard && row['state'] == 'started' }
+    abort "Keyboard started other than to prepare: #{keyboard_starts} starts, #{keyboard_prepares} prepares" unless keyboard_starts == keyboard_prepares
     [task_n, touch, swipe, mouse].each { |id| cli(identity(id), 'show') }
     node_menu('Mouse', 'Start scheduling')
     until_true('explicit Step request delivered for an open change') { count(mouse, request) == 2 }
