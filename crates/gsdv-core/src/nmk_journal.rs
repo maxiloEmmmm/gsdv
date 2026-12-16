@@ -252,6 +252,11 @@ impl NmkEvent {
 /// is kept and its next mail starts it again.
 pub const STOP_NO_OPEN_CHANGE: &str = "no open change";
 
+/// `reason` of a `stop` row: an N gsdv started to prepare, never opened by the user, idled past
+/// the park limit with an empty mailbox; its session is kept and its next inbox item prepares
+/// it again.
+pub const STOP_IDLE: &str = "idle";
+
 /// `reason` of a `stop` row: a settings change restarted the agent, the row's `scope` says
 /// which: `workspace` (a save of the NMK settings stops every running agent, O-63) or `node`
 /// (its own Set model / provider / CLI, O-70).
