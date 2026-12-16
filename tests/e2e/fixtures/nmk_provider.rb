@@ -49,10 +49,26 @@ if ARGV.first == 'queue'
     sleep 0.02 while File.exist?(gate)
   end
   prefix = File.read(File.join(folder, thread + '.thread'))
+  # A test drops <prefix>.queue-error holding an error: this one request fails with it and
+  # nothing is queued, like `codex queue` exiting non-zero.
+  queue_error = prefix + '.queue-error'
+  if File.exist?(queue_error)
+    error = File.read(queue_error)
+    File.delete(queue_error)
+    abort error
+  end
   File.open(prefix + '.messages', 'a') { |file| file.puts message.to_json }
   # A test drops <prefix>.fail-next holding a provider error: the turn this message starts
   # fails with it (the agent's loop runs that turn from <prefix>.fail-now).
   File.rename(prefix + '.fail-next', prefix + '.fail-now') rescue nil
+  # A test drops <prefix>.receipt-delay holding seconds: this one request answers that late,
+  # after the turn it started is over (a provider failing a turn at once beats the receipt).
+  receipt_delay = prefix + '.receipt-delay'
+  if File.exist?(receipt_delay)
+    seconds = File.read(receipt_delay).to_f
+    File.delete(receipt_delay)
+    sleep seconds
+  end
   exit
 end
 unless ENV['GSDV_NMK_TOKEN']
