@@ -353,6 +353,20 @@ def user_opens(title)
   until_true("#{title} terminal did not close") { !screen.include?('[F7 Back]') }
 end
 
+# 用户在一个 N 的终端里说一句话再退回树：打开不算用户在场，说过话之后它的命令才立即生效。
+# 示例：talk('合包', 'n-…-pack01')。
+def talk(title, n_id)
+  open_terminal(title)
+  until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
+  input = prefix(n_id) + '.stdin'
+  prior = File.size?(input).to_i
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', '看看')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  until_true("#{n_id} did not get the line") { File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("看看\r".b) }
+  tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
+  until_true("#{title} terminal did not close") { !screen.include?('[F7 Back]') }
+end
+
 # N 接受交付并在它的回复面板 done，等变更合入。示例：land('c1', '组件甲', n)。
 def land(change, title, n_id)
   user_opens(title)
@@ -506,9 +520,10 @@ begin
                waiting_still_held: !work_block('c3', ke).nil?},
         ["before (only the waiting hold): #{entry_rows.to_json}", "after the --user block: #{prepared.to_json}"])
 
-  # 合包 N 由用户打开：它登记两个本地待确认问题 d1、d2。
+  # 合包 N 由用户打开并和它说了话（只打开不算在场）：它登记两个本地待确认问题 d1、d2。
   row_menu('合包', 'Start agent')
   pack = identity(pack_n)
+  talk('合包', pack_n)
   d1 = cli(pack, 'ask-n', 'c6', '合包要不要带调试符号？').fetch('decision_id')
   d2 = cli(pack, 'ask-n', 'c8', '合包放哪个目录？').fetch('decision_id')
   fail("decisions #{d1} #{d2}") unless [d1, d2] == %w[d1 d2]
@@ -675,6 +690,7 @@ begin
   # r14（后半）：c6 的 K 已放行，再改一次：note 说 d1 的答复已经到 K。
   row_menu('合包', 'Start agent')
   pack = identity(pack_n)
+  talk('合包', pack_n)
   released_note = spec_note(pack, '合包的说明（一）。', '合包的说明（二）。', 'c6')
   judge(:r14, {held_says_coming: held_note.include?("#{d1} 的答复将随放行到 K") && !held_note.include?("#{d1} 的答复已经到 K"),
                released_says_arrived: released_note.include?("#{d1} 的答复已经到 K") && !released_note.include?("#{d1} 的答复将随放行到 K")},
