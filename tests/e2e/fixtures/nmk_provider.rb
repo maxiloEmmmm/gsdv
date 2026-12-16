@@ -5,6 +5,7 @@ require 'json'
 require 'open3'
 require 'socket'
 require 'securerandom'
+require File.join(File.dirname(File.realpath(__FILE__)), 'nmk_for_user')
 
 STDOUT.sync = true
 if ARGV.include?('--version')
@@ -227,7 +228,7 @@ else
         File.delete(run)
         print "\e]0;Working\a"
         sleep 0.4
-        out, err, status = Open3.capture3(ENV.fetch('GSDV_BIN'), 'nmk', *args)
+        out, err, status = Open3.capture3(ENV.fetch('GSDV_BIN'), 'nmk', *NmkForUser.args(args))
         File.write(prefix + '.ran.new', {status: status.exitstatus, out: out, err: err}.to_json)
         File.rename(prefix + '.ran.new', prefix + '.ran')
         sleep 0.4
@@ -263,7 +264,7 @@ else
         File.write(prefix + '.busy-running', Process.pid.to_s)
         sleep 0.05 until File.exist?(prefix + '.go')
         File.delete(prefix + '.go')
-        out, err, status = Open3.capture3(ENV.fetch('GSDV_BIN'), 'nmk', *args)
+        out, err, status = Open3.capture3(ENV.fetch('GSDV_BIN'), 'nmk', *NmkForUser.args(args))
         File.write(prefix + '.ran.new', {status: status.exitstatus, out: out, err: err}.to_json)
         File.rename(prefix + '.ran.new', prefix + '.ran')
         File.delete(prefix + '.busy-running')
@@ -336,7 +337,7 @@ else
         if line_run
           print "\e]0;Working\a"
           sleep 0.4
-          out, err, status = Open3.capture3(ENV.fetch('GSDV_BIN'), 'nmk', *JSON.parse(File.read(line_run)))
+          out, err, status = Open3.capture3(ENV.fetch('GSDV_BIN'), 'nmk', *NmkForUser.args(JSON.parse(File.read(line_run))))
           File.write(prefix + '.ran.new', {status: status.exitstatus, out: out, err: err}.to_json)
           File.rename(prefix + '.ran.new', prefix + '.ran')
           sleep 0.4

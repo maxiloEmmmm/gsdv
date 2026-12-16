@@ -10,6 +10,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
@@ -163,7 +164,7 @@ begin
     invoke = lambda do |agent, *args|
       path = File.join(tmp,'providers',Digest::SHA256.hexdigest(agent)+'.json')
       scope = JSON.parse(until_true("scope for #{agent}") { File.read(path) if File.size?(path) })
-      out, err, ok = Open3.capture3(scope, binary, 'nmk', *args)
+      out, err, ok = Open3.capture3(scope, binary, 'nmk', *NmkForUser.args(args))
       abort "#{args.first} failed: #{err}" unless ok.success?
       JSON.parse(out)
     end

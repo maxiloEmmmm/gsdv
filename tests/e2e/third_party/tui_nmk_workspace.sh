@@ -12,6 +12,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
@@ -71,7 +72,7 @@ def invoke(agent, *args)
   path = File.join(@providers, Digest::SHA256.hexdigest(agent) + '.json')
   scope = JSON.parse(until_true("#{agent} did not start") { File.size?(path) && File.read(path) })
   scope = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  out, err, status = Open3.capture3(scope, @binary, 'nmk', *args)
+  out, err, status = Open3.capture3(scope, @binary, 'nmk', *NmkForUser.args(args))
   status.success? ? [true, JSON.parse(out)] : [false, err]
 end
 
