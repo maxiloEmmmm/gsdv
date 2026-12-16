@@ -246,7 +246,7 @@ end
 # 示例：reply_tab?("合包   3│…", '合包') -> true。
 def reply_tab?(line, node)
   line.split('│').any? do |cell|
-    title = cell.strip.sub(/\s+\d+\z/, '')
+    title = cell.strip.sub(/\s+\d+\z/, '').sub(/\s+(?:waited|已等) .*\z/, '')
     next false if title == cell.strip
     title == node || title.end_with?(" / #{node}") || (title.start_with?('…') && node.end_with?(title.delete_prefix('…')))
   end
@@ -256,7 +256,7 @@ end
 def reply_count(node)
   screen.lines.each do |line|
     line.split('│').each do |cell|
-      title = cell.strip.sub(/\s+\d+\z/, '')
+      title = cell.strip.sub(/\s+\d+\z/, '').sub(/\s+(?:waited|已等) .*\z/, '')
       next if title == cell.strip
       return cell.strip[/\d+\z/].to_i if title == node || title.end_with?(" / #{node}")
     end

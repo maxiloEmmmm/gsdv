@@ -195,7 +195,7 @@ end
 # 返回该格标题，不是这个 N 时 nil。示例：reply_cell("回归   2│…", '回归') -> "回归"。
 def reply_cell(line, node)
   line.split('│').each do |cell|
-    title = cell.strip.sub(/\s+\d+\z/, '')
+    title = cell.strip.sub(/\s+\d+\z/, '').sub(/\s+(?:waited|已等) .*\z/, '')
     next if title == cell.strip
     return title if title == node || title.end_with?(" / #{node}") ||
                     (title.start_with?('…') && node.end_with?(title.delete_prefix('…')))

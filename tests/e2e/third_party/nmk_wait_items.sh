@@ -235,7 +235,7 @@ end
 # 示例：reply_tab?("甲方   1│…", '甲方') -> true。
 def reply_tab?(line, node)
   line.split('│').any? do |cell|
-    title = cell.strip.sub(/\s+\d+\z/, '')
+    title = cell.strip.sub(/\s+\d+\z/, '').sub(/\s+(?:waited|已等) .*\z/, '')
     next false if title == cell.strip
     title == node || title.end_with?(" / #{node}") || (title.start_with?('…') && node.end_with?(title.delete_prefix('…')))
   end
