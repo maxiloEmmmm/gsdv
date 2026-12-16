@@ -22,7 +22,7 @@
 #         first draft's heading is above the view); clicking the first, then wheeling down the
 #         panel, reaches the end of its long original text, whose paragraphs and list items
 #         keep their own lines.
-# handoff Bravo's pane shows its pending handoff as a line 「交接 Bravo：…」.
+# handoff Bravo's pane shows its pending handoff once, as a line 「交接 Bravo：…」.
 # Example: sh tests/e2e/third_party/tui_nmk_drafts_panel.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -332,7 +332,10 @@ begin
   open_from_list('Bravo')
   frame = until_true('Bravo pane with its handoff line') { text = screen; text if text.include?('[F7 Back]') && text.include?('交接 Bravo：背景：Bravo 负责导出') }
   puts "OBSERVED 139x69 Bravo:\n#{frame.lines.first(8).map(&:rstrip).join("\n")}"
-  puts 'PASS handoff: Bravo\'s pane shows 「交接 Bravo：背景：Bravo 负责导出」 above its terminal'
+  pane_x = column(frame.lines.find { |line| line.include?('[F7 Back]') }, '○ Bravo')
+  shown = frame.lines.count { |line| line.include?('交接 Bravo：背景') && column(line, '交接 Bravo：背景') >= pane_x }
+  fail("the handoff line shows #{shown} times in Bravo's pane") unless shown == 1
+  puts 'PASS handoff: Bravo\'s pane shows 「交接 Bravo：背景：Bravo 负责导出」 once above its terminal'
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   FileUtils.rm_rf(@tmp)

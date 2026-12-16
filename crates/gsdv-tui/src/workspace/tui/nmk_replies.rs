@@ -31,7 +31,8 @@ pub(super) struct ReplyTabs {
     hover: Option<usize>,
 }
 
-/// Draw the current reply above the native PTY, e.g. answering the final question can reveal a review.
+/// Draw the current reply above the native PTY, e.g. answering the final question can reveal a
+/// review. Handoffs, holds and drafts are skipped: the panel below lists each of them.
 pub(super) fn current_item(
     frame: &mut [RenderLine],
     area: TuiRect,
@@ -39,7 +40,14 @@ pub(super) fn current_item(
     selected: &str,
     language: AppLanguage,
 ) {
-    if let Some(tab) = tabs.iter().find(|tab| tab.requirement.id == selected) {
+    use gsdv_core::nmk_replies::AwaitingKind;
+    if let Some(tab) = tabs.iter().find(|tab| {
+        tab.requirement.id == selected
+            && matches!(
+                tab.first_kind(),
+                AwaitingKind::Decision | AwaitingKind::Review
+            )
+    }) {
         let title = tab.description(language);
         draw_text(frame, area, &title, GOLD, SURFACE);
     }
