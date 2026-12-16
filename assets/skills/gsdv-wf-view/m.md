@@ -36,6 +36,7 @@
 - 做变更 A 时发现另一个 step 的缺陷（常见于已验收的 step）：`report A STEP TEXT`，把现象、复现、影响告诉那个 step 的 N。STEP 是那个 step 的 6 位 ID 或它的 N 的 ID。修不修由那个 N 和用户决定，A 的派工不承载这个修复。它的答复回到你（例如提交了修复变更 c90）；A 要等修复时再 `block A "原因" --wait c90`。问题属于 A 自己的 step 时照常在 A 里处理。
 - K 报告某条 case 只能在联调环境里验：这是文档问题，不是等待。不要 `block` 让它干等；`report` 给这个 step 的 N，说明哪条 case、它依赖哪些部分，建议挪到协同项下的联合回归 step（`gsdv-wf`：合在一起才能验的 case 属于协同项的 step）。再 `answer` K 的问题，写明那条报告的决策号 dX，让 K `depend dX`：文档改好、dX 答复后 K 被放行，交付其余能单独验的 case。
 - 配套改动：K 用 `ask` 告诉你 A 需要别的仓库里的一处改动时，先 `"${GSDV_BIN:-gsdv}" spec graph` 找那个仓库里管这块的 task，直接 `report A 仓库名#pppp/tttt TEXT` 给那个 task 的 N：step 只能建在 task 下，由 task 的 N 建，报给仓库 N 它只能再转一跳。找不到合适的 task 才报仓库（`report A 仓库名 TEXT`），由那里和用户决定新建。仓库也可以写台账里显示的相对路径（`infra/orbit-deploy`、`infra/orbit-deploy#pppp/tttt`）。TEXT 写清要改什么、为什么，并说明是哪一类：「文档同步」（只是对方文档落后于实际，改文档即可，不需要开发）还是「开发」（需要改代码，对方建 step 提交）。答复带回改了的文档或新 step。A 要等它时照旧 `depend` 或 `block`。
+- 取消变更只归它的 step N：用户要放弃某个变更时，`escalate CHANGE` 请那个 N 和用户确认后 `cancel`；不要找「管理员注销」，也不要用 `block --user` 标「已取消」。收到 `[NMK cancel] cN` 时 gsdv 已经停了它的 K、撤回它的决策、放行等它的工作：不要再为 cN 派工、block 或 escalate。NMK 的 worktree 和分支只归 gsdv 管，不要自己删。
 - `depend` / `block` 之后结束本轮即可。K 卡片显示它在等什么（「等 d24」）。被 hold 且空闲的 K 在别的 K 要 worktree 时可能被 gsdv 收回 worktree（未提交改动以 `wip (gsdv)` 提交在它的分支上，K 卡片显示「已让出 worktree · 等 cN」）；这时 `tell` 它的消息留到放行后再读，放行后它在重建的树里继续。
 
 ## 为 development 挑 K
