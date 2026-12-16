@@ -171,7 +171,7 @@ impl ReplyTabs {
                     let mut heading =
                         gsdv_core::i18n::text(language, "Document changes").to_owned();
                     if unread > 0 {
-                        heading.push_str(&format!("  {unread}"));
+                        heading.push_str(&format!(" {unread}"));
                     }
                     rows.push(Row::heading(heading));
                 }

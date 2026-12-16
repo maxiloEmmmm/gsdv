@@ -190,9 +190,9 @@ pub fn question_line(language: AppLanguage, decision: &NmkDecision) -> KindText 
     }
 }
 
-/// A user question's hover line: ID, the question, its choices, how long it has waited and
-/// what waits on it. Example: "d7 · 导出要不要 Excel？ · 选项：只要 CSV / CSV 和 Excel · 已等 3 分钟 ·
-/// d7 → 挡住 c2".
+/// A user question's hover line: ID, the question, its choices and pick, how long it has waited
+/// and what waits on it. Example: "d7 · 导出要不要 Excel？ · 选项：只要 CSV / CSV 和 Excel（推荐：
+/// 只要 CSV） · 已等 3 分钟 · d7 → 挡住 c2".
 fn question_tip(
     language: AppLanguage,
     id: &str,
@@ -204,6 +204,15 @@ fn question_tip(
     if !decision.options.is_empty() {
         let options = crate::i18n::text(language, "Options");
         line.push_str(&format!(" · {options}：{}", decision.options.join(" / ")));
+    }
+    // The pick shows in full here even when the row cuts it.
+    if let Some(choice) = &decision.recommend {
+        line.push_str(&crate::i18n::text_with_arg(
+            language,
+            "(recommended: {choice})",
+            "{choice}",
+            choice.clone(),
+        ));
     }
     if decision.at > 0 {
         line.push_str(" · ");
