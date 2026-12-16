@@ -5,7 +5,8 @@
 #
 # 现场：单仓库工作区（根即仓库，规格在 main 上）。task「sections」的引言里有 `## 验收范围` 段，step
 # 「窗口打开」（aaaaa1）的正文在验证段之后有 `## 附录` 段，之后是 step「窗口关闭」（bbbbb2）与文件尾的
-# `## References`。task N 与 aaaaa1 的 N 由用户从树上启动。
+# `## References`。task N 与 aaaaa1 的 N 由用户从树上启动，用户在两者的终端里各说过一句话（在场，
+# 它们的 spec 编辑立即提交）。
 #
 # 论证（每点打印 OBSERVED 与 PASS(FIXED)）：
 # 1. task N 改 `## 验收范围` 下的段落：成功并提交到 main。
@@ -29,6 +30,7 @@ require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_attend.rb')
 
 # task 文件（仓库相对路径）。
 TASK_FILE = 'gsdv-spec/ps/p001.app/t001.task-sections.md'
@@ -255,6 +257,9 @@ begin
   task_node = task_n.fetch('GSDV_AGENT_ID')
   row_menu('窗口打开', 'Start agent')
   step_n = agent_ending('aaaaa1')
+  # 用户在两个 N 里各说一句话：之后它们的 spec 编辑立即提交（没说过话的 N 只起草）。
+  talk_to_n('sections', @log, task_node)
+  talk_to_n('窗口打开', @log, step_n.fetch('GSDV_AGENT_ID'))
   puts "PASS setup: task N #{task_node}, step N #{step_n['GSDV_AGENT_ID']}"
 
   # 1. task N 改 `## 验收范围` 下的段落。
