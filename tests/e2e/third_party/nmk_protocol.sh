@@ -1645,12 +1645,14 @@ def round_yield(tmp, binary)
   end
   abort "trees before the fix: #{registry['worktrees'].keys}" unless registry['worktrees'].keys.sort == held
   sleep 1.5
-  # The fix's K needs a slot: k1, held and idle longest, yields its tree instead of k4 queueing.
+  # The fix's K needs a slot: k1, held and idle longest, yields its tree instead of k4 waiting for
+  # a free K. k4 is in the queue at most while gsdv looks for lease holds among the running Ks.
   rows = journal.size
   abort 'dispatch of the fix' unless cli(m1, 'dispatch', fix, 'Make the shared fix', '--plan', '0', '--new').fetch('worker_id') == 'k4'
   yielded = until_true('no held K yielded its worktree') { journal.drop(rows).find { |row| row['ev'] == 'worktree_yield' } }
   abort "yield #{yielded}" unless yielded['agent'] == 'k1' && yielded['change'] == works[0] && yielded['for'] == 'k4'
-  abort 'k4 queued although a held K could yield' if journal.drop(rows).any? { |row| row['ev'] == 'worktree_queued' }
+  after_yield = journal.drop(rows).drop_while { |row| row['ev'] != 'worktree_yield' }
+  abort 'k4 queued again after the yield' if after_yield.any? { |row| row['ev'] == 'worktree_queued' }
   k4 = identity('k4')
   received('k4', 'Make the shared fix')
   abort "k4 not in its worktree: #{k4['cwd']}" unless k4.fetch('cwd') == File.join(nmk_dir, 'worktrees', 'k4')
@@ -1693,7 +1695,7 @@ def round_yield(tmp, binary)
   starts = journal.count { |row| row['ev'] == 'start' && row['agent'] == 'k1' }
   verdict(n, 'accept', fix, 1)
   received('k1', "released the hold on #{works[0]}", 60)
-  note = received('k1', 'You have no worktree now')
+  note = received('k1', 'Your worktree was taken back while you waited on a hold')
   abort "release note lacks the branch: #{note}" unless note.include?(branch)
   received('k1', 'Interface note: the fix renames load()')
   until_true('k1 not restarted') { journal.count { |row| row['ev'] == 'start' && row['agent'] == 'k1' } > starts }

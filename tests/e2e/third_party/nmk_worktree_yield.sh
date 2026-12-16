@@ -171,6 +171,14 @@ def git(dir, *args)
   out
 end
 
+# A file as committed on a branch, or nil while it is not there.
+# Example: committed('nmk/c1', 'k1-wip.txt') -> "k1 half done\n".
+def committed(branch, file)
+  out, _, status = Open3.capture3({'HOME' => @home, 'GIT_CONFIG_NOSYSTEM' => '1'}, 'git', '-C', @workspace,
+                                  'show', "#{branch}:#{file}")
+  status.success? ? out : nil
+end
+
 # Make an agent run `gsdv nmk ARGS` in a turn of its own, then let it idle.
 # Example: turn('k1', %w[progress c1 half done --plan 0]).
 def turn(id, args)
@@ -190,9 +198,15 @@ def tree(id)
   File.join(@nmk_dir, 'worktrees', id)
 end
 
-# The K's working directory as its current provider process reports it. Example: cwd('k3').
+# The K's working directory as its current provider process reports it, resolved (/tmp is a
+# link on macOS). Example: cwd('k3') -> "/private/tmp/gwy…/worktrees/k3".
 def cwd(id)
-  identity(id).fetch('cwd')
+  File.realpath(identity(id).fetch('cwd')) rescue identity(id).fetch('cwd')
+end
+
+# Whether the K's provider process runs in its own tree. Example: in_tree?('k3') -> true.
+def in_tree?(id)
+  File.exist?(tree(id)) && cwd(id) == File.realpath(tree(id))
 end
 
 # Wait until an agent's provider process started again after `before` starts. Example:
@@ -292,11 +306,11 @@ begin
   end
   judge(:r1, {yielded: yielded&.dig('agent'), change: yielded&.dig('change'), for: yielded&.dig('for'),
               cause: yielded&.dig('cause'), queued: since(rows, 'worktree_queued').any? { |row| row['agent'] == 'k3' } && !k3_tree,
-              k3_in_tree: !!(k3_started && cwd('k3') == tree('k3')), k1_tree_gone: !File.exist?(tree('k1')),
+              k3_in_tree: !!(k3_started && in_tree?('k3')), k1_tree_gone: !File.exist?(tree('k1')),
               wip: !!wip_ok, parked: !!registry.dig('workers', 'k1', 'parked'),
               stopped: !!registry.dig('agent_configs', 'k1', 'stopped'), mark: registry.dig('workers', 'k1', 'yielded')},
         ["yield row: #{yielded.to_json}", "queued rows: #{since(rows, 'worktree_queued').to_json}",
-         "trees: #{registry['worktrees'].to_h.keys}", "k1 branch #{branch} head: #{git(@workspace, 'log', '-1', '--format=%s', branch).strip}"])
+         "k3 cwd: #{cwd('k3') rescue nil}, k3 started: #{!!k3_started}", "trees: #{registry['worktrees'].to_h.keys}", "k1 branch #{branch} head: #{git(@workspace, 'log', '-1', '--format=%s', branch).strip}"])
   exit 0 if ENV['NMK_WY_ONLY'] == 'r1'
 
   # r2. k2 holds a lease, k3 runs a long turn; c4's K queues until k3 idled.
@@ -319,11 +333,13 @@ begin
   k4_in = within(20) { registry.dig('worktrees', 'k4') && digests('k4').any? { |d| d.include?('assignment c4 plan 0') } }
   judge(:r2, {k4_queued: !queued.nil?, yields_while_busy: while_busy, lease_holders: holders.any? { |row| row['agents'].include?('k2') },
               yielded: yielded&.dig('agent'), for: yielded&.dig('for'), k2_tree: !registry.dig('worktrees', 'k2').nil?,
-              k4_in_tree: !!(k4_in && cwd('k4') == tree('k4'))},
+              k4_in_tree: !!(k4_in && in_tree?('k4'))},
         ["lease-hold pid #{lease_pid} alive: #{(Process.kill(0, lease_pid) && true rescue false)}",
          "lease_holders rows: #{holders.to_json}", "yield row: #{yielded.to_json}", "trees: #{registry['worktrees'].to_h.keys}"])
 
-  # r3. M tells k1: it queues again and gets the idle k4's tree, rebuilt with its wip.
+  # r3. M tells k1: it queues again and gets the idle k4's tree, rebuilt with its wip. Like a
+  # real K, k4 works a turn after its assignment (the stub takes no turn for a digest alone).
+  turn('k4', ['progress', 'c4', 'waiting for an external window', '--plan', '0'])
   sleep 2.5
   rows = journal.size
   before = starts('k1')
@@ -333,7 +349,7 @@ begin
   back = restarted('k1', before)
   told = within(30) { digests('k1').find { |d| d.include?('Interface note: the window opened') } }
   judge(:r3, {requeued: !requeued.nil?, yielded_for_k1: yielded && yielded['for'] == 'k1' ? yielded['agent'] : yielded&.dig('agent'),
-              k1_in_tree: !!(back && cwd('k1') == tree('k1')),
+              k1_in_tree: !!(back && in_tree?('k1')),
               wip_kept: File.exist?(File.join(tree('k1'), 'k1-wip.txt')) && File.read(File.join(tree('k1'), 'k1-wip.txt')) == "k1 half done\n",
               tell: !told.nil?, note: told.to_s.include?('Your worktree was taken back while you were idle'),
               note_branch: told.to_s.include?(branch), mark: registry.dig('workers', 'k1', 'yielded')},
@@ -348,19 +364,21 @@ begin
   rows = journal.size
   cli(m1, 'tell', 'k3', 'Interface note for k3', '--change', 'c3')
   yielded = within(20) { since(rows, 'worktree_yield').first }
-  wip = within(10) { git(@workspace, 'show', "#{branch}:k1-more.txt") == "k1 more\n" rescue false }
+  wip = within(10) { committed(branch, 'k1-more.txt') == "k1 more\n" }
   k3_back = within(30) { registry.dig('worktrees', 'k3') && digests('k3').any? { |d| d.include?('Interface note for k3') } }
   still_stopped = registry.dig('agent_configs', 'k1', 'stopped') == true
-  # The user starts k1 again: it queues and gets k3's tree once k3 idled.
+  # The user starts k1 again: it queues and gets k3's tree once k3 worked a turn and idled.
+  turn('k3', ['progress', 'c3', 'noted, waiting again', '--plan', '0']) if k3_back
   sleep 1
   rows2 = journal.size
   before = starts('k1')
+  seen = digests('k1').size
   node_menu(/\bK1\b/, 'Start agent')
   started_queued = within(10) { journal.drop(rows2).find { |row| %w[worktree_queued worktree_prepare].include?(row['ev']) && row['agent'] == 'k1' } }
   back = restarted('k1', before)
-  note = within(30) { digests('k1').drop(1).find { |d| d.include?('Your worktree was taken back while you were idle') && d != told } }
+  note = within(30) { digests('k1').drop(seen).find { |d| d.include?('Your worktree was taken back while you were idle') } }
   judge(:r4, {yielded: yielded&.dig('agent'), for: yielded&.dig('for'), cause: yielded&.dig('cause'), wip: !!wip,
-              still_stopped: still_stopped, started_queued: !started_queued.nil?, k1_in_tree: !!(back && cwd('k1') == tree('k1')),
+              still_stopped: still_stopped, started_queued: !started_queued.nil?, k1_in_tree: !!(back && in_tree?('k1')),
               wip_kept: File.exist?(File.join(tree('k1'), 'k1-more.txt')), note: !note.nil?,
               mark: registry.dig('workers', 'k1', 'yielded')},
         ["yield row (stopped k1): #{yielded.to_json}", "k3 back in a tree: #{!!k3_back}",
