@@ -1004,6 +1004,8 @@ begin
     end
     node_menu('Workspace iws', 'Start agent')
     nws = identity('n-ws')
+    # Opening is not presence: the user talks to the workspace N, so its spec writes commit at once.
+    talk('Workspace iws', 'n-ws')
     body = File.join(iroot, 'body.md')
     # 工作区 N 的一条命令，只跑一次（不重试）：失败或回复带 note 即结束。示例：ws_once.('spec', 'init', 'echo', …)。
     # 回复最多等 60 秒：等不到就杀掉这条命令并失败，不挂住整个脚本。示例：ws_reply.('spec', 'init', 'echo', …)。
