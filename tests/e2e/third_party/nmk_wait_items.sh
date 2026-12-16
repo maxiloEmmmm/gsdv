@@ -306,11 +306,25 @@ def confirm_done(tab, n_id)
   tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
 end
 
-# 用户打开一个 N 的终端再退回树（没在跑的 N 由此启动；准备中的 N 由此算用户来过）。示例：user_opens('甲方')。
+# 用户打开一个 N 的终端再退回树（没在跑的 N 由此启动；准备中的 N 由此不再占准备名额；打开不算用户
+# 在场，它的命令仍是草稿）。示例：user_opens('甲方')。
 def user_opens(title)
   open_terminal(title)
   until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
   tmux('send-keys', '-t', 'nmk:0.0', 'F7')
+  until_true("#{title} terminal did not close") { !screen.include?('[F7 Back]') }
+end
+
+# 用户在一个 N 的终端里说一句话再退回树：说过话之后它的命令才立即生效。示例：talk('甲方', 'n-…-alph01')。
+def talk(title, n_id)
+  open_terminal(title)
+  until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
+  input = prefix(n_id) + '.stdin'
+  prior = File.size?(input).to_i
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', '看看')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  until_true("#{n_id} did not get the line") { File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("看看\r".b) }
+  tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
   until_true("#{title} terminal did not close") { !screen.include?('[F7 Back]') }
 end
 
@@ -457,9 +471,10 @@ begin
               gate_listed: gate_listed, recheck_listed: recheck_listed},
         ["c2 hold: #{held['c2'].to_json[0, 300]}", "c4 hold: #{held['c4'].to_json[0, 300]}"])
 
-  # d0. 甲方 N 由用户打开；M 在 c2 里 report 甲方的缺陷：d1。
+  # d0. 甲方 N 由用户打开并和它说了话（只打开不算在场）；M 在 c2 里 report 甲方的缺陷：d1。
   row_menu('甲方', 'Start agent')
   alpha = identity(sources['alph01'])
+  talk('甲方', sources['alph01'])
   d1 = cli(m1, 'report', 'c2', 'alph01', '甲方的接口少一个字段，门槛工具读不到').fetch('decision_id')
   received(sources['alph01'], "report #{d1}")
   before = cli(alpha, 'show').fetch('awaiting_user')
@@ -520,6 +535,7 @@ begin
   side_hold = cli(k['c7'], 'depend', d1, '--change', 'c7', '--plan', '0')
   row_menu('乙方', 'Start agent')
   beta = identity(sources['beta01'])
+  talk('乙方', sources['beta01'])
   d3 = cli(m1, 'report', 'c1', 'beta01', '乙方的配置项与甲方不一致').fetch('decision_id')
   received(sources['beta01'], "report #{d3}")
   first = nmk(beta, 'depend', 'c7', '--decision', d3)
