@@ -731,6 +731,9 @@ pub struct NmkReview {
     pub results: BTreeMap<String, String>,
     /// Outstanding approval or the user's recorded disposition.
     pub status: NmkReviewStatus,
+    /// Unix milliseconds when the manager delivered it; 0 in ledgers older than this field.
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// Persisted outcome of a delivery round, e.g. returned work can be submitted in a later round.
@@ -803,6 +806,9 @@ pub struct NmkDecision {
     /// wholly by the next `depend`; done ones are read from the ledger, never removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits_for: Vec<crate::nmk_block::WaitTarget>,
+    /// Unix milliseconds when it was asked; 0 in ledgers older than this field.
+    #[serde(default)]
+    pub at: u64,
 }
 
 impl NmkDecision {
@@ -829,10 +835,15 @@ impl NmkDecision {
 }
 
 /// A handoff note from the workspace N to the N of a node it created (2.12): background, why
-/// the work was split this way, what to discuss with the user next. Runtime state, never in a
-/// document. Example: n-ws -> zettos-task#a1b2/c3d4 "协同文档已建好，下一步和用户定验收".
+/// the work was split this way, what to discuss with the user next; it awaits the user in that
+/// N until the user's `done` there. Runtime state, never in a document.
+/// Example: n-ws -> zettos-task#a1b2/c3d4 "协同文档已建好，下一步和用户定验收".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkHandoff {
+    /// Stable identity for the user's `done` that settles it, e.g. 7313; a handoff from a
+    /// ledger older than this field gets a fresh one when loaded.
+    #[serde(default = "crate::nmk_model::handoff_id")]
+    pub id: u64,
     /// Sender: the workspace N, or the N that created the node (O-65), e.g. "n-ws".
     pub from: String,
     /// The note as written.
@@ -843,6 +854,11 @@ pub struct NmkHandoff {
     /// have its N change it); only the wording of the note differs.
     #[serde(default)]
     pub created: bool,
+}
+
+/// A fresh handoff ID, 52 bits so the web frontend's JSON numbers keep it exact, e.g. 7313.
+pub fn handoff_id() -> u64 {
+    rand::random::<u64>() >> 12
 }
 
 /// A one-time permission for a step's N to submit development, recorded when the user starts
@@ -1166,8 +1182,9 @@ pub struct NmkState {
     /// The last resumed pause, until every agent it stopped has been told.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_note: Option<NmkResumeNote>,
-    /// Handoffs from the workspace N waiting for their target N, e.g. n-…-c3d4 -> [one note];
-    /// each goes away once delivered (2.12).
+    /// Handoffs waiting for their target N and its user, e.g. n-…-c3d4 -> [one note]: each
+    /// is an item awaiting the user there until the user's `done` in that N settles it, and
+    /// is delivered to the N once meanwhile (2.12).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub handoffs: BTreeMap<String, Vec<NmkHandoff>>,
     /// Development submit permissions per step N, e.g. n-…-3231bf -> {by: n-…-ner8} (O-46);
@@ -2321,6 +2338,7 @@ impl NmkState {
                 .map(|(worker, result)| (worker.clone(), result.clone()))
                 .collect(),
             status: NmkReviewStatus::Pending,
+            at: crate::file_sink::now_ms(),
         });
         Ok(round)
     }
@@ -2528,6 +2546,7 @@ impl NmkState {
                 withdrawal_reason: None,
                 kind,
                 waits_for: Vec::new(),
+                at: crate::file_sink::now_ms(),
             },
         );
         id
@@ -2576,6 +2595,7 @@ impl NmkState {
                 withdrawal_reason: None,
                 kind: NmkDecisionKind::Report,
                 waits_for: Vec::new(),
+                at: crate::file_sink::now_ms(),
             },
         );
         Ok((id, true))
@@ -2614,6 +2634,7 @@ impl NmkState {
                 withdrawal_reason: None,
                 kind: NmkDecisionKind::Request,
                 waits_for: Vec::new(),
+                at: crate::file_sink::now_ms(),
             },
         );
         Ok((id, true))

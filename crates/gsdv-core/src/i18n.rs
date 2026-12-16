@@ -39,6 +39,13 @@ fn chinese_text(source: &'static str) -> &'static str {
             "store 无法读取（文件保持原样，本次不会保存任何内容）：{reason}"
         }
         "Awaiting reply" => "待确认",
+        "waited {age}" => "已等 {age}",
+        "<1 min" => "不到 1 分钟",
+        "{n} min" => "{n} 分钟",
+        "{n} h" => "{n} 小时",
+        "{n} d" => "{n} 天",
+        " and {count} in all" => " 等 {count} 项",
+        "{count} items" => "{count} 项",
         "Confirm recovery" => "确认恢复",
         "Workspace paused" => "工作区已暂停",
         "Decision" => "待确认",
@@ -775,6 +782,13 @@ fn japanese_text(source: &'static str) -> &'static str {
             "store を読み込めません（ファイルはそのまま、今回は何も保存しません）：{reason}"
         }
         "Awaiting reply" => "返信待ち",
+        "waited {age}" => "{age} 待ち",
+        "<1 min" => "1 分未満",
+        "{n} min" => "{n} 分",
+        "{n} h" => "{n} 時間",
+        "{n} d" => "{n} 日",
+        " and {count} in all" => " ほか計 {count} 件",
+        "{count} items" => "{count} 件",
         "Confirm recovery" => "復旧を確認",
         "Workspace paused" => "作業領域を一時停止中",
         "Decision" => "確認待ち",

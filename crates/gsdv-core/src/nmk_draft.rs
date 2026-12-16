@@ -17,6 +17,10 @@ pub struct Draft {
     pub id: u64,
     /// Command to execute after confirmation.
     pub action: Action,
+    /// Unix milliseconds when this draft was made (a replacement starts anew); 0 in ledgers
+    /// older than this field.
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// An action awaiting the user's confirmation. The first three are drafts in every turn; the

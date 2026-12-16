@@ -135,9 +135,19 @@ pub fn show<'s>(
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         let shorts = gsdv_core::nmk_replies::short_titles(&replies, view.language);
+                        let now = gsdv_core::file_sink::now_ms();
                         for (reply, short) in replies.iter().zip(shorts) {
-                            let description = reply.description(view.language);
-                            let count = format!("  ({})", reply.count);
+                            let mut description = reply.description(view.language);
+                            // What waits on its items, one short segment; the hover has all.
+                            if let Some(blocks) = reply.blocks(view.language, 2) {
+                                description.push_str("  ");
+                                description.push_str(&blocks);
+                            }
+                            // The oldest item's age, then the count, after the title.
+                            let count = match reply.waited(view.language, now) {
+                                Some(waited) => format!("  · {waited}  ({})", reply.count),
+                                None => format!("  ({})", reply.count),
+                            };
                             let font = egui::TextStyle::Button.resolve(ui.style());
                             let room = ui.available_width()
                                 - 2.0 * ui.spacing().button_padding.x
@@ -148,12 +158,13 @@ pub fn show<'s>(
                                 view.selected == Some(&reply.requirement.id),
                                 text,
                             );
-                            // An abbreviated or cut title shows its full path on hover.
-                            let row = if short.abbreviated || cut {
-                                row.on_hover_text(&short.full)
-                            } else {
-                                row
-                            };
+                            // The hover lists every item with its age and what waits on it,
+                            // under the full path when the title is abbreviated or cut.
+                            let mut tip = reply.tip(view.language, now).join("\n");
+                            if short.abbreviated || cut {
+                                tip = format!("{}\n{tip}", short.full);
+                            }
+                            let row = row.on_hover_text(tip);
                             if row.clicked() {
                                 action =
                                     Some(NmkCanvasAction::Select(reply.requirement.id.clone()));

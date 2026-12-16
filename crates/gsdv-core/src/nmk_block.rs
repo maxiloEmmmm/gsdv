@@ -168,6 +168,51 @@ fn next_hops(state: &NmkState, node: &WaitTarget) -> Vec<WaitTarget> {
     }
 }
 
+/// Everything that waits on `target`, directly or through what waits on it, walking the wait
+/// graph of [`next_hops`] backwards: pending decisions whose N waits for it (as the decision)
+/// and holds waiting for it (as their change, which cannot land while held). Nearest first,
+/// numeric IDs in order within one distance; `target` itself is left out. Example: d42 with
+/// `block c2 --hold land --wait d42`, k11 on c11 `depend c2` and k13 on c13 `depend c2` ->
+/// [c2, c11, c13]; a target nothing waits for -> [].
+pub fn waiting_on(state: &NmkState, target: &WaitTarget) -> Vec<WaitTarget> {
+    // Reverse edges: an open wait target -> the items waiting for it.
+    let mut waiters: std::collections::BTreeMap<String, Vec<WaitTarget>> =
+        std::collections::BTreeMap::new();
+    for (id, decision) in &state.decisions {
+        if !state.decision_pending(decision) {
+            continue;
+        }
+        for wait in left(&decision.waits_for, state) {
+            waiters
+                .entry(wait.id().to_owned())
+                .or_default()
+                .push(WaitTarget::Decision(id.clone()));
+        }
+    }
+    for (id, change) in &state.changes {
+        for wait in change.blocks.iter().flat_map(|block| block.left(state)) {
+            waiters
+                .entry(wait.id().to_owned())
+                .or_default()
+                .push(WaitTarget::Change(id.clone()));
+        }
+    }
+    let mut seen = std::collections::BTreeSet::from([target.id().to_owned()]);
+    let mut found = Vec::new();
+    let mut layer = vec![target.clone()];
+    while !layer.is_empty() {
+        let mut next: Vec<WaitTarget> = layer
+            .iter()
+            .flat_map(|node| waiters.get(node.id()).cloned().unwrap_or_default())
+            .filter(|waiter| seen.insert(waiter.id().to_owned()))
+            .collect();
+        next.sort_by_key(|waiter| (waiter.id().len(), waiter.id().to_owned()));
+        found.extend(next.iter().cloned());
+        layer = next;
+    }
+    found
+}
+
 /// The cycle that waiting for `targets` would close for `item` (a decision, or a change for a
 /// hold on it), found by walking the whole wait graph across kinds ([`next_hops`]); None when
 /// no target leads back to `item`. The path starts and ends with `item`.

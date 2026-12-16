@@ -123,7 +123,7 @@ enum Ran {
 
 impl WorkspaceRuntime {
     /// Start the user's `done` for `actor`: `ids` are its drafts present at the Enter in run
-    /// order; `results` already holds the continued holds.
+    /// order; `results` already holds the settled handoffs and the continued holds.
     /// Example: [spec edit, amend c4, answer d3] -> the spec commit starts, the rest wait.
     pub(super) fn nmk_done_start(
         &mut self,
