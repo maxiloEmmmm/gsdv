@@ -519,7 +519,8 @@ pub fn request_answer_entry(id: &str, decision: &NmkDecision) -> Option<MailEntr
 /// online: its development submit permission first (O-46), or the note that it was withdrawn
 /// (O-51), then the message of every item awaiting the user there
 /// ([`crate::nmk_replies::awaiting_user_of`]: questions, holds, reviews; drafts are the
-/// user's to send), the answers to its own requests and its handoffs.
+/// user's to send), the answers to its own requests, its handoffs and what became of the
+/// submit permissions it granted (`start-steps`).
 /// Example: N offline while c80 went to review -> [delivery c80 round 1 …]; an N whose only
 /// item is a `block --user` hold -> [its hold notice].
 pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry> {
@@ -556,6 +557,15 @@ pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry
             .into_iter()
             .flatten()
             .map(handoff_entry),
+    );
+    // What became of the submit permissions it granted, each once; delivered ones are dropped.
+    entries.extend(
+        state
+            .grant_results
+            .get(requirement)
+            .into_iter()
+            .flatten()
+            .map(MailEntry::grant_result),
     );
     entries
 }
@@ -606,6 +616,28 @@ pub fn handoff_entry(handoff: &crate::nmk_model::NmkHandoff) -> MailEntry {
             handoff.text.trim()
         ),
     )
+}
+
+/// Remove the grant results of `agent` that already reached it; true when one went away.
+/// Example: n-…-t001 got "[已提交] Lima（…）已提交为 c22…" -> that result leaves the ledger.
+pub fn drop_delivered_grant_results(state: &mut NmkState, agent: &str) -> bool {
+    let Some(list) = state.grant_results.get(agent) else {
+        return false;
+    };
+    let kept: Vec<_> = list
+        .iter()
+        .filter(|result| !state.was_delivered(agent, MailEntry::grant_result(result).hash))
+        .cloned()
+        .collect();
+    if kept.len() == list.len() {
+        return false;
+    }
+    if kept.is_empty() {
+        state.grant_results.remove(agent);
+    } else {
+        state.grant_results.insert(agent.to_owned(), kept);
+    }
+    true
 }
 
 /// Remove the handoffs of `agent` that already reached it; true when one went away.

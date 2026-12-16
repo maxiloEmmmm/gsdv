@@ -129,6 +129,40 @@ impl MailEntry {
         }
     }
 
+    /// Tell the N that granted a step's submit permission what became of it (results go back
+    /// to whoever started the work); one entry per result, delivered once (online, or in its
+    /// startup backlog). Example: Lima submitted c22 -> "[已提交] Lima（root#p001/t001/llllll）
+    /// 已提交为 c22（来自你的 start-steps）…"; Swipe stopped -> "[未提交] Swipe（…）…".
+    pub fn grant_result(result: &crate::nmk_model::NmkGrantResult) -> Self {
+        use crate::nmk_model::{NmkGrantOutcome, NmkGrantRevoke};
+        // A bare N ID keeps a space before the Chinese that follows; "（…）" needs none.
+        let step = if result.spec_id.is_empty() {
+            format!("{} ", result.label)
+        } else {
+            format!("{}（{}）", result.label, result.spec_id)
+        };
+        let text = match &result.outcome {
+            NmkGrantOutcome::Submitted { change } => format!(
+                "[已提交] {step}已提交为 {change}（来自你的 start-steps）。你在等它的变更号（例如要答复的问题）就现在答复；否则不用回应。"
+            ),
+            NmkGrantOutcome::Withdrawn { why } => {
+                let why = match why {
+                    NmkGrantRevoke::StoppedByUser => "用户停止了它的 N",
+                    NmkGrantRevoke::StepCompleted => "它已勾选完成",
+                    NmkGrantRevoke::StepRemoved => "它已从规格里删除",
+                };
+                format!(
+                    "[未提交] {step}的提交授权已作废（{why}），你的 start-steps 不会再从它得到变更号。你在等它的变更号就告诉用户；要不要重新开始由用户决定。"
+                )
+            }
+        };
+        let key = format!("grant-result\u{1f}{}\u{1f}{}", result.step, result.at);
+        Self {
+            hash: xxhash_rust::xxh3::xxh3_64(key.as_bytes()),
+            ..Self::new(None, text)
+        }
+    }
+
     /// Build a recovery summary that is exempt from dedupe, e.g. one per gsdv restart.
     pub fn recovery(text: String) -> Self {
         Self {

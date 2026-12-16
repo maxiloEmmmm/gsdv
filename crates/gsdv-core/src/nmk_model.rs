@@ -906,6 +906,41 @@ pub struct NmkSubmitRevocation {
     pub why: NmkGrantRevoke,
 }
 
+/// What became of a submit permission an N granted (`start-steps`, also `--parts`), owed to
+/// that N until it was delivered: results go back to whoever started the work.
+/// Example: {step: "n-…-llllll", label: "Lima", spec_id: "root#p001/t001/llllll",
+/// outcome: Submitted {change: "c22"}, at: 1765400613000}.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NmkGrantResult {
+    /// The step N that held the permission.
+    pub step: String,
+    /// The step's title when the result came, or its N ID once the step left the spec.
+    pub label: String,
+    /// The step's graph ID, e.g. "root#p001/t001/llllll"; empty once the step left the spec.
+    pub spec_id: String,
+    /// What happened.
+    pub outcome: NmkGrantOutcome,
+    /// Unix milliseconds when it happened; with `step` it keys the one delivery.
+    pub at: u64,
+}
+
+/// The end of a granted start: the step's N submitted, or the permission was withdrawn first.
+/// Example: `Submitted { change: "c22" }`, `Withdrawn { why: StoppedByUser }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NmkGrantOutcome {
+    /// The step's development change was submitted under the permission.
+    Submitted {
+        /// The change, e.g. "c22".
+        change: String,
+    },
+    /// The permission was withdrawn before a submit; no change comes from that start.
+    Withdrawn {
+        /// Why.
+        why: NmkGrantRevoke,
+    },
+}
+
 /// An execution question from K to its manager, retained across provider restarts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NmkManagerQuestion {
@@ -1178,6 +1213,11 @@ pub struct NmkState {
     /// {why: stopped_by_user}; written only by the same three methods as `submit_grants`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     submit_revocations: BTreeMap<String, NmkSubmitRevocation>,
+    /// Results of the permissions an N granted, per granting N, until delivered to it, e.g.
+    /// n-…-t001 -> [Lima submitted c22]; pushed by `nmk_report_grant`, dropped once delivered
+    /// or once the granting node left the spec.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub grant_results: BTreeMap<String, Vec<NmkGrantResult>>,
     /// Nodes an N created and still owns, by graph ID, with that N (G14=b, O-65), e.g.
     /// "orbit-api#cmyr/qtqw" -> "n-ws", "orbit-api#085292" -> "n-orbit-api-cmyr-gy4g". The
     /// creator may hand the node over until it does or a change is submitted on the node or
@@ -1257,6 +1297,7 @@ impl Default for NmkState {
             handoffs: Default::default(),
             submit_grants: Default::default(),
             submit_revocations: Default::default(),
+            grant_results: Default::default(),
             created: Default::default(),
             delivered: Default::default(),
             unhealthy: Default::default(),

@@ -359,6 +359,8 @@ impl WorkspaceRuntime {
                 for entry in entries.iter().filter(|entry| entry.dedupe) {
                     state.remember_delivery(agent, entry.hash);
                 }
+                // A delivered grant result leaves the ledger (no mark shows it).
+                nmk_digest::drop_delivered_grant_results(state, agent);
                 // A delivered handoff leaves the ledger and its 「交接」 mark goes away.
                 if nmk_digest::drop_delivered_handoffs(state, agent) {
                     self.mark_nmk_topology_dirty(index);
