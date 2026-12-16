@@ -104,6 +104,19 @@ impl WorkspaceRuntime {
                 self.push_toast(reason, ToastLevel::Error);
             }
         }
+        // The reply list says how long each item has waited in whole minutes: the tick that
+        // crosses a minute repaints it (stateless; a late tick at worst skips one minute).
+        let now = crate::file_sink::now_ms();
+        let step = nmk_guard::tick_interval().as_millis() as u64;
+        if now / 60_000 != now.saturating_sub(step) / 60_000
+            && self.slots.iter().any(|slot| {
+                crate::nmk_replies::awaiting_user(&slot.data.nmk)
+                    .next()
+                    .is_some()
+            })
+        {
+            self.mark_render_dirty();
+        }
         for index in 0..self.slots.len() {
             let path = self.slots[index].data.path.clone();
             if self.nmk_view(&path).is_none() {

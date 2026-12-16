@@ -152,7 +152,7 @@ end
 # Whether a screen line is the reply-list row of `label` (its title cell, then its count).
 # Example: reply_row?("Foxtrot          3│…", 'Foxtrot') -> true.
 def reply_row?(line, label)
-  line.split('│').any? { |cell| (title = cell.strip.sub(/\s+\d+\z/, '')) != cell.strip && title == label }
+  line.split('│').any? { |cell| (title = cell.strip.sub(/\s+\d+\z/, '').sub(/\s+(?:waited|已等) .*\z/, '')) != cell.strip && title == label }
 end
 
 # Open an N's reply pane from the reply list and wait until the pane shows `text`.

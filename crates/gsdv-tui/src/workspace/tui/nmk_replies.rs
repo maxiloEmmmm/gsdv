@@ -22,10 +22,12 @@ pub(super) struct ReplyTabs {
     hits: Vec<String>,
     /// Painted [Continue] controls of tabs led by a block item: (rect, change, item ID).
     pub(super) resume: Vec<(TuiRect, String, u64)>,
-    /// Painted title rows of the visible tabs and the full path a hover shows, present only
-    /// when the title is abbreviated or cut, e.g. (row, Some("a / p / t / s")).
-    titles: Vec<(TuiRect, Option<String>)>,
-    /// Index into `titles` of the title under the pointer that shows its full path.
+    /// Painted rows of the visible tabs and the text a hover shows: a title row's full path,
+    /// present only when the title is abbreviated or cut, e.g. (row, Some("a / p / t / s")); a
+    /// detail row's items, each with how long it has waited and the whole list of what waits on
+    /// it, e.g. (row, Some("d42  … · 已等 3 分钟 · d42 → 挡住 c2、c11、c13")).
+    tips: Vec<(TuiRect, Option<String>)>,
+    /// Index into `tips` of the row under the pointer whose tip is shown.
     hover: Option<usize>,
 }
 
@@ -176,7 +178,9 @@ pub(super) fn draw_drafts(
 impl ReplyTabs {
     /// Paint the full-width split, its tabs and the full-width divider on the last row that
     /// parts them from the manager tabs below; startup progress replaces the title while it
-    /// runs. Example: a 12-row area -> rule, title, four Ns (two rows each), divider.
+    /// runs. A tab's title row ends with how long its oldest item has waited and its count; its
+    /// detail row ends with what waits on its items. Example: a 12-row area -> rule, title, four
+    /// Ns (two rows each: "Alpha … 已等 10 小时  2", "d42  … d42 → 挡住 c2、c11"), divider.
     pub(super) fn draw(
         &mut self,
         frame: &mut [RenderLine],
@@ -192,7 +196,8 @@ impl ReplyTabs {
         self.count = tabs.len();
         self.hits.clear();
         self.resume.clear();
-        self.titles.clear();
+        self.tips.clear();
+        let now = gsdv_core::file_sink::now_ms();
         let shorts = gsdv_core::nmk_replies::short_titles(tabs, language);
         let page = usize::from(self.rect.height.saturating_sub(1)) / 2;
         self.offset = self.offset.min(self.count.saturating_sub(page));
@@ -231,12 +236,35 @@ impl ReplyTabs {
             let count = tab.count.to_string();
             let count_width = count.len() as u16;
             termframe::frame::fill(frame, line, termframe::Style::new().bg(bg));
-            let title = TuiRect::new(line.x, line.y, width.saturating_sub(count_width + 1), 1);
+            // The oldest item's age sits left of the count when the title leaves room for it.
+            let waited = tab.waited(language, now).unwrap_or_default();
+            let waited_width = termframe::text::display_width(&waited) as u16;
+            let waited_width = if waited_width > 0 && width >= count_width + waited_width + 12 {
+                waited_width + 2
+            } else {
+                0
+            };
+            let title = TuiRect::new(
+                line.x,
+                line.y,
+                width.saturating_sub(count_width + 1 + waited_width),
+                1,
+            );
             let (name, cut) = tail_fit(&short.text, usize::from(title.width));
             draw_text(frame, title, &name, TEXT, bg);
             // An abbreviated or cut title shows its full path on hover.
             let tip = (short.abbreviated || cut).then(|| short.full.clone());
-            self.titles.push((title, tip));
+            self.tips.push((title, tip));
+            if waited_width > 0 {
+                let at = line.right().saturating_sub(count_width + waited_width);
+                draw_text(
+                    frame,
+                    TuiRect::new(at, line.y, waited_width - 1, 1),
+                    &waited,
+                    MUTED,
+                    bg,
+                );
+            }
             draw_text(
                 frame,
                 TuiRect::new(
@@ -257,13 +285,35 @@ impl ReplyTabs {
                 (text, size, change.to_owned(), id)
             });
             let reserved = button.as_ref().map_or(0, |(_, size, _, _)| size + 1);
-            draw_text(
-                frame,
-                TuiRect::new(detail.x, detail.y, width.saturating_sub(reserved), 1),
-                &tab.description(language),
-                MUTED,
-                bg,
+            // What waits on the items: one short segment at the end of the row with as many
+            // IDs (two, one, none) as fit in three fifths of it, so the description stays
+            // readable; the hover lists everything.
+            let room = width.saturating_sub(reserved);
+            let blocks = [2, 1, 0]
+                .into_iter()
+                .filter_map(|shown| tab.blocks(language, shown))
+                .find(|text| termframe::text::display_width(text) <= usize::from(room) * 3 / 5)
+                .unwrap_or_default();
+            let blocks_width = termframe::text::display_width(&blocks) as u16;
+            if blocks_width > 0 {
+                let at = detail.x + room - blocks_width;
+                draw_text(
+                    frame,
+                    TuiRect::new(at, detail.y, blocks_width, 1),
+                    &blocks,
+                    GOLD,
+                    bg,
+                );
+            }
+            let text = TuiRect::new(
+                detail.x,
+                detail.y,
+                room.saturating_sub(blocks_width + u16::from(blocks_width > 0) * 2),
+                1,
             );
+            draw_text(frame, text, &tab.description(language), MUTED, bg);
+            self.tips
+                .push((text, Some(tab.tip(language, now).join("\n"))));
             if let Some((text, size, change, id)) = button
                 && width > size
             {
@@ -282,12 +332,13 @@ impl ReplyTabs {
         self.hits.get(usize::from(index) / 2).map(String::as_str)
     }
 
-    /// Track the title under the pointer whose full path a tip shows; None means the pointer
-    /// left the NMK view. Returns true when the tip changes and needs a repaint. Example:
-    /// moving onto "a / … / s" -> true, moving along the same row -> false.
+    /// Track the row under the pointer whose tip is shown (a cut title's full path, a detail
+    /// row's items); None means the pointer left the NMK view. Returns true when the tip
+    /// changes and needs a repaint. Example: moving onto "a / … / s" -> true, moving along the
+    /// same row -> false.
     pub(super) fn hover_at(&mut self, pointer: Option<(u16, u16)>) -> bool {
         let hover = pointer.and_then(|(x, y)| {
-            self.titles
+            self.tips
                 .iter()
                 .position(|(rect, tip)| tip.is_some() && rect.contains(x, y))
         });
@@ -296,19 +347,27 @@ impl ReplyTabs {
         changed
     }
 
-    /// Paint the hovered title's full path in a bordered box below its row (above when there
-    /// is no room), over everything in `bounds`, wrapped to fit its width. Example: hovering
-    /// "a / … / s" -> "┌──…┐ / │ a / p / t / s │ / └──…┘".
+    /// Paint the hovered row's tip in a bordered box below its row (above when there is no
+    /// room), over everything in `bounds`, each of its lines wrapped to fit its width.
+    /// Example: hovering "a / … / s" -> "┌──…┐ / │ a / p / t / s │ / └──…┘".
     pub(super) fn draw_tip(&self, frame: &mut [RenderLine], bounds: TuiRect) {
-        let Some((row, Some(full))) = self.hover.and_then(|index| self.titles.get(index)) else {
+        let Some((row, Some(full))) = self.hover.and_then(|index| self.tips.get(index)) else {
             return;
         };
         if bounds.width < 5 || bounds.height < 3 {
             return;
         }
         // Border and one blank column on each side.
-        let width = (termframe::text::display_width(full) as u16 + 4).min(bounds.width);
-        let lines = termframe::markdown::wrap_display_text(full, width - 4);
+        let widest = full
+            .lines()
+            .map(termframe::text::display_width)
+            .max()
+            .unwrap_or_default();
+        let width = (widest as u16 + 4).min(bounds.width);
+        let lines: Vec<String> = full
+            .lines()
+            .flat_map(|line| termframe::markdown::wrap_display_text(line, width - 4))
+            .collect();
         let height = (lines.len() as u16 + 2).min(bounds.height);
         let y = if row.bottom() + height <= bounds.bottom() {
             row.bottom()

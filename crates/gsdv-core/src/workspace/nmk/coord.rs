@@ -114,7 +114,7 @@ pub struct WorkspaceSummary {
     pub unresolved: usize,
     /// Repository names used by more than one repository, with their paths.
     pub collisions: Vec<(String, Vec<PathBuf>)>,
-    /// Handoffs still waiting for their N.
+    /// Handoffs still awaiting the user in their N.
     pub handoffs: usize,
 }
 

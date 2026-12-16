@@ -208,7 +208,8 @@ end
 # 下拉里名字为 name 的一行：左栏（第一个 │ 之前）以 name 开头。示例：option_row?("orbit-api Handoff  │…", 'orbit-api') -> true。
 def option_row?(line, name)
   left = line.split('│', 2).first.to_s
-  left.lstrip.start_with?(name) && !left.include?('▾')
+  # A reply-list title row (name, age, count) is not an option.
+  left.lstrip.start_with?(name) && !left.include?('▾') && !left.rstrip.match?(/\s\d+\z/)
 end
 
 # 打开顶栏第 nth 个下拉，返回以 name 开头的那一行（带标记），再点它关闭下拉。
@@ -370,7 +371,7 @@ end
 # 「Awaiting reply」列表里某个节点的标题行：节点名，同名时前面带区分它的上级（`仓库 / … / 节点`），
 # 放不下时只留结尾（`…节点`），后面是计数。示例：reply_tab?("orbit-web / … / 收藏排序   2│…", '收藏排序') -> true。
 def reply_tab?(line, node)
-  title = line.split('│', 2).first.to_s.sub(/\s+\d+\s*\z/, '')
+  title = line.split('│', 2).first.to_s.sub(/\s+\d+\s*\z/, '').sub(/\s+(?:waited|已等) .*\z/, '')
   title == node || title.end_with?(" / #{node}") || (title.start_with?('…') && node.end_with?(title.delete_prefix('…')))
 end
 
@@ -1170,11 +1171,12 @@ begin
     rejected(task, 'handoff is for the workspace N', 'handoff', step3, '再交一次')
     pick_repo('delta')
     browse('rwtask')
-    node_menu('Delta 三', 'Start agent')
+    # The handoff awaits the user in the step N, which is not running: gsdv starts it to prepare.
     step3_n = handed['node']
     note = received(step3_n, "[交接 from #{task_n}]")
-    fail("handoff note #{note}") unless note.include?('This is a handoff, not a decision') && note.include?('第八轮拆出的第三步')
+    fail("handoff note #{note}") unless note.start_with?('[NMK prepare]') && note.include?('This is a handoff, not a decision') && note.include?('第八轮拆出的第三步')
     fail('the handoff became a decision') if (registry['decisions'] || {}).values.any? { |d| d['source_n'] == step3_n }
+    fail('the delivered handoff left the ledger before the user\'s done') if registry.dig('handoffs', step3_n).to_a.empty?
     back.call
     puts "PASS O-65: the task N hands over the step it just added (#{step3}); another N may not; after the handoff it is the step N's"
 
@@ -1916,6 +1918,8 @@ begin
   # 7. 工作区 N。
   node_menu('Workspace mrws', 'Start agent')
   nws = identity('n-ws')
+  # The fixture appends its session right after it writes its identity.
+  until_true('n-ws session not recorded') { File.size?(prefix('n-ws') + '.sessions') }
   # O-40 / O-43：当前 provider 下没有会话、frank 下有：新会话的 developer_instructions 告诉它旧 thread 与 rollout。
   first = JSON.parse(File.readlines(prefix('n-ws') + '.sessions').last)
   fail("n-ws resumed a thread it does not have on this provider: #{first}") if first['resumed']
@@ -1949,6 +1953,9 @@ begin
   rejected(nws, '无法确定默认分支', 'spec', 'add-task', 'orbit-worker#putf', '--name', 'daily', '--file', body)
 
   # O-06：交接已有的 orbit-worker 仓库节点（顶栏显示 Handoff 与 No default branch），送达前撤回。
+  # gsdv starts the handed-over N to prepare; it hangs before connecting, so the note waits.
+  worker_hang = File.join(@log, 'hang-n-' + File.basename(Dir.glob(File.join(worker_repo, 'gsdv-spec', '*.root.md')).first, '.root.md'))
+  File.write(worker_hang, '')
   handed = cli(nws, 'handoff', 'orbit-worker', '请和用户定默认分支。')
   worker_n = handed.fetch('node')
   # The reply names the node by its readable path (repo name, no `repos/`-style prefix).
@@ -1963,11 +1970,14 @@ begin
   withdrawn = cli(nws, 'handoff', '--withdraw', 'orbit-worker')
   fail("withdraw #{withdrawn}") unless withdrawn['withdrawn'] == 1
   until_true('withdrawn handoff stayed in the ledger') { registry.dig('handoffs', worker_n).to_a.empty? }
+  File.delete(worker_hang)
   until_true('handoff mark stayed') { screen.lines.none? { |l| l.include?('[ ▤ ] orbit-worker') && l.include?('Handoff') } }
   puts 'PASS O-06: handing over an existing repository node marks its top bar title; handoff --withdraw removes it before delivery'
 
   # O-19：交接给 orbit-api 的 fav-delete task（N 未打开），仓库目录切到没有它的 release/1.0，切视图、重新扫描：
   # 需求树读规格检出，交接仍在；仓库目录不被写。
+  daux_hang = File.join(@log, 'hang-n-daux')
+  File.write(daux_hang, '')
   handed = cli(nws, 'handoff', 'orbit-api#cmyr/daux', '协同 task 的契约请和用户再确认一次。')
   daux_n = handed.fetch('node')
   git(api, 'switch', '-q', 'release/1.0')
@@ -1982,7 +1992,9 @@ begin
   fail('handoff dropped in the journal') if journal.any? { |row| row['ev'] == 'handoff' && row['dropped'] }
   clean_repo!(api)
   git(api, 'switch', '-q', 'main')
-  cli(nws, 'handoff', '--withdraw', 'orbit-api#cmyr/daux')
+  withdrawn = cli(nws, 'handoff', '--withdraw', 'orbit-api#cmyr/daux')
+  fail("daux withdraw #{withdrawn}") unless withdrawn['withdrawn'] == 1
+  File.delete(daux_hang)
   puts 'PASS O-19: with orbit-api on release/1.0, a view switch and a rescan keep the handoff (tree from the spec checkout); the directory stays clean'
 
   # O-03：工作区 N 给 orbit-worker 的 root.md 加 `目标分支：main`：提交直接进 main，之后规格分支即 main。
@@ -2064,12 +2076,13 @@ begin
   pick_repo('orbit-deploy')
   pick(1, 'ops') unless screen.include?('>_ ops▾')
   until_true('ops project not selected') { screen.include?('>_ ops▾') }
-  node_menu('rollout', 'Start agent')
+  # The handoff awaits the user in the task N, which is not running: gsdv starts it to prepare.
   identity(task_n)
   received(task_n, '[交接 from n-ws] 先和用户确认放量比例。')
   fail("created-node handoff wording: #{digests(task_n).first}") unless digests(task_n).first.include?('created your node')
   fail("handoff not in the first digest: #{digests(task_n).first}") unless digests(task_n).first.include?('[交接 from n-ws]')
-  until_true('delivered handoff stayed in the ledger') { registry.dig('handoffs', task_n).to_a.empty? }
+  fail('the delivered handoff left the ledger before the user\'s done') if registry.dig('handoffs', task_n).to_a.empty?
+  until_true('sessions of the rollout N') { File.size?(prefix(task_n) + '.sessions') }
   sessions = File.readlines(prefix(task_n) + '.sessions').size
   node_menu('rollout', 'Stop agent')
   until_true('rollout N not stopped') { registry.dig('agent_configs', task_n, 'stopped') }

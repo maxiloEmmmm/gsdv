@@ -272,7 +272,7 @@ pub struct Node {
     pub hidden: usize,
     /// Coordination badge of a node with direct parts, e.g. 协同 1/2 · 阻塞 1.
     pub coord: Option<Coord>,
-    /// A handoff from the workspace N waits for this node's N (「交接」).
+    /// A handoff to this node awaits the user's `done` in its N (「交接」).
     pub handoff: bool,
     /// A step whose N holds an unused development submit permission (「已授权 · 待提交」, O-46).
     pub granted: bool,
