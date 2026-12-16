@@ -683,6 +683,7 @@ impl WorkspaceRuntime {
         {
             self.nmk_drop_stale_handoffs(index);
             self.nmk_drop_stale_grants(index);
+            self.nmk_drop_stale_grant_results(index);
             // Spec commands that created a node answer once it is loaded (O-56).
             self.nmk_release_spec_replies(path);
             // A `done` waiting for its spec write to be loaded goes on (its amend's plan
@@ -739,7 +740,7 @@ impl WorkspaceRuntime {
     /// such a repository can say a node is gone; one read from its directory (no spec branch
     /// yet) may simply sit on another branch (O-19).
     /// Example: n-api-…-k3f9aa after its step was deleted on the spec branch -> [it].
-    fn nmk_gone_nodes<'a>(
+    pub(in crate::workspace::nmk) fn nmk_gone_nodes<'a>(
         &self,
         index: usize,
         ids: impl IntoIterator<Item = &'a String>,

@@ -45,6 +45,11 @@
 # ws      The unattended workspace N drafts add-task, add-step into that new task, a handoff of
 #         the new step and its answer; one done runs them in order under the drafted IDs and
 #         the new step's N receives the handoff.
+# grants  Results go back to whoever started the work: an unattended task N with a pending
+#         question drafts start-steps; the done receipt says what it did with each step; a
+#         step that submits tells the task N its change once ([已提交] … 已提交为 c…), online,
+#         or (a gsdv restart before delivery) from the backlog of a prepare start the result
+#         triggers because the task N has items awaiting the user.
 # Example: sh tests/e2e/third_party/nmk_n_prestart.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -127,6 +132,19 @@ def received(id, text, skip = 0, seconds = 40)
   until_true("#{id} never received #{text.inspect}; got #{digests(id).inspect}", seconds) do
     digests(id).drop(skip).find { |digest| digest.include?(text) }
   end
+end
+
+# Like `received`, but nil when no such digest came within `seconds` (a check that records
+# what is missing instead of stopping). Example: received_within(task, '[已提交] Lima（') -> nil.
+def received_within(id, text, skip = 0, seconds = 20)
+  Timeout.timeout(seconds) { loop { found = digests(id).drop(skip).find { |digest| digest.include?(text) }; return found if found; sleep 0.1 } }
+rescue Timeout::Error
+  nil
+end
+
+# How many digests of an agent contain text. Example: count_of(task, '[已提交] Mike（') -> 1.
+def count_of(id, text)
+  digests(id).count { |digest| digest.include?(text) }
 end
 
 # Run `gsdv nmk` as an agent. Example: cli(m1, 'escalate', 'c1', 'Which?').
@@ -295,13 +313,17 @@ def launch(env)
   tmux('new-session', '-d', '-x', '180', '-y', '60', '-c', @workspace, '-s', 'np', "exec #{command}")
   shown('[Ctrl+Q]')
   sleep 1
-  tmux('send-keys', '-t', 'np:0.0', 'F8') unless screen.include?('Charlie')
+  # F8 opens the NMK view unless it came back open (its tree may sit on another task).
+  tmux('send-keys', '-t', 'np:0.0', 'F8') unless screen.include?('Charlie') || screen.include?('[NMK Settings]')
   tmux('send-keys', '-t', 'np:0.0', 'Home')
   3.times do
     break if screen.include?('Kilo')
     tmux('send-keys', '-t', 'np:0.0', 'Right')
     sleep 0.3
   end
+  # The selection may come back on another task (row ws added one): select the flow task.
+  y = screen.lines.index { |line| line.match?(/^flow >_/) }
+  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;2;#{y + 1}M\e[<0;2;#{y + 1}m") if y && !screen.include?('Kilo')
   shown('Kilo')
 end
 
@@ -592,8 +614,13 @@ begin
   abort "FAIL order spec #{spec_at} has #{has_at} amend #{amend_at} done #{done_at}" unless spec_at < has_at && has_at < amend_at && amend_at < done_at
   abort "FAIL the has verdict names another commit: #{ran[has_at]}" unless ran[has_at]['commit'] == ran[spec_at]['commit']
   puts "PASS load: with a load held, done stops after the spec commit (verdicts #{verdicts.map { |i| ran[i]['verdict'] }.join(' → ')}); the amend runs only after a load has #{ran[spec_at]['commit'][0, 8]}"
-  abort "FAIL done items #{row['items']}" unless row['items'] == labels.map { |label| "已发出 #{label}" } && row['kept'].empty?
   commit = ran[spec_at]['commit']
+  # Each item says what its command did: the spec commit, the request's decision.
+  asked = ran.find { |r| r['ev'] == 'request' && r['agent'] == foxtrot } or abort "FAIL no request by done: #{ran}"
+  expected = labels.map { |label| "已发出 #{label}" }
+  expected[0] += " → #{commit[0, 8]}"
+  expected[4] += " → #{asked['decision']}"
+  abort "FAIL done items #{row['items']}, expected #{expected}" unless row['items'] == expected && row['kept'].empty?
   until_true("Foxtrot drafts left #{registry.dig('drafts', foxtrot)}") { registry.dig('drafts', foxtrot).to_a.empty? }
   until_true('answers not sent') { registry.dig('decisions', local, 'answer') == '用户没说' && registry.dig('decisions', decisions[foxtrot], 'answer') == '草稿：建议取 30 秒' }
   until_true("c4 amendments #{registry.dig('changes', 'c4', 'amendments')}") { registry.dig('changes', 'c4', 'amendments') == ['Foxtrot 的补充'] }
@@ -800,6 +827,92 @@ begin
 
   abort "FAIL more than three preparing after the restart:#{journal.drop(rows).select { |r| r['ev'] == 'prepare' }}" unless most_preparing(rows) <= 3
   puts 'PASS cap: never more than three Ns preparing after the restart (journal replay)'
+
+  # grants: results go back to whoever started the work. Two new steps, Lima and Mike. After a
+  # restart Alpha asks the task N a question it can only answer once they submitted; the
+  # unattended task N prepares and drafts start-steps; the user's one done runs it and the
+  # receipt says what start-steps did with each step. Lima submits while the task N runs: one
+  # [已提交] at once. Mike submits while the task N is not running: the result wakes it (it has
+  # items awaiting the user), its start fails; after another restart its prepare digest carries
+  # Mike's result from the backlog, once.
+  missed = []
+  lima_n, mike_n = "#{task}-llllll", "#{task}-mmmmmm"
+  File.write(task_doc, File.read(task_doc) + "\n" + section.('llllll', 'Lima') + "\n" + section.('mmmmmm', 'Mike'))
+  git(@workspace, 'commit', '-q', '-am', 'add Lima and Mike')
+  quit
+  from = journal.size
+  launch(env)
+  shown('Mike')
+  node_menu('Alpha', 'Start agent')
+  a = identity(alpha, a.fetch('GSDV_NMK_TOKEN'))
+  # The user talks to Alpha, so its request goes out at once.
+  open_node('Alpha')
+  say(alpha, '看看')
+  tmux('send-keys', '-t', 'np:0.0', 'F7')
+  until_true('the terminal did not close') { !screen.include?('[F7 Back]') }
+  ask = cli(a, 'request', task, 'Lima 与 Mike 的变更号是多少？').fetch('decision_id')
+  until_true('the task N was not prepared for the question') { started(from).include?(task) }
+  digest = received(task, ask)
+  abort "FAIL the task N's digest lacks the prepare note: #{digest}" unless digest.start_with?('[NMK prepare]')
+  steps_draft = drafted!(task, ['start-steps'], 'start-steps')
+  abort "FAIL start-steps draft #{steps_draft}" unless steps_draft['draft'] == '开始本 task 的全部未完成 step'
+  open_reply('flow', 'Pending · type done to send')
+  seen = digests(task).size
+  row = type_done(task)
+  item = row['items'].first.to_s
+  # Every other step of the task already has its development change: Charlie c1, Alpha c10 ….
+  outcome = '已发出 开始本 task 的全部未完成 step → 启动 12 个 step：已排队 Lima、Mike；已有变更 '
+  missed << "done items #{row['items']}" unless row['items'].size == 1 && item.start_with?(outcome) && item.include?('Charlie（c1）') && item.include?('Alpha（c10）')
+  receipt = received(task, '[NMK done]', seen)
+  missed << "done receipt #{receipt}" unless receipt.include?(outcome)
+  puts "PASS grants: the done receipt lists the start-steps outcome: #{item}" if missed.empty?
+  tmux('send-keys', '-t', 'np:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
+  received(lima_n, '用户指令：提交开发')
+  received(mike_n, '用户指令：提交开发')
+  lima_change = cli(identity(lima_n), 'submit', 'development', 'Lima 的工作').fetch('change_id')
+  lima_note = "[已提交] Lima（"
+  got = received_within(task, lima_note)
+  if got.nil?
+    missed << "the running task N got no #{lima_note}… after #{lima_change}: #{digests(task).last}"
+  elsif !got.include?("已提交为 #{lima_change}（来自你的 start-steps）")
+    missed << "Lima's result names no #{lima_change}: #{got}"
+  else
+    puts "PASS grants: the running task N got #{got.lines.find { |line| line.include?(lima_note) }.strip}"
+  end
+
+  # Mike submits while the task N is not running and cannot start.
+  old_mike = identity(mike_n).fetch('GSDV_NMK_TOKEN')
+  failing = File.join(@log, 'fail-start-t001')
+  publish_trigger(failing, 'account/read failed: fixture start failure')
+  quit
+  from = journal.size
+  launch(env)
+  open_node('Mike')
+  mike = identity(mike_n, old_mike)
+  sleep 1
+  abort "FAIL the task N was prepared with nothing new: #{prepares(from, task)}" if started(from).include?(task)
+  mike_change = cli(mike, 'submit', 'development', 'Mike 的工作').fetch('change_id')
+  tmux('send-keys', '-t', 'np:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
+  woken = (Timeout.timeout(20) { sleep 0.1 until started(from).include?(task); true } rescue false)
+  missed << "Mike's result (#{mike_change}) did not wake the task N with items awaiting the user" unless woken
+  until_true('the failed start was not reported') { journal.drop(from).any? { |r| r['ev'] == 'not_ready' && r['agent'] == task } } if woken
+  abort "FAIL a failed start delivered Mike's result: #{digests(task).last}" if count_of(task, '[已提交] Mike（').positive?
+  File.delete(failing)
+  quit
+  from = journal.size
+  launch(env)
+  mike_note = '[已提交] Mike（'
+  got = received_within(task, mike_note)
+  if got.nil?
+    missed << "the task N got no #{mike_note}… after the restart: #{digests(task).last}"
+  else
+    missed << "the backlog digest #{got}" unless got.start_with?('[NMK prepare]') && got.include?("已提交为 #{mike_change}（来自你的 start-steps）")
+    sleep 2
+    counts = [count_of(task, lima_note), count_of(task, mike_note)]
+    missed << "results delivered #{counts} times (Lima, Mike)" unless counts == [1, 1]
+    puts "PASS grants: after a restart the task N prepared and its backlog carried #{got.lines.find { |line| line.include?(mike_note) }.strip}, once" if counts == [1, 1]
+  end
+  abort "FAIL grants:\n#{missed.join("\n")}" unless missed.empty?
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   FileUtils.rm_rf(dir)

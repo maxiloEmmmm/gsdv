@@ -2,7 +2,10 @@
 //! ([`crate::nmk_draft::in_order`]): discards, spec writes (each waits until a workflow load
 //! has it, so the plan an amend opens snapshots the new spec), plan changes, then messages and
 //! verdicts, each with the semantics of its command. A draft that fails stops the run: it and
-//! every later draft stay queued, and the N and the user are told which ran and which did not.
+//! every later draft stay queued, and the N and the user are told which ran and which did not,
+//! each draft that ran with what its command did ([`outcome`]).
+mod outcome;
+
 use super::draft::Action;
 use super::load_check::{self, LoadChecked, LoadVerdict, LoadWaiter, Loaded};
 use super::*;
@@ -35,7 +38,7 @@ enum Waiting {
 pub struct DoneRun {
     /// Drafts still to run, in run order, with the headline the user saw at the Enter.
     queue: VecDeque<(u64, String)>,
-    /// One line per finished item in run order, e.g. "已发出 改规格 Echo：…".
+    /// One line per finished item in run order, e.g. "已发出 改规格 Echo：… → 3f2a1b0c".
     results: Vec<String>,
     /// What the run waits for; None while it may go on.
     waiting: Option<Waiting>,
@@ -55,8 +58,8 @@ pub struct DoneStep {
 
 /// How running one draft went.
 enum Ran {
-    /// Finished now.
-    Now(Result<(), String>),
+    /// Finished now, with what its command did when that says more than its headline.
+    Now(Result<Option<String>, String>),
     /// Runs in the background; a [`DoneStep`] follows.
     Later,
 }
@@ -132,7 +135,7 @@ impl WorkspaceRuntime {
                 continue;
             };
             match self.nmk_run_draft(index, actor, id, draft.action) {
-                Ran::Now(Ok(())) => self.nmk_done_ran(index, actor, id, &label),
+                Ran::Now(Ok(outcome)) => self.nmk_done_ran(index, actor, id, &label, outcome),
                 Ran::Now(Err(error)) => {
                     self.nmk_done_failed(index, actor, &label, &error);
                     return;
@@ -152,12 +155,13 @@ impl WorkspaceRuntime {
 
     /// Run one draft with its command's semantics; the user's `done` is the authority a
     /// submit or start-steps otherwise needs from a user-started turn.
-    /// Example: Amend c4 -> Now(Ok); Spec -> the commit starts in the background -> Later.
+    /// Example: Amend c4 -> Now(Ok(None)); request -> Now(Ok(Some("d40"))); Spec -> the commit
+    /// starts in the background -> Later.
     fn nmk_run_draft(&mut self, index: usize, actor: &str, id: u64, action: Action) -> Ran {
         if let Err(error) = action.validate(&self.slots[index].data.nmk, actor) {
             return Ran::Now(Err(error));
         }
-        let ignore = |reply: crate::nmk_socket::Reply| reply.map(|_| ());
+        let ignore = |reply: crate::nmk_socket::Reply| reply.map(|_| None);
         Ran::Now(match action {
             Action::Review {
                 change,
@@ -165,14 +169,16 @@ impl WorkspaceRuntime {
                 feedback,
             } => self
                 .resolve_nmk_review(index, actor, &change, round, feedback.as_deref())
-                .map(|_| ()),
+                .map(|_| None),
             Action::Amend { change, text, .. } => {
                 ignore(self.nmk_amend(index, actor, &change, &text))
             }
-            Action::Answer { decision, text } => {
-                self.answer_nmk_decision(index, actor, &decision, &text)
-            }
-            Action::Request { node, text } => ignore(self.nmk_request(index, actor, &node, &text)),
+            Action::Answer { decision, text } => self
+                .answer_nmk_decision(index, actor, &decision, &text)
+                .map(|()| None),
+            Action::Request { node, text } => self
+                .nmk_request(index, actor, &node, &text)
+                .map(|reply| outcome::request(&reply)),
             Action::Notify { text, to } => {
                 ignore(self.nmk_notify_descendants(index, actor, &text, &to))
             }
@@ -185,7 +191,7 @@ impl WorkspaceRuntime {
             }
             Action::StartSteps { parts } => self
                 .nmk_start_task_steps(index, actor, actor, parts)
-                .map(|_| ()),
+                .map(|starts| Some(self.nmk_step_starts_line(index, &starts))),
             Action::Discard { target } => ignore(self.nmk_discard(index, actor, &target)),
             Action::Depend { decision, waits } => {
                 ignore(self.nmk_depend_decision(index, actor, &decision, &waits))
@@ -214,9 +220,9 @@ impl WorkspaceRuntime {
                 });
                 return Ran::Later;
             }
-            Action::Submit { kind, text } => {
-                ignore(self.nmk_submit(index, actor, kind, &text, true))
-            }
+            Action::Submit { kind, text } => self
+                .nmk_submit(index, actor, kind, &text, true)
+                .map(|reply| outcome::submit(&reply)),
             Action::Spec {
                 target,
                 edit,
@@ -265,6 +271,19 @@ impl WorkspaceRuntime {
                 return Ran::Later;
             }
         })
+    }
+
+    /// What `start-steps` did, one line naming each step by its title and a step at work by
+    /// its open change. Example: "启动 3 个 step：已排队 Lima、Mike；已有变更 Alpha（c10）".
+    fn nmk_step_starts_line(&self, index: usize, starts: &crate::nmk_canvas::StepStarts) -> String {
+        outcome::start_steps(
+            starts,
+            |id| {
+                self.nmk_requirement(index, id)
+                    .map_or_else(|| id.to_owned(), |node| node.label.clone())
+            },
+            |id| self.nmk_open_development(index, id).map(str::to_owned),
+        )
     }
 
     /// The sender a background step of `actor`'s `done` reports through.
@@ -322,18 +341,22 @@ impl WorkspaceRuntime {
             .get(&actor)
             .and_then(|rows| rows.iter().find(|row| row.id == draft))
             .map(|row| row.action.clone());
-        let outcome = result.and_then(|value| match action {
+        // What the command did, and the spec commit the later drafts wait for.
+        let ran = result.and_then(|value| match action {
             Some(Action::Submit { kind, text }) => self
                 .nmk_submit(index, &actor, kind, &text, true)
-                .map(|_| None),
-            _ => Ok(value["commit"].as_str().map(|commit| {
-                let repo = value["repo_rel"].as_str().unwrap_or_default();
-                (PathBuf::from(repo), commit.to_owned())
-            })),
+                .map(|reply| (outcome::submit(&reply), None)),
+            _ => Ok((
+                outcome::spec(&value),
+                value["commit"].as_str().map(|commit| {
+                    let repo = value["repo_rel"].as_str().unwrap_or_default();
+                    (PathBuf::from(repo), commit.to_owned())
+                }),
+            )),
         });
-        match outcome {
-            Ok(written) => {
-                self.nmk_done_ran(index, &actor, draft, &label);
+        match ran {
+            Ok((outcome, written)) => {
+                self.nmk_done_ran(index, &actor, draft, &label, outcome);
                 match written {
                     Some((repo, commit)) => {
                         if let Some(run) = self
@@ -523,9 +546,16 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Draft `id` ran: it leaves the queue and the receipt says so.
-    /// Example: amend c4 -> "已发出 修订 c4：…".
-    fn nmk_done_ran(&mut self, index: usize, actor: &str, id: u64, label: &str) {
+    /// Draft `id` ran: it leaves the queue and the receipt says so, with what its command did.
+    /// Example: amend c4 -> "已发出 修订 c4：…"; request -> "已发出 请求 flow 修改：… → d40".
+    fn nmk_done_ran(
+        &mut self,
+        index: usize,
+        actor: &str,
+        id: u64,
+        label: &str,
+        outcome: Option<String>,
+    ) {
         let state = &mut self.slots[index].data.nmk;
         if let Some(rows) = state.drafts.get_mut(actor) {
             rows.retain(|draft| draft.id != id);
@@ -539,7 +569,10 @@ impl WorkspaceRuntime {
             .nmk_view_mut(&path)
             .and_then(|view| view.done_runs.get_mut(actor))
         {
-            run.results.push(format!("已发出 {label}"));
+            run.results.push(match outcome {
+                Some(outcome) => format!("已发出 {label} → {outcome}"),
+                None => format!("已发出 {label}"),
+            });
         }
     }
 
@@ -558,7 +591,7 @@ impl WorkspaceRuntime {
 
     /// End `actor`'s run: journal `done` with what ran and what is still queued, toast it and
     /// tell the N (`[NMK done] …`).
-    /// Example: "[NMK done] 已发出 改规格 Echo：…。已发出 修订 c3：…。已发出 回答 d1：…（…）".
+    /// Example: "[NMK done] 已发出 改规格 Echo：… → 3f2a1b0c。已发出 修订 c3：…。已发出 回答 d1：…（…）".
     fn nmk_done_finish(&mut self, index: usize, actor: &str) {
         let path = self.slots[index].data.path.clone();
         let Some(run) = self

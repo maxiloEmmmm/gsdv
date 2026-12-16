@@ -611,9 +611,14 @@ def round7(tmp, binary)
     until_true('the used permission stayed') { !grants.call.key?(touch) }
     used = journal.find { |row| row['ev'] == 'submit_grant_used' && row['step'] == touch }
     abort "submit_grant_used #{used}" unless used && used['change'] == touch_change && used['by'] == task_n
+    # Results go back to whoever started the work: the task N hears the change number once.
+    touch_result = received(task_n, '[已提交] Touch（')
+    abort "Touch's result #{touch_result}" unless touch_result.include?("已提交为 #{touch_change}（来自你的 start-steps）")
     touch_before = owned.(touch)
     silent_draft.(identity(touch), 'submit', 'development', 'Second change')
     abort 'the used permission of Touch made another change' unless owned.(touch) == touch_before
+    # The result's digest was a gsdv turn of the task N: the user asks again in a turn of theirs.
+    user_submit_turn('navigation', task_n, prompt: '再开始全部')
     repeated = cli(tn, 'start-steps')
     abort "repeat queued duplicate work #{repeated}" unless repeated.fetch('queued').empty? &&
       repeated.fetch('active').sort == [touch, swipe, keyboard, mouse].sort
@@ -626,6 +631,9 @@ def round7(tmp, binary)
     until_true('Stop kept the permission') { !grants.call.key?(swipe) }
     revoked = journal.find { |row| row['ev'] == 'submit_grant_revoked' && row['step'] == swipe }
     abort "submit_grant_revoked #{revoked}" unless revoked && revoked['why'] == 'stopped by the user'
+    # The task N that started Swipe hears that no change will come from that start.
+    swipe_result = received(task_n, '[未提交] Swipe（')
+    abort "Swipe's withdrawal for the task N #{swipe_result}" unless swipe_result.include?('用户停止了它的 N')
     # O-51 (orbit 18:24:20 Stop, 21:40:02 submit on the resumed session): the ledger keeps the
     # withdrawal and the stopped N hears about it first thing when it starts again.
     revocation = registry.dig('submit_revocations', swipe)
@@ -688,6 +696,9 @@ def round7(tmp, binary)
     sleep 1.5
     abort "the withdrawn permission came with its withdrawal: #{digests(swipe).last}" unless count(swipe, request) == 2
     puts 'PASS O-62: a permission withdrawn before its N saw it is dropped; the restarted N gets only [提交授权已作废]'
+    # The user's own grants (tree menu) report to nobody; the task N's results came once each.
+    abort "task N results #{digests(task_n).grep(/\[(已|未)提交\]/)}" unless count(task_n, '[已提交] Touch（') == 1 && count(task_n, '[未提交] Swipe（') == 1
+    puts 'PASS results: the task N got [已提交] Touch（…）已提交为 c… and [未提交] Swipe（…）once each; the user-granted withdrawals told it nothing'
     node_menu('Shipped', 'Start agent')
     identity(shipped)
     node_menu('navigation', 'Stop completed Step agen')

@@ -366,6 +366,9 @@ impl WorkspaceRuntime {
                 for entry in entries.iter().filter(|entry| entry.dedupe) {
                     state.remember_delivery(agent, entry.hash);
                 }
+                // A delivered grant result leaves the ledger: it is news, not an item awaiting
+                // the user (a handoff stays until the user's done settles it).
+                nmk_digest::drop_delivered_grant_results(state, agent);
                 self.mark_workspace_store_dirty();
                 if more {
                     self.nmk_schedule_flush(path, agent);
