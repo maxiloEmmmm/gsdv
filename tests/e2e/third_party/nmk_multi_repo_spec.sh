@@ -166,8 +166,10 @@ begin
   abort 'beta checkout is not main' unless File.read(beta_doc).start_with?("# beta-one\n\n## [ ]aaaaa1 First")
   beta_dir = File.dirname(beta_doc, 4)
   abort "checkout holds more than gsdv-spec: #{Dir.children(beta_dir)}" unless Dir.children(beta_dir) == ['gsdv-spec']
-  head_file = Dir.glob(File.join(nmk_root, '*', 'spec', 'beta-*.head')).first
-  abort 'checkout head not recorded' unless head_file && File.read(head_file).strip == beta_main
+  # The head is recorded right after the checkout is written.
+  head_file = until_true('checkout head not recorded') do
+    Dir.glob(File.join(nmk_root, '*', 'spec', 'beta-*.head')).find { |f| File.read(f).strip == beta_main }
+  end
   abort 'repository config changed' unless File.read(File.join(beta, '.git', 'config')) == beta_config
   abort 'a worktree was registered' unless git(beta, 'worktree', 'list', '--porcelain').scan(/^worktree /).size == 1
   puts 'PASS spec checkouts follow main, hold only gsdv-spec, leave the repositories untouched'

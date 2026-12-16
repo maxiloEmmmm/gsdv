@@ -424,6 +424,8 @@ begin
   # bypass: the user opens the waiting task N.
   open_node('flow')
   until_true('the task N did not start') { journal.any? { |row| row['ev'] == 'start' && row['agent'] == task } }
+  # The prepare row is journaled right after the start row.
+  until_true('the task N has no prepare row') { prepares(0, task).any? }
   abort "FAIL task N rows #{prepares(0, task)}" unless prepares(0, task).map { |row| [row['state'], row['read']] } == [['opened', false]]
   digest = received(task, "request #{request}")
   abort "FAIL the task N opened but not talked to lacks the prepare note: #{digest}" unless digest.start_with?('[NMK prepare]')
