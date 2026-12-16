@@ -106,7 +106,7 @@ fn notify_nmk_activity(event: &str, payload: &Value) -> Result<()> {
         "Stop" | "SessionEnd" => Command::ClaudeActivity { busy: false },
         _ => return Ok(()),
     };
-    call(command)?;
+    call(command, None)?;
     Ok(())
 }
 

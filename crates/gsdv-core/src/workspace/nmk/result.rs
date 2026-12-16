@@ -87,6 +87,8 @@ pub enum Handled {
         named: String,
         /// Jobs of its spec drafts queued before it in the same repository, checked first.
         earlier: Vec<super::spec::Job>,
+        /// The N's checked `--for-user` text the draft carries.
+        for_user: String,
     },
     /// Verify the committed cases before creating a development change.
     Submit(super::spec::SubmitJob),

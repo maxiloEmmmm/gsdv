@@ -175,8 +175,9 @@ impl WorkspaceRuntime {
                 actor,
                 named,
                 earlier,
+                for_user,
             } => {
-                self.nmk_draft_spec(earlier, job, &actor, &named, journal, reply);
+                self.nmk_draft_spec(earlier, job, (&actor, for_user), &named, journal, reply);
                 return;
             }
             Handled::Check(path, begin) => {
@@ -215,6 +216,8 @@ impl WorkspaceRuntime {
             return self.spec_agent_command(req);
         }
         let actor = req.agent_id.as_str();
+        // `--for-user`: the N's words for the user, required by every command that drafts.
+        let for_user = req.for_user.as_deref();
         let index = self.nmk_validate_caller(&req.workspace, actor, &req.token)?;
         if !self.nmk_node_exists(index, actor) {
             return Err("The calling agent is no longer registered in this workspace".into());
@@ -252,14 +255,17 @@ impl WorkspaceRuntime {
         // take effect at once waits as a draft for the user's one `done`, like an answer.
         let command = match self.nmk_unattended_draft(index, actor, req.command)? {
             Ok(super::prepare::Deferred::Draft(action)) => {
-                return Ok(Handled::Now(self.nmk_draft(index, actor, action)));
+                return Ok(Handled::Now(self.nmk_draft(index, actor, action, for_user)));
             }
             Ok(super::prepare::Deferred::Spec(job, named, earlier)) => {
+                // Refused at once, before the spec branch is checked in the background.
+                let for_user = crate::nmk_draft_view::check_for_user(for_user)?;
                 return Ok(Handled::SpecDraft {
                     job,
-                    actor: req.agent_id,
+                    actor: req.agent_id.clone(),
                     named,
                     earlier,
+                    for_user,
                 });
             }
             Err(command) => command,
@@ -363,6 +369,7 @@ impl WorkspaceRuntime {
                         deliveries,
                         text,
                     },
+                    for_user,
                 )
             }
             Command::Accept { change_id, round } => {
@@ -375,6 +382,7 @@ impl WorkspaceRuntime {
                         round,
                         feedback: None,
                     },
+                    for_user,
                 )?;
                 // O-64: before the user accepts, say when the local target branch is behind its
                 // remote (last fetch), and fetch again.
@@ -398,6 +406,7 @@ impl WorkspaceRuntime {
                     round,
                     feedback: Some(feedback),
                 },
+                for_user,
             ),
             Command::Answer { id, text } => {
                 if self.slots[index]
@@ -417,7 +426,12 @@ impl WorkspaceRuntime {
                     self.answer_nmk_decision(index, actor, &id, &text)?;
                     Ok(json!({"decision_id":id, "answered":true}))
                 } else {
-                    self.nmk_draft(index, actor, Action::Answer { decision: id, text })
+                    self.nmk_draft(
+                        index,
+                        actor,
+                        Action::Answer { decision: id, text },
+                        for_user,
+                    )
                 }
             }
             Command::Dispatch {
