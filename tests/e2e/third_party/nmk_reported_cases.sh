@@ -5,7 +5,8 @@
 #
 # 现场：多仓库工作区。仓库 webapp（规格分支 release/1.0.0，没有 Makefile）的 step「打开页面」（c1，K k1）
 # 三个 case 全是实测；仓库 service（main，Makefile 里 Suite `backend` 声明并通过后端 case）的混合 step
-# 「回归」（c2，K k2：一个 Suite case + 两个实测 case）与没有验证段的 step「接口说明」（c3，K k3）。
+# 「回归」（c2，K k2：一个 Suite case + 两个实测 case）与没有验证段的 step「接口说明」（c3，K k3）；webapp 同一
+# task 里只有实测 case 的联调 step「联调验证」（c4，K k4）。
 #
 # 论证（每点打印 OBSERVED 与 PASS(FIXED)）：
 # 1. 全实测、无 Makefile：k1 报一个 failed -> 门槛 failed，原因回到 k1；不调用 make；自测 run -> missing。
@@ -20,6 +21,8 @@
 #    自动验收之后，同样的 result 是 duplicate，换了结论的 result 被拒（这份工作已结束）。
 # 10. `实测`后跟全角空格是实测 case；`实测数据统计 case`（紧跟文字）是普通 case，由 Suite 判。
 # 11. 全实测的 step 没有 Catalog，M 收到的 K 画像也给出「case 状态：3/3 已实现」。
+# 12. 没有代码的交付：k4 在测试机上验证、分支相对目标分支没有差异（merge empty），两个实测 case 都报 passed ->
+#     门槛通过，自动验收；合入任务不压缩任何代码，只在规格分支上勾选 step（journal land landed），c4 不再在途。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_RC_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_reported_cases.sh [gsdv 二进制]
 set -eu
@@ -46,6 +49,8 @@ REASON = '两个入口各开了一个窗口'
 RECHECK = '复核时发现列表没有立即刷新'
 # 第 10 点 k2 对全角空格实测 case 的说明（Suite 判的话说明是空的）。
 FULL_WIDTH_NOTE = '全角空格的实测 case 已验证'
+# 「联调验证」的两个实测 case。
+JOINT_CASES = %w[jtrg01/lk01 jtrg01/lk02].freeze
 
 # 每一点修复后的期望。键是各点观察到的事实；注释写修复前的行为。
 # 示例：FIXED[:p1][:verdict] -> 'failed'（K 报告的 failed 挡住交付）。
@@ -94,6 +99,10 @@ FIXED = {
   p10: {full_width_reported: ['passed', FULL_WIDTH_NOTE], no_space_rejected: true, no_space_by_suite: ['passed', '']},
   # 11. 修复前：没有缓存的 Catalog 时整项「未知」。现在：实测 case 总算已实现，全实测不需要 Catalog。
   p11: {case_status: 'case 状态：3/3 已实现'},
+  # 12. 修复前：没有可压缩的代码时验收后不进合入队列，勾选只在合入任务里做 -> step 永远是 [ ]，c4 停在已验收
+  #     未合入，M 因 no open change 停下。现在：零交付的合入任务只勾选：规格分支上 [x]，land 行 landed，c4 已合入。
+  p12: {gate: 'queued', verdict: 'passed', merge: 'empty', auto_accept: true, landed: true,
+        land: 'landed', ticked: true, still_landing: false},
 }.freeze
 
 # 打印屏幕并结束（NMK_RC_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
@@ -427,7 +436,7 @@ begin
   # gsdv 以用户身份提交合入：测试 HOME 的全局 git 配置要有身份。
   File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = RC Fixture\n\temail = rc@example.test\n")
 
-  # webapp：没有 Makefile。「打开页面」三个实测 case。
+  # webapp：没有 Makefile。「打开页面」三个实测 case；联调 step「联调验证」只有实测 case，K 在测试机上验证、不改代码。
   pages = <<~MD
     # pages
 
@@ -443,6 +452,15 @@ begin
     两个入口同时打开时只有一个窗口。
     #### 实测 刷新保持 case {#rf03}
     刷新后页面保持上次的筛选条件。
+
+    ## [ ]jtrg01 联调验证
+    在测试机上联调整条链路。
+
+    ### 需要验证如下
+    #### 实测 链路联通 case {#lk01}
+    测试机上从入口到后端的整条链路联通。
+    #### 实测 数据一致 case {#lk02}
+    联调后两端的数据一致。
 
   MD
   make_repo(File.join(@workspace, 'webapp'), 'r001', 'release/1.0.0', 'p001.web', {'t001.task-pages.md' => pages}, nil)
@@ -496,7 +514,8 @@ begin
   changes = []
   [['webapp', 'pgop01', '打开页面', '打开页面：从入口打开页面'],
    ['service', 'd5f1f4', '回归', '回归：接口与界面'],
-   ['service', 'apdc01', '接口说明', '接口说明：补充接口文档']].each do |repo, id, title, text|
+   ['service', 'apdc01', '接口说明', '接口说明：补充接口文档'],
+   ['webapp', 'jtrg01', '联调验证', '联调验证：测试机上联调']].each do |repo, id, title, text|
     select_repo(repo)
     row_menu(title, 'Start agent')
     sources[id] = agent_ending(id).fetch('GSDV_AGENT_ID')
@@ -507,10 +526,10 @@ begin
     end
     changes << submit_in_turn(id, title, text)
   end
-  fail("change IDs #{changes}") unless changes == %w[c1 c2 c3]
+  fail("change IDs #{changes}") unless changes == %w[c1 c2 c3 c4]
   m1 = identity('m1')
-  ks = %w[c1 c2 c3].to_h { |change| [change, cli(m1, 'dispatch', change, "实现 #{change}", '--plan', '0', '--new').fetch('worker_id')] }
-  fail("workers #{ks}") unless ks == {'c1' => 'k1', 'c2' => 'k2', 'c3' => 'k3'}
+  ks = %w[c1 c2 c3 c4].to_h { |change| [change, cli(m1, 'dispatch', change, "实现 #{change}", '--plan', '0', '--new').fetch('worker_id')] }
+  fail("workers #{ks}") unless ks == {'c1' => 'k1', 'c2' => 'k2', 'c3' => 'k3', 'c4' => 'k4'}
   ks.each { |change, k| received(k, "assignment #{change} plan 0") }
   k = ks.transform_values { |id| identity(id) }
   page_n = sources['pgop01']
@@ -644,6 +663,19 @@ begin
         ["first submit (no verification section): #{@apdc01_refused.to_json}",
          "result reply: #{reply.to_json}", "journal: #{row.to_json}", "assessment: #{last['assessment'].to_json}",
          "k3 digest: #{told.strip}"])
+
+  # 12. 联调 step：k4 不提交任何代码，两个实测 case 都报 passed。
+  reply, row, = gate(k['c4'], 'c4', JOINT_CASES.map { |c| "#{c}=passed" })
+  accepted, landed = auto_landed('c4')
+  merge = journal.find { |r| r['ev'] == 'merge' && r['change'] == 'c4' && r['agent'] == 'k4' }
+  land = journal.find { |r| r['ev'] == 'land' && r['change'] == 'c4' }
+  doc = git(File.join(@workspace, 'webapp'), 'show', 'release/1.0.0:gsdv-spec/ps/p001.web/t001.task-pages.md')
+  judge(:p12, {gate: reply['gate'], verdict: row['verdict'], merge: merge&.fetch('outcome'), auto_accept: accepted,
+               landed: landed, land: land&.fetch('outcome'), ticked: doc.include?('## [x]jtrg01'),
+               still_landing: registry['land_queue'].to_a.include?('c4')},
+        ["result reply: #{reply.to_json}", "journal suite: #{row.to_json}", "journal merge: #{merge.to_json}",
+         "journal land: #{land.to_json}", "c4 landed_at: #{registry.dig('changes', 'c4', 'landed_at').inspect}",
+         "release/1.0.0 t001: #{doc[/## \[.\]jtrg01[^\n]*/]}"])
 
   puts 'PASS all points match FIXED'
 ensure

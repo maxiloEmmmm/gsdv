@@ -1302,7 +1302,8 @@ impl WorkspaceRuntime {
         state.awaits.remove(change_id);
         self.mark_nmk_topology_dirty(index);
         let Some(feedback) = feedback else {
-            // Accepted: the change goes into the trunk now (nothing to do without branches).
+            // Accepted: the change goes into the trunk now; a development change with nothing
+            // to squash still lands as its step's check-off.
             self.nmk_queue_land(index, change_id);
             return Ok(None);
         };
