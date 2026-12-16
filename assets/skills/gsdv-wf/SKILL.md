@@ -46,7 +46,7 @@ Two declaration lines, one per line outside code blocks (full-width or ASCII col
 | Line | Where | Meaning |
 |---|---|---|
 | `目标分支：release/3.2` | a step; or the repository root file as the repository default | The branch the step's change lands in. Without it the repository default applies: the root file's line, else `origin/HEAD`. A repository with neither cannot run NMK work until one is written: its N writes the line into the root file with `spec edit`, and that commit lands on the declared branch, which is the spec branch from then on. |
-| `意图：upload-retry` | task, project (usually a coordination item) or step | Intent ID (`[a-z0-9._-]`): every repository's change branch for it is named `nmk/<line>-<intent>`, e.g. `nmk/3.2-upload-retry`. Agree on it with the user. |
+| `意图：upload-retry` | task, project (usually a coordination item) or step; or the repository root file as the repository's fallback | Intent ID (`[a-z0-9._-]`): the line of work a change belongs to. NMK gives each intent its own M (the first change of a new intent creates it) and names every repository's change branch for it `nmk/<line>-<intent>`, e.g. `nmk/3.2-upload-retry`. A change whose node has none (up the chain to the repository root file) waits until one is written. Agree on it with the user. |
 
 References use paper style: cite `[n]` in the text and list entries at the end — a step's `### References`, a task file's final `## References`, a project root's final `## References`:
 

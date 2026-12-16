@@ -881,7 +881,7 @@ impl WorkspaceRuntime {
             .lane_retry_at
             .insert(key.clone(), Instant::now() + RETRY_AFTER);
         if error.starts_with("NMK checkout rollback failed") {
-            let manager = self.nmk_pause_manager(index);
+            let manager = self.nmk_pause_manager(index, None);
             self.pause_nmk_environment(index, &manager, GSDV_ACTOR, error, None);
         } else {
             self.pause_nmk_for_delivery_failure(&path, GSDV_ACTOR, error);

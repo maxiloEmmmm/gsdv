@@ -196,12 +196,16 @@ impl WorkspaceRuntime {
             let lane = node.and_then(|node| self.nmk_node_lane(index, node).ok());
             match (node, lane) {
                 (Some(node), Some(lane)) => {
-                    let facts = self.nmk_facts(index);
-                    let intent = facts
-                        .graph
-                        .find(&node.spec_id)
-                        .and_then(|at| facts.graph.intent(at))
-                        .map(str::to_owned);
+                    // The intent the change was routed by (its M's line); an older change
+                    // without one reads its node's.
+                    let intent = change.intent.clone().or_else(|| {
+                        let facts = self.nmk_facts(index);
+                        facts
+                            .graph
+                            .find(&node.spec_id)
+                            .and_then(|at| facts.graph.intent(at))
+                            .map(str::to_owned)
+                    });
                     let step = node.id.rsplit('-').next().unwrap_or_default();
                     let taken: Vec<String> = self
                         .nmk_repo_branches(index, &node.repo)

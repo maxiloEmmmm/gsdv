@@ -159,6 +159,16 @@ pub enum NmkEvent {
     /// first line: from now on its commands take effect at once),
     /// e.g. {"agent":"n-…-ab12","state":"started"}.
     Prepare,
+    /// gsdv gave a change to the M of its intent: at its submit, or on the spec load that gave
+    /// a change held for its intent one, e.g. {"change":"c7","intent":"dark-mode","manager":"m2",
+    /// "by":"submit"} / {"change":"c8",…,"by":"load"}.
+    Route,
+    /// The first change of an intent line created its M, e.g. {"manager":"m2",
+    /// "intent":"dark-mode","change":"c7"}.
+    ManagerCreated,
+    /// A change of an older ledger got its intent from its node and keeps its M, e.g.
+    /// {"change":"c3","intent":"export-csv","manager":"m1"}.
+    IntentSeeded,
 }
 
 impl NmkEvent {
@@ -228,9 +238,16 @@ impl NmkEvent {
             Self::SubmitGrantUsed => "submit_grant_used",
             Self::SubmitGrantRevoked => "submit_grant_revoked",
             Self::Prepare => "prepare",
+            Self::Route => "route",
+            Self::ManagerCreated => "manager_created",
+            Self::IntentSeeded => "intent_seeded",
         }
     }
 }
+
+/// `reason` of a `stop` row: an M with no open change idled past the park limit; its session
+/// is kept and its next mail starts it again.
+pub const STOP_NO_OPEN_CHANGE: &str = "no open change";
 
 /// `reason` of a `stop` row: a settings change restarted the agent, the row's `scope` says
 /// which: `workspace` (a save of the NMK settings stops every running agent, O-63) or `node`

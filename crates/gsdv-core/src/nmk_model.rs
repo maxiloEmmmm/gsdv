@@ -351,8 +351,15 @@ pub struct NmkActive {
 pub struct NmkChange {
     /// Requirement that initiated this change.
     pub source_n: String,
-    /// Manager assigned when the change was submitted.
+    /// The M of the change's intent, written once (submit, or the release of a change held for
+    /// its intent), e.g. "m2"; "" exactly while a [`crate::nmk_block::BlockedAction::Route`]
+    /// holds it (no intent yet, given to no M). Every M command on the change checks it.
     pub manager: String,
+    /// The intent the change was routed by, written once with `manager`, e.g. "dark-mode";
+    /// None while it waits for one, and on changes of older ledgers until their node's intent
+    /// is seeded ([`NmkState::seed_intent`]). Later edits of the documents do not move it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
     /// Approved class of work.
     pub kind: NmkTaskKind,
     /// Request as supplied by the requirement.
@@ -790,7 +797,9 @@ impl NmkChange {
             BlockedAction::Work { agent } => agent == worker,
             // An open assignment's Suite run is its gate (a landing comes after acceptance).
             BlockedAction::Suite => true,
-            BlockedAction::Land | BlockedAction::Ready { .. } => false,
+            BlockedAction::Land | BlockedAction::Ready { .. } | BlockedAction::Route { .. } => {
+                false
+            }
         });
         let gate = self.suite.as_ref().is_some_and(|run| {
             run.purpose == crate::nmk_runs::Purpose::Gate
@@ -1278,8 +1287,15 @@ pub struct NmkState {
     pub mode: WorkspaceMode,
     /// Shared model defaults and backend for all NMK sessions in the workspace.
     pub models: NmkWorkspaceModels,
-    /// Explicit manager IDs and user-visible names.
+    /// Explicit manager IDs and user-visible names: m1 -> "M1", then one M per intent named
+    /// after it, e.g. m2 -> "dark-mode". New entries are written only by
+    /// [`NmkState::route_intent`].
     pub managers: BTreeMap<String, String>,
+    /// The M of each intent line, e.g. "dark-mode" -> "m2". Written only by
+    /// [`NmkState::route_intent`], except older changes seeded into their M by
+    /// [`NmkState::seed_intent`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub intents: BTreeMap<String, String>,
     /// Independent worker IDs and owners.
     pub workers: BTreeMap<String, NmkWorker>,
     /// Instantiated changes, keyed by stable ID.
@@ -1385,6 +1401,7 @@ impl Default for NmkState {
             mode: WorkspaceMode::Agents,
             models: Default::default(),
             managers: BTreeMap::from([(FIRST_MANAGER.into(), FIRST_MANAGER.to_uppercase())]),
+            intents: Default::default(),
             workers: Default::default(),
             changes: Default::default(),
             decisions: Default::default(),
@@ -1541,13 +1558,7 @@ impl NmkState {
         reason: &str,
     ) -> Result<(), String> {
         require_text(reason)?;
-        let change = self
-            .changes
-            .get(change_id)
-            .ok_or("Unknown blocked change")?;
-        if change.manager != manager {
-            return Err("Only the owning manager may block this change".into());
-        }
+        let change = self.change_of_manager(manager, change_id)?;
         change.refuse_cancelled(change_id)?;
         let plan = change.plan_round();
         if change.accepted()
@@ -1792,9 +1803,93 @@ impl NmkState {
         self.forget_session_provider(id, kind);
     }
 
-    /// The manager of every N: a workspace has exactly one M (2.13), e.g. any N -> m1.
-    pub fn manager_for(&self, _n: &str) -> &str {
-        FIRST_MANAGER
+    /// The M of an intent line, created the first time the intent is seen: the one writer of
+    /// `intents` and of new `managers` entries (seeding older changes aside). Returns the M and
+    /// whether it was created now. Example: {export-csv: m1}, "dark-mode" -> ("m2", true) with
+    /// managers m2 -> "dark-mode"; "dark-mode" again -> ("m2", false).
+    pub fn route_intent(&mut self, intent: &str) -> (String, bool) {
+        if let Some(manager) = self.intents.get(intent) {
+            return (manager.clone(), false);
+        }
+        let manager = next_id(&self.managers, NmkRole::M.prefix());
+        self.managers.insert(manager.clone(), intent.to_owned());
+        self.intents.insert(intent.to_owned(), manager.clone());
+        (manager, true)
+    }
+
+    /// Seed the intent of a change routed before intents existed (an older ledger): the
+    /// change keeps its M, and the intent line goes to that M unless it already has one.
+    /// True when the change got its intent now. Example: c3 {m1, no intent}, "export-csv" ->
+    /// c3.intent = export-csv, intents {export-csv: m1}; c3 again -> false.
+    pub fn seed_intent(&mut self, change_id: &str, intent: &str) -> bool {
+        let Some(change) = self
+            .changes
+            .get_mut(change_id)
+            .filter(|change| !change.manager.is_empty() && change.intent.is_none())
+        else {
+            return false;
+        };
+        change.intent = Some(intent.to_owned());
+        let manager = change.manager.clone();
+        self.intents.entry(intent.to_owned()).or_insert(manager);
+        true
+    }
+
+    /// Give a change held for its intent to that intent's M (its one write of `manager` and
+    /// `intent`) and drop its intent hold. Returns the M and whether it was created now.
+    /// Example: c8 {"", Route p003}, "misc-fix" -> ("m3", true), c8 {m3, misc-fix}, no Route.
+    pub fn release_route(
+        &mut self,
+        change_id: &str,
+        intent: &str,
+    ) -> Result<(String, bool), String> {
+        let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        if !change.manager.is_empty() || !change.open() {
+            return Err(format!("{change_id} is not waiting for an intent"));
+        }
+        let (manager, created) = self.route_intent(intent);
+        let change = self.changes.get_mut(change_id).expect("checked above");
+        change.manager = manager.clone();
+        change.intent = Some(intent.to_owned());
+        change
+            .blocks
+            .retain(|block| !matches!(block.action, crate::nmk_block::BlockedAction::Route { .. }));
+        Ok((manager, created))
+    }
+
+    /// The change `actor` commands as its M: every M command on another M's change is refused
+    /// with whose it is, one on a change held for its intent with where the intent goes.
+    /// Example: m2 on c7 {m2} -> Ok; m1 on c7 -> Err("c7 belongs to m2"); m1 on c8 held under
+    /// shop-web#p003 -> Err("c8 has no M yet: it waits for an intent in shop-web#p003").
+    pub fn change_of_manager(&self, actor: &str, change_id: &str) -> Result<&NmkChange, String> {
+        let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        if change.manager.is_empty() {
+            let anchor = change
+                .blocks
+                .iter()
+                .find_map(|block| match &block.action {
+                    crate::nmk_block::BlockedAction::Route { anchor, .. } => Some(anchor.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("its node");
+            return Err(format!(
+                "{change_id} has no M yet: it waits for an intent in {anchor}"
+            ));
+        }
+        if change.manager != actor {
+            return Err(format!("{change_id} belongs to {}", change.manager));
+        }
+        Ok(change)
+    }
+
+    /// Check that `worker` is a K of M `actor`: a K belongs to the M that created it.
+    /// Example: m2 with k4 {m2} -> Ok; m2 with k1 {m1} -> Err("k1 belongs to m1").
+    pub fn worker_of_manager(&self, actor: &str, worker: &str) -> Result<(), String> {
+        match self.workers.get(worker) {
+            None => Err(format!("{worker} is not a worker")),
+            Some(k) if k.manager != actor => Err(format!("{worker} belongs to {}", k.manager)),
+            Some(_) => Ok(()),
+        }
     }
     /// Mark the resume note as told to `agent`; the note goes once nobody is left.
     /// Example: pending {m1, k2}, m1 got its summary -> {k2}.
@@ -1976,14 +2071,19 @@ impl NmkState {
         before != self.created.len()
     }
 
-    /// Open a change for the submitting node and capture its manager. Development comes
-    /// only from a step's N; smoke and research from any N. Example: task N + smoke -> c4.
+    /// Open a change for the submitting node and route it by the intent gsdv read from the
+    /// documents: to that intent's M (created on first sight), or to no M (`manager` "") when
+    /// there is none; the caller then holds it for its intent. Development comes only from a
+    /// step's N; smoke and research from any N. Returns the change and the M created for it.
+    /// Example: step N + Some("dark-mode") -> ("c7", Some("m2")); task N + smoke + None ->
+    /// ("c8", None) with c8.manager "".
     pub fn submit_change(
         &mut self,
         source: &NmkRequirement,
         kind: NmkTaskKind,
         text: &str,
-    ) -> Result<String, String> {
+        intent: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
         require_text(text)?;
         if kind == NmkTaskKind::Development && source.kind != WorkflowAgentTargetKind::Step {
             return Err(DEVELOPMENT_FROM_STEP.into());
@@ -1991,12 +2091,20 @@ impl NmkState {
         // The first change on a node (or below it) hands the created nodes above it over to
         // their own N (G14=b, O-65).
         self.release_created(&source.spec_id);
+        let (manager, created) = match intent {
+            Some(intent) => {
+                let (manager, created) = self.route_intent(intent);
+                (manager.clone(), created.then_some(manager))
+            }
+            None => (String::new(), None),
+        };
         let id = next_id(&self.changes, "c");
         self.changes.insert(
             id.clone(),
             NmkChange {
                 source_n: source.id.clone(),
-                manager: self.manager_for(&source.id).to_owned(),
+                manager,
+                intent: intent.map(str::to_owned),
                 kind,
                 text: text.to_owned(),
                 amendments: Vec::new(),
@@ -2023,7 +2131,7 @@ impl NmkState {
                 cancelled: None,
             },
         );
-        Ok(id)
+        Ok((id, created))
     }
 
     /// Apply an update from its source N. Example: amending c5 retires its pending review.
@@ -2113,16 +2221,10 @@ impl NmkState {
         worker: &str,
         plan: Option<u64>,
     ) -> Result<(), String> {
+        self.change_of_manager(manager, change_id)?;
+        self.worker_of_manager(manager, worker)?;
         let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
         change.refuse_cancelled(change_id)?;
-        if manager != change.manager
-            || self
-                .workers
-                .get(worker)
-                .is_none_or(|w| w.manager != manager)
-        {
-            return Err("Manager, change and worker must share an assignment".into());
-        }
         if plan.is_some_and(|plan| plan != change.plan_round())
             || (!change.amendments.is_empty() && plan.is_none())
         {
@@ -2407,11 +2509,9 @@ impl NmkState {
         plan: Option<u64>,
     ) -> Result<u64, String> {
         require_text(summary)?;
+        self.change_of_manager(manager, change_id)?;
         let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
         change.refuse_cancelled(change_id)?;
-        if change.manager != manager {
-            return Err("Only the change's manager may submit it for review".into());
-        }
         let current = change.plan_round();
         if plan.is_some_and(|plan| plan != current)
             || (!change.amendments.is_empty() && plan.is_none())
@@ -2498,11 +2598,8 @@ impl NmkState {
     /// Open a decision for the user, e.g. m1 escalates a change in scope on c1.
     pub fn ask(&mut self, actor: &str, change_id: &str, question: &str) -> Result<String, String> {
         require_text(question)?;
-        let change = self.changes.get(change_id).ok_or("Unknown change")?;
-        change.refuse_cancelled(change_id)?;
-        if actor != change.manager {
-            return Err("Only the assigned manager can open a user decision".into());
-        }
+        self.change_of_manager(actor, change_id)?
+            .refuse_cancelled(change_id)?;
         Ok(self.record_decision(change_id, question, NmkDecisionKind::Question, None))
     }
 
@@ -2597,8 +2694,12 @@ impl NmkState {
             .manager_questions
             .get(id)
             .ok_or("Unknown manager question")?;
+        // A K's question is its change's M's to answer, e.g. m1 on q3 of c7 -> "c7 belongs to m2".
         if question.manager != manager || !self.managers.contains_key(manager) {
-            return Err("Only the assigned manager can answer this question".into());
+            return Err(format!(
+                "{} belongs to {}",
+                question.change_id, question.manager
+            ));
         }
         if question.answer.as_deref() == Some(answer) {
             return Ok(false);
@@ -2688,11 +2789,8 @@ impl NmkState {
         text: &str,
     ) -> Result<(String, bool), String> {
         require_text(text)?;
-        let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        let change = self.change_of_manager(manager, change_id)?;
         change.refuse_cancelled(change_id)?;
-        if change.manager != manager {
-            return Err("Only the change's manager may report from it".into());
-        }
         if change.source_n == target {
             return Err(format!(
                 "{target} is the step of {change_id}: handle the defect inside {change_id}"

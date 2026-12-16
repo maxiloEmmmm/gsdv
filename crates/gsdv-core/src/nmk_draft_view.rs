@@ -111,14 +111,14 @@ impl Draft {
 impl Action {
     /// What it does and to whom: the action word, what it names, and its receiver after `→`.
     /// Example: answer d63 asked by m1 -> "回答 d63 → m1"; return c84 round 1 -> "退回 c84 第 1
-    /// 轮 → m1"; a spec edit of Echo -> "改规格 Echo"; a notify -> "通知 → 下层".
+    /// 轮 → m1"; a spec edit of Echo -> "改规格 Echo"; a notify -> "通知 → 下层"; an amend of c7
+    /// waiting for its intent -> "修订 c7 → 等意图（交给 M 时一起带上）".
     pub fn title(&self, state: &NmkState, nodes: &[NmkRequirement]) -> String {
-        let manager = |change: &str| {
-            state
-                .changes
-                .get(change)
-                .map(|found| format!(" → {}", name(state, nodes, &found.manager)))
-                .unwrap_or_default()
+        // A change still waiting for its intent has no M yet; its amend goes with it.
+        let manager = |change: &str| match state.changes.get(change) {
+            Some(found) if found.manager.is_empty() => " → 等意图（交给 M 时一起带上）".to_owned(),
+            Some(found) => format!(" → {}", name(state, nodes, &found.manager)),
+            None => String::new(),
         };
         match self {
             Self::Review {

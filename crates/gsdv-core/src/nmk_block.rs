@@ -37,6 +37,17 @@ pub enum BlockedAction {
         /// The K that did not connect, e.g. "k3".
         agent: String,
     },
+    /// The submitted change has no intent, so gsdv gave it to no M (`manager == ""`). One
+    /// pending item per anchor, in the anchor's N; no [Continue]: only a spec load that
+    /// resolves the intent releases it to that intent's M. Written by the hold path, removed
+    /// only by [`crate::nmk_model::NmkState::release_route`]. Stored as
+    /// `{"route":{"anchor":"shop-web#p003","n":"n-shop-web-p003"}}`.
+    Route {
+        /// Graph ID of the node where the intent belongs, e.g. "shop-web#p003".
+        anchor: String,
+        /// The N of that node, which owns the pending item, e.g. "n-shop-web-p003".
+        n: String,
+    },
 }
 
 /// One block item on a change, shown in its N's pending list with [Continue] unless it waits
@@ -304,8 +315,13 @@ impl NmkBlock {
     /// One-line label for pending lists, trees and cards. Examples: Land -> "c84 合入被挡：
     /// uncommitted edits touch src/a.rs"; k5 waiting for [c11, c13] after c11 landed -> "c15 k5
     /// 等 c11、c13 合入（还剩 c13）：外壳已完成"; k5 held with `--user` -> "c15 k5 需要你：接上测试设备";
-    /// a Suite hold waiting for c2 -> "c12 Suite 等 c2 合入：gate Suite produced no valid …".
+    /// a Suite hold waiting for c2 -> "c12 Suite 等 c2 合入：gate Suite produced no valid …";
+    /// c8 without an intent under shop-web#p003 -> "c8 等意图（shop-web#p003）".
     pub fn label(&self, change: &str, state: &NmkState) -> String {
+        // Waiting for an intent has no reason text: the anchor says where it is written.
+        if let BlockedAction::Route { anchor, .. } = &self.action {
+            return format!("{change} 等意图（{anchor}）");
+        }
         // A wait or the user's action already says what holds it.
         if self.user || !self.waits_for.is_empty() {
             let what = match &self.action {
@@ -313,6 +329,7 @@ impl NmkBlock {
                 BlockedAction::Land => "合入".to_owned(),
                 BlockedAction::Suite => "Suite".to_owned(),
                 BlockedAction::Ready { agent } => format!("{agent} 就绪"),
+                BlockedAction::Route { .. } => unreachable!("an intent wait is labelled above"),
             };
             return format!("{change} {what} {}", self.reason_line(state));
         }
@@ -321,6 +338,7 @@ impl NmkBlock {
             BlockedAction::Suite => format!("{change} Suite 被挡"),
             BlockedAction::Work { agent } => format!("{change} {agent} 的工作被挡"),
             BlockedAction::Ready { agent } => format!("{change} {agent} 未就绪"),
+            BlockedAction::Route { .. } => unreachable!("an intent wait is labelled above"),
         };
         format!("{what}：{}", self.reason_line(state))
     }

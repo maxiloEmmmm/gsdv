@@ -240,6 +240,17 @@ impl WorkspaceRuntime {
 
     /// Revoke a capability before its host is dropped. Example: an old hook cannot bind a restarted node.
     pub(in crate::workspace::nmk) fn stop_nmk_node(&mut self, index: usize, id: &str) {
+        self.stop_nmk_node_because(index, id, None);
+    }
+
+    /// [`Self::stop_nmk_node`] with the reason its `stop` row records, when there is one.
+    /// Example: (m2, Some("no open change")) -> `stop {agent: m2, reason: "no open change"}`.
+    pub(in crate::workspace::nmk) fn stop_nmk_node_because(
+        &mut self,
+        index: usize,
+        id: &str,
+        reason: Option<&str>,
+    ) {
         if let Some(slot) = self.slots.get_mut(index)
             && let Some(view) = slot.nmk.as_mut()
         {
@@ -248,7 +259,11 @@ impl WorkspaceRuntime {
             view.idle_since.remove(id);
             if view.live.remove(id).is_some() {
                 let path = &slot.data.path;
-                crate::nmk_journal::record(path, NmkEvent::Stop, serde_json::json!({"agent": id}));
+                let mut row = serde_json::json!({"agent": id});
+                if let Some(reason) = reason {
+                    row["reason"] = serde_json::json!(reason);
+                }
+                crate::nmk_journal::record(path, NmkEvent::Stop, row);
             }
             view.statuses.insert(id.to_owned(), "Stopped".into());
         }

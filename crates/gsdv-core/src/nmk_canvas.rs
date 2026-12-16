@@ -248,7 +248,8 @@ pub struct Node {
     pub parent: Option<usize>,
     /// Metadata on a root, project, or worker slot.
     pub description: String,
-    /// The manager assigned to this requirement or worker.
+    /// A worker's M, e.g. "m2"; empty for requirements and managers (a change, not a node,
+    /// belongs to an M).
     pub manager: String,
     /// Expansion caret is available for this requirement.
     pub branch: bool,
@@ -420,7 +421,7 @@ fn graph(
             is_step: requirement.step_path.is_some(),
             parent,
             description: description.to_owned(),
-            manager: state.manager_for(id).to_owned(),
+            manager: String::new(),
             branch: requirement.has_children,
             completed: requirement.completed,
             rechecking: rechecking.contains(id),
@@ -461,7 +462,7 @@ fn graph(
     for (id, label) in &state.managers {
         nodes.push(agent_node(
             id,
-            agent_caption(id, label),
+            manager_caption(id, label),
             String::new(),
             String::new(),
         ));
@@ -547,7 +548,17 @@ fn agent_node(id: &str, label: String, description: String, manager: String) -> 
     }
 }
 
-/// Keep a stable visible ID for a named agent. Example: "m2/Export" -> "M2 Export".
+/// An M's tab: its ID, then the intent line it owns. Example: ("m2", "dark-mode") ->
+/// "M2 · dark-mode"; ("m1", "M1") -> "M1".
+fn manager_caption(id: &str, label: &str) -> String {
+    if label.eq_ignore_ascii_case(id) {
+        id.to_uppercase()
+    } else {
+        format!("{} · {label}", id.to_uppercase())
+    }
+}
+
+/// A K's caption: its ID, then its label when M named it. Example: ("k3", "ui") -> "K3 ui".
 fn agent_caption(id: &str, label: &str) -> String {
     if label.eq_ignore_ascii_case(id) {
         id.to_uppercase()

@@ -250,15 +250,17 @@ fn manager_group<'s>(
     }
     if let Some(pause) = &view.state.environment_pause {
         ui.horizontal(|ui| {
-            if pause.manager == view.active_manager
-                && ui
-                    .add(
-                        ant::Button::new(gsdv_core::i18n::text(view.language, "Confirm recovery"))
-                            .size(ant::Size::Small),
-                    )
-                    .clicked()
+            // The pause is the workspace's: any M's tab confirms the recovery.
+            if ui
+                .add(
+                    ant::Button::new(gsdv_core::i18n::text(view.language, "Confirm recovery"))
+                        .size(ant::Size::Small),
+                )
+                .clicked()
             {
-                action = Some(NmkCanvasAction::ResumeEnvironment(pause.manager.clone()));
+                action = Some(NmkCanvasAction::ResumeEnvironment(
+                    view.active_manager.to_owned(),
+                ));
             }
             ant::typography(
                 ui,

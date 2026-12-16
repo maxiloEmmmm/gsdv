@@ -97,7 +97,11 @@ impl WorkspaceRuntime {
                 }
             }
         }
-        let source = change.source_n.clone();
+        // A change held for its intent is told to the anchor's N, which owns its one item.
+        let source = match &action {
+            BlockedAction::Route { n, .. } => n.clone(),
+            _ => change.source_n.clone(),
+        };
         let state = &self.slots[index].data.nmk;
         // A hold that waits for nothing is an item awaiting the user: its notice is the one
         // its startup backlog also carries.
@@ -171,6 +175,8 @@ impl WorkspaceRuntime {
             BlockedAction::Ready { agent } => (agent.clone(), format!("重启一次 {agent}")),
             BlockedAction::Land => ("it".to_owned(), format!("重做一次 {change_id} 的合入")),
             BlockedAction::Suite => ("it".to_owned(), format!("重做一次 {change_id} 的 Suite")),
+            // Never waits for changes or decisions: only an intent written in the spec releases it.
+            BlockedAction::Route { .. } => ("it".to_owned(), format!("把 {change_id} 交给 M")),
         };
         // Held again after its redo, gsdv's own hold comes back to the pending list.
         let again = match action {
@@ -329,6 +335,12 @@ impl WorkspaceRuntime {
             .find(|block| block.id == id)
             .cloned()
             .ok_or("This block item is gone")?;
+        // Only a spec load that gives the change an intent releases it (one owner).
+        if let BlockedAction::Route { anchor, .. } = &block.action {
+            return Err(format!(
+                "{change_id} waits for an intent in {anchor}: gsdv gives it to an M once the intent is written there and the spec is loaded"
+            ));
+        }
         let state = &self.slots[index].data.nmk;
         let label = block.label(change_id, state);
         // What it waited for and why, for the release note.
@@ -403,6 +415,7 @@ impl WorkspaceRuntime {
                     self.nmk_advance_queue(index, agent);
                 }
             }
+            BlockedAction::Route { .. } => unreachable!("refused above"),
         }
         self.mark_nmk_topology_dirty(index);
         Ok(label)

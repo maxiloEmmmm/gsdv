@@ -223,16 +223,7 @@ impl WorkspaceRuntime {
         ids: &[String],
     ) -> Reply {
         let state = &self.slots[index].data.nmk;
-        let change = state
-            .changes
-            .get(change_id)
-            .ok_or_else(|| format!("Unknown change {change_id}"))?;
-        if change.manager != actor {
-            return Err(format!(
-                "Only the owning manager ({}) may make gsdv's hold on {change_id} wait",
-                change.manager
-            ));
-        }
+        let change = state.change_of_manager(actor, change_id)?;
         let block = held_action(state, &change.blocks, change_id, hold)?;
         let (action, reason) = (block.action.clone(), block.reason.clone());
         let item = WaitTarget::Change(change_id.to_owned());

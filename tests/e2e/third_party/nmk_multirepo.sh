@@ -500,6 +500,22 @@ def land_block(change)
   registry.dig('changes', change, 'blocks').to_a.find { |block| block['action'] == 'land' }
 end
 
+# 一条意图线一个 M：没有意图的提交会挂起等意图。夹具仓库在 root.md 的标题后写仓库兜底意图 `意图：e2e`
+# （已有的意图声明不动）。示例：with_repo_intent("# a\n\n目标分支：main\n") -> "# a\n\n意图：e2e\n\n目标分支：main\n"。
+def with_repo_intent(text)
+  return text if text.match?(/^意图[:：]/)
+  text.sub("\n", "\n\n意图：e2e\n")
+end
+
+# 夹具仓库文档里出现的全部意图（加上 e2e），都归 m1，像旧账本一样：这些线的变更仍由 m1 调度，脚本照旧以
+# m1 为 M。示例：m1_intents([api]) -> {"fav-delete" => "m1", "e2e" => "m1"}。
+def m1_intents(dirs)
+  ids = dirs.flat_map do |dir|
+    Dir.glob(File.join(dir, 'gsdv-spec', '**', '*.md')).flat_map { |file| File.read(file).scan(/^意图[:：]\s*(\S+)\s*$/).flatten }
+  end
+  (ids + ['e2e']).uniq.to_h { |id| [id, 'm1'] }
+end
+
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 orbit = File.expand_path(ARGV.fetch(1, '~/Downloads/code/_TEST/demo/orbit'))
 abort "orbit fixture missing: #{orbit}" unless File.directory?(File.join(orbit, 'orbit-api'))
@@ -584,12 +600,12 @@ begin
     git(aapi, 'switch', '-q', 'main')
     root_md = Dir.glob(File.join(aapi, 'gsdv-spec', '*.root.md')).first
     text = File.read(root_md).gsub(/^目标分支[:：].*\n\n?/, '')
-    File.write(root_md, text.sub("\n", "\n\n目标分支：main\n"))
+    File.write(root_md, with_repo_intent(text.sub("\n", "\n\n目标分支：main\n")))
     git(aapi, 'add', '-A')
     git(aapi, 'commit', '-q', '--allow-empty', '-m', 'declare the default branch')
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
-                        workspaces: [{path: aws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}}}]}.to_json)
+                        workspaces: [{path: aws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}, intents: m1_intents([aapi])}}]}.to_json)
     env = ['env', '-i', "HOME=#{@home}", "PATH=#{abin}:#{ENV.fetch('PATH')}", "TMPDIR=#{aroot}",
            "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
            'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'NMK_FIXTURE_PLAIN_TURNS=1', 'GSDV_NMK_TICK_MS=200',
@@ -697,7 +713,7 @@ begin
     xrepo.('beta', 'b1r1', %w[bs0001])
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
-                        workspaces: [{path: xws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}}}]}.to_json)
+                        workspaces: [{path: xws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}, intents: {'shared-x' => 'm1'}}}]}.to_json)
     xenv = ['env', '-i', "HOME=#{@home}", "PATH=#{xbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{xroot}",
             "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
             'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'NMK_FIXTURE_PLAIN_TURNS=1', 'GSDV_NMK_TICK_MS=200',
@@ -780,7 +796,7 @@ begin
       dir = File.join(pws, name)
       folder = File.join(dir, 'gsdv-spec', 'ps', project)
       FileUtils.mkdir_p(folder)
-      File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{name}\n\n目标分支：main\n")
+      File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), with_repo_intent("# #{name}\n\n目标分支：main\n"))
       File.write(File.join(folder, 'root.md'), "# #{project.split('.', 2).last}\n\n项目说明。\n")
       tasks.each { |file, text| File.write(File.join(folder, file), text) }
       git(dir, 'init', '-q', '-b', 'main')
@@ -800,7 +816,7 @@ begin
     prepo.('gamma', 'g1r1', 'pg01.app', {'tg01.task-app.md' => "# app\n\n#{pstep.(' ', 'gs0001', 'Gamma 一')}#{pstep.('x', 'gs0002', 'Gamma 二')}"})
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
-                        workspaces: [{path: pws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
+                        workspaces: [{path: pws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}}}]}.to_json)
     penv = ['env', '-i', "HOME=#{@home}", "PATH=#{pbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{proot}",
             "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
             'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
@@ -1114,7 +1130,7 @@ begin
     delta = File.join(wws, 'delta')
     folder = File.join(delta, 'gsdv-spec', 'ps', 'pd01.app')
     FileUtils.mkdir_p(folder)
-    File.write(File.join(delta, 'gsdv-spec', 'd1r1.root.md'), "# delta\n\n目标分支：main\n")
+    File.write(File.join(delta, 'gsdv-spec', 'd1r1.root.md'), with_repo_intent("# delta\n\n目标分支：main\n"))
     File.write(File.join(folder, 'root.md'), "# app\n\n项目说明。\n")
     task_doc = 'gsdv-spec/ps/pd01.app/td01.task-rwtask.md'
     File.write(File.join(delta, task_doc), "# rwtask\n\n第八轮任务。\n\n背景一。\n\n背景二。\n\n验收说明。\n\n#{wstep.('ds0001', 'Delta 一')}#{wstep.('ds0002', 'Delta 二')}")
@@ -1140,7 +1156,7 @@ begin
     end
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
-                        workspaces: [{path: wws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
+                        workspaces: [{path: wws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}}}]}.to_json)
     wenv = ['env', '-i', "HOME=#{@home}", "PATH=#{wbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{wroot}",
             "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
             'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600',
@@ -1553,7 +1569,7 @@ begin
     root_md = Dir.glob(File.join(dir, 'gsdv-spec', '*.root.md')).first
     text = File.read(root_md).gsub(/^目标分支[:：].*\n\n?/, '')
     text = text.sub("\n", "\n\n目标分支：main\n") unless dir == worker_repo
-    File.write(root_md, text)
+    File.write(root_md, with_repo_intent(text))
     install_suite.(dir)
   end
   git(api, 'switch', '-q', 'release/1.0')
@@ -1574,7 +1590,7 @@ begin
   legacy_rollout = File.join(@home, '.codex', 'sessions', 'fixture', "rollout-#{legacy_thread}.jsonl")
   FileUtils.mkdir_p(File.dirname(legacy_rollout))
   File.write(legacy_rollout, {type: 'event_msg', payload: {type: 'user_message', message: '[NMK] d8 待处理'}}.to_json + "\n")
-  nmk = {enabled: true, managers: {m1: 'M1'},
+  nmk = {enabled: true, managers: {m1: 'M1'}, intents: m1_intents(repos),
          inactive_codex_sessions: {frank: {'n-ws' => legacy_thread}},
          continue_sessions: {'k77' => '01a25cf5-0000-4000-8000-0000000dead0'}}
   # 主 Agent 是 Claude（普通 agent 的 ok 走 UserPromptSubmit hook）；N/M/K 用 Codex 桩（done 走 rollout）。
@@ -1730,10 +1746,11 @@ begin
   dispatch.(sort_step, '--new')
   branch_of = ->(step) { registry.dig('changes', changes[step], 'branches').values.first }
   tree_of = ->(step) { registry.dig('worktrees', workers[step].fetch('GSDV_AGENT_ID'), 'path') }
-  # 看板 task 被某个带意图的协同项列为部分时（orbit 夹具会继续演进），它的 step 继承那个意图；否则是 nmk/<change>。
+  # 看板 task 被某个带意图的协同项列为部分时（orbit 夹具会继续演进），它的 step 继承那个意图；
   listed, = Open3.capture2({'HOME' => @home}, 'git', '-C', api, 'grep', '-l', 'orbit-web#qkia/m8io', 'main', '--', 'gsdv-spec')
   board_intent = listed.lines.filter_map { |line| git(api, 'show', line.strip)[/^意图[:：]\s*(\S+)/, 1] }.first
-  sort_branch = board_intent ? "nmk/main-#{board_intent}" : "nmk/#{changes[sort_step]}"
+  # 否则它取 orbit-web 仓库的兜底意图 e2e（夹具写在 root.md）。
+  sort_branch = "nmk/main-#{board_intent || 'e2e'}"
   expected = {
     'mbliyd' => [api, 'nmk/main-fav-delete'], 'n51xrw' => [config, 'nmk/main-fav-delete'],
     '6r6z1y' => [web, 'nmk/main-fav-delete'],

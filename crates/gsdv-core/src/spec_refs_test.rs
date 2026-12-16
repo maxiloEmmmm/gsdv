@@ -197,12 +197,13 @@ fn lint_checks_declaration_placement() {
         lint(&parse(doc, Level::Project), Level::Project)[0],
         LintError::TargetBranchMisplaced(1)
     );
-    assert_eq!(
+    // 仓库 root.md 的意图是整个仓库的兜底意图（一条意图线一个 M）。
+    assert!(
         lint(
             &parse("目标分支：develop\n意图：x\n", Level::Repo),
             Level::Repo
-        ),
-        [LintError::IntentMisplaced(2)]
+        )
+        .is_empty()
     );
     // 值含空格的行不是声明，所以 Upload Retry 被忽略；大写字母触发字符集错误。
     assert!(lint(&parse(decl, Level::Step), Level::Step).is_empty());

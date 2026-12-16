@@ -197,7 +197,8 @@ fn resume_line(state: &NmkState, agent: &str) -> Option<String> {
 
 /// One summary replacing a manager's restart backlog: open (unaccepted) changes, open
 /// questions and what gsdv does with each K that holds open work, e.g. "k7 not resumed:
-/// stopped by the user". The digest around it adds the closing tail.
+/// stopped by the user"; first the intent lines it owns, e.g. "你负责的意图：dark-mode". The
+/// digest around it adds the closing tail.
 pub fn manager_recovery(state: &NmkState, manager: &str) -> String {
     let lines = manager_lines(state, manager);
     let mut open: Vec<(&String, &String)> = lines
@@ -206,6 +207,20 @@ pub fn manager_recovery(state: &NmkState, manager: &str) -> String {
         .collect();
     open.sort_by_key(|(id, _)| serial(id));
     let mut text = format!("[NMK recovery for {manager}]\n{RECOVERY_INTRO}\n");
+    // The intent lines gsdv routes to this M; other Ms own the rest.
+    let intents: Vec<&str> = state
+        .intents
+        .iter()
+        .filter(|(_, owner)| *owner == manager)
+        .map(|(intent, _)| intent.as_str())
+        .collect();
+    if !intents.is_empty() {
+        let _ = writeln!(
+            text,
+            "你负责的意图：{}（gsdv 按意图把变更交给你；别的 M 的变更与 K 不归你）",
+            intents.join("、")
+        );
+    }
     if let Some(line) = resume_line(state, manager) {
         let _ = writeln!(text, "{line}");
     }
@@ -582,6 +597,8 @@ pub fn hold_entry(change_id: &str, block: &NmkBlock, state: &NmkState) -> MailEn
     let who = match &block.action {
         BlockedAction::Work { agent } | BlockedAction::Ready { agent } => agent.as_str(),
         BlockedAction::Land | BlockedAction::Suite => "it",
+        // Never a pending item of its own: the anchor's one item says it (`intent_entry`).
+        BlockedAction::Route { anchor, .. } => return intent_entry(anchor, state),
     };
     let how = if block.user {
         format!(
@@ -591,6 +608,42 @@ pub fn hold_entry(change_id: &str, block: &NmkBlock, state: &NmkState) -> MailEn
         "It is in your pending list. Tell the user; once they dealt with it they click [Continue] there or type done here, and gsdv tries it once more.".to_owned()
     };
     MailEntry::new(None, format!("{}\n{how}", block.label(change_id, state)))
+}
+
+/// The changes held for an intent at `anchor`, in change order, e.g. "shop-web#p003" ->
+/// ["c8", "c11"].
+pub fn intent_waiting<'a>(state: &'a NmkState, anchor: &str) -> Vec<&'a str> {
+    let mut ids: Vec<&str> = state
+        .blocks()
+        .filter(|(_, _, block)| {
+            matches!(&block.action, BlockedAction::Route { anchor: at, .. } if at == anchor)
+        })
+        .map(|(id, _, _)| id)
+        .collect();
+    ids.sort_by_key(|id| serial(id));
+    ids
+}
+
+/// The one line of an anchor's pending item, e.g. "shop-web#p003 没有意图：c8、c11 在等".
+pub fn intent_line(state: &NmkState, anchor: &str) -> String {
+    format!(
+        "{anchor} 没有意图：{} 在等",
+        intent_waiting(state, anchor).join("、")
+    )
+}
+
+/// The event the anchor's N receives for the changes held for an intent there (its one
+/// pending item), the same text online and in its catch-up digest so a list is delivered once;
+/// a new change in the list makes a new text, read once more. Example: "shop-web#p003" with c8
+/// and c11 -> "shop-web#p003 没有意图：c8、c11 在等\n和用户商定意图 ID …".
+pub fn intent_entry(anchor: &str, state: &NmkState) -> MailEntry {
+    MailEntry::new(
+        None,
+        format!(
+            "{}\n这些变更没有意图，gsdv 没有交给任何 M。和用户商定一个意图 ID（只用小写字母、数字和 . _ -；同一条线的工作用同一个），起草 `spec edit` 在 {anchor} 的正文加一行 `意图：<id>`（写在某个 step 自己的正文里只放行那个 step）。用户 done、规格加载后 gsdv 把它们交给该意图的 M（没有就新建一个），这一项自动消失。它没有 [继续]，done 也不放行它：只有写好的意图能放行。",
+            intent_line(state, anchor)
+        ),
+    )
 }
 
 /// The event an N receives for a handoff, the same text online and in the catch-up digest so
