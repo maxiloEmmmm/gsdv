@@ -194,6 +194,20 @@ pub struct WorkerInput {
     pub repo: Option<PathBuf>,
 }
 
+/// 另一个在途变更：与本 step 相关文件重合时成为冲突行。Example: c3 · "shop-web · main" · [k1] ·
+/// Some("m1")。
+#[derive(Debug, Clone)]
+pub struct OpenChange {
+    /// 变更 ID，例如 "c3"。
+    pub change: String,
+    /// 它的车道显示名，例如 "svc/a · release/3.2"。
+    pub lane: String,
+    /// 它的 K，例如 ["k1"]。
+    pub workers: Vec<String>,
+    /// 它属于别的 M 时那个 M（K 不能派给它，合入按集成顺序等待），例如 Some("m1")；同一个 M 为 None。
+    pub other_manager: Option<String>,
+}
+
 /// drain 里拷出的画像输入，后台任务只读它。Example: c84 / step marjie / k3、k5。
 #[derive(Debug, Clone)]
 pub struct Input {
@@ -215,8 +229,8 @@ pub struct Input {
     pub step_doc: Option<(PathBuf, String)>,
     /// 同 step、同 task 的历史变更（不含本变更）。
     pub history: Vec<String>,
-    /// 其他在途变更、它的车道显示名（如 "svc/a · release/3.2"）及其 K。
-    pub open: Vec<(String, String, Vec<String>)>,
+    /// 其他在途变更（不论哪个 M）。
+    pub open: Vec<OpenChange>,
     /// 需要读文件集的（变更, K）工作。
     pub works: Vec<Work>,
     /// 该 M 的全部 K。
@@ -293,6 +307,9 @@ pub struct Conflict {
     pub lane: String,
     /// 持有它的 K。
     pub workers: Vec<String>,
+    /// 它属于别的 M 时那个 M，例如 Some("m1")；同一个 M 为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manager: Option<String>,
     /// 重合路径，按目录聚合。
     pub overlap: Vec<(String, usize)>,
 }
@@ -429,12 +446,12 @@ pub fn assemble(input: &Input, facts: &Facts) -> Profiles {
     let mut conflicts: Vec<Conflict> = input
         .open
         .iter()
-        .filter_map(|(change, lane, workers)| {
+        .filter_map(|open| {
             // 只列真正改到相关文件的 K，例如 c85 的 k5 碰了、k6 没碰 -> 只列 k5。
             let mut overlap = BTreeSet::<&str>::new();
             let mut holders = Vec::new();
-            for worker in workers {
-                let Some(files) = facts.files.get(&(change.clone(), worker.clone())) else {
+            for worker in &open.workers {
+                let Some(files) = facts.files.get(&(open.change.clone(), worker.clone())) else {
                     continue;
                 };
                 let mut touched = files
@@ -448,9 +465,10 @@ pub fn assemble(input: &Input, facts: &Facts) -> Profiles {
                 overlap.extend(touched);
             }
             (!overlap.is_empty()).then(|| Conflict {
-                change: change.clone(),
-                lane: lane.clone(),
+                change: open.change.clone(),
+                lane: open.lane.clone(),
                 workers: holders,
+                manager: open.other_manager.clone(),
                 overlap: group(&overlap),
             })
         })
@@ -545,7 +563,8 @@ fn row_line(row: &Row) -> String {
 }
 
 /// 渲染给 M 的画像文本，行数有界：标题 + ≤6 个 K + 计数 + ≤4 个冲突 + 计数 + case + 参考。
-/// Example: "K 画像（c84 · step 批量下载 · 相关文件 12）\n- k3 …\n在途冲突：无\n…"。
+/// Example: "K 画像（c84 · step 批量下载 · 相关文件 12）\n- k3 …\n在途冲突：无\n…"；别的 M 的冲突行带
+/// "c3 · shop-web · main · k1（属 m1：不能派给它的 K，合入按集成顺序等待）：src/settings/ 3"。
 pub fn render(profiles: &Profiles) -> String {
     let mut text = format!(
         "K 画像（{} · step {} · 相关文件 {} · 各 K 按最近 {RECENT_CHANGES} 个变更统计）",
@@ -570,9 +589,15 @@ pub fn render(profiles: &Profiles) -> String {
     } else {
         text.push_str("\n在途冲突：");
         for conflict in &profiles.conflicts {
+            // Another M's change: its K is not yours, its landing comes in integration order.
+            let owner = conflict
+                .manager
+                .as_deref()
+                .map(|manager| format!("（属 {manager}：不能派给它的 K，合入按集成顺序等待）"))
+                .unwrap_or_default();
             let _ = write!(
                 text,
-                "\n- {} · {} · {}：{}",
+                "\n- {} · {} · {}{owner}：{}",
                 conflict.change,
                 conflict.lane,
                 conflict.workers.join(" "),

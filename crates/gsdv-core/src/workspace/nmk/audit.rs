@@ -107,13 +107,15 @@ impl WorkspaceRuntime {
                 .collect::<Vec<_>>()
                 .join(", ");
             text.push_str(&format!("\n规格目录有新增的未提交改动：{observed}。"));
-            // Design 2.8: M hears about it in its next digest; it is not woken for it.
-            let manager = self.slots[index].data.nmk.manager_for(actor).to_owned();
-            self.nmk_mention(
-                index,
-                &manager,
-                format!("{actor} 结束轮次时检测到规格目录改动：{observed}。"),
-            );
+            // Design 2.8: the Ms with open changes on this node or below it hear about it in
+            // their next digest; they are not woken for it.
+            for manager in self.nmk_managers_under(index, actor) {
+                self.nmk_mention(
+                    index,
+                    &manager,
+                    format!("{actor} 结束轮次时检测到规格目录改动：{observed}。"),
+                );
+            }
         }
         self.nmk_notify(index, actor, None, MailEntry::new(None, text));
     }

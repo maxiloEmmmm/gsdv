@@ -21,6 +21,8 @@ pub enum ProfileFor {
     Submit {
         /// 变更的 M。
         manager: String,
+        /// 提交消息所在的 plan（等意图期间有 amend 时大于 0），过期的提交不再投递。例：1。
+        plan: u64,
         /// 原本立即发给 M 的提交消息。
         text: String,
     },
@@ -138,21 +140,24 @@ impl WorkspaceRuntime {
             })
             .map(|(id, _)| (*id).clone())
             .collect();
-        // 在途冲突看全部在途变更（不论目标分支）；文件按（仓库, 路径）计，别的仓库自然不重合。
-        let open: Vec<(String, String, Vec<String>)> = ordered
+        // 在途冲突看全部在途变更（不论目标分支、不论哪个 M）；文件按（仓库, 路径）计，别的仓库
+        // 自然不重合。别的 M 的变更标出它的 M：它的 K 不能派，合入按集成顺序等待。
+        let open: Vec<nmk_profile::OpenChange> = ordered
             .iter()
             .filter(|(id, other)| *id != change_id && other.open() && !other.workers.is_empty())
-            .map(|(id, other)| {
-                let lane = self
+            .map(|(id, other)| nmk_profile::OpenChange {
+                change: (*id).clone(),
+                lane: self
                     .nmk_change_lane(index, other)
                     .map(|lane| lane.to_string())
-                    .unwrap_or_default();
-                ((*id).clone(), lane, other.workers.iter().cloned().collect())
+                    .unwrap_or_default(),
+                workers: other.workers.iter().cloned().collect(),
+                other_manager: (other.manager != change.manager).then(|| other.manager.clone()),
             })
             .collect();
         let path = &workspace.path;
         let mut needed: BTreeSet<String> = history.iter().cloned().collect();
-        needed.extend(open.iter().map(|(id, _, _)| id.clone()));
+        needed.extend(open.iter().map(|open| open.change.clone()));
         let workers: Vec<WorkerInput> = state
             .workers
             .iter()
@@ -375,7 +380,11 @@ impl WorkspaceRuntime {
             }
         };
         match purpose {
-            ProfileFor::Submit { manager, text } => {
+            ProfileFor::Submit {
+                manager,
+                plan,
+                text,
+            } => {
                 if let Some(view) = self.nmk_view_mut(path) {
                     view.profiling
                         .remove(&(manager.clone(), change_id.to_owned()));
@@ -384,7 +393,7 @@ impl WorkspaceRuntime {
                     index,
                     &manager,
                     None,
-                    MailEntry::new(Some((change_id, 0)), format!("{text}\n{rendered}")),
+                    MailEntry::new(Some((change_id, plan)), format!("{text}\n{rendered}")),
                 );
             }
             ProfileFor::Show(reply) => {
@@ -423,15 +432,10 @@ impl WorkspaceRuntime {
         if !self.nmk_node_exists(index, actor) {
             return Err("The calling agent is no longer registered in this workspace".into());
         }
-        let change = self.slots[index]
+        self.slots[index]
             .data
             .nmk
-            .changes
-            .get(change_id)
-            .ok_or("Unknown change")?;
-        if change.manager != actor {
-            return Err("show --workers is for the change's manager".into());
-        }
+            .change_of_manager(actor, change_id)?;
         self.nmk_count_show(index, actor)?;
         Ok(index)
     }

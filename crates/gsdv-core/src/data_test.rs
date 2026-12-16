@@ -1092,7 +1092,6 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
             .all(|n| n.label != "Check" && n.label != "Example")
     );
     let state = &mut loaded.workspaces[0].nmk;
-    assert_eq!(state.manager_for(&step.id), "m1");
     // Development comes only from a step's N; the task's N is refused.
     let task_node = requirements
         .iter()
@@ -1101,14 +1100,20 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     assert_eq!(step.parent.as_ref(), Some(&task_node.id));
     assert!(
         state
-            .submit_change(task_node, NmkTaskKind::Development, "Implement")
+            .submit_change(
+                task_node,
+                NmkTaskKind::Development,
+                "Implement",
+                Some("review")
+            )
             .is_err()
     );
-    // One M per workspace (2.13).
-    let manager = crate::nmk_model::FIRST_MANAGER;
-    let change = state
-        .submit_change(step, NmkTaskKind::Development, "Implement")
+    // One M per intent line: the first change of an intent creates its M.
+    let (change, created) = state
+        .submit_change(step, NmkTaskKind::Development, "Implement", Some("review"))
         .unwrap();
+    assert_eq!(created.as_deref(), Some("m2"));
+    let manager = "m2";
     let worker = state.create_worker(manager, "Worker").unwrap();
     state.dispatch(manager, &change, &worker, None).unwrap();
     let decision = state.ask(manager, &change, "Choose a route").unwrap();

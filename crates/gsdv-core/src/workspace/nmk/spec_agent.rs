@@ -468,8 +468,9 @@ impl WorkspaceRuntime {
     }
 
     /// Open a development change for a step on a plain agent's behalf: the step's N is its
-    /// source (it gets the delivery, online or on its next start), M gets the K portrait.
-    /// Example: api#k3f9aa -> {"change_id": "c91", "source_n": "n-…-k3f9aa"}.
+    /// source (it gets the delivery, online or on its next start); it is routed like any submit,
+    /// so the M of its intent gets the K portrait, or it waits for an intent at its anchor.
+    /// Example: api#k3f9aa -> {"change_id": "c91", "manager": "m2", "source_n": "n-…-k3f9aa"}.
     pub(super) fn spec_agent_submit(
         &mut self,
         index: usize,
@@ -477,25 +478,17 @@ impl WorkspaceRuntime {
         text: &str,
     ) -> crate::nmk_socket::Reply {
         use crate::nmk_model::NmkTaskKind;
-        let state = &mut self.slots[index].data.nmk;
-        let change_id = state.submit_change(step, NmkTaskKind::Development, text)?;
-        let manager = state.changes[&change_id].manager.clone();
+        let (change_id, route) =
+            self.nmk_open_change(index, step, NmkTaskKind::Development, text)?;
         self.nmk_use_submit_grant(index, &step.id, &change_id);
-        self.mark_nmk_topology_dirty(index);
-        let submit = format!(
-            "submit {change_id} development plan 0 from a plain agent for {} (its N is the source); node={}; document={}\n{text}\nDispatch it with `gsdv nmk dispatch {change_id} TEXT --plan 0 --to K` or `--new`.",
-            step.id,
-            step.path,
-            step.document.display()
-        );
-        self.nmk_profile_request(
-            index,
-            &change_id,
-            super::profile::ProfileFor::Submit {
-                manager: manager.clone(),
-                text: submit,
-            },
-        );
-        Ok(json!({"change_id": change_id, "manager": manager, "source_n": step.id}))
+        match route {
+            super::route::Route::Held { anchor, n } => {
+                Ok(self.nmk_held_reply(index, &change_id, &step.id, &anchor, &n))
+            }
+            super::route::Route::Intent(_) => {
+                let from = format!("a plain agent for {} (its N is the source)", step.id);
+                self.nmk_deliver_submit(index, &change_id, &from)
+            }
+        }
     }
 }

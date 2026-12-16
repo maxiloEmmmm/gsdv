@@ -27,6 +27,7 @@ fn waiters(state: &NmkState, change_id: &str, targets: &[WaitTarget]) -> Vec<Str
             BlockedAction::Ready { agent } => format!("{id} {agent} 就绪"),
             BlockedAction::Land => format!("{id} 合入"),
             BlockedAction::Suite => format!("{id} Suite"),
+            BlockedAction::Route { .. } => format!("{id} 等意图"),
         });
     let decisions = state
         .decisions
@@ -138,7 +139,10 @@ impl WorkspaceRuntime {
         let note = cancel_note(
             change_id, &what, actor, &reason, &dropped, &workers, &released, &drafts,
         );
-        self.nmk_notify(index, &manager, None, MailEntry::new(None, note));
+        // A change cancelled while it waited for its intent never had an M to tell.
+        if !manager.is_empty() {
+            self.nmk_notify(index, &manager, None, MailEntry::new(None, note));
+        }
         let cancelled = self.slots[index].data.nmk.changes[change_id]
             .cancelled
             .clone();

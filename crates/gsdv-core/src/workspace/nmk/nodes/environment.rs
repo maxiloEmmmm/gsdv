@@ -148,19 +148,39 @@ impl WorkspaceRuntime {
         &mut self,
         index: usize,
     ) -> Result<(), String> {
-        let state = &self.slots[index].data.nmk;
-        if state.environment_pause.is_some() {
+        if self.slots[index].data.nmk.environment_pause.is_some() {
             return Err("NMK is already paused".into());
         }
-        let path = &self.slots[index].data.path;
-        let manager = self
-            .nmk_view(path)
-            .and_then(|view| view.active_manager.clone())
-            .filter(|id| state.managers.contains_key(id))
-            .or_else(|| state.managers.keys().next().cloned())
-            .unwrap_or_else(|| FIRST_MANAGER.into());
+        let manager = self.nmk_pause_manager(index, None);
         self.pause_nmk_environment(index, &manager, USER_ACTOR, "Paused by the user", None);
         Ok(())
+    }
+
+    /// The M a pause is recorded under (the one choice for every pause source): the M of the
+    /// agent that caused it (a K's M, an M itself), else the M open on screen, else the first.
+    /// Only the record: the pause is the workspace's, and any M's tab resumes it.
+    /// Example: k4 of m2 reports ENOSPC -> "m2"; the disk guard with M2's tab open -> "m2";
+    /// a store failure with no tab open -> "m1".
+    pub(in crate::workspace::nmk) fn nmk_pause_manager(
+        &self,
+        index: usize,
+        actor: Option<&str>,
+    ) -> String {
+        let state = &self.slots[index].data.nmk;
+        let own = actor.and_then(|actor| {
+            state
+                .workers
+                .get(actor)
+                .map(|worker| worker.manager.clone())
+                .or_else(|| state.managers.contains_key(actor).then(|| actor.to_owned()))
+        });
+        own.or_else(|| {
+            self.nmk_view(&self.slots[index].data.path)
+                .and_then(|view| view.active_manager.clone())
+                .filter(|id| state.managers.contains_key(id))
+        })
+        .or_else(|| state.managers.keys().next().cloned())
+        .unwrap_or_else(|| FIRST_MANAGER.into())
     }
 
     /// A failed shared snapshot writer affects every NMK workbench on this store.
@@ -170,7 +190,8 @@ impl WorkspaceRuntime {
             if self.slots[index].nmk.as_ref().map(WorkspaceNodes::engine)
                 == Some(crate::workspace::nmk_entry::EngineStage::Ready)
             {
-                self.pause_nmk_environment(index, FIRST_MANAGER, STORE_ACTOR, error, None);
+                let manager = self.nmk_pause_manager(index, None);
+                self.pause_nmk_environment(index, &manager, STORE_ACTOR, error, None);
             }
         }
     }
@@ -194,20 +215,15 @@ impl WorkspaceRuntime {
         else {
             return;
         };
-        let nmk = &self.slots[index].data.nmk;
-        let manager = nmk
-            .workers
-            .get(actor)
-            .map(|worker| worker.manager.as_str())
-            .or_else(|| nmk.managers.contains_key(actor).then_some(actor))
-            .unwrap_or_else(|| nmk.manager_for(actor))
-            .to_owned();
+        let manager = self.nmk_pause_manager(index, Some(actor));
         self.pause_nmk_environment(index, &manager, actor, error, None);
     }
 
-    /// Resume after a user clicks the owning M's action. Every agent the pause stopped learns
-    /// when, by whom and why it happened, once: in its recovery summary when gsdv restarts it,
-    /// or as a message when it is still running. Example: m1 halted -> "do not halt again".
+    /// Resume after a user confirms recovery on any M's tab (the pause is the workspace's).
+    /// Every agent the pause stopped learns when, by whom and why it happened, once: in its
+    /// recovery summary when gsdv restarts it, or as a message when it is still running.
+    /// Changes whose intent a spec load gave them during the pause go to their M now.
+    /// Example: m1 halted, confirmed on M2's tab -> resumed, m1 reads "do not halt again".
     pub(in crate::workspace::nmk) fn resume_nmk_environment(
         &mut self,
         index: usize,
@@ -217,13 +233,10 @@ impl WorkspaceRuntime {
             return Err(crate::nmk_native_delivery::STORAGE_PAUSED.into());
         }
         let workspace = &mut self.slots[index].data;
-        if workspace
-            .nmk
-            .environment_pause
-            .as_ref()
-            .is_none_or(|pause| pause.manager != manager)
+        if workspace.nmk.environment_pause.is_none()
+            || !workspace.nmk.managers.contains_key(manager)
         {
-            return Err("This manager has no pending environment confirmation".into());
+            return Err("There is no pending environment confirmation".into());
         }
         let pause = workspace.nmk.environment_pause.take().unwrap();
         let state = &workspace.nmk;
@@ -276,6 +289,8 @@ impl WorkspaceRuntime {
         // Gate and landing runs recorded while paused start now (the resume below also starts
         // Ns waiting to prepare).
         self.nmk_suite_resume(index);
+        // A load during the pause did not route held changes (`nmk_route_held` waits for this).
+        self.nmk_route_held(index);
         self.mark_workspace_store_dirty();
         self.resume_nmk_workspace(index);
         Ok(())

@@ -697,6 +697,8 @@ impl WorkspaceRuntime {
             self.nmk_drop_stale_grant_results(index);
             // Spec commands that created a node answer once it is loaded (O-56).
             self.nmk_release_spec_replies(path);
+            // Changes of older ledgers keep their M and seed their intent once readable.
+            self.nmk_seed_intents(index);
             // A `done` waiting for its spec write to be loaded goes on (its amend's plan
             // snapshot reads the loaded spec).
             self.nmk_done_loaded(path);
@@ -708,6 +710,8 @@ impl WorkspaceRuntime {
                 if !first_load {
                     self.nmk_notify_released(index, &old_graph);
                 }
+                // Changes held for their intent go to its M once the spec gives them one.
+                self.nmk_route_held(index);
                 self.nmk_retry_prerequisites(index);
                 // Lanes wait for the first load (targets and prerequisites come from the graph).
                 self.nmk_run_merge(index);
@@ -815,7 +819,9 @@ impl WorkspaceRuntime {
     /// below them (undispatched, in progress, waiting): prerequisites only hold landing (G3),
     /// so M decides whether a later part needs the earlier one's result now (a pinned version,
     /// a bump). Suite holds on those changes are continued once (O-16).
-    /// Example: common#7a95g2 ticked -> m1 gets "[前置完成] … - api#…/mbliyd：c7 未派工；c8 开发中（k3）".
+    /// Each M hears only the changes it owns.
+    /// Example: common#7a95g2 ticked -> m1 gets "[前置完成] … - api#…/mbliyd：c7 未派工；c8 开发中（k3）";
+    /// c9 of m2 on the same part reaches m2 in a note of its own.
     fn nmk_notify_released(&mut self, index: usize, old: &crate::spec_graph::Graph) {
         let facts = self.nmk_facts(index);
         let released = super::coord::Index::new(
@@ -833,12 +839,37 @@ impl WorkspaceRuntime {
             .collect();
         waited.sort_unstable();
         waited.dedup();
-        let lines: Vec<String> = released.iter().map(super::coord::Released::line).collect();
-        let text = format!(
-            "[前置完成] {} 已完成。因此解除前置的部分与其中每个未完成的变更（未派工 / 已派工 / 等待中）：\n{}\n前置只挡合入：需要前者的产物才能开工的（例如按版本固定依赖、需要 bump），未派工的现在可以派工，已派工的可 `tell` 对应 K 现在接入；被前置挡住的合入与门槛由 gsdv 各重做一次，`depend` 等这个变更的 K 由 gsdv 放行。",
-            waited.join("，"),
-            lines.join("\n")
-        );
+        // Each M hears only its own changes (one M per intent line); a change still waiting for
+        // its intent has no M to tell.
+        let state = &self.slots[index].data.nmk;
+        let mut by_manager: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for part in &released {
+            let mut mine: BTreeMap<&str, super::coord::Released> = BTreeMap::new();
+            for (id, why) in &part.changes {
+                let Some(manager) = state
+                    .changes
+                    .get(id)
+                    .map(|change| change.manager.as_str())
+                    .filter(|manager| !manager.is_empty())
+                else {
+                    continue;
+                };
+                mine.entry(manager)
+                    .or_insert_with(|| super::coord::Released {
+                        changes: Vec::new(),
+                        suite_holds: Vec::new(),
+                        ..part.clone()
+                    })
+                    .changes
+                    .push((id.clone(), why.clone()));
+            }
+            for (manager, part) in mine {
+                by_manager
+                    .entry(manager.to_owned())
+                    .or_default()
+                    .push(part.line());
+            }
+        }
         let suite_holds: Vec<(String, u64)> = released
             .iter()
             .flat_map(|part| part.suite_holds.iter().cloned())
@@ -848,12 +879,19 @@ impl WorkspaceRuntime {
             NmkEvent::Released,
             serde_json::json!({"waited": waited, "parts": released.iter().map(|part| &part.part).collect::<Vec<_>>()}),
         );
-        self.nmk_notify(
-            index,
-            crate::nmk_model::FIRST_MANAGER,
-            None,
-            crate::nmk_mailbox::MailEntry::new(None, text),
-        );
+        for (manager, lines) in by_manager {
+            let text = format!(
+                "[前置完成] {} 已完成。因此解除前置的部分与其中每个未完成的变更（未派工 / 已派工 / 等待中）：\n{}\n前置只挡合入：需要前者的产物才能开工的（例如按版本固定依赖、需要 bump），未派工的现在可以派工，已派工的可 `tell` 对应 K 现在接入；被前置挡住的合入与门槛由 gsdv 各重做一次，`depend` 等这个变更的 K 由 gsdv 放行。",
+                waited.join("，"),
+                lines.join("\n")
+            );
+            self.nmk_notify(
+                index,
+                &manager,
+                None,
+                crate::nmk_mailbox::MailEntry::new(None, text),
+            );
+        }
         // A Suite gate held while the prerequisite was missing runs once more (O-16).
         self.nmk_auto_continue(
             index,

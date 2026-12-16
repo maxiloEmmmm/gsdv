@@ -4,7 +4,7 @@
 //! it has waited ([`AwaitingItem::since`]) and what waits on it ([`AwaitingItem::blocks`],
 //! derived from the one wait graph, never stored).
 use crate::data::AppLanguage;
-use crate::nmk_block::{NmkBlock, WaitTarget};
+use crate::nmk_block::{BlockedAction, NmkBlock, WaitTarget};
 use crate::nmk_draft::Draft;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{
@@ -84,9 +84,14 @@ pub enum AwaitingItem<'a> {
     Draft(&'a Draft),
     /// A handoff to the N keyed by that N, e.g. ("n-…-c3d4", note from the task N).
     Handoff(&'a str, &'a NmkHandoff),
+    /// The changes held for an intent at one anchor, as one item in the anchor's N, keyed by the
+    /// anchor with its oldest hold, e.g. ("shop-web#p003", c8's hold) for c8 and c11. It has no
+    /// [Continue] and `done` passes over it: only a spec load that resolves the intent releases it.
+    Intent(&'a str, &'a NmkBlock),
 }
 
-/// Every item awaiting the user, as (source N, item), in ledger order. Holds that wait for
+/// Every item awaiting the user, as (source N, item), in ledger order; changes held for an
+/// intent are one item per anchor in the anchor's N, not holds of their own. Holds that wait for
 /// changes or decisions go on by themselves and are not here (their K card and tree row show
 /// the wait); neither is a decision whose N waits for something before the user can answer it
 /// (`depend … --decision`) until all of that is done. A handoff stays until the user's `done`
@@ -114,11 +119,15 @@ pub fn awaiting_user(state: &NmkState) -> impl Iterator<Item = (&str, AwaitingIt
         .chain(
             state
                 .blocks()
-                .filter(|(_, _, block)| block.waits_for.is_empty())
+                .filter(|(_, _, block)| {
+                    block.waits_for.is_empty()
+                        && !matches!(block.action, BlockedAction::Route { .. })
+                })
                 .map(|(id, change, block)| {
                     (change.source_n.as_str(), AwaitingItem::Hold(id, block))
                 }),
         )
+        .chain(intent_items(state))
         .chain(state.drafts.keys().flat_map(|id| {
             drafts_of(state, id)
                 .into_iter()
@@ -128,6 +137,26 @@ pub fn awaiting_user(state: &NmkState) -> impl Iterator<Item = (&str, AwaitingIt
             list.iter()
                 .map(move |handoff| (n.as_str(), AwaitingItem::Handoff(n, handoff)))
         }))
+}
+
+/// One item per intent anchor, in the anchor's N, holding its oldest hold (one owner per
+/// anchor, however many changes wait there). Example: c8 and c11 held under shop-web#p003 for
+/// n-shop-web-p003 -> [("n-shop-web-p003", Intent("shop-web#p003", c8's hold))].
+fn intent_items(state: &NmkState) -> Vec<(&str, AwaitingItem<'_>)> {
+    let mut oldest: BTreeMap<&str, (&str, &NmkBlock)> = BTreeMap::new();
+    for (_, _, block) in state.blocks() {
+        let BlockedAction::Route { anchor, n } = &block.action else {
+            continue;
+        };
+        let entry = oldest.entry(anchor.as_str()).or_insert((n.as_str(), block));
+        if block.since < entry.1.since {
+            *entry = (n.as_str(), block);
+        }
+    }
+    oldest
+        .into_iter()
+        .map(|(anchor, (n, block))| (n, AwaitingItem::Intent(anchor, block)))
+        .collect()
 }
 
 /// N `n`'s drafts in the order its next `done` runs them ([`crate::nmk_draft::in_order`]), as
@@ -161,13 +190,14 @@ impl<'a> AwaitingItem<'a> {
         let rank = match self {
             Self::Handoff(..) => 0,
             Self::Decision(..) => 1,
-            Self::Hold(..) => 2,
+            Self::Hold(..) | Self::Intent(..) => 2,
             Self::Review(..) => 3,
             Self::Draft(_) => 4,
         };
         // A hold sorts by its change, so holds read in change order.
         let key = match self {
             Self::Hold(change, _) => (*change).to_owned(),
+            Self::Intent(anchor, _) => (*anchor).to_owned(),
             Self::Draft(_) | Self::Handoff(..) => String::new(),
             _ => self.id(),
         };
@@ -179,7 +209,7 @@ impl<'a> AwaitingItem<'a> {
         match self {
             Self::Decision(..) => AwaitingKind::Decision,
             Self::Review(..) => AwaitingKind::Review,
-            Self::Hold(..) => AwaitingKind::Hold,
+            Self::Hold(..) | Self::Intent(..) => AwaitingKind::Hold,
             Self::Draft(_) => AwaitingKind::Draft,
             Self::Handoff(..) => AwaitingKind::Handoff,
         }
@@ -191,7 +221,7 @@ impl<'a> AwaitingItem<'a> {
         match self {
             Self::Decision(id, _) => (*id).to_owned(),
             Self::Review(change, _) => (*change).to_owned(),
-            Self::Hold(_, block) => block.id.to_string(),
+            Self::Hold(_, block) | Self::Intent(_, block) => block.id.to_string(),
             Self::Draft(draft) => draft.id.to_string(),
             Self::Handoff(_, handoff) => handoff.id.to_string(),
         }
@@ -204,7 +234,7 @@ impl<'a> AwaitingItem<'a> {
         let at = match self {
             Self::Decision(_, decision) => decision.at,
             Self::Review(_, review) => review.at,
-            Self::Hold(_, block) => block.since,
+            Self::Hold(_, block) | Self::Intent(_, block) => block.since,
             Self::Draft(draft) => draft.at,
             Self::Handoff(_, handoff) => handoff.at,
         };
@@ -231,7 +261,8 @@ impl<'a> AwaitingItem<'a> {
                 }
                 _ => return Vec::new(),
             },
-            Self::Handoff(..) => return Vec::new(),
+            // The held changes are its own body; nothing else waits on it.
+            Self::Handoff(..) | Self::Intent(..) => return Vec::new(),
         };
         crate::nmk_block::waiting_on(state, &target)
     }
@@ -241,6 +272,7 @@ impl<'a> AwaitingItem<'a> {
     fn name(&self) -> String {
         match self {
             Self::Review(change, _) | Self::Hold(change, _) => (*change).to_owned(),
+            Self::Intent(anchor, _) => (*anchor).to_owned(),
             Self::Draft(draft) => draft.action.target().to_owned(),
             _ => self.id(),
         }
@@ -256,7 +288,7 @@ impl<'a> AwaitingItem<'a> {
                 | crate::nmk_draft::Action::Amend { change, .. } => change.as_str(),
                 _ => "",
             },
-            Self::Handoff(..) => "",
+            Self::Handoff(..) | Self::Intent(..) => "",
         };
         (!change.is_empty()).then_some(change)
     }
@@ -272,7 +304,8 @@ impl<'a> AwaitingItem<'a> {
     /// One line in its original words, as the reply list, the hold list and `show` say it;
     /// `nodes` name the Ns a draft or handoff is about. Example: d1 -> "d1  <first line of the
     /// question>"; a hold -> "Blocked  c84 合入被挡：…"; a draft -> "回答 d3：…（m1 问：…）"; a
-    /// handoff of step 导出按钮 -> "交接 导出按钮：<first line of the note>".
+    /// handoff of step 导出按钮 -> "交接 导出按钮：<first line of the note>"; an intent item ->
+    /// "阻塞  shop-web#p003 没有意图：c8、c11 在等".
     pub fn description(
         &self,
         language: AppLanguage,
@@ -321,7 +354,7 @@ impl<'a> AwaitingItem<'a> {
             Self::Review(..) => "Review",
             Self::Draft(_) => "Pending",
             // A hold row says 「阻塞」, its list heading 「已阻塞」 ("Blocked" in i18n).
-            Self::Hold(..) => {
+            Self::Hold(..) | Self::Intent(..) => {
                 return match language {
                     AppLanguage::English => "Blocked",
                     AppLanguage::Chinese => "阻塞",
@@ -347,6 +380,9 @@ impl<'a> AwaitingItem<'a> {
             // A stale amend is marked 「已过时」 (O-48).
             Self::Draft(draft) => draft.headline(state, nodes),
             Self::Hold(id, block) => format!("  {}", block.label(id, state)),
+            Self::Intent(anchor, _) => {
+                format!("  {}", crate::nmk_digest::intent_line(state, anchor))
+            }
             Self::Decision(id, decision) => {
                 let first_line = decision.question.lines().next().unwrap_or_default();
                 format!("{id}  {first_line}")
@@ -383,6 +419,7 @@ impl<'a> AwaitingItem<'a> {
                 ))
             }
             Self::Hold(id, block) => Some(crate::nmk_digest::hold_entry(id, block, state)),
+            Self::Intent(anchor, _) => Some(crate::nmk_digest::intent_entry(anchor, state)),
             Self::Draft(_) => None,
             Self::Handoff(_, handoff) => Some(crate::nmk_digest::handoff_entry(handoff)),
         }

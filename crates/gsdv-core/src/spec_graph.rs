@@ -164,6 +164,9 @@ pub struct Graph {
     pub lints: Vec<DocLint>,
     /// 仓库 root.md 的 `目标分支：`（仓库级默认，G2=c），键为仓库相对路径。
     pub repo_branches: BTreeMap<PathBuf, String>,
+    /// 仓库 root.md 的 `意图：`（整个仓库的兜底意图，[`Graph::intent`] 的最后一级），键为仓库相对
+    /// 路径。例：`svc/zettos-task` -> `misc-fix`。
+    pub repo_intents: BTreeMap<PathBuf, String>,
     /// 不属于任何发现的仓库、因此没有进图的规格树（如非 git 顶层下的旧 `gsdv-spec`）。
     pub skipped: Vec<PathBuf>,
     /// 节点 ID -> 下标。
@@ -209,6 +212,11 @@ impl Graph {
                 graph
                     .repo_branches
                     .insert(repo.rel.clone(), branch.to_owned());
+            }
+            if let Some(intent) = refs.decl(DeclKey::Intent) {
+                graph
+                    .repo_intents
+                    .insert(repo.rel.clone(), intent.to_owned());
             }
             for project in &tree.projects {
                 let id = format!("{prefix}#{}", project.id);
@@ -390,10 +398,12 @@ impl Graph {
         out
     }
 
-    /// 意图 ID：依次查 step、它的唯一引用方链，task 及其链，project 及其链；第一个 `意图：` 生效。
+    /// 意图 ID：依次查 step、它的唯一引用方链，task 及其链，project 及其链，最后是节点所在仓库
+    /// root.md 的 `意图：`；第一个生效。
     ///
     /// 引用方链只在入度恰好为 1 时往上走；带 seen。
-    /// 例：step 与 task 都没写，引用 task 的协同 project 写了 `意图：upload-retry` -> `Some("upload-retry")`。
+    /// 例：step 与 task 都没写，引用 task 的协同 project 写了 `意图：upload-retry` -> `Some("upload-retry")`；
+    /// 都没写、仓库 root.md 写了 `意图：misc-fix` -> `Some("misc-fix")`。
     pub fn intent(&self, node: usize) -> Option<&str> {
         let mut seen = vec![false; self.nodes.len()];
         let mut level = Some(node);
@@ -410,7 +420,29 @@ impl Graph {
             }
             level = self.nodes[start].parent;
         }
-        None
+        self.repo_intents
+            .get(&self.nodes[node].repo)
+            .map(String::as_str)
+    }
+
+    /// 意图的锚点：从 `node` 沿父边到顶层 project，再沿唯一引用方链（入度恰好为 1）到头，即
+    /// [`Graph::intent`] 在 project 层走过的最后一个节点；写在这里的 `意图：` 覆盖它下面的全部节点。
+    /// 例：`shop-web#p003/t002/d4e5f6`，p003 没有引用方 -> `shop-web#p003` 的下标；p003 唯一被协同
+    /// task `hub#a1b2/c3d4` 引用 -> 该 task 的下标。
+    pub fn intent_anchor(&self, node: usize) -> usize {
+        let mut top = node;
+        while let Some(parent) = self.nodes[top].parent {
+            top = parent;
+        }
+        let mut seen = vec![false; self.nodes.len()];
+        seen[top] = true;
+        while let [only] = self.refs_in[top].as_slice() {
+            if std::mem::replace(&mut seen[*only], true) {
+                break;
+            }
+            top = *only;
+        }
+        top
     }
 
     /// 递归完成的实现：返回 `(完成, 是否被路径保护截断)`；未截断的结果可以缓存。

@@ -174,8 +174,6 @@ pub enum LintError {
     RepoListsPart(u32),
     /// `目标分支：` 写在 task / project 里。
     TargetBranchMisplaced(usize),
-    /// `意图：` 写在仓库 root.md 里。
-    IntentMisplaced(usize),
     /// 意图 ID 含 `[a-z0-9._-]` 以外的字符。
     IntentCharset(String),
     /// 同一个声明键重复出现（行号是重复的那行）。
@@ -218,9 +216,6 @@ impl std::fmt::Display for LintError {
             ),
             Self::TargetBranchMisplaced(line) => {
                 write!(f, "第 {line} 行：目标分支只写在 step 或仓库 root.md 里")
-            }
-            Self::IntentMisplaced(line) => {
-                write!(f, "第 {line} 行：意图只写在 step、task 或 project 里")
             }
             Self::IntentCharset(value) => write!(f, "意图 ID `{value}` 只用小写字母、数字、. _ -"),
             Self::DuplicateDecl(key, line) => {
@@ -315,7 +310,7 @@ pub fn parse(text: &str, level: Level) -> Refs {
 /// 检查解析结果。返回空表示通过。
 ///
 /// 检查：条目格式、编号连续、正文 `[n]` 都有条目、前置只在部分上且只指向部分、step / 仓库 root.md
-/// 不列部分、目标分支只在 step / 仓库 root.md、意图不在仓库 root.md 且字符集合法、声明不重复、不用相对 /
+/// 不列部分、目标分支只在 step / 仓库 root.md、意图字符集合法（仓库 root.md 的意图是整个仓库的兜底）、声明不重复、不用相对 /
 /// 绝对路径。例：step 里 `[1] zettos-task#k3f9aa` -> `[StepListsPart(1)]`。
 pub fn lint(refs: &Refs, level: Level) -> Vec<LintError> {
     let mut errors = refs
@@ -374,9 +369,6 @@ pub fn lint(refs: &Refs, level: Level) -> Vec<LintError> {
         match decl.key {
             DeclKey::TargetBranch if matches!(level, Level::Task | Level::Project) => {
                 errors.push(LintError::TargetBranchMisplaced(decl.line));
-            }
-            DeclKey::Intent if level == Level::Repo => {
-                errors.push(LintError::IntentMisplaced(decl.line));
             }
             DeclKey::Intent if !is_intent_id(&decl.value) => {
                 errors.push(LintError::IntentCharset(decl.value.clone()));

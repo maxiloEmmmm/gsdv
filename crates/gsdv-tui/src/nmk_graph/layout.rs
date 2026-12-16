@@ -39,9 +39,12 @@ pub(super) fn draw(
     let cards = if let Some(pause) = pause.filter(|_| body.height > 1) {
         let notice = TuiRect::new(body.x, body.y + 1, body.width, 1);
         let mut start = notice;
-        if let Some(manager) = graph.managers.clone().find(|&index| {
-            graph.nodes[index].id == pause.manager && graph.nodes[index].id == active
-        }) {
+        // The pause is the workspace's: the open M's tab, whichever it is, confirms recovery.
+        if let Some(manager) = graph
+            .managers
+            .clone()
+            .find(|&index| graph.nodes[index].id == active)
+        {
             let recover = label(language, "[Confirm recovery]", "[确认恢复]", "[復旧を確認]");
             let width = print(frame, notice, recover, GOLD, SURFACE, true);
             ui.hits.push((

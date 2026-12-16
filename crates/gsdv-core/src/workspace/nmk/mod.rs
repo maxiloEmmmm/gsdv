@@ -29,6 +29,7 @@ mod queue;
 mod remote;
 mod repos;
 mod result;
+mod route;
 mod spec;
 mod spec_agent;
 mod suite;

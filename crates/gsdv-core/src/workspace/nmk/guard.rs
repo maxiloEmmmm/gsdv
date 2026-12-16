@@ -81,14 +81,7 @@ impl WorkspaceRuntime {
                 continue;
             };
             if self.slots[index].data.nmk.environment_pause.is_none() {
-                let manager = self.slots[index]
-                    .data
-                    .nmk
-                    .managers
-                    .keys()
-                    .next()
-                    .cloned()
-                    .unwrap_or_else(|| crate::nmk_model::FIRST_MANAGER.into());
+                let manager = self.nmk_pause_manager(index, None);
                 let reason = format!(
                     "Free disk space {} MB is below the {} MB floor. Free space, then confirm in M.",
                     free / (1024 * 1024),
@@ -125,6 +118,7 @@ impl WorkspaceRuntime {
             // A halting agent whose provider never reported the turn end stops at its deadline.
             self.nmk_finish_halt(index, None);
             self.nmk_park_idle(index);
+            self.nmk_stop_idle_managers(index);
             // Catch-all for Ks queued on the worktree cap: a K can become free without a
             // merge (review verdict, reassignment), which frees its slot only here.
             self.nmk_drain_worktree_queue(index);
@@ -236,6 +230,42 @@ impl WorkspaceRuntime {
             .collect();
         for worker in idle {
             self.nmk_park(index, &worker);
+        }
+    }
+
+    /// Stop Ms with no open change once idle past the park limit: every running session counts
+    /// against the account's concurrency, and an M is only needed while its line has work. Its
+    /// session is kept; the next mail (a submit, a K's question) starts it again. An M with
+    /// mail waiting, a turn running or a K portrait being built for it stays.
+    /// Example: m2 idle 20 min after its last change was accepted -> `stop {agent: m2, reason:
+    /// "no open change"}`; the next submit of dark-mode starts m2 on the same session.
+    fn nmk_stop_idle_managers(&mut self, index: usize) {
+        let limit = park_after();
+        let slot = &self.slots[index];
+        let Some(view) = slot.nmk.as_ref() else {
+            return;
+        };
+        let state = &slot.data.nmk;
+        let idle: Vec<String> = state
+            .managers
+            .keys()
+            .filter(|id| {
+                view.idle_since
+                    .get(*id)
+                    .is_some_and(|since| since.elapsed() >= limit)
+                    && view.live.get(*id).is_some_and(|live| !live.busy)
+                    && view.mailboxes.get(*id).is_none_or(|m| !m.has_pending())
+                    && !view.profiling.iter().any(|(manager, _)| manager == *id)
+                    && !nmk_scheduler::manager_has_open_work(state, id)
+            })
+            .cloned()
+            .collect();
+        for manager in idle {
+            self.stop_nmk_node_because(
+                index,
+                &manager,
+                Some(crate::nmk_journal::STOP_NO_OPEN_CHANGE),
+            );
         }
     }
 

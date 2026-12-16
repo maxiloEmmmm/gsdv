@@ -108,7 +108,7 @@ impl WorkspaceRuntime {
         }
         if let Err(reason) = checked {
             log::warn!("NMK paused for {}: {reason}", path.display());
-            let manager = self.nmk_pause_manager(index);
+            let manager = self.nmk_pause_manager(index, None);
             self.pause_nmk_environment(index, &manager, GIT_ACTOR, &reason, None);
             return;
         }
@@ -131,15 +131,5 @@ impl WorkspaceRuntime {
         self.nmk_run_merge(index);
         // Managers with work and workers with open assignments start now, in either view.
         self.resume_nmk_workspace(index);
-    }
-
-    /// The manager whose tab shows a git pause, e.g. the open M, else m1.
-    pub(super) fn nmk_pause_manager(&self, index: usize) -> String {
-        let state = &self.slots[index].data.nmk;
-        self.nmk_view(&self.slots[index].data.path)
-            .and_then(|view| view.active_manager.clone())
-            .filter(|id| state.managers.contains_key(id))
-            .or_else(|| state.managers.keys().next().cloned())
-            .unwrap_or_else(|| crate::nmk_model::FIRST_MANAGER.into())
     }
 }

@@ -4,9 +4,15 @@
 use crate::nmk_canvas::{PartStarts, StepStarts};
 use serde_json::Value;
 
-/// A submit's change. Example: {"change_id": "c22", …} -> Some("c22").
+/// A submit's change, and where it waits for an intent when it has none. Example:
+/// {"change_id": "c22", …} -> Some("c22"); {"change_id": "c8", "held": {"anchor":
+/// "shop-web#p003", …}} -> Some("c8（等意图：shop-web#p003）").
 pub(super) fn submit(reply: &Value) -> Option<String> {
-    reply["change_id"].as_str().map(str::to_owned)
+    let change = reply["change_id"].as_str()?;
+    Some(match reply["held"]["anchor"].as_str() {
+        Some(anchor) => format!("{change}（等意图：{anchor}）"),
+        None => change.to_owned(),
+    })
 }
 
 /// A request's decision of the asked N; the same request sent before names that one.

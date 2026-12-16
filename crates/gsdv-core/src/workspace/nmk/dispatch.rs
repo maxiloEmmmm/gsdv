@@ -710,13 +710,10 @@ impl WorkspaceRuntime {
     /// Stop the workspace for an environment failure, e.g. k2 reports ENOSPC.
     fn nmk_halt(&mut self, index: usize, actor: &str, reason: &str) -> Reply {
         let state = &self.slots[index].data.nmk;
-        let manager = state
-            .workers
-            .get(actor)
-            .map(|worker| worker.manager.as_str())
-            .or_else(|| state.managers.contains_key(actor).then_some(actor))
-            .ok_or("Only a worker or manager may halt the workspace")?
-            .to_owned();
+        if !state.workers.contains_key(actor) && !state.managers.contains_key(actor) {
+            return Err("Only a worker or manager may halt the workspace".into());
+        }
+        let manager = self.nmk_pause_manager(index, Some(actor));
         let reason = reason.trim();
         if reason.is_empty() {
             return Err("halt needs a reason".into());
@@ -799,8 +796,12 @@ impl WorkspaceRuntime {
         )
     }
 
-    /// Open a change for the source N after validation, e.g. development wakes M; `confirmed`
-    /// when the user's `done` runs it (see [`Self::nmk_check_submitter`]).
+    /// Open a change for the source N after validation and route it by its intent: development
+    /// wakes the intent's M, smoke and research go to one of its Ks; without an intent the
+    /// change waits for one at its anchor (see [`Self::nmk_held_reply`]). `confirmed` when the
+    /// user's `done` runs it (see [`Self::nmk_check_submitter`]).
+    /// Example: a step under dark-mode -> {"change_id":"c7","manager":"m2",…}; one under a
+    /// project without an intent -> {"change_id":"c8","manager":null,"held":{…}}.
     pub(super) fn nmk_submit(
         &mut self,
         index: usize,
@@ -810,59 +811,16 @@ impl WorkspaceRuntime {
         confirmed: bool,
     ) -> Reply {
         let source = self.nmk_check_submitter(index, actor, kind, confirmed)?;
-        let state = &mut self.slots[index].data.nmk;
-        let change_id = state.submit_change(&source, kind, text)?;
-        let manager = state.changes[&change_id].manager.clone();
+        let (change_id, route) = self.nmk_open_change(index, &source, kind, text)?;
         if kind == NmkTaskKind::Development {
             self.nmk_use_submit_grant(index, actor, &change_id);
         }
-        self.mark_nmk_topology_dirty(index);
-        if kind != NmkTaskKind::Development {
-            // Smoke and research have one obvious owner; dispatch without an M turn.
-            let worker =
-                match nmk_scheduler::pick_worker(&self.slots[index].data.nmk, &manager, &change_id)
-                {
-                    Pick::Existing(worker) => worker,
-                    Pick::New => self.slots[index].data.nmk.create_worker(&manager, "")?,
-                };
-            let instructions = format!(
-                "{text}\nRequirement: {} ({}).",
-                source.path,
-                source.document.display()
-            );
-            let mut response = self.nmk_assign(
-                index,
-                &manager,
-                &change_id,
-                &worker,
-                instructions,
-                Some(0),
-                &manager,
-            )?;
-            response["source_n"] = json!(actor);
-            response["manager"] = json!(manager);
-            return Ok(response);
+        match route {
+            super::route::Route::Held { anchor, n } => {
+                Ok(self.nmk_held_reply(index, &change_id, actor, &anchor, &n))
+            }
+            super::route::Route::Intent(_) => self.nmk_deliver_submit(index, &change_id, actor),
         }
-        let hint = self.nmk_dirty_hint(index, &source.repo);
-        // M picks the K for development; the submit reaches it together with the portrait.
-        let submit = format!(
-            "submit {change_id} {kind} plan 0 from {actor}; node={}; document={}\n{text}\nDispatch it with `gsdv nmk dispatch {change_id} TEXT --plan 0 --to K` or `--new`.",
-            source.path,
-            source.document.display()
-        );
-        self.nmk_profile_request(
-            index,
-            &change_id,
-            super::profile::ProfileFor::Submit {
-                manager: manager.clone(),
-                text: submit,
-            },
-        );
-        let mut reply = json!({"change_id": change_id, "manager": manager, "source_n": actor});
-        if let Some(hint) = hint {
-            reply["shared_uncommitted"] = json!(hint);
-        }
-        Ok(reply)
     }
 
     /// Record a document edit and wake M once, e.g. c4 plan 0 -> plan 1.
@@ -887,7 +845,10 @@ impl WorkspaceRuntime {
         let plan = change.plan_round();
         let manager = change.manager.clone();
         let workers: Vec<String> = change.workers.iter().cloned().collect();
-        if amended {
+        // A change held for its intent has no M yet: the amend goes with its submit on release.
+        if amended && manager.is_empty() {
+            self.mark_nmk_topology_dirty(index);
+        } else if amended {
             self.mark_nmk_topology_dirty(index);
             // Old-plan work is retired: Ks move on to their next queued work (this change's
             // unfinished work stays on its branch and comes back with the redispatch), and a
@@ -924,13 +885,7 @@ impl WorkspaceRuntime {
         provider: Option<AgentKind>,
     ) -> Result<String, String> {
         let state = &mut self.slots[index].data.nmk;
-        let Some(change) = state
-            .changes
-            .get(change_id)
-            .filter(|c| state.managers.contains_key(manager) && c.manager == manager)
-        else {
-            return Err("Only the change's manager may dispatch it".into());
-        };
+        let change = state.change_of_manager(manager, change_id)?;
         let development = change.kind == NmkTaskKind::Development;
         // A stale plan must not leave a new K behind.
         if new && change.plan_round() != plan {
@@ -941,13 +896,7 @@ impl WorkspaceRuntime {
             None if new => state.create_worker(manager, label.as_deref().unwrap_or(""))?,
             None if development => return Err(DEVELOPMENT_NEEDS_TARGET.into()),
             Some(worker) => {
-                if state
-                    .workers
-                    .get(&worker)
-                    .is_none_or(|k| k.manager != manager)
-                {
-                    return Err(format!("{worker} is not one of your workers"));
-                }
+                state.worker_of_manager(manager, &worker)?;
                 if let Some(reason) = state.unhealthy.get(&worker) {
                     // Only the user clears a tripped breaker, by restarting the K from its menu.
                     return Err(format!(
@@ -1202,10 +1151,7 @@ impl WorkspaceRuntime {
     /// Register M's wake-up on a change, e.g. c4 already has every result -> ready now.
     fn nmk_await(&mut self, index: usize, actor: &str, change_id: &str) -> Reply {
         let state = &mut self.slots[index].data.nmk;
-        let change = state.changes.get(change_id).ok_or("Unknown change")?;
-        if change.manager != actor {
-            return Err("Only the change's manager may await it".into());
-        }
+        let change = state.change_of_manager(actor, change_id)?;
         let current = change.current_workers();
         let reported: BTreeMap<_, _> = current
             .iter()
@@ -1233,6 +1179,15 @@ impl WorkspaceRuntime {
             return Err("message must contain text".into());
         }
         let state = &mut self.slots[index].data.nmk;
+        // An M names whose K or change it is (one M per intent line; gsdv routes, not the Ms).
+        if state.managers.contains_key(actor) {
+            if state.workers.contains_key(to) {
+                state.worker_of_manager(actor, to)?;
+            }
+            if let Some(id) = change_id {
+                state.change_of_manager(actor, id)?;
+            }
+        }
         if !state.can_tell(actor, to) {
             return Err("tell goes from M to its own K, or from K to a peer K of the same M. Use result or ask to reach M.".into());
         }

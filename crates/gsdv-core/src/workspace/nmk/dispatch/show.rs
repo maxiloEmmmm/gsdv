@@ -13,6 +13,10 @@ impl WorkspaceRuntime {
         let state = &self.slots[index].data.nmk;
         if let Some(id) = change {
             let record = state.changes.get(id).ok_or("Unknown change")?;
+            // An M sees only its own changes; another M's appear in its portraits' conflicts.
+            if state.managers.contains_key(actor) {
+                state.change_of_manager(actor, id)?;
+            }
             let related = record.source_n == actor
                 || record.manager == actor
                 || record.workers.contains(actor)
@@ -82,7 +86,8 @@ impl WorkspaceRuntime {
         node
     }
 
-    /// M: open changes with plans, its K roster and queues, pending questions and integration.
+    /// M: the intent lines it owns, its open changes with plans, its K roster and queues,
+    /// pending questions and integration.
     fn nmk_manager_view(&self, index: usize, manager: &str) -> Value {
         let state = &self.slots[index].data.nmk;
         let path = &self.slots[index].data.path;
@@ -138,7 +143,14 @@ impl WorkspaceRuntime {
                     && state.decision_pending(d)
             })
             .collect();
-        json!({"role":"m","changes":open,"accepted":accepted,"cancelled":cancelled,"workers":workers,
+        // The intent lines gsdv routes to this M.
+        let intents: Vec<&String> = state
+            .intents
+            .iter()
+            .filter(|(_, owner)| *owner == manager)
+            .map(|(intent, _)| intent)
+            .collect();
+        json!({"role":"m","intents":intents,"changes":open,"accepted":accepted,"cancelled":cancelled,"workers":workers,
         "pending_questions":questions,"pending_decisions":decisions,
         "land_queue":state.land_queue,
         "lanes":state.lanes.iter().map(|lane| {
@@ -268,7 +280,8 @@ impl WorkspaceRuntime {
             .collect()
     }
 
-    /// N: its changes with review rounds, open decisions, and its node with the nodes below it.
+    /// N: its changes with review rounds, each with its M and intent (or where it waits for an
+    /// intent, `held`), open decisions, and its node with the nodes below it.
     fn nmk_requirement_view(&self, index: usize, requirement: &str) -> Value {
         let state = &self.slots[index].data.nmk;
         let changes: BTreeMap<_, _> = state
@@ -276,9 +289,18 @@ impl WorkspaceRuntime {
             .iter()
             .filter(|(_, c)| c.source_n == requirement)
             .map(|(id, c)| {
+                // Each change names its M (null while it waits for an intent) and its intent.
+                let held = c.blocks.iter().find_map(|block| match &block.action {
+                    crate::nmk_block::BlockedAction::Route { anchor, n } => {
+                        Some(json!({"anchor":anchor,"n":n}))
+                    }
+                    _ => None,
+                });
+                let manager = (!c.manager.is_empty()).then_some(&c.manager);
                 (
                     id,
                     json!({"kind":c.kind,"plan":c.plan_round(),"node":c.target(),"text":c.text,
+                    "manager":manager,"intent":c.intent,"held":held,
                     "reviews":c.reviews,"pending_review":c.pending_review().map(|r| r.round),
                     "cancelled":c.cancelled}),
                 )
@@ -303,7 +325,7 @@ impl WorkspaceRuntime {
             .into_iter()
             .filter(|(id, _)| !decisions.contains_key(id))
             .collect();
-        let mut view = json!({"role":"n","manager":state.manager_for(requirement),"changes":changes,
+        let mut view = json!({"role":"n","changes":changes,
             "pending_decisions":decisions,"decisions_in_flight":in_flight,"drafts":drafts,
             "awaiting_user":self.nmk_awaiting_user(index, requirement),"nodes":nodes});
         // A coordination node also sees its direct parts (2.7).
@@ -351,7 +373,8 @@ impl WorkspaceRuntime {
 
     /// Workspace N: the repositories with their progress, coordination nodes, unresolved
     /// references, name collisions, the handoffs still waiting (2.12), and the proposals other
-    /// Ns sent it (`request n-ws`) with its drafted answers. No document nodes:
+    /// Ns sent it (`request n-ws`) with its drafted answers, every M with the intent lines. No
+    /// document nodes:
     /// `gsdv spec graph` shows the whole graph.
     fn nmk_workspace_view(&self, index: usize) -> Value {
         let state = &self.slots[index].data.nmk;
@@ -361,7 +384,7 @@ impl WorkspaceRuntime {
                 .summary(&facts);
         let n = crate::nmk_model::WORKSPACE_N;
         json!({"role":"n","scope":crate::nmk_model::WORKSPACE_SCOPE,
-            "manager":crate::nmk_model::FIRST_MANAGER,"workspace":summary,
+            "managers":state.managers,"intents":state.intents,"workspace":summary,
             "handoffs":state.handoffs,
             "pending_decisions":Self::nmk_pending_decisions(state, n),
             "drafts":self.nmk_shown_drafts(index, n),
