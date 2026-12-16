@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 /// Characters of a quoted question or changed line kept in a headline, e.g. 40.
 const QUOTE_CHARS: usize = 40;
 
+/// Unchanged characters kept on each side of a long line's changed part, e.g. 10.
+const CONTEXT_CHARS: usize = 10;
+
 /// One queued N decision; the identifier distinguishes later replacements.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Draft {
@@ -424,10 +427,12 @@ pub(crate) fn spec_change(edit: &Edit) -> String {
     }
 }
 
-/// What replacing `old` by `new` changes, from a line diff: the first changed lines, and the
-/// count when there is more than one line or place.
+/// What replacing `old` by `new` changes, from a line diff: the first changed lines (of a
+/// changed pair of long lines only the part that differs, see [`changed_pair`]), and the count
+/// when there is more than one line or place.
 /// Example: ("A\nB\n", "A\nB2\n") -> "「B」→「B2」"; three case titles changed -> "3 处改动（删 3
-/// 行、加 3 行），首处「#### a case」→「#### 实测 a case」"; ("", "正文\n") -> "写入正文（1 行）".
+/// 行、加 3 行），首处「#### a case」→「#### 实测 a case」"; ("A\n", "A\nC\n") -> "加「C」";
+/// ("", "正文\n") -> "写入正文（1 行）".
 fn fragment_summary(old: &str, new: &str) -> String {
     use similar::{ChangeTag, TextDiff};
     if old.trim().is_empty() {
@@ -455,15 +460,18 @@ fn fragment_summary(old: &str, new: &str) -> String {
                     &mut after
                 };
                 if places == 1 && slot.is_none() {
-                    *slot = Some(clip(line, QUOTE_CHARS));
+                    *slot = Some(line);
                 }
             }
         }
     }
     let first = match (before, after) {
-        (Some(old), Some(new)) => format!("「{old}」→「{new}」"),
-        (Some(old), None) => format!("删「{old}」"),
-        (None, Some(new)) => format!("加「{new}」"),
+        (Some(old), Some(new)) => {
+            let (old, new) = changed_pair(old, new);
+            format!("「{old}」→「{new}」")
+        }
+        (Some(old), None) => format!("删「{}」", clip(old, QUOTE_CHARS)),
+        (None, Some(new)) => format!("加「{}」", clip(new, QUOTE_CHARS)),
         (None, None) => return "没有改动".to_owned(),
     };
     if places == 1 && removed <= 1 && added <= 1 {
@@ -471,6 +479,64 @@ fn fragment_summary(old: &str, new: &str) -> String {
     } else {
         format!("{places} 处改动（删 {removed} 行、加 {added} 行），首处{first}")
     }
+}
+
+/// A changed line pair as a headline quotes it: both whole when each fits in [`QUOTE_CHARS`];
+/// otherwise only what differs (the middle left after their common prefix and suffix, counted
+/// in chars) with up to [`CONTEXT_CHARS`] of unchanged text on each side and "…" where it was
+/// cut. Example: ("India 的行为。", "India 的行为（改）。") -> both whole; a 60-char line "… GET
+/// /count 第一次返回 1，之后每次加一。" whose 1 became 0 -> ("…第一次返回 1，之后每次加一。", "…第一次
+/// 返回 0，之后每次加一。").
+fn changed_pair(old: &str, new: &str) -> (String, String) {
+    if old.chars().count() <= QUOTE_CHARS && new.chars().count() <= QUOTE_CHARS {
+        return (old.to_owned(), new.to_owned());
+    }
+    let (old, new): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    // The common suffix stops where the shorter line's prefix ends.
+    let room = old.len().min(new.len()) - prefix;
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    // Context is cut between words, not inside an ASCII word, and has no space at the cut.
+    let word = |c: char| c.is_ascii_alphanumeric();
+    let quote = |line: &[char]| {
+        let mut start = prefix.saturating_sub(CONTEXT_CHARS);
+        while start > 0 && start < prefix && word(line[start - 1]) && word(line[start]) {
+            start += 1;
+        }
+        while start > 0 && start < prefix && line[start].is_whitespace() {
+            start += 1;
+        }
+        let changed_end = line.len() - suffix;
+        let mut text = String::new();
+        if start > 0 {
+            text.push('…');
+        }
+        text.extend(&line[start..changed_end.min(prefix + QUOTE_CHARS)]);
+        if changed_end - prefix > QUOTE_CHARS {
+            // A long changed part ends the quote: the context after it would not be adjacent.
+            text.push('…');
+            return text;
+        }
+        let mut end = (changed_end + CONTEXT_CHARS).min(line.len());
+        while end < line.len() && end > changed_end && word(line[end - 1]) && word(line[end]) {
+            end -= 1;
+        }
+        while end < line.len() && end > changed_end && line[end - 1].is_whitespace() {
+            end -= 1;
+        }
+        text.extend(&line[changed_end..end]);
+        if end < line.len() {
+            text.push('…');
+        }
+        text
+    };
+    (quote(&old), quote(&new))
 }
 
 /// A request. Example: ("n-…-t001", "契约加一行") -> "请求 Flow 修改：契约加一行".

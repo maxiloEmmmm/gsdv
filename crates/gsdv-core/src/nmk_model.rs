@@ -745,6 +745,40 @@ impl NmkChange {
             && !self.results.contains_key(worker)
     }
 
+    /// The one plan check of every K command on this change (`id`): the K must hold the
+    /// current plan's assignment and name that plan (`None` is accepted only before any
+    /// amend). The refusal says what the K can do: wait for its new assignment when the plan
+    /// moved on (amend or return) and M has not given it yet, else the plan number to pass.
+    /// Example: c12 at plan 1, k1 dispatched at plan 0 -> Err("c12 is now on plan 1 and M has
+    /// not given you that assignment yet: stop work on c12 …"); k1 dispatched at plan 1
+    /// passing 0 -> Err("c12 is on plan 1 for you; use --plan 1"); passing 1 -> Ok.
+    pub fn check_worker_plan(
+        &self,
+        id: &str,
+        worker: &str,
+        plan: Option<u64>,
+    ) -> Result<(), String> {
+        if !self.workers.contains(worker) {
+            return Err("Worker is not assigned this change".into());
+        }
+        let current = self.plan_round();
+        if self.dispatch_rounds.get(worker).copied().unwrap_or(0) != current {
+            return Err(format!(
+                "{id} is now on plan {current} and M has not given you that assignment yet: stop work on {id} and end this turn; if M gives it to you, the new assignment arrives as your next message"
+            ));
+        }
+        let named = match plan {
+            Some(plan) => plan == current,
+            None => self.amendments.is_empty(),
+        };
+        if !named {
+            return Err(format!(
+                "{id} is on plan {current} for you; use --plan {current}"
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether a worker's open assignment waits on the ledger rather than on the worker: its
     /// work is held (`depend`, M's `block`), or it delivered and the gate on the current plan is
     /// queued, running or held (O-42). Such a K idles by design, so a quiet turn of it is not
@@ -2206,19 +2240,12 @@ impl NmkState {
     }
 
     /// Validate the reporting worker against its current assignment, read-only.
+    /// Example: k1 reports c12 with --plan 0 after c12 was amended -> Err (see
+    /// [`NmkChange::check_worker_plan`]); with the current plan on its active change -> Ok.
     fn check_report(&self, worker: &str, change_id: &str, plan: Option<u64>) -> Result<(), String> {
         let change = self.changes.get(change_id).ok_or("Unknown change")?;
         change.refuse_cancelled(change_id)?;
-        if !change.workers.contains(worker) {
-            return Err("Worker is not assigned this change".into());
-        }
-        let current = change.plan_round();
-        if change.dispatch_rounds.get(worker).copied().unwrap_or(0) != current
-            || plan.is_some_and(|plan| plan != current)
-            || (!change.amendments.is_empty() && plan.is_none())
-        {
-            return Err("Report against the current assignment using --plan PLAN".into());
-        }
+        change.check_worker_plan(change_id, worker, plan)?;
         self.require_active(worker, change_id)
     }
 
@@ -2597,8 +2624,9 @@ impl NmkState {
         if !change.workers.contains(worker) {
             return Err("Only a worker assigned to this change may ask its source N".into());
         }
+        change.check_worker_plan(change_id, worker, Some(plan))?;
         if !self.current_worker_decision(change_id, worker, plan) {
-            return Err("Ask the source N against the current assignment plan".into());
+            return Err("Ask the source N only while this assignment is open".into());
         }
         self.require_active(worker, change_id)?;
         if let Some((id, _)) = self.decisions.iter().find(|(_, decision)| {

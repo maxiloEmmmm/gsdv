@@ -28,7 +28,9 @@ use std::path::Path;
 /// wheeling down. Import, holding only [amend c2, spec edit], shows "改规格 Import：…" in its
 /// reply row. Ship, with a handoff and a `--user` hold, shows "Handoff" in amber and its
 /// "Blocked · …" heading's "Blocked" in rose above its terminal; "Pending" is violet and
-/// "Question" blue, each beside runs in the text color.
+/// "Question" blue, each beside runs in the text color. Report and Log hold one spec edit each
+/// in the middle of a long line; their reply rows quote the part that differs ("「…returns 1,
+/// then…」→「…returns 0, then…」", the same for a CJK line).
 #[test]
 fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
     let sandbox = Sandbox::new("nmkdraft");
@@ -38,6 +40,9 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
     let export = "n-root-r001-p001-t001-aaaaaa";
     let import = "n-root-r001-p001-t001-bbbbbb";
     let ship = "n-root-r001-p001-t001-cccccc";
+    let report = "n-root-r001-p001-t001-dddddd";
+    let log = "n-root-r001-p001-t001-eeeeee";
+    let served = "`python3 server.py` 在 127.0.0.1:18766 启动，GET /count 第一次返回 1，之后每次请求加一并写入日志。\n";
     let change = |source: &str, text: &str| {
         json!({"source_n": source, "manager": "m1", "kind": "development", "text": text,
                "workers": [], "results": {}, "reviews": []})
@@ -77,7 +82,14 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
                 {"id": 21, "action": {"Amend": {"change": "c2", "plan": 0, "deliveries": 0,
                                                 "text": "导入也认表头"}}},
                 {"id": 22, "action": spec(import, "导入 CSV。\n", "导入 CSV，跳过表头。\n")}
-            ]
+            ],
+            // Spec edits in the middle of long lines: the label quotes the part that differs.
+            report: [
+                {"id": 31, "action": spec(report,
+                    "The server listens on 127.0.0.1:18766 and the first GET /count returns 1, then adds one per call.\n",
+                    "The server listens on 127.0.0.1:18766 and the first GET /count returns 0, then adds one per call.\n")}
+            ],
+            log: [{"id": 41, "action": spec(log, served, &served.replace("返回 1", "返回 0"))}]
         }
     });
     sandbox.write_store(&json!({
@@ -95,6 +107,13 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
         60,
         |h| find(h, "改规格 Import：「导入 CSV。」→「导入 CSV，跳过表头。」"),
     );
+    // A change in the middle of a long line names the part that differs (ASCII and CJK).
+    for label in [
+        "改规格 Report：「…returns 1, then…」→「…returns 0, then…」",
+        "改规格 Log：「…第一次返回 1，之后每次请求加一并…」→「…第一次返回 0，之后每次请求加一并…」",
+    ] {
+        wait_for(&mut gui, label, 30, |h| find(h, label));
+    }
     // 2. Export's pending area: every draft, numbered in run order, by title; 给你 below.
     let reply = wait_for(&mut gui, "the Export reply row", 30, |h| {
         texts(h)
@@ -188,6 +207,21 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
         screen(&gui)
     );
     // 5. Ship's handoff line and hold heading above its terminal, each kind word in its color.
+    // Ship's row sits below Report and Log: wheel the reply list down until it shows.
+    for _ in 0..10 {
+        let rows = texts(&gui);
+        if rows
+            .iter()
+            .any(|(t, _)| t.contains("Ship") && t.contains("(2)"))
+        {
+            break;
+        }
+        let Some((_, at)) = rows.into_iter().find(|(t, _)| t.starts_with("Log  (1)")) else {
+            break;
+        };
+        wheel(&mut gui, at.center(), 0.0, -200.0);
+        settle(&mut gui, 3);
+    }
     let reply = wait_for(&mut gui, "the Ship reply row", 30, |h| {
         texts(h)
             .into_iter()
@@ -229,7 +263,7 @@ fn in_panel(harness: &egui_kittest::Harness<'_, Gui>, left: f32, needle: &str) -
         .count()
 }
 
-/// One repository: task Flow with steps Export and Import, committed on `main`.
+/// One repository: task Flow with steps Export, Import, Ship, Report and Log, committed on `main`.
 ///
 /// Example: `write_fixture(ws)` -> `ws/gsdv-spec/ps/p001.data/t001.task-flow.md`.
 fn write_fixture(workspace: &Path) {
@@ -246,7 +280,7 @@ fn write_fixture(workspace: &Path) {
     write(
         &project.join("t001.task-flow.md"),
         "# Flow\n\n## [ ]aaaaaa Export\n导出 CSV。\n\n## [ ]bbbbbb Import\n导入 CSV。\n\n\
-         ## [ ]cccccc Ship\n发布。\n",
+         ## [ ]cccccc Ship\n发布。\n\n## [ ]dddddd Report\n报表。\n\n## [ ]eeeeee Log\n日志。\n",
     );
     commit_repo(workspace);
 }

@@ -556,15 +556,12 @@ impl WorkspaceRuntime {
                 plan,
             } => {
                 let state = &mut self.slots[index].data.nmk;
-                let manager = state
-                    .changes
-                    .get(&change_id)
-                    .filter(|change| {
-                        state.active_assignment(actor) == Some(change_id.as_str())
-                            && change.plan_round() == plan
-                    })
-                    .map(|change| change.manager.clone())
-                    .ok_or("depend requires your active assignment and current plan")?;
+                let change = state.changes.get(&change_id).ok_or("Unknown change")?;
+                change.check_worker_plan(&change_id, actor, Some(plan))?;
+                if state.active_assignment(actor) != Some(change_id.as_str()) {
+                    return Err("depend requires your active assignment".into());
+                }
+                let manager = change.manager.clone();
                 // A change to land, or a decision still open (O-53); a settled one has nothing
                 // left to wait for.
                 let target = state
@@ -1338,13 +1335,11 @@ impl WorkspaceRuntime {
         plan: u64,
     ) -> Reply {
         let state = &mut self.slots[index].data.nmk;
-        if state
+        state
             .changes
             .get(change_id)
-            .is_none_or(|c| c.plan_round() != plan)
-        {
-            return Err("Ask against the current plan; copy --plan from your assignment".into());
-        }
+            .ok_or("Unknown change")?
+            .check_worker_plan(change_id, actor, Some(plan))?;
         let (id, created) = state.ask_manager(actor, change_id, question)?;
         let saved = &state.manager_questions[&id];
         let manager = saved.manager.clone();
