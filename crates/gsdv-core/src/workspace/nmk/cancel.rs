@@ -102,6 +102,9 @@ impl WorkspaceRuntime {
         self.mark_nmk_topology_dirty(index);
         let drafts = self.nmk_drop_change_drafts(index, change_id);
         let workers = self.nmk_cancel_workers(index, change_id, &reason, &dropped.working, &trees);
+        // Every wait on the change is done, with the cancellation as its outcome; first, so a
+        // hold that waited for the change reads that rather than a withdrawal of its decision.
+        self.nmk_release_cancelled(index, change_id, &why);
         // Its decisions' withdrawals reach their Ns and release whatever waited for them.
         for id in &dropped.withdrawn {
             let decision = &self.slots[index].data.nmk.decisions[id];
@@ -120,8 +123,6 @@ impl WorkspaceRuntime {
             }
             self.nmk_release_decision_waiters(index, id);
         }
-        // Every wait on the change is done, with the cancellation as its outcome.
-        self.nmk_release_cancelled(index, change_id, &why);
         nmk_journal::record(
             &path,
             NmkEvent::ChangeCancelled,
