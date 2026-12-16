@@ -319,10 +319,7 @@ impl WorkspaceRuntime {
             return;
         };
         match result {
-            Ok(mut host) => {
-                for input in live.input.drain(..) {
-                    input.write(&mut host)
-                }
+            Ok(host) => {
                 host.set_event_repaint_enabled(view.selected.as_deref() == Some(id));
                 live.host = Some(host);
                 view.statuses.remove(id);
@@ -374,6 +371,8 @@ impl WorkspaceRuntime {
             return;
         };
         node.stalled = true;
+        // Likely held by a dialog before `nmk connect`: the user's input has to reach it.
+        node.release_input();
         view.statuses.insert(id.to_owned(), NOT_READY.to_owned());
         crate::nmk_journal::record(
             path,
@@ -443,7 +442,6 @@ impl WorkspaceRuntime {
         // provider failure turn can begin and end between two reads).
         let mut begun = false;
         if let Some(host) = node.host.as_mut() {
-            host.flush_node_input();
             if node.kind == AgentKind::Codex {
                 let (starts, running) = host.codex_nmk_turns();
                 begun = starts > node.runs_seen;
@@ -504,6 +502,15 @@ impl WorkspaceRuntime {
         }
         if let Some(busy) = busy {
             self.nmk_set_busy(path, id, busy);
+        }
+        // After the turn edges: held input goes out once the CLI reads keys (the PTY probe's
+        // event), and a Codex submit once its startup turn has ended (a title edge).
+        if let Some(node) = self
+            .nmk_view_mut(path)
+            .and_then(|view| view.live.get_mut(id))
+            .filter(|node| node.generation == generation)
+        {
+            node.release_input();
         }
         // An exited N no longer prepares; another may start.
         if exited
