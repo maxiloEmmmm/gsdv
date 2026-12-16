@@ -51,7 +51,7 @@ pub struct Palette {
     pub success: Rgba,
     pub warning: Rgba,
     pub danger: Rgba,
-    /// Violet accent apart from the status colors, e.g. the NMK 「待发出」 kind word.
+    /// Violet accent apart from the status colors; no NMK view uses it now.
     pub accent: Rgba,
     pub danger_soft: Rgba,
     pub danger_border: Rgba,
