@@ -7,7 +7,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
-require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
@@ -42,8 +42,8 @@ def registry
   JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
 end
 
-# Record a decision or review under the real source terminal's identity.
-# Example: accept c1 round 1 -> the next reply is painted in the same N.
+# Record a decision or review under the real source terminal's identity; it takes effect at once.
+# Example: accept c1 round 1 -> the review is accepted in the ledger.
 def reply(*args)
   scope = until_true('source N did not start') do
     path = File.join(@tmp, 'reply-scope')
@@ -53,20 +53,13 @@ def reply(*args)
   endpoint, workspace, token = scope
   env = {'GSDV_HOOK_ENDPOINT'=>endpoint, 'GSDV_WORKSPACE_DIR'=>workspace,
     'GSDV_AGENT_ID'=>@reply_node, 'GSDV_NMK_TOKEN'=>token}
-  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkWhy.args(args))
   abort "#{args.join(' ')}: #{err}" unless status.success?
-  result = JSON.parse(out)
-  if result['pending'] && result['draft']
-    shown('Pending · type done')
-    tmux('send-keys','-l','-t',@pane,'done')
-    shown('› done')
-    sleep 0.5
-    key('Enter')
-  end
-  result
+  JSON.parse(out)
 end
 
-# The reply tab of the only pending N: its title is the node name alone, then the count.
+# The reply tab of the only N with questions for the user: its title is the node name alone,
+# then the count.
 # Example: "Search project        5│…".
 REPLY_TAB = /(?:\A|[\s│])Search project\s+\d+│/
 
@@ -89,7 +82,7 @@ def verify_reply_panel
     path = File.join(@tmp, 'manager-recoveries')
     File.file?(path) && (%w[m1] - File.readlines(path,chomp:true)).empty?
   end
-  # O-27: the pending list takes only the rows it needs; the M tab and K cards stay reachable below it.
+  # O-27: the reply area takes only the rows it needs; the M tab and K cards stay reachable below it.
   until_true('pending list must keep the managers reachable') { screen.include?('K1 Verify 1') }
   # Both edges of the five-cell document button must open the root Markdown.
   scope = '[ ▤ ] >_'
@@ -102,7 +95,7 @@ def verify_reply_panel
     shown('Requirements')
   end
   click_reply
-  shown('d9  Keep the search order?')
+  shown('Question Keep the search order?')
   shown('Search project  ·  codex')
   n_session = until_true('source N did not register') { registry.dig('sessions', @reply_node, 'codex') }
   abort 'reply opened a second viewer' if screen.include?('M1  ·  codex')
@@ -120,7 +113,7 @@ def verify_reply_panel
   sleep 0.5
   key('Enter')
   shown('Workspace verified locally.')
-  abort 'discussion advanced the question' unless screen.include?('d9  Keep the search order?')
+  abort 'discussion advanced the question' unless screen.include?('Question Keep the search order?')
   abort 'discussion wrote an answer' if registry.dig('decisions','d9','answer')
 
   tmux('send-keys','-l','-t',@pane,'Draft survives closing the reply')
@@ -134,24 +127,24 @@ def verify_reply_panel
   shown('Draft survives closing the reply')
   key('C-u')
   reply('answer','d9','Keep the original sort order.')
-  second = shown('d10  Remember the query?')
-  abort 'first reply did not decrement the tab' unless second.lines.any? { |row| row.match?(/(?:\A|[\s│])Search project\s+4│/) }
+  second = shown('Question Remember the query?')
+  abort 'first reply did not decrement the tab' unless second.lines.any? { |row| row.match?(/(?:\A|[\s│])Search project\s+2│/) }
   abort 'source N was restarted between decisions' unless registry.dig('sessions',@reply_node,'codex') == n_session
   reply('answer','d10','Remember the last query.')
-  shown('d11  Use a shortcut?')
+  shown('Question Use a shortcut?')
   capture('tui-replies-next')
   reply('answer','d11','Use the existing shortcut.')
-  shown('Review  c1/1  Search is ready for acceptance')
-  capture('tui-replies-review')
+  # Deliveries are the N's, not the user's: they never show in the reply list; the N accepts
+  # and returns them by itself, at once.
+  abort 'a delivery reached the reply list' if screen.lines.any? { |row| row.split('│').first.to_s.include?('Search is ready') }
   reply('accept','c1','1')
-  shown('Review  c3/1  Search keyboard navigation')
   abort 'source N was restarted before review' unless registry.dig('sessions',@reply_node,'codex') == n_session
   reply('return','c3','1','Keep focus after returning.')
-  # O-41: the last reply only empties the reply list; the answered N keeps its terminal until F7.
-  until_true('the last reply should empty the reply list and keep the N terminal') do
+  # O-41: the last answer only empties the question list; the answered N keeps its terminal until F7.
+  until_true('the last answer should empty the question list and keep the N terminal') do
     frame = screen
-    !frame.include?('Awaiting reply') && frame.include?('K1 Verify 1') &&
-      frame.include?('Search project  ·  codex')
+    frame.include?('No questions for you') && !frame.lines.any? { |row| row.match?(REPLY_TAB) } &&
+      frame.include?('K1 Verify 1') && frame.include?('Search project  ·  codex')
   end
   abort 'typing paused after the last item was answered' if screen.include?('Typing is paused')
   # The store writer persists the ledger after the screen updates; wait for the written outcomes.
@@ -415,9 +408,9 @@ begin
     changes[:c3]={source_n:@reply_node,manager:'m1',kind:'development',text:'Search keyboard navigation',workers:[],results:{},
       reviews:[{round:1,summary:'Search keyboard navigation',results:{},status:'pending'}]}
     decisions={d9:'Keep the search order?',d10:'Remember the query?',d11:'Use a shortcut?'}.transform_values do |question|
-      {source_n:@reply_node,manager:'m1',change_id:'c2',question:question}
+      # Questions the N asks the user (`ask-user`): the only items of the reply list.
+    {source_n:@reply_node,manager:'',change_id:'',kind:'user',question:question}
     end
-    decisions[:d9].merge!(worker:'k5',worker_plan:0)
   else
     # M starts on demand (dfc16a9): c1 only waits for its N, so M1 needs a change of its own.
     changes[:c4]={source_n:'n-root-r001-p001-t002-bbbbbb',manager:'m1',kind:'development',
@@ -433,7 +426,7 @@ begin
     abort 'management shortcuts still in graph header' if graph.include?('[m] New scheduler') || graph.include?('[a] Assign')
     if reply_panel
       verify_reply_panel
-      puts 'PASS lower-left replies, full-height native terminal, drafts and manager restoration'
+      puts 'PASS lower-left questions, full-height native terminal, typed-text restore and manager restoration'
       exit
     end
     click('[…]')
@@ -454,9 +447,9 @@ begin
     shown('desktop')
     key('Right')
     shown('navigation')
-    until_true('closed search task does not show its pending review') do
-      screen.lines.any? { |row| row.split('│').first&.match?(/search.*↺/) }
-    end
+    # A pending delivery is the N's inbox: no review badge on the closed search task.
+    sleep 0.5
+    abort 'the closed search task shows a review badge' if screen.lines.any? { |row| row.split('│').first&.match?(/search.*↺/) }
     key('Right')
     shown('Keyboard')
     # A step saved outside gsdv (an editor in another window) while NMK stays open. gsdv does not
@@ -486,8 +479,10 @@ begin
     # row right of the column divider (title row to the footer) and no K card enters it.
     rows=frame.lines[0...-1]
     divider=rows.first.index('│')
-    abort 'worker grid reduces native terminal space' unless divider &&
-      rows.all? { |row| row.index('│') == divider } &&
+    # The reply area's header 「Awaiting reply │ Progress」 holds a separator of its own.
+    columns=rows.map { |row| row.include?('Awaiting reply') ? row.sub(/Awaiting reply( \d+)? │ Progress/) { |m| m.tr('│', ' ') } : row }
+    abort "worker grid reduces native terminal space\n#{frame}" unless divider &&
+      columns.all? { |row| row.index('│') == divider } &&
       rows.none? { |row| (card = row.index(/K\d+ Verify/)) && card > divider }
     capture('tui-columns-agent')
     until_true('node startup did not register the manager and the idle requirement') do
@@ -561,20 +556,29 @@ begin
     tmux('send-keys','-l','-t',@pane,'next')
     key('Enter')
     until_true('next-launch default was not saved') { JSON.parse(File.read(@store)).dig('nmk_defaults','provider') == 'next' }
-    # The pending list covers the manager tabs until the user answers it: accept c1 in its N.
-    click_reply
-    # Type `done` only after the source N finished its opening digest turn.
-    until_true('source N did not finish its opening turn', 60) do
-      registry.dig('sessions', @reply_node, 'codex') && screen.include?('Worked for')
-    end
+    # c1's delivery is the search N's inbox, not the user's: gsdv started that N for it, and
+    # the N's accept takes effect at once.
+    abort 'a delivery reached the reply list' if screen.lines.any? { |row| row.match?(REPLY_TAB) }
+    until_true('gsdv did not start the search N for its inbox', 60) { registry.dig('sessions', @reply_node, 'codex') }
+    # The settings changes above may have ended that N's process: the user opens it from the
+    # tree (search task, then its step's `>_`) so its command has a live sender.
+    click('search')
+    line, y = shown('Search project >_').lines.each_with_index.find { |row, _| row.include?('Search project >_') }
+    x = line.index('>_', line.index('Search project')) + 1
+    tmux('send-keys','-l','-t',@pane,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
+    shown('Search project  ·  codex')
     reply('accept','c1','1')
-    until_true('the answered list should give way to the manager tabs') do
-      frame = screen
-      !frame.include?('Awaiting reply') && frame.include?('M1')
-    end
-    # O-41: the answered N keeps its terminal (no pause); F7 closes the reply pane.
-    abort 'typing paused after the last item was answered' if screen.include?('Typing is paused')
+    until_true('the accept did not take effect') { registry.dig('changes','c1','reviews',0,'status') == 'accepted' }
     key('F7')
+    # Back to the Keyboard step, as the graph cursor was before (Home, then Right three times).
+    click('navigation')
+    key('Home')
+    key('Right')
+    shown('desktop')
+    key('Right')
+    shown('navigation')
+    key('Right')
+    shown('Keyboard')
     running_before_pin = codex_children
     open_model_provider('M1')
     key('Enter')

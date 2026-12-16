@@ -1,9 +1,9 @@
 #!/bin/sh
 # NMK reply titles in the TUI: two clones (repos/webapp, repos/webapp-fork) with the same
-# project and task names each have a pending decision on the same-named step "读取设置", another
+# project and task names each have a question for the user on the same-named step "读取设置", another
 # pair differs only at the task (接口 / 应用), one step is unique, one step's label holds
 # " / " ("输入 / 输出格式"), and the workspace directory is named like the repo "webapp-fork",
-# whose repo N also has a pending decision. Private tmux server, stub providers (nmk_provider.rb),
+# whose repo N also has a question for the user. Private tmux server, stub providers (nmk_provider.rb),
 # isolated HOME / GSDV_STORE_PATH.
 #
 # Proves (each prints PASS):
@@ -14,12 +14,13 @@
 # 2. Moving the mouse onto an abbreviated title paints a box with the full path
 #    ("webapp / 重构 / 接口 / 读取设置"); moving it away removes the box; the
 #    workspace N, whose title is its whole name ("Workspace webapp-fork"), shows no box.
-# 3. A full-width divider row, as wide as the rule above "Awaiting reply", parts the last reply
+# 3. A full-width divider row, as wide as the rule above the "Awaiting reply │ Progress" header, parts the last reply
 #    row from the M tab row ("[○ M1 ›]"); clicking it opens nothing, clicking the last reply's
 #    detail row just above it opens that N, and the M1 tab's "›]" opens M1.
 # 4. In a narrow terminal the long lone title keeps its end after "…", and hovering it shows the
 #    whole name.
-# 5. With nothing pending there is no reply list and no divider row above the M tab row.
+# 5. With nothing to show (no question, no document change, no change in progress) there is no
+#    reply area and no divider row above the M tab row.
 # Example: sh tests/e2e/third_party/tui_nmk_reply_titles.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -147,7 +148,8 @@ begin
     [id, {source_n: source, manager: 'm1', kind: 'development', text: "work #{id}", workers: [], results: {}, reviews: []}]
   end
   decisions = sources.each_with_index.to_h do |(id, source), index|
-    ["d#{index + 1}", {source_n: source, manager: 'm1', change_id: id, question: "Question #{index + 1}?", answer: nil}]
+    # A question for the user (`ask-user`): the only kind of item in the reply list.
+    ["d#{index + 1}", {source_n: source, manager: '', change_id: '', kind: 'user', question: "Question #{index + 1}?", answer: nil}]
   end
   nmk = {enabled: true, managers: {m1: 'M1'}, changes: changes, decisions: decisions}
   File.write(store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
@@ -257,14 +259,15 @@ begin
   until_true('hovering the cut title did not show its whole name') { screen.include?("接口 / #{long}") }
   puts "PASS narrow: the long title reads #{cut[1].inspect} and its tip shows the whole name"
 
-  # 5. Nothing pending: no reply list and no divider above the M tab row (a fresh store).
+  # 5. Nothing to show: no reply area and no divider above the M tab row (a fresh store without
+  # questions, document changes or changes).
   tmux('kill-session', '-t', 'rt')
   quiet = File.join(root, 'quiet', 'store.json')
   FileUtils.mkdir_p(File.dirname(quiet), mode: 0o700)
   File.write(quiet, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                      nmk_defaults: {agent: 'codex'},
                      workspaces: [{path: workspace, agent_kind: 'codex',
-                                   nmk: {enabled: true, managers: {m1: 'M1'}, changes: changes}}]}.to_json)
+                                   nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
   quiet_env = env.map { |arg| arg.start_with?('GSDV_STORE_PATH=') ? "GSDV_STORE_PATH=#{quiet}" : arg }
   tmux('new-session', '-d', '-x', '200', '-y', '80', '-c', workspace, '-s', 'rt',
        "exec #{Shellwords.join([*quiet_env, binary, 'tui', '--fps', '30'])}")
@@ -277,10 +280,10 @@ begin
   sleep 1
   frame = screen
   tab = m_tab_row(frame) or fail('no M1 tab row with nothing pending')
-  fail('a reply list shows with nothing pending') if frame.include?('Awaiting reply')
+  fail('a reply area shows with nothing to show') if frame.include?('Awaiting reply')
   above = frame.lines[0...tab].count { |line| rule?(left(line)) }
   fail("#{above} rule rows above the M tab row with nothing pending") unless above.zero?
-  puts "PASS no pending: no reply list and no divider above \"#{left(frame.lines[tab]).strip}\" (row #{tab + 1})"
+  puts "PASS nothing to show: no reply area and no divider above \"#{left(frame.lines[tab]).strip}\" (row #{tab + 1})"
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   FileUtils.rm_rf(@tmp)
