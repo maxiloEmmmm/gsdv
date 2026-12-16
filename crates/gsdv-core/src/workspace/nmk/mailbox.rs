@@ -199,7 +199,7 @@ impl WorkspaceRuntime {
         {
             return;
         }
-        // The user has not come to this N yet: the digest says so (derived each time, so a
+        // The user has not typed into this N yet: the digest says so (derived each time, so a
         // re-delivered batch never carries a stale note).
         let unattended = role == NmkRole::N && !live.attended;
         // A submit permission withdrawn before its N saw it (O-62: started, stopped before the

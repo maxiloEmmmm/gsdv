@@ -87,7 +87,7 @@ type Overlay = BTreeMap<String, Vec<u8>>;
 /// second install has read the commit.
 const SPEC_REPLY_LOADS: u8 = 2;
 
-/// The spec command of an N the user has not come to, checked against its spec branch in the
+/// The spec command of an N the user has not typed into, checked against its spec branch in the
 /// background ([`preview`]) and handed to the drain, which drafts it or refuses it.
 pub struct SpecDrafted {
     /// Workspace of the N.
@@ -385,7 +385,7 @@ async fn compose(job: &Job, old: &str, overlay: &Overlay) -> anyhow::Result<Comp
 }
 
 /// Check a spec command against the head of its spec branch without writing it, as the draft
-/// of an N the user has not come to: `done` should not be surprised by what can be seen now.
+/// of an N the user has not typed into: `done` should not be surprised by what can be seen now.
 /// `earlier` are the jobs of the N's spec drafts queued before it in the same repository, laid
 /// over the head first in run order (a task they create can take a step). Returns the node it
 /// creates, under the ID `done` will commit it with.
@@ -847,7 +847,7 @@ impl WorkspaceRuntime {
         });
     }
 
-    /// The spec command of an N the user has not come to: check it against the spec branch
+    /// The spec command of an N the user has not typed into: check it against the spec branch
     /// in the background ([`preview`]); the drain then stores it as the N's draft for `done`
     /// ([`Self::nmk_spec_drafted`]). `earlier` are the jobs of the N's spec drafts queued before
     /// it in the same repository (checked on top of them). `named` is the node as the N wrote

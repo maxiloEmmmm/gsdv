@@ -146,9 +146,10 @@ pub enum NmkEvent {
     SubmitGrantRevoked,
     /// An N's prepare start: `started` (gsdv started it for unread items awaiting the user),
     /// `failed` (an N's start failed before a process ran: launch refused or PTY not opened;
-    /// not retried until the user opens it, `error`) or
-    /// `opened` (the user came to an N process for the first time; `read`: gsdv had handed it
-    /// a digest before, i.e. it was prepared),
+    /// not retried until the user opens it, `error`),
+    /// `opened` (the user opened an N process for the first time; `read`: gsdv had handed it
+    /// a digest before, i.e. it was prepared) or `attended` (the user sent that process its
+    /// first line: from now on its commands take effect at once),
     /// e.g. {"agent":"n-…-ab12","state":"started"}.
     Prepare,
 }
