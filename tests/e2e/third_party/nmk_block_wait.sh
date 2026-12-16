@@ -383,7 +383,7 @@ end
 def make_repo(dir, root_id, branch, project, tasks, cases)
   folder = File.join(dir, 'gsdv-spec', 'ps', project)
   FileUtils.mkdir_p(folder)
-  File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{File.basename(dir)}\n\n目标分支：#{branch}\n")
+  File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{File.basename(dir)}\n\n目标分支：#{branch}\n意图：e2e\n")
   File.write(File.join(folder, 'root.md'), "# #{project.split('.', 2).last}\n\n项目说明。\n")
   tasks.each { |file, text| File.write(File.join(folder, file), text) }
   # Suite 契约：nmk-* 入口只用 exec；每个 step 一个 Suite，全部通过。
@@ -461,7 +461,7 @@ begin
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',
-                                    nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
+                                    nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}}}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',

@@ -239,7 +239,8 @@ begin
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = WY Fixture\n\temail = wy@example.test\n")
-  File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n\n目标分支：main\n")
+  # 仓库兜底意图 e2e（一条意图线一个 M：没有意图的提交会挂起），store 里这条线归 m1。
+  File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n\n意图：e2e\n\n目标分支：main\n")
   File.write(File.join(project, 'root.md'), "# App\n")
   File.write(File.join(project, 't001.task-tools.md'), "# Tools\n\n## [ ]aaaaaa Tools\nFour tools.\n\n### 需要验证如下\n#### Tools case {#t1a2}\n")
   # A project lease entry point (docs/lease-protocol.md): the hold stays until it is killed.
@@ -250,7 +251,7 @@ begin
   leaf = 'n-root-r001-p001-t001-aaaaaa'
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
-                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
+                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}}}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',

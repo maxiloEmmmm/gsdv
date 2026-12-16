@@ -422,7 +422,7 @@ def round7(tmp, binary)
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   # The repository's default (spec) branch is declared in its root.md.
-  File.write(spec + '/r001.root.md', "# Requirements\n\n目标分支：main\n")
+  File.write(spec + '/r001.root.md', "# Requirements\n\n目标分支：main\n意图：e2e\n")
   File.write(desktop + '/root.md', "# Desktop\n")
   # A `###` checkbox heading in a step body is body text, never a node of its own.
   File.write(desktop + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
@@ -528,7 +528,7 @@ def round7(tmp, binary)
   pending = [{round: 1, summary: 'Keyboard done', results: {}, status: 'pending'}]
   legacy = ->(node, kind, reviews) { {source_n: project_n, node: node, manager: 'm1', kind: kind, text: "Legacy #{node}", workers: [], results: {}, reviews: reviews} }
   own = {source_n: keyboard, manager: 'm1', kind: 'development', text: 'Keyboard', workers: [], results: {}, reviews: pending}
-  nmk = {enabled: false, managers: {m1: 'M1'},
+  nmk = {enabled: false, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'},
          changes: {c1: own,
                    c2: legacy.(mouse, 'development', [{round: 1, summary: 'Mouse done', results: {}, status: 'accepted'}]),
                    c3: legacy.(task_n, 'smoke', pending),
@@ -814,7 +814,7 @@ def round7(tmp, binary)
   abort 'K injected a Cargo directory' if k.key?('CARGO_TARGET_DIR')
   received(worker, 'Implement the shortcuts')
   worktree = registry.dig('worktrees', worker, 'path')
-  abort 'the worktree did not check out the change branch' unless git(worktree, 'branch', '--show-current').strip == "nmk/#{change}"
+  abort 'the worktree did not check out the change branch' unless git(worktree, 'branch', '--show-current').strip == registry.dig('changes', change, 'branches', worker)
   rejected(k, '--evidence', 'result', change, 'Unverified claim', '--plan', '0', '--evidence', '- [x] fabricated')
   3.times do |attempt|
     failed = cli(k, 'result', change, "Missing implementation #{attempt + 1}", '--plan', '0')
@@ -1132,10 +1132,11 @@ def round7(tmp, binary)
   abort "show --workers #{rebuilt}" unless rebuilt['text'].start_with?("K 画像（#{followup}") &&
                                          rebuilt.dig('profile', 'rows').map { |r| r['id'] }.first(3) == %w[k1 k2 k3] &&
                                          rebuilt.dig('profile', 'hidden') == 2
-  rejected(kb, "for the change's manager", 'show', '--workers', followup)
+  rejected(kb, "#{followup} belongs to m1", 'show', '--workers', followup)
   cli(m1, 'dispatch', followup, 'Follow-up on the keyboard work', '--plan', '0', '--to', 'k1')
+  fix_branch = registry.dig('changes', fix, 'branches').to_h.values.first
   reassigned = cli(m1, 'dispatch', fix, 'Continue the mouse fix', '--plan', '0', '--to', 'k1')
-  abort "reassignment lost its branch: #{reassigned}" unless reassigned['branch'] == "nmk/#{fix}"
+  abort "reassignment lost its branch: #{reassigned}" unless fix_branch && reassigned['branch'] == fix_branch
   until_true('the old K still owns the change') { registry.dig('changes', fix, 'workers') == ['k1'] }
   puts 'PASS round 9: development submit carries a bounded K portrait; show --workers; dispatch names --to or --new'
 
@@ -1286,7 +1287,7 @@ def round_blocks(tmp, binary)
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   step = ->(id, title) { "## [ ]#{id} #{title}\n\n### 需要验证如下\n#### #{title} works case {##{id[0, 1]}001}\n\n" }
-  File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n\n目标分支：main\n")
+  File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n\n目标分支：main\n意图：e2e\n")
   File.write(File.join(desktop, 'root.md'), "# Desktop\n")
   t001 = File.join(desktop, 't001.task-first.md')
   t002 = File.join(desktop, 't002.task-second.md')
@@ -1377,7 +1378,7 @@ def round_blocks(tmp, binary)
   # Every change was cut from the root repository's main lane.
   main_lane = {repo: '', branch: 'main'}
   changes.each_value { |change| change[:base] = main_lane }
-  nmk = {enabled: true, managers: {m1: 'M1'},
+  nmk = {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'},
          workers: {k1: {manager: 'm1', label: 'K1'}, k2: {manager: 'm1', label: 'K2'}, k3: {manager: 'm1', label: 'K3'}},
          changes: changes, lanes: [{key: main_lane, head: base}], land_queue: %w[c1 c2 c3 c4 c5 c6]}
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
@@ -1591,7 +1592,7 @@ def round_yield(tmp, binary)
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
-  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n")
+  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n意图：e2e\n")
   File.write(project + '/root.md', "# Desktop\n")
   File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n### 需要验证如下\n#### Keyboard flow case {#k3f9}\n")
   File.write(File.join(@workspace, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n")
@@ -1610,7 +1611,7 @@ def round_yield(tmp, binary)
   git(@workspace, 'commit', '-q', '-m', 'base')
   leaf = 'n-root-r001-p001-t001-aaaaaa'
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
-                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: false, managers: {m1: 'M1'}}}]}.to_json)
+                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: false, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}}}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',
@@ -1739,7 +1740,7 @@ def round_decisions(tmp, binary)
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   doc = 'gsdv-spec/ps/p001.desktop/t001.task-navigation.md'
-  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n")
+  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n意图：e2e\n")
   File.write(project + '/root.md', "# Desktop\n")
   File.write(File.join(@workspace, doc), "# Navigation\n\n导航任务。\n\n## [ ]aaaaaa Keyboard\n\n按天统计完成数。\n\n### 需要验证如下\n#### Keyboard flow case {#k3f9}\n")
   File.write(File.join(@workspace, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n")
@@ -1759,7 +1760,7 @@ def round_decisions(tmp, binary)
   leaf = 'n-root-r001-p001-t001-aaaaaa'
   task = 'n-root-r001-p001-t001'
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
-                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: false, managers: {m1: 'M1'}}}]}.to_json)
+                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: false, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}}}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',
@@ -2030,7 +2031,7 @@ begin
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
-  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n")
+  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n意图：e2e\n")
   File.write(project + '/root.md', "# Desktop\n")
   File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n### 需要验证如下\n#### Keyboard flow case {#k3f9}\n")
   File.write(File.join(@workspace, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@test \"$$NMK_SUITE\" = keyboard && test -d \"$$NMK_OUTPUT_DIR\" || { echo 'nmk-run: NMK_SUITE must be keyboard and NMK_OUTPUT_DIR a directory' >&2; exit 2; }\n\t@exec ruby suite.rb run\n")
@@ -2083,7 +2084,7 @@ begin
               results: {k1: 'old'}, merges: {k1: {landed: {files: ['legacy.txt']}}},
               reviews: [{round: 1, summary: 'done', results: {}, status: 'accepted'}]}
   # The ledger also carries the removed desktop queue (`resources`); loading ignores it.
-  nmk = {enabled: false, managers: {m1: 'M1'}, workers: {k1: {manager: 'm1', label: 'Legacy', active: {change: 'c1', seq: 0}}},
+  nmk = {enabled: false, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}, workers: {k1: {manager: 'm1', label: 'Legacy', active: {change: 'c1', seq: 0}}},
          changes: {c0: accepted,
                    c1: {source_n: leaf, manager: 'm1', kind: 'development', text: 'Legacy work',
                         workers: ['k1'], instructions: {k1: 'Finish the legacy work'}, results: {}}},

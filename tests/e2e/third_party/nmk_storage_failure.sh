@@ -99,11 +99,11 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
       text = File.read(peer_file('k1', '.messages')) rescue ''
       text.include?('[NMK recovery for k1]') || text.include?('assignment c1 plan 0')
     end
-    rejected(worker, "Only the change's manager", 'dispatch', 'c1', 'Unauthorized', '--plan', '0', '--label', 'x')
+    rejected(worker, 'c1 belongs to m1', 'dispatch', 'c1', 'Unauthorized', '--plan', '0', '--label', 'x')
     question = cli(worker, 'ask', 'c1', 'Which fixture should verify the rollback?', '--plan', '0').fetch('question_id')
     retry_reply = cli(worker, 'ask', 'c1', 'Which fixture should verify the rollback?', '--plan', '0')
     raise 'retry duplicated an execution question' unless retry_reply.fetch('duplicate') && retry_reply.fetch('question_id') == question
-    rejected(worker, 'Only the assigned manager', 'answer', question, 'Unauthorized answer')
+    rejected(worker, 'c1 belongs to m1', 'answer', question, 'Unauthorized answer')
     wait_for('execution question is durable') do
       state = JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk')
       state.dig('manager_questions', question, 'worker') == 'k1'

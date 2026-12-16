@@ -359,7 +359,7 @@ begin
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
-  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n")
+  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n意图：e2e\n")
   File.write(project + '/root.md', "# Desktop\n")
   names = %w[Alpha Bravo Charlie Delta Echo Foxtrot Golf Hotel India Juliet Kilo]
   steps = names.to_h { |name| [name.downcase[0] * 6, name] }
@@ -379,7 +379,7 @@ begin
   changes = owners.to_h do |id, source|
     [id, {source_n: source, manager: 'm1', kind: 'development', text: "#{id} work", workers: [], results: {}}]
   end
-  nmk = {enabled: false, managers: {m1: 'M1'}, changes: changes}
+  nmk = {enabled: false, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}, changes: changes}
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   # The stub providers only: directories holding a real codex or claude are left out, so a

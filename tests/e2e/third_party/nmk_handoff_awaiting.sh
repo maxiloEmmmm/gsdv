@@ -222,7 +222,7 @@ begin
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
-  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n")
+  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n意图：e2e\n")
   File.write(project + '/root.md', "# Desktop\n")
   names = %w[Alpha Bravo Charlie Delta]
   steps = names.to_h { |name| [name.downcase[0] * 6, name] }
@@ -243,7 +243,7 @@ begin
   asked = (Time.now.to_f * 1000).to_i - (10 * 60 + 5) * 60_000
   decisions = {d1: {source_n: alpha, manager: 'm1', worker: nil, change_id: 'c1', question: 'Alpha 的超时取多少？',
                     answer: nil, at: asked}}
-  nmk = {enabled: false, managers: {m1: 'M1'}, changes: changes, decisions: decisions}
+  nmk = {enabled: false, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}, changes: changes, decisions: decisions}
   File.write(@store, {active: 0, language: 'chinese', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   host_path = ENV.fetch('PATH').split(':').reject { |path| %w[codex claude].any? { |name| File.executable?(File.join(path, name)) } }
