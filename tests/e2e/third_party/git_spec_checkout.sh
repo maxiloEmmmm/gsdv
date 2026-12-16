@@ -131,4 +131,38 @@ ug update-ref refs/heads/main "$c4" "$c3"
 [ "$(cat "$repo/src.txt")" = "feature work" ] || fail "user directory touched by commit"
 [ "$(ug symbolic-ref --short HEAD)" = "feature" ] || fail "user branch changed"
 
+# 6. 用户仓库开着 sparse-checkout（cone：只要 src/）：仓库配置会漏进私有索引，`read-tree -m -u` 把新加的
+#    `ps/…` 标成 skip-worktree、不写文件、退出码 0（加载看不到新 project）。命令行级
+#    `core.sparseCheckout=false`（GIT_CONFIG_COUNT）挡住它；已被跳过的条目用 `update-index
+#    --no-skip-worktree` + `checkout-index` 写回。
+ug sparse-checkout set src 2>/dev/null
+p2="$(printf 'project two\n' | ug hash-object -w --stdin)"
+p2_dir="$(printf '100644 blob %s\troot.md\n' "$p2" | ug mktree)"
+c4_spec="$(ug rev-parse "$c4:gsdv-spec")"
+c4_ps="$(ug rev-parse "$c4:gsdv-spec/ps")"
+ps5="$( (ug ls-tree "$c4_ps"; printf '040000 tree %s\tb9c8.q\n' "$p2_dir") | ug mktree)"
+spec5="$(ug ls-tree "$c4_spec" | awk -F '\t' -v t="$ps5" '
+    $2 == "ps" { printf "040000 tree %s\tps\n", t; next } { print }' | ug mktree)"
+unsparse() {
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.sparseCheckout GIT_CONFIG_VALUE_0=false sg "$@"
+}
+cp "$index" "$tmp/index.before"
+sg update-index -q --refresh || true
+sg read-tree -m -u "$c4_spec" "$spec5"
+[ ! -e "$work/ps/b9c8.q/root.md" ] || fail "the sparse hazard did not reproduce"
+sg ls-files -t | grep -q '^S ps/b9c8.q/root.md$' || fail "new entry not marked skip-worktree"
+# 自愈：清标记、写出文件。
+sg ls-files -t -z | tr '\0' '\n' | sed -n 's/^S //p' | tr '\n' '\0' >"$tmp/skipped"
+unsparse update-index --no-skip-worktree -z --stdin <"$tmp/skipped"
+unsparse checkout-index -f -z --stdin <"$tmp/skipped"
+[ "$(cat "$work/ps/b9c8.q/root.md")" = "project two" ] || fail "skipped entry not healed"
+! sg ls-files -t | grep -q '^S ' || fail "skip-worktree left after healing"
+# 带命令行级配置时一开始就不跳过。
+cp "$tmp/index.before" "$index"
+rm -rf "$work/ps/b9c8.q"
+unsparse update-index -q --refresh || true
+unsparse read-tree -m -u "$c4_spec" "$spec5"
+[ "$(cat "$work/ps/b9c8.q/root.md")" = "project two" ] || fail "unsparse sync skipped the new project"
+! sg ls-files -t | grep -q '^S ' || fail "unsparse sync marked skip-worktree"
+
 printf 'ok: git spec checkout\n'

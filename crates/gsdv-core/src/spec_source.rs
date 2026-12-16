@@ -28,6 +28,20 @@ const MAX_TRIES: usize = 4;
 /// 树对象的 `ls-tree` 模式。
 const TREE_MODE: &str = "040000";
 
+/// 检出是 gsdv 的，不属于用户仓库的 sparse-checkout：用户仓库开着 `core.sparseCheckout`（cone 模式只要
+/// 顶层文件和列出的目录）时，`read-tree -m -u` 会把规格检出里新加的 `ps/…` 标成 skip-worktree、不写文件，
+/// 加载就看不到新 project（只看得到顶层 root.md）。以命令行级配置关掉它（优先于仓库配置）。
+/// 机制论证：`tests/e2e/third_party/git_spec_checkout.sh`。
+///
+/// 例：`unsparse()` -> `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.sparseCheckout GIT_CONFIG_VALUE_0=false`。
+fn unsparse() -> [(&'static str, &'static Path); 3] {
+    [
+        ("GIT_CONFIG_COUNT", Path::new("1")),
+        ("GIT_CONFIG_KEY_0", Path::new("core.sparseCheckout")),
+        ("GIT_CONFIG_VALUE_0", Path::new("false")),
+    ]
+}
+
 /// 串行化所有规格检出的 git 操作：同一份私有索引一次只能有一个写者（加载、spec 命令、编辑器提交）。
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -85,17 +99,22 @@ impl Checkout {
         path.starts_with(&self.work)
     }
 
-    /// 以私有索引和检出工作树跑 git 时的环境。
-    fn env(&self) -> [(&'static str, &Path); 2] {
+    /// 以私有索引和检出工作树跑 git 时的环境（不带用户仓库的 sparse-checkout，见 [`unsparse`]）。
+    fn env(&self) -> [(&'static str, &Path); 5] {
+        let [count, key, value] = unsparse();
         [
             ("GIT_INDEX_FILE", self.index.as_path()),
             ("GIT_WORK_TREE", self.work.as_path()),
+            count,
+            key,
+            value,
         ]
     }
 
     /// 只带私有索引的环境（不需要工作树的 plumbing）。
-    fn index_env(&self) -> [(&'static str, &Path); 1] {
-        [("GIT_INDEX_FILE", self.index.as_path())]
+    fn index_env(&self) -> [(&'static str, &Path); 4] {
+        let [count, key, value] = unsparse();
+        [("GIT_INDEX_FILE", self.index.as_path()), count, key, value]
     }
 }
 
@@ -122,7 +141,10 @@ async fn sync_locked(repo: &Path, checkout: &Checkout, branch: &str) -> Result<S
         .unwrap_or(false)
         && tokio::fs::try_exists(&checkout.work).await.unwrap_or(false);
     match current.filter(|_| built) {
-        Some(current) if current == head => Ok(Synced::Ready(head)),
+        Some(current) if current == head => {
+            unskip(repo, checkout).await?;
+            Ok(Synced::Ready(head))
+        }
         Some(current) => {
             let Some(old) = spec_tree(repo, &current).await? else {
                 bail!(
@@ -145,6 +167,7 @@ async fn sync_locked(repo: &Path, checkout: &Checkout, branch: &str) -> Result<S
                 }
                 return Ok(Synced::Blocked(paths));
             }
+            unskip(repo, checkout).await?;
             write_head(checkout, &head).await?;
             Ok(Synced::Ready(head))
         }
@@ -154,6 +177,27 @@ async fn sync_locked(repo: &Path, checkout: &Checkout, branch: &str) -> Result<S
             Ok(Synced::Ready(head))
         }
     }
+}
+
+/// 把私有索引里带 skip-worktree 的条目（早先在用户 sparse-checkout 下同步时被跳过、文件没写出来）恢复成
+/// 普通条目并写出文件；没有时只花一次 `ls-files`。
+///
+/// 适用场景：每次同步到分支头之后，让以前被跳过的检出自愈。例：`S ps/wehg.ops/root.md` -> 写出该文件，标记清除。
+async fn unskip(repo: &Path, checkout: &Checkout) -> Result<()> {
+    let listed = git_raw(repo, &["ls-files", "-t", "-z"], &checkout.env()).await?;
+    let skipped: Vec<u8> = listed
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| entry.strip_prefix(b"S "))
+        .flat_map(|path| path.iter().copied().chain([0]))
+        .collect();
+    if skipped.is_empty() {
+        return Ok(());
+    }
+    let unmark = ["update-index", "--no-skip-worktree", "-z", "--stdin"];
+    git_input(repo, &unmark, &checkout.env(), skipped.clone()).await?;
+    let write = ["checkout-index", "-f", "-z", "--stdin"];
+    git_input(repo, &write, &checkout.env(), skipped).await?;
+    Ok(())
 }
 
 /// 首建检出：工作树不存在或为空时才建，里面已有文件（状态丢失）时报错，不覆盖。
