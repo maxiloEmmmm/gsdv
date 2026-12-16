@@ -151,7 +151,7 @@ impl MailEntry {
                     NmkGrantRevoke::StepRemoved => "它已从规格里删除",
                 };
                 format!(
-                    "[未提交] {step}的提交授权已作废（{why}），你的 start-steps 不会再从它得到变更号。你在等它的变更号就告诉用户；要不要重新开始由用户决定。"
+                    "[未提交] {step}的开工已撤回（{why}），你的 start-steps 不会再从它得到变更号。意图内仍需要它就再开工；否则不用回应。"
                 )
             }
         };
