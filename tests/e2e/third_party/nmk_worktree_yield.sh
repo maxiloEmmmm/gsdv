@@ -1,0 +1,375 @@
+#!/bin/sh
+# NMK worktree cap (O-47): a K idle with open, unheld work gives its worktree to a K queued for a
+# slot, in the real TUI on a private tmux server with an isolated HOME / GSDV_STORE_PATH and the
+# stub provider (nmk_provider.rb). GSDV_NMK_MAX_WORKTREES=2, GSDV_NMK_EVICT_IDLE_SECS=2.
+#
+# Each row prints OBSERVED with its evidence and compares it with EXPECT (PASS rN):
+# r1  k1 and k2 work on c1 / c2 (uncommitted files, a progress turn each) and go idle; c3 goes to
+#     a new k3: k1, idle longest, yields (journal worktree_yield, cause idle, for k3), its work is
+#     the `wip (gsdv)` commit on its branch, it is neither parked nor stopped and the ledger marks
+#     what it gave up; k3 gets the slot and its assignment.
+# r2  k2 holds a project lease (a live `make lease-hold` child) and k3 is in a long turn: c4 goes
+#     to a new k4, which queues; neither gives its tree up while so (journal lease_holders names
+#     k2); once k3's turn is over and it idled, k3 yields to k4, k2 keeps its tree although it
+#     idled longer.
+# r3  M tells the yielded k1: it queues for a tree again, gets the idle k4's, rebuilt from its
+#     branch with its wip, starts there and reads the tell and the note that its worktree was
+#     taken back while it was idle; the ledger mark is gone.
+# r4  The user stops k1 (Stop agent) with new uncommitted work; M tells the yielded k3, which
+#     queues: the stopped k1 (not running) yields to it, its work on its branch, still stopped.
+#     The user starts k1 again (Start agent): it queues, gets k3's tree once k3 idled, rebuilt
+#     with its work, and reads the note.
+# NMK_WY_ONLY=r1 runs only r1 (to observe it on an older binary). NMK_WY_KEEP=1 keeps the scene
+# on failure. Example: sh tests/e2e/third_party/nmk_worktree_yield.sh [gsdv binary]
+set -eu
+cd "$(dirname "$0")/../../.."
+exec ruby - "$@" <<'RUBY'
+require 'tmpdir'
+require 'fileutils'
+require 'json'
+require 'open3'
+require 'shellwords'
+require 'timeout'
+require 'digest'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+
+# Expected facts per row. Example: EXPECT[:r1][:yielded] -> 'k1'.
+EXPECT = {
+  r1: {yielded: 'k1', change: 'c1', for: 'k3', cause: 'idle', queued: false, k3_in_tree: true,
+       k1_tree_gone: true, wip: true, parked: false, stopped: false, mark: {'change' => 'c1', 'cause' => 'idle'}},
+  r2: {k4_queued: true, yields_while_busy: [], lease_holders: true, yielded: 'k3', for: 'k4',
+       k2_tree: true, k4_in_tree: true},
+  r3: {requeued: true, yielded_for_k1: 'k4', k1_in_tree: true, wip_kept: true, tell: true, note: true,
+       note_branch: true, mark: nil},
+  r4: {yielded: 'k1', for: 'k3', cause: 'idle', wip: true, still_stopped: true, started_queued: true,
+       k1_in_tree: true, wip_kept: true, note: true, mark: nil},
+}.freeze
+
+# Print the screen and stop (NMK_WY_KEEP=1 keeps tmux and the temp folder).
+# Example: fail('k3 never started').
+def fail(message)
+  screen = (TmuxCapture.capture(@socket, 'nmk:0.0') rescue '')
+  @keep = ENV['NMK_WY_KEEP'] == '1'
+  warn "kept: socket #{@socket}, dir #{@tmp}" if @keep
+  abort "FAIL: #{message}\nscreen:\n#{screen}"
+end
+
+# Print a row's observed facts with evidence and compare them with EXPECT.
+# Example: judge(:r1, {yielded: 'k1', …}, ['yield row: …']).
+def judge(row, facts, evidence)
+  puts "OBSERVED #{row}: #{facts.to_json}"
+  evidence.each { |line| puts "  #{line}" }
+  want = EXPECT.fetch(row)
+  diff = want.reject { |key, value| facts[key] == value }
+  fail("#{row} differs: want #{diff.to_json}, got #{facts.slice(*diff.keys).to_json}") unless diff.empty?
+  puts "PASS #{row}"
+end
+
+# Poll until the block returns a truthy value. Example: until_true('x') { File.exist?(path) }.
+def until_true(label, seconds = 30)
+  Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.1 } }
+rescue Timeout::Error
+  fail("timed out: #{label}")
+end
+
+# Poll like until_true, but give nil on timeout (an observation, not a failure).
+# Example: within(10) { registry.dig('worktrees', 'k3') } -> nil when k3 never got a tree.
+def within(seconds)
+  Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.1 } }
+rescue Timeout::Error
+  nil
+end
+
+# Run tmux against the private server. Example: tmux('send-keys', '-t', 'nmk:0.0', 'F8').
+def tmux(*args)
+  out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
+  raise "tmux #{args.first}: #{err}" unless status.success?
+  out
+end
+
+# The pane's finished frame. Example: screen.include?('Keyboard').
+def screen
+  TmuxCapture.capture(@socket, 'nmk:0.0')
+end
+
+# Terminal column of a text in a line (wide characters take two cells). Example: column('中a', 'a') -> 2.
+def column(line, text)
+  line[0, line.index(text)].each_char.sum do |char|
+    code = char.ord
+    code.between?(0x1100, 0x115F) || code.between?(0x2E80, 0xA4CF) || code.between?(0xAC00, 0xD7A3) ||
+      code.between?(0xF900, 0xFAFF) || code.between?(0xFE30, 0xFE4F) || code.between?(0xFF00, 0xFF60) ? 2 : 1
+  end
+end
+
+# Click a cell with a mouse button (0 left, 2 right). Example: click_at(3, 10, 2).
+def click_at(row, x, button = 0)
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<#{button};#{x};#{row + 1}M\e[<#{button};#{x};#{row + 1}m")
+end
+
+# Right-click the first line matching `pattern` and pick a menu item.
+# Example: node_menu(/\bK1\b/, 'Stop agent').
+def node_menu(pattern, item)
+  frame = until_true("missing #{pattern.inspect}") { text = screen; text if text.lines.any? { |line| line.match?(pattern) } }
+  row = frame.lines.index { |line| line.match?(pattern) }
+  line = frame.lines[row]
+  click_at(row, column(line, line[pattern]) + 2, 2)
+  entry = ->(text) { text.include?(item) && !text.include?("→ #{item}") }
+  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) }
+  at = menu.lines.index(&entry)
+  click_at(at, column(menu.lines[at], item) + item.length / 2 + 1)
+end
+
+# The private ledger. Example: registry['worktrees'].
+def registry
+  JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
+end
+
+# Stub provider file prefix of an agent. Example: prefix('k1') + '.run'.
+def prefix(id)
+  File.join(@log, Digest::SHA256.hexdigest(id))
+end
+
+# The environment the stub provider of an agent recorded. Example: identity('m1')['GSDV_NMK_TOKEN'].
+def identity(id)
+  until_true("provider #{id} did not start") { JSON.parse(File.read(prefix(id) + '.json')) if File.size?(prefix(id) + '.json') }
+end
+
+# The workspace journal. Example: journal.select { |row| row['ev'] == 'worktree_yield' }.
+def journal
+  path = File.join(@nmk_dir, 'events.jsonl')
+  File.file?(path) ? File.readlines(path).map { |line| JSON.parse(line) } : []
+end
+
+# Digests an agent received. Example: digests('k1').last.
+def digests(id)
+  path = prefix(id) + '.messages'
+  File.file?(path) ? File.readlines(path).map { |line| JSON.parse(line) } : []
+end
+
+# Wait for a digest containing text. Example: received('k1', 'assignment c1').
+def received(id, text, seconds = 30)
+  until_true("#{id} never received #{text.inspect}; got #{digests(id).last(3).inspect}", seconds) do
+    digests(id).find { |digest| digest.include?(text) }
+  end
+end
+
+# Run `gsdv nmk` as an agent; stop on failure. Example: cli(m1, 'show').
+def cli(scope, *args)
+  env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *args)
+  fail("nmk #{args.join(' ')} as #{env['GSDV_AGENT_ID']}: #{err}") unless status.success?
+  JSON.parse(out)
+end
+
+# Run git without the user's global configuration. Example: git(dir, 'log', '-1').
+def git(dir, *args)
+  env = {'HOME' => @home, 'GIT_CONFIG_NOSYSTEM' => '1'}
+  out, err, status = Open3.capture3(env, 'git', '-C', dir, *args)
+  fail("git #{args.join(' ')} in #{dir}: #{err}") unless status.success?
+  out
+end
+
+# Make an agent run `gsdv nmk ARGS` in a turn of its own, then let it idle.
+# Example: turn('k1', %w[progress c1 half done --plan 0]).
+def turn(id, args)
+  File.delete(prefix(id) + '.ran') rescue nil
+  publish_trigger(prefix(id) + '.run', args.to_json)
+  ran = until_true("#{id} turn did not run") { JSON.parse(File.read(prefix(id) + '.ran')) if File.size?(prefix(id) + '.ran') }
+  fail("#{id} #{args.first}: #{ran}") unless ran['status'].zero?
+end
+
+# Journal rows written after `rows` rows. Example: since(rows, 'worktree_yield').
+def since(rows, event)
+  journal.drop(rows).select { |row| row['ev'] == event }
+end
+
+# The tree folder of a K. Example: tree('k1') -> ".../nmk/3f2a…/worktrees/k1".
+def tree(id)
+  File.join(@nmk_dir, 'worktrees', id)
+end
+
+# The K's working directory as its current provider process reports it. Example: cwd('k3').
+def cwd(id)
+  identity(id).fetch('cwd')
+end
+
+# Wait until an agent's provider process started again after `before` starts. Example:
+# restarted('k1', 2).
+def restarted(id, before, seconds = 40)
+  within(seconds) { journal.count { |row| row['ev'] == 'start' && row['agent'] == id } > before }
+end
+
+# How many times an agent was started. Example: starts('k1') -> 1.
+def starts(id)
+  journal.count { |row| row['ev'] == 'start' && row['agent'] == id }
+end
+
+binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
+fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
+# Short paths: agent Unix socket paths have a length limit (SUN_LEN).
+@tmp = Dir.mktmpdir('gwy', '/tmp')
+@socket = "gsdv-nmk-yield-#{Process.pid}"
+begin
+  root = File.join(@tmp, 'r')
+  @workspace = File.join(root, 'ws')
+  @log = File.join(root, 'providers')
+  @store = File.join(root, 'store', 'store.json')
+  @home = File.join(root, 'home')
+  @binary = File.join(root, 'gsdv')
+  bin = File.join(root, 'bin')
+  project = File.join(@workspace, 'gsdv-spec', 'ps', 'p001.app')
+  FileUtils.mkdir_p([project, @log, File.dirname(@store), @home, bin], mode: 0o700)
+  abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+  system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+  %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
+  File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = WY Fixture\n\temail = wy@example.test\n")
+  File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n\n目标分支：main\n")
+  File.write(File.join(project, 'root.md'), "# App\n")
+  File.write(File.join(project, 't001.task-tools.md'), "# Tools\n\n## [ ]aaaaaa Tools\nFour tools.\n\n### 需要验证如下\n#### Tools case {#t1a2}\n")
+  # A project lease entry point (docs/lease-protocol.md): the hold stays until it is killed.
+  File.write(File.join(@workspace, 'Makefile'), ".PHONY: lease-hold\nlease-hold:\n\t@exec sleep 600\n")
+  git(@workspace, 'init', '-q', '-b', 'main')
+  git(@workspace, 'add', '-A')
+  git(@workspace, 'commit', '-q', '-m', 'base')
+  leaf = 'n-root-r001-p001-t001-aaaaaa'
+  File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                      nmk_defaults: {agent: 'codex'},
+                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
+  env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
+         "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+         'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',
+         'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=2', 'GSDV_NMK_EVICT_IDLE_SECS=2']
+  command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
+  tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', @workspace, '-s', 'nmk', "exec #{command}")
+  @nmk_dir = until_true('NMK folder missing') do
+    Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'spec')).map { |f| File.dirname(f) }.first
+  end
+  until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') }
+  until_true('git check still running') { !screen.include?('Checking git') }
+
+  # The step N, opened and talked to by the user, submits four development changes.
+  node_menu(/Tools >_/, 'Start agent')
+  n = identity(leaf)
+  input = prefix(leaf) + '.stdin'
+  until_true('Tools terminal') do
+    frame = screen
+    row = frame.lines.index { |line| line.include?('Tools >_') }
+    line = frame.lines[row] if row
+    click_at(row, column(line, line[line.index('>_', line.index('Tools >_'))..]) + 1) if row
+    sleep 0.5
+    screen.include?('[F7 Back]')
+  end
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'Submit the tools')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  until_true('the N did not get the line') { File.binread(input).include?("Submit the tools\r".b) if File.exist?(input) }
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7')
+  changes = (1..4).map { |i| cli(n, 'submit', 'development', "Tool #{i}").fetch('change_id') }
+  fail("changes #{changes}") unless changes == %w[c1 c2 c3 c4]
+  m1 = identity('m1')
+  puts 'PASS setup: c1..c4 submitted'
+
+  # r1. k1 and k2 idle with open, unheld work fill both slots; c3's K needs one.
+  %w[c1 c2].each_with_index do |change, i|
+    k = cli(m1, 'dispatch', change, "Build #{change}", '--plan', '0', '--new').fetch('worker_id')
+    fail("dispatch #{change} -> #{k}") unless k == "k#{i + 1}"
+    received(k, "assignment #{change} plan 0")
+    File.write(File.join(until_true("#{k} tree") { registry.dig('worktrees', k, 'path') }, "#{k}-wip.txt"), "#{k} half done\n")
+    turn(k, ['progress', change, 'half done, waiting for an external window', '--plan', '0'])
+    sleep 0.5
+  end
+  sleep 2.5
+  rows = journal.size
+  fail('dispatch of c3') unless cli(m1, 'dispatch', 'c3', 'Build c3', '--plan', '0', '--new').fetch('worker_id') == 'k3'
+  yielded = within(15) { since(rows, 'worktree_yield').first }
+  k3_tree = within(15) { registry.dig('worktrees', 'k3', 'path') }
+  k3_started = k3_tree && within(15) { digests('k3').any? { |d| d.include?('assignment c3 plan 0') } }
+  branch = registry.dig('changes', 'c1', 'branches', 'k1')
+  wip_ok = k3_tree && within(10) do
+    git(@workspace, 'log', '-1', '--format=%s', branch).strip == 'wip (gsdv)' &&
+      git(@workspace, 'show', "#{branch}:k1-wip.txt") == "k1 half done\n"
+  end
+  judge(:r1, {yielded: yielded&.dig('agent'), change: yielded&.dig('change'), for: yielded&.dig('for'),
+              cause: yielded&.dig('cause'), queued: since(rows, 'worktree_queued').any? { |row| row['agent'] == 'k3' } && !k3_tree,
+              k3_in_tree: !!(k3_started && cwd('k3') == tree('k3')), k1_tree_gone: !File.exist?(tree('k1')),
+              wip: !!wip_ok, parked: !!registry.dig('workers', 'k1', 'parked'),
+              stopped: !!registry.dig('agent_configs', 'k1', 'stopped'), mark: registry.dig('workers', 'k1', 'yielded')},
+        ["yield row: #{yielded.to_json}", "queued rows: #{since(rows, 'worktree_queued').to_json}",
+         "trees: #{registry['worktrees'].to_h.keys}", "k1 branch #{branch} head: #{git(@workspace, 'log', '-1', '--format=%s', branch).strip}"])
+  exit 0 if ENV['NMK_WY_ONLY'] == 'r1'
+
+  # r2. k2 holds a lease, k3 runs a long turn; c4's K queues until k3 idled.
+  k2 = identity('k2')
+  publish_trigger(prefix('k2') + '.lease', @workspace)
+  lease_pid = until_true('k2 lease-hold did not start') { File.read(prefix('k2') + '.lease-pid').to_i if File.size?(prefix('k2') + '.lease-pid') }
+  received('k3', 'assignment c3 plan 0')
+  sleep 1
+  rows = journal.size
+  publish_trigger(prefix('k3') + '.busy', '8')
+  until_true('k3 did not start its long turn') { since(rows, 'busy').any? { |row| row['agent'] == 'k3' } }
+  sleep 2.5
+  fail('dispatch of c4') unless cli(m1, 'dispatch', 'c4', 'Build c4', '--plan', '0', '--new').fetch('worker_id') == 'k4'
+  queued = until_true('k4 did not queue') { since(rows, 'worktree_queued').find { |row| row['agent'] == 'k4' } }
+  sleep 3
+  while_busy = since(rows, 'worktree_yield').map { |row| row['agent'] }
+  holders = since(rows, 'lease_holders')
+  until_true('k3 long turn did not end', 20) { File.exist?(prefix('k3') + '.busy-done') }
+  yielded = within(20) { since(rows, 'worktree_yield').first }
+  k4_in = within(20) { registry.dig('worktrees', 'k4') && digests('k4').any? { |d| d.include?('assignment c4 plan 0') } }
+  judge(:r2, {k4_queued: !queued.nil?, yields_while_busy: while_busy, lease_holders: holders.any? { |row| row['agents'].include?('k2') },
+              yielded: yielded&.dig('agent'), for: yielded&.dig('for'), k2_tree: !registry.dig('worktrees', 'k2').nil?,
+              k4_in_tree: !!(k4_in && cwd('k4') == tree('k4'))},
+        ["lease-hold pid #{lease_pid} alive: #{(Process.kill(0, lease_pid) && true rescue false)}",
+         "lease_holders rows: #{holders.to_json}", "yield row: #{yielded.to_json}", "trees: #{registry['worktrees'].to_h.keys}"])
+
+  # r3. M tells k1: it queues again and gets the idle k4's tree, rebuilt with its wip.
+  sleep 2.5
+  rows = journal.size
+  before = starts('k1')
+  cli(m1, 'tell', 'k1', 'Interface note: the window opened, go on', '--change', 'c1')
+  requeued = within(10) { journal.drop(rows).find { |row| %w[worktree_queued worktree_prepare].include?(row['ev']) && row['agent'] == 'k1' } }
+  yielded = within(20) { since(rows, 'worktree_yield').first }
+  back = restarted('k1', before)
+  told = within(30) { digests('k1').find { |d| d.include?('Interface note: the window opened') } }
+  judge(:r3, {requeued: !requeued.nil?, yielded_for_k1: yielded && yielded['for'] == 'k1' ? yielded['agent'] : yielded&.dig('agent'),
+              k1_in_tree: !!(back && cwd('k1') == tree('k1')),
+              wip_kept: File.exist?(File.join(tree('k1'), 'k1-wip.txt')) && File.read(File.join(tree('k1'), 'k1-wip.txt')) == "k1 half done\n",
+              tell: !told.nil?, note: told.to_s.include?('Your worktree was taken back while you were idle'),
+              note_branch: told.to_s.include?(branch), mark: registry.dig('workers', 'k1', 'yielded')},
+        ["requeue row: #{requeued.to_json}", "yield row: #{yielded.to_json}",
+         "k1 digest: #{told.to_s.gsub("\n", ' ⏎ ')[0, 500]}"])
+
+  # r4. The user stops k1; the yielded k3 is told something and takes the stopped k1's tree.
+  File.write(File.join(tree('k1'), 'k1-more.txt'), "k1 more\n")
+  sleep 2.5
+  node_menu(/\bK1\b/, 'Stop agent')
+  until_true('k1 was not stopped') { registry.dig('agent_configs', 'k1', 'stopped') }
+  rows = journal.size
+  cli(m1, 'tell', 'k3', 'Interface note for k3', '--change', 'c3')
+  yielded = within(20) { since(rows, 'worktree_yield').first }
+  wip = within(10) { git(@workspace, 'show', "#{branch}:k1-more.txt") == "k1 more\n" rescue false }
+  k3_back = within(30) { registry.dig('worktrees', 'k3') && digests('k3').any? { |d| d.include?('Interface note for k3') } }
+  still_stopped = registry.dig('agent_configs', 'k1', 'stopped') == true
+  # The user starts k1 again: it queues and gets k3's tree once k3 idled.
+  sleep 1
+  rows2 = journal.size
+  before = starts('k1')
+  node_menu(/\bK1\b/, 'Start agent')
+  started_queued = within(10) { journal.drop(rows2).find { |row| %w[worktree_queued worktree_prepare].include?(row['ev']) && row['agent'] == 'k1' } }
+  back = restarted('k1', before)
+  note = within(30) { digests('k1').drop(1).find { |d| d.include?('Your worktree was taken back while you were idle') && d != told } }
+  judge(:r4, {yielded: yielded&.dig('agent'), for: yielded&.dig('for'), cause: yielded&.dig('cause'), wip: !!wip,
+              still_stopped: still_stopped, started_queued: !started_queued.nil?, k1_in_tree: !!(back && cwd('k1') == tree('k1')),
+              wip_kept: File.exist?(File.join(tree('k1'), 'k1-more.txt')), note: !note.nil?,
+              mark: registry.dig('workers', 'k1', 'yielded')},
+        ["yield row (stopped k1): #{yielded.to_json}", "k3 back in a tree: #{!!k3_back}",
+         "start queue row: #{started_queued.to_json}", "yields after start: #{since(rows2, 'worktree_yield').to_json}"])
+  puts 'PASS all rows'
+ensure
+  unless @keep
+    E2eCleanup.stop_tmux(@socket)
+    E2eCleanup.remove_dir(@tmp)
+  end
+end
+RUBY

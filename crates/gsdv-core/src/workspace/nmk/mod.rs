@@ -36,6 +36,7 @@ mod turn_check;
 mod turn_end;
 mod upper;
 mod worktree;
+mod worktree_yield;
 pub use nodes::{NmkInput, UNDELIVERED, WorkspaceNodes, worktree_wait_status};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
 
@@ -151,6 +152,9 @@ pub enum RuntimeEvent {
     Tick(crate::nmk_guard::TickReport),
     /// A worker's private worktree is ready (or the workspace is not a git repo).
     WorktreeReady(PathBuf, String, worktree::WorktreeReady),
+    /// A look at which agents hold a project lease finished: (workspace, when it started, the
+    /// holders), e.g. k2 runs `make lease-hold` -> {"k2"}.
+    LeasesScanned(PathBuf, Instant, BTreeSet<String>),
     /// One lane job (landing, check-off or trial rebuild) of a lane finished.
     Merged(
         PathBuf,
@@ -431,6 +435,9 @@ impl WorkspaceRuntime {
             RuntimeEvent::Tick(report) => self.nmk_tick(report),
             RuntimeEvent::WorktreeReady(path, worker, result) => {
                 self.nmk_worktree_ready(&path, &worker, result)
+            }
+            RuntimeEvent::LeasesScanned(path, at, holders) => {
+                self.nmk_leases_scanned(&path, at, holders)
             }
             RuntimeEvent::Merged(path, key, job, result) => {
                 self.nmk_merged(&path, key, job, result)

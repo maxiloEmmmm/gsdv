@@ -234,6 +234,19 @@ else
         Process.wait(pid)
         File.rename(prefix + '.child.new', prefix + '.child')
       end
+      # A test drops <prefix>.lease holding a directory to make this agent hold a project lease
+      # like a background task: `make lease-hold LEASE=fixture` in that directory runs as its
+      # child (same environment) until the test kills the PID written to <prefix>.lease-pid.
+      lease = prefix + '.lease'
+      if File.exist?(lease)
+        dir = File.read(lease)
+        File.delete(lease)
+        pid = Process.spawn('make', '-s', '--no-print-directory', '-C', dir, 'lease-hold', 'LEASE=fixture',
+                            out: File::NULL, err: File::NULL)
+        Process.detach(pid)
+        File.write(prefix + '.lease-pid.new', pid.to_s)
+        File.rename(prefix + '.lease-pid.new', prefix + '.lease-pid')
+      end
       # A test drops <prefix>.run holding a JSON argv to make this agent run
       # `gsdv nmk ARGV...` inside one turn (Working ... Ready), as its own child with its
       # environment, and record what the command returned in <prefix>.ran.

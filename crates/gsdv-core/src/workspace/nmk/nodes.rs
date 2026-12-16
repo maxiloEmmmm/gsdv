@@ -91,6 +91,11 @@ pub struct WorkspaceNodes {
     pub(super) worktree_pending: BTreeSet<String>,
     /// Workers waiting for a free worktree slot (`GSDV_NMK_MAX_WORKTREES`), oldest first.
     pub(super) worktree_queue: VecDeque<String>,
+    /// The last look at which agents hold a project lease, for choosing a K to give its tree up
+    /// (a K holding one keeps it); written only by the lease scan result.
+    pub(super) lease_scan: Option<super::worktree_yield::LeaseScan>,
+    /// A lease scan runs in the background; one at a time.
+    pub(super) lease_scanning: bool,
     /// Lanes whose job (landing, check-off, trial rebuild) runs in the background (G8: one
     /// job per lane, lanes in parallel).
     pub(super) merging: BTreeSet<crate::nmk_model::LaneKey>,

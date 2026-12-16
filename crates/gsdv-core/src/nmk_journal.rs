@@ -46,9 +46,13 @@ pub enum NmkEvent {
     /// Preparing a K worktree failed, or (with "kept": true) its removal kept the folder because
     /// the wip commit failed.
     WorktreeFailed,
-    /// A held, idle K gave its worktree to a K that needed a slot (O-47), e.g.
-    /// {"agent":"k1","change":"c21","waits":"c20","for":"k4"}.
+    /// A K with open work gave its worktree to a K that needed a slot while it was held or idle
+    /// (O-47), e.g. {"agent":"k1","change":"c21","waits":"c20","for":"k4","cause":"held",
+    /// "idle_ms":91000}.
     WorktreeYield,
+    /// Ks with a tree that hold a project lease (a live `lease-hold`), so they keep their tree
+    /// when a queued K needs a slot, e.g. {"agents":["k8"]}.
+    LeaseHolders,
     /// A K result was checked: queued for the trial worktree, empty, conflict or refused.
     Merge,
     /// The trial worktree was rebuilt.
@@ -178,6 +182,7 @@ impl NmkEvent {
             Self::WorktreeRemoved => "worktree_removed",
             Self::WorktreeFailed => "worktree_failed",
             Self::WorktreeYield => "worktree_yield",
+            Self::LeaseHolders => "lease_holders",
             Self::Merge => "merge",
             Self::Integration => "integration",
             Self::Bounce => "bounce",

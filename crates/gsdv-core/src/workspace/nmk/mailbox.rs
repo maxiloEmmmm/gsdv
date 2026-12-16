@@ -96,7 +96,8 @@ impl WorkspaceRuntime {
         }
         let pending_tree = view.awaiting_tree(agent);
         // M and K start after the git check (which then starts them); N right away. A K
-        // without a tree keeps its mail until its next assignment brings one.
+        // without a tree keeps its mail until it has one again (its flush puts a K that gave
+        // its tree up back in line, O-47).
         let checking = !view.git_ready && NmkRole::of(agent) != Some(NmkRole::N);
         let state = &self.slots[index].data.nmk;
         let unhealthy = state.unhealthy.contains_key(agent);
@@ -159,6 +160,16 @@ impl WorkspaceRuntime {
             || self.slots[index].data.nmk.unhealthy.contains_key(agent)
         {
             return;
+        }
+        // Mail for a K that gave its tree up puts it back in line for one (O-47); it starts,
+        // and gets this mail, once the tree is rebuilt.
+        if NmkRole::of(agent) == Some(NmkRole::K)
+            && self
+                .nmk_view(path)
+                .and_then(|view| view.mailboxes.get(agent))
+                .is_some_and(|mailbox| mailbox.has_pending())
+        {
+            self.nmk_reclaim_worktree(index, agent);
         }
         let slot = &mut self.slots[index];
         let Some(view) = slot.nmk.as_mut() else {
