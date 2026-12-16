@@ -70,12 +70,12 @@ fn rebuild_note(cause: NmkYieldCause, branch: &str, target: &str) -> String {
 impl WorkspaceRuntime {
     /// Choose the K whose tree `worker` takes at the cap. Candidates: a free K (no open or queued
     /// work), a held K (every open assignment waits on a hold) and a K idle with open, unheld
-    /// work. None may be busy, have a result M or N is still ruling on (a return reuses the tree
-    /// in place) or hold a project lease. A held or idle K must not be about to start a turn
-    /// (mail waiting, a batch in flight or under its turn check, a digest handed over since it
-    /// went idle). A running K must have idled for `GSDV_NMK_EVICT_IDLE_SECS`; a K not running
-    /// (stopped by the user, tripped) counts as idle for ever. Free first, then held, then idle;
-    /// within a class the longest idle.
+    /// work. None may be busy, tripped by the repeat breaker (its tree stays for the user), have
+    /// a result M or N is still ruling on (a return reuses the tree in place) or hold a project
+    /// lease. A held or idle K must not be about to start a turn (mail waiting, a batch in flight
+    /// or under its turn check, a digest handed over since it went idle). A running K must have
+    /// idled for `GSDV_NMK_EVICT_IDLE_SECS`; a K not running (stopped by the user) counts as idle
+    /// for ever. Free first, then held, then idle; within a class the longest idle.
     /// Example: k2 accepted and idle 5 min, k3 idle on c9 for 90 min -> k2; only k4 and k8 idle on
     /// open work, k8 longer, k8 runs `make lease-hold` -> k4.
     pub(super) fn nmk_worktree_victim(&self, index: usize, worker: &str) -> Victim {
@@ -86,9 +86,11 @@ impl WorkspaceRuntime {
             .worktrees
             .keys()
             .filter(|id| {
+                // A K the repeat breaker stopped keeps its tree for the user to look at.
                 *id != worker
                     && view.is_none_or(|view| !view.worktree_pending.contains(*id))
                     && !nmk_scheduler::awaiting_verdict(state, id)
+                    && !state.unhealthy.contains_key(*id)
             })
             .filter_map(|id| {
                 let class = if nmk_scheduler::worker_free(state, id) {
