@@ -739,15 +739,17 @@ def round7(tmp, binary)
   rejected(pn, '开发变更由 step 的 N 提交', 'submit', 'development', 'Project-wide work')
   rejected(pn, '--node', 'submit', 'development', 'For the step', '--node', keyboard)
   rejected(pn, '--node', 'submit', 'smoke', 'For the step', '--node', keyboard)
-  rejected(kb, '不是由用户开启', 'submit', 'development', 'Automatic checkout')
   # Enter while the N's turn runs answers the provider (an approval, a queued message); it
-  # reaches the terminal through the input event but does not open a user turn.
+  # reaches the terminal through the input event but does not open a user turn. That Enter is
+  # the user's first line here, so Keyboard is present from now on (before it, a submit of this
+  # silent N would only be a draft) and the submits below are judged by who opened the turn.
   long_turn(keyboard, 3)
   # An approval answers a provider dialog: the provider records no user message for it, so
   # the turn stays gsdv's (a message steered into the turn would count, see nmk_multirepo O-24).
   File.write(prefix(keyboard) + '.approval', '')
   user_submit_turn('Keyboard', keyboard, reply_tab: true, prompt: 'Approve')
   rejected(kb, '不是由用户开启', 'submit', 'development', 'Typed during a turn')
+  rejected(kb, '不是由用户开启', 'submit', 'development', 'Automatic checkout')
   until_true('the keyboard turn did not end') { File.exist?(prefix(keyboard) + '.busy-done') }
   until_true('the keyboard N did not become idle') do
     journal.reverse.find { |row| row['agent'] == keyboard && %w[busy idle].include?(row['ev']) }&.fetch('ev') == 'idle'
@@ -982,6 +984,8 @@ def round7(tmp, binary)
   until_true('mouse N not stopped') { registry.dig('agent_configs', mouse, 'stopped') }
   # notify reaches the running descendants only (task N, keyboard N), not the stopped mouse
   # N nor the running repo and server Ns; a step N cannot notify.
+  # The user talks to the project N first (opening it is not presence), so its notify goes out.
+  user_submit_turn('desktop', project_n, prompt: '看看')
   rows = journal.size
   note = 'Project root: shortcuts move to the settings page'
   reply = cli(pn, 'notify', note)
@@ -1827,6 +1831,9 @@ def round_decisions(tmp, binary)
   node_menu('navigati', 'Start agent') # the task column truncates its title
   tn = identity(task)
   received(task, "request #{d1}")
+  # Opening is not presence: the user talks to the task N, so its request, withdraw and spec
+  # edit below take effect at once.
+  user_submit_turn('navigati', task, prompt: '看看')
   # O-57 (orbit 00:22:45: the api step N asked d29/d30 again while d28 to the task above it was
   # open; k3 then depended on d29): the step N's show lists what is already asked around it, its
   # own request and the open decisions of the nodes above; a K's show CHANGE lists them too.
