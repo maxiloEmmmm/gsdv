@@ -569,6 +569,7 @@ impl WorkspaceController {
                 origin_heads,
                 spec_branches,
                 spec_heads,
+                unread,
                 moves,
                 sources,
                 notices,
@@ -591,6 +592,8 @@ impl WorkspaceController {
                             loaded: true,
                             spec_branches,
                             spec_heads,
+                            unread,
+                            sources: sources.clone(),
                         },
                     );
                     // After the install: the notes name the changes of the new projection.

@@ -39,6 +39,13 @@ fn chinese_text(source: &'static str) -> &'static str {
             "store 无法读取（文件保持原样，本次不会保存任何内容）：{reason}"
         }
         "Awaiting reply" => "待确认",
+        "waited {age}" => "已等 {age}",
+        "<1 min" => "不到 1 分钟",
+        "{n} min" => "{n} 分钟",
+        "{n} h" => "{n} 小时",
+        "{n} d" => "{n} 天",
+        " and {count} in all" => " 等 {count} 项",
+        "{count} items" => "{count} 项",
         "Confirm recovery" => "确认恢复",
         "Workspace paused" => "工作区已暂停",
         "Decision" => "待确认",
@@ -137,6 +144,8 @@ fn chinese_text(source: &'static str) -> &'static str {
             "待发出 · 输入 done 按此顺序执行 {count} 项"
         }
         "Pending · type done to send {count} item" => "待发出 · 输入 done 执行 {count} 项",
+        "{count} pending · type done" => "待发出 {count} 项 · 输入 done",
+        "… {count} more rows" => "… 还有 {count} 行",
         "Blocked · Continue or type done to retry {count} items"
         | "Blocked · Continue or type done to retry {count} item" => {
             "已阻塞 · 点继续或输入 done 重试 {count} 项"
@@ -775,6 +784,13 @@ fn japanese_text(source: &'static str) -> &'static str {
             "store を読み込めません（ファイルはそのまま、今回は何も保存しません）：{reason}"
         }
         "Awaiting reply" => "返信待ち",
+        "waited {age}" => "{age} 待ち",
+        "<1 min" => "1 分未満",
+        "{n} min" => "{n} 分",
+        "{n} h" => "{n} 時間",
+        "{n} d" => "{n} 日",
+        " and {count} in all" => " ほか計 {count} 件",
+        "{count} items" => "{count} 件",
         "Confirm recovery" => "復旧を確認",
         "Workspace paused" => "作業領域を一時停止中",
         "Decision" => "確認待ち",
@@ -885,6 +901,8 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Pending · type done to send {count} item" => {
             "送信待ち · done を入力して {count} 件を実行"
         }
+        "{count} pending · type done" => "送信待ち {count} 件 · done を入力",
+        "… {count} more rows" => "… あと {count} 行",
         "Blocked · Continue or type done to retry {count} items"
         | "Blocked · Continue or type done to retry {count} item" => {
             "ブロック中 · 続行か done で {count} 件を再試行"

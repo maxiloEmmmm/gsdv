@@ -17,6 +17,7 @@ mod draft;
 mod git_check;
 mod guard;
 mod lane;
+mod load_check;
 mod mailbox;
 mod nodes;
 mod plan_spec;
@@ -55,6 +56,11 @@ pub struct SpecFacts {
     /// 读自规格检出的仓库：检出这次加载时所在的提交（加载任务单一负责）；派工时记成该 plan 的规格
     /// 快照（O-54）。例：`{"svc/a": "3f2a…"}`。
     pub spec_heads: Arc<BTreeMap<PathBuf, String>>,
+    /// 这次没能从规格分支读到最新内容的仓库与原因（加载任务单一负责）：等提交的 spec 回复与 done 据此
+    /// 说明原因、不再空等（`load_check`）。例：`{"svc/a": "规格检出同步失败：…"}`。
+    pub unread: Arc<BTreeMap<PathBuf, String>>,
+    /// 树里每个仓库的规格来源（加载任务单一负责）：没有的仓库这次加载还没有它的规格（例如 init 之前）。
+    pub sources: Arc<BTreeMap<PathBuf, crate::workflow_load::SpecSource>>,
 }
 
 /// Inputs addressed to the shared NMK runtime by either frontend or its background jobs.
@@ -102,15 +108,15 @@ pub enum RuntimeEvent {
     /// A spec command created a node, e.g. `orbit-deploy#a1b2/c3d4`; its reply waits until a
     /// workflow load shows the node (O-56).
     SpecCreated(Box<spec::SpecCreated>),
-    /// The spec command of an N the user has not come to was checked against its spec
+    /// The spec command of an N the user has not typed into was checked against its spec
     /// branch; the drain drafts it for the user's `done` or refuses it.
     SpecDrafted(Box<spec::SpecDrafted>),
     /// One step of a `done` that ran in the background (a spec commit, a development
     /// submit's case check) finished; the next draft of that `done` runs.
     DoneStep(Box<done::DoneStep>),
-    /// A `done` compared the loaded spec head with the spec commit it made (git ancestry);
-    /// its next draft runs only once the load has the commit.
-    DoneLoadChecked(Box<done::DoneLoadChecked>),
+    /// A loaded spec head was compared with a spec commit a `done` or a held spec reply waits
+    /// for (git ancestry): the waiter goes on only once the load has the commit.
+    LoadChecked(Box<load_check::LoadChecked>),
     /// A coalescing delay ended: hand this agent's mailbox over if it is idle.
     Flush(PathBuf, String),
     /// Something that decides prepare starts changed in this workspace (a node stopped, a
@@ -391,7 +397,7 @@ impl WorkspaceRuntime {
             RuntimeEvent::SpecCreated(created) => self.nmk_spec_created(*created),
             RuntimeEvent::SpecDrafted(drafted) => self.nmk_spec_drafted(*drafted),
             RuntimeEvent::DoneStep(step) => self.nmk_done_stepped(*step),
-            RuntimeEvent::DoneLoadChecked(checked) => self.nmk_done_load_checked(*checked),
+            RuntimeEvent::LoadChecked(checked) => self.nmk_load_checked(*checked),
             RuntimeEvent::SessionProvider(path, id, generation, found, configured, reply) => {
                 if let Some(selection) =
                     self.nmk_session_provider(&path, &id, generation, found, configured)

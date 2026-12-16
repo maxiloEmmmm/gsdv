@@ -222,24 +222,36 @@ impl WorkspaceRuntime {
             .collect()
     }
 
-    /// Everything awaiting the user in N `n`, exactly the items of its reply list, e.g. a
-    /// `--user` hold -> [{kind: "hold", id: "7313", change: "c5", description: "Blocked  c5 k2
-    /// 需要你：…"}]; a hold waiting for c2 is not there.
+    /// Everything awaiting the user in N `n`, exactly the items of its reply list, with when
+    /// each started to wait (`since`, Unix ms, and `waited`) and what waits on it (`blocks`),
+    /// e.g. a `--user` hold -> [{kind: "hold", id: "7313", change: "c5", description: "Blocked
+    /// c5 k2 需要你：…", since: 1765400613000, waited: "waited 3 min", blocks: ["c11"]}]; a hold
+    /// waiting for c2 is not there.
     fn nmk_awaiting_user(&self, index: usize, n: &str) -> Vec<Value> {
         let state = &self.slots[index].data.nmk;
         let nodes = self.nmk_requirements(index);
+        let now = crate::file_sink::now_ms();
+        let english = crate::data::AppLanguage::English;
         crate::nmk_replies::awaiting_user_of(state, n)
             .iter()
             .map(|item| {
+                let blocks: Vec<String> = item
+                    .blocks(state)
+                    .iter()
+                    .map(|target| target.id().to_owned())
+                    .collect();
                 json!({"kind":item.kind(),"id":item.id(),"change":item.change(),
-                    "description":item.description(crate::data::AppLanguage::English, state, nodes)})
+                    "description":item.description(english, state, nodes),
+                    "since":item.since(),
+                    "waited":item.since().map(|since| crate::nmk_replies::waited_text(english, since, now)),
+                    "blocks":blocks})
             })
             .collect()
     }
 
     /// N `n`'s pending items as the user sees them, in the order its `done` runs them, stale
     /// amends marked (O-48), e.g. a spec edit and an answer drafted for d22 -> ["改规格 Flow：…",
-    /// "回答 d22（Bravo 请求：…）：已建 …"].
+    /// "回答 d22：已建 …（Bravo 请求：…）"].
     fn nmk_shown_drafts(&self, index: usize, n: &str) -> Vec<String> {
         let state = &self.slots[index].data.nmk;
         let nodes = self.nmk_requirements(index);

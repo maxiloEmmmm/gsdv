@@ -199,7 +199,7 @@ impl WorkspaceRuntime {
         {
             return;
         }
-        // The user has not come to this N yet: the digest says so (derived each time, so a
+        // The user has not typed into this N yet: the digest says so (derived each time, so a
         // re-delivered batch never carries a stale note).
         let unattended = role == NmkRole::N && !live.attended;
         // A submit permission withdrawn before its N saw it (O-62: started, stopped before the
@@ -359,12 +359,9 @@ impl WorkspaceRuntime {
                 for entry in entries.iter().filter(|entry| entry.dedupe) {
                     state.remember_delivery(agent, entry.hash);
                 }
-                // A delivered grant result leaves the ledger (no mark shows it).
+                // A delivered grant result leaves the ledger: it is news, not an item awaiting
+                // the user (a handoff stays until the user's done settles it).
                 nmk_digest::drop_delivered_grant_results(state, agent);
-                // A delivered handoff leaves the ledger and its 「交接」 mark goes away.
-                if nmk_digest::drop_delivered_handoffs(state, agent) {
-                    self.mark_nmk_topology_dirty(index);
-                }
                 self.mark_workspace_store_dirty();
                 if more {
                     self.nmk_schedule_flush(path, agent);

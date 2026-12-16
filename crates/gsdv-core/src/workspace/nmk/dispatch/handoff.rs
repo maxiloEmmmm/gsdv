@@ -1,7 +1,10 @@
 //! `gsdv nmk handoff NODE TEXT`: the workspace N hands a node to that node's N (2.12), and the
 //! N that created a node (a task N's new step, O-65) hands it over before it is handed over or
-//! submitted on. The note waits in the ledger until delivered: at once when the N runs, else as
-//! one item of its first digest; the tree marks the node 「交接」 meanwhile.
+//! submitted on. The note is an item awaiting the user in that N
+//! ([`crate::nmk_replies::awaiting_user`]): delivered once (at once when the N runs, else in
+//! the first digest of a prepare start or of the user's open), it stays in the ledger, the
+//! reply list and the tree's 「交接」 mark until the user's `done` there settles it
+//! ([`WorkspaceRuntime::nmk_handoffs_settled`]).
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_model::{NmkHandoff, WORKSPACE_N};
@@ -30,6 +33,7 @@ impl WorkspaceRuntime {
             .unwrap_or_default();
         let created = self.slots[index].data.nmk.creator(&spec_id) == Some(actor);
         let handoff = NmkHandoff {
+            id: crate::nmk_model::handoff_id(),
             from: actor.to_owned(),
             text: text.to_owned(),
             at: crate::file_sink::now_ms(),
@@ -57,12 +61,11 @@ impl WorkspaceRuntime {
             NmkEvent::Handoff,
             json!({"agent": actor, "node": target, "running": running, "text": text}),
         );
-        if running {
-            self.nmk_notify(index, &target, Some(actor), entry);
-        }
+        // A running N reads it now; one not running is started to prepare from its backlog.
+        self.nmk_notify(index, &target, Some(actor), entry);
         self.mark_nmk_topology_dirty(index);
         Ok(json!({"node": target, "path": path,
-            "delivered": if running { "now" } else { "when the user opens that N" }}))
+            "delivered": if running { "now" } else { "when gsdv prepares that N or the user opens it" }}))
     }
 
     /// The N a handoff of `actor` goes to, with the command's checks: a note, a node with its
@@ -105,8 +108,8 @@ impl WorkspaceRuntime {
     }
 
     /// Withdraw the caller's own handoffs to a node that its N has not received yet (single
-    /// controller: the sender; a delivered one is the N's to handle), e.g. the user already
-    /// made the change -> {"node":"n-…","withdrawn":2}.
+    /// controller: the sender; a delivered one is the N's and its user's to handle), e.g. the
+    /// user already made the change -> {"node":"n-…","withdrawn":2}.
     pub(in crate::workspace::nmk) fn nmk_handoff_withdraw(
         &mut self,
         index: usize,
@@ -116,13 +119,15 @@ impl WorkspaceRuntime {
         let target = self.nmk_node_target(index, node)?;
         let state = &mut self.slots[index].data.nmk;
         let list = state.handoffs.remove(&target).unwrap_or_default();
-        let (mine, others): (Vec<_>, Vec<_>) =
-            list.into_iter().partition(|handoff| handoff.from == actor);
+        let (mine, others): (Vec<_>, Vec<_>) = list.into_iter().partition(|handoff| {
+            handoff.from == actor
+                && !state.was_delivered(&target, crate::nmk_digest::handoff_entry(handoff).hash)
+        });
         if !others.is_empty() {
             state.handoffs.insert(target.clone(), others);
         }
         if mine.is_empty() && actor != WORKSPACE_N {
-            return Err(format!("you have no handoff waiting for {target}"));
+            return Err(format!("you have no undelivered handoff to {target}"));
         }
         let hashes: Vec<u64> = mine
             .iter()
@@ -147,5 +152,48 @@ impl WorkspaceRuntime {
             self.mark_nmk_topology_dirty(index);
         }
         Ok(json!({"node": target, "withdrawn": withdrawn}))
+    }
+
+    /// The user's `done` in N `actor` settles the handoffs to it that were listed at the Enter
+    /// (`ids`): they leave the ledger, the reply list and the tree's mark; one line each for
+    /// the `done` receipt. Example: [7313] -> ["已确认 交接 导出按钮：背景…"].
+    pub(in crate::workspace::nmk) fn nmk_handoffs_settled(
+        &mut self,
+        index: usize,
+        actor: &str,
+        ids: &[u64],
+    ) -> Vec<String> {
+        let state = &self.slots[index].data.nmk;
+        let nodes = self.nmk_requirements(index);
+        let lines: Vec<String> = state
+            .handoffs
+            .get(actor)
+            .into_iter()
+            .flatten()
+            .filter(|handoff| ids.contains(&handoff.id))
+            .map(|handoff| {
+                let item = crate::nmk_replies::AwaitingItem::Handoff(actor, handoff);
+                let line = item.description(crate::data::AppLanguage::Chinese, state, nodes);
+                format!("已确认 {line}")
+            })
+            .collect();
+        if lines.is_empty() {
+            return lines;
+        }
+        let state = &mut self.slots[index].data.nmk;
+        if let Some(list) = state.handoffs.get_mut(actor) {
+            list.retain(|handoff| !ids.contains(&handoff.id));
+            if list.is_empty() {
+                state.handoffs.remove(actor);
+            }
+        }
+        nmk_journal::record(
+            &self.slots[index].data.path,
+            NmkEvent::Handoff,
+            json!({"agent": actor, "node": actor, "settled": lines.len()}),
+        );
+        self.mark_workspace_store_dirty();
+        self.mark_nmk_topology_dirty(index);
+        lines
     }
 }

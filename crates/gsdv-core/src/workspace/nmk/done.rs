@@ -7,6 +7,7 @@
 mod outcome;
 
 use super::draft::Action;
+use super::load_check::{self, LoadChecked, LoadVerdict, LoadWaiter, Loaded};
 use super::*;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::NmkTaskKind;
@@ -31,67 +32,6 @@ enum Waiting {
         /// A git check of the loaded head against the commit is running.
         checking: bool,
     },
-}
-
-/// How the loaded head of a repository stands to a spec commit a `done` made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoadVerdict {
-    /// The head is the commit or comes after it: the load has it.
-    Has,
-    /// The head is older (the load read the branch before the commit): wait for the next one.
-    Older,
-    /// The head is neither: the branch was rewritten after the commit.
-    Rewritten,
-}
-
-impl LoadVerdict {
-    /// The name the journal writes. Example: Older -> "older".
-    fn name(self) -> &'static str {
-        match self {
-            Self::Has => "has",
-            Self::Older => "older",
-            Self::Rewritten => "rewritten",
-        }
-    }
-}
-
-/// The git check of a loaded head against a `done`'s spec commit finished.
-pub struct DoneLoadChecked {
-    /// Workspace of the N.
-    workspace: PathBuf,
-    /// The N whose `done` it is.
-    actor: String,
-    /// The spec commit.
-    commit: String,
-    /// The loaded head it was compared with.
-    head: String,
-    /// The outcome, or why git could not tell.
-    verdict: Result<LoadVerdict, String>,
-}
-
-/// Where loaded head `head` of `repo` stands to `commit`: one git ancestry check each way.
-/// Example: (repo, c2, c3 child of c2) -> Has; (repo, c2, c1 parent of c2) -> Older.
-async fn load_verdict(repo: &Path, commit: &str, head: &str) -> Result<LoadVerdict, String> {
-    let is_ancestor = |old: String, new: String| {
-        let repo = repo.to_path_buf();
-        async move {
-            let args = ["merge-base", "--is-ancestor", old.as_str(), new.as_str()];
-            match crate::nmk_git::git_exit(&repo, &args, &[]).await {
-                Ok((true, _, _)) => Ok(true),
-                // Exit 1 with nothing printed: not an ancestor.
-                Ok((false, _, err)) if err.trim().is_empty() => Ok(false),
-                Ok((false, _, err)) => Err(err.trim().to_owned()),
-                Err(error) => Err(format!("{error:#}")),
-            }
-        }
-    };
-    if is_ancestor(commit.to_owned(), head.to_owned()).await? {
-        return Ok(LoadVerdict::Has);
-    }
-    if is_ancestor(head.to_owned(), commit.to_owned()).await? {
-        return Ok(LoadVerdict::Older);
-    }
-    Ok(LoadVerdict::Rewritten)
 }
 
 /// One `done` being carried out for an N.
@@ -126,7 +66,7 @@ enum Ran {
 
 impl WorkspaceRuntime {
     /// Start the user's `done` for `actor`: `ids` are its drafts present at the Enter in run
-    /// order; `results` already holds the continued holds.
+    /// order; `results` already holds the settled handoffs and the continued holds.
     /// Example: [spec edit, amend c4, answer d3] -> the spec commit starts, the rest wait.
     pub(super) fn nmk_done_start(
         &mut self,
@@ -438,21 +378,21 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Does the loaded workflow have the spec commit `actor`'s run waits for? The repository's
-    /// loaded spec head decides, never a count of loads: the commit itself or a later one -> go
-    /// on; no spec checkout for that repository (no plan snapshot is taken from it) -> go on;
-    /// an older head (a load that read the branch before the commit; the commit's own refresh
-    /// is queued behind it) -> wait for the next install; a head that is neither, or a load
-    /// without that repository -> stop the run there with the reason. Heads that differ are
-    /// compared by git in the background ([`DoneLoadChecked`]).
+    /// Does the loaded workflow have the spec commit `actor`'s run waits for? One answer with
+    /// the held spec replies ([`load_check::loaded`]), never a count of loads: the commit itself
+    /// or a later one, or a repository read from its directory -> go on; no spec of that
+    /// repository yet (a load from before its `spec init`) or an older head (the commit's own
+    /// refresh is queued behind it) -> wait for the next install; a load that could not read
+    /// the repository, a load without it, or a head that is neither -> stop the run there with
+    /// the reason. Heads that differ are compared by git in the background ([`LoadChecked`]).
     /// Example: commit 3f2a, loaded head 3f2a -> the amend runs; loaded head 1b0c (its parent)
-    /// -> waits.
+    /// -> waits; kilo's sync failed -> stops with 「…规格检出同步失败…」.
     fn nmk_done_check_load(&mut self, index: usize, actor: &str) {
         let path = self.slots[index].data.path.clone();
         let Some(view) = self.nmk_view_mut(&path) else {
             return;
         };
-        let facts = (view.facts.repos.clone(), view.facts.spec_heads.clone());
+        let facts = view.facts.clone();
         let Some(run) = view.done_runs.get_mut(actor) else {
             return;
         };
@@ -467,62 +407,67 @@ impl WorkspaceRuntime {
         if *checking {
             return;
         }
-        let (repos, heads) = facts;
         let (repo, commit) = (repo.clone(), commit.clone());
-        let head = heads.get(&repo).cloned();
         let row = |verdict: &str, head: Option<&str>| json!({"agent": actor, "commit": commit, "repo": repo, "loaded": head, "verdict": verdict});
-        if repos.by_rel(&repo).is_none() {
-            crate::nmk_journal::record(
-                &path,
-                crate::nmk_journal::NmkEvent::DoneLoad,
-                row("missing", None),
-            );
-            run.waiting = None;
-            let reason = format!(
-                "规格已提交 {}，但工作流加载结果里没有仓库 {}：后面的项没有执行，加载恢复后再输入 done",
-                &commit[..commit.len().min(8)],
-                repo.display()
-            );
-            return self.nmk_done_failed(index, actor, "等待规格加载", &reason);
-        }
-        let Some(head) = head.filter(|head| *head != commit) else {
-            // The load has the commit, or this repository has no spec checkout.
-            crate::nmk_journal::record(
-                &path,
-                crate::nmk_journal::NmkEvent::DoneLoad,
-                row("has", heads.get(&repo).map(String::as_str)),
-            );
-            run.waiting = None;
-            return self.nmk_done_next(index, actor);
+        let short = &commit[..commit.len().min(8)];
+        let stop = match load_check::loaded(&facts, &repo, &commit) {
+            Loaded::NotYet => return,
+            Loaded::Has => {
+                crate::nmk_journal::record(
+                    &path,
+                    crate::nmk_journal::NmkEvent::DoneLoad,
+                    row("has", facts.spec_heads.get(&repo).map(String::as_str)),
+                );
+                run.waiting = None;
+                return self.nmk_done_next(index, actor);
+            }
+            Loaded::Compare(head) => {
+                *checking = true;
+                let waiter = LoadWaiter::Done(actor.to_owned());
+                return self.nmk_check_load(index, waiter, &repo, commit, head);
+            }
+            Loaded::Missing => {
+                crate::nmk_journal::record(
+                    &path,
+                    crate::nmk_journal::NmkEvent::DoneLoad,
+                    row("missing", None),
+                );
+                format!(
+                    "规格已提交 {short}，但工作流加载结果里没有仓库 {}：后面的项没有执行，加载恢复后再输入 done",
+                    repo.display()
+                )
+            }
+            Loaded::Unread(reason) => {
+                crate::nmk_journal::record(
+                    &path,
+                    crate::nmk_journal::NmkEvent::DoneLoad,
+                    row("unread", facts.spec_heads.get(&repo).map(String::as_str)),
+                );
+                format!(
+                    "规格已提交 {short}，但工作流加载读不到 {} 的规格分支（{reason}）：后面的项没有执行，问题解决后再输入 done",
+                    repo.display()
+                )
+            }
         };
-        *checking = true;
-        let tx = self.app_event_tx.clone();
-        let absolute = self.nmk_repo_path(index, &repo);
-        let actor = actor.to_owned();
-        crate::task::spawn_on(&self.background_runtime, async move {
-            let verdict = load_verdict(&absolute, &commit, &head).await;
-            (tx)(RuntimeEvent::DoneLoadChecked(Box::new(DoneLoadChecked {
-                workspace: path,
-                actor,
-                commit,
-                head,
-                verdict,
-            })));
-        });
+        run.waiting = None;
+        self.nmk_done_failed(index, actor, "等待规格加载", &stop);
     }
 
     /// The git check of a loaded head finished: the load has the commit -> the run goes on;
     /// older -> it waits for the next install (or checks again when one came meanwhile); the
     /// branch was rewritten, or git could not tell -> the run stops there with the reason.
     /// Example: head c3 after commit c2 -> Has -> the amend runs.
-    pub(super) fn nmk_done_load_checked(&mut self, checked: DoneLoadChecked) {
-        let DoneLoadChecked {
+    pub(super) fn nmk_done_load_checked(&mut self, checked: LoadChecked) {
+        let LoadChecked {
             workspace,
-            actor,
+            waiter,
             commit,
             head,
             verdict,
         } = checked;
+        let LoadWaiter::Done(actor) = waiter else {
+            return;
+        };
         let Some(index) = self.slot_index_by_path(&workspace) else {
             return;
         };
@@ -646,7 +591,7 @@ impl WorkspaceRuntime {
 
     /// End `actor`'s run: journal `done` with what ran and what is still queued, toast it and
     /// tell the N (`[NMK done] …`).
-    /// Example: "[NMK done] 已发出 改规格 Echo：… → 3f2a1b0c。已发出 修订 c3：…。已发出 回答 d1（…）：…".
+    /// Example: "[NMK done] 已发出 改规格 Echo：… → 3f2a1b0c。已发出 修订 c3：…。已发出 回答 d1：…（…）".
     fn nmk_done_finish(&mut self, index: usize, actor: &str) {
         let path = self.slots[index].data.path.clone();
         let Some(run) = self

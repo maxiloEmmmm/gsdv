@@ -248,7 +248,7 @@ impl WorkspaceRuntime {
         if !passive && self.slots[index].data.nmk.environment_pause.is_some() {
             return Err("NMK is paused pending workspace environment confirmation".into());
         }
-        // An N the user has not come to yet changes nothing on the user's behalf: what would
+        // An N the user has not typed into yet changes nothing on the user's behalf: what would
         // take effect at once waits as a draft for the user's one `done`, like an answer.
         let command = match self.nmk_unattended_draft(index, actor, req.command)? {
             Ok(super::prepare::Deferred::Draft(action)) => {

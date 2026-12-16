@@ -1,11 +1,13 @@
 //! What awaits the user for each N: the one definition ([`awaiting_user`]) that the reply list,
 //! the N's `show` (`awaiting_user`), its startup backlog, the prepare pump, `done`, the hold
-//! list above its terminal and the tree's badges all derive from.
+//! list above its terminal and the tree's badges all derive from. Each item also says how long
+//! it has waited ([`AwaitingItem::since`]) and what waits on it ([`AwaitingItem::blocks`],
+//! derived from the one wait graph, never stored).
 use crate::data::AppLanguage;
-use crate::nmk_block::NmkBlock;
+use crate::nmk_block::{NmkBlock, WaitTarget};
 use crate::nmk_draft::Draft;
 use crate::nmk_mailbox::MailEntry;
-use crate::nmk_model::{NmkDecision, NmkRequirement, NmkReview, NmkState};
+use crate::nmk_model::{NmkDecision, NmkHandoff, NmkRequirement, NmkReview, NmkState};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +23,8 @@ pub enum AwaitingKind {
     Hold,
     /// The N's own reply waiting for the user's `done`.
     Draft,
+    /// A node handed over to the N, waiting for the user's `done` there.
+    Handoff,
 }
 
 /// One item awaiting the user in an N, e.g. decision d3 or the `--user` hold on c84.
@@ -34,14 +38,17 @@ pub enum AwaitingItem<'a> {
     Hold(&'a str, &'a NmkBlock),
     /// A draft the user sends with `done`.
     Draft(&'a Draft),
+    /// A handoff to the N keyed by that N, e.g. ("n-…-c3d4", note from the task N).
+    Handoff(&'a str, &'a NmkHandoff),
 }
 
 /// Every item awaiting the user, as (source N, item), in ledger order. Holds that wait for
 /// changes or decisions go on by themselves and are not here (their K card and tree row show
 /// the wait); neither is a decision whose N waits for something before the user can answer it
-/// (`depend … --decision`) until all of that is done. Example: d3 to n-a, a `--user` hold on
-/// n-b's c5, `block --wait c2` on n-c's c6, d4 to n-a waiting for d5 -> [("n-a", d3), ("n-b",
-/// c5 hold)].
+/// (`depend … --decision`) until all of that is done. A handoff stays until the user's `done`
+/// in its N, delivered or not: a prepared N's drafts and closing message wait for that user.
+/// Example: d3 to n-a, a `--user` hold on n-b's c5, `block --wait c2` on n-c's c6, d4 to n-a
+/// waiting for d5, a handoff to n-d -> [("n-a", d3), ("n-b", c5 hold), ("n-d", handoff)].
 pub fn awaiting_user(state: &NmkState) -> impl Iterator<Item = (&str, AwaitingItem<'_>)> {
     state
         .decisions
@@ -73,6 +80,10 @@ pub fn awaiting_user(state: &NmkState) -> impl Iterator<Item = (&str, AwaitingIt
                 .into_iter()
                 .map(|draft| (id.as_str(), AwaitingItem::Draft(draft)))
         }))
+        .chain(state.handoffs.iter().flat_map(|(n, list)| {
+            list.iter()
+                .map(move |handoff| (n.as_str(), AwaitingItem::Handoff(n, handoff)))
+        }))
 }
 
 /// N `n`'s drafts in the order its next `done` runs them ([`crate::nmk_draft::in_order`]), as
@@ -85,9 +96,9 @@ pub fn drafts_of<'a>(state: &'a NmkState, n: &str) -> Vec<&'a Draft> {
         .unwrap_or_default()
 }
 
-/// The items awaiting the user in N `n`, in reply order (questions, holds, reviews, then drafts
-/// in the order `done` runs them; numeric IDs in order). Example: n-a with d10, d9 and review
-/// c4 -> [d9, d10, c4].
+/// The items awaiting the user in N `n`, in reply order (handoffs, questions, holds, reviews,
+/// then drafts in the order `done` runs them; numeric IDs in order). Example: n-a with d10, d9
+/// and review c4 -> [d9, d10, c4].
 pub fn awaiting_user_of<'a>(state: &'a NmkState, n: &str) -> Vec<AwaitingItem<'a>> {
     let mut items: Vec<AwaitingItem<'a>> = awaiting_user(state)
         .filter(|(source, _)| *source == n)
@@ -98,20 +109,22 @@ pub fn awaiting_user_of<'a>(state: &'a NmkState, n: &str) -> Vec<AwaitingItem<'a
 }
 
 impl<'a> AwaitingItem<'a> {
-    /// Questions first, then holds, reviews and drafts; numeric IDs in order, e.g. d9 before
-    /// d10; drafts all sort alike, so a stable sort keeps their `done` order.
-    /// Example: Hold on c84 -> (1, 3, "c84"); any draft -> (3, 0, "").
+    /// Handoffs first (the note the rest builds on), then questions, holds, reviews and
+    /// drafts; numeric IDs in order, e.g. d9 before d10; drafts and handoffs each sort alike,
+    /// so a stable sort keeps their `done` and arrival order.
+    /// Example: Hold on c84 -> (2, 3, "c84"); any draft -> (4, 0, "").
     fn order(&self) -> (u8, usize, String) {
         let rank = match self {
-            Self::Decision(..) => 0,
-            Self::Hold(..) => 1,
-            Self::Review(..) => 2,
-            Self::Draft(_) => 3,
+            Self::Handoff(..) => 0,
+            Self::Decision(..) => 1,
+            Self::Hold(..) => 2,
+            Self::Review(..) => 3,
+            Self::Draft(_) => 4,
         };
         // A hold sorts by its change, so holds read in change order.
         let key = match self {
             Self::Hold(change, _) => (*change).to_owned(),
-            Self::Draft(_) => String::new(),
+            Self::Draft(_) | Self::Handoff(..) => String::new(),
             _ => self.id(),
         };
         (rank, key.len(), key)
@@ -124,10 +137,11 @@ impl<'a> AwaitingItem<'a> {
             Self::Review(..) => AwaitingKind::Review,
             Self::Hold(..) => AwaitingKind::Hold,
             Self::Draft(_) => AwaitingKind::Draft,
+            Self::Handoff(..) => AwaitingKind::Handoff,
         }
     }
 
-    /// Its ID: the decision ID, the reviewed change, the hold's or the draft's number.
+    /// Its ID: the decision ID, the reviewed change, the hold's, draft's or handoff's number.
     /// Example: Decision("d3") -> "d3"; Review("c4") -> "c4"; hold 7313 -> "7313".
     pub fn id(&self) -> String {
         match self {
@@ -135,6 +149,56 @@ impl<'a> AwaitingItem<'a> {
             Self::Review(change, _) => (*change).to_owned(),
             Self::Hold(_, block) => block.id.to_string(),
             Self::Draft(draft) => draft.id.to_string(),
+            Self::Handoff(_, handoff) => handoff.id.to_string(),
+        }
+    }
+
+    /// When it started to wait, in Unix milliseconds, from the ledger record that created it
+    /// (a decision asked, a delivery, a hold produced, a draft made, a handoff sent); None for
+    /// a record older than these times. Example: hold since 1765400613000 -> Some(that).
+    pub fn since(&self) -> Option<u64> {
+        let at = match self {
+            Self::Decision(_, decision) => decision.at,
+            Self::Review(_, review) => review.at,
+            Self::Hold(_, block) => block.since,
+            Self::Draft(draft) => draft.at,
+            Self::Handoff(_, handoff) => handoff.at,
+        };
+        (at > 0).then_some(at)
+    }
+
+    /// What waits on it, nearest first, from the one wait graph
+    /// ([`crate::nmk_block::waiting_on`]): a decision blocks what waits for its answer; a review
+    /// or a hold on a change blocks what waits for that change to land; a drafted answer or
+    /// verdict blocks what its decision or change blocks. Example: d42 with c2's landing held
+    /// `--wait d42` and k11 on c11 `depend c2` -> [c2, c11]; a handoff -> [].
+    pub fn blocks(&self, state: &NmkState) -> Vec<WaitTarget> {
+        let target = match self {
+            Self::Decision(id, _) => WaitTarget::Decision((*id).to_owned()),
+            Self::Review(change, _) | Self::Hold(change, _) => {
+                WaitTarget::Change((*change).to_owned())
+            }
+            Self::Draft(draft) => match &draft.action {
+                crate::nmk_draft::Action::Answer { decision, .. } => {
+                    WaitTarget::Decision(decision.clone())
+                }
+                crate::nmk_draft::Action::Review { change, .. } => {
+                    WaitTarget::Change(change.clone())
+                }
+                _ => return Vec::new(),
+            },
+            Self::Handoff(..) => return Vec::new(),
+        };
+        crate::nmk_block::waiting_on(state, &target)
+    }
+
+    /// The ID the user knows it by in a blocks line: the decision, the change of a review or
+    /// hold, a draft's target. Example: Hold on c84 -> "c84"; an answer drafted for d3 -> "d3".
+    fn name(&self) -> String {
+        match self {
+            Self::Review(change, _) | Self::Hold(change, _) => (*change).to_owned(),
+            Self::Draft(draft) => draft.action.target().to_owned(),
+            _ => self.id(),
         }
     }
 
@@ -148,6 +212,7 @@ impl<'a> AwaitingItem<'a> {
                 | crate::nmk_draft::Action::Amend { change, .. } => change.as_str(),
                 _ => "",
             },
+            Self::Handoff(..) => "",
         };
         (!change.is_empty()).then_some(change)
     }
@@ -161,8 +226,9 @@ impl<'a> AwaitingItem<'a> {
     }
 
     /// One line in its original words, as the reply list, the hold list and `show` say it;
-    /// `nodes` name the Ns a draft is about. Example: d1 -> "d1  <first line of the question>";
-    /// a hold -> "Blocked  c84 合入被挡：…"; a draft -> "回答 d3（m1 问：…）：…".
+    /// `nodes` name the Ns a draft or handoff is about. Example: d1 -> "d1  <first line of the
+    /// question>"; a hold -> "Blocked  c84 合入被挡：…"; a draft -> "回答 d3：…（m1 问：…）"; a
+    /// handoff of step 导出按钮 -> "交接 导出按钮：<first line of the note>".
     pub fn description(
         &self,
         language: AppLanguage,
@@ -189,6 +255,19 @@ impl<'a> AwaitingItem<'a> {
                 let first_line = review.summary.lines().next().unwrap_or_default();
                 format!("{label}  {id}/{}  {first_line}", review.round)
             }
+            Self::Handoff(n, handoff) => {
+                let label = match language {
+                    AppLanguage::English => "Handoff",
+                    AppLanguage::Chinese => "交接",
+                    AppLanguage::Japanese => "引き継ぎ",
+                };
+                let node = nodes
+                    .iter()
+                    .find(|node| node.id == *n)
+                    .map_or(*n, |node| node.label.as_str());
+                let first_line = handoff.text.trim().lines().next().unwrap_or_default();
+                format!("{label} {node}：{first_line}")
+            }
         }
     }
 
@@ -210,8 +289,70 @@ impl<'a> AwaitingItem<'a> {
             }
             Self::Hold(id, block) => Some(crate::nmk_digest::hold_entry(id, block, state)),
             Self::Draft(_) => None,
+            Self::Handoff(_, handoff) => Some(crate::nmk_digest::handoff_entry(handoff)),
         }
     }
+
+    /// Its hover line: the description, how long it has waited and the whole blocks list.
+    /// Example: d42 asked 3 minutes ago, blocking c2 and c11 -> "d42  <question> · 已等 3 分钟 ·
+    /// d42 → 挡住 c2、c11".
+    fn tip(&self, language: AppLanguage, now: u64, tab: &ReplyTab<'_>) -> String {
+        let mut line = self.description(language, tab.state, tab.requirements);
+        if let Some(since) = self.since() {
+            line.push_str(" · ");
+            line.push_str(&waited_text(language, since, now));
+        }
+        let blocks = self.blocks(tab.state);
+        if !blocks.is_empty() {
+            line.push_str(" · ");
+            line.push_str(&blocks_text(language, &self.name(), &blocks, usize::MAX));
+        }
+        line
+    }
+}
+
+/// How long something has waited, compact: under a minute, minutes, hours below two days,
+/// then days. Example: (Chinese, 10 h ago) -> "已等 10 小时"; (English, 3 min ago) -> "waited
+/// 3 min"; a time after `now` reads as under a minute.
+pub fn waited_text(language: AppLanguage, since: u64, now: u64) -> String {
+    let minutes = now.saturating_sub(since) / 60_000;
+    let (source, count) = match minutes {
+        0 => ("<1 min", 1),
+        1..60 => ("{n} min", minutes),
+        60..2880 => ("{n} h", minutes / 60),
+        _ => ("{n} d", minutes / 1440),
+    };
+    let age = crate::i18n::text_with_arg(language, source, "{n}", count.to_string());
+    crate::i18n::text_with_arg(language, "waited {age}", "{age}", age)
+}
+
+/// The blocks line of item `name`: at most `shown` IDs, then how many there are in all; with
+/// none shown only the count. Example: (Chinese, "d42", [c2, c11, c13, c12], 2) -> "d42 → 挡住
+/// c2、c11 等 4 项"; (Chinese, same, 0) -> "d42 → 挡住 4 项"; (English, "d42", [c2, c11], MAX) ->
+/// "d42 → blocks c2, c11".
+pub fn blocks_text(
+    language: AppLanguage,
+    name: &str,
+    blocks: &[WaitTarget],
+    shown: usize,
+) -> String {
+    let (verb, separator) = match language {
+        AppLanguage::English => ("blocks", ", "),
+        AppLanguage::Chinese => ("挡住", "、"),
+        AppLanguage::Japanese => ("ブロック", "、"),
+    };
+    let ids: Vec<&str> = blocks.iter().take(shown).map(WaitTarget::id).collect();
+    let count = blocks.len().to_string();
+    if ids.is_empty() {
+        let items = crate::i18n::text_with_arg(language, "{count} items", "{count}", count);
+        return format!("{name} → {verb} {items}");
+    }
+    let mut text = format!("{name} → {verb} {}", ids.join(separator));
+    if blocks.len() > ids.len() {
+        let all = crate::i18n::text_with_arg(language, " and {count} in all", "{count}", count);
+        text.push_str(&all);
+    }
+    text
 }
 
 /// One tab per source N, e.g. two open questions and one review produce a count of three.
@@ -225,6 +366,8 @@ pub struct ReplyTab<'a> {
     first: AwaitingItem<'a>,
     /// Total actionable items belonging to this N.
     pub count: usize,
+    /// When the oldest of them started to wait (Unix ms), None when no item knows its time.
+    oldest: Option<u64>,
     /// The ledger the items are read from (a block's label reads what is done).
     state: &'a NmkState,
     /// The workflow's nodes, naming the Ns a draft is about.
@@ -236,13 +379,17 @@ pub fn pending_tabs<'a>(
     state: &'a NmkState,
     requirements: &'a [NmkRequirement],
 ) -> Vec<ReplyTab<'a>> {
-    let mut pending: BTreeMap<&str, (AwaitingItem<'a>, usize)> = BTreeMap::new();
+    let mut pending: BTreeMap<&str, (AwaitingItem<'a>, usize, Option<u64>)> = BTreeMap::new();
     for (source, item) in awaiting_user(state) {
-        let (first, count) = pending.entry(source).or_insert((item, 0));
+        let (first, count, oldest) = pending.entry(source).or_insert((item, 0, None));
         *count += 1;
         if item.order() < first.order() {
             *first = item;
         }
+        *oldest = match (*oldest, item.since()) {
+            (Some(old), Some(since)) => Some(old.min(since)),
+            (old, since) => old.or(since),
+        };
     }
     if pending.is_empty() {
         return Vec::new();
@@ -254,12 +401,13 @@ pub fn pending_tabs<'a>(
     requirements
         .iter()
         .filter_map(|requirement| {
-            let (first, count) = pending.remove(requirement.id.as_str())?;
+            let (first, count, oldest) = pending.remove(requirement.id.as_str())?;
             Some(ReplyTab {
                 requirement,
                 ancestry: ancestry(requirement, &by_id),
                 first,
                 count,
+                oldest,
                 state,
                 requirements,
             })
@@ -376,8 +524,9 @@ pub fn has_pending(state: &NmkState, id: &str) -> bool {
 }
 
 /// Ns with an item awaiting the user that needs the N's analysis: every item but drafts (the
-/// N's own replies waiting for `done`). Example: n-a with d3 pending, n-b with only a draft,
-/// n-c with only `block --wait c2` -> {"n-a"}; n-c with a `block --user` -> {"n-a", "n-c"}.
+/// N's own replies waiting for `done`), so a handed-over N is started to prepare. Example: n-a
+/// with d3 pending, n-b with only a draft, n-c with only `block --wait c2` -> {"n-a"}; n-c with
+/// a `block --user` -> {"n-a", "n-c"}; n-d with a handoff -> n-d too.
 pub fn awaiting_analysis(state: &NmkState) -> BTreeSet<&str> {
     awaiting_user(state)
         .filter(|(_, item)| item.kind() != AwaitingKind::Draft)
@@ -395,6 +544,34 @@ impl ReplyTab<'_> {
     pub fn description(&self, language: AppLanguage) -> String {
         self.first
             .description(language, self.state, self.requirements)
+    }
+
+    /// How long its oldest item has waited at `now` (Unix ms). Example: a question from 10
+    /// hours ago and a review from 3 minutes ago -> Some("已等 10 小时").
+    pub fn waited(&self, language: AppLanguage, now: u64) -> Option<String> {
+        self.oldest.map(|since| waited_text(language, since, now))
+    }
+
+    /// The row's blocks segment: the first item in reply order that something waits on, with
+    /// `shown` of those IDs ([`blocks_text`]); None when nothing waits on any item. Example: d42
+    /// blocking c2, c11, c13 and c12, 2 -> Some("d42 → 挡住 c2、c11 等 4 项").
+    pub fn blocks(&self, language: AppLanguage, shown: usize) -> Option<String> {
+        awaiting_user_of(self.state, &self.requirement.id)
+            .iter()
+            .find_map(|item| {
+                let blocks = item.blocks(self.state);
+                (!blocks.is_empty()).then(|| blocks_text(language, &item.name(), &blocks, shown))
+            })
+    }
+
+    /// The row's hover text: every item of the N in reply order, each with how long it has
+    /// waited and everything that waits on it. Example: ["d42  <question> · 已等 3 分钟 · d42 →
+    /// 挡住 c2、c11、c13、c12", "Review  c4/1  … · 已等 1 小时"].
+    pub fn tip(&self, language: AppLanguage, now: u64) -> Vec<String> {
+        awaiting_user_of(self.state, &self.requirement.id)
+            .iter()
+            .map(|item| item.tip(language, now, self))
+            .collect()
     }
 }
 
@@ -434,6 +611,17 @@ pub fn pending_heading(count: usize, language: AppLanguage) -> String {
         "Pending · type done to send {count} items in this order"
     };
     crate::i18n::text_with_arg(language, source, "{count}", count.to_string())
+}
+
+/// The short note on an N pane's title row while the N has `count` drafts, visible even when
+/// the list above its terminal is cut. Example: (Chinese, 2) -> "待发出 2 项 · 输入 done".
+pub fn pending_hint(count: usize, language: AppLanguage) -> String {
+    crate::i18n::text_with_arg(
+        language,
+        "{count} pending · type done",
+        "{count}",
+        count.to_string(),
+    )
 }
 
 /// Block items of a workspace, for its rail entry, e.g. two held landings -> 2.

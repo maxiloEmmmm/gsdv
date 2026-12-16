@@ -4,7 +4,8 @@
 //! target branch, so a squash holds only the change (the user's own pull brings the remote's
 //! commits). It only shows the user that a pull is due. The fetch runs as the user's own git
 //! (their credential helpers, `insteadOf` and ssh settings), never prompting: a failure
-//! (offline, authentication) degrades to showing nothing.
+//! (offline, authentication) degrades to showing nothing. A remote that does not have the
+//! branch yet (the user has not pushed it) is a normal state of its own, not a failure.
 use crate::nmk_git::{git, git_exit};
 use std::path::Path;
 use std::time::Duration;
@@ -30,6 +31,9 @@ const REPO_ENV: [&str; 5] = [
 pub enum Fetched {
     /// The repository has neither an upstream for the branch nor an `origin`: nothing to compare.
     NoRemote,
+    /// The remote answered but has no such branch (a local-only branch the user has not pushed
+    /// yet): nothing to compare, not a failure. Holds the ref looked for, e.g. "origin/dev".
+    NoBranch(String),
     /// The fetch or the comparison failed (offline, authentication): the reason, journaled only.
     Failed(String),
     /// The local branch compared with the freshly fetched remote-tracking ref.
@@ -124,9 +128,27 @@ async fn user_git(repo: &Path) -> Command {
     command
 }
 
+/// Whether `remote` answers but has no branch `merged`, asked after a failed fetch with
+/// `git ls-remote --exit-code` (exit code 2 = no matching ref, documented); an unreachable
+/// remote or any other failure is false, so it stays a fetch failure.
+/// Example: (delta, "origin", "dev") with dev never pushed -> true; offline -> false.
+async fn remote_lacks(repo: &Path, remote: &str, merged: &str) -> bool {
+    let head = format!("{}{merged}", crate::nmk_trunk::HEADS);
+    let mut command = user_git(repo).await;
+    command
+        .args(["ls-remote", "--exit-code", remote, head.as_str()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    matches!(
+        tokio::time::timeout(FETCH_TIMEOUT, command.status()).await,
+        Ok(Ok(status)) if status.code() == Some(2)
+    )
+}
+
 /// Fetch the remote of `branch` into its remote-tracking ref and compare the local branch with
 /// it. Read-only for the user's work: no push, no local branch moves, no FETCH_HEAD written.
-/// Example: (orbit-api, "main") after a teammate pushed 1ac6326 -> Compared{behind: 1, …}.
+/// Example: (orbit-api, "main") after a teammate pushed 1ac6326 -> Compared{behind: 1, …};
+/// (orbit-api, "dev") never pushed -> NoBranch("origin/dev").
 pub async fn fetch(repo: &Path, branch: &str) -> Fetched {
     let Some((remote, merged)) = upstream(repo, branch).await else {
         return Fetched::NoRemote;
@@ -154,6 +176,9 @@ pub async fn fetch(repo: &Path, branch: &str) -> Fetched {
         Ok(Ok(output)) => output,
     };
     if !output.status.success() {
+        if remote_lacks(repo, &remote, &merged).await {
+            return Fetched::NoBranch(format!("{remote}/{merged}"));
+        }
         let reason = String::from_utf8_lossy(&output.stderr);
         let reason = reason.lines().next().unwrap_or_default().trim();
         return Fetched::Failed(format!("git fetch {remote}: {reason}"));

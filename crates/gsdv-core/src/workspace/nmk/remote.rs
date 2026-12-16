@@ -82,8 +82,9 @@ impl WorkspaceRuntime {
     /// Apply a fetch result (the only writer of the lane's remote status). A new 「落后」 state
     /// is journaled and told to the N of each delivery waiting for a verdict on the lane (once
     /// per remote head: the same text is not sent twice); a delivery shown after that carries
-    /// the unchanged state in its own text (O-68, [`Self::nmk_review_remote_note`]). A failure
-    /// removes the status quietly and is journaled once per new reason.
+    /// the unchanged state in its own text (O-68, [`Self::nmk_review_remote_note`]). A failure,
+    /// or a remote without the branch (journaled `ok`, `remote: "none"`), removes the status
+    /// quietly and is journaled once per new outcome.
     /// Example: origin/main got 1ac6326 -> journal `remote_fetch {behind: 1}`, c37's N reads
     /// 「[目标分支落后远端] 本地 main 落后 origin/main 1 个提交…」.
     pub(super) fn nmk_remote_fetched(&mut self, path: &Path, key: LaneKey, fetched: Fetched) {
@@ -101,25 +102,26 @@ impl WorkspaceRuntime {
                 }
                 return;
             }
+            Fetched::NoBranch(tracking) => {
+                // A branch only the user's machine has (not pushed yet): a normal state with
+                // nothing to be behind, not a failure.
+                let row = json!({"lane": key.to_string(), "ok": true, "remote": "none",
+                    "tracking": tracking});
+                return self.nmk_fetch_uncompared(
+                    index,
+                    path,
+                    key,
+                    Fetched::NoBranch(tracking),
+                    row,
+                );
+            }
             Fetched::Failed(reason) => {
-                let removed = view.remotes.remove(&key).is_some();
-                let new = view.fetch_errors.get(&key) != Some(&reason);
-                if new {
-                    view.fetch_errors.insert(key.clone(), reason.clone());
-                    nmk_journal::record(
-                        path,
-                        NmkEvent::RemoteFetch,
-                        json!({"lane": key.to_string(), "ok": false, "error": reason}),
-                    );
-                }
-                if removed {
-                    self.mark_nmk_topology_dirty(index);
-                }
-                return;
+                let row = json!({"lane": key.to_string(), "ok": false, "error": reason});
+                return self.nmk_fetch_uncompared(index, path, key, Fetched::Failed(reason), row);
             }
             Fetched::Compared(status) => status,
         };
-        view.fetch_errors.remove(&key);
+        view.fetch_outcomes.remove(&key);
         let previous = view.remotes.insert(key.clone(), status.clone());
         if previous.as_ref() == Some(&status) {
             return;
@@ -158,6 +160,30 @@ impl WorkspaceRuntime {
                 None,
                 MailEntry::new(Some((&change, plan)), text),
             );
+        }
+    }
+
+    /// A fetch that compared nothing (failed, or the remote has no such branch): the lane loses
+    /// its remote status (no 「落后」 hint) and `row` is journaled once per new outcome.
+    /// Example: dev never pushed, fetched twice -> one `remote_fetch {ok: true, remote: "none"}`.
+    fn nmk_fetch_uncompared(
+        &mut self,
+        index: usize,
+        path: &Path,
+        key: LaneKey,
+        outcome: Fetched,
+        row: serde_json::Value,
+    ) {
+        let Some(view) = self.slots[index].nmk.as_mut() else {
+            return;
+        };
+        let removed = view.remotes.remove(&key).is_some();
+        if view.fetch_outcomes.get(&key) != Some(&outcome) {
+            nmk_journal::record(path, NmkEvent::RemoteFetch, row);
+            view.fetch_outcomes.insert(key, outcome);
+        }
+        if removed {
+            self.mark_nmk_topology_dirty(index);
         }
     }
 

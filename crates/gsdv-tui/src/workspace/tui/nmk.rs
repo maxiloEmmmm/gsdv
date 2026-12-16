@@ -63,10 +63,8 @@ pub(super) struct NmkTui {
     graph_rect: TuiRect,
     /// Reply list and its hit targets.
     tabs: ReplyTabs,
-    /// Click targets for the painted [Continue] controls of block items.
-    block_resume: Vec<(TuiRect, String, u64)>,
-    /// Click targets of the painted pending items.
-    drafts: nmk_replies::DraftHits,
+    /// Click targets of the holds and drafts painted above either pane's terminal.
+    panel: nmk_n_panel::PanelHits,
     /// Pending items the user expanded to read in full.
     drafts_expanded: BTreeSet<u64>,
     /// Lower terminal owner, independent of the graph's selected agent.
@@ -111,7 +109,7 @@ impl NativePane {
         frame: &mut [RenderLine],
         header: TuiRect,
         rect: TuiRect,
-        name: Option<&str>,
+        (name, hint): (Option<&str>, Option<&str>),
         workspace: &Path,
         app: &mut WorkspaceApp,
         notify: Option<&(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
@@ -141,7 +139,7 @@ impl NativePane {
         self.close = draw_terminal_header(
             frame,
             header,
-            name.unwrap_or(id),
+            (name.unwrap_or(id), hint),
             *kind,
             provider.as_deref(),
             node_activity(app, id, busy_frame),
@@ -377,48 +375,56 @@ impl NmkTui {
             .reply
             .as_deref()
             .and_then(|id| self.graph.node_label(id));
-        self.drafts = Default::default();
-        self.block_resume.clear();
+        // One rule for both panes, whatever way the N was opened: its holds and drafts sit
+        // above its terminal, and its title row says it has drafts.
+        self.panel = Default::default();
+        let language = app.ctl.app_language;
+        let main_id = self
+            .main_terminal
+            .target
+            .as_ref()
+            .map(|(id, _)| id.as_str());
+        self.drafts_expanded.retain(|draft| {
+            [main_id, self.reply.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|id| {
+                    ws.nmk
+                        .drafts
+                        .get(id)
+                        .is_some_and(|rows| rows.iter().any(|row| row.id == *draft))
+                })
+        });
+        let mut main_body = pane_body(main_area);
         let mut reply_body = pane_body(reply_area);
-        if let Some(id) = self.reply.as_deref() {
-            let blocks = gsdv_core::nmk_replies::holds_of(&ws.nmk, id);
-            let rows = nmk_replies::draw_blocks(
-                app.ctl.app_language,
-                frame,
-                reply_body,
-                &blocks,
-                &ws.nmk,
-                &mut self.block_resume,
-            );
-            reply_body.y += rows;
-            reply_body.height -= rows;
-        }
-        // The drafts in the order its `done` runs them.
-        if let Some(drafts) = self
-            .reply
-            .as_deref()
-            .map(|id| gsdv_core::nmk_replies::drafts_of(&ws.nmk, id))
-            .filter(|drafts| !drafts.is_empty())
+        let mut hints: [Option<String>; 2] = [None, None];
+        for (at, (body, id)) in [
+            (&mut main_body, main_id),
+            (&mut reply_body, self.reply.as_deref()),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            self.drafts_expanded
-                .retain(|id| drafts.iter().any(|draft| draft.id == *id));
-            let rows = nmk_replies::draw_drafts(
-                app.ctl.app_language,
+            let Some(id) = id else { continue };
+            hints[at] = nmk_n_panel::title_hint(&ws.nmk, id, language);
+            let rows = nmk_n_panel::draw(
                 frame,
-                reply_body,
+                *body,
+                language,
                 (&ws.nmk, requirements),
-                &drafts,
+                id,
                 &self.drafts_expanded,
-                &mut self.drafts,
+                &mut self.panel,
             );
-            reply_body.y += rows;
-            reply_body.height -= rows;
+            body.y += rows;
+            body.height -= rows;
         }
+        let [main_hint, reply_hint] = hints;
         let main_cursor = self.main_terminal.draw(
             frame,
             pane_row(main_area, 1),
-            pane_body(main_area),
-            main_name,
+            main_body,
+            (main_name, main_hint.as_deref()),
             &self.workspace,
             app,
             notify,
@@ -428,7 +434,7 @@ impl NmkTui {
             frame,
             pane_row(reply_area, 0),
             reply_body,
-            reply_name,
+            (reply_name, reply_hint.as_deref()),
             &self.workspace,
             app,
             notify,
@@ -620,28 +626,33 @@ impl NmkTui {
             self.notice = None;
         }
         let resume = self
-            .block_resume
+            .panel
+            .resume
             .iter()
             .chain(&self.tabs.resume)
             .find(|(rect, _, _)| rect.contains(x, y))
             .map(|(_, change, id)| (change.clone(), *id));
-        let draft_at = |rows: &[(TuiRect, u64)]| {
-            rows.iter()
-                .find(|(rect, _)| rect.contains(x, y))
-                .map(|(_, id)| *id)
-        };
+        let discard = self
+            .panel
+            .discard
+            .iter()
+            .find(|(rect, _, _)| rect.contains(x, y))
+            .map(|(_, owner, draft)| (owner.clone(), *draft));
+        let toggle = self
+            .panel
+            .toggle
+            .iter()
+            .find(|(rect, _)| rect.contains(x, y))
+            .map(|(_, draft)| *draft);
         if click && let Some((change, id)) = resume {
             app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::ContinueBlock(self.workspace.clone(), change, id),
             )));
-        } else if click
-            && let Some(id) = &self.reply
-            && let Some(draft) = draft_at(&self.drafts.discard)
-        {
+        } else if click && let Some((owner, draft)) = discard {
             app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::DiscardDraft(self.workspace.clone(), id.clone(), draft),
+                RuntimeEvent::DiscardDraft(self.workspace.clone(), owner, draft),
             )));
-        } else if click && let Some(draft) = draft_at(&self.drafts.toggle) {
+        } else if click && let Some(draft) = toggle {
             if !self.drafts_expanded.remove(&draft) {
                 self.drafts_expanded.insert(draft);
             }
@@ -837,11 +848,13 @@ fn attention_banner(frame: &mut [RenderLine], area: TuiRect, status: &str) -> u1
     rows as u16
 }
 
-/// Paint the agent identity and native close control. Example: Playback · codex · example-provider.
+/// Paint the agent identity, the N's pending hint (kept whole before the close control; the
+/// title is cut first) and native close control.
+/// Example: ("seedhub", Some("待发出 1 项 · 输入 done")) -> "○ seedhub · codex   待发出 1 项 · 输入 done [F7 Back]".
 fn draw_terminal_header(
     frame: &mut [RenderLine],
     area: TuiRect,
-    name: &str,
+    (name, hint): (&str, Option<&str>),
     kind: AgentKind,
     provider: Option<&str>,
     (marker, color, _): nmk_graph::Activity,
@@ -859,7 +872,16 @@ fn draw_terminal_header(
         (11, 16, 22),
         false,
     );
-    if close.x > area.x + 2 {
+    // The hint ends one column before the close control.
+    let mut end = close.x;
+    if let Some(hint) = hint {
+        let room = usize::from(close.x.saturating_sub(area.x + 1));
+        let hint = termframe::text::clip_text_to(hint, room);
+        let hint_width = termframe::text::display_width(hint) as u16;
+        end = close.x.saturating_sub(hint_width + 1);
+        styled_overlay_text(frame, y, end, hint, (232, 179, 57), (11, 16, 22), true);
+    }
+    if end > area.x + 2 {
         styled_overlay_text(frame, y, area.x, marker, color, (11, 16, 22), true);
         let agent = kind.title();
         let title = match provider {
@@ -867,7 +889,7 @@ fn draw_terminal_header(
             None => format!("{name}  ·  {agent}"),
         };
         let title =
-            termframe::text::clip_text_to(&title, usize::from(close.x.saturating_sub(area.x + 3)));
+            termframe::text::clip_text_to(&title, usize::from(end.saturating_sub(area.x + 3)));
         styled_overlay_text(
             frame,
             y,

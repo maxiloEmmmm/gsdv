@@ -61,7 +61,7 @@ impl WorkspaceRuntime {
     /// Observe and deliver user input in arrival order, e.g. a paste followed by Enter
     /// reaches the same provider, and `done` + Enter confirms N's pending items: gsdv takes
     /// that line itself, busy or not, and erases it from the prompt instead of submitting it
-    /// (O-35).
+    /// (O-35). Any line sent makes an N attended, e.g. "看看" + Enter -> its spec edits commit.
     pub(in crate::workspace::nmk) fn nmk_input(
         &mut self,
         path: &Path,
@@ -90,8 +90,11 @@ impl WorkspaceRuntime {
             (Some(_), NmkInput::Reply(_)) => None,
             (_, input) => Some(input),
         };
-        // The user is at this N now: its turns act for the user.
-        if let Some(index) = self.slot_index_by_path(path) {
+        // The user sent this N a line (a message, a quick reply, `done`): its turns act for the
+        // user from now on. Keys without Enter (typing, scrolling, Esc) send nothing yet.
+        if keys.contains(&Key::Enter)
+            && let Some(index) = self.slot_index_by_path(path)
+        {
             self.nmk_attend(index, id);
         }
         let Some(live) = self

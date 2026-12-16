@@ -56,8 +56,8 @@ impl WorkspaceRuntime {
                     self.stop_nmk_node(index, id);
                 }
                 self.launch_nmk_node(index, id, !matches!(action, Restart { resume: false }))?;
-                // The user started it: an N is attended from now on, never capped.
-                self.nmk_attend(index, id);
+                // The user started it: an N is opened (never capped), not yet attended.
+                self.nmk_open(index, id);
                 return Ok(());
             }
             Stop => {

@@ -53,6 +53,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 require 'securerandom'
@@ -302,7 +303,7 @@ end
 # Example: reply_tab?("Keyboard          2│…", 'Keyboard') -> true.
 def reply_tab?(line, node)
   line.split('│').any? do |cell|
-    title = cell.strip.sub(/\s+\d+\z/, '')
+    title = cell.strip.sub(/\s+\d+\z/, '').sub(/\s+(?:waited|已等) .*\z/, '')
     next false if title == cell.strip
     title == node || title.end_with?(" / #{node}") || (title.start_with?('…') && node.end_with?(title.delete_prefix('…')))
   end
@@ -395,7 +396,7 @@ end
 def long_turn(id, seconds)
   File.delete(prefix(id) + '.busy-done') if File.exist?(prefix(id) + '.busy-done')
   rows = journal.size
-  File.write(prefix(id) + '.busy', seconds.to_s)
+  publish_trigger(prefix(id) + '.busy', seconds.to_s)
   until_true("#{id} never became busy") { journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == id } }
 end
 
@@ -562,15 +563,30 @@ def round7(tmp, binary)
     node_menu('Mouse', 'Start scheduling')
     received(mouse, request)
     mn = identity(mouse)
-    rejected(mn, '不是由用户开启', 'submit', 'smoke', 'Different request')
+    # Start scheduling opens the N but the user has not typed there: a submit its permission does
+    # not cover is only a draft for the user's done (it creates no change).
+    silent_draft = lambda do |scope, *args|
+      reply = cli(scope, *args)
+      abort "#{args.join(' ')} of a silent N did not draft: #{reply}" unless reply['pending']
+      reply
+    end
+    owned = ->(id) { registry.fetch('changes', {}).count { |_, c| c['source_n'] == id } }
+    mouse_before = owned.(mouse)
+    silent_draft.(mn, 'submit', 'smoke', 'Different request')
+    abort 'a drafted smoke made a change' unless owned.(mouse) == mouse_before
     change = cli(mn, 'submit', 'development', 'Mouse scrolling').fetch('change_id')
     received('m1', "submit #{change} development")
-    rejected(mn, '不是由用户开启', 'submit', 'development', 'Duplicate')
+    # The permission is used up: a second development submit is a draft too, not a second change.
+    silent_draft.(mn, 'submit', 'development', 'Duplicate')
+    abort 'the used permission made another change' unless owned.(mouse) == mouse_before + 1
     # O-55: an N that copies K's `ask-n … --plan` form is told the N form, not "only a worker".
     rejected(mn, '不带 --plan', 'ask-n', change, 'Which wheel step?', '--plan', '0')
     node_menu('navigation', 'Start agent')
     tn = identity(task_n)
-    rejected(tn, '用户', 'start-steps')
+    # Opened, not talked to: start-steps is a draft and starts nothing; the user's 开始全部 below
+    # is a user turn, where it runs at once.
+    silent_draft.(tn, 'start-steps')
+    abort "a drafted start-steps granted #{registry['submit_grants']}" unless (registry['submit_grants'] || {}).empty?
     user_submit_turn('navigation', task_n, prompt: '开始全部')
     result = cli(tn, 'start-steps')
     abort "wrong Task start result #{result}" unless result.fetch('queued').sort == [touch, swipe].sort &&
@@ -598,7 +614,9 @@ def round7(tmp, binary)
     # Results go back to whoever started the work: the task N hears the change number once.
     touch_result = received(task_n, '[已提交] Touch（')
     abort "Touch's result #{touch_result}" unless touch_result.include?("已提交为 #{touch_change}（来自你的 start-steps）")
-    rejected(identity(touch), '不是由用户开启', 'submit', 'development', 'Second change')
+    touch_before = owned.(touch)
+    silent_draft.(identity(touch), 'submit', 'development', 'Second change')
+    abort 'the used permission of Touch made another change' unless owned.(touch) == touch_before
     # The result's digest was a gsdv turn of the task N: the user asks again in a turn of theirs.
     user_submit_turn('navigation', task_n, prompt: '再开始全部')
     repeated = cli(tn, 'start-steps')
@@ -635,6 +653,11 @@ def round7(tmp, binary)
     node_menu('Swipe', 'Start agent')
     received(swipe, '[提交授权已作废]')
     received(swipe, '用户停止了本 step 的 N')
+    # The user answers a provider approval in Swipe while a turn runs: Swipe is present from now
+    # on (its submit is judged, not drafted) and the turn stays gsdv's.
+    long_turn(swipe, 3)
+    File.write(prefix(swipe) + '.approval', '')
+    user_submit_turn('Swipe', swipe, prompt: 'Approve')
     # The old 「任意一轮有效」 no longer holds: the refusal names the withdrawal and its reason,
     # not "ask the user to say it again".
     rejected(identity(swipe), '提交授权已作废', 'submit', 'development', 'Swipe gestures')
@@ -680,8 +703,12 @@ def round7(tmp, binary)
     identity(shipped)
     node_menu('navigation', 'Stop completed Step agen')
     until_true('only completed Step stopped') { registry.dig('agent_configs', shipped, 'stopped') }
-    # Keyboard was already developing (c1): nothing to send, so its N was never started.
-    abort 'started a Step N with nothing to send' if File.exist?(prefix(keyboard) + '.json')
+    # Keyboard was already developing (c1): the scheduling menus had nothing to send it. Its
+    # pending delivery may make gsdv start it to prepare, never with a submit request.
+    abort 'sent a submit request to a Step N with nothing to send' if count(keyboard, request) > 0
+    keyboard_starts = journal.select { |row| row['ev'] == 'start' && row['agent'] == keyboard }.size
+    keyboard_prepares = journal.count { |row| row['ev'] == 'prepare' && row['agent'] == keyboard && row['state'] == 'started' }
+    abort "Keyboard started other than to prepare: #{keyboard_starts} starts, #{keyboard_prepares} prepares" unless keyboard_starts == keyboard_prepares
     [task_n, touch, swipe, mouse].each { |id| cli(identity(id), 'show') }
     node_menu('Mouse', 'Start scheduling')
     until_true('explicit Step request delivered for an open change') { count(mouse, request) == 2 }
@@ -750,15 +777,17 @@ def round7(tmp, binary)
   rejected(pn, '开发变更由 step 的 N 提交', 'submit', 'development', 'Project-wide work')
   rejected(pn, '--node', 'submit', 'development', 'For the step', '--node', keyboard)
   rejected(pn, '--node', 'submit', 'smoke', 'For the step', '--node', keyboard)
-  rejected(kb, '不是由用户开启', 'submit', 'development', 'Automatic checkout')
   # Enter while the N's turn runs answers the provider (an approval, a queued message); it
-  # reaches the terminal through the input event but does not open a user turn.
+  # reaches the terminal through the input event but does not open a user turn. That Enter is
+  # the user's first line here, so Keyboard is present from now on (before it, a submit of this
+  # silent N would only be a draft) and the submits below are judged by who opened the turn.
   long_turn(keyboard, 3)
   # An approval answers a provider dialog: the provider records no user message for it, so
   # the turn stays gsdv's (a message steered into the turn would count, see nmk_multirepo O-24).
   File.write(prefix(keyboard) + '.approval', '')
   user_submit_turn('Keyboard', keyboard, reply_tab: true, prompt: 'Approve')
   rejected(kb, '不是由用户开启', 'submit', 'development', 'Typed during a turn')
+  rejected(kb, '不是由用户开启', 'submit', 'development', 'Automatic checkout')
   until_true('the keyboard turn did not end') { File.exist?(prefix(keyboard) + '.busy-done') }
   until_true('the keyboard N did not become idle') do
     journal.reverse.find { |row| row['agent'] == keyboard && %w[busy idle].include?(row['ev']) }&.fetch('ev') == 'idle'
@@ -993,6 +1022,8 @@ def round7(tmp, binary)
   until_true('mouse N not stopped') { registry.dig('agent_configs', mouse, 'stopped') }
   # notify reaches the running descendants only (task N, keyboard N), not the stopped mouse
   # N nor the running repo and server Ns; a step N cannot notify.
+  # The user talks to the project N first (opening it is not presence), so its notify goes out.
+  user_submit_turn('desktop', project_n, prompt: '看看')
   rows = journal.size
   note = 'Project root: shortcuts move to the settings page'
   reply = cli(pn, 'notify', note)
@@ -1185,7 +1216,7 @@ def round7(tmp, binary)
   end
   until_true('spec checkout did not follow the spec edit') { File.read(spec_doc).include?(former) }
   rows = journal.size
-  File.write(edit, {path: spec_doc, old: former, new: latest}.to_json)
+  publish_trigger(edit, {path: spec_doc, old: former, new: latest}.to_json)
   until_true('an attributed direct spec edit was not restored') do
     journal.drop(rows).any? { |row| row['ev'] == 'audit' && row['agent'] == keyboard && row['restored']&.any? }
   end
@@ -1607,7 +1638,7 @@ def round_yield(tmp, binary)
     received(k, "Work on #{change}")
     tree = until_true("#{k} worktree") { registry.dig('worktrees', k, 'path') }
     File.write(File.join(tree, "#{k}-wip.txt"), "#{k} half done\n")
-    File.write(prefix(k) + '.run', ['depend', fix, '--change', change, '--plan', '0'].to_json)
+    publish_trigger(prefix(k) + '.run', ['depend', fix, '--change', change, '--plan', '0'].to_json)
     ran = until_true("#{k} depend did not run") { JSON.parse(File.read(prefix(k) + '.ran')) if File.exist?(prefix(k) + '.ran') }
     abort "#{k} depend: #{ran}" unless ran['status'].zero?
     sleep 0.3
@@ -1762,7 +1793,7 @@ def round_decisions(tmp, binary)
   # 21:45 k2 / 21:46 k3 only wrote progress 「等 d24」 and idled. Now they `depend d1`.
   %w[k1 k2].each_with_index do |k, i|
     received(k, "assignment #{works[i]} plan 0")
-    File.write(prefix(k) + '.run', ['depend', d1, '--change', works[i], '--plan', '0'].to_json)
+    publish_trigger(prefix(k) + '.run', ['depend', d1, '--change', works[i], '--plan', '0'].to_json)
     ran = until_true("#{k} depend did not run") { JSON.parse(File.read(prefix(k) + '.ran')) if File.exist?(prefix(k) + '.ran') }
     abort "#{k} depend: #{ran}" unless ran['status'].zero? && ran['out'].include?("the user sends the answer to #{d1}")
     File.delete(prefix(k) + '.ran')
@@ -1783,7 +1814,7 @@ def round_decisions(tmp, binary)
   # A quiet turn of a K that waits for d1 is not 「未交付」 (O-42 applied to decisions).
   rows = journal.size
   File.delete(prefix('k1') + '.busy-done') if File.exist?(prefix('k1') + '.busy-done')
-  File.write(prefix('k1') + '.busy', '0.5')
+  publish_trigger(prefix('k1') + '.busy', '0.5')
   until_true('the quiet turn of k1 did not end') { File.exist?(prefix('k1') + '.busy-done') && journal.drop(rows).any? { |row| row['agent'] == 'k1' && row['ev'] == 'idle' } }
   sleep 3
   abort 'a K waiting for a decision was reported as undelivered' if journal.drop(rows).any? { |row| row['ev'] == 'undelivered' }
@@ -1838,6 +1869,9 @@ def round_decisions(tmp, binary)
   node_menu('navigati', 'Start agent') # the task column truncates its title
   tn = identity(task)
   received(task, "request #{d1}")
+  # Opening is not presence: the user talks to the task N, so its request, withdraw and spec
+  # edit below take effect at once.
+  user_submit_turn('navigati', task, prompt: '看看')
   # O-57 (orbit 00:22:45: the api step N asked d29/d30 again while d28 to the task above it was
   # open; k3 then depended on d29): the step N's show lists what is already asked around it, its
   # own request and the open decisions of the nodes above; a K's show CHANGE lists them too.
@@ -2358,7 +2392,7 @@ begin
   received('m1', 'breaker tripped on k2')
   rejected(m1, 'repeat breaker', 'dispatch', 'c1', 'x', '--plan', '1', '--to', 'k2')
   # Provider replay storm: k1 starts 4 turns with no new input -> stopped.
-  File.write(File.join(@log, Digest::SHA256.hexdigest('k1') + '.storm'), '5')
+  publish_trigger(File.join(@log, Digest::SHA256.hexdigest('k1') + '.storm'), '5')
   until_true('turn-loop breaker did not trip on k1', 20) { registry.dig('unhealthy', 'k1') }
   puts 'PASS dedupe delivers once; repeated sends and replayed turns trip the breaker; detached runners stopped'
 
@@ -2546,7 +2580,7 @@ k6 work
   rows_before_halt = journal.size
   File.write(prefix(leaf) + '.hold-before-ready', '')
   long_turn(leaf, 3)
-  File.write(prefix('m1') + '.run', ['halt', 'Simulated disk full'].to_json)
+  publish_trigger(prefix('m1') + '.run', ['halt', 'Simulated disk full'].to_json)
   ran = until_true('halt result never reached m1') { JSON.parse(File.read(prefix('m1') + '.ran')) if File.exist?(prefix('m1') + '.ran') }
   abort "halt failed inside m1's turn: #{ran}" unless ran['status'] == 0 && JSON.parse(ran['out'])['environment_paused']
   until_true('halt pause not recorded') { registry.dig('environment_pause', 'reported_by') == 'm1' }

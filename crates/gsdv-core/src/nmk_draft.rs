@@ -17,6 +17,10 @@ pub struct Draft {
     pub id: u64,
     /// Command to execute after confirmation.
     pub action: Action,
+    /// Unix milliseconds when this draft was made (a replacement starts anew); 0 in ledgers
+    /// older than this field.
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// An action awaiting the user's confirmation. The first three are drafts in every turn; the
@@ -24,8 +28,8 @@ pub struct Draft {
 /// messages, withdrawals, starts, submits, discards): they wait here until the user's `done`.
 ///
 /// A new kind (e.g. `Depend`, an N's `depend … --decision dX`) is one variant here plus its arms in
-/// this file (`key`, `target`, `phase` — messages and verdicts by default — `headline` with
-/// one line function, `details`, `validate`), one arm in
+/// this file (`key`, `target`, `phase` — messages and verdicts by default — `summary` with
+/// one line function, `context`, `details`, `validate`), one arm in
 /// `WorkspaceRuntime::nmk_unattended_draft` (what the command becomes) and one in
 /// `nmk_run_draft` (how `done` runs it with the command's own function).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -273,15 +277,27 @@ pub fn in_order(rows: &[Draft]) -> Vec<&Draft> {
 }
 
 impl Draft {
-    /// The one line every view shows for it, marked when it is stale (O-48).
-    /// Example: stale `amend c20` from plan 2 -> "已过时（起草于 plan 2）修订 c20：…".
+    /// The one line every view shows for it, marked when it is stale (O-48): the action and
+    /// its content first, what it answers last, so a cut line still shows the content.
+    /// Example: stale `amend c20` from plan 2 -> "已过时（起草于 plan 2）修订 c20：…"; answer d21
+    /// -> "回答 d21：30 秒（m1 问：超时取多少？）".
     pub fn headline(&self, state: &NmkState, nodes: &[NmkRequirement]) -> String {
+        match self.action.context(state, nodes) {
+            Some(context) => format!("{}（{context}）", self.summary(state, nodes)),
+            None => self.summary(state, nodes),
+        }
+    }
+
+    /// The action and its content without what it answers, stale mark included, for a view
+    /// that shows [`Action::context`] on a line of its own.
+    /// Example: answer d21 -> "回答 d21：30 秒"; stale `amend c20` -> "已过时（起草于 plan 2）修订 c20：…".
+    pub fn summary(&self, state: &NmkState, nodes: &[NmkRequirement]) -> String {
         match self.action.stale_plan(state) {
             Some(plan) => format!(
                 "已过时（起草于 plan {plan}）{}",
-                self.action.headline(state, nodes)
+                self.action.summary(state, nodes)
             ),
-            None => self.action.headline(state, nodes),
+            None => self.action.summary(state, nodes),
         }
     }
 }
@@ -321,19 +337,20 @@ fn name(state: &NmkState, nodes: &[NmkRequirement], id: &str) -> String {
     }
 }
 
-/// An accept or return: change, round, what the change is, and the feedback.
-/// Example: ("c84", 1, None) -> "通过 c84 第 1 轮（删除分类）"; with feedback "缺截图" ->
-/// "退回 c84 第 1 轮（删除分类）：缺截图".
-fn review_line(state: &NmkState, change: &str, round: u64, feedback: Option<&str>) -> String {
-    let what = state
-        .changes
-        .get(change)
-        .map(|found| format!("（{}）", clip(first_line(&found.text), QUOTE_CHARS)))
-        .unwrap_or_default();
+/// An accept or return: change, round and the feedback; what the change is goes to
+/// [`Action::context`].
+/// Example: ("c84", 1, None) -> "通过 c84 第 1 轮"; with feedback "缺截图" -> "退回 c84 第 1 轮：缺截图".
+fn review_line(change: &str, round: u64, feedback: Option<&str>) -> String {
     match feedback {
-        None => format!("通过 {change} 第 {round} 轮{what}"),
-        Some(text) => format!("退回 {change} 第 {round} 轮{what}：{}", first_line(text)),
+        None => format!("通过 {change} 第 {round} 轮"),
+        Some(text) => format!("退回 {change} 第 {round} 轮：{}", first_line(text)),
     }
+}
+
+/// What a change is, from its text. Example: c84 "删除分类\n…" -> Some("删除分类"); unknown -> None.
+fn change_context(state: &NmkState, change: &str) -> Option<String> {
+    let found = state.changes.get(change)?;
+    Some(clip(first_line(&found.text), QUOTE_CHARS))
 }
 
 /// An amend. Example: ("c15", "case 标题加「实测」\n…") -> "修订 c15：case 标题加「实测」".
@@ -341,23 +358,25 @@ fn amend_line(change: &str, text: &str) -> String {
     format!("修订 {change}：{}", first_line(text))
 }
 
-/// An answer: who asked what, then the answer.
-/// Example: d21 asked by m1 -> "回答 d21（m1 问：超时取多少？）：30 秒"; a request from step
-/// Bravo -> "回答 d22（Bravo 请求：契约加一行）：已加"; the N's own question -> "回答 d23（你登记
-/// 的待确认：…）：…".
-fn answer_line(state: &NmkState, nodes: &[NmkRequirement], decision: &str, text: &str) -> String {
-    let Some(found) = state.decisions.get(decision) else {
-        return format!("回答 {decision}：{}", first_line(text));
-    };
+/// An answer and its first line; who asked what goes to [`Action::context`].
+/// Example: ("d21", "30 秒") -> "回答 d21：30 秒".
+fn answer_line(decision: &str, text: &str) -> String {
+    format!("回答 {decision}：{}", first_line(text))
+}
+
+/// Who asked what in a decision. Example: d21 asked by m1 -> Some("m1 问：超时取多少？"); a
+/// request from step Bravo -> Some("Bravo 请求：契约加一行"); the N's own question ->
+/// Some("你登记的待确认：…"); unknown -> None.
+fn decision_context(state: &NmkState, nodes: &[NmkRequirement], decision: &str) -> Option<String> {
+    let found = state.decisions.get(decision)?;
     let asked = clip(first_line(&found.question), QUOTE_CHARS);
     let who = name(state, nodes, found.asked_by());
-    let context = match found.kind {
+    Some(match found.kind {
         NmkDecisionKind::Question => format!("{who} 问：{asked}"),
         NmkDecisionKind::LocalQuestion => format!("你登记的待确认：{asked}"),
         NmkDecisionKind::Report => format!("{who} 报告：{asked}"),
         NmkDecisionKind::Request => format!("{who} 请求：{asked}"),
-    };
-    format!("回答 {decision}（{context}）：{}", first_line(text))
+    })
 }
 
 /// A spec write: the node and what changes, read from the edit itself.
@@ -451,14 +470,16 @@ fn handoff_withdraw_line(state: &NmkState, nodes: &[NmkRequirement], node: &str)
     format!("撤回给 {} 的交接", name(state, nodes, node))
 }
 
-/// A withdrawal. Example: ("d12", "已不需要") -> "撤回 d12（契约加一行）：已不需要".
-fn withdraw_line(state: &NmkState, decision: &str, reason: &str) -> String {
-    let what = state
-        .decisions
-        .get(decision)
-        .map(|found| format!("（{}）", clip(first_line(&found.question), QUOTE_CHARS)))
-        .unwrap_or_default();
-    format!("撤回 {decision}{what}：{}", first_line(reason))
+/// A withdrawal and why; the question goes to [`Action::context`].
+/// Example: ("d12", "已不需要") -> "撤回 d12：已不需要".
+fn withdraw_line(decision: &str, reason: &str) -> String {
+    format!("撤回 {decision}：{}", first_line(reason))
+}
+
+/// The question of a decision. Example: d12 "契约加一行" -> Some("契约加一行"); unknown -> None.
+fn question_context(state: &NmkState, decision: &str) -> Option<String> {
+    let found = state.decisions.get(decision)?;
+    Some(clip(first_line(&found.question), QUOTE_CHARS))
 }
 
 /// A start of the task's steps. Example: true -> "开始本 task 与各部分的全部未完成 step".
@@ -549,27 +570,40 @@ impl Action {
         }
     }
 
-    /// The one line for this action, one function per kind (see [`Draft::headline`]).
-    /// Example: `return c84 1 缺截图` -> "退回 c84 第 1 轮（删除分类）：缺截图".
-    pub fn headline(&self, state: &NmkState, nodes: &[NmkRequirement]) -> String {
+    /// The action and its content, one function per kind (see [`Draft::headline`]); what it
+    /// answers or settles is [`Action::context`].
+    /// Example: `return c84 1 缺截图` -> "退回 c84 第 1 轮：缺截图".
+    pub fn summary(&self, state: &NmkState, nodes: &[NmkRequirement]) -> String {
         match self {
             Self::Review {
                 change,
                 round,
                 feedback,
-            } => review_line(state, change, *round, feedback.as_deref()),
+            } => review_line(change, *round, feedback.as_deref()),
             Self::Amend { change, text, .. } => amend_line(change, text),
-            Self::Answer { decision, text } => answer_line(state, nodes, decision, text),
+            Self::Answer { decision, text } => answer_line(decision, text),
             Self::Spec { target, edit, .. } => spec_line(state, nodes, target, edit),
             Self::Request { node, text } => request_line(state, nodes, node, text),
             Self::Notify { text, to } => notify_line(text, to),
             Self::Handoff { node, text } => handoff_line(state, nodes, node, text),
             Self::HandoffWithdraw { node } => handoff_withdraw_line(state, nodes, node),
-            Self::Withdraw { decision, reason } => withdraw_line(state, decision, reason),
+            Self::Withdraw { decision, reason } => withdraw_line(decision, reason),
             Self::StartSteps { parts } => start_steps_line(*parts),
             Self::Submit { kind, text } => submit_line(*kind, text),
             Self::Discard { target } => discard_line(target),
             Self::Depend { decision, waits } => depend_line(state, decision, waits),
+        }
+    }
+
+    /// What the action answers or settles, shown after its summary: who asked what for an
+    /// answer, what the change is for a review, the question for a withdrawal; None otherwise.
+    /// Example: answer d21 -> Some("m1 问：超时取多少？"); return c84 -> Some("删除分类").
+    pub fn context(&self, state: &NmkState, nodes: &[NmkRequirement]) -> Option<String> {
+        match self {
+            Self::Answer { decision, .. } => decision_context(state, nodes, decision),
+            Self::Review { change, .. } => change_context(state, change),
+            Self::Withdraw { decision, .. } => question_context(state, decision),
+            _ => None,
         }
     }
 

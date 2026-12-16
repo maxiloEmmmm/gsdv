@@ -70,6 +70,7 @@ impl WorkspaceRuntime {
         let draft = Draft {
             id: rand::random(),
             action,
+            at: crate::file_sink::now_ms(),
         };
         let label = draft.headline(&self.slots[index].data.nmk, self.nmk_requirements(index));
         self.slots[index]
@@ -193,14 +194,18 @@ impl WorkspaceRuntime {
                     input.line.clear();
                     input.uncertain = false;
                     let time = chrono::Utc::now();
-                    // The same done sends this N's drafts and continues its holds: the items
-                    // awaiting the user that the user settles here (holds waiting for a
-                    // decision or change are not among them; gsdv releases those by itself).
+                    // The same done sends this N's drafts, continues its holds and settles its
+                    // handoffs: the items awaiting the user that the user settles here (holds
+                    // waiting for a decision or change are not among them; gsdv releases those
+                    // by itself).
                     let ids: Vec<u64> = crate::nmk_replies::awaiting_user_of(state, actor)
                         .into_iter()
                         .filter_map(|item| match item {
                             crate::nmk_replies::AwaitingItem::Draft(draft) => Some(draft.id),
                             crate::nmk_replies::AwaitingItem::Hold(_, block) => Some(block.id),
+                            crate::nmk_replies::AwaitingItem::Handoff(_, handoff) => {
+                                Some(handoff.id)
+                            }
                             _ => None,
                         })
                         .collect();
@@ -305,7 +310,13 @@ impl WorkspaceRuntime {
             })
             .map(|(id, _, block)| (id.to_owned(), block.id))
             .collect();
-        if picked.is_empty() && held.is_empty() {
+        let handed = self.slots[index]
+            .data
+            .nmk
+            .handoffs
+            .get(actor)
+            .is_some_and(|list| list.iter().any(|h| candidate.ids.contains(&h.id)));
+        if picked.is_empty() && held.is_empty() && !handed {
             return;
         }
         // One `done` at a time per N: its drafts run in order, some in the background.
@@ -319,14 +330,15 @@ impl WorkspaceRuntime {
             );
             return;
         }
-        let results: Vec<String> = self
-            .nmk_continue_all(index, held)
-            .into_iter()
-            .map(|(change, result)| match result {
-                Ok(label) => format!("已继续 {label}"),
-                Err(error) => format!("跳过 {change}（{error}）"),
-            })
-            .collect();
+        let mut results = self.nmk_handoffs_settled(index, actor, &candidate.ids);
+        results.extend(
+            self.nmk_continue_all(index, held)
+                .into_iter()
+                .map(|(change, result)| match result {
+                    Ok(label) => format!("已继续 {label}"),
+                    Err(error) => format!("跳过 {change}（{error}）"),
+                }),
+        );
         self.nmk_done_start(index, actor, picked, results);
     }
 

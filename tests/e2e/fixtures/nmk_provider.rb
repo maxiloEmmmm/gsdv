@@ -204,6 +204,8 @@ else
   end
   # A test drops <prefix>.storm holding N to replay one turn N times via the Codex
   # run-state title, like a provider that cannot record consuming a queued message.
+  # Every trigger with content below is read the moment it exists, so tests publish it whole
+  # with publish_trigger (fixtures/nmk_trigger.rb): a half-written one would end this loop.
   Thread.new do
     loop do
       # A test drops <prefix>.spawn to make this agent leave a detached grandchild behind,
