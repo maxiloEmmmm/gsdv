@@ -5714,11 +5714,16 @@ impl TuiState {
                     if app.tui_nmk_active() {
                         let sidebar = self.workspace_sidebar_width(app);
                         let start = sidebar + u16::from(sidebar > 0);
-                        let area = TuiRect::new(
-                            start,
-                            0,
-                            self.size.0.saturating_sub(start),
-                            self.size.1.saturating_sub(1),
+                        // A Live Panel docked right or below takes its share, like beside the
+                        // Agent panes: it never covers the N pane's title row or terminal.
+                        let area = self.panel_split_body(
+                            app,
+                            TuiRect::new(
+                                start,
+                                0,
+                                self.size.0.saturating_sub(start),
+                                self.size.1.saturating_sub(1),
+                            ),
                         );
                         self.cursor_position = self.nmk.draw(
                             &mut frame,

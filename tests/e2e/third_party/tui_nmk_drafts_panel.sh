@@ -254,7 +254,7 @@ begin
   fail("a refused command drafted: #{ledger['drafts']}") unless ledger.dig('drafts', 'n-ws').to_a.empty?
   puts "PASS refuse: #{err.strip[0, 90]}… / #{err2.strip[0, 60]}…"
 
-  paragraphs = (1..14).map { |i| "第 #{i} 段：测试机 nas-lab-02 的第 #{i} 项安排，按测试需要自主操作，失败时不得处理该名称或其他账号。" }
+  paragraphs = (1..40).map { |i| "第 #{i} 段：测试机 nas-lab-02 的第 #{i} 项安排，按测试需要自主操作，失败时不得处理该名称或其他账号。" }
   @answer = "测试机 nas-lab-02 专用于下载；NAS 分享账号归 seedhub 测试组。\n\n#{paragraphs.join("\n\n")}\n\n回报方式：\n- 下载失败：在本 step 的回复里贴日志\n- 归属不清：先停下问用户"
   @for_user = '同意用 nas-lab-02 下载，NAS 账号归测试组，失败先停下问你'
   ran = in_turn('n-ws', ['answer', 'd6', @answer, '--for-user', @for_user])
@@ -278,10 +278,10 @@ begin
       lines = screen.lines
       second = lines.index { |line| line.include?('2. 回答 d7 → Charlie') } or fail('no second draft row')
       click(column(lines[second], '2. 回答 d7') + 3, second + 1)
-      frame = until_true('the drafts panel did not open') { text = screen; text if text.include?('待发出 · 工作区 seedhub') }
+      frame = until_true('the drafts panel did not open') { text = screen; text if text.include?('待发出 · 工作区') }
       frame = (Timeout.timeout(5) { loop { text = screen; break text if text.include?('给你：给 Charlie'); sleep 0.1 } } rescue frame)
       puts "OBSERVED 139x69 drafts panel (clicked draft 2):\n#{frame.lines.map(&:rstrip).join("\n")}"
-      panel_x = column(frame.lines.find { |line| line.include?('待发出 · 工作区 seedhub') }, '待发出 · 工作区 seedhub')
+      panel_x = column(frame.lines.find { |line| line.include?('待发出 · 工作区') }, '待发出 · 工作区')
       in_panel = ->(text, needle) { text.lines.any? { |line| line.include?(needle) && column(line, needle) >= panel_x - 2 } }
       fail('the panel is not scrolled to draft 2') unless in_panel.(frame, '2. 回答 d7 → Charlie') && !in_panel.(frame, '1. 回答 d6 →')
       puts 'PASS detail scroll: the drafts panel shows draft 2 at the top, draft 1 above the view'
@@ -306,10 +306,19 @@ begin
       end
       fail('wheeling never reached the end of the long draft') unless end_frame
       puts "OBSERVED 139x69 drafts panel (end of draft 1):\n#{end_frame.lines.map(&:rstrip).join("\n")}"
-      kept = %w[第\ 14\ 段 回报方式： 下载失败：在本 step 归属不清：先停下问用户].all? { |needle| in_panel.(end_frame, needle) }
-      paragraphs_apart = end_frame.lines.count { |line| in_panel.(line, '第 1') && line.include?('段：') } <= 5
-      fail('paragraphs or list items lost their own lines') unless kept && paragraphs_apart
+      # Each paragraph and list item starts its own row in the panel (after its left edge).
+      starts = ->(needle) { end_frame.lines.any? { |line| in_panel.(line, needle) && line[line.index(needle) - 2, 2].to_s.match?(/\A[│ •]*\s*\z/) } }
+      kept = ['第 40 段', '回报方式：', '下载失败：在本 step', '归属不清：先停下问用户'].all? { |needle| starts.(needle) }
+      fail("paragraphs or list items lost their own lines") unless kept
       puts 'PASS detail end: wheeling the panel reaches 「归属不清：先停下问用户」; paragraphs and list items keep their lines'
+      # The docked panel takes its own columns: the N pane's title row keeps its hint and close.
+      header = end_frame.lines.find { |line| line.include?('○ seedhub') }.to_s
+      fail("the docked panel covers the N pane's title row: #{header}") unless header.include?('待发出 2 项 · 输入 done') && header.include?('[F7 Back]') && column(header, '[F7 Back]') < panel_x
+      puts "PASS detail dock: the N pane beside the panel keeps 「待发出 2 项 · 输入 done [F7 Back]」"
+      # Close the drafts panel (its [×]) for the other checks.
+      bar = end_frame.lines.index { |line| line.include?('待发出 · 工作区') }
+      click(column(end_frame.lines[bar], '[×]') + 2, bar + 1)
+      until_true('the drafts panel did not close') { !screen.include?('待发出 · 工作区 seedhu') }
     end
     close_pane
     open_from_tree
