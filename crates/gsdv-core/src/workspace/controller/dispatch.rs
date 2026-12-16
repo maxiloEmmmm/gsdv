@@ -501,6 +501,7 @@ impl WorkspaceController {
         let output_only = is_terminal_output_event(&event);
         self.apply_workspace_event(event);
         self.observe_overviews(nmk);
+        self.observe_drafts_panel();
         if output_only {
             self.terminal_output_pending = true;
         } else {
@@ -994,6 +995,7 @@ impl WorkspaceController {
             }
             AppEvent::Panel(event) => self.handle_panel_event(event),
             AppEvent::NmkOverview(event) => self.handle_overview_event(event),
+            AppEvent::NmkDrafts(event) => self.handle_drafts_panel_event(event),
         }
     }
 }

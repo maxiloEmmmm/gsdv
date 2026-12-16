@@ -9,8 +9,10 @@ impl GsdvGuiApp {
         let language = self.ctl.app_language;
         self.nmk_provider_retry_banner(ui, path, id);
         let mut discard = None;
-        // Every draft, numbered in the order the next `done` runs them, by gsdv's one line for
-        // it; hovering shows the whole text behind it.
+        let mut open = None;
+        // Every draft, numbered in the order the next `done` runs them: its title (action and
+        // receiver), the N's words for the user and where it comes from; clicking the title
+        // opens the drafts Live Panel with the whole text. Handoffs awaiting `done` come first.
         if let Some((index, state)) = self
             .ctl
             .workspace
@@ -20,6 +22,11 @@ impl GsdvGuiApp {
             .map(|index| (index, &self.ctl.workspace.slots[index].data.nmk))
         {
             let nodes = self.ctl.workspace.nmk_requirements(index);
+            for item in gsdv_core::nmk_replies::awaiting_user_of(state, id) {
+                if matches!(item, gsdv_core::nmk_replies::AwaitingItem::Handoff(..)) {
+                    ui.label(item.description(language, state, nodes));
+                }
+            }
             let rows = gsdv_core::nmk_replies::drafts_of(state, id);
             if !rows.is_empty() {
                 egui::CollapsingHeader::new(gsdv_core::nmk_replies::pending_heading(
@@ -37,23 +44,29 @@ impl GsdvGuiApp {
                             {
                                 discard = Some(draft.id);
                             }
-                            // The action and its content first; an amend a delivery overtook
-                            // is marked 「已过时」 (O-48).
-                            let label = ui.label(format!(
-                                "{}. {}",
-                                number + 1,
-                                draft.summary(state, nodes)
-                            ));
-                            let details = draft.action.details(state);
-                            if !details.is_empty() {
-                                label.on_hover_text(details);
+                            // An amend a delivery overtook is marked 「已过时」 (O-48).
+                            let title = format!("{}. {}", number + 1, draft.title(state, nodes));
+                            if ui
+                                .link(title)
+                                .on_hover_text(i18n::text(language, "Open in the drafts panel"))
+                                .clicked()
+                            {
+                                open = Some(draft.id);
                             }
                         });
-                        // What it answers, on a weak line of its own.
-                        if let Some(context) = draft.action.context(state, nodes) {
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            let text = format!("给你：{}", draft.for_user_text());
+                            if draft.for_user.is_some() {
+                                ui.label(text);
+                            } else {
+                                ui.weak(text);
+                            }
+                        });
+                        if let Some(origin) = draft.action.origin(state, nodes) {
                             ui.horizontal(|ui| {
                                 ui.add_space(24.0);
-                                ui.weak(format!("↳ {context}"));
+                                ui.weak(format!("↳ {origin}"));
                             });
                         }
                     }
@@ -63,6 +76,15 @@ impl GsdvGuiApp {
         if let Some(draft) = discard {
             self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::DiscardDraft(path.to_owned(), id.to_owned(), draft),
+            )));
+        }
+        if let Some(draft) = open {
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkDrafts(
+                gsdv_core::workspace::controller::DraftsPanelEvent::Open {
+                    workspace: path.to_owned(),
+                    n: id.to_owned(),
+                    draft,
+                },
             )));
         }
         // The holds awaiting the user in this N: [Continue] redoes the held action once.

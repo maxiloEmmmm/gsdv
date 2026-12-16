@@ -1,9 +1,10 @@
 //! GUI E2E: what one `done` of an N will do is listed by gsdv, not by the N's wording. The
 //! pending area above an N's terminal lists every draft, numbered in the order `done` runs them
-//! (spec writes, then amends, then messages and verdicts), each by the one line gsdv makes from
-//! the draft and its target (the action and its content first, what it answers on a line below);
-//! the reply list names an N's first item by the same line. Agents
-//! are offline stubs (no real Codex / Claude, no `gsdv nmk connect`).
+//! (spec writes, then amends, then messages and verdicts): its title (action and receiver), the
+//! N's words for the user (`给你`, or a note for a draft from an older ledger) and where it comes
+//! from. Clicking a title opens the drafts Live Panel docked right, with the whole text of every
+//! draft as Markdown, scrolled to the clicked one; the reply list names an N's first item by
+//! gsdv's one line. Agents are offline stubs (no real Codex / Claude, no `gsdv nmk connect`).
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
 // and talks to the app's Unix hook socket.
@@ -15,13 +16,15 @@ use common::*;
 use serde_json::json;
 use std::path::Path;
 
-/// Restore an NMK workspace whose step Ns hold drafts in drafting order, then read the reply
-/// list and the pending area of one N.
+/// Restore an NMK workspace whose step Ns hold drafts in drafting order, read the reply list
+/// and the pending area of one N, then open the answer's detail.
 ///
-/// Example: Export holds [answer d1, amend c1, spec edit] -> its pending area reads "Pending ·
-/// type done to send 3 items in this order", "1. 改规格 Export：「导出 CSV。」→「导出 CSV，带表头。」",
-/// "2. 修订 c1：表头随导出一起", "3. 回答 d1：要，第一行是列名" and under it "↳ m1 问：导出要带表头吗？", top to
-/// bottom; Import, holding only [amend c2, spec edit], shows "改规格 Import：…" in its reply row.
+/// Example: Export holds [answer d1 (给你 "先带表头，验收再加一条"), amend c1, a long spec edit]
+/// -> its pending area reads "1. 改规格 Export", "2. 修订 c1 → m1", "3. 回答 d1 → m1" top to
+/// bottom, "给你：先带表头，验收再加一条" under the answer; clicking "3. 回答 d1 → m1" opens the
+/// drafts panel scrolled past the long spec edit to the answer, whose last paragraph shows after
+/// wheeling down. Import, holding only [amend c2, spec edit], shows "改规格 Import：…" in its
+/// reply row.
 #[test]
 fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
     let sandbox = Sandbox::new("nmkdraft");
@@ -35,19 +38,29 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
                "workers": [], "results": {}, "reviews": []})
     };
     let spec = |target: &str, old: &str, new: &str| json!({"Spec": {"target": target, "edit": {"Replace": {"old": old, "new": new}}}});
+    // A spec edit of 60 lines, so the answer after it starts below the panel's first screen.
+    let long_old: String = (1..=60).map(|i| format!("导出第 {i} 列。\n")).collect();
+    let long_new: String = (1..=60)
+        .map(|i| format!("导出第 {i} 列，带表头。\n"))
+        .collect();
+    // The answer as the N wrote it for M: paragraphs and a list, ending in a marked paragraph.
+    let answer = "要，第一行是列名。\n\n理由：\n- 验收脚本按列名取值\n- 导入方也认表头\n\n\
+                  其余列保持原顺序，空值写空字符串。\n\n最后一段：表头随导出一起发布。";
     let nmk = json!({
         "enabled": true,
         "managers": {"m1": "M1"},
         "changes": {"c1": change(export, "导出 CSV"), "c2": change(import, "导入 CSV")},
         "decisions": {"d1": {"source_n": export, "manager": "m1", "change_id": "c1",
                              "question": "导出要带表头吗？\n影响验收。", "answer": null}},
-        // Drafting order differs from run order: the spec edit was drafted last.
+        // Drafting order differs from run order: the spec edit was drafted last. Only the
+        // answer carries the N's words for the user; the others come from an older ledger.
         "drafts": {
             export: [
-                {"id": 11, "action": {"Answer": {"decision": "d1", "text": "要，第一行是列名"}}},
+                {"id": 11, "action": {"Answer": {"decision": "d1", "text": answer}},
+                 "for_user": "先带表头，验收再加一条"},
                 {"id": 12, "action": {"Amend": {"change": "c1", "plan": 0, "deliveries": 0,
                                                 "text": "表头随导出一起\n验收加一条"}}},
-                {"id": 13, "action": spec(export, "导出 CSV。\n", "导出 CSV，带表头。\n")}
+                {"id": 13, "action": spec(export, &long_old, &long_new)}
             ],
             import: [
                 {"id": 21, "action": {"Amend": {"change": "c2", "plan": 0, "deliveries": 0,
@@ -64,14 +77,14 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
 
     let mut gui = sandbox.launch();
     // 1. Import's reply row names its first item in run order: the spec edit, not the amend
-    // drafted before it.
+    // drafted before it (no 给你 in an older ledger: gsdv's own line).
     wait_for(
         &mut gui,
         "Import's reply row names its spec edit",
         60,
         |h| find(h, "改规格 Import：「导入 CSV。」→「导入 CSV，跳过表头。」"),
     );
-    // 2. Export's pending area: every draft, numbered in run order, by gsdv's labels.
+    // 2. Export's pending area: every draft, numbered in run order, by title; 给你 below.
     let reply = wait_for(&mut gui, "the Export reply row", 30, |h| {
         texts(h)
             .into_iter()
@@ -83,11 +96,10 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
         find(h, "Pending · type done to send 3 items in this order")
     });
     let lines = [
-        "1. 改规格 Export：「导出 CSV。」→「导出 CSV，带表头。」",
-        "2. 修订 c1：表头随导出一起",
-        "3. 回答 d1：要，第一行是列名",
-        // What the answer answers has a line of its own, after the answer.
-        "↳ m1 问：导出要带表头吗？",
+        "1. 改规格 Export",
+        "2. 修订 c1 → m1",
+        "3. 回答 d1 → m1",
+        "给你：先带表头，验收再加一条",
     ];
     let rows = wait_for(&mut gui, "the three drafts under the heading", 30, |h| {
         let found: Option<Vec<egui::Rect>> = lines
@@ -107,7 +119,57 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
             "drafts not in run order below the heading: {rows:?} (heading {heading:?})"
         );
     }
+    assert!(
+        find(&gui, "给你：（未提供，展开看原文）").is_some(),
+        "a draft from an older ledger shows no note for 给你:\n{}",
+        screen(&gui)
+    );
+    // 3. The answer's title opens the drafts panel, scrolled past the long spec edit to it.
+    click(&mut gui, rows[2].center());
+    let detail = wait_for(&mut gui, "the drafts panel shows the answer", 30, |h| {
+        texts(h)
+            .into_iter()
+            .find(|(text, rect)| text.contains("3. 回答 d1 → m1") && rect.left() > rows[2].right())
+            .map(|(_, rect)| rect)
+    });
+    settle(&mut gui, 10);
+    let left = detail.left() - 4.0;
+    assert_eq!(
+        in_panel(&gui, left, "1. 改规格 Export"),
+        0,
+        "the panel did not scroll to the clicked draft:\n{}",
+        screen(&gui)
+    );
+    assert!(
+        in_panel(&gui, left, "导出要带表头吗") > 0
+            && in_panel(&gui, left, "验收脚本按列名取值") > 0,
+        "the answer's question and list are not in the panel:\n{}",
+        screen(&gui)
+    );
+    // 4. The end of the long draft after wheeling down the panel.
+    for _ in 0..20 {
+        if in_panel(&gui, left, "最后一段：表头随导出一起发布") > 0 {
+            break;
+        }
+        wheel(&mut gui, detail.center(), 0.0, -300.0);
+        settle(&mut gui, 3);
+    }
+    assert!(
+        in_panel(&gui, left, "最后一段：表头随导出一起发布") > 0,
+        "the end of the answer never showed in the panel:\n{}",
+        screen(&gui)
+    );
     close(gui);
+}
+
+/// Painted rows right of `left` (the drafts panel) that contain `needle`.
+///
+/// Example: `in_panel(&h, 900.0, "最后一段")` -> 1 once the panel shows it.
+fn in_panel(harness: &egui_kittest::Harness<'_, Gui>, left: f32, needle: &str) -> usize {
+    texts(harness)
+        .into_iter()
+        .filter(|(text, rect)| text.contains(needle) && rect.left() >= left)
+        .count()
 }
 
 /// One repository: task Flow with steps Export and Import, committed on `main`.
