@@ -5,9 +5,9 @@ pub(super) use gsdv_core::nmk_replies::{ReplyTab, has_pending, pending_tabs};
 
 const SURFACE: (u8, u8, u8) = (11, 16, 22);
 const SELECTED: (u8, u8, u8) = (29, 55, 83);
-const TEXT: (u8, u8, u8) = (216, 225, 237);
-const MUTED: (u8, u8, u8) = (151, 166, 184);
-const GOLD: (u8, u8, u8) = (232, 179, 57);
+pub(super) const TEXT: (u8, u8, u8) = (216, 225, 237);
+pub(super) const MUTED: (u8, u8, u8) = (151, 166, 184);
+pub(super) const GOLD: (u8, u8, u8) = (232, 179, 57);
 
 /// Visible reply tabs and their scroll position, e.g. wheel over the list to reveal another N.
 #[derive(Default)]
@@ -41,136 +41,6 @@ pub(super) fn current_item(
         let title = tab.description(language);
         draw_text(frame, area, &title, GOLD, SURFACE);
     }
-}
-
-/// Show this N's holds above its terminal (the hold items awaiting the user,
-/// `nmk_replies::holds_of`), each with a [Continue] control, and reserve the painted rows.
-/// Example: "c84 合入被挡：…  [Continue]".
-pub(super) fn draw_blocks(
-    language: AppLanguage,
-    frame: &mut [RenderLine],
-    area: TuiRect,
-    blocks: &[(&str, &gsdv_core::nmk_block::NmkBlock)],
-    state: &gsdv_core::nmk_model::NmkState,
-    resume: &mut Vec<(TuiRect, String, u64)>,
-) -> u16 {
-    if blocks.is_empty() || area.height < 3 {
-        return 0;
-    }
-    let rows = area.height.saturating_sub(2).min(blocks.len() as u16 + 1);
-    draw_text(
-        frame,
-        TuiRect::new(area.x, area.y, area.width, 1),
-        &gsdv_core::nmk_replies::holds_heading(blocks.len(), language),
-        GOLD,
-        SURFACE,
-    );
-    let button = format!("[{}]", gsdv_core::i18n::text(language, "Continue"));
-    let width = termframe::text::display_width(&button) as u16;
-    for (offset, (change, block)) in blocks.iter().take(usize::from(rows - 1)).enumerate() {
-        let y = area.y + 1 + offset as u16;
-        let label = block.label(change, state);
-        let body = TuiRect::new(area.x, y, area.width.saturating_sub(width + 1), 1);
-        draw_text(
-            frame,
-            body,
-            label.lines().next().unwrap_or_default(),
-            TEXT,
-            SURFACE,
-        );
-        if area.width > width {
-            let hit = TuiRect::new(area.right() - width, y, width, 1);
-            draw_text(frame, hit, &button, GOLD, SURFACE);
-            resume.push((hit, (*change).to_owned(), block.id));
-        }
-    }
-    rows
-}
-
-/// Click targets of the painted pending items.
-#[derive(Default)]
-pub(super) struct DraftHits {
-    /// `[×]` buttons and the draft each discards.
-    pub(super) discard: Vec<(TuiRect, u64)>,
-    /// Item text rows and the draft each expands or collapses.
-    pub(super) toggle: Vec<(TuiRect, u64)>,
-}
-
-/// Show pending items above the N terminal, numbered in the order the next `done` runs them,
-/// and reserve the painted rows. A collapsed item shows its headline (gsdv's one line for it)
-/// with `▸`; clicking it shows the headline and the whole text behind it wrapped (`▾`), so the
-/// user reads everything before typing `done`; an amend a delivery overtook starts with
-/// 「已过时（起草于 plan N）」 (O-48). `ledger` is the state and the workflow's nodes the
-/// headlines name. Example: a spec edit and an answer -> "1. 改规格 …", "2. 回答 d3（m1 问：…）：…".
-pub(super) fn draw_drafts(
-    language: AppLanguage,
-    frame: &mut [RenderLine],
-    area: TuiRect,
-    ledger: (
-        &gsdv_core::nmk_model::NmkState,
-        &[gsdv_core::nmk_model::NmkRequirement],
-    ),
-    drafts: &[&gsdv_core::nmk_draft::Draft],
-    expanded: &std::collections::BTreeSet<u64>,
-    hits: &mut DraftHits,
-) -> u16 {
-    if drafts.is_empty() || area.height < 3 {
-        return 0;
-    }
-    let (state, nodes) = ledger;
-    // Leave at least two rows for the terminal below.
-    let budget = area.height.saturating_sub(2);
-    let text_width = area.width.saturating_sub(5).max(1);
-    let mut rows = Vec::new();
-    for (number, draft) in drafts.iter().enumerate() {
-        let headline = format!("{}. {}", number + 1, draft.headline(state, nodes));
-        let details = draft.action.details(state);
-        let label = if details.is_empty() {
-            headline
-        } else {
-            format!("{headline}\n{details}")
-        };
-        let open = expanded.contains(&draft.id);
-        let lines: Vec<String> = if open {
-            label
-                .lines()
-                .flat_map(|line| termframe::markdown::wrap_display_text(line, text_width))
-                .collect()
-        } else {
-            vec![label.lines().next().unwrap_or_default().to_owned()]
-        };
-        let more = label.lines().count() > 1
-            || termframe::text::display_width(&label) > usize::from(text_width);
-        let marker = match (open, more) {
-            (true, _) => "▾ ",
-            (false, true) => "▸ ",
-            (false, false) => "  ",
-        };
-        for (line_no, line) in lines.into_iter().enumerate() {
-            let prefix = if line_no == 0 { marker } else { "  " };
-            rows.push((draft.id, line_no == 0, format!("{prefix}{line}")));
-        }
-    }
-    let height = budget.min(rows.len() as u16 + 1);
-    draw_text(
-        frame,
-        TuiRect::new(area.x, area.y, area.width, 1),
-        &gsdv_core::nmk_replies::pending_heading(drafts.len(), language),
-        GOLD,
-        SURFACE,
-    );
-    for (offset, (id, first, text)) in rows.iter().take(usize::from(height - 1)).enumerate() {
-        let y = area.y + 1 + offset as u16;
-        let body = TuiRect::new(area.x, y, area.width.saturating_sub(3), 1);
-        draw_text(frame, body, text, TEXT, SURFACE);
-        hits.toggle.push((body, *id));
-        if *first && area.width >= 4 {
-            let button = TuiRect::new(area.right() - 3, y, 3, 1);
-            draw_text(frame, button, "[×]", GOLD, SURFACE);
-            hits.discard.push((button, *id));
-        }
-    }
-    height
 }
 
 impl ReplyTabs {
@@ -396,7 +266,7 @@ fn tail_fit(text: &str, width: usize) -> (String, bool) {
 }
 
 /// Fit one terminal text row, e.g. a clipped wide character never crosses the divider.
-fn draw_text(
+pub(super) fn draw_text(
     frame: &mut [RenderLine],
     area: TuiRect,
     text: &str,

@@ -50,6 +50,8 @@ mod nmk;
 #[path = "tui/nmk_settings.rs"]
 mod nmk_settings;
 use crate::nmk_graph;
+#[path = "tui/nmk_n_panel.rs"]
+mod nmk_n_panel;
 #[path = "tui/nmk_replies.rs"]
 mod nmk_replies;
 #[path = "tui/nmk_terminal.rs"]
