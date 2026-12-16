@@ -558,7 +558,7 @@ impl WorkspaceRuntime {
 
     /// End `actor`'s run: journal `done` with what ran and what is still queued, toast it and
     /// tell the N (`[NMK done] …`).
-    /// Example: "[NMK done] 已发出 改规格 Echo：…。已发出 修订 c3：…。已发出 回答 d1（…）：…".
+    /// Example: "[NMK done] 已发出 改规格 Echo：…。已发出 修订 c3：…。已发出 回答 d1：…（…）".
     fn nmk_done_finish(&mut self, index: usize, actor: &str) {
         let path = self.slots[index].data.path.clone();
         let Some(run) = self

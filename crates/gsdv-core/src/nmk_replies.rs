@@ -227,7 +227,7 @@ impl<'a> AwaitingItem<'a> {
 
     /// One line in its original words, as the reply list, the hold list and `show` say it;
     /// `nodes` name the Ns a draft or handoff is about. Example: d1 -> "d1  <first line of the
-    /// question>"; a hold -> "Blocked  c84 合入被挡：…"; a draft -> "回答 d3（m1 问：…）：…"; a
+    /// question>"; a hold -> "Blocked  c84 合入被挡：…"; a draft -> "回答 d3：…（m1 问：…）"; a
     /// handoff of step 导出按钮 -> "交接 导出按钮：<first line of the note>".
     pub fn description(
         &self,
@@ -611,6 +611,17 @@ pub fn pending_heading(count: usize, language: AppLanguage) -> String {
         "Pending · type done to send {count} items in this order"
     };
     crate::i18n::text_with_arg(language, source, "{count}", count.to_string())
+}
+
+/// The short note on an N pane's title row while the N has `count` drafts, visible even when
+/// the list above its terminal is cut. Example: (Chinese, 2) -> "待发出 2 项 · 输入 done".
+pub fn pending_hint(count: usize, language: AppLanguage) -> String {
+    crate::i18n::text_with_arg(
+        language,
+        "{count} pending · type done",
+        "{count}",
+        count.to_string(),
+    )
 }
 
 /// Block items of a workspace, for its rail entry, e.g. two held landings -> 2.

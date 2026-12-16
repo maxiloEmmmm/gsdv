@@ -251,7 +251,7 @@ impl WorkspaceRuntime {
 
     /// N `n`'s pending items as the user sees them, in the order its `done` runs them, stale
     /// amends marked (O-48), e.g. a spec edit and an answer drafted for d22 -> ["改规格 Flow：…",
-    /// "回答 d22（Bravo 请求：…）：已建 …"].
+    /// "回答 d22：已建 …（Bravo 请求：…）"].
     fn nmk_shown_drafts(&self, index: usize, n: &str) -> Vec<String> {
         let state = &self.slots[index].data.nmk;
         let nodes = self.nmk_requirements(index);

@@ -37,17 +37,25 @@ impl GsdvGuiApp {
                             {
                                 discard = Some(draft.id);
                             }
-                            // An amend a delivery overtook is marked 「已过时」 (O-48).
+                            // The action and its content first; an amend a delivery overtook
+                            // is marked 「已过时」 (O-48).
                             let label = ui.label(format!(
                                 "{}. {}",
                                 number + 1,
-                                draft.headline(state, nodes)
+                                draft.summary(state, nodes)
                             ));
                             let details = draft.action.details(state);
                             if !details.is_empty() {
                                 label.on_hover_text(details);
                             }
                         });
+                        // What it answers, on a weak line of its own.
+                        if let Some(context) = draft.action.context(state, nodes) {
+                            ui.horizontal(|ui| {
+                                ui.add_space(24.0);
+                                ui.weak(format!("↳ {context}"));
+                            });
+                        }
                     }
                 });
             }
