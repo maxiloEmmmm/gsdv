@@ -11,8 +11,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Kind of a journal row, written as its `ev` string, e.g. Start -> "start".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NmkEvent {
-    /// User confirmed one N's pending actions.
-    Done,
+    /// An N asked the user a product question (`ask-user`), e.g. {"agent","decision":"d7","question"}.
+    AskUser,
+    /// gsdv accepted a delivery whose cases all have passing evidence, e.g. {"change":"c4","round":1}.
+    AutoAccept,
+    /// The user opened a row of the document change feed, e.g. {"id":17,"commit":"3f2a…"}.
+    DocChangeRead,
+    /// Drafts of an older ledger were dropped and their N told once, e.g. {"agent":"n-a","drafts":2}.
+    DraftsDropped,
     /// A plain agent's `ok` check: the provider's user message after the user's Enter.
     SpecOk,
     /// One N turn completed a shared checkout audit.
@@ -105,7 +111,7 @@ pub enum NmkEvent {
     Block,
     /// A held action went through and its block item is gone.
     Unblock,
-    /// The user continued a block item; its action is redone once.
+    /// An N continued a held action on its change; the action is redone once.
     Continue,
     /// A gate or landing Suite run was queued or finished (change, purpose, verdict).
     Suite,
@@ -120,15 +126,12 @@ pub enum NmkEvent {
     /// One target of a hold that waits for several was done; the hold stays with the rest
     /// (change, block, done, left).
     WaitDone,
-    /// A `done` checked whether the loaded workflow has the spec commit it just made, before
-    /// the drafts after it run (agent, commit, loaded head, verdict).
-    DoneLoad,
     /// A provider failed an agent's turn; its messages are re-delivered after a backoff (O-21).
     ProviderRetry,
     /// A provider failed an N's own turn (nothing of gsdv's in it): nothing is re-sent, the
     /// node shows the reason and what the user typed (O-63).
     ProviderFailed,
-    /// The provider's record was read to tell whether the user opened a turn (O-22 / O-24).
+    /// The provider's record was read for a plain agent's `ok` (O-22 / O-24).
     TurnCheck,
     /// A K portrait for a development change was built (change, ms, rows).
     Profile,
@@ -151,12 +154,10 @@ pub enum NmkEvent {
     /// A permission went without a submit: the user stopped that N, or the step was ticked or
     /// removed, e.g. {"step", "by", "why":"stopped by the user"}.
     SubmitGrantRevoked,
-    /// An N's prepare start: `started` (gsdv started it for unread items awaiting the user),
+    /// An N's prepare start: `started` (gsdv started it for unread items in its inbox),
     /// `failed` (an N's start failed before a process ran: launch refused or PTY not opened;
-    /// not retried until the user opens it, `error`),
-    /// `opened` (the user opened an N process for the first time; `read`: gsdv had handed it
-    /// a digest before, i.e. it was prepared) or `attended` (the user sent that process its
-    /// first line: from now on its commands take effect at once),
+    /// not retried until the user opens it, `error`) or `opened` (the user opened an N process
+    /// for the first time; `read`: gsdv had handed it a digest before, i.e. it was prepared),
     /// e.g. {"agent":"n-…-ab12","state":"started"}.
     Prepare,
     /// gsdv gave a change to the M of its intent: at its submit, or on the spec load that gave
@@ -175,7 +176,10 @@ impl NmkEvent {
     /// The `ev` value in events.jsonl, e.g. WorktreeReady -> "worktree_ready".
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Done => "done",
+            Self::AskUser => "ask_user",
+            Self::AutoAccept => "auto_accept",
+            Self::DocChangeRead => "doc_change_read",
+            Self::DraftsDropped => "drafts_dropped",
             Self::SpecOk => "spec_ok",
             Self::Audit => "audit",
             Self::Mail => "mail",
@@ -224,7 +228,6 @@ impl NmkEvent {
             Self::Request => "request",
             Self::AutoContinue => "auto_continue",
             Self::WaitDone => "wait_done",
-            Self::DoneLoad => "done_load",
             Self::ProviderRetry => "provider_retry",
             Self::ProviderFailed => "provider_failed",
             Self::TurnCheck => "turn_check",

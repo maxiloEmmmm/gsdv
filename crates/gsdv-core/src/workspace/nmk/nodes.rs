@@ -113,10 +113,6 @@ pub struct WorkspaceNodes {
     pub(super) fetch_outcomes: BTreeMap<crate::nmk_model::LaneKey, crate::nmk_remote::Fetched>,
     /// The git check of this workspace is running; agents and the lane wait for it.
     pub(super) git_checking: bool,
-    /// Local terminal input awaiting a provider user-message confirmation per N.
-    pub(super) draft_input: BTreeMap<String, super::draft::Input>,
-    /// The `done` each N is carrying out, one draft at a time; written only by `done`.
-    pub(super) done_runs: BTreeMap<String, super::done::DoneRun>,
     /// The git check passed in this process: git is new enough and has an identity.
     pub(super) git_ready: bool,
     /// A look at lane heads and repositories' uncommitted paths is running; it runs on demand
@@ -124,7 +120,7 @@ pub struct WorkspaceNodes {
     pub(super) probing: bool,
     /// Changes whose gate or landing Suite runs in a background task of this process.
     pub(super) suites_live: BTreeSet<String>,
-    /// Block items the user continued whose redo has not finished yet, e.g. {7313}.
+    /// Block items an N continued whose redo has not finished yet, e.g. {7313}.
     pub(super) continuing: BTreeSet<u64>,
     /// A deferred check-off of a landed step may be tried on the next lane pass; set by a
     /// landing, a continue, an N turn end and the start, cleared by the try.
@@ -166,7 +162,7 @@ pub struct LiveNode {
     /// User input the node does not take yet, in arrival order: the PTY is still opening, the
     /// CLI has not left canonical mode, or a submit waits for Codex's startup turn to end.
     /// Written by `nmk_input`, emptied by `LiveNode::release_input`.
-    input: Vec<input::HeldInput>,
+    input: Vec<NmkInput>,
     /// Independent peer queue addressed to the same running provider session.
     pub(super) delivery: NativeDelivery,
     /// Capability supplied to this process's CLI calls.
@@ -195,14 +191,6 @@ pub struct LiveNode {
     pub(super) turns_without_input: u32,
     /// When the last digest was handed over.
     pub(super) delivered_at: Option<Instant>,
-    /// Latest Enter considered user input for submit authorization.
-    pub(super) user_enter_at: Option<Instant>,
-    /// Enter pressed while a turn ran (e.g. gsdv's `nmk connect`): the provider queues that
-    /// message and runs it as the next turn, which is then a user turn.
-    pub(super) queued_enter_at: Option<Instant>,
-    /// Wall-clock time of that Enter, to find the message in the provider's record when Codex
-    /// steers it into the running turn instead of starting a new one (O-24).
-    pub(super) queued_enter_wall: Option<chrono::DateTime<chrono::Utc>>,
     /// Where the rollout records of turns not judged yet begin, to read how a turn ended
     /// (O-21): this process's launch, then just after the end record of the last judged turn.
     /// It comes from the provider's record, not from when gsdv saw a title, so a turn seen
@@ -231,14 +219,10 @@ pub struct LiveNode {
     /// Shared checkout snapshot for the current N turn.
     pub(super) audit: Option<super::audit::Turn>,
     /// The user opened this N process (clicked it, its `>_`, menu Start / Restart, a restart for
-    /// its settings): scheduling only, it bypasses and leaves the prepare cap; it gives the N no
-    /// authority (`attended`). Written only by `nmk_open`; ends with the process, e.g. false for
+    /// its settings): scheduling only, it bypasses and leaves the prepare cap and its digests
+    /// lose the prepare note. Written only by `nmk_open`; ends with the process, e.g. false for
     /// an N gsdv started to prepare.
     pub(super) opened: bool,
-    /// The user has typed into this N process (sent a line with Enter, a quick reply, `done`);
-    /// until then nothing its turns do takes effect on the user's behalf, it drafts. Written
-    /// only by `nmk_attend`; ends with the process, e.g. false for an N the user only opened.
-    pub(super) attended: bool,
     /// A turn that began after a digest was handed over has ended (its first digest turn is
     /// over, also when the provider failed it); written only at the turn edge in `nmk_set_busy`.
     pub(super) digest_turn_ended: bool,
@@ -362,7 +346,7 @@ impl WorkspaceRuntime {
         let Some(slot) = self.slots.get(index) else {
             return;
         };
-        // Ns with unread items awaiting the user are started to prepare (the pump checks the
+        // Ns with unread items in their inbox are started to prepare (the pump checks the
         // pause, the engine and the first load itself).
         self.nmk_prepare_soon(index);
         if slot.nmk.as_ref().map(WorkspaceNodes::engine) != Some(EngineStage::Ready)
@@ -695,13 +679,11 @@ impl WorkspaceRuntime {
             self.nmk_drop_stale_handoffs(index);
             self.nmk_drop_stale_grants(index);
             self.nmk_drop_stale_grant_results(index);
-            // Spec commands that created a node answer once it is loaded (O-56).
+            // Spec commands answer once their commit is loaded (O-56): an amend right after
+            // reads the new spec for its plan snapshot.
             self.nmk_release_spec_replies(path);
             // Changes of older ledgers keep their M and seed their intent once readable.
             self.nmk_seed_intents(index);
-            // A `done` waiting for its spec write to be loaded goes on (its amend's plan
-            // snapshot reads the loaded spec).
-            self.nmk_done_loaded(path);
             if self.slots[index].nmk.as_ref().map(WorkspaceNodes::engine)
                 == Some(EngineStage::Ready)
             {
@@ -917,8 +899,21 @@ impl WorkspaceRuntime {
 
     /// Restore a workspace's NMK on open: a stored N:M:K view is revalidated (git check) before
     /// it shows; a ledger with work in flight engages the engine in either view; anything else
-    /// starts nothing. Example: Agents view + an open change -> engine check, then K resumes.
+    /// starts nothing. Drafts of an older ledger are dropped first, each N with drafts left one
+    /// upgrade note ([`crate::nmk_legacy_drafts`]). Example: Agents view + an open change ->
+    /// engine check, then K resumes.
     pub fn restore_nmk_mode(&mut self, index: usize) {
+        let dropped = crate::nmk_legacy_drafts::drop_into_news(&mut self.slots[index].data.nmk);
+        for (agent, drafts) in &dropped {
+            crate::nmk_journal::record(
+                &self.slots[index].data.path,
+                crate::nmk_journal::NmkEvent::DraftsDropped,
+                serde_json::json!({"agent": agent, "drafts": drafts}),
+            );
+        }
+        if !dropped.is_empty() {
+            self.mark_workspace_store_dirty();
+        }
         let state = &mut self.slots[index].data.nmk;
         if std::mem::take(&mut state.mode) == WorkspaceMode::Nmk {
             self.nmk_engage(index, EngineWaiter::OpenView);
@@ -982,10 +977,6 @@ impl WorkspaceRuntime {
             }
             NmkCanvasAction::ResumeEnvironment(id) => self.resume_nmk_environment(index, &id),
             NmkCanvasAction::PauseWorkspace => self.pause_nmk_by_user(index),
-            NmkCanvasAction::Continue(change, id) => {
-                self.nmk_continue_clicked(path, &change, id);
-                Ok(())
-            }
             NmkCanvasAction::PreviewStep(step) => {
                 let view = self.slots[index].nmk.get_or_insert_default();
                 if let Some(id) = step.as_ref() {
@@ -1071,8 +1062,8 @@ impl WorkspaceRuntime {
     /// Start or reuse a real provider, e.g. a second click on N reuses its live session.
     /// A new M or K generation gets one recovery summary instead of its old backlog. Every
     /// start of an N through here is the user's (opening it, a settings restart), never capped:
-    /// the N is opened, which is not consent (it drafts until the user types into it), e.g.
-    /// n-e not running -> started and opened; n-a prepared by gsdv -> the same process, opened.
+    /// the N is opened, e.g. n-e not running -> started and opened; n-a prepared by gsdv -> the
+    /// same process, opened.
     pub fn start_nmk_node(&mut self, index: usize, id: &str) -> Result<(), String> {
         self.launch_nmk_node(index, id, true)?;
         self.nmk_open(index, id);
@@ -1250,7 +1241,7 @@ impl WorkspaceRuntime {
         let rules_hash = xxhash_rust::xxh3::xxh3_64(
             format!("{shared_rules}\n{role_rules}\n{document_rules}").as_bytes(),
         );
-        // An N opened by the user gets what it missed while offline (reviews, questions) as
+        // An N gets what reached its inbox while it was offline (reviews, questions, news) as
         // the same events it would have received online, so each arrives once: entries
         // already delivered or still queued are left out. They form its first digest.
         let mut backlog: Vec<crate::nmk_mailbox::MailEntry> = if role == NmkRole::N {
@@ -1508,9 +1499,6 @@ impl WorkspaceRuntime {
                 show_calls: 0,
                 turns_without_input: 0,
                 delivered_at: None,
-                user_enter_at: None,
-                queued_enter_at: None,
-                queued_enter_wall: None,
                 rollout_from: launched,
                 stalled: false,
                 protocol_called: false,
@@ -1520,7 +1508,6 @@ impl WorkspaceRuntime {
                 undelivered: None,
                 audit: None,
                 opened: false,
-                attended: false,
                 digest_turn_ended: false,
                 launch,
             },

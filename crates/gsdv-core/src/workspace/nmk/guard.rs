@@ -97,15 +97,17 @@ impl WorkspaceRuntime {
                 self.push_toast(reason, ToastLevel::Error);
             }
         }
-        // The reply list says how long each item has waited in whole minutes: the tick that
-        // crosses a minute repaints it (stateless; a late tick at worst skips one minute).
+        // The reply list says how long each question has waited and how old each document
+        // change is, in whole minutes: the tick that crosses a minute repaints it (stateless; a
+        // late tick at worst skips one minute).
         let now = crate::file_sink::now_ms();
         let step = nmk_guard::tick_interval().as_millis() as u64;
         if now / 60_000 != now.saturating_sub(step) / 60_000
             && self.slots.iter().any(|slot| {
-                crate::nmk_replies::awaiting_user(&slot.data.nmk)
+                crate::nmk_replies::questions(&slot.data.nmk)
                     .next()
                     .is_some()
+                    || !slot.data.nmk.doc_changes.is_empty()
             })
         {
             self.mark_render_dirty();
@@ -124,11 +126,10 @@ impl WorkspaceRuntime {
             self.nmk_drain_worktree_queue(index);
             // Catch-all for K queues (a K that went idle after delivering) and the lane (a
             // verdict or amend that changed what the trial worktree should hold). Held
-            // landings and Suite runs wait for the user's continue, not for this tick.
+            // landings and Suite runs wait for their N's continue, not for this tick.
             self.nmk_advance_all(index);
             self.nmk_run_merge(index);
             self.nmk_sweep_evidence(index);
-            self.nmk_prune_drafts(index);
             let waiting: Vec<String> = self
                 .nmk_view(&path)
                 .map(|view| {

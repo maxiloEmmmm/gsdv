@@ -44,7 +44,7 @@ impl WorkspaceRuntime {
 
     /// The Ns a notify of `actor` reaches (running or not), with every check of the command:
     /// a repo, project or task N, a non-empty text, `to` nodes it reaches. Also the check of
-    /// an unattended N's notify draft. Example: task N, to [] -> its step Ns and part Ns; a
+    /// Example: task N, to [] -> its step Ns and part Ns; a
     /// step N -> Err.
     pub(in crate::workspace::nmk) fn nmk_notify_targets(
         &self,

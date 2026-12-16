@@ -138,7 +138,7 @@ impl WorkspaceRuntime {
     /// to the N that granted it (a task N's `start-steps`, also `--parts`; the user's own grants
     /// from the tree report to nobody). The ledger keeps it until it reached that N: a running
     /// N reads it in its next digest, a stopped one in its startup backlog, and one with items
-    /// awaiting the user becomes a prepare candidate for it (unread backlog).
+    /// in its inbox becomes a prepare candidate for it (unread backlog).
     /// Example: Lima granted by n-…-t001 submitted c22 -> n-…-t001 gets "[已提交] Lima（…）已提交为
     /// c22（来自你的 start-steps）…"; granted by "user" -> nothing.
     fn nmk_report_grant(

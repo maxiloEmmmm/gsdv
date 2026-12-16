@@ -4,8 +4,7 @@
 //! working tree: `commit_document` / `spec_source::commit_files` + `nmk_trunk::advance`, then the
 //! repository's spec checkout follows and the workflow tree reloads.
 
-use super::draft::Action;
-use super::load_check::{self, LoadChecked, LoadVerdict, LoadWaiter, Loaded};
+use super::load_check::{self, LoadChecked, LoadVerdict, Loaded};
 use super::*;
 use crate::nmk_model::{NmkRequirement, WORKSPACE_N};
 use crate::nmk_socket::Reply;
@@ -32,8 +31,6 @@ pub struct Job {
     repo: PathBuf,
     /// The same repository, workspace-relative, e.g. svc/a.
     rel: PathBuf,
-    /// The ID the created node gets, taken when an N drafted this edit; None for a new one.
-    preset: Option<String>,
     /// Repository name used in messages, e.g. `zettos-task`.
     repo_name: String,
     /// The repository's reference prefix in the graph, e.g. `zettos-task`.
@@ -61,55 +58,20 @@ pub struct Job {
     in_development: Option<String>,
     /// Frontend requests: reload the tree after a commit, rescan on an unknown repository.
     present: Arc<dyn Fn(Presentation) + Send + Sync>,
+    /// The N's `--why` for the document change feed, checked; None for a plain agent.
+    why: Option<String>,
+    /// What the feed row names: the edited node's title, the new node's name or title, or the
+    /// repository of `init`, e.g. "导出按钮".
+    label: String,
 }
 
-impl Job {
-    /// The same edit creating its node under `id`, the ID its draft took (O-56 drafts).
-    /// Example: add-task drafted as c3d4 -> the commit writes `c3d4.task-….md`.
-    pub(super) fn with_id(mut self, id: Option<String>) -> Self {
-        self.preset = id;
-        self
-    }
-
-    /// The repository it writes, workspace-relative. Example: "svc/a"; "" for the root repo.
-    pub(super) fn rel(&self) -> &Path {
-        &self.rel
-    }
-}
-
-/// Files earlier queued drafts of the same N write in one repository, by repository-relative
-/// path, laid over the spec branch head when a later draft is checked, e.g. the task file an
-/// add-task draft creates, which the add-step draft after it writes into.
-type Overlay = BTreeMap<String, Vec<u8>>;
-
-/// The spec command of an N the user has not typed into, checked against its spec branch in the
-/// background ([`preview`]) and handed to the drain, which drafts it or refuses it.
-pub struct SpecDrafted {
-    /// Workspace of the N.
-    workspace: PathBuf,
-    /// The N that gave the command.
-    actor: String,
-    /// The node `done` names: the checked node's N ID, or the repository name of `init`.
-    target: String,
-    /// The edit as given.
-    edit: nmk_spec::Edit,
-    /// What the check found: the node it creates (if any), or why `done` could not apply it.
-    outcome: Result<Option<crate::nmk_draft::Created>, String>,
-    /// The `cmd` journal row of the command: (workspace, agent, command).
-    journal: Option<(PathBuf, String, serde_json::Value)>,
-    /// The caller waiting for the reply.
-    reply: tokio::sync::oneshot::Sender<Reply>,
-    /// The N's checked `--for-user` text the draft carries.
-    for_user: String,
-}
-
-/// A creating spec edit that committed (Init / AddProject / AddTask / AddStep), handed to the
-/// drain so its reply waits for the node to be loaded (O-56).
-pub struct SpecCreated {
+/// A spec edit that committed, handed to the drain: it records who created a new node and the
+/// N's feed row, and holds the reply until a load has the commit (O-56).
+pub struct SpecCommitted {
     /// Workspace holding the edited repository.
     pub(super) workspace: PathBuf,
-    /// Graph ID of the new node, e.g. `orbit-api#cmyr/bftc`.
-    spec_id: String,
+    /// Graph ID of the node it created, e.g. `orbit-api#cmyr/bftc`; None for an edit.
+    spec_id: Option<String>,
     /// The N that made it, e.g. "n-ws" or a task N adding a step (G14=b, O-65: it may hand the
     /// node over until it does or a change is submitted); None for an ordinary agent.
     creator: Option<String>,
@@ -117,16 +79,18 @@ pub struct SpecCreated {
     value: serde_json::Value,
     /// The caller waiting for that reply.
     reply: tokio::sync::oneshot::Sender<Reply>,
+    /// The N's row for the document change feed; None for a plain agent.
+    row: Option<crate::nmk_doc_change::NewDocChange>,
 }
 
-/// A held reply of a creating spec edit: sent once the installed load shows the new node, or
-/// once it has read the commit without showing it, or could not read the repository (then
-/// with a note naming why; [`load_check::loaded`] decides, as for `done`). Example: add-task
-/// bftc -> held until the reload that has `orbit-api#cmyr/bftc`, so the next `add-step
-/// orbit-api#cmyr/bftc` finds it.
+/// A held reply of a spec edit: sent once the installed load has the commit (and shows the new
+/// node of a creating edit), or once it could not read the repository (then with a note naming
+/// why; [`load_check::loaded`] decides). Example: add-task bftc -> held until the reload that
+/// has `orbit-api#cmyr/bftc`, so the next `add-step orbit-api#cmyr/bftc` finds it; a `spec
+/// edit` -> held until the reload has its commit, so an `amend` right after snapshots it.
 pub struct SpecReplyWait {
-    /// Graph ID of the new node.
-    spec_id: String,
+    /// Graph ID of the node it created; None for an edit.
+    spec_id: Option<String>,
     /// The commit's reply to its caller (carries `repo_rel`, `repo`, `branch`, `commit`).
     value: serde_json::Value,
     /// The caller waiting for that reply.
@@ -311,18 +275,14 @@ async fn spec_head(job: &Job) -> anyhow::Result<String> {
         })
 }
 
-/// Apply the job's edit to spec branch commit `old` with `overlay` (files earlier queued drafts
-/// write) laid over it, in memory, with every check a commit makes; a created node takes the
-/// job's preset ID when it has one. Example: a Replace whose old text is not in the document ->
-/// Err; AddTask -> Files with the new task file; AddStep into a task file only in the overlay
-/// -> Document of that file with the step.
-async fn compose(job: &Job, old: &str, overlay: &Overlay) -> anyhow::Result<Composed> {
-    let mut paths = tree_paths(&job.repo, old).await?;
-    paths.extend(overlay.keys().cloned());
-    let preset = job.preset.as_deref();
+/// Apply the job's edit to spec branch commit `old` in memory, with every check a commit
+/// makes. Example: a Replace whose old text is not in the document -> Err; AddTask -> Files
+/// with the new task file.
+async fn compose(job: &Job, old: &str) -> anyhow::Result<Composed> {
+    let paths = tree_paths(&job.repo, old).await?;
     if job.edit.creates() {
         let parent = job.node.as_ref().map(|node| node.repo_document.as_path());
-        let (files, node) = nmk_spec::create(&job.edit, parent, &job.ids, &paths, preset)?;
+        let (files, node) = nmk_spec::create(&job.edit, parent, &job.ids, &paths)?;
         let body = match &job.edit {
             nmk_spec::Edit::Init { body }
             | nmk_spec::Edit::AddProject { body, .. }
@@ -355,22 +315,10 @@ async fn compose(job: &Job, old: &str, overlay: &Overlay) -> anyhow::Result<Comp
     let document_arg = document
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("document path is not UTF-8"))?;
-    let raw = match overlay.get(document_arg) {
-        Some(bytes) => bytes.clone(),
-        None => {
-            nmk_git::git_raw(&job.repo, &["show", &format!("{old}:{document_arg}")], &[]).await?
-        }
-    };
+    let raw = nmk_git::git_raw(&job.repo, &["show", &format!("{old}:{document_arg}")], &[]).await?;
     let text = String::from_utf8(raw)?;
-    let (next, node, unticked) = nmk_spec::edit(
-        &text,
-        target,
-        &job.edit,
-        &job.ids,
-        &paths,
-        &job.repo_steps,
-        preset,
-    )?;
+    let (next, node, unticked) =
+        nmk_spec::edit(&text, target, &job.edit, &job.ids, &paths, &job.repo_steps)?;
     if next == text {
         return Ok(Composed::Unchanged { node });
     }
@@ -398,52 +346,12 @@ async fn compose(job: &Job, old: &str, overlay: &Overlay) -> anyhow::Result<Comp
     })
 }
 
-/// Check a spec command against the head of its spec branch without writing it, as the draft
-/// of an N the user has not typed into: `done` should not be surprised by what can be seen now.
-/// `earlier` are the jobs of the N's spec drafts queued before it in the same repository, laid
-/// over the head first in run order (a task they create can take a step). Returns the node it
-/// creates, under the ID `done` will commit it with.
-/// Example: add-step into a task an earlier add-task draft creates -> Some({id: "e5f6a7"});
-/// old text not in the step -> Err("…"); the new text equals the document -> Err.
-pub(super) async fn preview(
-    earlier: &[Job],
-    job: &Job,
-) -> anyhow::Result<Option<crate::nmk_draft::Created>> {
-    let old = spec_head(job).await?;
-    let mut overlay = Overlay::new();
-    for queued in earlier {
-        match compose(queued, &old, &overlay).await {
-            Ok(Composed::Files { files, .. }) => overlay.extend(files),
-            Ok(Composed::Document { document, text, .. }) => {
-                overlay.insert(document.display().to_string(), text.into_bytes());
-            }
-            Ok(Composed::Unchanged { .. }) => {}
-            Err(error) => anyhow::bail!(
-                "an earlier pending spec draft of yours no longer applies ({error:#}); discard or redraft it first"
-            ),
-        }
-    }
-    let created = |id: String, file: Option<String>| crate::nmk_draft::Created { id, file };
-    match compose(job, &old, &overlay).await? {
-        Composed::Unchanged { .. } => {
-            anyhow::bail!("the new text is already the document's: nothing to change")
-        }
-        Composed::Files { files, node, .. } => Ok(Some(created(
-            node,
-            files.first().map(|(path, _)| path.clone()),
-        ))),
-        Composed::Document { node, .. } => {
-            Ok(matches!(job.edit, nmk_spec::Edit::AddStep { .. }).then(|| created(node, None)))
-        }
-    }
-}
-
 /// Update one document (or create files) on the repository's spec branch, e.g. return the
 /// commit and the generated step ID. The repository directory may be on any branch.
 async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
     for _ in 0..4 {
         let old = spec_head(&job).await?;
-        let (new, node, unticked, created) = match compose(&job, &old, &Overlay::new()).await? {
+        let (new, node, unticked, created) = match compose(&job, &old).await? {
             Composed::Unchanged { node } => return Ok(json!({"node": node, "changed": false})),
             Composed::Files {
                 files,
@@ -574,19 +482,9 @@ pub(super) async fn check_cases(
 }
 impl WorkspaceRuntime {
     /// A node named by a spec command: its N ID, `仓库名`, `仓库名#pppp`, `仓库名#pppp/tttt` or a
-    /// step reference; also a node the caller's queued drafts will create (`planned`, named the
-    /// same ways). An unknown repository asks the frontend for one rescan (design 2.1).
-    /// Example: "zettos-task#a1b2/c3d4" -> that task's requirement; the same task drafted by an
-    /// earlier add-task of the caller -> its planned requirement.
-    fn nmk_spec_target(
-        &self,
-        index: usize,
-        text: &str,
-        planned: &[NmkRequirement],
-    ) -> Result<NmkRequirement, String> {
-        if let Some(node) = crate::nmk_draft::planned_named(planned, text) {
-            return Ok(node.clone());
-        }
+    /// step reference. An unknown repository asks the frontend for one rescan (design 2.1).
+    /// Example: "zettos-task#a1b2/c3d4" -> that task's requirement.
+    fn nmk_spec_target(&self, index: usize, text: &str) -> Result<NmkRequirement, String> {
         let nodes = self.nmk_requirements(index);
         if let Some(node) = nodes.iter().find(|node| node.id == text) {
             return Ok(node.clone());
@@ -619,26 +517,30 @@ impl WorkspaceRuntime {
     /// Resolve the caller's authorized target and capture a background job (design 2.12, G14=b):
     /// any N keeps its scope (Replace its own node, AddStep in its task); the workspace N creates
     /// (Init / AddProject / AddTask / AddStep, any repository) and edits only what it created and
-    /// still owns (`NmkState::ws_owns`); an ordinary agent only adds steps. `planned` are the
-    /// nodes the caller's queued drafts will create: it may name them and owns them.
-    /// Example: (Node("n-ws"), "zettos-build", Init) -> a job on zettos-build's spec branch;
-    /// (Node("n-ws"), a task its add-task draft creates, AddStep) -> a job adding into it.
+    /// still owns (`NmkState::ws_owns`); an ordinary agent only adds steps. An N's write needs
+    /// its `--why` ([`crate::nmk_doc_change::check_why`]); an agent's has none.
+    /// Example: (Node("n-ws"), "zettos-build", Init, Some("新建构建仓库规格")) -> a job on
+    /// zettos-build's spec branch; (Node("n-a"), …, None) -> Err("--why TEXT is required …").
     pub(super) fn nmk_spec_job(
         &self,
         index: usize,
         actor: SpecActor<'_>,
         target: &str,
         edit: nmk_spec::Edit,
-        planned: &[NmkRequirement],
+        why: Option<&str>,
     ) -> Result<Job, String> {
         use data::WorkflowAgentTargetKind::{Project, Repo, Step, Task};
         use nmk_spec::Edit;
+        let why = match actor {
+            SpecActor::Node(_) => Some(crate::nmk_doc_change::check_why(why)?),
+            SpecActor::Agent => None,
+        };
         let facts = self.nmk_facts(index);
         // (node, repository relative path)
         let (node, rel): (Option<NmkRequirement>, PathBuf) = match actor {
             SpecActor::Node(id) if id == WORKSPACE_N => match &edit {
                 Edit::Replace { new, .. } => {
-                    let node = self.nmk_spec_target(index, target, planned)?;
+                    let node = self.nmk_spec_target(index, target)?;
                     // One exception to "only create": a repository with no default branch yet
                     // gets its first `目标分支：` declaration (otherwise nothing can be written
                     // there, by any N), e.g. seven local-only repositories at once.
@@ -646,8 +548,7 @@ impl WorkspaceRuntime {
                         && self.nmk_spec_branch(index, &node.repo).is_err()
                         && declared_branch(new).is_some();
                     // G14=b: a node it created, not handed off and without any change yet.
-                    let owned = self.slots[index].data.nmk.ws_owns(&node.spec_id)
-                        || planned.iter().any(|mine| mine.id == node.id);
+                    let owned = self.slots[index].data.nmk.ws_owns(&node.spec_id);
                     if !bootstrap && !owned {
                         return Err(format!(
                             "工作区 N 只能修改自己新建、尚未交接且还没有变更的节点：修改 {target} 交给 {}",
@@ -670,7 +571,7 @@ impl WorkspaceRuntime {
                     (None, repo.rel.clone())
                 }
                 Edit::AddProject { .. } | Edit::AddTask { .. } | Edit::AddStep { .. } => {
-                    let node = self.nmk_spec_target(index, target, planned)?;
+                    let node = self.nmk_spec_target(index, target)?;
                     let wanted = match &edit {
                         Edit::AddProject { .. } => Repo,
                         Edit::AddTask { .. } => Project,
@@ -711,7 +612,7 @@ impl WorkspaceRuntime {
                     || authorized.rsplit('-').next() == Some(target)
                     || target == node.spec_id
                     || self
-                        .nmk_spec_target(index, target, planned)
+                        .nmk_spec_target(index, target)
                         .is_ok_and(|named| &named.id == authorized);
                 if !same {
                     return Err(format!(
@@ -726,7 +627,7 @@ impl WorkspaceRuntime {
                 if !matches!(edit, Edit::AddStep { .. }) {
                     return Err("an agent may only add steps".into());
                 }
-                let node = self.nmk_spec_target(index, target, planned)?;
+                let node = self.nmk_spec_target(index, target)?;
                 if node.kind != Task {
                     return Err(format!("{target} 不是 task"));
                 }
@@ -769,25 +670,25 @@ impl WorkspaceRuntime {
             .iter()
             .filter(|node| node.kind == crate::spec_graph::NodeKind::Step && node.repo == rel)
             .filter_map(|node| node.id.rsplit('/').next().map(str::to_owned))
-            // Steps the caller's queued drafts will add take their IDs too.
-            .chain(
-                planned
-                    .iter()
-                    .filter(|node| node.kind == Step && node.repo == rel)
-                    .filter_map(|node| node.spec_id.rsplit('/').next().map(str::to_owned)),
-            )
             .collect();
         // Only a Replace changes text a K may be working from (O-54).
         let in_development = match (&edit, node.as_ref()) {
             (Edit::Replace { .. }, Some(node)) => self.nmk_spec_edit_note(index, node),
             _ => None,
         };
+        // The feed names what the commit is about in the user's words.
+        let label = match (&edit, node.as_ref()) {
+            (Edit::AddStep { title, .. }, _) => title.trim().to_owned(),
+            (Edit::AddTask { name, .. } | Edit::AddProject { name, .. }, _) => name.clone(),
+            (Edit::Init { .. }, _) => repo.name.clone(),
+            (Edit::Replace { .. }, Some(node)) => node.label.clone(),
+            (Edit::Replace { .. }, None) => target.to_owned(),
+        };
         Ok(Job {
             in_development,
             workspace: workspace.path.clone(),
             repo: self.nmk_repo_path(index, &rel),
             rel,
-            preset: None,
             repo_name: repo.name.clone(),
             prefix: crate::spec_graph::repo_prefix(&facts.repos, &repo.name, &repo.rel),
             branch,
@@ -800,11 +701,15 @@ impl WorkspaceRuntime {
             facts,
             edit,
             present: self.present.clone(),
+            why,
+            label,
         })
     }
 
-    /// Commit a scoped edit in the background, journal it and return its commit to the caller.
-    /// Example: an edit that changes a ticked step's cases -> `cmd`, `spec` and `spec_untick` rows.
+    /// Commit a scoped edit in the background, journal it and hand the commit to the drain, which
+    /// records it and answers the caller once a load has it ([`Self::nmk_spec_committed`]).
+    /// Example: an edit that changes a ticked step's cases -> `cmd`, `spec` (with the `why`) and
+    /// `spec_untick` rows.
     pub(super) fn nmk_execute_spec(
         &self,
         job: Job,
@@ -814,6 +719,7 @@ impl WorkspaceRuntime {
         use crate::nmk_journal::{NmkEvent, record};
         let tx = self.app_event_tx.clone();
         let workspace = job.workspace.clone();
+        let (why, label, rel) = (job.why.clone(), job.label.clone(), job.rel.clone());
         crate::task::spawn_on(&self.background_runtime, async move {
             let result = commit(job).await.map_err(|error| format!("{error:#}"));
             // Only an N owns what it creates (an ordinary agent's step is its N's at once).
@@ -833,25 +739,41 @@ impl WorkspaceRuntime {
                 if let Ok(done) = &result
                     && done.get("commit").is_some()
                 {
-                    let row =
-                        json!({"agent": agent, "node": done["node"], "commit": done["commit"]});
+                    let row = json!({"agent": agent, "node": done["node"], "commit": done["commit"],
+                        "why": why});
                     record(&path, NmkEvent::Spec, row.clone());
                     if done["unticked"] == true {
                         record(&path, NmkEvent::SpecUntick, row);
                     }
                 }
             }
-            // A new node: the reply waits in the drain until a load shows it (O-56); the
-            // workspace N's handoff words a node it created differently from an existing one.
+            // A commit: the reply waits in the drain until a load has it (O-56); the feed gets
+            // the N's row there.
             match result {
-                Ok(value) if value["spec_id"].is_string() => {
-                    let spec_id = value["spec_id"].as_str().unwrap_or_default().to_owned();
-                    (tx)(RuntimeEvent::SpecCreated(Box::new(SpecCreated {
+                Ok(value) if value["commit"].is_string() => {
+                    let spec_id = value["spec_id"].as_str().map(str::to_owned);
+                    let row = creator.clone().zip(why).map(|(n, why)| {
+                        crate::nmk_doc_change::NewDocChange {
+                            n,
+                            label,
+                            repo: rel,
+                            commit: value["commit"].as_str().unwrap_or_default().to_owned(),
+                            paths: value["paths"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|path| path.as_str().map(str::to_owned))
+                                .collect(),
+                            why,
+                        }
+                    });
+                    (tx)(RuntimeEvent::SpecCommitted(Box::new(SpecCommitted {
                         workspace,
                         spec_id,
                         creator,
                         value,
                         reply,
+                        row,
                     })));
                 }
                 result => {
@@ -861,127 +783,39 @@ impl WorkspaceRuntime {
         });
     }
 
-    /// The spec command of an N the user has not typed into: check it against the spec branch
-    /// in the background ([`preview`]); the drain then stores it as the N's draft for `done`
-    /// ([`Self::nmk_spec_drafted`]). `earlier` are the jobs of the N's spec drafts queued before
-    /// it in the same repository (checked on top of them). `named` is the node as the N wrote
-    /// it, kept for `init` (no node yet). Example: unattended n-f `spec edit ffffff` ->
-    /// {"pending": true, "draft": "改规格 Foxtrot：「…」→「…」"}, nothing committed.
-    pub(super) fn nmk_draft_spec(
-        &self,
-        earlier: Vec<Job>,
-        job: Job,
-        (actor, for_user): (&str, String),
-        named: &str,
-        journal: Option<(PathBuf, String, serde_json::Value)>,
-        reply: tokio::sync::oneshot::Sender<Reply>,
-    ) {
-        let tx = self.app_event_tx.clone();
-        let actor = actor.to_owned();
-        let target = job
-            .node
-            .as_ref()
-            .map_or_else(|| named.to_owned(), |node| node.id.clone());
-        crate::task::spawn_on(&self.background_runtime, async move {
-            let outcome = preview(&earlier, &job)
-                .await
-                .map_err(|error| format!("{error:#}"));
-            (tx)(RuntimeEvent::SpecDrafted(Box::new(SpecDrafted {
-                workspace: job.workspace,
-                actor,
-                target,
-                edit: job.edit,
-                outcome,
-                journal,
-                reply,
-                for_user,
-            })));
-        });
-    }
-
-    /// A checked spec command of an unattended N: draft it (or say why `done` could not apply
-    /// it), journal the command and answer the N.
-    /// Example: old text found -> draft 「改规格 Foxtrot：…」; old text missing -> Err(…).
-    pub(super) fn nmk_spec_drafted(&mut self, drafted: SpecDrafted) {
-        let SpecDrafted {
-            workspace,
-            actor,
-            target,
-            edit,
-            outcome,
-            journal,
-            reply,
-            for_user,
-        } = drafted;
-        let result = outcome.and_then(|created| {
-            let index = self
-                .slot_index_by_path(&workspace)
-                .ok_or("the workspace is closed")?;
-            let node = created.as_ref().map(|created| created.id.clone());
-            let mut reply = self.nmk_draft(
-                index,
-                &actor,
-                Action::Spec {
-                    target,
-                    edit,
-                    created,
-                },
-                Some(&for_user),
-            )?;
-            // The IDs the new node will have, so later drafts can name it now, e.g. created
-            // "c3d4", spec_id "orbit#p001/c3d4", node "n-…-p001-c3d4".
-            if let Some(node) = node {
-                let suffix = format!("-{node}");
-                let planned = crate::nmk_draft::planned(
-                    &self.slots[index].data.nmk,
-                    &actor,
-                    self.nmk_requirements(index),
-                );
-                if let Some(found) = planned.iter().rev().find(|p| p.id.ends_with(&suffix)) {
-                    reply["spec_id"] = json!(found.spec_id);
-                    reply["node"] = json!(found.id);
-                }
-                reply["created"] = json!(node);
-            }
-            Ok(reply)
-        });
-        if let Some((path, agent, command)) = journal {
-            crate::nmk_journal::record(
-                &path,
-                crate::nmk_journal::NmkEvent::Cmd,
-                json!({"agent": agent, "command": command, "ok": result.is_ok(),
-                    "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
-            );
-        }
-        let _ = reply.send(result);
-    }
-
-    /// A creating spec edit committed (O-56): record which N made the node (G14=b, O-65: the
-    /// only writer of `NmkState::created`), then hold the reply until the installed load has
-    /// the commit ([`Self::nmk_release_spec_replies`]): the same judgement as a `done` waiting
-    /// for its spec commit ([`load_check::loaded`]). No polling and no load counting: loads
-    /// are what wake it, and the commit's own refresh always brings one that read it.
+    /// A spec edit committed (O-56): record which N made a new node (G14=b, O-65: the only
+    /// writer of `NmkState::created`) and the N's row in the document change feed, then hold
+    /// the reply until the installed load has the commit ([`Self::nmk_release_spec_replies`],
+    /// [`load_check::loaded`]). No polling and no load counting: loads are what wake it, and
+    /// the commit's own refresh always brings one that read it.
     /// Example: n-ws add-task bftc at 00:17:11 -> reply sent with the reload that has bftc, so
-    /// its add-step at 00:17:13 resolves `orbit-api#cmyr/bftc`.
-    pub(super) fn nmk_spec_created(&mut self, created: SpecCreated) {
-        let SpecCreated {
+    /// its add-step at 00:17:13 resolves `orbit-api#cmyr/bftc`; n-a's `spec edit` -> a feed row
+    /// 「导出按钮：导出只保留 CSV」 and the reply once the reload has the commit.
+    pub(super) fn nmk_spec_committed(&mut self, committed: SpecCommitted) {
+        let SpecCommitted {
             workspace,
             spec_id,
             creator,
             value,
             reply,
-        } = created;
+            row,
+        } = committed;
         let Some(index) = self.slot_index_by_path(&workspace) else {
             let _ = reply.send(Ok(value));
             return;
         };
-        if let Some(creator) = creator {
+        if let (Some(creator), Some(spec_id)) = (creator, &spec_id) {
             self.slots[index]
                 .data
                 .nmk
                 .created
                 .insert(spec_id.clone(), creator);
             self.mark_workspace_store_dirty();
+        }
+        if let Some(row) = row {
+            let at = crate::file_sink::now_ms();
+            self.slots[index].data.nmk.record_doc_change(row, at);
+            self.mark_nmk_topology_dirty(index);
         }
         let repo = PathBuf::from(value["repo_rel"].as_str().unwrap_or_default());
         let commit = value["commit"].as_str().unwrap_or_default().to_owned();
@@ -1000,10 +834,11 @@ impl WorkspaceRuntime {
         self.nmk_release_spec_replies(&workspace);
     }
 
-    /// Send the held replies the installed load answers: its node shows -> plain reply; the
-    /// load has the commit but not the node, could not read the repository, or does not list
-    /// it -> reply with a note naming why (and a WARN); an older head -> git tells
-    /// ([`load_check`], answer in [`Self::nmk_spec_reply_checked`]); no spec yet -> wait.
+    /// Send the held replies the installed load answers: its new node shows, or an edit's commit
+    /// is loaded -> plain reply; the load has the commit but not the new node, could not read
+    /// the repository, or does not list it -> reply with a note naming why (and a WARN); an
+    /// older head -> git tells ([`load_check`], answer in [`Self::nmk_spec_reply_checked`]); no
+    /// spec yet -> wait.
     /// Called when a load is installed and when a reply is held.
     /// Example: add-task bftc held, the reload has bftc -> its reply goes out now; the reload
     /// could not sync -> the reply says 「…could not read …: 规格检出同步失败…」.
@@ -1017,7 +852,11 @@ impl WorkspaceRuntime {
         let facts = view.facts.clone();
         let mut checks = Vec::new();
         for mut wait in std::mem::take(&mut view.spec_replies) {
-            let why = if view.shows_spec(&wait.spec_id) {
+            let shown = wait
+                .spec_id
+                .as_deref()
+                .is_some_and(|id| view.shows_spec(id));
+            let why = if shown {
                 None
             } else {
                 let name = wait.repo.display().to_string();
@@ -1029,16 +868,13 @@ impl WorkspaceRuntime {
                     Loaded::Compare(head) => {
                         if !wait.checking {
                             wait.checking = true;
-                            checks.push((
-                                wait.spec_id.clone(),
-                                wait.repo.clone(),
-                                wait.commit.clone(),
-                                head,
-                            ));
+                            checks.push((wait.repo.clone(), wait.commit.clone(), head));
                         }
                         view.spec_replies.push(wait);
                         continue;
                     }
+                    // An edit needs nothing but its commit loaded.
+                    Loaded::Has if wait.spec_id.is_none() => None,
                     Loaded::Has => Some(format!(
                         "the latest load read {name} at {} without it",
                         facts
@@ -1056,43 +892,46 @@ impl WorkspaceRuntime {
             };
             send_held(path, wait, why);
         }
-        for (spec_id, repo, commit, head) in checks {
-            self.nmk_check_load(index, LoadWaiter::Reply(spec_id), &repo, commit, head);
+        for (repo, commit, head) in checks {
+            self.nmk_check_load(index, &repo, commit, head);
         }
     }
 
-    /// A held reply's git check of the loaded head finished: the load has the commit (or the
-    /// branch was rewritten, or git could not tell) -> reply, with a note unless the node
-    /// shows; older -> judge the current load again when one came meanwhile, else wait.
+    /// A held reply's git check of the loaded head finished: the load has the commit -> reply
+    /// (with a note when a new node does not show); the branch was rewritten, or git could not
+    /// tell -> reply with a note; older -> judge the current load again when one came
+    /// meanwhile, else wait.
     /// Example: head c1 older than commit c2, no newer load yet -> keeps waiting.
     pub(super) fn nmk_spec_reply_checked(&mut self, checked: LoadChecked) {
         let LoadChecked {
             workspace,
-            waiter,
             commit,
             head,
             verdict,
         } = checked;
-        let LoadWaiter::Reply(spec_id) = waiter else {
-            return;
-        };
         let Some(view) = self.nmk_view_mut(&workspace) else {
             return;
         };
         let Some(at) = view
             .spec_replies
             .iter()
-            .position(|wait| wait.spec_id == spec_id && wait.commit == commit)
+            .position(|wait| wait.commit == commit && wait.checking)
         else {
             return;
         };
         view.spec_replies[at].checking = false;
         let repo = view.spec_replies[at].repo.clone();
+        let edit = view.spec_replies[at].spec_id.is_none();
         let why = match verdict {
             Ok(LoadVerdict::Older) => {
                 if view.facts.spec_heads.get(&repo) != Some(&head) {
                     self.nmk_release_spec_replies(&workspace);
                 }
+                return;
+            }
+            Ok(LoadVerdict::Has) if edit => {
+                let wait = view.spec_replies.remove(at);
+                send_held(&workspace, wait, None);
                 return;
             }
             Ok(LoadVerdict::Has) => {
@@ -1110,7 +949,10 @@ impl WorkspaceRuntime {
             }
         };
         let wait = view.spec_replies.remove(at);
-        let shown = view.shows_spec(&wait.spec_id);
+        let shown = wait
+            .spec_id
+            .as_deref()
+            .is_some_and(|id| view.shows_spec(id));
         send_held(&workspace, wait, (!shown).then_some(why));
     }
 
@@ -1153,13 +995,7 @@ impl WorkspaceRuntime {
             }
             match &job.agent {
                 Some(_) => self.spec_agent_submit(index, &job.node, &job.text),
-                None => self.nmk_submit(
-                    index,
-                    &job.actor,
-                    NmkTaskKind::Development,
-                    &job.text,
-                    false,
-                ),
+                None => self.nmk_submit(index, &job.actor, NmkTaskKind::Development, &job.text),
             }
         });
         crate::nmk_journal::record(
@@ -1172,12 +1008,14 @@ impl WorkspaceRuntime {
     }
 }
 
-/// Send a held reply; `why` (the load does not show the node) becomes its note and a WARN.
+/// Send a held reply; `why` (the load does not show the node or the commit) becomes its note
+/// and a WARN.
 /// Example: (w, add-task bftc, None) -> plain reply; Some("the latest load could not read …")
 /// -> reply with `note` "orbit-api#cmyr/bftc is committed on main (…) but the latest load …".
 fn send_held(path: &Path, mut wait: SpecReplyWait, why: Option<String>) {
     if let Some(why) = why {
-        let note = unloaded_note(&wait.spec_id, &wait.value, &why);
+        let what = wait.spec_id.as_deref().unwrap_or("the edit");
+        let note = unloaded_note(what, &wait.value, &why);
         log::warn!("spec reply {}: {note}", path.display());
         wait.value["note"] = json!(note);
     }

@@ -1,27 +1,19 @@
-//! The NMK kind words in the terminal: the one place that maps a kind (问题 / 阻塞 / 待验收 /
-//! 待发出 / 交接) to its ink, and draws a line whose kind word alone takes that ink. The NMK
-//! view is dark, so the inks are the dark palette's tokens.
+//! The NMK kind word in the terminal: the one place that gives the user's question word
+//! (「问题」) its ink and draws a line whose word alone takes it. The NMK view is dark, so the
+//! ink is the dark palette's primary token.
 
 use super::*;
-use gsdv_core::nmk_replies::{AwaitingKind, KindText};
+use gsdv_core::nmk_replies::KindText;
 use gsdv_core::workspace::palette::DARK;
 
-/// Ink of a kind word: holds alert, questions primary, reviews green, handoffs amber, drafts
-/// violet. Example: AwaitingKind::Hold -> (251, 113, 133); AwaitingKind::Draft -> (167, 139, 250).
-pub(super) fn ink(kind: AwaitingKind) -> (u8, u8, u8) {
-    let token = match kind {
-        AwaitingKind::Hold => DARK.danger,
-        AwaitingKind::Decision => DARK.primary,
-        AwaitingKind::Review => DARK.success,
-        AwaitingKind::Handoff => DARK.warning,
-        AwaitingKind::Draft => DARK.accent,
-    };
-    (token.r(), token.g(), token.b())
+/// Ink of the question word, e.g. (96, 165, 250).
+pub(super) fn ink() -> (u8, u8, u8) {
+    (DARK.primary.r(), DARK.primary.g(), DARK.primary.b())
 }
 
-/// Draw `line` on the first row of `area`, clipped to its width: the kind word in its kind's
-/// ink, the text around it in `rest`. Example: ("阻塞", "  c84 …") in MUTED -> "阻塞" rose,
-/// "  c84 …" muted.
+/// Draw `line` on the first row of `area`, clipped to its width: the kind word in its ink, the
+/// text around it in `rest`. Example: ("问题", " 导出要不要 Excel？") in MUTED -> "问题" blue,
+/// the question muted.
 pub(super) fn draw_line(
     frame: &mut [RenderLine],
     area: TuiRect,
@@ -33,7 +25,7 @@ pub(super) fn draw_line(
     let mut x = area.x;
     for (text, fg) in [
         (&line.before, rest),
-        (&line.word, ink(line.kind)),
+        (&line.word, ink()),
         (&line.after, rest),
     ] {
         let room = usize::from(area.right().saturating_sub(x));

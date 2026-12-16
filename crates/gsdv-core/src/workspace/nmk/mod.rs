@@ -9,12 +9,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod audit;
+mod auto_accept;
 mod block;
 mod cancel;
 pub mod coord;
 mod dispatch;
-mod done;
-mod draft;
+pub mod doc_change;
 mod git_check;
 mod guard;
 mod lane;
@@ -59,7 +59,7 @@ pub struct SpecFacts {
     /// 读自规格检出的仓库：检出这次加载时所在的提交（加载任务单一负责）；派工时记成该 plan 的规格
     /// 快照（O-54）。例：`{"svc/a": "3f2a…"}`。
     pub spec_heads: Arc<BTreeMap<PathBuf, String>>,
-    /// 这次没能从规格分支读到最新内容的仓库与原因（加载任务单一负责）：等提交的 spec 回复与 done 据此
+    /// 这次没能从规格分支读到最新内容的仓库与原因（加载任务单一负责）：等提交的 spec 回复据此
     /// 说明原因、不再空等（`load_check`）。例：`{"svc/a": "规格检出同步失败：…"}`。
     pub unread: Arc<BTreeMap<PathBuf, String>>,
     /// 树里每个仓库的规格来源（加载任务单一负责）：没有的仓库这次加载还没有它的规格（例如 init 之前）。
@@ -108,17 +108,11 @@ pub enum RuntimeEvent {
     TerminalError(PathBuf, String, u128, String),
     /// The one-shot connect check of a launched generation is due: (workspace, node, generation).
     ConnectCheck(PathBuf, String, u128),
-    /// A spec command created a node, e.g. `orbit-deploy#a1b2/c3d4`; its reply waits until a
-    /// workflow load shows the node (O-56).
-    SpecCreated(Box<spec::SpecCreated>),
-    /// The spec command of an N the user has not typed into was checked against its spec
-    /// branch; the drain drafts it for the user's `done` or refuses it.
-    SpecDrafted(Box<spec::SpecDrafted>),
-    /// One step of a `done` that ran in the background (a spec commit, a development
-    /// submit's case check) finished; the next draft of that `done` runs.
-    DoneStep(Box<done::DoneStep>),
-    /// A loaded spec head was compared with a spec commit a `done` or a held spec reply waits
-    /// for (git ancestry): the waiter goes on only once the load has the commit.
+    /// A spec command committed, e.g. a new node `orbit-deploy#a1b2/c3d4` or an N's edit; its
+    /// reply waits until a workflow load has the commit (O-56).
+    SpecCommitted(Box<spec::SpecCommitted>),
+    /// A loaded spec head was compared with a spec commit a held spec reply waits for (git
+    /// ancestry): the reply goes out only once the load has the commit.
     LoadChecked(Box<load_check::LoadChecked>),
     /// A coalescing delay ended: hand this agent's mailbox over if it is idle.
     Flush(PathBuf, String),
@@ -172,8 +166,6 @@ pub enum RuntimeEvent {
         crate::nmk_model::LaneKey,
         crate::nmk_remote::Fetched,
     ),
-    /// The user clicked [Continue] on a block item: (workspace, change, item ID).
-    ContinueBlock(PathBuf, String, u64),
     /// The git check of a workspace finished: Ok, or the reason NMK pauses with.
     GitChecked(PathBuf, Result<(), String>),
     /// The on-demand look at lane heads and repositories' uncommitted paths.
@@ -182,13 +174,6 @@ pub enum RuntimeEvent {
     ResultChecked(Box<result::ResultCheck>),
     /// Finished reading the step requirements for a development submission.
     SubmitChecked(Box<spec::SubmitChecked>),
-    /// First provider user message after a local N submission.
-    DraftPrompt(
-        PathBuf,
-        String,
-        Option<chrono::DateTime<chrono::Utc>>,
-        String,
-    ),
     /// A plain agent's first provider user message after the user's Enter (Codex rollout).
     SpecPrompt(
         PathBuf,
@@ -196,8 +181,6 @@ pub enum RuntimeEvent {
         Option<chrono::DateTime<chrono::Utc>>,
         String,
     ),
-    /// The user clicked the discard control for a pending draft.
-    DiscardDraft(PathBuf, String, u64),
     /// Shared checkout audit of one N turn completed.
     Audited(PathBuf, String, crate::nmk_audit::Findings),
     /// A K portrait finished in the background (change, who asked, time taken, result).
@@ -400,10 +383,8 @@ impl WorkspaceRuntime {
             RuntimeEvent::ConnectCheck(path, id, generation) => {
                 self.nmk_connect_check(&path, &id, generation)
             }
-            RuntimeEvent::SpecCreated(created) => self.nmk_spec_created(*created),
-            RuntimeEvent::SpecDrafted(drafted) => self.nmk_spec_drafted(*drafted),
-            RuntimeEvent::DoneStep(step) => self.nmk_done_stepped(*step),
-            RuntimeEvent::LoadChecked(checked) => self.nmk_load_checked(*checked),
+            RuntimeEvent::SpecCommitted(committed) => self.nmk_spec_committed(*committed),
+            RuntimeEvent::LoadChecked(checked) => self.nmk_spec_reply_checked(*checked),
             RuntimeEvent::SessionProvider(path, id, generation, found, configured, reply) => {
                 if let Some(selection) =
                     self.nmk_session_provider(&path, &id, generation, found, configured)
@@ -448,21 +429,12 @@ impl WorkspaceRuntime {
             RuntimeEvent::RemoteFetched(path, key, fetched) => {
                 self.nmk_remote_fetched(&path, key, fetched)
             }
-            RuntimeEvent::ContinueBlock(path, change, id) => {
-                self.nmk_continue_clicked(&path, &change, id)
-            }
             RuntimeEvent::GitChecked(path, checked) => self.nmk_git_checked(&path, checked),
             RuntimeEvent::ReposProbed(path, probe) => self.nmk_repos_probed(&path, probe),
             RuntimeEvent::ResultChecked(check) => self.nmk_result_checked(*check),
             RuntimeEvent::SubmitChecked(check) => self.nmk_submit_checked(*check),
             RuntimeEvent::Audited(path, actor, findings) => {
                 self.nmk_audited(&path, &actor, findings)
-            }
-            RuntimeEvent::DiscardDraft(path, actor, id) => {
-                self.nmk_discard_clicked(&path, &actor, id)
-            }
-            RuntimeEvent::DraftPrompt(path, actor, time, prompt) => {
-                self.nmk_confirm_drafts(&path, &actor, time, &prompt)
             }
             RuntimeEvent::SpecPrompt(path, agent, time, prompt) => {
                 self.spec_agent_prompt(&path, &agent, time, &prompt)

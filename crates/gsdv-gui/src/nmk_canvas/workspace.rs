@@ -58,7 +58,7 @@ pub(super) fn row<'s>(
             None => title,
         };
         if node.questions > 0 {
-            ant::typography(ui, ant::TextKind::Warning, tr(view.language, "Decision"));
+            ant::typography(ui, ant::TextKind::Warning, tr(view.language, "Question"));
         }
         ant::context_menu(ui, &title, |ui| node_menu(ui, &node.id));
         ant::context_menu(ui, &open, |ui| node_menu(ui, &node.id));

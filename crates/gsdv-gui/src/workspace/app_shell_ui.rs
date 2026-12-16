@@ -385,13 +385,14 @@ impl GsdvGuiApp {
                         continue;
                     }
                     let active = index == self.ctl.active_workspace();
-                    let held = if workspace.nmk.mode.is_nmk() {
-                        gsdv_core::nmk_replies::block_count(&workspace.nmk)
+                    // Questions for the user after the name, e.g. "问题 2".
+                    let asked = if workspace.nmk.mode.is_nmk() {
+                        gsdv_core::nmk_replies::question_count(&workspace.nmk)
                     } else {
                         0
                     };
-                    let blocked = (held > 0).then(|| {
-                        format!("{} {held}", i18n::text(self.ctl.app_language, "Blocked"))
+                    let blocked = (asked > 0).then(|| {
+                        format!("{} {asked}", i18n::text(self.ctl.app_language, "Question"))
                     });
                     let response = if compact {
                         compact_workspace_rail_row(

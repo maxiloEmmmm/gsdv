@@ -345,7 +345,7 @@ impl WorkspaceRuntime {
                         .map(|entry| entry.manager.clone())
                         .unwrap_or_default();
                     let text = format!(
-                        "{change} plan {} {} Suite is held: {reason}\nThe user continues it from the pending list once the environment is fixed; nothing to do for you now.",
+                        "{change} plan {} {} Suite is held: {reason}\nIts N continues it once the environment is fixed; nothing to do for you now.",
                         run.plan,
                         purpose_name(run.purpose)
                     );

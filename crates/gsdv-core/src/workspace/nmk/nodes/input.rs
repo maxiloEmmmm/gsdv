@@ -28,7 +28,7 @@ impl NmkInput {
         }
     }
 
-    /// The prompt edits this input makes. Example: Reply("done") -> d,o,n,e,Enter.
+    /// The prompt edits this input makes. Example: Reply("ok") -> o,k,Enter.
     fn keys(&self) -> Vec<Key> {
         match self {
             Self::Keys(bytes) => nmk_keys::keys(bytes),
@@ -39,31 +39,6 @@ impl NmkInput {
                 keys
             }
         }
-    }
-}
-
-/// User input a node holds until it takes it, e.g. Enter pressed while Codex runs its startup
-/// `nmk connect` turn.
-pub(super) struct HeldInput {
-    /// What reaches the terminal.
-    input: NmkInput,
-    /// The user's own typing; false for the erasure of a `done` gsdv took itself (O-35).
-    typed: bool,
-}
-
-/// Backspace as the provider CLIs read it (DEL), used to erase a line gsdv took over.
-const ERASE: u8 = 0x7f;
-
-/// Keyboard bytes without their final submit key, e.g. `b"done\r"` -> `b"done"`,
-/// `b"\x1b[13u"` -> `b""` (kitty Enter).
-fn without_submit(bytes: &[u8]) -> &[u8] {
-    match bytes.last() {
-        Some(b'\r' | b'\n') => &bytes[..bytes.len() - 1],
-        Some(b'u') => bytes
-            .iter()
-            .rposition(|byte| *byte == 0x1b)
-            .map_or(bytes, |at| &bytes[..at]),
-        _ => bytes,
     }
 }
 
@@ -84,10 +59,9 @@ impl LiveNode {
     /// Hand held input to the terminal in arrival order: nothing until the CLI reads keys
     /// itself (it left canonical mode), then everything up to the first submit it does not
     /// take yet, so typing still shows in the prompt while the submit waits. An exited process
-    /// drops it. A typed Enter counts here, where it reaches the provider: idle, it opens a user
-    /// turn; during a turn the provider queues it for the next one.
-    /// Example: "hi" typed and Enter pressed during `nmk connect` -> "hi" written at once, Enter
-    /// at the end of that turn, and the turn it opens is the user's.
+    /// drops it. Input that reaches the provider is the user's: the turn about it is not a quiet
+    /// work turn (O-29). Example: "hi" typed and Enter pressed during `nmk connect` -> "hi"
+    /// written at once, Enter at the end of that turn.
     pub(super) fn release_input(&mut self) {
         let takes_submit = self.takes_submit();
         let Some(host) = self.host.as_mut() else {
@@ -105,34 +79,21 @@ impl LiveNode {
         } else {
             self.input
                 .iter()
-                .position(|held| held.input.keys().contains(&Key::Enter))
+                .position(|held| held.keys().contains(&Key::Enter))
                 .unwrap_or(self.input.len())
         };
-        for HeldInput { input, typed } in self.input.drain(..ready) {
-            if typed {
-                // New human input, not a provider replay, and not a quiet work turn (O-29).
-                self.turns_without_input = 0;
-                self.user_typed = true;
-                if input.keys().contains(&Key::Enter) {
-                    if self.busy {
-                        self.queued_enter_at = Some(Instant::now());
-                        self.queued_enter_wall = Some(chrono::Utc::now());
-                    } else {
-                        self.user_enter_at = Some(Instant::now());
-                    }
-                }
-            }
+        for input in self.input.drain(..ready) {
+            // New human input, not a provider replay, and not a quiet work turn (O-29).
+            self.turns_without_input = 0;
+            self.user_typed = true;
             input.write(host);
         }
     }
 }
 
 impl WorkspaceRuntime {
-    /// Observe and deliver user input in arrival order, e.g. a paste followed by Enter
-    /// reaches the same provider, and `done` + Enter confirms N's pending items: gsdv takes
-    /// that line itself, busy or not, and erases it from the prompt instead of submitting it
-    /// (O-35). Any line sent makes an N attended, e.g. "看看" + Enter -> its spec edits commit.
-    /// The node holds the input until it takes it ([`LiveNode::release_input`]).
+    /// Deliver user input in arrival order, e.g. a paste followed by Enter reaches the same
+    /// provider. The node holds the input until it takes it ([`LiveNode::release_input`]).
     pub(in crate::workspace::nmk) fn nmk_input(
         &mut self,
         path: &Path,
@@ -140,47 +101,13 @@ impl WorkspaceRuntime {
         kind: AgentKind,
         input: NmkInput,
     ) {
-        if !self
-            .nmk_view(path)
-            .and_then(|v| v.live.get(id))
-            .is_some_and(|n| n.kind == kind)
-        {
-            return;
-        }
-        let keys = input.keys();
-        let taken = self.nmk_observe_draft_keys(path, id, kind, &keys);
-        // A `done` gsdv runs itself: the typed characters are erased, nothing is submitted.
-        let held = match (taken, input) {
-            (Some(erase), NmkInput::Keys(bytes)) => {
-                let mut kept = without_submit(&bytes).to_vec();
-                kept.extend(std::iter::repeat_n(ERASE, erase));
-                Some(HeldInput {
-                    input: NmkInput::Keys(kept),
-                    typed: false,
-                })
-            }
-            (Some(_), NmkInput::Reply(_)) => None,
-            (_, input) => Some(HeldInput {
-                input,
-                typed: taken.is_none(),
-            }),
-        };
-        // The user sent this N a line (a message, a quick reply, `done`): its turns act for the
-        // user from now on. Keys without Enter (typing, scrolling, Esc) send nothing yet.
-        if keys.contains(&Key::Enter)
-            && let Some(index) = self.slot_index_by_path(path)
-        {
-            self.nmk_attend(index, id);
-        }
         if let Some(live) = self
             .nmk_view_mut(path)
             .and_then(|view| view.live.get_mut(id))
+            .filter(|live| live.kind == kind)
         {
-            live.input.extend(held);
+            live.input.push(input);
             live.release_input();
-        }
-        if taken.is_some() {
-            self.nmk_confirm_drafts(path, id, None, super::super::draft::CONFIRM_WORD);
         }
     }
 }

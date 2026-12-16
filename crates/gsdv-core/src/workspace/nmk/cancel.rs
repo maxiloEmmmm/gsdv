@@ -3,13 +3,13 @@
 //! paths that already own each piece: the K working on it is told to stop and moves on to its
 //! next queued assignment (or its tree is released through the remove path), its decisions'
 //! withdrawals reach their Ns and release their waiters, every wait on the change counts as
-//! done with 「cN 已取消」, drafts about it leave every N's list, the trial trees drop its
-//! delivery, and M gets one note listing it all. No git ref is deleted.
+//! done with 「cN 已取消」, the trial trees drop its delivery, and M gets one note listing it
+//! all. No git ref is deleted.
 use super::*;
 use crate::nmk_block::WaitTarget;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_mailbox::{MailEntry, Question};
-use crate::nmk_model::{NmkDecisionKind, NmkState};
+use crate::nmk_model::NmkState;
 use crate::nmk_socket::Reply;
 use serde_json::json;
 
@@ -38,9 +38,8 @@ fn waiters(state: &NmkState, change_id: &str, targets: &[WaitTarget]) -> Vec<Str
 }
 
 impl WorkspaceRuntime {
-    /// The change's source N cancels it (attended; an unattended N's cancel is a draft that
-    /// `done` runs here). Refused for anyone else, a landed or cancelled change, or a landing
-    /// being squashed right now.
+    /// The change's source N cancels it. Refused for anyone else, a landed or cancelled change,
+    /// or a landing being squashed right now.
     /// Example: n-a cancels c22 while k3 works on it and c23 waits in k3's queue -> k3 hears
     /// "c22 已取消：…，停止这项工作" and gets c23; d5 withdrawn; k5's `depend c22` released with
     /// 「c22 已取消：…」; m1 gets one [NMK cancel] note -> {"change_id":"c22","cancelled":{…},…}.
@@ -67,7 +66,13 @@ impl WorkspaceRuntime {
             ));
         }
         let manager = change.manager.clone();
-        let what = crate::nmk_draft::first_line(&change.text).to_owned();
+        let what = change
+            .text
+            .trim()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
         let reason = reason.trim().to_owned();
         // The outcome every waiter reads, e.g. "c22 已取消：不做了".
         let why = format!(
@@ -101,7 +106,6 @@ impl WorkspaceRuntime {
         );
         self.mark_workspace_store_dirty();
         self.mark_nmk_topology_dirty(index);
-        let drafts = self.nmk_drop_change_drafts(index, change_id);
         let workers = self.nmk_cancel_workers(index, change_id, &reason, &dropped.working, &trees);
         // Every wait on the change is done, with the cancellation as its outcome; first, so a
         // hold that waited for the change reads that rather than a withdrawal of its decision.
@@ -109,7 +113,8 @@ impl WorkspaceRuntime {
         // Its decisions' withdrawals reach their Ns and release whatever waited for them.
         for id in &dropped.withdrawn {
             let decision = &self.slots[index].data.nmk.decisions[id];
-            if decision.kind != NmkDecisionKind::LocalQuestion {
+            // The N's own question to the user needs no note to that N.
+            if !decision.manager.is_empty() {
                 let to = decision.source_n.clone();
                 self.nmk_notify(
                     index,
@@ -130,14 +135,14 @@ impl WorkspaceRuntime {
             json!({"change": change_id, "by": actor, "reason": reason, "working": dropped.working,
                 "workers": workers, "withdrawn": dropped.withdrawn, "released": released,
                 "review": dropped.review, "landing": dropped.landing, "suite": dropped.suite,
-                "holds": dropped.holds, "awaited": dropped.awaited, "drafts": drafts}),
+                "holds": dropped.holds, "awaited": dropped.awaited}),
         );
         // The trial trees drop its delivery; a freed slot may go to a queued K.
         self.nmk_run_merge(index);
         self.nmk_drain_worktree_queue(index);
         self.nmk_prepare_soon(index);
         let note = cancel_note(
-            change_id, &what, actor, &reason, &dropped, &workers, &released, &drafts,
+            change_id, &what, actor, &reason, &dropped, &workers, &released,
         );
         // A change cancelled while it waited for its intent never had an M to tell.
         if !manager.is_empty() {
@@ -148,8 +153,8 @@ impl WorkspaceRuntime {
             .clone();
         Ok(
             json!({"change_id": change_id, "cancelled": cancelled, "workers": workers,
-            "withdrawn": dropped.withdrawn, "released": released, "drafts": drafts,
-            "next": format!("{change_id} is cancelled for good: its branch and commits stay, its step stays unticked and the spec is unchanged. Tell the user what was released. When the user wants the step done another way, submit a new change.")}),
+            "withdrawn": dropped.withdrawn, "released": released,
+            "next": format!("{change_id} is cancelled for good: its branch and commits stay, its step stays unticked and the spec is unchanged. When the step is to be done another way, submit a new change.")}),
         )
     }
 
@@ -226,35 +231,12 @@ impl WorkspaceRuntime {
         }
         lines
     }
-
-    /// Drop every N's drafts about a cancelled change (its review, amend or cancel, answers or
-    /// waits of its decisions, waits for it); returns their lines. Example: n-a's `amend c22`
-    /// -> ["n-a: 修订 c22：…"].
-    fn nmk_drop_change_drafts(&mut self, index: usize, change_id: &str) -> Vec<String> {
-        let mut drafts = std::mem::take(&mut self.slots[index].data.nmk.drafts);
-        let state = &self.slots[index].data.nmk;
-        let nodes = self.nmk_requirements(index);
-        let mut dropped = Vec::new();
-        drafts.retain(|n, rows| {
-            rows.retain(|draft| {
-                let about = draft.action.about_change(change_id, state);
-                if about {
-                    dropped.push(format!("{n}: {}", draft.summary(state, nodes)));
-                }
-                !about
-            });
-            !rows.is_empty()
-        });
-        self.slots[index].data.nmk.drafts = drafts;
-        dropped
-    }
 }
 
 /// M's one note about a cancelled change: who cancelled it and why, what happened to each K,
 /// what was withdrawn, released and dropped, and what M must not do now.
 /// Example: c22 by n-a, k3 → c23, d5 withdrawn, c24 k5 released -> "[NMK cancel] c22（批量下载）
 /// 已由它的 N（n-a）取消：不做了\n- K：k3 → c23\n- 撤回：d5（c22 已取消）\n- 放行等待它的：c24 k5\n…".
-#[allow(clippy::too_many_arguments)]
 fn cancel_note(
     change_id: &str,
     what: &str,
@@ -263,7 +245,6 @@ fn cancel_note(
     dropped: &crate::nmk_cancel::Dropped,
     workers: &[String],
     released: &[String],
-    drafts: &[String],
 ) -> String {
     let mut lines = vec![format!(
         "[NMK cancel] {change_id}（{what}）已由它的 N（{by}）取消：{reason}"
@@ -296,9 +277,6 @@ fn cancel_note(
     }
     if !dropped.holds.is_empty() {
         gone.push(format!("阻塞项 {}", dropped.holds.join("；")));
-    }
-    if !drafts.is_empty() {
-        gone.push(format!("待发出 {}", drafts.join("；")));
     }
     if !gone.is_empty() {
         lines.push(format!("- 移出：{}", gone.join("、")));

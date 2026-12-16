@@ -217,8 +217,6 @@ pub enum NmkCanvasAction {
     ResumeEnvironment(String),
     /// The user pauses the whole workspace from a node menu.
     PauseWorkspace,
-    /// The user continues a block item in the pending list: (change, item ID).
-    Continue(String, u64),
     /// Read one Step in the work pane, e.g. clicking its title; None returns to workers.
     PreviewStep(Option<String>),
     /// Send the clicked Step a user request to submit development.
@@ -255,26 +253,20 @@ pub struct Node {
     pub branch: bool,
     /// All checkboxes in this requirement are checked.
     pub completed: bool,
-    /// Pending user decisions addressed to this row.
+    /// Questions for the user from this row's N.
     pub questions: usize,
-    /// Pending delivery reviews addressed to this row.
-    pub reviews: usize,
     /// Changes with a block item on this row or below it, e.g. "c84, c90" on their task.
     pub blocked: String,
     /// The block items behind `blocked`, one label per line, for a tooltip.
     pub block_reasons: String,
     /// This Step's landing Suite is running.
     pub rechecking: bool,
-    /// Decisions on descendants, surfaced by the column browser on unopened branches.
+    /// Questions of descendants, surfaced by the column browser on unopened branches.
     pub descendant_questions: usize,
-    /// Reviews on descendants, surfaced by the column browser on unopened branches.
-    pub descendant_reviews: usize,
-    /// Pending items hidden under this collapsed requirement.
+    /// Questions hidden under this collapsed requirement.
     pub hidden: usize,
     /// Coordination badge of a node with direct parts, e.g. 协同 1/2 · 阻塞 1.
     pub coord: Option<Coord>,
-    /// A handoff to this node awaits the user's `done` in its N (「交接」).
-    pub handoff: bool,
     /// A step whose N holds an unused development submit permission (「已授权 · 待提交」, O-46).
     pub granted: bool,
     /// A repository row whose default (spec) branch is unknown: no `目标分支：` in its root.md
@@ -317,17 +309,10 @@ fn graph(
     let coord_index = Index::new(state, requirements, &facts.graph);
     let mut nodes: Vec<Node> = Vec::new();
     let mut workspace_row = None;
-    // Question and review badges count the awaiting items of each N.
+    // Question badges count each N's questions for the user.
     let mut questions = BTreeMap::<&str, usize>::new();
-    let mut reviews = BTreeMap::<&str, usize>::new();
-    for (source, item) in crate::nmk_replies::awaiting_user(state) {
-        match item.kind() {
-            crate::nmk_replies::AwaitingKind::Decision => {
-                *questions.entry(source).or_default() += 1
-            }
-            crate::nmk_replies::AwaitingKind::Review => *reviews.entry(source).or_default() += 1,
-            _ => {}
-        }
+    for (source, _, _) in crate::nmk_replies::questions(state) {
+        *questions.entry(source).or_default() += 1;
     }
     let mut assignments = BTreeMap::<&str, &str>::new();
     for change in state.changes.values() {
@@ -363,13 +348,12 @@ fn graph(
             continue;
         }
         let own_questions = questions.get(id).copied().unwrap_or_default();
-        let own_reviews = reviews.get(id).copied().unwrap_or_default();
         if let Some(&ancestor) = requirement
             .parent
             .as_deref()
             .and_then(|parent| hidden_under.get(parent))
         {
-            nodes[ancestor].hidden += own_reviews + own_questions;
+            nodes[ancestor].hidden += own_questions;
             hidden_under.insert(id, ancestor);
             continue;
         }
@@ -426,11 +410,9 @@ fn graph(
             completed: requirement.completed,
             rechecking: rechecking.contains(id),
             questions: own_questions,
-            reviews: own_reviews,
             blocked,
             block_reasons,
             descendant_questions: 0,
-            descendant_reviews: 0,
             hidden: 0,
             coord: matches!(
                 requirement.kind,
@@ -438,7 +420,6 @@ fn graph(
             )
             .then(|| coord_index.coord(id))
             .flatten(),
-            handoff: state.handoffs.get(id).is_some_and(|list| !list.is_empty()),
             granted: state.submit_grant(id).is_some(),
             branch_unknown: requirement.kind == WorkflowAgentTargetKind::Repo
                 && facts.loaded
@@ -453,9 +434,7 @@ fn graph(
         for child in demands.clone().rev() {
             if let Some(parent) = nodes[child].parent {
                 let questions = nodes[child].questions + nodes[child].descendant_questions;
-                let reviews = nodes[child].reviews + nodes[child].descendant_reviews;
                 nodes[parent].descendant_questions += questions;
-                nodes[parent].descendant_reviews += reviews;
             }
         }
     }
@@ -535,14 +514,11 @@ fn agent_node(id: &str, label: String, description: String, manager: String) -> 
         completed: false,
         rechecking: false,
         questions: 0,
-        reviews: 0,
         blocked: String::new(),
         block_reasons: String::new(),
         descendant_questions: 0,
-        descendant_reviews: 0,
         hidden: 0,
         coord: None,
-        handoff: false,
         granted: false,
         branch_unknown: false,
     }

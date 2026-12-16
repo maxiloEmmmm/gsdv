@@ -1,11 +1,11 @@
 //! `gsdv nmk request NODE TEXT`: an N whose step needs a change in a document it does not own
 //! (usually the project or task contract above it) asks that document's N instead of writing
 //! it (O-14, single owner). The request is a decision of the owner N, delivered at once or in
-//! its first digest once opened; the owner settles it with the user, edits and `notify`s, then
-//! `answer`s, and the answer goes back to the requester (also when it was offline).
+//! its first digest once started; the owner decides it within the intent, edits and `notify`s,
+//! then `answer`s, and the answer goes back to the requester (also when it was offline).
 //! Addressed to the workspace N `n-ws` (no document of its own), the request is a proposal:
-//! a node to create or cross-repository work to coordinate; it confirms with the user, creates
-//! and hands the node over, then answers the same way.
+//! a node to create or cross-repository work to coordinate; it creates and hands the node
+//! over, then answers the same way.
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_model::{NmkRole, WORKSPACE_N};
@@ -38,15 +38,15 @@ impl WorkspaceRuntime {
         let mut reply = self.notify_nmk_decision(index, actor, &id);
         reply["running"] = json!(running);
         reply["next"] = json!(if target == WORKSPACE_N {
-            "已交给工作区 N，等用户在那边确认、建好后答复会回到你这里。结束本轮，不要自己建。"
+            "已交给工作区 N，建好后答复会回到你这里。结束本轮，不要自己建。"
         } else {
-            "已作为对方 N 的待确认项；对方和用户确认、改好文档后答复会回到你这里。结束本轮，不要自己改它的文档。"
+            "已进对方 N 的信箱；对方改好文档后答复会回到你这里。结束本轮，不要自己改它的文档。"
         });
         Ok(reply)
     }
 
     /// The N a request of `actor` goes to, with the command's checks (a node's N asking
-    /// another node); also the check of an unattended N's request draft.
+    /// another node).
     /// Example: step N, "orbit-api#cmyr" -> Ok("n-…-cmyr"); its own step ID -> Err.
     pub(in crate::workspace::nmk) fn nmk_request_target(
         &self,

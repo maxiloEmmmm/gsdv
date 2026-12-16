@@ -1,8 +1,9 @@
-//! Has the installed workflow load read a spec commit? One answer for every waiter — a held
-//! reply of a creating spec command (O-56) and a running `done` (its spec drafts): the
-//! repository's loaded spec head decides, never a count of loads. The commit's own refresh
-//! always starts or queues a load after it, so a waiter that sees an older head only waits
-//! for that load; a load that could not read the repository stops the waiter with its reason.
+//! Has the installed workflow load read a spec commit? The held reply of a spec command waits
+//! for it (O-56: the next command finds the node it created, and an `amend` right after a
+//! `spec edit` snapshots the new text): the repository's loaded spec head decides, never a
+//! count of loads. The commit's own refresh always starts or queues a load after it, so a
+//! reply that sees an older head only waits for that load; a load that could not read the
+//! repository answers with its reason.
 use super::*;
 
 /// What the installed load says about one spec commit, before any git.
@@ -50,17 +51,6 @@ pub enum LoadVerdict {
     Rewritten,
 }
 
-impl LoadVerdict {
-    /// The name the journal writes. Example: Older -> "older".
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::Has => "has",
-            Self::Older => "older",
-            Self::Rewritten => "rewritten",
-        }
-    }
-}
-
 /// Where loaded head `head` of `repo` stands to `commit`: one git ancestry check each way.
 /// Example: (repo, c2, c3 child of c2) -> Has; (repo, c2, c1 parent of c2) -> Older.
 async fn load_verdict(repo: &Path, commit: &str, head: &str) -> Result<LoadVerdict, String> {
@@ -86,22 +76,11 @@ async fn load_verdict(repo: &Path, commit: &str, head: &str) -> Result<LoadVerdi
     Ok(LoadVerdict::Rewritten)
 }
 
-/// Who waits for a commit to be loaded.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoadWaiter {
-    /// The `done` of this N, e.g. "n-ws".
-    Done(String),
-    /// The held reply of the creating spec command whose node has this graph ID.
-    Reply(String),
-}
-
 /// The git check of a loaded head against a waited-for commit finished.
 pub struct LoadChecked {
-    /// Workspace of the waiter.
+    /// Workspace of the held reply.
     pub(super) workspace: PathBuf,
-    /// The waiter.
-    pub(super) waiter: LoadWaiter,
-    /// The spec commit.
+    /// The spec commit the reply waits for.
     pub(super) commit: String,
     /// The loaded head it was compared with.
     pub(super) head: String,
@@ -111,16 +90,9 @@ pub struct LoadChecked {
 
 impl WorkspaceRuntime {
     /// Compare loaded head `head` of `repo` (workspace-relative) with `commit` in the
-    /// background; the answer comes back as [`RuntimeEvent::LoadChecked`] for `waiter`.
-    /// Example: (n-ws's done, "svc/a", c2, c1) -> later LoadChecked{verdict: Older}.
-    pub(super) fn nmk_check_load(
-        &self,
-        index: usize,
-        waiter: LoadWaiter,
-        repo: &Path,
-        commit: String,
-        head: String,
-    ) {
+    /// background; the answer comes back as [`RuntimeEvent::LoadChecked`].
+    /// Example: ("svc/a", c2, c1) -> later LoadChecked{verdict: Older}.
+    pub(super) fn nmk_check_load(&self, index: usize, repo: &Path, commit: String, head: String) {
         let tx = self.app_event_tx.clone();
         let workspace = self.slots[index].data.path.clone();
         let absolute = self.nmk_repo_path(index, repo);
@@ -128,19 +100,10 @@ impl WorkspaceRuntime {
             let verdict = load_verdict(&absolute, &commit, &head).await;
             (tx)(RuntimeEvent::LoadChecked(Box::new(LoadChecked {
                 workspace,
-                waiter,
                 commit,
                 head,
                 verdict,
             })));
         });
-    }
-
-    /// Hand a finished load check to its waiter. Example: Reply("a#wehg") -> the held reply.
-    pub(super) fn nmk_load_checked(&mut self, checked: LoadChecked) {
-        match &checked.waiter {
-            LoadWaiter::Done(_) => self.nmk_done_load_checked(checked),
-            LoadWaiter::Reply(_) => self.nmk_spec_reply_checked(checked),
-        }
     }
 }

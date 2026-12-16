@@ -139,7 +139,7 @@ impl WorkspaceRuntime {
     }
 
     /// The reply of a submit held for its intent: no M, where the intent goes, what waits there,
-    /// and what to tell the user. Example: c8 under shop-web#p003 -> {"change_id":"c8",
+    /// and how it goes on. Example: c8 under shop-web#p003 -> {"change_id":"c8",
     /// "manager":null, "held":{"anchor":"shop-web#p003","n":"n-…-p003","waiting":["c8"]}, …}.
     pub(super) fn nmk_held_reply(
         &self,
@@ -152,7 +152,7 @@ impl WorkspaceRuntime {
         let state = &self.slots[index].data.nmk;
         let waiting = crate::nmk_digest::intent_waiting(state, anchor);
         let place = if n == actor {
-            "就在你这里（你的待确认项）".to_owned()
+            "就在你这里（你的信箱）".to_owned()
         } else {
             let path = self
                 .nmk_requirement(index, n)
@@ -160,7 +160,7 @@ impl WorkspaceRuntime {
             format!("在 {path}（{n}）的 N 那里")
         };
         let next = format!(
-            "{change_id} 没有意图，gsdv 没有把它交给任何 M。{anchor} 下所有没有意图的变更合成一条待确认项「{}」，{place}：在那里和用户商定意图 ID，起草 `spec edit` 在 {anchor} 的正文加一行 `意图：<id>`；用户 done、规格加载后 gsdv 把它们一起交给该意图的 M，到时你会收到通知。告诉用户这一点；这一项没有 [继续]，done 不放行它，你这里不用做别的（之后的 amend 会随它一起交给 M）。",
+            "{change_id} 没有意图，gsdv 没有把它交给任何 M。{anchor} 下所有没有意图的变更合成一条信箱项「{}」，{place}：那个 N 按项目自己起一个意图 ID，用 `spec edit --why` 在 {anchor} 的正文加一行 `意图：<id>`；规格加载后 gsdv 把它们一起交给该意图的 M，到时你会收到通知。你这里不用做别的（之后的 amend 会随它一起交给 M）。",
             crate::nmk_digest::intent_line(state, anchor)
         );
         json!({"change_id": change_id, "manager": Value::Null, "source_n": actor,

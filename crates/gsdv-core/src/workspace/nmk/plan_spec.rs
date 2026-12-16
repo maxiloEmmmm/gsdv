@@ -329,15 +329,13 @@ impl WorkspaceRuntime {
             ("文档里除这些答复之外的改动不会到 K", "它们")
         };
         let amend = if change.source_n == node.id {
-            format!(
-                "要 K 按{it}做，和用户确认后发 `gsdv nmk amend {id} TEXT`（开启新 plan，新 plan 带新快照）"
-            )
+            format!("要 K 按{it}做就发 `gsdv nmk amend {id} TEXT`（开启新 plan，新 plan 带新快照）")
         } else {
             let owner = self
                 .nmk_requirement(index, &change.source_n)
                 .map_or(change.source_n.as_str(), |owner| owner.path.as_str());
             format!(
-                "要 K 按{it}做，告诉 {id} 的 N（{owner}，`gsdv nmk notify`），由它和用户确认后发 `gsdv nmk amend {id} TEXT`（开启新 plan，新 plan 带新快照）"
+                "要 K 按{it}做，告诉 {id} 的 N（{owner}，`gsdv nmk notify`），由它发 `gsdv nmk amend {id} TEXT`（开启新 plan，新 plan 带新快照）"
             )
         };
         note.push_str(&format!("；{others}；{amend}"));

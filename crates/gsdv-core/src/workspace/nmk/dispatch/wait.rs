@@ -1,19 +1,19 @@
 //! Waits on items that cannot say "I am waiting for something else" by themselves: an N's
 //! pending decision (`depend ID... --decision dX`) and gsdv's own holds on a change (`block
 //! CHANGE --hold suite|land|ready[:K] --wait ID...`). Both share the targets and the done
-//! rule of held work (`depend`, `block --wait`): while one target is open the item is not
-//! awaiting the user; when the last one is done the decision comes back to the user's list
-//! with the outcomes, and gsdv redoes its held action once. Every way of attaching waits goes
+//! rule of held work (`depend`, `block --wait`): while one target is open the item is not in
+//! the N's inbox; when the last one is done the decision comes back to the inbox with the
+//! outcomes, and gsdv redoes its held action once. Every way of attaching waits goes
 //! through [`wait_targets`] / [`cycle_refusal`]: one wait graph, one cycle check.
 use super::*;
 use crate::nmk_block::{BlockedAction, NmkBlock};
 use crate::nmk_model::{NmkRole, NmkState};
 
-/// How an N keeps a decision out of the user's list, for refusals of `depend --decision`.
-const DECISION_HOW: &str = "Usage: `gsdv nmk depend ID... --decision dX` where dX is a pending decision addressed to you and each ID an open change cN or a pending decision dN it can only be answered after (e.g. a request you forwarded). gsdv brings dX back to the user's list, with the outcomes, once all of them landed or were answered or withdrawn.";
+/// How an N keeps a decision out of its inbox, for refusals of `depend --decision`.
+const DECISION_HOW: &str = "Usage: `gsdv nmk depend ID... --decision dX` where dX is a pending decision addressed to you and each ID an open change cN or a pending decision dN it can only be answered after (e.g. your question to the user, or a request you forwarded). gsdv brings dX back to your inbox, with the outcomes, once all of them landed or were answered or withdrawn.";
 
 /// How M attaches waits to gsdv's own hold, for refusals of `block --hold`.
-const HOLD_HOW: &str = "Usage: `gsdv nmk block CHANGE --hold suite|land|ready[:K] --wait ID...` on a hold gsdv made on your change (a held Suite run, a held landing, a K that did not connect), each ID an open change cN or a pending decision dN it can only clear after. gsdv redoes the held action once when all are done; held again it goes to the user with the new reason.";
+const HOLD_HOW: &str = "Usage: `gsdv nmk block CHANGE --hold suite|land|ready[:K] --wait ID...` on a hold gsdv made on your change (a held Suite run, a held landing, a K that did not connect), each ID an open change cN or a pending decision dN it can only clear after. gsdv redoes the held action once when all are done; held again it goes back to the N's inbox with the new reason.";
 
 /// The targets `ids` name for `item` (a decision, or the change of a hold), each an open change
 /// or a pending decision, repeats dropped, closing no cycle ([`cycle_refusal`]); anything else
@@ -143,8 +143,7 @@ fn held_action<'a>(
 
 /// The targets N `actor` may make decision `decision_id` wait for (`depend ID... --decision
 /// dX`), with every check of the command: the caller is the N it is addressed to, it is still
-/// pending, and each ID passes [`wait_targets`]. Also checks an unattended N's draft when it is
-/// drafted. Example: (n-a, d40 to n-a, ["d46"]) -> Ok([Decision("d46")]); (n-b, d40 to n-a, _)
+/// pending, and each ID passes [`wait_targets`]. Example: (n-a, d40 to n-a, ["d46"]) -> Ok([Decision("d46")]); (n-b, d40 to n-a, _)
 /// -> Err("--decision d40: it is addressed to n-a …").
 pub(in crate::workspace::nmk) fn decision_wait_targets(
     state: &NmkState,
@@ -178,11 +177,10 @@ pub(in crate::workspace::nmk) fn decision_wait_targets(
 }
 
 impl WorkspaceRuntime {
-    /// N `actor` keeps decision `decision_id`, addressed to it, out of the user's list until
-    /// every one of `ids` is done (`depend ID... --decision dX`); a repeat replaces the waits.
-    /// An attended N runs it at once; an unattended N's is a draft that `done` runs here.
+    /// N `actor` keeps decision `decision_id`, addressed to it, out of its inbox until every
+    /// one of `ids` is done (`depend ID... --decision dX`); a repeat replaces the waits.
     /// Example: n-a forwarded d40 to n-ws as d46, `depend d46 --decision d40` -> d40 leaves
-    /// n-a's reply list, {"waiting": "d40 等 d46 答复", …}; d46 answered -> d40 is back.
+    /// n-a's inbox, {"waiting": "d40 等 d46 答复", …}; d46 answered -> d40 is back.
     pub(in crate::workspace::nmk) fn nmk_depend_decision(
         &mut self,
         index: usize,
@@ -205,12 +203,12 @@ impl WorkspaceRuntime {
         );
         Ok(
             json!({"decision_id": decision_id, "waits_for": targets, "waiting": waiting,
-            "next": format!("{decision_id} is not in the user's pending list now and starts no N. It comes back there, and to you with the outcomes, once {}. Tell the user it waits for that.", wait_event(&targets))}),
+            "next": format!("{decision_id} is out of your inbox now and starts no N. It comes back to you with the outcomes once {}.", wait_event(&targets))}),
         )
     }
 
     /// M `actor` makes gsdv's own hold on its change (`hold`: suite, land, ready[:K]) wait for
-    /// `ids` (`block CHANGE --hold … --wait ID...`): it leaves the change's N pending list until
+    /// `ids` (`block CHANGE --hold … --wait ID...`): it leaves the change's N inbox until
     /// all are done, then gsdv redoes the held action once; a repeat replaces the waits.
     /// Example: m1 `block c12 --hold suite --wait c2` -> {"held": "suite", "waits_for":
     /// [{"change": "c2"}], …}; c2 lands -> c12's Suite runs again by itself.
@@ -233,7 +231,7 @@ impl WorkspaceRuntime {
             change_id,
             action.clone(),
             &reason,
-            super::super::block::HoldWait::Set(targets.clone(), false),
+            super::super::block::HoldWait::Set(targets.clone()),
         );
         let state = &self.slots[index].data.nmk;
         let label = state
@@ -244,7 +242,7 @@ impl WorkspaceRuntime {
             .unwrap_or_default();
         Ok(
             json!({"change_id": change_id, "held": hold, "waits_for": targets, "label": label,
-            "next": format!("It is not in the change's N pending list now. gsdv redoes the held action once {}; held again, it goes back to the user with the new reason.", wait_event(&targets))}),
+            "next": format!("It is not in the change's N inbox now. gsdv redoes the held action once {}; held again, it goes back to the N's inbox with the new reason.", wait_event(&targets))}),
         )
     }
 }

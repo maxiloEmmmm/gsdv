@@ -94,12 +94,12 @@ impl MailEntry {
         }
     }
 
-    /// Tell a step's N about its one-time development submit permission (O-46); one entry per
-    /// grant, so the same grant is delivered once (online, or in its startup backlog).
-    /// Example: grant by n-…-ner8 at 01:43:33 -> "用户指令：提交开发（来源 n-…-ner8，…）…".
+    /// Tell a step's N its step was started (O-46): submit development now; one entry per start,
+    /// so it is delivered once (online, or in its startup backlog).
+    /// Example: started by n-…-ner8 at 01:43:33 -> "开工：提交开发（来源 n-…-ner8，…）…".
     pub fn development_request(step: &str, grant: &crate::nmk_model::NmkSubmitGrant) -> Self {
         let text = format!(
-            "用户指令：提交开发（来源 {}，{}）。gsdv 已为本 step 记下一次提交授权，之后任意一轮 `gsdv nmk submit development TEXT` 都有效，用掉即止。读本 step 的规格，用工作范围作 TEXT 提交。",
+            "开工：提交开发（来源 {}，{}）。读本 step 的规格，用工作范围作 TEXT 运行 `gsdv nmk submit development TEXT`。",
             grant.by,
             crate::file_sink::local_stamp(grant.at)
         );
@@ -110,13 +110,12 @@ impl MailEntry {
         }
     }
 
-    /// Tell a step's N that its development submit permission was withdrawn (O-51), so an
-    /// earlier 「任意一轮都有效」 no longer holds; one entry per withdrawal, delivered once
-    /// (online, or first thing when its session is resumed).
-    /// Example: user Stop at 18:24:20 -> "[提交授权已作废] 你之前收到的提交授权…".
+    /// Tell a step's N that its start was withdrawn before it submitted (O-51); one entry per
+    /// withdrawal, delivered once (online, or first thing when its session is resumed).
+    /// Example: user Stop at 18:24:20 -> "[开工已撤回] 你之前收到的开工…".
     pub fn submit_revoked(step: &str, revocation: &crate::nmk_model::NmkSubmitRevocation) -> Self {
         let text = format!(
-            "[提交授权已作废] 你之前收到的提交授权（来源 {}，{}）已于 {} 作废：{}。之前「任意一轮 submit development 都有效」的指令不再成立。提交开发前先和用户确认：交接与待办里的事项（例如还没定的规格）讲给用户，由用户在本对话里决定是否、何时提交。",
+            "[开工已撤回] 你之前收到的开工（来源 {}，{}）已于 {} 撤回：{}。不要按那条开工提交；文档定好、意图内需要时再自己提交。",
             revocation.grant.by,
             crate::file_sink::local_stamp(revocation.grant.at),
             crate::file_sink::local_stamp(revocation.at),
