@@ -474,6 +474,9 @@ impl WorkspaceRuntime {
                 decision_id,
                 reason,
             } => self.nmk_withdraw(index, actor, &decision_id, &reason),
+            Command::Cancel { change_id, reason } => {
+                self.nmk_cancel(index, actor, &change_id, &reason)
+            }
             Command::Await { change_id } => self.nmk_await(index, actor, &change_id),
             Command::Block {
                 change_id,

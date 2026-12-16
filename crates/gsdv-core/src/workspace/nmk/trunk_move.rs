@@ -56,7 +56,11 @@ impl WorkspaceRuntime {
         let affected: Vec<(String, String, u64, String, Stage)> = state
             .changes
             .iter()
-            .filter(|(_, change)| change.base.as_ref() == Some(lane) && change.landed_at.is_none())
+            .filter(|(_, change)| {
+                change.base.as_ref() == Some(lane)
+                    && change.landed_at.is_none()
+                    && change.cancelled.is_none()
+            })
             .flat_map(|(id, change)| {
                 let plan = change.plan_round();
                 change.workers.iter().filter_map(move |worker| {

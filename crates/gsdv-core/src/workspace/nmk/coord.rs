@@ -458,10 +458,10 @@ impl<'a> Index<'a> {
     }
 }
 
-/// Whether a change is still in flight: not accepted, or accepted and not landed yet.
-/// Example: c4 accepted and in the land queue -> true.
+/// Whether a change is still in flight: open (neither accepted nor cancelled), or accepted and
+/// not landed yet. Example: c4 accepted and in the land queue -> true; c22 cancelled -> false.
 pub fn open_change(state: &NmkState, id: &str, change: &NmkChange) -> bool {
-    !change.accepted() || state.landing(id)
+    change.open() || state.landing(id)
 }
 
 /// Phase of an open change from the ledger alone. Example: pending review -> Review.

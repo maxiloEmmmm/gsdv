@@ -7,7 +7,7 @@ module NmkForUser
   module_function
 
   # Commands that draft (always, or while the user has not typed to the N).
-  DRAFTING = %w[answer accept return amend spec request notify handoff withdraw start-steps submit discard depend].freeze
+  DRAFTING = %w[answer accept return amend spec request notify handoff withdraw start-steps submit discard depend cancel].freeze
 
   # The default line: the command and its first argument, short and on one line.
   # Example: text(['answer', 'd6', '…']) -> "E2E answer d6".

@@ -37,7 +37,7 @@ pub fn worker_free(state: &NmkState, worker: &str) -> bool {
 pub fn awaiting_verdict(state: &NmkState, worker: &str) -> bool {
     state.changes.values().any(|change| {
         let current = change.current_workers();
-        !change.accepted()
+        change.open()
             && change.results.contains_key(worker)
             && current.contains(&worker)
             && (change.pending_review().is_some()
@@ -65,7 +65,7 @@ pub fn workers_with_open_work(state: &NmkState) -> Vec<&str> {
 /// event reaches its mailbox). Example: only accepted changes -> false.
 pub fn manager_has_open_work(state: &NmkState, manager: &str) -> bool {
     state.changes.values().any(|change| {
-        change.manager == manager && !change.accepted() && change.pending_review().is_none()
+        change.manager == manager && change.open() && change.pending_review().is_none()
     }) || state
         .manager_questions
         .values()
@@ -75,7 +75,7 @@ pub fn manager_has_open_work(state: &NmkState, manager: &str) -> bool {
 /// Whether a stored ledger holds work the runtime picks up after a restart: an unaccepted
 /// change or an accepted one still waiting to land. Example: a fresh ledger -> false.
 pub fn ledger_in_flight(state: &NmkState) -> bool {
-    !state.land_queue.is_empty() || state.changes.values().any(|change| !change.accepted())
+    !state.land_queue.is_empty() || state.changes.values().any(NmkChange::open)
 }
 
 /// Why gsdv does not resume a worker with open work after a restart or a workspace resume,
@@ -259,5 +259,5 @@ pub fn scope_current(state: &NmkState, change_id: &str, plan: u64) -> bool {
     state
         .changes
         .get(change_id)
-        .is_some_and(|change| !change.accepted() && change.plan_round() == plan)
+        .is_some_and(|change| change.open() && change.plan_round() == plan)
 }

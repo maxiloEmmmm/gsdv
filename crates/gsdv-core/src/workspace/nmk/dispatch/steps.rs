@@ -99,7 +99,7 @@ impl WorkspaceRuntime {
             .find(|(change_id, change)| {
                 change.source_n == step
                     && change.kind == NmkTaskKind::Development
-                    && (!change.accepted() || state.landing(change_id))
+                    && (change.open() || state.landing(change_id))
             })
             .map(|(change_id, _)| change_id.as_str())
     }

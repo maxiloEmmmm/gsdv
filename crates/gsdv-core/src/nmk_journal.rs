@@ -95,6 +95,9 @@ pub enum NmkEvent {
     RemoteFetch,
     /// Questions withdrawn in the same batch were dropped with their withdrawal.
     Cancelled,
+    /// A change's source N cancelled it (`cancel`): what was dropped and released, e.g.
+    /// {"change":"c22","by":"n-…","reason":"…","working":["k3"],"withdrawn":["d5"],"released":[…]}.
+    ChangeCancelled,
     /// gsdv re-dispatched a change to its K by itself (after a return or a delivery it
     /// withdrew, O-67), e.g. {"agent":"k3","change":"c37","plan":1,"by":"gsdv","manager":"m1"}.
     Redispatch,
@@ -200,6 +203,7 @@ impl NmkEvent {
             Self::TrunkMoved => "trunk_moved",
             Self::RemoteFetch => "remote_fetch",
             Self::Cancelled => "cancelled",
+            Self::ChangeCancelled => "change_cancelled",
             Self::Redispatch => "redispatch",
             Self::Block => "block",
             Self::Unblock => "unblock",

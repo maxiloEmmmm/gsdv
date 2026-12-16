@@ -144,7 +144,7 @@ fn integration_entries(state: &NmkState, key: &LaneKey) -> Vec<Entry> {
         .collect();
     let mut entries: Vec<(usize, u64, Entry)> = Vec::new();
     for (id, change) in &state.changes {
-        if change.accepted() || change.base.as_ref() != Some(key) {
+        if !change.open() || change.base.as_ref() != Some(key) {
             continue;
         }
         for (worker, status) in &change.merges {
@@ -562,7 +562,7 @@ impl WorkspaceRuntime {
             .collect();
         for (id, change) in &state.changes {
             if let Some(base) = &change.base
-                && (state.landing(id) || !change.accepted())
+                && (state.landing(id) || change.open())
             {
                 keys.insert(base.clone());
             }
@@ -1036,7 +1036,7 @@ impl WorkspaceRuntime {
         let Some(change) = state.changes.get(change_id) else {
             return;
         };
-        if change.accepted() && !state.landing(change_id) {
+        if !change.open() && !state.landing(change_id) {
             return;
         }
         let plan = change.plan_round();

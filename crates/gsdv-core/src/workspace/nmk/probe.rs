@@ -27,7 +27,7 @@ impl WorkspaceRuntime {
             .map(|lane| lane.key.repo.clone())
             .collect();
         for (id, change) in &state.changes {
-            if change.accepted() && !state.landing(id) {
+            if !change.open() && !state.landing(id) {
                 continue;
             }
             if let Some(repo) = self.nmk_change_repo(index, change) {

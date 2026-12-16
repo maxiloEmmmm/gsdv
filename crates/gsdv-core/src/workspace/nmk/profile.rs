@@ -88,7 +88,7 @@ fn worker_work(state: &NmkState, worker: &str) -> Option<(String, Phase)> {
         .changes
         .iter()
         .filter(|(_, change)| {
-            !change.accepted()
+            change.open()
                 && change.results.contains_key(worker)
                 && change.current_workers().contains(&worker)
         })
@@ -141,9 +141,7 @@ impl WorkspaceRuntime {
         // 在途冲突看全部在途变更（不论目标分支）；文件按（仓库, 路径）计，别的仓库自然不重合。
         let open: Vec<(String, String, Vec<String>)> = ordered
             .iter()
-            .filter(|(id, other)| {
-                *id != change_id && !other.accepted() && !other.workers.is_empty()
-            })
+            .filter(|(id, other)| *id != change_id && other.open() && !other.workers.is_empty())
             .map(|(id, other)| {
                 let lane = self
                     .nmk_change_lane(index, other)

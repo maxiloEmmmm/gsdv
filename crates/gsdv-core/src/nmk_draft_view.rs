@@ -3,8 +3,8 @@
 //! receiver gets. Above the N's terminal a draft is its title, `给你` and where it comes from;
 //! the drafts Live Panel adds the original text as Markdown ([`Draft::markdown`]).
 use crate::nmk_draft::{
-    Action, Draft, change_context, clip, decision_context, depend_line, discard_line, first_line,
-    name, question_context, spec_change, start_steps_line,
+    Action, Draft, cancel_line, change_context, clip, decision_context, depend_line, discard_line,
+    first_line, name, question_context, spec_change, start_steps_line,
 };
 use crate::nmk_model::{NmkDecisionKind, NmkRequirement, NmkState};
 use crate::nmk_spec::Edit;
@@ -134,6 +134,7 @@ impl Action {
                 format!("{word} {change} 第 {round} 轮{}", manager(change))
             }
             Self::Amend { change, .. } => format!("修订 {change}{}", manager(change)),
+            Self::Cancel { change, .. } => format!("取消 {change}{}", manager(change)),
             Self::Answer { decision, .. } => match state.decisions.get(decision) {
                 Some(found) if found.kind != NmkDecisionKind::LocalQuestion => {
                     format!("回答 {decision} → {}", name(state, nodes, found.asked_by()))
@@ -172,6 +173,10 @@ impl Action {
             Self::Review { change, .. } | Self::Amend { change, .. } => {
                 change_context(state, change).map(|what| format!("变更：{what}"))
             }
+            Self::Cancel { change, reason } => Some(match change_context(state, change) {
+                Some(what) => format!("{}（变更：{what}）", cancel_line(change, reason)),
+                None => cancel_line(change, reason),
+            }),
             Self::Withdraw { decision, .. } => {
                 question_context(state, decision).map(|what| format!("问题：{what}"))
             }

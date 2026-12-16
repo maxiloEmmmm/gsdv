@@ -196,6 +196,9 @@ impl WorkspaceRuntime {
             Action::Depend { decision, waits } => {
                 ignore(self.nmk_depend_decision(index, actor, &decision, &waits))
             }
+            Action::Cancel { change, reason } => {
+                ignore(self.nmk_cancel(index, actor, &change, &reason))
+            }
             Action::Submit {
                 kind: NmkTaskKind::Development,
                 ..

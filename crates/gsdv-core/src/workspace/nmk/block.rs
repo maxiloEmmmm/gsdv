@@ -576,6 +576,15 @@ impl WorkspaceRuntime {
         self.nmk_release_target(index, &target, &format!("{landed} landed"));
     }
 
+    /// A change was cancelled by its N: it is done for every hold and decision that waits for
+    /// it, with `why` as the outcome the waiters read; they decide what to do next.
+    /// Example: ("c22", "c22 已取消：不做了") -> k5's "等 c22 合入" on c24 is released with that
+    /// note; d9 waiting for c22 is back in its N's list.
+    pub(super) fn nmk_release_cancelled(&mut self, index: usize, cancelled: &str, why: &str) {
+        let target = WaitTarget::Change(cancelled.to_owned());
+        self.nmk_release_target(index, &target, why);
+    }
+
     /// A decision was settled (answered by the user's `done`, or withdrawn): it is done for every
     /// hold that waits for it (`depend dX`, M's `block … 等 dX`, O-53), in the same step. Its
     /// answer joins the plan basis of each held K now (O-58); a K released by it, or later by

@@ -233,7 +233,7 @@ impl WorkspaceRuntime {
         let notes: Vec<String> = state
             .changes
             .iter()
-            .filter(|(_, change)| !change.accepted() && change.landed_at.is_none())
+            .filter(|(_, change)| change.open())
             .filter(|(_, change)| {
                 change.target() == node.id
                     || self

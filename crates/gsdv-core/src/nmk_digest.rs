@@ -57,8 +57,15 @@ fn assignment_id(rest: &str) -> Option<&str> {
 }
 
 /// One-line state of a change for M, with its lane once cut (2.13), e.g.
-/// "c4 development plan 1 · svc/a · main · k2 result in the trial worktree".
+/// "c4 development plan 1 · svc/a · main · k2 result in the trial worktree"; a cancelled one
+/// says only that, e.g. "c22 development cancelled by n-…-a1b2c3: 不做了".
 pub fn change_line(state: &NmkState, id: &str, change: &NmkChange, landing: bool) -> String {
+    if let Some(done) = &change.cancelled {
+        return format!(
+            "{id} {} cancelled by {}: {}",
+            change.kind, done.by, done.reason
+        );
+    }
     let mut line = format!("{id} {} plan {}", change.kind, change.plan_round());
     if let Some(base) = &change.base {
         let _ = write!(line, " · {base}");
@@ -195,7 +202,7 @@ pub fn manager_recovery(state: &NmkState, manager: &str) -> String {
     let lines = manager_lines(state, manager);
     let mut open: Vec<(&String, &String)> = lines
         .iter()
-        .filter(|(id, _)| state.changes.get(*id).is_some_and(|c| !c.accepted()))
+        .filter(|(id, _)| state.changes.get(*id).is_some_and(NmkChange::open))
         .collect();
     open.sort_by_key(|(id, _)| serial(id));
     let mut text = format!("[NMK recovery for {manager}]\n{RECOVERY_INTRO}\n");
@@ -447,6 +454,10 @@ fn wait_outcomes(id: &str, decision: &NmkDecision, state: &NmkState) -> Option<S
         .map(|target| match target {
             WaitTarget::Change(change) => match state.changes.get(change) {
                 Some(entry) if entry.landed_at.is_some() => format!("- {change} 已合入目标分支"),
+                Some(entry) if entry.cancelled.is_some() => {
+                    let reason = entry.cancelled.as_ref().map(|done| done.reason.as_str());
+                    format!("- {change} 已取消：{}", reason.unwrap_or_default())
+                }
                 _ => format!("- {change} 已不在台账"),
             },
             WaitTarget::Decision(other) => match state.decisions.get(other) {
