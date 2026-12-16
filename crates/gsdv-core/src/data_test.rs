@@ -1108,12 +1108,14 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
             )
             .is_err()
     );
-    // One M per intent line: the first change of an intent creates its M.
+    // One M per intent line: the first intent of a fresh workspace goes to the empty m1.
     let (change, created) = state
         .submit_change(step, NmkTaskKind::Development, "Implement", Some("review"))
         .unwrap();
-    assert_eq!(created.as_deref(), Some("m2"));
-    let manager = "m2";
+    assert_eq!(created, None);
+    let manager = "m1";
+    assert_eq!(state.changes[&change].manager, manager);
+    assert_eq!(state.managers[manager], "review");
     let worker = state.create_worker(manager, "Worker").unwrap();
     state.dispatch(manager, &change, &worker, None).unwrap();
     let decision = state.ask(manager, &change, "Choose a route").unwrap();

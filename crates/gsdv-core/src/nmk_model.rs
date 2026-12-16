@@ -1298,9 +1298,9 @@ pub struct NmkState {
     pub mode: WorkspaceMode,
     /// Shared model defaults and backend for all NMK sessions in the workspace.
     pub models: NmkWorkspaceModels,
-    /// Explicit manager IDs and user-visible names: m1 -> "M1", then one M per intent named
-    /// after it, e.g. m2 -> "dark-mode". New entries are written only by
-    /// [`NmkState::route_intent`].
+    /// Explicit manager IDs and user-visible names: m1 -> "M1" until it takes the first intent
+    /// line, then one M per intent named after it, e.g. m1 -> "standalone", m2 -> "dark-mode".
+    /// Intent names are written only by [`NmkState::route_intent`].
     pub managers: BTreeMap<String, String>,
     /// The M of each intent line, e.g. "dark-mode" -> "m2". Written only by
     /// [`NmkState::route_intent`], except older changes seeded into their M by
@@ -1824,18 +1824,31 @@ impl NmkState {
         self.forget_session_provider(id, kind);
     }
 
-    /// The M of an intent line, created the first time the intent is seen: the one writer of
-    /// `intents` and of new `managers` entries (seeding older changes aside). Returns the M and
-    /// whether it was created now. Example: {export-csv: m1}, "dark-mode" -> ("m2", true) with
-    /// managers m2 -> "dark-mode"; "dark-mode" again -> ("m2", false).
+    /// The M of an intent line, given the first time the intent is seen: the one writer of
+    /// `intents` and of the intent-named `managers` entries (seeding older changes aside). A
+    /// new intent goes to m1 while m1 owns no intent and no change (a fresh workspace), else to
+    /// a new M. Returns the M and whether it was created now; m1 takes its name from the intent.
+    /// Example: fresh, "standalone" -> ("m1", false) with managers m1 -> "standalone";
+    /// {export-csv: m1}, "dark-mode" -> ("m2", true); "dark-mode" again -> ("m2", false).
     pub fn route_intent(&mut self, intent: &str) -> (String, bool) {
         if let Some(manager) = self.intents.get(intent) {
             return (manager.clone(), false);
         }
-        let manager = next_id(&self.managers, NmkRole::M.prefix());
+        // An idle tab next to the real M is noise: the first line goes to the untouched m1.
+        let first_free = !self.intents.values().any(|owner| owner == FIRST_MANAGER)
+            && !self
+                .changes
+                .values()
+                .any(|change| change.manager == FIRST_MANAGER);
+        let manager = if first_free {
+            FIRST_MANAGER.to_owned()
+        } else {
+            next_id(&self.managers, NmkRole::M.prefix())
+        };
+        let created = !self.managers.contains_key(&manager);
         self.managers.insert(manager.clone(), intent.to_owned());
         self.intents.insert(intent.to_owned(), manager.clone());
-        (manager, true)
+        (manager, created)
     }
 
     /// Seed the intent of a change routed before intents existed (an older ledger): the
