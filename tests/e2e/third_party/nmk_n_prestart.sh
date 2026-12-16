@@ -310,7 +310,8 @@ def launch(env)
   tmux('new-session', '-d', '-x', '180', '-y', '60', '-c', @workspace, '-s', 'np', "exec #{command}")
   shown('[Ctrl+Q]')
   sleep 1
-  tmux('send-keys', '-t', 'np:0.0', 'F8') unless screen.include?('Charlie')
+  # F8 opens the NMK view unless it came back open (its tree may sit on another task).
+  tmux('send-keys', '-t', 'np:0.0', 'F8') unless screen.include?('Charlie') || screen.include?('[NMK Settings]')
   tmux('send-keys', '-t', 'np:0.0', 'Home')
   3.times do
     break if screen.include?('Kilo')
