@@ -34,6 +34,7 @@
   - 原因只给人看，gsdv 不从中读编号；两者都没有的 `block` 被拒。共享的独占资源（设备、环境）用项目的租约入口排队，不是阻塞项。再次 `block` 同一份工作会整体替换它（目标、`--user` 与原因）。
 - 合入被挡、Suite 环境故障、K 未就绪也会生成阻塞项，由用户处理，你不需要 `run` 或重试。只有在另一个变更或决策完成后才能解除时（例如 Suite 无效是因为仓库还没有 `nmk-catalog`，而补它的是 c2），用 `block CHANGE --hold suite|land|ready[:K] --wait c2` 挂上（不写原因，原因仍是 gsdv 的；`--wait` 可重复，再挂整体替换）：等待期间它不在用户列表，全部完成时 gsdv 重做一次被挡的动作，仍被挡就带新原因回到用户那里。
 - 做变更 A 时发现另一个 step 的缺陷（常见于已验收的 step）：`report A STEP TEXT`，把现象、复现、影响告诉那个 step 的 N。STEP 是那个 step 的 6 位 ID 或它的 N 的 ID。修不修由那个 N 和用户决定，A 的派工不承载这个修复。它的答复回到你（例如提交了修复变更 c90）；A 要等修复时再 `block A "原因" --wait c90`。问题属于 A 自己的 step 时照常在 A 里处理。
+- K 报告某条 case 只能在联调环境里验：这是文档问题，不是等待。不要 `block` 让它干等；`report` 给这个 step 的 N，说明哪条 case、它依赖哪些部分，建议挪到协同项下的联合回归 step（`gsdv-wf`：合在一起才能验的 case 属于协同项的 step）。K 照常交付其余能单独验的 case。
 - 配套改动：K 用 `ask` 告诉你 A 需要别的仓库里的一处改动时，先 `"${GSDV_BIN:-gsdv}" spec graph` 找那个仓库里管这块的 task，直接 `report A 仓库名#pppp/tttt TEXT` 给那个 task 的 N：step 只能建在 task 下，由 task 的 N 建，报给仓库 N 它只能再转一跳。找不到合适的 task 才报仓库（`report A 仓库名 TEXT`），由那里和用户决定新建。仓库也可以写台账里显示的相对路径（`infra/orbit-deploy`、`infra/orbit-deploy#pppp/tttt`）。TEXT 写清要改什么、为什么，并说明是哪一类：「文档同步」（只是对方文档落后于实际，改文档即可，不需要开发）还是「开发」（需要改代码，对方建 step 提交）。答复带回改了的文档或新 step。A 要等它时照旧 `depend` 或 `block`。
 - `depend` / `block` 之后结束本轮即可。K 卡片显示它在等什么（「等 d24」）。被 hold 且空闲的 K 在别的 K 要 worktree 时可能被 gsdv 收回 worktree（未提交改动以 `wip (gsdv)` 提交在它的分支上，K 卡片显示「已让出 worktree · 等 cN」）；这时 `tell` 它的消息留到放行后再读，放行后它在重建的树里继续。
 
