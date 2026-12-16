@@ -678,7 +678,7 @@ begin
   k_note = received(ke, 'gsdv released the hold on c3', 60)
   tree = until_true("#{ke} did not get a worktree back", 60) { registry.dig('worktrees', ke, 'path') }
   judge(:r3, {released: work_block('c3', ke).nil?, auto_continue: auto.any? { |row| row['change'] == 'c3' },
-              k_note: k_note.include?('c2 landed'), rebuild_note: k_note.include?('You have no worktree now'),
+              k_note: k_note.include?('c2 landed'), rebuild_note: k_note.include?('Your worktree was taken back while you waited on a hold'),
               worktree_back: !tree.nil? && File.exist?(File.join(tree, 'shell.txt')),
               m_note: digests('m1').any? { |d| d.include?('released the hold on c3') }},
         ["#{ke} note: #{k_note.lines.grep(/released the hold on c3/).first.to_s.strip[0, 240]}",

@@ -386,48 +386,26 @@ impl WorkspaceRuntime {
                         "gsdv released the hold on {change_id} ({reason}): {why}. Continue the work."
                     ),
                 };
-                let rebuild = self.nmk_rebuild_note(index, change_id, agent);
                 self.nmk_notify(
                     index,
                     agent,
                     None,
-                    MailEntry::new(Some((change_id, plan)), format!("{text}{rebuild}")),
+                    MailEntry::new(Some((change_id, plan)), text.clone()),
                 );
                 if NmkRole::of(agent) == Some(NmkRole::K) {
                     if agent != &manager {
                         self.nmk_notify(index, &manager, None, MailEntry::new(None, text));
                     }
                     // The held K was not resumed; it starts (or takes the change) once the
-                    // caller resumes workers, after every hold of its batch is released.
+                    // caller resumes workers, after every hold of its batch is released. A K
+                    // that gave its tree up comes back through this note instead (its flush
+                    // puts it in line for a tree, O-47), told how the tree was rebuilt.
                     self.nmk_advance_queue(index, agent);
                 }
             }
         }
         self.mark_nmk_topology_dirty(index);
         Ok(label)
-    }
-
-    /// What a released K without a worktree is told about its work (O-47): the tree was taken
-    /// back while it waited, its uncommitted work is the `wip (gsdv)` commit on its branch, and
-    /// the tree is rebuilt from that branch with the target branch merged in. Empty for a K that
-    /// still has its tree (or an M). Example: k1 on c21 -> " You have no worktree now: …
-    /// nmk/main-home-stats-2a5436 … merges main into it …".
-    fn nmk_rebuild_note(&self, index: usize, change_id: &str, agent: &str) -> String {
-        let state = &self.slots[index].data.nmk;
-        if NmkRole::of(agent) != Some(NmkRole::K) || state.worktrees.contains_key(agent) {
-            return String::new();
-        }
-        let change = state.changes.get(change_id);
-        let branch = change
-            .and_then(|change| change.branches.get(agent))
-            .map_or_else(|| "your branch".to_owned(), |branch| format!("`{branch}`"));
-        let target = change.and_then(|change| change.base.as_ref()).map_or_else(
-            || "its target branch".to_owned(),
-            |base| format!("`{}`", base.branch),
-        );
-        format!(
-            " You have no worktree now: gsdv takes one back from a K that waits idle when another K needs the slot. Uncommitted work, if any, is the commit `wip (gsdv)` on {branch}; gsdv rebuilds the tree from that branch and merges {target} (with what landed meanwhile) into it before you continue. Conflict markers, if any, come in a separate note."
-        )
     }
 
     /// Continue holds once by gsdv itself, on an event that may have removed their cause:

@@ -309,6 +309,31 @@ pub struct NmkWorker {
     /// Later dispatches wait in its queue until this one is delivered or retired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<NmkActive>,
+    /// The change whose worktree this K gave up with its work still open, and who took the tree
+    /// (O-47), e.g. c21 taken back while idle. Written only by the worktree queue: set when the
+    /// tree goes, cleared when it is rebuilt. Such a K comes back only when something arrives
+    /// for it (mail, the user's Start).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yielded: Option<NmkYield>,
+}
+
+/// A worktree a K with open work gave up, until it is rebuilt, e.g. c21 taken while idle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NmkYield {
+    /// The K's active change when the tree went, e.g. "c21".
+    pub change: String,
+    /// In which state the K was when the tree went.
+    pub cause: NmkYieldCause,
+}
+
+/// In which state a K gave its worktree to a queued K, e.g. `Idle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NmkYieldCause {
+    /// gsdv gave it to a queued K while every open assignment of this K was held.
+    Held,
+    /// gsdv gave it to a queued K while this K sat idle (or stopped) with open work.
+    Idle,
 }
 
 /// The assignment a K was last handed, e.g. c72 at queue order 3. A redispatch or a bounced
@@ -1742,6 +1767,7 @@ impl NmkState {
                 label,
                 parked: false,
                 active: None,
+                yielded: None,
             },
         );
         Ok(id)

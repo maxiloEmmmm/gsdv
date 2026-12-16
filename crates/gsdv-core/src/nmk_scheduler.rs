@@ -3,7 +3,7 @@
 //! Every function reads the ledger only. The app applies the outcome and
 //! copies it into M's next digest instead of waking M.
 use super::nmk_block::{BlockedAction, Blocks, NmkBlock};
-use super::nmk_model::{NmkChange, NmkReviewStatus, NmkState};
+use super::nmk_model::{NmkChange, NmkReviewStatus, NmkState, NmkYield};
 
 /// Numeric order of a ledger ID, e.g. "c12" -> 12 so c12 sorts after c9.
 pub fn serial(id: &str) -> u64 {
@@ -107,7 +107,22 @@ pub fn resume_blocker(state: &NmkState, worker: &str) -> Option<String> {
             waiting.join("; ")
         ));
     }
+    // A K that gave its tree up with open work comes back when something arrives for it
+    // (O-47); a restart, a pause or another K's release does not bring it back.
+    if worker_yielded(state, worker).is_some() {
+        return Some("gave up its worktree; it comes back when something arrives for it".into());
+    }
     None
+}
+
+/// The worktree `worker` gave up while its active change was still open (O-47), or None once
+/// the tree is back or the K moved on to other work.
+/// Example: k1 whose c21 tree was taken while idle -> Some(c21 · Idle); k1 now active on c22 -> None.
+pub fn worker_yielded<'a>(state: &'a NmkState, worker: &str) -> Option<&'a NmkYield> {
+    let yielded = state.workers.get(worker)?.yielded.as_ref()?;
+    (!state.worktrees.contains_key(worker)
+        && state.active_assignment(worker) == Some(yielded.change.as_str()))
+    .then_some(yielded)
 }
 
 /// The holds on every open assignment of `worker`, or None when it is not held: it has no
