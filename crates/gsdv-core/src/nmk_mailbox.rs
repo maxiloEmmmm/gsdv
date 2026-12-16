@@ -166,8 +166,9 @@ pub struct Mailbox {
     pub failures: u32,
     /// A flush is in flight; new entries wait for its confirmation.
     pub in_flight: bool,
-    /// The last batch handed to a Codex agent, kept until the turn that consumed it ended
-    /// without a provider error (O-21); a failed turn puts it back.
+    /// The last batch handed to the provider, recorded at the handoff. A Claude receipt
+    /// settles it; for Codex it waits for the turn that consumed it to end without a provider
+    /// error (O-21). A failed receipt or a failed turn puts it back via [`Self::requeue_in_flight`].
     pub unconfirmed: Vec<MailEntry>,
     /// How the agent's last turn ended is being read from its rollout; the next flush waits
     /// so a new batch does not replace the one that turn may have lost.
@@ -200,6 +201,29 @@ impl Mailbox {
         batch.append(&mut self.pending);
         self.pending = batch;
         self.oldest.get_or_insert_with(Instant::now);
+    }
+
+    /// Put the batch handed to the provider back at the front, once: whichever of a failed
+    /// receipt and a failed turn comes first takes it, the other finds nothing. `lead` (a note
+    /// on why) goes first; batch entries it `replaces` and entries already waiting again are
+    /// left out. Returns how many batch entries went back.
+    /// Example: handed [note₁, a, b], pending [b], lead note₂ replacing note₁ ->
+    /// pending [note₂, a, b], returns 1; called again -> nothing handed, returns 0.
+    pub fn requeue_in_flight(
+        &mut self,
+        lead: Option<MailEntry>,
+        replaces: impl Fn(&MailEntry) -> bool,
+    ) -> usize {
+        let batch: Vec<MailEntry> = std::mem::take(&mut self.unconfirmed)
+            .into_iter()
+            .filter(|entry| !replaces(entry) && !(entry.dedupe && self.contains(entry.hash)))
+            .collect();
+        let returned = batch.len();
+        let again: Vec<MailEntry> = lead.into_iter().chain(batch).collect();
+        if !again.is_empty() {
+            self.requeue(again);
+        }
+        returned
     }
 
     /// Take every entry still relevant, e.g. drop a c4 plan 0 result after plan 1 starts.
@@ -241,8 +265,8 @@ impl Mailbox {
         self.retry_at = None;
     }
 
-    /// Whether an entry with this hash waits for its turn's outcome, e.g. a re-sent dispatch
-    /// while the turn that got the first copy still runs -> true.
+    /// Whether an entry with this hash was handed over and waits for its receipt or its turn's
+    /// outcome, e.g. a re-sent dispatch while the turn that got the first copy still runs -> true.
     pub fn unconfirmed_contains(&self, hash: u64) -> bool {
         self.unconfirmed.iter().any(|entry| entry.hash == hash)
     }

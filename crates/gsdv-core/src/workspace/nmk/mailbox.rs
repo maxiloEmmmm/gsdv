@@ -282,7 +282,11 @@ impl WorkspaceRuntime {
             NmkEvent::Digest,
             json!({"agent": agent, "events": entries.len(), "hashes": hashes}),
         );
-        view.mailboxes.get_mut(agent).unwrap().in_flight = true;
+        let mailbox = view.mailboxes.get_mut(agent).unwrap();
+        mailbox.in_flight = true;
+        // The batch is in flight from this handoff on, not from its receipt: a turn that fails
+        // at once may be judged before the receipt comes back (O-21).
+        mailbox.unconfirmed = entries.clone();
         if role == NmkRole::M
             && let Some(last) = self.slots[index].data.nmk.log.back().map(|n| n.seq)
         {
@@ -305,7 +309,8 @@ impl WorkspaceRuntime {
     }
 
     /// Record a confirmed handoff, or put the batch back after a failure.
-    /// Example: Codex queue accepted -> hashes remembered; 3 failures -> breaker.
+    /// Example: Codex queue accepted -> hashes remembered, the batch waits for its turn's
+    /// verdict; queue failed -> the batch back once; 3 failures -> breaker.
     pub(super) fn nmk_delivered(
         &mut self,
         path: &Path,
@@ -351,9 +356,11 @@ impl WorkspaceRuntime {
         match result {
             Ok(()) => {
                 mailbox.failures = 0;
-                // Codex consumes the batch in its next turn; until that turn ends without a
-                // provider error the batch is kept for one re-delivery (O-21).
-                mailbox.unconfirmed = if codex { entries.clone() } else { Vec::new() };
+                // Codex consumes the batch in its next turn: the batch recorded at the handoff
+                // stays for that turn's verdict (O-21). Claude has no verdict: this settles it.
+                if !codex {
+                    mailbox.unconfirmed.clear();
+                }
                 let more = mailbox.has_pending();
                 let state = &mut self.slots[index].data.nmk;
                 for entry in entries.iter().filter(|entry| entry.dedupe) {
@@ -367,7 +374,9 @@ impl WorkspaceRuntime {
             Err(error) => {
                 mailbox.failures += 1;
                 let failures = mailbox.failures;
-                mailbox.requeue(entries);
+                // Nothing reached the provider: the batch goes back unless a failed turn
+                // already put it back.
+                mailbox.requeue_in_flight(None, |_| false);
                 view.statuses.insert(agent.to_owned(), error.clone());
                 self.pause_nmk_for_delivery_failure(path, agent, &error);
                 if failures > MAX_REPEATS {

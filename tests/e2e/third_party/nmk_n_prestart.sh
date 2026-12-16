@@ -20,7 +20,10 @@
 #         missing so no PTY opens) is reported once, not retried by later recomputes, and the
 #         user opening the N starts it; after that a later item prepares it again.
 # 2       A provider failure of a prepare digest re-delivers it after a backoff with the prepare
-#         note, and in that turn spec edit becomes a draft (checked, nothing committed).
+#         note, and in that turn spec edit becomes a draft (checked, nothing committed). The
+#         failed turn's verdict comes before the queue receipt: the batch is re-delivered once.
+# reverse The queue request of a digest fails, then a turn of that N fails at the provider: the
+#         item is handed over exactly once.
 # 8       An unattended N changes nothing at once: besides answers, return / accept / amend and
 #         ask-n, answering its own local question and discard become drafts too (no refusal).
 # 1       A later item to an unattended N that already prepared: its digest has the note; spec
@@ -431,6 +434,8 @@ begin
   File.delete(File.join(bin, 'claude'))
   File.write(File.join(@log, 'hang-n-gggggg'), '')
   publish_trigger(prefix(india) + '.fail-next', 'exceeded retry limit, last status: 429 Too Many Requests')
+  # The queue request answers only after that failed turn is over: the verdict comes first.
+  publish_trigger(prefix(india) + '.receipt-delay', '3')
   rows = journal.size
   launch(env)
   m1 = identity('m1', m1.fetch('GSDV_NMK_TOKEN'))
@@ -465,6 +470,13 @@ begin
   until_true('India did not fail its turn') { File.exist?(prefix(india) + '.failed') }
   retried = received(india, '上一轮被 provider 中断')
   abort "FAIL retried digest lacks the prepare note: #{retried}" unless retried.start_with?('[NMK prepare]') && retried.include?(decisions[india])
+  events = journal.drop(rows).select { |row| row['agent'] == india }.map { |row| row['ev'] }
+  verdict_at = events.index('provider_retry') or abort "FAIL no provider_retry for India: #{events}"
+  abort "FAIL India's receipt did not come after its failed turn: #{events}" unless (events.index('delivered') || -1) > verdict_at
+  sleep 2
+  copies = digests(india).count { |digest| digest.include?(decisions[india]) }
+  abort "FAIL India's item was handed over #{copies} times, expected the failed turn's and one re-delivery" unless copies == 2
+  puts "PASS 2: the failed turn's verdict came before its queue receipt (#{events.join(' ')}); the batch was re-delivered exactly once"
   File.write(File.join(root, 'india-old.md'), 'India 的行为。')
   File.write(File.join(root, 'india-new.md'), 'India 的行为（改）。')
   spec_rows = journal.count { |row| row['ev'] == 'spec' }
@@ -768,6 +780,23 @@ begin
   cli(m1, 'escalate', 'c2', 'Delta 第三个问题')
   until_true('Delta was not prepared again after the user cleared its failure') { started(cleared_from).include?(delta) }
   puts 'PASS PTY failure: journaled once, not retried; the user opening it clears the record and a later item prepares it again'
+
+  # reverse: the queue request of Juliet's next digest fails (nothing reaches the provider),
+  # then a turn of Juliet's own fails at the provider. The failed receipt puts the batch back;
+  # the failed turn finds nothing left to re-send: the item is handed over exactly once.
+  reverse_from = journal.size
+  publish_trigger(prefix(juliet) + '.queue-error', 'fixture queue failure')
+  fourth = cli(m1, 'escalate', 'c8', 'Juliet 第三个问题').fetch('decision_id')
+  until_true('Juliet\'s queue request did not fail') { journal.drop(reverse_from).any? { |row| row['ev'] == 'delivery_failed' && row['agent'] == juliet } }
+  publish_trigger(prefix(juliet) + '.fail-turn', 'exceeded retry limit, last status: 429 Too Many Requests')
+  received(juliet, fourth)
+  sleep 3
+  events = journal.drop(reverse_from).select { |row| row['agent'] == juliet }.map { |row| row['ev'] }
+  copies = digests(juliet).count { |digest| digest.include?(fourth) }
+  failed_at = events.index('delivery_failed')
+  verdict_at = events.index { |ev| %w[provider_failed provider_retry].include?(ev) } or abort "FAIL Juliet's turn did not fail: #{events}"
+  abort "FAIL Juliet: #{copies} copies, events #{events}" unless copies == 1 && failed_at < verdict_at && events.count('delivered') == 1
+  puts "PASS reverse: a failed queue receipt then a failed turn (#{events.join(' ')}) hand the item over exactly once"
 
   abort "FAIL more than three preparing after the restart:#{journal.drop(rows).select { |r| r['ev'] == 'prepare' }}" unless most_preparing(rows) <= 3
   puts 'PASS cap: never more than three Ns preparing after the restart (journal replay)'

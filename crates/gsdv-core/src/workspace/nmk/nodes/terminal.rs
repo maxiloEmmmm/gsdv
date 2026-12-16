@@ -291,13 +291,11 @@ impl WorkspaceRuntime {
         );
         let mailbox = view.mailboxes.entry(id.to_owned()).or_default();
         // Only a turn still running is cut off; an ended one already consumed its batch.
-        let batch = std::mem::take(&mut mailbox.unconfirmed);
         if busy {
-            let mut again = vec![crate::nmk_mailbox::MailEntry::recovery(
-                change.note().to_owned(),
-            )];
-            again.extend(batch);
-            mailbox.requeue(again);
+            let note = crate::nmk_mailbox::MailEntry::recovery(change.note().to_owned());
+            mailbox.requeue_in_flight(Some(note), |_| false);
+        } else {
+            mailbox.unconfirmed.clear();
         }
         view.idle_since.remove(id);
         view.live.remove(id);

@@ -127,7 +127,11 @@ impl WorkspaceRuntime {
             }
             let mailbox = view.mailboxes.entry(agent.to_owned()).or_default();
             mailbox.checking = false;
-            mailbox.unconfirmed.clear();
+            // While the batch's receipt is still out this may have been another turn (the
+            // user's): the batch stays, a failed receipt puts it back, the next verdict settles it.
+            if !mailbox.in_flight {
+                mailbox.unconfirmed.clear();
+            }
             mailbox.retry_at = None;
             if std::mem::take(&mut mailbox.provider_failures) > 0 || refused {
                 view.statuses.remove(agent);
@@ -142,8 +146,9 @@ impl WorkspaceRuntime {
         let unsent = unsent_note(&typed);
         let mailbox = view.mailboxes.entry(agent.to_owned()).or_default();
         mailbox.checking = false;
-        let batch = std::mem::take(&mut mailbox.unconfirmed);
-        let events = batch.len();
+        // The batch this turn got, recorded at the handoff even if its receipt is still out;
+        // a failed receipt that came first already put it back (then it is empty here).
+        let handed = !mailbox.unconfirmed.is_empty();
         // The ledger delta of the lost digest is not in the batch: M's next digest starts
         // from the whole ledger again.
         view.digest_lines.remove(agent);
@@ -152,9 +157,7 @@ impl WorkspaceRuntime {
             let mailbox = view.mailboxes.entry(agent.to_owned()).or_default();
             mailbox.provider_failures = 0;
             mailbox.retry_at = None;
-            if !batch.is_empty() {
-                mailbox.requeue(batch);
-            }
+            let events = mailbox.requeue_in_flight(None, |_| false);
             if let Some(live) = view.live.get_mut(agent) {
                 live.stalled = true;
             }
@@ -176,7 +179,7 @@ impl WorkspaceRuntime {
         let mailbox = view.mailboxes.entry(agent.to_owned()).or_default();
         mailbox.provider_failures += 1;
         let failures = mailbox.provider_failures;
-        if !worker && batch.is_empty() {
+        if !worker && !handed {
             mailbox.retry_at = None;
             let status = format!(
                 "{}：{reason}；这一轮没有完成，gsdv 不会自动重试{unsent}",
@@ -199,14 +202,10 @@ impl WorkspaceRuntime {
             "{PROVIDER_NOTE}（{}：{reason}）。gsdv 重新投递这一轮的消息：先看台账与工作区现状再继续，已经成功的命令不要重复。",
             failure.label()
         ));
-        let mut again = vec![note];
         // The note of an earlier failure is replaced, not repeated.
-        again.extend(
-            batch
-                .into_iter()
-                .filter(|entry| entry.dedupe || !entry.text.starts_with(PROVIDER_NOTE)),
-        );
-        mailbox.requeue(again);
+        let events = mailbox.requeue_in_flight(Some(note), |entry| {
+            !entry.dedupe && entry.text.starts_with(PROVIDER_NOTE)
+        });
         let status = format!(
             "{}，{} 秒后重试（第 {failures} 次）：{reason}{unsent}",
             failure.label(),
