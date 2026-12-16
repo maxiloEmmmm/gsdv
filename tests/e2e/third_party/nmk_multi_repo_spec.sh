@@ -6,8 +6,8 @@
 #    别的分支、改了目录里的规格，检出与 NMK 读到的仍是 main 上的内容；仓库配置不变、没有注册 worktree。
 # 2. 顶层不属于任何仓库的旧规格不参与 NMK：Workflow 视图显示提示「顶层规格不参与 NMK」。
 # 3. task N 的 `spec add-step` 提交进它自己仓库的规格分支（不是工作区、不是另一个仓库），新 step 插在 task 尾部
-#    `## References` 之前；仓库目录（在 feature 上）不受影响；检出随之更新。用户启动 task N 后在它的终端里
-#    说过一句话（在场），它的 add-step 才立即提交。
+#    `## References` 之前；仓库目录（在 feature 上）不受影响；检出随之更新。N 的命令立即生效（不需要用户先在
+#    它的终端里说话）；add-step 带 `--why`，台账的文档变更流多一行（N、标题、提交、why，未读）。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理。
 # 示例：sh tests/e2e/third_party/nmk_multi_repo_spec.sh target/debug/gsdv
 set -eu
@@ -17,12 +17,11 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
-require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
-require File.expand_path('tests/e2e/fixtures/nmk_attend.rb')
 require 'digest'
 
 # 轮询直到块返回真值；超时打印屏幕。示例：until_true('x') { File.exist?(path) }。
@@ -80,7 +79,7 @@ end
 # 以 agent 身份跑 `gsdv nmk`，返回 (成功?, stdout, stderr)。示例：nmk(n, 'show')。
 def nmk(scope, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkWhy.args(args))
   [status.success?, out, err]
 end
 
@@ -225,7 +224,6 @@ begin
   end
   node_menu('alpha-one', 'Start agent')
   an = task_n.('a001')
-  talk_to_n('alpha-one', @log, an.fetch('GSDV_AGENT_ID'))
   ok, out, err = nmk(an, 'spec', 'add-step', 't001', '--title', 'Second', '--file', body)
   abort "alpha add-step failed: #{err}" unless ok
   added = JSON.parse(out)
@@ -240,7 +238,17 @@ begin
   abort 'beta main moved' unless git(beta, 'rev-parse', 'main').strip == beta_main
   ok, _, err = nmk(an, 'spec', 'add-step', 'beta#p001/t001', '--title', 'Other', '--file', body)
   abort "alpha N wrote beta's task: #{ok} #{err}" if ok || !err.include?('outside your requirement scope')
-  puts 'PASS alpha task N add-step lands on alpha main before the References tail; checkout follows'
+  # The commit is one unread row of the document change feed, with the N's --why.
+  feed = until_true('alpha add-step not in the document change feed') do
+    rows = (JSON.parse(File.read(@store))['workspaces'][0]['nmk']['doc_changes'] rescue nil)
+    rows&.find { |row| row['commit'] == git(alpha, 'rev-parse', 'main').strip }
+  end
+  abort "feed row #{feed}" unless feed['n'] == an.fetch('GSDV_AGENT_ID') && feed['label'] == 'Second' &&
+                                    feed['why'] == 'E2E spec add-step t001' && feed['repo'] == 'core/alpha' && !feed['read']
+  puts "OBSERVED feed row #{feed.slice('n', 'label', 'why', 'repo', 'paths')}"
+  ok, _, err = nmk(an, 'spec', 'add-step', 't001', '--title', 'Third', '--file', body, '--no-why')
+  abort "add-step without --why was not refused: #{ok} #{err}" if ok || !err.include?('--why')
+  puts 'PASS alpha task N add-step lands on alpha main before the References tail at once; checkout follows; feed row with --why; no --why refused'
 
   # 顶栏是 `[ ▤ ] <仓库名>▾`：打开仓库下拉，点下拉里（顶栏下面）以 beta 开头的一行。
   click.('▾')
@@ -256,7 +264,6 @@ begin
   until_true('beta not selected') { screen.include?('[ ▤ ] beta') }
   node_menu('beta-one', 'Start agent')
   bn = task_n.('b001')
-  talk_to_n('beta-one', @log, bn.fetch('GSDV_AGENT_ID'))
   ok, out, err = nmk(bn, 'spec', 'add-step', 'beta#p001/t001', '--title', 'Second', '--file', body)
   abort "beta add-step failed: #{err}" unless ok
   step = JSON.parse(out).fetch('node')
@@ -308,7 +315,6 @@ begin
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
   node_menu('solo', 'Start agent')
   sn = identity('n-root-r001-p001-t001')
-  talk_to_n('solo', @log, 'n-root-r001-p001-t001')
   ok, out, err = nmk(sn, 'spec', 'add-step', 't001', '--title', 'Second', '--file', body)
   abort "single-repo add-step failed: #{err}" unless ok
   step = JSON.parse(out).fetch('node')
