@@ -7,7 +7,9 @@ use crate::data::AppLanguage;
 use crate::nmk_block::{NmkBlock, WaitTarget};
 use crate::nmk_draft::Draft;
 use crate::nmk_mailbox::MailEntry;
-use crate::nmk_model::{NmkDecision, NmkHandoff, NmkRequirement, NmkReview, NmkState};
+use crate::nmk_model::{
+    NmkDecision, NmkDecisionKind, NmkHandoff, NmkRequirement, NmkReview, NmkState,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +27,48 @@ pub enum AwaitingKind {
     Draft,
     /// A node handed over to the N, waiting for the user's `done` there.
     Handoff,
+}
+
+/// A line with its kind word set apart, so each front end draws the word in its kind's color
+/// and the text around it as before. Example: Chinese hint for two drafts -> kind Draft, before
+/// "", word "待发出", after " 2 项 · 输入 done"; English -> before "2 ", word "pending".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindText {
+    /// What the word names, e.g. AwaitingKind::Hold for "已阻塞".
+    pub kind: AwaitingKind,
+    /// Text before the word, often empty, e.g. "2 " in "2 pending · type done".
+    pub before: String,
+    /// The kind word itself, e.g. "待验收".
+    pub word: String,
+    /// Text after the word, e.g. "  c4/1  删除分类".
+    pub after: String,
+}
+
+impl KindText {
+    /// The whole line. Example: ("", "阻塞", "  c84 …") -> "阻塞  c84 …".
+    pub fn text(&self) -> String {
+        format!("{}{}{}", self.before, self.word, self.after)
+    }
+
+    /// Fill a translated `template` whose `{kind}` is the word and `{count}` a number.
+    /// Example: (Draft, Chinese, "{count} {kind} · type done", "pending", 2) -> ("", "待发出",
+    /// " 2 项 · 输入 done").
+    fn fill(
+        kind: AwaitingKind,
+        language: AppLanguage,
+        template: &'static str,
+        word: &'static str,
+        count: usize,
+    ) -> Self {
+        let line = crate::i18n::text_with_arg(language, template, "{count}", count.to_string());
+        let (before, after) = line.split_once("{kind}").unwrap_or((line.as_str(), ""));
+        Self {
+            kind,
+            before: before.to_owned(),
+            word: crate::i18n::text(language, word).to_owned(),
+            after: after.to_owned(),
+        }
+    }
 }
 
 /// One item awaiting the user in an N, e.g. decision d3 or the `--user` hold on c84.
@@ -235,38 +279,89 @@ impl<'a> AwaitingItem<'a> {
         state: &NmkState,
         nodes: &[NmkRequirement],
     ) -> String {
+        let body = self.body(state, nodes);
         match self {
-            // A stale amend is marked 「已过时」 (O-48).
-            Self::Draft(draft) => draft.headline(state, nodes),
-            Self::Hold(id, block) => {
-                let label = match language {
+            // Questions and drafts say what they are without a kind word.
+            Self::Decision(..) | Self::Draft(_) => body,
+            _ => format!("{}{body}", self.word(language)),
+        }
+    }
+
+    /// The reply list's line: the kind word first, then the description without it.
+    /// Example: d1 -> ("问题", " d1  <question>"); a hold -> ("阻塞", "  c84 合入被挡：…"); a
+    /// draft -> ("待发出", " 回答 d3：…").
+    pub fn reply_line(
+        &self,
+        language: AppLanguage,
+        state: &NmkState,
+        nodes: &[NmkRequirement],
+    ) -> KindText {
+        let body = self.body(state, nodes);
+        KindText {
+            kind: self.kind(),
+            before: String::new(),
+            word: self.word(language).to_owned(),
+            after: match self {
+                Self::Decision(..) | Self::Draft(_) => format!(" {body}"),
+                _ => body,
+            },
+        }
+    }
+
+    /// The word naming its kind: a decision by what it is (question, report, request), a
+    /// review, a hold, a draft, a handoff. Example: (Chinese) a `request` -> "请求"; a hold ->
+    /// "阻塞"; a draft -> "待发出"; (English) a review -> "Review".
+    pub fn word(&self, language: AppLanguage) -> &'static str {
+        let source = match self {
+            Self::Decision(_, decision) => match decision.kind {
+                NmkDecisionKind::Question | NmkDecisionKind::LocalQuestion => "Question",
+                NmkDecisionKind::Report => "Report",
+                NmkDecisionKind::Request => "Request",
+            },
+            Self::Review(..) => "Review",
+            Self::Draft(_) => "Pending",
+            // A hold row says 「阻塞」, its list heading 「已阻塞」 ("Blocked" in i18n).
+            Self::Hold(..) => {
+                return match language {
                     AppLanguage::English => "Blocked",
                     AppLanguage::Chinese => "阻塞",
                     AppLanguage::Japanese => "ブロック",
                 };
-                format!("{label}  {}", block.label(id, state))
             }
+            Self::Handoff(..) => {
+                return match language {
+                    AppLanguage::English => "Handoff",
+                    AppLanguage::Chinese => "交接",
+                    AppLanguage::Japanese => "引き継ぎ",
+                };
+            }
+        };
+        crate::i18n::text(language, source)
+    }
+
+    /// The description after its kind word; the whole description for a decision or draft.
+    /// Example: d1 -> "d1  <question>"; a hold -> "  c84 合入被挡：…"; a review -> "  c4/1  …";
+    /// a handoff -> " 导出按钮：<note>".
+    fn body(&self, state: &NmkState, nodes: &[NmkRequirement]) -> String {
+        match self {
+            // A stale amend is marked 「已过时」 (O-48).
+            Self::Draft(draft) => draft.headline(state, nodes),
+            Self::Hold(id, block) => format!("  {}", block.label(id, state)),
             Self::Decision(id, decision) => {
                 let first_line = decision.question.lines().next().unwrap_or_default();
                 format!("{id}  {first_line}")
             }
             Self::Review(id, review) => {
-                let label = crate::i18n::text(language, "Review");
                 let first_line = review.summary.lines().next().unwrap_or_default();
-                format!("{label}  {id}/{}  {first_line}", review.round)
+                format!("  {id}/{}  {first_line}", review.round)
             }
             Self::Handoff(n, handoff) => {
-                let label = match language {
-                    AppLanguage::English => "Handoff",
-                    AppLanguage::Chinese => "交接",
-                    AppLanguage::Japanese => "引き継ぎ",
-                };
                 let node = nodes
                     .iter()
                     .find(|node| node.id == *n)
                     .map_or(*n, |node| node.label.as_str());
                 let first_line = handoff.text.trim().lines().next().unwrap_or_default();
-                format!("{label} {node}：{first_line}")
+                format!(" {node}：{first_line}")
             }
         }
     }
@@ -551,6 +646,13 @@ impl ReplyTab<'_> {
             .description(language, self.state, self.requirements)
     }
 
+    /// The current item's reply-list line, kind word first ([`AwaitingItem::reply_line`]).
+    /// Example: d1 -> ("问题", " d1  <question>").
+    pub fn line(&self, language: AppLanguage) -> KindText {
+        self.first
+            .reply_line(language, self.state, self.requirements)
+    }
+
     /// How long its oldest item has waited at `now` (Unix ms). Example: a question from 10
     /// hours ago and a review from 3 minutes ago -> Some("已等 10 小时").
     pub fn waited(&self, language: AppLanguage, now: u64) -> Option<String> {
@@ -595,37 +697,39 @@ pub fn holds_of<'a>(state: &'a NmkState, n: &str) -> Vec<(&'a str, &'a NmkBlock)
 
 /// The heading of an N's hold list for `count` items, singular for one (O-72): [Continue] or
 /// `done` retries them. Example: (English, 1) -> "Blocked · Continue or type done to retry 1
-/// item"; (Chinese, 2) -> "已阻塞 · 点继续或输入 done 重试 2 项".
-pub fn holds_heading(count: usize, language: AppLanguage) -> String {
-    let source = if count == 1 {
-        "Blocked · Continue or type done to retry {count} item"
+/// item"; (Chinese, 2) -> "已阻塞 · 点继续或输入 done 重试 2 项", word "已阻塞".
+pub fn holds_heading(count: usize, language: AppLanguage) -> KindText {
+    let template = if count == 1 {
+        "{kind} · Continue or type done to retry {count} item"
     } else {
-        "Blocked · Continue or type done to retry {count} items"
+        "{kind} · Continue or type done to retry {count} items"
     };
-    crate::i18n::text_with_arg(language, source, "{count}", count.to_string())
+    KindText::fill(AwaitingKind::Hold, language, template, "Blocked", count)
 }
 
 /// The heading of an N's pending (draft) list for `count` items, singular for one (O-72); the
 /// list below it is in the order `done` runs them.
 /// Example: (English, 1) -> "Pending · type done to send 1 item"; (Chinese, 3) -> "待发出 · 输入
-/// done 按此顺序执行 3 项".
-pub fn pending_heading(count: usize, language: AppLanguage) -> String {
-    let source = if count == 1 {
-        "Pending · type done to send {count} item"
+/// done 按此顺序执行 3 项", word "待发出".
+pub fn pending_heading(count: usize, language: AppLanguage) -> KindText {
+    let template = if count == 1 {
+        "{kind} · type done to send {count} item"
     } else {
-        "Pending · type done to send {count} items in this order"
+        "{kind} · type done to send {count} items in this order"
     };
-    crate::i18n::text_with_arg(language, source, "{count}", count.to_string())
+    KindText::fill(AwaitingKind::Draft, language, template, "Pending", count)
 }
 
 /// The short note on an N pane's title row while the N has `count` drafts, visible even when
-/// the list above its terminal is cut. Example: (Chinese, 2) -> "待发出 2 项 · 输入 done".
-pub fn pending_hint(count: usize, language: AppLanguage) -> String {
-    crate::i18n::text_with_arg(
+/// the list above its terminal is cut. Example: (Chinese, 2) -> "待发出 2 项 · 输入 done";
+/// (English, 2) -> "2 pending · type done", word "pending".
+pub fn pending_hint(count: usize, language: AppLanguage) -> KindText {
+    KindText::fill(
+        AwaitingKind::Draft,
         language,
-        "{count} pending · type done",
-        "{count}",
-        count.to_string(),
+        "{count} {kind} · type done",
+        "pending",
+        count,
     )
 }
 

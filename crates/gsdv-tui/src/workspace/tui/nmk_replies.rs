@@ -31,8 +31,9 @@ pub(super) struct ReplyTabs {
     hover: Option<usize>,
 }
 
-/// Draw the current reply above the native PTY, e.g. answering the final question can reveal a
-/// review. Handoffs, holds and drafts are skipped: the panel below lists each of them.
+/// Draw the current reply above the native PTY, its kind word in its color, e.g. answering the
+/// final question can reveal a review. Handoffs, holds and drafts are skipped: the panel below
+/// lists each of them.
 pub(super) fn current_item(
     frame: &mut [RenderLine],
     area: TuiRect,
@@ -48,8 +49,7 @@ pub(super) fn current_item(
                 AwaitingKind::Decision | AwaitingKind::Review
             )
     }) {
-        let title = tab.description(language);
-        draw_text(frame, area, &title, GOLD, SURFACE);
+        nmk_kind::draw_line(frame, area, &tab.line(language), GOLD, SURFACE, false);
     }
 }
 
@@ -57,8 +57,9 @@ impl ReplyTabs {
     /// Paint the full-width split, its tabs and the full-width divider on the last row that
     /// parts them from the manager tabs below; startup progress replaces the title while it
     /// runs. A tab's title row ends with how long its oldest item has waited and its count; its
-    /// detail row ends with what waits on its items. Example: a 12-row area -> rule, title, four
-    /// Ns (two rows each: "Alpha … 已等 10 小时  2", "d42  … d42 → 挡住 c2、c11"), divider.
+    /// detail row starts with the first item's kind word in its color and ends with what waits
+    /// on its items. Example: a 12-row area -> rule, title, four Ns (two rows each: "Alpha …
+    /// 已等 10 小时  2", "问题 d42  … d42 → 挡住 c2、c11"), divider.
     pub(super) fn draw(
         &mut self,
         frame: &mut [RenderLine],
@@ -189,7 +190,7 @@ impl ReplyTabs {
                 room.saturating_sub(blocks_width + u16::from(blocks_width > 0) * 2),
                 1,
             );
-            draw_text(frame, text, &tab.description(language), MUTED, bg);
+            nmk_kind::draw_line(frame, text, &tab.line(language), MUTED, bg, false);
             self.tips
                 .push((text, Some(tab.tip(language, now).join("\n"))));
             if let Some((text, size, change, id)) = button

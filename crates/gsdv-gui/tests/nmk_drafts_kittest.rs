@@ -4,7 +4,9 @@
 //! N's words for the user (`给你`, or a note for a draft from an older ledger) and where it comes
 //! from. Clicking a title opens the drafts Live Panel docked right, with the whole text of every
 //! draft as Markdown, scrolled to the clicked one; the reply list names an N's first item by
-//! gsdv's one line. Agents are offline stubs (no real Codex / Claude, no `gsdv nmk connect`).
+//! gsdv's one line. Kind words take their kind's color, the rest of their line does not: the
+//! reply rows' Question / Pending, the pending heading's Pending, and Ship's Handoff line and
+//! Blocked heading. Agents are offline stubs (no real Codex / Claude, no `gsdv nmk connect`).
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
 // and talks to the app's Unix hook socket.
@@ -24,7 +26,9 @@ use std::path::Path;
 /// bottom, "给你：先带表头，验收再加一条" under the answer; clicking "3. 回答 d1 → m1" opens the
 /// drafts panel scrolled past the long spec edit to the answer, whose last paragraph shows after
 /// wheeling down. Import, holding only [amend c2, spec edit], shows "改规格 Import：…" in its
-/// reply row.
+/// reply row. Ship, with a handoff and a `--user` hold, shows "Handoff" in amber and its
+/// "Blocked · …" heading's "Blocked" in rose above its terminal; "Pending" is violet and
+/// "Question" blue, each beside runs in the text color.
 #[test]
 fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
     let sandbox = Sandbox::new("nmkdraft");
@@ -33,6 +37,7 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
     write_fixture(&workspace);
     let export = "n-root-r001-p001-t001-aaaaaa";
     let import = "n-root-r001-p001-t001-bbbbbb";
+    let ship = "n-root-r001-p001-t001-cccccc";
     let change = |source: &str, text: &str| {
         json!({"source_n": source, "manager": "m1", "kind": "development", "text": text,
                "workers": [], "results": {}, "reviews": []})
@@ -49,7 +54,13 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
     let nmk = json!({
         "enabled": true,
         "managers": {"m1": "M1"},
-        "changes": {"c1": change(export, "导出 CSV"), "c2": change(import, "导入 CSV")},
+        "changes": {"c1": change(export, "导出 CSV"), "c2": change(import, "导入 CSV"),
+                    "c3": {"source_n": ship, "manager": "m1", "kind": "development",
+                           "text": "发布", "workers": [], "results": {}, "reviews": [],
+                           "blocks": [{"id": 7, "action": {"work": {"agent": "m1"}},
+                                       "reason": "等用户确认发布窗口", "since": 0}]}},
+        "handoffs": {ship: [{"id": 9, "from": "n-ws", "text": "背景：Ship 负责发布",
+                             "at": 0, "created": false}]},
         "decisions": {"d1": {"source_n": export, "manager": "m1", "change_id": "c1",
                              "question": "导出要带表头吗？\n影响验收。", "answer": null}},
         // Drafting order differs from run order: the spec edit was drafted last. Only the
@@ -113,6 +124,23 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
             .collect();
         found
     });
+    // Kind words: the heading's and the reply rows' (Export's row is selected).
+    let light = |hex: u32| egui::Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+    let (primary, accent) = (light(0x2563EB), light(0x7C3AED));
+    let runs = colored_runs(&gui.output().shapes);
+    for (word, color, line) in [
+        (
+            "Pending",
+            accent,
+            "Pending · type done to send 3 items in this order",
+        ),
+        ("Pending", accent, "Pending 改规格 Import"),
+        ("Question", primary, "Question d1  导出要带表头吗？"),
+    ] {
+        let row = word_in_color(&runs, word, color, line)
+            .unwrap_or_else(|| panic!("no {line:?} with only {word:?} in {color:?}: {runs:?}"));
+        println!("PASS 「{word}」 {color:?}: {row:?}");
+    }
     for pair in rows.windows(2) {
         assert!(
             pair[0].top() < pair[1].top() && pair[0].top() > heading.top(),
@@ -159,6 +187,35 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
         "the end of the answer never showed in the panel:\n{}",
         screen(&gui)
     );
+    // 5. Ship's handoff line and hold heading above its terminal, each kind word in its color.
+    let reply = wait_for(&mut gui, "the Ship reply row", 30, |h| {
+        texts(h)
+            .into_iter()
+            .find(|(text, _)| text.contains("Ship") && text.contains("(2)"))
+            .map(|(_, rect)| rect)
+    });
+    click(&mut gui, reply.center());
+    wait_for(&mut gui, "Ship's hold heading", 30, |h| {
+        find(h, "Blocked · Continue or type done to retry 1 item")
+    });
+    let (warning, danger) = (light(0xD97706), light(0xDC2626));
+    // Panel lines only: Ship's two-line reply row holds the same handoff line under its title.
+    let runs: Vec<_> = colored_runs(&gui.output().shapes)
+        .into_iter()
+        .filter(|galley| galley.iter().all(|(run, _)| !run.contains('\n')))
+        .collect();
+    for (word, color, line) in [
+        ("Handoff", warning, "Handoff Ship：背景：Ship 负责发布"),
+        (
+            "Blocked",
+            danger,
+            "Blocked · Continue or type done to retry 1 item",
+        ),
+    ] {
+        let row = word_in_color(&runs, word, color, line)
+            .unwrap_or_else(|| panic!("no {line:?} with only {word:?} in {color:?}: {runs:?}"));
+        println!("PASS 「{word}」 {color:?}: {row:?}");
+    }
     close(gui);
 }
 
@@ -188,7 +245,8 @@ fn write_fixture(workspace: &Path) {
     write(&project.join("root.md"), "# Data\n");
     write(
         &project.join("t001.task-flow.md"),
-        "# Flow\n\n## [ ]aaaaaa Export\n导出 CSV。\n\n## [ ]bbbbbb Import\n导入 CSV。\n",
+        "# Flow\n\n## [ ]aaaaaa Export\n导出 CSV。\n\n## [ ]bbbbbb Import\n导入 CSV。\n\n\
+         ## [ ]cccccc Ship\n发布。\n",
     );
     commit_repo(workspace);
 }

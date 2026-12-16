@@ -1,5 +1,6 @@
 //! Selected NMK node rendered through the desktop Agent terminal and its context menu.
 use super::*;
+use crate::nmk_canvas::kind_word;
 use crate::workspace::nmk_model::NmkAgentAction;
 use gsdv_core::workspace::nmk::NmkInput;
 
@@ -24,14 +25,19 @@ impl GsdvGuiApp {
             let nodes = self.ctl.workspace.nmk_requirements(index);
             for item in gsdv_core::nmk_replies::awaiting_user_of(state, id) {
                 if matches!(item, gsdv_core::nmk_replies::AwaitingItem::Handoff(..)) {
-                    ui.label(item.description(language, state, nodes));
+                    let line = item.reply_line(language, state, nodes);
+                    ui.label(kind_word::job(ui, egui::TextStyle::Body, "", &line, ""));
                 }
             }
             let rows = gsdv_core::nmk_replies::drafts_of(state, id);
             if !rows.is_empty() {
-                egui::CollapsingHeader::new(gsdv_core::nmk_replies::pending_heading(
-                    rows.len(),
-                    language,
+                let heading = gsdv_core::nmk_replies::pending_heading(rows.len(), language);
+                egui::CollapsingHeader::new(kind_word::job(
+                    ui,
+                    egui::TextStyle::Button,
+                    "",
+                    &heading,
+                    "",
                 ))
                 .default_open(true)
                 .show(ui, |ui| {
@@ -99,9 +105,13 @@ impl GsdvGuiApp {
         {
             let blocks = gsdv_core::nmk_replies::holds_of(&workspace.nmk, id);
             if !blocks.is_empty() {
-                egui::CollapsingHeader::new(gsdv_core::nmk_replies::holds_heading(
-                    blocks.len(),
-                    language,
+                let heading = gsdv_core::nmk_replies::holds_heading(blocks.len(), language);
+                egui::CollapsingHeader::new(kind_word::job(
+                    ui,
+                    egui::TextStyle::Button,
+                    "",
+                    &heading,
+                    "",
                 ))
                 .default_open(true)
                 .show(ui, |ui| {

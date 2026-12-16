@@ -11,7 +11,7 @@ use serde_json::json;
 use std::path::PathBuf;
 
 /// d1, asked of Alpha 10 hours ago, holds up c2, c3 and c4 (M's holds waiting for it): Alpha's
-/// row reads "Alpha  · 已等 10 小时  (1)" over "d1  Alpha 的超时取多少？  d1 → 挡住 c2、c3 等 3 项";
+/// row reads "Alpha  · 已等 10 小时  (1)" over "问题 d1  Alpha 的超时取多少？  d1 → 挡住 c2、c3 等 3 项";
 /// hovering it shows "… · 已等 10 小时 · d1 → 挡住 c2、c3、c4". The held changes' Ns have no row.
 ///
 /// Example: rows `Alpha  · 已等 10 小时  (1)` and, on hover, `d1 → 挡住 c2、c3、c4`.
@@ -70,7 +70,7 @@ fn reply_row_shows_age_and_what_waits_on_its_items() {
     harness.run_steps(3);
     let rows = painted_rows(&harness);
     let title = "Alpha  · 已等 10 小时  (1)";
-    let detail = "d1  Alpha 的超时取多少？  d1 → 挡住 c2、c3 等 3 项";
+    let detail = "问题 d1  Alpha 的超时取多少？  d1 → 挡住 c2、c3 等 3 项";
     for row in [title, detail] {
         assert!(
             rows.iter().any(|(text, _)| text == row),
@@ -154,7 +154,7 @@ fn row_rect(rows: &[(String, egui::Rect)], text: &str) -> egui::Rect {
 
 /// Painted text rows of the last frame with their rects.
 ///
-/// Example: a reply -> `[("Alpha  · 已等 10 小时  (1)", rect), ("d1  …", rect)]`.
+/// Example: a reply -> `[("Alpha  · 已等 10 小时  (1)", rect), ("问题 d1  …", rect)]`.
 fn painted_rows(harness: &Harness<'_>) -> Vec<(String, egui::Rect)> {
     let mut out = Vec::new();
     for clipped in &harness.output().shapes {

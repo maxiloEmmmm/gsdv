@@ -1,5 +1,6 @@
 //! Desktop controls for the NMK workflow tree, manager tabs and worker cards.
 
+pub mod kind_word;
 mod navigation;
 mod title_activity;
 mod workspace;
@@ -137,12 +138,11 @@ pub fn show<'s>(
                         let shorts = gsdv_core::nmk_replies::short_titles(&replies, view.language);
                         let now = gsdv_core::file_sink::now_ms();
                         for (reply, short) in replies.iter().zip(shorts) {
-                            let mut description = reply.description(view.language);
                             // What waits on its items, one short segment; the hover has all.
-                            if let Some(blocks) = reply.blocks(view.language, 2) {
-                                description.push_str("  ");
-                                description.push_str(&blocks);
-                            }
+                            let blocks = reply
+                                .blocks(view.language, 2)
+                                .map(|blocks| format!("  {blocks}"))
+                                .unwrap_or_default();
                             // The oldest item's age, then the count, after the title.
                             let count = match reply.waited(view.language, now) {
                                 Some(waited) => format!("  · {waited}  ({})", reply.count),
@@ -153,7 +153,14 @@ pub fn show<'s>(
                                 - 2.0 * ui.spacing().button_padding.x
                                 - text_width(ui, &count, &font);
                             let (title, cut) = left_elide(ui, &short.text, &font, room);
-                            let text = format!("{title}{count}\n{description}");
+                            // The first item's kind word leads the second line in its color.
+                            let text = kind_word::job(
+                                ui,
+                                egui::TextStyle::Button,
+                                &format!("{title}{count}\n"),
+                                &reply.line(view.language),
+                                &blocks,
+                            );
                             let row = ui.selectable_label(
                                 view.selected == Some(&reply.requirement.id),
                                 text,
