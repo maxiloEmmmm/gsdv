@@ -29,7 +29,8 @@
 #     问题在回复列表里，N 答复后阻塞放行。
 # r16 交付 c1：每条 case 都有通过证据，gsdv 自动验收（auto_accept）并合入；N 没有待验收，只收到「[自动验收] c1」。
 # r17 重启：gsdv 停着时台账里多了一条旧式 `user: true`、不等任何东西的阻塞：它是入口 N 信箱里 gsdv 的阻塞（不是
-#     问用户的问题）；重启后 gsdv 为入口 N 预备启动，它的 digest 里恰好一次带这条阻塞（标签 + 「It is in your inbox」）。
+#     问用户的问题）；重启后 gsdv 为入口 N 预备启动，它的 digest 里恰好一次带这条阻塞（只有标签那一行，
+#     怎么处理写在 skill 里）。
 # r18 c10 的 --user 被 --wait c2 替换后，那条转给用户的问题被收掉，不残留在用户列表里。
 # 台账只存给阻塞项的全部目标（waits_for 不缩短）；还剩哪些按台账算（脚本里的 left 同样算）。
 # NMK_BW_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_block_wait.sh [gsdv 二进制]
@@ -683,7 +684,8 @@ begin
   sleep 4
   notices = digests(entry_n).sum { |digest| digest.scan(label17).size }
   judge(:r17, {prepared: !prepared17.nil?, notice_once: notices == 1,
-               same_text_as_online: notice.include?("#{label17}\nIt is in your inbox, not the user's list."),
+               same_text_as_online: notice.lines.any? { |line| line.chomp.end_with?(". #{label17}") } &&
+                                     !notice.include?('It is in your inbox'),
                not_a_question: registry.fetch('decisions').none? { |_, d| d['question'] == hold_reason }},
         ["prepare row: #{prepared17.to_json}", "digest: #{notice.gsub("\n", ' ⏎ ')[0, 400]}", "times seen: #{notices}"])
   E2eCleanup.stop_tmux(@socket)

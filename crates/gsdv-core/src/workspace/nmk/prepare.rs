@@ -21,8 +21,9 @@ use serde_json::json;
 /// Ns preparing at once, e.g. a fourth N with a new question waits until one of three is done.
 const MAX_PREPARING: usize = 3;
 
-/// The head of every digest to an N gsdv started to work its inbox (the user has not opened it).
-const PREPARE_NOTE: &str = "[NMK prepare] gsdv 启动你来处理信箱，用户不在这个会话里。按文档与意图自己处理每一项（answer、accept / return、continue、spec edit --why、amend、request …，都立即生效），处理完结束本轮，不要等用户。只有改变产品行为、文档与意图推不出的问题才 `ask-user`；执行细节和环境永远不问。";
+/// The one line above every digest to an N gsdv started to work its inbox: the user has not
+/// opened it, so nobody answers in this session (how to handle each item is in the skill).
+const PREPARE_NOTE: &str = "[NMK prepare] 用户没打开这个会话：处理完就结束本轮。";
 
 /// A spec command as (the node it names, the edit, the N's `--why`), or the command back when
 /// it is not one. Example: SpecEdit { node: "ffffff", old, new, why } -> Ok(("ffffff", Replace
@@ -61,9 +62,10 @@ pub(super) fn spec_command(
     })
 }
 
-/// A digest with the prepare note in front, e.g. "[NMK digest …]" -> "[NMK prepare] …\n\n[NMK digest …]".
+/// A digest with the prepare note on the line above it, e.g. "[NMK digest …]" ->
+/// "[NMK prepare] …\n[NMK digest …]".
 pub(super) fn with_prepare_note(digest: String) -> String {
-    format!("{PREPARE_NOTE}\n\n{digest}")
+    format!("{PREPARE_NOTE}\n{digest}")
 }
 
 impl WorkspaceRuntime {

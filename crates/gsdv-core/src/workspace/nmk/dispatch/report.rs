@@ -8,11 +8,10 @@ use crate::nmk_journal::{self, NmkEvent};
 use serde_json::json;
 
 /// Appended to a report whose target is a task (2.10): the task N lists its steps.
-const TASK_STEP_NOTE: &str =
-    "开发：与用户确认后在本 task 下建 step（`spec add-step`），由新 step 的 N 提交。";
+const TASK_STEP_NOTE: &str = "开发：在本 task 下建 step（`spec add-step`），由新 step 的 N 提交。";
 /// Appended to a report whose target is a repository or project: only a task lists steps
 /// (its parent owns the list, O-34), so the N passes the work on instead of adding one.
-const ABOVE_TASK_NOTE: &str = "开发：step 只能建在 task 下，由 task 的 N 建。与用户确认后：已有合适的 task 时 `gsdv nmk request` 它的 N 建 step；没有时 `gsdv nmk request n-ws` 写清要建什么、为什么，等工作区 N 答复。";
+const ABOVE_TASK_NOTE: &str = "开发：step 只能建在 task 下：已有合适的 task 就 `gsdv nmk request` 它的 N 建 step，没有就 `gsdv nmk request n-ws`。";
 
 impl WorkspaceRuntime {
     /// Record and deliver a report, e.g. m1 `report c86 lpsjl1 'EPERM …'` -> d20 for the N of

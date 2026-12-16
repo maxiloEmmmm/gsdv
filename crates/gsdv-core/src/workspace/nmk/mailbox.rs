@@ -265,7 +265,7 @@ impl WorkspaceRuntime {
             (Vec::new(), Vec::new())
         };
         let granted = role == NmkRole::N && state.submit_grant(agent).is_some();
-        let text = nmk_digest::digest(agent, role, &entries, &ledger, &notes, granted);
+        let text = nmk_digest::digest(agent, &entries, &ledger, &notes, granted);
         let text = if prepared {
             super::prepare::with_prepare_note(text)
         } else {

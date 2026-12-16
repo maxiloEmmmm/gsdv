@@ -7,9 +7,10 @@
 # Proves (each prints PASS):
 # cap     Three Ns with something in their inbox prepare at once; the others wait until a first
 #         digest turn ends (replayed from the journal: never more than three preparing).
-# note    Every digest to an N gsdv started (the user has not opened it) opens with the new
-#         [NMK prepare] note (no 待发出 / done) and lists its item; M's `block --user` reaches the
-#         change's N as a question for the user.
+# note    Every digest to an N gsdv started (the user has not opened it) opens with the
+#         one-line [NMK prepare] note (no 待发出 / done) and lists its item, with no tail that
+#         repeats the skill ("Handle each item yourself", "Ask the user (…)"); M's
+#         `block --user` reaches the change's N as a question for the user.
 # bypass  The user opens a waiting N past the cap: it starts at once, its digest has no prepare
 #         note, and its spec edit commits at once.
 # 6       A gsdv restart with six Ns holding unread items starts three; Ns that already read their
@@ -346,11 +347,14 @@ begin
     digest = received(id, item)
     abort "FAIL #{id} digest lacks the prepare note: #{digest}" unless digest.start_with?('[NMK prepare]')
     abort "FAIL #{id} digest names drafts or done: #{digest}" if digest.match?(/待发出|输入 done|type done|`done`/)
+    # The user reads N terminals: only what differs per item, the note on one line.
+    abort "FAIL #{id} digest repeats the skill: #{digest}" if digest.match?(/Handle each item yourself|Ask the user \(/)
+    abort "FAIL #{id} prepare note is not one line: #{digest}" unless digest.lines[1].to_s.start_with?('[NMK digest')
   end
   sleep 1.5
   abort "FAIL started #{started(0)}" unless started(0) == first
   puts 'PASS cap: three Ns with an escalation, a block --user and a delivery prepare at once; Bravo and the task N wait'
-  puts 'PASS note: each digest of an N gsdv started opens with [NMK prepare] (no 待发出 / done) and lists its item; block --user reached Delta as a question for the user'
+  puts 'PASS note: each digest of an N gsdv started opens with the one-line [NMK prepare] (no 待发出 / done, no skill tail) and lists its item; block --user reached Delta as a question for the user'
 
   # bypass: the user opens the waiting task N.
   open_node('flow')
@@ -360,6 +364,7 @@ begin
   abort "FAIL task N rows #{prepares(0, task)}" unless prepares(0, task).map { |row| [row['state'], row['read']] } == [['opened', false]]
   digest = received(task, "request #{request}")
   abort "FAIL the task N the user opened has the prepare note: #{digest}" if digest.start_with?('[NMK prepare]')
+  abort "FAIL the task N's digest repeats the skill: #{digest}" if digest.match?(/Handle each item yourself|Ask the user \(/)
   File.write(File.join(root, 'task-old.md'), '流程任务。')
   File.write(File.join(root, 'task-new.md'), '流程任务（用户确认）。')
   edited = ok!(task, ['spec', 'edit', task, '--old-file', File.join(root, 'task-old.md'), '--new-file', File.join(root, 'task-new.md')], 'spec edit')

@@ -99,7 +99,7 @@ impl MailEntry {
     /// Example: started by n-…-ner8 at 01:43:33 -> "开工：提交开发（来源 n-…-ner8，…）…".
     pub fn development_request(step: &str, grant: &crate::nmk_model::NmkSubmitGrant) -> Self {
         let text = format!(
-            "开工：提交开发（来源 {}，{}）。读本 step 的规格，用工作范围作 TEXT 运行 `gsdv nmk submit development TEXT`。",
+            "开工：提交开发（来源 {}，{}）。",
             grant.by,
             crate::file_sink::local_stamp(grant.at)
         );
@@ -115,7 +115,7 @@ impl MailEntry {
     /// Example: user Stop at 18:24:20 -> "[开工已撤回] 你之前收到的开工…".
     pub fn submit_revoked(step: &str, revocation: &crate::nmk_model::NmkSubmitRevocation) -> Self {
         let text = format!(
-            "[开工已撤回] 你之前收到的开工（来源 {}，{}）已于 {} 撤回：{}。不要按那条开工提交；文档定好、意图内需要时再自己提交。",
+            "[开工已撤回] 你之前收到的开工（来源 {}，{}）已于 {} 撤回：{}。",
             revocation.grant.by,
             crate::file_sink::local_stamp(revocation.grant.at),
             crate::file_sink::local_stamp(revocation.at),
@@ -141,9 +141,9 @@ impl MailEntry {
             format!("{}（{}）", result.label, result.spec_id)
         };
         let text = match &result.outcome {
-            NmkGrantOutcome::Submitted { change } => format!(
-                "[已提交] {step}已提交为 {change}（来自你的 start-steps）。你在等它的变更号（例如要答复的问题）就现在答复；否则不用回应。"
-            ),
+            NmkGrantOutcome::Submitted { change } => {
+                format!("[已提交] {step}已提交为 {change}（来自你的 start-steps）。")
+            }
             NmkGrantOutcome::Withdrawn { why } => {
                 let why = match why {
                     NmkGrantRevoke::StoppedByUser => "用户停止了它的 N",
@@ -151,7 +151,7 @@ impl MailEntry {
                     NmkGrantRevoke::StepRemoved => "它已从规格里删除",
                 };
                 format!(
-                    "[未提交] {step}的开工已撤回（{why}），你的 start-steps 不会再从它得到变更号。意图内仍需要它就再开工；否则不用回应。"
+                    "[未提交] {step}的开工已撤回（{why}），你的 start-steps 不会再从它得到变更号。"
                 )
             }
         };

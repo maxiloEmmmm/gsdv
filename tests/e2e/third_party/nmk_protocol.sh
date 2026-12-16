@@ -2025,7 +2025,7 @@ begin
   sleep 1
   abort "m1 got more than the summary: #{digests('m1')}" unless digests('m1').size == 1
   abort "k1 got more than the summary: #{digests('k1')}" unless digests('k1').size == 1
-  # Only open changes, no ledger dump of accepted work, and each closing tail exactly once.
+  # Only open changes, no ledger dump of accepted work, and no closing tail (the skills say it).
   # The stored sessions predate the recorded role rules (an older gsdv): the same digest first
   # gives each resumed session the current rules once (O-31), then its recovery summary.
   %w[m1 k1].each do |id|
@@ -2035,8 +2035,8 @@ begin
   summary = digests('m1').first
   summary = summary[summary.index('[NMK recovery for m1]')..]
   abort "m1 summary lists accepted c0 or a full ledger: #{summary}" if summary.include?('c0 ') || summary.include?('Ledger delta')
-  abort 'm1 tail repeated' unless summary.scan('gsdv already handled the mechanical routing').size == 1
-  abort 'k1 tail repeated' unless digests('k1').first.scan('Act on the current plan only').size == 1
+  abort "m1 summary has a closing tail: #{summary}" if summary.include?('gsdv already handled the mechanical routing')
+  abort "k1 summary has a closing tail: #{digests('k1').first}" if digests('k1').first.include?('Act on the current plan only')
   [m1_thread, k1_thread].each do |thread|
     left = JSON.parse(File.read(File.join(@log, thread + '.pending'))).map { |entry| entry['id'] }
     abort "backlog not dropped for #{thread}: #{left}" unless left == ['user']

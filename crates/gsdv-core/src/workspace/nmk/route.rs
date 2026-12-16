@@ -344,9 +344,7 @@ impl WorkspaceRuntime {
             None,
             MailEntry::new(
                 None,
-                format!(
-                    "{change_id} 已按意图 {intent} 交给 {manager}：规格里写好了意图，gsdv 把这个变更（连同等待期间的 amend）交给了这条线的 M。之后照常等交付。"
-                ),
+                format!("{change_id} 已按意图 {intent} 交给 {manager}。"),
             ),
         );
     }

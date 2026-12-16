@@ -2168,7 +2168,7 @@ begin
   fail("report to infra/orbit-deploy: #{to_repo}") unless to_repo['source_n'].to_s.end_with?('-fztu')
   task_question = until_true('task report not saved') { registry.dig('decisions', to_task['decision_id'], 'question') }
   repo_question = until_true('repo report not saved') { registry.dig('decisions', to_repo['decision_id'], 'question') }
-  fail("task report note: #{task_question}") unless task_question.include?('开发：与用户确认后在本 task 下建 step')
+  fail("task report note: #{task_question}") unless task_question.include?('开发：在本 task 下建 step')
   fail("repo report note: #{repo_question}") unless repo_question.include?('step 只能建在 task 下') && repo_question.include?('request')
   if to_task['running']
     digest = received(to_task['source_n'], "report #{to_task['decision_id']} from m1")
