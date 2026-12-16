@@ -12,6 +12,10 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub mod runs;
+#[allow(unused_imports)]
+pub use runs::{colored_runs, word_in_color};
+
 /// Window size of a fresh desktop session (logical points), as `gsdv_gui::run` opens it.
 pub const WINDOW: egui::Vec2 = egui::vec2(1560.0, 980.0);
 

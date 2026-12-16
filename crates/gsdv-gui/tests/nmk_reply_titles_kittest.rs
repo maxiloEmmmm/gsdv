@@ -2,8 +2,14 @@
 //! ancestors that tell it apart from same-named Ns (two clones with the same project and task
 //! names), keeps a node label holding " / " whole, names the workspace N as the tree does
 //! ("Workspace <dir>", apart from a repo of the same name), cuts a title that does not fit at its
-//! start, and shows the full path on hover.
+//! start, and shows the full path on hover. Each row's first item starts with its kind word
+//! (问题 / 报告 / 请求 / 待验收 / 阻塞 / 待发出 / 交接), and only that word takes its kind's color,
+//! in the light and the dark theme and on the selected row.
 
+#[path = "common/runs.rs"]
+mod runs;
+
+use egui::Color32;
 use egui_kittest::Harness;
 use gsdv_core::data::{AppLanguage, WorkflowAgentTargetKind};
 use gsdv_core::nmk_canvas::CanvasCache;
@@ -143,6 +149,108 @@ fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
         rows.iter().any(|(text, _)| *text == long_full),
         "hover over {cut:?} lacks the full path: {rows:?}"
     );
+
+    kind_words_take_their_colors(egui::Theme::Light);
+    kind_words_take_their_colors(egui::Theme::Dark);
+}
+
+/// One N per kind in Chinese, Hotel's row selected: each reply row's detail line starts with its
+/// kind word drawn in its kind's palette color, and no other run of the row takes that color.
+///
+/// Example (light): "阻塞" in #DC2626 before "  c5 合入被挡…" in the text color; (dark) "待发出"
+/// in #A78BFA before " 通知下层：导出接口改了".
+fn kind_words_take_their_colors(theme: egui::Theme) {
+    use WorkflowAgentTargetKind::*;
+    let steps = [
+        ("n-q", "Quebec"),
+        ("n-r", "Romeo"),
+        ("n-x", "Xray"),
+        ("n-v", "Victor"),
+        ("n-h", "Hotel"),
+        ("n-d", "Delta"),
+        ("n-o", "Oscar"),
+    ];
+    let mut requirements = vec![node("n-ws", "ws", Workspace, None, "workspace")];
+    for (id, label) in steps {
+        requirements.push(node(id, label, Step, Some("n-ws"), label));
+    }
+    let change = |source: &str| {
+        json!({"source_n": source, "manager": "m1", "kind": "development", "text": "work",
+               "workers": [], "results": {}, "reviews": []})
+    };
+    let mut review = change("n-v");
+    review["reviews"] = json!([{"round": 1, "summary": "导出按钮已完成", "results": {},
+                                "status": "pending", "at": 0}]);
+    let mut hold = change("n-h");
+    hold["blocks"] = json!([{"id": 7, "action": {"work": {"agent": "m1"}},
+                             "reason": "等用户确认测试机", "since": 0}]);
+    let ask = |source: &str, kind: &str, question: &str| {
+        json!({"source_n": source, "manager": "m1", "change_id": "", "question": question,
+               "answer": null, "kind": kind})
+    };
+    let state: NmkState = serde_json::from_value(json!({
+        "enabled": true,
+        "managers": {"m1": "M1"},
+        "changes": {"c4": review, "c5": hold},
+        "decisions": {
+            "d1": ask("n-q", "question", "导出要带表头吗？"),
+            "d2": ask("n-r", "report", "导入在空文件上崩溃"),
+            "d3": ask("n-x", "request", "契约加一行")
+        },
+        "drafts": {"n-d": [{"id": 1, "action": {"Notify": {"text": "导出接口改了", "to": []}}}]},
+        "handoffs": {"n-o": [{"id": 9, "from": "n-ws", "text": "背景：Oscar 负责导出",
+                              "at": 0, "created": false}]}
+    }))
+    .expect("ledger");
+    let cache = CanvasCache::default();
+    let facts = gsdv_core::workspace::nmk::SpecFacts::default();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 1400.0))
+        .with_theme(theme)
+        .with_accessibility_check(false)
+        .allow_missing_glyphs()
+        .build_ui(|ui| {
+            let view = DesktopView {
+                active_titles: Default::default(),
+                cache: &cache,
+                state: &state,
+                startup: None,
+                requirements: &requirements,
+                facts: &facts,
+                navigation: None,
+                selected: Some("n-h"),
+                active_manager: "m1",
+                language: AppLanguage::Chinese,
+            };
+            let _ = nmk_canvas::show(ui, view, |_| NodeActivity::Idle, |_, _| {});
+        });
+    harness.run_steps(3);
+    let dark = theme == egui::Theme::Dark;
+    let rgb = |light: u32, night: u32| {
+        let hex = if dark { night } else { light };
+        Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+    };
+    let (primary, success, danger) = (
+        rgb(0x2563EB, 0x60A5FA),
+        rgb(0x16A34A, 0x34D399),
+        rgb(0xDC2626, 0xFB7185),
+    );
+    let (accent, warning) = (rgb(0x7C3AED, 0xA78BFA), rgb(0xD97706, 0xF5B84B));
+    let runs = runs::colored_runs(&harness.output().shapes);
+    for (word, color, line) in [
+        ("问题", primary, "问题 d1  导出要带表头吗？"),
+        ("报告", primary, "报告 d2  导入在空文件上崩溃"),
+        ("请求", primary, "请求 d3  契约加一行"),
+        ("待验收", success, "待验收  c4/1  导出按钮已完成"),
+        ("阻塞", danger, "阻塞  c5 "),
+        ("待发出", accent, "待发出 通知下层：导出接口改了"),
+        ("交接", warning, "交接 Oscar：背景：Oscar 负责导出"),
+    ] {
+        let row = runs::word_in_color(&runs, word, color, line).unwrap_or_else(|| {
+            panic!("{theme:?}: no row {line:?} with only 「{word}」 in {color:?}: {runs:?}")
+        });
+        println!("PASS {theme:?} 「{word}」 {color:?}: {row:?}");
+    }
 }
 
 /// Ledger JSON of a pending question from `source`, e.g. ("n-ws", 6) -> question "Question 6?".
@@ -235,7 +343,7 @@ fn row_rect(rows: &[(String, egui::Rect)], text: &str) -> egui::Rect {
 
 /// Painted text rows of the last frame with their rects.
 ///
-/// Example: a reply -> `[("Workspace ws  (1)", rect), ("d6  Question 6?", rect)]`.
+/// Example: a reply -> `[("Workspace ws  (1)", rect), ("Question d6  Question 6?", rect)]`.
 fn painted_rows(harness: &Harness<'_>) -> Vec<(String, egui::Rect)> {
     let mut out = Vec::new();
     for clipped in &harness.output().shapes {

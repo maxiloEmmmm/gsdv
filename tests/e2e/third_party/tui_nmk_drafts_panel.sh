@@ -1,8 +1,9 @@
 #!/bin/sh
 # The pending (draft) panel above an N's terminal and the drafts Live Panel in the TUI, in
-# Chinese, like a real run: seven Ns await the user (five step Ns with an M question each, a
-# handoff to Bravo, and the workspace N with two requests: a long one from step
-# 「移植种子、磁力链接与 NAS 分享下载」 and a short one from Charlie). The workspace N, prepared by
+# Chinese, like a real run: ten Ns await the user (five step Ns with an M question each, a
+# handoff to Bravo, the workspace N with two requests: a long one from step
+# 「移植种子、磁力链接与 NAS 分享下载」 and a short one from Charlie; Golf with a delivery, Hotel
+# with a `--user` hold, India with only a draft). The workspace N, prepared by
 # gsdv while the user was away, answers both in an unattended turn, so its answers are drafts
 # for `done`, each with the N's line for the user (`--for-user`).
 # Private tmux server, stub providers (nmk_provider.rb), isolated HOME / GSDV_STORE_PATH.
@@ -23,6 +24,11 @@
 #         panel, reaches the end of its long original text, whose paragraphs and list items
 #         keep their own lines.
 # handoff Bravo's pane shows its pending handoff once, as a line 「交接 Bravo：…」.
+# kinds   Each kind word is drawn in its own color and the rest of its row is not (read from
+#         `capture-pane -e`): in the 「待确认」 list 问题 / 请求 blue, 交接 amber, 待验收 green,
+#         阻塞 rose, 待发出 violet, the rest muted (the open N's selected row too); above an N's
+#         terminal the current 请求 line (rest gold), the title hint and panel heading 待发出
+#         (rest gold), Hotel's heading 已阻塞 (rest gold), Bravo's 交接 line (rest white).
 # Example: sh tests/e2e/third_party/tui_nmk_drafts_panel.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -36,6 +42,14 @@ require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
+require File.expand_path('tests/e2e/fixtures/sgr_cells.rb')
+
+# Kind word inks (the dark palette tokens) and the inks around them.
+KIND = {'问题' => [96, 165, 250], '请求' => [96, 165, 250], '交接' => [245, 184, 75], '待验收' => [52, 211, 153],
+        '阻塞' => [251, 113, 133], '已阻塞' => [251, 113, 133], '待发出' => [167, 139, 250]}.freeze
+MUTED = [151, 166, 184].freeze
+GOLD = [232, 179, 57].freeze
+TEXT = [216, 225, 237].freeze
 
 # Print the screen and stop. Example: fail('x').
 def fail(message)
@@ -150,6 +164,40 @@ def open_from_tree
   click(column(line, line[line.index('>_', line.index('seedhub'))..]) + 1, row + 1)
 end
 
+# The text of a `capture-pane -e` row. Example: plain("\e[1mab") -> "ab".
+def plain(row)
+  SgrCells.cells(row).map(&:char).join
+end
+
+# Check that `word` at character `from` of a `capture-pane -e` row is drawn in its kind's ink and
+# that the rest of the row segment (up to the next "│") is not, starting in `rest_ink`; prints the
+# escape codes around it. Example: kind_ink('list 阻塞', row, '阻塞', MUTED, 0).
+def kind_ink(label, row, word, rest_ink, from)
+  found = SgrCells.word_inks(row, word, from) or fail("#{label}: no 「#{word}」 in #{plain(row).inspect}")
+  want = KIND.fetch(word)
+  fail("#{label}: 「#{word}」 drawn in #{found[:word].uniq}, not #{want}: #{found[:raw].inspect}") unless found[:word].all?(want)
+  fail("#{label}: the rest of the row takes #{word}'s color: #{found[:raw].inspect}") if found[:rest].include?(want)
+  fail("#{label}: the rest starts in #{found[:rest].first.inspect}, not #{rest_ink}: #{found[:raw].inspect}") unless found[:rest].first == rest_ink
+  puts "PASS #{label}: 「#{word}」 #{want}, rest #{rest_ink}  SGR #{found[:raw].inspect}"
+end
+
+# The 「待确认」 detail row starting with `word` (wheeling the list down from its top until it
+# shows), as a raw `capture-pane -e` row; the list is back at its top afterwards.
+# Example: list_row('阻塞') -> "\e[…m阻塞  c7 …".
+def list_row(word)
+  head = screen.lines.index { |line| line.include?('待确认') } or fail('no 待确认 list')
+  wheel(3, head + 3, -20)
+  found = until_true("no 「#{word}」 row in 待确认") do
+    rows = screen(@pane, '-e').lines
+    row = rows.find { |raw| plain(raw).split('│', 2).first.to_s.start_with?(word) }
+    wheel(3, head + 3, 1) unless row
+    sleep 0.2 unless row
+    row
+  end
+  wheel(3, head + 3, -20)
+  found
+end
+
 # Close the open N pane (F7) and wait until it is gone. Example: close_pane.
 def close_pane
   tmux('send-keys', '-t', @pane, 'F7')
@@ -183,9 +231,21 @@ def check(label)
   fail("#{label}: no rule closes the panel") unless rule
   stub = lines.index { |line| line.include?(@stub_line) }
   fail("#{label}: the N terminal has no rows under the panel (stub line at #{stub.inspect}, rule #{rule})") unless stub && stub > rule
-  colored = screen(@pane, '-e').lines[heading + 1].to_s
+  raw = screen(@pane, '-e').lines
+  colored = raw[heading + 1].to_s
   fail("#{label}: the panel has no background of its own") unless colored.include?('48;2;24;31;42')
   puts "PASS #{label} frame: rule at row #{rule}, terminal from row #{stub}"
+  # kinds: the hint, the heading, the current item line and the open N's selected list row.
+  kind_ink("#{label} hint", raw[title], '待发出', GOLD, plain(raw[title]).rindex('待发出 2 项'))
+  kind_ink("#{label} heading", raw[heading], '待发出', GOLD, plain(raw[heading]).rindex('待发出 · 输入'))
+  # Opened from the list, the N is the reply pane: its current question shows above it.
+  if label.end_with?('list')
+    current = raw.find { |row| (at = plain(row).rindex('请求 d6')) && at > plain(row).index('│').to_i } or
+      fail("#{label}: no current 请求 d6 line")
+    kind_ink("#{label} current item", current, '请求', GOLD, plain(current).rindex('请求 d6'))
+  end
+  row, = awaiting_row(frame, 'seedhub')
+  kind_ink("#{label} selected list row", raw[row + 1], '请求', MUTED, 0) if row && raw[row + 1]
   heading + 1
 end
 
@@ -209,7 +269,8 @@ begin
   File.write(File.join(workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n\n目标分支：main\n")
   File.write(File.join(project, 'root.md'), "# Desktop\n")
   seed = '移植种子、磁力链接与 NAS 分享下载'
-  steps = { 'aaaaaa' => seed, 'bbbbbb' => 'Bravo', 'cccccc' => 'Charlie', 'dddddd' => 'Delta', 'eeeeee' => 'Echo', 'ffffff' => 'Foxtrot' }
+  steps = { 'aaaaaa' => seed, 'bbbbbb' => 'Bravo', 'cccccc' => 'Charlie', 'dddddd' => 'Delta', 'eeeeee' => 'Echo', 'ffffff' => 'Foxtrot',
+            'gggggg' => 'Golf', 'hhhhhh' => 'Hotel', 'iiiiii' => 'India' }
   section = ->(id, name) { "## [ ]#{id} #{name}\n\n#{name} 的行为。\n\n### 需要验证如下\n#### #{name} case {#c#{id[0]}01}\n" }
   File.write(File.join(project, 't001.task-flow.md'), "# Flow\n\n流程任务。\n\n#{steps.map { |id, name| section.(id, name) }.join("\n")}")
   git(workspace, 'init', '-q', '-b', 'main')
@@ -227,7 +288,15 @@ begin
   decisions['d6'] = {source_n: 'n-ws', manager: n['aaaaaa'], change_id: '', question: question, answer: nil, kind: 'request'}
   decisions['d7'] = {source_n: 'n-ws', manager: n['cccccc'], change_id: '', question: 'Charlie 要一个只读的共享目录', answer: nil, kind: 'request'}
   handoff = {id: 4242, from: 'n-ws', text: "背景：Bravo 负责导出\n下一步和用户定验收", at: (Time.now.to_f * 1000).to_i, created: false}
-  nmk = {enabled: true, managers: {m1: 'M1'}, changes: changes, decisions: decisions, handoffs: {n['bbbbbb'] => [handoff]}}
+  now = (Time.now.to_f * 1000).to_i
+  # Golf awaits a delivery, Hotel a `--user` hold, India only a draft (kinds).
+  changes['c6'] = {source_n: n['gggggg'], manager: 'm1', kind: 'development', text: 'c6 work', workers: [], results: {},
+                   reviews: [{round: 1, summary: '导出按钮已完成', results: {}, status: 'pending', at: now}]}
+  changes['c7'] = {source_n: n['hhhhhh'], manager: 'm1', kind: 'development', text: 'c7 work', workers: [], results: {}, reviews: [],
+                   blocks: [{id: 7, action: {work: {agent: 'm1'}}, reason: '等用户确认测试机', since: now}]}
+  drafts = {n['iiiiii'] => [{id: 1, action: {Notify: {text: '导出接口改了', to: []}}, at: now, for_user: '通知下层导出接口改了'}]}
+  nmk = {enabled: true, managers: {m1: 'M1'}, changes: changes, decisions: decisions, handoffs: {n['bbbbbb'] => [handoff]},
+         drafts: drafts}
   File.write(@store, {active: 0, language: 'chinese', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'}, workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
@@ -266,6 +335,9 @@ begin
   until_true("the drafts are not in the ledger: #{ledger['drafts']}") { ledger.dig('drafts', 'n-ws').to_a.size == 2 }
   puts "PASS draft: #{reply['draft']}"
   @stub_line = 'native session'
+
+  # kinds: every kind word in the 「待确认」 list in its color, the rest of its row muted.
+  %w[问题 请求 交接 待验收 阻塞 待发出].each { |word| kind_ink("list #{word}", list_row(word), word, MUTED, 0) }
 
   [[139, 69], [100, 30]].each do |width, height|
     tmux('resize-window', '-t', 'dp', '-x', width.to_s, '-y', height.to_s)
@@ -336,6 +408,16 @@ begin
   shown = frame.lines.count { |line| line.include?('交接 Bravo：背景') && column(line, '交接 Bravo：背景') >= pane_x }
   fail("the handoff line shows #{shown} times in Bravo's pane") unless shown == 1
   puts 'PASS handoff: Bravo\'s pane shows 「交接 Bravo：背景：Bravo 负责导出」 once above its terminal'
+  line = screen(@pane, '-e').lines.find { |row| (at = plain(row).rindex('交接 Bravo：背景')) && at > plain(row).index('│').to_i } or
+    fail('no handoff line in Bravo\'s pane')
+  kind_ink('Bravo pane handoff', line, '交接', TEXT, plain(line).rindex('交接 Bravo：背景'))
+  close_pane
+
+  # kinds: Hotel's hold list heading 已阻塞 in the hold color; its hold row stays plain.
+  open_from_list('Hotel')
+  until_true('Hotel pane with its hold heading') { text = screen; text.include?('[F7 Back]') && text.include?('已阻塞 · 点继续或输入 done 重试 1 项') }
+  row = screen(@pane, '-e').lines.find { |raw| plain(raw).include?('已阻塞 · 点继续') }
+  kind_ink('Hotel pane heading', row, '已阻塞', GOLD, plain(row).rindex('已阻塞 · 点继续'))
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   FileUtils.rm_rf(@tmp)
