@@ -302,8 +302,8 @@ begin
   digest = received(alpha, question)
   reply = in_turn(alpha, edit_args('aaaaaa', 'Alpha 的行为。', 'Alpha 的行为（用户没说话）。'))
   # The pending area of Alpha's row in the reply list.
-  frame = until_true('Alpha is not in the reply list') { now = screen; now if now.lines.any? { |line| line.match?(/^Alpha\s+\d+\s*│/) } }
-  y = frame.lines.index { |line| line.match?(/^Alpha\s+\d+\s*│/) }
+  frame = until_true('Alpha is not in the reply list') { now = screen; now if now.lines.any? { |line| line.match?(/^Alpha\s(?:.*\s)?\d+\s*│/) } }
+  y = frame.lines.index { |line| line.match?(/^Alpha\s(?:.*\s)?\d+\s*│/) }
   tmux('send-keys', '-l', '-t', @pane, "\e[<0;3;#{y + 1}M\e[<0;3;#{y + 1}m")
   panel = (Timeout.timeout(10) { loop { row = screen.lines.grep(/\d\. 改规格 Alpha/).first; break row.strip if row; sleep 0.2 } } rescue nil)
   puts "  screen without the pending row:\n#{screen}" unless panel

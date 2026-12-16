@@ -508,7 +508,7 @@ begin
   n_env = File.join(providers, Digest::SHA256.hexdigest(KEYBOARD_N) + '.json')
   scope = JSON.parse(until_true('keyboard N did not start') { File.size?(n_env) && File.read(n_env) })
   scope = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  _, err, status = Open3.capture3(scope, binary, 'nmk', 'answer', 'd1', 'Ctrl+K')
+  _, err, status = Open3.capture3(scope, binary, 'nmk', 'answer', 'd1', 'Ctrl+K', '--for-user', '搜索用 Ctrl+K 打开')
   abort "answer failed: #{err}" unless status.success?
   until_true('answer draft missing from the reply pane') { screen.include?('Ctrl+K') }
   tmux('send-keys', '-l', '-t', 'menu:0.0', 'done')
