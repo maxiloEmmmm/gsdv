@@ -41,6 +41,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
@@ -291,7 +292,7 @@ end
 # 示例：turn('k3', %w[progress c3 外壳完成 --plan 0])。
 def turn(id, args)
   File.delete(prefix(id) + '.ran') rescue nil
-  File.write(prefix(id) + '.run', args.to_json)
+  publish_trigger(prefix(id) + '.run', args.to_json)
   ran = until_true("#{id} turn did not run") { JSON.parse(File.read(prefix(id) + '.ran')) if File.size?(prefix(id) + '.ran') }
   fail("#{id} #{args.first}: #{ran}") unless ran['status'].zero?
   sleep 1.5

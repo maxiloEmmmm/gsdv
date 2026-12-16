@@ -53,6 +53,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require 'digest'
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
@@ -138,7 +139,7 @@ end
 def in_turn(id, args)
   ran = prefix(id) + '.ran'
   File.delete(ran) if File.exist?(ran)
-  File.write(prefix(id) + '.run', args.to_json)
+  publish_trigger(prefix(id) + '.run', args.to_json)
   until_true("#{id} did not run #{args.first}") { JSON.parse(File.read(ran)) if File.exist?(ran) }
 end
 
@@ -429,7 +430,7 @@ begin
   File.write(@store, data.to_json)
   File.delete(File.join(bin, 'claude'))
   File.write(File.join(@log, 'hang-n-gggggg'), '')
-  File.write(prefix(india) + '.fail-next', 'exceeded retry limit, last status: 429 Too Many Requests')
+  publish_trigger(prefix(india) + '.fail-next', 'exceeded retry limit, last status: 429 Too Many Requests')
   rows = journal.size
   launch(env)
   m1 = identity('m1', m1.fetch('GSDV_NMK_TOKEN'))

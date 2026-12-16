@@ -32,6 +32,7 @@ require 'shellwords'
 require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
 def until_true(label, seconds = 40)
@@ -123,7 +124,7 @@ end
 def in_turn(id, args)
   ran = prefix(id) + '.ran'
   File.delete(ran) if File.exist?(ran)
-  File.write(prefix(id) + '.run', args.to_json)
+  publish_trigger(prefix(id) + '.run', args.to_json)
   result = until_true("#{id} did not run #{args.first}") { JSON.parse(File.read(ran)) if File.exist?(ran) }
   abort "FAIL #{args.join(' ')} by #{id}: #{result}" unless result['status'].zero?
   JSON.parse(result['out'])

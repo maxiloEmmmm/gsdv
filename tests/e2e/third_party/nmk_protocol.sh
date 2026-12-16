@@ -53,6 +53,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 require 'securerandom'
@@ -395,7 +396,7 @@ end
 def long_turn(id, seconds)
   File.delete(prefix(id) + '.busy-done') if File.exist?(prefix(id) + '.busy-done')
   rows = journal.size
-  File.write(prefix(id) + '.busy', seconds.to_s)
+  publish_trigger(prefix(id) + '.busy', seconds.to_s)
   until_true("#{id} never became busy") { journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == id } }
 end
 
@@ -1204,7 +1205,7 @@ def round7(tmp, binary)
   end
   until_true('spec checkout did not follow the spec edit') { File.read(spec_doc).include?(former) }
   rows = journal.size
-  File.write(edit, {path: spec_doc, old: former, new: latest}.to_json)
+  publish_trigger(edit, {path: spec_doc, old: former, new: latest}.to_json)
   until_true('an attributed direct spec edit was not restored') do
     journal.drop(rows).any? { |row| row['ev'] == 'audit' && row['agent'] == keyboard && row['restored']&.any? }
   end
@@ -1626,7 +1627,7 @@ def round_yield(tmp, binary)
     received(k, "Work on #{change}")
     tree = until_true("#{k} worktree") { registry.dig('worktrees', k, 'path') }
     File.write(File.join(tree, "#{k}-wip.txt"), "#{k} half done\n")
-    File.write(prefix(k) + '.run', ['depend', fix, '--change', change, '--plan', '0'].to_json)
+    publish_trigger(prefix(k) + '.run', ['depend', fix, '--change', change, '--plan', '0'].to_json)
     ran = until_true("#{k} depend did not run") { JSON.parse(File.read(prefix(k) + '.ran')) if File.exist?(prefix(k) + '.ran') }
     abort "#{k} depend: #{ran}" unless ran['status'].zero?
     sleep 0.3
@@ -1781,7 +1782,7 @@ def round_decisions(tmp, binary)
   # 21:45 k2 / 21:46 k3 only wrote progress 「等 d24」 and idled. Now they `depend d1`.
   %w[k1 k2].each_with_index do |k, i|
     received(k, "assignment #{works[i]} plan 0")
-    File.write(prefix(k) + '.run', ['depend', d1, '--change', works[i], '--plan', '0'].to_json)
+    publish_trigger(prefix(k) + '.run', ['depend', d1, '--change', works[i], '--plan', '0'].to_json)
     ran = until_true("#{k} depend did not run") { JSON.parse(File.read(prefix(k) + '.ran')) if File.exist?(prefix(k) + '.ran') }
     abort "#{k} depend: #{ran}" unless ran['status'].zero? && ran['out'].include?("the user sends the answer to #{d1}")
     File.delete(prefix(k) + '.ran')
@@ -1802,7 +1803,7 @@ def round_decisions(tmp, binary)
   # A quiet turn of a K that waits for d1 is not 「未交付」 (O-42 applied to decisions).
   rows = journal.size
   File.delete(prefix('k1') + '.busy-done') if File.exist?(prefix('k1') + '.busy-done')
-  File.write(prefix('k1') + '.busy', '0.5')
+  publish_trigger(prefix('k1') + '.busy', '0.5')
   until_true('the quiet turn of k1 did not end') { File.exist?(prefix('k1') + '.busy-done') && journal.drop(rows).any? { |row| row['agent'] == 'k1' && row['ev'] == 'idle' } }
   sleep 3
   abort 'a K waiting for a decision was reported as undelivered' if journal.drop(rows).any? { |row| row['ev'] == 'undelivered' }
@@ -2380,7 +2381,7 @@ begin
   received('m1', 'breaker tripped on k2')
   rejected(m1, 'repeat breaker', 'dispatch', 'c1', 'x', '--plan', '1', '--to', 'k2')
   # Provider replay storm: k1 starts 4 turns with no new input -> stopped.
-  File.write(File.join(@log, Digest::SHA256.hexdigest('k1') + '.storm'), '5')
+  publish_trigger(File.join(@log, Digest::SHA256.hexdigest('k1') + '.storm'), '5')
   until_true('turn-loop breaker did not trip on k1', 20) { registry.dig('unhealthy', 'k1') }
   puts 'PASS dedupe delivers once; repeated sends and replayed turns trip the breaker; detached runners stopped'
 
@@ -2568,7 +2569,7 @@ k6 work
   rows_before_halt = journal.size
   File.write(prefix(leaf) + '.hold-before-ready', '')
   long_turn(leaf, 3)
-  File.write(prefix('m1') + '.run', ['halt', 'Simulated disk full'].to_json)
+  publish_trigger(prefix('m1') + '.run', ['halt', 'Simulated disk full'].to_json)
   ran = until_true('halt result never reached m1') { JSON.parse(File.read(prefix('m1') + '.ran')) if File.exist?(prefix('m1') + '.ran') }
   abort "halt failed inside m1's turn: #{ran}" unless ran['status'] == 0 && JSON.parse(ran['out'])['environment_paused']
   until_true('halt pause not recorded') { registry.dig('environment_pause', 'reported_by') == 'm1' }

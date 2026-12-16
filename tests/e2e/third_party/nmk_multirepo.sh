@@ -109,6 +109,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
@@ -380,7 +381,7 @@ def confirm_done(tab, n_id, busy: false)
   # O-35：busy 时先让这个 N 进入一个长轮次，done 在轮次进行中输入。
   if busy
     File.delete(prefix(n_id) + '.busy-done') rescue nil
-    File.write(prefix(n_id) + '.busy', '12')
+    publish_trigger(prefix(n_id) + '.busy', '12')
     until_true("#{n_id} did not start its long turn") { journal.reverse.find { |row| row['agent'] == n_id && %w[busy idle].include?(row['ev']) }&.dig('ev') == 'busy' }
   end
   # 列表在重排时一次点击可能落空（或开了别的浮层）：Escape 后重点，最多 4 次。
@@ -1243,7 +1244,7 @@ begin
     cli(wm1, 'tell', busy_k, cut, '--change', changes['ds0001'])
     received(busy_k, cut)
     File.delete(prefix(busy_k) + '.busy-done') rescue nil
-    File.write(prefix(busy_k) + '.busy', '30')
+    publish_trigger(prefix(busy_k) + '.busy', '30')
     until_true("#{busy_k} did not start its long turn") { journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == busy_k } }
     (['m1', task_n, step3_n] + kids.values + steps.values.map { |env| env.fetch('GSDV_AGENT_ID') }).each { |id| fresh.(id) }
     back.call
@@ -1402,7 +1403,7 @@ begin
     rows = journal.size
     # 像 17:02 的 task N 一样在它的一轮里改文档：一轮结束时 gsdv 看一眼分支头，试用目录随 main 重建。
     File.delete(prefix(task_n) + '.ran') rescue nil
-    File.write(prefix(task_n) + '.run', ['spec', 'edit', task_n, *fragment.('第八轮任务（e1）。', '第八轮任务（e4）。')].to_json)
+    publish_trigger(prefix(task_n) + '.run', ['spec', 'edit', task_n, *fragment.('第八轮任务（e1）。', '第八轮任务（e4）。')].to_json)
     ran = until_true('the spec edit turn did not run') do
       JSON.parse(File.read(prefix(task_n) + '.ran')) if File.exist?(prefix(task_n) + '.ran')
     end
@@ -1451,7 +1452,7 @@ begin
     told = received(k2, cut)
     fail("#{k2} did not read the rewrite note with it: #{told}") unless told.include?('[目标分支被改写]') && told.include?("#{c2} 的交付照常等待验收")
     File.delete(prefix(k2) + '.busy-done') rescue nil
-    File.write(prefix(k2) + '.busy', '30')
+    publish_trigger(prefix(k2) + '.busy', '30')
     until_true("#{k2} did not start its long turn") { journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == k2 } }
     fresh.(k2)
     label = registry.dig('workers', k2, 'label').to_s
@@ -2262,14 +2263,14 @@ begin
 
   # O-24：task N 在一轮进行中（provider 把用户消息并进这一轮，不开新轮）里 submit：没插话被拒，插话算用户开启。
   rows = journal.size
-  File.write(prefix(daux_n) + '.busy-run', ['submit', 'smoke', '按删除流程走一遍'].to_json)
+  publish_trigger(prefix(daux_n) + '.busy-run', ['submit', 'smoke', '按删除流程走一遍'].to_json)
   until_true('task N turn did not start') { File.exist?(prefix(daux_n) + '.busy-running') }
   File.write(prefix(daux_n) + '.go', '')
   ran = until_true('the in-turn submit did not run') { JSON.parse(File.read(prefix(daux_n) + '.ran')) if File.size?(prefix(daux_n) + '.ran') }
   fail("submit in a gsdv turn without the user: #{ran}") if ran['status'] == 0 || !ran['err'].include?('这一轮不是由用户开启')
   File.delete(prefix(daux_n) + '.ran')
   until_true('task N turn did not end') { !File.exist?(prefix(daux_n) + '.busy-running') }
-  File.write(prefix(daux_n) + '.busy-run', ['submit', 'smoke', '按删除流程走一遍'].to_json)
+  publish_trigger(prefix(daux_n) + '.busy-run', ['submit', 'smoke', '按删除流程走一遍'].to_json)
   until_true('task N second turn did not start') { File.exist?(prefix(daux_n) + '.busy-running') }
   open_terminal('fav-delete')
   sleep 0.5
@@ -2285,7 +2286,7 @@ begin
 
   # O-21：消费 digest 的那一轮被 provider 以 429 结束 -> 这批消息带中断说明按退避重投；终端标题显示原因。
   akid = audit_k.fetch('GSDV_AGENT_ID')
-  File.write(prefix(akid) + '.fail-next', 'exceeded retry limit, last status: 429 Too Many Requests')
+  publish_trigger(prefix(akid) + '.fail-next', 'exceeded retry limit, last status: 429 Too Many Requests')
   cli(m1, 'tell', akid, 'provider failure probe', '--change', changes[audit_step])
   until_true('the failing turn did not run') { File.exist?(prefix(akid) + '.failed') }
   retry_row = until_true('no provider_retry row') { journal.find { |row| row['ev'] == 'provider_retry' && row['agent'] == akid } }
@@ -2305,7 +2306,7 @@ begin
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
   puts 'PASS O-21: a digest turn failed with 429 -> the same messages come back after the backoff with a note; the K terminal header names the provider failure'
   # O-26：不是 digest 开启的轮次（长时间工作）被账号并发上限打断 -> K 收到继续说明，不静默停摆。
-  File.write(prefix(akid) + '.fail-turn', 'stream disconnected before completion: Concurrency limit exceeded for account, please retry later')
+  publish_trigger(prefix(akid) + '.fail-turn', 'stream disconnected before completion: Concurrency limit exceeded for account, please retry later')
   note = until_true('no continue note after the interrupted turn', 30) do
     digests(akid).find { |digest| digest.include?('Concurrency limit exceeded') }
   end
@@ -2315,7 +2316,7 @@ begin
   # O-29：K 的一轮没有任何协议调用就结束（派工还没交付）：M 的 digest 有一行，K 卡片显示「空闲 · 未交付」。
   audit_change = changes[audit_step]
   rows = journal.size
-  File.write(prefix(akid) + '.busy', '0.5')
+  publish_trigger(prefix(akid) + '.busy', '0.5')
   quiet = until_true('no undelivered row after the quiet turn', 30) do
     journal.drop(rows).find { |row| row['ev'] == 'undelivered' && row['agent'] == akid }
   end
@@ -2326,7 +2327,7 @@ begin
   # 下一轮有协议调用（progress）：不再报，标记消失。
   File.delete(prefix(akid) + '.ran') rescue nil
   rows = journal.size
-  File.write(prefix(akid) + '.run', ['progress', audit_change, '继续补齐审计用例', '--plan', '0'].to_json)
+  publish_trigger(prefix(akid) + '.run', ['progress', audit_change, '继续补齐审计用例', '--plan', '0'].to_json)
   ran = until_true('the progress turn did not run') { JSON.parse(File.read(prefix(akid) + '.ran')) if File.size?(prefix(akid) + '.ran') }
   fail("progress in the K turn: #{ran}") unless ran['status'] == 0
   until_true('the K card still shows 空闲 · 未交付') { !screen.include?('空闲 · 未交付') }
@@ -2441,7 +2442,7 @@ begin
   rows = journal.size
   undelivered_before = count('m1', "#{akid} 一轮结束但没交付")
   File.delete(prefix(akid) + '.busy-done') rescue nil
-  File.write(prefix(akid) + '.busy', '0.5')
+  publish_trigger(prefix(akid) + '.busy', '0.5')
   until_true('the quiet turn after depend did not run') { File.exist?(prefix(akid) + '.busy-done') }
   until_true('the quiet turn after depend did not end') do
     journal.drop(rows).any? { |row| row['agent'] == akid && row['ev'] == 'idle' }
