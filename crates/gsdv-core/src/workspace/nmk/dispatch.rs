@@ -409,6 +409,8 @@ impl WorkspaceRuntime {
                 let action = crate::nmk_block::BlockedAction::Work {
                     agent: agent.clone(),
                 };
+                // The questions an earlier `--user` of this hold relayed to the user.
+                let relayed = self.nmk_relayed_questions(index, actor, &change_id, &action);
                 self.nmk_hold_waiting(
                     index,
                     &change_id,
@@ -424,6 +426,18 @@ impl WorkspaceRuntime {
                     .and_then(|change| change.blocks.held(&action))
                     .map(|block| block.waits_for.clone())
                     .unwrap_or_default();
+                // Replaced wholly: a relayed question the hold no longer waits for is withdrawn
+                // (after the hold changed, so withdrawing it does not release the hold).
+                for id in relayed {
+                    if !waits.contains(&WaitTarget::Decision(id.clone())) {
+                        self.nmk_withdraw(
+                            index,
+                            actor,
+                            &id,
+                            "M 改了这项等待，不再需要用户做这件事",
+                        )?;
+                    }
+                }
                 let next = if user {
                     format!(
                         "gsdv asked the user through the change's N and releases it once {}.",
@@ -610,6 +624,42 @@ impl WorkspaceRuntime {
             self.nmk_release_decision_waiters(index, decision_id);
         }
         Ok(json!({"decision_id":decision_id, "withdrawn":true}))
+    }
+
+    /// The pending questions M `actor`'s `block --user` relayed to the user for the hold on
+    /// `action` of `change_id` (its waits that are such questions).
+    /// Example: c10's k1 hold waiting for [c1, d4] with d4 relayed by m1 -> ["d4"].
+    fn nmk_relayed_questions(
+        &self,
+        index: usize,
+        actor: &str,
+        change_id: &str,
+        action: &crate::nmk_block::BlockedAction,
+    ) -> Vec<String> {
+        let state = &self.slots[index].data.nmk;
+        let Some(block) = state
+            .changes
+            .get(change_id)
+            .and_then(|change| change.blocks.held(action))
+        else {
+            return Vec::new();
+        };
+        block
+            .waits_for
+            .iter()
+            .filter_map(|target| match target {
+                WaitTarget::Decision(id) => Some(id),
+                WaitTarget::Change(_) => None,
+            })
+            .filter(|id| {
+                state.decisions.get(*id).is_some_and(|decision| {
+                    decision.kind == NmkDecisionKind::User
+                        && decision.manager == actor
+                        && decision.pending()
+                })
+            })
+            .cloned()
+            .collect()
     }
 
     /// Count `show` calls in the current turn, e.g. the 4th call -> rejected with a nudge.
