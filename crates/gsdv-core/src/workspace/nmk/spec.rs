@@ -99,6 +99,8 @@ pub struct SpecDrafted {
     journal: Option<(PathBuf, String, serde_json::Value)>,
     /// The caller waiting for the reply.
     reply: tokio::sync::oneshot::Sender<Reply>,
+    /// The N's checked `--for-user` text the draft carries.
+    for_user: String,
 }
 
 /// A creating spec edit that committed (Init / AddProject / AddTask / AddStep), handed to the
@@ -869,7 +871,7 @@ impl WorkspaceRuntime {
         &self,
         earlier: Vec<Job>,
         job: Job,
-        actor: &str,
+        (actor, for_user): (&str, String),
         named: &str,
         journal: Option<(PathBuf, String, serde_json::Value)>,
         reply: tokio::sync::oneshot::Sender<Reply>,
@@ -892,6 +894,7 @@ impl WorkspaceRuntime {
                 outcome,
                 journal,
                 reply,
+                for_user,
             })));
         });
     }
@@ -908,6 +911,7 @@ impl WorkspaceRuntime {
             outcome,
             journal,
             reply,
+            for_user,
         } = drafted;
         let result = outcome.and_then(|created| {
             let index = self
@@ -922,6 +926,7 @@ impl WorkspaceRuntime {
                     edit,
                     created,
                 },
+                Some(&for_user),
             )?;
             // The IDs the new node will have, so later drafts can name it now, e.g. created
             // "c3d4", spec_id "orbit#p001/c3d4", node "n-…-p001-c3d4".

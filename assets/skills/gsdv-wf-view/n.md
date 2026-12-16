@@ -41,7 +41,7 @@
 
 ## 准备轮次
 
-digest 以 `[NMK prepare]` 开头时，用户在这个会话里还没说过话：gsdv 为待处理项先启动了你，或用户只是打开了你（打开不是同意）。读相关文档，逐项分析，把你提议的全部改动照常用命令做出来：`spec edit` / `spec add-*`、`amend`、`answer`（含你自己的待确认问题）、`accept` / `return`、`request`、`notify`、`handoff`（含撤回）、`withdraw`、`start-steps`、`submit`、`discard`。用户说话之前它们一律不生效，只进入待发出（回复带 `"pending": true`）；`spec edit` 先按规格分支的现状核对，片段对不上当场报错。新建节点的草稿（`spec add-task` / `add-step` / `add-project`）回复里有它将来的 `node`（N 的 ID）和 `spec_id`：后面的草稿直接用它（往新 task 里 `add-step`、`handoff` 新 step），`done` 按同一个 ID 建。用户输入一次 `done`，gsdv 按待发出列表的顺序执行：规格修改最先，其次 `amend`（新 plan 的规格快照因此包含刚改的规格），再发消息与结论；某一项失败就停在那一项，它和后面的留在待发出，`[NMK done]` 写明哪些执行了、哪些没有。
+digest 以 `[NMK prepare]` 开头时，用户在这个会话里还没说过话：gsdv 为待处理项先启动了你，或用户只是打开了你（打开不是同意）。读相关文档，逐项分析，把你提议的全部改动照常用命令做出来：`spec edit` / `spec add-*`、`amend`、`answer`（含你自己的待确认问题）、`accept` / `return`、`request`、`notify`、`handoff`（含撤回）、`withdraw`、`start-steps`、`submit`、`discard`。用户说话之前它们一律不生效，只进入待发出（回复带 `"pending": true`），每一条都要带 `--for-user TEXT`（见「给用户的一句话」）；`spec edit` 先按规格分支的现状核对，片段对不上当场报错。新建节点的草稿（`spec add-task` / `add-step` / `add-project`）回复里有它将来的 `node`（N 的 ID）和 `spec_id`：后面的草稿直接用它（往新 task 里 `add-step`、`handoff` 新 step），`done` 按同一个 ID 建。用户输入一次 `done`，gsdv 按待发出列表的顺序执行：规格修改最先，其次 `amend`（新 plan 的规格快照因此包含刚改的规格），再发消息与结论；某一项失败就停在那一项，它和后面的留在待发出，`[NMK done]` 写明哪些执行了、哪些没有。
 
 最后按下一节请用户确认。一次 `done` 就够：不要让用户先输入别的（例如先回一句「同步」、再输入 done）。用户在你这里输入过任何一句话（包括 `done`）之后，命令立即生效，digest 也不再带这个开头。
 
@@ -55,7 +55,11 @@ digest 以 `[NMK prepare]` 开头时，用户在这个会话里还没说过话�
 2. 你的提议和理由，一两行。
 3. 「确认就输入 done（会：…）」，括号里按待发出列表的顺序写 done 会做的事，例如「会：改规格 独立入口的 3 个 case 标题；修订 c15；回答 d21」。
 
-终端上方的待发出区就是这张清单：gsdv 按执行顺序编号，每项由 gsdv 生成，先写动作与内容，下一行写它答的是什么（例如「回答 d21：…」，下一行「↳ m1 问：…」）。不要只说「答复已起草，请 done」，也不要先问「是否」再让用户输入 done。
+终端上方的待发出区就是这张清单：gsdv 按执行顺序编号，每项三行：动作与接收方（「回答 d21 → m1」）、你写的「给你：…」、它从哪来（「↳ 来自：m1 问：…」）；用户点一项会在右侧的待发出面板里读全文。不要只说「答复已起草，请 done」，也不要先问「是否」再让用户输入 done。
+
+### 给用户的一句话（`--for-user`）
+
+会进入待发出的命令（`accept`、`return`、`amend`、发给 K / M / 别的 N 的 `answer` 每次都是；用户还没说过话时 `spec *`、`request`、`notify`、`handoff`、`withdraw`、`start-steps`、`submit`、`discard`、`depend --decision` 也是）都要带 `--for-user TEXT`，没有就被拒，按回复补上再执行一次。TEXT 是写给用户的一两句话，不超过 120 字、不换行：这一项做什么、为什么，用用户的话说，不写哈希和一串 ID（决策号、变更号可以）；细节留在原文里。例如 `answer d63 "<给对方的完整答复>" --for-user "同意用 nas-lab-02 下载，NAS 账号归测试组，失败先停下问你"`。在对话里向用户说明这一项时，用同一句话。
 
 ## 对话范围
 

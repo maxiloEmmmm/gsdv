@@ -535,6 +535,11 @@ pub fn awaiting_analysis(state: &NmkState) -> BTreeSet<&str> {
 }
 
 impl ReplyTab<'_> {
+    /// The kind of the item shown first, e.g. a handoff -> AwaitingKind::Handoff.
+    pub fn first_kind(&self) -> AwaitingKind {
+        self.first.kind()
+    }
+
     /// The hold shown first, for a [Continue] on the row, e.g. Some(("c84", 7313)).
     pub fn block(&self) -> Option<(&str, u64)> {
         self.first.hold()

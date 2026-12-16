@@ -2,6 +2,7 @@
 use super::*;
 pub(super) use crate::nmk_graph::ContextTarget;
 use crate::workspace::nmk_canvas::NmkCanvasAction;
+use gsdv_core::workspace::controller::DraftsPanelEvent;
 use nmk_replies::{ReplyTabs, has_pending, pending_tabs};
 
 /// Which NMK area owns input. Example: clicking a reply tab moves typing to the lower terminal.
@@ -65,8 +66,6 @@ pub(super) struct NmkTui {
     tabs: ReplyTabs,
     /// Click targets of the holds and drafts painted above either pane's terminal.
     panel: nmk_n_panel::PanelHits,
-    /// Pending items the user expanded to read in full.
-    drafts_expanded: BTreeSet<u64>,
     /// Lower terminal owner, independent of the graph's selected agent.
     reply: Option<String>,
     /// Upper native terminal viewport.
@@ -384,17 +383,6 @@ impl NmkTui {
             .target
             .as_ref()
             .map(|(id, _)| id.as_str());
-        self.drafts_expanded.retain(|draft| {
-            [main_id, self.reply.as_deref()]
-                .into_iter()
-                .flatten()
-                .any(|id| {
-                    ws.nmk
-                        .drafts
-                        .get(id)
-                        .is_some_and(|rows| rows.iter().any(|row| row.id == *draft))
-                })
-        });
         let mut main_body = pane_body(main_area);
         let mut reply_body = pane_body(reply_area);
         let mut hints: [Option<String>; 2] = [None, None];
@@ -413,7 +401,6 @@ impl NmkTui {
                 language,
                 (&ws.nmk, requirements),
                 id,
-                &self.drafts_expanded,
                 &mut self.panel,
             );
             body.y += rows;
@@ -638,12 +625,12 @@ impl NmkTui {
             .iter()
             .find(|(rect, _, _)| rect.contains(x, y))
             .map(|(_, owner, draft)| (owner.clone(), *draft));
-        let toggle = self
+        let open = self
             .panel
-            .toggle
+            .open
             .iter()
-            .find(|(rect, _)| rect.contains(x, y))
-            .map(|(_, draft)| *draft);
+            .find(|(rect, _, _)| rect.contains(x, y))
+            .map(|(_, owner, draft)| (owner.clone(), *draft));
         if click && let Some((change, id)) = resume {
             app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::ContinueBlock(self.workspace.clone(), change, id),
@@ -652,10 +639,15 @@ impl NmkTui {
             app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::DiscardDraft(self.workspace.clone(), owner, draft),
             )));
-        } else if click && let Some(draft) = toggle {
-            if !self.drafts_expanded.remove(&draft) {
-                self.drafts_expanded.insert(draft);
-            }
+        } else if click && let Some((n, draft)) = open {
+            // The whole text is read in the drafts Live Panel, scrolled to this draft.
+            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkDrafts(
+                DraftsPanelEvent::Open {
+                    workspace: self.workspace.clone(),
+                    n,
+                    draft,
+                },
+            )));
         } else if click && self.reply_terminal.close.contains(x, y) {
             self.close(Focus::ReplyTerminal, app);
         } else if click && self.main_terminal.close.contains(x, y) {

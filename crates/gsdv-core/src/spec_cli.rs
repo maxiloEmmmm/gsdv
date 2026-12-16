@@ -145,7 +145,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
 fn run_agent(args: &[String]) -> i32 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = crate::nmk_socket::parse_agent(&words).and_then(|command| {
-        crate::nmk_socket::call_with(crate::workspace::nmk::SPEC_TOKEN_ENV, command)
+        crate::nmk_socket::call_with(crate::workspace::nmk::SPEC_TOKEN_ENV, command, None)
     });
     match result {
         Ok(value) => {

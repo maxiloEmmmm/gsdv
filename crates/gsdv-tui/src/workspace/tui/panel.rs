@@ -245,6 +245,8 @@ pub(super) struct PanelView {
     scroll: HashMap<String, usize>,
     /// 横向滚动列数（画布宽于视口时）。
     scroll_x: HashMap<String, usize>,
+    /// 每个面板已应用的 `scroll` 请求序号（`Panel::scroll_to`）：序号变了才滚一次，之后归用户滚动。
+    scrolled_to: HashMap<String, u64>,
     charts: HashMap<String, PanelChart>,
     markdown: HashMap<String, PanelMarkdown>,
     pub hits: Vec<(TuiRect, PanelHit)>,
@@ -1447,6 +1449,25 @@ pub(super) fn draw_panel(
     view.view_rows = view_rows;
     view.content_cols = content_cols;
     view.view_cols = usize::from(width);
+    // 新的 `scroll` 请求：把它点名的顶层块滚到视口顶端，只应用一次。
+    let mut scroll = scroll;
+    if let Some((seq, target)) = &panel.scroll_to
+        && view.scrolled_to.get(&panel.id) != Some(seq)
+    {
+        let mut vy = 0_usize;
+        for (block, height) in panel.blocks.iter().zip(&heights) {
+            if block.id.as_deref() == Some(target.as_str()) {
+                scroll = vy;
+                break;
+            }
+            vy += usize::from(*height + BLOCK_GAP);
+        }
+        view.scrolled_to.insert(panel.id.clone(), *seq);
+        view.scroll.insert(
+            panel.id.clone(),
+            scroll.min(content_rows.saturating_sub(view_rows)),
+        );
+    }
     let scroll = scroll.min(content_rows.saturating_sub(view_rows));
     let scroll_x = view
         .scroll_x

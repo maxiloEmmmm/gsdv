@@ -106,6 +106,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
@@ -298,7 +299,7 @@ end
 # 以 NMK agent 身份跑 `gsdv nmk`，失败即结束。示例：cli(m1, 'show')。
 def cli(scope, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  out, err, status = Open3.capture3(env, @binary, 'nmk', *args)
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
   fail("nmk #{args.join(' ')} as #{env['GSDV_AGENT_ID']}: #{err}") unless status.success?
   JSON.parse(out)
 end
@@ -306,7 +307,7 @@ end
 # 期望 `gsdv nmk` 被拒且原因含 reason。示例：rejected(nws, '工作区 N', 'submit', 'smoke', 'x')。
 def rejected(scope, reason, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  _, err, status = Open3.capture3(env, @binary, 'nmk', *args)
+  _, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
   fail("#{args.join(' ')}: expected #{reason.inspect}, got #{err.inspect}") unless !status.success? && err.include?(reason)
   err
 end
@@ -1013,7 +1014,7 @@ begin
     # 回复最多等 60 秒：等不到就杀掉这条命令并失败，不挂住整个脚本。示例：ws_reply.('spec', 'init', 'echo', …)。
     ws_reply = lambda do |*args|
       env = nws.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-      Open3.popen3(env, @binary, 'nmk', *args) do |stdin, stdout, stderr, waiter|
+      Open3.popen3(env, @binary, 'nmk', *NmkForUser.args(args)) do |stdin, stdout, stderr, waiter|
         stdin.close
         unless waiter.join(60)
           Process.kill('KILL', waiter.pid)
@@ -2063,7 +2064,7 @@ begin
     last = nil
     until_true("n-ws #{args.join(' ')}: #{last}") do
       out, err, = Open3.capture3(nws.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
-                                   @binary, 'nmk', *args)
+                                   @binary, 'nmk', *NmkForUser.args(args))
       last = err
       fail("n-ws #{args.join(' ')}: #{err}") unless err.empty? || err.include?('没有节点') || err.include?('没有对应的节点')
       (JSON.parse(out)['node'] rescue nil)

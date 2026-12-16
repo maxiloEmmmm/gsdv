@@ -74,6 +74,8 @@ pub mod remote_server;
 pub use panel_actions::*;
 pub mod overview;
 pub use overview::*;
+pub mod drafts_panel;
+pub use drafts_panel::DraftsPanelEvent;
 pub mod workspaces;
 pub use workspaces::*;
 pub mod notifications;

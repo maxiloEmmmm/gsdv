@@ -30,6 +30,11 @@ pub struct Request {
     pub token: String,
     /// Role-specific action and its parameters.
     pub command: Command,
+    /// `--for-user TEXT`: one or two plain sentences telling the user what the command does
+    /// and why, required when it becomes a draft for the user's `done`, e.g. "同意用 nas-lab-02
+    /// 下载，失败先停下问你".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_user: Option<String>,
 }
 
 /// Operations accepted by the workspace registry, grouped by the role allowed to call them.
@@ -387,6 +392,12 @@ Any role:
   gsdv nmk overview [--panel ID] [--markdown]  Live Panel of the whole workspace's NMK state
                                                (graph, lanes, K activity, blocks, open changes)
 N (requirement):
+  --for-user TEXT                              on any command that becomes a draft (accept, return,
+                                               amend, answer always; the others until the user typed
+                                               to you): one or two plain sentences, at most 120
+                                               characters, saying what it does and why. The user reads
+                                               it above your terminal before `done`; without it the
+                                               draft is refused
   gsdv nmk ask-n CHANGE QUESTION               mark your own spoken question as awaiting reply
   gsdv nmk withdraw DECISION REASON            clear your obsolete local question
   gsdv nmk submit development|smoke|research TEXT   development: step N only
@@ -481,7 +492,14 @@ pub fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
     if let ["overview", rest @ ..] = words.as_slice() {
         return crate::nmk_overview::request::run_cli(rest);
     }
-    match parse(&words).and_then(call) {
+    let (words, for_user) = match for_user_flag(&words) {
+        Ok(split) => split,
+        Err(error) => {
+            eprintln!("gsdv nmk: {error:#}");
+            return 1;
+        }
+    };
+    match parse(&words).and_then(|command| call(command, for_user)) {
         Ok(reply) => {
             println!("{reply}");
             0
@@ -491,6 +509,25 @@ pub fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
             1
         }
     }
+}
+
+/// Take `--for-user TEXT` out of the words wherever it stands.
+/// Example: ["answer","d1","x","--for-user","同意"] -> (["answer","d1","x"], Some("同意")).
+fn for_user_flag<'a>(words: &[&'a str]) -> Result<(Vec<&'a str>, Option<String>)> {
+    let mut rest = Vec::with_capacity(words.len());
+    let mut for_user = None;
+    let mut iter = words.iter();
+    while let Some(word) = iter.next() {
+        if *word == "--for-user" {
+            let text = iter.next().context("--for-user needs TEXT")?;
+            if for_user.replace((*text).to_owned()).is_some() {
+                bail!("--for-user given twice");
+            }
+        } else {
+            rest.push(*word);
+        }
+    }
+    Ok((rest, for_user))
 }
 
 /// Split `--flag value` pairs off the end, e.g. ["--plan","2","--to","k3"] -> {plan:2, to:k3}.
@@ -897,19 +934,20 @@ fn parse(args: &[&str]) -> Result<Command> {
 }
 
 /// Send a single RPC using the host-injected identity. Example: a rejected dispatch exits with the drain's error.
+/// `for_user` is the `--for-user` text a draft carries.
 #[cfg(unix)]
-pub fn call(command: Command) -> Result<Value> {
+pub fn call(command: Command, for_user: Option<String>) -> Result<Value> {
     // No NMK identity: point plain agents at `gsdv spec` instead of a missing token.
     if std::env::var_os(TOKEN_ENV).is_none_or(|token| token.is_empty()) {
         bail!("{NOT_NMK}");
     }
-    call_with(TOKEN_ENV, command)
+    call_with(TOKEN_ENV, command, for_user)
 }
 
 /// Send one command with the capability in `token_env`, e.g. a plain agent's
 /// `GSDV_SPEC_TOKEN` for `gsdv spec add-step`.
 #[cfg(unix)]
-pub fn call_with(token_env: &str, command: Command) -> Result<Value> {
+pub fn call_with(token_env: &str, command: Command, for_user: Option<String>) -> Result<Value> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let required = |name| {
         std::env::var(name)
@@ -923,6 +961,7 @@ pub fn call_with(token_env: &str, command: Command) -> Result<Value> {
         agent_id: required("GSDV_AGENT_ID")?,
         token: required(token_env)?,
         command,
+        for_user,
     };
     let follow = matches!(request.command, Command::Run { .. });
     let frame = hook::encode_hook_frame(KEY, &serde_json::to_string(&request)?)?;
@@ -951,13 +990,13 @@ pub fn call_with(token_env: &str, command: Command) -> Result<Value> {
 
 /// Report the transport availability on other platforms, e.g. --help still works on Windows.
 #[cfg(not(unix))]
-pub fn call(_: Command) -> Result<Value> {
+pub fn call(_: Command, _: Option<String>) -> Result<Value> {
     bail!("NMK requires a Unix socket")
 }
 
 /// Non-Unix builds have no socket.
 #[cfg(not(unix))]
-pub fn call_with(_: &str, _: Command) -> Result<Value> {
+pub fn call_with(_: &str, _: Command, _: Option<String>) -> Result<Value> {
     bail!("NMK requires a Unix socket")
 }
 

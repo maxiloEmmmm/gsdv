@@ -1,10 +1,13 @@
 //! What an N is waiting on, above its terminal in either NMK pane (the reply pane or the upper
-//! one, whatever way it was opened): its holds and its drafts in one panel with a background of
-//! its own and a rule below, so it never reads as terminal output. The panel takes at most half
-//! of the pane, but its headings and first items always show; the terminal gets the rest.
+//! one, whatever way it was opened): the handoffs it was given, its holds and its drafts in one
+//! panel with a background of its own and a rule below, so it never reads as terminal output.
+//! The panel is compact: a draft is its title, the N's words for the user (`给你`) and where it
+//! comes from; clicking it opens the drafts Live Panel with the whole text. The panel takes at
+//! most half of the pane, but each section's first rows always show; the terminal gets the rest.
 
 use super::*;
 use gsdv_core::nmk_model::{NmkRequirement, NmkState};
+use gsdv_core::nmk_replies::AwaitingItem;
 use nmk_replies::{GOLD, MUTED, TEXT, draw_text};
 
 /// Panel background, apart from the terminal's.
@@ -13,7 +16,7 @@ const PANEL: (u8, u8, u8) = (24, 31, 42);
 const RULE: (u8, u8, u8) = (61, 74, 92);
 /// Terminal-side background under the rule.
 const SURFACE: (u8, u8, u8) = (11, 16, 22);
-/// Rows each section keeps however small the pane: its heading and its first item.
+/// Rows a section with a heading keeps however small the pane: its heading and its first item.
 const SECTION_MIN: u16 = 2;
 
 /// Click targets of the painted panel.
@@ -21,8 +24,8 @@ const SECTION_MIN: u16 = 2;
 pub(super) struct PanelHits {
     /// `[×]` buttons: the N owning the draft, and the draft it discards.
     pub(super) discard: Vec<(TuiRect, String, u64)>,
-    /// Draft rows and the draft each expands or collapses.
-    pub(super) toggle: Vec<(TuiRect, u64)>,
+    /// Draft rows: the N owning the draft, and the draft whose detail a click opens.
+    pub(super) open: Vec<(TuiRect, String, u64)>,
     /// Painted [Continue] controls of holds: (rect, change, item ID).
     pub(super) resume: Vec<(TuiRect, String, u64)>,
 }
@@ -54,38 +57,47 @@ pub(super) fn title_hint(state: &NmkState, id: &str, language: AppLanguage) -> O
     (count > 0).then(|| gsdv_core::nmk_replies::pending_hint(count, language))
 }
 
-/// Paint N `id`'s holds and drafts at the top of its terminal area `body` and return the rows
-/// taken, the rule included; 0 when it has neither. `expanded` are the drafts shown in full.
-/// Example: one answer draft in a 60-row pane -> heading, "▸ 1. 回答 d6：…", "↳ … 请求：…" and
-/// the rule -> 4.
+/// Paint N `id`'s handoffs, holds and drafts at the top of its terminal area `body` and return
+/// the rows taken, the rule included; 0 when it has none of them.
+/// Example: one answer draft in a 60-row pane -> heading, "1. 回答 d6 → 种子", "给你：…",
+/// "↳ 来自：种子 请求：…" and the rule -> 5.
 pub(super) fn draw(
     frame: &mut [RenderLine],
     body: TuiRect,
     language: AppLanguage,
     ledger: (&NmkState, &[NmkRequirement]),
     id: &str,
-    expanded: &BTreeSet<u64>,
     hits: &mut PanelHits,
 ) -> u16 {
-    let (state, _) = ledger;
-    let holds = hold_rows(state, id, language);
-    let drafts = draft_rows(ledger, id, expanded, body.width, language);
-    if (holds.is_empty() && drafts.is_empty()) || body.height == 0 || body.width == 0 {
+    let (state, nodes) = ledger;
+    let sections = [
+        handoff_rows(state, nodes, id, language),
+        hold_rows(state, id, language),
+        draft_rows(ledger, id, language),
+    ];
+    if sections.iter().all(Vec::is_empty) || body.height == 0 || body.width == 0 {
         return 0;
     }
-    let sections = [holds, drafts];
+    // Handoffs have no heading: one row keeps them visible.
+    let floors = [1, SECTION_MIN, SECTION_MIN];
     let wanted: Vec<u16> = sections.iter().map(|rows| rows.len() as u16).collect();
-    let floor: Vec<u16> = wanted.iter().map(|&rows| rows.min(SECTION_MIN)).collect();
-    // Half the pane for the panel, never less than each section's heading and first item; the
-    // last row goes to the rule.
+    let floor: Vec<u16> = wanted.iter().zip(floors).map(|(&w, f)| w.min(f)).collect();
+    // Half the pane for the panel, never less than each section's floor; the last row goes to
+    // the rule.
     let budget = (body.height / 2)
         .max(floor.iter().sum())
         .min(body.height.saturating_sub(1).max(1));
-    // Holds first: they are fewer and each one blocks work.
-    let holds_rows = wanted[0].min(budget.saturating_sub(floor[1]).max(floor[0]));
-    let drafts_rows = wanted[1].min(budget.saturating_sub(holds_rows));
+    // Every section gets its floor, then what is left goes in order.
+    let mut heights = floor.clone();
+    let mut left = budget.saturating_sub(floor.iter().sum());
+    for (height, want) in heights.iter_mut().zip(&wanted) {
+        let more = want.saturating_sub(*height).min(left);
+        *height += more;
+        left -= more;
+    }
     let mut y = body.y;
-    for (rows, height) in sections.iter().zip([holds_rows, drafts_rows]) {
+    for (rows, height) in sections.iter().zip(heights) {
+        let height = height.min(body.bottom().saturating_sub(y));
         let area = TuiRect::new(body.x, y, body.width, height);
         paint_section(frame, area, rows, id, language, hits);
         y += height;
@@ -103,6 +115,26 @@ pub(super) fn draw(
         return used + 1;
     }
     used
+}
+
+/// The handoffs to N `id` awaiting the user's `done`, one row each, no heading.
+/// Example: a handoff from n-ws -> ["交接 导出按钮：背景：…"].
+fn handoff_rows(
+    state: &NmkState,
+    nodes: &[NmkRequirement],
+    id: &str,
+    language: AppLanguage,
+) -> Vec<Row> {
+    gsdv_core::nmk_replies::awaiting_user_of(state, id)
+        .into_iter()
+        .filter(|item| matches!(item, AwaitingItem::Handoff(..)))
+        .map(|item| Row {
+            text: item.description(language, state, nodes),
+            ink: GOLD,
+            draft: None,
+            button: None,
+        })
+        .collect()
 }
 
 /// The hold section of N `id`: heading and one row per hold with [Continue]; empty without holds.
@@ -136,61 +168,47 @@ fn hold_rows(state: &NmkState, id: &str, language: AppLanguage) -> Vec<Row> {
     rows
 }
 
-/// The draft section of N `id`, numbered in the order its `done` runs them: per draft its
-/// summary (action and content first) with `[×]`, then what it answers on a muted `↳` row;
-/// an expanded draft adds the whole text behind it, wrapped to `width`. Empty without drafts.
-/// Example: an answer to a request -> heading, "▸ 1. 回答 d6：测试机…", "     ↳ 种子 请求：…".
+/// The draft section of N `id`, numbered in the order its `done` runs them: per draft its title
+/// (action and receiver) with `[×]`, the N's words for the user, and where it comes from on a
+/// muted `↳` row. Empty without drafts.
+/// Example: an answer to a request -> heading, "1. 回答 d6 → 种子", "   给你：…", "   ↳ 来自：…".
 fn draft_rows(
     (state, nodes): (&NmkState, &[NmkRequirement]),
     id: &str,
-    expanded: &BTreeSet<u64>,
-    width: u16,
     language: AppLanguage,
 ) -> Vec<Row> {
     let drafts = gsdv_core::nmk_replies::drafts_of(state, id);
     if drafts.is_empty() {
         return Vec::new();
     }
-    let text_width = width.saturating_sub(5).max(1);
     let mut rows = vec![heading(gsdv_core::nmk_replies::pending_heading(
         drafts.len(),
         language,
     ))];
     for (number, draft) in drafts.iter().enumerate() {
-        let context = draft.action.context(state, nodes);
-        let details = draft.action.details(state);
-        let open = expanded.contains(&draft.id);
-        let marker = match (open, details.is_empty()) {
-            (true, _) => "▾",
-            (false, false) => "▸",
-            (false, true) => " ",
-        };
         rows.push(Row {
-            text: format!("{marker} {}. {}", number + 1, draft.summary(state, nodes)),
+            text: format!("{}. {}", number + 1, draft.title(state, nodes)),
             ink: TEXT,
             draft: Some(draft.id),
             button: Some(("[×]".to_owned(), Button::Discard(draft.id))),
         });
-        if let Some(context) = context {
+        rows.push(Row {
+            text: format!("   给你：{}", draft.for_user_text()),
+            ink: if draft.for_user.is_some() {
+                TEXT
+            } else {
+                MUTED
+            },
+            draft: Some(draft.id),
+            button: None,
+        });
+        if let Some(origin) = draft.action.origin(state, nodes) {
             rows.push(Row {
-                text: format!("     ↳ {context}"),
+                text: format!("   ↳ {origin}"),
                 ink: MUTED,
                 draft: Some(draft.id),
                 button: None,
             });
-        }
-        if open {
-            rows.extend(
-                details
-                    .lines()
-                    .flat_map(|line| termframe::markdown::wrap_display_text(line, text_width))
-                    .map(|line| Row {
-                        text: format!("     {line}"),
-                        ink: TEXT,
-                        draft: Some(draft.id),
-                        button: None,
-                    }),
-            );
         }
     }
     rows
@@ -207,7 +225,8 @@ fn heading(text: String) -> Row {
 }
 
 /// Paint one section's rows into `area` on the panel background; when they do not fit, the
-/// last row says how many are left. Rows of the draft section are recorded for clicks.
+/// last row says how many are left and opens the first draft it hides. Draft rows are recorded
+/// for clicks under N `owner`.
 /// Example: 5 rows into 3 -> heading, first row, "… 还有 3 行".
 fn paint_section(
     frame: &mut [RenderLine],
@@ -232,13 +251,11 @@ fn paint_section(
                 "{count}",
                 (rows.len() - offset).to_string(),
             );
-            draw_text(
-                frame,
-                TuiRect::new(area.x, y, area.width, 1),
-                &more,
-                MUTED,
-                PANEL,
-            );
+            let line = TuiRect::new(area.x, y, area.width, 1);
+            draw_text(frame, line, &more, MUTED, PANEL);
+            if let Some(draft) = rows[offset..].iter().find_map(|row| row.draft) {
+                hits.open.push((line, owner.to_owned(), draft));
+            }
             break;
         }
         let button_width = row
@@ -251,7 +268,7 @@ fn paint_section(
         let text = TuiRect::new(area.x, y, text_width, 1);
         draw_text(frame, text, &row.text, row.ink, PANEL);
         if let Some(draft) = row.draft {
-            hits.toggle.push((text, draft));
+            hits.open.push((text, owner.to_owned(), draft));
         }
         if let Some((label, action)) = &row.button
             && area.width > button_width

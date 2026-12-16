@@ -17,6 +17,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
@@ -79,7 +80,7 @@ end
 # 以 agent 身份跑 `gsdv nmk`，返回 (成功?, stdout, stderr)。示例：nmk(n, 'show')。
 def nmk(scope, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  out, err, status = Open3.capture3(env, @binary, 'nmk', *args)
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
   [status.success?, out, err]
 end
 

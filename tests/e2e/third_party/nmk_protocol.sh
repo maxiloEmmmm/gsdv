@@ -50,6 +50,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
@@ -195,7 +196,7 @@ end
 # Run `gsdv nmk` as an agent. Example: cli(m1, 'show').
 def cli(scope, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  out, err, status = Open3.capture3(env, @binary, 'nmk', *args)
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
   abort "nmk #{args.join(' ')} as #{env['GSDV_AGENT_ID']} via #{env['GSDV_HOOK_ENDPOINT']}: #{err}" unless status.success?
   JSON.parse(out)
 end
@@ -203,7 +204,7 @@ end
 # Expect a rejection. Example: rejected(k1, 'tell goes', 'tell', 'm1', 'hi').
 def rejected(scope, reason, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  _, err, status = Open3.capture3(env, @binary, 'nmk', *args)
+  _, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
   abort "#{args.join(' ')}: expected #{reason.inspect}, got #{err.inspect}" unless !status.success? && err.include?(reason)
 end
 

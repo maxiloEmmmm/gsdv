@@ -58,6 +58,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
@@ -150,7 +151,7 @@ end
 # Run `gsdv nmk` as an agent. Example: cli(m1, 'escalate', 'c1', 'Which?').
 def cli(scope, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  out, err, status = Open3.capture3(env, @binary, 'nmk', *args)
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
   abort "FAIL nmk #{args.join(' ')} as #{env['GSDV_AGENT_ID']}: #{err}" unless status.success?
   JSON.parse(out)
 end
@@ -502,8 +503,9 @@ begin
   File.write(File.join(root, 'india-old.md'), 'India 的行为。')
   File.write(File.join(root, 'india-new.md'), 'India 的行为（改）。')
   spec_rows = journal.count { |row| row['ev'] == 'spec' }
-  india_spec = drafted!(india, ['spec', 'edit', 'iiiiii', '--old-file', File.join(root, 'india-old.md'), '--new-file', File.join(root, 'india-new.md')], 'spec edit after a retry')
-  abort "FAIL India's spec draft label: #{india_spec}" unless india_spec['draft'] == '改规格 India：「India 的行为。」→「India 的行为（改）。」'
+  india_spec = drafted!(india, ['spec', 'edit', 'iiiiii', '--old-file', File.join(root, 'india-old.md'), '--new-file', File.join(root, 'india-new.md'), '--for-user', 'India 的行为加上「改」'], 'spec edit after a retry')
+  # The one line is the action, its target and the N's words for the user.
+  abort "FAIL India's spec draft label: #{india_spec}" unless india_spec['draft'] == '改规格 India：India 的行为加上「改」'
   abort 'FAIL an unattended spec edit was committed' unless journal.count { |row| row['ev'] == 'spec' } == spec_rows && git(@workspace, 'show', "main:#{task_doc.delete_prefix(@workspace + '/')}").include?('India 的行为。')
   ok!(india, ['answer', decisions[india], 'India 取 10 秒'], 'answer draft')
   puts 'PASS 2: a provider retry of a prepare digest keeps [NMK prepare]; its spec edit becomes a draft (改规格 India：…), nothing committed'
@@ -531,7 +533,7 @@ begin
   ok!(hotel, ['return', 'c6', '1', '缺一张截图'], 'return draft')
   ok!(hotel, ['accept', 'c6', '1'], 'accept draft')
   discard = drafted!(hotel, ['discard', 'c6'], 'discard')
-  abort "FAIL discard label #{discard}" unless discard['draft'] == '放弃 c6 的待发出项'
+  abort "FAIL discard label #{discard}" unless discard['draft'] == '放弃 c6 的待发出项：E2E discard c6'
   # The store writer flushes after a short delay.
   until_true("drafts of Foxtrot and Hotel: #{registry['drafts']}") do
     drafts = registry['drafts']
@@ -564,17 +566,16 @@ begin
   open_reply('Foxtrot', 'Pending · type done to send 5 items in this order')
   until_true('Foxtrot not opened') { prepares(rows, foxtrot).any? { |row| row['state'] == 'opened' && row['read'] } }
   labels = [
-    '改规格 Foxtrot：「Foxtrot 的行为。」→「Foxtrot 的行为（用户确认）。」',
-    '修订 c4：Foxtrot 的补充',
-    "回答 #{local}：用户没说（你登记的待确认：Foxtrot 自己要问用户的）",
-    "回答 #{decisions[foxtrot]}：草稿：建议取 30 秒（m1 问：c4 要用户定的问题）",
-    '请求 flow 修改：Foxtrot 要改契约'
+    '改规格 Foxtrot：E2E spec edit',
+    '修订 c4 → m1：E2E amend c4',
+    "回答 #{local}：E2E answer #{local}",
+    "回答 #{decisions[foxtrot]} → m1：E2E answer #{decisions[foxtrot]}",
+    "请求修改 → flow：E2E request #{task}"
   ]
   pane = screen
-  # Each row starts with its number and its label up to what it answers, which has a row of
-  # its own (a long row is cut at the pane's edge).
+  # Each draft's first row is its number and title (action and receiver); 给你 is the next row.
   at = labels.each_with_index.map do |label, n|
-    head = "#{n + 1}. #{label.split('（').first}"[0, 14]
+    head = "#{n + 1}. #{label.split('：').first}"[0, 14]
     pane.lines.index { |line| line.include?(head) } or abort "FAIL pending row #{head.inspect} missing:\n#{pane}"
   end
   abort "FAIL pending rows out of run order #{at}:\n#{pane}" unless at == at.sort
@@ -662,8 +663,8 @@ begin
   seen = digests(india).size
   row = type_done(india)
   stopped = row['items'].first.to_s
-  answer = "回答 #{decisions[india]}：India 取 10 秒（m1 问：c7 要用户定的问题）"
-  abort "FAIL stale done items #{row}" unless row['items'].size == 2 && row['items'][1] == "仍待发出（处理好上面那一项后再输入 done）：#{answer}" && stopped.start_with?('未执行 改规格 India：「India 的行为。」→「India 的行为（改）。」（') && row['kept'] == [answer]
+  answer = "回答 #{decisions[india]} → m1：E2E answer #{decisions[india]}"
+  abort "FAIL stale done items #{row}" unless row['items'].size == 2 && row['items'][1] == "仍待发出（处理好上面那一项后再输入 done）：#{answer}" && stopped.start_with?('未执行 改规格 India：India 的行为加上「改」（') && row['kept'] == [answer]
   abort "FAIL India drafts #{registry['drafts'][india]}" unless registry.dig('drafts', india).to_a.size == 2
   abort 'FAIL the queued answer was sent' if registry.dig('decisions', decisions[india], 'answer')
   receipt = received(india, '[NMK done] 未执行 改规格 India', seen)
@@ -682,13 +683,13 @@ begin
   File.write(File.join(root, 'task-export.md'), "# export\n\n导出相关的工作。\n")
   File.write(File.join(root, 'step-export.md'), "点导出按钮的行为。\n\n### 需要验证如下\n#### 导出按钮 case\n点导出按钮，得到一份 CSV。\n")
   new_task = drafted!(ws, ['spec', 'add-task', 'n-root-r001-p001', '--name', 'export', '--file', File.join(root, 'task-export.md')], 'add-task')
-  abort "FAIL add-task draft #{new_task}" unless new_task['created'] && new_task['node'] && new_task['draft'] == '改规格 desktop：新增 task「export」'
+  abort "FAIL add-task draft #{new_task}" unless new_task['created'] && new_task['node'] && new_task['draft'] == '改规格 desktop：E2E spec add-task'
   new_step = drafted!(ws, ['spec', 'add-step', new_task['node'], '--title', '导出按钮', '--file', File.join(root, 'step-export.md')], 'add-step into the drafted task')
   step_n = new_step['node'] or abort "FAIL add-step draft #{new_step}"
-  abort "FAIL add-step draft #{new_step}" unless step_n.start_with?(new_task['node'] + '-') && new_step['draft'] == '改规格 export：新增 step「导出按钮」'
+  abort "FAIL add-step draft #{new_step}" unless step_n.start_with?(new_task['node'] + '-') && new_step['draft'] == '改规格 export：E2E spec add-step'
   note = '背景：Foxtrot 要导出；下一步和用户定导出按钮的验收'
   handoff = drafted!(ws, ['handoff', step_n, note], 'handoff of the drafted step')
-  abort "FAIL handoff draft #{handoff}" unless handoff['draft'] == "交接 导出按钮：#{note}"
+  abort "FAIL handoff draft #{handoff}" unless handoff['draft'] == "交接 → 导出按钮：E2E handoff #{step_n}"
   # A new item gives the workspace N another turn budget for its answer.
   seen = digests(ws).size
   second_proposal = cli(fx, 'request', ws, '顺便：导出的文件名带日期').fetch('decision_id')
@@ -698,7 +699,7 @@ begin
   open_reply('Workspace workspace', 'Pending · type done to send 4 items in this order')
   identity(ws)
   pane = screen
-  ws_rows = ['1. 改规格 desktop：新增 task「export」', '2. 改规格 export：新增 step「导出按钮」', '3. 交接 导出按钮：', "4. 回答 #{proposal}：已建 task export"]
+  ws_rows = ['1. 改规格 desktop', '2. 改规格 export', '3. 交接 → 导出按钮', "4. 回答 #{proposal} → Foxtrot"]
   at = ws_rows.map { |text| pane.lines.index { |line| line.include?(text) } or abort "FAIL pending row #{text.inspect} missing:\n#{pane}" }
   abort "FAIL pending rows out of order #{at}:\n#{pane}" unless at == at.sort
   from = journal.size

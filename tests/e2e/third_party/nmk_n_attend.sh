@@ -28,6 +28,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
 require 'shellwords'
 require 'timeout'
 require 'digest'
@@ -108,7 +109,7 @@ end
 # Run `gsdv nmk` as an agent and return [ok, reply]. Example: nmk(m1, 'escalate', 'c1', 'Which?').
 def nmk(scope, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  out, err, status = Open3.capture3(env, @binary, 'nmk', *args)
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkForUser.args(args))
   [status.success?, status.success? ? JSON.parse(out) : err.strip]
 end
 
@@ -392,7 +393,7 @@ begin
   sleep 1
   states = prepares(from, alpha).map { |r| r['state'] }
   later = kind_of(cli(a, *edit_args('aaaaaa', 'Alpha 的出错提示。', 'Alpha 的出错提示（done 之后）。')))
-  expected = ['改规格 Alpha：', '修订 c1：', '请求 flow 修改：', "挂等待 #{question}："]
+  expected = ['改规格 Alpha：', '修订 c1 → m1：', '请求修改 → flow：', "挂等待 #{question}："]
   judge('5 done: one done runs the drafts in order and makes the N present',
         row['items'].size == 4 && row['items'].zip(expected).all? { |item, head| item.start_with?("已发出 #{head}") } &&
           spec_at && amend_at && spec_at < amend_at && amend_at < done_at && on_main.include?('Alpha 的行为（用户没说话）。') &&

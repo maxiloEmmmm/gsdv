@@ -19,6 +19,8 @@ pub struct WorkspaceController {
     pub panel_modal_fit: panel_actions::PanelModalFit,
     /// 打开的 NMK 全局视图面板及其更新状态。
     pub overviews: overview::Overviews,
+    /// The drafts Live Panel: which N it follows and what it last showed.
+    pub drafts_panel: drafts_panel::DraftsPanel,
     /// 面板绑定的 md 文件：(workspace, panel, file) -> 上次读取时的版本戳（未读过为 `None`）。
     pub panel_files: BTreeMap<(PathBuf, String, PathBuf), Option<FsStamp>>,
     /// 复用 AddSubagent 面板时暂存的 Workflow Agent 创建目标。
@@ -148,6 +150,7 @@ impl WorkspaceController {
             panels: crate::panel::host::PanelHost::default(),
             panel_modal_fit: Default::default(),
             overviews: Default::default(),
+            drafts_panel: Default::default(),
             panel_files: BTreeMap::new(),
             pending_workflow_agent_binding: None,
             workflow_agent_sidecar_saves: BTreeMap::new(),

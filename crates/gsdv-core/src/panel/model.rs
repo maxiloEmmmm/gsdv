@@ -160,6 +160,9 @@ pub struct Panel {
     pub last_error: Option<String>,
     /// 内容版本。
     pub rev: u64,
+    /// 最近一次 `scroll` 请求：(序号, 顶层块 id)。前端记下已应用的序号，序号变了才滚一次，
+    /// 滚动位置仍归前端。示例：(3, "d-7")。
+    pub scroll_to: Option<(u64, String)>,
     producers: usize,
     next_rev: u64,
 }
@@ -181,6 +184,7 @@ impl Panel {
             invalid_updates: 0,
             last_error: None,
             rev: 0,
+            scroll_to: None,
             producers: 0,
             next_rev: 0,
         }
@@ -721,6 +725,18 @@ fn apply_op(
                 // 失败自动切到前台（调用方切 active）。
                 panel.hidden = false;
                 return true;
+            }
+        }
+        PanelOp::Scroll { block } => {
+            if panel
+                .blocks
+                .iter()
+                .any(|top| top.id.as_deref() == Some(block.as_str()))
+            {
+                let seq = panel.touch();
+                panel.scroll_to = Some((seq, block));
+            } else {
+                panel.invalid(format!("scroll: unknown top-level block id `{block}`"));
             }
         }
         PanelOp::Action(_) => {

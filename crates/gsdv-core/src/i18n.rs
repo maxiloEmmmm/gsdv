@@ -145,6 +145,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         }
         "Pending · type done to send {count} item" => "待发出 · 输入 done 执行 {count} 项",
         "{count} pending · type done" => "待发出 {count} 项 · 输入 done",
+        "Open in the drafts panel" => "在待发出面板里看全文",
         "… {count} more rows" => "… 还有 {count} 行",
         "Blocked · Continue or type done to retry {count} items"
         | "Blocked · Continue or type done to retry {count} item" => {
@@ -902,6 +903,7 @@ fn japanese_text(source: &'static str) -> &'static str {
             "送信待ち · done を入力して {count} 件を実行"
         }
         "{count} pending · type done" => "送信待ち {count} 件 · done を入力",
+        "Open in the drafts panel" => "送信待ちパネルで全文を表示",
         "… {count} more rows" => "… あと {count} 行",
         "Blocked · Continue or type done to retry {count} items"
         | "Blocked · Continue or type done to retry {count} item" => {

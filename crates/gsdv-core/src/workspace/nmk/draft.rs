@@ -2,6 +2,7 @@
 
 use super::*;
 pub(super) use crate::nmk_draft::{Action, Draft};
+use crate::nmk_draft_view::check_for_user;
 use crate::nmk_keys::Key;
 use crate::{nmk_mailbox::MailEntry, nmk_socket::Reply};
 use serde_json::json;
@@ -33,8 +34,16 @@ struct Candidate {
     ids: Vec<u64>,
 }
 impl WorkspaceRuntime {
-    /// Queue a validated N decision and replace its previous version for the same target.
-    pub(super) fn nmk_draft(&mut self, index: usize, actor: &str, action: Action) -> Reply {
+    /// Queue a validated N decision and replace its previous version for the same target;
+    /// `for_user` is the N's `--for-user` text, required ([`check_for_user`]).
+    /// Example: answer d3 with Some("超时定 30 秒") -> {"pending": true, "draft": "回答 d3 → m1：超时定 30 秒"}.
+    pub(super) fn nmk_draft(
+        &mut self,
+        index: usize,
+        actor: &str,
+        action: Action,
+        for_user: Option<&str>,
+    ) -> Reply {
         let state = &mut self.slots[index].data.nmk;
         // Accepting a round the user already confirmed with `done` is a no-op, not an error
         // (O-28): the N often repeats `accept` after `[NMK done]`.
@@ -55,6 +64,7 @@ impl WorkspaceRuntime {
                 "next": "这一轮已经验收通过（用户已输入 done），不需要再 accept；按 [NMK done] 报告的结果继续。"}),
             );
         }
+        let for_user = check_for_user(for_user)?;
         action.validate(state, actor)?;
         let rows = state.drafts.entry(actor.to_owned()).or_default();
         // A newer draft for the same key replaces the older one; a new draft for a target ends
@@ -71,6 +81,7 @@ impl WorkspaceRuntime {
             id: rand::random(),
             action,
             at: crate::file_sink::now_ms(),
+            for_user: Some(for_user),
         };
         let label = draft.headline(&self.slots[index].data.nmk, self.nmk_requirements(index));
         self.slots[index]

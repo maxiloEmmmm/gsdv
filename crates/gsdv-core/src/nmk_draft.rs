@@ -21,6 +21,10 @@ pub struct Draft {
     /// older than this field.
     #[serde(default)]
     pub at: u64,
+    /// `--for-user`: the N's one or two sentences telling the user what it does and why
+    /// ([`crate::nmk_draft_view`]); None in ledgers older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_user: Option<String>,
 }
 
 /// An action awaiting the user's confirmation. The first three are drafts in every turn; the
@@ -277,11 +281,16 @@ pub fn in_order(rows: &[Draft]) -> Vec<&Draft> {
 }
 
 impl Draft {
-    /// The one line every view shows for it, marked when it is stale (O-48): the action and
-    /// its content first, what it answers last, so a cut line still shows the content.
-    /// Example: stale `amend c20` from plan 2 -> "已过时（起草于 plan 2）修订 c20：…"; answer d21
+    /// The one line every view shows for it (`show`, the `[NMK done]` receipt, the reply
+    /// list), marked when it is stale (O-48): the action, its receiver and the N's words for
+    /// the user; a draft without them (older ledgers) falls back to the action and its content
+    /// first, what it answers last.
+    /// Example: answer d21 with for_user "超时定 30 秒" -> "回答 d21 → m1：超时定 30 秒"; without
     /// -> "回答 d21：30 秒（m1 问：超时取多少？）".
     pub fn headline(&self, state: &NmkState, nodes: &[NmkRequirement]) -> String {
+        if let Some(for_user) = &self.for_user {
+            return format!("{}：{for_user}", self.title(state, nodes));
+        }
         match self.action.context(state, nodes) {
             Some(context) => format!("{}（{context}）", self.summary(state, nodes)),
             None => self.summary(state, nodes),
@@ -303,7 +312,7 @@ impl Draft {
 }
 
 /// The first non-empty line of a text, trimmed. Example: "\n  a\nb" -> "a".
-fn first_line(text: &str) -> &str {
+pub(crate) fn first_line(text: &str) -> &str {
     text.lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
@@ -311,7 +320,7 @@ fn first_line(text: &str) -> &str {
 }
 
 /// A text cut to `max` characters with "…". Example: ("abcdef", 3) -> "abc…".
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}…", &text[..at]),
         None => text.to_owned(),
@@ -322,7 +331,7 @@ fn clip(text: &str, max: usize) -> String {
 /// <目录>」; a node a queued draft will create by its planned label), any other agent by its
 /// ID. Example: "n-…-cccccc" -> "Charlie"; a task an add-task draft creates -> "retry"; "m1" ->
 /// "m1".
-fn name(state: &NmkState, nodes: &[NmkRequirement], id: &str) -> String {
+pub(crate) fn name(state: &NmkState, nodes: &[NmkRequirement], id: &str) -> String {
     match nodes.iter().find(|node| node.id == id) {
         Some(node) if node.kind == WorkflowAgentTargetKind::Workspace => {
             format!("工作区 {}", node.label)
@@ -348,7 +357,7 @@ fn review_line(change: &str, round: u64, feedback: Option<&str>) -> String {
 }
 
 /// What a change is, from its text. Example: c84 "删除分类\n…" -> Some("删除分类"); unknown -> None.
-fn change_context(state: &NmkState, change: &str) -> Option<String> {
+pub(crate) fn change_context(state: &NmkState, change: &str) -> Option<String> {
     let found = state.changes.get(change)?;
     Some(clip(first_line(&found.text), QUOTE_CHARS))
 }
@@ -367,7 +376,11 @@ fn answer_line(decision: &str, text: &str) -> String {
 /// Who asked what in a decision. Example: d21 asked by m1 -> Some("m1 问：超时取多少？"); a
 /// request from step Bravo -> Some("Bravo 请求：契约加一行"); the N's own question ->
 /// Some("你登记的待确认：…"); unknown -> None.
-fn decision_context(state: &NmkState, nodes: &[NmkRequirement], decision: &str) -> Option<String> {
+pub(crate) fn decision_context(
+    state: &NmkState,
+    nodes: &[NmkRequirement],
+    decision: &str,
+) -> Option<String> {
     let found = state.decisions.get(decision)?;
     let asked = clip(first_line(&found.question), QUOTE_CHARS);
     let who = name(state, nodes, found.asked_by());
@@ -383,14 +396,23 @@ fn decision_context(state: &NmkState, nodes: &[NmkRequirement], decision: &str) 
 /// Example: one case title changed in step 独立入口 -> "改规格 独立入口：「#### 独立入口 case」→
 /// 「#### 实测 独立入口 case」"; add-step -> "改规格 Flow：新增 step「导出」".
 fn spec_line(state: &NmkState, nodes: &[NmkRequirement], target: &str, edit: &Edit) -> String {
-    let what = match edit {
+    format!(
+        "改规格 {}：{}",
+        name(state, nodes, target),
+        spec_change(edit)
+    )
+}
+
+/// What a spec write changes, read from the edit itself.
+/// Example: add-step "导出" -> "新增 step「导出」"; one line changed -> "「B」→「B2」".
+pub(crate) fn spec_change(edit: &Edit) -> String {
+    match edit {
         Edit::Replace { old, new } => fragment_summary(old, new),
         Edit::AddStep { title, .. } => format!("新增 step「{}」", title.trim()),
         Edit::Init { .. } => "写入首份仓库规格".to_owned(),
         Edit::AddProject { name, .. } => format!("新增 project「{}」", name.trim()),
         Edit::AddTask { name, .. } => format!("新增 task「{}」", name.trim()),
-    };
-    format!("改规格 {}：{what}", name(state, nodes, target))
+    }
 }
 
 /// What replacing `old` by `new` changes, from a line diff: the first changed lines, and the
@@ -477,13 +499,13 @@ fn withdraw_line(decision: &str, reason: &str) -> String {
 }
 
 /// The question of a decision. Example: d12 "契约加一行" -> Some("契约加一行"); unknown -> None.
-fn question_context(state: &NmkState, decision: &str) -> Option<String> {
+pub(crate) fn question_context(state: &NmkState, decision: &str) -> Option<String> {
     let found = state.decisions.get(decision)?;
     Some(clip(first_line(&found.question), QUOTE_CHARS))
 }
 
 /// A start of the task's steps. Example: true -> "开始本 task 与各部分的全部未完成 step".
-fn start_steps_line(parts: bool) -> String {
+pub(crate) fn start_steps_line(parts: bool) -> String {
     if parts {
         "开始本 task 与各部分的全部未完成 step".to_owned()
     } else {
@@ -498,7 +520,7 @@ fn submit_line(kind: NmkTaskKind, text: &str) -> String {
 
 /// A wait attached to a decision, worded by gsdv from the ledger (which ID is a change).
 /// Example: ("d40", ["d46"]) -> "挂等待 d40：等 d46 答复"; ("d3", ["c1"]) -> "挂等待 d3：等 c1 合入".
-fn depend_line(state: &NmkState, decision: &str, waits: &[String]) -> String {
+pub(crate) fn depend_line(state: &NmkState, decision: &str, waits: &[String]) -> String {
     use crate::nmk_block::WaitTarget;
     let targets: Vec<WaitTarget> = waits
         .iter()
@@ -517,7 +539,7 @@ fn depend_line(state: &NmkState, decision: &str, waits: &[String]) -> String {
 }
 
 /// A discard. Example: "c84" -> "放弃 c84 的待发出项".
-fn discard_line(target: &str) -> String {
+pub(crate) fn discard_line(target: &str) -> String {
     format!("放弃 {target} 的待发出项")
 }
 

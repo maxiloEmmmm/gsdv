@@ -7,6 +7,7 @@ require 'digest'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/nmk_for_user.rb')
 require 'tmpdir'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 
@@ -23,7 +24,7 @@ end
 
 # Use the real Unix socket CLI, e.g. list -> persisted and pending workflow state.
 def command(scope, *args)
-  Open3.capture3(scope, @binary, 'nmk', *args)
+  Open3.capture3(scope, @binary, 'nmk', *NmkForUser.args(args))
 end
 
 # Require a successful CLI response and decode its JSON payload.
