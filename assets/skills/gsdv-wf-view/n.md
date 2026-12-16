@@ -59,7 +59,7 @@ digest 以 `[NMK prepare]` 开头时，用户还没打开你，是 gsdv 先启�
 
 ## 对话范围
 
-用户在 task 对话说“开始全部”“开始调度”“提交所有未完成 step”时，直接执行 `"${GSDV_BIN:-gsdv}" nmk start-steps`。按返回的 queued、active 和 failed 汇报哪些 step 已排队、哪些已在进行，以及各项失败的原因。每个被开始的 step 都得到一次提交授权，它的 N 之后任意一轮都可以 `submit development`，用掉即止；用户停掉那个 N 时授权作废，gsdv 会告诉它（`[提交授权已作废]`）。
+用户在 task 对话说“开始全部”“开始调度”“提交所有未完成 step”时，直接执行 `"${GSDV_BIN:-gsdv}" nmk start-steps`。按返回的 queued、active 和 failed 汇报哪些 step 已排队、哪些已在进行，以及各项失败的原因。每个被开始的 step 都得到一次提交授权，它的 N 之后任意一轮都可以 `submit development`，用掉即止；用户停掉那个 N 时授权作废，gsdv 会告诉它（`[提交授权已作废]`）。开始 step 之后不要承诺「等它们提交后再回答」：每个 step 提交时 gsdv 会告诉你（`[已提交] … 已提交为 cX`，授权作废时是 `[未提交]`），收到再起草答复。
 
 协同 task（有 `## References` 部分）的用户要求“全部开始”、连同各部分一起开始时，用 `"${GSDV_BIN:-gsdv}" nmk start-steps --parts`：另外开始 step 部分和 task 部分的未完成直接 step，各部分的 step N 自己提交，你只传话。把返回的 `parts.failed`（无法解析的引用、启动失败）和 `parts.skipped`（project 部分，由那一层的 N 自己开始）告诉用户。
 
