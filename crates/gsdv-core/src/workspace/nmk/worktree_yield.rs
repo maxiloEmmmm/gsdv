@@ -209,12 +209,12 @@ impl WorkspaceRuntime {
         self.mark_workspace_store_dirty();
         if yielded.change == change {
             let note = rebuild_note(yielded.cause, branch, target);
-            self.nmk_notify(
-                index,
-                worker,
-                None,
-                MailEntry::new(Some((change, plan)), note),
-            );
+            // Each rebuild is news, even with the same words as an earlier one of this change.
+            let entry = MailEntry {
+                dedupe: false,
+                ..MailEntry::new(Some((change, plan)), note)
+            };
+            self.nmk_notify(index, worker, None, entry);
         }
     }
 
