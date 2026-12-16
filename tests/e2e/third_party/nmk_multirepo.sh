@@ -462,6 +462,20 @@ def open_terminal(label)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
 
+# 用户在树上一行的 N 终端里说一句话（打开不算用户在场，说过话之后它的命令才立即生效），再回到树。
+# 示例：talk('rwtask', 'n-…-td01')。
+def talk(label, n_id)
+  open_terminal(label)
+  until_true("#{label} terminal did not open") { screen.include?('[F7 Back]') }
+  input = prefix(n_id) + '.stdin'
+  prior = File.size?(input).to_i
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', '看看')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  until_true("#{n_id} did not get the line") { File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("看看\r".b) }
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7')
+  until_true("#{label} terminal did not close") { !screen.include?('[F7 Back]') }
+end
+
 # `gsdv spec graph` 的 JSON（CLI 进程，与 agent 同样的环境）。示例：spec_graph['sources']。
 def spec_graph
   out, err, status = Open3.capture3({'HOME' => @home, 'GSDV_WORKSPACE_DIR' => @workspace, 'GSDV_STORE_PATH' => @store},
@@ -796,7 +810,17 @@ begin
     row_menu('coord', 'Start agent')
     task = agent_ending('tq01')
     task_n = task.fetch('GSDV_AGENT_ID')
-    rejected(task, '用户', 'start-steps', '--parts')
+    # Before the user has said anything here, start-steps is only a draft (opening is not
+    # presence); the user removes it with its [×] in coord's pending area.
+    drafted = cli(task, 'start-steps', '--parts')
+    fail("start-steps of the silent task N did not draft: #{drafted}") unless drafted['pending']
+    frame = until_true('coord reply tab') { text = screen; text if text.lines.any? { |line| reply_tab?(line, 'coord') } }
+    row = frame.lines.index { |line| reply_tab?(line, 'coord') }
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
+    until_true('coord pending area') { screen.include?('Pending · type done to send') }
+    click('[×]', 1)
+    until_true("coord draft not removed: #{registry.dig('drafts', task_n)}") { registry.dig('drafts', task_n).to_a.empty? }
+    tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7') if screen.include?('[F7 Back]')
     say_start = lambda do |words|
       File.delete(prefix(task_n) + '.ran') rescue nil
       open_terminal('coord')
@@ -866,6 +890,10 @@ begin
     # 的 K 在等 coord N 的决策时，coord N 改契约；note 列出 beta / gamma 的三个在途变更（各自的 K、由各自的
     # N 发 amend），bs0001 的那条写明决策的答复将随放行到 K。
     bs = submitted.fetch('bs0001')
+    # gsdv started bs0001's N; the user talks to it there so its request goes out at once.
+    pick_repo('beta')
+    browse('one')
+    talk('Beta 单步', part_ns.fetch('bs0001').fetch('GSDV_AGENT_ID'))
     asked = cli(part_ns.fetch('bs0001'), 'request', task_n, 'due 的格式与时区写进契约？').fetch('decision_id')
     cli(identity(kids['bs0001']), 'depend', asked, '--change', bs, '--plan', '0')
     until_true("#{bs} does not wait for #{asked}") do
@@ -960,6 +988,8 @@ begin
     row_menu('rwtask', 'Start agent')
     task = agent_ending('td01')
     task_n = task.fetch('GSDV_AGENT_ID')
+    # 打开不算用户在场：用户先和 task N 说一句，它的规格修改才立即提交。
+    talk('rwtask', task_n)
     # NMK 在本地 main 上的规格提交（还没 push）。
     s1 = cli(task, 'spec', 'edit', task_n, *fragment.('第八轮任务。', '第八轮任务（e1）。')).fetch('commit')
     fail("spec commit #{s1} is not main") unless head(delta, 'main') == s1
@@ -1092,6 +1122,8 @@ begin
                                     @binary, 'nmk', 'overview', '--markdown')
     fail("overview lacks the remote hint: #{out}") unless status.success? && out.include?('本地 main 落后 origin/main 1 个提交')
     puts 'PASS O-64: a read-only fetch when an N opens finds main 1 behind origin/main; the overview lists it'
+    # The settings save started a new task N process: the user talks to it before its spec edits.
+    talk('rwtask', task_n)
     before = head(delta, 'main')
     rows = journal.size
     git(delta, 'pull', '-q', '--rebase', 'origin', 'main')
@@ -1725,7 +1757,9 @@ begin
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
   until_true('the pending list does not mark the amend stale') { screen.include?('已过时（起草于 plan 0）修订') }
   tmux('send-keys', '-t', 'nmk:0.0', 'F7')
-  # 用户决定丢弃，再验收这一轮（直接 done 会先发 amend、作废这次交付）。
+  # 用户决定丢弃，再验收这一轮（直接 done 会先发 amend、作废这次交付）。用户在这个 N 里说过话，discard
+  # 才立即生效（没说过话时它也只是待发出，done 会先执行它、连同验收一起丢掉）。
+  talk('1.0 线', release_n)
   cli(release_scope, 'discard', release_change)
   accepted = cli(release_scope, 'accept', release_change, '1')
   fail("accept did not draft: #{accepted}") unless accepted['pending']
@@ -1785,6 +1819,9 @@ begin
   rejected(nws, '工作区 N', 'submit', 'development', 'Not mine')
   File.write(body, "# 运维\n\n部署运维。\n")
   rejected(nws, '无法确定默认分支', 'spec', 'add-task', 'orbit-worker#putf', '--name', 'daily', '--file', body)
+  # The user talks to the workspace N (opening it is not presence): its handoffs and spec writes
+  # below take effect at once.
+  talk('Workspace mrws', 'n-ws')
 
   # O-06：交接已有的 orbit-worker 仓库节点（顶栏显示 Handoff 与 No default branch），送达前撤回。
   handed = cli(nws, 'handoff', 'orbit-worker', '请和用户定默认分支。')
@@ -1956,6 +1993,12 @@ begin
   # 给工作区 N 的提议（第 23 节）：rollout task N 要一个还没有的 task，`request n-ws`（以前被拒「has no
   # document」）。它是 n-ws 的待确认项：digest 是 proposal（不是 change your document）、show 列出、回复区
   # 有工作区一行；下面的 step N（av2kfp）看不到它（上层在途决策只到仓库）；n-ws answer + done 后答复回到 rollout N。
+  # The user talks to the rollout task N first (its restarted process has not heard the user yet),
+  # so its request goes out at once.
+  pick_repo('orbit-deploy')
+  pick(1, 'ops') unless screen.include?('>_ ops▾')
+  until_true('ops project not selected') { screen.include?('>_ ops▾') }
+  talk('rollout', task_n)
   rollout = identity(task_n)
   proposal = cli(rollout, 'request', 'n-ws', '新建 task：上传重试（orbit-web 上传失败重试 3 次）')
   asked = proposal.fetch('decision_id')
@@ -2031,6 +2074,8 @@ begin
   tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
   puts 'PASS O-30: a Codex N that exits before connecting is not ready (journal not_ready with its last line; its tree row is marked, the full reason shows above its terminal, O-55); opening it again starts it'
   # O-36 / step 标题：step N 用 `仓库名#stepid` 指自己；片段以标题行开头时改标题文字（ID 与勾选框不变）。
+  # 重新启动的 step N 还没听用户说过话：用户先说一句，改标题才立即提交。
+  talk('删除收藏接口', sources['mbliyd'])
   requester = identity(sources['mbliyd'])
   daux_doc = 'gsdv-spec/ps/cmyr.api/daux.task-fav-delete.md'
   heading = git(api, 'show', "main:#{daux_doc}").lines.find { |line| line.match?(/\A## \[[ x]\]mbliyd /) }.chomp
