@@ -140,16 +140,20 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Off" => "关",
         "On" => "开",
         "Open" => "打开",
-        "Pending · type done to send {count} items in this order" => {
-            "待发出 · 输入 done 按此顺序执行 {count} 项"
+        "{kind} · type done to send {count} items in this order" => {
+            "{kind} · 输入 done 按此顺序执行 {count} 项"
         }
-        "Pending · type done to send {count} item" => "待发出 · 输入 done 执行 {count} 项",
-        "{count} pending · type done" => "待发出 {count} 项 · 输入 done",
+        "{kind} · type done to send {count} item" => "{kind} · 输入 done 执行 {count} 项",
+        "{count} {kind} · type done" => "{kind} {count} 项 · 输入 done",
+        "Question" => "问题",
+        "Report" => "报告",
+        "Request" => "请求",
+        "Pending" | "pending" => "待发出",
         "Open in the drafts panel" => "在待发出面板里看全文",
         "… {count} more rows" => "… 还有 {count} 行",
-        "Blocked · Continue or type done to retry {count} items"
-        | "Blocked · Continue or type done to retry {count} item" => {
-            "已阻塞 · 点继续或输入 done 重试 {count} 项"
+        "{kind} · Continue or type done to retry {count} items"
+        | "{kind} · Continue or type done to retry {count} item" => {
+            "{kind} · 点继续或输入 done 重试 {count} 项"
         }
         "Continue" => "继续",
         "Retry the blocked action once" => "重做一次被挡的动作",
@@ -896,18 +900,20 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Off" => "オフ",
         "On" => "オン",
         "Open" => "開く",
-        "Pending · type done to send {count} items in this order" => {
-            "送信待ち · done を入力してこの順に {count} 件を実行"
+        "{kind} · type done to send {count} items in this order" => {
+            "{kind} · done を入力してこの順に {count} 件を実行"
         }
-        "Pending · type done to send {count} item" => {
-            "送信待ち · done を入力して {count} 件を実行"
-        }
-        "{count} pending · type done" => "送信待ち {count} 件 · done を入力",
+        "{kind} · type done to send {count} item" => "{kind} · done を入力して {count} 件を実行",
+        "{count} {kind} · type done" => "{kind} {count} 件 · done を入力",
+        "Question" => "質問",
+        "Report" => "報告",
+        "Request" => "依頼",
+        "Pending" | "pending" => "送信待ち",
         "Open in the drafts panel" => "送信待ちパネルで全文を表示",
         "… {count} more rows" => "… あと {count} 行",
-        "Blocked · Continue or type done to retry {count} items"
-        | "Blocked · Continue or type done to retry {count} item" => {
-            "ブロック中 · 続行か done で {count} 件を再試行"
+        "{kind} · Continue or type done to retry {count} items"
+        | "{kind} · Continue or type done to retry {count} item" => {
+            "{kind} · 続行か done で {count} 件を再試行"
         }
         "Continue" => "続行",
         "Retry the blocked action once" => "ブロックされた操作を一度やり直す",

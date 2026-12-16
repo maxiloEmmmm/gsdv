@@ -108,7 +108,7 @@ impl NativePane {
         frame: &mut [RenderLine],
         header: TuiRect,
         rect: TuiRect,
-        (name, hint): (Option<&str>, Option<&str>),
+        (name, hint): (Option<&str>, Option<&gsdv_core::nmk_replies::KindText>),
         workspace: &Path,
         app: &mut WorkspaceApp,
         notify: Option<&(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
@@ -385,7 +385,7 @@ impl NmkTui {
             .map(|(id, _)| id.as_str());
         let mut main_body = pane_body(main_area);
         let mut reply_body = pane_body(reply_area);
-        let mut hints: [Option<String>; 2] = [None, None];
+        let mut hints: [Option<gsdv_core::nmk_replies::KindText>; 2] = [None, None];
         for (at, (body, id)) in [
             (&mut main_body, main_id),
             (&mut reply_body, self.reply.as_deref()),
@@ -411,7 +411,7 @@ impl NmkTui {
             frame,
             pane_row(main_area, 1),
             main_body,
-            (main_name, main_hint.as_deref()),
+            (main_name, main_hint.as_ref()),
             &self.workspace,
             app,
             notify,
@@ -421,7 +421,7 @@ impl NmkTui {
             frame,
             pane_row(reply_area, 0),
             reply_body,
-            (reply_name, reply_hint.as_deref()),
+            (reply_name, reply_hint.as_ref()),
             &self.workspace,
             app,
             notify,
@@ -841,12 +841,12 @@ fn attention_banner(frame: &mut [RenderLine], area: TuiRect, status: &str) -> u1
 }
 
 /// Paint the agent identity, the N's pending hint (kept whole before the close control; the
-/// title is cut first) and native close control.
+/// title is cut first; its kind word in its color) and native close control.
 /// Example: ("seedhub", Some("待发出 1 项 · 输入 done")) -> "○ seedhub · codex   待发出 1 项 · 输入 done [F7 Back]".
 fn draw_terminal_header(
     frame: &mut [RenderLine],
     area: TuiRect,
-    (name, hint): (&str, Option<&str>),
+    (name, hint): (&str, Option<&gsdv_core::nmk_replies::KindText>),
     kind: AgentKind,
     provider: Option<&str>,
     (marker, color, _): nmk_graph::Activity,
@@ -868,10 +868,18 @@ fn draw_terminal_header(
     let mut end = close.x;
     if let Some(hint) = hint {
         let room = usize::from(close.x.saturating_sub(area.x + 1));
-        let hint = termframe::text::clip_text_to(hint, room);
-        let hint_width = termframe::text::display_width(hint) as u16;
+        let whole = hint.text();
+        let hint_width =
+            termframe::text::display_width(termframe::text::clip_text_to(&whole, room)) as u16;
         end = close.x.saturating_sub(hint_width + 1);
-        styled_overlay_text(frame, y, end, hint, (232, 179, 57), (11, 16, 22), true);
+        nmk_kind::draw_line(
+            frame,
+            TuiRect::new(end, y, hint_width, 1),
+            hint,
+            (232, 179, 57),
+            (11, 16, 22),
+            true,
+        );
     }
     if end > area.x + 2 {
         styled_overlay_text(frame, y, area.x, marker, color, (11, 16, 22), true);

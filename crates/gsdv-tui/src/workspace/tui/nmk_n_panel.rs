@@ -7,7 +7,7 @@
 
 use super::*;
 use gsdv_core::nmk_model::{NmkRequirement, NmkState};
-use gsdv_core::nmk_replies::AwaitingItem;
+use gsdv_core::nmk_replies::{AwaitingItem, KindText};
 use nmk_replies::{GOLD, MUTED, TEXT, draw_text};
 
 /// Panel background, apart from the terminal's.
@@ -30,10 +30,18 @@ pub(super) struct PanelHits {
     pub(super) resume: Vec<(TuiRect, String, u64)>,
 }
 
+/// What a row says: plain text, or a line whose kind word takes its kind's color.
+enum RowText {
+    /// Text drawn in the row's ink, e.g. "c84 合入被挡：…".
+    Plain(String),
+    /// The kind word in its color, the rest in the row's ink, e.g. "交接" + " Bravo：…".
+    Kind(KindText),
+}
+
 /// One painted row of a section.
 struct Row {
     /// Text after the left edge.
-    text: String,
+    text: RowText,
     /// Ink of the text.
     ink: (u8, u8, u8),
     /// The draft this row belongs to, for clicks.
@@ -51,8 +59,8 @@ enum Button {
 }
 
 /// The note for N `id`'s pane title row while it has drafts.
-/// Example: two drafts in Chinese -> Some("待发出 2 项 · 输入 done"); none -> None.
-pub(super) fn title_hint(state: &NmkState, id: &str, language: AppLanguage) -> Option<String> {
+/// Example: two drafts in Chinese -> Some("待发出 2 项 · 输入 done"), word "待发出"; none -> None.
+pub(super) fn title_hint(state: &NmkState, id: &str, language: AppLanguage) -> Option<KindText> {
     let count = state.drafts.get(id).map_or(0, Vec::len);
     (count > 0).then(|| gsdv_core::nmk_replies::pending_hint(count, language))
 }
@@ -117,8 +125,8 @@ pub(super) fn draw(
     used
 }
 
-/// The handoffs to N `id` awaiting the user's `done`, one row each, no heading.
-/// Example: a handoff from n-ws -> ["交接 导出按钮：背景：…"].
+/// The handoffs to N `id` awaiting the user's `done`, one row each, no heading: 「交接」 in its
+/// color, the rest in TEXT. Example: a handoff from n-ws -> ["交接 导出按钮：背景：…"].
 fn handoff_rows(
     state: &NmkState,
     nodes: &[NmkRequirement],
@@ -129,8 +137,8 @@ fn handoff_rows(
         .into_iter()
         .filter(|item| matches!(item, AwaitingItem::Handoff(..)))
         .map(|item| Row {
-            text: item.description(language, state, nodes),
-            ink: GOLD,
+            text: RowText::Kind(item.reply_line(language, state, nodes)),
+            ink: TEXT,
             draft: None,
             button: None,
         })
@@ -151,12 +159,14 @@ fn hold_rows(state: &NmkState, id: &str, language: AppLanguage) -> Vec<Row> {
     ))];
     rows.extend(blocks.iter().map(|(change, block)| {
         Row {
-            text: block
-                .label(change, state)
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned(),
+            text: RowText::Plain(
+                block
+                    .label(change, state)
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
             ink: TEXT,
             draft: None,
             button: Some((
@@ -187,13 +197,13 @@ fn draft_rows(
     ))];
     for (number, draft) in drafts.iter().enumerate() {
         rows.push(Row {
-            text: format!("{}. {}", number + 1, draft.title(state, nodes)),
+            text: RowText::Plain(format!("{}. {}", number + 1, draft.title(state, nodes))),
             ink: TEXT,
             draft: Some(draft.id),
             button: Some(("[×]".to_owned(), Button::Discard(draft.id))),
         });
         rows.push(Row {
-            text: format!("   给你：{}", draft.for_user_text()),
+            text: RowText::Plain(format!("   给你：{}", draft.for_user_text())),
             ink: if draft.for_user.is_some() {
                 TEXT
             } else {
@@ -204,7 +214,7 @@ fn draft_rows(
         });
         if let Some(origin) = draft.action.origin(state, nodes) {
             rows.push(Row {
-                text: format!("   ↳ {origin}"),
+                text: RowText::Plain(format!("   ↳ {origin}")),
                 ink: MUTED,
                 draft: Some(draft.id),
                 button: None,
@@ -214,10 +224,11 @@ fn draft_rows(
     rows
 }
 
-/// A gold section heading row. Example: heading("待发出 · 输入 done 执行 1 项").
-fn heading(text: String) -> Row {
+/// A gold section heading row, its kind word in its color.
+/// Example: heading("待发出 · 输入 done 执行 1 项") -> "待发出" violet, the rest gold.
+fn heading(text: KindText) -> Row {
     Row {
-        text,
+        text: RowText::Kind(text),
         ink: GOLD,
         draft: None,
         button: None,
@@ -266,7 +277,10 @@ fn paint_section(
             .width
             .saturating_sub(button_width + u16::from(button_width > 0));
         let text = TuiRect::new(area.x, y, text_width, 1);
-        draw_text(frame, text, &row.text, row.ink, PANEL);
+        match &row.text {
+            RowText::Plain(line) => draw_text(frame, text, line, row.ink, PANEL),
+            RowText::Kind(line) => nmk_kind::draw_line(frame, text, line, row.ink, PANEL, false),
+        }
         if let Some(draft) = row.draft {
             hits.open.push((text, owner.to_owned(), draft));
         }
