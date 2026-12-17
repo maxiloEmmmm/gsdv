@@ -15,7 +15,7 @@
 #          deploy fails: the failure goes to k1, who registered the commands; k1 `env use` too,
 #          the retry fails again -> a stall line (deploy keeps failing), the Progress tab shows
 #          Deploy failed (svc).
-# merged   k1 fixes and re-registers: gsdv deploys ONE build merging c4 and c1 (the deploy script
+# merged   k1 fixes and re-registers: gsdv deploys ONE build merging c4, c1 (and k5's c5, using it; the deploy script
 #          sees the checkout of that commit), both are released; Progress shows lab1 ready with
 #          k5, k4, k1 using it.
 # cmd      k1 delivers with --cmd + --on lab1: bound to the merged build, auto-accepted, landed.
@@ -48,8 +48,8 @@ FIXED = {
   stale: {refused: true, exact: true, recorded: false},
   granted: {granted: true, deploys: 0},
   failure: {waiting: true, env_wait: true, tree_given_up: true, k1_told: true, retried: true,
-            count: 2, stall: true, tui_failed: true},
-  merged: {deploys_ok: 1, changes: %w[c4 c1], checkout_is_rev: true, k4_released: true,
+            count: 2, stall: true, tui_failed: true, tui_stall: true},
+  merged: {deploys_ok: 1, changes: %w[c4 c1 c5], checkout_is_rev: true, k4_released: true,
            k1_granted: true, tui_ready: true},
   cmd: {verify: 'running', bound: true, cmd_passed: true, auto_accept: true, landed: true,
         evidence_kept: true, n_got_delivery: false},
@@ -448,12 +448,13 @@ begin
   stall = until_true('no deploy stall', 30) do
     journal.reverse.find { |r| r['ev'] == 'stall' && r['stalls'].to_a.any? { |st| st['cause'] == 'deploy' } }
   end
-  failed_line = progress_shows('lab1 failed', /Deploy failed \(svc\) · for .* · blocks 2/)
+  failed_line = progress_shows('lab1 failed', /Deploy failed \(svc\) · for /, /lab1 · svc deploy keeps failing/)
   judge(:failure, {waiting: use4['waiting'] == true,
                    env_wait: hold['waits_for'] == [{'env' => {'machine' => 'lab1', 'agent' => 'k4'}}],
                    tree_given_up: !gave_up.nil? && registry.dig('worktrees', 'k4').nil?,
                    k1_told: told.include?('磁盘满'), retried: use1['waiting'] == true,
-                   count: second['count'], stall: !stall.nil?, tui_failed: !failed_line[0].nil?},
+                   count: second['count'], stall: !stall.nil?, tui_failed: !failed_line[0].nil?,
+                   tui_stall: !failed_line[1].nil?},
         ["k4 env use: #{ran.to_json}", "k1 digest: #{told.lines.grep(/部署失败/).first.to_s.strip}",
          "stall: #{stall['stalls'].to_json}", "TUI: #{failed_line.join(' | ')}"])
 
