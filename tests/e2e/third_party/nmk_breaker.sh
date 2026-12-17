@@ -10,7 +10,14 @@
 #             each redispatching one change (distinct commands). m1 keeps running: no
 #             `breaker` row, not unhealthy, the same process.
 # 2 loop      A provider replay storm on m1 (turns with no new input and no command) still trips
-#             the breaker.
+#             the breaker; m1 has open work, so gsdv restarts it once (journal `breaker` with
+#             restart true, a new process, a 「[NMK 熔断重启]」 note).
+# 3 again     The restarted m1 loops again before a turn of real progress: it stays stopped
+#             (unhealthy), an N's amend waits in its mailbox, and the N's `show` lists the stall
+#             (m1, breaker, 4 changes, ≥1 message); the journal has a `stall` row.
+# 4 shown     The TUI's 待确认 shows 「M1 stopped by the breaker [Restart]」 over 「blocks …」
+#             instead of 「No questions for you」, 进度 shows it above the change lines, and its
+#             [Restart] starts m1, which gets the waiting amend; the stall clears.
 # Example: sh tests/e2e/third_party/nmk_breaker.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -235,14 +242,93 @@ begin
          "breaker rows for m1: #{breakers.map { |r| r['reason'] }}",
          "unhealthy: #{registry['unhealthy'].inspect}; same m1 process: #{same}"])
 
-  # 2 loop: a provider replaying turns with no new input and no command is still stopped.
+  # 2 loop: a provider replaying turns with no new input and no command is still stopped; m1
+  # has open work, so gsdv restarts it once (resumed session, a note after its summary).
   # (On a binary where row 1 failed, m1 is already stopped: the row reports that state.)
   from = journal.size
+  before = identity('m1')['GSDV_NMK_TOKEN']
+  seen = digests('m1').size
   publish_trigger(prefix('m1') + '.storm', '6') unless registry.dig('unhealthy', 'm1')
   tripped = within(20) { journal.drop(from).find { |row| row['ev'] == 'breaker' && row['agent'] == 'm1' } }
-  judge('2 loop: turns with no new input and no command trip the breaker',
-        !tripped.nil?,
-        ["breaker row: #{tripped.to_json}", "unhealthy: #{registry['unhealthy'].inspect}"])
+  fresh = within(20) { (scope = identity('m1'))['GSDV_NMK_TOKEN'] != before && scope }
+  note = within(20) { digests('m1').drop(seen).find { |d| d.include?('[NMK 熔断重启]') } }
+  judge('2 loop: turns with no new input and no command trip the breaker; gsdv restarts m1 once',
+        !tripped.nil? && tripped['restart'] == true && fresh && note && !registry.dig('unhealthy', 'm1') &&
+          registry['breaker_restarted'].to_a.include?('m1'),
+        ["breaker row: #{tripped.to_json}", "new m1 process: #{!fresh.nil?}",
+         "note: #{note.to_s[/\[NMK 熔断重启\][^\n]*/].to_s[0, 90]}",
+         "unhealthy: #{registry['unhealthy'].inspect}; breaker_restarted: #{registry['breaker_restarted'].inspect}"])
+
+  # 3 again: the restarted m1 loops again before any turn of real progress: it stays stopped,
+  # its mail is kept, and the stall is in an N's `show`.
+  from = journal.size
+  m1 = fresh || m1
+  sleep 1
+  publish_trigger(prefix('m1') + '.storm', '6')
+  again = within(20) { journal.drop(from).find { |row| row['ev'] == 'breaker' && row['agent'] == 'm1' } }
+  stopped = within(10) { registry.dig('unhealthy', 'm1') }
+  alpha = n.fetch('Alpha')
+  open_node('Alpha')
+  cli(identity(alpha), 'amend', 'c1', 'Alpha：旧版本别再装回去')
+  shown = within(10) do
+    stall = cli(identity(alpha), 'show').fetch('stalls', []).find { |s| s['agent'] == 'm1' }
+    stall if stall && stall['mails'].to_i >= 1
+  end
+  stall_row = journal.drop(from).reverse.find { |row| row['ev'] == 'stall' }
+  judge('3 again: a second loop leaves m1 stopped; its mail waits and an N\'s show names the stall',
+        again && again['restart'] == false && stopped && shown && shown['cause'] == 'breaker' &&
+          shown['changes'] == 4 && shown['label'] == 'M1' && stall_row,
+        ["breaker row: #{again.to_json}", "unhealthy: #{registry['unhealthy'].inspect}",
+         "show stalls: #{shown.to_json}", "journal stall: #{stall_row.to_json.to_s[0, 160]}"])
+
+  # 4 shown: the TUI lists the stall in 待确认 (no 「No questions for you」) and atop 进度; its
+  # [Restart] starts m1 again, which then gets the mail that waited.
+  back
+  head = /M1 stopped by the breaker/
+  # The stall's first row (with [Restart]) when the row below it says what waits, else nil.
+  # Example: stall_at(frame) -> 34.
+  stall_at = lambda do |text|
+    lines = text.lines
+    at = lines.index { |l| l.match?(head) && l.include?('[Restart]') }
+    at if at && lines[at + 1].to_s.match?(/blocks \d+ messages?, 4 changes/)
+  end
+  # Both stall rows of a frame, for the evidence. Example: "M1 stopped … | blocks 1 message, 4 changes".
+  shown_rows = lambda do |text|
+    at = text && stall_at.(text)
+    at ? text.lines[at, 2].map { |l| l.split('│').first.to_s.strip }.join(' | ') : ''
+  end
+  awaiting = within(10) { frame = screen; frame if stall_at.(frame) }
+  puts "  (screen without the stall line)\n#{screen}" unless awaiting
+  no_questions = awaiting && awaiting.include?('No questions for you')
+  frame = screen
+  row = frame.lines.index { |l| l.include?('Awaiting reply') && l.include?('Progress') }
+  if row
+    x = frame.lines[row].index('Progress')
+    tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{x + 2};#{row + 1}M\e[<0;#{x + 2};#{row + 1}m")
+  end
+  progress = within(10) do
+    text = screen
+    at = stall_at.(text)
+    first_change = text.lines.index { |l| l.match?(/\bc\d+ \S.* · /) }
+    text if at && first_change && at < first_change
+  end
+  seen = digests('m1').size
+  before = identity('m1')['GSDV_NMK_TOKEN']
+  frame = screen
+  row = stall_at.(frame)
+  if row
+    x = frame.lines[row].index('[Restart]')
+    tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{x + 2};#{row + 1}M\e[<0;#{x + 2};#{row + 1}m")
+  end
+  restarted = within(20) { (scope = identity('m1'))['GSDV_NMK_TOKEN'] != before && scope }
+  delivered = within(20) { digests('m1').drop(seen).find { |d| d.include?('旧版本别再装回去') } }
+  cleared = within(10) { !screen.match?(head) && journal.reverse.find { |r| r['ev'] == 'stall' }&.dig('stalls') == [] }
+  judge('4 shown: the TUI shows the stall in 待确认 and atop 进度; [Restart] runs m1 and it gets the waiting mail',
+        awaiting && !no_questions && progress && restarted && delivered && cleared && !registry.dig('unhealthy', 'm1'),
+        ["待确认 rows: #{shown_rows.(awaiting)}",
+         "「No questions for you」 shown: #{no_questions.inspect}",
+         "进度 first rows: #{shown_rows.(progress)}",
+         "restarted: #{!restarted.nil?}; waiting mail delivered: #{!delivered.nil?}; stall cleared: #{cleared.inspect}"])
 
   abort "FAIL rows: #{@failed.join('; ')}" unless @failed.empty?
 ensure
