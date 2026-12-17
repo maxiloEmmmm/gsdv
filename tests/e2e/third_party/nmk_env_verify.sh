@@ -406,8 +406,8 @@ begin
   script = File.join(root, 'deploy.sh')
   File.write(script, <<~SH)
     #!/bin/sh
-    # deploy.sh REV: the build is the current directory, gsdv's checkout of REV.
-    echo "$1 $(git rev-parse HEAD)" >> #{deploy_log}
+    # deploy.sh REV: the build is the current directory, gsdv's checkout of REV named like the repository.
+    echo "$1 $(git rev-parse HEAD) $(basename "$PWD")" >> #{deploy_log}
     if [ -e #{fail_flag} ]; then echo "lab1 拒绝了构建：磁盘满" >&2; exit 2; fi
     test "$(git rev-parse HEAD)" = "$1" || { echo "checkout is not $1" >&2; exit 3; }
     echo "$1" > #{@rev_file}
@@ -476,7 +476,7 @@ begin
   ready = progress_shows('lab1 ready', /lab1 · svc #{joint[0, 7]}/, /Ready · k5、k4、k1 using/)
   run_rows = deploys.().drop(ok_runs)
   judge(:merged, {deploys_ok: run_rows.size, changes: done['changes'],
-                  checkout_is_rev: run_rows.all? { |rev, head| rev == head && rev == joint },
+                  checkout_is_rev: run_rows.all? { |rev, head, dir| rev == head && rev == joint && dir == 'svc' },
                   k4_released: released.include?("lab1 已部署 #{joint[0, 8]}（含你的改动），可以在上面验证"),
                   k1_granted: registry.dig('envs', 'machines', 'lab1', 'uses').to_a.any? { |u| u['agent'] == 'k1' && u['granted'] },
                   tui_ready: !ready[1].nil?},

@@ -107,8 +107,9 @@ async fn build(job: &DeployJob) -> Result<Result<(String, Vec<String>), Vec<Stri
     Ok(Err(last))
 }
 
-/// Check `rev` out in the gsdv-owned directory of this repository and machine, e.g.
-/// `<store>/deploys/svc-1f2e/lab1`, keeping the reference `refs/nmk/deploy/lab1` on it.
+/// Check `rev` out in the gsdv-owned directory of this repository and machine, named like the
+/// repository, e.g. `<store>/deploys/svc-1f2e/lab1/svc`, keeping the reference
+/// `refs/nmk/deploy/lab1` on it.
 async fn checkout(job: &DeployJob, base: &Path, rev: &str) -> Result<PathBuf> {
     let name = segment(&job.machine);
     nmk_git::git(
@@ -117,7 +118,17 @@ async fn checkout(job: &DeployJob, base: &Path, rev: &str) -> Result<PathBuf> {
         &[],
     )
     .await?;
-    let dir = base.join("deploys").join(&job.repo_key).join(&name);
+    // The checkout keeps the repository's own directory name: deploy tooling often derives the
+    // application from it (e.g. `basename "$PWD"`).
+    let repo_name = job
+        .repo
+        .file_name()
+        .context("repository has no directory name")?;
+    let dir = base
+        .join("deploys")
+        .join(&job.repo_key)
+        .join(&name)
+        .join(repo_name);
     if tokio::fs::try_exists(dir.join(".git")).await? {
         nmk_git::git(&dir, &["switch", "--detach", "--force", rev], &[]).await?;
         nmk_git::git(&dir, &["clean", "-ffdx"], &[]).await?;
