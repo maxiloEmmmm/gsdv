@@ -70,19 +70,19 @@ References use paper style: cite `[n]` in the text and list entries at the end �
 - **Standing facts and rules**: a repository root file, project root, task introduction or coordination item may hold `## 测试环境` (which machines, accounts, service addresses the work is tested on) and `## 约定` (standing permissions, e.g. `test_ 开头的测试账号可随时清理，不用问`), one line each, in the document that covers every piece of work they apply to. Agents read them before asking, so a fact written there is not asked again.
 - **Task introduction**: one feature or flow from the user's side: starting state, entry point, expected behavior, failure cases, deliverables, prerequisites or overlap with other tasks, and how the whole flow is accepted.
 - **Step body — the behavior spec**: what to implement or verify, relevant files or entry points when known, constraints, and concrete acceptance: setup, action and observable result for the normal path and each significant failure or boundary case of the product behavior asked for, with the platform or fixture where it matters. State any unresolved choice exactly, with its impact. A simple change can be short if behavior and acceptance stay clear.
-- **Step verification cases**: a step may require a suite, but its document only describes the cases, never the suite's implementation. At most one verification section per step, each `####` one case whose title ends with `case`; a performance requirement is a case starting with `benchmark` that states `需要达到 <target>`; a case whose title starts with `实测` and a space (ASCII or full-width; `实测数据统计 case` is an ordinary case) has no suite script: the developer verifies it by actually operating the running system (any means) and reports the verdict:
+- **Step verification cases**: at most one verification section per step, each `####` one case whose title ends with `case` and carries a stable ID. A case states setup, action and observable result; a performance requirement states its threshold in the body. That is all a case has: no title prefixes, no field saying how it is verified. The developer says how at delivery (a command gsdv runs, evidence from a test machine, or reading the code); a standing rule about that belongs in `## 约定`, e.g. `前端不留可重复运行的测试脚本`:
 
   ```markdown
   ### 需要验证如下
   #### 删除被引用的分类 case
   Delete a category a plan still references: the "remove references first" prompt appears and the category stays.
-  #### benchmark 首屏加载 case 需要达到 p95 ≤ 300ms
-  Cold-start 20 times on the 10k-record fixture and measure time to an interactive first screen.
-  #### 实测 拖拽排序 case
+  #### 首屏加载 case
+  Cold-start 20 times on the 10k-record fixture: time to an interactive first screen is p95 ≤ 300ms.
+  #### 拖拽排序 case
   In the running app, drag the third category to the top: the list reorders at once and keeps the order after a restart.
   ```
 
-  A case states setup, action and observable result, a 实测 case too. It contains no code blocks, repository file paths, test frameworks, `make` targets or assertion code: how the suite implements it is the developer's choice.
+  A case contains no code blocks, repository file paths, test frameworks or assertion code.
 
 Check before handing off: could another agent make the same scope decisions from the document, and could a reviewer verify the result independently? If either would guess about product behavior, fill the gap from the source and docs you have read.
 
