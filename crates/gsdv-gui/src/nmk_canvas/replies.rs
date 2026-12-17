@@ -1,6 +1,6 @@
 //! The reply area of the desktop NMK view, under the workflow tree: the user's questions and
 //! the document change feed (待确认), or per intent line the progress of each change (进度).
-use super::{DesktopView, ReplyOpen, kind_word, left_elide, text_width};
+use super::{DesktopView, ReplyOpen, kind_word, left_elide, right_elide, text_width};
 use egui::Ui;
 use egui_antd as ant;
 use gsdv_core::nmk_canvas::NmkCanvasAction;
@@ -82,12 +82,20 @@ pub(super) fn reply_area(
                         - 2.0 * ui.spacing().button_padding.x
                         - text_width(ui, &count, &font);
                     let (title, cut) = left_elide(ui, &short.text, &font, room);
+                    // The question line stays one row: what does not fit after the word and
+                    // before the blocks segment is cut (the hover has it all).
+                    let mut line = reply.line(view.language);
+                    let room = ui.available_width()
+                        - 2.0 * ui.spacing().button_padding.x
+                        - text_width(ui, &line.word, &font)
+                        - text_width(ui, &blocks, &font);
+                    line.after = right_elide(ui, &line.after, &font, room);
                     // The question word leads the second line in its color.
                     let text = kind_word::job(
                         ui,
                         egui::TextStyle::Button,
                         &format!("{title}{count}\n"),
-                        &reply.line(view.language),
+                        &line,
                         &blocks,
                     );
                     let row =
