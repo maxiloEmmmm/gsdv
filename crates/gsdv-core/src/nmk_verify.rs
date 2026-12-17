@@ -239,7 +239,7 @@ pub fn resolve(
         .collect();
     if !missing.is_empty() {
         return Err(format!(
-            "缺 {} 的验证方式：每条 case 用 --case ID 加 --cmd \"命令\"、--on 机器 --evidence 文件 或 --note \"说明\" 之一交付。这个 step 的 case：{}。没过或没法验的不要交付：没做到就接着做，环境没好用 `env need`，卡在别人那里用 `depend` 或 `ask`",
+            "缺 {} 的验证方式：每条 case 用 --case ID 加 --cmd \"命令\"、--on 机器 --evidence 文件 或 --note \"说明\" 之一交付。这个 step 的 case：{}。没过或没法验的不要交付：没做到就接着做，机器上不是你的构建就 `env use`，卡在别人那里用 `depend` 或 `ask`",
             missing.join("、"),
             listing()
         ));
@@ -373,19 +373,21 @@ fn tail(text: &str, lines: usize) -> String {
 /// Run one command in `tree`: `sh -c`, gsdv's own environment without identity (`GSDV_*`,
 /// `NMK_*`, `CODEX_*`) plus `vars`, its own `$TMPDIR`; output to `log`. Ok(None) on exit 0,
 /// Ok(Some(detail)) on a failure or the timeout.
-/// Example: ("exit 3") -> Some("退出 3：…最后 20 行…\n日志：<log>").
-async fn run_case(
+/// `timeout_env` names the variable overriding the default `timeout` in seconds.
+/// Example: ("exit 3") -> Some("exit status: 3：…最后 20 行…\n日志：<log>").
+pub async fn run_shell(
     tree: &Path,
     command: &str,
     vars: &BTreeMap<String, String>,
     marker: &str,
     log: &Path,
+    (timeout_env, timeout): (&str, Duration),
 ) -> Result<Option<String>> {
-    let timeout = std::env::var("GSDV_NMK_CMD_TIMEOUT_SECS")
+    let timeout = std::env::var(timeout_env)
         .ok()
         .and_then(|value| value.parse().ok())
         .filter(|secs| *secs > 0)
-        .map_or(CMD_TIMEOUT, Duration::from_secs);
+        .map_or(timeout, Duration::from_secs);
     let tmp = tree.with_extension("tmp");
     let _ = tokio::fs::remove_dir_all(&tmp).await;
     tokio::fs::create_dir_all(&tmp).await?;
@@ -464,8 +466,15 @@ pub async fn run(job: &CmdJob) -> CmdOutcome {
         let marker = nmk_procs::marker(&job.workspace, "verify", rand::random());
         for (case, command) in &job.cases {
             let log = evidence.join(format!("{case}.log"));
-            if let Some(detail) =
-                run_case(&checkout.tree, command, &job.vars, &marker, &log).await?
+            if let Some(detail) = run_shell(
+                &checkout.tree,
+                command,
+                &job.vars,
+                &marker,
+                &log,
+                ("GSDV_NMK_CMD_TIMEOUT_SECS", CMD_TIMEOUT),
+            )
+            .await?
             {
                 return Ok(CmdOutcome::Failed {
                     case: case.clone(),

@@ -188,8 +188,8 @@ fn review_reason(files: &[String], cases: &BTreeMap<String, NmkCaseProof>) -> Op
 
 /// Bind one `--on` case: every component of the change's repository on the machine is probed
 /// live and must hold the change by content; a dirty build is refused. Evidence is copied.
-/// Example: lab1 svc at 283ba1b2 without the change -> Err("lab1 上的 svc 是 283ba1b2，缺 3 个
-/// 文件的改动（storage/paths.rs 等）：`env need lab1 svc⊇HEAD`").
+/// Example: lab1 svc at 283ba1b2 without the change -> Err("lab1 上是 283ba1b2，不含你的改动：先
+/// `env use lab1`，部署好后在上面重新验证，再 result").
 async fn bind_on(
     dev: &DevCheck,
     case: &str,
@@ -203,21 +203,22 @@ async fn bind_on(
     for bound in &components {
         let print = crate::nmk_env::look(&bound.repo, &bound.probe)
             .await
-            .map_err(|error| format!("case {case}：{machine} 上的 {} 读不出来（{error}）；维护方修好探测命令后 `env set` 再登记", bound.component))?;
+            .map_err(|error| format!("case {case}：{machine} 上的 {} 读不出部署的提交（{error}）：修好登记的探测命令（`env set {machine} {} --probe '…'`）后先 `env use {machine}`，再 result", bound.component, bound.component))?;
         seen.push((machine.to_owned(), bound.component.clone(), print.clone()));
         if print.dirty {
-            return Err(format!(
-                "case {case}：{machine} 上的 {} 是带未提交修改的构建（{}-dirty），证据绑不上提交；维护方先提交联合候选再部署、`env set`",
-                bound.component,
-                crate::nmk_env::short(&print.commit)
+            return Err(crate::nmk_env::not_contained_text(
+                machine,
+                &print.commit,
+                true,
             ));
         }
         match crate::nmk_patch::holds(&bound.repo, &print.commit, need).await {
             Ok(crate::nmk_patch::Containment::Contained) => {}
-            Ok(crate::nmk_patch::Containment::Missing(files)) => {
-                return Err(format!(
-                    "case {case}：{}",
-                    crate::nmk_env::missing_text(machine, &bound.component, &print.commit, &files)
+            Ok(crate::nmk_patch::Containment::Missing(_)) => {
+                return Err(crate::nmk_env::not_contained_text(
+                    machine,
+                    &print.commit,
+                    false,
                 ));
             }
             Err(error) => {
@@ -397,13 +398,7 @@ impl WorkspaceRuntime {
                 })
                 .unwrap_or_default();
             if components.is_empty() {
-                let name = node.repo.file_name().map_or_else(
-                    || "this repository".to_owned(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                return Err(format!(
-                    "{machine} 上没有登记 {name} 的部署，--on {machine} 的证据绑不上构建：部署包含你分支的构建后 `env set {machine} <组件>@HEAD --probe '<只读命令>'`（之后你维护它），或已有维护方时 `env need {machine} <组件>⊇HEAD`"
-                ));
+                return Err(super::env::no_component_text(machine, &node.repo));
             }
             bound.insert(machine.clone(), components);
         }
@@ -576,7 +571,9 @@ impl WorkspaceRuntime {
             Err(refusal) => return Err(refusal),
         };
         if let Some(proofs) = &proofs {
-            self.nmk_env_seen(index, &proofs.seen);
+            for (machine, component, print) in &proofs.seen {
+                self.nmk_env_seen(index, machine, &[(component.clone(), print.clone())]);
+            }
         }
         let state = &mut self.slots[index].data.nmk;
         state.check_result(actor, change_id, text, plan)?;

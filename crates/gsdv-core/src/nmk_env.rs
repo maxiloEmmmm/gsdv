@@ -1,15 +1,16 @@
-//! The test environment object (verification v2): machines named in the documents' `## 测试环境`
-//! (any name a K uses, e.g. "lab1" or ".69"), the components deployed on each, every component
-//! with one maintainer (the K that first recorded a deploy of it, until it has no work), what Ks
-//! need on a machine (shared or exclusive use, components that must hold their change) and the
-//! machine variables `--cmd` cases run with.
+//! The test environment object (verification v2): gsdv owns the test machines. A machine is a name
+//! from the documents' `## 测试环境` (or any name a K uses, e.g. "lab1"); each component on it was
+//! registered by some K with two commands: how to deploy a build (it runs in a gsdv checkout of the
+//! build; `{rev}` is its commit) and a read-only probe printing the deployed commit. A K asks to
+//! use a machine with its candidate (`env use`); gsdv probes it, and when the build does not hold
+//! the candidate it deploys one merged build for every K waiting there, under the machine's lease
+//! (one deploy at a time), and releases those whose candidate it then holds.
 //!
-//! What is on a machine is never taken from a K's word: each component carries a read-only probe
-//! command its maintainer registered, and gsdv runs it whenever it checks the machine
-//! ([`look`]). Whether a build holds a change is decided by content ([`crate::nmk_patch`]).
-//! Writers: `env set` (components, variables), `env need` / `env release` (uses), the env
-//! check results (a want's `met`, a component's `seen`) and [`settle`] (dropping uses whose
-//! work is over, granting waiting ones). Each field has exactly one of them.
+//! What is on a machine is never taken from a K's word: gsdv runs the probe whenever it checks
+//! ([`look`]), and decides holds by content ([`crate::nmk_patch`]). Writers: `env set`
+//! (components, variables), `env use` (a use), the deploy and check results (`seen`, `granted`,
+//! `deploy`, `failure`) and [`settle`] (dropping uses whose work is over). Each field has exactly
+//! one of them.
 use crate::nmk_model::NmkState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -29,34 +30,43 @@ pub struct NmkEnvs {
     pub machines: BTreeMap<String, NmkMachine>,
 }
 
-/// One test machine, e.g. lab1 with svc and web deployed, k5 and k7 using it.
+/// One test machine, e.g. lab1 with svc registered, k5 using it, a deploy for k7 running.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkMachine {
-    /// Deployed components by name, e.g. "svc".
+    /// Registered components by name, e.g. "svc".
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub components: BTreeMap<String, NmkComponent>,
-    /// Variables `--cmd` cases get, e.g. {"LAB1_URL": "http://10.0.0.5"}.
+    /// Variables `--cmd` cases and deploy commands get, e.g. {"LAB1_URL": "http://10.0.0.5"}.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub vars: BTreeMap<String, String>,
-    /// Who uses or waits for the machine, in request order (FIFO).
+    /// Ks using or waiting for the machine, in request order (FIFO).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses: Vec<NmkEnvUse>,
+    /// The deploy gsdv runs on it now (the machine's lease: one at a time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deploy: Option<NmkDeploying>,
+    /// The last deploy failed and nothing has deployed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<NmkDeployFailure>,
 }
 
-/// One deployed component, e.g. svc on lab1 maintained by k1, probed with `cat /opt/svc/REV`.
+/// One registered component, e.g. svc on lab1: `make deploy LAB=lab1`, probe
+/// `python3 tools/labctl.py rev lab1 svc`, registered by k3.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkComponent {
     /// Repository the component is built from (workspace-relative), e.g. "svc".
     pub repo: PathBuf,
-    /// The K that deploys it; deploy requests are routed to it, e.g. "k1".
-    pub maintainer: String,
-    /// The change its maintainer worked on when it recorded the deploy, e.g. "c3".
-    pub change: String,
+    /// Shell command deploying the build checked out in its working directory; `{rev}` is the
+    /// build's commit, e.g. "make deploy LAB=lab1".
+    pub deploy: String,
     /// Read-only shell command printing the deployed commit (`-dirty` suffix for a build with
-    /// uncommitted edits), e.g. "ssh lab1 cat /opt/svc/REV".
+    /// uncommitted edits), e.g. "python3 tools/labctl.py rev lab1 svc".
     pub probe: String,
+    /// The K that last registered these commands; deploy failures go to it, e.g. "k3".
+    pub by: String,
     /// What the probe saw at its last run.
-    pub seen: NmkFingerprint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<NmkFingerprint>,
 }
 
 /// What a probe saw, e.g. 283ba1b2… clean at 12:02.
@@ -71,7 +81,7 @@ pub struct NmkFingerprint {
     pub at: u64,
 }
 
-/// A K's use of a machine, e.g. k5 on c12 plan 0, shared, needing svc ⊇ HEAD.
+/// A K's use of a machine with its candidate, e.g. k5 on c12 plan 0, waiting for a deploy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkEnvUse {
     /// The K, e.g. "k5".
@@ -80,68 +90,53 @@ pub struct NmkEnvUse {
     pub change: String,
     /// Its plan, e.g. 0.
     pub plan: u64,
-    /// Sole use (reboot, global configuration); others wait while it is held.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub exclusive: bool,
-    /// Components that must hold something, e.g. [svc ⊇ HEAD].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub wants: Vec<NmkWant>,
-    /// The K may use the machine now; written only by [`settle`].
+    /// The machine holds the K's candidate: it may verify there now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub granted: bool,
     /// Unix milliseconds of the request.
     pub since: u64,
 }
 
-/// A component requirement of a use, e.g. svc ⊇ HEAD (9eba316) not met yet.
+/// A deploy gsdv runs, e.g. svc for c12 and c14 merged, since 12:02.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NmkWant {
-    /// Component name, e.g. "svc".
+pub struct NmkDeploying {
+    /// Repository whose components are deployed, e.g. "svc".
+    pub repo: PathBuf,
+    /// Changes whose branches the build merges, first the one that asked, e.g. ["c12", "c14"].
+    pub changes: Vec<String>,
+    /// Unix milliseconds it started.
+    pub since: u64,
+    /// Attempt identity; a finished deploy whose attempt no longer matches is dropped.
+    pub attempt: u64,
+}
+
+/// A failed deploy, e.g. svc on lab1 failed twice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NmkDeployFailure {
+    /// The component whose deploy or probe failed, e.g. "svc".
     pub component: String,
-    /// As the K wrote it, e.g. "HEAD" or "4905c24".
-    pub rev: String,
-    /// Commit it named when it was asked for, e.g. "9eba316…".
-    pub commit: String,
-    /// The component's current build holds it; written only by env check results.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub met: bool,
+    /// The end of what failed, e.g. "exit status: 2: no such target".
+    pub error: String,
+    /// Failed deploys in a row, e.g. 2.
+    pub count: u32,
+    /// Unix milliseconds of the first of them.
+    pub since: u64,
 }
 
-impl NmkWant {
-    /// How the want reads, e.g. "svc⊇HEAD".
-    pub fn label(&self) -> String {
-        format!("{}⊇{}", self.component, self.rev)
-    }
-}
-
-/// Whether a use still belongs to live work: its K still holds that change on that plan and
-/// has not delivered it. Example: k5 on c12 plan 0, k5 delivered c12 -> false; c12 amended to
-/// plan 1 -> false; still developing -> true.
+/// Whether a use still belongs to live work: its K still holds that change on that plan and has
+/// not delivered it. Example: k5 on c12 plan 0, k5 delivered c12 -> false; c12 amended to plan 1
+/// -> false; still developing -> true.
 pub fn use_current(state: &NmkState, used: &NmkEnvUse) -> bool {
     state.changes.get(&used.change).is_some_and(|change| {
         change.plan_round() == used.plan && change.worker_has_open_assignment(&used.agent)
     })
 }
 
-/// Whether a component's maintainer is still at work: it has an open assignment, is not parked
-/// or tripped, and is not waiting without a worktree (it could not deploy). A component whose
-/// maintainer is not at work is free: the next K that records a deploy of it maintains it.
-/// Example: k1 developing c3 -> true; c3 landed, k1 idle -> false.
-pub fn maintainer_active(state: &NmkState, maintainer: &str) -> bool {
-    state.active_assignment(maintainer).is_some()
-        && state.workers.get(maintainer).is_some_and(|k| !k.parked)
-        && !state.unhealthy.contains_key(maintainer)
-        && (state.worktrees.contains_key(maintainer)
-            || !crate::nmk_scheduler::worker_held(state, maintainer))
-}
-
-/// Drop uses whose work is over, then grant waiting uses in request order: one whose wants are
-/// all met gets the machine unless an exclusive use holds it, or it is exclusive and anyone
-/// holds it. The one writer of [`NmkEnvUse::granted`]. Returns the (machine, agent) pairs
-/// granted now. Example: k5 waiting for svc ⊇ HEAD, its want just met, nobody exclusive ->
-/// [("lab1", "k5")].
+/// Drop uses whose work is over (delivered, amended, cancelled, landed): gsdv releases machines
+/// by itself. Returns the (machine, agent) pairs dropped while still waiting (their holds are
+/// over). Example: k5 delivered c12 while granted on lab1 -> [] (dropped, nothing waited).
 pub fn settle(state: &mut NmkState) -> Vec<(String, String)> {
-    let stale: Vec<(String, usize)> = state
+    let stale: Vec<(String, usize, bool)> = state
         .envs
         .machines
         .iter()
@@ -151,42 +146,23 @@ pub fn settle(state: &mut NmkState) -> Vec<(String, String)> {
                 .iter()
                 .enumerate()
                 .filter(|(_, used)| !use_current(state, used))
-                .map(move |(at, _)| (name.clone(), at))
+                .map(move |(at, used)| (name.clone(), at, used.granted))
         })
         .collect();
-    for (name, at) in stale.into_iter().rev() {
+    let mut waiting = Vec::new();
+    for (name, at, granted) in stale.into_iter().rev() {
         if let Some(machine) = state.envs.machines.get_mut(&name) {
-            machine.uses.remove(at);
-        }
-    }
-    let mut granted = Vec::new();
-    for (name, machine) in &mut state.envs.machines {
-        for at in 0..machine.uses.len() {
-            let used = &machine.uses[at];
-            if used.granted || !used.wants.iter().all(|want| want.met) {
-                continue;
-            }
-            let others = machine
-                .uses
-                .iter()
-                .enumerate()
-                .filter(|(other, held)| *other != at && held.granted);
-            let free = if used.exclusive {
-                others.count() == 0
-            } else {
-                !others.into_iter().any(|(_, held)| held.exclusive)
-            };
-            if free {
-                machine.uses[at].granted = true;
-                granted.push((name.clone(), machine.uses[at].agent.clone()));
+            let used = machine.uses.remove(at);
+            if !granted {
+                waiting.push((name, used.agent));
             }
         }
     }
-    granted
+    waiting
 }
 
-/// Whether `agent` still waits for `machine` (a hold's env target): it has a use there that is
-/// not granted. Example: k5 waiting for svc on lab1 -> true; granted or released -> false.
+/// Whether `agent` still waits for `machine` (a hold's env target): it has a use there that is not
+/// granted. Example: k5 waiting for a deploy on lab1 -> true; granted or dropped -> false.
 pub fn waits(state: &NmkState, machine: &str, agent: &str) -> bool {
     state
         .envs
@@ -195,28 +171,57 @@ pub fn waits(state: &NmkState, machine: &str, agent: &str) -> bool {
         .is_some_and(|m| m.uses.iter().any(|u| u.agent == agent && !u.granted))
 }
 
+/// Machines whose deploys keep failing while Ks wait, for the stall lines: (machine, component,
+/// error, since, waiting Ks). Two failures in a row count. Example: lab1 svc failed twice, k5
+/// waits -> [("lab1", "svc", "exit status: 2: …", T, 1)].
+pub fn failing(state: &NmkState) -> Vec<(String, String, String, u64, usize)> {
+    state
+        .envs
+        .machines
+        .iter()
+        .filter_map(|(name, machine)| {
+            let failure = machine.failure.as_ref().filter(|f| f.count >= 2)?;
+            let waiting = machine.uses.iter().filter(|used| !used.granted).count();
+            (waiting > 0 && machine.deploy.is_none()).then(|| {
+                (
+                    name.clone(),
+                    failure.component.clone(),
+                    failure.error.clone(),
+                    failure.since,
+                    waiting,
+                )
+            })
+        })
+        .collect()
+}
+
 /// Where a machine stands for the progress view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum MachineState {
     /// Nobody waits; these Ks use it, e.g. ["k5", "k7"].
     Ready {
-        /// Ks holding a granted use.
+        /// Ks whose candidate it holds.
         users: Vec<String>,
     },
-    /// Ks wait for a deploy by these maintainers, e.g. by ["k9"] for 12 minutes, 2 waiting.
-    Preparing {
-        /// Maintainers of the components the waiters need.
-        by: Vec<String>,
-        /// Whole minutes since the oldest waiter asked.
+    /// gsdv deploys a build for waiting Ks, e.g. for 2 minutes, 2 waiting.
+    Deploying {
+        /// Whole minutes since the deploy started.
         minutes: u64,
         /// Ks waiting.
         blocking: usize,
     },
-    /// Ks wait only for the exclusive use of these Ks to end, e.g. k3 alone, 1 waiting.
-    Exclusive {
-        /// Ks holding the machine.
-        holders: Vec<String>,
+    /// The last deploy failed; Ks wait until the registered commands are fixed.
+    Failed {
+        /// The component that failed, e.g. "svc".
+        component: String,
+        /// Whole minutes since the first failure in a row.
+        minutes: u64,
+        /// Ks waiting.
+        blocking: usize,
+    },
+    /// Ks wait and no deploy runs yet (between a request and its deploy).
+    Waiting {
         /// Whole minutes since the oldest waiter asked.
         minutes: u64,
         /// Ks waiting.
@@ -236,10 +241,11 @@ pub struct MachineLine {
     pub state: MachineState,
 }
 
-/// Every machine with something deployed or someone on it, in name order, at `now` (unix ms).
-/// Example: lab1 with svc 3f2a1b4 and k5 waiting for k9's deploy since 12 minutes ->
-/// [lab1 · Preparing {by: [k9], minutes: 12, blocking: 1}].
+/// Every machine with a component or someone on it, in name order, at `now` (unix ms).
+/// Example: lab1 with svc 3f2a1b4 and a deploy for k5 running 2 minutes ->
+/// [lab1 · Deploying {minutes: 2, blocking: 1}].
 pub fn machine_lines(state: &NmkState, now: u64) -> Vec<MachineLine> {
+    let minutes = |since: u64| now.saturating_sub(since) / 60_000;
     state
         .envs
         .machines
@@ -249,51 +255,43 @@ pub fn machine_lines(state: &NmkState, now: u64) -> Vec<MachineLine> {
             let components = machine
                 .components
                 .iter()
-                .map(|(component, deployed)| {
-                    let mut short: String = deployed.seen.commit.chars().take(SHORT).collect();
-                    if deployed.seen.dirty {
-                        short.push_str("-dirty");
-                    }
+                .map(|(component, registered)| {
+                    let short = registered.seen.as_ref().map_or_else(
+                        || "?".to_owned(),
+                        |seen| {
+                            let mut short: String = seen.commit.chars().take(SHORT).collect();
+                            if seen.dirty {
+                                short.push_str("-dirty");
+                            }
+                            short
+                        },
+                    );
                     (component.clone(), short)
                 })
                 .collect();
             let waiting: Vec<&NmkEnvUse> =
                 machine.uses.iter().filter(|used| !used.granted).collect();
-            let users: Vec<String> = machine
-                .uses
-                .iter()
-                .filter(|used| used.granted)
-                .map(|used| used.agent.clone())
-                .collect();
-            let minutes = waiting
-                .iter()
-                .map(|used| used.since)
-                .min()
-                .map_or(0, |since| now.saturating_sub(since) / 60_000);
-            let mut by: Vec<String> = waiting
-                .iter()
-                .flat_map(|used| used.wants.iter().filter(|want| !want.met))
-                .filter_map(|want| machine.components.get(&want.component))
-                .map(|deployed| deployed.maintainer.clone())
-                .collect();
-            by.sort();
-            by.dedup();
-            let unmet = waiting
-                .iter()
-                .any(|used| used.wants.iter().any(|want| !want.met));
+            let blocking = waiting.len();
             let state = if waiting.is_empty() {
-                MachineState::Ready { users }
-            } else if unmet {
-                MachineState::Preparing {
-                    by,
-                    minutes,
-                    blocking: waiting.len(),
+                MachineState::Ready {
+                    users: machine.uses.iter().map(|used| used.agent.clone()).collect(),
+                }
+            } else if let Some(deploy) = &machine.deploy {
+                MachineState::Deploying {
+                    minutes: minutes(deploy.since),
+                    blocking,
+                }
+            } else if let Some(failure) = &machine.failure {
+                MachineState::Failed {
+                    component: failure.component.clone(),
+                    minutes: minutes(failure.since),
+                    blocking,
                 }
             } else {
-                MachineState::Exclusive {
-                    holders: users,
-                    minutes,
-                    blocking: waiting.len(),
+                let oldest = waiting.iter().map(|used| used.since).min().unwrap_or(now);
+                MachineState::Waiting {
+                    minutes: minutes(oldest),
+                    blocking,
                 }
             };
             MachineLine {
@@ -307,7 +305,7 @@ pub fn machine_lines(state: &NmkState, now: u64) -> Vec<MachineLine> {
 
 impl MachineLine {
     /// The line in the user's words. Examples: "lab1 · svc 3f2a1b4 · 已就绪 · k5、k7 在用";
-    /// "lab1 · svc 3f2a1b4 · 准备中 by k9 · 已 12 分钟 · 挡住 2 个".
+    /// "lab1 · svc 3f2a1b4 · 部署中 · 已 2 分钟 · 挡住 2 个".
     pub fn text(&self, language: crate::data::AppLanguage) -> String {
         format!("{} · {}", self.head(), self.status(language))
     }
@@ -326,13 +324,12 @@ impl MachineLine {
         format!("{} · {components}", self.machine)
     }
 
-    /// Who uses or waits. Examples: (Chinese) "已就绪 · k5、k7 在用"; "准备中 by k9 · 已 12 分钟 ·
-    /// 挡住 2 个"; "k3 独占 · 已 2 分钟 · 挡住 1 个".
+    /// Who uses or waits. Examples: (Chinese) "已就绪 · k5、k7 在用"; "部署中 · 已 2 分钟 · 挡住 2 个";
+    /// "部署失败（svc）· 已 5 分钟 · 挡住 1 个".
     pub fn status(&self, language: crate::data::AppLanguage) -> String {
         let with = |source: &'static str, key: &'static str, value: String| {
             crate::i18n::text_with_arg(language, source, key, value)
         };
-        let mut parts = Vec::new();
         let stuck = |minutes: u64, blocking: usize| {
             let span = crate::nmk_replies::span_text(language, minutes);
             [
@@ -340,6 +337,7 @@ impl MachineLine {
                 with("blocks {count}", "{count}", blocking.to_string()),
             ]
         };
+        let mut parts = Vec::new();
         match &self.state {
             MachineState::Ready { users } => {
                 parts.push(crate::i18n::text(language, "Ready").to_owned());
@@ -347,25 +345,24 @@ impl MachineLine {
                     parts.push(with("{agents} using", "{agents}", users.join("、")));
                 }
             }
-            MachineState::Preparing {
-                by,
-                minutes,
-                blocking,
-            } => {
-                let who = if by.is_empty() {
-                    crate::i18n::text(language, "Preparing").to_owned()
-                } else {
-                    with("Preparing by {agents}", "{agents}", by.join("、"))
-                };
-                parts.push(who);
+            MachineState::Deploying { minutes, blocking } => {
+                parts.push(crate::i18n::text(language, "Deploying").to_owned());
                 parts.extend(stuck(*minutes, *blocking));
             }
-            MachineState::Exclusive {
-                holders,
+            MachineState::Failed {
+                component,
                 minutes,
                 blocking,
             } => {
-                parts.push(with("{agents} alone", "{agents}", holders.join("、")));
+                parts.push(with(
+                    "Deploy failed ({component})",
+                    "{component}",
+                    component.clone(),
+                ));
+                parts.extend(stuck(*minutes, *blocking));
+            }
+            MachineState::Waiting { minutes, blocking } => {
+                parts.push(crate::i18n::text(language, "Waiting for a deploy").to_owned());
                 parts.extend(stuck(*minutes, *blocking));
             }
         }
@@ -397,9 +394,9 @@ pub fn parse_probe(output: &str) -> Option<(String, bool)> {
 }
 
 /// Run a component's probe in its repository and resolve what it printed to a commit there.
-/// Errors are the K's words for why the machine could not be read.
+/// Errors are the words for why the machine could not be read.
 /// Example: (svc, "cat /opt/svc/REV") printing "9eba316" -> Ok({commit: "9eba316…", dirty:
-/// false}); a probe that exits 1 -> Err("探测命令失败（退出 1）：…").
+/// false}); a probe that exits 1 -> Err("探测命令失败（exit status: 1）：…").
 pub async fn look(repo: &Path, probe: &str) -> Result<NmkFingerprint, String> {
     let timeout = std::env::var("GSDV_NMK_PROBE_TIMEOUT_SECS")
         .ok()
@@ -444,18 +441,13 @@ pub fn short(commit: &str) -> &str {
     &commit[..commit.len().min(8)]
 }
 
-/// Why a build does not hold a requirement and what to do, for a K.
-/// Example: ("lab1", "svc", "283ba1b2…", ["storage/paths.rs", "a.rs", "b.rs"]) ->
-/// "lab1 上的 svc 是 283ba1b2，缺 3 个文件的改动（storage/paths.rs 等）：`env need lab1 svc⊇HEAD`".
-pub fn missing_text(machine: &str, component: &str, commit: &str, files: &[String]) -> String {
-    let sample = match files {
-        [] => String::new(),
-        [one] => format!("（{one}）"),
-        [first, ..] => format!("（{first} 等）"),
-    };
+/// The refusal of a `--on` case whose machine does not hold the candidate, word for word.
+/// Example: ("lab1", "283ba1b2…", false) -> "lab1 上是 283ba1b2，不含你的改动：先 `env use lab1`，
+/// 部署好后在上面重新验证，再 result".
+pub fn not_contained_text(machine: &str, commit: &str, dirty: bool) -> String {
+    let dirty = if dirty { "-dirty" } else { "" };
     format!(
-        "{machine} 上的 {component} 是 {}，缺 {} 个文件的改动{sample}：`env need {machine} {component}⊇HEAD`",
-        short(commit),
-        files.len().max(1)
+        "{machine} 上是 {}{dirty}，不含你的改动：先 `env use {machine}`，部署好后在上面重新验证，再 result",
+        short(commit)
     )
 }

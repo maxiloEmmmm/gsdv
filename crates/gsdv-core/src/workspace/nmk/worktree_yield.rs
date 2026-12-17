@@ -114,10 +114,10 @@ impl WorkspaceRuntime {
             .map_or(Victim::None, |(_, id)| Victim::Take((*id).clone()))
     }
 
-    /// A K whose turn ended while it waits for a test machine (`env need`) gives its tree up at
+    /// A K whose turn ended while it waits for a test machine (`env use`) gives its tree up at
     /// once, like a held K taken for a queued one: its work is committed as `wip (gsdv)` and the
     /// tree comes back through the queue when the machine is ready. A K with mail waiting keeps
-    /// it. Example: k5 `env need lab1 svc⊇HEAD`, turn over -> tree removed, k5 `yielded` c12.
+    /// it. Example: k5 `env use lab1`, turn over -> tree removed, k5 `yielded` c12.
     pub(super) fn nmk_yield_for_env(&mut self, index: usize, worker: &str) {
         let state = &self.slots[index].data.nmk;
         let waits_env = nmk_scheduler::worker_holds(state, worker).is_some_and(|holds| {

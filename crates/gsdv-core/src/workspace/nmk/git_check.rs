@@ -128,6 +128,7 @@ impl WorkspaceRuntime {
         self.nmk_advance_all(index);
         // Recorded gate and landing runs go on before the lane picks its next job (G8).
         self.nmk_verify_resume(index);
+        self.nmk_env_resume(index);
         self.nmk_run_merge(index);
         // Managers with work and workers with open assignments start now, in either view.
         self.resume_nmk_workspace(index);

@@ -382,38 +382,29 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         machine: Option<String>,
     },
-    /// K: use a test machine for its current assignment, optionally needing components that
-    /// hold a revision (`svc⊇HEAD`); waits (giving up the worktree) until the maintainer's
-    /// deploy holds them, a deploy request goes to that maintainer.
-    EnvNeed {
+    /// K: use a test machine with its candidate: gsdv probes it and, when its build does not
+    /// hold the candidate, deploys a merged build (waiting until then; the worktree may go).
+    EnvUse {
         /// Machine name, e.g. "lab1".
         machine: String,
-        /// Components and what they must hold, e.g. [("svc", "HEAD")].
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        wants: Vec<(String, String)>,
-        /// `--alone`: sole use (reboot, global configuration).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        alone: bool,
     },
-    /// K: record what it deployed on a machine (it maintains that component from then on) with
-    /// the read-only probe gsdv runs to see it, and/or machine variables for `--cmd` cases.
+    /// K: register (or update) a component's deploy and probe commands on a machine, and/or
+    /// machine variables; any K, last write wins.
     EnvSet {
         /// Machine name, e.g. "lab1".
         machine: String,
-        /// Component and the revision deployed, e.g. Some(("svc", "HEAD")).
+        /// Component, e.g. Some("svc"); None for variables only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        deployed: Option<(String, String)>,
-        /// `--probe CMD`: prints the deployed commit; required the first time.
+        component: Option<String>,
+        /// `--deploy CMD`: runs in a gsdv checkout of the build, `{rev}` is its commit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deploy: Option<String>,
+        /// `--probe CMD`: read-only, prints the deployed commit (`-dirty` for a dirty build).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         probe: Option<String>,
         /// `KEY=VALUE` machine variables, e.g. [("LAB1_URL", "http://10.0.0.5")].
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         vars: Vec<(String, String)>,
-    },
-    /// K: stop using a machine (also automatic on delivery, amend, cancel).
-    EnvRelease {
-        /// Machine name, e.g. "lab1".
-        machine: String,
     },
     /// K: ask M an execution question.
     Ask {
@@ -540,22 +531,22 @@ K (worker):
                                                --cmd: gsdv runs CMD in a checkout of trunk + your branch
                                                (exit 0 passes; only `env set` variables are added);
                                                --on: evidence taken on MACHINE, whose build must hold
-                                               your change (gsdv probes it); --note: read, not run (M
-                                               reads the diff). Not passed or not verifiable: do not
-                                               deliver (keep working, `env need`, `depend` or `ask`)
+                                               your change (gsdv probes it; else `env use` first);
+                                               --note: read, not run (M reads the diff). Not passed or
+                                               not verifiable: do not deliver (keep working, `env use`,
+                                               `depend` or `ask`)
   gsdv nmk env [MACHINE]                       machines, deployed components, maintainers, who uses them
-  gsdv nmk env need MACHINE [COMPONENT⊇REV]... [--alone]
-                                               use MACHINE for your assignment; REV is HEAD (your
-                                               branch) or a commit. Not held yet: the deploy request
-                                               goes to the component's maintainer and you wait (end
-                                               the turn); no maintainer yet: you deploy and `env set`
-  gsdv nmk env set MACHINE [COMPONENT@REV --probe CMD] [KEY=VALUE]...
-                                               record your deploy (you maintain COMPONENT on MACHINE
-                                               from then on); CMD is read-only and prints the deployed
-                                               commit (`-dirty` suffix for uncommitted edits); gsdv
-                                               runs it now and whenever it checks the machine.
-                                               KEY=VALUE: variables --cmd cases get
-  gsdv nmk env release MACHINE                 stop using MACHINE (automatic on result)
+  gsdv nmk env use MACHINE                     before verifying on MACHINE: gsdv probes it and, when its
+                                               build lacks your branch, deploys one merged build for
+                                               everyone waiting there; you wait (end the turn) until it
+                                               holds your change
+  gsdv nmk env set MACHINE [COMPONENT --deploy CMD --probe CMD] [KEY=VALUE]...
+                                               register a component once (any K; last write wins):
+                                               --deploy runs in a gsdv checkout of the build ({rev} is
+                                               its commit); --probe is read-only and prints the deployed
+                                               commit (`-dirty` suffix for a dirty build). Deploy
+                                               failures come back to whoever registered them.
+                                               KEY=VALUE: variables --cmd cases and deploys get
   gsdv nmk ask CHANGE QUESTION --plan PLAN
   gsdv nmk tell K TEXT [--change CHANGE]
 K or M:
@@ -638,13 +629,6 @@ fn switch<'a>(args: &[&'a str], name: &str) -> (bool, Vec<&'a str>) {
 
 /// `result` flag naming one case; repeatable, each followed by how it was verified.
 const CASE_FLAG: &str = "--case";
-
-/// Take a value-less switch out of any position, e.g. (["svc⊇HEAD", "--alone"], "--alone") ->
-/// (true, ["svc⊇HEAD"]).
-fn switch_anywhere<'a>(args: &[&'a str], name: &str) -> (bool, Vec<&'a str>) {
-    let rest: Vec<&str> = args.iter().copied().filter(|word| *word != name).collect();
-    (rest.len() != args.len(), rest)
-}
 
 /// Read the `--case ID` groups of `result`, each with exactly one of `--cmd CMD`, `--on MACHINE
 /// --evidence FILE...` or `--note TEXT`; evidence paths are made absolute here, in the K's own
@@ -1084,62 +1068,54 @@ fn parse(args: &[&str]) -> Result<Command> {
             }
         }
         ["env"] => Command::EnvShow { machine: None },
-        ["env", "need", machine, rest @ ..] => {
-            let (alone, rest) = switch_anywhere(rest, "--alone");
-            let wants = rest
-                .iter()
-                .map(|word| {
-                    word.split_once('⊇')
-                        .or_else(|| word.split_once(">="))
-                        .filter(|(component, rev)| !component.is_empty() && !rev.is_empty())
-                        .map(|(component, rev)| (text(component), text(rev)))
-                        .with_context(|| {
-                            format!("expected COMPONENT⊇REV (e.g. svc⊇HEAD), got {word:?}")
-                        })
-                })
-                .collect::<Result<_>>()?;
-            Command::EnvNeed {
-                machine: text(machine),
-                wants,
-                alone,
-            }
-        }
+        ["env", "use", machine] => Command::EnvUse {
+            machine: text(machine),
+        },
         ["env", "set", machine, rest @ ..] => {
-            let mut deployed = None;
+            let mut component = None;
+            let mut deploy = None;
             let mut probe = None;
             let mut vars = Vec::new();
             let mut words = rest.iter();
             while let Some(word) = words.next() {
-                if *word == "--probe" {
-                    let command = words.next().context("--probe CMD needs the command")?;
-                    probe = Some(text(command));
-                } else if let Some((component, rev)) = word.split_once('@') {
-                    if deployed.is_some() || component.is_empty() || rev.is_empty() {
-                        bail!("one COMPONENT@REV per env set, e.g. svc@HEAD (got {word:?})");
+                match *word {
+                    "--deploy" => {
+                        let command = words.next().context("--deploy CMD needs the command")?;
+                        deploy = Some(text(command));
                     }
-                    deployed = Some((text(component), text(rev)));
-                } else if let Some((key, value)) = word.split_once('=') {
-                    if key.is_empty() {
-                        bail!("expected KEY=VALUE, got {word:?}");
+                    "--probe" => {
+                        let command = words.next().context("--probe CMD needs the command")?;
+                        probe = Some(text(command));
                     }
-                    vars.push((text(key), text(value)));
-                } else {
-                    bail!("expected COMPONENT@REV, --probe CMD or KEY=VALUE, got {word:?}");
+                    word if word.contains('=') => {
+                        let (key, value) = word.split_once('=').expect("contains =");
+                        if key.is_empty() {
+                            bail!("expected KEY=VALUE, got {word:?}");
+                        }
+                        vars.push((text(key), text(value)));
+                    }
+                    word if component.is_none() && !word.starts_with("--") => {
+                        component = Some(text(word));
+                    }
+                    word => bail!(
+                        "expected COMPONENT, --deploy CMD, --probe CMD or KEY=VALUE, got {word:?}"
+                    ),
                 }
             }
-            if deployed.is_none() && vars.is_empty() {
-                bail!("env set MACHINE needs COMPONENT@REV (with --probe) or KEY=VALUE");
+            if component.is_none() && vars.is_empty() {
+                bail!("env set MACHINE needs COMPONENT (with --deploy / --probe) or KEY=VALUE");
             }
             Command::EnvSet {
                 machine: text(machine),
-                deployed,
+                component,
+                deploy,
                 probe,
                 vars,
             }
         }
-        ["env", "release", machine] => Command::EnvRelease {
-            machine: text(machine),
-        },
+        ["env", "need" | "release", ..] => bail!(
+            "`env need` / `env release` were removed: `env use MACHINE` before verifying on it; gsdv deploys and releases machines by itself"
+        ),
         ["env", machine] => Command::EnvShow {
             machine: Some(text(machine)),
         },

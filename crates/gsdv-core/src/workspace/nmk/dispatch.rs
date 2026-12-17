@@ -532,18 +532,14 @@ impl WorkspaceRuntime {
                 )
             }
             Command::EnvShow { machine } => self.nmk_env_show(index, machine.as_deref()),
-            Command::EnvNeed {
-                machine,
-                wants,
-                alone,
-            } => return self.nmk_env_need(index, actor, &machine, wants, alone),
+            Command::EnvUse { machine } => return self.nmk_env_use(index, actor, &machine),
             Command::EnvSet {
                 machine,
-                deployed,
+                component,
+                deploy,
                 probe,
                 vars,
-            } => return self.nmk_env_set(index, actor, &machine, deployed, probe, vars),
-            Command::EnvRelease { machine } => self.nmk_env_release(index, actor, &machine),
+            } => self.nmk_env_set(index, actor, &machine, component, (deploy, probe), vars),
             Command::Result {
                 change_id,
                 text,

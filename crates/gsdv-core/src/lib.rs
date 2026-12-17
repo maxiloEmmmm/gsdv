@@ -14,6 +14,7 @@ pub mod nmk_block;
 pub mod nmk_branch;
 pub mod nmk_cancel;
 pub mod nmk_canvas;
+pub mod nmk_deploy;
 pub mod nmk_digest;
 pub mod nmk_doc_change;
 pub mod nmk_doc_diff;
