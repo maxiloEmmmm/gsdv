@@ -116,7 +116,10 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
       restored if restored.fetch('GSDV_NMK_TOKEN') != manager.fetch('GSDV_NMK_TOKEN')
     end
     wait_for('recovery summary lists the open question') do
-      File.read(peer_file('m1', '.messages')).include?("open question #{question}") rescue false
+      text = File.read(peer_file('m1', '.messages')) rescue ''
+      # One quoted line per open question; the full text is in `show` (pending_questions).
+      text.include?("- #{question} from k1 on c1: 「Which fixture should verify the rollback?」") &&
+        text.include?('Open questions (run `\\"${GSDV_BIN:-gsdv}\\" nmk show` for their full text')
     end
     recovered = cli(manager, 'show')
     raise 'execution question was lost on reopen' unless recovered.fetch('pending_questions').keys == [question]

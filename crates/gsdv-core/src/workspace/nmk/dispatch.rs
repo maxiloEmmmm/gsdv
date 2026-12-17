@@ -87,6 +87,7 @@ impl WorkspaceRuntime {
         if !matches!(
             request.command,
             Command::Show { .. }
+                | Command::Rules
                 | Command::RegisterSession { .. }
                 | Command::ClaudeActivity { .. }
                 | Command::ClaudePrompt { .. }
@@ -117,6 +118,7 @@ impl WorkspaceRuntime {
         let journal = (!matches!(
             request.command,
             Command::Show { .. }
+                | Command::Rules
                 | Command::RegisterSession { .. }
                 | Command::ClaudeActivity { .. }
                 | Command::ClaudePrompt { .. }
@@ -209,6 +211,7 @@ impl WorkspaceRuntime {
         let passive = matches!(
             &req.command,
             Command::Show { .. }
+                | Command::Rules
                 | Command::RegisterSession { .. }
                 | Command::ClaudeActivity { .. }
                 | Command::ClaudePrompt { .. }
@@ -264,6 +267,7 @@ impl WorkspaceRuntime {
                 self.nmk_count_show(index, actor)?;
                 self.nmk_show(index, actor, change_id.as_deref())
             }
+            Command::Rules => self.nmk_rules(index, actor),
             Command::Halt { reason } => self.nmk_halt(index, actor, &reason),
             Command::Submit { kind, text } => {
                 let source = self.nmk_submit_source(index, actor, kind)?;

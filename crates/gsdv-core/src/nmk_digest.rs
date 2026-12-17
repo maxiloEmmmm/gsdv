@@ -16,6 +16,29 @@ const GRANTED_LINE: &str = "This Step was started and is not submitted yet: `\"$
 pub const ASSIGNMENT_HEADER: &str = "assignment ";
 /// Line before the assignment in a K's recovery summary, followed by "\n- c4 plan 1 …".
 pub const RECOVERY_ASSIGNMENT: &str = "Continue this assignment from your saved progress:";
+/// Most characters of a body a digest item quotes instead of pasting it.
+const QUOTE_CHARS: usize = 60;
+
+/// The first line of a body a digest item refers to, at most [`QUOTE_CHARS`] characters, so
+/// the conversation the user reads stays short; the agent fetches the rest with a command.
+/// Example: "把导出改成只要 CSV\n细节…" -> "「把导出改成只要 CSV…」"; "ok" -> "「ok」".
+fn quote(text: &str) -> String {
+    let first = text.trim().lines().next().unwrap_or_default();
+    let mut out: String = first.chars().take(QUOTE_CHARS).collect();
+    if first.chars().count() > QUOTE_CHARS || text.trim().lines().nth(1).is_some() {
+        out.push('…');
+    }
+    format!("「{out}」")
+}
+
+/// The command that prints the caller's slice of the ledger or one change, e.g. Some("c4") ->
+/// "`\"${GSDV_BIN:-gsdv}\" nmk show c4`".
+fn show_command(change: Option<&str>) -> String {
+    match change {
+        Some(change) => format!("`\"${{GSDV_BIN:-gsdv}}\" nmk show {change}`"),
+        None => "`\"${GSDV_BIN:-gsdv}\" nmk show`".to_owned(),
+    }
+}
 
 /// The change of the last assignment a K's session record shows, from gsdv's assignment
 /// message or recovery summary; the record may be a JSONL rollout (newlines escaped).
@@ -226,10 +249,25 @@ pub fn manager_recovery(state: &NmkState, manager: &str) -> String {
         .manager_questions
         .iter()
         .filter(|(_, q)| q.manager == manager && state.manager_question_pending(q))
-        .map(|(id, q)| format!("{id} from {} on {}: {}", q.worker, q.change_id, q.question))
+        .map(|(id, q)| {
+            format!(
+                "{id} from {} on {}: {}",
+                q.worker,
+                q.change_id,
+                quote(&q.question)
+            )
+        })
         .collect();
+    if !questions.is_empty() {
+        // Each question once in a line; its full text is in `show` (`pending_questions`).
+        let _ = writeln!(
+            text,
+            "Open questions (run {} for their full text before answering):",
+            show_command(None)
+        );
+    }
     for question in questions {
-        let _ = writeln!(text, "- open question {question}");
+        let _ = writeln!(text, "- {question}");
     }
     // The same verdict gsdv applies when it resumes workers, so this list matches reality.
     let mut resumed = Vec::new();
@@ -277,8 +315,10 @@ pub fn manager_recovery(state: &NmkState, manager: &str) -> String {
     text
 }
 
-/// One summary for a worker's active assignment and its queue, e.g. k2 -> "c4 plan 1: …";
-/// None when idle.
+/// One summary for a worker's active assignment and its queue: one line per item and the
+/// command that reads the rest (assignment text, saved progress, spec commands, decision
+/// answers are all in `show CHANGE`); None when idle. Example: k2 on c4 plan 1 -> "…\n- c4
+/// plan 1 (development): run `"${GSDV_BIN:-gsdv}" nmk show c4` first …".
 pub fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> {
     let id = state.active_assignment(worker)?;
     let change = &state.changes[id];
@@ -289,11 +329,17 @@ pub fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> {
     // `last_assignment` reads this line back from an old session's record (O-49).
     let _ = writeln!(text, "{RECOVERY_ASSIGNMENT}");
     let plan = change.plan_round();
-    let instructions = change.instructions.get(worker).unwrap_or(&change.text);
-    let _ = writeln!(text, "- {id} plan {plan} ({}): {instructions}", change.kind);
-    if let Some(progress) = change.progress.get(worker) {
-        let _ = writeln!(text, "  saved progress: {progress}");
-    }
+    let saved = if change.progress.contains_key(worker) {
+        "your saved progress, "
+    } else {
+        ""
+    };
+    let _ = writeln!(
+        text,
+        "- {id} plan {plan} ({}): run {} first; it has your assignment text, {saved}the spec commands and the decision answers.",
+        change.kind,
+        show_command(Some(id))
+    );
     let queued = state.queued_assignments(worker);
     if !queued.is_empty() {
         let _ = writeln!(
@@ -328,36 +374,52 @@ pub fn review_entry(
     from: &str,
     summary: &str,
 ) -> MailEntry {
-    MailEntry::new(
-        None,
-        format!(
-            "delivery {change_id} round {round} from {from}\n{summary}{}{}",
-            integration_note(state, change_id),
-            answers_note(state, change_id)
-        ),
-    )
+    let head = format!(
+        "delivery {change_id} round {round} from {from}\n{summary}{}",
+        integration_note(state, change_id)
+    );
+    let (shown, identity) = answers_note(state, change_id);
+    MailEntry {
+        hash: xxhash_rust::xxh3::xxh3_64(format!("{head}{identity}").as_bytes()),
+        ..MailEntry::new(None, format!("{head}{shown}"))
+    }
 }
 
 /// The decision answers in the delivered plan's spec basis (O-58): the K received them with its
-/// release and worked from them, so the verdict compares the delivery with them as well.
-/// Example: c34 plan 0 with d28 -> "\nplan 0 的依据含 K 放行时收到的答复：d28（n-…-bftc）：…";
-/// none -> "".
-fn answers_note(state: &NmkState, change_id: &str) -> String {
+/// release and worked from them, so the verdict compares the delivery with them as well. Returns
+/// (shown, identity): shown names only their IDs, the answers are in `show CHANGE`
+/// (`spec.decisions`); identity is the full form delivery texts carried before, which keeps
+/// identifying the entry so one an older gsdv delivered is not delivered again.
+/// Example: c34 plan 0 with d28 -> ("\nplan 0 的依据含 K 放行时收到的答复 d28（n-…-bftc）（全文：
+/// `gsdv nmk show c34` 的 spec.decisions）", "\nplan 0 的依据含 K 放行时收到的答复：d28（n-…-bftc）：
+/// …"); none -> ("", "").
+fn answers_note(state: &NmkState, change_id: &str) -> (String, String) {
     let Some(change) = state.changes.get(change_id) else {
-        return String::new();
+        return Default::default();
     };
     let plan = change.plan_round();
-    let answers: Vec<String> = change
-        .plan_basis_answers(plan)
-        .into_iter()
+    let answers = change.plan_basis_answers(plan);
+    if answers.is_empty() {
+        return Default::default();
+    }
+    let ids: Vec<String> = answers
+        .iter()
+        .map(|(_, answer)| format!("{}（{}）", answer.decision, answer.from))
+        .collect();
+    let full: Vec<String> = answers
+        .iter()
         .map(|(_, answer)| format!("{}（{}）：{}", answer.decision, answer.from, answer.answer))
         .collect();
-    if answers.is_empty() {
-        return String::new();
-    }
-    format!(
-        "\nplan {plan} 的依据含 K 放行时收到的答复：{}",
-        answers.join("；")
+    (
+        format!(
+            "\nplan {plan} 的依据含 K 放行时收到的答复 {}（全文：{} 的 spec.decisions）",
+            ids.join("、"),
+            show_command(Some(change_id))
+        ),
+        format!(
+            "\nplan {plan} 的依据含 K 放行时收到的答复：{}",
+            full.join("；")
+        ),
     )
 }
 
@@ -481,18 +543,29 @@ fn decision_question(id: &str, decision: &NmkDecision) -> Option<String> {
 }
 
 /// The event a requesting N receives when its document change request was answered, the same
-/// text online and in its catch-up digest so it arrives once. Example: d21 answered by the
-/// project N -> "answer d21 to your request from n-…-cmyr …".
+/// text online and in its catch-up digest so it arrives once. Its own request is only quoted
+/// (the N wrote it); the answer is in full. Example: d21 answered by the project N -> "answer
+/// d21 to your request from n-…-cmyr 「把导出改成只要 CSV…」\n<answer>".
 pub fn request_answer_entry(id: &str, decision: &NmkDecision) -> Option<MailEntry> {
     let answer = decision.answer.as_deref()?;
     (decision.kind == NmkDecisionKind::Request).then(|| {
-        MailEntry::new(
-            None,
-            format!(
-                "answer {id} to your request from {}\nRequest: {}\nAnswer: {answer}",
-                decision.source_n, decision.question
-            ),
-        )
+        // Identified by the text it had when it echoed the whole request, so an answer an
+        // older gsdv delivered is not delivered again.
+        let identity = format!(
+            "answer {id} to your request from {}\nRequest: {}\nAnswer: {answer}",
+            decision.source_n, decision.question
+        );
+        MailEntry {
+            hash: xxhash_rust::xxh3::xxh3_64(identity.as_bytes()),
+            ..MailEntry::new(
+                None,
+                format!(
+                    "answer {id} to your request from {} {}\n{answer}",
+                    decision.source_n,
+                    quote(&decision.question)
+                ),
+            )
+        }
     })
 }
 
