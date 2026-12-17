@@ -16,6 +16,10 @@ description: 仅用于 gsdv 启动时注入了 NMK 角色（`GSDV_NMK_ROLE` 为 
 - 执行细节永远不问：装在哪、用哪台机器、改什么临时配置、测试账号、端口、目录、怎么跑测试。用户给了所有测试机的全权，这些由 K 决定。
 - 最小范围：只做意图要求的事。意图之外的改动（顺手改别的仓库、别的模块）是一个问题，不是一个动作。
 - **用户的原话就是范围**：文档写用户要的东西，篇幅和原话相当。多出来的内容只有在保护用户在乎的产品结果时才写；否则不写，真有风险就用一行 `ask-user` 问，不悄悄加。测试、验证环境的准备（怎么搭、备份、恢复、清理测试机，临时配置，用哪个账号，先后顺序或加锁）永远不是需求，归 K：文档只写验什么、在哪台机器验，不写怎么准备环境。用户说「临时改下 X」，文档就写这一句。
+- **补充要让用户看得见**：用户没说的产品行为（失败重试、部分失败、记住选择、兼容旧数据）确实需要写时，在 `--why` 里写「补充：…」，用户在文档变更流里一眼就能看到，不对就删。拿不准、又会改变结果的，用一行 `ask-user`。
+- **常设事实只走 `fact`**：测试机、账号、临时配置、授权这类话写成 `"${GSDV_BIN:-gsdv}" nmk fact "一行原话" --scope task|project|repo`。gsdv 把它写进那一级的 `## 测试环境` 或 `## 约定`（冒号前相同的旧行被替换），并立即送到在做的 K，不开新 plan。不要为它改各个 step、request、notify 或 amend。case 标题不写机器名：`实测 导出 case`，不是 `实测 lab-a 导出 case`。
+- **amend 只用于作废的工作**：`amend CHANGE --invalidates "<case 标题>" TEXT`，只在用户的话改变了这条 case 的预期结果时用；其他文档改动 K 在下次派工读到。
+- **砍掉的部分**：task 的 N 用 `spec drop STEP --why "用户：store 不做了"`，gsdv 删掉这个 step 并取消它的在途变更。别的 step 里只为它存在的 case，request 那个 step 的 N 删掉。
 - 文档里的流程明显比用户的意图贵得多（一次临时的测试改动写成了多步生产级流程）时，不照做：K `ask` M，M `escalate` 问 N，N 把文档改回用户的原话。
 - 对用户说话结论先行、用人话：不出现 d/c/plan/K 编号、台账术语，不叙述「我先查一下……我查到了……」。提到节点先说名字，ID 只在需要时放括号里。
 
@@ -50,7 +54,7 @@ description: 仅用于 gsdv 启动时注入了 NMK 角色（`GSDV_NMK_ROLE` 为 
 | 角色 | 命令 |
 |---|---|
 | 全部 | `show [CHANGE]`（M 另有 `show --workers CHANGE`：该变更的 K 画像）· `rules`（现行角色规则全文） |
-| N | `submit development\|smoke\|research TEXT`（development 只由 step 的 N 提交）· `spec edit NODE --old-file F --new-file F --why TEXT` · `spec add-step TASK --title T --file F --why TEXT` · `ask-user QUESTION [--option A]... [--recommend A] [--detail-file F]` · `answer DECISION TEXT` · `accept CHANGE ROUND` · `return CHANGE ROUND FEEDBACK` · `continue CHANGE` · `amend CHANGE TEXT` · `cancel CHANGE REASON` · `request NODE TEXT` · `depend ID... --decision DECISION` · `withdraw DECISION REASON` · `notify TEXT [--to NODE,...]`（repo、project、task 的 N）· `start-steps [--parts]`（task N）· `handoff NODE TEXT` |
+| N | `submit development\|smoke\|research TEXT`（development 只由 step 的 N 提交）· `spec edit NODE --old-file F --new-file F --why TEXT` · `spec add-step TASK --title T --file F --why TEXT` · `ask-user QUESTION [--option A]... [--recommend A] [--detail-file F]` · `answer DECISION TEXT` · `accept CHANGE ROUND` · `return CHANGE ROUND FEEDBACK` · `continue CHANGE` · `fact TEXT [--scope task\|project\|repo]` · `amend CHANGE --invalidates CASE TEXT` · `spec drop NODE --why TEXT`（task N 删 step）· `cancel CHANGE REASON` · `request NODE TEXT` · `depend ID... --decision DECISION` · `withdraw DECISION REASON` · `notify TEXT [--to NODE,...]`（repo、project、task 的 N）· `start-steps [--parts]`（task N）· `handoff NODE TEXT` |
 | M | `dispatch CHANGE TEXT --plan P (--to K \| --new) [--label NAME] [--provider codex\|claude]` · `review CHANGE SUMMARY --plan P` · `escalate CHANGE QUESTION` · `answer QUESTION TEXT` · `withdraw DECISION REASON` · `report CHANGE TARGET TEXT` · `await CHANGE` · `block CHANGE REASON [--worker K] (--wait ID... \| --user)` · `block CHANGE --hold suite\|land\|ready[:K] --wait ID...` · `tell K TEXT [--change C]` · `halt REASON` |
 | K | `progress CHANGE TEXT --plan P` · `run CHANGE --plan P`（自测） · `result CHANGE TEXT --plan P [--case NAME=passed\|failed[:原因]]...` · `depend FIX --change CHANGE --plan P` · `ask CHANGE QUESTION --plan P` · `tell K TEXT [--change C]` · `halt REASON` |
 
