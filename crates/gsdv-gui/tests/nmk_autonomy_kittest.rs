@@ -1,7 +1,7 @@
 //! GUI E2E: what the user sees of NMK after the autonomy redesign. The reply area lists only the
-//! questions Ns ask the user (`ask-user`), never M's questions, deliveries or gsdv's holds; under
-//! them the document change feed, newest first, unread rows strong, its heading counting the
-//! unread ones; clicking a row opens its diff in the right Live Panel and marks it read. The
+//! questions Ns ask the user (`ask-user`), never M's questions, deliveries or gsdv's holds; the
+//! document change feed is its own tab, newest first, unread rows strong, its title counting the
+//! unread ones; clicking a row opens the change in the right Live Panel and marks it read. The
 //! 「Progress」 tab lists each intent line's changes. A ledger from before the redesign keeps no
 //! drafts: each N that had some gets one upgrade note. Agents are offline stubs.
 
@@ -19,10 +19,10 @@ use std::path::Path;
 /// two feed rows (one read) and old drafts, then read the list, open the unread row's diff and
 /// switch to Progress.
 ///
-/// Example: rows "Question 导入要跳过表头吗？(recommended: 跳过)", "Document changes 1",
-/// "Export：导出加表头 · 5 min ago"; a click on it shows "+导出 CSV，带表头。" in the panel and
-/// the heading reads "Document changes"; Progress shows "export", "Import · Waiting for a K"
-/// and "Export · Landed".
+/// Example: rows "Question 导入要跳过表头吗？(recommended: 跳过)"; tab "Document changes 1" (or
+/// "Docs 1" when narrow) with "Export：导出加表头 · 5 min ago"; a click on it shows "导出 CSV，带
+/// 表头。" in the panel and the tab then reads "Document changes"; Progress shows "export",
+/// "Import · Waiting for a K" and "Export · Landed".
 #[test]
 fn user_sees_questions_document_changes_and_progress() {
     let sandbox = Sandbox::new("nmkauto");
@@ -100,29 +100,36 @@ fn user_sees_questions_document_changes_and_progress() {
             screen(&gui)
         );
     }
-    // 2. The feed: heading with the unread count, newest row first.
-    wait_for(&mut gui, "the feed heading", 30, |h| {
-        find(h, "Document changes 1")
+    // 2. The feed is its own tab counting the unread rows; newest row first.
+    let feed = wait_for(&mut gui, "the feed tab", 30, |h| {
+        texts(h)
+            .into_iter()
+            .find(|(text, _)| ["Document changes 1", "Docs 1"].contains(&text.trim()))
+            .map(|(_, rect)| rect)
     });
+    assert!(
+        find(&gui, "Export：").is_none(),
+        "a feed row is in 待确认:\n{}",
+        screen(&gui)
+    );
+    click(&mut gui, feed.center());
     let fresh = wait_for(&mut gui, "the unread feed row", 30, |h| {
         find(h, "Export：导出加表头 · 5 min ago")
     });
     let old = find(&gui, "Export：旧说明 · 5 min ago").expect("the read feed row");
     assert!(fresh.top() < old.top(), "the feed is not newest first");
-    // 3. Opening the unread row shows its diff on the right and reads it.
+    // 3. Opening the unread row shows the edited step as a document on the right and reads it.
     click(&mut gui, fresh.center());
-    wait_for(&mut gui, "the diff in the right panel", 60, |h| {
+    wait_for(&mut gui, "the change in the right panel", 60, |h| {
         texts(h)
             .into_iter()
-            .find(|(text, rect)| {
-                text.contains("+导出 CSV，带表头。") && rect.left() > fresh.right()
-            })
+            .find(|(text, rect)| text.contains("带表头") && rect.left() > fresh.right())
             .map(|(_, rect)| rect)
     });
-    wait_for(&mut gui, "the feed heading without unread rows", 30, |h| {
+    wait_for(&mut gui, "the feed tab without unread rows", 30, |h| {
         texts(h)
             .into_iter()
-            .find(|(text, _)| text == "Document changes")
+            .find(|(text, _)| ["Document changes", "Docs"].contains(&text.trim()))
             .map(|(_, rect)| rect)
     });
     println!("PASS feed row opened its diff and was read");
