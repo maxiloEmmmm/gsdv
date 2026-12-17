@@ -330,10 +330,11 @@ begin
     puts 'PASS terminal NMK Git entry'
     exit
   end
-  until_true('NMK view') { screen.include?('Worker14') }
+  # Ks are listed in natural id order (K1, K2, …, K10), so the visible lower rows are K2–K4.
+  until_true('NMK view') { screen.include?('Worker4') }
 
   # 1. A K on the second and third row answers a right click with its own menu.
-  %w[Worker10 Worker11].each do |worker|
+  %w[Worker3 Worker2].each do |worker|
     x, y = at(worker)
     abort "#{worker} is not below the first K row" unless y > at('Worker1')[1]
     click(x, y, 2)
@@ -347,19 +348,19 @@ begin
   puts 'PASS right click on every K row opens its menu'
 
   # 2. A left click on a lower K opens its pane.
-  x, y = at('Worker10')
+  x, y = at('Worker3')
   click(x, y, 0)
-  frame = until_true('Worker10 pane did not open') { text = screen; text if text.match?(/Worker10\s+·\s+codex/) }
-  header = frame.lines.index { |line| line.match?(/Worker10\s+·\s+codex/) }
+  frame = until_true('Worker3 pane did not open') { text = screen; text if text.match?(/Worker3\s+·\s+codex/) }
+  header = frame.lines.index { |line| line.match?(/Worker3\s+·\s+codex/) }
   click(cells(frame.lines[header].split('codex', 2).first) + 2, header + 2, 2)
-  until_true('Worker10 terminal palette') do
+  until_true('Worker3 terminal palette') do
     current = screen
     current.include?('┌ Quick actions') && current.include?('Restart agent')
   end
   tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-  until_true('Worker10 terminal restored') { !screen.include?('┌ Quick actions') }
+  until_true('Worker3 terminal restored') { !screen.include?('┌ Quick actions') }
   tmux('send-keys', '-t', 'menu:0.0', 'F7')
-  until_true('pane did not close') { !screen.match?(/Worker10\s+·\s+codex/) }
+  until_true('pane did not close') { !screen.match?(/Worker3\s+·\s+codex/) }
   puts 'PASS left click on a lower K row opens it'
 
   # 3. Right-click M1: press and release open the menu and run nothing. A click beside the menu,
@@ -396,7 +397,7 @@ begin
   puts 'PASS opening a menu or clicking beside it runs no item'
 
   # 4. Canvas gaps and the overflow control show NMK actions above the standard footer.
-  x, y = at('Worker11')
+  x, y = at('Worker2')
   [[x, y + 2], at('[…]')].each do |column, row|
     click(column, row, 2)
     frame = until_true('canvas Quick actions did not open') do
