@@ -8,9 +8,11 @@ use crate::{
 };
 mod environment;
 mod input;
+mod role_prompt;
 mod terminal;
 mod workspace_n;
 pub use input::NmkInput;
+pub(in crate::workspace::nmk) use role_prompt::RolePrompt;
 pub use terminal::{UNDELIVERED, worktree_wait_status};
 
 /// Which settings change restarted a node (O-63 / O-70); written as the `scope` of its `stop`
@@ -235,16 +237,6 @@ impl Drop for LiveNode {
     fn drop(&mut self) {
         self.launch.abort();
     }
-}
-
-/// Head of the note a resumed session gets when the role rules changed since it started (O-31).
-const RULES_UPDATED: &str = "[NMK 规则已更新]";
-
-/// A skill file without its YAML front matter, e.g. "---\nname: x\n---\n\nBody" -> "Body".
-fn skill_body(text: &str) -> &str {
-    text.strip_prefix("---\n")
-        .and_then(|rest| rest.split_once("\n---\n"))
-        .map_or(text, |(_, body)| body.trim_start())
 }
 
 /// Toast for a session resumed on the provider it was created on rather than the configured
@@ -1144,16 +1136,9 @@ impl WorkspaceRuntime {
                 ws.path.join(&n.repo)
             }
         });
-        let (role, scope) = if let Some(n) = view.requirements.iter().find(|n| n.id == id) {
-            (NmkRole::N, n.path.as_str())
-        } else if let Some(label) = ws.nmk.managers.get(id) {
-            (NmkRole::M, label.as_str())
-        } else if let Some(worker) = ws.nmk.workers.get(id) {
-            (NmkRole::K, worker.label.as_str())
-        } else {
+        let Some((role, scope)) = self.nmk_role_scope(index, id) else {
             return Err("Unknown NMK node".into());
         };
-        let scope = scope.to_owned();
         let ctx = self
             .terminal_wake
             .clone()
@@ -1201,46 +1186,11 @@ impl WorkspaceRuntime {
         if let Some(tmp) = &tmp_dir {
             env.insert("TMPDIR".into(), tmp.display().to_string());
         }
-        // Progressive disclosure: the shared protocol plus only this role's rules. The
-        // workspace N gets its own section of n.md and the repository list instead.
-        let (role_rules, context) = if id == crate::nmk_model::WORKSPACE_N {
-            let view = self.nmk_view(&path);
-            (
-                workspace_n::rules(),
-                workspace_n::context(
-                    view.map(|view| view.requirements.as_slice())
-                        .unwrap_or_default(),
-                    view.map(|view| view.facts.repos.as_ref()),
-                    view.map(|view| view.facts.spec_branches.as_ref())
-                        .unwrap_or(&BTreeMap::new()),
-                ),
-            )
-        } else {
-            (role.rules(), String::new())
-        };
-        // An N writes documents: it gets the running gsdv's gsdv-wf too, so an older copy
-        // installed in the provider's global skills (or none, with an isolated store) does
-        // not decide the document format. M and K follow the documents N wrote.
-        let document_rules = if role == NmkRole::N {
-            format!(
-                "\n\nThe running gsdv also supplied the current gsdv-wf skill (how project, task and step documents are written) below. It supersedes any installed gsdv-wf copy.\n{}",
-                skill_body(include_str!(
-                    "../../../../../assets/skills/gsdv-wf/SKILL.md"
-                ))
-            )
-        } else {
-            String::new()
-        };
-        let shared_rules = include_str!("../../../../../assets/skills/gsdv-wf-view/SKILL.md");
-        let role_prompt = format!(
-            "Your gsdv NMK role is {}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"${{GSDV_BIN:-gsdv}}\" nmk ... so they address this workspace.\n{shared_rules}\n\n{context}{role_rules}{document_rules}",
-            role.as_str(),
-        );
-        // The rules part only (not the node's ID, scope or repository list): a change of it
-        // means the gsdv release changed how this role works (O-31).
-        let rules_hash = xxhash_rust::xxh3::xxh3_64(
-            format!("{shared_rules}\n{role_rules}\n{document_rules}").as_bytes(),
-        );
+        // The same builder `gsdv nmk rules` prints from (O-31).
+        let RolePrompt {
+            text: role_prompt,
+            rules_hash,
+        } = self.nmk_role_prompt(index, id, role, &scope);
         // An N gets what reached its inbox while it was offline (reviews, questions, news) as
         // the same events it would have received online, so each arrives once: entries
         // already delivered or still queued are left out. They form its first digest.
@@ -1339,20 +1289,10 @@ impl WorkspaceRuntime {
         let resumed = metadata.session_id.is_some();
         let recovery = match role {
             NmkRole::M => Some(crate::nmk_digest::manager_recovery(&ws.nmk, id)),
-            // The active plan's spec snapshot comes with it (O-54).
-            NmkRole::K => crate::nmk_digest::worker_recovery(&ws.nmk, id).map(|text| {
-                let spec = ws
-                    .nmk
-                    .active_assignment(id)
-                    .map_or_else(String::new, |change| {
-                        let plan = ws.nmk.changes[change].plan_round();
-                        self.nmk_plan_spec_line(index, change, plan)
-                    });
-                format!("{text}{}", spec.trim_start())
-            }),
+            // Its spec snapshot (O-54) is in `show CHANGE`, which the summary points to.
+            NmkRole::K => crate::nmk_digest::worker_recovery(&ws.nmk, id),
             NmkRole::N => None,
         };
-        let role_rules_now = role_prompt.clone();
         let tx = self.app_event_tx.clone();
         let error_path = path.clone();
         let node = id.to_owned();
@@ -1562,20 +1502,18 @@ impl WorkspaceRuntime {
                 let _ = mailbox.push(entry, false);
             }
         }
-        // A resumed session that was started under other rules hears the current ones first
-        // (O-31): its own context still holds the old instructions.
+        // A resumed session that was started under other rules is told first to read the
+        // current ones (O-31): its own context still holds the old instructions. One line;
+        // the rules come from `gsdv nmk rules`.
         let rules_changed = self.slots[index]
             .data
             .nmk
             .note_rules(&id, rules_hash, resumed);
         if rules_changed {
             let view = self.slots[index].nmk.get_or_insert_default();
-            view.mailboxes
-                .entry(id.clone())
-                .or_default()
-                .requeue(vec![crate::nmk_mailbox::MailEntry::recovery(format!(
-                    "{RULES_UPDATED}\n这个会话是在更早的 gsdv 规则下开始的，之后 gsdv 的角色规则改过。下面是现在的规则；和你在对话里记得的做法冲突时，以这里为准：\n\n{role_rules_now}"
-                ))]);
+            view.mailboxes.entry(id.clone()).or_default().requeue(vec![
+                crate::nmk_mailbox::MailEntry::recovery(role_prompt::RULES_UPDATED.to_owned()),
+            ]);
             crate::nmk_journal::record(
                 &path,
                 NmkEvent::RulesUpdated,

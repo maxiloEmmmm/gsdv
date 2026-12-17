@@ -20,6 +20,7 @@ description: 仅用于 gsdv 启动时注入了 NMK 角色（`GSDV_NMK_ROLE` 为 
 ## 工作循环（所有角色）
 
 - gsdv 把发给你的事件放进信箱，等你空闲时合成**一条** `[NMK digest for ID · N events]` 投递。一条 digest 就是一轮：处理完能做的事，然后结束本轮。
+- digest 里某行让你先运行一条命令（如 `nmk rules`、`nmk show cN`），先运行它读完，再处理其余事项。
 - 轮内不 sleep、不轮询、不等别人。需要等的东西会作为下一条 digest 到来。M 要等某个变更的结果时用 `await`。
 - 台账是唯一事实。过程（变更号、轮次、证据、讨论经过）只在台账、对话和 git 里；需求文档只写结论（见 `gsdv-wf`），任何角色都不往共享目录写过程记录。要看细节用 `"${GSDV_BIN:-gsdv}" nmk show [CHANGE]`，每轮最多 3 次，第 4 次会被拒。
 - 先查文档，再问。项目的常设事实（测试环境、服务地址）和常设授权写在需求文档里：仓库根文件 `gsdv-spec/<id>.root.md`、project 的 `root.md`、task 引言和引用它的协同项，通常在 `## 测试环境`、`## 约定` 段。文档写明的就是答案，照着做。
@@ -41,7 +42,7 @@ description: 仅用于 gsdv 启动时注入了 NMK 角色（`GSDV_NMK_ROLE` 为 
 
 | 角色 | 命令 |
 |---|---|
-| 全部 | `show [CHANGE]`（M 另有 `show --workers CHANGE`：该变更的 K 画像） |
+| 全部 | `show [CHANGE]`（M 另有 `show --workers CHANGE`：该变更的 K 画像）· `rules`（现行角色规则全文） |
 | N | `submit development\|smoke\|research TEXT`（development 只由 step 的 N 提交）· `spec edit NODE --old-file F --new-file F --why TEXT` · `spec add-step TASK --title T --file F --why TEXT` · `ask-user QUESTION [--option A]... [--recommend A]` · `answer DECISION TEXT` · `accept CHANGE ROUND` · `return CHANGE ROUND FEEDBACK` · `continue CHANGE` · `amend CHANGE TEXT` · `cancel CHANGE REASON` · `request NODE TEXT` · `depend ID... --decision DECISION` · `withdraw DECISION REASON` · `notify TEXT [--to NODE,...]`（repo、project、task 的 N）· `start-steps [--parts]`（task N）· `handoff NODE TEXT` |
 | M | `dispatch CHANGE TEXT --plan P (--to K \| --new) [--label NAME] [--provider codex\|claude]` · `review CHANGE SUMMARY --plan P` · `escalate CHANGE QUESTION` · `answer QUESTION TEXT` · `withdraw DECISION REASON` · `report CHANGE TARGET TEXT` · `await CHANGE` · `block CHANGE REASON [--worker K] (--wait ID... \| --user)` · `block CHANGE --hold suite\|land\|ready[:K] --wait ID...` · `tell K TEXT [--change C]` · `halt REASON` |
 | K | `progress CHANGE TEXT --plan P` · `run CHANGE --plan P`（自测） · `result CHANGE TEXT --plan P [--case NAME=passed\|failed[:原因]]...` · `depend FIX --change CHANGE --plan P` · `ask CHANGE QUESTION --plan P` · `tell K TEXT [--change C]` · `halt REASON` |

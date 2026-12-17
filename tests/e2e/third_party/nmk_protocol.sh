@@ -1989,7 +1989,8 @@ begin
   nmk = {enabled: false, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}, workers: {k1: {manager: 'm1', label: 'Legacy', active: {change: 'c1', seq: 0}}},
          changes: {c0: accepted,
                    c1: {source_n: leaf, manager: 'm1', kind: 'development', text: 'Legacy work',
-                        workers: ['k1'], instructions: {k1: 'Finish the legacy work'}, results: {}}},
+                        workers: ['k1'], instructions: {k1: 'Finish the legacy work'},
+                        progress: {k1: 'Half of the legacy work is saved'}, results: {}}},
          resources: {desktop: [{id: 'grant1', change_id: 'c1', worker: 'k1', plan: 0}]},
          sessions: {m1: {codex: m1_thread}, k1: {codex: k1_thread}}}
   # The workspace's own Agent runs on a named Codex provider; NMK sessions inherit it.
@@ -2025,7 +2026,6 @@ begin
   k1 = identity('k1')
   received('m1', '[NMK recovery for m1]')
   received('k1', '[NMK recovery for k1]')
-  received('k1', 'Finish the legacy work')
   sleep 1
   abort "m1 got more than the summary: #{digests('m1')}" unless digests('m1').size == 1
   abort "k1 got more than the summary: #{digests('k1')}" unless digests('k1').size == 1
@@ -2036,6 +2036,32 @@ begin
     abort "#{id} resumed without the rules update" unless digests(id).first.start_with?('[NMK digest') &&
                                                            digests(id).first.scan('[NMK 规则已更新]').size == 1
   end
+  # The rules item is one line pointing at `gsdv nmk rules`, which prints the full rules (the
+  # same text a new session launches with); reading them is not a show.
+  { m1 => 'm', k1 => 'k' }.each do |agent, role|
+    id = agent.fetch('GSDV_AGENT_ID')
+    item = digests(id).first.lines.find { |line| line.include?('[NMK 规则已更新]') }.sub(/\A\d+\. /, '').chomp
+    abort "#{id} rules item is #{item.bytesize} bytes: #{item}" unless item.bytesize < 200 && item.include?('nmk rules')
+    env = agent.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
+    4.times do
+      rules, err, status = Open3.capture3(env, @binary, 'nmk', 'rules')
+      abort "nmk rules as #{id}: #{err}" unless status.success?
+      abort "#{id} rules: #{rules[0, 300]}" unless rules.start_with?("Your gsdv NMK role is #{role}. Node ID: #{id}.") &&
+                                                  rules.include?('## 工作循环') && rules.bytesize > 8000
+    end
+  end
+  # The K's recovery names its assignment in one line and points at `show c1`, which has the
+  # assignment text, saved progress, worktree and branch; the summary no longer pastes them.
+  k_summary = digests('k1').first
+  k_summary = k_summary[k_summary.index('[NMK recovery for k1]')..]
+  abort "k1 summary pastes its assignment: #{k_summary}" if k_summary.include?('Finish the legacy work') ||
+                                                             k_summary.include?('Half of the legacy work')
+  abort "k1 summary lacks the show line: #{k_summary}" unless k_summary.include?("- c1 plan 0 (development): run `\"${GSDV_BIN:-gsdv}\" nmk show c1` first")
+  abort "k1 summary is #{k_summary.bytesize} bytes: #{k_summary}" unless k_summary.bytesize < 1000
+  shown_c1 = cli(k1, 'show', 'c1').fetch('assignment')
+  abort "k1 show c1 assignment #{shown_c1}" unless shown_c1['instructions'] == 'Finish the legacy work' &&
+                                                   shown_c1['progress'] == 'Half of the legacy work is saved' &&
+                                                   shown_c1['worktree'].to_s.end_with?('/worktrees/k1')
   summary = digests('m1').first
   summary = summary[summary.index('[NMK recovery for m1]')..]
   abort "m1 summary lists accepted c0 or a full ledger: #{summary}" if summary.include?('c0 ') || summary.include?('Ledger delta')

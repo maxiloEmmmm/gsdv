@@ -2042,7 +2042,9 @@ begin
   pick(1, 'ops') unless screen.include?('>_ ops▾')
   until_true('ops project not selected') { screen.include?('>_ ops▾') }
   rollout = identity(task_n)
-  proposal = cli(rollout, 'request', 'n-ws', '新建 task：上传重试（orbit-web 上传失败重试 3 次）')
+  # A second line of detail: the answer quotes only the first line back (the N wrote it).
+  detail = '细节：' + '失败后等 1s、2s、4s 再重试，超过 3 次给用户报错，并记录每次失败的状态码与耗时。' * 3
+  proposal = cli(rollout, 'request', 'n-ws', "新建 task：上传重试（orbit-web 上传失败重试 3 次）\n#{detail}")
   asked = proposal.fetch('decision_id')
   fail("proposal reply #{proposal}") unless proposal['source_n'] == 'n-ws' && proposal['next'].to_s.include?('已交给工作区 N') &&
                                             proposal['next'].include?('不要自己建')
@@ -2061,7 +2063,14 @@ begin
   answered = cli(nws, 'answer', asked, '已建 orbit-web 的 task upload-retry 并交接给它的 N')
   fail("answer did not take effect: #{answered}") unless answered['answered']
   until_true('proposal not answered') { registry.dig('decisions', asked, 'answer') }
-  received(task_n, "answer #{asked} to your request from n-ws")
+  told = received(task_n, "answer #{asked} to your request from n-ws")
+  # The answer item quotes the request's first line (at most 60 characters) and gives the answer
+  # in full; the request body is not echoed back.
+  item = told[told.index("answer #{asked}")..].split(/\n\d+\. /).first
+  fail("answer item echoes the request: #{item}") if item.include?('Request:') || item.include?(detail[0, 20])
+  fail("answer item lacks the quote or the answer: #{item}") unless item.include?('「新建 task：上传重试') &&
+                                                                    item.include?('已建 orbit-web 的 task upload-retry 并交接给它的 N')
+  fail("answer item is #{item.bytesize} bytes: #{item}") unless item.bytesize < 300
   puts "PASS workspace N proposal: a task N's request n-ws (#{asked}) is in the workspace N's inbox (proposal digest, show), not in the user's list, not seen below; its answer takes effect at once and returns to the task N"
 
   # O-14：step N（mbliyd）请上层 task（fav-delete）修改文档。task N 不在线：请求是它打开后的第一条

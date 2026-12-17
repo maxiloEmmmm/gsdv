@@ -41,10 +41,17 @@ impl WorkspaceRuntime {
             } else {
                 self.nmk_node_json(index, record.target())
             };
-            return Ok(
-                json!({"change_id":id,"plan":record.plan_round(),"change":record,
-                "node":node,"spec":spec,"node_decisions":decisions}),
-            );
+            let mut view = json!({"change_id":id,"plan":record.plan_round(),"change":record,
+                "node":node,"spec":spec,"node_decisions":decisions});
+            if worker {
+                // The K's own assignment, as its recovery summary points here for it: its
+                // instructions (or the change text), saved progress, private worktree and branch.
+                view["assignment"] = json!({"instructions":record.instructions.get(actor).unwrap_or(&record.text),
+                    "progress":record.progress.get(actor),
+                    "worktree":state.worktrees.get(actor).map(|tree| &tree.path),
+                    "branch":record.branches.get(actor)});
+            }
+            return Ok(view);
         }
         let common = json!({"agent_id":actor,
             "storage_paused":*self.workspace_store_paused.borrow(),

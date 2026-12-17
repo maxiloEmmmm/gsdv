@@ -67,6 +67,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         workers: bool,
     },
+    /// Any role: print the caller's current role rules, the text a new session of it launches
+    /// with (O-31). Not counted as a show.
+    Rules,
     /// K or M: stop the whole workspace because the shared environment failed.
     Halt {
         /// Fault and the last completed operation.
@@ -418,6 +421,8 @@ const HELP: &str = "\
 Any role:
   gsdv nmk show [CHANGE]                       your slice of the ledger (max 3 per turn)
   gsdv nmk show --workers CHANGE               M: K portrait of CHANGE (counts as a show)
+  gsdv nmk rules                               your current role rules as plain text (what a new
+                                               session starts with); run it when a digest says so
   gsdv nmk overview [--panel ID] [--markdown]  Live Panel of the whole workspace's NMK state
                                                (graph, lanes, K activity, blocks, open changes)
 N (requirement; every command takes effect at once):
@@ -524,9 +529,15 @@ pub fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
     if let ["overview", rest @ ..] = words.as_slice() {
         return crate::nmk_overview::request::run_cli(rest);
     }
-    match parse(&words).and_then(call) {
+    let command = parse(&words);
+    // `rules` prints its text as is: the agent reads it, nothing parses it.
+    let plain = matches!(command, Ok(Command::Rules));
+    match command.and_then(call) {
         Ok(reply) => {
-            println!("{reply}");
+            match reply.get("rules").and_then(Value::as_str).filter(|_| plain) {
+                Some(rules) => println!("{rules}"),
+                None => println!("{reply}"),
+            }
             0
         }
         Err(error) => {
@@ -671,6 +682,7 @@ fn parse(args: &[&str]) -> Result<Command> {
             change_id: Some(text(change)),
             workers: false,
         },
+        ["rules"] => Command::Rules,
         ["halt", reason] => Command::Halt {
             reason: text(reason),
         },
