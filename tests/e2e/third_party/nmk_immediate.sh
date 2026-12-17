@@ -268,7 +268,7 @@ begin
   reply = in_turn(alpha, [*edit_args('aaaaaa', 'Alpha 的行为。', 'Alpha 的行为：超时 30 秒。'), '--why', why])
   spec = spec_rows(from, alpha).last
   feed = registry['doc_changes'].to_a.last
-  amended = in_turn(alpha, ['amend', 'c1', 'Alpha 超时定 30 秒'])
+  amended = in_turn(alpha, ['amend', 'c1', '--invalidates', 'Alpha flow case', 'Alpha 超时定 30 秒'])
   answered = in_turn(alpha, ['answer', question, '30 秒'])
   told = received('m1', "answer #{question}")
   judge('1 started: an N gsdv started (never opened) acts at once',
@@ -276,7 +276,7 @@ begin
           digest.start_with?('[NMK prepare]') && !digest.match?(/待发出|输入 done|type done|`done`/) &&
           kind_of(reply) == 'commit' && on_main.include?('Alpha 的行为：超时 30 秒。') &&
           spec && spec['why'] == why && feed && feed['n'] == alpha && feed['why'] == why && feed['label'] == 'Alpha' &&
-          !feed['read'] && registry.dig('changes', 'c1', 'amendments').to_a.include?('Alpha 超时定 30 秒') &&
+          !feed['read'] && registry.dig('changes', 'c1', 'amendments').to_a.any? { |a| a.include?('Alpha 超时定 30 秒') } &&
           registry.dig('decisions', question, 'answer') == '30 秒' && told,
         ["prepare rows: #{prepares(from, alpha).map { |r| r['state'] }}",
          "digest head: #{digest.lines.first.to_s.strip[0, 110]}",

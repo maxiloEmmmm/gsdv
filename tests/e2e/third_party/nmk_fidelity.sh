@@ -1,0 +1,414 @@
+#!/bin/sh
+# Intent fidelity: gsdv, not the LLM, keeps the user's words from growing. TUI at 139x69 on a
+# private tmux server, stub providers (nmk_provider.rb), isolated HOME and GSDV_STORE_PATH. The
+# workspace repository holds task flow (意图：flow) with steps Alpha (cases 「实测 导出 case」 and
+# 「Alpha flow case」) and Bravo; c1 (Alpha) and c2 (Bravo) are open in the ledger; repository
+# libcore (nested, origin/HEAD set) has no spec yet.
+#
+# Rows (each prints PASS or FAIL with what it saw; the script exits 1 if any row failed, so a run
+# against an older binary shows that binary's behavior row by row):
+# 1 fact      m1 dispatches c1 to a new K. The user tells Alpha's N 「测试机用 lab-a」; the N runs
+#             `fact "测试机：lab-a"`: gsdv writes 「- 测试机：lab-a」 under a new 「## 测试环境」 in
+#             the task's introduction on main, and k1 reads 「[约定更新] … 测试机：lab-a」 at once;
+#             c1 stays on plan 0 (no amend). `fact "测试机：lab-b"` replaces that line (same key),
+#             the reply names the old line and k1 reads 「（取代 测试机：lab-a）」; a fact without an
+#             environment word lands under 「## 约定」. A `spec edit` that writes a
+#             「## 测试环境」 itself is refused naming `nmk fact`.
+# 2 edit-note Alpha's N edits its step while k1 develops c1: the reply's note says the edit does
+#             not interrupt k1 and 「K 会在下次派工读到」, names `--invalidates`, and no longer
+#             pushes 「要 K 按它做就发 amend」. m1's redispatch of plan 0 records the edit's commit
+#             as the plan's spec.
+# 3 amend     `amend c1 TEXT` without --invalidates is refused naming --invalidates; one naming a
+#             case the step lacks is refused listing the step's cases; `--invalidates "实测 导出
+#             case"` opens plan 1 and m1 reads 「作废：实测 导出 case」.
+# 4 drop      Bravo's own N cannot drop Bravo; the task N's `spec drop bbbbbb --why …` deletes the
+#             step on main in one commit and gsdv cancels c2 through the cancel path (by the task
+#             N, the user's words in the reason).
+# 5 scaffold  The workspace N adds a step to libcore with `--coord <workspace>#p001/t001`: one
+#             commit on libcore's main writes the root, project and task, each 「见 …#p001/t001。」
+#             (the task also 「意图：flow」), and the step.
+# 6 feed      Every row of the document change feed carries the size against the user's words:
+#             the first fact row 「原话 N 字 → +M 字（R×）· 新 step 0」 with N the characters the
+#             user typed to Alpha, the drop row 新 step -1, the scaffold row 新 step 1; the
+#             文档变更 tab at 139x69 shows the fact row and, under it, its 「原话 … 字 → …」.
+# Example: sh tests/e2e/third_party/nmk_fidelity.sh [gsdv binary]
+set -eu
+cd "$(dirname "$0")/../../.."
+exec ruby - "$@" <<'RUBY'
+require 'tmpdir'
+require 'fileutils'
+require 'json'
+require 'open3'
+require 'shellwords'
+require 'timeout'
+require 'digest'
+require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+
+# Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
+def until_true(label, seconds = 40)
+  Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.1 } }
+rescue Timeout::Error
+  frame = (screen rescue '')
+  abort "FAIL timed out: #{label}\njournal:\n#{journal.last(30).map(&:to_json).join("\n") rescue ''}\nscreen:\n#{frame}"
+end
+
+# Run against the private tmux server only. Example: tmux('send-keys', '-t', @pane, 'F8').
+def tmux(*args)
+  out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
+  raise "tmux #{args.first}: #{err}" unless status.success?
+  out
+end
+
+# Record one row's verdict with its evidence. Example: judge('1 fact', ok, ['reply: …']).
+def judge(row, ok, evidence)
+  @failed << row unless ok
+  puts "#{ok ? 'PASS' : 'FAIL'} #{row}"
+  evidence.each { |line| puts "  #{line}" }
+end
+
+# The private ledger. Example: registry['changes']['c1'].
+def registry
+  JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
+end
+
+# Fixture file prefix of an agent. Example: prefix('m1') + '.json'.
+def prefix(id)
+  File.join(@log, Digest::SHA256.hexdigest(id))
+end
+
+# Fixture-recorded scope of a running agent. Example: identity('m1') -> its env.
+def identity(id)
+  path = prefix(id) + '.json'
+  until_true("provider #{id} did not start") { JSON.parse(File.read(path)) if File.size?(path) }
+end
+
+# Journal rows of this workspace. Example: journal.select { |row| row['ev'] == 'spec' }.
+def journal
+  path = Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).first
+  path ? File.readlines(path).map { |line| JSON.parse(line) } : []
+end
+
+# Digests an agent received, one per provider handoff.
+def digests(id)
+  path = prefix(id) + '.messages'
+  File.file?(path) ? File.readlines(path).map { |line| JSON.parse(line) } : []
+end
+
+# Wait for a digest containing every text. Example: received('k1', '[约定更新]', 'lab-a').
+def received(id, *texts)
+  until_true("#{id} never received #{texts.inspect}; got #{digests(id).map { |d| d[0, 160] }.inspect}") do
+    digests(id).find { |digest| texts.all? { |text| digest.include?(text) } }
+  end
+end
+
+# Run `gsdv nmk` as an agent and return [ok, reply]. Example: nmk(m1, 'show').
+def nmk(scope, *args)
+  env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkWhy.args(args))
+  [status.success?, status.success? ? JSON.parse(out) : err.strip]
+end
+
+# `nmk` that must succeed. Example: cli(m1, 'dispatch', 'c1', 'x', '--plan', '0', '--new').
+def cli(scope, *args)
+  ok, reply = nmk(scope, *args)
+  abort "FAIL nmk #{args.join(' ')} as #{scope['GSDV_AGENT_ID']}: #{reply}" unless ok
+  reply
+end
+
+# A temporary fragment file. Example: fragment('新正文') -> "/tmp/…/frag-3.md".
+def fragment(text)
+  @fragments += 1
+  path = File.join(@root, "frag-#{@fragments}.md")
+  File.write(path, text)
+  path
+end
+
+# Run git in a directory as the user would. Example: git(@workspace, 'status').
+def git(dir, *args)
+  out, err, status = Open3.capture3({ 'HOME' => @home }, 'git', *args, chdir: dir)
+  abort "FAIL git #{args.join(' ')}: #{err}" unless status.success?
+  out
+end
+
+# The task document on the spec branch (main). Example: on_main.include?('测试机：lab-a').
+def on_main
+  git(@workspace, 'show', "main:#{@task_doc.delete_prefix(@workspace + '/')}")
+end
+
+# Leave an open terminal for the tree. Example: back -> the tree shows Alpha and Bravo.
+def back
+  tmux('send-keys', '-t', @pane, screen.include?('Typing is paused') ? 'Escape' : 'F7') if screen.include?('[F7 Back]')
+  until_true('the terminal did not close') { !screen.include?('[F7 Back]') }
+end
+
+# Open a node's Agent like the user: click the `>_` after its name; wait for its terminal.
+# Example: open_node('Alpha').
+def open_node(label)
+  back
+  pattern = /#{Regexp.escape(label)}[^│]*>_/
+  frame = until_true("no >_ for #{label}") { text = screen; text if text.match?(pattern) }
+  row = frame.lines.index { |line| line.match?(pattern) }
+  line = frame.lines[row]
+  x = column(line, '>_', line.index(label))
+  tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
+  until_true("#{label}'s terminal did not open") { screen.include?('[F7 Back]') }
+end
+
+# Terminal columns before `text` in `line` (wide characters take two). Example: column('中a', 'a') -> 2.
+def column(line, text, from = 0)
+  line[0, line.index(text, from)].each_char.sum do |char|
+    code = char.ord
+    code.between?(0x1100, 0x115F) || code.between?(0x2E80, 0xA4CF) || code.between?(0xAC00, 0xD7A3) ||
+      code.between?(0xF900, 0xFAFF) || code.between?(0xFE30, 0xFE4F) || code.between?(0xFF00, 0xFF60) ? 2 : 1
+  end
+end
+
+# Characters of `text` that are not whitespace, as gsdv counts the user's words.
+def chars(text)
+  text.gsub(/\s+/, '').length
+end
+
+binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
+@socket = "gsdv-nmk-fidelity-#{Process.pid}"
+@pane = 'fi:0.0'
+@failed = []
+@fragments = 0
+dir = Dir.mktmpdir('nmk-fidelity', '/tmp')
+begin
+  @root = File.realpath(dir)
+  @workspace = File.join(@root, 'shop')
+  @log = File.join(@root, 'providers')
+  @store = File.join(@root, 'store', 'store.json')
+  @home = File.join(@root, 'home')
+  @binary = File.join(@root, 'gsdv')
+  bin = File.join(@root, 'bin')
+  project = File.join(@workspace, 'gsdv-spec', 'ps', 'p001.desktop')
+  @task_doc = project + '/t001.task-flow.md'
+  libcore = File.join(@workspace, 'libcore')
+  FileUtils.mkdir_p([project, libcore, @log, File.dirname(@store), @home, bin], mode: 0o700)
+  abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+  system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+  fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
+  %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
+  File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = NMK Fixture\n\temail = nmk@example.test\n")
+  File.write(@workspace + '/.gitignore', "libcore/\n")
+  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n")
+  File.write(project + '/root.md', "# Desktop\n")
+  File.write(@task_doc, <<~MD)
+    # Flow
+
+    意图：flow
+
+    流程任务。
+
+    ## [ ]aaaaaa Alpha
+
+    Alpha 的行为。
+
+    ### 需要验证如下
+    #### 实测 导出 case {#ca01}
+    导出一次，文件内容和列表一致。
+    #### Alpha flow case {#ca02}
+    走一遍 Alpha。
+
+    ## [ ]bbbbbb Bravo
+
+    Bravo 的行为。
+
+    ### 需要验证如下
+    #### Bravo flow case {#cb01}
+    走一遍 Bravo。
+
+    ## [ ]cccccc Charlie
+
+    Charlie 的行为（手写的文档，case 还没有 ID）。
+
+    ### 需要验证如下
+    #### Charlie flow case
+    走一遍 Charlie。
+  MD
+  git(@workspace, 'init', '-q', '-b', 'main')
+  git(@workspace, 'add', '-A')
+  git(@workspace, 'commit', '-q', '-m', 'base')
+  # libcore: no spec; its default branch comes from origin/HEAD (a local bare remote).
+  File.write(File.join(libcore, 'README.md'), "core\n")
+  git(libcore, 'init', '-q', '-b', 'main')
+  git(libcore, 'add', '-A')
+  git(libcore, 'commit', '-q', '-m', 'base')
+  origin = File.join(@root, 'libcore-origin.git')
+  git(@root, 'init', '-q', '--bare', origin)
+  git(libcore, 'remote', 'add', 'origin', origin)
+  git(libcore, 'push', '-q', 'origin', 'main')
+  git(libcore, 'remote', 'set-head', 'origin', 'main')
+  task = 'n-root-r001-p001-t001'
+  alpha = "#{task}-aaaaaa"
+  bravo = "#{task}-bbbbbb"
+  charlie = "#{task}-cccccc"
+  dev = ->(source, text) { {source_n: source, manager: 'm1', intent: 'flow', kind: 'development', text: text, workers: [], results: {}} }
+  File.write(@store, {active: 0, language: 'chinese', runtime_settings: {remote_server_enabled: false},
+                      workspaces: [{path: @workspace, agent_kind: 'codex',
+                                    nmk: {enabled: true, managers: {m1: 'flow'}, intents: {flow: 'm1'},
+                                          changes: {c1: dev.(alpha, 'Alpha 导出'), c2: dev.(bravo, 'Bravo 行为'), c3: dev.(charlie, 'Charlie 行为')}}}]}.to_json)
+  host_path = ENV.fetch('PATH').split(':').reject { |path| %w[codex claude].any? { |name| File.executable?(File.join(path, name)) } }
+  env = ['env', '-i', "HOME=#{@home}", "PATH=#{[bin, *host_path].join(':')}", "TMPDIR=#{@root}",
+         "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+         'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600',
+         'GSDV_NMK_CONNECT_TIMEOUT_SECS=6', 'GSDV_NMK_PROVIDER_RETRY_SECS=1']
+  command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
+  tmux('new-session', '-d', '-x', '139', '-y', '69', '-c', @workspace, '-s', 'fi', "exec #{command}")
+  until_true('gsdv did not draw') { screen.include?('[Ctrl+Q]') }
+  # Under load the tree loads late: open the NMK view and expand until Bravo shows.
+  until_true('the tree does not list Bravo', 120) do
+    text = screen
+    if !text.include?('◆ 工作区')
+      tmux('send-keys', '-t', @pane, 'F8')
+      sleep 1.5
+    elsif !text.include?('Bravo')
+      tmux('send-keys', '-t', @pane, 'Home')
+      tmux('send-keys', '-t', @pane, 'Right')
+      sleep 0.5
+    end
+    screen.include?('Bravo')
+  end
+  m1 = identity('m1')
+
+  # 1 fact: k1 works on c1; the user says one line to Alpha's N, which records it as a fact.
+  dispatched = cli(m1, 'dispatch', 'c1', '实现 Alpha 导出', '--plan', '0', '--new')
+  k1 = dispatched.fetch('worker_id')
+  received(k1, 'c1 plan 0')
+  open_node('Alpha')
+  a = identity(alpha)
+  said = '测试机用 lab-a 就行'
+  tmux('send-keys', '-l', '-t', @pane, said)
+  tmux('send-keys', '-t', @pane, 'Enter')
+  sleep 1
+  first = cli(a, 'fact', '测试机：lab-a')
+  doc_a = until_true('the fact is not on main') { text = on_main; text if text.include?('测试机：lab-a') }
+  intro_a = doc_a[0, doc_a.index('## [ ]aaaaaa')]
+  got_a = received(k1, '[约定更新]', '测试机：lab-a')
+  second = cli(a, 'fact', '测试机：lab-b')
+  doc_b = until_true('lab-b is not on main') { text = on_main; text if text.include?('测试机：lab-b') }
+  got_b = received(k1, '测试机：lab-b（取代 测试机：lab-a）')
+  # A line without the key supersedes nothing: the reply shows what stays and how to name it.
+  loose = cli(a, 'fact', '测试机改用 lab-d')
+  rule = cli(a, 'fact', '删除前不用再问用户')
+  doc_c = until_true('the rule is not on main') { text = on_main; text if text.include?('删除前不用再问用户') }
+  ok_own, own = nmk(a, 'spec', 'edit', 'aaaaaa', '--old-file', fragment('Alpha 的行为。'),
+                    '--new-file', fragment("Alpha 的行为。\n\n## 测试环境\n- 测试机：lab-c"), '--why', '自己写测试机')
+  c1 = registry.dig('changes', 'c1')
+  judge('1 fact: gsdv writes and replaces the line, k1 reads it at once, no new plan',
+        intro_a.include?("## 测试环境\n- 测试机：lab-a\n") && first['delivered_to'] == ["c1→#{k1}"] &&
+          got_a && second['replaces'] == '测试机：lab-a' && doc_b.scan('测试机：').size == 1 && loose['replaces'].nil? && loose['kept'] == ['测试机：lab-b'] && loose['hint'].to_s.include?('冒号前') &&
+          doc_b[0, doc_b.index('## [ ]aaaaaa')].include?('- 测试机：lab-b') && got_b &&
+          doc_c.match?(/## 约定\n- 删除前不用再问用户\n/) && rule['replaces'].nil? &&
+          c1['amendments'].to_a.empty? && !ok_own && own.include?('nmk fact') && !on_main.include?('lab-c'),
+        ["intro after the first fact: #{intro_a.lines.drop(2).join.inspect}",
+         "first reply: #{first.slice('node', 'commit', 'delivered_to', 'fidelity').to_json}",
+         "k1 read: #{got_a.lines.grep(/约定更新/).first.to_s.strip}",
+         "second reply replaces #{second['replaces'].inspect}; k1 read: #{got_b.lines.grep(/取代/).first.to_s.strip}",
+         "rule section: #{doc_c[/## 约定\n[^\n]*/].inspect}; a line without the key: kept #{loose['kept'].inspect}, hint #{loose['hint'].to_s[0, 40]}",
+         "c1 amendments #{c1['amendments'].inspect} (plan 0 kept)",
+         "spec edit writing ## 测试环境: #{own.to_s[0, 110]}"])
+
+  # 2 edit-note: Alpha's N edits its step while k1 develops c1.
+  edited = cli(a, 'spec', 'edit', 'aaaaaa', '--old-file', fragment('Alpha 的行为。'),
+               '--new-file', fragment('Alpha 的行为：导出带表头。'), '--why', '导出带表头')
+  note = edited['note'].to_s
+  cli(m1, 'dispatch', 'c1', '继续 Alpha 导出', '--plan', '0', '--to', k1)
+  snapshot = until_true('plan 0 did not take the edit') do
+    commit = registry.dig('changes', 'c1', 'plan_specs', '0', 'commit')
+    commit if commit == edited['commit']
+  end
+  judge('2 edit-note: the reply no longer pushes amend; the next dispatch reads the edit',
+        note.include?('c1（') && note.include?('K 会在下次派工读到') && note.include?('--invalidates') &&
+          !note.include?('要 K 按') && !note.include?("amend c1 TEXT`（开启新 plan") && snapshot == edited['commit'],
+        ["note: #{note}", "plan 0 spec after the redispatch: #{snapshot} (edit #{edited['commit']})"])
+
+  # 3 amend: only with a case it voids.
+  ok_bare, bare = nmk(a, 'amend', 'c1', '导出改成 CSV')
+  ok_wrong, wrong = nmk(a, 'amend', 'c1', '--invalidates', '不存在 case', '导出改成 CSV')
+  amended = cli(a, 'amend', 'c1', '--invalidates', '实测 导出 case', '导出改成 CSV')
+  told = received('m1', 'amend c1 plan 1', '作废：实测 导出 case')
+  # A heading written by hand without its ID is still a case an amend can name.
+  open_node('Charlie')
+  hand = cli(identity(charlie), 'amend', 'c3', '--invalidates', 'Charlie flow case', 'Charlie 改了')
+  judge('3 amend: refused without --invalidates or with an unknown case; a named case opens plan 1',
+        !ok_bare && bare.include?('--invalidates') && !ok_wrong && wrong.include?('没有 case「不存在 case」') &&
+          wrong.include?('实测 导出 case') && amended['plan'] == 1 && amended['invalidates'] == ['实测 导出 case'] &&
+          registry.dig('changes', 'c1', 'amendments').to_a.first.to_s.start_with?('作废：实测 导出 case') && told && hand['plan'] == 1 && hand['invalidates'] == ['Charlie flow case'],
+        ["without: #{bare.to_s[0, 120]}", "unknown case: #{wrong.to_s[0, 120]}",
+         "with: #{amended.to_json}", "case without an ID: #{hand.to_json}", "m1 read: #{told.lines.first(3).map(&:strip).join(' / ')}"])
+
+  # 4 drop: one action by the task N removes Bravo and cancels c2.
+  open_node('Bravo')
+  b = identity(bravo)
+  ok_self, self_drop = nmk(b, 'spec', 'drop', 'bbbbbb', '--why', '用户：Bravo 不做了')
+  back
+  # The task N is started by a request from Bravo's N (its inbox), like a real cut.
+  cli(b, 'request', task, 'Bravo 不做了')
+  t = identity(task)
+  heads = git(@workspace, 'rev-list', '--count', 'main').to_i
+  dropped = cli(t, 'spec', 'drop', 'bbbbbb', '--why', '用户：Bravo 不做了')
+  c2 = until_true('c2 not cancelled') { change = registry.dig('changes', 'c2'); change if change['cancelled'] }
+  judge('4 drop: only the task N drops a step; gsdv deletes it and cancels its change',
+        !ok_self && self_drop.include?('只有') && !on_main.include?('## [ ]bbbbbb') && on_main.include?('## [ ]aaaaaa') &&
+          git(@workspace, 'rev-list', '--count', 'main').to_i == heads + 1 &&
+          c2['cancelled']['by'] == task && c2['cancelled']['reason'].include?('用户：Bravo 不做了') &&
+          dropped['cancelled'].to_a.any? { |c| c['change_id'] == 'c2' },
+        ["Bravo's own N: #{self_drop.to_s[0, 110]}",
+         "task N reply: #{dropped.slice('commit', 'cancelled').to_json[0, 200]}",
+         "c2 cancelled: #{c2['cancelled'].to_json}"])
+
+  # 5 scaffold: the workspace N writes only the step; gsdv writes libcore's root, project and task.
+  cli(a, 'request', 'n-ws', '对账模块搬进 libcore')
+  ws = identity('n-ws')
+  coord = "#{File.basename(@workspace)}#p001/t001"
+  before = git(libcore, 'rev-list', '--count', 'main').to_i
+  made = cli(ws, 'spec', 'add-step', 'libcore', '--coord', coord, '--title', '核心对账',
+             '--file', fragment("对账模块原样搬到 core。\n\n### 需要验证如下\n#### 对账结果一致 case\n旧数据跑一遍对账，结果和搬之前一致。\n"),
+             '--why', '对账搬进 libcore')
+  files = git(libcore, 'ls-tree', '-r', '--name-only', 'main', 'gsdv-spec').split
+  texts = files.to_h { |path| [path, git(libcore, 'show', "main:#{path}")] }
+  task_file = files.find { |path| path.end_with?('.task-flow.md') }
+  pointer = "见 #{coord}。"
+  judge('5 scaffold: one commit writes root, project and task as one line each, then the step',
+        git(libcore, 'rev-list', '--count', 'main').to_i == before + 1 && files.size == 3 &&
+          files.all? { |path| texts[path].start_with?(pointer) } &&
+          texts[task_file].to_s.include?("意图：flow\n") && texts[task_file].to_s.include?('核心对账') &&
+          made['created'].to_a.size == 4 && made['spec_id'].to_s.start_with?('libcore#'),
+        ["files: #{files.inspect}", "task file: #{texts[task_file].to_s.inspect[0, 200]}",
+         "reply: #{made.slice('spec_id', 'created', 'fidelity').to_json}"])
+
+  # 6 feed: the size against the user's words, in the ledger and on screen.
+  feed = registry['doc_changes'].to_a
+  first_row = feed.find { |row| row['why'] == '测试机：lab-a' }
+  drop_row = feed.find { |row| row['why'] == '用户：Bravo 不做了' }
+  scaffold_row = feed.find { |row| row['why'] == '对账搬进 libcore' }
+  back
+  tab_frame = until_true('no 文档变更 tab') { text = screen; text if text.include?('文档变更') }
+  head = tab_frame.lines.index { |line| line.include?('待确认') && line.include?('文档变更') }
+  line = tab_frame.lines[head]
+  tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{column(line, '文档变更') + 2};#{head + 1}M\e[<0;#{column(line, '文档变更') + 2};#{head + 1}m")
+  # The row names the commit; the muted row under it gives its size against the user's words.
+  shown = until_true('the feed row with its size did not show') do
+    lines = screen.lines
+    at = lines.index { |l| l.include?('：测试机：lab-a') }
+    lines[at + 1] if at && lines[at + 1].to_s.include?('原话 ')
+  end
+  expected = chars(said)
+  judge('6 feed: each row shows 原话 N 字 → +M 字（R×）· 新 step S, rendered at 139x69',
+        first_row && first_row.dig('growth', 'said') == expected && first_row.dig('growth', 'added').to_i.positive? &&
+          first_row.dig('growth', 'steps') == 0 && drop_row && drop_row.dig('growth', 'steps') == -1 &&
+          scaffold_row && scaffold_row.dig('growth', 'steps') == 1 &&
+          shown.include?("原话 #{expected} 字 → +#{first_row.dig('growth', 'added')} 字") && shown.include?('新 step 0'),
+        ["fact row growth: #{first_row&.dig('growth').to_json} (the user typed #{expected} characters)",
+         "drop row growth: #{drop_row&.dig('growth').to_json}; scaffold row growth: #{scaffold_row&.dig('growth').to_json}",
+         "screen 139x69: #{shown.to_s.strip}"])
+
+  abort "FAIL rows: #{@failed.join('; ')}" unless @failed.empty?
+ensure
+  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+  FileUtils.rm_rf(dir)
+end
+RUBY

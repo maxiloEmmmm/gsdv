@@ -50,9 +50,24 @@ impl WorkspaceRuntime {
         change_id: &str,
         reason: &str,
     ) -> Reply {
+        crate::nmk_cancel::check(&self.slots[index].data.nmk, actor, change_id, reason)?;
+        self.nmk_cancel_open(index, actor, change_id, reason)
+    }
+
+    /// Cancel `change_id` for `actor` once the caller checked it may ([`crate::nmk_cancel`]):
+    /// its source N's `cancel`, or gsdv after `actor` deleted its node (`spec drop`).
+    /// Example: n-task drops step st1sss -> c9 cancelled by n-task with "用户：store 不做了（文档里
+    /// 已删除）".
+    pub(super) fn nmk_cancel_open(
+        &mut self,
+        index: usize,
+        actor: &str,
+        change_id: &str,
+        reason: &str,
+    ) -> Reply {
         let path = self.slots[index].data.path.clone();
         let state = &self.slots[index].data.nmk;
-        crate::nmk_cancel::check(state, actor, change_id, reason)?;
+        crate::nmk_cancel::check_open(state, change_id, reason)?;
         let change = &state.changes[change_id];
         // The lane owns a squash in flight; it lands or is held, then the cancel may follow.
         let squashing = state.landing(change_id)
