@@ -23,9 +23,11 @@
 # cold      k1 `env use lab2`: gsdv deploys, the probe answers 503 at least once, gsdv probes again
 #           until it reports the build and only then releases k1 (released after the boot ended),
 #           no failure.
-# dead      k2 `env use lab3`: the probe never comes up; after the bound one failure (marked
-#           unready) goes to k2, who registered lab3, and a stall line「lab3 · svc did not come up
-#           after the deploy」 at once.
+# dead      k3 registers lab3, k2 `env use lab3`: the probe never comes up; after the bound one
+#           failure (marked unready) goes to k3, k2 keeps waiting, and a stall line「lab3 · svc did
+#           not come up after the deploy」 shows at once.
+# self      k4 registers lab5 (never up) and waits there itself: the failure releases k4's own
+#           wait with the failure text (it is the one to fix it), and lab5 is no stall.
 # fix       k1 registers lab4 with a probe that can never succeed: `env use lab4` says the probe
 #           fails now (probe_failing); k3 fixes it with `env set` while gsdv waits for readiness:
 #           the running deploy is superseded and redone with the new probe, k1 is released, no
@@ -58,7 +60,9 @@ FIXED = {
   accepted: {auto_accepted: true, landed: false, refused: true, says_accepted: true},
   cold: {waiting: true, probed_503: true, deployed: true, released_after_boot: true, failed: false,
          k1_told: true},
-  dead: {waiting: true, failed: true, unready: true, count: 1, k2_told: true, stall: true, tui_line: true},
+  dead: {waiting: true, failed: true, unready: true, count: 1, k3_told: true, k2_waits: true, stall: true,
+         tui_line: true},
+  self: {failed: true, released: true, use_dropped: true, stall: false},
   fix: {hint: true, superseded: true, deployed: true, failed: false, k1_told: true},
   provider: {retries: 3, stall: true, cleared: true},
 }.freeze
@@ -321,7 +325,7 @@ begin
   @binary = File.join(@root, 'gsdv')
   bin = File.join(@root, 'bin')
   FileUtils.mkdir_p([@workspace, @log, File.dirname(@store), @home, bin], mode: 0o700)
-  %w[lab1 lab2 lab3 lab4].each { |lab| FileUtils.mkdir_p(File.join(@root, lab)) }
+  %w[lab1 lab2 lab3 lab4 lab5].each { |lab| FileUtils.mkdir_p(File.join(@root, lab)) }
   abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
@@ -359,7 +363,7 @@ begin
   git(@svc, 'add', '-A')
   git(@svc, 'commit', '-q', '-m', 'fixture')
   main = git(@svc, 'rev-parse', 'HEAD')
-  %w[lab1 lab2 lab3 lab4].each { |lab| File.write(File.join(@root, lab, 'svc.rev'), "#{main}\n") }
+  %w[lab1 lab2 lab3 lab4 lab5].each { |lab| File.write(File.join(@root, lab, 'svc.rev'), "#{main}\n") }
 
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
@@ -463,24 +467,42 @@ begin
 
   # dead: lab3 never comes up.
   FileUtils.touch(File.join(@root, 'lab3', 'dead'))
-  cli(k['k2'], 'env', 'set', 'lab3', 'svc', '--deploy', "sh #{deploy_script('lab3', 0)} {rev}",
+  cli(k['k3'], 'env', 'set', 'lab3', 'svc', '--deploy', "sh #{deploy_script('lab3', 0)} {rev}",
       '--probe', probe_script('lab3'))
   commit_in('k2', 'c2', 'src/dead.rs' => "pub fn dead() {}\n")
-  k2_before = digests('k2').size
+  k3_before = digests('k3').size
   rows = journal.size
   use2 = cli(k['k2'], 'env', 'use', 'lab3')
   failed = maybe(40) { journal.drop(rows).find { |r| r['ev'] == 'env' && r['machine'] == 'lab3' && r['op'] == 'failed' } }
-  told = received('k2', '[部署失败]', 10, from: k2_before)
+  told = received('k3', '[部署失败]', 10, from: k3_before)
   stall = maybe(10) do
     journal.drop(rows).reverse.find do |r|
       r['ev'] == 'stall' && r['stalls'].to_a.any? { |s| s['cause'] == 'unready' && s['label'].to_s.start_with?('lab3') }
     end
   end
   judge(:dead, {waiting: use2['waiting'] == true, failed: !failed.nil?, unready: failed&.dig('unready') == true,
-                count: failed&.dig('count'), k2_told: told.to_s.include?('没有就绪'), stall: !stall.nil?,
+                count: failed&.dig('count'), k3_told: told.to_s.include?('没有就绪'),
+                k2_waits: registry.dig('envs', 'machines', 'lab3', 'uses').to_a.any? { |u| u['agent'] == 'k2' && !u['granted'] },
+                stall: !stall.nil?,
                 tui_line: !maybe(10) { screen.include?('lab3 · svc did not come up after the deploy') }.nil?},
         ["k2 env use lab3: #{use2.to_json}", "journal: #{failed.to_json}",
-         "k2: #{told.to_s.lines.first(2).join.strip}", "stall: #{stall&.dig('stalls').to_json}"])
+         "k3: #{told.to_s.lines.first(2).join.strip}", "stall: #{stall&.dig('stalls').to_json}"])
+
+  # self: k4 registers lab5, which never comes up, and waits there itself.
+  k['k4'] = live('k4')
+  FileUtils.touch(File.join(@root, 'lab5', 'dead'))
+  cli(k['k4'], 'env', 'set', 'lab5', 'svc', '--deploy', "sh #{deploy_script('lab5', 0)} {rev}",
+      '--probe', probe_script('lab5'))
+  k4_before = digests('k4').size
+  rows = journal.size
+  cli(k['k4'], 'env', 'use', 'lab5')
+  failed = maybe(40) { journal.drop(rows).find { |r| r['ev'] == 'env' && r['machine'] == 'lab5' && r['op'] == 'failed' } }
+  released = received('k4', 'gsdv released the hold', 15, from: k4_before)
+  sleep 1
+  judge(:self, {failed: !failed.nil?, released: released.to_s.include?('没有就绪'),
+                use_dropped: registry.dig('envs', 'machines', 'lab5', 'uses').to_a.none? { |u| u['agent'] == 'k4' },
+                stall: journal.drop(rows).any? { |r| r['ev'] == 'stall' && r['stalls'].to_a.any? { |s| s['label'].to_s.start_with?('lab5') } }},
+        ["journal: #{failed.to_json}", "k4: #{released.to_s.lines.first(2).join.strip}"])
 
   # fix: a wrong probe on lab4, fixed (by k3, while k1 waits) while gsdv waits for it.
   k['k1'] = live('k1')

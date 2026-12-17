@@ -734,7 +734,8 @@ impl WorkspaceRuntime {
 
     /// Apply a finished deploy: release every K whose candidate the build now holds; tell a K
     /// using the machine whose candidate it no longer holds; send a failure to the K that last
-    /// registered the component's commands. Then the next deploy, if Ks still wait.
+    /// registered the component's commands (releasing its own wait there, if it waits: it is the
+    /// one to fix them). Then the next deploy, if Ks still wait.
     pub(super) fn nmk_env_deployed(&mut self, done: DeployDone) {
         let DeployDone {
             path,
@@ -905,6 +906,27 @@ impl WorkspaceRuntime {
                     ),
                     None => format!("[部署失败] gsdv 没能为 {machine} 准备构建：{error}"),
                 };
+                // The fixer itself waiting there would wait for its own fix: its wait ends with
+                // the failure (it fixes, then `env use` again); other waiters stay, and the next
+                // `env set` (or `env use`) retries for them.
+                let m = self.slots[index]
+                    .data
+                    .nmk
+                    .envs
+                    .machines
+                    .get_mut(&machine)
+                    .expect("machine");
+                let own_wait = m
+                    .uses
+                    .iter()
+                    .position(|used| used.agent == owner && !used.granted);
+                if let Some(at) = own_wait {
+                    m.uses.remove(at);
+                    let why =
+                        format!("{text}\n你自己也在等 {machine}：修好后再 `env use {machine}`");
+                    self.nmk_release_env(index, &machine, &owner, &why);
+                    return;
+                }
                 let state = &self.slots[index].data.nmk;
                 let scope = state.active_assignment(&owner).and_then(|change| {
                     Some((change.to_owned(), state.changes.get(change)?.plan_round()))
@@ -915,7 +937,6 @@ impl WorkspaceRuntime {
                     None,
                     MailEntry::new(scope.as_ref().map(|(c, p)| (c.as_str(), *p)), text),
                 );
-                // Waiters stay: the next `env set` (or `env use`) retries.
                 return;
             }
         }
