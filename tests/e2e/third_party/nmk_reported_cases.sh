@@ -17,7 +17,7 @@
 #    按分支上的文档写 nw09 被拒「没有 case」；按规格分支写 rf03 过了 case 检查，再被分支检查以改了需求文档拒绝。
 # 3. 没有验证段的 step：N 的 `submit development` 被拒（不变）。
 # 4. result 的身份是文字加 case 声明：c4 的 --cmd 等一个文件被删（停在运行中）时，同样的文字与声明是 duplicate，
-#    换了声明被拒（still running）；自动验收之后同样的 result 是 duplicate，换了声明被拒，不再开 verify。
+#    换了声明被拒（still running）；自动验收之后的 result（同样的或换了声明）都被拒（已验收），不再开 verify。
 # 5. --cmd 失败：c2 的 bk01 退出 1 -> 不记交付，k2 收到是哪条 case、什么命令、退出状态，verify_failures 记一次；
 #    k2 补上文件再交付 -> 通过，自动验收并合入，合入后 verify_failures 清空。
 # 6. 没有代码的交付（分支相对目标分支没有差异）：c5 用 --note -> recorded empty，交 M 读 diff（manager_review），
@@ -50,7 +50,7 @@ FIXED = {
   p3: {submit_refused: true,
        submit_error: 'gsdv nmk: step apdc01 has no committed verification cases; add them with spec edit'},
   p4: {verify: 'running', running_same: 'duplicate', running_changed: 'refused: still running',
-       accepted_same: 'duplicate', accepted_changed_refused: true, no_new_verify: true},
+       accepted_same: 'refused: settled', accepted_changed_refused: true, no_new_verify: true},
   p5: {verify: 'running', verdict: 'failed', case: 'bk01', k2_told: true, recorded: false, failures: 1,
        again: 'running', again_verdict: 'passed', auto_accept: true, landed: true, failures_after: 0},
   p6: {note_recorded: 'empty', note_review: true, m1_told: true, note_auto_accept: false, m1_accepted: true,
@@ -309,7 +309,7 @@ end
 
 # 一次 result 的回复归类：duplicate、verify running、recorded 或被拒的原因。示例：answer(nmk(k, …)) -> "duplicate"。
 def answer((ok, out))
-  return "refused: #{out.include?('still running') ? 'still running' : out.strip}" unless ok
+  return "refused: #{out.include?('still running') ? 'still running' : out.include?('已验收') ? 'settled' : out.strip}" unless ok
   return 'duplicate' if out['duplicate']
   out['verify'] || out['recorded'] || out.to_json
 end
