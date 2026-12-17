@@ -20,11 +20,11 @@ Agents 与 N:M:K 只是两种视图。每个工作区的 NMK 运行时（台账�
 
 - **默认自治，事后 diff**：N 的每条命令立即生效，与用户是否在场无关；用户通过文档变更流与进度纠偏，只回答 N 用 `ask-user` 提的问题：产品问题，和文档没定的架构级决定（见「角色分工」的设计确认）。N 提交变更：开发变更绑定该 step 和已提交的验证用例。N 用 `spec edit` 改自己的节点，用 `spec add-step` 新建同一 task 的 step，每次规格写入都带 `--why`（一行人话，≤120 字）。gsdv 分配 case ID，并在用例变更时取消旧勾选。spec 命令的回复要等工作流加载含有这次提交才返回（按该仓库装入的规格分支头判定，不数加载次数；新建节点还要等节点出现），所以紧接着的 `amend` 取到的 plan 规格快照一定含新规格，紧接着的 `add-step` / `handoff` 也找得到新节点。
 - M 为开发变更选一个 K。派工从变更的目标分支切出变更分支（见「多仓库」的分支名）。改派会把同一分支交给目标 K。K 在分支里正常提交，交付时 gsdv 校验分支和提交内容。
-- **交付与验证**：development 的 `result` 给 step 的每条 case 各写一次 `--case ID`（也可写 `STEP/ID` 或完整标题），后面跟三种证明之一：`--cmd "CMD"`（gsdv 在「目标分支 + 分支压成一个提交」的检出里跑 `sh -c CMD`，环境去掉 `GSDV_*` / `NMK_*` / `CODEX_*`，只加 `env set` 登记的机器变量，退出码 0 才算过）、`--on MACHINE --evidence FILE...`（证据取自测试机，部署的构建必须包含这次改动，见「测试环境」）、`--note TEXT`（只靠读代码确认，M 合入前读 diff）。缺 case、写了不存在的 case 或同一条写两次都被拒。唯一的判定是通过：没做到就接着做，环境没好用 `env need`，卡在别人那里用 `depend` / `ask`，都不交付。有 `--cmd` 时 gsdv 先把运行记进台账（`change.verify`），立即回复 `verify: running`，后台跑完通过才记录 result 并送验，不过作为 digest 回到 K（「case X 的 --cmd 没有通过：…」）；gsdv 自己跑不起来时重试两次，第三次暂停 NMK。没有 `--cmd` 时当场记录（回复 `recorded`）。重启后台账里的运行重新排队；同一 result 重发按重复处理，运行在途时重交被拒。`gsdv nmk run` 已删除。K 用 `depend FIX --change CHANGE --plan PLAN` 声明要等的变更或决策（阻塞项的 `waits_for` 记着 FIX；再 `depend` 另一个目标加进同一条；全部合入或定下时 gsdv 自动放行一次，journal `auto_continue`）。
+- **交付与验证**：development 的 `result` 给 step 的每条 case 各写一次 `--case ID`（也可写 `STEP/ID` 或完整标题），后面跟三种证明之一：`--cmd "CMD"`（gsdv 在「目标分支 + 分支压成一个提交」的检出里跑 `sh -c CMD`，环境去掉 `GSDV_*` / `NMK_*` / `CODEX_*`，只加 `env set` 登记的机器变量，退出码 0 才算过）、`--on MACHINE --evidence FILE...`（证据取自测试机，部署的构建必须包含这次改动，见「测试环境」）、`--note TEXT`（只靠读代码确认，M 合入前读 diff）。缺 case、写了不存在的 case 或同一条写两次都被拒。唯一的判定是通过：没做到就接着做，机器上不是自己的构建就 `env use`，卡在别人那里用 `depend` / `ask`，都不交付。有 `--cmd` 时 gsdv 先把运行记进台账（`change.verify`），立即回复 `verify: running`，后台跑完通过才记录 result 并送验，不过作为 digest 回到 K（「case X 的 --cmd 没有通过：…」）；gsdv 自己跑不起来时重试两次，第三次暂停 NMK。没有 `--cmd` 时当场记录（回复 `recorded`）。重启后台账里的运行重新排队；同一 result 重发按重复处理，运行在途时重交被拒。`gsdv nmk run` 已删除。K 用 `depend FIX --change CHANGE --plan PLAN` 声明要等的变更或决策（阻塞项的 `waits_for` 记着 FIX；再 `depend` 另一个目标加进同一条；全部合入或定下时 gsdv 自动放行一次，journal `auto_continue`）。
 - **自动验收**：开发交付的每个 K 都在本 plan 给每条 case 交了证明（台账 `delivery.verified`），且没有冲突时，gsdv 在生成验收轮次的同一刻替来源 N 验收（journal `auto_accept`），N 的信箱只得到一行「[自动验收] cN 第 R 轮…」（ledger `news`，送达即删）。gsdv 只确定判断三件事：证据是否取自包含这次改动的构建、`--cmd` 的退出码、diff 改了哪些路径；所以两类交付先由变更的 M 读 diff（journal `manager_review`，M 收到「[看 diff] cN 第 R 轮 …」）：改动全在非产品路径（`tests/**`、`*_test.*`、`test_*.*`、`*.test.*`、`*.spec.*`、`e2e/`、`gsdv-spec/`、`docs/`、根 `Makefile`），或有 `--note` 的 case。M 答 `accept cN R` 或 `return cN R "原因"`（原因原样转给 K，派回同一个 K）；这一轮 N 的 `accept` / `return` 被拒（「This round is decided by m1 after reading the diff」）。其余交付（smoke / research、冲突、没有验证结论的旧交付）进 N 的信箱，由 N 对照文档 `accept` / `return`，文档无法判定时才 `ask-user`。用户永远不会被问「通过还是退回」。验收通过后，变更进合入队列：压成一个提交，目标分支就是规格分支时勾选提交叠在它上面、一次推进，否则勾选另起一个提交进规格分支。候选树与 `--cmd` 通过时的树不同、且差异不只在其他 step 的文档里时，先在候选上复跑 `--cmd` case（journal `verify` 的 `purpose: land`）；没有 `--cmd` case 的交付直接合入。step 文档本身有未提交改动时只合代码，勾选延后到下一次合入、继续或启动时补。连续三次 `--cmd` 失败（交付和合入复跑一起算，只在合入或撤回时清零）唤醒 M。
 - 合入队列严格按验收顺序：队首在复跑 `--cmd` 时后面的等它；被挡住的变更（阻塞项）跳过，不挡后面的。
-- **阻塞项**：gsdv 不理解阻塞原因，只记「哪个变更的哪个动作、原因文本、解除后重做的动作」。来源：合入被检出了目标分支的工作树（仓库目录或其他工作树）里的未提交改动挡住、前置未完成、worktree 无法在变更的仓库建立（没有目标分支等）、M 的 `block`、K 的 `depend`。测试机不是阻塞项来源：K 用 `env need` 等（见「测试环境」）。不等目标的阻塞项进该变更来源 N 的**信箱**（不是用户的列表），画布上被挡的 step 和它所在的 task 显示阻塞，进度视图里该变更显示「受阻：原因」。N 在原因消失后 `continue CHANGE`，gsdv 把该变更上所有不等目标的阻塞项各重做一次（journal `continue`）；仍被挡就保留并更新原因，成功就消失。原因只有用户能消除时（用户仓库目录里的未提交改动、要插的设备）N `ask-user`，答复后再 `continue`。gsdv 只在与阻塞项结构上绑定的事件发生时自己重做一次（journal `auto_continue`）：`depend` 记下的变更合入；变更所在部分的前置完成（被前置挡住的合入）。M 的 `block` 二选一：`--wait ID`（可重复，未合入的变更或待答决策）与 `depend` 一样等全部目标；`--user`（只有用户能亲手做的事）由 gsdv 记成一个问给该变更来源 N 的用户问题（`NmkDecisionKind::User`，`manager` 为该 M），阻塞项等这个问题的答复：它出现在用户的问题列表里，N 答复（`answer`）后自动放行并把答复带给 M 和 K。两者都没有、目标已合入或已定、目标是 K 号都被拒，不存。再 `block` 同一份工作整体替换。`waits_for` 记着给它的全部目标，阻塞项在时不缩短；哪些已完成按台账算（变更已合入、决策已答复或撤回）。每次合入或决策定下都检查：还有没完成的只刷新（journal `wait_done`，不通知任何人，标签「等 c11、c13 合入（还剩 c13）：原因」）；全部完成时自动放行，放行通知带上其间定下的决策答复（O-58 的答复在答复发出时记入 plan）。等待中的阻塞项不在 N 的信箱里、不触发 N 准备启动，K 卡片、画布与进度视图照常显示。原因只给人看，gsdv 不检测原因、不轮询。旧台账里 `user: true` 的阻塞项按普通阻塞项进 N 的信箱。
-- **等待（三类事项共用）**：N 的信箱里只放 N 现在能处理的事。会「等别的东西」的事项有三类，共用同一套目标（`WaitTarget`：未合入的变更、待答决策、K 对测试机的使用 `Env {machine, agent}`）与同一条完成规则（变更已合入、决策已答复或撤回、机器的使用已放行或已撤销，按台账算）：① M / K 被挡的工作（`block --wait`、`depend`、K 在 `env need` 后等维护方部署）；② gsdv 自己的阻塞项（合入、未就绪）：M 用 `block CHANGE --hold land|ready[:K] --wait ID...` 挂上目标（不写 REASON，原因仍是 gsdv 的；再挂整体替换），全部完成时 gsdv 把被挡的动作重做一次（与 N 的 `continue` 相同），仍被挡就清掉等待、带新原因回到 N 的信箱并通知 N（「c2 已完成，gsdv 重做了一次，仍被挡…」），标签「c12 合入等 c2 合入：<原因首行>」；重做未完时重启，gsdv 恢复后照样重做；③ N 的待决问题：被问的 N 用 `depend ID... --decision dX` 挂上目标（只有 dX 指向的 N 可以；同样校验，不能等自己、等已完成的；再挂整体替换；常见用法：N 把 M 的问题转成 `ask-user`，再 `depend <用户问题> --decision dX`），等待期间 dX 不在 N 的信箱、不触发准备启动，`show` 的 `pending_decisions` 里带 `waiting`（「d40 等 d46 答复」）与 `waits_for`；全部完成时 dX 回到信箱，N 收到一次带结果（各决策的答复、已合入的变更）的消息（问题原文加「[等待结束]」，在线投递与补发同一文本），没在跑时 gsdv 为它准备启动。等待中的事项都不在信箱里；完成一项只刷新（journal `wait_done`）。**单一所有者**：阻塞项还有没完成的目标时只由等待放行或重做，前置完成的重做（前置挡住的合入重试）都跳过它。**一张等待图、一个环检查**：任何挂目标的写法（`block --wait`、`depend`、`block --hold`、`depend --decision`）都在三类事项共同的等待图上找环（决策指向它的 N 挂的目标；变更指向它上面每条阻塞项的目标，工作和 gsdv 的都算，因为被挡着的变更合不进去），会回到被挂的事项就拒绝并写出环，例如「d2 → c7 → d1 → d2 would wait in a circle」。
+- **阻塞项**：gsdv 不理解阻塞原因，只记「哪个变更的哪个动作、原因文本、解除后重做的动作」。来源：合入被检出了目标分支的工作树（仓库目录或其他工作树）里的未提交改动挡住、前置未完成、worktree 无法在变更的仓库建立（没有目标分支等）、M 的 `block`、K 的 `depend`。测试机不是阻塞项来源：K 用 `env use` 等 gsdv 部署（见「测试环境」）。不等目标的阻塞项进该变更来源 N 的**信箱**（不是用户的列表），画布上被挡的 step 和它所在的 task 显示阻塞，进度视图里该变更显示「受阻：原因」。N 在原因消失后 `continue CHANGE`，gsdv 把该变更上所有不等目标的阻塞项各重做一次（journal `continue`）；仍被挡就保留并更新原因，成功就消失。原因只有用户能消除时（用户仓库目录里的未提交改动、要插的设备）N `ask-user`，答复后再 `continue`。gsdv 只在与阻塞项结构上绑定的事件发生时自己重做一次（journal `auto_continue`）：`depend` 记下的变更合入；变更所在部分的前置完成（被前置挡住的合入）。M 的 `block` 二选一：`--wait ID`（可重复，未合入的变更或待答决策）与 `depend` 一样等全部目标；`--user`（只有用户能亲手做的事）由 gsdv 记成一个问给该变更来源 N 的用户问题（`NmkDecisionKind::User`，`manager` 为该 M），阻塞项等这个问题的答复：它出现在用户的问题列表里，N 答复（`answer`）后自动放行并把答复带给 M 和 K。两者都没有、目标已合入或已定、目标是 K 号都被拒，不存。再 `block` 同一份工作整体替换。`waits_for` 记着给它的全部目标，阻塞项在时不缩短；哪些已完成按台账算（变更已合入、决策已答复或撤回）。每次合入或决策定下都检查：还有没完成的只刷新（journal `wait_done`，不通知任何人，标签「等 c11、c13 合入（还剩 c13）：原因」）；全部完成时自动放行，放行通知带上其间定下的决策答复（O-58 的答复在答复发出时记入 plan）。等待中的阻塞项不在 N 的信箱里、不触发 N 准备启动，K 卡片、画布与进度视图照常显示。原因只给人看，gsdv 不检测原因、不轮询。旧台账里 `user: true` 的阻塞项按普通阻塞项进 N 的信箱。
+- **等待（三类事项共用）**：N 的信箱里只放 N 现在能处理的事。会「等别的东西」的事项有三类，共用同一套目标（`WaitTarget`：未合入的变更、待答决策、K 对测试机的使用 `Env {machine, agent}`）与同一条完成规则（变更已合入、决策已答复或撤回、机器的使用已放行或已撤销，按台账算）：① M / K 被挡的工作（`block --wait`、`depend`、K 在 `env use` 后等 gsdv 部署）；② gsdv 自己的阻塞项（合入、未就绪）：M 用 `block CHANGE --hold land|ready[:K] --wait ID...` 挂上目标（不写 REASON，原因仍是 gsdv 的；再挂整体替换），全部完成时 gsdv 把被挡的动作重做一次（与 N 的 `continue` 相同），仍被挡就清掉等待、带新原因回到 N 的信箱并通知 N（「c2 已完成，gsdv 重做了一次，仍被挡…」），标签「c12 合入等 c2 合入：<原因首行>」；重做未完时重启，gsdv 恢复后照样重做；③ N 的待决问题：被问的 N 用 `depend ID... --decision dX` 挂上目标（只有 dX 指向的 N 可以；同样校验，不能等自己、等已完成的；再挂整体替换；常见用法：N 把 M 的问题转成 `ask-user`，再 `depend <用户问题> --decision dX`），等待期间 dX 不在 N 的信箱、不触发准备启动，`show` 的 `pending_decisions` 里带 `waiting`（「d40 等 d46 答复」）与 `waits_for`；全部完成时 dX 回到信箱，N 收到一次带结果（各决策的答复、已合入的变更）的消息（问题原文加「[等待结束]」，在线投递与补发同一文本），没在跑时 gsdv 为它准备启动。等待中的事项都不在信箱里；完成一项只刷新（journal `wait_done`）。**单一所有者**：阻塞项还有没完成的目标时只由等待放行或重做，前置完成的重做（前置挡住的合入重试）都跳过它。**一张等待图、一个环检查**：任何挂目标的写法（`block --wait`、`depend`、`block --hold`、`depend --decision`）都在三类事项共同的等待图上找环（决策指向它的 N 挂的目标；变更指向它上面每条阻塞项的目标，工作和 gsdv 的都算，因为被挡着的变更合不进去），会回到被挂的事项就拒绝并写出环，例如「d2 → c7 → d1 → d2 would wait in a circle」。
 - **取消**：`cancel CHANGE REASON` 只由变更的来源 N（step 的 N）发出，立即生效；已合入、已取消的被拒，K / M / 别的 N 被拒。变更进入终态 `cancelled`（`reason`、`at`、`by`；唯一写者 `nmk_cancel::apply`）：不合入、不删除，分支、提交和历史保留，step 不勾选、规格不动，之后可以重新提交。`NmkChange::open()`（既没验收也没取消）是「开放」的唯一定义，派工、队列、画像、试用树、恢复与 overview 都由它推出。台账同时清掉：它的阻塞项、`--cmd` 运行、它对测试机的使用、待验收轮次（superseded）、合入队列、M 的 await、在做它的 K 的活动标记，它的待决问题以「cN 已取消」撤回（撤回照常投给被问的 N）。随后 gsdv：在做它且在跑的 K 收到「cN 已取消：<原因>，停止这项工作」，有下一项就照常交接（树切换、wip 留在 cN 的分支、进程不结束），没有就经删除路径释放它的树（进程随之停下）并离开 worktree 排队；等 cN 的阻塞项与决策按已完成放行（说明「cN 已取消：<原因>」），再放行等它那些决策的；试用树重建；M 收到一条 `[NMK cancel]` 列出处理结果。正在被 squash 的合入不能取消（稍后重试）。台账事件 `change_cancelled`。
 - 仓库不定时探测：启动、N 的一轮结束、N 的 `continue` 时看一次各车道分支头和有在途工作的仓库目录的未提交路径（用于提示和让试用树跟上用户的提交）。仓库目录在哪个分支上都不暂停 NMK。
 
@@ -70,7 +70,7 @@ Codex Provider 在单个节点的右键菜单中设置。留空时依次继承�
 
   需求文档只写结论：当前的行为、边界、约束、验收标准和已定结论。变更号、轮次、执行者、证据和拍板经过不进文档：它们已在台账（`events.jsonl`）和 git 里，给用户看的验证结果在 N 的对话里展示。step 的勾选由 gsdv 在合入时完成，修订需求时直接改规定本身。
 - **M**：为每个 development 变更挑 K（`dispatch --to K` 或 `--new`，依据 gsdv 附上的 K 画像）、裁决跨 K 接口、按文档回答 K 的问题；只把产品问题（改变文档已定的东西）和文档没定的架构级决定 `escalate` 给 N，不批准架构级设计。
-- **K**：在自己变更的分支上开发和测试，`result` 交付时给每条 case 写明证明（`--cmd` / `--on` / `--note`），测试机用 `env` 命令申请、部署和登记；环境与测试细节全归 K；问题都用 `ask` 问 M（K 直接问 N 的 `ask-n` 已删除）。
+- **K**：在自己变更的分支上开发和测试，`result` 交付时给每条 case 写明证明（`--cmd` / `--on` / `--note`），测试机登记一次部署与探测命令，验之前 `env use`；环境与测试细节全归 K；问题都用 `ask` 问 M（K 直接问 N 的 `ask-n` 已删除）。
 
 **设计确认**（全局规则「非简单后端改动先给精炼伪代码、由用户确认」在 NMK 里的落地，skill 的「设计确认」一节）：
 
@@ -118,7 +118,7 @@ gsdv 启动、用户还没打开的 N，每条 digest 都以 `[NMK prepare]` 开
 | 谁 | 会唤醒 | 不会唤醒 |
 |---|---|---|
 | M | N 提交 development（画像算好后与提交消息一起投递）、amend、没有验证结论或有冲突的结果、「[看 diff]」轮次、`await` 的结果、K 的 `ask`、连续 3 次 `--cmd` 失败、前置变更落地、熔断、提交失败 | smoke/research 提交、自动验收的结果、退回、K 之间 `tell`、`progress`、验收通过、N 轮次结束时共享目录的改动（只在下一条 digest 里点名） |
-| K | 派工（活动的那个；排队的在上一个交付后才送达）、`tell`、答复、冲突退回、测试机放行、「[部署请求]」、重新部署后自己的使用不再满足 | 其他 K 的工作 |
+| K | 派工（活动的那个；排队的在上一个交付后才送达）、`tell`、答复、冲突退回、测试机放行、「[部署失败]」（自己登记的命令）、重新部署后不再含自己的改动 | 其他 K 的工作 |
 | N | 信箱事项：没被自动验收的交付、待决问题（含 M 的问题与缺陷报告、request）、问题撤回、阻塞项、等意图的变更、交接（不在跑时按准备启动的规则，见上） | 自动验收、`start-steps` 结果等新闻（随下一条 digest 送达） |
 
 ## 确定性调度
@@ -186,15 +186,14 @@ NMK 只看提交：用户没提交的东西对 K、`--cmd` 和试用树都不存
 
 ## 测试环境
 
-台账 `envs` 记下每台测试机（文档 `## 测试环境` 写的机器，或 K 临时起的名字，如 `lab1`、`.69`）上部署的组件、`--cmd` 用的机器变量和谁在用（`nmk_env`）。机器上部署了什么从不取 K 的话：每个组件带维护方登记的只读探测命令，gsdv 每次查看机器时当场运行（默认 10 秒超时）。`env [MACHINE]` 任何角色可读，其余只给 K：
+台账 `envs` 记下每台测试机（文档 `## 测试环境` 写的机器，或 K 临时起的名字，如 `lab1`、`.69`）上登记的组件、`--cmd` 和部署用的机器变量、谁在用或在等、正在跑或失败了的部署（`nmk_env`）。机器归 gsdv：K 只写命令，协调、排队、部署、等待和状态都是 gsdv 的确定性流程。机器上部署了什么从不取 K 的话，每次都当场运行登记的只读探测（默认 10 秒超时）。`env [MACHINE]` 任何角色可读，其余只给 K：
 
-- **`env set MACHINE COMPONENT@REV --probe CMD`**：登记一次部署（组件来自该 K 变更的仓库）。探测打印部署的提交号，带未提交修改的构建加 `-dirty`；gsdv 当场运行，看到的与 REV 不符、或是 dirty 构建，就拒绝。`env set MACHINE KEY=VALUE` 登记 `--cmd` 用的变量。
-- **维护方**：每个组件一个，就是第一个 `env set` 它的 K，之后别人的部署请求都发给它；别的 K 对它维护的组件 `env set` 被拒。维护方不再做事（没有活动派工、停放、熔断，或等待中没有 worktree）时组件空出来，下一个 `env set` 它的 K 接手。
-- **`env need MACHINE [COMPONENT⊇REV]... [--alone]`**：为当前派工使用机器，REV 是 `HEAD`（自己的分支）或提交；默认共享，`--alone` 独占（重启、改全局配置），按请求顺序放行。构建已包含就当场可用；别人维护且不包含时，部署请求（「[部署请求]」）交给维护方，请求方挂上等 `WaitTarget::Env` 的阻塞项后结束本轮，等待期间它的 worktree 可以让给别的 K，探测到包含时 gsdv 放行它；没有维护方或维护方不在做事时请求方自己部署再 `env set`。`env release` 或交付 `result` 时释放，工作结束的使用自动清掉。
-- **包含按内容判断**（`nmk_patch`）：变更的产品补丁（`merge-base(主干, 头)..头`，去掉非产品路径）能在部署的源码上反向应用就算包含，不看 git 祖先：squash 和联合候选都不是分支的后代。
-- **`--on` 交付**：机器上必须有该变更仓库的组件（否则被拒并写明怎么登记），gsdv 当场探测，构建包含改动才记下证明（机器、各组件的提交、证据文件）；dirty 构建被拒；不包含时被拒并写明下一步，如「case X：lab1 上的 svc 是 283ba1b2，缺 3 个文件的改动（storage/paths.rs 等）：`env need lab1 svc⊇HEAD`」。
-- **重新部署**：维护方 `env set` 新构建后，gsdv 只通知原来满足、现在不再满足的那些使用（journal `env` `op: set` 的 `affected`）。
-- **进度**页签每台机器一行，如「lab1 · svc 3f2a1b4 · 已就绪 · k5、k7 在用」「lab1 · svc 3f2a1b4 · 准备中 by k9 · 已 12 分钟 · 挡住 2 个」「lab1 · svc 3f2a1b4 · k3 独占 · 已 2 分钟 · 挡住 1 个」；有人在等时标警示色。
+- **`env set MACHINE COMPONENT --deploy CMD --probe CMD [KEY=VALUE]...`**：登记一次组件（属于该 K 变更的仓库）。部署命令在 gsdv 自己的构建检出里运行（`<store>/nmk/<ws>/deploys/<repo-key>/<机器>`，引用 `refs/nmk/deploy/<机器>`），`{rev}` 是构建的提交；探测命令只读，打印部署的提交，带未提交修改的构建加 `-dirty`。任何 K 都可以登记或改，后写的为准，journal `env` `op: set` 记下是谁。`env set MACHINE KEY=VALUE` 只登记变量。登记时有 K 在等，就为它们重试部署。
+- **`env use MACHINE`**：要在机器上验之前。gsdv 探测，构建已包含候选就当场放行；否则这个 K 挂上等 `WaitTarget::Env` 的阻塞项后结束本轮（等待期间一轮结束就让出 worktree），机器的租约（同一时间一个部署，按请求先后）开始部署：目标分支合入等这台机器的每个分支、再合入正在用它的分支（同仓库、同目标分支），合不上就只用发起者自己的分支；跑登记的部署命令，再探测，确认是这个提交且不 dirty，然后对每个使用做包含判断：包含的放行（「lab1 已部署 <rev>（含你的改动），可以在上面验证」），原来在用、现在不包含的单独通知它，合进去了却仍不包含的放行并说明原因。交付、停放、取消、amend 后使用自动清掉，没有 K 侧的释放命令。
+- **部署失败**：部署命令或探测失败时，失败输出发给最后登记这个组件命令的 K（「[部署失败]」），等待者继续等；改好命令再 `env set` 即重试。连续两次失败且有人在等，进度和待确认里多一条停滞行「lab1 · svc 部署连续失败 · 挡住 N 项变更」（`nmk_stall` 的 `deploy` 原因）。
+- **包含按内容判断**（`nmk_patch`）：变更的产品补丁（`merge-base(主干, 头)..头`，去掉非产品路径）加上 step 前置变更合入时的补丁，依次（新的在前）能在部署的源码上反向应用就算包含，不看 git 祖先：squash 和合并构建都不是分支的后代。
+- **`--on` 交付**：机器上必须有该变更仓库的组件（否则被拒并写明怎么登记），gsdv 当场探测，构建包含改动才记下证明（机器、各组件的提交、证据文件）；dirty 或不包含时被拒，原话是「lab1 上是 <rev>，不含你的改动：先 `env use lab1`，部署好后在上面重新验证，再 result」。
+- **进度**页签每台机器一行，如「lab1 · svc 3f2a1b4 · 已就绪 · k5、k7 在用」「lab1 · svc 3f2a1b4 · 部署中 · 已 2 分钟 · 挡住 2 个」「lab1 · svc 3f2a1b4 · 部署失败（svc）· 已 5 分钟 · 挡住 1 个」；有人在等时标警示色。
 
 ## 字节精确
 
@@ -278,10 +277,9 @@ NMK 的检出、合并、提交和推进主干只搬运用户的字节，结果�
 | — | `await CHANGE` | M 登记后结束本轮，结果到达时唤醒 |
 | `result … [--plan]`；`result … --case NAME=passed\|failed` | `result CHANGE TEXT --plan P (--case ID (--cmd CMD \| --on MACHINE --evidence FILE... \| --note TEXT))...` | step 的每条 case 一次，唯一判定是通过；见「v2 主流程」的交付与验证 |
 | `run CHANGE --plan P` | — | 验证 v2 删除（被拒并说明）：K 在自己的 worktree 里测，交付时用 `--cmd` |
-| — | `env [MACHINE]` | 任何角色：机器、部署的组件与提交、维护方、谁在用 |
-| — | `env need MACHINE [COMPONENT⊇REV]... [--alone]` | K：为当前派工使用机器；不包含时部署请求交给维护方，自己等放行 |
-| — | `env set MACHINE [COMPONENT@REV --probe CMD] [KEY=VALUE]...` | K：登记部署与只读探测（gsdv 当场探测，不符被拒）或机器变量 |
-| — | `env release MACHINE` | K：不再使用机器（交付时自动） |
+| — | `env [MACHINE]` | 任何角色：机器、登记的组件与命令、部署的提交、谁在用或在等、部署状态 |
+| — | `env set MACHINE COMPONENT --deploy CMD --probe CMD [KEY=VALUE]...` | K：登记一次组件的部署与只读探测命令（任何 K，后写的为准）或机器变量 |
+| — | `env use MACHINE` | K：在机器上验之前；不含候选时 gsdv 部署合并构建，K 等放行 |
 | — | M 的 `accept CHANGE ROUND` / `return CHANGE ROUND FEEDBACK` | 只用于 gsdv 交给 M 读 diff 的轮次（只改非产品路径或有 `--note`）；这些轮次 N 的 `accept` / `return` 被拒 |
 | — | `request NODE TEXT` | N：自己的工作需要改别处的文档（常见：step 要求改上层 project / task 的契约）时，请那个文档的 N 修改，而不是越权或让用户转达。请求作为目标 N 的待决项（`kind: request`），离线时它打开后的第一条 digest 补齐；目标 N 在意图内决定、`spec edit` 并 `notify` 后 `answer`，答复回到请求方（离线时它下次启动补投）。请求方可 `withdraw`。NODE 写 `n-ws` 时是给工作区 N 的提议（digest 为 `proposal ID from …`）：要一个还没有的 project / task，或跨仓库协调；工作区 N 新建、`handoff` 给对应的 N，再 `answer` |
 | — | `report CHANGE STEP TEXT` | M：做 CHANGE 时发现另一个 step 的缺陷，告知那个 step 的 N。STEP 是 6 位 step ID 或 N 的 ID（同一 step ID 出现在多个 task 时要用 N 的 ID）。报告作为待决项（`kind: report`）投给目标 N，离线时它打开后的第一条 digest 补齐；N 的 `answer` 回到 M。CHANGE 自己的 step、非 step 节点、非 M 调用被拒；同一报告重复提交返回原 ID |
@@ -290,7 +288,7 @@ Unix socket 协议不变：一次连接一条请求，4 字节大端长度 + `nm
 
 ## 改了什么、为什么
 
-**验证 v2 与测试环境**（依据 154 项目分析）：Suite 门槛用 K 自己写的脚本验 K 自己的话，测的是机器上碰巧装着的构建，与这次改动是否部署无关。改动：删除 Makefile Suite 契约（`nmk-catalog` / `nmk-run`、Catalog、failed / missing / invalid、`--hold suite`）、资源租约协议、`nmk run` 与 `实测` / `benchmark` 标题；`result` 给每条 case 写明证明（`--cmd` / `--on` / `--note`），唯一判定是通过；`--on` 的证据按内容绑定在当场探测的部署上，测试机成为台账里的测试环境对象（`env`，一个组件一个维护方）；只改测试或有 `--note` 的交付由 M 读 diff；合入只复跑 `--cmd`。
+**验证 v2 与测试环境**（依据 154 项目分析）：Suite 门槛用 K 自己写的脚本验 K 自己的话，测的是机器上碰巧装着的构建，与这次改动是否部署无关。改动：删除 Makefile Suite 契约（`nmk-catalog` / `nmk-run`、Catalog、failed / missing / invalid、`--hold suite`）、资源租约协议、`nmk run` 与 `实测` / `benchmark` 标题；`result` 给每条 case 写明证明（`--cmd` / `--on` / `--note`），唯一判定是通过；`--on` 的证据按内容绑定在当场探测的部署上，测试机成为 gsdv 拥有的测试环境对象（K 登记一次部署与探测命令，`env use` 后由 gsdv 合并、部署、放行）；只改测试或有 `--note` 的交付由 M 读 diff；合入只复跑 `--cmd`。
 
 **默认自治，事后 diff**（依据用户在一个五仓项目两天里对 N 说的 190 句话）：用户一次给意图和约束就放手，只在产品行为上表态，看结果和 diff；最让他爆炸的是被问执行细节、agent 越出范围、说不清、把 agent 的事推给他、系统噪音（13 次「已确认 交接」、出现又消失的待确认）。根因是用户列表 = 所有落到 N 的内部消息的投影，又靠「在场 / 草稿 / done」压住它们。改动：删除在场、草稿、待发出、`done`、`--for-user`、草稿面板与 N 面板，N 的命令立即生效；用户面前只剩问题（`ask-user` 与 `block --user` 的转问）、文档变更流（`--why` + diff）与进度；M 的问题、request、report、交付、gsdv 阻塞、交接都进 N 的信箱由 N 自治处理（阻塞用 `continue`）；每条 case 都有通过证据的开发交付由 gsdv 自动验收；skill 改成「只问产品问题、结论先行、最小范围、N 不上机、环境细节不问」。
 
