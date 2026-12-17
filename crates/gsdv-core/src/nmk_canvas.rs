@@ -153,6 +153,23 @@ pub struct CanvasCache {
     graph: OnceCell<Graph>,
     /// All rows for the terminal's column browser.
     columns: OnceCell<Graph>,
+    /// Each K's activity group, ordering its M's list; written only by the runtime.
+    ranks: BTreeMap<String, WorkerRank>,
+}
+
+/// A K's activity group in its M's list, lower first; ties keep natural id order (k2, k10).
+/// Example: busy k10, idle k2 with work -> k10 is listed above k2.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WorkerRank {
+    /// Its agent turn runs now (the spinning icon).
+    Busy,
+    /// Idle while it holds an open assignment.
+    Assigned,
+    /// Queued for a worktree, gave its tree up, held or depending.
+    Waiting,
+    /// No open assignment, or stopped.
+    #[default]
+    Free,
 }
 
 /// Steps whose landing Suite runs now, from the ledger, e.g. {"n-…-marjie"}.
@@ -185,7 +202,7 @@ impl CanvasCache {
         expanded: &BTreeSet<String>,
     ) -> &Graph {
         self.graph
-            .get_or_init(|| graph(state, requirements, facts, Some(expanded)))
+            .get_or_init(|| graph(state, requirements, facts, Some(expanded), &self.ranks))
     }
 
     /// Reuse the unfiltered Workflow hierarchy. Example: a folded GUI project still has TUI columns.
@@ -196,13 +213,22 @@ impl CanvasCache {
         facts: &SpecFacts,
     ) -> &Graph {
         self.columns
-            .get_or_init(|| graph(state, requirements, facts, None))
+            .get_or_init(|| graph(state, requirements, facts, None, &self.ranks))
     }
 
     /// Ignore the previous projection after a topology change. Example: expanding a task reveals its steps.
     pub fn invalidate(&mut self) {
         self.graph.take();
         self.columns.take();
+    }
+
+    /// Install the Ks' activity groups; a changed group rebuilds the rows. Example: k10's turn
+    /// starts -> k10 moves to the top of its M's list.
+    pub fn rank_workers(&mut self, ranks: BTreeMap<String, WorkerRank>) {
+        if self.ranks != ranks {
+            self.ranks = ranks;
+            self.invalidate();
+        }
     }
 }
 
@@ -298,13 +324,15 @@ impl Graph {
     }
 }
 
-/// Project visible requirements and group K agents by their current manager. The workspace
-/// node stays out of the repo hierarchy (repos are roots at depth 0) and comes last.
+/// Project visible requirements and group K agents by their current manager, each group by
+/// activity (`ranks`) then natural id. The workspace node stays out of the repo hierarchy
+/// (repos are roots at depth 0) and comes last. Example: busy k10, idle k2 -> [k10, k2].
 fn graph(
     state: &NmkState,
     requirements: &[NmkRequirement],
     facts: &SpecFacts,
     expanded: Option<&BTreeSet<String>>,
+    ranks: &BTreeMap<String, WorkerRank>,
 ) -> Graph {
     let coord_index = Index::new(state, requirements, &facts.graph);
     let mut nodes: Vec<Node> = Vec::new();
@@ -457,7 +485,12 @@ fn graph(
         }
     }
     let mut workers = BTreeMap::new();
-    for (manager, group) in by_manager {
+    for (manager, mut group) in by_manager {
+        // Active Ks first; within a group k2 before k10.
+        group.sort_by_cached_key(|&(id, _)| {
+            let rank = ranks.get(id).copied().unwrap_or_default();
+            (rank, crate::nmk_scheduler::serial(id), id)
+        });
         let first = nodes.len();
         for (id, label) in group {
             let description = assignments

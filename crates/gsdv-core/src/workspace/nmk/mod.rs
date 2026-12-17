@@ -37,6 +37,7 @@ mod trunk_move;
 mod turn_check;
 mod turn_end;
 mod upper;
+mod worker_order;
 mod worktree;
 mod worktree_yield;
 pub use nodes::{NmkInput, UNDELIVERED, WorkspaceNodes, worktree_wait_status};
@@ -447,5 +448,7 @@ impl WorkspaceRuntime {
                 self.reply_to_nmk_request(request, reply, progress);
             }
         }
+        // Any event may start or end a turn, queue a K or change its work: regroup the K lists.
+        self.nmk_rank_workers();
     }
 }
