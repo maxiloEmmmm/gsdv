@@ -32,6 +32,7 @@ impl WorkspaceApp {
                 | TuiLayer::Form(FormDialog {
                     submit: FormSubmit::PomodoroSettings
                         | FormSubmit::NetworkSettings
+                        | FormSubmit::AddQuickReply
                         | FormSubmit::CreateDirectoryEntry {
                             owner: directory_picker::Owner::Picker { .. },
                             ..

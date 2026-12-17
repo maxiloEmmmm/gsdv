@@ -395,7 +395,12 @@ impl<'de> Deserialize<'de> for NetworkSettings {
     }
 }
 
+/// Runtime settings stored under `runtime_settings` in the store.
+///
+/// `remote = "Self"` turns the derives into inherent functions; the trait impls below wrap
+/// them so loading migrates the old quick-reply text first.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(remote = "Self")]
 pub struct RuntimeSettings {
     /// Maximum application-scheduled repaint rate in frames per second.
     #[serde(default = "default_max_frame_rate")]
@@ -415,9 +420,10 @@ pub struct RuntimeSettings {
     /// 工作剩余低于该百分比时显示哈基米预警。
     #[serde(default = "default_pomodoro_warning_remaining_percent")]
     pub pomodoro_warning_remaining_percent: u8,
-    /// User-defined Agent quick replies, one command per line.
-    #[serde(default)]
-    pub agent_custom_quick_replies: String,
+    /// Agent quick replies: the only list behind the GUI right-click menu and the TUI chips.
+    /// Example: `["ok", "next"]`; an empty list hides them all.
+    #[serde(default = "default_agent_quick_replies")]
+    pub agent_quick_replies: Vec<String>,
     /// Whether the embedded remote HTTP/WebSocket server should listen.
     #[serde(default = "default_remote_server_enabled")]
     pub remote_server_enabled: bool,
@@ -439,7 +445,7 @@ impl Default for RuntimeSettings {
             pomodoro_work_minutes: default_pomodoro_work_minutes(),
             pomodoro_rest_minutes: default_pomodoro_rest_minutes(),
             pomodoro_warning_remaining_percent: default_pomodoro_warning_remaining_percent(),
-            agent_custom_quick_replies: String::new(),
+            agent_quick_replies: default_agent_quick_replies(),
             remote_server_enabled: default_remote_server_enabled(),
             remote_server_host: default_remote_server_host(),
             remote_server_port: default_remote_server_port(),
@@ -447,7 +453,85 @@ impl Default for RuntimeSettings {
     }
 }
 
+impl Serialize for RuntimeSettings {
+    /// Writes the current fields only; the old `agent_custom_quick_replies` is never written.
+    ///
+    /// Example: default settings -> `{"agent_quick_replies":["ok","next"],...}`.
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        RuntimeSettings::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RuntimeSettings {
+    /// Loads runtime settings after migrating the old custom quick-reply text.
+    ///
+    /// Example: `{"agent_custom_quick_replies":"go\nok"}` -> `agent_quick_replies: ["ok", "next", "go"]`.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let mut fields = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        migrate_agent_quick_replies(&mut fields);
+        RuntimeSettings::deserialize(serde_json::Value::Object(fields))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Replaces the old `agent_custom_quick_replies` text with the `agent_quick_replies` list.
+/// A store that already has the list keeps it; the old field is dropped either way.
+///
+/// Example: no list, old text "go\n ok \n" -> list `["ok", "next", "go"]`.
+fn migrate_agent_quick_replies(fields: &mut serde_json::Map<String, serde_json::Value>) {
+    let legacy = fields.remove("agent_custom_quick_replies");
+    if fields.contains_key("agent_quick_replies") {
+        return;
+    }
+    let mut replies = default_agent_quick_replies();
+    if let Some(serde_json::Value::String(text)) = legacy {
+        for line in text.lines() {
+            push_agent_quick_reply(&mut replies, line);
+        }
+    }
+    fields.insert("agent_quick_replies".to_owned(), replies.into());
+}
+
+/// Default quick replies of a fresh store. Example: `() -> ["ok", "next"]`.
+fn default_agent_quick_replies() -> Vec<String> {
+    vec!["ok".to_owned(), "next".to_owned()]
+}
+
+/// Appends one trimmed single-line reply unless it is empty or already listed.
+///
+/// Example: `["ok"]` + " go " -> `["ok", "go"]`, true; `["ok"]` + "ok" -> unchanged, false.
+fn push_agent_quick_reply(replies: &mut Vec<String>, text: &str) -> bool {
+    let text = text.trim();
+    if text.is_empty() || text.contains(['\r', '\n']) || replies.iter().any(|r| r == text) {
+        return false;
+    }
+    replies.push(text.to_owned());
+    true
+}
+
 impl RuntimeSettings {
+    /// Adds a quick reply typed in a settings input; the GUI and the TUI share it.
+    ///
+    /// Example: " go " -> the list gains "go", true; "" or a duplicate -> false.
+    pub fn add_agent_quick_reply(&mut self, text: &str) -> bool {
+        push_agent_quick_reply(&mut self.agent_quick_replies, text)
+    }
+
+    /// Removes a quick reply by its text, presets included.
+    ///
+    /// Example: `["ok", "next"]` remove "ok" -> `["next"]`, true; unknown text -> false.
+    pub fn remove_agent_quick_reply(&mut self, text: &str) -> bool {
+        let before = self.agent_quick_replies.len();
+        self.agent_quick_replies.retain(|reply| reply != text);
+        self.agent_quick_replies.len() != before
+    }
+
     /// Returns the remote listener subset used by the server lifecycle owner.
     pub fn remote_server_settings(&self) -> RemoteServerSettings {
         RemoteServerSettings {
@@ -1152,8 +1236,8 @@ fn sanitize_runtime_settings(mut settings: RuntimeSettings) -> RuntimeSettings {
     settings.remote_server_port = settings
         .remote_server_port
         .clamp(MIN_REMOTE_SERVER_PORT, MAX_REMOTE_SERVER_PORT);
-    settings.agent_custom_quick_replies =
-        sanitize_agent_custom_quick_replies(&settings.agent_custom_quick_replies);
+    settings.agent_quick_replies =
+        sanitize_agent_quick_replies(std::mem::take(&mut settings.agent_quick_replies));
     settings
 }
 
@@ -1167,14 +1251,15 @@ fn sanitize_remote_server_host(value: &str) -> String {
     }
 }
 
-/// Trims custom quick replies while preserving line-based editing semantics.
-fn sanitize_agent_custom_quick_replies(value: &str) -> String {
-    value
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+/// Trims quick replies and drops empty, multi-line and repeated ones, keeping order.
+///
+/// Example: `[" ok ", "", "ok", "go"]` -> `["ok", "go"]`.
+fn sanitize_agent_quick_replies(replies: Vec<String>) -> Vec<String> {
+    let mut clean = Vec::with_capacity(replies.len());
+    for reply in &replies {
+        push_agent_quick_reply(&mut clean, reply);
+    }
+    clean
 }
 
 /// Rebuilds outline data without cloning unrelated workspace UI state.

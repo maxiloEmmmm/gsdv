@@ -85,10 +85,11 @@ impl GsdvGuiApp {
         let mut quick_reply = None;
         let mut close = false;
         egui_antd::context_menu(ui, &response, |ui| {
-            if output.is_some() {
+            // 回复列表为空时不画回复，也不画分隔线。
+            if output.is_some() && !self.ctl.runtime_settings.agent_quick_replies.is_empty() {
                 quick_reply = super::app_terminal_ui::agent_quick_reply_menu(
                     ui,
-                    &self.ctl.runtime_settings.agent_custom_quick_replies,
+                    &self.ctl.runtime_settings.agent_quick_replies,
                 )
                 .map(str::to_owned);
                 egui_antd::divider(ui, None);

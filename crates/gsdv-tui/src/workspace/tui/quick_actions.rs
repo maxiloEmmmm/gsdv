@@ -141,6 +141,15 @@ impl QuickActions {
             icons::SETTINGS,
             Some(HitAction::OpenSettings),
         );
+        // Opens the editable list: `× reply` removes one, the last tile adds one.
+        palette.tiles.push(Tile {
+            label: tr("Quick replies").into(),
+            icon: icons::QUICK_REPLY,
+            action: Some(Action::Menu(MenuAction::Submenu {
+                icon: icons::QUICK_REPLY,
+                items: quick_replies::settings_items(app),
+            })),
+        });
         palette.add(tr("Pomodoro"), icons::TIMER, Some(HitAction::PomodoroMenu));
         palette
     }

@@ -87,6 +87,10 @@ struct NativePane {
     rect: TuiRect,
     /// Close control bounds.
     close: TuiRect,
+    /// Quick-reply strip under the live terminal; empty without a PTY.
+    strip: TuiRect,
+    /// Quick-reply chips painted in `strip`, e.g. "ok" and "next".
+    quick_replies: Vec<quick_replies::Chip>,
 }
 
 impl NativePane {
@@ -113,6 +117,8 @@ impl NativePane {
         busy_frame: usize,
     ) -> Option<(u16, u16)> {
         self.close = TuiRect::default();
+        self.strip = TuiRect::default();
+        self.quick_replies.clear();
         // Without an agent there is no terminal: an old rect would swallow clicks on the
         // worker rows painted in the same area (every K row below the first).
         self.rect = TuiRect::default();
@@ -169,7 +175,39 @@ impl NativePane {
             pane_note(frame, rect, status);
             return None;
         };
-        self.terminal.draw(frame, rect, host, notify)
+        // The bottom row holds the quick-reply chips; the PTY gets the rows above it.
+        let (body, strip) = quick_replies::split(rect);
+        self.rect = body;
+        self.strip = strip;
+        self.quick_replies =
+            quick_replies::draw(frame, strip, &app.ctl.runtime_settings.agent_quick_replies);
+        self.terminal.draw(frame, body, host, notify)
+    }
+
+    /// Type the clicked chip into this node like a typed line: one `NmkInput::Reply` through
+    /// `RuntimeEvent::Input`, so `nmk_input` sees it. Returns whether a chip was hit.
+    /// Example: click on "next" -> Reply("next") to this node, true; between chips -> false.
+    fn quick_reply(&mut self, x: u16, y: u16, app: &mut WorkspaceApp, workspace: &Path) -> bool {
+        let Some((id, kind)) = &self.target else {
+            return false;
+        };
+        let Some(chip) = self
+            .quick_replies
+            .iter()
+            .find(|chip| chip.rect.contains(x, y))
+        else {
+            return false;
+        };
+        self.terminal.live();
+        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            RuntimeEvent::Input(
+                workspace.to_owned(),
+                id.clone(),
+                *kind,
+                NmkInput::Reply(chip.text.clone()),
+            ),
+        )));
+        true
     }
 
     /// Forward keys using the child's native protocol. Example: an arrow is encoded for its current mode.
@@ -601,6 +639,15 @@ impl NmkTui {
             self.close(Focus::ReplyTerminal, app);
         } else if click && self.main_terminal.close.contains(x, y) {
             self.close(Focus::MainTerminal, app);
+        } else if self.reply_terminal.strip.contains(x, y) {
+            // The strip belongs to its pane: gaps between chips do not reach the graph below.
+            if click && self.reply_terminal.quick_reply(x, y, app, &self.workspace) {
+                self.focus = Focus::ReplyTerminal;
+            }
+        } else if self.main_terminal.strip.contains(x, y) {
+            if click && self.main_terminal.quick_reply(x, y, app, &self.workspace) {
+                self.focus = Focus::MainTerminal;
+            }
         } else if self.reply_terminal.rect.contains(x, y) {
             if click {
                 self.focus = Focus::ReplyTerminal;

@@ -53,38 +53,25 @@ pub(super) fn agent_stopped_panel(ui: &mut Ui, language: AppLanguage) -> bool {
     start_requested
 }
 
-/// 在终端右键菜单绘制快捷回复。示例：点击自定义回复 -> 返回原始文本。
-pub(super) fn agent_quick_reply_menu<'a>(ui: &mut Ui, custom: &'a str) -> Option<&'a str> {
+/// 在终端右键菜单绘制 `runtime_settings.agent_quick_replies`；列表为空时什么也不画。
+///
+/// 示例：`["ok", "next"]`，点击 next -> `Some("next")`；`[]` -> None。
+pub(super) fn agent_quick_reply_menu<'a>(ui: &mut Ui, replies: &'a [String]) -> Option<&'a str> {
+    if replies.is_empty() {
+        return None;
+    }
     let mut selected = None;
-    let mut response_button = |ui: &mut Ui, reply: &'a str| {
-        if ui
-            .add(ant::Button::new(reply).size(ant::Size::Small))
-            .clicked()
-        {
-            selected = Some(reply);
-            ui.close();
-        }
-    };
     ui.horizontal_wrapped(|ui| {
-        for reply in AGENT_QUICK_REPLIES {
-            response_button(ui, reply);
+        for reply in replies {
+            if ui
+                .add(ant::Button::new(reply.as_str()).size(ant::Size::Small))
+                .clicked()
+            {
+                selected = Some(reply.as_str());
+                ui.close();
+            }
         }
     });
-    let custom_replies = agent_custom_quick_reply_lines(custom);
-    if !custom_replies.is_empty() {
-        ant::divider_with(
-            ui,
-            ant::DividerOptions {
-                size: ant::Size::Small,
-                ..Default::default()
-            },
-        );
-        ui.horizontal_wrapped(|ui| {
-            for reply in custom_replies {
-                response_button(ui, reply);
-            }
-        });
-    }
     selected
 }
 
@@ -194,7 +181,7 @@ impl GsdvGuiApp {
         let terminal_size = Vec2::new(ui.available_width(), ui.available_height().max(1.0));
         let theme_mode = self.ctl.workspace.theme_mode;
         let terminal_font_size = terminal_font_size_for_kind(&self.font_settings, kind);
-        let custom_quick_replies = self.ctl.runtime_settings.agent_custom_quick_replies.clone();
+        let quick_replies = self.ctl.runtime_settings.agent_quick_replies.clone();
         let terminal_output = ui.allocate_ui(terminal_size, |ui| {
             let shortcut_scope = match kind {
                 TerminalSurfaceKind::Agent => agent_shortcut_scope,
@@ -225,7 +212,7 @@ impl GsdvGuiApp {
             && let Some(host_output) = host_output.as_ref()
         {
             ant::context_menu(ui, &host_output.response, |ui| {
-                quick_reply = agent_quick_reply_menu(ui, &custom_quick_replies);
+                quick_reply = agent_quick_reply_menu(ui, &quick_replies);
             });
         }
         if let Some(reply) = quick_reply {
@@ -347,7 +334,7 @@ impl GsdvGuiApp {
         let theme_mode = self.ctl.workspace.theme_mode;
         let terminal_font_size =
             terminal_font_size_for_kind(&self.font_settings, TerminalSurfaceKind::Agent);
-        let custom_quick_replies = self.ctl.runtime_settings.agent_custom_quick_replies.clone();
+        let quick_replies = self.ctl.runtime_settings.agent_quick_replies.clone();
         let terminal_output = ui.allocate_ui(terminal_size, |ui| {
             let host_output = host.ui(
                 ui,
@@ -370,9 +357,12 @@ impl GsdvGuiApp {
         let mut agent_tab_action = None;
         if slot_accepts_input && let Some(host_output) = host_output.as_ref() {
             ant::context_menu(ui, &host_output.response, |ui| {
-                quick_reply = agent_quick_reply_menu(ui, &custom_quick_replies);
+                quick_reply = agent_quick_reply_menu(ui, &quick_replies);
                 if let Some(grid_menu) = grid_menu {
-                    ant::divider(ui, None);
+                    // 回复列表为空时上面没有内容，不画分隔线。
+                    if !quick_replies.is_empty() {
+                        ant::divider(ui, None);
+                    }
                     self.agent_grid_menu_items(
                         ui,
                         grid_menu.row_index,

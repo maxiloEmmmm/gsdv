@@ -466,10 +466,12 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Sends go once when a Busy agent has no new output." => {
             "当 Busy 状态 Agent 没有新输出时自动发送一次 go。"
         }
-        "Custom quick replies" => "自定义快捷回复",
-        "one reply per line" => "每行一条回复",
-        "Shown as the second row in the Agent right-click menu." => {
-            "显示在 Agent 右键菜单的第二行。"
+        "Quick replies" => "快捷回复",
+        "New quick reply" => "新快捷回复",
+        "Add quick reply" => "添加快捷回复",
+        "Quick reply" => "快捷回复",
+        "Shown in the Agent right-click menu and under TUI agent terminals." => {
+            "显示在 Agent 右键菜单和 TUI Agent 终端下方。"
         }
         "Remote server" => "远程服务",
         "Enable remote server" => "启用远程服务",
@@ -1240,10 +1242,12 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Sends go once when a Busy agent has no new output." => {
             "Busy の Agent に新しい出力がないとき、一度だけ go を送信します。"
         }
-        "Custom quick replies" => "カスタムクイック返信",
-        "one reply per line" => "1 行に 1 件",
-        "Shown as the second row in the Agent right-click menu." => {
-            "Agent の右クリックメニューの 2 行目に表示されます。"
+        "Quick replies" => "クイック返信",
+        "New quick reply" => "新しいクイック返信",
+        "Add quick reply" => "クイック返信を追加",
+        "Quick reply" => "クイック返信",
+        "Shown in the Agent right-click menu and under TUI agent terminals." => {
+            "Agent の右クリックメニューと TUI の Agent ターミナル下部に表示されます。"
         }
         "Remote server" => "リモートサーバー",
         "Enable remote server" => "リモートサーバーを有効化",
