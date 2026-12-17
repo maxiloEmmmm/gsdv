@@ -14,11 +14,12 @@
 #          uncommitted edit is named (gsdv deploys only what is committed).
 # failure  k4 `env use lab1` inside a turn waits (its worktree goes when the turn ends); the
 #          deploy fails: the failure goes to k1, who registered the commands; k1 `env use` too,
-#          the retry fails again -> a stall line (deploy keeps failing), the Progress tab shows
+#          the retry fails again -> k1's own wait ends with the failure (it is the one to fix
+#          it), k4 still waits: a stall line (deploy keeps failing), the Progress tab shows
 #          Deploy failed (svc).
-# merged   k1 fixes and re-registers: gsdv deploys ONE build merging c4, c1 (and k5's c5, using it; the deploy script
-#          sees the checkout of that commit), both are released; Progress shows lab1 ready with
-#          k5, k4, k1 using it.
+# merged   k1 fixes and re-registers: gsdv deploys ONE build for the waiting k4 merging c4 (and
+#          k5's c5, using it); k1 `env use` again: one build merging c1, c4, c5 (the deploy script
+#          sees the checkout of each commit); Progress shows lab1 ready with k5, k4, k1 using it.
 # cmd      k1 delivers with --cmd + --on lab1: bound to the merged build, auto-accepted, landed.
 # redeploy k6's branch conflicts with c4's; its `env use` deploys c6 alone: exactly k4 (whose
 #          change the new build lacks) is told, k5 (still held) is not.
@@ -49,8 +50,8 @@ FIXED = {
   stale: {refused: true, exact: true, recorded: false},
   granted: {granted: true, deploys: 0, uncommitted: true},
   failure: {waiting: true, env_wait: true, tree_given_up: true, k1_told: true, retried: true,
-            count: 2, stall: true, tui_failed: true, tui_stall: true},
-  merged: {deploys_ok: 1, changes: %w[c4 c1 c5], checkout_is_rev: true, k4_released: true,
+            count: 2, k1_released: true, stall: true, tui_failed: true, tui_stall: true},
+  merged: {deploys_ok: 2, first: %w[c4 c5], joint: %w[c1 c4 c5], checkout_is_rev: true, k4_released: true,
            k1_granted: true, tui_ready: true},
   cmd: {verify: 'running', bound: true, cmd_passed: true, auto_accept: true, landed: true,
         evidence_kept: true, n_got_delivery: false},
@@ -452,6 +453,7 @@ begin
   second = until_true('no second failure') do
     journal.find { |r| r['ev'] == 'env' && r['op'] == 'failed' && r['count'] == 2 }
   end
+  k1_released = received('k1', '你自己也在等 lab1', from: k1_before)
   stall = until_true('no deploy stall', 30) do
     journal.reverse.find { |r| r['ev'] == 'stall' && r['stalls'].to_a.any? { |st| st['cause'] == 'deploy' } }
   end
@@ -460,27 +462,34 @@ begin
                    env_wait: hold['waits_for'] == [{'env' => {'machine' => 'lab1', 'agent' => 'k4'}}],
                    tree_given_up: !gave_up.nil? && registry.dig('worktrees', 'k4').nil?,
                    k1_told: told.include?('磁盘满'), retried: use1['waiting'] == true,
-                   count: second['count'], stall: !stall.nil?, tui_failed: !failed_line[0].nil?,
+                   count: second['count'], k1_released: k1_released.include?('gsdv released the hold on c1'),
+                   stall: !stall.nil?, tui_failed: !failed_line[0].nil?,
                    tui_stall: !failed_line[1].nil?},
         ["k4 env use: #{ran.to_json}", "k1 digest: #{told.lines.grep(/部署失败/).first.to_s.strip}",
          "stall: #{stall['stalls'].to_json}", "TUI: #{failed_line.join(' | ')}"])
 
-  # merged: k1 fixes its command (re-registers); one deploy for c4 and c1 together.
+  # merged: k1 fixes its command (re-registers): one deploy for the waiting k4; then k1 asks again.
   File.delete(fail_flag)
   k4_before = digests('k4').size
   ok_runs = deploys.().size
   fixed = cli(k['k1'], 'env', 'set', 'lab1', 'svc', '--deploy', "sh #{script} {rev}")
   done = until_true('no deployed row', 60) { journal.find { |r| r['ev'] == 'env' && r['op'] == 'deployed' } }
   released = received('k4', 'gsdv released the hold on c4', from: k4_before)
-  joint = done['rev']
+  use1 = cli(k['k1'], 'env', 'use', 'lab1')
+  again = until_true('no second deployed row', 60) do
+    journal.select { |r| r['ev'] == 'env' && r['op'] == 'deployed' }[1]
+  end
+  joint = again['rev']
+  until_true('k1 not granted') { registry.dig('envs', 'machines', 'lab1', 'uses').to_a.any? { |u| u['agent'] == 'k1' && u['granted'] } }
   ready = progress_shows('lab1 ready', /lab1 · svc #{joint[0, 7]}/, /Ready · k5、k4、k1 using/)
   run_rows = deploys.().drop(ok_runs)
-  judge(:merged, {deploys_ok: run_rows.size, changes: done['changes'],
-                  checkout_is_rev: run_rows.all? { |rev, head, dir| rev == head && rev == joint && dir == 'svc' },
-                  k4_released: released.include?("lab1 已部署 #{joint[0, 8]}（含你的改动），可以在上面验证"),
+  judge(:merged, {deploys_ok: run_rows.size, first: done['changes'], joint: again['changes'].sort,
+                  checkout_is_rev: run_rows.all? { |rev, head, dir| rev == head && dir == 'svc' } && run_rows.last[0] == joint,
+                  k4_released: released.include?("lab1 已部署 #{done['rev'][0, 8]}（含你的改动），可以在上面验证"),
                   k1_granted: registry.dig('envs', 'machines', 'lab1', 'uses').to_a.any? { |u| u['agent'] == 'k1' && u['granted'] },
                   tui_ready: !ready[1].nil?},
         ["env set (fix): #{fixed.to_json}", "journal deployed: #{done.to_json}",
+         "k1 env use: #{use1.to_json}", "journal deployed again: #{again.to_json}",
          "deploy runs: #{run_rows.inspect}", "k4: #{released.lines.grep(/released/).first.to_s.strip}",
          "TUI: #{ready.join(' | ')}"])
 
