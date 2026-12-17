@@ -272,6 +272,8 @@ enum Composed {
         unticked: bool,
         /// A fact's old line with the same key, e.g. Some("测试机：lab-a").
         replaced: Option<String>,
+        /// The lines a fact left in its section when it replaced none, e.g. ["测试机：lab-a"].
+        kept: Vec<String>,
         /// Commit message.
         message: String,
     },
@@ -420,15 +422,16 @@ async fn compose(job: &Job, old: &str) -> anyhow::Result<Composed> {
     }
     let raw = nmk_git::git_raw(&job.repo, &["show", &format!("{old}:{document_arg}")], &[]).await?;
     let text = String::from_utf8(raw)?;
-    let (next, node, unticked, replaced) = match &job.edit {
+    let (next, node, unticked, replaced, kept) = match &job.edit {
         nmk_spec::Edit::Fact { line } => {
             let placed = nmk_spec::put_fact(&text, target, line, &job.ids, &paths)?;
-            (placed.text, id, false, placed.replaced)
+            let kept = crate::nmk_fact::kept(&text, nmk_spec::own_end(&text, target.kind), line);
+            (placed.text, id, false, placed.replaced, kept)
         }
         edit => {
             let (next, node, unticked) =
                 nmk_spec::edit(&text, target, edit, &job.ids, &paths, &job.repo_steps)?;
-            (next, node, unticked, None)
+            (next, node, unticked, None, Vec::new())
         }
     };
     if next == text {
@@ -455,6 +458,7 @@ async fn compose(job: &Job, old: &str) -> anyhow::Result<Composed> {
         node,
         unticked,
         replaced,
+        kept,
         message,
     })
 }
@@ -494,7 +498,7 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
     for _ in 0..4 {
         let old = spec_head(&job).await?;
         let composed = compose(&job, &old).await?;
-        let (new, node, unticked, touched, pairs, created, replaced) = match composed {
+        let (new, node, unticked, touched, pairs, created, (replaced, kept)) = match composed {
             Composed::Unchanged { node } => return Ok(json!({"node": node, "changed": false})),
             Composed::Files {
                 files,
@@ -518,7 +522,15 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
                     .collect::<Vec<_>>();
                 let new =
                     spec_source::commit_files(&job.repo, &old, &files, &removed, &message).await?;
-                (new, node, false, touched, pairs, created, None)
+                (
+                    new,
+                    node,
+                    false,
+                    touched,
+                    pairs,
+                    created,
+                    (None, Vec::new()),
+                )
             }
             Composed::Document {
                 document,
@@ -526,6 +538,7 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
                 node,
                 unticked,
                 replaced,
+                kept,
                 message,
             } => {
                 let path = document.display().to_string();
@@ -538,7 +551,15 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
                     &message,
                 )
                 .await?;
-                (new, node, unticked, vec![path], pairs, Vec::new(), replaced)
+                (
+                    new,
+                    node,
+                    unticked,
+                    vec![path],
+                    pairs,
+                    Vec::new(),
+                    (replaced, kept),
+                )
             }
         };
         match nmk_trunk::advance(&job.repo, &job.branch, &old, &new).await? {
@@ -573,6 +594,13 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
                 }
                 if let Some(old_line) = replaced {
                     reply["replaces"] = json!(old_line);
+                } else if !kept.is_empty() {
+                    // Nothing superseded: show what stays, so a line meant to replace one names
+                    // its key.
+                    reply["kept"] = json!(kept);
+                    reply["hint"] = json!(
+                        "没有取代任何一行：这一段还有上面这些行。要取代其中一行，fact 用它冒号前的同样文字，例如 `测试机：lab-b`"
+                    );
                 }
                 if let Some(note) = &job.in_development {
                     reply["note"] = json!(note);

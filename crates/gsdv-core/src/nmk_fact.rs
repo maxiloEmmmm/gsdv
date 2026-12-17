@@ -165,3 +165,32 @@ pub fn place(doc: &str, end: usize, fact: &str) -> Placed {
         replaced: None,
     }
 }
+
+/// The lines already in `fact`'s section of the node text `doc[..end]` that it does not
+/// replace, list marker dropped: shown to the N when its fact kept them all, so a line meant to
+/// supersede one names its key. Example: ("…## 测试环境\n测试机：lab-a\n", end, "测试机改为
+/// lab-b") -> ["测试机：lab-a"]; with "测试机：lab-b" -> [].
+pub fn kept(doc: &str, end: usize, fact: &str) -> Vec<String> {
+    let section = section(fact.trim());
+    let wanted = key(fact);
+    let mut inside = false;
+    let mut out = Vec::new();
+    for line in doc[..end].lines() {
+        if let Some(title) = heading(line) {
+            inside = title == section;
+            continue;
+        }
+        if inside && !line.trim().is_empty() {
+            if wanted.is_some() && key(line) == wanted {
+                return Vec::new();
+            }
+            out.push(
+                line.trim()
+                    .trim_start_matches(['-', '*'])
+                    .trim_start()
+                    .to_owned(),
+            );
+        }
+    }
+    out
+}

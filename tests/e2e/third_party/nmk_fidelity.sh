@@ -277,6 +277,8 @@ begin
   second = cli(a, 'fact', '测试机：lab-b')
   doc_b = until_true('lab-b is not on main') { text = on_main; text if text.include?('测试机：lab-b') }
   got_b = received(k1, '测试机：lab-b（取代 测试机：lab-a）')
+  # A line without the key supersedes nothing: the reply shows what stays and how to name it.
+  loose = cli(a, 'fact', '测试机改用 lab-d')
   rule = cli(a, 'fact', '删除前不用再问用户')
   doc_c = until_true('the rule is not on main') { text = on_main; text if text.include?('删除前不用再问用户') }
   ok_own, own = nmk(a, 'spec', 'edit', 'aaaaaa', '--old-file', fragment('Alpha 的行为。'),
@@ -284,7 +286,7 @@ begin
   c1 = registry.dig('changes', 'c1')
   judge('1 fact: gsdv writes and replaces the line, k1 reads it at once, no new plan',
         intro_a.include?("## 测试环境\n- 测试机：lab-a\n") && first['delivered_to'] == ["c1→#{k1}"] &&
-          got_a && second['replaces'] == '测试机：lab-a' && doc_b.scan('测试机：').size == 1 &&
+          got_a && second['replaces'] == '测试机：lab-a' && doc_b.scan('测试机：').size == 1 && loose['replaces'].nil? && loose['kept'] == ['测试机：lab-b'] && loose['hint'].to_s.include?('冒号前') &&
           doc_b[0, doc_b.index('## [ ]aaaaaa')].include?('- 测试机：lab-b') && got_b &&
           doc_c.match?(/## 约定\n- 删除前不用再问用户\n/) && rule['replaces'].nil? &&
           c1['amendments'].to_a.empty? && !ok_own && own.include?('nmk fact') && !on_main.include?('lab-c'),
@@ -292,7 +294,7 @@ begin
          "first reply: #{first.slice('node', 'commit', 'delivered_to', 'fidelity').to_json}",
          "k1 read: #{got_a.lines.grep(/约定更新/).first.to_s.strip}",
          "second reply replaces #{second['replaces'].inspect}; k1 read: #{got_b.lines.grep(/取代/).first.to_s.strip}",
-         "rule section: #{doc_c[/## 约定\n[^\n]*/].inspect}",
+         "rule section: #{doc_c[/## 约定\n[^\n]*/].inspect}; a line without the key: kept #{loose['kept'].inspect}, hint #{loose['hint'].to_s[0, 40]}",
          "c1 amendments #{c1['amendments'].inspect} (plan 0 kept)",
          "spec edit writing ## 测试环境: #{own.to_s[0, 110]}"])
 
