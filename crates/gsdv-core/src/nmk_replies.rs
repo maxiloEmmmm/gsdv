@@ -90,7 +90,10 @@ pub fn inbox(state: &NmkState) -> impl Iterator<Item = (&str, InboxItem<'_>)> {
             )
         })
         .chain(state.changes.iter().filter_map(|(id, change)| {
-            let review = change.pending_review()?;
+            // A round M reads the diff of is M's, not the N's.
+            let review = change
+                .pending_review()
+                .filter(|review| review.manager_review.is_none())?;
             Some((change.source_n.as_str(), InboxItem::Review(id, review)))
         }))
         .chain(

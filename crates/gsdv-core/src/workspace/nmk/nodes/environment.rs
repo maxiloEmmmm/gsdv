@@ -288,7 +288,7 @@ impl WorkspaceRuntime {
         }
         // Gate and landing runs recorded while paused start now (the resume below also starts
         // Ns waiting to prepare).
-        self.nmk_suite_resume(index);
+        self.nmk_verify_resume(index);
         // A load during the pause did not route held changes (`nmk_route_held` waits for this).
         self.nmk_route_held(index);
         self.mark_workspace_store_dirty();

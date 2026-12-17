@@ -15,7 +15,7 @@ use serde_json::json;
 
 /// The items outside `change_id` that wait for any of `targets` (holds on other changes, an
 /// N's decisions), as labels for M's note. Example: k5 on c24 and d9 wait for c22 ->
-/// ["c24 k5", "d9"]; c12's Suite hold -> ["c12 Suite"].
+/// ["c24 k5", "d9"]; c12's landing hold -> ["c12 合入"].
 fn waiters(state: &NmkState, change_id: &str, targets: &[WaitTarget]) -> Vec<String> {
     use crate::nmk_block::BlockedAction;
     let waits = |list: &[WaitTarget]| list.iter().any(|target| targets.contains(target));
@@ -26,7 +26,6 @@ fn waiters(state: &NmkState, change_id: &str, targets: &[WaitTarget]) -> Vec<Str
             BlockedAction::Work { agent } => format!("{id} {agent}"),
             BlockedAction::Ready { agent } => format!("{id} {agent} 就绪"),
             BlockedAction::Land => format!("{id} 合入"),
-            BlockedAction::Suite => format!("{id} Suite"),
             BlockedAction::Route { .. } => format!("{id} 等意图"),
         });
     let decisions = state
@@ -134,7 +133,7 @@ impl WorkspaceRuntime {
             NmkEvent::ChangeCancelled,
             json!({"change": change_id, "by": actor, "reason": reason, "working": dropped.working,
                 "workers": workers, "withdrawn": dropped.withdrawn, "released": released,
-                "review": dropped.review, "landing": dropped.landing, "suite": dropped.suite,
+                "review": dropped.review, "landing": dropped.landing, "verify": dropped.verify,
                 "holds": dropped.holds, "awaited": dropped.awaited}),
         );
         // The trial trees drop its delivery; a freed slot may go to a queued K.
@@ -269,8 +268,8 @@ fn cancel_note(
     if dropped.landing {
         gone.push("合入队列".to_owned());
     }
-    if dropped.suite {
-        gone.push("Suite 运行".to_owned());
+    if dropped.verify {
+        gone.push("--cmd 运行".to_owned());
     }
     if dropped.awaited {
         gone.push("你的 await".to_owned());

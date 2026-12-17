@@ -11,13 +11,8 @@ use std::time::Duration;
 
 /// Environment variable carrying the marker, e.g. GSDV_NMK_PROC=3f2a…/k2/9c1e….
 pub const MARKER_ENV: &str = "GSDV_NMK_PROC";
-/// Time between SIGTERM and SIGKILL, e.g. a test runner gets 3 s to clean up and a
-/// `make lease-hold` gets time to release its lease (docs/lease-protocol.md asks for 3 s).
+/// Time between SIGTERM and SIGKILL, e.g. a test runner gets 3 s to clean up.
 const GRACE: Duration = Duration::from_secs(3);
-/// The lease protocol's hold target (docs/lease-protocol.md): an argv word of the process that
-/// keeps a project lease alive, e.g. `make -s --no-print-directory lease-hold LEASE=5c28`.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-const LEASE_HOLD: &[u8] = b"lease-hold";
 
 /// Marker of one agent generation, e.g. (/ws, "k2", 7) -> "3f2a…/k2/00…07".
 pub fn marker(workspace: &Path, agent: &str, generation: u128) -> String {
@@ -45,8 +40,6 @@ struct Proc {
     marker: Option<String>,
     /// Short command name, e.g. "ruby".
     name: String,
-    /// One of its argv words is [`LEASE_HOLD`], e.g. `make lease-hold LEASE=5c28`.
-    lease_hold: bool,
 }
 
 /// Choose processes to stop: marked with a prefix and not kept, plus their live descendants.
@@ -141,35 +134,6 @@ pub async fn stop_marked(prefixes: Vec<String>, keep: Vec<String>) -> Vec<(i32, 
         .collect()
 }
 
-/// Agents of one workspace whose process tree holds a project lease: a live process with the
-/// argv word `lease-hold` that carries the agent's marker or descends from a process that does.
-/// `workspace` is [`workspace_prefix`]. Example: k2 runs `make lease-hold LEASE=5c28` as a
-/// background task -> {"k2"}; gsdv's own Suite hold (marker …/suite/…) -> {"suite"}.
-pub async fn lease_holders(workspace: String) -> BTreeSet<String> {
-    holders(&scan_async().await, &workspace)
-}
-
-/// Owners of the lease holds in `table` under the marker prefix `workspace` (see
-/// [`lease_holders`]). Example: hold 812 (ppid 800 marked "ws/k2/…") -> {"k2"}.
-fn holders(table: &[Proc], workspace: &str) -> BTreeSet<String> {
-    let by_pid: BTreeMap<i32, &Proc> = table.iter().map(|proc| (proc.pid, proc)).collect();
-    table
-        .iter()
-        .filter(|proc| proc.lease_hold)
-        .filter_map(|hold| {
-            // The nearest marked process up the tree (a cleared environment loses the marker).
-            let mut at = hold;
-            for _ in 0..64 {
-                if let Some(rest) = at.marker.as_deref().and_then(|m| m.strip_prefix(workspace)) {
-                    return rest.split('/').next().map(str::to_owned);
-                }
-                at = by_pid.get(&at.ppid).filter(|parent| parent.pid > 1)?;
-            }
-            None
-        })
-        .collect()
-}
-
 /// Read the process table on the blocking pool, e.g. ~800 rows on a busy Mac.
 async fn scan_async() -> Vec<Proc> {
     crate::task::spawn_blocking(scan).await.unwrap_or_default()
@@ -243,13 +207,12 @@ fn scan() -> Vec<Proc> {
             .take_while(|c| **c != 0)
             .map(|c| *c as u8 as char)
             .collect();
-        let (marker, lease_hold) = procargs(pid, &mut args);
+        let marker = procargs(pid, &mut args);
         table.push(Proc {
             pid,
             ppid: info.pbi_ppid as i32,
             marker,
             name,
-            lease_hold,
         });
     }
     table
@@ -279,17 +242,16 @@ fn arg_max() -> usize {
     }
 }
 
-/// Marker from a process's environment and whether an argv word is [`LEASE_HOLD`], e.g. pid of
-/// k2's ruby -> (Some("3f2a…/k2/…"), false); its `make lease-hold LEASE=5c28` -> (Some(…), true).
+/// Marker from a process's environment, e.g. pid of k2's ruby -> Some("3f2a…/k2/…").
 #[cfg(target_os = "macos")]
-fn procargs(pid: i32, buffer: &mut [u8]) -> (Option<String>, bool) {
-    procargs_read(pid, buffer).unwrap_or_default()
+fn procargs(pid: i32, buffer: &mut [u8]) -> Option<String> {
+    procargs_read(pid, buffer).flatten()
 }
 
 /// Read KERN_PROCARGS2 of `pid` (see [`procargs`]); None when the kernel refuses (another user,
 /// a zombie). Layout: argc (i32), exec path, NUL padding, argc args, then the environment.
 #[cfg(target_os = "macos")]
-fn procargs_read(pid: i32, buffer: &mut [u8]) -> Option<(Option<String>, bool)> {
+fn procargs_read(pid: i32, buffer: &mut [u8]) -> Option<Option<String>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size = buffer.len();
     // SAFETY: `buffer` is writable for `size` bytes; the kernel shrinks `size` to the result.
@@ -312,12 +274,9 @@ fn procargs_read(pid: i32, buffer: &mut [u8]) -> Option<(Option<String>, bool)> 
     let rest = &rest[rest.iter().position(|b| *b == 0)?..];
     let rest = &rest[rest.iter().position(|b| *b != 0)?..];
     let mut fields = rest.split(|b| *b == 0);
-    // `fold`, not `any`: every argument is consumed so the environment follows.
-    let lease_hold = fields
-        .by_ref()
-        .take(argc)
-        .fold(false, |found, arg| found || arg == LEASE_HOLD);
-    Some((marker_in(fields), lease_hold))
+    // Every argument is consumed so the environment follows.
+    fields.by_ref().take(argc).for_each(drop);
+    Some(marker_in(fields))
 }
 
 /// Process table of this user on Linux via /proc.
@@ -356,13 +315,11 @@ fn scan() -> Vec<Proc> {
             .and_then(|p| p.parse().ok())
             .unwrap_or(0);
         let environ = std::fs::read(dir.join("environ")).unwrap_or_default();
-        let cmdline = std::fs::read(dir.join("cmdline")).unwrap_or_default();
         table.push(Proc {
             pid,
             ppid,
             marker: marker_in(environ.split(|b| *b == 0)),
             name,
-            lease_hold: cmdline.split(|b| *b == 0).any(|arg| arg == LEASE_HOLD),
         });
     }
     table

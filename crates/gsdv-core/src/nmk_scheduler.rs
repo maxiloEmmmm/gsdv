@@ -61,11 +61,16 @@ pub fn workers_with_open_work(state: &NmkState) -> Vec<&str> {
 }
 
 /// Whether a manager has something to act on: a change of its own neither accepted nor
-/// waiting for its N's review, or an open question from a K. M starts only then (or when an
-/// event reaches its mailbox). Example: only accepted changes -> false.
+/// waiting for its N's review (a round it reads the diff of is its own), or an open question
+/// from a K. M starts only then (or when an event reaches its mailbox). Example: only accepted
+/// changes -> false.
 pub fn manager_has_open_work(state: &NmkState, manager: &str) -> bool {
     state.changes.values().any(|change| {
-        change.manager == manager && change.open() && change.pending_review().is_none()
+        change.manager == manager
+            && change.open()
+            && change
+                .pending_review()
+                .is_none_or(|review| review.manager_review.is_some())
     }) || state
         .manager_questions
         .values()
@@ -208,12 +213,12 @@ pub fn pick_worker(state: &NmkState, manager: &str, change_id: &str) -> Pick {
         .map_or(Pick::New, |(id, _)| Pick::Existing((*id).clone()))
 }
 
-/// What a K's result triggers, e.g. a result whose Suite gate passed -> AutoReview.
+/// What a K's result triggers, e.g. a verified development result -> AutoReview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResultRoute {
-    /// Send straight to the source N for acceptance.
+    /// Publish the round at once: gsdv accepts it, its M reads the diff, or its N decides.
     AutoReview,
-    /// M decides (no Suite gate, a conflict, or M awaits the change).
+    /// M decides (no verification, a conflict, or M awaits the change).
     WakeManager,
     /// The result is held out of the trial worktree; it routes once it gets in.
     Wait,
@@ -231,7 +236,7 @@ pub fn route_result(state: &NmkState, change_id: &str, worker: &str) -> ResultRo
         _ if change
             .deliveries
             .get(worker)
-            .is_some_and(|delivery| delivery.tested_tree.is_some())
+            .is_some_and(|delivery| delivery.verified.is_some())
             && !state.awaits.contains(change_id) =>
         {
             ResultRoute::AutoReview

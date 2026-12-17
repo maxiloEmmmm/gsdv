@@ -71,40 +71,6 @@ async fn spec_text(repo: &Path, branch: &str, document: &Path) -> Option<String>
     String::from_utf8(raw).ok()
 }
 
-/// Count implemented cases: a 实测 case always (the K verifies it, no Suite), any other case
-/// when the local Catalog of the exact current trunk source tree declares it. A step of only
-/// 实测 cases needs no Catalog. Example: 3 实测 cases, no Catalog -> 3/3; 1 Suite case and no
-/// Catalog -> None (unknown).
-pub async fn case_status(input: &Input) -> Option<super::nmk_profile::CaseStatus> {
-    let (document, step) = input.step_doc.as_ref()?;
-    let repo = input.repo.as_ref()?;
-    let document = spec_text(repo, &input.spec_branch, document).await?;
-    let cases = super::nmk_spec::cases(&document, step).ok()?;
-    // The same split as a Suite run: only these cases go through the Catalog.
-    let suite_cases = super::nmk_contract::suite_cases(&cases);
-    let mut implemented = cases.len() - suite_cases.len();
-    if !suite_cases.is_empty() {
-        let base = super::nmk_worktree::workspace_dir(&input.workspace)?;
-        let tree = git(
-            repo,
-            &["rev-parse", &format!("{}^{{tree}}", input.trunk)],
-            &[],
-        )
-        .await
-        .ok()?;
-        let catalog = super::nmk_runs::cached_catalog(&base, &tree).await?;
-        let suites = catalog.select(&suite_cases).ok()?;
-        implemented += suite_cases
-            .iter()
-            .filter(|case| suites.iter().any(|suite| suite.cases.contains(&case.name)))
-            .count();
-    }
-    Some(super::nmk_profile::CaseStatus {
-        implemented,
-        total: cases.len(),
-    })
-}
-
 /// 把 `git … -z` 的输出拆成路径集合。Example: b"a\0b/c\0" -> {a, b/c}。
 fn split_z(bytes: &[u8]) -> BTreeSet<String> {
     bytes

@@ -26,7 +26,7 @@ pub enum Phase {
     Submitted,
     /// A K works on the current plan.
     Working,
-    /// A K delivered; the Suite gate, the trial worktree or M decides next.
+    /// A K delivered; its `--cmd` run, the trial worktree or M decides next.
     Delivered,
     /// The delivery waits for the user's verdict at the N.
     Review,
@@ -129,9 +129,6 @@ pub struct Released {
     /// Every open change below the part with where it stands: (change, state), e.g.
     /// ("c7", "未派工"), ("c8", "开发中（k3）") or ("c9", "等待中：k5 waits for the fix c7").
     pub changes: Vec<(String, String)>,
-    /// Suite holds on those changes, continued once now that the prerequisites are in
-    /// (O-16): (change, block ID).
-    pub suite_holds: Vec<(String, u64)>,
 }
 
 impl Released {
@@ -274,7 +271,6 @@ impl<'a> Index<'a> {
                 continue;
             }
             let mut changes = Vec::new();
-            let mut suite_holds = Vec::new();
             for step in graph.reachable_steps(part) {
                 if graph.nodes[step].checked {
                     continue;
@@ -290,22 +286,15 @@ impl<'a> Index<'a> {
                     let work = change.blocks.iter().find(|block| {
                         matches!(block.action, crate::nmk_block::BlockedAction::Work { .. })
                     });
-                    let suite = change
-                        .blocks
-                        .iter()
-                        .find(|block| block.action == crate::nmk_block::BlockedAction::Suite);
                     let why = if let Some(block) = work {
                         format!("等待中：{}", first_line(block))
-                    } else if let Some(block) = suite {
-                        suite_holds.push(((*id).to_owned(), block.id));
-                        format!("门槛被挡，gsdv 重跑一次：{}", first_line(block))
                     } else {
                         match phase(change) {
                             Phase::Submitted => "未派工".to_owned(),
                             Phase::Working => {
                                 format!("开发中（{}）", change.current_workers().join("、"))
                             }
-                            Phase::Delivered => "已交付，门槛或试用中".to_owned(),
+                            Phase::Delivered => "已交付，验证或试用中".to_owned(),
                             Phase::Review => "等用户验收".to_owned(),
                             Phase::Landing => "合入中（被前置挡住的合入由 gsdv 重做）".to_owned(),
                         }
@@ -319,7 +308,6 @@ impl<'a> Index<'a> {
                     part: graph.nodes[part].id.clone(),
                     waited: from.iter().map(|at| graph.nodes[*at].id.clone()).collect(),
                     changes,
-                    suite_holds,
                 });
             }
         }

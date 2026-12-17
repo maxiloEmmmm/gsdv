@@ -93,11 +93,6 @@ pub struct WorkspaceNodes {
     pub(super) worktree_pending: BTreeSet<String>,
     /// Workers waiting for a free worktree slot (`GSDV_NMK_MAX_WORKTREES`), oldest first.
     pub(super) worktree_queue: VecDeque<String>,
-    /// The last look at which agents hold a project lease, for choosing a K to give its tree up
-    /// (a K holding one keeps it); written only by the lease scan result.
-    pub(super) lease_scan: Option<super::worktree_yield::LeaseScan>,
-    /// A lease scan runs in the background; one at a time.
-    pub(super) lease_scanning: bool,
     /// Lanes whose job (landing, check-off, trial rebuild) runs in the background (G8: one
     /// job per lane, lanes in parallel).
     pub(super) merging: BTreeSet<crate::nmk_model::LaneKey>,
@@ -120,8 +115,8 @@ pub struct WorkspaceNodes {
     /// A look at lane heads and repositories' uncommitted paths is running; it runs on demand
     /// (start, an N turn, continue), never on a timer.
     pub(super) probing: bool,
-    /// Changes whose gate or landing Suite runs in a background task of this process.
-    pub(super) suites_live: BTreeSet<String>,
+    /// Changes whose gate or landing `--cmd` run is in a background task of this process.
+    pub(super) verifies_live: BTreeSet<String>,
     /// Block items an N continued whose redo has not finished yet, e.g. {7313}.
     pub(super) continuing: BTreeSet<u64>,
     /// A deferred check-off of a landed step may be tried on the next lane pass; set by a
@@ -474,10 +469,10 @@ impl WorkspaceRuntime {
                 self.slots[index].data.nmk.mode = WorkspaceMode::Nmk;
                 self.refresh_nmk_mode(index);
             }
-            (EngineWaiter::Request(request, reply, progress), Ok(())) => {
-                self.reply_to_nmk_request(*request, reply, progress);
+            (EngineWaiter::Request(request, reply), Ok(())) => {
+                self.reply_to_nmk_request(*request, reply);
             }
-            (EngineWaiter::Request(_, reply, _), Err(problem)) => {
+            (EngineWaiter::Request(_, reply), Err(problem)) => {
                 let _ = reply.send(Err(format!(
                     "{}: {}",
                     super::spec_agent::NMK_UNAVAILABLE,
@@ -696,8 +691,8 @@ impl WorkspaceRuntime {
                 if resume {
                     // Ks that waited for the first load to learn their repository start now.
                     self.nmk_resume_workers(index);
-                    // So do recorded Suite runs (they read the step document and spec branch).
-                    self.nmk_suite_resume(index);
+                    // So do recorded `--cmd` runs (they read the step's repository and branch).
+                    self.nmk_verify_resume(index);
                 }
                 // A removed node's N is gone (perhaps one preparing), a new one may await the
                 // user: the prepare starts are recomputed.
@@ -792,8 +787,7 @@ impl WorkspaceRuntime {
     /// Tell M about parts whose prerequisites completed since `old`, with every open change
     /// below them (undispatched, in progress, waiting): prerequisites only hold landing (G3),
     /// so M decides whether a later part needs the earlier one's result now (a pinned version,
-    /// a bump). Suite holds on those changes are continued once (O-16).
-    /// Each M hears only the changes it owns.
+    /// a bump). Each M hears only the changes it owns.
     /// Example: common#7a95g2 ticked -> m1 gets "[前置完成] … - api#…/mbliyd：c7 未派工；c8 开发中（k3）";
     /// c9 of m2 on the same part reaches m2 in a note of its own.
     fn nmk_notify_released(&mut self, index: usize, old: &crate::spec_graph::Graph) {
@@ -831,7 +825,6 @@ impl WorkspaceRuntime {
                 mine.entry(manager)
                     .or_insert_with(|| super::coord::Released {
                         changes: Vec::new(),
-                        suite_holds: Vec::new(),
                         ..part.clone()
                     })
                     .changes
@@ -844,10 +837,6 @@ impl WorkspaceRuntime {
                     .push(part.line());
             }
         }
-        let suite_holds: Vec<(String, u64)> = released
-            .iter()
-            .flat_map(|part| part.suite_holds.iter().cloned())
-            .collect();
         crate::nmk_journal::record(
             &self.slots[index].data.path,
             NmkEvent::Released,
@@ -855,7 +844,7 @@ impl WorkspaceRuntime {
         );
         for (manager, lines) in by_manager {
             let text = format!(
-                "[前置完成] {} 已完成。因此解除前置的部分与其中每个未完成的变更（未派工 / 已派工 / 等待中）：\n{}\n前置只挡合入：需要前者的产物才能开工的（例如按版本固定依赖、需要 bump），未派工的现在可以派工，已派工的可 `tell` 对应 K 现在接入；被前置挡住的合入与门槛由 gsdv 各重做一次，`depend` 等这个变更的 K 由 gsdv 放行。",
+                "[前置完成] {} 已完成。因此解除前置的部分与其中每个未完成的变更（未派工 / 已派工 / 等待中）：\n{}\n前置只挡合入：需要前者的产物才能开工的（例如按版本固定依赖、需要 bump），未派工的现在可以派工，已派工的可 `tell` 对应 K 现在接入；被前置挡住的合入由 gsdv 重做一次，`depend` 等这个变更的 K 由 gsdv 放行。",
                 waited.join("，"),
                 lines.join("\n")
             );
@@ -866,12 +855,6 @@ impl WorkspaceRuntime {
                 crate::nmk_mailbox::MailEntry::new(None, text),
             );
         }
-        // A Suite gate held while the prerequisite was missing runs once more (O-16).
-        self.nmk_auto_continue(
-            index,
-            suite_holds,
-            &format!("prerequisites {} done", waited.join(",")),
-        );
     }
 
     /// Return the topology used for dispatch, e.g. a collapsed branch still has children.

@@ -41,6 +41,7 @@ fn wait_event(targets: &[WaitTarget]) -> String {
             WaitTarget::Decision(id) => {
                 format!("{id} is answered (the answer comes in the release note) or withdrawn")
             }
+            WaitTarget::Env { machine, .. } => format!("{machine} is ready for you"),
         })
         .collect();
     match events.as_slice() {
@@ -80,7 +81,6 @@ impl WorkspaceRuntime {
         &mut self,
         request: Request,
         reply: tokio::sync::oneshot::Sender<Reply>,
-        progress: crate::nmk_socket::Progress,
     ) {
         // Any write over the socket means the agent's turn did something with the protocol;
         // reads and provider signals do not (O-29: a K's quiet turn is reported to its M).
@@ -96,12 +96,11 @@ impl WorkspaceRuntime {
         }
         // A turn the user may have opened by a queued or steered message is looked up in the
         // provider's record first (O-22 / O-24), then the command comes back.
-        let Some((request, reply, progress)) = self.nmk_turn_check(request, reply, progress) else {
+        let Some((request, reply)) = self.nmk_turn_check(request, reply) else {
             return;
         };
         // A plain agent's first submit waits for the NMK engine's git check, then comes back.
-        let Some((request, reply, progress)) = self.spec_agent_engage(request, reply, progress)
-        else {
+        let Some((request, reply)) = self.spec_agent_engage(request, reply) else {
             return;
         };
         // The K portrait is built in the background; its reply follows from NmkProfiled.
@@ -118,6 +117,7 @@ impl WorkspaceRuntime {
         let journal = (!matches!(
             request.command,
             Command::Show { .. }
+                | Command::EnvShow { .. }
                 | Command::Rules
                 | Command::RegisterSession { .. }
                 | Command::ClaudeActivity { .. }
@@ -129,21 +129,11 @@ impl WorkspaceRuntime {
         });
         let result = match self.handle_nmk_request(request) {
             Handled::Now(result) => result,
-            Handled::Probe(job, branch) => {
-                crate::task::spawn_on(&self.background_runtime, async move {
-                    let result = super::result::run_probe(&job, &branch, &progress).await;
-                    if let Some((path, agent, command)) = journal {
-                        crate::nmk_journal::record(
-                            &path,
-                            NmkEvent::Cmd,
-                            json!({
-                                "agent": agent, "command": command, "ok": result.is_ok(),
-                                "reply": result.as_ref().ok(), "error": result.as_ref().err(),
-                            }),
-                        );
-                    }
-                    let _ = reply.send(result);
-                });
+            Handled::Env(path, begin) => {
+                let command = journal
+                    .map(|(_, agent, command)| json!({"agent": agent, "command": command}))
+                    .unwrap_or_default();
+                self.nmk_env_spawn(path, begin, command, reply);
                 return;
             }
             Handled::Submit(job) => {
@@ -211,6 +201,7 @@ impl WorkspaceRuntime {
         let passive = matches!(
             &req.command,
             Command::Show { .. }
+                | Command::EnvShow { .. }
                 | Command::Rules
                 | Command::RegisterSession { .. }
                 | Command::ClaudeActivity { .. }
@@ -540,9 +531,19 @@ impl WorkspaceRuntime {
                     json!({"change_id": change_id, "held": actor, "reason": reason, "waits_for": waits, "next": next}),
                 )
             }
-            Command::Run { change_id, plan } => {
-                return self.nmk_probe_suite(index, actor, &change_id, plan);
-            }
+            Command::EnvShow { machine } => self.nmk_env_show(index, machine.as_deref()),
+            Command::EnvNeed {
+                machine,
+                wants,
+                alone,
+            } => return self.nmk_env_need(index, actor, &machine, wants, alone),
+            Command::EnvSet {
+                machine,
+                deployed,
+                probe,
+                vars,
+            } => return self.nmk_env_set(index, actor, &machine, deployed, probe, vars),
+            Command::EnvRelease { machine } => self.nmk_env_release(index, actor, &machine),
             Command::Result {
                 change_id,
                 text,
@@ -655,7 +656,7 @@ impl WorkspaceRuntime {
             .iter()
             .filter_map(|target| match target {
                 WaitTarget::Decision(id) => Some(id),
-                WaitTarget::Change(_) => None,
+                WaitTarget::Change(_) | WaitTarget::Env { .. } => None,
             })
             .filter(|id| {
                 state.decisions.get(*id).is_some_and(|decision| {
@@ -1045,8 +1046,9 @@ impl WorkspaceRuntime {
         Ok(json!({"change_id":change_id,"source_n":source,"round":round}))
     }
 
-    /// Accept a delivery whose cases all passed ([`super::auto_accept`]), or queue it for the
-    /// source N, e.g. "delivery c4 round 1 from m1".
+    /// Accept a delivery whose cases all passed ([`super::auto_accept`]), hand it to M to read
+    /// its diff (only tests changed, or a `--note` case), or queue it for the source N, e.g.
+    /// "delivery c4 round 1 from m1".
     fn nmk_publish_review(
         &mut self,
         index: usize,
@@ -1059,9 +1061,18 @@ impl WorkspaceRuntime {
         state.awaits.remove(change_id);
         let source = state.changes[change_id].source_n.clone();
         // Every case has passing evidence: gsdv accepts it; the N only reads one line.
-        if self.nmk_auto_accept(index, change_id, round) {
-            self.mark_nmk_topology_dirty(index);
-            return source;
+        match super::auto_accept::evidence(&self.slots[index].data.nmk, change_id) {
+            Ok(super::auto_accept::Decider::Gsdv) => {
+                if self.nmk_auto_accept(index, change_id, round) {
+                    self.mark_nmk_topology_dirty(index);
+                    return source;
+                }
+            }
+            Ok(super::auto_accept::Decider::Manager(why)) => {
+                self.nmk_manager_review(index, change_id, round, &why);
+                return source;
+            }
+            Err(_) => {}
         }
         let state = &self.slots[index].data.nmk;
         // Same text as N's catch-up digest, so a delivery reaches N exactly once.
@@ -1346,6 +1357,8 @@ impl WorkspaceRuntime {
         if let Some((worker, previous)) = redispatch {
             let by = if origin == crate::nmk_model::GSDV_ACTOR {
                 format!("Returned by gsdv (round {round}).")
+            } else if origin == manager {
+                format!("Returned by {manager} after reading the diff (round {round}):")
             } else {
                 format!("Returned by the user (round {round}). Their feedback, verbatim:")
             };

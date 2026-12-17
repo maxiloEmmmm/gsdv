@@ -271,9 +271,8 @@ impl WorkspaceRuntime {
             open,
             works,
             workers,
-            // 后台读取上下文和 Catalog 后再组装画像。
+            // 后台读取上下文后再组装画像。
             usage: BTreeMap::new(),
-            cases: None,
             hint,
         })
     }
@@ -329,7 +328,6 @@ impl WorkspaceRuntime {
                 ))
                 .await;
                 input.usage.extend(usage.into_iter().flatten());
-                input.cases = crate::nmk_profile_facts::case_status(&input).await;
                 let facts = crate::nmk_profile_facts::collect(&input).await;
                 nmk_profile::assemble(&input, &facts)
             })

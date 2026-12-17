@@ -128,7 +128,7 @@ impl WorkspaceRuntime {
             self.nmk_drain_worktree_queue(index);
             // Catch-all for K queues (a K that went idle after delivering) and the lane (a
             // verdict or amend that changed what the trial worktree should hold). Held
-            // landings and Suite runs wait for their N's continue, not for this tick.
+            // landings wait for their N's continue, not for this tick.
             self.nmk_advance_all(index);
             self.nmk_run_merge(index);
             self.nmk_sweep_evidence(index);
@@ -171,7 +171,7 @@ impl WorkspaceRuntime {
             .changes
             .iter()
             .filter(|(id, change)| {
-                crate::nmk_contract::safe_segment(id)
+                crate::nmk_verify::safe_segment(id)
                     && change.accepted()
                     && change.landed_at.is_some_and(|landed| landed <= before)
                     && !workspace.nmk.landing(id)
@@ -193,7 +193,7 @@ impl WorkspaceRuntime {
                         .await
                         .and_then(|meta| meta.modified())
                         .is_ok_and(|modified| modified < cutoff);
-                    if old && !known.contains(&name) && crate::nmk_contract::safe_segment(&name) {
+                    if old && !known.contains(&name) && crate::nmk_verify::safe_segment(&name) {
                         expired.push(name);
                     }
                 }

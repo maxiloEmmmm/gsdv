@@ -107,7 +107,7 @@ impl WorkspaceRuntime {
                     "node":self.nmk_node_json(index, c.target()),"text":c.text,"amendments":c.amendments,
                     "workers":c.current_workers(),"instructions":c.instructions,"progress":c.progress,
                     "results":c.results,"merges":c.merges,
-                    "reviews":c.reviews,"blocks":c.blocks,"suite":c.suite,
+                    "reviews":c.reviews,"blocks":c.blocks,"verify":c.verify,
                     "awaited":state.awaits.contains(id)}))
             })
             .collect();

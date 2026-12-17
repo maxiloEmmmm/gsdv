@@ -156,15 +156,6 @@ pub struct Usage {
     pub window: u64,
 }
 
-/// 本 step 的 case 在主干 Catalog 里的实现情况（第 2 批提供）。Example: 2 / 3。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct CaseStatus {
-    /// Catalog 里有 Suite 声明的 case 数。
-    pub implemented: usize,
-    /// 本 step 的 case 总数。
-    pub total: usize,
-}
-
 /// 从台账拷出的一个 K。Example: k3，空闲，最近做过 c80、c78。
 #[derive(Debug, Clone)]
 pub struct WorkerInput {
@@ -237,8 +228,6 @@ pub struct Input {
     pub workers: Vec<WorkerInput>,
     /// 各 K 最近读到的上下文用量；第 3 批之前为空。
     pub usage: BTreeMap<String, Usage>,
-    /// case 实现情况；第 2 批之前为 None。
-    pub cases: Option<CaseStatus>,
     /// gsdv 按 smoke 规则会选的 K；None 表示会新建。
     pub hint: Option<String>,
 }
@@ -331,8 +320,6 @@ pub struct Profiles {
     pub conflicts: Vec<Conflict>,
     /// 未列出的在途冲突数。
     pub hidden_conflicts: usize,
-    /// case 实现情况；None 显示“未知”。
-    pub cases: Option<CaseStatus>,
     /// gsdv 按 smoke 规则会选的 K（仅供参考）；None 表示会新建。
     pub hint: Option<String>,
 }
@@ -484,7 +471,6 @@ pub fn assemble(input: &Input, facts: &Facts) -> Profiles {
         hidden,
         conflicts,
         hidden_conflicts,
-        cases: input.cases,
         hint: input.hint.clone(),
     }
 }
@@ -608,11 +594,6 @@ pub fn render(profiles: &Profiles) -> String {
             let _ = write!(text, "\n- 另有 {} 个", profiles.hidden_conflicts);
         }
     }
-    let cases = profiles.cases.map_or_else(
-        || UNKNOWN.to_owned(),
-        |c| format!("{}/{} 已实现", c.implemented, c.total),
-    );
-    let _ = write!(text, "\ncase 状态：{cases}");
     let hint = profiles.hint.as_deref().unwrap_or("新建");
     let _ = write!(text, "\ngsdv 按 smoke 规则会选：{hint}（仅供参考）");
     text

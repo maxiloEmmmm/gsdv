@@ -17,7 +17,7 @@ use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::LaneKey;
-use crate::nmk_runs::Purpose;
+use crate::nmk_verify::Purpose;
 use crate::workflow_load::SpecMove;
 use serde_json::json;
 
@@ -64,7 +64,7 @@ impl WorkspaceRuntime {
             .flat_map(|(id, change)| {
                 let plan = change.plan_round();
                 change.workers.iter().filter_map(move |worker| {
-                    let in_gate = change.suite.as_ref().is_some_and(|run| {
+                    let in_gate = change.verify.as_ref().is_some_and(|run| {
                         run.purpose == Purpose::Gate && run.worker == *worker && run.plan == plan
                     });
                     let open = change.worker_has_open_assignment(worker);

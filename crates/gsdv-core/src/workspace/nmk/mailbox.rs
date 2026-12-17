@@ -589,6 +589,8 @@ impl WorkspaceRuntime {
         if NmkRole::of(id) != Some(NmkRole::K) {
             return;
         }
+        // A K waiting for a test machine gives its worktree up as its turn ends.
+        self.nmk_yield_for_env(index, id);
         let path = self.slots[index].data.path.clone();
         // Whatever the user typed belonged to the turn that just ended.
         let user_typed = self

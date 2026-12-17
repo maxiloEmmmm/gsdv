@@ -28,8 +28,8 @@ pub struct Dropped {
     pub review: Option<u64>,
     /// It was in the land queue.
     pub landing: bool,
-    /// Its Suite run (gate or landing) was queued or running.
-    pub suite: bool,
+    /// Its `--cmd` run (gate or landing) was queued or running.
+    pub verify: bool,
     /// Holds on it that were dropped, as labels, e.g. ["c22 k3 需要你：接上设备"].
     pub holds: Vec<String>,
     /// M was awaiting its next result.
@@ -74,7 +74,7 @@ pub fn check(state: &NmkState, actor: &str, change_id: &str, reason: &str) -> Re
 }
 
 /// Put `change_id` into the terminal cancelled state (after [`check`]) and drop every ledger
-/// item tied to it: its holds, its Suite run, the delivery awaiting a verdict (superseded),
+/// item tied to it: its holds, its `--cmd` run, the delivery awaiting a verdict (superseded),
 /// its land queue entry, M's await, the active marker of each K working on it, and its pending
 /// decisions (withdrawn with 「cN 已取消」). Its assignments end by themselves: an assignment
 /// of a cancelled change is not open. Branches, commits and history stay.
@@ -126,7 +126,7 @@ pub fn apply(state: &mut NmkState, change_id: &str, reason: &str, by: &str, now:
     dropped.awaited = state.awaits.remove(change_id);
     let change = state.changes.get_mut(change_id).expect("checked change");
     change.blocks.clear();
-    dropped.suite = change.suite.take().is_some();
+    dropped.verify = change.verify.take().is_some();
     if let Some(review) = change.reviews.last_mut()
         && review.status == NmkReviewStatus::Pending
     {

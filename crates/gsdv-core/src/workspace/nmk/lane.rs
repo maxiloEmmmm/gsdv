@@ -16,10 +16,9 @@ use crate::nmk_integration::{self, Entry, Synced};
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{GSDV_ACTOR, LaneKey, NmkIntegrated, NmkMergeStatus, NmkState};
-use crate::nmk_runs::Purpose;
 use crate::nmk_startup::StartupStep;
-use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState};
 use crate::nmk_trunk::{Advanced, Squashed};
+use crate::nmk_verify::{NmkVerified, NmkVerifyRun, NmkVerifyState, Purpose};
 use crate::{nmk_branch, nmk_git, nmk_journal, nmk_scheduler, nmk_spec, nmk_trunk, nmk_worktree};
 use serde_json::json;
 
@@ -73,8 +72,9 @@ pub enum Landed {
     },
     /// It no longer merges into the branch, e.g. "conflicts in src/a.rs".
     Conflict(String),
-    /// The candidate differs from the tested one in paths the Suite may read: run it first.
-    NeedsSuite,
+    /// The candidate differs from the one the `--cmd` cases passed on in paths they may read:
+    /// run them first.
+    NeedsCheck,
     /// Uncommitted edits in a checkout of the branch (the repository directory or another
     /// worktree, e.g. /w/.worktrees/svc-main) touch these paths; held until continued.
     Blocked(PathBuf, Vec<String>),
@@ -126,8 +126,9 @@ struct LandInput {
     /// The lane's branch is the repository's spec branch: the check-off goes in with the
     /// squash; otherwise it follows on the spec branch's own lane.
     tick_here: bool,
-    /// Tree of the last passing candidate, when every landing delivery carries the same one.
-    tested_tree: Option<String>,
+    /// The landing deliveries have `--cmd` cases: they must have passed on this candidate tree
+    /// (Some(None) when they did not pass on one common tree); None without any.
+    tested_tree: Option<Option<String>>,
 }
 
 /// Deliveries a lane's trial worktree should hold, in its current order then newcomers by
@@ -180,8 +181,8 @@ fn integration_entries(state: &NmkState, key: &LaneKey) -> Vec<Entry> {
 }
 
 /// The deliveries one change's accepted round lands: the last review's integrated ones. Their
-/// heads are squashed, their 实测 verdicts judge a landing Suite run and their tested trees
-/// tell whether the squash needs one.
+/// heads are squashed, their `--cmd` cases run again on a landing candidate that differs from
+/// the tree they passed on.
 /// Example: c4 round 2, k2 integrated and k5 empty -> [(k2, delivery nmk/c4 at 3f2a)].
 pub(super) fn landing_deliveries<'a>(
     state: &'a NmkState,
@@ -206,9 +207,9 @@ pub(super) fn landing_deliveries<'a>(
         .collect()
 }
 
-/// Whether the Suite may read a changed path: anything but another step's document.
+/// Whether a `--cmd` case may read a changed path: anything but another step's document.
 /// Example: ("gsdv-spec/t002.md", own "gsdv-spec/t001.md") -> false.
-fn suite_relevant(path: &str, own_document: &str) -> bool {
+fn check_relevant(path: &str, own_document: &str) -> bool {
     !path.starts_with(nmk_branch::SPEC_PREFIX) || path == own_document
 }
 
@@ -246,8 +247,9 @@ async fn tick_commit(repo: &Path, base: &str, document: &str, step: &str) -> Opt
 /// Squash a change's branch heads into one commit on the lane's branch, put the step's
 /// check-off on top when the branch is the spec branch, and advance the branch in one step
 /// (with every checkout of it); on success the change's branches are archived. A development
-/// change whose candidate differs from the tested one in paths the Suite may read asks for its
-/// Suite first. When only the step document is in the way, the code lands alone and the
+/// change with `--cmd` cases whose candidate differs from the tree they passed on, in paths they
+/// may read, asks for them to run first; `--on` evidence is bound to the deployed build and is
+/// never run again. When only the step document is in the way, the code lands alone and the
 /// check-off waits (G2). A change with no heads (every delivery changed nothing) squashes
 /// nothing and only checks off. Example: c84 on main 1b42a4e -> commit 7c0d9e1 + check-off;
 /// c4 with an empty delivery -> check-off only.
@@ -274,18 +276,20 @@ async fn land(repo: &Path, branch: &str, input: &LandInput) -> Result<Landed, an
     let mut document = None;
     let mut tip = None;
     if let Some(spec) = &input.spec {
-        if !files.is_empty() {
+        if !files.is_empty()
+            && let Some(tested) = &input.tested_tree
+        {
             let tree = nmk_git::git(repo, &["rev-parse", &format!("{base}^{{tree}}")], &[]).await?;
-            let need = match &input.tested_tree {
+            let need = match tested {
                 None => true,
                 Some(tested) if tested == &tree => false,
                 Some(tested) => nmk_trunk::changed_paths(repo, tested, &tree)
                     .await?
                     .iter()
-                    .any(|path| suite_relevant(path, &spec.document)),
+                    .any(|path| check_relevant(path, &spec.document)),
             };
             if need {
-                return Ok(Landed::NeedsSuite);
+                return Ok(Landed::NeedsCheck);
             }
         }
         if input.tick_here {
@@ -443,16 +447,20 @@ impl WorkspaceRuntime {
         let state = &self.slots[index].data.nmk;
         let change = state.changes.get(change_id);
         let landing = landing_deliveries(state, change_id);
-        // The squash was tested when every landing delivery carries the same tested tree: one
-        // delivery's gate, or a landing run over all of them; several gates always re-run.
-        let tested_tree = landing
-            .first()
-            .and_then(|(_, first)| first.tested_tree.clone())
-            .filter(|tree| {
-                landing
-                    .iter()
-                    .all(|(_, delivery)| delivery.tested_tree.as_ref() == Some(tree))
-            });
+        // Only `--cmd` cases are run again. The squash was checked when every landing delivery
+        // with such cases carries the same tree: one delivery's gate, or a landing run over all
+        // of them; several gates always run again.
+        let checked: Vec<&NmkVerified> = landing
+            .iter()
+            .filter_map(|(_, delivery)| delivery.verified.as_ref())
+            .filter(|verified| !verified.commands().is_empty())
+            .collect();
+        let tested_tree = (!checked.is_empty()).then(|| {
+            checked
+                .first()
+                .and_then(|first| first.tree.clone())
+                .filter(|tree| checked.iter().all(|v| v.tree.as_ref() == Some(tree)))
+        });
         LandInput {
             change: change_id.to_owned(),
             heads: landing
@@ -581,10 +589,10 @@ impl WorkspaceRuntime {
     }
 
     /// The next job of one lane: its first landing in acceptance order (held changes are
-    /// skipped, a change whose landing Suite runs is waited for: strict FIFO per lane, G3; a
+    /// skipped, a change whose landing `--cmd` run runs is waited for: strict FIFO per lane, G3; a
     /// change with prerequisites not done is held), else its deferred check-offs when allowed,
     /// else a rebuild when its trial worktree is stale.
-    /// Example: [c4 held, c6 in its Suite, c9] -> None for landings; [c4 held, c9] -> Land(c9).
+    /// Example: [c4 held, c6 in its landing run, c9] -> None for landings; [c4 held, c9] -> Land(c9).
     fn nmk_lane_job(&mut self, index: usize, key: &LaneKey, ticks: bool) -> Option<LaneJob> {
         let path = self.slots[index].data.path.clone();
         let continuing = self
@@ -610,14 +618,14 @@ impl WorkspaceRuntime {
             let change = &state.changes[&id];
             // A spent wait (all its targets done) is a redo in progress, also after a restart.
             let held = change.blocks.iter().any(|block| {
-                matches!(block.action, BlockedAction::Land | BlockedAction::Suite)
+                matches!(block.action, BlockedAction::Land)
                     && !continuing.contains(&block.id)
                     && !block.spent(state)
             });
             if held {
                 continue;
             }
-            if change.suite.is_some() {
+            if change.verify.is_some() {
                 break;
             }
             if let Some(reason) = self.nmk_prereq_reason(index, &id) {
@@ -1093,7 +1101,7 @@ impl WorkspaceRuntime {
         self.nmk_advance_queue(index, worker);
     }
 
-    /// Finish a landing: the change is in its target branch, its Suite has to run first, it is
+    /// Finish a landing: the change is in its target branch, its `--cmd` cases run first, it is
     /// held (a block item, until the user continues), or it no longer merges and its accepted
     /// round turns into a return. Example: c4 landed -> its landing item is gone.
     pub(super) fn nmk_landed(&mut self, index: usize, change_id: &str, landed: Landed) {
@@ -1122,9 +1130,13 @@ impl WorkspaceRuntime {
                     return;
                 };
                 change.landed_at = Some(crate::file_sink::now_ms());
+                change.landed_range = commit.as_ref().map(|commit| crate::nmk_patch::Range {
+                    from: old.clone(),
+                    to: commit.clone(),
+                });
                 change.tick_pending = tick_pending;
-                // Consecutive Suite failures count until the change is in the trunk (G5).
-                change.suite_failures.clear();
+                // Consecutive failures count until the change is in the trunk (G5).
+                change.verify_failures.clear();
                 let workers: Vec<String> = change
                     .reviews
                     .last()
@@ -1162,26 +1174,28 @@ impl WorkspaceRuntime {
                 self.mark_nmk_topology_dirty(index);
                 // Holds that wait for this change (`depend`) are continued once now (O-25).
                 self.nmk_release_dependents(index, change_id);
+                // Its K's uses of test machines are over; a maintainer may be free now.
+                self.nmk_env_settle(index);
                 if ticked {
                     // The step was checked off with the squash: the spec checkout and the
                     // graph follow, and landings waiting for it are redone (G4=b).
                     (self.present)(Presentation::Refresh(path.clone()));
                 }
             }
-            Landed::NeedsSuite => {
+            Landed::NeedsCheck => {
                 let state = &self.slots[index].data.nmk;
                 let Some(change) = state.changes.get(change_id) else {
                     return;
                 };
                 let plan = change.plan_round();
-                // The run takes its heads and 实测 verdicts from the landing deliveries when
-                // it starts (nmk_suite_dispatch); the first one names it.
+                // The run takes its heads and commands from the landing deliveries when it
+                // starts (nmk_verify_dispatch); the first one names it.
                 let Some((worker, delivery)) =
                     landing_deliveries(state, change_id).into_iter().next()
                 else {
                     return;
                 };
-                let run = NmkSuiteRun {
+                let run = NmkVerifyRun {
                     purpose: Purpose::Land,
                     worker: worker.clone(),
                     plan,
@@ -1189,13 +1203,14 @@ impl WorkspaceRuntime {
                     branch: String::new(),
                     text: String::new(),
                     empty: false,
-                    reported: BTreeMap::new(),
-                    state: NmkSuiteState::Queued,
+                    verified: NmkVerified::default(),
+                    state: NmkVerifyState::Queued,
                     attempt: 0,
+                    errors: 0,
                 };
-                // A continued landing keeps its item through the Suite: the one redo is the
+                // A continued landing keeps its item through the run: the one redo is the
                 // whole landing, so a refusal after it refreshes the same item.
-                self.nmk_suite_queue(index, change_id, run);
+                self.nmk_verify_queue(index, change_id, run);
             }
             Landed::Blocked(checkout, paths) => {
                 let reason = format!(

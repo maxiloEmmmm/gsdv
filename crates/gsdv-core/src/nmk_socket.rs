@@ -1,8 +1,5 @@
 //! Agent RPC over the workspace's existing authenticated Unix hook socket.
 
-mod progress;
-pub use progress::Progress;
-
 #[cfg(unix)]
 use crate::hook;
 use crate::{agent::AgentKind, nmk_model::NmkTaskKind};
@@ -315,14 +312,14 @@ pub enum Command {
         #[serde(default)]
         user: bool,
     },
-    /// M: one of gsdv's own holds on its change (a held Suite run, landing, or a K that did not
-    /// connect) can only clear after other changes or decisions: gsdv redoes the held action
-    /// once they are all done; held again, it goes back to the N's inbox with the new reason.
+    /// M: one of gsdv's own holds on its change (a held landing, or a K that did not connect)
+    /// can only clear after other changes or decisions: gsdv redoes the held action once they
+    /// are all done; held again, it goes back to the N's inbox with the new reason.
     BlockHold {
         /// Change whose action gsdv holds, e.g. "c12".
         change_id: String,
-        /// The held action: "suite", "land", "ready" or "ready:k3" (a change with several Ks
-        /// not ready), e.g. "suite".
+        /// The held action: "land", "ready" or "ready:k3" (a change with several Ks not
+        /// ready), e.g. "land".
         hold: String,
         /// `--wait`: changes or decisions it waits for, e.g. ["c2"]; replaces earlier ones.
         waits: Vec<String>,
@@ -365,14 +362,7 @@ pub enum Command {
         /// Changes or decisions it waits for, e.g. ["d46"]; replaces earlier ones.
         waits: Vec<String>,
     },
-    /// K: run the current step Suites against the committed assignment branch.
-    Run {
-        /// Assignment change ID.
-        change_id: String,
-        /// Current plan.
-        plan: u64,
-    },
-    /// K: deliver the committed assignment to the Suite gate.
+    /// K: deliver the committed assignment, every case of its step with how it was verified.
     Result {
         /// Assignment's change.
         change_id: String,
@@ -380,10 +370,50 @@ pub enum Command {
         text: String,
         /// Current plan.
         plan: u64,
-        /// Verdicts on the step's 实测 cases as written (`--case NAME=…`), e.g.
-        /// [("op01", passed)]; gsdv resolves the names against the step.
+        /// `--case ID` with `--cmd`, `--on … --evidence …` or `--note`, e.g.
+        /// [("55b0", Cmd("cargo test")), ("fe85", On{lab1, [/tmp/fe85.png]})]; gsdv resolves
+        /// the names against the step.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        cases: Vec<(String, crate::nmk_contract::Reported)>,
+        cases: Vec<(String, crate::nmk_verify::NmkCaseClaim)>,
+    },
+    /// Any role: what is on the test machines and who uses or waits for them.
+    EnvShow {
+        /// One machine, e.g. "lab1"; all when omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<String>,
+    },
+    /// K: use a test machine for its current assignment, optionally needing components that
+    /// hold a revision (`svc⊇HEAD`); waits (giving up the worktree) until the maintainer's
+    /// deploy holds them, a deploy request goes to that maintainer.
+    EnvNeed {
+        /// Machine name, e.g. "lab1".
+        machine: String,
+        /// Components and what they must hold, e.g. [("svc", "HEAD")].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        wants: Vec<(String, String)>,
+        /// `--alone`: sole use (reboot, global configuration).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alone: bool,
+    },
+    /// K: record what it deployed on a machine (it maintains that component from then on) with
+    /// the read-only probe gsdv runs to see it, and/or machine variables for `--cmd` cases.
+    EnvSet {
+        /// Machine name, e.g. "lab1".
+        machine: String,
+        /// Component and the revision deployed, e.g. Some(("svc", "HEAD")).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deployed: Option<(String, String)>,
+        /// `--probe CMD`: prints the deployed commit; required the first time.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        probe: Option<String>,
+        /// `KEY=VALUE` machine variables, e.g. [("LAB1_URL", "http://10.0.0.5")].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        vars: Vec<(String, String)>,
+    },
+    /// K: stop using a machine (also automatic on delivery, amend, cancel).
+    EnvRelease {
+        /// Machine name, e.g. "lab1".
+        machine: String,
     },
     /// K: ask M an execution question.
     Ask {
@@ -412,7 +442,7 @@ pub enum Command {
         detail: Option<String>,
     },
     /// N: retry gsdv's held action on one of its changes once the cause is gone (a refused
-    /// landing, a Suite environment failure, a K that did not connect).
+    /// landing, a K that did not connect).
     Continue {
         /// The held change, e.g. "c84".
         change_id: String,
@@ -490,22 +520,42 @@ M (manager):
                                                withdrawn. --user: REASON is what only the user can do (in
                                                plain words); gsdv asks the user through the change's N and
                                                releases it with the answer. One of them is required. A
-                                               shared device or environment is a lease, not a block
-  gsdv nmk block CHANGE --hold suite|land|ready[:K] --wait ID...
-                                               gsdv's own hold on CHANGE (held Suite run, landing, K
-                                               not ready) that only clears after IDs: gsdv redoes it
-                                               once when all are done; held again it is in the N's
-                                               inbox with the new reason
+                                               test machine is `env`, not a block
+  gsdv nmk block CHANGE --hold land|ready[:K] --wait ID...
+                                               gsdv's own hold on CHANGE (held landing, K not ready)
+                                               that only clears after IDs: gsdv redoes it once when
+                                               all are done; held again it is in the N's inbox with
+                                               the new reason
+  gsdv nmk accept CHANGE ROUND / return CHANGE ROUND FEEDBACK
+                                               a round gsdv sent you to read its diff (only tests
+                                               changed, or a --note case)
   gsdv nmk tell K TEXT [--change CHANGE]
 K (worker):
   gsdv nmk progress CHANGE TEXT --plan PLAN
   gsdv nmk depend FIX --change CHANGE --plan PLAN
                                                FIX: a change (released when it lands) or a pending
                                                decision dX (released with its answer, or on withdrawal)
-  gsdv nmk run CHANGE --plan PLAN             self-check: follow Suite progress until its verdict (Ctrl-C cancels)
-  gsdv nmk result CHANGE TEXT --plan PLAN [--case NAME=passed|failed[:reason]]...
-                                               --case: your verdict on one 实测 case (NAME: STEP/CASE
-                                               or CASE), found by operating the running system; once per case
+  gsdv nmk result CHANGE TEXT --plan PLAN (--case ID (--cmd CMD | --on MACHINE --evidence FILE... | --note TEXT))...
+                                               every case of the step, each passed, with how:
+                                               --cmd: gsdv runs CMD in a checkout of trunk + your branch
+                                               (exit 0 passes; only `env set` variables are added);
+                                               --on: evidence taken on MACHINE, whose build must hold
+                                               your change (gsdv probes it); --note: read, not run (M
+                                               reads the diff). Not passed or not verifiable: do not
+                                               deliver (keep working, `env need`, `depend` or `ask`)
+  gsdv nmk env [MACHINE]                       machines, deployed components, maintainers, who uses them
+  gsdv nmk env need MACHINE [COMPONENT⊇REV]... [--alone]
+                                               use MACHINE for your assignment; REV is HEAD (your
+                                               branch) or a commit. Not held yet: the deploy request
+                                               goes to the component's maintainer and you wait (end
+                                               the turn); no maintainer yet: you deploy and `env set`
+  gsdv nmk env set MACHINE [COMPONENT@REV --probe CMD] [KEY=VALUE]...
+                                               record your deploy (you maintain COMPONENT on MACHINE
+                                               from then on); CMD is read-only and prints the deployed
+                                               commit (`-dirty` suffix for uncommitted edits); gsdv
+                                               runs it now and whenever it checks the machine.
+                                               KEY=VALUE: variables --cmd cases get
+  gsdv nmk env release MACHINE                 stop using MACHINE (automatic on result)
   gsdv nmk ask CHANGE QUESTION --plan PLAN
   gsdv nmk tell K TEXT [--change CHANGE]
 K or M:
@@ -513,15 +563,6 @@ K or M:
 
 Run inside a gsdv-managed N, M or K. Quote each message as one argument.
 Successful commands print one JSON value. Errors go to stderr.
-
-Suites (run, result gate, landing) call two targets of the project's root Makefile:
-  make nmk-catalog                             stdout: {\"suites\":[{\"name\",\"cases\":[\"STEP/CASE\"],\"exclusive\":[KIND]}]}
-  make nmk-run                                 env NMK_SUITE, NMK_OUTPUT_DIR, NMK_LEASE (held lease IDs)
-                                               stdout: {\"cases\":{\"STEP/CASE\":{\"status\":\"passed|failed\",\"detail\",\"target\"}}}
-Logs go to stderr. Exit 0 = ran (verdict in the JSON), 2 = input rejected (fails), other = no result
-(retried once, then held in the N's inbox). A 实测 case (title `实测 … case`) has no Suite: the gate
-judges it by result --case (unreported = missing); a step of only 实测 cases calls no make target.
-Full contract: gsdv docs/nmk-suite-contract.md.
 ";
 
 /// CLI entry point. Example: gsdv nmk show prints the caller's slice of the ledger.
@@ -595,8 +636,98 @@ fn switch<'a>(args: &[&'a str], name: &str) -> (bool, Vec<&'a str>) {
     (found, rest)
 }
 
-/// `result` flag carrying a K's verdict on one 实测 case; repeatable.
+/// `result` flag naming one case; repeatable, each followed by how it was verified.
 const CASE_FLAG: &str = "--case";
+
+/// Take a value-less switch out of any position, e.g. (["svc⊇HEAD", "--alone"], "--alone") ->
+/// (true, ["svc⊇HEAD"]).
+fn switch_anywhere<'a>(args: &[&'a str], name: &str) -> (bool, Vec<&'a str>) {
+    let rest: Vec<&str> = args.iter().copied().filter(|word| *word != name).collect();
+    (rest.len() != args.len(), rest)
+}
+
+/// Read the `--case ID` groups of `result`, each with exactly one of `--cmd CMD`, `--on MACHINE
+/// --evidence FILE...` or `--note TEXT`; evidence paths are made absolute here, in the K's own
+/// directory. The other flags are returned.
+/// Example: ["--case","55b0","--cmd","make t","--plan","0"] -> ([("55b0", Cmd("make t"))],
+/// ["--plan","0"]).
+fn case_claims(
+    args: &[&str],
+) -> Result<(Vec<(String, crate::nmk_verify::NmkCaseClaim)>, Vec<String>)> {
+    use crate::nmk_verify::NmkCaseClaim;
+    let mut claims: Vec<(String, Option<NmkCaseClaim>)> = Vec::new();
+    let mut rest = Vec::new();
+    let mut at = 0;
+    let value = |at: usize, flag: &str| -> Result<String> {
+        args.get(at + 1)
+            .map(|value| (*value).to_owned())
+            .with_context(|| format!("{flag} needs a value"))
+    };
+    let open = |claims: &mut Vec<(String, Option<NmkCaseClaim>)>, flag: &str| -> Result<()> {
+        match claims.last() {
+            Some((_, None)) => Ok(()),
+            Some((id, Some(_))) => bail!(
+                "case {id} already has its way of verification; {flag} needs its own --case ID before it"
+            ),
+            None => bail!("{flag} goes after --case ID"),
+        }
+    };
+    while at < args.len() {
+        match args[at] {
+            CASE_FLAG => {
+                if let Some((id, None)) = claims.last() {
+                    bail!("case {id} needs --cmd, --on or --note");
+                }
+                claims.push((value(at, CASE_FLAG)?, None));
+                at += 2;
+            }
+            "--cmd" => {
+                open(&mut claims, "--cmd")?;
+                let command = value(at, "--cmd")?;
+                claims.last_mut().expect("open case").1 = Some(NmkCaseClaim::Cmd(command));
+                at += 2;
+            }
+            "--note" => {
+                open(&mut claims, "--note")?;
+                let note = value(at, "--note")?;
+                claims.last_mut().expect("open case").1 = Some(NmkCaseClaim::Note(note));
+                at += 2;
+            }
+            "--on" => {
+                open(&mut claims, "--on")?;
+                let machine = value(at, "--on")?;
+                at += 2;
+                let mut evidence = Vec::new();
+                while args.get(at) == Some(&"--evidence") {
+                    let file = value(at, "--evidence")?;
+                    let path = std::fs::canonicalize(&file)
+                        .with_context(|| format!("evidence file {file}"))?;
+                    evidence.push(path);
+                    at += 2;
+                }
+                if evidence.is_empty() {
+                    bail!("--on {machine} needs --evidence FILE (repeatable) right after it");
+                }
+                claims.last_mut().expect("open case").1 =
+                    Some(NmkCaseClaim::On { machine, evidence });
+            }
+            "--evidence" => bail!("--evidence goes right after --on MACHINE"),
+            other => {
+                rest.push(other.to_owned());
+                at += 1;
+            }
+        }
+    }
+    let claims = claims
+        .into_iter()
+        .map(|(id, claim)| {
+            claim
+                .map(|claim| (id.clone(), claim))
+                .with_context(|| format!("case {id} needs --cmd, --on or --note"))
+        })
+        .collect::<Result<_>>()?;
+    Ok((claims, rest))
+}
 
 /// Take every `name VALUE` pair out of `--flag value` pairs, e.g.
 /// (["--case","a=passed","--plan","0","--case","b=failed"], "--case") ->
@@ -865,7 +996,7 @@ fn parse(args: &[&str]) -> Result<Command> {
             }
         }
         ["block", _, _, rest @ ..] if rest.contains(&"--hold") => bail!(
-            "block --hold takes no REASON: the held action keeps gsdv's reason. Use `block CHANGE --hold suite|land|ready[:K] --wait ID...`"
+            "block --hold takes no REASON: the held action keeps gsdv's reason. Use `block CHANGE --hold land|ready[:K] --wait ID...`"
         ),
         ["block", change, reason, rest @ ..] => {
             let (user, rest) = switch(rest, "--user");
@@ -938,24 +1069,80 @@ fn parse(args: &[&str]) -> Result<Command> {
                 plan: plan(&options)?,
             }
         }
-        ["run", change, rest @ ..] => Command::Run {
-            change_id: text(change),
-            plan: plan(&flags(rest, &["--plan"])?)?,
-        },
+        ["run", ..] => bail!(
+            "`run` was removed: deliver with `result`, each case with --cmd (gsdv runs it), --on (evidence from a test machine) or --note"
+        ),
         ["result", change, body, rest @ ..] => {
-            let (cases, rest) = repeated(rest, CASE_FLAG);
-            let flags = flags(&rest, &["--plan", CASE_FLAG])?;
+            let (cases, rest) = case_claims(rest)?;
+            let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+            let flags = flags(&rest, &["--plan"])?;
             Command::Result {
                 change_id: text(change),
                 text: text(body),
                 plan: plan(&flags)?,
-                cases: cases
-                    .into_iter()
-                    .map(crate::nmk_contract::Reported::parse)
-                    .collect::<std::result::Result<_, _>>()
-                    .map_err(anyhow::Error::msg)?,
+                cases,
             }
         }
+        ["env"] => Command::EnvShow { machine: None },
+        ["env", "need", machine, rest @ ..] => {
+            let (alone, rest) = switch_anywhere(rest, "--alone");
+            let wants = rest
+                .iter()
+                .map(|word| {
+                    word.split_once('⊇')
+                        .or_else(|| word.split_once(">="))
+                        .filter(|(component, rev)| !component.is_empty() && !rev.is_empty())
+                        .map(|(component, rev)| (text(component), text(rev)))
+                        .with_context(|| {
+                            format!("expected COMPONENT⊇REV (e.g. svc⊇HEAD), got {word:?}")
+                        })
+                })
+                .collect::<Result<_>>()?;
+            Command::EnvNeed {
+                machine: text(machine),
+                wants,
+                alone,
+            }
+        }
+        ["env", "set", machine, rest @ ..] => {
+            let mut deployed = None;
+            let mut probe = None;
+            let mut vars = Vec::new();
+            let mut words = rest.iter();
+            while let Some(word) = words.next() {
+                if *word == "--probe" {
+                    let command = words.next().context("--probe CMD needs the command")?;
+                    probe = Some(text(command));
+                } else if let Some((component, rev)) = word.split_once('@') {
+                    if deployed.is_some() || component.is_empty() || rev.is_empty() {
+                        bail!("one COMPONENT@REV per env set, e.g. svc@HEAD (got {word:?})");
+                    }
+                    deployed = Some((text(component), text(rev)));
+                } else if let Some((key, value)) = word.split_once('=') {
+                    if key.is_empty() {
+                        bail!("expected KEY=VALUE, got {word:?}");
+                    }
+                    vars.push((text(key), text(value)));
+                } else {
+                    bail!("expected COMPONENT@REV, --probe CMD or KEY=VALUE, got {word:?}");
+                }
+            }
+            if deployed.is_none() && vars.is_empty() {
+                bail!("env set MACHINE needs COMPONENT@REV (with --probe) or KEY=VALUE");
+            }
+            Command::EnvSet {
+                machine: text(machine),
+                deployed,
+                probe,
+                vars,
+            }
+        }
+        ["env", "release", machine] => Command::EnvRelease {
+            machine: text(machine),
+        },
+        ["env", machine] => Command::EnvShow {
+            machine: Some(text(machine)),
+        },
         ["ask", change, question, rest @ ..] => Command::Ask {
             change_id: text(change),
             question: text(question),
@@ -1009,7 +1196,6 @@ pub fn call_with(token_env: &str, command: Command) -> Result<Value> {
         token: required(token_env)?,
         command,
     };
-    let follow = matches!(request.command, Command::Run { .. });
     let frame = hook::encode_hook_frame(KEY, &serde_json::to_string(&request)?)?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1019,11 +1205,6 @@ pub fn call_with(token_env: &str, command: Command) -> Result<Value> {
                 .await
                 .context("connect to gsdv")?;
             stream.write_all(&frame).await.context("send command")?;
-            if follow {
-                return progress::read_reply(stream)
-                    .await?
-                    .map_err(anyhow::Error::msg);
-            }
             let mut bytes = Vec::new();
             stream
                 .read_to_end(&mut bytes)
@@ -1053,7 +1234,7 @@ pub fn call_with(_: &str, _: Command) -> Result<Value> {
 pub async fn serve(
     mut stream: tokio::net::UnixStream,
     data: &str,
-    enqueue: impl FnOnce(Request, tokio::sync::oneshot::Sender<Reply>, Progress) -> bool,
+    enqueue: impl FnOnce(Request, tokio::sync::oneshot::Sender<Reply>) -> bool,
 ) {
     use tokio::io::AsyncWriteExt;
     let reply = match serde_json::from_str::<Request>(data) {
@@ -1065,22 +1246,11 @@ pub async fn serve(
                 Command::RegisterSession { .. } | Command::ClaudeActivity { .. }
             );
             let (sender, receiver) = tokio::sync::oneshot::channel();
-            let (progress, diagnostics) = if matches!(request.command, Command::Run { .. }) {
-                let (progress, diagnostics) = Progress::channel();
-                (progress, Some(diagnostics))
-            } else {
-                (Progress::default(), None)
-            };
-            if !enqueue(request, sender, progress) {
+            if !enqueue(request, sender) {
                 Err("gsdv event loop is closed".into())
             } else if signal {
                 Ok(Value::Object(Default::default()))
             } else {
-                if let Some(diagnostics) = diagnostics
-                    && progress::forward(&mut stream, diagnostics).await.is_err()
-                {
-                    return;
-                }
                 receiver
                     .await
                     .unwrap_or_else(|_| Err("workspace closed before completion".into()))

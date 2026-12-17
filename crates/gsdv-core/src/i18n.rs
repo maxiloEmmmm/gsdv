@@ -117,8 +117,8 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Equalize rows" => "等分行高",
         "Expand all Agent panes" => "展开所有 Agent 面板",
         "Font size" => "字号",
-        "Suite concurrency (global)" => "Suite 并发数（全局）",
-        "Suite concurrency must be a positive integer" => "Suite 并发数必须是正整数",
+        "Check concurrency (global)" => "验证并发数（全局）",
+        "Check concurrency must be a positive integer" => "验证并发数必须是正整数",
         "Global defaults · D inherits · next agent launch" => {
             "全局默认值 · D 表示继承 · 下次启动 Agent 生效"
         }
@@ -167,6 +167,12 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Cancelled" => "已取消",
         "for {age}" => "已 {age}",
         "blocks {count}" => "挡住 {count} 个",
+        "Test environment" => "测试环境",
+        "Ready" => "已就绪",
+        "{agents} using" => "{agents} 在用",
+        "Preparing" => "准备中",
+        "Preparing by {agents}" => "准备中 by {agents}",
+        "{agents} alone" => "{agents} 独占",
         "Pomodoro Settings" => "番茄钟设置",
         "Proxy URL" => "代理地址",
         "Remove registration" => "取消登记",
@@ -887,9 +893,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Equalize rows" => "行の高さを均等に",
         "Expand all Agent panes" => "すべての Agent ペインを展開",
         "Font size" => "フォントサイズ",
-        "Suite concurrency (global)" => "Suite 並列数（グローバル）",
-        "Suite concurrency must be a positive integer" => {
-            "Suite 並列数には正の整数を入力してください"
+        "Check concurrency (global)" => "検証の並列数（グローバル）",
+        "Check concurrency must be a positive integer" => {
+            "検証の並列数には正の整数を入力してください"
         }
         "Global defaults · D inherits · next agent launch" => {
             "グローバル既定値 · D は継承 · 次回の Agent 起動時に適用"
@@ -939,6 +945,12 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Cancelled" => "取り消し済み",
         "for {age}" => "{age} 経過",
         "blocks {count}" => "{count} 件をブロック",
+        "Test environment" => "テスト環境",
+        "Ready" => "準備完了",
+        "{agents} using" => "{agents} が使用中",
+        "Preparing" => "準備中",
+        "Preparing by {agents}" => "{agents} が準備中",
+        "{agents} alone" => "{agents} が占有",
         "Pomodoro Settings" => "ポモドーロ設定",
         "Proxy URL" => "プロキシ URL",
         "Remove registration" => "登録を解除",

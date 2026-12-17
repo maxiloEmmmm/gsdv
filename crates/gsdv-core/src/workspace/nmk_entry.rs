@@ -27,7 +27,6 @@ pub enum EngineWaiter {
     Request(
         Box<crate::nmk_socket::Request>,
         tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
-        crate::nmk_socket::Progress,
     ),
 }
 

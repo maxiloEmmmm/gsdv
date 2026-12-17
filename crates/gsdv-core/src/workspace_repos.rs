@@ -98,7 +98,7 @@ impl Repos {
 
 /// gsdv 自管目录里代表一个仓库的目录名：`<名字>-<相对路径哈希前 8 位>`，重名仓库也不冲突（设计 2.5）。
 ///
-/// 适用场景：规格检出 `spec/<repo-key>`、试用树 `trial/<repo-key>/…`、Suite 运行目录 `runs/<repo-key>/rN`。
+/// 适用场景：规格检出 `spec/<repo-key>`、试用树 `trial/<repo-key>/…`、`--cmd` 运行目录 `runs/<repo-key>/rN`。
 /// 例：`("zettos-task", "svc/zettos-task")` -> `zettos-task-1a2b3c4d`。
 pub fn repo_key(name: &str, rel: &Path) -> String {
     let hash = xxhash_rust::xxh3::xxh3_64(rel.as_os_str().as_encoded_bytes());

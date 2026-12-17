@@ -22,7 +22,7 @@ pub enum ChangeState {
     Queued,
     /// A K works on it.
     Developing,
-    /// Its Suite gate runs, or its delivery is being put together.
+    /// Its `--cmd` cases run, or its delivery is being put together.
     Verifying,
     /// Its N judges a delivery gsdv did not accept by itself.
     Accepting,
@@ -34,7 +34,7 @@ pub enum ChangeState {
     NoIntent,
     /// Held by gsdv until its N continues it, with the reason's first line.
     Held(String),
-    /// Its last Suite gate failed and its K is on it again: the failed cases, e.g. "a/r4p2".
+    /// Its last `--cmd` run failed and its K is on it again: the failed case, e.g. "r4p2".
     Failed(String),
     /// Landed on its target branch.
     Landed,
@@ -261,8 +261,8 @@ fn change_state(state: &NmkState, id: &str, change: &NmkChange) -> (ChangeState,
     }
     let shown = match coord::phase(change) {
         Phase::Submitted => ChangeState::Queued,
-        Phase::Working if change.suite.is_some() => ChangeState::Verifying,
-        Phase::Working => match change.suite_failures.back() {
+        Phase::Working if change.verify.is_some() => ChangeState::Verifying,
+        Phase::Working => match change.verify_failures.back() {
             Some(summary) => ChangeState::Failed(failed_cases(summary)),
             None => ChangeState::Developing,
         },
@@ -276,25 +276,15 @@ fn change_state(state: &NmkState, id: &str, change: &NmkChange) -> (ChangeState,
     (shown, None)
 }
 
-/// The failed or missing cases of a Suite summary, or its first line when it names none.
-/// Example: "Failed: ; a/r4p2: Failed (刷新后丢失); a/k1: Passed\nEvidence: …" -> "a/r4p2";
-/// "The candidate no longer merges: …" -> that line.
+/// The failed case of a `--cmd` run summary, or its first line when it names none.
+/// Example: "case r4p2 的 --cmd 没有通过：…" -> "r4p2"; "The candidate no longer merges: …" ->
+/// that line.
 fn failed_cases(summary: &str) -> String {
     let first = summary.lines().next().unwrap_or_default();
-    let names: Vec<&str> = first
-        .split("; ")
-        .filter_map(|part| {
-            let (name, verdict) = part.rsplit_once(": ")?;
-            let name = name.rsplit(": ").next().unwrap_or(name);
-            (verdict.starts_with("Failed") || verdict.starts_with("Missing")).then_some(name)
-        })
-        .filter(|name| !name.is_empty() && *name != "Failed" && *name != "Missing")
-        .collect();
-    if names.is_empty() {
-        first.chars().take(80).collect()
-    } else {
-        names.join("、")
-    }
+    first
+        .strip_prefix("case ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .map_or_else(|| first.chars().take(80).collect(), str::to_owned)
 }
 
 impl ChangeState {
