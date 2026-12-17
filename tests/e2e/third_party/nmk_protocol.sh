@@ -2043,12 +2043,14 @@ begin
     item = digests(id).first.lines.find { |line| line.include?('[NMK 规则已更新]') }.sub(/\A\d+\. /, '').chomp
     abort "#{id} rules item is #{item.bytesize} bytes: #{item}" unless item.bytesize < 200 && item.include?('nmk rules')
     env = agent.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
+    rules = nil
     4.times do
       rules, err, status = Open3.capture3(env, @binary, 'nmk', 'rules')
       abort "nmk rules as #{id}: #{err}" unless status.success?
       abort "#{id} rules: #{rules[0, 300]}" unless rules.start_with?("Your gsdv NMK role is #{role}. Node ID: #{id}.") &&
                                                   rules.include?('## 工作循环') && rules.bytesize > 8000
     end
+    puts "SIZE #{id}: rules item #{item.bytesize} B, `nmk rules` #{rules.bytesize} B"
   end
   # The K's recovery names its assignment in one line and points at `show c1`, which has the
   # assignment text, saved progress, worktree and branch; the summary no longer pastes them.
@@ -2058,6 +2060,7 @@ begin
                                                              k_summary.include?('Half of the legacy work')
   abort "k1 summary lacks the show line: #{k_summary}" unless k_summary.include?("- c1 plan 0 (development): run `\"${GSDV_BIN:-gsdv}\" nmk show c1` first")
   abort "k1 summary is #{k_summary.bytesize} bytes: #{k_summary}" unless k_summary.bytesize < 1000
+  puts "SIZE k1 recovery #{k_summary.bytesize} B"
   shown_c1 = cli(k1, 'show', 'c1').fetch('assignment')
   abort "k1 show c1 assignment #{shown_c1}" unless shown_c1['instructions'] == 'Finish the legacy work' &&
                                                    shown_c1['progress'] == 'Half of the legacy work is saved' &&

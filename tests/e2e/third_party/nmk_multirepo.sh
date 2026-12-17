@@ -2071,6 +2071,7 @@ begin
   fail("answer item lacks the quote or the answer: #{item}") unless item.include?('「新建 task：上传重试') &&
                                                                     item.include?('已建 orbit-web 的 task upload-retry 并交接给它的 N')
   fail("answer item is #{item.bytesize} bytes: #{item}") unless item.bytesize < 300
+  puts "SIZE answer item #{item.bytesize} B (request #{registry.dig('decisions', asked, 'question').bytesize} B)"
   puts "PASS workspace N proposal: a task N's request n-ws (#{asked}) is in the workspace N's inbox (proposal digest, show), not in the user's list, not seen below; its answer takes effect at once and returns to the task N"
 
   # O-14：step N（mbliyd）请上层 task（fav-delete）修改文档。task N 不在线：请求是它打开后的第一条
