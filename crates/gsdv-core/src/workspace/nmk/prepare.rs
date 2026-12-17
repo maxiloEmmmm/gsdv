@@ -26,8 +26,10 @@ const MAX_PREPARING: usize = 3;
 const PREPARE_NOTE: &str = "[NMK prepare] 用户没打开这个会话：处理完就结束本轮。";
 
 /// A spec command as (the node it names, the edit, the N's `--why`), or the command back when
-/// it is not one. Example: SpecEdit { node: "ffffff", old, new, why } -> Ok(("ffffff", Replace
-/// { old, new }, why)).
+/// it is not one. A fact names its scope and is its own feed line; a scaffold carries the
+/// coordination node as written until the job resolves it.
+/// Example: SpecEdit { node: "ffffff", old, new, why } -> Ok(("ffffff", Replace { old, new },
+/// why)); Fact { text: "测试机：lab-b", scope: None } -> Ok(("task", Fact { line }, Some(text))).
 pub(super) fn spec_command(
     command: Command,
 ) -> Result<(String, crate::nmk_spec::Edit, Option<String>), Command> {
@@ -44,7 +46,31 @@ pub(super) fn spec_command(
             title,
             body,
             why,
+            coord: Some(see),
+        } => (
+            task,
+            Edit::Scaffold {
+                title,
+                body,
+                see,
+                name: String::new(),
+                intent: None,
+            },
+            why,
+        ),
+        Command::SpecAddStep {
+            task,
+            title,
+            body,
+            why,
+            coord: None,
         } => (task, Edit::AddStep { title, body }, why),
+        Command::SpecDrop { node, why } => (node, Edit::Drop, why),
+        Command::Fact { text, scope } => (
+            scope.unwrap_or_else(|| "task".to_owned()),
+            Edit::Fact { line: text.clone() },
+            Some(text),
+        ),
         Command::SpecInit { repo, body, why } => (repo, Edit::Init { body }, why),
         Command::SpecAddProject {
             repo,

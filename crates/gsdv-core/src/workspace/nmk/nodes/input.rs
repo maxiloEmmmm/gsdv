@@ -101,6 +101,15 @@ impl WorkspaceRuntime {
         kind: AgentKind,
         input: NmkInput,
     ) {
+        // gsdv's record of what the user said to an N (the feed's 原话), the same for every
+        // provider.
+        if self
+            .nmk_view(path)
+            .and_then(|view| view.live.get(id))
+            .is_some_and(|live| live.kind == kind)
+        {
+            self.nmk_note_said(path, id, &input);
+        }
         if let Some(live) = self
             .nmk_view_mut(path)
             .and_then(|view| view.live.get_mut(id))

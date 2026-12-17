@@ -165,33 +165,57 @@ fn push_stall(
     }
 }
 
-/// A document change row: 「<节点>：<why>」 (bold while unread), its age, a tip with the N and
-/// commit, and a click that opens its N and its diff. Example: unread row 17 -> bold
-/// "导出按钮：导出只保留 CSV" · "3 分钟前".
-fn doc_row(
+/// A document change: 「<节点>：<why>」 (bold while unread) with its age, then a muted row with
+/// what it wrote against what the user said (display only; rows from before it was recorded
+/// have none); a tip with the N and commit, and a click on either that opens its N and its
+/// diff. Example: unread row 17 -> bold "导出按钮：导出只保留 CSV" · "3 分钟前", then
+/// "  原话 38 字 → +346 字（9×）· 新 step 0".
+fn doc_rows(
     change: &gsdv_core::nmk_doc_change::NmkDocChange,
     language: AppLanguage,
     now: u64,
-) -> Row {
+) -> Vec<Row> {
     let ago = gsdv_core::nmk_replies::ago_text(language, change.at, now);
-    Row {
+    let growth = change.growth_text();
+    let tip = format!(
+        "{}{} · {} · {}",
+        change.line(),
+        growth
+            .as_deref()
+            .map(|growth| format!(" · {growth}"))
+            .unwrap_or_default(),
+        change.n,
+        &change.commit[..change.commit.len().min(8)]
+    );
+    let hit = || {
+        Some(RowHit::Item(ReplyItem::Doc {
+            id: change.id,
+            n: change.n.clone(),
+        }))
+    };
+    let mut rows = vec![Row {
         left: Left::Plain(change.line()),
         ink: if change.read { MUTED } else { TEXT },
         bold: !change.read,
         right: Some((ago, MUTED)),
-        tip: Some(format!(
-            "{} · {} · {}",
-            change.line(),
-            change.n,
-            &change.commit[..change.commit.len().min(8)]
-        )),
-        hit: Some(RowHit::Item(ReplyItem::Doc {
-            id: change.id,
-            n: change.n.clone(),
-        })),
+        tip: Some(tip.clone()),
+        hit: hit(),
         owner: None,
         full: None,
+    }];
+    if let Some(growth) = growth {
+        rows.push(Row {
+            left: Left::Plain(format!("  {growth}")),
+            ink: MUTED,
+            bold: false,
+            right: None,
+            tip: Some(tip),
+            hit: hit(),
+            owner: None,
+            full: None,
+        });
     }
+    rows
 }
 
 impl ReplyTabs {
@@ -322,7 +346,7 @@ impl ReplyTabs {
                     .doc_changes_newest()
                     .take(gsdv_core::nmk_replies::FEED_ROWS)
                 {
-                    rows.push(doc_row(change, language, now));
+                    rows.extend(doc_rows(change, language, now));
                 }
             }
         }

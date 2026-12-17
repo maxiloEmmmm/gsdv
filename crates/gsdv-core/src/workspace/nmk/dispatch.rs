@@ -112,6 +112,11 @@ impl WorkspaceRuntime {
         else {
             return;
         };
+        // An amend's cases are read from its plan's spec in the background; it answers then.
+        if matches!(request.command, Command::Amend { .. }) {
+            self.nmk_amend_request(request, reply);
+            return;
+        }
         // The K portrait is built in the background; its reply follows from NmkProfiled.
         if let Command::Show {
             change_id: Some(change),
@@ -306,12 +311,15 @@ impl WorkspaceRuntime {
             }
             Command::SpecEdit { .. }
             | Command::SpecAddStep { .. }
+            | Command::SpecDrop { .. }
+            | Command::Fact { .. }
             | Command::SpecInit { .. }
             | Command::SpecAddProject { .. }
             | Command::SpecAddTask { .. } => {
                 unreachable!("spec commands are handled before the command match")
             }
-            Command::Amend { change_id, text } => self.nmk_amend(index, actor, &change_id, &text),
+            // Taken off this path by `reply_to_nmk_request` (its cases are read first).
+            Command::Amend { .. } => Err("amend goes through reply_to_nmk_request".into()),
             Command::Accept { change_id, round } => {
                 let lane = self.nmk_lane_of(index, &change_id);
                 // O-64: before the change lands, say when the local target branch is behind its
@@ -752,53 +760,6 @@ impl WorkspaceRuntime {
             }
             super::route::Route::Intent(_) => self.nmk_deliver_submit(index, &change_id, actor),
         }
-    }
-
-    /// Record a document edit and wake M once, e.g. c4 plan 0 -> plan 1.
-    pub(super) fn nmk_amend(
-        &mut self,
-        index: usize,
-        actor: &str,
-        change_id: &str,
-        text: &str,
-    ) -> Reply {
-        let document = self
-            .nmk_requirements(index)
-            .iter()
-            .find(|n| n.id == actor)
-            .ok_or("Only the originating requirement may amend this change")?
-            .document
-            .display()
-            .to_string();
-        let state = &mut self.slots[index].data.nmk;
-        let amended = state.amend_change(actor, change_id, text)?;
-        let change = &state.changes[change_id];
-        let plan = change.plan_round();
-        let manager = change.manager.clone();
-        let workers: Vec<String> = change.workers.iter().cloned().collect();
-        // A change held for its intent has no M yet: the amend goes with its submit on release.
-        if amended && manager.is_empty() {
-            self.mark_nmk_topology_dirty(index);
-        } else if amended {
-            self.mark_nmk_topology_dirty(index);
-            // Old-plan work is retired: Ks move on to their next queued work (this change's
-            // unfinished work stays on its branch and comes back with the redispatch), and a
-            // superseded review leaves the trial worktree.
-            for worker in workers {
-                self.nmk_advance_queue(index, &worker);
-            }
-            self.nmk_run_merge(index);
-            self.nmk_notify(
-                index,
-                &manager,
-                None,
-                MailEntry::new(
-                    Some((change_id, plan)),
-                    format!("amend {change_id} plan {plan} from {actor}; document={document}\n{text}\nOlder-plan work is stale; redispatch the affected K with --plan {plan}."),
-                ),
-            );
-        }
-        Ok(json!({"change_id":change_id, "plan":plan, "amended":amended}))
     }
 
     /// Pick or create the K for a dispatch: `--to K`, `--new`, or (smoke / research only) gsdv's

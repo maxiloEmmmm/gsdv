@@ -454,12 +454,14 @@ async fn graft(repo: &Path, commit: &str, sub: &str) -> Result<String> {
 
 /// 不碰任何工作树与用户索引，从 `old` 做一个改多个文件的提交（临时索引放在系统临时目录）。
 ///
-/// 适用场景：spec 命令新建 project / task / 仓库首份 root.md（多路径）。路径相对仓库根。
-/// 例：`(old, [("gsdv-spec/ps/a1b2.p/root.md", b"…")], "spec: add project")` -> 新提交。
+/// 适用场景：spec 命令新建 project / task / 仓库首份 root.md（多路径），`spec drop` 删除 task /
+/// project（`removed`）。路径相对仓库根。
+/// 例：`(old, [("gsdv-spec/ps/a1b2.p/root.md", b"…")], [], "spec: add project")` -> 新提交。
 pub async fn commit_files(
     repo: &Path,
     old: &str,
     files: &[(String, Vec<u8>)],
+    removed: &[String],
     message: &str,
 ) -> Result<String> {
     let index =
@@ -481,6 +483,9 @@ pub async fn commit_files(
                 &env,
             )
             .await?;
+        }
+        for path in removed {
+            git(repo, &["update-index", "--force-remove", "--", path], &env).await?;
         }
         let tree = git(repo, &["write-tree"], &env).await?;
         git(repo, &["commit-tree", &tree, "-p", old, "-m", message], &[]).await

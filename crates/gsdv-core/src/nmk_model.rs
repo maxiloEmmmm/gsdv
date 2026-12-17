@@ -422,10 +422,10 @@ pub struct NmkChange {
     /// Unix milliseconds when this accepted change reached the trunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_at: Option<u64>,
-    /// The spec each plan works from, recorded by the plan's first dispatch (O-54), e.g.
+    /// The spec each plan works from, recorded by each dispatch of the plan (O-54), e.g.
     /// {0: spec 3f2a, 1: spec 9c1d after the amend}. A K reads the step from it (plus the
     /// amendments sent up to that plan), never from the latest spec checkout; later N edits
-    /// reach it only as an amend (a new plan). The only writer is [`NmkState::record_plan_spec`].
+    /// reach it with its next assignment. The only writer is [`NmkState::record_plan_spec`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plan_specs: BTreeMap<u64, NmkSpecSnapshot>,
     /// Decision answers a K of this change received when gsdv released its wait on them
@@ -2228,15 +2228,15 @@ impl NmkState {
         }
         Ok(true)
     }
-    /// Record the spec a plan works from at its first dispatch (O-54); later dispatches of the
-    /// same plan (another K, a redispatch) keep it. True when recorded now.
-    /// Example: c31 plan 0 at spec 3f2a, then N edits the step -> a redispatch of plan 0 keeps
-    /// 3f2a; plan 1 after the amend records the new commit.
+    /// Record the spec a plan works from at each dispatch (O-54): N's edits since the last one
+    /// reach the K with this assignment. True when it changed.
+    /// Example: c31 plan 0 at spec 3f2a, then N edits the step -> a redispatch of plan 0 records
+    /// 9c1d; the same spec again -> false.
     pub fn record_plan_spec(&mut self, change_id: &str, plan: u64, spec: NmkSpecSnapshot) -> bool {
         let Some(change) = self.changes.get_mut(change_id) else {
             return false;
         };
-        if change.plan_specs.contains_key(&plan) {
+        if change.plan_specs.get(&plan) == Some(&spec) {
             return false;
         }
         change.plan_specs.insert(plan, spec);
