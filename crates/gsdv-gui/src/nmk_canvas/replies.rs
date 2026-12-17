@@ -20,8 +20,8 @@ enum ReplyView {
 }
 
 /// The reply area under the tree: tabs 「待确认 N」, 「进度」 and 「文档变更 M」; 待确认 lists the
-/// user's questions (one row per N, its oldest question) and then any stall line, 进度 the stall
-/// lines and then each intent line's changes, 文档变更 the feed, newest first, unread rows strong
+/// user's questions (one row per N, its oldest question) and then any stall line, 进度 the test
+/// machines, the stall lines and then each intent line's changes, 文档变更 the feed, newest first, unread rows strong
 /// (M unread). Nothing shows when every tab is empty. A question or feed row sets `open` to its
 /// item: the caller brings its N to the center and shows the item in the right panel. A stall
 /// line's [重启] returns the restart of its agent.
@@ -38,6 +38,7 @@ pub(super) fn reply_area(
         && state.doc_changes.is_empty()
         && state.changes.is_empty()
         && state.stalls.is_empty()
+        && state.envs.machines.is_empty()
     {
         return None;
     }
@@ -152,6 +153,7 @@ pub(super) fn reply_area(
                 }
             }
             ReplyView::Progress => {
+                machine_lines(ui, view, now);
                 let groups = gsdv_core::nmk_progress::lines(state, view.requirements, now);
                 // What is stuck leads the progress, above every line.
                 if let Some(action) = stall_lines(ui, view, now) {
@@ -221,6 +223,32 @@ pub(super) fn reply_area(
         });
     ui.separator();
     restart
+}
+
+/// The test machines atop 「进度」, as in the TUI: a 「测试环境」 heading, then per machine its
+/// name and deployed builds, and under it who uses or waits, in the warning color while a K
+/// waits; the hover has the whole line. Nothing without a machine.
+/// Example: lab1 deploying for 2 minutes with 1 K waiting -> 「Test environment」 / 「lab1 · svc
+/// 3f2a1b4」 / 「Deploying · for 2 min · blocks 1」.
+fn machine_lines(ui: &mut Ui, view: &DesktopView<'_>, now: u64) {
+    let machines = gsdv_core::nmk_env::machine_lines(view.state, now);
+    if machines.is_empty() {
+        return;
+    }
+    ui.strong(gsdv_core::i18n::text(view.language, "Test environment"));
+    for machine in &machines {
+        let tip = machine.text(view.language);
+        ui.label(format!("  {}", machine.head()))
+            .on_hover_text(&tip);
+        // The status gets its own row so a narrow column never cuts it.
+        let status = egui::RichText::new(format!("    {}", machine.status(view.language)));
+        let status = if machine.waiting() {
+            status.color(ui.visuals().warn_fg_color)
+        } else {
+            status.weak()
+        };
+        ui.label(status).on_hover_text(tip);
+    }
 }
 
 /// Draw each stall line in the error color, with a [重启] button when an agent can be restarted
