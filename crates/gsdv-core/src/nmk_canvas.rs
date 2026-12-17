@@ -255,6 +255,9 @@ pub enum NmkCanvasAction {
     Select(String),
     /// Expand or collapse a requirement branch.
     Toggle(String),
+    /// Restart an agent work is stuck on, from its stall line's [重启], e.g. "m1" (resumes its
+    /// session, clears a breaker stop).
+    Restart(String),
 }
 
 /// One workflow row or agent slot, identified by its stable NMK ID.

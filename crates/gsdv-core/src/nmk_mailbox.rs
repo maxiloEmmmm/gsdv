@@ -278,6 +278,11 @@ impl Mailbox {
         self.pending.iter().any(|entry| entry.wake)
     }
 
+    /// How many waiting entries would wake the agent, e.g. 6 amends and a mention -> 6.
+    pub fn waiting(&self) -> usize {
+        self.pending.iter().filter(|entry| entry.wake).count()
+    }
+
     /// Drop waiting entries with these hashes, e.g. a withdrawn handoff not yet delivered.
     pub fn remove(&mut self, hashes: &[u64]) {
         self.pending.retain(|entry| !hashes.contains(&entry.hash));
