@@ -21,18 +21,6 @@ pub const WORKSPACE_STORE_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 pub const AGENT_BUSY_AUTO_GO_INPUT: &[u8] = b"go\r";
 
-pub const AGENT_QUICK_REPLIES: [&str; 9] = [
-    "ok",
-    "next",
-    "go",
-    "hi?",
-    "showMeCode",
-    "showMeFiles-Lines",
-    "WDYT?",
-    "markItDone",
-    "markItDoneAndNext",
-];
-
 pub const MARKDOWN_OUTLINE_WIDTH_FRACTION: f32 = 0.20;
 
 pub const MARKDOWN_OUTLINE_SCROLL_TOP_PADDING: f32 = 48.0;

@@ -70,15 +70,6 @@ pub(super) fn theme_mode_label(mode: theme::ThemeMode) -> &'static str {
 
 pub(super) use uiloop::egui::keep_focus;
 
-/// Returns custom Agent quick replies as trimmed non-empty lines.
-pub(super) fn agent_custom_quick_reply_lines(value: &str) -> Vec<&str> {
-    value
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect()
-}
-
 /// 在右下角提示栈绘制 Message，例如保存成功显示勾选图标。
 pub(super) fn toast_card(ui: &mut Ui, toast: &Toast) {
     ui.set_max_width(304.0_f32.min(ui.available_width()));

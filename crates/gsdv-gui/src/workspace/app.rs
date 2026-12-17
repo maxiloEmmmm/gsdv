@@ -472,6 +472,8 @@ struct GsdvGuiApp {
     default_font_filter: FontPickerFilter,
     /// Prepared filter for the default fallback font picker.
     default_fallback_font_filter: FontPickerFilter,
+    /// Text typed in the Settings "new quick reply" input, e.g. "go" before Add is clicked.
+    quick_reply_draft: String,
     /// Prepared filter for the agent primary font picker.
     agent_font_filter: FontPickerFilter,
     /// Prepared filter for the agent fallback font picker.
@@ -757,6 +759,7 @@ impl GsdvGuiApp {
             system_fonts,
             default_font_filter: FontPickerFilter::default(),
             default_fallback_font_filter: FontPickerFilter::default(),
+            quick_reply_draft: String::new(),
             agent_font_filter: FontPickerFilter::default(),
             agent_fallback_font_filter: FontPickerFilter::default(),
             terminal_font_filter: FontPickerFilter::default(),

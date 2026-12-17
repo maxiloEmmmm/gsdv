@@ -990,7 +990,12 @@ impl GsdvGuiApp {
                             ui.add_space(6.0);
                             let previous_remote_settings =
                                 self.ctl.runtime_settings.remote_server_settings();
-                            if runtime_settings_editor(ui, &mut self.ctl.runtime_settings, language) {
+                            if runtime_settings_editor(
+                                ui,
+                                &mut self.ctl.runtime_settings,
+                                &mut self.quick_reply_draft,
+                                language,
+                            ) {
                                 self.ctl.pending_runtime_settings_save = true;
                                 if previous_remote_settings
                                     != self.ctl.runtime_settings.remote_server_settings()
@@ -2247,9 +2252,12 @@ fn agent_model_provider_picker(
 }
 
 /// 绘制运行时设置，适用于重绘、Agent 与番茄钟行为。
+///
+/// `quick_reply_draft` 是“新增快捷回复”输入框的文字。示例：输入 go 点添加 -> 列表追加 go，返回 true。
 fn runtime_settings_editor(
     ui: &mut Ui,
     settings: &mut RuntimeSettings,
+    quick_reply_draft: &mut String,
     language: AppLanguage,
 ) -> bool {
     let mut changed = false;
@@ -2300,22 +2308,15 @@ fn runtime_settings_editor(
         typography(
             ui,
             TextKind::Secondary,
-            i18n::text(language, "Custom quick replies"),
+            i18n::text(language, "Quick replies"),
         );
-        changed |= ui
-            .add(
-                egui_antd::Input::new(&mut settings.agent_custom_quick_replies)
-                    .placeholder(i18n::text(language, "one reply per line"))
-                    .width(ui.available_width())
-                    .multiline(4),
-            )
-            .changed();
+        changed |= quick_replies_editor(ui, settings, quick_reply_draft, language);
         typography(
             ui,
             TextKind::Secondary,
             i18n::text(
                 language,
-                "Shown as the second row in the Agent right-click menu.",
+                "Shown in the Agent right-click menu and under TUI agent terminals.",
             ),
         );
         ui.add_space(4.0);
@@ -2442,6 +2443,47 @@ fn runtime_settings_editor(
     settings.remote_server_port = settings
         .remote_server_port
         .clamp(data::MIN_REMOTE_SERVER_PORT, data::MAX_REMOTE_SERVER_PORT);
+    changed
+}
+
+/// 绘制快捷回复列表：每条一行带 `×` 删除（预设也可删），末尾输入框加“添加”按钮。
+///
+/// 示例：`["ok", "next"]` 点 ok 的 `×` -> `["next"]`，返回 true；输入 go 点添加 -> `["next", "go"]`。
+fn quick_replies_editor(
+    ui: &mut Ui,
+    settings: &mut RuntimeSettings,
+    draft: &mut String,
+    language: AppLanguage,
+) -> bool {
+    let mut removed = None;
+    for reply in &settings.agent_quick_replies {
+        ui.horizontal(|ui| {
+            if ui
+                .add(egui_antd::Button::new("×").size(egui_antd::Size::Small))
+                .clicked()
+            {
+                removed = Some(reply.clone());
+            }
+            typography(ui, TextKind::Body, reply);
+        });
+    }
+    let mut changed = removed.is_some_and(|reply| settings.remove_agent_quick_reply(&reply));
+    ui.horizontal(|ui| {
+        let add_label = i18n::text(language, "Add");
+        ui.add(
+            egui_antd::Input::new(draft)
+                .placeholder(i18n::text(language, "New quick reply"))
+                .width((ui.available_width() - 72.0).max(80.0)),
+        );
+        if ui
+            .add(egui_antd::Button::new(add_label).size(egui_antd::Size::Small))
+            .clicked()
+            && settings.add_agent_quick_reply(draft)
+        {
+            draft.clear();
+            changed = true;
+        }
+    });
     changed
 }
 

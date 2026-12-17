@@ -61,6 +61,8 @@ mod pomodoro;
 #[path = "tui/quick_actions.rs"]
 mod quick_actions;
 use quick_actions::icons as quick_icons;
+#[path = "tui/quick_replies.rs"]
+mod quick_replies;
 #[path = "tui/render.rs"]
 mod render;
 #[path = "tui/settings.rs"]
@@ -632,6 +634,10 @@ pub(super) enum TuiAppAction {
         /// 是否同时生成 HTTP(S) 与 SOCKS 代理环境变量。
         mirror_proxy_protocol: bool,
     },
+    /// Add one Agent quick reply to the shared list. Example: "go" -> `[.., "go"]`.
+    AddQuickReply(String),
+    /// Remove one Agent quick reply, presets included. Example: "ok" -> `["next"]`.
+    RemoveQuickReply(String),
 }
 
 impl TuiOverlay {
@@ -1165,6 +1171,18 @@ impl WorkspaceApp {
                 // 代理只在创建子进程时进入环境；重启已打开 host 才能立即生效。
                 self.ctl.restart_open_terminal_hosts_for_network_settings();
                 self.ctl.request_app_repaint();
+            }
+            TuiAppAction::AddQuickReply(text) => {
+                if self.ctl.runtime_settings.add_agent_quick_reply(&text) {
+                    self.ctl.pending_runtime_settings_save = true;
+                    self.ctl.request_app_repaint();
+                }
+            }
+            TuiAppAction::RemoveQuickReply(text) => {
+                if self.ctl.runtime_settings.remove_agent_quick_reply(&text) {
+                    self.ctl.pending_runtime_settings_save = true;
+                    self.ctl.request_app_repaint();
+                }
             }
         }
     }
@@ -1763,6 +1781,13 @@ enum HitAction {
         /// column 索引。
         column_index: usize,
     },
+    /// Type a quick reply and Enter into one Agent pane, like typing it. Example: chip "ok".
+    QuickReply {
+        /// Agent whose terminal receives the reply.
+        target: AgentTarget,
+        /// Reply text, e.g. "next".
+        text: String,
+    },
     /// 切换专注模式。
     ToggleSpotlight,
     /// 切换专注等级模式。
@@ -1994,6 +2019,8 @@ enum FormSubmit {
     PomodoroSettings,
     /// 保存全局网络代理配置。
     NetworkSettings,
+    /// Add the typed Agent quick reply. Example: "go" -> `AddQuickReply("go")`.
+    AddQuickReply,
     /// 新增 Workflow Project。
     WorkflowAddProject {
         /// 所属 workspace。
@@ -3638,9 +3665,15 @@ impl TuiState {
 
     /// 把普通按键字节投递给当前聚焦的 Agent。
     fn queue_terminal_bytes(&mut self, app: &WorkspaceApp, bytes: Vec<u8>) {
-        let Some(target) = self.key_target(app) else {
-            return;
-        };
+        if let Some(target) = self.key_target(app) {
+            self.queue_agent_bytes(app, target, bytes);
+        }
+    }
+
+    /// 把输入字节投递给指定 Agent（回到 live 屏），键入与快捷回复共用这一条路径。
+    ///
+    /// 示例：pane 1 的 chip "ok" -> `InputTerminalBytes { agent_slot: pane 1, bytes: b"ok" }`。
+    fn queue_agent_bytes(&mut self, app: &WorkspaceApp, target: AgentTarget, bytes: Vec<u8>) {
         if let Some(cache) = self.panes.get_mut(&target) {
             snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
@@ -3681,9 +3714,15 @@ impl TuiState {
     ///
     /// 适用场景：Codex 开启 kitty keyboard protocol。示例：Enter -> CSI 13u。
     fn queue_terminal_key(&mut self, app: &WorkspaceApp, key: TerminalRemoteKey) {
-        let Some(target) = self.key_target(app) else {
-            return;
-        };
+        if let Some(target) = self.key_target(app) {
+            self.queue_agent_key(app, target, key);
+        }
+    }
+
+    /// 把特殊键投递给指定 Agent（回到 live 屏），键入与快捷回复共用这一条路径。
+    ///
+    /// 示例：chip "ok" 之后的 Enter -> `TerminalKey { slot: pane 1, key: Enter }`。
+    fn queue_agent_key(&mut self, app: &WorkspaceApp, target: AgentTarget, key: TerminalRemoteKey) {
         if let Some(cache) = self.panes.get_mut(&target) {
             cache.scroll_offset = 0;
             cache.frame = cache.source.view(0);
@@ -4596,6 +4635,12 @@ impl TuiState {
                     column_index,
                     collapsed: false,
                 }));
+                self.dirty = true;
+            }
+            HitAction::QuickReply { target, text } => {
+                // Exactly what typing does: the text bytes, then Enter, to this pane's Agent.
+                self.queue_agent_bytes(app, target.clone(), text.into_bytes());
+                self.queue_agent_key(app, target, TerminalRemoteKey::Enter);
                 self.dirty = true;
             }
             HitAction::ToggleSpotlight => self.toggle_spotlight(app),
@@ -6410,6 +6455,22 @@ impl TuiState {
             if focused {
                 self.cursor_position = terminal_tui_cursor_position(body, &cache.frame);
             }
+            // Chips under a live terminal; clicking one types it into this pane's Agent.
+            let chips = quick_replies::draw(
+                frame,
+                pane_quick_reply_rect(&pane),
+                &app.ctl.runtime_settings.agent_quick_replies,
+            );
+            for chip in chips {
+                self.hit_regions.push(HitRegion {
+                    rect: chip.rect,
+                    left: Some(HitAction::QuickReply {
+                        target: pane.target.clone(),
+                        text: chip.text,
+                    }),
+                    right: None,
+                });
+            }
         }
         self.draw_splitters(frame, app);
     }
@@ -7621,6 +7682,13 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
                 rest_minutes,
                 warning_remaining_percent,
             })
+        }
+        FormSubmit::AddQuickReply => {
+            let text = form_text(form, 0);
+            if text.trim().is_empty() {
+                return Err("Enter a reply".to_owned());
+            }
+            Ok(TuiAppAction::AddQuickReply(text))
         }
         FormSubmit::NetworkSettings => Ok(TuiAppAction::UpdateNetworkSettings {
             proxy_enabled: form_choice(form, 0) == 1,

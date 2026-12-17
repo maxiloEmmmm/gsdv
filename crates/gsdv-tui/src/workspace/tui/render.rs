@@ -327,10 +327,22 @@ pub(super) fn clip_text(text: &str, width: u16) -> String {
     termframe::text::clip_text(text, width)
 }
 
-/// 返回 pane header 下方的 terminal 正文矩形。
+/// 返回 pane header 下方、快捷回复条上方的 terminal 正文矩形。
 ///
-/// 适用场景：绘制、命中和文本选择共用。示例：pane y=1,h=10 -> body y=2,h=9。
+/// 适用场景：绘制、命中、文本选择和 PTY 尺寸共用。示例：pane y=1,h=10 -> body y=2,h=8。
 pub(super) fn pane_body_rect(pane: &PaneLayout) -> TuiRect {
+    quick_replies::split(pane_below_header(pane)).0
+}
+
+/// 返回 pane 最底一行的快捷回复条（pane 太矮时为空）。
+///
+/// 适用场景：绘制快捷回复 chip。示例：pane y=1,h=10 -> strip y=10,h=1。
+pub(super) fn pane_quick_reply_rect(pane: &PaneLayout) -> TuiRect {
+    quick_replies::split(pane_below_header(pane)).1
+}
+
+/// 返回 pane header 下方的全部区域。示例：pane y=1,h=10 -> y=2,h=9。
+fn pane_below_header(pane: &PaneLayout) -> TuiRect {
     TuiRect {
         x: pane.rect.x,
         y: pane.rect.y.saturating_add(1),

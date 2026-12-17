@@ -17,6 +17,8 @@ pub(in crate::workspace::app::tui_runtime) const HELIX: Icon = ["╲─╱", "�
 pub(in crate::workspace::app::tui_runtime) const ADD_WORKSPACE: Icon = ["┌┐+", "└─┘"];
 pub(in crate::workspace::app::tui_runtime) const SETTINGS: Icon = ["╶●─", "─●╴"];
 pub(in crate::workspace::app::tui_runtime) const TIMER: Icon = [" ┬ ", "(◷)"];
+/// Quick replies: a speech line over Enter.
+pub(in crate::workspace::app::tui_runtime) const QUICK_REPLY: Icon = ["╭─╮", "╰↵╯"];
 
 pub(in crate::workspace::app::tui_runtime) const STAR: Icon = [" ★ ", "─┴─"];
 pub(in crate::workspace::app::tui_runtime) const RESTART: Icon = [" ↻ ", " ─ "];
@@ -58,6 +60,7 @@ pub(super) fn for_menu(action: &MenuAction) -> Icon {
                 directory_picker::EntryKind::Folder => ADD_WORKSPACE,
                 directory_picker::EntryKind::Markdown => ["┌M┐", "└+┘"],
             },
+            FormSubmit::AddQuickReply => ADD_TAB,
             _ => EDIT,
         },
         MenuAction::Queue(action) | MenuAction::Confirm { action, .. } => for_action(action),
@@ -121,7 +124,8 @@ fn for_action(action: &TuiAppAction) -> Icon {
         TuiAppAction::RemoveSubagent { .. }
         | TuiAppAction::DestroyWorkflowAgent { .. }
         | TuiAppAction::RemoveRow { .. }
-        | TuiAppAction::RemoveColumn { .. } => CLOSE,
+        | TuiAppAction::RemoveColumn { .. }
+        | TuiAppAction::RemoveQuickReply(_) => CLOSE,
         _ => COMMAND,
     }
 }
