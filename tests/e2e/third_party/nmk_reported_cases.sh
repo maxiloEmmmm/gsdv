@@ -547,10 +547,10 @@ begin
         ["first result: #{first.to_json}", "journal: #{failed.to_json}", "k2 digest: #{told.lines.first(2).join.strip}",
          "again: #{again.to_json}", "journal: #{passed.to_json}"])
 
-  # 7（--on）：k3 把自己的构建部署到 lab1 并登记，只用 --on 交付；这时 main 已经因 c2 动过。
+  # 7（--on）：lab1 上跑着 k3 的构建，k3 登记一次 api 的部署与探测命令，只用 --on 交付；这时 main 已经因 c2 动过。
   c3_head = commit_in('k3', 'c3', 'src/api.rs' => "pub fn describe() {}\n")
   File.write(rev_file, "#{c3_head}\n")
-  set = cli(k['k3'], 'env', 'set', 'lab1', "api@#{c3_head}", '--probe', "cat #{rev_file}")
+  set = cli(k['k3'], 'env', 'set', 'lab1', 'api', '--deploy', "echo {rev} > #{rev_file}", '--probe', "cat #{rev_file}")
   shot = File.join(root, 'dc01.png')
   File.write(shot, "screenshot\n")
   on_reply = cli(k['k3'], *result_args('c3', [['dc01', '--on', 'lab1', '--evidence', shot]]))
