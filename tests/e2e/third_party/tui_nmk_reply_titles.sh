@@ -14,7 +14,7 @@
 # 2. Moving the mouse onto an abbreviated title paints a box with the full path
 #    ("webapp / 重构 / 接口 / 读取设置"); moving it away removes the box; the
 #    workspace N, whose title is its whole name ("Workspace webapp-fork"), shows no box.
-# 3. A full-width divider row, as wide as the rule above the "Awaiting reply │ Progress" header, parts the last reply
+# 3. A full-width divider row, as wide as the rule above the "Awaiting reply │ Progress │ Document changes" header, parts the last reply
 #    row from the M tab row ("[○ M1 ›]"); clicking it opens nothing, clicking the last reply's
 #    detail row just above it opens that N (and its questions in the right panel, closed again
 #    with [×]), and the M1 tab's "›]" opens M1.

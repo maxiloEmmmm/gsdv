@@ -389,7 +389,7 @@ begin
     # The user is talking to Import's N: its question row brings it to the center.
     question_row, = find_row('问题 导入要跳过表头吗')
     click(column(screen.lines[question_row], '问题') + 2, question_row + 1)
-    until_true("#{size}: the question did not open Import's N") { screen.match?(/○ Import\b/) }
+    until_true("#{size}: the question did not open Import's N") { screen.match?(/[○◒◐◓◑●·] Import\b/) }
     # Its question panel opened too (when the build has one); close it so the list has room.
     frame = screen
     if (bar_row = frame.lines.index { |l| l.include?('● 问题 · ') }) && frame.lines[bar_row].include?('[×]')
@@ -476,15 +476,15 @@ begin
     # center: the feed row brought the agent that committed it (the task N 「flow」, not Export's
     # own N) to the center, in place of Import.
     centered = begin
-      Timeout.timeout(10) { loop { break true if screen.match?(/○ flow\b/); sleep 0.1 } }
+      Timeout.timeout(10) { loop { break true if screen.match?(/[○◒◐◓◑●·] flow\b/); sleep 0.1 } }
     rescue Timeout::Error
       false
     end
-    if centered && !screen.match?(/○ Import\b/)
+    if centered && !screen.match?(/[○◒◐◓◑●·] Import\b/)
       puts "PASS #{size} center: clicking 「#{why}」 while Import's N was open brought its committer 「○ flow」 (not Export's N) to the center"
     else
       @failed << "#{size} center"
-      puts "FAIL #{size} center: after clicking 「#{why}」 the center still shows: #{screen.lines.grep(/○ \S+\s+·\s+codex/).map(&:strip).inspect}"
+      puts "FAIL #{size} center: after clicking 「#{why}」 the center still shows: #{screen.lines.grep(/[○◒◐◓◑●·] \S+/).map(&:strip).inspect}"
     end
 
     # switch: with the panel open (and scrolled), another feed row replaces its content in place,
@@ -519,7 +519,7 @@ begin
     click(column(screen.lines[other_row], "#{other_node}：") + 2, other_row + 1)
     sleep 1
     after = screen
-    same = panel_text.().any? { |l| l.include?(landed) } && docked.() && after.match?(/○ #{other_node}\b/)
+    same = panel_text.().any? { |l| l.include?(landed) } && docked.() && after.match?(/[○◒◐◓◑●·] #{other_node}\b/)
     fail("#{size}: clicking 「#{other}」 again changed the panel or the center") unless same
     puts "OBSERVED #{size} switched:\n#{after.lines.map(&:rstrip).join("\n")}"
     puts "PASS #{size} switch: 「#{why}」 -> 「#{other}」 in place (top 「#{top}」, row #{other_id} read); the same row again kept it; docked throughout"
