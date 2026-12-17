@@ -33,6 +33,8 @@ pub struct EnvBegin {
     components: Vec<(String, String)>,
     /// What the K's candidate needs.
     need: Need,
+    /// The K's worktree: gsdv deploys only what is committed there.
+    tree: Option<PathBuf>,
 }
 
 /// A finished `env use` look for the drain.
@@ -49,6 +51,8 @@ pub struct EnvDone {
     seen: Vec<(String, Result<NmkFingerprint, String>)>,
     /// Every component's build holds the candidate.
     held: bool,
+    /// The K's worktree has uncommitted edits to tracked files (they are in no build).
+    uncommitted: bool,
 }
 
 impl std::fmt::Debug for EnvDone {
@@ -365,6 +369,7 @@ impl WorkspaceRuntime {
                 repo: self.nmk_repo_path(index, &repo_rel),
                 components,
                 need,
+                tree: state.worktrees.get(actor).map(|tree| tree.path.clone()),
             },
         ))
     }
@@ -380,6 +385,14 @@ impl WorkspaceRuntime {
         let tx = self.app_event_tx.clone();
         crate::task::spawn_on(&self.background_runtime, async move {
             let (seen, held) = look_use(&begin).await;
+            // Uncommitted work is in no build gsdv deploys: the K hears so.
+            let uncommitted = match &begin.tree {
+                Some(tree) => !matches!(
+                    crate::nmk_git::git_exit(tree, &["diff", "--quiet", "HEAD"], &[]).await,
+                    Ok((true, _, _))
+                ),
+                None => false,
+            };
             let done = EnvDone {
                 path,
                 begin,
@@ -387,6 +400,7 @@ impl WorkspaceRuntime {
                 reply,
                 seen,
                 held,
+                uncommitted,
             };
             (tx)(RuntimeEvent::EnvChecked(Box::new(done)));
         });
@@ -403,10 +417,18 @@ impl WorkspaceRuntime {
             reply,
             seen,
             held,
+            uncommitted,
         } = done;
         let result = match self.slot_index_by_path(&path) {
             None => Err("workspace closed before completion".to_owned()),
-            Some(index) => self.nmk_env_use_apply(index, begin, seen, held),
+            Some(index) => self
+                .nmk_env_use_apply(index, begin, seen, held)
+                .map(|mut reply| {
+                    if uncommitted {
+                        reply["uncommitted"] = json!("你的 worktree 有未提交的改动，不在任何构建里：gsdv 只部署提交过的分支，提交后再 `env use`");
+                    }
+                    reply
+                }),
         };
         nmk_journal::record(
             &path,

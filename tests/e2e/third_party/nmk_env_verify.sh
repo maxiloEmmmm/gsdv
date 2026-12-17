@@ -10,7 +10,8 @@
 # Points:
 # args     a missing case, an unknown case and `run` are refused before anything runs.
 # stale    k1's result with `--on lab1` while lab1 runs main: refused with the exact next step.
-# granted  k5 (no commits yet) `env use lab1`: main holds its candidate -> granted at once.
+# granted  k5 (no commits yet) `env use lab1`: main holds its candidate -> granted at once; its
+#          uncommitted edit is named (gsdv deploys only what is committed).
 # failure  k4 `env use lab1` inside a turn waits (its worktree goes when the turn ends); the
 #          deploy fails: the failure goes to k1, who registered the commands; k1 `env use` too,
 #          the retry fails again -> a stall line (deploy keeps failing), the Progress tab shows
@@ -46,7 +47,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 FIXED = {
   args: {missing_refused: true, run_refused: true, unknown_refused: true, need_refused: true},
   stale: {refused: true, exact: true, recorded: false},
-  granted: {granted: true, deploys: 0},
+  granted: {granted: true, deploys: 0, uncommitted: true},
   failure: {waiting: true, env_wait: true, tree_given_up: true, k1_told: true, retried: true,
             count: 2, stall: true, tui_failed: true, tui_stall: true},
   merged: {deploys_ok: 1, changes: %w[c4 c1 c5], checkout_is_rev: true, k4_released: true,
@@ -424,8 +425,14 @@ begin
         ["env set: #{set.to_json}", "result: #{stale.strip}"])
 
   # granted: k5 has no commits; main holds its candidate.
+  # It has an uncommitted edit: the reply says gsdv deploys only what is committed.
+  tree5 = registry.dig('worktrees', 'k5', 'path')
+  File.write(File.join(tree5, 'README.md'), "svc (k5 editing)\n")
   byst = cli(k['k5'], 'env', 'use', 'lab1')
-  judge(:granted, {granted: byst['granted'] == true, deploys: deploys.().size}, ["k5 env use: #{byst.to_json}"])
+  git(tree5, 'checkout', '--', 'README.md')
+  judge(:granted, {granted: byst['granted'] == true, deploys: deploys.().size,
+                   uncommitted: byst['uncommitted'].to_s.include?('只部署提交过的分支')},
+        ["k5 env use: #{byst.to_json}"])
 
   # failure: k4 waits inside a turn, the deploy fails and goes to k1; k1 waits too, the retry fails.
   c4_head = commit_in('k4', 'c4', 'src/share.rs' => "pub fn share() {}\n")
