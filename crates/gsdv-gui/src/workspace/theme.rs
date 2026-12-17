@@ -632,6 +632,11 @@ pub fn warning_for(mode: ThemeMode) -> Color32 {
     egui_color(colors::warning_for(mode))
 }
 
+/// success for color for desktop painting, e.g. inserted text of a track-changes view.
+pub fn success_for(mode: ThemeMode) -> Color32 {
+    egui_color(colors::success_for(mode))
+}
+
 /// danger for color for desktop painting.
 pub fn danger_for(mode: ThemeMode) -> Color32 {
     egui_color(colors::danger_for(mode))

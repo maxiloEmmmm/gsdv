@@ -4,7 +4,7 @@
 
 ## 收到派工
 
-- `assignment CHANGE plan P` 写明来源 N、类型、文档和具体工作。按这个 plan 的规格依据执行：派工的 `Spec of plan P` 一行和 `show CHANGE` 的 `spec` 写明 plan 依据的规格提交和读法（`spec.read`：`git -C 仓库 show 提交:文档`；同一提交里的其他规格文件用 `spec.files` 列出）。step 正文引用的协同契约（引用这个 step 的协同 task，沿 References 逐层向上，可能在别的仓库）在 `spec.references` 里，每条有自己仓库的提交、`read` 和 `files`。你因 `depend dX` 被放行时收到的决策答复也是 plan 依据（`spec.decisions`），按它做，不用等 amend。以 `show` 为准，只读这个快照（step 与 `references`）加上已发出的 amend（`amendments`）和 `spec.decisions`：不要读 gsdv 的规格检出（那是最新版，可能有 N 还没发给你的改动），也不要读你 worktree 里的 `gsdv-spec/`。N 之后改的文档只会以 amend（新 plan，带新快照）到你这里；之后的 amend 与已收到的答复冲突时，以 amend 为准。没有 `spec` 的派工（该仓库的规格读自仓库目录）照旧读 `node.document`。派工范围内的实现细节由你决定（见 SKILL.md 确认规则）：复用哪个现有夹具、工具或测试设施，怎么组织代码和测试，都是这一类，直接做，在 `result` 里写明取舍。
+- `assignment CHANGE plan P` 写明来源 N、类型、文档和具体工作。按这个 plan 的规格依据执行：派工的 `Spec of plan P` 一行和 `show CHANGE` 的 `spec` 写明 plan 依据的规格提交和读法（`spec.read`：`git -C 仓库 show 提交:文档`；同一提交里的其他规格文件用 `spec.files` 列出）。step 正文引用的协同契约（引用这个 step 的协同 task，沿 References 逐层向上，可能在别的仓库）在 `spec.references` 里，每条有自己仓库的提交、`read` 和 `files`。你因 `depend dX` 被放行时收到的决策答复也是 plan 依据（`spec.decisions`），按它做，不用等 amend。以 `show` 为准，只读这个快照（step 与 `references`）加上已发出的 amend（`amendments`）和 `spec.decisions`：不要读 gsdv 的规格检出（那是最新版，可能有 N 还没发给你的改动），也不要读你 worktree 里的 `gsdv-spec/`。N 之后改的文档只会以 amend（新 plan，带新快照）到你这里；之后的 amend 与已收到的答复冲突时，以 amend 为准。没有 `spec` 的派工（该仓库的规格读自仓库目录）照旧读 `node.document`。派工范围内、单个模块内的实现细节由你决定（见 SKILL.md 设计确认）：复用哪个现有夹具、工具或测试设施，怎么组织代码和测试，都是这一类，直接做，在 `result` 里写明取舍。
 - 有私有 worktree 时，派工会写出路径和它所在的仓库、目标分支，你的进程已在其中启动。只在这里改代码，不要碰用户的仓库目录。改动通过普通 Git 提交保存在这个变更的分支里。worktree 只装你当前这一个变更：你同时只有一个活动派工，再派来的由 gsdv 排队，交付后才送达，那时 worktree 已切到新变更。新变更在另一个仓库时，gsdv 把旧工作以 wip 提交留在旧分支，在新仓库建 worktree，并以原会话在新目录重启你。
 - 不要改 `gsdv-spec/`：需求文档只经 N 的 spec 命令修改，`result` 会拒绝合入后会改动它的分支（按内容比较：你的分支合入目标分支后，`gsdv-spec/` 必须和目标分支一样）。文档需要改时 `ask` M。
 - 收到 `[目标分支被改写]`：用户改写了目标分支的历史（例如 `git pull --rebase` 给 NMK 的规格提交换了新 ID）。在你的 worktree 里 `git merge 目标分支`（不要 rebase），冲突时 `gsdv-spec/` 下的文件取目标分支的版本，提交后照常继续、交付。plan 的规格快照照旧可读，不用重新找。交付已经发出（门槛、验收或合入中）时收到的这条写着「交付照常等待验收，你不需要做什么」：不要合入、不要重新交付；gsdv 把交付并进试用目录和合入时，只有 `gsdv-spec/` 下的冲突会自己取目标分支的版本，代码冲突才撤回交付、派回给你。gsdv 把目标分支合入你的分支、留下冲突标记时同样：`gsdv-spec/` 下的冲突取目标分支的版本。
@@ -34,7 +34,21 @@
 
 测试和提问之前，先在 plan 的规格提交读上层文档：仓库根文件 `gsdv-spec/<id>.root.md` 与 project 的 `root.md`（`spec.files` 列出，`git -C 仓库 show 提交:路径` 读）、step 所在 task 的引言（和 step 同一个文件），以及 `spec.references` 的协同项。`## 测试环境` 写明的机器、账号、地址直接用；`## 约定` 已允许的事直接做；文档没写的环境与测试细节自己定。
 
-`ask CHANGE QUESTION --plan P` 是你唯一的提问，发给 M：需求行为不清、架构和分层（附精炼伪代码）、公共组件、共享数据契约、多 K 分工、需要别的仓库配合。M 按文档答，产品问题它经 N 定。其余细节自己决定，不要提问；例如“拟复用现有的 X 夹具，请确认”不需要问：直接复用，在 `result` 里说明。
+`ask CHANGE QUESTION --plan P` 是你唯一的提问，发给 M：需求行为不清、架构级决定（见 SKILL.md 设计确认，附精炼伪代码）、多 K 分工、需要别的仓库配合。M 按文档答；文档没定的，它经 N 交给用户。单个模块内的实现细节（局部结构、命名、辅助函数、内部做法）和执行细节自己决定，不要提问；例如“拟复用现有的 X 夹具，请确认”“辅助函数用迭代还是递归”不需要问：直接做，在 `result` 里说明。
+
+伪代码只写改动点和新增点；在调用处写出被调函数和具体的 mock 参数，让调用链完整；改动前后的步骤各浓缩成一行注释。一个问题一个选择，写明选项和推荐：
+
+```text
+会话缓存：进程内 LRU 还是引入 Redis？推荐进程内 LRU（单实例部署，不加依赖）。
+-> session
+func load_session(token="t-42")
+  // 校验 token 格式
+  hit = lru.get("t-42")            // 新增：SessionLru(cap=1024)，替代每次 db.query
+  if !hit: hit = db.query("SELECT * FROM sessions WHERE token = ?", ["t-42"]); lru.put("t-42", hit)
+  // 返回 Session
+```
+
+同一阶段有几个架构级问题时一次问完，每个一条 `ask`。
 
 等答复期间，先做不依赖它的部分，保存 `progress`，然后结束本轮。答复会作为下一条 digest 到来。M 的答复是「等 dX」（别人在途的决策）时，`depend dX`：只有这样 dX 答复时你才会被放行并收到答复。
 

@@ -98,11 +98,12 @@ impl<'a> NodeActivity<'a> {
 }
 
 /// Draw the compact Workflow tree, the reply area and the active manager group, returning at
-/// most one command; a click on a document change row sets `open_doc` to that row.
+/// most one command; a click on a question or document change row sets `open` to that item
+/// (its N comes to the center, the item to the right panel).
 pub fn show<'s>(
     ui: &mut Ui,
     view: DesktopView<'_>,
-    open_doc: &mut Option<u64>,
+    open: &mut Option<gsdv_core::workspace::controller::ReplyItem>,
     activity: impl Fn(&str) -> NodeActivity<'s>,
     mut node_menu: impl FnMut(&mut Ui, &str),
 ) -> Option<NmkCanvasAction> {
@@ -129,9 +130,7 @@ pub fn show<'s>(
             ui.separator();
             // The reply area takes at most half of the lower area and scrolls; the manager
             // group (M tabs, K cards and their terminals) stays reachable below it (O-27).
-            if let Some(next) = replies::reply_area(ui, &view, open_doc) {
-                action = Some(next);
-            }
+            replies::reply_area(ui, &view, open);
             if let Some(next) = manager_group(ui, &view, graph, &activity, &mut node_menu) {
                 action = Some(next);
             }
@@ -169,6 +168,29 @@ fn left_elide(ui: &Ui, text: &str, font: &egui::FontId, room: f32) -> (String, b
         }
     }
     (format!("…{}", &text[starts[high]..]), true)
+}
+
+/// Fit a line into `room` px keeping its start, since the marker and the question lead: drop
+/// trailing characters until the rest plus "…" fits; the hover holds the whole line. Example:
+/// (" [详情] 任务存 JSON 文件还是 SQLite？（推荐：SQLite）", narrow) -> " [详情] 任务存 JSON…".
+fn right_elide(ui: &Ui, text: &str, font: &egui::FontId, room: f32) -> String {
+    if text_width(ui, text, font) <= room {
+        return text.to_owned();
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
+    // Binary search the longest prefix whose prefix + "…" fits; at least "…" stays.
+    let (mut low, mut high) = (0, ends.len());
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        let end = ends.get(middle).copied().unwrap_or(text.len());
+        if text_width(ui, &format!("{}…", &text[..end]), font) <= room {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    let end = ends.get(low).copied().unwrap_or(text.len());
+    format!("{}…", &text[..end])
 }
 
 /// Draw the manager and worker group below any pending replies, e.g. M1 -> K1.

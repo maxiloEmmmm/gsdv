@@ -37,7 +37,7 @@ impl GsdvGuiApp {
         let mut node_action = None;
         let mut pause_action = None;
         let mut open_overview = false;
-        let mut open_doc = None;
+        let mut open_reply = None;
         let language = self.ctl.app_language;
         // Ks waiting for a free worktree with their place in the queue, held Ks that gave their
         // tree up (O-47), or held Ks whose hold names a change or decision (O-53).
@@ -67,7 +67,7 @@ impl GsdvGuiApp {
                     .unwrap_or(crate::workspace::nmk_model::FIRST_MANAGER),
                 language: self.ctl.app_language,
             },
-            &mut open_doc,
+            &mut open_reply,
             |id| {
                 crate::nmk_canvas::NodeActivity::of(
                     self.ctl.workspace.nmk_node_busy(&path, id),
@@ -212,13 +212,18 @@ impl GsdvGuiApp {
         if let Some((id, action)) = node_action {
             self.nmk_terminal_action(ui.ctx(), &path, &id, action);
         }
-        if let Some(id) = open_doc {
-            // The diff shows in the right Live Panel; the row is read from now on.
-            use gsdv_core::workspace::controller::DocChangeEvent;
-            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkDocChange(
-                DocChangeEvent::Open {
+        if let Some(item) = open_reply {
+            // One path for every reply-list row: its N comes to the center and the item (a
+            // feed row's diff, read from now on, or the N's questions) to the right Live Panel.
+            use gsdv_core::workspace::controller::ReplyPanelEvent;
+            let select = NmkCanvasAction::Select(item.n().to_owned());
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                RuntimeEvent::Canvas(path.clone(), select),
+            )));
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkReplyPanel(
+                ReplyPanelEvent::Open {
                     workspace: path.clone(),
-                    id,
+                    item,
                 },
             )));
         }

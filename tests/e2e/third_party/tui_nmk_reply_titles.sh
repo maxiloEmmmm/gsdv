@@ -14,9 +14,10 @@
 # 2. Moving the mouse onto an abbreviated title paints a box with the full path
 #    ("webapp / 重构 / 接口 / 读取设置"); moving it away removes the box; the
 #    workspace N, whose title is its whole name ("Workspace webapp-fork"), shows no box.
-# 3. A full-width divider row, as wide as the rule above the "Awaiting reply │ Progress" header, parts the last reply
+# 3. A full-width divider row, as wide as the rule above the "Awaiting reply │ Progress │ Document changes" header, parts the last reply
 #    row from the M tab row ("[○ M1 ›]"); clicking it opens nothing, clicking the last reply's
-#    detail row just above it opens that N, and the M1 tab's "›]" opens M1.
+#    detail row just above it opens that N (and its questions in the right panel, closed again
+#    with [×]), and the M1 tab's "›]" opens M1.
 # 4. In a narrow terminal the long lone title keeps its end after "…", and hovering it shows the
 #    whole name.
 # 5. With nothing to show (no question, no document change, no change in progress) there is no
@@ -239,6 +240,11 @@ begin
   end
   tmux('send-keys', '-t', 'rt:0.0', 'F7')
   until_true('F7 did not close the reply pane') { !screen.match?(/·\s+codex/) }
+  # The reply row also opened its N's questions in the right panel; close it ([×] on its bar).
+  bar = until_true('the reply row did not open its question panel') { screen.lines.index { |l| l.include?('● Question') } }
+  line = screen.lines[bar]
+  click(line[0, line.index('[×]')].each_char.sum { |c| c.ord > 0x2E80 ? 2 : 1 } + 2, bar + 1)
+  until_true('the question panel did not close') { !screen.include?('● Question') }
   frame = screen
   tab = m_tab_row(frame) or fail('no M1 tab row after closing the reply')
   click(left(frame.lines[tab]).index('›]') + 1, tab + 1)

@@ -22,6 +22,10 @@ pub(super) struct TuiMarkdownPalette {
     pub code: (u8, u8, u8),
     /// Markdown 分隔线。
     pub rule: (u8, u8, u8),
+    /// 修订里插入的文字（绿色）。
+    pub inserted: (u8, u8, u8),
+    /// 修订里删除的文字（红色，加删除线）。
+    pub deleted: (u8, u8, u8),
 }
 
 impl TuiMarkdownPalette {
@@ -35,6 +39,8 @@ impl TuiMarkdownPalette {
             muted: self.muted.into(),
             code: self.code.into(),
             rule: self.rule.into(),
+            inserted: self.inserted.into(),
+            deleted: self.deleted.into(),
         }
     }
 }
@@ -56,6 +62,8 @@ pub(super) fn tui_markdown_palette() -> TuiMarkdownPalette {
         muted,
         code: mix_rgb(body, heading, 0.24),
         rule: mix_rgb(background, muted, 0.32),
+        inserted: token_rgb(theme::success_for(mode)),
+        deleted: token_rgb(theme::danger_for(mode)),
     }
 }
 

@@ -16,6 +16,9 @@ use crate::nmk_model::{
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Rows of the 文档变更 tab at most, newest first; older ones are in the ledger only.
+pub const FEED_ROWS: usize = 50;
+
 /// What kind of thing is in an N's inbox, as `show` writes it, e.g. "hold".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -166,28 +169,72 @@ pub fn has_pending(state: &NmkState, id: &str) -> bool {
     questions(state).any(|(source, _, _)| source == id)
 }
 
-/// A user question's reply-list line: 「问题」 then the question and the recommended choice.
-/// Example: (Chinese, d7 "导出要不要 Excel？" recommend "只要 CSV") -> ("", "问题", " 导出要不要
-/// Excel？（推荐：只要 CSV）").
+/// A user question's reply-list line: 「问题」, 「[详情]」 when it has a detail (first, so a cut
+/// row keeps it), then the question and the recommended choice. Example: (Chinese, d7
+/// "导出要不要 Excel？" recommend "只要 CSV") -> ("", "问题", " 导出要不要 Excel？（推荐：只要
+/// CSV）"); with a detail -> ("", "问题", " [详情] 导出要不要 Excel？（推荐：只要 CSV）").
 pub fn question_line(language: AppLanguage, decision: &NmkDecision) -> KindText {
     let question = decision.question.lines().next().unwrap_or_default();
-    let after = match &decision.recommend {
-        Some(choice) => {
-            let recommend = crate::i18n::text_with_arg(
-                language,
-                "(recommended: {choice})",
-                "{choice}",
-                choice.clone(),
-            );
-            format!(" {question}{recommend}")
-        }
-        None => format!(" {question}"),
-    };
+    let mut after = String::from(" ");
+    if decision.detail.is_some() {
+        after.push_str(crate::i18n::text(language, "[detail]"));
+        after.push(' ');
+    }
+    after.push_str(question);
+    if let Some(choice) = &decision.recommend {
+        after.push_str(&crate::i18n::text_with_arg(
+            language,
+            "(recommended: {choice})",
+            "{choice}",
+            choice.clone(),
+        ));
+    }
     KindText {
         before: String::new(),
         word: crate::i18n::text(language, "Question").to_owned(),
         after,
     }
+}
+
+/// N `n`'s questions for the user as the right panel shows them, oldest first: each its
+/// question as a heading, its choices with the pick (plain text, escaped), then its detail
+/// Markdown as written; empty when it has none. Example: (Chinese, d7 with detail "```rust\nfn save()…```") ->
+/// "## 导出要不要 Excel？\n\n选项：只要 CSV / CSV 和 Excel（推荐：只要 CSV）\n\n```rust\n…".
+pub fn questions_markdown(language: AppLanguage, state: &NmkState, n: &str) -> String {
+    let mut asked: Vec<(&str, &NmkDecision)> = questions(state)
+        .filter(|(source, _, _)| *source == n)
+        .map(|(_, id, decision)| (id, decision))
+        .collect();
+    asked.sort_by_key(|(id, _)| crate::nmk_scheduler::serial(id));
+    let mut text = String::new();
+    for (_, decision) in asked {
+        text.push_str(&format!(
+            "## {}\n\n",
+            crate::nmk_doc_diff::plain(&decision.question)
+        ));
+        let recommend = decision.recommend.as_ref().map(|choice| {
+            let choice = crate::nmk_doc_diff::plain(choice);
+            crate::i18n::text_with_arg(language, "(recommended: {choice})", "{choice}", choice)
+        });
+        if !decision.options.is_empty() {
+            let options = crate::i18n::text(language, "Options");
+            let choices: Vec<String> = decision
+                .options
+                .iter()
+                .map(|option| crate::nmk_doc_diff::plain(option))
+                .collect();
+            text.push_str(&format!("{options}：{}", choices.join(" / ")));
+            text.push_str(recommend.as_deref().unwrap_or_default());
+            text.push_str("\n\n");
+        } else if let Some(recommend) = &recommend {
+            text.push_str(&format!("{recommend}\n\n"));
+        }
+        if let Some(detail) = &decision.detail {
+            text.push_str(detail.trim_end());
+            text.push_str("\n\n");
+        }
+    }
+    text
 }
 
 /// A user question's hover line: ID, the question, its choices and pick, how long it has waited

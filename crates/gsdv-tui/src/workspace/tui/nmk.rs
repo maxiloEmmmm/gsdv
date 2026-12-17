@@ -2,7 +2,7 @@
 use super::*;
 pub(super) use crate::nmk_graph::ContextTarget;
 use crate::workspace::nmk_canvas::NmkCanvasAction;
-use gsdv_core::workspace::controller::DocChangeEvent;
+use gsdv_core::workspace::controller::ReplyPanelEvent;
 use nmk_replies::{ReplyTabs, RowHit, has_pending, pending_tabs};
 
 /// Which NMK area owns input. Example: clicking a reply tab moves typing to the lower terminal.
@@ -617,15 +617,17 @@ impl NmkTui {
         };
         if taken {
             match hit {
-                Some(RowHit::Reply(id)) => self.open_reply(id, app),
-                Some(RowHit::Doc(id)) => {
-                    // The diff shows in the right Live Panel; the row is read from now on.
-                    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkDocChange(
-                        DocChangeEvent::Open {
+                Some(RowHit::Item(item)) => {
+                    // One path for every reply-list row: its N comes to the center (a pending
+                    // N to the reply pane) and the item shows in the right Live Panel.
+                    let select = NmkCanvasAction::Select(item.n().to_owned());
+                    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkReplyPanel(
+                        ReplyPanelEvent::Open {
                             workspace: self.workspace.clone(),
-                            id,
+                            item,
                         },
                     )));
+                    self.graph_action(select, app);
                 }
                 None => {}
             }

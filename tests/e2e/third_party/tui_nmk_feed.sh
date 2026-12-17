@@ -1,10 +1,10 @@
 #!/bin/sh
 # What the user sees of NMK in the TUI after the autonomy redesign, in Chinese, like a real run:
-# the reply area under the tree has two tabs, 「待确认 N │ 进度」. The ledger holds one question an
-# N asks the user (`ask-user`, with options and a pick) and, for other Ns, everything that is
-# the N's inbox and never the user's: an M question, a report, a request, a pending smoke
-# delivery, gsdv's hold on a landing and a handoff; three rows of the document change feed (one
-# read, two unread, pointing at a real spec commit of the fixture repository); five changes of
+# the reply area under the tree has three tabs, 「待确认 N │ 进度 │ 文档变更 M」. The ledger holds one
+# question an N asks the user (`ask-user`, with options and a pick) and, for other Ns, everything
+# that is the N's inbox and never the user's: an M question, a report, a request, a pending smoke
+# delivery, gsdv's hold on a landing and a handoff; four rows of the document change feed (one
+# read, three unread, pointing at a real spec commit of the fixture repository); five changes of
 # the intent line "export". A second workspace in the store makes the rail visible.
 # Private tmux server, stub providers (nmk_provider.rb), isolated HOME / GSDV_STORE_PATH.
 #
@@ -15,14 +15,20 @@
 #                 (`capture-pane -e`); the M question, the report, the request, the delivery, the
 #                 hold and the handoff are nowhere on screen; the rail shows 「问题 1」 after
 #                 the workspace name.
-# feed            Under the question: 「文档变更 N」 (N = unread rows), newest row first,
-#                 「Export：<why>」 with its age 「N 分钟前」, unread rows bold, read ones not;
-#                 clicking an unread row opens the Live Panel docked right with the commit's diff
-#                 (its `+` line), the heading's count drops by one and the saved ledger row reads
-#                 `read: true`.
+# not-in-replies  待确认 lists no document change (they never need the user's action).
+# feed            With Import's N open (its question clicked), the 「文档变更 M」 tab (M = unread)
+#                 lists the feed newest first, 「Export：<why>」 with its age 「N 分钟前」, unread
+#                 rows bold, read ones not; clicking an unread row opens the Live Panel docked
+#                 right with the commit's diff (its `+` line), the tab's count drops by one and
+#                 the saved ledger row reads `read: true`.
+# center          That click also brought the row's N (Export) to the center in place of Import.
+# switch          With the panel open and scrolled, another feed row replaces its content in place
+#                 from the top and is read; clicking it again changes nothing; docked throughout.
 # progress        Clicking 「进度」 shows the intent heading 「export」 and one row per change:
 #                 「Import · 受阻：…」, 「Charlie · 等派工」, 「Delta · 等 c2」, 「Golf · 验收中」 and
 #                 「Export · 已合入」 (wheeling the list when it is taller than the area).
+# On a build without the 文档变更 tab the feed rows are read from 待确认; not-in-replies and
+# center then FAIL (printed, the run goes on) and the script exits non-zero.
 # Example: sh tests/e2e/third_party/tui_nmk_feed.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -176,12 +182,61 @@ def find_row(needle, exact: false)
   until_true("no 「#{needle}」 in the reply area") { seek_row(needle, exact: exact) }
 end
 
-# Click the header tab `name` (「待确认」 or 「进度」). Example: tab('进度').
+# Click the header tab `name` (「待确认」, 「进度」 or 「文档变更」). Example: tab('进度').
 def tab(name)
   frame = until_true("no #{name} tab") { text = screen; text unless area_rows(text).empty? }
   row = area_rows(frame).first[0]
   line = frame.lines[row]
   click(column(line, name, line.index('待确认')) + 2, row + 1)
+end
+
+# Export's long sentence before the edit; the edit turns 创建 into 修改 in its middle.
+EXPORT_SENTENCE = '导出时把每一条记录按照创建时间从早到晚排好顺序后写入同一个逗号分隔文件并在第一行写上列名。'
+# The paragraph the edit adds after it.
+EXPORT_ADDED = '导出完成后在状态栏提示文件路径。'
+
+# The right panel's cells of a `capture-pane -e` frame in reading order: [char, fg, struck]
+# for every cell right of the last column divider. Example: panel_cells(raw) -> [["导", [163, …], false], …].
+def panel_cells(raw)
+  raw.lines.flat_map do |row|
+    fg = nil
+    struck = false
+    cells = []
+    row.scan(/\e\[([0-9;:]*)m|\e[^\[]|([^\e])/m) do
+      match = Regexp.last_match
+      if match[1]
+        codes = match[1].split(/[;:]/).map(&:to_i)
+        codes = [0] if codes.empty?
+        index = 0
+        while index < codes.size
+          case codes[index]
+          when 0 then fg = nil; struck = false
+          when 9 then struck = true
+          when 29 then struck = false
+          when 39 then fg = nil
+          when 38 then fg = codes[index + 1] == 2 ? codes[index + 2, 3] : [:index, codes[index + 2]]; index += codes[index + 1] == 2 ? 4 : 2
+          when 48 then index += codes[index + 1] == 2 ? 4 : 2
+          end
+          index += 1
+        end
+      elsif match[2] && match[2] != "\n"
+        cells << [match[2], fg, struck]
+      end
+    end
+    divider = cells.rindex { |cell| cell[0] == '│' }
+    # A wrapped CJK line continues on the next row: the padding around each row is dropped.
+    inner = divider ? cells[(divider + 1)..] : []
+    inner = inner.drop_while { |cell| cell[0] == " " }
+    inner.reverse.drop_while { |cell| cell[0] == " " }.reverse
+  end
+end
+
+# The cells of `text` in the panel (CJK and ASCII alike, a wide char is one cell here), or nil.
+# Example: cells_of(cells, '修改') -> [["修", [34, 197, 94], false], ["改", …]].
+def cells_of(cells, text)
+  chars = cells.map(&:first).join
+  at = chars.index(text) or return nil
+  cells[at, text.length]
 end
 
 binary = File.expand_path(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
@@ -207,16 +262,29 @@ begin
   File.write(File.join(project, 'root.md'), "# Desktop\n")
   steps = {'aaaaaa' => 'Import', 'bbbbbb' => 'Export', 'cccccc' => 'Charlie', 'dddddd' => 'Delta',
            'eeeeee' => 'Echo', 'ffffff' => 'Golf', 'gggggg' => 'India'}
-  section = ->(id, name) { "## [ ]#{id} #{name}\n\n#{name} 的行为。\n\n### 需要验证如下\n#### #{name} case {#c#{id[0]}01}\n" }
+  body = ->(name) do
+    case name
+    when 'Export' then "#{EXPORT_SENTENCE}\n\n- 保留原始编码\n- 跳过已删除的记录\n"
+    when 'Golf' then (1..90).map { |i| "第#{i}条：冒烟检查覆盖的页面之一。" }.join("\n\n") + "\n\n末尾说明。\n"
+    else "#{name} 的行为。\n"
+    end
+  end
+  section = ->(id, name) { "## [ ]#{id} #{name}\n\n#{body.(name)}\n### 需要验证如下\n#### #{name} case {#c#{id[0]}01}\n" }
   task = File.join(project, 't001.task-flow.md')
   File.write(task, "# Flow\n\n流程任务。\n\n#{steps.map { |id, name| section.(id, name) }.join("\n")}")
   git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'add', '-A')
   git(@workspace, 'commit', '-q', '-m', 'base')
-  # The N's spec commit the feed rows point at: Export gets a header.
-  File.write(task, File.read(task).sub('Export 的行为。', 'Export 的行为，导出带表头。'))
+  # The N's spec commits the feed rows point at. Export: one word in the middle of the long
+  # sentence changes, a paragraph is added, a bullet is deleted. Golf: its last line changes.
+  edited = File.read(task).sub(EXPORT_SENTENCE, "#{EXPORT_SENTENCE.sub('创建', '修改')}\n\n#{EXPORT_ADDED}")
+                          .sub("- 跳过已删除的记录\n", '')
+  File.write(task, edited)
   git(@workspace, 'commit', '-q', '-am', 'spec: Export')
   commit = git(@workspace, 'rev-parse', 'HEAD').strip
+  File.write(task, File.read(task).sub('末尾说明。', '末尾说明，已更新。'))
+  git(@workspace, 'commit', '-q', '-am', 'spec: Golf')
+  golf_commit = git(@workspace, 'rev-parse', 'HEAD').strip
   n = steps.keys.to_h { |id| [steps[id], "n-root-r001-p001-t001-#{id}"] }
   now = (Time.now.to_f * 1000).to_i
   dev = ->(source, text, extra = {}) { {source_n: source, manager: 'm1', intent: 'export', kind: 'development', text: text, workers: [], results: {}, reviews: []}.merge(extra) }
@@ -235,8 +303,16 @@ begin
     d4: {source_n: n['Echo'], manager: n['Import'], change_id: '', kind: 'request', question: '契约加一行 DELETE', answer: nil, at: now}
   }
   handoff = {id: 4242, from: 'n-ws', text: '背景：India 负责发布', at: now, created: false}
-  row = ->(id, why, minutes, read) { {id: id, at: now - minutes * 60_000, n: n['Export'], label: 'Export', repo: '', commit: commit, paths: ['gsdv-spec/ps/p001.desktop/t001.task-flow.md'], why: why, read: read} }
-  feed = [row.(1, '旧说明', 30, true), row.(2, '导出加表头', 10, false), row.(3, '中文表头', 5, false)]
+  # Rows 2 and 3 were committed by the task N (「flow」), not by Export's own N: a row opens the
+  # agent that committed it.
+  task_n = 'n-root-r001-p001-t001'
+  row = lambda do |id, why, minutes, read, node = 'Export', at = commit, by = n[node]|
+    {id: id, at: now - minutes * 60_000, n: by, label: node, repo: '', commit: at,
+     paths: ['gsdv-spec/ps/p001.desktop/t001.task-flow.md'], why: why, read: read}
+  end
+  feed = [row.(1, '旧说明', 30, true), row.(2, '导出加表头', 10, false, 'Export', commit, task_n),
+          row.(3, '中文表头', 5, false, 'Export', commit, task_n),
+          row.(4, '末行更新', 60, false, 'Golf', golf_commit)]
   nmk = {enabled: true, managers: {m1: 'export'}, intents: {export: 'm1'}, changes: changes, decisions: decisions,
          handoffs: {n['India'] => [handoff]}, doc_changes: feed}
   File.write(@store, {active: 0, language: 'chinese', runtime_settings: {remote_server_enabled: false},
@@ -300,13 +376,38 @@ begin
     tmux('send-keys', '-l', '-t', @pane, "\e[<35;#{width - 5};2M")
     puts "PASS #{size} only-questions: one row 「#{question}」, 问题 #{BLUE}, rest #{MUTED}; none of #{absent.size} inbox texts; rail 「#{rail_row.strip}」"
 
-    # feed
+    # not-in-replies: 待确认 holds only what needs the user; no document change row is there.
+    frame = screen
+    feed_rows = area_rows(frame).drop(1).select { |_, text| text.include?('Export：') || text.include?('Golf：') || text.include?('文档变更') }
+    if feed_rows.empty?
+      puts "PASS #{size} not-in-replies: 待确认 lists no document change"
+    else
+      @failed << "#{size} not-in-replies"
+      puts "FAIL #{size} not-in-replies: document changes in 待确认: #{feed_rows.map(&:last).inspect}"
+    end
+
+    # The user is talking to Import's N: its question row brings it to the center.
+    question_row, = find_row('问题 导入要跳过表头吗')
+    click(column(screen.lines[question_row], '问题') + 2, question_row + 1)
+    until_true("#{size}: the question did not open Import's N") { screen.match?(/[○◒◐◓◑●·] Import\b/) }
+    # Its question panel opened too (when the build has one); close it so the list has room.
+    frame = screen
+    if (bar_row = frame.lines.index { |l| l.include?('● 问题 · ') }) && frame.lines[bar_row].include?('[×]')
+      click(column(frame.lines[bar_row], '[×]') + 2, bar_row + 1)
+      until_true("#{size}: the question panel did not close") { !screen.include?('● 问题 · ') }
+    end
+
+    # feed: the 文档变更 tab (on a build without it the rows sit in 待确认).
     unread = ledger['doc_changes'].count { |change| !change['read'] }
-    heading = "文档变更 #{unread}"
-    head_row, head_raw = find_row('文档变更')
-    fail("#{size}: the heading is not 「#{heading}」: #{plain(head_raw).inspect}") unless left(plain(head_raw)).strip.gsub(/\s+/, ' ') == heading
+    head = area_rows(screen).first.to_a[1].to_s
+    # A narrow column names the tab 「文档」 (short separators keep all three tabs reachable).
+    docs_tab = head.include?('文档变更') ? '文档变更' : '文档'
+    has_tab = head.include?('│文档') || head.include?('文档变更')
+    if has_tab
+      fail("#{size}: the tab is not 「#{docs_tab} #{unread}」: #{head.inspect}") unless head.gsub(/\s+/, ' ').include?("#{docs_tab} #{unread}")
+      tab(docs_tab)
+    end
     newest_row, newest = find_row('Export：中文表头')
-    fail("#{size}: the newest row is not right under the heading (#{head_row} / #{newest_row})") unless newest_row == head_row + 1 || size == '100x30' && newest_row >= head_row
     fail("#{size}: the newest row has no age: #{plain(newest)}") unless plain(newest).match?(/\d+ 分钟前/)
     target = clicks[width]
     why = target == 3 ? '中文表头' : '导出加表头'
@@ -324,28 +425,112 @@ begin
     click(column(line, 'Export：') + 2, target_row + 1)
     panel = until_true("#{size}: the diff panel did not open") do
       text = screen
-      text if text.include?('● 文档变更 · ') && text.include?('导出带表头')
+      text if text.include?('● 文档变更 · ') && text.include?('状态栏提示')
     end
-    puts "OBSERVED #{size} diff panel:\n#{panel.lines.map(&:rstrip).join("\n")}"
+    puts "OBSERVED #{size} track-changes panel:\n#{panel.lines.map(&:rstrip).join("\n")}"
     bar = panel.lines.find { |l| l.include?('● 文档变更 · ') }
-    plus = panel.lines.find { |l| l.include?('+Export 的行为，导出带表头。') || (l.include?('+') && l.include?('导出带表头')) } or
-      fail("#{size}: the panel shows no + line of the commit")
     bar_text = bar[bar.index('● 文档变更 · ')..].strip
-    plus_text = plus.split('│').last.strip
-    fail("#{size}: the panel is not docked right of the tree") unless bar.split('│').size >= 4 && bar.split('│').last.include?('文档变更 · ')
-    left_unread = unread - 1
-    until_true("#{size}: the heading did not drop to #{left_unread}") do
-      want = left_unread.zero? ? '文档变更' : "文档变更 #{left_unread}"
-      seek_row('文档变更').then { |found| found && left(plain(found[1])).strip.gsub(/\s+/, ' ') == want }
+    # track: only 创建 is struck red, only 修改 green; the rest of the sentence keeps the body ink;
+    # the added paragraph is green, the deleted bullet red and struck; no diff syntax anywhere.
+    raw_track = screen(@pane, '-e')
+    # NMK_FEED_CAPTURES=DIR keeps the coloured frame for people to look at (`cat` it in a terminal).
+    File.write(File.join(ENV['NMK_FEED_CAPTURES'], "track-#{size}.ansi"), raw_track) if ENV['NMK_FEED_CAPTURES']
+    cells = panel_cells(raw_track)
+    body_ink = cells_of(cells, '保留原始编码') or fail("#{size}: the kept bullet is not in the panel")
+    deleted = cells_of(cells, '创建') or fail("#{size}: the deleted word is not shown")
+    inserted = cells_of(cells, '修改') or fail("#{size}: the inserted word is not shown")
+    around = [cells_of(cells, '按照'), cells_of(cells, '时间从早到晚')].compact
+    added = cells_of(cells, EXPORT_ADDED.delete('。')[0, 8]) or fail("#{size}: the added paragraph is not shown")
+    gone = cells_of(cells, '跳过已删除') or fail("#{size}: the deleted bullet is not shown")
+    body = body_ink.first[1]
+    green = inserted.first[1]
+    red = deleted.first[1]
+    track = {
+      deleted_red_struck: deleted.all? { |_, fg, st| fg == red && st } && red != body,
+      inserted_green: inserted.all? { |_, fg, st| fg == green && !st } && green != body && green != red,
+      rest_plain: around.size == 2 && around.flatten(1).all? { |_, fg, st| fg == body && !st } && body_ink.none? { |_, _, st| st },
+      added_green: added.all? { |_, fg, st| fg == green && !st },
+      bullet_red_struck: gone.all? { |_, fg, st| fg == red && st },
+      no_diff_syntax: panel_cells(screen(@pane, '-e')).map(&:first).join.then { |t| !t.include?('@@') && !t.include?('diff --git') } &&
+                      panel.lines.none? { |l| l.split('│', -1).last.to_s.strip.match?(/\A[+-][^\s]/) }
+    }
+    puts "OBSERVED #{size} track: body #{body.inspect}, inserted #{green.inspect}, deleted #{red.inspect} (+SGR 9); #{track.to_json}"
+    if track.values.all?
+      puts "PASS #{size} track: 「创建」 red+SGR9, 「修改」 green, 「按照」「时间从早到晚」 body ink; added paragraph green; deleted bullet red+SGR9; no diff syntax"
+    else
+      @failed << "#{size} track"
+      puts "FAIL #{size} track: marks wrong: #{track.reject { |_, ok| ok }.keys}"
     end
+    plus_text = '修改'
+    fail("#{size}: the panel is not docked right of the tree") unless bar.split('│').size >= 4 && bar.split('│', -1).last.include?('文档变更 · ')
     until_true("#{size}: the saved row is not read") { ledger['doc_changes'].find { |c| c['id'] == target }&.fetch('read', false) }
-    puts "PASS #{size} feed: 「#{heading}」, newest first, unread bold, read plain; clicking 「#{why}」 opened 「#{bar_text}」 with 「#{plus_text}」; heading now #{unread - 1}; ledger row #{target} read"
+    left_unread = unread - 1
+    if has_tab
+      until_true("#{size}: the tab count did not drop to #{left_unread}") do
+        text = area_rows(screen).first.to_a[1].to_s.gsub(/\s+/, ' ')
+        left_unread.zero? ? !text.match?(/#{docs_tab} \d/) : text.include?("#{docs_tab} #{left_unread}")
+      end
+    end
+    puts "PASS #{size} feed: 「文档变更 #{unread}」, newest first, unread bold, read plain; clicking 「#{why}」 opened 「#{bar_text}」 with 「#{plus_text}」; count now #{left_unread}; ledger row #{target} read"
+
+    # center: the feed row brought the agent that committed it (the task N 「flow」, not Export's
+    # own N) to the center, in place of Import.
+    centered = begin
+      Timeout.timeout(10) { loop { break true if screen.match?(/[○◒◐◓◑●·] flow\b/); sleep 0.1 } }
+    rescue Timeout::Error
+      false
+    end
+    if centered && !screen.match?(/[○◒◐◓◑●·] Import\b/)
+      puts "PASS #{size} center: clicking 「#{why}」 while Import's N was open brought its committer 「○ flow」 (not Export's N) to the center"
+    else
+      @failed << "#{size} center"
+      puts "FAIL #{size} center: after clicking 「#{why}」 the center still shows: #{screen.lines.grep(/[○◒◐◓◑●·] \S+/).map(&:strip).inspect}"
+    end
+
+    # switch: with the panel open (and scrolled), another feed row replaces its content in place,
+    # from the top, and is read; the same row again changes nothing; docked throughout.
+    other_id, other, other_node = width == 139 ? [4, '末行更新', 'Golf'] : [1, '旧说明', 'Export']
+    panel_text = -> { screen.lines.map { |l| l.split('│', -1).last.to_s.rstrip } }
+    docked = -> { screen.lines.find { |l| l.include?('● ') && l.include?('[×]') }.then { |b| b && b.split('│').size >= 4 } }
+    bar_at = screen.lines.index { |l| l.include?('● 文档变更 · ') }
+    wheel(width - 8, bar_at + 4, 3)
+    other_row, = find_row("#{other_node}：#{other}")
+    click(column(screen.lines[other_row], "#{other_node}：") + 2, other_row + 1)
+    # Golf's change sits under a long unchanged lead: the panel opens at it (header scrolled
+    # away); Export's lead is short: the header with its reason stays in view.
+    landed = other_node == 'Golf' ? '已更新' : other
+    switched = until_true("#{size}: clicking 「#{other}」 with the panel open did not show it") do
+      text = panel_text.()
+      text if screen.include?("● 文档变更 · #{other_node[0]}") && text.any? { |l| l.include?(landed) } && text.none? { |l| l.include?(why) }
+    end
+    top = switched.drop(switched.index { |l| l.include?('● 文档变更 · ') } + 1).find { |l| !l.strip.empty? }.to_s.strip
+    # Golf: its 90-paragraph lead is scrolled past (the reason is out of view, the change in view);
+    # Export: nothing to scroll, the panel starts at its reason.
+    opened = other_node == 'Golf' ? switched.none? { |l| l.include?(other) } && !top.include?('第1条') : top.include?(other)
+    fail("#{size}: the switched panel did not open at the change: top #{top.inspect}") unless opened
+    if other_node == 'Golf'
+      cells = panel_cells(screen(@pane, '-e'))
+      mark = cells_of(cells, '已更新') or fail("#{size}: Golf's inserted text is not shown")
+      fail("#{size}: Golf's inserted text is not green") unless mark.all? { |_, fg, st| fg == green && !st }
+    end
+    fail("#{size}: the panel left its dock") unless docked.()
+    until_true("#{size}: row #{other_id} is not read") { ledger['doc_changes'].find { |c| c['id'] == other_id }&.fetch('read', false) }
+    other_row, = find_row("#{other_node}：#{other}")
+    click(column(screen.lines[other_row], "#{other_node}：") + 2, other_row + 1)
+    sleep 1
+    after = screen
+    same = panel_text.().any? { |l| l.include?(landed) } && docked.() && after.match?(/[○◒◐◓◑●·] #{other_node}\b/)
+    fail("#{size}: clicking 「#{other}」 again changed the panel or the center") unless same
+    puts "OBSERVED #{size} switched:\n#{after.lines.map(&:rstrip).join("\n")}"
+    puts "PASS #{size} switch: 「#{why}」 -> 「#{other}」 in place (top 「#{top}」, row #{other_id} read); the same row again kept it; docked throughout"
+    tmux('send-keys', '-t', @pane, 'F7') if screen.include?('[F7 关闭]')
+    until_true("#{size}: F7 did not close the N's conversation") { !screen.include?('[F7 关闭]') }
     # Close the panel ([×] on its bar) for the next checks.
     frame = screen
-    bar_row = frame.lines.index { |l| l.include?('● 文档变更 · ') }
+    bar_row = frame.lines.index { |l| l.include?('● 问题 · ') || l.include?('● 文档变更 · ') }
     if bar_row && frame.lines[bar_row].include?('[×]')
       click(column(frame.lines[bar_row], '[×]') + 2, bar_row + 1)
-      until_true("#{size}: the panel did not close") { !screen.include?('● 文档变更 · ') }
+      until_true("#{size}: the panel did not close") { !screen.include?('● 文档变更 · ') && !screen.include?('● 问题 · ') }
     end
 
     # progress

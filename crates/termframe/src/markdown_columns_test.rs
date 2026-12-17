@@ -38,6 +38,8 @@ fn palette() -> MarkdownPalette {
         muted: Rgb(4, 4, 4),
         code: Rgb(5, 5, 5),
         rule: Rgb(6, 6, 6),
+        inserted: Rgb(7, 7, 7),
+        deleted: Rgb(8, 8, 8),
     }
 }
 

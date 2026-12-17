@@ -851,9 +851,10 @@ pub enum NmkDecisionKind {
     /// M's question about the N's own change (`escalate`), for the N to settle.
     #[default]
     Question,
-    /// A product question for the user: an N's `ask-user`, or M's `block --user` (what only the
-    /// user can do) relayed to the change's N. The N answers it with `answer` after talking to
-    /// the user. Ledgers before this called an N's own question `local_question`.
+    /// A question for the user (product or architecture-level): an N's `ask-user`, or M's
+    /// `block --user` (what only the user can do) relayed to the change's N. The N answers it
+    /// with `answer` after talking to the user. Ledgers before this called an N's own question
+    /// `local_question`.
     #[serde(alias = "local_question")]
     User,
     /// A defect in the N's step found while M worked on another step's change (`report`).
@@ -909,6 +910,10 @@ pub struct NmkDecision {
     /// The N's recommended choice (`--recommend`), e.g. Some("只要 CSV").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommend: Option<String>,
+    /// A user question's Markdown detail (`--detail-file`), e.g. the design or pseudocode
+    /// behind an architecture choice; shown in the right panel when the user clicks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 impl NmkDecision {
@@ -2637,16 +2642,17 @@ impl NmkState {
         Ok(self.record_decision(change_id, question, NmkDecisionKind::Question, None))
     }
 
-    /// Register `actor`'s product question for the user (`ask-user`): one plain line, its
-    /// choices and the recommended one; repeating the same pending question returns it.
-    /// Example: ("n-a", "导出要不要 Excel？", ["只要 CSV", "CSV 和 Excel"], Some("只要 CSV")) ->
-    /// ("d7", true); the same again -> ("d7", false).
+    /// Register `actor`'s question for the user (`ask-user`): one plain line, its choices, the
+    /// recommended one and an optional Markdown detail; repeating the same pending question
+    /// returns it. Example: ("n-a", "导出要不要 Excel？", ["只要 CSV", "CSV 和 Excel"],
+    /// Some("只要 CSV"), None) -> ("d7", true); the same again -> ("d7", false).
     pub fn ask_user(
         &mut self,
         actor: &str,
         question: &str,
         options: Vec<String>,
         recommend: Option<String>,
+        detail: Option<String>,
     ) -> Result<(String, bool), String> {
         require_text(question)?;
         let question = question.trim();
@@ -2693,6 +2699,8 @@ impl NmkState {
                 at: crate::file_sink::now_ms(),
                 options,
                 recommend,
+                // A blank detail file adds nothing to show.
+                detail: detail.filter(|text| !text.trim().is_empty()),
             },
         );
         Ok((id, true))
@@ -2827,6 +2835,7 @@ impl NmkState {
                 at: crate::file_sink::now_ms(),
                 options: Vec::new(),
                 recommend: None,
+                detail: None,
             },
         );
         id
@@ -2876,6 +2885,7 @@ impl NmkState {
                 at: crate::file_sink::now_ms(),
                 options: Vec::new(),
                 recommend: None,
+                detail: None,
             },
         );
         Ok((id, true))
@@ -2917,6 +2927,7 @@ impl NmkState {
                 at: crate::file_sink::now_ms(),
                 options: Vec::new(),
                 recommend: None,
+                detail: None,
             },
         );
         Ok((id, true))

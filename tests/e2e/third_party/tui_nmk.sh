@@ -479,8 +479,9 @@ begin
     # row right of the column divider (title row to the footer) and no K card enters it.
     rows=frame.lines[0...-1]
     divider=rows.first.index('│')
-    # The reply area's header 「Awaiting reply │ Progress」 holds a separator of its own.
-    columns=rows.map { |row| row.include?('Awaiting reply') ? row.sub(/Awaiting reply( \d+)? │ Progress/) { |m| m.tr('│', ' ') } : row }
+    # The reply area's header 「Awaiting reply │ Progress │ Document changes」 (「│」 alone and 「Docs」
+    # when narrow) holds separators of its own.
+    columns=rows.map { |row| row.include?('Awaiting reply') ? row.sub(/Awaiting reply( \d+)?( │ |│)Progress(( │ |│)(Document changes|Docs)( \d+)?)?/) { |m| m.tr('│', ' ') } : row }
     abort "worker grid reduces native terminal space\n#{frame}" unless divider &&
       columns.all? { |row| row.index('│') == divider } &&
       rows.none? { |row| (card = row.index(/K\d+ Verify/)) && card > divider }

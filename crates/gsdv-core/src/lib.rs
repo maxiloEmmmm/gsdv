@@ -17,6 +17,7 @@ pub mod nmk_canvas;
 pub mod nmk_contract;
 pub mod nmk_digest;
 pub mod nmk_doc_change;
+pub mod nmk_doc_diff;
 pub mod nmk_git;
 pub mod nmk_guard;
 pub mod nmk_integration;

@@ -487,7 +487,8 @@ impl WorkspaceController {
             host.write_bytes(&bytes);
         }
     }
-    /// Consume shared workspace events, then let open NMK overview panels see what changed.
+    /// Consume shared workspace events, then let open NMK overview panels and the reply panel
+    /// see what changed.
     /// Every event marks the frame dirty except terminal output, which only hints PTY damage
     /// (`terminal_output_pending`). Plain flags: the queue send already woke the frontend.
     ///
@@ -501,6 +502,7 @@ impl WorkspaceController {
         let output_only = is_terminal_output_event(&event);
         self.apply_workspace_event(event);
         self.observe_overviews(nmk);
+        self.observe_reply_panel();
         if output_only {
             self.terminal_output_pending = true;
         } else {
@@ -994,7 +996,7 @@ impl WorkspaceController {
             }
             AppEvent::Panel(event) => self.handle_panel_event(event),
             AppEvent::NmkOverview(event) => self.handle_overview_event(event),
-            AppEvent::NmkDocChange(event) => self.handle_doc_change_event(event),
+            AppEvent::NmkReplyPanel(event) => self.handle_reply_panel_event(event),
         }
     }
 }

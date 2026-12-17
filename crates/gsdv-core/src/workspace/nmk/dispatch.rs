@@ -563,6 +563,7 @@ impl WorkspaceRuntime {
                 question,
                 options,
                 recommend,
+                detail,
             } => {
                 if crate::nmk_model::NmkRole::of(actor) != Some(crate::nmk_model::NmkRole::N) {
                     return Err("ask-user is for an N; K asks its M with `ask`, M asks the change's N with `escalate`".into());
@@ -570,12 +571,13 @@ impl WorkspaceRuntime {
                 let (id, created) = self.slots[index]
                     .data
                     .nmk
-                    .ask_user(actor, &question, options, recommend)?;
+                    .ask_user(actor, &question, options, recommend, detail)?;
                 if created {
+                    let detail = self.slots[index].data.nmk.decisions[&id].detail.is_some();
                     crate::nmk_journal::record(
                         &self.slots[index].data.path,
                         NmkEvent::AskUser,
-                        json!({"agent": actor, "decision": id, "question": question}),
+                        json!({"agent": actor, "decision": id, "question": question, "detail": detail}),
                     );
                     self.mark_nmk_topology_dirty(index);
                     Ok(json!({"decision_id": id,

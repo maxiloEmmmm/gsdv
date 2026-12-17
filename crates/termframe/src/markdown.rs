@@ -82,6 +82,10 @@ pub struct MarkdownPalette {
     pub code: Rgb,
     /// 分隔线。
     pub rule: Rgb,
+    /// 修订里插入的文字（[`markdoc::track`]）。
+    pub inserted: Rgb,
+    /// 修订里删除的文字（画删除线）。
+    pub deleted: Rgb,
 }
 
 impl MarkdownPalette {
@@ -444,7 +448,12 @@ fn flow_lines(
                 out.current.push_str(&label);
                 out.current.push_str("]: ");
             }
-            Event::Html(text) | Event::InlineHtml(text) => out.current.push_str(&text),
+            // 修订标记变成零宽标记字符，绘制时插入画绿色、删除画红色加删除线。
+            Event::InlineHtml(text) => match markdoc::track::mark(&text) {
+                Some(mark) => out.current.push(track_char(mark)),
+                None => out.current.push_str(&text),
+            },
+            Event::Html(text) => out.current.push_str(&text),
             Event::Start(_) | Event::End(_) => {}
         }
     }
@@ -471,7 +480,7 @@ impl Builder {
         } else {
             wrap_words(&self.current, self.width.max(1), self.hang)
         };
-        for text in wrapped {
+        for text in carry_track_marks(wrapped) {
             self.lines.push(MarkdownLine {
                 text,
                 kind,
@@ -624,6 +633,59 @@ pub const BOLD_START: char = '\u{2}';
 /// 行内粗体片段的结束标记，见 [`BOLD_START`]。
 pub const BOLD_END: char = '\u{3}';
 
+/// 修订插入段的起始标记：控制字符（显示宽度 0），只出现在行文本里，绘制时那一段画
+/// [`MarkdownPalette::inserted`]；来自 [`markdoc::track`] 的 `<ins>`。
+pub const INS_START: char = '\u{11}';
+
+/// 修订插入段的结束标记，见 [`INS_START`]。
+pub const INS_END: char = '\u{12}';
+
+/// 修订删除段的起始标记：绘制时那一段画 [`MarkdownPalette::deleted`] 加删除线（SGR 9）。
+pub const DEL_START: char = '\u{13}';
+
+/// 修订删除段的结束标记，见 [`DEL_START`]。
+pub const DEL_END: char = '\u{14}';
+
+/// 修订标记对应的标记字符。示例：`Mark::InsOpen` -> [`INS_START`]。
+fn track_char(mark: markdoc::track::Mark) -> char {
+    use markdoc::track::Mark;
+    match mark {
+        Mark::InsOpen => INS_START,
+        Mark::InsClose => INS_END,
+        Mark::DelOpen => DEL_START,
+        Mark::DelClose => DEL_END,
+    }
+}
+
+/// 折行后让跨行的修订段在每一行各自成对：上一行没闭合的段在行尾闭合、下一行开头重开，
+/// 每一行单独绘制也保持颜色。示例：`["a\u{11}bc", "de\u{12}f"]` -> `["a\u{11}bc\u{12}",
+/// "\u{11}de\u{12}f"]`。
+fn carry_track_marks(lines: Vec<String>) -> Vec<String> {
+    let mut open: Option<(char, char)> = None;
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut out = String::with_capacity(line.len() + 2);
+            if let Some((start, _)) = open {
+                out.push(start);
+            }
+            for ch in line.chars() {
+                match ch {
+                    INS_START => open = Some((INS_START, INS_END)),
+                    DEL_START => open = Some((DEL_START, DEL_END)),
+                    INS_END | DEL_END => open = None,
+                    _ => {}
+                }
+                out.push(ch);
+            }
+            if let Some((_, end)) = open {
+                out.push(end);
+            }
+            out
+        })
+        .collect()
+}
+
 /// 在文字流里追加一段粗体文字（公式占位 [`MATH_PLACEHOLDER`]、GUI 图块占位 `[TikZ@gui]` / `[Typst@gui]`）。
 ///
 /// 示例：`("面积 ", "[公式@gui]")` -> `"面积 \u{2}[公式@gui]\u{3}"`（绘制为 `面积 ` + 粗体 `[公式@gui]`）。
@@ -633,25 +695,56 @@ fn push_bold(current: &mut String, text: &str) {
     current.push(BOLD_END);
 }
 
-/// 绘制一行文字：[`BOLD_START`]…[`BOLD_END`] 之间的片段加粗，标记本身不输出；`text` 已按宽度裁剪。
+/// 绘制一行文字：[`BOLD_START`]…[`BOLD_END`] 之间加粗，[`INS_START`]…[`INS_END`] 画插入色，
+/// [`DEL_START`]…[`DEL_END`] 画删除色加删除线；标记本身不输出，`text` 已按宽度裁剪（截掉的结束
+/// 标记让样式延续到行尾）。
 ///
-/// 示例：`"a \u{2}[公式@gui]\u{3} b"` -> overlay `"a "`、粗体 `"[公式@gui]"`、`" b"`。
-fn draw_marked_text(lines: &mut [Line], y: u16, x: u16, text: &str, style: Style) {
-    if !text.contains(BOLD_START) {
+/// 示例：`"a \u{2}[公式@gui]\u{3} b"` -> overlay `"a "`、粗体 `"[公式@gui]"`、`" b"`；
+/// `"超时 \u{13}30\u{14}\u{11}60\u{12}"` -> `"超时 "`、红色删除线 `"30"`、绿色 `"60"`。
+fn draw_marked_text(
+    lines: &mut [Line],
+    y: u16,
+    x: u16,
+    text: &str,
+    style: Style,
+    palette: &MarkdownPalette,
+) {
+    const MARKS: [char; 6] = [BOLD_START, BOLD_END, INS_START, INS_END, DEL_START, DEL_END];
+    if !text.contains(MARKS) {
         styled_text(lines, y, x, text, style);
         return;
     }
-    let bold = style.attr(Style::BOLD, true);
     let mut x = x;
-    let mut in_bold = false;
-    for segment in text.split([BOLD_START, BOLD_END]) {
-        if !segment.is_empty() {
-            styled_text(lines, y, x, segment, if in_bold { bold } else { style });
-            x = x.saturating_add(display_width(segment) as u16);
+    let (mut bold, mut track) = (false, None);
+    let mut segment = String::new();
+    let mut flush = |segment: &mut String, x: &mut u16, bold: bool, track: Option<char>| {
+        if segment.is_empty() {
+            return;
         }
-        // 切分点交替是起始 / 结束标记（裁剪可能截掉结束标记，此时粗体到行尾）。
-        in_bold = !in_bold;
+        let mut current = style.attr(Style::BOLD, bold || style.attrs & Style::BOLD != 0);
+        match track {
+            Some(INS_START) => current = current.fg(palette.inserted),
+            Some(_) => current = current.fg(palette.deleted).strike(),
+            None => {}
+        }
+        styled_text(lines, y, *x, segment, current);
+        *x = x.saturating_add(display_width(segment) as u16);
+        segment.clear();
+    };
+    for ch in text.chars() {
+        if MARKS.contains(&ch) {
+            flush(&mut segment, &mut x, bold, track);
+            match ch {
+                BOLD_START => bold = true,
+                BOLD_END => bold = false,
+                INS_START | DEL_START => track = Some(ch),
+                _ => track = None,
+            }
+        } else {
+            segment.push(ch);
+        }
     }
+    flush(&mut segment, &mut x, bold, track);
 }
 
 fn display_width(text: &str) -> usize {
@@ -847,6 +940,7 @@ pub fn draw_with(
                 rect.x,
                 clip_text_to(&line.text, usize::from(rect.width)),
                 palette.style(kind),
+                palette,
             ),
         }
         for part in &line.parts {
@@ -861,6 +955,7 @@ pub fn draw_with(
                     rect.x + part.x,
                     clip_text_to(&part.text, usize::from(rect.width - part.x)),
                     palette.style(kind),
+                    palette,
                 ),
             }
         }

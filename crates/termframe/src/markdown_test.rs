@@ -99,6 +99,8 @@ fn draw_clamps_scroll_and_shows_empty() {
         muted: Rgb(4, 4, 4),
         code: Rgb(5, 5, 5),
         rule: Rgb(6, 6, 6),
+        inserted: Rgb(7, 7, 7),
+        deleted: Rgb(8, 8, 8),
     };
     let mut cache = MarkdownCache::default();
     let mut lines = vec![Line::default(); 4];
@@ -134,6 +136,8 @@ fn test_palette() -> MarkdownPalette {
         muted: Rgb(4, 4, 4),
         code: Rgb(5, 5, 5),
         rule: Rgb(6, 6, 6),
+        inserted: Rgb(7, 7, 7),
+        deleted: Rgb(8, 8, 8),
     }
 }
 

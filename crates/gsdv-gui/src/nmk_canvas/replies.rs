@@ -1,51 +1,69 @@
-//! The reply area of the desktop NMK view, under the workflow tree: the user's questions and
-//! the document change feed (待确认), or per intent line the progress of each change (进度).
-use super::{DesktopView, kind_word, left_elide, text_width};
+//! The reply area of the desktop NMK view, under the workflow tree: the user's questions
+//! (待确认), per intent line the progress of each change (进度), or the document change feed
+//! (文档变更).
+use super::{DesktopView, kind_word, left_elide, right_elide, text_width};
 use egui::Ui;
 use egui_antd as ant;
-use gsdv_core::nmk_canvas::NmkCanvasAction;
+use gsdv_core::workspace::controller::ReplyItem;
 
 /// Which tab of the reply area shows; per viewer, kept in egui's memory like a collapsed header.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ReplyView {
-    /// The user's questions and the document change feed.
+    /// The user's questions.
     #[default]
     Replies,
     /// One row per change, per intent line.
     Progress,
+    /// The document change feed.
+    Docs,
 }
 
-/// The reply area under the tree: tabs 「待确认 N」 and 「进度」; 待确认 lists the user's questions
-/// (one row per N, its oldest question) and below them the document change feed, newest first,
-/// unread rows strong; 进度 lists each intent line's changes. Nothing shows when there is
-/// nothing in either tab. A question row selects its N; a feed row sets `open_doc`.
-/// Example: one question and two feed rows -> 「待确认 1 · 进度」, one question row, 「文档变更 1」,
-/// two feed rows.
-pub(super) fn reply_area(
-    ui: &mut Ui,
-    view: &DesktopView<'_>,
-    open_doc: &mut Option<u64>,
-) -> Option<NmkCanvasAction> {
+/// The reply area under the tree: tabs 「待确认 N」, 「进度」 and 「文档变更 M」; 待确认 lists only
+/// the user's questions (one row per N, its oldest question), 进度 each intent line's changes,
+/// 文档变更 the feed, newest first, unread rows strong (M unread). Nothing shows when every tab is
+/// empty. A question or feed row sets `open` to its item: the caller brings its N to the center
+/// and shows the item in the right panel.
+/// Example: one question and two feed rows, one unread -> 「待确认 1 · 进度 · 文档变更 1」.
+pub(super) fn reply_area(ui: &mut Ui, view: &DesktopView<'_>, open: &mut Option<ReplyItem>) {
     let state = view.state;
     let replies = gsdv_core::nmk_replies::pending_tabs(state, view.requirements);
     if replies.is_empty() && state.doc_changes.is_empty() && state.changes.is_empty() {
-        return None;
+        return;
     }
     let id = egui::Id::unique("nmk-reply-view");
     let mut current: ReplyView = ui.data(|data| data.get_temp(id)).unwrap_or_default();
     let questions: usize = replies.iter().map(|tab| tab.count).sum();
-    let mut action = None;
     ui.horizontal(|ui| {
         let mut title = gsdv_core::i18n::text(view.language, "Awaiting reply").to_owned();
         if questions > 0 {
             title.push_str(&format!(" {questions}"));
         }
+        let unread = state.unread_doc_changes();
+        let docs = |name| {
+            let mut docs = gsdv_core::i18n::text(view.language, name).to_owned();
+            if unread > 0 {
+                docs.push_str(&format!(" {unread}"));
+            }
+            docs
+        };
+        let progress = gsdv_core::i18n::text(view.language, "Progress").to_owned();
+        // A narrow column keeps all three tabs inside it: the feed takes its short name.
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let full = docs("Document changes");
+        let pad = 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
+        let wide: f32 = [&title, &progress, &full]
+            .iter()
+            .map(|text| text_width(ui, text, &font) + pad)
+            .sum();
+        let docs = if wide <= ui.available_width() {
+            full
+        } else {
+            docs("Docs")
+        };
         for (text, tab) in [
             (title, ReplyView::Replies),
-            (
-                gsdv_core::i18n::text(view.language, "Progress").to_owned(),
-                ReplyView::Progress,
-            ),
+            (progress, ReplyView::Progress),
+            (docs, ReplyView::Docs),
         ] {
             if ui
                 .selectable_label(current == tab, egui::RichText::new(text).strong())
@@ -81,12 +99,20 @@ pub(super) fn reply_area(
                         - 2.0 * ui.spacing().button_padding.x
                         - text_width(ui, &count, &font);
                     let (title, cut) = left_elide(ui, &short.text, &font, room);
+                    // The question line stays one row: what does not fit after the word and
+                    // before the blocks segment is cut (the hover has it all).
+                    let mut line = reply.line(view.language);
+                    let room = ui.available_width()
+                        - 2.0 * ui.spacing().button_padding.x
+                        - text_width(ui, &line.word, &font)
+                        - text_width(ui, &blocks, &font);
+                    line.after = right_elide(ui, &line.after, &font, room);
                     // The question word leads the second line in its color.
                     let text = kind_word::job(
                         ui,
                         egui::TextStyle::Button,
                         &format!("{title}{count}\n"),
-                        &reply.line(view.language),
+                        &line,
                         &blocks,
                     );
                     let row =
@@ -98,7 +124,7 @@ pub(super) fn reply_area(
                         tip = format!("{}\n{tip}", short.full);
                     }
                     if row.on_hover_text(tip).clicked() {
-                        action = Some(NmkCanvasAction::Select(reply.requirement.id.clone()));
+                        *open = Some(ReplyItem::Questions(reply.requirement.id.clone()));
                     }
                 }
                 if replies.is_empty() {
@@ -107,37 +133,6 @@ pub(super) fn reply_area(
                         ant::TextKind::Secondary,
                         gsdv_core::i18n::text(view.language, "No questions for you"),
                     );
-                }
-                if !state.doc_changes.is_empty() {
-                    ui.add_space(4.0);
-                    let mut heading =
-                        gsdv_core::i18n::text(view.language, "Document changes").to_owned();
-                    let unread = state.unread_doc_changes();
-                    if unread > 0 {
-                        heading.push_str(&format!(" {unread}"));
-                    }
-                    ui.strong(heading);
-                }
-                for change in state.doc_changes_newest().take(30) {
-                    let age = gsdv_core::nmk_replies::ago_text(view.language, change.at, now);
-                    let line = format!("{} · {age}", change.line());
-                    let text = if change.read {
-                        egui::RichText::new(line).weak()
-                    } else {
-                        egui::RichText::new(line).strong()
-                    };
-                    let tip = format!(
-                        "{} · {}",
-                        change.n,
-                        &change.commit[..change.commit.len().min(8)]
-                    );
-                    if ui
-                        .selectable_label(false, text)
-                        .on_hover_text(tip)
-                        .clicked()
-                    {
-                        *open_doc = Some(change.id);
-                    }
                 }
             }
             ReplyView::Progress => {
@@ -166,7 +161,40 @@ pub(super) fn reply_area(
                     }
                 }
             }
+            ReplyView::Docs => {
+                if state.doc_changes.is_empty() {
+                    ant::typography(
+                        ui,
+                        ant::TextKind::Secondary,
+                        gsdv_core::i18n::text(view.language, "No document changes"),
+                    );
+                }
+                let rows = gsdv_core::nmk_replies::FEED_ROWS;
+                for change in state.doc_changes_newest().take(rows) {
+                    let age = gsdv_core::nmk_replies::ago_text(view.language, change.at, now);
+                    let line = format!("{} · {age}", change.line());
+                    let text = if change.read {
+                        egui::RichText::new(line).weak()
+                    } else {
+                        egui::RichText::new(line).strong()
+                    };
+                    let tip = format!(
+                        "{} · {}",
+                        change.n,
+                        &change.commit[..change.commit.len().min(8)]
+                    );
+                    if ui
+                        .selectable_label(false, text)
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        *open = Some(ReplyItem::Doc {
+                            id: change.id,
+                            n: change.n.clone(),
+                        });
+                    }
+                }
+            }
         });
     ui.separator();
-    action
 }
