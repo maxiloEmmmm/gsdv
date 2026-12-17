@@ -24,7 +24,7 @@
 # r12 M `block c5 --worker K --user`：台账里一条 kind user 的问题（给合包 N、由 m1 转来、属于 c5），K 的阻塞等它，
 #     它计入合包 N 在回复列表里的问题数；合包 N `answer` 后 K 自动放行（auto_continue），放行通知带答复。
 # r13 旧格式（waits_for 为单个对象）的 store：gsdv 报 store 不可读，不覆盖文件。
-# r14 N 改 step 时 spec edit 的 note：K 还被挡着时 d1 的答复「将随放行到 K」，放行后「已经到 K」。
+# r14 N 改 step 时 spec edit 的 note：K 还被挡着和放行后都说「K 会在下次派工读到」，只有作废 case 时才 amend --invalidates。
 # r15 N 预备启动：没被打开过的 N 唯一的事项是等待项时不启动；M 的 --user 转成它的问题时 gsdv 为它预备启动，
 #     问题在回复列表里，N 答复后阻塞放行。
 # r16 交付 c1：每条 case 都有通过证据，gsdv 自动验收（auto_accept）并合入；N 没有待验收，只收到「[自动验收] c1」。
@@ -66,7 +66,7 @@ EXPECT = {
   r12: {user_kind: true, addressed_to_pack: true, relayed_by_m1: true, hold_waits_for_it: true, listed: true,
         released: true, auto_continue: true, k_note_answer: true},
   r13: {banner: true, file_kept: true},
-  r14: {held_says_coming: true, released_says_arrived: true},
+  r14: {held_reads_next: true, released_reads_next: true},
   r15: {waiting_only_prepared: false, user_block_prepared: true, relayed_listed: true, released_by_answer: true,
         waiting_still_held: true},
   r16: {auto_accept: true, landed: true, no_review_for_n: true, n_told: true},
@@ -604,7 +604,7 @@ begin
   until_true('d1 not answered') { registry.dig('decisions', d1, 'answer') }
   c6_left = left(work_block('c6', workers['c6']))
   answers = registry.dig('changes', 'c6', 'plan_answers')
-  # r14（前半）：c6 的 K 还被挡着（还剩 c2），合包 N 改自己的 step：note 说 d1 的答复将随放行到 K。
+  # r14（前半）：c6 的 K 还被挡着（还剩 c2），合包 N 改自己的 step：note 说 K 会在下次派工读到。
   held_note = spec_note(pack, '合包的说明。', '合包的说明（一）。', 'c6')
 
   # r10：c1 合入之后、c2 交付之前重启。
@@ -643,12 +643,12 @@ begin
               released: work_block('c6', workers['c6']).nil?, k_note_answer: k6_note.include?("#{d1} 已答复") && k6_note.include?('带调试符号')},
         ["plan_answers after d1 was answered: #{answers.to_json}", "#{workers['c6']} note: #{k6_note.gsub("\n", ' ⏎ ')[0, 300]}"])
 
-  # r14（后半）：c6 的 K 已放行，再改一次：note 说 d1 的答复已经到 K。
+  # r14（后半）：c6 的 K 已放行，再改一次：note 同样说 K 会在下次派工读到，不再推 amend。
   row_menu('合包', 'Start agent')
   pack = identity(pack_n)
   released_note = spec_note(pack, '合包的说明（一）。', '合包的说明（二）。', 'c6')
-  judge(:r14, {held_says_coming: held_note.include?("#{d1} 的答复将随放行到 K") && !held_note.include?("#{d1} 的答复已经到 K"),
-               released_says_arrived: released_note.include?("#{d1} 的答复已经到 K") && !released_note.include?("#{d1} 的答复将随放行到 K")},
+  reads_next = ->(note) { note.include?('K 会在下次派工读到') && note.include?('amend c6 --invalidates') && !note.include?('要 K 按') }
+  judge(:r14, {held_reads_next: reads_next.(held_note), released_reads_next: reads_next.(released_note)},
         ["while held:  #{held_note}", "after release: #{released_note}"])
 
   judge(:r7, {user_waits_for_question: user_block['waits_for'] == [{'decision' => q7}],
