@@ -171,15 +171,19 @@ def launch(env)
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '200', '-y', '60', '-c', @workspace, '-s', 'ha', "exec #{command}")
   until_true('gsdv did not start') { screen.include?('Ctrl+Q') }
-  sleep 1
-  tmux('send-keys', '-t', @pane, 'F8') unless screen.include?('Charlie')
-  tmux('send-keys', '-t', @pane, 'Home')
-  3.times do
-    break if screen.include?('Delta')
-    tmux('send-keys', '-t', @pane, 'Right')
-    sleep 0.3
+  # Under load the tree loads late: open the NMK view and expand until Delta shows.
+  until_true('the tree lacks Delta', 120) do
+    text = screen
+    if !text.include?('◆ 工作区')
+      tmux('send-keys', '-t', @pane, 'F8')
+      sleep 1.5
+    elsif !text.include?('Delta')
+      tmux('send-keys', '-t', @pane, 'Home')
+      tmux('send-keys', '-t', @pane, 'Right')
+      sleep 0.5
+    end
+    screen.include?('Delta')
   end
-  until_true('the tree lacks Delta') { screen.include?('Delta') }
 end
 
 # Quit gsdv like the user (Ctrl+Q) and wait for its process to end.

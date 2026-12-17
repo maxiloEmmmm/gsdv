@@ -384,7 +384,7 @@ fn no_standing(text: &str) -> Result<()> {
 }
 
 /// What an N is told when it writes `## 测试环境` / `## 约定` itself.
-const STANDING_REFUSAL: &str = "`## 测试环境` / `## 约定` 只由 gsdv 写：一条事实一行，用 `gsdv nmk fact \"用户的原话\" --scope task|project|repo`，gsdv 写进那一级并立即告诉在做的 K";
+const STANDING_REFUSAL: &str = "`## 测试环境` / `## 约定` 只由 gsdv 写：一条事实一行，用 `gsdv nmk fact \"键：原话\" --scope task|project|repo`，gsdv 写进那一级并立即告诉在做的 K";
 
 /// A new step block appended to a task document: a fresh ID unique in the document and the
 /// repository, case IDs filled in. Example: ("# T\n", "导出", "正文") -> ("# T\n\n## [ ]a1b2c3

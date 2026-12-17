@@ -258,15 +258,19 @@ begin
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '139', '-y', '69', '-c', @workspace, '-s', 'fi', "exec #{command}")
   until_true('gsdv did not draw') { screen.include?('[Ctrl+Q]') }
-  sleep 1
-  tmux('send-keys', '-t', @pane, 'F8') unless screen.include?('Alpha')
-  tmux('send-keys', '-t', @pane, 'Home')
-  3.times do
-    break if screen.include?('Bravo')
-    tmux('send-keys', '-t', @pane, 'Right')
-    sleep 0.3
+  # Under load the tree loads late: open the NMK view and expand until Bravo shows.
+  until_true('the tree does not list Bravo', 120) do
+    text = screen
+    if !text.include?('◆ 工作区')
+      tmux('send-keys', '-t', @pane, 'F8')
+      sleep 1.5
+    elsif !text.include?('Bravo')
+      tmux('send-keys', '-t', @pane, 'Home')
+      tmux('send-keys', '-t', @pane, 'Right')
+      sleep 0.5
+    end
+    screen.include?('Bravo')
   end
-  until_true('the tree does not list Bravo') { screen.include?('Bravo') }
   m1 = identity('m1')
 
   # 1 fact: k1 works on c1; the user says one line to Alpha's N, which records it as a fact.
