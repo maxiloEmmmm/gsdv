@@ -110,7 +110,7 @@ pub(super) fn no_component_text(machine: &str, repo: &Path) -> String {
         |n| n.to_string_lossy().into_owned(),
     );
     format!(
-        "{machine} 上没有登记 {name} 的组件：先 `env set {machine} <组件> --deploy '<部署命令，在 gsdv 的构建检出里运行，{{rev}} 是它的提交>' --probe '<只读命令，打印部署的提交，脏构建加 -dirty>'`，再 `env use {machine}`"
+        "{machine} 上没有登记 {name} 的组件：先 `env set {machine} <组件> --deploy '<部署命令，在 gsdv 的构建检出里运行，{{rev}} 是它的提交>' --probe '<只读命令，服务就绪时才成功并打印它运行的提交，脏构建加 -dirty>'`，再 `env use {machine}`"
     )
 }
 
@@ -282,7 +282,7 @@ impl WorkspaceRuntime {
                     .ok_or_else(|| format!("第一次登记 {machine} 上的 {name} 要带 --deploy '<部署命令，在 gsdv 的构建检出里运行，{{rev}} 是它的提交>'"))?;
                 let probe = probe
                     .or_else(|| existing.map(|e| e.probe.clone()))
-                    .ok_or_else(|| format!("第一次登记 {machine} 上的 {name} 要带 --probe '<只读命令，打印部署的提交，脏构建加 -dirty>'"))?;
+                    .ok_or_else(|| format!("第一次登记 {machine} 上的 {name} 要带 --probe '<只读命令，服务就绪时才成功并打印它运行的提交，脏构建加 -dirty>'"))?;
                 Some((
                     name.clone(),
                     NmkComponent {
@@ -553,7 +553,7 @@ impl WorkspaceRuntime {
         self.nmk_env_deploy_next(index, &machine);
         Ok(
             json!({"machine": machine, "waiting": true, "builds": builds,
-            "next": format!("gsdv 部署一个含你改动的构建到 {machine}，好了会通知你。结束本轮（worktree 可能先让给别的 K）")}),
+            "next": format!("gsdv 部署一个含你改动的构建到 {machine}，等它的探测报出这个构建（服务就绪）后通知你，不用自己等启动。结束本轮（worktree 可能先让给别的 K）")}),
         )
     }
 
@@ -821,7 +821,11 @@ impl WorkspaceRuntime {
                 );
                 self.nmk_release_env(index, &machine, &asker, &why);
             }
-            DeployOutcome::Failed { component, error } => {
+            DeployOutcome::Failed {
+                component,
+                error,
+                unready,
+            } => {
                 let now = crate::file_sink::now_ms();
                 let name = component.clone().unwrap_or_default();
                 let m = self.slots[index]
@@ -842,6 +846,7 @@ impl WorkspaceRuntime {
                     error: error.clone(),
                     count,
                     since,
+                    unready,
                 });
                 // A component's failure is its commands': the K that registered them fixes them.
                 let owner = component
@@ -852,9 +857,12 @@ impl WorkspaceRuntime {
                     &path,
                     NmkEvent::Env,
                     json!({"op": "failed", "machine": machine, "component": component,
-                        "count": count, "to": owner, "error": error}),
+                        "count": count, "unready": unready, "to": owner, "error": error}),
                 );
                 let text = match &component {
+                    Some(c) if unready => format!(
+                        "[部署失败] gsdv 在 {machine} 上部署了 {c}，但它没有就绪（第 {count} 次，用的是你登记的命令）：\n{error}\n探测命令就是就绪判据：服务起来并报出部署的提交才成功。修好部署或探测命令后 `env set {machine} {c} --deploy '…' --probe '…'`，gsdv 会为等着的 K 重试"
+                    ),
                     Some(c) => format!(
                         "[部署失败] gsdv 在 {machine} 上部署 {c} 失败（第 {count} 次，用的是你登记的命令）：\n{error}\n修好命令后 `env set {machine} {c} --deploy '…' --probe '…'`，gsdv 会为等着的 K 重试"
                     ),

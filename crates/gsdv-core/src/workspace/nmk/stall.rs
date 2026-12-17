@@ -74,13 +74,26 @@ impl WorkspaceRuntime {
                 // An N whose start failed is not started to prepare again until the user opens it.
                 Some(StallCause::NotRunning(status(id)))
             } else if running(id) {
-                // A process the provider holds at a dialog never takes its mail.
-                view.live
+                // A process the provider holds at a dialog never takes its mail; one whose turns
+                // the provider keeps failing is retried, but the user hears it.
+                // Only while gsdv backs off: a re-delivery under way may well succeed.
+                let failing = view.mailboxes.get(id).is_some_and(|mailbox| {
+                    mailbox.provider_failures >= crate::nmk_stall::PROVIDER_STALL
+                        && mailbox.retry_at.is_some_and(|at| Instant::now() < at)
+                });
+                if view
+                    .live
                     .get(id)
-                    .filter(|live| live.stalled && mails.contains_key(id))
-                    .map(|_| {
-                        StallCause::NotRunning("the provider did not connect (a dialog?)".into())
-                    })
+                    .is_some_and(|live| live.stalled && mails.contains_key(id))
+                {
+                    Some(StallCause::NotRunning(
+                        "the provider did not connect (a dialog?)".into(),
+                    ))
+                } else if failing {
+                    Some(StallCause::Provider(status(id)))
+                } else {
+                    None
+                }
             } else {
                 // Down on purpose or for a reason that ends by itself: not a stall.
                 let waits = state.agent_config(id).stopped

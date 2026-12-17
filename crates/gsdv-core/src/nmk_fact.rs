@@ -69,11 +69,23 @@ fn standing(title: &str) -> bool {
 /// a section ends at the next heading. Example: "引言\n## 测试环境\n- 测试机：lab-a\n## [ ]a1b2c3
 /// x\n" -> ["- 测试机：lab-a"].
 pub fn standing_lines(doc: &str) -> Vec<&str> {
+    lines_under(doc, standing)
+}
+
+/// Every non-blank line under a `测试环境` heading (any level) of a document, in order.
+/// Example: "## 测试环境\n- lab1：测试机\n## 约定\n- a\n" -> ["- lab1：测试机"].
+pub fn env_lines(doc: &str) -> Vec<&str> {
+    lines_under(doc, |title| title == ENV_SECTION)
+}
+
+/// Every non-blank line under a heading whose title `wanted` accepts; a section ends at the next
+/// heading. Example: ("## 约定\n- a\n## 背景\nb\n", 约定) -> ["- a"].
+fn lines_under(doc: &str, wanted: impl Fn(&str) -> bool) -> Vec<&str> {
     let mut inside = false;
     let mut out = Vec::new();
     for line in doc.lines() {
         if let Some(title) = heading(line) {
-            inside = standing(title);
+            inside = wanted(title);
             continue;
         }
         if inside && !line.trim().is_empty() {

@@ -1,10 +1,12 @@
 //! The test environment object (verification v2): gsdv owns the test machines. A machine is a name
 //! from the documents' `## 测试环境` (or any name a K uses, e.g. "lab1"); each component on it was
 //! registered by some K with two commands: how to deploy a build (it runs in a gsdv checkout of the
-//! build; `{rev}` is its commit) and a read-only probe printing the deployed commit. A K asks to
-//! use a machine with its candidate (`env use`); gsdv probes it, and when the build does not hold
-//! the candidate it deploys one merged build for every K waiting there, under the machine's lease
-//! (one deploy at a time), and releases those whose candidate it then holds.
+//! build; `{rev}` is its commit) and a read-only probe that succeeds only once the component
+//! serves, printing the commit it runs (deployed is not ready: the probe is the readiness check).
+//! A K asks to use a machine with its candidate (`env use`); gsdv probes it, and when the build
+//! does not hold the candidate it deploys one merged build for every K waiting there, under the
+//! machine's lease (one deploy at a time), waits until the probe reports that build and releases
+//! those whose candidate it then holds. No K waits on time itself.
 //!
 //! What is on a machine is never taken from a K's word: gsdv runs the probe whenever it checks
 //! ([`look`]), and decides holds by content ([`crate::nmk_patch`]). Writers: `env set`
@@ -59,8 +61,9 @@ pub struct NmkComponent {
     /// Shell command deploying the build checked out in its working directory; `{rev}` is the
     /// build's commit, e.g. "make deploy LAB=lab1".
     pub deploy: String,
-    /// Read-only shell command printing the deployed commit (`-dirty` suffix for a build with
-    /// uncommitted edits), e.g. "python3 tools/labctl.py rev lab1 svc".
+    /// Read-only shell command that succeeds only once the component serves, printing the
+    /// commit it runs (`-dirty` suffix for a build with uncommitted edits): the readiness check
+    /// gsdv waits on after a deploy, e.g. "curl -fsS $LAB1/svc/version".
     pub probe: String,
     /// The K that last registered these commands; deploy failures go to it, e.g. "k3".
     pub by: String,
@@ -121,6 +124,10 @@ pub struct NmkDeployFailure {
     pub count: u32,
     /// Unix milliseconds of the first of them.
     pub since: u64,
+    /// The deploy command succeeded but the probe never reported the build in time (the
+    /// service did not come up): already a long wait, so it is a stall at once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unready: bool,
 }
 
 /// Whether a use still belongs to live work: its K still holds that change on that plan and has
@@ -172,15 +179,19 @@ pub fn waits(state: &NmkState, machine: &str, agent: &str) -> bool {
 }
 
 /// Machines whose deploys keep failing while Ks wait, for the stall lines: (machine, component,
-/// error, since, waiting Ks). Two failures in a row count. Example: lab1 svc failed twice, k5
-/// waits -> [("lab1", "svc", "exit status: 2: …", T, 1)].
+/// error, since, waiting Ks). Two failures in a row count, or one service that never came up
+/// (gsdv already waited the readiness bound). Example: lab1 svc failed twice, k5 waits ->
+/// [("lab1", "svc", "exit status: 2: …", T, 1)]; svc not ready after 10 min -> the same at once.
 pub fn failing(state: &NmkState) -> Vec<(String, String, String, u64, usize)> {
     state
         .envs
         .machines
         .iter()
         .filter_map(|(name, machine)| {
-            let failure = machine.failure.as_ref().filter(|f| f.count >= 2)?;
+            let failure = machine
+                .failure
+                .as_ref()
+                .filter(|f| f.count >= 2 || f.unready)?;
             let waiting = machine.uses.iter().filter(|used| !used.granted).count();
             (waiting > 0 && machine.deploy.is_none()).then(|| {
                 (

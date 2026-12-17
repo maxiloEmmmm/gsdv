@@ -417,6 +417,11 @@ pub struct NmkChange {
     /// Each worker's delivered branch head, e.g. k2 -> nmk/c4 at 3f2a.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deliveries: BTreeMap<String, NmkDelivery>,
+    /// Cases some delivery of this change (any plan, any K) verified on a test machine, with the
+    /// machine, e.g. {"rt03": "lab1"}: `--note` is refused for them from then on. Written only
+    /// when a verified delivery is recorded.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub machine_cases: BTreeMap<String, String>,
     /// Branch of each worker on this change, e.g. k2 -> "nmk/c4" (one K per change; an
     /// older multi-K change gives a further K "nmk/c4-k5").
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2190,6 +2195,7 @@ impl NmkState {
                 merges: Default::default(),
                 dispatch_seq: Default::default(),
                 deliveries: Default::default(),
+                machine_cases: Default::default(),
                 branches: Default::default(),
                 tick_pending: false,
                 landed_at: None,
@@ -2396,7 +2402,8 @@ impl NmkState {
     }
 
     /// [`Self::result`]'s ledger checks without recording anything, so the git check of the
-    /// branch can run first. Example: k9 on plan 0 of a change now at plan 1 -> Err.
+    /// branch can run first; an accepted change takes none ([`Self::refuse_settled`]).
+    /// Example: k9 on plan 0 of a change now at plan 1 -> Err.
     pub fn check_result(
         &self,
         worker: &str,
@@ -2405,7 +2412,26 @@ impl NmkState {
         plan: u64,
     ) -> Result<(), String> {
         require_text(text)?;
+        self.refuse_settled(change_id)?;
         self.check_report(worker, change_id, Some(plan))
+    }
+
+    /// Refuse a `result` on an accepted change (landing or landed), even a repeat: its delivery
+    /// is settled. Example: c4 auto-accepted, in the land queue -> Err("c4 已验收，正在合入：…");
+    /// c4 under development -> Ok.
+    pub fn refuse_settled(&self, change_id: &str) -> Result<(), String> {
+        let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        if !change.accepted() && !self.landing(change_id) {
+            return Ok(());
+        }
+        let stage = if change.landed_at.is_some() {
+            "并已合入"
+        } else {
+            "，正在合入"
+        };
+        Err(format!(
+            "{change_id} 已验收{stage}：交付已定，result 不再改变它。还有要改的，`ask` M（它会开新的变更）；否则结束本轮"
+        ))
     }
 
     /// Validate the reporting worker against its current assignment, read-only.

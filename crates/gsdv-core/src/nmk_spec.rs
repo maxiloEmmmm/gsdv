@@ -26,6 +26,8 @@ pub struct Case {
     pub id: String,
     /// Title without its ID, e.g. "打开与重开 case".
     pub title: String,
+    /// The lines under its heading up to the next heading, trimmed, e.g. "在 lab1 上打开页面：…".
+    pub body: String,
 }
 
 /// End of a node's text in a task document: the first node boundary at or after byte `from` (a
@@ -102,14 +104,27 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
     let mut verification = false;
     let mut seen = false;
     let mut all = BTreeMap::new();
+    // The case whose body the next plain lines belong to.
+    let mut open: Option<&str> = None;
     for line in body.lines() {
         if closes_cases(line) {
+            open = None;
             verification = line
                 .strip_prefix("### ")
                 .is_some_and(|title| title.trim() == VERIFICATION_TITLE);
             if verification && std::mem::replace(&mut seen, true) {
                 bail!("step {step} has more than one verification section");
             }
+        }
+        if line.starts_with("#### ") {
+            open = None;
+        } else if let Some(id) = open {
+            let case: &mut Case = all.get_mut(id).expect("open case");
+            if !case.body.is_empty() || !line.trim().is_empty() {
+                case.body.push_str(line);
+                case.body.push('\n');
+            }
+            continue;
         }
         if verification && let Some(title) = line.strip_prefix("#### ") {
             let (title, id) = title
@@ -131,13 +146,21 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
                 name: format!("{step}/{id}"),
                 id: id.to_owned(),
                 title: title.trim().to_owned(),
+                body: String::new(),
             };
             if all.insert(id, case).is_some() {
                 bail!("duplicate case ID {id}");
             }
+            open = Some(id);
         }
     }
-    Ok(all.into_values().collect())
+    Ok(all
+        .into_values()
+        .map(|mut case| {
+            case.body = case.body.trim().to_owned();
+            case
+        })
+        .collect())
 }
 
 /// The case titles of a step's verification section, `{#id}` dropped, also when a heading has

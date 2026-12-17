@@ -7,7 +7,7 @@ use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{GSDV_ACTOR, NmkDelivery, NmkMergeStatus};
-use crate::nmk_verify::{CmdJob, CmdOutcome, NmkVerifyRun, NmkVerifyState, Purpose};
+use crate::nmk_verify::{CmdJob, CmdOutcome, NmkCaseProof, NmkVerifyRun, NmkVerifyState, Purpose};
 use serde_json::json;
 
 /// Consecutive failed runs that wake M with their summaries (B17).
@@ -407,6 +407,12 @@ impl WorkspaceRuntime {
                 );
             })?;
         let change = state.changes.get_mut(change_id).expect("checked change");
+        // A case verified on a machine stays a machine case (no `--note` for it later).
+        for (case, proof) in &run.verified.cases {
+            if let NmkCaseProof::On { machine, .. } = proof {
+                change.machine_cases.insert(case.clone(), machine.clone());
+            }
+        }
         change.deliveries.insert(
             run.worker.clone(),
             NmkDelivery {
