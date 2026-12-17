@@ -155,6 +155,9 @@ pub struct WorkspaceNodes {
     /// until the user opens one; written only by `prepare` (`nmk_start_failed`, `nmk_open`),
     /// e.g. {"n-…-cd34"}.
     pub(super) start_failed: BTreeSet<String>,
+    /// Unix ms since when nothing has moved while work is open, for the catch-all stall; written
+    /// only by the stall check (`nmk_check_stalls`), e.g. None while an agent is busy.
+    pub(super) quiet_since: Option<u64>,
 }
 
 /// A process and the capability bound to its lifetime.
@@ -189,8 +192,8 @@ pub struct LiveNode {
     pub(super) registered: bool,
     /// `show` calls in the current turn, capped to stop in-turn polling.
     pub(super) show_calls: u32,
-    /// Turns started since the last digest or human input; replays trip the breaker.
-    pub(super) turns_without_input: u32,
+    /// Turn bookkeeping of the repeat breaker: inputs, new write commands, idle turns in a row.
+    pub(super) turn_loop: crate::nmk_turn_loop::TurnLoop,
     /// When the last digest was handed over.
     pub(super) delivered_at: Option<Instant>,
     /// Where the rollout records of turns not judged yet begin, to read how a turn ended
@@ -587,13 +590,21 @@ impl WorkspaceRuntime {
         self.nmk_view_mut(path)?.live.get_mut(id)
     }
 
-    /// Note a protocol command of a live node's current turn (O-29); a stale or foreign
-    /// capability notes nothing. Example: k2 `result c7` -> k2's turn is not quiet.
-    pub(super) fn nmk_note_protocol_call(&mut self, path: &Path, id: &str, token: &str) {
+    /// Note a protocol command of a live node's current turn (O-29) and its `fingerprint` (the
+    /// whole command hashed) for the repeat breaker; a stale or foreign capability notes nothing.
+    /// Example: k2 `result c7` -> k2's turn is not quiet and did something new.
+    pub(super) fn nmk_note_protocol_call(
+        &mut self,
+        path: &Path,
+        id: &str,
+        token: &str,
+        fingerprint: u64,
+    ) {
         if let Some(live) = self.nmk_live_mut(path, id)
             && live.token == token
         {
             live.protocol_called = true;
+            live.turn_loop.command(fingerprint);
         }
     }
 
@@ -1014,6 +1025,15 @@ impl WorkspaceRuntime {
                 if !view.expanded.remove(&id) {
                     view.expanded.insert(id);
                 }
+                Ok(())
+            }
+            NmkCanvasAction::Restart(id) => {
+                let path = self.slots[index].data.path.clone();
+                self.apply_nmk_agent_action(
+                    &path,
+                    &id,
+                    crate::nmk_model::NmkAgentAction::Restart { resume: true },
+                );
                 Ok(())
             }
         };
@@ -1437,7 +1457,7 @@ impl WorkspaceRuntime {
                 runs_seen: 0,
                 registered: false,
                 show_calls: 0,
-                turns_without_input: 0,
+                turn_loop: Default::default(),
                 delivered_at: None,
                 rollout_from: launched,
                 stalled: false,

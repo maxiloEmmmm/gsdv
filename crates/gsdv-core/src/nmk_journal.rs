@@ -73,8 +73,11 @@ pub enum NmkEvent {
     MergeFailed,
     /// An idle K was parked.
     Park,
-    /// The repeat breaker stopped an agent.
+    /// The repeat breaker stopped an agent, e.g. {"agent":"m1","reason":"…","restart":true}.
     Breaker,
+    /// The stalls changed: open work nothing moves, with each cause, e.g. {"stalls":[{"agent":"m1",
+    /// "cause":"breaker",…}]}; an empty list when work moves again.
+    Stall,
     /// Leftover processes of an agent were stopped.
     Reaped,
     /// The workspace paused.
@@ -208,6 +211,7 @@ impl NmkEvent {
             Self::MergeFailed => "merge_failed",
             Self::Park => "park",
             Self::Breaker => "breaker",
+            Self::Stall => "stall",
             Self::Reaped => "reaped",
             Self::Pause => "pause",
             Self::Resume => "resume",

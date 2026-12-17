@@ -33,6 +33,7 @@ mod result;
 mod route;
 mod spec;
 mod spec_agent;
+mod stall;
 mod suite;
 mod trunk_move;
 mod turn_check;

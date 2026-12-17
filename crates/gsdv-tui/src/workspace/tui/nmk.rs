@@ -629,6 +629,10 @@ impl NmkTui {
                     )));
                     self.graph_action(select, app);
                 }
+                // A stall line's [重启] restarts the agent work is stuck on.
+                Some(RowHit::Restart(agent)) => {
+                    self.graph_action(NmkCanvasAction::Restart(agent), app);
+                }
                 None => {}
             }
         } else if click && self.reply_terminal.close.contains(x, y) {

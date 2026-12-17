@@ -130,7 +130,9 @@ pub fn show<'s>(
             ui.separator();
             // The reply area takes at most half of the lower area and scrolls; the manager
             // group (M tabs, K cards and their terminals) stays reachable below it (O-27).
-            replies::reply_area(ui, &view, open);
+            if let Some(restart) = replies::reply_area(ui, &view, open) {
+                action = Some(restart);
+            }
             if let Some(next) = manager_group(ui, &view, graph, &activity, &mut node_menu) {
                 action = Some(next);
             }

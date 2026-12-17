@@ -145,6 +145,8 @@ impl WorkspaceRuntime {
             for agent in waiting {
                 self.nmk_flush(&path, &agent);
             }
+            // After everything above had its chance to move work: is anything stuck?
+            self.nmk_check_stalls(index);
         }
     }
 
