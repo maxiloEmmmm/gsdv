@@ -67,9 +67,9 @@ References use paper style: cite `[n]` in the text and list entries at the end �
 ## What each document says
 
 - **Project root**: the outcome and who needs it, how the current system works, target behavior and boundaries, shared contracts and external dependencies, and how the project is accepted across tasks. Link the design docs that set those boundaries. For a migration, list existing user flows and platform capabilities, including what is explicitly deferred.
-- **Standing facts and rules**: a repository root file, project root, task introduction or coordination item may hold `## 测试环境` (machines, accounts, service addresses the work is tested on) and `## 约定` (standing permissions, e.g. `test_ 开头的测试账号可随时清理，不用问`), one line each, in the document that covers every piece of work they apply to. Agents read them before asking, so a fact written there is not asked again.
+- **Standing facts and rules**: a repository root file, project root, task introduction or coordination item may hold `## 测试环境` (which machines, accounts, service addresses the work is tested on) and `## 约定` (standing permissions, e.g. `test_ 开头的测试账号可随时清理，不用问`), one line each, in the document that covers every piece of work they apply to. Agents read them before asking, so a fact written there is not asked again.
 - **Task introduction**: one feature or flow from the user's side: starting state, entry point, expected behavior, failure cases, deliverables, prerequisites or overlap with other tasks, and how the whole flow is accepted.
-- **Step body — the behavior spec**: what to implement or verify, relevant files or entry points when known, constraints, and concrete acceptance: setup, action and observable result for the normal path and each significant failure or boundary case, with the platform or fixture where it matters. State any unresolved choice exactly, with its impact. A simple change can be short if behavior and acceptance stay clear.
+- **Step body — the behavior spec**: what to implement or verify, relevant files or entry points when known, constraints, and concrete acceptance: setup, action and observable result for the normal path and each significant failure or boundary case of the product behavior asked for, with the platform or fixture where it matters. State any unresolved choice exactly, with its impact. A simple change can be short if behavior and acceptance stay clear.
 - **Step verification cases**: a step may require a suite, but its document only describes the cases, never the suite's implementation. At most one verification section per step, each `####` one case whose title ends with `case`; a performance requirement is a case starting with `benchmark` that states `需要达到 <target>`; a case whose title starts with `实测` and a space (ASCII or full-width; `实测数据统计 case` is an ordinary case) has no suite script: the developer verifies it by actually operating the running system (any means) and reports the verdict:
 
   ```markdown
@@ -84,9 +84,17 @@ References use paper style: cite `[n]` in the text and list entries at the end �
 
   A case states setup, action and observable result, a 实测 case too. It contains no code blocks, repository file paths, test frameworks, `make` targets or assertion code: how the suite implements it is the developer's choice.
 
-Check before handing off: could another agent make the same scope decisions from the document, and could a reviewer verify the result independently? If either would guess, fill the gap from the source and docs you have read.
+Check before handing off: could another agent make the same scope decisions from the document, and could a reviewer verify the result independently? If either would guess about product behavior, fill the gap from the source and docs you have read.
 
 Example: "fix the login screen" becomes: from an expired session, opening a protected page shows the login prompt and keeps the destination; a successful login returns there; an invalid login keeps the prompt and shows a retryable error; verify both paths from the same protected page with an expired test session.
+
+## The user's words are the scope
+
+- A document states what the user asked for, in about as many words. Add more only when it protects a product outcome the user would care about. Otherwise leave it out, or, when it is truly risky, ask the user in one line. Never add it silently.
+- Preparing a test or verification environment is never a requirement: how to set up, back up, restore or clean a test machine, temporary configuration, which account to use, ordering or locking. The developer decides that. A document may say what must be verified and where (which machine), never how to prepare the environment.
+- The failure and boundary cases above are for the product behavior the user asked for. They do not apply to test procedure, and they never turn one sentence from the user into a protocol.
+
+Example: the user says "for the joint test, just temporarily edit the catalog's two compose files so the desktop shows the app as installed; don't commit that". The document gets that one sentence: `联调时在测试机上临时改应用目录的两份 compose 文件，让桌面显示已安装；不提交。` It does not get six paragraphs on backing up the originals, checking an admin and a normal account, which volumes are allowed, saving and restoring the original service, forbidding two running instances, and refusing to switch when recovery cannot be guaranteed.
 
 ## Documents hold conclusions, not process
 

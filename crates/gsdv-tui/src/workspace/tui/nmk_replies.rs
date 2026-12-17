@@ -202,7 +202,7 @@ impl ReplyTabs {
                 }
             }
             View::Progress => {
-                let groups = gsdv_core::nmk_progress::lines(state, requirements);
+                let groups = gsdv_core::nmk_progress::lines(state, requirements, now);
                 if groups.is_empty() {
                     let none = gsdv_core::i18n::text(language, "Nothing in progress");
                     rows.push(Row {
@@ -222,16 +222,39 @@ impl ReplyTabs {
                         } else {
                             TEXT
                         };
+                        // The column is narrow: an open change shows its time in state compact
+                        // on the right; a change others wait on gets a gold second row
+                        // 「已 20 小时 · 挡住 2 个」 instead, so it is never cut.
+                        let right = (!line.finished() && line.blocking == 0).then(|| {
+                            let span =
+                                gsdv_core::nmk_replies::span_text(language, line.in_state_minutes);
+                            (span, MUTED)
+                        });
+                        let tip = line.full_text(language);
                         rows.push(Row {
                             left: Left::Plain(format!(" {}", line.text(language))),
                             ink,
                             bold: false,
-                            right: None,
-                            tip: Some(format!("{} · {}", line.change, line.text(language))),
+                            right,
+                            tip: Some(tip.clone()),
                             hit: None,
                             owner: None,
                             full: None,
                         });
+                        if line.blocking > 0
+                            && let Some(stuck) = line.stuck(language)
+                        {
+                            rows.push(Row {
+                                left: Left::Plain(format!("   {stuck}")),
+                                ink: GOLD,
+                                bold: false,
+                                right: None,
+                                tip: Some(tip),
+                                hit: None,
+                                owner: None,
+                                full: None,
+                            });
+                        }
                     }
                 }
             }

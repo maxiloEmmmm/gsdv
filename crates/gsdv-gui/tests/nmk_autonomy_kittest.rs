@@ -22,7 +22,8 @@ use std::path::Path;
 /// Example: rows "Question 导入要跳过表头吗？(recommended: 跳过)"; tab "Document changes 1" (or
 /// "Docs 1" when narrow) with "Export：导出加表头 · 5 min ago"; a click on it shows "导出 CSV，带
 /// 表头。" in the panel and the tab then reads "Document changes"; Progress shows "export",
-/// "Import · Waiting for a K" and "Export · Landed".
+/// "c2 Import · Held: … · for 20 h · blocks 2" first, then c3 and c4 waiting for c2, then
+/// "c1 Export · Landed".
 #[test]
 fn user_sees_questions_document_changes_and_progress() {
     let sandbox = Sandbox::new("nmkauto");
@@ -68,7 +69,16 @@ fn user_sees_questions_document_changes_and_progress() {
             "c2": {"source_n": import, "manager": "m2", "intent": "export", "kind": "development",
                    "text": "导入 CSV", "workers": [], "results": {}, "reviews": [],
                    "blocks": [{"id": 7, "action": "land", "reason": "uncommitted edits touch a.rs",
-                               "since": 0}]}
+                               "since": now - 20 * 3_600_000}]},
+            // Two changes waiting on c2: it blocks 2.
+            "c3": {"source_n": export, "manager": "m2", "intent": "export", "kind": "development",
+                   "text": "导出表头", "workers": [], "results": {}, "reviews": [],
+                   "blocks": [{"id": 8, "action": {"work": {"agent": "m2"}}, "reason": "",
+                               "since": now, "waits_for": [{"change": "c2"}]}]},
+            "c4": {"source_n": export, "manager": "m2", "intent": "export", "kind": "development",
+                   "text": "导出编码", "workers": [], "results": {}, "reviews": [],
+                   "blocks": [{"id": 9, "action": {"work": {"agent": "m2"}}, "reason": "",
+                               "since": now, "waits_for": [{"change": "c2"}]}]}
         },
         "decisions": {
             "d1": {"source_n": import, "manager": "", "change_id": "", "kind": "user",
@@ -133,17 +143,37 @@ fn user_sees_questions_document_changes_and_progress() {
             .map(|(_, rect)| rect)
     });
     println!("PASS feed row opened its diff and was read");
-    // 4. Progress: one line per change of the intent line.
+    // 4. Progress: one line per change of the intent line; Import's 20-hour hold that c3 and
+    // c4 wait on comes first, with its age and how many it blocks.
     let tab = wait_for(&mut gui, "the Progress tab", 30, |h| find(h, "Progress"));
     click(&mut gui, tab.center());
+    let mut tops = Vec::new();
     for line in [
         "export",
-        "Import · Held: uncommitted edits touch a.rs",
-        "Export · Landed",
+        "c2 Import · Held: uncommitted edits touch a.rs",
+        "for 20 h",
+        "blocks 2",
+        "c3 Export · Waiting for c2",
+        "c4 Export · Waiting for c2",
+        "c1 Export · Landed",
     ] {
-        wait_for(&mut gui, line, 30, |h| find(h, line));
+        tops.push(wait_for(&mut gui, line, 30, |h| find(h, line)).top());
     }
-    println!("PASS progress lists the intent line");
+    println!(
+        "OBSERVED progress:\n{}",
+        texts(&gui)
+            .into_iter()
+            .filter(|(_, rect)| rect.left() < 400.0)
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(
+        tops[1] < tops[4] && tops[4] < tops[5] && tops[5] < tops[6],
+        "Import is not first or Export · Landed not last: {tops:?}\n{}",
+        screen(&gui)
+    );
+    println!("PASS progress lists the blocker first with 「for 20 h · blocks 2」");
     // 5. The old drafts were dropped into one upgrade note for their N: journaled, gone from
     // the saved ledger, and the note is in Export's news or already mailed to it.
     wait_for(&mut gui, "the upgrade note", 60, |_| {

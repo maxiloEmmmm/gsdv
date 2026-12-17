@@ -442,6 +442,10 @@ pub struct NmkChange {
     /// it is not cancelled. The only writer is [`crate::nmk_cancel::apply`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancelled: Option<crate::nmk_cancel::NmkCancel>,
+    /// When it entered the state the progress view shows, e.g. {waiting, 1_765_000_000_000};
+    /// None until first seen. The only writer is [`crate::nmk_progress::stamp`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_since: Option<crate::nmk_progress::NmkStateSince>,
 }
 
 /// Where a plan's spec is (O-54): the commit of the step's repository's spec branch that
@@ -2168,6 +2172,7 @@ impl NmkState {
                 plan_answers: BTreeMap::new(),
                 base: None,
                 cancelled: None,
+                state_since: None,
             },
         );
         Ok((id, created))
