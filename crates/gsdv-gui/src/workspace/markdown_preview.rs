@@ -18,6 +18,10 @@ pub(crate) struct InlineStyle {
     code: bool,
     link: Option<String>,
     image: Option<String>,
+    /// Inside a track-changes insertion (`<ins>`, [`markdoc::track`]): drawn green.
+    inserted: bool,
+    /// Inside a track-changes deletion (`<del>`): drawn red and struck through.
+    deleted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -443,6 +447,27 @@ fn parse_flow(markdown: &str, chart_occurrences: &mut ChartOccurrences) -> Vec<M
                 &mut inline_style_stack,
                 chart_occurrences,
             ),
+            // Track-changes marks style the text between them; other HTML shows as text.
+            Event::InlineHtml(text) if markdoc::track::mark(&text).is_some() => {
+                use markdoc::track::Mark;
+                match markdoc::track::mark(&text) {
+                    Some(Mark::InsOpen) => {
+                        push_inline_style(&mut inline_style, &mut inline_style_stack, |style| {
+                            style.inserted = true;
+                        })
+                    }
+                    Some(Mark::DelOpen) => {
+                        push_inline_style(&mut inline_style, &mut inline_style_stack, |style| {
+                            style.deleted = true;
+                        })
+                    }
+                    _ => {
+                        if let Some(previous) = inline_style_stack.pop() {
+                            inline_style = previous;
+                        }
+                    }
+                }
+            }
             Event::Text(text) | Event::InlineHtml(text) | Event::Html(text) => {
                 append_text(&mut stack, text.as_ref(), &inline_style);
             }
@@ -1576,6 +1601,14 @@ fn inline_layout_job<'s>(
         }
         if span.style.strikethrough {
             format.strikethrough = Stroke::new(1.0, theme::muted_for(mode));
+        }
+        // Track changes: insertions green, deletions red with a line through them.
+        if span.style.inserted {
+            format.color = theme::success_for(mode);
+        }
+        if span.style.deleted {
+            format.color = theme::danger_for(mode);
+            format.strikethrough = Stroke::new(1.0, theme::danger_for(mode));
         }
         if math_paragraph {
             format.valign = Align::Center;
