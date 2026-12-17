@@ -59,16 +59,24 @@ async fn named_cases(
         .await
         .map_err(|error| format!("{error:#}"))?;
     let text = String::from_utf8_lossy(&raw);
-    let cases = crate::nmk_spec::cases(&text, step).map_err(|error| format!("{error:#}"))?;
+    // Titles also when a heading has no ID yet; IDs and full names where the section has them.
+    let titles = crate::nmk_spec::case_titles(&text, step).map_err(|error| format!("{error:#}"))?;
+    let cases = crate::nmk_spec::cases(&text, step).unwrap_or_default();
     let mut found = Vec::new();
     for name in names {
-        match crate::nmk_spec::find_case(&cases, name) {
-            Some(case) => found.push(case.title.clone()),
+        let bare = name
+            .trim()
+            .rsplit_once(" {#")
+            .map_or(name.trim(), |(title, _)| title.trim());
+        let title = crate::nmk_spec::find_case(&cases, name)
+            .map(|case| case.title.clone())
+            .or_else(|| titles.iter().find(|title| *title == bare).cloned());
+        match title {
+            Some(title) => found.push(title),
             None => {
-                let all: Vec<&str> = cases.iter().map(|case| case.title.as_str()).collect();
                 return Err(format!(
                     "{change} plan {plan} 没有 case「{name}」；它的 case：{}",
-                    all.join("；")
+                    titles.join("；")
                 ));
             }
         }

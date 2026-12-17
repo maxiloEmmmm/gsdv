@@ -216,6 +216,32 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
     Ok(all.into_values().collect())
 }
 
+/// The case titles of a step's verification section, `{#id}` dropped, also when a heading has
+/// no ID yet (a document written by hand); an `amend` names its cases from these.
+/// Example: "## [ ]a1b2c3 x\n### 需要验证如下\n#### 导入 case\n#### 实测 重开 case {#op01}\n" with
+/// "a1b2c3" -> ["导入 case", "实测 重开 case"]; another step -> Err.
+pub fn case_titles(text: &str, step: &str) -> Result<Vec<String>> {
+    let body = step_body(text, step).context("step not found")?;
+    let mut verification = false;
+    let mut titles = Vec::new();
+    for line in body.lines() {
+        if closes_cases(line) {
+            verification = line
+                .strip_prefix("### ")
+                .is_some_and(|title| title.trim() == VERIFICATION_TITLE);
+        }
+        if let Some(heading) = line.strip_prefix("#### ").filter(|_| verification) {
+            let heading = heading.trim();
+            let title = heading
+                .strip_suffix('}')
+                .and_then(|rest| rest.rsplit_once(" {#"))
+                .map_or(heading, |(title, _)| title);
+            titles.push(title.trim().to_owned());
+        }
+    }
+    Ok(titles)
+}
+
 /// The case `wanted` names: its title (with or without ` {#id}`), its ID or its full name.
 /// Example: ([marjie/k3f9 "实测 导出 case"], "实测 导出 case") -> Some; "k3f9" -> Some;
 /// "marjie/k3f9" -> Some; "导出" -> None.

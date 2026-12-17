@@ -219,6 +219,14 @@ begin
     ### 需要验证如下
     #### Bravo flow case {#cb01}
     走一遍 Bravo。
+
+    ## [ ]cccccc Charlie
+
+    Charlie 的行为（手写的文档，case 还没有 ID）。
+
+    ### 需要验证如下
+    #### Charlie flow case
+    走一遍 Charlie。
   MD
   git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'add', '-A')
@@ -236,11 +244,12 @@ begin
   task = 'n-root-r001-p001-t001'
   alpha = "#{task}-aaaaaa"
   bravo = "#{task}-bbbbbb"
+  charlie = "#{task}-cccccc"
   dev = ->(source, text) { {source_n: source, manager: 'm1', intent: 'flow', kind: 'development', text: text, workers: [], results: {}} }
   File.write(@store, {active: 0, language: 'chinese', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex',
                                     nmk: {enabled: true, managers: {m1: 'flow'}, intents: {flow: 'm1'},
-                                          changes: {c1: dev.(alpha, 'Alpha 导出'), c2: dev.(bravo, 'Bravo 行为')}}}]}.to_json)
+                                          changes: {c1: dev.(alpha, 'Alpha 导出'), c2: dev.(bravo, 'Bravo 行为'), c3: dev.(charlie, 'Charlie 行为')}}}]}.to_json)
   host_path = ENV.fetch('PATH').split(':').reject { |path| %w[codex claude].any? { |name| File.executable?(File.join(path, name)) } }
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{[bin, *host_path].join(':')}", "TMPDIR=#{@root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
@@ -317,12 +326,15 @@ begin
   ok_wrong, wrong = nmk(a, 'amend', 'c1', '--invalidates', '不存在 case', '导出改成 CSV')
   amended = cli(a, 'amend', 'c1', '--invalidates', '实测 导出 case', '导出改成 CSV')
   told = received('m1', 'amend c1 plan 1', '作废：实测 导出 case')
+  # A heading written by hand without its ID is still a case an amend can name.
+  open_node('Charlie')
+  hand = cli(identity(charlie), 'amend', 'c3', '--invalidates', 'Charlie flow case', 'Charlie 改了')
   judge('3 amend: refused without --invalidates or with an unknown case; a named case opens plan 1',
         !ok_bare && bare.include?('--invalidates') && !ok_wrong && wrong.include?('没有 case「不存在 case」') &&
           wrong.include?('实测 导出 case') && amended['plan'] == 1 && amended['invalidates'] == ['实测 导出 case'] &&
-          registry.dig('changes', 'c1', 'amendments').to_a.first.to_s.start_with?('作废：实测 导出 case') && told,
+          registry.dig('changes', 'c1', 'amendments').to_a.first.to_s.start_with?('作废：实测 导出 case') && told && hand['plan'] == 1 && hand['invalidates'] == ['Charlie flow case'],
         ["without: #{bare.to_s[0, 120]}", "unknown case: #{wrong.to_s[0, 120]}",
-         "with: #{amended.to_json}", "m1 read: #{told.lines.first(3).map(&:strip).join(' / ')}"])
+         "with: #{amended.to_json}", "case without an ID: #{hand.to_json}", "m1 read: #{told.lines.first(3).map(&:strip).join(' / ')}"])
 
   # 4 drop: one action by the task N removes Bravo and cancels c2.
   open_node('Bravo')
