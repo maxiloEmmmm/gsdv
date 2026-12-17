@@ -26,7 +26,7 @@
 # dead      k2 `env use lab3`: the probe never comes up; after the bound one failure (marked
 #           unready) goes to k2, who registered lab3, and a stall line names lab3 at once.
 # fix       k1 registers lab4 with a probe that can never succeed: `env use lab4` says the probe
-#           fails now (probe_failing); k1 fixes it with `env set` while gsdv waits for readiness:
+#           fails now (probe_failing); k3 fixes it with `env set` while gsdv waits for readiness:
 #           the running deploy is superseded and redone with the new probe, k1 is released, no
 #           failure (nobody waits out the readiness bound for a wrong probe).
 # provider  three turns of k3 in a row fail with "Concurrency limit exceeded": gsdv keeps
@@ -172,6 +172,18 @@ end
 # The environment the fixture recorded for an agent. Example: identity('k1').
 def identity(id)
   until_true("provider #{id} did not start") { JSON.parse(File.read(prefix(id) + '.json')) if File.size?(prefix(id) + '.json') }
+end
+
+# Wait until `id` runs again after gsdv may have lent its worktree away while it waited (its
+# last start/stop is a start and it holds a worktree), then re-read its identity.
+# Example: k['k4'] = live('k4').
+def live(id)
+  until_true("#{id} not running again", 30) do
+    last = journal.reverse.find { |r| r['agent'] == id && %w[start stop].include?(r['ev']) }
+    last && last['ev'] == 'start' && registry.dig('worktrees', id, 'path')
+  end
+  sleep 0.5
+  identity(id)
 end
 
 # The environment of the agent whose ID ends with -<suffix>. Example: agent_ending('sva001').
@@ -402,6 +414,7 @@ begin
   granted4 = until_true('k4 never got lab1', 40) do
     registry.dig('envs', 'machines', 'lab1', 'uses').to_a.find { |u| u['agent'] == 'k4' && u['granted'] }
   end
+  k['k4'] = live('k4')
   m1_before = digests('m1').size
   first = cli(k['k4'], *result_args('c4', 0, [['hv01', '--on', 'lab1', '--evidence', evidence],
                                               ['hv02', '--note', '读代码确认只写一次']]))
@@ -467,14 +480,15 @@ begin
         ["k2 env use lab3: #{use2.to_json}", "journal: #{failed.to_json}",
          "k2: #{told.to_s.lines.first(2).join.strip}", "stall: #{stall&.dig('stalls').to_json}"])
 
-  # fix: a wrong probe on lab4, fixed while gsdv waits for it.
+  # fix: a wrong probe on lab4, fixed (by k3, while k1 waits) while gsdv waits for it.
+  k['k1'] = live('k1')
   cli(k['k1'], 'env', 'set', 'lab4', 'svc', '--deploy', "sh #{deploy_script('lab4', 0)} {rev}",
       '--probe', "cat #{File.join(@root, 'lab4', 'no-such.rev')}")
   k1_before = digests('k1').size
   rows = journal.size
   use4 = cli(k['k1'], 'env', 'use', 'lab4')
   until_true('lab4 deploy did not run', 20) { File.exist?(File.join(@root, 'lab4', 'deploys.log')) }
-  fixed = cli(k['k1'], 'env', 'set', 'lab4', 'svc', '--probe', probe_script('lab4'))
+  _, fixed = nmk(k['k3'], 'env', 'set', 'lab4', 'svc', '--probe', probe_script('lab4'))
   outcome = maybe(40) do
     journal.drop(rows).find { |r| r['ev'] == 'env' && r['machine'] == 'lab4' && %w[deployed failed].include?(r['op']) }
   end
