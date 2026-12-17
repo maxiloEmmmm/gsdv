@@ -381,32 +381,30 @@ impl<'a> InboxItem<'a> {
     }
 }
 
-/// How long something has waited, compact: under a minute, minutes, hours below two days,
-/// then days. Example: (Chinese, 10 h ago) -> "已等 10 小时"; (English, 3 min ago) -> "waited
-/// 3 min"; a time after `now` reads as under a minute.
-pub fn waited_text(language: AppLanguage, since: u64, now: u64) -> String {
-    let minutes = now.saturating_sub(since) / 60_000;
+/// A span of whole minutes, compact: under a minute, minutes, hours below two days, then days.
+/// Example: (Chinese, 1200) -> "20 小时"; (English, 0) -> "<1 min"; (English, 3000) -> "2 d".
+pub fn span_text(language: AppLanguage, minutes: u64) -> String {
     let (source, count) = match minutes {
         0 => ("<1 min", 1),
         1..60 => ("{n} min", minutes),
         60..2880 => ("{n} h", minutes / 60),
         _ => ("{n} d", minutes / 1440),
     };
-    let age = crate::i18n::text_with_arg(language, source, "{n}", count.to_string());
+    crate::i18n::text_with_arg(language, source, "{n}", count.to_string())
+}
+
+/// How long something has waited, compact like [`span_text`]. Example: (Chinese, 10 h ago) ->
+/// "已等 10 小时"; (English, 3 min ago) -> "waited 3 min"; a time after `now` reads as under a
+/// minute.
+pub fn waited_text(language: AppLanguage, since: u64, now: u64) -> String {
+    let age = span_text(language, now.saturating_sub(since) / 60_000);
     crate::i18n::text_with_arg(language, "waited {age}", "{age}", age)
 }
 
-/// How long ago something happened, compact like [`waited_text`]. Example: (Chinese, 3 min
+/// How long ago something happened, compact like [`span_text`]. Example: (Chinese, 3 min
 /// ago) -> "3 分钟前"; (English, 2 h ago) -> "2 h ago".
 pub fn ago_text(language: AppLanguage, since: u64, now: u64) -> String {
-    let minutes = now.saturating_sub(since) / 60_000;
-    let (source, count) = match minutes {
-        0 => ("<1 min", 1),
-        1..60 => ("{n} min", minutes),
-        60..2880 => ("{n} h", minutes / 60),
-        _ => ("{n} d", minutes / 1440),
-    };
-    let age = crate::i18n::text_with_arg(language, source, "{n}", count.to_string());
+    let age = span_text(language, now.saturating_sub(since) / 60_000);
     crate::i18n::text_with_arg(language, "{age} ago", "{age}", age)
 }
 

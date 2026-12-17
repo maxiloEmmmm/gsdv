@@ -25,6 +25,7 @@ mod plan_spec;
 mod prepare;
 mod probe;
 mod profile;
+mod progress_stamp;
 mod queue;
 mod remote;
 mod repos;
@@ -249,6 +250,9 @@ pub struct WorkspaceRuntime {
     /// Bumped by every ledger change (each one schedules a store snapshot); views that derive
     /// from the ledger, e.g. the NMK overview panel, compare it to notice a change.
     pub ledger_rev: u64,
+    /// `ledger_rev` at the last progress stamp ([`Self::stamp_progress`]); u64::MAX before the
+    /// first, so the loaded ledgers are stamped on the first event.
+    progress_rev: u64,
     /// Pauses delivery after a failed store write.
     pub workspace_store_paused: tokio::sync::watch::Sender<bool>,
     /// Current network preferences for agent launches.
@@ -296,6 +300,7 @@ impl WorkspaceRuntime {
             nmk_socket_ready: false,
             workspace_store_dirty_at: None,
             ledger_rev: 0,
+            progress_rev: u64::MAX,
             workspace_store_paused: tokio::sync::watch::channel(false).0,
             network_settings: crate::data::load_network_settings(),
             terminal_wake: None,

@@ -136,7 +136,7 @@ pub(super) fn reply_area(ui: &mut Ui, view: &DesktopView<'_>, open: &mut Option<
                 }
             }
             ReplyView::Progress => {
-                let groups = gsdv_core::nmk_progress::lines(state, view.requirements);
+                let groups = gsdv_core::nmk_progress::lines(state, view.requirements, now);
                 if groups.is_empty() {
                     ant::typography(
                         ui,
@@ -147,17 +147,16 @@ pub(super) fn reply_area(ui: &mut Ui, view: &DesktopView<'_>, open: &mut Option<
                 for group in groups {
                     ui.strong(group.title(view.language));
                     for line in &group.changes {
-                        use gsdv_core::nmk_progress::ChangeState;
-                        let text = egui::RichText::new(format!("  {}", line.text(view.language)));
+                        let full = line.full_text(view.language);
+                        let text = egui::RichText::new(format!("  {full}"));
                         let text = if line.state.alarming() {
                             text.color(ui.visuals().error_fg_color)
-                        } else if matches!(line.state, ChangeState::Landed | ChangeState::Cancelled)
-                        {
+                        } else if line.finished() {
                             text.weak()
                         } else {
                             text
                         };
-                        ui.label(text).on_hover_text(line.change.as_str());
+                        ui.label(text).on_hover_text(full);
                     }
                 }
             }

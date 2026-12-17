@@ -25,8 +25,10 @@
 # switch          With the panel open and scrolled, another feed row replaces its content in place
 #                 from the top and is read; clicking it again changes nothing; docked throughout.
 # progress        Clicking 「进度」 shows the intent heading 「export」 and one row per change:
-#                 「Import · 受阻：…」, 「Charlie · 等派工」, 「Delta · 等 c2」, 「Golf · 验收中」 and
-#                 「Export · 已合入」 (wheeling the list when it is taller than the area).
+#                 「c2 Import · 受阻：…」, 「Charlie · 等派工」, 「Delta · 等 c2」, 「Echo · 等 c2」,
+#                 「Golf · 验收中」 and 「Export · 已合入」 (wheeling the list when it is taller than
+#                 the area). Import's hold is 20 hours old and Delta and Echo wait on it: its row
+#                 comes right under the heading, and at 139x69 it ends with 「已 20 小时 · 挡住 2 个」.
 # On a build without the 文档变更 tab the feed rows are read from 待确认; not-in-replies and
 # center then FAIL (printed, the run goes on) and the script exits non-zero.
 # Example: sh tests/e2e/third_party/tui_nmk_feed.sh [gsdv binary]
@@ -290,10 +292,12 @@ begin
   dev = ->(source, text, extra = {}) { {source_n: source, manager: 'm1', intent: 'export', kind: 'development', text: text, workers: [], results: {}, reviews: []}.merge(extra) }
   changes = {
     c1: dev.(n['Export'], '导出 CSV', landed_at: now),
-    c2: dev.(n['Import'], '导入 CSV', blocks: [{id: 7, action: 'land', reason: '本地有未提交改动 a.rs', since: now}]),
+    # Held for 20 hours: the progress view reads its age from the hold's own time.
+    c2: dev.(n['Import'], '导入 CSV', blocks: [{id: 7, action: 'land', reason: '本地有未提交改动 a.rs', since: now - 20 * 3_600_000}]),
     c3: dev.(n['Charlie'], '超时设置'),
     c4: dev.(n['Delta'], '空文件导入', blocks: [{id: 9, action: {work: {agent: 'm1'}}, reason: '', since: now, waits_for: [{change: 'c2'}]}]),
-    c5: dev.(n['Golf'], '冒烟检查', kind: 'smoke', reviews: [{round: 1, summary: '冒烟交付已完成', results: {}, status: 'pending', at: now}])
+    c5: dev.(n['Golf'], '冒烟检查', kind: 'smoke', reviews: [{round: 1, summary: '冒烟交付已完成', results: {}, status: 'pending', at: now}]),
+    c6: dev.(n['Echo'], '回显', blocks: [{id: 11, action: {work: {agent: 'm1'}}, reason: '', since: now, waits_for: [{change: 'c2'}]}])
   }
   decisions = {
     d1: {source_n: n['Import'], manager: '', change_id: '', kind: 'user', question: '导入要跳过表头吗？',
@@ -536,11 +540,19 @@ begin
     # progress
     tab('进度')
     until_true("#{size}: the progress tab") { area_rows(screen).any? { |_, text| text.strip == 'export' } }
-    want = ['Import · 受阻：本地', 'Charlie · 等派工', 'Delta · 等 c2', 'Golf · 验收中', 'Export · 已合入']
+    # The blocker comes right under the heading, with its age and how many wait on it.
+    top = area_rows(screen)
+    puts "OBSERVED #{size} 进度 (top):\n#{screen.lines.map(&:rstrip).join("\n")}"
+    heading = top.index { |_, text| text.strip == 'export' }
+    first = top[heading + 1].to_a[1].to_s
+    fail("#{size}: the first change under 「export」 is not Import: 「#{first.strip}」") unless first.include?('c2 Import · 受阻：本地')
+    stuck = '已 20 小时 · 挡住 2 个'
+    fail("#{size}: Import's row lacks 「#{stuck}」: 「#{first.strip}」") if width >= 139 && !first.include?(stuck)
+    want = ['c2 Import · 受阻：本地', 'Charlie · 等派工', 'Delta · 等 c2', 'Echo · 等 c2', 'Golf · 验收中', 'Export · 已合入']
     found = want.map { |text| find_row(text)[0] }
     puts "OBSERVED #{size} 进度:\n#{screen.lines.map(&:rstrip).join("\n")}"
     fail("#{size}: the finished change is not last: #{found}") unless found.last == found.max
-    puts "PASS #{size} progress: 「export」 then #{want.map { |t| "「#{t}」" }.join(' ')}"
+    puts "PASS #{size} progress: 「export」 then 「#{first.strip}」 first, then #{want.drop(1).map { |t| "「#{t}」" }.join(' ')}"
     tab('待确认')
   end
   abort "FAIL rows: #{@failed.join(', ')}" unless @failed.empty?

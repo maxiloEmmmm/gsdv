@@ -202,7 +202,7 @@ impl ReplyTabs {
                 }
             }
             View::Progress => {
-                let groups = gsdv_core::nmk_progress::lines(state, requirements);
+                let groups = gsdv_core::nmk_progress::lines(state, requirements, now);
                 if groups.is_empty() {
                     let none = gsdv_core::i18n::text(language, "Nothing in progress");
                     rows.push(Row {
@@ -222,12 +222,15 @@ impl ReplyTabs {
                         } else {
                             TEXT
                         };
+                        // How long it has been stuck stays right-aligned when a long reason is
+                        // cut; changes waiting on it turn it gold.
+                        let stuck_ink = if line.blocking > 0 { GOLD } else { MUTED };
                         rows.push(Row {
                             left: Left::Plain(format!(" {}", line.text(language))),
                             ink,
                             bold: false,
-                            right: None,
-                            tip: Some(format!("{} · {}", line.change, line.text(language))),
+                            right: line.stuck(language).map(|stuck| (stuck, stuck_ink)),
+                            tip: Some(line.full_text(language)),
                             hit: None,
                             owner: None,
                             full: None,

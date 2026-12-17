@@ -309,7 +309,11 @@ impl WorkspaceRuntime {
             .into_iter()
             .filter(|(id, _)| !decisions.contains_key(id))
             .collect();
-        let progress = crate::nmk_progress::lines(state, self.nmk_requirements(index));
+        let progress = crate::nmk_progress::lines(
+            state,
+            self.nmk_requirements(index),
+            crate::file_sink::now_ms(),
+        );
         let mut view = json!({"role":"n","changes":changes,
             "pending_decisions":decisions,"decisions_in_flight":in_flight,
             "inbox":self.nmk_inbox(index, requirement),"progress":progress,"nodes":nodes});
@@ -373,7 +377,7 @@ impl WorkspaceRuntime {
             "handoffs":state.handoffs,
             "pending_decisions":Self::nmk_pending_decisions(state, n),
             "inbox":self.nmk_inbox(index, n),
-            "progress":crate::nmk_progress::lines(state, self.nmk_requirements(index)),
+            "progress":crate::nmk_progress::lines(state, self.nmk_requirements(index), crate::file_sink::now_ms()),
             "graph":"run `\"${GSDV_BIN:-gsdv}\" spec graph` for every node and reference"})
     }
 }
