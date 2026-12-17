@@ -16,6 +16,9 @@ use crate::nmk_model::{
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Rows of the 文档变更 tab at most, newest first; older ones are in the ledger only.
+pub const FEED_ROWS: usize = 50;
+
 /// What kind of thing is in an N's inbox, as `show` writes it, e.g. "hold".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -205,14 +208,21 @@ pub fn questions_markdown(language: AppLanguage, state: &NmkState, n: &str) -> S
     asked.sort_by_key(|(id, _)| crate::nmk_scheduler::serial(id));
     let mut text = String::new();
     for (_, decision) in asked {
-        text.push_str(&format!("## {}\n\n", plain_markdown(&decision.question)));
+        text.push_str(&format!(
+            "## {}\n\n",
+            crate::nmk_doc_diff::plain(&decision.question)
+        ));
         let recommend = decision.recommend.as_ref().map(|choice| {
-            let choice = plain_markdown(choice);
+            let choice = crate::nmk_doc_diff::plain(choice);
             crate::i18n::text_with_arg(language, "(recommended: {choice})", "{choice}", choice)
         });
         if !decision.options.is_empty() {
             let options = crate::i18n::text(language, "Options");
-            let choices: Vec<String> = decision.options.iter().map(|o| plain_markdown(o)).collect();
+            let choices: Vec<String> = decision
+                .options
+                .iter()
+                .map(|option| crate::nmk_doc_diff::plain(option))
+                .collect();
             text.push_str(&format!("{options}：{}", choices.join(" / ")));
             text.push_str(recommend.as_deref().unwrap_or_default());
             text.push_str("\n\n");
@@ -225,20 +235,6 @@ pub fn questions_markdown(language: AppLanguage, state: &NmkState, n: &str) -> S
         }
     }
     text
-}
-
-/// Plain text made literal in Markdown: every ASCII punctuation character backslash-escaped
-/// (CommonMark allows it for all of them). Example: `JSON（~/.todo.json）` ->
-/// `JSON（\~\/\.todo\.json）`, whose `~` no longer starts a strikethrough.
-fn plain_markdown(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_ascii_punctuation() {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// A user question's hover line: ID, the question, its choices and pick, how long it has waited

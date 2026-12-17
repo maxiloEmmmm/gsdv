@@ -75,7 +75,7 @@ pub use panel_actions::*;
 pub mod overview;
 pub use overview::*;
 pub mod reply_panel;
-pub use reply_panel::ReplyPanelEvent;
+pub use reply_panel::{ReplyItem, ReplyPanelEvent};
 pub mod workspaces;
 pub use workspaces::*;
 pub mod notifications;

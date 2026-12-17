@@ -1,11 +1,14 @@
-//! The lower reply area in the NMK terminal workspace, two tabs under one header:
-//! 待确认 (the user's questions, two rows per N, then the document change feed, newest first,
-//! unread rows bold) and 进度 (per intent line, one row per change). Rows are built once per
-//! frame from the ledger ([`ReplyTabs::build`]) so the graph can size the area before painting.
+//! The lower reply area in the NMK terminal workspace, three tabs under one header:
+//! 待确认 (only the user's questions, two rows per N: what needs the user), 进度 (per intent
+//! line, one row per change) and 文档变更 (the document change feed, newest first, unread rows
+//! bold; nothing there needs clearing). Rows are built once per frame from the ledger
+//! ([`ReplyTabs::build`]) so the graph can size the area before painting. A question or
+//! document change row is a [`ReplyItem`].
 
 use super::*;
 use gsdv_core::nmk_replies::KindText;
 pub(super) use gsdv_core::nmk_replies::{ReplyTab, has_pending, pending_tabs};
+use gsdv_core::workspace::controller::ReplyItem;
 
 const SURFACE: (u8, u8, u8) = (11, 16, 22);
 const SELECTED: (u8, u8, u8) = (29, 55, 83);
@@ -14,27 +17,25 @@ pub(super) const MUTED: (u8, u8, u8) = (151, 166, 184);
 pub(super) const GOLD: (u8, u8, u8) = (232, 179, 57);
 /// Ink of a failed or held change in the progress tab.
 const ALARM: (u8, u8, u8) = (251, 113, 133);
-/// Feed rows shown at most, newest first; older ones are in the ledger only.
-const FEED_ROWS: usize = 30;
 
 /// Which tab of the reply area shows.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum View {
-    /// The user's questions and the document change feed.
+    /// The user's questions.
     #[default]
     Replies,
     /// One row per change, per intent line.
     Progress,
+    /// The document change feed.
+    Docs,
 }
 
-/// What clicking a row does.
+/// What clicking a row does: bring the item's N to the center and show the item in the right
+/// panel, e.g. Item(Questions("n-…-ab12")) or Item(Doc { id: 17, n: "n-…-cd34" }).
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum RowHit {
-    /// Open this N's conversation in the reply pane and its questions in the right panel,
-    /// e.g. "n-…-ab12".
-    Reply(String),
-    /// Open this feed row's diff in the right panel.
-    Doc(u64),
+    /// A question or document change row.
+    Item(ReplyItem),
 }
 
 /// The left text of a row: plain, or a line whose kind word takes its ink.
@@ -102,6 +103,8 @@ pub(super) struct ReplyTabs {
     hover: Option<usize>,
     /// Questions waiting, for the header count.
     questions: usize,
+    /// Unread document changes, for the 文档变更 tab count.
+    unread_docs: usize,
 }
 
 /// Draw the current question above the N's terminal in the reply pane, its kind word in its
@@ -118,9 +121,38 @@ pub(super) fn current_item(
     }
 }
 
+/// A document change row: 「<节点>：<why>」 (bold while unread), its age, a tip with the N and
+/// commit, and a click that opens its N and its diff. Example: unread row 17 -> bold
+/// "导出按钮：导出只保留 CSV" · "3 分钟前".
+fn doc_row(
+    change: &gsdv_core::nmk_doc_change::NmkDocChange,
+    language: AppLanguage,
+    now: u64,
+) -> Row {
+    let ago = gsdv_core::nmk_replies::ago_text(language, change.at, now);
+    Row {
+        left: Left::Plain(change.line()),
+        ink: if change.read { MUTED } else { TEXT },
+        bold: !change.read,
+        right: Some((ago, MUTED)),
+        tip: Some(format!(
+            "{} · {} · {}",
+            change.line(),
+            change.n,
+            &change.commit[..change.commit.len().min(8)]
+        )),
+        hit: Some(RowHit::Item(ReplyItem::Doc {
+            id: change.id,
+            n: change.n.clone(),
+        })),
+        owner: None,
+        full: None,
+    }
+}
+
 impl ReplyTabs {
     /// Build the current tab's rows from the ledger. Example: two Ns with questions and three
-    /// feed rows on 待确认 -> 4 question rows, the 「文档变更」 heading, 3 feed rows.
+    /// feed rows -> 待确认: 4 question rows; 文档变更: 3 feed rows, the unread ones bold.
     pub(super) fn build(
         &mut self,
         state: &gsdv_core::nmk_model::NmkState,
@@ -130,6 +162,7 @@ impl ReplyTabs {
         let now = gsdv_core::file_sink::now_ms();
         let tabs = pending_tabs(state, requirements);
         self.questions = tabs.iter().map(|tab| tab.count).sum();
+        self.unread_docs = state.unread_doc_changes();
         let mut rows = Vec::new();
         match self.view {
             View::Replies => {
@@ -144,7 +177,7 @@ impl ReplyTabs {
                         bold: false,
                         right: Some((right, GOLD)),
                         tip: short.abbreviated.then(|| short.full.clone()),
-                        hit: Some(RowHit::Reply(id.clone())),
+                        hit: Some(RowHit::Item(ReplyItem::Questions(id.clone()))),
                         owner: Some(id.clone()),
                         full: Some(short.full.clone()),
                     });
@@ -154,7 +187,7 @@ impl ReplyTabs {
                         bold: false,
                         right: tab.blocks(language, 1).map(|blocks| (blocks, GOLD)),
                         tip: Some(tab.tip(language, now).join("\n")),
-                        hit: Some(RowHit::Reply(id.clone())),
+                        hit: Some(RowHit::Item(ReplyItem::Questions(id.clone()))),
                         owner: Some(id),
                         full: None,
                     });
@@ -165,33 +198,6 @@ impl ReplyTabs {
                         ink: MUTED,
                         bold: false,
                         ..Row::heading(none.to_owned())
-                    });
-                }
-                if !state.doc_changes.is_empty() {
-                    let unread = state.unread_doc_changes();
-                    let mut heading =
-                        gsdv_core::i18n::text(language, "Document changes").to_owned();
-                    if unread > 0 {
-                        heading.push_str(&format!(" {unread}"));
-                    }
-                    rows.push(Row::heading(heading));
-                }
-                for change in state.doc_changes_newest().take(FEED_ROWS) {
-                    let ago = gsdv_core::nmk_replies::ago_text(language, change.at, now);
-                    rows.push(Row {
-                        left: Left::Plain(change.line()),
-                        ink: if change.read { MUTED } else { TEXT },
-                        bold: !change.read,
-                        right: Some((ago, MUTED)),
-                        tip: Some(format!(
-                            "{} · {} · {}",
-                            change.line(),
-                            change.n,
-                            &change.commit[..change.commit.len().min(8)]
-                        )),
-                        hit: Some(RowHit::Doc(change.id)),
-                        owner: None,
-                        full: None,
                     });
                 }
             }
@@ -229,6 +235,21 @@ impl ReplyTabs {
                     }
                 }
             }
+            View::Docs => {
+                if state.doc_changes.is_empty() {
+                    let none = gsdv_core::i18n::text(language, "No document changes");
+                    rows.push(Row {
+                        bold: false,
+                        ..Row::heading(none.to_owned())
+                    });
+                }
+                for change in state
+                    .doc_changes_newest()
+                    .take(gsdv_core::nmk_replies::FEED_ROWS)
+                {
+                    rows.push(doc_row(change, language, now));
+                }
+            }
         }
         rows
     }
@@ -245,7 +266,7 @@ impl ReplyTabs {
 
     /// Paint the rule, the header (tabs, or startup progress while it runs), the visible rows
     /// and the divider above the manager tabs. Example: a 12-row area on 待确认 -> rule,
-    /// 「待确认 2 │ 进度」, nine rows, divider.
+    /// 「待确认 2 │ 进度 │ 文档变更 1」, nine rows, divider.
     pub(super) fn draw(
         &mut self,
         frame: &mut [RenderLine],
@@ -283,13 +304,35 @@ impl ReplyTabs {
                 replies.push_str(&format!(" {}", self.questions));
             }
             let progress = gsdv_core::i18n::text(language, "Progress").to_owned();
+            let docs = |name| {
+                let mut docs = gsdv_core::i18n::text(language, name).to_owned();
+                if self.unread_docs > 0 {
+                    docs.push_str(&format!(" {}", self.unread_docs));
+                }
+                docs
+            };
+            // A narrow column (panels open beside it) keeps every tab reachable: short separators
+            // and the short name of the feed.
+            let full = docs("Document changes");
+            let wide = [&replies, &progress, &full]
+                .iter()
+                .map(|text| termframe::text::display_width(text))
+                .sum::<usize>()
+                + 6;
+            let (separator, docs) = if wide <= usize::from(width) {
+                (" │ ", full)
+            } else {
+                ("│", docs("Docs"))
+            };
             let mut x = header.x;
-            for (at, (text, view)) in [(replies, View::Replies), (progress, View::Progress)]
-                .into_iter()
-                .enumerate()
-            {
+            let tabs = [
+                (replies, View::Replies),
+                (progress, View::Progress),
+                (docs, View::Docs),
+            ];
+            for (at, (text, view)) in tabs.into_iter().enumerate() {
                 if at > 0 {
-                    x += draw_cell(frame, x, header, " │ ", MUTED, false);
+                    x += draw_cell(frame, x, header, separator, MUTED, false);
                 }
                 let active = view == self.view;
                 let ink = if active { TEXT } else { MUTED };
@@ -355,7 +398,7 @@ impl ReplyTabs {
     }
 
     /// What a click at (x, y) does: switch the tab (handled here, true) or a row's action.
-    /// Example: a click on 「进度」 -> (true, None); on a feed row -> (true, Some(Doc(17))).
+    /// Example: a click on 「进度」 -> (true, None); on a feed row -> (true, Some(Item(Doc 17))).
     pub(super) fn click(&mut self, x: u16, y: u16) -> (bool, Option<RowHit>) {
         if let Some((_, view)) = self.heads.iter().find(|(rect, _)| rect.contains(x, y)) {
             if self.view != *view {
@@ -377,8 +420,8 @@ impl ReplyTabs {
             .iter()
             .find(|(rect, _)| rect.contains(x, y))
             .and_then(|(_, hit)| match hit {
-                RowHit::Reply(id) => Some(id.as_str()),
-                RowHit::Doc(_) => None,
+                RowHit::Item(ReplyItem::Questions(id)) => Some(id.as_str()),
+                RowHit::Item(ReplyItem::Doc { .. }) => None,
             })
     }
 

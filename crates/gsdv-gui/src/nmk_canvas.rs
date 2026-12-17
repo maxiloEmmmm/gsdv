@@ -16,15 +16,6 @@ use gsdv_core::nmk_canvas::{CanvasCache, Graph, NmkCanvasAction, Node};
 use gsdv_core::nmk_model::{NmkRequirement, NmkState};
 use std::collections::BTreeSet;
 
-/// What a click in the reply area opens in the right panel.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReplyOpen {
-    /// A document change row's diff, e.g. Doc(17).
-    Doc(u64),
-    /// An N's questions for the user with their details, e.g. Questions("n-…-ab12").
-    Questions(String),
-}
-
 /// The inputs from the workspace for one GUI render. Example: active M2 exposes only its K slots.
 pub struct DesktopView<'a> {
     /// Rows with direct or descendant activity, e.g. a Task with an active Step N.
@@ -107,12 +98,12 @@ impl<'a> NodeActivity<'a> {
 }
 
 /// Draw the compact Workflow tree, the reply area and the active manager group, returning at
-/// most one command; a click on a question or document change row sets `open` to what the
-/// right panel shows.
+/// most one command; a click on a question or document change row sets `open` to that item
+/// (its N comes to the center, the item to the right panel).
 pub fn show<'s>(
     ui: &mut Ui,
     view: DesktopView<'_>,
-    open: &mut Option<ReplyOpen>,
+    open: &mut Option<gsdv_core::workspace::controller::ReplyItem>,
     activity: impl Fn(&str) -> NodeActivity<'s>,
     mut node_menu: impl FnMut(&mut Ui, &str),
 ) -> Option<NmkCanvasAction> {
@@ -139,9 +130,7 @@ pub fn show<'s>(
             ui.separator();
             // The reply area takes at most half of the lower area and scrolls; the manager
             // group (M tabs, K cards and their terminals) stays reachable below it (O-27).
-            if let Some(next) = replies::reply_area(ui, &view, open) {
-                action = Some(next);
-            }
+            replies::reply_area(ui, &view, open);
             if let Some(next) = manager_group(ui, &view, graph, &activity, &mut node_menu) {
                 action = Some(next);
             }

@@ -1,6 +1,6 @@
 //! The document change feed: one ledger row per spec commit an N made, with the N's one-line
-//! reason (`--why`). The user reads it newest first under the reply list and opens a row to see
-//! its diff in the right panel; nothing waits on it. Rows are written only by
+//! reason (`--why`). The user reads it newest first in the 文档变更 tab and opens a row to see
+//! its track-changes view ([`crate::nmk_doc_diff`]) in the right panel; nothing waits on it. Rows are written only by
 //! [`NmkState::record_doc_change`]; `read` only by [`NmkState::mark_doc_change_read`].
 use crate::nmk_model::NmkState;
 use serde::{Deserialize, Serialize};
@@ -123,27 +123,5 @@ impl NmkDocChange {
     /// The feed line without its age: who and why, e.g. "导出按钮：导出只保留 CSV".
     pub fn line(&self) -> String {
         format!("{}：{}", self.label, self.why)
-    }
-
-    /// The right panel's Markdown for this row and the commit's diff text, e.g. a title, the
-    /// reason, where it was committed and one `diff` block.
-    pub fn markdown(&self, diff: &str) -> String {
-        let short = &self.commit[..self.commit.len().min(8)];
-        let repo = if self.repo.as_os_str().is_empty() {
-            ".".to_owned()
-        } else {
-            self.repo.display().to_string()
-        };
-        let body = if diff.trim().is_empty() {
-            "（这次提交没有文本差异）".to_owned()
-        } else {
-            format!("```diff\n{}\n```", diff.trim_end())
-        };
-        format!(
-            "## {}\n\n{}\n\n`{repo}` · `{short}` · {}\n\n{body}\n",
-            self.label,
-            self.why,
-            crate::file_sink::local_stamp(self.at)
-        )
     }
 }

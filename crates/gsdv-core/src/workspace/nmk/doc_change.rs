@@ -1,8 +1,9 @@
 //! The runtime side of the document change feed: opening a row marks it read in the ledger
 //! (the only writer is [`crate::nmk_model::NmkState::mark_doc_change_read`]) and hands back
-//! what to read its diff from; the diff itself is read off the drain ([`read_diff`]).
+//! what to read its versions from; they are read off the drain ([`read_versions`]).
 use super::*;
 use crate::nmk_doc_change::NmkDocChange;
+use crate::nmk_doc_diff::DocVersions;
 use serde_json::json;
 
 /// What reading one row's diff needs: the repository directory and the row.
@@ -13,17 +14,29 @@ pub struct DocDiffJob {
     pub row: NmkDocChange,
 }
 
-/// The commit's diff limited to the files it wrote, as plain text (`git show`, no color, works
-/// for a root commit too). Example: a spec edit of one step -> "diff --git a/gsdv-spec/… …".
-pub async fn read_diff(job: &DocDiffJob) -> Result<String, String> {
-    let mut args = vec!["show", "--format=", "--no-color", "--no-ext-diff"];
-    args.push(job.row.commit.as_str());
-    args.push("--");
-    args.extend(job.row.paths.iter().map(String::as_str));
-    crate::nmk_git::git_raw(&job.repo, &args, &[])
+/// Each file the commit wrote, before (`commit^:path`, empty when the file is new or the
+/// commit is a root) and after (`commit:path`, empty when it was deleted); an error only when
+/// the commit itself cannot be read. Example: a spec edit of one step -> [the task file's two
+/// versions].
+pub async fn read_versions(job: &DocDiffJob) -> Result<Vec<DocVersions>, String> {
+    let show = |spec: String| async move {
+        crate::nmk_git::git_raw(&job.repo, &["show", spec.as_str()], &[])
+            .await
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let commit = &job.row.commit;
+    show(format!("{commit}^{{commit}}"))
         .await
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .map_err(|error| format!("{error:#}"))
+        .map_err(|error| format!("{error:#}"))?;
+    let mut files = Vec::new();
+    for path in &job.row.paths {
+        files.push(DocVersions {
+            path: path.clone(),
+            old: show(format!("{commit}^:{path}")).await.unwrap_or_default(),
+            new: show(format!("{commit}:{path}")).await.unwrap_or_default(),
+        });
+    }
+    Ok(files)
 }
 
 impl WorkspaceRuntime {

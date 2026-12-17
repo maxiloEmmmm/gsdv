@@ -194,17 +194,20 @@ impl GsdvGuiApp {
         if let Some((id, action)) = node_action {
             self.nmk_terminal_action(ui.ctx(), &path, &id, action);
         }
-        if let Some(open) = open_reply {
-            // A feed row's diff (the row is read from now on) or an N's questions with their
-            // details show in the right Live Panel.
-            use crate::nmk_canvas::ReplyOpen;
+        if let Some(item) = open_reply {
+            // One path for every reply-list row: its N comes to the center and the item (a
+            // feed row's diff, read from now on, or the N's questions) to the right Live Panel.
             use gsdv_core::workspace::controller::ReplyPanelEvent;
-            let workspace = path.clone();
-            let event = match open {
-                ReplyOpen::Doc(id) => ReplyPanelEvent::Doc { workspace, id },
-                ReplyOpen::Questions(n) => ReplyPanelEvent::Questions { workspace, n },
-            };
-            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkReplyPanel(event)));
+            let select = NmkCanvasAction::Select(item.n().to_owned());
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                RuntimeEvent::Canvas(path.clone(), select),
+            )));
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkReplyPanel(
+                ReplyPanelEvent::Open {
+                    workspace: path.clone(),
+                    item,
+                },
+            )));
         }
         if open_overview {
             use gsdv_core::workspace::controller::OverviewEvent;

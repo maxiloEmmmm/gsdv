@@ -585,25 +585,17 @@ impl NmkTui {
         };
         if taken {
             match hit {
-                Some(RowHit::Reply(id)) => {
-                    // The N's questions with their details show in the right Live Panel; the
-                    // user answers in the N's conversation below.
+                Some(RowHit::Item(item)) => {
+                    // One path for every reply-list row: its N comes to the center (a pending
+                    // N to the reply pane) and the item shows in the right Live Panel.
+                    let select = NmkCanvasAction::Select(item.n().to_owned());
                     app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkReplyPanel(
-                        ReplyPanelEvent::Questions {
+                        ReplyPanelEvent::Open {
                             workspace: self.workspace.clone(),
-                            n: id.clone(),
+                            item,
                         },
                     )));
-                    self.open_reply(id, app);
-                }
-                Some(RowHit::Doc(id)) => {
-                    // The diff shows in the right Live Panel; the row is read from now on.
-                    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkReplyPanel(
-                        ReplyPanelEvent::Doc {
-                            workspace: self.workspace.clone(),
-                            id,
-                        },
-                    )));
+                    self.graph_action(select, app);
                 }
                 None => {}
             }
