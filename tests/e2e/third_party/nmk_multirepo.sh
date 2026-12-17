@@ -27,7 +27,9 @@
 #    落地并勾选后，没有人 continue，被挡的 [3] 自动重做合入并勾选。
 # 8. 发版线：orbit-api 的 7bajhf 写 `目标分支：release/1.0`：变更从 release/1.0 切出、合入 release/1.0，
 #    勾选另起一个提交进 main；派给 orbit-config 的 K 时它以原会话在 orbit-api 的新 worktree 重启。
-# 3b. 目标分支被另一个（非 gsdv）工作树检出时，合入得到「is checked out in」阻塞项，main 不动。
+# 3b. 目标分支被用户的另一个工作树检出时，合入在那个工作树里一起前进（与仓库目录同一条路径）：发版线的干净
+#    worktree 前进、文件是合入后的；orbit-cli 的 ext-cli 里有挡路的草稿时得到写明 ext-cli 的阻塞项、什么都不写、
+#    改动都在；草稿删掉后 N continue，ext-cli 前进，不相干的改动留着。
 # 7. 工作区 N `n-ws`：submit 被拒；add-project / add-task / add-step 在 orbit-deploy 新建节点（进规格分支），
 #    handoff 给不在线的 task N，该 N 打开后第一条 digest 收到「[交接 from n-ws]」，只一次。
 #    给工作区 N 的提议：task N `request n-ws` 进 n-ws 的信箱（proposal digest、show），不进用户列表，下层
@@ -1706,10 +1708,15 @@ begin
   fail('orbit-web user edits touched') unless File.read(File.join(web, 'style.css')).end_with?("/* user edit on feature */\n") &&
     File.read(File.join(web, 'notes.txt')) == "user notes\n" && !File.exist?(File.join(web, "#{changes[sort_step]}.txt"))
   puts 'PASS prerequisite: [3] accepted first gets a Land block starting with 前置未完成： and the change behind it in the same lane lands'
-  # 3b 的现场先摆好：[4] 的门槛在前置完成后由 gsdv 重跑、自动验收并立即合入，这时 orbit-cli 的 main 已被外部工作树检出。
+  # 3b 的现场先摆好：[4] 的门槛在前置完成后由 gsdv 重跑、自动验收并立即合入，这时 orbit-cli 的 main 已被外部工作树
+  # 检出，里面有用户的改动：[4] 要新增的路径上的未跟踪草稿（挡路），以及不相干的 Makefile 改动和笔记（不挡路）。
   git(cli_repo, 'switch', '-q', '-c', 'side')
   external = File.join(root, 'ext-cli')
   git(cli_repo, 'worktree', 'add', '-q', external, 'main')
+  File.write(File.join(external, "#{cli_change}.txt"), "user draft\n")
+  ext_makefile = File.read(File.join(external, 'Makefile')) + "# user edit in ext-cli\n"
+  File.write(File.join(external, 'Makefile'), ext_makefile)
+  File.write(File.join(external, 'notes.txt'), "ext notes\n")
   cli_main = head(cli_repo, 'main')
   puts 'PASS directory on feature with uncommitted edits: main moves by ref only; branch, edits and files untouched'
 
@@ -1770,6 +1777,9 @@ begin
   fail("K cwd #{workers['7bajhf']['cwd']} is not the new worktree") unless File.realpath(workers['7bajhf']['cwd']) == File.realpath(rtree)
   received(config_k, "on branch #{rbranch} (made from release/1.0 of the repository #{api})")
   release_change = changes['7bajhf']
+  # 用户按开发分支建的 worktree：release/1.0 干净地检出在 ext-api-release，合入时与分支一起前进。
+  release_tree = File.join(root, 'ext-api-release')
+  git(api, 'worktree', 'add', '-q', release_tree, 'release/1.0')
   api_main = head(api, 'main')
   deliver(workers['7bajhf'], release_change, "#{release_change}.txt")
   until_true('release change was not auto-accepted') { journal.any? { |row| row['ev'] == 'auto_accept' && row['change'] == release_change } }
@@ -1780,12 +1790,34 @@ begin
   fail('main got the release code') if system('git', '-C', api, 'cat-file', '-e', "main:#{changes['7bajhf']}.txt", err: File::NULL)
   fail('the check-off is not its own commit on main') unless git(api, 'rev-parse', 'main~1').strip == api_main
   puts 'PASS release line: cut from release/1.0, squashed into release/1.0, check-off as a separate commit on main; the K moved repositories with its session'
+  fail("release landing held: #{land_block(release_change)}") if land_block(release_change)
+  fail('ext-api-release not at release/1.0') unless git(release_tree, 'rev-parse', 'HEAD').strip == head(api, 'release/1.0')
+  fail('ext-api-release lacks the change') unless File.read(File.join(release_tree, "#{release_change}.txt")) == "#{release_change} work\n"
+  fail("ext-api-release not clean: #{git(release_tree, 'status', '--porcelain')}") unless git(release_tree, 'status', '--porcelain').strip.empty?
+  git(api, 'worktree', 'remove', release_tree)
+  puts 'PASS a clean worktree of the user on the target branch moves with the landing: its files show the change, no block'
 
-  # 3b. orbit-cli 的 main 被外部工作树检出：[4] 自动验收后的合入得到 checked out in 阻塞项。
-  block = until_true('[4] was not held by the external worktree') { land_block(changes['mcbbp6']) }
-  fail("[4] reason #{block['reason']}") unless block['reason'].include?('main is checked out in') && block['reason'].include?('ext-cli')
-  fail('orbit-cli main moved') unless head(cli_repo, 'main') == cli_main
-  puts 'PASS a target branch checked out in another worktree: the landing becomes a block item and main stays'
+  # 3b. orbit-cli 的 main 检出在 ext-cli，草稿挡住 [4] 要写的路径：阻塞项写明 ext-cli，什么都不写，改动都在。
+  block = until_true('[4] was not held by the draft in ext-cli') { land_block(cli_change) }
+  fail("[4] reason #{block['reason']}") unless block['reason'].include?('uncommitted edits in ') &&
+                                               block['reason'].include?('ext-cli (checked out on main)') &&
+                                               block['reason'].include?("#{cli_change}.txt")
+  fail('orbit-cli main moved') unless head(cli_repo, 'main') == cli_main && git(external, 'rev-parse', 'HEAD').strip == cli_main
+  fail('ext-cli draft lost') unless File.read(File.join(external, "#{cli_change}.txt")) == "user draft\n"
+  fail('ext-cli other edits lost') unless File.read(File.join(external, 'Makefile')) == ext_makefile &&
+                                          File.read(File.join(external, 'notes.txt')) == "ext notes\n"
+  puts 'PASS a dirty worktree whose edits touch the landed paths: the block names that worktree, nothing is written, the edits stay'
+  # 用户丢掉草稿、留着其他改动，[4] 的 N continue：合入连同 ext-cli 一起前进，不相干的改动留着。
+  File.delete(File.join(external, "#{cli_change}.txt"))
+  cli(identity(sources['mcbbp6']), 'continue', cli_change)
+  until_true('[4] did not land after continue', 45) { registry.dig('changes', cli_change, 'landed_at') }
+  fail("[4] kept its block: #{land_block(cli_change)}") if land_block(cli_change)
+  fail('ext-cli not at main') unless git(external, 'rev-parse', 'HEAD').strip == head(cli_repo, 'main') && head(cli_repo, 'main') != cli_main
+  fail('ext-cli lacks [4]') unless File.read(File.join(external, "#{cli_change}.txt")) == "#{cli_change} work\n"
+  fail('ext-cli other edits lost') unless File.read(File.join(external, 'Makefile')) == ext_makefile &&
+                                          File.read(File.join(external, 'notes.txt')) == "ext notes\n"
+  fail('orbit-cli directory left side') unless git(cli_repo, 'symbolic-ref', '--short', 'HEAD').strip == 'side'
+  puts 'PASS a dirty worktree whose edits do not touch the landed paths: it moves with the landing and keeps its edits'
 
   # 7. 工作区 N。
   node_menu('Workspace mrws', 'Start agent')
@@ -1991,6 +2023,8 @@ begin
   ran_file = prefix(deploy_n.fetch('GSDV_AGENT_ID')) + '.ran'
   ran = until_true('the queued turn did not run', 30) { JSON.parse(File.read(ran_file)) if File.size?(ran_file) }
   fail("submit in the queued user turn: #{ran}") unless ran['status'] == 0 && ran['out'].include?('change_id')
+  # Never dispatched, so it stays open: O-42 below waits on it.
+  deploy_change = ran['out'][/"change_id"\s*:\s*"([^"]+)"/, 1] or fail("no change_id in #{ran['out']}")
   # The Enter really went in during the connect turn: that turn ended (idle) only after it.
   turn_end = journal.find { |row| row['ev'] == 'idle' && row['agent'] == deploy_n['GSDV_AGENT_ID'] }
   fail("connect turn ended before the typing: #{turn_end} vs #{typed_at}") unless turn_end && turn_end['at'] > typed_at
@@ -2259,11 +2293,11 @@ begin
   until_true('the third session did not register') { registry.dig('sessions', akid, 'codex') == other['thread'] }
   puts "PASS O-49: a K whose newest old record last worked on c999 (now #{audit_change}) starts on 'third' without the continue note; the same change (#{audit_change}) above got it; the provider form hint names only Enter / Esc"
 
-  # O-42：K 用 depend 等别的变更之后，一轮没有任何命令不算「未交付」（第三轮的 c7 那种仍报，见 O-29 段）。
-  waited = cli(identity(akid), 'depend', cli_change, '--change', audit_change, '--plan', '0')
+  # O-42：K 用 depend 等别的变更（O-08 那个没派工的变更；[4] 已合入）之后，一轮没有任何命令不算「未交付」（第三轮的 c7 那种仍报，见 O-29 段）。
+  waited = cli(identity(akid), 'depend', deploy_change, '--change', audit_change, '--plan', '0')
   fail("depend reply #{waited}") unless waited['held'] == akid
   until_true('the depend hold is missing') do
-    registry.dig('changes', audit_change, 'blocks').to_a.any? { |block| block['waits_for'] == [{'change' => cli_change}] }
+    registry.dig('changes', audit_change, 'blocks').to_a.any? { |block| block['waits_for'] == [{'change' => deploy_change}] }
   end
   rows = journal.size
   undelivered_before = count('m1', "#{akid} 一轮结束但没交付")
@@ -2278,7 +2312,7 @@ begin
   fail('m1 was told a held K left its work undelivered') if count('m1', "#{akid} 一轮结束但没交付") > undelivered_before
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
   fail('the held K card shows 空闲 · 未交付') if screen.include?('空闲 · 未交付')
-  puts "PASS O-42: after #{akid} depends on #{cli_change}, a turn without any command is not reported as undelivered (no journal row, no M line, no card mark)"
+  puts "PASS O-42: after #{akid} depends on #{deploy_change}, a turn without any command is not reported as undelivered (no journal row, no M line, no card mark)"
 
   # 5. 仓库重名：old/orbit-api。
   dup = File.join(@workspace, 'old', 'orbit-api')
