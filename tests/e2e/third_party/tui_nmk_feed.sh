@@ -28,7 +28,7 @@
 #                 「c2 Import · 受阻：…」, 「Charlie · 等派工」, 「Delta · 等 c2」, 「Echo · 等 c2」,
 #                 「Golf · 验收中」 and 「Export · 已合入」 (wheeling the list when it is taller than
 #                 the area). Import's hold is 20 hours old and Delta and Echo wait on it: its row
-#                 comes right under the heading, and at 139x69 it ends with 「已 20 小时 · 挡住 2 个」.
+#                 comes right under the heading, followed by a gold row 「已 20 小时 · 挡住 2 个」.
 # On a build without the 文档变更 tab the feed rows are read from 待确认; not-in-replies and
 # center then FAIL (printed, the run goes on) and the script exits non-zero.
 # Example: sh tests/e2e/third_party/tui_nmk_feed.sh [gsdv binary]
@@ -48,6 +48,8 @@ require File.expand_path('tests/e2e/fixtures/sgr_cells.rb')
 # Ink of the question word (the dark palette's primary) and of the rest of its row.
 BLUE = [96, 165, 250].freeze
 MUTED = [151, 166, 184].freeze
+# Ink of a blocker's 「已 … · 挡住 N 个」 row in the progress tab.
+GOLD = [232, 179, 57].freeze
 
 # Print the screen and stop. Example: fail('x').
 def fail(message)
@@ -546,8 +548,14 @@ begin
     heading = top.index { |_, text| text.strip == 'export' }
     first = top[heading + 1].to_a[1].to_s
     fail("#{size}: the first change under 「export」 is not Import: 「#{first.strip}」") unless first.include?('c2 Import · 受阻：本地')
+    # Under it, a gold row: how long it has been held and how many changes wait on it.
     stuck = '已 20 小时 · 挡住 2 个'
-    fail("#{size}: Import's row lacks 「#{stuck}」: 「#{first.strip}」") if width >= 139 && !first.include?(stuck)
+    second = top[heading + 2].to_a[1].to_s
+    fail("#{size}: the row under Import is not 「#{stuck}」: 「#{second.strip}」") unless second.strip == stuck
+    raw = screen(@pane, '-e').lines[top[heading + 2][0]]
+    gold = SgrCells.cells(raw).find { |cell| cell.char == '挡' }
+    puts "OBSERVED #{size} 「挡」 ink: #{gold&.fg.inspect}"
+    fail("#{size}: 「#{stuck}」 is not gold: #{gold&.fg.inspect}") unless gold && gold.fg == GOLD
     want = ['c2 Import · 受阻：本地', 'Charlie · 等派工', 'Delta · 等 c2', 'Echo · 等 c2', 'Golf · 验收中', 'Export · 已合入']
     found = want.map { |text| find_row(text)[0] }
     puts "OBSERVED #{size} 进度:\n#{screen.lines.map(&:rstrip).join("\n")}"
