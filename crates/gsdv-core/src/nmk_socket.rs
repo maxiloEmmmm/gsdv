@@ -391,8 +391,9 @@ pub enum Command {
         /// Current plan.
         plan: u64,
     },
-    /// N: ask the user one product question the documents and the intent cannot decide; it is
-    /// the only thing in the user's list. Answered with `answer` after the user replied.
+    /// N: ask the user one question the documents and the intent cannot decide (a product
+    /// behavior or an architecture-level choice); it is the only thing in the user's list.
+    /// Answered with `answer` after the user replied.
     AskUser {
         /// The phenomenon in one plain line, e.g. "导出要不要同时给 Excel？".
         question: String,
@@ -402,6 +403,10 @@ pub enum Command {
         /// `--recommend`: the N's recommended choice, one of the options.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recommend: Option<String>,
+        /// `--detail-file`: Markdown read by the calling CLI, e.g. the pseudocode of an
+        /// architecture choice; the user reads it in the right panel.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     /// N: retry gsdv's held action on one of its changes once the cause is gone (a refused
     /// landing, a Suite environment failure, a K that did not connect).
@@ -421,11 +426,13 @@ Any role:
   gsdv nmk overview [--panel ID] [--markdown]  Live Panel of the whole workspace's NMK state
                                                (graph, lanes, K activity, blocks, open changes)
 N (requirement; every command takes effect at once):
-  gsdv nmk ask-user QUESTION [--option A]... [--recommend A]
-                                               one product question the documents and the intent cannot
-                                               decide: one plain line, its choices and your pick. It is the
-                                               only thing the user's list shows; answer it with `answer`
-                                               after the user replied
+  gsdv nmk ask-user QUESTION [--option A]... [--recommend A] [--detail-file F]
+                                               one question the documents and the intent cannot decide (a
+                                               product behavior or an architecture-level choice): one plain
+                                               line, its choices and your pick; F is Markdown (the design or
+                                               pseudocode) the user reads when clicking it. It is the only
+                                               thing the user's list shows; answer it with `answer` after
+                                               the user replied
   gsdv nmk withdraw DECISION REASON            withdraw your question to the user
   gsdv nmk submit development|smoke|research TEXT   development: step N only
   gsdv nmk start-steps [--parts]               task N: start all unfinished Steps; --parts also the
@@ -604,15 +611,26 @@ fn plan(flags: &std::collections::BTreeMap<&str, &str>) -> Result<u64> {
         .context("expected an unsigned plan")
 }
 
+/// Largest `--detail-file` of `ask-user`: it is saved in the ledger with the question.
+const DETAIL_LIMIT: usize = 32 * 1024;
+
 /// Read a bounded UTF-8 fragment in the calling CLI, e.g. an empty replacement file.
 fn spec_fragment(path: &str) -> Result<String> {
+    bounded_text(path, 256 * 1024, "spec fragment")
+}
+
+/// Read a UTF-8 file of at most `limit` bytes in the calling CLI; `what` names it in the
+/// error. Example: ("d.md", 32 KiB, "--detail-file") on a 40 KiB file -> Err("--detail-file
+/// exceeds 32 KiB").
+fn bounded_text(path: &str, limit: usize, what: &str) -> Result<String> {
     use std::io::Read;
     let mut text = String::new();
-    std::fs::File::open(path)?
-        .take(256 * 1024 + 1)
+    std::fs::File::open(path)
+        .with_context(|| format!("{what} {path}"))?
+        .take(limit as u64 + 1)
         .read_to_string(&mut text)?;
-    if text.len() > 256 * 1024 {
-        bail!("spec fragment exceeds 256 KiB");
+    if text.len() > limit {
+        bail!("{what} exceeds {} KiB", limit / 1024);
     }
     Ok(text)
 }
@@ -933,11 +951,15 @@ fn parse(args: &[&str]) -> Result<Command> {
         },
         ["ask-user", question, rest @ ..] => {
             let (options, rest) = repeated(rest, "--option");
-            let flags = flags(&rest, &["--recommend"])?;
+            let flags = flags(&rest, &["--recommend", "--detail-file"])?;
             Command::AskUser {
                 question: text(question),
                 options: options.into_iter().map(text).collect(),
                 recommend: flags.get("--recommend").map(|choice| text(choice)),
+                detail: flags
+                    .get("--detail-file")
+                    .map(|path| bounded_text(path, DETAIL_LIMIT, "--detail-file"))
+                    .transpose()?,
             }
         }
         ["continue", change] => Command::Continue {

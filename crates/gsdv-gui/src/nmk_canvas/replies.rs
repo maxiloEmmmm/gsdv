@@ -1,6 +1,6 @@
 //! The reply area of the desktop NMK view, under the workflow tree: the user's questions and
 //! the document change feed (待确认), or per intent line the progress of each change (进度).
-use super::{DesktopView, kind_word, left_elide, text_width};
+use super::{DesktopView, ReplyOpen, kind_word, left_elide, text_width};
 use egui::Ui;
 use egui_antd as ant;
 use gsdv_core::nmk_canvas::NmkCanvasAction;
@@ -18,13 +18,14 @@ enum ReplyView {
 /// The reply area under the tree: tabs 「待确认 N」 and 「进度」; 待确认 lists the user's questions
 /// (one row per N, its oldest question) and below them the document change feed, newest first,
 /// unread rows strong; 进度 lists each intent line's changes. Nothing shows when there is
-/// nothing in either tab. A question row selects its N; a feed row sets `open_doc`.
+/// nothing in either tab. A question row selects its N and sets `open` to its questions; a
+/// feed row sets `open` to its diff.
 /// Example: one question and two feed rows -> 「待确认 1 · 进度」, one question row, 「文档变更 1」,
 /// two feed rows.
 pub(super) fn reply_area(
     ui: &mut Ui,
     view: &DesktopView<'_>,
-    open_doc: &mut Option<u64>,
+    open: &mut Option<ReplyOpen>,
 ) -> Option<NmkCanvasAction> {
     let state = view.state;
     let replies = gsdv_core::nmk_replies::pending_tabs(state, view.requirements);
@@ -99,6 +100,7 @@ pub(super) fn reply_area(
                     }
                     if row.on_hover_text(tip).clicked() {
                         action = Some(NmkCanvasAction::Select(reply.requirement.id.clone()));
+                        *open = Some(ReplyOpen::Questions(reply.requirement.id.clone()));
                     }
                 }
                 if replies.is_empty() {
@@ -136,7 +138,7 @@ pub(super) fn reply_area(
                         .on_hover_text(tip)
                         .clicked()
                     {
-                        *open_doc = Some(change.id);
+                        *open = Some(ReplyOpen::Doc(change.id));
                     }
                 }
             }

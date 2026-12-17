@@ -278,8 +278,8 @@ pub enum AppEvent {
     Panel(crate::panel::host::PanelAppEvent),
     /// NMK 全局视图面板：打开、合并计时、后台计算结果。
     NmkOverview(overview::OverviewEvent),
-    /// The document change Live Panel: open a feed row's diff, or its diff arrived.
-    NmkDocChange(doc_change_panel::DocChangeEvent),
+    /// The reply Live Panel: a feed row's diff (opened or arrived) or an N's questions.
+    NmkReplyPanel(reply_panel::ReplyPanelEvent),
     /// Geometry thresholds changed after laying out the GUI workspace.
     LivePanelFit(panel_actions::PanelModalFit),
     /// A command addressed to a particular open panel modal.

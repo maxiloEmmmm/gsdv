@@ -30,7 +30,8 @@ pub(super) enum View {
 /// What clicking a row does.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum RowHit {
-    /// Open this N's conversation in the reply pane, e.g. "n-…-ab12".
+    /// Open this N's conversation in the reply pane and its questions in the right panel,
+    /// e.g. "n-…-ab12".
     Reply(String),
     /// Open this feed row's diff in the right panel.
     Doc(u64),
