@@ -378,11 +378,11 @@ begin
     decisions[id] = cli(m1, 'escalate', change, "#{change} 要用户定的问题").fetch('decision_id')
   end
   cli(m1, 'review', 'c6', 'Hotel 已完成', '--plan', '0')
-  ok!(alpha, ['amend', 'c10', 'Alpha 的补充说明'], 'amend')
+  ok!(alpha, ['amend', 'c10', '--invalidates', 'Alpha flow case', 'Alpha 的补充说明'], 'amend')
   sleep 2
   abort "FAIL started while the cap is full: #{started(0)}" unless started(0) == first
   abort "FAIL more than three preparing: #{prepares(0)}" unless most_preparing(0) == 3
-  until_true('Alpha amend not saved') { registry.dig('changes', 'c10', 'amendments').to_a == ['Alpha 的补充说明'] }
+  until_true('Alpha amend not saved') { registry.dig('changes', 'c10', 'amendments').to_a == ["作废：Alpha flow case\nAlpha 的补充说明"] }
 
   # Restart gsdv. Golf will hang at a dialog; India's first digest will fail at the provider.
   quit
@@ -501,8 +501,8 @@ begin
   ran = until_true('the spec reply never came') { JSON.parse(File.read(ran_path)) if File.exist?(ran_path) }
   reply = JSON.parse(ran['out'])
   abort "FAIL spec reply #{ran}" unless ran['status'].zero? && reply['commit'] == commit
-  ok!(foxtrot, ['amend', 'c4', 'Foxtrot 的补充'], 'amend')
-  until_true("c4 amendments #{registry.dig('changes', 'c4', 'amendments')}") { registry.dig('changes', 'c4', 'amendments') == ['Foxtrot 的补充'] }
+  ok!(foxtrot, ['amend', 'c4', '--invalidates', 'Foxtrot flow case', 'Foxtrot 的补充'], 'amend')
+  until_true("c4 amendments #{registry.dig('changes', 'c4', 'amendments')}") { registry.dig('changes', 'c4', 'amendments') == ["作废：Foxtrot flow case\nFoxtrot 的补充"] }
   doc = task_doc.delete_prefix(@workspace + '/')
   puts "PASS load: the spec edit committed #{commit[0, 8]} while a load was held; its reply came only once a load had it"
   # Plan 1 opened by the amend works from the spec that commit wrote.  # Plan 1 opened by the amend works from the spec that commit wrote.

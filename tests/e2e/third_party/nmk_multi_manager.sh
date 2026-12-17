@@ -516,7 +516,7 @@ begin
 
   # r7. 戊 N amend c7：立即生效，没有 M 收到，c7 仍挂起。
   rows = journal.size
-  amended = cli(identity(n5), 'amend', c7, '补充：顺手把日志级别调低')
+  amended = cli(identity(n5), 'amend', c7, '--invalidates', '戊 case', '补充：顺手把日志级别调低')
   until_true("#{c7} not amended") { registry.dig('changes', c7, 'amendments').to_a.size == 1 }
   sleep 1
   judge(:r7, {immediate: !amended.key?('pending'), amended_plan: registry.dig('changes', c7, 'amendments').to_a.size,
@@ -563,7 +563,7 @@ begin
               intents: [c7, c8].map { |c| registry.dig('changes', c, 'intent') }, load_routes: routes.map { |row| row['change'] },
               created_m3: journal.drop(rows).any? { |row| row['ev'] == 'manager_created' && row['manager'] == 'm3' },
               blocks: [c7, c8].map { |c| registry.dig('changes', c, 'blocks').to_a }, told: told,
-              submit_plan1_amend: submit7.include?('intent=misc-fix') && submit7.include?('- 补充：顺手把日志级别调低'),
+              submit_plan1_amend: submit7.include?('intent=misc-fix') && submit7.include?('补充：顺手把日志级别调低'),
               label: registry.dig('managers', 'm3')},
         ["spec edit: #{ran['out'].to_s.strip[0, 200]}", "feed row: #{feed.to_json[0, 300]}",
          "routes: #{routes.to_json}", "m3 digest: #{submit7.lines.first(5).map(&:strip).join(' ⏎ ')}"])
