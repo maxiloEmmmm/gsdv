@@ -223,7 +223,7 @@ begin
   # redispatching one change on its new plan.
   names.each_with_index do |name, i|
     open_node(name)
-    cli(identity(n.fetch(name)), 'amend', "c#{i + 1}", "#{name}：实测前临时改安装标记，不提交")
+    cli(identity(n.fetch(name)), 'amend', "c#{i + 1}", '--invalidates', "#{name} flow case", "#{name}：实测前临时改安装标记，不提交")
   end
   back
   %w[c1 c2 c3 c4].each { |c| received('m1', "amend #{c} plan 1") }
@@ -269,7 +269,7 @@ begin
   stopped = within(10) { registry.dig('unhealthy', 'm1') }
   alpha = n.fetch('Alpha')
   open_node('Alpha')
-  cli(identity(alpha), 'amend', 'c1', 'Alpha：旧版本别再装回去')
+  cli(identity(alpha), 'amend', 'c1', '--invalidates', 'Alpha flow case', 'Alpha：旧版本别再装回去')
   shown = within(10) do
     stall = cli(identity(alpha), 'show').fetch('stalls', []).find { |s| s['agent'] == 'm1' }
     stall if stall && stall['mails'].to_i >= 1

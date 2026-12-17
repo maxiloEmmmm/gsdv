@@ -120,6 +120,30 @@ pub enum Command {
         /// CSV"; required (checked by the drain).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
+        /// `--coord NODE` (workspace N, TASK names a repository): the coordination task the new
+        /// step belongs to; gsdv writes the repository's root, project and task, one line each
+        /// pointing there, e.g. "ledger-core#2w35/tzqw".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coord: Option<String>,
+    },
+    /// Task N (project N for a task; the workspace N for what it still owns): delete a node;
+    /// gsdv cancels the open changes on it.
+    SpecDrop {
+        /// The node to delete, e.g. "st1sss" or "shop#p1x2/t3k4".
+        node: String,
+        /// `--why TEXT`: the user's words for the feed, e.g. "用户：store 不做了"; required.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
+    /// N: record one standing fact or rule the user said; gsdv writes it into the `## 测试环境`
+    /// or `## 约定` section of the node at `scope` and tells the Ks working below it at once.
+    Fact {
+        /// The fact in the user's words, one line, e.g. "测试机：lab-b".
+        text: String,
+        /// `--scope task|project|repo` at or above the caller (default: task); the workspace N
+        /// names a node, e.g. "shop-api#p1x2".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
     },
     /// Plain agent, after the user's `ok` in this turn: add a step to any task (2.11).
     AgentAddStep {
@@ -175,12 +199,17 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
     },
-    /// N: report a document edit for an open change; starts a new plan.
+    /// N: the user's words changed the expected result of cases of an open change, so the work
+    /// done for them is void; starts a new plan.
     Amend {
         /// Existing change owned by the source N.
         change_id: String,
         /// What changed in the document and how acceptance changes.
         text: String,
+        /// `--invalidates CASE` (repeatable, required by the drain): titles or IDs of the cases
+        /// whose expected result changed, e.g. ["实测 导出 case"].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        invalidates: Vec<String>,
     },
     /// N: accept a delivered round after the user approves it.
     Accept {
@@ -466,12 +495,24 @@ N (requirement; every command takes effect at once):
                                                submits for itself)
   gsdv nmk notify TEXT [--to NODE,...]         repo/project/task N: tell running Ns below; --to
                                                only those nodes' Ns and the Ns between
-  gsdv nmk amend CHANGE TEXT
+  gsdv nmk fact TEXT [--scope task|project|repo]
+                                               a standing fact or rule the user said (test machine,
+                                               account, temporary config, permission), one line in
+                                               their words: gsdv writes it into that level's
+                                               `## 测试环境` / `## 约定` (the same text before the
+                                               first colon replaces the old line) and tells the Ks
+                                               working below it at once; no new plan. Default: task
+  gsdv nmk amend CHANGE --invalidates CASE [--invalidates CASE]... TEXT
+                                               only when the user's words change the expected result
+                                               of a case: the work done for it is void (new plan).
+                                               Other document edits need no amend
   gsdv nmk cancel CHANGE REASON                step N: drop your change for good (not landed; its K
                                                stops, its holds and questions go, waits on it are
                                                released; branch and commits stay)
   gsdv nmk spec edit NODE --old-file FILE --new-file FILE --why TEXT
   gsdv nmk spec add-step TASK --title TITLE --file FILE --why TEXT   TASK: your task, or REPO#pppp/tttt
+  gsdv nmk spec drop NODE --why TEXT           task N: delete a step of your task (a project N a
+                                               task of its project); gsdv cancels its open changes
                                                --why (every spec write): one plain line, at most 120
                                                characters, what changed and why; the user reads it in
                                                the document change feed and opens the diff
@@ -491,6 +532,11 @@ Workspace N (n-ws; no document; edits only nodes it created until handoff or the
   gsdv nmk spec add-project REPO --name NAME --file FILE --why TEXT
   gsdv nmk spec add-task REPO#pppp --name NAME --file FILE --why TEXT
   gsdv nmk spec add-step REPO#pppp/tttt --title TITLE --file FILE --why TEXT
+  gsdv nmk spec add-step REPO --coord NODE --title TITLE --file FILE --why TEXT
+                                               a step in another repository for coordination task
+                                               NODE: gsdv writes that repository's root, project and
+                                               task itself (one line each pointing at NODE)
+  gsdv nmk fact TEXT --scope NODE              a standing fact for NODE (仓库名 | 仓库名#id)
   gsdv nmk spec edit NODE --old-file FILE --new-file FILE --why TEXT   a node it created and still owns
   gsdv nmk handoff NODE TEXT                   hand a node (仓库名#id | 仓库名 | N ID) to its N with a note
   gsdv nmk handoff --withdraw NODE             withdraw your handoffs to NODE its N has not received yet
@@ -789,6 +835,31 @@ pub fn parse_agent(args: &[&str]) -> Result<Command> {
     })
 }
 
+/// Parse `amend CHANGE` with its `--invalidates CASE` pairs anywhere and one TEXT.
+/// Example: ("c3", ["--invalidates", "实测 导出 case", "导出改成 CSV"]) -> Amend { invalidates:
+/// ["实测 导出 case"], text: "导出改成 CSV" }; ("c3", ["a", "b"]) -> Err.
+fn amend(change: &str, rest: &[&str]) -> Result<Command> {
+    let mut invalidates = Vec::new();
+    let mut texts = Vec::new();
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        if *word == "--invalidates" {
+            let case = words.next().context("--invalidates needs a case title")?;
+            invalidates.push((*case).to_owned());
+        } else {
+            texts.push(*word);
+        }
+    }
+    let [text] = texts.as_slice() else {
+        bail!("expected `amend CHANGE --invalidates CASE TEXT` (TEXT is one quoted argument)");
+    };
+    Ok(Command::Amend {
+        change_id: change.to_owned(),
+        text: (*text).to_owned(),
+        invalidates,
+    })
+}
+
 /// Parse one action. Example: dispatch c1 "verify IME" --plan 0 -> Dispatch.
 fn parse(args: &[&str]) -> Result<Command> {
     if args.iter().any(|arg| arg.trim().is_empty()) {
@@ -864,7 +935,7 @@ fn parse(args: &[&str]) -> Result<Command> {
             }
         }
         ["spec", "add-step", task, rest @ ..] => {
-            let options = flags(rest, &["--title", "--file", "--why"])?;
+            let options = flags(rest, &["--title", "--file", "--why", "--coord"])?;
             Command::SpecAddStep {
                 task: text(task),
                 title: text(
@@ -874,8 +945,19 @@ fn parse(args: &[&str]) -> Result<Command> {
                 ),
                 body: spec_fragment(options.get("--file").context("--file FILE is required")?)?,
                 why: options.get("--why").map(|why| text(why)),
+                coord: options.get("--coord").map(|coord| text(coord)),
             }
         }
+        ["spec", "drop", node, rest @ ..] => Command::SpecDrop {
+            node: text(node),
+            why: flags(rest, &["--why"])?.get("--why").map(|why| text(why)),
+        },
+        ["fact", body, rest @ ..] => Command::Fact {
+            text: text(body),
+            scope: flags(rest, &["--scope"])?
+                .get("--scope")
+                .map(|scope| text(scope)),
+        },
         ["spec", "init", repo, rest @ ..] => {
             let options = flags(rest, &["--file", "--why"])?;
             Command::SpecInit {
@@ -902,10 +984,7 @@ fn parse(args: &[&str]) -> Result<Command> {
                 why: options.get("--why").map(|why| text(why)),
             }
         }
-        ["amend", change, body] => Command::Amend {
-            change_id: text(change),
-            text: text(body),
-        },
+        ["amend", change, rest @ ..] => amend(change, rest)?,
         ["accept", change, round] => Command::Accept {
             change_id: text(change),
             round: round.parse().context("expected an unsigned review round")?,

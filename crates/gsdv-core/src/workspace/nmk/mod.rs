@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod amend;
 mod audit;
 mod auto_accept;
 mod block;
@@ -15,7 +16,9 @@ mod cancel;
 pub mod coord;
 mod dispatch;
 pub mod doc_change;
+mod drop;
 mod env;
+mod fact;
 mod git_check;
 mod guard;
 mod lane;
@@ -32,6 +35,8 @@ mod remote;
 mod repos;
 mod result;
 mod route;
+mod said;
+mod scaffold;
 mod spec;
 mod spec_agent;
 mod stall;
@@ -178,6 +183,8 @@ pub enum RuntimeEvent {
     ResultChecked(Box<result::ResultCheck>),
     /// Finished reading the step requirements for a development submission.
     SubmitChecked(Box<spec::SubmitChecked>),
+    /// Finished reading the cases an amend names from its plan's spec.
+    AmendChecked(Box<amend::AmendChecked>),
     /// A plain agent's first provider user message after the user's Enter (Codex rollout).
     SpecPrompt(
         PathBuf,
@@ -439,6 +446,7 @@ impl WorkspaceRuntime {
             RuntimeEvent::ReposProbed(path, probe) => self.nmk_repos_probed(&path, probe),
             RuntimeEvent::ResultChecked(check) => self.nmk_result_checked(*check),
             RuntimeEvent::SubmitChecked(check) => self.nmk_submit_checked(*check),
+            RuntimeEvent::AmendChecked(check) => self.nmk_amend_checked(*check),
             RuntimeEvent::Audited(path, actor, findings) => {
                 self.nmk_audited(&path, &actor, findings)
             }

@@ -155,6 +155,10 @@ pub struct WorkspaceNodes {
     /// Unix ms since when nothing has moved while work is open, for the catch-all stall; written
     /// only by the stall check (`nmk_check_stalls`), e.g. None while an agent is busy.
     pub(super) quiet_since: Option<u64>,
+    /// What the user typed to each N since its last spec commit, kept by the input entry and
+    /// taken by the commit's feed row; written only by `said` (`nmk_note_said`,
+    /// `nmk_take_said`), e.g. "n-…-t3k4" -> 38 characters and the line being typed.
+    pub(super) said: BTreeMap<String, super::said::Said>,
 }
 
 /// A process and the capability bound to its lifetime.

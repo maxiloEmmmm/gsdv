@@ -1564,7 +1564,7 @@ def round_decisions(tmp, binary)
   # Orbit round 7 addendum: the step N's amend of the third change takes effect at once and
   # leaves the holds that wait for d1 alone (their release is gsdv's, on d1's answer).
   rows = journal.size
-  amended = cli(n, 'amend', works[2], '口径不含已归档的任务')
+  amended = cli(n, 'amend', works[2], '--invalidates', 'Keyboard flow case', '口径不含已归档的任务')
   abort "amend did not take effect: #{amended}" if amended['pending']
   until_true("#{works[2]} not on plan 1") { registry.dig('changes', works[2], 'amendments').to_a.size == 1 }
   abort 'the amend continued a hold that waits for d1' if journal.drop(rows).any? { |row| row['ev'] == 'continue' }
@@ -1590,9 +1590,9 @@ def round_decisions(tmp, binary)
   abort "k1 node_decisions #{seen}" unless seen.dig(d1, 'scope') == 'own' && seen.dig(d3, 'scope') == 'upper'
   cli(tn, 'withdraw', d3, '口径留在 task 里')
   puts "PASS O-57: the step N and its K see #{d1} (own request) and #{d3} (the task N's request upward) before asking again"
-  # O-58 (orbit 00:28:49: bftc wrote the contract while k3 waited for d28 and was told 「这次改动不会
-  # 到 K」): the task N edits its contract while k1 and k2 wait for d1. The note lists both changes,
-  # says d1's answer comes with the release and only the rest of the document needs the step N's amend.
+  # O-58 (orbit 00:28:49: bftc wrote the contract while k3 waited for d28): the task N edits its
+  # contract while k1 and k2 wait for d1. The note lists both changes: the edit does not interrupt
+  # their K, which reads it at its next dispatch; only a voided case needs the step N's amend.
   task_old = File.join(root, 'task-old.md')
   task_new = File.join(root, 'task-new.md')
   File.write(task_old, '导航任务。')
@@ -1600,12 +1600,13 @@ def round_decisions(tmp, binary)
   edited = cli(tn, 'spec', 'edit', task, '--old-file', task_old, '--new-file', task_new)
   works[0, 2].each_with_index do |change, i|
     line = edited['note'].to_s.lines.find { |l| l.start_with?("#{change}（") }
-    abort "task N's note for #{change}: #{edited}" unless line&.include?("正由 k#{i + 1} 按 plan 0 的规格快照开发") &&
-                                                        line.include?("#{d1} 的答复将随放行到 K") &&
-                                                        line.include?('文档里除这些答复之外的改动不会到 K') &&
-                                                        line.include?("告诉 #{change} 的 N")
+    abort "task N's note for #{change}: #{edited}" unless line&.include?("正由 k#{i + 1} 开发") &&
+                                                        line.include?('K 会在下次派工读到') &&
+                                                        line.include?("告诉 #{change} 的 N") &&
+                                                        line.include?("amend #{change} --invalidates") &&
+                                                        !line.include?('要 K 按')
   end
-  puts "PASS O-58: the task N's contract edit while k1 / k2 wait for #{d1} says the answer comes with the release, the rest needs the step N's amend"
+  puts "PASS O-58: the task N's contract edit while k1 / k2 wait for #{d1} reaches them at their next dispatch; only a voided case needs the step N's amend"
   rows = journal.size
   answered = cli(tn, 'answer', d1, 'Asia/Shanghai：日界按 Asia/Shanghai 的 00:00')
   abort "answer did not take effect: #{answered}" unless answered['answered']
@@ -1634,7 +1635,8 @@ def round_decisions(tmp, binary)
   puts "PASS O-58: releasing k1 / k2 records #{d1}'s answer on plan 0 of #{works[0]} / #{works[1]}; k1's show lists it under spec.decisions"
 
   # O-54 (21:50:01 24edf0 `spec edit` before the amend): the step N changes the step while k1
-  # develops plan 0. The reply says the edit does not reach K; k1's show keeps the plan 0 spec.
+  # develops plan 0. The reply says k1 reads it at its next dispatch; k1's show keeps the plan 0
+  # spec until then.
   old_frag = File.join(root, 'old.md')
   new_frag = File.join(root, 'new.md')
   File.write(old_frag, '按天统计完成数。')
@@ -1643,9 +1645,9 @@ def round_decisions(tmp, binary)
   plan1 = git(@workspace, 'rev-parse', 'main').strip
   abort "spec edit did not commit: #{edited}" unless edited['commit'] == plan1 && plan1 != plan0
   line = edited['note'].to_s.lines.find { |l| l.start_with?("#{works[0]}（") }
-  abort "spec edit lacks the in-development note: #{edited}" unless line&.include?('正由 k1 按 plan 0 的规格快照开发') &&
-                                                                  line.include?("#{d1} 的答复已经到 K（plan 0 的规格依据）") &&
-                                                                  line.include?("就发 `gsdv nmk amend #{works[0]} TEXT`")
+  abort "spec edit lacks the in-development note: #{edited}" unless line&.include?('正由 k1 开发') &&
+                                                                  line.include?('K 会在下次派工读到') &&
+                                                                  line.include?("`gsdv nmk amend #{works[0]} --invalidates")
   shown_c1 = cli(identity('k1'), 'show', works[0])
   abort "k1 show is not the plan 0 snapshot: #{shown_c1['spec']}" unless shown_c1.dig('spec', 'plan') == 0 && shown_c1.dig('spec', 'commit') == plan0
   abort "k1 show still gives the latest document: #{shown_c1['node']}" if shown_c1['node'].key?('document')
@@ -1653,10 +1655,10 @@ def round_decisions(tmp, binary)
   abort "plan 0 snapshot read: #{read}" unless read.include?('按天统计完成数。') && !read.include?('daily_window_end')
   mine = cli(identity('k1'), 'show').dig('assignments', works[0], 'spec', 'commit')
   abort "k1's own show: #{mine}" unless mine == plan0
-  puts "PASS O-54: the step N's edit during development is told it does not reach k1 (amend); k1's show keeps the plan 0 snapshot without daily_window_end"
+  puts "PASS O-54: the step N's edit during development is told k1 reads it at its next dispatch; k1's show keeps the plan 0 snapshot without daily_window_end"
 
   # The amend takes effect at once: plan 1 starts, and its first dispatch carries the new commit.
-  amended = cli(n, 'amend', works[0], '加 daily_window_end：数组末项日期')
+  amended = cli(n, 'amend', works[0], '--invalidates', 'Keyboard flow case', '加 daily_window_end：数组末项日期')
   abort "amend did not take effect: #{amended}" if amended['pending']
   until_true("#{works[0]} not on plan 1") { registry.dig('changes', works[0], 'amendments').to_a.size == 1 }
   # k1 still works on plan 0 and M has not redispatched: no --plan value works, and the refusal
@@ -2061,9 +2063,9 @@ begin
   File.write(File.join(@workspace, 'trunk.txt'), "trunk update\n")
   git(@workspace, 'add', '--', 'trunk.txt')
   git(@workspace, 'commit', '-qm', 'Advance trunk during the work')
-  amended = cli(n, 'amend', ca, 'Also keep A short')
+  amended = cli(n, 'amend', ca, '--invalidates', 'Keyboard flow case', 'Also keep A short')
   abort "amend did not take effect: #{amended}" if amended['pending']
-  until_true('amend was not applied') { registry.dig('changes', ca, 'amendments') == ['Also keep A short'] }
+  until_true('amend was not applied') { registry.dig('changes', ca, 'amendments') == ["作废：Keyboard flow case\nAlso keep A short"] }
   cli(m1, 'dispatch', ca, 'Plan 1 of W1', '--plan', '1', '--to', 'k1')
   received('k1', 'Plan 1 of W1')
   until_true('k1 tree not refreshed for plan 1') { registry.dig('worktrees', 'k1', 'plan') == 1 && File.exist?(File.join(k1_tree, 'trunk.txt')) }

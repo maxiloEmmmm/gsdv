@@ -32,6 +32,10 @@ pub struct NmkDocChange {
     pub paths: Vec<String>,
     /// The N's one-line reason, e.g. "导出只保留 CSV".
     pub why: String,
+    /// What the commit did to the documents against what the user said; None in rows written
+    /// before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growth: Option<Growth>,
     /// The user opened its diff once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read: bool,
@@ -52,6 +56,54 @@ pub struct NewDocChange {
     pub paths: Vec<String>,
     /// The N's reason.
     pub why: String,
+    /// Its size against the user's words.
+    pub growth: Growth,
+}
+
+/// One commit's size against the user's words, e.g. said 38, added 346, steps 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Growth {
+    /// Characters (whitespace not counted) the user typed to this N since its previous spec
+    /// commit, from gsdv's own record of the input, e.g. 38.
+    pub said: u64,
+    /// Characters (whitespace not counted) the commit added to the documents, negative when
+    /// it removed more, e.g. 346.
+    pub added: i64,
+    /// Step headings it added (negative when it removed some), e.g. 0.
+    pub steps: i64,
+}
+
+/// Characters of `text` that are not whitespace, e.g. "a b\n c" -> 3.
+pub fn chars(text: &str) -> i64 {
+    text.chars().filter(|ch| !ch.is_whitespace()).count() as i64
+}
+
+impl Growth {
+    /// The feed's view of it, the ratio rounded. Example: {38, 346, 0} -> "原话 38 字 → +346
+    /// 字（9×）· 新 step 0"; {34, 11, 0} -> "原话 34 字 → +11 字（<1×）· 新 step 0"; {8, -201,
+    /// -1} -> "原话 8 字 → −201 字 · 新 step -1"; {0, 120, 1} -> "原话 0 字 → +120 字 · 新 step 1".
+    pub fn text(&self) -> String {
+        let added = if self.added < 0 {
+            format!("−{}", self.added.unsigned_abs())
+        } else {
+            format!("+{}", self.added)
+        };
+        let ratio = match (self.said, self.added) {
+            (said, added) if said > 0 && added > 0 => {
+                match (added as u64 * 2 + said) / (2 * said) {
+                    0 => "（<1×）".to_owned(),
+                    times => format!("（{times}×）"),
+                }
+            }
+            _ => String::new(),
+        };
+        // A full-width bracket already sets the ratio off: no space before the dot then.
+        let dot = if ratio.is_empty() { " · " } else { "· " };
+        format!(
+            "原话 {} 字 → {added} 字{ratio}{dot}新 step {}",
+            self.said, self.steps
+        )
+    }
 }
 
 /// Check an N's `--why`: one line, not blank, at most [`WHY_CHARS`] characters.
@@ -86,6 +138,7 @@ impl NmkState {
             commit: row.commit,
             paths: row.paths,
             why: row.why,
+            growth: Some(row.growth),
             read: false,
         });
         while self.doc_changes.len() > KEEP {
@@ -123,5 +176,11 @@ impl NmkDocChange {
     /// The feed line without its age: who and why, e.g. "导出按钮：导出只保留 CSV".
     pub fn line(&self) -> String {
         format!("{}：{}", self.label, self.why)
+    }
+
+    /// Its size against the user's words, e.g. "原话 38 字 → +346 字（9×）· 新 step 0"; None for
+    /// a row from before it was recorded.
+    pub fn growth_text(&self) -> Option<String> {
+        self.growth.as_ref().map(Growth::text)
     }
 }

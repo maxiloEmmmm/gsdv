@@ -812,8 +812,8 @@ begin
     puts "PASS O-59: plan 0 of #{submitted.values.join(', ')} records its step's repository and alpha (the coordination task above it); the assignment and the K's show read both"
 
     # O-58 + O-59（第七轮 00:28:49：bftc 改契约的 note 只点了同仓库的 c34，还说「改动不会到 K」）：bs0001
-    # 的 K 在等 coord N 的决策时，coord N 改契约；note 列出 beta / gamma 的三个在途变更（各自的 K、由各自的
-    # N 发 amend），bs0001 的那条写明决策的答复将随放行到 K。
+    # 的 K 在等 coord N 的决策时，coord N 改契约；note 列出 beta / gamma 的三个在途变更（各自的 K 在下次
+    # 派工读到；只有作废某条 case 时才由各自的 N 发 amend --invalidates）。
     bs = submitted.fetch('bs0001')
     # gsdv started bs0001's N; the user talks to it there so its request goes out at once.
     pick_repo('beta')
@@ -833,11 +833,11 @@ begin
     note = cli(task, 'spec', 'edit', task_n, '--old-file', contract_old, '--new-file', contract_new)['note'].to_s
     submitted.each do |s, c|
       repo = s.start_with?('bs') ? 'beta' : 'gamma'
-      line = note.lines.find { |l| l.start_with?("#{c}（#{repo}）正由 #{kids[s]} 按 plan 0 的规格快照开发") }
+      line = note.lines.find { |l| l.start_with?("#{c}（#{repo}）正由 #{kids[s]} 开发") }
       fail("coord note lacks #{c}: #{note}") unless line&.include?("告诉 #{c} 的 N")
-      fail("coord note for #{c}: #{line}") unless line.include?("#{asked} 的答复将随放行到 K") == (s == 'bs0001')
+      fail("coord note for #{c}: #{line}") unless line.include?('K 会在下次派工读到') && line.include?("amend #{c} --invalidates")
     end
-    puts "PASS O-59: the coordination task's edit note lists #{submitted.values.join(', ')} in beta / gamma; #{bs}'s line says #{asked}'s answer comes with the release"
+    puts "PASS O-59: the coordination task's edit note lists #{submitted.values.join(', ')} in beta / gamma; each reads it at its next dispatch, an amend only for a voided case"
     E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'parts'

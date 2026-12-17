@@ -1,15 +1,15 @@
-//! The spec a plan works from (O-54): the first dispatch of a plan records the commit of the
-//! step's spec branch that gsdv had loaded (`SpecFacts::spec_heads`), and the commit of every
-//! repository holding a coordination node whose References reach the step, walked up (O-59);
-//! the K reads the step and those nodes from these commits, never from the latest spec
-//! checkout. N's later edits reach the K only as an amend, which starts a new plan with a new
-//! snapshot. A decision answer the K received with its release joins the basis too (O-58):
-//! plan basis = snapshot + amendments sent up to the plan + those answers. The ledger records
-//! are the change's `plan_specs` and `plan_answers`; this module derives everything else
-//! (show, assignment line, N's hint) from them.
+//! The spec a plan works from (O-54): each dispatch records the commit of the step's spec
+//! branch that gsdv had loaded (`SpecFacts::spec_heads`), and the commit of every repository
+//! holding a coordination node whose References reach the step, walked up (O-59); the K reads
+//! the step and those nodes from these commits, never from the latest spec checkout. N's later
+//! edits reach the K with its next assignment; standing facts (`gsdv nmk fact`) reach it at
+//! once; an amend (a new plan) is only for an edit that voids the expected result of a case. A
+//! decision answer the K received with its release joins the basis too (O-58): plan basis =
+//! snapshot + amendments sent up to the plan + those answers. The ledger records are the
+//! change's `plan_specs` and `plan_answers`; this module derives everything else (show,
+//! assignment line, N's hint) from them.
 use super::upper::Via;
 use super::*;
-use crate::nmk_block::WaitTarget;
 use crate::nmk_model::{NmkChange, NmkRequirement, NmkSpecReference, NmkSpecSnapshot};
 use serde_json::{Value, json};
 
@@ -53,11 +53,11 @@ impl WorkspaceRuntime {
         })
     }
 
-    /// Record the plan's snapshot at its first dispatch (O-54); a later dispatch of the same
-    /// plan keeps the first one. A new record also gets its keep-alive refs (O-66), written in
-    /// the background: the only writer of `refs/nmk/snap/<change>/<plan>/…`.
+    /// Record the plan's snapshot at each dispatch (O-54): a redispatch of the same plan after
+    /// N edited the step carries the edit. A new record also gets its keep-alive refs (O-66),
+    /// written in the background: the only writer of `refs/nmk/snap/<change>/<plan>/…`.
     /// Example: c31 plan 0 dispatched at spec 3f2a -> plan_specs {0: 3f2a} and
-    /// refs/nmk/snap/c31/0/<repo-key> -> 3f2a.
+    /// refs/nmk/snap/c31/0/<repo-key> -> 3f2a; N edits, M redispatches plan 0 -> {0: 9c1d}.
     pub(super) fn nmk_record_plan_spec(&mut self, index: usize, change_id: &str, plan: u64) {
         let Some(spec) = self.nmk_spec_snapshot(index, change_id) else {
             return;
@@ -181,7 +181,7 @@ impl WorkspaceRuntime {
             "files": self.nmk_spec_files(index, &spec.repo, &spec.commit),
             "references": references,
             "decisions": decisions,
-            "rule": "This plan works from: the step at this spec commit, the coordination nodes in `references` (each at its own repository's commit), the amendments sent up to it, and the decision answers in `decisions` (they reached you when gsdv released your wait on them; a later amend overrides them). Do not read the latest spec checkout: N's later edits reach you only as an amend (a new plan).",
+            "rule": "This plan works from: the step at this spec commit, the coordination nodes in `references` (each at its own repository's commit), the amendments sent up to it, and the decision answers in `decisions` (they reached you when gsdv released your wait on them; a later amend overrides them). Do not read the latest spec checkout: N's later edits reach you with your next assignment, standing facts as `[约定更新]` lines at once, and an amend (a new plan) only when an edit voids a case.",
         })
     }
 
@@ -216,18 +216,17 @@ impl WorkspaceRuntime {
                 answer.decision, answer.from, answer.answer
             ));
         }
-        line.push_str(" Work from this snapshot, the amendments sent up to this plan and these decision answers, not from the latest spec checkout: edits N makes later reach you only as an amend, which starts a new plan.");
+        line.push_str(" Work from this snapshot, the amendments sent up to this plan and these decision answers, not from the latest spec checkout: edits N makes later reach you with your next assignment, standing facts as `[约定更新]` lines at once, and an amend (a new plan) only when an edit voids a case.");
         line
     }
 
     /// What N is told when it edits a node that a change in development works from (O-54,
     /// O-59): the changes whose step is the node, below it in its tree, or below it through
-    /// References (in any repository), each with its repository and K. The edit does not reach
-    /// the K; a decision answer does (O-58): one the K already received, or one it waits for,
-    /// which comes with its release. None when no such change is in development.
-    /// Example: the bftc task N edits the contract while k2 (c32) waits for d28 -> "c32
-    /// （orbit-common）正由 k2 按 plan 0 的规格快照开发；d28 的答复将随放行到 K；文档里除这些答复
-    /// 之外的改动不会到 K；要 K 按它们做，告诉 c32 的 N（…）…；\nc33（…）…；\nc34（…）…".
+    /// References (in any repository), each with its repository and K: the K reads the edit at
+    /// its next dispatch. None when no such change is in development.
+    /// Example: the bftc task N edits the contract while k2 works on c32 -> "c32（orbit-common）
+    /// 正由 k2 开发：这次改动不打断它，K 会在下次派工读到；只有它让某条 case 的预期结果作废时才告诉
+    /// c32 的 N（…）…；\nc33（…）…".
     pub(super) fn nmk_spec_edit_note(&self, index: usize, node: &NmkRequirement) -> Option<String> {
         let state = &self.slots[index].data.nmk;
         let notes: Vec<String> = state
@@ -249,22 +248,21 @@ impl WorkspaceRuntime {
         (!notes.is_empty()).then(|| notes.join("；\n"))
     }
 
-    /// One change of [`Self::nmk_spec_edit_note`]: its repository and K, the decision answers
-    /// that reached (or will reach) its K, and who sends the amend: the editing N when the
-    /// change is its own, else the change's N after a `notify`.
-    /// Example: c34 of the api step, edited by the bftc task N, k3 has d28 -> "c34（orbit-api）
-    /// 正由 k3 按 plan 0 的规格快照开发；d28 的答复已经到 K（plan 0 的规格依据）；文档里除这些答复
-    /// 之外的改动不会到 K；要 K 按它们做，告诉 c34 的 N（…）…"; k3 held for d28 and c40 with d28
-    /// answered -> "…；d28 的答复将随放行到 K；…" (its hold is not released yet).
+    /// One change of [`Self::nmk_spec_edit_note`]: its repository and K, that the edit does not
+    /// interrupt the K (it reads it with its next assignment, whose dispatch records the spec
+    /// anew), and the one case for an amend: the edit voids the expected result of a case. The
+    /// editing N sends it for its own change, else the change's N after a `notify`.
+    /// Example: c3 of the editing step N, k1 on it -> "c3（shop-api）正由 k1 开发：这次改动不打断
+    /// 它，K 会在下次派工读到；只有它让某条 case 的预期结果作废时才 `gsdv nmk amend c3
+    /// --invalidates \"<case 标题>\" TEXT`；测试机、账号、临时配置、授权用 `gsdv nmk fact`".
     fn nmk_spec_edit_line(
         &self,
         index: usize,
         node: &NmkRequirement,
         id: &str,
         change: &NmkChange,
-        plan: u64,
+        _plan: u64,
     ) -> String {
-        let state = &self.slots[index].data.nmk;
         let workers = change.current_workers().join("、");
         let repo = self
             .nmk_requirement(index, change.target())
@@ -277,68 +275,17 @@ impl WorkspaceRuntime {
             })
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "工作区仓库".to_owned());
-        let mut note = format!("{id}（{repo}）正由 {workers} 按 plan {plan} 的规格快照开发");
-        // A decision a live hold waits for reaches its K only with that hold's release, even
-        // when it is already answered (and in the plan basis); the others in the basis already
-        // reached their K.
-        let held: Vec<&str> = change
-            .blocks
-            .iter()
-            .flat_map(|block| &block.waits_for)
-            .filter_map(|target| match target {
-                WaitTarget::Decision(decision)
-                    if state.decisions.get(decision).is_some_and(|decision| {
-                        decision.pending() || decision.answer.is_some()
-                    }) =>
-                {
-                    Some(decision.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        let received: Vec<&str> = change
-            .plan_basis_answers(plan)
-            .into_iter()
-            .filter(|(_, answer)| {
-                // Its K's hold still waits for it: not released, so not received.
-                let hold = crate::nmk_block::BlockedAction::Work {
-                    agent: answer.worker.clone(),
-                };
-                let target = WaitTarget::Decision(answer.decision.clone());
-                !change
-                    .blocks
-                    .iter()
-                    .any(|block| block.action == hold && block.waits_for.contains(&target))
-            })
-            .map(|(_, answer)| answer.decision.as_str())
-            .collect();
-        if !received.is_empty() {
-            note.push_str(&format!(
-                "；{} 的答复已经到 K（plan {plan} 的规格依据）",
-                received.join("、")
-            ));
-        }
-        let mut waiting = held;
-        waiting.dedup();
-        if !waiting.is_empty() {
-            note.push_str(&format!("；{} 的答复将随放行到 K", waiting.join("、")));
-        }
-        let (others, it) = if received.is_empty() && waiting.is_empty() {
-            ("这次改动不会到 K", "它")
-        } else {
-            ("文档里除这些答复之外的改动不会到 K", "它们")
-        };
-        let amend = if change.source_n == node.id {
-            format!("要 K 按{it}做就发 `gsdv nmk amend {id} TEXT`（开启新 plan，新 plan 带新快照）")
+        let amend = format!("`gsdv nmk amend {id} --invalidates \"<case 标题>\" TEXT`");
+        let who = if change.source_n == node.id {
+            amend
         } else {
             let owner = self
                 .nmk_requirement(index, &change.source_n)
                 .map_or(change.source_n.as_str(), |owner| owner.path.as_str());
-            format!(
-                "要 K 按{it}做，告诉 {id} 的 N（{owner}，`gsdv nmk notify`），由它发 `gsdv nmk amend {id} TEXT`（开启新 plan，新 plan 带新快照）"
-            )
+            format!("告诉 {id} 的 N（{owner}，`gsdv nmk notify`），由它 {amend}")
         };
-        note.push_str(&format!("；{others}；{amend}"));
-        note
+        format!(
+            "{id}（{repo}）正由 {workers} 开发：这次改动不打断它，K 会在下次派工读到；只有它让某条 case 的预期结果作废时才{who}；测试机、账号、临时配置、授权用 `gsdv nmk fact`（立即送到 K）"
+        )
     }
 }

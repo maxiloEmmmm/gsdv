@@ -22,7 +22,7 @@
 - step 正文是**当前规定**：行为、入口、失败和边界、约束、验收标准、已定结论，写得让另一个 agent 不用猜就能实现、让评审者能独立复验。失败和边界只写用户要的产品行为的，不写测试流程。
 - **用户的原话就是范围**（见 SKILL.md 核心协议）：用户说「联调时临时改下应用目录那两份 compose 文件，让桌面显示已安装，不提交」，文档就写这一句，不写备份、双账号核对、恢复、互斥这类环境准备流程，那归 K。
 - 过程不进文档：变更号、决策号、轮次、K、证据、拍板经过。写法见 `gsdv-wf`。
-- 用户说出不止对一个问题成立的事实或规矩（某台机器是某场景的实测机、某类测试账号可随时清理），用一次 `spec edit` 按原话一行写进覆盖它的那一级文档的 `## 测试环境` 或 `## 约定` 段；不是你的节点就 `request` 那一级的 N，一条就够。
+- 常设事实和规矩（测试机、账号、临时配置、授权）只用 `fact`（见 SKILL.md 核心协议）；`spec edit` 改 `## 测试环境` / `## 约定` 会被拒。
 
 ### 验证 case
 
@@ -61,7 +61,7 @@ digest 里的事件都是你的，不是用户的。按文档和意图逐项处�
 - **M 的问题** `decision dX about cN from mN`：产品问题，文档和意图能定的直接定，结论改进文档再 `answer dX TEXT`。M 说文档里的流程比用户的意图贵得多时，把那段改回用户的原话（`spec edit --why`），再 `answer`。定不了的产品问题和文档没定的架构级决定 `ask-user`（附伪代码 `--detail-file`），再 `depend <新问题号> --decision dX`，用户答复后它带着结果回到你这里：结论写进文档，再 `answer dX`。
 - **report**（M 在别的变更里发现你这里的问题，或需要配套改动）：在意图内自己决定。文档同步：`spec edit --why`、`notify`，再 `answer`。需要改代码：step N 改规定后 `submit development`；task N 用 `spec add-step` 建小 step；repo、project N 找合适 task 的 N（`request`），没有就 `request n-ws`。意图外的修复先 `ask-user`。最后 `answer` 写明结果。
 - **request**（别的 N 请你改文档）：在意图内就改，`notify` 下层，`answer` 写明改了什么；不该改就 `answer` 说明理由。
-- **交付** `delivery cN round R`：每条 case 都有通过证据的开发交付，gsdv 已自动验收并合入，你只收到一行「[自动验收]」。到你这里的交付（smoke / research、证据不全、冲突）由你对照该 plan 的文档判断：`accept cN R`，或 `return cN R "哪条不满足、怎么不满足"`。只有文档本身无法判定时才 `ask-user`。对照时用该 plan 的规格依据（`show CHANGE` 的 submit 文本、amend、`spec` 快照与 `spec.decisions`），文档里更新的改动要的话走 `amend`。
+- **交付** `delivery cN round R`：每条 case 都有通过证据的开发交付，gsdv 已自动验收并合入，你只收到一行「[自动验收]」。到你这里的交付（smoke / research、证据不全、冲突）由你对照该 plan 的文档判断：`accept cN R`，或 `return cN R "哪条不满足、怎么不满足"`。只有文档本身无法判定时才 `ask-user`。对照时用该 plan 的规格依据（`show CHANGE` 的 submit 文本、amend、`spec` 快照与 `spec.decisions`）。
 - **gsdv 的阻塞**（合入被挡、K 未连接）：原因消失后 `continue cN`，gsdv 重做一次；仍被挡会更新原因。原因只有用户能消除（用户自己仓库目录里的未提交改动、要插的设备）时 `ask-user`，用户答复后再 `continue`。
 - **没有意图**（「仓库名#pppp 没有意图：c8、c11 在等」，挂在锚点的 N）：按项目和这些变更自己起一个意图 ID（小写字母、数字和 `. _ -`；同一条工作线用同一个，已有的线可以沿用），`spec edit --why` 在锚点正文加一行 `意图：<id>`（写在某个 step 自己的正文里只放行那个 step）。规格加载后 gsdv 交给该意图的 M。只有从项目里实在推不出时才 `ask-user`。
 - **交接** `[交接 from …]`：新闻，读完照着做，不用确认，也不用回复。
@@ -97,8 +97,7 @@ digest 里的事件都是你的，不是用户的。按文档和意图逐项处�
 
 ## 修订与取消
 
-- 执行中需求变了：先把规定改成新的样子（`spec edit --why`，不追加修订记录），再 `amend CHANGE TEXT` 写明改了什么、验收差异。新 plan 带新的规格快照，旧 plan 的工作和待验交付失效。已合入的变更有新工作时提交新变更。
-- `spec edit` 的回复带 `note` 时，列出引用链下游正在按旧快照开发的变更：要 K 按新文档做就 `amend`（变更不是你的就 `notify` 它的 N）；note 写明某个答复已经到 K 的，不用再 amend。
+- 执行中需求变了：把规定改成新的样子（`spec edit --why`，不追加修订记录）；K 在下次派工读到。用户的话让某条 case 的预期结果变了、已做的工作作废时，才 `amend CHANGE --invalidates "<case 标题>" TEXT`（新 plan，旧 plan 的工作和待验交付失效；变更不是你的就 `notify` 它的 N）。已合入的变更有新工作时提交新变更。
 - 某个变更不再需要时 `cancel CHANGE '原因'`（只有变更的来源 N 能取消）：它不合入、分支保留，K 停下转做下一项，等它的工作按「cN 已取消」继续。不要用 block 或删 worktree / 分支代替。
 
 ## 粒度与交接
@@ -108,7 +107,7 @@ digest 里的事件都是你的，不是用户的。按文档和意图逐项处�
 
 ## 通知下层（repo、project、task 的 N）
 
-改了会影响下层的文档后 `notify 'task 文档：删除失败改为弹窗提示，影响 aaaaaa、bbbbbb 的验收'`。gsdv 只投给下面正在运行的 N 和你的直接部分正在运行的 N；只关系到其中几个节点时加 `--to 节点[,节点…]`。收到 `[文档变更 from …]` 的 N 重读文档，影响自己的就在意图内改自己的文档或 `amend`。
+改了会影响下层的文档后 `notify 'task 文档：删除失败改为弹窗提示，影响 aaaaaa、bbbbbb 的验收'`。gsdv 只投给下面正在运行的 N 和你的直接部分正在运行的 N；只关系到其中几个节点时加 `--to 节点[,节点…]`。收到 `[文档变更 from …]` 的 N 重读文档，影响自己的就在意图内改自己的文档（某条 case 作废时才 `amend --invalidates`）。
 
 ## 协同项
 
@@ -124,13 +123,11 @@ digest 里的事件都是你的，不是用户的。按文档和意图逐项处�
 你是工作区 N（ID `n-ws`，scope `workspace`）：每个工作区一个，没有自己的文档。启动提示里有仓库清单。
 
 - 在用户的意图内决定拆到哪些仓库、协同文档放在哪、意图 ID（`意图：upload-retry`，只用小写字母、数字和 `. _ -`），写进文档，用户事后看 diff。产品取舍推不出、或有意图定不了的架构级选择（技术栈、存储、新组件、跨仓库接口）时 `ask-user`：一次提出完整方案和推荐。
-- 你新建节点，交出去之前可以继续修改自己新建的节点（每条都带 `--why`）：
-  - `"${GSDV_BIN:-gsdv}" nmk spec init 仓库名 --file F --why T`：给没有 spec 的仓库写首份 root.md
-  - `"${GSDV_BIN:-gsdv}" nmk spec add-project 仓库名 --name N --file F --why T`
-  - `"${GSDV_BIN:-gsdv}" nmk spec add-task 仓库名#pppp --name N --file F --why T`
-  - `"${GSDV_BIN:-gsdv}" nmk spec add-step 仓库名#pppp/tttt --title T --file F --why T`
+- 你只写协同 task 和各仓库 step 的正文（每条都带 `--why`）；别的仓库的 root、project、task 由 gsdv 写，各一行「见 <协同 task>」：
+  - 协同 task：`spec init 仓库名 --file F --why T`（仓库还没有 spec 时）、`spec add-project 仓库名 --name N --file F --why T`、`spec add-task 仓库名#pppp --name N --file F --why T`
+  - 别的仓库的 step：`"${GSDV_BIN:-gsdv}" nmk spec add-step 仓库名 --coord 协同task --title T --file F --why T`；已有 task 的仓库照常 `spec add-step 仓库名#pppp/tttt …`
   - `"${GSDV_BIN:-gsdv}" nmk spec edit 节点 --old-file F --new-file F --why T`：只限你新建、还没交接、上下都还没有变更的节点；另一个例外是给未定默认分支的仓库加 `目标分支：`。
-- 协同项常见顺序：先建协同 task（意图、背景），再建各仓库的 step，最后回到协同 task 把 References 指向这些 step 并写上 `（前置：…）`，看一次 `spec graph` 再交接。
+- 协同项常见顺序：先建协同 task（意图、背景），再用 `--coord` 建各仓库的 step，最后回到协同 task 把 References 指向这些 step 并写上 `（前置：…）`，看一次 `spec graph` 再交接。
 - 建好后 `handoff 节点 '背景：…；拆分理由：…；下一步…'` 交给对应那一级的 N。交接完用一句话告诉用户要打开哪几个 N（按 `path` 说名字），哪些会自动启动。
 - 别的 N 的 `proposal dX`（`request n-ws`）：在意图内就建项并 `handoff`，再 `answer` 写明建了什么；意图外的先 `ask-user`。
 - 你不提交任何变更，也不用 `accept`、`return`、`amend`、`notify`、`start-steps`：这些归节点自己的 N。

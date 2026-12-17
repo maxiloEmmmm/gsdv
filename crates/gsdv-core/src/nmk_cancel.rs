@@ -56,6 +56,17 @@ pub fn check(state: &NmkState, actor: &str, change_id: &str, reason: &str) -> Re
             change.source_n
         ));
     }
+    check_open(state, change_id, reason)
+}
+
+/// Whether `change_id` can still be cancelled with `reason`, whoever asks: gsdv itself cancels
+/// the changes of a node an N deleted (`spec drop`). Example: c9 open, "用户：store 不做了" ->
+/// Ok; c3 landed -> Err("c3 has already landed …").
+pub fn check_open(state: &NmkState, change_id: &str, reason: &str) -> Result<(), String> {
+    let change = state
+        .changes
+        .get(change_id)
+        .ok_or_else(|| format!("Unknown change {change_id}"))?;
     if reason.trim().is_empty() {
         return Err("cancel needs a REASON (what the user said)".into());
     }

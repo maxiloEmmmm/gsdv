@@ -130,7 +130,7 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
             let case = Case {
                 name: format!("{step}/{id}"),
                 id: id.to_owned(),
-                title: title.to_owned(),
+                title: title.trim().to_owned(),
             };
             if all.insert(id, case).is_some() {
                 bail!("duplicate case ID {id}");
@@ -138,6 +138,46 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
         }
     }
     Ok(all.into_values().collect())
+}
+
+/// The case titles of a step's verification section, `{#id}` dropped, also when a heading has
+/// no ID yet (a document written by hand); an `amend` names its cases from these.
+/// Example: "## [ ]a1b2c3 x\n### 需要验证如下\n#### 导入 case\n#### 实测 重开 case {#op01}\n" with
+/// "a1b2c3" -> ["导入 case", "实测 重开 case"]; another step -> Err.
+pub fn case_titles(text: &str, step: &str) -> Result<Vec<String>> {
+    let body = step_body(text, step).context("step not found")?;
+    let mut verification = false;
+    let mut titles = Vec::new();
+    for line in body.lines() {
+        if closes_cases(line) {
+            verification = line
+                .strip_prefix("### ")
+                .is_some_and(|title| title.trim() == VERIFICATION_TITLE);
+        }
+        if let Some(heading) = line.strip_prefix("#### ").filter(|_| verification) {
+            let heading = heading.trim();
+            let title = heading
+                .strip_suffix('}')
+                .and_then(|rest| rest.rsplit_once(" {#"))
+                .map_or(heading, |(title, _)| title);
+            titles.push(title.trim().to_owned());
+        }
+    }
+    Ok(titles)
+}
+
+/// The case `wanted` names: its title (with or without ` {#id}`), its ID or its full name.
+/// Example: ([marjie/k3f9 "实测 导出 case"], "实测 导出 case") -> Some; "k3f9" -> Some;
+/// "marjie/k3f9" -> Some; "导出" -> None.
+pub fn find_case<'a>(cases: &'a [Case], wanted: &str) -> Option<&'a Case> {
+    let wanted = wanted.trim();
+    let title = wanted
+        .rsplit_once(" {#")
+        .map_or(wanted, |(title, _)| title)
+        .trim();
+    cases.iter().find(|case| {
+        case.title == title || case.name == wanted || case.name.rsplit('/').next() == Some(wanted)
+    })
 }
 
 /// A scoped request to update a committed requirement document.
@@ -176,6 +216,29 @@ pub enum Edit {
         /// Task file body (intro and an optional `## References` tail; no steps).
         body: String,
     },
+    /// gsdv writes one standing fact into the node's `## 测试环境` / `## 约定` ([`nmk_fact`]).
+    ///
+    /// [`nmk_fact`]: super::nmk_fact
+    Fact {
+        /// The fact in the user's words, e.g. "测试机：lab-b".
+        line: String,
+    },
+    /// Delete the node: a step from its task, a task file, a project directory.
+    Drop,
+    /// A step in a repository for a coordination node (workspace N): gsdv writes the root,
+    /// project and task it needs, one line each pointing at the coordination node.
+    Scaffold {
+        /// New step title.
+        title: String,
+        /// New step body.
+        body: String,
+        /// The coordination node every scaffold line points at, e.g. "ledger-core#2w35/tzqw".
+        see: String,
+        /// Project and task name, the coordination node's own, e.g. "reconcile".
+        name: String,
+        /// The coordination node's intent, copied into the task, e.g. Some("core-move").
+        intent: Option<String>,
+    },
 }
 
 impl Edit {
@@ -186,9 +249,11 @@ impl Edit {
                 .lines()
                 .find(|line| !line.trim().is_empty())
                 .unwrap_or("update requirements"),
-            Self::AddStep { title, .. } => title,
+            Self::AddStep { title, .. } | Self::Scaffold { title, .. } => title,
             Self::Init { .. } => "init spec",
             Self::AddProject { name, .. } | Self::AddTask { name, .. } => name,
+            Self::Fact { line } => line,
+            Self::Drop => "drop",
         };
         text.trim()
     }
@@ -200,6 +265,202 @@ impl Edit {
             Self::Init { .. } | Self::AddProject { .. } | Self::AddTask { .. }
         )
     }
+}
+
+/// End of a node's own text in its document, where its standing sections live: a task's
+/// introduction (up to its first step or `## References`), a root file up to its trailing
+/// `## References`. Example: ("引言\n## [ ]a1b2c3 x\n", Task) -> 7.
+pub fn own_end(doc: &str, kind: super::data::WorkflowAgentTargetKind) -> usize {
+    match kind {
+        super::data::WorkflowAgentTargetKind::Task => node_end(doc, 0),
+        _ => references_offset(doc).unwrap_or(doc.len()),
+    }
+}
+
+/// Write one standing fact into a task, project or repository document (see
+/// [`super::nmk_fact::place`]), the line checked like any section text.
+/// Example: a task intro without `## 测试环境` + "测试机：lab-b" -> the section appended to the
+/// intro with "- 测试机：lab-b"; "见 c84" -> Err (ledger ID).
+pub fn put_fact(
+    doc: &str,
+    node: &super::nmk_model::NmkRequirement,
+    line: &str,
+    ledger: &std::collections::BTreeSet<String>,
+    paths: &std::collections::BTreeSet<String>,
+) -> Result<super::nmk_fact::Placed> {
+    if node.kind == super::data::WorkflowAgentTargetKind::Step {
+        bail!("a standing fact belongs to a task, project or repository");
+    }
+    if line.trim().is_empty() || line.contains('\n') {
+        bail!("a fact is one line");
+    }
+    lint(line, ledger, paths, Lint::Section)?;
+    Ok(super::nmk_fact::place(doc, own_end(doc, node.kind), line))
+}
+
+/// Refuse a standing section in text an N writes: only `gsdv nmk fact` writes them.
+/// Example: "## 测试环境\n- lab-a" -> Err; "## 背景" -> Ok.
+fn no_standing(text: &str) -> Result<()> {
+    if super::nmk_fact::has_standing_heading(text) {
+        bail!("{STANDING_REFUSAL}");
+    }
+    Ok(())
+}
+
+/// What an N is told when it writes `## 测试环境` / `## 约定` itself.
+const STANDING_REFUSAL: &str = "`## 测试环境` / `## 约定` 只由 gsdv 写：一条事实一行，用 `gsdv nmk fact \"键：原话\" --scope task|project|repo`，gsdv 写进那一级并立即告诉在做的 K";
+
+/// A new step block appended to a task document: a fresh ID unique in the document and the
+/// repository, case IDs filled in. Example: ("# T\n", "导出", "正文") -> ("# T\n\n## [ ]a1b2c3
+/// 导出\n正文\n", "a1b2c3").
+fn append_step(
+    doc: &str,
+    title: &str,
+    body: &str,
+    ledger: &std::collections::BTreeSet<String>,
+    paths: &std::collections::BTreeSet<String>,
+    repo_steps: &std::collections::BTreeSet<String>,
+) -> Result<(String, String)> {
+    if title.trim().is_empty() || title.lines().count() != 1 {
+        bail!("add-step requires a one-line title");
+    }
+    lint(title, ledger, paths, Lint::Section)?;
+    lint(body, ledger, paths, Lint::Section)?;
+    no_standing(body)?;
+    let step = loop {
+        let candidate = format!("{:06x}", rand::random::<u32>() & 0x00ff_ffff);
+        if !doc.contains(&candidate) && !repo_steps.contains(&candidate) {
+            break candidate;
+        }
+    };
+    let body = assign_cases(body, "", ledger, paths)?;
+    let block = format!("{STEP_OPEN}{step} {}\n{}\n", title.trim(), body.trim_end());
+    // The new step goes before the task's trailing `## References` (or at the end).
+    let next = match references_start(doc) {
+        Some(line) => {
+            let at = line_offset(doc, line);
+            let head = doc[..at].trim_end();
+            let separator = if head.is_empty() { "" } else { "\n\n" };
+            format!("{head}{separator}{block}\n{}", &doc[at..])
+        }
+        None => format!("{}\n\n{block}", doc.trim_end()),
+    };
+    Ok((next, step))
+}
+
+/// The task document without step `step` (its heading and body). Example: ("引言\n\n## [ ]a1b2c3
+/// x\n正文\n## [ ]d4e5f6 y\n", "a1b2c3") -> "引言\n\n## [ ]d4e5f6 y\n".
+pub fn drop_step(doc: &str, step: &str) -> Result<String> {
+    let body = step_body(doc, step).context("step not found")?;
+    let body_start = body.as_ptr() as usize - doc.as_ptr() as usize;
+    let body_end = body_start + body.len();
+    let header_start = doc[..body_start]
+        .trim_end_matches('\n')
+        .rfind('\n')
+        .map_or(0, |at| at + 1);
+    let head = doc[..header_start].trim_end();
+    let rest = &doc[body_end..];
+    Ok(match (head.is_empty(), rest.is_empty()) {
+        (_, true) => format!("{head}\n"),
+        (true, false) => rest.to_owned(),
+        (false, false) => format!("{head}\n\n{rest}"),
+    })
+}
+
+/// The files a [`Edit::Scaffold`] writes over spec tree `paths`, and the new step's ID: the
+/// repository's root file when it has none, the project and task named `name` when missing
+/// (one line `见 <see>。` each, the task also `意图：`), and the step appended to that task.
+/// `read` gives the current text of an existing task file. Example: an empty tree, see
+/// "core#2w35/tzqw", name "reconcile" -> [root.md "见 core#2w35/tzqw。", ps/xxxx.reconcile/root.md,
+/// ps/xxxx.reconcile/yyyy.task-reconcile.md with the step], "a1b2c3".
+#[allow(clippy::too_many_arguments)]
+pub fn scaffold(
+    edit: &Edit,
+    paths: &std::collections::BTreeSet<String>,
+    ledger: &std::collections::BTreeSet<String>,
+    repo_steps: &std::collections::BTreeSet<String>,
+    task_text: impl Fn(&str) -> Option<String>,
+) -> Result<(SpecFiles, String)> {
+    use super::workflow::{GSDV_SPEC_DIR, WORKFLOW_PROJECTS_DIR, is_repo_root_path};
+    let Edit::Scaffold {
+        title,
+        body,
+        see,
+        name,
+        intent,
+    } = edit
+    else {
+        bail!("not a scaffold edit");
+    };
+    let line = format!("见 {see}。\n");
+    let spec = format!("{GSDV_SPEC_DIR}/");
+    let mut files = SpecFiles::new();
+    let rooted = paths.iter().any(|path| {
+        path.strip_prefix(&spec).is_some_and(|rest| {
+            !rest.contains('/')
+                && (rest == "root.md" || is_repo_root_path(std::path::Path::new(rest)))
+        })
+    });
+    if !rooted {
+        let (root, _) = create(&Edit::Init { body: line.clone() }, None, ledger, paths)?;
+        files.extend(root);
+    }
+    // The project named `name`, reused when it is there.
+    let projects = format!("{spec}{WORKFLOW_PROJECTS_DIR}/");
+    let project = paths
+        .iter()
+        .filter_map(|path| path.strip_prefix(&projects)?.strip_suffix("/root.md"))
+        .find(|dir| !dir.contains('/') && dir.split_once('.').map(|(_, key)| key) == Some(name))
+        .map(|dir| format!("{projects}{dir}/root.md"));
+    let project = match project {
+        Some(root) => root,
+        None => {
+            let add = Edit::AddProject {
+                name: name.clone(),
+                body: line.clone(),
+            };
+            let (created, _) = create(&add, None, ledger, paths)?;
+            let root = created[0].0.clone();
+            files.extend(created);
+            root
+        }
+    };
+    let dir = project.trim_end_matches("root.md");
+    let task = paths
+        .iter()
+        .filter_map(|path| path.strip_prefix(dir).map(|rest| (path, rest)))
+        .find(|(_, rest)| {
+            !rest.contains('/')
+                && rest
+                    .split_once('.')
+                    .is_some_and(|(_, file)| file == format!("task-{name}.md"))
+        })
+        .map(|(path, _)| path.clone());
+    let (task, text) = match task {
+        Some(path) => {
+            let text = task_text(&path).context("read the scaffold task")?;
+            (path, text)
+        }
+        None => {
+            let intent = intent
+                .as_ref()
+                .map(|intent| format!("意图：{intent}\n"))
+                .unwrap_or_default();
+            let add = Edit::AddTask {
+                name: name.clone(),
+                body: format!("{line}{intent}"),
+            };
+            let (created, _) = create(&add, Some(std::path::Path::new(&project)), ledger, paths)?;
+            created
+                .into_iter()
+                .next()
+                .map(|(path, bytes)| (path, String::from_utf8_lossy(&bytes).into_owned()))
+                .context("no task file")?
+        }
+    };
+    let (text, step) = append_step(&text, title, body, ledger, paths, repo_steps)?;
+    files.push((task, text.into_bytes()));
+    Ok((files, step))
 }
 
 /// The heading line of a task's trailing reference list.
@@ -254,6 +515,7 @@ pub fn create(
                 bail!("this repository already has a spec root; edit it through its N");
             }
             lint(body, ledger, paths, Lint::Document)?;
+            no_standing(body)?;
             let root = new_workflow_root_file();
             let id = root.trim_end_matches(".root.md").to_owned();
             Ok((
@@ -271,6 +533,7 @@ pub fn create(
                 .collect::<Vec<_>>();
             let dir = new_workflow_project_dir(&existing, name).map_err(anyhow::Error::msg)?;
             lint(body, ledger, paths, Lint::Document)?;
+            no_standing(body)?;
             let id = dir.split('.').next().unwrap_or_default().to_owned();
             Ok((
                 vec![(
@@ -295,13 +558,18 @@ pub fn create(
             let file = new_workflow_task_file(&existing, name).map_err(anyhow::Error::msg)?;
             // A task body has no steps yet: step IDs are generated by add-step.
             lint(body, ledger, paths, Lint::Document)?;
+            no_standing(body)?;
             let id = file.split('.').next().unwrap_or_default().to_owned();
             Ok((
                 vec![(format!("{prefix}{file}"), body.clone().into_bytes())],
                 id,
             ))
         }
-        Edit::Replace { .. } | Edit::AddStep { .. } => bail!("not a create edit"),
+        Edit::Replace { .. }
+        | Edit::AddStep { .. }
+        | Edit::Fact { .. }
+        | Edit::Drop
+        | Edit::Scaffold { .. } => bail!("not a create edit"),
     }
 }
 
@@ -319,155 +587,163 @@ pub fn edit(
 ) -> Result<(String, String, bool)> {
     use super::data::WorkflowAgentTargetKind::{Step, Task};
     let id = node.id.rsplit('-').next().unwrap_or(&node.id);
-    let free = |candidate: &str| !doc.contains(candidate) && !repo_steps.contains(candidate);
     match change {
         Edit::AddStep { title, body } => {
-            if node.kind != Task || title.trim().is_empty() || title.lines().count() != 1 {
+            if node.kind != Task {
                 bail!("add-step requires a task and a one-line title");
             }
-            lint(title, ledger, paths, Lint::Section)?;
-            lint(body, ledger, paths, Lint::Section)?;
-            let step = loop {
-                let candidate = format!("{:06x}", rand::random::<u32>() & 0x00ff_ffff);
-                if free(&candidate) {
-                    break candidate;
-                }
-            };
-            let body = assign_cases(body, "", ledger, paths)?;
-            let block = format!("{STEP_OPEN}{step} {}\n{}\n", title.trim(), body.trim_end());
-            // The new step goes before the task's trailing `## References` (or at the end).
-            let next = match references_start(doc) {
-                Some(line) => {
-                    let at = line_offset(doc, line);
-                    let head = doc[..at].trim_end();
-                    let separator = if head.is_empty() { "" } else { "\n\n" };
-                    format!("{head}{separator}{block}\n{}", &doc[at..])
-                }
-                None => format!("{}\n\n{block}", doc.trim_end()),
-            };
+            let (next, step) = append_step(doc, title, body, ledger, paths, repo_steps)?;
             Ok((next, step, false))
         }
-        Edit::Init { .. } | Edit::AddProject { .. } | Edit::AddTask { .. } => {
-            bail!("this edit creates files; it does not change one document")
+        Edit::Drop if node.kind == Step => Ok((drop_step(doc, id)?, id.to_owned(), false)),
+        Edit::Fact { line } => Ok((
+            put_fact(doc, node, line, ledger, paths)?.text,
+            id.to_owned(),
+            false,
+        )),
+        Edit::Init { .. }
+        | Edit::AddProject { .. }
+        | Edit::AddTask { .. }
+        | Edit::Drop
+        | Edit::Scaffold { .. } => {
+            bail!("this edit writes files; it does not change one document")
         }
         Edit::Replace { old, new } => {
-            // A step N renames its own step (O-36): the fragment starts with the heading line.
-            if node.kind == Step && old.starts_with(STEP_MARK) {
-                return rename_step(doc, id, old, new, ledger, paths);
+            let (next, id, unticked) = replace(doc, node, id, old, new, ledger, paths)?;
+            // Standing facts have one writer, gsdv (`gsdv nmk fact`).
+            if super::nmk_fact::standing_lines(doc) != super::nmk_fact::standing_lines(&next) {
+                bail!("{STANDING_REFUSAL}");
             }
-            if old.is_empty() {
-                if doc.is_empty() && node.kind == super::data::WorkflowAgentTargetKind::Repo {
-                    lint(new, ledger, paths, Lint::Document)?;
-                    return Ok((new.clone(), id.to_owned(), false));
-                }
-                // A task without a reference list gets one appended at the end of its file.
-                if node.kind == Task
-                    && references_start(doc).is_none()
-                    && new.lines().next().map(str::trim_end)
-                        == Some(super::spec_refs::DOC_REFERENCES)
-                {
-                    let (_, entries) = new.split_once('\n').unwrap_or((new, ""));
-                    lint(entries, ledger, paths, Lint::Section)?;
-                    let next = format!("{}\n\n{}\n", doc.trim_end(), new.trim_end());
-                    return Ok((next, id.to_owned(), false));
-                }
-                bail!("the old fragment must contain text");
-            }
-            // A task owns its introduction and its trailing `## References`, a step its body; only
-            // step headings and that `## References` bound them (design 0.1, see `node_end`).
-            let candidates = match node.kind {
-                Step => vec![step_body(doc, id).context("step not found")?],
-                Task => task_text(doc),
-                _ => vec![doc],
-            };
-            let found = candidates
-                .iter()
-                .map(|scope| scope.match_indices(old.as_str()).count())
-                .sum::<usize>();
-            if found != 1 {
-                // A node boundary is never inside a node's text: say which one instead of a bare
-                // count (O-36). Plain headings like `## 验收范围` are text and get no hint.
-                if found == 0
-                    && old
-                        .lines()
-                        .any(|line| line.trim_start().starts_with(STEP_MARK))
-                {
-                    bail!(
-                        "fragment appears 0 times in this node: step 标题行（`## [ ]<id> 标题`）是节点边界，不属于本节点的正文。正确写法：old 与 new 都去掉 step 标题行，只写正文片段（普通标题如 `## 验收范围` 属于所在节点，可以带上）；step 的标题由那个 step 的 N 改，old 与 new 的第一行都是完整的标题行"
-                    );
-                }
-                let references = old
-                    .lines()
-                    .skip(usize::from(node.kind == Task))
-                    .any(|line| line.trim_end() == DOC_REFERENCES);
-                if found == 0 && references {
-                    bail!(
-                        "fragment appears 0 times in this node: `{DOC_REFERENCES}` 是 task 文件尾引用列表的标题行，只归 task 的 N：片段要么 old 与 new 都以它开头，要么都不带（只改引用条目）"
-                    );
-                }
-                bail!("fragment appears {found} times in this node; expected exactly once");
-            }
-            let scope = candidates
-                .into_iter()
-                .find(|scope| scope.contains(old.as_str()))
-                .expect("exactly one match");
-            let matches = scope.match_indices(old).collect::<Vec<_>>();
-            let at = matches[0].0;
-            // A new node boundary in a step or task would cut the node short. A task fragment may
-            // keep its `## References` heading on both sides (O-28): it stays the first line of
-            // the trailing list, only the entries below it change.
-            let rules = match node.kind {
-                Step | Task => Lint::Section,
-                _ => Lint::Document,
-            };
-            let heading =
-                |text: &str| text.lines().next().map(str::trim_end) == Some(DOC_REFERENCES);
-            let mut checked = new.as_str();
-            if node.kind == Task && (heading(old) || heading(new)) {
-                if heading(old) != heading(new) {
-                    bail!(
-                        "task 的 `{DOC_REFERENCES}` 标题行要么 old 与 new 都以它开头，要么都不带（只替换引用条目）"
-                    );
-                }
-                checked = new.split_once('\n').map_or("", |(_, rest)| rest);
-            }
-            lint(checked, ledger, paths, rules)?;
-            let replaced = format!("{}{}{}", &scope[..at], new, &scope[at + old.len()..]);
-            let replacement = if node.kind == Step {
-                assign_cases(&replaced, scope, ledger, paths)?
-            } else {
-                replaced
-            };
-            let scope_start = scope.as_ptr() as usize - doc.as_ptr() as usize;
-            let mut next = format!(
-                "{}{}{}",
-                &doc[..scope_start],
-                replacement,
-                &doc[scope_start + scope.len()..]
-            );
-            if matches!(node.kind, Step | Task) && !same_boundaries(doc, &next) {
-                bail!(
-                    "the edit would remove or create a node boundary (a step heading or the task's `{DOC_REFERENCES}`): keep the line break before the next heading"
-                );
-            }
-            let changed_cases =
-                node.kind == Step && verification_body(scope) != verification_body(&replacement);
-            let mut unticked = false;
-            if changed_cases {
-                let header_start = doc[..scope_start]
-                    .trim_end_matches('\n')
-                    .rfind('\n')
-                    .map_or(0, |at| at + 1);
-                unticked = STEP_DONE
-                    .iter()
-                    .any(|mark| doc[header_start..scope_start].starts_with(mark));
-                if unticked {
-                    next.replace_range(header_start + 4..header_start + 5, " ");
-                }
-            }
-            Ok((next, id.to_owned(), unticked))
+            Ok((next, id, unticked))
         }
     }
+}
+
+/// A Replace of [`edit`] on node `id`: the fragment found once in the node's own text, checked
+/// and swapped. Example: step `marjie` replaces one sentence of its body.
+fn replace(
+    doc: &str,
+    node: &super::nmk_model::NmkRequirement,
+    id: &str,
+    old: &str,
+    new: &str,
+    ledger: &std::collections::BTreeSet<String>,
+    paths: &std::collections::BTreeSet<String>,
+) -> Result<(String, String, bool)> {
+    use super::data::WorkflowAgentTargetKind::{Step, Task};
+    // A step N renames its own step (O-36): the fragment starts with the heading line.
+    if node.kind == Step && old.starts_with(STEP_MARK) {
+        return rename_step(doc, id, old, new, ledger, paths);
+    }
+    if old.is_empty() {
+        if doc.is_empty() && node.kind == super::data::WorkflowAgentTargetKind::Repo {
+            lint(new, ledger, paths, Lint::Document)?;
+            return Ok((new.to_owned(), id.to_owned(), false));
+        }
+        // A task without a reference list gets one appended at the end of its file.
+        if node.kind == Task
+            && references_start(doc).is_none()
+            && new.lines().next().map(str::trim_end) == Some(super::spec_refs::DOC_REFERENCES)
+        {
+            let (_, entries) = new.split_once('\n').unwrap_or((new, ""));
+            lint(entries, ledger, paths, Lint::Section)?;
+            let next = format!("{}\n\n{}\n", doc.trim_end(), new.trim_end());
+            return Ok((next, id.to_owned(), false));
+        }
+        bail!("the old fragment must contain text");
+    }
+    // A task owns its introduction and its trailing `## References`, a step its body; only
+    // step headings and that `## References` bound them (design 0.1, see `node_end`).
+    let candidates = match node.kind {
+        Step => vec![step_body(doc, id).context("step not found")?],
+        Task => task_text(doc),
+        _ => vec![doc],
+    };
+    let found = candidates
+        .iter()
+        .map(|scope| scope.match_indices(old).count())
+        .sum::<usize>();
+    if found != 1 {
+        // A node boundary is never inside a node's text: say which one instead of a bare
+        // count (O-36). Plain headings like `## 验收范围` are text and get no hint.
+        if found == 0
+            && old
+                .lines()
+                .any(|line| line.trim_start().starts_with(STEP_MARK))
+        {
+            bail!(
+                "fragment appears 0 times in this node: step 标题行（`## [ ]<id> 标题`）是节点边界，不属于本节点的正文。正确写法：old 与 new 都去掉 step 标题行，只写正文片段（普通标题如 `## 验收范围` 属于所在节点，可以带上）；step 的标题由那个 step 的 N 改，old 与 new 的第一行都是完整的标题行"
+            );
+        }
+        let references = old
+            .lines()
+            .skip(usize::from(node.kind == Task))
+            .any(|line| line.trim_end() == DOC_REFERENCES);
+        if found == 0 && references {
+            bail!(
+                "fragment appears 0 times in this node: `{DOC_REFERENCES}` 是 task 文件尾引用列表的标题行，只归 task 的 N：片段要么 old 与 new 都以它开头，要么都不带（只改引用条目）"
+            );
+        }
+        bail!("fragment appears {found} times in this node; expected exactly once");
+    }
+    let scope = candidates
+        .into_iter()
+        .find(|scope| scope.contains(old))
+        .expect("exactly one match");
+    let matches = scope.match_indices(old).collect::<Vec<_>>();
+    let at = matches[0].0;
+    // A new node boundary in a step or task would cut the node short. A task fragment may
+    // keep its `## References` heading on both sides (O-28): it stays the first line of
+    // the trailing list, only the entries below it change.
+    let rules = match node.kind {
+        Step | Task => Lint::Section,
+        _ => Lint::Document,
+    };
+    let heading = |text: &str| text.lines().next().map(str::trim_end) == Some(DOC_REFERENCES);
+    let mut checked = new;
+    if node.kind == Task && (heading(old) || heading(new)) {
+        if heading(old) != heading(new) {
+            bail!(
+                "task 的 `{DOC_REFERENCES}` 标题行要么 old 与 new 都以它开头，要么都不带（只替换引用条目）"
+            );
+        }
+        checked = new.split_once('\n').map_or("", |(_, rest)| rest);
+    }
+    lint(checked, ledger, paths, rules)?;
+    let replaced = format!("{}{}{}", &scope[..at], new, &scope[at + old.len()..]);
+    let replacement = if node.kind == Step {
+        assign_cases(&replaced, scope, ledger, paths)?
+    } else {
+        replaced
+    };
+    let scope_start = scope.as_ptr() as usize - doc.as_ptr() as usize;
+    let mut next = format!(
+        "{}{}{}",
+        &doc[..scope_start],
+        replacement,
+        &doc[scope_start + scope.len()..]
+    );
+    if matches!(node.kind, Step | Task) && !same_boundaries(doc, &next) {
+        bail!(
+            "the edit would remove or create a node boundary (a step heading or the task's `{DOC_REFERENCES}`): keep the line break before the next heading"
+        );
+    }
+    let changed_cases =
+        node.kind == Step && verification_body(scope) != verification_body(&replacement);
+    let mut unticked = false;
+    if changed_cases {
+        let header_start = doc[..scope_start]
+            .trim_end_matches('\n')
+            .rfind('\n')
+            .map_or(0, |at| at + 1);
+        unticked = STEP_DONE
+            .iter()
+            .any(|mark| doc[header_start..scope_start].starts_with(mark));
+        if unticked {
+            next.replace_range(header_start + 4..header_start + 5, " ");
+        }
+    }
+    Ok((next, id.to_owned(), unticked))
 }
 
 /// Replace a fragment of a step that starts with the step's heading line: the step N changes

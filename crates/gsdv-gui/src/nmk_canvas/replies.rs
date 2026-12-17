@@ -191,7 +191,11 @@ pub(super) fn reply_area(
                 let rows = gsdv_core::nmk_replies::FEED_ROWS;
                 for change in state.doc_changes_newest().take(rows) {
                     let age = gsdv_core::nmk_replies::ago_text(view.language, change.at, now);
-                    let line = format!("{} · {age}", change.line());
+                    // What the commit wrote against what the user said (display only).
+                    let line = match change.growth_text() {
+                        Some(growth) => format!("{} · {growth} · {age}", change.line()),
+                        None => format!("{} · {age}", change.line()),
+                    };
                     let text = if change.read {
                         egui::RichText::new(line).weak()
                     } else {

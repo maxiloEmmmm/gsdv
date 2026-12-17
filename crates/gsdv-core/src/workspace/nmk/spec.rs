@@ -53,9 +53,12 @@ pub struct Job {
     facts: SpecFacts,
     /// Requested document operation.
     edit: nmk_spec::Edit,
-    /// Changes of the edited node (or below it) in development on a plan's spec snapshot,
-    /// told to N with the commit: the edit does not reach their K, an amend does (O-54).
+    /// Changes of the edited node (or below it) in development, told to N with the commit:
+    /// when their K reads the edit, and when an amend is due instead.
     in_development: Option<String>,
+    /// Open changes on a dropped node (or below it), cancelled once the drop committed, e.g.
+    /// ["c9"].
+    drops: Vec<String>,
     /// Frontend requests: reload the tree after a commit, rescan on an unknown repository.
     present: Arc<dyn Fn(Presentation) + Send + Sync>,
     /// The N's `--why` for the document change feed, checked; None for a plain agent.
@@ -81,6 +84,11 @@ pub struct SpecCommitted {
     reply: tokio::sync::oneshot::Sender<Reply>,
     /// The N's row for the document change feed; None for a plain agent.
     row: Option<crate::nmk_doc_change::NewDocChange>,
+    /// A fact written into a node, as (its N ID, the fact): the Ks working below it are told at
+    /// once, e.g. ("n-shop-p1x2-t3k4", "测试机：lab-b").
+    fact: Option<(String, String)>,
+    /// Open changes of the dropped node, cancelled now.
+    drops: Vec<String>,
 }
 
 /// A held reply of a spec edit: sent once the installed load has the commit (and shows the new
@@ -238,12 +246,17 @@ enum Composed {
         /// The edited node's ID.
         node: String,
     },
-    /// New files of a creating edit (Init / AddProject / AddTask).
+    /// Files a creating edit writes (Init / AddProject / AddTask / Scaffold) or a drop removes.
     Files {
-        /// (repository-relative path, bytes) of each new file.
+        /// (repository-relative path, bytes) of each new or rewritten file.
         files: nmk_spec::SpecFiles,
+        /// Repository-relative files the edit deletes, e.g. a dropped task file.
+        removed: Vec<String>,
         /// The new node's ID.
         node: String,
+        /// Graph IDs below the repository prefix of every node a scaffold made, the step last,
+        /// e.g. ["", "pppp", "pppp/tttt", "pppp/tttt/ssssss"] ("" is the repository itself).
+        created: Vec<String>,
         /// Commit message.
         message: String,
     },
@@ -257,9 +270,39 @@ enum Composed {
         node: String,
         /// The edit unticked the step's checkbox (its cases changed).
         unticked: bool,
+        /// A fact's old line with the same key, e.g. Some("测试机：lab-a").
+        replaced: Option<String>,
+        /// The lines a fact left in its section when it replaced none, e.g. ["测试机：lab-a"].
+        kept: Vec<String>,
         /// Commit message.
         message: String,
     },
+}
+
+/// Text of `path` at `commit`, "" when it is not there, e.g. a file a scaffold creates.
+async fn blob(repo: &Path, commit: &str, path: &str) -> String {
+    nmk_git::git_raw(repo, &["show", &format!("{commit}:{path}")], &[])
+        .await
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
+}
+
+/// What a commit did to the documents: characters added (whitespace not counted) and step
+/// headings added, over (old text, new text) pairs. Example: [("", "## [ ]a1b2c3 x\n正文")] ->
+/// (13, 1).
+fn growth(pairs: &[(String, String)]) -> (i64, i64) {
+    use crate::nmk_doc_change::chars;
+    let steps = |text: &str| {
+        text.lines()
+            .filter(|line| crate::workflow::is_step_heading(line))
+            .count() as i64
+    };
+    pairs.iter().fold((0, 0), |(added, stepped), (old, new)| {
+        (
+            added + chars(new) - chars(old),
+            stepped + steps(new) - steps(old),
+        )
+    })
 }
 
 /// The head of the job's spec branch, e.g. "3f2a…"; an error names a branch with no commit.
@@ -277,7 +320,7 @@ async fn spec_head(job: &Job) -> anyhow::Result<String> {
 
 /// Apply the job's edit to spec branch commit `old` in memory, with every check a commit
 /// makes. Example: a Replace whose old text is not in the document -> Err; AddTask -> Files
-/// with the new task file.
+/// with the new task file; Drop of a task -> Files removing it.
 async fn compose(job: &Job, old: &str) -> anyhow::Result<Composed> {
     let paths = tree_paths(&job.repo, old).await?;
     if job.edit.creates() {
@@ -303,7 +346,33 @@ async fn compose(job: &Job, old: &str) -> anyhow::Result<Composed> {
         );
         return Ok(Composed::Files {
             files,
+            removed: Vec::new(),
             node,
+            created: Vec::new(),
+            message,
+        });
+    }
+    if let nmk_spec::Edit::Scaffold { name, title, .. } = &job.edit {
+        // An existing scaffold task (an earlier step for the same coordination node) is read here.
+        let suffix = format!(".task-{name}.md");
+        let mut tasks = BTreeMap::new();
+        for path in paths.iter().filter(|path| path.ends_with(&suffix)) {
+            tasks.insert(path.clone(), blob(&job.repo, old, path).await);
+        }
+        let (files, step) =
+            nmk_spec::scaffold(&job.edit, &paths, &job.ids, &job.repo_steps, |path| {
+                tasks.get(path).cloned()
+            })?;
+        let created = scaffold_ids(&files, &paths, &step);
+        let message = format!(
+            "spec({step}): {}",
+            title.trim().chars().take(100).collect::<String>()
+        );
+        return Ok(Composed::Files {
+            files,
+            removed: Vec::new(),
+            node: step,
+            created,
             message,
         });
     }
@@ -315,10 +384,56 @@ async fn compose(job: &Job, old: &str) -> anyhow::Result<Composed> {
     let document_arg = document
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("document path is not UTF-8"))?;
+    let id = target
+        .id
+        .rsplit('-')
+        .next()
+        .unwrap_or(&target.id)
+        .to_owned();
+    // A task or project goes with its files; a step is cut out of its task below.
+    if matches!(job.edit, nmk_spec::Edit::Drop)
+        && target.kind != data::WorkflowAgentTargetKind::Step
+    {
+        let removed: Vec<String> = match target.kind {
+            data::WorkflowAgentTargetKind::Task => vec![document_arg.to_owned()],
+            _ => {
+                let dir = document
+                    .parent()
+                    .and_then(Path::to_str)
+                    .map(|dir| format!("{dir}/"))
+                    .unwrap_or_default();
+                paths
+                    .iter()
+                    .filter(|path| path.starts_with(&dir))
+                    .cloned()
+                    .collect()
+            }
+        };
+        if removed.is_empty() {
+            anyhow::bail!("{} is not on the spec branch", target.spec_id);
+        }
+        return Ok(Composed::Files {
+            files: Vec::new(),
+            removed,
+            message: format!("spec({id}): drop {}", target.label.trim()),
+            node: id,
+            created: Vec::new(),
+        });
+    }
     let raw = nmk_git::git_raw(&job.repo, &["show", &format!("{old}:{document_arg}")], &[]).await?;
     let text = String::from_utf8(raw)?;
-    let (next, node, unticked) =
-        nmk_spec::edit(&text, target, &job.edit, &job.ids, &paths, &job.repo_steps)?;
+    let (next, node, unticked, replaced, kept) = match &job.edit {
+        nmk_spec::Edit::Fact { line } => {
+            let placed = nmk_spec::put_fact(&text, target, line, &job.ids, &paths)?;
+            let kept = crate::nmk_fact::kept(&text, nmk_spec::own_end(&text, target.kind), line);
+            (placed.text, id, false, placed.replaced, kept)
+        }
+        edit => {
+            let (next, node, unticked) =
+                nmk_spec::edit(&text, target, edit, &job.ids, &paths, &job.repo_steps)?;
+            (next, node, unticked, None, Vec::new())
+        }
+    };
     if next == text {
         return Ok(Composed::Unchanged { node });
     }
@@ -342,36 +457,92 @@ async fn compose(job: &Job, old: &str) -> anyhow::Result<Composed> {
         text: next,
         node,
         unticked,
+        replaced,
+        kept,
         message,
     })
 }
 
-/// Update one document (or create files) on the repository's spec branch, e.g. return the
-/// commit and the generated step ID. The repository directory may be on any branch.
+/// Graph IDs (below the repository prefix) of the nodes a scaffold's `files` create that the
+/// tree `paths` did not have, the step last. Example: a new root, project p1x2 and task t3k4 ->
+/// ["", "p1x2", "p1x2/t3k4", "p1x2/t3k4/a1b2c3"]; the project and task already there ->
+/// ["p1x2/t3k4/a1b2c3"].
+fn scaffold_ids(files: &nmk_spec::SpecFiles, paths: &BTreeSet<String>, step: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut task = String::new();
+    for (path, _) in files {
+        let parts: Vec<&str> = path.split('/').collect();
+        // gsdv-spec/<root>.root.md | gsdv-spec/ps/<pppp.name>/root.md | …/<tttt.task-name>.md
+        let id = match parts.as_slice() {
+            [_, _root] => String::new(),
+            [_, _, project, "root.md"] => project.split('.').next().unwrap_or_default().to_owned(),
+            [_, _, project, file] => {
+                let project = project.split('.').next().unwrap_or_default();
+                task = format!("{project}/{}", file.split('.').next().unwrap_or_default());
+                task.clone()
+            }
+            _ => continue,
+        };
+        if !paths.contains(path) {
+            ids.push(id);
+        }
+    }
+    ids.push(format!("{task}/{step}"));
+    ids
+}
+
+/// Update one document (or write and remove files) on the repository's spec branch, e.g. return
+/// the commit and the generated step ID, and what the commit added (`growth`). The repository
+/// directory may be on any branch.
 async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
     for _ in 0..4 {
         let old = spec_head(&job).await?;
-        let (new, node, unticked, created) = match compose(&job, &old).await? {
+        let composed = compose(&job, &old).await?;
+        let (new, node, unticked, touched, pairs, created, (replaced, kept)) = match composed {
             Composed::Unchanged { node } => return Ok(json!({"node": node, "changed": false})),
             Composed::Files {
                 files,
+                removed,
                 node,
+                created,
                 message,
             } => {
-                let created = files
+                let mut pairs = Vec::new();
+                for (path, text) in &files {
+                    let text = String::from_utf8_lossy(text).into_owned();
+                    pairs.push((blob(&job.repo, &old, path).await, text));
+                }
+                for path in &removed {
+                    pairs.push((blob(&job.repo, &old, path).await, String::new()));
+                }
+                let touched = files
                     .iter()
                     .map(|(path, _)| path.clone())
+                    .chain(removed.iter().cloned())
                     .collect::<Vec<_>>();
-                let new = spec_source::commit_files(&job.repo, &old, &files, &message).await?;
-                (new, node, false, created)
+                let new =
+                    spec_source::commit_files(&job.repo, &old, &files, &removed, &message).await?;
+                (
+                    new,
+                    node,
+                    false,
+                    touched,
+                    pairs,
+                    created,
+                    (None, Vec::new()),
+                )
             }
             Composed::Document {
                 document,
                 text,
                 node,
                 unticked,
+                replaced,
+                kept,
                 message,
             } => {
+                let path = document.display().to_string();
+                let pairs = vec![(blob(&job.repo, &old, &path).await, text.clone())];
                 let new = nmk_trunk::commit_document(
                     &job.repo,
                     &old,
@@ -380,7 +551,15 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
                     &message,
                 )
                 .await?;
-                (new, node, unticked, vec![document.display().to_string()])
+                (
+                    new,
+                    node,
+                    unticked,
+                    vec![path],
+                    pairs,
+                    Vec::new(),
+                    (replaced, kept),
+                )
             }
         };
         match nmk_trunk::advance(&job.repo, &job.branch, &old, &new).await? {
@@ -393,12 +572,35 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
                     log::warn!("spec checkout sync after {new} failed: {error:#}");
                 }
                 (job.present)(Presentation::Refresh(job.workspace.clone()));
+                let (added, steps) = growth(&pairs);
                 let mut reply = json!({
                     "node": node, "commit": new, "unticked": unticked,
-                    "repo": job.repo_name, "repo_rel": job.rel, "branch": job.branch, "paths": created,
+                    "repo": job.repo_name, "repo_rel": job.rel, "branch": job.branch, "paths": touched,
+                    "growth": {"added": added, "steps": steps},
                 });
                 if let Some(spec_id) = created_spec_id(&job, &node) {
                     reply["spec_id"] = json!(spec_id);
+                }
+                if !created.is_empty() {
+                    let ids: Vec<String> = created
+                        .iter()
+                        .map(|id| match id.as_str() {
+                            "" => job.prefix.clone(),
+                            id => format!("{}#{id}", job.prefix),
+                        })
+                        .collect();
+                    reply["spec_id"] = json!(ids.last());
+                    reply["created"] = json!(ids);
+                }
+                if let Some(old_line) = replaced {
+                    reply["replaces"] = json!(old_line);
+                } else if !kept.is_empty() {
+                    // Nothing superseded: show what stays, so a line meant to replace one names
+                    // its key.
+                    reply["kept"] = json!(kept);
+                    reply["hint"] = json!(
+                        "没有取代任何一行：这一段还有上面这些行。要取代其中一行，fact 用它冒号前的同样文字，例如 `测试机：lab-b`"
+                    );
                 }
                 if let Some(note) = &job.in_development {
                     reply["note"] = json!(note);
@@ -481,7 +683,11 @@ impl WorkspaceRuntime {
     /// A node named by a spec command: its N ID, `仓库名`, `仓库名#pppp`, `仓库名#pppp/tttt` or a
     /// step reference. An unknown repository asks the frontend for one rescan (design 2.1).
     /// Example: "zettos-task#a1b2/c3d4" -> that task's requirement.
-    fn nmk_spec_target(&self, index: usize, text: &str) -> Result<NmkRequirement, String> {
+    pub(super) fn nmk_spec_target(
+        &self,
+        index: usize,
+        text: &str,
+    ) -> Result<NmkRequirement, String> {
         let nodes = self.nmk_requirements(index);
         if let Some(node) = nodes.iter().find(|node| node.id == text) {
             return Ok(node.clone());
@@ -528,109 +734,149 @@ impl WorkspaceRuntime {
     ) -> Result<Job, String> {
         use data::WorkflowAgentTargetKind::{Project, Repo, Step, Task};
         use nmk_spec::Edit;
+        let mut edit = edit;
         let why = match actor {
             SpecActor::Node(_) => Some(crate::nmk_doc_change::check_why(why)?),
             SpecActor::Agent => None,
         };
         let facts = self.nmk_facts(index);
+        // A fact, a drop and a scaffold name their node their own way; gsdv decides who may.
+        let mut drops = Vec::new();
+        let special = match (actor, &edit) {
+            (SpecActor::Node(id), Edit::Fact { .. }) => {
+                Some(self.nmk_fact_target(index, id, target)?)
+            }
+            (SpecActor::Node(id), Edit::Drop) => {
+                let (node, changes) = self.nmk_drop_target(index, id, target)?;
+                drops = changes;
+                Some(node)
+            }
+            (SpecActor::Node(id), Edit::Scaffold { .. }) => {
+                edit = self.nmk_scaffold_edit(index, id, edit)?;
+                None
+            }
+            (SpecActor::Agent, Edit::Fact { .. } | Edit::Drop | Edit::Scaffold { .. }) => {
+                return Err("an agent may only add steps".into());
+            }
+            _ => None,
+        };
         // (node, repository relative path)
-        let (node, rel): (Option<NmkRequirement>, PathBuf) = match actor {
-            SpecActor::Node(id) if id == WORKSPACE_N => match &edit {
-                Edit::Replace { new, .. } => {
-                    let node = self.nmk_spec_target(index, target)?;
-                    // One exception to "only create": a repository with no default branch yet
-                    // gets its first `目标分支：` declaration (otherwise nothing can be written
-                    // there, by any N), e.g. seven local-only repositories at once.
-                    let bootstrap = node.kind == Repo
-                        && self.nmk_spec_branch(index, &node.repo).is_err()
-                        && declared_branch(new).is_some();
-                    // G14=b: a node it created, not handed off and without any change yet.
-                    let owned = self.slots[index].data.nmk.ws_owns(&node.spec_id);
-                    if !bootstrap && !owned {
+        let (node, rel): (Option<NmkRequirement>, PathBuf) = match (special, actor) {
+            (Some(node), _) => {
+                let rel = node.repo.clone();
+                (Some(node), rel)
+            }
+            (None, _) if matches!(edit, Edit::Scaffold { .. }) => {
+                let repo = facts
+                    .repos
+                    .by_name(target)
+                    .map_err(|error| error.to_string())?;
+                (None, repo.rel.clone())
+            }
+            (None, actor) => match actor {
+                SpecActor::Node(id) if id == WORKSPACE_N => match &edit {
+                    Edit::Replace { new, .. } => {
+                        let node = self.nmk_spec_target(index, target)?;
+                        // One exception to "only create": a repository with no default branch yet
+                        // gets its first `目标分支：` declaration (otherwise nothing can be written
+                        // there, by any N), e.g. seven local-only repositories at once.
+                        let bootstrap = node.kind == Repo
+                            && self.nmk_spec_branch(index, &node.repo).is_err()
+                            && declared_branch(new).is_some();
+                        // G14=b: a node it created, not handed off and without any change yet.
+                        let owned = self.slots[index].data.nmk.ws_owns(&node.spec_id);
+                        if !bootstrap && !owned {
+                            return Err(format!(
+                                "工作区 N 只能修改自己新建、尚未交接且还没有变更的节点：修改 {target} 交给 {}",
+                                node.id
+                            ));
+                        }
+                        let rel = node.repo.clone();
+                        (Some(node), rel)
+                    }
+                    Edit::Init { .. } => {
+                        let repo = facts.repos.by_name(target).map_err(|error| match error {
+                            RepoLookupError::Unknown(_) => {
+                                (self.present)(Presentation::Rescan(
+                                    self.slots[index].data.path.clone(),
+                                ));
+                                format!("{error}：已重新扫描仓库，扫描完成后重试")
+                            }
+                            other => other.to_string(),
+                        })?;
+                        (None, repo.rel.clone())
+                    }
+                    Edit::AddProject { .. } | Edit::AddTask { .. } | Edit::AddStep { .. } => {
+                        let node = self.nmk_spec_target(index, target)?;
+                        let wanted = match &edit {
+                            Edit::AddProject { .. } => Repo,
+                            Edit::AddTask { .. } => Project,
+                            _ => Task,
+                        };
+                        if node.kind != wanted {
+                            return Err(format!("{target} 不是 {wanted:?}：检查目标写法"));
+                        }
+                        let rel = node.repo.clone();
+                        (Some(node), rel)
+                    }
+                    Edit::Fact { .. } | Edit::Drop | Edit::Scaffold { .. } => {
+                        unreachable!("resolved above")
+                    }
+                },
+                SpecActor::Node(id) => {
+                    let nodes = self.nmk_requirements(index);
+                    let own = nodes
+                        .iter()
+                        .find(|node| node.id == id)
+                        .ok_or("only an N may edit requirements")?;
+                    let authorized = match &edit {
+                        Edit::Replace { .. } => &own.id,
+                        Edit::AddStep { .. } => own
+                            .parent
+                            .as_ref()
+                            .filter(|_| own.kind == Step)
+                            .unwrap_or(&own.id),
+                        Edit::Init { .. } | Edit::AddProject { .. } | Edit::AddTask { .. } => {
+                            return Err("只有工作区 N 新建仓库规格、project 与 task：`gsdv nmk request n-ws TEXT` 写清要建什么、为什么".into());
+                        }
+                        Edit::Fact { .. } | Edit::Drop | Edit::Scaffold { .. } => {
+                            unreachable!("resolved above")
+                        }
+                    };
+                    let node = nodes
+                        .iter()
+                        .find(|node| &node.id == authorized)
+                        .cloned()
+                        .ok_or("unknown requirement")?;
+                    // `仓库名#stepid` (or any other spelling) of the authorized node is that node,
+                    // not a scope violation (O-36).
+                    let same = target == authorized
+                        || authorized.rsplit('-').next() == Some(target)
+                        || target == node.spec_id
+                        || self
+                            .nmk_spec_target(index, target)
+                            .is_ok_and(|named| &named.id == authorized);
+                    if !same {
                         return Err(format!(
-                            "工作区 N 只能修改自己新建、尚未交接且还没有变更的节点：修改 {target} 交给 {}",
-                            node.id
+                            "spec edit is outside your requirement scope: you may change {} (and add steps to your task); ask the N of another node with `gsdv nmk request NODE TEXT`",
+                            node.spec_id
                         ));
                     }
                     let rel = node.repo.clone();
                     (Some(node), rel)
                 }
-                Edit::Init { .. } => {
-                    let repo = facts.repos.by_name(target).map_err(|error| match error {
-                        RepoLookupError::Unknown(_) => {
-                            (self.present)(Presentation::Rescan(
-                                self.slots[index].data.path.clone(),
-                            ));
-                            format!("{error}：已重新扫描仓库，扫描完成后重试")
-                        }
-                        other => other.to_string(),
-                    })?;
-                    (None, repo.rel.clone())
-                }
-                Edit::AddProject { .. } | Edit::AddTask { .. } | Edit::AddStep { .. } => {
+                SpecActor::Agent => {
+                    if !matches!(edit, Edit::AddStep { .. }) {
+                        return Err("an agent may only add steps".into());
+                    }
                     let node = self.nmk_spec_target(index, target)?;
-                    let wanted = match &edit {
-                        Edit::AddProject { .. } => Repo,
-                        Edit::AddTask { .. } => Project,
-                        _ => Task,
-                    };
-                    if node.kind != wanted {
-                        return Err(format!("{target} 不是 {wanted:?}：检查目标写法"));
+                    if node.kind != Task {
+                        return Err(format!("{target} 不是 task"));
                     }
                     let rel = node.repo.clone();
                     (Some(node), rel)
                 }
             },
-            SpecActor::Node(id) => {
-                let nodes = self.nmk_requirements(index);
-                let own = nodes
-                    .iter()
-                    .find(|node| node.id == id)
-                    .ok_or("only an N may edit requirements")?;
-                let authorized = match &edit {
-                    Edit::Replace { .. } => &own.id,
-                    Edit::AddStep { .. } => own
-                        .parent
-                        .as_ref()
-                        .filter(|_| own.kind == Step)
-                        .unwrap_or(&own.id),
-                    Edit::Init { .. } | Edit::AddProject { .. } | Edit::AddTask { .. } => {
-                        return Err("只有工作区 N 新建仓库规格、project 与 task：`gsdv nmk request n-ws TEXT` 写清要建什么、为什么".into());
-                    }
-                };
-                let node = nodes
-                    .iter()
-                    .find(|node| &node.id == authorized)
-                    .cloned()
-                    .ok_or("unknown requirement")?;
-                // `仓库名#stepid` (or any other spelling) of the authorized node is that node,
-                // not a scope violation (O-36).
-                let same = target == authorized
-                    || authorized.rsplit('-').next() == Some(target)
-                    || target == node.spec_id
-                    || self
-                        .nmk_spec_target(index, target)
-                        .is_ok_and(|named| &named.id == authorized);
-                if !same {
-                    return Err(format!(
-                        "spec edit is outside your requirement scope: you may change {} (and add steps to your task); ask the N of another node with `gsdv nmk request NODE TEXT`",
-                        node.spec_id
-                    ));
-                }
-                let rel = node.repo.clone();
-                (Some(node), rel)
-            }
-            SpecActor::Agent => {
-                if !matches!(edit, Edit::AddStep { .. }) {
-                    return Err("an agent may only add steps".into());
-                }
-                let node = self.nmk_spec_target(index, target)?;
-                if node.kind != Task {
-                    return Err(format!("{target} 不是 task"));
-                }
-                let rel = node.repo.clone();
-                (Some(node), rel)
-            }
         };
         let repo = facts
             .repos
@@ -675,14 +921,19 @@ impl WorkspaceRuntime {
         };
         // The feed names what the commit is about in the user's words.
         let label = match (&edit, node.as_ref()) {
-            (Edit::AddStep { title, .. }, _) => title.trim().to_owned(),
+            (Edit::AddStep { title, .. } | Edit::Scaffold { title, .. }, _) => {
+                title.trim().to_owned()
+            }
             (Edit::AddTask { name, .. } | Edit::AddProject { name, .. }, _) => name.clone(),
             (Edit::Init { .. }, _) => repo.name.clone(),
-            (Edit::Replace { .. }, Some(node)) => node.label.clone(),
-            (Edit::Replace { .. }, None) => target.to_owned(),
+            (Edit::Replace { .. } | Edit::Fact { .. } | Edit::Drop, Some(node)) => {
+                node.label.clone()
+            }
+            (Edit::Replace { .. } | Edit::Fact { .. } | Edit::Drop, None) => target.to_owned(),
         };
         Ok(Job {
             in_development,
+            drops,
             workspace: workspace.path.clone(),
             repo: self.nmk_repo_path(index, &rel),
             rel,
@@ -717,6 +968,13 @@ impl WorkspaceRuntime {
         let tx = self.app_event_tx.clone();
         let workspace = job.workspace.clone();
         let (why, label, rel) = (job.why.clone(), job.label.clone(), job.rel.clone());
+        // A fact goes to the Ks below its node, a drop cancels the node's changes (both once
+        // the commit is in).
+        let fact = match (&job.edit, &job.node) {
+            (nmk_spec::Edit::Fact { line }, Some(node)) => Some((node.id.clone(), line.clone())),
+            _ => None,
+        };
+        let drops = job.drops.clone();
         crate::task::spawn_on(&self.background_runtime, async move {
             let result = commit(job).await.map_err(|error| format!("{error:#}"));
             // Only an N owns what it creates (an ordinary agent's step is its N's at once).
@@ -762,6 +1020,12 @@ impl WorkspaceRuntime {
                                 .filter_map(|path| path.as_str().map(str::to_owned))
                                 .collect(),
                             why,
+                            // What the user said is counted in the drain, which owns that record.
+                            growth: crate::nmk_doc_change::Growth {
+                                said: 0,
+                                added: value["growth"]["added"].as_i64().unwrap_or_default(),
+                                steps: value["growth"]["steps"].as_i64().unwrap_or_default(),
+                            },
                         }
                     });
                     (tx)(RuntimeEvent::SpecCommitted(Box::new(SpecCommitted {
@@ -771,6 +1035,8 @@ impl WorkspaceRuntime {
                         value,
                         reply,
                         row,
+                        fact,
+                        drops,
                     })));
                 }
                 result => {
@@ -793,26 +1059,52 @@ impl WorkspaceRuntime {
             workspace,
             spec_id,
             creator,
-            value,
+            mut value,
             reply,
             row,
+            fact,
+            drops,
         } = committed;
         let Some(index) = self.slot_index_by_path(&workspace) else {
             let _ = reply.send(Ok(value));
             return;
         };
+        // The N that committed and its words, for a fact's delivery and a drop's cancellations.
+        let by = creator.clone();
+        let why = row.as_ref().map(|row| row.why.clone());
         if let (Some(creator), Some(spec_id)) = (creator, &spec_id) {
-            self.slots[index]
-                .data
-                .nmk
-                .created
-                .insert(spec_id.clone(), creator);
+            // A scaffold made several nodes; the N owns them all until it hands them over.
+            let made: Vec<String> = value["created"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .chain(std::iter::once(spec_id.clone()))
+                .collect();
+            let created = &mut self.slots[index].data.nmk.created;
+            for id in made {
+                created.insert(id, creator.clone());
+            }
             self.mark_workspace_store_dirty();
         }
-        if let Some(row) = row {
+        if let Some(mut row) = row {
+            // What the user typed to this N since its previous spec commit (`said`).
+            row.growth.said = self.nmk_take_said(&workspace, &row.n);
+            value["fidelity"] = json!(row.growth.text());
             let at = crate::file_sink::now_ms();
             self.slots[index].data.nmk.record_doc_change(row, at);
             self.mark_nmk_topology_dirty(index);
+        }
+        if let (Some((node, line)), Some(by)) = (fact, &by) {
+            let replaced = value["replaces"].as_str().map(str::to_owned);
+            let delivered = self.nmk_deliver_fact(index, by, &node, &line, replaced.as_deref());
+            value["delivered_to"] = json!(delivered);
+            value["next"] = json!(
+                "gsdv 已写进文档并送到在做的 K（plan 不变）；不要再为它改 step、request、notify 或 amend"
+            );
+        }
+        if let (false, Some(by), Some(why)) = (drops.is_empty(), &by, &why) {
+            value["cancelled"] = json!(self.nmk_cancel_dropped(index, by, why, &drops));
         }
         let repo = PathBuf::from(value["repo_rel"].as_str().unwrap_or_default());
         let commit = value["commit"].as_str().unwrap_or_default().to_owned();
