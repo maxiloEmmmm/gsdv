@@ -29,6 +29,10 @@ pub enum StallCause {
     /// gsdv's deploys to a test machine keep failing while Ks wait for it, with the last error,
     /// e.g. "`sh deploy.sh 9eba316` exit status: 2：磁盘满".
     Deploy(String),
+    /// A build gsdv deployed to a test machine never came up (its probe did not report it
+    /// within the readiness bound) while Ks wait for it, with the error, e.g. "部署命令成功了，但
+    /// 600 秒内探测没有报出 9eba316c（服务没有就绪）：…503".
+    Unready(String),
     /// The provider failed the agent's last [`PROVIDER_STALL`] turns in a row and gsdv waits
     /// out the backoff before re-delivering, with the agent's status, e.g. "provider 繁忙，240
     /// 秒后重试（第 3 次）：Concurrency limit exceeded".
@@ -126,13 +130,20 @@ pub fn detect(state: &NmkState, facts: &StallFacts, previous: &[NmkStall]) -> Ve
         .collect();
     // A machine whose deploys keep failing holds every K waiting for it (the commands' fix is
     // its registrant's; the user sees who waits).
-    for (machine, component, error, at, waiting) in crate::nmk_env::failing(state) {
-        let cause = StallCause::Deploy(error);
-        let label = format!("{machine} · {component}");
+    for (machine, failure, waiting) in crate::nmk_env::failing(state) {
+        let cause = if failure.unready {
+            StallCause::Unready(failure.error)
+        } else {
+            StallCause::Deploy(failure.error)
+        };
+        let label = format!("{machine} · {}", failure.component);
         let since = previous
             .iter()
-            .find(|stall| stall.label == label && matches!(stall.cause, StallCause::Deploy(_)))
-            .map_or(at, |stall| stall.since);
+            .find(|stall| {
+                stall.label == label
+                    && matches!(stall.cause, StallCause::Deploy(_) | StallCause::Unready(_))
+            })
+            .map_or(failure.since, |stall| stall.since);
         stalls.push(NmkStall {
             agent: None,
             label,
@@ -190,6 +201,11 @@ impl NmkStall {
                 "{label}",
                 self.label.clone(),
             ),
+            StallCause::Unready(_) => with(
+                "{label} did not come up after the deploy",
+                "{label}",
+                self.label.clone(),
+            ),
             StallCause::Provider(_) => with(
                 "{label} provider keeps failing",
                 "{label}",
@@ -240,6 +256,7 @@ impl NmkStall {
             StallCause::Breaker(detail)
             | StallCause::NotRunning(detail)
             | StallCause::Deploy(detail)
+            | StallCause::Unready(detail)
             | StallCause::Provider(detail) => {
                 format!("{}\n{detail}", self.text(language, now))
             }

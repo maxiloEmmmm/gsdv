@@ -178,11 +178,11 @@ pub fn waits(state: &NmkState, machine: &str, agent: &str) -> bool {
         .is_some_and(|m| m.uses.iter().any(|u| u.agent == agent && !u.granted))
 }
 
-/// Machines whose deploys keep failing while Ks wait, for the stall lines: (machine, component,
-/// error, since, waiting Ks). Two failures in a row count, or one service that never came up
-/// (gsdv already waited the readiness bound). Example: lab1 svc failed twice, k5 waits ->
-/// [("lab1", "svc", "exit status: 2: …", T, 1)]; svc not ready after 10 min -> the same at once.
-pub fn failing(state: &NmkState) -> Vec<(String, String, String, u64, usize)> {
+/// Machines whose deploys keep failing while Ks wait, for the stall lines: (machine, the
+/// failure, waiting Ks). Two failures in a row count, or one service that never came up (gsdv
+/// already waited the readiness bound). Example: lab1 svc failed twice, k5 waits -> [("lab1",
+/// {svc, "exit status: 2: …", count 2}, 1)]; svc not ready after 10 min -> the same at once.
+pub fn failing(state: &NmkState) -> Vec<(String, NmkDeployFailure, usize)> {
     state
         .envs
         .machines
@@ -193,15 +193,8 @@ pub fn failing(state: &NmkState) -> Vec<(String, String, String, u64, usize)> {
                 .as_ref()
                 .filter(|f| f.count >= 2 || f.unready)?;
             let waiting = machine.uses.iter().filter(|used| !used.granted).count();
-            (waiting > 0 && machine.deploy.is_none()).then(|| {
-                (
-                    name.clone(),
-                    failure.component.clone(),
-                    failure.error.clone(),
-                    failure.since,
-                    waiting,
-                )
-            })
+            (waiting > 0 && machine.deploy.is_none())
+                .then(|| (name.clone(), failure.clone(), waiting))
         })
         .collect()
 }

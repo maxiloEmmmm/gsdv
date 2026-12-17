@@ -24,7 +24,8 @@
 #           until it reports the build and only then releases k1 (released after the boot ended),
 #           no failure.
 # dead      k2 `env use lab3`: the probe never comes up; after the bound one failure (marked
-#           unready) goes to k2, who registered lab3, and a stall line names lab3 at once.
+#           unready) goes to k2, who registered lab3, and a stall line「lab3 · svc did not come up
+#           after the deploy」 at once.
 # fix       k1 registers lab4 with a probe that can never succeed: `env use lab4` says the probe
 #           fails now (probe_failing); k3 fixes it with `env set` while gsdv waits for readiness:
 #           the running deploy is superseded and redone with the new probe, k1 is released, no
@@ -57,7 +58,7 @@ FIXED = {
   accepted: {auto_accepted: true, landed: false, refused: true, says_accepted: true},
   cold: {waiting: true, probed_503: true, deployed: true, released_after_boot: true, failed: false,
          k1_told: true},
-  dead: {waiting: true, failed: true, unready: true, count: 1, k2_told: true, stall: true},
+  dead: {waiting: true, failed: true, unready: true, count: 1, k2_told: true, stall: true, tui_line: true},
   fix: {hint: true, superseded: true, deployed: true, failed: false, k1_told: true},
   provider: {retries: 3, stall: true, cleared: true},
 }.freeze
@@ -472,11 +473,12 @@ begin
   told = received('k2', '[部署失败]', 10, from: k2_before)
   stall = maybe(10) do
     journal.drop(rows).reverse.find do |r|
-      r['ev'] == 'stall' && r['stalls'].to_a.any? { |s| s['cause'] == 'deploy' && s['label'].to_s.start_with?('lab3') }
+      r['ev'] == 'stall' && r['stalls'].to_a.any? { |s| s['cause'] == 'unready' && s['label'].to_s.start_with?('lab3') }
     end
   end
   judge(:dead, {waiting: use2['waiting'] == true, failed: !failed.nil?, unready: failed&.dig('unready') == true,
-                count: failed&.dig('count'), k2_told: told.to_s.include?('没有就绪'), stall: !stall.nil?},
+                count: failed&.dig('count'), k2_told: told.to_s.include?('没有就绪'), stall: !stall.nil?,
+                tui_line: !maybe(10) { screen.include?('lab3 · svc did not come up after the deploy') }.nil?},
         ["k2 env use lab3: #{use2.to_json}", "journal: #{failed.to_json}",
          "k2: #{told.to_s.lines.first(2).join.strip}", "stall: #{stall&.dig('stalls').to_json}"])
 
