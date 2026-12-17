@@ -1381,6 +1381,14 @@ pub struct NmkState {
     /// Agents stopped by the repeat breaker, with the reason shown to the user.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub unhealthy: BTreeMap<String, String>,
+    /// Agents gsdv restarted once after a breaker trip; the next trip leaves them stopped. A turn
+    /// of real progress or the user's Start / Restart gives the restart back, e.g. {"m1"}.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub breaker_restarted: BTreeSet<String>,
+    /// Open work nothing moves, with the cause (runtime only; the stall check is its only
+    /// writer), e.g. [m1 stopped by the breaker, blocking 6 messages].
+    #[serde(skip)]
+    pub stalls: Vec<crate::nmk_stall::NmkStall>,
     /// Changes whose next worker result must wake their manager, e.g. {c4}.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub awaits: BTreeSet<String>,
@@ -1458,6 +1466,8 @@ impl Default for NmkState {
             created: Default::default(),
             delivered: Default::default(),
             unhealthy: Default::default(),
+            breaker_restarted: Default::default(),
+            stalls: Vec::new(),
             awaits: Default::default(),
             log: Default::default(),
             digest_seen: Default::default(),

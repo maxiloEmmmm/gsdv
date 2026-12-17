@@ -92,7 +92,15 @@ impl WorkspaceRuntime {
                 | Command::ClaudeActivity { .. }
                 | Command::ClaudePrompt { .. }
         ) {
-            self.nmk_note_protocol_call(&request.workspace, &request.agent_id, &request.token);
+            // The breaker tells a new command from a repeat by the whole command's hash.
+            let fingerprint = serde_json::to_vec(&request.command)
+                .map_or(0, |bytes| xxhash_rust::xxh3::xxh3_64(&bytes));
+            self.nmk_note_protocol_call(
+                &request.workspace,
+                &request.agent_id,
+                &request.token,
+                fingerprint,
+            );
         }
         // A turn the user may have opened by a queued or steered message is looked up in the
         // provider's record first (O-22 / O-24), then the command comes back.

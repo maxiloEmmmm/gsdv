@@ -4,6 +4,7 @@
 use super::{DesktopView, kind_word, left_elide, right_elide, text_width};
 use egui::Ui;
 use egui_antd as ant;
+use gsdv_core::nmk_canvas::NmkCanvasAction;
 use gsdv_core::workspace::controller::ReplyItem;
 
 /// Which tab of the reply area shows; per viewer, kept in egui's memory like a collapsed header.
@@ -18,18 +19,29 @@ enum ReplyView {
     Docs,
 }
 
-/// The reply area under the tree: tabs 「待确认 N」, 「进度」 and 「文档变更 M」; 待确认 lists only
-/// the user's questions (one row per N, its oldest question), 进度 each intent line's changes,
-/// 文档变更 the feed, newest first, unread rows strong (M unread). Nothing shows when every tab is
-/// empty. A question or feed row sets `open` to its item: the caller brings its N to the center
-/// and shows the item in the right panel.
-/// Example: one question and two feed rows, one unread -> 「待确认 1 · 进度 · 文档变更 1」.
-pub(super) fn reply_area(ui: &mut Ui, view: &DesktopView<'_>, open: &mut Option<ReplyItem>) {
+/// The reply area under the tree: tabs 「待确认 N」, 「进度」 and 「文档变更 M」; 待确认 lists the
+/// user's questions (one row per N, its oldest question) and then any stall line, 进度 the stall
+/// lines and then each intent line's changes, 文档变更 the feed, newest first, unread rows strong
+/// (M unread). Nothing shows when every tab is empty. A question or feed row sets `open` to its
+/// item: the caller brings its N to the center and shows the item in the right panel. A stall
+/// line's [重启] returns the restart of its agent.
+/// Example: one question and two feed rows, one unread -> 「待确认 1 · 进度 · 文档变更 1」;
+/// clicking [重启] on 「M1 已被熔断停止 …」 -> Some(Restart("m1")).
+pub(super) fn reply_area(
+    ui: &mut Ui,
+    view: &DesktopView<'_>,
+    open: &mut Option<ReplyItem>,
+) -> Option<NmkCanvasAction> {
     let state = view.state;
     let replies = gsdv_core::nmk_replies::pending_tabs(state, view.requirements);
-    if replies.is_empty() && state.doc_changes.is_empty() && state.changes.is_empty() {
-        return;
+    if replies.is_empty()
+        && state.doc_changes.is_empty()
+        && state.changes.is_empty()
+        && state.stalls.is_empty()
+    {
+        return None;
     }
+    let mut restart = None;
     let id = egui::Id::unique("nmk-reply-view");
     let mut current: ReplyView = ui.data(|data| data.get_temp(id)).unwrap_or_default();
     let questions: usize = replies.iter().map(|tab| tab.count).sum();
@@ -127,7 +139,11 @@ pub(super) fn reply_area(ui: &mut Ui, view: &DesktopView<'_>, open: &mut Option<
                         *open = Some(ReplyItem::Questions(reply.requirement.id.clone()));
                     }
                 }
-                if replies.is_empty() {
+                // Questions first; a stall takes the place of 「没有要你回答的问题」.
+                if let Some(action) = stall_lines(ui, view, now) {
+                    restart = Some(action);
+                }
+                if replies.is_empty() && state.stalls.is_empty() {
                     ant::typography(
                         ui,
                         ant::TextKind::Secondary,
@@ -137,7 +153,11 @@ pub(super) fn reply_area(ui: &mut Ui, view: &DesktopView<'_>, open: &mut Option<
             }
             ReplyView::Progress => {
                 let groups = gsdv_core::nmk_progress::lines(state, view.requirements, now);
-                if groups.is_empty() {
+                // What is stuck leads the progress, above every line.
+                if let Some(action) = stall_lines(ui, view, now) {
+                    restart = Some(action);
+                }
+                if groups.is_empty() && state.stalls.is_empty() {
                     ant::typography(
                         ui,
                         ant::TextKind::Secondary,
@@ -196,4 +216,27 @@ pub(super) fn reply_area(ui: &mut Ui, view: &DesktopView<'_>, open: &mut Option<
             }
         });
     ui.separator();
+    restart
+}
+
+/// Draw each stall line in the error color, with a [重启] button when an agent can be restarted
+/// and the cause in the hover; returns the restart the user clicked. Example: m1 stopped by the
+/// breaker -> 「M1 已被熔断停止 · 挡住 6 封信、5 项变更 [重启]」, click -> Some(Restart("m1")).
+fn stall_lines(ui: &mut Ui, view: &DesktopView<'_>, now: u64) -> Option<NmkCanvasAction> {
+    let mut clicked = None;
+    for stall in &view.state.stalls {
+        ui.horizontal_wrapped(|ui| {
+            let text = egui::RichText::new(stall.text(view.language, now))
+                .color(ui.visuals().error_fg_color);
+            ui.label(text).on_hover_text(stall.tip(view.language, now));
+            if let Some(agent) = stall.restartable()
+                && ui
+                    .small_button(gsdv_core::i18n::text(view.language, "[Restart]"))
+                    .clicked()
+            {
+                clicked = Some(NmkCanvasAction::Restart(agent.to_owned()));
+            }
+        });
+    }
+    clicked
 }

@@ -316,7 +316,8 @@ impl WorkspaceRuntime {
         );
         let mut view = json!({"role":"n","changes":changes,
             "pending_decisions":decisions,"decisions_in_flight":in_flight,
-            "inbox":self.nmk_inbox(index, requirement),"progress":progress,"nodes":nodes});
+            "inbox":self.nmk_inbox(index, requirement),"progress":progress,"stalls":state.stalls,
+            "nodes":nodes});
         // A coordination node also sees its direct parts (2.7).
         let parts = self.nmk_parts(index, requirement);
         if !parts.is_empty() {
@@ -378,6 +379,7 @@ impl WorkspaceRuntime {
             "pending_decisions":Self::nmk_pending_decisions(state, n),
             "inbox":self.nmk_inbox(index, n),
             "progress":crate::nmk_progress::lines(state, self.nmk_requirements(index), crate::file_sink::now_ms()),
+            "stalls":state.stalls,
             "graph":"run `\"${GSDV_BIN:-gsdv}\" spec graph` for every node and reference"})
     }
 }

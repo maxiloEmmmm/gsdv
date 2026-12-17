@@ -2077,22 +2077,45 @@ begin
   puts 'PASS worktrees, integration and landing keep bytes under a global core.autocrlf=true and .gitattributes'
   exit if ENV['NMK_PROTOCOL_ONLY'] == 'landing'
 
-  # 10. Dedupe and breaker: one delivery, then the 3rd repeat stops the sending K.
+  # 10. Dedupe and breaker: one delivery, then the 3rd repeat stops the sending K. A K that work
+  # waits on is restarted once (journal `breaker` restart true, a new process); a second trip
+  # before a turn of real progress leaves it stopped.
+  # Trip `id` with the block until it is stopped for good; returns the journal breaker rows.
+  # Example: trip_for_good('k1') { publish_trigger(…storm…) } -> [restart true, restart false].
+  trip_for_good = lambda do |id, &trip|
+    rows = []
+    2.times do
+      from = journal.size
+      token = identity(id)['GSDV_NMK_TOKEN']
+      trip.call
+      row = until_true("breaker did not trip on #{id}", 20) do
+        journal.drop(from).find { |r| r['ev'] == 'breaker' && r['agent'] == id }
+      end
+      rows << row
+      break unless row['restart']
+      until_true("#{id} was not restarted after its first trip", 20) { identity(id)['GSDV_NMK_TOKEN'] != token }
+      received(id, '[NMK 熔断重启]')
+    end
+    until_true("#{id} not stopped after a second trip") { registry.dig('unhealthy', id) }
+    rows
+  end
   3.times { cli(k2, 'tell', 'k1', 'Same note again') }
   received('k1', 'Same note again')
   sleep 2.5
   abort 'duplicate note delivered twice' unless digests('k1').count { |d| d.include?('Same note again') } == 1
   # k2 leaves a detached runner behind (nohup, own process group, PPID 1); the breaker stops it.
   k2_child = detached_child('k2')
-  cli(k2, 'tell', 'k1', 'Same note again')
-  until_true('breaker did not trip on k2') { registry.dig('unhealthy', 'k2') }
+  k2_trips = trip_for_good.call('k2') { cli(identity('k2'), 'tell', 'k1', 'Same note again') }
   until_true("k2's detached runner #{k2_child} survived the breaker", 10) { !alive?(k2_child) }
   received('m1', 'breaker tripped on k2')
   rejected(m1, 'repeat breaker', 'dispatch', ca, 'x', '--plan', '1', '--to', 'k2')
-  # Provider replay storm: k1 starts 4 turns with no new input -> stopped.
-  publish_trigger(File.join(@log, Digest::SHA256.hexdigest('k1') + '.storm'), '5')
-  until_true('turn-loop breaker did not trip on k1', 20) { registry.dig('unhealthy', 'k1') }
-  puts 'PASS dedupe delivers once; repeated sends and replayed turns trip the breaker; detached runners stopped'
+  # Provider replay storm: k1 runs turns with no new input and no command -> restarted once
+  # (it holds ca), then stopped.
+  k1_trips = trip_for_good.call('k1') do
+    publish_trigger(File.join(@log, Digest::SHA256.hexdigest('k1') + '.storm'), '5')
+  end
+  abort "k1 (holding #{ca}) was not restarted once: #{k1_trips}" unless k1_trips.map { |r| r['restart'] } == [true, false]
+  puts "PASS dedupe delivers once; repeated sends and replayed turns trip the breaker (restarts: k2 #{k2_trips.map { |r| r['restart'] }}, k1 #{k1_trips.map { |r| r['restart'] }}); detached runners stopped"
 
   # 11. Each v2 change has one K. Four assignments hit the cap and wait in order.
   user_submit_turn('Keyboard', leaf)

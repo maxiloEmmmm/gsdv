@@ -84,7 +84,7 @@ impl LiveNode {
         };
         for input in self.input.drain(..ready) {
             // New human input, not a provider replay, and not a quiet work turn (O-29).
-            self.turns_without_input = 0;
+            self.turn_loop.input();
             self.user_typed = true;
             input.write(host);
         }

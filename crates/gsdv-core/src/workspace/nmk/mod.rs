@@ -34,6 +34,7 @@ mod result;
 mod route;
 mod spec;
 mod spec_agent;
+mod stall;
 mod trunk_move;
 mod turn_check;
 mod turn_end;

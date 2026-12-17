@@ -1,9 +1,10 @@
 //! The lower reply area in the NMK terminal workspace, three tabs under one header:
-//! 待确认 (only the user's questions, two rows per N: what needs the user), 进度 (per intent
-//! line, one row per change) and 文档变更 (the document change feed, newest first, unread rows
-//! bold; nothing there needs clearing). Rows are built once per frame from the ledger
-//! ([`ReplyTabs::build`]) so the graph can size the area before painting. A question or
-//! document change row is a [`ReplyItem`].
+//! 待确认 (the user's questions, two rows per N: what needs the user; then any stall line),
+//! 进度 (stall lines first, then per intent line one row per change) and 文档变更 (the document
+//! change feed, newest first, unread rows bold; nothing there needs clearing). Rows are built
+//! once per frame from the ledger ([`ReplyTabs::build`]) so the graph can size the area before
+//! painting. A question or document change row is a [`ReplyItem`]; a stall line's [重启]
+//! restarts its agent.
 
 use super::*;
 use gsdv_core::nmk_replies::KindText;
@@ -36,6 +37,8 @@ pub(super) enum View {
 pub(super) enum RowHit {
     /// A question or document change row.
     Item(ReplyItem),
+    /// A stall line's [重启]: restart the agent work is stuck on, e.g. Restart("m1").
+    Restart(String),
 }
 
 /// The left text of a row: plain, or a line whose kind word takes its ink.
@@ -121,6 +124,47 @@ pub(super) fn current_item(
     }
 }
 
+/// A stall in alarm ink, as rows pushed onto `rows`: what is stuck, with [重启] on the right when
+/// an agent can be restarted, then (the column is narrow, so it is never cut) what waits on it
+/// in gold; the cause is in the tip and either row restarts. Example: m1 stopped by the breaker
+/// -> " M1 已被熔断停止" · "[重启]", "   挡住 6 封信、5 项变更".
+fn push_stall(
+    rows: &mut Vec<Row>,
+    stall: &gsdv_core::nmk_stall::NmkStall,
+    language: AppLanguage,
+    now: u64,
+) {
+    let restart = stall.restartable().map(str::to_owned);
+    let tip = stall.tip(language, now);
+    rows.push(Row {
+        left: Left::Plain(format!(" {}", stall.head(language, now))),
+        ink: ALARM,
+        bold: false,
+        right: restart.as_ref().map(|_| {
+            (
+                gsdv_core::i18n::text(language, "[Restart]").to_owned(),
+                GOLD,
+            )
+        }),
+        tip: Some(tip.clone()),
+        hit: restart.clone().map(RowHit::Restart),
+        owner: None,
+        full: None,
+    });
+    if let Some(blocked) = stall.blocked(language) {
+        rows.push(Row {
+            left: Left::Plain(format!("   {blocked}")),
+            ink: GOLD,
+            bold: false,
+            right: None,
+            tip: Some(tip),
+            hit: restart.map(RowHit::Restart),
+            owner: None,
+            full: None,
+        });
+    }
+}
+
 /// A document change row: 「<节点>：<why>」 (bold while unread), its age, a tip with the N and
 /// commit, and a click that opens its N and its diff. Example: unread row 17 -> bold
 /// "导出按钮：导出只保留 CSV" · "3 分钟前".
@@ -192,7 +236,11 @@ impl ReplyTabs {
                         full: None,
                     });
                 }
-                if tabs.is_empty() {
+                // Questions first; a stall takes the place of 「没有要你回答的问题」.
+                for stall in &state.stalls {
+                    push_stall(&mut rows, stall, language, now);
+                }
+                if tabs.is_empty() && state.stalls.is_empty() {
                     let none = gsdv_core::i18n::text(language, "No questions for you");
                     rows.push(Row {
                         ink: MUTED,
@@ -233,7 +281,11 @@ impl ReplyTabs {
                     });
                 }
                 let groups = gsdv_core::nmk_progress::lines(state, requirements, now);
-                if groups.is_empty() {
+                // What is stuck leads the progress, above every line.
+                for stall in &state.stalls {
+                    push_stall(&mut rows, stall, language, now);
+                }
+                if groups.is_empty() && state.stalls.is_empty() {
                     let none = gsdv_core::i18n::text(language, "Nothing in progress");
                     rows.push(Row {
                         bold: false,
@@ -310,7 +362,11 @@ impl ReplyTabs {
     /// Rows the area wants: the top rule, the header, its rows and the divider; none when
     /// there is nothing to show in either tab. Example: 5 rows -> 8.
     pub(super) fn wanted(&self, rows: &[Row], state: &gsdv_core::nmk_model::NmkState) -> usize {
-        if self.questions == 0 && state.doc_changes.is_empty() && state.changes.is_empty() {
+        if self.questions == 0
+            && state.doc_changes.is_empty()
+            && state.changes.is_empty()
+            && state.stalls.is_empty()
+        {
             0
         } else {
             rows.len() + 3
@@ -474,7 +530,7 @@ impl ReplyTabs {
             .find(|(rect, _)| rect.contains(x, y))
             .and_then(|(_, hit)| match hit {
                 RowHit::Item(ReplyItem::Questions(id)) => Some(id.as_str()),
-                RowHit::Item(ReplyItem::Doc { .. }) => None,
+                RowHit::Item(ReplyItem::Doc { .. }) | RowHit::Restart(_) => None,
             })
     }
 

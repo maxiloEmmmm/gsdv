@@ -282,7 +282,7 @@ impl WorkspaceRuntime {
         };
         live.delivered_at = Some(Instant::now());
         live.show_calls = 0;
-        live.turns_without_input = 0;
+        live.turn_loop.input();
         let generation = live.generation;
         let hashes: Vec<String> = entries
             .iter()
@@ -405,52 +405,107 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Stop an agent that keeps replaying input, e.g. k1 ran one message 4 times -> stopped.
+    /// Stop an agent that loops, e.g. k1 replayed one message 4 times -> stopped. Its mail is
+    /// kept. An M or K that work waits on (mail, open changes) is restarted at once, one time
+    /// per trip ([`NmkState::breaker_restarted`]); a second trip before a turn of real progress,
+    /// or an N, stays stopped and shows as a stall until the user restarts it.
+    /// Example: m1 trips with 6 amends waiting -> restarted with a note; trips again -> stopped,
+    /// 待确认 shows 「M1 已被熔断停止 · 挡住 …」.
     pub(super) fn nmk_trip_breaker(&mut self, index: usize, agent: &str, reason: &str) {
         let state = &mut self.slots[index].data.nmk;
         if state.unhealthy.contains_key(agent) || !self.nmk_node_exists(index, agent) {
             return;
         }
-        let state = &mut self.slots[index].data.nmk;
-        state.unhealthy.insert(agent.to_owned(), reason.to_owned());
-        let manager = state.workers.get(agent).map(|k| k.manager.clone());
         let path = self.slots[index].data.path.clone();
+        let state = &self.slots[index].data.nmk;
+        let manager = state.workers.get(agent).map(|k| k.manager.clone());
+        let role = NmkRole::of(agent);
+        let mail = self
+            .nmk_view(&path)
+            .and_then(|view| view.mailboxes.get(agent))
+            .is_some_and(|mailbox| mailbox.has_pending());
+        let work = state.changes.values().any(|change| {
+            change.open() && (change.manager == agent || change.worker_has_open_assignment(agent))
+        });
+        let restart = matches!(role, Some(NmkRole::M | NmkRole::K))
+            && (mail || work)
+            && !state.breaker_restarted.contains(agent);
         nmk_journal::record(
             &path,
             NmkEvent::Breaker,
-            json!({"agent": agent, "reason": reason}),
+            json!({"agent": agent, "reason": reason, "restart": restart}),
         );
-        if let Some(view) = self.nmk_view_mut(&path)
-            && let Some(mailbox) = view.mailboxes.get_mut(agent)
-        {
-            mailbox.clear();
-        }
         self.stop_nmk_node(index, agent);
-        // A replaying agent may have started test runners or servers; stop them too.
+        let status = if restart {
+            self.slots[index]
+                .data
+                .nmk
+                .breaker_restarted
+                .insert(agent.to_owned());
+            self.mark_workspace_store_dirty();
+            // The waiting mail stays; the recovery summary of the new process goes first and
+            // this note right after it.
+            let launched = if self.nmk_reclaim_worktree(index, agent) {
+                Ok(())
+            } else {
+                self.launch_nmk_node(index, agent, true)
+            };
+            if let Some(mailbox) = self
+                .nmk_view_mut(&path)
+                .map(|view| view.mailboxes.entry(agent.to_owned()).or_default())
+            {
+                let _ = mailbox.push(
+                    MailEntry::recovery(format!(
+                        "[NMK 熔断重启] gsdv 因「{reason}」停过你一次并已重启。先看台账与工作区现状，已经成功的命令不要重复；没有新的事可做就结束这一轮。再次熔断后不会自动重启，要等用户处理。"
+                    )),
+                    false,
+                );
+            }
+            match launched {
+                Ok(()) => format!("Repeat breaker: {reason}. gsdv restarted it once."),
+                Err(error) => format!("Repeat breaker: {reason}. Restart failed: {error}"),
+            }
+        } else {
+            self.slots[index]
+                .data
+                .nmk
+                .unhealthy
+                .insert(agent.to_owned(), reason.to_owned());
+            format!("Repeat breaker: {reason}. Restart this agent to clear it.")
+        };
+        // A looping agent may have started test runners or servers; stop them too (after the
+        // restart, so the new process is kept).
         self.nmk_reap(index, Some(agent));
-        let status = format!("Repeat breaker: {reason}. Restart this agent to clear it.");
         self.slots[index]
             .nmk
             .get_or_insert_default()
             .statuses
             .insert(agent.to_owned(), status.clone());
-        self.push_toast(format!("{agent}: {status}"), ToastLevel::Error);
+        let level = if restart {
+            ToastLevel::Warning
+        } else {
+            ToastLevel::Error
+        };
+        self.push_toast(format!("{agent}: {status}"), level);
         self.mark_nmk_topology_dirty(index);
         if let Some(manager) = manager {
-            self.nmk_notify(
-                index,
-                &manager,
-                None,
-                MailEntry::new(
-                    None,
-                    format!("breaker tripped on {agent}: {reason}. It stays stopped until the user restarts it; dispatch its open work to another K if needed."),
-                ),
-            );
+            let text = if restart {
+                format!(
+                    "breaker tripped on {agent}: {reason}. gsdv restarted it once; it goes on with its open work."
+                )
+            } else {
+                format!(
+                    "breaker tripped on {agent}: {reason}. It stays stopped until the user restarts it; dispatch its open work to another K if needed."
+                )
+            };
+            self.nmk_notify(index, &manager, None, MailEntry::new(None, text));
         }
+        // Surface it now, not at the next tick.
+        self.nmk_check_stalls(index);
     }
 
     /// Apply a turn-state change from either provider, e.g. Codex title Working -> busy.
-    /// Idle flushes the inbox; repeated turns without new input trip the breaker.
+    /// Idle flushes the inbox; a turn loop ([`crate::nmk_turn_loop`]) trips the breaker.
     pub(super) fn nmk_set_busy(&mut self, path: &Path, id: &str, busy: bool) {
         let Some(index) = self
             .slots
@@ -475,20 +530,18 @@ impl WorkspaceRuntime {
                 json!({"agent": id}),
             );
         }
-        let mut trip = None;
+        let mut verdict = None;
         if busy && !was {
-            live.turns_without_input += 1;
+            live.turn_loop.turn_start();
             // A new turn: protocol calls are counted afresh and an undelivered mark is moot.
             live.protocol_called = false;
             live.turn_connected = live.registered;
             live.undelivered = None;
             view.idle_since.remove(id);
-            // One turn per handoff is normal; more than MAX_REPEATS extra turns with no new
-            // input is the provider replaying the same queued message (the ENOSPC storm).
-            if live.turns_without_input > 1 + MAX_REPEATS {
-                trip = Some(live.turns_without_input);
-            }
         } else if !busy && was {
+            // Turns that bring nothing in and do nothing new are a loop (a provider replaying a
+            // queued message, the ENOSPC storm); turns that send new commands are work.
+            verdict = Some(live.turn_loop.turn_end());
             live.show_calls = 0;
             // The session registers inside the startup `nmk connect` turn, so the first turn
             // to end after that is the startup turn.
@@ -545,11 +598,17 @@ impl WorkspaceRuntime {
             }
             self.nmk_probe_repos(index);
         }
-        if let Some(turns) = trip {
+        // A turn of real progress gives back the one restart after a breaker trip.
+        if verdict == Some(crate::nmk_turn_loop::TurnVerdict::Progress)
+            && self.slots[index].data.nmk.breaker_restarted.remove(id)
+        {
+            self.mark_workspace_store_dirty();
+        }
+        if let Some(crate::nmk_turn_loop::TurnVerdict::Loop(turns)) = verdict {
             self.nmk_trip_breaker(
                 index,
                 id,
-                &format!("{turns} turns started without new input"),
+                &format!("{turns} turns in a row without new input or a new command"),
             );
         } else if !busy && was {
             // The agent that ran `halt` stops once this turn (with the halt result) is over.

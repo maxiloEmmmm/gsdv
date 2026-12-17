@@ -24,6 +24,8 @@ impl WorkspaceRuntime {
         if let Err(error) = self.nmk_agent_action(index, id, action) {
             self.push_toast(error, ToastLevel::Error);
         }
+        // A Start / Restart / Stop changes what is stuck; the stall lines follow at once.
+        self.nmk_check_stalls(index);
     }
 
     /// Update persistent settings or control this node's PTY. Example: change the model of live K1 -> restart K1 only.
@@ -49,8 +51,10 @@ impl WorkspaceRuntime {
                 config.stopped = false;
                 let state = &mut self.slots[index].data.nmk;
                 state.set_agent_config(id, config);
-                // An explicit user start is the only way to clear a tripped repeat breaker.
+                // An explicit user start is the only way to clear a tripped repeat breaker; it
+                // also gives back the one automatic restart after a trip.
                 state.unhealthy.remove(id);
+                state.breaker_restarted.remove(id);
                 self.mark_workspace_store_dirty();
                 if matches!(action, Restart { .. }) {
                     self.stop_nmk_node(index, id);
