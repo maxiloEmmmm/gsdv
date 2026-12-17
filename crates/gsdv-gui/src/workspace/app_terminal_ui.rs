@@ -75,6 +75,68 @@ pub(super) fn agent_quick_reply_menu<'a>(ui: &mut Ui, replies: &'a [String]) -> 
     selected
 }
 
+/// Agent 区底部快捷回复行的高度（px），放得下一排 Small 按钮。
+const QUICK_REPLY_ROW_HEIGHT: f32 = 32.0;
+
+/// 把 `ui` 剩余区域分成上方的 Agent 区与底部唯一的一行快捷回复按钮。
+/// 列表为空时不画这一行，Agent 区占满；`enabled` 为 false（没有活动 Agent 终端）时按钮变暗、不可点。
+/// Agent 区总在同一个子 Ui 里绘制，列表空 / 非空切换时终端控件 id 不变。
+///
+/// 示例：`["ok", "next"]`，点 next -> `(content 结果, Some("next"))`；`[]` -> `(content 结果, None)`。
+pub(super) fn with_agent_quick_reply_row<R>(
+    ui: &mut Ui,
+    replies: &[String],
+    enabled: bool,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> (R, Option<String>) {
+    let area = ui.available_rect_before_wrap();
+    let row_height = if replies.is_empty() {
+        0.0
+    } else {
+        QUICK_REPLY_ROW_HEIGHT.min(area.height())
+    };
+    let split_y = area.bottom() - row_height;
+    let content_rect = Rect::from_min_max(area.min, egui::pos2(area.right(), split_y));
+    let row_rect = Rect::from_min_max(egui::pos2(area.left(), split_y), area.max);
+    let mut content_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("agent-quick-reply-content")
+            .max_rect(content_rect)
+            .layout(*ui.layout()),
+    );
+    content_ui.set_clip_rect(content_rect.intersect(ui.clip_rect()));
+    let output = content(&mut content_ui);
+    let mut selected = None;
+    if row_height > 0.0 {
+        let mut row_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("agent-quick-reply-row")
+                .max_rect(row_rect.shrink2(Vec2::new(8.0, 0.0)))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        row_ui.set_clip_rect(row_rect.intersect(ui.clip_rect()));
+        ui.painter().hline(
+            row_rect.x_range(),
+            row_rect.top(),
+            Stroke::new(1.0, theme::border()),
+        );
+        for reply in replies {
+            if row_ui
+                .add_enabled(
+                    enabled,
+                    ant::Button::new(reply.as_str()).size(ant::Size::Small),
+                )
+                .clicked()
+            {
+                selected = Some(reply.clone());
+            }
+        }
+    }
+    // 整块区域由本函数占用，父 Ui 的光标越过它（不注册控件，不挡点击）。
+    ui.advance_cursor_after_rect(area);
+    (output, selected)
+}
+
 impl GsdvGuiApp {
     pub(super) fn terminal_host_surface(&mut self, ui: &mut Ui, kind: TerminalSurfaceKind) {
         if kind == TerminalSurfaceKind::Agent {

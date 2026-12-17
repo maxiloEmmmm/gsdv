@@ -1615,6 +1615,8 @@ struct AgentPaneLayout {
     panes: Vec<PaneLayout>,
     /// 不启动 terminal 的折叠恢复区。
     restore_regions: Vec<LayoutRestoreRegion>,
+    /// 整个 Agent 区底部唯一的快捷回复条；列表为空时为空矩形。
+    quick_reply_strip: TuiRect,
 }
 
 /// 可拖动 row/column 分隔线的业务目标。
@@ -1781,10 +1783,8 @@ enum HitAction {
         /// column 索引。
         column_index: usize,
     },
-    /// Type a quick reply and Enter into one Agent pane, like typing it. Example: chip "ok".
+    /// Type a quick reply and Enter into the focused Agent, like typing it. Example: chip "ok".
     QuickReply {
-        /// Agent whose terminal receives the reply.
-        target: AgentTarget,
         /// Reply text, e.g. "next".
         text: String,
     },
@@ -2157,6 +2157,8 @@ struct TuiState {
     visible_panes: Vec<PaneLayout>,
     /// 当前布局中的 row/column 折叠恢复区。
     layout_restore_regions: Vec<LayoutRestoreRegion>,
+    /// 当前布局中 Agent 区底部的快捷回复条（只在 Agents 页绘制）。
+    quick_reply_strip: TuiRect,
     /// 行级差量渲染器，持有上次实际写出的 frame。
     renderer: termframe::Renderer,
     /// 跨帧复用的帧内存。
@@ -2212,6 +2214,7 @@ impl TuiState {
             pending_markdown_navigation: None,
             visible_panes: Vec::new(),
             layout_restore_regions: Vec::new(),
+            quick_reply_strip: TuiRect::default(),
             renderer: termframe::Renderer::new(termframe::DiffOptions {
                 scroll_regions: capabilities.scroll_regions,
                 synchronized: capabilities.synchronized_output,
@@ -2419,9 +2422,13 @@ impl TuiState {
             Page::Agents => {}
         }
         let next = self.compute_pane_layout(app);
-        if next.panes != self.visible_panes || next.restore_regions != self.layout_restore_regions {
+        if next.panes != self.visible_panes
+            || next.restore_regions != self.layout_restore_regions
+            || next.quick_reply_strip != self.quick_reply_strip
+        {
             self.visible_panes = next.panes;
             self.layout_restore_regions = next.restore_regions;
+            self.quick_reply_strip = next.quick_reply_strip;
             self.dirty = true;
         }
         self.sync_visible_agent_terminals(app);
@@ -3013,6 +3020,9 @@ impl TuiState {
         };
         // Live Panel 右 / 下分屏时让出面板区域。
         let body = self.panel_split_body(app, body);
+        // 整个 Agent 区（网格或专注 pane）的最底一行让给唯一的快捷回复条。
+        let (body, quick_reply_strip) =
+            quick_replies::split(body, &app.ctl.runtime_settings.agent_quick_replies);
         if app.ctl.router.current().spotlight {
             let spotlight_agents = app.ctl.spotlight_agents();
             let target = self.key_target(app).or_else(|| {
@@ -3034,6 +3044,7 @@ impl TuiState {
                     .into_iter()
                     .collect(),
                 restore_regions: Vec::new(),
+                quick_reply_strip,
             };
         }
         let Some(workspace) = app
@@ -3108,6 +3119,7 @@ impl TuiState {
         AgentPaneLayout {
             panes,
             restore_regions,
+            quick_reply_strip,
         }
     }
 
@@ -4637,10 +4649,12 @@ impl TuiState {
                 }));
                 self.dirty = true;
             }
-            HitAction::QuickReply { target, text } => {
-                // Exactly what typing does: the text bytes, then Enter, to this pane's Agent.
-                self.queue_agent_bytes(app, target.clone(), text.into_bytes());
-                self.queue_agent_key(app, target, TerminalRemoteKey::Enter);
+            HitAction::QuickReply { text } => {
+                // Exactly what typing does: the text bytes, then Enter, to the keyboard's Agent.
+                if let Some(target) = self.key_target(app) {
+                    self.queue_agent_bytes(app, target.clone(), text.into_bytes());
+                    self.queue_agent_key(app, target, TerminalRemoteKey::Enter);
+                }
                 self.dirty = true;
             }
             HitAction::ToggleSpotlight => self.toggle_spotlight(app),
@@ -5789,6 +5803,7 @@ impl TuiState {
                         );
                     } else {
                         self.draw_panes(&mut frame, app);
+                        self.draw_quick_reply_strip(&mut frame, app);
                     }
                 }
                 Page::Workflow => {
@@ -6455,24 +6470,28 @@ impl TuiState {
             if focused {
                 self.cursor_position = terminal_tui_cursor_position(body, &cache.frame);
             }
-            // Chips under a live terminal; clicking one types it into this pane's Agent.
-            let chips = quick_replies::draw(
-                frame,
-                pane_quick_reply_rect(&pane),
-                &app.ctl.runtime_settings.agent_quick_replies,
-            );
-            for chip in chips {
-                self.hit_regions.push(HitRegion {
-                    rect: chip.rect,
-                    left: Some(HitAction::QuickReply {
-                        target: pane.target.clone(),
-                        text: chip.text,
-                    }),
-                    right: None,
-                });
-            }
         }
         self.draw_splitters(frame, app);
+    }
+
+    /// 在 Agent 区底部绘制唯一的快捷回复条；chip 输入给键盘所在的 Agent，没有时变暗不可点。
+    ///
+    /// 适用场景：普通 Agents 页与专注模式。示例：焦点在 pane 2，点 "ok" -> pane 2 收到 ok + Enter。
+    fn draw_quick_reply_strip(&mut self, frame: &mut [RenderLine], app: &WorkspaceApp) {
+        let active = self.key_target(app).is_some();
+        let chips = quick_replies::draw(
+            frame,
+            self.quick_reply_strip,
+            &app.ctl.runtime_settings.agent_quick_replies,
+            active,
+        );
+        for chip in chips {
+            self.hit_regions.push(HitRegion {
+                rect: chip.rect,
+                left: Some(HitAction::QuickReply { text: chip.text }),
+                right: None,
+            });
+        }
     }
 
     /// 绘制 row/column splitter，并生成高优先级鼠标拖动命中区。

@@ -74,6 +74,10 @@ pub(super) struct NmkTui {
     focus: Focus,
     /// Visible hint about the input owner; ReplyClosed also holds keys.
     notice: Option<FocusNotice>,
+    /// The one quick-reply strip under the open terminal; empty when none is open.
+    strip: TuiRect,
+    /// Clickable chips in `strip`, e.g. "ok" and "next"; none while no terminal has focus.
+    quick_replies: Vec<quick_replies::Chip>,
 }
 
 /// One native viewport, e.g. a manager's terminal stays mounted while a user replies to N.
@@ -87,10 +91,6 @@ struct NativePane {
     rect: TuiRect,
     /// Close control bounds.
     close: TuiRect,
-    /// Quick-reply strip under the live terminal; empty without a PTY.
-    strip: TuiRect,
-    /// Quick-reply chips painted in `strip`, e.g. "ok" and "next".
-    quick_replies: Vec<quick_replies::Chip>,
 }
 
 impl NativePane {
@@ -117,8 +117,6 @@ impl NativePane {
         busy_frame: usize,
     ) -> Option<(u16, u16)> {
         self.close = TuiRect::default();
-        self.strip = TuiRect::default();
-        self.quick_replies.clear();
         // Without an agent there is no terminal: an old rect would swallow clicks on the
         // worker rows painted in the same area (every K row below the first).
         self.rect = TuiRect::default();
@@ -175,39 +173,7 @@ impl NativePane {
             pane_note(frame, rect, status);
             return None;
         };
-        // The bottom row holds the quick-reply chips; the PTY gets the rows above it.
-        let (body, strip) = quick_replies::split(rect);
-        self.rect = body;
-        self.strip = strip;
-        self.quick_replies =
-            quick_replies::draw(frame, strip, &app.ctl.runtime_settings.agent_quick_replies);
-        self.terminal.draw(frame, body, host, notify)
-    }
-
-    /// Type the clicked chip into this node like a typed line: one `NmkInput::Reply` through
-    /// `RuntimeEvent::Input`, so `nmk_input` sees it. Returns whether a chip was hit.
-    /// Example: click on "next" -> Reply("next") to this node, true; between chips -> false.
-    fn quick_reply(&mut self, x: u16, y: u16, app: &mut WorkspaceApp, workspace: &Path) -> bool {
-        let Some((id, kind)) = &self.target else {
-            return false;
-        };
-        let Some(chip) = self
-            .quick_replies
-            .iter()
-            .find(|chip| chip.rect.contains(x, y))
-        else {
-            return false;
-        };
-        self.terminal.live();
-        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-            RuntimeEvent::Input(
-                workspace.to_owned(),
-                id.clone(),
-                *kind,
-                NmkInput::Reply(chip.text.clone()),
-            ),
-        )));
-        true
+        self.terminal.draw(frame, rect, host, notify)
     }
 
     /// Forward keys using the child's native protocol. Example: an arrow is encoded for its current mode.
@@ -332,6 +298,9 @@ impl NmkTui {
         shimmer_frame: usize,
     ) -> Option<(u16, u16)> {
         self.sync(app);
+        // A frame that stops early paints no strip: last frame's chips must not take clicks.
+        self.strip = TuiRect::default();
+        self.quick_replies.clear();
         let ws = app.ctl.current_workspace()?;
         let view = app.ctl.workspace.nmk_view(&ws.path)?;
         let requirements = app
@@ -400,6 +369,21 @@ impl NmkTui {
         } else {
             (main_area, TuiRect::default())
         };
+        // The open N/M/K terminal gives its area's bottom row to the one quick-reply strip.
+        // Only one of the two areas is non-empty, so at most one strip comes back.
+        let open = self.reply.is_some() || self.main_terminal.target.is_some();
+        let replies: &[String] = if open {
+            &app.ctl.runtime_settings.agent_quick_replies
+        } else {
+            &[]
+        };
+        let (main_area, main_strip) = quick_replies::split(main_area, replies);
+        let (reply_area, reply_strip) = quick_replies::split(reply_area, replies);
+        self.strip = if self.reply.is_some() {
+            reply_strip
+        } else {
+            main_strip
+        };
         let main_name = self
             .main_terminal
             .target
@@ -430,6 +414,16 @@ impl NmkTui {
             app,
             notify,
             busy_frame,
+        );
+        // Chips type into the keyboard's terminal; without one they are dimmed and inert.
+        let active = self
+            .focused_target()
+            .is_some_and(|(id, _)| app.ctl.workspace.nmk_host(&self.workspace, id).is_some());
+        self.quick_replies = quick_replies::draw(
+            frame,
+            self.strip,
+            &app.ctl.runtime_settings.agent_quick_replies,
+            active,
         );
         // The full path of a hovered reply title covers the graph and terminals.
         self.tabs.draw_tip(frame, area);
@@ -639,14 +633,10 @@ impl NmkTui {
             self.close(Focus::ReplyTerminal, app);
         } else if click && self.main_terminal.close.contains(x, y) {
             self.close(Focus::MainTerminal, app);
-        } else if self.reply_terminal.strip.contains(x, y) {
-            // The strip belongs to its pane: gaps between chips do not reach the graph below.
-            if click && self.reply_terminal.quick_reply(x, y, app, &self.workspace) {
-                self.focus = Focus::ReplyTerminal;
-            }
-        } else if self.main_terminal.strip.contains(x, y) {
-            if click && self.main_terminal.quick_reply(x, y, app, &self.workspace) {
-                self.focus = Focus::MainTerminal;
+        } else if self.strip.contains(x, y) {
+            // The strip is the terminal area's: gaps between chips do not reach the graph.
+            if click {
+                self.quick_reply(x, y, app);
             }
         } else if self.reply_terminal.rect.contains(x, y) {
             if click {
@@ -668,6 +658,40 @@ impl NmkTui {
             return false;
         }
         true
+    }
+
+    /// Type the clicked chip into the focused terminal like a typed line: one `NmkInput::Reply`
+    /// through `RuntimeEvent::Input`, so `nmk_input` sees it. Focus stays where it was.
+    /// Example: M focused, click on "next" -> Reply("next") to M; between chips -> nothing.
+    fn quick_reply(&mut self, x: u16, y: u16, app: &mut WorkspaceApp) {
+        let Some(text) = self
+            .quick_replies
+            .iter()
+            .find(|chip| chip.rect.contains(x, y))
+            .map(|chip| chip.text.clone())
+        else {
+            return;
+        };
+        let workspace = self.workspace.clone();
+        let Some(pane) = self.focused_terminal() else {
+            return;
+        };
+        let Some((id, kind)) = pane.target.clone() else {
+            return;
+        };
+        pane.terminal.live();
+        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            RuntimeEvent::Input(workspace, id, kind, NmkInput::Reply(text)),
+        )));
+    }
+
+    /// The node typing goes to. Example: reply pane focused on n1 -> Some(("n1", Claude)).
+    fn focused_target(&self) -> Option<&(String, AgentKind)> {
+        match self.focus {
+            Focus::Graph => None,
+            Focus::MainTerminal => self.main_terminal.target.as_ref(),
+            Focus::ReplyTerminal => self.reply_terminal.target.as_ref(),
+        }
     }
 
     /// Return the keyboard-owned viewport. Example: the graph cursor alone has no PTY.

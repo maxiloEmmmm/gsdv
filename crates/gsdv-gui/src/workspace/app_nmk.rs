@@ -132,7 +132,25 @@ impl GsdvGuiApp {
             )));
         }
         if let Some(id) = selected.as_deref() {
-            self.nmk_terminal_surface(ui, &path, id);
+            // 打开的 N/M/K 终端下方只有一行快捷回复；终端还没起来时变暗。
+            let replies = self.ctl.runtime_settings.agent_quick_replies.clone();
+            let enabled = self.ctl.workspace.nmk_host(&path, id).is_some();
+            let ((), reply) =
+                super::app_terminal_ui::with_agent_quick_reply_row(ui, &replies, enabled, |ui| {
+                    self.nmk_terminal_surface(ui, &path, id)
+                });
+            if let Some(reply) = reply {
+                let kind = self
+                    .ctl
+                    .workspace
+                    .nmk_agent_kind(&self.ctl.workspace.slots[index].data, id);
+                self.queue_nmk_input(
+                    &path,
+                    id,
+                    kind,
+                    gsdv_core::workspace::nmk::NmkInput::Reply(reply),
+                );
+            }
         } else if view.preview_step.as_deref() == Some(crate::workspace::nmk_model::WORKSPACE_N) {
             // The workspace node has no document: its aggregate takes the work pane, under the
             // button that opens the NMK overview Live Panel.

@@ -1405,7 +1405,23 @@ impl GsdvGuiApp {
 
     pub(super) fn agent_surface(&mut self, ui: &mut Ui, mode: CenterMode) {
         match mode {
-            CenterMode::Agent | CenterMode::Terminal => self.agent_columns_surface(ui),
+            CenterMode::Agent | CenterMode::Terminal => {
+                // 整个 Agent 网格下方只有一行快捷回复，输入给当前聚焦的 Agent；没有时变暗。
+                let replies = self.ctl.runtime_settings.agent_quick_replies.clone();
+                let enabled = self
+                    .ctl
+                    .focused_agent_slot(self.ctl.active_workspace())
+                    .is_some();
+                let ((), reply) = super::app_terminal_ui::with_agent_quick_reply_row(
+                    ui,
+                    &replies,
+                    enabled,
+                    |ui| self.agent_columns_surface(ui),
+                );
+                if let Some(reply) = reply {
+                    self.submit_active_agent_quick_reply(&reply);
+                }
+            }
             CenterMode::Editor | CenterMode::Preview => {}
         }
     }
