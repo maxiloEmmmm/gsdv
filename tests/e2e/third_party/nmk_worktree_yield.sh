@@ -8,10 +8,12 @@
 #     a new k3: k1, idle longest, yields (journal worktree_yield, cause idle, for k3), its work is
 #     the `wip (gsdv)` commit on its branch, it is neither parked nor stopped and the ledger marks
 #     what it gave up; k3 gets the slot and its assignment.
-# r2  k2 holds a project lease (a live `make lease-hold` child) and k3 is in a long turn: c4 goes
-#     to a new k4, which queues; neither gives its tree up while so (journal lease_holders names
-#     k2); once k3's turn is over and it idled, k3 yields to k4, k2 keeps its tree although it
-#     idled longer.
+# r2  k2 starts a turn that lasts the rest of the scene and k3 a long turn: c4 goes to a new k4,
+#     which queues; neither busy K gives its tree up; once k3's turn is over and it idled, k3
+#     yields to k4, k2 (still in its turn) keeps its tree. (Deleted: a K holding a project lease,
+#     a live `make lease-hold` child, keeping its tree although it idled longer, with journal
+#     lease_holders. gsdv no longer scans for lease holders; k2's long turn only keeps it out of
+#     the later choices, as its lease did.)
 # r3  M tells the yielded k1: it queues for a tree again, gets the idle k4's, rebuilt from its
 #     branch with its wip, starts there and reads the tell and the note that its worktree was
 #     taken back while it was idle; the ledger mark is gone.
@@ -39,8 +41,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 EXPECT = {
   r1: {yielded: 'k1', change: 'c1', for: 'k3', cause: 'idle', queued: false, k3_in_tree: true,
        k1_tree_gone: true, wip: true, parked: false, stopped: false, mark: {'change' => 'c1', 'cause' => 'idle'}},
-  r2: {k4_queued: true, yields_while_busy: [], lease_holders: true, yielded: 'k3', for: 'k4',
-       k2_tree: true, k4_in_tree: true},
+  r2: {k4_queued: true, yields_while_busy: [], yielded: 'k3', for: 'k4', k2_tree: true, k4_in_tree: true},
   r3: {requeued: true, yielded_for_k1: 'k4', k1_in_tree: true, wip_kept: true, tell: true, note: true,
        note_branch: true, mark: nil},
   r4: {yielded: 'k1', for: 'k3', cause: 'idle', wip: true, still_stopped: true, started_queued: true,
@@ -243,8 +244,6 @@ begin
   File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n\n意图：e2e\n\n目标分支：main\n")
   File.write(File.join(project, 'root.md'), "# App\n")
   File.write(File.join(project, 't001.task-tools.md'), "# Tools\n\n## [ ]aaaaaa Tools\nFour tools.\n\n### 需要验证如下\n#### Tools case {#t1a2}\n")
-  # A project lease entry point (docs/lease-protocol.md): the hold stays until it is killed.
-  File.write(File.join(@workspace, 'Makefile'), ".PHONY: lease-hold\nlease-hold:\n\t@exec sleep 600\n")
   git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'add', '-A')
   git(@workspace, 'commit', '-q', '-m', 'base')
@@ -314,29 +313,26 @@ begin
          "k3 cwd: #{cwd('k3') rescue nil}, k3 started: #{!!k3_started}", "trees: #{registry['worktrees'].to_h.keys}", "k1 branch #{branch} head: #{git(@workspace, 'log', '-1', '--format=%s', branch).strip}"])
   exit 0 if ENV['NMK_WY_ONLY'] == 'r1'
 
-  # r2. k2 holds a lease, k3 runs a long turn; c4's K queues until k3 idled.
-  k2 = identity('k2')
-  publish_trigger(prefix('k2') + '.lease', @workspace)
-  lease_pid = until_true('k2 lease-hold did not start') { File.read(prefix('k2') + '.lease-pid').to_i if File.size?(prefix('k2') + '.lease-pid') }
+  # r2. k2 runs a turn for the rest of the scene, k3 a long turn; c4's K queues until k3 idled.
   received('k3', 'assignment c3 plan 0')
   sleep 1
   rows = journal.size
+  # k2's turn outlasts r2..r4 (it ends with the tmux server at cleanup).
+  publish_trigger(prefix('k2') + '.busy', '300')
   publish_trigger(prefix('k3') + '.busy', '8')
-  until_true('k3 did not start its long turn') { since(rows, 'busy').any? { |row| row['agent'] == 'k3' } }
+  %w[k2 k3].each { |k| until_true("#{k} did not start its long turn") { since(rows, 'busy').any? { |row| row['agent'] == k } } }
   sleep 2.5
   fail('dispatch of c4') unless cli(m1, 'dispatch', 'c4', 'Build c4', '--plan', '0', '--new').fetch('worker_id') == 'k4'
   queued = until_true('k4 did not queue') { since(rows, 'worktree_queued').find { |row| row['agent'] == 'k4' } }
   sleep 3
   while_busy = since(rows, 'worktree_yield').map { |row| row['agent'] }
-  holders = since(rows, 'lease_holders')
   until_true('k3 long turn did not end', 20) { File.exist?(prefix('k3') + '.busy-done') }
   yielded = within(20) { since(rows, 'worktree_yield').first }
   k4_in = within(20) { registry.dig('worktrees', 'k4') && digests('k4').any? { |d| d.include?('assignment c4 plan 0') } }
-  judge(:r2, {k4_queued: !queued.nil?, yields_while_busy: while_busy, lease_holders: holders.any? { |row| row['agents'].include?('k2') },
+  judge(:r2, {k4_queued: !queued.nil?, yields_while_busy: while_busy,
               yielded: yielded&.dig('agent'), for: yielded&.dig('for'), k2_tree: !registry.dig('worktrees', 'k2').nil?,
               k4_in_tree: !!(k4_in && in_tree?('k4'))},
-        ["lease-hold pid #{lease_pid} alive: #{(Process.kill(0, lease_pid) && true rescue false)}",
-         "lease_holders rows: #{holders.to_json}", "yield row: #{yielded.to_json}", "trees: #{registry['worktrees'].to_h.keys}"])
+        ["queued row: #{queued.to_json}", "yield row: #{yielded.to_json}", "trees: #{registry['worktrees'].to_h.keys}"])
 
   # r3. M tells k1: it queues again and gets the idle k4's tree, rebuilt with its wip. Like a
   # real K, k4 works a turn after its assignment (the stub takes no turn for a digest alone).

@@ -271,26 +271,15 @@ rescue Errno::ESRCH, Errno::ENOENT
   false
 end
 
-# 一个仓库：root.md 声明目标分支、一个 project、一个 task 文件、src/settings/theme.rs；根上是通用 Suite
-# 夹具。示例：make_repo(dir, 'main', text, cases)。
-def make_repo(dir, branch, task, cases)
+# 一个仓库：root.md 声明目标分支、一个 project、一个 task 文件、src/settings/theme.rs。
+# 示例：make_repo(dir, 'main', text)。
+def make_repo(dir, branch, task)
   folder = File.join(dir, 'gsdv-spec', 'ps', 'p001.app')
   FileUtils.mkdir_p([folder, File.join(dir, 'src', 'settings')])
   File.write(File.join(dir, 'gsdv-spec', 'r001.root.md'), "# #{File.basename(dir)}\n\n目标分支：#{branch}\n")
   File.write(File.join(folder, 'root.md'), "# app\n\n项目说明。\n")
   File.write(File.join(folder, 't001.task-feature.md'), task)
   File.write(File.join(dir, 'src', 'settings', 'theme.rs'), "pub const THEME: &str = \"light\";\n")
-  File.write(File.join(dir, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n")
-  File.write(File.join(dir, 'suite.rb'), <<~SUITE)
-    require 'json'
-    cases = #{cases.to_json}
-    if ARGV.first == 'catalog'
-      puts JSON.generate(suites: cases.map { |c| {name: "s" + c.split('/').first, cases: [c]} })
-    else
-      id = ENV.fetch('NMK_SUITE').delete_prefix('s')
-      puts JSON.generate(cases: cases.select { |c| c.start_with?(id + '/') }.to_h { |c| [c, {status: 'passed'}] })
-    end
-  SUITE
   git(dir, 'init', '-q', '-b', branch)
   git(dir, 'add', '-A')
   git(dir, 'commit', '-q', '-m', 'fixture')
@@ -350,8 +339,7 @@ def site(root, binary, fixture)
     "## [ ]#{id} #{title}\n#{decl}#{title}的说明。\n#{touch}\n### 需要验证如下\n#### #{title} case {#c#{id[-3..]}}\n\n"
   end
   shop = File.join(@workspace, 'shop-web')
-  make_repo(shop, 'main', "# feature\n\n功能。\n\n" + steps.map { |id, info| step.(id, info) }.join,
-            steps.keys.map { |id| "#{id}/c#{id[-3..]}" })
+  make_repo(shop, 'main', "# feature\n\n功能。\n\n" + steps.map { |id, info| step.(id, info) }.join)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',

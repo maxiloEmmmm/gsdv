@@ -234,8 +234,9 @@ def present(title, n_id)
   talk_to_n(title, @log, n_id)
 end
 
-# K 在自己的 worktree 里提交一个文件并交付，等门槛 Suite 通过、交付到 N。示例：deliver(k1, 'c2', 'b.txt')。
-def deliver(k, change, file)
+# K 在自己的 worktree 里提交一个文件并交付（step 唯一的 case 用 `--cmd "test -f 文件"` 验证），等 --cmd 通过、
+# 交付记下。示例：deliver(k1, 'c2', 'b.txt', 'ca01')。
+def deliver(k, change, file, case_id)
   tree = until_true("#{change}: no worktree") do
     entry = registry.dig('worktrees', k.fetch('GSDV_AGENT_ID')).to_h
     entry['path'] if entry['change'] == change
@@ -243,9 +244,11 @@ def deliver(k, change, file)
   File.write(File.join(tree, file), "#{change} work\n")
   git(tree, 'add', '--', file)
   git(tree, 'commit', '-q', '-m', "#{change} work")
-  reply = cli(k, 'result', change, "#{change} 完成", '--plan', '0')
-  fail("#{change} gate did not queue: #{reply}") unless reply['gate'] == 'queued'
-  until_true("#{change} did not reach review", 60) { registry.dig('changes', change, 'reviews').to_a.any? }
+  reply = cli(k, 'result', change, "#{change} 完成", '--plan', '0', '--case', case_id, '--cmd', "test -f #{file}")
+  fail("#{change} --cmd did not run: #{reply}") unless reply['verify'] == 'running'
+  until_true("#{change} delivery not recorded", 60) do
+    registry.dig('changes', change, 'deliveries', k.fetch('GSDV_AGENT_ID'), 'verified') || registry.dig('changes', change, 'landed_at')
+  end
 end
 
 # 一个 agent 的进程是否还活着（fixture 记下的最后一个 pid）。示例：alive?('k1') -> true。
@@ -257,25 +260,14 @@ rescue Errno::ESRCH, Errno::ENOENT
   false
 end
 
-# 一个仓库：root.md 声明目标分支、一个 project、一个 task 文件；根上是通用 Suite 夹具。
-# 示例：make_repo(dir, 'main', 't001.task-x.md' => text, cases)。
-def make_repo(dir, branch, tasks, cases)
+# 一个仓库：root.md 声明目标分支、一个 project、一个 task 文件。
+# 示例：make_repo(dir, 'main', 't001.task-x.md' => text)。
+def make_repo(dir, branch, tasks)
   folder = File.join(dir, 'gsdv-spec', 'ps', 'p001.app')
   FileUtils.mkdir_p(folder)
   File.write(File.join(dir, 'gsdv-spec', 'r001.root.md'), "# #{File.basename(dir)}\n\n目标分支：#{branch}\n意图：e2e\n")
   File.write(File.join(folder, 'root.md'), "# app\n\n项目说明。\n")
   tasks.each { |file, text| File.write(File.join(folder, file), text) }
-  File.write(File.join(dir, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n")
-  File.write(File.join(dir, 'suite.rb'), <<~SUITE)
-    require 'json'
-    cases = #{cases.to_json}
-    if ARGV.first == 'catalog'
-      puts JSON.generate(suites: cases.map { |c| {name: "s" + c.split('/').first, cases: [c]} })
-    else
-      id = ENV.fetch('NMK_SUITE').delete_prefix('s')
-      puts JSON.generate(cases: cases.select { |c| c.start_with?(id + '/') }.to_h { |c| [c, {status: 'passed'}] })
-    end
-  SUITE
   git(dir, 'init', '-q', '-b', branch)
   git(dir, 'add', '-A')
   git(dir, 'commit', '-q', '-m', 'fixture')
@@ -330,8 +322,7 @@ begin
   steps = {'alph01' => '甲', 'beta01' => '乙', 'gamm01' => '丙', 'delt01' => '丁', 'epsi01' => '戊',
            'zeta01' => '己', 'etaa01' => '庚'}
   ui = File.join(@workspace, 'demo-ui')
-  make_repo(ui, 'main', {'t001.task-feature.md' => "# feature\n\n功能。\n\n" + steps.map { |id, title| step.(id, title) }.join},
-            steps.keys.map { |id| "#{id}/c#{id[-3..]}" })
+  make_repo(ui, 'main', {'t001.task-feature.md' => "# feature\n\n功能。\n\n" + steps.map { |id, title| step.(id, title) }.join})
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',
@@ -491,7 +482,7 @@ begin
   as_k = refused(kid[k1], 'cancel', 'c2', 'K 取消')
   as_m = refused(m1, 'cancel', 'c2', 'M 取消')
   again = refused(identity(n1), 'cancel', 'c1', '再取消一次')
-  deliver(kid[k1], 'c2', 'b.txt')
+  deliver(kid[k1], 'c2', 'b.txt', 'ca01')
   until_true('c2 did not land', 60) { registry.dig('changes', 'c2', 'landed_at') }
   landed = refused(identity(n2), 'cancel', 'c2', '已合入还想取消')
   judge(:r7, {non_source: non_source.include?("Only c7's source N"), k: as_k.include?("Only c2's source N"),

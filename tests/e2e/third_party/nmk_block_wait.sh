@@ -27,12 +27,14 @@
 # r14 N 改 step 时 spec edit 的 note：K 还被挡着时 d1 的答复「将随放行到 K」，放行后「已经到 K」。
 # r15 N 预备启动：没被打开过的 N 唯一的事项是等待项时不启动；M 的 --user 转成它的问题时 gsdv 为它预备启动，
 #     问题在回复列表里，N 答复后阻塞放行。
-# r16 交付 c1：每条 case 都有通过证据，gsdv 自动验收（auto_accept）并合入；N 没有待验收，只收到「[自动验收] c1」。
+# r16 交付 c1：每条 case 都用 `--cmd` 声明（gsdv 跑过并通过），gsdv 自动验收（auto_accept）并合入；N 没有待验收，
+#     只收到「[自动验收] c1」。
 # r17 重启：gsdv 停着时台账里多了一条旧式 `user: true`、不等任何东西的阻塞：它是入口 N 信箱里 gsdv 的阻塞（不是
 #     问用户的问题）；重启后 gsdv 为入口 N 预备启动，它的 digest 里恰好一次带这条阻塞（只有标签那一行，
 #     怎么处理写在 skill 里）。
 # r18 c10 的 --user 被 --wait c2 替换后，那条转给用户的问题被收掉，不残留在用户列表里。
 # 台账只存给阻塞项的全部目标（waits_for 不缩短）；还剩哪些按台账算（脚本里的 left 同样算）。
+# 验证 v2：交付按 case 声明验证方式（这里每条 case 都是 `--cmd "test -f <K 提交的文件>"`），仓库里不再有 Makefile Suite。
 # NMK_BW_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_block_wait.sh [gsdv 二进制]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -303,37 +305,27 @@ def turn(id, args)
   sleep 1.5
 end
 
-# K 在自己的 worktree 里提交一个文件并交付，等门槛 Suite 通过、交付到 N。示例：deliver(k1, 'c1', 'a.txt', n)。
-def deliver(k, change, file, n_id)
+# K 在自己的 worktree 里提交一个文件并交付（唯一的 case 用 `--cmd "test -f FILE"` 验证），等 gsdv 跑完命令、
+# 交付送验。示例：deliver(k1, 'c1', 'a.txt', 'ch01')。
+def deliver(k, change, file, case_id)
   tree = until_true("#{change}: no worktree") { registry.dig('worktrees', k.fetch('GSDV_AGENT_ID'), 'path') }
   File.write(File.join(tree, file), "#{change} work\n")
   git(tree, 'add', '--', file)
   git(tree, 'commit', '-q', '-m', "#{change} work")
-  reply = cli(k, 'result', change, "#{change} 完成", '--plan', '0')
-  fail("#{change} gate did not queue: #{reply}") unless reply['gate'] == 'queued'
+  reply = cli(k, 'result', change, "#{change} 完成", '--plan', '0', '--case', case_id, '--cmd', "test -f #{file}")
+  fail("#{change} --cmd did not start: #{reply}") unless reply['verify'] == 'running'
   until_true("#{change} did not reach review", 60) { registry.dig('changes', change, 'reviews').to_a.any? }
 end
 
-# 一个仓库：root.md 声明目标分支、一个 project、一个 task 文件；根上是通用 Suite 夹具。
-# 示例：make_repo(dir, 'r001', 'main', 'p001.app', 't001.task-x.md' => text, cases)。
-def make_repo(dir, root_id, branch, project, tasks, cases)
+# 一个仓库：root.md 声明目标分支、一个 project、一个 task 文件。
+# 示例：make_repo(dir, 'r001', 'main', 'p001.app', 't001.task-x.md' => text)。
+def make_repo(dir, root_id, branch, project, tasks)
   folder = File.join(dir, 'gsdv-spec', 'ps', project)
   FileUtils.mkdir_p(folder)
   File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{File.basename(dir)}\n\n目标分支：#{branch}\n意图：e2e\n")
   File.write(File.join(folder, 'root.md'), "# #{project.split('.', 2).last}\n\n项目说明。\n")
   tasks.each { |file, text| File.write(File.join(folder, file), text) }
-  # Suite 契约：nmk-* 入口只用 exec；每个 step 一个 Suite，全部通过。
-  File.write(File.join(dir, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n")
-  File.write(File.join(dir, 'suite.rb'), <<~SUITE)
-    require 'json'
-    cases = #{cases.to_json}
-    if ARGV.first == 'catalog'
-      puts JSON.generate(suites: cases.map { |c| {name: "s" + c.split('/').first, cases: [c]} })
-    else
-      id = ENV.fetch('NMK_SUITE').delete_prefix('s')
-      puts JSON.generate(cases: cases.select { |c| c.start_with?(id + '/') }.to_h { |c| [c, {status: 'passed'}] })
-    end
-  SUITE
+  File.write(File.join(dir, 'README.md'), "#{File.basename(dir)}\n")
   git(dir, 'init', '-q', '-b', branch)
   git(dir, 'add', '-A')
   git(dir, 'commit', '-q', '-m', 'fixture')
@@ -387,13 +379,13 @@ begin
   # gsdv 以用户身份提交合入：测试 HOME 的全局 git 配置要有身份。
   File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = BW Fixture\n\temail = bw@example.test\n")
 
-  # 非 git 顶层下一个仓库 demo-ui（main），一个 task 四个 step。
-  step = ->(id, title) { "## [ ]#{id} #{title}\n#{title}的说明。\n\n### 需要验证如下\n#### #{title} case {#c#{id[-3..]}}\n\n" }
+  # 非 git 顶层下一个仓库 demo-ui（main），一个 task 四个 step，各一条 case（ID 由 case_of 给出）。
+  case_of = ->(id) { "c#{id[-3..]}" }
+  step = ->(id, title) { "## [ ]#{id} #{title}\n#{title}的说明。\n\n### 需要验证如下\n#### #{title} case {##{case_of.(id)}}\n\n" }
   steps = {'alph01' => '组件甲', 'beta01' => '组件乙', 'entr01' => '入口', 'pack01' => '合包'}
   ui = File.join(@workspace, 'demo-ui')
   make_repo(ui, 'r001', 'main', 'p001.app',
-            {'t001.task-feature.md' => "# feature\n\n功能：两个组件、入口与合包。\n\n" + steps.map { |id, title| step.(id, title) }.join},
-            steps.keys.map { |id| "#{id}/c#{id[-3..]}" })
+            {'t001.task-feature.md' => "# feature\n\n功能：两个组件、入口与合包。\n\n" + steps.map { |id, title| step.(id, title) }.join})
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',
@@ -502,13 +494,13 @@ begin
   # r18：c10 不再等 q7，q7 还挂在用户列表里吗（残留）。
   q7_after = registry.dig('decisions', q7).to_h
 
-  # r16. 交付 c1：每条 case 都有通过证据，gsdv 自动验收（journal auto_accept）并合入；组件甲 N 不收到待验收，
+  # r16. 交付 c1：唯一的 case 用 --cmd 验证并通过，gsdv 自动验收（journal auto_accept）并合入；组件甲 N 不收到待验收，
   # 只收到一行「[自动验收]」。
   alpha_n = sources['alph01']
   watched = [ke, workers['c6'], workers['c7'], 'm1', entry_n]
   released_before = watched.to_h { |id| [id, digests(id).count { |d| d.include?('released the hold') }] }
   rows = journal.size
-  deliver(k['c1'], 'c1', 'alpha.txt', alpha_n)
+  deliver(k['c1'], 'c1', 'alpha.txt', case_of.('alph01'))
   until_true('c1 did not land', 60) { registry.dig('changes', 'c1', 'landed_at') }
   auto_accept = journal.drop(rows).find { |row| row['ev'] == 'auto_accept' && row['change'] == 'c1' }
   reviews = registry.dig('changes', 'c1', 'reviews').to_a
@@ -620,7 +612,7 @@ begin
 
   # c2 交付：自动验收、合入；r3、r4、r7、r8、r9。
   rows = journal.size
-  deliver(identity(workers['c2']), 'c2', 'beta.txt', sources['beta01'])
+  deliver(identity(workers['c2']), 'c2', 'beta.txt', case_of.('beta01'))
   until_true('c2 did not land', 60) { registry.dig('changes', 'c2', 'landed_at') }
   until_true('holds waiting for c2 were not released', 60) { %w[c3 c4 c6 c7 c9 c10].all? { |c| registry.dig('changes', c, 'blocks').to_a.empty? } }
   auto = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' }
