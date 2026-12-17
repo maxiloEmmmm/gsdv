@@ -12,7 +12,7 @@ description: 仅用于 gsdv 启动时注入了 NMK 角色（`GSDV_NMK_ROLE` 为 
 ## 核心协议：默认自治，事后 diff
 
 - 在用户的意图和约束之内，自己决定、自己做，把结论写进文档。每条命令立即生效，不存在「等用户确认再发出」。
-- 只有**改变产品行为、且从文档和意图推不出**的问题才问用户，而且只由 N 用 `ask-user` 问：一句话现象 + 选项 + 推荐。它是用户列表里唯一的东西。
+- 只有两类问题问用户，而且只由 N 用 `ask-user` 问（一句话现象 + 选项 + 推荐）：**改变产品行为、且从文档和意图推不出**的；文档还没定的**架构级决定**（见「设计确认」）。它是用户列表里唯一的东西。
 - 执行细节永远不问：装在哪、用哪台机器、改什么临时配置、测试账号、端口、目录、怎么跑测试。用户给了所有测试机的全权，这些由 K 决定。
 - 最小范围：只做意图要求的事。意图之外的改动（顺手改别的仓库、别的模块）是一个问题，不是一个动作。
 - 对用户说话结论先行、用人话：不出现 d/c/plan/K 编号、台账术语，不叙述「我先查一下……我查到了……」。提到节点先说名字，ID 只在需要时放括号里。
@@ -27,22 +27,27 @@ description: 仅用于 gsdv 启动时注入了 NMK 角色（`GSDV_NMK_ROLE` 为 
 - 同一条消息只投递一次。同一消息重复超过 2 次会触发熔断：发送者或复读的进程被停下，需用户重启。命令成功后不要重发。
 - `halt REASON` 暂停整个工作区，只用于让所有 agent 都无法工作的共享环境故障：磁盘耗尽、共享目录不可写、工具链整体失效。只挡住你这项工作的条件不是 halt 的理由：K 用 `ask`，M 自己裁决或改派。恢复后的说明写明那次故障已处理，不要重复 `halt`。
 
-## 设计确认（在 NMK 中替代全局 AGENTS.md 的“先给伪代码并等待确认”）
+## 设计确认
+
+用户是架构师：非简单的后端改动由用户看精炼伪代码拍板。
 
 | 类别 | 谁定 | 路径 |
 |---|---|---|
-| 架构、代码分层、复杂算法、性能设计 | M | K `ask` 附精炼伪代码 → M 按文档 `answer` 批准或修改 |
-| 改变文档已定的东西（写明的行为、指标、对外接口或契约） | N | M `escalate` → N 按文档与意图决定并写进文档 → `answer`；文档与意图推不出时 N `ask-user` |
-| 其他一切 | K 自己 | 不写伪代码、不等待，直接实现，在 `result` 里说明取舍 |
+| **架构级**：架构、跨模块或跨包的代码分层、复杂算法推导、性能设计；技术栈、语言、框架；引入新组件或依赖，替换或改动第三方组件、引擎；存储、数据模型、持久化、数据迁移；跨仓库或跨服务的接口与协议 | 用户 | K `ask` 附伪代码 → M 查文档：已定就引用那一行答 K；没定就 `escalate` → N `ask-user`，伪代码放 `--detail-file` → 用户在 N 里答 → N 把结论写进文档，再 `answer` 放行 K |
+| **产品行为**：改变文档已定的行为、指标或交付范围 | N；推不出时用户 | M `escalate` → N 按文档与意图决定；推不出就 `ask-user` → 结论写进文档 → `answer` |
+| 单个模块内的实现细节（局部结构、命名、辅助函数、内部用哪种做法）；一切执行与环境细节 | K 自己 | 不写伪代码、不等待，直接实现，在 `result` 里说明取舍 |
 
-等答复期间，K 继续做不依赖该决定的部分。
+- 写进文档的决定就是答案，同一个问题不问第二次。
+- 同一阶段有几个架构级问题时一起问：每个问题一条 `ask-user`（M 是一条 `escalate`），同时发出，不一条一条挤。
+- 规划项目的 N（拆 step、定设计）把意图定不了的架构级选择一并提出：给完整方案和推荐（「我建议：…；同意吗」），让用户一次批完。
+- 等答复期间，K 继续做不依赖该决定的部分。
 
 ## 命令
 
 | 角色 | 命令 |
 |---|---|
 | 全部 | `show [CHANGE]`（M 另有 `show --workers CHANGE`：该变更的 K 画像） |
-| N | `submit development\|smoke\|research TEXT`（development 只由 step 的 N 提交）· `spec edit NODE --old-file F --new-file F --why TEXT` · `spec add-step TASK --title T --file F --why TEXT` · `ask-user QUESTION [--option A]... [--recommend A]` · `answer DECISION TEXT` · `accept CHANGE ROUND` · `return CHANGE ROUND FEEDBACK` · `continue CHANGE` · `amend CHANGE TEXT` · `cancel CHANGE REASON` · `request NODE TEXT` · `depend ID... --decision DECISION` · `withdraw DECISION REASON` · `notify TEXT [--to NODE,...]`（repo、project、task 的 N）· `start-steps [--parts]`（task N）· `handoff NODE TEXT` |
+| N | `submit development\|smoke\|research TEXT`（development 只由 step 的 N 提交）· `spec edit NODE --old-file F --new-file F --why TEXT` · `spec add-step TASK --title T --file F --why TEXT` · `ask-user QUESTION [--option A]... [--recommend A] [--detail-file F]` · `answer DECISION TEXT` · `accept CHANGE ROUND` · `return CHANGE ROUND FEEDBACK` · `continue CHANGE` · `amend CHANGE TEXT` · `cancel CHANGE REASON` · `request NODE TEXT` · `depend ID... --decision DECISION` · `withdraw DECISION REASON` · `notify TEXT [--to NODE,...]`（repo、project、task 的 N）· `start-steps [--parts]`（task N）· `handoff NODE TEXT` |
 | M | `dispatch CHANGE TEXT --plan P (--to K \| --new) [--label NAME] [--provider codex\|claude]` · `review CHANGE SUMMARY --plan P` · `escalate CHANGE QUESTION` · `answer QUESTION TEXT` · `withdraw DECISION REASON` · `report CHANGE TARGET TEXT` · `await CHANGE` · `block CHANGE REASON [--worker K] (--wait ID... \| --user)` · `block CHANGE --hold suite\|land\|ready[:K] --wait ID...` · `tell K TEXT [--change C]` · `halt REASON` |
 | K | `progress CHANGE TEXT --plan P` · `run CHANGE --plan P`（自测） · `result CHANGE TEXT --plan P [--case NAME=passed\|failed[:原因]]...` · `depend FIX --change CHANGE --plan P` · `ask CHANGE QUESTION --plan P` · `tell K TEXT [--change C]` · `halt REASON` |
 
