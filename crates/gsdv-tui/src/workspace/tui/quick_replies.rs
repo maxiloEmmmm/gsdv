@@ -1,12 +1,15 @@
-//! Quick-reply chips under agent terminals and the palette that edits them.
+//! The one quick-reply row under the agent area and the palette that edits it.
 //!
-//! The list is `runtime_settings.agent_quick_replies`, the same one the GUI right-click menu
-//! shows. A click types the reply and Enter through the pane's normal input path.
+//! The list is `runtime_settings.agent_quick_replies`, the same one the GUI row and
+//! right-click menu show. A click types the reply and Enter into the active agent terminal
+//! through its normal input path.
 
 use super::*;
 
 /// Chip and separator ink: the TUI's muted text. Example: "ok · next" in slate grey.
 const CHIP_TEXT: (u8, u8, u8) = (151, 166, 184);
+/// Dimmed ink while no agent terminal is active. Example: "ok · next" in dark slate.
+const CHIP_TEXT_DIM: (u8, u8, u8) = (71, 85, 105);
 /// Strip background: the terminal surface under the pane.
 const STRIP_BACKGROUND: (u8, u8, u8) = (11, 16, 22);
 /// Text between two chips. Example: "ok" + SEPARATOR + "next".
@@ -23,14 +26,14 @@ pub(super) struct Chip {
     pub(super) text: String,
 }
 
-/// Split the bottom row of a terminal area off as the chip strip. A one-row area keeps it
-/// for the terminal, so the PTY always has at least one row.
+/// Split the bottom row of the agent area off as the strip. An empty list, or a one-row area,
+/// keeps every row for the terminals, so a PTY always has at least one row.
 ///
-/// Example: (0, 2, 80, 10) -> body (0, 2, 80, 9) + strip (0, 11, 80, 1);
-/// (0, 2, 80, 1) -> body unchanged + empty strip.
-pub(super) fn split(area: TuiRect) -> (TuiRect, TuiRect) {
-    if area.height < 2 {
-        return (area, TuiRect::new(area.x, area.y, area.width, 0));
+/// Example: (0, 0, 80, 30), ["ok"] -> area (0, 0, 80, 29) + strip (0, 29, 80, 1);
+/// (0, 0, 80, 30), [] -> area unchanged + empty strip.
+pub(super) fn split(area: TuiRect, replies: &[String]) -> (TuiRect, TuiRect) {
+    if replies.is_empty() || area.height < 2 {
+        return (area, TuiRect::new(area.x, area.bottom(), area.width, 0));
     }
     (
         TuiRect::new(area.x, area.y, area.width, area.height - 1),
@@ -38,15 +41,23 @@ pub(super) fn split(area: TuiRect) -> (TuiRect, TuiRect) {
     )
 }
 
-/// Paint `ok · next · …` from the strip's left edge and return the chips drawn. A chip that
-/// does not fit ends the row; an empty list leaves the strip blank.
+/// Paint `ok · next · …` from the strip's left edge and return the clickable chips. A chip
+/// that does not fit ends the row. Without an `active` agent terminal the row is dimmed and
+/// nothing is clickable.
 ///
-/// Example: width 12, ["ok", "next", "markItDone"] -> " ok · next", chips ok and next.
-pub(super) fn draw(frame: &mut [RenderLine], strip: TuiRect, replies: &[String]) -> Vec<Chip> {
+/// Example: width 12, ["ok", "next", "markItDone"], active -> " ok · next", chips ok and next;
+/// same but inactive -> dimmed text, no chips.
+pub(super) fn draw(
+    frame: &mut [RenderLine],
+    strip: TuiRect,
+    replies: &[String],
+    active: bool,
+) -> Vec<Chip> {
     let mut chips = Vec::new();
     if strip.is_empty() {
         return chips;
     }
+    let ink = if active { CHIP_TEXT } else { CHIP_TEXT_DIM };
     termframe::frame::fill(frame, strip, termframe::Style::new().bg(STRIP_BACKGROUND));
     let end = strip.right();
     let mut x = strip.x.saturating_add(1);
@@ -58,30 +69,17 @@ pub(super) fn draw(frame: &mut [RenderLine], strip: TuiRect, replies: &[String])
             break;
         }
         if gap > 0 {
-            styled_overlay_text(
-                frame,
-                strip.y,
-                x,
-                SEPARATOR,
-                CHIP_TEXT,
-                STRIP_BACKGROUND,
-                false,
-            );
+            styled_overlay_text(frame, strip.y, x, SEPARATOR, ink, STRIP_BACKGROUND, false);
         }
-        styled_overlay_text(
-            frame,
-            strip.y,
-            start,
-            reply,
-            CHIP_TEXT,
-            STRIP_BACKGROUND,
-            false,
-        );
+        styled_overlay_text(frame, strip.y, start, reply, ink, STRIP_BACKGROUND, false);
         chips.push(Chip {
             rect: TuiRect::new(start, strip.y, width, 1),
             text: reply.clone(),
         });
         x = start + width;
+    }
+    if !active {
+        chips.clear();
     }
     chips
 }

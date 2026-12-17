@@ -167,7 +167,7 @@ impl GsdvGuiApp {
     }
 
     /// Send user input to a node through the NMK input event. Example: `done\r` for an N.
-    fn queue_nmk_input(&self, path: &Path, id: &str, kind: AgentKind, input: NmkInput) {
+    pub(super) fn queue_nmk_input(&self, path: &Path, id: &str, kind: AgentKind, input: NmkInput) {
         self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
             RuntimeEvent::Input(path.to_owned(), id.to_owned(), kind, input),
         )));
