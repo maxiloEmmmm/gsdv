@@ -1,6 +1,7 @@
 //! Moving NMK's branches: each lane's target branch gets accepted changes as one squash commit
 //! each (D1), each repository's spec branch gets document commits, and `advance` is the only
-//! way gsdv moves either, by who has the branch checked out (design 2.4).
+//! way gsdv moves either, together with every worktree that has the branch checked out
+//! (design 2.4).
 //!
 //! Everything here is plumbing (`merge-tree`, `commit-tree`, two-tree `read-tree`,
 //! `update-ref` with the old value), so the user's hooks and merge settings play no part and
@@ -229,16 +230,17 @@ pub async fn squash_commit(
 /// What advancing a branch came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Advanced {
-    /// The branch (and the user's checkout of it, if any) is at the new commit.
+    /// The branch (and every checkout of it) is at the new commit.
     Done,
-    /// Uncommitted changes in the user's checkout of the branch touch these paths; nothing
-    /// was written.
-    Overlap(Vec<String>),
+    /// Uncommitted changes in a checkout of the branch touch some paths; nothing was written.
+    Overlap {
+        /// The checkout in the way, as git lists it, e.g. /w/.worktrees/svc-1.15.
+        checkout: PathBuf,
+        /// The refused paths, e.g. ["src/a.rs"].
+        paths: Vec<String>,
+    },
     /// The branch is no longer at the expected commit (the user committed); nothing written.
     Moved(String),
-    /// Another worktree than the repository directory has the branch checked out, e.g.
-    /// /src/other-wt; nothing written.
-    Held(PathBuf),
 }
 
 /// Worktrees of `repo` that have `branch` checked out, e.g. main -> [/w/svc/a]. Paths are as
@@ -260,57 +262,27 @@ pub async fn holders(repo: &Path, branch: &str) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Whether two paths name the same directory, e.g. /tmp/w and /private/tmp/w on macOS.
-fn same_dir(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    }
-}
-
-/// Who has the branch checked out, from `repo`'s point of view.
-enum Holder {
-    /// Nobody: only the ref moves.
-    Nobody,
-    /// The repository directory itself (the user's checkout).
-    Repo,
-    /// Another worktree.
-    Other(PathBuf),
-}
-
-/// Classify the worktrees holding `branch`, e.g. [] -> Nobody, [/w/svc/a] -> Repo.
-async fn holder(repo: &Path, branch: &str) -> Result<Holder> {
-    let trees = holders(repo, branch).await?;
-    if trees.is_empty() {
-        return Ok(Holder::Nobody);
-    }
-    if let Some(other) = trees.iter().find(|tree| !same_dir(tree, repo)) {
-        return Ok(Holder::Other(other.clone()));
-    }
-    Ok(Holder::Repo)
-}
-
-/// Move `branch` of `repo` from `old` to `new` by who has it checked out (design 2.4): nobody
-/// -> only the ref (`update-ref` with the old value, CAS); the repository directory -> the way
-/// `git merge --ff-only` would update its files, a two-tree `read-tree -m -u old new` on its own
-/// index (only paths that differ are written; the user's other edits and staged changes stay;
-/// an edited path in the way is refused); another worktree -> `Held`, nothing written. The
-/// check is repeated under the branch lock of a prepared ref transaction.
-/// Example: (svc/a on feature, main, 1b42a4e, 7c0d9e1) -> Done, only refs/heads/main moved.
+/// Move `branch` of `repo` from `old` to `new` (design 2.4). The ref moves by a CAS ref
+/// transaction (`update-ref` with the old value); every worktree that has the branch checked
+/// out (the repository directory or any other worktree of the repository) is updated in place
+/// the way `git merge --ff-only` would, a two-tree `read-tree -m -u old new` on that worktree's
+/// own index: only paths that differ are written, the user's other edits and staged changes
+/// stay, and an edited path in the way is refused (`Overlap` naming that worktree, nothing
+/// written anywhere). The holders are looked up again under the branch lock of the prepared
+/// transaction. gsdv's own K, trial and run worktrees never hold a target or spec branch (a K
+/// branch is a new `nmk/…` branch, trial and run trees are detached).
+/// Example: (svc/a on feature, main, 1b42a4e, 7c0d9e1) -> Done, only refs/heads/main moved;
+/// main checked out in /w/.worktrees/a-main -> Done, its files show 7c0d9e1.
 pub async fn advance(repo: &Path, branch: &str, old: &str, new: &str) -> Result<Advanced> {
-    let first = holder(repo, branch).await?;
-    if let Holder::Other(path) = first {
-        return Ok(Advanced::Held(path));
-    }
+    let first = holders(repo, branch).await?;
     match branch_head(repo, branch).await? {
         Some(head) if head == old => {}
         Some(head) => return Ok(Advanced::Moved(head)),
         None => bail!("branch {branch} is gone"),
     }
-    let checked_out = matches!(first, Holder::Repo);
-    if checked_out {
+    for checkout in &first {
         // Stale stat data would make unchanged files look edited; exit 1 just means "dirty".
-        let _ = git_exit(repo, &["update-index", "-q", "--refresh"], &[]).await?;
+        let _ = git_exit(checkout, &["update-index", "-q", "--refresh"], &[]).await?;
     }
     let name = format!("{HEADS}{branch}");
     let mut transaction = command(repo)
@@ -343,49 +315,67 @@ pub async fn advance(repo: &Path, branch: &str, old: &str, new: &str) -> Result<
         );
     }
     // Check again under the branch lock before touching any checkout.
-    let now = holder(repo, branch).await?;
-    let same = matches!(
-        (&first, &now),
-        (Holder::Nobody, Holder::Nobody) | (Holder::Repo, Holder::Repo)
-    );
-    if !same {
+    if holders(repo, branch).await? != first {
         drop(input);
         transaction.wait().await?;
-        return Ok(match now {
-            Holder::Other(path) => Advanced::Held(path),
-            // Checked out or released between the two looks: the next try takes the new path.
-            _ => Advanced::Moved(old.to_owned()),
-        });
+        // Checked out or released between the two looks: the next try takes the new set.
+        return Ok(Advanced::Moved(old.to_owned()));
     }
-    if checked_out {
-        let (ok, _, err) = git_exit(repo, &["read-tree", "-m", "-u", old, new], &[]).await?;
-        if !ok {
-            drop(input);
-            transaction.wait().await?;
-            let paths = refused_paths(&err);
-            if paths.is_empty() {
-                bail!("git read-tree -m -u {old} {new}: {err}");
+    let mut updated: Vec<&Path> = Vec::new();
+    for checkout in &first {
+        let tried = git_exit(checkout, &["read-tree", "-m", "-u", old, new], &[]).await;
+        let refused = match tried {
+            Ok((true, _, _)) => {
+                updated.push(checkout);
+                continue;
             }
-            return Ok(Advanced::Overlap(paths));
+            Ok((false, _, err)) => Ok(err),
+            Err(error) => Err(error),
+        };
+        // Abort the ref and put back the checkouts already moved: nothing is written.
+        drop(input);
+        transaction.wait().await?;
+        restore(&updated, branch, new, old).await?;
+        let err = refused?;
+        let paths = refused_paths(&err);
+        if paths.is_empty() {
+            bail!(
+                "git read-tree -m -u {old} {new} in {}: {err}",
+                checkout.display()
+            );
         }
+        return Ok(Advanced::Overlap {
+            checkout: checkout.clone(),
+            paths,
+        });
     }
     let _ = input.write_all(b"commit\n").await;
     drop(input);
     let committed = transaction.wait_with_output().await?;
     if !committed.status.success() && branch_head(repo, branch).await?.as_deref() != Some(new) {
-        if checked_out {
-            let (restored, _, rollback) =
-                git_exit(repo, &["read-tree", "-m", "-u", new, old], &[]).await?;
-            if !restored {
-                bail!("NMK checkout rollback failed after updating {branch}: {rollback}");
-            }
-        }
+        restore(&updated, branch, new, old).await?;
         bail!(
             "git could not advance {branch}: {}",
             String::from_utf8_lossy(&committed.stderr).trim()
         );
     }
     Ok(Advanced::Done)
+}
+
+/// Put checkouts that `advance` already moved from `new` back to `old` when the advance does
+/// not go through, e.g. ([/w/a], main, 7c0d9e1, 1b42a4e) -> /w/a's files at 1b42a4e again.
+async fn restore(checkouts: &[&Path], branch: &str, new: &str, old: &str) -> Result<()> {
+    for checkout in checkouts {
+        let (restored, _, rollback) =
+            git_exit(checkout, &["read-tree", "-m", "-u", new, old], &[]).await?;
+        if !restored {
+            bail!(
+                "NMK checkout rollback in {} failed after updating {branch}: {rollback}",
+                checkout.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Paths `read-tree -u` refused to overwrite, from its message, e.g.

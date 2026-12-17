@@ -1,5 +1,5 @@
 //! The merge lanes, driven from the UI drain (G8=a: one lane per (repository, target branch)):
-//! squash an accepted change into its target branch and advance it by who has it checked out,
+//! squash an accepted change into its target branch and advance it with every checkout of it,
 //! check landed steps off on their repository's spec branch, and rebuild each lane's trial
 //! worktree when what it should hold changed. One job per lane at a time, lanes in parallel,
 //! all in the background.
@@ -75,12 +75,11 @@ pub enum Landed {
     Conflict(String),
     /// The candidate differs from the tested one in paths the Suite may read: run it first.
     NeedsSuite,
-    /// Uncommitted edits in the repository directory touch these paths; held until continued.
-    Blocked(Vec<String>),
+    /// Uncommitted edits in a checkout of the branch (the repository directory or another
+    /// worktree, e.g. /w/.worktrees/svc-main) touch these paths; held until continued.
+    Blocked(PathBuf, Vec<String>),
     /// The branch moved under the job (the user committed); retried on the new head.
     Moved,
-    /// Another worktree has the branch checked out; held until continued.
-    Held(PathBuf),
 }
 
 /// What a lane job produced; each part is present when the job got that far.
@@ -246,7 +245,7 @@ async fn tick_commit(repo: &Path, base: &str, document: &str, step: &str) -> Opt
 
 /// Squash a change's branch heads into one commit on the lane's branch, put the step's
 /// check-off on top when the branch is the spec branch, and advance the branch in one step
-/// (by who has it checked out); on success the change's branches are archived. A development
+/// (with every checkout of it); on success the change's branches are archived. A development
 /// change whose candidate differs from the tested one in paths the Suite may read asks for its
 /// Suite first. When only the step document is in the way, the code lands alone and the
 /// check-off waits (G2). A change with no heads (every delivery changed nothing) squashes
@@ -301,11 +300,11 @@ async fn land(repo: &Path, branch: &str, input: &LandInput) -> Result<Landed, an
     if target != old {
         match nmk_trunk::advance(repo, branch, &old, &target).await? {
             Advanced::Done => {}
-            Advanced::Overlap(paths) => {
+            Advanced::Overlap { checkout, paths } => {
                 let document_only =
                     tip.is_some() && paths.iter().all(|path| Some(path) == document.as_ref());
                 if !document_only {
-                    return Ok(Landed::Blocked(paths));
+                    return Ok(Landed::Blocked(checkout, paths));
                 }
                 tick_pending = true;
                 tip = None;
@@ -313,14 +312,14 @@ async fn land(repo: &Path, branch: &str, input: &LandInput) -> Result<Landed, an
                 if base != old {
                     match nmk_trunk::advance(repo, branch, &old, &base).await? {
                         Advanced::Done => {}
-                        Advanced::Overlap(paths) => return Ok(Landed::Blocked(paths)),
+                        Advanced::Overlap { checkout, paths } => {
+                            return Ok(Landed::Blocked(checkout, paths));
+                        }
                         Advanced::Moved(_) => return Ok(Landed::Moved),
-                        Advanced::Held(path) => return Ok(Landed::Held(path)),
                     }
                 }
             }
             Advanced::Moved(_) => return Ok(Landed::Moved),
-            Advanced::Held(path) => return Ok(Landed::Held(path)),
         }
     }
     for archived in &input.branches {
@@ -354,8 +353,8 @@ async fn land(repo: &Path, branch: &str, input: &LandInput) -> Result<Landed, an
 }
 
 /// Commit a deferred check-off on the spec branch head; true when it is in (or no longer
-/// needed), false while the document still has uncommitted edits in the repository directory
-/// checked out on it, the branch moved, or another worktree holds it.
+/// needed), false while the document still has uncommitted edits in a checkout of the spec
+/// branch (the repository directory or another worktree) or the branch moved.
 /// Example: marjie's document committed by the user -> "spec(marjie): 验收通过" on main.
 async fn tick_later(repo: &Path, spec_branch: &str, spec: &StepSpec) -> anyhow::Result<bool> {
     let Some(old) = nmk_trunk::branch_head(repo, spec_branch).await? else {
@@ -1198,24 +1197,16 @@ impl WorkspaceRuntime {
                 // whole landing, so a refusal after it refreshes the same item.
                 self.nmk_suite_queue(index, change_id, run);
             }
-            Landed::Blocked(paths) => {
+            Landed::Blocked(checkout, paths) => {
                 let reason = format!(
                     "uncommitted edits in {} (checked out on {}) touch {}. Commit or revert them, then continue.",
-                    self.nmk_repo_path(index, &key.repo).display(),
+                    checkout.display(),
                     key.branch,
                     nmk_branch::sample(&paths)
                 );
                 self.nmk_hold(index, change_id, BlockedAction::Land, &reason);
             }
             Landed::Moved => {}
-            Landed::Held(holder) => {
-                let reason = format!(
-                    "{} is checked out in {}, which gsdv does not update. Switch that worktree to another branch (or land it there yourself), then continue.",
-                    key.branch,
-                    holder.display()
-                );
-                self.nmk_hold(index, change_id, BlockedAction::Land, &reason);
-            }
             Landed::Conflict(detail) => {
                 self.nmk_unhold(index, change_id, &BlockedAction::Land);
                 let state = &mut self.slots[index].data.nmk;

@@ -98,7 +98,7 @@ lint 在 `spec edit` 和 `add-step` 里执行，检查：语法、编号、正�
 - **规格分支**：每个仓库的 `gsdv-spec` 以该仓库的默认分支为准。spec 命令、勾选和 case 读取都在规格分支上进行（具体读写点见 G1）。目标分支不是规格分支时，代码合入目标分支，勾选另起一个提交进规格分支。
 - **车道键** `LaneKey{ repo, branch }`（取舍见 G8，推荐这个粒度）：同一车道串行（一个 ref 一次 CAS），不同车道并行。`land_queue` 仍是一条按验收顺序排列的队列，每条车道取「队列里第一个属于自己的变更」，所以同一车道内的顺序不变。
 - **变更记下切出时的车道**：`NmkChange.base: LaneKey` 是运行状态，记录分支是从哪里切出来的。文档改了目标分支，只在下一个 plan 生效：新 plan 开始时 gsdv 重新解析，在新目标上合入，冲突由 K 处理。
-- **`advance` 按检出情况处理**：目标分支没有被任何工作树检出时，只做 `update-ref` CAS；被用户的仓库目录检出时，沿用现有的两树更新（与未提交改动重叠时照旧生成阻塞项）；被其他非 gsdv 工作树检出时，生成阻塞项「分支在 <path> 检出」。仓库目录在哪个分支上都不再挡合入，也不再暂停 NMK。
+- **`advance` 连同检出一起推进**：分支引用用 `update-ref` CAS 移动；检出了该分支的每个工作树（仓库目录或该仓库的任一其他工作树，例如用户按开发分支建的 worktree）都在它自己里用两树 `read-tree -m -u old new` 更新（只写有差异的路径，用户别的改动和暂存不动），没人检出时只动引用。任一检出里的未提交改动挡住要写的路径时什么都不写，生成阻塞项，原因写明是哪个检出。gsdv 自己的 K worktree（新建的 `nmk/…` 分支）、试用树和 Suite 运行目录（分离 HEAD）从不检出目标分支或规格分支，不受影响。仓库目录在哪个分支上都不再挡合入，也不再暂停 NMK。
 - **环境检查分两级**：启动时只查 git 版本和提交身份；每个仓库第一次被用到（派工、spec 写入）时再查「有提交、目标分支可用」。失败时变成该变更的阻塞项或该命令的错误，不影响别的仓库。
 
 ### 2.5 K worktree、试用树、Suite 运行目录
@@ -400,15 +400,14 @@ func land(repo, key{branch: "release/3.2"}, input)
   改：key.branch == spec_branch(repo) -> tip = tick_commit(squash)    // 同一次推进
       否则 -> tip = squash；成功后把 Tick(LaneKey{repo, spec_branch}) 入队   // 勾选进规格分支
   match nmk_trunk::advance(repo, "release/3.2", old, tip):
-    Held(path) -> Landed::Blocked(["release/3.2 在 <path> 检出"])
     // 浓缩：Done / Overlap / Moved 照旧
 
 -> crates/gsdv-core/src/nmk_trunk.rs
 func advance(repo="/w/zettos/svc/zettos-task", branch="release/3.2", old, new) -> Advanced
   holders = git worktree list --porcelain 里检出了 refs/heads/release/3.2 的工作树
   改：holders 为空 -> git update-ref refs/heads/release/3.2 new old -> Done | Moved
-      holders == [repo] -> 现有的两树 read-tree -m -u + update-ref   -> Done | Overlap | Moved
-      其他 -> Held(holder)                                           // 删除 Advanced::Switched
+      否则 -> 每个 holder 里两树 read-tree -m -u + update-ref           -> Done | Overlap{holder} | Moved
+      // 删除 Advanced::Switched；其他工作树与仓库目录同一条路径（原先的 Held 已删除）
 
 -> crates/gsdv-core/src/workspace/nmk/block.rs
 func nmk_continue(ws, change="c91", block=Land)
@@ -581,7 +580,7 @@ func render(profiles)
 | 台账 | `NmkChange.base: LaneKey`；`NmkState.heads`、`trials`、`legacy_trunks`、`handoffs`、`multi_repo`；`NmkWorktree.repo` |
 | 事件 | `repo_scan`、`spec_ok`（普通 agent 的 ok 校验结果）、`handoff` |
 | 文档 / skill | `gsdv-wf`：声明行（目标分支、意图）、References、self first、协同项、`spec graph` 的成环与竞争检查、普通 agent 在用户回复 ok 后 add-step / submit；`n.md`：协同项的 N 只管直接部分、改契约后 notify、看图，新增「工作区 N」一节（只新建、和用户定意图 ID、handoff）；`m.md`：一个 M 管全部仓库、看跨车道冲突、配套改动用 `report 仓库名`；`k.md`：文档以派工给出的规格路径为准、不改 `gsdv-spec/`、配套改动走 `ask`；`nmk-workflow.md`、`nmk-suite-contract.md`（每个仓库各自的 Makefile，case 读规格分支） |
-| E2E | 按现有体系扩展 `nmk_protocol.sh`（另起一个独立 gsdv 段）：非 git 顶层下两个仓库、引用与前置阻塞、目录在别的分支时合入目标分支、同意图同名分支、仓库重名报冲突、普通 agent 没有 ok 被拒、工作区 N 新建与 handoff 补投、工作区 N submit 被拒；新增 `tests/e2e/third_party/git_advance_unchecked.sh`，论证未检出分支的 CAS，以及分支被其他工作树检出时的行为 |
+| E2E | 按现有体系扩展 `nmk_protocol.sh`（另起一个独立 gsdv 段）：非 git 顶层下两个仓库、引用与前置阻塞、目录在别的分支时合入目标分支、同意图同名分支、仓库重名报冲突、普通 agent 没有 ok 被拒、工作区 N 新建与 handoff 补投、工作区 N submit 被拒；新增 `tests/e2e/third_party/git_advance_unchecked.sh`，论证未检出分支的 CAS，以及分支被其他工作树检出时在该工作树里的两树更新 |
 
 ---
 

@@ -390,14 +390,14 @@ pub async fn commit_checkout(
                 reset_index(repo, checkout, &old_tree).await;
                 continue;
             }
-            Ok(Advanced::Held(path)) => {
-                reset_index(repo, checkout, &old_tree).await;
-                bail!("{branch} 在 {} 检出", path.display());
-            }
-            Ok(Advanced::Overlap(paths)) => {
+            Ok(Advanced::Overlap {
+                checkout: holder,
+                paths,
+            }) => {
                 reset_index(repo, checkout, &old_tree).await;
                 bail!(
-                    "仓库目录里的未提交改动挡住了 {branch} 的更新：{}",
+                    "{} 里的未提交改动挡住了 {branch} 的更新：{}",
+                    holder.display(),
                     paths.join(", ")
                 );
             }

@@ -405,14 +405,11 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
                 }
                 return Ok(reply);
             }
-            nmk_trunk::Advanced::Overlap(paths) => anyhow::bail!(
+            nmk_trunk::Advanced::Overlap { checkout, paths } => anyhow::bail!(
                 "uncommitted edits in {} block this spec update: {}",
-                job.repo.display(),
+                checkout.display(),
                 paths.join(", ")
             ),
-            nmk_trunk::Advanced::Held(path) => {
-                anyhow::bail!("{} 在 {} 检出", job.branch, path.display())
-            }
             nmk_trunk::Advanced::Moved(_) => continue,
         }
     }
