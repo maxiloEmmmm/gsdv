@@ -187,8 +187,11 @@ def live(id)
     last = journal.reverse.find { |r| r['agent'] == id && %w[start stop].include?(r['ev']) }
     last && last['ev'] == 'start' && registry.dig('worktrees', id, 'path')
   end
-  sleep 0.5
-  identity(id)
+  # The restarted agent's identity is the one gsdv accepts (a read-only `env` answers).
+  until_true("#{id} identity not accepted", 30) do
+    scope = identity(id)
+    scope if nmk(scope, 'env').first
+  end
 end
 
 # The environment of the agent whose ID ends with -<suffix>. Example: agent_ending('sva001').
@@ -467,12 +470,13 @@ begin
 
   # dead: lab3 never comes up.
   FileUtils.touch(File.join(@root, 'lab3', 'dead'))
-  cli(k['k3'], 'env', 'set', 'lab3', 'svc', '--deploy', "sh #{deploy_script('lab3', 0)} {rev}",
+  nmk(k['k3'], 'env', 'set', 'lab3', 'svc', '--deploy', "sh #{deploy_script('lab3', 0)} {rev}",
       '--probe', probe_script('lab3'))
   commit_in('k2', 'c2', 'src/dead.rs' => "pub fn dead() {}\n")
   k3_before = digests('k3').size
   rows = journal.size
-  use2 = cli(k['k2'], 'env', 'use', 'lab3')
+  ok2, use2 = nmk(k['k2'], 'env', 'use', 'lab3')
+  use2 = {} unless ok2
   failed = maybe(40) { journal.drop(rows).find { |r| r['ev'] == 'env' && r['machine'] == 'lab3' && r['op'] == 'failed' } }
   told = received('k3', '[部署失败]', 10, from: k3_before)
   stall = maybe(10) do
@@ -491,11 +495,11 @@ begin
   # self: k4 registers lab5, which never comes up, and waits there itself.
   k['k4'] = live('k4')
   FileUtils.touch(File.join(@root, 'lab5', 'dead'))
-  cli(k['k4'], 'env', 'set', 'lab5', 'svc', '--deploy', "sh #{deploy_script('lab5', 0)} {rev}",
+  nmk(k['k4'], 'env', 'set', 'lab5', 'svc', '--deploy', "sh #{deploy_script('lab5', 0)} {rev}",
       '--probe', probe_script('lab5'))
   k4_before = digests('k4').size
   rows = journal.size
-  cli(k['k4'], 'env', 'use', 'lab5')
+  nmk(k['k4'], 'env', 'use', 'lab5')
   failed = maybe(40) { journal.drop(rows).find { |r| r['ev'] == 'env' && r['machine'] == 'lab5' && r['op'] == 'failed' } }
   released = received('k4', 'gsdv released the hold', 15, from: k4_before)
   sleep 1
