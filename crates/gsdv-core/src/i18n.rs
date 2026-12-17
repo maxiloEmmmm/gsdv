@@ -117,8 +117,8 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Equalize rows" => "等分行高",
         "Expand all Agent panes" => "展开所有 Agent 面板",
         "Font size" => "字号",
-        "Suite concurrency (global)" => "Suite 并发数（全局）",
-        "Suite concurrency must be a positive integer" => "Suite 并发数必须是正整数",
+        "Check concurrency (global)" => "验证并发数（全局）",
+        "Check concurrency must be a positive integer" => "验证并发数必须是正整数",
         "Global defaults · D inherits · next agent launch" => {
             "全局默认值 · D 表示继承 · 下次启动 Agent 生效"
         }
@@ -167,8 +167,15 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Cancelled" => "已取消",
         "for {age}" => "已 {age}",
         "blocks {count}" => "挡住 {count} 个",
+        "Test environment" => "测试环境",
+        "Ready" => "已就绪",
+        "{agents} using" => "{agents} 在用",
+        "Deploying" => "部署中",
+        "Deploy failed ({component})" => "部署失败（{component}）",
+        "Waiting for a deploy" => "等部署",
         "{label} stopped by the breaker" => "{label} 已被熔断停止",
         "{label} is not running" => "{label} 没在运行",
+        "{label} deploy keeps failing" => "{label} 部署连续失败",
         "Work stalled: nothing has moved for {age}" => "工作停滞：已 {age} 没有任何进展",
         "{count} message" | "{count} messages" => "{count} 封信",
         "{count} change" | "{count} changes" => "{count} 项变更",
@@ -894,9 +901,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Equalize rows" => "行の高さを均等に",
         "Expand all Agent panes" => "すべての Agent ペインを展開",
         "Font size" => "フォントサイズ",
-        "Suite concurrency (global)" => "Suite 並列数（グローバル）",
-        "Suite concurrency must be a positive integer" => {
-            "Suite 並列数には正の整数を入力してください"
+        "Check concurrency (global)" => "検証の並列数（グローバル）",
+        "Check concurrency must be a positive integer" => {
+            "検証の並列数には正の整数を入力してください"
         }
         "Global defaults · D inherits · next agent launch" => {
             "グローバル既定値 · D は継承 · 次回の Agent 起動時に適用"
@@ -946,8 +953,15 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Cancelled" => "取り消し済み",
         "for {age}" => "{age} 経過",
         "blocks {count}" => "{count} 件をブロック",
+        "Test environment" => "テスト環境",
+        "Ready" => "準備完了",
+        "{agents} using" => "{agents} が使用中",
+        "Deploying" => "デプロイ中",
+        "Deploy failed ({component})" => "デプロイ失敗（{component}）",
+        "Waiting for a deploy" => "デプロイ待ち",
         "{label} stopped by the breaker" => "{label} はリピートブレーカーで停止しました",
         "{label} is not running" => "{label} は実行されていません",
+        "{label} deploy keeps failing" => "{label} のデプロイが失敗し続けています",
         "Work stalled: nothing has moved for {age}" => "作業停滞：{age} 何も進んでいません",
         "{count} message" | "{count} messages" => "{count} 通",
         "{count} change" | "{count} changes" => "{count} 件の変更",

@@ -5,7 +5,7 @@
 //! envelope) is the user's message in this turn. The command runs again with the answer;
 //! nothing is polled. NMK nodes need none of this: their commands take effect at once.
 use super::*;
-use crate::nmk_socket::{Command, Progress, Reply, Request};
+use crate::nmk_socket::{Command, Reply, Request};
 use tokio::sync::oneshot::Sender;
 
 impl WorkspaceRuntime {
@@ -17,8 +17,7 @@ impl WorkspaceRuntime {
         &mut self,
         request: Request,
         reply: Sender<Reply>,
-        progress: Progress,
-    ) -> Option<(Request, Sender<Reply>, Progress)> {
+    ) -> Option<(Request, Sender<Reply>)> {
         let actor = request.agent_id.as_str();
         let probe = match &request.command {
             Command::AgentAddStep { .. } | Command::AgentSubmit { .. } => {
@@ -27,17 +26,12 @@ impl WorkspaceRuntime {
             _ => None,
         };
         let Some((session, after)) = probe else {
-            return Some((request, reply, progress));
+            return Some((request, reply));
         };
         let tx = self.app_event_tx.clone();
         crate::task::spawn_on(&self.background_runtime, async move {
             let prompts = crate::codex_turns::prompts_since(&session, after).await;
-            (tx)(RuntimeEvent::TurnChecked(
-                Box::new(request),
-                reply,
-                progress,
-                prompts,
-            ));
+            (tx)(RuntimeEvent::TurnChecked(Box::new(request), reply, prompts));
         });
         None
     }
@@ -49,7 +43,6 @@ impl WorkspaceRuntime {
         &mut self,
         request: Request,
         reply: Sender<Reply>,
-        progress: Progress,
         prompts: Vec<String>,
     ) {
         let workspace = request.workspace.clone();
@@ -60,6 +53,6 @@ impl WorkspaceRuntime {
             crate::nmk_journal::NmkEvent::TurnCheck,
             serde_json::json!({"agent": actor, "user_prompts": prompts.len()}),
         );
-        self.reply_to_nmk_request(request, reply, progress);
+        self.reply_to_nmk_request(request, reply);
     }
 }

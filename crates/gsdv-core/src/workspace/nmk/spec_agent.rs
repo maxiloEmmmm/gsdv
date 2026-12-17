@@ -378,31 +378,26 @@ impl WorkspaceRuntime {
         &mut self,
         request: crate::nmk_socket::Request,
         reply: tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
-        progress: crate::nmk_socket::Progress,
     ) -> Option<(
         crate::nmk_socket::Request,
         tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
-        crate::nmk_socket::Progress,
     )> {
         use crate::workspace::nmk_entry::{EngineStage, EngineWaiter};
         if !matches!(
             request.command,
             crate::nmk_socket::Command::AgentSubmit { .. }
         ) {
-            return Some((request, reply, progress));
+            return Some((request, reply));
         }
         let Ok(index) =
             self.spec_agent_authorize(&request.workspace, &request.agent_id, &request.token)
         else {
-            return Some((request, reply, progress));
+            return Some((request, reply));
         };
         if self.slots[index].nmk.as_ref().map(WorkspaceNodes::engine) == Some(EngineStage::Ready) {
-            return Some((request, reply, progress));
+            return Some((request, reply));
         }
-        self.nmk_engage(
-            index,
-            EngineWaiter::Request(Box::new(request), reply, progress),
-        );
+        self.nmk_engage(index, EngineWaiter::Request(Box::new(request), reply));
         None
     }
 

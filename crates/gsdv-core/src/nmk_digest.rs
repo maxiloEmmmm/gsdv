@@ -118,15 +118,15 @@ pub fn change_line(state: &NmkState, id: &str, change: &NmkChange, landing: bool
         };
         let _ = write!(line, " · {worker} {state}{merge}");
     }
-    if let Some(run) = &change.suite {
+    if let Some(run) = &change.verify {
         let _ = write!(
             line,
-            " · {} Suite of {} {}",
-            crate::nmk_suite_run::purpose_name(run.purpose),
+            " · {} --cmd run of {} {}",
+            run.purpose.name(),
             run.worker,
             match run.state {
-                crate::nmk_suite_run::NmkSuiteState::Queued => "queued",
-                crate::nmk_suite_run::NmkSuiteState::Running => "running",
+                crate::nmk_verify::NmkVerifyState::Queued => "queued",
+                crate::nmk_verify::NmkVerifyState::Running => "running",
             }
         );
     }
@@ -364,8 +364,8 @@ pub fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> {
     Some(text)
 }
 
-/// The event N receives for a delivery that gsdv did not accept by itself (a case failed or
-/// has no evidence, or the change has no Suite gate), the same text online and in the catch-up
+/// The event N receives for a delivery that gsdv did not accept by itself (smoke, research, a
+/// conflict, a delivery without verification), the same text online and in the catch-up
 /// digest so it is delivered once. Example: c4 round 1 from m1 -> "delivery c4 round 1 from m1 …".
 pub fn review_entry(
     state: &NmkState,
@@ -498,6 +498,7 @@ fn wait_outcomes(id: &str, decision: &NmkDecision, state: &NmkState) -> Option<S
                 },
                 None => format!("- {other} 已不在台账"),
             },
+            WaitTarget::Env { machine, .. } => format!("- {machine} 已就绪"),
         })
         .collect();
     Some(format!(

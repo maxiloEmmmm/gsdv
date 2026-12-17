@@ -3,8 +3,8 @@
 //! continue CHANGE`). gsdv continues one by itself only on an event the block is structurally
 //! tied to: the last change or decision it waits for (K's `depend`, M's `block --wait`, M's
 //! `block --user`, which waits for the user's answer to its relayed question) landed, was
-//! answered or withdrawn (O-53), a prerequisite of the change's part completed (Land and Suite
-//! holds, G4=b / O-16). A hold that waits for nothing is in the N's inbox, never the user's.
+//! answered or withdrawn (O-53), a test machine holds a K's candidate (`env use`), a
+//! prerequisite of the change's part completed (Land holds, G4=b / O-16). A hold that waits for nothing is in the N's inbox, never the user's.
 use super::*;
 use crate::nmk_block::{BlockedAction, Blocks, WaitTarget};
 use crate::nmk_journal::{self, NmkEvent};
@@ -151,7 +151,8 @@ impl WorkspaceRuntime {
     /// on changes once they land, by itself when the last one is done.
     /// Example: [d28] requested from the bftc task N -> "等 d28：去 orbit-api / api / task-due
     /// （orbit-api#cmyr/bftc）的 N 答复 …"; [c11, c13] -> "等 c11、c13：c11 合入目标分支；c13 …";
-    /// c12's Suite hold on [c2] -> "等 c2 合入：c2 合入目标分支时 gsdv 重做一次 c12 的 Suite …".
+    /// c12's Land hold on [c2] -> "等 c2 合入：c2 合入目标分支时 gsdv 重做一次 c12 的合入 …";
+    /// k5's `env use lab1` -> "等 lab1 就绪：gsdv 部署好含它的构建时自动放行 k5 …".
     fn nmk_hold_settles(
         &self,
         index: usize,
@@ -165,7 +166,6 @@ impl WorkspaceRuntime {
             BlockedAction::Work { agent } => (agent.clone(), format!("放行 {agent}")),
             BlockedAction::Ready { agent } => (agent.clone(), format!("重启一次 {agent}")),
             BlockedAction::Land => ("it".to_owned(), format!("重做一次 {change_id} 的合入")),
-            BlockedAction::Suite => ("it".to_owned(), format!("重做一次 {change_id} 的 Suite")),
             // Never waits for changes or decisions: only an intent written in the spec releases it.
             BlockedAction::Route { .. } => ("it".to_owned(), format!("把 {change_id} 交给 M")),
         };
@@ -190,11 +190,15 @@ impl WorkspaceRuntime {
             [WaitTarget::Change(id)] => {
                 format!("等 {id} 合入：{id} 合入目标分支时 gsdv 自动{release}{again}。{skip}")
             }
+            [WaitTarget::Env { machine, .. }] => format!(
+                "等 {machine} 就绪：gsdv 部署好含这次改动的构建时自动{release}{again}。{skip}"
+            ),
             many => {
                 let parts: Vec<String> = many
                     .iter()
                     .map(|target| match target {
                         WaitTarget::Change(id) => format!("{id} 合入目标分支"),
+                        WaitTarget::Env { machine, .. } => format!("{machine} 就绪"),
                         WaitTarget::Decision(id) => format!(
                             "{id} {}（或被撤回）",
                             self.nmk_decision_place(index, source, id)
@@ -268,8 +272,8 @@ impl WorkspaceRuntime {
 
     /// The change's N continues its holds that wait for nothing (`gsdv nmk continue CHANGE`):
     /// each action is redone once, then the released Ks resume together, so one released K
-    /// never takes the worktree of another K released by the same call (O-47). Landing and
-    /// Suite items stay until that try finishes (refreshed when still held, gone when it went
+    /// never takes the worktree of another K released by the same call (O-47). Landing items
+    /// stay until that try finishes (refreshed when still held, gone when it went
     /// through). Example: n-a `continue c84` with its landing held -> the lane tries c84 again.
     pub(super) fn nmk_continue_by_n(
         &mut self,
@@ -370,14 +374,6 @@ impl WorkspaceRuntime {
                     .insert(id);
                 self.nmk_run_merge(index);
             }
-            BlockedAction::Suite => {
-                self.slots[index]
-                    .nmk
-                    .get_or_insert_default()
-                    .continuing
-                    .insert(id);
-                self.nmk_suite_dispatch(index, change_id);
-            }
             BlockedAction::Ready { agent } => {
                 // Redo the launch once; the new generation's connect check holds it again if
                 // it still does not connect.
@@ -419,33 +415,6 @@ impl WorkspaceRuntime {
         Ok(label)
     }
 
-    /// Continue holds once by gsdv itself, on an event that may have removed their cause:
-    /// `held` lists (change, block ID). Journaled as `auto_continue` with the event. A hold that
-    /// still waits for changes or decisions is skipped: its waits own it.
-    /// Example: prerequisites done -> [("c8", 7313)] redoes c8's held Suite gate; c9's Suite
-    /// waiting for c1 (open) is left alone.
-    pub(super) fn nmk_auto_continue(&mut self, index: usize, held: Vec<(String, u64)>, why: &str) {
-        // A hold that still waits is continued only by its waits (single owner).
-        let state = &self.slots[index].data.nmk;
-        let held: Vec<(String, u64)> = held
-            .into_iter()
-            .filter(|(change, id)| {
-                !state
-                    .changes
-                    .get(change)
-                    .and_then(|entry| entry.blocks.iter().find(|block| block.id == *id))
-                    .is_some_and(|block| block.waiting(state))
-            })
-            .collect();
-        for (change, id) in held {
-            if let Err(error) = self.nmk_redo(index, &change, id, Some(why)) {
-                log::warn!("auto continue {change}: {error}");
-            }
-        }
-        // Released Ks resume together (see `nmk_continue_all`).
-        self.nmk_resume_workers(index);
-    }
-
     /// Every hold that waits for `target` (among others or alone), as (change, block ID).
     /// Example: Decision("d24") with k2 on c29 and k3 on c31 -> [("c29", 7313), ("c31", 9120)].
     fn nmk_waiting_on(&self, index: usize, target: &WaitTarget) -> Vec<(String, u64)> {
@@ -485,7 +454,7 @@ impl WorkspaceRuntime {
                 let left = block.left(state);
                 // gsdv's own held action was redone when its last target was done (a spent
                 // hold stays until that try ends); only `target` itself redoes it.
-                let redone = matches!(block.action, BlockedAction::Land | BlockedAction::Suite)
+                let redone = matches!(block.action, BlockedAction::Land)
                     && !block.waits_for.contains(target);
                 if left.is_empty() {
                     if !redone {
@@ -577,6 +546,17 @@ impl WorkspaceRuntime {
             )),
             (None, None) => None,
         }
+    }
+
+    /// A test machine is ready for `agent` (its use granted, or gone): the hold of its `env use`
+    /// goes on once its other waits are done; `why` is the note it reads.
+    /// Example: ("lab1", "k5", "lab1 上的 svc 9eba316 已包含 c12") -> k5 is released.
+    pub(super) fn nmk_release_env(&mut self, index: usize, machine: &str, agent: &str, why: &str) {
+        let target = WaitTarget::Env {
+            machine: machine.to_owned(),
+            agent: agent.to_owned(),
+        };
+        self.nmk_release_target(index, &target, why);
     }
 
     /// A change landed: it is done for every hold that waits for it (`depend FIX`, M's `block`,

@@ -1,6 +1,6 @@
 //! Waits on items that cannot say "I am waiting for something else" by themselves: an N's
 //! pending decision (`depend ID... --decision dX`) and gsdv's own holds on a change (`block
-//! CHANGE --hold suite|land|ready[:K] --wait ID...`). Both share the targets and the done
+//! CHANGE --hold land|ready[:K] --wait ID...`). Both share the targets and the done
 //! rule of held work (`depend`, `block --wait`): while one target is open the item is not in
 //! the N's inbox; when the last one is done the decision comes back to the inbox with the
 //! outcomes, and gsdv redoes its held action once. Every way of attaching waits goes
@@ -13,7 +13,7 @@ use crate::nmk_model::{NmkRole, NmkState};
 const DECISION_HOW: &str = "Usage: `gsdv nmk depend ID... --decision dX` where dX is a pending decision addressed to you and each ID an open change cN or a pending decision dN it can only be answered after (e.g. your question to the user, or a request you forwarded). gsdv brings dX back to your inbox, with the outcomes, once all of them landed or were answered or withdrawn.";
 
 /// How M attaches waits to gsdv's own hold, for refusals of `block --hold`.
-const HOLD_HOW: &str = "Usage: `gsdv nmk block CHANGE --hold suite|land|ready[:K] --wait ID...` on a hold gsdv made on your change (a held Suite run, a held landing, a K that did not connect), each ID an open change cN or a pending decision dN it can only clear after. gsdv redoes the held action once when all are done; held again it goes back to the N's inbox with the new reason.";
+const HOLD_HOW: &str = "Usage: `gsdv nmk block CHANGE --hold land|ready[:K] --wait ID...` on a hold gsdv made on your change (a held landing, a K that did not connect), each ID an open change cN or a pending decision dN it can only clear after. gsdv redoes the held action once when all are done; held again it goes back to the N's inbox with the new reason.";
 
 /// The targets `ids` name for `item` (a decision, or the change of a hold), each an open change
 /// or a pending decision, repeats dropped, closing no cycle ([`cycle_refusal`]); anything else
@@ -81,7 +81,7 @@ pub(super) fn cycle_refusal(
     ))
 }
 
-/// The gsdv hold on `change` that `hold` names: "suite", "land", "ready" (the change's only
+/// The gsdv hold on `change` that `hold` names: "land", "ready" (the change's only
 /// K that did not connect) or "ready:K". Example: ("ready", [Ready k3]) -> Ok(Ready k3);
 /// ("work", _) -> Err("--hold work: …").
 fn held_action<'a>(
@@ -96,7 +96,6 @@ fn held_action<'a>(
         .filter(|block| matches!(block.action, BlockedAction::Ready { .. }))
         .collect();
     let found = match hold.split_once(':') {
-        None if hold == "suite" => find(BlockedAction::Suite),
         None if hold == "land" => find(BlockedAction::Land),
         None if hold == "ready" => match ready.as_slice() {
             [one] => Some(*one),
@@ -120,7 +119,7 @@ fn held_action<'a>(
         }),
         _ => {
             return Err(format!(
-                "--hold {hold}: gsdv holds only suite, land or ready[:K]; your own or a K's work is held with `block CHANGE REASON (--wait ID... | --user)` or `depend`. {HOLD_HOW}"
+                "--hold {hold}: gsdv holds only land or ready[:K]; your own or a K's work is held with `block CHANGE REASON (--wait ID... | --user)` or `depend`. {HOLD_HOW}"
             ));
         }
     };
@@ -207,11 +206,11 @@ impl WorkspaceRuntime {
         )
     }
 
-    /// M `actor` makes gsdv's own hold on its change (`hold`: suite, land, ready[:K]) wait for
+    /// M `actor` makes gsdv's own hold on its change (`hold`: land, ready[:K]) wait for
     /// `ids` (`block CHANGE --hold … --wait ID...`): it leaves the change's N inbox until
     /// all are done, then gsdv redoes the held action once; a repeat replaces the waits.
-    /// Example: m1 `block c12 --hold suite --wait c2` -> {"held": "suite", "waits_for":
-    /// [{"change": "c2"}], …}; c2 lands -> c12's Suite runs again by itself.
+    /// Example: m1 `block c12 --hold land --wait c2` -> {"held": "land", "waits_for":
+    /// [{"change": "c2"}], …}; c2 lands -> c12's landing runs again by itself.
     pub(super) fn nmk_block_hold(
         &mut self,
         index: usize,

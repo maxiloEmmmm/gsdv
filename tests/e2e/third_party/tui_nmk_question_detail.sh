@@ -232,15 +232,6 @@ begin
   File.write(File.join(folder, 'root.md'), "# app\n\nTask app.\n")
   File.write(File.join(folder, 't001.task-tasks.md'),
              "# tasks\n\nThe task list.\n\n## [ ]stor01 Storage\nTasks survive a restart.\n\n### 需要验证如下\n#### Storage case {#c001}\n\n")
-  File.write(File.join(repo, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n")
-  File.write(File.join(repo, 'suite.rb'), <<~SUITE)
-    require 'json'
-    if ARGV.first == 'catalog'
-      puts JSON.generate(suites: [{name: 'sstor01', cases: ['stor01/c001']}])
-    else
-      puts JSON.generate(cases: {'stor01/c001' => {status: 'passed'}})
-    end
-  SUITE
   git(repo, 'init', '-q', '-b', 'main')
   git(repo, 'add', '-A')
   git(repo, 'commit', '-q', '-m', 'fixture')

@@ -54,7 +54,7 @@ pub(crate) enum Cell {
     GlobalProvider,
     /// Global model or effort of a role and agent.
     Global(NmkRole, AgentKind, Field),
-    /// Global Suite concurrency.
+    /// Global `--cmd` run concurrency.
     Suite,
 }
 
@@ -127,7 +127,7 @@ pub(super) struct Table {
     models: NmkWorkspaceModels,
     /// Global defaults draft.
     defaults: NmkDefaults,
-    /// Suite concurrency text; empty inherits.
+    /// `--cmd` run concurrency text; empty inherits.
     suite: String,
     /// Focused cell.
     focus: Cell,
@@ -347,14 +347,14 @@ impl Table {
         }
     }
 
-    /// Validate and build the saved values, e.g. Suite "0" -> error.
+    /// Validate and build the saved values, e.g. concurrency "0" -> error.
     fn values(&self, language: AppLanguage) -> Result<(NmkWorkspaceModels, NmkDefaults), String> {
         let limit = self.suite.trim();
         let suite_concurrency = if limit.is_empty() {
             None
         } else {
             Some(limit.parse().map_err(|_| {
-                i18n::text(language, "Suite concurrency must be a positive integer").to_owned()
+                i18n::text(language, "Check concurrency must be a positive integer").to_owned()
             })?)
         };
         let defaults = NmkDefaults {
@@ -462,7 +462,7 @@ impl Table {
                 place(Item::Cell(Cell::Global(role, kind, field)), x, row, w);
             }
         }
-        let x = label(&mut place, tr("Suite concurrency (global)"), left, 12);
+        let x = label(&mut place, tr("Check concurrency (global)"), left, 12);
         place(Item::Cell(Cell::Suite), x, 12, 10);
         let mut x = left;
         for (button, key) in [(Button::Save, "[Save]"), (Button::Cancel, "[Cancel]")] {

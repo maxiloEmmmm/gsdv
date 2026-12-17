@@ -25,6 +25,9 @@ pub enum StallCause {
     NotRunning(String),
     /// No known cause: nothing has moved for at least [`QUIET_MS`].
     NothingMoving,
+    /// gsdv's deploys to a test machine keep failing while Ks wait for it, with the last error,
+    /// e.g. "`sh deploy.sh 9eba316` exit status: 2：磁盘满".
+    Deploy(String),
 }
 
 /// One stall line, e.g. m1 stopped by the breaker blocking 6 messages and 5 changes.
@@ -112,6 +115,24 @@ pub fn detect(state: &NmkState, facts: &StallFacts, previous: &[NmkStall]) -> Ve
             })
         })
         .collect();
+    // A machine whose deploys keep failing holds every K waiting for it (the commands' fix is
+    // its registrant's; the user sees who waits).
+    for (machine, component, error, at, waiting) in crate::nmk_env::failing(state) {
+        let cause = StallCause::Deploy(error);
+        let label = format!("{machine} · {component}");
+        let since = previous
+            .iter()
+            .find(|stall| stall.label == label && matches!(stall.cause, StallCause::Deploy(_)))
+            .map_or(at, |stall| stall.since);
+        stalls.push(NmkStall {
+            agent: None,
+            label,
+            cause,
+            mails: 0,
+            changes: waiting,
+            since,
+        });
+    }
     // The catch-all only when no known cause explains the standstill.
     if stalls.is_empty() && !facts.moving && open_work(state) && facts.quiet_ms >= QUIET_MS {
         let cause = StallCause::NothingMoving;
@@ -155,6 +176,11 @@ impl NmkStall {
             StallCause::NotRunning(_) => {
                 with("{label} is not running", "{label}", self.label.clone())
             }
+            StallCause::Deploy(_) => with(
+                "{label} deploy keeps failing",
+                "{label}",
+                self.label.clone(),
+            ),
             StallCause::NothingMoving => {
                 let minutes = now.saturating_sub(self.since) / 60_000;
                 let span = crate::nmk_replies::span_text(language, minutes);
@@ -197,7 +223,9 @@ impl NmkStall {
     /// 3 turns in a row without new input or a new command".
     pub fn tip(&self, language: AppLanguage, now: u64) -> String {
         match &self.cause {
-            StallCause::Breaker(detail) | StallCause::NotRunning(detail) => {
+            StallCause::Breaker(detail)
+            | StallCause::NotRunning(detail)
+            | StallCause::Deploy(detail) => {
                 format!("{}\n{detail}", self.text(language, now))
             }
             StallCause::NothingMoving => self.text(language, now),

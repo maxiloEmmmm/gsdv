@@ -71,7 +71,6 @@ pub fn phase_label(phase: Phase) -> &'static str {
 pub fn action_label(action: &BlockedAction) -> String {
     match action {
         BlockedAction::Land => "合入".to_owned(),
-        BlockedAction::Suite => "Suite".to_owned(),
         BlockedAction::Work { agent } => format!("{agent} 的工作"),
         BlockedAction::Ready { agent } => format!("{agent} 未连接"),
         BlockedAction::Route { anchor, .. } => format!("等意图（{anchor}）"),

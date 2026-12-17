@@ -106,7 +106,7 @@
 
 - 门槛运行由 gsdv 执行（第 3 节），gsdv 是正确的租约客户端：Catalog 里 Suite 的 `exclusive` 资源，按资源名字典序逐个阻塞 `make lease-acquire KIND=<resource>`，每拿到一个立即由 gsdv 自己的子进程 `lease-hold`，运行结束后结束 hold 进程。证据只来自这些运行，K 不按协议用桌面也污染不了验收证据。
 - K 开发期跑 suite 用 `gsdv nmk run`（E8）：gsdv 在运行目录执行 Suite 并持有租约。K 在同一次命令会话读取进度、取消自测或取得最终判定。
-- K 临时手动操作桌面仍按 [lease-protocol.md](lease-protocol.md) 用 Makefile 的 `lease-*`。这一段 gsdv 无法察觉是否合规；项目可以让桌面驱动要求有效租约才工作，这属于项目侧的强制。
+- K 临时手动操作桌面仍按资源租约协议（`lease-protocol.md`，已随验证 v2 删除）用 Makefile 的 `lease-*`。这一段 gsdv 无法察觉是否合规；项目可以让桌面驱动要求有效租约才工作，这属于项目侧的强制。
 
 ### 2.7 R5 跨 step 修复不进当前变更
 
@@ -304,7 +304,7 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
 
 ### 3.3 Makefile 契约
 
-项目根 Makefile 提供两个入口，gsdv 只调用入口，不理解项目。全文、判定表和最小样例 Makefile 见 [nmk-suite-contract.md](nmk-suite-contract.md)，要点：
+项目根 Makefile 提供两个入口，gsdv 只调用入口，不理解项目。全文、判定表和最小样例 Makefile 曾在 `nmk-suite-contract.md`（已随验证 v2 删除，现行验证见 [nmk-workflow.md](nmk-workflow.md)），要点：
 
 | 入口 | gsdv 注入 | 项目必须做到 |
 |---|---|---|

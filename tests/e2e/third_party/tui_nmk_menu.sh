@@ -122,7 +122,8 @@ begin
     File.write(lockfile,"delivery\n")
     git.call('commit','-qam','delivery')
     head = git.call('rev-parse','HEAD')
-    # The gate passed on this candidate (trunk plus the delivery): landing skips its Suite.
+    # The delivery's --cmd case passed on this candidate (trunk plus the delivery): landing
+    # does not run it again.
     tested = git.call('rev-parse',"#{head}^{tree}")
     git.call('switch','-q','main')
     File.write(lockfile,"user edit\n")
@@ -130,7 +131,7 @@ begin
     base = {manager:'m1', kind:'development', text:'Work', workers:[], results:{}}
     nmk[:changes][:c4] = base.merge(source_n:KEYBOARD_N, workers:['k1'], results:{k1:'Ready'},
       branches:{k1:'nmk/c4'}, base:{repo:'', branch:'main'}, merges:{k1:{integrated:{files:['Cargo.lock']}}},
-      deliveries:{k1:{plan:0, branch:'nmk/c4', head:head, tested_tree:tested}},
+      deliveries:{k1:{plan:0, branch:'nmk/c4', head:head, verified:{tree:tested, cases:{aaaaaa:{cmd:'true'}}}}},
       reviews:[{round:1,summary:'Ready',results:{k1:'Ready'},status:'pending'}])
     %w[bbbbbb cccccc dddddd].each_with_index do |step,i|
       nmk[:changes]["c#{i+1}"] = base.merge(source_n:"n-root-r001-p001-t001-#{step}")
@@ -206,6 +207,8 @@ begin
     invoke.call(KEYBOARD_N,'continue','c4')
     until_true('continued landing') { registry.dig('changes','c4','landed_at') && registry.dig('changes','c4','blocks').to_a.empty? }
     abort 'delivery missing from trunk' unless git.call('show','HEAD:Cargo.lock') == 'delivery'
+    events = Dir.glob(File.join(File.dirname(@store),'nmk','*','events.jsonl')).flat_map { |path| File.readlines(path).map { |line| JSON.parse(line) } }
+    abort 'the landing re-ran a --cmd case that passed on the same tree' if events.any? { |ev| ev['ev']=='verify' && ev['purpose']=='land' }
     # M's holds wait for their questions; landing c4 does not touch them.
     abort 'landing c4 released the holds' unless held.(screen)
     %w[c1 c2 c3].each_with_index do |c, i|

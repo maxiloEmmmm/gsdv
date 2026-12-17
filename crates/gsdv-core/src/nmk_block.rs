@@ -2,11 +2,11 @@
 //! which action of which change is held, the reason text, and redoes that action once when
 //! the change's N continues it (`gsdv nmk continue CHANGE`).
 //!
-//! Sources: a landing refused by uncommitted edits or another checked-out branch, a Suite
-//! run without valid evidence, M's `block`, a K that never connected after its launch. None
-//! of them is released by itself, except the last once that K's session registers, and a hold
-//! that waits for changes or decisions (K's `depend`, M's `block --wait`): once every one of
-//! them landed, or was answered or withdrawn (O-53). M's `block` always waits: for targets given
+//! Sources: a landing refused by uncommitted edits or another checked-out branch, M's `block`,
+//! a K that never connected after its launch. None of them is released by itself, except the
+//! last once that K's session registers, and a hold that waits for changes, decisions or a test
+//! machine (K's `depend` and `env use`, M's `block --wait`): once every one of them landed, was
+//! answered or withdrawn, or the machine is ready for that K (O-53). M's `block` always waits: for targets given
 //! as arguments, or with `--user` for the answer to the question gsdv relays to the user
 //! through the change's N. The reason is text for people; gsdv never reads IDs out of it.
 //!
@@ -24,8 +24,6 @@ use serde::{Deserialize, Serialize};
 pub enum BlockedAction {
     /// Squash the accepted change into the trunk, e.g. c84 refused by an edited src/a.rs.
     Land,
-    /// The change's queued Suite run (gate or landing), e.g. the runner was unavailable.
-    Suite,
     /// An agent's work on the change, held by its M with `block`, e.g. k3 on c84.
     Work {
         /// The held K, or the M itself, e.g. "k3".
@@ -71,8 +69,9 @@ pub struct NmkBlock {
     pub waits_for: Vec<WaitTarget>,
 }
 
-/// What a hold waits for: a change to land or a decision to be settled (O-53). The ledger
-/// writes `{"change":"c7"}` / `{"decision":"d24"}`.
+/// What a hold waits for: a change to land, a decision to be settled (O-53), or a test machine
+/// to hold a K's candidate (`env use`). The ledger writes `{"change":"c7"}` / `{"decision":"d24"}`
+/// / `{"env":{"machine":"lab1","agent":"k5"}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitTarget {
@@ -81,13 +80,23 @@ pub enum WaitTarget {
     /// A decision of an N; it leaves the hold's list once it is answered or withdrawn, e.g.
     /// Decision("d24").
     Decision(String),
+    /// A K's use of a test machine; it leaves the hold's list once the use is granted or gone
+    /// ([`crate::nmk_env::waits`]), e.g. Env {machine: "lab1", agent: "k5"}.
+    Env {
+        /// Machine name, e.g. "lab1".
+        machine: String,
+        /// The K whose use it is, e.g. "k5".
+        agent: String,
+    },
 }
 
 impl WaitTarget {
-    /// The ledger ID it names, for cards and messages. Example: Decision("d24") -> "d24".
+    /// The ledger ID it names, for cards and messages; a machine for an env wait.
+    /// Example: Decision("d24") -> "d24"; Env {lab1, k5} -> "lab1".
     pub fn id(&self) -> &str {
         match self {
             Self::Change(id) | Self::Decision(id) => id,
+            Self::Env { machine, .. } => machine,
         }
     }
 }
@@ -104,12 +113,12 @@ pub trait Blocks {
 }
 
 impl Blocks for Vec<NmkBlock> {
-    /// Find by action. Example: [Land] held(Suite) -> None.
+    /// Find by action. Example: [Land] held(Work k3) -> None.
     fn held(&self, action: &BlockedAction) -> Option<&NmkBlock> {
         self.iter().find(|block| &block.action == action)
     }
 
-    /// Insert or refresh. Example: empty hold(Suite, "runner down") -> true.
+    /// Insert or refresh. Example: empty hold(Land, "src/a.rs edited") -> true.
     fn hold(&mut self, action: BlockedAction, reason: &str, now: u64) -> bool {
         if let Some(block) = self.iter_mut().find(|block| block.action == action) {
             block.reason = reason.to_owned();
@@ -132,6 +141,21 @@ impl Blocks for Vec<NmkBlock> {
         self.retain(|block| &block.action != action);
         before != self.len()
     }
+}
+
+/// Read a change's block items, dropping only those of an action that no longer exists (an
+/// older ledger's held Suite run); any other item that does not parse fails the load as before.
+/// Example: [{"action":"suite",…}, {"action":"land",…}] -> [Land].
+pub fn known_blocks<'de, D>(deserializer: D) -> Result<Vec<NmkBlock>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let items: Vec<serde_json::Value> = Deserialize::deserialize(deserializer)?;
+    items
+        .into_iter()
+        .filter(|item| item.get("action").and_then(|a| a.as_str()) != Some("suite"))
+        .map(|item| serde_json::from_value(item).map_err(serde::de::Error::custom))
+        .collect()
 }
 
 /// The targets not done yet, read from the ledger (a change not landed, a decision neither
@@ -171,6 +195,8 @@ fn next_hops(state: &NmkState, node: &WaitTarget) -> Vec<WaitTarget> {
             .get(id)
             .map(|change| change.blocks.iter().flat_map(|b| b.left(state)).collect())
             .unwrap_or_default(),
+        // A machine is made ready by its maintainer's deploy, not by a ledger item.
+        WaitTarget::Env { .. } => Vec::new(),
     }
 }
 
@@ -271,16 +297,26 @@ pub fn wait_ids(targets: &[WaitTarget]) -> String {
 
 /// What a hold on `targets` waits for, in words. Example: [Decision("d28")] -> "等 d28 答复";
 /// [Change("c11"), Change("c13")] -> "等 c11、c13 合入"; [Change("c32"), Decision("d28")] ->
-/// "等 c32、d28 合入或答复".
+/// "等 c32、d28 合入或答复"; [Env lab1] -> "等 lab1 就绪".
 pub fn wait_reason(targets: &[WaitTarget]) -> String {
-    let changes = targets
-        .iter()
-        .filter(|target| matches!(target, WaitTarget::Change(_)))
-        .count();
-    let what = match changes {
-        0 => "答复",
-        all if all == targets.len() => "合入",
-        _ => "合入或答复",
+    let mut kinds = Vec::new();
+    for (word, kind) in [("合入", 0), ("答复", 1), ("就绪", 2)] {
+        let present = targets.iter().any(|target| {
+            matches!(
+                (target, kind),
+                (WaitTarget::Change(_), 0)
+                    | (WaitTarget::Decision(_), 1)
+                    | (WaitTarget::Env { .. }, 2)
+            )
+        });
+        if present {
+            kinds.push(word);
+        }
+    }
+    let what = match kinds.as_slice() {
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{}或{last}", first.join("、")),
+        [] => String::new(),
     };
     format!("等 {} {what}", wait_ids(targets))
 }
@@ -292,16 +328,16 @@ impl NmkBlock {
         left(&self.waits_for, state)
     }
 
-    /// gsdv's own hold (Land / Suite) whose waits are all done: gsdv redoes its action (the
+    /// gsdv's own hold (Land, Ready) whose waits are all done: gsdv redoes its action (the
     /// release did, or the next resume after a restart does) and the hold no longer stops it;
-    /// held again, it is back in its N's inbox. Example: Suite waiting for [c2], c2 landed -> true;
+    /// held again, it is back in its N's inbox. Example: Land waiting for [c2], c2 landed -> true;
     /// c2 still open, or no waits -> false.
     pub fn spent(&self, state: &NmkState) -> bool {
         !self.waits_for.is_empty() && self.left(state).is_empty()
     }
 
     /// Some target is still open: only the wait mechanism continues this hold (single owner),
-    /// no other event of gsdv redoes it. Example: Suite waiting for [c1], c1 open -> true;
+    /// no other event of gsdv redoes it. Example: Land waiting for [c1], c1 open -> true;
     /// c1 landed, or no waits -> false.
     pub fn waiting(&self, state: &NmkState) -> bool {
         !self.left(state).is_empty()
@@ -309,7 +345,7 @@ impl NmkBlock {
 
     /// One-line label for inboxes, trees and cards. Examples: Land -> "c84 合入被挡：
     /// uncommitted edits touch src/a.rs"; k5 waiting for [c11, c13] after c11 landed -> "c15 k5
-    /// 等 c11、c13 合入（还剩 c13）：外壳已完成"; a Suite hold waiting for c2 -> "c12 Suite 等 c2 合入：gate Suite produced no valid …";
+    /// 等 c11、c13 合入（还剩 c13）：外壳已完成"; k5 `env use lab1` -> "c12 k5 等 lab1 就绪";
     /// c8 without an intent under shop-web#p003 -> "c8 等意图（shop-web#p003）".
     pub fn label(&self, change: &str, state: &NmkState) -> String {
         // Waiting for an intent has no reason text: the anchor says where it is written.
@@ -321,7 +357,6 @@ impl NmkBlock {
             let what = match &self.action {
                 BlockedAction::Work { agent } => agent.clone(),
                 BlockedAction::Land => "合入".to_owned(),
-                BlockedAction::Suite => "Suite".to_owned(),
                 BlockedAction::Ready { agent } => format!("{agent} 就绪"),
                 BlockedAction::Route { .. } => unreachable!("an intent wait is labelled above"),
             };
@@ -329,7 +364,6 @@ impl NmkBlock {
         }
         let what = match &self.action {
             BlockedAction::Land => format!("{change} 合入被挡"),
-            BlockedAction::Suite => format!("{change} Suite 被挡"),
             BlockedAction::Work { agent } => format!("{change} {agent} 的工作被挡"),
             BlockedAction::Ready { agent } => format!("{change} {agent} 未就绪"),
             BlockedAction::Route { .. } => unreachable!("an intent wait is labelled above"),

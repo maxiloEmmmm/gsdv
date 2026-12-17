@@ -1,0 +1,217 @@
+//! One deploy gsdv runs on a test machine (background only): merge the target branch with the
+//! branch of every K using or waiting for the machine (the asking K's alone when that does not
+//! merge), check that build out in a gsdv-owned directory, run each component's registered deploy
+//! command there, probe the machine again and tell which uses the deployed build now holds.
+//! The runtime decides who goes in and applies the outcome ([`crate::nmk_env`]).
+use crate::nmk_env::NmkFingerprint;
+use crate::nmk_patch::{Containment, Need};
+use crate::{nmk_git, nmk_procs, nmk_trunk};
+use anyhow::{Context, Result};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Default time one deploy command may run, e.g. an upload and a slow first start.
+const DEPLOY_TIMEOUT: Duration = Duration::from_secs(1800);
+
+/// Immutable inputs of one deploy, e.g. lab1 svc for c12 (asked) and c14.
+#[derive(Debug, Clone)]
+pub struct DeployJob {
+    /// Workspace using its own store.
+    pub workspace: PathBuf,
+    /// Repository of the components (absolute), e.g. /w/svc.
+    pub repo: PathBuf,
+    /// Directory name of the repository under the store, e.g. "svc-1f2e3d4c".
+    pub repo_key: String,
+    /// Machine, e.g. "lab1".
+    pub machine: String,
+    /// Target branch the build starts from, e.g. "main".
+    pub trunk: String,
+    /// (change, branch ref) of every K in the build, the asking one first, e.g.
+    /// [("c12", "refs/heads/nmk/c12"), ("c14", "refs/heads/nmk/c14")].
+    pub branches: Vec<(String, String)>,
+    /// (component, deploy command, probe) of the repository's components on the machine.
+    pub components: Vec<(String, String, String)>,
+    /// The environment object's variables.
+    pub vars: BTreeMap<String, String>,
+    /// (agent, what its candidate needs) of every use of the machine on this repository.
+    pub checks: Vec<(String, Need)>,
+}
+
+/// What a deploy came to.
+#[derive(Debug)]
+pub enum DeployOutcome {
+    /// The build runs on the machine.
+    Deployed {
+        /// Its commit, e.g. "9eba316…".
+        rev: String,
+        /// Changes it merges, e.g. ["c12", "c14"].
+        included: Vec<String>,
+        /// What each component's probe saw after it.
+        seen: Vec<(String, NmkFingerprint)>,
+        /// (agent, its candidate is held) for every checked use.
+        holds: Vec<(String, bool)>,
+    },
+    /// The asking K's branch does not merge into the target branch by itself.
+    Conflict(Vec<String>),
+    /// A deploy command or probe failed (or gsdv could not prepare the build): which component
+    /// (None for the build itself) and what it said.
+    Failed {
+        /// The component, e.g. Some("svc").
+        component: Option<String>,
+        /// What failed, e.g. "exit status: 2：…".
+        error: String,
+    },
+}
+
+/// A machine name as one path segment, e.g. ".69" -> "_69"; "lab1" -> "lab1".
+fn segment(machine: &str) -> String {
+    machine
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// The merged build: the target branch head with every branch squashed in; the asking branch
+/// alone when they do not merge together. Example: main + nmk/c12 + nmk/c14 -> ("7c0d…",
+/// ["c12", "c14"]); conflicting -> ("4be1…", ["c12"]).
+async fn build(job: &DeployJob) -> Result<Result<(String, Vec<String>), Vec<String>>> {
+    let trunk = nmk_trunk::branch_head(&job.repo, &job.trunk)
+        .await?
+        .with_context(|| format!("target branch {} is gone", job.trunk))?;
+    let message = format!("NMK deploy {}", job.machine);
+    let mut tries = vec![job.branches.clone()];
+    if job.branches.len() > 1 {
+        tries.push(job.branches[..1].to_vec());
+    }
+    let mut last = Vec::new();
+    for branches in tries {
+        let mut heads = Vec::new();
+        for (_, branch) in &branches {
+            heads.push(nmk_git::git(&job.repo, &["rev-parse", branch], &[]).await?);
+        }
+        match nmk_trunk::squash_commit(&job.repo, &trunk, &heads, &message).await? {
+            nmk_trunk::Squashed::Commit(commit, _) => {
+                let included = branches.into_iter().map(|(change, _)| change).collect();
+                return Ok(Ok((commit, included)));
+            }
+            nmk_trunk::Squashed::Conflict(files) => last = files,
+        }
+    }
+    Ok(Err(last))
+}
+
+/// Check `rev` out in the gsdv-owned directory of this repository and machine, named like the
+/// repository, e.g. `<store>/deploys/svc-1f2e/lab1/svc`, keeping the reference
+/// `refs/nmk/deploy/lab1` on it.
+async fn checkout(job: &DeployJob, base: &Path, rev: &str) -> Result<PathBuf> {
+    let name = segment(&job.machine);
+    nmk_git::git(
+        &job.repo,
+        &["update-ref", &format!("refs/nmk/deploy/{name}"), rev],
+        &[],
+    )
+    .await?;
+    // The checkout keeps the repository's own directory name: deploy tooling often derives the
+    // application from it (e.g. `basename "$PWD"`).
+    let repo_name = job
+        .repo
+        .file_name()
+        .context("repository has no directory name")?;
+    let dir = base
+        .join("deploys")
+        .join(&job.repo_key)
+        .join(&name)
+        .join(repo_name);
+    if tokio::fs::try_exists(dir.join(".git")).await? {
+        nmk_git::git(&dir, &["switch", "--detach", "--force", rev], &[]).await?;
+        nmk_git::git(&dir, &["clean", "-ffdx"], &[]).await?;
+    } else {
+        tokio::fs::create_dir_all(dir.parent().context("deploy directory")?).await?;
+        let path = dir.to_str().context("deploy path is not UTF-8")?;
+        nmk_git::git(&job.repo, &["worktree", "add", "--detach", path, rev], &[]).await?;
+    }
+    Ok(dir)
+}
+
+/// Run one deploy (see the module doc). Example: lab1 svc for [c12, c14] whose deploy command
+/// succeeds and whose probe then prints the build -> Deployed {rev, [c12, c14], …, [(k5, true),
+/// (k7, true)]}.
+pub async fn run(job: &DeployJob) -> DeployOutcome {
+    let failed = |component: Option<&str>, error: String| DeployOutcome::Failed {
+        component: component.map(str::to_owned),
+        error,
+    };
+    let base = match crate::nmk_worktree::workspace_dir(&job.workspace) {
+        Some(base) => base,
+        None => return failed(None, "NMK store directory is unavailable".into()),
+    };
+    let (rev, included) = match build(job).await {
+        Ok(Ok(built)) => built,
+        Ok(Err(files)) => return DeployOutcome::Conflict(files),
+        Err(error) => return failed(None, format!("{error:#}")),
+    };
+    let dir = match checkout(job, &base, &rev).await {
+        Ok(dir) => dir,
+        Err(error) => return failed(None, format!("{error:#}")),
+    };
+    let marker = nmk_procs::marker(&job.workspace, "deploy", rand::random());
+    let mut seen = Vec::new();
+    for (component, deploy, probe) in &job.components {
+        let command = deploy.replace("{rev}", &rev);
+        let log = base
+            .join("deploys")
+            .join(format!("{}-{component}.log", segment(&job.machine)));
+        match crate::nmk_verify::run_shell(
+            &dir,
+            &command,
+            &job.vars,
+            &marker,
+            &log,
+            ("GSDV_NMK_DEPLOY_TIMEOUT_SECS", DEPLOY_TIMEOUT),
+        )
+        .await
+        {
+            Ok(None) => {}
+            Ok(Some(detail)) => return failed(Some(component), format!("`{command}` {detail}")),
+            Err(error) => return failed(Some(component), format!("{error:#}")),
+        }
+        match crate::nmk_env::look(&job.repo, probe).await {
+            Ok(print) if print.commit == rev && !print.dirty => {
+                seen.push((component.clone(), print))
+            }
+            Ok(print) => {
+                return failed(
+                    Some(component),
+                    format!(
+                        "部署命令成功了，但探测看到的是 {}{}，不是部署的 {}",
+                        crate::nmk_env::short(&print.commit),
+                        if print.dirty { "-dirty" } else { "" },
+                        crate::nmk_env::short(&rev)
+                    ),
+                );
+            }
+            Err(error) => return failed(Some(component), error),
+        }
+    }
+    let mut holds = Vec::new();
+    for (agent, need) in &job.checks {
+        let held = matches!(
+            crate::nmk_patch::holds(&job.repo, &rev, need).await,
+            Ok(Containment::Contained)
+        );
+        holds.push((agent.clone(), held));
+    }
+    DeployOutcome::Deployed {
+        rev,
+        included,
+        seen,
+        holds,
+    }
+}

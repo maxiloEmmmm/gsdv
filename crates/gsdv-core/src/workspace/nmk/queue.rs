@@ -20,6 +20,9 @@ impl WorkspaceRuntime {
     /// ledger's active assignment is the one already handed over, or while the K may not run
     /// (parked, stopped, breaker, waiting for a prerequisite; its recovery summary covers it).
     pub(super) fn nmk_advance_queue(&mut self, index: usize, worker: &str) {
+        // The K's work moved (delivered, cancelled, amended): uses of test machines that
+        // belonged to it are over, and waiting ones may go on.
+        self.nmk_env_settle(index);
         let state = &self.slots[index].data.nmk;
         // Before the git check no tree may switch; it advances every K when done.
         let checked = self

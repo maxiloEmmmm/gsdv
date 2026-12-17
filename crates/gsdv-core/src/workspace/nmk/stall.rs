@@ -120,14 +120,14 @@ impl WorkspaceRuntime {
                     || mailbox.retry_at.is_some()
             })
             || !view.merging.is_empty()
-            || !view.suites_live.is_empty()
+            || !view.verifies_live.is_empty()
+            || !view.deploys_live.is_empty()
             || !view.worktree_pending.is_empty()
             || !view.worktree_queue.is_empty()
             || !view.profiling.is_empty()
             || !view.continuing.is_empty()
             || !view.lane_retry_at.is_empty()
             || !view.fetching.is_empty()
-            || view.lease_scanning
             || view.probing
             || view.git_checking
             || view.startup.is_some()

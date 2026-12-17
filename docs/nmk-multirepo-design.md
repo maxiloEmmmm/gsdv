@@ -579,7 +579,7 @@ func render(profiles)
 | 命令 | `gsdv spec graph`、`gsdv spec add-step`、`gsdv spec submit`；工作区 N 的 `spec init / add-project / add-task / add-step`、`handoff`；`report` 的目标扩展；`notify` 的对象扩展；`show` 增加 `parts` |
 | 台账 | `NmkChange.base: LaneKey`；`NmkState.heads`、`trials`、`legacy_trunks`、`handoffs`、`multi_repo`；`NmkWorktree.repo` |
 | 事件 | `repo_scan`、`spec_ok`（普通 agent 的 ok 校验结果）、`handoff` |
-| 文档 / skill | `gsdv-wf`：声明行（目标分支、意图）、References、self first、协同项、`spec graph` 的成环与竞争检查、普通 agent 在用户回复 ok 后 add-step / submit；`n.md`：协同项的 N 只管直接部分、改契约后 notify、看图，新增「工作区 N」一节（只新建、和用户定意图 ID、handoff）；`m.md`：一个 M 管全部仓库、看跨车道冲突、配套改动用 `report 仓库名`；`k.md`：文档以派工给出的规格路径为准、不改 `gsdv-spec/`、配套改动走 `ask`；`nmk-workflow.md`、`nmk-suite-contract.md`（每个仓库各自的 Makefile，case 读规格分支） |
+| 文档 / skill | `gsdv-wf`：声明行（目标分支、意图）、References、self first、协同项、`spec graph` 的成环与竞争检查、普通 agent 在用户回复 ok 后 add-step / submit；`n.md`：协同项的 N 只管直接部分、改契约后 notify、看图，新增「工作区 N」一节（只新建、和用户定意图 ID、handoff）；`m.md`：一个 M 管全部仓库、看跨车道冲突、配套改动用 `report 仓库名`；`k.md`：文档以派工给出的规格路径为准、不改 `gsdv-spec/`、配套改动走 `ask`；`nmk-workflow.md`、`nmk-suite-contract.md`（每个仓库各自的 Makefile，case 读规格分支；该文档已随验证 v2 删除） |
 | E2E | 按现有体系扩展 `nmk_protocol.sh`（另起一个独立 gsdv 段）：非 git 顶层下两个仓库、引用与前置阻塞、目录在别的分支时合入目标分支、同意图同名分支、仓库重名报冲突、普通 agent 没有 ok 被拒、工作区 N 新建与 handoff 补投、工作区 N submit 被拒；新增 `tests/e2e/third_party/git_advance_unchecked.sh`，论证未检出分支的 CAS，以及分支被其他工作树检出时在该工作树里的两树更新 |
 
 ---

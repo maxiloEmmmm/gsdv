@@ -46,8 +46,7 @@ impl WorkspaceRuntime {
     /// the trunk in place, so files added to the trunk since show up (I-31); any other tree
     /// switches branch, its unfinished work committed as wip on its own branch first. A K
     /// without a tree queues behind anyone already waiting; otherwise at the cap it takes the
-    /// slot of a free, held or idle K (O-47, `nmk_worktree_victim`) or queues (also while that
-    /// choice waits for a lease scan).
+    /// slot of a free, held or idle K (O-47, `nmk_worktree_victim`) or queues.
     /// Example: 4th K with GSDV_NMK_MAX_WORKTREES=3 and no idle K -> queued, true.
     pub(super) fn nmk_prepare_worktree(&mut self, index: usize, worker: &str) -> bool {
         let slot = &mut self.slots[index];
@@ -82,11 +81,7 @@ impl WorkspaceRuntime {
             };
             match victim {
                 Victim::Take(victim) => self.nmk_yield_worktree(index, &victim, worker),
-                other => {
-                    if matches!(other, Victim::Scan) {
-                        // The queue moves again when the scan is in.
-                        self.nmk_scan_leases(index);
-                    }
+                Victim::None => {
                     let view = self.slots[index].nmk.get_or_insert_default();
                     view.worktree_queue.push_back(worker.to_owned());
                     let position = view.worktree_queue.len();
@@ -328,8 +323,7 @@ impl WorkspaceRuntime {
         });
     }
 
-    /// Start queued Ks in order while slots are free, taking idle Ks' trees when needed (a
-    /// choice that needs a lease scan waits for it).
+    /// Start queued Ks in order while slots are free, taking idle Ks' trees when needed.
     /// Example: k3 delivered (free) and k4 queued -> k3's tree removed, k4's prepared.
     pub(super) fn nmk_drain_worktree_queue(&mut self, index: usize) {
         let path = self.slots[index].data.path.clone();
@@ -354,11 +348,6 @@ impl WorkspaceRuntime {
             if wanted && self.nmk_worktree_slots_used(index) >= nmk_worktree::max_worktrees() {
                 match self.nmk_worktree_victim(index, &worker) {
                     Victim::Take(victim) => self.nmk_yield_worktree(index, &victim, &worker),
-                    Victim::Scan => {
-                        // The scan result drains the queue again.
-                        self.nmk_scan_leases(index);
-                        return;
-                    }
                     Victim::None => return,
                 }
             }

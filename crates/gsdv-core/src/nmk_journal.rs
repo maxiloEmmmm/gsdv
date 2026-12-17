@@ -56,9 +56,6 @@ pub enum NmkEvent {
     /// (O-47), e.g. {"agent":"k1","change":"c21","waits":"c20","for":"k4","cause":"held",
     /// "idle_ms":91000}.
     WorktreeYield,
-    /// Ks with a tree that hold a project lease (a live `lease-hold`), so they keep their tree
-    /// when a queued K needs a slot, e.g. {"agents":["k8"]}.
-    LeaseHolders,
     /// A K result was checked: queued for the trial worktree, empty, conflict or refused.
     Merge,
     /// The trial worktree was rebuilt.
@@ -116,8 +113,16 @@ pub enum NmkEvent {
     Unblock,
     /// An N continued a held action on its change; the action is redone once.
     Continue,
-    /// A gate or landing Suite run was queued or finished (change, purpose, verdict).
-    Suite,
+    /// A gate or landing `--cmd` run was queued or finished (change, purpose, verdict), e.g.
+    /// {"change":"c12","purpose":"gate","verdict":"failed","case":"55b0"}.
+    Verify,
+    /// The environment object changed: a deploy recorded, a use asked for, granted or
+    /// released, a machine checked, e.g. {"op":"set","machine":"lab1","component":"svc",
+    /// "commit":"9eba316…","by":"k1"}.
+    Env,
+    /// A delivered round went to its M to read the diff before it merges (only tests changed,
+    /// or a `--note` case), e.g. {"change":"c25","round":1,"manager":"m1","why":"…"}.
+    ManagerReview,
     /// A repo, project or task N told its running descendant Ns about a document change.
     Notify,
     /// M told another step's N about a defect found while working on one of its changes.
@@ -202,7 +207,6 @@ impl NmkEvent {
             Self::WorktreeRemoved => "worktree_removed",
             Self::WorktreeFailed => "worktree_failed",
             Self::WorktreeYield => "worktree_yield",
-            Self::LeaseHolders => "lease_holders",
             Self::Merge => "merge",
             Self::Integration => "integration",
             Self::Bounce => "bounce",
@@ -226,7 +230,9 @@ impl NmkEvent {
             Self::Block => "block",
             Self::Unblock => "unblock",
             Self::Continue => "continue",
-            Self::Suite => "suite",
+            Self::Verify => "verify",
+            Self::Env => "env",
+            Self::ManagerReview => "manager_review",
             Self::Notify => "notify",
             Self::Report => "report",
             Self::Request => "request",

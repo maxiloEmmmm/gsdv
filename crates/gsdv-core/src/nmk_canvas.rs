@@ -172,15 +172,15 @@ pub enum WorkerRank {
     Free,
 }
 
-/// Steps whose landing Suite runs now, from the ledger, e.g. {"n-…-marjie"}.
+/// Steps whose landing `--cmd` run is running now, from the ledger, e.g. {"n-…-marjie"}.
 pub fn rechecking_steps(state: &NmkState) -> BTreeSet<&str> {
     state
         .changes
         .values()
         .filter(|change| {
-            change.suite.as_ref().is_some_and(|run| {
-                run.purpose == crate::nmk_runs::Purpose::Land
-                    && run.state == crate::nmk_suite_run::NmkSuiteState::Running
+            change.verify.as_ref().is_some_and(|run| {
+                run.purpose == crate::nmk_verify::Purpose::Land
+                    && run.state == crate::nmk_verify::NmkVerifyState::Running
             })
         })
         .map(|change| change.target())
@@ -288,7 +288,7 @@ pub struct Node {
     pub blocked: String,
     /// The block items behind `blocked`, one label per line, for a tooltip.
     pub block_reasons: String,
-    /// This Step's landing Suite is running.
+    /// This Step's landing `--cmd` run is running.
     pub rechecking: bool,
     /// Questions of descendants, surfaced by the column browser on unopened branches.
     pub descendant_questions: usize,

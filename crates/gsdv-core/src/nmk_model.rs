@@ -385,16 +385,22 @@ pub struct NmkChange {
     pub progress: BTreeMap<String, String>,
     /// Latest reported result for each participating worker.
     pub results: BTreeMap<String, String>,
-    /// Summaries of consecutive failed Suite runs (gate and landing), cleared only when the
+    /// Summaries of consecutive failed `--cmd` runs (gate and landing), cleared only when the
     /// change lands or a pending delivery is withdrawn; the third wakes M.
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
-    pub suite_failures: VecDeque<String>,
+    pub verify_failures: VecDeque<String>,
     /// Held actions of this change, each with its reason, e.g. its landing (generic blocks).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Items of actions that no longer exist are dropped on load.
+    #[serde(
+        default,
+        deserialize_with = "crate::nmk_block::known_blocks",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub blocks: Vec<crate::nmk_block::NmkBlock>,
-    /// The gate or landing Suite run in flight, written before it starts (the only record of it).
+    /// The `--cmd` run in flight (a gate or a landing), written before it starts (the only
+    /// record of it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suite: Option<crate::nmk_suite_run::NmkSuiteRun>,
+    pub verify: Option<crate::nmk_verify::NmkVerifyRun>,
     /// Ordered acceptance rounds. Older changes start with no submission.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviews: Vec<NmkReview>,
@@ -422,6 +428,10 @@ pub struct NmkChange {
     /// Unix milliseconds when this accepted change reached the trunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_at: Option<u64>,
+    /// Its squash on the target branch (branch head before, after), e.g. 1b42..7c0d; the
+    /// product patch a later step that names it as a prerequisite needs on a test machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed_range: Option<crate::nmk_patch::Range>,
     /// The spec each plan works from, recorded by each dispatch of the plan (O-54), e.g.
     /// {0: spec 3f2a, 1: spec 9c1d after the amend}. A K reads the step from it (plus the
     /// amendments sent up to that plan), never from the latest spec checkout; later N edits
@@ -508,18 +518,15 @@ pub struct NmkDelivery {
     pub branch: String,
     /// Branch head at `result`.
     pub head: String,
-    /// Tree of the last candidate (trunk plus this delivery) whose Suite passed, e.g. "4be1…";
-    /// a landing whose candidate differs from it only in other steps' documents skips its Suite.
+    /// How each case of a development delivery was verified; None for other kinds. A landing
+    /// runs its `--cmd` cases again only when its candidate differs from the tree they passed
+    /// on in paths they may read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tested_tree: Option<String>,
+    pub verified: Option<crate::nmk_verify::NmkVerified>,
     /// The delivery went back to its K (it stopped merging into the trunk); the assignment
     /// message says why.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conflict: bool,
-    /// The K's verdicts on the step's 实测 cases that passed its gate; a landing Suite rerun
-    /// judges those cases by them, e.g. {"marjie/r4p2": passed}.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub reported: BTreeMap<String, crate::nmk_contract::Reported>,
 }
 
 /// Where a worker's delivered branch stands: trial worktree, then trunk.
@@ -799,14 +806,12 @@ impl NmkChange {
         use crate::nmk_block::BlockedAction;
         let held = self.blocks.iter().any(|block| match &block.action {
             BlockedAction::Work { agent } => agent == worker,
-            // An open assignment's Suite run is its gate (a landing comes after acceptance).
-            BlockedAction::Suite => true,
             BlockedAction::Land | BlockedAction::Ready { .. } | BlockedAction::Route { .. } => {
                 false
             }
         });
-        let gate = self.suite.as_ref().is_some_and(|run| {
-            run.purpose == crate::nmk_runs::Purpose::Gate
+        let gate = self.verify.as_ref().is_some_and(|run| {
+            run.purpose == crate::nmk_verify::Purpose::Gate
                 && run.worker == worker
                 && run.plan == self.plan_round()
         });
@@ -828,6 +833,10 @@ pub struct NmkReview {
     /// Unix milliseconds when the manager delivered it; 0 in ledgers older than this field.
     #[serde(default)]
     pub at: u64,
+    /// Why the change's M reads the diff and decides this round instead of its N (a development
+    /// delivery that changes only tests, or has a `--note` case), e.g. "改动全在测试路径".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager_review: Option<String>,
 }
 
 /// Persisted outcome of a delivery round, e.g. returned work can be submitted in a later round.
@@ -1402,6 +1411,9 @@ pub struct NmkState {
     /// Last dispatch sequence handed out, ordering each K's queue.
     #[serde(skip_serializing_if = "is_zero")]
     pub dispatch_counter: u64,
+    /// The test environment object: machines, deployed components, uses (verification v2).
+    #[serde(default, skip_serializing_if = "is_default_envs")]
+    pub envs: crate::nmk_env::NmkEnvs,
     /// Node-specific launch settings and explicit process stops.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     agent_configs: BTreeMap<String, NmkAgentConfig>,
@@ -1463,6 +1475,7 @@ impl Default for NmkState {
             lanes: Vec::new(),
             land_queue: Default::default(),
             dispatch_counter: 0,
+            envs: Default::default(),
             agent_configs: Default::default(),
             providers: Default::default(),
             dispatch_providers: Default::default(),
@@ -1473,6 +1486,11 @@ impl Default for NmkState {
             rules_hashes: Default::default(),
         }
     }
+}
+
+/// Skip an empty environment object when saving. Example: no machine -> true.
+fn is_default_envs(envs: &crate::nmk_env::NmkEnvs) -> bool {
+    envs.machines.is_empty()
 }
 
 /// Skip a zero counter when saving, e.g. a ledger without dispatches omits `dispatch_counter`.
@@ -1551,11 +1569,8 @@ impl NmkState {
             }
         }
         // A gate of the previous K no longer counts; its late result is dropped.
-        if change.suite.as_ref().is_some_and(|run| run.worker == from) {
-            change.suite = None;
-            change
-                .blocks
-                .release(&crate::nmk_block::BlockedAction::Suite);
+        if change.verify.as_ref().is_some_and(|run| run.worker == from) {
+            change.verify = None;
         }
         if let Some(worker) = self.workers.get_mut(from)
             && worker
@@ -1619,7 +1634,7 @@ impl NmkState {
         Ok(())
     }
 
-    /// Block items of every change in change order, e.g. [(c4, Land item), (c9, Suite item)].
+    /// Block items of every change in change order, e.g. [(c4, Land item), (c9, Work item)].
     pub fn blocks(&self) -> impl Iterator<Item = (&str, &NmkChange, &crate::nmk_block::NmkBlock)> {
         self.changes.iter().flat_map(|(id, change)| {
             change
@@ -2167,9 +2182,9 @@ impl NmkState {
                 dispatch_rounds: Default::default(),
                 progress: Default::default(),
                 results: Default::default(),
-                suite_failures: Default::default(),
+                verify_failures: Default::default(),
                 blocks: Vec::new(),
-                suite: None,
+                verify: None,
                 reviews: Vec::new(),
                 node: None,
                 merges: Default::default(),
@@ -2178,6 +2193,7 @@ impl NmkState {
                 branches: Default::default(),
                 tick_pending: false,
                 landed_at: None,
+                landed_range: None,
                 plan_specs: BTreeMap::new(),
                 plan_answers: BTreeMap::new(),
                 base: None,
@@ -2216,11 +2232,8 @@ impl NmkState {
             return Ok(false);
         }
         change.amendments.push(text.to_owned());
-        // A gate of the previous plan no longer decides anything (nor does its hold).
-        change.suite = None;
-        change
-            .blocks
-            .release(&crate::nmk_block::BlockedAction::Suite);
+        // A gate of the previous plan no longer decides anything.
+        change.verify = None;
         if let Some(review) = change.reviews.last_mut()
             && review.status == NmkReviewStatus::Pending
         {
@@ -2506,14 +2519,11 @@ impl NmkState {
     pub fn fail_landing(&mut self, change_id: &str, feedback: &str) -> Option<u64> {
         self.land_queue.retain(|id| id != change_id);
         let change = self.changes.get_mut(change_id)?;
-        // The landing and its Suite run are over; a late result of the run is dropped.
+        // The landing and its `--cmd` run are over; a late result of the run is dropped.
         change
             .blocks
             .release(&crate::nmk_block::BlockedAction::Land);
-        change
-            .blocks
-            .release(&crate::nmk_block::BlockedAction::Suite);
-        change.suite = None;
+        change.verify = None;
         let review = change.reviews.last_mut()?;
         if review.status != NmkReviewStatus::Accepted {
             return None;
@@ -2544,8 +2554,8 @@ impl NmkState {
         };
         let round = review.round;
         let workers: Vec<String> = review.results.keys().cloned().collect();
-        // A withdrawal starts the consecutive Suite failure count over (G5).
-        change.suite_failures.clear();
+        // A withdrawal starts the consecutive failure count over (G5).
+        change.verify_failures.clear();
         for worker in workers {
             if let Some(delivery) = change.deliveries.get_mut(&worker) {
                 delivery.conflict = true;
@@ -2615,6 +2625,7 @@ impl NmkState {
                 .collect(),
             status: NmkReviewStatus::Pending,
             at: crate::file_sink::now_ms(),
+            manager_review: None,
         });
         Ok(round)
     }
@@ -2628,13 +2639,24 @@ impl NmkState {
         return_feedback: Option<&str>,
     ) -> Result<(), String> {
         let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
-        if change.source_n != source_n {
-            return Err("Only the originating requirement may review this change".into());
-        }
+        let manager = change.manager.clone();
+        let source = change.source_n.clone();
         let review = change
             .reviews
             .last_mut()
             .ok_or("The change has no review")?;
+        // One decider per round: M when it reads the diff, else the source N.
+        match &review.manager_review {
+            Some(_) if source_n != manager => {
+                return Err(format!(
+                    "This round is decided by {manager} after reading the diff"
+                ));
+            }
+            None if source_n != source => {
+                return Err("Only the originating requirement may review this change".into());
+            }
+            _ => {}
+        }
         if review.round != round || review.status != NmkReviewStatus::Pending {
             return Err("This review round is no longer pending".into());
         }
@@ -3026,6 +3048,7 @@ impl NmkState {
             WaitTarget::Decision(id) => self.decisions.get(id).is_none_or(|decision| {
                 decision.answer.is_some() || decision.withdrawal_reason.is_some()
             }),
+            WaitTarget::Env { machine, agent } => !crate::nmk_env::waits(self, machine, agent),
         }
     }
 

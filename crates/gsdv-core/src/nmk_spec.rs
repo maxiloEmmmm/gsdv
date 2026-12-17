@@ -6,16 +6,6 @@ use std::collections::BTreeMap;
 
 /// Title of a step's verification section (`### 需要验证如下`).
 pub const VERIFICATION_TITLE: &str = "需要验证如下";
-/// Title prefix of a benchmark case, e.g. `benchmark 启动 case 需要达到 200ms`.
-const BENCHMARK_PREFIX: &str = "benchmark ";
-/// Title prefix of a 实测 case: no Suite script, the K verifies it by operating the running
-/// system and reports the verdict, e.g. `实测 打开与重开 case`. A separator follows it.
-const REPORTED_PREFIX: &str = "实测";
-/// Separators after [`REPORTED_PREFIX`]: an ASCII or a full-width space, so `实测数据统计 case`
-/// stays an ordinary case.
-const REPORTED_SEPARATORS: [char; 2] = [' ', '\u{3000}'];
-/// Separator between a benchmark case and its target.
-const TARGET_SEPARATOR: &str = " 需要达到 ";
 /// Title suffix of every case.
 const CASE_SUFFIX: &str = " case";
 /// Heading of a step whose checkbox is open.
@@ -25,48 +15,17 @@ const STEP_DONE: [&str; 2] = ["## [x]", "## [X]"];
 /// Prefix of every step-heading-like line, valid or malformed, e.g. `## [ ]a1b2c3 上传`. New text
 /// never carries one: only gsdv writes step headings.
 const STEP_MARK: &str = "## [";
-/// Prefix of the Suite contract's make targets, e.g. `nmk-run`; cases never name them.
-const TARGET_PREFIX: &str = "nmk-";
 
-/// A case committed in the step document, e.g. `marjie/k3f9`.
+/// A case committed in the step document, e.g. `marjie/k3f9` "打开与重开 case". It has an ID
+/// and a body, nothing else: how it is verified is said at delivery (`result --case`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Case {
-    /// Catalog case name, e.g. `marjie/k3f9`.
+    /// Full name, e.g. `marjie/k3f9`.
     pub name: String,
-    /// Heading title without its ID, e.g. `实测 导出 case`.
+    /// Stable case ID, e.g. `k3f9`.
+    pub id: String,
+    /// Title without its ID, e.g. "打开与重开 case".
     pub title: String,
-    /// Verbatim performance target when this is a benchmark.
-    pub target: Option<String>,
-    /// A 实测 case: the verdict the K reports with `result --case` judges it, not a Suite.
-    pub reported: bool,
-    /// SHA-256 (hex) of the case's title and body as committed; a K's verdict records it, so a
-    /// case edited after the K verified it is told apart, e.g. "9f2c…".
-    pub fingerprint: String,
-}
-
-/// Whether a case title (without its ID) names a 实测 case: `实测`, then an ASCII or a
-/// full-width space. Example: "实测 重开 case" -> true; "实测\u{3000}重开 case" -> true;
-/// "实测数据统计 case" -> false.
-pub fn reported_title(title: &str) -> bool {
-    title
-        .strip_prefix(REPORTED_PREFIX)
-        .and_then(|rest| rest.chars().next())
-        .is_some_and(|separator| REPORTED_SEPARATORS.contains(&separator))
-}
-
-/// Fingerprint of one case: SHA-256 (hex) of its title and its trimmed body lines.
-/// Example: ("实测 重开 case", ["关闭后再次打开。"]) -> 64 hex digits; another body -> others.
-fn fingerprint(title: &str, body: &[&str]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(title.as_bytes());
-    hasher.update(b"\n");
-    hasher.update(body.join("\n").trim().as_bytes());
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 /// End of a node's text in a task document: the first node boundary at or after byte `from` (a
@@ -134,22 +93,17 @@ fn closes_cases(line: &str) -> bool {
         )
 }
 
-/// Read the declared cases from committed Markdown, e.g. heading `case {#k3f9}`
-/// in step `marjie` -> case `marjie/k3f9`; `实测 重开 case {#op01}` -> a reported case.
-/// A case's body is every line under its heading up to the next heading of level 1 to 4; a heading
-/// of level 1 to 3 (e.g. `## 附录` in the step) ends the verification section.
+/// Read the declared cases from committed Markdown, e.g. heading `打开 case {#k3f9}` in step
+/// `marjie` -> case `marjie/k3f9`. A case's body is every line under its heading up to the next
+/// heading of level 1 to 4; a heading of level 1 to 3 (e.g. `## 附录` in the step) ends the
+/// verification section.
 pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
     let body = step_body(text, step).context("step not found")?;
     let mut verification = false;
     let mut seen = false;
     let mut all = BTreeMap::new();
-    // Each case's title and body lines by ID, for its fingerprint.
-    let mut texts: BTreeMap<&str, (&str, Vec<&str>)> = BTreeMap::new();
-    // The case the next plain line belongs to.
-    let mut current = None;
     for line in body.lines() {
         if closes_cases(line) {
-            current = None;
             verification = line
                 .strip_prefix("### ")
                 .is_some_and(|title| title.trim() == VERIFICATION_TITLE);
@@ -170,47 +124,17 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
             {
                 bail!("invalid case ID {id}");
             }
-            let target = if title.starts_with(BENCHMARK_PREFIX) {
-                let (title, target) = title
-                    .split_once(TARGET_SEPARATOR)
-                    .context("benchmark needs a target")?;
-                if !title.ends_with(CASE_SUFFIX) || target.trim().is_empty() {
-                    bail!("invalid benchmark case title: {title}");
-                }
-                Some(target.to_owned())
-            } else if title.ends_with(CASE_SUFFIX) {
-                None
-            } else {
+            if !title.ends_with(CASE_SUFFIX) {
                 bail!("invalid case title: {title}");
+            }
+            let case = Case {
+                name: format!("{step}/{id}"),
+                id: id.to_owned(),
+                title: title.trim().to_owned(),
             };
-            let name = format!("{step}/{id}");
-            let reported = reported_title(title);
-            if all
-                .insert(
-                    id,
-                    Case {
-                        name,
-                        title: title.trim().to_owned(),
-                        target,
-                        reported,
-                        fingerprint: String::new(),
-                    },
-                )
-                .is_some()
-            {
+            if all.insert(id, case).is_some() {
                 bail!("duplicate case ID {id}");
             }
-            texts.insert(id, (title, Vec::new()));
-            current = Some(id);
-        } else if let Some(id) = current
-            && let Some((_, lines)) = texts.get_mut(id)
-        {
-            lines.push(line);
-        }
-    }
-    for (id, case) in &mut all {
-        if let Some((title, lines)) = texts.get(id) {
-            case.fingerprint = fingerprint(title, lines);
         }
     }
     Ok(all.into_values().collect())
@@ -893,11 +817,11 @@ enum Lint {
     /// A step or task body: no node boundary (step heading or `## References`); other headings
     /// are fine.
     Section,
-    /// A line of a verification section: also no Suite implementation detail.
+    /// A line of a verification section: also no test implementation detail (repository paths).
     Verification,
 }
 
-/// Check new text for active ledger IDs, node boundaries, and Suite implementation detail.
+/// Check new text for active ledger IDs, node boundaries, and test implementation detail.
 /// Example: "see c84." -> rejected; "## [ ]a1b2c3 x" -> rejected; "## References" in a step
 /// -> rejected; "## 背景" in a step -> fine (a plain section of that step).
 fn lint(
@@ -925,16 +849,19 @@ fn lint(
         {
             bail!("line {} contains NMK ledger ID {term}", line_no + 1);
         }
-        // Paths and make targets keep their punctuation, e.g. `src/a.rs` or nmk-run.
+        // Paths keep their punctuation, e.g. `src/a.rs`.
         let tokens = line
             .split(|ch: char| ch.is_whitespace() || "`'\"()[]<>,;:（），、：；".contains(ch))
             .map(|token| token.trim_end_matches(['.', '。']));
         if verification
             && tokens
                 .filter(|token| !token.is_empty())
-                .any(|token| paths.contains(token) || token.starts_with(TARGET_PREFIX))
+                .any(|token| paths.contains(token))
         {
-            bail!("line {} describes Suite implementation", line_no + 1);
+            bail!(
+                "line {} names a repository path: a case says what is observed, not how it is tested",
+                line_no + 1
+            );
         }
         if verification && (line.starts_with("```") || line.starts_with("~~~")) {
             bail!(

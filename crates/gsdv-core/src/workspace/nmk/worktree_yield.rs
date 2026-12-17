@@ -1,5 +1,5 @@
-//! Giving worktrees up (O-47): which K gives its tree to a K queued at the cap, the lease check
-//! that keeps a K holding a project lease on its tree, and how a K that gave its tree up comes
+//! Giving worktrees up (O-47): which K gives its tree to a K queued at the cap, a K waiting for
+//! a test machine giving its tree up as its turn ends, and how a K that gave its tree up comes
 //! back.
 //!
 //! One owner, the worktree queue: a K loses its tree to another K only through
@@ -9,11 +9,11 @@ use super::*;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{NmkRole, NmkYield, NmkYieldCause};
-use crate::{nmk_journal, nmk_procs, nmk_scheduler};
+use crate::{nmk_journal, nmk_scheduler};
 use serde_json::json;
 
 /// Idle time before a running K's tree may be taken for a queued K, e.g.
-/// `GSDV_NMK_EVICT_IDLE_SECS=30` -> 30 s (default 120). A lease scan is trusted as long.
+/// `GSDV_NMK_EVICT_IDLE_SECS=30` -> 30 s (default 120).
 fn evict_idle() -> Duration {
     Duration::from_secs(
         std::env::var("GSDV_NMK_EVICT_IDLE_SECS")
@@ -23,21 +23,10 @@ fn evict_idle() -> Duration {
     )
 }
 
-/// One look at the process table: which agents hold a project lease (a live `lease-hold` in
-/// their process tree), e.g. {k2} at 10:02:11.
-pub(super) struct LeaseScan {
-    /// When the scan started; it says nothing about a K that went idle later.
-    at: Instant,
-    /// Agents holding a lease, e.g. {"k2"}.
-    holders: BTreeSet<String>,
-}
-
 /// What the choice of a K to give its tree up found.
 pub(super) enum Victim {
     /// This K gives its tree up.
     Take(String),
-    /// The best candidate runs and nobody looked at its leases since it went idle: scan first.
-    Scan,
     /// Nobody may give a tree up now.
     None,
 }
@@ -70,19 +59,19 @@ fn rebuild_note(cause: NmkYieldCause, branch: &str, target: &str) -> String {
 impl WorkspaceRuntime {
     /// Choose the K whose tree `worker` takes at the cap. Candidates: a free K (no open or queued
     /// work), a held K (every open assignment waits on a hold) and a K idle with open, unheld
-    /// work. None may be busy, tripped by the repeat breaker (its tree stays for the user), have
-    /// a result M or N is still ruling on (a return reuses the tree in place) or hold a project
-    /// lease. A held or idle K must not be about to start a turn (mail waiting, a batch in flight
+    /// work. None may be busy, tripped by the repeat breaker (its tree stays for the user) or have
+    /// a result M or N is still ruling on (a return reuses the tree in place). A held or idle K
+    /// must not be about to start a turn (mail waiting, a batch in flight
     /// or under its turn check, a digest handed over since it went idle). A running K must have
     /// idled for `GSDV_NMK_EVICT_IDLE_SECS`; a K not running (stopped by the user) counts as idle
     /// for ever. Free first, then held, then idle; within a class the longest idle.
     /// Example: k2 accepted and idle 5 min, k3 idle on c9 for 90 min -> k2; only k4 and k8 idle on
-    /// open work, k8 longer, k8 runs `make lease-hold` -> k4.
+    /// open work, k8 longer -> k8.
     pub(super) fn nmk_worktree_victim(&self, index: usize, worker: &str) -> Victim {
         let state = &self.slots[index].data.nmk;
         let view = self.nmk_view(&self.slots[index].data.path);
         let min_idle = evict_idle();
-        let mut candidates: Vec<((Class, Duration), &String, Option<Instant>)> = state
+        let mut candidates: Vec<((Class, Duration), &String)> = state
             .worktrees
             .keys()
             .filter(|id| {
@@ -102,7 +91,7 @@ impl WorkspaceRuntime {
                 };
                 // Not running: nothing to interrupt (Duration::MAX). Otherwise its idle time.
                 let Some(live) = view.and_then(|view| view.live.get(id)) else {
-                    return Some(((class, Duration::MAX), id, None));
+                    return Some(((class, Duration::MAX), id));
                 };
                 if live.busy {
                     return None;
@@ -116,24 +105,37 @@ impl WorkspaceRuntime {
                 if (class != Class::Free && turn_ahead) || idle < min_idle {
                     return None;
                 }
-                Some(((class, idle), id, Some(since)))
+                Some(((class, idle), id))
             })
             .collect();
         candidates.sort_by(|a, b| b.0.cmp(&a.0));
-        let scan = view.and_then(|view| view.lease_scan.as_ref());
-        for (_, id, since) in candidates {
-            // A K not running has no process tree left to hold a lease.
-            let Some(since) = since else {
-                return Victim::Take(id.clone());
-            };
-            // Only a scan started after it went idle, and not older than the threshold, counts.
-            match scan.filter(|scan| scan.at >= since && scan.at.elapsed() < min_idle) {
-                None => return Victim::Scan,
-                Some(scan) if scan.holders.contains(id) => continue,
-                Some(_) => return Victim::Take(id.clone()),
-            }
+        candidates
+            .first()
+            .map_or(Victim::None, |(_, id)| Victim::Take((*id).clone()))
+    }
+
+    /// A K whose turn ended while it waits for a test machine (`env use`) gives its tree up at
+    /// once, like a held K taken for a queued one: its work is committed as `wip (gsdv)` and the
+    /// tree comes back through the queue when the machine is ready. A K with mail waiting keeps
+    /// it. Example: k5 `env use lab1`, turn over -> tree removed, k5 `yielded` c12.
+    pub(super) fn nmk_yield_for_env(&mut self, index: usize, worker: &str) {
+        let state = &self.slots[index].data.nmk;
+        let waits_env = nmk_scheduler::worker_holds(state, worker).is_some_and(|holds| {
+            holds.iter().any(|block| {
+                block
+                    .left(state)
+                    .iter()
+                    .any(|target| matches!(target, crate::nmk_block::WaitTarget::Env { .. }))
+            })
+        });
+        let view = self.nmk_view(&self.slots[index].data.path);
+        let mail = view
+            .and_then(|view| view.mailboxes.get(worker))
+            .is_some_and(|mailbox| mailbox.has_pending() || mailbox.in_flight);
+        if !waits_env || mail || !state.worktrees.contains_key(worker) {
+            return;
         }
-        Victim::None
+        self.nmk_yield_worktree(index, worker, "env");
     }
 
     /// Give `victim`'s tree to the queued K `taker`: its process tree is stopped, its uncommitted
@@ -218,53 +220,5 @@ impl WorkspaceRuntime {
             };
             self.nmk_notify(index, worker, None, entry);
         }
-    }
-
-    /// Look at the process table for lease holds in the background (one look at a time); the
-    /// result moves the worktree queue. Example: k8 idle 2 min is the best candidate -> scan.
-    pub(super) fn nmk_scan_leases(&mut self, index: usize) {
-        let path = self.slots[index].data.path.clone();
-        let view = self.slots[index].nmk.get_or_insert_default();
-        if std::mem::replace(&mut view.lease_scanning, true) {
-            return;
-        }
-        let prefix = nmk_procs::workspace_prefix(&path);
-        let tx = self.app_event_tx.clone();
-        let at = Instant::now();
-        crate::task::spawn_on(&self.background_runtime, async move {
-            let holders = nmk_procs::lease_holders(prefix).await;
-            (tx)(RuntimeEvent::LeasesScanned(path, at, holders));
-        });
-    }
-
-    /// Keep a lease scan and serve the worktree queue with it; holders that have a tree are
-    /// journaled (`lease_holders`: they keep it). Example: {k8} -> k4 yields to the queued k12,
-    /// k8 keeps its tree.
-    pub(super) fn nmk_leases_scanned(
-        &mut self,
-        path: &Path,
-        at: Instant,
-        holders: BTreeSet<String>,
-    ) {
-        let Some(index) = self
-            .slots
-            .iter()
-            .map(|slot| &slot.data)
-            .position(|w| w.path == path)
-        else {
-            return;
-        };
-        let trees = &self.slots[index].data.nmk.worktrees;
-        let kept: Vec<&String> = holders
-            .iter()
-            .filter(|id| trees.contains_key(*id))
-            .collect();
-        if !kept.is_empty() {
-            nmk_journal::record(path, NmkEvent::LeaseHolders, json!({"agents": kept}));
-        }
-        let view = self.slots[index].nmk.get_or_insert_default();
-        view.lease_scanning = false;
-        view.lease_scan = Some(LeaseScan { at, holders });
-        self.nmk_drain_worktree_queue(index);
     }
 }

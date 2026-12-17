@@ -2050,7 +2050,7 @@ fn nmk_global_defaults(
             }
         });
     ui.horizontal(|ui| {
-        let label = i18n::text(language, "Suite concurrency (global)");
+        let label = i18n::text(language, "Check concurrency (global)");
         ui.label(label);
         let mut value = defaults.suite_concurrency.map(|n| n.get() as f64);
         let fallback = gsdv_core::nmk_run_slots::default_limit().to_string();

@@ -17,6 +17,7 @@ pub mod coord;
 mod dispatch;
 pub mod doc_change;
 mod drop;
+mod env;
 mod fact;
 mod git_check;
 mod guard;
@@ -39,11 +40,11 @@ mod scaffold;
 mod spec;
 mod spec_agent;
 mod stall;
-mod suite;
 mod trunk_move;
 mod turn_check;
 mod turn_end;
 mod upper;
+mod verify;
 mod worker_order;
 mod worktree;
 mod worktree_yield;
@@ -141,7 +142,6 @@ pub enum RuntimeEvent {
     TurnChecked(
         Box<crate::nmk_socket::Request>,
         tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
-        crate::nmk_socket::Progress,
         Vec<String>,
     ),
     /// Provider confirmed or refused a digest for this agent generation.
@@ -156,9 +156,6 @@ pub enum RuntimeEvent {
     Tick(crate::nmk_guard::TickReport),
     /// A worker's private worktree is ready (or the workspace is not a git repo).
     WorktreeReady(PathBuf, String, worktree::WorktreeReady),
-    /// A look at which agents hold a project lease finished: (workspace, when it started, the
-    /// holders), e.g. k2 runs `make lease-hold` -> {"k2"}.
-    LeasesScanned(PathBuf, Instant, BTreeSet<String>),
     /// One lane job (landing, check-off or trial rebuild) of a lane finished.
     Merged(
         PathBuf,
@@ -166,8 +163,12 @@ pub enum RuntimeEvent {
         lane::LaneJob,
         lane::LaneDone,
     ),
-    /// A gate or landing Suite run recorded in the ledger finished.
-    SuiteDone(Box<suite::SuiteDone>),
+    /// A gate or landing `--cmd` run recorded in the ledger finished.
+    VerifyDone(Box<verify::VerifyDone>),
+    /// An `env use` look at a machine finished; the caller is answered now.
+    EnvChecked(Box<env::EnvDone>),
+    /// A deploy gsdv ran on a test machine finished.
+    EnvDeployed(Box<env::DeployDone>),
     /// The read-only fetch of a lane's remote finished (O-64): (workspace, lane, outcome).
     RemoteFetched(
         PathBuf,
@@ -207,7 +208,6 @@ pub enum RuntimeEvent {
     Request(
         crate::nmk_socket::Request,
         tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
-        crate::nmk_socket::Progress,
     ),
 }
 
@@ -423,8 +423,8 @@ impl WorkspaceRuntime {
             RuntimeEvent::TurnEnded(path, agent, generation, end) => {
                 self.nmk_turn_ended(&path, &agent, generation, end)
             }
-            RuntimeEvent::TurnChecked(request, reply, progress, prompts) => {
-                self.nmk_turn_checked(*request, reply, progress, prompts)
+            RuntimeEvent::TurnChecked(request, reply, prompts) => {
+                self.nmk_turn_checked(*request, reply, prompts)
             }
             RuntimeEvent::Delivered(path, agent, generation, entries, result) => {
                 self.nmk_delivered(&path, &agent, generation, entries, result)
@@ -433,13 +433,12 @@ impl WorkspaceRuntime {
             RuntimeEvent::WorktreeReady(path, worker, result) => {
                 self.nmk_worktree_ready(&path, &worker, result)
             }
-            RuntimeEvent::LeasesScanned(path, at, holders) => {
-                self.nmk_leases_scanned(&path, at, holders)
-            }
             RuntimeEvent::Merged(path, key, job, result) => {
                 self.nmk_merged(&path, key, job, result)
             }
-            RuntimeEvent::SuiteDone(done) => self.nmk_suite_done(*done),
+            RuntimeEvent::VerifyDone(done) => self.nmk_verify_done(*done),
+            RuntimeEvent::EnvChecked(done) => self.nmk_env_checked(*done),
+            RuntimeEvent::EnvDeployed(done) => self.nmk_env_deployed(*done),
             RuntimeEvent::RemoteFetched(path, key, fetched) => {
                 self.nmk_remote_fetched(&path, key, fetched)
             }
@@ -458,8 +457,8 @@ impl WorkspaceRuntime {
                 self.nmk_profiled(&path, &change, purpose, took, result)
             }
             RuntimeEvent::Startup(path, task) => self.nmk_startup_progress(&path, task),
-            RuntimeEvent::Request(request, reply, progress) => {
-                self.reply_to_nmk_request(request, reply, progress);
+            RuntimeEvent::Request(request, reply) => {
+                self.reply_to_nmk_request(request, reply);
             }
         }
         // Any event may start or end a turn, queue a K or change its work: regroup the K lists.

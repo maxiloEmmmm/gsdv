@@ -1,39 +1,42 @@
 #!/bin/sh
 # 三类事项共用一套等待：N 的待决问题（`depend ID... --decision dX`）与 gsdv 自己的阻塞项
-# （`block CHANGE --hold suite|land|ready[:K] --wait ID...`）在等待期间都不在 N 的信箱里，目标全部完成时回来
+# （`block CHANGE --hold land|ready[:K] --wait ID...`）在等待期间都不在 N 的信箱里，目标全部完成时回来
 # （决策带着结果回到信箱；被挡的动作重做一次）。这些都是 N 的事，从不进用户的列表（用户只看问用户的问题）。
 # 真实 TUI、私有 tmux server、隔离 HOME / GSDV_STORE_PATH 与桩 provider（nmk_provider.rb）。
 #
-# 夹具：仓库 demo-app（main，起初没有 Makefile，即没有 nmk-catalog）的 task parties 九个 step：甲方（c1）、乙方、
-# 丙方、门槛（c2）、目录（c3，交付里补上 Makefile 与 nmk-catalog）、复验（c4）、后续（c5）、收尾（c6）、旁支（c7）；
-# 协同 task zz-coord 的 References 让后续与收尾以目录为前置。门槛通过的开发交付由 gsdv 自动验收。
+# 夹具：仓库 demo-app（main）的 task parties 九个 step：甲方（c1）、乙方、丙方、门槛（c2）、目录（c3）、复验（c4）、
+# 后续（c5）、收尾（c6）、旁支（c7）；协同 task zz-coord 的 References 让后续与收尾以目录为前置。每条 case 用
+# `--cmd "test -f <K 提交的文件>"` 声明（验证 v2），通过的开发交付由 gsdv 自动验收。用户的检出 demo-app 里有未跟踪的
+# gate.txt / recheck.txt，正是门槛、复验要合入的文件：它们的合入被挡（Land 阻塞项，等待为空）。
+# 验证 v2 删掉了 Suite 阻塞项（`--hold suite` 被拒）：原来挂在「门槛无效的 Suite」上的等待与重做，
+# 这里改挂在被未提交改动挡住的合入上（gsdv 仍有的 Land 阻塞项），覆盖的等待 / 放行 / 刷新 / 环检查不变。
 #
 # 每一行打印 OBSERVED 与证据，再和 EXPECT 表比较（PASS 行号）：
-# s0  门槛、复验、后续的交付：仓库没有 nmk-catalog，门槛无效，Suite 阻塞项进各自 N 的信箱（gsdv 为它们预备启动），
-#     不进用户的列表。
+# s0  门槛、复验的交付自动验收后，合入被检出里未提交的改动挡住：Land 阻塞项（等待为空）进各自 N 的信箱
+#     （gsdv 为它们预备启动），不进用户的列表；后续的合入被前置（目录）挡住。
 # d0  M 在 c2 里 report 甲方的缺陷（d1）：d1 在甲方 N 的 `show` inbox 里。
 # d1  甲方 N 把它转成给丙方 N 的 request（d2），`depend d2 --decision d1`（立即生效）：d1 离开 inbox，
 #     `show` 的 pending_decisions 写明「d1 等 d2 答复」。
-# s1  M `block c2 --hold suite --wait c3`、`block c4 --hold suite --wait d2`：台账记下目标，标签「c2 Suite 等 c3 合入：
-#     <原因首行>」；带 REASON、没有的动作、等自己都被拒且不存。
-# o0  收尾（c6）自带 catalog 交付、自动验收，合入被前置挡住（Land 阻塞项）；M 让它与后续（c5）的 Suite 都等 c1。
+# s1  M `block c2 --hold land --wait c3`、`block c4 --hold land --wait d2`：台账记下目标，标签「c2 合入 等 c3 合入：
+#     <原因首行>」；带 REASON、gsdv 没挡的动作（ready）、已删的 suite、等自己都被拒且不存。
+# o0  收尾（c6）交付、自动验收，合入被前置挡住（Land 阻塞项）；M 让它与后续（c5）被前置挡住的合入都等 c1。
 # d2  旁支的 K `depend d1`；乙方收到 report d3，`depend c7 --decision d3`（d3 → c7 → d1 → d2，不是环，接受），
 #     再 `depend c1 --decision d3`：整体替换为只等 c1。
 # d3  拒绝且不存：不是被问的 N、等自己、互相等（丙方让 d2 等 d1：d2 → d1 → d2）。
 # x1  一张等待图一个环检查：d1 等 c7 而 c7 的 K 等 d1（两跳）、d2 等 c7（d2 → c7 → d1 → d2，三跳、跨类别）都被拒
-#     且写明环；旁支的 K 再 depend c2（c2 的门槛等 c3，回不到 c7）照常接受。
-# x2  gsdv 阻塞项同在图里：c2 的门槛等 c7（c7 的 K 已等 c2）被拒，写明 c2 → c7 → c2。
+#     且写明环；旁支的 K 再 depend c2（c2 的合入等 c3，回不到 c7）照常接受。
+# x2  gsdv 阻塞项同在图里：c2 的合入等 c7（c7 的 K 已等 c2）被拒，写明 c2 → c7 → c2。
 # p1  重启：决策与阻塞项的等待原样持久化；等待中的事项不触发预备启动。
 # d4  丙方答复 d2（立即生效）：d1 回到甲方的信箱，gsdv 为不在跑的甲方 N 预备启动，它的 digest 里 d1 带着
 #     「[等待结束]」与 d2 的答复恰好一次；`show` 里 d1 不再 waiting；用户列表里没有它。
-# s2  d2 定下也是 c4 等的：gsdv 自动重做一次 c4 的 Suite（auto_continue），仍无效（还没有 catalog）：
-#     等待清空、原因是新的、回到复验 N 的信箱，复验 N 收到「d2 已完成，gsdv 重做了一次，仍被挡…」。
+# s2  d2 定下也是 c4 等的：gsdv 自动重做一次 c4 的合入（auto_continue），仍被挡（检出里此时挡住它的是
+#     recheck2.txt）：等待清空、原因是新的、回到复验 N 的信箱，复验 N 收到「d2 已完成，gsdv 重做了一次，仍被挡…」。
 # u1  预备启动（用户没来）的甲方 N `depend c1 --decision d1` 立即挂上：d1 离开 inbox，台账没有草稿。
-# s3  c3（补上 nmk-catalog）自动验收、合入：gsdv 自动重跑 c2 的门槛，通过并送验，阻塞项消失。
-# o1  单一所有者：c3 合入使后续、收尾的前置完成（journal released），但前置完成的重做跳过仍在等 c1 的 c5 门槛与
-#     c6 合入：没有它们的 auto_continue，等待原样，c6 没合入。
+# s3  用户删掉检出里的 gate.txt；c3 自动验收、合入：gsdv 自动重做 c2 的合入，c2 合入，阻塞项消失。
+# o1  单一所有者：c3 合入使后续、收尾的前置完成（journal released），但前置完成的重做跳过仍在等 c1 的 c5 与
+#     c6 合入：没有它们的 auto_continue，等待原样，都没合入。
 # d5  c1 自动验收并合入：d3 带着「c1 已合入目标分支」回到乙方的信箱（预备启动）。
-# o2  c1 合入：c5 的门槛与 c6 的合入由各自的等待重做一次（why「c1 landed」），c5 通过并送验，c6 合入。
+# o2  c1 合入：c5 与 c6 的合入由各自的等待重做一次（why「c1 landed」），两者都合入。
 # d6  拒绝已完成的目标：甲方再 `depend d2 --decision d1`（d2 已答复）被拒。
 # NMK_WI_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_wait_items.sh [gsdv 二进制]
 set -eu
@@ -52,9 +55,9 @@ require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 
 # 每一行的期望。键是该行观察到的事实。示例：EXPECT[:s1][:stored_c2] -> [{'change' => 'c3'}]。
 EXPECT = {
-  s0: {c2_held: true, c4_held: true, in_user_list: [], held_ns_prepared: true},
+  s0: {c2_held: true, c4_held: true, c5_prereq: true, in_user_list: [], held_ns_prepared: true},
   s1: {stored_c2: [{'change' => 'c3'}], stored_c4: [{'decision' => 'd2'}], in_user_list: [],
-       label: true, with_reason: true, no_land: true, itself: true, nothing_stored: true},
+       label: true, with_reason: true, no_ready: true, no_suite: true, itself: true, nothing_stored: true},
   d0: {d1_in_inbox: true},
   d1: {attached: true, stored: [{'decision' => 'd2'}], in_inbox: false, in_user_list: false, waiting: 'd1 等 d2 答复'},
   d2: {accepted: true, first_stored: [{'change' => 'c7'}], stored: [{'change' => 'c1'}], in_user_list: false},
@@ -64,12 +67,12 @@ EXPECT = {
   d5: {in_user_list: false, prepared: true, notice_has_landing: true},
   s2: {auto_continue: true, waits_after: nil, reason_changed: true, in_user_list: false, notice: true},
   d6: {rejected: true},
-  s3: {auto_continue: true, released: true, delivered: true},
+  s3: {auto_continue: true, released: true, landed: true},
   o0: {land_held: true, auto_accepted: true, c6_waits: [{'change' => 'c1'}], c5_waits: [{'change' => 'c1'}], listed: []},
   x1: {two_hop: true, three_hop: true, non_cycle_k: true, unchanged: true},
   x2: {rejected: true, unchanged: true},
-  o1: {released: true, redone: [], c5_waits: [{'change' => 'c1'}], c6_waits: [{'change' => 'c1'}], c6_landed: nil},
-  o2: {redone_by_wait: [['c5', 'c1 landed'], ['c6', 'c1 landed']], c5_delivered: true, c6_landed: true},
+  o1: {released: true, redone: [], c5_waits: [{'change' => 'c1'}], c6_waits: [{'change' => 'c1'}], landed: []},
+  o2: {redone_by_wait: [['c5', 'c1 landed'], ['c6', 'c1 landed']], c5_landed: true, c6_landed: true},
   u1: {immediate: true, after_waits: [{'change' => 'c1'}], in_inbox: false, no_drafts: true},
 }.freeze
 
@@ -98,7 +101,7 @@ rescue Timeout::Error
   fail("timed out: #{label}")
 end
 
-# 轮询直到块返回真值；超时返回 nil（不失败）。示例：poll(5) { overview(m1)[/c2 Suite/] }。
+# 轮询直到块返回真值；超时返回 nil（不失败）。示例：poll(5) { overview(m1)[/c2 合入/] }。
 def poll(seconds)
   Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.2 } }
 rescue Timeout::Error
@@ -226,9 +229,10 @@ def git(dir, *args)
   out
 end
 
-# 一个变更上 gsdv 的 Suite 阻塞项。示例：suite_block('c2') -> {"waits_for" => […], "reason" => "gate Suite …"}。
-def suite_block(change)
-  registry.dig('changes', change, 'blocks').to_a.find { |block| block['action'] == 'suite' }
+# 一个变更上 gsdv 的 Land 阻塞项（被挡的合入）。
+# 示例：land_block('c2') -> {"waits_for" => […], "reason" => "uncommitted edits in … touch gate.txt. …"}。
+def land_block(change)
+  registry.dig('changes', change, 'blocks').to_a.find { |block| block['action'] == 'land' }
 end
 
 # 「Awaiting reply」列表里某个节点的标题行（节点名，或 `仓库 / … / 节点`，或截断后的 `…节点`，后跟计数）。
@@ -264,20 +268,21 @@ def submit_in_turn(step, title, text)
   JSON.parse(ran['out']).fetch('change_id')
 end
 
-# K 在自己的 worktree 里写入文件、提交并交付。示例：commit_result(k1, 'c1', 'a.txt' => "x\n") -> {gate: queued}。
-def commit_result(k, change, files)
+# K 在自己的 worktree 里写入文件、提交并交付：step 唯一的 case 用 `--cmd "test -f <第一个文件>"` 验证。
+# 示例：commit_result(k1, 'c1', 'calp01', 'a.txt' => "x\n") -> {verify: running}。
+def commit_result(k, change, case_id, files)
   tree = until_true("#{change}: no worktree") { registry.dig('worktrees', k.fetch('GSDV_AGENT_ID'), 'path') }
   files.each { |name, text| File.write(File.join(tree, name), text) }
   git(tree, 'add', '--', *files.keys)
   git(tree, 'commit', '-q', '-m', "#{change} work")
-  reply = cli(k, 'result', change, "#{change} 完成", '--plan', '0')
-  fail("#{change} gate did not queue: #{reply}") unless reply['gate'] == 'queued'
+  reply = cli(k, 'result', change, "#{change} 完成", '--plan', '0', '--case', case_id, '--cmd', "test -f #{files.keys.first}")
+  fail("#{change} --cmd did not start: #{reply}") unless reply['verify'] == 'running'
   reply
 end
 
-# 交付并等门槛通过、送验。示例：deliver(k1, 'c1', 'a.txt' => "x\n")。
-def deliver(k, change, files)
-  commit_result(k, change, files)
+# 交付并等 --cmd 通过、送验。示例：deliver(k1, 'c1', 'calp01', 'a.txt' => "x\n")。
+def deliver(k, change, case_id, files)
+  commit_result(k, change, case_id, files)
   until_true("#{change} did not reach review", 90) { registry.dig('changes', change, 'reviews').to_a.any? }
 end
 
@@ -300,7 +305,7 @@ def in_inbox?(n, id)
   cli(n, 'show').fetch('inbox').any? { |item| item['id'] == id }
 end
 
-# 一个仓库：root.md 声明目标分支、一个 project、一个 task 文件；没有 Makefile（没有 nmk-catalog）。
+# 一个仓库：root.md 声明目标分支、一个 project、若干 task 文件。
 # 示例：make_repo(dir, 'r001', 'p001.app', 't001.task-x.md' => text)。
 def make_repo(dir, root_id, project, tasks)
   folder = File.join(dir, 'gsdv-spec', 'ps', project)
@@ -312,22 +317,6 @@ def make_repo(dir, root_id, project, tasks)
   git(dir, 'init', '-q', '-b', 'main')
   git(dir, 'add', '-A')
   git(dir, 'commit', '-q', '-m', 'fixture')
-end
-
-# Suite 契约的两个文件：nmk-* 入口只用 exec；每个 step 一个 Suite，全部通过。
-# 示例：suite_files(['tool01/col01']) -> {'Makefile' => "…", 'suite.rb' => "…"}。
-def suite_files(cases)
-  {'Makefile' => ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n",
-   'suite.rb' => <<~SUITE}
-     require 'json'
-     cases = #{cases.to_json}
-     if ARGV.first == 'catalog'
-       puts JSON.generate(suites: cases.map { |c| {name: "s" + c.split('/').first, cases: [c]} })
-     else
-       id = ENV.fetch('NMK_SUITE').delete_prefix('s')
-       puts JSON.generate(cases: cases.select { |c| c.start_with?(id + '/') }.to_h { |c| [c, {status: 'passed'}] })
-     end
-   SUITE
 end
 
 # 启动（或重启后再启动）gsdv TUI，等画布与 git 检查。示例：launch。
@@ -355,7 +344,7 @@ def restart
   launch
 end
 
-# `nmk overview --markdown` 的文本（M 的身份）。示例：overview(m1).include?('c2 Suite')。
+# `nmk overview --markdown` 的文本（M 的身份）。示例：overview(m1).include?('c2 合入')。
 def overview(scope)
   out, _, status = Open3.capture3(scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
                                   @binary, 'nmk', 'overview', '--markdown')
@@ -382,14 +371,16 @@ begin
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = WI Fixture\n\temail = wi@example.test\n")
 
-  step = ->(id, title) { "## [ ]#{id} #{title}\n#{title}的说明。\n\n### 需要验证如下\n#### #{title} case {#c#{id[-3..]}}\n\n" }
-  case_of = ->(id) { "#{id}/c#{id[-3..]}" }
+  # 每个 step 一条 case，ID 由 case_of 给出。
+  case_of = ->(id) { "c#{id[-3..]}" }
+  step = ->(id, title) { "## [ ]#{id} #{title}\n#{title}的说明。\n\n### 需要验证如下\n#### #{title} case {##{case_of.(id)}}\n\n" }
   steps = {'alph01' => '甲方', 'beta01' => '乙方', 'gamm01' => '丙方', 'gate01' => '门槛', 'catl01' => '目录', 'rchk01' => '复验',
            'aftr01' => '后续', 'fnsh01' => '收尾', 'side01' => '旁支'}
   # 协同 task：后续与收尾以目录为前置（前置只挡合入；前置完成时 gsdv 重做前置挡住的合入与门槛）。
   coord = "# coord\n\n后续与收尾都要等目录先完成。\n\n## References\n" \
           "[1] demo-app#catl01 — 目录\n[2] demo-app#aftr01 — 后续（前置：[1]）\n[3] demo-app#fnsh01 — 收尾（前置：[1]）\n"
-  make_repo(File.join(@workspace, 'demo-app'), 'r001', 'p001.app',
+  app = File.join(@workspace, 'demo-app')
+  make_repo(app, 'r001', 'p001.app',
             {'t001.task-parties.md' => "# parties\n\n各方与工具。\n\n" + steps.map { |id, t| step.(id, t) }.join,
              't002.task-zz-coord.md' => coord})
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
@@ -414,7 +405,7 @@ begin
   %w[beta01 gamm01].each { |id| row_menu(steps[id], 'Start agent'); sources[id] = agent_ending(id).fetch('GSDV_AGENT_ID') }
   changes = (1..7).map { |i| "c#{i}" }
   until_true("changes #{registry['changes'].to_h.keys}") { registry['changes'].to_h.keys.sort == changes.sort }
-  puts 'PASS setup: demo-app without Makefile; c1 甲方, c2 门槛, c3 目录 (adds nmk-catalog), c4 复验, c5 后续, c6 收尾 (both after 目录), c7 旁支'
+  puts 'PASS setup: demo-app; c1 甲方, c2 门槛, c3 目录, c4 复验, c5 后续, c6 收尾 (both after 目录), c7 旁支'
 
   # 重启一次：之后没人打开的 N 都不在运行。
   restart
@@ -423,20 +414,25 @@ begin
   workers.each { |change, worker| received(worker, "assignment #{change} plan 0") }
   k = workers.transform_values { |id| identity(id) }
 
-  # s0. 门槛、复验、后续交付：仓库没有 nmk-catalog，门槛无效（自动重试一次后）成为 Suite 阻塞项，等用户。
+  # s0. 用户的检出里有未跟踪的 gate.txt、recheck.txt；门槛、复验、后续交付（--cmd 通过、自动验收）：门槛与复验的
+  # 合入被这两个文件挡住（Land 阻塞项，等待为空，进 N 的信箱）；后续的合入被前置（目录）挡住。
+  File.write(File.join(app, 'gate.txt'), "user's local gate notes\n")
+  File.write(File.join(app, 'recheck.txt'), "user's local recheck notes\n")
   rows0 = journal.size
-  commit_result(k['c2'], 'c2', 'gate.txt' => "gate work\n")
-  commit_result(k['c4'], 'c4', 'recheck.txt' => "recheck work\n")
-  commit_result(k['c5'], 'c5', 'after.txt' => "after work\n")
-  held = %w[c2 c4 c5].to_h { |c| [c, until_true("#{c} Suite not held", 90) { suite_block(c) }] }
+  commit_result(k['c2'], 'c2', case_of.('gate01'), 'gate.txt' => "gate work\n")
+  commit_result(k['c4'], 'c4', case_of.('rchk01'), 'recheck.txt' => "recheck work\n", 'recheck2.txt' => "recheck part 2\n")
+  commit_result(k['c5'], 'c5', case_of.('aftr01'), 'after.txt' => "after work\n")
+  held = %w[c2 c4 c5].to_h { |c| [c, until_true("#{c} landing not held", 90) { land_block(c) }] }
   held_ns = [sources['gate01'], sources['rchk01']]
   prepared0 = until_true('门槛 / 复验 N were not prepared for their holds', 30) do
     started = journal.drop(rows0).select { |row| row['ev'] == 'prepare' && row['state'] == 'started' }.map { |row| row['agent'] }
     started if held_ns.all? { |id| started.include?(id) }
   end
-  judge(:s0, {c2_held: held['c2']['waits_for'].nil?, c4_held: held['c4']['waits_for'].nil?,
+  judge(:s0, {c2_held: held['c2']['waits_for'].nil? && held['c2']['reason'].include?('touch gate.txt'),
+              c4_held: held['c4']['waits_for'].nil? && held['c4']['reason'].include?('touch recheck.txt'),
+              c5_prereq: held['c5']['reason'].start_with?('前置未完成'),
               in_user_list: %w[门槛 复验 后续].select { |t| in_reply_list?(t) }, held_ns_prepared: !prepared0.nil?},
-        ["c2 hold: #{held['c2'].to_json[0, 300]}", "c4 hold: #{held['c4'].to_json[0, 300]}"])
+        ["c2 hold: #{held['c2'].to_json[0, 300]}", "c4 hold: #{held['c4'].to_json[0, 300]}", "c5 hold: #{held['c5'].to_json[0, 300]}"])
 
   # d0. 甲方 N 由用户打开；M 在 c2 里 report 甲方的缺陷：d1，在甲方 N 的信箱里。
   row_menu('甲方', 'Start agent')
@@ -457,42 +453,45 @@ begin
         ["depend #{d2} --decision #{d1}: #{attach[1].to_json[0, 400]}", "show inbox: #{shown['inbox'].to_json[0, 200]}",
          "pending_decisions.#{d1}: #{shown.dig('pending_decisions', d1).to_json[0, 300]}"])
 
-  # s1. M 给两条 Suite 阻塞项挂上目标（c2 等补 catalog 的 c3，c4 等 d2）；先试三种被拒的写法。
-  with_reason = nmk(m1, 'block', 'c2', '等目录补上 catalog', '--hold', 'suite', '--wait', 'c3')
-  no_land = nmk(m1, 'block', 'c2', '--hold', 'land', '--wait', 'c3')
-  itself = nmk(m1, 'block', 'c2', '--hold', 'suite', '--wait', 'c2')
-  untouched = suite_block('c2')['waits_for'].nil?
-  gate_reply = nmk(m1, 'block', 'c2', '--hold', 'suite', '--wait', 'c3')
-  recheck_reply = nmk(m1, 'block', 'c4', '--hold', 'suite', '--wait', d2)
+  # s1. M 给两条被挡的合入挂上目标（c2 等 c3，c4 等 d2）；先试四种被拒的写法。
+  with_reason = nmk(m1, 'block', 'c2', '等目录先合入', '--hold', 'land', '--wait', 'c3')
+  no_ready = nmk(m1, 'block', 'c2', '--hold', 'ready', '--wait', 'c3')
+  no_suite = nmk(m1, 'block', 'c2', '--hold', 'suite', '--wait', 'c3')
+  itself = nmk(m1, 'block', 'c2', '--hold', 'land', '--wait', 'c2')
+  untouched = land_block('c2')['waits_for'].nil?
+  gate_reply = nmk(m1, 'block', 'c2', '--hold', 'land', '--wait', 'c3')
+  recheck_reply = nmk(m1, 'block', 'c4', '--hold', 'land', '--wait', d2)
   sleep 2
   label = gate_reply[0] ? gate_reply[1]['label'].to_s : ''
-  row = poll(15) { overview(m1).lines.find { |line| line.include?('等 c3 合入：gate Suite') } }
-  judge(:s1, {stored_c2: suite_block('c2')['waits_for'], stored_c4: suite_block('c4')['waits_for'],
+  reason_line = held['c2']['reason'].lines.first.strip
+  row = poll(15) { overview(m1).lines.find { |line| line.include?("等 c3 合入：#{reason_line[0, 20]}") } }
+  judge(:s1, {stored_c2: land_block('c2')['waits_for'], stored_c4: land_block('c4')['waits_for'],
               in_user_list: %w[门槛 复验].select { |t| in_reply_list?(t) },
-              label: label == "c2 Suite 等 c3 合入：#{held['c2']['reason'].lines.first.strip}" && !row.nil?,
+              label: label == "c2 合入 等 c3 合入：#{reason_line}" && !row.nil?,
               with_reason: !with_reason[0] && with_reason[1].include?('takes no REASON'),
-              no_land: !no_land[0] && no_land[1].include?('gsdv holds no such action on c2'),
+              no_ready: !no_ready[0] && no_ready[1].include?('gsdv holds no such action on c2'),
+              no_suite: !no_suite[0] && no_suite[1].include?('gsdv holds only land or ready[:K]'),
               itself: !itself[0] && itself[1].include?('cannot wait for itself'), nothing_stored: untouched},
-        ["block c2 --hold suite --wait c3: #{gate_reply.to_json[0, 400]}", "block c4 --hold suite --wait #{d2}: #{recheck_reply.to_json[0, 200]}",
+        ["block c2 --hold land --wait c3: #{gate_reply.to_json[0, 400]}", "block c4 --hold land --wait #{d2}: #{recheck_reply.to_json[0, 200]}",
          "label: #{label}", "overview row: #{row.to_s.strip[0, 200]}", "with REASON: #{with_reason[1].to_s.strip.lines.first}",
-         "--hold land: #{no_land[1].to_s.strip.lines.first.to_s[0, 160]}", "--wait c2: #{itself[1].to_s.strip.lines.first.to_s[0, 160]}"])
+         "--hold ready: #{no_ready[1].to_s.strip.lines.first.to_s[0, 160]}", "--hold suite: #{no_suite[1].to_s.strip.lines.first.to_s[0, 160]}",
+         "--wait c2: #{itself[1].to_s.strip.lines.first.to_s[0, 160]}"])
 
-  # o0. 收尾（c6）自带 catalog 交付、门槛通过，gsdv 自动验收：合入被前置（目录未完成）挡住；后续（c5）的门槛无效。
+  # o0. 收尾（c6）交付、--cmd 通过，gsdv 自动验收：合入被前置（目录未完成）挡住；后续（c5）的合入同样被前置挡着。
   # M 让这两条 gsdv 阻塞项都等 c1。
   rows6 = journal.size
-  deliver(k['c6'], 'c6', suite_files(steps.keys.map(&case_of)).merge('finish.txt' => "finish work\n"))
+  deliver(k['c6'], 'c6', case_of.('fnsh01'), 'finish.txt' => "finish work\n")
   auto_accepted6 = until_true('c6 was not auto-accepted', 30) { journal.drop(rows6).find { |row| row['ev'] == 'auto_accept' && row['change'] == 'c6' } }
   land6 = until_true('c6 landing not held by its prerequisite', 60) do
     registry.dig('changes', 'c6', 'blocks').to_a.find { |b| b['action'] == 'land' && b['reason'].start_with?('前置未完成') }
   end
   land_reply = nmk(m1, 'block', 'c6', '--hold', 'land', '--wait', 'c1')
-  after_reply = nmk(m1, 'block', 'c5', '--hold', 'suite', '--wait', 'c1')
+  after_reply = nmk(m1, 'block', 'c5', '--hold', 'land', '--wait', 'c1')
   sleep 1.5
-  land_block = ->(c) { registry.dig('changes', c, 'blocks').to_a.find { |b| b['action'] == 'land' } }
-  judge(:o0, {land_held: !land6.nil?, auto_accepted: !auto_accepted6.nil?, c6_waits: land_block.('c6')['waits_for'], c5_waits: suite_block('c5')['waits_for'],
+  judge(:o0, {land_held: !land6.nil?, auto_accepted: !auto_accepted6.nil?, c6_waits: land_block('c6')['waits_for'], c5_waits: land_block('c5')['waits_for'],
               listed: %w[后续 收尾].select { |t| in_reply_list?(t) }},
         ["c6 land hold: #{land6.to_json[0, 200]}", "block c6 --hold land: #{land_reply.to_json[0, 200]}",
-         "block c5 --hold suite: #{after_reply.to_json[0, 200]}"])
+         "block c5 --hold land: #{after_reply.to_json[0, 200]}"])
 
   # d2. 旁支的 K 先 depend d1（c7 的工作等 d1）。乙方由用户打开；M 在 c1 里 report 乙方：d3。
   # 乙方先让 d3 等 c7（d3 → c7 → d1 → d2，不回到 d3：不是环，接受），再整体替换为只等 c1。
@@ -524,7 +523,7 @@ begin
          "丙方 #{d2} on #{d1}: #{cycle[1].to_s.strip.lines.first.to_s[0, 160]}"])
 
   # x1. 跨类别的环：d1 等 c7，而 c7 上 K 的工作等 d1 -> 拒（两跳）；d2 等 c7 -> c7 的 K 等 d1 -> d1 等 d2 -> 拒（三跳）；
-  # M 让 c2 的门槛等 c7 不成环，但 c7 被挡着永远不合入：先挂上再换回 c3，证明不是环的照常接受。
+  # 旁支的 K 再 depend c2：c2 的合入等 c3，回不到 c7，不是环，照常接受。
   two_hop = nmk(alpha, 'depend', 'c7', '--decision', d1)
   three_hop = nmk(gamma, 'depend', 'c7', '--decision', d2)
   hold_cycle = nmk(k['c7'], 'depend', 'c2', '--change', 'c7', '--plan', '0')
@@ -535,25 +534,25 @@ begin
               unchanged: registry.dig('decisions', d1, 'waits_for') == [{'decision' => d2}] && registry.dig('decisions', d2, 'waits_for').nil?},
         ["甲方 depend c7 --decision #{d1}: #{two_hop[1].to_s.strip.lines.first.to_s[0, 200]}",
          "丙方 depend c7 --decision #{d2}: #{three_hop[1].to_s.strip.lines.first.to_s[0, 200]}",
-         "k7 depend c2 (c2's Suite waits c3; no path back to c7): #{hold_cycle.to_json[0, 200]}"])
+         "k7 depend c2 (c2's landing waits c3; no path back to c7): #{hold_cycle.to_json[0, 200]}"])
 
-  # x2. gsdv 阻塞项也在同一张图里：c2 的门槛等 c7，而 c7 的 K 已 depend c2 -> 拒（c2 → c7 → c2）。
-  hold_back = nmk(m1, 'block', 'c2', '--hold', 'suite', '--wait', 'c7')
+  # x2. gsdv 阻塞项也在同一张图里：c2 的合入等 c7，而 c7 的 K 已 depend c2 -> 拒（c2 → c7 → c2）。
+  hold_back = nmk(m1, 'block', 'c2', '--hold', 'land', '--wait', 'c7')
   judge(:x2, {rejected: !hold_back[0] && hold_back[1].include?('c2 → c7 → c2 would wait in a circle'),
-              unchanged: suite_block('c2')['waits_for'] == [{'change' => 'c3'}]},
-        ["block c2 --hold suite --wait c7: #{hold_back[1].to_s.strip.lines.first.to_s[0, 200]}"])
+              unchanged: land_block('c2')['waits_for'] == [{'change' => 'c3'}]},
+        ["block c2 --hold land --wait c7: #{hold_back[1].to_s.strip.lines.first.to_s[0, 200]}"])
 
   # p1. 重启：等待原样持久化；等待中的事项不触发预备启动（也从不进用户的列表）。
   saved = {d1 => registry.dig('decisions', d1, 'waits_for'), d3 => registry.dig('decisions', d3, 'waits_for'),
-           'c2' => suite_block('c2')['waits_for'], 'c4' => suite_block('c4')['waits_for'],
-           'c5' => suite_block('c5')['waits_for'], 'c6' => land_block.('c6')['waits_for']}
+           'c2' => land_block('c2')['waits_for'], 'c4' => land_block('c4')['waits_for'],
+           'c5' => land_block('c5')['waits_for'], 'c6' => land_block('c6')['waits_for']}
   restart
   rows = journal.size
   m1 = identity('m1')
   sleep 5
   after = {d1 => registry.dig('decisions', d1, 'waits_for'), d3 => registry.dig('decisions', d3, 'waits_for'),
-           'c2' => suite_block('c2')['waits_for'], 'c4' => suite_block('c4')['waits_for'],
-           'c5' => suite_block('c5')['waits_for'], 'c6' => land_block.('c6')['waits_for']}
+           'c2' => land_block('c2')['waits_for'], 'c4' => land_block('c4')['waits_for'],
+           'c5' => land_block('c5')['waits_for'], 'c6' => land_block('c6')['waits_for']}
   quiet = %w[alph01 beta01 gate01 rchk01 aftr01].map { |id| sources[id] }
   prepared = journal.drop(rows).select { |row| row['ev'] == 'prepare' && quiet.include?(row['agent']) }.map { |row| row['agent'] }
   judge(:p1, {persisted: after == saved && saved.values.none?(&:nil?), listed: %w[甲方 乙方 门槛 复验 后续].select { |t| in_reply_list?(t) },
@@ -561,9 +560,12 @@ begin
         ["before restart: #{saved.to_json}", "after restart:  #{after.to_json}"])
 
   # d4 / s2. 丙方（用户打开）答复 d2，立即生效：d1 回到甲方的信箱（不在跑，gsdv 为它预备启动），带着 d2 的
-  # 答复；c4 的 Suite 等的 d2 也定下了：gsdv 自动重做一次，仍无效（还没有 catalog），回到复验 N 的信箱。
+  # 答复；c4 的合入等的 d2 也定下了：gsdv 自动重做一次，仍被挡（用户此时把 recheck.txt 换成了同样挡路的
+  # recheck2.txt），回到复验 N 的信箱，原因是新的。
   answer = '契约已加字段 source_id'
-  reason_before = suite_block('c4')['reason']
+  reason_before = land_block('c4')['reason']
+  File.delete(File.join(app, 'recheck.txt'))
+  File.write(File.join(app, 'recheck2.txt'), "user's local recheck notes, part 2\n")
   recheck_seen = digests(sources['rchk01']).size
   user_opens('丙方')
   gamma = identity(sources['gamm01'])
@@ -585,8 +587,8 @@ begin
               in_inbox: shown4['inbox'].any? { |item| item['id'] == d1 }},
         ["prepare row: #{prepared4.to_json}", "digest: #{notice.gsub("\n", ' ⏎ ')[0, 500]}", "times seen: #{seen}"])
 
-  auto4 = until_true('c4 Suite was not redone', 60) { journal.drop(rows).find { |row| row['ev'] == 'auto_continue' && row['change'] == 'c4' } }
-  again = until_true('c4 Suite not held again', 90) { b = suite_block('c4'); b if b && b['waits_for'].nil? && b['reason'] != reason_before }
+  auto4 = until_true('c4 landing was not redone', 60) { journal.drop(rows).find { |row| row['ev'] == 'auto_continue' && row['change'] == 'c4' } }
+  again = until_true('c4 landing not held again', 90) { b = land_block('c4'); b if b && b['waits_for'].nil? && b['reason'] != reason_before }
   notice4 = received_after(sources['rchk01'], recheck_seen, "#{d2} 已完成，gsdv 重做了一次")
   judge(:s2, {auto_continue: !auto4.nil?, waits_after: again['waits_for'], reason_changed: again['reason'] != reason_before,
               in_user_list: in_reply_list?('复验'), notice: notice4.include?("#{d2} 已完成，gsdv 重做了一次，仍被挡")},
@@ -600,26 +602,28 @@ begin
               no_drafts: registry['drafts'].nil?},
         ["depend c1 --decision #{d1} (prepared N): #{immediate.to_json[0, 300]}"])
 
-  # s3 / o1. c3 补上 nmk-catalog（全部 step 的 case）并合入（目录勾选，后续与收尾的前置完成）：gsdv 自动重跑 c2
-  # 的门槛，通过并送验；前置完成的重做（[前置完成]、前置挡住的合入）跳过仍在等 c1 的 c5 门槛与 c6 合入。
+  # s3 / o1. 用户删掉检出里的 gate.txt；c3 交付并合入（目录勾选，后续与收尾的前置完成）：gsdv 自动重做 c2 的合入，
+  # c2 合入；前置完成的重做（[前置完成]、前置挡住的合入）跳过仍在等 c1 的 c5、c6 合入。
+  File.delete(File.join(app, 'gate.txt'))
   rows = journal.size
-  deliver(identity(workers['c3']), 'c3', suite_files(steps.keys.map(&case_of)))
+  deliver(identity(workers['c3']), 'c3', case_of.('catl01'), 'catalog.txt' => "catalog work\n")
   landed('c3')
-  auto2 = until_true('c2 Suite was not redone', 60) { journal.drop(rows).find { |row| row['ev'] == 'auto_continue' && row['change'] == 'c2' } }
-  delivered = until_true('c2 was not delivered after its gate passed', 90) { registry.dig('changes', 'c2', 'reviews').to_a.first }
-  judge(:s3, {auto_continue: !auto2.nil?, released: suite_block('c2').nil?, delivered: !delivered.nil?},
-        ["auto_continue: #{auto2.to_json}", "c2 review: #{delivered.to_json[0, 200]}"])
+  auto2 = until_true('c2 landing was not redone', 60) { journal.drop(rows).find { |row| row['ev'] == 'auto_continue' && row['change'] == 'c2' } }
+  c2_landed = until_true('c2 did not land after its redo', 90) { registry.dig('changes', 'c2', 'landed_at') }
+  judge(:s3, {auto_continue: !auto2.nil?, released: land_block('c2').nil?, landed: !c2_landed.nil?},
+        ["auto_continue: #{auto2.to_json}", "c2 landed_at: #{c2_landed}"])
   released = until_true('prerequisites of 后续 / 收尾 were not released', 60) { journal.drop(rows).find { |row| row['ev'] == 'released' } }
   sleep 5
   others = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' && %w[c5 c6].include?(row['change']) }
-  judge(:o1, {released: !released.nil?, redone: others, c5_waits: suite_block('c5')['waits_for'],
-              c6_waits: land_block.('c6')['waits_for'], c6_landed: registry.dig('changes', 'c6', 'landed_at')},
-        ["released row: #{released.to_json[0, 300]}", "c6 land hold: #{land_block.('c6').to_json[0, 200]}"])
+  judge(:o1, {released: !released.nil?, redone: others, c5_waits: land_block('c5')['waits_for'],
+              c6_waits: land_block('c6')['waits_for'], landed: %w[c5 c6].select { |c| registry.dig('changes', c, 'landed_at') }},
+        ["released row: #{released.to_json[0, 300]}", "c5 land hold: #{land_block('c5').to_json[0, 200]}",
+         "c6 land hold: #{land_block('c6').to_json[0, 200]}"])
 
-  # d5 / o2. c1 交付（catalog 已在目标分支上）并合入：d3 带着「c1 已合入目标分支」回到乙方（预备启动）；
-  # c5 的门槛与 c6 的合入由它们的等待各重做一次：c5 通过并送验，c6 合入。
+  # d5 / o2. c1 交付并合入：d3 带着「c1 已合入目标分支」回到乙方（预备启动）；
+  # c5 与 c6 的合入由它们的等待各重做一次：两者都合入。
   rows = journal.size
-  deliver(identity(workers['c1']), 'c1', 'alpha.txt' => "alpha work\n")
+  deliver(identity(workers['c1']), 'c1', case_of.('alph01'), 'alpha.txt' => "alpha work\n")
   landed('c1')
   prepared5 = until_true('乙方 N was not prepared for d3', 60) do
     journal.drop(rows).find { |row| row['ev'] == 'prepare' && row['agent'] == sources['beta01'] && row['state'] == 'started' }
@@ -629,9 +633,9 @@ begin
               notice_has_landing: notice5.include?('c1 已合入目标分支')},
         ["digest: #{notice5.gsub("\n", ' ⏎ ')[0, 400]}"])
   c6_landed = until_true('c6 did not land after c1', 90) { registry.dig('changes', 'c6', 'landed_at') }
-  c5_review = until_true('c5 was not delivered after c1', 90) { registry.dig('changes', 'c5', 'reviews').to_a.first }
+  c5_landed = until_true('c5 did not land after c1', 90) { registry.dig('changes', 'c5', 'landed_at') }
   by_wait = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' && %w[c5 c6].include?(row['change']) }
-  judge(:o2, {redone_by_wait: by_wait.map { |row| [row['change'], row['why']] }.sort, c5_delivered: !c5_review.nil?, c6_landed: !c6_landed.nil?},
+  judge(:o2, {redone_by_wait: by_wait.map { |row| [row['change'], row['why']] }.sort, c5_landed: !c5_landed.nil?, c6_landed: !c6_landed.nil?},
         ["auto_continue: #{by_wait.to_json[0, 400]}"])
 
   # d6. d2 已答复：甲方（用户打开过）再让 d1 等它被拒。

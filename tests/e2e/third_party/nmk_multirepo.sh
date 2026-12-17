@@ -1,7 +1,10 @@
 #!/bin/sh
 # NMK 多仓库端到端（设计第 5 节 E2E 清单），一个独立 gsdv，私有 tmux + 桩 provider，不开窗口。
 # 夹具：orbit 演示工作区的副本（非 git 顶层下 7 个仓库，均无 remote）；除 orbit-worker 外各仓库
-# root.md 写 `目标分支：main` 并提交，各仓库根换成通用的 Suite 夹具（每个 step 一个 Suite）。
+# root.md 写 `目标分支：main` 并提交。验证按 v2：K 的开发 result 给 step 的每个 case 写 `--cmd`（默认
+# `test -f <提交的文件>`），gsdv 在目标分支 + 分支的检出里跑，通过才记下交付；没有 Makefile Suite 夹具。
+# 随 Suite 契约删掉的论证：O-16 里「Suite 无结果（invalid）-> Suite 阻塞项 -> 前置完成时 gsdv 自动重跑」
+# 与 [前置完成] 的「门槛被挡，gsdv 重跑一次」状态（held-Suite 阻塞已不存在）；改为下面 O-16 的失败 --cmd。
 #
 # 论证（每段打印 PASS）：
 # 1. 非 git 顶层发现多个仓库，每个仓库有规格检出；没写声明也没有 origin 的仓库（orbit-worker）的
@@ -21,7 +24,7 @@
 #    `nmk/main-fav-delete`；orbit-api 第二个同意图变更得到 `-<stepid>`；orbit-cli 预先存在的用户同名
 #    分支让它的变更得到 `-<stepid>`，用户分支不动；车道写进台账与 K 的派工。
 # 9. K 的分支改了 `gsdv-spec/` 时 `result` 被拒。
-# 2+3. 引用与前置：门槛通过的开发交付由 gsdv 自动验收（journal auto_accept，没有人 accept）；orbit-web 的 [3]
+# 2+3. 引用与前置：--cmd 通过的开发交付由 gsdv 自动验收（journal auto_accept，没有人 accept）；orbit-web 的 [3]
 #    先被验收 -> 以 `前置未完成：` 开头的 Land 阻塞项（N 的信箱，不在用户列表），同车道后面的变更照样合入；
 #    仓库目录停在 feature（带未提交改动）时 main 只移动引用，目录分支和改动不变；[1]、[2] 交付、自动验收、
 #    落地并勾选后，没有人 continue，被挡的 [3] 自动重做合入并勾选。
@@ -52,8 +55,9 @@
 # O-15 仓库目录在 release/1.0 时 `gsdv spec graph` 仍读规格分支 main，图完整，`sources` 写明。
 # O-22 普通 agent：轮次中输入的 ok 排队、在它开启的下一轮生效；该轮里一次失败的模型请求不清掉 ok。
 # O-25 K `depend` 的变更合入后，阻塞项由 gsdv 自动放行（journal auto_continue，没有人点继续）。
-# O-16 [4] 的门槛因前置未合入而 invalid -> Suite 阻塞；前置完成时 gsdv 自动重跑一次并通过；
-#    [前置完成] 列出部分下每个未完成的变更及状态（门槛被挡、合入中）。
+# O-16 [4] 的 --cmd 要 orbit-api main 上已有 [1]：前置未合入时失败（journal verify failed），交付不记下，
+#    K 收到哪个 case 没过；[前置完成] 列出部分下每个未完成的变更及状态（开发中、合入中）；前置合入后
+#    K 再交同一个 result，--cmd 通过并自动验收。
 # O-27 左下的回复区（待确认 · 进度）显示时 TUI 仍显示 M 标签。
 # O-28 spec 提交信息取节点标题；task 片段可带 `## References` 标题行。
 # G14=b（O-13）工作区 N 能改自己新建、尚未交接的节点；交接后被拒。
@@ -343,15 +347,35 @@ def head(dir, branch)
   git(dir, 'rev-parse', "refs/heads/#{branch}").strip
 end
 
-# 在 K 的 worktree 里提交一个文件并交付。示例：deliver(k, 'c3', 'c3.txt')。
+# 变更所在 step 的全部 case ID：读 plan 0 派工时记下的规格快照（K 的 worktree 与仓库共用对象）。
+# 示例：step_cases(k, 'c3') -> ["qirb", "zaew"]。
+def step_cases(k, change)
+  snap = until_true("#{change} plan 0 snapshot") { registry.dig('changes', change, 'plan_specs', '0') }
+  step = registry.dig('changes', change, 'source_n').to_s.split('-').last
+  tree = registry.dig('worktrees', k.fetch('GSDV_AGENT_ID'), 'path')
+  doc = git(tree, 'show', "#{snap['commit']}:#{snap['document']}")
+  section = doc.split(/^(?=## )/).find { |part| part.match?(/\A## \[[ x]\]#{step} /) }
+  ids = section.to_s.scan(/^#### .* \{#([0-9a-z]{4})\}\s*$/).flatten
+  fail("#{change}: step #{step} has no cases in #{snap['document']}") if ids.empty?
+  ids
+end
+
+# 开发 result 的参数：step 的每个 case 都用同一条 --cmd。示例：result_args(k, 'c3', 'test -f c3.txt')
+# -> ['result', 'c3', 'c3 done', '--plan', '0', '--case', 'qirb', '--cmd', 'test -f c3.txt', …]。
+def result_args(k, change, cmd)
+  ['result', change, "#{change} done", '--plan', '0', *step_cases(k, change).flat_map { |id| ['--case', id, '--cmd', cmd] }]
+end
+
+# 在 K 的 worktree 里提交一个文件并交付：每个 case `--cmd "test -f 文件"`，等它通过、交付记下。
+# 示例：deliver(k, 'c3', 'c3.txt')。
 def deliver(k, change, file)
   tree = registry.dig('worktrees', k.fetch('GSDV_AGENT_ID'), 'path')
   File.write(File.join(tree, file), "#{change} work\n")
   git(tree, 'add', '--', file)
   git(tree, 'commit', '-q', '-m', "#{change} work")
-  reply = cli(k, 'result', change, "#{change} done", '--plan', '0')
-  fail("#{change} gate did not queue: #{reply}") unless reply['gate'] == 'queued'
-  until_true("#{change} gate did not pass", 60) { registry.dig('changes', change, 'results', k.fetch('GSDV_AGENT_ID')) }
+  reply = cli(k, *result_args(k, change, "test -f #{file}"))
+  fail("#{change} --cmd did not start: #{reply}") unless reply['verify'] == 'running'
+  until_true("#{change} --cmd did not pass", 60) { registry.dig('changes', change, 'deliveries', k.fetch('GSDV_AGENT_ID'), 'verified') }
 end
 
 # 树上标签为 label 的一行（窄列里标题会被截断，例如带 Blocked 标记时 `fav-delete` 显示为 `fav-del`）：
@@ -452,43 +476,6 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @tmp = Dir.mktmpdir('gmr', '/tmp')
 @socket = "gsdv-nmk-multirepo-#{Process.pid}"
 @pane = 'nmk:0.0'
-  # 通用 Suite 夹具：每个 step 一个 Suite `s<step>`，case 从规格分支（main）的文档读；候选里有
-  # `suite-fail` 时失败。nmk-* 入口只用 exec（Suite 契约）。
-  makefile = ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n"
-  suite = <<~'SUITE'
-    require 'json'
-    # 规格分支上每个 step 的 case，例：{"mbliyd" => ["mbliyd/qirb", "mbliyd/zaew"]}。
-    def steps
-      files = `git ls-tree -r --name-only main -- gsdv-spec`.lines.map(&:strip).select { |f| f.end_with?('.md') }
-      found = Hash.new { |hash, key| hash[key] = [] }
-      files.each do |file|
-        step = nil
-        `git show main:#{file}`.each_line do |line|
-          if (match = line.match(/\A## \[[ x]\]([0-9a-z]{6}) /))
-            step = match[1]
-          elsif line.start_with?('## ')
-            step = nil
-          elsif step && (match = line.match(/\A#### .* \{#([0-9a-z]{4})\}\s*\z/))
-            found[step] << "#{step}/#{match[1]}"
-          end
-        end
-      end
-      found
-    end
-    if ARGV.first == 'catalog'
-      puts JSON.generate(suites: steps.map { |step, cases| {name: "s#{step}", cases: cases} })
-      exit
-    end
-    cases = steps.fetch(ENV.fetch('NMK_SUITE').delete_prefix('s'))
-    # `needs-api` names another repository's file the run needs on its main (like a web Suite that
-    # needs the real api): missing -> no result, which gsdv treats as an environment fault.
-    if File.exist?('needs-api')
-      repo, file = File.read('needs-api').strip.split(':', 2)
-      exit 3 unless system('git', '-C', repo, 'cat-file', '-e', "main:#{file}", err: File::NULL)
-    end
-    status = File.exist?('suite-fail') ? 'failed' : 'passed'
-    puts JSON.generate(cases: cases.to_h { |name| [name, {status: status}] })
-  SUITE
 begin
   # A. Agents 视图与 NMK 解耦（独立 gsdv，存储为 Agents 视图、台账为空）：从未进入 N:M:K 视图时 NMK
   #    不启动任何东西；普通 agent 没有 ok 时 submit 被拒；git 过旧时 submit 报「NMK 无法启动」、界面提示、
@@ -630,8 +617,6 @@ begin
       File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{name}\n\n目标分支：main\n")
       File.write(File.join(folder, 'root.md'), "# core\n\nProject.\n")
       File.write(File.join(folder, 'tx01.task-share.md'), "# share\n\n意图：shared-x\n\n#{steps.map(&xstep).join}")
-      File.write(File.join(dir, 'Makefile'), makefile)
-      File.write(File.join(dir, 'suite.rb'), suite)
       git(dir, 'init', '-q', '-b', 'main')
       git(dir, 'add', '-A')
       git(dir, 'commit', '-q', '-m', 'fixture')
@@ -681,7 +666,7 @@ begin
     queued = registry
     fail("bs0001 got a lane: #{queued.dig('changes', xchanges['bs0001'], 'base')}") if queued.dig('changes', xchanges['bs0001'], 'base')
     fail('bs0001 got a worktree') if queued.dig('worktrees', xk['bs0001'])
-    # as0001 提交并交付：beta 的同名分支不参与 alpha 的混入检查，result 进门槛。
+    # as0001 提交并交付：beta 的同名分支不参与 alpha 的混入检查，result 的 --cmd 通过、交付记下。
     deliver(identity(xk['as0001']), xchanges['as0001'], 'as0001.txt')
     fail('bs0001 got a lane before as0001 delivered') if registry.dig('changes', xchanges['bs0001'], 'base')
     puts "PASS same intent across repositories: #{xchanges['as0001']} (alpha) delivers on nmk/main-shared-x while #{xchanges['bs0001']} (beta, queued, no lane) holds the same name"
@@ -691,7 +676,8 @@ begin
     File.write(File.join(ctree, 'as0002.txt'), "as0002 work\n")
     git(ctree, 'add', '--', 'as0002.txt')
     git(ctree, 'commit', '-q', '-m', 'as0002 work')
-    err = rejected(identity(xk['as0002']), "of #{xchanges['as0001']} (nmk/main-shared-x)", 'result', xchanges['as0002'], 'done', '--plan', '0')
+    err = rejected(identity(xk['as0002']), "of #{xchanges['as0001']} (nmk/main-shared-x)",
+                   *result_args(identity(xk['as0002']), xchanges['as0002'], 'test -f as0002.txt'))
     fail("refusal: #{err}") unless err.include?('contains commit')
     puts "PASS same repository: #{xchanges['as0002']}'s branch carrying #{xchanges['as0001']}'s commit is still refused"
     system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
@@ -1052,8 +1038,6 @@ begin
     File.write(File.join(folder, 'root.md'), "# app\n\n项目说明。\n")
     task_doc = 'gsdv-spec/ps/pd01.app/td01.task-rwtask.md'
     File.write(File.join(delta, task_doc), "# rwtask\n\n第八轮任务。\n\n背景一。\n\n背景二。\n\n验收说明。\n\n#{wstep.('ds0001', 'Delta 一')}#{wstep.('ds0002', 'Delta 二')}")
-    File.write(File.join(delta, 'Makefile'), makefile)
-    File.write(File.join(delta, 'suite.rb'), suite)
     git(delta, 'init', '-q', '-b', 'main')
     git(delta, 'add', '-A')
     git(delta, 'commit', '-q', '-m', 'fixture')
@@ -1255,13 +1239,13 @@ begin
     read, _, ok = Open3.capture3(*Shellwords.split(spec_view.fetch('read')))
     fail("snapshot read #{spec_view['read']}: #{read}") unless ok.success? && read.include?('第八轮任务（e1）。') && !read.include?('（e2）')
     # 不先合入 main 就交付：两个分支都切自改写前的 main，交付不被拒（不当成改了文档，也不互相「含有对方的提交」）。
-    # 门槛通过的开发交付每条 case 都有证据：gsdv 自动验收（journal auto_accept）并合入，N 只收到一行。
+    # 每条 case 的 --cmd 通过即记下交付：gsdv 自动验收（journal auto_accept）并合入，N 只收到一行。
     changes.each do |s, c|
-      reply = cli(ks[s], 'result', c, "#{c} done", '--plan', '0')
-      fail("#{c} result after the rebase: #{reply}") unless reply['gate'] == 'queued'
+      reply = cli(ks[s], *result_args(ks[s], c, "test -f #{c}.txt"))
+      fail("#{c} result after the rebase: #{reply}") unless reply['verify'] == 'running'
     end
     changes.each do |s, c|
-      until_true("#{c} gate did not pass", 90) { registry.dig('changes', c, 'results', kids[s]) }
+      until_true("#{c} --cmd did not pass", 90) { registry.dig('changes', c, 'deliveries', kids[s], 'verified') }
     end
     fail('a result was refused') if journal.drop(rows).any? { |row| row['ev'] == 'merge' && row['outcome'] == 'refused' }
     changes.each do |s, c|
@@ -1280,7 +1264,7 @@ begin
     fail("a landing brought the old document back: #{landed_doc}") unless landed_doc.include?('验收说明（e2）。') && landed_doc.include?('第八轮任务（e1）。')
     fail('a delivery waited for a verdict') if changes.values.any? { |c| registry.dig('changes', c, 'reviews').to_a.any? { |r| r['status'] == 'pending' } }
     puts "PASS O-66: after pull --rebase rewrote #{before[0, 7]}, gsdv journals trunk_rewritten and tells #{kids.values.join(', ')}; both deliver without merging (no document or shared-commit refusal); the plan snapshot still reads after gc"
-    puts "PASS auto-accept: #{changes.values.join(', ')} passed their Suite gates, gsdv accepted them by itself (auto_accept), they landed on the pulled main keeping main's task document (O-69), their Ns got one line, the snapshot refs are gone"
+    puts "PASS auto-accept: #{changes.values.join(', ')} passed their --cmd cases, gsdv accepted them by itself (auto_accept), they landed on the pulled main keeping main's task document (O-69), their Ns got one line, the snapshot refs are gone"
 
     # O-64 / O-68（交付时本地 main 已落后远端）：自动验收那一行写明落后，用户不必看试用目录。
     c3k = nil
@@ -1382,12 +1366,6 @@ begin
   deploy = File.join(@workspace, 'infra', 'orbit-deploy')
   worker_repo = File.join(@workspace, 'services', 'orbit-worker')
   repos = [api, web, cli_repo, worker_repo, deploy, config, File.join(@workspace, 'libs', 'orbit-common')]
-  install_suite = lambda do |dir|
-    File.write(File.join(dir, 'Makefile'), makefile)
-    File.write(File.join(dir, 'suite.rb'), suite)
-    git(dir, 'add', '-A')
-    git(dir, 'commit', '-q', '--allow-empty', '-m', 'nmk suite fixture')
-  end
   repos.each do |dir|
     # 副本可能带着上一次手动推进留下的 NMK 痕迹（链接 worktree 的登记、nmk/* 分支与归档 tag）：只清副本里的
     # 登记（原 worktree 目录不碰），再删这些引用，让夹具从干净的仓库开始。
@@ -1413,11 +1391,9 @@ begin
     text = File.read(root_md).gsub(/^目标分支[:：].*\n\n?/, '')
     text = text.sub("\n", "\n\n目标分支：main\n") unless dir == worker_repo
     File.write(root_md, with_repo_intent(text))
-    install_suite.(dir)
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-q', '--allow-empty', '-m', 'fixture: default branch and intent')
   end
-  git(api, 'switch', '-q', 'release/1.0')
-  install_suite.(api)
-  git(api, 'switch', '-q', 'main')
   # 用户自己的同名分支（G5=a：不接管，另起 -<stepid>）。
   git(cli_repo, 'branch', 'nmk/main-fav-delete')
   user_branch = head(cli_repo, 'nmk/main-fav-delete')
@@ -1629,7 +1605,7 @@ begin
   File.write(File.join(tree, board), File.read(File.join(tree, board)) + "\nK edited the spec.\n")
   git(tree, 'commit', '-q', '-am', 'edit spec on the K branch')
   # O-66: judged by content — merged into main, the branch would change the document.
-  rejected(sort_k, 'would change requirement documents', 'result', changes[sort_step], 'done', '--plan', '0')
+  rejected(sort_k, 'would change requirement documents', *result_args(sort_k, changes[sort_step], 'true'))
   git(tree, 'reset', '-q', '--hard', 'HEAD~1')
   puts 'PASS result refuses a K branch that changes gsdv-spec/ (merged into main it would change the document)'
 
@@ -1657,19 +1633,26 @@ begin
   received(hung, "assignment #{cli_change}")
   until_true('the ready block stayed after the K connected') { registry.dig('changes', cli_change, 'blocks').to_a.empty? }
   check_branch.('mcbbp6', cli_repo, 'nmk/main-fav-delete-mcbbp6')
-  # O-16：[4] 的门槛要 orbit-api main 上已有 [1] 的交付（像 web 的 Suite 要真实 api）：前置没合入时
-  # Suite 无结果（invalid），自动重试一次后成为 Suite 阻塞项。
-  ctree = tree_of.('mcbbp6')
-  File.write(File.join(ctree, 'needs-api'), "#{api}:#{changes['mbliyd']}.txt\n")
-  File.write(File.join(ctree, "#{cli_change}.txt"), "#{cli_change} work\n")
-  git(ctree, 'add', '--', 'needs-api', "#{cli_change}.txt")
-  git(ctree, 'commit', '-q', '-m', "#{cli_change} work")
-  reply = cli(workers['mcbbp6'], 'result', cli_change, "#{cli_change} done", '--plan', '0')
-  fail("#{cli_change} gate did not queue: #{reply}") unless reply['gate'] == 'queued'
-  until_true('[4] gate did not become a Suite block', 60) do
-    registry.dig('changes', cli_change, 'blocks').to_a.find { |block| block['action'] == 'suite' }
-  end
   puts 'PASS O-10: a K held before nmk connect gets a ready block (journal not_ready, shown on the step); once it connects the block goes and the assignment arrives'
+  # O-16：[4] 的 --cmd 要 orbit-api main 上已有 [1] 的交付（像 web 的检查要真实 api）：前置没合入时这条
+  # --cmd 失败，交付不记下，K 收到哪个 case 没过；前置合入后 K 再交同一个 result 就通过（见下）。
+  ctree = tree_of.('mcbbp6')
+  File.write(File.join(ctree, "#{cli_change}.txt"), "#{cli_change} work\n")
+  git(ctree, 'add', '--', "#{cli_change}.txt")
+  git(ctree, 'commit', '-q', '-m', "#{cli_change} work")
+  needs_api = "test -f #{cli_change}.txt && git -C #{Shellwords.escape(api)} cat-file -e main:#{changes['mbliyd']}.txt"
+  cli_result = result_args(workers['mcbbp6'], cli_change, needs_api)
+  rows = journal.size
+  reply = cli(workers['mcbbp6'], *cli_result)
+  fail("#{cli_change} --cmd did not start: #{reply}") unless reply['verify'] == 'running'
+  verdict = until_true('[4] --cmd did not finish', 60) do
+    journal.drop(rows).find { |row| row['ev'] == 'verify' && row['change'] == cli_change && row.key?('verdict') }
+  end
+  told = received(hung, "Your result #{cli_change} plan 0 is not recorded")
+  fail("[4] --cmd verdict #{verdict}") unless verdict['verdict'] == 'failed' && verdict['purpose'] == 'gate'
+  fail("[4] failure digest #{told}") unless told.include?('的 --cmd 没有通过')
+  fail('[4] was recorded although its --cmd failed') if registry.dig('changes', cli_change, 'deliveries', hung)
+  puts "PASS O-16: #{cli_change}'s --cmd needs [1] on orbit-api main; before it landed the run fails (journal verify failed), #{hung} is told which case and nothing is recorded"
   # O-25：audit 的 K 用 depend 等 [1]（mbliyd）的变更：生成记着它的阻塞项。
   audit_k = workers[audit_step]
   held = cli(audit_k, 'depend', changes['mbliyd'], '--change', changes[audit_step], '--plan', '0')
@@ -1688,7 +1671,7 @@ begin
     until_true("#{changes[step]} was not auto-accepted") { journal.any? { |row| row['ev'] == 'auto_accept' && row['change'] == changes[step] } }
   end
   fail('an N accepted by hand') if journal.any? { |row| row['ev'] == 'cmd' && row.dig('command', 'op') == 'accept' }
-  puts "PASS auto-accept: #{changes[sort_step]} and #{changes['6r6z1y']} passed their Suite gates and were accepted by gsdv (journal auto_accept); nobody ran accept"
+  puts "PASS auto-accept: #{changes[sort_step]} and #{changes['6r6z1y']} passed their --cmd cases and were accepted by gsdv (journal auto_accept); nobody ran accept"
   block = until_true('[3] was not held for its prerequisites') { land_block(changes['6r6z1y']) }
   fail("[3] reason #{block['reason']}") unless block['reason'].start_with?('前置未完成：') &&
     block['reason'].include?('orbit-api#cmyr/daux/mbliyd（orbit-api#cmyr/daux [1]）') &&
@@ -1708,7 +1691,7 @@ begin
   fail('orbit-web user edits touched') unless File.read(File.join(web, 'style.css')).end_with?("/* user edit on feature */\n") &&
     File.read(File.join(web, 'notes.txt')) == "user notes\n" && !File.exist?(File.join(web, "#{changes[sort_step]}.txt"))
   puts 'PASS prerequisite: [3] accepted first gets a Land block starting with 前置未完成： and the change behind it in the same lane lands'
-  # 3b 的现场先摆好：[4] 的门槛在前置完成后由 gsdv 重跑、自动验收并立即合入，这时 orbit-cli 的 main 已被外部工作树
+  # 3b 的现场先摆好：[4] 在前置完成后再交付、--cmd 通过、自动验收并立即合入，这时 orbit-cli 的 main 已被外部工作树
   # 检出，里面有用户的改动：[4] 要新增的路径上的未跟踪草稿（挡路），以及不相干的 Makefile 改动和笔记（不挡路）。
   git(cli_repo, 'switch', '-q', '-c', 'side')
   external = File.join(root, 'ext-cli')
@@ -1743,19 +1726,23 @@ begin
   fail('orbit-web directory left feature') unless git(web, 'symbolic-ref', '--short', 'HEAD').strip == 'feature'
   puts 'PASS prerequisites done (landed and ticked): the held [3] lands by itself without [Continue] (G4=b)'
 
-  # O-11 / O-16：[1]、[2] 完成 -> M 收到 [前置完成]，列出部分下每个未完成的变更及状态；[4] 被前置挡住的
-  # 门槛由 gsdv 重跑一次并通过。
+  # O-11 / O-16：[1]、[2] 完成 -> M 收到 [前置完成]，列出部分下每个未完成的变更及状态（[4] 的交付没记下，
+  # 仍在开发中）；[4] 的 K 再交同一个 result，--cmd 这回通过。
   released = received('m1', '[前置完成]', 45)
   # 列出的是这次刚完成、解除了 [4] 最后一个前置的那一个（[2] 后验收）。
-  fail("[前置完成] lacks [4]: #{released}") unless released.include?("mcbbp6：#{cli_change} 门槛被挡，gsdv 重跑一次") &&
+  fail("[前置完成] lacks [4]: #{released}") unless released.include?("mcbbp6：#{cli_change} 开发中（#{hung}）") &&
     released.include?('orbit-config#np4m/jusc/n51xrw 已完成')
   fail("[前置完成] lacks the held landing of [3]: #{released}") unless released.include?("6r6z1y：#{changes['6r6z1y']} 合入中")
   fail('no released row in the journal') unless journal.any? { |row| row['ev'] == 'released' }
-  until_true('[4] Suite gate was not rerun by itself', 60) { registry.dig('changes', cli_change, 'results', workers['mcbbp6'].fetch('GSDV_AGENT_ID')) }
-  fail('[4] kept its Suite block') if registry.dig('changes', cli_change, 'blocks').to_a.any? { |block| block['action'] == 'suite' }
-  fail('no auto_continue for the Suite hold') unless journal.any? { |row| row['ev'] == 'auto_continue' && row['change'] == cli_change }
+  rows = journal.size
+  reply = cli(workers['mcbbp6'], *cli_result)
+  fail("#{cli_change} --cmd did not start again: #{reply}") unless reply['verify'] == 'running'
+  until_true('[4] --cmd did not pass after the prerequisites landed', 60) { registry.dig('changes', cli_change, 'deliveries', hung, 'verified') }
+  verdict = journal.drop(rows).find { |row| row['ev'] == 'verify' && row['change'] == cli_change && row.key?('verdict') }
+  fail("[4] --cmd verdict #{verdict}") unless verdict&.dig('verdict') == 'passed'
+  until_true('[4] was not auto-accepted') { journal.any? { |row| row['ev'] == 'auto_accept' && row['change'] == cli_change } }
   fail('someone pressed [Continue]') unless journal.count { |row| row['ev'] == 'continue' } == continues
-  puts 'PASS O-11/O-16: prerequisites done -> M gets [前置完成] with every open change of the released parts and its state; the Suite gate held by the missing prerequisite reruns by itself and passes'
+  puts 'PASS O-11/O-16: prerequisites done -> M gets [前置完成] with every open change of the released parts and its state; the same result of [4] now passes its --cmd and is auto-accepted'
 
 
   # 8. 发版线：7bajhf 派给 orbit-config 的 K（已落地空闲），它换到 orbit-api 的 worktree 以原会话重启。

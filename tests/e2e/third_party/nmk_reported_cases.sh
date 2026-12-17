@@ -1,28 +1,30 @@
 #!/bin/sh
-# NMK 实测 case：没有 Suite 脚本，K 实际操作运行中的系统验证，`result --case NAME=passed|failed[:原因]`
-# 报告结论，Suite 门槛按报告判定。每一点打印 OBSERVED，并与 FIXED 表比较；表里每项注释写明修复前
-# （所有 case 都要 Suite）的行为。
+# NMK 验证 v2 的门槛与 case：K 交付时给 step 的每条 case 写一种验证方式（--cmd 由 gsdv 跑、--on 绑测试机构建、
+# --note 交 M 读 diff）。每一点打印 OBSERVED，并与 FIXED 表比较。旧的主题（`--case NAME=passed|failed` 报结论、
+# Makefile Suite 判其余 case、`实测` 前缀、自测 run、Catalog 的 case 状态）已随 v2 删除，对应的点一起删掉；
+# 测试机 env 对象、--on 过期构建、只改测试/--note 交 M、--cmd 失败回 K 的基本路径见 nmk_env_verify.sh。
 #
-# 现场：多仓库工作区。仓库 webapp（规格分支 release/1.0.0，没有 Makefile）的 step「打开页面」（c1，K k1）
-# 三个 case 全是实测；仓库 service（main，Makefile 里 Suite `backend` 声明并通过后端 case）的混合 step
-# 「回归」（c2，K k2：一个 Suite case + 两个实测 case）与没有验证段的 step「接口说明」（c3，K k3）；webapp 同一
-# task 里只有实测 case 的联调 step「联调验证」（c4，K k4）。
+# 现场：多仓库工作区，没有 Makefile。仓库 webapp（规格分支 release/1.0.0）：step「打开页面」（c1，k1，case
+# op01/du02/rf03）、联调 step「联调验证」（c5，k5，lk01/lk02）与「联调回归」（c6，k6，lk03），联调 K 不改代码。
+# 仓库 service（main）：「回归」（c2，k2，bk01/ui01）、没有验证段的「接口说明」（c3，k3，提交被拒后补上 dc01）、
+# 「排序修复」（c4，k4，so01）。测试机 lab1 是一个目录：k3 把构建的提交写进 lab1/api.rev，探测命令是 cat 它。
 #
-# 论证（每点打印 OBSERVED 与 PASS(FIXED)）：
-# 1. 全实测、无 Makefile：k1 报一个 failed -> 门槛 failed，原因回到 k1；不调用 make；自测 run -> missing。
-# 2. k1 漏报一个 case -> missing（the K did not report a verdict for this 实测 case），回到 k1。
-# 3. 自动验收：k1 三个都报 passed -> 门槛通过，交付记录；每条 case 都有通过证据，gsdv 自动验收（journal
-#    auto_accept）并合入，c1 的 N 只收到一行「[自动验收]」，从没收到要它判断的 `delivery c1 round`。
-# 4. 混合 step：把 Suite case 写进 --case 被拒；Suite 判两个后端 case、三个实测 case（全名与 case ID 都有）报
-#    passed -> 通过，同样自动验收并合入，N 不判断。
-# 5. 没有验证段的 step：N 的 `submit development` 被拒；提交后验证段被删掉时门槛 missing，回到 k3（不变）。
-# 6. 参数：未知 case 与非法结论被拒；`run` 不接受 --case。
-# 7. result 的身份是文字加结论：门槛运行中同样的文字与结论是 duplicate，换了结论不是（等门槛结论）；
-#    自动验收之后，同样的 result 是 duplicate，换了结论的 result 被拒（这份工作已结束）。
-# 10. `实测`后跟全角空格是实测 case；`实测数据统计 case`（紧跟文字）是普通 case，由 Suite 判。
-# 11. 全实测的 step 没有 Catalog，M 收到的 K 画像也给出「case 状态：3/3 已实现」。
-# 12. 没有代码的交付：k4 在测试机上验证、分支相对目标分支没有差异（merge empty），两个实测 case 都报 passed ->
-#     门槛通过，自动验收；合入任务不压缩任何代码，只在规格分支上勾选 step（journal land landed），c4 不再在途。
+# 论证（每点打印 OBSERVED 与 PASS）：
+# 1. case 的写法：--case 认 case ID、STEP/ID 与完整标题；未知名字、同一条 case 写两次、漏写 case、没有 --case 的
+#    --cmd、没有 --evidence 的 --on 都在运行任何东西之前被拒（journal 没有 c1 的 verify 行，没有交付），各有清楚的
+#    说明；三种写法混用的 result 被接受，--cmd 通过后自动验收并合入。
+# 2. case 从仓库的规格分支（webapp 的 release/1.0.0）读，不从候选读：k1 的分支改了 step 文档（删 rf03、加 nw09），
+#    按分支上的文档写 nw09 被拒「没有 case」；按规格分支写 rf03 过了 case 检查，再被分支检查以改了需求文档拒绝。
+# 3. 没有验证段的 step：N 的 `submit development` 被拒（不变）。
+# 4. result 的身份是文字加 case 声明：c4 的 --cmd 等一个文件被删（停在运行中）时，同样的文字与声明是 duplicate，
+#    换了声明被拒（still running）；自动验收之后同样的 result 是 duplicate，换了声明被拒，不再开 verify。
+# 5. --cmd 失败：c2 的 bk01 退出 1 -> 不记交付，k2 收到是哪条 case、什么命令、退出状态，verify_failures 记一次；
+#    k2 补上文件再交付 -> 通过，自动验收并合入，合入后 verify_failures 清空。
+# 6. 没有代码的交付（分支相对目标分支没有差异）：c5 用 --note -> recorded empty，交 M 读 diff（manager_review），
+#    m1 accept 后只勾选；c6 用 --cmd true -> 跑过后自动验收，合入只在规格分支上勾选 step（land landed，[x]）。
+# 7. 合入只重跑 --cmd case，且只在目标分支在它们可能读的路径上动过时：c4 的 --cmd 在 c2 合入前跑在旧 main 上，
+#    c2 合入后 c4 合入时 journal 有 purpose land 的 verify 行（树与门槛时不同）；c2 在它测过的树上合入、没有 land
+#    行；只用 --on 交付的 c3 在 main 动过之后合入，从来没有 verify 行。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_RC_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_reported_cases.sh [gsdv 二进制]
 set -eu
@@ -32,95 +34,49 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
-require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
+require 'digest'
+require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
-require 'digest'
 
-# 「打开页面」的三个实测 case。
-PAGE_CASES = %w[pgop01/op01 pgop01/du02 pgop01/rf03].freeze
-# 漏报的实测 case 的判定说明。
-UNREPORTED = 'the K did not report a verdict for this 实测 case'
-# 第 1 点 k1 报告的失败原因。
-REASON = '两个入口各开了一个窗口'
-# 第 7 点自动验收后 k2 改报的失败原因。
-RECHECK = '复核时发现列表没有立即刷新'
-# 第 10 点 k2 对全角空格实测 case 的说明（Suite 判的话说明是空的）。
-FULL_WIDTH_NOTE = '全角空格的实测 case 已验证'
-# 「联调验证」的两个实测 case。
-JOINT_CASES = %w[jtrg01/lk01 jtrg01/lk02].freeze
-
-# 每一点修复后的期望。键是各点观察到的事实；注释写修复前的行为。
-# 示例：FIXED[:p1][:verdict] -> 'failed'（K 报告的 failed 挡住交付）。
+# 每一点必须观察到的事实。示例：FIXED[:p5][:verdict] -> 'failed'。
 FIXED = {
-  # 1. 修复前：没有 Makefile 时 nmk-catalog 跑不出结果 -> invalid，自动重跑后挂成用户阻塞项。
-  #    现在：不调用 make，逐 case 采用 K 的结论；failed 的原因回到 k1；没有阻塞项、没有交付；
-  #    自测 run（不带结论）-> missing。
-  p1: {gate: 'queued', verdict: 'failed', attempts: 1, make_called: false,
-       case_verdicts: {'pgop01/op01' => ['passed', ''], 'pgop01/du02' => ['failed', REASON],
-                       'pgop01/rf03' => ['passed', '']},
-       k1_told_reason: true, suite_block: false, n_got_delivery: false, delivery_recorded: false,
-       probe: 'missing'},
-  # 2. 修复前：没有 Suite 声明 -> missing（no Suite in the Catalog declares this case）。
-  #    现在：漏报的实测 case missing，回到 k1。
-  p2: {gate: 'queued', verdict: 'missing',
-       case_verdicts: {'pgop01/op01' => ['passed', ''], 'pgop01/du02' => ['passed', ''],
-                       'pgop01/rf03' => ['missing', UNREPORTED]},
-       k1_told_failed: true, n_got_delivery: false, delivery_recorded: false},
-  # 3. 修复前：全部 passed 后交付到 c1 的 N，等 N（和用户）判断通过还是退回。
-  #    现在：每条 case 都有通过证据 -> gsdv 自动验收并合入；N 只收到「[自动验收]」，没有要判断的交付。
-  p3: {gate: 'queued', verdict: 'passed', make_called: false,
-       case_verdicts: PAGE_CASES.to_h { |c| [c, ['passed', '']] },
-       delivery_recorded: true, auto_accept: true, landed: true, n_told_auto: true, n_got_delivery: false},
-  # 4. 修复前：两个 UI case 没有 Suite 声明 -> missing。现在：Suite case 不能报（被拒）；Suite 只跑
-  #    backend，两个实测 case 用报告的结论 -> 通过，自动验收并合入，N 不判断。
-  p4: {suite_case_rejected: true, gate: 'queued', verdict: 'passed', suites_run: ['backend'],
-       case_verdicts: {'d5f1f4/bk01' => ['passed', ''], 'd5f1f4/bk02' => ['passed', ''],
-                       'd5f1f4/ui01' => ['passed', ''], 'd5f1f4/ui02' => ['passed', ''],
-                       'd5f1f4/ui03' => ['passed', FULL_WIDTH_NOTE]},
-       delivery_recorded: true, auto_accept: true, landed: true, n_got_delivery: false},
-  # 5. 没有验证段：不变。
-  p5: {submit_refused: true,
-       submit_error: 'gsdv nmk: step apdc01 has no committed verification cases; add them with spec edit',
-       gate: 'queued', verdict: 'missing', detail: 'step has no committed verification cases', case_verdicts: {},
-       k3_told_failed: true, n_got_delivery: false, delivery_recorded: false},
-  # 6. 修复前：result 不认 --case（未知选项）。现在：result 认 --case，但未知 case、非法结论被拒；
-  #    run 仍不认 --case。
-  p6: {unknown_rejected: true, bad_verdict_rejected: true, run_rejected: true},
-  # 7. 修复前：只比文字，换了结论也答 duplicate，新结论被丢掉。
-  #    现在：同样的文字与结论仍是 duplicate；门槛运行中换了结论 -> 被拒，等这次门槛的结论（和换了文字一样）；
-  #    自动验收之后再发同样的 result -> duplicate，换了结论 -> 被拒（这份派工已结束，不再开门槛）。
-  p7: {running_same: 'duplicate', running_changed: 'refused: still running',
-       accepted_same: 'duplicate', accepted_changed_refused: true, no_new_gate: true},
-  # 10. 修复前：只认 `实测` 加半角空格，全角空格的 ui03 进不了 --case（被拒）、门槛判 missing。
-  #     现在：全角空格是实测 case，按 k2 报的结论判；`实测数据统计 case` 仍是普通 case：--case 被拒、Suite 判。
-  p10: {full_width_reported: ['passed', FULL_WIDTH_NOTE], no_space_rejected: true, no_space_by_suite: ['passed', '']},
-  # 11. 修复前：没有缓存的 Catalog 时整项「未知」。现在：实测 case 总算已实现，全实测不需要 Catalog。
-  p11: {case_status: 'case 状态：3/3 已实现'},
-  # 12. 修复前：没有可压缩的代码时验收后不进合入队列，勾选只在合入任务里做 -> step 永远是 [ ]，c4 停在已验收
-  #     未合入，M 因 no open change 停下。现在：零交付的合入任务只勾选：规格分支上 [x]，land 行 landed，c4 已合入。
-  p12: {gate: 'queued', verdict: 'passed', merge: 'empty', auto_accept: true, landed: true,
-        land: 'landed', ticked: true, still_landing: false},
+  p1: {unknown: true, twice: true, missing: true, cmd_without_case: true, on_without_evidence: true,
+       nothing_ran: true, verify: 'running', verdict: 'passed', cases: %w[du02 op01 rf03],
+       auto_accept: true, landed: true},
+  p2: {branch_case_refused: true, spec_cases_accepted: true, refused_by_branch_check: true, nothing_ran: true},
+  p3: {submit_refused: true,
+       submit_error: 'gsdv nmk: step apdc01 has no committed verification cases; add them with spec edit'},
+  p4: {verify: 'running', running_same: 'duplicate', running_changed: 'refused: still running',
+       accepted_same: 'duplicate', accepted_changed_refused: true, no_new_verify: true},
+  p5: {verify: 'running', verdict: 'failed', case: 'bk01', k2_told: true, recorded: false, failures: 1,
+       again: 'running', again_verdict: 'passed', auto_accept: true, landed: true, failures_after: 0},
+  p6: {note_recorded: 'empty', note_review: true, m1_told: true, note_auto_accept: false, m1_accepted: true,
+       note_landed: true, note_ticked: true,
+       cmd_verify: 'running', cmd_verdict: 'passed', cmd_merge: 'empty', cmd_auto_accept: true,
+       cmd_land: 'landed', cmd_ticked: true, cmd_land_run: false},
+  p7: {land_run: true, land_verdict: 'passed', tree_moved: true, landed: true, landed_after_c2: true,
+       c2_land_run: false, on_recorded: 'queued', on_auto_accept: true, on_landed_after_c2: true, on_verify_rows: 0},
 }.freeze
 
 # 打印屏幕并结束（NMK_RC_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
 def fail(message)
-  screen = (TmuxCapture.capture(@socket, 'nmk:0.0') rescue '')
+  screen_text = (TmuxCapture.capture(@socket, 'nmk:0.0') rescue '')
   @keep = ENV['NMK_RC_KEEP'] == '1'
   warn "kept: socket #{@socket}, dir #{@tmp}" if @keep
-  abort "FAIL: #{message}\nscreen:\n#{screen}"
+  abort "FAIL: #{message}\nscreen:\n#{screen_text}"
 end
 
-# 打印一点的观察结果，并与 FIXED 表比较。示例：judge(:p1, {verdict: 'failed', …}, evidence)。
+# 打印一点的观察结果，并与 FIXED 表比较。示例：judge(:p1, {unknown: true, …}, evidence)。
 def judge(point, facts, evidence)
   puts "OBSERVED #{point}: #{facts.to_json}"
   evidence.each { |line| puts "  #{line}" }
   want = FIXED.fetch(point)
   diff = want.reject { |key, value| facts[key] == value }
   fail("#{point} differs from FIXED: want #{diff.to_json}, got #{facts.slice(*diff.keys).to_json}") unless diff.empty?
-  puts "PASS #{point} (FIXED)"
+  puts "PASS #{point}"
 end
 
 # 轮询直到块返回真值；超时打印屏幕。示例：until_true('x') { File.exist?(path) }。
@@ -173,7 +129,7 @@ def row_menu(label, item)
   row, x, = tree_row(label)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
   entry = ->(line) { line.include?(item) && !line.include?("→ #{item}") }
-  # 「Start agent」的菜单却是「Stop agent」：这个 N 已在运行（gsdv 重启后恢复或准备启动），用户打开它。
+  # 「Start agent」的菜单却是「Stop agent」：这个 N 已在运行，用户打开它。
   running = ->(text) { item == 'Start agent' && text.include?('Quick actions') && text.include?('Stop agent') }
   menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) || running.(text) }
   unless menu.lines.any?(&entry)
@@ -232,10 +188,15 @@ def agent_ending(suffix)
   end
 end
 
-# 工作区 journal。示例：journal.select { |row| row['ev'] == 'suite' }。
+# 工作区 journal。示例：journal.select { |row| row['ev'] == 'verify' }。
 def journal
   path = File.join(@nmk_dir, 'events.jsonl')
   File.file?(path) ? File.readlines(path).map { |line| JSON.parse(line) } : []
+end
+
+# 一个变更的 verify 行（可选只看某个 purpose）。示例：verify_rows('c4', 'land').size -> 3。
+def verify_rows(change, purpose = nil)
+  journal.select { |r| r['ev'] == 'verify' && r['change'] == change && (purpose.nil? || r['purpose'] == purpose) }
 end
 
 # agent 收到的 digest。示例：digests('m1').last。
@@ -244,10 +205,10 @@ def digests(id)
   File.file?(path) ? File.readlines(path).map { |line| JSON.parse(line) } : []
 end
 
-# 等一条含 text 的 digest。示例：received('k1', 'assignment c1')。
-def received(id, text, seconds = 30)
+# 等一条含 text 的 digest（跳过前 from 条）。示例：received('k1', 'assignment c1')。
+def received(id, text, seconds = 30, from: 0)
   until_true("#{id} never received #{text.inspect}; got #{digests(id).last(3).inspect}", seconds) do
-    digests(id).find { |digest| digest.include?(text) }
+    digests(id).drop(from).find { |digest| digest.include?(text) }
   end
 end
 
@@ -265,7 +226,7 @@ def cli(scope, *args)
   out
 end
 
-# `gsdv nmk` 必须失败且 stderr 含 text；返回 stderr。示例：refused(k1, 'no such case', 'result', …)。
+# `gsdv nmk` 必须失败且 stderr 含 text；返回 stderr。示例：refused(k1, '写了两次', 'result', …)。
 def refused(scope, text, *args)
   ok, out = nmk(scope, *args)
   fail("nmk #{args.join(' ')} should be refused with #{text.inspect}, got #{ok ? out.to_json : out}") if ok || !out.include?(text)
@@ -277,37 +238,18 @@ def git(dir, *args)
   env = {'HOME' => @home, 'GIT_CONFIG_NOSYSTEM' => '1'}
   out, err, status = Open3.capture3(env, 'git', '-C', dir, *args)
   fail("git #{args.join(' ')} in #{dir}: #{err}") unless status.success?
-  out
+  out.strip
 end
 
-# 写一个通用 Suite 夹具：Makefile 的 nmk-* 入口只用 exec；Catalog 是 suites 原样，
-# nmk-run 把该 Suite 声明的 case 都报 passed；@hold 文件存在时 nmk-run 等它被删掉（门槛停在运行中）。
-# 示例：write_suite(dir, [{name: 'backend', cases: ['d5f1f4/bk01']}])。
-def write_suite(dir, suites)
-  File.write(File.join(dir, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n")
-  File.write(File.join(dir, 'suite.rb'), <<~SUITE)
-    require 'json'
-    suites = JSON.parse(#{suites.to_json.inspect})
-    if ARGV.first == 'catalog'
-      puts JSON.generate(suites: suites)
-    else
-      sleep 0.1 while File.exist?(#{@hold.inspect})
-      suite = suites.find { |s| s['name'] == ENV.fetch('NMK_SUITE') }
-      puts JSON.generate(cases: suite.fetch('cases').to_h { |c| [c, {status: 'passed'}] })
-    end
-  SUITE
-end
-
-# 一个仓库：root.md 声明目标分支、一个 project、一个 task 文件，提交在该分支上；suites 不为 nil 时根上有 Suite 夹具。
-# 示例：make_repo(dir, 'r001', 'release/1.0.0', 'p001.web', {'t001.task-pages.md' => text}, nil)。
-def make_repo(dir, root_id, branch, project, tasks, suites)
+# 一个仓库：root.md 声明目标分支、一个 project、一个 task 文件，提交在该分支上。
+# 示例：make_repo(dir, 'r001', 'release/1.0.0', 'p001.web', {'t001.task-pages.md' => text})。
+def make_repo(dir, root_id, branch, project, tasks)
   folder = File.join(dir, 'gsdv-spec', 'ps', project)
   FileUtils.mkdir_p(folder)
-  # 仓库兜底意图 e2e（一条意图线一个 M：没有意图的提交会挂起），store 里这条线归 m1。
+  # 仓库兜底意图 e2e（一条意图线一个 M），store 里这条线归 m1。
   File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{File.basename(dir)}\n\n意图：e2e\n\n目标分支：#{branch}\n")
   File.write(File.join(folder, 'root.md'), "# #{project.split('.', 2).last}\n\n项目说明。\n")
   tasks.each { |file, text| File.write(File.join(folder, file), text) }
-  write_suite(dir, suites) if suites
   git(dir, 'init', '-q', '-b', branch)
   git(dir, 'add', '-A')
   git(dir, 'commit', '-q', '-m', 'fixture')
@@ -337,81 +279,58 @@ def submit_in_turn(step, title, text)
   JSON.parse(ran['out']).fetch('change_id')
 end
 
-# 把 service 规格分支（main）上「接口说明」的验证段换成 section（nil 时删掉整段）并提交，模拟 spec edit。
-# 示例：set_apdc01_cases("### 需要验证如下\n#### 文档可读 case {#dc01}\n") -> 提交一次。
-def set_apdc01_cases(section)
+# 把 service 规格分支（main）上「接口说明」补上验证段并提交，模拟 spec edit（它是文档里最后一个 step）。
+# 示例：add_apdc01_cases -> main 上多一个提交。
+def add_apdc01_cases
   repo = File.join(@workspace, 'service')
   path = File.join(repo, 'gsdv-spec', 'ps', 'p001.api', 't001.task-regress.md')
   head, = File.read(path).split(/(?=## \[ \]apdc01)/, 2)
-  File.write(path, head + "## [ ]apdc01 接口说明\n补充接口的说明文档。\n\n#{section}\n")
-  git(repo, 'commit', '-q', '-am', section ? 'apdc01: add verification' : 'apdc01: drop verification')
+  File.write(path, head + "## [ ]apdc01 接口说明\n补充接口的说明文档。\n\n### 需要验证如下\n#### 文档可读 case {#dc01}\n接口文档描述了分片与校验和。\n")
+  git(repo, 'commit', '-q', '-am', 'apdc01: add verification')
 end
 
-# K 在自己的 worktree 里提交文件（path => 内容）。示例：commit_in(k1, 'c1', 'page.txt' => "x\n")。
+# K 在自己的 worktree 里提交文件（path => 内容），返回新的 head。示例：commit_in('k1', 'c1', 'src/page.rs' => "x\n")。
 def commit_in(k, change, files)
-  tree = registry.dig('worktrees', k.fetch('GSDV_AGENT_ID'), 'path') || fail("#{change}: no worktree")
-  files.each { |file, text| File.write(File.join(tree, file), text) }
+  tree = registry.dig('worktrees', k, 'path') || fail("#{change}: #{k} has no worktree")
+  files.each do |file, text|
+    FileUtils.mkdir_p(File.dirname(File.join(tree, file)))
+    File.write(File.join(tree, file), text)
+  end
   git(tree, 'add', '--', *files.keys)
   git(tree, 'commit', '-q', '-m', "#{change} work")
-  tree
+  git(tree, 'rev-parse', 'HEAD')
 end
 
-# K 交付一个变更的 `result` 参数：每次同样的文字，cases 是 --case 的值。
-# 示例：result_args('c1', ['op01=passed']) -> ["result", "c1", "c1 完成：…", "--plan", "0", "--case", "op01=passed"]。
+# K 交付一个变更的 `result` 参数：每次同样的文字，cases 是 [名字, 验证方式参数…]。
+# 示例：result_args('c1', [['op01', '--cmd', 'true']]) -> ["result", "c1", "c1 完成", "--plan", "0", "--case", "op01", "--cmd", "true"]。
 def result_args(change, cases)
-  ['result', change, "#{change} 完成：实测 case 已在运行中的系统上验证", '--plan', '0',
-   *cases.flat_map { |value| ['--case', value] }]
+  ['result', change, "#{change} 完成", '--plan', '0', *cases.flat_map { |name, *how| ['--case', name, *how] }]
 end
 
-# 一次 result 的回复归类：duplicate、queued（门槛排队）或被拒的原因。示例：answer(nmk(k, …)) -> "duplicate"。
+# 一次 result 的回复归类：duplicate、verify running、recorded 或被拒的原因。示例：answer(nmk(k, …)) -> "duplicate"。
 def answer((ok, out))
   return "refused: #{out.include?('still running') ? 'still running' : out.strip}" unless ok
-  out['duplicate'] ? 'duplicate' : out['gate'].to_s
+  return 'duplicate' if out['duplicate']
+  out['verify'] || out['recorded'] || out.to_json
 end
 
-# K 交付（cases 是 --case 的值）并等门槛跑完：返回 [result 回复, journal 的 suite 行, 证据 meta.json 列表（新的在后）]。
-# 示例：gate(k1, 'c1', ['op01=passed']) -> [{"gate" => "queued"}, {"verdict" => "missing"}, [{assessment…}]]。
-def gate(k, change, cases = [])
-  rows = journal.size
-  before = evidence(change).size
-  reply = cli(k, *result_args(change, cases))
-  row = until_true("#{change} gate did not finish", 90) do
-    journal.drop(rows).find { |r| r['ev'] == 'suite' && r['change'] == change && r.key?('verdict') }
+# 等 journal 里一个变更在第 from 行之后的 verify 结论行。示例：verify_verdict('c2', rows)['verdict'] -> "failed"。
+def verify_verdict(change, from, purpose = 'gate')
+  until_true("#{change} #{purpose} --cmd run did not finish", 90) do
+    journal.drop(from).find { |r| r['ev'] == 'verify' && r['change'] == change && r['purpose'] == purpose && r.key?('verdict') }
   end
-  sleep 1
-  [reply, row, evidence(change).drop(before)]
 end
 
-# 一个变更所有门槛尝试的 meta.json（按修改时间）。示例：evidence('c1').last['assessment']['verdict']。
-def evidence(change)
-  Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).sort_by { |f| File.mtime(f) }
-     .map { |f| JSON.parse(File.read(f)).merge('dir' => File.dirname(f)) }
+# 自动验收与合入：journal 有 auto_accept，台账 landed_at 有值（等合入跑完）。示例：auto_landed('c1') -> [true, true]。
+def auto_landed(change, seconds = 60)
+  accepted = (Timeout.timeout(seconds) { sleep 0.2 until journal.any? { |r| r['ev'] == 'auto_accept' && r['change'] == change }; true } rescue false)
+  landed = (Timeout.timeout(seconds) { sleep 0.2 until registry.dig('changes', change, 'landed_at'); true } rescue false)
+  [accepted, landed]
 end
 
-# 判定里每个 case 的 [verdict, detail]。示例：case_verdicts(meta) -> {"pgop01/rf03" => ["missing", "the K …"]}。
-def case_verdicts(assessment)
-  assessment.fetch('cases', {}).transform_values { |c| [c['verdict'], c['detail'].to_s] }
-end
-
-# 一次门槛尝试里跑过的 Suite（按 <suite>.stdout.json）。示例：suites_run(meta) -> ["backend"]。
-def suites_run(meta)
-  Dir.glob(File.join(meta['dir'], '*.stdout.json')).map { |f| File.basename(f, '.stdout.json') }.sort
-end
-
-# 自动验收与合入：journal 有 auto_accept，台账 landed_at 有值（等合入跑完）。
-# 示例：auto_landed('c1') -> [true, true]。
-def auto_landed(change)
-  accepted = until_true("#{change} was not auto-accepted", 60) do
-    journal.find { |r| r['ev'] == 'auto_accept' && r['change'] == change }
-  end
-  (Timeout.timeout(60) { sleep 0.2 until registry.dig('changes', change, 'landed_at') } rescue nil)
-  [!accepted.nil?, !registry.dig('changes', change, 'landed_at').nil?]
-end
-
-# 交付有没有记录（台账 deliveries / results 里有这个 K）。示例：delivered?('c1', 'k1') -> false。
-def delivered?(change, k)
-  entry = registry.dig('changes', change)
-  !entry.fetch('deliveries', {})[k].nil? || !entry.fetch('results', {})[k].nil?
+# 某个分支上 task 文档里一个 step 是否已勾选。示例：ticked?('webapp', 'release/1.0.0', 'p001.web/t001.task-pages.md', 'jtrg01')。
+def ticked?(repo, branch, document, step)
+  git(File.join(@workspace, repo), 'show', "#{branch}:gsdv-spec/ps/#{document}").include?("## [x]#{step}")
 end
 
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
@@ -420,7 +339,8 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @tmp = Dir.mktmpdir('grc', '/tmp')
 @socket = "gsdv-nmk-reported-cases-#{Process.pid}"
 @pane = 'nmk:0.0'
-@hold = File.join(@tmp, 'hold-suite')
+# 存在时 c4 的 --cmd 一直等（门槛停在运行中）。
+@hold = File.join(@tmp, 'hold-c4')
 begin
   root = File.join(@tmp, 'r')
   @workspace = File.join(root, 'ws')
@@ -428,15 +348,17 @@ begin
   @store = File.join(root, 'store', 'store.json')
   @home = File.join(root, 'home')
   @binary = File.join(root, 'gsdv')
+  lab = File.join(root, 'lab1')
+  rev_file = File.join(lab, 'api.rev')
   bin = File.join(root, 'bin')
-  FileUtils.mkdir_p([@workspace, @log, File.dirname(@store), @home, bin], mode: 0o700)
+  FileUtils.mkdir_p([@workspace, @log, File.dirname(@store), @home, bin, lab], mode: 0o700)
   abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   # gsdv 以用户身份提交合入：测试 HOME 的全局 git 配置要有身份。
   File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = RC Fixture\n\temail = rc@example.test\n")
 
-  # webapp：没有 Makefile。「打开页面」三个实测 case；联调 step「联调验证」只有实测 case，K 在测试机上验证、不改代码。
+  # webapp：「打开页面」三个 case；两个联调 step 的 K 在测试机上验证、不改代码。
   pages = <<~MD
     # pages
 
@@ -446,30 +368,36 @@ begin
     从入口打开页面。
 
     ### 需要验证如下
-    #### 实测 打开与重开 case {#op01}
+    #### 打开与重开 case {#op01}
     从入口打开页面，关闭后再次打开，状态正确恢复。
-    #### 实测 双入口 case {#du02}
+    #### 双入口 case {#du02}
     两个入口同时打开时只有一个窗口。
-    #### 实测 刷新保持 case {#rf03}
+    #### 刷新保持 case {#rf03}
     刷新后页面保持上次的筛选条件。
 
     ## [ ]jtrg01 联调验证
     在测试机上联调整条链路。
 
     ### 需要验证如下
-    #### 实测 链路联通 case {#lk01}
+    #### 链路联通 case {#lk01}
     测试机上从入口到后端的整条链路联通。
-    #### 实测 数据一致 case {#lk02}
+    #### 数据一致 case {#lk02}
     联调后两端的数据一致。
 
+    ## [ ]jtrg02 联调回归
+    联调后回归一遍。
+
+    ### 需要验证如下
+    #### 回归通过 case {#lk03}
+    联调后的回归脚本通过。
+
   MD
-  make_repo(File.join(@workspace, 'webapp'), 'r001', 'release/1.0.0', 'p001.web', {'t001.task-pages.md' => pages}, nil)
-  # service：Makefile 里 Suite backend 声明并通过后端 case bk01 与 bk02（`实测数据统计`，紧跟文字，不是实测）；
-  # 三个界面 case 是实测（ui03 的 `实测` 后是全角空格）。
+  make_repo(File.join(@workspace, 'webapp'), 'r001', 'release/1.0.0', 'p001.web', {'t001.task-pages.md' => pages})
+  # service：「接口说明」没有验证段（第 3 点），放在文档最后，之后补上。
   regress = <<~MD
     # regress
 
-    回归与接口说明。
+    回归、排序与接口说明。
 
     ## [ ]d5f1f4 回归
     主链路的回归。
@@ -477,21 +405,21 @@ begin
     ### 需要验证如下
     #### 接口回归 case {#bk01}
     接口返回的分片与校验和正确。
-    #### 实测 弹窗回归 case {#ui01}
+    #### 弹窗回归 case {#ui01}
     新建弹窗的校验提示正确。
-    #### 实测 列表刷新回归 case {#ui02}
-    操作完成后列表即时刷新。
-    #### 实测　列表排序回归 case {#ui03}
+
+    ## [ ]srtf01 排序修复
     按列排序后翻页仍保持排序。
-    #### 实测数据统计 case {#bk02}
-    统计接口返回的条数与明细一致。
+
+    ### 需要验证如下
+    #### 排序保持 case {#so01}
+    按列排序后翻页仍保持排序。
 
     ## [ ]apdc01 接口说明
     补充接口的说明文档。
 
   MD
-  make_repo(File.join(@workspace, 'service'), 'a001', 'main', 'p001.api', {'t001.task-regress.md' => regress},
-            [{name: 'backend', cases: ['d5f1f4/bk01', 'd5f1f4/bk02']}])
+  make_repo(File.join(@workspace, 'service'), 'a001', 'main', 'p001.api', {'t001.task-regress.md' => regress})
 
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
@@ -500,7 +428,7 @@ begin
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',
-         'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=5']
+         'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=8']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '220', '-y', '56', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   @nmk_dir = until_true('NMK folder missing') do
@@ -509,173 +437,181 @@ begin
   until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') }
   until_true('git check still running') { !screen.include?('Checking git') }
 
-  # 三个 step 的 N 各自在用户说了一句话的一轮里提交开发（顺序决定 ID）。
+  # 六个 step 的 N 各自在用户说了一句话的一轮里提交开发（顺序决定 ID）。
   sources = {}
   changes = []
+  apdc01_refused = nil
   [['webapp', 'pgop01', '打开页面', '打开页面：从入口打开页面'],
    ['service', 'd5f1f4', '回归', '回归：接口与界面'],
    ['service', 'apdc01', '接口说明', '接口说明：补充接口文档'],
-   ['webapp', 'jtrg01', '联调验证', '联调验证：测试机上联调']].each do |repo, id, title, text|
+   ['service', 'srtf01', '排序修复', '排序修复：翻页保持排序'],
+   ['webapp', 'jtrg01', '联调验证', '联调验证：测试机上联调'],
+   ['webapp', 'jtrg02', '联调回归', '联调回归：联调后回归']].each do |repo, id, title, text|
     select_repo(repo)
     row_menu(title, 'Start agent')
     sources[id] = agent_ending(id).fetch('GSDV_AGENT_ID')
     if id == 'apdc01'
-      # 第 5 点前半：没有验证段的 step 连开发都提交不了；补上一个 case 再提交（之后在 K 交付前删掉）。
-      @apdc01_refused = submit_turn(id, title, text)
-      set_apdc01_cases("### 需要验证如下\n#### 文档可读 case {#dc01}\n接口文档描述了分片与校验和。\n")
+      # 第 3 点：没有验证段的 step 连开发都提交不了；补上一个 case 再提交。
+      apdc01_refused = submit_turn(id, title, text)
+      add_apdc01_cases
     end
     changes << submit_in_turn(id, title, text)
   end
-  fail("change IDs #{changes}") unless changes == %w[c1 c2 c3 c4]
+  fail("change IDs #{changes}") unless changes == %w[c1 c2 c3 c4 c5 c6]
   m1 = identity('m1')
-  ks = %w[c1 c2 c3 c4].to_h { |change| [change, cli(m1, 'dispatch', change, "实现 #{change}", '--plan', '0', '--new').fetch('worker_id')] }
-  fail("workers #{ks}") unless ks == {'c1' => 'k1', 'c2' => 'k2', 'c3' => 'k3', 'c4' => 'k4'}
-  ks.each { |change, k| received(k, "assignment #{change} plan 0") }
-  k = ks.transform_values { |id| identity(id) }
-  page_n = sources['pgop01']
-  puts 'PASS setup: webapp (release/1.0.0, no Makefile) c1/k1 打开页面; service (main, Suite backend) c2/k2 回归, c3/k3 接口说明'
+  workers = changes.to_h { |change| [change, cli(m1, 'dispatch', change, "实现 #{change}", '--plan', '0', '--new').fetch('worker_id')] }
+  fail("workers #{workers}") unless workers == changes.each_with_index.to_h { |c, i| [c, "k#{i + 1}"] }
+  k = {}
+  workers.each do |change, id|
+    received(id, "assignment #{change} plan 0")
+    k[id] = identity(id)
+    until_true("#{id} has no worktree") { registry.dig('worktrees', id, 'path') }
+  end
+  puts 'PASS setup: webapp (release/1.0.0) c1 打开页面, c5 联调验证, c6 联调回归; service (main) c2 回归, c3 接口说明, c4 排序修复'
 
-  # 11. c1 提交时 M 收到的 K 画像：webapp 从没跑过 Catalog。
-  submitted = received('m1', 'submit c1 development')
-  judge(:p11, {case_status: submitted[/case 状态：[^\n]*/]},
-        ["m1 digest (submit c1): #{submitted[/K 画像.*/m].to_s.lines.first(3).map(&:strip).join(' | ')} … #{submitted[/case 状态：[^\n]*/]}"])
+  # 3. 没有验证段的 step 提交被拒（见上）。
+  judge(:p3, {submit_refused: !apdc01_refused['status'].zero?, submit_error: apdc01_refused['err'].to_s.strip},
+        ["first submit (no verification section): #{apdc01_refused.to_json}"])
 
-  # 6（前半）：参数错误在门槛之前被拒，台账不动。
-  unknown = refused(k['c1'], 'has no such case', 'result', 'c1', '未知 case', '--plan', '0', '--case', 'zz99=passed')
-  bad = refused(k['c1'], 'is not passed or failed', 'result', 'c1', '非法结论', '--plan', '0', '--case', 'op01=ok')
-  run_err = refused(k['c1'], 'unexpected arguments', 'run', 'c1', '--plan', '0', '--case', 'op01=passed')
-  judge(:p6, {unknown_rejected: !unknown.empty?, bad_verdict_rejected: !bad.empty?, run_rejected: !run_err.empty?},
-        ["unknown case: #{unknown}", "bad verdict: #{bad}", "run --case: #{run_err}"])
+  # 2. k1 的分支改了 step 文档：删掉 rf03、加上 nw09。
+  page_doc = 'gsdv-spec/ps/p001.web/t001.task-pages.md'
+  k1_tree = registry.dig('worktrees', 'k1', 'path')
+  edited = File.read(File.join(k1_tree, page_doc))
+               .sub(/#### 刷新保持 case \{#rf03\}\n[^\n]*\n/, "#### 新入口 case {#nw09}\n新入口能打开页面。\n")
+  fail('the branch edit did not replace rf03') unless edited.include?('{#nw09}') && !edited.include?('{#rf03}')
+  commit_in('k1', 'c1', 'src/page.rs' => "pub fn open() {}\n", page_doc => edited)
+  branch_named = refused(k['k1'], '没有 case「nw09」',
+                         *result_args('c1', [['op01', '--cmd', 'true'], ['du02', '--cmd', 'true'], ['nw09', '--cmd', 'true']]))
+  ok_spec, spec_named = nmk(k['k1'], *result_args('c1', [['op01', '--cmd', 'true'], ['du02', '--cmd', 'true'], ['rf03', '--cmd', 'true']]))
+  judge(:p2, {branch_case_refused: branch_named.include?('rf03 刷新保持 case') && !branch_named.include?('nw09 新入口'),
+              spec_cases_accepted: !ok_spec && !spec_named.include?('没有 case') && !spec_named.include?('的验证方式'),
+              refused_by_branch_check: !ok_spec && spec_named.include?('would change requirement documents'),
+              nothing_ran: verify_rows('c1').empty? && registry.dig('changes', 'c1', 'deliveries', 'k1').nil?},
+        ["claims as in the branch's document: #{branch_named}",
+         "claims as on release/1.0.0: #{ok_spec ? spec_named.to_json : spec_named.strip}"])
+  # k1 把文档改回去：分支只剩代码。
+  git(k1_tree, 'checkout', 'HEAD~1', '--', page_doc)
+  git(k1_tree, 'commit', '-q', '-m', 'c1: take the spec branch document back')
 
-  # 1. 全实测、无 Makefile：k1 报一个 failed。
-  commit_in(k['c1'], 'c1', 'page.txt' => "page entry\n")
-  n_before = digests(page_n).size
-  k1_before = digests('k1').size
-  reply, row, metas = gate(k['c1'], 'c1', ['op01=passed', "pgop01/du02=failed:#{REASON}", 'rf03=passed'])
-  told = until_true('k1 got no gate failure', 15) { digests('k1').drop(k1_before).find { |d| d.include?('Suite gate of your result c1') } }
-  probe_ok, probe = nmk(k['c1'], 'run', 'c1', '--plan', '0')
-  last = metas.last || {}
-  judge(:p1, {gate: reply['gate'], verdict: row['verdict'], attempts: metas.size,
-              make_called: File.exist?(File.join(last['dir'].to_s, 'catalog.json')),
-              case_verdicts: case_verdicts(last.fetch('assessment', {})),
-              k1_told_reason: told.include?(REASON),
-              suite_block: registry.dig('changes', 'c1', 'blocks').to_a.any? { |b| b['action'].to_s.include?('suite') },
-              n_got_delivery: digests(page_n).drop(n_before).any? { |d| d.include?('delivery c1') },
-              delivery_recorded: delivered?('c1', 'k1'), probe: probe_ok ? probe['probe'] : "error: #{probe}"},
-        ["result reply: #{reply.to_json}", "journal: #{row.to_json}", "assessment: #{last['assessment'].to_json}",
-         "evidence files: #{Dir.children(last['dir'].to_s).sort rescue []}", "k1 digest: #{told.strip}",
-         "k1 `nmk run c1 --plan 0`: #{probe_ok ? probe.slice('probe', 'assessment').to_json : probe.strip}"])
-
-  # 2. k1 漏报 rf03。
-  k1_before = digests('k1').size
-  reply, row, metas = gate(k['c1'], 'c1', ['op01=passed', 'du02=passed'])
-  told = until_true('k1 got no gate failure', 15) { digests('k1').drop(k1_before).find { |d| d.include?('Suite gate of your result c1') } }
-  last = metas.last
-  judge(:p2, {gate: reply['gate'], verdict: row['verdict'], case_verdicts: case_verdicts(last['assessment']),
-              k1_told_failed: told.include?(UNREPORTED),
-              n_got_delivery: digests(page_n).drop(n_before).any? { |d| d.include?('delivery c1') },
-              delivery_recorded: delivered?('c1', 'k1')},
-        ["result reply: #{reply.to_json}", "journal: #{row.to_json}", "assessment: #{last['assessment'].to_json}",
-         "k1 digest: #{told.strip}"])
-
-  # 3. k1 三个都报 passed：gsdv 自动验收并合入。
-  reply, row, metas = gate(k['c1'], 'c1', ['op01=passed', 'du02=passed', 'pgop01/rf03=passed'])
+  # 1. case 的写法。
+  ok_cmds = [['op01', '--cmd', 'test -f src/page.rs'], ['pgop01/du02', '--cmd', 'true'], ['刷新保持 case', '--cmd', 'true']]
+  unknown = refused(k['k1'], '这个 step 没有 case「zz99」', *result_args('c1', [*ok_cmds, ['zz99', '--note', 'x']]))
+  twice = refused(k['k1'], 'case op01 写了两次', *result_args('c1', [*ok_cmds, ['pgop01/op01', '--cmd', 'true']]))
+  missing = refused(k['k1'], '缺 rf03 的验证方式', *result_args('c1', ok_cmds.first(2)))
+  cmd_alone = refused(k['k1'], '--cmd goes after --case ID', 'result', 'c1', 'c1 完成', '--plan', '0', '--cmd', 'true')
+  on_alone = refused(k['k1'], '--on lab1 needs --evidence', *result_args('c1', [['op01', '--on', 'lab1'], *ok_cmds.drop(1)]))
+  nothing_ran = verify_rows('c1').empty? && registry.dig('changes', 'c1', 'deliveries', 'k1').nil?
+  rows = journal.size
+  reply = cli(k['k1'], *result_args('c1', ok_cmds))
+  row = verify_verdict('c1', rows)
   accepted, landed = auto_landed('c1')
-  note = received(page_n, '[自动验收] c1', 60)
-  last = metas.last
-  judge(:p3, {gate: reply['gate'], verdict: row['verdict'],
-              make_called: File.exist?(File.join(last['dir'], 'catalog.json')),
-              case_verdicts: case_verdicts(last['assessment']), delivery_recorded: delivered?('c1', 'k1'),
-              auto_accept: accepted, landed: landed, n_told_auto: !note.nil?,
-              n_got_delivery: digests(page_n).any? { |d| d.include?('delivery c1 round') }},
-        ["result reply: #{reply.to_json}", "journal: #{row.to_json}", "assessment: #{last['assessment'].to_json}",
-         "ledger c1 delivery: #{registry.dig('changes', 'c1', 'deliveries', 'k1').to_json}",
-         "auto_accept: #{journal.find { |r| r['ev'] == 'auto_accept' && r['change'] == 'c1' }.to_json}",
-         "c1 landed_at: #{registry.dig('changes', 'c1', 'landed_at').inspect}",
-         "c1's N note: #{note.to_s[/\[自动验收\][^\n]*/]}"])
+  judge(:p1, {unknown: !unknown.empty?, twice: !twice.empty?, missing: !missing.empty?,
+              cmd_without_case: !cmd_alone.empty?, on_without_evidence: !on_alone.empty?, nothing_ran: nothing_ran,
+              verify: reply['verify'], verdict: row['verdict'],
+              cases: registry.dig('changes', 'c1', 'deliveries', 'k1', 'verified', 'cases').to_h.keys.sort,
+              auto_accept: accepted, landed: landed},
+        ["unknown: #{unknown[0, 200]}", "twice: #{twice}", "missing: #{missing[0, 200]}", "--cmd without --case: #{cmd_alone}",
+         "--on without --evidence: #{on_alone}", "ID + STEP/ID + title: #{reply.to_json}", "journal: #{row.to_json}"])
 
-  # 4. 混合 step：Suite case 不能报；Suite backend + 三个实测 case。Suite 先停在运行中（@hold），
-  #    第 7 点在这期间重发 result。
-  commit_in(k['c2'], 'c2', 'regress.txt' => "regression\n")
-  suite_case = refused(k['c2'], 'is not a 实测 case', 'result', 'c2', 'Suite case 报结论', '--plan', '0',
-                       '--case', 'ui01=passed', '--case', 'd5f1f4/bk01=passed')
-  no_space = refused(k['c2'], 'is not a 实测 case', 'result', 'c2', '紧跟文字的 case 报结论', '--plan', '0',
-                     '--case', 'ui01=passed', '--case', 'bk02=passed')
-  verdicts = ['ui01=passed', 'd5f1f4/ui02=passed', "ui03=passed:#{FULL_WIDTH_NOTE}"]
+  # 4（前半）：c4 的 --cmd 等 @hold 被删，门槛停在运行中。
   File.write(@hold, '')
+  hold_cmd = "while [ -e #{@hold} ]; do sleep 0.1; done; test -f src/sort.rs"
+  commit_in('k4', 'c4', 'src/sort.rs' => "pub fn keep_order() {}\n")
+  c4_claims = [['so01', '--cmd', hold_cmd]]
+  c4_rows = journal.size
+  c4_reply = cli(k['k4'], *result_args('c4', c4_claims))
+  until_true('c4 gate did not start') { journal.drop(c4_rows).find { |r| r['ev'] == 'verify' && r['change'] == 'c4' && r['state'] == 'running' } }
+  running_same = nmk(k['k4'], *result_args('c4', c4_claims))
+  running_changed = nmk(k['k4'], *result_args('c4', [['so01', '--note', '读代码确认排序保持']]))
+
+  # 5. c2 的 bk01 失败，k2 补上再交付。
+  commit_in('k2', 'c2', 'src/regress.rs' => "pub fn regress() {}\n")
+  c2_claims = [['bk01', '--cmd', 'test -f src/regress_fixed.rs'], ['ui01', '--cmd', 'true']]
+  k2_before = digests('k2').size
   rows = journal.size
-  before = evidence('c2').size
-  reply = cli(k['c2'], *result_args('c2', verdicts))
-  until_true('c2 gate did not start') do
-    journal.drop(rows).find { |r| r['ev'] == 'suite' && r['change'] == 'c2' && r['state'] == 'running' }
-  end
-  # 7（前半）：门槛停在运行中，同样的文字与结论、同样的文字换了结论。
-  running_same = nmk(k['c2'], *result_args('c2', verdicts))
-  running_changed = nmk(k['c2'], *result_args('c2', ['ui01=passed', "d5f1f4/ui02=failed:#{RECHECK}", 'ui03=passed']))
-  File.delete(@hold)
-  row = until_true('c2 gate did not finish', 90) do
-    journal.drop(rows).find { |r| r['ev'] == 'suite' && r['change'] == 'c2' && r.key?('verdict') }
-  end
-  sleep 1
+  first = cli(k['k2'], *result_args('c2', c2_claims))
+  failed = verify_verdict('c2', rows)
+  told = received('k2', 'case bk01 的 --cmd 没有通过', from: k2_before)
+  recorded = !registry.dig('changes', 'c2', 'deliveries', 'k2').nil?
+  failures = registry.dig('changes', 'c2', 'verify_failures').to_a.size
+  commit_in('k2', 'c2', 'src/regress_fixed.rs' => "pub fn fixed() {}\n")
+  rows = journal.size
+  again = cli(k['k2'], *result_args('c2', c2_claims))
+  passed = verify_verdict('c2', rows)
   accepted, landed = auto_landed('c2')
-  last = evidence('c2').drop(before).last
-  judge(:p4, {suite_case_rejected: !suite_case.empty?, gate: reply['gate'], verdict: row['verdict'],
-              suites_run: suites_run(last), case_verdicts: case_verdicts(last['assessment']),
-              delivery_recorded: delivered?('c2', 'k2'), auto_accept: accepted, landed: landed,
-              n_got_delivery: digests(sources['d5f1f4']).any? { |d| d.include?('delivery c2 round') }},
-        ["Suite case in --case: #{suite_case}", "result reply: #{reply.to_json}", "journal: #{row.to_json}",
-         "catalog.json: #{File.read(File.join(last['dir'], 'catalog.json')).strip}",
-         "assessment: #{last['assessment'].to_json}",
-         "c2 landed_at: #{registry.dig('changes', 'c2', 'landed_at').inspect}"])
-  # 10. 全角空格的 ui03 按 k2 的结论判；紧跟文字的 bk02 不能报、由 Suite 判。
-  judge(:p10, {full_width_reported: case_verdicts(last['assessment'])['d5f1f4/ui03'], no_space_rejected: !no_space.empty?,
-               no_space_by_suite: case_verdicts(last['assessment'])['d5f1f4/bk02']},
-        ["`实测\\u3000列表排序回归 case` -> #{case_verdicts(last['assessment'])['d5f1f4/ui03']}",
-         "`实测数据统计 case` in --case: #{no_space}",
-         "`实测数据统计 case` in the gate -> #{case_verdicts(last['assessment'])['d5f1f4/bk02']} (backend Suite)"])
+  judge(:p5, {verify: first['verify'], verdict: failed['verdict'], case: failed['case'],
+              k2_told: told.include?('test -f src/regress_fixed.rs') && told.include?('exit status: 1'),
+              recorded: recorded, failures: failures, again: again['verify'], again_verdict: passed['verdict'],
+              auto_accept: accepted, landed: landed,
+              failures_after: registry.dig('changes', 'c2', 'verify_failures').to_a.size},
+        ["first result: #{first.to_json}", "journal: #{failed.to_json}", "k2 digest: #{told.lines.first(2).join.strip}",
+         "again: #{again.to_json}", "journal: #{passed.to_json}"])
 
-  # 7（后半）：自动验收之后，再发通过时的结论；再把 ui02 改报 failed。
+  # 7（--on）：lab1 上跑着 k3 的构建，k3 登记一次 api 的部署与探测命令，只用 --on 交付；这时 main 已经因 c2 动过。
+  c3_head = commit_in('k3', 'c3', 'src/api.rs' => "pub fn describe() {}\n")
+  File.write(rev_file, "#{c3_head}\n")
+  set = cli(k['k3'], 'env', 'set', 'lab1', 'api', '--deploy', "echo {rev} > #{rev_file}", '--probe', "cat #{rev_file}")
+  shot = File.join(root, 'dc01.png')
+  File.write(shot, "screenshot\n")
+  on_reply = cli(k['k3'], *result_args('c3', [['dc01', '--on', 'lab1', '--evidence', shot]]))
+  on_accepted, on_landed = auto_landed('c3')
+  fail('c3 did not land') unless on_landed
+
+  # 7（--cmd）：c2 已合入，放开 c4：门槛在旧 main 上通过，合入时 main 动过 -> land 重跑。
+  File.delete(@hold)
+  gate = verify_verdict('c4', c4_rows)
+  _, c4_landed = auto_landed('c4', 90)
+  land = verify_rows('c4', 'land').find { |r| r.key?('verdict') }
+  landed_at = ->(change) { registry.dig('changes', change, 'landed_at').to_i }
+  judge(:p7, {land_run: !land.nil?, land_verdict: land&.fetch('verdict'),
+              tree_moved: !land.nil? && land['tree'] != gate['tree'], landed: c4_landed,
+              landed_after_c2: landed_at.('c4') > landed_at.('c2'), c2_land_run: !verify_rows('c2', 'land').empty?,
+              on_recorded: on_reply['recorded'], on_auto_accept: on_accepted,
+              on_landed_after_c2: landed_at.('c3') > landed_at.('c2'), on_verify_rows: verify_rows('c3').size},
+        ["c4 gate: #{gate.to_json}", "c4 land rows: #{verify_rows('c4', 'land').to_json}",
+         "c2 verify rows: #{verify_rows('c2').map { |r| r.slice('purpose', 'state', 'verdict') }.to_json}",
+         "c3 env set: #{set.to_json}", "c3 result: #{on_reply.to_json}",
+         "landed_at c2 #{landed_at.('c2')} c3 #{landed_at.('c3')} c4 #{landed_at.('c4')}"])
+
+  # 4（后半）：自动验收之后再发。
   rows = journal.size
-  accepted_same = nmk(k['c2'], *result_args('c2', verdicts))
-  accepted_changed = nmk(k['c2'], *result_args('c2', ['ui01=passed', "d5f1f4/ui02=failed:#{RECHECK}", "ui03=passed:#{FULL_WIDTH_NOTE}"]))
+  accepted_same = nmk(k['k4'], *result_args('c4', c4_claims))
+  accepted_changed = nmk(k['k4'], *result_args('c4', [['so01', '--note', '读代码确认排序保持']]))
   sleep 2
-  judge(:p7, {running_same: answer(running_same), running_changed: answer(running_changed),
+  judge(:p4, {verify: c4_reply['verify'], running_same: answer(running_same), running_changed: answer(running_changed),
               accepted_same: answer(accepted_same), accepted_changed_refused: !accepted_changed.first,
-              no_new_gate: journal.drop(rows).none? { |r| r['ev'] == 'suite' && r['change'] == 'c2' }},
-        ["gate running, same text + verdicts: #{running_same.to_json}",
-         "gate running, ui02 changed to failed: #{running_changed.to_json}",
-         "auto-accepted, same text + verdicts: #{accepted_same.to_json}",
-         "auto-accepted, ui02 changed to failed: #{accepted_changed.to_json}"])
+              no_new_verify: journal.drop(rows).none? { |r| r['ev'] == 'verify' && r['change'] == 'c4' }},
+        ["first: #{c4_reply.to_json}", "running, same: #{running_same.to_json}",
+         "running, --note instead: #{running_changed.to_json}",
+         "auto-accepted, same: #{accepted_same.to_json}", "auto-accepted, --note instead: #{accepted_changed.to_json}"])
 
-  # 5. 没有验证段的 step：提交被拒（见上）；提交之后规格分支上的验证段又被删掉，k3 交付 c3。
-  set_apdc01_cases(nil)
-  commit_in(k['c3'], 'c3', 'api.md' => "# 接口\n")
-  n_before = digests(sources['apdc01']).size
-  k3_before = digests('k3').size
-  reply, row, metas = gate(k['c3'], 'c3')
-  told = until_true('k3 got no gate failure', 15) { digests('k3').drop(k3_before).find { |d| d.include?('Suite gate of your result c3') } }
-  last = metas.last
-  judge(:p5, {submit_refused: !@apdc01_refused['status'].zero?, submit_error: @apdc01_refused['err'].to_s.strip,
-              gate: reply['gate'], verdict: row['verdict'], detail: last.dig('assessment', 'detail'),
-              case_verdicts: case_verdicts(last['assessment']), k3_told_failed: !told.nil?,
-              n_got_delivery: digests(sources['apdc01']).drop(n_before).any? { |d| d.include?('delivery c3') },
-              delivery_recorded: delivered?('c3', 'k3')},
-        ["first submit (no verification section): #{@apdc01_refused.to_json}",
-         "result reply: #{reply.to_json}", "journal: #{row.to_json}", "assessment: #{last['assessment'].to_json}",
-         "k3 digest: #{told.strip}"])
-
-  # 12. 联调 step：k4 不提交任何代码，两个实测 case 都报 passed。
-  reply, row, = gate(k['c4'], 'c4', JOINT_CASES.map { |c| "#{c}=passed" })
-  accepted, landed = auto_landed('c4')
-  merge = journal.find { |r| r['ev'] == 'merge' && r['change'] == 'c4' && r['agent'] == 'k4' }
-  land = journal.find { |r| r['ev'] == 'land' && r['change'] == 'c4' }
-  doc = git(File.join(@workspace, 'webapp'), 'show', 'release/1.0.0:gsdv-spec/ps/p001.web/t001.task-pages.md')
-  judge(:p12, {gate: reply['gate'], verdict: row['verdict'], merge: merge&.fetch('outcome'), auto_accept: accepted,
-               landed: landed, land: land&.fetch('outcome'), ticked: doc.include?('## [x]jtrg01'),
-               still_landing: registry['land_queue'].to_a.include?('c4')},
-        ["result reply: #{reply.to_json}", "journal suite: #{row.to_json}", "journal merge: #{merge.to_json}",
-         "journal land: #{land.to_json}", "c4 landed_at: #{registry.dig('changes', 'c4', 'landed_at').inspect}",
-         "release/1.0.0 t001: #{doc[/## \[.\]jtrg01[^\n]*/]}"])
+  # 6. 没有代码的交付：c5 用 --note，c6 用 --cmd true。
+  pages_doc = 'p001.web/t001.task-pages.md'
+  m1_before = digests('m1').size
+  note_reply = cli(k['k5'], *result_args('c5', [['lk01', '--note', '测试机上走通了整条链路'], ['lk02', '--note', '两端数据比对一致']]))
+  review = received('m1', '[看 diff] c5 第 1 轮', from: m1_before)
+  sent_to_m = until_true('no manager_review row for c5') { journal.find { |r| r['ev'] == 'manager_review' && r['change'] == 'c5' } }
+  note_auto = journal.any? { |r| r['ev'] == 'auto_accept' && r['change'] == 'c5' }
+  m1_accept = cli(m1, 'accept', 'c5', '1')
+  note_landed = (Timeout.timeout(60) { sleep 0.2 until registry.dig('changes', 'c5', 'landed_at'); true } rescue false)
+  rows = journal.size
+  cmd_reply = cli(k['k6'], *result_args('c6', [['lk03', '--cmd', 'true']]))
+  cmd_row = verify_verdict('c6', rows)
+  cmd_accepted, cmd_landed = auto_landed('c6')
+  fail('c6 did not land') unless cmd_landed
+  merge = journal.find { |r| r['ev'] == 'merge' && r['change'] == 'c6' && r['agent'] == 'k6' }
+  c6_land = journal.find { |r| r['ev'] == 'land' && r['change'] == 'c6' }
+  judge(:p6, {note_recorded: note_reply['recorded'], note_review: !sent_to_m.nil?,
+              m1_told: review.include?('有 --note 的 case：lk01、lk02'), note_auto_accept: note_auto,
+              m1_accepted: m1_accept['accepted'] == true, note_landed: note_landed,
+              note_ticked: ticked?('webapp', 'release/1.0.0', pages_doc, 'jtrg01'),
+              cmd_verify: cmd_reply['verify'], cmd_verdict: cmd_row['verdict'], cmd_merge: merge&.fetch('outcome'),
+              cmd_auto_accept: cmd_accepted, cmd_land: c6_land&.fetch('outcome'),
+              cmd_ticked: ticked?('webapp', 'release/1.0.0', pages_doc, 'jtrg02'),
+              cmd_land_run: !verify_rows('c6', 'land').empty?},
+        ["c5 result: #{note_reply.to_json}", "m1 digest: #{review.lines.grep(/看 diff/).first.to_s.strip[0, 160]}",
+         "m1 accept: #{m1_accept.to_json}", "c6 result: #{cmd_reply.to_json}", "c6 journal verify: #{cmd_row.to_json}",
+         "c6 merge: #{merge.to_json}", "c6 land: #{c6_land.to_json}"])
 
   puts 'PASS all points match FIXED'
 ensure
