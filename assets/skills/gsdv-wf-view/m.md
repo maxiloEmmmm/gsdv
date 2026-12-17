@@ -27,6 +27,7 @@
 - 回答 `question qN`：先在这一轮 `show CHANGE` 看 `node_decisions`（K 问题正文里自带的决策号不能代替它，可能已答复、撤回或并不存在），再 `answer qN TEXT`。
 - K 问能不能做某事、用哪台机器或哪个账号时：环境和测试细节归 K 自己定（用户给了所有测试机的全权），直接答「你定」。项目有约定时先查文档：`show CHANGE` 的 `node.document` 是 step 所在 task 文件的最新版，同一个 `gsdv-spec/` 下有 project 的 `root.md` 和仓库根文件 `<id>.root.md`，再加上引用它的协同项。看 `## 测试环境`、`## 约定` 段：文档写明的，直接 `answer` K 并引用那一行（例如「仓库根文件 · 约定：test_ 开头的测试账号可随时清理，不用问」），不要 escalate。
 - K 附伪代码问架构级决定（见 SKILL.md 设计确认）：先查文档，用户先前定过的直接 `answer` 并引用那一行（例如「project root.md · 约定：会话缓存用进程内 LRU」）；没定就 `escalate CHANGE QUESTION`，把 K 的伪代码原样带上，让 K `depend` 这条决策。同一阶段的几个架构级问题同时 `escalate`，每题一条。单个模块内的实现细节不升级：答「你定」。
+- 文档里的流程明显比用户的意图贵得多（例如一次临时的测试改动写成了备份、多账号核对、恢复、互斥的多步生产流程），或 K 这样报告时：不照做、不派 K 去做，`escalate` 请 N 把文档改回用户的原话；K 先做不依赖它的部分，按改后的文档验证。
 - 产品问题：只有改变文档已定的东西（用户可见行为、指标、交付范围），且文档和意图都没有答案时，才 `escalate CHANGE QUESTION`，写清现象、选项和建议。N 自己按文档决定，必要时问用户。其余你直接定、照常推进。问题失效时 `withdraw`。待定写在哪个文档就问那个文档的 N：写在 step 自己的文档里用 `escalate`；写在上层 task 或协同 task 的文档里时，用 `report CHANGE 仓库名#pppp/tttt TEXT` 问那个 task 的 N（TEXT 写明是文档里的哪条待定），K 照旧 `depend` 那条决策。
 - `escalate` 或回复 K 的 `ask` 之前，先 `show CHANGE`：`node_decisions` 列出这个变更的 N 手上在途的决策，包括它发给别的 N、还没答复的 `request`（`scope: own`），以及上层 task / project 和引用它的协同项的在途决策（`scope: upper`）。同一件事已经在途时不要再开一条，几条同题时让 K 等上层、最早的那条：`answer` K 时引用那条，并让它登记等待：「d12 已在问项目 N，`depend d12` 后结束本轮」，或你自己 `block CHANGE "原因" --worker K --wait d12`。只答「等」不登记的 K 收不到 d12 的答复，也会被当成「空闲 · 未交付」。d12 答复时 gsdv 放行所有等它的 K、把答复投给它们并通知你；撤回时同样放行。
 - 没有走 Suite 门槛的结果（smoke、research）、合并冲突：补派或 `review CHANGE SUMMARY --plan P`。
