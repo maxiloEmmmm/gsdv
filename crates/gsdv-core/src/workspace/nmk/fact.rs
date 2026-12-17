@@ -28,6 +28,13 @@ impl WorkspaceRuntime {
         scope: &str,
     ) -> Result<NmkRequirement, String> {
         if actor == WORKSPACE_N {
+            // The workspace N has no node to count levels from: it names one.
+            if matches!(scope, "task" | "project" | "repo") {
+                return Err(
+                    "工作区 N 的 fact 要写 --scope 节点（仓库名 | 仓库名#pppp | 仓库名#pppp/tttt）"
+                        .into(),
+                );
+            }
             let node = self.nmk_spec_target(index, scope)?;
             if node.kind == Kind::Step {
                 return Err(format!(
