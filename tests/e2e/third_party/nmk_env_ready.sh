@@ -25,6 +25,10 @@
 #           no failure.
 # dead      k2 `env use lab3`: the probe never comes up; after the bound one failure (marked
 #           unready) goes to k2, who registered lab3, and a stall line names lab3 at once.
+# fix       k1 registers lab4 with a probe that can never succeed: `env use lab4` says the probe
+#           fails now (probe_failing); k1 fixes it with `env set` while gsdv waits for readiness:
+#           the running deploy is superseded and redone with the new probe, k1 is released, no
+#           failure (nobody waits out the readiness bound for a wrong probe).
 # provider  three turns of k3 in a row fail with "Concurrency limit exceeded": gsdv keeps
 #           re-delivering; while it backs off after the third, a stall line names k3's provider;
 #           once gsdv re-delivers the stall line goes.
@@ -54,6 +58,7 @@ FIXED = {
   cold: {waiting: true, probed_503: true, deployed: true, released_after_boot: true, failed: false,
          k1_told: true},
   dead: {waiting: true, failed: true, unready: true, count: 1, k2_told: true, stall: true},
+  fix: {hint: true, superseded: true, deployed: true, failed: false, k1_told: true},
   provider: {retries: 3, stall: true, cleared: true},
 }.freeze
 
@@ -303,7 +308,7 @@ begin
   @binary = File.join(@root, 'gsdv')
   bin = File.join(@root, 'bin')
   FileUtils.mkdir_p([@workspace, @log, File.dirname(@store), @home, bin], mode: 0o700)
-  %w[lab1 lab2 lab3].each { |lab| FileUtils.mkdir_p(File.join(@root, lab)) }
+  %w[lab1 lab2 lab3 lab4].each { |lab| FileUtils.mkdir_p(File.join(@root, lab)) }
   abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
@@ -341,7 +346,7 @@ begin
   git(@svc, 'add', '-A')
   git(@svc, 'commit', '-q', '-m', 'fixture')
   main = git(@svc, 'rev-parse', 'HEAD')
-  %w[lab1 lab2 lab3].each { |lab| File.write(File.join(@root, lab, 'svc.rev'), "#{main}\n") }
+  %w[lab1 lab2 lab3 lab4].each { |lab| File.write(File.join(@root, lab, 'svc.rev'), "#{main}\n") }
 
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
@@ -461,6 +466,23 @@ begin
                 count: failed&.dig('count'), k2_told: told.to_s.include?('没有就绪'), stall: !stall.nil?},
         ["k2 env use lab3: #{use2.to_json}", "journal: #{failed.to_json}",
          "k2: #{told.to_s.lines.first(2).join.strip}", "stall: #{stall&.dig('stalls').to_json}"])
+
+  # fix: a wrong probe on lab4, fixed while gsdv waits for it.
+  cli(k['k1'], 'env', 'set', 'lab4', 'svc', '--deploy', "sh #{deploy_script('lab4', 0)} {rev}",
+      '--probe', "cat #{File.join(@root, 'lab4', 'no-such.rev')}")
+  k1_before = digests('k1').size
+  rows = journal.size
+  use4 = cli(k['k1'], 'env', 'use', 'lab4')
+  until_true('lab4 deploy did not run', 20) { File.exist?(File.join(@root, 'lab4', 'deploys.log')) }
+  fixed = cli(k['k1'], 'env', 'set', 'lab4', 'svc', '--probe', probe_script('lab4'))
+  outcome = maybe(40) do
+    journal.drop(rows).find { |r| r['ev'] == 'env' && r['machine'] == 'lab4' && %w[deployed failed].include?(r['op']) }
+  end
+  superseded = journal.drop(rows).find { |r| r['ev'] == 'env' && r['machine'] == 'lab4' && r['op'] == 'superseded' }
+  told = received('k1', 'lab4 已部署', 10, from: k1_before)
+  judge(:fix, {hint: use4['probe_failing'].to_s.include?('env set lab4'), superseded: !superseded.nil?,
+               deployed: outcome&.dig('op') == 'deployed', failed: outcome&.dig('op') == 'failed', k1_told: !told.nil?},
+        ["k1 env use lab4: #{use4.to_json}", "env set (fix): #{fixed.to_json}", "journal: #{outcome.to_json}"])
 
   # provider: three failed turns of k3 in a row, then one that works.
   rows = journal.size

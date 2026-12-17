@@ -10,6 +10,8 @@ use crate::{nmk_git, nmk_procs, nmk_trunk};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Default time one deploy command may run, e.g. an upload and a slow first start.
@@ -46,6 +48,9 @@ pub struct DeployJob {
     pub vars: BTreeMap<String, String>,
     /// (agent, what its candidate needs) of every use of the machine on this repository.
     pub checks: Vec<(String, Need)>,
+    /// Set when the components' commands were registered again: the deploy stops at its next
+    /// step (before a deploy command, between readiness probes) so the new commands run.
+    pub superseded: Arc<AtomicBool>,
 }
 
 /// What a deploy came to.
@@ -64,6 +69,8 @@ pub enum DeployOutcome {
     },
     /// The asking K's branch does not merge into the target branch by itself.
     Conflict(Vec<String>),
+    /// The components' commands were registered again while it ran: deploy with the new ones.
+    Superseded,
     /// A deploy command or probe failed (or gsdv could not prepare the build): which component
     /// (None for the build itself) and what it said.
     Failed {
@@ -154,9 +161,15 @@ async fn checkout(job: &DeployJob, base: &Path, rev: &str) -> Result<PathBuf> {
 
 /// Probe a just-deployed component until it reports the build `rev` (clean), with a doubling
 /// pause, for at most [`READY_TIMEOUT`]; the error names the bound and the last thing the probe
-/// said. Example: a service answering 503 for 90 s, then printing rev -> Ok after ~90 s; still
-/// 503 after 10 min -> Err("部署命令成功了，但 600 秒内探测没有报出 9eba316c：探测命令失败（…）：503").
-async fn ready(repo: &Path, probe: &str, rev: &str) -> Result<NmkFingerprint, String> {
+/// said; Ok(None) once `superseded` is set. Example: a service answering 503 for 90 s, then
+/// printing rev -> Ok(Some) after ~90 s; still 503 after 10 min -> Err("部署命令成功了，但 600
+/// 秒内探测没有报出 9eba316c：探测命令失败（…）：503").
+async fn ready(
+    repo: &Path,
+    probe: &str,
+    rev: &str,
+    superseded: &AtomicBool,
+) -> Result<Option<NmkFingerprint>, String> {
     let bound = std::env::var("GSDV_NMK_READY_TIMEOUT_SECS")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -165,8 +178,11 @@ async fn ready(repo: &Path, probe: &str, rev: &str) -> Result<NmkFingerprint, St
     let deadline = tokio::time::Instant::now() + bound;
     let mut pause = READY_PAUSE;
     loop {
+        if superseded.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let last = match crate::nmk_env::look(repo, probe).await {
-            Ok(print) if print.commit == rev && !print.dirty => return Ok(print),
+            Ok(print) if print.commit == rev && !print.dirty => return Ok(Some(print)),
             Ok(print) => format!(
                 "探测看到的是 {}{}",
                 crate::nmk_env::short(&print.commit),
@@ -213,6 +229,9 @@ pub async fn run(job: &DeployJob) -> DeployOutcome {
     let marker = nmk_procs::marker(&job.workspace, "deploy", rand::random());
     let mut seen = Vec::new();
     for (component, deploy, probe) in &job.components {
+        if job.superseded.load(Ordering::Relaxed) {
+            return DeployOutcome::Superseded;
+        }
         let command = deploy.replace("{rev}", &rev);
         let log = base
             .join("deploys")
@@ -231,8 +250,9 @@ pub async fn run(job: &DeployJob) -> DeployOutcome {
             Ok(Some(detail)) => return failed(Some(component), format!("`{command}` {detail}")),
             Err(error) => return failed(Some(component), format!("{error:#}")),
         }
-        match ready(&job.repo, probe, &rev).await {
-            Ok(print) => seen.push((component.clone(), print)),
+        match ready(&job.repo, probe, &rev, &job.superseded).await {
+            Ok(Some(print)) => seen.push((component.clone(), print)),
+            Ok(None) => return DeployOutcome::Superseded,
             Err(error) => {
                 return DeployOutcome::Failed {
                     component: Some(component.clone()),
