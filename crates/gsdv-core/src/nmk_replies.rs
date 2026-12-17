@@ -194,8 +194,8 @@ pub fn question_line(language: AppLanguage, decision: &NmkDecision) -> KindText 
 }
 
 /// N `n`'s questions for the user as the right panel shows them, oldest first: each its
-/// question as a heading, its choices with the pick, then its detail Markdown as written;
-/// empty when it has none. Example: (Chinese, d7 with detail "```rust\nfn save()…```") ->
+/// question as a heading, its choices with the pick (plain text, escaped), then its detail
+/// Markdown as written; empty when it has none. Example: (Chinese, d7 with detail "```rust\nfn save()…```") ->
 /// "## 导出要不要 Excel？\n\n选项：只要 CSV / CSV 和 Excel（推荐：只要 CSV）\n\n```rust\n…".
 pub fn questions_markdown(language: AppLanguage, state: &NmkState, n: &str) -> String {
     let mut asked: Vec<(&str, &NmkDecision)> = questions(state)
@@ -205,13 +205,15 @@ pub fn questions_markdown(language: AppLanguage, state: &NmkState, n: &str) -> S
     asked.sort_by_key(|(id, _)| crate::nmk_scheduler::serial(id));
     let mut text = String::new();
     for (_, decision) in asked {
-        text.push_str(&format!("## {}\n\n", decision.question));
+        text.push_str(&format!("## {}\n\n", plain_markdown(&decision.question)));
         let recommend = decision.recommend.as_ref().map(|choice| {
+            let choice = plain_markdown(choice);
             crate::i18n::text_with_arg(language, "(recommended: {choice})", "{choice}", choice)
         });
         if !decision.options.is_empty() {
             let options = crate::i18n::text(language, "Options");
-            text.push_str(&format!("{options}：{}", decision.options.join(" / ")));
+            let choices: Vec<String> = decision.options.iter().map(|o| plain_markdown(o)).collect();
+            text.push_str(&format!("{options}：{}", choices.join(" / ")));
             text.push_str(recommend.as_deref().unwrap_or_default());
             text.push_str("\n\n");
         } else if let Some(recommend) = &recommend {
@@ -223,6 +225,20 @@ pub fn questions_markdown(language: AppLanguage, state: &NmkState, n: &str) -> S
         }
     }
     text
+}
+
+/// Plain text made literal in Markdown: every ASCII punctuation character backslash-escaped
+/// (CommonMark allows it for all of them). Example: `JSON（~/.todo.json）` ->
+/// `JSON（\~\/\.todo\.json）`, whose `~` no longer starts a strikethrough.
+fn plain_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A user question's hover line: ID, the question, its choices and pick, how long it has waited

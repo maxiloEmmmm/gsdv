@@ -15,8 +15,8 @@
 # line         at 139x69 and 100x30: the question is one row 「问题 [详情] Store tasks…」
 #              under the title row 「Storage」, the row below does not continue it.
 # panel        at both sizes, clicking that row opens the right panel 「● 问题 · Storage」 with
-#              the question, 「选项：JSON file / SQLite（推荐：SQLite）」 and the code block
-#              rendered (its line `db.exec(…)` shows, the ``` fences do not, the code line has the
+#              the question, 「选项：JSON ~/.todo.json / SQLite ~/.todo.db（推荐：SQLite ~/.todo.db）」
+#              (each ~ literal, no strikethrough) and the code block rendered (its line `db.exec(…)` shows, the ``` fences do not, the code line has the
 #              code ink, not the prose ink).
 # answer       the N answers: the K's hold is released (journal `auto_continue`), the K's note
 #              carries the answer, the question leaves the list and the open panel follows the
@@ -277,7 +277,7 @@ begin
   oversize = nmk(n, 'ask-user', 'Oversize detail?', '--detail-file', big)
   fail("a missing detail file was accepted: #{missing}") if missing[0] || !missing[1].include?('--detail-file')
   fail("an oversize detail file was accepted: #{oversize}") if oversize[0] || !oversize[1].include?('exceeds 32 KiB')
-  asked = cli(n, 'ask-user', QUESTION, '--option', 'JSON file', '--option', 'SQLite', '--recommend', 'SQLite',
+  asked = cli(n, 'ask-user', QUESTION, '--option', 'JSON ~/.todo.json', '--option', 'SQLite ~/.todo.db', '--recommend', 'SQLite ~/.todo.db',
               '--detail-file', detail_file)
   d = asked.fetch('decision_id')
   saved = until_true('the question is not saved') { registry.dig('decisions', d) }
@@ -331,7 +331,7 @@ begin
     # The panel's column, its wrapped rows joined, spaces dropped (a wrap point eats one).
     column_text = panel.lines.select { |l| l.include?('│') }.map { |l| l.split('│').last.to_s.strip }.join.gsub(/\s/, '')
     fail("#{size}: the panel lacks the question") unless column_text.include?(QUESTION.gsub(/\s/, ''))
-    fail("#{size}: the panel lacks the options and the pick") unless column_text.include?('选项：JSONfile/SQLite（推荐：SQLite）')
+    fail("#{size}: the panel lacks the options and the pick") unless column_text.include?('选项：JSON~/.todo.json/SQLite~/.todo.db（推荐：SQLite~/.todo.db）')
     raw = screen(@pane, '-e').lines
     code_row = raw.find { |l| l.gsub(/\e\[[0-9;:]*m/, '').include?('db.exec(') }
     prose_row = raw.find { |l| l.gsub(/\e\[[0-9;:]*m/, '').include?('plan for the task store') }
