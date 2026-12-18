@@ -10,7 +10,6 @@ use crate::nmk_block::BlockedAction;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{NmkRequirement, NmkTaskKind};
-use crate::nmk_scheduler::Pick;
 use crate::nmk_socket::Reply;
 use serde_json::{Value, json};
 
@@ -168,11 +167,11 @@ impl WorkspaceRuntime {
     }
 
     /// Hand a routed change to its M as a submit: smoke and research go straight to a K (gsdv
-    /// picks it), development reaches the M with the K portrait. The submit says the current
+    /// picks it), development reaches the M, which writes the assignment. The submit says the current
     /// plan and carries the amendments made while it was held, so the M starts from the latest
     /// document. `from` names who submitted, e.g. "n-…-a1b2c3".
     /// Example: c7 development plan 0 from the step N -> m2 gets "submit c7 development plan 0
-    /// from n-…; intent=dark-mode; …" with the portrait; c8 released on plan 1 -> "submit c8 …
+    /// from n-…; intent=dark-mode; …"; c8 released on plan 1 -> "submit c8 …
     /// plan 1 …\nAmendments while it waited for its intent:\n- …".
     pub(super) fn nmk_deliver_submit(
         &mut self,
@@ -204,39 +203,25 @@ impl WorkspaceRuntime {
             }
         }
         if kind != NmkTaskKind::Development {
-            // Smoke and research have one obvious owner; dispatch without an M turn.
-            let worker = match crate::nmk_scheduler::pick_worker(state, &manager, change_id) {
-                Pick::Existing(worker) => worker,
-                Pick::New => self.slots[index].data.nmk.create_worker(&manager, "")?,
-            };
+            // Smoke and research need no assignment text of M's; gsdv dispatches them at once,
+            // to the K its rule picks (or the dispatch waits for one).
             let instructions = format!("{text}\nRequirement: {path} ({document}).");
-            let mut response = self.nmk_assign(
-                index,
-                &manager,
-                change_id,
-                &worker,
-                instructions,
-                Some(plan),
-                &manager,
-            )?;
+            let mut response = self.nmk_dispatch(index, &manager, change_id, instructions, plan)?;
             response["source_n"] = json!(source_n);
             response["manager"] = json!(manager);
             response["intent"] = json!(intent);
             return Ok(response);
         }
         let hint = repo.and_then(|repo| self.nmk_dirty_hint(index, &repo));
-        // M picks the K for development; the submit reaches it together with the portrait.
+        // M writes the assignment; gsdv picks the K when it dispatches.
         let submit = format!(
-            "submit {change_id} {kind} plan {plan} from {from}; intent={intent}; node={path}; document={document}\n{text}\nDispatch it with `gsdv nmk dispatch {change_id} TEXT --plan {plan} --to K` or `--new`."
+            "submit {change_id} {kind} plan {plan} from {from}; intent={intent}; node={path}; document={document}\n{text}\nDispatch it with `gsdv nmk dispatch {change_id} TEXT --plan {plan}`; gsdv picks the K."
         );
-        self.nmk_profile_request(
+        self.nmk_notify(
             index,
-            change_id,
-            super::profile::ProfileFor::Submit {
-                manager: manager.clone(),
-                plan,
-                text: submit,
-            },
+            &manager,
+            None,
+            MailEntry::new(Some((change_id, plan)), submit),
         );
         let mut reply = json!({"change_id": change_id, "manager": manager, "intent": intent,
             "source_n": source_n});

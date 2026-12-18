@@ -29,7 +29,6 @@ mod nodes;
 mod plan_spec;
 mod prepare;
 mod probe;
-mod profile;
 mod progress_stamp;
 mod queue;
 mod remote;
@@ -38,6 +37,7 @@ mod result;
 mod route;
 mod said;
 mod scaffold;
+mod schedule;
 mod spec;
 mod spec_agent;
 mod stall;
@@ -203,14 +203,6 @@ pub enum RuntimeEvent {
     ),
     /// Shared checkout audit of one N turn completed.
     Audited(PathBuf, String, crate::nmk_audit::Findings),
-    /// A K portrait finished in the background (change, who asked, time taken, result).
-    Profiled(
-        PathBuf,
-        String,
-        profile::ProfileFor,
-        Duration,
-        profile::ProfileDone,
-    ),
     /// Startup work of a workspace progressed (None: it is over).
     Startup(PathBuf, Option<crate::nmk_startup::StartupTask>),
     /// Apply a workspace agent command in the drain and return the result to its Unix caller.
@@ -292,6 +284,8 @@ pub struct WorkspaceRuntime {
     nmk_awake: tokio::sync::watch::Sender<bool>,
     /// Plain agents' prompt lines and `ok` turns for `gsdv spec` writes (2.11).
     spec_agents: spec_agent::SpecAgents,
+    /// `ledger_rev` at the last scheduling pass: a pass runs when the ledger moved or on a tick.
+    schedule_rev: u64,
 }
 impl WorkspaceRuntime {
     /// Bind workspaces and agent jobs to the frontend's existing event queue at startup.
@@ -304,7 +298,6 @@ impl WorkspaceRuntime {
         present: Arc<dyn Fn(Presentation) + Send + Sync>,
     ) -> Self {
         let nmk_defaults = crate::data::load_nmk_defaults();
-        crate::nmk_run_slots::set_limit(nmk_defaults.suite_concurrency);
         Self {
             slots: workspaces.into_iter().map(WorkspaceSlot::new).collect(),
             agent_launch,
@@ -324,6 +317,7 @@ impl WorkspaceRuntime {
             nmk_tick_watch: tokio::sync::watch::channel(Default::default()).0,
             nmk_awake: tokio::sync::watch::channel(false).0,
             spec_agents: Default::default(),
+            schedule_rev: u64::MAX,
         }
     }
     /// Rail position of an open workspace. Example: id of the second entry -> `Some(1)`.
@@ -374,6 +368,7 @@ impl WorkspaceRuntime {
     /// Apply an event from the application's drain, whatever view the workspace shows.
     /// Example: `SocketReady` -> every engaged workspace resumes.
     pub fn handle(&mut self, event: RuntimeEvent) {
+        let tick = matches!(event, RuntimeEvent::Tick(_));
         match event {
             RuntimeEvent::ModeChecked(path, generation, result) => {
                 self.finish_nmk_entry(&path, generation, result)
@@ -465,12 +460,17 @@ impl WorkspaceRuntime {
             RuntimeEvent::SpecPrompt(path, agent, time, prompt) => {
                 self.spec_agent_prompt(&path, &agent, time, &prompt)
             }
-            RuntimeEvent::Profiled(path, change, purpose, took, result) => {
-                self.nmk_profiled(&path, &change, purpose, took, result)
-            }
             RuntimeEvent::Startup(path, task) => self.nmk_startup_progress(&path, task),
             RuntimeEvent::Request(request, reply) => {
                 self.reply_to_nmk_request(request, reply);
+            }
+        }
+        // A ledger change may free a K or change who waits on whom (a tick catches what time
+        // and turn ends free): waiting dispatches go to Ks.
+        if tick || self.schedule_rev != self.ledger_rev {
+            self.schedule_rev = self.ledger_rev;
+            for index in 0..self.slots.len() {
+                self.nmk_schedule(index);
             }
         }
         // Any event may start or end a turn, queue a K or change its work: regroup the K lists.

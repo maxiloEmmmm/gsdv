@@ -90,7 +90,7 @@ digest 里的事件都是你的，不是用户的。按文档和意图逐项处�
 "${GSDV_BIN:-gsdv}" nmk submit smoke '按验收操作走一遍'                   # 任何 N
 ```
 
-- 一条意图线一个 M，由 gsdv 从文档的 `意图：` 定（回复的 `manager`、`intent`）。smoke 和 research 由 gsdv 直接派给 K；development 由这条线的 M 派给一个 K。
+- 一条意图线一个 M，由 gsdv 从文档的 `意图：` 定（回复的 `manager`、`intent`）。smoke 和 research 由 gsdv 直接派给 K；development 由这条线的 M 写派工，gsdv 选 K。
 - 回复里 `manager` 是 null、带 `held` 时，变更在等意图（见上「没有意图」）；锚点的 N 可能就是你。
 - 收到 `开工：提交开发`（task N 的 `start-steps` 或树上的开始）时，读规格后直接提交。
 - 用户要求开始全部时，task N 执行 `start-steps`（协同 task 连同各部分用 `start-steps --parts`），按返回汇报哪些已排队、哪些已在进行、哪些失败。

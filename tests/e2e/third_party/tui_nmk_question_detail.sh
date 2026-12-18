@@ -255,7 +255,7 @@ begin
   n = agent_ending('stor01')
   change = cli(n, 'submit', 'development', 'Persist the task list').fetch('change_id')
   m1 = identity('m1')
-  k = cli(m1, 'dispatch', change, "implement #{change}", '--plan', '0', '--new').fetch('worker_id')
+  k = cli(m1, 'dispatch', change, "implement #{change}", '--plan', '0').fetch('worker_id')
   received(k, "assignment #{change} plan 0")
   kscope = identity(k)
 

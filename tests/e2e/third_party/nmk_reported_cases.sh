@@ -459,7 +459,7 @@ begin
   end
   fail("change IDs #{changes}") unless changes == %w[c1 c2 c3 c4 c5 c6]
   m1 = identity('m1')
-  workers = changes.to_h { |change| [change, cli(m1, 'dispatch', change, "实现 #{change}", '--plan', '0', '--new').fetch('worker_id')] }
+  workers = changes.to_h { |change| [change, cli(m1, 'dispatch', change, "实现 #{change}", '--plan', '0').fetch('worker_id')] }
   fail("workers #{workers}") unless workers == changes.each_with_index.to_h { |c, i| [c, "k#{i + 1}"] }
   k = {}
   workers.each do |change, id|

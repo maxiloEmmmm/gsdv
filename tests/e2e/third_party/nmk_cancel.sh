@@ -3,15 +3,15 @@
 # 隔离 HOME / GSDV_STORE_PATH 与桩 provider（nmk_provider.rb）下逐行论证。
 #
 # 夹具：仓库 demo-ui（main），task「功能」七个 step，各由自己的 N 在用户开启的一轮里提交：
-# 甲 c1（k1 在做；M 问甲 N 的 d1；M 在 c1 上 `block --user`，转成给甲 N 的问题 dU）、乙 c2（排在 k1 队列里 c1 之后）、
-# 丙 c3（k2 独做，树里有未提交改动）、丁 c4（k3 独做，树目录与分支被人手动删掉）、戊 c5（k4 排队等 worktree 名额，
-# 上限 3）、己 c6（没派工：M 自己的工作 `block --wait c1`；M 问己 N 的 d2，己 N `depend c1 --decision d2`）、
+# 甲 c1（k1 在做；M 问甲 N 的 d1；M 在 c1 上 `block --user`，转成给甲 N 的问题 dU）、乙 c2（派工等 K：worktree
+# 上限 3 已满、没有空闲 K）、丙 c3（k2 独做，树里有未提交改动）、丁 c4（k3 独做，树目录与分支被人手动删掉）、
+# 戊 c5（派工同样等 K）、己 c6（没派工：M 自己的工作 `block --wait c1`；M 问己 N 的 d2，己 N `depend c1 --decision d2`）、
 # 庚 c7（重启后用户没来的 N 取消，立即生效）。
 #
 # 每一行打印 OBSERVED 与证据，再和 EXPECT 表比较（PASS rN）：
 # r0  （NMK_CANCEL_BASELINE=1，旧二进制）没有取消的办法：cancel 命令不认识；c1 照旧开放、k1 仍在做它。
-# r1  戊 N 取消 c5：k4 离开 worktree 排队、没有活动派工；之后 c3 让出名额时 k4 也不拿树。
-# r2  甲 N 取消 c1（k1 正在做，c2 在它队列里）：k1 收到「c1 已取消：…，停止这项工作」，随即拿到 c2 的派工，
+# r1  戊 N 取消 c5：等 K 的派工作废（dispatch_dropped）；之后 c3 让出名额时也没有 K 拿到 c5。
+# r2  甲 N 取消 c1（k1 正在做，c2 等 K）：k1 收到「c1 已取消：…，停止这项工作」，随即拿到 c2 的派工，
 #     树切到 c2 的分支，k1 进程没被结束；c1 的阻塞项不见，d1 与转给用户的 dU 都撤回（原因「c1 已取消」），
 #     甲 N 不在回复列表、信箱为空；M 收到一条 [NMK cancel]。
 # r3  等 c1 的东西按已完成放行：M 在 c6 上的等待被放行（通知带「c1 已取消：…」）；己 N 的 d2 回到它的信箱，
@@ -21,7 +21,7 @@
 # r5  丁 N 取消 c4，而 k3 的树目录与 c4 的分支已被人手动删掉：照样成功，没有 worktree_failed，台账不再有 k3 的树。
 # r7  拒绝：非来源 N、K、M 取消别人的变更；重复取消；已合入的变更（c2 交付、自动验收合入后）。
 # r8  重启后用户没来的庚 N 在 gsdv 启动的一轮里取消 c7：立即生效（cancelled by 庚 N），台账没有草稿。
-# r9  重启：c1 c3 c4 c5 c7 仍是 cancelled；k2 k3 k4 没被接续、没收到任何派工；M 的恢复摘要不列它们。
+# r9  重启：c1 c3 c4 c5 c7 仍是 cancelled；k2 k3 没被接续、没收到任何派工；M 的恢复摘要不列它们。
 # NMK_CANCEL_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_cancel.sh [gsdv 二进制]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -42,7 +42,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 # 每一行的期望。键是该行观察到的事实。示例：EXPECT[:r2][:k1_next] -> 'c2'。
 EXPECT = {
   r0: {refused: true, c1_open: true, k1_active: 'c1'},
-  r1: {queued_before: true, k4_active: nil, k4_queued: [], no_tree_later: true, cancelled: true},
+  r1: {queued_before: true, dropped: true, no_k_later: true, cancelled: true},
   r2: {k1_told: true, k1_next: 'c2', tree_on_c2: true, k1_same_process: true, user_hold_gone: true,
        d1_withdrawn: 'c1 已取消', user_question_withdrawn: 'c1 已取消', in_reply_list: false, inbox: [], m_note: true,
        m_open_lacks: true, m_cancelled_has: true, branch_kept: true},
@@ -340,7 +340,7 @@ begin
     n1 = agent_ending('alph01').fetch('GSDV_AGENT_ID')
     submit_in_turn('alph01', '甲', '甲的实现')
     m1 = identity('m1')
-    k1 = cli(m1, 'dispatch', 'c1', '实现 c1', '--plan', '0', '--new').fetch('worker_id')
+    k1 = cli(m1, 'dispatch', 'c1', '实现 c1', '--plan', '0').fetch('worker_id')
     received(k1, 'assignment c1 plan 0')
     present('甲', n1)
     ok, out = nmk(identity(n1), 'cancel', 'c1', '用户不要了')
@@ -366,19 +366,19 @@ begin
   # 重启：之后没人打开的 N 都不在运行（用户也都不在场）。
   restart
   m1 = identity('m1')
-  k1 = cli(m1, 'dispatch', 'c1', '实现 c1', '--plan', '0', '--new').fetch('worker_id')
+  k1 = cli(m1, 'dispatch', 'c1', '实现 c1', '--plan', '0').fetch('worker_id')
   received(k1, 'assignment c1 plan 0')
-  queued = cli(m1, 'dispatch', 'c2', '实现 c2', '--plan', '0', '--to', k1)
-  fail("c2 not queued behind c1: #{queued}") unless queued['queued_behind'] == 'c1'
-  k2 = cli(m1, 'dispatch', 'c3', '实现 c3', '--plan', '0', '--new').fetch('worker_id')
+  k2 = cli(m1, 'dispatch', 'c3', '实现 c3', '--plan', '0').fetch('worker_id')
   received(k2, 'assignment c3 plan 0')
-  k3 = cli(m1, 'dispatch', 'c4', '实现 c4', '--plan', '0', '--new').fetch('worker_id')
+  k3 = cli(m1, 'dispatch', 'c4', '实现 c4', '--plan', '0').fetch('worker_id')
   received(k3, 'assignment c4 plan 0')
   until_true('three trees') { %w[c1 c3 c4].all? { |c| registry['worktrees'].to_h.values.any? { |t| t['change'] == c } } }
-  k4 = cli(m1, 'dispatch', 'c5', '实现 c5', '--plan', '0', '--new').fetch('worker_id')
-  queued_row = until_true("#{k4} did not queue for a worktree") do
-    journal.find { |row| row['ev'] == 'worktree_queued' && row['agent'] == k4 }
-  end
+  # The cap is reached and no K is free: c2 and c5 wait for a K (gsdv holds the dispatch).
+  queued = cli(m1, 'dispatch', 'c2', '实现 c2', '--plan', '0')
+  fail("c2 not waiting for a K: #{queued}") unless queued['queued'] && queued['worker_id'].nil?
+  queued5 = cli(m1, 'dispatch', 'c5', '实现 c5', '--plan', '0')
+  queued_row = queued5['worker_id'].nil? && journal.find { |row| row['ev'] == 'dispatch_queued' && row['change'] == 'c5' }
+  k4 = 'k4'
   kid = {k1 => identity(k1), k2 => identity(k2), k3 => identity(k3)}
 
   # 甲 c1 周围的东西：M 问甲 N 的 d1、M 在 c1 上的 --user 阻塞（转给甲 N 的问题 dU）。
@@ -405,8 +405,7 @@ begin
   present('戊', n5)
   reply5 = cli(identity(n5), 'cancel', 'c5', '戊不做了')
   shown = cli(m1, 'show')
-  facts1 = {queued_before: !queued_row.nil?, k4_active: shown.dig('workers', k4, 'active'),
-            k4_queued: shown.dig('workers', k4, 'queued'), cancelled: reply5.dig('cancelled', 'reason') == '戊不做了'}
+  facts1 = {queued_before: !!queued_row, cancelled: reply5.dig('cancelled', 'reason') == '戊不做了'}
 
   # r2 / r3. 甲 N 取消 c1。
   present('甲', n1)
@@ -459,10 +458,11 @@ begin
               inbox: cli(identity(n3), 'show').fetch('inbox'), k2_free: shown.dig('workers', k2, 'free')},
         ["reply: #{reply3.slice('workers', 'released').to_json}", "mail row: #{told.to_json[0, 200]}",
          "#{branch3}: #{wip} #{files}"])
-  # r1 的后半：k2 让出名额后 k4 也不拿树（它已不在排队）。
+  # r1 的后半：c5 等 K 的派工已作废，k2 让出名额后也没有 K 拿到 c5。
   sleep 2
-  facts1[:no_tree_later] = registry.dig('worktrees', k4).nil? &&
-                           journal.none? { |row| row['ev'] == 'worktree_prepare' && row['agent'] == k4 }
+  facts1[:dropped] = registry.dig('changes', 'c5', 'queued').nil? &&
+                     journal.any? { |row| row['ev'] == 'dispatch_dropped' && row['change'] == 'c5' }
+  facts1[:no_k_later] = registry.dig('changes', 'c5', 'workers').to_a.empty? && registry.dig('workers', k4).nil?
   judge(:r1, facts1, ["reply: #{reply5.slice('change_id', 'cancelled', 'workers').to_json}", "queued row: #{queued_row.to_json}"])
 
   # r5. 丁 N 取消 c4：k3 的树目录与分支都已不在。
@@ -507,7 +507,7 @@ begin
               no_drafts: registry['drafts'].nil?},
         ["reply: #{ran['out'].to_s.strip[0, 300]}"])
 
-  # r9. 再重启：取消的仍是取消，k2 k3 k4 不接续、不收派工；M 的恢复摘要不列它们。
+  # r9. 再重启：取消的仍是取消，k2 k3 不接续（k4 从未有过）、不收派工；M 的恢复摘要不列它们。
   seen = {k2 => digests(k2).size, k3 => digests(k3).size, k4 => digests(k4).size}
   rows = journal.size
   m_seen = digests('m1').size

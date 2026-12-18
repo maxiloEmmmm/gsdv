@@ -50,6 +50,12 @@ pub enum NmkEvent {
     WorktreeReady,
     /// A K waits for a worktree slot.
     WorktreeQueued,
+    /// M's dispatch waits for a K: every K of its M busy, the worktree cap reached.
+    DispatchQueued,
+    /// A waiting dispatch was dropped: its change was amended, cancelled or accepted meanwhile.
+    DispatchDropped,
+    /// A change others wait on moved off a busy K's queue to a free or new K.
+    BlockerMoved,
     /// A K worktree and TMPDIR were deleted.
     WorktreeRemoved,
     /// Preparing a K worktree failed, or (with "kept": true) its removal kept the folder because
@@ -151,8 +157,6 @@ pub enum NmkEvent {
     ProviderFailed,
     /// The provider's record was read for a plain agent's `ok` (O-22 / O-24).
     TurnCheck,
-    /// A K portrait for a development change was built (change, ms, rows).
-    Profile,
     /// An N's `spec` command committed a requirement change to the trunk.
     Spec,
     /// That `spec` change altered a ticked step's cases and unticked it.
@@ -215,6 +219,9 @@ impl NmkEvent {
             Self::WorktreePrepare => "worktree_prepare",
             Self::WorktreeReady => "worktree_ready",
             Self::WorktreeQueued => "worktree_queued",
+            Self::DispatchQueued => "dispatch_queued",
+            Self::DispatchDropped => "dispatch_dropped",
+            Self::BlockerMoved => "blocker_moved",
             Self::WorktreeRemoved => "worktree_removed",
             Self::WorktreeFailed => "worktree_failed",
             Self::WorktreeGone => "worktree_gone",
@@ -254,7 +261,6 @@ impl NmkEvent {
             Self::ProviderRetry => "provider_retry",
             Self::ProviderFailed => "provider_failed",
             Self::TurnCheck => "turn_check",
-            Self::Profile => "profile",
             Self::Spec => "spec",
             Self::SpecUntick => "spec_untick",
             Self::Handoff => "handoff",

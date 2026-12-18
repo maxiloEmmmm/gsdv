@@ -373,7 +373,7 @@ begin
   fail("change IDs #{changes}") unless changes == %w[c1 c2 c3 c4 c5 c6]
   m1 = identity('m1')
   changes.each_with_index do |change, i|
-    worker = cli(m1, 'dispatch', change, "实现 #{change}", '--plan', '0', '--new').fetch('worker_id')
+    worker = cli(m1, 'dispatch', change, "实现 #{change}", '--plan', '0').fetch('worker_id')
     fail("#{change} went to #{worker}") unless worker == "k#{i + 1}"
   end
   k = {}

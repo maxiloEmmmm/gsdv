@@ -173,7 +173,7 @@ impl WorkspaceRuntime {
     }
 
     /// The Ks of a cancelled change: a running K that was working on it is told to stop; a K
-    /// with another open assignment gets the next one (its tree switches, the change's work
+    /// with another open assignment (or a waiting dispatch gsdv gives it now) gets the next one (its tree switches, the change's work
     /// kept as wip on its branch); a K with none releases its tree of the change through the
     /// remove path (its process stops with it) and leaves the worktree queue. Returns one line
     /// per K for M's note. Example: k3 working on c22 with c23 queued -> ["k3 → c23"]; k4
@@ -187,6 +187,9 @@ impl WorkspaceRuntime {
         trees: &[String],
     ) -> Vec<String> {
         let path = self.slots[index].data.path.clone();
+        // A K freed by the cancel takes a waiting dispatch first, so it switches its tree
+        // instead of releasing it.
+        self.nmk_schedule(index);
         let mut ks: Vec<String> = working.to_vec();
         ks.extend(trees.iter().filter(|k| !working.contains(k)).cloned());
         let mut lines = Vec::new();

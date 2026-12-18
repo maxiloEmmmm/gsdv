@@ -28,11 +28,10 @@
 # notify reaches only running descendants; a step N gets its open change and question on opening.
 # Round eight (inside the same separate gsdv): M reports a defect in another step to that
 # step's N, which gets it once on opening, submits its own fix and answers M at once.
-# Round nine (v2 batch 4, same gsdv): a development submit reaches M with a bounded K portrait
-# (Ks of the step first, in-flight overlaps, paths named in the step body); development
-# dispatch must name `--to K` or `--new`; smoke is still dispatched by gsdv directly.
-# Round seven also checks: the K launches with its per-role effort; M's `dispatch --provider`
-# does not override the user's menu choice; spec lint skips legacy verification lines and
+# Round nine (same gsdv): gsdv picks the K of every dispatch (`--to` is refused, no K portrait);
+# smoke is still dispatched by gsdv directly.
+# Round seven also checks: the K launches with its per-role effort; the user's menu choice of
+# the K's agent holds; spec lint skips legacy verification lines and
 # rejects step headings and IDs next to `.`; a landing held by the user's untracked file goes on
 # with the N's `continue` and re-runs its `--cmd` cases on the moved trunk (purpose `land`).
 # Round yield (a separate gsdv first; NMK_PROTOCOL_ONLY=yield runs only it, O-47): held idle Ks
@@ -85,27 +84,6 @@ end
 # Wait for terminal text. Example: shown('Keyboard').
 def shown(text)
   until_true("missing #{text}") { screen('nmk:0.0').include?(text) }
-end
-
-# Save a positive `--cmd` run limit through the real NMK settings form, e.g. 2 -> 1 while a run
-# holds its slot.
-def check_limit(old_value, value)
-  target = 'nmk:0.0'
-  click_text = lambda do |pattern|
-    line, y = until_true("visible #{pattern.inspect}") do
-      screen(target).lines.each_with_index.find { |row, _| row.match?(pattern) }
-    end
-    x = line.match(pattern).end(0)
-    tmux('send-keys', '-l', '-t', target, "\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
-  end
-  click_text.call(/NMK Settings/)
-  click_text.call(/Check concurrency \(global\)[^\d]*?#{old_value}\b/)
-  tmux('send-keys', '-t', target, 'BSpace')
-  tmux('send-keys', '-l', '-t', target, value.to_s)
-  tmux('send-keys', '-t', target, 'Enter')
-  until_true("Check concurrency saved as #{value}") do
-    JSON.parse(File.read(@store)).dig('nmk_defaults', 'suite_concurrency') == value
-  end
 end
 
 # Terminal column of a text in a captured line; CJK and full-width characters take two cells.
@@ -461,7 +439,7 @@ def round7(tmp, binary)
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
-         'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_RUN_DIRS=2']
+         'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   shown('[Ctrl+Q]')
@@ -676,17 +654,16 @@ def round7(tmp, binary)
   abort "development source #{submitted}" unless submitted['source_n'] == keyboard
   m1 = identity('m1')
   first = received('m1', "submit #{change} development plan 0 from #{keyboard}")
-  abort "submit digest lacks the K portrait: #{first}" unless first.include?("K 画像（#{change} · step Keyboard") &&
-                                                             first.include?('- 还没有 K') && first.include?('--to K` or `--new`')
-  # Round 9: development names its K (D9); --to and --new exclude each other.
-  rejected(m1, 'needs --to K or --new', 'dispatch', change, 'Implement the shortcuts', '--plan', '0')
-  rejected(m1, 'exclude each other', 'dispatch', change, 'x', '--plan', '0', '--new', '--to', 'k1')
-  rejected(m1, 'pass its plan', 'dispatch', change, 'x', '--plan', '7', '--new')
+  abort "submit digest does not say gsdv picks the K: #{first}" unless first.include?('gsdv picks the K') &&
+                                                                       !first.include?('K 画像')
+  # Round 9: gsdv picks the K; M cannot name one, and a stale plan leaves no K behind.
+  rejected(m1, 'unexpected arguments', 'dispatch', change, 'x', '--plan', '0', '--to', 'k1')
+  rejected(m1, 'pass its plan', 'dispatch', change, 'x', '--plan', '7')
   abort "a refused dispatch created a K: #{registry['workers']}" unless registry.fetch('workers', {}).empty?
-  worker = cli(m1, 'dispatch', change, 'Implement the shortcuts', '--plan', '0', '--new', '--provider', 'claude').fetch('worker_id')
+  worker = cli(m1, 'dispatch', change, 'Implement the shortcuts', '--plan', '0').fetch('worker_id')
   k = identity(worker)
-  abort "M's --provider overrode the user's menu choice: #{registry['providers']}" unless worker == 'k1' &&
-    registry.dig('providers', worker) == 'codex' && registry.dig('dispatch_providers', worker) == 'claude'
+  abort "the user's menu choice for k1 was lost: #{registry['providers']}" unless worker == 'k1' &&
+    registry.dig('providers', worker) == 'codex'
   abort "k1 did not launch with its K effort: #{k['argv']}" unless JSON.parse(k['argv']).include?('model_reasoning_effort="medium"')
   abort 'K injected a Cargo directory' if k.key?('CARGO_TARGET_DIR')
   received(worker, 'Implement the shortcuts')
@@ -718,8 +695,7 @@ def round7(tmp, binary)
   settings_table_renders
 
   # The gate is in the ledger before it runs: hold its k3f9 command, then check the record, a
-  # repeat (duplicate) and another text (refused while the gate is in flight). Lowering the
-  # Check concurrency meanwhile leaves the run that holds a slot alone.
+  # repeat (duplicate) and another text (refused while the gate is in flight).
   # The user meanwhile has an untracked keys.txt of their own in the repository directory:
   # the landing that follows gsdv's acceptance is held by it (an item in the step N's inbox).
   File.write(File.join(@workspace, 'keys.txt'), "user keys\n")
@@ -737,14 +713,15 @@ def round7(tmp, binary)
     repeat = cli(k, 'result', change, 'Shortcuts done', '--plan', '0', *keyboard_cases)
     abort "a repeated result was not a duplicate: #{repeat}" unless repeat['duplicate']
     rejected(k, 'still running', 'result', change, 'Shortcuts done differently', '--plan', '0', *keyboard_cases)
-    check_limit(2, 1)
-    sleep 0.5
-    abort 'lowering the limit ended the running gate' unless registry.dig('changes', change, 'verify', 'state') == 'running'
+    # Each run has a checkout of its own (no run-slot pool), removed when the run is over.
+    run_dirs = -> { Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'runs', '*', 'r*')).reject { |d| d.end_with?('.tmp') } }
+    until_true('the running gate has no checkout of its own') { !run_dirs.call.empty? }
   ensure
     FileUtils.rm_f(hold)
   end
   # Every case passed: gsdv accepts the delivery itself; the step N reads one line, no verdict.
   auto_accepted(change, keyboard)
+  until_true('a --cmd checkout outlived its run') { run_dirs.call.empty? }
   abort 'the step N was asked to judge the delivery' if digests(keyboard).any? { |d| d.include?("delivery #{change} round 1") }
   verified = registry.dig('changes', change, 'deliveries', worker, 'verified') || {}
   abort "delivery proofs #{verified}" unless verified['cases'] == {'k3f9' => {'cmd' => keyboard_cases[3]}, 'b7q0' => {'cmd' => 'true'}} &&
@@ -852,61 +829,27 @@ def round7(tmp, binary)
   rejected(pn, 'neither below you', 'notify', narrow, '--to', server_n)
   puts 'PASS O-56: notify --to reaches the named step and the task above it, not the other running step N'
 
-  # Round 9: the K portrait. The keyboard step body names src/keys/; seven new Ks work on the
-  # mouse fix, k2 touching keys.txt (the keyboard change's file) and k3 a file under src/keys/.
-  # A second keyboard submit reaches M with a portrait: k1 (did this step) first, then k2 and
-  # k3 by overlap, at most six K rows plus a count, both in-flight overlaps listed; the case
-  # status line went with the Catalog (verification v2).
+  # Round 9: gsdv picks the K. Seven mouse fixes go to seven Ks (k1, free after its keyboard
+  # change was accepted, then new ones), none queued behind another's work; a follow-up submit
+  # reaches M without a portrait; dispatching a fix again keeps its K and branch.
   FileUtils.mkdir_p(File.join(@workspace, 'src', 'keys'))
   File.write(File.join(@workspace, 'src', 'keys', 'map.rs'), "// keys\n")
   File.write(desktop + '/t001.task-navigation.md',
              "# Navigation\n\n## [ ]aaaaaa Keyboard\n\nKey handling lives in `src/keys/`.\n\n### 需要验证如下\n#### Shortcut opens case {#k3f9}\n#### Shortcut speed case {#b7q0}\np95 ≤ 300ms.\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
-  fix_workers = fixes.map { |id| cli(m1, 'dispatch', id, "Implement #{id}", '--plan', '0', '--new').fetch('worker_id') }
-  abort "new Ks #{fix_workers}" unless fix_workers == %w[k2 k3 k4 k5 k6 k7 k8]
-  tree_of = lambda do |id|
-    assigned = fixes.fetch(fix_workers.index(id))
-    until_true("#{id} tree not on #{assigned}") { registry.dig('worktrees', id).then { |t| t['path'] if t && t['change'] == assigned } }
-  end
-  File.write(File.join(tree_of.('k2'), 'keys.txt'), "k2 keys\n")
-  FileUtils.mkdir_p(File.join(tree_of.('k3'), 'src', 'keys'))
-  File.write(File.join(tree_of.('k3'), 'src', 'keys', 'wheel.rs'), "// wheel\n")
-  # The portrait reads k2's context from its rollout through the session gsdv registered; both
-  # come after k2 starts, so the submit waits until gsdv has the session and the rollout the usage.
-  until_true('k2 context not recorded') do
-    thread = registry.dig('sessions', 'k2', 'codex')
-    rollout = File.join(@home, '.codex', 'sessions', 'fixture', "rollout-#{thread}.jsonl")
-    thread && File.file?(rollout) && File.read(rollout).include?('token_count')
-  end
+  fix_replies = fixes.map { |id| cli(m1, 'dispatch', id, "Implement #{id}", '--plan', '0') }
+  fix_workers = fix_replies.map { |reply| reply['worker_id'] }
+  abort "fix Ks #{fix_replies}" unless fix_workers.uniq.size == fixes.size && fix_replies.none? { |r| r['queued_behind'] }
   followup = cli(kb, 'submit', 'development', 'Keyboard follow-up').fetch('change_id')
   digest = received('m1', "submit #{followup} development plan 0")
-  portrait = digest[digest.index("K 画像（#{followup}")..]
-  rows = portrait.lines.select { |line| line.start_with?('- k') }
-  abort "portrait rows not bounded: #{portrait}" unless rows.size == 6 && portrait.include?('- 另有 2 个 K 未列出')
-  abort "k1 (this step) not first: #{portrait}" unless rows[0].start_with?('- k1 ') && rows[0].include?("本 step：#{change}")
-  abort "overlap order: #{portrait}" unless rows[1].start_with?('- k2 ') && rows[1].include?('相关：keys.txt 1') &&
-                                            rows[2].start_with?('- k3 ') && rows[2].include?('相关：src/keys/ 1')
-  abort "k2 lacks the same-task change: #{rows[1]}" unless rows[1].include?("同 task：#{fix}")
-  abort "context/worktree columns: #{rows[1]}" unless rows[1].include?('上下文：10%') && rows[1].include?('worktree：. 落后')
-  conflicts = portrait[portrait.index('在途冲突：')..]
-  # Each overlap names its lane (repository `.`, branch main); the keyboard change is accepted
-  # already (its landing waits), so it is no in-flight overlap.
-  abort "in-flight overlaps: #{conflicts}" unless conflicts.include?("- #{fix} · . · main · k2：keys.txt 1") &&
-                                                  conflicts.include?("- #{fixes[1]} · . · main · k3：src/keys/ 1")
-  abort "case status / hint: #{portrait}" unless !portrait.include?('case 状态') && portrait.include?('（仅供参考）')
-  row = until_true('profile not journaled') { journal.find { |r| r['ev'] == 'profile' && r['change'] == followup } }
-  abort "profile row #{row}" unless row['rows'] == 6 && row['ms'].is_a?(Integer)
-  # show --workers rebuilds the same portrait for the change's M only, and counts as a show.
-  rebuilt = cli(m1, 'show', '--workers', followup)
-  abort "show --workers #{rebuilt}" unless rebuilt['text'].start_with?("K 画像（#{followup}") &&
-                                         rebuilt.dig('profile', 'rows').map { |r| r['id'] }.first(3) == %w[k1 k2 k3] &&
-                                         rebuilt.dig('profile', 'hidden') == 2
-  rejected(kb, "#{followup} belongs to m1", 'show', '--workers', followup)
-  cli(m1, 'dispatch', followup, 'Follow-up on the keyboard work', '--plan', '0', '--to', 'k1')
+  abort "follow-up submit: #{digest}" unless digest.include?('gsdv picks the K') && !digest.include?('K 画像')
+  rejected(m1, 'gsdv nmk show [CHANGE]', 'show', '--workers', followup)
+  cli(m1, 'dispatch', followup, 'Follow-up on the keyboard work', '--plan', '0')
   fix_branch = registry.dig('changes', fix, 'branches').to_h.values.first
-  reassigned = cli(m1, 'dispatch', fix, 'Continue the mouse fix', '--plan', '0', '--to', 'k1')
-  abort "reassignment lost its branch: #{reassigned}" unless fix_branch && reassigned['branch'] == fix_branch
-  until_true('the old K still owns the change') { registry.dig('changes', fix, 'workers') == ['k1'] }
-  puts 'PASS round 9: development submit carries a bounded K portrait; show --workers; dispatch names --to or --new'
+  holder = registry.dig('changes', fix, 'workers')
+  again = cli(m1, 'dispatch', fix, 'Continue the mouse fix', '--plan', '0')
+  abort "redispatch moved the fix: #{again} (held by #{holder})" unless fix_branch && again['branch'] == fix_branch &&
+                                                                       [again['worker_id']] == holder
+  puts 'PASS round 9: gsdv picks the K (no --to / --new, no portrait); a redispatch keeps its K and branch'
 
   _, _, landed_early = Open3.capture3('git', '-C', @workspace, 'cat-file', '-e', 'main:keys.txt')
   abort 'the held landing reached trunk' if landed_early.success?
@@ -1354,7 +1297,7 @@ def round_yield(tmp, binary)
   @nmk_dir = until_true('journal folder missing') do
     Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
   end
-  held = works.map { |change| cli(m1, 'dispatch', change, "Work on #{change}", '--plan', '0', '--new').fetch('worker_id') }
+  held = works.map { |change| cli(m1, 'dispatch', change, "Work on #{change}", '--plan', '0').fetch('worker_id') }
   abort "dispatch did not create k1..k3: #{held}" unless held == %w[k1 k2 k3]
   # Each K leaves uncommitted work and runs `depend FIX` in a turn of its own, then idles.
   held.zip(works).each do |k, change|
@@ -1372,7 +1315,7 @@ def round_yield(tmp, binary)
   # The fix's K needs a slot: k1, held and idle longest, yields its tree instead of k4 waiting for
   # a free K, and is not queued again after the yield.
   rows = journal.size
-  abort 'dispatch of the fix' unless cli(m1, 'dispatch', fix, 'Make the shared fix', '--plan', '0', '--new').fetch('worker_id') == 'k4'
+  abort 'dispatch of the fix' unless cli(m1, 'dispatch', fix, 'Make the shared fix', '--plan', '0').fetch('worker_id') == 'k4'
   yielded = until_true('no held K yielded its worktree') { journal.drop(rows).find { |row| row['ev'] == 'worktree_yield' } }
   abort "yield #{yielded}" unless yielded['agent'] == 'k1' && yielded['change'] == works[0] && yielded['for'] == 'k4'
   after_yield = journal.drop(rows).drop_while { |row| row['ev'] != 'worktree_yield' }
@@ -1494,7 +1437,7 @@ def round_decisions(tmp, binary)
   # 21:41:15 ogbyv0 `request d24`: the step N asks its task N to fix the day boundary's time zone.
   d1 = cli(n, 'request', task, '日界时区写进契约：按哪个时区归日？').fetch('decision_id')
   plan0 = git(@workspace, 'rev-parse', 'main').strip
-  ks = works.map { |change| cli(m1, 'dispatch', change, "实现 #{change}；日界时区等 #{d1}", '--plan', '0', '--new').fetch('worker_id') }
+  ks = works.map { |change| cli(m1, 'dispatch', change, "实现 #{change}；日界时区等 #{d1}", '--plan', '0').fetch('worker_id') }
   abort "dispatch did not create k1..k3: #{ks}" unless ks == %w[k1 k2 k3]
   # O-54: the first dispatch of each plan records the spec commit it works from.
   works.each do |change|
@@ -1670,7 +1613,7 @@ def round_decisions(tmp, binary)
   rejected(k1_scope, stale, 'progress', works[0], '改报 plan 1', '--plan', '1')
   rejected(k1_scope, stale, 'ask', works[0], '日界按哪个时区？', '--plan', '0')
   puts "PASS stale plan: after the amend and before M's redispatch, k1's progress / ask on #{works[0]} are told to stop and wait for the new assignment"
-  cli(m1, 'dispatch', works[0], '按 plan 1 加 daily_window_end', '--plan', '1', '--to', 'k1')
+  cli(m1, 'dispatch', works[0], '按 plan 1 加 daily_window_end', '--plan', '1')
   specs = until_true('plan 1 snapshot not saved') { s = registry.dig('changes', works[0], 'plan_specs'); s if s&.key?('1') }
   abort "plan specs after the amend: #{specs}" unless specs.dig('0', 'commit') == plan0 && specs.dig('1', 'commit') == plan1
   received('k1', "Spec of plan 1: the step as of spec commit #{plan1}")
@@ -1946,7 +1889,7 @@ begin
 
   # 4. Dispatch creates k2 (k1 is busy) in its own worktree; await turns a verified result
   # into an M wake instead of the automatic review.
-  dispatched = cli(m1, 'dispatch', c2, 'Implement feature A', '--plan', '0', '--new')
+  dispatched = cli(m1, 'dispatch', c2, 'Implement feature A', '--plan', '0')
   abort "dispatch reused a busy K: #{dispatched}" unless dispatched.fetch('worker_id') == 'k2'
   k2 = identity('k2')
   tree = until_true('k2 worktree not saved') { registry.dig('worktrees', 'k2', 'path') }
@@ -2049,7 +1992,7 @@ begin
   # 9. A result that conflicts with trunk leaves conflict markers in the K's tree.
   # The merge brings in the user's commit without feature A of another change.
   c4 = cli(n, 'submit', 'development', 'Empty state').fetch('change_id')
-  cli(m1, 'dispatch', c4, 'Handle the empty state', '--plan', '0', '--to', 'k1')
+  cli(m1, 'dispatch', c4, 'Handle the empty state', '--plan', '0')
   received('k1', 'Handle the empty state')
   until_true('k1 tree not on the empty-state change') { registry.dig('worktrees', 'k1', 'change') == c4 }
   File.write(File.join(@workspace, 'shared.txt'), "line one from the shared checkout\n")
@@ -2089,7 +2032,7 @@ begin
   # 9d. The N amends an open change (at once); M's plan 1 dispatch merges the latest trunk into
   # the same worktree and keeps the K's work.
   ca = cli(n, 'submit', 'development', 'Feature W1').fetch('change_id')
-  cli(m1, 'dispatch', ca, 'Write a-only.txt', '--plan', '0', '--to', 'k1')
+  cli(m1, 'dispatch', ca, 'Write a-only.txt', '--plan', '0')
   received('k1', 'Write a-only.txt')
   until_true('k1 tree not on cA') { registry.dig('worktrees', 'k1', 'change') == ca }
   File.write(File.join(k1_tree, 'a-only.txt'), "only A\n")
@@ -2101,7 +2044,7 @@ begin
   amended = cli(n, 'amend', ca, '--invalidates', 'Keyboard flow case', 'Also keep A short')
   abort "amend did not take effect: #{amended}" if amended['pending']
   until_true('amend was not applied') { registry.dig('changes', ca, 'amendments') == ["作废：Keyboard flow case\nAlso keep A short"] }
-  cli(m1, 'dispatch', ca, 'Plan 1 of W1', '--plan', '1', '--to', 'k1')
+  cli(m1, 'dispatch', ca, 'Plan 1 of W1', '--plan', '1')
   received('k1', 'Plan 1 of W1')
   until_true('k1 tree not refreshed for plan 1') { registry.dig('worktrees', 'k1', 'plan') == 1 && File.exist?(File.join(k1_tree, 'trunk.txt')) }
   trunk_head = git(@workspace, 'rev-parse', 'HEAD').strip
@@ -2145,7 +2088,6 @@ begin
   k2_trips = trip_for_good.call('k2') { cli(identity('k2'), 'tell', 'k1', 'Same note again') }
   until_true("k2's detached runner #{k2_child} survived the breaker", 10) { !alive?(k2_child) }
   received('m1', 'breaker tripped on k2')
-  rejected(m1, 'repeat breaker', 'dispatch', ca, 'x', '--plan', '1', '--to', 'k2')
   # Provider replay storm: k1 runs turns with no new input and no command -> restarted once
   # (it holds ca), then stopped.
   k1_trips = trip_for_good.call('k1') do
@@ -2154,37 +2096,41 @@ begin
   abort "k1 (holding #{ca}) was not restarted once: #{k1_trips}" unless k1_trips.map { |r| r['restart'] } == [true, false]
   puts "PASS dedupe delivers once; repeated sends and replayed turns trip the breaker (restarts: k2 #{k2_trips.map { |r| r['restart'] }}, k1 #{k1_trips.map { |r| r['restart'] }}); detached runners stopped"
 
-  # 11. Each v2 change has one K. Four assignments hit the cap and wait in order.
+  # 11. Each v2 change has one K, and gsdv starts no K without a worktree for it: at the cap
+  # (3; k1 and k2, stopped by the breaker, keep theirs) c5 gets a new k3 and the next three
+  # dispatches wait for a K.
   user_submit_turn('Keyboard', leaf)
   c5 = cli(n, 'submit', 'development', 'Feature B').fetch('change_id')
   c6 = cli(n, 'submit', 'development', 'Feature C').fetch('change_id')
   queued_changes = [c5] + %w[k4 k5 k6].map do |worker|
     cli(n, 'submit', 'development', "Feature for #{worker}").fetch('change_id')
   end
-  workers = queued_changes.map { |change| cli(m1, 'dispatch', change, "Work on #{change}", '--plan', '0', '--new').fetch('worker_id') }
-  abort "batch did not create new Ks: #{workers}" unless workers == %w[k3 k4 k5 k6]
+  replies = queued_changes.map { |change| cli(m1, 'dispatch', change, "Work on #{change}", '--plan', '0') }
+  workers = replies.map { |reply| reply['worker_id'] }
+  abort "batch: #{replies}" unless workers == ['k3', nil, nil, nil] && replies.all? { |reply| reply['queued'] }
+  # The K that ends up doing the waiting work: k3, once it is free.
+  kq = 'k3'
   k3 = identity('k3')
   k3_tree = until_true('k3 worktree not saved') { registry.dig('worktrees', 'k3', 'path') }
   abort "k3 not in its worktree: #{k3['cwd']}" unless k3.fetch('cwd') == k3_tree
   15.times do
     abort "cap exceeded: #{tree_dirs} / #{registry['worktrees'].keys}" if tree_dirs.size > 3 || registry['worktrees'].size > 3
-    %w[k4 k5 k6].each { |id| abort "#{id} started before a slot freed" if File.exist?(File.join(@log, Digest::SHA256.hexdigest(id) + '.json')) }
+    abort "a K started without a worktree: #{registry['workers'].keys}" if registry['workers'].size > 3
     sleep 0.1
   end
-  puts 'PASS a batch over the worktree cap queues the extra Ks instead of creating trees'
+  puts 'PASS at the worktree cap gsdv holds the extra dispatches instead of starting Ks'
 
-  # 12. One active change per K: c6 queues behind k3's c5 and reaches k3 only after c5 is
-  # delivered; k3's tree then holds c6 alone, so c6's patch carries none of c5's work (I-13).
-  # Both pass their --cmd gate: gsdv accepts and lands each.
-  queued = cli(m1, 'dispatch', c6, 'Feature C on the same K', '--plan', '0', '--to', 'k3')
-  abort "c6 did not queue behind c5: #{queued}" unless queued['queued_behind'] == c5
-  rejected(k3, 'waits in your queue', 'result', c6, 'too early', '--plan', '0')
+  # 12. One active change per K: c6 waits for a K and reaches k3 only after c5 is delivered (it
+  # is older than the other waiting ones); k3's tree then holds c6 alone, so c6's patch carries
+  # none of c5's work (I-13). Both pass their --cmd gate: gsdv accepts and lands each.
+  queued = cli(m1, 'dispatch', c6, 'Feature C on the same K', '--plan', '0')
+  abort "c6 did not wait for a K: #{queued}" unless queued['queued'] && queued['worker_id'].nil?
+  rejected(k3, 'not assigned', 'result', c6, 'too early', '--plan', '0')
   File.write(File.join(k3_tree, 'b.txt'), "b\n")
   git(k3_tree, 'add', '--', 'b.txt')
   git(k3_tree, 'commit', '-qm', 'Feature B')
   sleep 0.5
   abort 'k3 got c6 before delivering c5' if digests('k3').any? { |d| d.include?('Feature C on the same K') }
-  k3_child = detached_child('k3')
   cli(k3, 'result', c5, 'Feature B done', '--plan', '0', *build_check)
   auto_accepted(c5, leaf)
   received('k3', 'Feature C on the same K')
@@ -2199,40 +2145,34 @@ begin
   until_true('b.txt and c.txt did not land') { %w[b.txt c.txt].all? { |f| File.exist?(File.join(@workspace, f)) } }
   abort 'feature A reached the shared checkout' if File.exist?(File.join(@workspace, 'feature.txt'))
   abort 'feature A left the integration worktree' unless File.exist?(File.join(@integration, 'feature.txt'))
-  puts "PASS a second change queues behind the K's active one, starts on a clean tree, and each lands once gsdv accepted it"
+  puts "PASS a waiting change reaches the K after its active one, starts on a clean tree, and each lands once gsdv accepted it"
 
-  # 13. k3 is free now: its tree, TMPDIR and detached runner go, and the oldest queued K (k4)
-  # starts in the freed slot; k5 and k6 follow one by one, each adding its own file, each
-  # delivery accepted by gsdv.
-  k4 = identity('k4')
-  abort "k4 not in its worktree: #{k4['cwd']}" unless k4.fetch('cwd') == File.join(nmk_dir, 'worktrees', 'k4')
-  until_true("k3's detached runner survived its eviction", 10) { !alive?(k3_child) }
-  until_true('k3 tree or TMPDIR left behind') { !File.exist?(k3_tree) && !File.exist?(File.join(nmk_dir, 'tmp', 'k3')) }
-  abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
-  abort 'k5 started before k4 delivered' if File.exist?(File.join(@log, Digest::SHA256.hexdigest('k5') + '.json'))
-  %w[k4 k5 k6].each_cons(2).with_index(1) do |(current, following), index|
-    worktree = identity(current).fetch('cwd')
-    file = "#{current}.txt"
-    File.write(File.join(worktree, file), "#{current} work\n")
-    git(worktree, 'add', '--', file)
-    git(worktree, 'commit', '-qm', "Feature for #{current}")
-    change = queued_changes.fetch(index)
-    cli(identity(current), 'result', change, "#{current} done", '--plan', '0', *build_check)
-    auto_accepted(change, leaf)
-    abort "#{following} not in its worktree" unless identity(following).fetch('cwd') == File.join(nmk_dir, 'worktrees', following)
+  # 13. k3, free again, takes the waiting dispatches one by one, oldest first, each on a clean
+  # tree and accepted by gsdv; no other K starts and the cap holds.
+  queued_changes.drop(1).each_with_index do |change, index|
+    received(kq, "Work on #{change}")
+    until_true("#{kq} tree not on #{change}") { registry.dig('worktrees', kq, 'change') == change }
+    abort "a K started without a worktree: #{registry['workers'].keys}" if registry['workers'].size > 3
     abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
+    break if index == 2
+    file = "k#{index + 4}.txt"
+    File.write(File.join(k3_tree, file), "#{file} work\n")
+    git(k3_tree, 'add', '--', file)
+    git(k3_tree, 'commit', '-qm', "Feature for #{change}")
+    cli(k3, 'result', change, "#{change} done", '--plan', '0', *build_check)
+    auto_accepted(change, leaf)
   end
   c5d = queued_changes.last
-  k6_tree = identity('k6').fetch('cwd')
-  File.write(tree_file.('k6', 'k6.txt'), "k6 work\n")
+  k6_tree = identity(kq).fetch('cwd')
+  File.write(tree_file.(kq, 'k6.txt'), "k6 work\n")
   git(k6_tree, 'add', '--', 'k6.txt')
   git(k6_tree, 'commit', '-qm', 'Feature for k6')
   # M awaits c5d: its delivery stays in the trial worktree until M reviews it.
   cli(m1, 'await', c5d)
-  cli(identity('k6'), 'result', c5d, 'k6 done', '--plan', '0', *build_check)
+  cli(identity(kq), 'result', c5d, 'k6 done', '--plan', '0', *build_check)
   received('m1', "result #{c5d} plan 0")
-  until_true("#{c5d} not in the trial worktree") { entries.().include?("#{c5d}/k6") }
-  puts 'PASS queued Ks start in order as slots free; evicted K loses its tree, TMPDIR and runners'
+  until_true("#{c5d} not in the trial worktree") { entries.().include?("#{c5d}/#{kq}") }
+  puts 'PASS waiting dispatches go to the freed K in order; no K starts without a worktree'
 
   # 13b. A new trunk commit makes a delivery in the trial worktree conflict. The next trial
   # rebuild returns that delivery to k6 and keeps the unrelated entries.
@@ -2240,28 +2180,28 @@ begin
   git(@workspace, 'add', '--', 'k6.txt')
   git(@workspace, 'commit', '-qm', 'Add k6.txt on trunk')
   c8 = cli(n, 'submit', 'development', 'Feature E').fetch('change_id')
-  cli(m1, 'dispatch', c8, 'Feature E work', '--plan', '0', '--to', 'k6')
-  received('k6', 'Feature E work')
-  until_true('k6 tree not switched to c8') { registry.dig('worktrees', 'k6', 'change') == c8 }
-  File.write(tree_file.('k6', 'e.txt'), "e\n")
+  cli(m1, 'dispatch', c8, 'Feature E work', '--plan', '0')
+  received(kq, 'Feature E work')
+  until_true('k6 tree not switched to c8') { registry.dig('worktrees', kq, 'change') == c8 }
+  File.write(tree_file.(kq, 'e.txt'), "e\n")
   git(k6_tree, 'add', '--', 'e.txt')
   git(k6_tree, 'commit', '-qm', 'Feature E')
-  cli(identity('k6'), 'result', c8, 'Feature E done', '--plan', '0', *build_check)
+  cli(identity(kq), 'result', c8, 'Feature E done', '--plan', '0', *build_check)
   auto_accepted(c8, leaf)
   until_true("k6's tree not back on #{c5d} with conflict markers") do
-    registry.dig('worktrees', 'k6', 'change') == c5d && File.read(tree_file.('k6', 'k6.txt')).include?('<<<<<<<')
+    registry.dig('worktrees', kq, 'change') == c5d && File.read(tree_file.(kq, 'k6.txt')).include?('<<<<<<<')
   end
   held = entries.()
-  abort "bounced delivery still in trial worktree: #{held}" if held.include?("#{c5d}/k6")
+  abort "bounced delivery still in trial worktree: #{held}" if held.include?("#{c5d}/#{kq}")
   abort "other deliveries dropped by the rebuild: #{held}" unless held.include?("#{c2}/k2")
   until_true('c8 did not land') { File.exist?(File.join(@workspace, 'e.txt')) }
-  File.write(tree_file.('k6', 'k6.txt'), "user version\nk6 work\n")
+  File.write(tree_file.(kq, 'k6.txt'), "user version\nk6 work\n")
   git(k6_tree, 'add', '--', 'k6.txt')
   git(k6_tree, 'commit', '-qm', 'Resolve k6.txt conflict')
-  cli(identity('k6'), 'result', c5d, 'k6.txt conflict resolved', '--plan', '0', *build_check)
+  cli(identity(kq), 'result', c5d, 'k6.txt conflict resolved', '--plan', '0', *build_check)
   auto_accepted(c5d, leaf)
   until_true('the resolved k6 delivery did not land') { File.read(File.join(@workspace, 'k6.txt')) == "user version\nk6 work\n" }
-  until_true('bounce not journaled') { journal.any? { |row| row['ev'] == 'bounce' && row['change'] == c5d && row['agent'] == 'k6' } }
+  until_true('bounce not journaled') { journal.any? { |row| row['ev'] == 'bounce' && row['change'] == c5d && row['agent'] == kq } }
   puts 'PASS a conflicting trunk commit returns one delivery of the trial worktree and preserves the others'
 
   # 14. The user pauses and resumes the workspace from a node's menu; pausing also stops
@@ -2269,11 +2209,11 @@ begin
   # M's summary names it as resumed.
   user_submit_turn('Keyboard', leaf)
   c7 = cli(n, 'submit', 'development', 'Feature D').fetch('change_id')
-  cli(m1, 'dispatch', c7, 'Feature D work', '--plan', '0', '--to', 'k6')
-  received('k6', 'Feature D work')
+  cli(m1, 'dispatch', c7, 'Feature D work', '--plan', '0')
+  received(kq, 'Feature D work')
   m1_child = detached_child('m1')
   old_token = m1.fetch('GSDV_NMK_TOKEN')
-  k6_token = identity('k6').fetch('GSDV_NMK_TOKEN')
+  k6_token = identity(kq).fetch('GSDV_NMK_TOKEN')
   node_menu('Keyboard', 'Pause workspace')
   until_true('user pause not recorded') { registry.dig('environment_pause', 'reported_by') == 'user' }
   until_true("m1's detached runner survived the pause", 10) { !alive?(m1_child) }
@@ -2285,9 +2225,9 @@ begin
     found = digests('m1').select { |d| d.include?('[NMK recovery for m1]') }
     found.last if found.size == 2
   end
-  abort "m1 summary does not name k6 as resumed: #{summary}" unless summary.match?(/gsdv resumes these workers[^\n]*k6/)
-  k6 = until_true('k6 did not restart after the first resume') { identity('k6').then { |id| id if id['GSDV_NMK_TOKEN'] != k6_token } }
-  received('k6', '[NMK recovery for k6]')
+  abort "m1 summary does not name k6 as resumed: #{summary}" unless summary.match?(/gsdv resumes these workers[^\n]*#{kq}/)
+  k6 = until_true('k6 did not restart after the first resume') { identity(kq).then { |id| id if id['GSDV_NMK_TOKEN'] != k6_token } }
+  received(kq, "[NMK recovery for #{kq}]")
   puts 'PASS user pause and resume from the node menu; pause stops detached runners; open work resumes'
 
   # 14b. M halts from inside its own turn: the command result reaches it, the others stop now,
@@ -2338,8 +2278,8 @@ begin
   m1 = until_true('m1 did not restart after the second resume') { identity('m1').then { |id| id if id['GSDV_NMK_TOKEN'] != old_token } }
   summary = received('m1', 'by m1 (reason: Simulated disk full)')
   abort "m1 summary lacks the do-not-halt note: #{summary}" unless summary.include?('do not run `halt` again')
-  k6 = until_true('k6 did not restart after the second resume') { identity('k6').then { |id| id if id['GSDV_NMK_TOKEN'] != k6_token } }
-  received('k6', 'by m1 (reason: Simulated disk full)')
+  k6 = until_true('k6 did not restart after the second resume') { identity(kq).then { |id| id if id['GSDV_NMK_TOKEN'] != k6_token } }
+  received(kq, 'by m1 (reason: Simulated disk full)')
   until_true('resume note kept after everyone was told') { registry['resume_note'].nil? }
   until_true('N was not told about the resume') { resume_notes.call.size == 1 }
   abort 'N got the halt advice' if digests(leaf).last.include?('do not run `halt`')
@@ -2389,16 +2329,16 @@ begin
   # c9, so its delivery stays in the trial worktree with feature A.
   n = identity(leaf)
   c9 = cli(n, 'submit', 'development', 'Feature F').fetch('change_id')
-  cli(m1, 'dispatch', c9, 'Feature F work', '--plan', '0', '--to', 'k6')
-  received('k6', 'Feature F work')
-  until_true('k6 tree not switched to c9') { registry.dig('worktrees', 'k6', 'change') == c9 }
-  File.write(tree_file.('k6', 'f.txt'), "f\n")
+  cli(m1, 'dispatch', c9, 'Feature F work', '--plan', '0')
+  received(kq, 'Feature F work')
+  until_true('k6 tree not switched to c9') { registry.dig('worktrees', kq, 'change') == c9 }
+  File.write(tree_file.(kq, 'f.txt'), "f\n")
   git(k6_tree, 'add', '--', 'f.txt')
   git(k6_tree, 'commit', '-qm', 'Feature F')
   cli(m1, 'await', c9)
-  cli(identity('k6'), 'result', c9, 'Feature F done', '--plan', '0', *build_check)
+  cli(identity(kq), 'result', c9, 'Feature F done', '--plan', '0', *build_check)
   received('m1', "result #{c9} plan 0")
-  before = until_true('c9 not in the trial worktree') { e = entries.(); e if e.include?("#{c9}/k6") }
+  before = until_true('c9 not in the trial worktree') { e = entries.(); e if e.include?("#{c9}/#{kq}") }
   abort "nothing pending before the restart: #{before}" unless before.include?("#{c2}/k2")
   old_token = m1.fetch('GSDV_NMK_TOKEN')
   rows_before = journal.size
@@ -2429,22 +2369,22 @@ begin
   received(leaf, "accepted #{c9} round 1 could not be squashed into main")
   until_true('the failed landing did not return the round') { registry.dig('changes', c9, 'reviews', -1, 'status').then { |s| s.is_a?(Hash) && s.key?('returned') } }
   abort 'the failed landing changed the shared checkout' unless File.read(File.join(@workspace, 'f.txt')) == "user f\n"
-  received('k6', 'Accepted, but gsdv could not squash it into main')
-  received('k6', "assignment #{c9} plan 1 from gsdv")
-  abort 'the return re-dispatch is signed by m1' if digests('k6').any? { |digest| digest.include?("assignment #{c9} plan 1 from m1") }
+  received(kq, 'Accepted, but gsdv could not squash it into main')
+  received(kq, "assignment #{c9} plan 1 from gsdv")
+  abort 'the return re-dispatch is signed by m1' if digests(kq).any? { |digest| digest.include?("assignment #{c9} plan 1 from m1") }
   until_true('no redispatch row by gsdv') do
-    journal.any? { |row| row['ev'] == 'redispatch' && row['change'] == c9 && row['by'] == 'gsdv' && row['agent'] == 'k6' }
+    journal.any? { |row| row['ev'] == 'redispatch' && row['change'] == c9 && row['by'] == 'gsdv' && row['agent'] == kq }
   end
   until_true("k6's tree not back on c9 with conflict markers") do
-    registry.dig('worktrees', 'k6', 'change') == c9 && File.read(tree_file.('k6', 'f.txt')).include?('<<<<<<<')
+    registry.dig('worktrees', kq, 'change') == c9 && File.read(tree_file.(kq, 'f.txt')).include?('<<<<<<<')
   end
-  File.write(tree_file.('k6', 'f.txt'), "user f\nf\n")
+  File.write(tree_file.(kq, 'f.txt'), "user f\nf\n")
   git(k6_tree, 'add', '--', 'f.txt')
   git(k6_tree, 'commit', '-qm', 'Resolve f.txt conflict')
-  cli(fresh.('k6'), 'result', c9, 'Feature F on top of the user edit', '--plan', '1', *build_check)
+  cli(fresh.(kq), 'result', c9, 'Feature F on top of the user edit', '--plan', '1', *build_check)
   auto_accepted(c9, leaf, 2)
   until_true('c9 did not land after the restart') { File.read(File.join(@workspace, 'f.txt')) == "user f\nf\n" }
-  until_true('c9 still in the trial worktree') { !entries.().include?("#{c9}/k6") }
+  until_true('c9 still in the trial worktree') { !entries.().include?("#{c9}/#{kq}") }
   abort 'pending feature A landed with c9' if File.exist?(File.join(@workspace, 'feature.txt'))
   puts 'PASS startup holds agents; pending deliveries survive restart; a conflicting landing returns (signed by gsdv) and redelivers'
 
@@ -2457,13 +2397,17 @@ begin
 
   # 16. Timestamped journal and the log file next to the store.
   journal = File.join(nmk_dir, 'events.jsonl')
-  wanted = %w[start stop mail digest delivered busy idle cmd worktree_prepare worktree_ready worktree_queued
-              worktree_removed merge integration bounce landing land reaped breaker pause resume session_provider
+  wanted = %w[start stop mail digest delivered busy idle cmd worktree_prepare worktree_ready dispatch_queued
+              merge integration bounce landing land reaped breaker pause resume session_provider
               cancelled]
-  events = until_true("journal incomplete: #{journal}") do
-    rows = File.file?(journal) ? File.readlines(journal).map { |line| JSON.parse(line) } : []
-    rows if (wanted - rows.map { |row| row['ev'] }).empty?
+  read_rows = -> { File.file?(journal) ? File.readlines(journal).map { |line| JSON.parse(line) } : [] }
+  events = nil
+  60.times do
+    rows = read_rows.call
+    (events = rows; break) if (wanted - rows.map { |row| row['ev'] }).empty?
+    sleep 0.5
   end
+  abort "journal incomplete: missing #{wanted - read_rows.call.map { |row| row['ev'] }}" unless events
   abort 'journal rows lack timestamps' unless events.all? { |row| row['at'].is_a?(Integer) && row['at'] > 1_600_000_000_000 }
   # Journal and log share one time base: local time with its UTC offset, e.g. ...T12:19:50.123+08:00.
   stamp = /\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d\z/

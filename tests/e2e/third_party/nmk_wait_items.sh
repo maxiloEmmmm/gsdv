@@ -410,7 +410,7 @@ begin
   # 重启一次：之后没人打开的 N 都不在运行。
   restart
   m1 = identity('m1')
-  workers = changes.to_h { |c| [c, cli(m1, 'dispatch', c, "实现 #{c}", '--plan', '0', '--new').fetch('worker_id')] }
+  workers = changes.to_h { |c| [c, cli(m1, 'dispatch', c, "实现 #{c}", '--plan', '0').fetch('worker_id')] }
   workers.each { |change, worker| received(worker, "assignment #{change} plan 0") }
   k = workers.transform_values { |id| identity(id) }
 

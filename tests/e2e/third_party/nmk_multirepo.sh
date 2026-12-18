@@ -579,7 +579,7 @@ begin
       Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'spec', 'orbit-api-*', 'gsdv-spec')).any?
     end
     clean_repo!(aapi)
-    k = identity(cli(am1, 'dispatch', change, 'Implement mbliyd', '--plan', '0', '--new').fetch('worker_id'))
+    k = identity(cli(am1, 'dispatch', change, 'Implement mbliyd', '--plan', '0').fetch('worker_id'))
     kid = k.fetch('GSDV_AGENT_ID')
     received(kid, change)
     File.write(File.join(@log, 'plain.stop'), '')
@@ -640,7 +640,7 @@ begin
     xenv = ['env', '-i', "HOME=#{@home}", "PATH=#{xbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{xroot}",
             "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
             'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'NMK_FIXTURE_PLAIN_TURNS=1', 'GSDV_NMK_TICK_MS=200',
-            'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=2']
+            'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
     tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', xws, '-s', 'nmk',
          "exec #{Shellwords.join([*xenv, @binary, 'tui', '--fps', '30', '--agent=claude'])}")
     xplain_file = File.join(@log, 'plain.json')
@@ -657,29 +657,25 @@ begin
     xk = {} # K of each step, e.g. {'as0001' => 'k1'}; a K starts only once it has a worktree.
     xtree = ->(step) { registry.dig('worktrees', xk[step], 'path') }
     xdispatch = lambda do |step|
-      reply = cli(xm1, 'dispatch', xchanges[step], "Implement #{step}", '--plan', '0', '--new')
+      reply = cli(xm1, 'dispatch', xchanges[step], "Implement #{step}", '--plan', '0')
       xk[step] = reply.fetch('worker_id')
       reply.fetch('branch')
     end
-    # alpha 的两个先占满 2 个 worktree；第二个同意图变更在 alpha 里得到 -<stepid>。
+    # alpha 的两个各有 worktree；第二个同意图变更在 alpha 里得到 -<stepid>。
     {'as0001' => 'nmk/main-shared-x', 'as0002' => 'nmk/main-shared-x-as0002'}.each do |step, name|
       branch = xdispatch.(step)
       fail("#{step} branch #{branch}, expected #{name}") unless branch == name
       until_true("#{step} has no worktree") { xtree.(step) && File.directory?(xtree.(step)) }
       until_true("#{step} has no lane") { registry.dig('changes', xchanges[step], 'base') == {'repo' => 'alpha', 'branch' => 'main'} }
     end
-    # beta 的 bs0001：同一个分支名，排队等 worktree，没有车道。
+    # beta 的 bs0001：同一个分支名，在 beta 里有自己的车道和 worktree。
     branch = xdispatch.('bs0001')
     fail("bs0001 branch #{branch}, expected nmk/main-shared-x") unless branch == 'nmk/main-shared-x'
     until_true('bs0001 branch not in the ledger') { registry.dig('changes', xchanges['bs0001'], 'branches')&.values == ['nmk/main-shared-x'] }
-    sleep 1
-    queued = registry
-    fail("bs0001 got a lane: #{queued.dig('changes', xchanges['bs0001'], 'base')}") if queued.dig('changes', xchanges['bs0001'], 'base')
-    fail('bs0001 got a worktree') if queued.dig('worktrees', xk['bs0001'])
+    until_true('bs0001 has no beta lane') { registry.dig('changes', xchanges['bs0001'], 'base') == {'repo' => 'beta', 'branch' => 'main'} }
     # as0001 提交并交付：beta 的同名分支不参与 alpha 的混入检查，result 的 --cmd 通过、交付记下。
     deliver(identity(xk['as0001']), xchanges['as0001'], 'as0001.txt')
-    fail('bs0001 got a lane before as0001 delivered') if registry.dig('changes', xchanges['bs0001'], 'base')
-    puts "PASS same intent across repositories: #{xchanges['as0001']} (alpha) delivers on nmk/main-shared-x while #{xchanges['bs0001']} (beta, queued, no lane) holds the same name"
+    puts "PASS same intent across repositories: #{xchanges['as0001']} (alpha) delivers on nmk/main-shared-x while #{xchanges['bs0001']} (beta) holds the same name"
     # 对照：同一仓库里 as0002 的分支合进了 as0001 的提交 -> 仍被拒。
     ctree = xtree.('as0002')
     git(ctree, 'merge', '-q', '--no-edit', 'nmk/main-shared-x')
@@ -761,10 +757,11 @@ begin
     click('Workspace bws')
     until_true('the workspace summary does not show release/1.0') { screen.lines.any? { |l| l =~ /\bbws\s+release\/1\.0\s/ } }
     bm1 = identity('m1')
-    # 发给一个新 K，交付、自动验收、合入；返回合入的变更所在车道。示例：bland.('c1', 'c1.txt')。
+    # 派工（gsdv 选 K），交付、自动验收、合入；返回合入的变更所在车道。示例：bland.('c1', 'c1.txt')。
     bland = lambda do |change, file|
-      worker = cli(bm1, 'dispatch', change, "Implement #{change}", '--plan', '0', '--new').fetch('worker_id')
-      until_true("#{change} has no worktree") { registry.dig('worktrees', worker, 'path') }
+      worker = cli(bm1, 'dispatch', change, "Implement #{change}", '--plan', '0').fetch('worker_id')
+      # gsdv may reuse a free K: wait until its tree holds this change.
+      until_true("#{change} has no worktree") { registry.dig('worktrees', worker).then { |t| t['path'] if t && t['change'] == change } }
       deliver(identity(worker), change, file)
       until_true("#{change} did not land", 90) { registry.dig('changes', change, 'landed_at') }
       registry.dig('changes', change, 'base')
@@ -906,7 +903,7 @@ begin
     # coord；bs0002 经 task 部分 tb01 再向上）所在仓库的提交；派工与 K 的 show 给出两种读法。
     pm1 = identity('m1')
     heads = %w[alpha beta gamma].to_h { |name| [name, git(File.join(pws, name), 'rev-parse', 'main').strip] }
-    kids = submitted.to_h { |s, c| [s, cli(pm1, 'dispatch', c, "Implement #{s}", '--plan', '0', '--new').fetch('worker_id')] }
+    kids = submitted.to_h { |s, c| [s, cli(pm1, 'dispatch', c, "Implement #{s}", '--plan', '0').fetch('worker_id')] }
     submitted.each do |s, c|
       snap = until_true("#{c} plan 0 snapshot") { registry.dig('changes', c, 'plan_specs', '0') }
       repo = s.start_with?('bs') ? 'beta' : 'gamma'
@@ -1215,7 +1212,7 @@ begin
     steps.each_value { |env| received(env.fetch('GSDV_AGENT_ID'), '开工：提交开发') }
     changes = steps.to_h { |s, env| [s, cli(env, 'submit', 'development', "#{s} 的工作").fetch('change_id')] }
     wm1 = identity('m1')
-    kids = changes.to_h { |s, c| [s, cli(wm1, 'dispatch', c, "Implement #{s}", '--plan', '0', '--new').fetch('worker_id')] }
+    kids = changes.to_h { |s, c| [s, cli(wm1, 'dispatch', c, "Implement #{s}", '--plan', '0').fetch('worker_id')] }
     changes.each do |s, c|
       k = kids[s]
       received(k, "assignment #{c} plan 0")
@@ -1402,7 +1399,7 @@ begin
     back.call
     received(step3_n, '开工：提交开发')
     c3 = cli(identity(step3_n), 'submit', 'development', 'Delta 三 的工作').fetch('change_id')
-    k3 = cli(wm1, 'dispatch', c3, 'Implement Delta 三', '--plan', '0', '--new').fetch('worker_id')
+    k3 = cli(wm1, 'dispatch', c3, 'Implement Delta 三', '--plan', '0').fetch('worker_id')
     received(k3, "assignment #{c3} plan 0")
     until_true('the lane was not seen 1 behind before the delivery') do
       journal.drop(rows).any? { |row| row['ev'] == 'remote_fetch' && row['ok'] && row['lane'] == 'delta · main' && row['behind'] == 1 }
@@ -1675,9 +1672,9 @@ begin
     workers[step] = identity(reply.fetch('worker_id'))
   end
   # cli 的 [4]（mcbbp6）先不派工：等 [1]、[2] 完成时 M 收到的 [前置完成]（O-11）。
-  %w[mbliyd n51xrw 6r6z1y].each { |step| dispatch.(step, '--new') }
-  dispatch.(audit_step, '--new')
-  dispatch.(sort_step, '--new')
+  %w[mbliyd n51xrw 6r6z1y].each { |step| dispatch.(step) }
+  dispatch.(audit_step)
+  dispatch.(sort_step)
   branch_of = ->(step) { registry.dig('changes', changes[step], 'branches').values.first }
   tree_of = ->(step) { registry.dig('worktrees', workers[step].fetch('GSDV_AGENT_ID'), 'path') }
   # 看板 task 被某个带意图的协同项列为部分时（orbit 夹具会继续演进），它的 step 继承那个意图；
@@ -1724,13 +1721,10 @@ begin
   git(tree, 'reset', '-q', '--hard', 'HEAD~1')
   puts 'PASS result refuses a K branch that changes gsdv-spec/ (merged into main it would change the document)'
 
-  # 交付先只有 web 两个（[1]、[2] 晚些交付：门槛通过的开发交付由 gsdv 自动验收并立即合入）。
-  [sort_step, '6r6z1y'].each { |step| deliver(workers[step], changes[step], "#{changes[step]}.txt") }
-
   cli_change = changes['mcbbp6']
-  # O-10：派 [4] 给新 K，K 停在「对话框」（fixture 不 connect）：连接检查生成 ready 阻塞项。
+  # O-10：派 [4]（没有空闲 K，gsdv 新建 K），K 停在「对话框」（fixture 不 connect）：连接检查生成 ready 阻塞项。
   File.write(File.join(@log, 'hang-k'), '')
-  hung = cli(m1, 'dispatch', cli_change, 'Implement mcbbp6', '--plan', '0', '--new').fetch('worker_id')
+  hung = cli(m1, 'dispatch', cli_change, 'Implement mcbbp6', '--plan', '0').fetch('worker_id')
   until_true('the held K was not reported not ready', 30) { journal.any? { |row| row['ev'] == 'not_ready' && row['agent'] == hung } }
   block = until_true('no ready block on the change') do
     registry.dig('changes', cli_change, 'blocks').to_a.find { |b| b['action'] == {'ready' => {'agent' => hung}} }
@@ -1749,6 +1743,9 @@ begin
   until_true('the ready block stayed after the K connected') { registry.dig('changes', cli_change, 'blocks').to_a.empty? }
   check_branch.('mcbbp6', cli_repo, 'nmk/main-fav-delete-mcbbp6')
   puts 'PASS O-10: a K held before nmk connect gets a ready block (journal not_ready, shown on the step); once it connects the block goes and the assignment arrives'
+  # 交付先只有 web 两个（[1]、[2] 晚些交付：门槛通过的开发交付由 gsdv 自动验收并立即合入）。在 [4] 派工之后：
+  # 那时没有空闲的 K，gsdv 为 [4] 新建 K。
+  [sort_step, '6r6z1y'].each { |step| deliver(workers[step], changes[step], "#{changes[step]}.txt") }
   # O-16：[4] 的 --cmd 要 orbit-api main 上已有 [1] 的交付（像 web 的检查要真实 api）：前置没合入时这条
   # --cmd 失败，交付不记下，K 收到哪个 case 没过；前置合入后 K 再交同一个 result 就通过（见下）。
   ctree = tree_of.('mcbbp6')
@@ -1860,17 +1857,24 @@ begin
   puts 'PASS O-11/O-16: prerequisites done -> M gets [前置完成] with every open change of the released parts and its state; the same result of [4] now passes its --cmd and is auto-accepted'
 
 
-  # 8. 发版线：7bajhf 派给 orbit-config 的 K（已落地空闲），它换到 orbit-api 的 worktree 以原会话重启。
+  # 8. 发版线：7bajhf 派给 gsdv 选的空闲 K（编号最小的已落地 K）。它原来的 worktree 在别的仓库时，换到 orbit-api
+  #    的 worktree 并以原会话重启；在 orbit-api 时原地换分支，进程不重启。
   release_head = head(api, 'release/1.0')
-  config_k = workers['n51xrw'].fetch('GSDV_AGENT_ID')
-  sessions = File.readlines(prefix(config_k) + '.sessions').size
-  dispatch.('7bajhf', '--to', config_k)
-  until_true('K did not restart') { File.readlines(prefix(config_k) + '.sessions').size > sessions }
-  # 重启后的环境（新 token、新 cwd）。
+  ks_before = registry['workers'].keys
+  trees_before = registry['worktrees'].to_h
+  sessions_before = ks_before.to_h { |k| [k, File.file?(prefix(k) + '.sessions') ? File.readlines(prefix(k) + '.sessions').size : 0] }
+  config_k = cli(m1, 'dispatch', changes['7bajhf'], 'Implement 7bajhf', '--plan', '0').fetch('worker_id')
+  fail("7bajhf went to a new K #{config_k} although #{ks_before} had free ones") unless ks_before.include?(config_k)
+  until_true('7bajhf tree not ready') { registry.dig('worktrees', config_k).then { |t| t && t['change'] == changes['7bajhf'] } }
+  moved = trees_before.dig(config_k, 'repo') != 'orbit-api'
+  if moved
+    until_true('K did not restart') { File.readlines(prefix(config_k) + '.sessions').size > sessions_before[config_k] }
+    restarted = JSON.parse(File.readlines(prefix(config_k) + '.sessions').last)
+    first = JSON.parse(File.readlines(prefix(config_k) + '.sessions').first)
+    fail("K was not resumed with its session: #{restarted}") unless restarted['resumed'] && restarted['thread'] == first['thread']
+  end
+  # 换仓库后的环境（新 token、新 cwd），或原进程。
   workers['7bajhf'] = identity(config_k)
-  restarted = JSON.parse(File.readlines(prefix(config_k) + '.sessions').last)
-  first = JSON.parse(File.readlines(prefix(config_k) + '.sessions').first)
-  fail("K was not resumed with its session: #{restarted}") unless restarted['resumed'] && restarted['thread'] == first['thread']
   rtree = tree_of.('7bajhf')
   fail("release worktree not in orbit-api: #{rtree}") unless File.realpath(File.expand_path(git(rtree, 'rev-parse', '--git-common-dir').strip, rtree)) == File.realpath(File.join(api, '.git'))
   rbranch = branch_of.('7bajhf')
@@ -1896,7 +1900,7 @@ begin
   fail('release/1.0 is not one squash on its old head') unless git(api, 'rev-parse', 'release/1.0~1').strip == release_head
   fail('main got the release code') if system('git', '-C', api, 'cat-file', '-e', "main:#{changes['7bajhf']}.txt", err: File::NULL)
   fail('the check-off is not its own commit on main') unless git(api, 'rev-parse', 'main~1').strip == api_main
-  puts 'PASS release line: cut from release/1.0, squashed into release/1.0, check-off as a separate commit on main; the K moved repositories with its session'
+  puts "PASS release line: cut from release/1.0, squashed into release/1.0, check-off as a separate commit on main; gsdv gave it the free #{config_k} (#{moved ? 'moved repositories with its session' : 'already in orbit-api'})"
   fail("release landing held: #{land_block(release_change)}") if land_block(release_change)
   fail('ext-api-release not at release/1.0') unless git(release_tree, 'rev-parse', 'HEAD').strip == head(api, 'release/1.0')
   fail('ext-api-release lacks the change') unless File.read(File.join(release_tree, "#{release_change}.txt")) == "#{release_change} work\n"

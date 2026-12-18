@@ -15,8 +15,8 @@
 # r2  丙提交 c5：新建 m2（managers m2 = dark-mode，intents dark-mode → m2），journal route + manager_created；
 #     TUI 的 M tab 显示「M2 · dark-…」（窄列里意图名被截断）；m2 收到 submit c5 … intent=dark-mode。
 # r3  m1 对 c5 的 dispatch / answer / block / tell / show 一律被拒：「c5 belongs to m2」。
-# r4  m2 dispatch / tell m1 的 k1 被拒：「k1 belongs to m1」。
-# r5  k1（m1，c3）的树改了 src/settings/theme.rs；丁提交 c6：m2 的 K 画像在途冲突行写「c3 … k1（属 m1：…）」。
+# r4  m2 tell m1 的 k1 被拒：「k1 belongs to m1」。
+# r5  k1（m1，c3）的树改了 src/settings/theme.rs；丁提交 c6，m2 派工：gsdv 给它 m2 自己的 K，不用 m1 的 k1。
 # r6  戊提交 c7、己提交 c8：都没有 M（manager ""，Route 挂起，回复 held.anchor shop-web#p001）；app 的 N 被启动准备，
 #     它的 `show` inbox 里一条「shop-web#p001 没有意图：c7、c8 在等」；用户的列表里没有它，戊 己 也不在。
 # r6i app 的 N 是 gsdv 准备启动的（用户没打开），空闲过 park_after、信箱空了就停下（stop reason "idle"，会话保留）；
@@ -56,8 +56,8 @@ EXPECT = {
   r2: {manager: 'm2', label: 'dark-mode', intents: {'dark-mode' => 'm2', 'export-csv' => 'm1'},
        route_row: true, created_row: true, tab: true, submit_to_m2: true},
   r3: {dispatch: true, answer: true, block: true, tell: true, show: true},
-  r4: {dispatch: true, tell: true},
-  r5: {conflict: true},
+  r4: {tell: true},
+  r5: {own_k: true},
   r6: {managers: ['', ''], anchors: ['shop-web#p001', 'shop-web#p001'], reply_anchor: 'shop-web#p001',
        inbox_item: true, in_user_list: false, sources_listed: false, anchor_prepared: true},
   r7: {immediate: true, amended_plan: 1, mail_to_m: 0, still_held: true, continue_rows: 0},
@@ -425,15 +425,15 @@ begin
 
   # m1 的 K（c3）与 m2 的 K（c5）；k2 问 m2 一个问题。
   m1 = identity('m1')
-  k1 = cli(m1, 'dispatch', 'c3', '实现 c3', '--plan', '0', '--new').fetch('worker_id')
+  k1 = cli(m1, 'dispatch', 'c3', '实现 c3', '--plan', '0').fetch('worker_id')
   received(k1, 'assignment c3 plan 0')
-  k2 = cli(m2, 'dispatch', c5, '实现暗色开关', '--plan', '0', '--new').fetch('worker_id')
+  k2 = cli(m2, 'dispatch', c5, '实现暗色开关', '--plan', '0').fetch('worker_id')
   received(k2, "assignment #{c5} plan 0")
   q1 = cli(identity(k2), 'ask', c5, '开关放在哪一栏？', '--plan', '0').fetch('question_id')
 
   # r3. m1 对 m2 的 c5 的命令一律被拒。
   belongs = "#{c5} belongs to m2"
-  out = {dispatch: refused(m1, 'dispatch', c5, '我来做', '--plan', '0', '--new'),
+  out = {dispatch: refused(m1, 'dispatch', c5, '我来做', '--plan', '0'),
          answer: refused(m1, 'answer', q1, '左栏'),
          block: refused(m1, 'block', c5, '等等', '--user'),
          tell: refused(m1, 'tell', k1, '顺便看看', '--change', c5),
@@ -442,21 +442,23 @@ begin
         out.map { |cmd, text| "m1 #{cmd}: #{text.strip.lines.first}" })
 
   # r4. m2 不能用 m1 的 K。
-  out = {dispatch: refused(m2, 'dispatch', c5, '换人', '--plan', '0', '--to', k1),
-         tell: refused(m2, 'tell', k1, '帮个忙')}
+  out = {tell: refused(m2, 'tell', k1, '帮个忙')}
   judge(:r4, out.transform_values { |text| text.include?("#{k1} belongs to m1") },
         out.map { |cmd, text| "m2 #{cmd} #{k1}: #{text.strip.lines.first}" })
 
-  # r5. k1 在 c3 的树里改 src/settings/theme.rs；丁提交 c6，m2 的 K 画像标出 m1 的 c3。
+  # r5. k1 在 c3 的树里改 src/settings/theme.rs；丁提交 c6，m2 派工时 gsdv 只用 m2 的 K。
   tree1 = until_true('c3 tree') { t = registry.dig('worktrees', k1).to_h; t['path'] if t['change'] == 'c3' }
   File.write(File.join(tree1, 'src', 'settings', 'theme.rs'), "pub const THEME: &str = \"dark\";\n")
   git(tree1, 'commit', '-q', '-am', 'c3 theme')
   n4 = start_n('丁', 'dark02')
   c6 = submit_in_turn('dark02', '丁', '配色跟随系统').fetch('change_id')
   submit6 = received('m2', "submit #{c6} development plan 0")
-  conflict = submit6.lines.find { |line| line.include?('c3 · ') }
-  judge(:r5, {conflict: conflict.to_s.include?("#{k1}（属 m1：不能派给它的 K，合入按集成顺序等待）")},
-        ["m2 portrait conflicts: #{submit6.lines.drop_while { |l| !l.start_with?('在途冲突') }.first(3).map(&:strip).join(' ⏎ ')}"])
+  reply6 = cli(m2, 'dispatch', c6, '配色跟随系统', '--plan', '0')
+  k6 = reply6['worker_id']
+  own = !k6.nil? && k6 != k1 && until_true("#{k6} not in the ledger") { registry.dig('workers', k6) } &&
+        registry.dig('workers', k6, 'manager') == 'm2'
+  judge(:r5, {own_k: !!own},
+        ["m2 dispatch c6: #{reply6.to_json[0, 200]}", "workers: #{registry['workers'].transform_values { |k| k['manager'] }}"])
 
   # r6. 戊、己（没有意图）提交：挂起，app 的 N 的信箱里一条，用户的列表里没有。
   n5 = start_n('戊', 'misc01')

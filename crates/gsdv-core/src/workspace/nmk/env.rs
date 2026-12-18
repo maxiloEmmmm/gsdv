@@ -2,7 +2,7 @@
 //! component's deploy and probe commands (any K, last write wins), `env use` asks for a machine
 //! holding the K's candidate, and `env` shows them. Looking at a machine and deploying run in
 //! the background; the drain applies what they found. [`WorkspaceRuntime::nmk_env_deploy_next`]
-//! is the machine's lease (one deploy at a time, FIFO by request) and
+//! is the machine's lease (one deploy at a time, most urgent change first) and
 //! [`WorkspaceRuntime::nmk_env_settle`] the one place uses whose work is over are dropped.
 use super::result::Handled;
 use super::*;
@@ -585,8 +585,8 @@ impl WorkspaceRuntime {
         Ok(reply)
     }
 
-    /// The machine's lease: start the next deploy unless one runs. The first K still waiting
-    /// asks; the build merges its branch with every other branch on the machine for the same
+    /// The machine's lease: start the next deploy unless one runs. The waiting K whose change is
+    /// most urgent asks (gsdv's priority: what others wait on first; ties in request order); the build merges its branch with every other branch on the machine for the same
     /// repository and target branch (waiting first, then those using it), so one deploy serves
     /// them all. Returns whether a deploy runs now.
     /// Example: k5 (c12) and k7 (c14) wait on lab1 svc -> deploy main + nmk/c12 + nmk/c14.
@@ -607,11 +607,27 @@ impl WorkspaceRuntime {
                 change.base.as_ref()?.branch.clone(),
             ))
         };
-        let Some(asker) = m
+        // The waiting use of the most urgent change asks (others wait on it); ties by request.
+        let waiting: Vec<(usize, &NmkEnvUse)> = m
             .uses
             .iter()
-            .find(|used| !used.granted && crate::nmk_env::use_current(state, used))
-            .cloned()
+            .enumerate()
+            .filter(|(_, used)| !used.granted && crate::nmk_env::use_current(state, used))
+            .collect();
+        let ranks = if waiting.len() > 1 {
+            self.nmk_priorities(index)
+        } else {
+            BTreeMap::new()
+        };
+        let Some(asker) = waiting
+            .into_iter()
+            .max_by_key(|(at, used)| {
+                (
+                    ranks.get(&used.change).copied().unwrap_or_default(),
+                    std::cmp::Reverse(*at),
+                )
+            })
+            .map(|(_, used)| used.clone())
         else {
             return false;
         };

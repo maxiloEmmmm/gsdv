@@ -467,6 +467,20 @@ pub struct NmkChange {
     /// None until first seen. The only writer is [`crate::nmk_progress::stamp`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_since: Option<crate::nmk_progress::NmkStateSince>,
+    /// M's dispatch waiting for a K (every K busy and no room for a new one); None otherwise.
+    /// The only writer is the runtime's scheduler (`workspace/nmk/schedule.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<NmkQueued>,
+}
+
+/// A dispatch gsdv holds until a K is free or there is room for a new one, e.g. c9 plan 0
+/// "计划页空态 UI".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NmkQueued {
+    /// M's assignment text.
+    pub text: String,
+    /// The plan M dispatched; an amend after it voids the entry.
+    pub plan: u64,
 }
 
 /// Where a plan's spec is (O-54): the commit of the step's repository's spec branch that
@@ -1437,9 +1451,6 @@ pub struct NmkState {
     agent_configs: BTreeMap<String, NmkAgentConfig>,
     /// Agent the user chose from a node's menu; it outranks every other choice.
     providers: BTreeMap<String, AgentKind>,
-    /// Agent M chose with `dispatch --provider`; the user's menu choice outranks it.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    dispatch_providers: BTreeMap<String, AgentKind>,
     /// Independent provider session slots for each logical agent.
     sessions: BTreeMap<String, BTreeMap<AgentKind, String>>,
     /// Model provider each saved session was created on ("" = the CLI default), e.g. k2/codex -> "example-provider".
@@ -1497,7 +1508,6 @@ impl Default for NmkState {
             branches: Default::default(),
             agent_configs: Default::default(),
             providers: Default::default(),
-            dispatch_providers: Default::default(),
             sessions: Default::default(),
             session_providers: Default::default(),
             global_codex_providers: Default::default(),
@@ -1988,22 +1998,17 @@ impl NmkState {
             }
         }
     }
-    /// Create an independent K owned by the calling manager, e.g. m1 -> k3.
-    pub fn create_worker(&mut self, manager: &str, name: &str) -> Result<String, String> {
+    /// Create an independent K owned by `manager`, labelled by its ID, e.g. m1 -> k3 "K3".
+    pub fn create_worker(&mut self, manager: &str) -> Result<String, String> {
         if !self.managers.contains_key(manager) {
             return Err("Only a manager can create a worker".into());
         }
         let id = next_id(&self.workers, NmkRole::K.prefix());
-        let label = if name.trim().is_empty() {
-            id.to_uppercase()
-        } else {
-            name.trim().to_owned()
-        };
         self.workers.insert(
             id.clone(),
             NmkWorker {
                 manager: manager.to_owned(),
-                label,
+                label: id.to_uppercase(),
                 parked: false,
                 active: None,
                 yielded: None,
@@ -2011,12 +2016,11 @@ impl NmkState {
         );
         Ok(id)
     }
-    /// Resolve one node's agent: the user's menu choice, then M's dispatch choice, then the
-    /// role setting, e.g. k2 set to Claude by the user stays Claude after `--provider codex`.
+    /// Resolve one node's agent: the user's menu choice, then the role setting, e.g. k2 set to
+    /// Claude by the user stays Claude.
     pub fn provider(&self, agent: &str, fallback: AgentKind) -> AgentKind {
         self.providers
             .get(agent)
-            .or_else(|| self.dispatch_providers.get(agent))
             .copied()
             .or_else(|| self.models.agent(agent))
             .unwrap_or(fallback)
@@ -2024,10 +2028,6 @@ impl NmkState {
     /// Record the user's menu choice while keeping both resume IDs, e.g. k2 -> Claude.
     pub fn set_provider(&mut self, agent: &str, provider: AgentKind) {
         self.providers.insert(agent.to_owned(), provider);
-    }
-    /// Record M's `dispatch --provider` choice, below the user's menu choice.
-    pub fn set_dispatch_provider(&mut self, agent: &str, provider: AgentKind) {
-        self.dispatch_providers.insert(agent.to_owned(), provider);
     }
     /// Recover the opaque session ID for a specific provider, e.g. k2/Claude -> session UUID.
     pub fn session(&self, agent: &str, provider: AgentKind) -> Option<&str> {
@@ -2220,6 +2220,7 @@ impl NmkState {
                 base: None,
                 cancelled: None,
                 state_since: None,
+                queued: None,
             },
         );
         Ok((id, created))
@@ -2301,17 +2302,16 @@ impl NmkState {
         true
     }
 
-    /// Assign an owned worker to a change belonging to the same manager, e.g. m1/c1/k2.
-    pub fn dispatch(
-        &mut self,
+    /// Whether `manager` may dispatch `change_id` on `plan` now: its own change, open for work,
+    /// on the current plan. Read-only; the K is chosen afterwards (or the dispatch queues).
+    /// Example: m1, c1 plan 0 in development -> Ok; c1 accepted -> Err("Dispatch requires …").
+    pub fn check_dispatch(
+        &self,
         manager: &str,
         change_id: &str,
-        worker: &str,
         plan: Option<u64>,
     ) -> Result<(), String> {
-        self.change_of_manager(manager, change_id)?;
-        self.worker_of_manager(manager, worker)?;
-        let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
+        let change = self.change_of_manager(manager, change_id)?;
         change.refuse_cancelled(change_id)?;
         if plan.is_some_and(|plan| plan != change.plan_round())
             || (!change.amendments.is_empty() && plan.is_none())
@@ -2326,7 +2326,23 @@ impl NmkState {
         }) {
             return Err("Dispatch requires a change currently open for work".into());
         }
+        Ok(())
+    }
+
+    /// Assign an owned worker to a change belonging to the same manager, e.g. m1/c1/k2.
+    pub fn dispatch(
+        &mut self,
+        manager: &str,
+        change_id: &str,
+        worker: &str,
+        plan: Option<u64>,
+    ) -> Result<(), String> {
+        self.check_dispatch(manager, change_id, plan)?;
+        self.worker_of_manager(manager, worker)?;
+        let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
         change.workers.insert(worker.to_owned());
+        // Assigned: whatever waited for a K is handed over now.
+        change.queued = None;
         Ok(())
     }
     /// Record a participating worker's result, e.g. k2/c1 -> its manager's result slot.

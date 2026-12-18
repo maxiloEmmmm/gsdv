@@ -283,7 +283,7 @@ begin
   m1 = identity('m1')
 
   # 1 fact: k1 works on c1; the user says one line to Alpha's N, which records it as a fact.
-  dispatched = cli(m1, 'dispatch', 'c1', '实现 Alpha 导出', '--plan', '0', '--new')
+  dispatched = cli(m1, 'dispatch', 'c1', '实现 Alpha 导出', '--plan', '0')
   k1 = dispatched.fetch('worker_id')
   received(k1, 'c1 plan 0')
   open_node('Alpha')
@@ -354,7 +354,7 @@ begin
   edited = cli(a, 'spec', 'edit', 'aaaaaa', '--old-file', fragment('Alpha 的行为。'),
                '--new-file', fragment('Alpha 的行为：导出带表头。'), '--why', '导出带表头')
   note = edited['note'].to_s
-  cli(m1, 'dispatch', 'c1', '继续 Alpha 导出', '--plan', '0', '--to', k1)
+  cli(m1, 'dispatch', 'c1', '继续 Alpha 导出', '--plan', '0')
   snapshot = until_true('plan 0 did not take the edit') do
     commit = registry.dig('changes', 'c1', 'plan_specs', '0', 'commit')
     commit if commit == edited['commit']
