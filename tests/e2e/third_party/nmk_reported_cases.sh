@@ -2,7 +2,7 @@
 # NMK 验证 v2 的门槛与 case：K 交付时给 step 的每条 case 写一种验证方式（--cmd 由 gsdv 跑、--on 绑测试机构建、
 # --note 交 M 读 diff）。每一点打印 OBSERVED，并与 FIXED 表比较。旧的主题（`--case NAME=passed|failed` 报结论、
 # Makefile Suite 判其余 case、`实测` 前缀、自测 run、Catalog 的 case 状态）已随 v2 删除，对应的点一起删掉；
-# 测试机 env 对象、--on 过期构建、只改测试/--note 交 M、--cmd 失败回 K 的基本路径见 nmk_env_verify.sh。
+# --on 绑测试机构建（不含改动被拒、K 自己部署后通过）、只改测试/--note 交 M、--cmd 失败回 K 的基本路径见 nmk_env_verify.sh。
 #
 # 现场：多仓库工作区，没有 Makefile。仓库 webapp（规格分支 release/1.0.0）：step「打开页面」（c1，k1，case
 # op01/du02/rf03）、联调 step「联调验证」（c5，k5，lk01/lk02）与「联调回归」（c6，k6，lk03），联调 K 不改代码。
@@ -547,10 +547,10 @@ begin
         ["first result: #{first.to_json}", "journal: #{failed.to_json}", "k2 digest: #{told.lines.first(2).join.strip}",
          "again: #{again.to_json}", "journal: #{passed.to_json}"])
 
-  # 7（--on）：lab1 上跑着 k3 的构建，k3 登记一次 api 的部署与探测命令，只用 --on 交付；这时 main 已经因 c2 动过。
+  # 7（--on）：lab1 上跑着 k3 自己部署的构建，k3 登记一次 api 的探测命令，只用 --on 交付；这时 main 已经因 c2 动过。
   c3_head = commit_in('k3', 'c3', 'src/api.rs' => "pub fn describe() {}\n")
   File.write(rev_file, "#{c3_head}\n")
-  set = cli(k['k3'], 'env', 'set', 'lab1', 'api', '--deploy', "echo {rev} > #{rev_file}", '--probe', "cat #{rev_file}")
+  set = cli(k['k3'], 'env', 'set', 'lab1', 'api', '--probe', "cat #{rev_file}")
   shot = File.join(root, 'dc01.png')
   File.write(shot, "screenshot\n")
   on_reply = cli(k['k3'], *result_args('c3', [['dc01', '--on', 'lab1', '--evidence', shot]]))

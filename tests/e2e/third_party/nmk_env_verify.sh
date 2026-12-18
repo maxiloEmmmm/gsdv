@@ -1,31 +1,25 @@
 #!/bin/sh
-# NMK verification v2 with the test environment object, end to end in the TUI with stub agents.
+# NMK verification v2 with test machines, end to end in the TUI with stub agents. gsdv never
+# takes or deploys a machine: a K deploys its own build with the project's commands (here: it
+# writes the commit to a file) and gsdv only reads what runs there when the K delivers `--on`.
 # Every point prints OBSERVED and compares it with the FIXED table.
 #
-# Scene: repository svc (main) with six steps, c1..c6 dispatched to k1..k6. The test machine lab1
-# is a directory: what runs there is the commit in lab1/svc.rev. k1 registers svc once with a
-# deploy script (run by gsdv in its checkout of the build; it writes {rev} to that file, fails
-# while a flag file exists, and logs each run) and the probe `cat lab1/svc.rev`.
+# Scene: repository svc (main) with four steps, c1..c4 dispatched to k1..k4. The test machine
+# lab1 is a directory: what runs there is the commit in lab1/svc.rev. k1 registers svc once
+# with the probe `cat lab1/svc.rev`.
 #
 # Points:
-# args     a missing case, an unknown case and `run` are refused before anything runs.
-# stale    k1's result with `--on lab1` while lab1 runs main: refused with the exact next step.
-# granted  k5 (no commits yet) `env use lab1`: main holds its candidate -> granted at once; its
-#          uncommitted edit is named (gsdv deploys only what is committed).
-# failure  k4 `env use lab1` inside a turn waits (its worktree goes when the turn ends); the
-#          deploy fails: the failure goes to k1, who registered the commands; k1 `env use` too,
-#          the retry fails again -> k1's own wait ends with the failure (it is the one to fix
-#          it), k4 still waits: a stall line (deploy keeps failing), the Progress tab shows
-#          Deploy failed (svc).
-# merged   k1 fixes and re-registers: gsdv deploys ONE build for the waiting k4 merging c4 (and
-#          k5's c5, using it); k1 `env use` again: one build merging c1, c4, c5 (the deploy script
-#          sees the checkout of each commit); Progress shows lab1 ready with k5, k4, k1 using it.
-# cmd      k1 delivers with --cmd + --on lab1: bound to the merged build, auto-accepted, landed.
-# redeploy k6's branch conflicts with c4's; its `env use` deploys c6 alone: exactly k4 (whose
-#          change the new build lacks) is told, k5 (still held) is not.
+# args     a missing case, an unknown case, `run`, `env use` and `env set --deploy` are refused
+#          before anything runs.
+# stale    k1's result with `--on lab1` while lab1 runs main: refused with the exact next step
+#          (deploy your own branch with the project's commands); a dirty build of c1 is refused too.
+# own      k1 deploys its own branch to lab1 and delivers --cmd + --on lab1: bound to that build,
+#          auto-accepted, landed; gsdv deployed nothing (journal `env` rows are only `set`, no
+#          deploy refs or checkouts, no machine uses in the ledger); an older ledger's lease
+#          and deploy fields on lab9 were dropped on load, its probe kept.
 # testonly c2 changes only tests/: M reads the diff (not the N); m1 `accept c2 1` lands it.
 # note     c3 has a --note case: M reads the diff; the N cannot decide it; m1 `return` reaches k3.
-# cmdfail  c5's --cmd exits 3: not recorded, k5 hears which case failed.
+# cmdfail  c4's --cmd exits 3: not recorded, k4 hears which case failed.
 # Runs on a private tmux server with an isolated HOME / GSDV_STORE_PATH, cleaned up at the end
 # (NMK_EV_KEEP=1 keeps the scene on failure).
 # Example: sh tests/e2e/third_party/nmk_env_verify.sh [gsdv binary]
@@ -40,26 +34,21 @@ require 'shellwords'
 require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
-require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 
 # What each point must observe.
 FIXED = {
-  args: {missing_refused: true, run_refused: true, unknown_refused: true, need_refused: true},
-  stale: {refused: true, exact: true, recorded: false},
-  granted: {granted: true, deploys: 0, uncommitted: true},
-  failure: {waiting: true, env_wait: true, tree_given_up: true, k1_told: true, retried: true,
-            count: 2, k1_released: true, stall: true, tui_failed: true, tui_stall: true},
-  merged: {deploys_ok: 2, first: %w[c4 c5], joint: %w[c1 c4 c5], checkout_is_rev: true, k4_released: true,
-           k1_granted: true, tui_ready: true},
-  cmd: {verify: 'running', bound: true, cmd_passed: true, auto_accept: true, landed: true,
-        evidence_kept: true, n_got_delivery: false},
-  redeploy: {alone: %w[c6], k4_told: true, k5_told: false, k6_released: true},
+  args: {missing_refused: true, run_refused: true, unknown_refused: true, use_refused: true,
+         deploy_refused: true},
+  stale: {refused: true, exact: true, dirty_refused: true, recorded: false},
+  own: {verify: 'running', bound: true, cmd_passed: true, auto_accept: true, landed: true,
+        evidence_kept: true, n_got_delivery: false, env_ops: %w[set], deploy_refs: 0,
+        deploy_dirs: false, uses: false, legacy: {'components' => {'svc' => {'repo' => 'svc', 'probe' => 'cat /nonexistent'}}}},
   testonly: {verify: 'running', manager_review: true, m1_told: true, n_got_delivery: false,
              auto_accept: false, accepted: true, landed: true},
   note: {recorded: 'queued', m1_told: true, n_refused: true, returned: true, k3_told: true},
-  cmdfail: {verify: 'running', verdict: 'failed', k5_told: true, recorded: false},
+  cmdfail: {verify: 'running', verdict: 'failed', k4_told: true, recorded: false},
 }.freeze
 
 # Print the screen and stop (NMK_EV_KEEP=1 keeps tmux and the directory). Example: fail('x').
@@ -181,7 +170,7 @@ def digests(id)
   File.file?(path) ? File.readlines(path).map { |line| JSON.parse(line) } : []
 end
 
-# Wait for a digest containing `text`, after the first `from` digests. Example: received('k1', '[部署请求]').
+# Wait for a digest containing `text`, after the first `from` digests. Example: received('k3', 'Returned').
 def received(id, text, seconds = 30, from: 0)
   until_true("#{id} never received #{text.inspect}; got #{digests(id).last(3).inspect}", seconds) do
     digests(id).drop(from).find { |digest| digest.include?(text) }
@@ -227,19 +216,10 @@ def branch_head(change, k)
   git(@svc, 'rev-parse', "refs/heads/#{registry.dig('changes', change, 'branches', k)}")
 end
 
-# "Deploy" a build to lab1: the machine's svc now reports this commit.
+# The project's own deploy, as a K runs it: lab1's svc now reports this commit.
+# Example: deploy("9eba316…-dirty").
 def deploy(commit)
   File.write(@rev_file, "#{commit}\n")
-end
-
-# Run `gsdv nmk ARGV` inside one turn of agent `id` and return what it printed.
-# Example: in_turn('k4', ['env', 'need', 'lab1', 'svc⊇HEAD']) -> {"status" => 0, "out" => …}.
-def in_turn(id, args)
-  File.delete(prefix(id) + '.ran') rescue nil
-  publish_trigger(prefix(id) + '.run', args.to_json)
-  until_true("#{id} turn did not run #{args.first(2).join(' ')}") do
-    JSON.parse(File.read(prefix(id) + '.ran')) if File.size?(prefix(id) + '.ran')
-  end
 end
 
 # In the N's terminal, say one line; the fixture runs `submit development TEXT` in that turn.
@@ -258,24 +238,6 @@ def submit_in_turn(step, title, text)
   tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
   fail("#{title} submit: #{ran}") unless ran['status'].zero?
   JSON.parse(ran['out']).fetch('change_id')
-end
-
-# Click the Progress tab of the reply area and return its rows (text below the header).
-def progress_rows
-  frame = until_true('reply header') { text = screen; text if text.lines.any? { |l| l.include?('Awaiting reply') && l.include?('Progress') } }
-  row = frame.lines.index { |l| l.include?('Awaiting reply') && l.include?('Progress') }
-  click_at(row, column(frame.lines[row], 'Progress') + 2)
-  sleep 0.5
-  screen.lines.drop(row + 1)
-end
-
-# Wait until the Progress tab shows a line matching every pattern; returns the matching lines.
-def progress_shows(label, *patterns)
-  until_true("Progress does not show #{label}", 20) do
-    rows = progress_rows
-    found = patterns.map { |pattern| rows.find { |line| line.match?(pattern) } }
-    found.all? ? found.map(&:strip) : nil
-  end
 end
 
 # Whether the change was auto-accepted and landed (waits for the landing).
@@ -318,7 +280,7 @@ begin
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = EV Fixture\n\temail = ev@example.test\n")
 
-  # svc: one task, six steps; cases have only an ID and a body.
+  # svc: one task, four steps; cases have only an ID and a body.
   @svc = File.join(@workspace, 'svc')
   folder = File.join(@svc, 'gsdv-spec', 'ps', 'p001.dl')
   FileUtils.mkdir_p(folder)
@@ -328,9 +290,7 @@ begin
     'sva001' => ['路径修复', 'pt01 路径 case', 'ui01 下载页 case'],
     'sva002' => ['迁移测试', 'mg01 迁移 case'],
     'sva003' => ['清理说明', 'nt01 清理 case'],
-    'sva004' => ['分享入口', 'sh01 分享 case'],
-    'sva005' => ['限速设置', 'lm01 限速 case'],
-    'sva006' => ['分享改版', 'sv01 改版 case'],
+    'sva004' => ['限速设置', 'lm01 限速 case'],
   }
   task = +"# dl\n\n下载服务的改动。\n\n"
   steps.each do |id, (title, *cases)|
@@ -351,7 +311,12 @@ begin
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',
-                                    nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}}}]}.to_json)
+                                    nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'},
+                                          # An older ledger's machine: a lease and a deploy gsdv ran.
+                                          envs: {machines: {lab9: {
+                                            components: {svc: {repo: 'svc', deploy: 'make deploy', probe: 'cat /nonexistent', by: 'k9'}},
+                                            uses: [{agent: 'k9', change: 'c9', plan: 0, granted: false, since: 1}],
+                                            deploy: {repo: 'svc', changes: ['c9'], since: 1, attempt: 7}}}}}}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',
@@ -370,7 +335,7 @@ begin
     sources[id] = agent_ending(id).fetch('GSDV_AGENT_ID')
     submit_in_turn(id, title, title)
   end
-  fail("change IDs #{changes}") unless changes == %w[c1 c2 c3 c4 c5 c6]
+  fail("change IDs #{changes}") unless changes == %w[c1 c2 c3 c4]
   m1 = identity('m1')
   changes.each_with_index do |change, i|
     worker = cli(m1, 'dispatch', change, "实现 #{change}", '--plan', '0').fetch('worker_id')
@@ -386,146 +351,59 @@ begin
   probe = "cat #{@rev_file}"
   evidence = File.join(root, 'ui01.png')
   File.write(evidence, "screenshot\n")
-  puts 'PASS setup: svc main, c1..c6 on k1..k6, lab1 probe file'
+  puts 'PASS setup: svc main, c1..c4 on k1..k4, lab1 probe file'
 
-  # args: a missing case, an unknown one and `run` are refused before anything runs.
+  # args: a missing case, an unknown one, `run`, `env use` and `env set --deploy` are refused.
   c1_head = commit_in('k1', 'c1', 'src/paths.rs' => "pub fn root() -> &'static str { \"/data\" }\n")
   ok_missing, missing = nmk(k['k1'], *result_args('c1', [['pt01', '--cmd', 'test -f src/paths.rs']]))
   ok_run, run_err = nmk(k['k1'], 'run', 'c1', '--plan', '0')
   ok_unknown, unknown = nmk(k['k1'], *result_args('c1', [['zz99', '--note', 'x'], ['pt01', '--cmd', 'true'], ['ui01', '--note', 'y']]))
-  ok_need, need_err = nmk(k['k1'], 'env', 'need', 'lab1', 'svc⊇HEAD')
+  ok_use, use_err = nmk(k['k1'], 'env', 'use', 'lab1')
+  ok_deploy, deploy_err = nmk(k['k1'], 'env', 'set', 'lab1', 'svc', '--deploy', 'make deploy', '--probe', probe)
   judge(:args, {missing_refused: !ok_missing && missing.include?('缺 ui01 的验证方式'),
                 run_refused: !ok_run && run_err.include?('`run` was removed'),
                 unknown_refused: !ok_unknown && unknown.include?('没有 case「zz99」'),
-                need_refused: !ok_need && need_err.include?('`env use MACHINE`')},
+                use_refused: !ok_use && use_err.include?("deploy your branch with the project's own commands"),
+                deploy_refused: !ok_deploy && deploy_err.include?('--deploy')},
         ["missing ui01: #{missing.strip}", "run: #{run_err.strip}", "unknown: #{unknown.strip}",
-         "env need: #{need_err.strip}"])
+         "env use: #{use_err.strip}", "env set --deploy: #{deploy_err.strip}"])
 
-  # Register svc on lab1 once; lab1 runs main.
-  deploy_log = File.join(root, 'deploys.log')
-  fail_flag = File.join(root, 'deploy-fails')
-  script = File.join(root, 'deploy.sh')
-  File.write(script, <<~SH)
-    #!/bin/sh
-    # deploy.sh REV: the build is the current directory, gsdv's checkout of REV named like the repository.
-    echo "$1 $(git rev-parse HEAD) $(basename "$PWD")" >> #{deploy_log}
-    if [ -e #{fail_flag} ]; then echo "lab1 拒绝了构建：磁盘满" >&2; exit 2; fi
-    test "$(git rev-parse HEAD)" = "$1" || { echo "checkout is not $1" >&2; exit 3; }
-    echo "$1" > #{@rev_file}
-  SH
+  # Register svc's probe on lab1 once; lab1 runs main.
   deploy(main)
-  set = cli(k['k1'], 'env', 'set', 'lab1', 'svc', '--deploy', "sh #{script} {rev}", '--probe', probe)
-  deploys = -> { File.file?(deploy_log) ? File.readlines(deploy_log).map(&:split) : [] }
+  set = cli(k['k1'], 'env', 'set', 'lab1', 'svc', '--probe', probe)
 
-  # stale: lab1 runs main, which lacks c1.
-  ok, stale = nmk(k['k1'], *result_args('c1', [['pt01', '--cmd', 'test -f src/paths.rs'],
-                                               ['ui01', '--on', 'lab1', '--evidence', evidence]]))
-  exact = "lab1 上是 #{main[0, 8]}，不含你的改动：先 `env use lab1`，部署好后在上面重新验证，再 result"
+  # stale: lab1 runs main, which lacks c1; then a dirty build of c1.
+  on_c1 = result_args('c1', [['pt01', '--cmd', 'test -f src/paths.rs'], ['ui01', '--on', 'lab1', '--evidence', evidence]])
+  ok, stale = nmk(k['k1'], *on_c1)
+  exact = "lab1 上是 #{main[0, 8]}，不含你的改动：用项目自己的命令占用 lab1、部署你的分支，在上面重新验证后再 result"
+  deploy("#{c1_head}-dirty")
+  ok_dirty, dirty = nmk(k['k1'], *on_c1)
   judge(:stale, {refused: !ok, exact: stale.strip == "gsdv nmk: #{exact}",
+                 dirty_refused: !ok_dirty && dirty.include?("lab1 上是 #{c1_head[0, 8]}-dirty"),
                  recorded: !registry.dig('changes', 'c1', 'deliveries', 'k1').nil?},
-        ["env set: #{set.to_json}", "result: #{stale.strip}"])
+        ["env set: #{set.to_json}", "result: #{stale.strip}", "dirty: #{dirty.strip}"])
 
-  # granted: k5 has no commits; main holds its candidate.
-  # It has an uncommitted edit: the reply says gsdv deploys only what is committed.
-  tree5 = registry.dig('worktrees', 'k5', 'path')
-  File.write(File.join(tree5, 'README.md'), "svc (k5 editing)\n")
-  byst = cli(k['k5'], 'env', 'use', 'lab1')
-  git(tree5, 'checkout', '--', 'README.md')
-  judge(:granted, {granted: byst['granted'] == true, deploys: deploys.().size,
-                   uncommitted: byst['uncommitted'].to_s.include?('只部署提交过的分支')},
-        ["k5 env use: #{byst.to_json}"])
-
-  # failure: k4 waits inside a turn, the deploy fails and goes to k1; k1 waits too, the retry fails.
-  c4_head = commit_in('k4', 'c4', 'src/share.rs' => "pub fn share() {}\n")
-  File.write(fail_flag, "on\n")
-  k1_before = digests('k1').size
-  ran = in_turn('k4', ['env', 'use', 'lab1'])
-  use4 = ran['status'].zero? ? JSON.parse(ran['out']) : {}
-  hold = until_true('k4 hold') do
-    registry.dig('changes', 'c4', 'blocks').to_a.find { |b| b.dig('action', 'work', 'agent') == 'k4' }
-  end
-  told = received('k1', '[部署失败] gsdv 在 lab1 上部署 svc 失败（第 1 次', from: k1_before)
-  gave_up = until_true('k4 kept its worktree', 30) do
-    journal.find { |r| r['ev'] == 'worktree_yield' && r['agent'] == 'k4' && r['for'] == 'env' }
-  end
-  (Timeout.timeout(10) { sleep 0.2 until registry.dig('worktrees', 'k4').nil? } rescue nil)
-  use1 = cli(k['k1'], 'env', 'use', 'lab1')
-  second = until_true('no second failure') do
-    journal.find { |r| r['ev'] == 'env' && r['op'] == 'failed' && r['count'] == 2 }
-  end
-  k1_released = received('k1', '你自己也在等 lab1', from: k1_before)
-  stall = until_true('no deploy stall', 30) do
-    journal.reverse.find { |r| r['ev'] == 'stall' && r['stalls'].to_a.any? { |st| st['cause'] == 'deploy' } }
-  end
-  failed_line = progress_shows('lab1 failed', /Deploy failed \(svc\) · for /, /lab1 · svc deploy keeps failing/)
-  judge(:failure, {waiting: use4['waiting'] == true,
-                   env_wait: hold['waits_for'] == [{'env' => {'machine' => 'lab1', 'agent' => 'k4'}}],
-                   tree_given_up: !gave_up.nil? && registry.dig('worktrees', 'k4').nil?,
-                   k1_told: told.include?('磁盘满'), retried: use1['waiting'] == true,
-                   count: second['count'], k1_released: k1_released.include?('gsdv released the hold on c1'),
-                   stall: !stall.nil?, tui_failed: !failed_line[0].nil?,
-                   tui_stall: !failed_line[1].nil?},
-        ["k4 env use: #{ran.to_json}", "k1 digest: #{told.lines.grep(/部署失败/).first.to_s.strip}",
-         "stall: #{stall['stalls'].to_json}", "TUI: #{failed_line.join(' | ')}"])
-
-  # merged: k1 fixes its command (re-registers): one deploy for the waiting k4; then k1 asks again.
-  File.delete(fail_flag)
-  k4_before = digests('k4').size
-  ok_runs = deploys.().size
-  fixed = cli(k['k1'], 'env', 'set', 'lab1', 'svc', '--deploy', "sh #{script} {rev}")
-  done = until_true('no deployed row', 60) { journal.find { |r| r['ev'] == 'env' && r['op'] == 'deployed' } }
-  released = received('k4', 'gsdv released the hold on c4', from: k4_before)
-  use1 = cli(k['k1'], 'env', 'use', 'lab1')
-  again = until_true('no second deployed row', 60) do
-    journal.select { |r| r['ev'] == 'env' && r['op'] == 'deployed' }[1]
-  end
-  joint = again['rev']
-  until_true('k1 not granted') { registry.dig('envs', 'machines', 'lab1', 'uses').to_a.any? { |u| u['agent'] == 'k1' && u['granted'] } }
-  ready = progress_shows('lab1 ready', /lab1 · svc #{joint[0, 7]}/, /Ready · k5、k4、k1 using/)
-  run_rows = deploys.().drop(ok_runs)
-  judge(:merged, {deploys_ok: run_rows.size, first: done['changes'], joint: again['changes'].sort,
-                  checkout_is_rev: run_rows.all? { |rev, head, dir| rev == head && dir == 'svc' } && run_rows.last[0] == joint,
-                  k4_released: released.include?("lab1 已部署 #{done['rev'][0, 8]}（含你的改动），可以在上面验证"),
-                  k1_granted: registry.dig('envs', 'machines', 'lab1', 'uses').to_a.any? { |u| u['agent'] == 'k1' && u['granted'] },
-                  tui_ready: !ready[1].nil?},
-        ["env set (fix): #{fixed.to_json}", "journal deployed: #{done.to_json}",
-         "k1 env use: #{use1.to_json}", "journal deployed again: #{again.to_json}",
-         "deploy runs: #{run_rows.inspect}", "k4: #{released.lines.grep(/released/).first.to_s.strip}",
-         "TUI: #{ready.join(' | ')}"])
-
-  # cmd: k1 delivers with --cmd and --on lab1 on the merged build.
+  # own: k1 deploys its own branch and delivers with --cmd and --on lab1.
+  deploy(c1_head)
   n1 = sources['sva001']
   n1_before = digests(n1).size
   rows = journal.size
-  reply = cli(k['k1'], *result_args('c1', [['pt01', '--cmd', 'test -f src/paths.rs'],
-                                           ['ui01', '--on', 'lab1', '--evidence', evidence]]))
+  reply = cli(k['k1'], *on_c1)
   row = verify_verdict('c1', rows)
   accepted, landed = auto_landed('c1')
   proof = registry.dig('changes', 'c1', 'deliveries', 'k1', 'verified', 'cases', 'ui01', 'on') || {}
-  judge(:cmd, {verify: reply['verify'], bound: proof['builds'] == [['svc', joint]],
+  env_ops = journal.select { |r| r['ev'] == 'env' }.map { |r| r['op'] }.uniq
+  deploy_refs = git(@svc, 'for-each-ref', 'refs/nmk/deploy').lines.size
+  deploy_dirs = Dir.exist?(File.join(@nmk_dir, 'deploys'))
+  uses = registry.dig('envs', 'machines', 'lab1').to_h.key?('uses')
+  judge(:own, {verify: reply['verify'], bound: proof['builds'] == [['svc', c1_head]],
                cmd_passed: row['verdict'] == 'passed', auto_accept: accepted, landed: landed,
                evidence_kept: proof['evidence'].to_a.any? { |path| File.read(path) == "screenshot\n" },
-               n_got_delivery: digests(n1).drop(n1_before).any? { |d| d.include?('delivery c1 round') }},
-        ["result: #{reply.to_json}", "journal verify: #{row.to_json}", "proof ui01: #{proof.to_json}"])
-
-  # redeploy: c6 rewrites src/share.rs, so it does not merge with c4; it is deployed alone.
-  until_true('k4 has no worktree back') { registry.dig('worktrees', 'k4', 'path') }
-  commit_in('k6', 'c6', 'src/share.rs' => "pub fn share_v2() {}\n")
-  k4_before = digests('k4').size
-  k5_before = digests('k5').size
-  rows = journal.size
-  use6 = cli(k['k6'], 'env', 'use', 'lab1')
-  alone = until_true('no deploy for c6', 60) do
-    journal.drop(rows).find { |r| r['ev'] == 'env' && r['op'] == 'deployed' }
-  end
-  told = received('k4', 'lab1 重新部署为', from: k4_before)
-  six = until_true('k6 not granted') { registry.dig('envs', 'machines', 'lab1', 'uses').to_a.find { |u| u['agent'] == 'k6' && u['granted'] } }
-  sleep 2
-  judge(:redeploy, {alone: alone['changes'], k4_told: told.include?('不再含你的改动'),
-                    k5_told: digests('k5').drop(k5_before).any? { |d| d.include?('重新部署') },
-                    k6_released: !six.nil?},
-        ["k6 env use: #{use6.to_json}", "journal deployed: #{alone.to_json}",
-         "k4 digest: #{told.lines.grep(/重新部署/).first.to_s.strip}"])
+               n_got_delivery: digests(n1).drop(n1_before).any? { |d| d.include?('delivery c1 round') },
+               env_ops: env_ops, deploy_refs: deploy_refs, deploy_dirs: deploy_dirs, uses: uses,
+               legacy: registry.dig('envs', 'machines', 'lab9')},
+        ["result: #{reply.to_json}", "journal verify: #{row.to_json}", "proof ui01: #{proof.to_json}",
+         "lab1 in the ledger: #{registry.dig('envs', 'machines', 'lab1').to_json}"])
 
   # testonly: c2 changes only tests/.
   commit_in('k2', 'c2', 'tests/migrate_test.sh' => "test 1 -eq 1\n")
@@ -560,16 +438,16 @@ begin
                 k3_told: told.include?('上传中的文件也会被删')},
         ["result: #{reply.to_json}", "N accept: #{n_err.strip}", "return: #{back.to_json}"])
 
-  # cmdfail: c5's command exits 3.
-  commit_in('k5', 'c5', 'src/limit.rs' => "pub const MAX: u32 = 3;\n")
-  k5_before = digests('k5').size
+  # cmdfail: c4's command exits 3.
+  commit_in('k4', 'c4', 'src/limit.rs' => "pub const MAX: u32 = 3;\n")
+  k4_before = digests('k4').size
   rows = journal.size
-  reply = cli(k['k5'], *result_args('c5', [['lm01', '--cmd', 'echo 限速没生效; exit 3']]))
-  row = verify_verdict('c5', rows)
-  told = received('k5', 'case lm01 的 --cmd 没有通过', from: k5_before)
-  judge(:cmdfail, {verify: reply['verify'], verdict: row['verdict'], k5_told: told.include?('限速没生效'),
-                   recorded: !registry.dig('changes', 'c5', 'deliveries', 'k5').nil?},
-        ["result: #{reply.to_json}", "journal: #{row.to_json}", "k5 digest: #{told.lines.first(3).join.strip}"])
+  reply = cli(k['k4'], *result_args('c4', [['lm01', '--cmd', 'echo 限速没生效; exit 3']]))
+  row = verify_verdict('c4', rows)
+  told = received('k4', 'case lm01 的 --cmd 没有通过', from: k4_before)
+  judge(:cmdfail, {verify: reply['verify'], verdict: row['verdict'], k4_told: told.include?('限速没生效'),
+                   recorded: !registry.dig('changes', 'c4', 'deliveries', 'k4').nil?},
+        ["result: #{reply.to_json}", "journal: #{row.to_json}", "k4 digest: #{told.lines.first(3).join.strip}"])
 
   puts 'PASS all points match FIXED'
 ensure
