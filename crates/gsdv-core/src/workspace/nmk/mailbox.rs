@@ -393,6 +393,14 @@ impl WorkspaceRuntime {
                 mailbox.requeue_in_flight(None, |_| false);
                 view.statuses.insert(agent.to_owned(), error.clone());
                 self.pause_nmk_for_delivery_failure(path, agent, &error);
+                // A K's tree may be what failed (its folder deleted under it): the next
+                // delivery waits for the tree check, which drops a gone tree.
+                if NmkRole::of(agent) == Some(NmkRole::K) {
+                    if let Some(view) = self.nmk_view_mut(path) {
+                        view.trees_checked.remove(agent);
+                    }
+                    self.nmk_check_tree(index, agent);
+                }
                 if failures > MAX_REPEATS {
                     self.nmk_trip_breaker(
                         index,
@@ -403,6 +411,27 @@ impl WorkspaceRuntime {
                 // Otherwise the next tick retries the same batch; it was never delivered.
             }
         }
+    }
+
+    /// Clear `agent`'s breaker trip when its cause was a missing folder (deliveries to a K
+    /// running where its worktree no longer was), once the worktree module dropped that tree;
+    /// true when cleared. Any other trip stays for the user.
+    /// Example: k14 "delivery failed 3 times: … No such file or directory (os error 2)" -> true;
+    /// k2 "3 turns in a row without new input …" -> false.
+    pub(super) fn nmk_clear_missing_dir_trip(&mut self, index: usize, agent: &str) -> bool {
+        let state = &mut self.slots[index].data.nmk;
+        if !state
+            .unhealthy
+            .get(agent)
+            .is_some_and(|reason| crate::nmk_worktree::missing_dir_trip(reason))
+        {
+            return false;
+        }
+        state.unhealthy.remove(agent);
+        // A fresh trip later gets its one automatic restart again.
+        state.breaker_restarted.remove(agent);
+        self.mark_workspace_store_dirty();
+        true
     }
 
     /// Stop an agent that loops, e.g. k1 replayed one message 4 times -> stopped. Its mail is

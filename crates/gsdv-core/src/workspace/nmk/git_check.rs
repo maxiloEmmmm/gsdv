@@ -124,6 +124,10 @@ impl WorkspaceRuntime {
         // The start is one of the moments the shared checkout is looked at, and a deferred
         // check-off is tried.
         self.slots[index].nmk.get_or_insert_default().tick_retry = true;
+        // The ledger's worktree entries are trusted only once checked; Ks wait for theirs.
+        self.nmk_check_trees(index);
+        // Work an older ledger left in mechanisms that no longer exist gets its next step.
+        self.nmk_upgrade_suite(index);
         self.nmk_probe_repos(index);
         self.nmk_advance_all(index);
         // Recorded gate and landing runs go on before the lane picks its next job (G8).

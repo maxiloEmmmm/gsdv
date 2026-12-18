@@ -43,10 +43,12 @@ mod stall;
 mod trunk_move;
 mod turn_check;
 mod turn_end;
+mod upgrade;
 mod upper;
 mod verify;
 mod worker_order;
 mod worktree;
+mod worktree_check;
 mod worktree_yield;
 pub use nodes::{NmkInput, UNDELIVERED, WorkspaceNodes, worktree_wait_status};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
@@ -156,6 +158,8 @@ pub enum RuntimeEvent {
     Tick(crate::nmk_guard::TickReport),
     /// A worker's private worktree is ready (or the workspace is not a git repo).
     WorktreeReady(PathBuf, String, worktree::WorktreeReady),
+    /// The check of a K's ledger worktree entry finished (passed, or why it is not trusted).
+    TreeChecked(Box<worktree_check::TreeChecked>),
     /// One lane job (landing, check-off or trial rebuild) of a lane finished.
     Merged(
         PathBuf,
@@ -433,6 +437,7 @@ impl WorkspaceRuntime {
             RuntimeEvent::WorktreeReady(path, worker, result) => {
                 self.nmk_worktree_ready(&path, &worker, result)
             }
+            RuntimeEvent::TreeChecked(checked) => self.nmk_tree_checked(*checked),
             RuntimeEvent::Merged(path, key, job, result) => {
                 self.nmk_merged(&path, key, job, result)
             }

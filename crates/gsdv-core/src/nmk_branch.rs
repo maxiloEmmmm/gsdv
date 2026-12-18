@@ -154,6 +154,8 @@ pub async fn switch(
             bail!("{} already exists and is not an NMK branch", to.branch);
         }
     }
+    // A stale registration of a deleted folder holds no branch and would block `worktree add`.
+    let _ = git(repo, &["worktree", "prune"], &[]).await;
     if existed {
         for previous in trees_on(repo, &to.branch).await? {
             if previous == path {
@@ -180,8 +182,6 @@ pub async fn switch(
     } else {
         tokio::fs::create_dir_all(dir.join("worktrees")).await?;
         let target = path.to_string_lossy().into_owned();
-        // A stale registration from a deleted folder would block `worktree add`.
-        let _ = git(repo, &["worktree", "prune"], &[]).await;
         if existed {
             git(repo, &["worktree", "add", "-q", &target, &to.branch], &[]).await?;
         } else {
