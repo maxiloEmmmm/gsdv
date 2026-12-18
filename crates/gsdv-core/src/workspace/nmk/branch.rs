@@ -75,8 +75,10 @@ struct Stripped {
 
 /// Remove every `目标分支：` line from the spec documents on `branch` in one commit, moving the
 /// branch (the directory follows when it is on it) and the spec checkout; None when there was
-/// none. Example: main whose root.md has `目标分支：main` -> Some(commit rewriting that file).
+/// none; one spec write at a time with the Ns' ([`super::spec::SPEC_WRITES`]).
+/// Example: main whose root.md has `目标分支：main` -> Some(commit rewriting that file).
 async fn strip(repo: &Path, branch: &str, checkout: &Checkout) -> anyhow::Result<Option<Stripped>> {
+    let _writing = super::spec::SPEC_WRITES.lock().await;
     let docs = format!("{}/", crate::workflow::GSDV_SPEC_DIR);
     for _ in 0..4 {
         let Some(old) = crate::nmk_trunk::branch_head(repo, branch).await? else {

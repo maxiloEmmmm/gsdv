@@ -7,7 +7,8 @@
 # 2. 顶层不属于任何仓库的旧规格不参与 NMK：Workflow 视图显示提示「顶层规格不参与 NMK」。
 # 2b. 目标分支归 gsdv：仓库 root.md 里旧的 `目标分支：main` 在加载时导入台账（branches.repos），git 检查
 #    通过后 gsdv 每个仓库以一个规格提交删掉它（文档变更流一行：作者 gsdv、why「目标分支改由 gsdv 设置，
-#    不再写在文档里」）；beta 的目录仍在 feature、目录与改动不动。单仓库（第 5 点）同样。
+#    不再写在文档里」）；beta 的目录仍在 feature、目录与改动不动。只认声明行：project root 正文里提到
+#    「目标分支」的句子、值带空格的行、代码块里的行不导入、不删。单仓库（第 5 点）同样。
 # 3. task N 的 `spec add-step` 提交进它自己仓库的规格分支（不是工作区、不是另一个仓库），新 step 插在 task 尾部
 #    `## References` 之前；仓库目录（在 feature 上）不受影响；检出随之更新。N 的命令立即生效（不需要用户先在
 #    它的终端里说话）；add-step 带 `--why`，台账的文档变更流多一行（N、标题、提交、why，未读）。
@@ -103,6 +104,9 @@ def strip_branch_lines(dirs, rels)
   end
 end
 
+# project root.md：正文里提到「目标分支」的句子、值带空格的行、代码块里的行都不是声明，导入与删行都不碰。
+PROJECT_ROOT = "# App\n\n发版说明里的目标分支：由用户决定。\n目标分支：见 gsdv 的设置 不写在这里\n\n```\n目标分支：main\n```\n"
+
 # 写一个仓库：规格在 main 上提交；root.md 还写着旧的 `目标分支：main`（gsdv 加载时导入台账再删掉）。
 # 示例：make_repo(ws/svc/beta, 'b001', 'beta-one') -> 一个提交。
 def make_repo(dir, root_id, task)
@@ -111,7 +115,7 @@ def make_repo(dir, root_id, task)
   FileUtils.mkdir_p(project)
   File.write(File.join(spec, "#{root_id}.root.md"), "# #{File.basename(dir)}\n\n目标分支：main\n")
   File.write(File.join(spec, '.gitignore'), ".gsdv-wf-agents\n.*.gsdv-wf-agents\n")
-  File.write(File.join(project, 'root.md'), "# App\n")
+  File.write(File.join(project, 'root.md'), PROJECT_ROOT)
   File.write(File.join(project, "t001.task-#{task}.md"),
              "# #{task}\n\n## [ ]aaaaa1 First\n\nfirst body\n\n## References\n[1] https://example.com/rfc\n")
   File.write(File.join(dir, 'src.txt'), "base\n")
@@ -222,7 +226,13 @@ begin
   # 目标分支归 gsdv：两个仓库 root.md 里的 `目标分支：main` 进了台账，gsdv 各以一个规格提交删掉它们
   # （文档变更流里一行，作者 gsdv、固定的 why）；beta 的目录仍在 feature 上，目录与改动不动。
   migrated = strip_branch_lines([alpha, beta], %w[core/alpha svc/beta])
-  abort "branch rows #{migrated}" unless migrated.all? { |row| row['n'] == 'gsdv' && row['paths'].to_a.any? { |p| p.end_with?('.root.md') } }
+  # Only declaration lines: the project root's mentions stay and nothing else is imported.
+  abort "branch rows #{migrated}" unless migrated.all? { |row| row['n'] == 'gsdv' && row['paths'].to_a.size == 1 && row['paths'][0].end_with?('.root.md') && !row['paths'][0].include?('/ps/') }
+  [alpha, beta].each do |dir|
+    abort "#{dir} project root touched" unless git(dir, 'show', 'main:gsdv-spec/ps/p001.app/root.md') == PROJECT_ROOT
+  end
+  ledger = JSON.parse(File.read(@store))['workspaces'][0]['nmk']['branches']
+  abort "imported more than the two declarations: #{ledger}" unless ledger == {'repos' => {'core/alpha' => 'main', 'svc/beta' => 'main'}}
   abort 'alpha migration is not one commit on main' unless git(alpha, 'rev-parse', 'main~1').strip == alpha_main
   abort 'beta migration is not one commit on main' unless git(beta, 'rev-parse', 'main~1').strip == beta_main
   abort 'beta directory touched by the migration' unless git(beta, 'symbolic-ref', '--short', 'HEAD').strip == 'feature' &&

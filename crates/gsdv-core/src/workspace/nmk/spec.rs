@@ -481,10 +481,17 @@ fn scaffold_ids(files: &nmk_spec::SpecFiles, paths: &BTreeSet<String>, step: &st
     ids
 }
 
+/// One spec-branch write of this process at a time: an N's spec commit and gsdv's removal of
+/// `目标分支：` lines would otherwise prepare two ref transactions on one branch at once, and the
+/// later fails to lock it instead of retrying. Example: a task N's add-step right after gsdv
+/// started removing the lines waits for that commit, then commits on top of it.
+pub(super) static SPEC_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Update one document (or write and remove files) on the repository's spec branch, e.g. return
 /// the commit and the generated step ID, and what the commit added (`growth`). The repository
 /// directory may be on any branch.
 async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
+    let _writing = SPEC_WRITES.lock().await;
     for _ in 0..4 {
         let old = spec_head(&job).await?;
         let composed = compose(&job, &old).await?;

@@ -32,7 +32,8 @@
 #    先被验收 -> 以 `前置未完成：` 开头的 Land 阻塞项（N 的信箱，不在用户列表），同车道后面的变更照样合入；
 #    仓库目录停在 feature（带未提交改动）时 main 只移动引用，目录分支和改动不变；[1]、[2] 交付、自动验收、
 #    落地并勾选后，没有人 continue，被挡的 [3] 自动重做合入并勾选。
-# 8. 发版线：orbit-api 的 7bajhf 写 `目标分支：release/1.0`：变更从 release/1.0 切出、合入 release/1.0，
+# 8. 发版线：orbit-api 的 7bajhf 写着旧的 `目标分支：release/1.0`，导入成这个 step 自己的设置（仓库仍是 main），
+#    main 上的这一行被删：变更从 release/1.0 切出、合入 release/1.0，
 #    勾选另起一个提交进 main；派给 orbit-config 的 K 时它以原会话在 orbit-api 的新 worktree 重启。
 # 3b. 目标分支被用户的另一个工作树检出时，合入在那个工作树里一起前进（与仓库目录同一条路径）：发版线的干净
 #    worktree 前进、文件是合入后的；orbit-cli 的 ext-cli 里有挡路的草稿时得到写明 ext-cli 的阻塞项、什么都不写、
@@ -618,7 +619,7 @@ begin
       dir = File.join(xws, name)
       folder = File.join(dir, 'gsdv-spec', 'ps', 'px01.core')
       FileUtils.mkdir_p(folder)
-      File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{name}\n\n目标分支：main\n")
+      File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{name}\n")
       File.write(File.join(folder, 'root.md'), "# core\n\nProject.\n")
       File.write(File.join(folder, 'tx01.task-share.md'), "# share\n\n意图：shared-x\n\n#{steps.map(&xstep).join}")
       git(dir, 'init', '-q', '-b', 'main')
@@ -630,7 +631,8 @@ begin
     xrepo.('beta', 'b1r1', %w[bs0001])
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
-                        workspaces: [{path: xws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}, intents: {'shared-x' => 'm1'}}}]}.to_json)
+                        workspaces: [{path: xws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}, intents: {'shared-x' => 'm1'},
+                                                                           branches: {repos: {'alpha' => 'main', 'beta' => 'main'}}}}]}.to_json)
     xenv = ['env', '-i', "HOME=#{@home}", "PATH=#{xbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{xroot}",
             "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
             'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'NMK_FIXTURE_PLAIN_TURNS=1', 'GSDV_NMK_TICK_MS=200',
@@ -811,12 +813,12 @@ begin
     File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = MR Fixture\n\temail = mr@example.test\n")
     # 一个 step（带一个验证 case：development 提交要求 step 有已提交的 case）。
     pstep = ->(box, id, title) { "## [#{box}]#{id} #{title}\n#{title}的说明。\n\n### 需要验证如下\n#### #{title} case {#c#{id[-3..]}}\n\n" }
-    # 一个仓库：root.md（目标分支 main）、一个 project、若干 task 文件，提交在 main 上。
+    # 一个仓库：root.md、一个 project、若干 task 文件，提交在 main 上（目标分支 main 记在 gsdv 的台账里）。
     prepo = lambda do |name, root_id, project, tasks|
       dir = File.join(pws, name)
       folder = File.join(dir, 'gsdv-spec', 'ps', project)
       FileUtils.mkdir_p(folder)
-      File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), with_repo_intent("# #{name}\n\n目标分支：main\n"))
+      File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), with_repo_intent("# #{name}\n"))
       File.write(File.join(folder, 'root.md'), "# #{project.split('.', 2).last}\n\n项目说明。\n")
       tasks.each { |file, text| File.write(File.join(folder, file), text) }
       git(dir, 'init', '-q', '-b', 'main')
@@ -836,7 +838,8 @@ begin
     prepo.('gamma', 'g1r1', 'pg01.app', {'tg01.task-app.md' => "# app\n\n#{pstep.(' ', 'gs0001', 'Gamma 一')}#{pstep.('x', 'gs0002', 'Gamma 二')}"})
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
-                        workspaces: [{path: pws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}}}]}.to_json)
+                        workspaces: [{path: pws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'},
+                                                                         branches: {repos: %w[alpha beta gamma].to_h { |name| [name, 'main'] }}}}]}.to_json)
     penv = ['env', '-i', "HOME=#{@home}", "PATH=#{pbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{proot}",
             "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
             'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
@@ -1869,6 +1872,11 @@ begin
   rbranch = branch_of.('7bajhf')
   fail("release branch #{rbranch} not cut from release/1.0") unless head(api, rbranch) == release_head
   fail("release lane #{registry.dig('changes', changes['7bajhf'], 'base')}") unless registry.dig('changes', changes['7bajhf'], 'base') == {'repo' => 'orbit-api', 'branch' => 'release/1.0'}
+  # The step's old `目标分支：release/1.0` became its own setting in gsdv, not the repository's; the
+  # line is gone from the task on main.
+  step_set = registry.dig('branches', 'steps').to_h.select { |id, _| id.end_with?('/7bajhf') }.values
+  fail("step setting #{registry['branches']}") unless step_set == ['release/1.0'] && registry.dig('branches', 'repos', 'orbit-api') == 'main'
+  fail('the step line is still on main') if git(api, 'show', 'main:gsdv-spec/ps/cmyr.api/zmcw.task-tasks.md').match?(/^目标分支[:：]/)
   fail("K cwd #{workers['7bajhf']['cwd']} is not the new worktree") unless File.realpath(workers['7bajhf']['cwd']) == File.realpath(rtree)
   received(config_k, "on branch #{rbranch} (made from release/1.0 of the repository #{api})")
   release_change = changes['7bajhf']
