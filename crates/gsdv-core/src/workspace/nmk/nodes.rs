@@ -496,9 +496,6 @@ impl WorkspaceRuntime {
     /// Save defaults used by future launches, e.g. an active K finishes on its original model.
     pub fn apply_nmk_defaults(&mut self, defaults: NmkDefaults) {
         let defaults = defaults.normalized();
-        if self.nmk_defaults.suite_concurrency != defaults.suite_concurrency {
-            crate::nmk_run_slots::set_limit(defaults.suite_concurrency);
-        }
         if self.nmk_defaults != defaults {
             self.nmk_defaults = defaults;
             self.nmk_defaults_dirty = true;

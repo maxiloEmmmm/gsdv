@@ -54,8 +54,6 @@ pub(crate) enum Cell {
     GlobalProvider,
     /// Global model or effort of a role and agent.
     Global(NmkRole, AgentKind, Field),
-    /// Global `--cmd` run concurrency.
-    Suite,
 }
 
 /// A value chosen from a dropdown or typed into a column form.
@@ -127,8 +125,6 @@ pub(super) struct Table {
     models: NmkWorkspaceModels,
     /// Global defaults draft.
     defaults: NmkDefaults,
-    /// `--cmd` run concurrency text; empty inherits.
-    suite: String,
     /// Focused cell.
     focus: Cell,
     /// Validation error shown instead of the hints.
@@ -148,10 +144,6 @@ impl Table {
             workspace_provider: provider,
             models: ws.nmk.models.clone(),
             defaults: defaults.clone(),
-            suite: defaults
-                .suite_concurrency
-                .map(|n| n.to_string())
-                .unwrap_or_default(),
             focus: Cell::Role(NmkRole::N, Column::Agent),
             error: None,
         }
@@ -191,7 +183,6 @@ impl Table {
                 cells.extend([Field::Model, Field::Effort].map(|f| Cell::Global(role, kind, f)));
             }
         }
-        cells.push(Cell::Suite);
         cells.retain(|&cell| self.editable(cell));
         cells
     }
@@ -212,7 +203,6 @@ impl Table {
             Cell::Global(role, kind, Field::Model) => {
                 &mut self.defaults.roles[role.index()].get_mut(kind).model
             }
-            Cell::Suite => &mut self.suite,
             _ => return None,
         })
     }
@@ -340,28 +330,15 @@ impl Table {
             Cell::Global(role, kind, Field::Effort) => {
                 self.defaults.effort(role, kind).as_str().into()
             }
-            Cell::Suite => text(
-                &self.suite,
-                &gsdv_core::nmk_run_slots::default_limit().to_string(),
-            ),
         }
     }
 
-    /// Validate and build the saved values, e.g. concurrency "0" -> error.
-    fn values(&self, language: AppLanguage) -> Result<(NmkWorkspaceModels, NmkDefaults), String> {
-        let limit = self.suite.trim();
-        let suite_concurrency = if limit.is_empty() {
-            None
-        } else {
-            Some(limit.parse().map_err(|_| {
-                i18n::text(language, "Check concurrency must be a positive integer").to_owned()
-            })?)
-        };
-        let defaults = NmkDefaults {
-            suite_concurrency,
-            ..self.defaults.clone()
-        };
-        Ok((self.models.clone().normalized(), defaults.normalized()))
+    /// Build the saved values, e.g. a draft with a K model -> (models, defaults).
+    fn values(&self, _language: AppLanguage) -> Result<(NmkWorkspaceModels, NmkDefaults), String> {
+        Ok((
+            self.models.clone().normalized(),
+            self.defaults.clone().normalized(),
+        ))
     }
 
     /// Build the save action, or show the validation error in the table.
@@ -462,8 +439,6 @@ impl Table {
                 place(Item::Cell(Cell::Global(role, kind, field)), x, row, w);
             }
         }
-        let x = label(&mut place, tr("Check concurrency (global)"), left, 12);
-        place(Item::Cell(Cell::Suite), x, 12, 10);
         let mut x = left;
         for (button, key) in [(Button::Save, "[Save]"), (Button::Cancel, "[Cancel]")] {
             let text = tr(key);

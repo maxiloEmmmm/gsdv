@@ -2049,34 +2049,6 @@ fn nmk_global_defaults(
                 ui.end_row();
             }
         });
-    ui.horizontal(|ui| {
-        let label = i18n::text(language, "Check concurrency (global)");
-        ui.label(label);
-        let mut value = defaults.suite_concurrency.map(|n| n.get() as f64);
-        let fallback = gsdv_core::nmk_run_slots::default_limit().to_string();
-        if egui_antd::input_number_optional(
-            ui,
-            label,
-            &mut value,
-            1.0..=usize::MAX as f64,
-            egui_antd::InputNumberFieldOptions {
-                number: egui_antd::InputNumberOptions {
-                    precision: Some(0),
-                    step: 1.0,
-                    ..Default::default()
-                },
-                hide_label: true,
-                placeholder: &fallback,
-                width: 100.0,
-                ..Default::default()
-            },
-        )
-        .changed()
-        {
-            defaults.suite_concurrency =
-                value.and_then(|n| std::num::NonZeroUsize::new(n as usize));
-        }
-    });
 }
 
 /// Label of an unset effort naming the built-in level, e.g. XHigh -> "D (xhigh)".

@@ -9,9 +9,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NmkDefaults {
-    /// Global concurrent `--cmd` runs (checkouts). Empty inherits GSDV_NMK_RUN_DIRS or 3.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub suite_concurrency: Option<std::num::NonZeroUsize>,
     /// Empty inherits the workspace agent.
     pub agent: Option<AgentKind>,
     /// Empty uses the workspace or CLI Codex provider.

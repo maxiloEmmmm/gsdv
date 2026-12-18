@@ -86,27 +86,6 @@ def shown(text)
   until_true("missing #{text}") { screen('nmk:0.0').include?(text) }
 end
 
-# Save a positive `--cmd` run limit through the real NMK settings form, e.g. 2 -> 1 while a run
-# holds its slot.
-def check_limit(old_value, value)
-  target = 'nmk:0.0'
-  click_text = lambda do |pattern|
-    line, y = until_true("visible #{pattern.inspect}") do
-      screen(target).lines.each_with_index.find { |row, _| row.match?(pattern) }
-    end
-    x = line.match(pattern).end(0)
-    tmux('send-keys', '-l', '-t', target, "\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
-  end
-  click_text.call(/NMK Settings/)
-  click_text.call(/Check concurrency \(global\)[^\d]*?#{old_value}\b/)
-  tmux('send-keys', '-t', target, 'BSpace')
-  tmux('send-keys', '-l', '-t', target, value.to_s)
-  tmux('send-keys', '-t', target, 'Enter')
-  until_true("Check concurrency saved as #{value}") do
-    JSON.parse(File.read(@store)).dig('nmk_defaults', 'suite_concurrency') == value
-  end
-end
-
 # Terminal column of a text in a captured line; CJK and full-width characters take two cells.
 # Example: column("│c1 合入：x Progress", 'Progress') -> 11.
 def column(line, text)
@@ -460,7 +439,7 @@ def round7(tmp, binary)
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
-         'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_RUN_DIRS=2']
+         'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   shown('[Ctrl+Q]')
@@ -716,8 +695,7 @@ def round7(tmp, binary)
   settings_table_renders
 
   # The gate is in the ledger before it runs: hold its k3f9 command, then check the record, a
-  # repeat (duplicate) and another text (refused while the gate is in flight). Lowering the
-  # Check concurrency meanwhile leaves the run that holds a slot alone.
+  # repeat (duplicate) and another text (refused while the gate is in flight).
   # The user meanwhile has an untracked keys.txt of their own in the repository directory:
   # the landing that follows gsdv's acceptance is held by it (an item in the step N's inbox).
   File.write(File.join(@workspace, 'keys.txt'), "user keys\n")
@@ -735,14 +713,15 @@ def round7(tmp, binary)
     repeat = cli(k, 'result', change, 'Shortcuts done', '--plan', '0', *keyboard_cases)
     abort "a repeated result was not a duplicate: #{repeat}" unless repeat['duplicate']
     rejected(k, 'still running', 'result', change, 'Shortcuts done differently', '--plan', '0', *keyboard_cases)
-    check_limit(2, 1)
-    sleep 0.5
-    abort 'lowering the limit ended the running gate' unless registry.dig('changes', change, 'verify', 'state') == 'running'
+    # Each run has a checkout of its own (no run-slot pool), removed when the run is over.
+    run_dirs = -> { Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'runs', '*', 'r*')).reject { |d| d.end_with?('.tmp') } }
+    abort 'the running gate has no checkout of its own' if run_dirs.call.empty?
   ensure
     FileUtils.rm_f(hold)
   end
   # Every case passed: gsdv accepts the delivery itself; the step N reads one line, no verdict.
   auto_accepted(change, keyboard)
+  until_true('a --cmd checkout outlived its run') { run_dirs.call.empty? }
   abort 'the step N was asked to judge the delivery' if digests(keyboard).any? { |d| d.include?("delivery #{change} round 1") }
   verified = registry.dig('changes', change, 'deliveries', worker, 'verified') || {}
   abort "delivery proofs #{verified}" unless verified['cases'] == {'k3f9' => {'cmd' => keyboard_cases[3]}, 'b7q0' => {'cmd' => 'true'}} &&

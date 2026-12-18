@@ -298,7 +298,6 @@ impl WorkspaceRuntime {
         present: Arc<dyn Fn(Presentation) + Send + Sync>,
     ) -> Self {
         let nmk_defaults = crate::data::load_nmk_defaults();
-        crate::nmk_run_slots::set_limit(nmk_defaults.suite_concurrency);
         Self {
             slots: workspaces.into_iter().map(WorkspaceSlot::new).collect(),
             agent_launch,

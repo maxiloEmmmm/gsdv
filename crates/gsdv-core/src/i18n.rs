@@ -117,8 +117,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Equalize rows" => "等分行高",
         "Expand all Agent panes" => "展开所有 Agent 面板",
         "Font size" => "字号",
-        "Check concurrency (global)" => "验证并发数（全局）",
-        "Check concurrency must be a positive integer" => "验证并发数必须是正整数",
         "Global defaults · D inherits · next agent launch" => {
             "全局默认值 · D 表示继承 · 下次启动 Agent 生效"
         }
@@ -904,10 +902,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Equalize rows" => "行の高さを均等に",
         "Expand all Agent panes" => "すべての Agent ペインを展開",
         "Font size" => "フォントサイズ",
-        "Check concurrency (global)" => "検証の並列数（グローバル）",
-        "Check concurrency must be a positive integer" => {
-            "検証の並列数には正の整数を入力してください"
-        }
         "Global defaults · D inherits · next agent launch" => {
             "グローバル既定値 · D は継承 · 次回の Agent 起動時に適用"
         }

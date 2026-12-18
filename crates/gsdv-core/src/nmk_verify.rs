@@ -12,7 +12,7 @@
 //! ledger keeps the run in flight ([`NmkVerifyRun`]) and the proof of each delivered case
 //! ([`NmkVerified`]).
 use crate::nmk_spec::Case;
-use crate::{nmk_git, nmk_procs, nmk_run_slots, nmk_trunk};
+use crate::{nmk_git, nmk_procs, nmk_trunk};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -331,39 +331,48 @@ pub enum CmdOutcome {
     Error(String),
 }
 
-/// A run slot with the candidate checked out in its reusable detached worktree.
+/// The candidate checked out in a detached worktree of its own, removed after the run. No pool
+/// and no cap: every run starts at once (the disk guard pauses NMK if space runs out).
 struct Checkout {
-    /// Slot reservation; dropping it lets the next queued run start.
-    _slot: nmk_run_slots::Slot,
-    /// Root of the detached worktree, e.g. `<store>/runs/svc-1f2e3d4c/r2`.
+    /// Repository the worktree belongs to, e.g. `/w/svc`.
+    repo: PathBuf,
+    /// Root of the detached worktree, e.g. `<store>/runs/svc-1f2e3d4c/r9c1f…`.
     tree: PathBuf,
 }
 
 impl Checkout {
-    /// Wait for a free slot (one FIFO pool for the process) and check the candidate out in that
-    /// slot's directory of the repository; its ignored files are the shared checkout's build
-    /// state, cloned copy-on-write ([`crate::nmk_seed`]).
-    /// Example: three parallel runs of svc use runs/svc-…/r1, r2 and r3.
+    /// Check the candidate out in a new directory of the repository's runs; its ignored files
+    /// are the shared checkout's build state, cloned copy-on-write ([`crate::nmk_seed`]).
+    /// Example: three parallel runs of svc use three runs/svc-…/r<random> directories.
     async fn take(repo: &Path, repo_key: &str, candidate: &str, base: &Path) -> Result<Self> {
-        let slot = nmk_run_slots::take().await;
         let runs = base.join("runs").join(repo_key);
-        let tree = runs.join(format!("r{}", slot.number));
+        let tree = runs.join(format!("r{:016x}", rand::random::<u64>()));
         let tree_path = tree.to_str().context("checkout path is not UTF-8")?;
         tokio::fs::create_dir_all(&runs).await?;
-        if tokio::fs::try_exists(tree.join(".git")).await? {
-            nmk_git::git(&tree, &["switch", "--detach", "--force", candidate], &[]).await?;
-            nmk_git::git(&tree, &["clean", "-ffdx"], &[]).await?;
-        } else {
-            nmk_git::git(
-                repo,
-                &["worktree", "add", "--detach", tree_path, candidate],
-                &[],
-            )
-            .await?;
-        }
-        // Cleaned or new: either way it starts from the shared checkout's build state.
+        nmk_git::git(
+            repo,
+            &["worktree", "add", "--detach", tree_path, candidate],
+            &[],
+        )
+        .await?;
         crate::nmk_seed::seed(repo, &tree).await;
-        Ok(Self { _slot: slot, tree })
+        Ok(Self {
+            repo: repo.to_owned(),
+            tree,
+        })
+    }
+
+    /// Remove the worktree and its git record, whatever the run's outcome; a failure leaves a
+    /// directory `git worktree prune` and the next removal clean up. Example: after the last
+    /// case -> runs/svc-…/r9c1f… is gone.
+    async fn remove(self) {
+        let path = self.tree.to_string_lossy().into_owned();
+        let removed =
+            nmk_git::git(&self.repo, &["worktree", "remove", "--force", &path], &[]).await;
+        if removed.is_err() {
+            let _ = tokio::fs::remove_dir_all(&self.tree).await;
+            let _ = nmk_git::git(&self.repo, &["worktree", "prune"], &[]).await;
+        }
     }
 }
 
@@ -461,6 +470,19 @@ pub async fn run(job: &CmdJob) -> CmdOutcome {
         )
         .await?;
         let checkout = Checkout::take(&job.repo, &job.repo_key, &candidate, &base).await?;
+        let ran = run_cases(job, &checkout.tree, &base, tree).await;
+        checkout.remove().await;
+        ran
+    }
+    .await;
+    outcome.unwrap_or_else(|error| CmdOutcome::Error(format!("{error:#}")))
+}
+
+/// Run every case's command in `checkout`, in order, stopping at the first failure; one log per
+/// case under `<base>/evidence/<change>/<run>/`. `tree` is the candidate's tree object.
+/// Example: [("55b0", "true")] -> Passed(tree).
+async fn run_cases(job: &CmdJob, checkout: &Path, base: &Path, tree: String) -> Result<CmdOutcome> {
+    {
         let evidence = base
             .join("evidence")
             .join(&job.change)
@@ -470,7 +492,7 @@ pub async fn run(job: &CmdJob) -> CmdOutcome {
         for (case, command) in &job.cases {
             let log = evidence.join(format!("{case}.log"));
             if let Some(detail) = run_shell(
-                &checkout.tree,
+                checkout,
                 command,
                 &job.vars,
                 &marker,
@@ -485,8 +507,6 @@ pub async fn run(job: &CmdJob) -> CmdOutcome {
                 });
             }
         }
-        Ok::<_, anyhow::Error>(CmdOutcome::Passed(tree))
+        Ok(CmdOutcome::Passed(tree))
     }
-    .await;
-    outcome.unwrap_or_else(|error| CmdOutcome::Error(format!("{error:#}")))
 }
