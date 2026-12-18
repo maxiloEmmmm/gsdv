@@ -115,7 +115,7 @@ impl WorkspaceRuntime {
     /// A K of `manager` that may take work of priority `rank`: a free one (results nobody rules
     /// on first, then running before parked, then the lowest number), else a new one when a
     /// worktree is there for it; started work waiting for a tree that ranks as high goes first.
-    /// Example: k2 free, k1 busy -> Worker(k2); none free, disk ok -> New.
+    /// Example: k2 free, k1 busy -> Worker(k2); none free, no worktree cap -> New.
     fn nmk_spare_worker(&self, index: usize, manager: &str, rank: Priority) -> Place {
         // A free K's tree goes to a queued K with started work that ranks at least as high.
         if self
