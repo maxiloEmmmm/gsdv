@@ -249,14 +249,18 @@ pub enum Edit {
     /// Delete the node: a step from its task, a task file, a project directory.
     Drop,
     /// A step in a repository for a coordination node (workspace N): gsdv writes the root,
-    /// project and task it needs, one line each pointing at the coordination node.
+    /// project and task it needs; the task cites the coordination node in its References.
     Scaffold {
         /// New step title.
         title: String,
         /// New step body.
         body: String,
-        /// The coordination node every scaffold line points at, e.g. "ledger-core#2w35/tzqw".
+        /// The coordination node, as named and then resolved, e.g. "ledger-core#2w35/tzqw".
         see: String,
+        /// The task's References entry citing it (a document reference, not a part: the
+        /// coordination node already lists the steps), e.g. "ledger-core/gsdv-spec/ps/
+        /// 2w35.core/tzqw.task-reconcile.md — 对账"; filled when `see` is resolved.
+        cite: String,
         /// Project and task name, the coordination node's own, e.g. "reconcile".
         name: String,
         /// The coordination node's intent, copied into the task, e.g. Some("core-move").
@@ -290,20 +294,38 @@ impl Edit {
     }
 }
 
-/// End of a node's own text in its document, where its standing sections live: a task's
-/// introduction (up to its first step or `## References`), a root file up to its trailing
-/// `## References`. Example: ("引言\n## [ ]a1b2c3 x\n", Task) -> 7.
-pub fn own_end(doc: &str, kind: super::data::WorkflowAgentTargetKind) -> usize {
-    match kind {
-        super::data::WorkflowAgentTargetKind::Task => node_end(doc, 0),
-        _ => references_offset(doc).unwrap_or(doc.len()),
+/// A node's own text in its document, where its standing sections live: a step's body up to
+/// its `### References`, a task's introduction (up to its first step or `## References`), a
+/// root file up to its trailing `## References`; None for a step not in the document.
+/// Example: ("引言\n## [ ]a1b2c3 x\n", task) -> 0..7; (…, step a1b2c3) -> 21..21.
+pub fn own_range(
+    doc: &str,
+    node: &super::nmk_model::NmkRequirement,
+) -> Option<std::ops::Range<usize>> {
+    use super::data::WorkflowAgentTargetKind::{Step, Task};
+    match node.kind {
+        Task => Some(0..node_end(doc, 0)),
+        Step => {
+            let id = node.id.rsplit('-').next().unwrap_or(&node.id);
+            let body = step_body(doc, id)?;
+            let start = body.as_ptr() as usize - doc.as_ptr() as usize;
+            let mut end = start;
+            for line in body.split_inclusive('\n') {
+                if line.trim_end() == super::spec_refs::STEP_REFERENCES {
+                    return Some(start..end);
+                }
+                end += line.len();
+            }
+            Some(start..end)
+        }
+        _ => Some(0..references_offset(doc).unwrap_or(doc.len())),
     }
 }
 
-/// Write one standing fact into a task, project or repository document (see
-/// [`super::nmk_fact::place`]), the line checked like any section text.
-/// Example: a task intro without `## 测试环境` + "测试机：lab-b" -> the section appended to the
-/// intro with "- 测试机：lab-b"; "见 c84" -> Err (ledger ID).
+/// Write one standing fact into a step, task, project or (older) repository document (see
+/// [`super::nmk_fact::place`]), the line checked like any section text; a step's section
+/// heading is `###`. Example: a task intro without `## 测试环境` + "测试机：lab-b" -> the section
+/// appended to the intro with "- 测试机：lab-b"; "见 c84" -> Err (ledger ID).
 pub fn put_fact(
     doc: &str,
     node: &super::nmk_model::NmkRequirement,
@@ -311,14 +333,16 @@ pub fn put_fact(
     ledger: &std::collections::BTreeSet<String>,
     paths: &std::collections::BTreeSet<String>,
 ) -> Result<super::nmk_fact::Placed> {
-    if node.kind == super::data::WorkflowAgentTargetKind::Step {
-        bail!("a standing fact belongs to a task, project or repository");
-    }
     if line.trim().is_empty() || line.contains('\n') {
         bail!("a fact is one line");
     }
     lint(line, ledger, paths, Lint::Section)?;
-    Ok(super::nmk_fact::place(doc, own_end(doc, node.kind), line))
+    let own = own_range(doc, node).context("the step is not in its document")?;
+    let level = match node.kind {
+        super::data::WorkflowAgentTargetKind::Step => "###",
+        _ => "##",
+    };
+    Ok(super::nmk_fact::place(doc, own, line, level))
 }
 
 /// Refuse a standing section in text an N writes: only `gsdv nmk fact` writes them.
@@ -331,7 +355,18 @@ fn no_standing(text: &str) -> Result<()> {
 }
 
 /// What an N is told when it writes `## 测试环境` / `## 约定` itself.
-const STANDING_REFUSAL: &str = "`## 测试环境` / `## 约定` 只由 gsdv 写：一条事实一行，用 `gsdv nmk fact \"键：原话\" --scope task|project|repo`，gsdv 写进那一级并立即告诉在做的 K";
+const STANDING_REFUSAL: &str = "`## 测试环境` / `## 约定` 只由 gsdv 写：一条事实一行，用 `gsdv nmk fact \"键：原话\" [--scope step|task|project]`（默认你自己的节点），gsdv 写进那一级并立即告诉在做的 K";
+
+/// Refuse a `目标分支：` line an N adds: gsdv owns the target branch (`gsdv nmk branch`).
+/// Example: (old "", new "目标分支：main") -> Err; (old "目标分支：a\nx", new "目标分支：a\ny") -> Ok.
+fn no_branch_line(old: &str, new: &str) -> Result<()> {
+    if super::spec_branch_line::count(new) > super::spec_branch_line::count(old) {
+        bail!(
+            "目标分支不写在文档里：由 gsdv 设置，用户要改时运行 `gsdv nmk branch 仓库名 分支`（单个 step 用 `仓库名#stepid`）"
+        );
+    }
+    Ok(())
+}
 
 /// A new step block appended to a task document: a fresh ID unique in the document and the
 /// repository, case IDs filled in. Example: ("# T\n", "导出", "正文") -> ("# T\n\n## [ ]a1b2c3
@@ -350,6 +385,7 @@ fn append_step(
     lint(title, ledger, paths, Lint::Section)?;
     lint(body, ledger, paths, Lint::Section)?;
     no_standing(body)?;
+    no_branch_line("", body)?;
     let step = loop {
         let candidate = format!("{:06x}", rand::random::<u32>() & 0x00ff_ffff);
         if !doc.contains(&candidate) && !repo_steps.contains(&candidate) {
@@ -391,11 +427,13 @@ pub fn drop_step(doc: &str, step: &str) -> Result<String> {
 }
 
 /// The files a [`Edit::Scaffold`] writes over spec tree `paths`, and the new step's ID: the
-/// repository's root file when it has none, the project and task named `name` when missing
-/// (one line `见 <see>。` each, the task also `意图：`), and the step appended to that task.
-/// `read` gives the current text of an existing task file. Example: an empty tree, see
-/// "core#2w35/tzqw", name "reconcile" -> [root.md "见 core#2w35/tzqw。", ps/xxxx.reconcile/root.md,
-/// ps/xxxx.reconcile/yyyy.task-reconcile.md with the step], "a1b2c3".
+/// repository's root file when it has none and the project named `name` when missing, both
+/// empty (the format needs no text there); the task named `name` when missing, holding only
+/// `意图：` and a `## References` entry citing the coordination node; the step appended to that
+/// task. `task_text` gives the current text of an existing task file. Example: an empty tree,
+/// cite "core/gsdv-spec/ps/2w35.core/tzqw.task-reconcile.md — 对账", name "reconcile" ->
+/// [root "", ps/xxxx.reconcile/root.md "", ps/xxxx.reconcile/yyyy.task-reconcile.md "意图：…\n\n
+/// ## [ ]a1b2c3 …\n\n## References\n[1] core/gsdv-spec/…"], "a1b2c3".
 #[allow(clippy::too_many_arguments)]
 pub fn scaffold(
     edit: &Edit,
@@ -408,14 +446,14 @@ pub fn scaffold(
     let Edit::Scaffold {
         title,
         body,
-        see,
+        cite,
         name,
         intent,
+        ..
     } = edit
     else {
         bail!("not a scaffold edit");
     };
-    let line = format!("见 {see}。\n");
     let spec = format!("{GSDV_SPEC_DIR}/");
     let mut files = SpecFiles::new();
     let rooted = paths.iter().any(|path| {
@@ -425,7 +463,14 @@ pub fn scaffold(
         })
     });
     if !rooted {
-        let (root, _) = create(&Edit::Init { body: line.clone() }, None, ledger, paths)?;
+        let (root, _) = create(
+            &Edit::Init {
+                body: String::new(),
+            },
+            None,
+            ledger,
+            paths,
+        )?;
         files.extend(root);
     }
     // The project named `name`, reused when it is there.
@@ -440,7 +485,7 @@ pub fn scaffold(
         None => {
             let add = Edit::AddProject {
                 name: name.clone(),
-                body: line.clone(),
+                body: String::new(),
             };
             let (created, _) = create(&add, None, ledger, paths)?;
             let root = created[0].0.clone();
@@ -467,11 +512,11 @@ pub fn scaffold(
         None => {
             let intent = intent
                 .as_ref()
-                .map(|intent| format!("意图：{intent}\n"))
+                .map(|intent| format!("意图：{intent}\n\n"))
                 .unwrap_or_default();
             let add = Edit::AddTask {
                 name: name.clone(),
-                body: format!("{line}{intent}"),
+                body: format!("{intent}{DOC_REFERENCES}\n[1] {cite}\n"),
             };
             let (created, _) = create(&add, Some(std::path::Path::new(&project)), ledger, paths)?;
             created
@@ -539,6 +584,7 @@ pub fn create(
             }
             lint(body, ledger, paths, Lint::Document)?;
             no_standing(body)?;
+            no_branch_line("", body)?;
             let root = new_workflow_root_file();
             let id = root.trim_end_matches(".root.md").to_owned();
             Ok((
@@ -557,6 +603,7 @@ pub fn create(
             let dir = new_workflow_project_dir(&existing, name).map_err(anyhow::Error::msg)?;
             lint(body, ledger, paths, Lint::Document)?;
             no_standing(body)?;
+            no_branch_line("", body)?;
             let id = dir.split('.').next().unwrap_or_default().to_owned();
             Ok((
                 vec![(
@@ -582,6 +629,7 @@ pub fn create(
             // A task body has no steps yet: step IDs are generated by add-step.
             lint(body, ledger, paths, Lint::Document)?;
             no_standing(body)?;
+            no_branch_line("", body)?;
             let id = file.split('.').next().unwrap_or_default().to_owned();
             Ok((
                 vec![(format!("{prefix}{file}"), body.clone().into_bytes())],
@@ -637,6 +685,8 @@ pub fn edit(
             if super::nmk_fact::standing_lines(doc) != super::nmk_fact::standing_lines(&next) {
                 bail!("{STANDING_REFUSAL}");
             }
+            // The target branch has one owner too, gsdv (`gsdv nmk branch`).
+            no_branch_line(doc, &next)?;
             Ok((next, id, unticked))
         }
     }

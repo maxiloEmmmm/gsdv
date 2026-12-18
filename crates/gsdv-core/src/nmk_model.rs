@@ -1419,6 +1419,13 @@ pub struct NmkState {
     /// The test environment object: machines, deployed components, uses (verification v2).
     #[serde(default, skip_serializing_if = "is_default_envs")]
     pub envs: crate::nmk_env::NmkEnvs,
+    /// Target branches gsdv owns: per repository (also its spec branch) and a step's own one.
+    /// Written only by `gsdv nmk branch` and the import of lines left in older documents.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::nmk_target::TargetBranches::is_empty"
+    )]
+    pub branches: crate::nmk_target::TargetBranches,
     /// Node-specific launch settings and explicit process stops.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     agent_configs: BTreeMap<String, NmkAgentConfig>,
@@ -1481,6 +1488,7 @@ impl Default for NmkState {
             land_queue: Default::default(),
             dispatch_counter: 0,
             envs: Default::default(),
+            branches: Default::default(),
             agent_configs: Default::default(),
             providers: Default::default(),
             dispatch_providers: Default::default(),

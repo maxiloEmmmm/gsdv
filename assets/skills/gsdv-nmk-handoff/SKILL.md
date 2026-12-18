@@ -13,7 +13,7 @@ The user asked you to hand work over to gsdv's N:M:K scheduler: a step N owns th
 "${GSDV_BIN:-gsdv}" spec graph            # read-only JSON, no confirmation needed
 ```
 
-`nodes` lists every repository, project, task and step with its `id` (`repo#pppp`, `repo#pppp/tttt`, `repo#ssssss`), `title`, `document`, `done` and `target_branch`. Pick the task the work belongs to, read its document and the project root above it, and check whether an open step already covers the work. A repository without `gsdv-spec` has no documents; tell the user it needs a spec first (an N:M:K workspace N writes it), and stop.
+`nodes` lists every repository, project, task and step with its `id` (`repo#pppp`, `repo#pppp/tttt`, `repo#ssssss`), `title`, `document`, `done` and `target_branch` (set in gsdv, not in the documents). Pick the task the work belongs to, read its document and the project root above it, and check whether an open step already covers the work. A repository without `gsdv-spec` has no documents; tell the user it needs a spec first (an N:M:K workspace N writes it), and stop.
 
 ## 2. Propose, then wait for ok
 

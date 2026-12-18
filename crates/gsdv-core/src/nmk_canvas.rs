@@ -298,7 +298,7 @@ pub struct Node {
     pub coord: Option<Coord>,
     /// A step whose N holds an unused development submit permission (「已授权 · 待提交」, O-46).
     pub granted: bool,
-    /// A repository row whose default (spec) branch is unknown: no `目标分支：` in its root.md
+    /// A repository row whose default (spec) branch is unknown: gsdv has none set for it
     /// and no `origin/HEAD` (「未定默认分支」).
     pub branch_unknown: bool,
 }

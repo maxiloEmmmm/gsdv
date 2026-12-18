@@ -1,10 +1,75 @@
 //! 目标分支、仓库默认分支与规格分支的解析（NMK 多仓库，设计 2.4 / 3.4，G2=c+a，G12=a）。
 //!
-//! 优先级：step 的 `目标分支：` > 仓库 root.md 的 `目标分支：` > `refs/remotes/origin/HEAD` > 报错。只读本地引用，从不联网；git 走 `nmk_git` 的隔离封装。
+//! 目标分支归 gsdv：台账里每个仓库一个设置，单个 step 可以另设（[`TargetBranches`]，只由
+//! `gsdv nmk branch` 与加载时的旧行导入写），不写在文档里。优先级：step 的设置 > 仓库的设置 >
+//! `refs/remotes/origin/HEAD` > 报错；仓库的默认分支同时是它的规格分支。只读本地引用，从不联网；git 走
+//! `nmk_git` 的隔离封装。
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::nmk_git;
+
+/// gsdv 设置的目标分支（台账 `NmkState::branches`）。例：`{repos: {"svc/a": "release/1.0"},
+/// steps: {"svc-a#p1/t1/a1b2c3": "hotfix/2"}}`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetBranches {
+    /// 仓库（相对工作区的路径，根仓库为空）的目标分支，也是它的规格分支。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub repos: BTreeMap<PathBuf, String>,
+    /// 单个 step（图 ID）另设的目标分支。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub steps: BTreeMap<String, String>,
+}
+
+impl TargetBranches {
+    /// 是否什么都没设。例：默认值 -> true。
+    pub fn is_empty(&self) -> bool {
+        self.repos.is_empty() && self.steps.is_empty()
+    }
+
+    /// 导入文档里还留着的旧行：只填没设过的仓库 / step，返回填了几条。
+    ///
+    /// 例：已有 `svc/a -> main`，导入 `{svc/a: release/1.0, svc/b: main}` -> 只加 svc/b，返回 1。
+    pub fn import(
+        &mut self,
+        repos: &BTreeMap<PathBuf, String>,
+        steps: &BTreeMap<String, String>,
+    ) -> usize {
+        let mut added = 0;
+        for (rel, branch) in repos {
+            if !self.repos.contains_key(rel) {
+                self.repos.insert(rel.clone(), branch.clone());
+                added += 1;
+            }
+        }
+        for (step, branch) in steps {
+            if !self.steps.contains_key(step) {
+                self.steps.insert(step.clone(), branch.clone());
+                added += 1;
+            }
+        }
+        added
+    }
+}
+
+/// 分支名是否能用（git 引用名的常见限制，不跑 git）。
+///
+/// 例：`release/1.0` -> true；`-x`、`a..b`、`a b`、`a.lock`、`` -> false。
+pub fn valid_name(branch: &str) -> bool {
+    !branch.is_empty()
+        && !branch.starts_with(['-', '/', '.'])
+        && !branch.ends_with(['/', '.'])
+        && !branch.ends_with(".lock")
+        && !branch.contains("..")
+        && !branch.contains("//")
+        && !branch.contains("@{")
+        && !branch
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || "~^:?*[\\".contains(ch))
+}
 
 /// 远端 HEAD 的符号引用。
 const ORIGIN_HEAD: &str = "refs/remotes/origin/HEAD";
@@ -16,7 +81,7 @@ const HEADS_PREFIX: &str = "refs/heads/";
 /// 拿不到分支的原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetError {
-    /// 文档没写、`origin/HEAD` 也没设置。
+    /// gsdv 没设、`origin/HEAD` 也没设置。
     NoDefault,
     /// 本地与 `origin/<b>` 都没有这个分支。
     Missing(String),
@@ -30,7 +95,7 @@ impl std::fmt::Display for TargetError {
         match self {
             Self::NoDefault => write!(
                 f,
-                "无法确定默认分支：由仓库 N 或工作区 N 用 `spec edit <仓库名>` 给仓库 root.md 加一行 `目标分支：<分支>`（这次提交直接进该分支，之后它就是规格分支），或在有 origin 时执行 `git remote set-head origin -a`"
+                "无法确定默认分支：在 gsdv 里设置（让 N 运行 `gsdv nmk branch <仓库名> <分支>`，它也是规格分支），或在有 origin 时执行 `git remote set-head origin -a`"
             ),
             Self::Missing(branch) => write!(f, "本地与 origin 都没有分支 {branch}"),
             Self::Git(error) => write!(f, "git 失败：{error}"),
@@ -47,25 +112,25 @@ pub enum Local {
     Created,
 }
 
-/// 仓库默认分支：root.md 声明 > `origin/HEAD` > `NoDefault`。
+/// 仓库默认分支：gsdv 的设置 > `origin/HEAD` > `NoDefault`。
 ///
-/// 适用场景：规格分支（每个仓库的 `gsdv-spec` 以它为准）、step 没写目标分支时的目标。例：`(repo, None)` 且 origin/HEAD -> origin/main
-/// -> `Ok("main")`。
-pub async fn default_branch(repo: &Path, root_decl: Option<&str>) -> Result<String, TargetError> {
-    if let Some(branch) = root_decl {
+/// 适用场景：规格分支（每个仓库的 `gsdv-spec` 以它为准）、step 没另设时的目标。例：`(repo, None)` 且
+/// origin/HEAD -> origin/main -> `Ok("main")`。
+pub async fn default_branch(repo: &Path, setting: Option<&str>) -> Result<String, TargetError> {
+    if let Some(branch) = setting {
         return Ok(branch.to_owned());
     }
     pick_default(None, origin_head(repo).await?.as_deref())
 }
 
-/// 已取到的事实里选默认分支（同步，UI drain 里用缓存的 `origin/HEAD`）：root.md 声明 > origin/HEAD。
+/// 已取到的事实里选默认分支（同步）：gsdv 的设置（还没导入时是文档里的旧行）> origin/HEAD。
 ///
 /// 例：`(Some("main"), Some("dev"))` -> `Ok("main")`；`(None, None)` -> `Err(NoDefault)`。
 pub fn pick_default(
-    root_decl: Option<&str>,
+    setting: Option<&str>,
     origin_head: Option<&str>,
 ) -> Result<String, TargetError> {
-    root_decl
+    setting
         .or(origin_head)
         .map(str::to_owned)
         .ok_or(TargetError::NoDefault)
@@ -93,18 +158,31 @@ pub async fn origin_head(repo: &Path) -> Result<Option<String>, TargetError> {
         .map(str::to_owned))
 }
 
-/// 目标分支：step 声明优先，否则取仓库默认分支。
+/// 目标分支：step 的设置优先，否则取仓库默认分支。
 ///
 /// 例：`(repo, Some("release/3.2"), Some("main"))` -> `Ok("release/3.2")`。
 pub async fn target(
     repo: &Path,
-    step_decl: Option<&str>,
-    root_decl: Option<&str>,
+    step: Option<&str>,
+    setting: Option<&str>,
 ) -> Result<String, TargetError> {
-    match step_decl {
+    match step {
         Some(branch) => Ok(branch.to_owned()),
-        None => default_branch(repo, root_decl).await,
+        None => default_branch(repo, setting).await,
     }
+}
+
+/// 分支在本地或 `origin/<b>` 上存在（不联网）。例：只有 `origin/release/1.0` -> `Ok(true)`。
+pub async fn exists(repo: &Path, branch: &str) -> Result<bool, TargetError> {
+    for reference in [
+        format!("{HEADS_PREFIX}{branch}"),
+        format!("{ORIGIN_PREFIX}{branch}"),
+    ] {
+        if commit_of(repo, &reference).await?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 确保本地分支存在：已存在 -> `Existed`；只有 `origin/<b>` -> 以 create-only CAS 建本地分支 -> `Created`；

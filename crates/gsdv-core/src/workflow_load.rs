@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::spec_refs::{self, DeclKey, Level};
 use crate::spec_source::{self, Checkout, Synced};
 use crate::workflow::{self, SpecRead, WorkflowTree};
 use crate::workspace_repos::{self, Repos};
@@ -62,6 +61,9 @@ pub struct NmkLoad {
     /// 上一次装入的加载看到的（规格分支，分支头）（`SpecFacts::spec_branches` / `spec_heads`），用来识别
     /// 用户改写了分支（O-66）；还没有装入过时取检出记录的提交。例：`{"core/orbit-api": ("main", "2fec66c…")}`。
     pub known_heads: BTreeMap<PathBuf, (String, String)>,
+    /// gsdv 设置的各仓库目标分支（台账 `TargetBranches::repos` 的副本），规格分支以它为准。
+    /// 例：`{"svc/a": "release/1.0"}`。
+    pub branches: BTreeMap<PathBuf, String>,
 }
 
 /// 一次加载发现的规格分支变化（O-64 / O-66，同一处判断）：之前看到的分支头已不在分支上（用户 `git pull
@@ -129,7 +131,7 @@ pub struct Loaded {
 struct DiskFacts {
     /// 仓库目录里有规格。
     dir_spec: bool,
-    /// 仓库目录 root.md 的 `目标分支：`（未提交也算）。
+    /// 仓库目录 root.md 里还留着的旧 `目标分支：` 行（未提交也算；只在 gsdv 还没设置时用）。
     dir_decl: Option<String>,
 }
 
@@ -175,7 +177,7 @@ async fn sync_branch(
     // The head seen before: the last installed load's, else the checkout's own record.
     let before = match nmk.known_heads.get(&repo.rel) {
         Some((seen, head)) if *seen == branch => Some(head.clone()),
-        // The spec branch itself changed (a new `目标分支：`): nothing to compare.
+        // The spec branch itself changed (the user set another one in gsdv): nothing to compare.
         Some(_) => None,
         None => checkout.current().await,
     };
@@ -297,10 +299,11 @@ pub async fn load(request: LoadRequest) -> Loaded {
             root: repo.path.clone(),
             migrate: true,
         };
+        let setting = nmk.as_ref().and_then(|nmk| nmk.branches.get(&repo.rel));
         let (Some(nmk), Some(dir)) = (nmk.as_ref(), dir.as_deref()) else {
             // 规格分支与 NMK 开关无关（普通 agent 的 add-step 也写它）：只解析，不建检出。
             if let Ok(branch) = crate::nmk_target::pick_default(
-                facts.dir_decl.as_deref(),
+                setting.or(facts.dir_decl.as_ref()).map(String::as_str),
                 origin_heads.get(&repo.rel).map(String::as_str),
             ) {
                 spec_branches.insert(repo.rel.clone(), branch);
@@ -315,20 +318,23 @@ pub async fn load(request: LoadRequest) -> Loaded {
             continue;
         };
         let checkout = Checkout::of(dir, repo);
-        // 声明稳定读取：检出里有声明用它，否则读仓库目录里的 root.md（未提交也算，用来引导没有 origin 的仓库）。
-        // 先读检出记录、再读它的 root.md：记录在文件之后写（`spec_source::sync`），有记录就有文件；同一份
-        // 记录也决定下面「读到过它」，两者不会因为加载中途别的同步建好了检出而不一致。
+        // gsdv 的设置优先；还没设（文档里的旧行尚未导入）时读旧行：检出里有用它，否则读仓库目录里的
+        // root.md（未提交也算）。先读检出记录、再读它的 root.md：记录在文件之后写（`spec_source::sync`），
+        // 有记录就有文件；同一份记录也决定下面「读到过它」，两者不会因为加载中途别的同步建好了检出而不一致。
         let recorded = checkout.current().await;
         let checkout_decl = match recorded {
-            Some(_) => {
+            Some(_) if setting.is_none() => {
                 let root = checkout.root.clone();
                 crate::task::spawn_blocking(move || root_decl(&root))
                     .await
                     .unwrap_or_default()
             }
-            None => None,
+            _ => None,
         };
-        let decl = checkout_decl.or(facts.dir_decl.clone());
+        let decl = setting
+            .cloned()
+            .or(checkout_decl)
+            .or(facts.dir_decl.clone());
         let read = match crate::nmk_target::pick_default(
             decl.as_deref(),
             origin_heads.get(&repo.rel).map(String::as_str),
@@ -444,15 +450,12 @@ pub async fn load(request: LoadRequest) -> Loaded {
     }
 }
 
-/// 目录下规格根文件的 `目标分支：` 声明（未提交也算）；没有规格或没写时 None。
+/// 目录下规格根文件里还留着的旧 `目标分支：` 行（未提交也算）；没有规格或没有这行时 None。
 ///
-/// 适用场景：解析规格分支（加载、`gsdv spec graph`）。例：`/r`（root.md 写 `目标分支：main`）-> `Some("main")`。
+/// 适用场景：gsdv 还没设置时解析规格分支（加载、`gsdv spec graph`），之后由导入接手。例：`/r`（root.md 写
+/// `目标分支：main`）-> `Some("main")`。
 pub fn root_decl(root: &Path) -> Option<String> {
-    workflow::workflow_root_content(root).and_then(|text| {
-        spec_refs::parse(&text, Level::Repo)
-            .decl(DeclKey::TargetBranch)
-            .map(str::to_owned)
-    })
+    workflow::workflow_root_content(root).and_then(|text| crate::spec_branch_line::first(&text))
 }
 
 /// 读磁盘上的规格事实：顶层是否有不属于仓库的规格，以及每个仓库（与 `repos.list` 同序）目录里的规格与声明

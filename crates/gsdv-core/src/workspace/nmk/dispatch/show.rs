@@ -41,8 +41,20 @@ impl WorkspaceRuntime {
             } else {
                 self.nmk_node_json(index, record.target())
             };
+            // The standing facts that hold for the step (a narrower node's key wins) and the
+            // branch the change lands in (gsdv's setting; fixed once the change was cut).
+            let standing = self.nmk_standing(index, record.target());
+            let target_branch = record
+                .base
+                .as_ref()
+                .map(|lane| lane.branch.clone())
+                .or_else(|| {
+                    let node = self.nmk_requirement(index, record.target())?;
+                    self.nmk_node_lane(index, node).ok().map(|lane| lane.branch)
+                });
             let mut view = json!({"change_id":id,"plan":record.plan_round(),"change":record,
-                "node":node,"spec":spec,"node_decisions":decisions});
+                "node":node,"spec":spec,"node_decisions":decisions,"target_branch":target_branch,
+                "standing":{"测试环境": standing.env, "约定": standing.rules}});
             if worker {
                 // The K's own assignment, as its recovery summary points here for it: its
                 // instructions (or the change text), saved progress, private worktree and branch.
@@ -318,6 +330,13 @@ impl WorkspaceRuntime {
             "pending_decisions":decisions,"decisions_in_flight":in_flight,
             "inbox":self.nmk_inbox(index, requirement),"progress":progress,"stalls":state.stalls,
             "nodes":nodes});
+        // Where work on this node lands (gsdv's setting; the user changes it with `branch`).
+        if let Some(lane) = self
+            .nmk_requirement(index, requirement)
+            .and_then(|node| self.nmk_node_lane(index, node).ok())
+        {
+            view["target_branch"] = json!(lane.branch);
+        }
         // A coordination node also sees its direct parts (2.7).
         let parts = self.nmk_parts(index, requirement);
         if !parts.is_empty() {

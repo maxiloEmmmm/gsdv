@@ -975,6 +975,19 @@ pub fn load_nmk_defaults() -> super::nmk_model::NmkDefaults {
     load_store().nmk_defaults
 }
 
+/// Read-only copy of a workspace's target branches as the running gsdv last saved them, for a
+/// separate CLI process (`gsdv spec graph`); none when the workspace is not in the store.
+/// Example: `/w` with `{"svc/a": "release/1.0"}` saved -> those branches; `/other` -> empty.
+pub fn load_nmk_target_branches(workspace_path: &Path) -> super::nmk_target::TargetBranches {
+    let wanted = normalize_path(workspace_path);
+    load_store()
+        .workspaces
+        .into_iter()
+        .find(|workspace| normalize_path(Path::new(&workspace.path)) == wanted)
+        .map(|workspace| workspace.nmk.branches)
+        .unwrap_or_default()
+}
+
 /// Loads runtime behavior knobs that affect the app shell itself.
 pub fn load_runtime_settings() -> RuntimeSettings {
     sanitize_runtime_settings(load_store().runtime_settings)

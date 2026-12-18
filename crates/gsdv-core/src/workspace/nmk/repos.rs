@@ -66,8 +66,8 @@ impl WorkspaceRuntime {
     }
 
     /// Default branch of a repository, which is also its spec branch (G2=c+a), as the latest
-    /// workflow load resolved it (root.md `目标分支：` > `origin/HEAD`); Err tells the user what
-    /// to do. Example: origin/HEAD -> origin/main -> Ok("main").
+    /// workflow load resolved it (gsdv's setting > `origin/HEAD`); Err tells the user what to
+    /// do. Example: origin/HEAD -> origin/main -> Ok("main").
     pub(super) fn nmk_spec_branch(&self, index: usize, repo: &Path) -> Result<String, String> {
         let facts = self.nmk_facts(index);
         facts.spec_branches.get(repo).cloned().ok_or_else(|| {
@@ -79,19 +79,22 @@ impl WorkspaceRuntime {
         })
     }
 
-    /// Lane a node's work lands in: its repository and target branch (step `目标分支：` > the
-    /// repository default). Example: step with `目标分支：release/3.2` -> (svc/a, release/3.2).
+    /// Lane a node's work lands in: its repository and target branch (the step's own setting
+    /// in gsdv > the repository default). Example: step set to release/3.2 -> (svc/a,
+    /// release/3.2).
     pub(super) fn nmk_node_lane(
         &self,
         index: usize,
         node: &NmkRequirement,
     ) -> Result<LaneKey, String> {
-        let facts = self.nmk_facts(index);
-        let declared = facts
-            .graph
-            .find(&node.spec_id)
-            .and_then(|at| facts.graph.nodes[at].target_branch.clone());
-        let branch = match declared {
+        let own = self.slots[index]
+            .data
+            .nmk
+            .branches
+            .steps
+            .get(&node.spec_id)
+            .cloned();
+        let branch = match own {
             Some(branch) => branch,
             None => self.nmk_spec_branch(index, &node.repo)?,
         };

@@ -59,7 +59,8 @@ fn parse_step_stops_at_task_tail() {
 
     let refs = parse(step, Level::Step);
 
-    assert_eq!(refs.decl(DeclKey::TargetBranch), Some("release/3.2"));
+    // An older `目标分支：` line is no declaration (gsdv owns the target branch).
+    assert!(refs.decls.is_empty());
     assert_eq!(refs.entries.len(), 1);
     assert_eq!(refs.entries[0].text, "zettos-task/docs/meta.md");
     assert!(lint(&refs, Level::Step).is_empty());
@@ -74,8 +75,7 @@ fn parse_decl_accepts_both_colons() {
     );
 
     assert_eq!(refs.decl(DeclKey::Intent), Some("a.b_c-1"));
-    assert_eq!(refs.decl(DeclKey::TargetBranch), Some("main"));
-    assert_eq!(refs.decls.len(), 2);
+    assert_eq!(refs.decls.len(), 1);
 }
 
 /// 目标分类：URL、四种部分、路径、相对 / 绝对、认不出。
@@ -180,7 +180,7 @@ fn lint_rejects_parts_in_step_and_repo() {
     assert_eq!(lint(&repo, Level::Repo), [LintError::RepoListsPart(1)]);
 }
 
-/// 声明位置：目标分支只在 step / 仓库 root.md；意图不在仓库 root.md；字符集；重复。
+/// 声明位置：旧的 `目标分支：` 行在任何层级都不报错；意图字符集；重复。
 #[test]
 fn lint_checks_declaration_placement() {
     let decl = "目标分支：main\n意图：Upload Retry\n";
@@ -188,14 +188,18 @@ fn lint_checks_declaration_placement() {
 
     assert_eq!(
         lint(&parse(doc, Level::Task), Level::Task),
-        [
-            LintError::TargetBranchMisplaced(1),
-            LintError::DuplicateDecl(DeclKey::Intent, 3)
-        ]
+        [LintError::DuplicateDecl(DeclKey::Intent, 3)]
     );
-    assert_eq!(
-        lint(&parse(doc, Level::Project), Level::Project)[0],
-        LintError::TargetBranchMisplaced(1)
+    assert!(
+        lint(
+            &parse(
+                "目标分支：main
+",
+                Level::Project
+            ),
+            Level::Project
+        )
+        .is_empty()
     );
     // 仓库 root.md 的意图是整个仓库的兜底意图（一条意图线一个 M）。
     assert!(

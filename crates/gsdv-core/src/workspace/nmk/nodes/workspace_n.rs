@@ -47,7 +47,7 @@ pub(super) fn context(
         let branch = match branches.get(&repo.rel) {
             Some(branch) => format!("默认分支 {branch}"),
             None => format!(
-                "未定默认分支（`spec edit {}` 给 root.md 加一行 `目标分支：<分支>`，提交直接进该分支；或 spec init 时写进首份 root.md）",
+                "未定默认分支（用户定了分支后 `\"${{GSDV_BIN:-gsdv}}\" nmk branch {} <分支>`，之后才能写它的规格）",
                 repo.name
             ),
         };

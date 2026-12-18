@@ -2,9 +2,11 @@
 //!
 //! 只出图，不做语义判断：环不识别（遍历只带保护）、竞争（入度 > 1）只如实给出入度。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+use crate::nmk_fact::Standing;
+use crate::spec_branch_line;
 use crate::spec_refs::{self, DeclKey, Level, LintError, PartPath, Refs, Target};
 use crate::workflow::{WorkflowStepNode, WorkflowTaskNode, WorkflowTree};
 use crate::workspace_repos::{RepoLookupError, Repos};
@@ -70,8 +72,8 @@ pub struct Node {
     pub document: PathBuf,
     /// 层级父节点。
     pub parent: Option<usize>,
-    /// `目标分支：` 声明（只在 step 上有效）。
-    pub target_branch: Option<String>,
+    /// 自己正文里的 `## 测试环境` / `## 约定` 行（step 正文、task 引言、project root.md）。
+    pub standing: Standing,
     /// `意图：` 声明。
     pub intent: Option<String>,
 }
@@ -162,8 +164,15 @@ pub struct Graph {
     pub unresolved: Vec<Unresolved>,
     /// 各文档的 lint 问题。
     pub lints: Vec<DocLint>,
-    /// 仓库 root.md 的 `目标分支：`（仓库级默认，G2=c），键为仓库相对路径。
-    pub repo_branches: BTreeMap<PathBuf, String>,
+    /// 仓库 root.md 里还留着的旧 `目标分支：` 行（只供 gsdv 导入台账，见 `spec_branch_line`），键为
+    /// 仓库相对路径。例：`svc/a` -> `release/1.0`。
+    pub legacy_repo_branches: BTreeMap<PathBuf, String>,
+    /// step 正文里还留着的旧 `目标分支：` 行（只供导入），键为 step 的图 ID。
+    pub legacy_step_branches: BTreeMap<String, String>,
+    /// 文档里（任何层级）还有旧 `目标分支：` 行的仓库：gsdv 以一个规格提交删掉它们。
+    pub legacy_repos: BTreeSet<PathBuf>,
+    /// 仓库 root.md 自己的 `## 测试环境` / `## 约定` 行（旧文档；新的不再写在仓库根），键为仓库相对路径。
+    pub repo_standing: BTreeMap<PathBuf, Standing>,
     /// 仓库 root.md 的 `意图：`（整个仓库的兜底意图，[`Graph::intent`] 的最后一级），键为仓库相对
     /// 路径。例：`svc/zettos-task` -> `misc-fix`。
     pub repo_intents: BTreeMap<PathBuf, String>,
@@ -208,10 +217,23 @@ impl Graph {
             let prefix = repo_prefix(repos, &repo.name, &repo.rel);
             let refs = spec_refs::parse(&tree.content, Level::Repo);
             graph.lint(&prefix, &refs, Level::Repo);
-            if let Some(branch) = refs.decl(DeclKey::TargetBranch) {
-                graph
-                    .repo_branches
-                    .insert(repo.rel.clone(), branch.to_owned());
+            if let Some(branch) = spec_branch_line::first(&tree.content) {
+                graph.legacy_repo_branches.insert(repo.rel.clone(), branch);
+            }
+            let standing = Standing::of(&tree.content);
+            if standing != Standing::default() {
+                graph.repo_standing.insert(repo.rel.clone(), standing);
+            }
+            let legacy = spec_branch_line::count(&tree.content) > 0
+                || tree.projects.iter().any(|project| {
+                    spec_branch_line::count(&project.content) > 0
+                        || project
+                            .tasks
+                            .iter()
+                            .any(|task| spec_branch_line::count(&task.desc) > 0)
+                });
+            if legacy {
+                graph.legacy_repos.insert(repo.rel.clone());
             }
             if let Some(intent) = refs.decl(DeclKey::Intent) {
                 graph
@@ -229,7 +251,7 @@ impl Graph {
                     checked: false,
                     document: project.root_path.clone(),
                     parent: None,
-                    target_branch: None,
+                    standing: Standing::of(&project.content),
                     intent: refs.decl(DeclKey::Intent).map(str::to_owned),
                 });
                 graph.lint(&graph.nodes[p].id.clone(), &refs, Level::Project);
@@ -245,7 +267,7 @@ impl Graph {
                         checked: false,
                         document: task.path.clone(),
                         parent: Some(p),
-                        target_branch: None,
+                        standing: Standing::of(&task.desc),
                         intent: refs.decl(DeclKey::Intent).map(str::to_owned),
                     });
                     graph.lint(&graph.nodes[t].id.clone(), &refs, Level::Task);
@@ -503,7 +525,7 @@ impl Graph {
         index
     }
 
-    /// 加入一组 step（含子 step），解析各自的声明与 lint。
+    /// 加入一组 step（含子 step），解析各自的声明、常设事实、旧 `目标分支：` 行与 lint。
     ///
     /// 例：`base = zettos-task#a1b2/c3d4`、step `k3f9aa` -> 节点 `zettos-task#a1b2/c3d4/k3f9aa`。
     fn push_steps(
@@ -525,9 +547,13 @@ impl Graph {
                 checked: step.checked,
                 document: document.to_path_buf(),
                 parent: Some(parent),
-                target_branch: refs.decl(DeclKey::TargetBranch).map(str::to_owned),
+                standing: Standing::of(&step.desc),
                 intent: refs.decl(DeclKey::Intent).map(str::to_owned),
             });
+            if let Some(branch) = spec_branch_line::first(&step.desc) {
+                self.legacy_step_branches.insert(id.clone(), branch);
+                self.legacy_repos.insert(repo.to_path_buf());
+            }
             self.lint(&id, &refs, Level::Step);
             self.step_ids
                 .entry((repo.to_path_buf(), step.id.clone()))

@@ -125,6 +125,8 @@ impl WorkspaceRuntime {
         // check-off is tried.
         self.slots[index].nmk.get_or_insert_default().tick_retry = true;
         self.nmk_probe_repos(index);
+        // Documents still holding `目标分支：` lines get them removed now that git is checked.
+        self.nmk_branch_migrate(&path);
         self.nmk_advance_all(index);
         // Recorded gate and landing runs go on before the lane picks its next job (G8).
         self.nmk_verify_resume(index);

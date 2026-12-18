@@ -53,6 +53,7 @@ pub mod nmk_verify;
 pub mod nmk_worktree;
 pub mod session_stream;
 pub mod shell;
+pub mod spec_branch_line;
 pub mod spec_cli;
 pub mod spec_graph;
 pub mod spec_refs;

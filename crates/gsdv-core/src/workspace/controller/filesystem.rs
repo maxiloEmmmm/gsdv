@@ -293,7 +293,7 @@ pub fn visible_file_scope(slot: &WorkspaceSlot) -> FileCheckScope {
             );
         }
         // A tree read from a gsdv spec checkout follows its spec branch: the branch ref and
-        // the repository's own `gsdv-spec` (where `目标分支：` may be bootstrapped) say when
+        // the repository's own `gsdv-spec` (where an older root.md may still name its branch) say when
         // the checkout should be synced again (multi-repo G1).
         for (rel, source) in workflow.sources.iter() {
             if let crate::workflow_load::SpecSource::Checkout { branch, .. } = source {

@@ -112,6 +112,9 @@ pub struct WorkspaceNodes {
     pub(super) git_checking: bool,
     /// The git check passed in this process: git is new enough and has an identity.
     pub(super) git_ready: bool,
+    /// Repositories whose `目标分支：` lines gsdv is removing, or failed to remove in this
+    /// process (not tried again until gsdv restarts), e.g. {"svc/a"}.
+    pub(super) branch_strips: BTreeSet<PathBuf>,
     /// A look at lane heads and repositories' uncommitted paths is running; it runs on demand
     /// (start, an N turn, continue), never on a timer.
     pub(super) probing: bool,

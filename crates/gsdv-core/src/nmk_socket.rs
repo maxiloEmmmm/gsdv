@@ -140,10 +140,24 @@ pub enum Command {
     Fact {
         /// The fact in the user's words, one line, e.g. "测试机：lab-b".
         text: String,
-        /// `--scope task|project|repo` at or above the caller (default: task); the workspace N
-        /// names a node, e.g. "shop-api#p1x2".
+        /// `--scope step|task|project` at or above the caller (default: the caller's own node);
+        /// the workspace N and a repository N name a node, e.g. "shop-api#p1x2".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
+    },
+    /// N: the target branches gsdv owns, as the user wants them: list them, or set (or
+    /// `--unset`) one repository's (also its spec branch) or one step's own.
+    Branch {
+        /// A repository name or a step reference; None lists every repository.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+        /// The branch to set, e.g. "release/1.0"; None with `unset` false shows the node's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        /// `--unset`: drop the setting (a step falls back to its repository, a repository to
+        /// `origin/HEAD`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unset: bool,
     },
     /// Plain agent, after the user's `ok` in this turn: add a step to any task (2.11).
     AgentAddStep {
@@ -496,13 +510,18 @@ N (requirement; every command takes effect at once):
                                                submits for itself)
   gsdv nmk notify TEXT [--to NODE,...]         repo/project/task N: tell running Ns below; --to
                                                only those nodes' Ns and the Ns between
-  gsdv nmk fact TEXT [--scope task|project|repo]
+  gsdv nmk fact TEXT [--scope step|task|project]
                                                a standing fact or rule the user said (test machine,
                                                account, temporary config, permission), one line in
                                                their words: gsdv writes it into that level's
                                                `## 测试环境` / `## 约定` (the same text before the
                                                first colon replaces the old line) and tells the Ks
-                                               working below it at once; no new plan. Default: task
+                                               working below it at once; no new plan. Default: your
+                                               own node; a narrower node's line wins over a wider one
+  gsdv nmk branch [REPO|REPO#STEP [BRANCH|--unset]]
+                                               the target branch gsdv keeps for a repository (also
+                                               its spec branch) or one step, when the user asks to
+                                               change it; without arguments lists them
   gsdv nmk amend CHANGE --invalidates CASE [--invalidates CASE]... TEXT
                                                only when the user's words change the expected result
                                                of a case: the work done for it is void (new plan).
@@ -536,8 +555,10 @@ Workspace N (n-ws; no document; edits only nodes it created until handoff or the
   gsdv nmk spec add-step REPO --coord NODE --title TITLE --file FILE --why TEXT
                                                a step in another repository for coordination task
                                                NODE: gsdv writes that repository's root, project and
-                                               task itself (one line each pointing at NODE)
-  gsdv nmk fact TEXT --scope NODE              a standing fact for NODE (仓库名 | 仓库名#id)
+                                               task itself (the task cites NODE in its References)
+  gsdv nmk fact TEXT --scope NODE              a standing fact for NODE (仓库名#pppp | 仓库名#pppp/tttt | 仓库名#ssssss)
+  gsdv nmk branch REPO BRANCH                  a repository's target branch (needed before its first
+                                               spec when it has no origin/HEAD)
   gsdv nmk spec edit NODE --old-file FILE --new-file FILE --why TEXT   a node it created and still owns
   gsdv nmk handoff NODE TEXT                   hand a node (仓库名#id | 仓库名 | N ID) to its N with a note
   gsdv nmk handoff --withdraw NODE             withdraw your handoffs to NODE its N has not received yet
@@ -961,6 +982,26 @@ fn parse(args: &[&str]) -> Result<Command> {
             scope: flags(rest, &["--scope"])?
                 .get("--scope")
                 .map(|scope| text(scope)),
+        },
+        ["branch"] => Command::Branch {
+            node: None,
+            branch: None,
+            unset: false,
+        },
+        ["branch", node] => Command::Branch {
+            node: Some(text(node)),
+            branch: None,
+            unset: false,
+        },
+        ["branch", node, "--unset"] => Command::Branch {
+            node: Some(text(node)),
+            branch: None,
+            unset: true,
+        },
+        ["branch", node, branch] => Command::Branch {
+            node: Some(text(node)),
+            branch: Some(text(branch)),
+            unset: false,
         },
         ["spec", "init", repo, rest @ ..] => {
             let options = flags(rest, &["--file", "--why"])?;

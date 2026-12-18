@@ -12,6 +12,7 @@ mod amend;
 mod audit;
 mod auto_accept;
 mod block;
+mod branch;
 mod cancel;
 pub mod coord;
 mod dispatch;
@@ -123,6 +124,10 @@ pub enum RuntimeEvent {
     /// A loaded spec head was compared with a spec commit a held spec reply waits for (git
     /// ancestry): the reply goes out only once the load has the commit.
     LoadChecked(Box<load_check::LoadChecked>),
+    /// A target branch an N sets was looked up in its repository: set it and answer.
+    BranchChecked(Box<branch::BranchChecked>),
+    /// gsdv's commit removing the `目标分支：` lines left in a repository's documents finished.
+    BranchStripped(Box<branch::BranchStripped>),
     /// A coalescing delay ended: hand this agent's mailbox over if it is idle.
     Flush(PathBuf, String),
     /// Something that decides prepare starts changed in this workspace (a node stopped, a
@@ -399,6 +404,8 @@ impl WorkspaceRuntime {
             }
             RuntimeEvent::SpecCommitted(committed) => self.nmk_spec_committed(*committed),
             RuntimeEvent::LoadChecked(checked) => self.nmk_spec_reply_checked(*checked),
+            RuntimeEvent::BranchChecked(checked) => self.nmk_branch_checked(*checked),
+            RuntimeEvent::BranchStripped(stripped) => self.nmk_branch_stripped(*stripped),
             RuntimeEvent::SessionProvider(path, id, generation, found, configured, reply) => {
                 if let Some(selection) =
                     self.nmk_session_provider(&path, &id, generation, found, configured)

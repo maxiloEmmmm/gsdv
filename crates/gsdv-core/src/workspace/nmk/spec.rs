@@ -39,10 +39,6 @@ pub struct Job {
     branch: String,
     /// The repository's spec checkout, synced after a commit when it exists.
     checkout: Option<spec_source::Checkout>,
-    /// The edit itself declares `branch` (`目标分支：` in root.md): the checkout is created
-    /// right after the commit, so the next load reads the declaration from it even when the
-    /// repository directory is on another branch.
-    declares: bool,
     /// Authorized requirement document and scope; None for `Init` (no spec yet).
     node: Option<NmkRequirement>,
     /// Existing ledger IDs reserved in document fragments.
@@ -146,13 +142,6 @@ fn created_spec_id(job: &Job, node: &str) -> Option<String> {
     }
 }
 
-/// The `目标分支：` a root.md text declares, e.g. "intro\n目标分支：main\n" -> Some("main").
-fn declared_branch(text: &str) -> Option<String> {
-    spec_refs::parse(text, Level::Repo)
-        .decl(spec_refs::DeclKey::TargetBranch)
-        .map(str::to_owned)
-}
-
 /// Lint new text's declarations and references and resolve its part entries against the
 /// latest graph. Example: a task listing `[1] zettos-build#c77e01` that exists -> Ok.
 fn check_refs(text: &str, level: Level, facts: &SpecFacts) -> Result<(), RefsProblem> {
@@ -227,7 +216,7 @@ async fn refs_error(job: &Job, problem: RefsProblem) -> anyhow::Error {
 }
 
 /// Every file of a commit, e.g. "gsdv-spec/ps/a1b2.p/root.md" (repository-relative).
-async fn tree_paths(repo: &Path, commit: &str) -> anyhow::Result<BTreeSet<String>> {
+pub(super) async fn tree_paths(repo: &Path, commit: &str) -> anyhow::Result<BTreeSet<String>> {
     let names =
         nmk_git::git_raw(repo, &["ls-tree", "-r", "--name-only", "-z", commit], &[]).await?;
     Ok(names
@@ -280,7 +269,7 @@ enum Composed {
 }
 
 /// Text of `path` at `commit`, "" when it is not there, e.g. a file a scaffold creates.
-async fn blob(repo: &Path, commit: &str, path: &str) -> String {
+pub(super) async fn blob(repo: &Path, commit: &str, path: &str) -> String {
     nmk_git::git_raw(repo, &["show", &format!("{commit}:{path}")], &[])
         .await
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
@@ -425,7 +414,8 @@ async fn compose(job: &Job, old: &str) -> anyhow::Result<Composed> {
     let (next, node, unticked, replaced, kept) = match &job.edit {
         nmk_spec::Edit::Fact { line } => {
             let placed = nmk_spec::put_fact(&text, target, line, &job.ids, &paths)?;
-            let kept = crate::nmk_fact::kept(&text, nmk_spec::own_end(&text, target.kind), line);
+            let own = nmk_spec::own_range(&text, target).unwrap_or(0..0);
+            let kept = crate::nmk_fact::kept(&text, own, line);
             (placed.text, id, false, placed.replaced, kept)
         }
         edit => {
@@ -566,7 +556,7 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
             nmk_trunk::Advanced::Done => {
                 // The checkout follows the spec branch; the next load creates it if it is new.
                 if let Some(checkout) = &job.checkout
-                    && (job.declares || checkout.current().await.is_some())
+                    && checkout.current().await.is_some()
                     && let Err(error) = spec_source::sync(&job.repo, checkout, &job.branch).await
                 {
                     log::warn!("spec checkout sync after {new} failed: {error:#}");
@@ -775,17 +765,11 @@ impl WorkspaceRuntime {
             }
             (None, actor) => match actor {
                 SpecActor::Node(id) if id == WORKSPACE_N => match &edit {
-                    Edit::Replace { new, .. } => {
+                    Edit::Replace { .. } => {
                         let node = self.nmk_spec_target(index, target)?;
-                        // One exception to "only create": a repository with no default branch yet
-                        // gets its first `目标分支：` declaration (otherwise nothing can be written
-                        // there, by any N), e.g. seven local-only repositories at once.
-                        let bootstrap = node.kind == Repo
-                            && self.nmk_spec_branch(index, &node.repo).is_err()
-                            && declared_branch(new).is_some();
                         // G14=b: a node it created, not handed off and without any change yet.
                         let owned = self.slots[index].data.nmk.ws_owns(&node.spec_id);
-                        if !bootstrap && !owned {
+                        if !owned {
                             return Err(format!(
                                 "工作区 N 只能修改自己新建、尚未交接且还没有变更的节点：修改 {target} 交给 {}",
                                 node.id
@@ -883,19 +867,9 @@ impl WorkspaceRuntime {
             .by_rel(&rel)
             .cloned()
             .ok_or_else(|| format!("{} 不在任何 git 仓库里", rel.display()))?;
-        // A root.md text that declares `目标分支：X` names where it is written: the commit goes
-        // to X, which is the spec branch from then on. This is how a local-only repository (no
-        // origin/HEAD) gets its default branch, with its first spec (Init) or later (Replace).
-        let declared = match (&edit, node.as_ref().map(|node| node.kind)) {
-            (Edit::Init { body }, _) => declared_branch(body),
-            (Edit::Replace { new, .. }, Some(Repo)) => declared_branch(new),
-            _ => None,
-        };
-        let declares = declared.is_some();
-        let branch = match declared {
-            Some(branch) => branch,
-            None => self.nmk_spec_branch(index, &rel)?,
-        };
+        // The spec branch is the repository's target branch gsdv owns: a local-only repository
+        // (no origin/HEAD) gets one with `gsdv nmk branch` before anything is written there.
+        let branch = self.nmk_spec_branch(index, &rel)?;
         let workspace = &self.slots[index].data;
         let state = &workspace.nmk;
         let ids = state
@@ -942,7 +916,6 @@ impl WorkspaceRuntime {
             branch,
             checkout: crate::nmk_worktree::workspace_dir(&workspace.path)
                 .map(|dir| spec_source::Checkout::of(&dir, &repo)),
-            declares,
             node,
             ids,
             repo_steps,
@@ -1097,8 +1070,13 @@ impl WorkspaceRuntime {
         }
         if let (Some((node, line)), Some(by)) = (fact, &by) {
             let replaced = value["replaces"].as_str().map(str::to_owned);
-            let delivered = self.nmk_deliver_fact(index, by, &node, &line, replaced.as_deref());
+            let (delivered, overridden) =
+                self.nmk_deliver_fact(index, by, &node, &line, replaced.as_deref());
             value["delivered_to"] = json!(delivered);
+            if !overridden.is_empty() {
+                // Their own narrower node states the key: that line holds for them.
+                value["overridden"] = json!(overridden);
+            }
             value["next"] = json!(
                 "gsdv 已写进文档并送到在做的 K（plan 不变）；不要再为它改 step、request、notify 或 amend"
             );

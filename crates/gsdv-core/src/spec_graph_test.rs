@@ -112,14 +112,16 @@ fn build_links_parts_across_repos() {
         graph.unresolved[0].reason,
         RefError::Repo(RepoLookupError::Unknown(_))
     ));
+    // Older `目标分支：` lines are only import input for gsdv's settings.
     assert_eq!(
-        graph.nodes[k3f].target_branch.as_deref(),
-        Some("release/3.2")
+        graph.legacy_step_branches.get(&graph.nodes[k3f].id),
+        Some(&"release/3.2".to_owned())
     );
     assert_eq!(
-        graph.repo_branches.get(Path::new("svc/zettos-task")),
+        graph.legacy_repo_branches.get(Path::new("svc/zettos-task")),
         Some(&"develop".to_owned())
     );
+    assert!(graph.legacy_repos.contains(Path::new("svc/zettos-task")));
     // step 列了部分：lint 报错，图里不加边。
     assert_eq!(
         graph.lints,

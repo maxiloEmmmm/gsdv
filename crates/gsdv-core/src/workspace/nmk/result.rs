@@ -57,6 +57,9 @@ pub enum Handled {
     Spec(super::spec::Job),
     /// Verify the committed cases before creating a development change.
     Submit(super::spec::SubmitJob),
+    /// A target branch to set is looked up in its repository first;
+    /// [`WorkspaceRuntime::nmk_branch_checked`] answers.
+    Branch(super::branch::BranchJob),
 }
 
 /// One component of a machine an `--on` case is bound to, e.g. svc on lab1.
@@ -89,9 +92,9 @@ pub(super) struct DevCheck {
     prereqs: Vec<crate::nmk_patch::Range>,
     /// Where this result's evidence is kept, e.g. `<store>/evidence/c12/r1f2e`.
     evidence: PathBuf,
-    /// Documents of the step and every node above it (absolute, latest checkout), whose
-    /// `## 测试环境` name the test machines, e.g. [".../t.md", ".../root.md"].
-    docs: Vec<PathBuf>,
+    /// The `## 测试环境` lines that hold for the step (its own and those above it, a narrower
+    /// key winning), which name the test machines, e.g. ["- 测试机：lab2"].
+    env: Vec<String>,
     /// Machines gsdv knows (`env`), e.g. ["lab1"].
     known: Vec<String>,
     /// Cases an earlier delivery of the change verified on a machine, e.g. {"rt03": "lab1"}.
@@ -416,24 +419,9 @@ impl WorkspaceRuntime {
             .join("evidence")
             .join(change_id)
             .join(format!("r{:016x}", rand::random::<u64>()));
-        // The step's document and those of every node above it (task, project, repository,
-        // coordination nodes): where `## 测试环境` names the machines.
-        let mut docs: Vec<PathBuf> = Vec::new();
-        let above = self.nmk_upper_walk(index, &node.id);
-        let nodes = std::iter::once(node.id.clone()).chain(above.into_iter().map(|(id, _)| id));
-        for id in nodes {
-            let Some(doc) = self
-                .nmk_requirement(index, &id)
-                .map(|n| n.document.clone())
-                .filter(|doc| !doc.as_os_str().is_empty())
-            else {
-                continue;
-            };
-            let doc = workspace.path.join(doc);
-            if !docs.contains(&doc) {
-                docs.push(doc);
-            }
-        }
+        // The test machines the facts holding for the step name (a step's 测试机：lab2 over its
+        // project's 测试机：lab1).
+        let env = self.nmk_standing(index, &node.id).env;
         Ok(DevCheck {
             repo,
             spec_branch: self.nmk_spec_branch(index, &node.repo)?,
@@ -447,7 +435,7 @@ impl WorkspaceRuntime {
             bound,
             prereqs: self.nmk_prereq_ranges(index, change_id),
             evidence,
-            docs,
+            env,
             known: workspace.nmk.envs.machines.keys().cloned().collect(),
             on_before: change.machine_cases.clone(),
         })
@@ -705,19 +693,8 @@ async fn read_claims(dev: &DevCheck) -> Result<Vec<(String, NmkCaseClaim)>, Stri
     if notes.is_empty() {
         return Ok(resolved);
     }
-    // The machines: what the documents' `## 测试环境` name (an unreadable one names none)
-    // and what gsdv knows.
-    let mut lines = Vec::new();
-    for doc in &dev.docs {
-        if let Ok(text) = tokio::fs::read_to_string(doc).await {
-            lines.extend(
-                crate::nmk_fact::env_lines(&text)
-                    .into_iter()
-                    .map(str::to_owned),
-            );
-        }
-    }
-    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    // The machines: what the `## 测试环境` lines holding for the step name, and what gsdv knows.
+    let lines: Vec<&str> = dev.env.iter().map(String::as_str).collect();
     let machines = crate::nmk_note_guard::machines(&lines, dev.known.iter().cloned());
     for case in notes {
         let text = format!("{}\n{}", case.title, case.body);
