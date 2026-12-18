@@ -428,7 +428,8 @@ pub enum Command {
         /// `--deploy CMD`: runs in a gsdv checkout of the build, `{rev}` is its commit.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         deploy: Option<String>,
-        /// `--probe CMD`: read-only, prints the deployed commit (`-dirty` for a dirty build).
+        /// `--probe CMD`: read-only readiness check: succeeds only once the component serves,
+        /// printing the commit it runs (`-dirty` for a dirty build).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         probe: Option<String>,
         /// `KEY=VALUE` machine variables, e.g. [("LAB1_URL", "http://10.0.0.5")].
@@ -584,14 +585,17 @@ K (worker):
   gsdv nmk env [MACHINE]                       machines, deployed components, maintainers, who uses them
   gsdv nmk env use MACHINE                     before verifying on MACHINE: gsdv probes it and, when its
                                                build lacks your branch, deploys one merged build for
-                                               everyone waiting there; you wait (end the turn) until it
-                                               holds your change
+                                               everyone waiting there; you wait (end the turn) until its
+                                               probe reports that build (gsdv waits for the service to
+                                               come up, never you)
   gsdv nmk env set MACHINE [COMPONENT --deploy CMD --probe CMD] [KEY=VALUE]...
                                                register a component once (any K; last write wins):
                                                --deploy runs in a gsdv checkout of the build ({rev} is
-                                               its commit); --probe is read-only and prints the deployed
-                                               commit (`-dirty` suffix for a dirty build). Deploy
-                                               failures come back to whoever registered them.
+                                               its commit); --probe is read-only and is the readiness
+                                               check: it succeeds only once the component serves and
+                                               prints the commit it runs (`-dirty` suffix for a dirty
+                                               build). Deploy failures, and a build whose probe does not
+                                               come up in 10 min, come back to whoever registered them.
                                                KEY=VALUE: variables --cmd cases and deploys get
   gsdv nmk ask CHANGE QUESTION --plan PLAN
   gsdv nmk tell K TEXT [--change CHANGE]

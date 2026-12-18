@@ -110,7 +110,7 @@ pub(super) fn no_component_text(machine: &str, repo: &Path) -> String {
         |n| n.to_string_lossy().into_owned(),
     );
     format!(
-        "{machine} 上没有登记 {name} 的组件：先 `env set {machine} <组件> --deploy '<部署命令，在 gsdv 的构建检出里运行，{{rev}} 是它的提交>' --probe '<只读命令，打印部署的提交，脏构建加 -dirty>'`，再 `env use {machine}`"
+        "{machine} 上没有登记 {name} 的组件：先 `env set {machine} <组件> --deploy '<部署命令，在 gsdv 的构建检出里运行，{{rev}} 是它的提交>' --probe '<只读命令，服务就绪时才成功并打印它运行的提交，脏构建加 -dirty>'`，再 `env use {machine}`"
     )
 }
 
@@ -282,7 +282,7 @@ impl WorkspaceRuntime {
                     .ok_or_else(|| format!("第一次登记 {machine} 上的 {name} 要带 --deploy '<部署命令，在 gsdv 的构建检出里运行，{{rev}} 是它的提交>'"))?;
                 let probe = probe
                     .or_else(|| existing.map(|e| e.probe.clone()))
-                    .ok_or_else(|| format!("第一次登记 {machine} 上的 {name} 要带 --probe '<只读命令，打印部署的提交，脏构建加 -dirty>'"))?;
+                    .ok_or_else(|| format!("第一次登记 {machine} 上的 {name} 要带 --probe '<只读命令，服务就绪时才成功并打印它运行的提交，脏构建加 -dirty>'"))?;
                 Some((
                     name.clone(),
                     NmkComponent {
@@ -310,6 +310,14 @@ impl WorkspaceRuntime {
             entry.components.insert(name.clone(), registered.clone());
         }
         let waiting = entry.uses.iter().filter(|used| !used.granted).count();
+        // A deploy running with the old commands of this repository stops and runs again with
+        // the new ones (e.g. a probe that could never succeed).
+        let rerun = registered.as_ref().is_some_and(|(_, component)| {
+            entry
+                .deploy
+                .as_ref()
+                .is_some_and(|deploy| deploy.repo == component.repo)
+        });
         nmk_journal::record(
             &path,
             NmkEvent::Env,
@@ -320,6 +328,13 @@ impl WorkspaceRuntime {
         );
         self.mark_workspace_store_dirty();
         self.mark_nmk_topology_dirty(index);
+        if rerun
+            && let Some(flag) = self
+                .nmk_view(&path)
+                .and_then(|view| view.deploys_live.get(machine))
+        {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         // A fix of the commands retries for the Ks still waiting.
         let deploying = waiting > 0 && self.nmk_env_deploy_next(index, machine);
         Ok(
@@ -551,10 +566,23 @@ impl WorkspaceRuntime {
             super::block::HoldWait::Add(target),
         );
         self.nmk_env_deploy_next(index, &machine);
-        Ok(
-            json!({"machine": machine, "waiting": true, "builds": builds,
-            "next": format!("gsdv 部署一个含你改动的构建到 {machine}，好了会通知你。结束本轮（worktree 可能先让给别的 K）")}),
-        )
+        let mut reply = json!({"machine": machine, "waiting": true, "builds": builds,
+            "next": format!("gsdv 部署一个含你改动的构建到 {machine}，等它的探测报出这个构建（服务就绪）后通知你，不用自己等启动。结束本轮（worktree 可能先让给别的 K）")});
+        // A probe that fails now is either a service that is down or a wrong probe; only the
+        // K can tell, and a wrong one would hold every waiter for the whole readiness bound.
+        let failing: Vec<String> = seen
+            .iter()
+            .filter_map(|(component, print)| {
+                Some(format!("{component}：{}", print.as_ref().err()?))
+            })
+            .collect();
+        if !failing.is_empty() {
+            reply["probe_failing"] = json!(format!(
+                "探测命令现在就失败（{}）。部署后 gsdv 等它成功，最多 10 分钟；如果是探测命令本身写错了（地址、路径），现在就用 `env set {machine} <组件> --probe '…'` 改好，不要等",
+                failing.join("；")
+            ));
+        }
+        Ok(reply)
     }
 
     /// The machine's lease: start the next deploy unless one runs. The first K still waiting
@@ -632,8 +660,10 @@ impl WorkspaceRuntime {
             components,
             vars: m.vars.clone(),
             checks,
+            superseded: Default::default(),
         };
         let attempt = rand::random::<u64>() >> 12;
+        let superseded = job.superseded.clone();
         let changes: Vec<String> = branches.into_iter().map(|(change, _)| change).collect();
         if let Some(m) = self.slots[index].data.nmk.envs.machines.get_mut(machine) {
             m.deploy = Some(NmkDeploying {
@@ -647,7 +677,7 @@ impl WorkspaceRuntime {
             .nmk
             .get_or_insert_default()
             .deploys_live
-            .insert(machine.to_owned());
+            .insert(machine.to_owned(), superseded);
         nmk_journal::record(
             &path,
             NmkEvent::Env,
@@ -686,7 +716,7 @@ impl WorkspaceRuntime {
             .envs
             .machines
             .iter_mut()
-            .filter(|(name, _)| !live.contains(*name))
+            .filter(|(name, _)| !live.contains_key(*name))
             .map(|(name, m)| {
                 m.deploy = None;
                 name.clone()
@@ -704,7 +734,8 @@ impl WorkspaceRuntime {
 
     /// Apply a finished deploy: release every K whose candidate the build now holds; tell a K
     /// using the machine whose candidate it no longer holds; send a failure to the K that last
-    /// registered the component's commands. Then the next deploy, if Ks still wait.
+    /// registered the component's commands (releasing its own wait there, if it waits: it is the
+    /// one to fix them). Then the next deploy, if Ks still wait.
     pub(super) fn nmk_env_deployed(&mut self, done: DeployDone) {
         let DeployDone {
             path,
@@ -801,6 +832,13 @@ impl WorkspaceRuntime {
                     self.nmk_release_env(index, &machine, agent, &why);
                 }
             }
+            DeployOutcome::Superseded => {
+                nmk_journal::record(
+                    &path,
+                    NmkEvent::Env,
+                    json!({"op": "superseded", "machine": machine, "attempt": attempt}),
+                );
+            }
             DeployOutcome::Conflict(files) => {
                 let m = self.slots[index]
                     .data
@@ -821,7 +859,11 @@ impl WorkspaceRuntime {
                 );
                 self.nmk_release_env(index, &machine, &asker, &why);
             }
-            DeployOutcome::Failed { component, error } => {
+            DeployOutcome::Failed {
+                component,
+                error,
+                unready,
+            } => {
                 let now = crate::file_sink::now_ms();
                 let name = component.clone().unwrap_or_default();
                 let m = self.slots[index]
@@ -842,6 +884,7 @@ impl WorkspaceRuntime {
                     error: error.clone(),
                     count,
                     since,
+                    unready,
                 });
                 // A component's failure is its commands': the K that registered them fixes them.
                 let owner = component
@@ -852,14 +895,38 @@ impl WorkspaceRuntime {
                     &path,
                     NmkEvent::Env,
                     json!({"op": "failed", "machine": machine, "component": component,
-                        "count": count, "to": owner, "error": error}),
+                        "count": count, "unready": unready, "to": owner, "error": error}),
                 );
                 let text = match &component {
+                    Some(c) if unready => format!(
+                        "[部署失败] gsdv 在 {machine} 上部署了 {c}，但它没有就绪（第 {count} 次，用的是你登记的命令）：\n{error}\n探测命令就是就绪判据：服务起来并报出部署的提交才成功。修好部署或探测命令后 `env set {machine} {c} --deploy '…' --probe '…'`，gsdv 会为等着的 K 重试"
+                    ),
                     Some(c) => format!(
                         "[部署失败] gsdv 在 {machine} 上部署 {c} 失败（第 {count} 次，用的是你登记的命令）：\n{error}\n修好命令后 `env set {machine} {c} --deploy '…' --probe '…'`，gsdv 会为等着的 K 重试"
                     ),
                     None => format!("[部署失败] gsdv 没能为 {machine} 准备构建：{error}"),
                 };
+                // The fixer itself waiting there would wait for its own fix: its wait ends with
+                // the failure (it fixes, then `env use` again); other waiters stay, and the next
+                // `env set` (or `env use`) retries for them.
+                let m = self.slots[index]
+                    .data
+                    .nmk
+                    .envs
+                    .machines
+                    .get_mut(&machine)
+                    .expect("machine");
+                let own_wait = m
+                    .uses
+                    .iter()
+                    .position(|used| used.agent == owner && !used.granted);
+                if let Some(at) = own_wait {
+                    m.uses.remove(at);
+                    let why =
+                        format!("{text}\n你自己也在等 {machine}：修好后再 `env use {machine}`");
+                    self.nmk_release_env(index, &machine, &owner, &why);
+                    return;
+                }
                 let state = &self.slots[index].data.nmk;
                 let scope = state.active_assignment(&owner).and_then(|change| {
                     Some((change.to_owned(), state.changes.get(change)?.plan_round()))
@@ -870,7 +937,6 @@ impl WorkspaceRuntime {
                     None,
                     MailEntry::new(scope.as_ref().map(|(c, p)| (c.as_str(), *p)), text),
                 );
-                // Waiters stay: the next `env set` (or `env use`) retries.
                 return;
             }
         }

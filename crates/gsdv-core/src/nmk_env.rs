@@ -1,10 +1,12 @@
 //! The test environment object (verification v2): gsdv owns the test machines. A machine is a name
 //! from the documents' `## 测试环境` (or any name a K uses, e.g. "lab1"); each component on it was
 //! registered by some K with two commands: how to deploy a build (it runs in a gsdv checkout of the
-//! build; `{rev}` is its commit) and a read-only probe printing the deployed commit. A K asks to
-//! use a machine with its candidate (`env use`); gsdv probes it, and when the build does not hold
-//! the candidate it deploys one merged build for every K waiting there, under the machine's lease
-//! (one deploy at a time), and releases those whose candidate it then holds.
+//! build; `{rev}` is its commit) and a read-only probe that succeeds only once the component
+//! serves, printing the commit it runs (deployed is not ready: the probe is the readiness check).
+//! A K asks to use a machine with its candidate (`env use`); gsdv probes it, and when the build
+//! does not hold the candidate it deploys one merged build for every K waiting there, under the
+//! machine's lease (one deploy at a time), waits until the probe reports that build and releases
+//! those whose candidate it then holds. No K waits on time itself.
 //!
 //! What is on a machine is never taken from a K's word: gsdv runs the probe whenever it checks
 //! ([`look`]), and decides holds by content ([`crate::nmk_patch`]). Writers: `env set`
@@ -59,8 +61,9 @@ pub struct NmkComponent {
     /// Shell command deploying the build checked out in its working directory; `{rev}` is the
     /// build's commit, e.g. "make deploy LAB=lab1".
     pub deploy: String,
-    /// Read-only shell command printing the deployed commit (`-dirty` suffix for a build with
-    /// uncommitted edits), e.g. "python3 tools/labctl.py rev lab1 svc".
+    /// Read-only shell command that succeeds only once the component serves, printing the
+    /// commit it runs (`-dirty` suffix for a build with uncommitted edits): the readiness check
+    /// gsdv waits on after a deploy, e.g. "curl -fsS $LAB1/svc/version".
     pub probe: String,
     /// The K that last registered these commands; deploy failures go to it, e.g. "k3".
     pub by: String,
@@ -121,6 +124,10 @@ pub struct NmkDeployFailure {
     pub count: u32,
     /// Unix milliseconds of the first of them.
     pub since: u64,
+    /// The deploy command succeeded but the probe never reported the build in time (the
+    /// service did not come up): already a long wait, so it is a stall at once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unready: bool,
 }
 
 /// Whether a use still belongs to live work: its K still holds that change on that plan and has
@@ -171,26 +178,23 @@ pub fn waits(state: &NmkState, machine: &str, agent: &str) -> bool {
         .is_some_and(|m| m.uses.iter().any(|u| u.agent == agent && !u.granted))
 }
 
-/// Machines whose deploys keep failing while Ks wait, for the stall lines: (machine, component,
-/// error, since, waiting Ks). Two failures in a row count. Example: lab1 svc failed twice, k5
-/// waits -> [("lab1", "svc", "exit status: 2: …", T, 1)].
-pub fn failing(state: &NmkState) -> Vec<(String, String, String, u64, usize)> {
+/// Machines whose deploys keep failing while Ks wait, for the stall lines: (machine, the
+/// failure, waiting Ks). Two failures in a row count, or one service that never came up (gsdv
+/// already waited the readiness bound). Example: lab1 svc failed twice, k5 waits -> [("lab1",
+/// {svc, "exit status: 2: …", count 2}, 1)]; svc not ready after 10 min -> the same at once.
+pub fn failing(state: &NmkState) -> Vec<(String, NmkDeployFailure, usize)> {
     state
         .envs
         .machines
         .iter()
         .filter_map(|(name, machine)| {
-            let failure = machine.failure.as_ref().filter(|f| f.count >= 2)?;
+            let failure = machine
+                .failure
+                .as_ref()
+                .filter(|f| f.count >= 2 || f.unready)?;
             let waiting = machine.uses.iter().filter(|used| !used.granted).count();
-            (waiting > 0 && machine.deploy.is_none()).then(|| {
-                (
-                    name.clone(),
-                    failure.component.clone(),
-                    failure.error.clone(),
-                    failure.since,
-                    waiting,
-                )
-            })
+            (waiting > 0 && machine.deploy.is_none())
+                .then(|| (name.clone(), failure.clone(), waiting))
         })
         .collect()
 }
@@ -393,11 +397,33 @@ pub fn parse_probe(output: &str) -> Option<(String, bool)> {
     }
 }
 
+/// What one probe run said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    /// It printed a commit of the repository.
+    Seen(NmkFingerprint),
+    /// It failed or timed out: the component is not up (or the machine is unreachable), with
+    /// the words for why, e.g. "探测命令失败（exit status: 1）：503".
+    Down(String),
+    /// It succeeded but printed no commit of the repository: the probe itself is wrong (a
+    /// probe succeeds only once it can report the commit), e.g. "探测输出的 410 不是仓库里的提交".
+    Malformed(String),
+}
+
 /// Run a component's probe in its repository and resolve what it printed to a commit there.
 /// Errors are the words for why the machine could not be read.
 /// Example: (svc, "cat /opt/svc/REV") printing "9eba316" -> Ok({commit: "9eba316…", dirty:
 /// false}); a probe that exits 1 -> Err("探测命令失败（exit status: 1）：…").
 pub async fn look(repo: &Path, probe: &str) -> Result<NmkFingerprint, String> {
+    match run_probe(repo, probe).await {
+        Probe::Seen(print) => Ok(print),
+        Probe::Down(error) | Probe::Malformed(error) => Err(error),
+    }
+}
+
+/// Run a component's probe in its repository and tell what it said (see [`Probe`]).
+/// Example: printing "9eba316" -> Seen; exit 1 -> Down; exit 0 printing "410" -> Malformed.
+pub async fn run_probe(repo: &Path, probe: &str) -> Probe {
     let timeout = std::env::var("GSDV_NMK_PROBE_TIMEOUT_SECS")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -409,27 +435,29 @@ pub async fn look(repo: &Path, probe: &str) -> Result<NmkFingerprint, String> {
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let output = match tokio::time::timeout(timeout, command.output()).await {
-        Err(_) => return Err(format!("探测命令超过 {} 秒没有结束", timeout.as_secs())),
-        Ok(Err(error)) => return Err(format!("探测命令无法启动：{error}")),
+        Err(_) => return Probe::Down(format!("探测命令超过 {} 秒没有结束", timeout.as_secs())),
+        Ok(Err(error)) => return Probe::Down(format!("探测命令无法启动：{error}")),
         Ok(Ok(output)) => output,
     };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
+        return Probe::Down(format!(
             "探测命令失败（{}）：{}",
             output.status,
             stderr.trim().lines().last().unwrap_or_default()
         ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let (rev, dirty) = parse_probe(&stdout).ok_or("探测命令没有输出提交号")?;
+    let Some((rev, dirty)) = parse_probe(&stdout) else {
+        return Probe::Malformed("探测命令成功了，但没有输出提交号".to_owned());
+    };
     let spec = format!("{rev}^{{commit}}");
     let commit =
         match crate::nmk_git::git_exit(repo, &["rev-parse", "--verify", "-q", &spec], &[]).await {
             Ok((true, out, _)) => out.trim().to_owned(),
-            _ => return Err(format!("探测输出的 {rev} 不是仓库里的提交")),
+            _ => return Probe::Malformed(format!("探测输出的 {rev} 不是仓库里的提交")),
         };
-    Ok(NmkFingerprint {
+    Probe::Seen(NmkFingerprint {
         commit,
         dirty,
         at: crate::file_sink::now_ms(),

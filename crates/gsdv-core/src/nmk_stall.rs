@@ -1,7 +1,8 @@
 //! Stalls: open work that nothing will move. One rule, decided here: an agent gsdv does not run
-//! (the repeat breaker stopped it, its process is gone or never connected) while mail or open
-//! changes wait on it is a stall at once; with no such cause, open work while nothing at all
-//! moves (no busy agent, no deliverable mail, no job or timer, nothing waiting for the user or an
+//! (the repeat breaker stopped it, its process is gone or never connected), or whose provider
+//! failed its last [`PROVIDER_STALL`] turns while gsdv backs off, while mail or open changes
+//! wait on it is a stall at once; with no such cause, open work while nothing at all moves
+//! (no busy agent, no deliverable mail, no job or timer, nothing waiting for the user or an
 //! N) is a stall once it has lasted [`QUIET_MS`]. The runtime gathers [`StallFacts`]; the
 //! result lives in `NmkState::stalls` (its writer is the runtime's stall check) and the
 //! 待确认 / 进度 tabs and an N's `show` read it.
@@ -28,7 +29,19 @@ pub enum StallCause {
     /// gsdv's deploys to a test machine keep failing while Ks wait for it, with the last error,
     /// e.g. "`sh deploy.sh 9eba316` exit status: 2：磁盘满".
     Deploy(String),
+    /// A build gsdv deployed to a test machine never came up (its probe did not report it
+    /// within the readiness bound) while Ks wait for it, with the error, e.g. "部署命令成功了，但
+    /// 600 秒内探测没有报出 9eba316c（服务没有就绪）：…503".
+    Unready(String),
+    /// The provider failed the agent's last [`PROVIDER_STALL`] turns in a row and gsdv waits
+    /// out the backoff before re-delivering, with the agent's status, e.g. "provider 繁忙，240
+    /// 秒后重试（第 3 次）：Concurrency limit exceeded".
+    Provider(String),
 }
+
+/// Provider failures in a row that make an agent a stall line: one or two transient 429s heal
+/// within a minute, three (30 s + 60 s + 120 s of backoff) mean the provider is down for it.
+pub const PROVIDER_STALL: u32 = 3;
 
 /// One stall line, e.g. m1 stopped by the breaker blocking 6 messages and 5 changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -117,13 +130,20 @@ pub fn detect(state: &NmkState, facts: &StallFacts, previous: &[NmkStall]) -> Ve
         .collect();
     // A machine whose deploys keep failing holds every K waiting for it (the commands' fix is
     // its registrant's; the user sees who waits).
-    for (machine, component, error, at, waiting) in crate::nmk_env::failing(state) {
-        let cause = StallCause::Deploy(error);
-        let label = format!("{machine} · {component}");
+    for (machine, failure, waiting) in crate::nmk_env::failing(state) {
+        let cause = if failure.unready {
+            StallCause::Unready(failure.error)
+        } else {
+            StallCause::Deploy(failure.error)
+        };
+        let label = format!("{machine} · {}", failure.component);
         let since = previous
             .iter()
-            .find(|stall| stall.label == label && matches!(stall.cause, StallCause::Deploy(_)))
-            .map_or(at, |stall| stall.since);
+            .find(|stall| {
+                stall.label == label
+                    && matches!(stall.cause, StallCause::Deploy(_) | StallCause::Unready(_))
+            })
+            .map_or(failure.since, |stall| stall.since);
         stalls.push(NmkStall {
             agent: None,
             label,
@@ -181,6 +201,16 @@ impl NmkStall {
                 "{label}",
                 self.label.clone(),
             ),
+            StallCause::Unready(_) => with(
+                "{label} did not come up after the deploy",
+                "{label}",
+                self.label.clone(),
+            ),
+            StallCause::Provider(_) => with(
+                "{label} provider keeps failing",
+                "{label}",
+                self.label.clone(),
+            ),
             StallCause::NothingMoving => {
                 let minutes = now.saturating_sub(self.since) / 60_000;
                 let span = crate::nmk_replies::span_text(language, minutes);
@@ -225,15 +255,21 @@ impl NmkStall {
         match &self.cause {
             StallCause::Breaker(detail)
             | StallCause::NotRunning(detail)
-            | StallCause::Deploy(detail) => {
+            | StallCause::Deploy(detail)
+            | StallCause::Unready(detail)
+            | StallCause::Provider(detail) => {
                 format!("{}\n{detail}", self.text(language, now))
             }
             StallCause::NothingMoving => self.text(language, now),
         }
     }
 
-    /// The agent a [重启] restarts, e.g. Some("m1"); None for the catch-all.
+    /// The agent a [重启] restarts, e.g. Some("m1"); None for the catch-all and for a provider
+    /// failure (gsdv already retries it; a restart does not make the provider answer).
     pub fn restartable(&self) -> Option<&str> {
+        if matches!(self.cause, StallCause::Provider(_)) {
+            return None;
+        }
         self.agent.as_deref()
     }
 }

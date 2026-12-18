@@ -1,18 +1,30 @@
 //! One deploy gsdv runs on a test machine (background only): merge the target branch with the
 //! branch of every K using or waiting for the machine (the asking K's alone when that does not
 //! merge), check that build out in a gsdv-owned directory, run each component's registered deploy
-//! command there, probe the machine again and tell which uses the deployed build now holds.
+//! command there, wait until its probe reports the build (deployed is not ready: the probe is the
+//! readiness check) and tell which uses the deployed build now holds.
 //! The runtime decides who goes in and applies the outcome ([`crate::nmk_env`]).
-use crate::nmk_env::NmkFingerprint;
+use crate::nmk_env::{NmkFingerprint, Probe};
 use crate::nmk_patch::{Containment, Need};
 use crate::{nmk_git, nmk_procs, nmk_trunk};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Default time one deploy command may run, e.g. an upload and a slow first start.
 const DEPLOY_TIMEOUT: Duration = Duration::from_secs(1800);
+/// Default time a deployed component has to come up (its probe reports the build): a first
+/// start that rebuilds data takes minutes (5-7 on a machine's first install in the replays),
+/// and a service still down after 10 is broken, which its registrant should hear while the
+/// waiting Ks' work is fresh. `GSDV_NMK_READY_TIMEOUT_SECS` overrides it.
+const READY_TIMEOUT: Duration = Duration::from_secs(600);
+/// First pause between two readiness probes; it doubles up to [`READY_PAUSE_MAX`].
+const READY_PAUSE: Duration = Duration::from_secs(1);
+/// Longest pause between two readiness probes (a probe is a cheap read).
+const READY_PAUSE_MAX: Duration = Duration::from_secs(15);
 
 /// Immutable inputs of one deploy, e.g. lab1 svc for c12 (asked) and c14.
 #[derive(Debug, Clone)]
@@ -36,6 +48,9 @@ pub struct DeployJob {
     pub vars: BTreeMap<String, String>,
     /// (agent, what its candidate needs) of every use of the machine on this repository.
     pub checks: Vec<(String, Need)>,
+    /// Set when the components' commands were registered again: the deploy stops at its next
+    /// step (before a deploy command, between readiness probes) so the new commands run.
+    pub superseded: Arc<AtomicBool>,
 }
 
 /// What a deploy came to.
@@ -54,6 +69,8 @@ pub enum DeployOutcome {
     },
     /// The asking K's branch does not merge into the target branch by itself.
     Conflict(Vec<String>),
+    /// The components' commands were registered again while it ran: deploy with the new ones.
+    Superseded,
     /// A deploy command or probe failed (or gsdv could not prepare the build): which component
     /// (None for the build itself) and what it said.
     Failed {
@@ -61,6 +78,8 @@ pub enum DeployOutcome {
         component: Option<String>,
         /// What failed, e.g. "exit status: 2：…".
         error: String,
+        /// The deploy command succeeded but the probe never reported the build in time.
+        unready: bool,
     },
 }
 
@@ -140,13 +159,65 @@ async fn checkout(job: &DeployJob, base: &Path, rev: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Probe a just-deployed component until it reports the build `rev` (clean), with a doubling
+/// pause, for at most [`READY_TIMEOUT`]; the error names the bound and the last thing the probe
+/// said; Ok(None) once `superseded` is set. A probe that succeeds without printing a commit is
+/// wrong, not waiting for a service: that fails at once. Example: a service answering 503 for 90 s, then
+/// printing rev -> Ok(Some) after ~90 s; still 503 after 10 min -> Err("部署命令成功了，但 600
+/// 秒内探测没有报出 9eba316c：探测命令失败（…）：503").
+async fn ready(
+    repo: &Path,
+    probe: &str,
+    rev: &str,
+    superseded: &AtomicBool,
+) -> Result<Option<NmkFingerprint>, String> {
+    let bound = std::env::var("GSDV_NMK_READY_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|secs| *secs > 0)
+        .map_or(READY_TIMEOUT, Duration::from_secs);
+    let deadline = tokio::time::Instant::now() + bound;
+    let mut pause = READY_PAUSE;
+    loop {
+        if superseded.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let last = match crate::nmk_env::run_probe(repo, probe).await {
+            Probe::Seen(print) if print.commit == rev && !print.dirty => return Ok(Some(print)),
+            Probe::Seen(print) => format!(
+                "探测看到的是 {}{}",
+                crate::nmk_env::short(&print.commit),
+                if print.dirty { "-dirty" } else { "" }
+            ),
+            Probe::Down(error) => error,
+            Probe::Malformed(error) => {
+                return Err(format!(
+                    "{error}：探测命令要在服务就绪时打印它运行的提交（没就绪就失败退出），不能打印别的"
+                ));
+            }
+        };
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(format!(
+                "部署命令成功了，但 {} 秒内探测没有报出 {}（服务没有就绪）：{last}",
+                bound.as_secs(),
+                crate::nmk_env::short(rev)
+            ));
+        }
+        // Never sleep past the bound: the last probe runs at the deadline.
+        tokio::time::sleep(pause.min(deadline - now)).await;
+        pause = (pause * 2).min(READY_PAUSE_MAX);
+    }
+}
+
 /// Run one deploy (see the module doc). Example: lab1 svc for [c12, c14] whose deploy command
-/// succeeds and whose probe then prints the build -> Deployed {rev, [c12, c14], …, [(k5, true),
-/// (k7, true)]}.
+/// succeeds and whose probe prints the build once the service is up -> Deployed {rev, [c12,
+/// c14], …, [(k5, true), (k7, true)]}.
 pub async fn run(job: &DeployJob) -> DeployOutcome {
     let failed = |component: Option<&str>, error: String| DeployOutcome::Failed {
         component: component.map(str::to_owned),
         error,
+        unready: false,
     };
     let base = match crate::nmk_worktree::workspace_dir(&job.workspace) {
         Some(base) => base,
@@ -164,6 +235,9 @@ pub async fn run(job: &DeployJob) -> DeployOutcome {
     let marker = nmk_procs::marker(&job.workspace, "deploy", rand::random());
     let mut seen = Vec::new();
     for (component, deploy, probe) in &job.components {
+        if job.superseded.load(Ordering::Relaxed) {
+            return DeployOutcome::Superseded;
+        }
         let command = deploy.replace("{rev}", &rev);
         let log = base
             .join("deploys")
@@ -182,22 +256,16 @@ pub async fn run(job: &DeployJob) -> DeployOutcome {
             Ok(Some(detail)) => return failed(Some(component), format!("`{command}` {detail}")),
             Err(error) => return failed(Some(component), format!("{error:#}")),
         }
-        match crate::nmk_env::look(&job.repo, probe).await {
-            Ok(print) if print.commit == rev && !print.dirty => {
-                seen.push((component.clone(), print))
+        match ready(&job.repo, probe, &rev, &job.superseded).await {
+            Ok(Some(print)) => seen.push((component.clone(), print)),
+            Ok(None) => return DeployOutcome::Superseded,
+            Err(error) => {
+                return DeployOutcome::Failed {
+                    component: Some(component.clone()),
+                    error,
+                    unready: true,
+                };
             }
-            Ok(print) => {
-                return failed(
-                    Some(component),
-                    format!(
-                        "部署命令成功了，但探测看到的是 {}{}，不是部署的 {}",
-                        crate::nmk_env::short(&print.commit),
-                        if print.dirty { "-dirty" } else { "" },
-                        crate::nmk_env::short(&rev)
-                    ),
-                );
-            }
-            Err(error) => return failed(Some(component), error),
         }
     }
     let mut holds = Vec::new();

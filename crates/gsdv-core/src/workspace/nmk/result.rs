@@ -89,6 +89,13 @@ pub(super) struct DevCheck {
     prereqs: Vec<crate::nmk_patch::Range>,
     /// Where this result's evidence is kept, e.g. `<store>/evidence/c12/r1f2e`.
     evidence: PathBuf,
+    /// Documents of the step and every node above it (absolute, latest checkout), whose
+    /// `## 测试环境` name the test machines, e.g. [".../t.md", ".../root.md"].
+    docs: Vec<PathBuf>,
+    /// Machines gsdv knows (`env`), e.g. ["lab1"].
+    known: Vec<String>,
+    /// Cases an earlier delivery of the change verified on a machine, e.g. {"rt03": "lab1"}.
+    on_before: BTreeMap<String, String>,
 }
 
 /// The ledger part of a `result`, before the git check, e.g. k3 c84 plan 0 on nmk/c84.
@@ -258,6 +265,8 @@ impl WorkspaceRuntime {
         claims: Vec<(String, NmkCaseClaim)>,
     ) -> Result<Option<ResultBegin>, String> {
         let state = &self.slots[index].data.nmk;
+        // An accepted change is settled: a repeat or a new declaration alike is refused.
+        state.refuse_settled(change_id)?;
         if let Some(blocker) = state
             .changes
             .get(change_id)
@@ -407,6 +416,24 @@ impl WorkspaceRuntime {
             .join("evidence")
             .join(change_id)
             .join(format!("r{:016x}", rand::random::<u64>()));
+        // The step's document and those of every node above it (task, project, repository,
+        // coordination nodes): where `## 测试环境` names the machines.
+        let mut docs: Vec<PathBuf> = Vec::new();
+        let above = self.nmk_upper_walk(index, &node.id);
+        let nodes = std::iter::once(node.id.clone()).chain(above.into_iter().map(|(id, _)| id));
+        for id in nodes {
+            let Some(doc) = self
+                .nmk_requirement(index, &id)
+                .map(|n| n.document.clone())
+                .filter(|doc| !doc.as_os_str().is_empty())
+            else {
+                continue;
+            };
+            let doc = workspace.path.join(doc);
+            if !docs.contains(&doc) {
+                docs.push(doc);
+            }
+        }
         Ok(DevCheck {
             repo,
             spec_branch: self.nmk_spec_branch(index, &node.repo)?,
@@ -420,6 +447,9 @@ impl WorkspaceRuntime {
             bound,
             prereqs: self.nmk_prereq_ranges(index, change_id),
             evidence,
+            docs,
+            known: workspace.nmk.envs.machines.keys().cloned().collect(),
+            on_before: change.machine_cases.clone(),
         })
     }
 
@@ -654,8 +684,10 @@ impl WorkspaceRuntime {
     }
 }
 
-/// Read the step's committed cases on the spec branch and match the K's claims to them.
-/// Example: step marjie with cases {55b0, fe85}, claims [55b0 cmd, fe85 on] -> resolved by ID.
+/// Read the step's committed cases on the spec branch and match the K's claims to them; a
+/// `--note` for a machine case is refused ([`crate::nmk_note_guard`]).
+/// Example: step marjie with cases {55b0, fe85}, claims [55b0 cmd, fe85 on] -> resolved by ID;
+/// fe85 "在 lab1 上打开…" claimed `--note` -> Err("case fe85 写的是测试机 lab1 上的行为…").
 async fn read_claims(dev: &DevCheck) -> Result<Vec<(String, NmkCaseClaim)>, String> {
     let spec = format!("refs/heads/{}:{}", dev.spec_branch, dev.document);
     let document = crate::nmk_git::git_raw(&dev.repo, &["show", &spec], &[])
@@ -664,7 +696,37 @@ async fn read_claims(dev: &DevCheck) -> Result<Vec<(String, NmkCaseClaim)>, Stri
     let document = String::from_utf8(document).map_err(|error| error.to_string())?;
     let cases = crate::nmk_spec::cases(&document, &dev.step)
         .map_err(|error| format!("cannot read the step's cases: {error:#}"))?;
-    crate::nmk_verify::resolve(&cases, &dev.step, dev.claims.clone())
+    let resolved = crate::nmk_verify::resolve(&cases, &dev.step, dev.claims.clone())?;
+    let notes: Vec<&crate::nmk_spec::Case> = resolved
+        .iter()
+        .filter(|(_, claim)| matches!(claim, NmkCaseClaim::Note(_)))
+        .filter_map(|(id, _)| cases.iter().find(|case| case.id == *id))
+        .collect();
+    if notes.is_empty() {
+        return Ok(resolved);
+    }
+    // The machines: what the documents' `## 测试环境` name (an unreadable one names none)
+    // and what gsdv knows.
+    let mut lines = Vec::new();
+    for doc in &dev.docs {
+        if let Ok(text) = tokio::fs::read_to_string(doc).await {
+            lines.extend(
+                crate::nmk_fact::env_lines(&text)
+                    .into_iter()
+                    .map(str::to_owned),
+            );
+        }
+    }
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let machines = crate::nmk_note_guard::machines(&lines, dev.known.iter().cloned());
+    for case in notes {
+        let text = format!("{}\n{}", case.title, case.body);
+        let before = dev.on_before.get(&case.id).map(String::as_str);
+        if let Some(refusal) = crate::nmk_note_guard::refusal(&case.id, &text, &machines, before) {
+            return Err(refusal);
+        }
+    }
+    Ok(resolved)
 }
 
 /// Turn resolved claims into proofs: `--on` cases are bound (see [`bind_on`]), `--cmd` and

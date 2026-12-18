@@ -29,6 +29,7 @@ pub mod nmk_legacy_drafts;
 pub mod nmk_mailbox;
 pub mod nmk_model;
 pub mod nmk_native_delivery;
+pub mod nmk_note_guard;
 pub mod nmk_overview;
 pub mod nmk_patch;
 pub mod nmk_procs;
