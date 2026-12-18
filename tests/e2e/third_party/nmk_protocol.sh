@@ -1832,6 +1832,9 @@ begin
     argv = JSON.parse(agent.fetch('argv'))
     abort "provider #{provider} missing: #{argv}" unless argv.include?("model_provider=\"#{provider}\"")
     abort "hooks not disabled: #{argv}" unless argv.include?('features.hooks=false')
+    %w[agents.enabled=false features.sleep_tool=false].each do |flag|
+      abort "in-turn wait tools not disabled (#{flag}): #{argv}" unless argv.include?(flag)
+    end
   end
   until_true('session providers not recorded') do
     registry.dig('session_providers', 'm1', 'codex') == 'fixtureprov' &&

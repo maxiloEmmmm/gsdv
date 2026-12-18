@@ -215,6 +215,13 @@ impl WorkspaceTerminalHost {
                         // under load timed out at 5 s; this session runs none of them.
                         "-c".to_owned(),
                         "features.hooks=false".to_owned(),
+                        // An NMK node waits by ending its turn: gsdv delivers mail at turn end.
+                        // Codex's in-turn waits (sub-agent `wait_agent`, `sleep`, up to hours)
+                        // would hold that mail; NMK has no sub-agents, so the set goes.
+                        "-c".to_owned(),
+                        "agents.enabled=false".to_owned(),
+                        "-c".to_owned(),
+                        "features.sleep_tool=false".to_owned(),
                         // Trust this session's folder for this launch only: a K worktree (or a
                         // repository N) belongs to a repository the user never opened in Codex,
                         // whose trust prompt would hold the node before `nmk connect`.
