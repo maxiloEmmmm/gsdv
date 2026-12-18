@@ -1,6 +1,5 @@
-//! Giving worktrees up (O-47): which K gives its tree to a K queued at the cap, a K waiting for
-//! a test machine giving its tree up as its turn ends, and how a K that gave its tree up comes
-//! back.
+//! Giving worktrees up (O-47): which K gives its tree to a K queued at the cap, and how a K that
+//! gave its tree up comes back.
 //!
 //! One owner, the worktree queue: a K loses its tree to another K only through
 //! [`WorkspaceRuntime::nmk_yield_worktree`] and gets it back only through the queue
@@ -114,30 +113,6 @@ impl WorkspaceRuntime {
         candidates
             .first()
             .map_or(Victim::None, |(_, id)| Victim::Take((*id).clone()))
-    }
-
-    /// A K whose turn ended while it waits for a test machine (`env use`) gives its tree up at
-    /// once, like a held K taken for a queued one: its work is committed as `wip (gsdv)` and the
-    /// tree comes back through the queue when the machine is ready. A K with mail waiting keeps
-    /// it. Example: k5 `env use lab1`, turn over -> tree removed, k5 `yielded` c12.
-    pub(super) fn nmk_yield_for_env(&mut self, index: usize, worker: &str) {
-        let state = &self.slots[index].data.nmk;
-        let waits_env = nmk_scheduler::worker_holds(state, worker).is_some_and(|holds| {
-            holds.iter().any(|block| {
-                block
-                    .left(state)
-                    .iter()
-                    .any(|target| matches!(target, crate::nmk_block::WaitTarget::Env { .. }))
-            })
-        });
-        let view = self.nmk_view(&self.slots[index].data.path);
-        let mail = view
-            .and_then(|view| view.mailboxes.get(worker))
-            .is_some_and(|mailbox| mailbox.has_pending() || mailbox.in_flight);
-        if !waits_env || mail || !state.worktrees.contains_key(worker) {
-            return;
-        }
-        self.nmk_yield_worktree(index, worker, "env");
     }
 
     /// Give `victim`'s tree to the queued K `taker`: its process tree is stopped, its uncommitted

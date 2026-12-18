@@ -174,10 +174,6 @@ pub enum RuntimeEvent {
     ),
     /// A gate or landing `--cmd` run recorded in the ledger finished.
     VerifyDone(Box<verify::VerifyDone>),
-    /// An `env use` look at a machine finished; the caller is answered now.
-    EnvChecked(Box<env::EnvDone>),
-    /// A deploy gsdv ran on a test machine finished.
-    EnvDeployed(Box<env::DeployDone>),
     /// The read-only fetch of a lane's remote finished (O-64): (workspace, lane, outcome).
     RemoteFetched(
         PathBuf,
@@ -444,8 +440,6 @@ impl WorkspaceRuntime {
                 self.nmk_merged(&path, key, job, result)
             }
             RuntimeEvent::VerifyDone(done) => self.nmk_verify_done(*done),
-            RuntimeEvent::EnvChecked(done) => self.nmk_env_checked(*done),
-            RuntimeEvent::EnvDeployed(done) => self.nmk_env_deployed(*done),
             RuntimeEvent::RemoteFetched(path, key, fetched) => {
                 self.nmk_remote_fetched(&path, key, fetched)
             }

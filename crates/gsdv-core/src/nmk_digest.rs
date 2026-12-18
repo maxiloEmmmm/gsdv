@@ -498,7 +498,6 @@ fn wait_outcomes(id: &str, decision: &NmkDecision, state: &NmkState) -> Option<S
                 },
                 None => format!("- {other} 已不在台账"),
             },
-            WaitTarget::Env { machine, .. } => format!("- {machine} 已就绪"),
         })
         .collect();
     Some(format!(

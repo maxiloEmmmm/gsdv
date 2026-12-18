@@ -118,6 +118,6 @@ pub fn refusal(
         }
     };
     Some(format!(
-        "{why}，不能用 --note：先 `env use {machine}`，含你改动的构建就绪后在上面验，再用 `--case {case} --on {machine} --evidence 文件` 交付"
+        "{why}，不能用 --note：在 {machine} 上部署你的分支、验过后用 `--case {case} --on {machine} --evidence 文件` 交付"
     ))
 }

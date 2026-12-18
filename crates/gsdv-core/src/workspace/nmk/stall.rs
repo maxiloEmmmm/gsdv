@@ -163,7 +163,6 @@ impl WorkspaceRuntime {
             })
             || !view.merging.is_empty()
             || !view.verifies_live.is_empty()
-            || !view.deploys_live.is_empty()
             || !view.worktree_pending.is_empty()
             || !view.worktree_queue.is_empty()
             || !view.continuing.is_empty()

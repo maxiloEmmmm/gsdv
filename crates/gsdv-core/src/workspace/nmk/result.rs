@@ -51,8 +51,6 @@ pub enum Handled {
     /// A K's branch in this workspace is checked first; [`WorkspaceRuntime::nmk_result_checked`]
     /// answers.
     Check(PathBuf, ResultBegin),
-    /// A test machine is looked at first; [`WorkspaceRuntime::nmk_env_checked`] answers.
-    Env(PathBuf, super::env::EnvBegin),
     /// A spec edit is authorized and needs a background Git transaction.
     Spec(super::spec::Job),
     /// Verify the committed cases before creating a development change.
@@ -124,13 +122,11 @@ pub struct ResultBegin {
 }
 
 /// What the background part found besides the branch: the proofs of a development result
-/// (Cmd ones still to run), and every component a probe saw.
+/// (Cmd ones still to run).
 #[derive(Debug, Default)]
 pub(super) struct Proofs {
     /// Proof by case ID.
     cases: BTreeMap<String, NmkCaseProof>,
-    /// (machine, component, fingerprint) of each probe run, for the machine lines.
-    seen: Vec<(String, String, crate::nmk_env::NmkFingerprint)>,
 }
 
 /// A `result` waiting for the git check of its branch.
@@ -198,23 +194,21 @@ fn review_reason(files: &[String], cases: &BTreeMap<String, NmkCaseProof>) -> Op
 
 /// Bind one `--on` case: every component of the change's repository on the machine is probed
 /// live and must hold the change by content; a dirty build is refused. Evidence is copied.
-/// Example: lab1 svc at 283ba1b2 without the change -> Err("lab1 上是 283ba1b2，不含你的改动：先
-/// `env use lab1`，部署好后在上面重新验证，再 result").
+/// Example: lab1 svc at 283ba1b2 without the change -> Err("lab1 上是 283ba1b2，不含你的改动：用
+/// 项目自己的命令占用 lab1、部署你的分支，在上面重新验证后再 result").
 async fn bind_on(
     dev: &DevCheck,
     case: &str,
     machine: &str,
     evidence: &[PathBuf],
     need: &Need,
-    seen: &mut Vec<(String, String, crate::nmk_env::NmkFingerprint)>,
 ) -> Result<NmkCaseProof, String> {
     let components = dev.bound.get(machine).cloned().unwrap_or_default();
     let mut builds = Vec::new();
     for bound in &components {
         let print = crate::nmk_env::look(&bound.repo, &bound.probe)
             .await
-            .map_err(|error| format!("case {case}：{machine} 上的 {} 读不出部署的提交（{error}）：修好登记的探测命令（`env set {machine} {} --probe '…'`）后先 `env use {machine}`，再 result", bound.component, bound.component))?;
-        seen.push((machine.to_owned(), bound.component.clone(), print.clone()));
+            .map_err(|error| format!("case {case}：{machine} 上的 {} 读不出部署的提交（{error}）：修好探测命令（`env set {machine} {} --probe '…'`）再 result", bound.component, bound.component))?;
         if print.dirty {
             return Err(crate::nmk_env::not_contained_text(
                 machine,
@@ -257,7 +251,7 @@ impl WorkspaceRuntime {
     /// other claims is a new result. Every `--on` machine must have a component of the change's
     /// repository with a probe; otherwise the refusal says how to get one.
     /// Example: k3 result c84 on plan 0 with its tree on nmk/c84 -> Check; `--on lab9` without
-    /// any deploy recorded there -> Err("lab9 上没有登记 svc 的部署 …").
+    /// any component registered there -> Err("lab9 上没有登记 svc 的组件 …").
     pub(super) fn nmk_result(
         &mut self,
         index: usize,
@@ -588,11 +582,6 @@ impl WorkspaceRuntime {
             Ok(proofs) => proofs,
             Err(refusal) => return Err(refusal),
         };
-        if let Some(proofs) = &proofs {
-            for (machine, component, print) in &proofs.seen {
-                self.nmk_env_seen(index, machine, &[(component.clone(), print.clone())]);
-            }
-        }
         let state = &mut self.slots[index].data.nmk;
         state.check_result(actor, change_id, text, plan)?;
         let change = state.changes.get(change_id).expect("checked change");
@@ -720,7 +709,7 @@ async fn prove(
             NmkCaseClaim::Cmd(command) => NmkCaseProof::Cmd(command),
             NmkCaseClaim::Note(text) => NmkCaseProof::Note(text),
             NmkCaseClaim::On { machine, evidence } => {
-                bind_on(dev, &case, &machine, &evidence, need, &mut proofs.seen).await?
+                bind_on(dev, &case, &machine, &evidence, need).await?
             }
         };
         proofs.cases.insert(case, proof);

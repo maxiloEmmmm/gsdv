@@ -1436,7 +1436,7 @@ pub struct NmkState {
     /// Last dispatch sequence handed out, ordering each K's queue.
     #[serde(skip_serializing_if = "is_zero")]
     pub dispatch_counter: u64,
-    /// The test environment object: machines, deployed components, uses (verification v2).
+    /// Test machines: per machine the components' probes and `--cmd` variables (`env set`).
     #[serde(default, skip_serializing_if = "is_default_envs")]
     pub envs: crate::nmk_env::NmkEnvs,
     /// Target branches gsdv owns: per repository (also its spec branch) and a step's own one.
@@ -3105,7 +3105,6 @@ impl NmkState {
             WaitTarget::Decision(id) => self.decisions.get(id).is_none_or(|decision| {
                 decision.answer.is_some() || decision.withdrawal_reason.is_some()
             }),
-            WaitTarget::Env { machine, agent } => !crate::nmk_env::waits(self, machine, agent),
         }
     }
 

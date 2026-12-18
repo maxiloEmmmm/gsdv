@@ -274,36 +274,6 @@ impl ReplyTabs {
                 }
             }
             View::Progress => {
-                // Test machines first: who prepares what, who uses it, how long Ks wait.
-                let machines = gsdv_core::nmk_env::machine_lines(state, now);
-                if !machines.is_empty() {
-                    let title = gsdv_core::i18n::text(language, "Test environment");
-                    rows.push(Row::heading(title.to_owned()));
-                }
-                for machine in &machines {
-                    let tip = machine.text(language);
-                    rows.push(Row {
-                        left: Left::Plain(format!(" {}", machine.head())),
-                        ink: TEXT,
-                        bold: false,
-                        right: None,
-                        tip: Some(tip.clone()),
-                        hit: None,
-                        owner: None,
-                        full: None,
-                    });
-                    // The status gets its own row so the narrow column never cuts it.
-                    rows.push(Row {
-                        left: Left::Plain(format!("   {}", machine.status(language))),
-                        ink: if machine.waiting() { GOLD } else { MUTED },
-                        bold: false,
-                        right: None,
-                        tip: Some(tip),
-                        hit: None,
-                        owner: None,
-                        full: None,
-                    });
-                }
                 let groups = gsdv_core::nmk_progress::lines(state, requirements, now);
                 // What is stuck leads the progress, above every line.
                 for stall in &state.stalls {

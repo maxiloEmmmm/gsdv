@@ -12,10 +12,7 @@
 # c  k1 holds c1, k2 holds c2; the N cancels c1 (k1 free) and amends c2 (k2's work void, k2
 #    free too). M dispatches c2 plan 1 without naming a K: it goes to k2, which holds c2's branch.
 # d  No concurrency cap: five ready changes get five Ks that all start at once (nothing waits
-#    for a K). The test machine lab1 still serializes its users: k1's deploy runs (4 s), k2 then
-#    k3 `env use lab1` meanwhile and wait; the next deploy starts only after the first finished,
-#    and it is asked for k3, whose c3 c5 waits on (M's `block c5 --wait c3`), although k2 asked
-#    first.
+#    for a K).
 #
 # On a gsdv without these rules (M had to pick: `--to K` / `--new`), a dispatch without a K is
 # refused; rows a, b and d then fall back to what M did in the replays (pile onto k1, or
@@ -41,8 +38,7 @@ EXPECT = {
   a: {workers: %w[k2 k3 k4], queued_behind: [], started: true},
   b: {waiting: %w[c2 c3], k1_next: 'c3', c2_left_waiting: true},
   c: {refused: false, worker: 'k2', assignment: true, branch_kept: true},
-  d: {workers: %w[k1 k2 k3 k4 k5], all_started: true, waited_for_k: false, one_deploy_at_a_time: true,
-      next_asker: 'k3', both_granted: true},
+  d: {workers: %w[k1 k2 k3 k4 k5], all_started: true, waited_for_k: false},
 }.freeze
 
 # The refusal a gsdv without these rules gives a dispatch that names no K.
@@ -326,59 +322,16 @@ begin
   end
 
   if only.nil? || only == 'd'
-    # d. Five ready changes, five Ks at once; lab1 deploys one build at a time, blockers first.
-    scene(5, ['GSDV_NMK_READY_TIMEOUT_SECS=30'])
+    # d. Five ready changes, five Ks at once.
+    scene(5, [])
     replies = %w[c1 c2 c3 c4 c5].map { |change| dispatch(change, ['--new']).first }
     workers = replies.map { |reply| reply['worker_id'] }
     started = workers.zip(%w[c1 c2 c3 c4 c5]).all? do |worker, change|
       worker && within(30) { digests(worker).any? { |d| d.include?("assignment #{change} plan 0") } }
     end
     waited_for_k = journal.any? { |row| row['ev'] == 'dispatch_queued' }
-    cli(@m1, 'block', 'c5', 'needs the c3 store API', '--wait', 'c3')
-    # lab1 is a directory: the deploy takes 4 s and records the build it got; the probe prints it.
-    lab = File.join(@tmp, "lab-#{@scenes}")
-    FileUtils.mkdir_p(lab)
-    base = IO.popen(['git', '-C', @workspace, 'rev-parse', 'HEAD'], &:read).strip
-    File.write(File.join(lab, 'svc.rev'), base + "\n")
-    deploy = File.join(lab, 'deploy.sh')
-    File.write(deploy, "#!/bin/sh\necho \"start $1 $(date +%s)\" >> #{lab}/deploys.log\nsleep 4\necho \"$1\" > #{lab}/svc.rev\n")
-    probe = File.join(lab, 'probe.sh')
-    File.write(probe, "#!/bin/sh\ncat #{lab}/svc.rev\n")
-    k = workers.to_h { |worker| [worker, identity(worker)] }
-    # Each K commits its work, then asks for lab1.
-    commit = lambda do |worker, change|
-      tree = until_true("#{worker} tree") { registry.dig('worktrees', worker).then { |t| t['path'] if t && t['change'] == change } }
-      File.write(File.join(tree, "#{change}.txt"), "#{change} work\n")
-      [%w[add -A], ['commit', '-q', '-m', "#{change} work"]].each do |args|
-        _, err, status = Open3.capture3({'HOME' => @home, 'GIT_CONFIG_NOSYSTEM' => '1'}, 'git', '-C', tree, *args)
-        fail("git #{args.first} in #{tree}: #{err}") unless status.success?
-      end
-    end
-    cli(k['k1'], 'env', 'set', 'lab1', 'svc', '--deploy', "sh #{deploy} {rev}", '--probe', "sh #{probe}")
-    rows = journal.size
-    commit.('k1', 'c1')
-    cli(k['k1'], 'env', 'use', 'lab1')
-    first = until_true('no first deploy') { journal.drop(rows).find { |r| r['ev'] == 'env' && r['op'] == 'deploy' } }
-    commit.('k2', 'c2')
-    cli(k['k2'], 'env', 'use', 'lab1')
-    commit.('k3', 'c3')
-    cli(k['k3'], 'env', 'use', 'lab1')
-    deploys = until_true('no second deploy', 60) do
-      found = journal.drop(rows).select { |r| r['ev'] == 'env' && r['op'] == 'deploy' }
-      found if found.size >= 2
-    end
-    done_first = journal.drop(rows).find { |r| r['ev'] == 'env' && r['op'] == 'deployed' }
-    uses = journal.drop(rows).select { |r| r['ev'] == 'env' && r['op'] == 'use' }.map { |r| r['agent'] }
-    granted = within(60) do
-      us = registry.dig('envs', 'machines', 'lab1', 'uses').to_a
-      %w[k2 k3].all? { |w| us.any? { |u| u['agent'] == w && u['granted'] } }
-    end
-    judge(:d, {workers: workers, all_started: !!started, waited_for_k: waited_for_k,
-               one_deploy_at_a_time: !!(done_first && deploys[1]['at'] >= done_first['at']),
-               next_asker: deploys[1]['asker'], both_granted: !!granted},
-          ["dispatch replies: #{replies.map { |r| r.slice('change_id', 'worker_id', 'queued_behind') }.to_json}",
-           "use order: #{uses}", "deploy rows: #{deploys.map { |r| r.slice('asker', 'changes', 'at') }.to_json}",
-           "first deployed at: #{done_first&.dig('at')}", "c5 holds: #{registry.dig('changes', 'c5', 'blocks').to_a.map { |b| b['waits_for'] }.to_json}"])
+    judge(:d, {workers: workers, all_started: !!started, waited_for_k: waited_for_k},
+          ["dispatch replies: #{replies.map { |r| r.slice('change_id', 'worker_id', 'queued_behind') }.to_json}"])
   end
 
   puts 'PASS all rows'

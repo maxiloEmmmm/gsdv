@@ -239,7 +239,7 @@ pub fn resolve(
         .collect();
     if !missing.is_empty() {
         return Err(format!(
-            "缺 {} 的验证方式：每条 case 用 --case ID 加 --cmd \"命令\"、--on 机器 --evidence 文件 或 --note \"说明\" 之一交付。这个 step 的 case：{}。没过或没法验的不要交付：没做到就接着做，机器上不是你的构建就 `env use`，卡在别人那里用 `depend` 或 `ask`",
+            "缺 {} 的验证方式：每条 case 用 --case ID 加 --cmd \"命令\"、--on 机器 --evidence 文件 或 --note \"说明\" 之一交付。这个 step 的 case：{}。没过或没法验的不要交付：没做到就接着做，机器上不是你的构建就自己部署，卡在别人那里用 `depend` 或 `ask`",
             missing.join("、"),
             listing()
         ));

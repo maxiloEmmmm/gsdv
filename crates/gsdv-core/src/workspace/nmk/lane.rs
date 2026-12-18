@@ -1174,8 +1174,6 @@ impl WorkspaceRuntime {
                 self.mark_nmk_topology_dirty(index);
                 // Holds that wait for this change (`depend`) are continued once now (O-25).
                 self.nmk_release_dependents(index, change_id);
-                // Its K's uses of test machines are over; a maintainer may be free now.
-                self.nmk_env_settle(index);
                 if ticked {
                     // The step was checked off with the squash: the spec checkout and the
                     // graph follow, and landings waiting for it are redone (G4=b).
