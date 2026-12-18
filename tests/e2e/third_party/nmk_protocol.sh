@@ -715,7 +715,7 @@ def round7(tmp, binary)
     rejected(k, 'still running', 'result', change, 'Shortcuts done differently', '--plan', '0', *keyboard_cases)
     # Each run has a checkout of its own (no run-slot pool), removed when the run is over.
     run_dirs = -> { Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'runs', '*', 'r*')).reject { |d| d.end_with?('.tmp') } }
-    abort 'the running gate has no checkout of its own' if run_dirs.call.empty?
+    until_true('the running gate has no checkout of its own') { !run_dirs.call.empty? }
   ensure
     FileUtils.rm_f(hold)
   end
