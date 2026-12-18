@@ -9,8 +9,6 @@ use crate::workflow::{NODE_ID_LEN, STEP_ID_LEN, is_stable_id, is_step_heading};
 pub const DOC_REFERENCES: &str = "## References";
 /// step 正文里的 References 标题。
 pub const STEP_REFERENCES: &str = "### References";
-/// 声明行键：目标分支。
-pub const KEY_TARGET_BRANCH: &str = "目标分支";
 /// 声明行键：意图。
 pub const KEY_INTENT: &str = "意图";
 /// 前置子句的键。
@@ -36,8 +34,6 @@ pub enum Level {
 /// 声明行的键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeclKey {
-    /// `目标分支：release/3.2`。
-    TargetBranch,
     /// `意图：upload-retry`。
     Intent,
 }
@@ -46,7 +42,6 @@ impl DeclKey {
     /// 文档里的写法。例：`Intent` -> `意图`。
     pub fn text(self) -> &'static str {
         match self {
-            Self::TargetBranch => KEY_TARGET_BRANCH,
             Self::Intent => KEY_INTENT,
         }
     }
@@ -172,8 +167,6 @@ pub enum LintError {
     StepListsPart(u32),
     /// 仓库 root.md 的 References 列了部分。
     RepoListsPart(u32),
-    /// `目标分支：` 写在 task / project 里。
-    TargetBranchMisplaced(usize),
     /// 意图 ID 含 `[a-z0-9._-]` 以外的字符。
     IntentCharset(String),
     /// 同一个声明键重复出现（行号是重复的那行）。
@@ -214,9 +207,6 @@ impl std::fmt::Display for LintError {
                 f,
                 "[{no}]：仓库 root.md 不引用部分，协同写在 task 或 project 里"
             ),
-            Self::TargetBranchMisplaced(line) => {
-                write!(f, "第 {line} 行：目标分支只写在 step 或仓库 root.md 里")
-            }
             Self::IntentCharset(value) => write!(f, "意图 ID `{value}` 只用小写字母、数字、. _ -"),
             Self::DuplicateDecl(key, line) => {
                 write!(
@@ -310,8 +300,7 @@ pub fn parse(text: &str, level: Level) -> Refs {
 /// 检查解析结果。返回空表示通过。
 ///
 /// 检查：条目格式、编号连续、正文 `[n]` 都有条目、前置只在部分上且只指向部分、step / 仓库 root.md
-/// 不列部分、目标分支只在 step / 仓库 root.md、意图字符集合法（仓库 root.md 的意图是整个仓库的兜底）、声明不重复、不用相对 /
-/// 绝对路径。例：step 里 `[1] zettos-task#k3f9aa` -> `[StepListsPart(1)]`。
+/// 不列部分、意图字符集合法（仓库 root.md 的意图是整个仓库的兜底）、声明不重复、不用相对 / 绝对路径。例：step 里 `[1] zettos-task#k3f9aa` -> `[StepListsPart(1)]`。
 pub fn lint(refs: &Refs, level: Level) -> Vec<LintError> {
     let mut errors = refs
         .malformed
@@ -366,14 +355,8 @@ pub fn lint(refs: &Refs, level: Level) -> Vec<LintError> {
             continue;
         }
         seen.push(decl.key);
-        match decl.key {
-            DeclKey::TargetBranch if matches!(level, Level::Task | Level::Project) => {
-                errors.push(LintError::TargetBranchMisplaced(decl.line));
-            }
-            DeclKey::Intent if !is_intent_id(&decl.value) => {
-                errors.push(LintError::IntentCharset(decl.value.clone()));
-            }
-            _ => {}
+        if decl.key == DeclKey::Intent && !is_intent_id(&decl.value) {
+            errors.push(LintError::IntentCharset(decl.value.clone()));
         }
     }
     errors
@@ -435,7 +418,7 @@ pub fn classify(text: &str) -> Target {
 /// 每行是否在代码块里（围栏行本身也算在内）。
 ///
 /// 例：`["a", "```", "b", "```", "c"]` -> `[false, true, true, true, false]`。
-fn fence_mask(lines: &[&str]) -> Vec<bool> {
+pub(crate) fn fence_mask(lines: &[&str]) -> Vec<bool> {
     let mut open: Option<char> = None;
     lines
         .iter()
@@ -466,9 +449,10 @@ fn is_markdown_heading(line: &str) -> bool {
     (1..=6).contains(&hashes) && line[hashes..].starts_with([' ', '\t'])
 }
 
-/// 解析声明行 `^(目标分支|意图)[:：]\s*(\S+)\s*$`。例：`意图： upload-retry` -> `(Intent, "upload-retry")`。
+/// 解析声明行 `^意图[:：]\s*(\S+)\s*$`（旧的 `目标分支：` 不是声明，见 `spec_branch_line`）。
+/// 例：`意图： upload-retry` -> `(Intent, "upload-retry")`。
 fn parse_decl(line: &str) -> Option<(DeclKey, String)> {
-    let (key, rest) = [DeclKey::TargetBranch, DeclKey::Intent]
+    let (key, rest) = [DeclKey::Intent]
         .into_iter()
         .find_map(|key| Some((key, line.strip_prefix(key.text())?)))?;
     let value = rest.strip_prefix([':', '：'])?.trim();

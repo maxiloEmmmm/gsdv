@@ -645,6 +645,8 @@ impl WorkspaceController {
             engaged,
             dir: crate::nmk_worktree::workspace_dir(&slot.data.path),
             known_heads,
+            // The spec branch is the repository's target branch gsdv owns (ledger).
+            branches: slot.data.nmk.branches.repos.clone(),
         });
         let request = crate::workflow_load::LoadRequest {
             workspace: slot.data.path.clone(),

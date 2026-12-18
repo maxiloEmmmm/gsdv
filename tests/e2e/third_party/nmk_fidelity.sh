@@ -8,7 +8,7 @@
 # Rows (each prints PASS or FAIL with what it saw; the script exits 1 if any row failed, so a run
 # against an older binary shows that binary's behavior row by row):
 # 1 fact      m1 dispatches c1 to a new K. The user tells Alpha's N 「测试机用 lab-a」; the N runs
-#             `fact "测试机：lab-a"`: gsdv writes 「- 测试机：lab-a」 under a new 「## 测试环境」 in
+#             `fact "测试机：lab-a" --scope task`: gsdv writes 「- 测试机：lab-a」 under a new 「## 测试环境」 in
 #             the task's introduction on main, and k1 reads 「[约定更新] … 测试机：lab-a」 at once;
 #             c1 stays on plan 0 (no amend). `fact "测试机：lab-b"` replaces that line (same key),
 #             the reply names the old line and k1 reads 「（取代 测试机：lab-a）」; a fact without an
@@ -24,9 +24,18 @@
 # 4 drop      Bravo's own N cannot drop Bravo; the task N's `spec drop bbbbbb --why …` deletes the
 #             step on main in one commit and gsdv cancels c2 through the cancel path (by the task
 #             N, the user's words in the reason).
+# 7 scope     (right after 1) `fact … --scope repo` is refused; Alpha's N `fact "测试机：lab2"`
+#             without --scope lands in its own step (`### 测试环境` in the step body, the task's
+#             lab-b stays) and k1 reads it; `fact "测试机：lab1" --scope project` lands in the
+#             project root but is not sent to k1 (reply `overridden` names c1 and the step's
+#             line), and k1's `show c1` lists 测试机：lab2 (not lab1, not the task's lab-b) under
+#             `standing`.
 # 5 scaffold  The workspace N adds a step to libcore with `--coord <workspace>#p001/t001`: one
-#             commit on libcore's main writes the root, project and task, each 「见 …#p001/t001。」
-#             (the task also 「意图：flow」), and the step.
+#             commit on libcore's main writes an empty root and project and a task holding only
+#             「意图：flow」 and `## References` `[1] <workspace>/<coordination task file> — <title>`,
+#             with the step before it; no 「见 …」 sentence. The task N then lists the new step in
+#             the coordination task's References, and `gsdv spec graph` shows that edge, no node
+#             referenced twice, no reference from libcore back, no lint and no unresolved entry.
 # 6 feed      Every row of the document change feed carries the size against the user's words:
 #             the first fact row 「原话 N 字 → +M 字（R×）· 新 step 0」 with N the characters the
 #             user typed to Alpha, the drop row 新 step -1, the scaffold row 新 step 1; the
@@ -283,16 +292,16 @@ begin
   tmux('send-keys', '-l', '-t', @pane, said)
   tmux('send-keys', '-t', @pane, 'Enter')
   sleep 1
-  first = cli(a, 'fact', '测试机：lab-a')
+  first = cli(a, 'fact', '测试机：lab-a', '--scope', 'task')
   doc_a = until_true('the fact is not on main') { text = on_main; text if text.include?('测试机：lab-a') }
   intro_a = doc_a[0, doc_a.index('## [ ]aaaaaa')]
   got_a = received(k1, '[约定更新]', '测试机：lab-a')
-  second = cli(a, 'fact', '测试机：lab-b')
+  second = cli(a, 'fact', '测试机：lab-b', '--scope', 'task')
   doc_b = until_true('lab-b is not on main') { text = on_main; text if text.include?('测试机：lab-b') }
   got_b = received(k1, '测试机：lab-b（取代 测试机：lab-a）')
   # A line without the key supersedes nothing: the reply shows what stays and how to name it.
-  loose = cli(a, 'fact', '测试机改用 lab-d')
-  rule = cli(a, 'fact', '删除前不用再问用户')
+  loose = cli(a, 'fact', '测试机改用 lab-d', '--scope', 'task')
+  rule = cli(a, 'fact', '删除前不用再问用户', '--scope', 'task')
   doc_c = until_true('the rule is not on main') { text = on_main; text if text.include?('删除前不用再问用户') }
   ok_own, own = nmk(a, 'spec', 'edit', 'aaaaaa', '--old-file', fragment('Alpha 的行为。'),
                     '--new-file', fragment("Alpha 的行为。\n\n## 测试环境\n- 测试机：lab-c"), '--why', '自己写测试机')
@@ -310,6 +319,36 @@ begin
          "rule section: #{doc_c[/## 约定\n[^\n]*/].inspect}; a line without the key: kept #{loose['kept'].inspect}, hint #{loose['hint'].to_s[0, 40]}",
          "c1 amendments #{c1['amendments'].inspect} (plan 0 kept)",
          "spec edit writing ## 测试环境: #{own.to_s[0, 110]}"])
+
+  # 7 scope: the narrowest node by default, never the repository root; a step's line wins.
+  ok_repo, repo_err = nmk(a, 'fact', '测试机：lab9', '--scope', 'repo')
+  step_fact = cli(a, 'fact', '测试机：lab2')
+  doc_s = until_true('the step fact is not on main') { text = on_main; text if text.include?('测试机：lab2') }
+  alpha_body = doc_s[doc_s.index('## [ ]aaaaaa')...doc_s.index('## [ ]bbbbbb')]
+  got_s = received(k1, '[约定更新]', '测试机：lab2')
+  wide = cli(a, 'fact', '测试机：lab1', '--scope', 'project')
+  project_doc = until_true('the project fact is not on main') do
+    text = git(@workspace, 'show', 'main:gsdv-spec/ps/p001.desktop/root.md')
+    text if text.include?('测试机：lab1')
+  end
+  # The step's 测试机 holds for c1: k1 is not told about lab1, and its show lists only lab2.
+  # The fact replies wait for the load that has their commit, so one show reads both.
+  ok_show, shown = nmk(identity(k1), 'show', 'c1')
+  held = ok_show ? shown.dig('standing', '测试环境').to_a : ["show failed: #{shown}"]
+  sleep 1
+  judge('7 scope: a fact defaults to the N\'s own step, --scope repo is refused, the step overrides the project for k1',
+        !ok_repo && repo_err.include?('--scope repo') && !on_main.include?('lab9') &&
+          alpha_body.include?("### 测试环境\n- 测试机：lab2\n") && doc_s[0, doc_s.index('## [ ]aaaaaa')].include?('测试机：lab-b') &&
+          step_fact['delivered_to'] == ["c1→#{k1}"] && got_s &&
+          project_doc.include?("## 测试环境\n- 测试机：lab1\n") && wide['delivered_to'] == [] &&
+          wide['overridden'].to_a.any? { |line| line.start_with?('c1') && line.include?('测试机：lab2') } &&
+          digests(k1).none? { |digest| digest.include?('测试机：lab1') } &&
+          held.include?('- 测试机：lab2') && held.none? { |line| line.include?('lab1') || line.include?('lab-b') },
+        ["--scope repo: #{repo_err.to_s[0, 90]}",
+         "Alpha body: #{alpha_body.inspect[0, 160]}",
+         "step fact reply: #{step_fact.slice('node', 'delivered_to').to_json}; k1 read: #{got_s.lines.grep(/约定更新/).first.to_s.strip}",
+         "project fact reply: #{wide.slice('node', 'delivered_to', 'overridden').to_json}",
+         "k1 show standing 测试环境: #{held.inspect}"])
 
   # 2 edit-note: Alpha's N edits its step while k1 develops c1.
   edited = cli(a, 'spec', 'edit', 'aaaaaa', '--old-file', fragment('Alpha 的行为。'),
@@ -371,14 +410,32 @@ begin
   files = git(libcore, 'ls-tree', '-r', '--name-only', 'main', 'gsdv-spec').split
   texts = files.to_h { |path| [path, git(libcore, 'show', "main:#{path}")] }
   task_file = files.find { |path| path.end_with?('.task-flow.md') }
-  pointer = "见 #{coord}。"
-  judge('5 scaffold: one commit writes root, project and task as one line each, then the step',
+  task_text = texts[task_file].to_s
+  cite = "## References\n[1] #{File.basename(@workspace)}/#{@task_doc.delete_prefix(@workspace + '/')} — "
+  # The coordination task lists the new step (its N's edit); the scaffold task only cites it.
+  step = made['spec_id'].to_s.split('/').last
+  listed = nmk(t, 'spec', 'edit', 't001', '--old-file', fragment(''),
+               '--new-file', fragment("## References\n[1] libcore##{step} — 核心对账\n"), '--why', '协同 libcore 的对账')
+  graph_out, graph_err, = Open3.capture3({ 'HOME' => @home, 'GSDV_WORKSPACE_DIR' => @workspace, 'GSDV_STORE_PATH' => @store },
+                                         @binary, 'spec', 'graph')
+  graph = (JSON.parse(graph_out) rescue { 'error' => graph_err })
+  coord_edge = graph['edges'].to_a.any? { |e| e['kind'] == 'ref' && e['from'] == coord && e['to'].to_s.end_with?(step) }
+  contended = graph['nodes'].to_a.select { |n| n['in_refs'].to_i > 1 }.map { |n| n['id'] }
+  back_refs = graph['edges'].to_a.select { |e| e['kind'] == 'ref' && e['from'].to_s.start_with?('libcore#') }
+  judge('5 scaffold: one commit writes an empty root and project and a task citing the coordination task in References, then the step; spec graph stays clean',
         git(libcore, 'rev-list', '--count', 'main').to_i == before + 1 && files.size == 3 &&
-          files.all? { |path| texts[path].start_with?(pointer) } &&
-          texts[task_file].to_s.include?("意图：flow\n") && texts[task_file].to_s.include?('核心对账') &&
-          made['created'].to_a.size == 4 && made['spec_id'].to_s.start_with?('libcore#'),
-        ["files: #{files.inspect}", "task file: #{texts[task_file].to_s.inspect[0, 200]}",
-         "reply: #{made.slice('spec_id', 'created', 'fidelity').to_json}"])
+          (files - [task_file]).all? { |path| texts[path].strip.empty? } &&
+          texts.values.none? { |text| text.include?('见 ') } &&
+          task_text.start_with?("意图：flow\n") && task_text.include?(cite) && task_text.include?('核心对账') &&
+          task_text.index('核心对账') < task_text.index('## References') &&
+          made['created'].to_a.size == 4 && made['spec_id'].to_s.start_with?('libcore#') &&
+          listed[0] && coord_edge && contended.empty? && back_refs.empty? &&
+          graph['lints'].to_a.empty? && graph['problems'].to_a.empty?,
+        ["files: #{files.inspect}", "task file: #{task_text.inspect[0, 260]}",
+         "root/project: #{(files - [task_file]).map { |path| texts[path].inspect }.join(', ')}",
+         "reply: #{made.slice('spec_id', 'created', 'fidelity').to_json}",
+         "coordination task lists the step: #{listed[0]} #{listed[1].to_s[0, 80] unless listed[0]}; edge #{coord_edge}",
+         "spec graph: in_refs > 1 #{contended.inspect}, refs from libcore #{back_refs.inspect}, lints #{graph['lints'].inspect}, problems #{graph['problems'].inspect}"])
 
   # 6 feed: the size against the user's words, in the ledger and on screen.
   feed = registry['doc_changes'].to_a
@@ -391,10 +448,14 @@ begin
   line = tab_frame.lines[head]
   tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{column(line, '文档变更') + 2};#{head + 1}M\e[<0;#{column(line, '文档变更') + 2};#{head + 1}m")
   # The row names the commit; the muted row under it gives its size against the user's words.
+  # Older rows are below the visible ones: the wheel over the list scrolls down to them.
   shown = until_true('the feed row with its size did not show') do
     lines = screen.lines
     at = lines.index { |l| l.include?('：测试机：lab-a') }
-    lines[at + 1] if at && lines[at + 1].to_s.include?('原话 ')
+    found = lines[at + 1] if at && lines[at + 1].to_s.include?('原话 ')
+    tmux('send-keys', '-l', '-t', @pane, "\e[<65;4;#{head + 3}M") unless found
+    sleep 0.2 unless found
+    found
   end
   expected = chars(said)
   judge('6 feed: each row shows 原话 N 字 → +M 字（R×）· 新 step S, rendered at 139x69',

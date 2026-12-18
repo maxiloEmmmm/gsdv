@@ -1471,7 +1471,7 @@ pub fn load_workspace_workflow(
 
 /// 目录下规格的仓库根文件全文（稳定 `<id>.root.md`，没有时旧 `root.md`）；没有或读不了时 None。
 ///
-/// 适用场景：读仓库级 `目标分支：` 声明。例：`/r`（`gsdv-spec/a1b2.root.md` 写着 `目标分支：main`）-> 它的全文。
+/// 适用场景：读仓库级旧 `目标分支：` 行（迁移用）。例：`/r`（`gsdv-spec/a1b2.root.md` 写着 `目标分支：main`）-> 它的全文。
 pub fn workflow_root_content(root: &Path) -> Option<String> {
     let spec_root = root.join(GSDV_SPEC_DIR);
     let path = workflow_root_file(&spec_root)

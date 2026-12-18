@@ -127,7 +127,7 @@ impl WorkspaceRuntime {
             .filter(|tree| tree.change.as_deref() == Some(change_id.as_str()))
             .and_then(|tree| tree.plan);
         let node = self.nmk_requirement(index, change.target()).cloned();
-        // The tree moving to a newer plan resolves the target again (a changed `目标分支：`
+        // The tree moving to a newer plan resolves the target again (a target branch changed in gsdv
         // applies from the next plan); otherwise the change keeps the lane it was cut from.
         let new_plan = held_plan.is_some_and(|held| held < plan);
         let lane = match (&base, new_plan, &node) {

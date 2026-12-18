@@ -2,7 +2,8 @@
 //! case about a test machine has a deterministic check (`--on`: gsdv probes the machine for the
 //! change), so a note may not stand in for it. One rule, decided here: `--note` is refused for a
 //! case that a delivery of this change already verified `--on` a machine, and for a case whose
-//! text names a test machine of its step's documents (`## 测试环境`) or one gsdv knows (`env`).
+//! text names a test machine of the `## 测试环境` lines holding for its step (its own and those
+//! above it, a narrower key winning) or one gsdv knows (`env`).
 //! The runtime gathers the names and the history; nobody's judgment is involved.
 use std::collections::BTreeSet;
 

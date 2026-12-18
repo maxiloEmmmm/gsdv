@@ -157,6 +157,12 @@ impl WorkspaceRuntime {
                 self.nmk_execute_spec(job, journal, reply);
                 return;
             }
+            Handled::Branch(job) => {
+                // Journaled and answered once the branch is found in its repository.
+                let command = journal.map(|(_, _, command)| command).unwrap_or_default();
+                self.nmk_branch_spawn(job, command, reply);
+                return;
+            }
             Handled::Check(path, begin) => {
                 // Journaled and answered once the branch check is done.
                 let command = journal.map(|(_, _, command)| command).unwrap_or_default();
@@ -297,6 +303,19 @@ impl WorkspaceRuntime {
                     .map(|result| json!(result))
             }
             Command::Notify { text, to } => self.nmk_notify_descendants(index, actor, &text, &to),
+            Command::Branch {
+                node,
+                branch,
+                unset,
+            } => {
+                return self.nmk_branch_command(
+                    index,
+                    actor,
+                    node.as_deref(),
+                    branch.as_deref(),
+                    unset,
+                );
+            }
             Command::AgentAddStep { .. } | Command::AgentSubmit { .. } => {
                 unreachable!("plain agent commands are handled before node validation")
             }

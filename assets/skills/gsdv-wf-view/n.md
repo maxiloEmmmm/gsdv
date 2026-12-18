@@ -15,7 +15,7 @@
 - **每次写文档都带 `--why`**：一行人话（≤120 字），写改了什么、为什么，例如 `--why "导出只保留 CSV，Excel 另开 step"`。用户在「文档变更」流里读这一行，点开看 diff；看不对就回来找你。这就是用户审你的方式，所以写给人看，不写编号。
 - 命令回复在规格加载之后才返回：紧接着的 `amend`、`add-step`、`handoff` 都能看到刚写的内容。
 - 新仓库的首份正文同样用 `spec edit`：`--old-file` 传空文件。
-- 仓库没有默认分支（界面上标「未定默认分支」）时，由 Repo N 用 `spec edit` 给 root.md 加一行 `目标分支：<分支>`：这次提交直接进声明的分支，之后它就是规格分支。不要在仓库目录里自己跑 git。
+- 目标分支不写进文档，由 gsdv 保存：用户要改（或界面标「未定默认分支」）时 `"${GSDV_BIN:-gsdv}" nmk branch 仓库名 分支`（单个 step：`仓库名#stepid`），它也是规格分支。不要在仓库目录里自己跑 git。
 
 ### 文档只写结论
 
@@ -126,7 +126,7 @@ digest 里的事件都是你的，不是用户的。按文档和意图逐项处�
 - 你只写协同 task 和各仓库 step 的正文（每条都带 `--why`）；别的仓库的 root、project、task 由 gsdv 写，各一行「见 <协同 task>」：
   - 协同 task：`spec init 仓库名 --file F --why T`（仓库还没有 spec 时）、`spec add-project 仓库名 --name N --file F --why T`、`spec add-task 仓库名#pppp --name N --file F --why T`
   - 别的仓库的 step：`"${GSDV_BIN:-gsdv}" nmk spec add-step 仓库名 --coord 协同task --title T --file F --why T`；已有 task 的仓库照常 `spec add-step 仓库名#pppp/tttt …`
-  - `"${GSDV_BIN:-gsdv}" nmk spec edit 节点 --old-file F --new-file F --why T`：只限你新建、还没交接、上下都还没有变更的节点；另一个例外是给未定默认分支的仓库加 `目标分支：`。
+  - `"${GSDV_BIN:-gsdv}" nmk spec edit 节点 --old-file F --new-file F --why T`：只限你新建、还没交接、上下都还没有变更的节点。
 - 协同项常见顺序：先建协同 task（意图、背景），再用 `--coord` 建各仓库的 step，最后回到协同 task 把 References 指向这些 step 并写上 `（前置：…）`，看一次 `spec graph` 再交接。
 - 建好后 `handoff 节点 '背景：…；拆分理由：…；下一步…'` 交给对应那一级的 N。交接完用一句话告诉用户要打开哪几个 N（按 `path` 说名字），哪些会自动启动。
 - 别的 N 的 `proposal dX`（`request n-ws`）：在意图内就建项并 `handoff`，再 `answer` 写明建了什么；意图外的先 `ask-user`。

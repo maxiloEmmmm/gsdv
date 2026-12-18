@@ -96,6 +96,9 @@ pub enum NmkEvent {
     /// worktree built on the old head (O-64): the Ns of the deliveries waiting there were told to
     /// have them tried again, e.g. {"repo","branch","old","new","rewritten":false,"told":[…]}.
     TrunkMoved,
+    /// The target branches gsdv owns changed: set by an N, imported from lines left in older
+    /// documents, or those lines removed, e.g. {"op":"import","repos":{"svc/a":"release/1.0"}}.
+    Branch,
     /// A read-only fetch of a lane's remote (O-64): the new comparison, or a failure (shown to
     /// nobody), e.g. {"lane":"orbit-api · main","ok":true,"tracking":"origin/main","behind":1}.
     RemoteFetch,
@@ -223,6 +226,7 @@ impl NmkEvent {
             Self::TrunkAdvance => "trunk_advance",
             Self::TrunkRewritten => "trunk_rewritten",
             Self::TrunkMoved => "trunk_moved",
+            Self::Branch => "branch",
             Self::RemoteFetch => "remote_fetch",
             Self::Cancelled => "cancelled",
             Self::ChangeCancelled => "change_cancelled",

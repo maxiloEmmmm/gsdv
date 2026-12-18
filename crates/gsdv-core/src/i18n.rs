@@ -71,8 +71,8 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Coordination nodes" => "协同项",
         "Default branch" => "默认分支",
         "No default branch" => "未定默认分支",
-        "No default branch: {repos}. In its repository N or the workspace N, spec edit root.md to add a line 目标分支：<branch>; that commit lands on that branch." => {
-            "未定默认分支：{repos}。在仓库 N 或工作区 N 用 spec edit 给 root.md 加一行 目标分支：<分支>，这次提交直接进该分支。"
+        "No default branch: {repos}. Set it in gsdv: ask an N to run `gsdv nmk branch <repo> <branch>`." => {
+            "未定默认分支：{repos}。在 gsdv 里设置：让 N 运行 `gsdv nmk branch <仓库> <分支>`。"
         }
         "Add Agent" => "添加 Agent",
         "Add a project directory to start an agent session or browse Markdown." => {
@@ -849,8 +849,8 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Coordination nodes" => "連携ノード",
         "Default branch" => "既定ブランチ",
         "No default branch" => "既定ブランチ未定",
-        "No default branch: {repos}. In its repository N or the workspace N, spec edit root.md to add a line 目标分支：<branch>; that commit lands on that branch." => {
-            "既定ブランチ未定：{repos}。リポジトリ N かワークスペース N で spec edit により root.md に 目标分支：<ブランチ> の行を追加してください（そのコミットはそのブランチに入ります）。"
+        "No default branch: {repos}. Set it in gsdv: ask an N to run `gsdv nmk branch <repo> <branch>`." => {
+            "既定ブランチ未定：{repos}。gsdv で設定してください：N に `gsdv nmk branch <リポジトリ> <ブランチ>` を実行させます。"
         }
         "Add Agent" => "Agent を追加",
         "Add a project directory to start an agent session or browse Markdown." => {

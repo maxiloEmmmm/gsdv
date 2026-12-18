@@ -1,7 +1,10 @@
 //! `gsdv nmk spec add-step REPO --coord NODE …` (workspace N): the root, project and task a step
-//! in another repository needs are gsdv's to write, one line each pointing at the coordination
-//! node; the N writes only the step and the coordination node itself. This module resolves the
-//! coordination node into the edit; [`crate::nmk_spec::scaffold`] writes the files.
+//! in another repository needs are gsdv's to write: the root and project empty, the task with
+//! the intent and a References entry citing the coordination node (a document, not a part: the
+//! coordination node lists the step, so citing it as a part would make the two parts of each
+//! other, and two scaffolded repositories would compete for it); the N writes only the step and
+//! the coordination node itself. This module resolves the coordination node into the edit;
+//! [`crate::nmk_spec::scaffold`] writes the files.
 use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
 use crate::nmk_model::WORKSPACE_N;
@@ -25,10 +28,12 @@ fn coord_name(document: &Path, kind: Kind) -> Option<String> {
 }
 
 impl WorkspaceRuntime {
-    /// Fill a scaffold edit from its coordination node: the node's graph ID every line points
-    /// at, its name for the project and task, its intent for the task. Only the workspace N
-    /// scaffolds. Example: see "ledger-core#2w35/tzqw" (task reconcile, 意图：core-move) ->
-    /// Scaffold { see: "ledger-core#2w35/tzqw", name: "reconcile", intent: Some("core-move"), … }.
+    /// Fill a scaffold edit from its coordination node: its graph ID, the References entry the
+    /// task cites it with (its repository and document, its title), its name for the project
+    /// and task, its intent for the task. Only the workspace N scaffolds. Example: see
+    /// "ledger-core#2w35/tzqw" (task 对账 in reconcile, 意图：core-move) -> Scaffold { see:
+    /// "ledger-core#2w35/tzqw", cite: "ledger-core/gsdv-spec/ps/2w35.core/tzqw.task-reconcile.md
+    /// — 对账", name: "reconcile", intent: Some("core-move"), … }.
     pub(super) fn nmk_scaffold_edit(
         &self,
         index: usize,
@@ -52,6 +57,16 @@ impl WorkspaceRuntime {
             )
         })?;
         let facts = self.nmk_facts(index);
+        let repo = facts
+            .repos
+            .by_rel(&coord.repo)
+            .map(|repo| repo.name.clone())
+            .ok_or_else(|| format!("--coord {see}: its repository is not in the workspace"))?;
+        let cite = format!(
+            "{repo}/{} — {}",
+            coord.repo_document.display(),
+            coord.label.trim()
+        );
         let intent = facts
             .graph
             .find(&coord.spec_id)
@@ -61,6 +76,7 @@ impl WorkspaceRuntime {
             title,
             body,
             see: coord.spec_id,
+            cite,
             name,
             intent,
         })

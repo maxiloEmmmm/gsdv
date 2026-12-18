@@ -381,16 +381,18 @@ fn one_row_per_change(rows: Vec<AttentionRow>) -> Vec<AttentionRow> {
     out
 }
 
-/// 变更的车道名：切出时记下的，否则按它的节点现在解析（step `目标分支：` > 仓库默认分支）。
+/// 变更的车道名：切出时记下的，否则按它的节点现在解析（gsdv 给 step 另设的 > 仓库默认分支）。
 ///
 /// 例：base 为 (apps/orbit-web, main) -> `orbit-web · main`；没有默认分支 -> `orbit-worker · ?`。
 fn lane_of(snapshot: &Snapshot, change: &Change, at: Option<usize>) -> String {
     let facts = &snapshot.facts;
     let key = change.base.clone().or_else(|| {
         let node = &facts.graph.nodes[at?];
-        let branch = node
-            .target_branch
-            .clone()
+        let branch = snapshot
+            .ledger
+            .step_branches
+            .get(&node.id)
+            .cloned()
             .or_else(|| facts.spec_branches.get(&node.repo).cloned())
             .unwrap_or_else(|| "?".to_owned());
         Some(LaneKey::new(node.repo.clone(), branch))

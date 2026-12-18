@@ -20,6 +20,7 @@ use crate::nmk_model::{LaneKey, NmkRequirement, NmkState, NmkTaskKind};
 use crate::workspace::nmk::SpecFacts;
 use crate::workspace::nmk::coord::{self, Phase};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// 面板默认 id。例：`gsdv nmk overview` 不带 `--panel` -> `nmk-overview`。
@@ -104,6 +105,8 @@ pub struct Ledger {
     /// `("orbit-api · main", "本地 main 落后 origin/main 3 个提交，请先 pull（…）")`。
     /// 运行时状态：由拷出快照的一方补上。
     pub remotes: Vec<(String, String)>,
+    /// gsdv 给单个 step 另设的目标分支（图 ID -> 分支）。
+    pub step_branches: BTreeMap<String, String>,
 }
 
 /// drain 拷出的计算输入：台账摘要、需求投影与引用图（Arc，拷贝便宜）。
@@ -227,6 +230,7 @@ impl Ledger {
             workers,
             handoffs,
             remotes: Vec::new(),
+            step_branches: state.branches.steps.clone(),
         }
     }
 }

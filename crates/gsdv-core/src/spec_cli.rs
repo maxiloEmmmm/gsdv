@@ -81,6 +81,8 @@ pub struct Loaded {
     pub errors: Vec<(PathBuf, String)>,
     /// 进了图的仓库各自读自哪里（相对路径为键）。
     pub sources: std::collections::BTreeMap<PathBuf, Source>,
+    /// gsdv 设置的目标分支（它最近保存的台账）。
+    pub branches: crate::nmk_target::TargetBranches,
 }
 
 /// 一个仓库的规格读自哪里。
@@ -218,18 +220,20 @@ pub fn load(root: &Path) -> Loaded {
         .ok();
     // 同一工作区的 CLI 进程串行写自己的检出；第一次要写时才拿锁，锁随文件句柄释放。
     let mut lock = None;
+    // 目标分支归 gsdv：读它最近一次保存的台账（只读）。
+    loaded.branches = crate::data::load_nmk_target_branches(root);
     for repo in &repos.list {
+        let setting = loaded.branches.repos.get(&repo.rel).cloned();
         let branch = match (&runtime, base.as_deref()) {
-            (Some(runtime), Some(base)) => {
-                runtime
-                    .block_on(spec_branch(base, repo))
-                    .and_then(|branch| {
-                        if lock.is_none() {
-                            lock = lock_cli_checkouts(base);
-                        }
-                        runtime.block_on(branch_read(base, repo, branch))
-                    })
-            }
+            (Some(runtime), Some(base)) => runtime
+                .block_on(spec_branch(base, repo, setting.as_deref()))
+                .and_then(|branch| {
+                    if lock.is_none() {
+                        lock = lock_cli_checkouts(base);
+                    }
+                    let follow = setting.is_none();
+                    runtime.block_on(branch_read(base, repo, branch, follow))
+                }),
             _ => Err("没有 gsdv 存储目录".to_owned()),
         };
         let (read, source) = match branch {
@@ -249,9 +253,13 @@ pub fn load(root: &Path) -> Loaded {
     loaded
 }
 
-/// 一个仓库的规格分支：gsdv 进程检出的声明 > 仓库目录的声明 > `origin/HEAD`；都没有时 Err（退回读目录的原因）。
-/// 例：gsdv 检出的 root.md 写 `目标分支：main` -> `Ok("main")`。
-async fn spec_branch(base: &Path, repo: &Repo) -> Result<String, String> {
+/// 一个仓库的规格分支：gsdv 的设置 > （还没导入时）gsdv 进程检出里的旧 `目标分支：` 行 > 仓库目录里的
+/// 旧行 > `origin/HEAD`；都没有时 Err（退回读目录的原因）。
+/// 例：gsdv 设了 `release/1.0` -> `Ok("release/1.0")`；没设、检出的 root.md 写 `目标分支：main` -> `Ok("main")`。
+async fn spec_branch(base: &Path, repo: &Repo, setting: Option<&str>) -> Result<String, String> {
+    if let Some(branch) = setting {
+        return Ok(branch.to_owned());
+    }
     let declared = crate::workflow_load::root_decl(&Checkout::of(base, repo).root)
         .or_else(|| crate::workflow_load::root_decl(&repo.path));
     let origin = crate::nmk_target::origin_head(&repo.path)
@@ -262,13 +270,14 @@ async fn spec_branch(base: &Path, repo: &Repo) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
-/// 把规格分支物化到 CLI 自己的检出并返回它的根；以分支自己 root.md 的 `目标分支：` 为准（目录在旧分支上时
-/// 声明可能不同，最多再跟一次）。Err 是退回读目录的原因。
+/// 把规格分支物化到 CLI 自己的检出并返回它的根；`follow` 时（gsdv 还没设置，分支来自旧行）以分支自己
+/// root.md 的旧 `目标分支：` 行为准（目录在旧分支上时可能不同，最多再跟一次）。Err 是退回读目录的原因。
 /// 例：目录在 `release/1.0`、规格分支 `main` -> `Ok((<检出根>, "main"))`。
 async fn branch_read(
     base: &Path,
     repo: &Repo,
     mut branch: String,
+    follow: bool,
 ) -> Result<(PathBuf, String), String> {
     let checkout = Checkout::of(&base.join(CLI_SPEC_SUBDIR), repo);
     for _ in 0..2 {
@@ -281,7 +290,7 @@ async fn branch_read(
             }
             Err(error) => return Err(format!("{error:#}")),
         }
-        match crate::workflow_load::root_decl(&checkout.root) {
+        match crate::workflow_load::root_decl(&checkout.root).filter(|_| follow) {
             Some(own) if own != branch => branch = own,
             _ => return Ok((checkout.root.clone(), branch)),
         }
@@ -325,7 +334,7 @@ pub fn graph_json(loaded: &Loaded, graph: &Graph) -> Value {
                 "steps": [done, total],
                 "in_refs": graph.in_refs(index),
                 "intent": node.intent,
-                "target_branch": node.target_branch,
+                "target_branch": loaded.branches.steps.get(&node.id),
             })
         })
         .collect::<Vec<_>>();

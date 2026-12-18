@@ -87,7 +87,7 @@ pub struct RepoSummary {
     pub changes: usize,
     /// Block items on those changes.
     pub blocks: usize,
-    /// Its default (spec) branch; None when unknown (no `目标分支：`, no `origin/HEAD`).
+    /// Its default (spec) branch; None when unknown (none set in gsdv, no `origin/HEAD`).
     pub default_branch: Option<String>,
 }
 

@@ -143,7 +143,7 @@ pub(super) fn draw_summary(
         lines.push((
             gsdv_core::i18n::text_with_arg(
                 language,
-                "No default branch: {repos}. In its repository N or the workspace N, spec edit root.md to add a line 目标分支：<branch>; that commit lands on that branch.",
+                "No default branch: {repos}. Set it in gsdv: ask an N to run `gsdv nmk branch <repo> <branch>`.",
                 "{repos}",
                 unknown.join(", "),
             ),

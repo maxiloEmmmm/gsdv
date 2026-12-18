@@ -1,6 +1,8 @@
 //! Standing facts and rules (`## 测试环境` / `## 约定`): gsdv is their only writer. An N hands
 //! over one line in the user's words (`gsdv nmk fact`); this module picks its section, finds the
-//! line it replaces (same text before the first colon) and writes it into a node's own text.
+//! line it replaces (same text before the first colon) and writes it into a node's own text (a
+//! step, a task introduction, a project root). Readers take a node's lines with those of the
+//! nodes above it, the narrowest first: a key stated by a narrower node wins ([`Standing`]).
 //! A `spec edit` that changes these lines is refused ([`standing_lines`]).
 
 /// Section of machines, accounts, addresses and temporary setup.
@@ -72,10 +74,63 @@ pub fn standing_lines(doc: &str) -> Vec<&str> {
     lines_under(doc, standing)
 }
 
-/// Every non-blank line under a `测试环境` heading (any level) of a document, in order.
-/// Example: "## 测试环境\n- lab1：测试机\n## 约定\n- a\n" -> ["- lab1：测试机"].
-pub fn env_lines(doc: &str) -> Vec<&str> {
-    lines_under(doc, |title| title == ENV_SECTION)
+/// A node's own standing lines by section, in document order, as written (list markers kept).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Standing {
+    /// Lines under `测试环境`, e.g. ["- 测试机：lab1"].
+    pub env: Vec<String>,
+    /// Lines under `约定`, e.g. ["- 删除前不用再问用户"].
+    pub rules: Vec<String>,
+}
+
+impl Standing {
+    /// The standing lines of a node's own text (a step body, a task introduction, a root file).
+    /// Example: "引言\n## 测试环境\n- 测试机：lab1\n## 约定\n- a\n" -> {env: ["- 测试机：lab1"],
+    /// rules: ["- a"]}.
+    pub fn of(text: &str) -> Self {
+        let owned = |lines: Vec<&str>| lines.into_iter().map(str::to_owned).collect();
+        Self {
+            env: owned(lines_under(text, |title| title == ENV_SECTION)),
+            rules: owned(lines_under(text, |title| title == RULE_SECTION)),
+        }
+    }
+
+    /// Whether a line with this key is stated here, in either section.
+    /// Example: ({env: ["- 测试机：lab1"]}, "测试机") -> true; "账号" -> false.
+    pub fn states(&self, wanted: &str) -> bool {
+        self.env
+            .iter()
+            .chain(&self.rules)
+            .any(|line| key(line) == Some(wanted))
+    }
+
+    /// What holds for work under a chain of nodes given narrowest first (a step, its task, its
+    /// project, then the coordination nodes above): a line whose key a narrower node already
+    /// stated is dropped; lines without a key all stay.
+    /// Example: [{env: ["- 测试机：lab2"]}, {env: ["- 测试机：lab1", "- 账号：a"]}] -> {env:
+    /// ["- 测试机：lab2", "- 账号：a"]}.
+    pub fn effective<'a>(chain: impl IntoIterator<Item = &'a Standing>) -> Standing {
+        let mut out = Standing::default();
+        let mut seen: Vec<String> = Vec::new();
+        for node in chain {
+            // A node's own keys shadow wider nodes only, not its other lines.
+            let mut stated = Vec::new();
+            for (lines, into) in [(&node.env, &mut out.env), (&node.rules, &mut out.rules)] {
+                for line in lines {
+                    match key(line) {
+                        Some(found) if seen.iter().any(|old| old == found) => {}
+                        Some(found) => {
+                            stated.push(found.to_owned());
+                            into.push(line.clone());
+                        }
+                        None => into.push(line.clone()),
+                    }
+                }
+            }
+            seen.extend(stated);
+        }
+        out
+    }
 }
 
 /// Every non-blank line under a heading whose title `wanted` accepts; a section ends at the next
@@ -111,26 +166,27 @@ pub struct Placed {
     pub replaced: Option<String>,
 }
 
-/// Write `fact` as `- fact` into `section(fact)` of the node text `doc[..end]` (a task's
-/// introduction, a root file without its trailing References): the line with the same key is
-/// replaced, else it is appended to the section; a missing section is added at the end of that
-/// text. Example: ("# T\n\n引言\n\n## [ ]a1b2c3 x\n", 13, "测试机：lab-b") -> "# T\n\n引言\n\n##
-/// 测试环境\n- 测试机：lab-b\n\n## [ ]a1b2c3 x\n", replaced None; again with "测试机：lab-c" ->
-/// replaced Some("测试机：lab-b").
-pub fn place(doc: &str, end: usize, fact: &str) -> Placed {
+/// Write `fact` as `- fact` into `section(fact)` of the node text `doc[own]` (a step body
+/// without its `### References`, a task's introduction, a root file without its trailing
+/// References): the line with the same key is replaced, else it is appended to the section; a
+/// missing section is added at the end of that text under a `level` heading ("##", a step's
+/// "###"). Example: ("# T\n\n引言\n\n## [ ]a1b2c3 x\n", 0..13, "测试机：lab-b", "##") -> "# T\n\n
+/// 引言\n\n## 测试环境\n- 测试机：lab-b\n\n## [ ]a1b2c3 x\n", replaced None; again with
+/// "测试机：lab-c" -> replaced Some("测试机：lab-b").
+pub fn place(doc: &str, own: std::ops::Range<usize>, fact: &str, level: &str) -> Placed {
     let fact = fact.trim();
     let section = section(fact);
     let wanted = key(fact);
     let line = format!("- {fact}\n");
-    let region = &doc[..end];
+    let end = own.end;
     // (offset of the section's first body line, offset where the section ends)
     let mut found: Option<(usize, usize)> = None;
-    let mut offset = 0;
-    for text in region.split_inclusive('\n') {
+    let mut offset = own.start;
+    for text in doc[own].split_inclusive('\n') {
         let next = offset + text.len();
         match (heading(text.trim_end()), &mut found) {
-            (Some(title), None) if title == section => found = Some((next, region.len())),
-            (Some(_), Some((start, stop))) if *stop == region.len() && offset >= *start => {
+            (Some(title), None) if title == section => found = Some((next, end)),
+            (Some(_), Some((start, stop))) if *stop == end && offset >= *start => {
                 *stop = offset;
             }
             _ => {}
@@ -138,12 +194,12 @@ pub fn place(doc: &str, end: usize, fact: &str) -> Placed {
         offset = next;
     }
     let Some((start, stop)) = found else {
-        let head = region.trim_end();
+        let head = doc[..end].trim_end();
         let gap = if head.is_empty() { "" } else { "\n\n" };
         let rest = &doc[end..];
         let tail = if rest.is_empty() { "" } else { "\n" };
         return Placed {
-            text: format!("{head}{gap}## {section}\n{line}{tail}{rest}"),
+            text: format!("{head}{gap}{level} {section}\n{line}{tail}{rest}"),
             section,
             replaced: None,
         };
@@ -178,16 +234,16 @@ pub fn place(doc: &str, end: usize, fact: &str) -> Placed {
     }
 }
 
-/// The lines already in `fact`'s section of the node text `doc[..end]` that it does not
+/// The lines already in `fact`'s section of the node text `doc[own]` that it does not
 /// replace, list marker dropped: shown to the N when its fact kept them all, so a line meant to
-/// supersede one names its key. Example: ("…## 测试环境\n测试机：lab-a\n", end, "测试机改为
+/// supersede one names its key. Example: ("…## 测试环境\n测试机：lab-a\n", own, "测试机改为
 /// lab-b") -> ["测试机：lab-a"]; with "测试机：lab-b" -> [].
-pub fn kept(doc: &str, end: usize, fact: &str) -> Vec<String> {
+pub fn kept(doc: &str, own: std::ops::Range<usize>, fact: &str) -> Vec<String> {
     let section = section(fact.trim());
     let wanted = key(fact);
     let mut inside = false;
     let mut out = Vec::new();
-    for line in doc[..end].lines() {
+    for line in doc[own].lines() {
         if let Some(title) = heading(line) {
             inside = title == section;
             continue;

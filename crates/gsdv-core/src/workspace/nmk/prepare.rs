@@ -29,7 +29,8 @@ const PREPARE_NOTE: &str = "[NMK prepare] 用户没打开这个会话：处理�
 /// it is not one. A fact names its scope and is its own feed line; a scaffold carries the
 /// coordination node as written until the job resolves it.
 /// Example: SpecEdit { node: "ffffff", old, new, why } -> Ok(("ffffff", Replace { old, new },
-/// why)); Fact { text: "测试机：lab-b", scope: None } -> Ok(("task", Fact { line }, Some(text))).
+/// why)); Fact { text: "测试机：lab-b", scope: None } -> Ok(("", Fact { line }, Some(text)))
+/// ("" names the N's own node).
 pub(super) fn spec_command(
     command: Command,
 ) -> Result<(String, crate::nmk_spec::Edit, Option<String>), Command> {
@@ -53,6 +54,7 @@ pub(super) fn spec_command(
                 title,
                 body,
                 see,
+                cite: String::new(),
                 name: String::new(),
                 intent: None,
             },
@@ -67,7 +69,7 @@ pub(super) fn spec_command(
         } => (task, Edit::AddStep { title, body }, why),
         Command::SpecDrop { node, why } => (node, Edit::Drop, why),
         Command::Fact { text, scope } => (
-            scope.unwrap_or_else(|| "task".to_owned()),
+            scope.unwrap_or_default(),
             Edit::Fact { line: text.clone() },
             Some(text),
         ),
