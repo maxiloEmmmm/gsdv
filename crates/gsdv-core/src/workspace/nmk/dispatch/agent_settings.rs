@@ -60,8 +60,10 @@ impl WorkspaceRuntime {
                     self.stop_nmk_node(index, id);
                 }
                 // A K that gave its tree up gets back in line for one; it starts once the tree
-                // is rebuilt (O-47).
-                if action == Start && self.nmk_reclaim_worktree(index, id) {
+                // is rebuilt (O-47). The stall line's [重启] is such a start too.
+                if matches!(action, Start | Restart { resume: true })
+                    && self.nmk_reclaim_worktree(index, id)
+                {
                     return Ok(());
                 }
                 self.launch_nmk_node(index, id, !matches!(action, Restart { resume: false }))?;

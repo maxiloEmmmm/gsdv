@@ -95,26 +95,55 @@ impl WorkspaceRuntime {
                     None
                 }
             } else {
-                // Down on purpose or for a reason that ends by itself: not a stall.
+                // Down by the user's Stop or for a reason that ends by itself: not a stall.
                 let waits = state.agent_config(id).stopped
-                    || state.workers.get(id).is_some_and(|k| k.parked)
                     || view.awaiting_tree(id)
                     || !view.git_ready
                     || state.environment_pause.is_some()
                     || paused;
-                // An M takes its mail once started (mail starts it); a K only with its tree.
-                let needed = match NmkRole::of(id) {
+                match NmkRole::of(id) {
+                    _ if waits => None,
                     Some(NmkRole::K) => {
-                        state.worktrees.contains_key(id)
-                            && (mails.contains_key(id)
-                                || state
-                                    .active_assignment(id)
-                                    .and_then(|change| state.changes.get(change))
-                                    .is_some_and(|change| !change.worker_waits(id)))
+                        let parked = state.workers.get(id).is_some_and(|k| k.parked);
+                        // Its active change waits on nobody but this K: no hold, no gate, no
+                        // question to M.
+                        let open = state
+                            .active_assignment(id)
+                            .and_then(|change| Some((change, state.changes.get(change)?)))
+                            .is_some_and(|(change_id, change)| {
+                                !change.worker_waits(id)
+                                    && !state.manager_questions.values().any(|question| {
+                                        question.worker == *id
+                                            && question.change_id == change_id
+                                            && question.answer.is_none()
+                                    })
+                            });
+                        let mail = mails.contains_key(id);
+                        if state.worktrees.contains_key(id) && !parked {
+                            // Its process is gone while work or mail waits for it.
+                            (mail || open).then(|| StallCause::NotRunning(status(id)))
+                        } else {
+                            // Without a tree (or parked) nothing starts it: its open change, or
+                            // mail a held K would not wait for, waits for nobody.
+                            let mail =
+                                mail && !crate::nmk_scheduler::worker_held(state, id.as_str());
+                            (mail || open).then(|| {
+                                StallCause::Unattended(
+                                    if parked {
+                                        "parked"
+                                    } else {
+                                        "gave up its worktree; nothing brings it back"
+                                    }
+                                    .to_owned(),
+                                )
+                            })
+                        }
                     }
-                    _ => mails.contains_key(id),
-                };
-                (!waits && needed).then(|| StallCause::NotRunning(status(id)))
+                    // An M takes its mail once started (mail starts it).
+                    _ => mails
+                        .contains_key(id)
+                        .then(|| StallCause::NotRunning(status(id))),
+                }
             };
             if let Some(cause) = cause {
                 halted.push((id.clone(), label(id), cause));
