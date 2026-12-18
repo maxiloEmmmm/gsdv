@@ -47,6 +47,8 @@ fn feed_row_opens_its_committer_and_marks_only_changed_characters() {
     let nmk = json!({
         "enabled": true,
         "managers": {"m1": "M1"},
+        // gsdv holds the target branch: no `目标分支：` line migrates into a second feed row.
+        "branches": {"repos": {"": "main"}},
         "decisions": {
             "d1": {"source_n": import, "manager": "", "change_id": "", "kind": "user",
                    "question": "导入要跳过表头吗？", "options": ["跳过", "保留"],
@@ -216,7 +218,7 @@ fn write_fixture(workspace: &Path) -> String {
     };
     write(
         &workspace.join("gsdv-spec/r001.root.md"),
-        "# Requirements\n\n目标分支：main\n",
+        "# Requirements\n",
     );
     write(
         &workspace.join("gsdv-spec/ps/p001.data/root.md"),
