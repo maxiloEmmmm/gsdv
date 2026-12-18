@@ -341,7 +341,8 @@ struct Checkout {
 
 impl Checkout {
     /// Wait for a free slot (one FIFO pool for the process) and check the candidate out in that
-    /// slot's directory of the repository, so each repository keeps its build caches.
+    /// slot's directory of the repository; its ignored files are the shared checkout's build
+    /// state, cloned copy-on-write ([`crate::nmk_seed`]).
     /// Example: three parallel runs of svc use runs/svc-…/r1, r2 and r3.
     async fn take(repo: &Path, repo_key: &str, candidate: &str, base: &Path) -> Result<Self> {
         let slot = nmk_run_slots::take().await;
@@ -360,6 +361,8 @@ impl Checkout {
             )
             .await?;
         }
+        // Cleaned or new: either way it starts from the shared checkout's build state.
+        crate::nmk_seed::seed(repo, &tree).await;
         Ok(Self { _slot: slot, tree })
     }
 }
