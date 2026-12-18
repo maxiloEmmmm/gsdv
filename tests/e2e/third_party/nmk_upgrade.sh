@@ -278,7 +278,7 @@ begin
   fail("changes #{changes}") unless changes == %w[c1 c2 c3]
   m1 = identity('m1')
   changes.each_with_index do |change, i|
-    k = cli(m1, 'dispatch', change, "Build #{change}", '--plan', '0', '--new').fetch('worker_id')
+    k = cli(m1, 'dispatch', change, "Build #{change}", '--plan', '0').fetch('worker_id')
     fail("dispatch #{change} -> #{k}") unless k == "k#{i + 1}"
     received(k, "assignment #{change} plan 0")
     until_true("#{k} tree") { registry.dig('worktrees', k, 'path') }

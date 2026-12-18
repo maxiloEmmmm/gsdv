@@ -215,9 +215,9 @@ begin
          'GSDV_NMK_CONNECT_TIMEOUT_SECS=6', 'GSDV_NMK_PROVIDER_RETRY_SECS=1']
   launch(env)
   m1 = identity('m1')
-  # Plan 0 of every change goes to one K (k1 works c1, c2..c4 queue behind it).
-  k = cli(m1, 'dispatch', 'c1', 'Alpha work', '--plan', '0', '--new').fetch('worker_id')
-  %w[c2 c3 c4].each { |c| cli(m1, 'dispatch', c, "#{c} work", '--plan', '0', '--to', k) }
+  # Plan 0 of every change goes to a K gsdv picks (k1 for c1, new Ks for the rest).
+  k = cli(m1, 'dispatch', 'c1', 'Alpha work', '--plan', '0').fetch('worker_id')
+  %w[c2 c3 c4].each { |c| cli(m1, 'dispatch', c, "#{c} work", '--plan', '0') }
 
   # 1 progress: four amends reach m1 as digests before it starts a turn; then four turns, each
   # redispatching one change on its new plan.
@@ -230,7 +230,7 @@ begin
   sleep 1
   from = journal.size
   outcomes = %w[c1 c2 c3 c4].map do |c|
-    ran = turn('m1', ['dispatch', c, "#{c} plan 1：按新约定接着做", '--plan', '1', '--to', k])
+    ran = turn('m1', ['dispatch', c, "#{c} plan 1：按新约定接着做", '--plan', '1'])
     ran ? ran['status'] : 'no outcome (turn cut off)'
   end
   sleep 1.5

@@ -506,7 +506,7 @@ begin
   doc = task_doc.delete_prefix(@workspace + '/')
   puts "PASS load: the spec edit committed #{commit[0, 8]} while a load was held; its reply came only once a load had it"
   # Plan 1 opened by the amend works from the spec that commit wrote.  # Plan 1 opened by the amend works from the spec that commit wrote.
-  cli(m1, 'dispatch', 'c4', 'Foxtrot 的工作', '--plan', '1', '--new')
+  cli(m1, 'dispatch', 'c4', 'Foxtrot 的工作', '--plan', '1')
   snapshot = cli(m1, 'show', 'c4').fetch('spec')
   abort "FAIL plan 1 snapshot #{snapshot}" unless snapshot['plan'] == 1 && snapshot['commit'] == commit && git(@workspace, 'show', "#{snapshot['commit']}:#{doc}").include?('Foxtrot 的行为（第二版）。')
   puts "PASS load: plan 1's spec snapshot is #{commit[0, 8]}, holding the new spec"

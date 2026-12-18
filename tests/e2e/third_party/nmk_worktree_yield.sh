@@ -8,9 +8,10 @@
 #     a new k3: k1, idle longest, yields (journal worktree_yield, cause idle, for k3), its work is
 #     the `wip (gsdv)` commit on its branch, it is neither parked nor stopped and the ledger marks
 #     what it gave up; k3 gets the slot and its assignment.
-# r2  k2 starts a turn that lasts the rest of the scene and k3 a long turn: c4 goes to a new k4,
-#     which queues; neither busy K gives its tree up; once k3's turn is over and it idled, k3
-#     yields to k4, k2 (still in its turn) keeps its tree. (Deleted: a K holding a project lease,
+# r2  k2 starts a turn that lasts the rest of the scene and k3 a long turn: c4's dispatch waits
+#     for a K (no free K, no tree: journal dispatch_queued); neither busy K gives its tree up; once
+#     k3's turn is over and it idled, gsdv starts a new k4 for c4 and k3 yields to it, k2 (still in
+#     its turn) keeps its tree. (Deleted: a K holding a project lease,
 #     a live `make lease-hold` child, keeping its tree although it idled longer, with journal
 #     lease_holders. gsdv no longer scans for lease holders; k2's long turn only keeps it out of
 #     the later choices, as its lease did.)
@@ -41,7 +42,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 EXPECT = {
   r1: {yielded: 'k1', change: 'c1', for: 'k3', cause: 'idle', queued: false, k3_in_tree: true,
        k1_tree_gone: true, wip: true, parked: false, stopped: false, mark: {'change' => 'c1', 'cause' => 'idle'}},
-  r2: {k4_queued: true, yields_while_busy: [], yielded: 'k3', for: 'k4', k2_tree: true, k4_in_tree: true},
+  r2: {c4_waited: true, yields_while_busy: [], yielded: 'k3', for: 'k4', k2_tree: true, k4_in_tree: true},
   r3: {requeued: true, yielded_for_k1: 'k4', k1_in_tree: true, wip_kept: true, tell: true, note: true,
        note_branch: true, mark: nil},
   r4: {yielded: 'k1', for: 'k3', cause: 'idle', wip: true, still_stopped: true, started_queued: true,
@@ -286,7 +287,7 @@ begin
 
   # r1. k1 and k2 idle with open, unheld work fill both slots; c3's K needs one.
   %w[c1 c2].each_with_index do |change, i|
-    k = cli(m1, 'dispatch', change, "Build #{change}", '--plan', '0', '--new').fetch('worker_id')
+    k = cli(m1, 'dispatch', change, "Build #{change}", '--plan', '0').fetch('worker_id')
     fail("dispatch #{change} -> #{k}") unless k == "k#{i + 1}"
     received(k, "assignment #{change} plan 0")
     File.write(File.join(until_true("#{k} tree") { registry.dig('worktrees', k, 'path') }, "#{k}-wip.txt"), "#{k} half done\n")
@@ -295,7 +296,7 @@ begin
   end
   sleep 2.5
   rows = journal.size
-  fail('dispatch of c3') unless cli(m1, 'dispatch', 'c3', 'Build c3', '--plan', '0', '--new').fetch('worker_id') == 'k3'
+  fail('dispatch of c3') unless cli(m1, 'dispatch', 'c3', 'Build c3', '--plan', '0').fetch('worker_id') == 'k3'
   yielded = within(15) { since(rows, 'worktree_yield').first }
   k3_tree = within(15) { registry.dig('worktrees', 'k3', 'path') }
   k3_started = k3_tree && within(15) { digests('k3').any? { |d| d.include?('assignment c3 plan 0') } }
@@ -322,14 +323,15 @@ begin
   publish_trigger(prefix('k3') + '.busy', '8')
   %w[k2 k3].each { |k| until_true("#{k} did not start its long turn") { since(rows, 'busy').any? { |row| row['agent'] == k } } }
   sleep 2.5
-  fail('dispatch of c4') unless cli(m1, 'dispatch', 'c4', 'Build c4', '--plan', '0', '--new').fetch('worker_id') == 'k4'
-  queued = until_true('k4 did not queue') { since(rows, 'worktree_queued').find { |row| row['agent'] == 'k4' } }
+  reply4 = cli(m1, 'dispatch', 'c4', 'Build c4', '--plan', '0')
+  fail("dispatch of c4: #{reply4}") unless reply4['queued'] && reply4['worker_id'].nil?
+  queued = until_true('c4 did not wait for a K') { since(rows, 'dispatch_queued').find { |row| row['change'] == 'c4' } }
   sleep 3
   while_busy = since(rows, 'worktree_yield').map { |row| row['agent'] }
   until_true('k3 long turn did not end', 20) { File.exist?(prefix('k3') + '.busy-done') }
   yielded = within(20) { since(rows, 'worktree_yield').first }
   k4_in = within(20) { registry.dig('worktrees', 'k4') && digests('k4').any? { |d| d.include?('assignment c4 plan 0') } }
-  judge(:r2, {k4_queued: !queued.nil?, yields_while_busy: while_busy,
+  judge(:r2, {c4_waited: !queued.nil?, yields_while_busy: while_busy,
               yielded: yielded&.dig('agent'), for: yielded&.dig('for'), k2_tree: !registry.dig('worktrees', 'k2').nil?,
               k4_in_tree: !!(k4_in && in_tree?('k4'))},
         ["queued row: #{queued.to_json}", "yield row: #{yielded.to_json}", "trees: #{registry['worktrees'].to_h.keys}"])

@@ -99,7 +99,7 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
       text = File.read(peer_file('k1', '.messages')) rescue ''
       text.include?('[NMK recovery for k1]') || text.include?('assignment c1 plan 0')
     end
-    rejected(worker, 'c1 belongs to m1', 'dispatch', 'c1', 'Unauthorized', '--plan', '0', '--label', 'x')
+    rejected(worker, 'c1 belongs to m1', 'dispatch', 'c1', 'Unauthorized', '--plan', '0')
     question = cli(worker, 'ask', 'c1', 'Which fixture should verify the rollback?', '--plan', '0').fetch('question_id')
     retry_reply = cli(worker, 'ask', 'c1', 'Which fixture should verify the rollback?', '--plan', '0')
     raise 'retry duplicated an execution question' unless retry_reply.fetch('duplicate') && retry_reply.fetch('question_id') == question
@@ -203,7 +203,7 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     wait_for('execution resumes only after confirmation') do
       !JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk')['environment_pause']
     end
-    cli(manager, 'dispatch', 'c1', 'Recovered work', '--plan', '0', '--to', 'k1')
+    cli(manager, 'dispatch', 'c1', 'Recovered work', '--plan', '0')
     worker = wait_for('worker restarted for the recovered assignment') do
       current = identity('k1')
       current if current.fetch('GSDV_NMK_TOKEN') != worker.fetch('GSDV_NMK_TOKEN')
@@ -228,17 +228,17 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
         !TmuxCapture.capture(socket, 'fault:0.0').include?('K1 Worker')
     end
     rejected(manager, 'parked', 'tell', 'k1', 'Stay parked')
-    cli(manager, 'dispatch', 'c2', 'Verify settings reload', '--plan', '0', '--to', 'k1', '--label', 'Verify reload')
+    cli(manager, 'dispatch', 'c2', 'Verify settings reload', '--plan', '0')
     worker = wait_for('same worker registered its resumed conversation') do
       current = identity('k1')
       current if current.fetch('GSDV_NMK_TOKEN') != worker.fetch('GSDV_NMK_TOKEN')
     end
     session = JSON.parse(File.readlines(peer_file('k1', '.sessions')).last)
     raise 'reused worker lost its conversation' unless session.fetch('thread') == prior_session && session.fetch('resumed')
-    wait_for('new name is shown and the old result is preserved') do
+    wait_for('gsdv reused the parked K and the old result is preserved') do
       state = JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk')
       !state.dig('workers', 'k1', 'parked') && state.dig('changes', 'c1', 'results', 'k1') == 'Native save path verified' &&
-        TmuxCapture.capture(socket, 'fault:0.0').include?('K1 Verify reload')
+        TmuxCapture.capture(socket, 'fault:0.0').include?('K1 Worker')
     end
     # A provider that keeps refusing the same digest trips the breaker instead of retrying forever.
     File.write(File.join(@peers, 'reject-queue'), '')

@@ -415,7 +415,7 @@ begin
   restart
   m1 = identity('m1')
   workers = {}
-  %w[c1 c2 c3].each { |c| workers[c] = cli(m1, 'dispatch', c, "实现 #{c}", '--plan', '0', '--new').fetch('worker_id') }
+  %w[c1 c2 c3].each { |c| workers[c] = cli(m1, 'dispatch', c, "实现 #{c}", '--plan', '0').fetch('worker_id') }
   workers.each { |change, worker| received(worker, "assignment #{change} plan 0") }
   k = workers.transform_values { |id| identity(id) }
   ke = workers['c3']
@@ -458,12 +458,12 @@ begin
   d1 = cli(pack, 'ask-user', '合包要不要带调试符号？', '--option', '带', '--option', '不带', '--recommend', '带').fetch('decision_id')
   d2 = cli(pack, 'ask-user', '合包放哪个目录？').fetch('decision_id')
   # c6、c7 各派一个 K（最多 3 个 worktree：被挡且空闲的 K 让出）。
-  workers['c6'] = cli(m1, 'dispatch', 'c6', '实现 c6', '--plan', '0', '--new').fetch('worker_id')
+  workers['c6'] = cli(m1, 'dispatch', 'c6', '实现 c6', '--plan', '0').fetch('worker_id')
   received(workers['c6'], 'assignment c6 plan 0')
   turn(workers['c6'], %w[progress c6 配置骨架已完成 --plan 0])
   cli(m1, 'block', 'c6', '合包配置等组件乙与 d1', '--worker', workers['c6'], '--wait', 'c2', '--wait', d1)
   sleep 1.5
-  workers['c7'] = cli(m1, 'dispatch', 'c7', '实现 c7', '--plan', '0', '--new').fetch('worker_id')
+  workers['c7'] = cli(m1, 'dispatch', 'c7', '实现 c7', '--plan', '0').fetch('worker_id')
   received(workers['c7'], 'assignment c7 plan 0')
   kd = identity(workers['c7'])
   depends = [%w[c1], %w[c2], %w[c1]].map { |(fix)| cli(kd, 'depend', fix, '--change', 'c7', '--plan', '0') }
@@ -531,7 +531,7 @@ begin
 
   # r12. c1 合入后，M 把 c5 派给空出来的 K，再挡住它（只有用户能做的事）：一条 kind user 的问题转给合包 N，K 等它；合包 N 答复后 K 放行。
   # c1 已合入，它的 K 空出来接 c5。
-  workers['c5'] = cli(m1, 'dispatch', 'c5', '实现 c5', '--plan', '0', '--to', workers['c1']).fetch('worker_id')
+  workers['c5'] = cli(m1, 'dispatch', 'c5', '实现 c5', '--plan', '0').fetch('worker_id')
   received(workers['c5'], 'assignment c5 plan 0')
   turn(workers['c5'], %w[progress c5 打包脚本已完成，等设备 --plan 0])
   count_before = reply_count('合包').to_i
