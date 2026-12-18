@@ -390,7 +390,8 @@ pub struct NmkChange {
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub verify_failures: VecDeque<String>,
     /// Held actions of this change, each with its reason, e.g. its landing (generic blocks).
-    /// Items of actions that no longer exist are dropped on load.
+    /// Items of actions that no longer exist are dropped on load (a held Suite item always came
+    /// with its run, which `legacy_suite` keeps until gsdv gave it its next step).
     #[serde(
         default,
         deserialize_with = "crate::nmk_block::known_blocks",
@@ -401,6 +402,11 @@ pub struct NmkChange {
     /// record of it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<crate::nmk_verify::NmkVerifyRun>,
+    /// An older ledger's Suite run (`suite`, gate or landing) still in flight or held when it
+    /// was written; the Suite no longer exists. Kept as read until the git start turns it into
+    /// its next step ([`crate::nmk_legacy_suite::take`]), e.g. k9's gate of c8 plan 4.
+    #[serde(rename = "suite", default, skip_serializing_if = "Option::is_none")]
+    pub legacy_suite: Option<crate::nmk_legacy_suite::LegacySuiteRun>,
     /// Ordered acceptance rounds. Older changes start with no submission.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviews: Vec<NmkReview>,
@@ -2198,6 +2204,7 @@ impl NmkState {
                 verify_failures: Default::default(),
                 blocks: Vec::new(),
                 verify: None,
+                legacy_suite: None,
                 reviews: Vec::new(),
                 node: None,
                 merges: Default::default(),

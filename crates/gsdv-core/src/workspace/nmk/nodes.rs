@@ -89,8 +89,13 @@ pub struct WorkspaceNodes {
     /// When each running node last became idle (launch or turn end), for parking and for giving
     /// up worktrees; written only by the node lifecycle (launch, stop, turn edges).
     pub(super) idle_since: BTreeMap<String, Instant>,
-    /// Workers whose worktree is being prepared; they start once it is ready.
+    /// Workers whose worktree is being prepared or checked; they start once it is ready.
     pub(super) worktree_pending: BTreeSet<String>,
+    /// Workers whose ledger worktree entry passed [`crate::nmk_worktree::check`] in this
+    /// process (or was built here), e.g. {"k2"}; a K starts only in such a tree. Written only by
+    /// the worktree module: set by a passed check or an installed tree, cleared when the tree
+    /// goes or a delivery to the K fails.
+    pub(super) trees_checked: BTreeSet<String>,
     /// Workers waiting for a free worktree slot (`GSDV_NMK_MAX_WORKTREES`), oldest first.
     pub(super) worktree_queue: VecDeque<String>,
     /// Lanes whose job (landing, check-off, trial rebuild) runs in the background (G8: one
@@ -1116,6 +1121,17 @@ impl WorkspaceRuntime {
             return Err(format!(
                 "Stopped by the repeat breaker: {reason}. Use Restart to clear it."
             ));
+        }
+        // A K runs only in a tree whose ledger entry passed its check in this process; the
+        // check starts it once it passed (or gets it a fresh tree).
+        if NmkRole::of(id) == Some(NmkRole::K)
+            && !ws.nmk.agent_config(id).stopped
+            && self
+                .nmk_view(&ws.path)
+                .is_none_or(|view| !view.trees_checked.contains(id) && !view.awaiting_tree(id))
+        {
+            self.nmk_check_tree(index, id);
+            return Err("Waiting for its private worktree".into());
         }
         let path = ws.path.clone();
         let kind = ws

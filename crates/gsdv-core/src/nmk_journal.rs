@@ -19,6 +19,9 @@ pub enum NmkEvent {
     DocChangeRead,
     /// Drafts of an older ledger were dropped and their N told once, e.g. {"agent":"n-a","drafts":2}.
     DraftsDropped,
+    /// An older ledger's Suite run was taken off the ledger with its next step, e.g.
+    /// {"change":"c8","agent":"k9","plan":4,"purpose":"gate","next":"redeliver"}.
+    SuiteDropped,
     /// A plain agent's `ok` check: the provider's user message after the user's Enter.
     SpecOk,
     /// One N turn completed a shared checkout audit.
@@ -52,6 +55,10 @@ pub enum NmkEvent {
     /// Preparing a K worktree failed, or (with "kept": true) its removal kept the folder because
     /// the wip commit failed.
     WorktreeFailed,
+    /// A ledger worktree entry failed its check and was dropped (its slot freed), e.g.
+    /// {"agent":"k3","path":"/…/worktrees/k3","change":"c3","reason":"…No such file…",
+    /// "missing":true,"breaker_cleared":true}.
+    WorktreeGone,
     /// A K with open work gave its worktree to a K that needed a slot while it was held or idle
     /// (O-47), e.g. {"agent":"k1","change":"c21","waits":"c20","for":"k4","cause":"held",
     /// "idle_ms":91000}.
@@ -191,6 +198,7 @@ impl NmkEvent {
             Self::AutoAccept => "auto_accept",
             Self::DocChangeRead => "doc_change_read",
             Self::DraftsDropped => "drafts_dropped",
+            Self::SuiteDropped => "suite_dropped",
             Self::SpecOk => "spec_ok",
             Self::Audit => "audit",
             Self::Mail => "mail",
@@ -209,6 +217,7 @@ impl NmkEvent {
             Self::WorktreeQueued => "worktree_queued",
             Self::WorktreeRemoved => "worktree_removed",
             Self::WorktreeFailed => "worktree_failed",
+            Self::WorktreeGone => "worktree_gone",
             Self::WorktreeYield => "worktree_yield",
             Self::Merge => "merge",
             Self::Integration => "integration",

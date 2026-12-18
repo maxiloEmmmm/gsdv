@@ -1,7 +1,9 @@
 //! Stalls: open work that nothing will move. One rule, decided here: an agent gsdv does not run
 //! (the repeat breaker stopped it, its process is gone or never connected), or whose provider
 //! failed its last [`PROVIDER_STALL`] turns while gsdv backs off, while mail or open changes
-//! wait on it is a stall at once; with no such cause, open work while nothing at all moves
+//! wait on it is a stall at once; so is an open change whose K is not running, has no mail
+//! queued and waits on nothing (nobody is working on it, however it got there: a tree given up,
+//! a park, an older ledger's mechanism); with no such cause, open work while nothing at all moves
 //! (no busy agent, no deliverable mail, no job or timer, nothing waiting for the user or an
 //! N) is a stall once it has lasted [`QUIET_MS`]. The runtime gathers [`StallFacts`]; the
 //! result lives in `NmkState::stalls` (its writer is the runtime's stall check) and the
@@ -24,6 +26,10 @@ pub enum StallCause {
     /// The agent's process is not running (exited, failed to start or never connected) and
     /// nothing starts it, with what gsdv last saw, e.g. "exited with status 1".
     NotRunning(String),
+    /// A K holds an open change but is not running, has no mail queued and waits on nothing,
+    /// and nothing will start it: nobody is working on the change. With why it is down, e.g.
+    /// "gave up its worktree" or "parked".
+    Unattended(String),
     /// No known cause: nothing has moved for at least [`QUIET_MS`].
     NothingMoving,
     /// gsdv's deploys to a test machine keep failing while Ks wait for it, with the last error,
@@ -196,6 +202,11 @@ impl NmkStall {
             StallCause::NotRunning(_) => {
                 with("{label} is not running", "{label}", self.label.clone())
             }
+            StallCause::Unattended(_) => with(
+                "{label}: nobody is working on its change",
+                "{label}",
+                self.label.clone(),
+            ),
             StallCause::Deploy(_) => with(
                 "{label} deploy keeps failing",
                 "{label}",
@@ -255,6 +266,7 @@ impl NmkStall {
         match &self.cause {
             StallCause::Breaker(detail)
             | StallCause::NotRunning(detail)
+            | StallCause::Unattended(detail)
             | StallCause::Deploy(detail)
             | StallCause::Unready(detail)
             | StallCause::Provider(detail) => {

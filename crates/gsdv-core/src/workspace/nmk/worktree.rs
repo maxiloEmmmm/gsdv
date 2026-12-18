@@ -10,6 +10,7 @@ use crate::nmk_branch::Switch;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{LaneKey, NmkWorktree};
+use crate::nmk_worktree::TreeProblem;
 use crate::{nmk_branch, nmk_journal, nmk_procs, nmk_scheduler, nmk_target, nmk_worktree};
 use serde_json::json;
 
@@ -70,7 +71,12 @@ impl WorkspaceRuntime {
                 return false;
             }
             if tree.change.as_deref() == Some(change.as_str()) && tree.plan == Some(plan) {
-                return false;
+                // The ledger names the right tree; it is used only once it passed the check.
+                if view.trees_checked.contains(worker) {
+                    return false;
+                }
+                self.nmk_check_tree(index, worker);
+                return true;
             }
         } else if waiting || self.nmk_worktree_slots_used(index) >= nmk_worktree::max_worktrees() {
             // While anyone waits the queue is the one way to a slot: first come, first served.
@@ -422,6 +428,12 @@ impl WorkspaceRuntime {
                     .get(worker)
                     .is_none_or(|old| old.cwd != tree.cwd || old.repo != tree.repo);
                 state.worktrees.insert(worker.to_owned(), tree);
+                // Built just now on its branch: as good as a passed check.
+                self.slots[index]
+                    .nmk
+                    .get_or_insert_default()
+                    .trees_checked
+                    .insert(worker.to_owned());
                 self.mark_workspace_store_dirty();
                 if moved && self.nmk_host_running(index, worker) {
                     // The process cwd is fixed at launch; resume the same session in the new tree.
@@ -510,6 +522,11 @@ impl WorkspaceRuntime {
         if removed.is_some() {
             self.mark_workspace_store_dirty();
         }
+        self.slots[index]
+            .nmk
+            .get_or_insert_default()
+            .trees_checked
+            .remove(worker);
         let repo = removed
             .as_ref()
             .map(|tree| self.nmk_repo_path(index, &tree.repo));
@@ -533,6 +550,62 @@ impl WorkspaceRuntime {
                 let _ = tokio::fs::remove_dir_all(nmk_worktree::tmp_dir(&dir, &worker)).await;
             }
         });
+    }
+
+    /// Drop a ledger tree entry that failed [`nmk_worktree::check`]: its slot is free, a K still
+    /// running there is stopped, the folder (if any) stays for the next switch to reuse or
+    /// rebuild, a breaker trip the missing folder caused is cleared, and a K with open work is
+    /// told and put back in line for a fresh tree from its branch, the normal way.
+    /// Example: k3's folder deleted by hand -> journal `worktree_gone`, k3's "delivery failed 3
+    /// times: … No such file or directory" trip cleared, k3 told and queued for a tree on nmk/c3.
+    pub(super) fn nmk_forget_worktree(
+        &mut self,
+        index: usize,
+        worker: &str,
+        problem: &TreeProblem,
+    ) {
+        let path = self.slots[index].data.path.clone();
+        if self.nmk_host_running(index, worker) {
+            self.stop_nmk_node(index, worker);
+            self.nmk_reap(index, Some(worker));
+        }
+        let Some(tree) = self.slots[index].data.nmk.worktrees.remove(worker) else {
+            return;
+        };
+        self.mark_workspace_store_dirty();
+        let view = self.slots[index].nmk.get_or_insert_default();
+        view.trees_checked.remove(worker);
+        // Deliveries failed because of the folder, not the K: they no longer count.
+        if let Some(mailbox) = view.mailboxes.get_mut(worker) {
+            mailbox.failures = 0;
+        }
+        let missing = matches!(problem, TreeProblem::Missing(_));
+        let cleared = missing && self.nmk_clear_missing_dir_trip(index, worker);
+        nmk_journal::record(
+            &path,
+            NmkEvent::WorktreeGone,
+            json!({"agent": worker, "path": tree.path, "change": tree.change,
+                "reason": problem.reason(), "missing": missing, "breaker_cleared": cleared}),
+        );
+        let state = &self.slots[index].data.nmk;
+        if let Some(change_id) = state.active_assignment(worker).map(str::to_owned) {
+            let change = &state.changes[&change_id];
+            let plan = change.plan_round();
+            let branch = change.branches.get(worker).cloned().unwrap_or_default();
+            let note = format!(
+                "Your worktree {} is gone ({}). gsdv builds you a fresh one from your branch `{branch}`: your commits (and any `wip (gsdv)` commit) are on it; files never committed in the old folder are lost.",
+                tree.path.display(),
+                problem.reason()
+            );
+            // Each loss is news, even in the same words as an earlier one.
+            let entry = MailEntry {
+                dedupe: false,
+                ..MailEntry::new(Some((&change_id, plan)), note)
+            };
+            self.nmk_notify(index, worker, None, entry);
+            self.nmk_reclaim_worktree(index, worker);
+        }
+        self.nmk_drain_worktree_queue(index);
     }
 
     /// Stop every process an agent (or, with `None`, the whole workspace) started, including
