@@ -1370,20 +1370,6 @@ impl WorkspaceRuntime {
         if config.kind != kind {
             config.coder_args.clear();
         }
-        // An NMK agent waits by ending its turn: gsdv delivers its next mail at the turn end.
-        // Codex's in-turn waits (sub-agent `wait_agent`, `sleep`, up to hours) would hold that
-        // mail; one replay lost 150 agent-minutes in them, so NMK Codex sessions go without.
-        if kind == AgentKind::Codex {
-            config.coder_args.extend(
-                [
-                    "-c",
-                    "agents.enabled=false",
-                    "-c",
-                    "features.sleep_tool=false",
-                ]
-                .map(String::from),
-            );
-        }
         let network = self.network_settings.clone();
         let launch_id = id.clone();
         let launch_path = path.clone();
