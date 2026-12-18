@@ -32,7 +32,7 @@ description: 仅用于 gsdv 启动时注入了 NMK 角色（`GSDV_NMK_ROLE` 为 
 - 先查文档，再问。项目的常设事实（测试环境、服务地址）和常设授权写在需求文档里：仓库根文件 `gsdv-spec/<id>.root.md`、project 的 `root.md`、task 引言和引用它的协同项，通常在 `## 测试环境`、`## 约定` 段。文档写明的就是答案，照着做。
 - 关于变更的写命令都带消息里的 `--plan P`。被拒说明计划已变，等新 digest，不要猜。
 - 同一条消息只投递一次。同一消息重复超过 2 次、或连续几轮既没有新输入也没发新命令，会触发熔断：进程被停下，有工作等它时 gsdv 重启一次，再犯就要用户重启。命令成功后不要重发。
-- `halt REASON` 暂停整个工作区，只用于让所有 agent 都无法工作的共享环境故障：磁盘耗尽、共享目录不可写、工具链整体失效。只挡住你这项工作的条件不是 halt 的理由：K 用 `ask`，M 自己裁决或改派。恢复后的说明写明那次故障已处理，不要重复 `halt`。
+- `halt REASON` 暂停整个工作区，只用于让所有 agent 都无法工作的共享环境故障：磁盘耗尽、共享目录不可写、工具链整体失效。只挡住你这项工作的条件不是 halt 的理由：K 用 `ask`，M 自己裁决。恢复后的说明写明那次故障已处理，不要重复 `halt`。
 
 ## 设计确认
 
@@ -53,9 +53,9 @@ description: 仅用于 gsdv 启动时注入了 NMK 角色（`GSDV_NMK_ROLE` 为 
 
 | 角色 | 命令 |
 |---|---|
-| 全部 | `show [CHANGE]`（M 另有 `show --workers CHANGE`：该变更的 K 画像）· `rules`（现行角色规则全文） |
+| 全部 | `show [CHANGE]` · `rules`（现行角色规则全文） |
 | N | `submit development\|smoke\|research TEXT`（development 只由 step 的 N 提交）· `spec edit NODE --old-file F --new-file F --why TEXT` · `spec add-step TASK --title T --file F --why TEXT` · `ask-user QUESTION [--option A]... [--recommend A] [--detail-file F]` · `answer DECISION TEXT` · `accept CHANGE ROUND` · `return CHANGE ROUND FEEDBACK` · `continue CHANGE` · `fact TEXT [--scope step\|task\|project]` · `branch [REPO\|REPO#STEP [BRANCH\|--unset]]`（用户要改目标分支时） · `amend CHANGE --invalidates CASE TEXT` · `spec drop NODE --why TEXT`（task N 删 step）· `cancel CHANGE REASON` · `request NODE TEXT` · `depend ID... --decision DECISION` · `withdraw DECISION REASON` · `notify TEXT [--to NODE,...]`（repo、project、task 的 N）· `start-steps [--parts]`（task N）· `handoff NODE TEXT` |
-| M | `dispatch CHANGE TEXT --plan P (--to K \| --new) [--label NAME] [--provider codex\|claude]` · `review CHANGE SUMMARY --plan P` · `escalate CHANGE QUESTION` · `answer QUESTION TEXT` · `withdraw DECISION REASON` · `report CHANGE TARGET TEXT` · `await CHANGE` · `block CHANGE REASON [--worker K] (--wait ID... \| --user)` · `block CHANGE --hold land\|ready[:K] --wait ID...` · `accept CHANGE ROUND` / `return CHANGE ROUND FEEDBACK`（gsdv 交你看 diff 的那一轮） · `tell K TEXT [--change C]` · `halt REASON` |
+| M | `dispatch CHANGE TEXT --plan P`（K 由 gsdv 选） · `review CHANGE SUMMARY --plan P` · `escalate CHANGE QUESTION` · `answer QUESTION TEXT` · `withdraw DECISION REASON` · `report CHANGE TARGET TEXT` · `await CHANGE` · `block CHANGE REASON [--worker K] (--wait ID... \| --user)` · `block CHANGE --hold land\|ready[:K] --wait ID...` · `accept CHANGE ROUND` / `return CHANGE ROUND FEEDBACK`（gsdv 交你看 diff 的那一轮） · `tell K TEXT [--change C]` · `halt REASON` |
 | K | `progress CHANGE TEXT --plan P` · `result CHANGE TEXT --plan P (--case ID (--cmd CMD \| --on MACHINE --evidence FILE... \| --note TEXT))...` · `env [MACHINE]` · `env use MACHINE` · `env set MACHINE [COMPONENT --deploy CMD --probe CMD] [KEY=VALUE]...` · `depend FIX --change CHANGE --plan P` · `ask CHANGE QUESTION --plan P` · `tell K TEXT [--change C]` · `halt REASON` |
 
 你的角色细则（gsdv 启动时附在本文之后，也可读同目录的 `n.md`、`m.md`、`k.md`）给出每条命令的使用条件和例子。项目、task、step 文档的写法见 `gsdv-wf` skill。
