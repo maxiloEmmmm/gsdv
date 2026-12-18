@@ -518,14 +518,18 @@ begin
     git(aapi, 'add', '-A')
     git(aapi, 'commit', '-q', '--allow-empty', '-m', 'fixture snapshot')
     git(aapi, 'switch', '-q', 'main')
-    root_md = Dir.glob(File.join(aapi, 'gsdv-spec', '*.root.md')).first
-    text = File.read(root_md).gsub(/^目标分支[:：].*\n\n?/, '')
-    File.write(root_md, with_repo_intent(text.sub("\n", "\n\n目标分支：main\n")))
+    # The target branch lives in gsdv's ledger (seeded below), not in the documents.
+    Dir.glob(File.join(aapi, 'gsdv-spec', '**', '*.md')).each do |doc|
+      text = File.read(doc).gsub(/^目标分支[:：].*\n\n?/, '')
+      text = with_repo_intent(text) if doc.end_with?('.root.md')
+      File.write(doc, text)
+    end
     git(aapi, 'add', '-A')
-    git(aapi, 'commit', '-q', '--allow-empty', '-m', 'declare the default branch')
+    git(aapi, 'commit', '-q', '--allow-empty', '-m', 'intent of the repository')
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
-                        workspaces: [{path: aws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}, intents: m1_intents([aapi])}}]}.to_json)
+                        workspaces: [{path: aws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}, intents: m1_intents([aapi]),
+                                                                           branches: {repos: {'orbit-api' => 'main'}}}}]}.to_json)
     env = ['env', '-i', "HOME=#{@home}", "PATH=#{abin}:#{ENV.fetch('PATH')}", "TMPDIR=#{aroot}",
            "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
            'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'NMK_FIXTURE_PLAIN_TURNS=1', 'GSDV_NMK_TICK_MS=200',
