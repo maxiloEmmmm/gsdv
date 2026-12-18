@@ -262,7 +262,7 @@ begin
   FileUtils.mkdir_p([project, notes, @log, File.dirname(@store), @home, bin], mode: 0o700)
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = FD Fixture\n\temail = fd@example.test\n")
-  File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n\n目标分支：main\n")
+  File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n")
   File.write(File.join(project, 'root.md'), "# Desktop\n")
   steps = {'aaaaaa' => 'Import', 'bbbbbb' => 'Export', 'cccccc' => 'Charlie', 'dddddd' => 'Delta',
            'eeeeee' => 'Echo', 'ffffff' => 'Golf', 'gggggg' => 'India'}
@@ -319,7 +319,7 @@ begin
   feed = [row.(1, '旧说明', 30, true), row.(2, '导出加表头', 10, false, 'Export', commit, task_n),
           row.(3, '中文表头', 5, false, 'Export', commit, task_n),
           row.(4, '末行更新', 60, false, 'Golf', golf_commit)]
-  nmk = {enabled: true, managers: {m1: 'export'}, intents: {export: 'm1'}, changes: changes, decisions: decisions,
+  nmk = {enabled: true, managers: {m1: 'export'}, intents: {export: 'm1'}, branches: {repos: {'' => 'main'}}, changes: changes, decisions: decisions,
          handoffs: {n['India'] => [handoff]}, doc_changes: feed}
   File.write(@store, {active: 0, language: 'chinese', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
