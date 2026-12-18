@@ -65,10 +65,14 @@ impl WorkspaceRuntime {
             .collect()
     }
 
-    /// Default branch of a repository, which is also its spec branch (G2=c+a), as the latest
-    /// workflow load resolved it (gsdv's setting > `origin/HEAD`); Err tells the user what to
-    /// do. Example: origin/HEAD -> origin/main -> Ok("main").
+    /// Default branch of a repository, which is also its spec branch (G2=c+a): gsdv's setting
+    /// (read here, so a `branch` just set counts before the reload), else what the latest
+    /// workflow load resolved (`origin/HEAD`); Err tells the user what to do.
+    /// Example: set to release/1.0 -> Ok("release/1.0"); origin/HEAD -> origin/main -> Ok("main").
     pub(super) fn nmk_spec_branch(&self, index: usize, repo: &Path) -> Result<String, String> {
+        if let Some(branch) = self.slots[index].data.nmk.branches.repos.get(repo) {
+            return Ok(branch.clone());
+        }
         let facts = self.nmk_facts(index);
         facts.spec_branches.get(repo).cloned().ok_or_else(|| {
             let error = crate::nmk_target::TargetError::NoDefault.to_string();
