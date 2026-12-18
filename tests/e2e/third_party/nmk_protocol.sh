@@ -3,7 +3,8 @@
 # (no desktop window): restart summary, digests, await, deterministic routing, K<->K CC,
 # worktree cap, repeat breaker, process cleanup, user pause and the disk guard, halt keeping
 # its caller until the turn ends, every resume restarting open work, the offline N catch-up
-# digest, session providers, project-owned build settings. Every N command takes effect at once.
+# digest, session providers, project-owned build settings, new trees seeded with the shared
+# checkout's ignored build state (copy-on-write). Every N command takes effect at once.
 # Each change has a branch. A development result names every case of its step (verification
 # v2: `--case ID --cmd CMD`); its `--cmd` run (journal `verify`, reply `verify: running`) gates
 # the delivery before it joins the trial worktree; the run is in the ledger before it runs and
@@ -1712,10 +1713,15 @@ begin
     '.gitattributes' => "* text=auto\neol.cfg text eol=crlf\n",
   }
   @exact.each { |name, bytes| File.binwrite(File.join(@workspace, name), bytes) }
-  # An ignored project output stays in the shared checkout.
-  File.write(@workspace + '/.gitignore', "target/\n")
-  FileUtils.mkdir_p(@workspace + '/target/debug')
-  File.write(@workspace + '/target/debug/project-output', 'local')
+  # Ignored build state of the shared checkout, with old mtimes: every new tree gets it cloned
+  # at the same paths. cache/ is tracked on the trunk but untracked and ignored here (until
+  # round 4 checked k2's tree): the tree keeps its tracked copy.
+  @built = { 'target/debug/project-output' => 'local', 'node_modules/pkg/index.js' => "module.exports = 1\n" }
+  File.write(@workspace + '/.gitignore', "target/\nnode_modules/\n")
+  @built.each_key { |name| FileUtils.mkdir_p(File.dirname(File.join(@workspace, name))) }
+  @built.each { |name, bytes| File.write(File.join(@workspace, name), bytes) }
+  FileUtils.mkdir_p(@workspace + '/cache')
+  File.write(@workspace + '/cache/seed.txt', "tracked\n")
   git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
   git(@workspace, 'config', 'user.email', 'nmk@example.test')
@@ -1724,6 +1730,11 @@ begin
   # try to rewrite those bytes while NMK checks out the worker.
   stage_exact(@workspace, *@exact.keys)
   git(@workspace, 'commit', '-q', '-m', 'base')
+  git(@workspace, 'rm', '-q', '--cached', 'cache/seed.txt')
+  File.write(@workspace + '/.git/info/exclude', "cache/\n")
+  File.write(@workspace + '/cache/seed.txt', "local\n")
+  @built_at = Time.utc(2001, 2, 3, 4, 5, 6)
+  @built.each_key { |name| File.utime(@built_at, @built_at, File.join(@workspace, name)) }
   leaf = 'n-root-r001-p001-t001-aaaaaa'
   # Restart scenario: k1 holds open work from before the restart and both M and K have a
   # backlog of old gsdv messages plus one typed user prompt in their Codex queues.
@@ -1903,6 +1914,23 @@ begin
   abort "k2 did not start in its worktree: #{k2['cwd']} vs #{tree}" unless tree && k2.fetch('cwd') == tree
   abort 'K lost the project build environment' unless k2['CARGO_TARGET_DIR'] == 'project-defined'
   abort 'NMK created a worker build directory' if File.exist?(File.join(nmk_dir, 'build', 'k2'))
+  # k2's new tree got the shared checkout's ignored build state with the same mtimes; the
+  # tree's tracked cache/seed.txt stayed; worktree_ready says what was cloned and skipped.
+  @built.each do |name, bytes|
+    path = File.join(tree, name)
+    abort "k2's tree lacks #{name}" unless File.file?(path) && File.read(path) == bytes
+    abort "#{name} lost its mtime: #{File.mtime(path)}" unless File.mtime(path) == @built_at
+  end
+  abort 'seeding overwrote a tracked file' unless File.read(File.join(tree, 'cache/seed.txt')) == "tracked\n"
+  seed = until_true('k2 worktree_ready missing') do
+    journal.find { |row| row['ev'] == 'worktree_ready' && row['agent'] == 'k2' }
+  end['seed'] || {}
+  abort "worktree_ready seed: #{seed}" unless seed['seeded'] == %w[node_modules/ target/] && seed['ms'].is_a?(Integer) &&
+                                              seed['skipped'] == [{ 'path' => 'cache/', 'reason' => 'present in the tree' }]
+  # The shared checkout is clean again for the later rounds.
+  File.write(@workspace + '/.git/info/exclude', '')
+  git(@workspace, 'reset', '-q', '--', 'cache/seed.txt')
+  File.write(@workspace + '/cache/seed.txt', "tracked\n")
   until_true('k2 session provider not recorded') { registry.dig('session_providers', 'k2', 'codex') == 'fixtureprov' }
   received('k2', 'Implement feature A')
   abort 'await did not register' unless cli(m1, 'await', c2).fetch('awaiting')
@@ -1922,12 +1950,16 @@ begin
   abort 'feature.txt reached the shared checkout before acceptance' if File.exist?(File.join(@workspace, 'feature.txt'))
   same_bytes!(@integration, tree, %w[win.bat k2.bin feature.txt], 'integration worktree')
   same_bytes!(@integration, @workspace, @exact.keys - ['win.bat'], 'integration worktree')
-  abort 'trial checkout copied ignored output' if File.exist?(File.join(@integration, 'target'))
+  # The trial tree, new too, starts from the same build state.
+  @built.each do |name, bytes|
+    path = File.join(@integration, name)
+    abort "trial tree lacks #{name}" unless File.file?(path) && File.read(path) == bytes
+  end
   abort 'NMK created a --cmd build directory' unless Dir.glob(File.join(nmk_dir, 'runs', '**', 'target-r*')).empty?
   abort 'awaited change went to review' if registry.dig('changes', c2, 'reviews')
   # The desktop queue is gone: `--needs` is an unknown flag now.
   rejected(m1, 'unexpected arguments', 'dispatch', c2, 'x', '--plan', '0', '--needs', 'desktop')
-  puts 'PASS show limit, await wake, per-K worktree with project-owned build settings, result in the integration worktree only'
+  puts 'PASS show limit, await wake, per-K worktree with project-owned build settings and seeded build state, result in the integration worktree only'
   # NMK_PROTOCOL_ONLY=worktree stops after the worktree cases (restart and batch run first as setup).
   exit if ENV['NMK_PROTOCOL_ONLY'] == 'worktree'
 

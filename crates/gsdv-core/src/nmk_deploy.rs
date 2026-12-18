@@ -128,7 +128,8 @@ async fn build(job: &DeployJob) -> Result<Result<(String, Vec<String>), Vec<Stri
 
 /// Check `rev` out in the gsdv-owned directory of this repository and machine, named like the
 /// repository, e.g. `<store>/deploys/svc-1f2e/lab1/svc`, keeping the reference
-/// `refs/nmk/deploy/lab1` on it.
+/// `refs/nmk/deploy/lab1` on it; its ignored files are the shared checkout's build state,
+/// cloned copy-on-write ([`crate::nmk_seed`]).
 async fn checkout(job: &DeployJob, base: &Path, rev: &str) -> Result<PathBuf> {
     let name = segment(&job.machine);
     nmk_git::git(
@@ -156,6 +157,8 @@ async fn checkout(job: &DeployJob, base: &Path, rev: &str) -> Result<PathBuf> {
         let path = dir.to_str().context("deploy path is not UTF-8")?;
         nmk_git::git(&job.repo, &["worktree", "add", "--detach", path, rev], &[]).await?;
     }
+    // Cleaned or new: either way it starts from the shared checkout's build state.
+    crate::nmk_seed::seed(&job.repo, &dir).await;
     Ok(dir)
 }
 

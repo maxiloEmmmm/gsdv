@@ -219,6 +219,8 @@ pub async fn sync(
         // A stale registration from a deleted folder would block `worktree add`.
         let _ = git(repo, &["worktree", "prune"], &[]).await;
         git(repo, &["worktree", "add", "--detach", &target, &head], &[]).await?;
+        // The user builds and tries it here: it starts from the shared checkout's build state.
+        crate::nmk_seed::seed(repo, &path).await;
     }
     let cwd = path.clone();
     Ok(Synced {

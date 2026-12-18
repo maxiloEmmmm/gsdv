@@ -40,6 +40,7 @@ pub mod nmk_remote;
 pub mod nmk_replies;
 pub mod nmk_run_slots;
 pub mod nmk_scheduler;
+pub mod nmk_seed;
 pub mod nmk_snapshot_ref;
 pub mod nmk_socket;
 pub mod nmk_spec;

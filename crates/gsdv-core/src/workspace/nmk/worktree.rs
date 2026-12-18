@@ -15,7 +15,8 @@ use crate::nmk_worktree::TreeProblem;
 use crate::{nmk_branch, nmk_journal, nmk_procs, nmk_scheduler, nmk_target, nmk_worktree};
 use serde_json::json;
 
-/// A prepared tree: the tree, files with conflict markers, the branch used and its lane.
+/// A prepared tree: the tree, files with conflict markers, the branch used, its lane and the
+/// build state a new tree was seeded with.
 #[derive(Debug)]
 pub struct Prepared {
     /// The tree as installed.
@@ -26,6 +27,8 @@ pub struct Prepared {
     branch: String,
     /// Lane the branch was cut from (or brought up to date with).
     lane: LaneKey,
+    /// What a newly created tree got from the shared checkout; None for a tree reused in place.
+    seed: Option<crate::nmk_seed::Seeded>,
 }
 
 /// Why a tree could not be prepared.
@@ -323,6 +326,7 @@ impl WorkspaceRuntime {
                 nmk_target::ensure_local(&repo, &lane.branch)
                     .await
                     .map_err(|error| TreeFailed::Blocked(format!("{}: {error}", lane)))?;
+                let fresh = !dir.join("worktrees").join(&worker).join(".git").exists();
                 let (tree, markers, branch) =
                     nmk_branch::switch(&repo, &dir, &worker, &lane.branch, &switch)
                         .await
@@ -336,11 +340,17 @@ impl WorkspaceRuntime {
                                 TreeFailed::Error(text)
                             }
                         })?;
+                // A new tree gets the shared checkout's build state before the K builds in it.
+                let seed = match fresh {
+                    true => Some(crate::nmk_seed::seed(&repo, &tree.path).await),
+                    false => None,
+                };
                 Ok(Prepared {
                     tree,
                     markers,
                     branch,
                     lane,
+                    seed,
                 })
             }
             .await;
@@ -439,6 +449,7 @@ impl WorkspaceRuntime {
                 markers,
                 branch,
                 lane,
+                seed,
             }) => {
                 // The lane and the branch the tree really got are the change's from now on.
                 if let Some(change) = tree
@@ -454,7 +465,7 @@ impl WorkspaceRuntime {
                     NmkEvent::WorktreeReady,
                     json!({"agent": worker, "change": tree.change, "plan": tree.plan,
                         "branch": branch, "lane": lane.to_string(),
-                        "markers": markers}),
+                        "markers": markers, "seed": seed}),
                 );
                 if !markers.is_empty()
                     && let Some(change) = tree.change.clone()
