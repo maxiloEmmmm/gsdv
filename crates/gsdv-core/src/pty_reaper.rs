@@ -87,7 +87,11 @@ pub fn reap<T: Send + 'static>(runtime: &Handle, pid: u32, reader: JoinHandle<T>
                 tokio::time::sleep(POLL).await;
             }
         }
-        drop(pending.owner.take());
+        // The owner's drop waits for the child (`Pty::drop`). A child stuck exiting (state `E`,
+        // seen with a killed Codex) holds that wait for ever; on an async worker it would starve
+        // the whole runtime (timers, every NMK background job), so it runs on the blocking pool.
+        let owner = pending.owner.take();
+        tokio::task::spawn_blocking(move || drop(owner));
     });
 }
 
