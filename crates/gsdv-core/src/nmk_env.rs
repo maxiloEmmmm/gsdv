@@ -397,11 +397,33 @@ pub fn parse_probe(output: &str) -> Option<(String, bool)> {
     }
 }
 
+/// What one probe run said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    /// It printed a commit of the repository.
+    Seen(NmkFingerprint),
+    /// It failed or timed out: the component is not up (or the machine is unreachable), with
+    /// the words for why, e.g. "探测命令失败（exit status: 1）：503".
+    Down(String),
+    /// It succeeded but printed no commit of the repository: the probe itself is wrong (a
+    /// probe succeeds only once it can report the commit), e.g. "探测输出的 410 不是仓库里的提交".
+    Malformed(String),
+}
+
 /// Run a component's probe in its repository and resolve what it printed to a commit there.
 /// Errors are the words for why the machine could not be read.
 /// Example: (svc, "cat /opt/svc/REV") printing "9eba316" -> Ok({commit: "9eba316…", dirty:
 /// false}); a probe that exits 1 -> Err("探测命令失败（exit status: 1）：…").
 pub async fn look(repo: &Path, probe: &str) -> Result<NmkFingerprint, String> {
+    match run_probe(repo, probe).await {
+        Probe::Seen(print) => Ok(print),
+        Probe::Down(error) | Probe::Malformed(error) => Err(error),
+    }
+}
+
+/// Run a component's probe in its repository and tell what it said (see [`Probe`]).
+/// Example: printing "9eba316" -> Seen; exit 1 -> Down; exit 0 printing "410" -> Malformed.
+pub async fn run_probe(repo: &Path, probe: &str) -> Probe {
     let timeout = std::env::var("GSDV_NMK_PROBE_TIMEOUT_SECS")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -413,27 +435,29 @@ pub async fn look(repo: &Path, probe: &str) -> Result<NmkFingerprint, String> {
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let output = match tokio::time::timeout(timeout, command.output()).await {
-        Err(_) => return Err(format!("探测命令超过 {} 秒没有结束", timeout.as_secs())),
-        Ok(Err(error)) => return Err(format!("探测命令无法启动：{error}")),
+        Err(_) => return Probe::Down(format!("探测命令超过 {} 秒没有结束", timeout.as_secs())),
+        Ok(Err(error)) => return Probe::Down(format!("探测命令无法启动：{error}")),
         Ok(Ok(output)) => output,
     };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
+        return Probe::Down(format!(
             "探测命令失败（{}）：{}",
             output.status,
             stderr.trim().lines().last().unwrap_or_default()
         ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let (rev, dirty) = parse_probe(&stdout).ok_or("探测命令没有输出提交号")?;
+    let Some((rev, dirty)) = parse_probe(&stdout) else {
+        return Probe::Malformed("探测命令成功了，但没有输出提交号".to_owned());
+    };
     let spec = format!("{rev}^{{commit}}");
     let commit =
         match crate::nmk_git::git_exit(repo, &["rev-parse", "--verify", "-q", &spec], &[]).await {
             Ok((true, out, _)) => out.trim().to_owned(),
-            _ => return Err(format!("探测输出的 {rev} 不是仓库里的提交")),
+            _ => return Probe::Malformed(format!("探测输出的 {rev} 不是仓库里的提交")),
         };
-    Ok(NmkFingerprint {
+    Probe::Seen(NmkFingerprint {
         commit,
         dirty,
         at: crate::file_sink::now_ms(),

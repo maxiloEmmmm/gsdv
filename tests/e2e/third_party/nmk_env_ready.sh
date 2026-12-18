@@ -28,6 +28,8 @@
 #           not come up after the deploy」 shows at once.
 # self      k4 registers lab5 (never up) and waits there itself: the failure releases k4's own
 #           wait with the failure text (it is the one to fix it), and lab5 is no stall.
+# malformed k4 registers lab6 with a probe that succeeds printing "410" (no commit): after the
+#           deploy that fails at once (a wrong probe, not a booting service), not after the bound.
 # fix       k1 registers lab4 with a probe that can never succeed: `env use lab4` says the probe
 #           fails now (probe_failing); k3 fixes it with `env set` while gsdv waits for readiness:
 #           the running deploy is superseded and redone with the new probe, k1 is released, no
@@ -63,6 +65,7 @@ FIXED = {
   dead: {waiting: true, failed: true, unready: true, count: 1, k3_told: true, k2_waits: true, stall: true,
          tui_line: true},
   self: {failed: true, released: true, use_dropped: true, stall: false},
+  malformed: {failed: true, says_commit: true, fast: true},
   fix: {hint: true, superseded: true, deployed: true, failed: false, k1_told: true},
   provider: {retries: 3, stall: true, cleared: true},
 }.freeze
@@ -328,7 +331,7 @@ begin
   @binary = File.join(@root, 'gsdv')
   bin = File.join(@root, 'bin')
   FileUtils.mkdir_p([@workspace, @log, File.dirname(@store), @home, bin], mode: 0o700)
-  %w[lab1 lab2 lab3 lab4 lab5].each { |lab| FileUtils.mkdir_p(File.join(@root, lab)) }
+  %w[lab1 lab2 lab3 lab4 lab5 lab6].each { |lab| FileUtils.mkdir_p(File.join(@root, lab)) }
   abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
@@ -507,6 +510,18 @@ begin
                 use_dropped: registry.dig('envs', 'machines', 'lab5', 'uses').to_a.none? { |u| u['agent'] == 'k4' },
                 stall: journal.drop(rows).any? { |r| r['ev'] == 'stall' && r['stalls'].to_a.any? { |s| s['label'].to_s.start_with?('lab5') } }},
         ["journal: #{failed.to_json}", "k4: #{released.to_s.lines.first(2).join.strip}"])
+
+  # malformed: lab6's probe succeeds but prints a status code.
+  k['k4'] = live('k4')
+  nmk(k['k4'], 'env', 'set', 'lab6', 'svc', '--deploy', "sh #{deploy_script('lab6', 0)} {rev}",
+      '--probe', 'echo 410')
+  rows = journal.size
+  nmk(k['k4'], 'env', 'use', 'lab6')
+  started = maybe(20) { journal.drop(rows).find { |r| r['ev'] == 'env' && r['machine'] == 'lab6' && r['op'] == 'deploy' } }
+  failed = maybe(20) { journal.drop(rows).find { |r| r['ev'] == 'env' && r['machine'] == 'lab6' && r['op'] == 'failed' } }
+  judge(:malformed, {failed: !failed.nil?, says_commit: failed.to_h['error'].to_s.include?('410 不是仓库里的提交'),
+                     fast: !failed.nil? && !started.nil? && failed['at'] - started['at'] < 5000},
+        ["journal: #{failed.to_json}"])
 
   # fix: a wrong probe on lab4, fixed (by k3, while k1 waits) while gsdv waits for it.
   k['k1'] = live('k1')

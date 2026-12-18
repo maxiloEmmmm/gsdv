@@ -4,7 +4,7 @@
 //! command there, wait until its probe reports the build (deployed is not ready: the probe is the
 //! readiness check) and tell which uses the deployed build now holds.
 //! The runtime decides who goes in and applies the outcome ([`crate::nmk_env`]).
-use crate::nmk_env::NmkFingerprint;
+use crate::nmk_env::{NmkFingerprint, Probe};
 use crate::nmk_patch::{Containment, Need};
 use crate::{nmk_git, nmk_procs, nmk_trunk};
 use anyhow::{Context, Result};
@@ -161,7 +161,8 @@ async fn checkout(job: &DeployJob, base: &Path, rev: &str) -> Result<PathBuf> {
 
 /// Probe a just-deployed component until it reports the build `rev` (clean), with a doubling
 /// pause, for at most [`READY_TIMEOUT`]; the error names the bound and the last thing the probe
-/// said; Ok(None) once `superseded` is set. Example: a service answering 503 for 90 s, then
+/// said; Ok(None) once `superseded` is set. A probe that succeeds without printing a commit is
+/// wrong, not waiting for a service: that fails at once. Example: a service answering 503 for 90 s, then
 /// printing rev -> Ok(Some) after ~90 s; still 503 after 10 min -> Err("部署命令成功了，但 600
 /// 秒内探测没有报出 9eba316c：探测命令失败（…）：503").
 async fn ready(
@@ -181,14 +182,19 @@ async fn ready(
         if superseded.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let last = match crate::nmk_env::look(repo, probe).await {
-            Ok(print) if print.commit == rev && !print.dirty => return Ok(Some(print)),
-            Ok(print) => format!(
+        let last = match crate::nmk_env::run_probe(repo, probe).await {
+            Probe::Seen(print) if print.commit == rev && !print.dirty => return Ok(Some(print)),
+            Probe::Seen(print) => format!(
                 "探测看到的是 {}{}",
                 crate::nmk_env::short(&print.commit),
                 if print.dirty { "-dirty" } else { "" }
             ),
-            Err(error) => error,
+            Probe::Down(error) => error,
+            Probe::Malformed(error) => {
+                return Err(format!(
+                    "{error}：探测命令要在服务就绪时打印它运行的提交（没就绪就失败退出），不能打印别的"
+                ));
+            }
         };
         let now = tokio::time::Instant::now();
         if now >= deadline {
