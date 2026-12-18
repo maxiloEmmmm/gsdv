@@ -5,6 +5,9 @@
 # 1. NMK 开启时每个仓库有一份 gsdv 自管的规格检出（只含 gsdv-spec/，在规格分支头），用户把仓库目录切到
 #    别的分支、改了目录里的规格，检出与 NMK 读到的仍是 main 上的内容；仓库配置不变、没有注册 worktree。
 # 2. 顶层不属于任何仓库的旧规格不参与 NMK：Workflow 视图显示提示「顶层规格不参与 NMK」。
+# 2b. 目标分支归 gsdv：仓库 root.md 里旧的 `目标分支：main` 在加载时导入台账（branches.repos），git 检查
+#    通过后 gsdv 每个仓库以一个规格提交删掉它（文档变更流一行：作者 gsdv、why「目标分支改由 gsdv 设置，
+#    不再写在文档里」）；beta 的目录仍在 feature、目录与改动不动。单仓库（第 5 点）同样。
 # 3. task N 的 `spec add-step` 提交进它自己仓库的规格分支（不是工作区、不是另一个仓库），新 step 插在 task 尾部
 #    `## References` 之前；仓库目录（在 feature 上）不受影响；检出随之更新。N 的命令立即生效（不需要用户先在
 #    它的终端里说话）；add-step 带 `--why`，台账的文档变更流多一行（N、标题、提交、why，未读）。
@@ -83,7 +86,24 @@ def nmk(scope, *args)
   [status.success?, out, err]
 end
 
-# 写一个仓库：规格在 main 上提交；root.md 声明 `目标分支：main`（没有 origin 时靠它引导）。
+# 等 gsdv 把这些仓库文档里的 `目标分支：` 行导入台账、再各以一个规格提交删掉：main 上的 root 不再有这行，
+# 台账 branches.repos 记着 main，文档变更流里每个仓库一行（why 固定）。返回这些行。
+# 示例：strip_branch_lines([alpha], ['core/alpha']) -> [{"n" => "gsdv", "repo" => "core/alpha", …}]。
+def strip_branch_lines(dirs, rels)
+  why = '目标分支改由 gsdv 设置，不再写在文档里'
+  until_true("目标分支 lines of #{rels} were not moved into gsdv", 60) do
+    nmk = (JSON.parse(File.read(@store))['workspaces'][0]['nmk'] rescue nil).to_h
+    rows = nmk['doc_changes'].to_a.select { |row| row['why'] == why }
+    clean = dirs.all? do |dir|
+      root = git(dir, 'ls-tree', '--name-only', 'main', 'gsdv-spec/').lines.map(&:strip).find { |p| p.end_with?('.root.md') }
+      !git(dir, 'show', "main:#{root}").include?('目标分支')
+    end
+    set = rels.all? { |rel| nmk.dig('branches', 'repos', rel) == 'main' }
+    rows if clean && set && rows.map { |row| row['repo'] }.sort == rels.sort
+  end
+end
+
+# 写一个仓库：规格在 main 上提交；root.md 还写着旧的 `目标分支：main`（gsdv 加载时导入台账再删掉）。
 # 示例：make_repo(ws/svc/beta, 'b001', 'beta-one') -> 一个提交。
 def make_repo(dir, root_id, task)
   spec = File.join(dir, 'gsdv-spec')
@@ -199,6 +219,19 @@ begin
   sleep 0.3
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
   until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') }
+  # 目标分支归 gsdv：两个仓库 root.md 里的 `目标分支：main` 进了台账，gsdv 各以一个规格提交删掉它们
+  # （文档变更流里一行，作者 gsdv、固定的 why）；beta 的目录仍在 feature 上，目录与改动不动。
+  migrated = strip_branch_lines([alpha, beta], %w[core/alpha svc/beta])
+  abort "branch rows #{migrated}" unless migrated.all? { |row| row['n'] == 'gsdv' && row['paths'].to_a.any? { |p| p.end_with?('.root.md') } }
+  abort 'alpha migration is not one commit on main' unless git(alpha, 'rev-parse', 'main~1').strip == alpha_main
+  abort 'beta migration is not one commit on main' unless git(beta, 'rev-parse', 'main~1').strip == beta_main
+  abort 'beta directory touched by the migration' unless git(beta, 'symbolic-ref', '--short', 'HEAD').strip == 'feature' &&
+                                                         File.read(File.join(beta, beta_task)) == "# beta-one (feature copy)\n" &&
+                                                         File.read(File.join(beta, 'src.txt')) == "user edit on feature\n"
+  puts "OBSERVED migration rows #{migrated.map { |row| row.slice('n', 'label', 'repo', 'why', 'paths') }}"
+  puts 'PASS 目标分支：main is imported into gsdv (both repositories) and removed by one gsdv spec commit each, shown in the feed'
+  alpha_main = git(alpha, 'rev-parse', 'main').strip
+  beta_main = git(beta, 'rev-parse', 'main').strip
   # 左键点文本里第 offset 个字符（0 起）。示例：click.('▾') 点顶栏第一个 ▾（仓库下拉）。
   click = lambda do |text, offset = 0|
     frame = until_true("visible #{text}") { t = screen; t if t.include?(text) }
@@ -313,6 +346,9 @@ begin
   abort 'Agents quick action failed' unless system('bash', '-c', quick, @socket, 'nmk:0.0', 'Agents')
   sleep 0.3
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
+  # The single repository's `目标分支：main` moves into gsdv the same way before its add-step.
+  strip_branch_lines([@workspace], [''])
+  solo_main = git(@workspace, 'rev-parse', 'main').strip
   node_menu('solo', 'Start agent')
   sn = identity('n-root-r001-p001-t001')
   ok, out, err = nmk(sn, 'spec', 'add-step', 't001', '--title', 'Second', '--file', body)

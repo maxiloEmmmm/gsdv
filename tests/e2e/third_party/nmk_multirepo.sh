@@ -16,6 +16,10 @@
 #    的 step 在两个仓库里分支同名（nmk/main-shared-x）；alpha 的变更有 worktree 并提交，beta 的变更排队等
 #    worktree（还没有车道）时，alpha 的 result 照常进门槛，不把 beta 的同名分支当成混入；同一仓库里分支真的
 #    合进另一个变更的提交时仍被拒。
+# B. 目标分支归 gsdv（独立 gsdv，自建仓库 bws，NMK_MR_ONLY=branch 只跑这段）：root 文档里旧的
+#    `目标分支：release/1.0` 加载时导入台账，gsdv 在 release/1.0 上以一个规格提交删掉它（文档变更流一行，
+#    作者 gsdv），c1 合入 release/1.0；工作区 N `nmk branch bws main` 后 TUI 工作区汇总的默认分支变成 main，
+#    main 上的旧行被删且不重新导入，c2 合入 main。
 # 0. 台账为空：N:M:K 视图加载完规格检出、git 检查结束后 M 不启动。
 # 6. 普通 agent（主 Agent 终端，桩 provider 当 Claude）：没有 ok 时 `gsdv spec add-step|submit` 被拒；
 #    用户在该终端（经典视图）输入 ok 回车、UserPromptSubmit hook 带上原文后，add-step 新 step 进该仓库
@@ -45,8 +49,8 @@
 #    放行后会话连上、阻塞项自动消失、派工送达。
 # O-11 cli 的 [4] 提交后不派工；[1]、[2] 落地后 M 收到 `[前置完成]`，列出 [4] 的变更「未派工」。
 # O-06 工作区 N 交接已有的 orbit-worker 仓库节点（树上没有 Handoff 标记），送达前 `handoff --withdraw` 撤回。
-# O-03 工作区 N 用 spec edit 给 orbit-worker 的 root.md 加 `目标分支：main`，提交直接进 main，之后能在
-#    它里面新建 task；其余修改仍被拒。
+# O-03 工作区 N 用 `nmk branch orbit-worker main` 设它的目标分支（不提交），之后能在它里面新建 task；
+#    往它的 root.md 写 `目标分支：` 的 spec edit 不再是例外，照常被拒。
 # O-08 step N 在连接轮次（Working）中被输入并排队的消息进入下一轮，submit development 立即生效。
 # O-05 step N 的 cwd 是所在仓库根，工作区 N 是工作区根；N 的注入带 gsdv-wf（O-02）。
 # 第二轮（orbit 体验）：
@@ -481,7 +485,7 @@ begin
   #    不启动任何东西；普通 agent 没有 ok 时 submit 被拒；git 过旧时 submit 报「NMK 无法启动」、界面提示、
   #    视图仍是 Agents；换回可用 git 后同一轮 submit 成功，M 被按需拉起、派工启动 K；进出 N:M:K
   #    视图不停止在跑的 K，回到 Agents 后 K 仍收到消息。
-  unless %w[main parts r8 xrepo init].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main parts r8 xrepo init branch].include?(ENV['NMK_MR_ONLY'])
     aroot = File.join(@tmp, 'a')
     aws = File.join(aroot, 'aws')
     @log = File.join(aroot, 'providers')
@@ -595,7 +599,7 @@ begin
   #    不取车道（车道在有 worktree 时才有）。最多 2 个 worktree：alpha 的 as0001、as0002 先占满，beta 的
   #    bs0001 排队（有分支名、没有车道）。as0001 的 result 进门槛（以前把 bs0001 的同名分支在 alpha 里解析成
   #    as0001 自己的分支，报「contains commit … of <bs0001 的变更>」）；as0002 合进 as0001 的分支后被拒。
-  unless %w[main agent parts r8 init].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main agent parts r8 init branch].include?(ENV['NMK_MR_ONLY'])
     xroot = File.join(@tmp, 'x')
     xws = File.join(xroot, 'xws')
     @log = File.join(xroot, 'providers')
@@ -685,12 +689,114 @@ begin
     exit if ENV['NMK_MR_ONLY'] == 'xrepo'
   end
 
+  # B. 目标分支归 gsdv（独立 gsdv，自建仓库 bws，NMK_MR_ONLY=branch 只跑这段）：root 文档写着旧的
+  #    `目标分支：release/1.0`。加载时导入台账（branches.repos[""] = release/1.0），gsdv 在 release/1.0 上以一个
+  #    规格提交删掉这行（文档变更流一行：作者 gsdv）；c1 从 release/1.0 切出、合入 release/1.0。工作区 N
+  #    `nmk branch bws main` 之后，TUI 工作区汇总的默认分支列从 release/1.0 变成 main，main 上还留着的旧行
+  #    被删（不重新导入），c2 从 main 切出、合入 main。
+  unless %w[main agent parts r8 xrepo init].include?(ENV['NMK_MR_ONLY'])
+    broot = File.join(@tmp, 'b')
+    bws = File.join(broot, 'bws')
+    @workspace = bws
+    @log = File.join(broot, 'providers')
+    @store = File.join(broot, 'store', 'store.json')
+    @home = File.join(broot, 'home')
+    @binary = File.join(broot, 'gsdv')
+    bbin = File.join(broot, 'bin')
+    FileUtils.mkdir_p([bws, @log, File.dirname(@store), @home, bbin], mode: 0o700)
+    abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+    system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+    %w[codex claude].each { |name| File.symlink(fixture, File.join(bbin, name)) }
+    File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = MR Fixture\n\temail = mr@example.test\n")
+    bstep = ->(id) { "## [ ]#{id} Step #{id}\nWork of #{id}.\n\n### 需要验证如下\n#### Check #{id} case {#c#{id[-3..]}}\n\n" }
+    folder = File.join(bws, 'gsdv-spec', 'ps', 'pb01.rel')
+    FileUtils.mkdir_p(folder)
+    broot_md = 'gsdv-spec/b1r1.root.md'
+    File.write(File.join(bws, broot_md), "# bws\n\n意图：e2e\n\n目标分支：release/1.0\n")
+    File.write(File.join(folder, 'root.md'), "# rel\n\nProject.\n")
+    File.write(File.join(folder, 'tb01.task-ship.md'), "# ship\n\n#{%w[rb0001 rb0002].map(&bstep).join}")
+    File.write(File.join(bws, 'README.md'), "bws\n")
+    git(bws, 'init', '-q', '-b', 'main')
+    git(bws, 'add', '-A')
+    git(bws, 'commit', '-q', '-m', 'fixture')
+    git(bws, 'branch', 'release/1.0')
+    bdev = ->(step) { {source_n: "n-root-b1r1-pb01-tb01-#{step}", manager: 'm1', intent: 'e2e', kind: 'development', text: "Implement #{step}", workers: [], results: {}} }
+    File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                        nmk_defaults: {agent: 'codex'},
+                        workspaces: [{path: bws, agent_kind: 'codex',
+                                      nmk: {enabled: true, managers: {m1: 'e2e'}, intents: {e2e: 'm1'},
+                                            changes: {c1: bdev.('rb0001'), c2: bdev.('rb0002')}}}]}.to_json)
+    benv = ['env', '-i', "HOME=#{@home}", "PATH=#{bbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{broot}",
+            "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+            'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
+    tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', bws, '-s', 'nmk',
+         "exec #{Shellwords.join([*benv, @binary, 'tui', '--fps', '30', '--agent=codex'])}")
+    until_true('the N:M:K view did not show the workspace', 60) do
+      tmux('send-keys', '-t', 'nmk:0.0', 'F8') unless screen.include?('Workspace bws')
+      sleep 1
+      screen.include?('Workspace bws')
+    end
+    @nmk_dir = until_true('journal folder missing') do
+      Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
+    end
+    why = '目标分支改由 gsdv 设置，不再写在文档里'
+    feed = ->(repo) { registry['doc_changes'].to_a.select { |row| row['why'] == why && row['repo'] == repo } }
+    # 导入与删行：台账记下 release/1.0，release/1.0 上的 root 不再有这行，main 不是规格分支、不动。
+    main_head = head(bws, 'main')
+    until_true('目标分支：release/1.0 was not imported and removed', 60) do
+      registry.dig('branches', 'repos', '') == 'release/1.0' && feed.('').size == 1 &&
+        !git(bws, 'show', "release/1.0:#{broot_md}").include?('目标分支')
+    end
+    row = feed.('').first
+    fail("migration row #{row}") unless row['n'] == 'gsdv' && row['paths'] == [broot_md] && row['label'] == 'bws'
+    fail('the migration touched main') unless head(bws, 'main') == main_head
+    puts "PASS import: 目标分支：release/1.0 is in gsdv's ledger and removed on release/1.0 by one gsdv commit (#{row['commit'][0, 7]}), shown in the feed: #{row.slice('n', 'label', 'why')}"
+    # The workspace summary (TUI) shows the default branch gsdv holds.
+    click('Workspace bws')
+    until_true('the workspace summary does not show release/1.0') { screen.lines.any? { |l| l =~ /\bbws\s+release\/1\.0\s/ } }
+    bm1 = identity('m1')
+    # 发给一个新 K，交付、自动验收、合入；返回合入的变更所在车道。示例：bland.('c1', 'c1.txt')。
+    bland = lambda do |change, file|
+      worker = cli(bm1, 'dispatch', change, "Implement #{change}", '--plan', '0', '--new').fetch('worker_id')
+      until_true("#{change} has no worktree") { registry.dig('worktrees', worker, 'path') }
+      deliver(identity(worker), change, file)
+      until_true("#{change} did not land", 90) { registry.dig('changes', change, 'landed_at') }
+      registry.dig('changes', change, 'base')
+    end
+    lane1 = bland.('c1', 'c1.txt')
+    fail("c1 lane #{lane1}") unless lane1 == {'repo' => '', 'branch' => 'release/1.0'}
+    fail('release/1.0 lacks c1') unless git(bws, 'show', 'release/1.0:c1.txt') == "c1 work\n"
+    fail('main got c1') if system('git', '-C', bws, 'cat-file', '-e', 'main:c1.txt', err: File::NULL)
+    puts 'PASS landing after the import: c1 is cut from and lands on release/1.0; main does not get it'
+    # 用户改主意：工作区 N 照用户的话设成 main。
+    node_menu('Workspace bws', 'Start agent')
+    bws_n = identity('n-ws')
+    set = cli(bws_n, 'branch', 'bws', 'main')
+    fail("branch reply #{set}") unless set['branch'] == 'main' && set['previous'] == 'release/1.0' && set['repo'] == 'bws'
+    listed = cli(bws_n, 'branch')
+    fail("branch list #{listed}") unless listed['repos'].to_a.any? { |r| r['repo'] == 'bws' && r['set'] == 'main' }
+    until_true('the ledger does not hold main') { registry.dig('branches', 'repos', '') == 'main' }
+    # main 是新的规格分支：它的 root 上还留着旧行，gsdv 删掉它，不重新导入 release/1.0。
+    until_true('the old line on main was not removed', 60) { feed.('').size == 2 && !git(bws, 'show', "main:#{broot_md}").include?('目标分支') }
+    fail("the line on main was imported again: #{registry['branches']}") unless registry.dig('branches', 'repos', '') == 'main'
+    click('Workspace bws')
+    summary = until_true('the workspace summary does not show main') { screen.lines.find { |l| l =~ /\bbws\s+main\s/ } }
+    lane2 = bland.('c2', 'c2.txt')
+    fail("c2 lane #{lane2}") unless lane2 == {'repo' => '', 'branch' => 'main'}
+    fail('main lacks c2') unless git(bws, 'show', 'main:c2.txt') == "c2 work\n"
+    fail('release/1.0 got c2') if system('git', '-C', bws, 'cat-file', '-e', 'release/1.0:c2.txt', err: File::NULL)
+    puts "PASS nmk branch: after `branch bws main` the TUI summary reads #{summary.strip.squeeze(' ').inspect}, the old line on main is removed without a re-import, and c2 is cut from and lands on main"
+    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    @nmk_dir = nil
+    exit if ENV['NMK_MR_ONLY'] == 'branch'
+  end
+
   # O-44（orbit 01:20:39 ner8「开始全部，四个都提交开发」）：协同 task 的 N 在用户开启的一轮里跑
   # `start-steps --parts`（独立 gsdv，自建 alpha / beta / gamma 三个仓库，NMK_MR_ONLY=parts 只跑这段）。
   # 本 task 自己的 step 照旧；step 部分本身、task 部分的未完成直接 step 各记授权（来源 = task N）并拉起
   # 不在线的 N，由它们各自提交；project 部分进 skipped，解析不了的进 failed，已勾选的不动；再跑一次时
   # 已提交、已有授权的都在 active，不重复投递。
-  unless %w[main agent r8 init].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main agent r8 init branch].include?(ENV['NMK_MR_ONLY'])
     proot = File.join(@tmp, 'p')
     pws = File.join(proot, 'pws')
     @log = File.join(proot, 'providers')
@@ -845,10 +951,10 @@ begin
 
   # 新仓库首份规格（独立 gsdv，NMK_MR_ONLY=init 只跑这段）：alpha 有规格；echo（没有远端）、juliet（嵌套在
   # svc/ 下）、golf / hotel（有 origin，`dev` 只在本地，目录分别停在 main / dev）都没有规格。工作区 N 对每个
-  # 仓库 `spec init`（写 `目标分支：`）-> `add-project` -> 立即 `add-task 仓库#新 project`：每条一次成功，回复
-  # 不带 note，提交都在声明的分支上。打开 golf 新 task 的 N 时 fetch 它的车道：origin 没有 `dev` 记作
+  # 仓库先 `branch 仓库 分支`（目标分支归 gsdv，不写进文档）-> `spec init` -> `add-project` -> 立即
+  # `add-task 仓库#新 project`：每条一次成功，回复不带 note，提交都在设置的分支上。打开 golf 新 task 的 N 时 fetch 它的车道：origin 没有 `dev` 记作
   # `remote_fetch {ok: true, remote: "none"}`，不是失败。
-  unless %w[main agent parts r8 xrepo].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main agent parts r8 xrepo branch].include?(ENV['NMK_MR_ONLY'])
     iroot = File.join(@tmp, 'i')
     iws = File.join(iroot, 'iws')
     @workspace = iws
@@ -950,11 +1056,13 @@ begin
       reply
     end
     projects = {}
-    # (仓库, root.md 的 `目标分支：`（nil 不写）, 期望的规格分支)；kilo 不写声明，规格分支取 origin/HEAD。
+    # (仓库, gsdv 里设的目标分支（nil 不设）, 期望的规格分支)；kilo 不设，规格分支取 origin/HEAD。
     [['echo', 'main', 'main'], ['juliet', 'main', 'main'], ['golf', 'dev', 'dev'], ['hotel', 'dev', 'dev'],
      ['kilo', nil, 'rel']].each do |name, declared, branch|
       dir = name == 'juliet' ? File.join(iws, 'svc', 'juliet') : File.join(iws, name)
-      File.write(body, declared ? "# #{name}\n\n目标分支：#{declared}\n" : "# #{name}\n\n首份规格。\n")
+      set = declared && ws_once.('branch', name, declared)
+      fail("#{name} branch reply #{set}") if declared && set['branch'] != declared
+      File.write(body, "# #{name}\n\n首份规格。\n")
       ws_once.('spec', 'init', name, '--file', body)
       File.write(body, "# 运维\n\n部署运维。\n")
       project = ws_once.('spec', 'add-project', name, '--name', 'ops', '--file', body).fetch('node')
@@ -1017,7 +1125,7 @@ begin
   # 被打断的一轮；O-66 用户 `git pull --rebase` 改写 NMK 的规格提交后在途 K 被通知、交付不被拒、快照
   # 由 refs/nmk/snap 保活、合入后清掉；O-64 只读 fetch：远端有新提交时提示落后，pull 之后待验交付被告知
   # 重新试用、试用目录按新头重建。
-  unless %w[main agent parts init].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main agent parts init branch].include?(ENV['NMK_MR_ONLY'])
     wroot = File.join(@tmp, 'w')
     wws = File.join(wroot, 'wws')
     @log = File.join(wroot, 'providers')
@@ -1889,22 +1997,22 @@ begin
   File.delete(daux_hang)
   puts 'PASS O-19: with orbit-api on release/1.0, a view switch and a rescan keep the handoff (tree from the spec checkout); the directory stays clean'
 
-  # O-03：工作区 N 给 orbit-worker 的 root.md 加 `目标分支：main`：提交直接进 main，之后规格分支即 main。
+  # O-03：目标分支归 gsdv：工作区 N `branch orbit-worker main`（用户定的），之后规格分支即 main、仓库能建 task；
+  # 往 root.md 写 `目标分支：` 的 spec edit 不再是例外。
   worker_root = git(worker_repo, 'ls-tree', '-r', '--name-only', 'HEAD', '--', 'gsdv-spec').lines.map(&:strip).find { |f| f.end_with?('.root.md') }
   first = git(worker_repo, 'show', "HEAD:#{worker_root}").lines.first
   old_file = File.join(root, 'old.md')
   new_file = File.join(root, 'new.md')
-  File.write(old_file, first)
-  File.write(new_file, "#{first}\n目标分支：main\n")
   worker_main = head(worker_repo, 'main')
-  edited = cli(nws, 'spec', 'edit', 'orbit-worker', '--old-file', old_file, '--new-file', new_file)
-  fail("bootstrap edit #{edited}") unless edited['branch'] == 'main' && edited['commit']
-  fail('orbit-worker main did not move by one commit') unless git(worker_repo, 'rev-parse', 'main~1').strip == worker_main
-  fail('declaration not on main') unless git(worker_repo, 'show', "main:#{worker_root}").include?('目标分支：main')
+  set = cli(nws, 'branch', 'orbit-worker', 'main')
+  fail("branch reply #{set}") unless set['branch'] == 'main' && set['repo'] == 'orbit-worker'
+  fail('nmk branch committed to orbit-worker') unless head(worker_repo, 'main') == worker_main
+  until_true("ledger branches #{registry['branches']}") { registry.dig('branches', 'repos', 'services/orbit-worker') == 'main' }
   until_true('orbit-worker spec checkout missing') { Dir.glob(File.join(@nmk_dir, 'spec', 'orbit-worker-*', 'gsdv-spec')).first }
   until_true('picker still says No default branch') { !picker_line(0, 'orbit-worker').include?('No default branch') }
-  File.write(old_file, "#{first}\n目标分支：main\n")
-  File.write(new_file, "#{first}\n目标分支：main\n\n再加一句。\n")
+  File.write(old_file, first)
+  File.write(new_file, "#{first}\n目标分支：main\n")
+  # The bootstrap exception is gone: the workspace N edits only what it created.
   rejected(nws, '工作区 N 只能修改自己新建', 'spec', 'edit', 'orbit-worker', '--old-file', old_file, '--new-file', new_file)
   File.write(body, "# 运维\n\n部署运维。\n")
   deploy_main = head(deploy, 'main')
@@ -1924,7 +2032,7 @@ begin
   File.write(body, "# 按天\n\n按天统计。\n")
   daily = create.('spec', 'add-task', 'orbit-worker#putf', '--name', 'daily', '--file', body)
   fail('orbit-worker task not on main') unless git(worker_repo, 'ls-tree', '-r', '--name-only', 'main', '--', 'gsdv-spec').include?("#{daily}.task-daily.md")
-  puts 'PASS O-03: the workspace N writes 目标分支：main into orbit-worker root.md straight onto main; the repository then takes new tasks; other edits stay refused'
+  puts 'PASS O-03: the workspace N sets orbit-worker\'s target branch with `nmk branch` (no commit); the repository then takes new tasks; writing 目标分支 into its root.md is no longer an exception'
   File.write(body, "# 灰度\n\n分批灰度发布。\n")
   # O-56（第七轮 00:17:11 add-task bftc，2 秒后 add-step 被拒「没有节点」，13 秒后重试才成功）：创建节点的
   # spec 命令等到规格树重新加载出新节点才回复，紧跟着的 add-step 一次成功，不重试。
