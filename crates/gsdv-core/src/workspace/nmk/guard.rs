@@ -268,7 +268,6 @@ impl WorkspaceRuntime {
             .filter_map(|(id, live)| match NmkRole::of(id) {
                 Some(NmkRole::M)
                     if state.managers.contains_key(id)
-                        && !view.profiling.iter().any(|(manager, _)| manager == id)
                         && !nmk_scheduler::manager_has_open_work(state, id) =>
                 {
                     Some((id.clone(), crate::nmk_journal::STOP_NO_OPEN_CHANGE))

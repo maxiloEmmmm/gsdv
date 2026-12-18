@@ -150,9 +150,6 @@ pub struct WorkspaceNodes {
     /// The agent that paused the workspace with `halt`, kept until its turn ends or the
     /// deadline passes so its command result is recorded, e.g. ("m1", now + 60 s).
     pub(super) halting: Option<(String, Instant)>,
-    /// Development submits whose K portrait is being built, as (manager, change); the
-    /// manager's digest waits for it, e.g. ("m1", "c84").
-    pub(super) profiling: BTreeSet<(String, String)>,
     /// Replies of creating spec edits held until a workflow load shows the new node (O-56),
     /// so the caller's next command (add-step into a new task, handoff) finds it.
     pub(super) spec_replies: Vec<super::spec::SpecReplyWait>,
@@ -336,11 +333,6 @@ impl WorkspaceNodes {
     /// Whether a K must not run yet because its tree is preparing or queued, e.g. k4 queued -> true.
     pub(super) fn awaiting_tree(&self, id: &str) -> bool {
         self.worktree_pending.contains(id) || self.worktree_queue.iter().any(|queued| queued == id)
-    }
-
-    /// Whether an M's digest waits for a K portrait, e.g. m1 while c84's portrait builds -> true.
-    pub(super) fn awaiting_profile(&self, id: &str) -> bool {
-        self.profiling.iter().any(|(manager, _)| manager == id)
     }
 }
 impl WorkspaceRuntime {

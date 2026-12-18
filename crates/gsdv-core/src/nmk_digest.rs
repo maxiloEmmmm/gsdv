@@ -308,7 +308,7 @@ pub fn manager_recovery(state: &NmkState, manager: &str) -> String {
     if !held.is_empty() {
         let _ = writeln!(
             text,
-            "Not resumed, their open work is idle until you act (redispatch with --to another K, or the user restarts them): {}.",
+            "Not resumed, their open work is idle until you act (dispatch the change again and gsdv moves it off a stopped K, or the user restarts them): {}.",
             held.join("; ")
         );
     }

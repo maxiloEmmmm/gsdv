@@ -166,7 +166,6 @@ impl WorkspaceRuntime {
             || !view.deploys_live.is_empty()
             || !view.worktree_pending.is_empty()
             || !view.worktree_queue.is_empty()
-            || !view.profiling.is_empty()
             || !view.continuing.is_empty()
             || !view.lane_retry_at.is_empty()
             || !view.fetching.is_empty()

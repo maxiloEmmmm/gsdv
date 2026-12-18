@@ -12,15 +12,6 @@ pub fn serial(id: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Worker choice for a new assignment, e.g. the K that last delivered on the same leaf.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Pick {
-    /// Reuse this existing worker (it may be parked; dispatch unparks it).
-    Existing(String),
-    /// No usable worker exists; create a new one.
-    New,
-}
-
 /// Check whether a worker can take new work now, e.g. k2 with an open (or queued) c3 -> false.
 pub fn worker_free(state: &NmkState, worker: &str) -> bool {
     !state.unhealthy.contains_key(worker)
@@ -164,53 +155,6 @@ pub fn hold_subject(state: &NmkState, holds: &[&NmkBlock]) -> String {
         .map(|block| crate::nmk_block::wait_ids(&block.left(state)))
         .or_else(|| holds.first().map(|block| block.reason_line(state)))
         .unwrap_or_default()
-}
-
-/// Pick a K for `change_id`: last deliverer on the same leaf, else an idle K, else new.
-/// Example: c7 smoke on leaf L where k3 delivered c5 -> Existing("k3").
-pub fn pick_worker(state: &NmkState, manager: &str, change_id: &str) -> Pick {
-    let Some(change) = state.changes.get(change_id) else {
-        return Pick::New;
-    };
-    let owned = |worker: &str| {
-        state
-            .workers
-            .get(worker)
-            .is_some_and(|k| k.manager == manager)
-    };
-    let mut history: Vec<(&String, &NmkChange)> = state
-        .changes
-        .iter()
-        .filter(|(id, other)| *id != change_id && other.target() == change.target())
-        .collect();
-    history.sort_by_key(|(id, _)| std::cmp::Reverse(serial(id)));
-    for (_, other) in history {
-        let mut deliverers: Vec<&str> = other
-            .reviews
-            .iter()
-            .rev()
-            .flat_map(|review| review.results.keys())
-            .chain(other.results.keys())
-            .map(String::as_str)
-            .collect();
-        deliverers.dedup();
-        if let Some(worker) = deliverers
-            .into_iter()
-            .find(|worker| owned(worker) && worker_free(state, worker))
-        {
-            return Pick::Existing(worker.to_owned());
-        }
-    }
-    // Prefer a running idle K, then a parked one, so a warm process and worktree get reused.
-    let mut idle: Vec<(&String, bool)> = state
-        .workers
-        .iter()
-        .filter(|(id, k)| k.manager == manager && worker_free(state, id))
-        .map(|(id, k)| (id, k.parked))
-        .collect();
-    idle.sort_by_key(|(id, parked)| (*parked, serial(id)));
-    idle.first()
-        .map_or(Pick::New, |(id, _)| Pick::Existing((*id).clone()))
 }
 
 /// What a K's result triggers, e.g. a verified development result -> AutoReview.

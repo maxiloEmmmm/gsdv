@@ -1,6 +1,6 @@
 //! Each K's queue: one active change at a time. Later dispatches wait and are handed over,
-//! worktree switched, when the active one is delivered or retired. The K keeps its session,
-//! so its context carries over.
+//! worktree switched, when the active one is delivered or retired, most urgent first
+//! (`schedule::nmk_order_queue`). The K keeps its session, so its context carries over.
 use super::*;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_scheduler;
@@ -31,6 +31,9 @@ impl WorkspaceRuntime {
         if state.environment_pause.is_some() || !checked {
             return;
         }
+        // The next change is the most urgent one waiting (gsdv's priority, not dispatch order).
+        self.nmk_order_queue(index, worker);
+        let state = &self.slots[index].data.nmk;
         let Some(next) = state.active_marker(worker) else {
             return;
         };

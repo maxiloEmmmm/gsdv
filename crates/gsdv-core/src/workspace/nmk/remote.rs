@@ -31,6 +31,18 @@ impl WorkspaceRuntime {
         });
     }
 
+    /// 变更的车道：切出时记下的，否则按它的 step 现在解析。Example: c88 -> svc/a · release/3.2。
+    pub(super) fn nmk_change_lane(
+        &self,
+        index: usize,
+        change: &crate::nmk_model::NmkChange,
+    ) -> Option<LaneKey> {
+        change.base.clone().or_else(|| {
+            let node = self.nmk_requirement(index, change.target())?;
+            self.nmk_node_lane(index, node).ok()
+        })
+    }
+
     /// The lane of a change by its ID (`nmk_change_lane`): where its branch was cut, else where
     /// its step lands. Example: "c39" -> (core/orbit-api, main).
     pub(super) fn nmk_lane_of(&self, index: usize, change_id: &str) -> Option<LaneKey> {

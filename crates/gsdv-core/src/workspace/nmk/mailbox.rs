@@ -183,8 +183,8 @@ impl WorkspaceRuntime {
         } else {
             NmkRole::N
         };
-        // A K waits for its tree; an M waits for the portrait of a submit it is about to get.
-        let pending_tree = view.awaiting_tree(agent) || view.awaiting_profile(agent);
+        // A K waits for its tree.
+        let pending_tree = view.awaiting_tree(agent);
         let Some(live) = view.live.get(agent) else {
             return;
         };

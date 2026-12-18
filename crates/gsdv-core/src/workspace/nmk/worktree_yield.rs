@@ -102,7 +102,9 @@ impl WorkspaceRuntime {
                     mailbox.has_pending() || mailbox.in_flight || mailbox.checking
                 }) || live.delivered_at.is_some_and(|at| at >= since);
                 let idle = since.elapsed();
-                if (class != Class::Free && turn_ahead) || idle < min_idle {
+                // A free K's tree waits for nobody: new work reaches it through the dispatch
+                // queue, so it goes at once to a K whose started work needs a tree.
+                if class != Class::Free && (turn_ahead || idle < min_idle) {
                     return None;
                 }
                 Some(((class, idle), id))

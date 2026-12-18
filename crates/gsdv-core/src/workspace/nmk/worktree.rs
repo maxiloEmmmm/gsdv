@@ -10,6 +10,7 @@ use crate::nmk_branch::Switch;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{LaneKey, NmkWorktree};
+use crate::nmk_priority::Priority;
 use crate::nmk_worktree::TreeProblem;
 use crate::{nmk_branch, nmk_journal, nmk_procs, nmk_scheduler, nmk_target, nmk_worktree};
 use serde_json::json;
@@ -78,8 +79,8 @@ impl WorkspaceRuntime {
                 self.nmk_check_tree(index, worker);
                 return true;
             }
-        } else if waiting || self.nmk_worktree_slots_used(index) >= nmk_worktree::max_worktrees() {
-            // While anyone waits the queue is the one way to a slot: first come, first served.
+        } else if waiting || !self.nmk_worktree_room(index) {
+            // While anyone waits the queue is the one way to a slot, most urgent change first.
             let victim = if waiting {
                 Victim::None
             } else {
@@ -228,6 +229,24 @@ impl WorkspaceRuntime {
         Some(name)
     }
 
+    /// Whether one more worktree fits: always, unless the user set a cap
+    /// (`GSDV_NMK_MAX_WORKTREES`) and it is reached. Example: no cap -> true; cap 3, 3 used -> false.
+    pub(super) fn nmk_worktree_room(&self, index: usize) -> bool {
+        nmk_worktree::max_worktrees().is_none_or(|cap| self.nmk_worktree_slots_used(index) < cap)
+    }
+
+    /// Whether a new K for a change of priority `rank` would get a worktree now: no queued K
+    /// with started work of at least that rank is ahead of it, and there is room or a K may give
+    /// its tree up (O-47). Example: room, nobody queued -> true; full, every K busy -> false.
+    pub(super) fn nmk_tree_available(&self, index: usize, rank: Priority) -> bool {
+        let ahead = self
+            .nmk_worktree_queue_next(index)
+            .is_some_and(|(_, queued)| queued >= rank);
+        !ahead
+            && (self.nmk_worktree_room(index)
+                || matches!(self.nmk_worktree_victim(index, ""), Victim::Take(_)))
+    }
+
     /// Worktrees that exist or are being created, e.g. 2 installed + 1 preparing -> 3.
     fn nmk_worktree_slots_used(&self, index: usize) -> usize {
         let workspace = &self.slots[index].data;
@@ -329,21 +348,52 @@ impl WorkspaceRuntime {
         });
     }
 
-    /// Start queued Ks in order while slots are free, taking idle Ks' trees when needed.
-    /// Example: k3 delivered (free) and k4 queued -> k3's tree removed, k4's prepared.
+    /// The queued K whose active change is most urgent (gsdv's priority); ties keep queue order.
+    /// Example: [k4 on c8, k5 on c3 that c9 waits on] -> k5.
+    /// The queued K whose active change is most urgent, with that change's priority.
+    pub(super) fn nmk_worktree_queue_next(&self, index: usize) -> Option<(String, Priority)> {
+        let queue = &self.nmk_view(&self.slots[index].data.path)?.worktree_queue;
+        if queue.is_empty() {
+            return None;
+        }
+        let ranks = self.nmk_priorities(index);
+        let state = &self.slots[index].data.nmk;
+        let rank = |worker: &str| {
+            state
+                .active_assignment(worker)
+                .and_then(|change| ranks.get(change))
+                .copied()
+                .unwrap_or_default()
+        };
+        queue
+            .iter()
+            .enumerate()
+            .max_by_key(|(at, worker)| (rank(worker), std::cmp::Reverse(*at)))
+            .map(|(_, worker)| (worker.clone(), rank(worker)))
+    }
+
+    /// Start queued Ks, most urgent change first, while slots are free, taking idle Ks' trees
+    /// when needed. Example: k3 delivered (free) and k4 queued -> k3's tree removed, k4's prepared.
     pub(super) fn nmk_drain_worktree_queue(&mut self, index: usize) {
-        let path = self.slots[index].data.path.clone();
+        self.nmk_serve_worktree_queue(index, None);
+    }
+
+    /// Like [`Self::nmk_drain_worktree_queue`], but only Ks whose change ranks at least `floor`
+    /// (the most urgent dispatch still waiting for a K): started work goes first unless a
+    /// waiting dispatch outranks it. Example: floor = c4 (9 changes wait on it), k2 queued on c2
+    /// (nobody waits) -> k2 keeps waiting.
+    pub(super) fn nmk_serve_worktree_queue(&mut self, index: usize, floor: Option<Priority>) {
         if self.slots[index].data.nmk.environment_pause.is_some() {
             // Paused Ks may not start; the queue resumes with the workspace.
             return;
         }
         loop {
-            let Some(worker) = self
-                .nmk_view(&path)
-                .and_then(|view| view.worktree_queue.front().cloned())
-            else {
+            let Some((worker, rank)) = self.nmk_worktree_queue_next(index) else {
                 return;
             };
+            if floor.is_some_and(|floor| rank < floor) {
+                return;
+            }
             let state = &self.slots[index].data.nmk;
             // A K held while it queued leaves the queue: its release queues it again (O-47),
             // so it never takes a slot only to give it up.
@@ -351,14 +401,14 @@ impl WorkspaceRuntime {
                 && !state.unhealthy.contains_key(&worker)
                 && state.active_assignment(&worker).is_some()
                 && !nmk_scheduler::worker_held(state, &worker);
-            if wanted && self.nmk_worktree_slots_used(index) >= nmk_worktree::max_worktrees() {
+            if wanted && !self.nmk_worktree_room(index) {
                 match self.nmk_worktree_victim(index, &worker) {
                     Victim::Take(victim) => self.nmk_yield_worktree(index, &victim, &worker),
                     Victim::None => return,
                 }
             }
             let view = self.slots[index].nmk.get_or_insert_default();
-            view.worktree_queue.pop_front();
+            view.worktree_queue.retain(|queued| *queued != worker);
             view.statuses.remove(&worker);
             if wanted {
                 self.nmk_spawn_worktree(index, &worker);

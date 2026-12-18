@@ -266,7 +266,7 @@ impl WorkspaceRuntime {
                 None,
                 MailEntry::new(
                     Some((change_id, plan)),
-                    format!("amend {change_id} plan {plan} from {actor}; document={document}\n{text}\nOlder-plan work for these cases is void; redispatch the affected K with --plan {plan}."),
+                    format!("amend {change_id} plan {plan} from {actor}; document={document}\n{text}\nOlder-plan work for these cases is void; dispatch it again with --plan {plan} (gsdv gives it to the K holding its branch)."),
                 ),
             );
         }

@@ -26,13 +26,13 @@ pub fn tmp_dir(dir: &Path, worker: &str) -> PathBuf {
     dir.join("tmp").join(worker)
 }
 
-/// Maximum live worktrees per workspace, e.g. `GSDV_NMK_MAX_WORKTREES=3` -> 3 (default 6).
-pub fn max_worktrees() -> usize {
+/// The user's optional cap on live worktrees per workspace, e.g. `GSDV_NMK_MAX_WORKTREES=3` ->
+/// Some(3); unset -> None: no cap (the disk guard pauses NMK if free space runs out).
+pub fn max_worktrees() -> Option<usize> {
     std::env::var("GSDV_NMK_MAX_WORKTREES")
         .ok()
         .and_then(|value| value.trim().parse().ok())
         .filter(|max| *max > 0)
-        .unwrap_or(6)
 }
 
 /// Delete a worker's worktree and TMPDIR, e.g. after parking k4. Unfinished work

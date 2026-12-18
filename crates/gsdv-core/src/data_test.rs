@@ -1116,7 +1116,7 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     let manager = "m1";
     assert_eq!(state.changes[&change].manager, manager);
     assert_eq!(state.managers[manager], "review");
-    let worker = state.create_worker(manager, "Worker").unwrap();
+    let worker = state.create_worker(manager).unwrap();
     state.dispatch(manager, &change, &worker, None).unwrap();
     let decision = state.ask(manager, &change, "Choose a route").unwrap();
     assert!(

@@ -20,15 +20,12 @@ use crate::nmk_block::{Blocks, WaitTarget};
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{NmkDecisionKind, NmkTaskKind};
-use crate::nmk_scheduler::{self, Pick, ResultRoute};
+use crate::nmk_scheduler::{self, ResultRoute};
 use crate::nmk_socket::{Command, Reply, Request};
 use serde_json::{Value, json};
 
 /// Calls of `show` allowed per agent turn before gsdv rejects polling.
 const SHOW_LIMIT: u32 = 3;
-
-/// Rejection of a development dispatch that names no K (D9).
-const DEVELOPMENT_NEEDS_TARGET: &str = "development dispatch needs --to K or --new: pick the K from the K portrait in the submit digest (`gsdv nmk show --workers CHANGE` rebuilds it)";
 
 /// What releases a hold waiting for `targets`, for the `depend` / `block` replies (O-53).
 /// Example: [Change("c7")] -> "c7 lands"; [Decision("d24")] -> "d24 is answered …"; [c11, c13]
@@ -114,16 +111,6 @@ impl WorkspaceRuntime {
         // An amend's cases are read from its plan's spec in the background; it answers then.
         if matches!(request.command, Command::Amend { .. }) {
             self.nmk_amend_request(request, reply);
-            return;
-        }
-        // The K portrait is built in the background; its reply follows from NmkProfiled.
-        if let Command::Show {
-            change_id: Some(change),
-            workers: true,
-        } = &request.command
-        {
-            let change = change.clone();
-            self.nmk_show_workers(&request, &change, reply);
             return;
         }
         // Every command except reads and provider signals is journaled with its outcome.
@@ -371,15 +358,7 @@ impl WorkspaceRuntime {
                 change_id,
                 text,
                 plan,
-                to,
-                new,
-                label,
-                provider,
-            } => {
-                let worker = self
-                    .nmk_resolve_worker(index, actor, &change_id, plan, to, new, label, provider)?;
-                self.nmk_assign(index, actor, &change_id, &worker, text, Some(plan), actor)
-            }
+            } => self.nmk_dispatch(index, actor, &change_id, text, plan),
             Command::Review {
                 change_id,
                 summary,
@@ -776,55 +755,6 @@ impl WorkspaceRuntime {
             }
             super::route::Route::Intent(_) => self.nmk_deliver_submit(index, &change_id, actor),
         }
-    }
-
-    /// Pick or create the K for a dispatch: `--to K`, `--new`, or (smoke / research only) gsdv's
-    /// pick. Example: development without --to / --new -> rejected; smoke -> the last K on the leaf.
-    #[allow(clippy::too_many_arguments)]
-    fn nmk_resolve_worker(
-        &mut self,
-        index: usize,
-        manager: &str,
-        change_id: &str,
-        plan: u64,
-        to: Option<String>,
-        new: bool,
-        label: Option<String>,
-        provider: Option<AgentKind>,
-    ) -> Result<String, String> {
-        let state = &mut self.slots[index].data.nmk;
-        let change = state.change_of_manager(manager, change_id)?;
-        let development = change.kind == NmkTaskKind::Development;
-        // A stale plan must not leave a new K behind.
-        if new && change.plan_round() != plan {
-            return Err("Read the current document and pass its plan to dispatch".into());
-        }
-        let worker = match to {
-            Some(_) if new => return Err("--to and --new exclude each other".into()),
-            None if new => state.create_worker(manager, label.as_deref().unwrap_or(""))?,
-            None if development => return Err(DEVELOPMENT_NEEDS_TARGET.into()),
-            Some(worker) => {
-                state.worker_of_manager(manager, &worker)?;
-                if let Some(reason) = state.unhealthy.get(&worker) {
-                    // Only the user clears a tripped breaker, by restarting the K from its menu.
-                    return Err(format!(
-                        "{worker} is stopped by the repeat breaker ({reason}); pick another K"
-                    ));
-                }
-                worker
-            }
-            None => match nmk_scheduler::pick_worker(state, manager, change_id) {
-                Pick::Existing(worker) => worker,
-                Pick::New => state.create_worker(manager, label.as_deref().unwrap_or(""))?,
-            },
-        };
-        if let Some(label) = label.map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()) {
-            state.workers.get_mut(&worker).unwrap().label = label;
-        }
-        if let Some(provider) = provider {
-            state.set_dispatch_provider(&worker, provider);
-        }
-        Ok(worker)
     }
 
     /// Assign one K: ledger, then hand it over now when it is the K's active work (unpark,
