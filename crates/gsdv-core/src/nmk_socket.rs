@@ -403,31 +403,22 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cases: Vec<(String, crate::nmk_verify::NmkCaseClaim)>,
     },
-    /// Any role: what is on the test machines and who uses or waits for them.
+    /// Any role: the test machines gsdv knows, their components' probes and variable names.
     EnvShow {
         /// One machine, e.g. "lab1"; all when omitted.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         machine: Option<String>,
     },
-    /// K: use a test machine with its candidate: gsdv probes it and, when its build does not
-    /// hold the candidate, deploys a merged build (waiting until then; the worktree may go).
-    EnvUse {
-        /// Machine name, e.g. "lab1".
-        machine: String,
-    },
-    /// K: register (or update) a component's deploy and probe commands on a machine, and/or
-    /// machine variables; any K, last write wins.
+    /// K: register (or update) a component's probe on a machine, and/or machine variables;
+    /// any K, last write wins.
     EnvSet {
         /// Machine name, e.g. "lab1".
         machine: String,
         /// Component, e.g. Some("svc"); None for variables only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         component: Option<String>,
-        /// `--deploy CMD`: runs in a gsdv checkout of the build, `{rev}` is its commit.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        deploy: Option<String>,
-        /// `--probe CMD`: read-only readiness check: succeeds only once the component serves,
-        /// printing the commit it runs (`-dirty` for a dirty build).
+        /// `--probe CMD`: read-only, prints the commit the machine runs (`-dirty` for a dirty
+        /// build).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         probe: Option<String>,
         /// `KEY=VALUE` machine variables, e.g. [("LAB1_URL", "http://10.0.0.5")].
@@ -563,7 +554,7 @@ M (manager):
                                                withdrawn. --user: REASON is what only the user can do (in
                                                plain words); gsdv asks the user through the change's N and
                                                releases it with the answer. One of them is required. A
-                                               test machine is `env`, not a block
+                                               busy test machine is not a block (the K retries)
   gsdv nmk block CHANGE --hold land|ready[:K] --wait ID...
                                                gsdv's own hold on CHANGE (held landing, K not ready)
                                                that only clears after IDs: gsdv redoes it once when
@@ -583,25 +574,17 @@ K (worker):
                                                --cmd: gsdv runs CMD in a checkout of trunk + your branch
                                                (exit 0 passes; only `env set` variables are added);
                                                --on: evidence taken on MACHINE, whose build must hold
-                                               your change (gsdv probes it; else `env use` first);
+                                               your change (gsdv probes it; take the machine and deploy
+                                               your branch with the project's own commands first);
                                                --note: read, not run (M reads the diff). Not passed or
-                                               not verifiable: do not deliver (keep working, `env use`,
-                                               `depend` or `ask`)
-  gsdv nmk env [MACHINE]                       machines, deployed components, maintainers, who uses them
-  gsdv nmk env use MACHINE                     before verifying on MACHINE: gsdv probes it and, when its
-                                               build lacks your branch, deploys one merged build for
-                                               everyone waiting there; you wait (end the turn) until its
-                                               probe reports that build (gsdv waits for the service to
-                                               come up, never you)
-  gsdv nmk env set MACHINE [COMPONENT --deploy CMD --probe CMD] [KEY=VALUE]...
+                                               not verifiable: do not deliver (keep working, `depend`
+                                               or `ask`)
+  gsdv nmk env [MACHINE]                       machines, their components' probes, variable names
+  gsdv nmk env set MACHINE [COMPONENT --probe CMD] [KEY=VALUE]...
                                                register a component once (any K; last write wins):
-                                               --deploy runs in a gsdv checkout of the build ({rev} is
-                                               its commit); --probe is read-only and is the readiness
-                                               check: it succeeds only once the component serves and
-                                               prints the commit it runs (`-dirty` suffix for a dirty
-                                               build). Deploy failures, and a build whose probe does not
-                                               come up in 10 min, come back to whoever registered them.
-                                               KEY=VALUE: variables --cmd cases and deploys get
+                                               --probe is read-only and prints the commit the machine
+                                               runs (`-dirty` suffix for a dirty build).
+                                               KEY=VALUE: variables --cmd cases get
   gsdv nmk ask CHANGE QUESTION --plan PLAN
   gsdv nmk tell K TEXT [--change CHANGE]
 K or M:
@@ -1160,21 +1143,13 @@ fn parse(args: &[&str]) -> Result<Command> {
             }
         }
         ["env"] => Command::EnvShow { machine: None },
-        ["env", "use", machine] => Command::EnvUse {
-            machine: text(machine),
-        },
         ["env", "set", machine, rest @ ..] => {
             let mut component = None;
-            let mut deploy = None;
             let mut probe = None;
             let mut vars = Vec::new();
             let mut words = rest.iter();
             while let Some(word) = words.next() {
                 match *word {
-                    "--deploy" => {
-                        let command = words.next().context("--deploy CMD needs the command")?;
-                        deploy = Some(text(command));
-                    }
                     "--probe" => {
                         let command = words.next().context("--probe CMD needs the command")?;
                         probe = Some(text(command));
@@ -1189,24 +1164,21 @@ fn parse(args: &[&str]) -> Result<Command> {
                     word if component.is_none() && !word.starts_with("--") => {
                         component = Some(text(word));
                     }
-                    word => bail!(
-                        "expected COMPONENT, --deploy CMD, --probe CMD or KEY=VALUE, got {word:?}"
-                    ),
+                    word => bail!("expected COMPONENT, --probe CMD or KEY=VALUE, got {word:?}"),
                 }
             }
             if component.is_none() && vars.is_empty() {
-                bail!("env set MACHINE needs COMPONENT (with --deploy / --probe) or KEY=VALUE");
+                bail!("env set MACHINE needs COMPONENT --probe CMD or KEY=VALUE");
             }
             Command::EnvSet {
                 machine: text(machine),
                 component,
-                deploy,
                 probe,
                 vars,
             }
         }
-        ["env", "need" | "release", ..] => bail!(
-            "`env need` / `env release` were removed: `env use MACHINE` before verifying on it; gsdv deploys and releases machines by itself"
+        ["env", "use" | "need" | "release", ..] => bail!(
+            "gsdv does not take or deploy test machines: take the machine and deploy your branch with the project's own commands, verify there, then `result --on MACHINE`"
         ),
         ["env", machine] => Command::EnvShow {
             machine: Some(text(machine)),

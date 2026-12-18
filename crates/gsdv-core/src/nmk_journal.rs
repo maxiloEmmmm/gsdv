@@ -132,9 +132,8 @@ pub enum NmkEvent {
     /// A gate or landing `--cmd` run was queued or finished (change, purpose, verdict), e.g.
     /// {"change":"c12","purpose":"gate","verdict":"failed","case":"55b0"}.
     Verify,
-    /// The environment object changed: a deploy recorded, a use asked for, granted or
-    /// released, a machine checked, e.g. {"op":"set","machine":"lab1","component":"svc",
-    /// "commit":"9eba316…","by":"k1"}.
+    /// A K registered a test machine's component probe or variables (`env set`), e.g.
+    /// {"op":"set","machine":"lab1","component":"svc","probe":"cat REV","by":"k1"}.
     Env,
     /// A delivered round went to its M to read the diff before it merges (only tests changed,
     /// or a `--note` case), e.g. {"change":"c25","round":1,"manager":"m1","why":"…"}.

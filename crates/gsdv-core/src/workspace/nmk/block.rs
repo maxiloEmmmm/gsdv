@@ -3,8 +3,8 @@
 //! continue CHANGE`). gsdv continues one by itself only on an event the block is structurally
 //! tied to: the last change or decision it waits for (K's `depend`, M's `block --wait`, M's
 //! `block --user`, which waits for the user's answer to its relayed question) landed, was
-//! answered or withdrawn (O-53), a test machine holds a K's candidate (`env use`), a
-//! prerequisite of the change's part completed (Land holds, G4=b / O-16). A hold that waits for nothing is in the N's inbox, never the user's.
+//! answered or withdrawn (O-53), a prerequisite of the change's part completed (Land holds,
+//! G4=b / O-16). A hold that waits for nothing is in the N's inbox, never the user's.
 use super::*;
 use crate::nmk_block::{BlockedAction, Blocks, WaitTarget};
 use crate::nmk_journal::{self, NmkEvent};
@@ -151,8 +151,7 @@ impl WorkspaceRuntime {
     /// on changes once they land, by itself when the last one is done.
     /// Example: [d28] requested from the bftc task N -> "等 d28：去 orbit-api / api / task-due
     /// （orbit-api#cmyr/bftc）的 N 答复 …"; [c11, c13] -> "等 c11、c13：c11 合入目标分支；c13 …";
-    /// c12's Land hold on [c2] -> "等 c2 合入：c2 合入目标分支时 gsdv 重做一次 c12 的合入 …";
-    /// k5's `env use lab1` -> "等 lab1 就绪：gsdv 部署好含它的构建时自动放行 k5 …".
+    /// c12's Land hold on [c2] -> "等 c2 合入：c2 合入目标分支时 gsdv 重做一次 c12 的合入 …".
     fn nmk_hold_settles(
         &self,
         index: usize,
@@ -190,15 +189,11 @@ impl WorkspaceRuntime {
             [WaitTarget::Change(id)] => {
                 format!("等 {id} 合入：{id} 合入目标分支时 gsdv 自动{release}{again}。{skip}")
             }
-            [WaitTarget::Env { machine, .. }] => format!(
-                "等 {machine} 就绪：gsdv 部署好含这次改动的构建时自动{release}{again}。{skip}"
-            ),
             many => {
                 let parts: Vec<String> = many
                     .iter()
                     .map(|target| match target {
                         WaitTarget::Change(id) => format!("{id} 合入目标分支"),
-                        WaitTarget::Env { machine, .. } => format!("{machine} 就绪"),
                         WaitTarget::Decision(id) => format!(
                             "{id} {}（或被撤回）",
                             self.nmk_decision_place(index, source, id)
@@ -546,17 +541,6 @@ impl WorkspaceRuntime {
             )),
             (None, None) => None,
         }
-    }
-
-    /// A test machine is ready for `agent` (its use granted, or gone): the hold of its `env use`
-    /// goes on once its other waits are done; `why` is the note it reads.
-    /// Example: ("lab1", "k5", "lab1 上的 svc 9eba316 已包含 c12") -> k5 is released.
-    pub(super) fn nmk_release_env(&mut self, index: usize, machine: &str, agent: &str, why: &str) {
-        let target = WaitTarget::Env {
-            machine: machine.to_owned(),
-            agent: agent.to_owned(),
-        };
-        self.nmk_release_target(index, &target, why);
     }
 
     /// A change landed: it is done for every hold that waits for it (`depend FIX`, M's `block`,

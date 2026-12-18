@@ -125,9 +125,6 @@ pub struct WorkspaceNodes {
     pub(super) probing: bool,
     /// Changes whose gate or landing `--cmd` run is in a background task of this process.
     pub(super) verifies_live: BTreeSet<String>,
-    /// Machines whose deploy is in a background task of this process, each with the flag that
-    /// supersedes it (its commands were registered again while it ran).
-    pub(super) deploys_live: BTreeMap<String, Arc<std::sync::atomic::AtomicBool>>,
     /// Block items an N continued whose redo has not finished yet, e.g. {7313}.
     pub(super) continuing: BTreeSet<u64>,
     /// A deferred check-off of a landed step may be tried on the next lane pass; set by a
@@ -708,7 +705,6 @@ impl WorkspaceRuntime {
                     self.nmk_resume_workers(index);
                     // So do recorded `--cmd` runs (they read the step's repository and branch).
                     self.nmk_verify_resume(index);
-                    self.nmk_env_resume(index);
                 }
                 // A removed node's N is gone (perhaps one preparing), a new one may await the
                 // user: the prepare starts are recomputed.

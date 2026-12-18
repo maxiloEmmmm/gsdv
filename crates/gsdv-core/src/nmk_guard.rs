@@ -1,8 +1,8 @@
 //! Host guards for NMK execution: free disk and sleep prevention.
 //!
 //! Every probe here runs on the background runtime. The UI drain only receives
-//! the finished [`TickReport`] and decides what to pause or park. Test machines are the
-//! environment object's ([`crate::nmk_env`]); gsdv only stops an agent's process tree.
+//! the finished [`TickReport`] and decides what to pause or park. Test machines are not gsdv's
+//! (Ks use them with the project's own commands); gsdv only stops an agent's process tree.
 use std::{
     path::{Path, PathBuf},
     time::Duration,

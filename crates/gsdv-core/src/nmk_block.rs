@@ -4,9 +4,9 @@
 //!
 //! Sources: a landing refused by uncommitted edits or another checked-out branch, M's `block`,
 //! a K that never connected after its launch. None of them is released by itself, except the
-//! last once that K's session registers, and a hold that waits for changes, decisions or a test
-//! machine (K's `depend` and `env use`, M's `block --wait`): once every one of them landed, was
-//! answered or withdrawn, or the machine is ready for that K (O-53). M's `block` always waits: for targets given
+//! last once that K's session registers, and a hold that waits for changes or decisions (K's
+//! `depend`, M's `block --wait`): once every one of them landed, was answered or withdrawn
+//! (O-53). M's `block` always waits: for targets given
 //! as arguments, or with `--user` for the answer to the question gsdv relays to the user
 //! through the change's N. The reason is text for people; gsdv never reads IDs out of it.
 //!
@@ -69,9 +69,8 @@ pub struct NmkBlock {
     pub waits_for: Vec<WaitTarget>,
 }
 
-/// What a hold waits for: a change to land, a decision to be settled (O-53), or a test machine
-/// to hold a K's candidate (`env use`). The ledger writes `{"change":"c7"}` / `{"decision":"d24"}`
-/// / `{"env":{"machine":"lab1","agent":"k5"}}`.
+/// What a hold waits for: a change to land or a decision to be settled (O-53). The ledger
+/// writes `{"change":"c7"}` / `{"decision":"d24"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitTarget {
@@ -80,23 +79,13 @@ pub enum WaitTarget {
     /// A decision of an N; it leaves the hold's list once it is answered or withdrawn, e.g.
     /// Decision("d24").
     Decision(String),
-    /// A K's use of a test machine; it leaves the hold's list once the use is granted or gone
-    /// ([`crate::nmk_env::waits`]), e.g. Env {machine: "lab1", agent: "k5"}.
-    Env {
-        /// Machine name, e.g. "lab1".
-        machine: String,
-        /// The K whose use it is, e.g. "k5".
-        agent: String,
-    },
 }
 
 impl WaitTarget {
-    /// The ledger ID it names, for cards and messages; a machine for an env wait.
-    /// Example: Decision("d24") -> "d24"; Env {lab1, k5} -> "lab1".
+    /// The ledger ID it names, for cards and messages. Example: Decision("d24") -> "d24".
     pub fn id(&self) -> &str {
         match self {
             Self::Change(id) | Self::Decision(id) => id,
-            Self::Env { machine, .. } => machine,
         }
     }
 }
@@ -143,9 +132,12 @@ impl Blocks for Vec<NmkBlock> {
     }
 }
 
-/// Read a change's block items, dropping only those of an action that no longer exists (an
-/// older ledger's held Suite run); any other item that does not parse fails the load as before.
-/// Example: [{"action":"suite",…}, {"action":"land",…}] -> [Land].
+/// Read a change's block items, dropping what an older ledger held for a mechanism that no
+/// longer exists: an item of a held Suite run, and a wait for a test machine (`{"env":…}`,
+/// gsdv no longer deploys); an item that waited only for machines goes too, so its K resumes
+/// its work at the next start. Any other item that does not parse fails the load as before.
+/// Example: [{"action":"suite",…}, {"action":"land",…}] -> [Land]; a Work hold waiting for
+/// [{"env":…}, {"change":"c7"}] -> the hold waiting for [c7]; waiting for [{"env":…}] -> [].
 pub fn known_blocks<'de, D>(deserializer: D) -> Result<Vec<NmkBlock>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -154,7 +146,16 @@ where
     items
         .into_iter()
         .filter(|item| item.get("action").and_then(|a| a.as_str()) != Some("suite"))
-        .map(|item| serde_json::from_value(item).map_err(serde::de::Error::custom))
+        .filter_map(|mut item| {
+            if let Some(waits) = item.get_mut("waits_for").and_then(|w| w.as_array_mut()) {
+                let before = waits.len();
+                waits.retain(|target| target.get("env").is_none());
+                if before > 0 && waits.is_empty() {
+                    return None;
+                }
+            }
+            Some(serde_json::from_value(item).map_err(serde::de::Error::custom))
+        })
         .collect()
 }
 
@@ -195,8 +196,6 @@ fn next_hops(state: &NmkState, node: &WaitTarget) -> Vec<WaitTarget> {
             .get(id)
             .map(|change| change.blocks.iter().flat_map(|b| b.left(state)).collect())
             .unwrap_or_default(),
-        // A machine is made ready by its maintainer's deploy, not by a ledger item.
-        WaitTarget::Env { .. } => Vec::new(),
     }
 }
 
@@ -297,16 +296,14 @@ pub fn wait_ids(targets: &[WaitTarget]) -> String {
 
 /// What a hold on `targets` waits for, in words. Example: [Decision("d28")] -> "等 d28 答复";
 /// [Change("c11"), Change("c13")] -> "等 c11、c13 合入"; [Change("c32"), Decision("d28")] ->
-/// "等 c32、d28 合入或答复"; [Env lab1] -> "等 lab1 就绪".
+/// "等 c32、d28 合入或答复".
 pub fn wait_reason(targets: &[WaitTarget]) -> String {
     let mut kinds = Vec::new();
-    for (word, kind) in [("合入", 0), ("答复", 1), ("就绪", 2)] {
+    for (word, kind) in [("合入", 0), ("答复", 1)] {
         let present = targets.iter().any(|target| {
             matches!(
                 (target, kind),
-                (WaitTarget::Change(_), 0)
-                    | (WaitTarget::Decision(_), 1)
-                    | (WaitTarget::Env { .. }, 2)
+                (WaitTarget::Change(_), 0) | (WaitTarget::Decision(_), 1)
             )
         });
         if present {
@@ -345,7 +342,7 @@ impl NmkBlock {
 
     /// One-line label for inboxes, trees and cards. Examples: Land -> "c84 合入被挡：
     /// uncommitted edits touch src/a.rs"; k5 waiting for [c11, c13] after c11 landed -> "c15 k5
-    /// 等 c11、c13 合入（还剩 c13）：外壳已完成"; k5 `env use lab1` -> "c12 k5 等 lab1 就绪";
+    /// 等 c11、c13 合入（还剩 c13）：外壳已完成";
     /// c8 without an intent under shop-web#p003 -> "c8 等意图（shop-web#p003）".
     pub fn label(&self, change: &str, state: &NmkState) -> String {
         // Waiting for an intent has no reason text: the anchor says where it is written.

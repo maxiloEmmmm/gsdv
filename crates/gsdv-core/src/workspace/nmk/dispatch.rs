@@ -38,7 +38,6 @@ fn wait_event(targets: &[WaitTarget]) -> String {
             WaitTarget::Decision(id) => {
                 format!("{id} is answered (the answer comes in the release note) or withdrawn")
             }
-            WaitTarget::Env { machine, .. } => format!("{machine} is ready for you"),
         })
         .collect();
     match events.as_slice() {
@@ -129,13 +128,6 @@ impl WorkspaceRuntime {
         });
         let result = match self.handle_nmk_request(request) {
             Handled::Now(result) => result,
-            Handled::Env(path, begin) => {
-                let command = journal
-                    .map(|(_, agent, command)| json!({"agent": agent, "command": command}))
-                    .unwrap_or_default();
-                self.nmk_env_spawn(path, begin, command, reply);
-                return;
-            }
             Handled::Submit(job) => {
                 self.nmk_check_submission(job, reply);
                 return;
@@ -546,14 +538,12 @@ impl WorkspaceRuntime {
                 )
             }
             Command::EnvShow { machine } => self.nmk_env_show(index, machine.as_deref()),
-            Command::EnvUse { machine } => return self.nmk_env_use(index, actor, &machine),
             Command::EnvSet {
                 machine,
                 component,
-                deploy,
                 probe,
                 vars,
-            } => self.nmk_env_set(index, actor, &machine, component, (deploy, probe), vars),
+            } => self.nmk_env_set(index, actor, &machine, component, probe, vars),
             Command::Result {
                 change_id,
                 text,
@@ -666,7 +656,7 @@ impl WorkspaceRuntime {
             .iter()
             .filter_map(|target| match target {
                 WaitTarget::Decision(id) => Some(id),
-                WaitTarget::Change(_) | WaitTarget::Env { .. } => None,
+                WaitTarget::Change(_) => None,
             })
             .filter(|id| {
                 state.decisions.get(*id).is_some_and(|decision| {
