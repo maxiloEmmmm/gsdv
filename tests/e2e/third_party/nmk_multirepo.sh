@@ -2316,12 +2316,12 @@ begin
   received('m1', "#{akid} 一轮结束但没交付 #{audit_change}")
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
   until_true('the K card does not show 空闲 · 未交付') { screen.include?('空闲 · 未交付') }
-  # 下一轮有协议调用（env）：不再报，标记消失。
+  # 下一轮有协议调用（ask，写命令；show 这类只读不算）：不再报，标记消失。
   File.delete(prefix(akid) + '.ran') rescue nil
   rows = journal.size
-  publish_trigger(prefix(akid) + '.run', ['env'].to_json)
-  ran = until_true('the env turn did not run') { JSON.parse(File.read(prefix(akid) + '.ran')) if File.size?(prefix(akid) + '.ran') }
-  fail("env in the K turn: #{ran}") unless ran['status'] == 0
+  publish_trigger(prefix(akid) + '.run', ['ask', '审计日志写到哪个目录？'].to_json)
+  ran = until_true('the ask turn did not run') { JSON.parse(File.read(prefix(akid) + '.ran')) if File.size?(prefix(akid) + '.ran') }
+  fail("ask in the K turn: #{ran}") unless ran['status'] == 0
   until_true('the K card still shows 空闲 · 未交付') { !screen.include?('空闲 · 未交付') }
   sleep 3
   fail('a turn with a protocol call was reported as quiet') if journal.drop(rows).any? { |row| row['ev'] == 'undelivered' }

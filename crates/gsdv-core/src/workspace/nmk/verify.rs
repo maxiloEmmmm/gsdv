@@ -37,19 +37,6 @@ impl std::fmt::Debug for VerifyDone {
 }
 
 impl WorkspaceRuntime {
-    /// The environment object's variables for `--cmd` cases: every machine's, in name order
-    /// (a later machine's value wins). Example: lab1 {URL: a}, lab2 {TOKEN: b} -> {URL: a, TOKEN: b}.
-    pub(super) fn nmk_env_vars(&self, index: usize) -> BTreeMap<String, String> {
-        self.slots[index]
-            .data
-            .nmk
-            .envs
-            .machines
-            .values()
-            .flat_map(|machine| machine.vars.clone())
-            .collect()
-    }
-
     /// Record a gate or landing run and start it, e.g. k3's c84 result -> gate queued.
     pub(super) fn nmk_verify_queue(&mut self, index: usize, change_id: &str, run: NmkVerifyRun) {
         let path = self.slots[index].data.path.clone();
@@ -124,7 +111,6 @@ impl WorkspaceRuntime {
             heads,
             change: change_id.to_owned(),
             cases,
-            vars: self.nmk_env_vars(index),
         });
         let delay = ERROR_BACKOFF * run.errors;
         let attempt = rand::random::<u64>() >> 12;

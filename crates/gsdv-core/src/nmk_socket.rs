@@ -368,28 +368,6 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cases: Vec<(String, crate::nmk_verify::NmkCaseClaim)>,
     },
-    /// Any role: the test machines gsdv knows, their components' probes and variable names.
-    EnvShow {
-        /// One machine, e.g. "lab1"; all when omitted.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        machine: Option<String>,
-    },
-    /// K: register (or update) a component's probe on a machine, and/or machine variables;
-    /// any K, last write wins.
-    EnvSet {
-        /// Machine name, e.g. "lab1".
-        machine: String,
-        /// Component, e.g. Some("svc"); None for variables only.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        component: Option<String>,
-        /// `--probe CMD`: read-only, prints the commit the machine runs (`-dirty` for a dirty
-        /// build).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        probe: Option<String>,
-        /// `KEY=VALUE` machine variables, e.g. [("LAB1_URL", "http://10.0.0.5")].
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        vars: Vec<(String, String)>,
-    },
     /// K: ask M an execution question.
     Ask {
         /// Assignment's change; None for the one gsdv handed the K.
@@ -515,7 +493,7 @@ M (manager):
                                                the new reason
   gsdv nmk accept CHANGE ROUND / return CHANGE ROUND FEEDBACK
                                                a round gsdv sent you to read its diff (only tests
-                                               changed, or a --note case)
+                                               changed, or an --on or --note case)
   gsdv nmk tell K TEXT [--change CHANGE]
 K (worker; every command acts on the assignment gsdv handed you):
   gsdv nmk depend [ID...]                      wait for changes (released when they land) or pending
@@ -525,19 +503,12 @@ K (worker; every command acts on the assignment gsdv handed you):
   gsdv nmk result TEXT (--case ID (--cmd CMD | --on MACHINE --evidence FILE... | --note TEXT))...
                                                every case of the step, each passed, with how:
                                                --cmd: gsdv runs CMD in a checkout of trunk + your branch
-                                               (exit 0 passes; only `env set` variables are added);
-                                               --on: evidence taken on MACHINE, whose build must hold
-                                               your change (gsdv probes it; take the machine and deploy
-                                               your branch with the project's own commands first);
+                                               (exit 0 passes);
+                                               --on: evidence you took on MACHINE after deploying your
+                                               branch there (M reads it with the diff);
                                                --note: read, not run (M reads the diff). Not passed or
                                                not verifiable: do not deliver (keep working, `depend`
                                                or `ask`)
-  gsdv nmk env [MACHINE]                       machines, their components' probes, variable names
-  gsdv nmk env set MACHINE [COMPONENT --probe CMD] [KEY=VALUE]...
-                                               register a component once (any K; last write wins):
-                                               --probe is read-only and prints the commit the machine
-                                               runs (`-dirty` suffix for a dirty build).
-                                               KEY=VALUE: variables --cmd cases get
   gsdv nmk ask QUESTION
   gsdv nmk tell K TEXT [--change CHANGE]
 K or M:
@@ -1090,47 +1061,9 @@ fn parse(args: &[&str]) -> Result<Command> {
                 cases,
             }
         }
-        ["env"] => Command::EnvShow { machine: None },
-        ["env", "set", machine, rest @ ..] => {
-            let mut component = None;
-            let mut probe = None;
-            let mut vars = Vec::new();
-            let mut words = rest.iter();
-            while let Some(word) = words.next() {
-                match *word {
-                    "--probe" => {
-                        let command = words.next().context("--probe CMD needs the command")?;
-                        probe = Some(text(command));
-                    }
-                    word if word.contains('=') => {
-                        let (key, value) = word.split_once('=').expect("contains =");
-                        if key.is_empty() {
-                            bail!("expected KEY=VALUE, got {word:?}");
-                        }
-                        vars.push((text(key), text(value)));
-                    }
-                    word if component.is_none() && !word.starts_with("--") => {
-                        component = Some(text(word));
-                    }
-                    word => bail!("expected COMPONENT, --probe CMD or KEY=VALUE, got {word:?}"),
-                }
-            }
-            if component.is_none() && vars.is_empty() {
-                bail!("env set MACHINE needs COMPONENT --probe CMD or KEY=VALUE");
-            }
-            Command::EnvSet {
-                machine: text(machine),
-                component,
-                probe,
-                vars,
-            }
-        }
-        ["env", "use" | "need" | "release", ..] => bail!(
-            "gsdv does not take or deploy test machines: take the machine and deploy your branch with the project's own commands, verify there, then `result --on MACHINE`"
+        ["env", ..] => bail!(
+            "`env` was removed: gsdv does not check test machines. Take the machine with the project's own commands, deploy your branch, test, release, then `result --case ID --on MACHINE --evidence FILE...`"
         ),
-        ["env", machine] => Command::EnvShow {
-            machine: Some(text(machine)),
-        },
         ["ask", rest @ ..] => {
             let (words, rest) = positionals(rest);
             let (change_id, question) = change_and_text("ask", words)?;

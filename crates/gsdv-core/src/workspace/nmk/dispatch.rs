@@ -115,7 +115,6 @@ impl WorkspaceRuntime {
         let journal = (!matches!(
             request.command,
             Command::Show { .. }
-                | Command::EnvShow { .. }
                 | Command::Rules
                 | Command::RegisterSession { .. }
                 | Command::ClaudeActivity { .. }
@@ -184,7 +183,6 @@ impl WorkspaceRuntime {
         let passive = matches!(
             &req.command,
             Command::Show { .. }
-                | Command::EnvShow { .. }
                 | Command::Rules
                 | Command::RegisterSession { .. }
                 | Command::ClaudeActivity { .. }
@@ -445,13 +443,6 @@ impl WorkspaceRuntime {
                 change_id,
                 plan,
             } => self.nmk_depend(index, actor, fixes, change_id, plan),
-            Command::EnvShow { machine } => self.nmk_env_show(index, machine.as_deref()),
-            Command::EnvSet {
-                machine,
-                component,
-                probe,
-                vars,
-            } => self.nmk_env_set(index, actor, &machine, component, probe, vars),
             Command::Result {
                 change_id,
                 text,

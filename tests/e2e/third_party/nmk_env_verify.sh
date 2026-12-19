@@ -1,22 +1,21 @@
 #!/bin/sh
 # NMK verification v2 with test machines, end to end in the TUI with stub agents. gsdv never
-# takes or deploys a machine: a K deploys its own build with the project's commands (here: it
-# writes the commit to a file) and gsdv only reads what runs there when the K delivers `--on`.
+# takes, deploys or checks a machine: a K deploys its own branch and tests it like a developer,
+# then delivers `--on MACHINE --evidence FILE`, and M reads that evidence with the diff.
 # Every point prints OBSERVED and compares it with the FIXED table.
 #
-# Scene: repository svc (main) with four steps, c1..c4 dispatched to k1..k4. The test machine
-# lab1 is a directory: what runs there is the commit in lab1/svc.rev. k1 registers svc once
-# with the probe `cat lab1/svc.rev`.
+# Scene: repository svc (main) with four steps, c1..c4 dispatched to k1..k4. lab1 is only the
+# machine name the K writes after `--on`; nothing on disk stands for it.
 #
 # Points:
-# args     a missing case, an unknown case, `run`, `env use` and `env set --deploy` are refused
-#          before anything runs.
-# stale    k1's result with `--on lab1` while lab1 runs main: refused with the exact next step
-#          (deploy your own branch with the project's commands); a dirty build of c1 is refused too.
-# own      k1 deploys its own branch to lab1 and delivers --cmd + --on lab1: bound to that build,
-#          auto-accepted, landed; gsdv deployed nothing (journal `env` rows are only `set`, no
-#          deploy refs or checkouts, no machine uses in the ledger); an older ledger's lease
-#          and deploy fields on lab9 were dropped on load, its probe kept.
+# args     a missing case, an unknown case, `run`, `env use` and the old probe registration
+#          `env set lab1 svc --probe …` are refused before anything runs, the last two with the
+#          one-line "`env` was removed" reply.
+# on       k1 delivers --cmd + --on lab1 with no probe anywhere: the --cmd passes, the --on case
+#          is recorded as machine + kept evidence (no build), the round goes to m1 to read the
+#          diff and evidence (not auto-accepted, the N gets nothing), m1 accepts and it lands;
+#          gsdv ran nothing on the machine (no `env` journal rows, no deploy refs or dirs); an
+#          older ledger's `envs` (lab9 with a probe, a lease and a deploy) is dropped on load.
 # testonly c2 changes only tests/: M reads the diff (not the N); m1 `accept c2 1` lands it.
 # note     c3 has a --note case: M reads the diff; the N cannot decide it; m1 `return` reaches k3.
 # cmdfail  c4's --cmd exits 3: not recorded, k4 hears which case failed.
@@ -40,11 +39,10 @@ require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 # What each point must observe.
 FIXED = {
   args: {missing_refused: true, run_refused: true, unknown_refused: true, use_refused: true,
-         deploy_refused: true},
-  stale: {refused: true, exact: true, dirty_refused: true, recorded: false},
-  own: {verify: 'running', bound: true, cmd_passed: true, auto_accept: true, landed: true,
-        evidence_kept: true, n_got_delivery: false, env_ops: %w[set], deploy_refs: 0,
-        deploy_dirs: false, uses: false, legacy: {'components' => {'svc' => {'repo' => 'svc', 'probe' => 'cat /nonexistent'}}}},
+         probe_refused: true, one_line: true},
+  on: {verify: 'running', cmd_passed: true, proof: %w[evidence machine], machine: 'lab1', evidence_kept: true,
+       manager_review: true, m1_told: true, auto_accept: false, n_got_delivery: false, accepted: true,
+       landed: true, env_rows: 0, deploy_refs: 0, deploy_dirs: false, legacy_dropped: true},
   testonly: {verify: 'running', manager_review: true, m1_told: true, n_got_delivery: false,
              auto_accept: false, accepted: true, landed: true},
   note: {recorded: 'queued', m1_told: true, n_refused: true, returned: true, k3_told: true},
@@ -158,7 +156,7 @@ def agent_ending(suffix)
   end
 end
 
-# The workspace journal. Example: journal.select { |row| row['ev'] == 'env' }.
+# The workspace journal. Example: journal.select { |row| row['ev'] == 'verify' }.
 def journal
   path = File.join(@nmk_dir, 'events.jsonl')
   File.file?(path) ? File.readlines(path).map { |line| JSON.parse(line) } : []
@@ -177,7 +175,7 @@ def received(id, text, seconds = 30, from: 0)
   end
 end
 
-# Run `gsdv nmk` as an agent: [ok, parsed stdout or stderr]. Example: nmk(k1, 'env').
+# Run `gsdv nmk` as an agent: [ok, parsed stdout or stderr]. Example: nmk(k1, 'show').
 def nmk(scope, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
   out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkWhy.args(args))
@@ -214,12 +212,6 @@ end
 # The head of a K's branch on a change. Example: branch_head('c1', 'k1') -> "9eba316…".
 def branch_head(change, k)
   git(@svc, 'rev-parse', "refs/heads/#{registry.dig('changes', change, 'branches', k)}")
-end
-
-# The project's own deploy, as a K runs it: lab1's svc now reports this commit.
-# Example: deploy("9eba316…-dirty").
-def deploy(commit)
-  File.write(@rev_file, "#{commit}\n")
 end
 
 # In the N's terminal, say one line; the fixture runs `submit development TEXT` in that turn.
@@ -271,10 +263,8 @@ begin
   @store = File.join(root, 'store', 'store.json')
   @home = File.join(root, 'home')
   @binary = File.join(root, 'gsdv')
-  lab = File.join(root, 'lab1')
-  @rev_file = File.join(lab, 'svc.rev')
   bin = File.join(root, 'bin')
-  FileUtils.mkdir_p([@workspace, @log, File.dirname(@store), @home, bin, lab], mode: 0o700)
+  FileUtils.mkdir_p([@workspace, @log, File.dirname(@store), @home, bin], mode: 0o700)
   abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
@@ -306,13 +296,12 @@ begin
   git(@svc, 'init', '-q', '-b', 'main')
   git(@svc, 'add', '-A')
   git(@svc, 'commit', '-q', '-m', 'fixture')
-  main = git(@svc, 'rev-parse', 'HEAD')
 
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',
                                     nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'},
-                                          # An older ledger's machine: a lease and a deploy gsdv ran.
+                                          # An older ledger's machine: a probe, a lease and a deploy.
                                           envs: {machines: {lab9: {
                                             components: {svc: {repo: 'svc', deploy: 'make deploy', probe: 'cat /nonexistent', by: 'k9'}},
                                             uses: [{agent: 'k9', change: 'c9', plan: 0, granted: false, since: 1}],
@@ -348,62 +337,52 @@ begin
     k[id] = identity(id)
     until_true("#{id} has no worktree") { registry.dig('worktrees', id, 'path') }
   end
-  probe = "cat #{@rev_file}"
   evidence = File.join(root, 'ui01.png')
   File.write(evidence, "screenshot\n")
-  puts 'PASS setup: svc main, c1..c4 on k1..k4, lab1 probe file'
+  puts 'PASS setup: svc main, c1..c4 on k1..k4'
 
-  # args: a missing case, an unknown one, `run`, `env use` and `env set --deploy` are refused.
-  c1_head = commit_in('k1', 'c1', 'src/paths.rs' => "pub fn root() -> &'static str { \"/data\" }\n")
+  # args: a missing case, an unknown one, `run`, `env use` and an old probe registration are refused.
+  commit_in('k1', 'c1', 'src/paths.rs' => "pub fn root() -> &'static str { \"/data\" }\n")
   ok_missing, missing = nmk(k['k1'], *result_args('c1', [['pt01', '--cmd', 'test -f src/paths.rs']]))
   ok_run, run_err = nmk(k['k1'], 'run', 'c1', '--plan', '0')
   ok_unknown, unknown = nmk(k['k1'], *result_args('c1', [['zz99', '--note', 'x'], ['pt01', '--cmd', 'true'], ['ui01', '--note', 'y']]))
   ok_use, use_err = nmk(k['k1'], 'env', 'use', 'lab1')
-  ok_deploy, deploy_err = nmk(k['k1'], 'env', 'set', 'lab1', 'svc', '--deploy', 'make deploy', '--probe', probe)
+  ok_probe, probe_err = nmk(k['k1'], 'env', 'set', 'lab1', 'svc', '--probe', 'git rev-parse HEAD')
   judge(:args, {missing_refused: !ok_missing && missing.include?('缺 ui01 的验证方式'),
                 run_refused: !ok_run && run_err.include?('`run` was removed'),
                 unknown_refused: !ok_unknown && unknown.include?('没有 case「zz99」'),
-                use_refused: !ok_use && use_err.include?("deploy your branch with the project's own commands"),
-                deploy_refused: !ok_deploy && deploy_err.include?('--deploy')},
+                use_refused: !ok_use && use_err.include?('`env` was removed'),
+                probe_refused: !ok_probe && probe_err.include?('`env` was removed: gsdv does not check test machines'),
+                one_line: probe_err.strip.lines.size == 1},
         ["missing ui01: #{missing.strip}", "run: #{run_err.strip}", "unknown: #{unknown.strip}",
-         "env use: #{use_err.strip}", "env set --deploy: #{deploy_err.strip}"])
+         "env use: #{use_err.strip}", "env set --probe: #{probe_err.strip}"])
 
-  # Register svc's probe on lab1 once; lab1 runs main.
-  deploy(main)
-  set = cli(k['k1'], 'env', 'set', 'lab1', 'svc', '--probe', probe)
-
-  # stale: lab1 runs main, which lacks c1; then a dirty build of c1.
+  # on: k1 tested its branch on lab1 itself and delivers --cmd + --on lab1; no probe exists.
   on_c1 = result_args('c1', [['pt01', '--cmd', 'test -f src/paths.rs'], ['ui01', '--on', 'lab1', '--evidence', evidence]])
-  ok, stale = nmk(k['k1'], *on_c1)
-  exact = "lab1 上是 #{main[0, 8]}，不含你的改动：用项目自己的命令占用 lab1、部署你的分支，在上面重新验证后再 result"
-  deploy("#{c1_head}-dirty")
-  ok_dirty, dirty = nmk(k['k1'], *on_c1)
-  judge(:stale, {refused: !ok, exact: stale.strip == "gsdv nmk: #{exact}",
-                 dirty_refused: !ok_dirty && dirty.include?("lab1 上是 #{c1_head[0, 8]}-dirty"),
-                 recorded: !registry.dig('changes', 'c1', 'deliveries', 'k1').nil?},
-        ["env set: #{set.to_json}", "result: #{stale.strip}", "dirty: #{dirty.strip}"])
-
-  # own: k1 deploys its own branch and delivers with --cmd and --on lab1.
-  deploy(c1_head)
   n1 = sources['sva001']
   n1_before = digests(n1).size
+  m1_before = digests('m1').size
   rows = journal.size
   reply = cli(k['k1'], *on_c1)
   row = verify_verdict('c1', rows)
-  accepted, landed = auto_landed('c1')
+  review = received('m1', '[看 diff] c1 第 1 轮', from: m1_before)
+  sent_to_m = until_true('no manager_review row for c1') { journal.find { |r| r['ev'] == 'manager_review' && r['change'] == 'c1' } }
   proof = registry.dig('changes', 'c1', 'deliveries', 'k1', 'verified', 'cases', 'ui01', 'on') || {}
-  env_ops = journal.select { |r| r['ev'] == 'env' }.map { |r| r['op'] }.uniq
-  deploy_refs = git(@svc, 'for-each-ref', 'refs/nmk/deploy').lines.size
-  deploy_dirs = Dir.exist?(File.join(@nmk_dir, 'deploys'))
-  uses = registry.dig('envs', 'machines', 'lab1').to_h.key?('uses')
-  judge(:own, {verify: reply['verify'], bound: proof['builds'] == [['svc', c1_head]],
-               cmd_passed: row['verdict'] == 'passed', auto_accept: accepted, landed: landed,
-               evidence_kept: proof['evidence'].to_a.any? { |path| File.read(path) == "screenshot\n" },
-               n_got_delivery: digests(n1).drop(n1_before).any? { |d| d.include?('delivery c1 round') },
-               env_ops: env_ops, deploy_refs: deploy_refs, deploy_dirs: deploy_dirs, uses: uses,
-               legacy: registry.dig('envs', 'machines', 'lab9')},
+  accept = cli(m1, 'accept', 'c1', '1')
+  landed = (Timeout.timeout(60) { sleep 0.2 until registry.dig('changes', 'c1', 'landed_at'); true } rescue false)
+  judge(:on, {verify: reply['verify'], cmd_passed: row['verdict'] == 'passed', proof: proof.keys.sort,
+              machine: proof['machine'],
+              evidence_kept: proof['evidence'].to_a.any? { |path| File.read(path) == "screenshot\n" },
+              manager_review: !sent_to_m.nil?, m1_told: review.include?('有 --on 的 case：ui01（lab1，证据'),
+              auto_accept: journal.any? { |r| r['ev'] == 'auto_accept' && r['change'] == 'c1' },
+              n_got_delivery: digests(n1).drop(n1_before).any? { |d| d.include?('delivery c1 round') },
+              accepted: accept['accepted'] == true, landed: landed,
+              env_rows: journal.count { |r| r['ev'] == 'env' },
+              deploy_refs: git(@svc, 'for-each-ref', 'refs/nmk/deploy').lines.size,
+              deploy_dirs: Dir.exist?(File.join(@nmk_dir, 'deploys')),
+              legacy_dropped: !registry.key?('envs')},
         ["result: #{reply.to_json}", "journal verify: #{row.to_json}", "proof ui01: #{proof.to_json}",
-         "lab1 in the ledger: #{registry.dig('envs', 'machines', 'lab1').to_json}"])
+         "m1 digest: #{review.lines.grep(/看 diff/).first.to_s.strip[0, 200]}", "accept: #{accept.to_json}"])
 
   # testonly: c2 changes only tests/.
   commit_in('k2', 'c2', 'tests/migrate_test.sh' => "test 1 -eq 1\n")

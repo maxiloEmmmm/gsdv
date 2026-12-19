@@ -2,10 +2,9 @@
 //! gsdv decides only what it can know for sure:
 //!
 //! - `--cmd "<command>"`: gsdv runs the command in a checkout of the candidate (target branch
-//!   plus the branch squashed), with only the environment object's variables added, and
-//!   judges by its exit code ([`run`]);
-//! - `--on <machine> --evidence <file>`: the evidence was taken on a machine whose deployed
-//!   build holds the change (probe and content check, [`crate::nmk_env`], [`crate::nmk_patch`]);
+//!   plus the branch squashed) and judges by its exit code ([`run`]);
+//! - `--on <machine> --evidence <file>`: the K took the evidence on a machine it deployed its
+//!   branch to; gsdv keeps the files and M reads them with the diff before it merges;
 //! - `--note "<text>"`: nothing to check; M reads the diff before it merges.
 //!
 //! The only verdict is pass: a case that fails or cannot be verified is not delivered. The
@@ -70,13 +69,10 @@ pub enum NmkCaseClaim {
 pub enum NmkCaseProof {
     /// The command passed on the candidate.
     Cmd(String),
-    /// The evidence was taken on a machine whose builds held the change.
+    /// The K's evidence from a machine (older ledgers' `builds` are ignored on load).
     On {
         /// Machine name, e.g. "lab1".
         machine: String,
-        /// Each component of the change's repository and the commit its probe saw, e.g.
-        /// [("svc", "9eba316…")].
-        builds: Vec<(String, String)>,
         /// Evidence files as gsdv keeps them, e.g. ["<store>/evidence/c12/r…/fe85/fe85.png"].
         evidence: Vec<String>,
     },
@@ -309,8 +305,6 @@ pub struct CmdJob {
     pub change: String,
     /// Cases to run in order, e.g. [("55b0", "cargo test -p download")].
     pub cases: Vec<(String, String)>,
-    /// The environment object's variables, e.g. {"LAB1_URL": "http://10.0.0.5"}.
-    pub vars: BTreeMap<String, String>,
 }
 
 /// What a `--cmd` run came to.
@@ -383,14 +377,13 @@ fn tail(text: &str, lines: usize) -> String {
 }
 
 /// Run one command in `tree`: `sh -c`, gsdv's own environment without identity (`GSDV_*`,
-/// `NMK_*`, `CODEX_*`) plus `vars`, its own `$TMPDIR`; output to `log`. Ok(None) on exit 0,
+/// `NMK_*`, `CODEX_*`), its own `$TMPDIR`; output to `log`. Ok(None) on exit 0,
 /// Ok(Some(detail)) on a failure or the timeout.
 /// `timeout_env` names the variable overriding the default `timeout` in seconds.
 /// Example: ("exit 3") -> Some("exit status: 3：…最后 20 行…\n日志：<log>").
 pub async fn run_shell(
     tree: &Path,
     command: &str,
-    vars: &BTreeMap<String, String>,
     marker: &str,
     log: &Path,
     (timeout_env, timeout): (&str, Duration),
@@ -416,10 +409,7 @@ pub async fn run_shell(
             child.env_remove(key);
         }
     }
-    child
-        .envs(vars)
-        .env("TMPDIR", &tmp)
-        .env(nmk_procs::MARKER_ENV, marker);
+    child.env("TMPDIR", &tmp).env(nmk_procs::MARKER_ENV, marker);
     let output = tokio::time::timeout(timeout, child.output()).await;
     let _ = tokio::fs::remove_dir_all(&tmp).await;
     let (status, text) = match output {
@@ -494,7 +484,6 @@ async fn run_cases(job: &CmdJob, checkout: &Path, base: &Path, tree: String) -> 
             if let Some(detail) = run_shell(
                 checkout,
                 command,
-                &job.vars,
                 &marker,
                 &log,
                 ("GSDV_NMK_CMD_TIMEOUT_SECS", CMD_TIMEOUT),

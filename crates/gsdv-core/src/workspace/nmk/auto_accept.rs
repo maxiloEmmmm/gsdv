@@ -1,8 +1,8 @@
 //! Who decides a delivered round. A development delivery whose every current K delivered every
-//! case verified (verification v2: `--cmd` passed on the candidate, `--on` bound to a deployed
-//! build holding the change) is gsdv's: it is accepted at once and lands. Two kinds go to the
-//! change's M to read the diff first: a development change that touches only tests, and one
-//! with a `--note` case; M answers `accept` or `return`. Anything else (smoke or research, a
+//! case with `--cmd` passed on the candidate is gsdv's: it is accepted at once and lands. Two
+//! kinds go to the change's M to read the diff first: a development change that touches only
+//! tests, and one with an `--on` case (evidence gsdv does not judge) or a `--note` case; M
+//! answers `accept` or `return`. Anything else (smoke or research, a
 //! conflict) reaches the N's inbox. The user is never asked to accept.
 use super::*;
 use crate::nmk_model::{NmkState, NmkTaskKind};
@@ -154,7 +154,7 @@ impl WorkspaceRuntime {
         self.mark_workspace_store_dirty();
         self.mark_nmk_topology_dirty(index);
         let text = format!(
-            "[看 diff] {change_id} 第 {round} 轮所有 case 都交付了，但需要你读 diff 再合入：{why}。读 {} 相对目标分支的改动（`git diff 目标分支...提交`），对照 step 的要求判断它是否真的做到了：做到了 `gsdv nmk accept {change_id} {round}`，没做到 `gsdv nmk return {change_id} {round} \"原因\"`（原因原样转给 K）。",
+            "[看 diff] {change_id} 第 {round} 轮所有 case 都交付了，但需要你读 diff 再合入：{why}。读 {} 相对目标分支的改动（`git diff 目标分支...提交`），上面写了证据文件的一并读，对照 step 的要求判断它是否真的做到了：做到了 `gsdv nmk accept {change_id} {round}`，没做到 `gsdv nmk return {change_id} {round} \"原因\"`（原因原样转给 K）。",
             branches.join("、")
         );
         self.nmk_notify(

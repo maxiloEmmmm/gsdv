@@ -4,15 +4,14 @@
 //! the ledger untouched, so the K fixes what it says and runs `result` again.
 //!
 //! A development result names every case of its step with how it was verified
-//! ([`crate::nmk_verify`]); the background part also binds each `--on` case to the machine's
-//! deployed build (probe and content check) and keeps its evidence. Its `--cmd` cases run after
-//! the reply (verify.rs); without any, the delivery is recorded at once.
+//! ([`crate::nmk_verify`]); the background part also keeps each `--on` case's evidence for M.
+//! Its `--cmd` cases run after the reply (verify.rs); without any, the delivery is recorded at
+//! once.
 use super::*;
 use crate::nmk_branch::{self, Checked};
 use crate::nmk_journal;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_model::{NmkDelivery, NmkMergeStatus, NmkTaskKind};
-use crate::nmk_patch::Need;
 use crate::nmk_socket::Reply;
 use crate::nmk_verify::{
     NmkCaseClaim, NmkCaseProof, NmkVerified, NmkVerifyRun, NmkVerifyState, Purpose,
@@ -60,18 +59,7 @@ pub enum Handled {
     Branch(super::branch::BranchJob),
 }
 
-/// One component of a machine an `--on` case is bound to, e.g. svc on lab1.
-#[derive(Debug, Clone)]
-pub(super) struct Bound {
-    /// Component, e.g. "svc".
-    pub(super) component: String,
-    /// Absolute repository of the component.
-    pub(super) repo: PathBuf,
-    /// The maintainer's probe.
-    pub(super) probe: String,
-}
-
-/// What a development result needs checked in the background, e.g. c12's step cases and lab1.
+/// What a development result needs checked in the background, e.g. c12's step cases.
 #[derive(Debug, Clone)]
 pub(super) struct DevCheck {
     /// Repository of the change (absolute).
@@ -84,17 +72,11 @@ pub(super) struct DevCheck {
     step: String,
     /// The K's claims as written, e.g. [("55b0", Cmd(…))].
     claims: Vec<(String, NmkCaseClaim)>,
-    /// Components each `--on` machine binds, by machine.
-    bound: BTreeMap<String, Vec<Bound>>,
-    /// Landed squash ranges of the step's prerequisites, latest first.
-    prereqs: Vec<crate::nmk_patch::Range>,
     /// Where this result's evidence is kept, e.g. `<store>/evidence/c12/r1f2e`.
     evidence: PathBuf,
     /// The `## 测试环境` lines that hold for the step (its own and those above it, a narrower
     /// key winning), which name the test machines, e.g. ["- 测试机：lab2"].
     env: Vec<String>,
-    /// Machines gsdv knows (`env`), e.g. ["lab1"].
-    known: Vec<String>,
     /// Cases an earlier delivery of the change verified on a machine, e.g. {"rt03": "lab1"}.
     on_before: BTreeMap<String, String>,
 }
@@ -170,16 +152,30 @@ fn step_of(target: &str) -> &str {
 }
 
 /// Why M reads the diff of a development delivery before it merges, or None: only tests (or
-/// other non-product paths) changed, or a case was declared with `--note`.
+/// other non-product paths) changed, or a case was declared with `--on` (gsdv does not judge
+/// evidence) or `--note`.
 /// Example: (["tests/e2e/a.sh"], {}) -> Some("改动全在测试路径（tests/e2e/a.sh）"); (["src/a.rs"],
-/// {0398: Note}) -> Some("有 --note 的 case：0398").
+/// {ui01: On lab1 [/e/ui01.png], 0398: Note}) -> Some("有 --on 的 case：ui01（lab1，证据
+/// /e/ui01.png）；有 --note 的 case：0398").
 fn review_reason(files: &[String], cases: &BTreeMap<String, NmkCaseProof>) -> Option<String> {
     let mut why = Vec::new();
-    if crate::nmk_patch::test_only(files) {
+    if crate::nmk_test_paths::test_only(files) {
         why.push(format!(
             "改动全在测试路径（{}）",
             crate::nmk_branch::sample(files)
         ));
+    }
+    let on: Vec<String> = cases
+        .iter()
+        .filter_map(|(id, proof)| match proof {
+            NmkCaseProof::On { machine, evidence } => {
+                Some(format!("{id}（{machine}，证据 {}）", evidence.join(" ")))
+            }
+            _ => None,
+        })
+        .collect();
+    if !on.is_empty() {
+        why.push(format!("有 --on 的 case：{}", on.join("、")));
     }
     let notes: Vec<&str> = cases
         .iter()
@@ -192,54 +188,19 @@ fn review_reason(files: &[String], cases: &BTreeMap<String, NmkCaseProof>) -> Op
     (!why.is_empty()).then(|| why.join("；"))
 }
 
-/// Bind one `--on` case: every component of the change's repository on the machine is probed
-/// live and must hold the change by content; a dirty build is refused. Evidence is copied.
-/// Example: lab1 svc at 283ba1b2 without the change -> Err("lab1 上是 283ba1b2，不含你的改动：用
-/// 项目自己的命令占用 lab1、部署你的分支，在上面重新验证后再 result").
-async fn bind_on(
+/// Record one `--on` case: its evidence files are copied into the result's evidence directory.
+/// Example: (ui01, lab1, [/tmp/k1/ui01.png]) -> On {lab1, [<store>/evidence/c1/r…/ui01/ui01.png]}.
+async fn keep_on(
     dev: &DevCheck,
     case: &str,
     machine: &str,
     evidence: &[PathBuf],
-    need: &Need,
 ) -> Result<NmkCaseProof, String> {
-    let components = dev.bound.get(machine).cloned().unwrap_or_default();
-    let mut builds = Vec::new();
-    for bound in &components {
-        let print = crate::nmk_env::look(&bound.repo, &bound.probe)
-            .await
-            .map_err(|error| format!("case {case}：{machine} 上的 {} 读不出部署的提交（{error}）：修好探测命令（`env set {machine} {} --probe '…'`）再 result", bound.component, bound.component))?;
-        if print.dirty {
-            return Err(crate::nmk_env::not_contained_text(
-                machine,
-                &print.commit,
-                true,
-            ));
-        }
-        match crate::nmk_patch::holds(&bound.repo, &print.commit, need).await {
-            Ok(crate::nmk_patch::Containment::Contained) => {}
-            Ok(crate::nmk_patch::Containment::Missing(_)) => {
-                return Err(crate::nmk_env::not_contained_text(
-                    machine,
-                    &print.commit,
-                    false,
-                ));
-            }
-            Err(error) => {
-                return Err(format!(
-                    "case {case}：gsdv 没法比较 {machine} 上的 {} 和你的分支：{error:#}",
-                    bound.component
-                ));
-            }
-        }
-        builds.push((bound.component.clone(), print.commit));
-    }
     let kept = crate::nmk_verify::keep_evidence(&dev.evidence.join(case), evidence)
         .await
         .map_err(|error| format!("case {case}：{error}"))?;
     Ok(NmkCaseProof::On {
         machine: machine.to_owned(),
-        builds,
         evidence: kept,
     })
 }
@@ -248,10 +209,8 @@ impl WorkspaceRuntime {
     /// Check a K's `result` against the ledger; Ok(None) for a repeat of the recorded result.
     /// A development result names every case with how it was verified (`cases`); the names are
     /// checked against the step later. A result is its text and its claims: the same text with
-    /// other claims is a new result. Every `--on` machine must have a component of the change's
-    /// repository with a probe; otherwise the refusal says how to get one.
-    /// Example: k3 result c84 on plan 0 with its tree on nmk/c84 -> Check; `--on lab9` without
-    /// any component registered there -> Err("lab9 上没有登记 svc 的组件 …").
+    /// other claims is a new result.
+    /// Example: k3 result c84 on plan 0 with its tree on nmk/c84 -> Check.
     pub(super) fn nmk_result(
         &mut self,
         index: usize,
@@ -358,10 +317,8 @@ impl WorkspaceRuntime {
         }))
     }
 
-    /// Where a development result's cases are read, which components its `--on` machines bind
-    /// and what its prerequisites landed. Refuses at once an `--on` machine with no component of
-    /// the change's repository, with what to do instead.
-    /// Example: c12 in svc with `--on lab1`, lab1 has svc (probe) -> bound {lab1: [svc]}.
+    /// Where a development result's cases are read and its evidence kept.
+    /// Example: c12 in svc -> cases from gsdv-spec/ps/p/t.md on main, evidence under c12/r….
     fn nmk_dev_check(
         &self,
         index: usize,
@@ -381,33 +338,6 @@ impl WorkspaceRuntime {
             .find(|node| node.id == target)
             .ok_or("could not find the step document")?;
         let repo = self.nmk_repo_path(index, &node.repo);
-        let mut bound: BTreeMap<String, Vec<Bound>> = BTreeMap::new();
-        for (_, claim) in &claims {
-            let NmkCaseClaim::On { machine, .. } = claim else {
-                continue;
-            };
-            let components: Vec<Bound> = workspace
-                .nmk
-                .envs
-                .machines
-                .get(machine)
-                .map(|m| {
-                    m.components
-                        .iter()
-                        .filter(|(_, component)| component.repo == node.repo)
-                        .map(|(name, component)| Bound {
-                            component: name.clone(),
-                            repo: repo.clone(),
-                            probe: component.probe.clone(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if components.is_empty() {
-                return Err(super::env::no_component_text(machine, &node.repo));
-            }
-            bound.insert(machine.clone(), components);
-        }
         let evidence = crate::nmk_worktree::workspace_dir(&workspace.path)
             .ok_or("NMK store directory is unavailable")?
             .join("evidence")
@@ -426,18 +356,15 @@ impl WorkspaceRuntime {
                 .to_owned(),
             step: step_of(target).to_owned(),
             claims,
-            bound,
-            prereqs: self.nmk_prereq_ranges(index, change_id),
             evidence,
             env,
-            known: workspace.nmk.envs.machines.keys().cloned().collect(),
             on_before: change.machine_cases.clone(),
         })
     }
 
     /// Run the checks of a `result` in the background (case names against the step, the
-    /// branch, the `--on` machines); the reply waits for them. A refused case name skips the
-    /// rest. Example: k3's branch clean, `--on lab1` holding it -> proofs {fe85: On lab1}.
+    /// branch) and keep the `--on` evidence; the reply waits for them. A refused case name
+    /// skips the rest. Example: k3's branch clean, `--on lab1` -> proofs {fe85: On lab1}.
     pub(super) fn nmk_result_spawn(
         &mut self,
         path: PathBuf,
@@ -463,13 +390,8 @@ impl WorkspaceRuntime {
                 Err(refusal) => Err(refusal.clone()),
             };
             let proofs = match (claims, &outcome, &begin.dev) {
-                (Ok(Some(claims)), Ok(Checked::Ready(head, _)), Some(dev)) => {
-                    let need = Need::Change {
-                        trunk: begin.trunk.clone(),
-                        head: head.clone(),
-                        prereqs: dev.prereqs.clone(),
-                    };
-                    prove(dev, claims, &need).await.map(Some)
+                (Ok(Some(claims)), Ok(Checked::Ready(..)), Some(dev)) => {
+                    prove(dev, claims).await.map(Some)
                 }
                 (Err(refusal), _, _) => Err(refusal),
                 _ => Ok(None),
@@ -577,7 +499,6 @@ impl WorkspaceRuntime {
             }
             Checked::Ready(head, files) => (head, files),
         };
-        // Whatever the probes saw is what is on the machines now, passed or not.
         let proofs = match proofs {
             Ok(proofs) => proofs,
             Err(refusal) => return Err(refusal),
@@ -682,9 +603,9 @@ async fn read_claims(dev: &DevCheck) -> Result<Vec<(String, NmkCaseClaim)>, Stri
     if notes.is_empty() {
         return Ok(resolved);
     }
-    // The machines: what the `## 测试环境` lines holding for the step name, and what gsdv knows.
+    // The machines: what the `## 测试环境` lines holding for the step name.
     let lines: Vec<&str> = dev.env.iter().map(String::as_str).collect();
-    let machines = crate::nmk_note_guard::machines(&lines, dev.known.iter().cloned());
+    let machines = crate::nmk_note_guard::machines(&lines);
     for case in notes {
         let text = format!("{}\n{}", case.title, case.body);
         let before = dev.on_before.get(&case.id).map(String::as_str);
@@ -695,21 +616,17 @@ async fn read_claims(dev: &DevCheck) -> Result<Vec<(String, NmkCaseClaim)>, Stri
     Ok(resolved)
 }
 
-/// Turn resolved claims into proofs: `--on` cases are bound (see [`bind_on`]), `--cmd` and
-/// `--note` cases are recorded as they are (the commands run after the reply).
-/// Example: [55b0 cmd, fe85 on lab1 holding the change] -> {55b0: Cmd, fe85: On lab1}.
-async fn prove(
-    dev: &DevCheck,
-    claims: Vec<(String, NmkCaseClaim)>,
-    need: &Need,
-) -> Result<Proofs, String> {
+/// Turn resolved claims into proofs: `--on` cases keep their evidence (see [`keep_on`]),
+/// `--cmd` and `--note` cases are recorded as they are (the commands run after the reply).
+/// Example: [55b0 cmd, fe85 on lab1] -> {55b0: Cmd, fe85: On lab1}.
+async fn prove(dev: &DevCheck, claims: Vec<(String, NmkCaseClaim)>) -> Result<Proofs, String> {
     let mut proofs = Proofs::default();
     for (case, claim) in claims {
         let proof = match claim {
             NmkCaseClaim::Cmd(command) => NmkCaseProof::Cmd(command),
             NmkCaseClaim::Note(text) => NmkCaseProof::Note(text),
             NmkCaseClaim::On { machine, evidence } => {
-                bind_on(dev, &case, &machine, &evidence, need).await?
+                keep_on(dev, &case, &machine, &evidence).await?
             }
         };
         proofs.cases.insert(case, proof);

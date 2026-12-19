@@ -18,7 +18,6 @@ pub mod coord;
 mod dispatch;
 pub mod doc_change;
 mod drop;
-mod env;
 mod fact;
 mod git_check;
 mod guard;
