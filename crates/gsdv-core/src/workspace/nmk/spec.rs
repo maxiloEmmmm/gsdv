@@ -1320,7 +1320,7 @@ impl WorkspaceRuntime {
         crate::nmk_journal::record(
             &job.workspace,
             crate::nmk_journal::NmkEvent::Cmd,
-            json!({"agent": job.actor, "command": {"op": "submit", "kind": "development", "text": job.text},
+            json!({"agent": job.actor, "command": {"op": "submit", "kind": "development", "node": job.node.spec_id, "text": job.text},
                 "ok": result.is_ok(), "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
         );
         let _ = reply.send(result);
