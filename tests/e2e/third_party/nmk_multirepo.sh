@@ -120,6 +120,15 @@ require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
 # 打印屏幕并结束（NMK_MR_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
+
+# gsdv passes its launch text through a file: the argument holds a pointer line, expanded here.
+# Example: ["-c", "developer_instructions=\"U\\n\\n[gsdv] gsdv 给你的说明在 /p：…\""] -> "U\n\n<content of /p>".
+def instructions_of(argv)
+  arg = argv.find { |item| item.to_s.start_with?('developer_instructions=') }
+  return '' unless arg
+  JSON.parse(arg.delete_prefix('developer_instructions=')).sub(/\[gsdv\] gsdv 给你的说明在 ([^：\s]+)：[^\n]*/) { File.read(Regexp.last_match(1)) }
+end
+
 def fail(message)
   screen = (TmuxCapture.capture(@socket, 'nmk:0.0') rescue '')
   @keep = ENV['NMK_MR_KEEP'] == '1'
@@ -1887,11 +1896,11 @@ begin
   # O-40 / O-43：当前 provider 下没有会话、frank 下有：新会话的 developer_instructions 告诉它旧 thread 与 rollout。
   first = JSON.parse(File.readlines(prefix('n-ws') + '.sessions').last)
   fail("n-ws resumed a thread it does not have on this provider: #{first}") if first['resumed']
-  told = JSON.parse(nws.fetch('argv')).find { |arg| arg.start_with?('developer_instructions=') }.to_s
+  told = instructions_of(JSON.parse(nws.fetch('argv')))
   fail("n-ws not told its frank thread: #{told[-500..]}") unless told.include?(legacy_thread) && told.include?(legacy_rollout) &&
                                                                told.include?('还没处理完的消息')
   # 用户的 Codex 配置里没有 developer_instructions：只有 gsdv 的（角色规则 + 接续提示）；节点由 digest 开工，没有 `goon`。
-  told_text = JSON.parse(told.delete_prefix('developer_instructions='))
+  told_text = told
   fail("n-ws instructions do not start with its role: #{told_text[0, 200]}") unless told_text.start_with?('Your gsdv NMK role is')
   fail('n-ws got the plain agent prompt goon') if JSON.parse(nws.fetch('argv')).include?('goon')
   until_true('n-ws session not registered') { registry.dig('sessions', 'n-ws', 'codex') == first['thread'] }
@@ -1908,7 +1917,7 @@ begin
   end
   fail("n-ws did not resume its own session: #{again}") unless again['resumed'] && again['thread'] == first['thread']
   nws = identity('n-ws')
-  retold = JSON.parse(nws.fetch('argv')).find { |arg| arg.start_with?('developer_instructions=') }.to_s
+  retold = instructions_of(JSON.parse(nws.fetch('argv')))
   fail('n-ws was told its old thread again after registering') if retold.include?(legacy_thread)
   puts "PASS O-40/O-43: a node switched by an older gsdv (only inactive_codex_sessions.frank) is told its frank thread #{legacy_thread[0, 8]}… and rollout on its first start (pending items included); once registered it resumes without the note"
   fail("n-ws cwd #{nws['cwd']}") unless File.realpath(nws['cwd']) == File.realpath(@workspace)
@@ -2083,7 +2092,7 @@ begin
   turn_end = journal.drop(rows).find { |row| row['ev'] == 'idle' && row['agent'] == deploy_n['GSDV_AGENT_ID'] }
   fail("connect turn ended before the typing: #{turn_end} vs #{typed_at}") unless turn_end && turn_end['at'] > typed_at
   fail("intent N cwd #{deploy_n['cwd']}") unless File.realpath(deploy_n['cwd']) == File.realpath(@workspace)
-  instructions = JSON.parse(deploy_n['argv']).find { |arg| arg.start_with?('developer_instructions=') }.to_s
+  instructions = instructions_of(JSON.parse(deploy_n['argv']))
   fail('intent N injection lacks gsdv-wf') unless instructions.include?('Declarations and references')
   fail('intent N injection lacks its documents') unless instructions.include?('You are the N of intent e2e') && instructions.include?("orbit-deploy##{project}/#{task}/#{step}")
   tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
@@ -2262,9 +2271,9 @@ begin
   fail("#{akid} resumed instead of a new session: #{fresh}") if fresh['resumed'] || fresh['thread'] == old_thread
   argv = JSON.parse(identity(akid).fetch('argv'))
   fail("#{akid} launch lacks the new provider: #{argv}") unless argv.include?('model_provider="next"')
-  instructions = argv.find { |arg| arg.start_with?('developer_instructions=') }.to_s
+  instructions = instructions_of(argv)
   fail("new session not told the old thread: #{instructions[-400..]}") unless instructions.include?(old_thread) && instructions.include?(rollout)
-  instructions_text = JSON.parse(instructions.delete_prefix('developer_instructions='))
+  instructions_text = instructions
   fail("#{akid} instructions do not start with the user's: #{instructions_text[0, 200]}") unless instructions_text.start_with?("USER RULES\n\nYour gsdv NMK role is")
   fail("#{akid} got the plain agent prompt goon") if argv.include?('goon')
   File.delete(user_config)
@@ -2282,7 +2291,7 @@ begin
   end
   fail("#{akid} did not resume its new session: #{again}") unless again['resumed'] && again['thread'] == fresh['thread']
   argv = JSON.parse(identity(akid).fetch('argv'))
-  retold = argv.find { |arg| arg.start_with?('developer_instructions=') }.to_s
+  retold = instructions_of(argv)
   fail("#{akid} was told its old thread again after registering") if retold.include?(old_thread)
   puts "PASS provider switch: #{akid} starts a new session on 'next' and its launch tells it the old thread #{old_thread[0, 8]}… and its rollout; once registered a restart resumes it without the note"
   # O-49（orbit 17:22:44 k2：旧会话做的是早已合入的 c3，当前派工 c23）：最新的旧记录最后的派工是别的变更
@@ -2301,7 +2310,7 @@ begin
   fail("#{akid} resumed instead of a new session: #{other}") if other['resumed']
   argv = JSON.parse(identity(akid).fetch('argv'))
   fail("#{akid} launch lacks 'third': #{argv}") unless argv.include?('model_provider="third"')
-  told = argv.find { |arg| arg.start_with?('developer_instructions=') }.to_s
+  told = instructions_of(argv)
   fail("#{akid} was told an old record of another assignment: #{told[-400..]}") if told.include?('这是新会话') || told.include?(fresh['thread'])
   until_true('the third session did not register') { registry.dig('sessions', akid, 'codex') == other['thread'] }
   puts "PASS O-49: a K whose newest old record last worked on c999 (now #{audit_change}) starts on 'third' without the continue note; the same change (#{audit_change}) above got it; the provider form hint names only Enter / Esc"

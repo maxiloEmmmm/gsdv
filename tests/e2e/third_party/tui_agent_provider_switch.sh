@@ -18,6 +18,15 @@ require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 
 # 打印屏幕并结束。示例：fail('x')。
+
+# gsdv passes its launch text through a file: the argument holds a pointer line, expanded here.
+# Example: ["-c", "developer_instructions=\"U\\n\\n[gsdv] gsdv 给你的说明在 /p：…\""] -> "U\n\n<content of /p>".
+def instructions_of(argv)
+  arg = argv.find { |item| item.to_s.start_with?('developer_instructions=') }
+  return '' unless arg
+  JSON.parse(arg.delete_prefix('developer_instructions=')).sub(/\[gsdv\] gsdv 给你的说明在 ([^：\s]+)：[^\n]*/) { File.read(Regexp.last_match(1)) }
+end
+
 def fail(message)
   screen = (TmuxCapture.capture(@socket, 'pv:0.0') rescue '')
   @keep = ENV['PV_KEEP'] == '1'
@@ -127,7 +136,7 @@ begin
   fail("restart resumed the old thread: #{second}") if second.include?('resume')
   fail("restart lacks the new provider: #{second}") unless second.include?('model_provider="next"')
   given = second.find { |arg| arg.start_with?('developer_instructions=') } || fail("no developer_instructions: #{second}")
-  note = JSON.parse(given.delete_prefix('developer_instructions='))
+  note = instructions_of(second)
   fail("developer_instructions do not start with the work profile's value: #{note[0, 200]}") unless note.start_with?("USER WORK RULES\n\n[gsdv] 这是新会话")
   fail("developer_instructions lack the old thread and its rollout: #{note}") unless note.include?(old) && note.include?(rollout)
   fail("the top-level value was used despite the work profile: #{note[0, 200]}") if note.include?('USER TOP RULES')

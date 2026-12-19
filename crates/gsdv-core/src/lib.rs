@@ -9,6 +9,7 @@ pub mod file_log;
 pub mod file_sink;
 pub mod home;
 pub mod hook;
+pub mod launch_prompt_file;
 pub mod nmk_audit;
 pub mod nmk_block;
 pub mod nmk_branch;

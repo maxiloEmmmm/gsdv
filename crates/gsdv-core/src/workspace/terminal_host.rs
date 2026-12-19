@@ -164,7 +164,13 @@ impl WorkspaceTerminalHost {
         .flatten()
         .collect::<Vec<_>>();
         if !instructions.is_empty() {
-            let instructions = instructions.join("\n\n");
+            // The text goes through a file: one argument is capped (Linux 128 KiB) and an N's
+            // prompt grows with its documents; the launch carries only the pointer line.
+            let instructions = crate::launch_prompt_file::pointer(
+                &workspace.path,
+                &workspace.agent_id,
+                &instructions.join("\n\n"),
+            )?;
             match workspace.agent_kind {
                 AgentKind::Codex => args.extend([
                     "-c".to_owned(),
