@@ -2,7 +2,38 @@
 # Run each interactive CLI with a private workspace and a loopback model endpoint.
 # Example: agent_busy_delivery.sh claude -> PASS once the model sees both inputs.
 # Native draft acceptance: codex queue, claude inbox, or claude inbox-idle.
+# Without arguments every case runs, one CLI process each (E2E_ONLY=<case>[,…] runs only those,
+# E2E_ONLY=list lists them); a case is "<client>-<mode>", e.g. E2E_ONLY=claude-inbox runs
+# `agent_busy_delivery.sh claude inbox`. Explicit arguments run that one mode and ignore E2E_ONLY.
+# Needs the real `codex` and `claude` CLIs on PATH (loopback model, no login).
 set -eu
+if [ "$#" -eq 0 ]; then
+  . "$(dirname "$0")/../fixtures/e2e_cases.sh"
+  e2e_cases \
+    codex-busy 'codex TUI: idle input and input typed while busy both reach the provider' \
+    codex-draft 'codex TUI: busy input with an unsent composer draft (observes whether the draft joins)' \
+    codex-queue 'codex queue --thread delivers a busy message; the local draft survives until Enter' \
+    codex-queue-idle 'codex queue to an idle thread after folder trust; draft preserved' \
+    codex-app 'codex app-server: turn/steer into a busy turn, NMK token in the shell, stale-turn steer refused' \
+    claude-busy 'claude TUI: idle input and input typed while busy both reach the provider' \
+    claude-draft 'claude TUI: busy input with an unsent composer draft (observes whether the draft joins)' \
+    claude-inbox 'claude cross-session inbox delivers a busy message; the local draft survives until Enter' \
+    claude-inbox-idle 'claude cross-session inbox to an idle session; draft preserved' \
+    claude-stream 'claude -p stream-json: busy input reaches the same process and the reply returns'
+  failed=
+  for case in codex-busy codex-draft codex-queue codex-queue-idle codex-app \
+              claude-busy claude-draft claude-inbox claude-inbox-idle claude-stream; do
+    e2e_case "$case" || continue
+    client=${case%%-*}
+    mode=${case#*-}
+    [ "$mode" = busy ] && mode=
+    echo "== $case"
+    # shellcheck disable=SC2086 # an empty mode passes no argument
+    sh "$0" "$client" $mode || failed="$failed $case"
+  done
+  [ -z "$failed" ] || { echo "FAIL agent_busy_delivery:$failed"; exit 1; }
+  exit 0
+fi
 exec "${RUBY:-/usr/bin/ruby}" - "$@" <<'RUBY'
 require 'pty'
 require 'io/console'
