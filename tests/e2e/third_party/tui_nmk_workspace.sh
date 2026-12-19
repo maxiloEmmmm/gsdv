@@ -250,13 +250,16 @@ begin
     ok, shown = invoke('n-ws', 'show')
     abort "workspace show: #{shown}" unless ok && shown['scope'] == 'workspace' && shown.dig('workspace', 'repos').size == 3
     facts = JSON.parse(File.read(File.join(@providers, Digest::SHA256.hexdigest('n-ws') + '.json')))
-    prompt = facts['argv'].to_s
+    argv_text = facts['argv'].to_s
+    # gsdv passes its launch text through a file the argument names: read the file.
+    prompt_file = argv_text[/gsdv 给你的说明在 ([^：\s\\"]+)：/, 1]
+    prompt = prompt_file && File.exist?(prompt_file) ? File.read(prompt_file) : argv_text
     repos_named = %w[orbitws svc-b svc-c].all? { |repo| prompt.include?(repo) } && prompt.match?(/svc-c[^\\]*无 spec/)
     abort 'workspace N prompt lacks the repository list' unless repos_named && prompt.include?('Scope: workspace')
     # Every N gets the whole n.md, its workspace N section among them (a heading line; the same
     # words may appear inside prose). The recorded argv escapes newlines (once or more): turn every
     # `\\…n` back into a line break.
-    headings = facts['argv'].to_s.gsub(/\\+n/, "\n").lines.map(&:strip)
+    headings = prompt.gsub(/\\+n/, "\n").lines.map(&:strip)
     abort 'workspace N prompt lacks its n.md section' unless headings.include?('## 工作区 N')
     intent_n = 'n-i-fav-delete'
     # orbitws has no origin: the user's default (spec) branch is set first.
