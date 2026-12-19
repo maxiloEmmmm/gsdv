@@ -2,35 +2,36 @@
 # NMK 阻塞项的等待流：M 的 `block CHANGE REASON [--worker K] (--wait ID... | --user)` 与 K 的 `depend`
 # 在真实 TUI、私有 tmux server、隔离 HOME / GSDV_STORE_PATH 与桩 provider（nmk_provider.rb）下逐个转移论证。
 #
-# 夹具：仓库 demo-ui（main），task「功能」四个 step：组件甲（c1，K 甲）、组件乙（c2，K 乙）、入口（c3，K 入口）、
-# 合包（c4..c10，合包 N 依次提交）：c4 手动出口、c5 K 等用户（--user）、c6 混合等待（K）、c7 depend（K）、c8 等撤回的
-# 决策、c9 M 自己的两目标阻塞（原因里写了别的变更号）、c10 重新 block。
+# 夹具：仓库 demo-ui（main，root.md `意图：e2e`），task「功能」四个 step：组件甲（c1，K 甲）、组件乙（c2，K 乙）、
+# 入口（c3，K 入口）、合包（c4..c10）：c4 手动出口、c5 K 等用户（--user）、c6 混合等待（K）、c7 depend（K）、c8 等撤回的
+# 决策、c9 M 自己的两目标阻塞（原因里写了别的变更号）、c10 重新 block。一个意图一个 N：所有变更与问题都属于
+# 意图的 N（n-i-e2e，回复列表标题「N · e2e」），用户从任一 step 行打开的都是它。
 #
 # 每一行打印 OBSERVED 与证据，再和 EXPECT 表比较（PASS rN）：
-# r1  block c3 --worker K --wait c1 --wait c2：两个都记下；不在回复列表；没有为它预备启动入口 N；K 卡片显示等待。
-# r2  c1 合入：仍挡着，标签「（还剩 c2）」，谁也没收到放行消息（journal wait_done），入口 N 仍没有问题。
+# r1  block c3 --worker K --wait c1 --wait c2：两个都记下；不在回复列表；没有为它预备启动意图的 N；K 卡片显示等待。
+# r2  c1 合入：仍挡着，标签「（还剩 c2）」，谁也没收到放行消息（journal wait_done），回复列表里没有这条阻塞。
 # r3  c2 合入：自动放行；K 恢复（让出过 worktree 的拿回 worktree，通知带重建说明）；M 收到放行；阻塞项消失。
-# r4  c6 等 c2 与决策 d1（合包 N 的 ask-user）：d1 先答复（plan_answers 当时记下），c2 合入时放行，K 的放行通知带 d1 的答复。
+# r4  c6 等 c2 与决策 d1（意图的 N 的 ask-user）：d1 先答复（plan_answers 当时记下），c2 合入时放行，K 的放行通知带 d1 的答复。
 # r5  c8 等 c1 与决策 d2：c1 合入后 d2 被撤回 = 定下，最后一个目标，放行（M 收到「d2 已撤回」）。
 # r6  拒绝：不带 --wait / --user、--wait K 号（提示它的变更）、--wait 与 --user 同时、--wait 已合入的变更，都被拒且不存；
 #     REASON 里出现的编号不成为目标（c9 的原因写了 c10，只等 --wait 的 c1、c2）。
-# r7  重新 block 整体替换：c10 --wait c1 -> --user（等一条转给合包 N 的 kind user 问题）-> --wait c2（c1 合入不碰它），
+# r7  重新 block 整体替换：c10 --wait c1 -> --user（等一条转给意图的 N 的 kind user 问题）-> --wait c2（c1 合入不碰它），
 #     c2 合入时放行。
 # r8  depend c1、depend c2、depend c1：一个列表两项；c1 后还剩 c2，c2 后放行。
 # r9  M 自己的阻塞（不带 --worker）等 c1、c2：两者都合入后放行 M。
 # r10 c1 合入后重启 gsdv：列表原样持久化（各剩一项）；重启后交付 c2、合入，照常放行（c4 也在其中）。
-# r11 用户列表只有问用户的问题：合包 N 的 inbox 有它的问题，不含等 c2 的 c4；屏幕上没有 [Continue]；
-#     回复标签上的计数等于合包 N 待答的 kind user 问题数。
-# r12 M `block c5 --worker K --user`：台账里一条 kind user 的问题（给合包 N、由 m1 转来、属于 c5），K 的阻塞等它，
-#     它计入合包 N 在回复列表里的问题数；合包 N `answer` 后 K 自动放行（auto_continue），放行通知带答复。
+# r11 用户列表只有问用户的问题：意图的 N 的 inbox 有它的问题，不含等 c2 的 c4；屏幕上没有 [Continue]；
+#     回复标签上的计数等于它待答的 kind user 问题数。
+# r12 M `block c5 --worker K --user`：台账里一条 kind user 的问题（给意图的 N、由 m1 转来、属于 c5），K 的阻塞等它，
+#     它计入「N · e2e」的问题数；N `answer` 后 K 自动放行（auto_continue），放行通知带答复。
 # r13 旧格式（waits_for 为单个对象）的 store：gsdv 报 store 不可读，不覆盖文件。
-# r14 N 改 step 时 spec edit 的 note：K 还被挡着和放行后都说「K 会在下次派工读到」，只有作废 case 时才 amend --invalidates。
+# r14 N 改合包 step 时 spec edit 的 note：K 还被挡着和放行后都说「K 会在下次派工读到」，只有作废 case 时才 amend --invalidates。
 # r15 N 预备启动：没被打开过的 N 唯一的事项是等待项时不启动；M 的 --user 转成它的问题时 gsdv 为它预备启动，
 #     问题在回复列表里，N 答复后阻塞放行。
 # r16 交付 c1：每条 case 都用 `--cmd` 声明（gsdv 跑过并通过），gsdv 自动验收（auto_accept）并合入；N 没有待验收，
 #     只收到「[自动验收] c1」。
-# r17 重启：gsdv 停着时台账里多了一条旧式 `user: true`、不等任何东西的阻塞：它是入口 N 信箱里 gsdv 的阻塞（不是
-#     问用户的问题）；重启后 gsdv 为入口 N 预备启动，它的 digest 里恰好一次带这条阻塞（只有标签那一行，
+# r17 重启：gsdv 停着时台账里多了一条旧式 `user: true`、不等任何东西的阻塞：它是意图的 N 信箱里 gsdv 的阻塞（不是
+#     问用户的问题）；重启后 gsdv 为它预备启动，它的 digest 里恰好一次带这条阻塞（只有标签那一行，
 #     怎么处理写在 skill 里）。
 # r18 c10 的 --user 被 --wait c2 替换后，那条转给用户的问题被收掉，不残留在用户列表里。
 # 台账只存给阻塞项的全部目标（waits_for 不缩短）；还剩哪些按台账算（脚本里的 left 同样算）。
@@ -238,15 +239,15 @@ def left(block)
   end
 end
 
-# N 用 spec edit 改自己 step 文档里的一段，返回 note 里某个变更的那一行。
-# 示例：spec_note(pack, '合包的说明。', '合包的说明（一）。', 'c6') -> "c6（demo-ui）正由 k4 按 plan 0 …"。
-def spec_note(n, old, new, change)
+# N 用 spec edit 改 step 文档里的一段，返回 note 里某个变更的那一行。
+# 示例：spec_note(n, 'pack01', '合包的说明。', '合包的说明（一）。', 'c6') -> "c6（demo-ui）正由 k4 按 plan 0 …"。
+def spec_note(n, node, old, new, change)
   files = [old, new].each_with_index.map do |text, i|
     path = File.join(@tmp, "spec-#{i}-#{Digest::SHA256.hexdigest(text)[0, 8]}.md")
     File.write(path, text)
     path
   end
-  reply = cli(n, 'spec', 'edit', n.fetch('GSDV_AGENT_ID'), '--old-file', files[0], '--new-file', files[1])
+  reply = cli(n, 'spec', 'edit', node, '--old-file', files[0], '--new-file', files[1])
   reply['note'].to_s.lines.find { |line| line.start_with?("#{change}（") }.to_s.strip
 end
 
@@ -277,12 +278,12 @@ def in_reply_list?(node)
   screen.lines.any? { |line| reply_tab?(line, node) }
 end
 
-# 在 step N 的终端里说一句话，fixture 在这一轮（用户开启）里跑 `gsdv nmk submit development TEXT`。
-# 示例：submit_in_turn('entr01', '入口', '入口外壳') -> "c3"。
+# 从 step 那一行打开它的 N（意图 e2e 的 N），说一句话，fixture 在这一轮（用户开启）里跑
+# `gsdv nmk submit development STEP TEXT`。示例：submit_in_turn('entr01', '入口', '入口外壳') -> "c3"。
 def submit_in_turn(step, title, text)
-  run = File.join(@log, "line-run-#{step}")
-  File.write(run, ['submit', 'development', text].to_json)
-  n = agent_ending(step).fetch('GSDV_AGENT_ID')
+  run = File.join(@log, 'line-run-e2e')
+  File.write(run, ['submit', 'development', step, text].to_json)
+  n = agent_ending('e2e').fetch('GSDV_AGENT_ID')
   File.delete(prefix(n) + '.ran') rescue nil
   open_terminal(title)
   sleep 0.5
@@ -397,18 +398,19 @@ begin
   @command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   launch
 
-  # 每个 step 的 N 在用户开启的一轮里提交开发（顺序决定 ID）。
-  sources = {}
+  # 意图的 N 在用户开启的轮次里逐个提交开发（顺序决定 ID）；step 行的 Start agent 启动的就是它。
+  row_menu('组件甲', 'Start agent')
+  intent_n = agent_ending('e2e').fetch('GSDV_AGENT_ID')
+  sources = %w[alph01 beta01 entr01 pack01].to_h { |id| [id, intent_n] }
   [%w[alph01 组件甲], %w[beta01 组件乙], %w[entr01 入口]].each do |id, title|
-    row_menu(title, 'Start agent')
-    sources[id] = agent_ending(id).fetch('GSDV_AGENT_ID')
     submit_in_turn(id, title, "#{title}的实现")
   end
-  row_menu('合包', 'Start agent')
-  pack_n = sources['pack01'] = agent_ending('pack01').fetch('GSDV_AGENT_ID')
+  pack_n = sources['pack01']
   %w[手动出口 用户阻塞 混合等待 依赖累积 等撤回 两目标 重新阻塞].each { |text| submit_in_turn('pack01', '合包', text) }
   until_true("changes #{registry['changes'].to_h.keys}") { registry['changes'].to_h.keys.sort_by { |c| c[1..].to_i } == (1..10).map { |i| "c#{i}" } }
   entry_n = sources['entr01']
+  # 回复列表里意图的 N 的标题。
+  tab = 'N · e2e' 
   puts 'PASS setup: c1 组件甲, c2 组件乙, c3 入口, c4..c10 合包 (手动出口, 用户阻塞, 混合等待, 依赖累积, 等撤回, 两目标, 重新阻塞)'
 
   # 重启一次：之后没人打开的 N 都不在运行，「没有为它预备启动」才有意义。
@@ -429,14 +431,14 @@ begin
   sleep 2
   card = until_true('the K card lacks 等 c1、c2', 15) { text = screen; text if text.include?('等 c1、c2') }
   entry_rows = journal.drop(rows).select { |row| row['agent'] == entry_n && %w[prepare start].include?(row['ev']) }
-  judge(:r1, {stored: block['waits_for'], reply_waits_for: reply['waits_for'], in_reply_list: in_reply_list?('入口'),
+  judge(:r1, {stored: block['waits_for'], reply_waits_for: reply['waits_for'], in_reply_list: in_reply_list?(tab),
               entry_n_prepared: !entry_rows.empty?, k_card: card.lines.any? { |line| line.include?('等 c1、c2') }},
         ["reply: #{reply.to_json}", "ledger block: #{block.to_json}", "journal rows of #{entry_n} (prepare/start): #{entry_rows.to_json}",
          "card line: #{card.lines.find { |line| line.include?('等 c1、c2') }.to_s.strip}"])
 
-  # r15. N 预备启动：入口 N 没被打开过、唯一的事项是 c3 上的等待项（r1：没有 prepare / start）；M 在 c3 上
-  # 自己的工作 `block --user` 时，gsdv 把它作为问题转给入口 N（kind user），立即为它预备启动；入口 N 答复后
-  # 这条阻塞自动放行，入口 N 不再有事项。
+  # r15. N 预备启动：重启后意图的 N 没被打开过、唯一的事项是 c3 上的等待项（r1：没有 prepare / start）；M 在 c3 上
+  # 自己的工作 `block --user` 时，gsdv 把它作为问题转给意图的 N（kind user），立即为它预备启动；N 答复后
+  # 这条阻塞自动放行。
   rows = journal.size
   blocked = cli(m1, 'block', 'c3', '请确认入口的配色', '--user')
   q15 = blocked['waits_for'].to_a.first.to_h['decision']
@@ -452,7 +454,7 @@ begin
         ["before (only the waiting hold): #{entry_rows.to_json}", "after the --user block: #{prepared.to_json}",
          "block reply: #{blocked.to_json}"])
 
-  # 合包 N 由用户打开：它用 ask-user 登记两个问用户的问题 d1、d2（立即生效）。
+  # 用户从合包行打开意图的 N：它用 ask-user 登记两个问用户的问题 d1、d2（立即生效）。
   row_menu('合包', 'Start agent')
   pack = identity(pack_n)
   d1 = cli(pack, 'ask-user', '合包要不要带调试符号？', '--option', '带', '--option', '不带', '--recommend', '带').fetch('decision_id')
@@ -525,7 +527,7 @@ begin
   wait_done = journal.drop(rows).select { |row| row['ev'] == 'wait_done' }
   judge(:r2, {stored: c3_now['waits_for'], left: left(c3_now), label_left: overview.include?('等 c1、c2 合入（还剩 c2）：外壳已完成'),
               release_mail: release_mail, wait_done: wait_done.any? { |row| row['change'] == 'c3' },
-              in_reply_list: in_reply_list?('入口')},
+              in_reply_list: screen.include?('外壳已完成')},
         ["c3 block: #{c3_now.to_json}", "overview row: #{overview.lines.grep(/还剩/).first.to_s.strip}",
          "wait_done rows: #{wait_done.to_json}", "auto_continue since c1 landed: #{journal.drop(rows).count { |r| r['ev'] == 'auto_continue' }}"])
 
@@ -534,12 +536,12 @@ begin
   workers['c5'] = cli(m1, 'dispatch', 'c5', '实现 c5', '--plan', '0').fetch('worker_id')
   received(workers['c5'], 'assignment c5 plan 0')
   turn(workers['c5'], %w[show])
-  count_before = reply_count('合包').to_i
+  count_before = reply_count(tab).to_i
   blocked12 = cli(m1, 'block', 'c5', '请把测试设备接到构建机', '--worker', workers['c5'], '--user')
   q12 = blocked12['waits_for'].to_a.first.to_h['decision'].to_s
   question = until_true("#{q12} not in the ledger") { registry.dig('decisions', q12) }
   # The row names 合包 N's oldest question; this one adds to its count.
-  listed12 = until_true('c5 question did not add to 合包 N\'s reply count', 15) { reply_count('合包') == count_before + 1 }
+  listed12 = until_true('c5 question did not add to the N\'s reply count', 15) { reply_count(tab) == count_before + 1 }
 
   # r11. 用户列表只有问用户的问题：合包 N 的 inbox 是 d1、d2、q12（以及 r7 若残留的 q7），c4 这类等待项不在；
   # 屏幕上没有 [Continue]；回复标签上的计数等于合包 N 待答的 kind user 问题数。
@@ -552,9 +554,9 @@ begin
   judge(:r11, {no_continue: !pane.include?('[Continue]'), waiting_hold_listed: pane.include?('c4 m1'),
                inbox_has: [d1, d2, q12].all? { |id| inbox.any? { |item| item['id'] == id } },
                waiting_in_inbox: inbox.any? { |item| item['change'] == 'c4' },
-               count_matches_reply_tab: reply_count('合包') == pending_user},
-        ['reply area:', *pane.lines.grep(/合包|Question|Awaiting/).map { |line| "| #{line.rstrip}" },
-         "show inbox: #{inbox.to_json}", "reply tab count: #{reply_count('合包')} / pending user questions: #{pending_user}",
+               count_matches_reply_tab: reply_count(tab) == pending_user},
+        ['reply area:', *pane.lines.grep(/N · e2e|Question|Awaiting/).map { |line| "| #{line.rstrip}" },
+         "show inbox: #{inbox.to_json}", "reply tab count: #{reply_count(tab)} / pending user questions: #{pending_user}",
          "c4 still held: #{work_block('c4', 'm1').to_json}"])
 
   cli(pack, 'answer', q12, '设备已接好')
@@ -597,7 +599,7 @@ begin
   c6_left = left(work_block('c6', workers['c6']))
   answers = registry.dig('changes', 'c6', 'plan_answers')
   # r14（前半）：c6 的 K 还被挡着（还剩 c2），合包 N 改自己的 step：note 说 K 会在下次派工读到。
-  held_note = spec_note(pack, '合包的说明。', '合包的说明（一）。', 'c6')
+  held_note = spec_note(pack, 'pack01', '合包的说明。', '合包的说明（一）。', 'c6')
 
   # r10：c1 合入之后、c2 交付之前重启。
   holds = %w[c3 c4 c6 c7 c9 c10].to_h { |c| [c, registry.dig('changes', c, 'blocks')] }
@@ -638,7 +640,7 @@ begin
   # r14（后半）：c6 的 K 已放行，再改一次：note 同样说 K 会在下次派工读到，不再推 amend。
   row_menu('合包', 'Start agent')
   pack = identity(pack_n)
-  released_note = spec_note(pack, '合包的说明（一）。', '合包的说明（二）。', 'c6')
+  released_note = spec_note(pack, 'pack01', '合包的说明（一）。', '合包的说明（二）。', 'c6')
   reads_next = ->(note) { note.include?('K 会在下次派工读到') && note.include?('amend c6 --invalidates') && !note.include?('要 K 按') }
   judge(:r14, {held_reads_next: reads_next.(held_note), released_reads_next: reads_next.(released_note)},
         ["while held:  #{held_note}", "after release: #{released_note}"])

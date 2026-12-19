@@ -16,10 +16,10 @@
 #    约 45 列的面板（终端 140 列）里展开的关系图每档都放不下：默认是仓库级概览（仓库 combo 折叠），双击仓库展开它的
 #    project / task / step；面板同样不横向溢出。
 # 第六轮（O-55）：另起一个只有已合入变更的台账：车道图的数值轴从 0 起（不是 -1 0 1）。
-# 第七轮（O-60 / O-56）：等决策 d9 的阻塞项在阻塞清单读「等 d9 答复：…」、在途变更「等 d9，阻塞 1」，70 列面板
-#    截断后 c7 行仍有「等 d9」。
-# 自治重设计：交接是 N 的消息、送达即结束：gsdv 为信箱里有交接的 N 做准备启动，交接送达后离开台账，
-#    全局视图的「待打开的交接」表里不再有它。
+# 第七轮（O-60 / O-56）：等决策 d9（意图 task-tags 的 N 问用户的问题）的阻塞项在阻塞清单读「等 d9 答复：…」、
+#    在途变更「等 d9，阻塞 1」，70 列面板截断后 c7 行仍有「等 d9」。
+# 一个意图一个 N：工作区 N 写下的节点交给意图的 N 的接手说明是信箱项、送达即结束：gsdv 为信箱里有接手说明的
+#    n-i-task-tags 做准备启动，送达后离开台账，全局视图的「待打开的交接」表里不再有它。
 # 运行在私有 tmux server、隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_OV_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_overview.sh [gsdv 二进制] [截图目录]
 set -eu
@@ -237,19 +237,19 @@ begin
     c5: change(cli_n, '命令行标签', workers: ['k3']),
     # deploy 的 status：待派工；之后 M 对它 block（状态变化）。
     c6: change(deploy_n, 'status 显示版本'),
-    # 第七轮（O-60）：common 的第二个变更被 M 挡住，等 api task N 的决策 d9（M 写的原因不以「等 d9」开头）。
+    # 第七轮（O-60）：common 的第二个变更被 M 挡住，等意图 task-tags 的 N 问用户的 d9（M 写的原因不以「等 d9」开头）。
     c7: change(common_n, '标签大小写', blocks: [{id: 4242, action: {work: {agent: 'm1'}}, since: now - 600_000,
                                                reason: '需要 api task 先定标签格式', waits_for: [{decision: 'd9'}]}])
   }
-  api_task_n = "n-#{Xxh3.hex('orbit-api')}-01zp-cmyr-qtqw"
-  deploy_task_n = "n-#{Xxh3.hex('infra/orbit-deploy')}-fztu-x59z-zkbe"
+  # 一个意图一个 N：协同 task qtqw 的 `意图：task-tags` 覆盖它和它列的部分。
+  intent_n = 'n-i-task-tags'
   nmk = {enabled: true, managers: {m1: 'M1'},
          workers: {k1: {manager: 'm1', label: 'common 字段'}, k2: {manager: 'm1', label: 'api 标签'},
                    k3: {manager: 'm1', label: 'cli 标签'}},
          changes: changes, land_queue: ['c3'],
-         decisions: {d9: {source_n: api_task_n, manager: common_n, change_id: '', question: '标签格式：大小写？', answer: nil, kind: 'request'}},
-         # O-56：第三轮起没人打开的交接（树上只有「交接」一个词）也列在全局视图里。
-         handoffs: {deploy_task_n => [{from: 'n-ws', text: "先和用户定 status 的版本格式\n细节见 task。", at: now - 7_200_000, created: true}]}}
+         decisions: {d9: {source_n: intent_n, manager: '', change_id: '', question: '标签格式：大小写？', answer: nil, kind: 'user'}},
+         # O-56：没送达的接手说明也列在全局视图里。
+         handoffs: {intent_n => [{from: 'n-ws', text: "先和用户定 status 的版本格式\n细节见 task。", at: now - 7_200_000, created: true}]}}
   File.write(@store, {active: 0, language: 'english', theme_mode: 'light', rail_collapsed: false,
                       runtime_settings: {remote_server_enabled: false}, nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
@@ -331,16 +331,16 @@ begin
   open_rows = markdown[/#### 在途变更\n(.*?)(####|\z)/m, 1].to_s
   fail("c7 open-change flag: #{open_rows}") unless open_rows.lines.any? { |line| line.start_with?('| c7 |') && line.include?('| 等 d9，阻塞 1 |') }
   puts 'PASS O-60: a hold waiting for d9 reads 「等 d9 答复：…」 in the block list and 「等 d9，阻塞 1」 in the open changes'
-  # 自治重设计：交接送达即结束。部署 task 的 N 被 gsdv 为信箱里的交接启动，交接送达后离开台账与全局视图。
-  deploy_dir = File.join(@log, Digest::SHA256.hexdigest(deploy_task_n))
-  until_true('the handoff did not reach the deploy task N', 60) do
-    File.read(deploy_dir + '.messages').include?('先和用户定 status 的版本格式') rescue false
+  # 接手说明送达即结束。意图的 N 被 gsdv 为信箱里的接手说明启动，送达后离开台账与全局视图。
+  intent_dir = File.join(@log, Digest::SHA256.hexdigest(intent_n))
+  until_true('the takeover note did not reach the intent N', 60) do
+    File.read(intent_dir + '.messages').include?('先和用户定 status 的版本格式') rescue false
   end
-  until_true('the delivered handoff stayed in the ledger', 60) { registry.fetch('handoffs', {})[deploy_task_n].nil? }
+  until_true('the delivered takeover note stayed in the ledger', 60) { registry.fetch('handoffs', {})[intent_n].nil? }
   later = run_as(m1, 'nmk', 'overview', '--markdown')
   handoffs = later[/#### 待打开的交接\n(.*)\z/m, 1].to_s
   fail("a delivered handoff is still listed: #{handoffs}") if handoffs.include?('先和用户定 status 的版本格式')
-  puts 'PASS autonomy: the handoff reached its N (prepare start) and left the ledger and the overview'
+  puts 'PASS autonomy: the takeover note reached the intent N (prepare start) and left the ledger and the overview'
   # O-47：k3 的 K 卡片显示排队位置。
   until_true('the K3 card lacks 等 worktree') { screen.include?('等 worktree：前面 0 个') }
   puts 'PASS O-47: the K card of a K waiting for a free worktree shows 等 worktree：前面 0 个'

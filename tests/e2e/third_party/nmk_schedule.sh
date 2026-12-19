@@ -185,8 +185,8 @@ def since(rows, event)
   journal.drop(rows).select { |row| row['ev'] == event }
 end
 
-# Start a gsdv with `extra` environment, let the user talk to the step N and submit `count`
-# development changes; sets @n (the N's scope) and @m1. Example: scene(4, ['GSDV_NMK_MAX_WORKTREES=1']).
+# Start a gsdv with `extra` environment, let the user talk to the intent's N (opened from the
+# step row) and submit `count` development changes; sets @n (the N's scope) and @m1. Example: scene(4, ['GSDV_NMK_MAX_WORKTREES=1']).
 def scene(count, extra)
   root = File.join(@tmp, "r#{@scenes += 1}")
   # The scene is reached through a symlink, as through a symlinked home or macOS /tmp.
@@ -214,7 +214,8 @@ def scene(count, extra)
     _, err, status = Open3.capture3(git_env, 'git', '-C', @workspace, *args)
     fail("git #{args.join(' ')}: #{err}") unless status.success?
   end
-  leaf = 'n-root-r001-p001-t001-aaaaaa'
+  # One N per intent: the step's N is the intent's.
+  leaf = 'n-i-e2e'
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}}}]}.to_json)
@@ -231,7 +232,7 @@ def scene(count, extra)
   end
   until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') }
   until_true('git check still running') { !screen.include?('Checking git') }
-  # The step N, opened and talked to by the user, submits the changes.
+  # The intent's N, opened from the step row and talked to by the user, submits the changes.
   node_menu(/Tools >_/, 'Start agent')
   @n = identity(leaf)
   input = prefix(leaf) + '.stdin'
@@ -247,7 +248,7 @@ def scene(count, extra)
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
   until_true('the N did not get the line') { File.binread(input).include?("Submit the tools\r".b) if File.exist?(input) }
   tmux('send-keys', '-t', 'nmk:0.0', 'F7')
-  changes = (1..count).map { |i| cli(@n, 'submit', 'development', "Tool #{i}").fetch('change_id') }
+  changes = (1..count).map { |i| cli(@n, 'submit', 'development', 'aaaaaa', "Tool #{i}").fetch('change_id') }
   fail("changes #{changes}") unless changes == (1..count).map { |i| "c#{i}" }
   @m1 = identity('m1')
 end

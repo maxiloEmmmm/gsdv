@@ -1,26 +1,27 @@
 #!/bin/sh
-# NMK 取消变更：`gsdv nmk cancel CHANGE REASON`（变更的来源 N，立即生效）在真实 TUI、私有 tmux server、
+# NMK 取消变更：`gsdv nmk cancel CHANGE REASON`（变更所属的 N，立即生效）在真实 TUI、私有 tmux server、
 # 隔离 HOME / GSDV_STORE_PATH 与桩 provider（nmk_provider.rb）下逐行论证。
 #
-# 夹具：仓库 demo-ui（main），task「功能」七个 step，各由自己的 N 在用户开启的一轮里提交：
-# 甲 c1（k1 在做；M 问甲 N 的 d1；M 在 c1 上 `block --user`，转成给甲 N 的问题 dU）、乙 c2（派工等 K：worktree
-# 上限 3 已满、没有空闲 K）、丙 c3（k2 独做，树里有未提交改动）、丁 c4（k3 独做，树目录与分支被人手动删掉）、
-# 戊 c5（派工同样等 K）、己 c6（没派工：M 自己的工作 `block --wait c1`；M 问己 N 的 d2，己 N `depend c1 --decision d2`）、
-# 庚 c7（重启后用户没来的 N 取消，立即生效）。
+# 夹具：仓库 demo-ui（main，root.md `意图：e2e`），task「功能」七个 step。一个意图一个 N：甲…己属于意图 e2e 的
+# N（n-i-e2e，M 为 m1），庚的正文写 `意图：etaa01`，属于 n-i-etaa01（它的 M 是 m2）；各 step 由它的 N 在用户
+# 开启的一轮里提交：甲 c1（k1 在做；M 问的 d1；M 在 c1 上 `block --user`，转成给 N 的问题 dU）、乙 c2（派工等 K：
+# worktree 上限 3 已满、没有空闲 K）、丙 c3（k2 独做，树里有未提交改动）、丁 c4（k3 独做，树目录与分支被人手动
+# 删掉）、戊 c5（派工同样等 K）、己 c6（没派工：M 自己的工作 `block --wait c1`；M 问的 d2，N `depend c1 --decision
+# d2`）、庚 c7（重启后用户没来的 n-i-etaa01 取消，立即生效）。
 #
 # 每一行打印 OBSERVED 与证据，再和 EXPECT 表比较（PASS rN）：
 # r0  （NMK_CANCEL_BASELINE=1，旧二进制）没有取消的办法：cancel 命令不认识；c1 照旧开放、k1 仍在做它。
 # r1  戊 N 取消 c5：等 K 的派工作废（dispatch_dropped）；之后 c3 让出名额时也没有 K 拿到 c5。
 # r2  甲 N 取消 c1（k1 正在做，c2 等 K）：k1 收到「c1 已取消：…，停止这项工作」，随即拿到 c2 的派工，
 #     树切到 c2 的分支，k1 进程没被结束；c1 的阻塞项不见，d1 与转给用户的 dU 都撤回（原因「c1 已取消」），
-#     甲 N 不在回复列表、信箱为空；M 收到一条 [NMK cancel]。
-# r3  等 c1 的东西按已完成放行：M 在 c6 上的等待被放行（通知带「c1 已取消：…」）；己 N 的 d2 回到它的信箱，
+#     「N · e2e」不在回复列表、信箱里没有 c1 的事项；M 收到一条 [NMK cancel]。
+# r3  等 c1 的东西按已完成放行：M 在 c6 上的等待被放行（通知带「c1 已取消：…」）；d2 回到 N 的信箱，
 #     「[等待结束]」里写「- c1 已取消：…」。
 # r4  丙 N 取消 c3（k2 独做、树里有未提交文件）：k2 收到停止说明（信箱），树目录删除、台账不再有 k2 的树，
-#     未提交文件以 wip (gsdv) 提交在 c3 的分支上（分支保留），k2 进程停下；丙 N 的信箱为空。
+#     未提交文件以 wip (gsdv) 提交在 c3 的分支上（分支保留），k2 进程停下；N 的信箱里没有 c3 的事项。
 # r5  丁 N 取消 c4，而 k3 的树目录与 c4 的分支已被人手动删掉：照样成功，没有 worktree_failed，台账不再有 k3 的树。
-# r7  拒绝：非来源 N、K、M 取消别人的变更；重复取消；已合入的变更（c2 交付、自动验收合入后）。
-# r8  重启后用户没来的庚 N 在 gsdv 启动的一轮里取消 c7：立即生效（cancelled by 庚 N），台账没有草稿。
+# r7  拒绝：别的意图的 N（n-i-e2e 取消 c7）、K、M 取消别人的变更；重复取消；已合入的变更（c2 交付、自动验收合入后）。
+# r8  重启后用户没来的 n-i-etaa01 在 gsdv 启动的一轮里取消 c7：立即生效（cancelled by n-i-etaa01），台账没有草稿。
 # r9  重启：c1 c3 c4 c5 c7 仍是 cancelled；k2 k3 没被接续、没收到任何派工；M 的恢复摘要不列它们。
 # NMK_CANCEL_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_cancel.sh [gsdv 二进制]
 set -eu
@@ -211,12 +212,17 @@ def in_reply_list?(node)
   screen.lines.any? { |line| reply_tab?(line, node) }
 end
 
-# 在 step N 的终端里说一句话，fixture 在这一轮（用户开启）里跑 `gsdv nmk submit development TEXT`。
-# 示例：submit_in_turn('alph01', '甲', '甲的实现') -> "c1"。
+# step 所属的 N 的 ID 结尾（庚自己的意图 etaa01，其余意图 e2e）。示例：owner_suffix('alph01') -> "e2e"。
+def owner_suffix(step)
+  step == 'etaa01' ? 'etaa01' : 'e2e'
+end
+
+# 从 step 那一行打开它的 N 说一句话，fixture 在这一轮（用户开启）里跑
+# `gsdv nmk submit development STEP TEXT`。示例：submit_in_turn('alph01', '甲', '甲的实现') -> "c1"。
 def submit_in_turn(step, title, text)
-  run = File.join(@log, "line-run-#{step}")
-  File.write(run, ['submit', 'development', text].to_json)
-  n = agent_ending(step).fetch('GSDV_AGENT_ID')
+  run = File.join(@log, "line-run-#{owner_suffix(step)}")
+  File.write(run, ['submit', 'development', step, text].to_json)
+  n = agent_ending(owner_suffix(step)).fetch('GSDV_AGENT_ID')
   File.delete(prefix(n) + '.ran') rescue nil
   open_terminal(title)
   sleep 0.5
@@ -318,7 +324,11 @@ begin
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = CX Fixture\n\temail = cx@example.test\n")
 
-  step = ->(id, title) { "## [ ]#{id} #{title}\n#{title}的说明。\n\n### 需要验证如下\n#### #{title} case {#c#{id[-3..]}}\n\n" }
+  # 庚有自己的意图（它的 N 是 n-i-etaa01）；其余 step 用 root.md 的意图 e2e。
+  step = lambda do |id, title|
+    intent = id == 'etaa01' ? "意图：etaa01\n\n" : ''
+    "## [ ]#{id} #{title}\n#{intent}#{title}的说明。\n\n### 需要验证如下\n#### #{title} case {#c#{id[-3..]}}\n\n"
+  end
   steps = {'alph01' => '甲', 'beta01' => '乙', 'gamm01' => '丙', 'delt01' => '丁', 'epsi01' => '戊',
            'zeta01' => '己', 'etaa01' => '庚'}
   ui = File.join(@workspace, 'demo-ui')
@@ -353,11 +363,11 @@ begin
     exit 0
   end
 
-  # 每个 step 的 N 在用户开启的一轮里提交开发（顺序决定 ID）。
+  # 每个 step 所属的 N 在用户开启的一轮里提交开发（顺序决定 ID）。
   sources = {}
   steps.each do |id, title|
     row_menu(title, 'Start agent')
-    sources[id] = agent_ending(id).fetch('GSDV_AGENT_ID')
+    sources[id] = agent_ending(owner_suffix(id)).fetch('GSDV_AGENT_ID')
     submit_in_turn(id, title, "#{title}的实现")
   end
   until_true("changes #{registry['changes'].to_h.keys}") { registry['changes'].to_h.size == 7 }
@@ -427,8 +437,8 @@ begin
               k1_same_process: alive?(k1) && File.readlines(prefix(k1) + '.pids').size == pids_before,
               user_hold_gone: c1['blocks'].to_a.empty?,
               d1_withdrawn: registry.dig('decisions', d1, 'withdrawal_reason'),
-              user_question_withdrawn: registry.dig('decisions', du, 'withdrawal_reason'), in_reply_list: in_reply_list?('甲'),
-              inbox: inbox1, m_note: note.include?("撤回：#{d1}") && note.include?("#{k1} → c2"),
+              user_question_withdrawn: registry.dig('decisions', du, 'withdrawal_reason'), in_reply_list: in_reply_list?('N · e2e'),
+              inbox: inbox1.select { |item| item['change'] == 'c1' }, m_note: note.include?("撤回：#{d1}") && note.include?("#{k1} → c2"),
               m_open_lacks: !shown['changes'].key?('c1'), m_cancelled_has: shown.dig('cancelled', 'c1', 'reason') == '用户改主意了',
               branch_kept: !git(ui, 'branch', '--list', branch1).strip.empty?},
         ["reply: #{reply1.to_json[0, 300]}", "#{k1} digest: #{stop.gsub("\n", ' ⏎ ')[0, 300]}",
@@ -455,7 +465,8 @@ begin
   shown = cli(m1, 'show')
   judge(:r4, {k2_told: !told.nil?, tree_dir_gone: !File.exist?(tree2), tree_entry_gone: registry.dig('worktrees', k2).nil?,
               wip_on_branch: wip == 'wip (gsdv)' && files.include?('half.txt'), k2_stopped: !alive?(k2),
-              inbox: cli(identity(n3), 'show').fetch('inbox'), k2_free: shown.dig('workers', k2, 'free')},
+              inbox: cli(identity(n3), 'show').fetch('inbox').select { |item| item['change'] == 'c3' },
+              k2_free: shown.dig('workers', k2, 'free')},
         ["reply: #{reply3.slice('workers', 'released').to_json}", "mail row: #{told.to_json[0, 200]}",
          "#{branch3}: #{wip} #{files}"])
   # r1 的后半：c5 等 K 的派工已作废，k2 让出名额后也没有 K 拿到 c5。
@@ -485,10 +496,10 @@ begin
   deliver(kid[k1], 'c2', 'b.txt', 'ca01')
   until_true('c2 did not land', 60) { registry.dig('changes', 'c2', 'landed_at') }
   landed = refused(identity(n2), 'cancel', 'c2', '已合入还想取消')
-  judge(:r7, {non_source: non_source.include?("Only c7's source N"), k: as_k.include?("Only c2's source N"),
+  judge(:r7, {non_source: non_source.include?("Only c7's source N (#{n7})"), k: as_k.include?("Only c2's source N"),
               m: as_m.include?("Only c2's source N"), again: again.include?('c1 was already cancelled'),
               landed: landed.include?('c2 has already landed')},
-        ["乙 N on c7: #{non_source.strip.lines.first}", "K: #{as_k.strip.lines.first}", "M: #{as_m.strip.lines.first}",
+        ["#{n2} on c7: #{non_source.strip.lines.first}", "K: #{as_k.strip.lines.first}", "M: #{as_m.strip.lines.first}",
          "again: #{again.strip.lines.first}", "landed: #{landed.strip.lines.first}"])
 
   # r8. 重启后用户没来的庚 N 在 gsdv 启动的一轮里取消 c7：立即生效。
