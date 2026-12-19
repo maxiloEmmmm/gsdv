@@ -4,8 +4,9 @@
 # answer releases the K that `depend`s on it. Private tmux server, stub providers
 # (nmk_provider.rb), isolated HOME / GSDV_STORE_PATH.
 #
-# Fixture: repository demo-store (main), task 「tasks」 with one step 「Storage」. Its N submits c1,
-# m1 dispatches it to a new K; the N asks 「Store tasks in a JSON file or SQLite?」 with options, a
+# Fixture: repository demo-store (main, `意图：e2e`), task 「tasks」 with one step 「Storage」. Its
+# intent's N (n-i-e2e, opened from the step's row) submits c1, m1 dispatches it to a new K; the N
+# asks 「Store tasks in a JSON file or SQLite?」 with options, a
 # pick and a Markdown detail holding a ```rust block; the K `depend`s on that question.
 #
 # Rows (each prints OBSERVED evidence, then PASS):
@@ -13,8 +14,8 @@
 #              true; a missing file and a file over 32 KiB are refused and store nothing.
 # depend       the K's hold waits for the question.
 # line         at 139x69 and 100x30: the question is one row 「问题 [详情] Store tasks…」
-#              under the title row 「Storage」, the row below does not continue it.
-# panel        at both sizes, clicking that row opens the right panel 「● 问题 · Storage」 with
+#              under the title row 「N · e2e」, the row below does not continue it.
+# panel        at both sizes, clicking that row opens the right panel 「● 问题 · N · e2e」 with
 #              the question, 「选项：JSON ~/.todo.json / SQLite ~/.todo.db（推荐：SQLite ~/.todo.db）」
 #              (each ~ literal, no strikethrough) and the code block rendered (its line `db.exec(…)` shows, the ``` fences do not, the code line has the
 #              code ink, not the prose ink).
@@ -37,6 +38,10 @@ require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 
 QUESTION = 'Store tasks in a JSON file or SQLite?'
+# The reply list and the panel name the N by its intent.
+TITLE = 'N · e2e'
+# The panel's bar names the intent's N, 「● 问题 · N · e2e」 (cut at the narrow size).
+PANEL = 'N · '
 CODE = 'db.exec("INSERT OR REPLACE INTO tasks(id, title) VALUES (?, ?)", [7, "weekly report"]);'
 DETAIL = <<~MD
   K's plan for the task store (SQLite):
@@ -250,10 +255,10 @@ begin
   until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') }
   until_true('git check still running') { !screen.include?('Checking git') }
 
-  # The step N submits c1; m1 gives it to a new K.
+  # The intent's N, started from the step's row, submits c1; m1 gives it to a new K.
   row_menu('Storage', '开启 Agent')
-  n = agent_ending('stor01')
-  change = cli(n, 'submit', 'development', 'Persist the task list').fetch('change_id')
+  n = agent_ending('e2e')
+  change = cli(n, 'submit', 'development', 'stor01', 'Persist the task list').fetch('change_id')
   m1 = identity('m1')
   k = cli(m1, 'dispatch', change, "implement #{change}", '--plan', '0').fetch('worker_id')
   received(k, "assignment #{change} plan 0")
@@ -307,7 +312,7 @@ begin
     below = lines[at + 1].to_s
     puts "OBSERVED #{size} line:\n#{lines.map(&:rstrip).join("\n")}"
     fail("#{size}: the question spans rows #{rows}") unless rows == [at]
-    fail("#{size}: no title row 「Storage」 above: #{title.inspect}") unless left.(title).include?('Storage')
+    fail("#{size}: no title row 「#{TITLE}」 above: #{title.inspect}") unless left.(title).include?(TITLE)
     fail("#{size}: the row below continues the question: #{below.inspect}") if left.(below).match?(/SQLite|recommended|JSON file/)
     puts "PASS #{size} line: 「#{left.(lines[at]).strip}」 under 「#{left.(title).strip}」"
 
@@ -315,7 +320,7 @@ begin
     click_at(at, column(lines[at], line_text) + 3)
     panel = until_true("#{size}: the question panel did not open") do
       text = screen
-      text if text.include?('● 问题 · Stor') && text.include?('db.exec(')
+      text if text.include?("● 问题 · #{PANEL}") && text.include?('db.exec(')
     end
     puts "OBSERVED #{size} panel:\n#{panel.lines.map(&:rstrip).join("\n")}"
     fail("#{size}: the panel shows the raw fences") if panel.include?('```')
@@ -330,13 +335,13 @@ begin
     prose_ink = ink(prose_row, 'plan for the task store')
     puts "OBSERVED #{size} inks [fg, bg]: code #{code_ink.inspect}, prose #{prose_ink.inspect}"
     fail("#{size}: the code line is drawn like prose") if code_ink == prose_ink || code_ink == :missing
-    puts "PASS #{size} panel: 「● 问题 · Storage」, question, options with the pick, code block rendered (#{code_ink.inspect} vs #{prose_ink.inspect})"
+    puts "PASS #{size} panel: 「● 问题 · #{PANEL}」, question, options with the pick, code block rendered (#{code_ink.inspect} vs #{prose_ink.inspect})"
     next if width == 100
     # Close it ([×] on its bar) for the next size.
-    bar = screen.lines.index { |l| l.include?('● 问题 · Storage') }
+    bar = screen.lines.index { |l| l.include?("● 问题 · #{PANEL}") }
     line = screen.lines[bar]
     click_at(bar, column(line, '[×]') + 2) if line.include?('[×]')
-    until_true("#{size}: the panel did not close") { !screen.include?('● 问题 · Storage') }
+    until_true("#{size}: the panel did not close") { !screen.include?("● 问题 · #{PANEL}") }
   end
 
   # answer (the panel of the last size is still open)

@@ -1,27 +1,30 @@
 #!/bin/sh
 # What the user sees of NMK in the TUI after the autonomy redesign, in Chinese, like a real run:
-# the reply area under the tree has three tabs, 「待确认 N │ 进度 │ 文档变更 M」. The ledger holds one
-# question an N asks the user (`ask-user`, with options and a pick) and, for other Ns, everything
-# that is the N's inbox and never the user's: an M question, a report, a request, a pending smoke
-# delivery, gsdv's hold on a landing and a handoff; four rows of the document change feed (one
-# read, three unread, pointing at a real spec commit of the fixture repository); five changes of
-# the intent line "export". A second workspace in the store makes the rail visible.
+# the reply area under the tree has three tabs, 「待确认 N │ 进度 │ 文档变更 M」. The task carries
+# `意图：export`, so its one N is n-i-export (「N · export」). The ledger, written by an older gsdv
+# with one N per step, holds one question an N asks the user (`ask-user`, with options and a pick)
+# and everything that is the N's inbox and never the user's: an M question, a report, a request
+# (withdrawn on load), a pending smoke delivery, gsdv's hold on a landing and a handoff; four rows
+# of the document change feed (one read, three unread, pointing at a real spec commit of the
+# fixture repository; two committed by the workspace N); five changes of the intent line
+# "export". A second workspace in the store makes the rail visible.
 # Private tmux server, stub providers (nmk_provider.rb), isolated HOME / GSDV_STORE_PATH.
 #
 # Rows (each prints PASS with what it saw; every screen is printed as OBSERVED before it is
 # checked), each at 139x69 (the user's) and 100x30 (a small one):
-# only-questions  The 「待确认」 tab lists only Import's question: its title row, then
+# only-questions  The 「待确认」 tab lists only Import's question: its N's title row 「N · export」, then
 #                 「问题 导入要跳过表头吗？（推荐：跳过）」 with 问题 in blue and the rest muted
 #                 (`capture-pane -e`); the M question, the report, the request, the delivery, the
 #                 hold and the handoff are nowhere on screen; the rail shows 「问题 1」 after
 #                 the workspace name.
 # not-in-replies  待确认 lists no document change (they never need the user's action).
-# feed            With Import's N open (its question clicked), the 「文档变更 M」 tab (M = unread)
+# feed            With the N open (the question clicked), the 「文档变更 M」 tab (M = unread)
 #                 lists the feed newest first, 「Export：<why>」 with its age 「N 分钟前」, unread
 #                 rows bold, read ones not; clicking an unread row opens the Live Panel docked
 #                 right with the commit's diff (its `+` line), the tab's count drops by one and
 #                 the saved ledger row reads `read: true`.
-# center          That click also brought the row's N (Export) to the center in place of Import.
+# center          That click also brought the row's committer (the workspace N) to the center in
+#                 place of N · export.
 # switch          With the panel open and scrolled, another feed row replaces its content in place
 #                 from the top and is read; clicking it again changes nothing; docked throughout.
 # progress        Clicking 「进度」 shows the intent heading 「export」 and one row per change:
@@ -45,6 +48,10 @@ require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/sgr_cells.rb')
 
+# The terminal header of the intent's N and of the workspace N in the center (a narrow center
+# cuts the name).
+INTENT_CENTER = /[○◒◐◓◑●·] N · exp/
+WS_CENTER = /[○◒◐◓◑●·] (?:工作区 )?seed/
 # Ink of the question word (the dark palette's primary) and of the rest of its row.
 BLUE = [96, 165, 250].freeze
 MUTED = [151, 166, 184].freeze
@@ -275,7 +282,7 @@ begin
   end
   section = ->(id, name) { "## [ ]#{id} #{name}\n\n#{body.(name)}\n### 需要验证如下\n#### #{name} case {#c#{id[0]}01}\n" }
   task = File.join(project, 't001.task-flow.md')
-  File.write(task, "# Flow\n\n流程任务。\n\n#{steps.map { |id, name| section.(id, name) }.join("\n")}")
+  File.write(task, "# Flow\n\n意图：export\n\n流程任务。\n\n#{steps.map { |id, name| section.(id, name) }.join("\n")}")
   git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'add', '-A')
   git(@workspace, 'commit', '-q', '-m', 'base')
@@ -309,10 +316,10 @@ begin
     d4: {source_n: n['Echo'], manager: n['Import'], change_id: '', kind: 'request', question: '契约加一行 DELETE', answer: nil, at: now}
   }
   handoff = {id: 4242, from: 'n-ws', text: '背景：India 负责发布', at: now, created: false}
-  # Rows 2 and 3 were committed by the task N (「flow」), not by Export's own N: a row opens the
-  # agent that committed it.
-  task_n = 'n-root-r001-p001-t001'
-  row = lambda do |id, why, minutes, read, node = 'Export', at = commit, by = n[node]|
+  # Rows 2 and 3 were committed by the workspace N, the others by the intent's N: a row opens the
+  # N that committed it.
+  task_n = 'n-ws'
+  row = lambda do |id, why, minutes, read, node = 'Export', at = commit, by = 'n-i-export'|
     {id: id, at: now - minutes * 60_000, n: by, label: node, repo: '', commit: at,
      paths: ['gsdv-spec/ps/p001.desktop/t001.task-flow.md'], why: why, read: read}
   end
@@ -352,10 +359,10 @@ begin
     # only-questions
     rows = area_rows(frame)
     fail("#{size}: the header is not 「待确认 1 │ 进度」: #{rows.first[1]}") unless rows.first[1].include?('待确认 1 │ 进度')
-    title = rows.index { |_, text| text.start_with?('Import') } or fail("#{size}: no Import title row")
-    fail("#{size}: the question does not follow Import's title") unless rows[title + 1][1].include?(question)
-    titles = rows.count { |_, text| text.match?(/\A(Import|Charlie|Delta|Echo|Golf|India|Export)\s/) }
-    fail("#{size}: #{titles} N rows in 待确认, want only Import") unless titles == 1
+    title = rows.index { |_, text| text.start_with?('N · export') } or fail("#{size}: no 「N · export」 title row")
+    fail("#{size}: the question does not follow the N's title") unless rows[title + 1][1].include?(question)
+    titles = rows.count { |_, text| text.match?(/\A(N · |Import|Charlie|Delta|Echo|Golf|India|Export)/) }
+    fail("#{size}: #{titles} N rows in 待确认, want only N · export") unless titles == 1
     shown = absent.select { |text| frame.include?(text) }
     fail("#{size}: inbox items reached the user's screen: #{shown}") unless shown.empty?
     raw = screen(@pane, '-e').lines[rows[title + 1][0]]
@@ -392,10 +399,10 @@ begin
       puts "FAIL #{size} not-in-replies: document changes in 待确认: #{feed_rows.map(&:last).inspect}"
     end
 
-    # The user is talking to Import's N: its question row brings it to the center.
+    # The user is talking to the intent's N: the question row brings it to the center.
     question_row, = find_row('问题 导入要跳过表头吗')
     click(column(screen.lines[question_row], '问题') + 2, question_row + 1)
-    until_true("#{size}: the question did not open Import's N") { screen.match?(/[○◒◐◓◑●·] Import\b/) }
+    until_true("#{size}: the question did not open N · export") { screen.match?(INTENT_CENTER) }
     # Its question panel opened too (when the build has one); close it so the list has room.
     frame = screen
     if (bar_row = frame.lines.index { |l| l.include?('● 问题 · ') }) && frame.lines[bar_row].include?('[×]')
@@ -479,15 +486,15 @@ begin
     end
     puts "PASS #{size} feed: 「文档变更 #{unread}」, newest first, unread bold, read plain; clicking 「#{why}」 opened 「#{bar_text}」 with 「#{plus_text}」; count now #{left_unread}; ledger row #{target} read"
 
-    # center: the feed row brought the agent that committed it (the task N 「flow」, not Export's
-    # own N) to the center, in place of Import.
+    # center: the feed row brought the N that committed it (the workspace N, not Export's intent
+    # N) to the center, in place of N · export.
     centered = begin
-      Timeout.timeout(10) { loop { break true if screen.match?(/[○◒◐◓◑●·] flow\b/); sleep 0.1 } }
+      Timeout.timeout(10) { loop { break true if screen.match?(WS_CENTER); sleep 0.1 } }
     rescue Timeout::Error
       false
     end
-    if centered && !screen.match?(/[○◒◐◓◑●·] Import\b/)
-      puts "PASS #{size} center: clicking 「#{why}」 while Import's N was open brought its committer 「○ flow」 (not Export's N) to the center"
+    if centered && !screen.match?(INTENT_CENTER)
+      puts "PASS #{size} center: clicking 「#{why}」 while N · export was open brought its committer (the workspace N) to the center"
     else
       @failed << "#{size} center"
       puts "FAIL #{size} center: after clicking 「#{why}」 the center still shows: #{screen.lines.grep(/[○◒◐◓◑●·] \S+/).map(&:strip).inspect}"
@@ -525,12 +532,18 @@ begin
     click(column(screen.lines[other_row], "#{other_node}：") + 2, other_row + 1)
     sleep 1
     after = screen
-    same = panel_text.().any? { |l| l.include?(landed) } && docked.() && after.match?(/[○◒◐◓◑●·] #{other_node}\b/)
+    same = panel_text.().any? { |l| l.include?(landed) } && docked.() && after.match?(INTENT_CENTER)
     fail("#{size}: clicking 「#{other}」 again changed the panel or the center") unless same
     puts "OBSERVED #{size} switched:\n#{after.lines.map(&:rstrip).join("\n")}"
     puts "PASS #{size} switch: 「#{why}」 -> 「#{other}」 in place (top 「#{top}」, row #{other_id} read); the same row again kept it; docked throughout"
-    tmux('send-keys', '-t', @pane, 'F7') if screen.include?('[F7 关闭]')
-    until_true("#{size}: F7 did not close the N's conversation") { !screen.include?('[F7 关闭]') }
+    # Two conversations may be open (the intent's N with its question in the reply pane, the
+    # workspace N in the main one): F7 closes one at a time.
+    until_true("#{size}: F7 did not close the N's conversations") do
+      next true unless screen.include?('[F7 关闭]')
+      tmux('send-keys', '-t', @pane, 'F7')
+      sleep 0.5
+      false
+    end
     # Close the panel ([×] on its bar) for the next checks.
     frame = screen
     bar_row = frame.lines.index { |l| l.include?('● 问题 · ') || l.include?('● 文档变更 · ') }

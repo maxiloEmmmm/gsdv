@@ -23,11 +23,14 @@
 # Worktrees, trial and landing preserve bytes under hostile Git config and attributes.
 # During startup the status line shows the Git checks and agents wait. First starts journal
 # the real provider. A question withdrawn before N sees it leaves no message in its inbox.
-# Round seven (a separate gsdv first; NMK_PROTOCOL_ONLY=round7 stops after it): only a
-# step's N submits development and its delivery is accepted for it; `--node` is refused;
-# notify reaches only running descendants; a step N gets its open change and question on opening.
+# One N per intent: every round's documents are one intent's (`意图：e2e`), so its N n-i-e2e
+# submits, judges and continues; the old per-node ledgers of round seven and the main gsdv are
+# rehomed to it on load.
+# Round seven (a separate gsdv first; NMK_PROTOCOL_ONLY=round7 stops after it): the old step N's
+# open change and question move to the intent's N, which reads them on opening; development is
+# only for a step and its delivery is accepted for its N; `--node` and `notify` are refused.
 # Round eight (inside the same separate gsdv): M reports a defect in another step to that
-# step's N, which gets it once on opening, submits its own fix and answers M at once.
+# step's N (the intent's), which gets it once, submits the mouse step's fix and answers M.
 # Round nine (same gsdv): gsdv picks the K of every dispatch (`--to` is refused, no K portrait);
 # smoke is still dispatched by gsdv directly.
 # Round seven also checks: the K launches with its per-role effort; the user's menu choice of
@@ -39,13 +42,14 @@
 # Round decisions (a separate gsdv first; NMK_PROTOCOL_ONLY=decisions runs only it, O-53 / O-54):
 # Ks `depend` on a pending decision and go on with its answer once it is answered (or
 # withdrawn); each plan works from the spec commit recorded at its first dispatch. Orbit round 7:
-# the hold reads 「等 dX 答复」 and leads the overview rows (O-60), its N is told where dX is
-# answered (O-61), the step N and its K see the decisions already open above them (O-57). Round 7
-# decisions: a released answer joins the plan basis (show, edit notes, O-58); an amend takes
-# effect at once and leaves holds that wait for a decision alone.
-# Step-starts (NMK_PROTOCOL_ONLY=step-starts, round 7 only) covers start-steps' submit requests
-# (O-46), their withdrawal told to the resumed N (O-51, O-62), a stopped N's terminal hint (O-52)
-# and that an N's submits take effect at once whoever opened the turn.
+# the hold reads 「等 dX 答复」 and leads the overview rows (O-60), its N is told it answers dX
+# (O-61), the N and its K see the decision already open (O-57). Round 7 decisions: a released
+# answer joins the plan basis (show, edit notes, O-58); an amend takes effect at once and leaves
+# holds that wait for a decision alone.
+# Step-starts (NMK_PROTOCOL_ONLY=step-starts, round 7 only): the tree's Start scheduling and
+# Schedule all unfinished ask the intent's N once ([开工]), skipping steps with open development
+# and shipped ones; `start-steps` is removed; a stopped N's terminal hint on a step row (O-52);
+# an N's submits take effect at once whoever opened the turn.
 # NMK_PROTOCOL_ONLY also accepts worktree and landing to stop after the corresponding cases,
 # blocks to run only the round of block items, and main to run only the main gsdv.
 # Example: nmk_protocol.sh target/debug/gsdv
@@ -369,10 +373,11 @@ def long_turn(id, seconds)
   until_true("#{id} never became busy") { journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == id } }
 end
 
-# Round 7: a fresh gsdv with two projects and an old ledger. Only a step's N submits
-# development and gets its deliveries; `--node` is gone; a repo/project/task N's notify
-# reaches only its running descendants; a step N that was not running gets its open change
-# and question in its first digest. Runs in the tmux session "nmk", which it removes again. Example: round7(tmp, binary).
+# Round 7: a fresh gsdv with two projects of one intent (e2e) and a ledger an older gsdv wrote
+# with one N per node. The old step N's open change and question move to the intent's N
+# n-i-e2e (journal `n_rehome`), which gets them on opening; development is only for a step and
+# its deliveries go to that N; `--node` and `notify` are gone. Runs in the tmux session "nmk",
+# which it removes again. Example: round7(tmp, binary).
 def round7(tmp, binary)
   root = File.join(tmp, 'r7')
   @workspace = File.join(root, 'workspace')
@@ -408,15 +413,17 @@ def round7(tmp, binary)
   git(@workspace, 'add', '-A')
   git(@workspace, 'commit', '-q', '-m', 'base')
   repo_n = 'n-root-r001'
+  # One N per intent: every document here (root.md `意图：e2e`) is n-i-e2e's.
+  ni = 'n-i-e2e'
   project_n = "#{repo_n}-p001"
   task_n = "#{project_n}-t001"
   keyboard = "#{task_n}-aaaaaa"
   mouse = "#{task_n}-bbbbbb"
   nested = "#{task_n}-dddddd"
   server_n = "#{repo_n}-p002"
-  # The ledger: the keyboard step's N submitted c1 (pending review, an open and an answered
-  # question); an older ledger's project N submitted c2 (accepted) for a step with `--node`,
-  # and c3 for the task (not a step).
+  # The ledger of per-node Ns: the keyboard step's N submitted c1 (pending review, an open and
+  # an answered question); an older ledger's project N submitted c2 (accepted) for a step with
+  # `--node`, and c3 for the task (not a step).
   pending = [{round: 1, summary: 'Keyboard done', results: {}, status: 'pending'}]
   legacy = ->(node, kind, reviews) { {source_n: project_n, node: node, manager: 'm1', kind: kind, text: "Legacy #{node}", workers: [], results: {}, reviews: reviews} }
   own = {source_n: keyboard, manager: 'm1', kind: 'development', text: 'Keyboard', workers: [], results: {}, reviews: pending}
@@ -451,209 +458,91 @@ def round7(tmp, binary)
     touch = "#{task_n}-eeeeee"
     swipe = "#{task_n}-gggggg"
     shipped = "#{task_n}-ffffff"
-    request = '开工：提交开发'
+    request = '[开工] 用户从树上开始了'
     tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
+    # The tree's Start scheduling asks the step's N (the intent's) to submit it, and starts it.
+    rows = journal.size
     node_menu('Mouse', 'Start scheduling')
-    received(mouse, request)
-    mn = identity(mouse)
+    asked = received(ni, request)
+    abort "Mouse start note #{asked}" unless asked.include?('Mouse（') && !asked.include?('Touch（')
+    started = until_true('start_steps not journaled') { journal.drop(rows).find { |row| row['ev'] == 'start_steps' } }
+    abort "start_steps row #{started}" unless started['n'] == ni && started['steps'].size == 1
+    mn = identity(ni)
     # The user has not typed into the N: its submits take effect at once all the same.
-    owned = ->(id) { registry.fetch('changes', {}).count { |_, c| c['source_n'] == id } }
-    mouse_before = owned.(mouse)
-    smoke = cli(mn, 'submit', 'smoke', 'Different request')
+    owned = -> { registry.fetch('changes', {}).count { |_, c| c['source_n'] == ni } }
+    before = owned.call
+    smoke = cli(mn, 'submit', 'smoke', 'bbbbbb', 'Different request')
     abort "a smoke submit did not take effect: #{smoke}" if smoke['pending'] || !smoke['change_id']
-    until_true('the smoke change was not saved') { owned.(mouse) == mouse_before + 1 }
-    change = cli(mn, 'submit', 'development', 'Mouse scrolling').fetch('change_id')
+    until_true('the smoke change was not saved') { owned.call == before + 1 }
+    change = cli(mn, 'submit', 'development', 'bbbbbb', 'Mouse scrolling').fetch('change_id')
     received('m1', "submit #{change} development")
-    until_true('the development change was not saved') { owned.(mouse) == mouse_before + 2 }
+    until_true('the development change was not saved') { owned.call == before + 2 }
     # `ask-n` is gone: an N asks the user with `ask-user` (one line, choices, its pick).
     rejected(mn, 'ask-user QUESTION', 'ask-n', change, 'Which wheel step?')
     asked = cli(mn, 'ask-user', '滚轮一格滚几行？', '--option', '1', '--option', '3', '--recommend', '3')
     question = until_true('the question was not saved') { registry.dig('decisions', asked.fetch('decision_id')) }
     abort "ask-user #{question}" unless question['kind'] == 'user' && question['options'] == %w[1 3] && question['recommend'] == '3'
     cli(mn, 'withdraw', asked.fetch('decision_id'), '文档里写明了 3 行')
-    node_menu('navigation', 'Start agent')
-    tn = identity(task_n)
-    # Nobody typed into the task N: start-steps takes effect at once.
-    result = cli(tn, 'start-steps')
-    abort "wrong Task start result #{result}" unless result.fetch('queued').sort == [touch, swipe].sort &&
-      result.fetch('active').sort == [keyboard, mouse].sort && result.fetch('failed').empty?
-    received(touch, request)
-    received(swipe, request)
-    # O-46: each started step holds its start request in the ledger, shown on the tree.
-    grants = -> { registry['submit_grants'] || {} }
-    until_true('start-steps did not record the permissions') { grants.call.keys.sort == [swipe, touch].sort }
-    abort "permission source #{grants.call}" unless grants.call.values.all? { |grant| grant['by'] == task_n }
-    # The step row carries the mark: 「Submit granted」, or ⇡ when the column is too narrow.
-    until_true('the step rows lack the permission mark') do
-      screen('nmk:0.0').match?(/Touch >_ (Submit granted|⇡)/)
-    end
-    # O-46 (orbit 01:43:36 / 01:43:41): a second digest right after start-steps (the task N's
-    # notify) no longer takes the permission away; Touch submits in a turn the user did not open.
-    cli(tn, 'notify', '文档变更：Touch 手势阈值 12px')
-    received(touch, '手势阈值 12px')
-    sleep 0.5
-    touch_change = cli(identity(touch), 'submit', 'development', 'Touch gestures').fetch('change_id')
+    # `start-steps` is gone: the task menu asks the N once for every unfinished step without an
+    # open development change (not Keyboard's c1 nor Mouse's, not the shipped step).
+    rejected(mn, 'removed', 'start-steps')
+    node_menu('navigation', 'Schedule all unfinished')
+    all = until_true('the task start did not reach the N') { digests(ni).find { |d| d.include?(request) && d.include?('Touch（') } }
+    abort "task start note #{all}" unless all.include?('Swipe（') && !all.include?('Keyboard（') &&
+                                          !all.include?('Mouse（') && !all.include?('Shipped（')
+    touch_change = cli(mn, 'submit', 'development', 'eeeeee', 'Touch gestures').fetch('change_id')
     received('m1', "submit #{touch_change} development")
-    until_true('the used permission stayed') { !grants.call.key?(touch) }
-    used = journal.find { |row| row['ev'] == 'submit_grant_used' && row['step'] == touch }
-    abort "submit_grant_used #{used}" unless used && used['change'] == touch_change && used['by'] == task_n
-    # Results go back to whoever started the work: the task N hears the change number once.
-    touch_result = received(task_n, '[已提交] Touch（')
-    abort "Touch's result #{touch_result}" unless touch_result.include?("已提交为 #{touch_change}（来自你的 start-steps）")
-    repeated = cli(tn, 'start-steps')
-    abort "repeat queued duplicate work #{repeated}" unless repeated.fetch('queued').empty? &&
-      repeated.fetch('active').sort == [touch, swipe, keyboard, mouse].sort
-    abort 'started a completed sibling' if File.exist?(prefix(shipped) + '.json')
-    abort 'started a different Task' if File.exist?(prefix("#{server_n}-t002-cccccc") + '.json')
-
-    # G7: the user's Stop of a step N revokes its unused permission; a new start grants anew.
+    # The Stop on a step row stops its N; opening a step of a stopped N says so (O-52).
     node_menu('Swipe', 'Stop agent')
-    until_true('Swipe stopped') { registry.dig('agent_configs', swipe, 'stopped') }
-    until_true('Stop kept the permission') { !grants.call.key?(swipe) }
-    revoked = journal.find { |row| row['ev'] == 'submit_grant_revoked' && row['step'] == swipe }
-    abort "submit_grant_revoked #{revoked}" unless revoked && revoked['why'] == 'stopped by the user'
-    # The task N that started Swipe hears that no change will come from that start.
-    swipe_result = received(task_n, '[未提交] Swipe（')
-    abort "Swipe's withdrawal for the task N #{swipe_result}" unless swipe_result.include?('用户停止了它的 N')
-    # O-51 (orbit 18:24:20 Stop, 21:40:02 submit on the resumed session): the ledger keeps the
-    # withdrawal and the stopped N hears about it first thing when it starts again.
-    revocation = registry.dig('submit_revocations', swipe)
-    abort "submit_revocations #{registry['submit_revocations']}" unless revocation && revocation['why'] == 'stopped_by_user' &&
-      revocation.dig('grant', 'by') == task_n
-    # O-52: opening the stopped N says so and names its start entry instead of a blank terminal.
+    until_true('the N was not stopped') { registry.dig('agent_configs', ni, 'stopped') }
     screen = screen('nmk:0.0')
     row = screen.lines.index { |line| line.include?('Swipe >_') }
     x = screen.lines[row].index('Swipe >_') + 'Swipe '.length + 1
     tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
     shown('Agent is stopped. Right-click → Start agent')
-    abort 'the stopped N was started by opening it' if registry.dig('agent_configs', swipe, 'stopped') != true
-    puts 'PASS O-52: the terminal of a stopped N reads "Agent is stopped. Right-click → Start agent"'
-    # Close the pane first: node_menu clicks the first visible "Start agent", which would be the hint.
+    abort 'the stopped N was started by opening it' if registry.dig('agent_configs', ni, 'stopped') != true
+    puts 'PASS O-52: a step row of a stopped N reads "Agent is stopped. Right-click → Start agent"'
     tmux('send-keys', '-t', 'nmk:0.0', 'F7')
     until_true('the stopped pane did not close') { !screen('nmk:0.0').include?('Right-click → Start agent') }
     node_menu('Swipe', 'Start agent')
-    withdrawn = received(swipe, '[开工已撤回]')
-    abort "the withdrawal note #{withdrawn}" unless withdrawn.include?('用户停止了本 step 的 N') && !withdrawn.include?('和用户确认')
-    sleep 1
-    abort "the withdrawal note came twice: #{digests(swipe)}" unless count(swipe, '[开工已撤回]') == 1
-    puts 'PASS O-51: a withdrawn start reaches the resumed N once ([开工已撤回] + reason), with nothing to confirm'
-    # The Quick actions grid truncates long captions to its column width.
-    node_menu('navigation', 'Schedule all unfinished')
-    until_true('Task menu resumed Swipe and sent again') { count(swipe, request) == 2 }
-    abort "menu permission source #{grants.call}" unless grants.call.dig(swipe, 'by') == 'user'
-    abort "a new permission kept the withdrawal #{registry['submit_revocations']}" if registry.dig('submit_revocations', swipe)
-    abort 'duplicate start of Mouse' unless count(mouse, request) == 1
-    abort 'Touch was asked again after its submit' unless count(touch, request) == 1
-    # O-62 (orbit 00:50:20–00:52:20, 3df242): Start scheduling starts the N with its permission in
-    # the first digest; the user stops it before that digest went out (here: still in its
-    # connect turn), then starts it again. That digest carries the withdrawal only, not the
-    # withdrawn permission ahead of it.
-    node_menu('Swipe', 'Stop agent')
-    until_true('Swipe not stopped again') { registry.dig('agent_configs', swipe, 'stopped') && !grants.call.key?(swipe) }
-    sessions = File.readlines(prefix(swipe) + '.sessions').size
-    connect = File.join(@log, 'connect-turn-gggggg')
-    File.write(connect, '30')
-    node_menu('Swipe', 'Start scheduling')
-    until_true('Swipe did not start in a connect turn') { File.readlines(prefix(swipe) + '.sessions').size > sessions }
-    until_true('Start scheduling did not grant') { grants.call.key?(swipe) }
-    revoked_rows = -> { journal.count { |row| row['ev'] == 'submit_grant_revoked' && row['step'] == swipe } }
-    before = revoked_rows.call
-    node_menu('Swipe', 'Stop agent')
-    until_true('the undelivered permission was not withdrawn') { revoked_rows.call > before }
-    File.delete(connect)
-    abort "the permission went out before the Stop: #{digests(swipe).last}" unless count(swipe, request) == 2
-    node_menu('Swipe', 'Start agent')
-    until_true('the withdrawal did not reach the restarted N') { count(swipe, '[开工已撤回]') == 2 }
-    sleep 1.5
-    abort "the withdrawn permission came with its withdrawal: #{digests(swipe).last}" unless count(swipe, request) == 2
-    puts 'PASS O-62: a start withdrawn before its N saw it is dropped; the restarted N gets only [开工已撤回]'
-    # The user's own grants (tree menu) report to nobody; the task N's results came once each.
-    abort "task N results #{digests(task_n).grep(/\[(已|未)提交\]/)}" unless count(task_n, '[已提交] Touch（') == 1 && count(task_n, '[未提交] Swipe（') == 1
-    puts 'PASS results: the task N got [已提交] Touch（…）已提交为 c… and [未提交] Swipe（…）once each; the user-granted withdrawals told it nothing'
-    node_menu('Shipped', 'Start agent')
-    identity(shipped)
-    node_menu('navigation', 'Stop completed Step agen')
-    until_true('only completed Step stopped') { registry.dig('agent_configs', shipped, 'stopped') }
-    # Keyboard was already developing (c1): the scheduling menus had nothing to send it. Its
-    # pending delivery may make gsdv start it to prepare, never with a submit request.
-    abort 'sent a submit request to a Step N with nothing to send' if count(keyboard, request) > 0
-    keyboard_starts = journal.select { |row| row['ev'] == 'start' && row['agent'] == keyboard }.size
-    keyboard_prepares = journal.count { |row| row['ev'] == 'prepare' && row['agent'] == keyboard && row['state'] == 'started' }
-    abort "Keyboard started other than to prepare: #{keyboard_starts} starts, #{keyboard_prepares} prepares" unless keyboard_starts == keyboard_prepares
-    [task_n, touch, swipe, mouse].each { |id| cli(identity(id), 'show') }
-    node_menu('Mouse', 'Start scheduling')
-    until_true('explicit Step request delivered for an open change') { count(mouse, request) == 2 }
-    puts 'PASS Step context submit, Task chat and context start, completed-only stop'
-    puts 'PASS O-46: start-steps records start requests that survive a following digest; a submit uses one up; the user Stop revokes it; every submit and start-steps takes effect at once'
+    until_true('the N did not start again') { registry.dig('agent_configs', ni, 'stopped') != true }
+    abort 'a per-step N was started' if [touch, swipe, shipped, keyboard, mouse].any? { |id| File.exist?(prefix(id) + '.json') }
+    puts 'PASS step starts: Start scheduling and Schedule all unfinished ask the intent\'s N once ([开工]), skipping open and shipped steps; its submits take effect at once; start-steps is removed'
     tmux('kill-session', '-t', 'nmk')
     return
   end
 
-  # Start the non-descendants first (they move the selection), then the desktop chain.
-  # The compact tree shows the repository as [ ▤ ] and the current project in the header;
-  # other projects are in its ▾ picker.
-  node_menu('[ ▤ ]', 'Start agent')
-  identity(repo_n)
-  # The workspace N's row sits above the repository row.
-  header, row = until_true('project picker') do
-    screen('nmk:0.0').lines.each_with_index.find { |l, _| l.include?('▤') && l.include?('▾') }
-  end
-  x = header.index('▾', header.index('▤') + 1) + 1
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-  node_menu('server', 'Start agent')
-  identity(server_n)
+  # The workspace row lists the intent's N; a step row's Start agent starts it.
+  until_true('the workspace row lacks N · e2e') { screen('nmk:0.0').lines.any? { |line| line.include?('◆') && line.include?('N · e2e') } }
   tmux('send-keys', '-t', 'nmk:0.0', 'Home')
   %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
   shown('Keyboard')
   node_menu('Keyboard', 'Start agent')
-  kb = identity(keyboard)
-  digest = received(keyboard, 'delivery c1 round 1')
-  hold_n = prefix(keyboard) + '.hold-before-ready'
-  File.write(hold_n, '')
-  begin
-    long_turn(keyboard, 0.1)
-    # An animated title colors each character, so its raw row no longer holds the label
-    # as one run; the idle sibling Mouse stays plain.
-    until_true('Step N animates its own title, Task and Project in the tree') do
-      raw = screen('nmk:0.0', '-e').lines
-      plain = raw.map { |r| r.gsub(/\e\[[0-9;:]*m/, '') }
-      %w[desktop navigation Keyboard].all? do |label|
-        at = plain.index { |r| r.include?(label) }
-        at && !raw[at].include?(label)
-      end && raw.any? { |r| r.include?('Mouse') }
-    end
-  ensure
-    FileUtils.rm_f(hold_n)
-  end
-  until_true('Step N titles return to their normal color') do
-    raw = screen('nmk:0.0', '-e').lines
-    plain = raw.map { |r| r.gsub(/\e\[[0-9;:]*m/, '') }
-    %w[desktop navigation Keyboard].all? { |label| (at = plain.index { |r| r.include?(label) }) && raw[at].include?(label) }
-  end
-  abort "step N lacks its open question: #{digest}" unless digest.include?('decision d1') && digest.include?('Which shortcut opens search?')
-  node_menu('navigation', 'Start agent')
-  tn = identity(task_n)
-  node_menu('desktop', 'Start agent')
-  pn = identity(project_n)
-  view = cli(pn, 'show')
-  abort "project N still lists c1: #{view['changes'].keys}" unless view['changes'].keys.sort == %w[c2 c3]
-  abort "project N still has d1: #{view['pending_decisions']}" unless view['pending_decisions'].empty?
-  abort "nodes lack kinds: #{view['nodes']}" unless view['nodes'].map { |n| n['kind'] }.sort == %w[project step step task]
-  abort "a ### heading became a node: #{view['nodes']}" if view['nodes'].any? { |n| n['id'] == nested }
+  n = identity(ni)
+  digest = received(ni, 'delivery c1 round 1')
+  abort "the N lacks the old step N's open question: #{digest}" unless digest.include?('decision d1') && digest.include?('Which shortcut opens search?')
+  moved = journal.select { |row| row['ev'] == 'n_rehome' && row['by'] == 'upgrade' && row['to'] == ni }.map { |row| row['id'] }
+  abort "n_rehome rows #{moved}" unless (%w[c1 c3 d1] - moved).empty? && !moved.include?('c2')
+  view = cli(n, 'show')
+  abort "the N's changes #{view['changes'].keys}" unless view['changes'].keys.sort == %w[c1 c3]
+  abort "the N lacks d1: #{view['pending_decisions']}" unless view['pending_decisions'].key?('d1')
+  abort "a ### heading became a node: #{view['nodes']}" if view['nodes'].any? { |node| node['id'] == nested }
+  abort "nodes #{view['nodes'].map { |node| node['kind'] }}" unless view['nodes'].map { |node| node['kind'] }.sort == %w[project project repo step step step task task]
   abort "the ignored c9 changed: #{registry.dig('changes', 'c9')}" unless registry.dig('changes', 'c9', 'source_n') == nested
-  puts 'PASS round 7: a step N that was not running gets its open change and question on opening'
+  abort "c1 lost its node: #{registry.dig('changes', 'c1')}" unless registry.dig('changes', 'c1', 'node') == keyboard
+  puts 'PASS round 7: the old step N\'s open change and question are the intent\'s N\'s (n_rehome), read on opening'
 
-  # Development comes only from a step's N, for its own step; the delivery returns there.
-  rejected(tn, '开发变更由 step 的 N 提交', 'submit', 'development', 'Task-wide work')
-  rejected(pn, '开发变更由 step 的 N 提交', 'submit', 'development', 'Project-wide work')
-  rejected(pn, '--node', 'submit', 'development', 'For the step', '--node', keyboard)
-  rejected(pn, '--node', 'submit', 'smoke', 'For the step', '--node', keyboard)
+  # Development is only for a step; the delivery returns to the step's N.
+  rejected(n, '开发变更只为 step 提交', 'submit', 'development', task_n, 'Task-wide work')
+  rejected(n, '开发变更只为 step 提交', 'submit', 'development', project_n, 'Project-wide work')
+  rejected(n, 'NODE TEXT', 'submit', 'development', 'For the step', '--node', keyboard)
+  rejected(n, 'NODE TEXT', 'submit', 'smoke', 'Walk it without a node')
   # The N's submit takes effect at once, whoever opened the turn.
-  submitted = cli(kb, 'submit', 'development', 'Keyboard shortcuts')
+  submitted = cli(n, 'submit', 'development', 'aaaaaa', 'Keyboard shortcuts')
   change = submitted.fetch('change_id')
-  abort "development source #{submitted}" unless submitted['source_n'] == keyboard
+  abort "development source #{submitted}" unless submitted['source_n'] == ni
   m1 = identity('m1')
-  first = received('m1', "submit #{change} development plan 0 from #{keyboard}")
+  first = received('m1', "submit #{change} development plan 0 from #{ni}")
   abort "submit digest does not say gsdv picks the K: #{first}" unless first.include?('gsdv picks the K') &&
                                                                        !first.include?('K 画像')
   # Round 9: gsdv picks the K; M cannot name one, and a stale plan leaves no K behind.
@@ -720,9 +609,9 @@ def round7(tmp, binary)
     FileUtils.rm_f(hold)
   end
   # Every case passed: gsdv accepts the delivery itself; the step N reads one line, no verdict.
-  auto_accepted(change, keyboard)
+  auto_accepted(change, ni)
   until_true('a --cmd checkout outlived its run') { run_dirs.call.empty? }
-  abort 'the step N was asked to judge the delivery' if digests(keyboard).any? { |d| d.include?("delivery #{change} round 1") }
+  abort 'the N was asked to judge the delivery' if digests(ni).any? { |d| d.include?("delivery #{change} round 1") }
   verified = registry.dig('changes', change, 'deliveries', worker, 'verified') || {}
   abort "delivery proofs #{verified}" unless verified['cases'] == {'k3f9' => {'cmd' => keyboard_cases[3]}, 'b7q0' => {'cmd' => 'true'}} &&
                                             verified['tree'].to_s.match?(/\A\h{40}\z/)
@@ -730,7 +619,7 @@ def round7(tmp, binary)
     registry.dig('changes', change, 'blocks')&.find { |block| block['action'] == 'land' }
   end
   abort "land hold reason #{land_hold}" unless land_hold['reason'].include?('keys.txt')
-  received(keyboard, "#{change} 合入被挡：")
+  received(ni, "#{change} 合入被挡：")
   abort "the user's keys.txt was overwritten" unless File.read(File.join(@workspace, 'keys.txt')) == "user keys\n"
   # Three failed gates and the passed one: each kept its case logs; only the pass saw keys.txt.
   verdicts = journal.select { |row| row['ev'] == 'verify' && row['change'] == change && row.key?('verdict') }
@@ -738,96 +627,55 @@ def round7(tmp, binary)
                                           verdicts.first(3).all? { |row| row['case'] == 'k3f9' }
   logs = Dir.glob(File.join(nmk_dir, 'evidence', change, '*', 'k3f9.log')).map { |file| File.read(file) }
   abort "k3f9 logs #{logs}" unless logs.size == 4 && logs.count("keys present\n") == 1
-  abort 'the delivery reached the project N' if digests(project_n).any? { |d| d.include?("delivery #{change}") }
-  user_submit_turn('navigation', task_n)
-  smoke = cli(tn, 'submit', 'smoke', 'Walk the navigation flow')
-  abort "task smoke #{smoke}" unless smoke['source_n'] == task_n
+  user_submit_turn('navigation', ni)
+  smoke = cli(n, 'submit', 'smoke', task_n, 'Walk the navigation flow')
+  abort "task smoke #{smoke}" unless smoke['source_n'] == ni
   # Smoke is still dispatched by gsdv itself, without an M turn or a portrait.
   abort "smoke was not dispatched directly: #{smoke}" unless smoke['worker_id']
   abort 'smoke reached M' if digests('m1').any? { |d| d.include?("submit #{smoke['change_id']}") }
-  until_true('task smoke not saved') { registry.dig('changes', smoke.fetch('change_id'), 'source_n') == task_n }
-  puts 'PASS round 7: development only from a step N, accepted for it by gsdv; its held landing is in its inbox; --node is refused'
+  until_true('task smoke not saved') { registry.dig('changes', smoke.fetch('change_id'), 'target') == task_n || registry.dig('changes', smoke.fetch('change_id'), 'node') == task_n }
+  puts 'PASS round 7: development only for a step, accepted for its N by gsdv; its held landing is in its inbox; --node is refused'
 
   # Round 8: while working on the keyboard change, M finds a defect in the mouse step. It
-  # reports it to the mouse step's N (not running yet) instead of fixing it inside the change.
+  # reports it to the mouse step's N (the intent's N) instead of fixing it inside the change.
   rows = journal.size
   defect = 'Wheel scrolls twice per notch; repro: scroll the list once; impact: keyboard e2e flakes'
-  rejected(kb, 'only a manager may report', 'report', change, 'bbbbbb', defect)
+  rejected(n, 'only a manager may report', 'report', change, 'bbbbbb', defect)
   rejected(m1, 'is the step of', 'report', change, 'aaaaaa', defect)
   rejected(m1, 'no node p001', 'report', change, 'p001', defect)
-  # A task N is a valid report target now (a companion change for its N to turn into a step).
   reported = cli(m1, 'report', change, 'bbbbbb', defect)
   report_id = reported.fetch('decision_id')
-  abort "report #{reported}" unless reported['source_n'] == mouse && reported['running'] == false
+  abort "report #{reported}" unless reported['source_n'] == ni
   again = cli(m1, 'report', change, mouse, defect)
   abort "repeated report #{again}" unless again['duplicate'] && again['decision_id'] == report_id
   saved = until_true('report not saved') { registry.dig('decisions', report_id) }
-  abort "saved report #{saved}" unless saved['kind'] == 'report' && saved['source_n'] == mouse &&
-                                        saved['change_id'] == change && saved['manager'] == 'm1' && saved['answer'].nil?
+  abort "saved report #{saved}" unless saved['kind'] == 'report' && saved['source_n'] == ni &&
+                                        saved['change_id'] == change && saved['manager'] == 'm1' && saved['answer'].nil? &&
+                                        saved['question'].start_with?('关于 ') && saved['question'].include?('Mouse')
   abort "the change took on the fix: #{registry.dig('changes', change, 'workers')}" unless registry.dig('changes', change, 'workers') == [worker]
   row = until_true('report not journaled') { journal.drop(rows).find { |r| r['ev'] == 'report' } }
-  abort "report row #{row}" unless row['agent'] == 'm1' && row['node'] == mouse && row['decision'] == report_id && row['change'] == change
-  sleep 1
-  abort 'the report reached the keyboard N' if digests(keyboard).any? { |d| d.include?("report #{report_id}") }
-  puts 'PASS round 8: M reports a defect to another step N by step ID; duplicates and wrong targets are refused'
+  abort "report row #{row}" unless row['agent'] == 'm1' && row['decision'] == report_id && row['node'] == mouse && row['n'] == ni && row['change'] == change
+  puts 'PASS round 8: M reports a defect in another step to its intent\'s N by step ID; duplicates and wrong targets are refused'
+  rejected(n, 'removed', 'notify', 'Project root: shortcuts move to the settings page')
+  puts 'PASS round 7: notify is removed'
 
-  # The mouse N was not running: the report started it to prepare. The user stops it, so it is
-  # not running for the notify below.
-  until_true('the report did not prepare the mouse N') do
-    journal.any? { |r| r['ev'] == 'prepare' && r['agent'] == mouse && r['state'] == 'started' }
-  end
-  prepared_token = identity(mouse).fetch('GSDV_NMK_TOKEN')
-  node_menu('Mouse', 'Stop agent')
-  until_true('mouse N not stopped') { registry.dig('agent_configs', mouse, 'stopped') }
-  # notify reaches the running descendants only (task N, keyboard N), not the stopped mouse
-  # N nor the running repo and server Ns; a step N cannot notify.
-  rows = journal.size
-  note = 'Project root: shortcuts move to the settings page'
-  reply = cli(pn, 'notify', note)
-  abort "notified #{reply}" unless reply['notified'].sort == [keyboard, task_n].sort
-  [task_n, keyboard].each { |id| received(id, "[文档变更 from #{project_n}] #{note}") }
-  sleep 1.5
-  [repo_n, server_n, project_n].each do |id|
-    abort "#{id} heard the notify" if digests(id).any? { |d| d.include?('文档变更') }
-  end
-  row = until_true('notify not journaled') { journal.drop(rows).find { |r| r['ev'] == 'notify' } }
-  abort "notify row #{row}" unless row['agent'] == project_n && row['not_running'] == [mouse]
-  rejected(kb, 'notify is for repo, project and task Ns', 'notify', 'Step text')
-  node_menu('Mouse', 'Start agent')
-  mn = until_true('mouse N did not start again') { identity(mouse).then { |id| id if id['GSDV_NMK_TOKEN'] != prepared_token } }
-  sleep 2
-  abort 'the stopped N got the notify later' if digests(mouse).any? { |d| d.include?('文档变更') }
-  puts 'PASS round 7: notify reaches running descendants only; a step N cannot notify'
-
-  # Round 8: the mouse N gets the report once on opening, decides on a fix of its own and
-  # answers; the answer returns to M, and the fix is the mouse step's change.
-  first = received(mouse, "report #{report_id} from m1")
+  # Round 8: the N gets the report once, decides on a fix and answers; the answer returns to M,
+  # and the fix is the mouse step's change.
+  first = received(ni, "report #{report_id} from m1")
   abort "report digest #{first}" unless first.include?(defect) && first.include?("while working on #{change}") &&
                                          first.include?("#{change} will not carry the fix")
-  abort "pending report #{cli(mn, 'show')['pending_decisions']}" unless cli(mn, 'show').dig('pending_decisions', report_id, 'kind') == 'report'
-  fix = cli(mn, 'submit', 'development', 'Fix the double wheel scroll').fetch('change_id')
-  fixes = [fix] + 6.times.map { |i| cli(mn, 'submit', 'development', "Mouse fix #{i + 2}").fetch('change_id') }
-  answered = cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
+  abort "pending report #{cli(n, 'show')['pending_decisions']}" unless cli(n, 'show').dig('pending_decisions', report_id, 'kind') == 'report'
+  fix = cli(n, 'submit', 'development', 'bbbbbb', 'Fix the double wheel scroll').fetch('change_id')
+  fixes = [fix] + 6.times.map { |i| cli(n, 'submit', 'development', 'bbbbbb', "Mouse fix #{i + 2}").fetch('change_id') }
+  answered = cli(n, 'answer', report_id, "Fix submitted as #{fix}")
   abort "the answer did not take effect: #{answered}" unless answered['answered']
   until_true('the answer was not saved') { registry.dig('decisions', report_id, 'answer') == "Fix submitted as #{fix}" }
-  answer = received('m1', "answer #{report_id} about #{change} from #{mouse}")
-  abort "answer to M #{answer}" unless answer.include?("Report: #{defect}") && answer.include?("Fix submitted as #{fix}")
-  abort "fix source #{registry.dig('changes', fix)}" unless registry.dig('changes', fix, 'source_n') == mouse
+  answer = received('m1', "answer #{report_id} about #{change} from #{ni}")
+  abort "answer to M #{answer}" unless answer.include?(defect) && answer.include?("Fix submitted as #{fix}")
+  abort "fix #{registry.dig('changes', fix)}" unless registry.dig('changes', fix, 'source_n') == ni && registry.dig('changes', fix, 'node') == mouse
   sleep 1
-  abort 'the report was delivered twice' unless count(mouse, "report #{report_id}") == 1
-  puts 'PASS round 8: the step N gets the report once, submits its own fix and the answer reaches M'
-
-  # O-56 (orbit round 7, 00:48:12: the project N's notify about one step's interface table woke
-  # the unrelated, running tags task N): `--to` names the affected node; it and the Ns on the
-  # way down (the task) hear it, the running keyboard N does not.
-  narrow = 'Project root: the wheel moves three lines per notch'
-  reply = cli(pn, 'notify', narrow, '--to', 'bbbbbb')
-  abort "narrowed notify #{reply}" unless reply['notified'].sort == [mouse, task_n].sort
-  [task_n, mouse].each { |id| received(id, "[文档变更 from #{project_n}] #{narrow}") }
-  sleep 1.5
-  abort 'the keyboard N heard a notify meant for the mouse step' if digests(keyboard).any? { |d| d.include?(narrow) }
-  rejected(pn, 'neither below you', 'notify', narrow, '--to', server_n)
-  puts 'PASS O-56: notify --to reaches the named step and the task above it, not the other running step N'
+  abort 'the report was delivered twice' unless count(ni, "report #{report_id}") == 1
+  puts 'PASS round 8: the N gets the report once, submits the mouse step\'s fix and the answer reaches M'
 
   # Round 9: gsdv picks the K. Seven mouse fixes go to seven Ks (k1, free after its keyboard
   # change was accepted, then new ones), none queued behind another's work; a follow-up submit
@@ -839,7 +687,7 @@ def round7(tmp, binary)
   fix_replies = fixes.map { |id| cli(m1, 'dispatch', id, "Implement #{id}", '--plan', '0') }
   fix_workers = fix_replies.map { |reply| reply['worker_id'] }
   abort "fix Ks #{fix_replies}" unless fix_workers.uniq.size == fixes.size && fix_replies.none? { |r| r['queued_behind'] }
-  followup = cli(kb, 'submit', 'development', 'Keyboard follow-up').fetch('change_id')
+  followup = cli(n, 'submit', 'development', 'aaaaaa', 'Keyboard follow-up').fetch('change_id')
   digest = received('m1', "submit #{followup} development plan 0")
   abort "follow-up submit: #{digest}" unless digest.include?('gsdv picks the K') && !digest.include?('K 画像')
   rejected(m1, 'gsdv nmk show [CHANGE]', 'show', '--workers', followup)
@@ -857,14 +705,14 @@ def round7(tmp, binary)
   git(@workspace, 'commit', '-m', 'Advance trunk after gate')
   File.write(File.join(@workspace, "notes.txt"), "staged user notes\n")
   git(@workspace, 'add', '--', 'notes.txt')
-  # The user's keys.txt is gone; the step N continues the held landing. The trunk moved in code
+  # The user's keys.txt is gone; the N continues the held landing. The trunk moved in code
   # meanwhile, so the landing re-runs the --cmd cases (purpose land) on the new candidate; its
   # k3f9 command waits on the hold, so the Step column shows the recheck.
   File.delete(File.join(@workspace, 'keys.txt'))
   before = git(@workspace, 'rev-parse', 'HEAD').strip
   File.write(hold, '')
   advances = journal.count { |row| row['ev'] == 'trunk_advance' && row['change'] == change }
-  cli(kb, 'continue', change)
+  cli(n, 'continue', change)
   begin
     # Show the Step column in the running terminal while the landing run is in flight.
     tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
@@ -903,17 +751,16 @@ def round7(tmp, binary)
   File.write(old_fragment, 'Shortcut opens case')
   # A plain `## ` heading is step text now; a step heading is a node boundary and stays refused.
   File.write(new_fragment, "Shortcut opens case\n## [ ]eeeeee Background")
-  rejected(kb, 'node boundary', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
+  rejected(n, 'node boundary', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
   File.write(new_fragment, "Shortcut opens case (see #{change}.)")
-  rejected(kb, 'ledger ID', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
+  rejected(n, 'ledger ID', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
   File.write(new_fragment, 'Shortcut and menu open case')
-  rejected(mn, 'outside your requirement scope', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
-  edited = cli(kb, 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
+  edited = cli(n, 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
   abort "spec edit did not uncheck an affected case: #{edited}" unless edited['unticked'] &&
     File.read(doc).include?('## [ ]aaaaaa Keyboard') && File.read(doc).include?('Shortcut and menu open case {#k3f9}')
   former = '#### Shortcut and menu open case {#k3f9}'
   latest = '#### Direct unapproved case {#k3f9}'
-  edit = prefix(keyboard) + '.audit-edit'
+  edit = prefix(ni) + '.audit-edit'
   # N's documents live in its repository's spec checkout (G1=a); the audit looks there.
   spec_doc = until_true('spec checkout of the task missing') do
     Dir.glob(File.join(nmk_dir, 'spec', '*', 'gsdv-spec', 'ps', 'p001.desktop', 't001.task-navigation.md')).first
@@ -922,19 +769,19 @@ def round7(tmp, binary)
   rows = journal.size
   publish_trigger(edit, {path: spec_doc, old: former, new: latest}.to_json)
   until_true('an attributed direct spec edit was not restored') do
-    journal.drop(rows).any? { |row| row['ev'] == 'audit' && row['agent'] == keyboard && row['restored']&.any? }
+    journal.drop(rows).any? { |row| row['ev'] == 'audit' && row['agent'] == ni && row['restored']&.any? }
   end
   abort 'the required text was not restored' unless File.read(spec_doc).include?(former)
   rows = journal.size
   File.write(edit, {path: spec_doc, old: former, new: latest, external: "\nUser changed the same document\n"}.to_json)
   until_true('an ambiguous edit was not reported') do
-    journal.drop(rows).any? { |row| row['ev'] == 'audit' && row['agent'] == keyboard && row['observed']&.any? }
+    journal.drop(rows).any? { |row| row['ev'] == 'audit' && row['agent'] == ni && row['observed']&.any? }
   end
   abort 'the user edit was reverted' unless File.read(spec_doc).include?('User changed the same document')
   File.write(spec_doc, git(@workspace, 'show', 'HEAD:gsdv-spec/ps/p001.desktop/t001.task-navigation.md'))
   puts 'PASS git-native dispatch, commit-required delivery, squash and staged edit preservation'
 
-  # No migration: an old-style `--node` change added to the store stays with its N.
+  # An old-style `--node` change of a per-node N added to the store is the intent N's once loaded.
   tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, 'exec sleep 600')
   sleep 1.5
   data = JSON.parse(File.read(@store))
@@ -948,13 +795,14 @@ def round7(tmp, binary)
   File.write(@store, JSON.generate(data))
   tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, "exec #{command}")
   shown('[Ctrl+Q]')
-  # The restarted gsdv projected the workflow (c90 is the project N's inbox, not a user question).
+  # The restarted gsdv projected the workflow (c90 is the N's inbox, not a user question).
   until_true('restarted gsdv did not load the workflow') { screen('nmk:0.0').include?('desktop') }
-  sleep 1
-  abort "an old --node change moved: #{registry.dig('changes', 'c90')}" unless registry.dig('changes', 'c90', 'source_n') == project_n
+  until_true("the old --node change did not move: #{registry.dig('changes', 'c90')}") do
+    registry.dig('changes', 'c90', 'source_n') == ni && registry.dig('changes', 'c90', 'node') == mouse
+  end
   until_true('expired evidence was not pruned') { !File.exist?(expired_dir) }
   abort 'evidence for an open change was pruned' unless File.exist?(live_dir)
-  puts 'PASS round 7: an old --node change stays with its N; expired evidence is pruned'
+  puts 'PASS round 7: an old --node change is the intent N\'s, its node kept; expired evidence is pruned'
   tmux('kill-session', '-t', 'nmk')
 end
 
@@ -1088,7 +936,7 @@ def round_blocks(tmp, binary)
   landed = ->(id) { registry.dig('changes', id, 'landed_at') }
 
   # The step N of a held change continues it at once (gsdv started it to work its inbox),
-  # e.g. continue_held.("#{second}-eeeeee", 'c5').
+  # e.g. continue_held.("n-i-e2e", 'c5').
   continue_held = ->(n, change) { cli(identity(n), 'continue', change) }
   verify_rows = ->(id) { journal.select { |row| row['ev'] == 'verify' && row['change'] == id } }
 
@@ -1172,19 +1020,28 @@ def round_blocks(tmp, binary)
   abort "the returned c1 is shown as held:\n#{frame}" if frame.include?('Alpha · Held:')
   puts 'PASS round blocks: steps and task show the block items; the rail and the user list do not; Progress names them'
 
-  # gsdv started the Ns of the held changes to work their inbox (each read its hold); an agent
-  # turn is one of the moments the shared checkout is looked at, so wait until they and k1
-  # (which got c1 back) are idle.
-  held_ns = ["#{second}-eeeeee", "#{task}-hhhhhh"]
-  # A hold reaches its N as its label only ("c5 合入被挡：…", "c8 合入 等 c1 …").
-  held_ns.each do |id|
-    identity(id)
-    until_true("#{id} never read its hold; got #{digests(id).inspect}") { digests(id).any? { |d| d.match?(/^\d+\. c\d+ .*(被挡：|等 )/) } }
+  # gsdv started the N of the held changes (the intent's, n-i-e2e) to work its inbox (it read
+  # both holds); an agent turn is one of the moments the shared checkout is looked at, so wait
+  # until it and k1 (which got c1 back) are idle.
+  ni = 'n-i-e2e'
+  held_ns = [ni]
+  # A hold reaches its N as its label only ("c5 合入被挡：…", "c8 …").
+  identity(ni)
+  %w[c5 c8].each do |id|
+    until_true("#{ni} never read the hold on #{id}; got #{digests(ni).inspect}") do
+      digests(ni).any? { |d| d.match?(/^\d+\. #{id} .*(被挡|等 )/) }
+    end
   end
-  until_true('the agents did not go idle') do
+  # One N reads its items in as many digests as they came in batches: idle means nothing new
+  # reached it and no turn started for a while.
+  until_true('the agents did not go idle', 60) do
     last = {}
     journal.each { |r| last[r['agent']] = r['ev'] if %w[busy idle].include?(r['ev']) }
-    (held_ns + ['k1']).all? { |id| last[id] == 'idle' } && last.values.none?('busy')
+    next false unless (held_ns + ['k1']).all? { |id| last[id] == 'idle' } && last.values.none?('busy')
+    rows = journal.size
+    read = digests(ni).size
+    sleep 3
+    digests(ni).size == read && journal.drop(rows).none? { |r| r['ev'] == 'busy' }
   end
   sleep 1
   # Nothing polls the shared checkout: a user commit stays unseen without a trigger. The
@@ -1206,7 +1063,7 @@ def round_blocks(tmp, binary)
   git(@workspace, 'checkout', '--', 'e.txt')
   File.write(File.join(@workspace, 'e2.txt'), "another user edit\n")
   rows = journal.size
-  continue_held.("#{second}-eeeeee", 'c5')
+  continue_held.(ni, 'c5')
   until_true('the still-refused landing kept its old reason') do
     now = registry.dig('changes', 'c5', 'blocks')&.find { |b| b['action'] == 'land' }
     now && now['id'] == c5['id'] && now['reason'].include?('e2.txt') && now['reason'] != c5['reason'] &&
@@ -1216,14 +1073,13 @@ def round_blocks(tmp, binary)
   until_true('the deferred check-off did not go in') { !registry.dig('changes', 'c6', 'tick_pending') }
   abort 'c6 was not checked off' unless git(@workspace, 'show', 'HEAD:gsdv-spec/ps/p001.desktop/t003.task-third.md').include?('## [x]ffffff Foxtrot')
 
-  # The Echo N continues c5 again. The user has meanwhile switched the repository directory to
+  # The N continues c5 again. The user has meanwhile switched the repository directory to
   # a branch of their own: the directory no longer holds main, so the landing only moves main
   # (one CAS) and leaves the directory as it is.
   git(@workspace, 'checkout', '--', 'e2.txt')
   git(@workspace, 'switch', '-q', '-c', 'user-topic')
-  echo = "#{second}-eeeeee"
   rows = journal.size
-  continue_held.(echo, 'c5')
+  continue_held.(ni, 'c5')
   until_true('the continue did not land c5') { landed.('c5') }
   abort 'c5 did not land on main' unless git(@workspace, 'show', 'main:e.txt') == "echo\n"
   abort 'c5 was not checked off on main' unless git(@workspace, 'show', 'main:gsdv-spec/ps/p001.desktop/t002.task-second.md').include?('## [x]eeeeee Echo')
@@ -1236,8 +1092,8 @@ def round_blocks(tmp, binary)
   abort 'c5 did not land' unless File.read(File.join(@workspace, 'e.txt')) == "echo\n"
   abort 'the continue was not journaled' unless journal.drop(rows).any? { |row| row['ev'] == 'continue' && row['change'] == 'c5' }
 
-  # M's hold on c8: the Hotel N's continue releases it (gsdv cannot tell what it waited for).
-  continue_held.("#{task}-hhhhhh", 'c8')
+  # M's hold on c8: the N's continue releases it (gsdv cannot tell what it waited for).
+  continue_held.(ni, 'c8')
   until_true('the hold on c8 was not released') { registry.dig('changes', 'c8', 'blocks').to_a.empty? }
   # The held K was not resumed at the start; it starts now and hears why.
   received('k3', 'The N released the hold on c8')
@@ -1274,7 +1130,8 @@ def round_yield(tmp, binary)
   git(@workspace, 'config', 'user.email', 'nmk@example.test')
   git(@workspace, 'add', '-A')
   git(@workspace, 'commit', '-q', '-m', 'base')
-  leaf = 'n-root-r001-p001-t001-aaaaaa'
+  # One N per intent: the step is n-i-e2e's.
+  ni = 'n-i-e2e'
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: false, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}, branches: {repos: {'' => 'main'}}}}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
@@ -1289,10 +1146,10 @@ def round_yield(tmp, binary)
   %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
   shown('Keyboard')
   node_menu('Keyboard', 'Start agent')
-  n = identity(leaf)
-  user_submit_turn('Keyboard', leaf)
-  fix = cli(n, 'submit', 'development', 'Shared fix').fetch('change_id')
-  works = (1..3).map { |i| cli(n, 'submit', 'development', "Feature #{i}").fetch('change_id') }
+  n = identity(ni)
+  user_submit_turn('Keyboard', ni)
+  fix = cli(n, 'submit', 'development', 'aaaaaa', 'Shared fix').fetch('change_id')
+  works = (1..3).map { |i| cli(n, 'submit', 'development', 'aaaaaa', "Feature #{i}").fetch('change_id') }
   m1 = identity('m1')
   @nmk_dir = until_true('journal folder missing') do
     Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
@@ -1358,7 +1215,7 @@ def round_yield(tmp, binary)
   rows = journal.size
   starts = journal.count { |row| row['ev'] == 'start' && row['agent'] == 'k1' }
   cli(k4, 'result', fix, 'Fix done', '--plan', '0', *cmd_cases('k3f9' => 'test -f fix.txt'))
-  auto_accepted(fix, leaf)
+  auto_accepted(fix, ni)
   received('k1', "released the hold on #{works[0]}", 60)
   note = received('k1', 'Your worktree was taken back while you waited on a hold')
   abort "release note lacks the branch: #{note}" unless note.include?(branch)
@@ -1379,14 +1236,15 @@ def round_yield(tmp, binary)
   tmux('kill-session', '-t', 'nmk')
 end
 
-# Round decisions (O-53 / O-54, orbit round 6 21:41–21:59): a separate gsdv. O-53 replays d24: the
-# step N `request`s its task N (d1); k1 and k2 `depend d1` instead of idling after a progress; a
-# quiet turn of a K that waits for d1 is not 「未交付」 and its card and the overview read 「等 d1」;
-# M's `block … 等 d2` registers a decision as well, and withdrawing d2 releases k3 with 「d2 已撤回」;
-# the task N answers d1 and the user types done: in that same step k1 and k2 are released with
-# the answer and m1 is told. O-54: each plan's first dispatch records the spec commit; the step N
-# edits the step while k1 works on plan 0 and is told the edit does not reach K; k1's show still
-# gives the plan 0 snapshot (without the new text); the amend's plan 1 carries the new commit.
+# Round decisions (O-53 / O-54, orbit round 6 21:41–21:59): a separate gsdv, one intent (e2e) and
+# its N n-i-e2e. O-53 replays d24: the intent's N asks the user (d1); k1 and k2 `depend d1`
+# instead of idling after a progress; a quiet turn of a K that waits for d1 is not 「未交付」 and
+# its card and the overview read 「等 d1」; M's `block … 等 d2` registers a decision as well, and
+# withdrawing d2 releases k3 with 「d2 已撤回」; the N answers d1: in that same step k1 and k2 are
+# released with the answer and m1 is told. O-54: each plan's first dispatch records the spec
+# commit; the N edits the step while k1 works on plan 0 and is told the edit does not reach K;
+# k1's show still gives the plan 0 snapshot (without the new text); the amend's plan 1 carries the
+# new commit.
 # Example: round_decisions(tmp, binary).
 def round_decisions(tmp, binary)
   root = File.join(tmp, 'decisions')
@@ -1413,6 +1271,8 @@ def round_decisions(tmp, binary)
   git(@workspace, 'commit', '-q', '-m', 'base')
   leaf = 'n-root-r001-p001-t001-aaaaaa'
   task = 'n-root-r001-p001-t001'
+  # One N per intent: every document here is n-i-e2e's.
+  ni = 'n-i-e2e'
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: false, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}, branches: {repos: {'' => 'main'}}}}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
@@ -1427,15 +1287,16 @@ def round_decisions(tmp, binary)
   %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
   shown('Keyboard')
   node_menu('Keyboard', 'Start agent')
-  n = identity(leaf)
-  user_submit_turn('Keyboard', leaf)
-  works = %w[A B C].map { |name| cli(n, 'submit', 'development', "统计 #{name}").fetch('change_id') }
+  n = identity(ni)
+  user_submit_turn('Keyboard', ni)
+  works = %w[A B C].map { |name| cli(n, 'submit', 'development', 'aaaaaa', "统计 #{name}").fetch('change_id') }
   m1 = identity('m1')
   @nmk_dir = until_true('journal folder missing') do
     Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
   end
-  # 21:41:15 ogbyv0 `request d24`: the step N asks its task N to fix the day boundary's time zone.
-  d1 = cli(n, 'request', task, '日界时区写进契约：按哪个时区归日？').fetch('decision_id')
+  # 21:41:15 d24: the day boundary's time zone is the user's to decide; the N asks.
+  d1 = cli(n, 'ask-user', '日界按哪个时区归日？', '--option', 'Asia/Shanghai', '--option', 'UTC',
+           '--recommend', 'Asia/Shanghai').fetch('decision_id')
   plan0 = git(@workspace, 'rev-parse', 'main').strip
   ks = works.map { |change| cli(m1, 'dispatch', change, "实现 #{change}；日界时区等 #{d1}", '--plan', '0').fetch('worker_id') }
   abort "dispatch did not create k1..k3: #{ks}" unless ks == %w[k1 k2 k3]
@@ -1462,13 +1323,12 @@ def round_decisions(tmp, binary)
     reason = registry.dig('changes', works[i], 'blocks').to_a.find { |block| block['waits_for'] }['reason']
     abort "#{k} hold reason #{reason.inspect}" unless reason == ''
   end
-  # O-61 (orbit 00:24:33): the step N is told where d1 is answered (the task N it was requested
-  # from) and that the hold goes on by itself, not to continue it.
-  hold_note = received(leaf, "#{works[0]} k1 等 #{d1} 答复")
-  abort "hold note #{hold_note}" unless hold_note.include?("等 #{d1}：由 ") && hold_note.include?('t001') &&
-                                       hold_note.include?('的 N 答复') && !hold_note.include?('continue') &&
+  # O-61 (orbit 00:24:33): the N is told where d1 is answered (by itself) and that the hold goes
+  # on by itself, not to continue it.
+  hold_note = received(ni, "#{works[0]} k1 等 #{d1} 答复")
+  abort "hold note #{hold_note}" unless hold_note.include?("等 #{d1}：由你答复") && !hold_note.include?('continue') &&
                                        hold_note.include?('goes on by itself')
-  puts "PASS O-61: the N of a change whose K waits for #{d1} is told the task N answers it and the hold goes on by itself"
+  puts "PASS O-61: the N of a change whose K waits for #{d1} is told it answers it and the hold goes on by itself"
   # A quiet turn of a K that waits for d1 is not 「未交付」 (O-42 applied to decisions).
   rows = journal.size
   File.delete(prefix('k1') + '.busy-done') if File.exist?(prefix('k1') + '.busy-done')
@@ -1494,7 +1354,7 @@ def round_decisions(tmp, binary)
   puts "PASS O-53: k1 and k2 depend on #{d1} (a decision, not a change); a quiet turn is not undelivered; cards and overview read 等 #{d1}"
 
   # M's block naming a decision registers it too; withdrawing it releases the K with the reason.
-  d2 = cli(n, 'request', task, '统计口径要不要含已归档的任务？').fetch('decision_id')
+  d2 = cli(n, 'ask-user', '统计口径要不要含已归档的任务？').fetch('decision_id')
   received('k3', "assignment #{works[2]} plan 0")
   blocked = cli(m1, 'block', works[2], '口径没定', '--worker', 'k3', '--wait', d2)
   abort "block reply #{blocked}" unless blocked['waits_for'] == [{'decision' => d2}]
@@ -1505,7 +1365,7 @@ def round_decisions(tmp, binary)
   abort 'k1 was released by the withdrawal of another decision' if count('k1', 'released the hold') > 0
   puts "PASS O-53: m1's block --wait #{d2} waits for the decision; withdrawing #{d2} releases k3 with 「#{d2} 已撤回」 and tells m1"
 
-  # Orbit round 7 addendum: the step N's amend of the third change takes effect at once and
+  # Orbit round 7 addendum: the N's amend of the third change takes effect at once and
   # leaves the holds that wait for d1 alone (their release is gsdv's, on d1's answer).
   rows = journal.size
   amended = cli(n, 'amend', works[2], '--invalidates', 'Keyboard flow case', '口径不含已归档的任务')
@@ -1517,59 +1377,50 @@ def round_decisions(tmp, binary)
     held = registry.dig('changes', change, 'blocks').to_a.any? { |block| block['waits_for'] == [{'decision' => d1}] }
     abort "#{change} lost its wait for #{d1} on done" unless held
   end
-  puts "PASS immediate: the step N's amend of #{works[2]} takes effect at once and leaves the holds that wait for #{d1} alone"
+  puts "PASS immediate: the N's amend of #{works[2]} takes effect at once and leaves the holds that wait for #{d1} alone"
 
-  # 21:55:46 wj47 `answer d24`: k1 and k2 go on with the answer at once.
-  node_menu('navigati', 'Start agent') # the task column truncates its title
-  tn = identity(task)
-  received(task, "request #{d1}")
-  # O-57 (orbit 00:22:45: the api step N asked d29/d30 again while d28 to the task above it was
-  # open; k3 then depended on d29): the step N's show lists what is already asked around it, its
-  # own request and the open decisions of the nodes above; a K's show CHANGE lists them too.
-  d3 = cli(tn, 'request', 'n-root-r001-p001', '统计口径要写进项目契约吗？').fetch('decision_id')
-  around = cli(n, 'show').fetch('decisions_in_flight')
-  abort "step N decisions_in_flight #{around}" unless around.dig(d1, 'scope') == 'own' && around.dig(d3, 'scope') == 'upper' &&
-                                                     around.dig(d3, 'to') == 'n-root-r001-p001'
+  # O-57 (orbit 00:22:45: the api step N asked d29/d30 again while d28 was open; k3 then
+  # depended on d29): the N's show lists its open d1; a K's show CHANGE lists it too.
+  pending = cli(n, 'show').fetch('pending_decisions')
+  abort "N pending_decisions #{pending}" unless pending.key?(d1)
   seen = cli(identity('k1'), 'show', works[0]).fetch('node_decisions')
-  abort "k1 node_decisions #{seen}" unless seen.dig(d1, 'scope') == 'own' && seen.dig(d3, 'scope') == 'upper'
-  cli(tn, 'withdraw', d3, '口径留在 task 里')
-  puts "PASS O-57: the step N and its K see #{d1} (own request) and #{d3} (the task N's request upward) before asking again"
-  # O-58 (orbit 00:28:49: bftc wrote the contract while k3 waited for d28): the task N edits its
-  # contract while k1 and k2 wait for d1. The note lists both changes: the edit does not interrupt
-  # their K, which reads it at its next dispatch; only a voided case needs the step N's amend.
+  abort "k1 node_decisions #{seen}" unless seen.dig(d1, 'to') == ni
+  puts "PASS O-57: the N and its K see #{d1} before asking again"
+  # O-58 (orbit 00:28:49: bftc wrote the contract while k3 waited for d28): the N edits the task
+  # while k1 and k2 wait for d1. The note lists both changes: the edit does not interrupt their K,
+  # which reads it at its next dispatch; only a voided case needs an amend.
   task_old = File.join(root, 'task-old.md')
   task_new = File.join(root, 'task-new.md')
   File.write(task_old, '导航任务。')
   File.write(task_new, '导航任务。日界按 Asia/Shanghai 的 00:00。')
-  edited = cli(tn, 'spec', 'edit', task, '--old-file', task_old, '--new-file', task_new)
+  edited = cli(n, 'spec', 'edit', task, '--old-file', task_old, '--new-file', task_new)
   works[0, 2].each_with_index do |change, i|
     line = edited['note'].to_s.lines.find { |l| l.start_with?("#{change}（") }
-    abort "task N's note for #{change}: #{edited}" unless line&.include?("正由 k#{i + 1} 开发") &&
-                                                        line.include?('K 会在下次派工读到') &&
-                                                        line.include?("告诉 #{change} 的 N") &&
-                                                        line.include?("amend #{change} --invalidates") &&
-                                                        !line.include?('要 K 按')
+    abort "the N's task note for #{change}: #{edited}" unless line&.include?("正由 k#{i + 1} 开发") &&
+                                                             line.include?('K 会在下次派工读到') &&
+                                                             line.include?("amend #{change} --invalidates") &&
+                                                             !line.include?('要 K 按')
   end
-  puts "PASS O-58: the task N's contract edit while k1 / k2 wait for #{d1} reaches them at their next dispatch; only a voided case needs the step N's amend"
+  puts "PASS O-58: the N's task edit while k1 / k2 wait for #{d1} reaches them at their next dispatch; only a voided case needs an amend"
+  # 21:55:46 wj47 `answer d24`: the user answered; k1 and k2 go on with the answer at once.
   rows = journal.size
-  answered = cli(tn, 'answer', d1, 'Asia/Shanghai：日界按 Asia/Shanghai 的 00:00')
+  answered = cli(n, 'answer', d1, 'Asia/Shanghai：日界按 Asia/Shanghai 的 00:00')
   abort "answer did not take effect: #{answered}" unless answered['answered']
   %w[k1 k2].each_with_index do |k, i|
     note = received(k, "released the hold on #{works[i]}")
     abort "#{k} release lacks the answer: #{note}" unless note.include?("#{d1} 已答复") && note.include?('Asia/Shanghai')
     received('m1', "released the hold on #{works[i]}")
   end
-  received(leaf, "answer #{d1}")
   released = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' && row['why'].to_s.include?(d1) }.map { |row| row['change'] }
   abort "auto_continue rows for #{d1}: #{released}" unless released.sort == works[0, 2].sort
   until_true('the cards still read 等 d1') { card_waits.call.zero? }
-  puts "PASS O-53: #{d1}'s answer releases k1 and k2 in the same step with 「Asia/Shanghai」, tells m1, and the requester gets the answer"
+  puts "PASS O-53: #{d1}'s answer releases k1 and k2 in the same step with 「Asia/Shanghai」 and tells m1"
   # O-58: the release records d1's answer on the plan each K was on; it is part of that plan's basis
   # (show's spec.decisions, the release note says so). The withdrawn d2 recorded nothing.
   works[0, 2].each_with_index do |change, i|
     answers = until_true("#{change} plan 0 answers") { registry.dig('changes', change, 'plan_answers', '0') }
     abort "#{change} plan answers #{answers}" unless answers.size == 1 && answers[0]['decision'] == d1 &&
-                                                    answers[0]['worker'] == "k#{i + 1}" && answers[0]['from'] == task &&
+                                                    answers[0]['worker'] == "k#{i + 1}" && answers[0]['from'] == ni &&
                                                     answers[0]['answer'].include?('Asia/Shanghai')
   end
   abort "withdrawn #{d2} recorded on #{works[2]}" if registry.dig('changes', works[2], 'plan_answers')
@@ -1578,7 +1429,7 @@ def round_decisions(tmp, binary)
   abort "k1 show spec.decisions #{basis}" unless basis.size == 1 && basis[0]['decision'] == d1 && basis[0]['plan'].zero?
   puts "PASS O-58: releasing k1 / k2 records #{d1}'s answer on plan 0 of #{works[0]} / #{works[1]}; k1's show lists it under spec.decisions"
 
-  # O-54 (21:50:01 24edf0 `spec edit` before the amend): the step N changes the step while k1
+  # O-54 (21:50:01 24edf0 `spec edit` before the amend): the N changes the step while k1
   # develops plan 0. The reply says k1 reads it at its next dispatch; k1's show keeps the plan 0
   # spec until then.
   old_frag = File.join(root, 'old.md')
@@ -1599,7 +1450,7 @@ def round_decisions(tmp, binary)
   abort "plan 0 snapshot read: #{read}" unless read.include?('按天统计完成数。') && !read.include?('daily_window_end')
   mine = cli(identity('k1'), 'show').dig('assignments', works[0], 'spec', 'commit')
   abort "k1's own show: #{mine}" unless mine == plan0
-  puts "PASS O-54: the step N's edit during development is told k1 reads it at its next dispatch; k1's show keeps the plan 0 snapshot without daily_window_end"
+  puts "PASS O-54: the N's edit during development is told k1 reads it at its next dispatch; k1's show keeps the plan 0 snapshot without daily_window_end"
 
   # The amend takes effect at once: plan 1 starts, and its first dispatch carries the new commit.
   amended = cli(n, 'amend', works[0], '--invalidates', 'Keyboard flow case', '加 daily_window_end：数组末项日期')
@@ -1635,8 +1486,8 @@ def round_decisions(tmp, binary)
   git(k2_tree, 'add', '--', 'stats-b.txt')
   git(k2_tree, 'commit', '-qm', 'Stats B')
   cli(k2, 'result', works[1], '按 d1 的日界统计', '--plan', '0', *cmd_cases('k3f9' => 'test -f stats-b.txt'))
-  auto_accepted(works[1], leaf)
-  abort "the N was asked to judge #{works[1]}" if digests(leaf).any? { |d| d.include?("delivery #{works[1]} round 1") }
+  auto_accepted(works[1], ni)
+  abort "the N was asked to judge #{works[1]}" if digests(ni).any? { |d| d.include?("delivery #{works[1]} round 1") }
   until_true("#{works[1]} did not land") { Open3.capture2('git', '-C', @workspace, 'show', 'main:stats-b.txt').first == "Asia/Shanghai\n" }
   reviewed = cli(n, 'show', works[1]).dig('spec', 'decisions').to_a
   abort "the N's show of #{works[1]}: #{reviewed}" unless reviewed.map { |d| d['decision'] } == [d1]
@@ -1716,6 +1567,8 @@ begin
   @built_at = Time.utc(2001, 2, 3, 4, 5, 6)
   @built.each_key { |name| File.utime(@built_at, @built_at, File.join(@workspace, name)) }
   leaf = 'n-root-r001-p001-t001-aaaaaa'
+  # One N per intent: the keyboard leaf's N is n-i-e2e (root.md `意图：e2e`).
+  ni = 'n-i-e2e'
   # Restart scenario: k1 holds open work from before the restart and both M and K have a
   # backlog of old gsdv messages plus one typed user prompt in their Codex queues.
   m1_thread = SecureRandom.uuid
@@ -1857,11 +1710,11 @@ begin
   %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
   shown('Keyboard')
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
-  n = identity(leaf)
+  n = identity(ni)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', 'Submit the changes')
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
   until_true('the source N did not receive user input') do
-    path = prefix(leaf) + '.stdin'
+    path = prefix(ni) + '.stdin'
     File.file?(path) && File.binread(path).include?("Submit the changes\r")
   end
 
@@ -1872,12 +1725,12 @@ begin
   long_turn('m1', 2)
   # Sent concurrently: two sequential CLI launches of a debug binary can exceed the 300 ms window.
   ask = Thread.new { cli(k1, 'ask', 'c1', 'Keep the legacy flag?', '--plan', '0') }
-  c2 = cli(n, 'submit', 'development', 'Feature A').fetch('change_id')
+  c2 = cli(n, 'submit', 'development', 'aaaaaa', 'Feature A').fetch('change_id')
   ask.value
   digest = received('m1', 'Feature A')
   abort "not one batched digest: #{digests('m1').drop(before)}" unless digests('m1').size == before + 1 &&
     digest.include?('· 2 events') && digest.include?('Keep the legacy flag?')
-  rejected(n, '--node', 'submit', 'smoke', 'x', '--node', 'n-root-r001-p001-t001')
+  rejected(n, 'NODE TEXT', 'submit', 'smoke', 'x', '--node', 'n-root-r001-p001-t001')
   puts 'PASS batch: K question and N submit arrive as one M digest'
 
   # 3. No in-turn polling: the 4th show in one turn is refused.
@@ -1952,17 +1805,17 @@ begin
   abort 'k1 resumed without the landed c0' unless File.read(File.join(k1_tree, 'legacy.txt')) == "legacy\n"
   quiet('m1') do
     cli(k1, 'result', 'c1', 'Legacy done', '--plan', '0', *build_check)
-    auto_accepted('c1', leaf)
+    auto_accepted('c1', ni)
   end
   until_true('legacy work was sent again') { registry.dig('changes', 'c1', 'merges', 'k1') == 'empty' }
-  abort 'the N was asked to judge c1' if digests(leaf).any? { |d| d.include?('delivery c1 round 1') }
+  abort 'the N was asked to judge c1' if digests(ni).any? { |d| d.include?('delivery c1 round 1') }
   # 7. Smoke goes to a free K that delivered on this leaf, without M. A smoke delivery has no
   # verified cases: M reviews it and it reaches the N, whose accept takes effect at once.
   c3 = nil
   smoker = nil
   peer = nil
   quiet('m1') do
-    c3 = cli(n, 'submit', 'smoke', 'Smoke the keyboard leaf').fetch('change_id')
+    c3 = cli(n, 'submit', 'smoke', 'aaaaaa', 'Smoke the keyboard leaf').fetch('change_id')
     smoker = until_true('smoke not routed') { registry.dig('changes', c3, 'workers')&.first }
     abort "smoke went to #{smoker}" unless %w[k1 k2].include?(smoker)
     received(smoker, 'Smoke the keyboard leaf')
@@ -1983,7 +1836,7 @@ begin
   cli(identity(smoker), 'result', c3, 'Smoke walked: the leaf works', '--plan', '0')
   received('m1', "result #{c3} plan 0")
   cli(m1, 'review', c3, 'Smoke walked: the leaf works', '--plan', '0')
-  received(leaf, "delivery #{c3} round 1")
+  received(ni, "delivery #{c3} round 1")
   abort "gsdv accepted a smoke delivery: #{journal.select { |r| r['ev'] == 'auto_accept' && r['change'] == c3 }}" if
     journal.any? { |r| r['ev'] == 'auto_accept' && r['change'] == c3 }
   accepted = act(n, 'accept', c3, 1)
@@ -2000,7 +1853,7 @@ begin
 
   # 9. A result that conflicts with trunk leaves conflict markers in the K's tree.
   # The merge brings in the user's commit without feature A of another change.
-  c4 = cli(n, 'submit', 'development', 'Empty state').fetch('change_id')
+  c4 = cli(n, 'submit', 'development', 'aaaaaa', 'Empty state').fetch('change_id')
   cli(m1, 'dispatch', c4, 'Handle the empty state', '--plan', '0')
   received('k1', 'Handle the empty state')
   until_true('k1 tree not on the empty-state change') { registry.dig('worktrees', 'k1', 'change') == c4 }
@@ -2020,7 +1873,7 @@ begin
   cli(k1, 'result', c4, 'Empty state handled after merge', '--plan', '0', *build_check)
   # 9b. gsdv accepts it and lands only it in the shared checkout; feature A, which waits for
   # M's review (`await`), stays in the trial worktree.
-  auto_accepted(c4, leaf)
+  auto_accepted(c4, ni)
   until_true('accepted change did not reach the shared checkout') { File.read(File.join(@workspace, 'shared.txt')).include?('line two from k1') }
   until_true('the change not recorded in the shared checkout') do
     registry.dig('changes', c4, 'merges', 'k1', 'landed', 'files')&.sort == %w[eol.cfg mixed.md shared.txt]
@@ -2040,7 +1893,7 @@ begin
 
   # 9d. The N amends an open change (at once); M's plan 1 dispatch merges the latest trunk into
   # the same worktree and keeps the K's work.
-  ca = cli(n, 'submit', 'development', 'Feature W1').fetch('change_id')
+  ca = cli(n, 'submit', 'development', 'aaaaaa', 'Feature W1').fetch('change_id')
   cli(m1, 'dispatch', ca, 'Write a-only.txt', '--plan', '0')
   received('k1', 'Write a-only.txt')
   until_true('k1 tree not on cA') { registry.dig('worktrees', 'k1', 'change') == ca }
@@ -2108,11 +1961,11 @@ begin
   # 11. Each v2 change has one K, and gsdv starts no K without a worktree for it: at the cap
   # (3; k1 and k2, stopped by the breaker, keep theirs) c5 gets a new k3 and the next three
   # dispatches wait for a K.
-  user_submit_turn('Keyboard', leaf)
-  c5 = cli(n, 'submit', 'development', 'Feature B').fetch('change_id')
-  c6 = cli(n, 'submit', 'development', 'Feature C').fetch('change_id')
+  user_submit_turn('Keyboard', ni)
+  c5 = cli(n, 'submit', 'development', 'aaaaaa', 'Feature B').fetch('change_id')
+  c6 = cli(n, 'submit', 'development', 'aaaaaa', 'Feature C').fetch('change_id')
   queued_changes = [c5] + %w[k4 k5 k6].map do |worker|
-    cli(n, 'submit', 'development', "Feature for #{worker}").fetch('change_id')
+    cli(n, 'submit', 'development', 'aaaaaa', "Feature for #{worker}").fetch('change_id')
   end
   replies = queued_changes.map { |change| cli(m1, 'dispatch', change, "Work on #{change}", '--plan', '0') }
   workers = replies.map { |reply| reply['worker_id'] }
@@ -2141,14 +1994,14 @@ begin
   sleep 0.5
   abort 'k3 got c6 before delivering c5' if digests('k3').any? { |d| d.include?('Feature C on the same K') }
   cli(k3, 'result', c5, 'Feature B done', '--plan', '0', *build_check)
-  auto_accepted(c5, leaf)
+  auto_accepted(c5, ni)
   received('k3', 'Feature C on the same K')
   until_true('k3 tree still holds c5') { registry.dig('worktrees', 'k3', 'change') == c6 && !File.exist?(File.join(k3_tree, 'b.txt')) }
   File.write(File.join(k3_tree, 'c.txt'), "c\n")
   git(k3_tree, 'add', '--', 'c.txt')
   git(k3_tree, 'commit', '-qm', 'Feature C')
   cli(k3, 'result', c6, 'Feature C done', '--plan', '0', *build_check)
-  auto_accepted(c6, leaf)
+  auto_accepted(c6, ni)
   second = until_true("k3's c6 did not land") { registry.dig('changes', c6, 'merges', 'k3').then { |st| st['landed'] if st.is_a?(Hash) } }
   abort "c6 carried c5's work: #{second}" unless second['files'] == ['c.txt']
   until_true('b.txt and c.txt did not land') { %w[b.txt c.txt].all? { |f| File.exist?(File.join(@workspace, f)) } }
@@ -2169,7 +2022,10 @@ begin
     git(k3_tree, 'add', '--', file)
     git(k3_tree, 'commit', '-qm', "Feature for #{change}")
     cli(k3, 'result', change, "#{change} done", '--plan', '0', *build_check)
-    auto_accepted(change, leaf)
+    auto_accepted(change, ni)
+    # The next result checks the other in-flight branches; let this one land (its branch goes)
+    # first, so the check does not race the deletion.
+    until_true("#{change} did not land", 60) { registry.dig('changes', change, 'landed_at') }
   end
   c5d = queued_changes.last
   k6_tree = identity(kq).fetch('cwd')
@@ -2188,7 +2044,7 @@ begin
   File.write(File.join(@workspace, 'k6.txt'), "user version\n")
   git(@workspace, 'add', '--', 'k6.txt')
   git(@workspace, 'commit', '-qm', 'Add k6.txt on trunk')
-  c8 = cli(n, 'submit', 'development', 'Feature E').fetch('change_id')
+  c8 = cli(n, 'submit', 'development', 'aaaaaa', 'Feature E').fetch('change_id')
   cli(m1, 'dispatch', c8, 'Feature E work', '--plan', '0')
   received(kq, 'Feature E work')
   until_true('k6 tree not switched to c8') { registry.dig('worktrees', kq, 'change') == c8 }
@@ -2196,7 +2052,7 @@ begin
   git(k6_tree, 'add', '--', 'e.txt')
   git(k6_tree, 'commit', '-qm', 'Feature E')
   cli(identity(kq), 'result', c8, 'Feature E done', '--plan', '0', *build_check)
-  auto_accepted(c8, leaf)
+  auto_accepted(c8, ni)
   until_true("k6's tree not back on #{c5d} with conflict markers") do
     registry.dig('worktrees', kq, 'change') == c5d && File.read(tree_file.(kq, 'k6.txt')).include?('<<<<<<<')
   end
@@ -2208,7 +2064,7 @@ begin
   git(k6_tree, 'add', '--', 'k6.txt')
   git(k6_tree, 'commit', '-qm', 'Resolve k6.txt conflict')
   cli(identity(kq), 'result', c5d, 'k6.txt conflict resolved', '--plan', '0', *build_check)
-  auto_accepted(c5d, leaf)
+  auto_accepted(c5d, ni)
   until_true('the resolved k6 delivery did not land') { File.read(File.join(@workspace, 'k6.txt')) == "user version\nk6 work\n" }
   until_true('bounce not journaled') { journal.any? { |row| row['ev'] == 'bounce' && row['change'] == c5d && row['agent'] == kq } }
   puts 'PASS a conflicting trunk commit returns one delivery of the trial worktree and preserves the others'
@@ -2216,8 +2072,8 @@ begin
   # 14. The user pauses and resumes the workspace from a node's menu; pausing also stops
   # processes an agent detached (M here). k6 holds open work: every resume restarts it, and
   # M's summary names it as resumed.
-  user_submit_turn('Keyboard', leaf)
-  c7 = cli(n, 'submit', 'development', 'Feature D').fetch('change_id')
+  user_submit_turn('Keyboard', ni)
+  c7 = cli(n, 'submit', 'development', 'aaaaaa', 'Feature D').fetch('change_id')
   cli(m1, 'dispatch', c7, 'Feature D work', '--plan', '0')
   received(kq, 'Feature D work')
   m1_child = detached_child('m1')
@@ -2245,14 +2101,14 @@ begin
   k6_token = k6.fetch('GSDV_NMK_TOKEN')
   # N is in the middle of a long turn (writing a document for the user) when M halts.
   pause_reason = 'by m1 (reason: Simulated disk full)'
-  pause_notes = -> { digests(leaf).select { |d| d.include?('[NMK workspace paused]') && d.include?(pause_reason) } }
+  pause_notes = -> { digests(ni).select { |d| d.include?('[NMK workspace paused]') && d.include?(pause_reason) } }
   # The resume note itself: a digest that holds both the earlier user resume and this pause
   # must not count, or 14c stops N before the note reaches it.
-  resume_notes = -> { digests(leaf).select { |d| d.include?('[NMK workspace resumed]') && d.include?("#{pause_reason} and resumed") } }
+  resume_notes = -> { digests(ni).select { |d| d.include?('[NMK workspace resumed]') && d.include?("#{pause_reason} and resumed") } }
   n_token = n.fetch('GSDV_NMK_TOKEN')
   rows_before_halt = journal.size
-  File.write(prefix(leaf) + '.hold-before-ready', '')
-  long_turn(leaf, 3)
+  File.write(prefix(ni) + '.hold-before-ready', '')
+  long_turn(ni, 3)
   publish_trigger(prefix('m1') + '.run', ['halt', 'Simulated disk full'].to_json)
   ran = until_true('halt result never reached m1') { JSON.parse(File.read(prefix('m1') + '.ran')) if File.exist?(prefix('m1') + '.ran') }
   abort "halt failed inside m1's turn: #{ran}" unless ran['status'] == 0 && JSON.parse(ran['out'])['environment_paused']
@@ -2271,17 +2127,17 @@ begin
   stopped = rows.rindex { |row| row['ev'] == 'stop' && row['agent'] == 'm1' }
   abort 'm1 was stopped before its halt returned' unless halted && stopped && stopped > halted
   # N is neither stopped nor interrupted: its turn runs to the end, then it is told.
-  until_true("N's turn was cut by the halt", 15) { File.exist?(prefix(leaf) + '.busy-done') }
+  until_true("N's turn was cut by the halt", 15) { File.exist?(prefix(ni) + '.busy-done') }
   abort "N heard of M1's pause inside its turn: #{pause_notes.call.last}" unless pause_notes.call.empty?
-  abort 'the halt stopped N' if journal.drop(rows_before_halt).any? { |row| row['ev'] == 'stop' && row['agent'] == leaf }
-  abort 'N was restarted' unless identity(leaf)['GSDV_NMK_TOKEN'] == n_token
-  File.delete(prefix(leaf) + '.hold-before-ready')
+  abort 'the halt stopped N' if journal.drop(rows_before_halt).any? { |row| row['ev'] == 'stop' && row['agent'] == ni }
+  abort 'N was restarted' unless identity(ni)['GSDV_NMK_TOKEN'] == n_token
+  File.delete(prefix(ni) + '.hold-before-ready')
   until_true('N was not told about the pause') { pause_notes.call.size == 1 }
-  note = digests(leaf).reverse.find { |d| d.include?('[NMK workspace paused]') }
+  note = digests(ni).reverse.find { |d| d.include?('[NMK workspace paused]') }
   abort "pause note lacks who and why: #{note}" unless note.include?('by m1 (reason: Simulated disk full)')
-  abort 'pause row does not list N as informed' unless journal.reverse.find { |row| row['ev'] == 'pause' }['informed'] == [leaf]
+  abort 'pause row does not list N as informed' unless journal.reverse.find { |row| row['ev'] == 'pause' }['informed'] == [ni]
   cli(n, 'show')
-  rejected(n, 'paused', 'submit', 'smoke', 'During the pause')
+  rejected(n, 'paused', 'submit', 'smoke', 'aaaaaa', 'During the pause')
   old_token = m1.fetch('GSDV_NMK_TOKEN')
   node_menu('Keyboard', 'Resume workspace')
   m1 = until_true('m1 did not restart after the second resume') { identity('m1').then { |id| id if id['GSDV_NMK_TOKEN'] != old_token } }
@@ -2291,7 +2147,7 @@ begin
   received(kq, 'by m1 (reason: Simulated disk full)')
   until_true('resume note kept after everyone was told') { registry['resume_note'].nil? }
   until_true('N was not told about the resume') { resume_notes.call.size == 1 }
-  abort 'N got the halt advice' if digests(leaf).last.include?('do not run `halt`')
+  abort 'N got the halt advice' if digests(ni).last.include?('do not run `halt`')
   puts 'PASS halt returns to its caller before it stops; every resume restarts open work with the pause explained'
   puts 'PASS a halt neither stops nor cuts N; N hears of the pause after its turn and of the resume'
 
@@ -2305,8 +2161,8 @@ begin
   cli(k6, 'result', c7, 'Feature D done', '--plan', '0', *build_check)
   until_true('c7 was not accepted by gsdv', 60) { journal.any? { |row| row['ev'] == 'auto_accept' && row['change'] == c7 } }
   node_menu('Keyboard', 'Start agent')
-  n = identity(leaf)
-  digest = received(leaf, "[自动验收] #{c7} 第 1 轮")
+  n = identity(ni)
+  digest = received(ni, "[自动验收] #{c7} 第 1 轮")
   abort "catch-up digest lacks the question: #{digest}" unless digest.include?("decision #{ask.fetch('decision_id')}") && digest.include?('Which accent color?')
   old_token = m1.fetch('GSDV_NMK_TOKEN')
   node_menu('Keyboard', 'Pause workspace')
@@ -2317,27 +2173,27 @@ begin
   old_n = n.fetch('GSDV_NMK_TOKEN')
   node_menu('Keyboard', 'Stop agent')
   node_menu('Keyboard', 'Start agent')
-  n = until_true('N did not restart') { identity(leaf).then { |id| id if id['GSDV_NMK_TOKEN'] != old_n } }
+  n = until_true('N did not restart') { identity(ni).then { |id| id if id['GSDV_NMK_TOKEN'] != old_n } }
   sleep 2.5
-  abort 'catch-up digest repeated' unless digests(leaf).count { |d| d.include?("[自动验收] #{c7}") } == 1
+  abort 'catch-up digest repeated' unless digests(ni).count { |d| d.include?("[自动验收] #{c7}") } == 1
   puts 'PASS an N opened after missing an auto-acceptance and a question gets them once'
 
   # 14c2. M asks N something and withdraws it while N is in a turn: N never sees either.
-  long_turn(leaf, 2)
+  long_turn(ni, 2)
   asked = cli(m1, 'escalate', c7, 'Short-lived question?').fetch('decision_id')
   cli(m1, 'withdraw', asked, 'Settled with k6')
-  until_true("N's turn did not end", 15) { File.exist?(prefix(leaf) + '.busy-done') }
+  until_true("N's turn did not end", 15) { File.exist?(prefix(ni) + '.busy-done') }
   until_true('cancellation not journaled') do
-    journal.any? { |row| row['ev'] == 'cancelled' && row['agent'] == leaf && row['decisions'] == [asked] }
+    journal.any? { |row| row['ev'] == 'cancelled' && row['agent'] == ni && row['decisions'] == [asked] }
   end
   sleep 1
-  abort "N received the withdrawn question: #{digests(leaf).last}" if digests(leaf).any? { |d| d.include?("decision #{asked}") }
+  abort "N received the withdrawn question: #{digests(ni).last}" if digests(ni).any? { |d| d.include?("decision #{asked}") }
   puts 'PASS a question withdrawn in the same batch reaches N neither as a question nor as a withdrawal'
 
   # 14d. Pending branches survive a restart. Agents wait for Git startup to finish. M awaits
   # c9, so its delivery stays in the trial worktree with feature A.
-  n = identity(leaf)
-  c9 = cli(n, 'submit', 'development', 'Feature F').fetch('change_id')
+  n = identity(ni)
+  c9 = cli(n, 'submit', 'development', 'aaaaaa', 'Feature F').fetch('change_id')
   cli(m1, 'dispatch', c9, 'Feature F work', '--plan', '0')
   received(kq, 'Feature F work')
   until_true('k6 tree not switched to c9') { registry.dig('worktrees', kq, 'change') == c9 }
@@ -2367,15 +2223,15 @@ begin
   %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
   node_menu('Keyboard', 'Start agent')
   fresh = ->(id) { until_true("#{id} did not start after the restart") { identity(id).then { |x| x if x['GSDV_HOOK_ENDPOINT'] == m1['GSDV_HOOK_ENDPOINT'] } } }
-  n = fresh.(leaf)
+  n = fresh.(ni)
   # A conflicting trunk commit after the trial is prepared: M reviews c9, gsdv accepts it, the
   # squash fails, and the accepted round goes back to k6, signed by gsdv (O-67).
   File.write(File.join(@workspace, 'f.txt'), "user f\n")
   git(@workspace, 'add', '--', 'f.txt')
   git(@workspace, 'commit', '-qm', 'Add f.txt on trunk while the delivery waits for review')
   cli(m1, 'review', c9, 'Feature F ready', '--plan', '0')
-  auto_accepted(c9, leaf)
-  received(leaf, "accepted #{c9} round 1 could not be squashed into main")
+  auto_accepted(c9, ni)
+  received(ni, "accepted #{c9} round 1 could not be squashed into main")
   until_true('the failed landing did not return the round') { registry.dig('changes', c9, 'reviews', -1, 'status').then { |s| s.is_a?(Hash) && s.key?('returned') } }
   abort 'the failed landing changed the shared checkout' unless File.read(File.join(@workspace, 'f.txt')) == "user f\n"
   received(kq, 'Accepted, but gsdv could not squash it into main')
@@ -2391,7 +2247,7 @@ begin
   git(k6_tree, 'add', '--', 'f.txt')
   git(k6_tree, 'commit', '-qm', 'Resolve f.txt conflict')
   cli(fresh.(kq), 'result', c9, 'Feature F on top of the user edit', '--plan', '1', *build_check)
-  auto_accepted(c9, leaf, 2)
+  auto_accepted(c9, ni, 2)
   until_true('c9 did not land after the restart') { File.read(File.join(@workspace, 'f.txt')) == "user f\nf\n" }
   until_true('c9 still in the trial worktree') { !entries.().include?("#{c9}/#{kq}") }
   abort 'pending feature A landed with c9' if File.exist?(File.join(@workspace, 'feature.txt'))

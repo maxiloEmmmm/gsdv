@@ -63,22 +63,22 @@ def reply(*args)
   end
 end
 
-# The reply tab of the only N with questions for the user: its title is the node name alone,
-# then the count.
-# Example: "Search project        5│…".
-REPLY_TAB = /(?:\A|[\s│])Search project\s+\d+│/
+# The reply tab of the only N with questions for the user: its title is the intent's N, then
+# the count.
+# Example: "N · search        5│…".
+REPLY_TAB = /(?:\A|[\s│])N · search\s+\d+│/
 
 # Wait for the reply tab and click its title. Example: click_reply -> opens the source N.
 def click_reply
-  frame = until_true('missing the Search project reply tab') { text = screen; text if text.lines.any? { |row| row.match?(REPLY_TAB) } }
+  frame = until_true('missing the N · search reply tab') { text = screen; text if text.lines.any? { |row| row.match?(REPLY_TAB) } }
   line, y = frame.lines.each_with_index.find { |row, _| row.match?(REPLY_TAB) }
-  x = line.index('Search project') + 3
+  x = line.index('N · search') + 3
   tmux('send-keys','-l','-t',@pane,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
 end
 
 # Drive the lower panel and verify questions stay attached to the same native session.
 def verify_reply_panel
-  first = until_true('missing the Search project reply tab') { text = screen; text if text.lines.any? { |row| row.match?(REPLY_TAB) } }
+  first = until_true('missing the N · search reply tab') { text = screen; text if text.lines.any? { |row| row.match?(REPLY_TAB) } }
   split = first.lines.index { |row| row.match?(/─{20,}│/) }
   tab = first.lines.index { |row| row.match?(REPLY_TAB) }
   abort 'reply list must occupy the lower left half' unless split && tab > split && (split - first.lines.length / 2).abs <= 2 && first.lines[split].count('─') < 70
@@ -101,7 +101,7 @@ def verify_reply_panel
   end
   click_reply
   shown('Question Keep the search order?')
-  shown('Search project  ·  codex')
+  shown('N · search  ·  codex')
   n_session = until_true('source N did not register') { registry.dig('sessions', @reply_node, 'codex') }
   abort 'reply opened a second viewer' if screen.include?('M1  ·  codex')
   capture('tui-replies-open')
@@ -133,7 +133,7 @@ def verify_reply_panel
   key('C-u')
   reply('answer','d9','Keep the original sort order.')
   second = shown('Question Remember the query?')
-  abort 'first reply did not decrement the tab' unless second.lines.any? { |row| row.match?(/(?:\A|[\s│])Search project\s+2│/) }
+  abort 'first reply did not decrement the tab' unless second.lines.any? { |row| row.match?(/(?:\A|[\s│])N · search\s+2│/) }
   abort 'source N was restarted between decisions' unless registry.dig('sessions',@reply_node,'codex') == n_session
   reply('answer','d10','Remember the last query.')
   shown('Question Use a shortcut?')
@@ -149,7 +149,7 @@ def verify_reply_panel
   until_true('the last answer should empty the question list and keep the N terminal') do
     frame = screen
     frame.include?('No questions for you') && !frame.lines.any? { |row| row.match?(REPLY_TAB) } &&
-      frame.include?('K1 Verify 1') && frame.include?('Search project  ·  codex')
+      frame.include?('K1 Verify 1') && frame.include?('N · search  ·  codex')
   end
   abort 'typing paused after the last item was answered' if screen.include?('Typing is paused')
   # The store writer persists the ledger after the screen updates; wait for the written outcomes.
@@ -163,7 +163,7 @@ def verify_reply_panel
   key('F7')
   until_true('F7 should close the answered N and restore the full-height workspace') do
     frame = screen
-    frame.include?('K1 Verify 1') && !frame.include?('Search project  ·  codex')
+    frame.include?('K1 Verify 1') && !frame.include?('N · search  ·  codex')
   end
 end
 
@@ -236,12 +236,12 @@ def styled_cells(line)
   end
 end
 
-# Time a busy N's animations while its terminal is open: the first letter of its tree title
-# (shimmer phase) and the spinner glyph in its terminal header. Returns seconds per step.
-# Example: busy_animation_periods('Keyboard', 1.6) -> [0.1, 0.25].
-def busy_animation_periods(title, seconds)
-  header = /([◐◓◑◒]) #{Regexp.escape(title)}  ·/
-  until_true("the busy #{title} header never showed a spinner") { screen[header] }
+# Time a busy N's animations while its terminal is open: the first letter of the tree title
+# `title` (shimmer phase) and the spinner glyph in the header of the N `agent`. Returns seconds
+# per step. Example: busy_animation_periods('Keyboard', 1.6, 'N · nav') -> [0.1, 0.25].
+def busy_animation_periods(title, seconds, agent = title)
+  header = /([◐◓◑◒]) #{Regexp.escape(agent)}  ·/
+  until_true("the busy #{agent} header never showed a spinner") { screen[header] }
   steps = { shimmer: [], spinner: [] }
   clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
   deadline = clock.call + seconds
@@ -314,7 +314,9 @@ begin
   codex, _, found = Open3.capture3('which', 'codex')
   abort 'Codex CLI is required' unless found.success?
   slow_resume = Shellwords.escape(File.join(@tmp, 'delay-manager-resume'))
-  @reply_node = 'n-root-r001-p001-t002-bbbbbb'
+  # One N per intent: the search task's `意图：search` makes n-i-search the N of its step.
+  @reply_node = 'n-i-search'
+  @failed = []
   reply_scope = Shellwords.escape(File.join(@tmp, 'reply-scope'))
   # The node named in this file runs its startup `nmk connect` turn through a shim that keeps
   # that turn running until the test deletes the file (startup-turn-running marks the wait).
@@ -396,8 +398,8 @@ begin
   root_md = reply_panel ? "# Requirements\n\n目标分支：main\n" : "# Requirements\n"
   File.write(@workspace+'/gsdv-spec/r001.root.md',root_md)
   File.write(project+'/root.md',"# Desktop\n")
-  File.write(project+'/t001.task-navigation.md',"# Navigation\n\n## [x]aaaaaa Keyboard\n")
-  File.write(project+'/t002.task-search.md',"# Search\n\n## [ ]bbbbbb Search project\n")
+  File.write(project+'/t001.task-navigation.md',"# Navigation\n\n意图：nav\n\n## [x]aaaaaa Keyboard\n")
+  File.write(project+'/t002.task-search.md',"# Search\n\n意图：search\n\n## [ ]bbbbbb Search project\n")
   # A runnable NMK workspace needs a committed branch and a local commit identity.
   [%w[init -q -b main], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
    %w[add -A], %w[commit -qm base]].each do |args|
@@ -409,8 +411,8 @@ begin
     reviews:[{round:1,summary:'Search is ready for acceptance',results:{},status:'pending'}]}}
   decisions={}
   if reply_panel
-    changes[:c2]={source_n:@reply_node,manager:'m1',kind:'development',text:'Search settings',workers:['k5'],results:{},reviews:[]}
-    changes[:c3]={source_n:@reply_node,manager:'m1',kind:'development',text:'Search keyboard navigation',workers:[],results:{},
+    changes[:c2]={source_n:@reply_node,node:'n-root-r001-p001-t002-bbbbbb',manager:'m1',kind:'development',text:'Search settings',workers:['k5'],results:{},reviews:[]}
+    changes[:c3]={source_n:@reply_node,node:'n-root-r001-p001-t002-bbbbbb',manager:'m1',kind:'development',text:'Search keyboard navigation',workers:[],results:{},
       reviews:[{round:1,summary:'Search keyboard navigation',results:{},status:'pending'}]}
     decisions={d9:'Keep the search order?',d10:'Remember the query?',d11:'Use a shortcut?'}.transform_values do |question|
       # Questions the N asks the user (`ask-user`): the only items of the reply list.
@@ -461,7 +463,7 @@ begin
     # watch or poll files: it looks at the next explicit moment, here the terminal regaining
     # focus (FocusIn, CSI I) when the user comes back.
     navigation = project+'/t001.task-navigation.md'
-    File.write(navigation+'.new', "# Navigation\n\n## [x]aaaaaa Keyboard\n\n## [ ]cccccc Live step\n")
+    File.write(navigation+'.new', "# Navigation\n\n意图：nav\n\n## [x]aaaaaa Keyboard\n\n## [ ]cccccc Live step\n")
     File.rename(navigation+'.new', navigation)
     tmux('send-keys','-l','-t',@pane,"\e[I")
     shown('Live step')
@@ -491,7 +493,9 @@ begin
       columns.all? { |row| row.index('│') == divider } &&
       rows.none? { |row| (card = row.index(/K\d+ Verify/)) && card > divider }
     capture('tui-columns-agent')
-    until_true('node startup did not register the manager and the idle requirement') do
+    # Three Codex sessions start together here (M1, the opened n-i-nav, n-i-search prepared for
+    # its delivery): registration takes longer than one N alone.
+    until_true('node startup did not register the manager and the idle requirement', 90) do
       sessions = JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','sessions') || {}
       managers = %w[m1].map { |node| sessions.dig(node,'codex') }
       requirement = sessions.find { |node,providers| node.start_with?('n-') && providers['codex'] }
@@ -505,21 +509,30 @@ begin
     shown('Check local workspace animation')
     sleep 0.5
     key('Enter')
-    # The title shimmer has its own 100 ms clock; the header spinner keeps its 250 ms pace.
-    shimmer, spinner = busy_animation_periods('Keyboard', 1.6)
-    abort "title shimmer steps every #{(shimmer*1000).round} ms, want ~100" unless (0.07..0.14).cover?(shimmer)
+    # The title shimmer has its own 100 ms clock; the header spinner keeps its 250 ms pace. The
+    # Keyboard row opened n-i-nav (one N per intent): its header names that N.
+    shimmer, spinner = busy_animation_periods('Keyboard', 1.6, 'N · nav')
+    unless (0.07..0.14).cover?(shimmer)
+      @failed << 'title shimmer'
+      seen = shimmer.finite? ? "every #{(shimmer*1000).round} ms" : 'never'
+      puts "FAIL title shimmer steps #{seen}, want ~100 ms (the busy N's Keyboard row does not animate)"
+    end
     abort "spinner steps every #{(spinner*1000).round} ms, want ~250" unless (0.2..0.32).cover?(spinner)
-    puts "busy N: title shimmer #{(shimmer*1000).round} ms/phase, spinner #{(spinner*1000).round} ms/glyph"
+    puts "busy N: title shimmer #{shimmer.finite? ? (shimmer*1000).round : '-'} ms/phase, spinner #{(spinner*1000).round} ms/glyph"
     key('F7')
     # A busy node's title cycles its colors; read the Keyboard row with its SGR sequences.
     styled_row = lambda do
       screen(@pane, '-e').lines.find { |line| line.include?('K') && line.gsub(/\e\[[0-9;]*m/, '').include?('Keyboard') }
     end
     frames=[]
-    until_true('the hidden Codex turn did not animate in the graph') do
-      row=styled_row.call
-      frames << row if row
-      frames.uniq.size >= 2
+    animated = begin
+      Timeout.timeout(30) { loop { row=styled_row.call; frames << row if row; break true if frames.uniq.size >= 2; sleep 0.08 } }
+    rescue Timeout::Error
+      false
+    end
+    unless animated
+      @failed << 'graph animation'
+      puts 'FAIL the hidden Codex turn did not animate the Keyboard row in the graph'
     end
     stable=[]
     until_true('turn completion did not stop the graph animation') do
@@ -572,7 +585,7 @@ begin
     line, y = shown('Search project >_').lines.each_with_index.find { |row, _| row.include?('Search project >_') }
     x = line.index('>_', line.index('Search project')) + 1
     tmux('send-keys','-l','-t',@pane,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
-    shown('Search project  ·  codex')
+    shown('N · search  ·  codex')
     reply('accept','c1','1')
     until_true('the accept did not take effect') { registry.dig('changes','c1','reviews',0,'status') == 'accepted' }
     key('F7')
@@ -597,7 +610,7 @@ begin
     until_true('M1 provider was not persisted') do
       JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','agent_configs','m1','model_provider') == 'next'
     end
-    until_true('M1 did not recover with its chosen provider and model') do
+    until_true('M1 did not recover with its chosen provider and model', 90) do
       requests=File.readlines(File.join(@tmp,'launch-requests')).map { |line| JSON.parse(line) }
       requests.any? { |req| req['path']=='/next/v1/responses' && req['model']=='gpt-6.2-astra' &&
         req['effort']=='xhigh' && req['service_tier']=='priority' }
@@ -664,7 +677,7 @@ begin
     click('Restart agent')
     click('Resume session')
     shown('Restart this Agent and resume its session?')
-    node_id = 'n-root-r001-p001-t001-aaaaaa'
+    node_id = 'n-i-nav'
     session_id = registry.fetch('sessions').fetch(node_id).fetch('codex')
     before_resume = codex_children
     File.write(@startup_hold, node_id)
@@ -700,7 +713,7 @@ begin
     shown(switch_line)
     sleep 0.5 # The native paste detector finishes its burst before accepting Enter.
     key('Enter')
-    until_true('the turn before the switch did not start') { screen[/[◐◓◑◒] Keyboard  ·/] }
+    until_true('the turn before the switch did not start') { screen[/[◐◓◑◒] N · nav  ·/] }
     tmux('send-keys','-l','-t',@pane,"\e[<2;#{x};#{y}M\e[<2;#{x};#{y}m")
     shown('Restart')
     click('Switch agent')
@@ -730,6 +743,7 @@ begin
     tmux('send-keys','-l','-t',@pane,'/')
     shown('/add-dir')
     capture('tui-claude')
+    abort "FAIL rows: #{@failed.join(', ')}" unless @failed.empty?
     puts "PASS installed Codex and Claude native PTYs, slash menus, right-click, local replies and draft restore in #{@pane}"
     puts "Interactive acceptance pane #{@pane} · #{@tmp}" if @external
   ensure

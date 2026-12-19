@@ -1,9 +1,10 @@
 #!/bin/sh
 # Drive the multi-repo NMK roles in a private tmux server: the workspace node row above the
-# Repo level and its aggregate, coordination badges, the workspace N (refused submit; a handoff
-# is news for its N: delivered once, then gone, no mark on the tree), report to a repository,
-# `show` parts, and the one-time merge into a single M (no scheduler menus left). O-56: a long
-# task title next to its blocked mark keeps at least 10 cells in a narrow Task column.
+# Repo level and its aggregate, coordination badges, the workspace N (notify refused as removed;
+# its spec edit of a node with an intent hands that node to the intent's N: a takeover note,
+# delivered once, then gone, no mark on the tree), report to a repository without an intent (it
+# reaches the workspace N), and a single M (no scheduler menus left). O-56: a long task title
+# next to its blocked mark keeps at least 10 cells in a narrow Task column.
 # Example: tui_nmk_workspace.sh target/debug/gsdv [/tmp/screens]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -209,30 +210,35 @@ begin
   capture('tui-workspace-summary')
   puts 'PASS the workspace aggregate lists repo steps / open changes / blocks and the coordination node'
 
-  # 4. The workspace N: no node of its own, hands the coordination task over.
+  # 4. The workspace N: its notify is refused as removed; its edit of the fav task (intent
+  #    fav-delete) hands that task to n-i-fav-delete.
   x, y = at(row, cells(row) + 1)
   click(x, y, 0)
-  ok, reply = invoke('n-ws', 'submit', 'smoke', 'check')
-  abort "workspace N submit was not refused: #{reply}" if ok || !reply.include?('工作区 N 没有节点')
   ok, reply = invoke('n-ws', 'notify', 'x')
-  abort "workspace N notify was not refused: #{reply}" if ok || !reply.include?('工作区 N 没有节点')
+  abort "workspace N notify was not refused: #{reply}" if ok || !reply.include?('removed')
   ok, shown = invoke('n-ws', 'show')
   abort "workspace show: #{shown}" unless ok && shown['scope'] == 'workspace' && shown.dig('workspace', 'repos').size == 3
   facts = JSON.parse(File.read(File.join(@providers, Digest::SHA256.hexdigest('n-ws') + '.json')))
   prompt = facts['argv'].to_s
   abort 'workspace N prompt lacks the repository list' unless prompt.include?('svc-c · svc-c · 无 spec') && prompt.include?('Scope: workspace')
-  # The workspace N gets n.md's workspace section, not the step N's 验收 section (a heading line;
-  # the same words may appear inside prose, e.g. an example heading like `## 验收范围`).
-  # The recorded argv escapes newlines (once or more): turn every `\\…n` back into a line break.
+  # Every N gets the whole n.md, its workspace N section among them (a heading line; the same
+  # words may appear inside prose). The recorded argv escapes newlines (once or more): turn every
+  # `\\…n` back into a line break.
   headings = facts['argv'].to_s.gsub(/\\+n/, "\n").lines.map(&:strip)
   abort 'workspace N prompt lacks its n.md section' unless headings.include?('## 工作区 N') && !headings.include?('## 验收')
-  task_n = 'n-root-r001-p001-t001'
-  ok, reply = invoke('n-ws', 'handoff', 'orbitws#p001/t001', '背景：后端已在 svc-b 完成；下一步和用户定前端验收')
-  abort "handoff failed: #{reply}" unless ok && reply['node'] == task_n && reply['delivered'] != 'now'
-  ok, again = invoke('n-ws', 'handoff', task_n, '背景：后端已在 svc-b 完成；下一步和用户定前端验收')
-  abort "a repeated handoff was stored twice: #{again}" unless ok && again['duplicate']
-  abort 'no handoff journal row' unless journal.any? { |r| r['ev'] == 'handoff' && r['node'] == task_n }
-  puts 'PASS the workspace N is refused submit / notify and hands the task over once'
+  intent_n = 'n-i-fav-delete'
+  # orbitws has no origin: the user's default (spec) branch is set first.
+  ok, reply = invoke('n-ws', 'branch', 'orbitws', 'main')
+  abort "branch orbitws main: #{reply}" unless ok
+  old_file = File.join(tmp, 'fav-old.md')
+  new_file = File.join(tmp, 'fav-new.md')
+  File.write(old_file, '删除收藏横跨两个仓库 [1] [2]。')
+  File.write(new_file, '删除收藏横跨两个仓库 [1] [2]，先做后端。')
+  ok, reply = invoke('n-ws', 'spec', 'edit', 'orbitws#p001/t001', '--old-file', old_file, '--new-file', new_file,
+                     '--why', '先做后端，前端验收随后定')
+  abort "workspace N spec edit failed: #{reply}" unless ok && reply['commit']
+  until_true('no handoff journal row') { journal.any? { |r| r['ev'] == 'handoff' && r['to'] == intent_n } }
+  puts 'PASS the workspace N is refused notify; its edit of the fav task hands it to N · fav-delete'
 
   # O-56 (orbit round 7: the orbit-api task column read 「task-」「versi」 next to its marks): a
   # long title next to its blocked mark keeps at least 10 cells; the mark falls back to ×.
@@ -243,34 +249,29 @@ begin
   abort "the long title gave way to the mark: #{long_row.inspect}" unless long_row.include?('task-due-c')
   puts 'PASS O-56: a long task title keeps 10 cells next to its blocked mark in a narrow column'
 
-  # 5. The task N reads the handoff exactly once (gsdv starts it for its inbox, or the user
-  #    opens it); delivered, the handoff leaves the ledger by itself. No mark on the tree.
+  # 5. The intent's N reads the takeover exactly once (gsdv starts it for its inbox, or the user
+  #    opens it from the fav row); delivered, it leaves the ledger by itself. No mark on the tree.
   x, y = at('fav >_', cells('fav '))
   click(x, y, 0)
-  messages = File.join(@providers, Digest::SHA256.hexdigest(task_n) + '.messages')
-  delivered = -> { File.exist?(messages) ? File.readlines(messages).count { |line| line.include?('[交接 from n-ws]') } : 0 }
-  until_true('handoff delivered to the task N') { delivered.call.positive? }
-  until_true('the delivered handoff stayed in the ledger') { registry['handoffs'].nil? }
+  messages = File.join(@providers, Digest::SHA256.hexdigest(intent_n) + '.messages')
+  delivered = -> { File.exist?(messages) ? File.readlines(messages).count { |line| line.include?('[接手 from n-ws]') } : 0 }
+  until_true('takeover delivered to the intent N') { delivered.call.positive? }
+  until_true('the delivered takeover stayed in the ledger') { registry['handoffs'].nil? }
   sleep 1
-  abort "the handoff was delivered #{delivered.call} times" unless delivered.call == 1
-  abort 'a handoff mark on the tree' if screen.lines.any? { |l| l.include?('fav >_') && l.include?('交接') }
-  abort 'the handoff asks for done' if File.read(messages).include?('type done')
-  puts 'PASS the task N gets the handoff once; delivered, it leaves the ledger without any confirmation'
+  abort "the takeover was delivered #{delivered.call} times" unless delivered.call == 1
+  abort 'a handoff mark on the tree' if screen.lines.any? { |l| l.include?('fav >_') && (l.include?('交接') || l.include?('接手')) }
+  abort 'the takeover asks for done' if File.read(messages).include?('type done')
+  abort 'c1 (dddddd, a part of fav) is not the intent N\'s' unless registry.dig('changes', 'c1', 'source_n') == intent_n
+  puts 'PASS the intent N gets the takeover once; delivered, it leaves the ledger without any confirmation'
 
-  # 6. The task N sees its direct parts; the single M reports a companion change to a repo.
-  ok, view = invoke(task_n, 'show')
-  parts = view['parts'] if ok
-  abort "show has no parts: #{view}" unless parts&.size == 2
-  first, second = parts
-  abort "part 1 wrong: #{first}" unless first['target'] == 'svc-b#p002/t002/bbbbbb' && first['done'] && first['steps'] == [1, 1]
-  abort "part 2 wrong: #{second}" unless second['target'] == 'orbitws#p001/t002/dddddd' && !second['done'] &&
-                                         second['changes'] == [['c1', 'submitted']] && second['blocks'] == 1 && second['before'] == [1]
+  # 6. The single M reports a companion change to a repository without an intent: the workspace
+  #    N, its owner, gets it, led by the node it is about.
   ok, report = invoke('m1', 'report', 'c1', 'svc-b', '删除按钮需要 svc-b 返回删除结果码')
   abort "report to a repository failed: #{report}" unless ok
   decision = until_true('report decision saved') { registry.dig('decisions', report['decision_id']) }
-  abort "report decision wrong: #{decision}" unless decision['kind'] == 'report' && decision['source_n'].start_with?('n-') &&
-                                                    decision['source_n'].end_with?('-r002') && decision['question'].include?('step 只能建在 task 下')
-  puts 'PASS show lists the direct parts with phase, blocks and before; report reaches a repository N'
+  abort "report decision wrong: #{decision}" unless decision['kind'] == 'report' && decision['source_n'] == 'n-ws' &&
+                                                    decision['question'].include?('关于 svc-b') && decision['question'].include?('step 只能建在 task 下')
+  puts 'PASS report to a repository reaches its owner N (the workspace N) naming the node'
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   Timeout.timeout(8) do
