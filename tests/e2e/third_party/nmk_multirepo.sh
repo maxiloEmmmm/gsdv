@@ -2316,16 +2316,16 @@ begin
   received('m1', "#{akid} 一轮结束但没交付 #{audit_change}")
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
   until_true('the K card does not show 空闲 · 未交付') { screen.include?('空闲 · 未交付') }
-  # 下一轮有协议调用（progress）：不再报，标记消失。
+  # 下一轮有协议调用（env）：不再报，标记消失。
   File.delete(prefix(akid) + '.ran') rescue nil
   rows = journal.size
-  publish_trigger(prefix(akid) + '.run', ['progress', audit_change, '继续补齐审计用例', '--plan', '0'].to_json)
-  ran = until_true('the progress turn did not run') { JSON.parse(File.read(prefix(akid) + '.ran')) if File.size?(prefix(akid) + '.ran') }
-  fail("progress in the K turn: #{ran}") unless ran['status'] == 0
+  publish_trigger(prefix(akid) + '.run', ['env'].to_json)
+  ran = until_true('the env turn did not run') { JSON.parse(File.read(prefix(akid) + '.ran')) if File.size?(prefix(akid) + '.ran') }
+  fail("env in the K turn: #{ran}") unless ran['status'] == 0
   until_true('the K card still shows 空闲 · 未交付') { !screen.include?('空闲 · 未交付') }
   sleep 3
   fail('a turn with a protocol call was reported as quiet') if journal.drop(rows).any? { |row| row['ev'] == 'undelivered' }
-  puts "PASS O-29: #{akid} ended a turn on #{audit_change} without any gsdv command -> m1 reads 「#{akid} 一轮结束但没交付 #{audit_change}」 and its card shows 空闲 · 未交付; a turn with progress clears it"
+  puts "PASS O-29: #{akid} ended a turn on #{audit_change} without any gsdv command -> m1 reads 「#{akid} 一轮结束但没交付 #{audit_change}」 and its card shows 空闲 · 未交付; a turn with a gsdv command clears it"
 
   # O-34 / O-32：report 目标写相对路径；task N 与仓库 N 收到的开发说明不同，话术区分文档同步与开发。
   to_task = cli(m1, 'report', audit_change, 'infra/orbit-deploy#x59z/zkbe', '审计日志要进部署清单：先确认是文档同步还是开发')
