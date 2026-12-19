@@ -1,5 +1,5 @@
 //! The reply area of the desktop NMK view, under the workflow tree: the user's questions
-//! (待确认), per intent line the progress of each change (进度), or the document change feed
+//! (待确认), the progress board (进度: 在动, the 卡住 forest, 没人管, 等你), or the document change feed
 //! (文档变更).
 use super::{DesktopView, kind_word, left_elide, right_elide, text_width};
 use egui::Ui;
@@ -13,16 +13,16 @@ enum ReplyView {
     /// The user's questions.
     #[default]
     Replies,
-    /// One row per change, per intent line.
+    /// The progress board: 在动, the 卡住 forest, 没人管, then 等你.
     Progress,
     /// The document change feed.
     Docs,
 }
 
 /// The reply area under the tree: tabs 「待确认 N」, 「进度」 and 「文档变更 M」; 待确认 lists the
-/// user's questions (one row per N, its oldest question) and then any stall line, 进度 the test
-/// machines, the stall lines and then each intent line's changes, 文档变更 the feed, newest first, unread rows strong
-/// (M unread). Nothing shows when every tab is empty. A question or feed row sets `open` to its
+/// user's questions (one row per N, its oldest question) and then any stall line, 进度 the stall
+/// lines, then the board (在动, the 卡住 forest, 没人管) and the questions as 等你, 文档变更 the
+/// feed, newest first, unread rows strong (M unread). Nothing shows when every tab is empty. A question or feed row sets `open` to its
 /// item: the caller brings its N to the center and shows the item in the right panel. A stall
 /// line's [重启] returns the restart of its agent.
 /// Example: one question and two feed rows, one unread -> 「待确认 1 · 进度 · 文档变更 1」;
@@ -86,54 +86,7 @@ pub(super) fn reply_area(
         .auto_shrink([false, true])
         .show(ui, |ui| match current {
             ReplyView::Replies => {
-                let shorts = gsdv_core::nmk_replies::short_titles(&replies, view.language);
-                for (reply, short) in replies.iter().zip(shorts) {
-                    // What waits on its questions, one short segment; the hover has all.
-                    let blocks = reply
-                        .blocks(view.language, 2)
-                        .map(|blocks| format!("  {blocks}"))
-                        .unwrap_or_default();
-                    // The oldest question's age, then the count, after the title.
-                    let count = match reply.waited(view.language, now) {
-                        Some(waited) => format!("  · {waited}  ({})", reply.count),
-                        None => format!("  ({})", reply.count),
-                    };
-                    let font = egui::TextStyle::Button.resolve(ui.style());
-                    let room = ui.available_width()
-                        - 2.0 * ui.spacing().button_padding.x
-                        - text_width(ui, &count, &font);
-                    let (title, cut) = left_elide(ui, &short.text, &font, room);
-                    // The question line stays one row. The word and its marker (「[详情]」) get
-                    // their width first; then the blocks segment, cut if it must (the question
-                    // keeps at least its "…"), and the question takes what is left (the hover
-                    // has it all).
-                    let mut line = reply.line(view.language);
-                    let inner = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
-                    let head = text_width(ui, &line.head(), &font);
-                    let least = text_width(ui, "…", &font);
-                    let blocks = right_elide(ui, &blocks, &font, (inner - head - least).max(0.0));
-                    let room = inner - head - text_width(ui, &blocks, &font);
-                    line.after = right_elide(ui, &line.after, &font, room);
-                    // The question word leads the second line in its color.
-                    let text = kind_word::job(
-                        ui,
-                        egui::TextStyle::Button,
-                        &format!("{title}{count}\n"),
-                        &line,
-                        &blocks,
-                    );
-                    let row =
-                        ui.selectable_label(view.selected == Some(&reply.requirement.id), text);
-                    // The hover lists every question with its ID, choices, age and what waits
-                    // on it, under the full path when the title is abbreviated or cut.
-                    let mut tip = reply.tip(view.language, now).join("\n");
-                    if short.abbreviated || cut {
-                        tip = format!("{}\n{tip}", short.full);
-                    }
-                    if row.on_hover_text(tip).clicked() {
-                        *open = Some(ReplyItem::Questions(reply.requirement.id.clone()));
-                    }
-                }
+                question_rows(ui, view, &replies, open, now);
                 // Questions first; a stall takes the place of 「没有要你回答的问题」.
                 if let Some(action) = stall_lines(ui, view, now) {
                     restart = Some(action);
@@ -147,32 +100,22 @@ pub(super) fn reply_area(
                 }
             }
             ReplyView::Progress => {
-                let groups = gsdv_core::nmk_progress::lines(state, view.requirements, now);
-                // What is stuck leads the progress, above every line.
+                // What is stuck leads the progress, above the board.
                 if let Some(action) = stall_lines(ui, view, now) {
                     restart = Some(action);
                 }
-                if groups.is_empty() && state.stalls.is_empty() {
+                let rows = gsdv_core::nmk_board::board(state, view.requirements, view.live);
+                if rows.is_empty() && replies.is_empty() && state.stalls.is_empty() {
                     ant::typography(
                         ui,
                         ant::TextKind::Secondary,
                         gsdv_core::i18n::text(view.language, "Nothing in progress"),
                     );
                 }
-                for group in groups {
-                    ui.strong(group.title(view.language));
-                    for line in &group.changes {
-                        let full = line.full_text(view.language);
-                        let text = egui::RichText::new(format!("  {full}"));
-                        let text = if line.state.alarming() {
-                            text.color(ui.visuals().error_fg_color)
-                        } else if line.finished() {
-                            text.weak()
-                        } else {
-                            text
-                        };
-                        ui.label(text).on_hover_text(full);
-                    }
+                board_rows(ui, view, &rows);
+                if !replies.is_empty() {
+                    ui.strong(gsdv_core::i18n::text(view.language, "Waiting for you"));
+                    question_rows(ui, view, &replies, open, now);
                 }
             }
             ReplyView::Docs => {
@@ -216,6 +159,88 @@ pub(super) fn reply_area(
         });
     ui.separator();
     restart
+}
+
+/// The board's rows under their section headings (「在动」, 「卡住」, 「没人管」), one line each,
+/// cut to the column with the whole row (every K, the N, waits and what waits on it) on hover;
+/// a moving row in the primary color, a stuck root strong, its waiters plain.
+/// Example: 「卡住」, ".69 环境准备 c24 · k14 闲着 · 挡住 2 个", "  ├ 任务中心去掉下载 c14 · k13 等它".
+fn board_rows(ui: &mut Ui, view: &DesktopView<'_>, rows: &[gsdv_core::nmk_board::BoardRow]) {
+    use gsdv_core::nmk_board::Section;
+    let mut section = None;
+    for row in rows {
+        if section != Some(row.section) {
+            section = Some(row.section);
+            ui.strong(row.section.title(view.language));
+        }
+        let text = egui::RichText::new(format!("  {}", row.line(view.language)));
+        let text = match row.section {
+            Section::Moving => text.color(ant::Theme::current(ui).primary.normal),
+            Section::Stuck if row.depth == 0 => text.strong(),
+            Section::Stuck | Section::Unattended => text,
+        };
+        ui.add(egui::Label::new(text).truncate())
+            .on_hover_text(row.tip(view.language));
+    }
+}
+
+/// The user's questions, one row per N: its title (with the oldest question's age and the
+/// count), then the question line with what waits on it; a click sets `open` to its questions.
+/// Shown in 待确认 and as 进度's 「等你」. Example: "导入 · 已等 3 分钟 (1)" over "问题 导入要跳过表头吗？".
+fn question_rows(
+    ui: &mut Ui,
+    view: &DesktopView<'_>,
+    replies: &[gsdv_core::nmk_replies::ReplyTab<'_>],
+    open: &mut Option<ReplyItem>,
+    now: u64,
+) {
+    let shorts = gsdv_core::nmk_replies::short_titles(replies, view.language);
+    for (reply, short) in replies.iter().zip(shorts) {
+        // What waits on its questions, one short segment; the hover has all.
+        let blocks = reply
+            .blocks(view.language, 2)
+            .map(|blocks| format!("  {blocks}"))
+            .unwrap_or_default();
+        // The oldest question's age, then the count, after the title.
+        let count = match reply.waited(view.language, now) {
+            Some(waited) => format!("  · {waited}  ({})", reply.count),
+            None => format!("  ({})", reply.count),
+        };
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let room = ui.available_width()
+            - 2.0 * ui.spacing().button_padding.x
+            - text_width(ui, &count, &font);
+        let (title, cut) = left_elide(ui, &short.text, &font, room);
+        // The question line stays one row. The word and its marker (「[详情]」) get
+        // their width first; then the blocks segment, cut if it must (the question
+        // keeps at least its "…"), and the question takes what is left (the hover
+        // has it all).
+        let mut line = reply.line(view.language);
+        let inner = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+        let head = text_width(ui, &line.head(), &font);
+        let least = text_width(ui, "…", &font);
+        let blocks = right_elide(ui, &blocks, &font, (inner - head - least).max(0.0));
+        let room = inner - head - text_width(ui, &blocks, &font);
+        line.after = right_elide(ui, &line.after, &font, room);
+        // The question word leads the second line in its color.
+        let text = kind_word::job(
+            ui,
+            egui::TextStyle::Button,
+            &format!("{title}{count}\n"),
+            &line,
+            &blocks,
+        );
+        let row = ui.selectable_label(view.selected == Some(&reply.requirement.id), text);
+        // The hover lists every question with its ID, choices, age and what waits
+        // on it, under the full path when the title is abbreviated or cut.
+        let mut tip = reply.tip(view.language, now).join("\n");
+        if short.abbreviated || cut {
+            tip = format!("{}\n{tip}", short.full);
+        }
+        if row.on_hover_text(tip).clicked() {
+            *open = Some(ReplyItem::Questions(reply.requirement.id.clone()));
+        }
+    }
 }
 
 /// Draw each stall line in the error color, with a [重启] button when an agent can be restarted

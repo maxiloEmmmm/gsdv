@@ -39,6 +39,8 @@ pub struct DesktopView<'a> {
     pub active_manager: &'a str,
     /// Labels use the app's active language.
     pub language: AppLanguage,
+    /// Which agents run and are in a turn, for the 进度 board.
+    pub live: &'a gsdv_core::nmk_board::Live,
 }
 
 /// How a node's turns are going, painted as its activity dot (and status text where there is

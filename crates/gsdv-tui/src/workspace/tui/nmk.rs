@@ -311,7 +311,10 @@ impl NmkTui {
             .workspace
             .nmk_requirements(app.ctl.active_workspace());
         let tabs = pending_tabs(&ws.nmk, requirements);
-        let rows = self.tabs.build(&ws.nmk, requirements, app.ctl.app_language);
+        let live = app.ctl.workspace.nmk_live(&ws.path);
+        let rows = self
+            .tabs
+            .build(&ws.nmk, requirements, &live, app.ctl.app_language);
         let wanted = self.tabs.wanted(&rows, &ws.nmk);
         self.graph_rect = area;
         let preview = view.previewed_step();
