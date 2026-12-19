@@ -112,8 +112,11 @@ begin
   if E2eCases.run?('dotted-key')
     dotted = "projects.\"#{canon_tree}\".trust_level=\"trusted\""
     screen = run_codex(home, tree, ['-c', dotted], ['Trust this folder'] + ready)
-    fail("dotted key unexpectedly worked:\n#{screen}") unless screen.include?('Trust this folder')
-    puts 'ok: the dotted key form does not work for paths (split on every dot, quotes kept)'
+    # Older Codex asks for trust, newer Codex exits with a config error: either way the form
+    # does not trust the path. Only reaching the composer without the prompt would be a pass.
+    worked = !screen.include?('Trust this folder') && ready.any? { |w| screen.include?(w) }
+    fail("dotted key unexpectedly worked:\n#{screen}") if worked
+    puts 'ok: the dotted key form does not trust a path (prompt or config error)'
   end
 
   # Whenever an override ran: none of them wrote a trust entry into CODEX_HOME (point 5).
