@@ -4,15 +4,13 @@
 # `result`, and provider failures are stalls. Every point prints OBSERVED and compares it with
 # the FIXED table; a differing point is reported and the run goes on (exit 1 if any).
 #
-# Scene: repository svc (main) with four steps, c1..c4 dispatched to k1..k4. The machine lab1 is
-# a directory: what runs there is the commit in lab1/svc.rev, which a K writes itself (the
-# project's own deploy). The root document's `## 测试环境` names lab1.
+# Scene: repository svc (main) with four steps, c1..c4 dispatched to k1..k4. The root document's
+# `## 测试环境` names lab1.
 #
 # Points:
 # note      c2's case ln01 reads "在 lab1 上…": k2's `--note` for it is refused, naming
 #           `--on lab1`; nothing is recorded.
-# history   k3 deploys its build to lab1 and verifies hv01 `--on lab1` (its text names no
-#           machine) and hv02 `--note`; m1 reads the diff and returns it; on plan 1 k3's `--note`
+# history   k3 verifies hv01 `--on lab1` (its text names no machine) and hv02 `--note`; m1 reads the diff and returns it; on plan 1 k3's `--note`
 #           for hv01 is refused (verified on lab1 before).
 # accepted  k4's `--cmd` delivery of c4 is auto-accepted; its landing waits for its prerequisite
 #           前置工作 (a coordination task's References); k4's `result` again (other declarations)
@@ -258,7 +256,6 @@ begin
   @binary = File.join(@root, 'gsdv')
   bin = File.join(@root, 'bin')
   FileUtils.mkdir_p([@workspace, @log, File.dirname(@store), @home, bin], mode: 0o700)
-  FileUtils.mkdir_p(File.join(@root, 'lab1'))
   abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
@@ -294,9 +291,6 @@ begin
   git(@svc, 'init', '-q', '-b', 'main')
   git(@svc, 'add', '-A')
   git(@svc, 'commit', '-q', '-m', 'fixture')
-  main = git(@svc, 'rev-parse', 'HEAD')
-  rev_file = File.join(@root, 'lab1', 'svc.rev')
-  File.write(rev_file, "#{main}\n")
 
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
@@ -343,11 +337,8 @@ begin
                 recorded: !registry.dig('changes', 'c2', 'deliveries', 'k2').nil?},
         ["k2 result --note ln01: #{note.to_s.strip}"])
 
-  # history: k3 deploys its own build to lab1, verifies hv01 --on lab1, is returned by m1, then
-  # tries --note on plan 1.
-  cli(k['k3'], 'env', 'set', 'lab1', 'svc', '--probe', "cat #{rev_file}")
-  c3_head = commit_in('k3', 'c3', 'src/history.rs' => "pub fn history() {}\n")
-  File.write(rev_file, "#{c3_head}\n")
+  # history: k3 verifies hv01 --on lab1, is returned by m1, then tries --note on plan 1.
+  commit_in('k3', 'c3', 'src/history.rs' => "pub fn history() {}\n")
   m1_before = digests('m1').size
   first = cli(k['k3'], *result_args('c3', 0, [['hv01', '--on', 'lab1', '--evidence', evidence],
                                               ['hv02', '--note', '读代码确认只写一次']]))
