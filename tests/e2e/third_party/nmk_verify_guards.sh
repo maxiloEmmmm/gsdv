@@ -18,6 +18,9 @@
 # provider  three turns of c2's K in a row fail with "Concurrency limit exceeded": gsdv keeps
 #           re-delivering; while it backs off after the third, a stall line names k2's provider;
 #           once gsdv re-delivers the stall line goes.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one scene per run, each
+# point uses its own change and K): note-machine-case (note), note-after-machine (history),
+# accepted-no-result (accepted), provider-stall (provider).
 # Runs on a private tmux server with an isolated HOME / GSDV_STORE_PATH, cleaned up at the end
 # (NMK_VG_KEEP=1 keeps the scene).
 # Example: sh tests/e2e/third_party/nmk_verify_guards.sh [gsdv binary]
@@ -35,6 +38,14 @@ require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'note-machine-case' => "a case whose text names lab1: the K's --note for it is refused, naming --on lab1; nothing recorded",
+  'note-after-machine' => "hv01 verified --on lab1, M returns it; on plan 1 the K's --note for hv01 is refused",
+  'accepted-no-result' => '--cmd delivery auto-accepted, landing waits for its prerequisite; a later result for the accepted change is refused',
+  'provider-stall' => 'three failed provider turns (Concurrency limit): gsdv re-delivers, a provider stall line names the K, then clears',
+})
 
 # What each point must observe.
 FIXED = {
@@ -330,59 +341,67 @@ begin
   File.write(evidence, "screenshot\n")
   puts "PASS setup: svc main, c1..c4 on #{kid.values.join(', ')}, lab1"
 
-  # note: ln01 names lab1.
-  commit_in(k2, 'c2', 'src/note.rs' => "pub fn note() {}\n")
-  ok, note = nmk(k[k2], *result_args('c2', 0, [['ln01', '--note', '读代码确认页面会显示说明']]))
-  judge(:note, {refused: !ok, names_on: !ok && note.include?('ln01') && note.include?('--on lab1'),
-                recorded: !registry.dig('changes', 'c2', 'deliveries', k2).nil?},
-        ["#{k2} result --note ln01: #{note.to_s.strip}"])
-
-  # history: k3 verifies hv01 --on lab1, is returned by m1, then tries --note on plan 1.
-  commit_in(k3, 'c3', 'src/history.rs' => "pub fn history() {}\n")
-  m1_before = digests('m1').size
-  first = cli(k[k3], *result_args('c3', 0, [['hv01', '--on', 'lab1', '--evidence', evidence],
-                                              ['hv02', '--note', '读代码确认只写一次']]))
-  review = received('m1', '[看 diff] c3 第 1 轮', from: m1_before)
-  back = cli(m1, 'return', 'c3', '1', '历史页面还要再看一遍')
-  until_true("c3 plan 1 not handed to #{k3}") { digests(k3).find { |d| d.include?('assignment c3 plan 1') } }
-  until_true("#{k3} tree not brought to plan 1") { registry.dig('worktrees', k3, 'plan') == 1 }
-  ok, again = nmk(k[k3], *result_args('c3', 1, [['hv01', '--note', '读代码确认页面没变'],
-                                                  ['hv02', '--note', '读代码确认只写一次']]))
-  judge(:history, {first_review: !review.nil?, returned: back['returned'] == true, refused: !ok,
-                   names_on: !ok && again.include?('hv01') && again.include?('--on lab1')},
-        ["first result: #{first.to_json}", "plan 1 result --note hv01: #{again.to_s.strip}"])
-
-  # accepted: c4 is accepted by gsdv and waits to land (its prerequisite 前置工作 is open), then k4
-  # delivers again with other declarations.
-  commit_in(k4, 'c4', 'src/accept.rs' => "pub fn accept() {}\n")
-  cli(k[k4], *result_args('c4', 0, [['ac01', '--cmd', 'test -f src/accept.rs']]))
-  accepted = maybe(60) { journal.find { |r| r['ev'] == 'auto_accept' && r['change'] == 'c4' } }
-  verifies = journal.count { |r| r['ev'] == 'verify' && r['change'] == 'c4' }
-  ok, late = nmk(k[k4], *result_args('c4', 0, [['ac01', '--note', '读代码确认']]))
-  # Refused as accepted: it names c4 and starts no new verification.
-  judge(:accepted, {auto_accepted: !accepted.nil?, landed: !registry.dig('changes', 'c4', 'landed_at').nil?,
-                    refused: !ok, says_accepted: !ok && late.include?('c4') && late.include?('验收') &&
-                      journal.count { |r| r['ev'] == 'verify' && r['change'] == 'c4' } == verifies},
-        ["#{k4} result after acceptance: #{ok ? late.to_json : late.to_s.strip}"])
-
-  # provider: three failed turns of c2's K in a row (the stub fails the next three queued
-  # messages: the tell and gsdv's two re-deliveries), then one that works.
-  rows = journal.size
-  error = 'stream disconnected before completion: Concurrency limit exceeded for account, please retry later'
-  publish_trigger(prefix(k2) + '.fail-queued', {times: 3, error: error}.to_json)
-  cli(m1, 'tell', k2, 'provider probe', '--change', 'c2')
-  retries = until_true('no third provider_retry', 30) do
-    found = journal.drop(rows).select { |r| r['ev'] == 'provider_retry' && r['agent'] == k2 }
-    found if found.size >= 3
+  if E2eCases.run?('note-machine-case')
+    # note: ln01 names lab1.
+    commit_in(k2, 'c2', 'src/note.rs' => "pub fn note() {}\n")
+    ok, note = nmk(k[k2], *result_args('c2', 0, [['ln01', '--note', '读代码确认页面会显示说明']]))
+    judge(:note, {refused: !ok, names_on: !ok && note.include?('ln01') && note.include?('--on lab1'),
+                  recorded: !registry.dig('changes', 'c2', 'deliveries', k2).nil?},
+          ["#{k2} result --note ln01: #{note.to_s.strip}"])
   end
-  stall = maybe(10) do
-    journal.drop(rows).find { |r| r['ev'] == 'stall' && r['stalls'].to_a.any? { |s| s['cause'] == 'provider' && s['agent'] == k2 } }
+
+  if E2eCases.run?('note-after-machine')
+    # history: k3 verifies hv01 --on lab1, is returned by m1, then tries --note on plan 1.
+    commit_in(k3, 'c3', 'src/history.rs' => "pub fn history() {}\n")
+    m1_before = digests('m1').size
+    first = cli(k[k3], *result_args('c3', 0, [['hv01', '--on', 'lab1', '--evidence', evidence],
+                                                ['hv02', '--note', '读代码确认只写一次']]))
+    review = received('m1', '[看 diff] c3 第 1 轮', from: m1_before)
+    back = cli(m1, 'return', 'c3', '1', '历史页面还要再看一遍')
+    until_true("c3 plan 1 not handed to #{k3}") { digests(k3).find { |d| d.include?('assignment c3 plan 1') } }
+    until_true("#{k3} tree not brought to plan 1") { registry.dig('worktrees', k3, 'plan') == 1 }
+    ok, again = nmk(k[k3], *result_args('c3', 1, [['hv01', '--note', '读代码确认页面没变'],
+                                                    ['hv02', '--note', '读代码确认只写一次']]))
+    judge(:history, {first_review: !review.nil?, returned: back['returned'] == true, refused: !ok,
+                     names_on: !ok && again.include?('hv01') && again.include?('--on lab1')},
+          ["first result: #{first.to_json}", "plan 1 result --note hv01: #{again.to_s.strip}"])
   end
-  cleared = maybe(30) do
-    journal.drop(rows).reverse.find { |r| r['ev'] == 'stall' }&.then { |r| r['stalls'].to_a.none? { |s| s['cause'] == 'provider' } }
+
+  if E2eCases.run?('accepted-no-result')
+    # accepted: c4 is accepted by gsdv and waits to land (its prerequisite 前置工作 is open), then k4
+    # delivers again with other declarations.
+    commit_in(k4, 'c4', 'src/accept.rs' => "pub fn accept() {}\n")
+    cli(k[k4], *result_args('c4', 0, [['ac01', '--cmd', 'test -f src/accept.rs']]))
+    accepted = maybe(60) { journal.find { |r| r['ev'] == 'auto_accept' && r['change'] == 'c4' } }
+    verifies = journal.count { |r| r['ev'] == 'verify' && r['change'] == 'c4' }
+    ok, late = nmk(k[k4], *result_args('c4', 0, [['ac01', '--note', '读代码确认']]))
+    # Refused as accepted: it names c4 and starts no new verification.
+    judge(:accepted, {auto_accepted: !accepted.nil?, landed: !registry.dig('changes', 'c4', 'landed_at').nil?,
+                      refused: !ok, says_accepted: !ok && late.include?('c4') && late.include?('验收') &&
+                        journal.count { |r| r['ev'] == 'verify' && r['change'] == 'c4' } == verifies},
+          ["#{k4} result after acceptance: #{ok ? late.to_json : late.to_s.strip}"])
   end
-  judge(:provider, {retries: retries.size, stall: !stall.nil?, cleared: stall.nil? ? false : cleared == true},
-        ["retries: #{retries.map { |r| r['failures'] }.inspect}", "stall: #{stall&.dig('stalls').to_json}"])
+
+  if E2eCases.run?('provider-stall')
+    # provider: three failed turns of c2's K in a row (the stub fails the next three queued
+    # messages: the tell and gsdv's two re-deliveries), then one that works.
+    rows = journal.size
+    error = 'stream disconnected before completion: Concurrency limit exceeded for account, please retry later'
+    publish_trigger(prefix(k2) + '.fail-queued', {times: 3, error: error}.to_json)
+    cli(m1, 'tell', k2, 'provider probe', '--change', 'c2')
+    retries = until_true('no third provider_retry', 30) do
+      found = journal.drop(rows).select { |r| r['ev'] == 'provider_retry' && r['agent'] == k2 }
+      found if found.size >= 3
+    end
+    stall = maybe(10) do
+      journal.drop(rows).find { |r| r['ev'] == 'stall' && r['stalls'].to_a.any? { |s| s['cause'] == 'provider' && s['agent'] == k2 } }
+    end
+    cleared = maybe(30) do
+      journal.drop(rows).reverse.find { |r| r['ev'] == 'stall' }&.then { |r| r['stalls'].to_a.none? { |s| s['cause'] == 'provider' } }
+    end
+    judge(:provider, {retries: retries.size, stall: !stall.nil?, cleared: stall.nil? ? false : cleared == true},
+          ["retries: #{retries.map { |r| r['failures'] }.inspect}", "stall: #{stall&.dig('stalls').to_json}"])
+  end
 
   if @failed.empty?
     puts 'PASS all points match FIXED'

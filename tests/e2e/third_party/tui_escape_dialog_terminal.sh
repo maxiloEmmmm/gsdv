@@ -8,9 +8,16 @@
 # reports at the pane-relative cell. A stub `hx` (Helix page) starts with the same modes and gets
 # press / drag / release in SGR, then, after `n` turns SGR off, in normal encoding plus a
 # horizontal wheel.
+# Cases share one TUI session but not each other's state (E2E_ONLY=<case>[,…] runs only those,
+# E2E_ONLY=list lists them): escape-dialog, agent-mouse, helix-mouse.
 # Example: bash tests/e2e/third_party/tui_escape_dialog_terminal.sh target/debug/gsdv
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
+source "$(dirname "$0")/../fixtures/e2e_cases.sh"
+e2e_cases \
+  escape-dialog 'Escape closing Quick actions never reaches the Agent terminal (no ^[)' \
+  agent-mouse 'vertical / horizontal / Shift wheel over the Agent pane reach it as exact SGR reports' \
+  helix-mouse 'Helix page gets press / drag / release in SGR and normal encoding, horizontal wheel'
 
 repo_root=$(cd "$(dirname "$0")/../../.." && pwd)
 binary=$(realpath "${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}")
@@ -107,66 +114,82 @@ jq -n --arg path "$workspace" '{active:0, default_agent_kind:"codex",
   runtime_settings:{remote_server_enabled:false, pomodoro_enabled:false},
   workspaces:[{path:$path,agent_kind:"codex"}]}' > "$scratch/store.json"
 
-tmux -L "$socket" -f /dev/null new-session -d -x 120 -y 40 -s esc \
-  env -u GSDV_HOOK_ENDPOINT HOME="$fixture_home" XDG_RUNTIME_DIR="$scratch/runtime" TMPDIR="$scratch/runtime" \
-  GSDV_STORE_PATH="$scratch/store.json" PATH="$fixture_home/bin:$PATH" \
-  "$binary" tui --fps 60
-wait_label yes 'KEYLOG READY'
+tui_started=no
+# Start the TUI with the stub Agent once; every case calls it, later calls return at once.
+# Example: start_tui -> the pane shows 'KEYLOG READY'.
+start_tui() {
+  [[ "$tui_started" == yes ]] && return 0
+  tmux -L "$socket" -f /dev/null new-session -d -x 120 -y 40 -s esc \
+    env -u GSDV_HOOK_ENDPOINT HOME="$fixture_home" XDG_RUNTIME_DIR="$scratch/runtime" TMPDIR="$scratch/runtime" \
+    GSDV_STORE_PATH="$scratch/store.json" PATH="$fixture_home/bin:$PATH" \
+    "$binary" tui --fps 60
+  wait_label yes 'KEYLOG READY'
+  tui_started=yes
+}
 
-tmux -L "$socket" send-keys -t "$pane" -l 'a'
-wait_received a
-for _ in 1 2 3; do
-  tui_open_quick_actions "$socket" "$pane"
-  wait_label yes 'Quick actions'
-  tmux -L "$socket" send-keys -t "$pane" Escape
-  wait_label no 'Quick actions'
-done
-tmux -L "$socket" send-keys -t "$pane" -l 'b'
-wait_received b
-got=$(received)
-if [[ "$got" != ab ]]; then
-  printf 'FAIL the Agent terminal received %q (expected ab): the dialog Escape leaked as ^[\n' "$got" >&2
-  exit 1
+if e2e_case escape-dialog; then
+  start_tui
+  tmux -L "$socket" send-keys -t "$pane" -l 'a'
+  wait_received a
+  for _ in 1 2 3; do
+    tui_open_quick_actions "$socket" "$pane"
+    wait_label yes 'Quick actions'
+    tmux -L "$socket" send-keys -t "$pane" Escape
+    wait_label no 'Quick actions'
+  done
+  tmux -L "$socket" send-keys -t "$pane" -l 'b'
+  wait_received b
+  got=$(received)
+  if [[ "$got" != ab ]]; then
+    printf 'FAIL the Agent terminal received %q (expected ab): the dialog Escape leaked as ^[\n' "$got" >&2
+    exit 1
+  fi
+  printf 'PASS 3 x (open Quick actions -> Escape): the Agent terminal received only %s, no ^[\n' "$got"
 fi
-printf 'PASS 3 x (open Quick actions -> Escape): the Agent terminal received only %s, no ^[\n' "$got"
 
 # Mouse into the Agent pane: `m` turns on mouse reporting in the stub. The pane body starts where
 # its first output row is painted; aim at body cell (5, 2), reported 1-based as 6;3.
-tmux -L "$socket" send-keys -t "$pane" -l 'm'
-wait_received m
-sleep 0.3
-tui_capture "$socket" "$pane"
-tui_locate 'KEYLOG READY'
-x=$((TUI_COL + 5))
-y=$((TUI_ROW + 2))
-# A vertical wheel step scrolls three lines: three reports.
-expect_child "$keylog" $'\e[<65;'"$x;$y"'M' '^[[<65;6;3M^[[<65;6;3M^[[<65;6;3M'
-# Horizontal wheel right / left and Shift+horizontal (macOS Shift+wheel): one report each.
-expect_child "$keylog" $'\e[<67;'"$x;$y"'M' '^[[<67;6;3M'
-expect_child "$keylog" $'\e[<66;'"$x;$y"'M' '^[[<66;6;3M'
-expect_child "$keylog" $'\e[<71;'"$x;$y"'M' '^[[<71;6;3M'
-printf 'PASS Agent pane: vertical, horizontal and Shift+horizontal wheel reached the child at 6;3\n'
+if e2e_case agent-mouse; then
+  start_tui
+  tmux -L "$socket" send-keys -t "$pane" -l 'm'
+  wait_received m
+  sleep 0.3
+  tui_capture "$socket" "$pane"
+  tui_locate 'KEYLOG READY'
+  x=$((TUI_COL + 5))
+  y=$((TUI_ROW + 2))
+  # A vertical wheel step scrolls three lines: three reports.
+  expect_child "$keylog" $'\e[<65;'"$x;$y"'M' '^[[<65;6;3M^[[<65;6;3M^[[<65;6;3M'
+  # Horizontal wheel right / left and Shift+horizontal (macOS Shift+wheel): one report each.
+  expect_child "$keylog" $'\e[<67;'"$x;$y"'M' '^[[<67;6;3M'
+  expect_child "$keylog" $'\e[<66;'"$x;$y"'M' '^[[<66;6;3M'
+  expect_child "$keylog" $'\e[<71;'"$x;$y"'M' '^[[<71;6;3M'
+  printf 'PASS Agent pane: vertical, horizontal and Shift+horizontal wheel reached the child at 6;3\n'
+fi
 
 # Helix page: left press at cell (2, 1), drag to (6, 1), release; SGR first.
-tui_quick_action "$socket" "$pane" Helix
-wait_label yes 'HXLOG READY'
-sleep 0.3
-tui_capture "$socket" "$pane"
-tui_locate 'HXLOG READY'
-x0=$((TUI_COL + 2))
-x1=$((TUI_COL + 6))
-y=$((TUI_ROW + 1))
-expect_child "$hxlog" $'\e[<0;'"$x0;$y"'M' '^[[<0;3;2M'
-expect_child "$hxlog" $'\e[<32;'"$x1;$y"'M' '^[[<32;7;2M'
-expect_child "$hxlog" $'\e[<0;'"$x1;$y"'m' '^[[<0;7;2m'
-# `n` turns SGR off: normal encoding, 32 + code / column / row, release as button 3.
-tmux -L "$socket" send-keys -t "$pane" -l 'n'
-wait_received_in() { for _ in $(seq 1 250); do [[ "$(received "$hxlog")" == *"$1" ]] && return 0; sleep 0.04; done; return 1; }
-wait_received_in n || { printf 'FAIL Helix never received n\n' >&2; exit 1; }
-sleep 0.3
-expect_child "$hxlog" $'\e[<0;'"$x0;$y"'M' '^[[M #"'
-expect_child "$hxlog" $'\e[<32;'"$x1;$y"'M' "^[[M@'\""
-expect_child "$hxlog" $'\e[<0;'"$x1;$y"'m' "^[[M#'\""
-# Horizontal wheel right in normal encoding: 32 + 67 = `c`.
-expect_child "$hxlog" $'\e[<67;'"$x0;$y"'M' '^[[Mc#"'
-printf 'PASS Helix: press / drag / release in SGR and normal encoding, horizontal wheel 67\n'
+if e2e_case helix-mouse; then
+  start_tui
+  tui_quick_action "$socket" "$pane" Helix
+  wait_label yes 'HXLOG READY'
+  sleep 0.3
+  tui_capture "$socket" "$pane"
+  tui_locate 'HXLOG READY'
+  x0=$((TUI_COL + 2))
+  x1=$((TUI_COL + 6))
+  y=$((TUI_ROW + 1))
+  expect_child "$hxlog" $'\e[<0;'"$x0;$y"'M' '^[[<0;3;2M'
+  expect_child "$hxlog" $'\e[<32;'"$x1;$y"'M' '^[[<32;7;2M'
+  expect_child "$hxlog" $'\e[<0;'"$x1;$y"'m' '^[[<0;7;2m'
+  # `n` turns SGR off: normal encoding, 32 + code / column / row, release as button 3.
+  tmux -L "$socket" send-keys -t "$pane" -l 'n'
+  wait_received_in() { for _ in $(seq 1 250); do [[ "$(received "$hxlog")" == *"$1" ]] && return 0; sleep 0.04; done; return 1; }
+  wait_received_in n || { printf 'FAIL Helix never received n\n' >&2; exit 1; }
+  sleep 0.3
+  expect_child "$hxlog" $'\e[<0;'"$x0;$y"'M' '^[[M #"'
+  expect_child "$hxlog" $'\e[<32;'"$x1;$y"'M' "^[[M@'\""
+  expect_child "$hxlog" $'\e[<0;'"$x1;$y"'m' "^[[M#'\""
+  # Horizontal wheel right in normal encoding: 32 + 67 = `c`.
+  expect_child "$hxlog" $'\e[<67;'"$x0;$y"'M' '^[[Mc#"'
+  printf 'PASS Helix: press / drag / release in SGR and normal encoding, horizontal wheel 67\n'
+fi

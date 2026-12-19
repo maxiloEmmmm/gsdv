@@ -8,10 +8,23 @@
 # arrows / Shift+wheel / focused wheel / PageDown / End, frozen sequence header,
 # `m` minimap, Esc; ```mermaid file= (live reload of the .mmd, URL refused, chart-check); and a
 # Live Panel md block with a long sequence diagram browsed through the same focus routing.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one TUI, each case opens
+# its own file): flowchart-reload, sequence-label, layout-diagram, error-box, wide-browse,
+# seq-viewport, file-source, panel-browse.
 # Example: bash tests/e2e/third_party/tui_mermaid.sh [binary] [capture-dir]
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
 source "$(dirname "$0")/../fixtures/tui_graph_keys.sh"
+source "$(dirname "$0")/../fixtures/e2e_cases.sh"
+e2e_cases \
+  flowchart-reload 'flowchart (subgraphs, decision, LR / TD) renders without chrome or source; live reload after the file changes on disk' \
+  sequence-label 'sequence diagram (alt / loop); a message label spanning a participant has no lifeline through it' \
+  layout-diagram 'a mermaid diagram inside a row / col layout' \
+  error-box 'inline mermaid error box with line:col and hint' \
+  wide-browse 'wide diagram clipped, not squeezed; a plain click keeps the keyboard, the keys badge enters keyboard mode, arrows / Shift+wheel scroll, Esc' \
+  seq-viewport 'long sequence diagram in a viewport: focused wheel, PageDown, frozen header, m minimap, End, Esc' \
+  file-source '```mermaid file=: local .mmd rendered, URL refused, live reload, chart-check positions' \
+  panel-browse 'Live Panel md block with a long sequence diagram browsed through the same focus routing (keys badge, PageDown, header, Esc)'
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
@@ -244,6 +257,7 @@ wait_for 'Root'
 click 1 2
 wait_for 'flow.md'
 
+if e2e_case flowchart-reload; then
 open_file 'flow.md'
 wait_for 'Authenticated?'
 sleep 0.5
@@ -260,7 +274,9 @@ printf '\n%smermaid\nflowchart LR\n  x[Reloaded node] --> y[Done]\n%s\n' "$fence
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[I'
 wait_for 'Reloaded node'
 snapshot 02-flow-reloaded
+fi
 
+if e2e_case sequence-label; then
 open_file 'seq.md'
 wait_for 'Auth server'
 sleep 0.5
@@ -273,7 +289,9 @@ grep -E '│ +skip the browser +│' <<<"$label_row" >/dev/null || {
   printf 'FAIL: lifeline crosses or touches the label\n%s\n' "$label_row" >&2
   exit 1
 }
+fi
 
+if e2e_case layout-diagram; then
 open_file 'layout.md'
 wait_for 'Validation runs'
 sleep 0.5
@@ -281,13 +299,17 @@ snapshot 04-layout
 expect 'Edit' 'Valid?' 'Save'
 line="$(capture | grep -F 'Validation runs')"
 [[ "$line" != *"Edit"* ]] || true
+fi
 
+if e2e_case error-box; then
 open_file 'errors.md'
 wait_for 'mermaid error'
 sleep 0.3
 snapshot 05-error
 expect 'line 2:' 'hint:'
+fi
 
+if e2e_case wide-browse; then
 open_file 'wide.md'
 wait_for 'charlie'
 sleep 0.3
@@ -319,7 +341,9 @@ for _ in $(seq 1 30); do wheel "$col" "$row" 68; done
 wait_for 'alpha'
 key Escape
 wait_for 'drag · keys ↗'
+fi
 
+if e2e_case seq-viewport; then
 # Long sequence diagram: browsed in a viewport, page wheel untouched until focused, header pinned,
 # minimap toggle, End, Esc.
 open_file 'seqlong.md'
@@ -356,7 +380,9 @@ wait_for 'response 16'
 expect '▔' 'Client'
 key Escape
 wait_for 'drag · keys ↗'
+fi
 
+if e2e_case file-source; then
 # ```mermaid file=: local file rendered, URL refused, live reload after the .mmd changes.
 open_file 'filed.md'
 wait_for 'Original source'
@@ -370,7 +396,9 @@ snapshot 12-file-reloaded
 check="$(env HOME="$test_home" GSDV_STORE_PATH="$store" "$binary" chart-check "$workspace/filed.md" 2>&1 || true)"
 grep -F 'filed.md:3 (mermaid flowchart)' <<<"$check" >/dev/null || { printf 'FAIL: chart-check file= block\n%s\n' "$check" >&2; exit 1; }
 grep -F 'remote data is not supported' <<<"$check" >/dev/null || { printf 'FAIL: chart-check URL block\n%s\n' "$check" >&2; exit 1; }
+fi
 
+if e2e_case panel-browse; then
 # Live Panel explanation: the md block's sequence diagram is browsed inside the panel with the same
 # focus routing (keys badge, PageDown, header pinned, Esc).
 key Escape
@@ -389,5 +417,6 @@ expect 'Uploader' 'Proxy'
 snapshot 14-panel-browsed
 key Escape
 wait_for 'drag · keys ↗'
+fi
 
 echo "tui_mermaid: ok"

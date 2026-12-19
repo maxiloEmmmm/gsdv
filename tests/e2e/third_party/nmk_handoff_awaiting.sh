@@ -25,6 +25,9 @@
 # blocks   M holds c2, c3 and c4 waiting for d1: the row ends with 「d1 → 挡住 c2 等 3 项」, its
 #          hover lists 「d1 → 挡住 c2、c3、c4」 with the age; `show` lists d1 in n-i-e2e's inbox with
 #          its age.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one scene per run):
+# takeover-prepare (takeover + submit: the submit is of the step the takeover delivered),
+# takeover-backlog (backlog), question-age-blocks (age + blocks).
 # Example: sh tests/e2e/third_party/nmk_handoff_awaiting.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -39,6 +42,13 @@ require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'takeover-prepare' => 'takeover note for an intent N that is not running: gsdv prepares it, delivered once, gone from ledger and inbox; it submits at once',
+  'takeover-backlog' => 'an undelivered takeover survives restarts, arrives from the startup backlog of a prepare start, exactly once',
+  'question-age-blocks' => 'the 「N · e2e」 question row shows 已等 10 小时 and 「d1 → 挡住 c2 等 3 项」; hover and show list the blocked changes with the age',
+})
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
@@ -272,81 +282,92 @@ begin
         '--why', why).fetch('spec_id')
   end
 
-  # takeover: the workspace N writes task 导出 (意图：export) and its step; n-i-export is not running.
-  open_node('工作区')
-  ws = identity('n-ws')
-  back
-  note = '背景：从 Alpha 拆出导出按钮；下一步定验收后提交开发'
-  from = journal.size
-  export = add_task.(ws, '导出', 'export', '导出按钮',
-                     "点导出按钮的行为。\n\n### 需要验证如下\n#### 导出按钮 case\n点导出按钮，得到一份 CSV。\n", note)
-  export_n = 'n-i-export'
-  until_true('the intent N was not started to prepare', 15) { started(from).include?(export_n) }
-  digest = received(export_n, '[接手 from n-ws]')
-  digest = received(export_n, note) unless digest.include?(note)
-  abort "FAIL the takeover lacks the step: #{digest}" unless digest.include?('导出按钮')
-  abort "FAIL no prepare digest: #{digests(export_n)}" unless digests(export_n).any? { |d| d.start_with?('[NMK prepare]') }
-  until_true('the delivered takeover notes stayed in the ledger') { registry.dig('handoffs', export_n).to_a.empty? }
-  abort "FAIL 交接 / 接手 on screen:\n#{screen}" if screen.include?('交接') || screen.include?('接手')
-  shown = cli(ws.merge('GSDV_AGENT_ID' => export_n, 'GSDV_NMK_TOKEN' => identity(export_n)['GSDV_NMK_TOKEN']), 'show')
-  abort "FAIL the inbox still lists the takeover: #{shown['inbox']}" if shown.fetch('inbox').any? { |i| i['kind'] == 'handoff' }
-  puts "PASS takeover: nothing on screen; #{export_n} prepared with 「[接手 from n-ws]」; delivered, it left the ledger and the inbox"
-
-  # submit: the prepared intent N submits the step at once.
-  ran = in_turn(export_n, ['submit', 'development', export, '导出按钮：点按钮导出 CSV'])
-  reply = (JSON.parse(ran['out']) rescue {})
-  abort "FAIL the submit did not take effect: #{ran}" unless ran['status'].zero? && reply['change_id'] && !reply.key?('pending')
-  change = until_true('no development change of the step') { registry['changes'].find { |_, c| c['source_n'] == export_n && c['kind'] == 'development' } }
-  puts "PASS submit: #{reply['change_id']} at once (#{change[0]}, owned by #{export_n})"
-
-  # backlog: a second intent's documents while its N hangs before connecting; restart.
-  import_n = 'n-i-import'
-  File.write(File.join(@log, 'hang-n-import'), '')
-  second = '背景：导入是导出的反向；格式和导出一致'
-  from = journal.size
-  add_task.(ws, '导入', 'import', '导入按钮', "点导入按钮的行为。\n\n### 需要验证如下\n#### 导入按钮 case\n选一份 CSV 导入。\n", second)
-  until_true('the hanging N was not started') { started(from).include?(import_n) }
-  sleep 1
-  abort 'FAIL the hanging N received the note' if digests(import_n).any? { |d| d.include?(second) }
-  quit
-  abort "FAIL the undelivered takeover left the ledger: #{registry['handoffs']}" if registry.dig('handoffs', import_n).to_a.empty?
-  File.delete(File.join(@log, 'hang-n-import'))
-  from = journal.size
-  launch(env)
-  until_true('the N was not prepared after the restart') { started(from).include?(import_n) }
-  received(import_n, second)
-  until_true('the delivered second takeover stayed') { registry.dig('handoffs', import_n).to_a.empty? }
-  quit
-  from = journal.size
-  launch(env)
-  sleep 3
-  abort "FAIL an N that read its takeover was prepared again: #{started(from)}" if started(from).include?(import_n)
-  count = digests(import_n).count { |d| d.include?(second) }
-  abort "FAIL the takeover arrived #{count} times" unless count == 1
-  puts 'PASS backlog: kept over a restart until delivered from the startup backlog of a prepare start, then gone; delivered once'
-
-  # age + blocks: M holds three changes waiting for d1.
-  m1 = identity('m1', m1.fetch('GSDV_NMK_TOKEN'))
-  %w[c2 c3 c4].each { |c| cli(m1, 'block', c, "#{c} 等 Alpha 的超时", '--wait', 'd1') }
-  title, detail, at = until_true('the N · e2e row lacks the blocks segment') do
-    rows = reply_rows('N · e2e')
-    rows if rows && rows[1].include?('d1 → 挡住 c2 等 3 项')
+  # The workspace N writes the documents of takeover-prepare and takeover-backlog.
+  if E2eCases.any?('takeover-prepare', 'takeover-backlog')
+    open_node('工作区')
+    ws = identity('n-ws')
+    back
   end
-  abort "FAIL the N · e2e row lacks its age: #{title}" unless title.include?('已等 10 小时')
-  puts "PASS age: #{title.split('│').map(&:strip).find { |c| c.start_with?('N · e2e') }.inspect}"
-  hover(4, at + 2)
-  tip = until_true('the detail hover lists no blocks') { text = screen; text if text.include?('d1 → 挡住 c2、c3、c4') }
-  line = tip.lines.find { |l| l.include?('d1 → 挡住 c2、c3、c4') }
-  abort "FAIL the tip lacks the age: #{line}" unless line.include?('已等 10 小时')
-  hover(190, 3)
-  # n-i-e2e is not running: the user opens it from its question row to ask `show`.
-  old = (JSON.parse(File.read(prefix(e2e) + '.json'))['GSDV_NMK_TOKEN'] rescue nil)
-  open_reply('N · e2e', '[F7 Back]')
-  a = identity(e2e, old)
-  shown = cli(m1.merge('GSDV_AGENT_ID' => e2e, 'GSDV_NMK_TOKEN' => a['GSDV_NMK_TOKEN']), 'show')
-  item = shown.fetch('inbox').find { |i| i['id'] == 'd1' }
-  abort "FAIL show d1 #{item}" unless item && item['kind'] == 'decision' && item['waited'].to_s.match?(/\b10 h\b/)
-  puts "PASS blocks: row #{detail.split('│').map(&:strip).find { |c| c.include?('挡住') }.inspect}; hover #{line.strip.inspect}; show inbox #{item.slice('id', 'waited')}"
+
+  if E2eCases.run?('takeover-prepare')
+    # takeover: the workspace N writes task 导出 (意图：export) and its step; n-i-export is not running.
+    note = '背景：从 Alpha 拆出导出按钮；下一步定验收后提交开发'
+    from = journal.size
+    export = add_task.(ws, '导出', 'export', '导出按钮',
+                       "点导出按钮的行为。\n\n### 需要验证如下\n#### 导出按钮 case\n点导出按钮，得到一份 CSV。\n", note)
+    export_n = 'n-i-export'
+    until_true('the intent N was not started to prepare', 15) { started(from).include?(export_n) }
+    digest = received(export_n, '[接手 from n-ws]')
+    digest = received(export_n, note) unless digest.include?(note)
+    abort "FAIL the takeover lacks the step: #{digest}" unless digest.include?('导出按钮')
+    abort "FAIL no prepare digest: #{digests(export_n)}" unless digests(export_n).any? { |d| d.start_with?('[NMK prepare]') }
+    until_true('the delivered takeover notes stayed in the ledger') { registry.dig('handoffs', export_n).to_a.empty? }
+    abort "FAIL 交接 / 接手 on screen:\n#{screen}" if screen.include?('交接') || screen.include?('接手')
+    shown = cli(ws.merge('GSDV_AGENT_ID' => export_n, 'GSDV_NMK_TOKEN' => identity(export_n)['GSDV_NMK_TOKEN']), 'show')
+    abort "FAIL the inbox still lists the takeover: #{shown['inbox']}" if shown.fetch('inbox').any? { |i| i['kind'] == 'handoff' }
+    puts "PASS takeover: nothing on screen; #{export_n} prepared with 「[接手 from n-ws]」; delivered, it left the ledger and the inbox"
+
+    # submit: the prepared intent N submits the step at once.
+    ran = in_turn(export_n, ['submit', 'development', export, '导出按钮：点按钮导出 CSV'])
+    reply = (JSON.parse(ran['out']) rescue {})
+    abort "FAIL the submit did not take effect: #{ran}" unless ran['status'].zero? && reply['change_id'] && !reply.key?('pending')
+    change = until_true('no development change of the step') { registry['changes'].find { |_, c| c['source_n'] == export_n && c['kind'] == 'development' } }
+    puts "PASS submit: #{reply['change_id']} at once (#{change[0]}, owned by #{export_n})"
+  end
+
+  if E2eCases.run?('takeover-backlog')
+    # backlog: a second intent's documents while its N hangs before connecting; restart.
+    import_n = 'n-i-import'
+    File.write(File.join(@log, 'hang-n-import'), '')
+    second = '背景：导入是导出的反向；格式和导出一致'
+    from = journal.size
+    add_task.(ws, '导入', 'import', '导入按钮', "点导入按钮的行为。\n\n### 需要验证如下\n#### 导入按钮 case\n选一份 CSV 导入。\n", second)
+    until_true('the hanging N was not started') { started(from).include?(import_n) }
+    sleep 1
+    abort 'FAIL the hanging N received the note' if digests(import_n).any? { |d| d.include?(second) }
+    quit
+    abort "FAIL the undelivered takeover left the ledger: #{registry['handoffs']}" if registry.dig('handoffs', import_n).to_a.empty?
+    File.delete(File.join(@log, 'hang-n-import'))
+    from = journal.size
+    launch(env)
+    until_true('the N was not prepared after the restart') { started(from).include?(import_n) }
+    received(import_n, second)
+    until_true('the delivered second takeover stayed') { registry.dig('handoffs', import_n).to_a.empty? }
+    quit
+    from = journal.size
+    launch(env)
+    sleep 3
+    abort "FAIL an N that read its takeover was prepared again: #{started(from)}" if started(from).include?(import_n)
+    count = digests(import_n).count { |d| d.include?(second) }
+    abort "FAIL the takeover arrived #{count} times" unless count == 1
+    puts 'PASS backlog: kept over a restart until delivered from the startup backlog of a prepare start, then gone; delivered once'
+  end
+
+  if E2eCases.run?('question-age-blocks')
+    # age + blocks: M holds three changes waiting for d1 (m1 has a new token after backlog's restarts).
+    m1 = identity('m1', m1.fetch('GSDV_NMK_TOKEN')) if E2eCases.run?('takeover-backlog')
+    %w[c2 c3 c4].each { |c| cli(m1, 'block', c, "#{c} 等 Alpha 的超时", '--wait', 'd1') }
+    title, detail, at = until_true('the N · e2e row lacks the blocks segment') do
+      rows = reply_rows('N · e2e')
+      rows if rows && rows[1].include?('d1 → 挡住 c2 等 3 项')
+    end
+    abort "FAIL the N · e2e row lacks its age: #{title}" unless title.include?('已等 10 小时')
+    puts "PASS age: #{title.split('│').map(&:strip).find { |c| c.start_with?('N · e2e') }.inspect}"
+    hover(4, at + 2)
+    tip = until_true('the detail hover lists no blocks') { text = screen; text if text.include?('d1 → 挡住 c2、c3、c4') }
+    line = tip.lines.find { |l| l.include?('d1 → 挡住 c2、c3、c4') }
+    abort "FAIL the tip lacks the age: #{line}" unless line.include?('已等 10 小时')
+    hover(190, 3)
+    # n-i-e2e is not running after backlog's restarts: the user opens it from its question row to
+    # ask `show`. Alone (no restart) gsdv may still run the one it prepared on load: that one answers.
+    old = (JSON.parse(File.read(prefix(e2e) + '.json'))['GSDV_NMK_TOKEN'] rescue nil)
+    open_reply('N · e2e', '[F7 Back]')
+    a = E2eCases.run?('takeover-backlog') ? identity(e2e, old) : identity(e2e)
+    shown = cli(m1.merge('GSDV_AGENT_ID' => e2e, 'GSDV_NMK_TOKEN' => a['GSDV_NMK_TOKEN']), 'show')
+    item = shown.fetch('inbox').find { |i| i['id'] == 'd1' }
+    abort "FAIL show d1 #{item}" unless item && item['kind'] == 'decision' && item['waited'].to_s.match?(/\b10 h\b/)
+    puts "PASS blocks: row #{detail.split('│').map(&:strip).find { |c| c.include?('挡住') }.inspect}; hover #{line.strip.inspect}; show inbox #{item.slice('id', 'waited')}"
+  end
 ensure
   E2eCleanup.stop_tmux(@socket)
   E2eCleanup.remove_dir(dir)

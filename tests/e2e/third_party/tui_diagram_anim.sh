@@ -6,9 +6,20 @@
 # figure); (d) folding a g6 tree node shows an in-between frame; (e) an animated diagram that is not
 # on screen (scrolled out, another file, panel closed) makes the TUI write zero bytes, measured on the
 # pane's raw output (tmux pipe-pane).
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one TUI, each case opens
+# its own file): edge-flow (a), node-pulse (b), rewrite-midway (c, file), fold-midway (d),
+# offscreen-silence (e: scrolled out, another file), panel-flow (Live Panel flow, update midway, close).
 # Example: bash tests/e2e/third_party/tui_diagram_anim.sh [binary] [capture-dir]
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
+source "$(dirname "$0")/../fixtures/e2e_cases.sh"
+e2e_cases \
+  edge-flow '(a) mermaid animate: true and g6 ant-line / flow edges move between two moments' \
+  node-pulse '(b) g6 breathing-circle / ripple-circle nodes pulse' \
+  rewrite-midway '(c) rewriting a mermaid block on disk shows an in-between frame (focus-in reload)' \
+  fold-midway '(d) folding a g6 tree node (double click) shows an in-between frame, +2 marker' \
+  offscreen-silence '(e) an animated diagram scrolled out of the preview or behind another file writes zero bytes (pipe-pane); scrolled back it resumes' \
+  panel-flow 'Live Panel md block flow animates, updating the block shows an in-between frame, closing the panel stops all output'
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
@@ -334,8 +345,10 @@ wait_for 'Root'
 click 1 2
 wait_for 'mflow.md'
 
-# (a) Edge flows: the dashes move between two moments (mermaid `animate: true`, g6 ant-line / flow).
 mkdir -p "$burst_dir"
+
+if e2e_case edge-flow; then
+# (a) Edge flows: the dashes move between two moments (mermaid `animate: true`, g6 ant-line / flow).
 open_file 'mflow.md'
 wait_for 'Orders DB'
 sleep 0.4
@@ -348,14 +361,18 @@ wait_for 'worker'
 sleep 1.2
 for i in 1 2 3 4 5; do capture_ansi >"$burst_dir/gflow-$i.ansi"; sleep 0.12; done
 expect_motion "$burst_dir/gflow-*.ansi" 'G6 flow' 'End of g6 flow' a-g6-flow
+fi
 
+if e2e_case node-pulse; then
 # (b) Pulses: the breathing node's border and the ripple ring change over a few cycles.
 open_file 'pulse.md'
 wait_for 'worker'
 sleep 1.2
 for i in $(seq -w 1 20); do capture_ansi >"$burst_dir/pulse-$i.ansi"; sleep 0.1; done
 expect_motion "$burst_dir/pulse-*.ansi" 'G6 pulse' 'End of g6 pulse' b-g6-pulse
+fi
 
+if e2e_case rewrite-midway; then
 # (c) Rewriting the block on disk: a frame between the old and the new figure.
 open_file 'rewrite.md'
 wait_for 'Orders DB'
@@ -382,7 +399,9 @@ sleep 1
 capture_ansi >"$burst_dir/rewrite-new.ansi"
 keep "$burst_dir/rewrite-new.ansi" c-rewrite-2-new
 expect_midway rewrite 'Rewrite target' 'End of rewrite' "$burst_dir/rewrite-old.ansi" "$burst_dir/rewrite-new.ansi" c-rewrite-1-midway
+fi
 
+if e2e_case fold-midway; then
 # (d) Folding a tree node (double click on `ui`): a frame between unfolded and folded.
 open_file 'tree.md'
 wait_for 'panels'
@@ -399,7 +418,9 @@ keep "$burst_dir/fold-new.ansi" d-fold-2-new
 grep -F '+2' <(strip <"$burst_dir/fold-new.ansi") >/dev/null || { printf 'FAIL: folded marker missing\n' >&2; exit 1; }
 expect_midway fold 'Module tree' 'End of tree' "$burst_dir/fold-old.ansi" "$burst_dir/fold-new.ansi" d-fold-1-midway
 # The clicks did not take the keyboard (only the ` keys ` badge does), so there is no focus to release.
+fi
 
+if e2e_case offscreen-silence; then
 # (e) Off-screen animation writes nothing: visible flow keeps producing frames; scrolled out of the
 # preview, another file, and a closed Live Panel produce zero bytes.
 open_file 'long.md'
@@ -427,7 +448,9 @@ sleep 0.5
 other_bytes="$(output_bytes 1.5)"
 snapshot e-3-other-file
 [[ "$other_bytes" -eq 0 ]] || { printf 'FAIL: hidden preview still wrote %s bytes\n' "$other_bytes" >&2; exit 1; }
+fi
 
+if e2e_case panel-flow; then
 # Live Panel md block: the flow animates while the panel shows it; updating the block shows an
 # in-between frame; closing the panel stops all output.
 key Escape
@@ -456,10 +479,11 @@ sleep 0.5
 closed_bytes="$(output_bytes 1.5)"
 snapshot e-5-panel-closed
 [[ "$closed_bytes" -eq 0 ]] || { printf 'FAIL: closed panel still wrote %s bytes\n' "$closed_bytes" >&2; exit 1; }
+fi
 
 if [[ -n "$capture_dir" ]]; then
   printf 'visible %s\nscrolled-out %s\nback %s\nother-file %s\npanel %s\npanel-closed %s\n' \
-    "$visible_bytes" "$scrolled_bytes" "$back_bytes" "$other_bytes" "$panel_bytes" "$closed_bytes" \
+    "${visible_bytes:--}" "${scrolled_bytes:--}" "${back_bytes:--}" "${other_bytes:--}" "${panel_bytes:--}" "${closed_bytes:--}" \
     >"$capture_dir/e-bytes.txt"
 fi
 echo "tui_diagram_anim: ok"

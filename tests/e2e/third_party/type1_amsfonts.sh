@@ -20,6 +20,8 @@
 #   fuzz    random truncations and byte changes (raw file and decrypted
 #           program) of a few fonts: errors allowed, panics not.
 #
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them): golden, verify, fuzz
+# (only verify needs the fontTools reference and the extra TFMs).
 # Usage: tests/e2e/third_party/type1_amsfonts.sh -> report and "PASS type1_amsfonts"
 # Needs: python3 with fontTools (pip install fonttools) for the reference.
 # Env: TYPE1_FONTS  font cache (default ~/.cache/gsdv-work/tex-ref/fonts); the
@@ -28,6 +30,11 @@
 #                   fontTools reference is cached there too;
 #      TYPE1_TFM    LaTeX's TFM set (default ~/.cache/gsdv-work/tex-ref/latex/TeXfonts).
 set -eu
+. "$(dirname "$0")/../fixtures/e2e_cases.sh"
+e2e_cases \
+  golden 'spec vectors: charstring encoding / eexec encryption, synthetic PFA / PFB, flex and hint replacement, seac, cmr10 glyphs against the AFM' \
+  verify 'every glyph of every amsfonts / rsfs pfb: path, advance and bbox equal to fontTools, bbox / WX / Encoding equal to the AFM, advance equal to the TFM' \
+  fuzz 'random truncations and byte changes of a few fonts (raw and decrypted): errors allowed, panics not'
 
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 fonts=${TYPE1_FONTS:-$HOME/.cache/gsdv-work/tex-ref/fonts}
@@ -59,6 +66,7 @@ for f in lcmss8 lcmssb8 lcmssi8; do
 done
 
 # Reference outlines from fontTools (about a minute), regenerated when the script changes.
+if e2e_case verify; then
 bounds_py="$root/tests/e2e/third_party/type1_bounds.py"
 ref="$fonts/type1_reference.txt"
 python3 -E -c 'import fontTools' 2>/dev/null || {
@@ -69,16 +77,23 @@ if [ ! -s "$ref" ] || [ "$bounds_py" -nt "$ref" ]; then
   python3 -E "$bounds_py" $(cat "$ref.list") > "$ref.tmp"
   mv "$ref.tmp" "$ref"
 fi
+fi
 
 (cd "$root" && /usr/bin/lockf -k "$lock" \
   cargo build -q --release --manifest-path crates/type1/Cargo.toml --example check)
 check="$root/target/release/examples/check"
 t1="$ams/fonts/type1/public/amsfonts"
 
+if e2e_case golden; then
 "$check" golden --cmr10 "$t1/cm/cmr10.pfb" --cmr10-afm "$ams/fonts/afm/public/amsfonts/cm/cmr10.afm"
+fi
+if e2e_case verify; then
 "$check" verify --pfb "$ams/fonts/type1" --pfb "$rsfs/rsfs/type1" \
   --afm "$ams/fonts/afm" --afm "$rsfs/rsfs/type1/afm" \
   --tfm "$texfonts" --tfm "$ams/fonts/tfm" --tfm "$fonts/cm-tfm" --reference "$ref"
+fi
+if e2e_case fuzz; then
 "$check" fuzz --rounds 2000 "$t1/cm/cmr10.pfb" "$t1/cm/cmmi10.pfb" "$t1/cm/cmex10.pfb" \
   "$t1/symbols/msam10.pfb" "$t1/euler/eufm10.pfb" "$rsfs/rsfs/type1/rsfs10.pfb"
+fi
 echo "PASS type1_amsfonts"

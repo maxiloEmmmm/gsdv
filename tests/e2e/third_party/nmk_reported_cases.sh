@@ -25,6 +25,9 @@
 # 7. 合入只重跑 --cmd case，且只在目标分支在它们可能读的路径上动过时：c4 的 --cmd 在 c2 合入前跑在旧 main 上，
 #    c2 合入后 c4 合入时 journal 有 purpose land 的 verify 行（树与门槛时不同）；c2 在它测过的树上合入、没有 land
 #    行；只用 --on 交付的 c3 交 M 读证据，m1 accept 后在 main 动过之后合入，从来没有 verify 行。
+# 用例（E2E_ONLY=<用例>[,…] 只跑这些，E2E_ONLY=list 列出；现场每次都搭）：no-cases-step（第 3 点）、
+# spec-branch-cases（第 2 点）、case-syntax（第 1 点，单独跑时 k1 自己先提交 src/page.rs）、gates-land（第 4、5、7 点：
+# 第 7 点要 c2 已合入、c4 停在运行中，是一个序列）、no-code-delivery（第 6 点）。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_RC_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_reported_cases.sh [gsdv 二进制]
 set -eu
@@ -40,6 +43,15 @@ require 'digest'
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'no-cases-step' => 'p3: N submit development of a step without a verification section is refused',
+  'spec-branch-cases' => "p2: result cases are read from the spec branch, not the K's branch; a branch editing the step doc is refused",
+  'case-syntax' => 'p1: --case by ID / STEP/ID / title; unknown, twice, missing case, --cmd without --case, --on without --evidence refused; mixed result auto-accepts and lands',
+  'gates-land' => 'p4/p5/p7: result identity while --cmd runs and after accept, --cmd failure then retry, land re-runs --cmd only when main moved, --on goes to M',
+  'no-code-delivery' => 'p6: a delivery with no diff: --note goes to M review, --cmd true auto-accepts; landing only ticks the step',
+})
 
 # 每一点必须观察到的事实。示例：FIXED[:p5][:verdict] -> 'failed'。
 FIXED = {
@@ -473,152 +485,169 @@ begin
   puts 'PASS setup: webapp (release/1.0.0) c1 打开页面, c5 联调验证, c6 联调回归; service (main) c2 回归, c3 接口说明, c4 排序修复'
 
   # 3. 没有验证段的 step 提交被拒（见上）。
-  judge(:p3, {submit_refused: !apdc01_refused['status'].zero?, submit_error: apdc01_refused['err'].to_s.strip},
-        ["first submit (no verification section): #{apdc01_refused.to_json}"])
+  if E2eCases.run?('no-cases-step')
+    judge(:p3, {submit_refused: !apdc01_refused['status'].zero?, submit_error: apdc01_refused['err'].to_s.strip},
+          ["first submit (no verification section): #{apdc01_refused.to_json}"])
+  end
 
-  # 2. k1 的分支改了 step 文档：删掉 rf03、加上 nw09。
-  page_doc = 'gsdv-spec/ps/p001.web/t001.task-pages.md'
-  k1_tree = registry.dig('worktrees', k1, 'path')
-  edited = File.read(File.join(k1_tree, page_doc))
-               .sub(/#### 刷新保持 case \{#rf03\}\n[^\n]*\n/, "#### 新入口 case {#nw09}\n新入口能打开页面。\n")
-  fail('the branch edit did not replace rf03') unless edited.include?('{#nw09}') && !edited.include?('{#rf03}')
-  commit_in(k1, 'c1', 'src/page.rs' => "pub fn open() {}\n", page_doc => edited)
-  branch_named = refused(k[k1], '没有 case「nw09」',
-                         *result_args('c1', [['op01', '--cmd', 'true'], ['du02', '--cmd', 'true'], ['nw09', '--cmd', 'true']]))
-  ok_spec, spec_named = nmk(k[k1], *result_args('c1', [['op01', '--cmd', 'true'], ['du02', '--cmd', 'true'], ['rf03', '--cmd', 'true']]))
-  judge(:p2, {branch_case_refused: branch_named.include?('rf03 刷新保持 case') && !branch_named.include?('nw09 新入口'),
-              spec_cases_accepted: !ok_spec && !spec_named.include?('没有 case') && !spec_named.include?('的验证方式'),
-              refused_by_branch_check: !ok_spec && spec_named.include?('would change requirement documents'),
-              nothing_ran: verify_rows('c1').empty? && registry.dig('changes', 'c1', 'deliveries', k1).nil?},
-        ["claims as in the branch's document: #{branch_named}",
-         "claims as on release/1.0.0: #{ok_spec ? spec_named.to_json : spec_named.strip}"])
-  # k1 把文档改回去：分支只剩代码。
-  git(k1_tree, 'checkout', 'HEAD~1', '--', page_doc)
-  git(k1_tree, 'commit', '-q', '-m', 'c1: take the spec branch document back')
+  if E2eCases.run?('spec-branch-cases')
+    # 2. k1 的分支改了 step 文档：删掉 rf03、加上 nw09。
+    page_doc = 'gsdv-spec/ps/p001.web/t001.task-pages.md'
+    k1_tree = registry.dig('worktrees', k1, 'path')
+    edited = File.read(File.join(k1_tree, page_doc))
+                 .sub(/#### 刷新保持 case \{#rf03\}\n[^\n]*\n/, "#### 新入口 case {#nw09}\n新入口能打开页面。\n")
+    fail('the branch edit did not replace rf03') unless edited.include?('{#nw09}') && !edited.include?('{#rf03}')
+    commit_in(k1, 'c1', 'src/page.rs' => "pub fn open() {}\n", page_doc => edited)
+    branch_named = refused(k[k1], '没有 case「nw09」',
+                           *result_args('c1', [['op01', '--cmd', 'true'], ['du02', '--cmd', 'true'], ['nw09', '--cmd', 'true']]))
+    ok_spec, spec_named = nmk(k[k1], *result_args('c1', [['op01', '--cmd', 'true'], ['du02', '--cmd', 'true'], ['rf03', '--cmd', 'true']]))
+    judge(:p2, {branch_case_refused: branch_named.include?('rf03 刷新保持 case') && !branch_named.include?('nw09 新入口'),
+                spec_cases_accepted: !ok_spec && !spec_named.include?('没有 case') && !spec_named.include?('的验证方式'),
+                refused_by_branch_check: !ok_spec && spec_named.include?('would change requirement documents'),
+                nothing_ran: verify_rows('c1').empty? && registry.dig('changes', 'c1', 'deliveries', k1).nil?},
+          ["claims as in the branch's document: #{branch_named}",
+           "claims as on release/1.0.0: #{ok_spec ? spec_named.to_json : spec_named.strip}"])
+    # k1 把文档改回去：分支只剩代码。
+    git(k1_tree, 'checkout', 'HEAD~1', '--', page_doc)
+    git(k1_tree, 'commit', '-q', '-m', 'c1: take the spec branch document back')
+  
+  else
+    # 单独跑第 1 点：k1 的分支只要有 --cmd 检查的代码文件。
+    commit_in(k1, 'c1', 'src/page.rs' => "pub fn open() {}\n") if E2eCases.run?('case-syntax')
+  end
 
-  # 1. case 的写法。
-  ok_cmds = [['op01', '--cmd', 'test -f src/page.rs'], ['pgop01/du02', '--cmd', 'true'], ['刷新保持 case', '--cmd', 'true']]
-  unknown = refused(k[k1], '这个 step 没有 case「zz99」', *result_args('c1', [*ok_cmds, ['zz99', '--note', 'x']]))
-  twice = refused(k[k1], 'case op01 写了两次', *result_args('c1', [*ok_cmds, ['pgop01/op01', '--cmd', 'true']]))
-  missing = refused(k[k1], '缺 rf03 的验证方式', *result_args('c1', ok_cmds.first(2)))
-  cmd_alone = refused(k[k1], '--cmd goes after --case ID', 'result', 'c1', 'c1 完成', '--plan', '0', '--cmd', 'true')
-  on_alone = refused(k[k1], '--on lab1 needs --evidence', *result_args('c1', [['op01', '--on', 'lab1'], *ok_cmds.drop(1)]))
-  nothing_ran = verify_rows('c1').empty? && registry.dig('changes', 'c1', 'deliveries', k1).nil?
-  rows = journal.size
-  reply = cli(k[k1], *result_args('c1', ok_cmds))
-  row = verify_verdict('c1', rows)
-  accepted, landed = auto_landed('c1')
-  judge(:p1, {unknown: !unknown.empty?, twice: !twice.empty?, missing: !missing.empty?,
-              cmd_without_case: !cmd_alone.empty?, on_without_evidence: !on_alone.empty?, nothing_ran: nothing_ran,
-              verify: reply['verify'], verdict: row['verdict'],
-              cases: registry.dig('changes', 'c1', 'deliveries', k1, 'verified', 'cases').to_h.keys.sort,
-              auto_accept: accepted, landed: landed},
-        ["unknown: #{unknown[0, 200]}", "twice: #{twice}", "missing: #{missing[0, 200]}", "--cmd without --case: #{cmd_alone}",
-         "--on without --evidence: #{on_alone}", "ID + STEP/ID + title: #{reply.to_json}", "journal: #{row.to_json}"])
+  if E2eCases.run?('case-syntax')
+    # 1. case 的写法。
+    ok_cmds = [['op01', '--cmd', 'test -f src/page.rs'], ['pgop01/du02', '--cmd', 'true'], ['刷新保持 case', '--cmd', 'true']]
+    unknown = refused(k[k1], '这个 step 没有 case「zz99」', *result_args('c1', [*ok_cmds, ['zz99', '--note', 'x']]))
+    twice = refused(k[k1], 'case op01 写了两次', *result_args('c1', [*ok_cmds, ['pgop01/op01', '--cmd', 'true']]))
+    missing = refused(k[k1], '缺 rf03 的验证方式', *result_args('c1', ok_cmds.first(2)))
+    cmd_alone = refused(k[k1], '--cmd goes after --case ID', 'result', 'c1', 'c1 完成', '--plan', '0', '--cmd', 'true')
+    on_alone = refused(k[k1], '--on lab1 needs --evidence', *result_args('c1', [['op01', '--on', 'lab1'], *ok_cmds.drop(1)]))
+    nothing_ran = verify_rows('c1').empty? && registry.dig('changes', 'c1', 'deliveries', k1).nil?
+    rows = journal.size
+    reply = cli(k[k1], *result_args('c1', ok_cmds))
+    row = verify_verdict('c1', rows)
+    accepted, landed = auto_landed('c1')
+    judge(:p1, {unknown: !unknown.empty?, twice: !twice.empty?, missing: !missing.empty?,
+                cmd_without_case: !cmd_alone.empty?, on_without_evidence: !on_alone.empty?, nothing_ran: nothing_ran,
+                verify: reply['verify'], verdict: row['verdict'],
+                cases: registry.dig('changes', 'c1', 'deliveries', k1, 'verified', 'cases').to_h.keys.sort,
+                auto_accept: accepted, landed: landed},
+          ["unknown: #{unknown[0, 200]}", "twice: #{twice}", "missing: #{missing[0, 200]}", "--cmd without --case: #{cmd_alone}",
+           "--on without --evidence: #{on_alone}", "ID + STEP/ID + title: #{reply.to_json}", "journal: #{row.to_json}"])
+  
+  end
 
-  # 4（前半）：c4 的 --cmd 等 @hold 被删，门槛停在运行中。
-  File.write(@hold, '')
-  hold_cmd = "while [ -e #{@hold} ]; do sleep 0.1; done; test -f src/sort.rs"
-  commit_in(k4, 'c4', 'src/sort.rs' => "pub fn keep_order() {}\n")
-  c4_claims = [['so01', '--cmd', hold_cmd]]
-  c4_rows = journal.size
-  c4_reply = cli(k[k4], *result_args('c4', c4_claims))
-  until_true('c4 gate did not start') { journal.drop(c4_rows).find { |r| r['ev'] == 'verify' && r['change'] == 'c4' && r['state'] == 'running' } }
-  running_same = nmk(k[k4], *result_args('c4', c4_claims))
-  running_changed = nmk(k[k4], *result_args('c4', [['so01', '--note', '读代码确认排序保持']]))
+  if E2eCases.run?('gates-land')
+    # 4（前半）：c4 的 --cmd 等 @hold 被删，门槛停在运行中。
+    File.write(@hold, '')
+    hold_cmd = "while [ -e #{@hold} ]; do sleep 0.1; done; test -f src/sort.rs"
+    commit_in(k4, 'c4', 'src/sort.rs' => "pub fn keep_order() {}\n")
+    c4_claims = [['so01', '--cmd', hold_cmd]]
+    c4_rows = journal.size
+    c4_reply = cli(k[k4], *result_args('c4', c4_claims))
+    until_true('c4 gate did not start') { journal.drop(c4_rows).find { |r| r['ev'] == 'verify' && r['change'] == 'c4' && r['state'] == 'running' } }
+    running_same = nmk(k[k4], *result_args('c4', c4_claims))
+    running_changed = nmk(k[k4], *result_args('c4', [['so01', '--note', '读代码确认排序保持']]))
+  
+    # 5. c2 的 bk01 失败，k2 补上再交付。
+    commit_in(k2, 'c2', 'src/regress.rs' => "pub fn regress() {}\n")
+    c2_claims = [['bk01', '--cmd', 'test -f src/regress_fixed.rs'], ['ui01', '--cmd', 'true']]
+    k2_before = digests(k2).size
+    rows = journal.size
+    first = cli(k[k2], *result_args('c2', c2_claims))
+    failed = verify_verdict('c2', rows)
+    told = received(k2, 'case bk01 的 --cmd 没有通过', from: k2_before)
+    recorded = !registry.dig('changes', 'c2', 'deliveries', k2).nil?
+    failures = registry.dig('changes', 'c2', 'verify_failures').to_a.size
+    commit_in(k2, 'c2', 'src/regress_fixed.rs' => "pub fn fixed() {}\n")
+    rows = journal.size
+    again = cli(k[k2], *result_args('c2', c2_claims))
+    passed = verify_verdict('c2', rows)
+    accepted, landed = auto_landed('c2')
+    judge(:p5, {verify: first['verify'], verdict: failed['verdict'], case: failed['case'],
+                k2_told: told.include?('test -f src/regress_fixed.rs') && told.include?('exit status: 1'),
+                recorded: recorded, failures: failures, again: again['verify'], again_verdict: passed['verdict'],
+                auto_accept: accepted, landed: landed,
+                failures_after: registry.dig('changes', 'c2', 'verify_failures').to_a.size},
+          ["first result: #{first.to_json}", "journal: #{failed.to_json}", "k2 digest: #{told.lines.first(2).join.strip}",
+           "again: #{again.to_json}", "journal: #{passed.to_json}"])
+  
+    # 7（--on）：k3 在 lab1 上验过，只用 --on 交付；这时 main 已经因 c2 动过。gsdv 不看机器，交 M 读证据。
+    commit_in(k3, 'c3', 'src/api.rs' => "pub fn describe() {}\n")
+    shot = File.join(root, 'dc01.png')
+    File.write(shot, "screenshot\n")
+    c3_manager = registry.dig('changes', 'c3', 'manager')
+    m_before = digests(c3_manager).size
+    on_reply = cli(k[k3], *result_args('c3', [['dc01', '--on', 'lab1', '--evidence', shot]]))
+    on_review = received(c3_manager, '[看 diff] c3 第 1 轮', from: m_before)
+    on_m_accept = cli(identity(c3_manager), 'accept', 'c3', '1')
+    on_landed = (Timeout.timeout(60) { sleep 0.2 until registry.dig('changes', 'c3', 'landed_at'); true } rescue false)
+    fail('c3 did not land') unless on_landed
+    on_accepted = journal.any? { |r| r['ev'] == 'auto_accept' && r['change'] == 'c3' }
+  
+    # 7（--cmd）：c2 已合入，放开 c4：门槛在旧 main 上通过，合入时 main 动过 -> land 重跑。
+    File.delete(@hold)
+    gate = verify_verdict('c4', c4_rows)
+    _, c4_landed = auto_landed('c4', 90)
+    land = verify_rows('c4', 'land').find { |r| r.key?('verdict') }
+    landed_at = ->(change) { registry.dig('changes', change, 'landed_at').to_i }
+    judge(:p7, {land_run: !land.nil?, land_verdict: land&.fetch('verdict'),
+                tree_moved: !land.nil? && land['tree'] != gate['tree'], landed: c4_landed,
+                landed_after_c2: landed_at.('c4') > landed_at.('c2'), c2_land_run: !verify_rows('c2', 'land').empty?,
+                on_recorded: on_reply['recorded'], on_review: on_review.include?('有 --on 的 case：dc01（lab1，证据'),
+                on_auto_accept: on_accepted, on_m_accepted: on_m_accept['accepted'] == true,
+                on_landed_after_c2: landed_at.('c3') > landed_at.('c2'), on_verify_rows: verify_rows('c3').size},
+          ["c4 gate: #{gate.to_json}", "c4 land rows: #{verify_rows('c4', 'land').to_json}",
+           "c2 verify rows: #{verify_rows('c2').map { |r| r.slice('purpose', 'state', 'verdict') }.to_json}",
+           "c3 result: #{on_reply.to_json}", "c3 review: #{on_review.lines.grep(/看 diff/).first.to_s.strip[0, 160]}",
+           "landed_at c2 #{landed_at.('c2')} c3 #{landed_at.('c3')} c4 #{landed_at.('c4')}"])
+  
+    # 4（后半）：自动验收之后再发。
+    rows = journal.size
+    accepted_same = nmk(k[k4], *result_args('c4', c4_claims))
+    accepted_changed = nmk(k[k4], *result_args('c4', [['so01', '--note', '读代码确认排序保持']]))
+    sleep 2
+    judge(:p4, {verify: c4_reply['verify'], running_same: answer(running_same), running_changed: answer(running_changed),
+                accepted_same: answer(accepted_same), accepted_changed_refused: !accepted_changed.first,
+                no_new_verify: journal.drop(rows).none? { |r| r['ev'] == 'verify' && r['change'] == 'c4' }},
+          ["first: #{c4_reply.to_json}", "running, same: #{running_same.to_json}",
+           "running, --note instead: #{running_changed.to_json}",
+           "auto-accepted, same: #{accepted_same.to_json}", "auto-accepted, --note instead: #{accepted_changed.to_json}"])
+  
+  end
 
-  # 5. c2 的 bk01 失败，k2 补上再交付。
-  commit_in(k2, 'c2', 'src/regress.rs' => "pub fn regress() {}\n")
-  c2_claims = [['bk01', '--cmd', 'test -f src/regress_fixed.rs'], ['ui01', '--cmd', 'true']]
-  k2_before = digests(k2).size
-  rows = journal.size
-  first = cli(k[k2], *result_args('c2', c2_claims))
-  failed = verify_verdict('c2', rows)
-  told = received(k2, 'case bk01 的 --cmd 没有通过', from: k2_before)
-  recorded = !registry.dig('changes', 'c2', 'deliveries', k2).nil?
-  failures = registry.dig('changes', 'c2', 'verify_failures').to_a.size
-  commit_in(k2, 'c2', 'src/regress_fixed.rs' => "pub fn fixed() {}\n")
-  rows = journal.size
-  again = cli(k[k2], *result_args('c2', c2_claims))
-  passed = verify_verdict('c2', rows)
-  accepted, landed = auto_landed('c2')
-  judge(:p5, {verify: first['verify'], verdict: failed['verdict'], case: failed['case'],
-              k2_told: told.include?('test -f src/regress_fixed.rs') && told.include?('exit status: 1'),
-              recorded: recorded, failures: failures, again: again['verify'], again_verdict: passed['verdict'],
-              auto_accept: accepted, landed: landed,
-              failures_after: registry.dig('changes', 'c2', 'verify_failures').to_a.size},
-        ["first result: #{first.to_json}", "journal: #{failed.to_json}", "k2 digest: #{told.lines.first(2).join.strip}",
-         "again: #{again.to_json}", "journal: #{passed.to_json}"])
-
-  # 7（--on）：k3 在 lab1 上验过，只用 --on 交付；这时 main 已经因 c2 动过。gsdv 不看机器，交 M 读证据。
-  commit_in(k3, 'c3', 'src/api.rs' => "pub fn describe() {}\n")
-  shot = File.join(root, 'dc01.png')
-  File.write(shot, "screenshot\n")
-  c3_manager = registry.dig('changes', 'c3', 'manager')
-  m_before = digests(c3_manager).size
-  on_reply = cli(k[k3], *result_args('c3', [['dc01', '--on', 'lab1', '--evidence', shot]]))
-  on_review = received(c3_manager, '[看 diff] c3 第 1 轮', from: m_before)
-  on_m_accept = cli(identity(c3_manager), 'accept', 'c3', '1')
-  on_landed = (Timeout.timeout(60) { sleep 0.2 until registry.dig('changes', 'c3', 'landed_at'); true } rescue false)
-  fail('c3 did not land') unless on_landed
-  on_accepted = journal.any? { |r| r['ev'] == 'auto_accept' && r['change'] == 'c3' }
-
-  # 7（--cmd）：c2 已合入，放开 c4：门槛在旧 main 上通过，合入时 main 动过 -> land 重跑。
-  File.delete(@hold)
-  gate = verify_verdict('c4', c4_rows)
-  _, c4_landed = auto_landed('c4', 90)
-  land = verify_rows('c4', 'land').find { |r| r.key?('verdict') }
-  landed_at = ->(change) { registry.dig('changes', change, 'landed_at').to_i }
-  judge(:p7, {land_run: !land.nil?, land_verdict: land&.fetch('verdict'),
-              tree_moved: !land.nil? && land['tree'] != gate['tree'], landed: c4_landed,
-              landed_after_c2: landed_at.('c4') > landed_at.('c2'), c2_land_run: !verify_rows('c2', 'land').empty?,
-              on_recorded: on_reply['recorded'], on_review: on_review.include?('有 --on 的 case：dc01（lab1，证据'),
-              on_auto_accept: on_accepted, on_m_accepted: on_m_accept['accepted'] == true,
-              on_landed_after_c2: landed_at.('c3') > landed_at.('c2'), on_verify_rows: verify_rows('c3').size},
-        ["c4 gate: #{gate.to_json}", "c4 land rows: #{verify_rows('c4', 'land').to_json}",
-         "c2 verify rows: #{verify_rows('c2').map { |r| r.slice('purpose', 'state', 'verdict') }.to_json}",
-         "c3 result: #{on_reply.to_json}", "c3 review: #{on_review.lines.grep(/看 diff/).first.to_s.strip[0, 160]}",
-         "landed_at c2 #{landed_at.('c2')} c3 #{landed_at.('c3')} c4 #{landed_at.('c4')}"])
-
-  # 4（后半）：自动验收之后再发。
-  rows = journal.size
-  accepted_same = nmk(k[k4], *result_args('c4', c4_claims))
-  accepted_changed = nmk(k[k4], *result_args('c4', [['so01', '--note', '读代码确认排序保持']]))
-  sleep 2
-  judge(:p4, {verify: c4_reply['verify'], running_same: answer(running_same), running_changed: answer(running_changed),
-              accepted_same: answer(accepted_same), accepted_changed_refused: !accepted_changed.first,
-              no_new_verify: journal.drop(rows).none? { |r| r['ev'] == 'verify' && r['change'] == 'c4' }},
-        ["first: #{c4_reply.to_json}", "running, same: #{running_same.to_json}",
-         "running, --note instead: #{running_changed.to_json}",
-         "auto-accepted, same: #{accepted_same.to_json}", "auto-accepted, --note instead: #{accepted_changed.to_json}"])
-
-  # 6. 没有代码的交付：c5 用 --note，c6 用 --cmd true。
-  pages_doc = 'p001.web/t001.task-pages.md'
-  m1_before = digests('m1').size
-  note_reply = cli(k[k5], *result_args('c5', [['lk01', '--note', '测试机上走通了整条链路'], ['lk02', '--note', '两端数据比对一致']]))
-  review = received('m1', '[看 diff] c5 第 1 轮', from: m1_before)
-  sent_to_m = until_true('no manager_review row for c5') { journal.find { |r| r['ev'] == 'manager_review' && r['change'] == 'c5' } }
-  note_auto = journal.any? { |r| r['ev'] == 'auto_accept' && r['change'] == 'c5' }
-  m1_accept = cli(m1, 'accept', 'c5', '1')
-  note_landed = (Timeout.timeout(60) { sleep 0.2 until registry.dig('changes', 'c5', 'landed_at'); true } rescue false)
-  rows = journal.size
-  cmd_reply = cli(k[k6], *result_args('c6', [['lk03', '--cmd', 'true']]))
-  cmd_row = verify_verdict('c6', rows)
-  cmd_accepted, cmd_landed = auto_landed('c6')
-  fail('c6 did not land') unless cmd_landed
-  merge = journal.find { |r| r['ev'] == 'merge' && r['change'] == 'c6' && r['agent'] == k6 }
-  c6_land = journal.find { |r| r['ev'] == 'land' && r['change'] == 'c6' }
-  judge(:p6, {note_recorded: note_reply['recorded'], note_review: !sent_to_m.nil?,
-              m1_told: review.include?('有 --note 的 case：lk01、lk02'), note_auto_accept: note_auto,
-              m1_accepted: m1_accept['accepted'] == true, note_landed: note_landed,
-              note_ticked: ticked?('webapp', 'release/1.0.0', pages_doc, 'jtrg01'),
-              cmd_verify: cmd_reply['verify'], cmd_verdict: cmd_row['verdict'], cmd_merge: merge&.fetch('outcome'),
-              cmd_auto_accept: cmd_accepted, cmd_land: c6_land&.fetch('outcome'),
-              cmd_ticked: ticked?('webapp', 'release/1.0.0', pages_doc, 'jtrg02'),
-              cmd_land_run: !verify_rows('c6', 'land').empty?},
-        ["c5 result: #{note_reply.to_json}", "m1 digest: #{review.lines.grep(/看 diff/).first.to_s.strip[0, 160]}",
-         "m1 accept: #{m1_accept.to_json}", "c6 result: #{cmd_reply.to_json}", "c6 journal verify: #{cmd_row.to_json}",
-         "c6 merge: #{merge.to_json}", "c6 land: #{c6_land.to_json}"])
+  if E2eCases.run?('no-code-delivery')
+    # 6. 没有代码的交付：c5 用 --note，c6 用 --cmd true。
+    pages_doc = 'p001.web/t001.task-pages.md'
+    m1_before = digests('m1').size
+    note_reply = cli(k[k5], *result_args('c5', [['lk01', '--note', '测试机上走通了整条链路'], ['lk02', '--note', '两端数据比对一致']]))
+    review = received('m1', '[看 diff] c5 第 1 轮', from: m1_before)
+    sent_to_m = until_true('no manager_review row for c5') { journal.find { |r| r['ev'] == 'manager_review' && r['change'] == 'c5' } }
+    note_auto = journal.any? { |r| r['ev'] == 'auto_accept' && r['change'] == 'c5' }
+    m1_accept = cli(m1, 'accept', 'c5', '1')
+    note_landed = (Timeout.timeout(60) { sleep 0.2 until registry.dig('changes', 'c5', 'landed_at'); true } rescue false)
+    rows = journal.size
+    cmd_reply = cli(k[k6], *result_args('c6', [['lk03', '--cmd', 'true']]))
+    cmd_row = verify_verdict('c6', rows)
+    cmd_accepted, cmd_landed = auto_landed('c6')
+    fail('c6 did not land') unless cmd_landed
+    merge = journal.find { |r| r['ev'] == 'merge' && r['change'] == 'c6' && r['agent'] == k6 }
+    c6_land = journal.find { |r| r['ev'] == 'land' && r['change'] == 'c6' }
+    judge(:p6, {note_recorded: note_reply['recorded'], note_review: !sent_to_m.nil?,
+                m1_told: review.include?('有 --note 的 case：lk01、lk02'), note_auto_accept: note_auto,
+                m1_accepted: m1_accept['accepted'] == true, note_landed: note_landed,
+                note_ticked: ticked?('webapp', 'release/1.0.0', pages_doc, 'jtrg01'),
+                cmd_verify: cmd_reply['verify'], cmd_verdict: cmd_row['verdict'], cmd_merge: merge&.fetch('outcome'),
+                cmd_auto_accept: cmd_accepted, cmd_land: c6_land&.fetch('outcome'),
+                cmd_ticked: ticked?('webapp', 'release/1.0.0', pages_doc, 'jtrg02'),
+                cmd_land_run: !verify_rows('c6', 'land').empty?},
+          ["c5 result: #{note_reply.to_json}", "m1 digest: #{review.lines.grep(/看 diff/).first.to_s.strip[0, 160]}",
+           "m1 accept: #{m1_accept.to_json}", "c6 result: #{cmd_reply.to_json}", "c6 journal verify: #{cmd_row.to_json}",
+           "c6 merge: #{merge.to_json}", "c6 land: #{c6_land.to_json}"])
+  
+  end
 
   puts 'PASS all points match FIXED'
 ensure

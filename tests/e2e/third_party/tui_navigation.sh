@@ -1,8 +1,19 @@
 #!/usr/bin/env bash
 # Drive the workspace router and overlay stack through a real terminal.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; all share one TUI and each
+# starts and ends on the Agent view): column-browser, sidebar-palette, spotlight-routes,
+# agent-actions, pane-header-palette, workspace-actions.
 # Example: bash tests/e2e/third_party/tui_navigation.sh target/debug/gsdv
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
+source "$(dirname "$0")/../fixtures/e2e_cases.sh"
+e2e_cases \
+  column-browser 'New workspace column browser: browse past five columns, wheel back, blank click, Ctrl+N creates folders' \
+  sidebar-palette 'footer right-click palette (modifier taps stay with the PTY), Collapse / Expand sidebar tile' \
+  spotlight-routes 'F2 Spotlight, Alt+Down target, Dir / Workflow / Terminal / Helix / Back routes, terminal palette' \
+  agent-actions 'Agent palette glyphs, Restart agent child + confirmation each closed by one Esc' \
+  pane-header-palette 'right-click on the empty pane header opens pane operations (Add agent tab...)' \
+  workspace-actions 'workspace right-click: Change directory draft survives palette and image gallery, Close workspace cancelled'
 
 repo_root=$(cd "$(dirname "$0")/../../.." && pwd)
 binary=$(realpath "${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}")
@@ -88,6 +99,7 @@ tmux -L "$socket" -f /dev/null new-session -d -x 120 -y 40 -s navigate \
 wait_label yes 'FIXTURE_AGENT_READY'
 
 # Browse past five columns, scroll back to an ancestor, and create in its contents column.
+if e2e_case column-browser; then
 mkdir -p "$workspace/dir-one/dir-two/dir-three/dir-four/dir-five/dir-six/dir-seven"
 tui_quick_action "$socket" "$pane" 'New workspace'
 wait_label yes '▸ Root'
@@ -140,12 +152,14 @@ wait_label yes 'child ›'
 [[ -d "$workspace/dir-one/sibling/child" ]]
 tmux -L "$socket" send-keys -t "$pane" Escape
 wait_label no 'Open workspace'
+fi
 
 wait_label no '[⋯]'
 wait_label no '[<]'
 wait_label no '[>]'
 
 # A blank footer right-click opens the generic palette. Modifier taps now stay with the PTY.
+if e2e_case sidebar-palette; then
 tmux -L "$socket" send-keys -t "$pane" -l $'\033[57443;3:1u\033[57443;1:3u'
 sleep 0.12
 wait_label no 'Quick actions'
@@ -171,7 +185,9 @@ wait_label yes 'Expand sidebar'
 tui_click_palette_tile "$socket" "$pane" 'Quick actions' 'Expand sidebar'
 wait_label no 'Quick actions'
 wait_label no '[⋯]'
+fi
 
+if e2e_case spotlight-routes; then
 tmux -L "$socket" send-keys -t "$pane" F2
 wait_label yes 'Rank'
 # Alt+Down moves the Spotlight target through core focus; keys typed right after reach that Agent.
@@ -201,8 +217,10 @@ tui_quick_action "$socket" "$pane" Back
 wait_label yes 'Rank'
 tmux -L "$socket" send-keys -t "$pane" F2
 wait_label no 'Rank'
+fi
 
 # The clicked Agent owns the palette. Each confirmation and child closes one level per Esc.
+if e2e_case agent-actions; then
 click_label 'FIXTURE_AGENT_READY' 2
 wait_label yes '┌ Quick actions'
 wait_label yes 'Stop agent'
@@ -255,16 +273,20 @@ wait_label no '┌ Restart agent'
 tmux -L "$socket" send-keys -t "$pane" Escape
 wait_label no '┌ Quick actions'
 wait_label yes 'FIXTURE_AGENT_READY'
+fi
 
 # The empty portion of the pane header exposes pane operations through the same grid.
+if e2e_case pane-header-palette; then
 tmux -L "$socket" send-keys -t "$pane" -l $'\033[<2;118;1M\033[<2;118;1m'
 wait_label yes '┌ Quick actions'
 wait_label yes 'Add agent tab...'
 wait_label no 'Stop agent'
 tmux -L "$socket" send-keys -t "$pane" Escape
 wait_label no '┌ Quick actions'
+fi
 
 # A right click on the first workspace opens its actions. Cancel both draft and confirmation.
+if e2e_case workspace-actions; then
 tmux -L "$socket" send-keys -t "$pane" -l $'\033[<2;2;1M\033[<2;2;1m'
 wait_label yes 'Change directory...'
 wait_label no 'Quick actions'
@@ -297,4 +319,5 @@ tmux -L "$socket" send-keys -t "$pane" Escape
 wait_label no "Close workspace '"
 wait_label yes 'FIXTURE_AGENT_READY'
 jq -e --arg path "$workspace" '.workspaces | length == 1 and .[0].path == $path' "$scratch/store.json" >/dev/null
+fi
 printf 'PASS: right-click precedence, stacked Agent actions, workspace routes and overlay cancellation\n'

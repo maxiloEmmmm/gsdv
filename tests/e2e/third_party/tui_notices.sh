@@ -7,9 +7,16 @@
 # (not before 6 s); Restart agent -> New session shows a green (#34D399, "✓") success gone within
 # the 4 s lifetime; Workflow -> right-click Root -> Copy path shows "Workflow path copied".
 # Private tmux server, HOME and GSDV_STORE_PATH.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one TUI): warning-toast,
+# success-toast, copy-path-toast.
 # Example: bash tests/e2e/third_party/tui_notices.sh [gsdv binary]
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
+source "$(dirname "$0")/../fixtures/e2e_cases.sh"
+e2e_cases \
+  warning-toast 'Restart agent -> Resume session without a session: gold warning toast bottom-right, keys still reach the agent, gone after the 8 s lifetime (not before 5 s)' \
+  success-toast 'Restart agent -> New session: green success toast gone within the 4 s lifetime' \
+  copy-path-toast 'Workflow -> right-click Root -> Copy path shows Workflow path copied and leaves on its own'
 
 repo_root=$(cd "$(dirname "$0")/../../.." && pwd)
 binary=$(realpath "${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}")
@@ -109,6 +116,7 @@ tmux -L "$socket" -f /dev/null new-session -d -x "$width" -y "$height" -s notice
 tmux -L "$socket" pipe-pane -O -t "$pane" "cat >'$raw'"
 wait_label 'STUB_AGENT_READY'
 
+if e2e_case warning-toast; then
 # 1. Warning: Resume with no recorded session.
 restart 'Resume session' 'Restart this Agent and resume its session?'
 wait_label "$warning_text"
@@ -126,7 +134,9 @@ sleep 5
   { echo 'FAIL: warning left before 5 s' >&2; exit 1; }
 gone=$(wait_gone "$warning_text" 5)
 echo "warning dismissed $gone s after the 5 s check"
+fi
 
+if e2e_case success-toast; then
 # 2. Success: a fresh session.
 restart 'New session' 'Restart this Agent with a new session?'
 wait_label "$success_text"
@@ -134,7 +144,9 @@ assert_corner "$success_text"
 LC_ALL=C grep -a -F -- "$success_sgr" "$raw" >/dev/null || { echo 'FAIL: success bar is not green' >&2; exit 1; }
 gone=$(wait_gone "$success_text" 6)
 echo "success dismissed after $gone s"
+fi
 
+if e2e_case copy-path-toast; then
 # 3. Success from a copy: Workflow -> right-click Root -> Copy path.
 tui_quick_action "$socket" "$pane" Workflow
 wait_label 'Root'
@@ -148,5 +160,6 @@ tmux -L "$socket" send-keys -t "$pane" -l "$(printf '\033[<0;%d;%dM\033[<0;%d;%d
 wait_label "$copy_text"
 assert_corner "$copy_text"
 gone=$(wait_gone "$copy_text" 6)
+fi
 echo "PASS: warning (gold, >5 s, keys pass through), success (green) and copy notices painted" \
   "bottom-right and dismissed on their own (copy after $gone s)"
