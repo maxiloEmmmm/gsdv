@@ -110,6 +110,16 @@ rescue Timeout::Error
   nil
 end
 
+# 台账由 store writer 合并写盘：反复取一行的事实（只取台账与屏幕；`show` 一轮里调多了 gsdv 会拒绝，在等到之后
+# 再调一次），直到取到的键与 EXPECT 一致（最多 seconds 秒），返回最后一次的事实交给 judge，不靠固定 sleep。
+# 示例：settle(:d1) { {stored: registry.dig('decisions', d1, 'waits_for')} } -> {stored: […]}。
+def settle(row, seconds = 15)
+  want = EXPECT.fetch(row)
+  facts = nil
+  poll(seconds) { facts = yield; facts.all? { |key, value| !want.key?(key) || want[key] == value } }
+  facts
+end
+
 # 只对私有 tmux server 发命令。示例：tmux('send-keys', '-t', 'nmk:0.0', 'F7')。
 def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
@@ -261,7 +271,8 @@ def submit_in_turn(step, title, text)
   n = agent_ending(step).fetch('GSDV_AGENT_ID')
   File.delete(prefix(n) + '.ran') rescue nil
   open_terminal(title)
-  sleep 0.5
+  # Type once the N's terminal is open (keys sent before it are lost).
+  until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "提交开发：#{text}")
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
   ran = until_true("#{title} submit did not run") { JSON.parse(File.read(prefix(n) + '.ran')) if File.size?(prefix(n) + '.ran') }
@@ -335,6 +346,9 @@ end
 # 用 Ctrl+Q 退出 gsdv（台账落盘），删掉旧的 agent 环境记录，再启动。示例：restart。
 def restart
   pid = tmux('display-message', '-p', '-t', 'nmk:0.0', '#{pane_pid}').to_i
+  # gsdv and every agent it started exit before anything else happens: a stub still alive
+  # would take a trigger meant for its successor.
+  procs = E2eCleanup.tree(pid)
   tmux('send-keys', '-t', 'nmk:0.0', 'C-q')
   until_true('gsdv did not quit', 30) do
     Process.kill(0, pid)
@@ -342,6 +356,7 @@ def restart
   rescue Errno::ESRCH
     true
   end
+  E2eCleanup.wait_exited(procs)
   E2eCleanup.stop_tmux(@socket)
   Dir.glob(File.join(@log, '*.json')).each { |file| File.delete(file) }
   launch
@@ -451,11 +466,13 @@ begin
   # d1. 字段要在丙方的契约里加：M 在 c2 里 report 丙方（d2，丙方的 N 来定），甲方让 d1 等 d2。
   d2 = cli(m1, 'report', 'c2', 'gamm01', '契约里给接口加一个字段（来自 d1）').fetch('decision_id')
   attach = nmk(alpha, 'depend', d2, '--decision', d1)
-  sleep 1.5
+  shown = nil
+  facts = settle(:d1) do
+    {attached: attach[0], stored: registry.dig('decisions', d1, 'waits_for'), in_user_list: in_reply_list?('甲方')}
+  end
   shown = cli(alpha, 'show')
-  judge(:d1, {attached: attach[0], stored: registry.dig('decisions', d1, 'waits_for'),
-              in_inbox: shown['inbox'].any? { |item| item['id'] == d1 }, in_user_list: in_reply_list?('甲方'),
-              waiting: shown.dig('pending_decisions', d1, 'waiting')},
+  facts.merge!(in_inbox: shown['inbox'].any? { |item| item['id'] == d1 }, waiting: shown.dig('pending_decisions', d1, 'waiting'))
+  judge(:d1, facts,
         ["depend #{d2} --decision #{d1}: #{attach[1].to_json[0, 400]}", "show inbox: #{shown['inbox'].to_json[0, 200]}",
          "pending_decisions.#{d1}: #{shown.dig('pending_decisions', d1).to_json[0, 300]}"])
 
@@ -467,11 +484,11 @@ begin
   untouched = land_block('c2')['waits_for'].nil?
   gate_reply = nmk(m1, 'block', 'c2', '--hold', 'land', '--wait', 'c3')
   recheck_reply = nmk(m1, 'block', 'c4', '--hold', 'land', '--wait', d2)
-  sleep 2
   label = gate_reply[0] ? gate_reply[1]['label'].to_s : ''
   reason_line = held['c2']['reason'].lines.first.strip
   row = poll(15) { overview(m1).lines.find { |line| line.include?("等 c3 合入：#{reason_line[0, 20]}") } }
-  judge(:s1, {stored_c2: land_block('c2')['waits_for'], stored_c4: land_block('c4')['waits_for'],
+  stored = settle(:s1) { {stored_c2: land_block('c2')['waits_for'], stored_c4: land_block('c4')['waits_for']} }
+  judge(:s1, {**stored,
               in_user_list: %w[门槛 复验].select { |t| in_reply_list?(t) },
               label: label == "c2 合入 等 c3 合入：#{reason_line}" && !row.nil?,
               with_reason: !with_reason[0] && with_reason[1].include?('takes no REASON'),
@@ -493,9 +510,11 @@ begin
   end
   land_reply = nmk(m1, 'block', 'c6', '--hold', 'land', '--wait', 'c1')
   after_reply = nmk(m1, 'block', 'c5', '--hold', 'land', '--wait', 'c1')
-  sleep 1.5
-  judge(:o0, {land_held: !land6.nil?, auto_accepted: !auto_accepted6.nil?, c6_waits: land_block('c6')['waits_for'], c5_waits: land_block('c5')['waits_for'],
-              listed: %w[后续 收尾].select { |t| in_reply_list?(t) }},
+  facts = settle(:o0) do
+    {land_held: !land6.nil?, auto_accepted: !auto_accepted6.nil?, c6_waits: land_block('c6')['waits_for'], c5_waits: land_block('c5')['waits_for'],
+     listed: %w[后续 收尾].select { |t| in_reply_list?(t) }}
+  end
+  judge(:o0, facts,
         ["c6 land hold: #{land6.to_json[0, 200]}", "block c6 --hold land: #{land_reply.to_json[0, 200]}",
          "block c5 --hold land: #{after_reply.to_json[0, 200]}"])
 
@@ -509,9 +528,11 @@ begin
   first = nmk(beta, 'depend', 'c7', '--decision', d3)
   first_stored = first[0] ? first[1]['waits_for'] : nil
   replaced = nmk(beta, 'depend', 'c1', '--decision', d3)
-  sleep 1.5
-  judge(:d2, {accepted: first[0], first_stored: first_stored, stored: registry.dig('decisions', d3, 'waits_for'),
-              in_user_list: in_reply_list?('乙方')},
+  facts = settle(:d2) do
+    {accepted: first[0], first_stored: first_stored, stored: registry.dig('decisions', d3, 'waits_for'),
+     in_user_list: in_reply_list?('乙方')}
+  end
+  judge(:d2, facts,
         ["k7 depend #{d1} --change c7: #{side_hold.to_json[0, 200]}", "depend c7 --decision #{d3}: #{first.to_json[0, 300]}",
          "then depend c1 --decision #{d3}: #{replaced.to_json[0, 300]}"])
 
@@ -552,8 +573,8 @@ begin
   saved = {d1 => registry.dig('decisions', d1, 'waits_for'), d3 => registry.dig('decisions', d3, 'waits_for'),
            'c2' => land_block('c2')['waits_for'], 'c4' => land_block('c4')['waits_for'],
            'c5' => land_block('c5')['waits_for'], 'c6' => land_block('c6')['waits_for']}
-  restart
   rows = journal.size
+  restart
   m1 = identity('m1')
   sleep 5
   after = {d1 => registry.dig('decisions', d1, 'waits_for'), d3 => registry.dig('decisions', d3, 'waits_for'),
@@ -602,10 +623,12 @@ begin
 
   # u1. 甲方 N 还是 gsdv 预备启动的（用户没来）：它让 d1 等 c1，立即挂上，d1 离开 inbox，没有草稿。
   immediate = nmk(alpha, 'depend', 'c1', '--decision', d1)
-  sleep 1.5
-  judge(:u1, {immediate: immediate[0] && immediate[1]['waits_for'] == [{'change' => 'c1'}],
-              after_waits: registry.dig('decisions', d1, 'waits_for'), in_inbox: in_inbox?(alpha, d1),
-              no_drafts: registry['drafts'].nil?},
+  facts = settle(:u1) do
+    {immediate: immediate[0] && immediate[1]['waits_for'] == [{'change' => 'c1'}],
+     after_waits: registry.dig('decisions', d1, 'waits_for'), no_drafts: registry['drafts'].nil?}
+  end
+  facts[:in_inbox] = in_inbox?(alpha, d1)
+  judge(:u1, facts,
         ["depend c1 --decision #{d1} (prepared N): #{immediate.to_json[0, 300]}"])
 
   # s3 / o1. 用户删掉检出里的 gate.txt；c3 交付并合入（目录勾选，后续与收尾的前置完成）：gsdv 自动重做 c2 的合入，
@@ -618,7 +641,9 @@ begin
   c2_landed = until_true('c2 did not land after its redo', 90) { registry.dig('changes', 'c2', 'landed_at') }
   judge(:s3, {auto_continue: !auto2.nil?, released: land_block('c2').nil?, landed: !c2_landed.nil?},
         ["auto_continue: #{auto2.to_json}", "c2 landed_at: #{c2_landed}"])
-  released = until_true('prerequisites of 后续 / 收尾 were not released', 60) { journal.drop(rows).find { |row| row['ev'] == 'released' } }
+  released = until_true('prerequisites of 后续 / 收尾 were not released', 60) do
+    journal.drop(rows).find { |row| row['ev'] == 'released' && row['waited'].to_json.include?('catl01') }
+  end
   sleep 5
   others = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' && %w[c5 c6].include?(row['change']) }
   judge(:o1, {released: !released.nil?, redone: others, c5_waits: land_block('c5')['waits_for'],
