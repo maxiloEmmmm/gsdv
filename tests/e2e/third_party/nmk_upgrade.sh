@@ -22,6 +22,9 @@
 #    cleared), k3 healthy again, rebuilt from nmk/… and started in its new folder (no breaker
 #    row, no failed delivery). Then its folder is deleted while k3 runs and m1 tells it
 #    something: the failed delivery drops the tree, k3 is rebuilt and gets the tell; no breaker.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; each row is one case on
+# the aged-ledger scene, which every run sets up once): suite-gate-redeliver (a), orphan-stall (b),
+# phantom-tree (c1 + c2, c2 needs the tree c1 rebuilt).
 # NMK_UP_KEEP=1 keeps the scene. Example: sh tests/e2e/third_party/nmk_upgrade.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -36,6 +39,13 @@ require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'suite-gate-redeliver' => 'a: an old held Suite gate becomes k1\'s redeliver step (suite_dropped); k1 gets a tree back and acts; m1 reads one [升级] line',
+  'orphan-stall' => 'b: an idle-yielded K with no tree is a stall: show lists it unattended, the TUI says nobody is working on it',
+  'phantom-tree' => 'c: a deleted worktree folder is dropped on load (breaker cleared) and rebuilt; deleted while running, a tell rebuilds it',
+})
 
 # The breaker reason an older gsdv wrote for a K running in a deleted folder.
 MISSING_TRIP = 'delivery failed 3 times: NMK delivery failed: No such file or directory (os error 2)'.freeze
@@ -325,69 +335,75 @@ begin
   stalls = -> { journal.reverse.find { |row| row['ev'] == 'stall' }&.fetch('stalls') || [] }
 
   # a. The old Suite gate becomes k1's next step; k1 comes back and acts; m1 hears one line.
-  dropped = within(20) { since(rows, 'suite_dropped').find { |row| row['change'] == 'c1' } }
-  note = within(40) { digests('k1').find { |d| d.include?('验收方式已更新') } }
-  k1_back = note && within(20) { in_tree?('k1') }
-  File.write(File.join(tree('k1'), 'tool1.txt'), "tool 1\n") if k1_back
-  git(tree('k1'), 'add', '-A') if k1_back
-  git(tree('k1'), 'commit', '-q', '-m', 'tool 1') if k1_back
-  acted = k1_back && turn('k1', ['result', 'c1', 'Tool 1 done under the new rules', '--plan', '0',
-                                 '--case', 't1a2', '--cmd', 'test -f tool1.txt'])
-  m1_line = within(40) { digests('m1').find { |d| d.include?('[升级] c1 plan 0') } }
-  stalls_k1 = stalls.().select { |stall| stall['agent'] == 'k1' }
-  facts_a = {dropped: dropped&.slice('agent', 'plan', 'next'), suite_left: registry.dig('changes', 'c1').key?('suite'),
-             suite_blocks: registry.dig('changes', 'c1', 'blocks').to_a.count { |b| b['action'] == 'suite' },
-             note: !note.nil?, note_scope: note.to_s.include?('c1 plan 0'), k1_in_tree: !!k1_back,
-             acted: acted && acted['status'], m1_line: !m1_line.nil?, k1_stalls: stalls_k1.size}
-  judge('a suite gate -> k1 redelivers', dropped && dropped['next'] == 'redeliver' && dropped['agent'] == 'k1' &&
-          !facts_a[:suite_left] && facts_a[:suite_blocks].zero? && facts_a[:note] && facts_a[:note_scope] &&
-          facts_a[:k1_in_tree] && facts_a[:acted] == 0 && facts_a[:m1_line] && stalls_k1.empty?,
-        facts_a, ["k1 note: #{note.to_s.gsub("\n", ' ⏎ ')[/[^⏎]*验收方式已更新[^⏎]*/].to_s[0, 220]}",
-                  "k1 result: #{acted.to_json[0, 300]}",
-                  "m1 line: #{m1_line.to_s[/\[升级\][^\n]*/]}"])
+  if E2eCases.run?('suite-gate-redeliver')
+    dropped = within(20) { since(rows, 'suite_dropped').find { |row| row['change'] == 'c1' } }
+    note = within(40) { digests('k1').find { |d| d.include?('验收方式已更新') } }
+    k1_back = note && within(20) { in_tree?('k1') }
+    File.write(File.join(tree('k1'), 'tool1.txt'), "tool 1\n") if k1_back
+    git(tree('k1'), 'add', '-A') if k1_back
+    git(tree('k1'), 'commit', '-q', '-m', 'tool 1') if k1_back
+    acted = k1_back && turn('k1', ['result', 'c1', 'Tool 1 done under the new rules', '--plan', '0',
+                                   '--case', 't1a2', '--cmd', 'test -f tool1.txt'])
+    m1_line = within(40) { digests('m1').find { |d| d.include?('[升级] c1 plan 0') } }
+    stalls_k1 = stalls.().select { |stall| stall['agent'] == 'k1' }
+    facts_a = {dropped: dropped&.slice('agent', 'plan', 'next'), suite_left: registry.dig('changes', 'c1').key?('suite'),
+               suite_blocks: registry.dig('changes', 'c1', 'blocks').to_a.count { |b| b['action'] == 'suite' },
+               note: !note.nil?, note_scope: note.to_s.include?('c1 plan 0'), k1_in_tree: !!k1_back,
+               acted: acted && acted['status'], m1_line: !m1_line.nil?, k1_stalls: stalls_k1.size}
+    judge('a suite gate -> k1 redelivers', dropped && dropped['next'] == 'redeliver' && dropped['agent'] == 'k1' &&
+            !facts_a[:suite_left] && facts_a[:suite_blocks].zero? && facts_a[:note] && facts_a[:note_scope] &&
+            facts_a[:k1_in_tree] && facts_a[:acted] == 0 && facts_a[:m1_line] && stalls_k1.empty?,
+          facts_a, ["k1 note: #{note.to_s.gsub("\n", ' ⏎ ')[/[^⏎]*验收方式已更新[^⏎]*/].to_s[0, 220]}",
+                    "k1 result: #{acted.to_json[0, 300]}",
+                    "m1 line: #{m1_line.to_s[/\[升级\][^\n]*/]}"])
+  end
 
   # b. The orphaned c2: k2 is down without a tree, no mail, no hold: a stall line.
-  within(20) { stalls.().any? { |s| s['agent'] == 'k2' } }
-  # What the N reads: one `show`.
-  stall = cli(n, 'show').fetch('stalls', []).find { |s| s['agent'] == 'k2' }
-  # The 待确认 column may cut the line's end.
-  shown = within(20) { screen.include?('K2: nobody is working on') }
-  journal_stall = journal.drop(rows).reverse.find { |row| row['ev'] == 'stall' && row['stalls'].any? { |s| s['agent'] == 'k2' } }
-  facts_b = {cause: stall&.dig('cause'), changes: stall&.dig('changes'), shown: !!shown, journal: !journal_stall.nil?}
-  judge('b orphaned c2 is a stall', facts_b == {cause: 'unattended', changes: 1, shown: true, journal: true},
-        facts_b, ["stall: #{stall.to_json}",
-                  "screen line: #{screen.lines.find { |l| l.include?('nobody is working') }.to_s.strip[0, 160]}"])
+  if E2eCases.run?('orphan-stall')
+    within(20) { stalls.().any? { |s| s['agent'] == 'k2' } }
+    # What the N reads: one `show`.
+    stall = cli(n, 'show').fetch('stalls', []).find { |s| s['agent'] == 'k2' }
+    # The 待确认 column may cut the line's end.
+    shown = within(20) { screen.include?('K2: nobody is working on') }
+    journal_stall = journal.drop(rows).reverse.find { |row| row['ev'] == 'stall' && row['stalls'].any? { |s| s['agent'] == 'k2' } }
+    facts_b = {cause: stall&.dig('cause'), changes: stall&.dig('changes'), shown: !!shown, journal: !journal_stall.nil?}
+    judge('b orphaned c2 is a stall', facts_b == {cause: 'unattended', changes: 1, shown: true, journal: true},
+          facts_b, ["stall: #{stall.to_json}",
+                    "screen line: #{screen.lines.find { |l| l.include?('nobody is working') }.to_s.strip[0, 160]}"])
+  end
 
   # c. k3's phantom tree is dropped on load, k3 healthy and rebuilt; then its folder goes while it
   # runs and a delivery to it rebuilds it instead of tripping the breaker.
-  gone = within(20) { since(rows, 'worktree_gone').find { |row| row['agent'] == 'k3' } }
-  k3_back = within(40) { registry.dig('worktrees', 'k3') && File.directory?(tree('k3')) && in_tree?('k3') }
-  k3_branch = k3_back && git(tree('k3'), 'symbolic-ref', '--short', 'HEAD').strip
-  facts_c1 = {gone_missing: gone&.dig('missing'), breaker_cleared: gone&.dig('breaker_cleared'),
-              unhealthy: registry.fetch('unhealthy', {}).key?('k3'), k3_in_tree: !!k3_back,
-              on_branch: k3_branch == registry.dig('changes', 'c3', 'branches', 'k3'),
-              breaker_rows: since(rows, 'breaker').count { |r| r['agent'] == 'k3' },
-              failed_deliveries: since(rows, 'delivery_failed').count { |r| r['agent'] == 'k3' }}
-  judge('c1 phantom tree dropped on load', facts_c1 == {gone_missing: true, breaker_cleared: true, unhealthy: false,
-                                                        k3_in_tree: true, on_branch: true, breaker_rows: 0, failed_deliveries: 0},
-        facts_c1, ["worktree_gone: #{gone.to_json}", "k3 branch: #{k3_branch}", "trees: #{registry['worktrees'].keys}"])
+  if E2eCases.run?('phantom-tree')
+    gone = within(20) { since(rows, 'worktree_gone').find { |row| row['agent'] == 'k3' } }
+    k3_back = within(40) { registry.dig('worktrees', 'k3') && File.directory?(tree('k3')) && in_tree?('k3') }
+    k3_branch = k3_back && git(tree('k3'), 'symbolic-ref', '--short', 'HEAD').strip
+    facts_c1 = {gone_missing: gone&.dig('missing'), breaker_cleared: gone&.dig('breaker_cleared'),
+                unhealthy: registry.fetch('unhealthy', {}).key?('k3'), k3_in_tree: !!k3_back,
+                on_branch: k3_branch == registry.dig('changes', 'c3', 'branches', 'k3'),
+                breaker_rows: since(rows, 'breaker').count { |r| r['agent'] == 'k3' },
+                failed_deliveries: since(rows, 'delivery_failed').count { |r| r['agent'] == 'k3' }}
+    judge('c1 phantom tree dropped on load', facts_c1 == {gone_missing: true, breaker_cleared: true, unhealthy: false,
+                                                          k3_in_tree: true, on_branch: true, breaker_rows: 0, failed_deliveries: 0},
+          facts_c1, ["worktree_gone: #{gone.to_json}", "k3 branch: #{k3_branch}", "trees: #{registry['worktrees'].keys}"])
 
-  sleep 2
-  rows2 = journal.size
-  before = starts('k3')
-  FileUtils.rm_rf(tree('k3'))
-  cli(m1, 'tell', 'k3', 'Interface note after the folder went', '--change', 'c3')
-  regone = within(20) { since(rows2, 'worktree_gone').find { |row| row['agent'] == 'k3' } }
-  restarted = within(40) { starts('k3') > before && File.directory?(tree('k3')) && in_tree?('k3') }
-  told = within(40) { digests('k3').find { |d| d.include?('Interface note after the folder went') } }
-  facts_c2 = {failed_deliveries: since(rows2, 'delivery_failed').count { |r| r['agent'] == 'k3' },
-              gone_missing: regone&.dig('missing'), rebuilt: !!restarted, told: !told.nil?,
-              tree_note: told.to_s.include?('is gone'),
-              breaker_rows: since(rows2, 'breaker').count { |r| r['agent'] == 'k3' },
-              unhealthy: registry.fetch('unhealthy', {}).key?('k3')}
-  judge('c2 delivery to a deleted tree rebuilds it', facts_c2[:failed_deliveries] <= 1 && facts_c2[:gone_missing] == true &&
-          facts_c2[:rebuilt] && facts_c2[:told] && facts_c2[:tree_note] && facts_c2[:breaker_rows].zero? && !facts_c2[:unhealthy],
-        facts_c2, ["worktree_gone: #{regone.to_json}", "k3 digest: #{told.to_s.gsub("\n", ' ⏎ ')[0, 300]}"])
+    sleep 2
+    rows2 = journal.size
+    before = starts('k3')
+    FileUtils.rm_rf(tree('k3'))
+    cli(m1, 'tell', 'k3', 'Interface note after the folder went', '--change', 'c3')
+    regone = within(20) { since(rows2, 'worktree_gone').find { |row| row['agent'] == 'k3' } }
+    restarted = within(40) { starts('k3') > before && File.directory?(tree('k3')) && in_tree?('k3') }
+    told = within(40) { digests('k3').find { |d| d.include?('Interface note after the folder went') } }
+    facts_c2 = {failed_deliveries: since(rows2, 'delivery_failed').count { |r| r['agent'] == 'k3' },
+                gone_missing: regone&.dig('missing'), rebuilt: !!restarted, told: !told.nil?,
+                tree_note: told.to_s.include?('is gone'),
+                breaker_rows: since(rows2, 'breaker').count { |r| r['agent'] == 'k3' },
+                unhealthy: registry.fetch('unhealthy', {}).key?('k3')}
+    judge('c2 delivery to a deleted tree rebuilds it', facts_c2[:failed_deliveries] <= 1 && facts_c2[:gone_missing] == true &&
+            facts_c2[:rebuilt] && facts_c2[:told] && facts_c2[:tree_note] && facts_c2[:breaker_rows].zero? && !facts_c2[:unhealthy],
+          facts_c2, ["worktree_gone: #{regone.to_json}", "k3 digest: #{told.to_s.gsub("\n", ' ⏎ ')[0, 300]}"])
+  end
 
   abort "FAIL rows: #{@failed.join('; ')}" unless @failed.empty?
   puts 'PASS all rows'
