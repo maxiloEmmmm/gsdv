@@ -925,7 +925,7 @@ impl WorkspaceRuntime {
         journal: Option<(PathBuf, String, serde_json::Value)>,
         reply: tokio::sync::oneshot::Sender<Reply>,
     ) {
-        use crate::nmk_journal::{NmkEvent, record};
+        use crate::nmk_journal::NmkEvent;
         let tx = self.app_event_tx.clone();
         let workspace = job.workspace.clone();
         let (why, label, rel) = (job.why.clone(), job.label.clone(), job.rel.clone());
@@ -946,23 +946,27 @@ impl WorkspaceRuntime {
                 .filter(|agent| {
                     crate::nmk_model::NmkRole::of(agent) == Some(crate::nmk_model::NmkRole::N)
                 });
+            // The drain puts it on the record (journal and the N's last command) before the
+            // commit below reaches it.
             if let Some((path, agent, command)) = journal {
-                record(
-                    &path,
-                    NmkEvent::Cmd,
-                    json!({"agent": agent, "command": command, "ok": result.is_ok(),
-                        "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
-                );
+                let mut rows = Vec::new();
                 if let Ok(done) = &result
                     && done.get("commit").is_some()
                 {
                     let row = json!({"agent": agent, "node": done["node"], "commit": done["commit"],
                         "why": why});
-                    record(&path, NmkEvent::Spec, row.clone());
+                    rows.push((NmkEvent::Spec, row.clone()));
                     if done["unticked"] == true {
-                        record(&path, NmkEvent::SpecUntick, row);
+                        rows.push((NmkEvent::SpecUntick, row));
                     }
                 }
+                (tx)(RuntimeEvent::Answered(Box::new(super::answer::Answered {
+                    workspace: path,
+                    agent,
+                    command,
+                    result: result.clone(),
+                    rows,
+                })));
             }
             // A commit: the reply waits in the drain until a load has it (O-56); the feed gets
             // the N's row there.
@@ -1317,12 +1321,9 @@ impl WorkspaceRuntime {
                 ),
             }
         });
-        crate::nmk_journal::record(
-            &job.workspace,
-            crate::nmk_journal::NmkEvent::Cmd,
-            json!({"agent": job.actor, "command": {"op": "submit", "kind": "development", "node": job.node.spec_id, "text": job.text},
-                "ok": result.is_ok(), "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
-        );
+        let command = json!({"op": "submit", "kind": "development", "node": job.node.spec_id,
+            "text": job.text});
+        self.nmk_answered(&job.workspace, &job.actor, command, &result);
         let _ = reply.send(result);
     }
 }

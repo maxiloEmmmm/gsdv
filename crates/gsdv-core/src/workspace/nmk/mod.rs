@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod amend;
+mod answer;
 mod audit;
 mod auto_accept;
 mod block;
@@ -123,6 +124,8 @@ pub enum RuntimeEvent {
     /// A spec command committed, e.g. a new node `orbit-deploy#a1b2/c3d4` or an N's edit; its
     /// reply waits until a workflow load has the commit (O-56).
     SpecCommitted(Box<spec::SpecCommitted>),
+    /// An agent command answered off the drain goes on the record (journal, last command).
+    Answered(Box<answer::Answered>),
     /// A loaded spec head was compared with a spec commit a held spec reply waits for (git
     /// ancestry): the reply goes out only once the load has the commit.
     LoadChecked(Box<load_check::LoadChecked>),
@@ -398,6 +401,7 @@ impl WorkspaceRuntime {
                 self.nmk_connect_check(&path, &id, generation)
             }
             RuntimeEvent::SpecCommitted(committed) => self.nmk_spec_committed(*committed),
+            RuntimeEvent::Answered(answered) => self.nmk_answered_later(*answered),
             RuntimeEvent::LoadChecked(checked) => self.nmk_spec_reply_checked(*checked),
             RuntimeEvent::BranchChecked(checked) => self.nmk_branch_checked(*checked),
             RuntimeEvent::BranchStripped(stripped) => self.nmk_branch_stripped(*stripped),

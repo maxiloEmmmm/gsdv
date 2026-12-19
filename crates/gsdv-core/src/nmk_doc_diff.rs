@@ -105,7 +105,7 @@ fn header(row: &NmkDocChange) -> String {
 
 /// Local time of a commit: hour and minute today, with the date before today.
 /// Example: today 10:22 -> "10:22"; yesterday -> "12-16 10:22".
-fn clock(ms: u64) -> String {
+pub(crate) fn clock(ms: u64) -> String {
     use chrono::{Local, TimeZone};
     let Some(at) = Local.timestamp_millis_opt(ms as i64).single() else {
         return String::new();

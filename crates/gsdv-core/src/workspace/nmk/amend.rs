@@ -4,7 +4,6 @@
 //! (its spec snapshot, else the spec branch), off the drain; other document edits need no
 //! amend (a standing fact goes through `fact`, which reaches the Ks at once).
 use super::*;
-use crate::nmk_journal::NmkEvent;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_socket::{Command, Reply, Request};
 use serde_json::json;
@@ -108,12 +107,7 @@ impl WorkspaceRuntime {
             Ok(job) => self.nmk_check_amend(job, reply),
             Err(error) => {
                 let result: Reply = Err(error);
-                crate::nmk_journal::record(
-                    &request.workspace,
-                    NmkEvent::Cmd,
-                    json!({"agent": request.agent_id, "command": command, "ok": false,
-                        "error": result.as_ref().err()}),
-                );
+                self.nmk_answered(&request.workspace, &request.agent_id, command, &result);
                 let _ = reply.send(result);
             }
         }
@@ -211,13 +205,9 @@ impl WorkspaceRuntime {
             let index = self.nmk_validate_caller(&job.workspace, &job.actor, &job.token)?;
             self.nmk_amend(index, &job.actor, &job.change_id, &job.text, &cases)
         });
-        crate::nmk_journal::record(
-            &job.workspace,
-            NmkEvent::Cmd,
-            json!({"agent": job.actor, "command": {"op": "amend", "change_id": job.change_id,
-                "text": job.text, "invalidates": job.invalidates},
-                "ok": result.is_ok(), "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
-        );
+        let command = json!({"op": "amend", "change_id": job.change_id, "text": job.text,
+            "invalidates": job.invalidates});
+        self.nmk_answered(&job.workspace, &job.actor, command, &result);
         let _ = reply.send(result);
     }
 
