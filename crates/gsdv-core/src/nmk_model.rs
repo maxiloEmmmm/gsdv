@@ -1346,6 +1346,11 @@ pub struct NmkState {
     /// Last dispatch sequence handed out, ordering each K's queue.
     #[serde(skip_serializing_if = "is_zero")]
     pub dispatch_counter: u64,
+    /// The last command each agent ran and its outcome, e.g. n-i-x -> `branch …` refused at
+    /// 21:28; M's recovery summary lists those of its intent lines. Written only by the
+    /// runtime's `nmk_answered`, which journals every agent command.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub last_commands: BTreeMap<String, crate::nmk_last_command::NmkLastCommand>,
     /// Target branches gsdv owns: per repository (also its spec branch) and a step's own one.
     /// Written only by `gsdv nmk branch` and the import of lines left in older documents.
     #[serde(
@@ -1407,6 +1412,7 @@ impl Default for NmkState {
             lanes: Vec::new(),
             land_queue: Default::default(),
             dispatch_counter: 0,
+            last_commands: Default::default(),
             branches: Default::default(),
             agent_configs: Default::default(),
             providers: Default::default(),
@@ -2919,15 +2925,20 @@ impl NmkState {
         decision.withdrawal_reason = Some(reason.to_owned());
         Ok(Some(decision.source_n.clone()))
     }
-    /// Allow notes only toward a K: M -> its own K, or K -> a peer K of the same M.
-    /// Example: m1 -> k2 true, k2 -> k3 (both m1) true, k2 -> m1 false.
+    /// Allow notes toward a K or an intent's N: M -> its own K or the N of an intent line it
+    /// owns, or K -> a peer K of the same M.
+    /// Example: m1 -> k2 true, k2 -> k3 (both m1) true, k2 -> m1 false; m2 owning dark-mode ->
+    /// n-i-dark-mode true, m1 -> n-i-dark-mode false.
     pub fn can_tell(&self, actor: &str, target: &str) -> bool {
-        let Some(worker) = self.workers.get(target) else {
-            return false;
-        };
         if actor == target {
             return false;
         }
+        if let Some(intent) = n_intent(target) {
+            return self.intents.get(intent).is_some_and(|owner| owner == actor);
+        }
+        let Some(worker) = self.workers.get(target) else {
+            return false;
+        };
         worker.manager == actor
             || self
                 .workers

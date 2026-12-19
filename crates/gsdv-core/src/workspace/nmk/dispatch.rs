@@ -148,12 +148,7 @@ impl WorkspaceRuntime {
             }
         };
         if let Some((path, agent, command)) = journal {
-            crate::nmk_journal::record(
-                &path,
-                NmkEvent::Cmd,
-                json!({"agent": agent, "command": command, "ok": result.is_ok(),
-                    "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
-            );
+            self.nmk_answered(&path, &agent, command, &result);
         }
         let _ = reply.send(result);
     }
@@ -922,7 +917,8 @@ impl WorkspaceRuntime {
             "next":"End this turn now. gsdv wakes you when a result on this change arrives."}))
     }
 
-    /// Deliver a K-bound note and copy it to the ledger, e.g. k2 -> k3 without waking m1.
+    /// Deliver a note to a K or to M's intent N and copy it to the ledger, e.g. k2 -> k3
+    /// without waking m1; m2 -> n-i-dark-mode starts that N if it is not running.
     fn nmk_tell(
         &mut self,
         index: usize,
@@ -945,7 +941,7 @@ impl WorkspaceRuntime {
             }
         }
         if !state.can_tell(actor, to) {
-            return Err("tell goes from M to its own K, or from K to a peer K of the same M. Use result or ask to reach M.".into());
+            return Err("tell goes from M to its own K or the N of its own intent line, or from K to a peer K of the same M. Use result or ask to reach M.".into());
         }
         if state.workers.get(to).is_some_and(|k| k.parked) {
             return Err(format!("{to} is parked; dispatch new work to start it"));
@@ -992,12 +988,12 @@ impl WorkspaceRuntime {
         let about = change_id
             .map(|id| format!(" about {id}"))
             .unwrap_or_default();
-        self.nmk_notify(
-            index,
-            to,
-            Some(actor),
-            MailEntry::note(context, format!("note from {actor}{about}\n{text}")),
-        );
+        // A note to an N starts it when it is not running (nothing else would read it).
+        let entry = MailEntry {
+            starts: crate::nmk_model::NmkRole::of(to) == Some(crate::nmk_model::NmkRole::N),
+            ..MailEntry::note(context, format!("note from {actor}{about}\n{text}"))
+        };
+        self.nmk_notify(index, to, Some(actor), entry);
         let mut reply = json!({"to":to,"logged":seq});
         if let Some(deferred) = deferred {
             reply["deferred"] = json!(deferred);

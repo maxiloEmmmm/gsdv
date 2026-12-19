@@ -196,7 +196,9 @@ fn resume_line(state: &NmkState, agent: &str) -> Option<String> {
 
 /// One summary replacing a manager's restart backlog: open (unaccepted) changes, open
 /// questions and what gsdv does with each K that holds open work, e.g. "k7 not resumed:
-/// stopped by the user"; first the intent lines it owns, e.g. "你负责的意图：dark-mode".
+/// stopped by the user"; first the intent lines it owns, e.g. "你负责的意图：dark-mode"; last
+/// the last command of each agent of those lines (their Ns, its Ks), e.g. "N n-i-dl 最后：21:28
+/// branch branch=feat/x node=aria2 → 失败：…".
 pub fn manager_recovery(state: &NmkState, manager: &str) -> String {
     let lines = manager_lines(state, manager);
     let mut open: Vec<(&String, &String)> = lines
@@ -294,6 +296,23 @@ pub fn manager_recovery(state: &NmkState, manager: &str) -> String {
             "Not resumed, their open work is idle until you act (dispatch the change again and gsdv moves it off a stopped K, or the user restarts them): {}.",
             held.join("; ")
         );
+    }
+    // Where each agent of its intent lines stopped: the restart may have ended a turn mid-way.
+    let mut workers: Vec<&String> = state
+        .workers
+        .iter()
+        .filter(|(_, k)| k.manager == manager)
+        .map(|(id, _)| id)
+        .collect();
+    workers.sort_by_key(|id| serial(id));
+    let agents = intents
+        .iter()
+        .map(|intent| crate::nmk_model::intent_n(intent))
+        .chain(workers.into_iter().cloned());
+    for agent in agents {
+        if let Some(last) = state.last_commands.get(&agent) {
+            let _ = writeln!(text, "{}", last.line(&agent));
+        }
     }
     text
 }

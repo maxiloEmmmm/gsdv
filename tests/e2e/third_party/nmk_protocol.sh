@@ -52,10 +52,10 @@
 # an N's submits take effect at once whoever opened the turn.
 # Cases: E2E_ONLY=<case>[,<case>…] runs only those, E2E_ONLY=list lists them. Each separate
 # round above is one case; the main gsdv (sections 1-16) is one sequence on one ledger, so its
-# cases are stop points that run every section before them: main-restart (1-4), main-landing
-# (1-9), main-guards (1-16). The old NMK_PROTOCOL_ONLY still works as an alias: decisions, yield,
-# round7, step-starts, blocks, main (the whole main gsdv), worktree (= main-restart), landing
-# (= main-landing).
+# cases are stop points that run every section before them: main-recovery (1), main-restart
+# (1-4), main-landing (1-9), main-guards (1-16). The old NMK_PROTOCOL_ONLY still works as an
+# alias: decisions, yield, round7, step-starts, blocks, main (the whole main gsdv), restart
+# (= main-recovery), worktree (= main-restart), landing (= main-landing).
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -76,7 +76,7 @@ require 'securerandom'
 require 'time'
 
 # The main gsdv's cases in run order; each one stops the main gsdv after its sections.
-MAIN_STAGES = %w[main-restart main-landing main-guards].freeze
+MAIN_STAGES = %w[main-recovery main-restart main-landing main-guards].freeze
 
 E2eCases.declare({
   'decision-holds' => 'Ks depend on a pending decision and resume with its answer or withdrawal; plans keep their dispatch spec commit (O-53/O-54/O-57/O-58/O-60/O-61)',
@@ -84,12 +84,13 @@ E2eCases.declare({
   'intent-n-rehome' => 'old per-node ledger: step N work moves to the intent N; development only for steps; M reports a defect; gsdv picks the K; held landing re-runs --cmd (rounds 7-9)',
   'step-starts' => 'Start scheduling / Schedule all unfinished ask the intent N once ([开工]); start-steps removed; stopped N terminal hint (O-52)',
   'land-queue-blocks' => 'land queue FIFO with --cmd rerun on landing, bounce signed by gsdv, block items held in the N inbox, continue redoes once, no polling',
+  'main-recovery' => 'main gsdv 1: restart recovery summaries (open work, provider backlog dropped), the source N gets the user input',
   'main-restart' => 'main gsdv 1-4: restart summary, batch digest, show cap, dispatch/await, per-K worktree seeded with ignored build state',
   'main-landing' => 'main gsdv 1-9 (runs 1-4 first): resume, auto-accept, smoke routing, trial/landing, conflict bounce, byte-exact git',
   'main-guards' => 'main gsdv 1-16 (runs 1-9 first): dedupe and breaker, worktree cap, one change per K, pause/resume, disk guard, journal timestamps',
 }, legacy: 'NMK_PROTOCOL_ONLY', legacy_map: {
   'decisions' => 'decision-holds', 'yield' => 'held-yield', 'round7' => 'intent-n-rehome', 'step-starts' => 'step-starts',
-  'blocks' => 'land-queue-blocks', 'main' => MAIN_STAGES, 'worktree' => 'main-restart', 'landing' => 'main-landing',
+  'blocks' => 'land-queue-blocks', 'main' => MAIN_STAGES, 'restart' => 'main-recovery', 'worktree' => 'main-restart', 'landing' => 'main-landing',
 })
 
 # Poll until the block returns a value. Example: wait for k1's first digest.
@@ -1747,6 +1748,8 @@ begin
     path = prefix(ni) + '.stdin'
     File.file?(path) && File.binread(path).include?("Submit the changes\r")
   end
+  # main-recovery stops after the restart summaries (section 1).
+  exit if main_stop == 'main-recovery'
 
   # 2. Batch digest: a K question and an N submit inside one coalescing window -> one M turn.
   before = digests('m1').size

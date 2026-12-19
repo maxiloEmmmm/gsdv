@@ -22,6 +22,9 @@ pub struct MailEntry {
     pub question: Option<Question>,
     /// False for a mention that only rides along with the next digest and never wakes anyone.
     pub wake: bool,
+    /// True for an entry that starts its N when it is not running (M's `tell`); other mail
+    /// starts an N only along with an inbox item.
+    pub starts: bool,
 }
 
 /// What an entry says about a question to N, so a question withdrawn before N saw it cancels
@@ -83,6 +86,7 @@ impl MailEntry {
             dedupe: true,
             question: None,
             wake: true,
+            starts: false,
         }
     }
 
@@ -128,6 +132,7 @@ impl MailEntry {
             dedupe: false,
             question: None,
             wake: true,
+            starts: false,
         }
     }
 }
@@ -242,6 +247,11 @@ impl Mailbox {
     /// Check for waiting work that should wake the agent, e.g. only mentions -> false.
     pub fn has_pending(&self) -> bool {
         self.pending.iter().any(|entry| entry.wake)
+    }
+
+    /// Whether a waiting entry starts its N when it is not running, e.g. m2's note -> true.
+    pub fn starts(&self) -> bool {
+        self.pending.iter().any(|entry| entry.starts)
     }
 
     /// How many waiting entries would wake the agent, e.g. 6 amends and a mention -> 6.

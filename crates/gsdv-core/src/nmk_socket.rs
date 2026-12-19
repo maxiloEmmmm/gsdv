@@ -499,7 +499,8 @@ M (manager):
   gsdv nmk accept CHANGE ROUND / return CHANGE ROUND FEEDBACK
                                                a round gsdv sent you to read its diff (only tests
                                                changed, or an --on or --note case)
-  gsdv nmk tell K TEXT [--change CHANGE]
+  gsdv nmk tell K|N TEXT [--change CHANGE]     to your K, or to the N of your intent line
+                                               (n-i-INTENT; gsdv starts it if it is not running)
 K (worker; every command acts on the assignment gsdv handed you):
   gsdv nmk depend [ID...]                      wait for changes (released when they land) or pending
                                                decisions dX (released with the answer, or on
