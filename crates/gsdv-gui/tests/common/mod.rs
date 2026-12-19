@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub mod contrast;
 pub mod runs;
 #[allow(unused_imports)]
 pub use runs::{colored_runs, word_in_color};

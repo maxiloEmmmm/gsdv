@@ -366,7 +366,17 @@ pub fn set_mode(ctx: &egui::Context, mode: ThemeMode) {
         ThemeMode::Light => egui_antd::Theme::LIGHT,
         ThemeMode::Dark => egui_antd::Theme::DARK,
     }
-    .with_primary_color(egui_color(palette_for(mode).primary));
+    .with_primary_color(egui_color(palette_for(mode).primary))
+    // Ant's own muted (#bfbfbf) and warning (#faad14) are below 2:1 on white; text drawn in
+    // them (badges, blocked IDs, card details) takes the app's muted and warning tokens.
+    .with_status_color(
+        egui_antd::Status::Warning,
+        egui_color(palette_for(mode).warning),
+    );
+    let tokens = egui_antd::Theme {
+        muted: egui_color(palette_for(mode).muted),
+        ..tokens
+    };
     egui_antd::ConfigProvider::new(tokens).install(
         ctx,
         egui_antd::ThemeMetrics::COMPACT,
@@ -517,6 +527,9 @@ fn visuals(mode: ThemeMode) -> Visuals {
     visuals.extreme_bg_color = egui_color(p.surface);
     visuals.code.bg_color = egui_color(p.code_bg);
     visuals.override_text_color = Some(egui_color(p.text));
+    // Weak text (read feed rows, landed changes, column headings) is the muted token, not the
+    // text at 60% (4.2:1 on white).
+    visuals.weak_text_color = Some(egui_color(p.muted));
     visuals.widgets.noninteractive.bg_fill = egui_color(p.bg);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, egui_color(p.border));
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, egui_color(p.text));
