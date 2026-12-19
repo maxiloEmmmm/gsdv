@@ -26,6 +26,9 @@
 #    keeps "Question [detail]" whole; the right-hand "d1 → blocks c1" is cut with "…" instead.
 # 8. With nothing to show (no question, no document change, no change in progress) there is no
 #    reply area and no divider row above the M tab row.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them): titles-hover (1-2),
+# narrow-layout (3-7: the divider click opens the question panel the narrow checks keep open),
+# empty-reply-area (8, a fresh store).
 # Example: sh tests/e2e/third_party/tui_nmk_reply_titles.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -38,6 +41,13 @@ require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'titles-hover' => '1-2: one reply title per N (「N · <intent>」 with counts, Workspace webapp-fork), no node path / step label; titles shown whole show no hover box',
+  'narrow-layout' => '3-7: full-width divider above the M tabs (not clickable), reply detail row opens its N and question panel; 80 columns: long title keeps its end after …, compact tabs Replies│Prog│Docs, M2 tab and Progress heading cut with tips, Question [detail] marker kept whole',
+  'empty-reply-area' => '8: nothing pending: no reply area and no divider above the M tab row',
+})
 require File.expand_path('tests/e2e/fixtures/xxh3.rb')
 
 # Print the screen and stop. Example: fail('x').
@@ -193,7 +203,7 @@ begin
     text.include?('Awaiting reply')
   end
 
-  # 1. Titles over all tabs: one per N.
+  # Every case below starts once all reply titles are drawn.
   long = "N · #{long_intent}"
   expected = {"N · #{intent}" => 1, 'N · read-settings' => 1, 'N · acceptance' => 2, 'N · io-format' => 1,
               long => 1, 'Workspace webapp-fork' => 2}
@@ -201,157 +211,165 @@ begin
     found = reply_rows(screen)
     found if expected.keys.all? { |title| found.any? { |_, text| text == title } }
   end
-  counts = expected.to_h do |title, _|
-    at, = rows.find { |_, text| text == title }
-    [title, screen.lines[at].split('│', 2).first.to_s[/(\d+)\s*\z/, 1].to_i]
-  end
-  fail("titles other than the Ns': #{rows}") unless rows.size == expected.size
-  fail("question counts per N: #{counts}, want #{expected}") unless counts == expected
-  fail("a node label is still a title: #{rows}") if rows.any? { |_, text| text.include?('读取设置') || text.include?('验收用例') }
-  puts "PASS titles: one per N #{rows.map(&:last)} with counts #{counts.values}"
 
-  # 2. Hover: a title shown whole needs no box.
-  [['N · io-format', 'N · io-format'], ['Workspace webapp-fork', 'Workspace webapp-fork']].each do |title, text|
-    row, = rows.find { |_, found| found == title }
-    hover(3, row + 1)
+  if E2eCases.run?('titles-hover')
+    # 1. Titles over all tabs: one per N.
+    counts = expected.to_h do |title, _|
+      at, = rows.find { |_, text| text == title }
+      [title, screen.lines[at].split('│', 2).first.to_s[/(\d+)\s*\z/, 1].to_i]
+    end
+    fail("titles other than the Ns': #{rows}") unless rows.size == expected.size
+    fail("question counts per N: #{counts}, want #{expected}") unless counts == expected
+    fail("a node label is still a title: #{rows}") if rows.any? { |_, text| text.include?('读取设置') || text.include?('验收用例') }
+    puts "PASS titles: one per N #{rows.map(&:last)} with counts #{counts.values}"
+
+    # 2. Hover: a title shown whole needs no box.
+    [['N · io-format', 'N · io-format'], ['Workspace webapp-fork', 'Workspace webapp-fork']].each do |title, text|
+      row, = rows.find { |_, found| found == title }
+      hover(3, row + 1)
+      sleep 1
+      fail("#{title}, shown whole, showed a tip") if screen.lines.any? { |l| l.match?(/│ #{Regexp.escape(text)}\s*│/) }
+    end
+    puts 'PASS hover: titles shown whole (an intent N, the workspace N) show no box'
+  end
+
+  if E2eCases.run?('narrow-layout')
+    # 3. Divider between the reply list and the M tabs.
+    hover(150, 3)
+    until_true('the tip stayed before the divider check') { screen.lines.none? { |l| l.match?(/│ (N · |Workspace )\S+\s*│/) } }
+    frame = screen
+    lines = frame.lines
+    top = lines.index { |line| line.include?('Awaiting reply') } - 1
+    last = reply_rows(frame).map(&:first).max
+    tab = m_tab_row(frame) or fail('no M1 tab row')
+    divider = tab - 1
+    fail("the row above \"Awaiting reply\" is not the rule: #{left(lines[top]).inspect}") unless rule?(left(lines[top]))
+    fail("no full-width divider above the M tab row: #{left(lines[divider]).inspect}") unless
+      rule?(left(lines[divider])) && left(lines[divider]) == left(lines[top])
+    fail("the divider does not follow the last reply (title #{last}, divider #{divider})") unless
+      divider > last + 1 && ((last + 2)...divider).all? { |i| left(lines[i]).strip.empty? }
+    detail = left(lines[last + 1]).strip
+    fail("the last reply's detail row is empty: #{lines[last + 1].inspect}") if detail.empty?
+    # The divider row is no click target.
+    click(3, divider + 1)
     sleep 1
-    fail("#{title}, shown whole, showed a tip") if screen.lines.any? { |l| l.match?(/│ #{Regexp.escape(text)}\s*│/) }
-  end
-  puts 'PASS hover: titles shown whole (an intent N, the workspace N) show no box'
+    fail('clicking the divider opened a pane') if screen.match?(/·\s+codex/)
+    click(3, last + 2)
+    until_true('clicking the last reply detail row did not open its N') do
+      text = screen
+      text.match?(/·\s+codex/) && text.scan(detail).size >= 2
+    end
+    tmux('send-keys', '-t', 'rt:0.0', 'F7')
+    until_true('F7 did not close the reply pane') { !screen.match?(/·\s+codex/) }
+    # The reply row also opened its N's questions in the right panel; it stays open from here on.
+    until_true('the reply row did not open its question panel') { screen.lines.index { |l| l.include?('● Question') } }
+    frame = screen
+    tab = m_tab_row(frame) or fail('no M1 tab row after closing the reply')
+    click(left(frame.lines[tab]).index('›]') + 1, tab + 1)
+    until_true('clicking the M1 tab did not open M1') { screen.match?(/M1\s+·\s+codex/) }
+    puts "PASS divider: rows #{top + 1} and #{divider + 1} are the same full-width rule, row #{divider + 1} " \
+         "sits between the last reply (#{detail.inspect}) and \"#{left(frame.lines[tab]).strip}\"; " \
+         'the divider takes no click, the reply row and the M1 tab open their panes'
+    tmux('send-keys', '-t', 'rt:0.0', 'F7')
+    until_true('F7 did not close the M1 pane') { !screen.match?(/M1\s+·\s+codex/) }
 
-  # 3. Divider between the reply list and the M tabs.
-  hover(150, 3)
-  until_true('the tip stayed before the divider check') { screen.lines.none? { |l| l.match?(/│ (N · |Workspace )\S+\s*│/) } }
-  frame = screen
-  lines = frame.lines
-  top = lines.index { |line| line.include?('Awaiting reply') } - 1
-  last = reply_rows(frame).map(&:first).max
-  tab = m_tab_row(frame) or fail('no M1 tab row')
-  divider = tab - 1
-  fail("the row above \"Awaiting reply\" is not the rule: #{left(lines[top]).inspect}") unless rule?(left(lines[top]))
-  fail("no full-width divider above the M tab row: #{left(lines[divider]).inspect}") unless
-    rule?(left(lines[divider])) && left(lines[divider]) == left(lines[top])
-  fail("the divider does not follow the last reply (title #{last}, divider #{divider})") unless
-    divider > last + 1 && ((last + 2)...divider).all? { |i| left(lines[i]).strip.empty? }
-  detail = left(lines[last + 1]).strip
-  fail("the last reply's detail row is empty: #{lines[last + 1].inspect}") if detail.empty?
-  # The divider row is no click target.
-  click(3, divider + 1)
-  sleep 1
-  fail('clicking the divider opened a pane') if screen.match?(/·\s+codex/)
-  click(3, last + 2)
-  until_true('clicking the last reply detail row did not open its N') do
-    text = screen
-    text.match?(/·\s+codex/) && text.scan(detail).size >= 2
-  end
-  tmux('send-keys', '-t', 'rt:0.0', 'F7')
-  until_true('F7 did not close the reply pane') { !screen.match?(/·\s+codex/) }
-  # The reply row also opened its N's questions in the right panel; it stays open from here on.
-  until_true('the reply row did not open its question panel') { screen.lines.index { |l| l.include?('● Question') } }
-  frame = screen
-  tab = m_tab_row(frame) or fail('no M1 tab row after closing the reply')
-  click(left(frame.lines[tab]).index('›]') + 1, tab + 1)
-  until_true('clicking the M1 tab did not open M1') { screen.match?(/M1\s+·\s+codex/) }
-  puts "PASS divider: rows #{top + 1} and #{divider + 1} are the same full-width rule, row #{divider + 1} " \
-       "sits between the last reply (#{detail.inspect}) and \"#{left(frame.lines[tab]).strip}\"; " \
-       'the divider takes no click, the reply row and the M1 tab open their panes'
-  tmux('send-keys', '-t', 'rt:0.0', 'F7')
-  until_true('F7 did not close the M1 pane') { !screen.match?(/M1\s+·\s+codex/) }
-
-  # 4. Narrow terminal, the question panel still open on the right: keep the end of the long
-  # title, and its tip still shows.
-  tmux('resize-window', '-t', 'rt', '-x', '80', '-y', '80')
-  cut = until_true('long title not cut at its start') do
-    found = reply_rows(screen).find { |_, text| text.start_with?('…') && long.end_with?(text.delete_prefix('…')) }
-    found if found && found[1].length > 3
-  end
-  fail('the question panel closed before the narrow checks') unless panel_open?
-  hover(3, cut[0] + 1)
-  until_true('hovering the cut title did not show its whole name') { screen.lines.any? { |l| l.include?("│ #{long} │") } }
-  puts "PASS narrow: with the question panel open the long title reads #{cut[1].inspect} and its tip " \
-       'shows the whole name'
-  # There the list is 22 columns: the tabs take their compact names, each whole (never "Progr").
-  lines = screen.lines
-  at = lines.index { |l| l.match?(HEADER) } or fail('no reply header in the narrow terminal')
-  width = lines[at - 1][/\A─+/].to_s.length
-  head_cells = lines[at][0, width].rstrip
-  fail("the narrow list is #{width} columns, not 22") unless width == 22
-  fail("a tab label is cut in the 22-column header: #{head_cells.inspect}") unless
-    head_cells.match?(/\AReplies \d+│Prog│Docs( \d+)?\z/)
-  puts "PASS compact tabs: the 22-column header reads #{head_cells.inspect}"
-  hover(79, 1)
-  until_true('the narrow tip stayed') { screen.lines.none? { |l| l.include?("│ #{long} │") } }
-
-  # 5. M2's tab: no room for its whole intent name, so it is cut with "…" and its tip names it.
-  caption = "M2 · #{intent}"
-  frame = screen
-  tab = m_tab_row(frame) or fail('no M1 tab row in the narrow terminal')
-  tab_cells = left(frame.lines[tab])
-  m2 = tab_cells.match(/\[\S (M[^\]\s]*…) ›\]/) or fail("M2's tab is not cut with …: #{tab_cells.inspect}")
-  fail('the whole M2 name shows before hovering') if screen.include?(caption)
-  hover(m2.begin(1) + 1, tab + 1)
-  until_true("hovering M2's tab did not show #{caption.inspect}") do
-    screen.lines.any? { |l| l.include?("│ #{caption} │") }
-  end
-  hover(79, 1)
-  until_true('the M2 tip stayed') { !screen.include?(caption) }
-  puts "PASS tab: #{tab_cells.strip.inspect}, hovering #{m2[1].inspect} shows #{caption.inspect}"
-
-  # 6. Progress: the intent heading is cut with "…" in the narrow column and its tip names it.
-  header = screen.lines.index { |l| l.match?(HEADER) } or fail('no reply header')
-  head_cells = screen.lines[header]
-  click(head_cells[0, head_cells.index('│')].length + 3, header + 1)
-  heading = until_true('no cut intent heading in Progress') do
+    # 4. Narrow terminal, the question panel still open on the right: keep the end of the long
+    # title, and its tip still shows.
+    tmux('resize-window', '-t', 'rt', '-x', '80', '-y', '80')
+    cut = until_true('long title not cut at its start') do
+      found = reply_rows(screen).find { |_, text| text.start_with?('…') && long.end_with?(text.delete_prefix('…')) }
+      found if found && found[1].length > 3
+    end
+    fail('the question panel closed before the narrow checks') unless panel_open?
+    hover(3, cut[0] + 1)
+    until_true('hovering the cut title did not show its whole name') { screen.lines.any? { |l| l.include?("│ #{long} │") } }
+    puts "PASS narrow: with the question panel open the long title reads #{cut[1].inspect} and its tip " \
+         'shows the whole name'
+    # There the list is 22 columns: the tabs take their compact names, each whole (never "Progr").
     lines = screen.lines
-    at = lines.index { |l| left(l).strip.match?(/\Adark-mode-\S*…\z/) }
-    [at, left(lines[at]).strip] if at
-  end
-  fail('the whole intent shows before hovering') if screen.lines.any? { |l| l.include?(intent) }
-  hover(2, heading[0] + 1)
-  until_true('hovering the intent heading did not show its name') { screen.include?("│ #{intent} │") }
-  puts "PASS progress: the heading reads #{heading[1].inspect}, its tip #{intent.inspect}"
-  hover(79, 1)
-  click(2, header + 1)
-  until_true('Awaiting reply did not come back') { screen.include?('Question [detail]') }
+    at = lines.index { |l| l.match?(HEADER) } or fail('no reply header in the narrow terminal')
+    width = lines[at - 1][/\A─+/].to_s.length
+    head_cells = lines[at][0, width].rstrip
+    fail("the narrow list is #{width} columns, not 22") unless width == 22
+    fail("a tab label is cut in the 22-column header: #{head_cells.inspect}") unless
+      head_cells.match?(/\AReplies \d+│Prog│Docs( \d+)?\z/)
+    puts "PASS compact tabs: the 22-column header reads #{head_cells.inspect}"
+    hover(79, 1)
+    until_true('the narrow tip stayed') { screen.lines.none? { |l| l.include?("│ #{long} │") } }
 
-  # 7. Narrow column without the panel (28 columns): d1's row has room for "d1 → blocks c1" only
-  # by squeezing "Question [detail]"; the marker stays whole and the right text is cut instead.
-  bar = screen.lines.index { |l| l.include?('[×]') } or fail('no panel bar with [×]')
-  line = screen.lines[bar]
-  click(line[0, line.index('[×]')].each_char.sum { |c| c.ord > 0x2E80 ? 2 : 1 } + 2, bar + 1)
-  until_true('the question panel did not close') { !panel_open? }
-  detail_line = until_true('no d1 question line') do
-    screen.lines.map { |l| left(l) }.find { |l| l.include?('Question [detail]') && l.include?('d1') }
-  end
-  fail("[detail] squeezed or the right text not cut: #{detail_line.inspect}") unless
-    detail_line.match?(/Question \[detail\]\s+d1 → \S*…/)
-  puts "PASS marker: the narrow d1 row reads #{detail_line.strip.inspect}"
+    # 5. M2's tab: no room for its whole intent name, so it is cut with "…" and its tip names it.
+    caption = "M2 · #{intent}"
+    frame = screen
+    tab = m_tab_row(frame) or fail('no M1 tab row in the narrow terminal')
+    tab_cells = left(frame.lines[tab])
+    m2 = tab_cells.match(/\[\S (M[^\]\s]*…) ›\]/) or fail("M2's tab is not cut with …: #{tab_cells.inspect}")
+    fail('the whole M2 name shows before hovering') if screen.include?(caption)
+    hover(m2.begin(1) + 1, tab + 1)
+    until_true("hovering M2's tab did not show #{caption.inspect}") do
+      screen.lines.any? { |l| l.include?("│ #{caption} │") }
+    end
+    hover(79, 1)
+    until_true('the M2 tip stayed') { !screen.include?(caption) }
+    puts "PASS tab: #{tab_cells.strip.inspect}, hovering #{m2[1].inspect} shows #{caption.inspect}"
 
-  # 8. Nothing to show: no reply area and no divider above the M tab row (a fresh store without
-  # questions, document changes or changes).
-  tmux('kill-session', '-t', 'rt')
-  quiet = File.join(root, 'quiet', 'store.json')
-  FileUtils.mkdir_p(File.dirname(quiet), mode: 0o700)
-  File.write(quiet, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
-                     nmk_defaults: {agent: 'codex'},
-                     workspaces: [{path: workspace, agent_kind: 'codex',
-                                   nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
-  quiet_env = env.map { |arg| arg.start_with?('GSDV_STORE_PATH=') ? "GSDV_STORE_PATH=#{quiet}" : arg }
-  tmux('new-session', '-d', '-x', '200', '-y', '80', '-c', workspace, '-s', 'rt',
-       "exec #{Shellwords.join([*quiet_env, binary, 'tui', '--fps', '30'])}")
-  until_true('NMK view without pending items did not open') do
-    text = screen
-    tmux('send-keys', '-t', 'rt:0.0', 'F8') if text.include?('[Ctrl+Q]') && !m_tab_row(text)
-    sleep 0.5 unless m_tab_row(text)
-    m_tab_row(text)
+    # 6. Progress: the intent heading is cut with "…" in the narrow column and its tip names it.
+    header = screen.lines.index { |l| l.match?(HEADER) } or fail('no reply header')
+    head_cells = screen.lines[header]
+    click(head_cells[0, head_cells.index('│')].length + 3, header + 1)
+    heading = until_true('no cut intent heading in Progress') do
+      lines = screen.lines
+      at = lines.index { |l| left(l).strip.match?(/\Adark-mode-\S*…\z/) }
+      [at, left(lines[at]).strip] if at
+    end
+    fail('the whole intent shows before hovering') if screen.lines.any? { |l| l.include?(intent) }
+    hover(2, heading[0] + 1)
+    until_true('hovering the intent heading did not show its name') { screen.include?("│ #{intent} │") }
+    puts "PASS progress: the heading reads #{heading[1].inspect}, its tip #{intent.inspect}"
+    hover(79, 1)
+    click(2, header + 1)
+    until_true('Awaiting reply did not come back') { screen.include?('Question [detail]') }
+
+    # 7. Narrow column without the panel (28 columns): d1's row has room for "d1 → blocks c1" only
+    # by squeezing "Question [detail]"; the marker stays whole and the right text is cut instead.
+    bar = screen.lines.index { |l| l.include?('[×]') } or fail('no panel bar with [×]')
+    line = screen.lines[bar]
+    click(line[0, line.index('[×]')].each_char.sum { |c| c.ord > 0x2E80 ? 2 : 1 } + 2, bar + 1)
+    until_true('the question panel did not close') { !panel_open? }
+    detail_line = until_true('no d1 question line') do
+      screen.lines.map { |l| left(l) }.find { |l| l.include?('Question [detail]') && l.include?('d1') }
+    end
+    fail("[detail] squeezed or the right text not cut: #{detail_line.inspect}") unless
+      detail_line.match?(/Question \[detail\]\s+d1 → \S*…/)
+    puts "PASS marker: the narrow d1 row reads #{detail_line.strip.inspect}"
   end
-  sleep 1
-  frame = screen
-  tab = m_tab_row(frame) or fail('no M1 tab row with nothing pending')
-  fail('a reply area shows with nothing to show') if frame.include?('Awaiting reply')
-  above = frame.lines[0...tab].count { |line| rule?(left(line)) }
-  fail("#{above} rule rows above the M tab row with nothing pending") unless above.zero?
-  puts "PASS nothing to show: no reply area and no divider above \"#{left(frame.lines[tab]).strip}\" (row #{tab + 1})"
+
+  if E2eCases.run?('empty-reply-area')
+    # 8. Nothing to show: no reply area and no divider above the M tab row (a fresh store without
+    # questions, document changes or changes).
+    tmux('kill-session', '-t', 'rt')
+    quiet = File.join(root, 'quiet', 'store.json')
+    FileUtils.mkdir_p(File.dirname(quiet), mode: 0o700)
+    File.write(quiet, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                       nmk_defaults: {agent: 'codex'},
+                       workspaces: [{path: workspace, agent_kind: 'codex',
+                                     nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
+    quiet_env = env.map { |arg| arg.start_with?('GSDV_STORE_PATH=') ? "GSDV_STORE_PATH=#{quiet}" : arg }
+    tmux('new-session', '-d', '-x', '200', '-y', '80', '-c', workspace, '-s', 'rt',
+         "exec #{Shellwords.join([*quiet_env, binary, 'tui', '--fps', '30'])}")
+    until_true('NMK view without pending items did not open') do
+      text = screen
+      tmux('send-keys', '-t', 'rt:0.0', 'F8') if text.include?('[Ctrl+Q]') && !m_tab_row(text)
+      sleep 0.5 unless m_tab_row(text)
+      m_tab_row(text)
+    end
+    sleep 1
+    frame = screen
+    tab = m_tab_row(frame) or fail('no M1 tab row with nothing pending')
+    fail('a reply area shows with nothing to show') if frame.include?('Awaiting reply')
+    above = frame.lines[0...tab].count { |line| rule?(left(line)) }
+    fail("#{above} rule rows above the M tab row with nothing pending") unless above.zero?
+    puts "PASS nothing to show: no reply area and no divider above \"#{left(frame.lines[tab]).strip}\" (row #{tab + 1})"
+  end
 ensure
   E2eCleanup.stop_tmux(@socket)
   E2eCleanup.remove_dir(@tmp)

@@ -3,10 +3,16 @@
 # clicks that never take the keyboard, keyboard mode through the ` keys ` badge (wheel zoom, arrows
 # move the tooltip, Esc leaves), preview scrolling/clipping, enter animation and inline spec errors;
 # and a Live Panel md chart beside the agent terminal whose clicks leave the keys with the terminal.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them): preview-charts (one
+# scroll sequence through charts.md), panel-chart (Live Panel chart beside the agent terminal).
 # Example: bash tests/e2e/third_party/tui_markdown_charts.sh [binary] [capture-dir]
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
 source "$(dirname "$0")/../fixtures/tui_graph_keys.sh"
+source "$(dirname "$0")/../fixtures/e2e_cases.sh"
+e2e_cases \
+  preview-charts 'charts.md in the preview: no chrome or source, hover tooltip, legend filter, plain wheel scrolls, clicks lock the tooltip without the keyboard, keys badge (wheel zoom, arrow tooltip, Esc), scroll clipping, enter animation, inline spec error' \
+  panel-chart 'Live Panel md chart beside the agent terminal: clicks keep the keys with the terminal; the keys badge takes chart keys, Esc leaves'
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
@@ -127,6 +133,7 @@ pane_pid="$(tmux -L "$socket_name" list-panes -t "$target" -F '#{pane_pid}' | he
 endpoint="$tmp_dir/t/gsdv-$(id -u)/$pane_pid.sock"
 gsdv_client() { env HOME="$test_home" GSDV_STORE_PATH="$store" GSDV_HOOK_ENDPOINT="$endpoint" "$binary" "$@"; }
 
+if e2e_case preview-charts; then
 # Open Dir, select the workspace root, then charts.md.
 tui_quick_action "$socket_name" "$target" Dir
 wait_for 'Root'
@@ -253,7 +260,9 @@ late="$(capture)"
 [[ "$early" != "$late" ]] || { printf 'FAIL: enter animation did not play\n' >&2; exit 1; }
 grep -F '✗ invalid JSON' <<<"$late" >/dev/null || { printf 'FAIL: spec error message missing\n' >&2; exit 1; }
 grep -F '{"type": "interval"}' <<<"$late" >/dev/null || { printf 'FAIL: plain json code block missing\n' >&2; exit 1; }
+fi
 
+if e2e_case panel-chart; then
 # Live Panel beside the agent terminal: clicking the chart keeps the keys with the terminal (the
 # chart keys `+` `-` and → echo there); the badge's keyboard mode takes them (letters still reach
 # the terminal), Esc leaves without reaching it.
@@ -290,5 +299,6 @@ wait_gone ' keys · Esc'
 key -l 'zdonez'
 wait_for 'x+-x^[[Cqqzdonez'
 snapshot 10-panel-done
+fi
 
 printf 'PASS: TUI Markdown charts render, hover, legend filter, clicks keep the keyboard, keys badge (wheel zoom, keyboard tooltip, Esc), scroll clipping, animation, spec errors and a Live Panel chart beside the agent\n'

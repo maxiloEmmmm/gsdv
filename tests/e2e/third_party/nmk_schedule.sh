@@ -20,7 +20,9 @@
 # On a gsdv without these rules (M had to pick: `--to K` / `--new`), a dispatch without a K is
 # refused; rows a, b and d then fall back to what M did in the replays (pile onto k1, or
 # `--new`) so the row shows what happens; row c has no fallback (gsdv picks nothing).
-# NMK_SCHED_ONLY=a|b|c|d runs one row. NMK_SCHED_KEEP=1 keeps the scene on failure.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; the old NMK_SCHED_ONLY=a|b|c|d
+# still works): spawn-for-busy (a), dependee-first (b), amend-same-k (c), ready-all-start (d).
+# NMK_SCHED_KEEP=1 keeps the scene on failure.
 # Example: sh tests/e2e/third_party/nmk_schedule.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -35,6 +37,14 @@ require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'spawn-for-busy' => 'a: dispatches with no K while k1 is busy start new Ks (no queued_behind)',
+  'dependee-first' => 'b: one worktree; the change another waits on gets the freed K first',
+  'amend-same-k' => 'c: after an amend, a dispatch naming no K returns to the K holding the branch, tree moves in place',
+  'ready-all-start' => 'd: five ready changes get five Ks that start at once',
+}, legacy: 'NMK_SCHED_ONLY', legacy_map: {'a' => 'spawn-for-busy', 'b' => 'dependee-first', 'c' => 'amend-same-k', 'd' => 'ready-all-start'})
 
 # Expected facts per row. Example: EXPECT[:a][:workers] -> ['k2', 'k3', 'k4'].
 EXPECT = {
@@ -262,13 +272,12 @@ end
 
 @source_binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 @fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
-only = ENV['NMK_SCHED_ONLY']
 # Short paths: agent Unix socket paths have a length limit (SUN_LEN).
 @tmp = Dir.mktmpdir('gsc', '/tmp')
 @socket = "gsdv-nmk-sched-#{Process.pid}"
 @scenes = 0
 begin
-  if only.nil? || only == 'a'
+  if E2eCases.run?('spawn-for-busy')
     # a. k1 busy on c1; three more dispatches with room under the cap -> three new Ks.
     scene(4, [])
     first_k(['--new'])
@@ -284,7 +293,7 @@ begin
           replies.map { |reply| "dispatch reply: #{reply.to_json}" } + ["Ks in the ledger: #{registry['workers'].keys}"])
   end
 
-  if only.nil? || only == 'b'
+  if E2eCases.run?('dependee-first')
     # b. One worktree: c2 (nobody waits) then c3 (c4 waits on it) wait for k1; k1 takes c3 first.
     scene(4, ['GSDV_NMK_MAX_WORKTREES=1'])
     first_k(['--new'])
@@ -309,7 +318,7 @@ begin
            "ledger #{other}: queued=#{left&.dig('queued').to_json} workers=#{left&.dig('workers').to_json}"])
   end
 
-  if only.nil? || only == 'c'
+  if E2eCases.run?('amend-same-k')
     # c. k2 holds c2's branch; after the amend, a dispatch naming no K goes back to k2.
     scene(2, [])
     first_k(['--new'])
@@ -334,7 +343,7 @@ begin
            "k2 tree: #{registry.dig('worktrees', 'k2', 'path')} (scene resolved: #{File.realpath(@workspace)})"])
   end
 
-  if only.nil? || only == 'd'
+  if E2eCases.run?('ready-all-start')
     # d. Five ready changes, five Ks at once.
     scene(5, [])
     replies = %w[c1 c2 c3 c4 c5].map { |change| dispatch(change, ['--new']).first }

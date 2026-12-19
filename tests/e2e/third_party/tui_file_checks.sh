@@ -8,9 +8,21 @@
 #   5. a Codex turn end (Stop hook) reloads the preview;
 #   6. a chart's `file=` spec changes on focus;
 #   7. with nothing happening for several seconds no stat pass runs (GSDV_PERF_LOG notes).
+# Cases 1-7 (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; all share one TUI):
+# focus-reload, dir-new-file, workflow-refresh, claude-hook, stop-hook, chart-file-focus,
+# idle-silence. A case run alone first opens the view it needs (Dir view, README preview).
 # Example: bash tests/e2e/third_party/tui_file_checks.sh target/debug/gsdv
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
+source "$(dirname "$0")/../fixtures/e2e_cases.sh"
+e2e_cases \
+  focus-reload 'an external edit stays invisible until the terminal regains focus (focus-in report)' \
+  dir-new-file 'a new Markdown file shows in the Dir view only after switching views' \
+  workflow-refresh 'a project added on disk shows in the Workflow view after the Refresh quick action' \
+  claude-hook "Claude's PostToolUse Write hook (agent-status-hook) reloads the open preview" \
+  stop-hook 'a Codex turn end (Stop hook) reloads the visible file' \
+  chart-file-focus "a chart's file= spec reloads on focus" \
+  idle-silence 'no stat pass while idle for 6 s (GSDV_PERF_LOG); focus-in runs one'
 
 repo_root=$(cd "$(dirname "$0")/../../.." && pwd)
 binary=$(realpath "${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}")
@@ -123,8 +135,11 @@ cat >"$workspace/charts/spec.json" <<'JSON'
  "encode": {"x": "k", "y": "v"}}
 JSON
 fence='```'
+# Rewrite README.md with `text` above its file= chart and remember it as `current`.
+# Example: write_readme 'Version two' -> README.md shows "Version two", current='Version two'.
 write_readme() {
   printf '# Readme\n\n%s\n\n%schart file=charts/spec.json\n%s\n' "$1" "$fence" "$fence" >"$workspace/README.md"
+  current=$1
 }
 write_readme 'Version one'
 # The stub agent records the env gsdv gives every agent terminal (hook endpoint, agent id).
@@ -146,8 +161,35 @@ tmux -L "$socket" -f /dev/null new-session -d -x 150 -y 50 -s filechecks \
 wait_label yes 'FIXTURE_AGENT_READY'
 gsdv_pid=$(tmux -L "$socket" list-panes -t "$pane" -F '#{pane_pid}')
 [[ -s "$scratch/agent.env" ]] || { echo 'FAIL: agent env not recorded' >&2; exit 1; }
+# What the main area shows: agent, dir (Dir view, root expanded), readme (README preview), workflow.
+view=agent
+
+# Open the Dir view with the root expanded. Example: open_dir -> view=dir.
+open_dir() {
+  tui_quick_action "$socket" "$pane" Dir
+  wait_label yes 'Root'
+  expand_root
+  wait_label yes 'gsdv-spec'
+  view=dir
+}
+
+# Open README.md in the Dir view and wait for its current text. The preview may still show README
+# from an earlier case: wait for the click's own check moment (opening a file stats it) so a later
+# write is not picked up by that check. Example: open_readme -> view=readme, "Version two" shown.
+open_readme() {
+  tui_quick_action "$socket" "$pane" Dir
+  wait_label yes 'Root'
+  expand_root
+  wait_label yes 'README.md'
+  before_click=$(now_ms)
+  click_label 'README.md'
+  wait_check_since "$before_click"
+  wait_label yes "$current"
+  view=readme
+}
 
 # 1. External editor + focus: the preview keeps the old text until the terminal regains focus.
+if e2e_case focus-reload; then
 tui_quick_action "$socket" "$pane" Dir
 wait_label yes 'Root'
 expand_root
@@ -160,9 +202,13 @@ stays_absent 'Version two'
 focus_in
 wait_label yes 'Version two'
 echo 'ok 1: external edit shows when the terminal regains focus'
+view=readme
+fi
 
 # 2. Dir view: a Markdown file created on disk shows after switching views. The Folder column
 #    beside the preview lists the root and must not pick the file up on its own.
+if e2e_case dir-new-file; then
+[[ "$view" == readme ]] || open_dir
 printf '# Late\n' >"$workspace/late-note.md"
 wait_label yes 'gsdv-spec'
 stays_absent 'late-note.md'
@@ -173,8 +219,11 @@ wait_label yes 'Root'
 expand_root
 wait_label yes 'late-note.md'
 echo 'ok 2: new Markdown file shows in the Dir view after switching views'
+view=dir
+fi
 
 # 3. Workflow view: a project added on disk shows after the Refresh quick action.
+if e2e_case workflow-refresh; then
 tui_quick_action "$socket" "$pane" Workflow
 wait_label yes 'first-project'
 mkdir -p "$workspace/gsdv-spec/ps/b222.second-project"
@@ -183,39 +232,41 @@ stays_absent 'second-project'
 tui_quick_action "$socket" "$pane" Refresh
 wait_label yes 'second-project'
 echo 'ok 3: Refresh quick action re-reads the workflow tree'
+view=workflow
+fi
 
 # 4. Claude Write hook: PostToolUse names the file and the open preview reloads.
-tui_quick_action "$socket" "$pane" Dir
-wait_label yes 'Root'
-expand_root
-wait_label yes 'README.md'
-# The preview may still show README from step 1: wait for the click's own check moment (opening a
-# file stats it) before writing, or that check would pick up Version three.
-before_click=$(now_ms)
-click_label 'README.md'
-wait_check_since "$before_click"
-wait_label yes 'Version two'
+if e2e_case claude-hook; then
+open_readme
 write_readme 'Version three'
 stays_absent 'Version three'
 agent_hook "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$workspace/README.md\"}}"
 wait_label yes 'Version three'
 echo 'ok 4: Claude PostToolUse hook reloads the written file'
+fi
 
 # 5. Codex has no per-file hook: its turn end (Stop) checks the visible files once.
+if e2e_case stop-hook; then
+[[ "$view" == readme ]] || open_readme
 write_readme 'Version four'
 stays_absent 'Version four'
 agent_hook '{"hook_event_name":"Stop"}'
 wait_label yes 'Version four'
 echo 'ok 5: agent turn end (Stop hook) reloads the visible file'
+fi
 
 # 6. A chart's `file=` spec is checked at the same moments.
+if e2e_case chart-file-focus; then
+[[ "$view" == readme ]] || { open_readme; wait_label yes 'Spec Alpha'; }
 sed -i '' 's/Spec Alpha/Spec Bravo/' "$workspace/charts/spec.json"
 stays_absent 'Spec Bravo'
 focus_in
 wait_label yes 'Spec Bravo'
 echo 'ok 6: file= chart spec reloads on focus'
+fi
 
 # 7. Idle: no stat pass at all while nothing happens; a focus-in logs one right away.
+if e2e_case idle-silence; then
 sleep 1
 idle_from=$(now_ms)
 sleep 6
@@ -231,4 +282,5 @@ for _ in $(seq 1 100); do
 done
 [[ -n "$(stat_notes "$idle_from")" ]] || { echo 'FAIL: focus-in logged no stat pass' >&2; exit 1; }
 echo 'ok 7: no stat pass in 6 s of idle; focus-in runs one'
+fi
 printf 'PASS: tui file checks run only at explicit moments\n'

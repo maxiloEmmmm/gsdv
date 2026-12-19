@@ -16,6 +16,8 @@
 # 5. N 把文字粘到 step 标题行上（删掉其前的换行）：被拒，step 标题不会消失。
 # 6. N 改文件尾 `## References` 的条目：成功（不变）。
 # 7. N 的 add-step：新 step 插在最后一个 step 之后、`## References` 之前（不变）。
+# 用例（E2E_ONLY=<用例>[,…] 只跑这些，E2E_ONLY=list 列出；现场每次都搭）：section-paragraph（1）、section-heading（2）、
+# step-appendix（3）、step-heading-refused（4）、boundary-kept（5）、references-add-step（6、7：第 7 点核对文件尾是第 6 点改过的条目）。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_SS_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_spec_sections.sh [gsdv 二进制]
 set -eu
@@ -31,6 +33,16 @@ require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'section-paragraph' => '1: the N edits a paragraph under a task heading (## 验收范围) and it commits to main',
+  'section-heading' => '2: the N edits that ## heading line together with its paragraph',
+  'step-appendix' => '3: edit under a step ## 附录 plus a new ## 附录二 section; cases and the next step stay',
+  'step-heading-refused' => '4: a task edit carrying a step heading line is refused, naming the node boundary and the right form',
+  'boundary-kept' => '5: gluing text onto a step heading (removing its newline) is refused; the heading stays',
+  'references-add-step' => '6-7: a ## References entry edit commits; add-step lands after the last step, before ## References',
+})
 
 # task 文件（仓库相对路径）。
 TASK_FILE = 'gsdv-spec/ps/p001.app/t001.task-sections.md'
@@ -260,45 +272,57 @@ begin
   task_node = 'n-root-r001-p001-t001'
   puts "PASS setup: the N #{task_n['GSDV_AGENT_ID']} edits task #{task_node} and step aaaaa1"
 
-  # 1. task N 改 `## 验收范围` 下的段落。
-  reply = spec_edit(task_n, task_node, "只验收打开与关闭。", "只验收打开、关闭与重开。")
-  judge(:p1, facts_of(reply, '只验收打开、关闭与重开。'), ["reply: #{reply.last.to_json}"])
+  if E2eCases.run?('section-paragraph')
+    # 1. task N 改 `## 验收范围` 下的段落。
+    reply = spec_edit(task_n, task_node, "只验收打开与关闭。", "只验收打开、关闭与重开。")
+    judge(:p1, facts_of(reply, '只验收打开、关闭与重开。'), ["reply: #{reply.last.to_json}"])
+  end
 
-  # 2. task N 连同标题行一起改。
-  reply = spec_edit(task_n, task_node, "## 验收范围\n\n只验收", "## 验收与回归范围\n\n只验收")
-  judge(:p2, facts_of(reply, "## 验收与回归范围\n\n只验收"), ["reply: #{reply.last.to_json}"])
+  if E2eCases.run?('section-heading')
+    # 2. task N 连同标题行一起改。
+    reply = spec_edit(task_n, task_node, "## 验收范围\n\n只验收", "## 验收与回归范围\n\n只验收")
+    judge(:p2, facts_of(reply, "## 验收与回归范围\n\n只验收"), ["reply: #{reply.last.to_json}"])
+  end
 
-  # 3. step N 改 `## 附录` 下的文字，并新增一个普通二级标题段。
-  reply = spec_edit(step_n, 'aaaaa1', "附录说明。\n", "附录说明，含补充。\n\n## 附录二\n\n补充内容。\n")
-  doc = main_doc
-  judge(:p3, facts_of(reply, "附录说明，含补充。\n\n## 附录二\n\n补充内容。\n").merge(
-    cases_kept: doc.include?("### 需要验证如下\n#### 打开 case {#op01}\n点击入口后窗口出现。\n\n## 附录\n"),
-    next_step_kept: doc.include?("补充内容。\n\n## [ ]bbbbb2 窗口关闭\n")
-  ), ["reply: #{reply.last.to_json}"])
+  if E2eCases.run?('step-appendix')
+    # 3. step N 改 `## 附录` 下的文字，并新增一个普通二级标题段。
+    reply = spec_edit(step_n, 'aaaaa1', "附录说明。\n", "附录说明，含补充。\n\n## 附录二\n\n补充内容。\n")
+    doc = main_doc
+    judge(:p3, facts_of(reply, "附录说明，含补充。\n\n## 附录二\n\n补充内容。\n").merge(
+      cases_kept: doc.include?("### 需要验证如下\n#### 打开 case {#op01}\n点击入口后窗口出现。\n\n## 附录\n"),
+      next_step_kept: doc.include?("补充内容。\n\n## [ ]bbbbb2 窗口关闭\n")
+    ), ["reply: #{reply.last.to_json}"])
+  end
 
-  # 4. task N 的片段带 step 标题行。
-  reply = spec_edit(task_n, task_node, "## [ ]aaaaa1 窗口打开\n\n从入口打开窗口。", "## [ ]aaaaa1 窗口打开\n\n从入口或快捷键打开窗口。")
-  judge(:p4, {ok: reply.first, names_step_heading: reply.last.to_s.include?('step 标题行'),
-              shows_fix: reply.last.to_s.include?('正确写法')}, ["reply: #{reply.last}"])
+  if E2eCases.run?('step-heading-refused')
+    # 4. task N 的片段带 step 标题行。
+    reply = spec_edit(task_n, task_node, "## [ ]aaaaa1 窗口打开\n\n从入口打开窗口。", "## [ ]aaaaa1 窗口打开\n\n从入口或快捷键打开窗口。")
+    judge(:p4, {ok: reply.first, names_step_heading: reply.last.to_s.include?('step 标题行'),
+                shows_fix: reply.last.to_s.include?('正确写法')}, ["reply: #{reply.last}"])
+  end
 
-  # 5. task N 删掉 step 标题行前的换行，把文字粘上去。
-  reply = spec_edit(task_n, task_node, "另开 task。\n\n", "另开 task。")
-  judge(:p5, {ok: reply.first, boundary_error: reply.last.to_s.include?('node boundary'),
-              heading_kept: main_doc.include?("另开 task。\n\n## [ ]aaaaa1 窗口打开\n")}, ["reply: #{reply.last}"])
+  if E2eCases.run?('boundary-kept')
+    # 5. task N 删掉 step 标题行前的换行，把文字粘上去。
+    reply = spec_edit(task_n, task_node, "另开 task。\n\n", "另开 task。")
+    judge(:p5, {ok: reply.first, boundary_error: reply.last.to_s.include?('node boundary'),
+                heading_kept: main_doc.include?("另开 task。\n\n## [ ]aaaaa1 窗口打开\n")}, ["reply: #{reply.last}"])
+  end
 
-  # 6. task N 改 References 条目。
-  reply = spec_edit(task_n, task_node, "[1] https://example.com/rfc\n", "[1] https://example.com/rfc-v2\n")
-  judge(:p6, facts_of(reply, "## References\n[1] https://example.com/rfc-v2\n"), ["reply: #{reply.last.to_json}"])
+  if E2eCases.run?('references-add-step')
+    # 6. task N 改 References 条目。
+    reply = spec_edit(task_n, task_node, "[1] https://example.com/rfc\n", "[1] https://example.com/rfc-v2\n")
+    judge(:p6, facts_of(reply, "## References\n[1] https://example.com/rfc-v2\n"), ["reply: #{reply.last.to_json}"])
 
-  # 7. task N 的 add-step。
-  File.write(@new_file, "最小化窗口。\n")
-  ok, out = nmk(task_n, 'spec', 'add-step', task_node, '--title', '窗口最小化', '--file', @new_file)
-  doc = main_doc
-  step = ok ? out['node'].to_s : ''
-  placed = ok && doc.index("## [ ]#{step} 窗口最小化").to_i > doc.index('## [ ]bbbbb2').to_i &&
-           doc.index("## [ ]#{step} 窗口最小化").to_i < doc.index('## References').to_i &&
-           doc.rstrip.end_with?('[1] https://example.com/rfc-v2')
-  judge(:p7, {ok: ok, placed: placed}, ["reply: #{out.to_json}", "main:\n#{doc}"])
+    # 7. task N 的 add-step。
+    File.write(@new_file, "最小化窗口。\n")
+    ok, out = nmk(task_n, 'spec', 'add-step', task_node, '--title', '窗口最小化', '--file', @new_file)
+    doc = main_doc
+    step = ok ? out['node'].to_s : ''
+    placed = ok && doc.index("## [ ]#{step} 窗口最小化").to_i > doc.index('## [ ]bbbbb2').to_i &&
+             doc.index("## [ ]#{step} 窗口最小化").to_i < doc.index('## References').to_i &&
+             doc.rstrip.end_with?('[1] https://example.com/rfc-v2')
+    judge(:p7, {ok: ok, placed: placed}, ["reply: #{out.to_json}", "main:\n#{doc}"])
+  end
 
   fail("points differ from FIXED:\n#{@mismatches.join("\n")}") unless @mismatches.empty?
   puts 'PASS all points match FIXED'

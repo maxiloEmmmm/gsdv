@@ -12,9 +12,15 @@
 # btrfs it clones into a nodatacow (chattr +C) directory of the work directory.
 # COW_DIR is the work directory to create the fixture in (default: a new temp dir); it must
 # be on the filesystem gsdv's trees live on.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them): clone-fidelity,
+# non-cow-refused (each builds its own fixture).
 # Example: tests/e2e/third_party/cow_clone.sh
 #          COW_DIR=/home/u/gsdv-verify/cow-x tests/e2e/third_party/cow_clone.sh
 set -eu
+. "$(dirname "$0")/../fixtures/e2e_cases.sh"
+e2e_cases \
+  clone-fidelity 'a 512 MB + 3000-file clone is near-instant, shares blocks (df delta), keeps mtimes / content / symlinks, writes stay in the clone' \
+  non-cow-refused 'where the filesystem cannot clone (another volume, HFS+ image, btrfs nodatacow) the clone fails and copies nothing; control: macOS cp -c silently copies'
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -73,6 +79,7 @@ listing() {
   done)
 }
 
+if e2e_case clone-fidelity; then
 # Fixture: target/ with one large file and many small ones, every mtime in the past.
 src="$work/src"
 mkdir -p "$src/target/debug/deps"
@@ -105,8 +112,10 @@ cmp -s "$src/target/debug/big.rlib" "$work/dst-target/debug/big.rlib" || fail "c
 printf 'changed' >"$work/dst-target/debug/deps/a1.d"
 [ "$(cat "$src/target/debug/deps/a1.d")" = "artifact 1" ] || fail "writing the clone changed the source"
 echo "PASS clone is near-instant, shares blocks, keeps mtimes, content and symlinks, and is independent"
+fi
 
 # Non-CoW filesystem: the clone fails and leaves no copied bytes behind.
+if e2e_case non-cow-refused; then
 plain=""
 case $os in
   Darwin)
@@ -158,4 +167,5 @@ if [ "$os" = Darwin ]; then
   cp -c -R -p "$plain/inside" "$plain/cp-c" 2>/dev/null || fail "control: cp -c did not fall back"
   cmp -s "$plain/inside/blob" "$plain/cp-c/blob" || fail "control: cp -c did not copy"
   echo "PASS control: macOS cp -c silently copies on a volume without clones"
+fi
 fi

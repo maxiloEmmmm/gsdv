@@ -9,14 +9,14 @@
 # 论证（每段打印 PASS）：
 # 1. 非 git 顶层发现多个仓库，每个仓库有规格检出；没写声明也没有 origin 的仓库（orbit-worker）的
 #    工作被「无法确定默认分支」挡住（普通 agent submit、工作区 N add-task）。
-# A. Agents 视图与 NMK 解耦（先跑的独立 gsdv，NMK_MR_ONLY=agent 只跑这段、=main 跳过）：从未需要 NMK 时
+# A. Agents 视图与 NMK 解耦（先跑的独立 gsdv，case agents-view）：从未需要 NMK 时
 #    没有 M、没有规格检出；没有 ok 时 submit 被拒；git 过旧时 submit 报「NMK 无法启动」、界面提示、视图仍是
 #    Agents；换回可用 git 后同一轮 submit 成功，M 按需拉起并派工；进出 N:M:K 视图不停止在跑的 K。
-# X. 同意图跨仓库的混入检查（独立 gsdv，自建 alpha / beta 两个仓库，NMK_MR_ONLY=xrepo 只跑这段）：同一意图
+# X. 同意图跨仓库的混入检查（独立 gsdv，自建 alpha / beta 两个仓库，case xrepo-lanes）：同一意图
 #    的 step 在两个仓库里分支同名（nmk/main-shared-x）；alpha 的变更有 worktree 并提交，beta 的变更排队等
 #    worktree（还没有车道）时，alpha 的 result 照常进门槛，不把 beta 的同名分支当成混入；同一仓库里分支真的
 #    合进另一个变更的提交时仍被拒。
-# B. 目标分支归 gsdv（独立 gsdv，自建仓库 bws，NMK_MR_ONLY=branch 只跑这段）：root 文档里旧的
+# B. 目标分支归 gsdv（独立 gsdv，自建仓库 bws，case branch-import）：root 文档里旧的
 #    `目标分支：release/1.0` 加载时导入台账，gsdv 在 release/1.0 上以一个规格提交删掉它（文档变更流一行，
 #    作者 gsdv），c1 合入 release/1.0；工作区 N `nmk branch bws main` 后 TUI 工作区汇总的默认分支变成 main，
 #    main 上的旧行被删且不重新导入，c2 合入 main。
@@ -86,11 +86,11 @@
 # 第五轮（orbit 体验）：
 # O-49 K 换 provider：旧记录最后的派工是当前变更才提示；是别的变更（c999）时不提旧会话。
 # O-50 provider 表单底部只提示 Enter / Esc；焦点在 N 终端时 Ctrl+Q 退出 gsdv，N 收不到 0x11。
-# 一个意图一个 N（独立 gsdv，alpha / beta / gamma 三个仓库同一意图，NMK_MR_ONLY=parts 只跑这段）：树上
+# 一个意图一个 N（独立 gsdv，alpha / beta / gamma 三个仓库同一意图，case one-n-parts）：树上
 #    「Schedule all unfinished steps」给这个意图的 N 一条 [开工]；这一个 N 自己提交本 task 与各部分的 step（跨仓库），
 #    不拉起任何别的 N；`start-steps` 已删除。O-59 各部分的 plan 快照带上沿 References 向上的协同 task 所在仓库的
 #    提交，派工与 show 给出读法；同一个 N 改契约的 note 列出跨仓库的在途变更、amend 由它自己发（O-58）。
-# 第八轮（独立 gsdv，自建 delta 仓库 + 本地 bare 远端 + 同事克隆，NMK_MR_ONLY=r8 只跑这段）：
+# 第八轮（独立 gsdv，自建 delta 仓库 + 本地 bare 远端 + 同事克隆，case remote-rewrite）：
 # 一个意图一个 N：意图的 N 新建 step 后不交接给谁（handoff 已删除），新 step 的提交、自动验收行都在这个 N；
 #    O-63 模型不支持时不重试、节点未就绪、显示未发送的输入，
 #    保存 NMK 设置记 stop（settings）并把被打断的一轮重投给 K；O-64 只读 fetch：远端有新提交时全局视图提示
@@ -100,9 +100,13 @@
 # 第九轮（接着第八轮的现场，同一段）：O-64 / O-68 自动验收时本地 main 已落后远端，N 收到的那一行写明「落后」；
 #    O-71 rebase 之后 F7（NMK 视图切换）就识别改写；O-70 节点级 Set model 切断一轮时记 stop（settings / node）
 #    并重投被切断的批次；O-63 保存 NMK 设置时被切断的批次同样重投。
-# 新仓库首份规格（独立 gsdv，自建仓库，NMK_MR_ONLY=init 只跑这段）：工作区 N 对没有规格的仓库 init ->
+# 新仓库首份规格（独立 gsdv，自建仓库，case first-spec）：工作区 N 对没有规格的仓库 init ->
 #    add-project -> 立即 add-task，每条一次成功、不带 note；本地独有分支的 fetch 记 `remote: none`，不是失败。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_MR_KEEP=1 失败时保留现场）。
+# Cases（E2E_ONLY=<case>[,…] 只跑这些，E2E_ONLY=list 列出；旧的 NMK_MR_ONLY=agent|xrepo|branch|parts|init|r8|main
+# 仍可用）：agents-view (A)、xrepo-lanes (X)、branch-import (B)、branch-from（B 的现场上 `nmk branch --from`）、
+# one-n-parts、first-spec、remote-rewrite（第八、九轮）、orbit-setup（orbit 主 gsdv 跑到 O-01 为止）、
+# orbit-full（orbit 主 gsdv 全部段，后面的段依赖前面的变更，不能拆开）。
 # 示例：sh tests/e2e/third_party/nmk_multirepo.sh target/debug/gsdv [orbit 目录]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -117,7 +121,23 @@ require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 require 'digest'
+
+E2eCases.declare({
+  'agents-view' => 'A: Agents view without NMK: no M until needed, ok gate, old git -> NMK cannot start, view switch keeps the K',
+  'xrepo-lanes' => 'X: same intent, same branch name in two repos is no mix-in for result; a real merge in one repo is refused',
+  'branch-import' => "B: old 目标分支 line imported into the ledger and removed by gsdv; lands on release/1.0; nmk branch bws main moves summary and landing to main",
+  'branch-from' => 'nmk branch REPO BRANCH --from BASE creates a missing branch at BASE without touching the checkout; refused without --from',
+  'one-n-parts' => 'one N per intent: Schedule all unfinished steps -> the intent N submits cross-repo parts; O-59 plan snapshots, contract note / amend',
+  'first-spec' => 'workspace N branch -> spec init -> add-project -> add-task on repos without a spec, each once; local-only branch fetch is remote none',
+  'remote-rewrite' => 'rounds 8/9: bare remote, git pull --rebase rewrites NMK spec commits (trunk_rewritten), behind-remote notes, settings stop re-sends the batch',
+  'orbit-setup' => 'orbit main gsdv up to O-01: spec checkouts, empty ledger starts no M, O-12/O-15, plain agent ok gate, no default branch',
+  'orbit-full' => 'orbit main gsdv, all sections in sequence: same-name lanes, auto-accept, prerequisites, release line, worktrees, workspace N, providers, duplicate repo, Ctrl+Q',
+}, legacy: 'NMK_MR_ONLY', legacy_map: {
+  'agent' => 'agents-view', 'xrepo' => 'xrepo-lanes', 'branch' => %w[branch-import branch-from], 'parts' => 'one-n-parts',
+  'init' => 'first-spec', 'r8' => 'remote-rewrite', 'main' => 'orbit-full',
+})
 
 # 打印屏幕并结束（NMK_MR_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
 
@@ -485,7 +505,9 @@ end
 
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 orbit = File.expand_path(ARGV.fetch(1, '~/Downloads/code/_TEST/demo/orbit'))
-abort "orbit fixture missing: #{orbit}" unless File.directory?(File.join(orbit, 'orbit-api'))
+if E2eCases.any?('orbit-setup', 'orbit-full') && !File.directory?(File.join(orbit, 'orbit-api'))
+  abort "orbit fixture missing: #{orbit}"
+end
 fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 # 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
 @tmp = Dir.mktmpdir('gmr', '/tmp')
@@ -496,7 +518,7 @@ begin
   #    不启动任何东西；普通 agent 没有 ok 时 submit 被拒；git 过旧时 submit 报「NMK 无法启动」、界面提示、
   #    视图仍是 Agents；换回可用 git 后同一轮 submit 成功，M 被按需拉起、派工启动 K；进出 N:M:K
   #    视图不停止在跑的 K，回到 Agents 后 K 仍收到消息。
-  unless %w[main parts r8 xrepo init branch].include?(ENV['NMK_MR_ONLY'])
+  if E2eCases.run?('agents-view')
     aroot = File.join(@tmp, 'a')
     aws = File.join(aroot, 'aws')
     @log = File.join(aroot, 'providers')
@@ -611,14 +633,13 @@ begin
     puts "PASS view switch: entering and leaving N:M:K keeps #{kid} running; it still gets M's message in the Agents view"
     E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
-    exit if ENV['NMK_MR_ONLY'] == 'agent'
   end
 
-  # X. 同意图跨仓库（独立 gsdv，自建 alpha / beta，NMK_MR_ONLY=xrepo 只跑这段）：变更的仓库取自它的节点，
+  # X. 同意图跨仓库（独立 gsdv，自建 alpha / beta，case xrepo-lanes）：变更的仓库取自它的节点，
   #    不取车道（车道在有 worktree 时才有）。最多 2 个 worktree：alpha 的 as0001、as0002 先占满，beta 的
   #    bs0001 排队（有分支名、没有车道）。as0001 的 result 进门槛（以前把 bs0001 的同名分支在 alpha 里解析成
   #    as0001 自己的分支，报「contains commit … of <bs0001 的变更>」）；as0002 合进 as0001 的分支后被拒。
-  unless %w[main agent parts r8 init branch].include?(ENV['NMK_MR_ONLY'])
+  if E2eCases.run?('xrepo-lanes')
     xroot = File.join(@tmp, 'x')
     xws = File.join(xroot, 'xws')
     @log = File.join(xroot, 'providers')
@@ -702,15 +723,15 @@ begin
     puts "PASS same repository: #{xchanges['as0002']}'s branch carrying #{xchanges['as0001']}'s commit is still refused"
     E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
-    exit if ENV['NMK_MR_ONLY'] == 'xrepo'
   end
 
-  # B. 目标分支归 gsdv（独立 gsdv，自建仓库 bws，NMK_MR_ONLY=branch 只跑这段）：root 文档写着旧的
+  # B. 目标分支归 gsdv（独立 gsdv，自建仓库 bws，case branch-import；branch-from 用同一现场）：root 文档写着旧的
   #    `目标分支：release/1.0`。加载时导入台账（branches.repos[""] = release/1.0），gsdv 在 release/1.0 上以一个
   #    规格提交删掉这行（文档变更流一行：作者 gsdv）；c1 从 release/1.0 切出、合入 release/1.0。工作区 N
   #    `nmk branch bws main` 之后，TUI 工作区汇总的默认分支列从 release/1.0 变成 main，main 上还留着的旧行
   #    被删（不重新导入），c2 从 main 切出、合入 main。
-  unless %w[main agent parts r8 xrepo init].include?(ENV['NMK_MR_ONLY'])
+  #    branch-from（同一现场，单跑时只等导入落定）：`nmk branch bws feat/new-line` 不存在时被拒，带 --from 建出。
+  if E2eCases.any?('branch-import', 'branch-from')
     broot = File.join(@tmp, 'b')
     bws = File.join(broot, 'bws')
     @workspace = bws
@@ -763,6 +784,9 @@ begin
       registry.dig('branches', 'repos', '') == 'release/1.0' && feed.('').size == 1 &&
         !git(bws, 'show', "release/1.0:#{broot_md}").include?('目标分支')
     end
+    bws_n = nil
+  end
+  if E2eCases.run?('branch-import')
     row = feed.('').first
     fail("migration row #{row}") unless row['n'] == 'gsdv' && row['paths'] == [broot_md] && row['label'] == 'bws'
     fail('the migration touched main') unless head(bws, 'main') == main_head
@@ -803,6 +827,17 @@ begin
     fail('main lacks c2') unless git(bws, 'show', 'main:c2.txt') == "c2 work\n"
     fail('release/1.0 got c2') if system('git', '-C', bws, 'cat-file', '-e', 'release/1.0:c2.txt', err: File::NULL)
     puts "PASS nmk branch: after `branch bws main` the TUI summary reads #{summary.strip.squeeze(' ').inspect}, the old line on main is removed without a re-import, and c2 is cut from and lands on main"
+  end
+  if E2eCases.run?('branch-from')
+    # 单跑时：起工作区 N，把目标分支设成 main 并等 main 上的旧行被删（branch-import 跑过时已是这样）。
+    unless bws_n
+      node_menu('Workspace bws', 'Start agent')
+      bws_n = identity('n-ws')
+    end
+    unless registry.dig('branches', 'repos', '') == 'main'
+      cli(bws_n, 'branch', 'bws', 'main')
+      until_true('the old line on main was not removed', 60) { !git(bws, 'show', "main:#{broot_md}").include?('目标分支') }
+    end
     # 用户要新开的分支：不存在时被拒并提示 --from；带 --from 从基线建出（不切换检出），之后设回 main。
     rejected(bws_n, '--from', 'branch', 'bws', 'feat/new-line')
     head_before = git(bws, 'rev-parse', 'HEAD').strip
@@ -813,16 +848,17 @@ begin
     back = cli(bws_n, 'branch', 'bws', 'main')
     fail("branch back to main #{back}") unless back['branch'] == 'main' && back['created_from'].nil?
     puts 'PASS nmk branch --from: a missing branch is refused with the --from hint; with --from main it is created at main without touching the checkout, and set'
+  end
+  if E2eCases.any?('branch-import', 'branch-from')
     E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
-    exit if ENV['NMK_MR_ONLY'] == 'branch'
   end
 
   # 一个意图一个 N（orbit 01:20:39 ner8「开始全部，四个都提交开发」；独立 gsdv，自建 alpha / beta / gamma 三个
-  # 仓库，root.md 都写意图 e2e，NMK_MR_ONLY=parts 只跑这段）：协同 task 右键「Schedule all unfinished steps」，
+  # 仓库，root.md 都写意图 e2e，case one-n-parts）：协同 task 右键「Schedule all unfinished steps」，
   # 意图的 N（n-i-e2e）收到一条 [开工]；它自己提交本 task 的 step 和各部分的 step（beta、gamma），变更都是它的，
   # 不拉起任何别的 N；`start-steps` 被拒（已删除）。
-  unless %w[main agent r8 init branch].include?(ENV['NMK_MR_ONLY'])
+  if E2eCases.run?('one-n-parts')
     proot = File.join(@tmp, 'p')
     pws = File.join(proot, 'pws')
     @log = File.join(proot, 'providers')
@@ -943,15 +979,14 @@ begin
     puts "PASS O-59: the coordination task's edit note lists #{submitted.values.join(', ')} in beta / gamma; each reads it at its next dispatch, an amend (by the editing N) only for a voided case"
     E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
-    exit if ENV['NMK_MR_ONLY'] == 'parts'
   end
 
-  # 新仓库首份规格（独立 gsdv，NMK_MR_ONLY=init 只跑这段）：alpha 有规格；echo（没有远端）、juliet（嵌套在
+  # 新仓库首份规格（独立 gsdv，case first-spec）：alpha 有规格；echo（没有远端）、juliet（嵌套在
   # svc/ 下）、golf / hotel（有 origin，`dev` 只在本地，目录分别停在 main / dev）都没有规格。工作区 N 对每个
   # 仓库先 `branch 仓库 分支`（目标分支归 gsdv，不写进文档）-> `spec init` -> `add-project` -> 立即
   # `add-task 仓库#新 project`：每条一次成功，回复不带 note，提交都在设置的分支上。打开 golf 新 task 的 N 时 fetch 它的车道：origin 没有 `dev` 记作
   # `remote_fetch {ok: true, remote: "none"}`，不是失败。
-  unless %w[main agent parts r8 xrepo branch].include?(ENV['NMK_MR_ONLY'])
+  if E2eCases.run?('first-spec')
     iroot = File.join(@tmp, 'i')
     iws = File.join(iroot, 'iws')
     @workspace = iws
@@ -1113,16 +1148,15 @@ begin
     puts "PASS remote fetch: #{lane} with dev only local is journaled ok with remote none (origin/dev), not as an error"
     E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
-    exit if ENV['NMK_MR_ONLY'] == 'init'
   end
 
 
-  # 第八轮（orbit 11:16–11:56，独立 gsdv，自建 delta 仓库 + 本地 bare 远端 + 同事克隆，NMK_MR_ONLY=r8 只跑这段）：
+  # 第八轮（orbit 11:16–11:56，独立 gsdv，自建 delta 仓库 + 本地 bare 远端 + 同事克隆，case remote-rewrite）：
   # 一个意图一个 N：意图的 N 新建的 step 仍是它的（handoff 已删除）；O-63 模型不可用不重试、输入显示未发送，保存 NMK 设置记 stop 并重投
   # 被打断的一轮；O-66 用户 `git pull --rebase` 改写 NMK 的规格提交后在途 K 被通知、交付不被拒、快照
   # 由 refs/nmk/snap 保活、合入后清掉；O-64 只读 fetch：远端有新提交时提示落后，pull 之后待验交付被告知
   # 重新试用、试用目录按新头重建。
-  unless %w[main agent parts init branch].include?(ENV['NMK_MR_ONLY'])
+  if E2eCases.run?('remote-rewrite')
     wroot = File.join(@tmp, 'w')
     wws = File.join(wroot, 'wws')
     @log = File.join(wroot, 'providers')
@@ -1414,8 +1448,11 @@ begin
     puts "PASS O-70: Set model on #{k2} mid-turn journals stop (settings, node, busy) and re-sends that turn's batch after a note"
     E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
-    exit if ENV['NMK_MR_ONLY'] == 'r8'
   end
+
+  # The main orbit gsdv (sections 1 … O-50 of the header): one scene whose sections build on each
+  # other; orbit-setup stops after O-01, orbit-full runs it to the end.
+  exit unless E2eCases.any?('orbit-setup', 'orbit-full')
   root = File.join(@tmp, 'r')
   @workspace = File.join(root, 'mrws')
   @log = File.join(root, 'providers')
@@ -1630,6 +1667,7 @@ begin
   log_lines = File.read(log_file).lines.grep(/orbit-worker：无法确定默认分支/)
   fail("default branch notice logged #{log_lines.size} times:\n#{log_lines.join}") unless log_lines.size.between?(1, 3) && log_lines.all? { |l| l.include?('WARN') }
   puts 'PASS O-01: the workspace summary shows each default branch and how to fix orbit-worker; the log has it as WARN once per appearance'
+  exit unless E2eCases.run?('orbit-full')
 
   # 4. 派工：同意图同名分支，同仓库第二个与用户同名分支追加 -<stepid>。
   workers = {}

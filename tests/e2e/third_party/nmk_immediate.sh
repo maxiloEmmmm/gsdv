@@ -28,6 +28,9 @@
 #            refused as removed.
 # 5 migrate  The old drafts are not run: the saved store has no `drafts`, the journal has one
 #            `drafts_dropped` per old N, and n-i-flow's first digest carries both 「升级说明」.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; each row is one case on
+# the shared scene, which every run sets up once): upgrade-rehome (0), prepare-acts (1),
+# step-opens-intent-n (2), one-n-decision (3), why-required (4), drafts-dropped (5).
 # Example: sh tests/e2e/third_party/nmk_immediate.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -43,6 +46,16 @@ require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'upgrade-rehome' => '0: per-step Ns\' changes, question and notes move to the intent\'s N on load; N↔N request withdrawn',
+  'prepare-acts' => '1: the intent\'s N gsdv started (never opened) gets m1\'s escalation; spec edit --why, amend, answer act at once',
+  'step-opens-intent-n' => '2: a step\'s >_ opens the intent\'s N; silent, it commits, accepts c3 and returns c4 at once',
+  'one-n-decision' => '3: one user decision -> the intent\'s N writes task + two steps (three commits), no N↔N mail/handoff',
+  'why-required' => '4: spec write without --why or over 120 chars refused; request/notify/handoff/start-steps removed',
+  'drafts-dropped' => '5: old drafts are not run (drafts_dropped); the intent\'s N reads one upgrade note per old N',
+})
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
 def until_true(label, seconds = 40)
@@ -284,133 +297,146 @@ begin
   m1 = identity('m1')
 
   # 0 upgrade: the per-step Ns' work is n-i-flow's now.
-  rehomed = until_true('the ledger was not rehomed') do
-    nmk = registry
-    nmk if %w[c1 c2 c3 c4].all? { |id| nmk.dig('changes', id, 'source_n') == flow } &&
-           nmk.dig('decisions', 'd2', 'withdrawal_reason')
+  if E2eCases.run?('upgrade-rehome')
+    rehomed = until_true('the ledger was not rehomed') do
+      nmk = registry
+      nmk if %w[c1 c2 c3 c4].all? { |id| nmk.dig('changes', id, 'source_n') == flow } &&
+             nmk.dig('decisions', 'd2', 'withdrawal_reason')
+    end
+    moves = journal.select { |row| row['ev'] == 'n_rehome' }
+    nodes = %w[c1 c2 c3 c4].to_h { |id| [id, rehomed.dig('changes', id, 'node')] }
+    list = until_true('the user list does not show d1 under N · flow') do
+      text = screen
+      text if text.include?('N · flow') && text.include?('Charlie 要不要分页？')
+    end
+    judge('0 upgrade: per-step Ns\' changes, question and notes move to the intent\'s N',
+          nodes == {'c1' => alpha, 'c2' => bravo, 'c3' => bravo, 'c4' => bravo} &&
+            rehomed.dig('decisions', 'd1', 'source_n') == flow &&
+            rehomed.dig('decisions', 'd1', 'withdrawal_reason').nil? &&
+            moves.count { |row| row['what'] == 'change' && row['by'] == 'upgrade' && row['to'] == flow } == 4 &&
+            moves.any? { |row| row['what'] == 'decision' && row['id'] == 'd1' && row['from'] == charlie && row['to'] == flow } &&
+            moves.any? { |row| row['what'] == 'request' && row['id'] == 'd2' && row['withdrawn'] } &&
+            list.lines.any? { |line| line.include?('◆') && line.include?('N · flow') },
+          ["nodes: #{nodes}", "d1: #{rehomed.dig('decisions', 'd1').slice('source_n', 'withdrawal_reason').to_json}",
+           "d2 withdrawn: #{rehomed.dig('decisions', 'd2', 'withdrawal_reason').inspect}",
+           "n_rehome rows: #{moves.map { |row| row.slice('what', 'id', 'from', 'to', 'by', 'withdrawn') }.to_json[0, 600]}",
+           "workspace row: #{list.lines.find { |line| line.include?('◆') }.to_s.strip}"])
   end
-  moves = journal.select { |row| row['ev'] == 'n_rehome' }
-  nodes = %w[c1 c2 c3 c4].to_h { |id| [id, rehomed.dig('changes', id, 'node')] }
-  list = until_true('the user list does not show d1 under N · flow') do
-    text = screen
-    text if text.include?('N · flow') && text.include?('Charlie 要不要分页？')
-  end
-  judge('0 upgrade: per-step Ns\' changes, question and notes move to the intent\'s N',
-        nodes == {'c1' => alpha, 'c2' => bravo, 'c3' => bravo, 'c4' => bravo} &&
-          rehomed.dig('decisions', 'd1', 'source_n') == flow &&
-          rehomed.dig('decisions', 'd1', 'withdrawal_reason').nil? &&
-          moves.count { |row| row['what'] == 'change' && row['by'] == 'upgrade' && row['to'] == flow } == 4 &&
-          moves.any? { |row| row['what'] == 'decision' && row['id'] == 'd1' && row['from'] == charlie && row['to'] == flow } &&
-          moves.any? { |row| row['what'] == 'request' && row['id'] == 'd2' && row['withdrawn'] } &&
-          list.lines.any? { |line| line.include?('◆') && line.include?('N · flow') },
-        ["nodes: #{nodes}", "d1: #{rehomed.dig('decisions', 'd1').slice('source_n', 'withdrawal_reason').to_json}",
-         "d2 withdrawn: #{rehomed.dig('decisions', 'd2', 'withdrawal_reason').inspect}",
-         "n_rehome rows: #{moves.map { |row| row.slice('what', 'id', 'from', 'to', 'by', 'withdrawn') }.to_json[0, 600]}",
-         "workspace row: #{list.lines.find { |line| line.include?('◆') }.to_s.strip}"])
 
   # 1 started: gsdv started n-i-flow for what it took over (nobody opens it); m1's question reaches it.
-  from = journal.size
-  question = cli(m1, 'escalate', 'c1', 'Alpha 的超时取多少？').fetch('decision_id')
-  digest = received(flow, question)
-  why = 'Alpha 超时定 30 秒，和导出一致'
-  reply = in_turn(flow, [*edit_args('aaaaaa', 'Alpha 的行为。', 'Alpha 的行为：超时 30 秒。'), '--why', why])
-  spec = spec_rows(from, flow).last
-  # The feed row of this commit (the store is saved a moment after the reply).
-  feed = saved { |ledger| ledger['doc_changes'].to_a.find { |r| r['commit'] == reply['commit'] } }
-  amended = in_turn(flow, ['amend', 'c1', '--invalidates', 'Alpha flow case', 'Alpha 超时定 30 秒'])
-  answered = in_turn(flow, ['answer', question, '30 秒'])
-  told = received('m1', "answer #{question}")
-  # The amendment and the answer as saved.
-  recorded = saved do |ledger|
-    ledger.dig('changes', 'c1', 'amendments').to_a.any? { |a| a.include?('Alpha 超时定 30 秒') } &&
-      ledger.dig('decisions', question, 'answer') == '30 秒'
+  if E2eCases.run?('prepare-acts')
+    from = journal.size
+    question = cli(m1, 'escalate', 'c1', 'Alpha 的超时取多少？').fetch('decision_id')
+    digest = received(flow, question)
+    why = 'Alpha 超时定 30 秒，和导出一致'
+    reply = in_turn(flow, [*edit_args('aaaaaa', 'Alpha 的行为。', 'Alpha 的行为：超时 30 秒。'), '--why', why])
+    spec = spec_rows(from, flow).last
+    # The feed row of this commit (the store is saved a moment after the reply).
+    feed = saved { |ledger| ledger['doc_changes'].to_a.find { |r| r['commit'] == reply['commit'] } }
+    amended = in_turn(flow, ['amend', 'c1', '--invalidates', 'Alpha flow case', 'Alpha 超时定 30 秒'])
+    answered = in_turn(flow, ['answer', question, '30 秒'])
+    told = received('m1', "answer #{question}")
+    # The amendment and the answer as saved.
+    recorded = saved do |ledger|
+      ledger.dig('changes', 'c1', 'amendments').to_a.any? { |a| a.include?('Alpha 超时定 30 秒') } &&
+        ledger.dig('decisions', question, 'answer') == '30 秒'
+    end
+    judge('1 started: the intent\'s N gsdv started (never opened) acts at once',
+          registry.dig('decisions', question, 'source_n') == flow &&
+            started(0).include?(flow) && !prepares(0, flow).any? { |r| r['state'] == 'opened' } &&
+            digest.start_with?('[NMK prepare]') && !digest.match?(/待发出|输入 done|type done|`done`/) &&
+            kind_of(reply) == 'commit' && on_main.include?('Alpha 的行为：超时 30 秒。') &&
+            spec && spec['why'] == why && feed && feed['n'] == flow && feed['why'] == why && feed['label'] == 'Alpha' &&
+            !feed['read'] && recorded && told,
+          ["question to: #{registry.dig('decisions', question, 'source_n')}",
+           "prepare rows: #{prepares(0, flow).map { |r| r['state'] }}",
+           "digest head: #{digest.lines.first.to_s.strip[0, 110]}",
+           "spec edit: #{kind_of(reply)} #{reply.slice('commit', 'node').to_json}; journal spec why: #{spec&.dig('why').inspect}",
+           "doc_changes row: #{feed&.slice('id', 'n', 'label', 'why', 'read').to_json}",
+           "amend: #{amended.to_json[0, 100]}; c1 amendments #{registry.dig('changes', 'c1', 'amendments')}",
+           "answer: #{answered.to_json[0, 100]}; m1 read: #{told.to_s.lines.first.to_s.strip[0, 80]}"])
   end
-  judge('1 started: the intent\'s N gsdv started (never opened) acts at once',
-        registry.dig('decisions', question, 'source_n') == flow &&
-          started(0).include?(flow) && !prepares(0, flow).any? { |r| r['state'] == 'opened' } &&
-          digest.start_with?('[NMK prepare]') && !digest.match?(/待发出|输入 done|type done|`done`/) &&
-          kind_of(reply) == 'commit' && on_main.include?('Alpha 的行为：超时 30 秒。') &&
-          spec && spec['why'] == why && feed && feed['n'] == flow && feed['why'] == why && feed['label'] == 'Alpha' &&
-          !feed['read'] && recorded && told,
-        ["question to: #{registry.dig('decisions', question, 'source_n')}",
-         "prepare rows: #{prepares(0, flow).map { |r| r['state'] }}",
-         "digest head: #{digest.lines.first.to_s.strip[0, 110]}",
-         "spec edit: #{kind_of(reply)} #{reply.slice('commit', 'node').to_json}; journal spec why: #{spec&.dig('why').inspect}",
-         "doc_changes row: #{feed&.slice('id', 'n', 'label', 'why', 'read').to_json}",
-         "amend: #{amended.to_json[0, 100]}; c1 amendments #{registry.dig('changes', 'c1', 'amendments')}",
-         "answer: #{answered.to_json[0, 100]}; m1 read: #{told.to_s.lines.first.to_s.strip[0, 80]}"])
 
   # 2 opened: the user opens Bravo's `>_` (the intent's N comes) and says nothing.
-  from = journal.size
-  open_node('Bravo')
-  f = identity(flow)
-  opened = until_true('the user did not open n-i-flow') { prepares(from, flow).find { |r| r['state'] == 'opened' } }
-  step_ns = Dir.glob(File.join(@log, '*.json')).map { |path| JSON.parse(File.read(path))['GSDV_AGENT_ID'] rescue nil }
-  edited = cli(f, *edit_args('bbbbbb', 'Bravo 的行为。', 'Bravo 的行为（没人说话）。'))
-  accepted = cli(f, 'accept', 'c3', '1')
-  returned = cli(f, 'return', 'c4', '1', '冒烟二少了表头')
-  status = ->(id) { registry.dig('changes', id, 'reviews', 0, 'status') }
-  # The store is saved a moment after the drain applied the commands.
-  (Timeout.timeout(20) { sleep 0.2 until status.('c3') == 'accepted' && status.('c4').is_a?(Hash) } rescue nil)
-  judge('2 opened: a step\'s >_ opens the intent\'s N; silent, it commits, accepts and returns at once',
-        opened && (step_ns & n.values).empty? && screen.include?('[F7 Back]') &&
-          kind_of(edited) == 'commit' && on_main.include?('Bravo 的行为（没人说话）。') &&
-          status.('c3') == 'accepted' && status.('c4').is_a?(Hash) && status.('c4')['returned'] &&
-          !accepted.key?('pending'),
-        ["opened: #{opened.to_json}", "agents that ever ran: #{step_ns.compact.sort}",
-         "spec edit: #{kind_of(edited)}",
-         "accept c3: #{accepted.to_json[0, 100]} -> #{status.('c3').inspect}",
-         "return c4: #{returned.to_json[0, 100]} -> #{status.('c4').inspect}"])
+  if E2eCases.run?('step-opens-intent-n')
+    from = journal.size
+    open_node('Bravo')
+    f = identity(flow)
+    opened = until_true('the user did not open n-i-flow') { prepares(from, flow).find { |r| r['state'] == 'opened' } }
+    step_ns = Dir.glob(File.join(@log, '*.json')).map { |path| JSON.parse(File.read(path))['GSDV_AGENT_ID'] rescue nil }
+    edited = cli(f, *edit_args('bbbbbb', 'Bravo 的行为。', 'Bravo 的行为（没人说话）。'))
+    accepted = cli(f, 'accept', 'c3', '1')
+    returned = cli(f, 'return', 'c4', '1', '冒烟二少了表头')
+    status = ->(id) { registry.dig('changes', id, 'reviews', 0, 'status') }
+    # The store is saved a moment after the drain applied the commands.
+    (Timeout.timeout(20) { sleep 0.2 until status.('c3') == 'accepted' && status.('c4').is_a?(Hash) } rescue nil)
+    judge('2 opened: a step\'s >_ opens the intent\'s N; silent, it commits, accepts and returns at once',
+          opened && (step_ns & n.values).empty? && screen.include?('[F7 Back]') &&
+            kind_of(edited) == 'commit' && on_main.include?('Bravo 的行为（没人说话）。') &&
+            status.('c3') == 'accepted' && status.('c4').is_a?(Hash) && status.('c4')['returned'] &&
+            !accepted.key?('pending'),
+          ["opened: #{opened.to_json}", "agents that ever ran: #{step_ns.compact.sort}",
+           "spec edit: #{kind_of(edited)}",
+           "accept c3: #{accepted.to_json[0, 100]} -> #{status.('c3').inspect}",
+           "return c4: #{returned.to_json[0, 100]} -> #{status.('c4').inspect}"])
+  end
 
   # 3 decision: one user decision, three documents, one N, no N↔N message.
-  from = journal.size
-  feed_before = registry['doc_changes'].to_a.size
-  decided = [
-    in_turn(flow, [*edit_args('n-root-r001-p001-t001', '流程任务。', '流程任务：所有导出只给 CSV。'), '--why', '用户：导出只给 CSV']),
-    in_turn(flow, [*edit_args('cccccc', 'Charlie 的行为。', 'Charlie 的行为：导出 CSV。'), '--why', '用户：导出只给 CSV']),
-    in_turn(flow, [*edit_args('dddddd', 'Delta 的行为。', 'Delta 的行为：导出 CSV。'), '--why', '用户：导出只给 CSV'])
-  ]
-  # Each commit's feed row (the store is saved a moment after the drain recorded it).
-  commits = decided.map { |reply| reply['commit'] }
-  rows = until_true('a feed row per commit') do
-    found = registry['doc_changes'].to_a.drop(feed_before).select { |row| commits.include?(row['commit']) }
-    found if found.map { |row| row['commit'] }.uniq.size == commits.compact.uniq.size && commits.all?
+  if E2eCases.run?('one-n-decision')
+    from = journal.size
+    feed_before = registry['doc_changes'].to_a.size
+    decided = [
+      in_turn(flow, [*edit_args('n-root-r001-p001-t001', '流程任务。', '流程任务：所有导出只给 CSV。'), '--why', '用户：导出只给 CSV']),
+      in_turn(flow, [*edit_args('cccccc', 'Charlie 的行为。', 'Charlie 的行为：导出 CSV。'), '--why', '用户：导出只给 CSV']),
+      in_turn(flow, [*edit_args('dddddd', 'Delta 的行为。', 'Delta 的行为：导出 CSV。'), '--why', '用户：导出只给 CSV'])
+    ]
+    # Each commit's feed row (the store is saved a moment after the drain recorded it).
+    commits = decided.map { |reply| reply['commit'] }
+    rows = until_true('a feed row per commit') do
+      found = registry['doc_changes'].to_a.drop(feed_before).select { |row| commits.include?(row['commit']) }
+      found if found.map { |row| row['commit'] }.uniq.size == commits.compact.uniq.size && commits.all?
+    end
+    later = journal.drop(from)
+    ops = later.select { |row| row['ev'] == 'cmd' }.map { |row| row.dig('command', 'op') }
+    n_mail = later.select { |row| row['ev'] == 'mail' && row['agent'].to_s.start_with?('n-') && row['agent'] != flow }
+    judge('3 decision: the intent\'s N writes every affected document itself, no N↔N message',
+          decided.all? { |reply| kind_of(reply) == 'commit' } && commits.uniq.size == 3 && rows.all? { |row| row['n'] == flow } &&
+            on_main.include?('流程任务：所有导出只给 CSV。') && on_main.include?('Charlie 的行为：导出 CSV。') &&
+            on_main.include?('Delta 的行为：导出 CSV。') && (ops & %w[handoff handoff_withdraw request notify start_steps]).empty? &&
+            n_mail.empty?,
+          ["commits: #{decided.map { |reply| kind_of(reply) }}", "feed rows: #{rows.map { |row| row.slice('n', 'label') }.to_json}",
+           "journal cmd ops: #{ops.tally}", "mail to other Ns: #{n_mail.map { |row| row['agent'] }}"])
   end
-  later = journal.drop(from)
-  ops = later.select { |row| row['ev'] == 'cmd' }.map { |row| row.dig('command', 'op') }
-  n_mail = later.select { |row| row['ev'] == 'mail' && row['agent'].to_s.start_with?('n-') && row['agent'] != flow }
-  judge('3 decision: the intent\'s N writes every affected document itself, no N↔N message',
-        decided.all? { |reply| kind_of(reply) == 'commit' } && commits.uniq.size == 3 && rows.all? { |row| row['n'] == flow } &&
-          on_main.include?('流程任务：所有导出只给 CSV。') && on_main.include?('Charlie 的行为：导出 CSV。') &&
-          on_main.include?('Delta 的行为：导出 CSV。') && (ops & %w[handoff handoff_withdraw request notify start_steps]).empty? &&
-          n_mail.empty?,
-        ["commits: #{decided.map { |reply| kind_of(reply) }}", "feed rows: #{rows.map { |row| row.slice('n', 'label') }.to_json}",
-         "journal cmd ops: #{ops.tally}", "mail to other Ns: #{n_mail.map { |row| row['agent'] }}"])
 
   # 4 why: a spec write needs one line of at most 120 characters for the feed; N↔N commands are gone.
-  ok_none, none = nmk(f, *edit_args('bbbbbb', 'Bravo 的边界。', 'Bravo 的边界（没有 why）。'), '--no-why')
-  ok_long, long = nmk(f, *edit_args('bbbbbb', 'Bravo 的边界。', 'Bravo 的边界（太长）。'), '--why', '长' * 121)
-  removed = [%w[request aaaaaa x], %w[notify x], %w[handoff aaaaaa x], %w[start-steps]].map { |args| nmk(f, *args) }
-  judge('4 why: --why is required and short; request / notify / handoff / start-steps are removed',
-        !ok_none && none.include?('--why') && !ok_long && long.include?('120') &&
-          !on_main.include?('没有 why') && !on_main.include?('太长') &&
-          removed.all? { |ok, text| !ok && text.include?('removed') },
-        ["without: #{none.to_s[0, 120]}", "121 chars: #{long.to_s[0, 120]}",
-         "removed: #{removed.map { |_, text| text.to_s[0, 60] }}"])
+  if E2eCases.run?('why-required')
+    f ||= identity(flow) # set by step-opens-intent-n; alone, the N gsdv started on load
+    ok_none, none = nmk(f, *edit_args('bbbbbb', 'Bravo 的边界。', 'Bravo 的边界（没有 why）。'), '--no-why')
+    ok_long, long = nmk(f, *edit_args('bbbbbb', 'Bravo 的边界。', 'Bravo 的边界（太长）。'), '--why', '长' * 121)
+    removed = [%w[request aaaaaa x], %w[notify x], %w[handoff aaaaaa x], %w[start-steps]].map { |args| nmk(f, *args) }
+    judge('4 why: --why is required and short; request / notify / handoff / start-steps are removed',
+          !ok_none && none.include?('--why') && !ok_long && long.include?('120') &&
+            !on_main.include?('没有 why') && !on_main.include?('太长') &&
+            removed.all? { |ok, text| !ok && text.include?('removed') },
+          ["without: #{none.to_s[0, 120]}", "121 chars: #{long.to_s[0, 120]}",
+           "removed: #{removed.map { |_, text| text.to_s[0, 60] }}"])
+  end
 
   # 5 migrate: the old drafts became upgrade notes, now n-i-flow's.
-  saved = until_true('the saved store still holds drafts') do
-    nmk = JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
-    nmk unless nmk.key?('drafts')
+  if E2eCases.run?('drafts-dropped')
+    saved = until_true('the saved store still holds drafts') do
+      nmk = JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
+      nmk unless nmk.key?('drafts')
+    end
+    dropped = journal.select { |row| row['ev'] == 'drafts_dropped' }.to_h { |row| [row['agent'], row['drafts']] }
+    notes = digests(flow).join("\n")
+    judge('5 migrate: old drafts are not run; the intent\'s N reads one upgrade note per old N',
+          !saved.key?('drafts') && dropped == {charlie => 1, delta => 1} &&
+            notes.include?('- Charlie 想把超时改成 60 秒') && notes.include?('- 回答 d9：只导出 CSV') &&
+            !registry.dig('changes', 'c2', 'amendments').to_a.include?('超时改 60 秒'),
+          ["drafts_dropped: #{dropped}", "notes: #{notes.scan(/升级说明[^\n]*\n[^\n]*/).map { |s| s[0, 80] }}",
+           "c2 amendments (the draft did not run): #{registry.dig('changes', 'c2', 'amendments').inspect}"])
   end
-  dropped = journal.select { |row| row['ev'] == 'drafts_dropped' }.to_h { |row| [row['agent'], row['drafts']] }
-  notes = digests(flow).join("\n")
-  judge('5 migrate: old drafts are not run; the intent\'s N reads one upgrade note per old N',
-        !saved.key?('drafts') && dropped == {charlie => 1, delta => 1} &&
-          notes.include?('- Charlie 想把超时改成 60 秒') && notes.include?('- 回答 d9：只导出 CSV') &&
-          !registry.dig('changes', 'c2', 'amendments').to_a.include?('超时改 60 秒'),
-        ["drafts_dropped: #{dropped}", "notes: #{notes.scan(/升级说明[^\n]*\n[^\n]*/).map { |s| s[0, 80] }}",
-         "c2 amendments (the draft did not run): #{registry.dig('changes', 'c2', 'amendments').inspect}"])
 
   abort "FAIL rows: #{@failed.join('; ')}" unless @failed.empty?
 ensure

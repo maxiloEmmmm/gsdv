@@ -22,8 +22,10 @@
 #     queues: the stopped k1 (not running) yields to it, its work on its branch, still stopped.
 #     The user starts k1 again (Start agent): it queues, gets k3's tree once k3 idled, rebuilt
 #     with its work, and reads the note.
-# NMK_WY_ONLY=r1 runs only r1 (to observe it on an older binary). NMK_WY_KEEP=1 keeps the scene
-# on failure. Example: sh tests/e2e/third_party/nmk_worktree_yield.sh [gsdv binary]
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them): idle-yield (r1) and
+# busy-keeps-tree (r2..r4, a sequence on r1's scene: r1 runs first as its setup). The old
+# NMK_WY_ONLY=r1 still runs only r1 (to observe it on an older binary). NMK_WY_KEEP=1 keeps the
+# scene on failure. Example: sh tests/e2e/third_party/nmk_worktree_yield.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
@@ -37,6 +39,12 @@ require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'idle-yield' => 'r1: worktree cap 2; the K idle longest gives its tree (wip commit) to a new K, not parked/stopped',
+  'busy-keeps-tree' => 'r2-r4 (after r1): busy Ks keep trees, a yielded K requeues and is rebuilt from its wip with a note, a stopped K yields too',
+}, legacy: 'NMK_WY_ONLY', legacy_map: {'r1' => 'idle-yield'})
 
 # Expected facts per row. Example: EXPECT[:r1][:yielded] -> 'k1'.
 EXPECT = {
@@ -305,7 +313,8 @@ begin
               stopped: !!registry.dig('agent_configs', 'k1', 'stopped'), mark: registry.dig('workers', 'k1', 'yielded')},
         ["yield row: #{yielded.to_json}", "queued rows: #{since(rows, 'worktree_queued').to_json}",
          "k3 cwd: #{cwd('k3') rescue nil}, k3 started: #{!!k3_started}", "trees: #{registry['worktrees'].to_h.keys}", "k1 branch #{branch} head: #{git(@workspace, 'log', '-1', '--format=%s', branch).strip}"])
-  exit 0 if ENV['NMK_WY_ONLY'] == 'r1'
+  # r2..r4 build on r1's scene (k3 holds a tree, k1 yielded): busy-keeps-tree runs r1 first.
+  exit 0 unless E2eCases.run?('busy-keeps-tree')
 
   # r2. k2 runs a turn for the rest of the scene, k3 a long turn; c4's K queues until k3 idled.
   received('k3', 'assignment c3 plan 0')
