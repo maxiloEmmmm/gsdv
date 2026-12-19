@@ -5,6 +5,7 @@
 use super::nmk_git::{git, git_exit, git_input_exit};
 use super::nmk_model::NmkWorktree;
 use super::nmk_trunk::{self, HEADS, Merged};
+use super::nmk_worktree::canonical;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -157,11 +158,16 @@ pub async fn switch(
     // A stale registration of a deleted folder holds no branch and would block `worktree add`.
     let _ = git(repo, &["worktree", "prune"], &[]).await;
     if existed {
+        // Whose tree holds the branch is decided on resolved paths: git lists trees with
+        // symlinks resolved (/tmp/s/… -> /private/tmp/s/…), the store dir may be reached
+        // through one (macOS /tmp, a symlinked home).
+        let ours = canonical(&dir.join("worktrees")).await;
         for previous in trees_on(repo, &to.branch).await? {
-            if previous == path {
+            let previous = canonical(&previous).await;
+            if previous == ours.join(worker) {
                 continue;
             }
-            if previous.parent() != Some(dir.join("worktrees").as_path()) {
+            if previous.parent() != Some(ours.as_path()) {
                 anyhow::bail!("{} is checked out in an external worktree", to.branch);
             }
             wip(&previous).await?;

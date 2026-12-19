@@ -247,7 +247,7 @@ NMK 的检出、合并、提交和推进主干只搬运用户的字节，结果�
 | 旧命令 | 新命令 | 说明 |
 |---|---|---|
 | `list` | `show [CHANGE]` | 只返回调用者自己的切片；每轮 ≤3 次 |
-| `send TARGET TEXT` | `tell K TEXT [--change C]` | 只允许 M→自己的 K、K→同一 M 的 K；抄送台账不唤醒 M。K→M、N↔M 自由消息取消 |
+| `send TARGET TEXT` | `tell K TEXT [--change C]` | 只允许 M→自己的 K、K→同一 M 的 K；抄送台账不唤醒 M。`--change` 只是上下文（可以是发送者自己的变更），不过滤收件人：这个变更已合入、取消或换了 plan，note 照样送达。K→M、N↔M 自由消息取消 |
 | `submit KIND TEXT` | `submit KIND TEXT` | 只作用于提交者自己的节点；development 只由 step 的 N 提交；smoke/research 自动派工。第一轮的 `--node LEAF` 在第七轮删除 |
 | — | `notify TEXT` | 仓库 / 项目 / task 的 N：通知后代中在跑的 N 文档已改；step 的 N 调用被拒 |
 | `create-k`、`rename-k`、`park-k` | `dispatch CHANGE TEXT --plan P` | gsdv 选 K、新建、恢复；停放自动 |

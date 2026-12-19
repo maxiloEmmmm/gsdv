@@ -1987,7 +1987,14 @@ begin
   accepted = act(n, 'accept', c3, 1)
   abort "smoke accept #{accepted}" unless accepted['accepted']
   until_true('the smoke accept was not recorded') { registry.dig('changes', c3, 'reviews', 0, 'status') == 'accepted' }
-  puts 'PASS gsdv accepts a passing development delivery itself; smoke routing, its delivery to the N and an accept that takes effect at once; K<->K CC without waking M'
+  # A tell's --change is context, not a filter: notes naming the now accepted c3 (the sender's
+  # change, not the receiver's) still reach the K, from a peer K and from M. In a replay k6 told
+  # k5 about its own c6, c6 landed before k5 idled, and the note was dropped.
+  cli(identity(smoker), 'tell', peer, 'Peer note about a landed change', '--change', c3)
+  received(peer, "note from #{smoker} about #{c3}\nPeer note about a landed change")
+  cli(m1, 'tell', peer, 'M note about a landed change', '--change', c3)
+  received(peer, "note from m1 about #{c3}\nM note about a landed change")
+  puts 'PASS gsdv accepts a passing development delivery itself; smoke routing, its delivery to the N and an accept that takes effect at once; K<->K CC without waking M; a tell naming a closed change still arrives'
 
   # 9. A result that conflicts with trunk leaves conflict markers in the K's tree.
   # The merge brings in the user's commit without feature A of another change.

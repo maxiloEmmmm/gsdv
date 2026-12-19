@@ -1039,7 +1039,7 @@ impl WorkspaceRuntime {
         if state.workers.get(to).is_some_and(|k| k.parked) {
             return Err(format!("{to} is parked; dispatch new work to start it"));
         }
-        let scope = change_id
+        let context = change_id
             .map(|id| {
                 state
                     .changes
@@ -1070,7 +1070,7 @@ impl WorkspaceRuntime {
             index,
             to,
             Some(actor),
-            MailEntry::new(scope, format!("note from {actor}{about}\n{text}")),
+            MailEntry::note(context, format!("note from {actor}{about}\n{text}")),
         );
         let mut reply = json!({"to":to,"logged":seq});
         if let Some(deferred) = deferred {
