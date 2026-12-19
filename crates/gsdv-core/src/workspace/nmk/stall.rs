@@ -125,8 +125,10 @@ impl WorkspaceRuntime {
                         } else {
                             // Without a tree (or parked) nothing starts it: its open change, or
                             // mail a held K would not wait for, waits for nobody.
-                            let mail =
-                                mail && !crate::nmk_scheduler::worker_held(state, id.as_str());
+                            // A K with no change is not stuck: its notes wait until it gets work.
+                            let mail = mail
+                                && state.active_assignment(id).is_some()
+                                && !crate::nmk_scheduler::worker_held(state, id.as_str());
                             (mail || open).then(|| {
                                 StallCause::Unattended(
                                     if parked {
