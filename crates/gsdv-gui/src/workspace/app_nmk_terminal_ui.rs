@@ -176,6 +176,9 @@ impl GsdvGuiApp {
     /// Draw Agent settings for the addressed graph node. Example: right-click an unopened K to configure it.
     pub(super) fn nmk_node_agent_menu(&self, ui: &mut Ui, id: &str) -> Option<AgentTabAction> {
         let index = self.ctl.active_workspace();
+        // A document row's Agent settings are its owner N's.
+        let agent = self.ctl.workspace.nmk_agent_of(index, id);
+        let id = agent.as_str();
         let workspace = &self.ctl.workspace.slots[index].data;
         let state = &workspace.nmk;
         let config = state.agent_config(id);

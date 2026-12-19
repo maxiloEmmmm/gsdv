@@ -42,16 +42,24 @@ pub(super) fn draw_row(
         let w = print(frame, next, " !", GOLD, bg, false);
         next = after(next, w);
     }
-    for at in graph.intents.clone() {
+    let count = graph.intents.len();
+    for (nth, at) in graph.intents.clone().enumerate() {
         let tab = &graph.nodes[at];
         let open = selected == Some(tab.id.as_str());
         let gap = after(next, 0);
         let w = print(frame, gap, "  ", TEXT, bg, false);
         let start = after(gap, w);
+        // Every tab gets its share of the row: long intent names end with "…".
+        let share = (usize::from(start.width) / (count - nth)).saturating_sub(2);
+        let label = if display_width(&tab.label) > share.max(8) {
+            format!("{}…", clip_text_to(&tab.label, share.max(8) - 1))
+        } else {
+            tab.label.clone()
+        };
         let w = print(
             frame,
             start,
-            &tab.label,
+            &label,
             if open { CYAN } else { TEXT },
             bg,
             open,

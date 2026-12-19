@@ -917,6 +917,11 @@ impl WorkspaceRuntime {
                     view.workflow_node = Some(id.clone());
                 }
                 view.selected = Some(agent.clone());
+                // Opening from a document row is one of the moments its lane's remote is
+                // fetched (O-64); an N row has no lane of its own.
+                if agent != id {
+                    self.nmk_fetch_node(index, &id);
+                }
                 self.start_nmk_node(index, &agent)
             }
             NmkCanvasAction::StartSteps(id) => self

@@ -74,6 +74,13 @@ impl WorkspaceRuntime {
         }
     }
 
+    /// The agent a menu or click on `id` acts on: a document row's owner N, else `id` itself
+    /// (an N, M or K). Example: a step under dark-mode -> "n-i-dark-mode"; "k2" -> "k2".
+    pub fn nmk_agent_of(&self, index: usize, id: &str) -> String {
+        self.nmk_owner_of(index, id)
+            .unwrap_or_else(|| id.to_owned())
+    }
+
     /// The owner of the node with ID `id`; None when the latest load has no such node.
     /// Example: "n-root-r001-p001-t001-a1b2c3" -> Some("n-i-dark-mode").
     pub(super) fn nmk_owner_of(&self, index: usize, id: &str) -> Option<String> {

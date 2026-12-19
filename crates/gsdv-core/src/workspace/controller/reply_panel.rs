@@ -192,20 +192,30 @@ impl WorkspaceController {
     }
 
     /// The title and Markdown of N `n`'s questions; None when the workspace is not open.
-    /// Example: (/w, n-a with d7) -> ("问题 · Storage", "## 任务存哪？…").
+    /// Example: (/w, n-i-storage with d7) -> ("问题 · N · storage", "## 任务存哪？…").
     fn questions_view(&self, workspace: &Path, n: &str) -> Option<(String, String)> {
+        use crate::data::WorkflowAgentTargetKind as Kind;
         let index = self.workspace.slot_index_by_path(workspace)?;
         let state = &self.workspace.slots[index].data.nmk;
         let label = self
             .workspace
             .nmk_view(workspace)
             .and_then(|view| view.requirements.iter().find(|node| node.id == n))
-            .map_or(n, |node| node.label.as_str());
+            .map_or_else(
+                || n.to_owned(),
+                |node| match node.kind {
+                    Kind::Intent => crate::nmk_canvas::intent_caption(&node.label),
+                    Kind::Workspace => {
+                        crate::nmk_canvas::workspace_title(self.app_language, &node.label)
+                    }
+                    _ => node.label.clone(),
+                },
+            );
         let mut text = crate::nmk_replies::questions_markdown(self.app_language, state, n);
         if text.is_empty() {
             text = crate::i18n::text(self.app_language, "No questions for you").to_owned();
         }
-        Some((self.reply_title("Question", label), text))
+        Some((self.reply_title("Question", &label), text))
     }
 
     /// The panel title: a kind and what it is about. Example: ("Question", "Storage") ->

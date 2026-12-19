@@ -15,7 +15,7 @@ pub(super) fn row<'s>(
 ) -> Option<NmkCanvasAction> {
     let node = &graph.nodes[index];
     let mut action = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let theme = ant::Theme::current(ui);
         let selected = view.selected == Some(node.id.as_str());

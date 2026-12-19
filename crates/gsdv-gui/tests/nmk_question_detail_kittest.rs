@@ -21,7 +21,8 @@ const CODE: &str =
 /// and open it.
 ///
 /// Example: row "Question [detail] Store tasks in a JSON file or SQ…" (one row);
-/// a click shows "Question · Storage" and `db.exec(…)` in the code font on the right.
+/// a click shows "Question · N · storage" (the question of the old Storage step N, now the
+/// storage intent's N's) and `db.exec(…)` in the code font on the right.
 #[test]
 fn question_detail_opens_in_the_right_panel() {
     let sandbox = Sandbox::new("nmkqd");
@@ -85,7 +86,7 @@ fn question_detail_opens_in_the_right_panel() {
         },
     );
     for needle in [
-        "Question · Storage",
+        "Question · N · storage",
         "Options：JSON file / SQLite(recommended: SQLite)",
         "plan for the task store (SQLite):",
     ] {
@@ -132,7 +133,7 @@ fn write_fixture(workspace: &Path) {
     write(&workspace.join("gsdv-spec/ps/p001.app/root.md"), "# App\n");
     write(
         &workspace.join("gsdv-spec/ps/p001.app/t001.task-tasks.md"),
-        "# tasks\n\n## [ ]stor01 Storage\nTasks survive a restart.\n",
+        "# tasks\n\n意图：storage\n\n## [ ]stor01 Storage\nTasks survive a restart.\n",
     );
     commit_repo(workspace);
 }

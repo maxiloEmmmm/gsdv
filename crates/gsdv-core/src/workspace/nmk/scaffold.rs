@@ -1,4 +1,4 @@
-//! `gsdv nmk spec add-step REPO --coord NODE …` (workspace N): the root, project and task a step
+//! `gsdv nmk spec add-step REPO --coord NODE …` (any N): the root, project and task a step
 //! in another repository needs are gsdv's to write: the root and project empty, the task with
 //! the intent and a References entry citing the coordination node (a document, not a part: the
 //! coordination node lists the step, so citing it as a part would make the two parts of each
@@ -7,7 +7,6 @@
 //! [`crate::nmk_spec::scaffold`] writes the files.
 use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
-use crate::nmk_model::WORKSPACE_N;
 use crate::nmk_spec::Edit;
 
 /// The name a coordination node's file gives it: a task's `<id>.task-<name>.md`, a project's
@@ -30,25 +29,17 @@ fn coord_name(document: &Path, kind: Kind) -> Option<String> {
 impl WorkspaceRuntime {
     /// Fill a scaffold edit from its coordination node: its graph ID, the References entry the
     /// task cites it with (its repository and document, its title), its name for the project
-    /// and task, its intent for the task. Only the workspace N scaffolds. Example: see
+    /// and task, its intent for the task. Example: see
     /// "ledger-core#2w35/tzqw" (task 对账 in reconcile, 意图：core-move) -> Scaffold { see:
     /// "ledger-core#2w35/tzqw", cite: "ledger-core/gsdv-spec/ps/2w35.core/tzqw.task-reconcile.md
     /// — 对账", name: "reconcile", intent: Some("core-move"), … }.
-    pub(super) fn nmk_scaffold_edit(
-        &self,
-        index: usize,
-        actor: &str,
-        edit: Edit,
-    ) -> Result<Edit, String> {
+    pub(super) fn nmk_scaffold_edit(&self, index: usize, edit: Edit) -> Result<Edit, String> {
         let Edit::Scaffold {
             title, body, see, ..
         } = edit
         else {
             return Ok(edit);
         };
-        if actor != WORKSPACE_N {
-            return Err("--coord is the workspace N's: add steps to your own task with `spec add-step TASK`".into());
-        }
         let coord = self.nmk_spec_target(index, &see)?;
         let name = coord_name(&coord.repo_document, coord.kind).ok_or_else(|| {
             format!(

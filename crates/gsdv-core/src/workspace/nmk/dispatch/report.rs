@@ -63,7 +63,7 @@ impl WorkspaceRuntime {
         nmk_journal::record(
             &self.slots[index].data.path,
             NmkEvent::Report,
-            json!({"agent": actor, "change": change_id, "node": target, "decision": id,
+            json!({"agent": actor, "change": change_id, "node": node_id, "n": target, "decision": id,
                 "running": running, "text": text}),
         );
         let mut reply = self.notify_nmk_decision(index, actor, &id);

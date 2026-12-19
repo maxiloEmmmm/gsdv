@@ -781,8 +781,8 @@ impl WorkspaceRuntime {
                 drops = changes;
                 Some(node)
             }
-            (SpecActor::Node(id), Edit::Scaffold { .. }) => {
-                edit = self.nmk_scaffold_edit(index, id, edit)?;
+            (SpecActor::Node(_), Edit::Scaffold { .. }) => {
+                edit = self.nmk_scaffold_edit(index, edit)?;
                 None
             }
             (SpecActor::Agent, Edit::Fact { .. } | Edit::Drop | Edit::Scaffold { .. }) => {
@@ -1219,7 +1219,8 @@ impl WorkspaceRuntime {
     /// Hand each node the workspace N wrote to the intent's N that owns it now (the load has
     /// the commit): one note per node in that N's inbox, which also starts it (prepare). A node
     /// still without an intent stays with the workspace N; one the load does not show is
-    /// skipped. Example: n-ws added step a1b2c3 under `意图：dark-mode` -> n-i-dark-mode gets
+    /// skipped, and so is a note that already waits or was read. Example: n-ws added step
+    /// a1b2c3 under `意图：dark-mode` -> n-i-dark-mode gets
     /// "[接手 from n-ws] 导出按钮（shop#p1/t1/a1b2c3）：…", journal `handoff`.
     fn nmk_takeover(&mut self, index: usize, takeovers: Vec<Takeover>) {
         for takeover in takeovers {
@@ -1242,6 +1243,15 @@ impl WorkspaceRuntime {
                 created: takeover.created,
             };
             let entry = crate::nmk_digest::handoff_entry(&handoff);
+            // The same note waiting or already read is not written again.
+            let state = &self.slots[index].data.nmk;
+            let waiting = state.handoffs.get(&owner).is_some_and(|list| {
+                list.iter()
+                    .any(|old| crate::nmk_digest::handoff_entry(old).hash == entry.hash)
+            });
+            if waiting || state.was_delivered(&owner, entry.hash) {
+                continue;
+            }
             crate::nmk_journal::record(
                 &self.slots[index].data.path,
                 crate::nmk_journal::NmkEvent::Handoff,
