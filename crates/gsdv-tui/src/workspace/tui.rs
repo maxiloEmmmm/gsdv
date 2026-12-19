@@ -2382,10 +2382,25 @@ impl TuiState {
                                     .then_some(agent.id.clone())
                             })
                     });
+                // Like the Agents page, the Workflow Agent's area gives its bottom row to the one
+                // quick-reply strip; without a Workflow Agent there is no strip.
+                let (workbench, strip) = quick_replies::split(
+                    column_browser::workflow_workbench_rect(self.size),
+                    &app.ctl.runtime_settings.agent_quick_replies,
+                );
+                let strip = if workflow_agent.is_some() {
+                    strip
+                } else {
+                    TuiRect::default()
+                };
+                if strip != self.quick_reply_strip {
+                    self.quick_reply_strip = strip;
+                    self.dirty = true;
+                }
                 let next = workflow_agent
                     .map(|id| {
                         vec![PaneLayout {
-                            rect: column_browser::workflow_workbench_rect(self.size),
+                            rect: workbench,
                             target: AgentTarget {
                                 workspace_index: index,
                                 slot: AgentSlotId::Subagent(id),
@@ -5828,6 +5843,7 @@ impl TuiState {
                     );
                     if !self.visible_panes.is_empty() {
                         self.draw_panes(&mut frame, app);
+                        self.draw_quick_reply_strip(&mut frame, app);
                     }
                     self.draw_auxiliary_bottom(&mut frame, app);
                 }
@@ -6476,7 +6492,7 @@ impl TuiState {
 
     /// 在 Agent 区底部绘制唯一的快捷回复条；chip 输入给键盘所在的 Agent，没有时变暗不可点。
     ///
-    /// 适用场景：普通 Agents 页与专注模式。示例：焦点在 pane 2，点 "ok" -> pane 2 收到 ok + Enter。
+    /// 适用场景：普通 Agents 页、专注模式与 Workflow 页的 Agent 工作台。示例：焦点在 pane 2，点 "ok" -> pane 2 收到 ok + Enter。
     fn draw_quick_reply_strip(&mut self, frame: &mut [RenderLine], app: &WorkspaceApp) {
         let active = self.key_target(app).is_some();
         let chips = quick_replies::draw(

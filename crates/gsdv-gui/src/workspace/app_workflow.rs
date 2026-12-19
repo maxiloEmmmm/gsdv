@@ -191,7 +191,23 @@ impl GsdvGuiApp {
             }
             return false;
         }
-        self.agent_terminal_host_surface(ui, slot, None, true);
+        // 与 Agent / NMK 区一样，终端下方只有一行快捷回复，输入给这个 Workflow Agent；
+        // 终端还没起来时变暗。
+        let replies = self.ctl.runtime_settings.agent_quick_replies.clone();
+        let enabled = self
+            .ctl
+            .workspace
+            .slots
+            .get(self.ctl.active_workspace())
+            .and_then(|state| state.terminals.agents.get(&slot))
+            .is_some_and(|terminal| terminal.host.is_some());
+        let ((), reply) =
+            super::app_terminal_ui::with_agent_quick_reply_row(ui, &replies, enabled, |ui| {
+                self.agent_terminal_host_surface(ui, slot.clone(), None, true)
+            });
+        if let Some(reply) = reply {
+            self.submit_agent_quick_reply(&slot, &reply);
+        }
         true
     }
 
