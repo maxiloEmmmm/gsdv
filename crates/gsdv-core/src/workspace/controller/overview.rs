@@ -325,15 +325,12 @@ impl WorkspaceController {
             .map(|view| (view.requirements.clone(), view.facts.clone()))
             .unwrap_or_default();
         let mut ledger = nmk_overview::Ledger::from_state(&slot.data.nmk);
-        // 「空闲 · 未交付」（O-29）与在等什么（worktree 排队 O-47、hold 等的变更 / 决策 O-53）是运行时
-        // 状态，不在台账里。
-        for worker in &mut ledger.workers {
-            worker.undelivered = self
-                .workspace
-                .nmk_undelivered(workspace, &worker.id)
-                .map(str::to_owned);
-            worker.waiting = self.workspace.nmk_wait_status(workspace, &worker.id);
-        }
+        // 进度板要运行时的忙闲（谁在跑、谁在一轮里），不在台账里。
+        ledger.board = crate::nmk_board::board(
+            &slot.data.nmk,
+            &requirements,
+            &self.workspace.nmk_live(workspace),
+        );
         // 本地目标分支落后远端（O-64）同样是运行时状态（最近一次只读 fetch）。
         ledger.remotes = self.workspace.nmk_remote_hints(workspace);
         Ok(Snapshot {

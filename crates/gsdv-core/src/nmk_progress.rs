@@ -2,7 +2,8 @@
 //! (developing, verifying, waiting for what, landed, failed on which case), how long it has
 //! been there and how many other changes wait on it. Derived from the ledger each time; the
 //! one thing stored is when each change entered its current state ([`stamp`] is its only
-//! writer). The reply area's 进度 tab and an N's `show` read it.
+//! writer). An N's `show` reads it; the 进度 tab renders [`crate::nmk_board`], which takes its
+//! state words ([`ChangeState::text`]) from here.
 use crate::data::AppLanguage;
 use crate::nmk_block::{BlockedAction, WaitTarget};
 use crate::nmk_model::{NmkChange, NmkRequirement, NmkState};
@@ -232,7 +233,11 @@ pub fn stamp(state: &mut NmkState, now: u64) -> bool {
 /// (unix ms; 0 counts as none). Example: k2 working, last gate failed on a/r4p2 ->
 /// (Failed("a/r4p2"), None); k5 `depend c13` since T -> (Waiting("c13"), Some(T)); landing
 /// refused by uncommitted edits since T -> (Held("uncommitted edits touch src/a.rs"), Some(T)).
-fn change_state(state: &NmkState, id: &str, change: &NmkChange) -> (ChangeState, Option<u64>) {
+pub(crate) fn change_state(
+    state: &NmkState,
+    id: &str,
+    change: &NmkChange,
+) -> (ChangeState, Option<u64>) {
     let known = |at: u64| (at > 0).then_some(at);
     if let Some(cancel) = &change.cancelled {
         return (ChangeState::Cancelled, known(cancel.at));
@@ -310,11 +315,6 @@ impl ChangeState {
         }
     }
 
-    /// Whether the line reads as trouble (failed or held), e.g. for a warning color.
-    pub fn alarming(&self) -> bool {
-        matches!(self, Self::Failed(_) | Self::Held(_))
-    }
-
     /// The state without its detail, as [`NmkStateSince`] stores it (the serde tag).
     /// Example: Waiting("c13") -> "waiting"; Failed("a/r4p2") -> "failed".
     pub fn key(&self) -> &'static str {
@@ -335,47 +335,6 @@ impl ChangeState {
 }
 
 impl ProgressLine {
-    /// Where the change is. Example: "c24 环境准备 · 等 c19".
-    pub fn text(&self, language: AppLanguage) -> String {
-        format!(
-            "{} {} · {}",
-            self.change,
-            self.step,
-            self.state.text(language)
-        )
-    }
-
-    /// How long an open change has been in its state and, when any, how many changes wait on
-    /// it; None for a finished one. Example: (Chinese, 1200 minutes, 7) -> "已 20 小时 · 挡住 7 个";
-    /// (English, 3, 0) -> "for 3 min".
-    pub fn stuck(&self, language: AppLanguage) -> Option<String> {
-        if self.finished() {
-            return None;
-        }
-        let span = crate::nmk_replies::span_text(language, self.in_state_minutes);
-        let mut text = crate::i18n::text_with_arg(language, "for {age}", "{age}", span);
-        if self.blocking > 0 {
-            let count = self.blocking.to_string();
-            text.push_str(" · ");
-            text.push_str(&crate::i18n::text_with_arg(
-                language,
-                "blocks {count}",
-                "{count}",
-                count,
-            ));
-        }
-        Some(text)
-    }
-
-    /// The whole line. Example: "c24 环境准备 · 等 c19 · 已 20 小时 · 挡住 7 个";
-    /// "c2 导出 · 已合入".
-    pub fn full_text(&self, language: AppLanguage) -> String {
-        match self.stuck(language) {
-            Some(stuck) => format!("{} · {stuck}", self.text(language)),
-            None => self.text(language),
-        }
-    }
-
     /// Landed or cancelled. Example: Landed -> true; Waiting("c2") -> false.
     pub fn finished(&self) -> bool {
         matches!(self.state, ChangeState::Landed | ChangeState::Cancelled)
@@ -384,15 +343,5 @@ impl ProgressLine {
     /// Sort weight of a blocker: its waiters, then minutes in its state. Example: (7, 1200).
     fn weight(&self) -> (usize, u64) {
         (self.blocking, self.in_state_minutes)
-    }
-}
-
-impl ProgressGroup {
-    /// The group heading. Example: Some("export") -> "export"; None -> "未定意图".
-    pub fn title(&self, language: AppLanguage) -> String {
-        match &self.intent {
-            Some(intent) => intent.clone(),
-            None => crate::i18n::text(language, "No intent").to_owned(),
-        }
     }
 }

@@ -296,15 +296,16 @@ fn graph(
     for (source, _, _) in crate::nmk_replies::questions(state) {
         *questions.entry(source).or_default() += 1;
     }
-    let mut assignments = BTreeMap::<&str, &str>::new();
-    for change in state.changes.values() {
-        for worker in &change.workers {
-            if change.worker_has_open_assignment(worker) {
-                let instructions = change.instructions.get(worker).unwrap_or(&change.text);
-                assignments.insert(worker.as_str(), instructions.as_str());
-            }
-        }
-    }
+    // Each K card names the change it is on: its active assignment's name and ID.
+    let assignments: BTreeMap<&str, String> = state
+        .workers
+        .keys()
+        .filter_map(|worker| {
+            let change = state.active_assignment(worker)?;
+            let named = crate::nmk_board::named(state, requirements, change);
+            Some((worker.as_str(), named))
+        })
+        .collect();
     // Block items count on their step and on every row above it, e.g. a task shows c84.
     let parents: BTreeMap<&str, &str> = requirements
         .iter()
@@ -451,15 +452,11 @@ fn graph(
         });
         let first = nodes.len();
         for (id, label) in group {
-            let description = assignments
-                .get(id)
-                .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
-                .filter(|line| *line != label.trim())
-                .unwrap_or_default();
+            let description = assignments.get(id).cloned().unwrap_or_default();
             nodes.push(agent_node(
                 id,
                 agent_caption(id, label),
-                description.chars().take(160).collect(),
+                description,
                 manager.to_owned(),
             ));
         }
