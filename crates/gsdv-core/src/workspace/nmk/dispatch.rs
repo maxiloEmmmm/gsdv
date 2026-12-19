@@ -948,16 +948,19 @@ impl WorkspaceRuntime {
         if state.workers.get(to).is_some_and(|k| k.parked) {
             return Err(format!("{to} is parked; dispatch new work to start it"));
         }
-        // A K with no change has nothing to apply a note to, and nothing would start it to read
-        // it: point the sender at whoever holds the work now.
-        if state.workers.contains_key(to) && state.active_assignment(to).is_none() {
+        // A K with no change and no worktree is down for good: nothing would start it to read
+        // the note, so point the sender at whoever holds the work now.
+        if state.workers.contains_key(to)
+            && state.active_assignment(to).is_none()
+            && !state.worktrees.contains_key(to)
+        {
             let holder = change_id
                 .and_then(|id| state.changes.get(id))
                 .and_then(|change| change.workers.first())
                 .map(|worker| format!(" ({worker} works on it now)"))
                 .unwrap_or_default();
             return Err(format!(
-                "{to} has no work now; tell the K that works on the change instead{holder}"
+                "{to} has no work and no worktree; tell the K that works on the change instead{holder}"
             ));
         }
         let context = change_id
