@@ -249,7 +249,12 @@ impl WorkspaceTerminalHost {
                             "PreToolUse": hook,
                             "Stop": hook,
                             "SessionEnd": hook,
-                        }
+                        },
+                        // gsdv posts NMK mail to the node's inbox socket as a peer that attests
+                        // no permission mode; a bypass session holds such a sender behind a
+                        // review prompt by default. The node accepts its inbox (an explicit
+                        // value wins over mode parity); a repository setting may still tighten.
+                        "crossSessionInbound": "accept",
                     });
                     // 选了 Claude provider 时 args 里已有一个 `--settings <profile 路径>`。
                     // 为什么合并：同时传两个 --settings 时 Claude 的取舍不确定，可能让 nmk hook 或
