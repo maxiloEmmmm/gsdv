@@ -111,7 +111,24 @@ def tree_row(label)
   end
 end
 
-# 右键树上一行的标签并点菜单项。示例：row_menu('庚', 'Start agent')。
+# 从树上一行的菜单启动它所属的 N（意图的 N）；它已在跑（菜单是 Stop agent）时关掉菜单即可。
+# 示例：start_n('甲')。
+def start_n(label)
+  row, x, = tree_row(label)
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
+  menu = until_true("#{label}: no agent menu") do
+    text = screen
+    text if text.include?('Start agent') || text.include?('Stop agent')
+  end
+  at = menu.lines.index { |line| line.include?('Start agent') && !line.include?('→ Start agent') }
+  if at
+    click_at(at, column(menu.lines[at], 'Start agent') + 6)
+  else
+    tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
+  end
+end
+
+# 右键树上一行的标签并点菜单项。示例：row_menu('甲', 'Start agent')。
 def row_menu(label, item)
   row, x, = tree_row(label)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
@@ -366,7 +383,7 @@ begin
   # 每个 step 所属的 N 在用户开启的一轮里提交开发（顺序决定 ID）。
   sources = {}
   steps.each do |id, title|
-    row_menu(title, 'Start agent')
+    start_n(title)
     sources[id] = agent_ending(owner_suffix(id)).fetch('GSDV_AGENT_ID')
     submit_in_turn(id, title, "#{title}的实现")
   end
@@ -387,7 +404,14 @@ begin
   queued = cli(m1, 'dispatch', 'c2', '实现 c2', '--plan', '0')
   fail("c2 not waiting for a K: #{queued}") unless queued['queued'] && queued['worker_id'].nil?
   queued5 = cli(m1, 'dispatch', 'c5', '实现 c5', '--plan', '0')
-  queued_row = queued5['worker_id'].nil? && journal.find { |row| row['ev'] == 'dispatch_queued' && row['change'] == 'c5' }
+  # The journal row is written a moment after the reply.
+  queued_row = queued5['worker_id'].nil? && (Timeout.timeout(10) do
+    loop do
+      found = journal.find { |row| row['ev'] == 'dispatch_queued' && row['change'] == 'c5' }
+      break found if found
+      sleep 0.1
+    end
+  end rescue nil)
   k4 = 'k4'
   kid = {k1 => identity(k1), k2 => identity(k2), k3 => identity(k3)}
 
@@ -505,7 +529,7 @@ begin
   # r8. 重启后用户没来的庚 N 在 gsdv 启动的一轮里取消 c7：立即生效。
   restart
   m1 = identity('m1')
-  row_menu('庚', 'Start agent')
+  start_n('庚')
   identity(n7)
   File.delete(prefix(n7) + '.ran') rescue nil
   publish_trigger(prefix(n7) + '.run', %w[cancel c7 用户不要庚了].to_json)

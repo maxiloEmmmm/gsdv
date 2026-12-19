@@ -140,6 +140,23 @@ def tree_row(label)
   end
 end
 
+# 从树上一行的菜单启动它所属的 N（意图的 N）；它已在跑（菜单是 Stop agent）时关掉菜单即可。
+# 示例：start_n('甲')。
+def start_n(label)
+  row, x, = tree_row(label)
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
+  menu = until_true("#{label}: no agent menu") do
+    text = screen
+    text if text.include?('Start agent') || text.include?('Stop agent')
+  end
+  at = menu.lines.index { |line| line.include?('Start agent') && !line.include?('→ Start agent') }
+  if at
+    click_at(at, column(menu.lines[at], 'Start agent') + 6)
+  else
+    tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
+  end
+end
+
 # 右键树上一行的标签并点菜单项。示例：row_menu('入口', 'Start agent')。
 def row_menu(label, item)
   row, x, = tree_row(label)
@@ -399,7 +416,7 @@ begin
   launch
 
   # 意图的 N 在用户开启的轮次里逐个提交开发（顺序决定 ID）；step 行的 Start agent 启动的就是它。
-  row_menu('组件甲', 'Start agent')
+  start_n('组件甲')
   intent_n = agent_ending('e2e').fetch('GSDV_AGENT_ID')
   sources = %w[alph01 beta01 entr01 pack01].to_h { |id| [id, intent_n] }
   [%w[alph01 组件甲], %w[beta01 组件乙], %w[entr01 入口]].each do |id, title|
@@ -455,7 +472,7 @@ begin
          "block reply: #{blocked.to_json}"])
 
   # 用户从合包行打开意图的 N：它用 ask-user 登记两个问用户的问题 d1、d2（立即生效）。
-  row_menu('合包', 'Start agent')
+  start_n('合包')
   pack = identity(pack_n)
   d1 = cli(pack, 'ask-user', '合包要不要带调试符号？', '--option', '带', '--option', '不带', '--recommend', '带').fetch('decision_id')
   d2 = cli(pack, 'ask-user', '合包放哪个目录？').fetch('decision_id')
@@ -638,7 +655,7 @@ begin
         ["plan_answers after d1 was answered: #{answers.to_json}", "#{workers['c6']} note: #{k6_note.gsub("\n", ' ⏎ ')[0, 300]}"])
 
   # r14（后半）：c6 的 K 已放行，再改一次：note 同样说 K 会在下次派工读到，不再推 amend。
-  row_menu('合包', 'Start agent')
+  start_n('合包')
   pack = identity(pack_n)
   released_note = spec_note(pack, 'pack01', '合包的说明（一）。', '合包的说明（二）。', 'c6')
   reads_next = ->(note) { note.include?('K 会在下次派工读到') && note.include?('amend c6 --invalidates') && !note.include?('要 K 按') }
