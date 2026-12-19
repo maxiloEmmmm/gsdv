@@ -7,11 +7,24 @@
 # wheel scrolling, `‹` / `›` edge indicators that page on click), natural block widths in a narrow panel (nothing squeezed, a wider terminal shows
 # more), the viewport the one-shot commands report, and status colors (done -> success,
 # failed -> danger, interrupted -> warning).
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one TUI): quick-commands (1),
+# watch-panels (2-3: the tab check cycles back to the bench panel of 2), panel-md-file (4, 4b),
+# modal-report (5), interrupted-status (6), canvas-scroll (7), natural-widths (8), wide-single (9).
 # Example: bash tests/e2e/third_party/tui_live_panel.sh [binary] [capture-dir]
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 source "$repo_root/tests/e2e/fixtures/tmux_capture.sh"
+source "$repo_root/tests/e2e/fixtures/e2e_cases.sh"
+e2e_cases \
+  quick-commands '1: quick gsdv watch commands (and --panel --delay that ends first) open nothing; stdout kept' \
+  watch-panels '2-3: scripted panel (layout, progress, streaming chart, log), stdout identical minus markers, exit code passthrough, done green / failed red, default --panel (running, tail, status), tabs F6' \
+  panel-md-file '4: one-shot gsdv panel --md-file refreshes on focus-in, panel set / append; 4b: typo panel / block ids rejected with hints, outside gsdv a silent no-op' \
+  modal-report '5: modal report: Esc hides, F3 shows, a content update shows it again, x closes' \
+  interrupted-status '6: killing gsdv watch marks the panel interrupted in amber' \
+  canvas-scroll '7: declared width extends the canvas, viewport reported, edge indicators page on click, Shift+wheel / horizontal wheel / kitty Shift scroll sideways' \
+  natural-widths '8: blocks keep natural widths in a narrow panel (nothing squeezed), a wider terminal shows the whole row' \
+  wide-single '9: a single wide table and a long code line keep their width (scrolled, not wrapped)'
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
 binary="$(realpath "$binary")"
 capture_dir="${2:-}"
@@ -103,6 +116,7 @@ sleep 0.5
 # Clients run outside the TUI with the hook endpoint pointing at it (like a hosted terminal).
 gsdv_client() { env HOME="$test_home" GSDV_STORE_PATH="$store" GSDV_HOOK_ENDPOINT="$endpoint" "$binary" "$@"; }
 
+if e2e_case quick-commands; then
 # 1. Quick commands open nothing: no events, and `--panel --delay` that ends first.
 out="$(gsdv_client watch -- sh -c 'echo plain')"
 [[ "$out" == "plain" ]] || fail "plain watch stdout: $out"
@@ -111,7 +125,9 @@ out="$(gsdv_client watch --panel --delay 1500 --id quick -- sh -c 'echo fast')"
 sleep 0.4
 if capture | grep -F -e 'echo plain' -e 'echo fast' >/dev/null; then fail "quick command opened a panel"; fi
 snapshot 01-quick-nothing
+fi
 
+if e2e_case watch-panels; then
 # 2. Scripted panel: layout + progress + streaming chart + log; stdout identical minus markers.
 expected="$(bash "$repo_root/examples/panel/bench.sh" 24 0 | grep -v '^::gsdv ')"
 set +e
@@ -169,7 +185,9 @@ tmux -L "$socket_name" send-keys -t "$target" F6
 wait_for 'throughput'
 wait_for 'Benchmark demo'
 snapshot 05b-tab-cycle
+fi
 
+if e2e_case panel-md-file; then
 # 4. One-shot `gsdv panel` with --md-file; edits to the file refresh the panel.
 printf '# Plan\n\n- [x] protocol\n- [ ] renderer\n' >"$workspace/plan.md"
 (cd "$workspace" && gsdv_client panel open --id plan --title 'Work plan' --layout right --md-file plan.md)
@@ -210,7 +228,9 @@ fi
 out="$(env -u GSDV_HOOK_ENDPOINT HOME="$test_home" GSDV_STORE_PATH="$store" "$binary" panel set --id nope --block x --md y 2>&1)"
 [[ -z "$out" ]] || fail "panel outside gsdv printed: $out"
 snapshot 06b-acks
+fi
 
+if e2e_case modal-report; then
 # 5. Modal report: Esc hides it, F3 shows it again, a later one-shot content update (the agent
 # answering what the user typed) shows it again, x closes it.
 gsdv_client panel send --id report '{"op":"layout","title":"Results","layout":"modal","blocks":[{"id":"after","type":"stat","label":"after","value":"148 ms","delta":"-82%","tone":"good"}]}'
@@ -229,7 +249,9 @@ wait_for '148 ms'
 tmux -L "$socket_name" send-keys -t "$target" x
 wait_gone '148 ms'
 snapshot 08-modal-closed
+fi
 
+if e2e_case interrupted-status; then
 # 6. Interrupted producer: killing watch marks the panel interrupted.
 gsdv_client watch --id killed -- sh -c 'echo "::gsdv {\"op\":\"layout\",\"title\":\"Killed run\"}"; sleep 30' >/dev/null &
 killed_pid=$!
@@ -241,7 +263,9 @@ wait_for 'interrupted'
 # Interrupted -> warning amber (not danger red).
 wait_colored '251;191;36' 'interrupted'
 snapshot 09-interrupted
+fi
 
+if e2e_case canvas-scroll; then
 # 7. Canvas: blocks with a declared `width` extend the panel to the right; the one-shot command
 # reports the visible viewport; Shift+wheel and the horizontal wheel scroll the canvas sideways.
 out="$(gsdv_client panel viewport --id wide)"
@@ -340,7 +364,9 @@ wait_gone '↔'
 wait_for 'eastword'
 wait_edges no no
 snapshot 13-canvas-fit
+fi
 
+if e2e_case natural-widths; then
 # 8. Natural widths: blocks without `width` keep the width their content needs. A row of a table,
 # a 480 px chart and a passage is wider than the visible area: nothing is squeezed, the rest of the
 # row waits off-screen for Shift+wheel, and a wider terminal shows more of it at once.
@@ -372,7 +398,9 @@ wait_for 'Passage words stay readable beside'
 wait_gone '↔'
 snapshot 16-natural-wide
 tmux -L "$socket_name" resize-window -t "$session_name" -x 160 -y 48
+fi
 
+if e2e_case wide-single; then
 # 9. A single wide table and a long code line keep their width too.
 gsdv_client panel send --id single - >/dev/null <<'JSON'
 {"op":"layout","title":"Single wide","layout":"right","blocks":[
@@ -394,5 +422,6 @@ wait_for 'cargo test -p gsdv-core --lib panel::canvas -- --nocapture --test-thre
 wait_gone '↔'
 snapshot 19-single-wide
 tmux -L "$socket_name" resize-window -t "$session_name" -x 160 -y 48
+fi
 
 printf 'PASS: tui live panel\n'
