@@ -50,15 +50,10 @@ impl WorkspaceRuntime {
     pub(super) fn nmk_route_of(&self, index: usize, source: &NmkRequirement) -> Route {
         let facts = self.nmk_facts(index);
         let graph = &facts.graph;
-        let (intent, anchor) = match graph.find(&source.spec_id) {
-            Some(at) => (
-                graph.intent(at).map(str::to_owned),
-                graph.nodes[graph.intent_anchor(at)].id.clone(),
-            ),
-            None => (
-                graph.repo_intents.get(&source.repo).cloned(),
-                self.nmk_repo_anchor(index, source),
-            ),
+        let intent = super::owner::node_intent(graph, source).map(str::to_owned);
+        let anchor = match graph.find(&source.spec_id) {
+            Some(at) => graph.nodes[graph.intent_anchor(at)].id.clone(),
+            None => self.nmk_repo_anchor(index, source),
         };
         if let Some(intent) = intent {
             return Route::Intent(intent);

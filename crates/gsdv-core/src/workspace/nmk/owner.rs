@@ -4,7 +4,6 @@
 //! owner holds the node's changes (`source_n`) and their questions; [`WorkspaceRuntime::nmk_rehome`]
 //! is the only writer that moves them after they were opened: once for a ledger of per-node Ns
 //! (upgrade), and whenever the workspace N agreed an intent for documents it held.
-use super::route::Route;
 use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
 use crate::nmk_journal::{self, NmkEvent};
@@ -60,18 +59,35 @@ pub(super) fn intents(state: &NmkState, graph: &crate::spec_graph::Graph) -> BTr
         .collect()
 }
 
+/// The intent the documents give `node` (the one rule of M routing and N ownership): the
+/// graph's [`crate::spec_graph::Graph::intent`], or for a node outside the graph (a repository
+/// root) its repository's root.md. Example: a step under `意图：dark-mode` -> Some("dark-mode").
+pub(super) fn node_intent<'g>(
+    graph: &'g crate::spec_graph::Graph,
+    node: &NmkRequirement,
+) -> Option<&'g str> {
+    match graph.find(&node.spec_id) {
+        Some(at) => graph.intent(at),
+        None => graph.repo_intents.get(&node.repo).map(String::as_str),
+    }
+}
+
+/// The N that owns `node`: an N row is its own; a document node's is its intent's N, else the
+/// workspace N. Example: a step under `意图：dark-mode` -> "n-i-dark-mode"; a project without
+/// an intent -> "n-ws".
+pub(super) fn owner_in(graph: &crate::spec_graph::Graph, node: &NmkRequirement) -> String {
+    match node.kind {
+        Kind::Workspace | Kind::Intent => node.id.clone(),
+        _ => node_intent(graph, node)
+            .map_or_else(|| WORKSPACE_N.to_owned(), crate::nmk_model::intent_n),
+    }
+}
+
 impl WorkspaceRuntime {
-    /// The N that owns `node`: an N row is its own; a document node's is its intent's N, else
-    /// the workspace N. Example: a step under `意图：dark-mode` -> "n-i-dark-mode"; a project
-    /// without an intent -> "n-ws".
+    /// The N that owns `node` in the latest load ([`owner_in`]).
+    /// Example: a step under `意图：dark-mode` -> "n-i-dark-mode".
     pub(super) fn nmk_owner(&self, index: usize, node: &NmkRequirement) -> String {
-        match node.kind {
-            Kind::Workspace | Kind::Intent => node.id.clone(),
-            _ => match self.nmk_route_of(index, node) {
-                Route::Intent(intent) => crate::nmk_model::intent_n(&intent),
-                Route::Held { .. } => WORKSPACE_N.to_owned(),
-            },
-        }
+        owner_in(&self.nmk_facts(index).graph, node)
     }
 
     /// The agent a menu or click on `id` acts on: a document row's owner N, else `id` itself

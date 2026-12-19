@@ -275,7 +275,8 @@ impl WorkspaceNodes {
         self.requirements.iter().any(|node| node.spec_id == spec_id)
     }
 
-    /// Collect animated titles for both frontends, e.g. a busy Step N lights its Task and Project.
+    /// Collect animated titles for both frontends, e.g. the busy intent N whose step the user
+    /// last opened lights that step, its Task and Project.
     pub fn active_workflow_titles<'a>(
         &'a self,
         state: &'a crate::nmk_model::NmkState,
@@ -289,6 +290,16 @@ impl WorkspaceNodes {
             match NmkRole::of(id) {
                 Some(NmkRole::N) => {
                     titles.insert(id.as_str());
+                    // An N has no row of its own: it lights the row the user last opened, when
+                    // that row is its document.
+                    if let Some(row) = self
+                        .workflow_node
+                        .as_deref()
+                        .and_then(|row| self.requirements.iter().find(|node| node.id == row))
+                        .filter(|row| super::owner::owner_in(&self.facts.graph, row) == *id)
+                    {
+                        titles.insert(row.id.as_str());
+                    }
                 }
                 Some(NmkRole::K) => {
                     let Some(worker) = state.workers.get(id).filter(|w| !w.parked) else {

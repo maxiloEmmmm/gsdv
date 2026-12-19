@@ -21,8 +21,17 @@ impl WorkspaceRuntime {
         else {
             return;
         };
-        // A document row's menu acts on the N that owns it.
-        let owner = self.nmk_owner_of(index, id);
+        // A document row's menu acts on the N that owns it; its Start / Restart is an opening
+        // of that N from the row, one of the moments the row's lane remote is fetched (O-64).
+        let owner = self.nmk_owner_of(index, id).filter(|owner| owner != id);
+        if owner.is_some()
+            && matches!(
+                action,
+                NmkAgentAction::Start | NmkAgentAction::Restart { .. }
+            )
+        {
+            self.nmk_fetch_node(index, id);
+        }
         let id = owner.as_deref().unwrap_or(id);
         if let Err(error) = self.nmk_agent_action(index, id, action) {
             self.push_toast(error, ToastLevel::Error);
