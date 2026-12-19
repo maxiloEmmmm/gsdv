@@ -155,6 +155,9 @@ pub struct NmkGraph {
     pub lower_area: TuiRect,
     /// Visible interactive portions, ordered from least to most specific.
     hits: Vec<(TuiRect, Hit)>,
+    /// Painted manager tabs whose name was cut, with the whole name a hover shows, e.g.
+    /// (tab cells, "M2 · dark-mode-settings-page").
+    tips: Vec<(TuiRect, String)>,
     /// Index of the workspace node (`n-ws`), drawn as one row above the Repo level.
     workspace: Option<usize>,
 }
@@ -301,6 +304,7 @@ impl NmkGraph {
         self.sync(graph, active_manager);
         self.rect = rect;
         self.hits.clear();
+        self.tips.clear();
         self.preview_area = TuiRect::default();
         if rect.is_empty() {
             return rect;
@@ -436,6 +440,15 @@ impl NmkGraph {
     /// Whether the last frame painted a shimmering title, e.g. a busy Step's Task -> true.
     pub fn shimmering(&self) -> bool {
         self.columns.shimmering
+    }
+
+    /// The cut manager tab at (x, y) and its whole name, from the last paint. Example: over
+    /// "[  M2 · dark-mo… ›]" -> Some((tab cells, "M2 · dark-mode-settings-page")).
+    pub fn tip_at(&self, x: u16, y: u16) -> Option<(TuiRect, &str)> {
+        self.tips
+            .iter()
+            .find(|(rect, _)| rect.contains(x, y))
+            .map(|(rect, text)| (*rect, text.as_str()))
     }
 
     /// Find a node caption without looking at filesystem or terminal output.

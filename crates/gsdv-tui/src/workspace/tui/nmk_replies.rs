@@ -102,8 +102,6 @@ pub(super) struct ReplyTabs {
     hits: Vec<(TuiRect, RowHit)>,
     /// Painted rows and the text a hover shows.
     tips: Vec<(TuiRect, Option<String>)>,
-    /// Index into `tips` of the row under the pointer whose tip is shown.
-    hover: Option<usize>,
     /// Questions waiting, for the header count.
     questions: usize,
     /// Unread document changes, for the 文档变更 tab count.
@@ -452,12 +450,16 @@ impl ReplyTabs {
                 SURFACE
             };
             termframe::frame::fill(frame, line, termframe::Style::new().bg(bg));
-            // The right text keeps its place when the row leaves room for it.
-            let right = row.right.as_ref().filter(|(text, _)| {
-                termframe::text::display_width(text) + 12 <= usize::from(width)
-            });
-            let right_width =
-                right.map_or(0, |(text, _)| termframe::text::display_width(text) as u16);
+            // The right text keeps its place when the row leaves room for it. A question line's
+            // word and marker (「问题 [详情]」) get their columns first: a right text that would
+            // squeeze them is cut instead.
+            let right = row
+                .right
+                .as_ref()
+                .and_then(|(text, ink)| fit_right(text, &row.left, width).map(|text| (text, ink)));
+            let right_width = right
+                .as_ref()
+                .map_or(0, |(text, _)| termframe::text::display_width(text) as u16);
             let left = TuiRect::new(
                 line.x,
                 line.y,
@@ -472,9 +474,18 @@ impl ReplyTabs {
                     cut = was_cut;
                     styled_overlay_text(frame, line.y, line.x, &shown, row.ink, bg, row.bold);
                 }
+                // Other rows (an intent name, a change line) keep their start and end in "…"
+                // when cut; the hover then shows them whole.
                 Left::Plain(text) => {
-                    let shown = termframe::text::clip_text_to(text, usize::from(left.width));
-                    styled_overlay_text(frame, line.y, line.x, shown, row.ink, bg, row.bold);
+                    let room = usize::from(left.width);
+                    let shown = if termframe::text::display_width(text) <= room {
+                        text.clone()
+                    } else {
+                        cut = true;
+                        let head = termframe::text::clip_text_to(text, room.saturating_sub(1));
+                        format!("{head}…")
+                    };
+                    styled_overlay_text(frame, line.y, line.x, &shown, row.ink, bg, row.bold);
                 }
                 Left::Kind(text) => nmk_kind::draw_line(frame, left, text, row.ink, bg, row.bold),
             }
@@ -483,15 +494,15 @@ impl ReplyTabs {
                 draw_text(
                     frame,
                     TuiRect::new(at, line.y, right_width, 1),
-                    text,
+                    &text,
                     *ink,
                     bg,
                 );
             }
-            let tip = match (&row.tip, cut.then_some(row.full.as_ref()).flatten()) {
+            let tip = match (&row.tip, &row.left) {
                 (Some(tip), _) => Some(tip.clone()),
-                (None, Some(full)) => Some(full.clone()),
-                (None, None) => None,
+                (None, Left::Plain(text)) if cut => Some(row.full.clone().unwrap_or(text.clone())),
+                (None, _) => None,
             };
             self.tips.push((line, tip));
             if let Some(hit) = &row.hit {
@@ -528,84 +539,13 @@ impl ReplyTabs {
             })
     }
 
-    /// Track the row under the pointer whose tip is shown; None means the pointer left the
-    /// NMK view. Returns true when the tip changes and needs a repaint.
-    pub(super) fn hover_at(&mut self, pointer: Option<(u16, u16)>) -> bool {
-        let hover = pointer.and_then(|(x, y)| {
-            self.tips
-                .iter()
-                .position(|(rect, tip)| tip.is_some() && rect.contains(x, y))
-        });
-        let changed = hover != self.hover;
-        self.hover = hover;
-        changed
-    }
-
-    /// Paint the hovered row's tip in a bordered box below its row (above when there is no
-    /// room), over everything in `bounds`, each of its lines wrapped to fit its width.
-    /// Example: hovering "a / … / s" -> "┌──…┐ / │ a / p / t / s │ / └──…┘".
-    pub(super) fn draw_tip(&self, frame: &mut [RenderLine], bounds: TuiRect) {
-        let Some((row, Some(full))) = self.hover.and_then(|index| self.tips.get(index)) else {
-            return;
-        };
-        if bounds.width < 5 || bounds.height < 3 {
-            return;
-        }
-        // Border and one blank column on each side.
-        let widest = full
-            .lines()
-            .map(termframe::text::display_width)
-            .max()
-            .unwrap_or_default();
-        let width = (widest as u16 + 4).min(bounds.width);
-        let lines: Vec<String> = full
-            .lines()
-            .flat_map(|line| termframe::markdown::wrap_display_text(line, width - 4))
-            .collect();
-        let height = (lines.len() as u16 + 2).min(bounds.height);
-        let y = if row.bottom() + height <= bounds.bottom() {
-            row.bottom()
-        } else if row.y >= bounds.y + height {
-            row.y - height
-        } else {
-            bounds.bottom() - height
-        };
-        let x = row.x.max(bounds.x).min(bounds.right() - width);
-        let rect = TuiRect::new(x, y, width, height);
-        termframe::frame::fill(frame, rect, termframe::Style::new().bg(SURFACE));
-        let rule = "─".repeat(usize::from(width - 2));
-        draw_text(
-            frame,
-            TuiRect::new(x, y, width, 1),
-            &format!("┌{rule}┐"),
-            MUTED,
-            SURFACE,
-        );
-        for (offset, line) in lines.iter().take(usize::from(height - 2)).enumerate() {
-            let y = y + 1 + offset as u16;
-            draw_text(frame, TuiRect::new(x, y, 1, 1), "│", MUTED, SURFACE);
-            draw_text(
-                frame,
-                TuiRect::new(x + 2, y, width - 4, 1),
-                line,
-                TEXT,
-                SURFACE,
-            );
-            draw_text(
-                frame,
-                TuiRect::new(x + width - 1, y, 1, 1),
-                "│",
-                MUTED,
-                SURFACE,
-            );
-        }
-        draw_text(
-            frame,
-            TuiRect::new(x, y + height - 1, width, 1),
-            &format!("└{rule}┘"),
-            MUTED,
-            SURFACE,
-        );
+    /// The painted row at (x, y) that has a tip, and its tip, from the last paint. Example: over
+    /// the cut title "…/ 读取设置" -> Some((row cells, "webapp / 重构 / 接口 / 读取设置")).
+    pub(super) fn tip_at(&self, x: u16, y: u16) -> Option<(TuiRect, &str)> {
+        self.tips.iter().find_map(|(rect, tip)| {
+            let tip = tip.as_deref()?;
+            rect.contains(x, y).then_some((*rect, tip))
+        })
     }
 
     /// Handle wheel scrolling over the rows. Example: scroll down to the oldest feed row.
@@ -625,6 +565,70 @@ impl ReplyTabs {
     }
 }
 
+/// Paint `tip` in a bordered box below `anchor` (above when there is no room), over everything
+/// in `bounds`, each of its lines wrapped to fit its width.
+/// Example: hovering "a / … / s" -> "┌──…┐ / │ a / p / t / s │ / └──…┘".
+pub(super) fn draw_tip(frame: &mut [RenderLine], bounds: TuiRect, anchor: TuiRect, tip: &str) {
+    if bounds.width < 5 || bounds.height < 3 {
+        return;
+    }
+    // Border and one blank column on each side.
+    let widest = tip
+        .lines()
+        .map(termframe::text::display_width)
+        .max()
+        .unwrap_or_default();
+    let width = (widest as u16 + 4).min(bounds.width);
+    let lines: Vec<String> = tip
+        .lines()
+        .flat_map(|line| termframe::markdown::wrap_display_text(line, width - 4))
+        .collect();
+    let height = (lines.len() as u16 + 2).min(bounds.height);
+    let y = if anchor.bottom() + height <= bounds.bottom() {
+        anchor.bottom()
+    } else if anchor.y >= bounds.y + height {
+        anchor.y - height
+    } else {
+        bounds.bottom() - height
+    };
+    let x = anchor.x.max(bounds.x).min(bounds.right() - width);
+    let rect = TuiRect::new(x, y, width, height);
+    termframe::frame::fill(frame, rect, termframe::Style::new().bg(SURFACE));
+    let rule = "─".repeat(usize::from(width - 2));
+    draw_text(
+        frame,
+        TuiRect::new(x, y, width, 1),
+        &format!("┌{rule}┐"),
+        MUTED,
+        SURFACE,
+    );
+    for (offset, line) in lines.iter().take(usize::from(height - 2)).enumerate() {
+        let y = y + 1 + offset as u16;
+        draw_text(frame, TuiRect::new(x, y, 1, 1), "│", MUTED, SURFACE);
+        draw_text(
+            frame,
+            TuiRect::new(x + 2, y, width - 4, 1),
+            line,
+            TEXT,
+            SURFACE,
+        );
+        draw_text(
+            frame,
+            TuiRect::new(x + width - 1, y, 1, 1),
+            "│",
+            MUTED,
+            SURFACE,
+        );
+    }
+    draw_text(
+        frame,
+        TuiRect::new(x, y + height - 1, width, 1),
+        &format!("└{rule}┘"),
+        MUTED,
+        SURFACE,
+    );
+}
+
 /// Draw `text` at column `x` of `row` (clipped to the row) and return its width.
 /// Example: ("进度", x 10) -> 4.
 fn draw_cell(
@@ -641,6 +645,30 @@ fn draw_cell(
         styled_overlay_text(frame, row.y, x, shown, ink, SURFACE, bold);
     }
     termframe::text::display_width(shown) as u16
+}
+
+/// The right-hand text of a row `width` columns wide, or None when it has no room. It keeps 12
+/// columns for the left text; on a question line it keeps the word and its marker whole too
+/// (and one column apart), and is cut with "…" to what is left instead of squeezing them,
+/// dropped below 4 columns. Example: ("d1 → blocks c1", "Question [detail] …", 30) ->
+/// Some("d1 → bl…"); ("3 min  2", plain title, 40) -> Some("3 min  2").
+fn fit_right(text: &str, left: &Left, width: u16) -> Option<String> {
+    let shown = termframe::text::display_width(text);
+    let keep = match left {
+        Left::Kind(line) => (termframe::text::display_width(&line.head()) + 1).max(12),
+        Left::Plain(_) => return (shown + 12 <= usize::from(width)).then(|| text.to_owned()),
+    };
+    let room = usize::from(width).saturating_sub(keep);
+    if shown <= room {
+        Some(text.to_owned())
+    } else if room >= 4 {
+        Some(format!(
+            "{}…",
+            termframe::text::clip_text_to(text, room - 1)
+        ))
+    } else {
+        None
+    }
 }
 
 /// Fit a title into `width` columns keeping its end, since the node name is last; returns the

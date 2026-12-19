@@ -195,6 +195,50 @@ fn right_elide(ui: &Ui, text: &str, font: &egui::FontId, room: f32) -> String {
     format!("{}…", &text[..end])
 }
 
+/// Horizontal padding of a Small Ant button on each side, in px.
+const TAB_PADDING: f32 = 8.0;
+
+/// A manager tab's caption: its name, with the pause's confirmation request when it is that M's.
+/// Example: m2 "M2 · dark-mode" with the pause -> "M2 · dark-mode · Needs confirmation".
+fn manager_tab_name(view: &DesktopView<'_>, node: &Node) -> String {
+    let confirmation = view
+        .state
+        .environment_pause
+        .as_ref()
+        .is_some_and(|pause| pause.manager == node.id);
+    if confirmation {
+        format!(
+            "{} · {}",
+            node.label,
+            gsdv_core::i18n::text(view.language, "Needs confirmation")
+        )
+    } else {
+        node.label.clone()
+    }
+}
+
+/// The widest a tab name may be (px) so that every tab, each taking `chrome` px besides its
+/// name, fits `room` px: unlimited when all fit whole, else the cap that cuts only the longer
+/// names, all to the same width. Example: names [20, 150, 170], chrome 60, room 400 -> 100
+/// (20 + 100 + 100 + 3 × 60 = 400); room 600 -> infinity.
+fn tab_name_cap(names: &[f32], chrome: f32, room: f32) -> f32 {
+    let mut sorted = names.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let mut left = room - chrome * names.len() as f32;
+    if sorted.iter().sum::<f32>() <= left {
+        return f32::INFINITY;
+    }
+    // Water-fill: the shorter names keep their width while the rest share what is left.
+    for (index, width) in sorted.iter().enumerate() {
+        let rest = (sorted.len() - index) as f32;
+        if width * rest > left {
+            return (left / rest).max(0.0);
+        }
+        left -= width;
+    }
+    f32::INFINITY
+}
+
 /// Draw the manager and worker group below any pending replies, e.g. M1 -> K1.
 fn manager_group<'s>(
     ui: &mut Ui,
@@ -536,12 +580,34 @@ fn manager_bar<'s>(
                     action = Some(NmkCanvasAction::Models);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    // Names ("M2 · dark-mode") show whole while the row has room for every
+                    // tab; only when it has not are the longest cut, all to the same width,
+                    // and their hover names them.
+                    const GAP: f32 = 4.0;
+                    let metrics = ant::ThemeMetrics::current(ui);
+                    let font = metrics.font(ant::Size::Small);
+                    let height = metrics.height(ant::Size::Small);
+                    let terminal_width =
+                        (text_width(ui, ">_", &font) + 2.0 * TAB_PADDING).max(height);
+                    let chrome = 2.0 * TAB_PADDING + terminal_width + 2.0 * GAP;
+                    let names: Vec<String> = graph.nodes[graph.managers.clone()]
+                        .iter()
+                        .map(|node| manager_tab_name(view, node))
+                        .collect();
+                    let widths: Vec<f32> = names
+                        .iter()
+                        .map(|name| text_width(ui, name, &font))
+                        .collect();
+                    let cap = tab_name_cap(&widths, chrome, ui.available_width())
+                        .max(text_width(ui, "M2…", &font));
                     ant::AntScrollArea::horizontal()
                         .id_salt("nmk-manager-tabs")
                         .show_scrollbars(false)
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            for node in &graph.nodes[graph.managers.clone()] {
+                            ui.spacing_mut().item_spacing.x = GAP;
+                            for (node, name) in
+                                graph.nodes[graph.managers.clone()].iter().zip(&names)
+                            {
                                 let selected = node.id == view.active_manager;
                                 let open = view.selected == Some(node.id.as_str());
                                 let confirmation = view
@@ -549,17 +615,10 @@ fn manager_bar<'s>(
                                     .environment_pause
                                     .as_ref()
                                     .is_some_and(|pause| pause.manager == node.id);
-                                let name = if confirmation {
-                                    format!(
-                                        "{} · {}",
-                                        node.label,
-                                        gsdv_core::i18n::text(view.language, "Needs confirmation")
-                                    )
-                                } else {
-                                    node.label.clone()
-                                };
+                                let shown = right_elide(ui, name, &font, cap);
+                                let cut = shown != *name;
                                 let tab = ui.add(
-                                    ant::Button::new(name.as_str())
+                                    ant::Button::new(shown.as_str())
                                         .size(ant::Size::Small)
                                         .variant(if selected {
                                             ant::ButtonVariant::Filled
@@ -574,10 +633,19 @@ fn manager_bar<'s>(
                                 } else {
                                     paint_activity(ui, dot, state, &theme);
                                 }
-                                // The tab is too narrow for the retry text: hovering names it.
-                                let tab = match state.retry() {
-                                    Some(status) => ant::tooltip(tab, status),
-                                    None => tab,
+                                // The tab is too narrow for the retry text: hovering names it,
+                                // under the whole name when that was cut.
+                                let tab = match (state.retry(), cut) {
+                                    (Some(status), true) => ant::tooltip(
+                                        tab,
+                                        &format!(
+                                            "{name}
+{status}"
+                                        ),
+                                    ),
+                                    (Some(status), false) => ant::tooltip(tab, status),
+                                    (None, true) => ant::tooltip(tab, name),
+                                    (None, false) => tab,
                                 };
                                 if tab.clicked() {
                                     action =

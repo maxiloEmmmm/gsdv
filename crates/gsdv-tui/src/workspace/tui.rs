@@ -5882,6 +5882,12 @@ impl TuiState {
                 self.size.0,
             );
             self.draw_live_panel(&mut frame, app);
+            // An NMK tip is the topmost text but a layer's: it may cover the Live Panel beside
+            // the view (a narrow view would wrap it), never a dialog.
+            if app.tui_page() == Page::Agents && app.tui_nmk_active() {
+                let screen = TuiRect::new(0, 0, self.size.0, self.size.1.saturating_sub(1));
+                self.nmk.draw_tip(&mut frame, screen);
+            }
             self.draw_layer(&mut frame, app);
         }
         let cursor = app

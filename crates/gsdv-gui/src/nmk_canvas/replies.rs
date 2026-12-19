@@ -111,13 +111,16 @@ pub(super) fn reply_area(
                         - 2.0 * ui.spacing().button_padding.x
                         - text_width(ui, &count, &font);
                     let (title, cut) = left_elide(ui, &short.text, &font, room);
-                    // The question line stays one row: what does not fit after the word and
-                    // before the blocks segment is cut (the hover has it all).
+                    // The question line stays one row. The word and its marker (「[详情]」) get
+                    // their width first; then the blocks segment, cut if it must (the question
+                    // keeps at least its "…"), and the question takes what is left (the hover
+                    // has it all).
                     let mut line = reply.line(view.language);
-                    let room = ui.available_width()
-                        - 2.0 * ui.spacing().button_padding.x
-                        - text_width(ui, &line.word, &font)
-                        - text_width(ui, &blocks, &font);
+                    let inner = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+                    let head = text_width(ui, &line.head(), &font);
+                    let least = text_width(ui, "…", &font);
+                    let blocks = right_elide(ui, &blocks, &font, (inner - head - least).max(0.0));
+                    let room = inner - head - text_width(ui, &blocks, &font);
                     line.after = right_elide(ui, &line.after, &font, room);
                     // The question word leads the second line in its color.
                     let text = kind_word::job(

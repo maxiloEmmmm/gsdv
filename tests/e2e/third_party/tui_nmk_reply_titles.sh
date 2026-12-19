@@ -16,11 +16,16 @@
 #    workspace N, whose title is its whole name ("Workspace webapp-fork"), shows no box.
 # 3. A full-width divider row, as wide as the rule above the "Awaiting reply │ Progress │ Document changes" header, parts the last reply
 #    row from the M tab row ("[○ M1 ›]"); clicking it opens nothing, clicking the last reply's
-#    detail row just above it opens that N (and its questions in the right panel, closed again
-#    with [×]), and the M1 tab's "›]" opens M1.
-# 4. In a narrow terminal the long lone title keeps its end after "…", and hovering it shows the
-#    whole name.
-# 5. With nothing to show (no question, no document change, no change in progress) there is no
+#    detail row just above it opens that N (and its questions in the right panel, which stays
+#    open from here on), and the M1 tab's "›]" opens M1.
+# 4. In a narrow terminal (80 columns, the question panel still open) the long lone title keeps
+#    its end after "…", and hovering it shows the whole name.
+# 5. There M2's tab (intent "dark-mode-settings-page-redesign") has no room for its name: it is
+#    cut with "…", and hovering it shows "M2 · dark-mode-settings-page-redesign".
+# 6. The Progress tab's heading of that intent is cut with "…"; hovering it shows the name.
+# 7. With the panel closed (a 28-column list), d1's row (it has a detail, and c1 waits on it)
+#    keeps "Question [detail]" whole; the right-hand "d1 → blocks c1" is cut with "…" instead.
+# 8. With nothing to show (no question, no document change, no change in progress) there is no
 #    reply area and no divider row above the M tab row.
 # Example: sh tests/e2e/third_party/tui_nmk_reply_titles.sh [gsdv binary]
 set -eu
@@ -93,6 +98,11 @@ def m_tab_row(frame)
   frame.lines.index { |line| left(line).match?(/\A\[\S M1 ›\]/) }
 end
 
+# Whether the question panel (its bar "● Question…" with [×]) is open. Example: panel_open? -> true.
+def panel_open?
+  screen.lines.any? { |l| l.include?('● Questio') && l.include?('[×]') }
+end
+
 # Whether a left column is a full rule. Example: rule?("─────") -> true.
 def rule?(cells)
   cells.length >= 20 && cells.delete('─').empty?
@@ -116,6 +126,8 @@ begin
   File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = RT Fixture\n\temail = rt@example.test\n")
   long = '重新校验全部设置并生成新索引文件'
   slashed = '输入 / 输出格式'
+  # An intent name (M2's tab, a Progress heading) longer than a narrow column.
+  intent = 'dark-mode-settings-page-redesign'
   # One repository with project a1b2.重构 and the given task files, committed on main.
   # Example: spec_repo.('repos/webapp', 'wa01', {'c3d4.task-接口.md' => text}).
   spec_repo = lambda do |rel, root_id, tasks|
@@ -148,11 +160,18 @@ begin
   changes = sources.to_h do |id, source|
     [id, {source_n: source, manager: 'm1', kind: 'development', text: "work #{id}", workers: [], results: {}, reviews: []}]
   end
+  # c1 is on the intent line of M2, whose name is longer than a narrow column, and waits for d1:
+  # d1's row reads "Question [detail] Question 1?" with "d1 → blocks c1" on the right.
+  changes['c1'].merge!(manager: 'm2', intent: intent,
+                       blocks: [{id: 7, action: {work: {agent: 'm2'}}, reason: '', since: 0,
+                                 waits_for: [{decision: 'd1'}]}])
   decisions = sources.each_with_index.to_h do |(id, source), index|
     # A question for the user (`ask-user`): the only kind of item in the reply list.
     ["d#{index + 1}", {source_n: source, manager: '', change_id: '', kind: 'user', question: "Question #{index + 1}?", answer: nil}]
   end
-  nmk = {enabled: true, managers: {m1: 'M1'}, changes: changes, decisions: decisions}
+  decisions['d1'][:detail] = 'The plan in full.'
+  nmk = {enabled: true, managers: {m1: 'M1', m2: intent}, intents: {intent => 'm2'}, changes: changes,
+         decisions: decisions}
   File.write(store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                      nmk_defaults: {agent: 'codex'}, workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
@@ -240,11 +259,8 @@ begin
   end
   tmux('send-keys', '-t', 'rt:0.0', 'F7')
   until_true('F7 did not close the reply pane') { !screen.match?(/·\s+codex/) }
-  # The reply row also opened its N's questions in the right panel; close it ([×] on its bar).
-  bar = until_true('the reply row did not open its question panel') { screen.lines.index { |l| l.include?('● Question') } }
-  line = screen.lines[bar]
-  click(line[0, line.index('[×]')].each_char.sum { |c| c.ord > 0x2E80 ? 2 : 1 } + 2, bar + 1)
-  until_true('the question panel did not close') { !screen.include?('● Question') }
+  # The reply row also opened its N's questions in the right panel; it stays open from here on.
+  until_true('the reply row did not open its question panel') { screen.lines.index { |l| l.include?('● Question') } }
   frame = screen
   tab = m_tab_row(frame) or fail('no M1 tab row after closing the reply')
   click(left(frame.lines[tab]).index('›]') + 1, tab + 1)
@@ -255,17 +271,67 @@ begin
   tmux('send-keys', '-t', 'rt:0.0', 'F7')
   until_true('F7 did not close the M1 pane') { !screen.match?(/M1\s+·\s+codex/) }
 
-  # 4. Narrow terminal: keep the end of the long title.
+  # 4. Narrow terminal, the question panel still open on the right: keep the end of the long
+  # title, and its tip still shows.
   tmux('resize-window', '-t', 'rt', '-x', '80', '-y', '80')
   cut = until_true('long title not cut at its start') do
     found = reply_rows(screen).find { |_, text| text.start_with?('…') && long.end_with?(text.delete_prefix('…')) }
     found if found && found[1].length > 3
   end
+  fail('the question panel closed before the narrow checks') unless panel_open?
   hover(3, cut[0] + 1)
   until_true('hovering the cut title did not show its whole name') { screen.include?("接口 / #{long}") }
-  puts "PASS narrow: the long title reads #{cut[1].inspect} and its tip shows the whole name"
+  puts "PASS narrow: with the question panel open the long title reads #{cut[1].inspect} and its tip " \
+       'shows the whole name'
+  hover(79, 1)
+  until_true('the narrow tip stayed') { !screen.include?("接口 / #{long}") }
 
-  # 5. Nothing to show: no reply area and no divider above the M tab row (a fresh store without
+  # 5. M2's tab: no room for its whole intent name, so it is cut with "…" and its tip names it.
+  caption = "M2 · #{intent}"
+  frame = screen
+  tab = m_tab_row(frame) or fail('no M1 tab row in the narrow terminal')
+  tab_cells = left(frame.lines[tab])
+  m2 = tab_cells.match(/\[\S (M[^\]\s]*…) ›\]/) or fail("M2's tab is not cut with …: #{tab_cells.inspect}")
+  fail('the whole M2 name shows before hovering') if screen.include?(caption)
+  hover(m2.begin(1) + 1, tab + 1)
+  until_true("hovering M2's tab did not show #{caption.inspect}") do
+    screen.lines.any? { |l| l.include?("│ #{caption} │") }
+  end
+  hover(79, 1)
+  until_true('the M2 tip stayed') { !screen.include?(caption) }
+  puts "PASS tab: #{tab_cells.strip.inspect}, hovering #{m2[1].inspect} shows #{caption.inspect}"
+
+  # 6. Progress: the intent heading is cut with "…" in the narrow column and its tip names it.
+  header = screen.lines.index { |l| left(l).include?('Awaiting reply') } or fail('no reply header')
+  head_cells = screen.lines[header]
+  click(head_cells[0, head_cells.index('│')].length + 3, header + 1)
+  heading = until_true('no cut intent heading in Progress') do
+    lines = screen.lines
+    at = lines.index { |l| left(l).strip.match?(/\Adark-mode-\S*…\z/) }
+    [at, left(lines[at]).strip] if at
+  end
+  fail('the whole intent shows before hovering') if screen.lines.any? { |l| l.include?(intent) }
+  hover(2, heading[0] + 1)
+  until_true('hovering the intent heading did not show its name') { screen.include?("│ #{intent} │") }
+  puts "PASS progress: the heading reads #{heading[1].inspect}, its tip #{intent.inspect}"
+  hover(79, 1)
+  click(2, header + 1)
+  until_true('Awaiting reply did not come back') { screen.include?('Question [detail]') }
+
+  # 7. Narrow column without the panel (28 columns): d1's row has room for "d1 → blocks c1" only
+  # by squeezing "Question [detail]"; the marker stays whole and the right text is cut instead.
+  bar = screen.lines.index { |l| l.include?('[×]') } or fail('no panel bar with [×]')
+  line = screen.lines[bar]
+  click(line[0, line.index('[×]')].each_char.sum { |c| c.ord > 0x2E80 ? 2 : 1 } + 2, bar + 1)
+  until_true('the question panel did not close') { !panel_open? }
+  detail_line = until_true('no d1 question line') do
+    screen.lines.map { |l| left(l) }.find { |l| l.include?('Question [detail]') && l.include?('d1') }
+  end
+  fail("[detail] squeezed or the right text not cut: #{detail_line.inspect}") unless
+    detail_line.match?(/Question \[detail\]\s+d1 → \S*…/)
+  puts "PASS marker: the narrow d1 row reads #{detail_line.strip.inspect}"
+
+  # 8. Nothing to show: no reply area and no divider above the M tab row (a fresh store without
   # questions, document changes or changes).
   tmux('kill-session', '-t', 'rt')
   quiet = File.join(root, 'quiet', 'store.json')

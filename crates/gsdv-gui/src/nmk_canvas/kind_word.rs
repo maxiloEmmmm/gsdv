@@ -21,7 +21,7 @@ pub fn job(ui: &Ui, style: TextStyle, before: &str, line: &KindText, after: &str
     let mut job = LayoutJob::default();
     let font = FontSelection::Style(style);
     let plain_before = format!("{before}{}", line.before);
-    let plain_after = format!("{}{after}", line.after);
+    let plain_after = format!("{}{}{after}", line.marker, line.after);
     for (text, ink) in [
         (plain_before.as_str(), None),
         (line.word.as_str(), Some(word)),

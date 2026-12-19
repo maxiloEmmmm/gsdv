@@ -130,14 +130,22 @@ fn draw_tabs(
     let tab_end = draw_controls(ui, frame, body, language);
     let mut x = full.x;
     let mut first = graph.managers.start;
+    let available = usize::from(tab_end.saturating_sub(full.x));
+    // Names ("M2 · dark-mode") show whole while the row has room; only when it has not are
+    // the longest cut, all to the same width, and their tips name them.
+    let names: Vec<usize> = graph.nodes[graph.managers.clone()]
+        .iter()
+        .map(|node| display_width(&node.label))
+        .collect();
+    let cap = tab_name_cap(&names, available);
     // Keep the active tab visible even when a workspace contains more managers than fit this row.
     if let Some(focus) = graph
         .managers
         .clone()
         .find(|&index| graph.nodes[index].id == active || (ui.follow_cursor && index == ui.cursor))
     {
-        let tab_width = |index: usize| display_width(&graph.nodes[index].label).min(16) + 7;
-        let available = usize::from(tab_end.saturating_sub(full.x));
+        let tab_width =
+            |index: usize| display_width(&graph.nodes[index].label).min(cap) + TAB_CHROME;
         let mut width = tab_width(focus);
         first = focus;
         while first > graph.managers.start && width + tab_width(first - 1) <= available {
@@ -148,15 +156,13 @@ fn draw_tabs(
     for i in first..graph.managers.end {
         let node = &graph.nodes[i];
         let available = tab_end.saturating_sub(x);
-        if available < 7 {
+        if available < TAB_CHROME as u16 {
             break;
         }
         let (marker, color, _) = activity(&node.id);
         let attention = pause.is_some_and(|pause| pause.manager == node.id);
-        let name = clip_text_to(
-            &node.label,
-            usize::from(available.saturating_sub(7).min(16)),
-        );
+        let room = usize::from(available).saturating_sub(TAB_CHROME).min(cap);
+        let (name, cut) = fit_name(&node.label, room);
         let bg = if node.id == active { ACTIVE } else { SURFACE };
         let start = TuiRect::new(x, full.y, available, 1);
         let painted = print(
@@ -173,8 +179,44 @@ fn draw_tabs(
         print(frame, open, "›]", CYAN, bg, false);
         ui.hits.push((tab, Hit::Activate(i)));
         ui.hits.push((open, Hit::Open(i)));
+        if cut {
+            ui.tips.push((tab, node.label.clone()));
+        }
         x = open.right() + 1;
     }
+}
+
+/// Columns of a manager tab besides its name: "[  ", " ", "›]" and the gap after it.
+const TAB_CHROME: usize = 7;
+
+/// Fewest name columns a cut tab keeps, e.g. "M2 · da…".
+const MIN_TAB_NAME: usize = 8;
+
+/// The widest a tab name may be so that every tab fits `available` columns: unlimited when all
+/// fit whole, else the largest cap (at least [`MIN_TAB_NAME`]) that makes them fit, only the
+/// longer names being cut. Example: names [2, 22, 24] in 50 columns -> 13 (2 + 13 + 13 + 21);
+/// in 80 -> usize::MAX.
+fn tab_name_cap(names: &[usize], available: usize) -> usize {
+    let width =
+        |cap: usize| -> usize { names.iter().map(|&name| name.min(cap) + TAB_CHROME).sum() };
+    let longest = names.iter().copied().max().unwrap_or_default();
+    if width(longest) <= available {
+        return usize::MAX;
+    }
+    (MIN_TAB_NAME..longest)
+        .rev()
+        .find(|&cap| width(cap) <= available)
+        .unwrap_or(MIN_TAB_NAME)
+}
+
+/// A tab name in at most `room` columns, cut with "…" at its end; returns it and whether it was
+/// cut. Example: ("M2 · dark-mode-settings", 10) -> ("M2 · dark…", true); ("M1", 10) -> ("M1", false).
+fn fit_name(name: &str, room: usize) -> (String, bool) {
+    if display_width(name) <= room {
+        return (name.to_owned(), false);
+    }
+    let head = clip_text_to(name, room.saturating_sub(1));
+    (format!("{head}…"), true)
 }
 
 /// Paint the visible worker cells. Example: five workers at 100 columns wrap into two groups.

@@ -34,21 +34,31 @@ pub enum InboxKind {
 }
 
 /// A reply-list line with its kind word set apart, so each front end draws the word in its own
-/// color. Example: d7 -> before "", word "问题", after " 导出要不要 Excel？（推荐：只要 CSV）".
+/// color, and the marker after it that is never cut. Example: d7 -> before "", word "问题",
+/// marker " [详情]", after " 导出要不要 Excel？（推荐：只要 CSV）".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KindText {
     /// Text before the word, often empty.
     pub before: String,
     /// The kind word itself, e.g. "问题".
     pub word: String,
-    /// Text after the word, e.g. " 导出要不要 Excel？".
+    /// A marker after the word that a narrow row keeps whole (the text after it and the row's
+    /// right-hand text are cut first), e.g. " [详情]"; empty when there is none.
+    pub marker: String,
+    /// Text after the word and the marker, e.g. " 导出要不要 Excel？".
     pub after: String,
 }
 
 impl KindText {
-    /// The whole line. Example: ("", "问题", " 导出…") -> "问题 导出…".
+    /// The whole line. Example: ("", "问题", " [详情]", " 导出…") -> "问题 [详情] 导出…".
     pub fn text(&self) -> String {
-        format!("{}{}{}", self.before, self.word, self.after)
+        format!("{}{}{}{}", self.before, self.word, self.marker, self.after)
+    }
+
+    /// The head a row never cuts: the text before the word, the word and the marker.
+    /// Example: ("", "Question", " [detail]", " Store…") -> "Question [detail]".
+    pub fn head(&self) -> String {
+        format!("{}{}{}", self.before, self.word, self.marker)
     }
 }
 
@@ -172,17 +182,18 @@ pub fn has_pending(state: &NmkState, id: &str) -> bool {
     questions(state).any(|(source, _, _)| source == id)
 }
 
-/// A user question's reply-list line: 「问题」, 「[详情]」 when it has a detail (first, so a cut
-/// row keeps it), then the question and the recommended choice. Example: (Chinese, d7
-/// "导出要不要 Excel？" recommend "只要 CSV") -> ("", "问题", " 导出要不要 Excel？（推荐：只要
-/// CSV）"); with a detail -> ("", "问题", " [详情] 导出要不要 Excel？（推荐：只要 CSV）").
+/// A user question's reply-list line: 「问题」, the marker 「[详情]」 when it has a detail (a cut
+/// row keeps it whole), then the question and the recommended choice. Example: (Chinese, d7
+/// "导出要不要 Excel？" recommend "只要 CSV") -> ("", "问题", "", " 导出要不要 Excel？（推荐：只要
+/// CSV）"); with a detail -> ("", "问题", " [详情]", " 导出要不要 Excel？（推荐：只要 CSV）").
 pub fn question_line(language: AppLanguage, decision: &NmkDecision) -> KindText {
     let question = decision.question.lines().next().unwrap_or_default();
+    let marker = if decision.detail.is_some() {
+        format!(" {}", crate::i18n::text(language, "[detail]"))
+    } else {
+        String::new()
+    };
     let mut after = String::from(" ");
-    if decision.detail.is_some() {
-        after.push_str(crate::i18n::text(language, "[detail]"));
-        after.push(' ');
-    }
     after.push_str(question);
     if let Some(choice) = &decision.recommend {
         after.push_str(&crate::i18n::text_with_arg(
@@ -195,6 +206,7 @@ pub fn question_line(language: AppLanguage, decision: &NmkDecision) -> KindText 
     KindText {
         before: String::new(),
         word: crate::i18n::text(language, "Question").to_owned(),
+        marker,
         after,
     }
 }

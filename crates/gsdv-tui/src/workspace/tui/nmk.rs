@@ -78,6 +78,9 @@ pub(super) struct NmkTui {
     strip: TuiRect,
     /// Clickable chips in `strip`, e.g. "ok" and "next"; none while no terminal has focus.
     quick_replies: Vec<quick_replies::Chip>,
+    /// The pointer over the NMK view, e.g. (3, 30); None when it is outside or under an overlay.
+    /// The tip of what lies under it (a cut reply title, row or M tab) is painted on top.
+    pointer: Option<(u16, u16)>,
 }
 
 /// One native viewport, e.g. a manager's terminal stays mounted while a user replies to N.
@@ -425,8 +428,6 @@ impl NmkTui {
             &app.ctl.runtime_settings.agent_quick_replies,
             active,
         );
-        // The full path of a hovered reply title covers the graph and terminals.
-        self.tabs.draw_tip(frame, area);
         if let Some(notice) = self.notice
             && area.height > 0
         {
@@ -596,10 +597,31 @@ impl NmkTui {
         }
     }
 
-    /// Follow the pointer over reply titles; None when it is outside the NMK view or under an
-    /// overlay. Returns true when the full-path tip changes. Example: onto "a / … / s" -> true.
+    /// Follow the pointer over reply rows and M tabs; None when it is outside the NMK view or
+    /// under an overlay. Returns true when the tip under it changes. Example: onto "a / … / s"
+    /// -> true.
     pub(super) fn hover(&mut self, pointer: Option<(u16, u16)>) -> bool {
-        self.tabs.hover_at(pointer)
+        let before = self.tip().map(|(rect, tip)| (rect, tip.to_owned()));
+        self.pointer = pointer;
+        let after = self.tip().map(|(rect, tip)| (rect, tip.to_owned()));
+        before != after
+    }
+
+    /// Paint the tip under the pointer (the whole text of a cut title, row or M tab) over
+    /// everything in `bounds`, the Live Panel beside the view too, so a narrow view does not wrap
+    /// it. Called after the panel is painted. Example: hovering "…并生成新索引文件" at 80
+    /// columns with the panel open -> one box line "webapp-fork / 重构 / 接口 / 重新校验…文件".
+    pub(super) fn draw_tip(&self, frame: &mut [RenderLine], bounds: TuiRect) {
+        if let Some((anchor, tip)) = self.tip() {
+            nmk_replies::draw_tip(frame, bounds, anchor, tip);
+        }
+    }
+
+    /// The tip under the pointer from the last paint: a reply row's, else a cut M tab's name.
+    /// Example: pointer on "[  M2 · dark-mo… ›]" -> Some((tab cells, "M2 · dark-mode-settings")).
+    fn tip(&self) -> Option<(TuiRect, &str)> {
+        let (x, y) = self.pointer?;
+        self.tabs.tip_at(x, y).or_else(|| self.graph.tip_at(x, y))
     }
 
     /// Route pointer input by viewport, e.g. clicking M focuses M while the lower N remains open.
