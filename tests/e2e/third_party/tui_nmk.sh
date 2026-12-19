@@ -11,6 +11,7 @@ require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
 # Run only against the isolated tmux server. Example: capture-pane -> visible terminal cells.
@@ -748,19 +749,19 @@ begin
     puts "Interactive acceptance pane #{@pane} · #{@tmp}" if @external
   ensure
     unless @external
-      system('tmux','-L',@socket,'kill-server',out:File::NULL,err:File::NULL)
+      # gsdv, every Codex it started and their children exit before the folder goes.
+      E2eCleanup.stop_tmux(@socket)
       Process.kill('TERM',api) rescue nil
       Process.wait(api) rescue nil
       # The classic terminal can have started a private daemon before F8. Stop just
       # that fixture daemon before its subprocesses race the directory cleanup.
       system({'HOME'=>@tmp+'/home', 'CODEX_HOME'=>@tmp+'/codex'}, 'codex','app-server','daemon','stop',out:File::NULL,err:File::NULL)
-      Timeout.timeout(8) do
-        begin
-          FileUtils.remove_entry_secure(@tmp) if File.exist?(@tmp)
-        rescue Errno::ENOTEMPTY
-          sleep 0.1
-          retry
-        end
+      begin
+        E2eCleanup.remove_dir(@tmp)
+      rescue Errno::ENOTEMPTY
+        # A detached daemon child still finishing a write: remove again once it is done.
+        sleep 0.1
+        retry
       end
     end
   end
