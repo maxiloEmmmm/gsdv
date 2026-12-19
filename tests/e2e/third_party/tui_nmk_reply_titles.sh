@@ -19,7 +19,8 @@
 #    detail row just above it opens that N (and its questions in the right panel, which stays
 #    open from here on), and the M1 tab's "›]" opens M1.
 # 4. In a narrow terminal (80 columns, the question panel still open) the long lone title keeps
-#    its end after "…", and hovering it shows the whole name.
+#    its end after "…", and hovering it shows the whole name. That list is 22 columns: the tab
+#    header reads "Replies 8│Prog│Docs 2", every label whole (no "Progr").
 # 5. There M2's tab (intent "dark-mode-settings-page-redesign") has no room for its name: it is
 #    cut with "…", and hovering it shows "M2 · dark-mode-settings-page-redesign".
 # 6. The Progress tab's heading of that intent is cut with "…"; hovering it shows the name.
@@ -65,11 +66,15 @@ def git(dir, *args)
   fail("git #{args.join(' ')} in #{dir}: #{err}") unless status.success?
 end
 
-# Reply rows below the "Awaiting reply" heading: [row index, title] with the count and the
+# The reply area's tab header: full names, or the compact ones in a narrow list.
+# Example: "Awaiting reply 8 │ Progress │ Document changes 2", "Replies 8│Prog│Docs 2".
+HEADER = /\A(Awaiting reply|Replies \d)/
+
+# Reply rows below the reply tab header: [row index, title] with the count and the
 # column divider cut off. Example: [[30, "webapp / … / 读取设置"], …].
 def reply_rows(frame)
   lines = frame.lines
-  head = lines.index { |line| line.include?('Awaiting reply') }
+  head = lines.index { |line| line.match?(HEADER) }
   return [] unless head
   lines.each_index.select { |i| i > head }.filter_map do |i|
     left = lines[i].split('│', 2).first.to_s
@@ -283,6 +288,15 @@ begin
   until_true('hovering the cut title did not show its whole name') { screen.include?("接口 / #{long}") }
   puts "PASS narrow: with the question panel open the long title reads #{cut[1].inspect} and its tip " \
        'shows the whole name'
+  # There the list is 22 columns: the tabs take their compact names, each whole (never "Progr").
+  lines = screen.lines
+  at = lines.index { |l| l.match?(HEADER) } or fail('no reply header in the narrow terminal')
+  width = lines[at - 1][/\A─+/].to_s.length
+  head_cells = lines[at][0, width].rstrip
+  fail("the narrow list is #{width} columns, not 22") unless width == 22
+  fail("a tab label is cut in the 22-column header: #{head_cells.inspect}") unless
+    head_cells.match?(/\AReplies \d+│Prog│Docs( \d+)?\z/)
+  puts "PASS compact tabs: the 22-column header reads #{head_cells.inspect}"
   hover(79, 1)
   until_true('the narrow tip stayed') { !screen.include?("接口 / #{long}") }
 
@@ -302,7 +316,7 @@ begin
   puts "PASS tab: #{tab_cells.strip.inspect}, hovering #{m2[1].inspect} shows #{caption.inspect}"
 
   # 6. Progress: the intent heading is cut with "…" in the narrow column and its tip names it.
-  header = screen.lines.index { |l| left(l).include?('Awaiting reply') } or fail('no reply header')
+  header = screen.lines.index { |l| l.match?(HEADER) } or fail('no reply header')
   head_cells = screen.lines[header]
   click(head_cells[0, head_cells.index('│')].length + 3, header + 1)
   heading = until_true('no cut intent heading in Progress') do

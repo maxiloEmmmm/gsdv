@@ -480,8 +480,8 @@ begin
     rows=frame.lines[0...-1]
     divider=rows.first.index('│')
     # The reply area's header 「Awaiting reply │ Progress │ Document changes」 (「│」 alone and 「Docs」
-    # when narrow) holds separators of its own.
-    columns=rows.map { |row| row.include?('Awaiting reply') ? row.sub(/Awaiting reply( \d+)?( │ |│)Progress(( │ |│)(Document changes|Docs)( \d+)?)?/) { |m| m.tr('│', ' ') } : row }
+    # when narrow, 「Replies│Prog│Docs」 narrower still) holds separators of its own.
+    columns=rows.map { |row| row.match?(/\A(Awaiting reply|Replies)/) ? row.sub(/(Awaiting reply|Replies)( \d+)?( │ |│)(Progress|Prog)(( │ |│)(Document changes|Docs)( \d+)?)?/) { |m| m.tr('│', ' ') } : row }
     abort "worker grid reduces native terminal space\n#{frame}" unless divider &&
       columns.all? { |row| row.index('│') == divider } &&
       rows.none? { |row| (card = row.index(/K\d+ Verify/)) && card > divider }

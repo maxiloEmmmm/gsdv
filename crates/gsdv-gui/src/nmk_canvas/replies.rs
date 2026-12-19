@@ -46,37 +46,29 @@ pub(super) fn reply_area(
     let mut current: ReplyView = ui.data(|data| data.get_temp(id)).unwrap_or_default();
     let questions: usize = replies.iter().map(|tab| tab.count).sum();
     ui.horizontal(|ui| {
-        let mut title = gsdv_core::i18n::text(view.language, "Awaiting reply").to_owned();
-        if questions > 0 {
-            title.push_str(&format!(" {questions}"));
-        }
-        let unread = state.unread_doc_changes();
-        let docs = |name| {
-            let mut docs = gsdv_core::i18n::text(view.language, name).to_owned();
-            if unread > 0 {
-                docs.push_str(&format!(" {unread}"));
-            }
-            docs
-        };
-        let progress = gsdv_core::i18n::text(view.language, "Progress").to_owned();
-        // A narrow column keeps all three tabs inside it: the feed takes its short name.
+        // A narrow column keeps all three tabs whole inside it: the feed takes its short name,
+        // then every tab its compact one.
         let font = egui::TextStyle::Button.resolve(ui.style());
-        let full = docs("Document changes");
-        let pad = 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
-        let wide: f32 = [&title, &progress, &full]
-            .iter()
-            .map(|text| text_width(ui, text, &font) + pad)
-            .sum();
-        let docs = if wide <= ui.available_width() {
-            full
-        } else {
-            docs("Docs")
-        };
-        for (text, tab) in [
-            (title, ReplyView::Replies),
-            (progress, ReplyView::Progress),
-            (docs, ReplyView::Docs),
-        ] {
+        let pad = 2.0 * ui.spacing().button_padding.x;
+        let gap = ui.spacing().item_spacing.x;
+        let room = ui.available_width();
+        // Each tab is its text plus padding; item spacing parts neighbours.
+        let (_, labels) = gsdv_core::nmk_replies::header_tabs(
+            view.language,
+            questions,
+            state.unread_doc_changes(),
+            |_, labels| {
+                let gaps = gap * (labels.len() - 1) as f32;
+                labels
+                    .iter()
+                    .map(|text| text_width(ui, text, &font) + pad)
+                    .sum::<f32>()
+                    + gaps
+                    <= room
+            },
+        );
+        let tabs = [ReplyView::Replies, ReplyView::Progress, ReplyView::Docs];
+        for (text, tab) in labels.into_iter().zip(tabs) {
             if ui
                 .selectable_label(current == tab, egui::RichText::new(text).strong())
                 .clicked()
