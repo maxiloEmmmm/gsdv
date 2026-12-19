@@ -1,6 +1,29 @@
 #!/bin/sh
 # Drive the terminal NMK UI on a private tmux PTY. Example: tui_nmk.sh target/debug/gsdv /tmp/tui-screens.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them), one gsdv scene each, run
+# one after the other: native-ptys (the default scene), reply-panel (the scene the old
+# GSDV_TUI_E2E_SCENE=replies selects; that variable still works as an alias).
 set -eu
+. "$(dirname "$0")/../fixtures/e2e_cases.sh"
+if [ -z "${E2E_ONLY:-}" ] && [ "${GSDV_TUI_E2E_SCENE:-}" = replies ]; then
+  E2E_ONLY=reply-panel
+fi
+e2e_cases \
+  native-ptys 'graph and node menus, Codex and Claude native PTYs in the canvas, slash menus, right-click, local replies, draft restore, provider settings' \
+  reply-panel 'lower-left question list (only the N questions), full-height native terminal, typed-text restore, manager restoration'
+# The parent runs each selected scene in its own process (each scene ends with exit).
+if [ -z "${TUI_NMK_SCENE:-}" ]; then
+  failed=
+  for case in native-ptys reply-panel; do
+    e2e_case "$case" || continue
+    echo "== $case"
+    TUI_NMK_SCENE=$case sh "$0" "$@" || failed="$failed $case"
+  done
+  [ -z "$failed" ] || { echo "FAIL tui_nmk:$failed"; exit 1; }
+  exit 0
+fi
+[ "$TUI_NMK_SCENE" = reply-panel ] && GSDV_TUI_E2E_SCENE=replies || GSDV_TUI_E2E_SCENE=
+export GSDV_TUI_E2E_SCENE
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
 require 'tmpdir'
