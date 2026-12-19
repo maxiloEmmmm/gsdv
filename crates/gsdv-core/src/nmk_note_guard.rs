@@ -1,9 +1,9 @@
 //! Which cases may not be delivered with `--note` (verification v2). A note is only K's word; a
-//! case about a test machine has a deterministic check (`--on`: gsdv probes the machine for the
-//! change), so a note may not stand in for it. One rule, decided here: `--note` is refused for a
-//! case that a delivery of this change already verified `--on` a machine, and for a case whose
-//! text names a test machine of the `## 测试环境` lines holding for its step (its own and those
-//! above it, a narrower key winning) or one gsdv knows (`env`).
+//! case about a test machine needs evidence taken there (`--on`), so a note may not stand in
+//! for it. One rule, decided here: `--note` is refused for a case that a delivery of this
+//! change already verified `--on` a machine, and for a case whose text names a test machine of
+//! the `## 测试环境` lines holding for its step (its own and those above it, a narrower key
+//! winning).
 //! The runtime gathers the names and the history; nobody's judgment is involved.
 use std::collections::BTreeSet;
 
@@ -47,12 +47,11 @@ fn leading_name(text: &str) -> Option<&str> {
     (starts && ends && name.len() >= 2 && introduced && !rest.starts_with("://")).then_some(name)
 }
 
-/// The machines a step's `## 测试环境` lines name, plus the machines gsdv knows: a line naming a
-/// machine starts with it ("lab1：…") or keys a machine word ("测试机：lab-b").
-/// Example: (["- lab1（http://…）：主测试机", "测试机：lab-b", "测试账号：test_dl"], ["lab9"]) ->
-/// {"lab1", "lab-b", "lab9"}.
-pub fn machines(env_lines: &[&str], known: impl IntoIterator<Item = String>) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = known.into_iter().collect();
+/// The machines a step's `## 测试环境` lines name: a line naming a machine starts with it
+/// ("lab1：…") or keys a machine word ("测试机：lab-b").
+/// Example: ["- lab1（http://…）：主测试机", "测试机：lab-b", "测试账号：test_dl"] -> {"lab1", "lab-b"}.
+pub fn machines(env_lines: &[&str]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
     for line in env_lines {
         if let Some(name) = leading_name(line) {
             names.insert(name.to_owned());

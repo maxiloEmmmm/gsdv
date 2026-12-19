@@ -1,13 +1,13 @@
 #!/bin/sh
-# NMK 验证 v2 的门槛与 case：K 交付时给 step 的每条 case 写一种验证方式（--cmd 由 gsdv 跑、--on 绑测试机构建、
+# NMK 验证 v2 的门槛与 case：K 交付时给 step 的每条 case 写一种验证方式（--cmd 由 gsdv 跑、--on 与
 # --note 交 M 读 diff）。每一点打印 OBSERVED，并与 FIXED 表比较。旧的主题（`--case NAME=passed|failed` 报结论、
 # Makefile Suite 判其余 case、`实测` 前缀、自测 run、Catalog 的 case 状态）已随 v2 删除，对应的点一起删掉；
-# --on 绑测试机构建（不含改动被拒、K 自己部署后通过）、只改测试/--note 交 M、--cmd 失败回 K 的基本路径见 nmk_env_verify.sh。
+# --on 交 M 读证据、只改测试/--note 交 M、--cmd 失败回 K 的基本路径见 nmk_env_verify.sh。
 #
 # 现场：多仓库工作区，没有 Makefile。仓库 webapp（规格分支 release/1.0.0）：step「打开页面」（c1，k1，case
 # op01/du02/rf03）、联调 step「联调验证」（c5，k5，lk01/lk02）与「联调回归」（c6，k6，lk03），联调 K 不改代码。
 # 仓库 service（main）：「回归」（c2，k2，bk01/ui01）、没有验证段的「接口说明」（c3，k3，提交被拒后补上 dc01）、
-# 「排序修复」（c4，k4，so01）。测试机 lab1 是一个目录：k3 把构建的提交写进 lab1/api.rev，探测命令是 cat 它。
+# 「排序修复」（c4，k4，so01）。测试机 lab1 只是 --on 写的机器名。
 #
 # 论证（每点打印 OBSERVED 与 PASS）：
 # 1. case 的写法：--case 认 case ID、STEP/ID 与完整标题；未知名字、同一条 case 写两次、漏写 case、没有 --case 的
@@ -24,7 +24,7 @@
 #    m1 accept 后只勾选；c6 用 --cmd true -> 跑过后自动验收，合入只在规格分支上勾选 step（land landed，[x]）。
 # 7. 合入只重跑 --cmd case，且只在目标分支在它们可能读的路径上动过时：c4 的 --cmd 在 c2 合入前跑在旧 main 上，
 #    c2 合入后 c4 合入时 journal 有 purpose land 的 verify 行（树与门槛时不同）；c2 在它测过的树上合入、没有 land
-#    行；只用 --on 交付的 c3 在 main 动过之后合入，从来没有 verify 行。
+#    行；只用 --on 交付的 c3 交 M 读证据，m1 accept 后在 main 动过之后合入，从来没有 verify 行。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_RC_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_reported_cases.sh [gsdv 二进制]
 set -eu
@@ -58,7 +58,8 @@ FIXED = {
        cmd_verify: 'running', cmd_verdict: 'passed', cmd_merge: 'empty', cmd_auto_accept: true,
        cmd_land: 'landed', cmd_ticked: true, cmd_land_run: false},
   p7: {land_run: true, land_verdict: 'passed', tree_moved: true, landed: true, landed_after_c2: true,
-       c2_land_run: false, on_recorded: 'queued', on_auto_accept: true, on_landed_after_c2: true, on_verify_rows: 0},
+       c2_land_run: false, on_recorded: 'queued', on_review: true, on_auto_accept: false, on_m_accepted: true,
+       on_landed_after_c2: true, on_verify_rows: 0},
 }.freeze
 
 # 打印屏幕并结束（NMK_RC_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
@@ -348,10 +349,8 @@ begin
   @store = File.join(root, 'store', 'store.json')
   @home = File.join(root, 'home')
   @binary = File.join(root, 'gsdv')
-  lab = File.join(root, 'lab1')
-  rev_file = File.join(lab, 'api.rev')
   bin = File.join(root, 'bin')
-  FileUtils.mkdir_p([@workspace, @log, File.dirname(@store), @home, bin, lab], mode: 0o700)
+  FileUtils.mkdir_p([@workspace, @log, File.dirname(@store), @home, bin], mode: 0o700)
   abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
@@ -547,15 +546,18 @@ begin
         ["first result: #{first.to_json}", "journal: #{failed.to_json}", "k2 digest: #{told.lines.first(2).join.strip}",
          "again: #{again.to_json}", "journal: #{passed.to_json}"])
 
-  # 7（--on）：lab1 上跑着 k3 自己部署的构建，k3 登记一次 api 的探测命令，只用 --on 交付；这时 main 已经因 c2 动过。
-  c3_head = commit_in('k3', 'c3', 'src/api.rs' => "pub fn describe() {}\n")
-  File.write(rev_file, "#{c3_head}\n")
-  set = cli(k['k3'], 'env', 'set', 'lab1', 'api', '--probe', "cat #{rev_file}")
+  # 7（--on）：k3 在 lab1 上验过，只用 --on 交付；这时 main 已经因 c2 动过。gsdv 不看机器，交 M 读证据。
+  commit_in('k3', 'c3', 'src/api.rs' => "pub fn describe() {}\n")
   shot = File.join(root, 'dc01.png')
   File.write(shot, "screenshot\n")
+  c3_manager = registry.dig('changes', 'c3', 'manager')
+  m_before = digests(c3_manager).size
   on_reply = cli(k['k3'], *result_args('c3', [['dc01', '--on', 'lab1', '--evidence', shot]]))
-  on_accepted, on_landed = auto_landed('c3')
+  on_review = received(c3_manager, '[看 diff] c3 第 1 轮', from: m_before)
+  on_m_accept = cli(identity(c3_manager), 'accept', 'c3', '1')
+  on_landed = (Timeout.timeout(60) { sleep 0.2 until registry.dig('changes', 'c3', 'landed_at'); true } rescue false)
   fail('c3 did not land') unless on_landed
+  on_accepted = journal.any? { |r| r['ev'] == 'auto_accept' && r['change'] == 'c3' }
 
   # 7（--cmd）：c2 已合入，放开 c4：门槛在旧 main 上通过，合入时 main 动过 -> land 重跑。
   File.delete(@hold)
@@ -566,11 +568,12 @@ begin
   judge(:p7, {land_run: !land.nil?, land_verdict: land&.fetch('verdict'),
               tree_moved: !land.nil? && land['tree'] != gate['tree'], landed: c4_landed,
               landed_after_c2: landed_at.('c4') > landed_at.('c2'), c2_land_run: !verify_rows('c2', 'land').empty?,
-              on_recorded: on_reply['recorded'], on_auto_accept: on_accepted,
+              on_recorded: on_reply['recorded'], on_review: on_review.include?('有 --on 的 case：dc01（lab1，证据'),
+              on_auto_accept: on_accepted, on_m_accepted: on_m_accept['accepted'] == true,
               on_landed_after_c2: landed_at.('c3') > landed_at.('c2'), on_verify_rows: verify_rows('c3').size},
         ["c4 gate: #{gate.to_json}", "c4 land rows: #{verify_rows('c4', 'land').to_json}",
          "c2 verify rows: #{verify_rows('c2').map { |r| r.slice('purpose', 'state', 'verdict') }.to_json}",
-         "c3 env set: #{set.to_json}", "c3 result: #{on_reply.to_json}",
+         "c3 result: #{on_reply.to_json}", "c3 review: #{on_review.lines.grep(/看 diff/).first.to_s.strip[0, 160]}",
          "landed_at c2 #{landed_at.('c2')} c3 #{landed_at.('c3')} c4 #{landed_at.('c4')}"])
 
   # 4（后半）：自动验收之后再发。
