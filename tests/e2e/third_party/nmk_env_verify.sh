@@ -156,7 +156,7 @@ def agent_ending(suffix)
   end
 end
 
-# The workspace journal. Example: journal.select { |row| row['ev'] == 'env' }.
+# The workspace journal. Example: journal.select { |row| row['ev'] == 'verify' }.
 def journal
   path = File.join(@nmk_dir, 'events.jsonl')
   File.file?(path) ? File.readlines(path).map { |line| JSON.parse(line) } : []
@@ -175,7 +175,7 @@ def received(id, text, seconds = 30, from: 0)
   end
 end
 
-# Run `gsdv nmk` as an agent: [ok, parsed stdout or stderr]. Example: nmk(k1, 'env').
+# Run `gsdv nmk` as an agent: [ok, parsed stdout or stderr]. Example: nmk(k1, 'show').
 def nmk(scope, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
   out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkWhy.args(args))
