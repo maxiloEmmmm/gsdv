@@ -115,7 +115,7 @@ N 启动（或恢复会话）后，第一个空闲点收到一条 digest，列�
 
 **准备启动**：N 进程的打开（`opened`，只管调度）：用户点它、`>_`、菜单 Start / Restart、它的设置引起的重启，它立即启动、不占准备名额，之后的 digest 不带准备说明；它随进程结束（或 gsdv 重启）失效。打开与否不影响任何命令的效果。gsdv 不存排队：每当节点启停、退出、未连上、轮次结束、信箱事项到达、暂停恢复、需求树加载时，按当前事实重算——
 
-- 候选：没有进程（自己退出的、启动失败的都保留失败状态、只提示一次，等用户再打开）、没被用户停掉、没被熔断、信箱里有事项且其中有它还没读过的（新闻本身不启动它，等它下次启动时读）。
+- 候选：没有进程（自己退出的、启动失败的都保留失败状态、只提示一次，等用户再打开）、没被用户停掉、没被熔断，且有 M 的 `tell` 在等它、或信箱里有事项且其中有它还没读过的（新闻本身不启动它，等它下次启动时读）。
 - 准备中：用户没打开、进程在跑、没卡在连接前（`未就绪`）、第一个 digest 轮次还没结束且有要读的。准备中的最多 3 个；候选按需求树顺序启动补满（journal `prepare` `started`）。
 
 所以 gsdv 重启、暂停恢复后无需恢复什么，重算即可；用户打开 N 从不受名额限制（journal `prepare` `opened`，`read` 表示它已做过准备）。准备过的 N 继续运行。
@@ -143,7 +143,7 @@ gsdv 启动、用户还没打开的 N，每条 digest 都以 `[NMK prepare]` 开
 | 变更换 K（持有分支的 K 被熔断或停止后再派、被依赖的变更挪走） | 分支交给新 K；原 K 只在这个变更是它当前活动的工作时才停下，并转到它队列里的下一个 |
 | 派给已有活动变更的 K（amend、退回给持有分支的 K） | 排进该 K 的队列（按优先级）；上一个交付后再送达，worktree 切到新变更 |
 | K 空闲超过 `GSDV_NMK_PARK_AFTER_SECS`（默认 1200） | 停放：结束它启动的全部进程，删除 worktree 和 `TMPDIR` |
-| 重启、每次恢复工作区、保存角色设置 | provider 队列中的 gsdv 信封全部删除（保留用户输入）；M 收到一条恢复摘要（只列未验收的变更，下一条 digest 的台账增量从摘要算起），并写明 gsdv 接续哪些 K、哪些不接续及原因（被熔断、被用户停止、等前置变更）；接续的 K 先拿到私有 worktree（受上限约束），再启动并各收到一条恢复摘要。M 每次重启都会按同一判定接续 K，所以摘要与实际一致 |
+| 重启、每次恢复工作区、保存角色设置 | provider 队列中的 gsdv 信封全部删除（保留用户输入）；M 收到一条恢复摘要（只列未验收的变更，下一条 digest 的台账增量从摘要算起），并写明 gsdv 接续哪些 K、哪些不接续及原因（被熔断、被用户停止、等前置变更），最后列出它意图线上每个 agent（意图的 N、它的 K）的最后一条命令与结果（「N n-i-dl 最后：21:28 branch branch=feat/x node=aria2 → 失败：…」「k1 最后：21:27 result change_id=c2 … → ok」；台账 `last_commands`，由记 journal `cmd` 的同一处写入，读命令不算），谁停在失败或半路由 M 判断并 `tell` 它；接续的 K 先拿到私有 worktree（受上限约束），再启动并各收到一条恢复摘要。M 每次重启都会按同一判定接续 K，所以摘要与实际一致 |
 
 M 保留：写派工文本、需要并行时请 N 拆 step、跨 K 接口裁决、回答 `ask`、判断哪些问题送 N、读「[看 diff]」交付的 diff 并 `accept` / `return`、处理验证之外的结果。
 
@@ -255,7 +255,7 @@ K 的 `result`、`ask`、`depend` 作用于 gsdv 交给它的派工（`workers[k
 | 旧命令 | 新命令 | 说明 |
 |---|---|---|
 | `list` | `show [CHANGE]` | 只返回调用者自己的切片；每轮 ≤3 次 |
-| `send TARGET TEXT` | `tell K TEXT [--change C]` | 只允许 M→自己的 K、K→同一 M 的 K；抄送台账不唤醒 M。`--change` 只是上下文（可以是发送者自己的变更），不过滤收件人：这个变更已合入、取消或换了 plan，note 照样送达。K→M、N↔M 自由消息取消 |
+| `send TARGET TEXT` | `tell K TEXT [--change C]` | 只允许 M→自己的 K 或自己意图线的 N（`n-i-<意图>`，没在跑时 gsdv 为它准备启动）、K→同一 M 的 K；抄送台账不唤醒 M。`--change` 只是上下文（可以是发送者自己的变更），不过滤收件人：这个变更已合入、取消或换了 plan，note 照样送达。K→M、N↔M 自由消息取消 |
 | `submit KIND TEXT` | `submit development STEP TEXT` · `submit smoke\|research NODE TEXT` | 节点写 6 位 step ID 或 `仓库名#…`；变更属于节点的 N；development 只为 step；smoke/research 自动派工 |
 | `notify`、`request`、`handoff`、`start-steps` | — | 删除（一个意图一个 N：没有要交接、请求、通知的别的 N）；CLI 报错说明改用 `spec edit` / `submit` |
 | `create-k`、`rename-k`、`park-k` | `dispatch CHANGE TEXT --plan P` | gsdv 选 K、新建、恢复；停放自动 |
