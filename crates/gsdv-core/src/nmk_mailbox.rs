@@ -86,6 +86,16 @@ impl MailEntry {
         }
     }
 
+    /// A `tell` note: the change it names is context, not a filter, so it is hashed per change
+    /// and plan like [`Self::new`] but never retired with them and always reaches its K.
+    /// Example: (Some(("c6", 0)), "note from k6 about c6 …") -> scope None, c6 landed or not.
+    pub fn note(context: Option<(&str, u64)>, text: String) -> Self {
+        Self {
+            scope: None,
+            ..Self::new(context, text)
+        }
+    }
+
     /// A note for the agent's next digest that does not wake it, e.g. dirty paths after an N turn.
     pub fn mention(text: String) -> Self {
         Self {
