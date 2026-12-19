@@ -13,7 +13,8 @@
 #            n-i-flow and their step as node, d1 is n-i-flow's question to the user, d2 (an N↔N
 #            request) is withdrawn, one `n_rehome` row per move (`by` upgrade); the user's list
 #            shows d1 under 「N · flow」, and the workspace row lists the tab 「N · flow」.
-# 1 started  m1 escalates c1: the question goes to n-i-flow and gsdv starts it (never opened).
+# 1 started  m1 escalates c1: the question goes to n-i-flow, which gsdv started to work its inbox
+#            (d1 and the notes it took over; never opened).
 #            Its digest starts with `[NMK prepare]`; in its turn `spec edit --why` commits at
 #            once (journal `spec` row with the why, a `doc_changes` row naming n-i-flow), `amend`
 #            adds the amendment and `answer` answers the question (m1 reads it).
@@ -297,7 +298,7 @@ begin
          "n_rehome rows: #{moves.map { |row| row.slice('what', 'id', 'from', 'to', 'by', 'withdrawn') }.to_json[0, 600]}",
          "workspace row: #{list.lines.find { |line| line.include?('◆') }.to_s.strip}"])
 
-  # 1 started: m1's question makes gsdv start n-i-flow; nobody opens it.
+  # 1 started: gsdv started n-i-flow for what it took over (nobody opens it); m1's question reaches it.
   from = journal.size
   question = cli(m1, 'escalate', 'c1', 'Alpha 的超时取多少？').fetch('decision_id')
   digest = received(flow, question)
@@ -310,14 +311,14 @@ begin
   told = received('m1', "answer #{question}")
   judge('1 started: the intent\'s N gsdv started (never opened) acts at once',
         registry.dig('decisions', question, 'source_n') == flow &&
-          started(from).include?(flow) && !prepares(from, flow).any? { |r| r['state'] == 'opened' } &&
+          started(0).include?(flow) && !prepares(0, flow).any? { |r| r['state'] == 'opened' } &&
           digest.start_with?('[NMK prepare]') && !digest.match?(/待发出|输入 done|type done|`done`/) &&
           kind_of(reply) == 'commit' && on_main.include?('Alpha 的行为：超时 30 秒。') &&
           spec && spec['why'] == why && feed && feed['n'] == flow && feed['why'] == why && feed['label'] == 'Alpha' &&
           !feed['read'] && registry.dig('changes', 'c1', 'amendments').to_a.any? { |a| a.include?('Alpha 超时定 30 秒') } &&
           registry.dig('decisions', question, 'answer') == '30 秒' && told,
         ["question to: #{registry.dig('decisions', question, 'source_n')}",
-         "prepare rows: #{prepares(from, flow).map { |r| r['state'] }}",
+         "prepare rows: #{prepares(0, flow).map { |r| r['state'] }}",
          "digest head: #{digest.lines.first.to_s.strip[0, 110]}",
          "spec edit: #{kind_of(reply)} #{reply.slice('commit', 'node').to_json}; journal spec why: #{spec&.dig('why').inspect}",
          "doc_changes row: #{feed&.slice('id', 'n', 'label', 'why', 'read').to_json}",
@@ -354,7 +355,11 @@ begin
     in_turn(flow, [*edit_args('cccccc', 'Charlie 的行为。', 'Charlie 的行为：导出 CSV。'), '--why', '用户：导出只给 CSV']),
     in_turn(flow, [*edit_args('dddddd', 'Delta 的行为。', 'Delta 的行为：导出 CSV。'), '--why', '用户：导出只给 CSV'])
   ]
-  rows = registry['doc_changes'].to_a.drop(feed_before)
+  # The store is saved a moment after the drain recorded the third row.
+  rows = until_true('three feed rows') do
+    found = registry['doc_changes'].to_a.drop(feed_before)
+    found if found.size >= 3
+  end
   later = journal.drop(from)
   ops = later.select { |row| row['ev'] == 'cmd' }.map { |row| row.dig('command', 'op') }
   n_mail = later.select { |row| row['ev'] == 'mail' && row['agent'].to_s.start_with?('n-') && row['agent'] != flow }
