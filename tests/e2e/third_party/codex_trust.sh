@@ -10,6 +10,8 @@
 # 3. 只信任主仓库根（不含 cwd）同样跳过：与「Trust and continue」写入的键一致。
 # 4. `projects."<路径>".trust_level` 的点号写法对路径无效（仍弹对话框）。
 # 5. 覆盖不往 CODEX_HOME 的 config.toml 写信任条目（这里是临时 CODEX_HOME，只复制 auth.json 以免出现登录页）。
+# 用例（E2E_ONLY=<用例>[,…] 只跑这些，E2E_ONLY=list 列出；每个是一次独立的 codex 启动）：untrusted-prompt（1）、
+# cwd-override（2）、root-override（3）、dotted-key（4）；跑过任一覆盖用例都核对第 5 点。
 # 示例：sh tests/e2e/third_party/codex_trust.sh -> ok: codex trust override
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -20,6 +22,14 @@ require 'fileutils'
 require 'open3'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'untrusted-prompt' => "1: a linked worktree of a never-trusted repository stops at Codex's Trust this folder prompt, naming the main repository root",
+  'cwd-override' => '2: one-shot -c projects={"<cwd>"={trust_level="trusted"}} inline table skips the prompt (path with dots); no trust entry written',
+  'root-override' => '3: trusting only the main repository root also skips the prompt; no trust entry written',
+  'dotted-key' => '4: the dotted key form projects."<path>".trust_level does not work for paths; no trust entry written',
+})
 
 # 打印原因并退出。示例：fail('x') -> stderr "FAIL: x"。
 def fail(message)
@@ -78,28 +88,39 @@ begin
   canon_repo = File.realpath(repo)
   ready = ['for agents']
 
-  screen = run_codex(home, tree, [], ['Trust this folder', 'Do you trust'] + ready)
-  fail("untrusted worktree did not ask for trust:\n#{screen}") unless screen.include?('Trust')
-  fail("trust prompt does not name the main repository root:\n#{screen}") unless screen.include?('orbit-config')
-  puts 'ok: untrusted linked worktree stops at the trust prompt, applying to the main repository root'
+  if E2eCases.run?('untrusted-prompt')
+    screen = run_codex(home, tree, [], ['Trust this folder', 'Do you trust'] + ready)
+    fail("untrusted worktree did not ask for trust:\n#{screen}") unless screen.include?('Trust')
+    fail("trust prompt does not name the main repository root:\n#{screen}") unless screen.include?('orbit-config')
+    puts 'ok: untrusted linked worktree stops at the trust prompt, applying to the main repository root'
+  end
 
-  screen = run_codex(home, tree, ['-c', trusted([canon_tree, tree].uniq)], ['Trust this folder'] + ready)
-  fail("cwd override still asked for trust:\n#{screen}") if screen.include?('Trust this folder')
-  fail("cwd override did not reach the composer:\n#{screen}") unless ready.any? { |w| screen.include?(w) }
-  puts 'ok: one-shot -c projects={"<cwd>"=…} skips the prompt (path with dots, inline table)'
+  if E2eCases.run?('cwd-override')
+    screen = run_codex(home, tree, ['-c', trusted([canon_tree, tree].uniq)], ['Trust this folder'] + ready)
+    fail("cwd override still asked for trust:\n#{screen}") if screen.include?('Trust this folder')
+    fail("cwd override did not reach the composer:\n#{screen}") unless ready.any? { |w| screen.include?(w) }
+    puts 'ok: one-shot -c projects={"<cwd>"=…} skips the prompt (path with dots, inline table)'
+  end
 
-  screen = run_codex(home, tree, ['-c', trusted([canon_repo])], ['Trust this folder'] + ready)
-  fail("repository-root override still asked for trust:\n#{screen}") if screen.include?('Trust this folder')
-  fail("repository-root override did not reach the composer:\n#{screen}") unless ready.any? { |w| screen.include?(w) }
-  puts 'ok: trusting only the main repository root also skips the prompt'
+  if E2eCases.run?('root-override')
+    screen = run_codex(home, tree, ['-c', trusted([canon_repo])], ['Trust this folder'] + ready)
+    fail("repository-root override still asked for trust:\n#{screen}") if screen.include?('Trust this folder')
+    fail("repository-root override did not reach the composer:\n#{screen}") unless ready.any? { |w| screen.include?(w) }
+    puts 'ok: trusting only the main repository root also skips the prompt'
+  end
 
-  dotted = "projects.\"#{canon_tree}\".trust_level=\"trusted\""
-  screen = run_codex(home, tree, ['-c', dotted], ['Trust this folder'] + ready)
-  fail("dotted key unexpectedly worked:\n#{screen}") unless screen.include?('Trust this folder')
-  puts 'ok: the dotted key form does not work for paths (split on every dot, quotes kept)'
+  if E2eCases.run?('dotted-key')
+    dotted = "projects.\"#{canon_tree}\".trust_level=\"trusted\""
+    screen = run_codex(home, tree, ['-c', dotted], ['Trust this folder'] + ready)
+    fail("dotted key unexpectedly worked:\n#{screen}") unless screen.include?('Trust this folder')
+    puts 'ok: the dotted key form does not work for paths (split on every dot, quotes kept)'
+  end
 
-  config = File.read(File.join(home, 'config.toml'))
-  fail("override wrote a trust entry:\n#{config}") if config.include?('trust_level') || config.include?('[projects')
+  # Whenever an override ran: none of them wrote a trust entry into CODEX_HOME (point 5).
+  if E2eCases.any?('cwd-override', 'root-override', 'dotted-key')
+    config = File.read(File.join(home, 'config.toml'))
+    fail("override wrote a trust entry:\n#{config}") if config.include?('trust_level') || config.include?('[projects')
+  end
   puts 'ok: codex trust override'
 ensure
   FileUtils.rm_rf(tmp)
