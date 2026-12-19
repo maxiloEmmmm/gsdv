@@ -36,6 +36,8 @@
 # r18 c10 的 --user 被 --wait c2 替换后，那条转给用户的问题被收掉，不残留在用户列表里。
 # 台账只存给阻塞项的全部目标（waits_for 不缩短）；还剩哪些按台账算（脚本里的 left 同样算）。
 # 验证 v2：交付按 case 声明验证方式（这里每条 case 都是 `--cmd "test -f <K 提交的文件>"`），仓库里不再有 Makefile Suite。
+# 用例（E2E_ONLY=<用例>[,…] 只跑这些，E2E_ONLY=list 列出）：wait-flow（r1–r12、r14–r18：同一现场里交错推进的
+# 一个序列）、old-store-format（r13，只要一个不可读的 store，不搭仓库现场）。
 # NMK_BW_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_block_wait.sh [gsdv 二进制]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -50,6 +52,12 @@ require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'wait-flow' => 'r1-r12, r14-r18: block --wait/--user, depend, decisions, re-block, restart persistence, prepare start, auto-accept, relayed user question closed',
+  'old-store-format' => 'r13: a store with the old single-object waits_for opens with the unreadable-store banner and is not overwritten',
+})
 require 'digest'
 
 # 每一行的期望。键是该行观察到的事实。示例：EXPECT[:r1][:stored] -> [{'change'=>'c1'}, {'change'=>'c2'}]。
@@ -427,312 +435,318 @@ begin
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',
          'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=3', 'GSDV_NMK_EVICT_IDLE_SECS=1']
   @command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
-  launch
+  if E2eCases.run?('wait-flow')
+    launch
 
-  # 意图的 N 在用户开启的轮次里逐个提交开发（顺序决定 ID）；step 行的 Start agent 启动的就是它。
-  start_n('组件甲')
-  intent_n = agent_ending('e2e').fetch('GSDV_AGENT_ID')
-  sources = %w[alph01 beta01 entr01 pack01].to_h { |id| [id, intent_n] }
-  [%w[alph01 组件甲], %w[beta01 组件乙], %w[entr01 入口]].each do |id, title|
-    submit_in_turn(id, title, "#{title}的实现")
+    # 意图的 N 在用户开启的轮次里逐个提交开发（顺序决定 ID）；step 行的 Start agent 启动的就是它。
+    start_n('组件甲')
+    intent_n = agent_ending('e2e').fetch('GSDV_AGENT_ID')
+    sources = %w[alph01 beta01 entr01 pack01].to_h { |id| [id, intent_n] }
+    [%w[alph01 组件甲], %w[beta01 组件乙], %w[entr01 入口]].each do |id, title|
+      submit_in_turn(id, title, "#{title}的实现")
+    end
+    pack_n = sources['pack01']
+    %w[手动出口 用户阻塞 混合等待 依赖累积 等撤回 两目标 重新阻塞].each { |text| submit_in_turn('pack01', '合包', text) }
+    until_true("changes #{registry['changes'].to_h.keys}") { registry['changes'].to_h.keys.sort_by { |c| c[1..].to_i } == (1..10).map { |i| "c#{i}" } }
+    entry_n = sources['entr01']
+    # 回复列表里意图的 N 的标题。
+    tab = 'N · e2e' 
+    puts 'PASS setup: c1 组件甲, c2 组件乙, c3 入口, c4..c10 合包 (手动出口, 用户阻塞, 混合等待, 依赖累积, 等撤回, 两目标, 重新阻塞)'
+
+    # 重启一次：之后没人打开的 N 都不在运行，「没有为它预备启动」才有意义。
+    restart
+    m1 = identity('m1')
+    workers = {}
+    %w[c1 c2 c3].each { |c| workers[c] = cli(m1, 'dispatch', c, "实现 #{c}", '--plan', '0').fetch('worker_id') }
+    workers.each { |change, worker| received(worker, "assignment #{change} plan 0") }
+    k = workers.transform_values { |id| identity(id) }
+    ke = workers['c3']
+
+    # r1. block c3 等 c1、c2（k 做完了外壳，还没交付）。
+    File.write(File.join(registry.dig('worktrees', ke, 'path'), 'shell.txt'), "entry shell, not delivered\n")
+    turn(ke)
+    rows = journal.size
+    reply = cli(m1, 'block', 'c3', '外壳已完成，合包要等两个组件', '--worker', ke, '--wait', 'c1', '--wait', 'c2')
+    block = until_true('c3 block missing') { work_block('c3', ke) }
+    sleep 2
+    card = until_true('the K card lacks 等 c1、c2', 15) { text = screen; text if text.include?('等 c1、c2') }
+    entry_rows = journal.drop(rows).select { |row| row['agent'] == entry_n && %w[prepare start].include?(row['ev']) }
+    judge(:r1, {stored: block['waits_for'], reply_waits_for: reply['waits_for'], in_reply_list: in_reply_list?(tab),
+                entry_n_prepared: !entry_rows.empty?, k_card: card.lines.any? { |line| line.include?('等 c1、c2') }},
+          ["reply: #{reply.to_json}", "ledger block: #{block.to_json}", "journal rows of #{entry_n} (prepare/start): #{entry_rows.to_json}",
+           "card line: #{card.lines.find { |line| line.include?('等 c1、c2') }.to_s.strip}"])
+
+    # r15. N 预备启动：重启后意图的 N 没被打开过、唯一的事项是 c3 上的等待项（r1：没有 prepare / start）；M 在 c3 上
+    # 自己的工作 `block --user` 时，gsdv 把它作为问题转给意图的 N（kind user），立即为它预备启动；N 答复后
+    # 这条阻塞自动放行。
+    rows = journal.size
+    blocked = cli(m1, 'block', 'c3', '请确认入口的配色', '--user')
+    q15 = blocked['waits_for'].to_a.first.to_h['decision']
+    prepared = until_true('entry N was not started to prepare for a --user question', 30) do
+      journal.drop(rows).find { |row| row['ev'] == 'prepare' && row['agent'] == entry_n && row['state'] == 'started' }
+    end
+    listed15 = until_true('the relayed question is not in the reply list', 15) { screen.include?('Question 请确认入口的配色') }
+    cli(identity(entry_n), 'answer', q15, '配色按设计稿')
+    until_true('c3 m1 hold not released by the answer') { work_block('c3', 'm1').nil? }
+    judge(:r15, {waiting_only_prepared: !entry_rows.empty?, user_block_prepared: !prepared.nil?,
+                 relayed_listed: listed15, released_by_answer: work_block('c3', 'm1').nil?,
+                 waiting_still_held: !work_block('c3', ke).nil?},
+          ["before (only the waiting hold): #{entry_rows.to_json}", "after the --user block: #{prepared.to_json}",
+           "block reply: #{blocked.to_json}"])
+
+    # 用户从合包行打开意图的 N：它用 ask-user 登记两个问用户的问题 d1、d2（立即生效）。
+    start_n('合包')
+    pack = identity(pack_n)
+    d1 = cli(pack, 'ask-user', '合包要不要带调试符号？', '--option', '带', '--option', '不带', '--recommend', '带').fetch('decision_id')
+    d2 = cli(pack, 'ask-user', '合包放哪个目录？').fetch('decision_id')
+    # c6、c7 各派一个 K（最多 3 个 worktree：被挡且空闲的 K 让出）。
+    workers['c6'] = cli(m1, 'dispatch', 'c6', '实现 c6', '--plan', '0').fetch('worker_id')
+    received(workers['c6'], 'assignment c6 plan 0')
+    turn(workers['c6'])
+    cli(m1, 'block', 'c6', '合包配置等组件乙与 d1', '--worker', workers['c6'], '--wait', 'c2', '--wait', d1)
+    sleep 1.5
+    workers['c7'] = cli(m1, 'dispatch', 'c7', '实现 c7', '--plan', '0').fetch('worker_id')
+    received(workers['c7'], 'assignment c7 plan 0')
+    kd = identity(workers['c7'])
+    depends = [%w[c1], %w[c2], %w[c1]].map { |(fix)| cli(kd, 'depend', fix) }
+    after_three = stored(-> { work_block('c7', workers['c7']).to_h['waits_for'] }) { |waits| waits == EXPECT[:r8][:after_three] }
+    # M 自己的阻塞（不带 --worker）。
+    cli(m1, 'block', 'c4', '手动出口演示', '--wait', 'c2')
+    cli(m1, 'block', 'c8', '等组件甲与目录结论', '--wait', 'c1', '--wait', d2)
+    c9 = cli(m1, 'block', 'c9', '原因里写 c10 和 d1 也不算目标', '--wait', 'c1', '--wait', 'c2')
+
+    # r6. 拒绝：都不存。
+    before = registry.dig('changes', 'c5', 'blocks').to_a
+    free = nmk(m1, 'block', 'c5', '等 c1 合入')
+    hint = nmk(m1, 'block', 'c5', '等组件', '--wait', workers['c1'])
+    both = nmk(m1, 'block', 'c5', '等组件', '--wait', 'c1', '--user')
+    after_rejects = registry.dig('changes', 'c5', 'blocks').to_a
+
+    # r7（前半）。c10 先等 c1，再换成 --user（转成问用户的问题），再换成等 c2。
+    cli(m1, 'block', 'c10', '先等组件甲', '--wait', 'c1')
+    user7 = cli(m1, 'block', 'c10', '请在测试机上装好证书', '--user')
+    q7 = user7['waits_for'].to_a.first.to_h['decision']
+    user_block = stored(-> { work_block('c10', 'm1').to_h }) { |b| b['waits_for'] == [{'decision' => q7}] }
+    user_listed = registry.dig('decisions', q7).to_h
+    cli(m1, 'block', 'c10', '最后只等组件乙', '--wait', 'c2')
+    back = stored(-> { work_block('c10', 'm1').to_h }) { |b| b['waits_for'] == EXPECT[:r7][:back_to_wait] }
+    # r18：c10 不再等 q7，q7 还挂在用户列表里吗（残留）。
+    q7_after = registry.dig('decisions', q7).to_h
+
+    # r16. 交付 c1：唯一的 case 用 --cmd 验证并通过，gsdv 自动验收（journal auto_accept）并合入；组件甲 N 不收到待验收，
+    # 只收到一行「[自动验收]」。
+    alpha_n = sources['alph01']
+    watched = [ke, workers['c6'], workers['c7'], 'm1', entry_n]
+    released_before = watched.to_h { |id| [id, digests(id).count { |d| d.include?('released the hold') }] }
+    rows = journal.size
+    deliver(k['c1'], 'c1', 'alpha.txt', case_of.('alph01'))
+    until_true('c1 did not land', 60) { registry.dig('changes', 'c1', 'landed_at') }
+    auto_accept = journal.drop(rows).find { |row| row['ev'] == 'auto_accept' && row['change'] == 'c1' }
+    reviews = registry.dig('changes', 'c1', 'reviews').to_a
+    alpha_news = until_true('組件甲 N was not told', 15) do
+      told = registry.dig('news', alpha_n).to_a + digests(alpha_n)
+      told if told.any? { |text| text.include?('[自动验收] c1') }
+    end
+    judge(:r16, {auto_accept: !auto_accept.nil?, landed: !registry.dig('changes', 'c1', 'landed_at').nil?,
+                 no_review_for_n: reviews.none? { |review| review['status'] == 'pending' },
+                 n_told: !alpha_news.nil?},
+          ["auto_accept row: #{auto_accept.to_json}", "c1 reviews: #{reviews.to_json}",
+           "news / digest: #{alpha_news.grep(/自动验收/).first.to_s[0, 200]}"])
+
+    # r2 / r5（前半）/ r8（前半）/ r9（前半）：c1 合入之后。
+    sleep 3
+    c3_now = work_block('c3', ke)
+    overview = until_true('overview lacks the 还剩 label') do
+      o, _, s = Open3.capture3(m1.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'), @binary, 'nmk', 'overview', '--markdown')
+      o if s.success? && o.include?('等 c1、c2 合入（还剩 c2）')
+    end
+    release_mail = watched.sum { |id| digests(id).count { |d| d.include?('released the hold') } - released_before[id] }
+    wait_done = journal.drop(rows).select { |row| row['ev'] == 'wait_done' }
+    judge(:r2, {stored: c3_now['waits_for'], left: left(c3_now), label_left: overview.include?('等 c1、c2 合入（还剩 c2）：外壳已完成'),
+                release_mail: release_mail, wait_done: wait_done.any? { |row| row['change'] == 'c3' },
+                in_reply_list: screen.include?('外壳已完成')},
+          ["c3 block: #{c3_now.to_json}", "overview row: #{overview.lines.grep(/还剩/).first.to_s.strip}",
+           "wait_done rows: #{wait_done.to_json}", "auto_continue since c1 landed: #{journal.drop(rows).count { |r| r['ev'] == 'auto_continue' }}"])
+
+    # r12. c1 合入后，M 把 c5 派给空出来的 K，再挡住它（只有用户能做的事）：一条 kind user 的问题转给合包 N，K 等它；合包 N 答复后 K 放行。
+    # c1 已合入，它的 K 空出来接 c5。
+    workers['c5'] = cli(m1, 'dispatch', 'c5', '实现 c5', '--plan', '0').fetch('worker_id')
+    received(workers['c5'], 'assignment c5 plan 0')
+    turn(workers['c5'])
+    count_before = reply_count(tab).to_i
+    blocked12 = cli(m1, 'block', 'c5', '请把测试设备接到构建机', '--worker', workers['c5'], '--user')
+    q12 = blocked12['waits_for'].to_a.first.to_h['decision'].to_s
+    question = until_true("#{q12} not in the ledger") { registry.dig('decisions', q12) }
+    # The row names 合包 N's oldest question; this one adds to its count.
+    listed12 = until_true('c5 question did not add to the N\'s reply count', 15) { reply_count(tab) == count_before + 1 }
+
+    # r11. 用户列表只有问用户的问题：合包 N 的 inbox 是 d1、d2、q12（以及 r7 若残留的 q7），c4 这类等待项不在；
+    # 屏幕上没有 [Continue]；回复标签上的计数等于合包 N 待答的 kind user 问题数。
+    sleep 1
+    pane = screen
+    inbox = cli(pack, 'show').fetch('inbox')
+    pending_user = registry.fetch('decisions').count do |_, d|
+      d['kind'] == 'user' && d['source_n'] == pack_n && d['answer'].nil? && d['withdrawal_reason'].nil?
+    end
+    judge(:r11, {no_continue: !pane.include?('[Continue]'), waiting_hold_listed: pane.include?('c4 m1'),
+                 inbox_has: [d1, d2, q12].all? { |id| inbox.any? { |item| item['id'] == id } },
+                 waiting_in_inbox: inbox.any? { |item| item['change'] == 'c4' },
+                 count_matches_reply_tab: reply_count(tab) == pending_user},
+          ['reply area:', *pane.lines.grep(/N · e2e|Question|Awaiting/).map { |line| "| #{line.rstrip}" },
+           "show inbox: #{inbox.to_json}", "reply tab count: #{reply_count(tab)} / pending user questions: #{pending_user}",
+           "c4 still held: #{work_block('c4', 'm1').to_json}"])
+
+    cli(pack, 'answer', q12, '设备已接好')
+    until_true('c5 K hold not released by the answer') { work_block('c5', workers['c5']).nil? }
+    k5_note = received(workers['c5'], 'gsdv released the hold on c5')
+    auto12 = journal.any? { |row| row['ev'] == 'auto_continue' && row['change'] == 'c5' }
+    judge(:r12, {user_kind: question['kind'] == 'user', addressed_to_pack: question['source_n'] == pack_n,
+                 relayed_by_m1: question['manager'] == 'm1' && question['change_id'] == 'c5',
+                 hold_waits_for_it: blocked12['waits_for'] == [{'decision' => q12}], listed: listed12,
+                 released: work_block('c5', workers['c5']).nil?, auto_continue: auto12,
+                 k_note_answer: k5_note.include?("#{q12} 已答复") && k5_note.include?('设备已接好')},
+          ["block reply: #{blocked12.to_json}", "ledger question: #{question.to_json}",
+           "#{workers['c5']} note: #{k5_note.gsub("\n", ' ⏎ ')[0, 300]}"])
+    # c5 到此为止：合包 N 取消它，k1 的 worktree 名额让给后面被放行的 K（上限 3）。
+    cli(pack, 'cancel', 'c5', '设备测试改到下个版本')
+    until_true("#{workers['c5']} worktree not released") { registry.dig('worktrees', workers['c5']).nil? }
+
+    # r6（后半）：c1 已合入后再 --wait c1（c4 仍开放；c5 已取消）。
+    landed = nmk(m1, 'block', 'c4', '等组件甲', '--wait', 'c1')
+    judge(:r6, {free_text: !free[0] && free[1].include?('block needs --wait or --user'),
+                k_hint: !hint[0] && hint[1].include?("#{workers['c1']} is a K, not a change; its open change is c1"),
+                both: !both[0] && both[1].include?('not both'),
+                landed: !landed[0] && landed[1].include?('c1 has already landed'),
+                nothing_stored: before.empty? && after_rejects.empty? && registry.dig('changes', 'c5', 'blocks').to_a.empty?,
+                reason_ids_ignored: c9['waits_for'] == [{'change' => 'c1'}, {'change' => 'c2'}]},
+          ["free text: #{free[1].strip}", "--wait #{workers['c1']}: #{hint[1].strip}", "both: #{both[1].strip.lines.first}",
+           "--wait c1 (landed): #{landed[1].strip.lines.first}", "c9 reply (reason names c10, d1): #{c9.to_json}"])
+
+    # r5：c8 剩 d2；合包 N 撤回 d2。
+    c8_left = left(work_block('c8', 'm1'))
+    cli(pack, 'withdraw', d2, '目录已在 step 里写明')
+    until_true('c8 not released on withdraw') { work_block('c8', 'm1').nil? }
+    withdrawn = received('m1', "#{d2} 已撤回")
+    judge(:r5, {left_after_c1: c8_left == [{'decision' => d2}], released_on_withdraw: work_block('c8', 'm1').nil?, m_note_withdrawn: !withdrawn.nil?},
+          ["m1 told: #{withdrawn.lines.grep(/c8|#{d2}/).first(2).map(&:strip).join(' / ')}"])
+
+    # r4（前半）：d1 先答复（N 自己问用户的问题，answer 即时生效）。
+    cli(pack, 'answer', d1, '带调试符号')
+    until_true('d1 not answered') { registry.dig('decisions', d1, 'answer') }
+    c6_left = left(work_block('c6', workers['c6']))
+    answers = registry.dig('changes', 'c6', 'plan_answers')
+    # r14（前半）：c6 的 K 还被挡着（还剩 c2），合包 N 改自己的 step：note 说 K 会在下次派工读到。
+    held_note = spec_note(pack, 'pack01', '合包的说明。', '合包的说明（一）。', 'c6')
+
+    # r10：c1 合入之后、c2 交付之前重启。
+    holds = %w[c3 c4 c6 c7 c9 c10].to_h { |c| [c, registry.dig('changes', c, 'blocks')] }
+    holds_left = holds.transform_values { |b| b.to_a.map { |x| left(x) } }
+    c7_after_c1 = left(work_block('c7', workers['c7']))
+    c9_after_c1 = left(work_block('c9', 'm1'))
+    c10_touched = journal.any? { |row| row['ev'] == 'wait_done' && row['change'] == 'c10' }
+    restart
+    persisted = %w[c3 c4 c6 c7 c9 c10].to_h { |c| [c, registry.dig('changes', c, 'blocks')] }
+    persisted_left = persisted.transform_values { |b| b.to_a.map { |x| left(x) } }
+    m1 = identity('m1')
+
+    # c2 交付：自动验收、合入；r3、r4、r7、r8、r9。
+    rows = journal.size
+    deliver(identity(workers['c2']), 'c2', 'beta.txt', case_of.('beta01'))
+    until_true('c2 did not land', 60) { registry.dig('changes', 'c2', 'landed_at') }
+    until_true('holds waiting for c2 were not released', 60) { %w[c3 c4 c6 c7 c9 c10].all? { |c| registry.dig('changes', c, 'blocks').to_a.empty? } }
+    auto = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' }
+    judge(:r10, {persisted: persisted == holds && persisted_left == holds_left && holds_left.values.flatten.uniq == [{'change' => 'c2'}], released_after_restart: auto.map { |row| row['change'] }.sort == %w[c10 c3 c4 c6 c7 c9]},
+          ["before restart: stored #{holds.transform_values { |b| b.to_a.map { |x| x['waits_for'] } }.to_json}, left #{holds_left.to_json}",
+           "after restart:  stored #{persisted.transform_values { |b| b.to_a.map { |x| x['waits_for'] } }.to_json}, left #{persisted_left.to_json}",
+           "auto_continue after c2 landed: #{auto.map { |row| row['change'] }.to_json}"])
+
+    k_note = received(ke, 'gsdv released the hold on c3', 60)
+    tree = until_true("#{ke} did not get a worktree back", 60) { registry.dig('worktrees', ke, 'path') }
+    judge(:r3, {released: work_block('c3', ke).nil?, auto_continue: auto.any? { |row| row['change'] == 'c3' },
+                k_note: k_note.include?('c2 landed'), rebuild_note: k_note.include?('Your worktree was taken back while you waited on a hold'),
+                worktree_back: !tree.nil? && File.exist?(File.join(tree, 'shell.txt')),
+                m_note: digests('m1').any? { |d| d.include?('released the hold on c3') }},
+          ["#{ke} note: #{k_note.lines.grep(/released the hold on c3/).first.to_s.strip[0, 240]}",
+           "#{ke} worktree: #{tree} (shell.txt kept: #{File.exist?(File.join(tree.to_s, 'shell.txt'))})"])
+
+    k6_note = received(workers['c6'], 'gsdv released the hold on c6', 60)
+    judge(:r4, {left_after_answer: c6_left, answer_recorded: answers.to_a.flatten.to_json.include?(d1) && answers.to_json.include?('带调试符号'),
+                released: work_block('c6', workers['c6']).nil?, k_note_answer: k6_note.include?("#{d1} 已答复") && k6_note.include?('带调试符号')},
+          ["plan_answers after d1 was answered: #{answers.to_json}", "#{workers['c6']} note: #{k6_note.gsub("\n", ' ⏎ ')[0, 300]}"])
+
+    # r14（后半）：c6 的 K 已放行，再改一次：note 同样说 K 会在下次派工读到，不再推 amend。
+    start_n('合包')
+    pack = identity(pack_n)
+    released_note = spec_note(pack, 'pack01', '合包的说明（一）。', '合包的说明（二）。', 'c6')
+    reads_next = ->(note) { note.include?('K 会在下次派工读到') && note.include?('amend c6 --invalidates') && !note.include?('要 K 按') }
+    judge(:r14, {held_reads_next: reads_next.(held_note), released_reads_next: reads_next.(released_note)},
+          ["while held:  #{held_note}", "after release: #{released_note}"])
+
+    judge(:r7, {user_waits_for_question: user_block['waits_for'] == [{'decision' => q7}],
+                user_question: user_listed['kind'] == 'user' && user_listed['source_n'] == pack_n,
+                back_to_wait: back['waits_for'], untouched_by_c1: !c10_touched, released: work_block('c10', 'm1').nil?},
+          ["--user block: #{user_block.to_json}", "relayed question: #{user_listed.to_json}", "back to --wait c2: #{back.to_json}"])
+
+    k7_note = received(workers['c7'], 'gsdv released the hold on c7', 60)
+    judge(:r8, {after_three: after_three, after_c1: c7_after_c1, released: work_block('c7', workers['c7']).nil? && !k7_note.nil?},
+          ["depend replies: #{depends.map { |d| d['waits_for'] }.to_json}", "#{workers['c7']} note: #{k7_note.lines.grep(/c7/).first.to_s.strip[0, 200]}"])
+
+    m9 = received('m1', 'gsdv released the hold on c9', 60)
+    judge(:r9, {left_after_c1: c9_after_c1, released: work_block('c9', 'm1').nil?, m_note: !m9.nil?},
+          ["m1 note: #{m9.lines.grep(/c9/).first.to_s.strip}"])
+
+    # r17. gsdv 停着时台账里多了 m1 在 c3 上的一条旧式 `user: true` 阻塞（不等任何东西）：它是入口 N 信箱里
+    # gsdv 的阻塞，只在台账里（信箱随进程消失）。重启后它出现在入口 N 的启动补发里，gsdv 为它预备启动。
+    hold_reason = '重启后请确认入口图标'
+    rows_before = nil
+    restart do
+      data = JSON.parse(File.read(@store))
+      data['workspaces'][0]['nmk']['changes']['c3']['blocks'] = [
+        {'id' => 4242, 'action' => {'work' => {'agent' => 'm1'}}, 'reason' => hold_reason, 'since' => 0, 'user' => true}
+      ]
+      File.write(@store, data.to_json)
+      rows_before = journal.size
+    end
+    prepared17 = until_true('entry N was not prepared for the hold after the restart', 60) do
+      journal.drop(rows_before).find { |row| row['ev'] == 'prepare' && row['agent'] == entry_n && row['state'] == 'started' }
+    end
+    label17 = "c3 m1 的工作被挡：#{hold_reason}"
+    notice = received(entry_n, label17, 60)
+    sleep 4
+    notices = digests(entry_n).sum { |digest| digest.scan(label17).size }
+    judge(:r17, {prepared: !prepared17.nil?, notice_once: notices == 1,
+                 same_text_as_online: notice.lines.any? { |line| line.chomp.end_with?(". #{label17}") } &&
+                                       !notice.include?('It is in your inbox'),
+                 not_a_question: registry.fetch('decisions').none? { |_, d| d['question'] == hold_reason }},
+          ["prepare row: #{prepared17.to_json}", "digest: #{notice.gsub("\n", ' ⏎ ')[0, 400]}", "times seen: #{notices}"])
+    E2eCleanup.stop_tmux(@socket)
   end
-  pack_n = sources['pack01']
-  %w[手动出口 用户阻塞 混合等待 依赖累积 等撤回 两目标 重新阻塞].each { |text| submit_in_turn('pack01', '合包', text) }
-  until_true("changes #{registry['changes'].to_h.keys}") { registry['changes'].to_h.keys.sort_by { |c| c[1..].to_i } == (1..10).map { |i| "c#{i}" } }
-  entry_n = sources['entr01']
-  # 回复列表里意图的 N 的标题。
-  tab = 'N · e2e' 
-  puts 'PASS setup: c1 组件甲, c2 组件乙, c3 入口, c4..c10 合包 (手动出口, 用户阻塞, 混合等待, 依赖累积, 等撤回, 两目标, 重新阻塞)'
 
-  # 重启一次：之后没人打开的 N 都不在运行，「没有为它预备启动」才有意义。
-  restart
-  m1 = identity('m1')
-  workers = {}
-  %w[c1 c2 c3].each { |c| workers[c] = cli(m1, 'dispatch', c, "实现 #{c}", '--plan', '0').fetch('worker_id') }
-  workers.each { |change, worker| received(worker, "assignment #{change} plan 0") }
-  k = workers.transform_values { |id| identity(id) }
-  ke = workers['c3']
-
-  # r1. block c3 等 c1、c2（k 做完了外壳，还没交付）。
-  File.write(File.join(registry.dig('worktrees', ke, 'path'), 'shell.txt'), "entry shell, not delivered\n")
-  turn(ke)
-  rows = journal.size
-  reply = cli(m1, 'block', 'c3', '外壳已完成，合包要等两个组件', '--worker', ke, '--wait', 'c1', '--wait', 'c2')
-  block = until_true('c3 block missing') { work_block('c3', ke) }
-  sleep 2
-  card = until_true('the K card lacks 等 c1、c2', 15) { text = screen; text if text.include?('等 c1、c2') }
-  entry_rows = journal.drop(rows).select { |row| row['agent'] == entry_n && %w[prepare start].include?(row['ev']) }
-  judge(:r1, {stored: block['waits_for'], reply_waits_for: reply['waits_for'], in_reply_list: in_reply_list?(tab),
-              entry_n_prepared: !entry_rows.empty?, k_card: card.lines.any? { |line| line.include?('等 c1、c2') }},
-        ["reply: #{reply.to_json}", "ledger block: #{block.to_json}", "journal rows of #{entry_n} (prepare/start): #{entry_rows.to_json}",
-         "card line: #{card.lines.find { |line| line.include?('等 c1、c2') }.to_s.strip}"])
-
-  # r15. N 预备启动：重启后意图的 N 没被打开过、唯一的事项是 c3 上的等待项（r1：没有 prepare / start）；M 在 c3 上
-  # 自己的工作 `block --user` 时，gsdv 把它作为问题转给意图的 N（kind user），立即为它预备启动；N 答复后
-  # 这条阻塞自动放行。
-  rows = journal.size
-  blocked = cli(m1, 'block', 'c3', '请确认入口的配色', '--user')
-  q15 = blocked['waits_for'].to_a.first.to_h['decision']
-  prepared = until_true('entry N was not started to prepare for a --user question', 30) do
-    journal.drop(rows).find { |row| row['ev'] == 'prepare' && row['agent'] == entry_n && row['state'] == 'started' }
+  if E2eCases.run?('old-store-format')
+    # r13. 旧格式的 store：waits_for 是单个对象。
+    old = File.join(root, 'old-store', 'store.json')
+    FileUtils.mkdir_p(File.dirname(old))
+    File.write(old, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                     workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'},
+                       changes: {c1: {source_n: 'n-ws', manager: 'm1', kind: 'development', text: 'old', workers: [],
+                                      results: {}, blocks: [{id: 1, action: {work: {agent: 'm1'}}, reason: 'old', since: 0,
+                                                             waits_for: {change: 'c2'}}]}}}}]}.to_json)
+    original = File.binread(old)
+    old_command = @command.sub(Shellwords.escape("GSDV_STORE_PATH=#{@store}"), Shellwords.escape("GSDV_STORE_PATH=#{old}"))
+    tmux('new-session', '-d', '-x', '160', '-y', '40', '-c', @workspace, '-s', 'nmk', "exec #{old_command}")
+    banner = until_true('no unreadable-store banner') { text = screen; text if text.include?('Store unreadable (file kept, nothing will be saved)') }
+    sleep 2
+    tmux('send-keys', '-t', 'nmk:0.0', 'C-q')
+    sleep 1
+    judge(:r13, {banner: banner.lines.first(3).join.include?('store.json'), file_kept: File.binread(old) == original},
+          ["banner: #{banner.lines.first(2).map(&:strip).join(' ')}"])
   end
-  listed15 = until_true('the relayed question is not in the reply list', 15) { screen.include?('Question 请确认入口的配色') }
-  cli(identity(entry_n), 'answer', q15, '配色按设计稿')
-  until_true('c3 m1 hold not released by the answer') { work_block('c3', 'm1').nil? }
-  judge(:r15, {waiting_only_prepared: !entry_rows.empty?, user_block_prepared: !prepared.nil?,
-               relayed_listed: listed15, released_by_answer: work_block('c3', 'm1').nil?,
-               waiting_still_held: !work_block('c3', ke).nil?},
-        ["before (only the waiting hold): #{entry_rows.to_json}", "after the --user block: #{prepared.to_json}",
-         "block reply: #{blocked.to_json}"])
-
-  # 用户从合包行打开意图的 N：它用 ask-user 登记两个问用户的问题 d1、d2（立即生效）。
-  start_n('合包')
-  pack = identity(pack_n)
-  d1 = cli(pack, 'ask-user', '合包要不要带调试符号？', '--option', '带', '--option', '不带', '--recommend', '带').fetch('decision_id')
-  d2 = cli(pack, 'ask-user', '合包放哪个目录？').fetch('decision_id')
-  # c6、c7 各派一个 K（最多 3 个 worktree：被挡且空闲的 K 让出）。
-  workers['c6'] = cli(m1, 'dispatch', 'c6', '实现 c6', '--plan', '0').fetch('worker_id')
-  received(workers['c6'], 'assignment c6 plan 0')
-  turn(workers['c6'])
-  cli(m1, 'block', 'c6', '合包配置等组件乙与 d1', '--worker', workers['c6'], '--wait', 'c2', '--wait', d1)
-  sleep 1.5
-  workers['c7'] = cli(m1, 'dispatch', 'c7', '实现 c7', '--plan', '0').fetch('worker_id')
-  received(workers['c7'], 'assignment c7 plan 0')
-  kd = identity(workers['c7'])
-  depends = [%w[c1], %w[c2], %w[c1]].map { |(fix)| cli(kd, 'depend', fix) }
-  after_three = stored(-> { work_block('c7', workers['c7']).to_h['waits_for'] }) { |waits| waits == EXPECT[:r8][:after_three] }
-  # M 自己的阻塞（不带 --worker）。
-  cli(m1, 'block', 'c4', '手动出口演示', '--wait', 'c2')
-  cli(m1, 'block', 'c8', '等组件甲与目录结论', '--wait', 'c1', '--wait', d2)
-  c9 = cli(m1, 'block', 'c9', '原因里写 c10 和 d1 也不算目标', '--wait', 'c1', '--wait', 'c2')
-
-  # r6. 拒绝：都不存。
-  before = registry.dig('changes', 'c5', 'blocks').to_a
-  free = nmk(m1, 'block', 'c5', '等 c1 合入')
-  hint = nmk(m1, 'block', 'c5', '等组件', '--wait', workers['c1'])
-  both = nmk(m1, 'block', 'c5', '等组件', '--wait', 'c1', '--user')
-  after_rejects = registry.dig('changes', 'c5', 'blocks').to_a
-
-  # r7（前半）。c10 先等 c1，再换成 --user（转成问用户的问题），再换成等 c2。
-  cli(m1, 'block', 'c10', '先等组件甲', '--wait', 'c1')
-  user7 = cli(m1, 'block', 'c10', '请在测试机上装好证书', '--user')
-  q7 = user7['waits_for'].to_a.first.to_h['decision']
-  user_block = stored(-> { work_block('c10', 'm1').to_h }) { |b| b['waits_for'] == [{'decision' => q7}] }
-  user_listed = registry.dig('decisions', q7).to_h
-  cli(m1, 'block', 'c10', '最后只等组件乙', '--wait', 'c2')
-  back = stored(-> { work_block('c10', 'm1').to_h }) { |b| b['waits_for'] == EXPECT[:r7][:back_to_wait] }
-  # r18：c10 不再等 q7，q7 还挂在用户列表里吗（残留）。
-  q7_after = registry.dig('decisions', q7).to_h
-
-  # r16. 交付 c1：唯一的 case 用 --cmd 验证并通过，gsdv 自动验收（journal auto_accept）并合入；组件甲 N 不收到待验收，
-  # 只收到一行「[自动验收]」。
-  alpha_n = sources['alph01']
-  watched = [ke, workers['c6'], workers['c7'], 'm1', entry_n]
-  released_before = watched.to_h { |id| [id, digests(id).count { |d| d.include?('released the hold') }] }
-  rows = journal.size
-  deliver(k['c1'], 'c1', 'alpha.txt', case_of.('alph01'))
-  until_true('c1 did not land', 60) { registry.dig('changes', 'c1', 'landed_at') }
-  auto_accept = journal.drop(rows).find { |row| row['ev'] == 'auto_accept' && row['change'] == 'c1' }
-  reviews = registry.dig('changes', 'c1', 'reviews').to_a
-  alpha_news = until_true('組件甲 N was not told', 15) do
-    told = registry.dig('news', alpha_n).to_a + digests(alpha_n)
-    told if told.any? { |text| text.include?('[自动验收] c1') }
-  end
-  judge(:r16, {auto_accept: !auto_accept.nil?, landed: !registry.dig('changes', 'c1', 'landed_at').nil?,
-               no_review_for_n: reviews.none? { |review| review['status'] == 'pending' },
-               n_told: !alpha_news.nil?},
-        ["auto_accept row: #{auto_accept.to_json}", "c1 reviews: #{reviews.to_json}",
-         "news / digest: #{alpha_news.grep(/自动验收/).first.to_s[0, 200]}"])
-
-  # r2 / r5（前半）/ r8（前半）/ r9（前半）：c1 合入之后。
-  sleep 3
-  c3_now = work_block('c3', ke)
-  overview = until_true('overview lacks the 还剩 label') do
-    o, _, s = Open3.capture3(m1.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'), @binary, 'nmk', 'overview', '--markdown')
-    o if s.success? && o.include?('等 c1、c2 合入（还剩 c2）')
-  end
-  release_mail = watched.sum { |id| digests(id).count { |d| d.include?('released the hold') } - released_before[id] }
-  wait_done = journal.drop(rows).select { |row| row['ev'] == 'wait_done' }
-  judge(:r2, {stored: c3_now['waits_for'], left: left(c3_now), label_left: overview.include?('等 c1、c2 合入（还剩 c2）：外壳已完成'),
-              release_mail: release_mail, wait_done: wait_done.any? { |row| row['change'] == 'c3' },
-              in_reply_list: screen.include?('外壳已完成')},
-        ["c3 block: #{c3_now.to_json}", "overview row: #{overview.lines.grep(/还剩/).first.to_s.strip}",
-         "wait_done rows: #{wait_done.to_json}", "auto_continue since c1 landed: #{journal.drop(rows).count { |r| r['ev'] == 'auto_continue' }}"])
-
-  # r12. c1 合入后，M 把 c5 派给空出来的 K，再挡住它（只有用户能做的事）：一条 kind user 的问题转给合包 N，K 等它；合包 N 答复后 K 放行。
-  # c1 已合入，它的 K 空出来接 c5。
-  workers['c5'] = cli(m1, 'dispatch', 'c5', '实现 c5', '--plan', '0').fetch('worker_id')
-  received(workers['c5'], 'assignment c5 plan 0')
-  turn(workers['c5'])
-  count_before = reply_count(tab).to_i
-  blocked12 = cli(m1, 'block', 'c5', '请把测试设备接到构建机', '--worker', workers['c5'], '--user')
-  q12 = blocked12['waits_for'].to_a.first.to_h['decision'].to_s
-  question = until_true("#{q12} not in the ledger") { registry.dig('decisions', q12) }
-  # The row names 合包 N's oldest question; this one adds to its count.
-  listed12 = until_true('c5 question did not add to the N\'s reply count', 15) { reply_count(tab) == count_before + 1 }
-
-  # r11. 用户列表只有问用户的问题：合包 N 的 inbox 是 d1、d2、q12（以及 r7 若残留的 q7），c4 这类等待项不在；
-  # 屏幕上没有 [Continue]；回复标签上的计数等于合包 N 待答的 kind user 问题数。
-  sleep 1
-  pane = screen
-  inbox = cli(pack, 'show').fetch('inbox')
-  pending_user = registry.fetch('decisions').count do |_, d|
-    d['kind'] == 'user' && d['source_n'] == pack_n && d['answer'].nil? && d['withdrawal_reason'].nil?
-  end
-  judge(:r11, {no_continue: !pane.include?('[Continue]'), waiting_hold_listed: pane.include?('c4 m1'),
-               inbox_has: [d1, d2, q12].all? { |id| inbox.any? { |item| item['id'] == id } },
-               waiting_in_inbox: inbox.any? { |item| item['change'] == 'c4' },
-               count_matches_reply_tab: reply_count(tab) == pending_user},
-        ['reply area:', *pane.lines.grep(/N · e2e|Question|Awaiting/).map { |line| "| #{line.rstrip}" },
-         "show inbox: #{inbox.to_json}", "reply tab count: #{reply_count(tab)} / pending user questions: #{pending_user}",
-         "c4 still held: #{work_block('c4', 'm1').to_json}"])
-
-  cli(pack, 'answer', q12, '设备已接好')
-  until_true('c5 K hold not released by the answer') { work_block('c5', workers['c5']).nil? }
-  k5_note = received(workers['c5'], 'gsdv released the hold on c5')
-  auto12 = journal.any? { |row| row['ev'] == 'auto_continue' && row['change'] == 'c5' }
-  judge(:r12, {user_kind: question['kind'] == 'user', addressed_to_pack: question['source_n'] == pack_n,
-               relayed_by_m1: question['manager'] == 'm1' && question['change_id'] == 'c5',
-               hold_waits_for_it: blocked12['waits_for'] == [{'decision' => q12}], listed: listed12,
-               released: work_block('c5', workers['c5']).nil?, auto_continue: auto12,
-               k_note_answer: k5_note.include?("#{q12} 已答复") && k5_note.include?('设备已接好')},
-        ["block reply: #{blocked12.to_json}", "ledger question: #{question.to_json}",
-         "#{workers['c5']} note: #{k5_note.gsub("\n", ' ⏎ ')[0, 300]}"])
-  # c5 到此为止：合包 N 取消它，k1 的 worktree 名额让给后面被放行的 K（上限 3）。
-  cli(pack, 'cancel', 'c5', '设备测试改到下个版本')
-  until_true("#{workers['c5']} worktree not released") { registry.dig('worktrees', workers['c5']).nil? }
-
-  # r6（后半）：c1 已合入后再 --wait c1（c4 仍开放；c5 已取消）。
-  landed = nmk(m1, 'block', 'c4', '等组件甲', '--wait', 'c1')
-  judge(:r6, {free_text: !free[0] && free[1].include?('block needs --wait or --user'),
-              k_hint: !hint[0] && hint[1].include?("#{workers['c1']} is a K, not a change; its open change is c1"),
-              both: !both[0] && both[1].include?('not both'),
-              landed: !landed[0] && landed[1].include?('c1 has already landed'),
-              nothing_stored: before.empty? && after_rejects.empty? && registry.dig('changes', 'c5', 'blocks').to_a.empty?,
-              reason_ids_ignored: c9['waits_for'] == [{'change' => 'c1'}, {'change' => 'c2'}]},
-        ["free text: #{free[1].strip}", "--wait #{workers['c1']}: #{hint[1].strip}", "both: #{both[1].strip.lines.first}",
-         "--wait c1 (landed): #{landed[1].strip.lines.first}", "c9 reply (reason names c10, d1): #{c9.to_json}"])
-
-  # r5：c8 剩 d2；合包 N 撤回 d2。
-  c8_left = left(work_block('c8', 'm1'))
-  cli(pack, 'withdraw', d2, '目录已在 step 里写明')
-  until_true('c8 not released on withdraw') { work_block('c8', 'm1').nil? }
-  withdrawn = received('m1', "#{d2} 已撤回")
-  judge(:r5, {left_after_c1: c8_left == [{'decision' => d2}], released_on_withdraw: work_block('c8', 'm1').nil?, m_note_withdrawn: !withdrawn.nil?},
-        ["m1 told: #{withdrawn.lines.grep(/c8|#{d2}/).first(2).map(&:strip).join(' / ')}"])
-
-  # r4（前半）：d1 先答复（N 自己问用户的问题，answer 即时生效）。
-  cli(pack, 'answer', d1, '带调试符号')
-  until_true('d1 not answered') { registry.dig('decisions', d1, 'answer') }
-  c6_left = left(work_block('c6', workers['c6']))
-  answers = registry.dig('changes', 'c6', 'plan_answers')
-  # r14（前半）：c6 的 K 还被挡着（还剩 c2），合包 N 改自己的 step：note 说 K 会在下次派工读到。
-  held_note = spec_note(pack, 'pack01', '合包的说明。', '合包的说明（一）。', 'c6')
-
-  # r10：c1 合入之后、c2 交付之前重启。
-  holds = %w[c3 c4 c6 c7 c9 c10].to_h { |c| [c, registry.dig('changes', c, 'blocks')] }
-  holds_left = holds.transform_values { |b| b.to_a.map { |x| left(x) } }
-  c7_after_c1 = left(work_block('c7', workers['c7']))
-  c9_after_c1 = left(work_block('c9', 'm1'))
-  c10_touched = journal.any? { |row| row['ev'] == 'wait_done' && row['change'] == 'c10' }
-  restart
-  persisted = %w[c3 c4 c6 c7 c9 c10].to_h { |c| [c, registry.dig('changes', c, 'blocks')] }
-  persisted_left = persisted.transform_values { |b| b.to_a.map { |x| left(x) } }
-  m1 = identity('m1')
-
-  # c2 交付：自动验收、合入；r3、r4、r7、r8、r9。
-  rows = journal.size
-  deliver(identity(workers['c2']), 'c2', 'beta.txt', case_of.('beta01'))
-  until_true('c2 did not land', 60) { registry.dig('changes', 'c2', 'landed_at') }
-  until_true('holds waiting for c2 were not released', 60) { %w[c3 c4 c6 c7 c9 c10].all? { |c| registry.dig('changes', c, 'blocks').to_a.empty? } }
-  auto = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' }
-  judge(:r10, {persisted: persisted == holds && persisted_left == holds_left && holds_left.values.flatten.uniq == [{'change' => 'c2'}], released_after_restart: auto.map { |row| row['change'] }.sort == %w[c10 c3 c4 c6 c7 c9]},
-        ["before restart: stored #{holds.transform_values { |b| b.to_a.map { |x| x['waits_for'] } }.to_json}, left #{holds_left.to_json}",
-         "after restart:  stored #{persisted.transform_values { |b| b.to_a.map { |x| x['waits_for'] } }.to_json}, left #{persisted_left.to_json}",
-         "auto_continue after c2 landed: #{auto.map { |row| row['change'] }.to_json}"])
-
-  k_note = received(ke, 'gsdv released the hold on c3', 60)
-  tree = until_true("#{ke} did not get a worktree back", 60) { registry.dig('worktrees', ke, 'path') }
-  judge(:r3, {released: work_block('c3', ke).nil?, auto_continue: auto.any? { |row| row['change'] == 'c3' },
-              k_note: k_note.include?('c2 landed'), rebuild_note: k_note.include?('Your worktree was taken back while you waited on a hold'),
-              worktree_back: !tree.nil? && File.exist?(File.join(tree, 'shell.txt')),
-              m_note: digests('m1').any? { |d| d.include?('released the hold on c3') }},
-        ["#{ke} note: #{k_note.lines.grep(/released the hold on c3/).first.to_s.strip[0, 240]}",
-         "#{ke} worktree: #{tree} (shell.txt kept: #{File.exist?(File.join(tree.to_s, 'shell.txt'))})"])
-
-  k6_note = received(workers['c6'], 'gsdv released the hold on c6', 60)
-  judge(:r4, {left_after_answer: c6_left, answer_recorded: answers.to_a.flatten.to_json.include?(d1) && answers.to_json.include?('带调试符号'),
-              released: work_block('c6', workers['c6']).nil?, k_note_answer: k6_note.include?("#{d1} 已答复") && k6_note.include?('带调试符号')},
-        ["plan_answers after d1 was answered: #{answers.to_json}", "#{workers['c6']} note: #{k6_note.gsub("\n", ' ⏎ ')[0, 300]}"])
-
-  # r14（后半）：c6 的 K 已放行，再改一次：note 同样说 K 会在下次派工读到，不再推 amend。
-  start_n('合包')
-  pack = identity(pack_n)
-  released_note = spec_note(pack, 'pack01', '合包的说明（一）。', '合包的说明（二）。', 'c6')
-  reads_next = ->(note) { note.include?('K 会在下次派工读到') && note.include?('amend c6 --invalidates') && !note.include?('要 K 按') }
-  judge(:r14, {held_reads_next: reads_next.(held_note), released_reads_next: reads_next.(released_note)},
-        ["while held:  #{held_note}", "after release: #{released_note}"])
-
-  judge(:r7, {user_waits_for_question: user_block['waits_for'] == [{'decision' => q7}],
-              user_question: user_listed['kind'] == 'user' && user_listed['source_n'] == pack_n,
-              back_to_wait: back['waits_for'], untouched_by_c1: !c10_touched, released: work_block('c10', 'm1').nil?},
-        ["--user block: #{user_block.to_json}", "relayed question: #{user_listed.to_json}", "back to --wait c2: #{back.to_json}"])
-
-  k7_note = received(workers['c7'], 'gsdv released the hold on c7', 60)
-  judge(:r8, {after_three: after_three, after_c1: c7_after_c1, released: work_block('c7', workers['c7']).nil? && !k7_note.nil?},
-        ["depend replies: #{depends.map { |d| d['waits_for'] }.to_json}", "#{workers['c7']} note: #{k7_note.lines.grep(/c7/).first.to_s.strip[0, 200]}"])
-
-  m9 = received('m1', 'gsdv released the hold on c9', 60)
-  judge(:r9, {left_after_c1: c9_after_c1, released: work_block('c9', 'm1').nil?, m_note: !m9.nil?},
-        ["m1 note: #{m9.lines.grep(/c9/).first.to_s.strip}"])
-
-  # r17. gsdv 停着时台账里多了 m1 在 c3 上的一条旧式 `user: true` 阻塞（不等任何东西）：它是入口 N 信箱里
-  # gsdv 的阻塞，只在台账里（信箱随进程消失）。重启后它出现在入口 N 的启动补发里，gsdv 为它预备启动。
-  hold_reason = '重启后请确认入口图标'
-  rows_before = nil
-  restart do
-    data = JSON.parse(File.read(@store))
-    data['workspaces'][0]['nmk']['changes']['c3']['blocks'] = [
-      {'id' => 4242, 'action' => {'work' => {'agent' => 'm1'}}, 'reason' => hold_reason, 'since' => 0, 'user' => true}
-    ]
-    File.write(@store, data.to_json)
-    rows_before = journal.size
-  end
-  prepared17 = until_true('entry N was not prepared for the hold after the restart', 60) do
-    journal.drop(rows_before).find { |row| row['ev'] == 'prepare' && row['agent'] == entry_n && row['state'] == 'started' }
-  end
-  label17 = "c3 m1 的工作被挡：#{hold_reason}"
-  notice = received(entry_n, label17, 60)
-  sleep 4
-  notices = digests(entry_n).sum { |digest| digest.scan(label17).size }
-  judge(:r17, {prepared: !prepared17.nil?, notice_once: notices == 1,
-               same_text_as_online: notice.lines.any? { |line| line.chomp.end_with?(". #{label17}") } &&
-                                     !notice.include?('It is in your inbox'),
-               not_a_question: registry.fetch('decisions').none? { |_, d| d['question'] == hold_reason }},
-        ["prepare row: #{prepared17.to_json}", "digest: #{notice.gsub("\n", ' ⏎ ')[0, 400]}", "times seen: #{notices}"])
-  E2eCleanup.stop_tmux(@socket)
-
-  # r13. 旧格式的 store：waits_for 是单个对象。
-  old = File.join(root, 'old-store', 'store.json')
-  FileUtils.mkdir_p(File.dirname(old))
-  File.write(old, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
-                   workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'},
-                     changes: {c1: {source_n: 'n-ws', manager: 'm1', kind: 'development', text: 'old', workers: [],
-                                    results: {}, blocks: [{id: 1, action: {work: {agent: 'm1'}}, reason: 'old', since: 0,
-                                                           waits_for: {change: 'c2'}}]}}}}]}.to_json)
-  original = File.binread(old)
-  old_command = @command.sub(Shellwords.escape("GSDV_STORE_PATH=#{@store}"), Shellwords.escape("GSDV_STORE_PATH=#{old}"))
-  tmux('new-session', '-d', '-x', '160', '-y', '40', '-c', @workspace, '-s', 'nmk', "exec #{old_command}")
-  banner = until_true('no unreadable-store banner') { text = screen; text if text.include?('Store unreadable (file kept, nothing will be saved)') }
-  sleep 2
-  tmux('send-keys', '-t', 'nmk:0.0', 'C-q')
-  sleep 1
-  judge(:r13, {banner: banner.lines.first(3).join.include?('store.json'), file_kept: File.binread(old) == original},
-        ["banner: #{banner.lines.first(2).map(&:strip).join(' ')}"])
 
   # r18. 替换掉 --user 之后，转给用户的那个问题不该残留在用户列表里。
-  judge(:r18, {relayed_question_closed: q7_after['answer'] || q7_after['withdrawal_reason'] ? true : false},
-        ["#{q7} after `block c10 --wait c2` replaced the --user hold: #{q7_after.to_json}"])
+  if E2eCases.run?('wait-flow')
+    judge(:r18, {relayed_question_closed: q7_after['answer'] || q7_after['withdrawal_reason'] ? true : false},
+          ["#{q7} after `block c10 --wait c2` replaced the --user hold: #{q7_after.to_json}"])
+  end
   puts 'PASS all rows'
 ensure
   unless @keep
