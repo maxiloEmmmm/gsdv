@@ -1,11 +1,11 @@
 //! Name a node in an agent command: `仓库名#id`, `仓库名`, an N's ID or a bare 6-character step
-//! ID. Shared by `report` and `handoff`; nothing is guessed (2.2, 2.10).
+//! ID. Shared by `report`, `submit` and `spec drop`; nothing is guessed (2.2, 2.10).
 use super::*;
 use crate::data::WorkflowAgentTargetKind;
 
 impl WorkspaceRuntime {
-    /// The N of the named node. Example: "zettos-task#a1b2/c3d4" -> "n-…-a1b2-c3d4";
-    /// "zettos-build" -> its repo N; "lpsjl1" -> the N of that step when it is unique. A
+    /// The ID of the named node. Example: "zettos-task#a1b2/c3d4" -> "n-…-a1b2-c3d4";
+    /// "zettos-build" -> its repository root; "lpsjl1" -> that step when it is unique. A
     /// repository may also be named by its relative path, as the ledger and lanes show it
     /// (O-34): "infra/orbit-deploy" or "infra/orbit-deploy#x59z/zkbe".
     pub(in crate::workspace::nmk) fn nmk_node_target(

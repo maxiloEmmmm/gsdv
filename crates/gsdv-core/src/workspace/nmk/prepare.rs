@@ -242,6 +242,7 @@ impl WorkspaceRuntime {
         let starts: Vec<String> = view
             .requirements
             .iter()
+            .filter(|node| crate::nmk_model::is_n_agent(&node.id))
             .filter(|node| self.nmk_prepare_candidate(index, &node.id, &awaiting))
             .take(MAX_PREPARING - preparing)
             .map(|node| node.id.clone())

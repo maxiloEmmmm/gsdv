@@ -3,7 +3,8 @@
 //! M ([`crate::nmk_model::NmkState::route_intent`], created on first sight) and every M command
 //! is checked against that record. A change without an intent goes to no M: it is held for its
 //! intent at the anchor ([`crate::spec_graph::Graph::intent_anchor`]), one pending item per
-//! anchor in the anchor's N, until a spec load gives it one. Older ledgers keep their changes
+//! anchor in the workspace N (the owner of documents without an intent), until a spec load
+//! gives it one. Older ledgers keep their changes
 //! with m1 and seed the intents of those changes as their nodes become readable.
 use super::*;
 use crate::nmk_block::BlockedAction;
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 
 /// Where gsdv routes a change, read from the latest load: its intent, or the anchor where the
 /// missing intent belongs. Example: a step under a project with `意图：dark-mode` ->
-/// Intent("dark-mode"); one under a project without -> Held {anchor: "shop-web#p003", n: its N}.
+/// Intent("dark-mode"); one under a project without -> Held {anchor: "shop-web#p003", n: "n-ws"}.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Route {
     /// The intent the documents give the node, e.g. "dark-mode".
@@ -25,7 +26,7 @@ pub(super) enum Route {
         /// Graph ID of the anchor node (or the repository prefix for a repository N), e.g.
         /// "shop-web#p003".
         anchor: String,
-        /// The anchor's N, which owns the pending item, e.g. "n-shop-web-p003".
+        /// The N that owns the pending item: the workspace N, e.g. "n-ws".
         n: String,
     },
 }
@@ -43,9 +44,9 @@ impl Route {
 impl WorkspaceRuntime {
     /// Where a change of `source` goes, from the latest load: the node's intent, else its
     /// repository's (root.md); none -> held at the intent anchor (the repository root for a
-    /// node outside the graph, such as a repository N).
+    /// node outside the graph, such as a repository root).
     /// Example: shop-web#p002/t001/a1b2c3 with p002 `意图：dark-mode` -> Intent("dark-mode");
-    /// shop-web#p003/t002/d4e5f6 with none -> Held {anchor: "shop-web#p003", n: "n-…-p003"}.
+    /// shop-web#p003/t002/d4e5f6 with none -> Held {anchor: "shop-web#p003", n: "n-ws"}.
     pub(super) fn nmk_route_of(&self, index: usize, source: &NmkRequirement) -> Route {
         let facts = self.nmk_facts(index);
         let graph = &facts.graph;
@@ -62,12 +63,10 @@ impl WorkspaceRuntime {
         if let Some(intent) = intent {
             return Route::Intent(intent);
         }
-        let n = self
-            .nmk_requirements(index)
-            .iter()
-            .find(|node| node.spec_id == anchor)
-            .map_or_else(|| source.id.clone(), |node| node.id.clone());
-        Route::Held { anchor, n }
+        Route::Held {
+            anchor,
+            n: crate::nmk_model::WORKSPACE_N.to_owned(),
+        }
     }
 
     /// The anchor of a node outside the graph: its repository's root node, e.g. "shop-web"; the
@@ -81,10 +80,11 @@ impl WorkspaceRuntime {
             .map_or_else(|| source.spec_id.clone(), |node| node.spec_id.clone())
     }
 
-    /// Open a change for `source` and route it (the one routing entry of every submit): to its
-    /// intent's M (journal `route`, and `manager_created` for a new M), or held for its intent
-    /// at the anchor. Example: c7 under dark-mode -> ("c7", Intent("dark-mode")), m2 created;
-    /// c8 under p003 -> ("c8", Held {anchor: "shop-web#p003", …}) with its Route hold.
+    /// Open a change on node `source` for its N (its intent's, else the workspace N) and route
+    /// it (the one routing entry of every submit): to its intent's M (journal `route`, and
+    /// `manager_created` for a new M), or held for its intent at the anchor. Example: c7 under
+    /// dark-mode -> ("c7", Intent("dark-mode")) of n-i-dark-mode, m2 created; c8 under p003 ->
+    /// ("c8", Held {anchor: "shop-web#p003", n: "n-ws"}) of n-ws with its Route hold.
     pub(super) fn nmk_open_change(
         &mut self,
         index: usize,
@@ -93,11 +93,12 @@ impl WorkspaceRuntime {
         text: &str,
     ) -> Result<(String, Route), String> {
         let route = self.nmk_route_of(index, source);
+        let owner = self.nmk_owner(index, source);
         let (change_id, created) =
             self.slots[index]
                 .data
                 .nmk
-                .submit_change(source, kind, text, route.intent())?;
+                .submit_change(source, &owner, kind, text, route.intent())?;
         match &route {
             Route::Intent(_) => self.nmk_journal_route(index, &change_id, "submit", created),
             Route::Held { anchor, n } => {
@@ -151,15 +152,12 @@ impl WorkspaceRuntime {
         let state = &self.slots[index].data.nmk;
         let waiting = crate::nmk_digest::intent_waiting(state, anchor);
         let place = if n == actor {
-            "就在你这里（你的信箱）".to_owned()
+            "就在你这里（你的信箱）"
         } else {
-            let path = self
-                .nmk_requirement(index, n)
-                .map_or(n, |node| node.path.as_str());
-            format!("在 {path}（{n}）的 N 那里")
+            "在工作区 N 那里"
         };
         let next = format!(
-            "{change_id} 没有意图，gsdv 没有把它交给任何 M。{anchor} 下所有没有意图的变更合成一条信箱项「{}」，{place}：那个 N 按项目自己起一个意图 ID，用 `spec edit --why` 在 {anchor} 的正文加一行 `意图：<id>`；规格加载后 gsdv 把它们一起交给该意图的 M，到时你会收到通知。你这里不用做别的（之后的 amend 会随它一起交给 M）。",
+            "{change_id} 没有意图，gsdv 没有把它交给任何 M。{anchor} 下所有没有意图的变更合成一条信箱项「{}」，{place}：工作区 N 和用户定一个意图 ID，用 `spec edit --why` 在 {anchor} 的正文加一行 `意图：<id>`；规格加载后 gsdv 把它们一起交给该意图的 M 和 N。",
             crate::nmk_digest::intent_line(state, anchor)
         );
         json!({"change_id": change_id, "manager": Value::Null, "source_n": actor,
@@ -267,13 +265,14 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// After a spec load: every change held for its intent whose node now has one goes to that
-    /// intent's M as a submit (journal `route` by "load"), and its N hears where it went; one
+    /// After a spec load (and [`Self::nmk_rehome`], which gave it to the intent's N): every
+    /// change held for its intent whose node now has one goes to that intent's M as a submit
+    /// (journal `route` by "load"), and its N hears where it went; one
     /// whose anchor moved is held at the new anchor (its pending item follows). A held change
     /// whose node left the workflow stays as it is. Nothing runs while the workspace is paused
     /// (the resume runs it).
     /// Example: `意图：misc-fix` written in shop-web#p003 -> c8 and c11 go to m3 (created), the
-    /// item in p003's N disappears, each step N hears "c8 已按意图 misc-fix 交给 m3".
+    /// item in the workspace N disappears, n-i-misc-fix hears "c8 已按意图 misc-fix 交给 m3".
     pub(super) fn nmk_route_held(&mut self, index: usize) {
         if self.slots[index].data.nmk.environment_pause.is_some()
             || *self.workspace_store_paused.borrow()
@@ -306,7 +305,7 @@ impl WorkspaceRuntime {
     }
 
     /// Give one held change to its intent's M and tell its N. Example: ("c8", "misc-fix") ->
-    /// m3 created, m3 gets "submit c8 …", the step N hears "c8 已按意图 misc-fix 交给 m3".
+    /// m3 created, m3 gets "submit c8 …", n-i-misc-fix hears "c8 已按意图 misc-fix 交给 m3".
     fn nmk_release_held(&mut self, index: usize, change_id: &str, intent: &str) {
         let state = &mut self.slots[index].data.nmk;
         let (manager, created) = match state.release_route(change_id, intent) {
@@ -334,27 +333,16 @@ impl WorkspaceRuntime {
         );
     }
 
-    /// The Ms with open changes on `actor`'s node or below it (any node for the workspace N),
-    /// for news about that subtree. Example: a task N whose steps have c7 {m2} and c9 {m3}
-    /// -> ["m2", "m3"]; nothing open below it -> [].
+    /// The Ms with open changes of N `actor` (any N's for the workspace N), for news about its
+    /// documents. Example: n-i-dark-mode with c7 {m2} and c9 {m3} -> ["m2", "m3"]; nothing open
+    /// -> [].
     pub(super) fn nmk_managers_under(&self, index: usize, actor: &str) -> Vec<String> {
         let state = &self.slots[index].data.nmk;
-        let within = self
-            .nmk_requirement(index, actor)
-            .map(|node| node.spec_id.clone());
         let mut managers: Vec<String> = state
             .changes
             .values()
             .filter(|change| change.open() && !change.manager.is_empty())
-            .filter(|change| {
-                actor == crate::nmk_model::WORKSPACE_N
-                    || within.as_deref().is_some_and(|owner| {
-                        self.nmk_requirement(index, change.target())
-                            .is_some_and(|node| {
-                                crate::nmk_model::NmkState::spec_id_within(&node.spec_id, owner)
-                            })
-                    })
-            })
+            .filter(|change| actor == crate::nmk_model::WORKSPACE_N || change.source_n == actor)
             .map(|change| change.manager.clone())
             .collect();
         managers.sort();

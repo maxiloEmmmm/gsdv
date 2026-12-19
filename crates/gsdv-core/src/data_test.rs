@@ -1092,7 +1092,7 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
             .all(|n| n.label != "Check" && n.label != "Example")
     );
     let state = &mut loaded.workspaces[0].nmk;
-    // Development comes only from a step's N; the task's N is refused.
+    // Development is only for a step; a task is refused.
     let task_node = requirements
         .iter()
         .find(|n| n.kind == crate::data::WorkflowAgentTargetKind::Task)
@@ -1102,6 +1102,7 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
         state
             .submit_change(
                 task_node,
+                "n-i-review",
                 NmkTaskKind::Development,
                 "Implement",
                 Some("review")
@@ -1110,9 +1111,18 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     );
     // One M per intent line: the first intent of a fresh workspace goes to the empty m1.
     let (change, created) = state
-        .submit_change(step, NmkTaskKind::Development, "Implement", Some("review"))
+        .submit_change(
+            step,
+            "n-i-review",
+            NmkTaskKind::Development,
+            "Implement",
+            Some("review"),
+        )
         .unwrap();
     assert_eq!(created, None);
+    // The change belongs to the intent's N and names its step.
+    assert_eq!(state.changes[&change].source_n, "n-i-review");
+    assert_eq!(state.changes[&change].target(), step.id);
     let manager = "m1";
     assert_eq!(state.changes[&change].manager, manager);
     assert_eq!(state.managers[manager], "review");
@@ -1124,7 +1134,7 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
             .answer(&task_node.id, &decision, "Wrong origin")
             .is_err()
     );
-    state.answer(&step.id, &decision, "Proceed").unwrap();
+    state.answer("n-i-review", &decision, "Proceed").unwrap();
     state.set_session(&step.id, AgentKind::Codex, "codex-thread".to_owned());
     state.set_session(&step.id, AgentKind::Claude, "claude-session".to_owned());
     state.set_provider(&step.id, AgentKind::Claude);
@@ -1140,7 +1150,7 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     let restored = load_initial_gui_data(AgentKind::Codex);
     let state = &restored.workspaces[0].nmk;
     assert_eq!(state.mode, crate::nmk_model::WorkspaceMode::Nmk);
-    assert_eq!(state.decisions[&decision].source_n, step.id);
+    assert_eq!(state.decisions[&decision].source_n, "n-i-review");
     assert_eq!(state.decisions[&decision].manager, manager);
     assert_eq!(
         state.decisions[&decision].answer.as_deref(),
@@ -1281,7 +1291,7 @@ fn unmigrated_old_store_loads_to_defaults() {
     assert!(nmk.mode.is_nmk());
     assert_eq!(nmk.models, crate::nmk_model::NmkWorkspaceModels::default());
     assert_eq!(nmk.managers.keys().collect::<Vec<_>>(), ["m1"]);
-    assert!(nmk.changes.is_empty() && nmk.lanes.is_empty() && nmk.created.is_empty());
+    assert!(nmk.changes.is_empty() && nmk.lanes.is_empty() && nmk.handoffs.is_empty());
     // An empty sidecar layout is the default one: Main alone in one column.
     assert_eq!(loaded.agent_rows.len(), 1);
     assert_eq!(loaded.agent_rows[0].columns.len(), 1);

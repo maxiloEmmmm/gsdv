@@ -213,15 +213,10 @@ impl WorkspaceRuntime {
         // gsdv started this N to work its inbox and the user has not opened it: the digest says
         // so (derived each time, so a re-delivered batch never carries a stale note).
         let prepared = role == NmkRole::N && !live.opened;
-        // A submit permission withdrawn before its N saw it (O-62: started, stopped before the
-        // first digest, started again): only the withdrawal note goes out, not the permission.
-        let revoked = state
-            .submit_revocation(agent)
-            .map(|revocation| MailEntry::development_request(agent, &revocation.grant).hash);
         // Old-plan and accepted-change events are dropped here without waking anyone.
         let entries = mailbox.take(|entry| match &entry.scope {
             Some((change, plan)) => nmk_scheduler::scope_current(state, change, *plan),
-            None => Some(entry.hash) != revoked,
+            None => true,
         });
         // A question withdrawn before the recipient saw it is dropped with its withdrawal.
         let (entries, cancelled) = cancel_withdrawn(entries);
@@ -264,8 +259,7 @@ impl WorkspaceRuntime {
         } else {
             (Vec::new(), Vec::new())
         };
-        let granted = role == NmkRole::N && state.submit_grant(agent).is_some();
-        let text = nmk_digest::digest(agent, &entries, &ledger, &notes, granted);
+        let text = nmk_digest::digest(agent, &entries, &ledger, &notes);
         let text = if prepared {
             super::prepare::with_prepare_note(text)
         } else {
@@ -377,7 +371,7 @@ impl WorkspaceRuntime {
                 for entry in entries.iter().filter(|entry| entry.dedupe) {
                     state.remember_delivery(agent, entry.hash);
                 }
-                // Grant results, news and handoffs are settled by delivery.
+                // News and takeovers are settled by delivery.
                 nmk_digest::drop_delivered_news(state, agent);
                 self.mark_nmk_topology_dirty(index);
                 self.mark_workspace_store_dirty();

@@ -26,6 +26,7 @@ mod lane;
 mod load_check;
 mod mailbox;
 mod nodes;
+mod owner;
 mod plan_spec;
 mod prepare;
 mod probe;

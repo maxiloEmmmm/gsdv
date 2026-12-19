@@ -21,6 +21,9 @@ impl WorkspaceRuntime {
         else {
             return;
         };
+        // A document row's menu acts on the N that owns it.
+        let owner = self.nmk_owner_of(index, id);
+        let id = owner.as_deref().unwrap_or(id);
         if let Err(error) = self.nmk_agent_action(index, id, action) {
             self.push_toast(error, ToastLevel::Error);
         }
@@ -76,13 +79,6 @@ impl WorkspaceRuntime {
                 self.slots[index].data.nmk.set_agent_config(id, config);
                 self.mark_workspace_store_dirty();
                 self.stop_nmk_node(index, id);
-                // The user's Stop is the one way to take back a step's submit permission (G7);
-                // after the stop, so the note waits for the resumed session (O-51).
-                self.nmk_revoke_submit_grant(
-                    index,
-                    id,
-                    crate::nmk_model::NmkGrantRevoke::StoppedByUser,
-                );
                 return Ok(());
             }
             Switch(next) => {

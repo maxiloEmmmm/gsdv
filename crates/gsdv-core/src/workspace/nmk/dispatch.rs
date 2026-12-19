@@ -5,10 +5,7 @@
 
 mod agent_settings;
 mod depend;
-mod handoff;
-mod notify;
 mod report;
-mod request;
 mod show;
 mod steps;
 mod target;
@@ -184,20 +181,6 @@ impl WorkspaceRuntime {
         if !self.nmk_node_exists(index, actor) {
             return Err("The calling agent is no longer registered in this workspace".into());
         }
-        // The workspace N has no node: it creates documents and hands them over (2.12).
-        if actor == crate::nmk_model::WORKSPACE_N
-            && matches!(
-                req.command,
-                Command::Submit { .. }
-                    | Command::Accept { .. }
-                    | Command::Return { .. }
-                    | Command::Amend { .. }
-                    | Command::Notify { .. }
-                    | Command::StartSteps { .. }
-            )
-        {
-            return Err(crate::nmk_model::WORKSPACE_N_NO_NODE.into());
-        }
         let passive = matches!(
             &req.command,
             Command::Show { .. }
@@ -207,7 +190,6 @@ impl WorkspaceRuntime {
                 | Command::ClaudeActivity { .. }
                 | Command::ClaudePrompt { .. }
                 | Command::Halt { .. }
-                | Command::Notify { .. }
         );
         if !passive && *self.workspace_store_paused.borrow() {
             return Err(crate::nmk_native_delivery::STORAGE_PAUSED.into());
@@ -260,8 +242,8 @@ impl WorkspaceRuntime {
             }
             Command::Rules => self.nmk_rules(index, actor),
             Command::Halt { reason } => self.nmk_halt(index, actor, &reason),
-            Command::Submit { kind, text } => {
-                let source = self.nmk_submit_source(index, actor, kind)?;
+            Command::Submit { kind, node, text } => {
+                let source = self.nmk_submit_source(index, actor, &node, kind)?;
                 if kind == NmkTaskKind::Development {
                     // Cases are read from the step's repository on its spec branch.
                     let branch = self.nmk_spec_branch(index, &source.repo)?;
@@ -277,13 +259,8 @@ impl WorkspaceRuntime {
                         agent: None,
                     }));
                 }
-                self.nmk_submit(index, actor, kind, &text)
+                self.nmk_submit(index, actor, &source, kind, &text)
             }
-            Command::StartSteps { parts } => {
-                self.nmk_start_task_steps(index, actor, actor, parts)
-                    .map(|result| json!(result))
-            }
-            Command::Notify { text, to } => self.nmk_notify_descendants(index, actor, &text, &to),
             Command::Branch {
                 node,
                 branch,
@@ -373,9 +350,6 @@ impl WorkspaceRuntime {
                 step,
                 text,
             } => self.nmk_report(index, actor, &change_id, &step, &text),
-            Command::Handoff { node, text } => self.nmk_handoff(index, actor, &node, &text),
-            Command::Request { node, text } => self.nmk_request(index, actor, &node, &text),
-            Command::HandoffWithdraw { node } => self.nmk_handoff_withdraw(index, actor, &node),
             Command::Withdraw {
                 decision_id,
                 reason,
@@ -639,49 +613,58 @@ impl WorkspaceRuntime {
             "next":"Recorded. End this turn now; gsdv stops your session when the turn ends. The user resumes the workspace; you will be told when that happens. Do not run halt again for this failure."}))
     }
 
-    /// The node a submit of `actor` is for: an N's own node; development only from a step.
-    /// Example: a step N, Development -> Ok(its step); a task N, Development -> Err.
+    /// The node an N's submit names: any step, task or project (development only a step).
+    /// Example: ("n-i-x", "a1b2c3", Development) -> Ok(that step); a task, Development -> Err.
     pub(super) fn nmk_submit_source(
         &self,
         index: usize,
         actor: &str,
+        node: &str,
         kind: NmkTaskKind,
     ) -> Result<crate::nmk_model::NmkRequirement, String> {
+        if !crate::nmk_model::is_n_agent(actor) {
+            return Err("only an N may submit a change".into());
+        }
+        let id = self.nmk_node_target(index, node)?;
         let source = self
-            .nmk_requirements(index)
-            .iter()
-            .find(|n| n.id == actor)
-            .ok_or("only a requirement agent may submit a change")?
-            .clone();
-        if kind == NmkTaskKind::Development && source.kind != data::WorkflowAgentTargetKind::Step {
-            return Err("开发变更由 step 的 N 提交".into());
+            .nmk_requirement(index, &id)
+            .cloned()
+            .ok_or_else(|| format!("{node}: the node is not in the loaded workflow"))?;
+        use data::WorkflowAgentTargetKind::{Project, Step, Task};
+        if !matches!(source.kind, Step | Task | Project) {
+            return Err(format!("{node}: submit names a step, task or project"));
+        }
+        if kind == NmkTaskKind::Development && source.kind != Step {
+            return Err(crate::nmk_model::DEVELOPMENT_FROM_STEP.into());
         }
         Ok(source)
     }
 
-    /// Open a change for the source N after validation and route it by its intent: development
-    /// wakes the intent's M, smoke and research go to one of its Ks; without an intent the
-    /// change waits for one at its anchor (see [`Self::nmk_held_reply`]). It takes effect at once:
-    /// the N submits within the user's intent by itself.
-    /// Example: a step under dark-mode -> {"change_id":"c7","manager":"m2",…}; one under a
-    /// project without an intent -> {"change_id":"c8","manager":null,"held":{…}}.
+    /// Open a change on `source` for its N after validation and route it by its intent:
+    /// development wakes the intent's M, smoke and research go to one of its Ks; without an
+    /// intent the change waits for one at its anchor (see [`Self::nmk_held_reply`]). It takes
+    /// effect at once: the N submits within the user's intent by itself. The change belongs to
+    /// the node's N (`source_n`), whoever submitted it.
+    /// Example: a step under dark-mode -> {"change_id":"c7","manager":"m2","source_n":
+    /// "n-i-dark-mode",…}; one under a project without an intent -> {"change_id":"c8",
+    /// "manager":null,"held":{…}}.
     pub(super) fn nmk_submit(
         &mut self,
         index: usize,
         actor: &str,
+        source: &crate::nmk_model::NmkRequirement,
         kind: NmkTaskKind,
         text: &str,
     ) -> Reply {
-        let source = self.nmk_submit_source(index, actor, kind)?;
-        let (change_id, route) = self.nmk_open_change(index, &source, kind, text)?;
-        if kind == NmkTaskKind::Development {
-            self.nmk_use_submit_grant(index, actor, &change_id);
-        }
+        let (change_id, route) = self.nmk_open_change(index, source, kind, text)?;
+        let owner = self.slots[index].data.nmk.changes[&change_id]
+            .source_n
+            .clone();
         match route {
             super::route::Route::Held { anchor, n } => {
                 Ok(self.nmk_held_reply(index, &change_id, actor, &anchor, &n))
             }
-            super::route::Route::Intent(_) => self.nmk_deliver_submit(index, &change_id, actor),
+            super::route::Route::Intent(_) => self.nmk_deliver_submit(index, &change_id, &owner),
         }
     }
 
@@ -1133,12 +1116,15 @@ impl WorkspaceRuntime {
         json!({"decision_id":id, "source_n":source})
     }
 
-    /// Check membership in the current projection. Example: deleting a workflow node revokes its sending identity.
+    /// Whether `agent` is an agent of the workspace: an M, a K, or an N the projection lists
+    /// (the workspace N, an intent's N); a document node is no agent.
+    /// Example: "n-i-dark-mode" while that intent is known -> true; "n-root-r001-p001" -> false.
     pub fn nmk_node_exists(&self, index: usize, agent: &str) -> bool {
         let state = &self.slots[index].data.nmk;
         state.managers.contains_key(agent)
             || state.workers.contains_key(agent)
-            || self.nmk_requirements(index).iter().any(|n| n.id == agent)
+            || (crate::nmk_model::is_n_agent(agent)
+                && self.nmk_requirements(index).iter().any(|n| n.id == agent))
     }
 
     /// Apply a human verdict. Accept: ledger, then the change joins the land queue and is
@@ -1266,19 +1252,6 @@ impl WorkspaceRuntime {
         if decision.kind == NmkDecisionKind::User && decision.manager.is_empty() {
             state.answer(origin, id, text)?;
             self.mark_nmk_topology_dirty(index);
-            return Ok(true);
-        }
-        if decision.kind == NmkDecisionKind::Request {
-            // The answer goes back to the requesting N; offline it reads it on its next start.
-            let requester = decision.manager.clone();
-            state.answer(origin, id, text)?;
-            self.mark_nmk_topology_dirty(index);
-            if let Some(entry) = crate::nmk_digest::request_answer_entry(
-                id,
-                &self.slots[index].data.nmk.decisions[id],
-            ) {
-                self.nmk_notify(index, &requester, Some(origin), entry);
-            }
             return Ok(true);
         }
         let recipient = decision.recipient().to_owned();

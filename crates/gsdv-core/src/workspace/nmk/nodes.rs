@@ -605,8 +605,8 @@ impl WorkspaceRuntime {
     }
 
     /// Install an immutable workflow projection, e.g. after a file rename. The workspace node
-    /// gets the directory name as its label, and coordination nodes their recursive completion
-    /// (in-memory graph walk, no IO).
+    /// gets the directory name as its label, coordination nodes their recursive completion
+    /// (in-memory graph walk, no IO), and every intent an N row after the repository tree.
     pub fn install_nmk_requirements(
         &mut self,
         path: &Path,
@@ -627,6 +627,11 @@ impl WorkspaceRuntime {
                 &mut requirements,
                 &slot.data.nmk,
                 &facts.graph,
+            );
+            requirements.extend(
+                super::owner::intents(&slot.data.nmk, &facts.graph)
+                    .iter()
+                    .map(|intent| crate::nmk_model::intent_requirement(intent)),
             );
         }
         let Some(view) = self.nmk_view_entry(path) else {
@@ -675,9 +680,6 @@ impl WorkspaceRuntime {
             .map(|slot| &slot.data)
             .position(|w| w.path == path)
         {
-            self.nmk_drop_stale_handoffs(index);
-            self.nmk_drop_stale_grants(index);
-            self.nmk_drop_stale_grant_results(index);
             // Spec commands answer once their commit is loaded (O-56): an amend right after
             // reads the new spec for its plan snapshot.
             self.nmk_release_spec_replies(path);
@@ -691,7 +693,10 @@ impl WorkspaceRuntime {
                 if !first_load {
                     self.nmk_notify_released(index, &old_graph);
                 }
-                // Changes held for their intent go to its M once the spec gives them one.
+                // Each change and question goes to its node's N (once for a ledger of per-node
+                // Ns; then when the workspace N wrote an intent); changes held for their intent
+                // go to its M once the spec gives them one.
+                self.nmk_rehome(index);
                 self.nmk_route_held(index);
                 self.nmk_retry_prerequisites(index);
                 // Lanes wait for the first load (targets and prerequisites come from the graph).
@@ -710,89 +715,6 @@ impl WorkspaceRuntime {
                 // user: the prepare starts are recomputed.
                 self.nmk_prepare_soon(index);
             }
-        }
-    }
-
-    /// Drop handoffs to nodes that left a repository loaded from its spec branch (the document
-    /// was removed): their N will never open. Other repositories keep their handoffs.
-    /// Example: n-ws handed off task c3d4, the user deleted it -> the handoff goes.
-    fn nmk_drop_stale_handoffs(&mut self, index: usize) {
-        let stale = self.nmk_gone_nodes(index, self.slots[index].data.nmk.handoffs.keys());
-        if stale.is_empty() {
-            return;
-        }
-        for target in &stale {
-            self.slots[index].data.nmk.handoffs.remove(target);
-            crate::nmk_journal::record(
-                &self.slots[index].data.path,
-                NmkEvent::Handoff,
-                serde_json::json!({"node": target, "dropped": "node removed"}),
-            );
-        }
-        self.mark_workspace_store_dirty();
-    }
-
-    /// The N IDs among `ids` whose node left a repository loaded from its spec branch. Only
-    /// such a repository can say a node is gone; one read from its directory (no spec branch
-    /// yet) may simply sit on another branch (O-19).
-    /// Example: n-api-…-k3f9aa after its step was deleted on the spec branch -> [it].
-    pub(in crate::workspace::nmk) fn nmk_gone_nodes<'a>(
-        &self,
-        index: usize,
-        ids: impl IntoIterator<Item = &'a String>,
-    ) -> Vec<String> {
-        let facts = self.nmk_facts(index);
-        let requirements = self.nmk_requirements(index);
-        let known: BTreeSet<&str> = requirements.iter().map(|node| node.id.as_str()).collect();
-        let repos: Vec<String> = requirements
-            .iter()
-            .filter(|node| node.kind == crate::data::WorkflowAgentTargetKind::Repo)
-            .filter(|node| facts.spec_branches.contains_key(&node.repo))
-            .map(|node| format!("{}-", node.id))
-            .collect();
-        ids.into_iter()
-            .filter(|id| {
-                !known.contains(id.as_str())
-                    && repos.iter().any(|repo| id.starts_with(repo.as_str()))
-            })
-            .cloned()
-            .collect()
-    }
-
-    /// Revoke the submit permissions of steps that were ticked or removed (O-46), on the
-    /// workflow projection that shows it. Example: n-…-3231bf ticked -> its grant goes.
-    fn nmk_drop_stale_grants(&mut self, index: usize) {
-        let granted: Vec<String> = self.slots[index]
-            .data
-            .nmk
-            .granted_steps()
-            .map(str::to_owned)
-            .collect();
-        if granted.is_empty() {
-            return;
-        }
-        let completed: Vec<String> = granted
-            .iter()
-            .filter(|step| {
-                self.nmk_requirements(index)
-                    .iter()
-                    .any(|row| &row.id == *step && row.completed)
-            })
-            .cloned()
-            .collect();
-        for step in completed {
-            self.nmk_revoke_submit_grant(
-                index,
-                &step,
-                crate::nmk_model::NmkGrantRevoke::StepCompleted,
-            );
-        }
-        for step in self.nmk_gone_nodes(index, &granted) {
-            self.nmk_revoke_submit_grant(
-                index,
-                &step,
-                crate::nmk_model::NmkGrantRevoke::StepRemoved,
-            );
         }
     }
 
@@ -982,27 +904,24 @@ impl WorkspaceRuntime {
                 Ok(())
             }
             NmkCanvasAction::Select(id) => {
+                // A document node opens the N that owns it (its intent's, else the workspace
+                // N); the tree keeps the node it came from.
+                let agent = self.nmk_owner_of(index, &id).unwrap_or_else(|| id.clone());
                 let slot = &mut self.slots[index];
                 let view = slot.nmk.get_or_insert_default();
-                if slot.data.nmk.managers.contains_key(&id) {
-                    view.active_manager = Some(id.clone());
+                if slot.data.nmk.managers.contains_key(&agent) {
+                    view.active_manager = Some(agent.clone());
                 }
                 view.preview_step = None;
-                if NmkRole::of(&id) == Some(NmkRole::N) {
+                if NmkRole::of(&id) == Some(NmkRole::N) && !crate::nmk_model::is_n_agent(&id) {
                     view.workflow_node = Some(id.clone());
                 }
-                view.selected = Some(id.clone());
-                self.start_nmk_node(index, &id)
+                view.selected = Some(agent.clone());
+                self.start_nmk_node(index, &agent)
             }
-            NmkCanvasAction::SubmitStep(id) => self
-                .nmk_request_step(index, &id, false, crate::nmk_model::GRANT_BY_USER)
-                .map(|queued| (self.present)(Presentation::Steps(StepsOutcome::Requested(queued)))),
             NmkCanvasAction::StartSteps(id) => self
-                .nmk_start_task_steps(index, &id, crate::nmk_model::GRANT_BY_USER, false)
+                .nmk_start_steps(index, &id)
                 .map(|result| (self.present)(Presentation::Steps(StepsOutcome::Started(result)))),
-            NmkCanvasAction::StopDoneSteps(id) => self
-                .nmk_stop_done_steps(index, &id)
-                .map(|result| (self.present)(Presentation::Steps(StepsOutcome::Stopped(result)))),
             NmkCanvasAction::Toggle(id) => {
                 let view = self.slots[index].nmk.get_or_insert_default();
                 view.canvas.invalidate();
@@ -1083,6 +1002,10 @@ impl WorkspaceRuntime {
 
     /// The launch itself, e.g. k3 resumes its session in its worktree.
     fn launch_nmk_process(&mut self, index: usize, id: &str, resume: bool) -> Result<(), String> {
+        // One N per intent: a document node has no N of its own (Select opens its owner).
+        if NmkRole::of(id) == Some(NmkRole::N) && !crate::nmk_model::is_n_agent(id) {
+            return Err("A document node has no N of its own: open its intent's N".into());
+        }
         // M and K work on branches, which need the git check to pass first; they start
         // afterwards.
         if matches!(NmkRole::of(id), Some(NmkRole::M | NmkRole::K)) && !self.nmk_git_ready(index) {

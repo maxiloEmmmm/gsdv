@@ -69,30 +69,17 @@ pub enum Command {
         /// Fault and the last completed operation.
         reason: String,
     },
-    /// N: open a change for this node; development only from a step's N.
+    /// N: open a change on a node (development only on a step); the change belongs to the
+    /// node's N (its intent's, else the workspace N).
     Submit {
         /// Development, smoke, or research.
         kind: NmkTaskKind,
+        /// The node, e.g. "a1b2c3" or "shop#p1x2/t3k4/a1b2c3".
+        node: String,
         /// What to do, referring to the already-written document.
         text: String,
     },
-    /// Task N: start development for its unfinished Steps after a user request.
-    StartSteps {
-        /// `--parts`: also the unfinished Steps of its References parts (O-44), each Step N
-        /// submitting for itself.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        parts: bool,
-    },
-    /// Repo, project or task N: tell the running Ns below it that its documents changed.
-    Notify {
-        /// What changed in which document.
-        text: String,
-        /// `--to NODE[,NODE…]` (O-56): only the Ns of these nodes below or among the parts,
-        /// with the Ns between (the chain down to them); empty = every running N below.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        to: Vec<String>,
-    },
-    /// N: replace an exact fragment in an authorized requirement.
+    /// N: replace an exact fragment of any requirement.
     SpecEdit {
         /// Target requirement.
         node: String,
@@ -105,7 +92,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
     },
-    /// N: add a sibling step to its task; the workspace N adds to any task (`仓库名#pppp/tttt`).
+    /// N: add a step to any task (`仓库名#pppp/tttt`).
     SpecAddStep {
         /// Target task.
         task: String,
@@ -117,14 +104,13 @@ pub enum Command {
         /// CSV"; required (checked by the drain).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
-        /// `--coord NODE` (workspace N, TASK names a repository): the coordination task the new
+        /// `--coord NODE` (TASK names a repository): the coordination task the new
         /// step belongs to; gsdv writes the repository's root, project and task, one line each
         /// pointing there, e.g. "ledger-core#2w35/tzqw".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         coord: Option<String>,
     },
-    /// Task N (project N for a task; the workspace N for what it still owns): delete a node;
-    /// gsdv cancels the open changes on it.
+    /// N: delete a step, task or project; gsdv cancels the open changes on it.
     SpecDrop {
         /// The node to delete, e.g. "st1sss" or "shop#p1x2/t3k4".
         node: String,
@@ -137,8 +123,8 @@ pub enum Command {
     Fact {
         /// The fact in the user's words, one line, e.g. "测试机：lab-b".
         text: String,
-        /// `--scope step|task|project` at or above the caller (default: the caller's own node);
-        /// the workspace N and a repository N name a node, e.g. "shop-api#p1x2".
+        /// `--scope NODE` (required): the step, task or project it holds for, e.g.
+        /// "shop-api#p1x2".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
     },
@@ -166,14 +152,14 @@ pub enum Command {
         body: String,
     },
     /// Plain agent, after the user's `ok` in this turn: submit development for one step;
-    /// the step's N is the change's source.
+    /// the step's N (its intent's, else the workspace N) is the change's source.
     AgentSubmit {
         /// Target step, e.g. "zettos-task#k3f9aa".
         step: String,
         /// Development instructions.
         text: String,
     },
-    /// Workspace N: write the first root.md of a repository that has no spec yet.
+    /// N: write the first root.md of a repository that has no spec yet.
     SpecInit {
         /// Repository name, e.g. `zettos-build`.
         repo: String,
@@ -184,7 +170,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
     },
-    /// Workspace N: add a project to a repository's spec.
+    /// N: add a project to a repository's spec.
     SpecAddProject {
         /// Repository name, e.g. `zettos-build`.
         repo: String,
@@ -197,7 +183,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
     },
-    /// Workspace N: add a task to a project (`仓库名#pppp`).
+    /// N: add a task to a project (`仓库名#pppp`).
     SpecAddTask {
         /// Target project.
         project: String,
@@ -270,8 +256,9 @@ pub enum Command {
         /// Impact, options and recommendation.
         question: String,
     },
-    /// M: tell another node's N about a defect or a needed companion change found while working
-    /// on a change; that N decides (a fix, or a new step) and answers M.
+    /// M: tell the N of another node (its intent's N) about a defect or a needed companion
+    /// change found while working on a change; that N decides (a fix, or a new step) and
+    /// answers M.
     Report {
         /// Change during which it was found.
         change_id: String,
@@ -279,25 +266,6 @@ pub enum Command {
         step: String,
         /// Symptom, reproduction and impact.
         text: String,
-    },
-    /// N: ask the N of another document (usually the project or task above) to change it.
-    Request {
-        /// The node whose document should change: `仓库名#id`, `仓库名` or the N's ID.
-        node: String,
-        /// What should change and why.
-        text: String,
-    },
-    /// Workspace N, or the N that created the node (O-65): hand it over to its N with a note.
-    Handoff {
-        /// The node: `仓库名#id`, `仓库名` or the N's ID.
-        node: String,
-        /// Background, why it was split this way, what comes next.
-        text: String,
-    },
-    /// The sender: withdraw its handoffs to a node that its N has not received yet.
-    HandoffWithdraw {
-        /// The node: `仓库名#id`, `仓库名` or the N's ID.
-        node: String,
     },
     /// The change's source N: end the change for good (it is
     /// cancelled, not landed; its K stops, every item tied to it leaves every list).
@@ -468,7 +436,7 @@ Any role:
                                                session starts with); run it when a digest says so
   gsdv nmk overview [--panel ID] [--markdown]  Live Panel of the whole workspace's NMK state
                                                (graph, lanes, K activity, blocks, open changes)
-N (requirement; every command takes effect at once):
+N (the workspace N or an intent's N; it writes any document; every command takes effect at once):
   gsdv nmk ask-user QUESTION [--option A]... [--recommend A] [--detail-file F]
                                                one question the documents and the intent cannot decide (a
                                                product behavior or an architecture-level choice): one plain
@@ -477,20 +445,15 @@ N (requirement; every command takes effect at once):
                                                thing the user's list shows; answer it with `answer` after
                                                the user replied
   gsdv nmk withdraw DECISION REASON            withdraw your question to the user
-  gsdv nmk submit development|smoke|research TEXT   development: step N only
-  gsdv nmk start-steps [--parts]               task N: start all unfinished Steps; --parts also the
-                                               unfinished Steps of its References parts (each Step N
-                                               submits for itself)
-  gsdv nmk notify TEXT [--to NODE,...]         repo/project/task N: tell running Ns below; --to
-                                               only those nodes' Ns and the Ns between
-  gsdv nmk fact TEXT [--scope step|task|project]
-                                               a standing fact or rule the user said (test machine,
+  gsdv nmk submit development STEP TEXT         develop a step (6-character ID or 仓库名#…/stepid)
+  gsdv nmk submit smoke|research NODE TEXT     check a step, task or project
+  gsdv nmk fact TEXT --scope NODE              a standing fact or rule the user said (test machine,
                                                account, temporary config, permission), one line in
-                                               their words: gsdv writes it into that level's
-                                               `## 测试环境` / `## 约定` (the same text before the
-                                               first colon replaces the old line) and tells the Ks
-                                               working below it at once; no new plan. Default: your
-                                               own node; a narrower node's line wins over a wider one
+                                               their words: gsdv writes it into NODE's (a step, task
+                                               or project) `## 测试环境` / `## 约定` (the same text
+                                               before the first colon replaces the old line) and
+                                               tells the Ks working below it at once; no new plan;
+                                               a narrower node's line wins over a wider one
   gsdv nmk branch [REPO|REPO#STEP [BRANCH|--unset]]
                                                the target branch gsdv keeps for a repository (also
                                                its spec branch) or one step, when the user asks to
@@ -499,19 +462,23 @@ N (requirement; every command takes effect at once):
                                                only when the user's words change the expected result
                                                of a case: the work done for it is void (new plan).
                                                Other document edits need no amend
-  gsdv nmk cancel CHANGE REASON                step N: drop your change for good (not landed; its K
+  gsdv nmk cancel CHANGE REASON                drop your change for good (not landed; its K
                                                stops, its holds and questions go, waits on it are
                                                released; branch and commits stay)
-  gsdv nmk spec edit NODE --old-file FILE --new-file FILE --why TEXT
-  gsdv nmk spec add-step TASK --title TITLE --file FILE --why TEXT   TASK: your task, or REPO#pppp/tttt
-  gsdv nmk spec drop NODE --why TEXT           task N: delete a step of your task (a project N a
-                                               task of its project); gsdv cancels its open changes
+  gsdv nmk spec edit NODE --old-file FILE --new-file FILE --why TEXT   any node
+  gsdv nmk spec add-step REPO#pppp/tttt --title TITLE --file FILE --why TEXT
+  gsdv nmk spec add-step REPO --coord NODE --title TITLE --file FILE --why TEXT
+                                               a step in another repository for coordination task
+                                               NODE: gsdv writes that repository's root, project and
+                                               task itself (the task cites NODE in its References)
+  gsdv nmk spec add-task REPO#pppp --name NAME --file FILE --why TEXT
+  gsdv nmk spec add-project REPO --name NAME --file FILE --why TEXT
+  gsdv nmk spec init REPO --file FILE --why TEXT          first root.md of a repository without a spec
+  gsdv nmk spec drop NODE --why TEXT           delete a step, task or project; gsdv cancels its open
+                                               changes
                                                --why (every spec write): one plain line, at most 120
                                                characters, what changed and why; the user reads it in
                                                the document change feed and opens the diff
-  gsdv nmk request NODE TEXT                   ask the N of another document (仓库名#id | 仓库名 | N ID) to change
-                                               it (n-ws: ask the workspace N to create a node);
-                                               the answer comes back to you
   gsdv nmk depend ID... --decision DECISION    a pending decision to you that can only be answered
                                                after IDs (open changes / pending decisions): it comes
                                                back with their outcomes once all landed / were answered
@@ -520,21 +487,8 @@ N (requirement; every command takes effect at once):
   gsdv nmk return CHANGE ROUND FEEDBACK
   gsdv nmk answer DECISION TEXT
   gsdv nmk continue CHANGE                     retry gsdv's held action on your change once its cause is gone
-Workspace N (n-ws; no document; edits only nodes it created until handoff or their first change):
-  gsdv nmk spec init REPO --file FILE --why TEXT          first root.md of a repository without a spec
-  gsdv nmk spec add-project REPO --name NAME --file FILE --why TEXT
-  gsdv nmk spec add-task REPO#pppp --name NAME --file FILE --why TEXT
-  gsdv nmk spec add-step REPO#pppp/tttt --title TITLE --file FILE --why TEXT
-  gsdv nmk spec add-step REPO --coord NODE --title TITLE --file FILE --why TEXT
-                                               a step in another repository for coordination task
-                                               NODE: gsdv writes that repository's root, project and
-                                               task itself (the task cites NODE in its References)
-  gsdv nmk fact TEXT --scope NODE              a standing fact for NODE (仓库名#pppp | 仓库名#pppp/tttt | 仓库名#ssssss)
-  gsdv nmk branch REPO BRANCH                  a repository's target branch (needed before its first
-                                               spec when it has no origin/HEAD)
-  gsdv nmk spec edit NODE --old-file FILE --new-file FILE --why TEXT   a node it created and still owns
-  gsdv nmk handoff NODE TEXT                   hand a node (仓库名#id | 仓库名 | N ID) to its N with a note
-  gsdv nmk handoff --withdraw NODE             withdraw your handoffs to NODE its N has not received yet
+Workspace N (n-ws): owns the documents without an intent; writing `意图：<id>` hands them to
+  that intent's N (gsdv starts it with a summary).
 M (manager):
   gsdv nmk dispatch CHANGE TEXT --plan PLAN    gsdv picks the K: the one holding the change's branch,
                                                else a free K, else a new one if the budget allows,
@@ -544,8 +498,8 @@ M (manager):
   gsdv nmk answer QUESTION TEXT
   gsdv nmk withdraw DECISION REASON
   gsdv nmk report CHANGE TARGET TEXT           defect or companion change found during CHANGE; TARGET is a
-                                               step ID, N ID, 仓库名, 仓库名#id or the repository's relative
-                                               path (infra/orbit-deploy[#id]); its N decides
+                                               step ID, 仓库名, 仓库名#id or the repository's relative
+                                               path (infra/orbit-deploy[#id]); its intent's N decides
   gsdv nmk await CHANGE
   gsdv nmk block CHANGE REASON [--worker K] (--wait ID... | --user)
                                                hold work. --wait (repeatable) an open change or pending
@@ -894,33 +848,18 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["halt", reason] => Command::Halt {
             reason: text(reason),
         },
-        ["submit", kind, body] => Command::Submit {
+        ["submit", kind, node, body] => Command::Submit {
             kind: serde_json::from_value(Value::from(*kind))
                 .context("expected development, smoke or research")?,
+            node: text(node),
             text: text(body),
         },
-        ["submit", _, _, rest @ ..] => bail!(
-            "unexpected arguments {rest:?}: submit takes no flags. `--node` was removed: each N submits for its own node, development only from a step's N"
+        ["submit", ..] => bail!(
+            "expected `submit development|smoke|research NODE TEXT` (NODE: the step, task or project, e.g. a1b2c3 or shop#p1x2/t3k4)"
         ),
-        ["start-steps"] => Command::StartSteps { parts: false },
-        ["start-steps", "--parts"] => Command::StartSteps { parts: true },
-        ["notify", body, rest @ ..] => {
-            let options = flags(rest, &["--to"])?;
-            Command::Notify {
-                text: text(body),
-                to: options
-                    .get("--to")
-                    .map(|nodes| {
-                        nodes
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|node| !node.is_empty())
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-            }
-        }
+        ["start-steps", ..] | ["notify", ..] | ["request", ..] | ["handoff", ..] => bail!(
+            "removed: one N owns every document of its intent, so there is nobody to hand over to, request from or notify. Edit the documents yourself (`spec edit`, `spec add-step`); submit steps with `submit development STEP TEXT`"
+        ),
         ["spec", "edit", node, rest @ ..] => {
             let options = flags(rest, &["--old-file", "--new-file", "--why"])?;
             Command::SpecEdit {
@@ -958,9 +897,9 @@ fn parse(args: &[&str]) -> Result<Command> {
         },
         ["fact", body, rest @ ..] => Command::Fact {
             text: text(body),
-            scope: flags(rest, &["--scope"])?
-                .get("--scope")
-                .map(|scope| text(scope)),
+            scope: Some(text(flags(rest, &["--scope"])?.get("--scope").context(
+                "--scope NODE is required (the step, task or project it holds for)",
+            )?)),
         },
         ["branch"] => Command::Branch {
             node: None,
@@ -1042,15 +981,6 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["report", change, step, body] => Command::Report {
             change_id: text(change),
             step: text(step),
-            text: text(body),
-        },
-        ["request", node, body] => Command::Request {
-            node: text(node),
-            text: text(body),
-        },
-        ["handoff", "--withdraw", node] => Command::HandoffWithdraw { node: text(node) },
-        ["handoff", node, body] => Command::Handoff {
-            node: text(node),
             text: text(body),
         },
         ["cancel", change, reason] => Command::Cancel {

@@ -475,13 +475,18 @@ impl WorkspaceRuntime {
         use crate::nmk_model::NmkTaskKind;
         let (change_id, route) =
             self.nmk_open_change(index, step, NmkTaskKind::Development, text)?;
-        self.nmk_use_submit_grant(index, &step.id, &change_id);
+        let owner = self.slots[index].data.nmk.changes[&change_id]
+            .source_n
+            .clone();
         match route {
             super::route::Route::Held { anchor, n } => {
-                Ok(self.nmk_held_reply(index, &change_id, &step.id, &anchor, &n))
+                Ok(self.nmk_held_reply(index, &change_id, &owner, &anchor, &n))
             }
             super::route::Route::Intent(_) => {
-                let from = format!("a plain agent for {} (its N is the source)", step.id);
+                let from = format!(
+                    "a plain agent for {} (its N {owner} is the source)",
+                    step.id
+                );
                 self.nmk_deliver_submit(index, &change_id, &from)
             }
         }

@@ -50,8 +50,8 @@ impl WorkspaceRuntime {
     }
 
     /// The role prompt node `id` launches with: the shared gsdv-wf-view protocol plus only
-    /// this role's rules (progressive disclosure); the workspace N gets its own section of n.md
-    /// and the repository list; an N also gets the running gsdv's gsdv-wf.
+    /// this role's rules (progressive disclosure); an N also gets who it is, the documents it
+    /// owns, the repository list and the running gsdv's gsdv-wf.
     /// Example: (k1, K, "K1") -> "Your gsdv NMK role is k. Node ID: k1. Scope: K1.\n…k.md…".
     pub(in crate::workspace::nmk) fn nmk_role_prompt(
         &self,
@@ -60,20 +60,11 @@ impl WorkspaceRuntime {
         role: NmkRole,
         scope: &str,
     ) -> RolePrompt {
-        let (role_rules, context) = if id == crate::nmk_model::WORKSPACE_N {
-            let view = self.nmk_view(&self.slots[index].data.path);
-            (
-                workspace_n::rules(),
-                workspace_n::context(
-                    view.map(|view| view.requirements.as_slice())
-                        .unwrap_or_default(),
-                    view.map(|view| view.facts.repos.as_ref()),
-                    view.map(|view| view.facts.spec_branches.as_ref())
-                        .unwrap_or(&BTreeMap::new()),
-                ),
-            )
+        let role_rules = role.rules();
+        let context = if role == NmkRole::N {
+            self.nmk_n_context(index, id)
         } else {
-            (role.rules(), String::new())
+            String::new()
         };
         // An N writes documents: it gets the running gsdv's gsdv-wf too, so an older copy
         // installed in the provider's global skills (or none, with an isolated store) does
@@ -97,6 +88,41 @@ impl WorkspaceRuntime {
             format!("{shared_rules}\n{role_rules}\n{document_rules}").as_bytes(),
         );
         RolePrompt { text, rules_hash }
+    }
+
+    /// What an N is told about itself: the workspace N owns the documents without an intent;
+    /// an intent's N owns every document of its intent. Example: "n-i-dark-mode" -> "You are
+    /// the N of intent dark-mode…\n你的文档…- shop / 导出 / 按钮 · shop#p1/t1/a1b2c3\n…".
+    fn nmk_n_context(&self, index: usize, id: &str) -> String {
+        use crate::data::WorkflowAgentTargetKind as Kind;
+        let who = match crate::nmk_model::n_intent(id) {
+            Some(intent) => format!(
+                "You are the N of intent {intent} (ID {id}): every document of this intent, in every repository, is yours to write; you pair with its M, and the user talks to you about it."
+            ),
+            None => format!(
+                "You are the workspace N (ID {id}): the documents without an intent are yours. Agree an intent ID with the user and write `意图：<id>`; from then on that intent's N owns them (gsdv starts it with a summary)."
+            ),
+        };
+        let requirements = self.nmk_requirements(index);
+        let owned: Vec<&crate::nmk_model::NmkRequirement> = requirements
+            .iter()
+            .filter(|node| {
+                matches!(
+                    node.kind,
+                    Kind::Repo | Kind::Project | Kind::Task | Kind::Step
+                )
+            })
+            .filter(|node| self.nmk_owner(index, node) == id)
+            .collect();
+        let view = self.nmk_view(&self.slots[index].data.path);
+        workspace_n::context(
+            &who,
+            &owned,
+            requirements,
+            view.map(|view| view.facts.repos.as_ref()),
+            view.map(|view| view.facts.spec_branches.as_ref())
+                .unwrap_or(&BTreeMap::new()),
+        )
     }
 
     /// `gsdv nmk rules`: the caller's current role prompt, the same text a new session of it

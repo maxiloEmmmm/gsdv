@@ -1,8 +1,8 @@
 //! Two views of what is addressed to the Ns, both derived from the ledger, never stored:
 //!
 //! - the N's inbox ([`inbox`]): everything an N handles by itself — M's questions, reports,
-//!   requests from other Ns, deliveries, gsdv's holds, changes waiting for an intent at its
-//!   anchor, handoffs on their way — plus its questions to the user. Its startup backlog, the
+//!   deliveries, gsdv's holds, changes waiting for an intent (the workspace N's), documents it
+//!   takes over from the workspace N — plus its questions to the user. Its startup backlog, the
 //!   prepare pump and `show` read it;
 //! - the user's questions ([`questions`]): only [`NmkDecisionKind::User`] (an N's `ask-user`,
 //!   M's `block --user` relayed to the N). The reply list, the tree's badges and the rail read
@@ -23,7 +23,7 @@ pub const FEED_ROWS: usize = 50;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InboxKind {
-    /// A question, report or request addressed to the N, or its question to the user.
+    /// A question or report addressed to the N, or its question to the user.
     Decision,
     /// A delivery for the N to accept or return.
     Review,
@@ -363,12 +363,9 @@ impl<'a> InboxItem<'a> {
             }
             Self::Hold(id, block) => block.label(id, state),
             Self::Intent(anchor, _) => crate::nmk_digest::intent_line(state, anchor),
-            Self::Handoff(n, handoff) => {
-                let node = nodes
-                    .iter()
-                    .find(|node| node.id == *n)
-                    .map_or(*n, |node| node.label.as_str());
-                format!("交接 {node}：{}", first(&handoff.text))
+            Self::Handoff(_, handoff) => {
+                let _ = nodes;
+                format!("接手 {}", first(&handoff.text))
             }
         }
     }
@@ -565,9 +562,13 @@ fn ancestry<'a>(
 ) -> Vec<&'a str> {
     let mut labels = Vec::new();
     let mut node = Some(requirement);
-    while let Some(current) =
-        node.filter(|current| current.kind != crate::data::WorkflowAgentTargetKind::Workspace)
-    {
+    while let Some(current) = node.filter(|current| {
+        !matches!(
+            current.kind,
+            crate::data::WorkflowAgentTargetKind::Workspace
+                | crate::data::WorkflowAgentTargetKind::Intent
+        )
+    }) {
         labels.push(current.label.as_str());
         node = current
             .parent
@@ -598,7 +599,12 @@ pub struct ShortTitle {
 pub fn short_titles(tabs: &[ReplyTab<'_>], language: AppLanguage) -> Vec<ShortTitle> {
     let workspace: Vec<String> = tabs
         .iter()
-        .map(|tab| crate::nmk_canvas::workspace_title(language, &tab.requirement.label))
+        .map(|tab| match tab.requirement.kind {
+            crate::data::WorkflowAgentTargetKind::Intent => {
+                crate::nmk_canvas::intent_caption(&tab.requirement.label)
+            }
+            _ => crate::nmk_canvas::workspace_title(language, &tab.requirement.label),
+        })
         .collect();
     let paths: Vec<Vec<&str>> = tabs
         .iter()

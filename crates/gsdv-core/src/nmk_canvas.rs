@@ -11,7 +11,8 @@ use std::{
     sync::Arc,
 };
 
-/// Commands specific to Workflow node kinds, e.g. a Step offers Start scheduling in both frontends.
+/// Commands specific to Workflow node kinds, e.g. a Step offers Start scheduling in both
+/// frontends: its N (its intent's) is asked to submit it.
 pub fn step_menu(
     node: &NmkRequirement,
     language: AppLanguage,
@@ -20,108 +21,61 @@ pub fn step_menu(
     match node.kind {
         WorkflowAgentTargetKind::Step => vec![(
             label("Start scheduling"),
-            NmkCanvasAction::SubmitStep(node.id.clone()),
+            NmkCanvasAction::StartSteps(node.id.clone()),
         )],
-        WorkflowAgentTargetKind::Task => vec![
-            (
-                label("Schedule all unfinished steps"),
-                NmkCanvasAction::StartSteps(node.id.clone()),
-            ),
-            (
-                label("Stop completed Step agents"),
-                NmkCanvasAction::StopDoneSteps(node.id.clone()),
-            ),
-        ],
+        WorkflowAgentTargetKind::Task => vec![(
+            label("Schedule all unfinished steps"),
+            NmkCanvasAction::StartSteps(node.id.clone()),
+        )],
         _ => Vec::new(),
     }
 }
 
-/// Result of a Task-wide start, e.g. two new requests and one Step already developing.
+/// Result of a start from the tree, e.g. two steps asked of their N and one already developing.
 #[derive(Debug, Default, serde::Serialize)]
 pub struct StepStarts {
-    /// Steps whose N received a new request in its mailbox.
+    /// Steps whose N was asked to submit them.
     pub queued: Vec<String>,
-    /// Steps with an outstanding request or an existing development change.
+    /// Steps with an open development change.
     pub active: Vec<String>,
-    /// Per-Step launch errors; other Steps still proceed.
-    pub failed: BTreeMap<String, String>,
-    /// `start-steps --parts` only: what happened to the References parts (O-44).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parts: Option<PartStarts>,
-}
-
-/// What `start-steps --parts` did with the References parts of a coordination task (O-44),
-/// e.g. two step Ns granted and started, one project part skipped.
-#[derive(Debug, Default, serde::Serialize)]
-pub struct PartStarts {
-    /// Step Ns that got a new submit permission (started, or told while running).
-    pub queued: Vec<String>,
-    /// Step Ns that already develop the step or hold an unused permission.
-    pub active: Vec<String>,
-    /// Failures by step N or by the reference as written, e.g. an unresolved entry or a start
-    /// error ("已记授权；打开该 step N 即可提交：…").
-    pub failed: BTreeMap<String, String>,
-    /// Parts left to their own N: projects, and nodes not in this workspace's projection.
-    pub skipped: Vec<String>,
-}
-
-/// Result of stopping a Task's completed Steps, e.g. two stopped and one error.
-#[derive(Debug, Default, serde::Serialize)]
-pub struct StepStops {
-    /// Step agents stopped.
-    pub stopped: usize,
-    /// Per-Step stop errors; other Steps still stop.
+    /// Ns that could not be started, with why (their note still waits in their mailbox).
     pub failed: BTreeMap<String, String>,
 }
 
 /// Outcome of a Step menu command, formatted by the frontend in its language.
 #[derive(Debug)]
 pub enum StepsOutcome {
-    /// One Step's request: true when newly queued, false when one was already pending.
-    Requested(bool),
-    /// A Task-wide start.
+    /// A start of one Step or a Task's unfinished Steps.
     Started(StepStarts),
-    /// A Task-wide stop of completed Steps.
-    Stopped(StepStops),
 }
 
 impl StepsOutcome {
     /// Toast text, e.g. Started -> "Queued 2 · Already active 1".
     pub fn message(&self, language: AppLanguage) -> String {
         let tr = |key| crate::i18n::text(language, key);
-        let (mut text, failed) = match self {
-            Self::Requested(true) => (tr("Development request queued").to_owned(), None),
-            Self::Requested(false) => (tr("Development already requested").to_owned(), None),
-            Self::Started(starts) => (
-                format!(
-                    "{} {} · {} {}",
-                    tr("Queued"),
-                    starts.queued.len(),
-                    tr("Already active"),
-                    starts.active.len()
-                ),
-                Some(&starts.failed),
-            ),
-            Self::Stopped(stops) => (
-                format!("{} {}", tr("Step agents stopped"), stops.stopped),
-                Some(&stops.failed),
-            ),
-        };
-        for (id, reason) in failed.into_iter().flatten() {
+        let Self::Started(starts) = self;
+        let mut text = format!(
+            "{} {} · {} {}",
+            tr("Queued"),
+            starts.queued.len(),
+            tr("Already active"),
+            starts.active.len()
+        );
+        for (id, reason) in &starts.failed {
             text.push_str(&format!("\n{id}: {reason}"));
         }
         text
     }
 
-    /// Toast severity: a failed Step warns, a start summary is neutral.
-    /// Example: Stopped with one error -> Warning.
+    /// Toast severity: a failed start warns, a start summary is neutral.
+    /// Example: Started with one failed N -> Warning.
     pub fn level(&self) -> crate::workspace::nmk::ToastLevel {
         use crate::workspace::nmk::ToastLevel;
-        match self {
-            Self::Started(starts) if !starts.failed.is_empty() => ToastLevel::Warning,
-            Self::Stopped(stops) if !stops.failed.is_empty() => ToastLevel::Warning,
-            Self::Started(_) => ToastLevel::Info,
-            Self::Requested(_) | Self::Stopped(_) => ToastLevel::Success,
+        let Self::Started(starts) = self;
+        if starts.failed.is_empty() {
+            ToastLevel::Info
+        } else {
+            ToastLevel::Warning
         }
     }
 }
@@ -245,13 +199,9 @@ pub enum NmkCanvasAction {
     PauseWorkspace,
     /// Read one Step in the work pane, e.g. clicking its title; None returns to workers.
     PreviewStep(Option<String>),
-    /// Send the clicked Step a user request to submit development.
-    SubmitStep(String),
-    /// Start the unfinished Steps belonging to a Task.
+    /// Ask the N of a Step (or of a Task's unfinished Steps) to submit development.
     StartSteps(String),
-    /// Stop running agents belonging to completed Steps of a Task.
-    StopDoneSteps(String),
-    /// Open the selected agent by its stable ID.
+    /// Open the selected agent by its stable ID; a document node opens the N that owns it.
     Select(String),
     /// Expand or collapse a requirement branch.
     Toggle(String),
@@ -296,8 +246,6 @@ pub struct Node {
     pub hidden: usize,
     /// Coordination badge of a node with direct parts, e.g. 协同 1/2 · 阻塞 1.
     pub coord: Option<Coord>,
-    /// A step whose N holds an unused development submit permission (「已授权 · 待提交」, O-46).
-    pub granted: bool,
     /// A repository row whose default (spec) branch is unknown: gsdv has none set for it
     /// and no `origin/HEAD` (「未定默认分支」).
     pub branch_unknown: bool,
@@ -316,6 +264,9 @@ pub struct Graph {
     /// The workspace node (`n-ws`), outside the repo hierarchy: frontends draw it as one row
     /// above the Repo level, e.g. index 42 after the workers.
     pub workspace: Option<usize>,
+    /// The intents' Ns (`N · dark-mode`), drawn as tabs after the workspace node, in intent
+    /// order, e.g. 43..45.
+    pub intents: Range<usize>,
     /// Aggregate the workspace node shows when opened.
     pub summary: WorkspaceSummary,
 }
@@ -372,10 +323,15 @@ fn graph(
     let rechecking = rechecking_steps(state);
     let mut index = BTreeMap::<&str, usize>::new();
     let mut hidden_under = BTreeMap::<&str, usize>::new();
+    let mut intent_rows = Vec::new();
     for requirement in requirements {
         let id = requirement.id.as_str();
         if requirement.kind == WorkflowAgentTargetKind::Workspace {
             workspace_row = Some(requirement);
+            continue;
+        }
+        if requirement.kind == WorkflowAgentTargetKind::Intent {
+            intent_rows.push(requirement);
             continue;
         }
         let own_questions = questions.get(id).copied().unwrap_or_default();
@@ -451,7 +407,6 @@ fn graph(
             )
             .then(|| coord_index.coord(id))
             .flatten(),
-            granted: state.submit_grant(id).is_some(),
             branch_unknown: requirement.kind == WorkflowAgentTargetKind::Repo
                 && facts.loaded
                 && !facts.spec_branches.contains_key(&requirement.repo),
@@ -524,12 +479,28 @@ fn graph(
         nodes.push(node);
         nodes.len() - 1
     });
+    let first_intent = nodes.len();
+    for requirement in intent_rows {
+        let mut node = agent_node(
+            &requirement.id,
+            intent_caption(&requirement.label),
+            String::new(),
+            String::new(),
+        );
+        node.questions = questions
+            .get(requirement.id.as_str())
+            .copied()
+            .unwrap_or_default();
+        nodes.push(node);
+    }
+    let intents = first_intent..nodes.len();
     Graph {
         nodes: nodes.into(),
         demands,
         managers,
         workers,
         workspace,
+        intents,
         summary: workspace
             .map(|_| coord_index.summary(facts))
             .unwrap_or_default(),
@@ -555,9 +526,13 @@ fn agent_node(id: &str, label: String, description: String, manager: String) -> 
         descendant_questions: 0,
         hidden: 0,
         coord: None,
-        granted: false,
         branch_unknown: false,
     }
+}
+
+/// An intent N's tab: the role, then the intent it owns. Example: "dark-mode" -> "N · dark-mode".
+pub fn intent_caption(intent: &str) -> String {
+    format!("N · {intent}")
 }
 
 /// An M's tab: its ID, then the intent line it owns. Example: ("m2", "dark-mode") ->

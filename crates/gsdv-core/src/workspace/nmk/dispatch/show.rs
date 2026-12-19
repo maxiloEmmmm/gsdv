@@ -24,10 +24,10 @@ impl WorkspaceRuntime {
             if !related {
                 return Err("This change is not yours".into());
             }
-            // Open decisions of the change's N, addressed to it or requested by it, so M sees
-            // what that N already has in flight before it escalates the same thing (O-45), and
-            // those of the nodes above it (O-57), so a K depends on the decision already asked.
-            let decisions = self.nmk_decisions_around(index, &record.source_n);
+            // Open decisions of the change's N, so M sees what that N already has in flight
+            // before it escalates the same thing (O-45), and a K depends on the decision already
+            // asked.
+            let decisions = self.nmk_decisions_of(index, &record.source_n);
             // The spec this plan works from (O-54): a K's own plan, else the current one.
             let worker = state.workers.contains_key(actor);
             let plan = if worker {
@@ -71,10 +71,8 @@ impl WorkspaceRuntime {
             self.nmk_manager_view(index, actor)
         } else if state.workers.contains_key(actor) {
             self.nmk_worker_view(index, actor)
-        } else if actor == crate::nmk_model::WORKSPACE_N {
-            self.nmk_workspace_view(index)
         } else {
-            self.nmk_requirement_view(index, actor)
+            self.nmk_n_view(index, actor)
         };
         if let (Some(view), Some(common)) = (view.as_object_mut(), common.as_object()) {
             view.extend(common.clone());
@@ -231,10 +229,10 @@ impl WorkspaceRuntime {
             "worktree":state.worktrees.get(worker).map(|t| &t.path)})
     }
 
-    /// Open decisions addressed to N `n`, e.g. "n-ws" with proposal d22 ->
-    /// {"d22": {kind: "request", question: "新建 task：…", from: "n-…-daux"}}; one the N made
-    /// wait (`depend … --decision`) also says for what while it waits, e.g. d40 -> {…,
-    /// waiting: "d40 等 d46 答复", waits_for: [{decision: "d46"}]}.
+    /// Open decisions addressed to N `n`, e.g. "n-i-export" with M's question d22 ->
+    /// {"d22": {kind: "question", question: "导出空列表时…", from: "m1"}}; one the N made wait
+    /// (`depend … --decision`) also says for what while it waits, e.g. d40 -> {…, waiting: "d40
+    /// 等 d46 答复", waits_for: [{decision: "d46"}]}.
     fn nmk_pending_decisions<'a>(
         state: &'a crate::nmk_model::NmkState,
         n: &str,
@@ -275,15 +273,18 @@ impl WorkspaceRuntime {
             .collect()
     }
 
-    /// N: its changes with review rounds, each with its M and intent (or where it waits for an
-    /// intent, `held`), open decisions, its inbox, the progress of its intent lines (what the
-    /// user sees: it answers 「怎么还没好」 from there) and its node with the nodes below it.
-    fn nmk_requirement_view(&self, index: usize, requirement: &str) -> Value {
+    /// N (the workspace N or an intent's N): its changes with review rounds, each with its M
+    /// and intent (or where it waits for an intent, `held`), open decisions, its inbox, the
+    /// progress of the intent lines (what the user sees: it answers 「怎么还没好」 from there)
+    /// and the documents it owns; the workspace N also the repositories, coordination nodes and
+    /// every M with its intent lines. `gsdv spec graph` shows the whole graph.
+    fn nmk_n_view(&self, index: usize, n: &str) -> Value {
+        use crate::data::WorkflowAgentTargetKind as Kind;
         let state = &self.slots[index].data.nmk;
         let changes: BTreeMap<_, _> = state
             .changes
             .iter()
-            .filter(|(_, c)| c.source_n == requirement)
+            .filter(|(_, c)| c.source_n == n)
             .map(|(id, c)| {
                 // Each change names its M (null while it waits for an intent) and its intent.
                 let held = c.blocks.iter().find_map(|block| match &block.action {
@@ -302,23 +303,13 @@ impl WorkspaceRuntime {
                 )
             })
             .collect();
-        let decisions = Self::nmk_pending_decisions(state, requirement);
-        // This node and every node below it, e.g. a task N sees its steps (notify reaches the
-        // running ones).
-        let nodes: Vec<_> = std::iter::once(requirement)
-            .chain(
-                crate::nmk_model::nmk_descendants(self.nmk_requirements(index), requirement)
-                    .into_iter()
-                    .map(|n| n.id.as_str()),
-            )
-            .map(|id| self.nmk_node_json(index, id))
-            .collect();
-        // What is already asked elsewhere about this node (O-57): its own requests and the open
-        // decisions of the nodes above it; the ones addressed to it are `pending_decisions`.
-        let in_flight: BTreeMap<_, _> = self
-            .nmk_decisions_around(index, requirement)
-            .into_iter()
-            .filter(|(id, _)| !decisions.contains_key(id))
+        // The documents it owns, e.g. an intent's project, tasks and steps in every repository.
+        let nodes: Vec<Value> = self
+            .nmk_requirements(index)
+            .iter()
+            .filter(|node| matches!(node.kind, Kind::Repo | Kind::Project | Kind::Task | Kind::Step))
+            .filter(|node| self.nmk_owner(index, node) == n)
+            .map(|node| json!({"id":node.id,"spec_id":node.spec_id,"kind":node.kind,"path":node.path,"completed":node.completed}))
             .collect();
         let progress = crate::nmk_progress::lines(
             state,
@@ -326,78 +317,42 @@ impl WorkspaceRuntime {
             crate::file_sink::now_ms(),
         );
         let mut view = json!({"role":"n","changes":changes,
-            "pending_decisions":decisions,"decisions_in_flight":in_flight,
-            "inbox":self.nmk_inbox(index, requirement),"progress":progress,"stalls":state.stalls,
+            "pending_decisions":Self::nmk_pending_decisions(state, n),
+            "inbox":self.nmk_inbox(index, n),"progress":progress,"stalls":state.stalls,
             "nodes":nodes});
-        // Where work on this node lands (gsdv's setting; the user changes it with `branch`).
-        if let Some(lane) = self
-            .nmk_requirement(index, requirement)
-            .and_then(|node| self.nmk_node_lane(index, node).ok())
-        {
-            view["target_branch"] = json!(lane.branch);
+        if let Some(intent) = crate::nmk_model::n_intent(n) {
+            view["intent"] = json!(intent);
+            view["manager"] = json!(state.intents.get(intent));
+        } else {
+            let facts = self.nmk_facts(index);
+            let summary =
+                super::super::coord::Index::new(state, self.nmk_requirements(index), &facts.graph)
+                    .summary(&facts);
+            view["scope"] = json!(crate::nmk_model::WORKSPACE_SCOPE);
+            view["managers"] = json!(state.managers);
+            view["intents"] = json!(state.intents);
+            view["workspace"] = json!(summary);
         }
-        // A coordination node also sees its direct parts (2.7).
-        let parts = self.nmk_parts(index, requirement);
-        if !parts.is_empty() {
-            view["parts"] = json!(parts);
-        }
+        view["graph"] =
+            json!("run `\"${GSDV_BIN:-gsdv}\" spec graph` for every node and reference");
         view
     }
 
-    /// Open decisions around N `n` (O-45, O-57): addressed to it or requested by it (`scope`
-    /// "own"), and those addressed to or requested by a node above it (`scope` "upper"): its
-    /// parents up to the repository, and every coordination node whose References reach it or
-    /// one of them, transitively. Example: the api step ea1429 under task bftc, while the
-    /// common step 3538f0 waits for its request d28 to bftc -> {"d28": {scope: "upper", to: bftc…}}.
-    fn nmk_decisions_around(&self, index: usize, n: &str) -> BTreeMap<String, Value> {
+    /// Open decisions addressed to N `n` (O-45), as M and K read them beside a change of that
+    /// N, e.g. "n-i-export" with d28 to the user -> {"d28": {kind: "user", to: "n-i-export", …}}.
+    fn nmk_decisions_of(&self, index: usize, n: &str) -> BTreeMap<String, Value> {
         let state = &self.slots[index].data.nmk;
-        let mut upper = self.nmk_upper_nodes(index, n);
-        // Up to the repository: the workspace N above it has no document, so its proposals
-        // (`request n-ws`) concern only their requester.
-        upper.remove(crate::nmk_model::WORKSPACE_N);
-        let touches = |d: &crate::nmk_model::NmkDecision, node: &str| {
-            d.source_n == node || (d.kind == NmkDecisionKind::Request && d.manager == node)
-        };
         state
             .decisions
             .iter()
-            .filter(|(_, d)| state.decision_pending(d))
-            .filter_map(|(id, d)| {
-                let scope = if touches(d, n) {
-                    "own"
-                } else if upper.iter().any(|node| touches(d, node)) {
-                    "upper"
-                } else {
-                    return None;
-                };
-                Some((
+            .filter(|(_, d)| d.source_n == n && state.decision_pending(d))
+            .map(|(id, d)| {
+                (
                     id.clone(),
                     json!({"kind":d.kind,"from":d.asked_by(),"to":d.source_n,
-                        "change_id":d.change_id,"question":d.question,"scope":scope}),
-                ))
+                        "change_id":d.change_id,"question":d.question}),
+                )
             })
             .collect()
-    }
-
-    /// Workspace N: the repositories with their progress, coordination nodes, unresolved
-    /// references, name collisions, the handoffs still on their way (2.12), the proposals other
-    /// Ns sent it (`request n-ws`), its inbox, every M with the intent lines and their
-    /// progress. No document nodes:
-    /// `gsdv spec graph` shows the whole graph.
-    fn nmk_workspace_view(&self, index: usize) -> Value {
-        let state = &self.slots[index].data.nmk;
-        let facts = self.nmk_facts(index);
-        let summary =
-            super::super::coord::Index::new(state, self.nmk_requirements(index), &facts.graph)
-                .summary(&facts);
-        let n = crate::nmk_model::WORKSPACE_N;
-        json!({"role":"n","scope":crate::nmk_model::WORKSPACE_SCOPE,
-            "managers":state.managers,"intents":state.intents,"workspace":summary,
-            "handoffs":state.handoffs,
-            "pending_decisions":Self::nmk_pending_decisions(state, n),
-            "inbox":self.nmk_inbox(index, n),
-            "progress":crate::nmk_progress::lines(state, self.nmk_requirements(index), crate::file_sink::now_ms()),
-            "stalls":state.stalls,
-            "graph":"run `\"${GSDV_BIN:-gsdv}\" spec graph` for every node and reference"})
     }
 }

@@ -1,5 +1,5 @@
-//! Launch text of the workspace N (multi-repo 2.12): its rules section of n.md and the
-//! repository list it works from.
+//! Launch context of an N: who it is (the workspace N, or an intent's N with its documents),
+//! and the repository list it writes in.
 use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_model::NmkRequirement;
 use crate::workspace_repos::Repos;
@@ -7,35 +7,26 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-/// Heading of the workspace N's section in n.md.
-const SECTION: &str = "## 工作区 N";
-
-/// The workspace N's rules: the 「工作区 N」 section of n.md (up to the next `## `), or the whole
-/// file if the section is missing. Example: -> "## 工作区 N\n你没有文档…".
-pub(super) fn rules() -> &'static str {
-    let all = crate::nmk_model::NmkRole::N.rules();
-    let Some(start) = all.find(SECTION) else {
-        return all;
-    };
-    let rest = &all[start..];
-    let end = rest[SECTION.len()..]
-        .find("\n## ")
-        .map_or(rest.len(), |at| at + SECTION.len() + 1);
-    &rest[..end]
-}
-
-/// What the workspace N is told about the workspace: no own document, the repositories (name,
-/// path, spec or not, default branch, name collisions) and how to read the reference graph.
-/// Example: two repos, one without spec ->
-/// "- zettos-task · svc/zettos-task · 无 spec（用 spec init 建首份 root.md） · 默认分支 main".
+/// What an N is told about itself and the workspace: `who` (its role line), the documents it
+/// owns (path · graph ID), the repositories (name, path, spec or not, default branch, name
+/// collisions) and how to read the reference graph.
+/// Example: ("You are the N of intent x…", [step a1b2c3], two repos) ->
+/// "You are the N of intent x…\n你的文档（路径 · ID）：\n- shop / 导出 / 按钮 · shop#p1/t1/a1b2c3\n仓库清单…".
 pub(super) fn context(
+    who: &str,
+    owned: &[&NmkRequirement],
     requirements: &[NmkRequirement],
     repos: Option<&Repos>,
     branches: &BTreeMap<PathBuf, String>,
 ) -> String {
-    let mut text = String::from(
-        "You are the workspace N (scope workspace). You have no document of your own: create nodes in the repositories, then `\"${GSDV_BIN:-gsdv}\" nmk handoff NODE TEXT` them to their N.\n仓库清单（名字 · 相对路径 · spec · 默认分支）：\n",
-    );
+    let mut text = format!("{who}\n你的文档（路径 · ID）：\n");
+    if owned.is_empty() {
+        text.push_str("- （还没有）\n");
+    }
+    for node in owned {
+        let _ = writeln!(text, "- {} · {}", node.path, node.spec_id);
+    }
+    text.push_str("仓库清单（名字 · 相对路径 · spec · 默认分支）：\n");
     let list = repos.map(|repos| repos.list.as_slice()).unwrap_or_default();
     if list.is_empty() {
         text.push_str("- （没有发现 git 仓库）\n");
