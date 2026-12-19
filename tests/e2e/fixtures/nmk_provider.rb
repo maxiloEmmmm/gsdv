@@ -62,6 +62,22 @@ if ARGV.first == 'queue'
   # A test drops <prefix>.fail-next holding a provider error: the turn this message starts
   # fails with it (the agent's loop runs that turn from <prefix>.fail-now).
   File.rename(prefix + '.fail-next', prefix + '.fail-now') rescue nil
+  # A test drops <prefix>.fail-queued holding {"times": N, "error": "…"}: each of the next N
+  # queued messages (gsdv's re-deliveries included) starts a turn that fails with that error,
+  # so a run of failed turns needs no test racing gsdv to re-arm .fail-next between them.
+  fail_queued = prefix + '.fail-queued'
+  if File.exist?(fail_queued)
+    plan = JSON.parse(File.read(fail_queued))
+    left = plan.fetch('times').to_i - 1
+    if left.positive?
+      File.write(fail_queued + '.new', plan.merge('times' => left).to_json)
+      File.rename(fail_queued + '.new', fail_queued)
+    else
+      File.delete(fail_queued)
+    end
+    File.write(prefix + '.fail-now.new', plan.fetch('error'))
+    File.rename(prefix + '.fail-now.new', prefix + '.fail-now')
+  end
   # A test drops <prefix>.receipt-delay holding seconds: this one request answers that late,
   # after the turn it started is over (a provider failing a turn at once beats the receipt).
   receipt_delay = prefix + '.receipt-delay'

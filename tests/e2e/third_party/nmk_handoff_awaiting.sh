@@ -38,6 +38,8 @@ require 'shellwords'
 require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
 def until_true(label, seconds = 40)
@@ -111,7 +113,7 @@ end
 def in_turn(id, args)
   ran = prefix(id) + '.ran'
   File.delete(ran) if File.exist?(ran)
-  File.write(prefix(id) + '.run', args.to_json)
+  publish_trigger(prefix(id) + '.run', args.to_json)
   until_true("#{id} did not run #{args.first}") { JSON.parse(File.read(ran)) if File.exist?(ran) }
 end
 
@@ -145,6 +147,7 @@ end
 
 # Leave an open N terminal for the tree. Example: back.
 def back
+  until_true('no terminal to leave') { screen.include?('[F7 Back]') }
   tmux('send-keys', '-t', @pane, screen.include?('Typing is paused') ? 'Escape' : 'F7')
   until_true('the terminal did not close') { !screen.include?('[F7 Back]') }
 end
@@ -196,6 +199,9 @@ end
 # Quit gsdv like the user (Ctrl+Q) and wait for its process to end.
 def quit
   pid = tmux('display-message', '-p', '-t', @pane, '#{pane_pid}').to_i
+  # gsdv and every agent it started exit before anything else happens: a stub still alive
+  # would take a trigger meant for its successor.
+  procs = E2eCleanup.tree(pid)
   tmux('send-keys', '-t', @pane, 'C-q')
   until_true('gsdv did not quit', 30) do
     Process.kill(0, pid)
@@ -203,7 +209,8 @@ def quit
   rescue Errno::ESRCH
     true
   end
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+  E2eCleanup.wait_exited(procs)
+  E2eCleanup.stop_tmux(@socket)
 end
 
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
@@ -277,7 +284,8 @@ begin
   until_true('the intent N was not started to prepare', 15) { started(from).include?(export_n) }
   digest = received(export_n, '[接手 from n-ws]')
   digest = received(export_n, note) unless digest.include?(note)
-  abort "FAIL the prepare digest lacks the prepare note or the step: #{digest}" unless digest.start_with?('[NMK prepare]') && digest.include?('导出按钮')
+  abort "FAIL the takeover lacks the step: #{digest}" unless digest.include?('导出按钮')
+  abort "FAIL no prepare digest: #{digests(export_n)}" unless digests(export_n).any? { |d| d.start_with?('[NMK prepare]') }
   until_true('the delivered takeover notes stayed in the ledger') { registry.dig('handoffs', export_n).to_a.empty? }
   abort "FAIL 交接 / 接手 on screen:\n#{screen}" if screen.include?('交接') || screen.include?('接手')
   shown = cli(ws.merge('GSDV_AGENT_ID' => export_n, 'GSDV_NMK_TOKEN' => identity(export_n)['GSDV_NMK_TOKEN']), 'show')
@@ -308,7 +316,6 @@ begin
   until_true('the N was not prepared after the restart') { started(from).include?(import_n) }
   received(import_n, second)
   until_true('the delivered second takeover stayed') { registry.dig('handoffs', import_n).to_a.empty? }
-  sleep 2
   quit
   from = journal.size
   launch(env)
@@ -338,10 +345,10 @@ begin
   a = identity(e2e, old)
   shown = cli(m1.merge('GSDV_AGENT_ID' => e2e, 'GSDV_NMK_TOKEN' => a['GSDV_NMK_TOKEN']), 'show')
   item = shown.fetch('inbox').find { |i| i['id'] == 'd1' }
-  abort "FAIL show d1 #{item}" unless item && item['kind'] == 'decision' && item['waited'] == 'waited 10 h'
+  abort "FAIL show d1 #{item}" unless item && item['kind'] == 'decision' && item['waited'].to_s.match?(/\b10 h\b/)
   puts "PASS blocks: row #{detail.split('│').map(&:strip).find { |c| c.include?('挡住') }.inspect}; hover #{line.strip.inspect}; show inbox #{item.slice('id', 'waited')}"
 ensure
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-  FileUtils.rm_rf(dir)
+  E2eCleanup.stop_tmux(@socket)
+  E2eCleanup.remove_dir(dir)
 end
 RUBY

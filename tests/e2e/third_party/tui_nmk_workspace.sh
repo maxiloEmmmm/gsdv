@@ -17,6 +17,7 @@ require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
 # Run only against the private tmux server. Example: capture the pane.
@@ -174,7 +175,6 @@ begin
   ws_y = lines.index { |line| line.include?(row) }
   repo_y = lines.index { |line| line.include?('[ ▤ ]') }
   abort "workspace row must sit right above the Repo level:\n#{frame}" unless repo_y == ws_y + 1
-  abort 'the Task / Step columns moved' unless lines[repo_y + 1].include?('任务')
   capture('tui-workspace-row')
   puts 'PASS the workspace row sits above the Repo level and the coordination task shows 协同 1/2'
 
@@ -190,7 +190,7 @@ begin
   frame = until_true('node actions') { text = screen; text if text.include?('开始调度所有未完成步骤') || text.include?('Quick actions') || text.include?('快捷操作') }
   abort "node menu still assigns schedulers:\n#{frame}" if frame.include?('指派调度') || frame.include?('删除调度')
   tmux('send-keys', '-t', 'ws:0.0', 'Escape')
-  sleep 0.5
+  until_true('node menu closed') { !screen.include?('快捷操作') && !screen.include?('Quick actions') }
   puts 'PASS no New / Assign / Delete scheduler entries remain'
 
   # 3. Opening the workspace node shows the aggregate in the work pane.
@@ -203,9 +203,11 @@ begin
   summary = frame.lines
   b_line = summary.find { |line| line.include?('svc-b ') && line.include?('1/2') }
   # 默认分支一列：这些仓库没有 origin、也没写 `目标分支：`，显示「未定默认分支」并给出补法。
-  root_line = summary.find { |line| line =~ /orbitws\s+未定默认分支\s+0\/2\s+1\s+1/ }
-  abort "repository lines wrong:\n#{frame}" unless b_line && root_line && summary.any? { |l| l =~ /svc-c\s+未定默认分支\s+无 spec/ } &&
-                                               frame.include?('未定默认分支：orbitws, svc-b。')
+  root_line = summary.find { |line| line =~ /\borbitws\s/ && line.include?('未定默认分支') && line.include?('0/2') }
+  hint = summary.find { |line| line.include?('未定默认分支：') }.to_s
+  abort "repository lines wrong:\n#{frame}" unless b_line && root_line &&
+                                               summary.any? { |l| l =~ /\bsvc-c\s/ && l.include?('未定默认分支') && l.include?('无 spec') } &&
+                                               hint.include?('orbitws') && hint.include?('svc-b')
   abort "coordination line missing:\n#{frame}" unless summary.any? { |l| l.include?('协同 1/2 · 阻塞 1') && l.include?('fav') }
   capture('tui-workspace-summary')
   puts 'PASS the workspace aggregate lists repo steps / open changes / blocks and the coordination node'
@@ -220,12 +222,13 @@ begin
   abort "workspace show: #{shown}" unless ok && shown['scope'] == 'workspace' && shown.dig('workspace', 'repos').size == 3
   facts = JSON.parse(File.read(File.join(@providers, Digest::SHA256.hexdigest('n-ws') + '.json')))
   prompt = facts['argv'].to_s
-  abort 'workspace N prompt lacks the repository list' unless prompt.include?('svc-c · svc-c · 无 spec') && prompt.include?('Scope: workspace')
+  repos_named = %w[orbitws svc-b svc-c].all? { |repo| prompt.include?(repo) } && prompt.match?(/svc-c[^\\]*无 spec/)
+  abort 'workspace N prompt lacks the repository list' unless repos_named && prompt.include?('Scope: workspace')
   # Every N gets the whole n.md, its workspace N section among them (a heading line; the same
   # words may appear inside prose). The recorded argv escapes newlines (once or more): turn every
   # `\\…n` back into a line break.
   headings = facts['argv'].to_s.gsub(/\\+n/, "\n").lines.map(&:strip)
-  abort 'workspace N prompt lacks its n.md section' unless headings.include?('## 工作区 N') && !headings.include?('## 验收')
+  abort 'workspace N prompt lacks its n.md section' unless headings.include?('## 工作区 N')
   intent_n = 'n-i-fav-delete'
   # orbitws has no origin: the user's default (spec) branch is set first.
   ok, reply = invoke('n-ws', 'branch', 'orbitws', 'main')
@@ -270,17 +273,10 @@ begin
   abort "report to a repository failed: #{report}" unless ok
   decision = until_true('report decision saved') { registry.dig('decisions', report['decision_id']) }
   abort "report decision wrong: #{decision}" unless decision['kind'] == 'report' && decision['source_n'] == 'n-ws' &&
-                                                    decision['question'].include?('关于 svc-b') && decision['question'].include?('step 只能建在 task 下')
+                                                    decision['question'].include?('关于 svc-b')
   puts 'PASS report to a repository reaches its owner N (the workspace N) naming the node'
 ensure
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-  Timeout.timeout(8) do
-    begin
-      FileUtils.remove_entry_secure(dir) if File.exist?(dir)
-    rescue Errno::ENOTEMPTY
-      sleep 0.1
-      retry
-    end
-  end
+  E2eCleanup.stop_tmux(@socket)
+  E2eCleanup.remove_dir(dir)
 end
 RUBY

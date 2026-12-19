@@ -54,6 +54,7 @@ require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
 def until_true(label, seconds = 40)
@@ -139,6 +140,16 @@ def git(dir, *args)
   out, err, status = Open3.capture3({ 'HOME' => @home }, 'git', *args, chdir: dir)
   abort "FAIL git #{args.join(' ')}: #{err}" unless status.success?
   out
+end
+
+# Files one spec write's own commit changed, nil unless that commit is on main (gsdv may commit
+# beside it, so this does not count main's commits). Example: own_commit(libcore, made['commit'])
+# -> ["gsdv-spec/r001.root.md", …].
+def own_commit(dir, commit)
+  return nil if commit.to_s.empty?
+  _, _, on = Open3.capture3({ 'HOME' => @home }, 'git', 'merge-base', '--is-ancestor', commit, 'main', chdir: dir)
+  return nil unless on.success?
+  git(dir, 'diff-tree', '--root', '--no-commit-id', '--name-only', '-r', commit).split
 end
 
 # The task document on the spec branch (main). Example: on_main.include?('测试机：lab-a').
@@ -384,12 +395,11 @@ begin
          "with: #{amended.to_json}", "case without an ID: #{hand.to_json}", "m1 read: #{told.lines.first(3).map(&:strip).join(' / ')}"])
 
   # 4 drop: one action by flow's N removes Bravo and cancels c2.
-  heads = git(@workspace, 'rev-list', '--count', 'main').to_i
   dropped = cli(a, 'spec', 'drop', 'bbbbbb', '--why', '用户：Bravo 不做了')
   c2 = until_true('c2 not cancelled') { change = registry.dig('changes', 'c2'); change if change['cancelled'] }
   judge('4 drop: flow\'s N drops a step; gsdv deletes it and cancels its change',
         !on_main.include?('## [ ]bbbbbb') && on_main.include?('## [ ]aaaaaa') &&
-          git(@workspace, 'rev-list', '--count', 'main').to_i == heads + 1 &&
+          own_commit(@workspace, dropped['commit']) == [@task_doc.delete_prefix(@workspace + '/')] &&
           c2['cancelled']['by'] == flow && c2['cancelled']['reason'].include?('用户：Bravo 不做了') &&
           dropped['cancelled'].to_a.any? { |c| c['change_id'] == 'c2' },
         ["N reply: #{dropped.slice('commit', 'cancelled').to_json[0, 200]}",
@@ -398,7 +408,6 @@ begin
   # 5 scaffold: flow's N writes only the step; gsdv writes libcore's root, project and task.
   ws = a
   coord = "#{File.basename(@workspace)}#p001/t001"
-  before = git(libcore, 'rev-list', '--count', 'main').to_i
   made = cli(ws, 'spec', 'add-step', 'libcore', '--coord', coord, '--title', '核心对账',
              '--file', fragment("对账模块原样搬到 core。\n\n### 需要验证如下\n#### 对账结果一致 case\n旧数据跑一遍对账，结果和搬之前一致。\n"),
              '--why', '对账搬进 libcore')
@@ -418,7 +427,7 @@ begin
   contended = graph['nodes'].to_a.select { |n| n['in_refs'].to_i > 1 }.map { |n| n['id'] }
   back_refs = graph['edges'].to_a.select { |e| e['kind'] == 'ref' && e['from'].to_s.start_with?('libcore#') }
   judge('5 scaffold: one commit writes an empty root and project and a task citing the coordination task in References, then the step; spec graph stays clean',
-        git(libcore, 'rev-list', '--count', 'main').to_i == before + 1 && files.size == 3 &&
+        own_commit(libcore, made['commit']).to_a.sort == files.sort && files.size == 3 &&
           (files - [task_file]).all? { |path| texts[path].strip.empty? } &&
           texts.values.none? { |text| text.include?('见 ') } &&
           task_text.start_with?("意图：flow\n") && task_text.include?(cite) && task_text.include?('核心对账') &&
@@ -464,7 +473,7 @@ begin
 
   abort "FAIL rows: #{@failed.join('; ')}" unless @failed.empty?
 ensure
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-  FileUtils.rm_rf(dir)
+  E2eCleanup.stop_tmux(@socket)
+  E2eCleanup.remove_dir(dir)
 end
 RUBY

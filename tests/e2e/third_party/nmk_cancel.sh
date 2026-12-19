@@ -242,7 +242,8 @@ def submit_in_turn(step, title, text)
   n = agent_ending(owner_suffix(step)).fetch('GSDV_AGENT_ID')
   File.delete(prefix(n) + '.ran') rescue nil
   open_terminal(title)
-  sleep 0.5
+  # Type once the N's terminal is open (keys sent before it are lost).
+  until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "提交开发：#{text}")
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
   ran = until_true("#{title} submit did not run") { JSON.parse(File.read(prefix(n) + '.ran')) if File.size?(prefix(n) + '.ran') }
@@ -309,6 +310,9 @@ end
 # 用 Ctrl+Q 退出 gsdv（台账落盘），删掉旧的 agent 环境记录，再启动。示例：restart。
 def restart
   pid = tmux('display-message', '-p', '-t', 'nmk:0.0', '#{pane_pid}').to_i
+  # gsdv and every agent it started exit before anything else happens: a stub still alive
+  # would take a trigger meant for its successor.
+  procs = E2eCleanup.tree(pid)
   tmux('send-keys', '-t', 'nmk:0.0', 'C-q')
   until_true('gsdv did not quit', 30) do
     Process.kill(0, pid)
@@ -316,6 +320,7 @@ def restart
   rescue Errno::ESRCH
     true
   end
+  E2eCleanup.wait_exited(procs)
   E2eCleanup.stop_tmux(@socket)
   Dir.glob(File.join(@log, '*.json')).each { |file| File.delete(file) }
   launch
@@ -527,8 +532,11 @@ begin
          "again: #{again.strip.lines.first}", "landed: #{landed.strip.lines.first}"])
 
   # r8. 重启后用户没来的庚 N 在 gsdv 启动的一轮里取消 c7：立即生效。
+  m_seen = digests('m1').size
   restart
   m1 = identity('m1')
+  # 这次重启的恢复摘要（c7 还开着）先送到：r9 读的才一定是 r9 重启的那份。
+  received('m1', '[NMK recovery for m1]', 60, from: m_seen)
   start_n('庚')
   identity(n7)
   File.delete(prefix(n7) + '.ran') rescue nil

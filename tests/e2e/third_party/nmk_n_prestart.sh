@@ -54,6 +54,7 @@ require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require 'digest'
 
@@ -256,6 +257,9 @@ end
 # Quit gsdv like the user (Ctrl+Q) and wait for its process to end.
 def quit
   pid = tmux('display-message', '-p', '-t', 'np:0.0', '#{pane_pid}').to_i
+  # gsdv and every agent it started exit before anything else happens: a stub still alive
+  # would take a trigger meant for its successor.
+  procs = E2eCleanup.tree(pid)
   tmux('send-keys', '-t', 'np:0.0', 'C-q')
   until_true('gsdv did not quit', 30) do
     Process.kill(0, pid)
@@ -263,6 +267,7 @@ def quit
   rescue Errno::ESRCH
     true
   end
+  E2eCleanup.wait_exited(procs)
 end
 
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
@@ -442,7 +447,7 @@ begin
   received(foxtrot, decisions[foxtrot])
   node_menu('Alpha', 'Pause workspace')
   until_true('pause not recorded') { registry['environment_pause'] }
-  ok!(foxtrot, ['show'], 'show')
+  take_turn(prefix(foxtrot))
   sleep 3
   abort "FAIL started during the pause: #{started(rows)}" if started(rows).include?(kilo)
   node_menu('Alpha', 'Resume workspace')
@@ -589,7 +594,7 @@ begin
   cli(m1, 'escalate', 'c8', 'Juliet 第二个问题')
   until_true('Juliet did not start') { started(failed_from).include?(juliet) }
   received(echo, 'Echo 的新问题')
-  ok!(echo, ['show'], 'show')
+  take_turn(prefix(echo))
   sleep 2
   charlie_starts = journal.drop(failed_from).count { |row| row['ev'] == 'start' && row['agent'] == charlie }
   charlie_notices = journal.drop(failed_from).count { |row| row['ev'] == 'not_ready' && row['agent'] == charlie }
@@ -611,7 +616,7 @@ begin
   end
   abort "FAIL failure row #{failed}" if failed['error'].to_s.empty?
   cli(m1, 'escalate', 'c2', 'Delta 第二个问题')
-  ok!(juliet, ['show'], 'show')
+  take_turn(prefix(juliet))
   sleep 2
   delta_rows = prepares(pty_from, delta).map { |row| row['state'] }
   delta_starts = journal.drop(pty_from).count { |row| row['ev'] == 'start' && row['agent'] == delta }
@@ -652,7 +657,7 @@ begin
   puts 'PASS cap: never more than three Ns preparing after the restart (journal replay)'
 
 ensure
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-  FileUtils.rm_rf(dir)
+  E2eCleanup.stop_tmux(@socket)
+  E2eCleanup.remove_dir(dir)
 end
 RUBY

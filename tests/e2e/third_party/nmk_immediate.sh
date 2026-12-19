@@ -41,6 +41,7 @@ require 'shellwords'
 require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
@@ -305,7 +306,8 @@ begin
   why = 'Alpha 超时定 30 秒，和导出一致'
   reply = in_turn(flow, [*edit_args('aaaaaa', 'Alpha 的行为。', 'Alpha 的行为：超时 30 秒。'), '--why', why])
   spec = spec_rows(from, flow).last
-  feed = registry['doc_changes'].to_a.last
+  # The feed row of this commit (the store is saved a moment after the reply).
+  feed = (Timeout.timeout(20) { loop { row = registry['doc_changes'].to_a.find { |r| r['commit'] == reply['commit'] }; break row if row; sleep 0.2 } } rescue nil)
   amended = in_turn(flow, ['amend', 'c1', '--invalidates', 'Alpha flow case', 'Alpha 超时定 30 秒'])
   answered = in_turn(flow, ['answer', question, '30 秒'])
   told = received('m1', "answer #{question}")
@@ -355,16 +357,17 @@ begin
     in_turn(flow, [*edit_args('cccccc', 'Charlie 的行为。', 'Charlie 的行为：导出 CSV。'), '--why', '用户：导出只给 CSV']),
     in_turn(flow, [*edit_args('dddddd', 'Delta 的行为。', 'Delta 的行为：导出 CSV。'), '--why', '用户：导出只给 CSV'])
   ]
-  # The store is saved a moment after the drain recorded the third row.
-  rows = until_true('three feed rows') do
-    found = registry['doc_changes'].to_a.drop(feed_before)
-    found if found.size >= 3
+  # Each commit's feed row (the store is saved a moment after the drain recorded it).
+  commits = decided.map { |reply| reply['commit'] }
+  rows = until_true('a feed row per commit') do
+    found = registry['doc_changes'].to_a.drop(feed_before).select { |row| commits.include?(row['commit']) }
+    found if found.map { |row| row['commit'] }.uniq.size == commits.compact.uniq.size && commits.all?
   end
   later = journal.drop(from)
   ops = later.select { |row| row['ev'] == 'cmd' }.map { |row| row.dig('command', 'op') }
   n_mail = later.select { |row| row['ev'] == 'mail' && row['agent'].to_s.start_with?('n-') && row['agent'] != flow }
   judge('3 decision: the intent\'s N writes every affected document itself, no N↔N message',
-        decided.all? { |reply| kind_of(reply) == 'commit' } && rows.size == 3 && rows.all? { |row| row['n'] == flow } &&
+        decided.all? { |reply| kind_of(reply) == 'commit' } && commits.uniq.size == 3 && rows.all? { |row| row['n'] == flow } &&
           on_main.include?('流程任务：所有导出只给 CSV。') && on_main.include?('Charlie 的行为：导出 CSV。') &&
           on_main.include?('Delta 的行为：导出 CSV。') && (ops & %w[handoff handoff_withdraw request notify start_steps]).empty? &&
           n_mail.empty?,
@@ -398,7 +401,7 @@ begin
 
   abort "FAIL rows: #{@failed.join('; ')}" unless @failed.empty?
 ensure
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-  FileUtils.rm_rf(dir)
+  E2eCleanup.stop_tmux(@socket)
+  E2eCleanup.remove_dir(dir)
 end
 RUBY

@@ -181,15 +181,6 @@ def committed(branch, file)
   status.success? ? out : nil
 end
 
-# Make an agent run `gsdv nmk ARGS` in a turn of its own, then let it idle.
-# Example: turn('k1', %w[show]).
-def turn(id, args)
-  File.delete(prefix(id) + '.ran') rescue nil
-  publish_trigger(prefix(id) + '.run', args.to_json)
-  ran = until_true("#{id} turn did not run") { JSON.parse(File.read(prefix(id) + '.ran')) if File.size?(prefix(id) + '.ran') }
-  fail("#{id} #{args.first}: #{ran}") unless ran['status'].zero?
-end
-
 # Journal rows written after `rows` rows. Example: since(rows, 'worktree_yield').
 def since(rows, event)
   journal.drop(rows).select { |row| row['ev'] == event }
@@ -293,7 +284,7 @@ begin
     fail("dispatch #{change} -> #{k}") unless k == "k#{i + 1}"
     received(k, "assignment #{change} plan 0")
     File.write(File.join(until_true("#{k} tree") { registry.dig('worktrees', k, 'path') }, "#{k}-wip.txt"), "#{k} half done\n")
-    turn(k, ['show'])
+    take_turn(prefix(k))
     sleep 0.5
   end
   sleep 2.5
@@ -340,7 +331,7 @@ begin
 
   # r3. M tells k1: it queues again and gets the idle k4's tree, rebuilt with its wip. Like a
   # real K, k4 works a turn after its assignment (the stub takes no turn for a digest alone).
-  turn('k4', ['show'])
+  take_turn(prefix('k4'))
   sleep 2.5
   rows = journal.size
   before = starts('k1')
@@ -369,7 +360,7 @@ begin
   k3_back = within(30) { registry.dig('worktrees', 'k3') && digests('k3').any? { |d| d.include?('Interface note for k3') } }
   still_stopped = registry.dig('agent_configs', 'k1', 'stopped') == true
   # The user starts k1 again: it queues and gets k3's tree once k3 worked a turn and idled.
-  turn('k3', ['show']) if k3_back
+  take_turn(prefix('k3')) if k3_back
   sleep 1
   rows2 = journal.size
   before = starts('k1')

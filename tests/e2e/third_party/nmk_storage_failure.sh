@@ -10,6 +10,7 @@ require 'open3'
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'tmpdir'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 
 # Wait until the real runtime exposes a condition, e.g. the provider reports its identity.
 def wait_for(description)
@@ -171,8 +172,16 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     _, _, status = command(worker, 'result', 'c1', 'Must not finish', '--plan', '0')
     raise 'stopped worker retained its capability' if status.success?
 
+    # Put the baseline back only where gsdv has not saved since the directory went: a save in
+    # between is newer, and renaming the baseline over it would leave a stale store that no
+    # later save rewrites (gsdv has nothing dirty once that save landed).
     Dir.rmdir(store)
-    File.rename(store + '.baseline', store)
+    begin
+      File.link(store + '.baseline', store)
+    rescue Errno::EEXIST
+      nil
+    end
+    File.delete(store + '.baseline')
     wait_for('durable pause after store recovery') do
       nmk = JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk')
       saved = nmk.fetch('changes').fetch('c1')
@@ -185,8 +194,10 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
       next_manager = identity('m1')
       next_manager if next_manager['GSDV_NMK_TOKEN'] != manager['GSDV_NMK_TOKEN']
     end
-    status = cli(manager, 'show')
-    raise 'storage pause and execution pause are not independent' unless status['environment_pause'] && !status['storage_paused']
+    # The storage pause lifts once a save lands with nothing left to save (the manager's restart
+    # just dirtied the store again); the execution pause stays until the user confirms.
+    status = wait_for('storage pause lifted') { shown = cli(manager, 'show'); shown unless shown['storage_paused'] }
+    raise 'storage pause and execution pause are not independent' unless status['environment_pause']
     rejected(manager, 'environment confirmation', 'dispatch', 'c1', 'Must remain stopped', '--plan', '0')
     system(*server, 'send-keys', 'F7')
     wait_for('recovery control is visible') do
@@ -259,7 +270,8 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     puts(TmuxCapture.capture(socket, 'fault:0.0', '-S', '-40')) rescue nil
     raise
   ensure
-    system(*server, 'kill-server', err: File::NULL)
+    # gsdv and its agents exit before Dir.mktmpdir removes the folder they write into.
+    E2eCleanup.stop_tmux(socket)
   end
 end
 RUBY
