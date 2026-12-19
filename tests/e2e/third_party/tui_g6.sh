@@ -9,10 +9,23 @@
 # preview browsed in place; the G6 minimap plugin turning the terminal minimap on; ```g6 file=
 # (live reload, chart-check with positioned warnings); and a Live Panel md block with a graph
 # whose clicks leave the keys with the agent terminal.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one TUI, each case opens
+# its own file): service-map, tree-fold, legend-click, error-box, wide-browse, minimap-plugin,
+# file-source, panel-keys.
 # Example: bash tests/e2e/third_party/tui_g6.sh [binary] [capture-dir]
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
 source "$(dirname "$0")/../fixtures/tui_graph_keys.sh"
+source "$(dirname "$0")/../fixtures/e2e_cases.sh"
+e2e_cases \
+  service-map 'dagre service map with title / subtitle / legend / hull label, no chrome; hover highlights neighbours, click selects without taking keys, keys badge, legend hover dims others' \
+  tree-fold 'indented tree: a second click on the same cell folds (+2) / unfolds; keyboard mode Tab / Shift+Tab and c fold' \
+  legend-click 'legend trigger: click toggles a category selected; keyboard Tab / Space on legend items' \
+  error-box 'inline g6 error box with line:col (invalid JSON)' \
+  wide-browse 'graph wider than the preview browsed in place; minimap off until m; a plain click does not take arrows' \
+  minimap-plugin 'G6 minimap plugin turns the terminal minimap on (maskStyle border color); m hides it; a minimap click only moves the view' \
+  file-source '```g6 file=: rendered from JSON, live reload on focus-in, chart-check positioned warnings' \
+  panel-keys 'Live Panel md block graph: clicks select but keys stay with the agent terminal; the badge keyboard mode takes them'
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
@@ -306,6 +319,7 @@ wait_for 'Root'
 click 1 2
 wait_for 'graph.md'
 
+if e2e_case service-map; then
 # Service map: title, subtitle, node labels, legend entries and the hull label are in the figure;
 # no block chrome or JSON source.
 open_file 'graph.md'
@@ -347,7 +361,9 @@ snapshot 03b-legend-hover
 read -r hcol hrow < <(capture | locate 'Services' 0)
 hover "$hcol" "$hrow"
 wait_no_style '38;2;37;99;235'
+fi
 
+if e2e_case tree-fold; then
 # Indented tree: clicking a node twice on the same cell folds its subtree (`+2` marker), the same
 # again unfolds it; with the graph focused Tab / Shift+Tab move the cursor and `c` folds its node.
 open_file 'tree.md'
@@ -384,7 +400,9 @@ wait_for 'store'
 key Escape
 wait_gone ' keys · Esc'
 snapshot 07-tree-unfolded
+fi
 
+if e2e_case legend-click; then
 # Legend with `trigger: click`: clicking an item selects its category and dims the other items, a
 # second click toggles it back. The clicks left the keyboard cursor on `api`: in keyboard mode Tab
 # moves it to the next legend item (`db`) and Space clicks it.
@@ -407,13 +425,17 @@ snapshot 07c-legend-keyboard
 key Escape
 wait_no_style '48;2;219;234;254'
 wait_gone ' keys · Esc'
+fi
 
+if e2e_case error-box; then
 open_file 'errors.md'
 wait_for 'g6 error'
 sleep 0.2
 snapshot 08-error
 expect 'line 3:' 'invalid JSON'
+fi
 
+if e2e_case wide-browse; then
 open_file 'wide.md'
 wait_for 'service-01'
 sleep 0.3
@@ -434,7 +456,9 @@ wait_for 'service-24'
 snapshot 10-wide-browsed
 key Escape
 wait_gone ' keys · Esc'
+fi
 
+if e2e_case minimap-plugin; then
 # G6 `minimap` plugin: the terminal minimap is on without pressing `m` (a one-row graph gets its
 # scrollbar form), its visible-region mark in the maskStyle border color; `m` hides it.
 open_file 'minimap.md'
@@ -458,7 +482,9 @@ wait_no_style '38;2;255;0;0'
 absent '▄'
 key Escape
 wait_gone ' keys · Esc'
+fi
 
+if e2e_case file-source; then
 # ```g6 file=: rendered from the JSON file, reloaded after it changes; chart-check reports the
 # second block's unknown option and unsupported plugin at their lines.
 open_file 'filed.md'
@@ -479,7 +505,9 @@ grep -F 'filed.md:3 (g6)' <<<"$check" >/dev/null || { printf 'FAIL: chart-check 
 grep -F 'line 9, column 3: unknown option `nodez`' <<<"$check" >/dev/null || { printf 'FAIL: chart-check position of unknown option\n%s\n' "$check" >&2; exit 1; }
 grep -F 'line 10, column 15: plugin `fisheye` is not supported' <<<"$check" >/dev/null || { printf 'FAIL: chart-check position of plugin\n%s\n' "$check" >&2; exit 1; }
 if [[ -n "$capture_dir" ]]; then printf '%s\n' "$check" >"$capture_dir/13-chart-check.txt"; fi
+fi
 
+if e2e_case panel-keys; then
 # Live Panel beside the agent terminal: clicking the graph selects but keeps the keys with the
 # terminal (graph keys `j` `k` `c` `m` Tab echo there); the badge's keyboard mode takes them.
 key Escape
@@ -503,5 +531,6 @@ wait_no_style '48;2;219;234;254'
 absent 'qjcq'
 key -l 'zdonez'
 wait_for 'zdonez'
+fi
 
 echo "tui_g6: ok"
