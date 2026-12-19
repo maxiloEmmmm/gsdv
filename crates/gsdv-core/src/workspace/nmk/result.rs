@@ -434,12 +434,7 @@ impl WorkspaceRuntime {
                 index, &actor, &change_id, &text, plan, &branch, proofs, outcome,
             ),
         };
-        nmk_journal::record(
-            &path,
-            NmkEvent::Cmd,
-            json!({"agent": actor, "command": command, "ok": result.is_ok(),
-                "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
-        );
+        self.nmk_answered(&path, &actor, command, &result);
         if let Some(reply) = reply {
             let _ = reply.send(result);
         }

@@ -51,7 +51,8 @@
 # and shipped ones; `start-steps` is removed; a stopped N's terminal hint on a step row (O-52);
 # an N's submits take effect at once whoever opened the turn.
 # NMK_PROTOCOL_ONLY also accepts worktree and landing to stop after the corresponding cases,
-# blocks to run only the round of block items, and main to run only the main gsdv.
+# blocks to run only the round of block items, main to run only the main gsdv, and restart to run
+# the main gsdv up to its restart summaries (case 1).
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -1511,7 +1512,7 @@ dir = Dir.mktmpdir('nmk-protocol', '/tmp')
 begin
   tmp = File.realpath(dir)
   # NMK_PROTOCOL_ONLY=main skips the separate rounds (round 7, blocks) and runs the main gsdv.
-  unless ENV['NMK_PROTOCOL_ONLY'] == 'main'
+  unless %w[main restart].include?(ENV['NMK_PROTOCOL_ONLY'])
     round_decisions(tmp, binary) if [nil, 'decisions'].include?(ENV['NMK_PROTOCOL_ONLY'])
     exit if ENV['NMK_PROTOCOL_ONLY'] == 'decisions'
     round_yield(tmp, binary) if [nil, 'yield'].include?(ENV['NMK_PROTOCOL_ONLY'])
@@ -1725,6 +1726,7 @@ begin
     path = prefix(ni) + '.stdin'
     File.file?(path) && File.binread(path).include?("Submit the changes\r")
   end
+  exit if ENV['NMK_PROTOCOL_ONLY'] == 'restart'
 
   # 2. Batch digest: a K question and an N submit inside one coalescing window -> one M turn.
   before = digests('m1').size

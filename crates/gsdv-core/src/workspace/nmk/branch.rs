@@ -306,12 +306,7 @@ impl WorkspaceRuntime {
             }
             reply
         });
-        record(
-            &job.workspace,
-            NmkEvent::Cmd,
-            json!({"agent": job.actor, "command": command, "ok": result.is_ok(),
-                "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
-        );
+        self.nmk_answered(&job.workspace, &job.actor, command, &result);
         let _ = reply.send(result);
     }
 

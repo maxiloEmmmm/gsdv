@@ -5,7 +5,7 @@
 //!   [`WorkspaceRuntime::nmk_open`]. Scheduling only: the N leaves the cap and its digests lose
 //!   the prepare note. Every N command takes effect at once, opened or not.
 //! - Candidate: an N with no process, not stopped by the user, not held by the breaker, with
-//!   something in its inbox that it has not read yet.
+//!   a note from M waiting, or something in its inbox that it has not read yet.
 //! - Preparing: an N the user has not opened, whose process runs, has not stalled before
 //!   connecting, and whose first digest turn has not ended yet while it has something to read.
 //!
@@ -184,10 +184,10 @@ impl WorkspaceRuntime {
 
     /// Whether gsdv may start `id` to prepare: an N with no process and no failed start (a
     /// process that exited, or a start that failed, keeps its status until the user opens it
-    /// again), not stopped by the user, not held by the breaker, with something in its inbox
-    /// (`awaiting`) and something it has not read.
+    /// again), not stopped by the user, not held by the breaker, with a note from M waiting, or
+    /// with something in its inbox (`awaiting`) and something it has not read.
     /// Example: n-b with escalation d3 never delivered to it -> true; the same N after it read
-    /// d3 in an earlier session -> false.
+    /// d3 in an earlier session -> false; n-i-x with m2's `tell` waiting -> true.
     fn nmk_prepare_candidate(&self, index: usize, id: &str, awaiting: &BTreeSet<&str>) -> bool {
         let state = &self.slots[index].data.nmk;
         let Some(view) = self.slots[index].nmk.as_ref() else {
@@ -195,18 +195,21 @@ impl WorkspaceRuntime {
         };
         if view.live.contains_key(id)
             || view.start_failed.contains(id)
-            || !awaiting.contains(id)
             || state.agent_config(id).stopped
             || state.unhealthy.contains_key(id)
         {
             return false;
         }
-        view.mailboxes
-            .get(id)
-            .is_some_and(crate::nmk_mailbox::Mailbox::has_pending)
-            || crate::nmk_digest::requirement_backlog(state, id)
-                .iter()
-                .any(|entry| !state.was_delivered(id, entry.hash))
+        let mailbox = view.mailboxes.get(id);
+        // M's note starts its intent's N by itself; other mail waits for an inbox item.
+        if mailbox.is_some_and(crate::nmk_mailbox::Mailbox::starts) {
+            return true;
+        }
+        awaiting.contains(id)
+            && (mailbox.is_some_and(crate::nmk_mailbox::Mailbox::has_pending)
+                || crate::nmk_digest::requirement_backlog(state, id)
+                    .iter()
+                    .any(|entry| !state.was_delivered(id, entry.hash)))
     }
 
     /// Start candidates in workflow order until [`MAX_PREPARING`] Ns are preparing; nothing

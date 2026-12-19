@@ -30,6 +30,9 @@
 # r10 dark-mode 的 N 取消 c5 c6：m2 没有未完成变更、空闲过 park_after 后停下（stop reason "no open change"，会话保留）；
 #     丙再提交 c9：m2 续上同一个会话并收到 submit c9。
 # r11 暂停工作区（M1 记为暂停的 M），切到 M2 的 tab：那里也有 [Confirm recovery]，点它恢复。
+# rl  （另一套现场，NMK_MR_ONLY=last 只跑它）意图 N 的最后一条命令失败后 gsdv 重启：它没被启动，M 的恢复摘要
+#     列出它和 K 的最后一条命令与结果（「N n-i-dark-mode 最后：HH:MM branch … → 失败：…」「k1 最后：… ask … → ok」），
+#     不列别的意图线的 N；M `tell` 自己意图线的 N：gsdv 为它准备启动，它收到这条 note；`tell` 别的意图线的 N 被拒。
 # NMK_MULTI_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_multi_manager.sh [gsdv 二进制]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -68,6 +71,8 @@ EXPECT = {
        created_m3: true, blocks: [[], []], told: true, submit_plan1_amend: true, label: 'misc-fix'},
   r10: {stopped: true, reason: 'no open change', dead: true, restarted: true, resumed_session: true, submit: true},
   r11: {paused_by: 'm1', recover_on_m2: true, resumed: true},
+  rl: {n_line: true, k_line: true, other_n_line: false, n_down: true, told: true, prepared: true, received: true,
+       refused: true},
 }.freeze
 
 # 打印屏幕并结束（NMK_MULTI_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
@@ -378,6 +383,45 @@ def site(root, binary, fixture)
   root
 end
 
+# rl. 意图 N 的最后一条命令失败、gsdv 随即重启：M 的恢复摘要列出各 agent 的最后一条命令，M `tell` 它接着做。
+# 示例：round_last(binary, fixture)。
+def round_last(binary, fixture)
+  site(File.join(@tmp, 'l'), binary, fixture)
+  launch
+  n = start_n('丙', 'dark01')
+  change = submit_in_turn('dark01', '丙', '暗色开关').fetch('change_id')
+  other = start_n('甲', 'expo01')
+  submit_in_turn('expo01', '甲', '导出 CSV')
+  until_true('two intent lines') { registry['intents'] == {'dark-mode' => 'm1', 'export-csv' => 'm2'} }
+  m1 = identity('m1')
+  k = cli(m1, 'dispatch', change, '实现暗色开关', '--plan', '0').fetch('worker_id')
+  received(k, "assignment #{change} plan 0")
+  cli(identity(k), 'ask', change, '开关放在哪一栏？', '--plan', '0')
+  failed = refused(identity(n), 'branch', 'shop-web', 'feat/x')
+  until_true('last commands not saved') { registry.fetch('last_commands', {}).key?(n) && registry['last_commands'].key?(k) }
+  seen = digests('m1').size
+  restart
+  recovery = received('m1', '[NMK recovery for m1]', 60, from: seen)
+  sleep 2
+  n_down = !File.size?(prefix(n) + '.json')
+  lines = recovery.lines.map(&:chomp)
+  n_line = lines.find { |line| line.start_with?("N #{n} 最后：") }
+  k_line = lines.find { |line| line.start_with?("#{k} 最后：") }
+  rows = journal.size
+  told = cli(identity('m1'), 'tell', n, '分支 feat/x 不存在：用 `branch shop-web feat/x --from main` 新开再继续')
+  got = received(n, 'note from m1', 60)
+  prepared = journal.drop(rows).any? { |row| row['ev'] == 'prepare' && row['agent'] == n && row['state'] == 'started' }
+  denied = refused(identity('m1'), 'tell', other, '顺便看看')
+  judge(:rl, {n_line: n_line.to_s.match?(/ 最后：\d\d:\d\d branch .*→ 失败：shop-web 里本地和 origin 都没有分支 feat\/x/),
+              k_line: k_line.to_s.match?(/ 最后：\d\d:\d\d ask .*→ ok\z/),
+              other_n_line: lines.any? { |line| line.include?(other) }, n_down: n_down, told: told['to'] == n,
+              prepared: prepared, received: got.include?('feat/x 不存在'),
+              refused: denied.include?('tell goes from M to its own K or the N of its own intent line')},
+        ["#{n} branch: #{failed.strip.lines.first}", "recovery: #{lines.last(4).join(' ⏎ ')}",
+         "#{n} digest: #{got.to_s.lines.first(3).map(&:strip).join(' ⏎ ')}", "m1 tell #{other}: #{denied.strip.lines.first}"])
+  quit
+end
+
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 # 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
@@ -385,6 +429,8 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @socket = "gsdv-nmk-multi-#{Process.pid}"
 @pane = 'nmk:0.0'
 begin
+  round_last(binary, fixture) if [nil, 'last'].include?(ENV['NMK_MR_ONLY'])
+  exit if ENV['NMK_MR_ONLY'] == 'last'
   # r0. 全新工作区：第一条意图交给空着的 m1，第二条才新建 m2。
   site(File.join(@tmp, 'f'), binary, fixture)
   launch
