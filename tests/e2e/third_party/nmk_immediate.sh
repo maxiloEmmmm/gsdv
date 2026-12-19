@@ -66,6 +66,15 @@ def judge(row, ok, evidence)
   evidence.each { |line| puts "  #{line}" }
 end
 
+# What the store writer saved once the block holds for the ledger (it saves a moment after a
+# command took effect), nil if it does not within `seconds`; for judge, so a row fails with
+# evidence instead of aborting. Example: saved { |ledger| ledger.dig('decisions', 'd3', 'answer') } -> "30 秒".
+def saved(seconds = 20)
+  Timeout.timeout(seconds) { loop { found = yield(registry); return found if found; sleep 0.2 } }
+rescue Timeout::Error
+  nil
+end
+
 # The private ledger. Example: registry['changes']['c1'].
 def registry
   JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
@@ -307,18 +316,22 @@ begin
   reply = in_turn(flow, [*edit_args('aaaaaa', 'Alpha 的行为。', 'Alpha 的行为：超时 30 秒。'), '--why', why])
   spec = spec_rows(from, flow).last
   # The feed row of this commit (the store is saved a moment after the reply).
-  feed = (Timeout.timeout(20) { loop { row = registry['doc_changes'].to_a.find { |r| r['commit'] == reply['commit'] }; break row if row; sleep 0.2 } } rescue nil)
+  feed = saved { |ledger| ledger['doc_changes'].to_a.find { |r| r['commit'] == reply['commit'] } }
   amended = in_turn(flow, ['amend', 'c1', '--invalidates', 'Alpha flow case', 'Alpha 超时定 30 秒'])
   answered = in_turn(flow, ['answer', question, '30 秒'])
   told = received('m1', "answer #{question}")
+  # The amendment and the answer as saved.
+  recorded = saved do |ledger|
+    ledger.dig('changes', 'c1', 'amendments').to_a.any? { |a| a.include?('Alpha 超时定 30 秒') } &&
+      ledger.dig('decisions', question, 'answer') == '30 秒'
+  end
   judge('1 started: the intent\'s N gsdv started (never opened) acts at once',
         registry.dig('decisions', question, 'source_n') == flow &&
           started(0).include?(flow) && !prepares(0, flow).any? { |r| r['state'] == 'opened' } &&
           digest.start_with?('[NMK prepare]') && !digest.match?(/待发出|输入 done|type done|`done`/) &&
           kind_of(reply) == 'commit' && on_main.include?('Alpha 的行为：超时 30 秒。') &&
           spec && spec['why'] == why && feed && feed['n'] == flow && feed['why'] == why && feed['label'] == 'Alpha' &&
-          !feed['read'] && registry.dig('changes', 'c1', 'amendments').to_a.any? { |a| a.include?('Alpha 超时定 30 秒') } &&
-          registry.dig('decisions', question, 'answer') == '30 秒' && told,
+          !feed['read'] && recorded && told,
         ["question to: #{registry.dig('decisions', question, 'source_n')}",
          "prepare rows: #{prepares(0, flow).map { |r| r['state'] }}",
          "digest head: #{digest.lines.first.to_s.strip[0, 110]}",
