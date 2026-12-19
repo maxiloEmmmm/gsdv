@@ -248,8 +248,7 @@ async fn tick_commit(repo: &Path, base: &str, document: &str, step: &str) -> Opt
 /// check-off on top when the branch is the spec branch, and advance the branch in one step
 /// (with every checkout of it); on success the change's branches are archived. A development
 /// change with `--cmd` cases whose candidate differs from the tree they passed on, in paths they
-/// may read, asks for them to run first; `--on` evidence is bound to the deployed build and is
-/// never run again. When only the step document is in the way, the code lands alone and the
+/// may read, asks for them to run first; `--on` evidence is never run again. When only the step document is in the way, the code lands alone and the
 /// check-off waits (G2). A change with no heads (every delivery changed nothing) squashes
 /// nothing and only checks off. Example: c84 on main 1b42a4e -> commit 7c0d9e1 + check-off;
 /// c4 with an empty delivery -> check-off only.
@@ -1130,10 +1129,6 @@ impl WorkspaceRuntime {
                     return;
                 };
                 change.landed_at = Some(crate::file_sink::now_ms());
-                change.landed_range = commit.as_ref().map(|commit| crate::nmk_patch::Range {
-                    from: old.clone(),
-                    to: commit.clone(),
-                });
                 change.tick_pending = tick_pending;
                 // Consecutive failures count until the change is in the trunk (G5).
                 change.verify_failures.clear();

@@ -436,10 +436,6 @@ pub struct NmkChange {
     /// Unix milliseconds when this accepted change reached the trunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_at: Option<u64>,
-    /// Its squash on the target branch (branch head before, after), e.g. 1b42..7c0d; the
-    /// product patch a later step that names it as a prerequisite needs on a test machine.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub landed_range: Option<crate::nmk_patch::Range>,
     /// The spec each plan works from, recorded by each dispatch of the plan (O-54), e.g.
     /// {0: spec 3f2a, 1: spec 9c1d after the amend}. A K reads the step from it (plus the
     /// amendments sent up to that plan), never from the latest spec checkout; later N edits
@@ -1424,9 +1420,6 @@ pub struct NmkState {
     /// Last dispatch sequence handed out, ordering each K's queue.
     #[serde(skip_serializing_if = "is_zero")]
     pub dispatch_counter: u64,
-    /// Test machines: per machine the components' probes and `--cmd` variables (`env set`).
-    #[serde(default, skip_serializing_if = "is_default_envs")]
-    pub envs: crate::nmk_env::NmkEnvs,
     /// Target branches gsdv owns: per repository (also its spec branch) and a step's own one.
     /// Written only by `gsdv nmk branch` and the import of lines left in older documents.
     #[serde(
@@ -1492,7 +1485,6 @@ impl Default for NmkState {
             lanes: Vec::new(),
             land_queue: Default::default(),
             dispatch_counter: 0,
-            envs: Default::default(),
             branches: Default::default(),
             agent_configs: Default::default(),
             providers: Default::default(),
@@ -1503,11 +1495,6 @@ impl Default for NmkState {
             rules_hashes: Default::default(),
         }
     }
-}
-
-/// Skip an empty environment object when saving. Example: no machine -> true.
-fn is_default_envs(envs: &crate::nmk_env::NmkEnvs) -> bool {
-    envs.machines.is_empty()
 }
 
 /// Skip a zero counter when saving, e.g. a ledger without dispatches omits `dispatch_counter`.
@@ -2200,7 +2187,6 @@ impl NmkState {
                 branches: Default::default(),
                 tick_pending: false,
                 landed_at: None,
-                landed_range: None,
                 plan_specs: BTreeMap::new(),
                 plan_answers: BTreeMap::new(),
                 base: None,

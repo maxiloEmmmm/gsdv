@@ -132,11 +132,8 @@ pub enum NmkEvent {
     /// A gate or landing `--cmd` run was queued or finished (change, purpose, verdict), e.g.
     /// {"change":"c12","purpose":"gate","verdict":"failed","case":"55b0"}.
     Verify,
-    /// A K registered a test machine's component probe or variables (`env set`), e.g.
-    /// {"op":"set","machine":"lab1","component":"svc","probe":"cat REV","by":"k1"}.
-    Env,
     /// A delivered round went to its M to read the diff before it merges (only tests changed,
-    /// or a `--note` case), e.g. {"change":"c25","round":1,"manager":"m1","why":"…"}.
+    /// or an `--on` or `--note` case), e.g. {"change":"c25","round":1,"manager":"m1","why":"…"}.
     ManagerReview,
     /// A repo, project or task N told its running descendant Ns about a document change.
     Notify,
@@ -250,7 +247,6 @@ impl NmkEvent {
             Self::Unblock => "unblock",
             Self::Continue => "continue",
             Self::Verify => "verify",
-            Self::Env => "env",
             Self::ManagerReview => "manager_review",
             Self::Notify => "notify",
             Self::Report => "report",
