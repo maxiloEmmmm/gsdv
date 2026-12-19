@@ -12,3 +12,18 @@ def publish_trigger(path, text)
   File.write(staged, text)
   File.rename(staged, path)
 end
+
+# Make the stub agent at `prefix` take one work turn that runs no command (a short `.busy`), as a
+# real agent works a turn after a digest (the stub takes no turn for a digest alone), and wait
+# until the turn reached its end (Ready follows 0.4 s later). Example: take_turn(prefix('k4')) ->
+# k4 worked a turn and goes idle.
+def take_turn(prefix, seconds = 40)
+  done = prefix + '.busy-done'
+  File.delete(done) if File.exist?(done)
+  publish_trigger(prefix + '.busy', '0.4')
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+  until File.exist?(done)
+    abort "FAIL the turn of #{File.basename(prefix)[0, 12]} did not run" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+    sleep 0.05
+  end
+end

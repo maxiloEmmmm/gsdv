@@ -81,6 +81,27 @@ def tmux(*args)
   out
 end
 
+# Character column of the tree divider on the 任务 / 步骤 header row, nil while that row is not
+# drawn. Example: tree_divider(frame) -> 68.
+def tree_divider(frame)
+  line = frame.lines.find { |l| l.include?('任务') && l.include?('步骤') } or return nil
+  line.index('│', line.index('步骤'))
+end
+
+# Resize the window and wait until gsdv drew the new size: tmux crops the old frame at once, so
+# when the width changes wait for the tree divider to leave its old column. Returns that frame.
+# Example: resize('fd', 100, 30) -> the frame gsdv drew at 100x30.
+def resize(session, width, height)
+  old_width = tmux('display-message', '-p', '-t', session, '#{window_width}').to_i
+  before = tree_divider(screen)
+  tmux('resize-window', '-t', session, '-x', width.to_s, '-y', height.to_s)
+  until_true("resize to #{width}x#{height}") do
+    frame = screen
+    moved = width == old_width || ((now = tree_divider(frame)) && now != before)
+    frame if frame.lines.size == height && moved
+  end
+end
+
 # Terminal columns before `text` in `line` (wide characters take two). Example: column('中a', 'a') -> 2.
 def column(line, text)
   line[0, line.index(text)].each_char.sum do |char|
@@ -296,8 +317,7 @@ begin
   line_text = '问题 [详情]'
   [[139, 69], [100, 30]].each do |width, height|
     size = "#{width}x#{height}"
-    tmux('resize-window', '-t', 'qd', '-x', width.to_s, '-y', height.to_s)
-    until_true("resize to #{size}") { screen.lines.size == height }
+    resize('qd', width, height)
     # line (the N's conversation from the last click closed with F7, as the user leaves it)
     tmux('send-keys', '-t', @pane, 'F7') if screen.include?('[F7 Close]')
     left = ->(l) { l.split('│').first.to_s.rstrip }
@@ -327,7 +347,10 @@ begin
     # The panel's column, its wrapped rows joined, spaces dropped (a wrap point eats one).
     column_text = panel.lines.select { |l| l.include?('│') }.map { |l| l.split('│').last.to_s.strip }.join.gsub(/\s/, '')
     fail("#{size}: the panel lacks the question") unless column_text.include?(QUESTION.gsub(/\s/, ''))
-    fail("#{size}: the panel lacks the options and the pick") unless column_text.include?('选项：JSON~/.todo.json/SQLite~/.todo.db（推荐：SQLite~/.todo.db）')
+    # Each option as written (`~` literal) and the pick after 推荐; not the separators between them.
+    pick = column_text.index('推荐')
+    options = ['JSON~/.todo.json', 'SQLite~/.todo.db'].all? { |option| column_text.include?(option) }
+    fail("#{size}: the panel lacks the options and the pick") unless options && pick && column_text.index('SQLite~/.todo.db', pick)
     raw = screen(@pane, '-e').lines
     code_row = raw.find { |l| l.gsub(/\e\[[0-9;:]*m/, '').include?('db.exec(') }
     prose_row = raw.find { |l| l.gsub(/\e\[[0-9;:]*m/, '').include?('plan for the task store') }

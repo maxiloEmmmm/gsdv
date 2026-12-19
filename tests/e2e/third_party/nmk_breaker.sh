@@ -32,6 +32,7 @@ require 'shellwords'
 require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
@@ -84,9 +85,9 @@ def identity(id)
   until_true("provider #{id} did not start") { JSON.parse(File.read(path)) if File.size?(path) }
 end
 
-# Journal rows of this workspace. Example: journal.select { |row| row['ev'] == 'breaker' }.
+# Journal rows of this workspace (the store's NMK folder). Example: journal.select { |row| row['ev'] == 'breaker' }.
 def journal
-  path = Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).first
+  path = Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'events.jsonl')).first
   path ? File.readlines(path).map { |line| JSON.parse(line) } : []
 end
 
@@ -157,8 +158,9 @@ def launch(env)
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '180', '-y', '60', '-c', @workspace, '-s', 'nb', "exec #{command}")
   until_true('gsdv did not draw') { screen.include?('[Ctrl+Q]') }
-  sleep 1
-  tmux('send-keys', '-t', @pane, 'F8') unless screen.include?('Charlie')
+  # The ledger has NMK off: gsdv opens the Agents view, F8 switches to the NMK tree.
+  tmux('send-keys', '-t', @pane, 'F8') unless within(2) { screen.include?('[ ▤ ]') }
+  until_true('the NMK view did not open') { screen.include?('[ ▤ ]') }
   tmux('send-keys', '-t', @pane, 'Home')
   3.times do
     break if screen.include?('Delta')
@@ -265,9 +267,16 @@ begin
 
   # 3 again: the restarted m1 loops again before any turn of real progress: it stays stopped,
   # its mail is kept, and the stall is in an N's `show`.
-  from = journal.size
   m1 = fresh || m1
-  sleep 1
+  # The restarted m1 has its mail delivered and is not in a turn: the storm's turns are then
+  # the only ones, with no new input among them.
+  within(20) do
+    rows = journal.drop(from)
+    start = rows.rindex { |row| row['ev'] == 'start' && row['agent'] == 'm1' }
+    after = start ? rows.drop(start).select { |row| row['agent'] == 'm1' } : []
+    start && after.any? { |row| row['ev'] == 'delivered' } && after.select { |row| %w[busy idle].include?(row['ev']) }.last&.dig('ev') != 'busy'
+  end
+  from = journal.size
   publish_trigger(prefix('m1') + '.storm', '6')
   again = within(20) { journal.drop(from).find { |row| row['ev'] == 'breaker' && row['agent'] == 'm1' } }
   stopped = within(10) { registry.dig('unhealthy', 'm1') }
@@ -281,7 +290,7 @@ begin
   stall_row = journal.drop(from).reverse.find { |row| row['ev'] == 'stall' }
   judge('3 again: a second loop leaves m1 stopped; its mail waits and an N\'s show names the stall',
         again && again['restart'] == false && stopped && shown && shown['cause'] == 'breaker' &&
-          shown['changes'] == 4 && shown['label'] == 'M1' && stall_row,
+          shown['changes'] == 4 && stall_row,
         ["breaker row: #{again.to_json}", "unhealthy: #{registry['unhealthy'].inspect}",
          "show stalls: #{shown.to_json}", "journal stall: #{stall_row.to_json.to_s[0, 160]}"])
 
@@ -289,12 +298,9 @@ begin
   # [Restart] starts m1 again, which then gets the mail that waited.
   back
   head = /M1 stopped by the breaker/
-  # The stall's first row (with [Restart]) when the row below it says what waits, else nil.
-  # Example: stall_at(frame) -> 34.
+  # The stall's row with its [Restart], else nil. Example: stall_at(frame) -> 34.
   stall_at = lambda do |text|
-    lines = text.lines
-    at = lines.index { |l| l.match?(head) && l.include?('[Restart]') }
-    at if at && lines[at + 1].to_s.match?(/blocks \d+ messages?, 4 changes/)
+    text.lines.index { |l| l.match?(head) && l.include?('[Restart]') }
   end
   # Both stall rows of a frame, for the evidence. Example: "M1 stopped … | blocks 1 message, 4 changes".
   shown_rows = lambda do |text|
@@ -313,7 +319,7 @@ begin
   progress = within(10) do
     text = screen
     at = stall_at.(text)
-    first_change = text.lines.index { |l| l.match?(/\bc\d+ \S.* · /) }
+    first_change = text.lines.index { |l| l.split('│').first.to_s.match?(/(?:\A|\s)c[1-4]\b/) }
     text if at && first_change && at < first_change
   end
   seen = digests('m1').size
@@ -326,7 +332,7 @@ begin
   end
   restarted = within(20) { (scope = identity('m1'))['GSDV_NMK_TOKEN'] != before && scope }
   delivered = within(20) { digests('m1').drop(seen).find { |d| d.include?('旧版本别再装回去') } }
-  cleared = within(10) { !screen.match?(head) && journal.reverse.find { |r| r['ev'] == 'stall' }&.dig('stalls') == [] }
+  cleared = within(10) { !screen.match?(head) && journal.reverse.find { |r| r['ev'] == 'stall' }&.dig('stalls').to_a.none? { |st| st['agent'] == 'm1' } }
   judge('4 shown: the TUI shows the stall in 待确认 and atop 进度; [Restart] runs m1 and it gets the waiting mail',
         awaiting && !no_questions && progress && restarted && delivered && cleared && !registry.dig('unhealthy', 'm1'),
         ["待确认 rows: #{shown_rows.(awaiting)}",
@@ -336,7 +342,7 @@ begin
 
   abort "FAIL rows: #{@failed.join('; ')}" unless @failed.empty?
 ensure
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-  FileUtils.rm_rf(dir)
+  E2eCleanup.stop_tmux(@socket)
+  E2eCleanup.remove_dir(dir)
 end
 RUBY

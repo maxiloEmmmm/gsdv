@@ -9,12 +9,12 @@
 #
 # 每一行打印 OBSERVED 与证据，再和 EXPECT 表比较（PASS rN）：
 # r0  全新工作区（另一套现场）：第一条意图 dark-mode（丙提交）交给还空着的 m1（intents dark-mode → m1，
-#     managers m1 = dark-mode，没有 manager_created），TUI 的 tab 显示「M1 · dark-…」；第二条意图 export-csv
+#     managers m1 = dark-mode，没有 manager_created），TUI 有 M1 的 tab，名字是「M1 · dark-mode」；第二条意图 export-csv
 #     （甲提交）才新建 m2。
 # r1  旧账本：store 里 c1–c3（甲的 N，m1，没有 intents）加载后逐个种入 export-csv → m1（intent_seeded × 3）；
 #     乙提交 export-csv 的 c4 交给 m1（route by submit，没有 manager_created）。
 # r2  丙提交 c5：新建 m2（managers m2 = dark-mode，intents dark-mode → m2），journal route + manager_created；
-#     TUI 的 M tab 显示「M2 · dark…」（窄列里意图名被截断）；m2 收到 submit c5 … intent=dark-mode。
+#     TUI 有 M2 的 tab，名字是「M2 · dark-mode」（截断时悬停显示全名）；m2 收到 submit c5 … intent=dark-mode。
 # r3  m1 对 c5 的 dispatch / answer / block / tell / show 一律被拒：「c5 belongs to m2」。
 # r4  m2 tell m1 的 k1 被拒：「k1 belongs to m1」。
 # r5  k1（m1，c3）的树改了 src/settings/theme.rs；丁提交 c6，m2 派工：gsdv 给它 m2 自己的 K，不用 m1 的 k1。
@@ -112,11 +112,34 @@ def click_at(row, x)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
 
-# 点屏幕上第一处 text。示例：click_text('M2 · dark')。
+# 点屏幕上第一处 text：等它的位置停稳（隔 0.3 秒两次在同一行同一列）再点，重排中的一帧里的坐标会点偏。
+# 示例：click_text('M2 ·')。
 def click_text(text)
-  frame = until_true("missing #{text}") { now = screen; now if now.include?(text) }
-  row = frame.lines.index { |line| line.include?(text) }
-  click_at(row, column(frame.lines[row], text) + 2)
+  last = nil
+  row, x = until_true("missing #{text}") do
+    lines = screen.lines
+    at = lines.index { |line| line.include?(text) }
+    now = at && [at, column(lines[at], text)]
+    settled = now if now && now == last
+    last = now
+    sleep 0.3 unless settled
+    settled
+  end
+  click_at(row, x + 2)
+end
+
+# M 的 tab 在屏幕上、名字是「name · intent」：放得下时整个显示，被截断时指针悬停在它上面显示全名（截断与
+# 提示本身的样子归 tui_nmk_reply_titles.sh）。示例：m_tab?('M2', 'dark-mode') -> true。
+def m_tab?(name, intent)
+  caption = "#{name} · #{intent}"
+  frame = until_true("no #{name} tab") { now = screen; now if now.include?("#{name} ·") }
+  return true if frame.include?(caption)
+  row = frame.lines.index { |line| line.include?("#{name} ·") }
+  x = column(frame.lines[row], "#{name} ·") + 2
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<35;#{x};#{row + 1}M")
+  until_true("hovering the #{name} tab did not show #{caption}", 10) { screen.include?(caption) }
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<35;1;1M")
+  true
 end
 
 # 树上标签为 label 的一行：返回 [行号, 标签起始列, 行文本]。示例：tree_row('甲') -> [5, 40, "… 甲 >_"]。
@@ -238,7 +261,8 @@ def submit_in_turn(step, title, text)
   File.write(run, ['submit', 'development', step, text].to_json)
   File.delete(prefix(n) + '.ran') rescue nil
   open_terminal(title)
-  sleep 0.5
+  # Type once the N's terminal is open (keys sent before it are lost).
+  until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "提交开发：#{text}")
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
   ran = until_true("#{title} submit did not run") { JSON.parse(File.read(prefix(n) + '.ran')) if File.size?(prefix(n) + '.ran') }
@@ -296,6 +320,9 @@ end
 # 用 Ctrl+Q 退出 gsdv（台账落盘）并删掉旧的 agent 环境记录。示例：quit。
 def quit
   pid = tmux('display-message', '-p', '-t', 'nmk:0.0', '#{pane_pid}').to_i
+  # gsdv and every agent it started exit before anything else happens: a stub still alive
+  # would take a trigger meant for its successor.
+  procs = E2eCleanup.tree(pid)
   tmux('send-keys', '-t', 'nmk:0.0', 'C-q')
   until_true('gsdv did not quit', 30) do
     Process.kill(0, pid)
@@ -303,6 +330,7 @@ def quit
   rescue Errno::ESRCH
     true
   end
+  E2eCleanup.wait_exited(procs)
   E2eCleanup.stop_tmux(@socket)
   Dir.glob(File.join(@log, '*.json')).each { |file| File.delete(file) }
 end
@@ -363,7 +391,7 @@ begin
   start_n('丙', 'dark01')
   first = submit_in_turn('dark01', '丙', '暗色开关').fetch('change_id')
   until_true("#{first} not saved") { registry.dig('changes', first, 'manager') }
-  tab0 = until_true('M1 tab') { screen.include?('M1 · dark-') }
+  tab0 = m_tab?('M1', 'dark-mode')
   start_n('甲', 'expo01')
   second = submit_in_turn('expo01', '甲', '导出 CSV').fetch('change_id')
   until_true("#{second} not saved") { registry.dig('changes', second, 'manager') }
@@ -412,7 +440,7 @@ begin
   until_true("#{c5} not saved") { registry.dig('managers', 'm2') && registry.dig('changes', c5, 'manager') }
   route5 = journal.drop(rows).find { |row| row['ev'] == 'route' && row['change'] == c5 }
   created5 = journal.drop(rows).find { |row| row['ev'] == 'manager_created' }
-  tab = until_true('M2 tab') { screen.include?('M2 · dark') }
+  tab = m_tab?('M2', 'dark-mode')
   judge(:r2, {manager: registry.dig('changes', c5, 'manager'), label: registry.dig('managers', 'm2'),
               intents: registry['intents'],
               route_row: route5.to_h.values_at('intent', 'manager', 'by') == %w[dark-mode m2 submit],
@@ -420,7 +448,7 @@ begin
               tab: tab, submit_to_m2: submit5.include?('intent=dark-mode')},
         ["reply: #{reply5.to_json[0, 200]}", "route: #{route5.to_json}", "manager_created: #{created5.to_json}",
          "m2 digest: #{submit5.lines.first(2).map(&:strip).join(' ⏎ ')}",
-         "screen tab row: #{screen.lines.find { |line| line.include?('M2 · dark') }.to_s.strip[0, 160]}"])
+         "screen tab row: #{screen.lines.find { |line| line.include?('M2 ·') }.to_s.strip[0, 160]}"])
 
   # m1 的 K（c3）与 m2 的 K（c5）；k2 问 m2 一个问题。
   m1 = identity('m1')
@@ -570,8 +598,18 @@ begin
   # r11. 暂停（M1 记为暂停的 M），在 M2 的 tab 上确认恢复。
   row_menu('甲', 'Pause workspace')
   paused = until_true('not paused') { registry['environment_pause'] }
+  # The pause clears the stall rows above the M tabs (K2 / K3 [Restart]) and moves the tabs up:
+  # click once the paused view is drawn, or the click lands on the row a K card moved into.
+  until_true('the paused view was not drawn') { t = screen; t.include?('[Confirm recovery]') && !t.include?('[Restart]') }
   click_text('M2 ·')
-  until_true('no recovery button on M2') { screen.include?('[Confirm recovery]') }
+  # M1's tab shows the same button: wait until the M2 tab is the one open (its Ks listed, M1's
+  # gone), so the click below confirms on M2.
+  ks = registry['workers'].to_h.group_by { |_, w| w['manager'] }.transform_values { |list| list.map { |id, _| "· #{id.upcase}" } }
+  listed = ->(text, cards) { cards.to_a.any? { |card| text.lines.any? { |line| line.start_with?(card + ' ') || line.strip == card } } }
+  until_true('no recovery button on M2') do
+    t = screen
+    t.include?('[Confirm recovery]') && listed.(t, ks['m2']) && !listed.(t, ks['m1'])
+  end
   on_m2 = screen.include?('[Confirm recovery]')
   click_text('[Confirm recovery]')
   resumed = until_true('not resumed') { registry['environment_pause'].nil? }

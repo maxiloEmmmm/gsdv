@@ -151,6 +151,14 @@ def identity(id)
   until_true("provider #{id} did not start") { JSON.parse(File.read(path)) if File.size?(path) }
 end
 
+# A file in a checkout gsdv updates (a landing, a spec edit), '' while git has it unlinked
+# between removing and writing it. Example: checkout_text(File.join(@workspace, 'f.txt')) -> "user f\n".
+def checkout_text(path)
+  File.read(path)
+rescue Errno::ENOENT
+  ''
+end
+
 # Fixture file prefix of an agent. Example: prefix('m1') + '.run'.
 def prefix(id)
   File.join(@log, Digest::SHA256.hexdigest(id))
@@ -765,7 +773,7 @@ def round7(tmp, binary)
   spec_doc = until_true('spec checkout of the task missing') do
     Dir.glob(File.join(nmk_dir, 'spec', '*', 'gsdv-spec', 'ps', 'p001.desktop', 't001.task-navigation.md')).first
   end
-  until_true('spec checkout did not follow the spec edit') { File.read(spec_doc).include?(former) }
+  until_true('spec checkout did not follow the spec edit') { checkout_text(spec_doc).include?(former) }
   rows = journal.size
   publish_trigger(edit, {path: spec_doc, old: former, new: latest}.to_json)
   until_true('an attributed direct spec edit was not restored') do
@@ -1874,7 +1882,7 @@ begin
   # 9b. gsdv accepts it and lands only it in the shared checkout; feature A, which waits for
   # M's review (`await`), stays in the trial worktree.
   auto_accepted(c4, ni)
-  until_true('accepted change did not reach the shared checkout') { File.read(File.join(@workspace, 'shared.txt')).include?('line two from k1') }
+  until_true('accepted change did not reach the shared checkout') { checkout_text(File.join(@workspace, 'shared.txt')).include?('line two from k1') }
   until_true('the change not recorded in the shared checkout') do
     registry.dig('changes', c4, 'merges', 'k1', 'landed', 'files')&.sort == %w[eol.cfg mixed.md shared.txt]
   end
@@ -1887,7 +1895,7 @@ begin
     abort "landing changed #{name}: #{got.inspect}" unless got == bytes
   end
   until_true("integration should hold only feature A: #{entries.()}") { entries.() == ["#{c2}/k2"] }
-  until_true('integration lacks the landed content') { File.read(File.join(@integration, 'shared.txt')).include?('line two from k1') }
+  until_true('integration lacks the landed content') { checkout_text(File.join(@integration, 'shared.txt')).include?('line two from k1') }
   until_true('landing not journaled') { journal.any? { |row| row['ev'] == 'land' && row['change'] == c4 && row['outcome'] == 'landed' } }
   puts 'PASS a conflict merges only trunk into the K branch; gsdv accepts and lands only that change; an awaited delivery stays in the trial worktree'
 
@@ -2065,7 +2073,7 @@ begin
   git(k6_tree, 'commit', '-qm', 'Resolve k6.txt conflict')
   cli(identity(kq), 'result', c5d, 'k6.txt conflict resolved', '--plan', '0', *build_check)
   auto_accepted(c5d, ni)
-  until_true('the resolved k6 delivery did not land') { File.read(File.join(@workspace, 'k6.txt')) == "user version\nk6 work\n" }
+  until_true('the resolved k6 delivery did not land') { checkout_text(File.join(@workspace, 'k6.txt')) == "user version\nk6 work\n" }
   until_true('bounce not journaled') { journal.any? { |row| row['ev'] == 'bounce' && row['change'] == c5d && row['agent'] == kq } }
   puts 'PASS a conflicting trunk commit returns one delivery of the trial worktree and preserves the others'
 
@@ -2248,7 +2256,7 @@ begin
   git(k6_tree, 'commit', '-qm', 'Resolve f.txt conflict')
   cli(fresh.(kq), 'result', c9, 'Feature F on top of the user edit', '--plan', '1', *build_check)
   auto_accepted(c9, ni, 2)
-  until_true('c9 did not land after the restart') { File.read(File.join(@workspace, 'f.txt')) == "user f\nf\n" }
+  until_true('c9 did not land after the restart') { checkout_text(File.join(@workspace, 'f.txt')) == "user f\nf\n" }
   until_true('c9 still in the trial worktree') { !entries.().include?("#{c9}/#{kq}") }
   abort 'pending feature A landed with c9' if File.exist?(File.join(@workspace, 'feature.txt'))
   puts 'PASS startup holds agents; pending deliveries survive restart; a conflicting landing returns (signed by gsdv) and redelivers'

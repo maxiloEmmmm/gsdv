@@ -37,6 +37,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/xxh3.rb')
 
 # Print the screen and stop. Example: fail('x').
@@ -352,7 +353,7 @@ begin
   fail("#{above} rule rows above the M tab row with nothing pending") unless above.zero?
   puts "PASS nothing to show: no reply area and no divider above \"#{left(frame.lines[tab]).strip}\" (row #{tab + 1})"
 ensure
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-  FileUtils.rm_rf(@tmp)
+  E2eCleanup.stop_tmux(@socket)
+  E2eCleanup.remove_dir(@tmp)
 end
 RUBY

@@ -303,7 +303,8 @@ def submit_in_turn(step, title, text)
   n = agent_ending('e2e').fetch('GSDV_AGENT_ID')
   File.delete(prefix(n) + '.ran') rescue nil
   open_terminal(title)
-  sleep 0.5
+  # Type once the N's terminal is open (keys sent before it are lost).
+  until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "提交开发：#{text}")
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
   ran = until_true("#{title} submit did not run") { JSON.parse(File.read(prefix(n) + '.ran')) if File.size?(prefix(n) + '.ran') }
@@ -313,14 +314,23 @@ def submit_in_turn(step, title, text)
   JSON.parse(ran['out']).fetch('change_id')
 end
 
-# 让 agent 在自己的一轮里跑 `gsdv nmk ARGS`（之后它空闲：被挡且空闲的 K 才会让出 worktree）。
-# 示例：turn('k3', %w[show])。
-def turn(id, args)
-  File.delete(prefix(id) + '.ran') rescue nil
-  publish_trigger(prefix(id) + '.run', args.to_json)
-  ran = until_true("#{id} turn did not run") { JSON.parse(File.read(prefix(id) + '.ran')) if File.size?(prefix(id) + '.ran') }
-  fail("#{id} #{args.first}: #{ran}") unless ran['status'].zero?
+# 让 agent 在收到派工后自己干一轮（不跑命令），之后它空闲：被挡且空闲的 K 才会让出 worktree。
+# 示例：turn('k3')。
+def turn(id)
+  take_turn(prefix(id))
   sleep 1.5
+end
+
+# 反复读台账，直到 read 读到的值让块为真（store writer 在命令生效后稍晚才落盘），最多 seconds 秒；
+# 不管成不成都返回最后一次读到的值交给 judge 比较。
+# 示例：stored(-> { work_block('c10', 'm1') }) { |b| b.to_h['waits_for'] == [{'change' => 'c2'}] } -> {…}。
+def stored(read, seconds = 15)
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+  loop do
+    value = read.call
+    return value if yield(value) || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+    sleep 0.1
+  end
 end
 
 # K 在自己的 worktree 里提交一个文件并交付（唯一的 case 用 `--cmd "test -f FILE"` 验证），等 gsdv 跑完命令、
@@ -363,6 +373,9 @@ end
 # 先执行它（例如改台账）。示例：restart；restart { edit_store }。
 def restart
   pid = tmux('display-message', '-p', '-t', 'nmk:0.0', '#{pane_pid}').to_i
+  # gsdv and every agent it started exit before anything else happens: a stub still alive
+  # would take a trigger meant for its successor.
+  procs = E2eCleanup.tree(pid)
   tmux('send-keys', '-t', 'nmk:0.0', 'C-q')
   until_true('gsdv did not quit', 30) do
     Process.kill(0, pid)
@@ -370,6 +383,7 @@ def restart
   rescue Errno::ESRCH
     true
   end
+  E2eCleanup.wait_exited(procs)
   E2eCleanup.stop_tmux(@socket)
   Dir.glob(File.join(@log, '*.json')).each { |file| File.delete(file) }
   yield if block_given?
@@ -441,7 +455,7 @@ begin
 
   # r1. block c3 等 c1、c2（k 做完了外壳，还没交付）。
   File.write(File.join(registry.dig('worktrees', ke, 'path'), 'shell.txt'), "entry shell, not delivered\n")
-  turn(ke, %w[show])
+  turn(ke)
   rows = journal.size
   reply = cli(m1, 'block', 'c3', '外壳已完成，合包要等两个组件', '--worker', ke, '--wait', 'c1', '--wait', 'c2')
   block = until_true('c3 block missing') { work_block('c3', ke) }
@@ -479,15 +493,14 @@ begin
   # c6、c7 各派一个 K（最多 3 个 worktree：被挡且空闲的 K 让出）。
   workers['c6'] = cli(m1, 'dispatch', 'c6', '实现 c6', '--plan', '0').fetch('worker_id')
   received(workers['c6'], 'assignment c6 plan 0')
-  turn(workers['c6'], %w[show])
+  turn(workers['c6'])
   cli(m1, 'block', 'c6', '合包配置等组件乙与 d1', '--worker', workers['c6'], '--wait', 'c2', '--wait', d1)
   sleep 1.5
   workers['c7'] = cli(m1, 'dispatch', 'c7', '实现 c7', '--plan', '0').fetch('worker_id')
   received(workers['c7'], 'assignment c7 plan 0')
   kd = identity(workers['c7'])
   depends = [%w[c1], %w[c2], %w[c1]].map { |(fix)| cli(kd, 'depend', fix) }
-  sleep 1.5 # the store writer catches up
-  after_three = work_block('c7', workers['c7'])['waits_for']
+  after_three = stored(-> { work_block('c7', workers['c7']).to_h['waits_for'] }) { |waits| waits == EXPECT[:r8][:after_three] }
   # M 自己的阻塞（不带 --worker）。
   cli(m1, 'block', 'c4', '手动出口演示', '--wait', 'c2')
   cli(m1, 'block', 'c8', '等组件甲与目录结论', '--wait', 'c1', '--wait', d2)
@@ -504,12 +517,10 @@ begin
   cli(m1, 'block', 'c10', '先等组件甲', '--wait', 'c1')
   user7 = cli(m1, 'block', 'c10', '请在测试机上装好证书', '--user')
   q7 = user7['waits_for'].to_a.first.to_h['decision']
-  sleep 1.5
-  user_block = work_block('c10', 'm1')
+  user_block = stored(-> { work_block('c10', 'm1').to_h }) { |b| b['waits_for'] == [{'decision' => q7}] }
   user_listed = registry.dig('decisions', q7).to_h
   cli(m1, 'block', 'c10', '最后只等组件乙', '--wait', 'c2')
-  sleep 1.5
-  back = work_block('c10', 'm1')
+  back = stored(-> { work_block('c10', 'm1').to_h }) { |b| b['waits_for'] == EXPECT[:r7][:back_to_wait] }
   # r18：c10 不再等 q7，q7 还挂在用户列表里吗（残留）。
   q7_after = registry.dig('decisions', q7).to_h
 
@@ -552,7 +563,7 @@ begin
   # c1 已合入，它的 K 空出来接 c5。
   workers['c5'] = cli(m1, 'dispatch', 'c5', '实现 c5', '--plan', '0').fetch('worker_id')
   received(workers['c5'], 'assignment c5 plan 0')
-  turn(workers['c5'], %w[show])
+  turn(workers['c5'])
   count_before = reply_count(tab).to_i
   blocked12 = cli(m1, 'block', 'c5', '请把测试设备接到构建机', '--worker', workers['c5'], '--user')
   q12 = blocked12['waits_for'].to_a.first.to_h['decision'].to_s

@@ -208,6 +208,9 @@ end
 # Quit gsdv like the user (Ctrl+Q, the ledger is saved) and wait for its process to end.
 def quit
   pid = tmux('display-message', '-p', '-t', 'nmk:0.0', '#{pane_pid}').to_i
+  # gsdv and every agent it started exit before anything else happens: a stub still alive
+  # would take a trigger meant for its successor.
+  procs = E2eCleanup.tree(pid)
   tmux('send-keys', '-t', 'nmk:0.0', 'C-q')
   until_true('gsdv did not quit', 30) do
     Process.kill(0, pid)
@@ -215,6 +218,7 @@ def quit
   rescue Errno::ESRCH
     true
   end
+  E2eCleanup.wait_exited(procs)
   E2eCleanup.stop_tmux(@socket)
   Dir.glob(File.join(@log, '*.json')).each { |file| File.delete(file) }
 end

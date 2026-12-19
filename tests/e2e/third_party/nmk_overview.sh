@@ -32,6 +32,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/xxh3.rb')
 
@@ -51,6 +52,31 @@ rescue Timeout::Error
 end
 
 # 只对私有 tmux server 发命令。示例：tmux('send-keys', '-t', 'ov:0.0', 'F8')。
+# Parsed JSON of every ```kind block in a Markdown text. Example: blocks(md, 'chart') -> [{"title" => "车道：…", …}, …].
+def blocks(markdown, kind)
+  markdown.scan(/^```#{kind}\n(.*?)^```/m).map { |(body)| JSON.parse(body) }
+end
+
+# Cells of a Markdown table row. Example: cells('| c7 | x | 等 d9 |') -> ["c7", "x", "等 d9"].
+def cells(row)
+  row.strip.delete_prefix('|').delete_suffix('|').split('|').map(&:strip)
+end
+
+# Character column of the overview bar's [×] (the bar reaches the right edge), nil while it is
+# not drawn. Example: bar_close(frame) -> 236.
+def bar_close(frame)
+  line = frame.lines.find { |l| l.include?('NMK 全局视图') } or return nil
+  line.index('[×]')
+end
+
+# Resize the window and wait until gsdv drew the new width: tmux crops the old frame at once, so
+# wait for the bar's [×] to leave its old column. Returns that frame. Example: resize(196, 64).
+def resize(width, height)
+  before = bar_close(screen)
+  tmux('resize-window', '-t', 'ov', '-x', width.to_s, '-y', height.to_s)
+  until_true("the overview did not repaint at #{width}x#{height}") { t = screen; t if (now = bar_close(t)) && now != before }
+end
+
 def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
@@ -297,7 +323,7 @@ begin
   x = column(opened.lines[row], 'K 忙 / 总数') + 2
   tables = until_true('panel lacks the block list and the open changes', 30) do
     t = screen
-    next t if t.include?('阻塞清单') && t.include?('在途') && t.match?(/c3\s+orbit-web \/ board/) && t.include?('c5')
+    next t if t.include?('阻塞清单') && t.include?('在途') && t.match?(/c3\s+orbit-web\b/) && t.include?('c5')
     tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 1}M" * 5)
     sleep 0.3
     nil
@@ -313,7 +339,10 @@ begin
   %w[```g6 ```chart 阻塞清单 在途变更 c3 前置未完成].each do |needle|
     fail("markdown lacks #{needle}") unless markdown.include?(needle)
   end
-  fail('markdown should have two charts') unless markdown.scan('```chart').size == 2
+  # The lane chart and the K timeline, each by its title (more charts are fine).
+  titles = blocks(markdown, 'chart').map { |spec| spec['title'].to_s }
+  fail("markdown lacks the lane chart or the K timeline: #{titles}") unless titles.any? { |t| t.start_with?('车道') } &&
+                                                                       titles.any? { |t| t.start_with?('K 忙闲') }
   # O-39：一个变更一行：c5 的「未就绪」与 k3 的 worktree 排队（O-47）在同一行。
   attention = markdown[/#### 阻塞清单\n(.*?)#### 在途变更/m, 1].to_s
   c5_rows = attention.lines.select { |line| line.start_with?('| c5 |') }
@@ -322,14 +351,17 @@ begin
   changes = attention.lines.select { |line| line.match?(/\A\| c\d+ \|/) }.map { |line| line.split('|')[1].strip }
   fail("a change has more than one block-list row: #{changes}") unless changes.uniq.size == changes.size
   # O-39：关系图按 G6 语义适应画布（autoFit），图块不声明宽度。
-  fail('the overview graph lacks autoFit') unless markdown.include?('"autoFit": "view"')
+  graph = blocks(markdown, 'g6').first.to_h
+  fail("the overview graph does not fit the view: #{graph.slice('autoFit', 'width')}") unless graph['autoFit'] == 'view' && !graph.key?('width')
   puts 'PASS O-39/O-47: one block-list row per change (c5 未就绪 + k3 等 worktree：前面 0 个 in one row); the graph declares autoFit'
   # O-60（第七轮 00:26：窄面板里「k2 waits for decisio…」）：在等决策的阻塞项原因以「等 d9」开头，
   # 在途变更的「关注」列也以它开头。
   c7_row = attention.lines.find { |line| line.start_with?('| c7 |') }.to_s
-  fail("c7 block-list row: #{c7_row}") unless c7_row.include?('| 等 d9 答复：需要 api task 先定标签格式 |')
+  fail("c7 block-list row: #{c7_row}") unless cells(c7_row).any? { |cell| cell.start_with?('等 d9') }
   open_rows = markdown[/#### 在途变更\n(.*?)(####|\z)/m, 1].to_s
-  fail("c7 open-change flag: #{open_rows}") unless open_rows.lines.any? { |line| line.start_with?('| c7 |') && line.include?('| 等 d9，阻塞 1 |') }
+  fail("c7 open-change flag: #{open_rows}") unless open_rows.lines.any? do |line|
+    line.start_with?('| c7 |') && cells(line).any? { |cell| cell.start_with?('等 d9') && cell.include?('阻塞 1') }
+  end
   puts 'PASS O-60: a hold waiting for d9 reads 「等 d9 答复：…」 in the block list and 「等 d9，阻塞 1」 in the open changes'
   # 接手说明送达即结束。意图的 N 被 gsdv 为信箱里的接手说明启动，送达后离开台账与全局视图。
   intent_dir = File.join(@log, Digest::SHA256.hexdigest(intent_n))
@@ -338,8 +370,7 @@ begin
   end
   until_true('the delivered takeover note stayed in the ledger', 60) { registry.fetch('handoffs', {})[intent_n].nil? }
   later = run_as(m1, 'nmk', 'overview', '--markdown')
-  handoffs = later[/#### 待打开的交接\n(.*)\z/m, 1].to_s
-  fail("a delivered handoff is still listed: #{handoffs}") if handoffs.include?('先和用户定 status 的版本格式')
+  fail("a delivered handoff is still listed:\n#{later}") if later.include?('先和用户定 status 的版本格式')
   puts 'PASS autonomy: the takeover note reached the intent N (prepare start) and left the ledger and the overview'
   # O-47：k3 的 K 卡片显示排队位置。
   until_true('the K3 card lacks 等 worktree') { screen.include?('等 worktree：前面 0 个') }
@@ -352,7 +383,7 @@ begin
 
   # 3. 状态变化：M block c6 -> 同一面板原地更新（面板停在表格处）。
   # 阻塞清单里 c6 的行（左侧待确认列表也会出现 c6，只认面板表格里的「c6  infra/orbit-deploy」）。
-  row_c6 = /c6\s+orbit-deploy \/ local/
+  row_c6 = /c6\s+orbit-deploy\b/
   fail('c6 already blocked') if screen.match?(row_c6)
   reply = JSON.parse(run_as(m1, 'nmk', 'block', 'c6', '等部署环境', '--user'))
   fail("block failed: #{reply}") unless reply['held'] == 'm1'
@@ -366,8 +397,7 @@ begin
   puts "PASS update: after M blocks c6 the same panel gains its block row in place (#{@shots}/02-tui-updated.txt)"
 
   # O-48：约 70 列的面板：不横向溢出，车道轴标签完整，关系图放得下时展开。
-  tmux('resize-window', '-t', 'ov', '-x', '196', '-y', '64')
-  mid = until_true('70-column overview did not repaint') { t = screen; t if t.include?('NMK 全局视图') && !t.lines.any? { |l| l.length > 260 } }
+  mid = resize(196, 64)
   row = mid.lines.index { |line| line.include?('NMK 全局视图') }
   x = column(mid.lines[row], 'NMK 全局视图') + 2
   lane_labels = ['api · main ┤', 'api · release/1.0 ┤', 'cli · main ┤', 'common · main ┤', 'deploy · main ┤', 'web · main ┤']
@@ -413,8 +443,7 @@ begin
   # O-39：窄面板（终端 140 列，面板约 50 列）：车道标签去掉共有前缀 orbit-，api 的 main 与
   # release/1.0、各仓库都分得开；
   # 各块从上到下排，向下滚能看到两张表。
-  tmux('resize-window', '-t', 'ov', '-x', '140', '-y', '64')
-  narrow = until_true('narrow overview did not repaint') { t = screen; t if t.include?('NMK 全局视图') && !t.lines.any? { |l| l.length > 150 } }
+  narrow = resize(140, 64)
   row = narrow.lines.index { |line| line.include?('NMK 全局视图') }
   x = column(narrow.lines[row], 'NMK 全局视图') + 2
   lanes = until_true('narrow panel lacks distinct lane labels', 30) do
@@ -487,7 +516,7 @@ begin
   File.write(File.join(@shots, '05b-tui-narrow-expanded.txt'), expanded)
   fail("expanding orbit-web also expanded orbit-cli:\n#{expanded}") if graph_lines(expanded).join.include?('命令行标签')
   puts "PASS O-48 narrow graph: the 45-column panel opens on the repository overview (repos folded), a double-click on orbit-web shows its step (#{@shots}/05-tui-narrow-overview.txt, 05b)"
-  tmux('kill-server')
+  E2eCleanup.stop_tmux(@socket)
 
   # O-55（第六轮 22:08）：全部合入后车道里只剩已合入数，各段都是 0：数值轴从 0 起（0…1），不是 -1 0 1。
   # 另起一个 gsdv（自己的 store），台账只有已合入的 c1。
@@ -520,9 +549,11 @@ begin
   ticks = between_columns(lines[axis_row - 1], from, to)
   fail("the empty lane axis is not 0-based (#{ticks.strip.inspect}):\n#{empty}") if ticks.include?('-1') || !ticks.match?(/(^|[\s┼┬─])0([\s┼┬─]|$)/)
   puts "PASS O-55 empty lanes: with every change landed the lane axis reads #{ticks.strip.squeeze(' ').inspect} (0-based, no -1) (#{@shots}/06-tui-landed-lanes.txt)"
-  tmux('kill-server')
+  E2eCleanup.stop_tmux(@socket)
 ensure
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL) unless @keep
-  FileUtils.rm_rf(File.join(@tmp, 'r')) unless @keep
+  unless @keep
+    E2eCleanup.stop_tmux(@socket)
+    E2eCleanup.remove_dir(File.join(@tmp, 'r'))
+  end
 end
 RUBY

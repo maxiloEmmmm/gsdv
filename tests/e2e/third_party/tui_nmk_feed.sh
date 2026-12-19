@@ -46,6 +46,7 @@ require 'shellwords'
 require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/sgr_cells.rb')
 
 # The terminal header of the intent's N and of the workspace N in the center (a narrow center
@@ -191,6 +192,27 @@ end
 # seek_row, failing when the row never shows. Example: find_row('Golf · 验收中').
 def find_row(needle, exact: false)
   until_true("no 「#{needle}」 in the reply area") { seek_row(needle, exact: exact) }
+end
+
+# Character column of the tree divider on the 任务 / 步骤 header row, nil while that row is not
+# drawn. Example: tree_divider(frame) -> 68.
+def tree_divider(frame)
+  line = frame.lines.find { |l| l.include?('任务') && l.include?('步骤') } or return nil
+  line.index('│', line.index('步骤'))
+end
+
+# Resize the window and wait until gsdv drew the new size: tmux crops the old frame at once, so
+# when the width changes wait for the tree divider to leave its old column. Returns that frame.
+# Example: resize('fd', 100, 30) -> the frame gsdv drew at 100x30.
+def resize(session, width, height)
+  old_width = tmux('display-message', '-p', '-t', session, '#{window_width}').to_i
+  before = tree_divider(screen)
+  tmux('resize-window', '-t', session, '-x', width.to_s, '-y', height.to_s)
+  until_true("resize to #{width}x#{height}") do
+    frame = screen
+    moved = width == old_width || ((now = tree_divider(frame)) && now != before)
+    frame if frame.lines.size == height && moved
+  end
 end
 
 # Click the header tab `name` (「待确认」, 「进度」 or 「文档变更」). Example: tab('进度').
@@ -348,8 +370,7 @@ begin
   clicks = {139 => 3, 100 => 2}
   [[139, 69], [100, 30]].each do |width, height|
     size = "#{width}x#{height}"
-    tmux('resize-window', '-t', 'fd', '-x', width.to_s, '-y', height.to_s)
-    until_true("resize to #{size}") { screen.lines.size == height }
+    resize('fd', width, height)
     tab('待确认')
     # The left column is narrow: the row is cut at its edge; its hover holds the whole question.
     question = '问题 导入要跳过表头吗？'
@@ -358,7 +379,7 @@ begin
 
     # only-questions
     rows = area_rows(frame)
-    fail("#{size}: the header is not 「待确认 1 │ 进度」: #{rows.first[1]}") unless rows.first[1].include?('待确认 1 │ 进度')
+    fail("#{size}: the header is not 「待确认 1 │ 进度」: #{rows.first[1]}") unless rows.first[1].match?(/待确认\s*1\s*│\s*进度/)
     title = rows.index { |_, text| text.start_with?('N · export') } or fail("#{size}: no 「N · export」 title row")
     fail("#{size}: the question does not follow the N's title") unless rows[title + 1][1].include?(question)
     titles = rows.count { |_, text| text.match?(/\A(N · |Import|Charlie|Delta|Echo|Golf|India|Export)/) }
@@ -516,6 +537,7 @@ begin
       text = panel_text.()
       text if screen.include?("● 文档变更 · #{other_node[0]}") && text.any? { |l| l.include?(landed) } && text.none? { |l| l.include?(why) }
     end
+    until_true("#{size}: the center did not show the intent's N") { screen.match?(INTENT_CENTER) }
     top = switched.drop(switched.index { |l| l.include?('● 文档变更 · ') } + 1).find { |l| !l.strip.empty? }.to_s.strip
     # Golf: its 90-paragraph lead is scrolled past (the reason is out of view, the change in view);
     # Export: nothing to scroll, the panel starts at its reason.
@@ -578,7 +600,7 @@ begin
   end
   abort "FAIL rows: #{@failed.join(', ')}" unless @failed.empty?
 ensure
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-  FileUtils.rm_rf(@tmp)
+  E2eCleanup.stop_tmux(@socket)
+  E2eCleanup.remove_dir(@tmp)
 end
 RUBY

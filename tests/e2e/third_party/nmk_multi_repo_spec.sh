@@ -52,6 +52,15 @@ def git(dir, *args)
   out
 end
 
+# 一次规格写入以它自己的提交落在 branch 上：提交在 before 之后、已在 branch 里、只改了 paths（gsdv 同时做的
+# 别的提交不算错）。示例：landed?(alpha, 'main', added['commit'], alpha_main, [alpha_task]) -> true。
+def landed?(dir, branch, commit, before, paths)
+  env = {'GIT_CONFIG_GLOBAL' => '/dev/null', 'GIT_CONFIG_NOSYSTEM' => '1'}
+  ancestor = ->(a, b) { system(env, 'git', '-C', dir, 'merge-base', '--is-ancestor', a, b) }
+  commit.to_s != '' && commit != before && ancestor.(before, commit) && ancestor.(commit, branch) &&
+    git(dir, 'diff-tree', '--no-commit-id', '--name-only', '-r', commit).split.sort == paths.sort
+end
+
 # 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
 def column(line, text)
   line[0, line.index(text)].each_char.sum do |char|
@@ -209,7 +218,7 @@ begin
 
   # 第二次启动：顶层换成一个没有规格的 git 仓库（当前基线的 NMK 入口检查还要求工作区根是仓库；
   # 旧的顶层规格移走），两个子仓库与它们的检出不变。
-  tmux('kill-session', '-t', 'nmk')
+  E2eCleanup.stop_tmux(@socket)
   FileUtils.rm_rf(File.join(@workspace, 'gsdv-spec'))
   File.write(File.join(@workspace, 'README.md'), "workspace\n")
   git(@workspace, 'init', '-q', '-b', 'main')
@@ -235,8 +244,10 @@ begin
   end
   ledger = JSON.parse(File.read(@store))['workspaces'][0]['nmk']['branches']
   abort "imported more than the two declarations: #{ledger}" unless ledger == {'repos' => {'core/alpha' => 'main', 'svc/beta' => 'main'}}
-  abort 'alpha migration is not one commit on main' unless git(alpha, 'rev-parse', 'main~1').strip == alpha_main
-  abort 'beta migration is not one commit on main' unless git(beta, 'rev-parse', 'main~1').strip == beta_main
+  {alpha => ['core/alpha', alpha_main], beta => ['svc/beta', beta_main]}.each do |dir, (rel, before)|
+    row = migrated.find { |r| r['repo'] == rel }
+    abort "#{rel} migration is not its own commit on main: #{row}" unless landed?(dir, 'main', row['commit'], before, row['paths'])
+  end
   abort 'beta directory touched by the migration' unless git(beta, 'symbolic-ref', '--short', 'HEAD').strip == 'feature' &&
                                                          File.read(File.join(beta, beta_task)) == "# beta-one (feature copy)\n" &&
                                                          File.read(File.join(beta, 'src.txt')) == "user edit on feature\n"
@@ -271,7 +282,7 @@ begin
   abort "alpha add-step result #{added}" unless added['repo'] == 'alpha' && added['branch'] == 'main'
   alpha_text = git(alpha, 'show', "main:#{alpha_task}")
   abort "alpha step misplaced:\n#{alpha_text}" unless placed.(alpha_text, step)
-  abort 'alpha main did not move by one commit' unless git(alpha, 'rev-parse', 'main~1').strip == alpha_main
+  abort "alpha add-step is not its own commit on main: #{added}" unless landed?(alpha, 'main', added['commit'], alpha_main, [alpha_task])
   # alpha 的目录就在 main 上：两树更新带上了新文档；检出随之同步。
   abort 'alpha directory not updated' unless placed.(File.read(File.join(alpha, alpha_task)), step)
   until_true('alpha checkout did not follow main') { placed.(File.read(alpha_doc), step) }
@@ -304,10 +315,11 @@ begin
   bn = task_n.('beta-one')
   ok, out, err = nmk(bn, 'spec', 'add-step', 'beta#p001/t001', '--title', 'Second', '--file', body)
   abort "beta add-step failed: #{err}" unless ok
-  step = JSON.parse(out).fetch('node')
+  added = JSON.parse(out)
+  step = added.fetch('node')
   beta_text = git(beta, 'show', "main:#{beta_task}")
   abort "beta step misplaced:\n#{beta_text}" unless placed.(beta_text, step)
-  abort 'beta main did not move by one commit' unless git(beta, 'rev-parse', 'main~1').strip == beta_main
+  abort "beta add-step is not its own commit on main: #{added}" unless landed?(beta, 'main', added['commit'], beta_main, [beta_task])
   # beta 的目录在 feature 上：分支、目录里的规格副本与用户改动都不变（只 CAS 了 refs/heads/main）。
   abort 'beta directory left feature' unless git(beta, 'symbolic-ref', '--short', 'HEAD').strip == 'feature'
   abort 'beta directory spec touched' unless File.read(File.join(beta, beta_task)) == "# beta-one (feature copy)\n"
@@ -318,10 +330,16 @@ begin
 
   # 4. 编辑器保存检出里的文档 -> 以用户身份提交到规格分支（beta 目录仍在 feature 上）。
   abort 'Workflow quick action failed' unless system('bash', '-c', quick, @socket, 'nmk:0.0', 'Workflow')
+  # Each click once the previous one took effect: a click sent while the view still loads the
+  # previous selection is undone when that load lands.
   click.('svc/beta')
+  until_true('svc/beta projects not shown') { t = screen; !t.include?('alpha-one') && t.lines.any? { |l| l.match?(/│app\s+\d+\/\d+│/) } }
   click.('app')
+  until_true("the project's root.md not shown") { screen.include?('发版说明') }
   click.('beta-one')
-  until_true('task workbench shows the checkout copy') { screen.lines.any? { |l| l.include?('│beta-one') } }
+  # The task is open once its steps fill the Step column and the workbench left the project's
+  # root.md (the Task column alone already reads │beta-one); [Edit] edits what the workbench shows.
+  until_true('task workbench shows the checkout copy') { t = screen; t.include?('· First') && !t.include?('发版说明') }
   abort 'workbench shows the directory copy' if screen.include?('feature copy')
   before = git(beta, 'rev-parse', 'main').strip
   click.('[Edit]', 1)
@@ -329,8 +347,11 @@ begin
   tmux('send-keys', '-l', '-t', 'nmk:0.0', 'Edited in gsdv. ')
   click.('[Save]', 1)
   until_true('editor save did not commit to beta main') { git(beta, 'rev-parse', 'main').strip != before }
-  abort 'editor commit is not one commit on main' unless git(beta, 'rev-parse', 'main~1').strip == before
-  subject = git(beta, 'log', '-1', '--format=%s %ae', 'main').strip
+  # The editor's own commit among what landed since (gsdv may commit beside it).
+  edit = git(beta, 'log', '--format=%H %s %ae', "#{before}..main").lines.map(&:split).find { |sha, *rest| rest.join(' ').start_with?('spec(user): edit ') }
+  abort "no editor commit on main: #{git(beta, 'log', '--format=%h %s', "#{before}..main")}" unless edit &&
+    landed?(beta, 'main', edit[0], before, [beta_task])
+  subject = edit.drop(1).join(' ')
   abort "editor commit subject/author #{subject}" unless subject.start_with?('spec(user): edit ') && subject.end_with?('spec@example.test')
   abort 'edited text not on main' unless git(beta, 'show', "main:#{beta_task}").include?('Edited in gsdv.')
   abort 'beta directory touched by the editor commit' unless File.read(File.join(beta, beta_task)) == "# beta-one (feature copy)\n" &&
@@ -340,7 +361,7 @@ begin
   puts 'PASS editor save in the spec checkout commits to beta main as the user'
 
   # 5. 单仓库（根即仓库、规格在根）：NMK 开启时同样从检出加载，节点 ID 的 scope 仍是 root。
-  tmux('kill-session', '-t', 'nmk')
+  E2eCleanup.stop_tmux(@socket)
   @workspace = File.join(root, 'single')
   make_repo(@workspace, 'r001', 'solo')
   solo_task = 'gsdv-spec/ps/p001.app/t001.task-solo.md'
@@ -358,8 +379,9 @@ begin
   sn = identity('n-i-solo')
   ok, out, err = nmk(sn, 'spec', 'add-step', 'n-root-r001-p001-t001', '--title', 'Second', '--file', body)
   abort "single-repo add-step failed: #{err}" unless ok
-  step = JSON.parse(out).fetch('node')
-  abort 'single-repo main did not move by one commit' unless git(@workspace, 'rev-parse', 'main~1').strip == solo_main
+  added = JSON.parse(out)
+  step = added.fetch('node')
+  abort "single-repo add-step is not its own commit on main: #{added}" unless landed?(@workspace, 'main', added['commit'], solo_main, [solo_task])
   abort 'single-repo directory not updated' unless placed.(File.read(File.join(@workspace, solo_task)), step)
   until_true('single-repo checkout did not follow main') { placed.(File.read(solo_doc), step) }
   puts 'PASS single repository: NMK loads from its checkout, node IDs keep scope root, add-step lands on main'

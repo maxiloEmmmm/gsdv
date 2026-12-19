@@ -5,7 +5,7 @@
 # Every point prints OBSERVED and compares it with the FIXED table.
 #
 # Scene: repository svc (main, `意图：e2e`) with four steps, c1..c4 submitted by the intent's N
-# (n-i-e2e, opened from each step row) and dispatched to k1..k4. lab1 is only the machine name the
+# (n-i-e2e, opened from each step row) and dispatched to four Ks gsdv picks. lab1 is only the machine name the
 # K writes after `--on`; nothing on disk stands for it.
 #
 # Points:
@@ -219,7 +219,8 @@ def submit_in_turn(step, title, text)
   n = INTENT_N
   File.delete(prefix(n) + '.ran') rescue nil
   open_terminal(title)
-  sleep 0.5
+  # Type once the N's terminal is open (keys sent before it are lost).
+  until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "提交开发：#{text}")
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
   ran = until_true("#{title} submit did not run") { JSON.parse(File.read(prefix(n) + '.ran')) if File.size?(prefix(n) + '.ran') }
@@ -323,28 +324,27 @@ begin
   end
   fail("change IDs #{changes}") unless changes == %w[c1 c2 c3 c4]
   m1 = identity('m1')
-  changes.each_with_index do |change, i|
-    worker = cli(m1, 'dispatch', change, "实现 #{change}", '--plan', '0').fetch('worker_id')
-    fail("#{change} went to #{worker}") unless worker == "k#{i + 1}"
-  end
+  # The K gsdv gave each change (four different Ks), found by the change it holds.
+  kid = changes.to_h { |change| [change, cli(m1, 'dispatch', change, "实现 #{change}", '--plan', '0').fetch('worker_id')] }
+  fail("changes share a K: #{kid}") unless kid.values.uniq.size == changes.size
   k = {}
-  changes.each_with_index do |change, i|
-    id = "k#{i + 1}"
+  kid.each do |change, id|
     received(id, "assignment #{change} plan 0")
     k[id] = identity(id)
     until_true("#{id} has no worktree") { registry.dig('worktrees', id, 'path') }
   end
+  k1, k2, k3, k4 = kid.values_at(*changes)
   evidence = File.join(root, 'ui01.png')
   File.write(evidence, "screenshot\n")
-  puts 'PASS setup: svc main, c1..c4 on k1..k4'
+  puts "PASS setup: svc main, c1..c4 on #{kid.values.join(', ')}"
 
   # args: a missing case, an unknown one, `run`, `env use` and an old probe registration are refused.
-  commit_in('k1', 'c1', 'src/paths.rs' => "pub fn root() -> &'static str { \"/data\" }\n")
-  ok_missing, missing = nmk(k['k1'], *result_args('c1', [['pt01', '--cmd', 'test -f src/paths.rs']]))
-  ok_run, run_err = nmk(k['k1'], 'run', 'c1', '--plan', '0')
-  ok_unknown, unknown = nmk(k['k1'], *result_args('c1', [['zz99', '--note', 'x'], ['pt01', '--cmd', 'true'], ['ui01', '--note', 'y']]))
-  ok_use, use_err = nmk(k['k1'], 'env', 'use', 'lab1')
-  ok_probe, probe_err = nmk(k['k1'], 'env', 'set', 'lab1', 'svc', '--probe', 'git rev-parse HEAD')
+  commit_in(k1, 'c1', 'src/paths.rs' => "pub fn root() -> &'static str { \"/data\" }\n")
+  ok_missing, missing = nmk(k[k1], *result_args('c1', [['pt01', '--cmd', 'test -f src/paths.rs']]))
+  ok_run, run_err = nmk(k[k1], 'run', 'c1', '--plan', '0')
+  ok_unknown, unknown = nmk(k[k1], *result_args('c1', [['zz99', '--note', 'x'], ['pt01', '--cmd', 'true'], ['ui01', '--note', 'y']]))
+  ok_use, use_err = nmk(k[k1], 'env', 'use', 'lab1')
+  ok_probe, probe_err = nmk(k[k1], 'env', 'set', 'lab1', 'svc', '--probe', 'git rev-parse HEAD')
   judge(:args, {missing_refused: !ok_missing && missing.include?('缺 ui01 的验证方式'),
                 run_refused: !ok_run && run_err.include?('`run` was removed'),
                 unknown_refused: !ok_unknown && unknown.include?('没有 case「zz99」'),
@@ -360,11 +360,11 @@ begin
   n1_before = digests(n1).size
   m1_before = digests('m1').size
   rows = journal.size
-  reply = cli(k['k1'], *on_c1)
+  reply = cli(k[k1], *on_c1)
   row = verify_verdict('c1', rows)
   review = received('m1', '[看 diff] c1 第 1 轮', from: m1_before)
   sent_to_m = until_true('no manager_review row for c1') { journal.find { |r| r['ev'] == 'manager_review' && r['change'] == 'c1' } }
-  proof = registry.dig('changes', 'c1', 'deliveries', 'k1', 'verified', 'cases', 'ui01', 'on') || {}
+  proof = registry.dig('changes', 'c1', 'deliveries', k1, 'verified', 'cases', 'ui01', 'on') || {}
   accept = cli(m1, 'accept', 'c1', '1')
   landed = (Timeout.timeout(60) { sleep 0.2 until registry.dig('changes', 'c1', 'landed_at'); true } rescue false)
   judge(:on, {verify: reply['verify'], cmd_passed: row['verdict'] == 'passed', proof: proof.keys.sort,
@@ -382,12 +382,12 @@ begin
          "m1 digest: #{review.lines.grep(/看 diff/).first.to_s.strip[0, 200]}", "accept: #{accept.to_json}"])
 
   # testonly: c2 changes only tests/.
-  commit_in('k2', 'c2', 'tests/migrate_test.sh' => "test 1 -eq 1\n")
+  commit_in(k2, 'c2', 'tests/migrate_test.sh' => "test 1 -eq 1\n")
   n2 = sources['sva002']
   n2_before = digests(n2).size
   m1_before = digests('m1').size
   rows = journal.size
-  reply = cli(k['k2'], *result_args('c2', [['mg01', '--cmd', 'sh tests/migrate_test.sh']]))
+  reply = cli(k[k2], *result_args('c2', [['mg01', '--cmd', 'sh tests/migrate_test.sh']]))
   verify_verdict('c2', rows)
   review = received('m1', '[看 diff] c2 第 1 轮', from: m1_before)
   sent_to_m = until_true('no manager_review row') { journal.find { |r| r['ev'] == 'manager_review' && r['change'] == 'c2' } }
@@ -400,29 +400,29 @@ begin
         ["result: #{reply.to_json}", "m1 digest: #{review.lines.grep(/看 diff/).first.to_s.strip}", "accept: #{accept.to_json}"])
 
   # note: c3 with a --note case.
-  commit_in('k3', 'c3', 'src/cleanup.rs' => "pub fn cleanup() {}\n")
+  commit_in(k3, 'c3', 'src/cleanup.rs' => "pub fn cleanup() {}\n")
   m1_before = digests('m1').size
-  k3_before = digests('k3').size
-  reply = cli(k['k3'], *result_args('c3', [['nt01', '--note', '读代码确认只删下载产生的文件']]))
+  k3_before = digests(k3).size
+  reply = cli(k[k3], *result_args('c3', [['nt01', '--note', '读代码确认只删下载产生的文件']]))
   review = received('m1', '[看 diff] c3 第 1 轮', from: m1_before)
   n3 = identity(INTENT_N)
   ok_n, n_err = nmk(n3, 'accept', 'c3', '1')
   back = cli(m1, 'return', 'c3', '1', '上传中的文件也会被删')
-  told = received('k3', 'Returned by m1 after reading the diff', from: k3_before)
+  told = received(k3, 'Returned by m1 after reading the diff', from: k3_before)
   judge(:note, {recorded: reply['recorded'], m1_told: review.include?('有 --note 的 case：nt01'),
                 n_refused: !ok_n && n_err.include?('decided by m1'), returned: back['returned'] == true,
                 k3_told: told.include?('上传中的文件也会被删')},
         ["result: #{reply.to_json}", "N accept: #{n_err.strip}", "return: #{back.to_json}"])
 
   # cmdfail: c4's command exits 3.
-  commit_in('k4', 'c4', 'src/limit.rs' => "pub const MAX: u32 = 3;\n")
-  k4_before = digests('k4').size
+  commit_in(k4, 'c4', 'src/limit.rs' => "pub const MAX: u32 = 3;\n")
+  k4_before = digests(k4).size
   rows = journal.size
-  reply = cli(k['k4'], *result_args('c4', [['lm01', '--cmd', 'echo 限速没生效; exit 3']]))
+  reply = cli(k[k4], *result_args('c4', [['lm01', '--cmd', 'echo 限速没生效; exit 3']]))
   row = verify_verdict('c4', rows)
-  told = received('k4', 'case lm01 的 --cmd 没有通过', from: k4_before)
+  told = received(k4, 'case lm01 的 --cmd 没有通过', from: k4_before)
   judge(:cmdfail, {verify: reply['verify'], verdict: row['verdict'], k4_told: told.include?('限速没生效'),
-                   recorded: !registry.dig('changes', 'c4', 'deliveries', 'k4').nil?},
+                   recorded: !registry.dig('changes', 'c4', 'deliveries', k4).nil?},
         ["result: #{reply.to_json}", "journal: #{row.to_json}", "k4 digest: #{told.lines.first(3).join.strip}"])
 
   puts 'PASS all points match FIXED'
