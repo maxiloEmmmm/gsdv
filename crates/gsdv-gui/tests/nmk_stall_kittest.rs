@@ -62,6 +62,7 @@ fn stall_line_shows_in_both_tabs_and_restarts_its_agent() {
                 selected: None,
                 active_manager: "m1",
                 language: AppLanguage::English,
+                live: &Default::default(),
             };
             if let Some(action) =
                 nmk_canvas::show(ui, view, &mut None, |_| NodeActivity::Idle, |_, _| {})

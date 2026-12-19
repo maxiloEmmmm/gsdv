@@ -4,18 +4,18 @@
 # `意图：export`, so its one N is n-i-export (「N · export」). The ledger, written by an older gsdv
 # with one N per step, holds one question an N asks the user (`ask-user`, with options and a pick)
 # and everything that is the N's inbox and never the user's: an M question, a report, a request
-# (withdrawn on load), a pending smoke delivery, gsdv's hold on a landing and a handoff; four rows
-# of the document change feed (one read, three unread, pointing at a real spec commit of the
-# fixture repository; two committed by the workspace N); five changes of the intent line
-# "export". A second workspace in the store makes the rail visible.
+# (withdrawn on load), a pending smoke delivery and a handoff; four rows of the document change
+# feed (one read, three unread, pointing at a real spec commit of the fixture repository; two
+# committed by the workspace N); eight changes of the intent line "export", three of them with
+# a K (k1, k2 resumed at start; k3 held). A second workspace in the store makes the rail visible.
 # Private tmux server, stub providers (nmk_provider.rb), isolated HOME / GSDV_STORE_PATH.
 #
 # Rows (each prints PASS with what it saw; every screen is printed as OBSERVED before it is
 # checked), each at 139x69 (the user's) and 100x30 (a small one):
 # only-questions  The 「待确认」 tab lists only Import's question: its N's title row 「N · export」, then
 #                 「问题 导入要跳过表头吗？（推荐：跳过）」 with 问题 in blue and the rest muted
-#                 (`capture-pane -e`); the M question, the report, the request, the delivery, the
-#                 hold and the handoff are nowhere on screen; the rail shows 「问题 1」 after
+#                 (`capture-pane -e`); the M question, the report, the request, the delivery
+#                 and the handoff are nowhere on screen; the rail shows 「问题 1」 after
 #                 the workspace name.
 # not-in-replies  待确认 lists no document change (they never need the user's action).
 # feed            With the N open (the question clicked), the 「文档变更 M」 tab (M = unread)
@@ -27,11 +27,11 @@
 #                 place of N · export.
 # switch          With the panel open and scrolled, another feed row replaces its content in place
 #                 from the top and is read; clicking it again changes nothing; docked throughout.
-# progress        Clicking 「进度」 shows the intent heading 「export」 and one row per change:
-#                 「c2 Import · 受阻：…」, 「Charlie · 等派工」, 「Delta · 等 c2」, 「Echo · 等 c2」,
-#                 「Golf · 验收中」 and 「Export · 已合入」 (wheeling the list when it is taller than
-#                 the area). Import's hold is 20 hours old and Delta and Echo wait on it: its row
-#                 comes right under the heading, followed by a gold row 「已 20 小时 · 挡住 2 个」.
+# progress        With k1 in a long turn (`.busy`), 「进度」 shows the board in this order (read
+#                 by wheeling the list): 「卡住」, 「Import c2 · k2 闲着 · 挡住 2 个」, 「└ Delta c4 ·
+#                 k3 等它」, 「  └ India c7 …」 (two hops), 「Charlie c3 · k1 正在做 · 挡住 1 个」,
+#                 「└ Echo c6 …」, 「没人管」, 「Golf c5 · 验收中 …」, 「Export c9 · 没人在做（等派工）」,
+#                 「等你」 and Import's question; 「挡住 N」 is checked at 139 columns only.
 # On a build without the 文档变更 tab the feed rows are read from 待确认; not-in-replies and
 # center then FAIL (printed, the run goes on) and the script exits non-zero.
 # Example: sh tests/e2e/third_party/tui_nmk_feed.sh [gsdv binary]
@@ -48,6 +48,7 @@ require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/sgr_cells.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 
 # The terminal header of the intent's N and of the workspace N in the center (a narrow center
 # cuts the name).
@@ -56,8 +57,6 @@ WS_CENTER = /[○◒◐◓◑●·] (?:工作区 )?seed/
 # Ink of the question word (the dark palette's primary) and of the rest of its row.
 BLUE = [96, 165, 250].freeze
 MUTED = [151, 166, 184].freeze
-# Ink of a blocker's 「已 … · 挡住 N 个」 row in the progress tab.
-GOLD = [232, 179, 57].freeze
 
 # Print the screen and stop. Example: fail('x').
 def fail(message)
@@ -321,15 +320,21 @@ begin
   n = steps.keys.to_h { |id| [steps[id], "n-root-r001-p001-t001-#{id}"] }
   now = (Time.now.to_f * 1000).to_i
   dev = ->(source, text, extra = {}) { {source_n: source, manager: 'm1', intent: 'export', kind: 'development', text: text, workers: [], results: {}, reviews: []}.merge(extra) }
+  # The board: k2 idles on Import c2, which Delta c4 (k3 held on it) and India c7 (held on c4,
+  # two hops) wait on; k1 is in a turn on Charlie c3, which Echo c6 waits on; Golf c5 waits for
+  # its N's verdict and Export c9 for a K. k1 and k2 are resumed at start (open, unheld work).
+  wait = ->(id, agent, on) { [{id: id, action: {work: {agent: agent}}, reason: '', since: now, waits_for: [{change: on}]}] }
   changes = {
     c1: dev.(n['Export'], '导出 CSV', landed_at: now),
-    # Held for 20 hours: the progress view reads its age from the hold's own time.
-    c2: dev.(n['Import'], '导入 CSV', blocks: [{id: 7, action: 'land', reason: '本地有未提交改动 a.rs', since: now - 20 * 3_600_000}]),
-    c3: dev.(n['Charlie'], '超时设置'),
-    c4: dev.(n['Delta'], '空文件导入', blocks: [{id: 9, action: {work: {agent: 'm1'}}, reason: '', since: now, waits_for: [{change: 'c2'}]}]),
+    c2: dev.(n['Import'], '导入 CSV', workers: ['k2']),
+    c3: dev.(n['Charlie'], '超时设置', workers: ['k1']),
+    c4: dev.(n['Delta'], '空文件导入', workers: ['k3'], blocks: wait.(9, 'k3', 'c2')),
     c5: dev.(n['Golf'], '冒烟检查', kind: 'smoke', reviews: [{round: 1, summary: '冒烟交付已完成', results: {}, status: 'pending', at: now}]),
-    c6: dev.(n['Echo'], '回显', blocks: [{id: 11, action: {work: {agent: 'm1'}}, reason: '', since: now, waits_for: [{change: 'c2'}]}])
+    c6: dev.(n['Echo'], '回显', blocks: wait.(11, 'm1', 'c3')),
+    c7: dev.(n['India'], '发布说明', blocks: wait.(13, 'm1', 'c4')),
+    c9: dev.(n['Export'], '导出 Excel')
   }
+  workers = {k1: {manager: 'm1', label: 'Busy'}, k2: {manager: 'm1', label: 'Idle'}, k3: {manager: 'm1', label: 'Held'}}
   decisions = {
     d1: {source_n: n['Import'], manager: '', change_id: '', kind: 'user', question: '导入要跳过表头吗？',
          options: %w[跳过 保留], recommend: '跳过', answer: nil, at: now},
@@ -348,7 +353,7 @@ begin
   feed = [row.(1, '旧说明', 30, true), row.(2, '导出加表头', 10, false, 'Export', commit, task_n),
           row.(3, '中文表头', 5, false, 'Export', commit, task_n),
           row.(4, '末行更新', 60, false, 'Golf', golf_commit)]
-  nmk = {enabled: true, managers: {m1: 'export'}, intents: {export: 'm1'}, branches: {repos: {'' => 'main'}}, changes: changes, decisions: decisions,
+  nmk = {enabled: true, managers: {m1: 'export'}, intents: {export: 'm1'}, branches: {repos: {'' => 'main'}}, changes: changes, decisions: decisions, workers: workers,
          handoffs: {n['India'] => [handoff]}, doc_changes: feed}
   File.write(@store, {active: 0, language: 'chinese', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
@@ -575,27 +580,44 @@ begin
     end
 
     # progress
+    # k1 and k2 were resumed at start (open, unheld work); k1 takes a long turn on Charlie.
+    unless @k1_busy
+      k1, k2 = %w[k1 k2].map { |id| File.join(@log, Digest::SHA256.hexdigest(id)) }
+      until_true('k1 and k2 did not connect', 120) { File.exist?(k1 + '.json') && File.exist?(k2 + '.json') }
+      publish_trigger(k1 + '.busy', '600')
+      @k1_busy = true
+    end
     tab('进度')
-    until_true("#{size}: the progress tab") { area_rows(screen).any? { |_, text| text.strip == 'export' } }
-    # The blocker comes right under the heading, with its age and how many wait on it.
-    top = area_rows(screen)
-    puts "OBSERVED #{size} 进度 (top):\n#{screen.lines.map(&:rstrip).join("\n")}"
-    heading = top.index { |_, text| text.strip == 'export' }
-    first = top[heading + 1].to_a[1].to_s
-    fail("#{size}: the first change under 「export」 is not Import: 「#{first.strip}」") unless first.include?('c2 Import · 受阻：本地')
-    # Under it, a gold row: how long it has been held and how many changes wait on it.
-    stuck = '已 20 小时 · 挡住 2 个'
-    second = top[heading + 2].to_a[1].to_s
-    fail("#{size}: the row under Import is not 「#{stuck}」: 「#{second.strip}」") unless second.strip == stuck
-    raw = screen(@pane, '-e').lines[top[heading + 2][0]]
-    gold = SgrCells.cells(raw).find { |cell| cell.char == '挡' }
-    puts "OBSERVED #{size} 「挡」 ink: #{gold&.fg.inspect}"
-    fail("#{size}: 「#{stuck}」 is not gold: #{gold&.fg.inspect}") unless gold && gold.fg == GOLD
-    want = ['c2 Import · 受阻：本地', 'Charlie · 等派工', 'Delta · 等 c2', 'Echo · 等 c2', 'Golf · 验收中', 'Export · 已合入']
-    found = want.map { |text| find_row(text)[0] }
-    puts "OBSERVED #{size} 进度:\n#{screen.lines.map(&:rstrip).join("\n")}"
-    fail("#{size}: the finished change is not last: #{found}") unless found.last == found.max
-    puts "PASS #{size} progress: 「export」 then 「#{first.strip}」 first, then #{want.drop(1).map { |t| "「#{t}」" }.join(' ')}"
+    until_true("#{size}: the progress tab shows k1 working", 60) { seek_row('Charlie c3 · k1 正在做') }
+    # Every row of the tab from the top, wheeling down (rows are unique, so overlaps drop out).
+    head = area_rows(screen).first[0]
+    wheel(AREA_X, head + 3, -20)
+    sleep 0.3
+    board = []
+    last = nil
+    40.times do
+      frame = screen
+      area_rows(frame).drop(1).each { |_, text| board << text.strip unless text.strip.empty? || board.include?(text.strip) }
+      break if frame == last
+      last = frame
+      wheel(AREA_X, head + 3, 1)
+      sleep 0.3
+    end
+    puts "OBSERVED #{size} 进度 board:\n#{board.join("\n")}"
+    # 卡住: idle Import blocks Delta (k3 held on it) and India (two hops); busy Charlie blocks
+    # Echo; 没人管: Golf (its N's verdict) and Export (no K); 等你: Import's question.
+    want = ['卡住', 'Import c2 · k2 闲着', '└ Delta c4 · k3 等它', '└ India c7', 'Charlie c3 · k1 正在做',
+            '└ Echo c6', '没人管', 'Golf c5 · 验收中', 'Export c9 · 没人在做', '等你', '问题 导入要跳过表头吗？']
+    at = want.map { |text| board.index { |row| row.start_with?(text) } }
+    fail("#{size}: board rows missing or out of order: #{want.zip(at)}") if at.any?(&:nil?) || at != at.sort
+    # The roots say how many wait on them (cut only by a narrow column).
+    if width == 139
+      %w[Import Charlie].zip(['挡住 2 个', '挡住 1']).each do |name, count|
+        row = board.find { |text| text.start_with?(name) }
+        fail("#{size}: 「#{row}」 lacks 「#{count}」") unless row.include?(count)
+      end
+    end
+    puts "PASS #{size} progress: #{want.map { |t| "「#{t}」" }.join(' ')}"
     tab('待确认')
   end
   abort "FAIL rows: #{@failed.join(', ')}" unless @failed.empty?

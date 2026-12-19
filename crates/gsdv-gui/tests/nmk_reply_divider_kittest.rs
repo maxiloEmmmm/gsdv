@@ -125,6 +125,7 @@ fn render(
                 selected: None,
                 active_manager: "m1",
                 language: AppLanguage::English,
+                live: &Default::default(),
             };
             let _ = nmk_canvas::show(ui, view, &mut None, |_| NodeActivity::Idle, |_, _| {});
         });
