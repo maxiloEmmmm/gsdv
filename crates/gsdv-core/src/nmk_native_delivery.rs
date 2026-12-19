@@ -287,8 +287,10 @@ async fn queue_codex(
     Ok(())
 }
 
-/// Submit a versioned peer envelope to the receiver's Inbox. Example: a held message stays subject
-/// to the receiving Claude's inbound policy and can be approved from its native terminal.
+/// Submit a versioned peer envelope to the receiver's Inbox. The envelope attests no permission
+/// mode, so a bypass node would hold it for review; gsdv launches its nodes with
+/// `crossSessionInbound: "accept"` (`terminal_host`), so it reaches Claude.
+/// Example: a digest -> one queued user turn in the node's Claude session.
 #[cfg(unix)]
 async fn post_claude(path: &Path, text: &str) -> anyhow::Result<()> {
     use tokio::{io::AsyncWriteExt, net::UnixStream};

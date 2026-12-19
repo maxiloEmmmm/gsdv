@@ -44,18 +44,23 @@ end
 
 # Record a decision or review under the real source terminal's identity; it takes effect at once.
 # Example: accept c1 round 1 -> the review is accepted in the ledger.
+# The scope file holds the last launched generation's token: while a relaunch of the N is in
+# flight it still names the ended one, which gsdv refuses; read it again until the new one lands.
 def reply(*args)
-  scope = until_true('source N did not start') do
-    path = File.join(@tmp, 'reply-scope')
-    lines = File.readlines(path, chomp:true) if File.exist?(path)
-    lines if lines&.size == 3
+  err = nil
+  until_true("#{args.join(' ')}: #{err}") do
+    scope = until_true('source N did not start') do
+      path = File.join(@tmp, 'reply-scope')
+      lines = File.readlines(path, chomp:true) if File.exist?(path)
+      lines if lines&.size == 3
+    end
+    endpoint, workspace, token = scope
+    env = {'GSDV_HOOK_ENDPOINT'=>endpoint, 'GSDV_WORKSPACE_DIR'=>workspace,
+      'GSDV_AGENT_ID'=>@reply_node, 'GSDV_NMK_TOKEN'=>token}
+    out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkWhy.args(args))
+    abort "#{args.join(' ')}: #{err}" unless status.success? || err.include?('Invalid agent capability')
+    JSON.parse(out) if status.success?
   end
-  endpoint, workspace, token = scope
-  env = {'GSDV_HOOK_ENDPOINT'=>endpoint, 'GSDV_WORKSPACE_DIR'=>workspace,
-    'GSDV_AGENT_ID'=>@reply_node, 'GSDV_NMK_TOKEN'=>token}
-  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkWhy.args(args))
-  abort "#{args.join(' ')}: #{err}" unless status.success?
-  JSON.parse(out)
 end
 
 # The reply tab of the only N with questions for the user: its title is the node name alone,
@@ -480,8 +485,8 @@ begin
     rows=frame.lines[0...-1]
     divider=rows.first.index('│')
     # The reply area's header 「Awaiting reply │ Progress │ Document changes」 (「│」 alone and 「Docs」
-    # when narrow) holds separators of its own.
-    columns=rows.map { |row| row.include?('Awaiting reply') ? row.sub(/Awaiting reply( \d+)?( │ |│)Progress(( │ |│)(Document changes|Docs)( \d+)?)?/) { |m| m.tr('│', ' ') } : row }
+    # when narrow, 「Replies│Prog│Docs」 narrower still) holds separators of its own.
+    columns=rows.map { |row| row.match?(/\A(Awaiting reply|Replies)/) ? row.sub(/(Awaiting reply|Replies)( \d+)?( │ |│)(Progress|Prog)(( │ |│)(Document changes|Docs)( \d+)?)?/) { |m| m.tr('│', ' ') } : row }
     abort "worker grid reduces native terminal space\n#{frame}" unless divider &&
       columns.all? { |row| row.index('│') == divider } &&
       rows.none? { |row| (card = row.index(/K\d+ Verify/)) && card > divider }
@@ -686,6 +691,16 @@ begin
     abort 'the startup turn ended before the check' unless File.exist?(startup_turn)
     File.delete(@startup_hold)
     shown('Startup line answered.')
+    # Switch while a Codex turn runs: gsdv cuts it off and hands the new Claude process the
+    # settings-change note through its inbox. That note is gsdv's own message to its node: it
+    # must reach Claude, never wait behind Claude's held-message prompt (a bypass session holds
+    # a sender that attests no permission mode unless the node accepts its inbox).
+    switch_line = 'Check local workspace before switching'
+    tmux('send-keys','-l','-t',@pane,switch_line)
+    shown(switch_line)
+    sleep 0.5 # The native paste detector finishes its burst before accepting Enter.
+    key('Enter')
+    until_true('the turn before the switch did not start') { screen[/[◐◓◑◒] Keyboard  ·/] }
     tmux('send-keys','-l','-t',@pane,"\e[<2;#{x};#{y}M\e[<2;#{x};#{y}m")
     shown('Restart')
     click('Switch agent')
@@ -698,6 +713,11 @@ begin
       key('Enter')
     end
     shown('Claude Code v')
+    note = File.join(@tmp, 'claude-settings-note')
+    until_true('the settings-change note did not reach Claude', 30) do
+      abort "gsdv's note waits behind Claude's held-message prompt\n#{screen}" if screen.include?('Held peer message')
+      File.exist?(note)
+    end
     tmux('send-keys','-l','-t',@pane,probe)
     shown(probe)
     sleep 0.5 # The native paste detector finishes its burst before accepting Enter.

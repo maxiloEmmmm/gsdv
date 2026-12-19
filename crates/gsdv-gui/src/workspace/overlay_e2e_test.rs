@@ -515,7 +515,14 @@ fn add_subagent_select_and_scroll_in_a_short_window() {
     };
     frame(&mut app, vec![]);
     let labels = frame(&mut app, vec![]);
-    assert!(!labels.iter().any(|(name, _)| name == "Create"));
+    // Create sits in the footer below the scrolling form: visible before any scroll, while the
+    // form's last field is still below the fold.
+    center(&labels, "Create");
+    assert!(
+        !labels
+            .iter()
+            .any(|(name, _)| name == "SESSION ID (OPTIONAL)")
+    );
     let select = center(&labels, AgentKind::Codex.title());
     let choices = click(&mut app, select);
     center(&choices, AgentKind::Claude.title());
@@ -553,10 +560,14 @@ fn add_subagent_select_and_scroll_in_a_short_window() {
                 },
             ],
         );
-        if visible.iter().any(|(name, _)| name == "Create") {
+        if visible
+            .iter()
+            .any(|(name, _)| name == "SESSION ID (OPTIONAL)")
+        {
             break;
         }
     }
+    center(&visible, "SESSION ID (OPTIONAL)");
     center(&visible, "Create");
     frame(&mut app, escape());
     assert!(app.active_app_dialog().is_none());

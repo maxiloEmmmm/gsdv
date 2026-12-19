@@ -400,41 +400,29 @@ impl ReplyTabs {
         if let Some(task) = startup {
             draw_text(frame, header, &task.text(language), GOLD, SURFACE);
         } else {
-            let mut replies = gsdv_core::i18n::text(language, "Awaiting reply").to_owned();
-            if self.questions > 0 {
-                replies.push_str(&format!(" {}", self.questions));
-            }
-            let progress = gsdv_core::i18n::text(language, "Progress").to_owned();
-            let docs = |name| {
-                let mut docs = gsdv_core::i18n::text(language, name).to_owned();
-                if self.unread_docs > 0 {
-                    docs.push_str(&format!(" {}", self.unread_docs));
-                }
-                docs
-            };
-            // A narrow column (panels open beside it) keeps every tab reachable: short separators
-            // and the short name of the feed.
-            let full = docs("Document changes");
-            let wide = [&replies, &progress, &full]
-                .iter()
-                .map(|text| termframe::text::display_width(text))
-                .sum::<usize>()
-                + 6;
-            let (separator, docs) = if wide <= usize::from(width) {
-                (" │ ", full)
-            } else {
-                ("│", docs("Docs"))
-            };
+            // A narrow column (panels open beside it) keeps every tab whole: short separators
+            // and the feed's short name, then compact names (「Replies 3│Prog│Docs」).
+            let separator = |tier: usize| if tier == 0 { " │ " } else { "│" };
+            let (tier, labels) = gsdv_core::nmk_replies::header_tabs(
+                language,
+                self.questions,
+                self.unread_docs,
+                |tier, labels| {
+                    termframe::text::display_width(&labels.join(separator(tier)))
+                        <= usize::from(width)
+                },
+            );
             let mut x = header.x;
-            let tabs = [
-                (replies, View::Replies),
-                (progress, View::Progress),
-                (docs, View::Docs),
-            ];
-            for (at, (text, view)) in tabs.into_iter().enumerate() {
-                if at > 0 {
-                    x += draw_cell(frame, x, header, separator, MUTED, false);
+            let views = [View::Replies, View::Progress, View::Docs];
+            for (at, (text, view)) in labels.into_iter().zip(views).enumerate() {
+                let gap = if at > 0 { separator(tier) } else { "" };
+                // Narrower than even the compact set: a tab without room is left out, never cut.
+                let needed =
+                    termframe::text::display_width(gap) + termframe::text::display_width(&text);
+                if usize::from(x - header.x) + needed > usize::from(width) {
+                    break;
                 }
+                x += draw_cell(frame, x, header, gap, MUTED, false);
                 let active = view == self.view;
                 let ink = if active { TEXT } else { MUTED };
                 let size = draw_cell(frame, x, header, &text, ink, active);

@@ -145,7 +145,26 @@ fn user_sees_questions_document_changes_and_progress() {
     println!("PASS feed row opened its diff and was read");
     // 4. Progress: one line per change of the intent line; Import's 20-hour hold that c3 and
     // c4 wait on comes first, with its age and how many it blocks.
-    let tab = wait_for(&mut gui, "the Progress tab", 30, |h| find(h, "Progress"));
+    // The column is too narrow for "Awaiting reply 1 · Progress · Docs": the tabs take their
+    // compact names, and each shows whole inside its clip rect (no tab is cut at the edge).
+    let tab = wait_for(&mut gui, "the Progress tab", 30, |h| {
+        texts(h)
+            .into_iter()
+            .find(|(text, _)| ["Progress", "Prog"].contains(&text.trim()))
+            .map(|(_, rect)| rect)
+    });
+    let labels = tab_labels(&gui, tab);
+    for (text, rect, clip) in &labels {
+        assert!(
+            clip.contains_rect(*rect),
+            "the reply tab {text:?} at {rect:?} is cut by its clip {clip:?}: {labels:?}"
+        );
+    }
+    assert_eq!(labels.len(), 3, "not three reply tabs: {labels:?}");
+    println!(
+        "PASS tabs whole: {:?}",
+        labels.iter().map(|(text, ..)| text).collect::<Vec<_>>()
+    );
     click(&mut gui, tab.center());
     let mut tops = Vec::new();
     for line in [
@@ -189,6 +208,42 @@ fn user_sees_questions_document_changes_and_progress() {
     });
     println!("PASS old drafts became one upgrade note");
     close(gui);
+}
+
+/// The reply tabs painted on `tab`'s row: (text, rect, clip rect) of each text shape whose row
+/// meets that row inside the left column.
+///
+/// Example: a narrow column -> `[("Replies 1", r, c), ("Prog", r, c), ("Docs", r, c)]`.
+fn tab_labels(
+    harness: &egui_kittest::Harness<'static, Gui>,
+    tab: egui::Rect,
+) -> Vec<(String, egui::Rect, egui::Rect)> {
+    /// Collect the text shapes of one clipped shape.
+    fn walk(
+        shape: &egui::Shape,
+        clip: egui::Rect,
+        out: &mut Vec<(String, egui::Rect, egui::Rect)>,
+    ) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, clip, out)),
+            egui::Shape::Text(text) => out.push((
+                text.galley.text().to_owned(),
+                text.visual_bounding_rect(),
+                clip,
+            )),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &harness.output().shapes {
+        walk(&clipped.shape, clipped.clip_rect, &mut out);
+    }
+    out.retain(|(text, rect, _)| {
+        !text.trim().is_empty()
+            && (rect.center().y - tab.center().y).abs() < 4.0
+            && rect.left() < 400.0
+    });
+    out
 }
 
 /// Every NMK journal (`events.jsonl`) under `root`, concatenated, e.g. the sandbox's store dir.

@@ -376,6 +376,10 @@ pub struct Theme {
     pub active_fill: Color32,
     /// Fill of dark-themed navigation (Layout `siderBg`, Menu `darkItemBg`), `#001529` in both modes.
     pub dark_nav_fill: Color32,
+    /// Ink opacity of tertiary text (Ant `colorTextTertiary`, Typography `secondary`) over the
+    /// surface. Ant's 0.45 gives #8c8c8c on white, 3.4:1; a host that needs WCAG AA raises it.
+    /// Example: 0.58 on white -> #6b6b6b, 5.3:1.
+    pub tertiary_text_opacity: f32,
 }
 
 impl Theme {
@@ -425,6 +429,7 @@ impl Theme {
         hover_fill: rgb(0xf0f0f0),
         active_fill: rgb(0xd9d9d9),
         dark_nav_fill: rgb(0x001529),
+        tertiary_text_opacity: 0.45,
     };
 
     /// Dark palette derived from the Ant Design 6.7.2 dark algorithm.
@@ -462,6 +467,7 @@ impl Theme {
         hover_fill: rgb(0x303030),
         active_fill: rgb(0x3e3e3e),
         dark_nav_fill: rgb(0x001529),
+        tertiary_text_opacity: 0.45,
     };
 
     /// Derive the primary interaction colors from a brand color. Example: `Theme::DARK.with_primary_color(purple)`.
@@ -493,9 +499,10 @@ impl Theme {
         self.neutral_text(0.65)
     }
 
-    /// Resolve the tertiary text color over the surface. Example: light returns `#8c8c8c`.
+    /// Resolve the tertiary text color over the surface at [`Theme::tertiary_text_opacity`].
+    /// Example: light returns `#8c8c8c`.
     pub(crate) fn tertiary_text(self) -> Color32 {
-        self.neutral_text(0.45)
+        self.neutral_text(self.tertiary_text_opacity)
     }
 
     /// Composite neutral ink over the surface in sRGB. Example: 45% black on white gives gray 140.

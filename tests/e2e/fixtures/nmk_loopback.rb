@@ -51,10 +51,16 @@ server.mount_proc('/') do |req,res|
     f.puts({path:req.path, model:body['model'], effort:body.dig('reasoning','effort'),
       service_tier:body['service_tier']}.to_json)
   end
+  # gsdv's note to a node whose turn a settings change cut off, as Claude received it.
+  if client == 'claude' && user_text.include?('上一轮因这个节点的设置变更')
+    File.write(File.join(root,'claude-settings-note'),'delivered')
+  end
   is_probe=user_text.include?('Check local workspace')
   File.open(File.join(root,'requests.log'),'a') { |f| f.puts client if is_probe }
   # Long enough to time the busy animations in the open terminal, then again in the graph.
   sleep 4.5 if client == 'codex' && user_text.include?('Check local workspace animation')
+  # A turn still running when the test switches the node's agent; the switch ends it.
+  sleep 30 if client == 'codex' && user_text.include?('Check local workspace before switching')
   res['Content-Type']='text/event-stream'
   receipt = is_probe ? 'Workspace verified locally.' : 'Ready.'
   receipt = 'Resumed workspace verified.' if client == 'codex' && user_text.include?('Check local workspace after resume')
