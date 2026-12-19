@@ -4,9 +4,19 @@
 # animation, morphs a `chart` block on `panel set` and a ```chart inside an `md` block when its text
 # is replaced, keeps a `timingKeyframe` loop running, and reveals bars one after another with
 # per-element `enterDelay`. "Ink" = filled eighths of the bar glyphs (█ = 8, ▄ = 4, ▁ = 1, ...).
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; all share one TUI):
+# preview-morph, panel-set-morph, panel-md-morph, keyframe-loop, stagger-reveal. A panel case run
+# without panel-set-morph first opens an empty Live Panel to measure against.
 # Example: bash tests/e2e/third_party/tui_chart_animation.sh [binary] [capture-dir]
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
+source "$(dirname "$0")/../fixtures/e2e_cases.sh"
+e2e_cases \
+  preview-morph 'Markdown preview plays animate.enter, then morphs when the file is rewritten (focus-in)' \
+  panel-set-morph 'Live Panel chart block plays its enter animation and morphs on `panel set` data' \
+  panel-md-morph 'a ```chart inside a Live Panel md block morphs when the block text is replaced' \
+  keyframe-loop 'timingKeyframe with an infinite alternate loop keeps changing in the Live Panel' \
+  stagger-reveal 'per-element enterDelay reveals the bars one after another in the Live Panel'
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
@@ -106,6 +116,28 @@ assert len(between) >= 2, f"{name}: jumped without intermediate frames {values}"
 # Run `gsdv panel ...` against the TUI, e.g. gsdv_panel set --id p --block c --json '{...}'.
 gsdv_panel() { env HOME="$test_home" GSDV_STORE_PATH="$store" GSDV_HOOK_ENDPOINT="$endpoint" "$binary" panel "$@" >/dev/null; }
 
+# Open the Live Panel tab once (empty md block) for a panel case run without panel-set-morph,
+# measure ink from its tab column on and take the empty panel's ink as `last`.
+# Example: ensure_panel -> INK_FROM=101, last=0 (no-op when the panel is already open).
+panel_open=""
+last=0
+ensure_panel() {
+  [[ -n "$panel_open" ]] && return 0
+  # Back to the Agent view first (preview-morph may have left the Markdown view open).
+  tmux -L "$socket_name" send-keys -t "$target" Escape
+  wait_for '[Ctrl+Q]'
+  sleep 0.5
+  gsdv_panel send --id anim - <<'JSON'
+{"op":"layout","title":"Animation","layout":"right","blocks":[{"id":"w","type":"md","text":"### Waiting"}]}
+JSON
+  wait_for 'Waiting'
+  tui_capture "$socket_name" "$target"
+  tui_locate '● Animation' || fail "panel tab missing"
+  INK_FROM=$TUI_COL
+  panel_open=1
+  last="$(ink)"
+}
+
 # Bar chart spec with entity keys, a fixed y domain and slow animations: bars 3 7 5 9 -> JSON.
 bars() {
   jq -cn --argjson v "[$(IFS=,; echo "$*")]" '{type: "interval", height: 160, axis: {y: false}, legend: false,
@@ -130,6 +162,7 @@ for _ in $(seq 1 200); do [[ -S "$endpoint" ]] && break; sleep 0.025; done
 wait_for '[Ctrl+Q]'
 
 # 1. Markdown preview: open anim.md, add a chart block (enter), then rewrite its data (morph).
+if e2e_case preview-morph; then
 tui_quick_action "$socket_name" "$target" Dir
 wait_for 'Root'
 click 1 2
@@ -150,8 +183,10 @@ printf '# Animation\n\n```chart\n%s\n```\n' "$(bars 9 2 8 1)" >"$workspace/anim.
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[I'
 morph="$(series preview-morph "${enter##* }" 4)"
 assert_transition preview-morph "$morph"
+fi
 
 # 2. Live Panel beside the Agent view (Esc leaves the Markdown view).
+if e2e_case panel-set-morph; then
 tmux -L "$socket_name" send-keys -t "$target" Escape
 wait_for '[Ctrl+Q]'
 sleep 0.5
@@ -163,34 +198,47 @@ wait_for 'Animation'
 tui_capture "$socket_name" "$target"
 tui_locate '● Animation' || fail "panel tab missing"
 INK_FROM=$TUI_COL
+panel_open=1
 enter="$(series panel-enter 0 4)"
 assert_transition panel-enter "$enter"
 gsdv_panel set --id anim --block c --json "{\"data\":$(bars 9 2 8 1 | jq -c .data)}"
 morph="$(series panel-set-morph "${enter##* }" 4)"
 assert_transition panel-set-morph "$morph"
+last="${morph##* }"
+fi
 
 # 3. A ```chart inside an md block morphs when the block's text is replaced.
+if e2e_case panel-md-morph; then
+ensure_panel
 md() { printf '### Queue\n\n```chart\n%s\n```\n' "$(bars "$@")"; }
 gsdv_panel send --id anim - <<JSON
 {"op":"layout","title":"Animation","layout":"right","blocks":[{"id":"m","type":"md","text":$(md 3 7 5 9 | jq -Rs .)}]}
 JSON
-shown="$(series panel-md-enter "${morph##* }" 4)"
+shown="$(series panel-md-enter "$last" 4)"
 gsdv_panel set --id anim --block m --md "$(md 9 2 8 1)"
 morph="$(series panel-md-morph "${shown##* }" 4)"
 assert_transition panel-md-morph "$morph"
+last="${morph##* }"
+fi
 
 # 4. timingKeyframe with an infinite alternate loop keeps changing long after it started; the frames
 #    differ in bar count (3 <-> 4), so a mark enters and leaves between keyframes.
+if e2e_case keyframe-loop; then
+ensure_panel
 frames="$(jq -cn --argjson a "$(bars 2 8 4)" --argjson b "$(bars 9 1 6 3)" '[$a, $b] | map(del(.animate, .height))')"
 gsdv_panel send --id anim - <<JSON
 {"op":"layout","title":"Animation","layout":"right","blocks":[{"id":"kf","type":"chart","height":12,
  "spec":{"type":"timingKeyframe","duration":1200,"iterationCount":"infinite","direction":"alternate","children":$frames}}]}
 JSON
-looping="$(series panel-keyframe "${morph##* }" 10)"
+looping="$(series panel-keyframe "$last" 10)"
 late="$(tr ' ' '\n' <<<"$looping" | tail -n 40 | sort -u | wc -l | tr -d ' ')"
 ((late >= 4)) || fail "keyframe loop stopped: $looping"
+last="${looping##* }"
+fi
 
 # 5. Per-element enterDelay reveals the bars one after another (1.5 s apart).
+if e2e_case stagger-reveal; then
+ensure_panel
 stagger="$(bars 3 7 5 9 | jq -c '.data |= (to_entries | map(.value + {t: (.key * 1500)}))
   | .encode += {enterDelay: "t", enterDuration: {type: "constant", value: 500}}
   | .scale += {enterDelay: {type: "identity"}, enterDuration: {type: "identity"}}
@@ -199,7 +247,7 @@ gsdv_panel send --id anim - <<JSON
 {"op":"layout","title":"Animation","layout":"right","blocks":[{"id":"s","type":"md",
  "text":$(printf '### One by one\n\n```chart\n%s\n```\n' "$stagger" | jq -Rs .)}]}
 JSON
-reveal="$(series panel-stagger "${looping##* }" 7)"
+reveal="$(series panel-stagger "$last" 7)"
 python3 -I -c '
 import sys, itertools
 values = [int(v) for v in sys.argv[1].split()][1:]
@@ -209,5 +257,6 @@ runs = [k for k, g in itertools.groupby(values) if len(list(g)) >= 3]
 assert values == sorted(values), f"not monotonic {values}"
 assert len(set(runs)) >= 4, f"no step-by-step plateaus {values}"
 ' "$reveal" || fail "stagger reveal"
+fi
 
 printf 'PASS: TUI chart animation: preview enter + rewrite morph, panel enter, set morph, md morph, keyframe loop, staggered reveal\n'
