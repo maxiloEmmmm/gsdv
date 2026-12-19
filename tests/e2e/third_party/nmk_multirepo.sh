@@ -803,6 +803,16 @@ begin
     fail('main lacks c2') unless git(bws, 'show', 'main:c2.txt') == "c2 work\n"
     fail('release/1.0 got c2') if system('git', '-C', bws, 'cat-file', '-e', 'release/1.0:c2.txt', err: File::NULL)
     puts "PASS nmk branch: after `branch bws main` the TUI summary reads #{summary.strip.squeeze(' ').inspect}, the old line on main is removed without a re-import, and c2 is cut from and lands on main"
+    # 用户要新开的分支：不存在时被拒并提示 --from；带 --from 从基线建出（不切换检出），之后设回 main。
+    rejected(bws_n, '--from', 'branch', 'bws', 'feat/new-line')
+    head_before = git(bws, 'rev-parse', 'HEAD').strip
+    made = cli(bws_n, 'branch', 'bws', 'feat/new-line', '--from', 'main')
+    fail("branch --from reply #{made}") unless made['branch'] == 'feat/new-line' && made['created_from'] == 'main'
+    fail('feat/new-line is not at main') unless git(bws, 'rev-parse', 'feat/new-line').strip == git(bws, 'rev-parse', 'main').strip
+    fail('branch --from moved the checkout') unless git(bws, 'rev-parse', 'HEAD').strip == head_before
+    back = cli(bws_n, 'branch', 'bws', 'main')
+    fail("branch back to main #{back}") unless back['branch'] == 'main' && back['created_from'].nil?
+    puts 'PASS nmk branch --from: a missing branch is refused with the --from hint; with --from main it is created at main without touching the checkout, and set'
     E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'branch'

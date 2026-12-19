@@ -211,6 +211,30 @@ pub async fn ensure_local(repo: &Path, branch: &str) -> Result<Local, TargetErro
     }
 }
 
+/// 用户要的新目标分支：本地没有时从基线 `base`（任意可解析的引用，如 `wycx/main`）以
+/// create-only 建本地分支，不切换任何检出；已有就不动。不联网。
+///
+/// 例：本地无 `feat/x`、有 `wycx/main` -> `Ok(Created)`；基线不存在 -> `Err(Git("基线 … 不存在"))`。
+pub async fn create_from(repo: &Path, branch: &str, base: &str) -> Result<Local, TargetError> {
+    let local = format!("{HEADS_PREFIX}{branch}");
+    if commit_of(repo, &local).await?.is_some() {
+        return Ok(Local::Existed);
+    }
+    let Some(commit) = commit_of(repo, base).await? else {
+        return Err(TargetError::Git(format!("基线 {base} 不存在")));
+    };
+    let (ok, _, err) = nmk_git::git_exit(repo, &["update-ref", &local, &commit, ""], &[])
+        .await
+        .map_err(|error| TargetError::Git(format!("{error:#}")))?;
+    if ok {
+        return Ok(Local::Created);
+    }
+    match commit_of(repo, &local).await? {
+        Some(_) => Ok(Local::Existed),
+        None => Err(TargetError::Git(err)),
+    }
+}
+
 /// 引用指向的提交；不存在时 None。例：`refs/heads/main` -> `Some("3f2a…")`。
 async fn commit_of(repo: &Path, reference: &str) -> Result<Option<String>, TargetError> {
     let spec = format!("{reference}^{{commit}}");

@@ -263,6 +263,7 @@ impl WorkspaceRuntime {
                 node,
                 branch,
                 unset,
+                from,
             } => {
                 return self.nmk_branch_command(
                     index,
@@ -270,6 +271,7 @@ impl WorkspaceRuntime {
                     node.as_deref(),
                     branch.as_deref(),
                     unset,
+                    from.as_deref(),
                 );
             }
             Command::AgentAddStep { .. } | Command::AgentSubmit { .. } => {

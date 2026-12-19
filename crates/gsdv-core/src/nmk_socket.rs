@@ -141,6 +141,10 @@ pub enum Command {
         /// `origin/HEAD`).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         unset: bool,
+        /// `--from BASE`: a branch that does not exist yet is created from BASE, e.g.
+        /// "wycx/main".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     /// Plain agent, after the user's `ok` in this turn: add a step to any task (2.11).
     AgentAddStep {
@@ -432,10 +436,11 @@ N (the workspace N or an intent's N; it writes any document; every command takes
                                                before the first colon replaces the old line) and
                                                tells the Ks working below it at once; no new plan;
                                                a narrower node's line wins over a wider one
-  gsdv nmk branch [REPO|REPO#STEP [BRANCH|--unset]]
+  gsdv nmk branch [REPO|REPO#STEP [BRANCH [--from BASE]|--unset]]
                                                the target branch gsdv keeps for a repository (also
                                                its spec branch) or one step, when the user asks to
-                                               change it; without arguments lists them
+                                               change it; a new branch the user names is created
+                                               from BASE (e.g. wycx/main); without arguments lists them
   gsdv nmk amend CHANGE --invalidates CASE [--invalidates CASE]... TEXT
                                                only when the user's words change the expected result
                                                of a case: the work done for it is void (new plan).
@@ -876,21 +881,31 @@ fn parse(args: &[&str]) -> Result<Command> {
             node: None,
             branch: None,
             unset: false,
+            from: None,
         },
         ["branch", node] => Command::Branch {
             node: Some(text(node)),
             branch: None,
             unset: false,
+            from: None,
         },
         ["branch", node, "--unset"] => Command::Branch {
             node: Some(text(node)),
             branch: None,
             unset: true,
+            from: None,
         },
         ["branch", node, branch] => Command::Branch {
             node: Some(text(node)),
             branch: Some(text(branch)),
             unset: false,
+            from: None,
+        },
+        ["branch", node, branch, "--from", base] => Command::Branch {
+            node: Some(text(node)),
+            branch: Some(text(branch)),
+            unset: false,
+            from: Some(text(base)),
         },
         ["spec", "init", repo, rest @ ..] => {
             let options = flags(rest, &["--file", "--why"])?;

@@ -37,6 +37,8 @@ pub struct BranchJob {
     step: Option<String>,
     /// The branch, e.g. "release/1.0".
     branch: String,
+    /// Base a missing branch is created from (`--from`), e.g. "wycx/main".
+    from: Option<String>,
 }
 
 /// The lookup of a [`BranchJob`], handed back to the drain.
@@ -45,6 +47,8 @@ pub struct BranchChecked {
     job: BranchJob,
     /// Whether the branch is there, locally or on origin; Err when git failed.
     found: Result<bool, String>,
+    /// The base it was just created from (`--from`), e.g. Some("wycx/main").
+    created: Option<String>,
     /// The command as journaled.
     command: Value,
     /// The caller waiting for the answer.
@@ -190,6 +194,7 @@ impl WorkspaceRuntime {
         node: Option<&str>,
         branch: Option<&str>,
         unset: bool,
+        from: Option<&str>,
     ) -> Result<Handled, String> {
         if actor != WORKSPACE_N && NmkRole::of(actor) != Some(NmkRole::N) {
             return Err("only an N changes a target branch, when the user asks".into());
@@ -245,6 +250,7 @@ impl WorkspaceRuntime {
             name,
             step,
             branch: branch.to_owned(),
+            from: from.map(str::to_owned),
         }))
     }
 
@@ -258,12 +264,24 @@ impl WorkspaceRuntime {
     ) {
         let tx = self.app_event_tx.clone();
         crate::task::spawn_on(&self.background_runtime, async move {
-            let found = crate::nmk_target::exists(&job.repo, &job.branch)
+            let mut created = None;
+            let mut found = crate::nmk_target::exists(&job.repo, &job.branch)
                 .await
                 .map_err(|error| error.to_string());
+            // A new branch the user named: created from its base, nothing checked out.
+            if let (Ok(false), Some(base)) = (&found, &job.from) {
+                found = match crate::nmk_target::create_from(&job.repo, &job.branch, base).await {
+                    Ok(_) => {
+                        created = Some(base.clone());
+                        Ok(true)
+                    }
+                    Err(error) => Err(error.to_string()),
+                };
+            }
             (tx)(RuntimeEvent::BranchChecked(Box::new(BranchChecked {
                 job,
                 found,
+                created,
                 command,
                 reply,
             })));
@@ -278,10 +296,16 @@ impl WorkspaceRuntime {
         let BranchChecked {
             job,
             found,
+            created,
             command,
             reply,
         } = checked;
-        let result = self.nmk_branch_apply(&job, found);
+        let result = self.nmk_branch_apply(&job, found).map(|mut reply| {
+            if let Some(base) = created {
+                reply["created_from"] = json!(base);
+            }
+            reply
+        });
         record(
             &job.workspace,
             NmkEvent::Cmd,
@@ -297,7 +321,7 @@ impl WorkspaceRuntime {
             Ok(true) => {}
             Ok(false) => {
                 return Err(format!(
-                    "{} 里本地和 origin 都没有分支 {}",
+                    "{} 里本地和 origin 都没有分支 {}；用户要新开这个分支时加 `--from <基线>`（如 main）",
                     job.name, job.branch
                 ));
             }
