@@ -2,9 +2,15 @@
 # Verifies ```chart blocks that reference external files in the real TUI Markdown preview:
 # `file=` specs (.json and .json5, reused with a merged body), fetch CSV / JSON data, live reload
 # after a data / spec file changes, and inline errors for a missing file and a path escape.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one TUI): report-files
+# (render, live reload, scroll), file-errors.
 # Example: bash tests/e2e/third_party/tui_chart_files.sh [binary] [capture-dir]
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
+source "$(dirname "$0")/../fixtures/e2e_cases.sh"
+e2e_cases \
+  report-files 'file= specs (.json / .json5, merged body) and fetched CSV / JSON data render without chrome; live reload after a data / spec file changes (focus-in); scroll to more charts' \
+  file-errors 'inline chart errors name the file: missing file, path outside the allowed directory'
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
@@ -104,6 +110,7 @@ tui_quick_action "$socket_name" "$target" Dir
 wait_for 'Root'
 click 1 2
 wait_for 'report.md'
+if e2e_case report-files; then
 open_file 'report.md'
 wait_for 'API latency (ms)'
 sleep 1
@@ -144,14 +151,19 @@ done
 wait_for 'p95 vs p50 (ms)'
 sleep 1
 snapshot 03-throughput
+fi
 
-# Inline errors name the file and the reason.
-read -r exit_col exit_row < <(capture | locate '[Exit Markdown]' 1)
-click "$exit_col" "$exit_row"
+if e2e_case file-errors; then
+# Inline errors name the file and the reason (after report-files, leave its Markdown view first).
+if e2e_case report-files; then
+  read -r exit_col exit_row < <(capture | locate '[Exit Markdown]' 1)
+  click "$exit_col" "$exit_row"
+fi
 wait_for 'errors.md'
 open_file 'errors.md'
 wait_for 'chart error · charts/missing.json'
 wait_for 'charts/missing.json: file not found'
 wait_for 'outside the allowed directory'
 snapshot 04-errors
+fi
 printf 'PASS: tui chart files\n'
