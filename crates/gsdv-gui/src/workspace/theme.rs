@@ -373,8 +373,17 @@ pub fn set_mode(ctx: &egui::Context, mode: ThemeMode) {
         egui_antd::Status::Warning,
         egui_color(palette_for(mode).warning),
     );
+    // Ant's tertiary text (Typography `Secondary`: the rail's "WORKSPACES", the status bar) at
+    // 0.45 reads 3.4:1 in light (#8c8c8c on white) and 4.4:1 in dark (#7e7e7e on #111821).
+    // Light 0.58 -> #6b6b6b: 5.3:1 on white, 5.0:1 on #F6F7F9; dark 0.5 -> #8a8a8a: 5.5:1 on
+    // #0B1016, 5.2:1 on #111821 (WCAG AA 4.5:1).
+    let tertiary_text_opacity = match mode {
+        ThemeMode::Light => 0.58,
+        ThemeMode::Dark => 0.5,
+    };
     let tokens = egui_antd::Theme {
         muted: egui_color(palette_for(mode).muted),
+        tertiary_text_opacity,
         ..tokens
     };
     egui_antd::ConfigProvider::new(tokens).install(
