@@ -725,7 +725,7 @@ impl GsdvGuiApp {
     /// 向指定 Agent slot 直接提交一条快捷回复。
     ///
     /// 适用场景：Workflow Agent 不属于普通网格焦点。例：右键“继续” -> 当前 Workflow slot。
-    fn submit_agent_quick_reply(&mut self, slot_id: &AgentSlotId, text: &str) -> bool {
+    pub(super) fn submit_agent_quick_reply(&mut self, slot_id: &AgentSlotId, text: &str) -> bool {
         self.ctl
             .ensure_agent_terminal_host(self.ctl.active_workspace(), slot_id);
         let active_index = self.ctl.active_workspace();

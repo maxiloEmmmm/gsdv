@@ -75,9 +75,11 @@ pub const LIGHT: Palette = Palette {
     text: Rgba::from_rgb(0x1F, 0x23, 0x28),
     muted: Rgba::from_rgb(0x6B, 0x72, 0x80),
     primary: Rgba::from_rgb(0x25, 0x63, 0xEB),
-    primary_soft: Rgba::from_rgb(0xDB, 0xE8, 0xFF),
+    // Light enough that primary text on it (a selected tab or row) keeps 4.5:1.
+    primary_soft: Rgba::from_rgb(0xEB, 0xF2, 0xFF),
     success: Rgba::from_rgb(0x16, 0xA3, 0x4A),
-    warning: Rgba::from_rgb(0xD9, 0x77, 0x06),
+    // Dark enough for warning text on white (5:1), e.g. a blocked change ID.
+    warning: Rgba::from_rgb(0xB4, 0x53, 0x09),
     danger: Rgba::from_rgb(0xDC, 0x26, 0x26),
     accent: Rgba::from_rgb(0x7C, 0x3A, 0xED),
     danger_soft: Rgba::from_rgb(0xFE, 0xF0, 0xF2),

@@ -12,7 +12,7 @@ pub(super) fn ink() -> (u8, u8, u8) {
 }
 
 /// Draw `line` on the first row of `area`, clipped to its width: the kind word in its ink, the
-/// text around it in `rest`. Example: ("问题", " 导出要不要 Excel？") in MUTED -> "问题" blue,
+/// text around it (the marker too) in `rest`. Example: ("问题", " 导出要不要 Excel？") in MUTED -> "问题" blue,
 /// the question muted.
 pub(super) fn draw_line(
     frame: &mut [RenderLine],
@@ -26,6 +26,7 @@ pub(super) fn draw_line(
     for (text, fg) in [
         (&line.before, rest),
         (&line.word, ink()),
+        (&line.marker, rest),
         (&line.after, rest),
     ] {
         let room = usize::from(area.right().saturating_sub(x));
