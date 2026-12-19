@@ -2,6 +2,10 @@
 # Drive NMK context actions in a private tmux server: the canvas offers workspace actions,
 # nodes and terminals offer their own actions, and each Escape dismisses one modal.
 # Also check safe outside clicks, Workflow input, no scheduler entries (one M) and reply focus.
+# Cases of the default run (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them):
+# k-row-clicks (1-2), menu-runs-nothing (3), canvas-actions (4), workflow-typing (5),
+# no-scheduler-delete (6), reply-pane-input (7, its own gsdv). The second argument picks a mode
+# instead (attention, i18n, git-entry): it runs only that scene and ignores E2E_ONLY.
 # Example: tui_nmk_menu.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -15,6 +19,16 @@ require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'k-row-clicks' => '1-2: right click on every K row opens its menu; left click on a lower K row opens its pane',
+  'menu-runs-nothing' => "3: opening M1's menu and clicking beside it run no item",
+  'canvas-actions' => '4: canvas gaps / overflow show NMK actions above the footer; NMK Settings opens the model table; outside the canvas generic Quick actions',
+  'workflow-typing' => '5: text typed on the Workflow only navigates (no scheduler, pause kept, notice)',
+  'no-scheduler-delete' => "6: one M per workspace: M2's menu offers no scheduler deletion",
+  'reply-pane-input' => '7 (O-41): the reply pane closing under the user holds keys with a notice, Esc hands them back; the answered N keeps its terminal; F7 returns input to the upper terminal',
+})
 require 'digest'
 require 'socket'
 
@@ -358,197 +372,209 @@ begin
   # Ks are listed in natural id order (K1, K2, …, K10), so the visible lower rows are K2–K4.
   until_true('NMK view') { screen.include?('Worker4') }
 
-  # 1. A K on the second and third row answers a right click with its own menu.
-  %w[Worker3 Worker2].each do |worker|
-    x, y = at(worker)
-    abort "#{worker} is not below the first K row" unless y > at('Worker1')[1]
+  if E2eCases.run?('k-row-clicks')
+    # 1. A K on the second and third row answers a right click with its own menu.
+    %w[Worker3 Worker2].each do |worker|
+      x, y = at(worker)
+      abort "#{worker} is not below the first K row" unless y > at('Worker1')[1]
+      click(x, y, 2)
+      until_true("#{worker} palette did not open") do
+        frame = screen
+        frame.include?('┌ Quick actions') && frame.include?('Rename agent...')
+      end
+      tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+      until_true('menu did not close') { !screen.include?('Rename agent...') }
+    end
+    puts 'PASS right click on every K row opens its menu'
+
+    # 2. A left click on a lower K opens its pane.
+    x, y = at('Worker3')
+    click(x, y, 0)
+    frame = until_true('Worker3 pane did not open') { text = screen; text if text.match?(/Worker3\s+·\s+codex/) }
+    header = frame.lines.index { |line| line.match?(/Worker3\s+·\s+codex/) }
+    click(cells(frame.lines[header].split('codex', 2).first) + 2, header + 2, 2)
+    until_true('Worker3 terminal palette') do
+      current = screen
+      current.include?('┌ Quick actions') && current.include?('Restart agent')
+    end
+    tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+    until_true('Worker3 terminal restored') { !screen.include?('┌ Quick actions') }
+    tmux('send-keys', '-t', 'menu:0.0', 'F7')
+    until_true('pane did not close') { !screen.match?(/Worker3\s+·\s+codex/) }
+    puts 'PASS left click on a lower K row opens it'
+  end
+
+  if E2eCases.run?('menu-runs-nothing')
+    # 3. Right-click M1: press and release open the menu and run nothing. A click beside the menu,
+    # on the row of its first item (Start agent), closes it and runs nothing either.
+    x, y = at('M1!')
     click(x, y, 2)
-    until_true("#{worker} palette did not open") do
-      frame = screen
-      frame.include?('┌ Quick actions') && frame.include?('Rename agent...')
+    frame = until_true('M1 palette did not open') do
+      current = screen
+      current if current.include?('┌ Quick actions') && current.include?('Start agent')
+    end
+    click_caption('Restart agent')
+    until_true('restart child over M1 palette') { screen.include?('┌ Restart agent') }
+    click_caption('Resume session')
+    until_true('confirm restart over its child') { screen.include?('Restart this Agent and resume its session?') }
+    tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+    until_true('restart child restored') do
+      current = screen
+      current.include?('┌ Restart agent') && !current.include?('Restart this Agent and resume its session?')
     end
     tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-    until_true('menu did not close') { !screen.include?('Rename agent...') }
-  end
-  puts 'PASS right click on every K row opens its menu'
-
-  # 2. A left click on a lower K opens its pane.
-  x, y = at('Worker3')
-  click(x, y, 0)
-  frame = until_true('Worker3 pane did not open') { text = screen; text if text.match?(/Worker3\s+·\s+codex/) }
-  header = frame.lines.index { |line| line.match?(/Worker3\s+·\s+codex/) }
-  click(cells(frame.lines[header].split('codex', 2).first) + 2, header + 2, 2)
-  until_true('Worker3 terminal palette') do
-    current = screen
-    current.include?('┌ Quick actions') && current.include?('Restart agent')
-  end
-  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-  until_true('Worker3 terminal restored') { !screen.include?('┌ Quick actions') }
-  tmux('send-keys', '-t', 'menu:0.0', 'F7')
-  until_true('pane did not close') { !screen.match?(/Worker3\s+·\s+codex/) }
-  puts 'PASS left click on a lower K row opens it'
-
-  # 3. Right-click M1: press and release open the menu and run nothing. A click beside the menu,
-  # on the row of its first item (Start agent), closes it and runs nothing either.
-  x, y = at('M1!')
-  click(x, y, 2)
-  frame = until_true('M1 palette did not open') do
-    current = screen
-    current if current.include?('┌ Quick actions') && current.include?('Start agent')
-  end
-  click_caption('Restart agent')
-  until_true('restart child over M1 palette') { screen.include?('┌ Restart agent') }
-  click_caption('Resume session')
-  until_true('confirm restart over its child') { screen.include?('Restart this Agent and resume its session?') }
-  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-  until_true('restart child restored') do
-    current = screen
-    current.include?('┌ Restart agent') && !current.include?('Restart this Agent and resume its session?')
-  end
-  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-  frame = until_true('M1 palette restored') do
-    current = screen
-    current if current.include?('┌ Quick actions') && !current.include?('┌ Restart agent')
-  end
-  sleep 0.5
-  abort "the opening click started an agent: #{starts}" unless starts.empty?
-  abort 'M1 offers to delete the default scheduler' if frame.include?('Delete scheduler')
-  row = frame.lines.index { |line| line.include?('Start agent') }
-  right = frame.lines[row].index('│', frame.lines[row].index('Start agent')) + 1
-  click(right + 20, row + 1, 0)
-  until_true('menu stayed open after a click beside it') { !screen.include?('Start agent') }
-  sleep 0.5
-  abort "a click beside the menu ran Start agent: #{starts}" unless starts.empty?
-  puts 'PASS opening a menu or clicking beside it runs no item'
-
-  # 4. Canvas gaps and the overflow control show NMK actions above the standard footer.
-  x, y = at('Worker2')
-  [[x, y + 2], at('[…]')].each do |column, row|
-    click(column, row, 2)
-    frame = until_true('canvas Quick actions did not open') do
-      text = screen
-      text if text.include?('┌ Quick actions') && text.include?('NMK Settings')
+    frame = until_true('M1 palette restored') do
+      current = screen
+      current if current.include?('┌ Quick actions') && !current.include?('┌ Restart agent')
     end
-    abort 'canvas still offers New scheduler' if frame.include?('New scheduler')
-    lines = frame.lines
-    heading = lines.index { |line| line.include?('┌ Quick actions') }
-    left = lines[heading].index('┌ Quick actions')
-    divider = lines.each_index.find { |i| i > heading && lines[i][left, 2] == '├─' }
-    abort 'missing Quick actions footer divider' unless divider
-    context = lines[(heading + 1)...divider].join
-    %w[NMK\ Settings Resume\ workspace].each do |label|
-      abort "missing canvas action above the divider: #{label}" unless context.include?(label)
+    sleep 0.5
+    abort "the opening click started an agent: #{starts}" unless starts.empty?
+    abort 'M1 offers to delete the default scheduler' if frame.include?('Delete scheduler')
+    row = frame.lines.index { |line| line.include?('Start agent') }
+    right = frame.lines[row].index('│', frame.lines[row].index('Start agent')) + 1
+    click(right + 20, row + 1, 0)
+    until_true('menu stayed open after a click beside it') { !screen.include?('Start agent') }
+    sleep 0.5
+    abort "a click beside the menu ran Start agent: #{starts}" unless starts.empty?
+    puts 'PASS opening a menu or clicking beside it runs no item'
+  end
+
+  if E2eCases.run?('canvas-actions')
+    # 4. Canvas gaps and the overflow control show NMK actions above the standard footer.
+    x, y = at('Worker2')
+    [[x, y + 2], at('[…]')].each do |column, row|
+      click(column, row, 2)
+      frame = until_true('canvas Quick actions did not open') do
+        text = screen
+        text if text.include?('┌ Quick actions') && text.include?('NMK Settings')
+      end
+      abort 'canvas still offers New scheduler' if frame.include?('New scheduler')
+      lines = frame.lines
+      heading = lines.index { |line| line.include?('┌ Quick actions') }
+      left = lines[heading].index('┌ Quick actions')
+      divider = lines.each_index.find { |i| i > heading && lines[i][left, 2] == '├─' }
+      abort 'missing Quick actions footer divider' unless divider
+      context = lines[(heading + 1)...divider].join
+      %w[NMK\ Settings Resume\ workspace].each do |label|
+        abort "missing canvas action above the divider: #{label}" unless context.include?(label)
+      end
+      abort 'missing Terminal action below the divider' unless lines.drop(divider + 1).join.include?('Terminal')
+      tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+      until_true('canvas palette stayed open') { !screen.include?('┌ Quick actions') }
     end
-    abort 'missing Terminal action below the divider' unless lines.drop(divider + 1).join.include?('Terminal')
+    # NMK Settings… opens the workspace's model settings table (Models presentation).
+    click(*at('[…]'), 2)
+    until_true('canvas Quick actions for NMK Settings') { screen.include?('┌ Quick actions') }
+    click(*at('NMK Settings'), 0)
+    until_true('NMK settings table did not open') { screen.include?('Shared Codex provider') }
     tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-    until_true('canvas palette stayed open') { !screen.include?('┌ Quick actions') }
+    until_true('NMK settings table stayed open') { !screen.include?('Shared Codex provider') }
+    puts 'PASS NMK Settings opens the model settings table'
+
+    # Blank chrome outside the canvas still uses generic Quick actions.
+    height = tmux('display-message', '-p', '-t', 'menu:0.0', '#{pane_height}').to_i
+    click(2, height, 2)
+    frame = until_true('blank footer did not open Quick actions') { text = screen; text if text.include?('┌ Quick actions') }
+    abort 'blank footer offered scheduler actions' if frame.include?('New scheduler')
+    click(2, 1, 0)
+    until_true('generic palette stayed open after an outside click') { !screen.include?('┌ Quick actions') }
+    abort 'merely opening the actions created a scheduler' unless registry['managers'].keys.sort == %w[m1 m2]
+    puts 'PASS canvas actions above the footer and generic actions outside the canvas'
   end
-  # NMK Settings… opens the workspace's model settings table (Models presentation).
-  click(*at('[…]'), 2)
-  until_true('canvas Quick actions for NMK Settings') { screen.include?('┌ Quick actions') }
-  click(*at('NMK Settings'), 0)
-  until_true('NMK settings table did not open') { screen.include?('Shared Codex provider') }
-  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-  until_true('NMK settings table stayed open') { !screen.include?('Shared Codex provider') }
-  puts 'PASS NMK Settings opens the model settings table'
 
-  # Blank chrome outside the canvas still uses generic Quick actions.
-  height = tmux('display-message', '-p', '-t', 'menu:0.0', '#{pane_height}').to_i
-  click(2, height, 2)
-  frame = until_true('blank footer did not open Quick actions') { text = screen; text if text.include?('┌ Quick actions') }
-  abort 'blank footer offered scheduler actions' if frame.include?('New scheduler')
-  click(2, 1, 0)
-  until_true('generic palette stayed open after an outside click') { !screen.include?('┌ Quick actions') }
-  abort 'merely opening the actions created a scheduler' unless registry['managers'].keys.sort == %w[m1 m2]
-  puts 'PASS canvas actions above the footer and generic actions outside the canvas'
+  if E2eCases.run?('workflow-typing')
+    # 5. Text typed while the Workflow has focus only navigates. With the cursor on the repo N,
+    # "Remember marjie and macOS" + Enter once meant: R confirm recovery, m new scheduler,
+    # a assignment picker, Enter assign to M1. Now a notice says the text is ignored.
+    tmux('send-keys', '-t', 'menu:0.0', 'Tab')
+    tmux('send-keys', '-l', '-t', 'menu:0.0', 'Remember marjie and macOS')
+    until_true('no notice for text typed on the Workflow') { screen.include?('ignores typed text') }
+    tmux('send-keys', '-t', 'menu:0.0', 'Enter')
+    sleep 1
+    ledger = registry
+    abort "typed text created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys.sort == %w[m1 m2]
+    abort 'typed text confirmed recovery' unless ledger['environment_pause']
+    # Enter opened the selected N, which is navigation; close it again.
+    tmux('send-keys', '-t', 'menu:0.0', 'F7')
+    until_true('opened N did not close') { screen.include?('M2') && !screen.include?('ignores typed text') }
+    puts 'PASS typed text on the Workflow creates no scheduler and keeps the pause'
+  end
 
-  # 5. Text typed while the Workflow has focus only navigates. With the cursor on the repo N,
-  # "Remember marjie and macOS" + Enter once meant: R confirm recovery, m new scheduler,
-  # a assignment picker, Enter assign to M1. Now a notice says the text is ignored.
-  tmux('send-keys', '-t', 'menu:0.0', 'Tab')
-  tmux('send-keys', '-l', '-t', 'menu:0.0', 'Remember marjie and macOS')
-  until_true('no notice for text typed on the Workflow') { screen.include?('ignores typed text') }
-  tmux('send-keys', '-t', 'menu:0.0', 'Enter')
-  sleep 1
-  ledger = registry
-  abort "typed text created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys.sort == %w[m1 m2]
-  abort 'typed text confirmed recovery' unless ledger['environment_pause']
-  # Enter opened the selected N, which is navigation; close it again.
-  tmux('send-keys', '-t', 'menu:0.0', 'F7')
-  until_true('opened N did not close') { screen.include?('M2') && !screen.include?('ignores typed text') }
-  puts 'PASS typed text on the Workflow creates no scheduler and keeps the pause'
-
-  # 6. One M per workspace: M2's menu offers no scheduler deletion either.
-  x, y = at('M2')
-  click(x, y, 2)
-  frame = until_true('M2 menu did not open') { text = screen; text if text.include?('┌ Quick actions') }
-  abort 'M2 menu still offers Delete scheduler' if frame.include?('Delete scheduler')
-  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-  until_true('M2 palette stayed open') { !screen.include?('┌ Quick actions') }
-  puts 'PASS no scheduler deletion is offered'
+  if E2eCases.run?('no-scheduler-delete')
+    # 6. One M per workspace: M2's menu offers no scheduler deletion either.
+    x, y = at('M2')
+    click(x, y, 2)
+    frame = until_true('M2 menu did not open') { text = screen; text if text.include?('┌ Quick actions') }
+    abort 'M2 menu still offers Delete scheduler' if frame.include?('Delete scheduler')
+    tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+    until_true('M2 palette stayed open') { !screen.include?('┌ Quick actions') }
+    puts 'PASS no scheduler deletion is offered'
+  end
   tmux('kill-session', '-t', 'menu')
 
-  # 7. The reply pane closes under the user (its N answered the last question) while the repository
-  # row's N (the workspace N) has its terminal open above: keys are held with a visible notice,
-  # reach neither that terminal nor the Workflow, and Esc hands them back. The Keyboard task gets
-  # `意图：keys`: its question belongs to n-i-keys, a second N.
-  File.write(project + '/t001.task-navigation.md', "# Navigation\n\n意图：keys\n\n## [ ]aaaaaa Keyboard\n")
-  # A runnable NMK workspace needs a committed branch and a local commit identity.
-  [%w[init -q -b main], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
-   %w[add -A], %w[commit -qm base]].each do |args|
-    abort "fixture git #{args.first} failed" unless system('git', '-C', workspace, *args)
+  if E2eCases.run?('reply-pane-input')
+    # 7. The reply pane closes under the user (its N answered the last question) while the repository
+    # row's N (the workspace N) has its terminal open above: keys are held with a visible notice,
+    # reach neither that terminal nor the Workflow, and Esc hands them back. The Keyboard task gets
+    # `意图：keys`: its question belongs to n-i-keys, a second N.
+    File.write(project + '/t001.task-navigation.md', "# Navigation\n\n意图：keys\n\n## [ ]aaaaaa Keyboard\n")
+    # A runnable NMK workspace needs a committed branch and a local commit identity.
+    [%w[init -q -b main], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
+     %w[add -A], %w[commit -qm base]].each do |args|
+      abort "fixture git #{args.first} failed" unless system('git', '-C', workspace, *args)
+    end
+    reply_store = File.join(tmp, 'reply-store', 'store.json')
+    FileUtils.mkdir_p([File.dirname(reply_store), File.join(tmp, 'reply-providers')])
+    change = {source_n: KEYBOARD_N, node: 'n-root-r001-p001-t001-aaaaaa', manager: 'm1', intent: 'keys', kind: 'development',
+              text: 'Keyboard', workers: [], results: {}, reviews: []}
+    nmk = {enabled: true, managers: {m1: 'keys'}, intents: {keys: 'm1'},
+           changes: {c1: change},
+           decisions: {d1: {source_n: KEYBOARD_N, manager: '', change_id: '', kind: 'user', question: 'Which key opens search?', answer: nil}}}
+    File.write(reply_store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                             workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
+    @store = reply_store
+    providers = File.join(tmp, 'reply-providers')
+    env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
+           "GSDV_STORE_PATH=#{reply_store}", "NMK_FIXTURE_DIR=#{providers}", 'LANG=en_US.UTF-8',
+           'TERM=xterm-256color']
+    command = Shellwords.join([*env, binary, 'tui', '--fps', '30', '--agent=codex'])
+    tmux('new-session', '-d', '-x', '200', '-y', '48', '-c', workspace, '-s', 'menu', "exec #{command}")
+    repo_control = '[ ▤ ] >_'
+    click(*at(repo_control, cells(repo_control.split('>_', 2).first)), 0)
+    until_true('repo N did not start above') { screen.include?("codex native session #{ROOT_N}") }
+    frame = until_true('reply tab missing') { text = screen; text if text.include?('Which key opens search?') && text.include?('N · keys') }
+    row = frame.lines.rindex { |line| line.include?('N · keys') && !line.include?('◆') }
+    click(frame.lines[row].index('N · keys') + 2, row + 1, 0)
+    until_true('reply pane did not open') { screen.include?("codex native session #{KEYBOARD_N}") && screen.include?('Question Which key opens search?') }
+    n_env = File.join(providers, Digest::SHA256.hexdigest(KEYBOARD_N) + '.json')
+    scope = JSON.parse(until_true('keyboard N did not start') { File.size?(n_env) && File.read(n_env) })
+    scope = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
+    _, err, status = Open3.capture3(scope, binary, 'nmk', 'answer', 'd1', 'Ctrl+K')
+    abort "answer failed: #{err}" unless status.success?
+    until_true('the answer did not take effect') { registry.dig('decisions', 'd1', 'answer') }
+    # O-41: the answered N keeps its terminal (its row leaves the reply list); typing goes on to it.
+    until_true('the answered N lost its terminal') { screen.include?("codex native session #{KEYBOARD_N}") }
+    abort 'typing paused after the last item was answered' if screen.include?('Typing is paused')
+    keyboard_typed = File.join(providers, Digest::SHA256.hexdigest(KEYBOARD_N) + '.stdin')
+    prior = File.size?(keyboard_typed).to_i
+    tmux('send-keys', '-l', '-t', 'menu:0.0', 'marjie macOS')
+    tmux('send-keys', '-t', 'menu:0.0', 'Enter')
+    until_true('typing after the answer did not reach the answered N') do
+      File.size?(keyboard_typed).to_i > prior && File.binread(keyboard_typed).byteslice(prior..).include?("marjie macOS\r")
+    end
+    typed = File.join(providers, Digest::SHA256.hexdigest(ROOT_N) + '.stdin')
+    abort "typing after the answer reached the upper terminal: #{File.read(typed)}" if File.exist?(typed)
+    ledger = registry
+    # Typing created no scheduler.
+    abort "typing created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys == %w[m1]
+    # F7 closes the reply pane; the upper terminal takes the input again.
+    tmux('send-keys', '-t', 'menu:0.0', 'F7')
+    until_true('F7 did not close the reply pane') { !screen.include?("codex native session #{KEYBOARD_N}") }
+    tmux('send-keys', '-l', '-t', 'menu:0.0', 'zq7')
+    tmux('send-keys', '-t', 'menu:0.0', 'Enter')
+    until_true('after F7 the upper terminal did not get input') { File.exist?(typed) && File.read(typed) == "zq7\r" }
+    puts 'PASS O-41: after the answer the reply pane keeps the answered N and typing goes on to it; F7 hands input back to the upper terminal'
   end
-  reply_store = File.join(tmp, 'reply-store', 'store.json')
-  FileUtils.mkdir_p([File.dirname(reply_store), File.join(tmp, 'reply-providers')])
-  change = {source_n: KEYBOARD_N, node: 'n-root-r001-p001-t001-aaaaaa', manager: 'm1', intent: 'keys', kind: 'development',
-            text: 'Keyboard', workers: [], results: {}, reviews: []}
-  nmk = {enabled: true, managers: {m1: 'keys'}, intents: {keys: 'm1'},
-         changes: {c1: change},
-         decisions: {d1: {source_n: KEYBOARD_N, manager: '', change_id: '', kind: 'user', question: 'Which key opens search?', answer: nil}}}
-  File.write(reply_store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
-                           workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
-  @store = reply_store
-  providers = File.join(tmp, 'reply-providers')
-  env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
-         "GSDV_STORE_PATH=#{reply_store}", "NMK_FIXTURE_DIR=#{providers}", 'LANG=en_US.UTF-8',
-         'TERM=xterm-256color']
-  command = Shellwords.join([*env, binary, 'tui', '--fps', '30', '--agent=codex'])
-  tmux('new-session', '-d', '-x', '200', '-y', '48', '-c', workspace, '-s', 'menu', "exec #{command}")
-  repo_control = '[ ▤ ] >_'
-  click(*at(repo_control, cells(repo_control.split('>_', 2).first)), 0)
-  until_true('repo N did not start above') { screen.include?("codex native session #{ROOT_N}") }
-  frame = until_true('reply tab missing') { text = screen; text if text.include?('Which key opens search?') && text.include?('N · keys') }
-  row = frame.lines.rindex { |line| line.include?('N · keys') && !line.include?('◆') }
-  click(frame.lines[row].index('N · keys') + 2, row + 1, 0)
-  until_true('reply pane did not open') { screen.include?("codex native session #{KEYBOARD_N}") && screen.include?('Question Which key opens search?') }
-  n_env = File.join(providers, Digest::SHA256.hexdigest(KEYBOARD_N) + '.json')
-  scope = JSON.parse(until_true('keyboard N did not start') { File.size?(n_env) && File.read(n_env) })
-  scope = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  _, err, status = Open3.capture3(scope, binary, 'nmk', 'answer', 'd1', 'Ctrl+K')
-  abort "answer failed: #{err}" unless status.success?
-  until_true('the answer did not take effect') { registry.dig('decisions', 'd1', 'answer') }
-  # O-41: the answered N keeps its terminal (its row leaves the reply list); typing goes on to it.
-  until_true('the answered N lost its terminal') { screen.include?("codex native session #{KEYBOARD_N}") }
-  abort 'typing paused after the last item was answered' if screen.include?('Typing is paused')
-  keyboard_typed = File.join(providers, Digest::SHA256.hexdigest(KEYBOARD_N) + '.stdin')
-  prior = File.size?(keyboard_typed).to_i
-  tmux('send-keys', '-l', '-t', 'menu:0.0', 'marjie macOS')
-  tmux('send-keys', '-t', 'menu:0.0', 'Enter')
-  until_true('typing after the answer did not reach the answered N') do
-    File.size?(keyboard_typed).to_i > prior && File.binread(keyboard_typed).byteslice(prior..).include?("marjie macOS\r")
-  end
-  typed = File.join(providers, Digest::SHA256.hexdigest(ROOT_N) + '.stdin')
-  abort "typing after the answer reached the upper terminal: #{File.read(typed)}" if File.exist?(typed)
-  ledger = registry
-  # Typing created no scheduler.
-  abort "typing created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys == %w[m1]
-  # F7 closes the reply pane; the upper terminal takes the input again.
-  tmux('send-keys', '-t', 'menu:0.0', 'F7')
-  until_true('F7 did not close the reply pane') { !screen.include?("codex native session #{KEYBOARD_N}") }
-  tmux('send-keys', '-l', '-t', 'menu:0.0', 'zq7')
-  tmux('send-keys', '-t', 'menu:0.0', 'Enter')
-  until_true('after F7 the upper terminal did not get input') { File.exist?(typed) && File.read(typed) == "zq7\r" }
-  puts 'PASS O-41: after the answer the reply pane keeps the answered N and typing goes on to it; F7 hands input back to the upper terminal'
 ensure
   E2eCleanup.stop_tmux(@socket)
   E2eCleanup.remove_dir(dir)
