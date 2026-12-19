@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+/// Documents an N's launch context lists by name; the rest are counted, e.g. 300 -> 40 + "另有 260 份".
+const OWNED_LISTED: usize = 40;
+
 /// What an N is told about itself and the workspace: `who` (its role line), the documents it
 /// owns (path · graph ID), the repositories (name, path, spec or not, default branch, name
 /// collisions) and how to read the reference graph.
@@ -23,8 +26,17 @@ pub(super) fn context(
     if owned.is_empty() {
         text.push_str("- （还没有）\n");
     }
-    for node in owned {
+    // The prompt is one launch argument (Linux caps one at 128 KiB): a workspace N may own
+    // hundreds of documents, so only the first ones are listed; the graph has them all.
+    for node in owned.iter().take(OWNED_LISTED) {
         let _ = writeln!(text, "- {} · {}", node.path, node.spec_id);
+    }
+    if owned.len() > OWNED_LISTED {
+        let _ = writeln!(
+            text,
+            "- ……另有 {} 份，全部见 `\"${{GSDV_BIN:-gsdv}}\" spec graph`",
+            owned.len() - OWNED_LISTED
+        );
     }
     text.push_str("仓库清单（名字 · 相对路径 · spec · 默认分支）：\n");
     let list = repos.map(|repos| repos.list.as_slice()).unwrap_or_default();
