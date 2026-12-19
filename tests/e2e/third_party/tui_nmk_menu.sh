@@ -14,6 +14,7 @@ require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 require 'socket'
 
@@ -549,14 +550,7 @@ begin
   until_true('after F7 the upper terminal did not get input') { File.exist?(typed) && File.read(typed) == "zq7\r" }
   puts 'PASS O-41: after the answer the reply pane keeps the answered N and typing goes on to it; F7 hands input back to the upper terminal'
 ensure
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-  Timeout.timeout(8) do
-    begin
-      FileUtils.remove_entry_secure(dir) if File.exist?(dir)
-    rescue Errno::ENOTEMPTY
-      sleep 0.1
-      retry
-    end
-  end
+  E2eCleanup.stop_tmux(@socket)
+  E2eCleanup.remove_dir(dir)
 end
 RUBY

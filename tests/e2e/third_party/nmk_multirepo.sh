@@ -337,6 +337,15 @@ def git(dir, *args)
   out
 end
 
+# 一次规格写入以它自己的提交落在 branch 上：提交在 before 之后、已在 branch 里、只改了 paths（gsdv 同时做的
+# 别的提交不算错；paths 为 nil 时不看文件）。示例：landed?(web, 'main', added['commit'], web_main, [board]) -> true。
+def landed?(dir, branch, commit, before, paths)
+  env = {'HOME' => @home, 'GIT_CONFIG_NOSYSTEM' => '1'}
+  ancestor = ->(a, b) { system(env, 'git', '-C', dir, 'merge-base', '--is-ancestor', a, b) }
+  commit.to_s != '' && commit != before && ancestor.(before, commit) && ancestor.(commit, branch) &&
+    (paths.nil? || git(dir, 'diff-tree', '--no-commit-id', '--name-only', '-r', commit).split.sort == paths.sort)
+end
+
 # 分支头。示例：head(api, 'release/1.0') -> "4abc…"。
 def head(dir, branch)
   git(dir, 'rev-parse', "refs/heads/#{branch}").strip
@@ -682,7 +691,7 @@ begin
                    *result_args(identity(xk['as0002']), xchanges['as0002'], 'test -f as0002.txt'))
     fail("refusal: #{err}") unless err.include?('contains commit')
     puts "PASS same repository: #{xchanges['as0002']}'s branch carrying #{xchanges['as0001']}'s commit is still refused"
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'xrepo'
   end
@@ -785,7 +794,7 @@ begin
     fail('main lacks c2') unless git(bws, 'show', 'main:c2.txt') == "c2 work\n"
     fail('release/1.0 got c2') if system('git', '-C', bws, 'cat-file', '-e', 'release/1.0:c2.txt', err: File::NULL)
     puts "PASS nmk branch: after `branch bws main` the TUI summary reads #{summary.strip.squeeze(' ').inspect}, the old line on main is removed without a re-import, and c2 is cut from and lands on main"
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'branch'
   end
@@ -1083,7 +1092,7 @@ begin
     fail("a local-only branch was journaled as a fetch failure: #{row}") unless row['ok'] && row['remote'] == 'none' &&
                                                                              row['tracking'] == 'origin/dev'
     puts "PASS remote fetch: #{lane} with dev only local is journaled ok with remote none (origin/dev), not as an error"
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'init'
   end
@@ -1549,7 +1558,7 @@ begin
   added = spec_ok(plain, 'add-step', 'orbit-web#qkia/m8io', '--title', '收藏排序', '--file', body)
   sort_step = added.fetch('node')
   board = 'gsdv-spec/ps/qkia.web/m8io.task-board.md'
-  fail("orbit-web main did not move by one commit: #{git(web, 'log', '--format=%h %an %s', '-5', 'main')} from #{web_main}") unless git(web, 'rev-parse', 'main~1').strip == web_main
+  fail("the add-step is not its own commit on orbit-web main: #{added} #{git(web, 'log', '--format=%h %an %s', '-5', 'main')} from #{web_main}") unless landed?(web, 'main', added['commit'], web_main, [board])
   fail('new step not on orbit-web main') unless git(web, 'show', "main:#{board}").include?("## [ ]#{sort_step} 收藏排序")
   fail('orbit-web directory left feature') unless git(web, 'symbolic-ref', '--short', 'HEAD').strip == 'feature'
   File.write(body, "删除收藏时写审计日志。\n\n### 需要验证如下\n#### 删除写审计日志 case\n删除一条收藏后审计日志多一行。\n")
@@ -1848,7 +1857,13 @@ begin
   fail('release/1.0 lacks the change') unless git(api, 'show', "release/1.0:#{changes['7bajhf']}.txt") == "#{changes['7bajhf']} work\n"
   fail('release/1.0 is not one squash on its old head') unless git(api, 'rev-parse', 'release/1.0~1').strip == release_head
   fail('main got the release code') if system('git', '-C', api, 'cat-file', '-e', "main:#{changes['7bajhf']}.txt", err: File::NULL)
-  fail('the check-off is not its own commit on main') unless git(api, 'rev-parse', 'main~1').strip == api_main
+  # The commit that ticked 7bajhf on main touches only the task (gsdv may commit beside it).
+  task_md = 'gsdv-spec/ps/cmyr.api/zmcw.task-tasks.md'
+  checkoff = git(api, 'log', '--format=%H', "#{api_main}..main", '--', task_md).split.find do |sha|
+    git(api, 'show', "#{sha}:#{task_md}").include?('## [x]7bajhf') && !git(api, 'show', "#{sha}~1:#{task_md}").include?('## [x]7bajhf')
+  end
+  fail("the check-off is not its own commit on main: #{git(api, 'log', '--format=%h %s', "#{api_main}..main")}") unless
+    landed?(api, 'main', checkoff, api_main, [task_md])
   puts "PASS release line: cut from release/1.0, squashed into release/1.0, check-off as a separate commit on main; gsdv gave it the free #{config_k} (#{moved ? 'moved repositories with its session' : 'already in orbit-api'})"
   fail("release landing held: #{land_block(release_change)}") if land_block(release_change)
   fail('ext-api-release not at release/1.0') unless git(release_tree, 'rev-parse', 'HEAD').strip == head(api, 'release/1.0')
@@ -1969,7 +1984,8 @@ begin
   until_true('picker still says No default branch') { !picker_line(0, 'orbit-worker').include?('No default branch') }
   File.write(body, "# 运维\n\n部署运维。\n")
   deploy_main = head(deploy, 'main')
-  project = cli(nws, 'spec', 'add-project', 'orbit-deploy', '--name', 'ops', '--file', body).fetch('node')
+  made_project = cli(nws, 'spec', 'add-project', 'orbit-deploy', '--name', 'ops', '--file', body)
+  project = made_project.fetch('node')
   File.write(body, "# 灰度\n\n分批灰度发布。\n")
   # 新节点要等规格树重新加载后才能被下一条命令解析：只对「没有节点」重试。
   create = lambda do |*args|
@@ -1989,25 +2005,31 @@ begin
   File.write(body, "# 灰度\n\n分批灰度发布。\n")
   # O-56（第七轮 00:17:11 add-task bftc，2 秒后 add-step 被拒「没有节点」，13 秒后重试才成功）：创建节点的
   # spec 命令等到规格树重新加载出新节点才回复，紧跟着的 add-step 一次成功，不重试。
-  task = cli(nws, 'spec', 'add-task', "orbit-deploy##{project}", '--name', 'rollout', '--file', body).fetch('node')
+  made_task = cli(nws, 'spec', 'add-task', "orbit-deploy##{project}", '--name', 'rollout', '--file', body)
+  task = made_task.fetch('node')
   File.write(body, "按比例放量。\n\n### 需要验证如下\n#### 按比例放量 case\n放量 10% 时只有一成流量到新版。\n")
-  step = cli(nws, 'spec', 'add-step', "orbit-deploy##{project}/#{task}", '--title', '按比例放量', '--file', body).fetch('node')
+  made_step = cli(nws, 'spec', 'add-step', "orbit-deploy##{project}/#{task}", '--title', '按比例放量', '--file', body)
+  step = made_step.fetch('node')
   puts 'PASS O-56: add-task answers once the new task is loaded; add-step into it right away succeeds without a retry'
   # O-28：add-step 的提交信息取新 step 的标题，不是 task 名。
-  subject = git(deploy, 'log', '-1', '--format=%s').strip
+  subject = git(deploy, 'log', '-1', '--format=%s', made_step['commit'].to_s).strip
   fail("add-step commit subject #{subject}") unless subject == "spec(#{step}): 按比例放量"
   files = git(deploy, 'ls-tree', '-r', '--name-only', 'main', '--', 'gsdv-spec').lines.map(&:strip)
   task_file = files.find { |f| f.include?("#{project}.ops/#{task}.task-rollout.md") }
   fail("new nodes not on orbit-deploy main: #{files}") unless task_file && files.any? { |f| f.end_with?("#{project}.ops/root.md") } &&
     git(deploy, 'show', "main:#{task_file}").include?("]#{step} 按比例放量")
-  fail('orbit-deploy main did not move by three commits') unless git(deploy, 'rev-parse', 'main~3').strip == deploy_main
+  made = [made_project, made_task, made_step]
+  fail("the three spec writes are not each their own commit on orbit-deploy main: #{made.map { |r| r['commit'] }}") unless
+    made.each_cons(2).all? { |a, b| landed?(deploy, 'main', b['commit'], a['commit'], nil) } &&
+    landed?(deploy, 'main', made_project['commit'], deploy_main, nil)
   # O-28：工作区 N 改它新建的 task：提交信息取标题；task 片段可带 `## References` 标题行（old 与 new 都带），
   # 只带一边时报清楚的错。
   task_id = "orbit-deploy##{project}/#{task}"
   File.write(old_file, '')
   File.write(new_file, "## References\n[1] https://example.com/rollout\n")
-  cli(nws, 'spec', 'edit', task_id, '--old-file', old_file, '--new-file', new_file)
-  fail("spec commit subject #{git(deploy, 'log', '-1', '--format=%s')}") unless git(deploy, 'log', '-1', '--format=%s').strip == "spec(#{task}): rollout"
+  edited = cli(nws, 'spec', 'edit', task_id, '--old-file', old_file, '--new-file', new_file)
+  subject = git(deploy, 'log', '-1', '--format=%s', edited['commit'].to_s).strip
+  fail("spec commit subject #{subject}") unless subject == "spec(#{task}): rollout"
   File.write(old_file, "## References\n[1] https://example.com/rollout\n")
   File.write(new_file, "## References\n[1] https://example.com/rollout\n[2] https://example.com/rfc\n")
   cli(nws, 'spec', 'edit', task_id, '--old-file', old_file, '--new-file', new_file)
