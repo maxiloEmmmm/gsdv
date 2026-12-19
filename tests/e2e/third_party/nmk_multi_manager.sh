@@ -13,7 +13,7 @@
 # r1  旧账本：store 里 c1–c3（甲，m1，没有 intents）加载后逐个种入 export-csv → m1（intent_seeded × 3）；
 #     乙提交 export-csv 的 c4 交给 m1（route by submit，没有 manager_created）。
 # r2  丙提交 c5：新建 m2（managers m2 = dark-mode，intents dark-mode → m2），journal route + manager_created；
-#     TUI 的 M tab 显示「M2 · dark-…」（窄列里意图名被截断）；m2 收到 submit c5 … intent=dark-mode。
+#     TUI 的 M tab 显示「M2 · dark…」（窄列里意图名被截断）；m2 收到 submit c5 … intent=dark-mode。
 # r3  m1 对 c5 的 dispatch / answer / block / tell / show 一律被拒：「c5 belongs to m2」。
 # r4  m2 tell m1 的 k1 被拒：「k1 belongs to m1」。
 # r5  k1（m1，c3）的树改了 src/settings/theme.rs；丁提交 c6，m2 派工：gsdv 给它 m2 自己的 K，不用 m1 的 k1。
@@ -112,7 +112,7 @@ def click_at(row, x)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
 
-# 点屏幕上第一处 text。示例：click_text('M2 · dark-')。
+# 点屏幕上第一处 text。示例：click_text('M2 · dark')。
 def click_text(text)
   frame = until_true("missing #{text}") { now = screen; now if now.include?(text) }
   row = frame.lines.index { |line| line.include?(text) }
@@ -413,7 +413,7 @@ begin
   until_true("#{c5} not saved") { registry.dig('managers', 'm2') && registry.dig('changes', c5, 'manager') }
   route5 = journal.drop(rows).find { |row| row['ev'] == 'route' && row['change'] == c5 }
   created5 = journal.drop(rows).find { |row| row['ev'] == 'manager_created' }
-  tab = until_true('M2 tab') { screen.include?('M2 · dark-') }
+  tab = until_true('M2 tab') { screen.include?('M2 · dark') }
   judge(:r2, {manager: registry.dig('changes', c5, 'manager'), label: registry.dig('managers', 'm2'),
               intents: registry['intents'],
               route_row: route5.to_h.values_at('intent', 'manager', 'by') == %w[dark-mode m2 submit],
@@ -421,7 +421,7 @@ begin
               tab: tab, submit_to_m2: submit5.include?('intent=dark-mode')},
         ["reply: #{reply5.to_json[0, 200]}", "route: #{route5.to_json}", "manager_created: #{created5.to_json}",
          "m2 digest: #{submit5.lines.first(2).map(&:strip).join(' ⏎ ')}",
-         "screen tab row: #{screen.lines.find { |line| line.include?('M2 · dark-') }.to_s.strip[0, 160]}"])
+         "screen tab row: #{screen.lines.find { |line| line.include?('M2 · dark') }.to_s.strip[0, 160]}"])
 
   # m1 的 K（c3）与 m2 的 K（c5）；k2 问 m2 一个问题。
   m1 = identity('m1')
