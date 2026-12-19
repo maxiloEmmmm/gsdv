@@ -1765,9 +1765,17 @@ begin
   fail("[4] failure digest #{told}") unless told.include?('的 --cmd 没有通过')
   fail('[4] was recorded although its --cmd failed') if registry.dig('changes', cli_change, 'deliveries', hung)
   puts "PASS O-16: #{cli_change}'s --cmd needs [1] on orbit-api main; before it landed the run fails (journal verify failed), #{hung} is told which case and nothing is recorded"
+  # Its K waits for what its step's 前置 parts still lack without naming it: gsdv infers the open
+  # changes of [1] and [2] (no change, plan or target in the command).
+  inferred = cli(workers['mcbbp6'], 'depend')
+  want = [changes['mbliyd'], changes['n51xrw']].map { |id| {'change' => id} }
+  fail("depend without a target #{inferred}") unless inferred['change_id'] == cli_change && inferred['waits_for'].to_a.sort_by(&:to_s) == want.sort_by(&:to_s)
+  puts "PASS depend without a target: #{hung} on #{cli_change} waits for the open changes of its unfinished 前置 parts #{want.map(&:values).flatten}"
   # O-25：audit 的 K 用 depend 等 [1]（mbliyd）的变更：生成记着它的阻塞项。
   audit_k = workers[audit_step]
-  held = cli(audit_k, 'depend', changes['mbliyd'], '--change', changes[audit_step], '--plan', '0')
+  # The audit step has no 前置: `depend` without a target names none to infer.
+  rejected(audit_k, 'no unfinished prerequisite', 'depend')
+  held = cli(audit_k, 'depend', changes['mbliyd'])
   fail("depend reply #{held}") unless held['held'] == audit_k['GSDV_AGENT_ID']
   depend_block = until_true('depend block missing') do
     registry.dig('changes', changes[audit_step], 'blocks').to_a.find { |block| block['waits_for'] == [{'change' => changes['mbliyd']}] }
@@ -1842,10 +1850,13 @@ begin
   # 仍在开发中）；[4] 的 K 再交同一个 result，--cmd 这回通过。
   released = received('m1', '[前置完成]', 45)
   # 列出的是这次刚完成、解除了 [4] 最后一个前置的那一个（[2] 后验收）。
-  fail("[前置完成] lacks [4]: #{released}") unless released.include?("mcbbp6：#{cli_change} 开发中（#{hung}）") &&
+  # [4]'s K waited for [1] and [2] with `depend`: its line says 开发中 or, before the release, 等待中.
+  fail("[前置完成] lacks [4]: #{released}") unless (released.include?("mcbbp6：#{cli_change} 开发中（#{hung}）") ||
+                                                  released.include?("mcbbp6：#{cli_change} 等待中")) &&
     released.include?('orbit-config#np4m/jusc/n51xrw 已完成')
   fail("[前置完成] lacks the held landing of [3]: #{released}") unless released.include?("6r6z1y：#{changes['6r6z1y']} 合入中")
   fail('no released row in the journal') unless journal.any? { |row| row['ev'] == 'released' }
+  received(hung, "gsdv released the hold on #{cli_change}")
   rows = journal.size
   reply = cli(workers['mcbbp6'], *cli_result)
   fail("#{cli_change} --cmd did not start again: #{reply}") unless reply['verify'] == 'running'

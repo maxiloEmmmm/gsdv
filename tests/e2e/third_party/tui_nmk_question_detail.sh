@@ -282,7 +282,7 @@ begin
   puts 'PASS stored'
 
   # depend
-  cli(kscope, 'depend', d, '--change', change, '--plan', '0')
+  cli(kscope, 'depend', d)
   hold = until_true('the K hold is missing') { work_block(change, k) }
   puts "OBSERVED depend: #{hold.to_json}"
   fail("the hold does not wait for #{d}: #{hold}") unless hold['waits_for'] == [{'decision' => d}]
