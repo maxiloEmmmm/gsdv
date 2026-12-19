@@ -1797,7 +1797,8 @@ begin
     puts "SIZE #{id}: rules item #{item.bytesize} B, `nmk rules` #{rules.bytesize} B"
   end
   # The K's recovery names its assignment in one line and points at `show c1`, which has the
-  # assignment text, saved progress, worktree and branch; the summary no longer pastes them.
+  # assignment text, worktree and branch; the summary no longer pastes them. The old store's
+  # progress note is read and dropped (K progress notes are gone).
   k_summary = digests('k1').first
   k_summary = k_summary[k_summary.index('[NMK recovery for k1]')..]
   abort "k1 summary pastes its assignment: #{k_summary}" if k_summary.include?('Finish the legacy work') ||
@@ -1807,7 +1808,7 @@ begin
   puts "SIZE k1 recovery #{k_summary.bytesize} B"
   shown_c1 = cli(k1, 'show', 'c1').fetch('assignment')
   abort "k1 show c1 assignment #{shown_c1}" unless shown_c1['instructions'] == 'Finish the legacy work' &&
-                                                   shown_c1['progress'] == 'Half of the legacy work is saved' &&
+                                                   !shown_c1.key?('progress') &&
                                                    shown_c1['worktree'].to_s.end_with?('/worktrees/k1')
   summary = digests('m1').first
   summary = summary[summary.index('[NMK recovery for m1]')..]
