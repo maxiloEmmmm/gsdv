@@ -148,7 +148,7 @@ async fn common_dir(dir: &Path) -> Option<PathBuf> {
 
 /// The path with symlinks resolved, or as given when it cannot be resolved.
 /// Example: /tmp/x on macOS -> /private/tmp/x.
-async fn canonical(path: &Path) -> PathBuf {
+pub async fn canonical(path: &Path) -> PathBuf {
     tokio::fs::canonicalize(path)
         .await
         .unwrap_or_else(|_| path.to_owned())

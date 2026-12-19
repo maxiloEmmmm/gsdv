@@ -10,7 +10,10 @@
 #    before c3, which c4 waits on (M's `block c4 --wait c3`); both wait. The N cancels c1: k1
 #    takes c3 first.
 # c  k1 holds c1, k2 holds c2; the N cancels c1 (k1 free) and amends c2 (k2's work void, k2
-#    free too). M dispatches c2 plan 1 without naming a K: it goes to k2, which holds c2's branch.
+#    free too). M dispatches c2 plan 1 without naming a K: it goes to k2, which holds c2's branch,
+#    and its own tree moves to plan 1 in place. Every scene reaches its folder through a symlink
+#    (a symlinked home or macOS /tmp): git lists k2's tree resolved, and the old gsdv took it for
+#    an external worktree (journal worktree_failed, c2 blocked).
 # d  No concurrency cap: five ready changes get five Ks that all start at once (nothing waits
 #    for a K).
 #
@@ -37,7 +40,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 EXPECT = {
   a: {workers: %w[k2 k3 k4], queued_behind: [], started: true},
   b: {waiting: %w[c2 c3], k1_next: 'c3', c2_left_waiting: true},
-  c: {refused: false, worker: 'k2', assignment: true, branch_kept: true},
+  c: {refused: false, worker: 'k2', assignment: true, branch_kept: true, tree_failed: [], tree_plan: 1},
   d: {workers: %w[k1 k2 k3 k4 k5], all_started: true, waited_for_k: false},
 }.freeze
 
@@ -186,6 +189,9 @@ end
 # development changes; sets @n (the N's scope) and @m1. Example: scene(4, ['GSDV_NMK_MAX_WORKTREES=1']).
 def scene(count, extra)
   root = File.join(@tmp, "r#{@scenes += 1}")
+  # The scene is reached through a symlink, as through a symlinked home or macOS /tmp.
+  FileUtils.mkdir_p(root + '-real')
+  File.symlink(root + '-real', root)
   @workspace = File.join(root, 'ws')
   @log = File.join(root, 'providers')
   @store = File.join(root, 'store', 'store.json')
@@ -312,13 +318,19 @@ begin
     branch = until_true('c2 branch') { registry.dig('changes', 'c2', 'branches', 'k2') }
     cli(@n, 'cancel', 'c1', 'not needed any more')
     cli(@n, 'amend', 'c2', '--invalidates', 'Tools case', 'The expected output changed')
+    rows = journal.size
     reply, refusal = dispatch('c2', nil, 1)
     worker = reply&.dig('worker_id')
     assignment = worker && within(30) { digests(worker).any? { |d| d.include?('assignment c2 plan 1') } }
+    # k2's own tree moves to plan 1 in place; it is not an external worktree.
+    moved = within(15) { since(rows, 'worktree_ready').find { |row| row['agent'] == 'k2' } }
+    failed = since(rows, 'worktree_failed')
     judge(:c, {refused: !refusal.nil?, worker: worker, assignment: !!assignment,
-               branch_kept: registry.dig('changes', 'c2', 'branches', 'k2') == branch},
+               branch_kept: registry.dig('changes', 'c2', 'branches', 'k2') == branch,
+               tree_failed: failed.map { |row| row['error'] }, tree_plan: moved&.dig('plan')},
           ["dispatch reply: #{reply.to_json}", "refusal: #{refusal}", "c2 branches: #{registry.dig('changes', 'c2', 'branches').to_json}",
-           "free Ks then: k1 (c1 cancelled), k2 (c2 amended)"])
+           "free Ks then: k1 (c1 cancelled), k2 (c2 amended)",
+           "k2 tree: #{registry.dig('worktrees', 'k2', 'path')} (scene resolved: #{File.realpath(@workspace)})"])
   end
 
   if only.nil? || only == 'd'
