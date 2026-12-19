@@ -17,7 +17,7 @@
 # missing / failed / invalid and the stale Catalog, an invalid gate or landing Suite held as a
 # block item and the N's `continue` of it, `nmk run` (streamed probe progress, queue
 # cancellation, lease handoff, run-slot reuse), lease holds.
-# Round blocks (a separate gsdv; NMK_PROTOCOL_ONLY=blocks) covers the lane with block items.
+# Round blocks (a separate gsdv; case land-queue-blocks) covers the lane with block items.
 # A trunk commit that conflicts with a delivery in the trial worktree returns it to its K
 # (signed by gsdv); a failed squash of an accepted change returns it too.
 # Worktrees, trial and landing preserve bytes under hostile Git config and attributes.
@@ -26,7 +26,7 @@
 # One N per intent: every round's documents are one intent's (`意图：e2e`), so its N n-i-e2e
 # submits, judges and continues; the old per-node ledgers of round seven and the main gsdv are
 # rehomed to it on load.
-# Round seven (a separate gsdv first; NMK_PROTOCOL_ONLY=round7 stops after it): the old step N's
+# Round seven (a separate gsdv; case intent-n-rehome, rounds 8 and 9 included): the old step N's
 # open change and question move to the intent's N, which reads them on opening; development is
 # only for a step and its delivery is accepted for its N; `--node` and `notify` are refused.
 # Round eight (inside the same separate gsdv): M reports a defect in another step to that
@@ -37,21 +37,25 @@
 # the K's agent holds; spec lint skips legacy verification lines and
 # rejects step headings and IDs next to `.`; a landing held by the user's untracked file goes on
 # with the N's `continue` and re-runs its `--cmd` cases on the moved trunk (purpose `land`).
-# Round yield (a separate gsdv first; NMK_PROTOCOL_ONLY=yield runs only it, O-47): held idle Ks
+# Round yield (a separate gsdv; case held-yield, O-47): held idle Ks
 # give their worktree to a K that needs a slot and get it back, rebuilt from their branch.
-# Round decisions (a separate gsdv first; NMK_PROTOCOL_ONLY=decisions runs only it, O-53 / O-54):
+# Round decisions (a separate gsdv; case decision-holds, O-53 / O-54):
 # Ks `depend` on a pending decision and go on with its answer once it is answered (or
 # withdrawn); each plan works from the spec commit recorded at its first dispatch. Orbit round 7:
 # the hold reads 「等 dX 答复」 and leads the overview rows (O-60), its N is told it answers dX
 # (O-61), the N and its K see the decision already open (O-57). Round 7 decisions: a released
 # answer joins the plan basis (show, edit notes, O-58); an amend takes effect at once and leaves
 # holds that wait for a decision alone.
-# Step-starts (NMK_PROTOCOL_ONLY=step-starts, round 7 only): the tree's Start scheduling and
+# Step-starts (a separate round-7 gsdv with three more steps; case step-starts): the tree's Start scheduling and
 # Schedule all unfinished ask the intent's N once ([开工]), skipping steps with open development
 # and shipped ones; `start-steps` is removed; a stopped N's terminal hint on a step row (O-52);
 # an N's submits take effect at once whoever opened the turn.
-# NMK_PROTOCOL_ONLY also accepts worktree and landing to stop after the corresponding cases,
-# blocks to run only the round of block items, and main to run only the main gsdv.
+# Cases: E2E_ONLY=<case>[,<case>…] runs only those, E2E_ONLY=list lists them. Each separate
+# round above is one case; the main gsdv (sections 1-16) is one sequence on one ledger, so its
+# cases are stop points that run every section before them: main-restart (1-4), main-landing
+# (1-9), main-guards (1-16). The old NMK_PROTOCOL_ONLY still works as an alias: decisions, yield,
+# round7, step-starts, blocks, main (the whole main gsdv), worktree (= main-restart), landing
+# (= main-landing).
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -66,9 +70,27 @@ require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 require 'digest'
 require 'securerandom'
 require 'time'
+
+# The main gsdv's cases in run order; each one stops the main gsdv after its sections.
+MAIN_STAGES = %w[main-restart main-landing main-guards].freeze
+
+E2eCases.declare({
+  'decision-holds' => 'Ks depend on a pending decision and resume with its answer or withdrawal; plans keep their dispatch spec commit (O-53/O-54/O-57/O-58/O-60/O-61)',
+  'held-yield' => 'worktree cap 3: a held idle K yields its tree (wip commit) to the fix K, gets it back rebuilt from its branch with the deferred tell (O-47)',
+  'intent-n-rehome' => 'old per-node ledger: step N work moves to the intent N; development only for steps; M reports a defect; gsdv picks the K; held landing re-runs --cmd (rounds 7-9)',
+  'step-starts' => 'Start scheduling / Schedule all unfinished ask the intent N once ([开工]); start-steps removed; stopped N terminal hint (O-52)',
+  'land-queue-blocks' => 'land queue FIFO with --cmd rerun on landing, bounce signed by gsdv, block items held in the N inbox, continue redoes once, no polling',
+  'main-restart' => 'main gsdv 1-4: restart summary, batch digest, show cap, dispatch/await, per-K worktree seeded with ignored build state',
+  'main-landing' => 'main gsdv 1-9 (runs 1-4 first): resume, auto-accept, smoke routing, trial/landing, conflict bounce, byte-exact git',
+  'main-guards' => 'main gsdv 1-16 (runs 1-9 first): dedupe and breaker, worktree cap, one change per K, pause/resume, disk guard, journal timestamps',
+}, legacy: 'NMK_PROTOCOL_ONLY', legacy_map: {
+  'decisions' => 'decision-holds', 'yield' => 'held-yield', 'round7' => 'intent-n-rehome', 'step-starts' => 'step-starts',
+  'blocks' => 'land-queue-blocks', 'main' => MAIN_STAGES, 'worktree' => 'main-restart', 'landing' => 'main-landing',
+})
 
 # Poll until the block returns a value. Example: wait for k1's first digest.
 def until_true(label, seconds = 30)
@@ -385,9 +407,11 @@ end
 # with one N per node. The old step N's open change and question move to the intent's N
 # n-i-e2e (journal `n_rehome`), which gets them on opening; development is only for a step and
 # its deliveries go to that N; `--node` and `notify` are gone. Runs in the tmux session "nmk",
-# which it removes again. Example: round7(tmp, binary).
-def round7(tmp, binary)
-  root = File.join(tmp, 'r7')
+# which it removes again. With step_starts: its own gsdv (folder rs) with three more steps checks
+# the tree's start actions instead (case step-starts).
+# Example: round7(tmp, binary) / round7(tmp, binary, step_starts: true).
+def round7(tmp, binary, step_starts: false)
+  root = File.join(tmp, step_starts ? 'rs' : 'r7')
   @workspace = File.join(root, 'workspace')
   @log = File.join(root, 'providers')
   @store = File.join(root, 'store', 'store.json')
@@ -412,7 +436,7 @@ def round7(tmp, binary)
   doc = desktop + '/t001.task-navigation.md'
   File.open(doc, 'a') { |file| file.write("\n### 需要验证如下\n#### Scroll once case {#d2f2}\n") }
   File.write(doc, File.read(doc).sub("### [ ]dddddd Nested heading", "### 需要验证如下\n#### Shortcut opens case {#k3f9}\n#### Shortcut speed case {#b7q0}\np95 ≤ 300ms.\nLegacy note: the runner is nmk-run.\n\n### [ ]dddddd Nested heading"))
-  if ENV['NMK_PROTOCOL_ONLY'] == 'step-starts'
+  if step_starts
     File.open(doc, 'a') { |f| f.write("\n## [ ]eeeeee Touch\n\n### 需要验证如下\n#### Touch case {#t1c1}\n\n## [ ]gggggg Swipe\n\n## [x]ffffff Shipped\n") }
   end
   git(@workspace, 'init', '-q', '-b', 'main')
@@ -462,7 +486,7 @@ def round7(tmp, binary)
   # Nothing is journaled until an agent starts; the folder is looked up on first use.
   @nmk_dir = nil
 
-  if ENV['NMK_PROTOCOL_ONLY'] == 'step-starts'
+  if step_starts
     touch = "#{task_n}-eeeeee"
     swipe = "#{task_n}-gggggg"
     shipped = "#{task_n}-ffffff"
@@ -1510,17 +1534,15 @@ binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary
 dir = Dir.mktmpdir('nmk-protocol', '/tmp')
 begin
   tmp = File.realpath(dir)
-  # NMK_PROTOCOL_ONLY=main skips the separate rounds (round 7, blocks) and runs the main gsdv.
-  unless ENV['NMK_PROTOCOL_ONLY'] == 'main'
-    round_decisions(tmp, binary) if [nil, 'decisions'].include?(ENV['NMK_PROTOCOL_ONLY'])
-    exit if ENV['NMK_PROTOCOL_ONLY'] == 'decisions'
-    round_yield(tmp, binary) if [nil, 'yield'].include?(ENV['NMK_PROTOCOL_ONLY'])
-    exit if ENV['NMK_PROTOCOL_ONLY'] == 'yield'
-    round7(tmp, binary) unless ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
-    exit if %w[round7 step-starts].include?(ENV['NMK_PROTOCOL_ONLY'])
-    round_blocks(tmp, binary)
-    exit if ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
-  end
+  # Each separate round is its own gsdv in its own folder.
+  round_decisions(tmp, binary) if E2eCases.run?('decision-holds')
+  round_yield(tmp, binary) if E2eCases.run?('held-yield')
+  round7(tmp, binary) if E2eCases.run?('intent-n-rehome')
+  round7(tmp, binary, step_starts: true) if E2eCases.run?('step-starts')
+  round_blocks(tmp, binary) if E2eCases.run?('land-queue-blocks')
+  # The main gsdv runs up to its last selected stage.
+  main_stop = MAIN_STAGES.reverse.find { |stage| E2eCases.run?(stage) }
+  exit unless main_stop
   @workspace = File.join(tmp, 'workspace')
   project = File.join(@workspace, 'gsdv-spec', 'ps', 'p001.desktop')
   @log = File.join(tmp, 'providers')
@@ -1805,8 +1827,8 @@ begin
   # The desktop queue is gone: `--needs` is an unknown flag now.
   rejected(m1, 'unexpected arguments', 'dispatch', c2, 'x', '--plan', '0', '--needs', 'desktop')
   puts 'PASS show limit, await wake, per-K worktree with project-owned build settings and seeded build state, result in the integration worktree only'
-  # NMK_PROTOCOL_ONLY=worktree stops after the worktree cases (restart and batch run first as setup).
-  exit if ENV['NMK_PROTOCOL_ONLY'] == 'worktree'
+  # main-restart stops after the worktree cases (restart and batch run first as setup).
+  exit if main_stop == 'main-restart'
 
   # 5. k1 resumes its open c1 from trunk with the previously accepted c0 already there.
   # Its --cmd passing and one K: gsdv accepts the delivery itself, without M and without a verdict.
@@ -1925,7 +1947,8 @@ begin
   abort 'k1 was moved by the refresh' unless identity('k1')['cwd'] == k1_tree
   puts 'PASS a new plan of the same change refreshes the K tree from the shared checkout and keeps its work'
   puts 'PASS worktrees, integration and landing keep bytes under a global core.autocrlf=true and .gitattributes'
-  exit if ENV['NMK_PROTOCOL_ONLY'] == 'landing'
+  # main-landing stops after the landing cases.
+  exit if main_stop == 'main-landing'
 
   # 10. Dedupe and breaker: one delivery, then the 3rd repeat stops the sending K. A K that work
   # waits on is restarted once (journal `breaker` restart true, a new process); a second trip
