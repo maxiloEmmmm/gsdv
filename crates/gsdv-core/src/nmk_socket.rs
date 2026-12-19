@@ -361,24 +361,19 @@ pub enum Command {
         #[serde(default)]
         change_id: Option<String>,
     },
-    /// K: save a checkpoint silently.
-    Progress {
-        /// Assignment's change.
-        change_id: String,
-        /// Evidence or status.
-        text: String,
-        /// Current plan.
-        plan: u64,
-    },
     /// K: declare that its current work needs a change from another step, or an answer to a
     /// pending decision (O-53).
     Depend {
-        /// Prerequisite change or decision, e.g. "c7", "d24"; the ledger tells which.
-        fix: String,
-        /// Current assignment.
-        change_id: String,
-        /// Current assignment plan.
-        plan: u64,
+        /// Changes or decisions it waits for, e.g. ["c7", "d24"]; the ledger tells which. Empty:
+        /// the open changes of its step's unfinished prerequisites (`前置`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fixes: Vec<String>,
+        /// `--change`: the assignment; None for the one gsdv handed the K.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change_id: Option<String>,
+        /// `--plan`: the assignment's plan; None for its current one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<u64>,
     },
     /// N: a pending decision addressed to it can only be answered after other changes or
     /// decisions (e.g. it asked the user, or forwarded a request): it leaves the N's inbox
@@ -391,12 +386,14 @@ pub enum Command {
     },
     /// K: deliver the committed assignment, every case of its step with how it was verified.
     Result {
-        /// Assignment's change.
-        change_id: String,
+        /// Assignment's change; None for the one gsdv handed the K.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change_id: Option<String>,
         /// What was done and how to use it.
         text: String,
-        /// Current plan.
-        plan: u64,
+        /// `--plan`; None for the assignment's current plan.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<u64>,
         /// `--case ID` with `--cmd`, `--on … --evidence …` or `--note`, e.g.
         /// [("55b0", Cmd("cargo test")), ("fe85", On{lab1, [/tmp/fe85.png]})]; gsdv resolves
         /// the names against the step.
@@ -427,12 +424,14 @@ pub enum Command {
     },
     /// K: ask M an execution question.
     Ask {
-        /// Assignment's change.
-        change_id: String,
+        /// Assignment's change; None for the one gsdv handed the K.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change_id: Option<String>,
         /// Question with options and recommendation.
         question: String,
-        /// Current plan.
-        plan: u64,
+        /// `--plan`; None for the assignment's current plan.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<u64>,
     },
     /// N: ask the user one question the documents and the intent cannot decide (a product
     /// behavior or an architecture-level choice); it is the only thing in the user's list.
@@ -564,12 +563,12 @@ M (manager):
                                                a round gsdv sent you to read its diff (only tests
                                                changed, or a --note case)
   gsdv nmk tell K TEXT [--change CHANGE]
-K (worker):
-  gsdv nmk progress CHANGE TEXT --plan PLAN
-  gsdv nmk depend FIX --change CHANGE --plan PLAN
-                                               FIX: a change (released when it lands) or a pending
-                                               decision dX (released with its answer, or on withdrawal)
-  gsdv nmk result CHANGE TEXT --plan PLAN (--case ID (--cmd CMD | --on MACHINE --evidence FILE... | --note TEXT))...
+K (worker; every command acts on the assignment gsdv handed you):
+  gsdv nmk depend [ID...]                      wait for changes (released when they land) or pending
+                                               decisions dX (released with the answer, or on
+                                               withdrawal); no ID: the open changes of your step's
+                                               unfinished prerequisites
+  gsdv nmk result TEXT (--case ID (--cmd CMD | --on MACHINE --evidence FILE... | --note TEXT))...
                                                every case of the step, each passed, with how:
                                                --cmd: gsdv runs CMD in a checkout of trunk + your branch
                                                (exit 0 passes; only `env set` variables are added);
@@ -585,7 +584,7 @@ K (worker):
                                                --probe is read-only and prints the commit the machine
                                                runs (`-dirty` suffix for a dirty build).
                                                KEY=VALUE: variables --cmd cases get
-  gsdv nmk ask CHANGE QUESTION --plan PLAN
+  gsdv nmk ask QUESTION
   gsdv nmk tell K TEXT [--change CHANGE]
 K or M:
   gsdv nmk halt REASON
@@ -765,11 +764,35 @@ fn repeated<'a>(args: &[&'a str], name: &str) -> (Vec<&'a str>, Vec<&'a str>) {
 
 /// Read a required `--plan`, e.g. {"--plan": "2"} -> 2.
 fn plan(flags: &std::collections::BTreeMap<&str, &str>) -> Result<u64> {
+    optional_plan(flags)?.context("--plan PLAN is required; copy it from the message")
+}
+
+/// Read an optional `--plan` of a K command, e.g. {"--plan": "2"} -> Some(2); {} -> None.
+fn optional_plan(flags: &std::collections::BTreeMap<&str, &str>) -> Result<Option<u64>> {
     flags
         .get("--plan")
-        .context("--plan PLAN is required; copy it from the message")?
-        .parse()
-        .context("expected an unsigned plan")
+        .map(|plan| plan.parse().context("expected an unsigned plan"))
+        .transpose()
+}
+
+/// Split a K command's words into its leading positional words and the `--flag` words after
+/// them, e.g. ["c4", "done", "--case", "a"] -> (["c4", "done"], ["--case", "a"]).
+fn positionals<'a, 'b>(args: &'b [&'a str]) -> (&'b [&'a str], &'b [&'a str]) {
+    let at = args
+        .iter()
+        .position(|word| word.starts_with("--"))
+        .unwrap_or(args.len());
+    args.split_at(at)
+}
+
+/// `[CHANGE] TEXT` of `result` / `ask`: the change is optional (gsdv knows the K's assignment).
+/// Example: ["done"] -> (None, "done"); ["c4", "done"] -> (Some("c4"), "done").
+fn change_and_text(command: &str, words: &[&str]) -> Result<(Option<String>, String)> {
+    match words {
+        [text] => Ok((None, (*text).to_owned())),
+        [change, text] => Ok((Some((*change).to_owned()), (*text).to_owned())),
+        _ => bail!("expected `{command} TEXT` (TEXT is one quoted argument), got {words:?}"),
+    }
 }
 
 /// Largest `--detail-file` of `ask-user`: it is saved in the ledger with the question.
@@ -1084,11 +1107,7 @@ fn parse(args: &[&str]) -> Result<Command> {
             text: text(body),
             change_id: flags(rest, &["--change"])?.get("--change").map(|v| text(v)),
         },
-        ["progress", change, body, rest @ ..] => Command::Progress {
-            change_id: text(change),
-            text: text(body),
-            plan: plan(&flags(rest, &["--plan"])?)?,
-        },
+        ["progress", ..] => bail!("progress is not needed: gsdv sees your commits and turns"),
         ["depend", rest @ ..] if rest.contains(&"--decision") => {
             let at = rest
                 .iter()
@@ -1116,29 +1135,28 @@ fn parse(args: &[&str]) -> Result<Command> {
                 waits,
             }
         }
-        ["depend", fix, rest @ ..] => {
+        ["depend", rest @ ..] => {
+            let (fixes, rest) = positionals(rest);
             let options = flags(rest, &["--change", "--plan"])?;
             Command::Depend {
-                fix: text(fix),
-                change_id: text(
-                    options
-                        .get("--change")
-                        .context("--change CHANGE is required")?,
-                ),
-                plan: plan(&options)?,
+                fixes: fixes.iter().map(|fix| text(fix)).collect(),
+                change_id: options.get("--change").map(|change| text(change)),
+                plan: optional_plan(&options)?,
             }
         }
         ["run", ..] => bail!(
             "`run` was removed: deliver with `result`, each case with --cmd (gsdv runs it), --on (evidence from a test machine) or --note"
         ),
-        ["result", change, body, rest @ ..] => {
+        ["result", rest @ ..] => {
+            let (words, rest) = positionals(rest);
+            let (change_id, body) = change_and_text("result", words)?;
             let (cases, rest) = case_claims(rest)?;
             let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
             let flags = flags(&rest, &["--plan"])?;
             Command::Result {
-                change_id: text(change),
-                text: text(body),
-                plan: plan(&flags)?,
+                change_id,
+                text: body,
+                plan: optional_plan(&flags)?,
                 cases,
             }
         }
@@ -1183,11 +1201,15 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["env", machine] => Command::EnvShow {
             machine: Some(text(machine)),
         },
-        ["ask", change, question, rest @ ..] => Command::Ask {
-            change_id: text(change),
-            question: text(question),
-            plan: plan(&flags(rest, &["--plan"])?)?,
-        },
+        ["ask", rest @ ..] => {
+            let (words, rest) = positionals(rest);
+            let (change_id, question) = change_and_text("ask", words)?;
+            Command::Ask {
+                change_id,
+                question,
+                plan: optional_plan(&flags(rest, &["--plan"])?)?,
+            }
+        }
         ["ask-user", question, rest @ ..] => {
             let (options, rest) = repeated(rest, "--option");
             let flags = flags(&rest, &["--recommend", "--detail-file"])?;

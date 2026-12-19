@@ -152,7 +152,7 @@ pub(in crate::workspace::nmk) fn decision_wait_targets(
 ) -> Result<Vec<WaitTarget>, String> {
     if NmkRole::of(actor) != Some(NmkRole::N) {
         return Err(format!(
-            "depend --decision is for the N a decision is addressed to; a K uses `depend FIX --change CHANGE --plan PLAN`. {DECISION_HOW}"
+            "depend --decision is for the N a decision is addressed to; a K uses `depend [ID...]`. {DECISION_HOW}"
         ));
     }
     let decision = state

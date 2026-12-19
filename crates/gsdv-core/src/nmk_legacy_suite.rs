@@ -83,7 +83,7 @@ pub fn take(state: &mut NmkState) -> Vec<(String, LegacySuiteRun, NextStep)> {
 /// …重新 result…".
 pub fn worker_note(change: &str, plan: u64) -> String {
     format!(
-        "验收方式已更新：你交的 {change} plan {plan} 停在旧的 Suite 门禁里，这套门禁已经移除，结果没有记录。按新规则重新 result：每条 case 用 --case ID 加 --cmd \"命令\"、--on 机器 --evidence 文件 或 --note \"说明\" 之一，例如 `gsdv nmk result {change} 说明 --plan {plan} --case ID --cmd \"…\"`。"
+        "验收方式已更新：你交的 {change} plan {plan} 停在旧的 Suite 门禁里，这套门禁已经移除，结果没有记录。按新规则重新 result：每条 case 用 --case ID 加 --cmd \"命令\"、--on 机器 --evidence 文件 或 --note \"说明\" 之一，例如 `gsdv nmk result 说明 --case ID --cmd \"…\"`。"
     )
 }
 

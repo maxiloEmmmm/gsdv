@@ -216,7 +216,7 @@ impl WorkspaceRuntime {
                 answer.decision, answer.from, answer.answer
             ));
         }
-        line.push_str(" Work from this snapshot, the amendments sent up to this plan and these decision answers, not from the latest spec checkout: edits N makes later reach you with your next assignment, standing facts as `[约定更新]` lines at once, and an amend (a new plan) only when an edit voids a case.");
+        line.push_str(" Work from this snapshot, its amendments and these decision answers, not the latest spec checkout.");
         line
     }
 

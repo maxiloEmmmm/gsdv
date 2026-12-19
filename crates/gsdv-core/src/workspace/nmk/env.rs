@@ -47,28 +47,11 @@ impl WorkspaceRuntime {
             .iter()
             .map(|wait| graph.nodes[wait.from].id.as_str())
             .collect();
-        // Whether a requirement node is a part or below one, walking up its parents.
-        let within = |id: &str| {
-            let mut at = self.nmk_requirement(index, id);
-            for _ in 0..16 {
-                let Some(current) = at else {
-                    return false;
-                };
-                if parts.contains(current.spec_id.as_str()) {
-                    return true;
-                }
-                at = current
-                    .parent
-                    .as_deref()
-                    .and_then(|parent| self.nmk_requirement(index, parent));
-            }
-            false
-        };
         let mut landed: Vec<(u64, crate::nmk_patch::Range)> = state
             .changes
             .values()
             .filter(|other| self.nmk_change_repo(index, other) == Some(node.repo.as_path()))
-            .filter(|other| within(other.target()))
+            .filter(|other| self.nmk_within_parts(index, other.target(), &parts))
             .filter_map(|other| Some((other.landed_at?, other.landed_range.clone()?)))
             .collect();
         landed.sort_by_key(|(at, _)| std::cmp::Reverse(*at));

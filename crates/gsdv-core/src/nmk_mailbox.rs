@@ -278,6 +278,15 @@ impl Mailbox {
             .collect()
     }
 
+    /// Whether the assignment message of `change` is still waiting (not handed to the agent),
+    /// e.g. "assignment c4 plan 1 …" queued while k2 is mid-turn -> true.
+    pub fn holds_assignment(&self, change: &str) -> bool {
+        self.pending.iter().any(|entry| {
+            entry.scope.as_ref().is_some_and(|(id, _)| id == change)
+                && entry.text.starts_with(crate::nmk_digest::ASSIGNMENT_HEADER)
+        })
+    }
+
     /// Whether an entry with this hash is already waiting, e.g. a queued delivery -> true.
     pub fn contains(&self, hash: u64) -> bool {
         self.pending.iter().any(|entry| entry.hash == hash)

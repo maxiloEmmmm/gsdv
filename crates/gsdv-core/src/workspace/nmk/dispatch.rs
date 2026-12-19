@@ -4,6 +4,7 @@
 //! native agents happens later, one digest per idle agent (see mailbox).
 
 mod agent_settings;
+mod depend;
 mod handoff;
 mod notify;
 mod report;
@@ -12,6 +13,7 @@ mod show;
 mod steps;
 mod target;
 pub(super) mod wait;
+mod worker_target;
 
 use super::result::Handled;
 use super::spec::SpecActor;
@@ -464,79 +466,11 @@ impl WorkspaceRuntime {
                 text,
                 change_id,
             } => self.nmk_tell(index, actor, &to, &text, change_id.as_deref()),
-            Command::Progress {
-                change_id,
-                text,
-                plan,
-            } => {
-                let changed = self.slots[index]
-                    .data
-                    .nmk
-                    .report_progress(actor, &change_id, &text, plan)?;
-                if changed {
-                    self.mark_workspace_store_dirty();
-                }
-                Ok(json!({"change_id":change_id,"updated":changed}))
-            }
             Command::Depend {
-                fix,
+                fixes,
                 change_id,
                 plan,
-            } => {
-                let state = &mut self.slots[index].data.nmk;
-                let change = state.changes.get(&change_id).ok_or("Unknown change")?;
-                change.check_worker_plan(&change_id, actor, Some(plan))?;
-                if state.active_assignment(actor) != Some(change_id.as_str()) {
-                    return Err("depend requires your active assignment".into());
-                }
-                let manager = change.manager.clone();
-                // A change to land, or a decision still open (O-53); a settled one has nothing
-                // left to wait for.
-                let target = state
-                    .wait_target(&fix)
-                    .ok_or_else(|| state.wait_refusal(&fix))?;
-                // The one cycle check of the wait graph (a change waits for its holds' targets).
-                wait::cycle_refusal(
-                    state,
-                    &WaitTarget::Change(change_id.clone()),
-                    std::slice::from_ref(&target),
-                    "End this turn and ask M (`gsdv nmk ask`) how to break it.",
-                )?;
-                let action = crate::nmk_block::BlockedAction::Work {
-                    agent: actor.to_owned(),
-                };
-                state.check_block_work(&manager, &change_id, Some(actor), &fix)?;
-                // A hold on its targets (no reason text: 「等 d28 答复」 leads its label, O-60); a
-                // second `depend` on the same held work adds to them. gsdv continues it once the
-                // last fix landed (O-25) or decision was settled (O-53).
-                self.nmk_hold_waiting(
-                    index,
-                    &change_id,
-                    action.clone(),
-                    "",
-                    super::block::HoldWait::Add(target),
-                );
-                let (reason, waits) = self.slots[index]
-                    .data
-                    .nmk
-                    .changes
-                    .get(&change_id)
-                    .and_then(|change| change.blocks.held(&action))
-                    .map(|block| {
-                        (
-                            block.reason_line(&self.slots[index].data.nmk),
-                            block.waits_for.clone(),
-                        )
-                    })
-                    .unwrap_or_default();
-                let next = format!(
-                    "End this turn; gsdv continues your work once {}.",
-                    wait_event(&waits)
-                );
-                Ok(
-                    json!({"change_id": change_id, "held": actor, "reason": reason, "waits_for": waits, "next": next}),
-                )
-            }
+            } => self.nmk_depend(index, actor, fixes, change_id, plan),
             Command::EnvShow { machine } => self.nmk_env_show(index, machine.as_deref()),
             Command::EnvSet {
                 machine,
@@ -550,6 +484,7 @@ impl WorkspaceRuntime {
                 plan,
                 cases,
             } => {
+                let (change_id, plan) = self.nmk_worker_target(index, actor, change_id, plan)?;
                 return Ok(
                     match self.nmk_result(index, actor, &change_id, &text, plan, cases)? {
                         Some(begin) => Handled::Check(req.workspace.clone(), begin),
@@ -563,7 +498,10 @@ impl WorkspaceRuntime {
                 change_id,
                 question,
                 plan,
-            } => self.nmk_ask_manager(index, actor, &change_id, &question, plan),
+            } => {
+                let (change_id, plan) = self.nmk_worker_target(index, actor, change_id, plan)?;
+                self.nmk_ask_manager(index, actor, &change_id, &question, plan)
+            }
             Command::AskUser {
                 question,
                 options,
@@ -835,10 +773,7 @@ impl WorkspaceRuntime {
         let seq = (!open_before).then(|| state.next_dispatch_seq());
         let change = state.changes.get_mut(change_id).unwrap();
         let round = change.plan_round();
-        let previous_round = change.dispatch_rounds.insert(worker.to_owned(), round);
-        if previous_round != Some(round) {
-            change.progress.remove(worker);
-        }
+        change.dispatch_rounds.insert(worker.to_owned(), round);
         if let Some(seq) = seq {
             change.dispatch_seq.insert(worker.to_owned(), seq);
         }
@@ -1139,7 +1074,7 @@ impl WorkspaceRuntime {
             .changes
             .get(change_id)
             .ok_or("Unknown change")?
-            .check_worker_plan(change_id, actor, Some(plan))?;
+            .check_worker_plan(change_id, actor, plan)?;
         let (id, created) = state.ask_manager(actor, change_id, question)?;
         let saved = &state.manager_questions[&id];
         let manager = saved.manager.clone();

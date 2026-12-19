@@ -399,7 +399,7 @@ impl WorkspaceRuntime {
                 }
                 Ok(())
             })
-            .and_then(|()| state.result(&run.worker, change_id, &run.text, Some(run.plan)))
+            .and_then(|()| state.result(&run.worker, change_id, &run.text, run.plan))
             .inspect_err(|error| {
                 log::info!(
                     "NMK dropped the verified result of {change_id}/{}: {error}",
