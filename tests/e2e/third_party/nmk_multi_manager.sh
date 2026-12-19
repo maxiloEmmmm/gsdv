@@ -30,6 +30,8 @@
 # r10 dark-mode 的 N 取消 c5 c6：m2 没有未完成变更、空闲过 park_after 后停下（stop reason "no open change"，会话保留）；
 #     丙再提交 c9：m2 续上同一个会话并收到 submit c9。
 # r11 暂停工作区（M1 记为暂停的 M），切到 M2 的 tab：那里也有 [Confirm recovery]，点它恢复。
+# 用例（E2E_ONLY=<用例>[,…] 只跑这些，E2E_ONLY=list 列出）：fresh-intents（r0，自己的现场）、
+# intent-routing（r1–r11，后面的行依赖前面建好的台账，是一条序列）。
 # NMK_MULTI_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_multi_manager.sh [gsdv 二进制]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -47,6 +49,12 @@ require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_attend.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/xxh3.rb')
+require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+
+E2eCases.declare({
+  'fresh-intents' => 'r0: fresh workspace, the first intent takes the idle m1, the second creates m2 (tab M1 · dark-mode)',
+  'intent-routing' => 'r1-r11: old ledger seeded per intent, new M per intent, cross-M refusals, own K, no-intent changes held for the workspace N, restart, intent written in the doc routes to m3, idle M parks and resumes, recovery on the M2 tab',
+})
 
 # 每一行的期望。键是该行观察到的事实。示例：EXPECT[:r2][:manager] -> 'm2'。
 EXPECT = {
@@ -385,237 +393,241 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @socket = "gsdv-nmk-multi-#{Process.pid}"
 @pane = 'nmk:0.0'
 begin
-  # r0. 全新工作区：第一条意图交给空着的 m1，第二条才新建 m2。
-  site(File.join(@tmp, 'f'), binary, fixture)
-  launch
-  start_n('丙', 'dark01')
-  first = submit_in_turn('dark01', '丙', '暗色开关').fetch('change_id')
-  until_true("#{first} not saved") { registry.dig('changes', first, 'manager') }
-  tab0 = m_tab?('M1', 'dark-mode')
-  start_n('甲', 'expo01')
-  second = submit_in_turn('expo01', '甲', '导出 CSV').fetch('change_id')
-  until_true("#{second} not saved") { registry.dig('changes', second, 'manager') }
-  judge(:r0, {first: registry.dig('changes', first, 'manager'), label: registry.dig('managers', 'm1'), tab: tab0,
-              intents: registry['intents'], second: registry.dig('changes', second, 'manager'),
-              created: journal.select { |row| row['ev'] == 'manager_created' }.map { |row| row['manager'] }},
-        ["managers: #{registry['managers'].to_json}", "routes: #{journal.select { |row| row['ev'] == 'route' }.to_json}",
-         "screen tab row: #{screen.lines.find { |line| line.include?('M1 ·') }.to_s.strip[0, 160]}"])
-  quit
-
-  root = site(File.join(@tmp, 'r'), binary, fixture)
-  launch
-
-  # r1. 旧账本（按 step 分 N 的时代）：c1–c3 由甲的 step N 提交、归 m1、没有 intents；重启后逐个种入，乙的新提交归 m1。
-  start_n('甲', 'expo01')
-  n1 = "n-#{Xxh3.hex('shop-web')}-r001-p001-t001-expo01"
-  quit
-  store = JSON.parse(File.read(@store))
-  nmk = store['workspaces'][0]['nmk']
-  nmk.delete('intents')
-  nmk['changes'] = (1..3).to_h do |i|
-    ["c#{i}", {source_n: n1, manager: 'm1', kind: 'development', text: "旧的导出 #{i}", workers: [], results: {}}]
+  if E2eCases.run?('fresh-intents')
+    # r0. 全新工作区：第一条意图交给空着的 m1，第二条才新建 m2。
+    site(File.join(@tmp, 'f'), binary, fixture)
+    launch
+    start_n('丙', 'dark01')
+    first = submit_in_turn('dark01', '丙', '暗色开关').fetch('change_id')
+    until_true("#{first} not saved") { registry.dig('changes', first, 'manager') }
+    tab0 = m_tab?('M1', 'dark-mode')
+    start_n('甲', 'expo01')
+    second = submit_in_turn('expo01', '甲', '导出 CSV').fetch('change_id')
+    until_true("#{second} not saved") { registry.dig('changes', second, 'manager') }
+    judge(:r0, {first: registry.dig('changes', first, 'manager'), label: registry.dig('managers', 'm1'), tab: tab0,
+                intents: registry['intents'], second: registry.dig('changes', second, 'manager'),
+                created: journal.select { |row| row['ev'] == 'manager_created' }.map { |row| row['manager'] }},
+          ["managers: #{registry['managers'].to_json}", "routes: #{journal.select { |row| row['ev'] == 'route' }.to_json}",
+           "screen tab row: #{screen.lines.find { |line| line.include?('M1 ·') }.to_s.strip[0, 160]}"])
+    quit
   end
-  File.write(@store, store.to_json)
-  launch
-  until_true('intents not seeded') { registry['intents'] == {'export-csv' => 'm1'} }
-  seeded = journal.select { |row| row['ev'] == 'intent_seeded' }
-  rows = journal.size
-  n2 = start_n('乙', 'expo02')
-  c4 = submit_in_turn('expo02', '乙', '导出加列').fetch('change_id')
-  route4 = until_true('route c4') { journal.drop(rows).find { |row| row['ev'] == 'route' && row['change'] == c4 } }
-  until_true("#{c4} not saved") { registry.dig('changes', c4, 'intent') }
-  judge(:r1, {intents: registry['intents'], seeded: seeded.map { |row| row['change'] }.sort,
-              c4_manager: registry.dig('changes', c4, 'manager'), c4_intent: registry.dig('changes', c4, 'intent'),
-              route_by: route4['by'], created_rows: journal.drop(rows).count { |row| row['ev'] == 'manager_created' }},
-        ["intent_seeded rows: #{seeded.to_json}", "route #{c4}: #{route4.to_json}",
-         "c1 ledger: #{registry.dig('changes', 'c1').slice('manager', 'intent').to_json}"])
 
-  # r2. 丙提交 dark-mode 的 c5：新建 m2。
-  n3 = start_n('丙', 'dark01')
-  rows = journal.size
-  reply5 = submit_in_turn('dark01', '丙', '暗色开关')
-  c5 = reply5.fetch('change_id')
-  m2 = identity('m2')
-  submit5 = received('m2', "submit #{c5} development plan 0")
-  until_true("#{c5} not saved") { registry.dig('managers', 'm2') && registry.dig('changes', c5, 'manager') }
-  route5 = journal.drop(rows).find { |row| row['ev'] == 'route' && row['change'] == c5 }
-  created5 = journal.drop(rows).find { |row| row['ev'] == 'manager_created' }
-  tab = m_tab?('M2', 'dark-mode')
-  judge(:r2, {manager: registry.dig('changes', c5, 'manager'), label: registry.dig('managers', 'm2'),
-              intents: registry['intents'],
-              route_row: route5.to_h.values_at('intent', 'manager', 'by') == %w[dark-mode m2 submit],
-              created_row: created5.to_h.values_at('manager', 'intent', 'change') == ['m2', 'dark-mode', c5],
-              tab: tab, submit_to_m2: submit5.include?('intent=dark-mode')},
-        ["reply: #{reply5.to_json[0, 200]}", "route: #{route5.to_json}", "manager_created: #{created5.to_json}",
-         "m2 digest: #{submit5.lines.first(2).map(&:strip).join(' ⏎ ')}",
-         "screen tab row: #{screen.lines.find { |line| line.include?('M2 ·') }.to_s.strip[0, 160]}"])
+  if E2eCases.run?('intent-routing')
+    root = site(File.join(@tmp, 'r'), binary, fixture)
+    launch
 
-  # m1 的 K（c3）与 m2 的 K（c5）；k2 问 m2 一个问题。
-  m1 = identity('m1')
-  k1 = cli(m1, 'dispatch', 'c3', '实现 c3', '--plan', '0').fetch('worker_id')
-  received(k1, 'assignment c3 plan 0')
-  k2 = cli(m2, 'dispatch', c5, '实现暗色开关', '--plan', '0').fetch('worker_id')
-  received(k2, "assignment #{c5} plan 0")
-  q1 = cli(identity(k2), 'ask', c5, '开关放在哪一栏？', '--plan', '0').fetch('question_id')
-
-  # r3. m1 对 m2 的 c5 的命令一律被拒。
-  belongs = "#{c5} belongs to m2"
-  out = {dispatch: refused(m1, 'dispatch', c5, '我来做', '--plan', '0'),
-         answer: refused(m1, 'answer', q1, '左栏'),
-         block: refused(m1, 'block', c5, '等等', '--user'),
-         tell: refused(m1, 'tell', k1, '顺便看看', '--change', c5),
-         show: refused(m1, 'show', c5)}
-  judge(:r3, out.transform_values { |text| text.include?(belongs) },
-        out.map { |cmd, text| "m1 #{cmd}: #{text.strip.lines.first}" })
-
-  # r4. m2 不能用 m1 的 K。
-  out = {tell: refused(m2, 'tell', k1, '帮个忙')}
-  judge(:r4, out.transform_values { |text| text.include?("#{k1} belongs to m1") },
-        out.map { |cmd, text| "m2 #{cmd} #{k1}: #{text.strip.lines.first}" })
-
-  # r5. k1 在 c3 的树里改 src/settings/theme.rs；丁提交 c6，m2 派工时 gsdv 只用 m2 的 K。
-  tree1 = until_true('c3 tree') { t = registry.dig('worktrees', k1).to_h; t['path'] if t['change'] == 'c3' }
-  File.write(File.join(tree1, 'src', 'settings', 'theme.rs'), "pub const THEME: &str = \"dark\";\n")
-  git(tree1, 'commit', '-q', '-am', 'c3 theme')
-  n4 = start_n('丁', 'dark02')
-  c6 = submit_in_turn('dark02', '丁', '配色跟随系统').fetch('change_id')
-  submit6 = received('m2', "submit #{c6} development plan 0")
-  reply6 = cli(m2, 'dispatch', c6, '配色跟随系统', '--plan', '0')
-  k6 = reply6['worker_id']
-  own = !k6.nil? && k6 != k1 && until_true("#{k6} not in the ledger") { registry.dig('workers', k6) } &&
-        registry.dig('workers', k6, 'manager') == 'm2'
-  judge(:r5, {own_k: !!own},
-        ["m2 dispatch c6: #{reply6.to_json[0, 200]}", "workers: #{registry['workers'].transform_values { |k| k['manager'] }}"])
-
-  # r6. 戊、己（没有意图）提交：挂起，app 的 N 的信箱里一条，用户的列表里没有。
-  n5 = start_n('戊', 'misc01')
-  reply7 = submit_in_turn('misc01', '戊', '修一个小问题')
-  c7 = reply7.fetch('change_id')
-  n6 = start_n('己', 'misc02')
-  reply8 = submit_in_turn('misc02', '己', '再修一个')
-  c8 = reply8.fetch('change_id')
-  until_true('holds not saved') { [c7, c8].all? { |c| registry.dig('changes', c, 'blocks').to_a.any? { |b| b.dig('action', 'route') } } }
-  # The anchor has no intent: its N is the workspace N.
-  np = identity('n-ws', 40).fetch('GSDV_AGENT_ID')
-  line6 = "shop-web#p001 没有意图：#{c7}、#{c8} 在等"
-  inbox6 = until_true('the intent item is not in the anchor N inbox') do
-    items = cli(identity(np), 'show').fetch('inbox')
-    items if items.any? { |item| item['description'] == line6 }
-  end
-  anchors = [c7, c8].map { |c| registry.dig('changes', c, 'blocks').to_a.map { |b| b.dig('action', 'route', 'anchor') }.first }
-  judge(:r6, {managers: [c7, c8].map { |c| registry.dig('changes', c, 'manager') }, anchors: anchors,
-              reply_anchor: reply8.dig('held', 'anchor'), inbox_item: !inbox6.nil?,
-              in_user_list: screen.include?('没有意图'), sources_listed: in_reply_list?('戊') || in_reply_list?('己'),
-              anchor_n: np},
-        ["reply #{c8}: #{reply8.to_json[0, 400]}", "anchor inbox: #{inbox6.to_json[0, 300]}",
-         "#{c7} blocks: #{registry.dig('changes', c7, 'blocks').to_json}", "anchor N #{np}"])
-
-  # r6i. 用户打开过的 N 空闲过 park_after 也不停；没有意图的 app 收到的 report 进工作区 N。
-  sleep 8
-  opened = [n2, n3, n5].uniq
-  seen_np = digests(np).size
-  report = cli(m1, 'report', c4, 'shop-web#p001', '导出列名和 app 的术语表不一致').fetch('decision_id')
-  got = received(np, "report #{report} from m1", 30, from: seen_np)
-  judge(:r6i, {opened_alive: opened.all? { |n| alive?(n) },
-               opened_stops: journal.count { |row| row['ev'] == 'stop' && opened.include?(row['agent']) },
-               report: !got.nil?},
-        ["opened: #{opened}", "digest: #{got.to_s.lines.first(3).map(&:strip).join(' ⏎ ')}"])
-
-  # r7. 戊 N amend c7：立即生效，没有 M 收到，c7 仍挂起。
-  rows = journal.size
-  amended = cli(identity(n5), 'amend', c7, '--invalidates', '戊 case', '补充：顺手把日志级别调低')
-  until_true("#{c7} not amended") { registry.dig('changes', c7, 'amendments').to_a.size == 1 }
-  sleep 1
-  judge(:r7, {immediate: !amended.key?('pending'), amended_plan: registry.dig('changes', c7, 'amendments').to_a.size,
-              mail_to_m: journal.drop(rows).count { |row| row['ev'] == 'mail' && row['agent'].to_s.match?(/\A(m\d+)?\z/) && row['head'].to_s.include?(c7) },
-              still_held: registry.dig('changes', c7, 'manager') == '' && registry.dig('changes', c7, 'blocks').to_a.any? { |b| b.dig('action', 'route') },
-              continue_rows: journal.drop(rows).count { |row| %w[continue auto_continue].include?(row['ev']) }},
-        ["amend reply: #{amended.to_json[0, 200]}"])
-
-  # r8. 重启：路由、意图、挂起都还在，用户的列表里仍没有它。
-  restart
-  sleep 3
-  judge(:r8, {intents: registry['intents'], managers: registry['managers'].keys.sort,
-              held: registry['changes'].select { |_, c| c['blocks'].to_a.any? { |b| b.dig('action', 'route') } }.keys,
-              in_user_list: screen.include?('没有意图')},
-        ["managers: #{registry['managers'].to_json}"])
-
-  # r9. 工作区 N 自己起意图名并写进文档（立即提交）：c7 c8 交给 m3。重启后它读过那一条、不再被自动启动准备时，
-  # 用户从菜单启动它。
-  started = Timeout.timeout(15) { sleep 0.1 until File.size?(prefix('n-ws') + '.json'); true } rescue false
-  row_menu('戊', 'Start agent') unless started
-  np = identity('n-ws', 40).fetch('GSDV_AGENT_ID')
-  old_file = File.join(root, 'edit-old.md')
-  new_file = File.join(root, 'edit-new.md')
-  File.write(old_file, '项目说明。')
-  File.write(new_file, "意图：misc-fix\n项目说明。")
-  File.delete(prefix(np) + '.ran') rescue nil
-  rows = journal.size
-  publish_trigger(prefix(np) + '.run', ['spec', 'edit', 'shop-web#p001', '--old-file', old_file, '--new-file', new_file,
-                                        '--why', '没有意图的小修归到 misc-fix'].to_json)
-  ran = until_true('spec edit did not run') { JSON.parse(File.read(prefix(np) + '.ran')) if File.size?(prefix(np) + '.ran') }
-  committed = (JSON.parse(ran['out']) rescue {})
-  until_true("#{c7} not routed") { registry.dig('changes', c7, 'manager') == 'm3' && registry.dig('changes', c8, 'manager') == 'm3' }
-  submit7 = received('m3', "submit #{c7} development plan 1")
-  told = until_true('the misc-fix N was not told', 30) do
-    [c7, c8].all? do |c|
-      journal.drop(rows).any? { |row| row['ev'] == 'mail' && row['agent'] == 'n-i-misc-fix' && row['head'].to_s.include?("#{c} 已按意图 misc-fix 交给 m3") }
+    # r1. 旧账本（按 step 分 N 的时代）：c1–c3 由甲的 step N 提交、归 m1、没有 intents；重启后逐个种入，乙的新提交归 m1。
+    start_n('甲', 'expo01')
+    n1 = "n-#{Xxh3.hex('shop-web')}-r001-p001-t001-expo01"
+    quit
+    store = JSON.parse(File.read(@store))
+    nmk = store['workspaces'][0]['nmk']
+    nmk.delete('intents')
+    nmk['changes'] = (1..3).to_h do |i|
+      ["c#{i}", {source_n: n1, manager: 'm1', kind: 'development', text: "旧的导出 #{i}", workers: [], results: {}}]
     end
-  end
-  routes = journal.drop(rows).select { |row| row['ev'] == 'route' && row['by'] == 'load' }
-  feed = registry['doc_changes'].to_a.last.to_h
-  judge(:r9, {committed: ran['status'].zero? && committed['commit'].is_a?(String),
-              feed_row: feed['n'] == np && feed['why'] == '没有意图的小修归到 misc-fix' && feed['commit'] == committed['commit'],
-              managers: [c7, c8].map { |c| registry.dig('changes', c, 'manager') },
-              intents: [c7, c8].map { |c| registry.dig('changes', c, 'intent') }, load_routes: routes.map { |row| row['change'] },
-              created_m3: journal.drop(rows).any? { |row| row['ev'] == 'manager_created' && row['manager'] == 'm3' },
-              blocks: [c7, c8].map { |c| registry.dig('changes', c, 'blocks').to_a }, told: told,
-              submit_plan1_amend: submit7.include?('intent=misc-fix') && submit7.include?('补充：顺手把日志级别调低'),
-              label: registry.dig('managers', 'm3')},
-        ["spec edit: #{ran['out'].to_s.strip[0, 200]}", "feed row: #{feed.to_json[0, 300]}",
-         "routes: #{routes.to_json}", "m3 digest: #{submit7.lines.first(5).map(&:strip).join(' ⏎ ')}"])
+    File.write(@store, store.to_json)
+    launch
+    until_true('intents not seeded') { registry['intents'] == {'export-csv' => 'm1'} }
+    seeded = journal.select { |row| row['ev'] == 'intent_seeded' }
+    rows = journal.size
+    n2 = start_n('乙', 'expo02')
+    c4 = submit_in_turn('expo02', '乙', '导出加列').fetch('change_id')
+    route4 = until_true('route c4') { journal.drop(rows).find { |row| row['ev'] == 'route' && row['change'] == c4 } }
+    until_true("#{c4} not saved") { registry.dig('changes', c4, 'intent') }
+    judge(:r1, {intents: registry['intents'], seeded: seeded.map { |row| row['change'] }.sort,
+                c4_manager: registry.dig('changes', c4, 'manager'), c4_intent: registry.dig('changes', c4, 'intent'),
+                route_by: route4['by'], created_rows: journal.drop(rows).count { |row| row['ev'] == 'manager_created' }},
+          ["intent_seeded rows: #{seeded.to_json}", "route #{c4}: #{route4.to_json}",
+           "c1 ledger: #{registry.dig('changes', 'c1').slice('manager', 'intent').to_json}"])
 
-  # r10. 丙 丁取消 c5 c6：m2 空闲后停下；丙再提交，m2 续上。
-  present('丙', n3)
-  cli(identity(n3), 'cancel', c5, '换方案')
-  present('丁', n4)
-  cli(identity(n4), 'cancel', c6, '不做了')
-  stop = until_true('m2 did not stop', 60) { journal.find { |row| row['ev'] == 'stop' && row['agent'] == 'm2' && row['reason'] } }
-  until_true('m2 process still alive') { !alive?('m2') }
-  dead = !alive?('m2')
-  rows = journal.size
-  seen = digests('m2').size
-  sessions = File.readlines(prefix('m2') + '.sessions').size
-  File.delete(prefix('m2') + '.json') rescue nil
-  c9 = submit_in_turn('dark01', '丙', '暗色开关第二版').fetch('change_id')
-  submit9 = received('m2', "submit #{c9} development plan 0", 30, from: seen)
-  start = journal.drop(rows).find { |row| row['ev'] == 'start' && row['agent'] == 'm2' }
-  session = JSON.parse(File.readlines(prefix('m2') + '.sessions').drop(sessions).first.to_s) rescue {}
-  judge(:r10, {stopped: !stop.nil?, reason: stop['reason'], dead: dead, restarted: !start.nil?,
-               resumed_session: session['resumed'] == true, submit: submit9.include?('intent=dark-mode')},
-        ["stop row: #{stop.to_json}", "start row: #{start.to_json}", "session: #{session.to_json}"])
+    # r2. 丙提交 dark-mode 的 c5：新建 m2。
+    n3 = start_n('丙', 'dark01')
+    rows = journal.size
+    reply5 = submit_in_turn('dark01', '丙', '暗色开关')
+    c5 = reply5.fetch('change_id')
+    m2 = identity('m2')
+    submit5 = received('m2', "submit #{c5} development plan 0")
+    until_true("#{c5} not saved") { registry.dig('managers', 'm2') && registry.dig('changes', c5, 'manager') }
+    route5 = journal.drop(rows).find { |row| row['ev'] == 'route' && row['change'] == c5 }
+    created5 = journal.drop(rows).find { |row| row['ev'] == 'manager_created' }
+    tab = m_tab?('M2', 'dark-mode')
+    judge(:r2, {manager: registry.dig('changes', c5, 'manager'), label: registry.dig('managers', 'm2'),
+                intents: registry['intents'],
+                route_row: route5.to_h.values_at('intent', 'manager', 'by') == %w[dark-mode m2 submit],
+                created_row: created5.to_h.values_at('manager', 'intent', 'change') == ['m2', 'dark-mode', c5],
+                tab: tab, submit_to_m2: submit5.include?('intent=dark-mode')},
+          ["reply: #{reply5.to_json[0, 200]}", "route: #{route5.to_json}", "manager_created: #{created5.to_json}",
+           "m2 digest: #{submit5.lines.first(2).map(&:strip).join(' ⏎ ')}",
+           "screen tab row: #{screen.lines.find { |line| line.include?('M2 ·') }.to_s.strip[0, 160]}"])
 
-  # r11. 暂停（M1 记为暂停的 M），在 M2 的 tab 上确认恢复。
-  row_menu('甲', 'Pause workspace')
-  paused = until_true('not paused') { registry['environment_pause'] }
-  # The pause clears the stall rows above the M tabs (K2 / K3 [Restart]) and moves the tabs up:
-  # click once the paused view is drawn, or the click lands on the row a K card moved into.
-  until_true('the paused view was not drawn') { t = screen; t.include?('[Confirm recovery]') && !t.include?('[Restart]') }
-  click_text('M2 ·')
-  # M1's tab shows the same button: wait until the M2 tab is the one open (its Ks listed, M1's
-  # gone), so the click below confirms on M2.
-  ks = registry['workers'].to_h.group_by { |_, w| w['manager'] }.transform_values { |list| list.map { |id, _| "· #{id.upcase}" } }
-  listed = ->(text, cards) { cards.to_a.any? { |card| text.lines.any? { |line| line.start_with?(card + ' ') || line.strip == card } } }
-  until_true('no recovery button on M2') do
-    t = screen
-    t.include?('[Confirm recovery]') && listed.(t, ks['m2']) && !listed.(t, ks['m1'])
+    # m1 的 K（c3）与 m2 的 K（c5）；k2 问 m2 一个问题。
+    m1 = identity('m1')
+    k1 = cli(m1, 'dispatch', 'c3', '实现 c3', '--plan', '0').fetch('worker_id')
+    received(k1, 'assignment c3 plan 0')
+    k2 = cli(m2, 'dispatch', c5, '实现暗色开关', '--plan', '0').fetch('worker_id')
+    received(k2, "assignment #{c5} plan 0")
+    q1 = cli(identity(k2), 'ask', c5, '开关放在哪一栏？', '--plan', '0').fetch('question_id')
+
+    # r3. m1 对 m2 的 c5 的命令一律被拒。
+    belongs = "#{c5} belongs to m2"
+    out = {dispatch: refused(m1, 'dispatch', c5, '我来做', '--plan', '0'),
+           answer: refused(m1, 'answer', q1, '左栏'),
+           block: refused(m1, 'block', c5, '等等', '--user'),
+           tell: refused(m1, 'tell', k1, '顺便看看', '--change', c5),
+           show: refused(m1, 'show', c5)}
+    judge(:r3, out.transform_values { |text| text.include?(belongs) },
+          out.map { |cmd, text| "m1 #{cmd}: #{text.strip.lines.first}" })
+
+    # r4. m2 不能用 m1 的 K。
+    out = {tell: refused(m2, 'tell', k1, '帮个忙')}
+    judge(:r4, out.transform_values { |text| text.include?("#{k1} belongs to m1") },
+          out.map { |cmd, text| "m2 #{cmd} #{k1}: #{text.strip.lines.first}" })
+
+    # r5. k1 在 c3 的树里改 src/settings/theme.rs；丁提交 c6，m2 派工时 gsdv 只用 m2 的 K。
+    tree1 = until_true('c3 tree') { t = registry.dig('worktrees', k1).to_h; t['path'] if t['change'] == 'c3' }
+    File.write(File.join(tree1, 'src', 'settings', 'theme.rs'), "pub const THEME: &str = \"dark\";\n")
+    git(tree1, 'commit', '-q', '-am', 'c3 theme')
+    n4 = start_n('丁', 'dark02')
+    c6 = submit_in_turn('dark02', '丁', '配色跟随系统').fetch('change_id')
+    submit6 = received('m2', "submit #{c6} development plan 0")
+    reply6 = cli(m2, 'dispatch', c6, '配色跟随系统', '--plan', '0')
+    k6 = reply6['worker_id']
+    own = !k6.nil? && k6 != k1 && until_true("#{k6} not in the ledger") { registry.dig('workers', k6) } &&
+          registry.dig('workers', k6, 'manager') == 'm2'
+    judge(:r5, {own_k: !!own},
+          ["m2 dispatch c6: #{reply6.to_json[0, 200]}", "workers: #{registry['workers'].transform_values { |k| k['manager'] }}"])
+
+    # r6. 戊、己（没有意图）提交：挂起，app 的 N 的信箱里一条，用户的列表里没有。
+    n5 = start_n('戊', 'misc01')
+    reply7 = submit_in_turn('misc01', '戊', '修一个小问题')
+    c7 = reply7.fetch('change_id')
+    n6 = start_n('己', 'misc02')
+    reply8 = submit_in_turn('misc02', '己', '再修一个')
+    c8 = reply8.fetch('change_id')
+    until_true('holds not saved') { [c7, c8].all? { |c| registry.dig('changes', c, 'blocks').to_a.any? { |b| b.dig('action', 'route') } } }
+    # The anchor has no intent: its N is the workspace N.
+    np = identity('n-ws', 40).fetch('GSDV_AGENT_ID')
+    line6 = "shop-web#p001 没有意图：#{c7}、#{c8} 在等"
+    inbox6 = until_true('the intent item is not in the anchor N inbox') do
+      items = cli(identity(np), 'show').fetch('inbox')
+      items if items.any? { |item| item['description'] == line6 }
+    end
+    anchors = [c7, c8].map { |c| registry.dig('changes', c, 'blocks').to_a.map { |b| b.dig('action', 'route', 'anchor') }.first }
+    judge(:r6, {managers: [c7, c8].map { |c| registry.dig('changes', c, 'manager') }, anchors: anchors,
+                reply_anchor: reply8.dig('held', 'anchor'), inbox_item: !inbox6.nil?,
+                in_user_list: screen.include?('没有意图'), sources_listed: in_reply_list?('戊') || in_reply_list?('己'),
+                anchor_n: np},
+          ["reply #{c8}: #{reply8.to_json[0, 400]}", "anchor inbox: #{inbox6.to_json[0, 300]}",
+           "#{c7} blocks: #{registry.dig('changes', c7, 'blocks').to_json}", "anchor N #{np}"])
+
+    # r6i. 用户打开过的 N 空闲过 park_after 也不停；没有意图的 app 收到的 report 进工作区 N。
+    sleep 8
+    opened = [n2, n3, n5].uniq
+    seen_np = digests(np).size
+    report = cli(m1, 'report', c4, 'shop-web#p001', '导出列名和 app 的术语表不一致').fetch('decision_id')
+    got = received(np, "report #{report} from m1", 30, from: seen_np)
+    judge(:r6i, {opened_alive: opened.all? { |n| alive?(n) },
+                 opened_stops: journal.count { |row| row['ev'] == 'stop' && opened.include?(row['agent']) },
+                 report: !got.nil?},
+          ["opened: #{opened}", "digest: #{got.to_s.lines.first(3).map(&:strip).join(' ⏎ ')}"])
+
+    # r7. 戊 N amend c7：立即生效，没有 M 收到，c7 仍挂起。
+    rows = journal.size
+    amended = cli(identity(n5), 'amend', c7, '--invalidates', '戊 case', '补充：顺手把日志级别调低')
+    until_true("#{c7} not amended") { registry.dig('changes', c7, 'amendments').to_a.size == 1 }
+    sleep 1
+    judge(:r7, {immediate: !amended.key?('pending'), amended_plan: registry.dig('changes', c7, 'amendments').to_a.size,
+                mail_to_m: journal.drop(rows).count { |row| row['ev'] == 'mail' && row['agent'].to_s.match?(/\A(m\d+)?\z/) && row['head'].to_s.include?(c7) },
+                still_held: registry.dig('changes', c7, 'manager') == '' && registry.dig('changes', c7, 'blocks').to_a.any? { |b| b.dig('action', 'route') },
+                continue_rows: journal.drop(rows).count { |row| %w[continue auto_continue].include?(row['ev']) }},
+          ["amend reply: #{amended.to_json[0, 200]}"])
+
+    # r8. 重启：路由、意图、挂起都还在，用户的列表里仍没有它。
+    restart
+    sleep 3
+    judge(:r8, {intents: registry['intents'], managers: registry['managers'].keys.sort,
+                held: registry['changes'].select { |_, c| c['blocks'].to_a.any? { |b| b.dig('action', 'route') } }.keys,
+                in_user_list: screen.include?('没有意图')},
+          ["managers: #{registry['managers'].to_json}"])
+
+    # r9. 工作区 N 自己起意图名并写进文档（立即提交）：c7 c8 交给 m3。重启后它读过那一条、不再被自动启动准备时，
+    # 用户从菜单启动它。
+    started = Timeout.timeout(15) { sleep 0.1 until File.size?(prefix('n-ws') + '.json'); true } rescue false
+    row_menu('戊', 'Start agent') unless started
+    np = identity('n-ws', 40).fetch('GSDV_AGENT_ID')
+    old_file = File.join(root, 'edit-old.md')
+    new_file = File.join(root, 'edit-new.md')
+    File.write(old_file, '项目说明。')
+    File.write(new_file, "意图：misc-fix\n项目说明。")
+    File.delete(prefix(np) + '.ran') rescue nil
+    rows = journal.size
+    publish_trigger(prefix(np) + '.run', ['spec', 'edit', 'shop-web#p001', '--old-file', old_file, '--new-file', new_file,
+                                          '--why', '没有意图的小修归到 misc-fix'].to_json)
+    ran = until_true('spec edit did not run') { JSON.parse(File.read(prefix(np) + '.ran')) if File.size?(prefix(np) + '.ran') }
+    committed = (JSON.parse(ran['out']) rescue {})
+    until_true("#{c7} not routed") { registry.dig('changes', c7, 'manager') == 'm3' && registry.dig('changes', c8, 'manager') == 'm3' }
+    submit7 = received('m3', "submit #{c7} development plan 1")
+    told = until_true('the misc-fix N was not told', 30) do
+      [c7, c8].all? do |c|
+        journal.drop(rows).any? { |row| row['ev'] == 'mail' && row['agent'] == 'n-i-misc-fix' && row['head'].to_s.include?("#{c} 已按意图 misc-fix 交给 m3") }
+      end
+    end
+    routes = journal.drop(rows).select { |row| row['ev'] == 'route' && row['by'] == 'load' }
+    feed = registry['doc_changes'].to_a.last.to_h
+    judge(:r9, {committed: ran['status'].zero? && committed['commit'].is_a?(String),
+                feed_row: feed['n'] == np && feed['why'] == '没有意图的小修归到 misc-fix' && feed['commit'] == committed['commit'],
+                managers: [c7, c8].map { |c| registry.dig('changes', c, 'manager') },
+                intents: [c7, c8].map { |c| registry.dig('changes', c, 'intent') }, load_routes: routes.map { |row| row['change'] },
+                created_m3: journal.drop(rows).any? { |row| row['ev'] == 'manager_created' && row['manager'] == 'm3' },
+                blocks: [c7, c8].map { |c| registry.dig('changes', c, 'blocks').to_a }, told: told,
+                submit_plan1_amend: submit7.include?('intent=misc-fix') && submit7.include?('补充：顺手把日志级别调低'),
+                label: registry.dig('managers', 'm3')},
+          ["spec edit: #{ran['out'].to_s.strip[0, 200]}", "feed row: #{feed.to_json[0, 300]}",
+           "routes: #{routes.to_json}", "m3 digest: #{submit7.lines.first(5).map(&:strip).join(' ⏎ ')}"])
+
+    # r10. 丙 丁取消 c5 c6：m2 空闲后停下；丙再提交，m2 续上。
+    present('丙', n3)
+    cli(identity(n3), 'cancel', c5, '换方案')
+    present('丁', n4)
+    cli(identity(n4), 'cancel', c6, '不做了')
+    stop = until_true('m2 did not stop', 60) { journal.find { |row| row['ev'] == 'stop' && row['agent'] == 'm2' && row['reason'] } }
+    until_true('m2 process still alive') { !alive?('m2') }
+    dead = !alive?('m2')
+    rows = journal.size
+    seen = digests('m2').size
+    sessions = File.readlines(prefix('m2') + '.sessions').size
+    File.delete(prefix('m2') + '.json') rescue nil
+    c9 = submit_in_turn('dark01', '丙', '暗色开关第二版').fetch('change_id')
+    submit9 = received('m2', "submit #{c9} development plan 0", 30, from: seen)
+    start = journal.drop(rows).find { |row| row['ev'] == 'start' && row['agent'] == 'm2' }
+    session = JSON.parse(File.readlines(prefix('m2') + '.sessions').drop(sessions).first.to_s) rescue {}
+    judge(:r10, {stopped: !stop.nil?, reason: stop['reason'], dead: dead, restarted: !start.nil?,
+                 resumed_session: session['resumed'] == true, submit: submit9.include?('intent=dark-mode')},
+          ["stop row: #{stop.to_json}", "start row: #{start.to_json}", "session: #{session.to_json}"])
+
+    # r11. 暂停（M1 记为暂停的 M），在 M2 的 tab 上确认恢复。
+    row_menu('甲', 'Pause workspace')
+    paused = until_true('not paused') { registry['environment_pause'] }
+    # The pause clears the stall rows above the M tabs (K2 / K3 [Restart]) and moves the tabs up:
+    # click once the paused view is drawn, or the click lands on the row a K card moved into.
+    until_true('the paused view was not drawn') { t = screen; t.include?('[Confirm recovery]') && !t.include?('[Restart]') }
+    click_text('M2 ·')
+    # M1's tab shows the same button: wait until the M2 tab is the one open (its Ks listed, M1's
+    # gone), so the click below confirms on M2.
+    ks = registry['workers'].to_h.group_by { |_, w| w['manager'] }.transform_values { |list| list.map { |id, _| "· #{id.upcase}" } }
+    listed = ->(text, cards) { cards.to_a.any? { |card| text.lines.any? { |line| line.start_with?(card + ' ') || line.strip == card } } }
+    until_true('no recovery button on M2') do
+      t = screen
+      t.include?('[Confirm recovery]') && listed.(t, ks['m2']) && !listed.(t, ks['m1'])
+    end
+    on_m2 = screen.include?('[Confirm recovery]')
+    click_text('[Confirm recovery]')
+    resumed = until_true('not resumed') { registry['environment_pause'].nil? }
+    judge(:r11, {paused_by: paused['manager'], recover_on_m2: on_m2, resumed: resumed},
+          ["pause: #{paused.slice('manager', 'reported_by', 'reason').to_json}",
+           "resume row: #{journal.reverse.find { |row| row['ev'] == 'resume' }.to_json}"])
   end
-  on_m2 = screen.include?('[Confirm recovery]')
-  click_text('[Confirm recovery]')
-  resumed = until_true('not resumed') { registry['environment_pause'].nil? }
-  judge(:r11, {paused_by: paused['manager'], recover_on_m2: on_m2, resumed: resumed},
-        ["pause: #{paused.slice('manager', 'reported_by', 'reason').to_json}",
-         "resume row: #{journal.reverse.find { |row| row['ev'] == 'resume' }.to_json}"])
   puts 'PASS all rows'
 ensure
   unless @keep
