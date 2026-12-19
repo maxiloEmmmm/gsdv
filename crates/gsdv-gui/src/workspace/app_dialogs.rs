@@ -524,9 +524,17 @@ impl GsdvGuiApp {
                     mut helix_work_dir,
                     mut session_id,
                 } => {
-                    egui_antd::AntScrollArea::vertical().id_salt("add-subagent-form").show(ui, |ui| {
+                    // The form scrolls; the Create footer stays below it, visible without scrolling.
+                    let footer_height = 46.0;
+                    let mut enter_create = false;
+                    let mut gone = false;
+                    egui_antd::AntScrollArea::vertical()
+                        .id_salt("add-subagent-form")
+                        .max_height((ui.available_height() - footer_height).max(120.0))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
                     let Some(workspace) = self.ctl.workspace.slots.get(index).map(|slot| &slot.data) else {
-                        next_dialog = None;
+                        gone = true;
                         return;
                     };
                     typography(ui, TextKind::Strong, i18n::text(language, "New subagent"));
@@ -640,16 +648,26 @@ impl GsdvGuiApp {
                             .placeholder(i18n::text(language, "resume an existing session"))
                             .width(f32::INFINITY),
                     );
+                    // A single-line field gives up focus on Enter, so Enter submits through
+                    // `lost_focus` (egui's documented pattern), in any of the text fields.
+                    enter_create = [
+                        &response,
+                        &model_response,
+                        &work_dir_response,
+                        &helix_work_dir_response,
+                        &session_response,
+                    ]
+                    .iter()
+                    .any(|field| field.lost_focus())
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        });
+                    if gone {
+                        next_dialog = None;
+                        return;
+                    }
                     ui.add_space(14.0);
                     let can_create = !name.trim().is_empty();
-                    let enter_create = can_create
-                        && (response.has_focus()
-                            || model_response.has_focus()
-                            || work_dir_response.has_focus()
-                            || helix_work_dir_response.has_focus()
-                            || session_response.has_focus())
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    let mut create_requested = enter_create;
+                    let mut create_requested = can_create && enter_create;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add_enabled(
@@ -694,7 +712,6 @@ impl GsdvGuiApp {
                         agent_work_dir,
                         helix_work_dir,
                         session_id,
-                    });
                     });
                 }
                 AppDialog::RestartAgent { index, slot } => {
