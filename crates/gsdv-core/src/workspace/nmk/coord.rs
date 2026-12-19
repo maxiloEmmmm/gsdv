@@ -1,6 +1,6 @@
 //! Coordination progress (multi-repo 2.7, 2.8): the direct parts of a task / project N and the
 //! workspace aggregate the workspace node shows. Pure data from the ledger, the requirement
-//! projection and the reference graph; `show`, `notify`, the canvas and both frontends share it.
+//! projection and the reference graph; `show`, the canvas and both frontends share it.
 use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_model::{NmkChange, NmkRequirement, NmkState};
 use crate::spec_graph::{EdgeKind, Graph, NodeKind};
@@ -495,19 +495,5 @@ pub fn apply_recursive_completion(
     };
     for (at, completed) in done {
         requirements[at].completed = completed;
-    }
-}
-
-impl super::WorkspaceRuntime {
-    /// Direct parts of N `n` in this workspace (see [`Index::parts`]), e.g. for `show` and
-    /// `notify`. Example: a coordination task N -> its two part rows.
-    pub(super) fn nmk_parts(&self, index: usize, n: &str) -> Vec<PartRow> {
-        let facts = self.nmk_facts(index);
-        Index::new(
-            &self.slots[index].data.nmk,
-            self.nmk_requirements(index),
-            &facts.graph,
-        )
-        .parts(n)
     }
 }

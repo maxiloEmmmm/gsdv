@@ -160,6 +160,8 @@ pub struct NmkGraph {
     tips: Vec<(TuiRect, String)>,
     /// Index of the workspace node (`n-ws`), drawn as one row above the Repo level.
     workspace: Option<usize>,
+    /// Indices of the intents' Ns, drawn as tabs after the workspace node on its row.
+    intents: std::ops::Range<usize>,
 }
 
 /// Rows the reply area gets at least when it shows: the top rule, the header, two rows and the
@@ -249,6 +251,7 @@ impl NmkGraph {
             self.nodes = Arc::clone(nodes);
         }
         self.workspace = graph.workspace;
+        self.intents = graph.intents.clone();
         if self.active_manager != active {
             active.clone_into(&mut self.active_manager);
             self.worker_offset = 0;
@@ -335,9 +338,10 @@ impl NmkGraph {
             workspace::draw_row(
                 frame,
                 TuiRect::new(top.x, top.y, top.width, 1),
-                &graph.nodes[index],
+                graph,
                 index,
-                selected == Some(graph.nodes[index].id.as_str()) || workspace_preview,
+                selected,
+                workspace_preview,
                 language,
                 &mut self.hits,
             );
@@ -496,7 +500,11 @@ impl NmkGraph {
                 None
             }
             // The workspace row is outside the columns: it previews or opens without moving
-            // the column path.
+            // the column path; an intent's N tab on it opens that N.
+            Hit::Open(i) if self.intents.contains(&i) => {
+                self.columns.picker = None;
+                Some(NmkCanvasAction::Select(self.nodes.get(i)?.id.clone()))
+            }
             Hit::Open(i) | Hit::Browse(i) | Hit::Preview(i) if Some(i) == self.workspace => {
                 self.columns.picker = None;
                 let id = self.nodes.get(i)?.id.clone();

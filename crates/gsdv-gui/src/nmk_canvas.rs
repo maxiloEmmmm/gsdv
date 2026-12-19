@@ -355,11 +355,7 @@ fn tree_row<'s>(
     let branch_unknown = node
         .branch_unknown
         .then(|| gsdv_core::i18n::text(view.language, "No default branch"));
-    // The step waits for its N to use the user's submit permission (O-46).
-    let granted = node
-        .granted
-        .then(|| gsdv_core::i18n::text(view.language, "Submit granted"));
-    let parts = [branch_unknown, granted, recheck, coord.as_deref(), pending];
+    let parts = [branch_unknown, recheck, coord.as_deref(), pending];
     let trailing = parts.into_iter().flatten().collect::<Vec<_>>().join("  ");
     let trailing = if trailing.is_empty() {
         fallback_label.map(str::to_owned)

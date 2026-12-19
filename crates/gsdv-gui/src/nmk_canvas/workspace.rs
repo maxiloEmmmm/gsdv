@@ -4,7 +4,7 @@ use super::*;
 use gsdv_core::i18n::text as tr;
 
 /// Draw the workspace row: `◆ 工作区 <name>` previews the aggregate, `>_` opens the workspace
-/// N. Example: "◆ 工作区 orbit  >_".
+/// N, then one tab per intent's N opens it. Example: "◆ 工作区 orbit  >_  N · dark-mode".
 pub(super) fn row<'s>(
     ui: &mut Ui,
     view: &DesktopView<'_>,
@@ -15,7 +15,7 @@ pub(super) fn row<'s>(
 ) -> Option<NmkCanvasAction> {
     let node = &graph.nodes[index];
     let mut action = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let theme = ant::Theme::current(ui);
         let selected = view.selected == Some(node.id.as_str());
@@ -62,7 +62,51 @@ pub(super) fn row<'s>(
         }
         ant::context_menu(ui, &title, |ui| node_menu(ui, &node.id));
         ant::context_menu(ui, &open, |ui| node_menu(ui, &node.id));
+        if let Some(next) = intent_tabs(ui, view, graph, activity, node_menu) {
+            action = Some(next);
+        }
     });
+    action
+}
+
+/// One tab per intent's N after the workspace N, e.g. "N · dark-mode" (filled while it is the
+/// open conversation); a click opens that N, a question shows a warning dot.
+fn intent_tabs<'s>(
+    ui: &mut Ui,
+    view: &DesktopView<'_>,
+    graph: &Graph,
+    activity: &impl Fn(&str) -> NodeActivity<'s>,
+    node_menu: &mut impl FnMut(&mut Ui, &str),
+) -> Option<NmkCanvasAction> {
+    let theme = ant::Theme::current(ui);
+    let mut action = None;
+    for node in &graph.nodes[graph.intents.clone()] {
+        let selected = view.selected == Some(node.id.as_str());
+        let tab = ui.add(
+            ant::Button::new(node.label.as_str())
+                .size(ant::Size::Small)
+                .variant(if selected {
+                    ant::ButtonVariant::Filled
+                } else {
+                    ant::ButtonVariant::Text
+                }),
+        );
+        let dot = pos2(tab.rect.left() + 3.0, tab.rect.center().y);
+        let state = activity(&node.id);
+        if node.questions > 0 {
+            ui.painter().circle_filled(dot, 2.5, theme.warning.normal);
+        } else if state != NodeActivity::Idle {
+            paint_activity(ui, dot, state, &theme);
+        }
+        let tab = match state.retry() {
+            Some(status) => ant::tooltip(tab, status),
+            None => ant::tooltip(tab, tr(view.language, "Open Agent terminal")),
+        };
+        if tab.clicked() {
+            action = Some(NmkCanvasAction::Select(node.id.clone()));
+        }
+        ant::context_menu(ui, &tab, |ui| node_menu(ui, &node.id));
+    }
     action
 }
 

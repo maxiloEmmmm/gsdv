@@ -64,7 +64,7 @@ impl NmkRequirement {
         use crate::workflow::WorkflowSelectionTarget as Target;
         let path = self.document.clone();
         Some(match self.kind {
-            WorkflowAgentTargetKind::Workspace => return None,
+            WorkflowAgentTargetKind::Workspace | WorkflowAgentTargetKind::Intent => return None,
             WorkflowAgentTargetKind::Repo => Target::WorkspaceRoot { root_path: path },
             WorkflowAgentTargetKind::Project => Target::Project { root_path: path },
             WorkflowAgentTargetKind::Task => Target::Task { task_path: path },
@@ -270,8 +270,9 @@ pub fn nmk_descendants<'a>(
     out
 }
 
-/// Error for a development submit from a repo, project or task N.
-pub const DEVELOPMENT_FROM_STEP: &str = "开发变更由 step 的 N 提交";
+/// Error for a development submit of a repo, project or task node.
+pub const DEVELOPMENT_FROM_STEP: &str =
+    "开发变更只为 step 提交：写 step 的 ID（或 仓库名#…/stepid）";
 
 /// Work a requirement can submit to its manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -881,8 +882,9 @@ pub enum NmkDecisionKind {
     User,
     /// A defect in the N's step found while M worked on another step's change (`report`).
     Report,
-    /// Another N asks this N to change its document (`request`, O-14); `manager` holds the
-    /// requesting N, which gets the answer, and `change_id` is empty.
+    /// Legacy: another N asked this N to change its document (`request`, removed with one N
+    /// per intent); `manager` holds the requesting N. Read from older ledgers, whose pending
+    /// ones gsdv withdraws on load.
     Request,
 }
 
@@ -962,24 +964,24 @@ impl NmkDecision {
     }
 }
 
-/// A handoff note from the workspace N to the N of a node it created (2.12): background, why
-/// the work was split this way, what comes next; it is news for that N, gone once delivered.
-/// Runtime state, never in a document.
-/// Example: n-ws -> zettos-task#a1b2/c3d4 "协同文档已建好，下一步和用户定验收".
+/// What gsdv tells an intent's N when it takes over documents the workspace N wrote with the
+/// user: which node, and the workspace N's `--why`. gsdv is its only writer (a workspace N spec
+/// commit on a node whose intent is set); it is in that N's inbox until it was delivered there,
+/// then it is gone. Runtime state, never in a document.
+/// Example: n-ws -> n-i-dark-mode "导出按钮（shop#p1/t1/a1b2c3）：新建 step，导出只保留 CSV".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkHandoff {
     /// Stable identity, e.g. 7313; a handoff from a
     /// ledger older than this field gets a fresh one when loaded.
     #[serde(default = "crate::nmk_model::handoff_id")]
     pub id: u64,
-    /// Sender: the workspace N, or the N that created the node (O-65), e.g. "n-ws".
+    /// Sender: the workspace N, e.g. "n-ws".
     pub from: String,
     /// The note as written.
     pub text: String,
     /// Unix milliseconds when it was recorded.
     pub at: u64,
-    /// The sender created the node (else the workspace N hands over an existing node, e.g. to
-    /// have its N change it); only the wording of the note differs.
+    /// The commit created the node (else it edited one); only the wording of the note differs.
     #[serde(default)]
     pub created: bool,
 }
@@ -987,102 +989,6 @@ pub struct NmkHandoff {
 /// A fresh handoff ID, 52 bits so the web frontend's JSON numbers keep it exact, e.g. 7313.
 pub fn handoff_id() -> u64 {
     rand::random::<u64>() >> 12
-}
-
-/// A one-time permission for a step's N to submit development, recorded when the user starts
-/// the step (`start-steps` in its task N, or the tree menu) and used up by the first development
-/// submit of that step (O-46). Example: {by: "n-orbit-api-cmyr-ner8", at: 1765400613000}.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NmkSubmitGrant {
-    /// Who granted it: the task N whose `start-steps` asked for it, or [`GRANT_BY_USER`].
-    pub by: String,
-    /// Unix milliseconds when it was recorded.
-    pub at: u64,
-}
-
-/// Grantor of a submit permission the user gave from the tree menu (O-46).
-pub const GRANT_BY_USER: &str = "user";
-
-/// Why a submit permission was withdrawn without a submit (O-46 G7, O-51).
-/// Example: the user's Stop of the step N -> `StoppedByUser`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NmkGrantRevoke {
-    /// The user stopped the step's N.
-    StoppedByUser,
-    /// The step was ticked in its document.
-    StepCompleted,
-    /// The step was deleted from the spec branch.
-    StepRemoved,
-}
-
-impl NmkGrantRevoke {
-    /// Journal wording, e.g. `StoppedByUser` -> "stopped by the user".
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::StoppedByUser => "stopped by the user",
-            Self::StepCompleted => "step completed",
-            Self::StepRemoved => "step removed",
-        }
-    }
-
-    /// Wording for the step's N, e.g. `StoppedByUser` -> "用户停止了本 step 的 N".
-    pub fn reason_zh(self) -> &'static str {
-        match self {
-            Self::StoppedByUser => "用户停止了本 step 的 N",
-            Self::StepCompleted => "本 step 已勾选完成",
-            Self::StepRemoved => "本 step 已从规格里删除",
-        }
-    }
-}
-
-/// A submit permission withdrawn before it was used (O-51): kept so the step's N is told once
-/// and a later submit outside a user turn is refused with the reason, until a new permission
-/// or a development submit of that step.
-/// Example: {grant: {by: "user", at: …}, at: …, why: StoppedByUser}.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NmkSubmitRevocation {
-    /// The permission that was withdrawn.
-    pub grant: NmkSubmitGrant,
-    /// Unix milliseconds when it was withdrawn.
-    pub at: u64,
-    /// Why it was withdrawn.
-    pub why: NmkGrantRevoke,
-}
-
-/// What became of a submit permission an N granted (`start-steps`, also `--parts`), owed to
-/// that N until it was delivered: results go back to whoever started the work.
-/// Example: {step: "n-…-llllll", label: "Lima", spec_id: "root#p001/t001/llllll",
-/// outcome: Submitted {change: "c22"}, at: 1765400613000}.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NmkGrantResult {
-    /// The step N that held the permission.
-    pub step: String,
-    /// The step's title when the result came, or its N ID once the step left the spec.
-    pub label: String,
-    /// The step's graph ID, e.g. "root#p001/t001/llllll"; empty once the step left the spec.
-    pub spec_id: String,
-    /// What happened.
-    pub outcome: NmkGrantOutcome,
-    /// Unix milliseconds when it happened; with `step` it keys the one delivery.
-    pub at: u64,
-}
-
-/// The end of a granted start: the step's N submitted, or the permission was withdrawn first.
-/// Example: `Submitted { change: "c22" }`, `Withdrawn { why: StoppedByUser }`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NmkGrantOutcome {
-    /// The step's development change was submitted under the permission.
-    Submitted {
-        /// The change, e.g. "c22".
-        change: String,
-    },
-    /// The permission was withdrawn before a submit; no change comes from that start.
-    Withdrawn {
-        /// Why.
-        why: NmkGrantRevoke,
-    },
 }
 
 /// An execution question from K to its manager, retained across provider restarts.
@@ -1258,7 +1164,44 @@ pub const FIRST_MANAGER: &str = "m1";
 /// hands them over.
 pub const WORKSPACE_N: &str = "n-ws";
 /// Refusal of the commands that need a node of one's own, for the workspace N.
-pub const WORKSPACE_N_NO_NODE: &str = "工作区 N 没有节点：在对应仓库建好文档后 handoff";
+/// Prefix of an intent N's ID: one N per intent owns every document of that intent.
+pub const INTENT_N_PREFIX: &str = "n-i-";
+
+/// The N of an intent. Example: "dark-mode" -> "n-i-dark-mode".
+pub fn intent_n(intent: &str) -> String {
+    format!("{INTENT_N_PREFIX}{intent}")
+}
+
+/// The intent an N ID stands for; None for the workspace N or a document node ID.
+/// Example: "n-i-dark-mode" -> Some("dark-mode"); "n-ws" -> None.
+pub fn n_intent(id: &str) -> Option<&str> {
+    id.strip_prefix(INTENT_N_PREFIX)
+}
+
+/// The projected row of an intent's N: no document, outside the repository tree.
+/// Example: "dark-mode" -> {id: "n-i-dark-mode", label: "dark-mode", path: "意图 dark-mode"}.
+pub fn intent_requirement(intent: &str) -> NmkRequirement {
+    NmkRequirement {
+        id: intent_n(intent),
+        label: intent.to_owned(),
+        kind: WorkflowAgentTargetKind::Intent,
+        parent: None,
+        path: format!("意图 {intent}"),
+        document: PathBuf::new(),
+        repo: PathBuf::new(),
+        repo_document: PathBuf::new(),
+        spec_id: String::new(),
+        step_path: None,
+        has_children: false,
+        completed: false,
+    }
+}
+
+/// Whether `id` is an N agent (the workspace N or an intent's N), not a document node.
+/// Example: "n-i-dark-mode" -> true; "n-ws" -> true; "n-root-r001" -> false; "m1" -> false.
+pub fn is_n_agent(id: &str) -> bool {
+    id == WORKSPACE_N || n_intent(id).is_some()
+}
 /// Scope of the workspace N in its role prompt and `path`, e.g. "Scope: workspace".
 pub const WORKSPACE_SCOPE: &str = "workspace";
 /// Label of the workspace's own repository in the workflow tree.
@@ -1361,29 +1304,12 @@ pub struct NmkState {
     /// The last resumed pause, until every agent it stopped has been told.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_note: Option<NmkResumeNote>,
-    /// Handoffs on their way to their target N, e.g. n-…-c3d4 -> [one note]: each is in that
-    /// N's inbox until it was delivered there, then it is gone (2.12).
+    /// Documents an intent's N takes over from the workspace N, on their way to it, e.g.
+    /// n-i-dark-mode -> [one note]: each is in that N's inbox until it was delivered there,
+    /// then it is gone. gsdv writes them (the workspace N's spec commits on a node with an
+    /// intent).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub handoffs: BTreeMap<String, Vec<NmkHandoff>>,
-    /// Development submit permissions per step N, e.g. n-…-3231bf -> {by: n-…-ner8} (O-46);
-    /// written only by `grant_submit`, `take_submit_grant` and `revoke_submit_grant`.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    submit_grants: BTreeMap<String, NmkSubmitGrant>,
-    /// Submit permissions withdrawn before use, per step N (O-51), e.g. n-…-ogbyv0 ->
-    /// {why: stopped_by_user}; written only by the same three methods as `submit_grants`.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    submit_revocations: BTreeMap<String, NmkSubmitRevocation>,
-    /// Results of the permissions an N granted, per granting N, until delivered to it, e.g.
-    /// n-…-t001 -> [Lima submitted c22]; pushed by `nmk_report_grant`, dropped once delivered
-    /// or once the granting node left the spec.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub grant_results: BTreeMap<String, Vec<NmkGrantResult>>,
-    /// Nodes an N created and still owns, by graph ID, with that N (G14=b, O-65), e.g.
-    /// "orbit-api#cmyr/qtqw" -> "n-ws", "orbit-api#085292" -> "n-orbit-api-cmyr-gy4g". The
-    /// creator may hand the node over until it does or a change is submitted on the node or
-    /// below it; then it belongs to its own N. The workspace N may also still edit its nodes.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub created: BTreeMap<String, String>,
     /// Hashes of messages already delivered per agent, newest last, e.g. k1 -> [0xab…].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub delivered: BTreeMap<String, VecDeque<u64>>,
@@ -1470,10 +1396,6 @@ impl Default for NmkState {
             environment_pause: None,
             resume_note: None,
             handoffs: Default::default(),
-            submit_grants: Default::default(),
-            submit_revocations: Default::default(),
-            grant_results: Default::default(),
-            created: Default::default(),
             delivered: Default::default(),
             unhealthy: Default::default(),
             breaker_restarted: Default::default(),
@@ -2051,96 +1973,16 @@ impl NmkState {
                 .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('#'))
     }
 
-    /// The development submit permission of a step N, if any (O-46).
-    /// Example: after `start-steps` of its task -> Some({by: "n-…-ner8", …}).
-    pub fn submit_grant(&self, step: &str) -> Option<&NmkSubmitGrant> {
-        self.submit_grants.get(step)
-    }
-
-    /// Steps holding a submit permission, e.g. ["n-…-3231bf"].
-    pub fn granted_steps(&self) -> impl Iterator<Item = &str> {
-        self.submit_grants.keys().map(String::as_str)
-    }
-
-    /// The permission of `step` withdrawn before use and not replaced since (O-51).
-    /// Example: after the user stopped n-…-ogbyv0 -> Some({why: StoppedByUser, …}).
-    pub fn submit_revocation(&self, step: &str) -> Option<&NmkSubmitRevocation> {
-        self.submit_revocations.get(step)
-    }
-
-    /// Record a one-time development submit permission for `step`; an existing one is kept
-    /// as it is (its time too). A new permission replaces an earlier withdrawal (O-51).
-    /// Example: ("n-…-3231bf", "n-…-ner8", t) -> true, again -> false.
-    pub fn grant_submit(&mut self, step: &str, by: &str, at: u64) -> bool {
-        if self.submit_grants.contains_key(step) {
-            return false;
-        }
-        let grant = NmkSubmitGrant {
-            by: by.to_owned(),
-            at,
-        };
-        self.submit_revocations.remove(step);
-        self.submit_grants.insert(step.to_owned(), grant);
-        true
-    }
-
-    /// Use up `step`'s permission after its development submit went through; that submit also
-    /// settles an earlier withdrawal (O-51). Example: c24 submitted by n-…-3231bf ->
-    /// Some({by: "n-…-ner8", …}), then None.
-    pub fn take_submit_grant(&mut self, step: &str) -> Option<NmkSubmitGrant> {
-        self.submit_revocations.remove(step);
-        self.submit_grants.remove(step)
-    }
-
-    /// Withdraw `step`'s permission without a submit and remember why (O-51): the user stopped
-    /// that N, or the step was ticked; a removed step has no N left to tell, nothing is kept.
-    /// Example: Stop on n-…-3231bf at t -> Some({why: StoppedByUser, at: t, …}).
-    pub fn revoke_submit_grant(
-        &mut self,
-        step: &str,
-        why: NmkGrantRevoke,
-        at: u64,
-    ) -> Option<NmkSubmitRevocation> {
-        let grant = self.submit_grants.remove(step)?;
-        let revocation = NmkSubmitRevocation { grant, at, why };
-        if why != NmkGrantRevoke::StepRemoved {
-            self.submit_revocations
-                .insert(step.to_owned(), revocation.clone());
-        }
-        Some(revocation)
-    }
-
-    /// The workspace N still owns this node (G14=b): it created it, has not handed it off and
-    /// no change was submitted on it or below it. Example: a task n-ws added a minute ago -> true.
-    pub fn ws_owns(&self, spec_id: &str) -> bool {
-        self.creator(spec_id) == Some(WORKSPACE_N)
-    }
-
-    /// The N that created this node and still owns it (G14=b, O-65): not handed over, no
-    /// change on it or below it yet. Example: step 085292 the gy4g task N just added ->
-    /// Some("n-orbit-api-cmyr-gy4g"); after its handoff -> None.
-    pub fn creator(&self, spec_id: &str) -> Option<&str> {
-        self.created.get(spec_id).map(String::as_str)
-    }
-
-    /// Hand every created node at or above `spec_id` over to its own N, e.g. a submit on
-    /// step "api#a1b2/c3d4/k3f9aa" releases "api#a1b2/c3d4" and "api#a1b2". Returns whether any went.
-    pub fn release_created(&mut self, spec_id: &str) -> bool {
-        let before = self.created.len();
-        self.created
-            .retain(|owned, _| !Self::spec_id_within(spec_id, owned));
-        before != self.created.len()
-    }
-
-    /// Open a change for the submitting node and route it by the intent gsdv read from the
-    /// documents: to that intent's M (created on first sight), or to no M (`manager` "") when
-    /// there is none; the caller then holds it for its intent. Development comes only from a
-    /// step's N; smoke and research from any N. Returns the change and the M created for it.
-    /// Example: step N + Some("dark-mode") -> ("c7", Some("m2")); task N + smoke + None ->
-    /// ("c8", None) with c8.manager "".
+    /// Open a change on node `source` for its N `owner` and route it by the intent gsdv read
+    /// from the documents: to that intent's M (created on first sight), or to no M (`manager`
+    /// "") when there is none; the caller then holds it for its intent. Development is only for
+    /// a step; smoke and research for any node. Returns the change and the M created for it.
+    /// Example: step a1b2c3, "n-i-dark-mode", Some("dark-mode") -> ("c7", Some("m2")); a task,
+    /// "n-ws", smoke, None -> ("c8", None) with c8.manager "".
     pub fn submit_change(
         &mut self,
         source: &NmkRequirement,
+        owner: &str,
         kind: NmkTaskKind,
         text: &str,
         intent: Option<&str>,
@@ -2149,9 +1991,6 @@ impl NmkState {
         if kind == NmkTaskKind::Development && source.kind != WorkflowAgentTargetKind::Step {
             return Err(DEVELOPMENT_FROM_STEP.into());
         }
-        // The first change on a node (or below it) hands the created nodes above it over to
-        // their own N (G14=b, O-65).
-        self.release_created(&source.spec_id);
         let (manager, created) = match intent {
             Some(intent) => {
                 let (manager, created) = self.route_intent(intent);
@@ -2163,7 +2002,7 @@ impl NmkState {
         self.changes.insert(
             id.clone(),
             NmkChange {
-                source_n: source.id.clone(),
+                source_n: owner.to_owned(),
                 manager,
                 intent: intent.map(str::to_owned),
                 kind,
@@ -2179,7 +2018,7 @@ impl NmkState {
                 verify: None,
                 legacy_suite: None,
                 reviews: Vec::new(),
-                node: None,
+                node: Some(source.id.clone()),
                 merges: Default::default(),
                 dispatch_seq: Default::default(),
                 deliveries: Default::default(),
@@ -2198,7 +2037,8 @@ impl NmkState {
         Ok((id, created))
     }
 
-    /// Apply an update from its source N. Example: amending c5 retires its pending review.
+    /// Apply an amend from an N (any N: it edits any document). Example: amending c5 retires
+    /// its pending review.
     pub fn amend_change(
         &mut self,
         source_n: &str,
@@ -2208,8 +2048,8 @@ impl NmkState {
         require_text(text)?;
         let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
         change.refuse_cancelled(change_id)?;
-        if change.source_n != source_n {
-            return Err("Only the originating requirement may amend this change".into());
+        if change.source_n != source_n && !is_n_agent(source_n) {
+            return Err("Only an N may amend a change".into());
         }
         if change
             .reviews
@@ -2883,23 +2723,27 @@ impl NmkState {
         id
     }
 
-    /// Record a defect found in `change_id` for another step's N (`target`), who decides on a
-    /// fix and answers M. Retrying the same open report returns it, e.g. -> ("d4", false).
+    /// Record a defect found in `change_id` on another node (`node`) for that node's N
+    /// (`owner`), who decides on a fix and answers M. Retrying the same open report returns
+    /// it. Example: (m1, "c86", "n-…-lpsjl1", "n-i-export", "EPERM …") -> ("d4", true), again ->
+    /// ("d4", false).
     pub fn report(
         &mut self,
         manager: &str,
         change_id: &str,
-        target: &str,
+        node: &str,
+        owner: &str,
         text: &str,
     ) -> Result<(String, bool), String> {
         require_text(text)?;
         let change = self.change_of_manager(manager, change_id)?;
         change.refuse_cancelled(change_id)?;
-        if change.source_n == target {
+        if change.target() == node {
             return Err(format!(
-                "{target} is the step of {change_id}: handle the defect inside {change_id}"
+                "{node} is the step of {change_id}: handle the defect inside {change_id}"
             ));
         }
+        let target = owner;
         let text = text.trim();
         if let Some((id, _)) = self.decisions.iter().find(|(_, decision)| {
             decision.kind == NmkDecisionKind::Report
@@ -2923,48 +2767,6 @@ impl NmkState {
                 answer: None,
                 withdrawal_reason: None,
                 kind: NmkDecisionKind::Report,
-                waits_for: Vec::new(),
-                at: crate::file_sink::now_ms(),
-                options: Vec::new(),
-                recommend: None,
-                detail: None,
-            },
-        );
-        Ok((id, true))
-    }
-
-    /// Open (or find the same pending) document change request from one N to the N of the
-    /// document, e.g. step N n-…-mbliyd -> project N n-…-cmyr "契约加 DELETE" -> ("d21", true).
-    pub fn request(
-        &mut self,
-        requester: &str,
-        target: &str,
-        text: &str,
-    ) -> Result<(String, bool), String> {
-        require_text(text)?;
-        let text = text.trim();
-        if let Some((id, _)) = self.decisions.iter().find(|(_, decision)| {
-            decision.kind == NmkDecisionKind::Request
-                && decision.pending()
-                && decision.manager == requester
-                && decision.source_n == target
-                && decision.question == text
-        }) {
-            return Ok((id.clone(), false));
-        }
-        let id = next_id(&self.decisions, "d");
-        self.decisions.insert(
-            id.clone(),
-            NmkDecision {
-                source_n: target.to_owned(),
-                manager: requester.to_owned(),
-                worker: None,
-                worker_plan: None,
-                change_id: String::new(),
-                question: text.to_owned(),
-                answer: None,
-                withdrawal_reason: None,
-                kind: NmkDecisionKind::Request,
                 waits_for: Vec::new(),
                 at: crate::file_sink::now_ms(),
                 options: Vec::new(),

@@ -1,24 +1,22 @@
 #!/bin/sh
-# NMK reply titles in the TUI: two clones (repos/webapp, repos/webapp-fork) with the same
-# project and task names each have a question for the user on the same-named step "读取设置", another
-# pair differs only at the task (接口 / 应用), one step is unique, one step's label holds
-# " / " ("输入 / 输出格式"), and the workspace directory is named like the repo "webapp-fork",
-# whose repo N also has a question for the user. Private tmux server, stub providers (nmk_provider.rb),
-# isolated HOME / GSDV_STORE_PATH.
+# NMK reply titles in the TUI, one N per intent: two clones (repos/webapp, repos/webapp-fork) with
+# the same project and task names; their steps carry intents (the two "验收用例" across tasks share
+# `acceptance`; the same-named "读取设置" steps have different intents), one step's label holds
+# " / " ("输入 / 输出格式"), one intent name is long, and the workspace directory is named like
+# the repo "webapp-fork", whose root (no intent) is the workspace N's. The ledger, written with
+# one N per node, has a question for the user from each node's old N. Private tmux server, stub
+# providers (nmk_provider.rb), isolated HOME / GSDV_STORE_PATH.
 #
 # Proves (each prints PASS):
-# 1. The lone step shows just its node name; the pair across repos shows "repo / … / 读取设置";
-#    the pair across tasks shows "接口 / 验收用例" and "应用 / 验收用例"; the label
-#    "输入 / 输出格式" stays whole (titles come from the tree's labels, not the split path); the
-#    workspace N reads "Workspace webapp-fork" as on the tree, apart from the repo N "webapp-fork".
-# 2. Moving the mouse onto an abbreviated title paints a box with the full path
-#    ("webapp / 重构 / 接口 / 读取设置"); moving it away removes the box; the
-#    workspace N, whose title is its whole name ("Workspace webapp-fork"), shows no box.
+# 1. One title per N: 「N · <intent>」 for each intent (two steps of one intent make one title
+#    with count 2) and "Workspace webapp-fork" for the workspace N (the repo root's question and
+#    its own, count 2); no node path or step label is a title any more.
+# 2. A title shown whole shows no box when hovered (an intent N's, the workspace N's).
 # 3. A full-width divider row, as wide as the rule above the "Awaiting reply │ Progress │ Document changes" header, parts the last reply
 #    row from the M tab row ("[○ M1 ›]"); clicking it opens nothing, clicking the last reply's
 #    detail row just above it opens that N (and its questions in the right panel, which stays
 #    open from here on), and the M1 tab's "›]" opens M1.
-# 4. In a narrow terminal (80 columns, the question panel still open) the long lone title keeps
+# 4. In a narrow terminal (80 columns, the question panel still open) the long intent title keeps
 #    its end after "…", and hovering it shows the whole name. That list is 22 columns: the tab
 #    header reads "Replies 8│Prog│Docs 2", every label whole (no "Progr").
 # 5. There M2's tab (intent "dark-mode-settings-page-redesign") has no room for its name: it is
@@ -146,11 +144,14 @@ begin
     git(dir, 'add', '-A')
     git(dir, 'commit', '-q', '-m', 'fixture')
   end
+  # Each step's own intent (one N per intent); the long one is cut in a narrow list.
+  long_intent = 'rebuild-settings-index-files'
+  step = ->(id, title, owner) { "## [ ]#{id} #{title}\n意图：#{owner}\n\n说明。\n" }
   spec_repo.('repos/webapp', 'wa01',
-             'c3d4.task-接口.md' => "## [ ]aaaa01 读取设置\n说明。\n\n## [ ]aaaa02 验收用例\n说明。\n",
-             'e5f6.task-应用.md' => "## [ ]aaaa03 验收用例\n说明。\n\n## [ ]aaaa04 #{slashed}\n说明。\n")
+             'c3d4.task-接口.md' => step.('aaaa01', '读取设置', intent) + "\n" + step.('aaaa02', '验收用例', 'acceptance'),
+             'e5f6.task-应用.md' => step.('aaaa03', '验收用例', 'acceptance') + "\n" + step.('aaaa04', slashed, 'io-format'))
   spec_repo.('repos/webapp-fork', 'wf01',
-             'c3d4.task-接口.md' => "## [ ]bbbb01 读取设置\n说明。\n\n## [ ]bbbb02 #{long}\n说明。\n")
+             'c3d4.task-接口.md' => step.('bbbb01', '读取设置', 'read-settings') + "\n" + step.('bbbb02', long, long_intent))
   n = ->(rel, repo, task, step) { "n-#{Xxh3.hex(rel)}-#{repo}-a1b2-#{task}-#{step}" }
   sources = {
     'c1' => n.('repos/webapp', 'wa01', 'c3d4', 'aaaa01'),
@@ -191,55 +192,35 @@ begin
     text.include?('Awaiting reply')
   end
 
-  # 1. Titles over all tabs.
-  expected = ['webapp / … / 读取设置', 'webapp-fork / … / 读取设置', '接口 / 验收用例',
-              '应用 / 验收用例', long, 'Workspace webapp-fork', 'webapp-fork', slashed]
+  # 1. Titles over all tabs: one per N.
+  long = "N · #{long_intent}"
+  expected = {"N · #{intent}" => 1, 'N · read-settings' => 1, 'N · acceptance' => 2, 'N · io-format' => 1,
+              long => 1, 'Workspace webapp-fork' => 2}
   rows = until_true('reply titles') do
     found = reply_rows(screen)
-    found if expected.all? { |title| found.any? { |_, text| text == title } }
+    found if expected.keys.all? { |title| found.any? { |_, text| text == title } }
   end
-  fail("old two-segment title still shown: #{rows}") if rows.any? { |_, text| text.include?('接口 / 读取设置') }
-  fail("a label holding ' / ' was split: #{rows}") if rows.any? { |_, text| text == '输出格式' }
-  fail("the workspace N reads like the repo: #{rows}") if rows.count { |_, text| text == 'webapp-fork' } != 1
-  puts "PASS titles: lone -> #{long.inspect}; across repos -> \"webapp / … / 读取设置\" and " \
-       "\"webapp-fork / … / 读取设置\"; across tasks -> \"接口 / 验收用例\" and \"应用 / 验收用例\"; " \
-       "#{slashed.inspect} whole; \"Workspace webapp-fork\" apart from the repo N \"webapp-fork\""
+  counts = expected.to_h do |title, _|
+    at, = rows.find { |_, text| text == title }
+    [title, screen.lines[at].split('│', 2).first.to_s[/(\d+)\s*\z/, 1].to_i]
+  end
+  fail("titles other than the Ns': #{rows}") unless rows.size == expected.size
+  fail("question counts per N: #{counts}, want #{expected}") unless counts == expected
+  fail("a node label is still a title: #{rows}") if rows.any? { |_, text| text.include?('读取设置') || text.include?('验收用例') }
+  puts "PASS titles: one per N #{rows.map(&:last)} with counts #{counts.values}"
 
-  # 2. Hover tip.
-  full = 'webapp / 重构 / 接口 / 读取设置'
-  fail("full path shown before hovering: #{full}") if screen.include?(full)
-  row, = rows.find { |_, text| text == expected[0] }
-  hover(3, row + 1)
-  # Wait for the tooltip's bottom border too: the assertion is about the rows around the path.
-  tip = until_true('hover did not show the full path') do
-    text = screen
-    at = text.lines.index { |l| l.include?(full) }
-    text if at && text.lines[at + 1].to_s.include?('└')
+  # 2. Hover: a title shown whole needs no box.
+  [['N · io-format', 'N · io-format'], ['Workspace webapp-fork', 'Workspace webapp-fork']].each do |title, text|
+    row, = rows.find { |_, found| found == title }
+    hover(3, row + 1)
+    sleep 1
+    fail("#{title}, shown whole, showed a tip") if screen.lines.any? { |l| l.match?(/│ #{Regexp.escape(text)}\s*│/) }
   end
-  line = tip.lines.index { |l| l.include?(full) }
-  fail('the full path is not boxed') unless tip.lines[line].match?(/│ #{Regexp.escape(full)} │/) &&
-                                            tip.lines[line - 1].include?('┌') && tip.lines[line + 1].include?('└')
-  hover(150, 3)
-  until_true('the tip stayed after the pointer left') { !screen.include?(full) }
-  # A lone step drops its ancestors too: its tip tells where it lives.
-  lone_row, = rows.find { |_, text| text == long }
-  hover(3, lone_row + 1)
-  until_true('the lone step showed no full path') { screen.include?("webapp-fork / 重构 / 接口 / #{long}") }
-  # The slashed label is one segment: its tip is its ancestry plus the whole label.
-  slashed_row, = rows.find { |_, text| text == slashed }
-  hover(3, slashed_row + 1)
-  until_true('the slashed step showed no full path') { screen.include?("webapp / 重构 / 应用 / #{slashed}") }
-  ws_row, = rows.find { |_, text| text == 'Workspace webapp-fork' }
-  hover(2, ws_row + 1)
-  until_true('the slashed tip stayed') { !screen.include?("应用 / #{slashed}") }
-  sleep 1
-  fail('the workspace N, shown whole, showed a tip') if screen.lines.any? { |l| l.match?(/│ Workspace webapp-fork\s*│/) }
-  puts "PASS hover: \"#{expected[0]}\" shows a box with #{full.inspect}; it goes when the pointer leaves; " \
-       'a lone step shows its path; the workspace N shows none'
+  puts 'PASS hover: titles shown whole (an intent N, the workspace N) show no box'
 
   # 3. Divider between the reply list and the M tabs.
   hover(150, 3)
-  until_true('the tip stayed before the divider check') { !screen.include?("应用 / #{slashed}") }
+  until_true('the tip stayed before the divider check') { screen.lines.none? { |l| l.match?(/│ (N · |Workspace )\S+\s*│/) } }
   frame = screen
   lines = frame.lines
   top = lines.index { |line| line.include?('Awaiting reply') } - 1
@@ -285,7 +266,7 @@ begin
   end
   fail('the question panel closed before the narrow checks') unless panel_open?
   hover(3, cut[0] + 1)
-  until_true('hovering the cut title did not show its whole name') { screen.include?("接口 / #{long}") }
+  until_true('hovering the cut title did not show its whole name') { screen.lines.any? { |l| l.include?("│ #{long} │") } }
   puts "PASS narrow: with the question panel open the long title reads #{cut[1].inspect} and its tip " \
        'shows the whole name'
   # There the list is 22 columns: the tabs take their compact names, each whole (never "Progr").
@@ -298,7 +279,7 @@ begin
     head_cells.match?(/\AReplies \d+│Prog│Docs( \d+)?\z/)
   puts "PASS compact tabs: the 22-column header reads #{head_cells.inspect}"
   hover(79, 1)
-  until_true('the narrow tip stayed') { !screen.include?("接口 / #{long}") }
+  until_true('the narrow tip stayed') { screen.lines.none? { |l| l.include?("│ #{long} │") } }
 
   # 5. M2's tab: no room for its whole intent name, so it is cut with "…" and its tip names it.
   caption = "M2 · #{intent}"

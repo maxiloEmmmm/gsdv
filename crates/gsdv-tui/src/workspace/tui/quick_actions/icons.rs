@@ -70,8 +70,6 @@ pub(super) fn for_menu(action: &MenuAction) -> Icon {
                 Canvas::Models => SETTINGS,
                 Canvas::ResumeEnvironment(_) | Canvas::StartSteps(..) => START,
                 Canvas::PauseWorkspace => [" ▌▌", " ─ "],
-                Canvas::StopDoneSteps(..) => STOP,
-                Canvas::SubmitStep(..) => [" ↑ ", "─┴─"],
                 _ => COMMAND,
             }
         }

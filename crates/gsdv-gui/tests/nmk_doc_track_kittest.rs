@@ -1,7 +1,7 @@
 //! GUI E2E: the 文档变更 feed and its track-changes view. The reply area has three tabs; 待确认
-//! holds only questions, the feed lives in 「Document changes N」. With Import's N in the center
-//! (its question clicked), clicking a feed row committed by the task N brings that committer
-//! to the center and shows the edited step as a document: only the changed characters marked,
+//! holds only questions, the feed lives in 「Document changes N」. With the flow intent's N in the
+//! center (its question, taken over from Import's old per-step N, clicked), clicking a feed row
+//! committed by the workspace N brings that committer to the center and shows the edited step as a document: only the changed characters marked,
 //! the inserted ones green, the deleted ones red and struck, the rest in the body color; an
 //! added paragraph green, a deleted bullet struck. Agents are offline stubs.
 
@@ -26,12 +26,15 @@ const ADDED: &str = "导出完成后在状态栏提示文件路径。";
 /// The task file of the fixture: steps Export and Import.
 const TASK: &str = "gsdv-spec/ps/p001.data/t001.task-flow.md";
 
-/// The task N, which committed the change (not Export's own N).
-const TASK_N: &str = "n-root-r001-p001-t001";
+/// The workspace N, which committed the change (not the N of Export's intent).
+const TASK_N: &str = "n-ws";
+
+/// The N of the steps' intent `flow`, which owns Import's question.
+const FLOW_N: &str = "n-i-flow";
 
 /// Open Import's question, then the feed row, and read the marks.
 ///
-/// Example: the row 「Export：改成修改时间」 -> center 「codex native session n-root-r001-p001-t001」,
+/// Example: the row 「Export：改成修改时间」 -> center 「codex native session n-ws」,
 /// 「修改」 green, 「创建」 red and struck, 「按照」 plain.
 #[test]
 fn feed_row_opens_its_committer_and_marks_only_changed_characters() {
@@ -77,10 +80,11 @@ fn feed_row_opens_its_committer_and_marks_only_changed_characters() {
         exact(h, "Document changes 1").or_else(|| exact(h, "Docs 1"))
     });
     println!("PASS tabs: 待确认 holds the question only; 「Document changes 1」 is a tab");
-    // 2. Import's N comes to the center with its question.
+    // 2. The intent's N (which took Import's question over from its old per-step N) comes to
+    // the center with it.
     click(&mut gui, question.center());
-    wait_for(&mut gui, "Import's N in the center", 30, |h| {
-        exact(h, &format!("codex native session {import}"))
+    wait_for(&mut gui, "the flow N in the center", 30, |h| {
+        exact(h, &format!("codex native session {FLOW_N}"))
     });
     // 3. The feed row brings its committer (the task N) to the center and shows the change
     // (the tab is found again: the question's panel moved the layout).
@@ -97,8 +101,8 @@ fn feed_row_opens_its_committer_and_marks_only_changed_characters() {
         exact(h, &format!("codex native session {TASK_N}"))
     });
     assert!(
-        exact(&gui, &format!("codex native session {import}")).is_none(),
-        "Import's N is still in the center"
+        exact(&gui, &format!("codex native session {FLOW_N}")).is_none(),
+        "the flow N is still in the center"
     );
     wait_for(&mut gui, "the track-changes view", 60, |h| {
         find(h, "状态栏提示")
@@ -225,7 +229,7 @@ fn write_fixture(workspace: &Path) -> String {
         "# Data\n",
     );
     let base = format!(
-        "# Flow\n\n## [ ]aaaaaa Export\n\n{SENTENCE}\n\n- 保留原始编码\n- 跳过已删除的记录\n\n## [ ]bbbbbb Import\n\n导入 CSV。\n"
+        "# Flow\n\n意图：flow\n\n## [ ]aaaaaa Export\n\n{SENTENCE}\n\n- 保留原始编码\n- 跳过已删除的记录\n\n## [ ]bbbbbb Import\n\n导入 CSV。\n"
     );
     write(&workspace.join(TASK), &base);
     commit_repo(workspace);

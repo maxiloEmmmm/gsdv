@@ -1,11 +1,12 @@
 #!/bin/sh
 # The repeat breaker stops loops, not work. TUI on a private tmux server, stub providers
-# (nmk_provider.rb), an isolated HOME and GSDV_STORE_PATH. One task with four steps; the ledger
-# holds c1..c4 (Alpha..Delta), all managed by m1.
+# (nmk_provider.rb), an isolated HOME and GSDV_STORE_PATH. One task (`意图：flow`) with four
+# steps; the ledger holds c1..c4 (Alpha..Delta), all managed by m1, all of the intent's N n-i-flow.
 #
 # Rows (each prints PASS or FAIL with what it saw; the script exits 1 if any row failed, so a run
 # against an older binary shows that binary's behavior row by row):
-# 1 progress  The env-baseline replay (0:20): four Ns amend c1..c4, m1 gets the four amend
+# 1 progress  The env-baseline replay (0:20): the N amends c1..c4 (opened from each step's row),
+#             m1 gets the four amend
 #             digests before it starts a turn, then works them off in four consecutive turns,
 #             each redispatching one change (distinct commands). m1 keeps running: no
 #             `breaker` row, not unhealthy, the same process.
@@ -194,15 +195,18 @@ begin
   section = lambda do |id, name|
     "## [ ]#{id} #{name}\n\n#{name} 的行为。\n\n### 需要验证如下\n#### #{name} flow case {#c#{id[0]}01}\n"
   end
-  File.write(task_doc, "# Flow\n\n流程任务。\n\n#{steps.map { |id, name| section.(id, name) }.join("\n")}")
+  File.write(task_doc, "# Flow\n\n意图：flow\n\n流程任务。\n\n#{steps.map { |id, name| section.(id, name) }.join("\n")}")
   git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
   git(@workspace, 'config', 'user.email', 'nmk@example.test')
   git(@workspace, 'add', '-A')
   git(@workspace, 'commit', '-q', '-m', 'base')
-  n = steps.keys.zip(names).to_h { |id, name| [name, "n-root-r001-p001-t001-#{id}"] }
+  # The changes were written by an older gsdv with one N per step; on load they are n-i-flow's,
+  # and every step's row opens that one N.
+  old = steps.keys.zip(names).to_h { |id, name| [name, "n-root-r001-p001-t001-#{id}"] }
+  n = names.to_h { |name| [name, 'n-i-flow'] }
   changes = names.each_with_index.to_h do |name, i|
-    ["c#{i + 1}", {source_n: n.fetch(name), manager: 'm1', kind: 'development', text: "#{name} work",
+    ["c#{i + 1}", {source_n: old.fetch(name), manager: 'm1', kind: 'development', text: "#{name} work",
                    workers: [], results: {}}]
   end
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},

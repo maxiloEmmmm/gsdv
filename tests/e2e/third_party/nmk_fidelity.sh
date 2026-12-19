@@ -3,37 +3,38 @@
 # private tmux server, stub providers (nmk_provider.rb), isolated HOME and GSDV_STORE_PATH. The
 # workspace repository holds task flow (意图：flow) with steps Alpha (cases 「实测 导出 case」 and
 # 「Alpha flow case」) and Bravo; c1 (Alpha) and c2 (Bravo) are open in the ledger; repository
-# libcore (nested, origin/HEAD set) has no spec yet.
+# libcore (nested, origin/HEAD set) has no spec yet. One N per intent: n-i-flow (opened from any
+# step row) owns every document of flow and writes all of them; the ledger's per-step changes are
+# rehomed to it on load.
 #
 # Rows (each prints PASS or FAIL with what it saw; the script exits 1 if any row failed, so a run
 # against an older binary shows that binary's behavior row by row):
-# 1 fact      m1 dispatches c1 to a new K. The user tells Alpha's N 「测试机用 lab-a」; the N runs
-#             `fact "测试机：lab-a" --scope task`: gsdv writes 「- 测试机：lab-a」 under a new 「## 测试环境」 in
+# 1 fact      m1 dispatches c1 to a new K. The user opens Alpha and tells flow's N 「测试机用 lab-a」; the
+#             N runs `fact "测试机：lab-a" --scope <task>`: gsdv writes 「- 测试机：lab-a」 under a new 「## 测试环境」 in
 #             the task's introduction on main, and k1 reads 「[约定更新] … 测试机：lab-a」 at once;
 #             c1 stays on plan 0 (no amend). `fact "测试机：lab-b"` replaces that line (same key),
 #             the reply names the old line and k1 reads 「（取代 测试机：lab-a）」; a fact without an
 #             environment word lands under 「## 约定」. A `spec edit` that writes a
 #             「## 测试环境」 itself is refused naming `nmk fact`.
-# 2 edit-note Alpha's N edits its step while k1 develops c1: the reply's note says the edit does
+# 2 edit-note flow's N edits Alpha's step while k1 develops c1: the reply's note says the edit does
 #             not interrupt k1 and 「K 会在下次派工读到」, names `--invalidates`, and no longer
 #             pushes 「要 K 按它做就发 amend」. m1's redispatch of plan 0 records the edit's commit
 #             as the plan's spec.
 # 3 amend     `amend c1 TEXT` without --invalidates is refused naming --invalidates; one naming a
 #             case the step lacks is refused listing the step's cases; `--invalidates "实测 导出
 #             case"` opens plan 1 and m1 reads 「作废：实测 导出 case」.
-# 4 drop      Bravo's own N cannot drop Bravo; the task N's `spec drop bbbbbb --why …` deletes the
-#             step on main in one commit and gsdv cancels c2 through the cancel path (by the task
-#             N, the user's words in the reason).
-# 7 scope     (right after 1) `fact … --scope repo` is refused; Alpha's N `fact "测试机：lab2"`
-#             without --scope lands in its own step (`### 测试环境` in the step body, the task's
-#             lab-b stays) and k1 reads it; `fact "测试机：lab1" --scope project` lands in the
-#             project root but is not sent to k1 (reply `overridden` names c1 and the step's
-#             line), and k1's `show c1` lists 测试机：lab2 (not lab1, not the task's lab-b) under
-#             `standing`.
-# 5 scaffold  The workspace N adds a step to libcore with `--coord <workspace>#p001/t001`: one
-#             commit on libcore's main writes an empty root and project and a task holding only
+# 4 drop      flow's N `spec drop bbbbbb --why …` deletes the step on main in one commit and gsdv
+#             cancels c2 through the cancel path (by that N, the user's words in the reason).
+# 7 scope     (right after 1) `fact … --scope repo` and a fact without --scope are refused;
+#             `fact "测试机：lab2" --scope aaaaaa` lands in Alpha's step (`### 测试环境` in the
+#             step body, the task's lab-b stays) and k1 reads it; `fact "测试机：lab1" --scope
+#             <project>` lands in the project root but is not sent to k1 (reply `overridden` names
+#             c1 and the step's line), and k1's `show c1` lists 测试机：lab2 (not lab1, not the
+#             task's lab-b) under `standing`.
+# 5 scaffold  flow's N adds a step to libcore with `--coord <workspace>#p001/t001`: one commit on
+#             libcore's main writes an empty root and project and a task holding only
 #             「意图：flow」 and `## References` `[1] <workspace>/<coordination task file> — <title>`,
-#             with the step before it; no 「见 …」 sentence. The task N then lists the new step in
+#             with the step before it; no 「见 …」 sentence. The same N then lists the new step in
 #             the coordination task's References, and `gsdv spec graph` shows that edge, no node
 #             referenced twice, no reference from libcore back, no lint and no unresolved entry.
 # 6 feed      Every row of the document change feed carries the size against the user's words:
@@ -251,6 +252,7 @@ begin
   git(libcore, 'push', '-q', 'origin', 'main')
   git(libcore, 'remote', 'set-head', 'origin', 'main')
   task = 'n-root-r001-p001-t001'
+  # The ledger an older gsdv wrote: one N per step, rehomed to flow's N on load.
   alpha = "#{task}-aaaaaa"
   bravo = "#{task}-bbbbbb"
   charlie = "#{task}-cccccc"
@@ -282,26 +284,27 @@ begin
   end
   m1 = identity('m1')
 
-  # 1 fact: k1 works on c1; the user says one line to Alpha's N, which records it as a fact.
+  # 1 fact: k1 works on c1; the user opens Alpha and says one line to flow's N, which records it as a fact.
   dispatched = cli(m1, 'dispatch', 'c1', '实现 Alpha 导出', '--plan', '0')
   k1 = dispatched.fetch('worker_id')
   received(k1, 'c1 plan 0')
   open_node('Alpha')
-  a = identity(alpha)
+  flow = 'n-i-flow'
+  a = identity(flow)
   said = '测试机用 lab-a 就行'
   tmux('send-keys', '-l', '-t', @pane, said)
   tmux('send-keys', '-t', @pane, 'Enter')
   sleep 1
-  first = cli(a, 'fact', '测试机：lab-a', '--scope', 'task')
+  first = cli(a, 'fact', '测试机：lab-a', '--scope', task)
   doc_a = until_true('the fact is not on main') { text = on_main; text if text.include?('测试机：lab-a') }
   intro_a = doc_a[0, doc_a.index('## [ ]aaaaaa')]
   got_a = received(k1, '[约定更新]', '测试机：lab-a')
-  second = cli(a, 'fact', '测试机：lab-b', '--scope', 'task')
+  second = cli(a, 'fact', '测试机：lab-b', '--scope', task)
   doc_b = until_true('lab-b is not on main') { text = on_main; text if text.include?('测试机：lab-b') }
   got_b = received(k1, '测试机：lab-b（取代 测试机：lab-a）')
   # A line without the key supersedes nothing: the reply shows what stays and how to name it.
-  loose = cli(a, 'fact', '测试机改用 lab-d', '--scope', 'task')
-  rule = cli(a, 'fact', '删除前不用再问用户', '--scope', 'task')
+  loose = cli(a, 'fact', '测试机改用 lab-d', '--scope', task)
+  rule = cli(a, 'fact', '删除前不用再问用户', '--scope', task)
   doc_c = until_true('the rule is not on main') { text = on_main; text if text.include?('删除前不用再问用户') }
   ok_own, own = nmk(a, 'spec', 'edit', 'aaaaaa', '--old-file', fragment('Alpha 的行为。'),
                     '--new-file', fragment("Alpha 的行为。\n\n## 测试环境\n- 测试机：lab-c"), '--why', '自己写测试机')
@@ -320,13 +323,14 @@ begin
          "c1 amendments #{c1['amendments'].inspect} (plan 0 kept)",
          "spec edit writing ## 测试环境: #{own.to_s[0, 110]}"])
 
-  # 7 scope: the narrowest node by default, never the repository root; a step's line wins.
+  # 7 scope: the node the N names, never the repository root; a step's line wins.
   ok_repo, repo_err = nmk(a, 'fact', '测试机：lab9', '--scope', 'repo')
-  step_fact = cli(a, 'fact', '测试机：lab2')
+  ok_none, none_err = nmk(a, 'fact', '测试机：lab8')
+  step_fact = cli(a, 'fact', '测试机：lab2', '--scope', 'aaaaaa')
   doc_s = until_true('the step fact is not on main') { text = on_main; text if text.include?('测试机：lab2') }
   alpha_body = doc_s[doc_s.index('## [ ]aaaaaa')...doc_s.index('## [ ]bbbbbb')]
   got_s = received(k1, '[约定更新]', '测试机：lab2')
-  wide = cli(a, 'fact', '测试机：lab1', '--scope', 'project')
+  wide = cli(a, 'fact', '测试机：lab1', '--scope', "#{File.basename(@workspace)}#p001")
   project_doc = until_true('the project fact is not on main') do
     text = git(@workspace, 'show', 'main:gsdv-spec/ps/p001.desktop/root.md')
     text if text.include?('测试机：lab1')
@@ -336,21 +340,22 @@ begin
   ok_show, shown = nmk(identity(k1), 'show', 'c1')
   held = ok_show ? shown.dig('standing', '测试环境').to_a : ["show failed: #{shown}"]
   sleep 1
-  judge('7 scope: a fact defaults to the N\'s own step, --scope repo is refused, the step overrides the project for k1',
+  judge('7 scope: a fact names its node (none and repo refused), the step overrides the project for k1',
         !ok_repo && repo_err.include?('--scope repo') && !on_main.include?('lab9') &&
+          !ok_none && none_err.include?('--scope NODE') && !on_main.include?('lab8') &&
           alpha_body.include?("### 测试环境\n- 测试机：lab2\n") && doc_s[0, doc_s.index('## [ ]aaaaaa')].include?('测试机：lab-b') &&
           step_fact['delivered_to'] == ["c1→#{k1}"] && got_s &&
           project_doc.include?("## 测试环境\n- 测试机：lab1\n") && wide['delivered_to'] == [] &&
           wide['overridden'].to_a.any? { |line| line.start_with?('c1') && line.include?('测试机：lab2') } &&
           digests(k1).none? { |digest| digest.include?('测试机：lab1') } &&
           held.include?('- 测试机：lab2') && held.none? { |line| line.include?('lab1') || line.include?('lab-b') },
-        ["--scope repo: #{repo_err.to_s[0, 90]}",
+        ["--scope repo: #{repo_err.to_s[0, 90]}", "no --scope: #{none_err.to_s[0, 90]}",
          "Alpha body: #{alpha_body.inspect[0, 160]}",
          "step fact reply: #{step_fact.slice('node', 'delivered_to').to_json}; k1 read: #{got_s.lines.grep(/约定更新/).first.to_s.strip}",
          "project fact reply: #{wide.slice('node', 'delivered_to', 'overridden').to_json}",
          "k1 show standing 测试环境: #{held.inspect}"])
 
-  # 2 edit-note: Alpha's N edits its step while k1 develops c1.
+  # 2 edit-note: flow's N edits Alpha's step while k1 develops c1.
   edited = cli(a, 'spec', 'edit', 'aaaaaa', '--old-file', fragment('Alpha 的行为。'),
                '--new-file', fragment('Alpha 的行为：导出带表头。'), '--why', '导出带表头')
   note = edited['note'].to_s
@@ -370,8 +375,7 @@ begin
   amended = cli(a, 'amend', 'c1', '--invalidates', '实测 导出 case', '导出改成 CSV')
   told = received('m1', 'amend c1 plan 1', '作废：实测 导出 case')
   # A heading written by hand without its ID is still a case an amend can name.
-  open_node('Charlie')
-  hand = cli(identity(charlie), 'amend', 'c3', '--invalidates', 'Charlie flow case', 'Charlie 改了')
+  hand = cli(a, 'amend', 'c3', '--invalidates', 'Charlie flow case', 'Charlie 改了')
   judge('3 amend: refused without --invalidates or with an unknown case; a named case opens plan 1',
         !ok_bare && bare.include?('--invalidates') && !ok_wrong && wrong.include?('没有 case「不存在 case」') &&
           wrong.include?('实测 导出 case') && amended['plan'] == 1 && amended['invalidates'] == ['实测 导出 case'] &&
@@ -379,29 +383,20 @@ begin
         ["without: #{bare.to_s[0, 120]}", "unknown case: #{wrong.to_s[0, 120]}",
          "with: #{amended.to_json}", "case without an ID: #{hand.to_json}", "m1 read: #{told.lines.first(3).map(&:strip).join(' / ')}"])
 
-  # 4 drop: one action by the task N removes Bravo and cancels c2.
-  open_node('Bravo')
-  b = identity(bravo)
-  ok_self, self_drop = nmk(b, 'spec', 'drop', 'bbbbbb', '--why', '用户：Bravo 不做了')
-  back
-  # The task N is started by a request from Bravo's N (its inbox), like a real cut.
-  cli(b, 'request', task, 'Bravo 不做了')
-  t = identity(task)
+  # 4 drop: one action by flow's N removes Bravo and cancels c2.
   heads = git(@workspace, 'rev-list', '--count', 'main').to_i
-  dropped = cli(t, 'spec', 'drop', 'bbbbbb', '--why', '用户：Bravo 不做了')
+  dropped = cli(a, 'spec', 'drop', 'bbbbbb', '--why', '用户：Bravo 不做了')
   c2 = until_true('c2 not cancelled') { change = registry.dig('changes', 'c2'); change if change['cancelled'] }
-  judge('4 drop: only the task N drops a step; gsdv deletes it and cancels its change',
-        !ok_self && self_drop.include?('只有') && !on_main.include?('## [ ]bbbbbb') && on_main.include?('## [ ]aaaaaa') &&
+  judge('4 drop: flow\'s N drops a step; gsdv deletes it and cancels its change',
+        !on_main.include?('## [ ]bbbbbb') && on_main.include?('## [ ]aaaaaa') &&
           git(@workspace, 'rev-list', '--count', 'main').to_i == heads + 1 &&
-          c2['cancelled']['by'] == task && c2['cancelled']['reason'].include?('用户：Bravo 不做了') &&
+          c2['cancelled']['by'] == flow && c2['cancelled']['reason'].include?('用户：Bravo 不做了') &&
           dropped['cancelled'].to_a.any? { |c| c['change_id'] == 'c2' },
-        ["Bravo's own N: #{self_drop.to_s[0, 110]}",
-         "task N reply: #{dropped.slice('commit', 'cancelled').to_json[0, 200]}",
+        ["N reply: #{dropped.slice('commit', 'cancelled').to_json[0, 200]}",
          "c2 cancelled: #{c2['cancelled'].to_json}"])
 
-  # 5 scaffold: the workspace N writes only the step; gsdv writes libcore's root, project and task.
-  cli(a, 'request', 'n-ws', '对账模块搬进 libcore')
-  ws = identity('n-ws')
+  # 5 scaffold: flow's N writes only the step; gsdv writes libcore's root, project and task.
+  ws = a
   coord = "#{File.basename(@workspace)}#p001/t001"
   before = git(libcore, 'rev-list', '--count', 'main').to_i
   made = cli(ws, 'spec', 'add-step', 'libcore', '--coord', coord, '--title', '核心对账',
@@ -414,7 +409,7 @@ begin
   cite = "## References\n[1] #{File.basename(@workspace)}/#{@task_doc.delete_prefix(@workspace + '/')} — "
   # The coordination task lists the new step (its N's edit); the scaffold task only cites it.
   step = made['spec_id'].to_s.split('/').last
-  listed = nmk(t, 'spec', 'edit', 't001', '--old-file', fragment(''),
+  listed = nmk(a, 'spec', 'edit', coord, '--old-file', fragment(''),
                '--new-file', fragment("## References\n[1] libcore##{step} — 核心对账\n"), '--why', '协同 libcore 的对账')
   graph_out, graph_err, = Open3.capture3({ 'HOME' => @home, 'GSDV_WORKSPACE_DIR' => @workspace, 'GSDV_STORE_PATH' => @store },
                                          @binary, 'spec', 'graph')

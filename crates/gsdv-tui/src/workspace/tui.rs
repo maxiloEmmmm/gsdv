@@ -3955,15 +3955,24 @@ impl TuiState {
                     pause,
                 ],
                 ContextTarget::Node(id) | ContextTarget::Terminal(id) => {
-                    let config = ws.nmk.agent_config(id);
-                    let kind = app.ctl.workspace.nmk_agent_kind(ws, id);
+                    // A document row's Agent controls show its owner N's state; the action keeps
+                    // the row (the runtime applies it to the owner and fetches the row's lane).
+                    let agent = app.ctl.workspace.nmk_agent_of(index, id);
+                    let config = ws.nmk.agent_config(&agent);
+                    let kind = app.ctl.workspace.nmk_agent_kind(ws, &agent);
                     let owner = AgentMenuOwner::Node(path.to_owned(), id.to_owned());
                     let mut items = agent_controls(
                         &owner,
                         app,
                         Some(kind),
-                        config.stopped || !app.ctl.workspace.nmk_host_running(index, id),
-                        Some(app.ctl.workspace.nmk_model_effort(ws, id, kind).1.as_str()),
+                        config.stopped || !app.ctl.workspace.nmk_host_running(index, &agent),
+                        Some(
+                            app.ctl
+                                .workspace
+                                .nmk_model_effort(ws, &agent, kind)
+                                .1
+                                .as_str(),
+                        ),
                         (kind == AgentKind::Codex).then_some(true),
                     );
                     if matches!(target, ContextTarget::Node(_))

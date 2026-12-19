@@ -216,12 +216,13 @@ def commit_in(k, change, files)
   git(tree, 'rev-parse', 'HEAD')
 end
 
-# In the N's terminal, say one line; the fixture runs `submit development TEXT` in that turn.
+# Open the step's row (its intent's N, n-i-e2e, comes) and say one line; the fixture runs
+# `submit development STEP TEXT` in that turn.
 # Example: submit_in_turn('sva001', '前置工作', '前置工作') -> "c1".
 def submit_in_turn(step, title, text)
-  run = File.join(@log, "line-run-#{step}")
-  File.write(run, ['submit', 'development', text].to_json)
-  n = agent_ending(step).fetch('GSDV_AGENT_ID')
+  run = File.join(@log, 'line-run-e2e')
+  File.write(run, ['submit', 'development', step, text].to_json)
+  n = agent_ending('e2e').fetch('GSDV_AGENT_ID')
   File.delete(prefix(n) + '.ran') rescue nil
   open_terminal(title)
   sleep 0.5
@@ -310,7 +311,7 @@ begin
 
   changes = steps.map do |id, (title, *)|
     row_menu(title, 'Start agent')
-    agent_ending(id)
+    agent_ending('e2e')
     submit_in_turn(id, title, title)
   end
   fail("change IDs #{changes}") unless changes == %w[c1 c2 c3 c4]

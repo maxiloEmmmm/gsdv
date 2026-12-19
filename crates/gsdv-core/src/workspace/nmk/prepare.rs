@@ -30,7 +30,7 @@ const PREPARE_NOTE: &str = "[NMK prepare] 用户没打开这个会话：处理�
 /// coordination node as written until the job resolves it.
 /// Example: SpecEdit { node: "ffffff", old, new, why } -> Ok(("ffffff", Replace { old, new },
 /// why)); Fact { text: "测试机：lab-b", scope: None } -> Ok(("", Fact { line }, Some(text)))
-/// ("" names the N's own node).
+/// (the scope names the node).
 pub(super) fn spec_command(
     command: Command,
 ) -> Result<(String, crate::nmk_spec::Edit, Option<String>), Command> {
@@ -242,6 +242,7 @@ impl WorkspaceRuntime {
         let starts: Vec<String> = view
             .requirements
             .iter()
+            .filter(|node| crate::nmk_model::is_n_agent(&node.id))
             .filter(|node| self.nmk_prepare_candidate(index, &node.id, &awaiting))
             .take(MAX_PREPARING - preparing)
             .map(|node| node.id.clone())

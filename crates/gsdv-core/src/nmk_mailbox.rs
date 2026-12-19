@@ -104,68 +104,15 @@ impl MailEntry {
         }
     }
 
-    /// Tell a step's N its step was started (O-46): submit development now; one entry per start,
-    /// so it is delivered once (online, or in its startup backlog).
-    /// Example: started by n-…-ner8 at 01:43:33 -> "开工：提交开发（来源 n-…-ner8，…）…".
-    pub fn development_request(step: &str, grant: &crate::nmk_model::NmkSubmitGrant) -> Self {
+    /// Ask an N to submit the steps the user started from the workflow tree; one entry per
+    /// start, so it is delivered once (online, or in its first digest).
+    /// Example: (["导出按钮（shop#p1/t1/a1b2c3）"], t) -> "[开工] 用户从树上开始了：导出按钮（…）…".
+    pub fn start_steps(steps: &[String], at: u64) -> Self {
         let text = format!(
-            "开工：提交开发（来源 {}，{}）。",
-            grant.by,
-            crate::file_sink::local_stamp(grant.at)
+            "[开工] 用户从树上开始了：{}。读规格后为每个 step `\"${{GSDV_BIN:-gsdv}}\" nmk submit development STEP TEXT`（已在开发的跳过）。",
+            steps.join("、")
         );
-        let key = format!("submit-grant\u{1f}{step}\u{1f}{}", grant.at);
-        Self {
-            hash: xxhash_rust::xxh3::xxh3_64(key.as_bytes()),
-            ..Self::new(None, text)
-        }
-    }
-
-    /// Tell a step's N that its start was withdrawn before it submitted (O-51); one entry per
-    /// withdrawal, delivered once (online, or first thing when its session is resumed).
-    /// Example: user Stop at 18:24:20 -> "[开工已撤回] 你之前收到的开工…".
-    pub fn submit_revoked(step: &str, revocation: &crate::nmk_model::NmkSubmitRevocation) -> Self {
-        let text = format!(
-            "[开工已撤回] 你之前收到的开工（来源 {}，{}）已于 {} 撤回：{}。",
-            revocation.grant.by,
-            crate::file_sink::local_stamp(revocation.grant.at),
-            crate::file_sink::local_stamp(revocation.at),
-            revocation.why.reason_zh()
-        );
-        let key = format!("submit-revoked\u{1f}{step}\u{1f}{}", revocation.at);
-        Self {
-            hash: xxhash_rust::xxh3::xxh3_64(key.as_bytes()),
-            ..Self::new(None, text)
-        }
-    }
-
-    /// Tell the N that granted a step's submit permission what became of it (results go back
-    /// to whoever started the work); one entry per result, delivered once (online, or in its
-    /// startup backlog). Example: Lima submitted c22 -> "[已提交] Lima（root#p001/t001/llllll）
-    /// 已提交为 c22（来自你的 start-steps）…"; Swipe stopped -> "[未提交] Swipe（…）…".
-    pub fn grant_result(result: &crate::nmk_model::NmkGrantResult) -> Self {
-        use crate::nmk_model::{NmkGrantOutcome, NmkGrantRevoke};
-        // A bare N ID keeps a space before the Chinese that follows; "（…）" needs none.
-        let step = if result.spec_id.is_empty() {
-            format!("{} ", result.label)
-        } else {
-            format!("{}（{}）", result.label, result.spec_id)
-        };
-        let text = match &result.outcome {
-            NmkGrantOutcome::Submitted { change } => {
-                format!("[已提交] {step}已提交为 {change}（来自你的 start-steps）。")
-            }
-            NmkGrantOutcome::Withdrawn { why } => {
-                let why = match why {
-                    NmkGrantRevoke::StoppedByUser => "用户停止了它的 N",
-                    NmkGrantRevoke::StepCompleted => "它已勾选完成",
-                    NmkGrantRevoke::StepRemoved => "它已从规格里删除",
-                };
-                format!(
-                    "[未提交] {step}的开工已撤回（{why}），你的 start-steps 不会再从它得到变更号。"
-                )
-            }
-        };
-        let key = format!("grant-result\u{1f}{}\u{1f}{}", result.step, result.at);
+        let key = format!("start-steps\u{1f}{}\u{1f}{at}", steps.join("\u{1f}"));
         Self {
             hash: xxhash_rust::xxh3::xxh3_64(key.as_bytes()),
             ..Self::new(None, text)

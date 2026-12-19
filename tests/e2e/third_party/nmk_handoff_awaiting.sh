@@ -1,25 +1,30 @@
 #!/bin/sh
-# Handoffs are news for the N they go to (delivered once, then gone), never an item of the user,
-# and every reply-list row of a question says how long it has waited and what waits on it. TUI on
-# a private tmux server, stub providers (nmk_provider.rb), an isolated HOME and GSDV_STORE_PATH,
-# Chinese UI. One task "flow" with steps Alpha … Delta, one open change each (c1 … c4); the
-# ledger already holds d1, Alpha's question to the user asked 10 hours ago.
+# Takeover notes (the workspace N wrote documents carrying an intent: that intent's N owns them
+# now) are news for that N (delivered once, then gone), never an item of the user, and every
+# reply-list row of a question says how long it has waited and what waits on it. TUI on a
+# private tmux server, stub providers (nmk_provider.rb), an isolated HOME and GSDV_STORE_PATH,
+# Chinese UI. One task "flow" with steps Alpha … Delta under the repository's `意图：e2e`, one
+# open change each (c1 … c4, written by an older gsdv with one N per step: they move to
+# n-i-e2e); the ledger already holds d1, Alpha's N's question to the user asked 10 hours ago (now
+# n-i-e2e's).
 #
 # Rows (each prints PASS):
-# handoff  The task N adds step 导出按钮 and hands it over while that step's N is not running: no
-#          「交接」 anywhere on screen, gsdv starts the step N to work its inbox, its digest has the
-#          prepare note and the handoff, and once delivered the handoff leaves the ledger and the
-#          N's `show` inbox.
-# submit   The step N submits development at once in its own turn: a development change of that
-#          step, nothing pending.
-# backlog  A second step 导入按钮 is handed over while its N hangs before connecting; gsdv quits.
-#          The ledger keeps the undelivered handoff over the restart, gsdv prepares that N from
-#          its startup backlog and the note arrives; delivered, it leaves the ledger; after
-#          another restart that N is not prepared again and the note arrived exactly once.
-# age      Alpha's question row says 「已等 10 小时」.
-# blocks   M holds c2, c3 and c4 waiting for d1: Alpha's row ends with 「d1 → 挡住 c2 等 3 项」,
-#          its hover lists 「d1 → 挡住 c2、c3、c4」 with the age; `show` lists d1 in Alpha's inbox
-#          with its age.
+# takeover The workspace N adds task 导出 (`意图：export`) with step 导出按钮 while n-i-export is
+#          not running: no 「交接」 / 「接手」 anywhere on screen, gsdv starts n-i-export to work its
+#          inbox, its digest has the prepare note and 「[接手 from n-ws]」 with the step and the
+#          workspace N's --why, and once delivered the note leaves the ledger and the N's `show`
+#          inbox.
+# submit   n-i-export submits development of 导出按钮 at once in its own turn: a development
+#          change of that step owned by n-i-export, nothing pending.
+# backlog  The workspace N adds task 导入 (`意图：import`) with step 导入按钮 while n-i-import hangs
+#          before connecting; gsdv quits. The ledger keeps the undelivered notes over the restart,
+#          gsdv prepares n-i-import from its startup backlog and the note arrives; delivered, it
+#          leaves the ledger; after another restart n-i-import is not prepared again and the note
+#          arrived exactly once.
+# age      The question row of 「N · e2e」 says 「已等 10 小时」.
+# blocks   M holds c2, c3 and c4 waiting for d1: the row ends with 「d1 → 挡住 c2 等 3 项」, its
+#          hover lists 「d1 → 挡住 c2、c3、c4」 with the age; `show` lists d1 in n-i-e2e's inbox with
+#          its age.
 # Example: sh tests/e2e/third_party/nmk_handoff_awaiting.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -75,7 +80,7 @@ def journal
   path ? File.readlines(path).map { |line| JSON.parse(line) } : []
 end
 
-# Ns gsdv started to prepare since journal row `from`. Example: started(0) -> ["n-…-aaaaaa"].
+# Ns gsdv started to prepare since journal row `from`. Example: started(0) -> ["n-i-export"].
 def started(from)
   journal.drop(from).select { |row| row['ev'] == 'prepare' && row['state'] == 'started' }.map { |row| row['agent'] }
 end
@@ -102,7 +107,7 @@ def cli(scope, *args)
 end
 
 # Make an agent run `gsdv nmk ARGV` inside one turn of its own and return what it printed.
-# Example: in_turn(n, ['submit', 'development', 'x']) -> {"status"=>0, ...}.
+# Example: in_turn(n, ['submit', 'development', 'a1b2c3', 'x']) -> {"status"=>0, ...}.
 def in_turn(id, args)
   ran = prefix(id) + '.ran'
   File.delete(ran) if File.exist?(ran)
@@ -111,13 +116,13 @@ def in_turn(id, args)
 end
 
 # Whether a screen line is the reply-list title row of `label` (its title cell, then the
-# oldest item's age, then its count). Example: reply_row?("Alpha   已等 10 小时 1│…", 'Alpha') -> true.
+# oldest item's age, then its count). Example: reply_row?("N · e2e   已等 10 小时 1│…", 'N · e2e') -> true.
 def reply_row?(line, label)
   line.split('│').any? { |cell| cell.strip.sub(/\s+\d+\z/, '').sub(/\s+已等 .*\z/, '') == label && cell.strip.match?(/\d\z/) }
 end
 
 # The reply-list row pair of `label`: [title line, detail line], or nil while it is not shown.
-# Example: reply_rows('Alpha') -> ["Alpha … 已等 10 小时  1", "问题 Alpha 的超时取多少？ … d1 → 挡住 …"].
+# Example: reply_rows('N · e2e') -> ["N · e2e … 已等 10 小时  1", "问题 Alpha 的超时取多少？ … d1 → 挡住 …"].
 def reply_rows(label, frame = screen)
   lines = frame.lines
   at = lines.index { |line| reply_row?(line, label) } or return nil
@@ -125,7 +130,7 @@ def reply_rows(label, frame = screen)
 end
 
 # Open an N's reply pane from the reply list and wait until the pane shows `text`.
-# Example: open_reply('Alpha', '[F7 Back]').
+# Example: open_reply('N · e2e', '[F7 Back]').
 def open_reply(label, text)
   4.times do
     _, _, row = until_true("reply row #{label}") { reply_rows(label) }
@@ -144,13 +149,14 @@ def back
   until_true('the terminal did not close') { !screen.include?('[F7 Back]') }
 end
 
-# Open a node's Agent like the user: click the `>_` after its name in the tree.
-# Example: open_node('flow').
+# Open a row's Agent like the user: click the `>_` after its name (the workspace row's is the
+# workspace N). Example: open_node('工作区').
 def open_node(label)
   frame = until_true("no >_ for #{label}") { text = screen; text if text.match?(/#{Regexp.escape(label)}[^│]*>_/) }
   row = frame.lines.index { |line| line.match?(/#{Regexp.escape(label)}[^│]*>_/) }
   line = frame.lines[row]
-  x = line.index('>_', line.index(label))
+  # Terminal cells, not characters: 工作区 takes two cells a character.
+  x = line[0...line.index('>_', line.index(label))].each_char.sum { |char| char.bytesize > 1 ? 2 : 1 }
   tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
 end
 
@@ -171,18 +177,19 @@ def launch(env)
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '200', '-y', '60', '-c', @workspace, '-s', 'ha', "exec #{command}")
   until_true('gsdv did not start') { screen.include?('Ctrl+Q') }
-  # Under load the tree loads late: open the NMK view and expand until Delta shows.
-  until_true('the tree lacks Delta', 120) do
+  # Under load the tree loads late: open the NMK view and expand until the flow task shows (its
+  # steps, or the tasks the workspace N added beside it).
+  until_true('the tree lacks the flow task', 120) do
     text = screen
     if !text.include?('◆ 工作区')
       tmux('send-keys', '-t', @pane, 'F8')
       sleep 1.5
-    elsif !text.include?('Delta')
+    elsif !text.match?(/^flow\b/)
       tmux('send-keys', '-t', @pane, 'Home')
       tmux('send-keys', '-t', @pane, 'Right')
       sleep 0.5
     end
-    screen.include?('Delta')
+    screen.match?(/^flow\b/)
   end
 end
 
@@ -230,11 +237,12 @@ begin
   git(@workspace, 'commit', '-q', '-m', 'base')
   task = 'n-root-r001-p001-t001'
   alpha, = steps.keys.map { |id| "#{task}-#{id}" }
+  e2e = 'n-i-e2e'
   owners = steps.keys.each_with_index.to_h { |id, i| ["c#{i + 1}", "#{task}-#{id}"] }
   changes = owners.to_h do |id, source|
     [id, {source_n: source, manager: 'm1', kind: 'development', text: "#{id} work", workers: [], results: {}}]
   end
-  # d1 was asked 10 hours and 5 minutes ago.
+  # d1 was asked 10 hours and 5 minutes ago (by Alpha's N of an older gsdv: it moves to n-i-e2e).
   asked = (Time.now.to_f * 1000).to_i - (10 * 60 + 5) * 60_000
   decisions = {d1: {source_n: alpha, manager: '', worker: nil, change_id: '', kind: 'user',
                     question: 'Alpha 的超时取多少？', answer: nil, at: asked}}
@@ -248,82 +256,87 @@ begin
          'GSDV_NMK_CONNECT_TIMEOUT_SECS=30', 'GSDV_NMK_PROVIDER_RETRY_SECS=1']
   launch(env)
   m1 = identity('m1')
+  # A task with its own intent and one step, written by the workspace N; returns the step's spec id.
+  add_task = lambda do |ws, name, intent, title, body, why|
+    File.write(File.join(root, "task-#{intent}.md"), "# #{name}\n\n意图：#{intent}\n\n#{name}相关。\n")
+    made = cli(ws, 'spec', 'add-task', 'n-root-r001-p001', '--name', intent, '--file', File.join(root, "task-#{intent}.md"))
+    File.write(File.join(root, "step-#{intent}.md"), body)
+    cli(ws, 'spec', 'add-step', made.fetch('spec_id'), '--title', title, '--file', File.join(root, "step-#{intent}.md"),
+        '--why', why).fetch('spec_id')
+  end
 
-  # handoff: the task N adds a step and hands it over; the step's N is not running.
-  open_node('flow')
-  t = identity(task)
+  # takeover: the workspace N writes task 导出 (意图：export) and its step; n-i-export is not running.
+  open_node('工作区')
+  ws = identity('n-ws')
   back
-  File.write(File.join(root, 'step-export.md'), "点导出按钮的行为。\n\n### 需要验证如下\n#### 导出按钮 case\n点导出按钮，得到一份 CSV。\n")
-  added = cli(t, 'spec', 'add-step', task, '--title', '导出按钮', '--file', File.join(root, 'step-export.md'))
-  export = added.fetch('spec_id')
   note = '背景：从 Alpha 拆出导出按钮；下一步定验收后提交开发'
   from = journal.size
-  handed = cli(t, 'handoff', export, note)
-  step_n = handed.fetch('node')
-  until_true('the handed-over N was not started to prepare', 15) { started(from).include?(step_n) }
-  digest = received(step_n, "[交接 from #{task}]")
-  abort "FAIL the prepare digest lacks the prepare note: #{digest}" unless digest.start_with?('[NMK prepare]') && digest.include?(note)
-  until_true('the delivered handoff stayed in the ledger') { registry.dig('handoffs', step_n).to_a.empty? }
-  abort "FAIL 交接 on screen:\n#{screen}" if screen.include?('交接')
-  shown = cli(t.merge('GSDV_AGENT_ID' => step_n, 'GSDV_NMK_TOKEN' => identity(step_n)['GSDV_NMK_TOKEN']), 'show')
-  abort "FAIL the inbox still lists the handoff: #{shown['inbox']}" if shown.fetch('inbox').any? { |i| i['kind'] == 'handoff' }
-  puts "PASS handoff: no 交接 on screen; #{step_n} prepared with the note; delivered, it left the ledger and the inbox"
+  export = add_task.(ws, '导出', 'export', '导出按钮',
+                     "点导出按钮的行为。\n\n### 需要验证如下\n#### 导出按钮 case\n点导出按钮，得到一份 CSV。\n", note)
+  export_n = 'n-i-export'
+  until_true('the intent N was not started to prepare', 15) { started(from).include?(export_n) }
+  digest = received(export_n, '[接手 from n-ws]')
+  digest = received(export_n, note) unless digest.include?(note)
+  abort "FAIL the prepare digest lacks the prepare note or the step: #{digest}" unless digest.start_with?('[NMK prepare]') && digest.include?('导出按钮')
+  until_true('the delivered takeover notes stayed in the ledger') { registry.dig('handoffs', export_n).to_a.empty? }
+  abort "FAIL 交接 / 接手 on screen:\n#{screen}" if screen.include?('交接') || screen.include?('接手')
+  shown = cli(ws.merge('GSDV_AGENT_ID' => export_n, 'GSDV_NMK_TOKEN' => identity(export_n)['GSDV_NMK_TOKEN']), 'show')
+  abort "FAIL the inbox still lists the takeover: #{shown['inbox']}" if shown.fetch('inbox').any? { |i| i['kind'] == 'handoff' }
+  puts "PASS takeover: nothing on screen; #{export_n} prepared with 「[接手 from n-ws]」; delivered, it left the ledger and the inbox"
 
-  # submit: the prepared N submits at once.
-  ran = in_turn(step_n, ['submit', 'development', '导出按钮：点按钮导出 CSV'])
+  # submit: the prepared intent N submits the step at once.
+  ran = in_turn(export_n, ['submit', 'development', export, '导出按钮：点按钮导出 CSV'])
   reply = (JSON.parse(ran['out']) rescue {})
   abort "FAIL the submit did not take effect: #{ran}" unless ran['status'].zero? && reply['change_id'] && !reply.key?('pending')
-  change = until_true('no development change of the step') { registry['changes'].find { |_, c| c['source_n'] == step_n && c['kind'] == 'development' } }
-  puts "PASS submit: #{reply['change_id']} at once (#{change[0]})"
+  change = until_true('no development change of the step') { registry['changes'].find { |_, c| c['source_n'] == export_n && c['kind'] == 'development' } }
+  puts "PASS submit: #{reply['change_id']} at once (#{change[0]}, owned by #{export_n})"
 
-  # backlog: a second handoff while that N hangs before connecting; restart.
-  File.write(File.join(root, 'step-import.md'), "点导入按钮的行为。\n\n### 需要验证如下\n#### 导入按钮 case\n选一份 CSV 导入。\n")
-  added = cli(t, 'spec', 'add-step', task, '--title', '导入按钮', '--file', File.join(root, 'step-import.md'))
-  import = added.fetch('spec_id')
-  File.write(File.join(@log, "hang-n-#{import.split('/').last}"), '')
+  # backlog: a second intent's documents while its N hangs before connecting; restart.
+  import_n = 'n-i-import'
+  File.write(File.join(@log, 'hang-n-import'), '')
   second = '背景：导入是导出的反向；格式和导出一致'
   from = journal.size
-  import_n = cli(t, 'handoff', import, second).fetch('node')
+  add_task.(ws, '导入', 'import', '导入按钮', "点导入按钮的行为。\n\n### 需要验证如下\n#### 导入按钮 case\n选一份 CSV 导入。\n", second)
   until_true('the hanging N was not started') { started(from).include?(import_n) }
   sleep 1
   abort 'FAIL the hanging N received the note' if digests(import_n).any? { |d| d.include?(second) }
   quit
-  abort "FAIL the undelivered handoff left the ledger: #{registry['handoffs']}" if registry.dig('handoffs', import_n).to_a.empty?
-  File.delete(File.join(@log, "hang-n-#{import.split('/').last}"))
+  abort "FAIL the undelivered takeover left the ledger: #{registry['handoffs']}" if registry.dig('handoffs', import_n).to_a.empty?
+  File.delete(File.join(@log, 'hang-n-import'))
   from = journal.size
   launch(env)
   until_true('the N was not prepared after the restart') { started(from).include?(import_n) }
   received(import_n, second)
-  until_true('the delivered second handoff stayed') { registry.dig('handoffs', import_n).to_a.empty? }
+  until_true('the delivered second takeover stayed') { registry.dig('handoffs', import_n).to_a.empty? }
   sleep 2
   quit
   from = journal.size
   launch(env)
   sleep 3
-  abort "FAIL an N that read its handoff was prepared again: #{started(from)}" if started(from).include?(import_n)
+  abort "FAIL an N that read its takeover was prepared again: #{started(from)}" if started(from).include?(import_n)
   count = digests(import_n).count { |d| d.include?(second) }
-  abort "FAIL the handoff arrived #{count} times" unless count == 1
+  abort "FAIL the takeover arrived #{count} times" unless count == 1
   puts 'PASS backlog: kept over a restart until delivered from the startup backlog of a prepare start, then gone; delivered once'
 
   # age + blocks: M holds three changes waiting for d1.
   m1 = identity('m1', m1.fetch('GSDV_NMK_TOKEN'))
   %w[c2 c3 c4].each { |c| cli(m1, 'block', c, "#{c} 等 Alpha 的超时", '--wait', 'd1') }
-  title, detail, at = until_true('Alpha row lacks the blocks segment') do
-    rows = reply_rows('Alpha')
+  title, detail, at = until_true('the N · e2e row lacks the blocks segment') do
+    rows = reply_rows('N · e2e')
     rows if rows && rows[1].include?('d1 → 挡住 c2 等 3 项')
   end
-  abort "FAIL Alpha row lacks its age: #{title}" unless title.include?('已等 10 小时')
-  puts "PASS age: #{title.split('│').map(&:strip).find { |c| c.start_with?('Alpha') }.inspect}"
+  abort "FAIL the N · e2e row lacks its age: #{title}" unless title.include?('已等 10 小时')
+  puts "PASS age: #{title.split('│').map(&:strip).find { |c| c.start_with?('N · e2e') }.inspect}"
   hover(4, at + 2)
   tip = until_true('the detail hover lists no blocks') { text = screen; text if text.include?('d1 → 挡住 c2、c3、c4') }
   line = tip.lines.find { |l| l.include?('d1 → 挡住 c2、c3、c4') }
   abort "FAIL the tip lacks the age: #{line}" unless line.include?('已等 10 小时')
   hover(190, 3)
-  # Alpha is not running: the user opens it from its question row to ask `show`.
-  old = (JSON.parse(File.read(prefix(alpha) + '.json'))['GSDV_NMK_TOKEN'] rescue nil)
-  open_reply('Alpha', '[F7 Back]')
-  a = identity(alpha, old)
-  shown = cli(m1.merge('GSDV_AGENT_ID' => alpha, 'GSDV_NMK_TOKEN' => a['GSDV_NMK_TOKEN']), 'show')
+  # n-i-e2e is not running: the user opens it from its question row to ask `show`.
+  old = (JSON.parse(File.read(prefix(e2e) + '.json'))['GSDV_NMK_TOKEN'] rescue nil)
+  open_reply('N · e2e', '[F7 Back]')
+  a = identity(e2e, old)
+  shown = cli(m1.merge('GSDV_AGENT_ID' => e2e, 'GSDV_NMK_TOKEN' => a['GSDV_NMK_TOKEN']), 'show')
   item = shown.fetch('inbox').find { |i| i['id'] == 'd1' }
   abort "FAIL show d1 #{item}" unless item && item['kind'] == 'decision' && item['waited'] == 'waited 10 h'
   puts "PASS blocks: row #{detail.split('│').map(&:strip).find { |c| c.include?('挡住') }.inspect}; hover #{line.strip.inspect}; show inbox #{item.slice('id', 'waited')}"

@@ -1,33 +1,33 @@
 #!/bin/sh
 # NMK 一条意图线一个 M：gsdv 从文档读出变更的意图，按台账 `intents` 交给该意图的 M（第一次见到就新建），
-# 没有意图的变更挂起等意图（每个锚点在锚点 N 的信箱里一条，N 自己起意图名写进文档）；在真实 TUI、私有 tmux server、隔离 HOME /
-# GSDV_STORE_PATH 与桩 provider（nmk_provider.rb）下逐行论证。
+# 没有意图的变更挂起等意图（每个锚点在工作区 N 的信箱里一条，它起意图名写进文档）；在真实 TUI、私有 tmux server、隔离 HOME /
+# GSDV_STORE_PATH 与桩 provider（nmk_provider.rb）下逐行论证。一个意图一个 N：从 step 行打开的是它的意图的 N。
 #
-# 夹具：仓库 shop-web（main），project app 没有意图，task「功能」六个 step：甲 乙 正文写 `意图：export-csv`，
-# 丙 丁 写 `意图：dark-mode`（丁的正文提到 src/settings/theme.rs），戊 己 没写。锚点是 shop-web#p001（app）。
+# 夹具：仓库 shop-web（main），project app 没有意图，task「功能」六个 step：甲 乙 正文写 `意图：export-csv`
+# （N 是 n-i-export-csv），丙 丁 写 `意图：dark-mode`（n-i-dark-mode；丁的正文提到 src/settings/theme.rs），戊 己 没写
+# （归工作区 N n-ws）。锚点是 shop-web#p001（app）。
 #
 # 每一行打印 OBSERVED 与证据，再和 EXPECT 表比较（PASS rN）：
 # r0  全新工作区（另一套现场）：第一条意图 dark-mode（丙提交）交给还空着的 m1（intents dark-mode → m1，
 #     managers m1 = dark-mode，没有 manager_created），TUI 的 tab 显示「M1 · dark-…」；第二条意图 export-csv
 #     （甲提交）才新建 m2。
-# r1  旧账本：store 里 c1–c3（甲，m1，没有 intents）加载后逐个种入 export-csv → m1（intent_seeded × 3）；
+# r1  旧账本：store 里 c1–c3（甲的 N，m1，没有 intents）加载后逐个种入 export-csv → m1（intent_seeded × 3）；
 #     乙提交 export-csv 的 c4 交给 m1（route by submit，没有 manager_created）。
 # r2  丙提交 c5：新建 m2（managers m2 = dark-mode，intents dark-mode → m2），journal route + manager_created；
 #     TUI 的 M tab 显示「M2 · dark…」（窄列里意图名被截断）；m2 收到 submit c5 … intent=dark-mode。
 # r3  m1 对 c5 的 dispatch / answer / block / tell / show 一律被拒：「c5 belongs to m2」。
 # r4  m2 tell m1 的 k1 被拒：「k1 belongs to m1」。
 # r5  k1（m1，c3）的树改了 src/settings/theme.rs；丁提交 c6，m2 派工：gsdv 给它 m2 自己的 K，不用 m1 的 k1。
-# r6  戊提交 c7、己提交 c8：都没有 M（manager ""，Route 挂起，回复 held.anchor shop-web#p001）；app 的 N 被启动准备，
-#     它的 `show` inbox 里一条「shop-web#p001 没有意图：c7、c8 在等」；用户的列表里没有它，戊 己 也不在。
-# r6i app 的 N 是 gsdv 准备启动的（用户没打开），空闲过 park_after、信箱空了就停下（stop reason "idle"，会话保留）；
-#     用户打开过的 乙 丙 丁 戊 己 的 N 一直在跑。m1 report 给 shop-web#p001：它的信箱有了新的一项，gsdv 以同一个
-#     会话把它准备启动，它收到这条 report。
-# r7  戊 N amend c7：立即生效（plan 1），没有信投给任何 M，c7 仍挂起。
+# r6  戊提交 c7、己提交 c8（工作区 N）：都没有 M（manager ""，Route 挂起，回复 held.anchor shop-web#p001）；工作区 N
+#     的 `show` inbox 里一条「shop-web#p001 没有意图：c7、c8 在等」；用户的列表里没有它，戊 己 也不在。
+# r6i 用户打开过的意图 N 与工作区 N 空闲过 park_after 也一直在跑；m1 report 给 shop-web#p001（没有意图）：它的
+#     N 是工作区 N，收到这条 report。
+# r7  工作区 N amend c7：立即生效（plan 1），没有信投给任何 M，c7 仍挂起。
 # r8  重启：managers、intents、c7 c8 的 Route 挂起都还在，用户的列表里仍没有它。
-# r9  app 的 N（用户没来）自己起意图名，`spec edit --why` 写 `意图：misc-fix`，立即提交（文档变更流多一行）：规格加载后
-#     c7 c8 交给新建的 m3（route by load × 2 + manager_created），挂起消失，戊 己 被告知；m3 的 submit c7 是 plan 1
-#     并带着 amend。
-# r10 丙 丁取消 c5 c6：m2 没有未完成变更、空闲过 park_after 后停下（stop reason "no open change"，会话保留）；
+# r9  工作区 N（重启后用户没来）自己起意图名，`spec edit --why` 写 `意图：misc-fix`，立即提交（文档变更流多一行）：规格
+#     加载后 c7 c8 改属 n-i-misc-fix、交给新建的 m3（route by load × 2 + manager_created），挂起消失，n-i-misc-fix
+#     被告知；m3 的 submit c7 是 plan 1 并带着 amend。
+# r10 dark-mode 的 N 取消 c5 c6：m2 没有未完成变更、空闲过 park_after 后停下（stop reason "no open change"，会话保留）；
 #     丙再提交 c9：m2 续上同一个会话并收到 submit c9。
 # r11 暂停工作区（M1 记为暂停的 M），切到 M2 的 tab：那里也有 [Confirm recovery]，点它恢复。
 # NMK_MULTI_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_multi_manager.sh [gsdv 二进制]
@@ -46,6 +46,7 @@ require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_attend.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require File.expand_path('tests/e2e/fixtures/xxh3.rb')
 
 # 每一行的期望。键是该行观察到的事实。示例：EXPECT[:r2][:manager] -> 'm2'。
 EXPECT = {
@@ -59,10 +60,9 @@ EXPECT = {
   r4: {tell: true},
   r5: {own_k: true},
   r6: {managers: ['', ''], anchors: ['shop-web#p001', 'shop-web#p001'], reply_anchor: 'shop-web#p001',
-       inbox_item: true, in_user_list: false, sources_listed: false, anchor_prepared: true},
+       inbox_item: true, in_user_list: false, sources_listed: false, anchor_n: 'n-ws'},
   r7: {immediate: true, amended_plan: 1, mail_to_m: 0, still_held: true, continue_rows: 0},
-  r6i: {stopped: true, reason: 'idle', dead: true, quiet: true, opened_alive: true, opened_stops: 0, restarted: true,
-        resumed_session: true, report: true},
+  r6i: {opened_alive: true, opened_stops: 0, report: true},
   r8: {intents: {'dark-mode' => 'm2', 'export-csv' => 'm1'}, managers: %w[m1 m2], held: %w[c7 c8], in_user_list: false},
   r9: {committed: true, feed_row: true, managers: %w[m3 m3], intents: %w[misc-fix misc-fix], load_routes: %w[c7 c8],
        created_m3: true, blocks: [[], []], told: true, submit_plan1_amend: true, label: 'misc-fix'},
@@ -163,14 +163,6 @@ def identity(id, seconds = 30)
   until_true("provider #{id} did not start", seconds) { JSON.parse(File.read(prefix(id) + '.json')) if File.size?(prefix(id) + '.json') }
 end
 
-# fixture 记录的、ID 以 -<suffix> 结尾的 agent 环境。示例：agent_ending('misc01')。
-def agent_ending(suffix, seconds = 30)
-  until_true("agent -#{suffix} did not start", seconds) do
-    Dir.glob(File.join(@log, '*.json')).filter_map { |f| JSON.parse(File.read(f)) rescue nil }
-       .find { |env| env['GSDV_AGENT_ID'].to_s.end_with?("-#{suffix}") }
-  end
-end
-
 # 工作区 journal。示例：journal.select { |row| row['ev'] == 'route' }。
 def journal
   path = File.join(@nmk_dir, 'events.jsonl')
@@ -233,12 +225,17 @@ def in_reply_list?(node)
   screen.lines.any? { |line| reply_tab?(line, node) }
 end
 
-# 在 step N 的终端里说一句话，fixture 在这一轮（用户开启）里跑 `gsdv nmk submit development TEXT`。
-# 示例：submit_in_turn('dark01', '丙', '暗色开关') -> 回复 {"change_id"=>"c5", …}。
+# 一个 step 的 N：它的意图的 N，没有意图时工作区 N。示例：n_of('dark01') -> "n-i-dark-mode"。
+def n_of(step)
+  {'expo' => 'n-i-export-csv', 'dark' => 'n-i-dark-mode', 'misc' => 'n-ws'}.fetch(step[0, 4])
+end
+
+# 在 step 行打开的 N（它的意图的 N）的终端里说一句话，fixture 在这一轮（用户开启）里跑
+# `gsdv nmk submit development STEP TEXT`。示例：submit_in_turn('dark01', '丙', '暗色开关') -> 回复 {"change_id"=>"c5", …}。
 def submit_in_turn(step, title, text)
-  run = File.join(@log, "line-run-#{step}")
-  File.write(run, ['submit', 'development', text].to_json)
-  n = agent_ending(step).fetch('GSDV_AGENT_ID')
+  n = n_of(step)
+  run = File.join(@log, "line-run-#{n.delete_prefix('n-')}")
+  File.write(run, ['submit', 'development', step, text].to_json)
   File.delete(prefix(n) + '.ran') rescue nil
   open_terminal(title)
   sleep 0.5
@@ -251,10 +248,11 @@ def submit_in_turn(step, title, text)
   JSON.parse(ran['out'])
 end
 
-# 启动一个 step 的 N（还没在跑时）并返回它的 ID。示例：start_n('戊', 'misc01') -> "n-…-misc01"。
+# 从 step 行启动它的 N（还没在跑时）并返回它的 ID。示例：start_n('戊', 'misc01') -> "n-ws"。
 def start_n(title, step)
-  row_menu(title, 'Start agent')
-  agent_ending(step).fetch('GSDV_AGENT_ID')
+  n = n_of(step)
+  row_menu(title, 'Start agent') unless File.size?(prefix(n) + '.json') && alive?(n)
+  identity(n).fetch('GSDV_AGENT_ID')
 end
 
 # 用户打开树上一行的 N、说一句话再回到树（N 的命令本来就立即生效）。示例：present('丙', n3)。
@@ -379,8 +377,9 @@ begin
   root = site(File.join(@tmp, 'r'), binary, fixture)
   launch
 
-  # r1. 旧账本：c1–c3 由甲 N 提交、归 m1、没有 intents；重启后逐个种入，乙的新提交归 m1。
-  n1 = start_n('甲', 'expo01')
+  # r1. 旧账本（按 step 分 N 的时代）：c1–c3 由甲的 step N 提交、归 m1、没有 intents；重启后逐个种入，乙的新提交归 m1。
+  start_n('甲', 'expo01')
+  n1 = "n-#{Xxh3.hex('shop-web')}-r001-p001-t001-expo01"
   quit
   store = JSON.parse(File.read(@store))
   nmk = store['workspaces'][0]['nmk']
@@ -468,7 +467,8 @@ begin
   reply8 = submit_in_turn('misc02', '己', '再修一个')
   c8 = reply8.fetch('change_id')
   until_true('holds not saved') { [c7, c8].all? { |c| registry.dig('changes', c, 'blocks').to_a.any? { |b| b.dig('action', 'route') } } }
-  np = agent_ending('p001', 40).fetch('GSDV_AGENT_ID')
+  # The anchor has no intent: its N is the workspace N.
+  np = identity('n-ws', 40).fetch('GSDV_AGENT_ID')
   line6 = "shop-web#p001 没有意图：#{c7}、#{c8} 在等"
   inbox6 = until_true('the intent item is not in the anchor N inbox') do
     items = cli(identity(np), 'show').fetch('inbox')
@@ -478,31 +478,20 @@ begin
   judge(:r6, {managers: [c7, c8].map { |c| registry.dig('changes', c, 'manager') }, anchors: anchors,
               reply_anchor: reply8.dig('held', 'anchor'), inbox_item: !inbox6.nil?,
               in_user_list: screen.include?('没有意图'), sources_listed: in_reply_list?('戊') || in_reply_list?('己'),
-              anchor_prepared: journal.any? { |row| row['ev'] == 'prepare' && row['agent'] == np && row['state'] == 'started' }},
+              anchor_n: np},
         ["reply #{c8}: #{reply8.to_json[0, 400]}", "anchor inbox: #{inbox6.to_json[0, 300]}",
          "#{c7} blocks: #{registry.dig('changes', c7, 'blocks').to_json}", "anchor N #{np}"])
 
-  # r6i. gsdv 准备启动的 app N 空闲后停下，用户打开过的 N 不停；它的信箱有新的一项时以同一个会话再准备启动。
-  stop_np = until_true('the prepared app N did not stop', 60) { journal.find { |row| row['ev'] == 'stop' && row['agent'] == np } }
-  until_true('the prepared app N is still alive') { !alive?(np) }
-  dead_np = !alive?(np)
-  sleep 2
-  # Stopped means stopped: nothing prepares it again until its inbox has something new.
-  quiet = journal.drop(journal.index(stop_np) + 1).none? { |row| row['ev'] == 'start' && row['agent'] == np }
-  opened = [n2, n3, n4, n5, n6]
-  rows = journal.size
+  # r6i. 用户打开过的 N 空闲过 park_after 也不停；没有意图的 app 收到的 report 进工作区 N。
+  sleep 8
+  opened = [n2, n3, n5].uniq
   seen_np = digests(np).size
-  sessions_np = File.readlines(prefix(np) + '.sessions').size
-  File.delete(prefix(np) + '.json') rescue nil
   report = cli(m1, 'report', c4, 'shop-web#p001', '导出列名和 app 的术语表不一致').fetch('decision_id')
   got = received(np, "report #{report} from m1", 30, from: seen_np)
-  start_np = journal.drop(rows).find { |row| row['ev'] == 'start' && row['agent'] == np }
-  session_np = JSON.parse(File.readlines(prefix(np) + '.sessions').drop(sessions_np).first.to_s) rescue {}
-  judge(:r6i, {stopped: !stop_np.nil?, reason: stop_np['reason'], dead: dead_np, quiet: quiet, opened_alive: opened.all? { |n| alive?(n) },
+  judge(:r6i, {opened_alive: opened.all? { |n| alive?(n) },
                opened_stops: journal.count { |row| row['ev'] == 'stop' && opened.include?(row['agent']) },
-               restarted: !start_np.nil?, resumed_session: session_np['resumed'] == true, report: !got.nil?},
-        ["stop row: #{stop_np.to_json}", "start row: #{start_np.to_json}", "session: #{session_np.to_json}",
-         "digest: #{got.to_s.lines.first(3).map(&:strip).join(' ⏎ ')}"])
+               report: !got.nil?},
+        ["opened: #{opened}", "digest: #{got.to_s.lines.first(3).map(&:strip).join(' ⏎ ')}"])
 
   # r7. 戊 N amend c7：立即生效，没有 M 收到，c7 仍挂起。
   rows = journal.size
@@ -523,11 +512,11 @@ begin
               in_user_list: screen.include?('没有意图')},
         ["managers: #{registry['managers'].to_json}"])
 
-  # r9. app 的 N 自己起意图名并写进文档（立即提交）：c7 c8 交给 m3。重启后它读过那一条，不再被自动启动准备时，
+  # r9. 工作区 N 自己起意图名并写进文档（立即提交）：c7 c8 交给 m3。重启后它读过那一条、不再被自动启动准备时，
   # 用户从菜单启动它。
-  started = Timeout.timeout(15) { sleep 0.1 until Dir.glob(File.join(@log, '*.json')).any? { |f| (JSON.parse(File.read(f))['GSDV_AGENT_ID'].to_s.end_with?('-p001') rescue false) }; true } rescue false
-  row_menu('app', 'Start agent') unless started
-  np = agent_ending('p001', 40).fetch('GSDV_AGENT_ID')
+  started = Timeout.timeout(15) { sleep 0.1 until File.size?(prefix('n-ws') + '.json'); true } rescue false
+  row_menu('戊', 'Start agent') unless started
+  np = identity('n-ws', 40).fetch('GSDV_AGENT_ID')
   old_file = File.join(root, 'edit-old.md')
   new_file = File.join(root, 'edit-new.md')
   File.write(old_file, '项目说明。')
@@ -540,9 +529,9 @@ begin
   committed = (JSON.parse(ran['out']) rescue {})
   until_true("#{c7} not routed") { registry.dig('changes', c7, 'manager') == 'm3' && registry.dig('changes', c8, 'manager') == 'm3' }
   submit7 = received('m3', "submit #{c7} development plan 1")
-  told = until_true('戊 己 were not told', 30) do
-    [n5, n6].zip([c7, c8]).all? do |n, c|
-      journal.drop(rows).any? { |row| row['ev'] == 'mail' && row['agent'] == n && row['head'].to_s.include?("#{c} 已按意图 misc-fix 交给 m3") }
+  told = until_true('the misc-fix N was not told', 30) do
+    [c7, c8].all? do |c|
+      journal.drop(rows).any? { |row| row['ev'] == 'mail' && row['agent'] == 'n-i-misc-fix' && row['head'].to_s.include?("#{c} 已按意图 misc-fix 交给 m3") }
     end
   end
   routes = journal.drop(rows).select { |row| row['ev'] == 'route' && row['by'] == 'load' }

@@ -3,7 +3,8 @@
 //! document change feed is its own tab, newest first, unread rows strong, its title counting the
 //! unread ones; clicking a row opens the change in the right Live Panel and marks it read. The
 //! 「Progress」 tab lists each intent line's changes. A ledger from before the redesign keeps no
-//! drafts: each N that had some gets one upgrade note. Agents are offline stubs.
+//! drafts: each N that had some gets one upgrade note, which goes to the N that owns its node now
+//! (one N per intent; here the workspace N). Agents are offline stubs.
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
 // and talks to the app's Unix hook socket.
@@ -200,9 +201,15 @@ fn user_sees_questions_document_changes_and_progress() {
         let nmk = &store["workspaces"][0]["nmk"];
         let journal = journal_text(&sandbox.root);
         let dropped = journal.contains("\"drafts_dropped\"") && journal.contains(export);
-        let news = nmk["news"][export][0]
-            .as_str()
-            .is_some_and(|note| note.contains("超时定 30 秒"));
+        // The old step N's note moved with its node to the N that owns it now.
+        let news = nmk["news"]["n-ws"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|note| {
+                note.as_str()
+                    .is_some_and(|note| note.contains("超时定 30 秒"))
+            });
         let mailed = journal.contains("升级说明");
         (nmk.get("drafts").is_none() && dropped && (news || mailed)).then_some(())
     });

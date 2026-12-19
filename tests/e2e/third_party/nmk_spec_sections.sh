@@ -5,17 +5,17 @@
 #
 # 现场：单仓库工作区（根即仓库，规格在 main 上）。task「sections」的引言里有 `## 验收范围` 段，step
 # 「窗口打开」（aaaaa1）的正文在验证段之后有 `## 附录` 段，之后是 step「窗口关闭」（bbbbb2）与文件尾的
-# `## References`。task N 与 aaaaa1 的 N 由用户从树上启动；N 的 spec 编辑立即提交（每条带 `--why`，
-# 回复在加载读到提交后才回来，紧接着的下一条编辑看到的就是新文字）。
+# `## References`。文档没有意图，都归工作区 N（一个意图一个 N）：用户从 task 行启动它；它的 spec 编辑立即
+# 提交（每条带 `--why`，回复在加载读到提交后才回来，紧接着的下一条编辑看到的就是新文字）。
 #
 # 论证（每点打印 OBSERVED 与 PASS(FIXED)）：
-# 1. task N 改 `## 验收范围` 下的段落：成功并提交到 main。
-# 2. task N 连同标题行 `## 验收范围` 一起改：成功。
-# 3. step N 改自己 `## 附录` 下的文字并新增一个 `## 附录二` 段：成功；验证段与 case ID 不变，下一个 step 不动。
-# 4. task N 的片段带 step 标题行：仍被拒，错误说明 step 标题行是节点边界、给出正确写法。
-# 5. task N 把文字粘到 step 标题行上（删掉其前的换行）：被拒，step 标题不会消失。
-# 6. task N 改文件尾 `## References` 的条目：成功（不变）。
-# 7. task N 的 add-step：新 step 插在最后一个 step 之后、`## References` 之前（不变）。
+# 1. N 改 task 的 `## 验收范围` 下的段落：成功并提交到 main。
+# 2. N 连同标题行 `## 验收范围` 一起改：成功。
+# 3. N 改 step aaaaa1 `## 附录` 下的文字并新增一个 `## 附录二` 段：成功；验证段与 case ID 不变，下一个 step 不动。
+# 4. N 改 task 的片段带 step 标题行：仍被拒，错误说明 step 标题行是节点边界、给出正确写法。
+# 5. N 把文字粘到 step 标题行上（删掉其前的换行）：被拒，step 标题不会消失。
+# 6. N 改文件尾 `## References` 的条目：成功（不变）。
+# 7. N 的 add-step：新 step 插在最后一个 step 之后、`## References` 之前（不变）。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_SS_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_spec_sections.sh [gsdv 二进制]
 set -eu
@@ -164,7 +164,7 @@ def row_menu(label, item)
   click_at(at, column(menu.lines[at], item) + item.length / 2 + 1)
 end
 
-# fixture 记录的、ID 以 -<suffix> 结尾的 agent 环境。示例：agent_ending('aaaaa1') -> {GSDV_AGENT_ID: n-…-aaaaa1}。
+# fixture 记录的、ID 以 -<suffix> 结尾的 agent 环境。示例：agent_ending('ws') -> {GSDV_AGENT_ID: n-ws}。
 def agent_ending(suffix)
   until_true("agent -#{suffix} did not start") do
     Dir.glob(File.join(@log, '*.json')).filter_map { |f| JSON.parse(File.read(f)) rescue nil }
@@ -252,12 +252,13 @@ begin
   until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') }
   until_true('git check still running') { !screen.include?('Checking git') }
 
+  # One N per intent: the task row's Start agent starts the workspace N, which owns these
+  # documents (no intent); it edits the task and the step alike.
   row_menu('sections', 'Start agent')
-  task_n = agent_ending('t001')
-  task_node = task_n.fetch('GSDV_AGENT_ID')
-  row_menu('窗口打开', 'Start agent')
-  step_n = agent_ending('aaaaa1')
-  puts "PASS setup: task N #{task_node}, step N #{step_n['GSDV_AGENT_ID']}"
+  task_n = agent_ending('ws')
+  step_n = task_n
+  task_node = 'n-root-r001-p001-t001'
+  puts "PASS setup: the N #{task_n['GSDV_AGENT_ID']} edits task #{task_node} and step aaaaa1"
 
   # 1. task N 改 `## 验收范围` 下的段落。
   reply = spec_edit(task_n, task_node, "只验收打开与关闭。", "只验收打开、关闭与重开。")

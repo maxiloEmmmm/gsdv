@@ -15,7 +15,7 @@
 #    说明；三种写法混用的 result 被接受，--cmd 通过后自动验收并合入。
 # 2. case 从仓库的规格分支（webapp 的 release/1.0.0）读，不从候选读：k1 的分支改了 step 文档（删 rf03、加 nw09），
 #    按分支上的文档写 nw09 被拒「没有 case」；按规格分支写 rf03 过了 case 检查，再被分支检查以改了需求文档拒绝。
-# 3. 没有验证段的 step：N 的 `submit development` 被拒（不变）。
+# 3. 没有验证段的 step：N 的 `submit development STEP` 被拒（不变）。
 # 4. result 的身份是文字加 case 声明：c4 的 --cmd 等一个文件被删（停在运行中）时，同样的文字与声明是 duplicate，
 #    换了声明被拒（still running）；自动验收之后的 result（同样的或换了声明）都被拒（已验收），不再开 verify。
 # 5. --cmd 失败：c2 的 bk01 退出 1 -> 不记交付，k2 收到是哪条 case、什么命令、退出状态，verify_failures 记一次；
@@ -256,12 +256,13 @@ def make_repo(dir, root_id, branch, project, tasks)
   git(dir, 'commit', '-q', '-m', 'fixture')
 end
 
-# 在 step N 的终端里说一句话，fixture 在这一轮里跑 `gsdv nmk submit development TEXT`；
-# 返回 fixture 记录的 {status, out, err}。示例：submit_turn('pgop01', '打开页面', '打开页面：…') -> {"status" => 0, …}。
+# 从 step 那一行打开它的 N（两个仓库都在意图 e2e 下：n-i-e2e）说一句话，fixture 在这一轮里跑
+# `gsdv nmk submit development STEP TEXT`；返回 fixture 记录的 {status, out, err}。
+# 示例：submit_turn('pgop01', '打开页面', '打开页面：…') -> {"status" => 0, …}。
 def submit_turn(step, title, text)
-  run = File.join(@log, "line-run-#{step}")
-  File.write(run, ['submit', 'development', text].to_json)
-  n = agent_ending(step).fetch('GSDV_AGENT_ID')
+  run = File.join(@log, 'line-run-e2e')
+  File.write(run, ['submit', 'development', step, text].to_json)
+  n = agent_ending('e2e').fetch('GSDV_AGENT_ID')
   File.delete(prefix(n) + '.ran') rescue nil
   open_terminal(title)
   sleep 0.5
@@ -436,7 +437,7 @@ begin
   until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') }
   until_true('git check still running') { !screen.include?('Checking git') }
 
-  # 六个 step 的 N 各自在用户说了一句话的一轮里提交开发（顺序决定 ID）。
+  # 意图 e2e 的 N 在用户说了一句话的轮次里逐个提交六个 step（顺序决定 ID）；从哪个 step 行打开的都是它。
   sources = {}
   changes = []
   apdc01_refused = nil
@@ -448,7 +449,7 @@ begin
    ['webapp', 'jtrg02', '联调回归', '联调回归：联调后回归']].each do |repo, id, title, text|
     select_repo(repo)
     row_menu(title, 'Start agent')
-    sources[id] = agent_ending(id).fetch('GSDV_AGENT_ID')
+    sources[id] = agent_ending('e2e').fetch('GSDV_AGENT_ID')
     if id == 'apdc01'
       # 第 3 点：没有验证段的 step 连开发都提交不了；补上一个 case 再提交。
       apdc01_refused = submit_turn(id, title, text)

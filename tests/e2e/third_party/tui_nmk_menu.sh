@@ -71,8 +71,10 @@ def starts
   end
 end
 
-ROOT_N = 'n-root-r001'
-KEYBOARD_N = 'n-root-r001-p001-t001-aaaaaa'
+# One N per intent: the repository root has no intent (its N is the workspace N); row 7 gives the
+# Keyboard task `意图：keys`, so its question is n-i-keys's.
+ROOT_N = 'n-ws'
+KEYBOARD_N = 'n-i-keys'
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 fixture = File.realpath('tests/e2e/fixtures/nmk_provider.rb')
 @socket = "gsdv-nmk-menu-#{Process.pid}"
@@ -108,6 +110,8 @@ begin
   attention = ARGV[1] == 'attention'
   if attention
     task = File.join(project,'t001.task-navigation.md')
+    # One N per intent: every step of the task is n-i-keys's (KEYBOARD_N).
+    File.write(task, File.read(task).sub("# Navigation\n", "# Navigation\n\n意图：keys\n"))
     File.open(task,'a') { |f| f.puts "\n## [ ]bbbbbb Alpha\n\n## [ ]cccccc Beta\n\n## [ ]dddddd Gamma" }
     lockfile = File.join(workspace,'Cargo.lock')
     git = lambda do |*args|
@@ -129,7 +133,7 @@ begin
     File.write(lockfile,"user edit\n")
     nmk.delete(:environment_pause)
     base = {manager:'m1', kind:'development', text:'Work', workers:[], results:{}}
-    nmk[:changes][:c4] = base.merge(source_n:KEYBOARD_N, workers:['k1'], results:{k1:'Ready'},
+    nmk[:changes][:c4] = base.merge(source_n:KEYBOARD_N, node:'n-root-r001-p001-t001-aaaaaa', workers:['k1'], results:{k1:'Ready'},
       branches:{k1:'nmk/c4'}, base:{repo:'', branch:'main'}, merges:{k1:{integrated:{files:['Cargo.lock']}}},
       deliveries:{k1:{plan:0, branch:'nmk/c4', head:head, verified:{tree:tested, cases:{aaaaaa:{cmd:'true'}}}}},
       reviews:[{round:1,summary:'Ready',results:{k1:'Ready'},status:'pending'}])
@@ -170,7 +174,7 @@ begin
       JSON.parse(out)
     end
     # M holds three changes on what only the user can do (--user): each becomes a question to the
-    # user through the step's N, and the hold waits for its answer; marks stay on the steps.
+    # user through the steps' N (n-i-keys), and the hold waits for its answer; marks stay on the steps.
     asked = %w[c1 c2 c3].to_h do |c|
       held_reply = invoke.call('m1','block',c,'Plug the test device in','--user')
       [c, held_reply.fetch('waits_for').first.fetch('decision')]
@@ -178,8 +182,17 @@ begin
     # The row mark is 「Blocked c1」, or 「×c1」 when the title keeps its 10 cells (O-56).
     marked = ->(text, c) { text.match?(/(Blocked |×)#{c}\b/) }
     held = ->(text) { %w[c1 c2 c3].all? { |c| marked.(text, c) } }
+    # The N's tab in the list with its question count. Example: tab_count.(frame) -> 3.
+    tab_count = lambda do |text|
+      line = text.lines.find { |l| !l.include?('◆') && l.split('│').first.to_s.include?('N · keys') }
+      line && line.split('│').first.to_s[/\s(\d+)\s*\z/, 1].to_i
+    end
     until_true('three blocked steps') { held.(screen) }
-    until_true('three relayed questions in the list') { screen.scan('Question Plug the test device').size == 3 }
+    # One tab for the N, counting its three questions, its oldest first.
+    until_true('three relayed questions in the list') do
+      text = screen
+      text.include?('Question Plug the test device') && tab_count.(text) == 3
+    end
     # The Keyboard N accepts c4 by itself: it takes effect at once; the landing is held by the
     # user's Cargo.lock edit (gsdv's hold: the N's inbox, not the user's list).
     invoke.call(KEYBOARD_N,'accept','c4','1')
@@ -194,10 +207,10 @@ begin
     id = invoke.call(KEYBOARD_N,'ask-user',question,'--option','Keep','--option','Restore','--recommend','Restore').fetch('decision_id')
     duplicate = invoke.call(KEYBOARD_N,'ask-user',question,'--option','Keep','--option','Restore','--recommend','Restore')
     abort 'duplicated question to the user' unless duplicate['duplicate'] && duplicate['decision_id'] == id
-    # The row may be cut at the column edge; its start names the question.
-    until_true('the question in the list') { screen.include?('Question Keep the local') }
+    # The N's tab counts it (its oldest question, a relayed one, stays the row shown).
+    until_true('the question in the list') { tab_count.(screen) == 4 }
     invoke.call(KEYBOARD_N,'answer',id,'Restore the fixture file.')
-    until_true('only the question clears') { text=screen; !text.include?('Keep the local') && held.(text) && registry.dig('decisions',id,'answer') }
+    until_true('only the question clears') { text=screen; tab_count.(text) == 3 && held.(text) && registry.dig('decisions',id,'answer') }
     messages = Dir.glob(File.join(File.dirname(@store),'nmk','*','events.jsonl')).flat_map { |path| File.readlines(path).map { |line| JSON.parse(line) } }
     abort 'the N\'s own question generated peer mail' if messages.any? { |ev| ev['ev']=='mail' && ev['head'].to_s.match?(/(?:decision|answer) #{id}\b/) }
     git.call('restore','Cargo.lock')
@@ -212,9 +225,9 @@ begin
     # M's holds wait for their questions; landing c4 does not touch them.
     abort 'landing c4 released the holds' unless held.(screen)
     %w[c1 c2 c3].each_with_index do |c, i|
-      step = "n-root-r001-p001-t001-#{%w[bbbbbb cccccc dddddd][i]}"
-      # gsdv prepares at most three Ns at once: the user opens the step's N (its `>_`), as the
-      # user does to answer it there.
+      step = KEYBOARD_N
+      # The user opens the step's row (its `>_` brings the steps' N), as the user does to answer
+      # it there.
       name = %w[Alpha Beta Gamma][i]
       x, y = at("#{name} >_", cells("#{name} "))
       click(x, y, 0)
@@ -302,10 +315,17 @@ begin
     scope = JSON.parse(until_true('workspace N did not start') { File.size?(provider + '.json') && File.read(provider + '.json') })
     scope = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
     body = File.join(tmp, 'body')
-    File.write(body, "# First workflow\n\n目标分支：main\n")
-    # The repository is newer than the last scan: the first try rescans and asks to retry.
+    File.write(body, "# First workflow\n")
+    # The repository has no origin: the workspace N sets its default (spec) branch first. The
+    # repository is newer than the last scan: the first tries rescan and ask to retry.
+    until_true('default branch') do
+      _, err, status = Open3.capture3(scope, binary, 'nmk', 'branch', 'workspace', 'main')
+      abort "branch: #{err}" unless status.success? || err.include?('已重新扫描仓库') || err.include?('没有仓库')
+      status.success?
+    end
     out = until_true('first spec') do
-      reply, err, status = Open3.capture3(scope, binary, 'nmk', 'spec', 'init', 'workspace', '--file', body)
+      reply, err, status = Open3.capture3(scope, binary, 'nmk', 'spec', 'init', 'workspace', '--file', body,
+                                          '--why', 'E2E 首份根文档')
       abort "first spec: #{err}" unless status.success? || err.include?('已重新扫描仓库')
       reply if status.success?
     end
@@ -313,23 +333,24 @@ begin
     path = listed.lines.map(&:strip).find { |line| line.end_with?('.root.md') }
     committed, git_status = Open3.capture2('git', '-C', workspace, 'show', "main:#{path}") if path
     abort "first workflow not on main: #{out} #{listed}" unless path && git_status.success? && committed == File.read(body)
-    # The repository joins the tree with its own N, which edits the document it now owns.
+    # The repository joins the tree; without an intent its row opens the workspace N, which edits
+    # the document it owns.
     until_true('repository row after the first spec') { screen.include?('[ ▤ ]') }
     click(*at('[ ▤ ]'), 0)
     tmux('send-keys', '-t', 'menu:0.0', 'Enter')
-    id = until_true('open the repo N with Enter') { screen[/native session (n-root-[a-z0-9]{4})/, 1] }
-    abort "repo N #{id} does not own #{path}" unless path.end_with?("#{id.split('-').last}.root.md")
-    repo_scope = JSON.parse(until_true('repo N did not start') do
+    id = until_true('open the repo row with Enter') { screen[/native session (n-ws)\b/, 1] }
+    repo_scope = JSON.parse(until_true('the workspace N did not start') do
       file = File.join(tmp, 'providers', Digest::SHA256.hexdigest(id) + '.json')
       File.size?(file) && File.read(file)
     end).slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
     old = File.join(tmp, 'old')
     File.write(old, File.read(body))
-    File.write(body, "# Updated workflow\n\n目标分支：main\n")
-    _, err, status = Open3.capture3(repo_scope, binary, 'nmk', 'spec', 'edit', id, '--old-file', old, '--new-file', body)
+    File.write(body, "# Updated workflow\n")
+    _, err, status = Open3.capture3(repo_scope, binary, 'nmk', 'spec', 'edit', 'workspace', '--old-file', old, '--new-file', body,
+                                    '--why', 'E2E 更新根文档')
     committed, = Open3.capture2('git', '-C', workspace, 'show', "main:#{path}")
-    abort "the repo N could not update its workflow: #{err}" unless status.success? && committed == File.read(body)
-    puts 'PASS a new repository gets its first workflow from the workspace N and its own N edits it'
+    abort "the workspace N could not update the repository's workflow: #{err}" unless status.success? && committed == File.read(body)
+    puts 'PASS a new repository gets its first workflow from the workspace N, whose repository row opens it to edit it'
     puts 'PASS terminal NMK Git entry'
     exit
   end
@@ -466,9 +487,11 @@ begin
   puts 'PASS no scheduler deletion is offered'
   tmux('kill-session', '-t', 'menu')
 
-  # 7. The reply pane closes under the user (its N answered the last question) while the repo N's
-  # terminal is open above: keys are held with a visible notice, reach neither that terminal
-  # nor the Workflow, and Esc hands them back.
+  # 7. The reply pane closes under the user (its N answered the last question) while the repository
+  # row's N (the workspace N) has its terminal open above: keys are held with a visible notice,
+  # reach neither that terminal nor the Workflow, and Esc hands them back. The Keyboard task gets
+  # `意图：keys`: its question belongs to n-i-keys, a second N.
+  File.write(project + '/t001.task-navigation.md', "# Navigation\n\n意图：keys\n\n## [ ]aaaaaa Keyboard\n")
   # A runnable NMK workspace needs a committed branch and a local commit identity.
   [%w[init -q -b main], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
    %w[add -A], %w[commit -qm base]].each do |args|
@@ -476,8 +499,9 @@ begin
   end
   reply_store = File.join(tmp, 'reply-store', 'store.json')
   FileUtils.mkdir_p([File.dirname(reply_store), File.join(tmp, 'reply-providers')])
-  change = {source_n: KEYBOARD_N, manager: 'm1', kind: 'development', text: 'Keyboard', workers: [], results: {}, reviews: []}
-  nmk = {enabled: true, managers: {m1: 'M1'},
+  change = {source_n: KEYBOARD_N, node: 'n-root-r001-p001-t001-aaaaaa', manager: 'm1', intent: 'keys', kind: 'development',
+            text: 'Keyboard', workers: [], results: {}, reviews: []}
+  nmk = {enabled: true, managers: {m1: 'keys'}, intents: {keys: 'm1'},
          changes: {c1: change},
          decisions: {d1: {source_n: KEYBOARD_N, manager: '', change_id: '', kind: 'user', question: 'Which key opens search?', answer: nil}}}
   File.write(reply_store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
@@ -492,9 +516,9 @@ begin
   repo_control = '[ ▤ ] >_'
   click(*at(repo_control, cells(repo_control.split('>_', 2).first)), 0)
   until_true('repo N did not start above') { screen.include?("codex native session #{ROOT_N}") }
-  frame = until_true('reply tab missing') { text = screen; text if text.include?('Which key opens search?') || text.include?('Keyboard') }
-  row = frame.lines.rindex { |line| line.include?('Keyboard') }
-  click(frame.lines[row].index('Keyboard') + 2, row + 1, 0)
+  frame = until_true('reply tab missing') { text = screen; text if text.include?('Which key opens search?') && text.include?('N · keys') }
+  row = frame.lines.rindex { |line| line.include?('N · keys') && !line.include?('◆') }
+  click(frame.lines[row].index('N · keys') + 2, row + 1, 0)
   until_true('reply pane did not open') { screen.include?("codex native session #{KEYBOARD_N}") && screen.include?('Question Which key opens search?') }
   n_env = File.join(providers, Digest::SHA256.hexdigest(KEYBOARD_N) + '.json')
   scope = JSON.parse(until_true('keyboard N did not start') { File.size?(n_env) && File.read(n_env) })

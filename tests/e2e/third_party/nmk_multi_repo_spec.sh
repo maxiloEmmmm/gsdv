@@ -9,9 +9,10 @@
 #    通过后 gsdv 每个仓库以一个规格提交删掉它（文档变更流一行：作者 gsdv、why「目标分支改由 gsdv 设置，
 #    不再写在文档里」）；beta 的目录仍在 feature、目录与改动不动。只认声明行：project root 正文里提到
 #    「目标分支」的句子、值带空格的行、代码块里的行不导入、不删。单仓库（第 5 点）同样。
-# 3. task N 的 `spec add-step` 提交进它自己仓库的规格分支（不是工作区、不是另一个仓库），新 step 插在 task 尾部
-#    `## References` 之前；仓库目录（在 feature 上）不受影响；检出随之更新。N 的命令立即生效（不需要用户先在
-#    它的终端里说话）；add-step 带 `--why`，台账的文档变更流多一行（N、标题、提交、why，未读）。
+# 3. 每个仓库一个意图（root.md 的 `意图：`），从 task 行启动的是该意图的 N（一个意图一个 N）。它的
+#    `spec add-step 仓库名#p001/t001` 提交进该 task 所在仓库的规格分支（不是工作区、不是另一个仓库），新 step
+#    插在 task 尾部 `## References` 之前；仓库目录（在 feature 上）不受影响；检出随之更新。N 的命令立即生效（不
+#    需要用户先在它的终端里说话）；add-step 带 `--why`，台账的文档变更流多一行（N、标题、提交、why，未读）。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理。
 # 示例：sh tests/e2e/third_party/nmk_multi_repo_spec.sh target/debug/gsdv
 set -eu
@@ -107,13 +108,14 @@ end
 # project root.md：正文里提到「目标分支」的句子、值带空格的行、代码块里的行都不是声明，导入与删行都不碰。
 PROJECT_ROOT = "# App\n\n发版说明里的目标分支：由用户决定。\n目标分支：见 gsdv 的设置 不写在这里\n\n```\n目标分支：main\n```\n"
 
-# 写一个仓库：规格在 main 上提交；root.md 还写着旧的 `目标分支：main`（gsdv 加载时导入台账再删掉）。
+# 写一个仓库：规格在 main 上提交；root.md 还写着旧的 `目标分支：main`（gsdv 加载时导入台账再删掉），和整个
+# 仓库的意图（task 名，它的 N 是 `n-i-<task>`）。
 # 示例：make_repo(ws/svc/beta, 'b001', 'beta-one') -> 一个提交。
 def make_repo(dir, root_id, task)
   spec = File.join(dir, 'gsdv-spec')
   project = File.join(spec, 'ps', 'p001.app')
   FileUtils.mkdir_p(project)
-  File.write(File.join(spec, "#{root_id}.root.md"), "# #{File.basename(dir)}\n\n目标分支：main\n")
+  File.write(File.join(spec, "#{root_id}.root.md"), "# #{File.basename(dir)}\n\n意图：#{task}\n\n目标分支：main\n")
   File.write(File.join(spec, '.gitignore'), ".gsdv-wf-agents\n.*.gsdv-wf-agents\n")
   File.write(File.join(project, 'root.md'), PROJECT_ROOT)
   File.write(File.join(project, "t001.task-#{task}.md"),
@@ -249,14 +251,9 @@ begin
     x = column(frame.lines[row], text) + 1 + offset
     tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
   end
-  # 3. 每个 task N 的 add-step 进自己仓库的规格分支。
-  # 由 fixture 记录找到 N 的环境（N 的 ID 以 `-<root>-p001-t001` 结尾）。
-  task_n = lambda do |root_id|
-    until_true("task N of #{root_id} did not start") do
-      Dir.glob(File.join(@log, '*.json')).filter_map { |f| JSON.parse(File.read(f)) rescue nil }
-         .find { |scope| scope['GSDV_AGENT_ID'].to_s.end_with?("-#{root_id}-p001-t001") }
-    end
-  end
+  # 3. 每个仓库的意图 N 的 add-step 进那个 task 所在仓库的规格分支。
+  # 由 fixture 记录找到 N 的环境（意图的 N：`n-i-<task>`）。
+  task_n = ->(task) { identity("n-i-#{task}") }
   body = File.join(root, 'step.md')
   File.write(body, "second body\n")
   # 新 step 在 References 之前，References 仍在文件尾。
@@ -266,8 +263,8 @@ begin
     at && refs && at < refs && text.rstrip.end_with?('[1] https://example.com/rfc')
   end
   node_menu('alpha-one', 'Start agent')
-  an = task_n.('a001')
-  ok, out, err = nmk(an, 'spec', 'add-step', 't001', '--title', 'Second', '--file', body)
+  an = task_n.('alpha-one')
+  ok, out, err = nmk(an, 'spec', 'add-step', 'alpha#p001/t001', '--title', 'Second', '--file', body)
   abort "alpha add-step failed: #{err}" unless ok
   added = JSON.parse(out)
   step = added.fetch('node')
@@ -279,19 +276,17 @@ begin
   abort 'alpha directory not updated' unless placed.(File.read(File.join(alpha, alpha_task)), step)
   until_true('alpha checkout did not follow main') { placed.(File.read(alpha_doc), step) }
   abort 'beta main moved' unless git(beta, 'rev-parse', 'main').strip == beta_main
-  ok, _, err = nmk(an, 'spec', 'add-step', 'beta#p001/t001', '--title', 'Other', '--file', body)
-  abort "alpha N wrote beta's task: #{ok} #{err}" if ok || !err.include?('outside your requirement scope')
   # The commit is one unread row of the document change feed, with the N's --why.
   feed = until_true('alpha add-step not in the document change feed') do
     rows = (JSON.parse(File.read(@store))['workspaces'][0]['nmk']['doc_changes'] rescue nil)
     rows&.find { |row| row['commit'] == git(alpha, 'rev-parse', 'main').strip }
   end
   abort "feed row #{feed}" unless feed['n'] == an.fetch('GSDV_AGENT_ID') && feed['label'] == 'Second' &&
-                                    feed['why'] == 'E2E spec add-step t001' && feed['repo'] == 'core/alpha' && !feed['read']
+                                    feed['why'] == 'E2E spec add-step alpha#p001/t001' && feed['repo'] == 'core/alpha' && !feed['read']
   puts "OBSERVED feed row #{feed.slice('n', 'label', 'why', 'repo', 'paths')}"
-  ok, _, err = nmk(an, 'spec', 'add-step', 't001', '--title', 'Third', '--file', body, '--no-why')
+  ok, _, err = nmk(an, 'spec', 'add-step', 'alpha#p001/t001', '--title', 'Third', '--file', body, '--no-why')
   abort "add-step without --why was not refused: #{ok} #{err}" if ok || !err.include?('--why')
-  puts 'PASS alpha task N add-step lands on alpha main before the References tail at once; checkout follows; feed row with --why; no --why refused'
+  puts 'PASS alpha intent N add-step lands on alpha main before the References tail at once; checkout follows; feed row with --why; no --why refused'
 
   # 顶栏是 `[ ▤ ] <仓库名>▾`：打开仓库下拉，点下拉里（顶栏下面）以 beta 开头的一行。
   click.('▾')
@@ -306,7 +301,7 @@ begin
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
   until_true('beta not selected') { screen.include?('[ ▤ ] beta') }
   node_menu('beta-one', 'Start agent')
-  bn = task_n.('b001')
+  bn = task_n.('beta-one')
   ok, out, err = nmk(bn, 'spec', 'add-step', 'beta#p001/t001', '--title', 'Second', '--file', body)
   abort "beta add-step failed: #{err}" unless ok
   step = JSON.parse(out).fetch('node')
@@ -319,7 +314,7 @@ begin
   abort 'beta user edit touched' unless File.read(File.join(beta, 'src.txt')) == "user edit on feature\n"
   until_true('beta checkout did not follow main') { placed.(File.read(beta_doc), step) }
   abort 'repository config changed' unless File.read(File.join(beta, '.git', 'config')) == beta_config
-  puts 'PASS beta task N add-step (REPO#pppp/tttt target) lands on beta main while its directory stays on feature'
+  puts 'PASS beta intent N add-step (REPO#pppp/tttt target) lands on beta main while its directory stays on feature'
 
   # 4. 编辑器保存检出里的文档 -> 以用户身份提交到规格分支（beta 目录仍在 feature 上）。
   abort 'Workflow quick action failed' unless system('bash', '-c', quick, @socket, 'nmk:0.0', 'Workflow')
@@ -360,8 +355,8 @@ begin
   strip_branch_lines([@workspace], [''])
   solo_main = git(@workspace, 'rev-parse', 'main').strip
   node_menu('solo', 'Start agent')
-  sn = identity('n-root-r001-p001-t001')
-  ok, out, err = nmk(sn, 'spec', 'add-step', 't001', '--title', 'Second', '--file', body)
+  sn = identity('n-i-solo')
+  ok, out, err = nmk(sn, 'spec', 'add-step', 'n-root-r001-p001-t001', '--title', 'Second', '--file', body)
   abort "single-repo add-step failed: #{err}" unless ok
   step = JSON.parse(out).fetch('node')
   abort 'single-repo main did not move by one commit' unless git(@workspace, 'rev-parse', 'main~1').strip == solo_main

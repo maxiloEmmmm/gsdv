@@ -5,7 +5,9 @@
 # 真实 TUI、私有 tmux server、隔离 HOME / GSDV_STORE_PATH 与桩 provider（nmk_provider.rb）。
 #
 # 夹具：仓库 demo-app（main）的 task parties 九个 step：甲方（c1）、乙方、丙方、门槛（c2）、目录（c3）、复验（c4）、
-# 后续（c5）、收尾（c6）、旁支（c7）；协同 task zz-coord 的 References 让后续与收尾以目录为前置。每条 case 用
+# 后续（c5）、收尾（c6）、旁支（c7）；协同 task zz-coord 的 References 让后续与收尾以目录为前置。一个意图一个 N：
+# 每个 step 的正文写自己的意图（`意图：<step id>`），所以各有一个 N（n-i-alph01 …，回复列表标题「N · alph01」），
+# 台账把这些意图都交给同一个 m1。每条 case 用
 # `--cmd "test -f <K 提交的文件>"` 声明（验证 v2），通过的开发交付由 gsdv 自动验收。用户的检出 demo-app 里有未跟踪的
 # gate.txt / recheck.txt，正是门槛、复验要合入的文件：它们的合入被挡（Land 阻塞项，等待为空）。
 # 验证 v2 删掉了 Suite 阻塞项（`--hold suite` 被拒）：原来挂在「门槛无效的 Suite」上的等待与重做，
@@ -15,7 +17,7 @@
 # s0  门槛、复验的交付自动验收后，合入被检出里未提交的改动挡住：Land 阻塞项（等待为空）进各自 N 的信箱
 #     （gsdv 为它们预备启动），不进用户的列表；后续的合入被前置（目录）挡住。
 # d0  M 在 c2 里 report 甲方的缺陷（d1）：d1 在甲方 N 的 `show` inbox 里。
-# d1  甲方 N 把它转成给丙方 N 的 request（d2），`depend d2 --decision d1`（立即生效）：d1 离开 inbox，
+# d1  M 在 c2 里也 report 丙方（d2，丙方的 N 来定）；甲方 N `depend d2 --decision d1`（立即生效）：d1 离开 inbox，
 #     `show` 的 pending_decisions 写明「d1 等 d2 答复」。
 # s1  M `block c2 --hold land --wait c3`、`block c4 --hold land --wait d2`：台账记下目标，标签「c2 合入 等 c3 合入：
 #     <原因首行>」；带 REASON、gsdv 没挡的动作（ready）、已删的 suite、等自己都被拒且不存。
@@ -245,16 +247,17 @@ def reply_tab?(line, node)
   end
 end
 
-# 回复列表里有没有这个节点的标签页。示例：in_reply_list?('甲方') -> false。
+# 回复列表里有没有这个 step 的 N 的标签页（标题「N · <意图>」）。示例：in_reply_list?('甲方') -> false。
 def in_reply_list?(node)
-  screen.lines.any? { |line| reply_tab?(line, node) }
+  title = @tabs.fetch(node, node)
+  screen.lines.any? { |line| reply_tab?(line, title) }
 end
 
-# 在 step N 的终端里说一句话，fixture 在这一轮（用户开启）里跑 `gsdv nmk submit development TEXT`。
-# 示例：submit_in_turn('alph01', '甲方', '甲方的实现') -> "c1"。
+# 在 step 的 N（它的意图的 N）的终端里说一句话，fixture 在这一轮（用户开启）里跑
+# `gsdv nmk submit development STEP TEXT`。示例：submit_in_turn('alph01', '甲方', '甲方的实现') -> "c1"。
 def submit_in_turn(step, title, text)
   run = File.join(@log, "line-run-#{step}")
-  File.write(run, ['submit', 'development', text].to_json)
+  File.write(run, ['submit', 'development', step, text].to_json)
   n = agent_ending(step).fetch('GSDV_AGENT_ID')
   File.delete(prefix(n) + '.ran') rescue nil
   open_terminal(title)
@@ -373,9 +376,11 @@ begin
 
   # 每个 step 一条 case，ID 由 case_of 给出。
   case_of = ->(id) { "c#{id[-3..]}" }
-  step = ->(id, title) { "## [ ]#{id} #{title}\n#{title}的说明。\n\n### 需要验证如下\n#### #{title} case {##{case_of.(id)}}\n\n" }
+  # 每个 step 一个意图（ID 同 step），所以各有自己的 N：n-i-<step id>。
+  step = ->(id, title) { "## [ ]#{id} #{title}\n意图：#{id}\n\n#{title}的说明。\n\n### 需要验证如下\n#### #{title} case {##{case_of.(id)}}\n\n" }
   steps = {'alph01' => '甲方', 'beta01' => '乙方', 'gamm01' => '丙方', 'gate01' => '门槛', 'catl01' => '目录', 'rchk01' => '复验',
            'aftr01' => '后续', 'fnsh01' => '收尾', 'side01' => '旁支'}
+  @tabs = steps.to_h { |id, title| [title, "N · #{id}"] }
   # 协同 task：后续与收尾以目录为前置（前置只挡合入；前置完成时 gsdv 重做前置挡住的合入与门槛）。
   coord = "# coord\n\n后续与收尾都要等目录先完成。\n\n## References\n" \
           "[1] demo-app#catl01 — 目录\n[2] demo-app#aftr01 — 后续（前置：[1]）\n[3] demo-app#fnsh01 — 收尾（前置：[1]）\n"
@@ -386,7 +391,8 @@ begin
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',
-                                    nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}}}]}.to_json)
+                                    nmk: {enabled: true, managers: {m1: 'M1'},
+                                          intents: {'e2e' => 'm1'}.merge(steps.keys.to_h { |id| [id, 'm1'] })}}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',
@@ -442,8 +448,8 @@ begin
   before = cli(alpha, 'show').fetch('inbox')
   judge(:d0, {d1_in_inbox: before.any? { |item| item['id'] == d1 }}, ["inbox: #{before.to_json[0, 300]}"])
 
-  # d1. 甲方把它转给丙方（request d2），再让 d1 等 d2。
-  d2 = cli(alpha, 'request', sources['gamm01'], '契约里给接口加一个字段（来自 d1）').fetch('decision_id')
+  # d1. 字段要在丙方的契约里加：M 在 c2 里 report 丙方（d2，丙方的 N 来定），甲方让 d1 等 d2。
+  d2 = cli(m1, 'report', 'c2', 'gamm01', '契约里给接口加一个字段（来自 d1）').fetch('decision_id')
   attach = nmk(alpha, 'depend', d2, '--decision', d1)
   sleep 1.5
   shown = cli(alpha, 'show')

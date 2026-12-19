@@ -1,5 +1,5 @@
-//! `gsdv nmk fact TEXT [--scope …]` in the runtime: which node a standing fact goes into (a
-//! step, task or project: the narrowest covering it, by default the N's own node), the facts
+//! `gsdv nmk fact TEXT --scope NODE` in the runtime: which node a standing fact goes into (a
+//! step, task or project: the narrowest covering it, named by the N), the facts
 //! that hold for a node (its own lines with those above it, a narrower key winning), and the
 //! line that reaches every K working below the node once gsdv committed it (no new plan, no
 //! amend) unless a narrower node already states that key for the K's step. Writing the line is
@@ -8,96 +8,31 @@ use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
 use crate::nmk_fact::Standing;
 use crate::nmk_mailbox::MailEntry;
-use crate::nmk_model::{NmkRequirement, WORKSPACE_N};
-
-/// Height of a level in the tree, e.g. Step 0 < Task 1 < Project 2 < Repo 3.
-fn rank(kind: Kind) -> u8 {
-    match kind {
-        Kind::Step => 0,
-        Kind::Task => 1,
-        Kind::Project => 2,
-        Kind::Repo | Kind::Workspace => 3,
-    }
-}
+use crate::nmk_model::NmkRequirement;
 
 /// The refusal for `--scope repo`: a repository root holds no standing facts.
 const NO_REPO_SCOPE: &str =
     "--scope repo：仓库根不写常设事实；写在覆盖它的最窄一级：step、task 或 project";
 
 impl WorkspaceRuntime {
-    /// The node a fact of `actor` goes into. `scope` "" is the caller's own node; step | task |
-    /// project is that level at or above it; the workspace N and a repository N (no level of
-    /// their own to write) name a step, task or project node; a repository root is refused.
-    /// Example: (step N of s1aaaa, "") -> that step; (step N, "task") -> its task; (task N,
-    /// "step") -> Err; (any N, "repo") -> Err; ("n-ws", "shop-api#p1x2") -> that project.
+    /// The node a fact goes into: the step, task or project `scope` names; a repository root
+    /// is refused. Example: "shop-api#p1x2" -> that project; "repo" or "shop-api" -> Err.
     pub(super) fn nmk_fact_target(
         &self,
         index: usize,
-        actor: &str,
         scope: &str,
     ) -> Result<NmkRequirement, String> {
+        if scope.is_empty() {
+            return Err("--scope NODE is required (the step, task or project it holds for)".into());
+        }
         if scope == "repo" {
             return Err(NO_REPO_SCOPE.into());
         }
-        let level = match scope {
-            "" => None,
-            "step" => Some(Kind::Step),
-            "task" => Some(Kind::Task),
-            "project" => Some(Kind::Project),
-            _ => {
-                // A named node: only for an N that has no level of its own to start from.
-                let own_repo = self
-                    .nmk_requirement(index, actor)
-                    .filter(|own| own.kind == Kind::Repo);
-                if actor != WORKSPACE_N && own_repo.is_none() {
-                    return Err(format!("--scope {scope}: use step, task or project"));
-                }
-                let node = self.nmk_spec_target(index, scope)?;
-                if node.kind == Kind::Repo {
-                    return Err(NO_REPO_SCOPE.into());
-                }
-                if let Some(own) = own_repo
-                    && node.repo != own.repo
-                {
-                    return Err(format!("{scope} 不在你的仓库里"));
-                }
-                return Ok(node);
-            }
-        };
-        if actor == WORKSPACE_N {
-            return Err(
-                "工作区 N 的 fact 要写 --scope 节点（仓库名#pppp | 仓库名#pppp/tttt | 仓库名#ssssss）"
-                    .into(),
-            );
+        let node = self.nmk_spec_target(index, scope)?;
+        if !matches!(node.kind, Kind::Step | Kind::Task | Kind::Project) {
+            return Err(NO_REPO_SCOPE.into());
         }
-        let mut current = self
-            .nmk_requirement(index, actor)
-            .ok_or("only an N records a fact")?;
-        let Some(level) = level else {
-            if current.kind == Kind::Repo {
-                return Err(
-                    "仓库 N 的 fact 要写 --scope 节点（仓库名#pppp | 仓库名#pppp/tttt | 仓库名#ssssss）：仓库根不写常设事实"
-                        .into(),
-                );
-            }
-            return Ok(current.clone());
-        };
-        loop {
-            if current.kind == level {
-                return Ok(current.clone());
-            }
-            if rank(current.kind) > rank(level) {
-                return Err(format!(
-                    "--scope {scope} is below your node ({}): use a level at or above it",
-                    current.spec_id
-                ));
-            }
-            current = current
-                .parent
-                .as_deref()
-                .and_then(|parent| self.nmk_requirement(index, parent))
-                .ok_or_else(|| format!("no {scope} above {}", current.spec_id))?;
-        }
+        Ok(node)
     }
 
     /// The nodes whose standing lines hold for `node`, narrowest first: itself, its tree

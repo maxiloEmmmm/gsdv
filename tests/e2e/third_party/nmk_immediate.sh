@@ -1,24 +1,33 @@
 #!/bin/sh
-# Every N command takes effect at once (autonomy by default, review by diff): there are no
-# drafts, no `done`, no "the user has not typed yet". TUI on a private tmux server, stub
-# providers (nmk_provider.rb), an isolated HOME and GSDV_STORE_PATH. One task with four steps;
-# the ledger holds c1 (Alpha), c2 (Bravo), and two smoke deliveries of Bravo awaiting its
-# verdict (c3, c4); Charlie and Delta hold drafts from a ledger written before the redesign.
+# One N per intent, and every N command takes effect at once (autonomy by default, review by
+# diff): no drafts, no `done`, no N↔N messages. TUI on a private tmux server, stub providers
+# (nmk_provider.rb), an isolated HOME and GSDV_STORE_PATH. One task (`意图：flow`) with four
+# steps; the ledger is one an older gsdv wrote with one N per step: c1 (Alpha's N), c2 (Bravo's
+# N), two smoke deliveries of Bravo awaiting its verdict (c3, c4), Charlie's N's open question to
+# the user (d1), Delta's N's pending `request` to Charlie's N (d2), and drafts of Charlie's and
+# Delta's Ns from before N commands took effect at once.
 #
 # Rows (each prints PASS or FAIL with what it saw; the script exits 1 if any row failed, so a run
 # against an older binary shows that binary's behavior row by row):
-# 1 started  m1 escalates to Alpha; gsdv starts Alpha to work its inbox (never opened). Its
-#            digest starts with the new `[NMK prepare]` note (no 待发出 / done); in its turn
-#            `spec edit --why` commits at once (main moves, journal `spec` row with the why, a
-#            `doc_changes` row naming Alpha and the why), `amend` adds the amendment and
-#            `answer` answers the question (m1 reads it).
-# 2 opened   The user opens Bravo and says nothing: its spec edit commits at once, `request`
-#            opens a request, `accept c3 1` accepts and `return c4 1` returns, all at once.
-# 3 why      A spec write without --why is refused naming --why; one over 120 characters is
-#            refused; neither commits.
-# 4 migrate  The old drafts are not run: the saved store has no `drafts`, the journal has one
-#            `drafts_dropped` per N, and opening Charlie and Delta hands each a first digest with
-#            「升级说明」 listing its dropped action (the N's own words, or what the action was).
+# 0 upgrade  The per-step Ns' work moved to the intent's N on load: c1..c4 have source_n
+#            n-i-flow and their step as node, d1 is n-i-flow's question to the user, d2 (an N↔N
+#            request) is withdrawn, one `n_rehome` row per move (`by` upgrade); the user's list
+#            shows d1 under 「N · flow」, and the workspace row lists the tab 「N · flow」.
+# 1 started  m1 escalates c1: the question goes to n-i-flow, which gsdv started to work its inbox
+#            (d1 and the notes it took over; never opened).
+#            Its digest starts with `[NMK prepare]`; in its turn `spec edit --why` commits at
+#            once (journal `spec` row with the why, a `doc_changes` row naming n-i-flow), `amend`
+#            adds the amendment and `answer` answers the question (m1 reads it).
+# 2 opened   The user opens Bravo's `>_`: n-i-flow comes to the center (no process for a step N);
+#            the silent N commits, accepts c3 and returns c4 at once.
+# 3 decision The user tells n-i-flow one decision touching the task and two steps: that one N
+#            writes all three documents (three commits, three feed rows by n-i-flow) and no
+#            other N is mailed, no handoff / request / notify is run (journal).
+# 4 why      A spec write without --why is refused naming --why; one over 120 characters is
+#            refused; neither commits; `request` / `notify` / `handoff` / `start-steps` are
+#            refused as removed.
+# 5 migrate  The old drafts are not run: the saved store has no `drafts`, the journal has one
+#            `drafts_dropped` per old N, and n-i-flow's first digest carries both 「升级说明」.
 # Example: sh tests/e2e/third_party/nmk_immediate.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -225,15 +234,15 @@ begin
   section = lambda do |id, name|
     "## [ ]#{id} #{name}\n\n#{name} 的行为。\n\n#{name} 的边界。\n\n#{name} 的出错提示。\n\n### 需要验证如下\n#### #{name} flow case {#c#{id[0]}01}\n"
   end
-  File.write(@task_doc, "# Flow\n\n流程任务。\n\n#{steps.map { |id, name| section.(id, name) }.join("\n")}")
+  File.write(@task_doc, "# Flow\n\n意图：flow\n\n流程任务。\n\n#{steps.map { |id, name| section.(id, name) }.join("\n")}")
   git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
   git(@workspace, 'config', 'user.email', 'nmk@example.test')
   git(@workspace, 'add', '-A')
   git(@workspace, 'commit', '-q', '-m', 'base')
   n = steps.keys.zip(names).to_h { |id, name| [name, "n-root-r001-p001-t001-#{id}"] }
-  task = 'n-root-r001-p001-t001'
   alpha, bravo, charlie, delta = names.map { |name| n.fetch(name) }
+  flow = 'n-i-flow' 
   change = lambda do |source, kind, text|
     {source_n: source, manager: 'm1', kind: kind, text: text, workers: [], results: {}}
   end
@@ -248,10 +257,14 @@ begin
   drafts = {charlie => [{id: 1, action: {Amend: {change: 'c2', plan: 0, text: '超时改 60 秒'}},
                          for_user: 'Charlie 想把超时改成 60 秒'}],
             delta => [{id: 2, action: {Answer: {decision: 'd9', text: '只导出 CSV'}}}]}
+  # The old per-step Ns' open questions: Charlie's to the user, Delta's request to Charlie's N.
+  decisions = {d1: {source_n: charlie, manager: '', change_id: '', kind: 'user', question: 'Charlie 要不要分页？',
+                    options: %w[要 不要], at: 1},
+               d2: {source_n: charlie, manager: delta, change_id: '', kind: 'request', question: '契约加一行超时说明', at: 2}}
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex',
                                     nmk: {enabled: false, managers: {m1: 'M1'}, changes: changes,
-                                          drafts: drafts}}]}.to_json)
+                                          decisions: decisions, drafts: drafts}}]}.to_json)
   host_path = ENV.fetch('PATH').split(':').reject { |path| %w[codex claude].any? { |name| File.executable?(File.join(path, name)) } }
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{[bin, *host_path].join(':')}", "TMPDIR=#{@root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
@@ -260,75 +273,127 @@ begin
   launch(env)
   m1 = identity('m1')
 
-  # 1 started: m1's question makes gsdv start Alpha; nobody opens it.
+  # 0 upgrade: the per-step Ns' work is n-i-flow's now.
+  rehomed = until_true('the ledger was not rehomed') do
+    nmk = registry
+    nmk if %w[c1 c2 c3 c4].all? { |id| nmk.dig('changes', id, 'source_n') == flow } &&
+           nmk.dig('decisions', 'd2', 'withdrawal_reason')
+  end
+  moves = journal.select { |row| row['ev'] == 'n_rehome' }
+  nodes = %w[c1 c2 c3 c4].to_h { |id| [id, rehomed.dig('changes', id, 'node')] }
+  list = until_true('the user list does not show d1 under N · flow') do
+    text = screen
+    text if text.include?('N · flow') && text.include?('Charlie 要不要分页？')
+  end
+  judge('0 upgrade: per-step Ns\' changes, question and notes move to the intent\'s N',
+        nodes == {'c1' => alpha, 'c2' => bravo, 'c3' => bravo, 'c4' => bravo} &&
+          rehomed.dig('decisions', 'd1', 'source_n') == flow &&
+          rehomed.dig('decisions', 'd1', 'withdrawal_reason').nil? &&
+          moves.count { |row| row['what'] == 'change' && row['by'] == 'upgrade' && row['to'] == flow } == 4 &&
+          moves.any? { |row| row['what'] == 'decision' && row['id'] == 'd1' && row['from'] == charlie && row['to'] == flow } &&
+          moves.any? { |row| row['what'] == 'request' && row['id'] == 'd2' && row['withdrawn'] } &&
+          list.lines.any? { |line| line.include?('◆') && line.include?('N · flow') },
+        ["nodes: #{nodes}", "d1: #{rehomed.dig('decisions', 'd1').slice('source_n', 'withdrawal_reason').to_json}",
+         "d2 withdrawn: #{rehomed.dig('decisions', 'd2', 'withdrawal_reason').inspect}",
+         "n_rehome rows: #{moves.map { |row| row.slice('what', 'id', 'from', 'to', 'by', 'withdrawn') }.to_json[0, 600]}",
+         "workspace row: #{list.lines.find { |line| line.include?('◆') }.to_s.strip}"])
+
+  # 1 started: gsdv started n-i-flow for what it took over (nobody opens it); m1's question reaches it.
   from = journal.size
   question = cli(m1, 'escalate', 'c1', 'Alpha 的超时取多少？').fetch('decision_id')
-  digest = received(alpha, question)
+  digest = received(flow, question)
   why = 'Alpha 超时定 30 秒，和导出一致'
-  reply = in_turn(alpha, [*edit_args('aaaaaa', 'Alpha 的行为。', 'Alpha 的行为：超时 30 秒。'), '--why', why])
-  spec = spec_rows(from, alpha).last
+  reply = in_turn(flow, [*edit_args('aaaaaa', 'Alpha 的行为。', 'Alpha 的行为：超时 30 秒。'), '--why', why])
+  spec = spec_rows(from, flow).last
   feed = registry['doc_changes'].to_a.last
-  amended = in_turn(alpha, ['amend', 'c1', '--invalidates', 'Alpha flow case', 'Alpha 超时定 30 秒'])
-  answered = in_turn(alpha, ['answer', question, '30 秒'])
+  amended = in_turn(flow, ['amend', 'c1', '--invalidates', 'Alpha flow case', 'Alpha 超时定 30 秒'])
+  answered = in_turn(flow, ['answer', question, '30 秒'])
   told = received('m1', "answer #{question}")
-  judge('1 started: an N gsdv started (never opened) acts at once',
-        started(from).include?(alpha) && !prepares(from, alpha).any? { |r| r['state'] == 'opened' } &&
+  judge('1 started: the intent\'s N gsdv started (never opened) acts at once',
+        registry.dig('decisions', question, 'source_n') == flow &&
+          started(0).include?(flow) && !prepares(0, flow).any? { |r| r['state'] == 'opened' } &&
           digest.start_with?('[NMK prepare]') && !digest.match?(/待发出|输入 done|type done|`done`/) &&
           kind_of(reply) == 'commit' && on_main.include?('Alpha 的行为：超时 30 秒。') &&
-          spec && spec['why'] == why && feed && feed['n'] == alpha && feed['why'] == why && feed['label'] == 'Alpha' &&
+          spec && spec['why'] == why && feed && feed['n'] == flow && feed['why'] == why && feed['label'] == 'Alpha' &&
           !feed['read'] && registry.dig('changes', 'c1', 'amendments').to_a.any? { |a| a.include?('Alpha 超时定 30 秒') } &&
           registry.dig('decisions', question, 'answer') == '30 秒' && told,
-        ["prepare rows: #{prepares(from, alpha).map { |r| r['state'] }}",
+        ["question to: #{registry.dig('decisions', question, 'source_n')}",
+         "prepare rows: #{prepares(0, flow).map { |r| r['state'] }}",
          "digest head: #{digest.lines.first.to_s.strip[0, 110]}",
          "spec edit: #{kind_of(reply)} #{reply.slice('commit', 'node').to_json}; journal spec why: #{spec&.dig('why').inspect}",
          "doc_changes row: #{feed&.slice('id', 'n', 'label', 'why', 'read').to_json}",
          "amend: #{amended.to_json[0, 100]}; c1 amendments #{registry.dig('changes', 'c1', 'amendments')}",
          "answer: #{answered.to_json[0, 100]}; m1 read: #{told.to_s.lines.first.to_s.strip[0, 80]}"])
 
-  # 2 opened: the user opens Bravo and says nothing.
+  # 2 opened: the user opens Bravo's `>_` (the intent's N comes) and says nothing.
   from = journal.size
   open_node('Bravo')
-  b = identity(bravo)
-  edited = cli(b, *edit_args('bbbbbb', 'Bravo 的行为。', 'Bravo 的行为（没人说话）。'))
-  request = cli(b, 'request', task, 'Flow 的契约加一行超时说明')
-  accepted = cli(b, 'accept', 'c3', '1')
-  returned = cli(b, 'return', 'c4', '1', '冒烟二少了表头')
+  f = identity(flow)
+  opened = until_true('the user did not open n-i-flow') { prepares(from, flow).find { |r| r['state'] == 'opened' } }
+  step_ns = Dir.glob(File.join(@log, '*.json')).map { |path| JSON.parse(File.read(path))['GSDV_AGENT_ID'] rescue nil }
+  edited = cli(f, *edit_args('bbbbbb', 'Bravo 的行为。', 'Bravo 的行为（没人说话）。'))
+  accepted = cli(f, 'accept', 'c3', '1')
+  returned = cli(f, 'return', 'c4', '1', '冒烟二少了表头')
   status = ->(id) { registry.dig('changes', id, 'reviews', 0, 'status') }
   # The store is saved a moment after the drain applied the commands.
   (Timeout.timeout(20) { sleep 0.2 until status.('c3') == 'accepted' && status.('c4').is_a?(Hash) } rescue nil)
-  sent = registry['decisions'].select { |_, d| d['kind'] == 'request' && d['manager'] == bravo }
-  judge('2 opened: an opened, silent N commits, requests, accepts and returns at once',
-        kind_of(edited) == 'commit' && on_main.include?('Bravo 的行为（没人说话）。') && sent.size == 1 &&
+  judge('2 opened: a step\'s >_ opens the intent\'s N; silent, it commits, accepts and returns at once',
+        opened && (step_ns & n.values).empty? && screen.include?('[F7 Back]') &&
+          kind_of(edited) == 'commit' && on_main.include?('Bravo 的行为（没人说话）。') &&
           status.('c3') == 'accepted' && status.('c4').is_a?(Hash) && status.('c4')['returned'] &&
-          !request.key?('pending') && !accepted.key?('pending'),
-        ["spec edit: #{kind_of(edited)}; request: #{request.slice('decision_id').to_json} (ledger requests #{sent.keys})",
+          !accepted.key?('pending'),
+        ["opened: #{opened.to_json}", "agents that ever ran: #{step_ns.compact.sort}",
+         "spec edit: #{kind_of(edited)}",
          "accept c3: #{accepted.to_json[0, 100]} -> #{status.('c3').inspect}",
          "return c4: #{returned.to_json[0, 100]} -> #{status.('c4').inspect}"])
 
-  # 3 why: a spec write needs one line of at most 120 characters for the feed.
-  ok_none, none = nmk(b, *edit_args('bbbbbb', 'Bravo 的边界。', 'Bravo 的边界（没有 why）。'), '--no-why')
-  ok_long, long = nmk(b, *edit_args('bbbbbb', 'Bravo 的边界。', 'Bravo 的边界（太长）。'), '--why', '长' * 121)
-  judge('3 why: a spec write without --why or with one over 120 characters is refused',
-        !ok_none && none.include?('--why') && !ok_long && long.include?('120') &&
-          !on_main.include?('没有 why') && !on_main.include?('太长'),
-        ["without: #{none.to_s[0, 120]}", "121 chars: #{long.to_s[0, 120]}"])
+  # 3 decision: one user decision, three documents, one N, no N↔N message.
+  from = journal.size
+  feed_before = registry['doc_changes'].to_a.size
+  decided = [
+    in_turn(flow, [*edit_args('n-root-r001-p001-t001', '流程任务。', '流程任务：所有导出只给 CSV。'), '--why', '用户：导出只给 CSV']),
+    in_turn(flow, [*edit_args('cccccc', 'Charlie 的行为。', 'Charlie 的行为：导出 CSV。'), '--why', '用户：导出只给 CSV']),
+    in_turn(flow, [*edit_args('dddddd', 'Delta 的行为。', 'Delta 的行为：导出 CSV。'), '--why', '用户：导出只给 CSV'])
+  ]
+  # The store is saved a moment after the drain recorded the third row.
+  rows = until_true('three feed rows') do
+    found = registry['doc_changes'].to_a.drop(feed_before)
+    found if found.size >= 3
+  end
+  later = journal.drop(from)
+  ops = later.select { |row| row['ev'] == 'cmd' }.map { |row| row.dig('command', 'op') }
+  n_mail = later.select { |row| row['ev'] == 'mail' && row['agent'].to_s.start_with?('n-') && row['agent'] != flow }
+  judge('3 decision: the intent\'s N writes every affected document itself, no N↔N message',
+        decided.all? { |reply| kind_of(reply) == 'commit' } && rows.size == 3 && rows.all? { |row| row['n'] == flow } &&
+          on_main.include?('流程任务：所有导出只给 CSV。') && on_main.include?('Charlie 的行为：导出 CSV。') &&
+          on_main.include?('Delta 的行为：导出 CSV。') && (ops & %w[handoff handoff_withdraw request notify start_steps]).empty? &&
+          n_mail.empty?,
+        ["commits: #{decided.map { |reply| kind_of(reply) }}", "feed rows: #{rows.map { |row| row.slice('n', 'label') }.to_json}",
+         "journal cmd ops: #{ops.tally}", "mail to other Ns: #{n_mail.map { |row| row['agent'] }}"])
 
-  # 4 migrate: the old drafts became one upgrade note per N.
+  # 4 why: a spec write needs one line of at most 120 characters for the feed; N↔N commands are gone.
+  ok_none, none = nmk(f, *edit_args('bbbbbb', 'Bravo 的边界。', 'Bravo 的边界（没有 why）。'), '--no-why')
+  ok_long, long = nmk(f, *edit_args('bbbbbb', 'Bravo 的边界。', 'Bravo 的边界（太长）。'), '--why', '长' * 121)
+  removed = [%w[request aaaaaa x], %w[notify x], %w[handoff aaaaaa x], %w[start-steps]].map { |args| nmk(f, *args) }
+  judge('4 why: --why is required and short; request / notify / handoff / start-steps are removed',
+        !ok_none && none.include?('--why') && !ok_long && long.include?('120') &&
+          !on_main.include?('没有 why') && !on_main.include?('太长') &&
+          removed.all? { |ok, text| !ok && text.include?('removed') },
+        ["without: #{none.to_s[0, 120]}", "121 chars: #{long.to_s[0, 120]}",
+         "removed: #{removed.map { |_, text| text.to_s[0, 60] }}"])
+
+  # 5 migrate: the old drafts became upgrade notes, now n-i-flow's.
   saved = until_true('the saved store still holds drafts') do
     nmk = JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
     nmk unless nmk.key?('drafts')
   end
   dropped = journal.select { |row| row['ev'] == 'drafts_dropped' }.to_h { |row| [row['agent'], row['drafts']] }
-  open_node('Charlie')
-  charlie_note = received(charlie, '升级说明')
-  open_node('Delta')
-  delta_note = received(delta, '升级说明')
-  judge('4 migrate: old drafts are not run; each N gets one upgrade note listing them',
+  notes = digests(flow).join("\n")
+  judge('5 migrate: old drafts are not run; the intent\'s N reads one upgrade note per old N',
         !saved.key?('drafts') && dropped == {charlie => 1, delta => 1} &&
-          charlie_note.include?('- Charlie 想把超时改成 60 秒') && delta_note.include?('- 回答 d9：只导出 CSV') &&
+          notes.include?('- Charlie 想把超时改成 60 秒') && notes.include?('- 回答 d9：只导出 CSV') &&
           !registry.dig('changes', 'c2', 'amendments').to_a.include?('超时改 60 秒'),
-        ["drafts_dropped: #{dropped}", "Charlie's note: #{charlie_note.to_s[/升级说明[^\n]*\n[^\n]*/]}",
-         "Delta's note: #{delta_note.to_s[/升级说明[^\n]*\n[^\n]*/]}",
+        ["drafts_dropped: #{dropped}", "notes: #{notes.scan(/升级说明[^\n]*\n[^\n]*/).map { |s| s[0, 80] }}",
          "c2 amendments (the draft did not run): #{registry.dig('changes', 'c2', 'amendments').inspect}"])
 
   abort "FAIL rows: #{@failed.join('; ')}" unless @failed.empty?

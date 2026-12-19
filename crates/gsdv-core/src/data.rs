@@ -254,6 +254,9 @@ pub enum WorkflowAgentTargetKind {
     /// NMK 的工作区 N（`n-ws`）：每个工作区一个，没有文档。只出现在 NMK 投影里，
     /// 从不作为 `WorkflowAgentTarget` 保存。
     Workspace,
+    /// NMK 的意图 N（`n-i-<意图>`）：每个意图一个，拥有该意图的全部文档。只出现在 NMK 投影里，
+    /// 从不作为 `WorkflowAgentTarget` 保存。
+    Intent,
 }
 
 /// Workflow Agent 的稳定层级身份。

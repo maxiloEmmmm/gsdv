@@ -1,6 +1,7 @@
 //! GUI E2E: a multi-repo NMK workspace restored from the store opens its canvas with the workspace
-//! node above the Repo scope, coordination and handoff marks, one M, the pending list, and the
-//! workspace aggregate, and the start offer of a stopped N (O-52). Agents are offline stubs (no
+//! node above the Repo scope and the intent's N tab beside it, coordination marks, one M, the
+//! pending list, the workspace aggregate, and a document row's Agent opening its intent's N (one
+//! N per intent) with the start offer of that stopped N (O-52). Agents are offline stubs (no
 //! real Codex / Claude, no `gsdv nmk connect`).
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
@@ -16,13 +17,14 @@ use std::path::Path;
 
 /// Restore the NMK canvas of a three-repo workspace and read its rows.
 ///
-/// Example: store with m1, a held c1 for m1, a handoff to the Fav task -> canvas shows
-/// `Workspace orbitws` above `coord`, `Coordination` on fav (a handoff is news for its N, no
-/// mark), only `M1`; gsdv's hold on c1 is not in the user's list (no `Continue`), the Progress
-/// tab says `Delete button · Held: Wait for svc-b` and `Delete button · Waiting for c2`;
-/// clicking the workspace row lists `svc-b` / `svc-c` with `0/2` / `1/2` steps, `No spec`,
-/// `Default branch`, `No default branch`, `Coordination nodes`; opening the stopped fav N shows
-/// `Agent is stopped.` and `Start agent`, which starts it (O-52).
+/// Example: store with m1, a held c1 for m1, a takeover note for the fav-delete N -> canvas shows
+/// `Workspace orbitws` above `coord` with the tab `N · fav-delete` on its row, `Coordination` on
+/// fav (no handoff mark), only `M1`; gsdv's hold on c1 is not in the user's list (no
+/// `Continue`), the Progress tab says `Delete button · Held: Wait for svc-b` and `Delete button ·
+/// Waiting for c2`; clicking the workspace row lists `svc-b` / `svc-c` with `0/2` / `1/2` steps,
+/// `No spec`, `Default branch`, `No default branch`, `Coordination nodes`; the `Local part`
+/// step's Agent opens the stopped n-i-fav-delete (the user stopped it), showing `Agent is
+/// stopped.` and `Start agent`, which starts it (O-52); no per-node N is ever started.
 #[test]
 fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
     let sandbox = Sandbox::new("nmkws");
@@ -41,7 +43,9 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
             k1_tree.to_str().unwrap(),
         ],
     );
-    let task_n = "n-root-r001-p001-t001";
+    // One N per intent: the fav task's `意图：fav-delete` makes every document under it, and the
+    // UI step it lists, the N `n-i-fav-delete`'s.
+    let intent_n = "n-i-fav-delete";
     let nmk = json!({
         "enabled": true,
         "managers": {"m1": "M1"},
@@ -61,9 +65,9 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
         },
         "workers": {"k1": {"manager": "m1", "label": "Probe"}},
         "worktrees": {"k1": {"path": k1_tree, "cwd": k1_tree, "change": "c2", "plan": 0}},
-        "handoffs": {task_n: [{"from": "n-ws", "text": "Backend done in svc-b; agree the UI acceptance next", "at": 1}]},
-        // The user stopped the fav task's N in an earlier run (O-52).
-        "agent_configs": {task_n: {"stopped": true}}
+        "handoffs": {intent_n: [{"from": "n-ws", "text": "Backend done in svc-b; agree the UI acceptance next", "at": 1}]},
+        // The user stopped the fav-delete N in an earlier run (O-52).
+        "agent_configs": {intent_n: {"stopped": true}}
     });
     sandbox.write_store(&json!({
         "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
@@ -85,6 +89,14 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
     assert!(
         ws_row.top() < scope.top(),
         "workspace row {ws_row:?} must sit above {scope:?}"
+    );
+    // The intent's N has its tab on the workspace row.
+    let tab = wait_for(&mut gui, "the N · fav-delete tab", 30, |h| {
+        find_exact(h, "N · fav-delete", 0.0..1600.0)
+    });
+    assert!(
+        (tab.center().y - ws_row.center().y).abs() < 8.0,
+        "the intent tab {tab:?} must share the workspace row {ws_row:?}"
     );
     let fav = wait_for(&mut gui, "fav task row", 30, |h| {
         find_exact(h, "fav", 0.0..340.0)
@@ -137,34 +149,42 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
         all.iter().all(|needle| text.contains(needle)).then_some(())
     });
 
-    // 4. O-52: the fav task's N was stopped by the user; opening it shows that and a
-    // [Start agent] button (not a blank terminal), which starts it.
-    let fav = wait_for(&mut gui, "fav task row again", 30, |h| {
-        find_exact(h, "fav", 0.0..340.0)
+    // 4. One N per intent: the Local part step's Agent opens n-i-fav-delete, which the user
+    // stopped (O-52): the center shows that and a [Start agent] button, which starts it.
+    let step = wait_for(&mut gui, "Local part step row", 30, |h| {
+        find_exact(h, "Local part", 0.0..400.0)
     });
     let open = gui
         .query_all_by_label("Open Agent")
         .map(|node| node.rect())
         .min_by(|a, b| {
-            let gap = |r: &egui::Rect| (r.center().y - fav.center().y).abs();
+            let gap = |r: &egui::Rect| (r.center().y - step.center().y).abs();
             gap(a).total_cmp(&gap(b))
         })
-        .expect("Open Agent button on the fav row");
+        .expect("Open Agent button on the Local part row");
     click(&mut gui, open.center());
     let start = wait_for(&mut gui, "stopped N panel with Start agent", 30, |h| {
         find(h, "Agent is stopped.")?;
         find_exact(h, "Start agent", 0.0..1600.0)
     });
     assert_eq!(
-        sandbox.read_store()["workspaces"][0]["nmk"]["agent_configs"][task_n]["stopped"],
+        sandbox.read_store()["workspaces"][0]["nmk"]["agent_configs"][intent_n]["stopped"],
         true,
         "opening the stopped N must not start it"
     );
     click(&mut gui, start.center());
     wait_for(&mut gui, "Start agent cleared the stop", 30, |_| {
         let nmk = sandbox.read_store()["workspaces"][0]["nmk"].clone();
-        (nmk["agent_configs"][task_n]["stopped"] != true).then_some(())
+        (nmk["agent_configs"][intent_n]["stopped"] != true).then_some(())
     });
+    // The step had no N of its own: only the intent's N ran.
+    let stopped = sandbox.read_store()["workspaces"][0]["nmk"]["agent_configs"].clone();
+    assert!(
+        stopped
+            .as_object()
+            .is_none_or(|configs| configs.keys().all(|id| !id.starts_with("n-root"))),
+        "a per-node N got a config: {stopped}"
+    );
 
     close(gui);
 }

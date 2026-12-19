@@ -206,7 +206,7 @@ pub fn find_case<'a>(cases: &'a [Case], wanted: &str) -> Option<&'a Case> {
 /// A scoped request to update a committed requirement document.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Edit {
-    /// Replace one unambiguous fragment within an N's own node.
+    /// Replace one unambiguous fragment within the named node.
     Replace {
         /// Existing text, including any significant whitespace.
         old: String,
@@ -355,7 +355,7 @@ fn no_standing(text: &str) -> Result<()> {
 }
 
 /// What an N is told when it writes `## 测试环境` / `## 约定` itself.
-const STANDING_REFUSAL: &str = "`## 测试环境` / `## 约定` 只由 gsdv 写：一条事实一行，用 `gsdv nmk fact \"键：原话\" [--scope step|task|project]`（默认你自己的节点），gsdv 写进那一级并立即告诉在做的 K";
+const STANDING_REFUSAL: &str = "`## 测试环境` / `## 约定` 只由 gsdv 写：一条事实一行，用 `gsdv nmk fact \"键：原话\" --scope NODE`（它覆盖的最窄的 step、task 或 project），gsdv 写进那一级并立即告诉在做的 K";
 
 /// Refuse a `目标分支：` line an N adds: gsdv owns the target branch (`gsdv nmk branch`).
 /// Example: (old "", new "目标分支：main") -> Err; (old "目标分支：a\nx", new "目标分支：a\ny") -> Ok.

@@ -8,10 +8,6 @@ use super::nmk_scheduler::{resume_blocker, serial, workers_with_open_work};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-/// The one line a granted N's digest ends with until it submits (O-46): the grant is state,
-/// not an item, so every batch says it.
-const GRANTED_LINE: &str = "This Step was started and is not submitted yet: `\"${GSDV_BIN:-gsdv}\" nmk submit development TEXT`.";
-
 /// Starts the message that hands a K its assignment, e.g. "assignment c4 plan 1 from m1 …".
 pub const ASSIGNMENT_HEADER: &str = "assignment ";
 /// Line before the assignment in a K's recovery summary, followed by "\n- c4 plan 1 …".
@@ -164,17 +160,9 @@ pub fn delta(
 
 /// Merge a batch into one turn, e.g. three K results -> "[NMK digest for m1 · 3 events]".
 /// Only what differs per batch: how to handle each kind of item is in the role's skill, so
-/// there is no closing instruction. `granted`: the N's step was started (`start-steps` or the
-/// tree) and has not submitted yet (O-46); the digest then ends with [`GRANTED_LINE`],
-/// whichever batch this is. Example: n-a, one decision, not granted -> "[NMK digest for n-a
-/// · 1 events]\n1. decision d3 …\n".
-pub fn digest(
-    agent: &str,
-    entries: &[MailEntry],
-    ledger: &[String],
-    notes: &[String],
-    granted: bool,
-) -> String {
+/// there is no closing instruction. Example: n-a, one decision -> "[NMK digest for n-a · 1
+/// events]\n1. decision d3 …\n".
+pub fn digest(agent: &str, entries: &[MailEntry], ledger: &[String], notes: &[String]) -> String {
     let mut text = format!("[NMK digest for {agent} · {} events]\n", entries.len());
     for (number, entry) in entries.iter().enumerate() {
         let _ = writeln!(text, "{}. {}", number + 1, entry.text.trim_end());
@@ -190,9 +178,6 @@ pub fn digest(
         for line in notes {
             let _ = writeln!(text, "- {line}");
         }
-    }
-    if granted {
-        text.push_str(GRANTED_LINE);
     }
     text
 }
@@ -522,87 +507,21 @@ fn decision_question(id: &str, decision: &NmkDecision) -> Option<String> {
             decision.question,
             decision.change_id
         ),
-        // The workspace N has no document: a request to it proposes a node to create.
-        NmkDecisionKind::Request if decision.source_n == crate::nmk_model::WORKSPACE_N => format!(
-            "proposal {id} from {from}; reply_to={from}\n{}",
-            decision.question
-        ),
-        NmkDecisionKind::Request => format!(
-            "request {id} from {from}: change your document; reply_to={from}\n{}",
-            decision.question
-        ),
+        // Legacy N↔N requests are withdrawn when an older ledger loads.
+        NmkDecisionKind::Request => return None,
     };
     Some(text)
 }
 
-/// The event a requesting N receives when its document change request was answered, the same
-/// text online and in its catch-up digest so it arrives once. Its own request is only quoted
-/// (the N wrote it); the answer is in full. Example: d21 answered by the project N -> "answer
-/// d21 to your request from n-…-cmyr 「把导出改成只要 CSV…」\n<answer>".
-pub fn request_answer_entry(id: &str, decision: &NmkDecision) -> Option<MailEntry> {
-    let answer = decision.answer.as_deref()?;
-    (decision.kind == NmkDecisionKind::Request).then(|| {
-        // Identified by the text it had when it echoed the whole request, so an answer an
-        // older gsdv delivered is not delivered again.
-        let identity = format!(
-            "answer {id} to your request from {}\nRequest: {}\nAnswer: {answer}",
-            decision.source_n, decision.question
-        );
-        MailEntry {
-            hash: xxhash_rust::xxh3::xxh3_64(identity.as_bytes()),
-            ..MailEntry::new(
-                None,
-                format!(
-                    "answer {id} to your request from {} {}\n{answer}",
-                    decision.source_n,
-                    quote(&decision.question)
-                ),
-            )
-        }
-    })
-}
-
-/// Everything in a requirement's inbox, as the events it would have received online: its
-/// development request first (O-46), or the note that it was withdrawn (O-51), then the message
-/// of every inbox item ([`crate::nmk_replies::inbox_of`]: handoffs, decisions, holds,
-/// reviews), the answers to its own requests, what became of the submit requests it sent
-/// (`start-steps`) and its one-time news (e.g. the upgrade note).
+/// Everything in an N's inbox, as the events it would have received online: the message of
+/// every inbox item ([`crate::nmk_replies::inbox_of`]: takeovers, decisions, holds, reviews),
+/// then its one-time news (e.g. the upgrade note).
 /// Example: N offline while c80 went to review -> [delivery c80 round 1 …].
 pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry> {
-    let grant = state
-        .submit_grant(requirement)
-        .map(|grant| MailEntry::development_request(requirement, grant))
-        .or_else(|| {
-            state
-                .submit_revocation(requirement)
-                .map(|revoked| MailEntry::submit_revoked(requirement, revoked))
-        });
-    let mut entries: Vec<MailEntry> = grant
-        .into_iter()
-        .chain(
-            crate::nmk_replies::inbox_of(state, requirement)
-                .iter()
-                .filter_map(|item| item.message(state)),
-        )
+    let mut entries: Vec<MailEntry> = crate::nmk_replies::inbox_of(state, requirement)
+        .iter()
+        .filter_map(|item| item.message(state))
         .collect();
-    // Answers to this N's own document change requests (delivered once, by content hash).
-    entries.extend(
-        state
-            .decisions
-            .iter()
-            .filter(|(_, decision)| decision.manager == requirement)
-            .filter_map(|(id, decision)| request_answer_entry(id, decision))
-            .filter(|entry| !state.was_delivered(requirement, entry.hash)),
-    );
-    // What became of the submit requests it sent, each once; delivered ones are dropped.
-    entries.extend(
-        state
-            .grant_results
-            .get(requirement)
-            .into_iter()
-            .flatten()
-            .map(MailEntry::grant_result),
-    );
     entries.extend(
         state
             .news
@@ -660,49 +579,30 @@ pub fn intent_entry(anchor: &str, state: &NmkState) -> MailEntry {
     MailEntry::new(None, intent_line(state, anchor))
 }
 
-/// The event an N receives for a handoff, the same text online and in the catch-up digest so
-/// it is delivered once; delivered, the handoff is gone.
-/// Example: from n-ws "背景…" -> "[交接 from n-ws] 背景…"; from the task N that added the step
-/// (O-65) -> "[交接 from n-…-gy4g] … The N above you created your node…".
+/// The event an intent's N receives when it takes over a document the workspace N wrote, the
+/// same text online and in the catch-up digest so it is delivered once; delivered, it is gone.
+/// Example: from n-ws "导出按钮（shop#p1/t1/a1b2c3）：导出只保留 CSV" -> "[接手 from n-ws]
+/// 导出按钮（…）：导出只保留 CSV\n…".
 pub fn handoff_entry(handoff: &crate::nmk_model::NmkHandoff) -> MailEntry {
-    let by_workspace_n = handoff.from == crate::nmk_model::WORKSPACE_N;
-    let what = match (by_workspace_n, handoff.created) {
-        (true, true) => "The workspace N created your node and hands it over.",
-        (true, false) => {
-            "The workspace N hands your existing node over (usually a change it may not make itself); check the note still applies."
-        }
-        // Only a creator other than the workspace N may hand a node over (O-65).
-        (false, _) => {
-            "The N above you created your node; it is yours now. This is a handoff, not a decision."
-        }
+    let what = if handoff.created {
+        "工作区 N 和用户定下意图后新建了这个节点"
+    } else {
+        "工作区 N 和用户定下意图后改了这个节点"
     };
     MailEntry::new(
         None,
         format!(
-            "[交接 from {}] {}\n{what}",
+            "[接手 from {}] {}\n{what}，它现在归你：先读文档，用户找你继续；不用回复。",
             handoff.from,
             handoff.text.trim()
         ),
     )
 }
 
-/// Remove what reached `agent` and is settled by delivery: the grant results it was owed, its
-/// news and the handoffs to it (they are news for the N, not items anyone settles).
-/// Example: n-…-t001 got "[已提交] Lima（…）已提交为 c22…" -> that result leaves the ledger; n-a
-/// got its upgrade note -> its news is empty.
+/// Remove what reached `agent` and is settled by delivery: its news and the takeovers to it
+/// (they are news for the N, not items anyone settles).
+/// Example: n-a got its upgrade note -> its news is empty.
 pub fn drop_delivered_news(state: &mut NmkState, agent: &str) {
-    if let Some(list) = state.grant_results.get(agent) {
-        let kept: Vec<_> = list
-            .iter()
-            .filter(|result| !state.was_delivered(agent, MailEntry::grant_result(result).hash))
-            .cloned()
-            .collect();
-        if kept.is_empty() {
-            state.grant_results.remove(agent);
-        } else {
-            state.grant_results.insert(agent.to_owned(), kept);
-        }
-    }
     if let Some(list) = state.news.get(agent) {
         let kept: Vec<String> = list
             .iter()

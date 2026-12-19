@@ -4,8 +4,9 @@
 # then delivers `--on MACHINE --evidence FILE`, and M reads that evidence with the diff.
 # Every point prints OBSERVED and compares it with the FIXED table.
 #
-# Scene: repository svc (main) with four steps, c1..c4 dispatched to k1..k4. lab1 is only the
-# machine name the K writes after `--on`; nothing on disk stands for it.
+# Scene: repository svc (main, `意图：e2e`) with four steps, c1..c4 submitted by the intent's N
+# (n-i-e2e, opened from each step row) and dispatched to k1..k4. lab1 is only the machine name the
+# K writes after `--on`; nothing on disk stands for it.
 #
 # Points:
 # args     a missing case, an unknown case, `run`, `env use` and the old probe registration
@@ -148,13 +149,8 @@ def identity(id)
   until_true("provider #{id} did not start") { JSON.parse(File.read(prefix(id) + '.json')) if File.size?(prefix(id) + '.json') }
 end
 
-# The environment of the agent whose ID ends with -<suffix>. Example: agent_ending('sva001').
-def agent_ending(suffix)
-  until_true("agent -#{suffix} did not start") do
-    Dir.glob(File.join(@log, '*.json')).filter_map { |f| JSON.parse(File.read(f)) rescue nil }
-       .find { |env| env['GSDV_AGENT_ID'].to_s.end_with?("-#{suffix}") }
-  end
-end
+# The one N of the scene: every step's intent is e2e.
+INTENT_N = 'n-i-e2e'
 
 # The workspace journal. Example: journal.select { |row| row['ev'] == 'verify' }.
 def journal
@@ -214,12 +210,13 @@ def branch_head(change, k)
   git(@svc, 'rev-parse', "refs/heads/#{registry.dig('changes', change, 'branches', k)}")
 end
 
-# In the N's terminal, say one line; the fixture runs `submit development TEXT` in that turn.
+# In the intent N's terminal (opened from the step row), say one line; the fixture runs
+# `submit development STEP TEXT` in that turn.
 # Example: submit_in_turn('sva001', '路径修复', '路径修复') -> "c1".
 def submit_in_turn(step, title, text)
-  run = File.join(@log, "line-run-#{step}")
-  File.write(run, ['submit', 'development', text].to_json)
-  n = agent_ending(step).fetch('GSDV_AGENT_ID')
+  run = File.join(@log, 'line-run-e2e')
+  File.write(run, ['submit', 'development', step, text].to_json)
+  n = INTENT_N
   File.delete(prefix(n) + '.ran') rescue nil
   open_terminal(title)
   sleep 0.5
@@ -321,7 +318,7 @@ begin
   sources = {}
   changes = steps.map do |id, (title, *)|
     row_menu(title, 'Start agent')
-    sources[id] = agent_ending(id).fetch('GSDV_AGENT_ID')
+    sources[id] = identity(INTENT_N).fetch('GSDV_AGENT_ID')
     submit_in_turn(id, title, title)
   end
   fail("change IDs #{changes}") unless changes == %w[c1 c2 c3 c4]
@@ -408,7 +405,7 @@ begin
   k3_before = digests('k3').size
   reply = cli(k['k3'], *result_args('c3', [['nt01', '--note', '读代码确认只删下载产生的文件']]))
   review = received('m1', '[看 diff] c3 第 1 轮', from: m1_before)
-  n3 = agent_ending('sva003')
+  n3 = identity(INTENT_N)
   ok_n, n_err = nmk(n3, 'accept', 'c3', '1')
   back = cli(m1, 'return', 'c3', '1', '上传中的文件也会被删')
   told = received('k3', 'Returned by m1 after reading the diff', from: k3_before)

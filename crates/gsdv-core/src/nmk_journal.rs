@@ -135,12 +135,13 @@ pub enum NmkEvent {
     /// A delivered round went to its M to read the diff before it merges (only tests changed,
     /// or an `--on` or `--note` case), e.g. {"change":"c25","round":1,"manager":"m1","why":"…"}.
     ManagerReview,
-    /// A repo, project or task N told its running descendant Ns about a document change.
-    Notify,
-    /// M told another step's N about a defect found while working on one of its changes.
+    /// M told another node's N about a defect found while working on one of its changes.
     Report,
-    /// An N asked the N of another document to change it (`request`, O-14).
-    Request,
+    /// A change, a question or notes moved to the N that owns its node (one N per intent):
+    /// `by` "upgrade" for a per-node N's, "intent" when the node's intent changed, e.g.
+    /// {"what":"change","id":"c4","from":"n-…-a1b2c3","to":"n-i-dark-mode","by":"upgrade"}; a
+    /// pending N↔N request is withdrawn ({"what":"request","withdrawn":true}).
+    Rehome,
     /// gsdv continued a hold once by itself after the event it waited for (O-16 / O-25).
     AutoContinue,
     /// One target of a hold that waits for several was done; the hold stays with the rest
@@ -157,21 +158,17 @@ pub enum NmkEvent {
     Spec,
     /// That `spec` change altered a ticked step's cases and unticked it.
     SpecUntick,
-    /// The workspace N handed a node over to its N (target, delivered now or on its start).
+    /// gsdv handed a document the workspace N wrote to the intent's N that owns it now
+    /// (target, node, delivered with its next digest or on its start).
     Handoff,
     /// A K's turn ended without any protocol command while it held an undelivered
     /// assignment; its M was told (O-29), e.g. {"agent":"k2","change":"c7"}.
     Undelivered,
     /// A resumed session was started under other role rules and got the current ones (O-31).
     RulesUpdated,
-    /// The user started a step: its N got a one-time development submit permission (O-46),
-    /// e.g. {"step":"n-…-3231bf","by":"n-…-ner8"}.
-    SubmitGrant,
-    /// A step's development submit used its permission up, e.g. {"step", "change":"c24", "by"}.
-    SubmitGrantUsed,
-    /// A permission went without a submit: the user stopped that N, or the step was ticked or
-    /// removed, e.g. {"step", "by", "why":"stopped by the user"}.
-    SubmitGrantRevoked,
+    /// The user started steps from the tree: their N was asked to submit them, e.g.
+    /// {"steps":["n-…-3231bf"],"n":"n-i-dark-mode"}.
+    StartSteps,
     /// An N's prepare start: `started` (gsdv started it for unread items in its inbox),
     /// `failed` (an N's start failed before a process ran: launch refused or PTY not opened;
     /// not retried until the user opens it, `error`) or `opened` (the user opened an N process
@@ -248,9 +245,8 @@ impl NmkEvent {
             Self::Continue => "continue",
             Self::Verify => "verify",
             Self::ManagerReview => "manager_review",
-            Self::Notify => "notify",
             Self::Report => "report",
-            Self::Request => "request",
+            Self::Rehome => "n_rehome",
             Self::AutoContinue => "auto_continue",
             Self::WaitDone => "wait_done",
             Self::ProviderRetry => "provider_retry",
@@ -261,9 +257,7 @@ impl NmkEvent {
             Self::Handoff => "handoff",
             Self::Undelivered => "undelivered",
             Self::RulesUpdated => "rules_updated",
-            Self::SubmitGrant => "submit_grant",
-            Self::SubmitGrantUsed => "submit_grant_used",
-            Self::SubmitGrantRevoked => "submit_grant_revoked",
+            Self::StartSteps => "start_steps",
             Self::Prepare => "prepare",
             Self::Route => "route",
             Self::ManagerCreated => "manager_created",

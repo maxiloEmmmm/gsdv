@@ -129,9 +129,6 @@ impl WorkspaceRuntime {
     ) -> Result<AmendJob, String> {
         let actor = request.agent_id.as_str();
         let index = self.nmk_validate_caller(&request.workspace, actor, &request.token)?;
-        if actor == crate::nmk_model::WORKSPACE_N {
-            return Err(crate::nmk_model::WORKSPACE_N_NO_NODE.into());
-        }
         if *self.workspace_store_paused.borrow() {
             return Err(crate::nmk_native_delivery::STORAGE_PAUSED.into());
         }
@@ -147,8 +144,9 @@ impl WorkspaceRuntime {
             .changes
             .get(change_id)
             .ok_or("Unknown change")?;
-        if change.source_n != actor {
-            return Err("Only the originating requirement may amend this change".into());
+        // Any N edits any document, so any N amends the change whose cases its edit voided.
+        if !crate::nmk_model::is_n_agent(actor) {
+            return Err("Only an N may amend a change".into());
         }
         let plan = change.plan_round();
         let read = self

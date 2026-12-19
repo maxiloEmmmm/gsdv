@@ -289,11 +289,12 @@ pub async fn check_result(
     let own = own_commits(tree, trunk, &head).await?;
     for (change, other) in others {
         let name = format!("{HEADS}{other}");
-        let (exists, _, _) = git_exit(tree, &["rev-parse", "--verify", "-q", &name], &[]).await?;
+        let (exists, sha, _) = git_exit(tree, &["rev-parse", "--verify", "-q", &name], &[]).await?;
         if !exists {
             continue;
         }
-        let theirs = own_commits(tree, trunk, &name).await?;
+        // The commit, not the name: the other change may land and its branch go meanwhile.
+        let theirs = own_commits(tree, trunk, sha.trim()).await?;
         if let Some(shared) = theirs.iter().find(|sha| own.contains(sha)) {
             return Ok(Checked::Refused(format!(
                 "{branch} contains commit {} of {change} ({other}); merge only {trunk} into your branch, never another change's branch. Rebuild the branch without it",

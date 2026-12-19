@@ -250,15 +250,15 @@ impl WorkspaceRuntime {
 
     /// One change of [`Self::nmk_spec_edit_note`]: its repository and K, that the edit does not
     /// interrupt the K (it reads it with its next assignment, whose dispatch records the spec
-    /// anew), and the one case for an amend: the edit voids the expected result of a case. The
-    /// editing N sends it for its own change, else the change's N after a `notify`.
-    /// Example: c3 of the editing step N, k1 on it -> "c3（shop-api）正由 k1 开发：这次改动不打断
+    /// anew), and the one case for an amend: the edit voids the expected result of a case (the
+    /// editing N sends it, whoever's change it is).
+    /// Example: c3, k1 on it -> "c3（shop-api）正由 k1 开发：这次改动不打断
     /// 它，K 会在下次派工读到；只有它让某条 case 的预期结果作废时才 `gsdv nmk amend c3
     /// --invalidates \"<case 标题>\" TEXT`；测试机、账号、临时配置、授权用 `gsdv nmk fact`".
     fn nmk_spec_edit_line(
         &self,
         index: usize,
-        node: &NmkRequirement,
+        _node: &NmkRequirement,
         id: &str,
         change: &NmkChange,
         _plan: u64,
@@ -275,15 +275,7 @@ impl WorkspaceRuntime {
             })
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "工作区仓库".to_owned());
-        let amend = format!("`gsdv nmk amend {id} --invalidates \"<case 标题>\" TEXT`");
-        let who = if change.source_n == node.id {
-            amend
-        } else {
-            let owner = self
-                .nmk_requirement(index, &change.source_n)
-                .map_or(change.source_n.as_str(), |owner| owner.path.as_str());
-            format!("告诉 {id} 的 N（{owner}，`gsdv nmk notify`），由它 {amend}")
-        };
+        let who = format!("`gsdv nmk amend {id} --invalidates \"<case 标题>\" TEXT`");
         format!(
             "{id}（{repo}）正由 {workers} 开发：这次改动不打断它，K 会在下次派工读到；只有它让某条 case 的预期结果作废时才{who}；测试机、账号、临时配置、授权用 `gsdv nmk fact`（立即送到 K）"
         )

@@ -4,16 +4,21 @@ use super::*;
 use gsdv_core::i18n::text as tr;
 use gsdv_core::nmk_canvas::Graph;
 
-/// Paint the workspace row `◆ <name> >_` and record its hits, e.g. "◆ orbit >_".
+/// Paint the workspace row `◆ <name> >_`, then one tab per intent's N (`N · dark-mode`, `!`
+/// with a question), and record their hits, e.g. "◆ orbit >_  N · dark-mode !".
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_row(
     frame: &mut [RenderLine],
     rect: TuiRect,
-    node: &Node,
+    graph: &Graph,
     index: usize,
-    chosen: bool,
+    selected: Option<&str>,
+    preview: bool,
     language: AppLanguage,
     hits: &mut Vec<(TuiRect, Hit)>,
 ) {
+    let node = &graph.nodes[index];
+    let chosen = selected == Some(node.id.as_str()) || preview;
     let bg = if chosen { ACTIVE } else { SURFACE };
     termframe::frame::fill(frame, rect, termframe::Style::new().bg(bg));
     let name = format!(
@@ -32,8 +37,42 @@ pub(super) fn draw_row(
     let open = after(rect, width + 1);
     let w = print(frame, open, action, CYAN, bg, false);
     hits.push((TuiRect::new(open.x, open.y, w, 1), Hit::Open(index)));
+    let mut next = after(open, w);
     if node.questions > 0 {
-        print(frame, after(open, w), " !", GOLD, bg, false);
+        let w = print(frame, next, " !", GOLD, bg, false);
+        next = after(next, w);
+    }
+    let count = graph.intents.len();
+    for (nth, at) in graph.intents.clone().enumerate() {
+        let tab = &graph.nodes[at];
+        let open = selected == Some(tab.id.as_str());
+        let gap = after(next, 0);
+        let w = print(frame, gap, "  ", TEXT, bg, false);
+        let start = after(gap, w);
+        // Every tab gets its share of the row: long intent names end with "…".
+        let share = (usize::from(start.width) / (count - nth)).saturating_sub(2);
+        let label = if display_width(&tab.label) > share.max(8) {
+            format!("{}…", clip_text_to(&tab.label, share.max(8) - 1))
+        } else {
+            tab.label.clone()
+        };
+        let w = print(
+            frame,
+            start,
+            &label,
+            if open { CYAN } else { TEXT },
+            bg,
+            open,
+        );
+        if w == 0 {
+            break;
+        }
+        hits.push((TuiRect::new(start.x, start.y, w, 1), Hit::Open(at)));
+        next = after(start, w);
+        if tab.questions > 0 {
+            let w = print(frame, next, " !", GOLD, bg, false);
+            next = after(next, w);
+        }
     }
 }
 

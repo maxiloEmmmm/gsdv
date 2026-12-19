@@ -245,7 +245,8 @@ begin
   git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'add', '-A')
   git(@workspace, 'commit', '-q', '-m', 'base')
-  leaf = 'n-root-r001-p001-t001-aaaaaa'
+  # One N per intent: the root's `意图：e2e` makes n-i-e2e the N of the Tools step.
+  leaf = 'n-i-e2e'
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}}}]}.to_json)
@@ -257,7 +258,8 @@ begin
   launch
   until_true('git check still running') { !screen.include?('Checking git') }
 
-  # Setup: the step N, opened and talked to by the user, submits three development changes; m1
+  # Setup: the intent's N, opened from the step and talked to by the user, submits three
+  # development changes of the step; m1
   # gives each to a new K, which gets its tree and assignment.
   node_menu(/Tools >_/, 'Start agent')
   n = identity(leaf)
@@ -274,7 +276,7 @@ begin
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
   until_true('the N did not get the line') { File.binread(input).include?("Submit the tools\r".b) if File.exist?(input) }
   tmux('send-keys', '-t', 'nmk:0.0', 'F7')
-  changes = (1..3).map { |i| cli(n, 'submit', 'development', "Tool #{i}").fetch('change_id') }
+  changes = (1..3).map { |i| cli(n, 'submit', 'development', 'aaaaaa', "Tool #{i}").fetch('change_id') }
   fail("changes #{changes}") unless changes == %w[c1 c2 c3]
   m1 = identity('m1')
   changes.each_with_index do |change, i|
@@ -312,7 +314,7 @@ begin
   rows = journal.size
   launch
   m1 = identity('m1')
-  # The step N, opened by the user, reads the stall lines with `show`.
+  # The intent's N, opened by the user from the step, reads the stall lines with `show`.
   node_menu(/Tools >_/, 'Start agent')
   n = identity(leaf)
   # The latest stall list the journal recorded (`show` may be called only a few times a turn).
