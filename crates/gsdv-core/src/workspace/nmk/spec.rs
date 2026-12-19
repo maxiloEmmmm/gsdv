@@ -694,9 +694,10 @@ pub(super) async fn check_cases(
     Ok(())
 }
 impl WorkspaceRuntime {
-    /// A node named by a spec command: its N ID, `仓库名`, `仓库名#pppp`, `仓库名#pppp/tttt` or a
-    /// step reference. An unknown repository asks the frontend for one rescan (design 2.1).
-    /// Example: "zettos-task#a1b2/c3d4" -> that task's requirement.
+    /// A node named by a spec command: its node ID, `仓库名`, `仓库名#pppp`, `仓库名#pppp/tttt`, a
+    /// step reference or a bare 6-character step ID that is unique in the workspace. An unknown
+    /// repository asks the frontend for one rescan (design 2.1).
+    /// Example: "zettos-task#a1b2/c3d4" -> that task's requirement; "a1b2c3" -> that step.
     pub(super) fn nmk_spec_target(
         &self,
         index: usize,
@@ -705,6 +706,24 @@ impl WorkspaceRuntime {
         let nodes = self.nmk_requirements(index);
         if let Some(node) = nodes.iter().find(|node| node.id == text) {
             return Ok(node.clone());
+        }
+        if !text.contains('#') && !text.contains('/') {
+            let suffix = format!("-{text}");
+            let steps: Vec<&NmkRequirement> = nodes
+                .iter()
+                .filter(|node| {
+                    node.kind == data::WorkflowAgentTargetKind::Step && node.id.ends_with(&suffix)
+                })
+                .collect();
+            match steps.as_slice() {
+                [one] => return Ok((*one).clone()),
+                [_, _, ..] => {
+                    return Err(format!(
+                        "step {text} exists in several tasks; write 仓库名#项目ID/taskID/{text}"
+                    ));
+                }
+                [] => {}
+            }
         }
         let facts = self.nmk_facts(index);
         let unknown = |name: String| {
