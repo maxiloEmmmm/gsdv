@@ -112,11 +112,20 @@ def click_at(row, x)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
 
-# 点屏幕上第一处 text。示例：click_text('M2 ·')。
+# 点屏幕上第一处 text：等它的位置停稳（隔 0.3 秒两次在同一行同一列）再点，重排中的一帧里的坐标会点偏。
+# 示例：click_text('M2 ·')。
 def click_text(text)
-  frame = until_true("missing #{text}") { now = screen; now if now.include?(text) }
-  row = frame.lines.index { |line| line.include?(text) }
-  click_at(row, column(frame.lines[row], text) + 2)
+  last = nil
+  row, x = until_true("missing #{text}") do
+    lines = screen.lines
+    at = lines.index { |line| line.include?(text) }
+    now = at && [at, column(lines[at], text)]
+    settled = now if now && now == last
+    last = now
+    sleep 0.3 unless settled
+    settled
+  end
+  click_at(row, x + 2)
 end
 
 # M 的 tab 在屏幕上、名字是「name · intent」：放得下时整个显示，被截断时指针悬停在它上面显示全名（截断与
@@ -589,6 +598,9 @@ begin
   # r11. 暂停（M1 记为暂停的 M），在 M2 的 tab 上确认恢复。
   row_menu('甲', 'Pause workspace')
   paused = until_true('not paused') { registry['environment_pause'] }
+  # The pause clears the stall rows above the M tabs (K2 / K3 [Restart]) and moves the tabs up:
+  # click once the paused view is drawn, or the click lands on the row a K card moved into.
+  until_true('the paused view was not drawn') { t = screen; t.include?('[Confirm recovery]') && !t.include?('[Restart]') }
   click_text('M2 ·')
   # M1's tab shows the same button: wait until the M2 tab is the one open (its Ks listed, M1's
   # gone), so the click below confirms on M2.
