@@ -23,8 +23,8 @@ pub(super) enum HoldWait {
     /// M's `block` (also `block --hold` on gsdv's own hold): the hold is replaced wholly, e.g.
     /// Set([c11, c13]) or Set([d9]) for `--user` (its relayed question).
     Set(Vec<WaitTarget>),
-    /// K's `depend`: one more target for the same held work (a repeat is ignored), e.g. Add(c7).
-    Add(WaitTarget),
+    /// K's `depend`: more targets for the same held work (repeats are ignored), e.g. Add([c7]).
+    Add(Vec<WaitTarget>),
 }
 
 impl WorkspaceRuntime {
@@ -81,9 +81,11 @@ impl WorkspaceRuntime {
                     }
                 }
                 HoldWait::Set(targets) => block.waits_for = targets,
-                HoldWait::Add(target) => {
-                    if !block.waits_for.contains(&target) {
-                        block.waits_for.push(target);
+                HoldWait::Add(targets) => {
+                    for target in targets {
+                        if !block.waits_for.contains(&target) {
+                            block.waits_for.push(target);
+                        }
                     }
                 }
             }

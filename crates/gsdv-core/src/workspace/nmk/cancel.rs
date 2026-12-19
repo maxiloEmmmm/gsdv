@@ -211,7 +211,7 @@ impl WorkspaceRuntime {
                     MailEntry::new(
                         None,
                         format!(
-                            "{change_id} 已取消：{reason}，停止这项工作。不要再为它 progress / result / ask；它的分支和提交保留，未提交的改动由 gsdv 以 wip (gsdv) 提交在它的分支上。{then}"
+                            "{change_id} 已取消：{reason}，停止这项工作。不要再为它 result / ask；它的分支和提交保留，未提交的改动由 gsdv 以 wip (gsdv) 提交在它的分支上。{then}"
                         ),
                     ),
                 );

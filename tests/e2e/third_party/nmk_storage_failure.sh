@@ -133,7 +133,7 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     raise 'worker lost its answer' unless answers.any? { |row| row['answer'] == 'Use the isolated rollback fixture' }
     prior_worker_starts = File.readlines(peer_file('k1', '.pids')).size
     # gsdv saves the answer's delivery mark (`delivered`) after its store debounce. Breaking the store
-    # before that save lands makes it the failing save: NMK pauses and stops k1 before its progress
+    # before that save lands makes it the failing save: NMK pauses and stops k1 before its question
     # below ("Unknown live agent"). Wait until the store on disk holds the mark.
     journal = Dir.glob(File.join(run, 'nmk', '*', 'events.jsonl')).first
     answer_mail = wait_for('answer mail journaled') do
@@ -154,7 +154,8 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     rescue Errno::EEXIST
       retry
     end
-    cli(worker, 'progress', 'c1', 'Checkpoint recorded before save failed', '--plan', '0')
+    # The K's command needs no change or plan: gsdv knows k1's assignment.
+    cli(worker, 'ask', 'Recorded before the save failed?')
     wait_for('manager pending confirmation') do
       TmuxCapture.capture(socket, 'fault:0.0').include?('Confirm recovery')
     end
@@ -176,7 +177,7 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
       nmk = JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk')
       saved = nmk.fetch('changes').fetch('c1')
       nmk['environment_pause'] && saved.fetch('results').empty? &&
-        saved.fetch('progress').fetch('k1') == 'Checkpoint recorded before save failed'
+        nmk.fetch('manager_questions').values.any? { |q| q['question'] == 'Recorded before the save failed?' }
     end
     raise 'worker restarted before confirmation' unless File.readlines(peer_file('k1', '.pids')).size == prior_worker_starts
     system(*server, 'send-keys', 'Tab', 'Enter')

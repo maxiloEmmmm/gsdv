@@ -1305,7 +1305,7 @@ def round_yield(tmp, binary)
     received(k, "Work on #{change}")
     tree = until_true("#{k} worktree") { registry.dig('worktrees', k, 'path') }
     File.write(File.join(tree, "#{k}-wip.txt"), "#{k} half done\n")
-    publish_trigger(prefix(k) + '.run', ['depend', fix, '--change', change, '--plan', '0'].to_json)
+    publish_trigger(prefix(k) + '.run', ['depend', fix].to_json)
     ran = until_true("#{k} depend did not run") { JSON.parse(File.read(prefix(k) + '.ran')) if File.exist?(prefix(k) + '.ran') }
     abort "#{k} depend: #{ran}" unless ran['status'].zero?
     sleep 0.3
@@ -1451,7 +1451,7 @@ def round_decisions(tmp, binary)
   # 21:45 k2 / 21:46 k3 only wrote progress 「等 d24」 and idled. Now they `depend d1`.
   %w[k1 k2].each_with_index do |k, i|
     received(k, "assignment #{works[i]} plan 0")
-    publish_trigger(prefix(k) + '.run', ['depend', d1, '--change', works[i], '--plan', '0'].to_json)
+    publish_trigger(prefix(k) + '.run', ['depend', d1].to_json)
     ran = until_true("#{k} depend did not run") { JSON.parse(File.read(prefix(k) + '.ran')) if File.exist?(prefix(k) + '.ran') }
     abort "#{k} depend: #{ran}" unless ran['status'].zero? && ran['out'].include?("#{d1} is answered")
     File.delete(prefix(k) + '.ran')
@@ -1609,15 +1609,16 @@ def round_decisions(tmp, binary)
   # says to stop and wait for the new assignment instead of retrying a plan number.
   k1_scope = identity('k1')
   stale = "#{works[0]} is now on plan 1 and M has not given you that assignment yet: stop work on #{works[0]} and end this turn"
-  rejected(k1_scope, stale, 'progress', works[0], '仍按 plan 0 在做', '--plan', '0')
-  rejected(k1_scope, stale, 'progress', works[0], '改报 plan 1', '--plan', '1')
-  rejected(k1_scope, stale, 'ask', works[0], '日界按哪个时区？', '--plan', '0')
-  puts "PASS stale plan: after the amend and before M's redispatch, k1's progress / ask on #{works[0]} are told to stop and wait for the new assignment"
+  rejected(k1_scope, stale, 'ask', works[0], '仍按 plan 0 在做？', '--plan', '0')
+  rejected(k1_scope, stale, 'ask', works[0], '改报 plan 1？', '--plan', '1')
+  rejected(k1_scope, stale, 'ask', '日界按哪个时区？')
+  rejected(k1_scope, 'progress is not needed', 'progress', works[0], '仍按 plan 0 在做')
+  puts "PASS stale plan: after the amend and before M's redispatch, k1's ask on #{works[0]} (plan named or inferred) is told to stop and wait for the new assignment; progress is refused as not needed"
   cli(m1, 'dispatch', works[0], '按 plan 1 加 daily_window_end', '--plan', '1')
   specs = until_true('plan 1 snapshot not saved') { s = registry.dig('changes', works[0], 'plan_specs'); s if s&.key?('1') }
   abort "plan specs after the amend: #{specs}" unless specs.dig('0', 'commit') == plan0 && specs.dig('1', 'commit') == plan1
   received('k1', "Spec of plan 1: the step as of spec commit #{plan1}")
-  rejected(k1_scope, "#{works[0]} is on plan 1 for you; use --plan 1", 'progress', works[0], '旧的计划号', '--plan', '0')
+  rejected(k1_scope, "#{works[0]} is on plan 1 for you; use --plan 1", 'ask', works[0], '旧的计划号？', '--plan', '0')
   puts "PASS stale plan: once k1 holds plan 1 of #{works[0]}, --plan 0 is told the plan number to use"
   shown_c1 = cli(identity('k1'), 'show', works[0])
   read = Open3.capture2(*Shellwords.split(shown_c1.dig('spec', 'read'))).first
@@ -1796,7 +1797,8 @@ begin
     puts "SIZE #{id}: rules item #{item.bytesize} B, `nmk rules` #{rules.bytesize} B"
   end
   # The K's recovery names its assignment in one line and points at `show c1`, which has the
-  # assignment text, saved progress, worktree and branch; the summary no longer pastes them.
+  # assignment text, worktree and branch; the summary no longer pastes them. The old store's
+  # progress note is read and dropped (K progress notes are gone).
   k_summary = digests('k1').first
   k_summary = k_summary[k_summary.index('[NMK recovery for k1]')..]
   abort "k1 summary pastes its assignment: #{k_summary}" if k_summary.include?('Finish the legacy work') ||
@@ -1806,7 +1808,7 @@ begin
   puts "SIZE k1 recovery #{k_summary.bytesize} B"
   shown_c1 = cli(k1, 'show', 'c1').fetch('assignment')
   abort "k1 show c1 assignment #{shown_c1}" unless shown_c1['instructions'] == 'Finish the legacy work' &&
-                                                   shown_c1['progress'] == 'Half of the legacy work is saved' &&
+                                                   !shown_c1.key?('progress') &&
                                                    shown_c1['worktree'].to_s.end_with?('/worktrees/k1')
   summary = digests('m1').first
   summary = summary[summary.index('[NMK recovery for m1]')..]

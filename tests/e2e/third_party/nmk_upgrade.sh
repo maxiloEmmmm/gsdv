@@ -172,7 +172,7 @@ def git(dir, *args)
 end
 
 # Make an agent run `gsdv nmk ARGS` in a turn of its own; give its outcome or nil.
-# Example: turn('k1', %w[progress c1 half done --plan 0]) -> {"status"=>0, …}.
+# Example: turn('k1', %w[env]) -> {"status"=>0, …}.
 def turn(id, args, seconds = 20)
   File.delete(prefix(id) + '.ran') rescue nil
   publish_trigger(prefix(id) + '.run', args.to_json)

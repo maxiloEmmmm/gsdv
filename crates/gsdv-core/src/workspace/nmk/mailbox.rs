@@ -723,7 +723,7 @@ impl WorkspaceRuntime {
                 ..MailEntry::new(
                     Some((&change, plan)),
                     format!(
-                        "{id} 一轮结束但没交付 {change}：这一轮没有 result / progress / ask / depend 等任何 gsdv 命令，{id} 现在空闲。gsdv 不会催它；要它接着做就 `tell {id} TEXT --change {change}`。"
+                        "{id} 一轮结束但没交付 {change}：这一轮没有 result / ask / depend 等任何 gsdv 命令，{id} 现在空闲。gsdv 不会催它；要它接着做就 `tell {id} TEXT --change {change}`。"
                     ),
                 )
             },

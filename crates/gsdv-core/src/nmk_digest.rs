@@ -100,11 +100,9 @@ pub fn change_line(state: &NmkState, id: &str, change: &NmkChange, landing: bool
     }
     for worker in change.current_workers() {
         let state = if change.results.contains_key(worker) {
-            "result".to_owned()
-        } else if change.progress.contains_key(worker) {
-            "working (progress saved)".to_owned()
+            "result"
         } else {
-            "working".to_owned()
+            "working"
         };
         let merge = match change.merges.get(worker) {
             Some(NmkMergeStatus::Queued) => " checked, joining the trial worktree",
@@ -316,7 +314,7 @@ pub fn manager_recovery(state: &NmkState, manager: &str) -> String {
 }
 
 /// One summary for a worker's active assignment and its queue: one line per item and the
-/// command that reads the rest (assignment text, saved progress, spec commands, decision
+/// command that reads the rest (assignment text, spec commands, decision
 /// answers are all in `show CHANGE`); None when idle. Example: k2 on c4 plan 1 -> "…\n- c4
 /// plan 1 (development): run `"${GSDV_BIN:-gsdv}" nmk show c4` first …".
 pub fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> {
@@ -329,14 +327,9 @@ pub fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> {
     // `last_assignment` reads this line back from an old session's record (O-49).
     let _ = writeln!(text, "{RECOVERY_ASSIGNMENT}");
     let plan = change.plan_round();
-    let saved = if change.progress.contains_key(worker) {
-        "your saved progress, "
-    } else {
-        ""
-    };
     let _ = writeln!(
         text,
-        "- {id} plan {plan} ({}): run {} first; it has your assignment text, {saved}the spec commands and the decision answers.",
+        "- {id} plan {plan} ({}): run {} first; it has your assignment text, the spec commands and the decision answers; your commits are on your branch.",
         change.kind,
         show_command(Some(id))
     );

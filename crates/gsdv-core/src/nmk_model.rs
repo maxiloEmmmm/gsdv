@@ -380,9 +380,6 @@ pub struct NmkChange {
     /// Last planning round delivered to each worker. Existing assignments belong to round zero.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dispatch_rounds: BTreeMap<String, u64>,
-    /// Latest progress by worker on its recorded dispatch round.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub progress: BTreeMap<String, String>,
     /// Latest reported result for each participating worker.
     pub results: BTreeMap<String, String>,
     /// Summaries of consecutive failed `--cmd` runs (gate and landing), cleared only when the
@@ -789,18 +786,13 @@ impl NmkChange {
     }
 
     /// The one plan check of every K command on this change (`id`): the K must hold the
-    /// current plan's assignment and name that plan (`None` is accepted only before any
-    /// amend). The refusal says what the K can do: wait for its new assignment when the plan
-    /// moved on (amend or return) and M has not given it yet, else the plan number to pass.
+    /// current plan's assignment, and `plan` (named by the K, or inferred by gsdv) must be it.
+    /// The refusal says what the K can do: wait for its new assignment when the plan moved on
+    /// (amend or return) and M has not given it yet, else the plan number to pass.
     /// Example: c12 at plan 1, k1 dispatched at plan 0 -> Err("c12 is now on plan 1 and M has
     /// not given you that assignment yet: stop work on c12 …"); k1 dispatched at plan 1
     /// passing 0 -> Err("c12 is on plan 1 for you; use --plan 1"); passing 1 -> Ok.
-    pub fn check_worker_plan(
-        &self,
-        id: &str,
-        worker: &str,
-        plan: Option<u64>,
-    ) -> Result<(), String> {
+    pub fn check_worker_plan(&self, id: &str, worker: &str, plan: u64) -> Result<(), String> {
         if !self.workers.contains(worker) {
             return Err("Worker is not assigned this change".into());
         }
@@ -810,11 +802,7 @@ impl NmkChange {
                 "{id} is now on plan {current} and M has not given you that assignment yet: stop work on {id} and end this turn; if M gives it to you, the new assignment arrives as your next message"
             ));
         }
-        let named = match plan {
-            Some(plan) => plan == current,
-            None => self.amendments.is_empty(),
-        };
-        if !named {
+        if plan != current {
             return Err(format!(
                 "{id} is on plan {current} for you; use --plan {current}"
             ));
@@ -1583,7 +1571,6 @@ impl NmkState {
         change.instructions.remove(from);
         change.dispatch_rounds.remove(from);
         change.dispatch_seq.remove(from);
-        change.progress.remove(from);
         change.results.remove(from);
         change.merges.remove(from);
         change.deliveries.remove(from);
@@ -2199,7 +2186,6 @@ impl NmkState {
                 instructions: Default::default(),
                 dispatchers: Default::default(),
                 dispatch_rounds: Default::default(),
-                progress: Default::default(),
                 results: Default::default(),
                 verify_failures: Default::default(),
                 blocks: Vec::new(),
@@ -2351,7 +2337,7 @@ impl NmkState {
         worker: &str,
         change_id: &str,
         text: &str,
-        plan: Option<u64>,
+        plan: u64,
     ) -> Result<(), String> {
         require_text(text)?;
         let change = self.worker_report_target(worker, change_id, plan)?;
@@ -2397,36 +2383,12 @@ impl NmkState {
             .is_some_and(|seen| seen.contains(&hash))
     }
 
-    /// Keep a checkpoint available without completing the assignment. Example: K2 saves progress while a decision is pending.
-    pub fn report_progress(
-        &mut self,
-        worker: &str,
-        change_id: &str,
-        text: &str,
-        plan: u64,
-    ) -> Result<bool, String> {
-        require_text(text)?;
-        let change = self.worker_report_target(worker, change_id, Some(plan))?;
-        if change.results.contains_key(worker) {
-            return Err("This assignment already has a result".into());
-        }
-        if change
-            .progress
-            .get(worker)
-            .is_some_and(|previous| previous == text)
-        {
-            return Ok(false);
-        }
-        change.progress.insert(worker.to_owned(), text.to_owned());
-        Ok(true)
-    }
-
     /// Validate the reporting worker against its current assignment. Example: plan 0 cannot update plan 1.
     fn worker_report_target(
         &mut self,
         worker: &str,
         change_id: &str,
-        plan: Option<u64>,
+        plan: u64,
     ) -> Result<&mut NmkChange, String> {
         self.check_report(worker, change_id, plan)?;
         Ok(self.changes.get_mut(change_id).expect("checked change"))
@@ -2444,7 +2406,7 @@ impl NmkState {
     ) -> Result<(), String> {
         require_text(text)?;
         self.refuse_settled(change_id)?;
-        self.check_report(worker, change_id, Some(plan))
+        self.check_report(worker, change_id, plan)
     }
 
     /// Refuse a `result` on an accepted change (landing or landed), even a repeat: its delivery
@@ -2468,7 +2430,7 @@ impl NmkState {
     /// Validate the reporting worker against its current assignment, read-only.
     /// Example: k1 reports c12 with --plan 0 after c12 was amended -> Err (see
     /// [`NmkChange::check_worker_plan`]); with the current plan on its active change -> Ok.
-    fn check_report(&self, worker: &str, change_id: &str, plan: Option<u64>) -> Result<(), String> {
+    fn check_report(&self, worker: &str, change_id: &str, plan: u64) -> Result<(), String> {
         let change = self.changes.get(change_id).ok_or("Unknown change")?;
         change.refuse_cancelled(change_id)?;
         change.check_worker_plan(change_id, worker, plan)?;

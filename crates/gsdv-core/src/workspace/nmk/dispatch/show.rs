@@ -57,9 +57,8 @@ impl WorkspaceRuntime {
                 "standing":{"测试环境": standing.env, "约定": standing.rules}});
             if worker {
                 // The K's own assignment, as its recovery summary points here for it: its
-                // instructions (or the change text), saved progress, private worktree and branch.
+                // instructions (or the change text), private worktree and branch.
                 view["assignment"] = json!({"instructions":record.instructions.get(actor).unwrap_or(&record.text),
-                    "progress":record.progress.get(actor),
                     "worktree":state.worktrees.get(actor).map(|tree| &tree.path),
                     "branch":record.branches.get(actor)});
             }
@@ -117,7 +116,7 @@ impl WorkspaceRuntime {
             .map(|(id, c)| {
                 (id, json!({"plan":c.plan_round(),"kind":c.kind,"source_n":c.source_n,
                     "node":self.nmk_node_json(index, c.target()),"text":c.text,"amendments":c.amendments,
-                    "workers":c.current_workers(),"instructions":c.instructions,"progress":c.progress,
+                    "workers":c.current_workers(),"instructions":c.instructions,
                     "results":c.results,"merges":c.merges,
                     "reviews":c.reviews,"blocks":c.blocks,"verify":c.verify,
                     "awaited":state.awaits.contains(id)}))
@@ -208,7 +207,7 @@ impl WorkspaceRuntime {
                     "node":self.nmk_worker_node_json(index, c.target(), &spec),"spec":spec,
                     "amendments":c.amendments,
                     "instructions":c.instructions.get(worker).unwrap_or(&c.text),
-                    "progress":c.progress.get(worker),"result":c.results.get(worker),
+                    "result":c.results.get(worker),
                     "merge":c.merges.get(worker),"answers":answers,
                     "held":state.blocking_change(c, worker)}))
             })

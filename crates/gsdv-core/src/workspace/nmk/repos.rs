@@ -29,6 +29,27 @@ impl WorkspaceRuntime {
             .find(|node| node.id == id)
     }
 
+    /// Whether requirement node `id` is one of the parts `specs` (spec IDs) or below one,
+    /// walking up its parents. Example: step zettos-build#c77e01 under part zettos-build#a1b2
+    /// with {"zettos-build#a1b2"} -> true; an unrelated step -> false.
+    pub(super) fn nmk_within_parts(&self, index: usize, id: &str, specs: &BTreeSet<&str>) -> bool {
+        let mut at = self.nmk_requirement(index, id);
+        // Bounded: a malformed projection cannot loop.
+        for _ in 0..16 {
+            let Some(current) = at else {
+                return false;
+            };
+            if specs.contains(current.spec_id.as_str()) {
+                return true;
+            }
+            at = current
+                .parent
+                .as_deref()
+                .and_then(|parent| self.nmk_requirement(index, parent));
+        }
+        false
+    }
+
     /// Repository a change works in, fixed when it is created: its node's. The node ID embeds
     /// its repository (`n-<hash of the repo path>-…`), and a lane is cut from that node, so the
     /// lane's repository (`base`) is only a copy; it answers alone once the node left the

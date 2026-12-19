@@ -495,7 +495,7 @@ begin
 
   # d2. 旁支的 K 先 depend d1（c7 的工作等 d1）。乙方由用户打开；M 在 c1 里 report 乙方：d3。
   # 乙方先让 d3 等 c7（d3 → c7 → d1 → d2，不回到 d3：不是环，接受），再整体替换为只等 c1。
-  side_hold = cli(k['c7'], 'depend', d1, '--change', 'c7', '--plan', '0')
+  side_hold = cli(k['c7'], 'depend', d1)
   row_menu('乙方', 'Start agent')
   beta = identity(sources['beta01'])
   d3 = cli(m1, 'report', 'c1', 'beta01', '乙方的配置项与甲方不一致').fetch('decision_id')
@@ -526,7 +526,7 @@ begin
   # 旁支的 K 再 depend c2：c2 的合入等 c3，回不到 c7，不是环，照常接受。
   two_hop = nmk(alpha, 'depend', 'c7', '--decision', d1)
   three_hop = nmk(gamma, 'depend', 'c7', '--decision', d2)
-  hold_cycle = nmk(k['c7'], 'depend', 'c2', '--change', 'c7', '--plan', '0')
+  hold_cycle = nmk(k['c7'], 'depend', 'c2')
   sleep 1
   judge(:x1, {two_hop: !two_hop[0] && two_hop[1].include?("#{d1} → c7 → #{d1} would wait in a circle"),
               three_hop: !three_hop[0] && three_hop[1].include?("#{d2} → c7 → #{d1} → #{d2} would wait in a circle"),

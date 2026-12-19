@@ -612,17 +612,17 @@ impl WorkspaceRuntime {
                 self.nmk_verify_queue(index, change_id, run);
                 return Ok(
                     json!({"change_id":change_id,"branch":branch,"verify":"running",
-                    "next":"gsdv runs your --cmd cases on the trunk plus your branch. A failure comes back as a digest; a pass records the result. End this turn."}),
+                    "next":"gsdv runs your --cmd cases; a failure comes back as your next message. End this turn."}),
                 );
             }
             let outcome = self.nmk_delivery_verified(index, change_id, &run)?;
             return Ok(
                 json!({"change_id":change_id,"branch":branch,"files":files.len(),
                 "recorded": outcome.as_str(), "review": run.verified.review,
-                "next":"Recorded. Your next queued assignment (if any) follows. End this turn."}),
+                "next":"Delivered. End this turn."}),
             );
         }
-        state.result(actor, change_id, text, Some(plan))?;
+        state.result(actor, change_id, text, plan)?;
         let change = state.changes.get_mut(change_id).expect("checked change");
         change.deliveries.insert(
             actor.to_owned(),
@@ -656,7 +656,7 @@ impl WorkspaceRuntime {
         self.nmk_advance_queue(index, actor);
         Ok(
             json!({"change_id":change_id,"branch":branch,"files":files.len(),"merge":"queued",
-            "next":"gsdv puts your branch in the trial worktree for the user; the trunk gets it once the user accepts. Your next queued assignment (if any) follows. End this turn."}),
+            "next":"Delivered. End this turn."}),
         )
     }
 }

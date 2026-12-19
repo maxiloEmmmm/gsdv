@@ -296,7 +296,7 @@ def submit_in_turn(step, title, text)
 end
 
 # 让 agent 在自己的一轮里跑 `gsdv nmk ARGS`（之后它空闲：被挡且空闲的 K 才会让出 worktree）。
-# 示例：turn('k3', %w[progress c3 外壳完成 --plan 0])。
+# 示例：turn('k3', %w[env])。
 def turn(id, args)
   File.delete(prefix(id) + '.ran') rescue nil
   publish_trigger(prefix(id) + '.run', args.to_json)
@@ -312,7 +312,7 @@ def deliver(k, change, file, case_id)
   File.write(File.join(tree, file), "#{change} work\n")
   git(tree, 'add', '--', file)
   git(tree, 'commit', '-q', '-m', "#{change} work")
-  reply = cli(k, 'result', change, "#{change} 完成", '--plan', '0', '--case', case_id, '--cmd', "test -f #{file}")
+  reply = cli(k, 'result', "#{change} 完成", '--case', case_id, '--cmd', "test -f #{file}")
   fail("#{change} --cmd did not start: #{reply}") unless reply['verify'] == 'running'
   until_true("#{change} did not reach review", 60) { registry.dig('changes', change, 'reviews').to_a.any? }
 end
@@ -422,7 +422,7 @@ begin
 
   # r1. block c3 等 c1、c2（k 做完了外壳，还没交付）。
   File.write(File.join(registry.dig('worktrees', ke, 'path'), 'shell.txt'), "entry shell, not delivered\n")
-  turn(ke, %w[progress c3 外壳已完成，合包要等两个组件 --plan 0])
+  turn(ke, %w[env])
   rows = journal.size
   reply = cli(m1, 'block', 'c3', '外壳已完成，合包要等两个组件', '--worker', ke, '--wait', 'c1', '--wait', 'c2')
   block = until_true('c3 block missing') { work_block('c3', ke) }
@@ -460,13 +460,13 @@ begin
   # c6、c7 各派一个 K（最多 3 个 worktree：被挡且空闲的 K 让出）。
   workers['c6'] = cli(m1, 'dispatch', 'c6', '实现 c6', '--plan', '0').fetch('worker_id')
   received(workers['c6'], 'assignment c6 plan 0')
-  turn(workers['c6'], %w[progress c6 配置骨架已完成 --plan 0])
+  turn(workers['c6'], %w[env])
   cli(m1, 'block', 'c6', '合包配置等组件乙与 d1', '--worker', workers['c6'], '--wait', 'c2', '--wait', d1)
   sleep 1.5
   workers['c7'] = cli(m1, 'dispatch', 'c7', '实现 c7', '--plan', '0').fetch('worker_id')
   received(workers['c7'], 'assignment c7 plan 0')
   kd = identity(workers['c7'])
-  depends = [%w[c1], %w[c2], %w[c1]].map { |(fix)| cli(kd, 'depend', fix, '--change', 'c7', '--plan', '0') }
+  depends = [%w[c1], %w[c2], %w[c1]].map { |(fix)| cli(kd, 'depend', fix) }
   sleep 1.5 # the store writer catches up
   after_three = work_block('c7', workers['c7'])['waits_for']
   # M 自己的阻塞（不带 --worker）。
@@ -533,7 +533,7 @@ begin
   # c1 已合入，它的 K 空出来接 c5。
   workers['c5'] = cli(m1, 'dispatch', 'c5', '实现 c5', '--plan', '0').fetch('worker_id')
   received(workers['c5'], 'assignment c5 plan 0')
-  turn(workers['c5'], %w[progress c5 打包脚本已完成，等设备 --plan 0])
+  turn(workers['c5'], %w[env])
   count_before = reply_count('合包').to_i
   blocked12 = cli(m1, 'block', 'c5', '请把测试设备接到构建机', '--worker', workers['c5'], '--user')
   q12 = blocked12['waits_for'].to_a.first.to_h['decision'].to_s
