@@ -78,6 +78,7 @@ digest 里的事件都是你的，不是用户的。按文档和意图逐项处�
 
 - 一条意图线一个 M，由 gsdv 从文档的 `意图：` 定（回复的 `manager`、`intent`）。smoke 和 research 由 gsdv 直接派给 K；development 由这条线的 M 写派工，gsdv 选 K。变更属于节点所在意图的 N。
 - 回复里 `manager` 是 null、带 `held` 时，节点还没有意图：它在工作区 N 那里等。
+- 每个 step 都用 development 提交，包括只做验证、不改代码的 step（如联合回归）：只有 development 验收后才勾选 step。smoke / research 只用于不对应某个 step 完成的探查。
 - 用户要求开始一组 step 时，逐个 `submit development`，按返回汇报哪些已排队、哪些已在进行、哪些失败。
 
 ## 修订与取消
