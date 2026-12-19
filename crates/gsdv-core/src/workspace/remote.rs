@@ -401,6 +401,11 @@ async fn remote_web_handler(uri: Uri) -> axum::response::Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     let Some(asset) = remote_web_asset(path) else {
+        // A build made without web/dist (or with GSDV_WEB_DEV=1) has no page to serve.
+        if path == "/" {
+            let hint = "gsdv was built without the web UI: run `make web-build`, then rebuild.\n";
+            return (StatusCode::NOT_FOUND, hint).into_response();
+        }
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut response = axum::response::Response::new(Body::from(asset.bytes));

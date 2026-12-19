@@ -35,7 +35,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Ok(())
     } else {
-        gsdv_gui::run()?;
-        Ok(())
+        run_gui()
     }
+}
+
+/// Run the desktop GUI, e.g. plain `gsdv` -> the egui window.
+#[cfg(feature = "gui")]
+fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
+    gsdv_gui::run()?;
+    Ok(())
+}
+
+/// A build without the GUI feature (`make run-tui`) has no window to open,
+/// e.g. plain `gsdv` -> a hint to run `gsdv tui`, exit 2.
+#[cfg(not(feature = "gui"))]
+fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
+    eprintln!("this gsdv was built without the GUI; run `gsdv tui`");
+    std::process::exit(2);
 }

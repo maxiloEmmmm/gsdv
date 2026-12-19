@@ -231,10 +231,10 @@ make web-build
 # Build the release binary.
 make build
 
-# Run the recommended TUI.
+# Run the recommended TUI (built without the GUI; the web UI is rebuilt only when web/ changes).
 make run-tui fps=60
 
-# Run the desktop GUI.
+# Run the desktop GUI (with the web UI).
 make run
 ```
 
