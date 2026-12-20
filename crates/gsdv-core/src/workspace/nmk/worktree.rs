@@ -442,7 +442,7 @@ impl WorkspaceRuntime {
         view.statuses.remove(worker);
         let mut conflicted = None;
         // (change, plan, branch, target) of a tree that went in, for the rebuild note.
-        let mut installed = None;
+        let installed;
         match result {
             Ok(Prepared {
                 tree,
@@ -530,6 +530,21 @@ impl WorkspaceRuntime {
                 log::warn!("NMK worktree for {worker} failed: {error}");
                 self.pause_nmk_for_delivery_failure(path, worker, &error);
                 self.push_toast(format!("{worker} worktree: {error}"), ToastLevel::Error);
+                // Starting the K now would ask for the same tree again at once (a hot loop):
+                // its change is held with the error, and its N continues it once it is fixed.
+                if let Some(change) = self.slots[index]
+                    .data
+                    .nmk
+                    .active_assignment(worker)
+                    .map(str::to_owned)
+                {
+                    let action = BlockedAction::Work {
+                        agent: worker.to_owned(),
+                    };
+                    self.nmk_hold(index, &change, action, &format!("worktree: {error}"));
+                }
+                self.nmk_drain_worktree_queue(index);
+                return;
             }
         }
         // A K removed while its tree was prepared (「全部新会话」): the tree goes again at once.

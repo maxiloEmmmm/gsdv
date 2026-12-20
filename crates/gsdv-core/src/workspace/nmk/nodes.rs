@@ -1266,7 +1266,8 @@ impl WorkspaceRuntime {
             NmkRole::M => Some(crate::nmk_digest::manager_recovery(&ws.nmk, id)),
             // Its spec snapshot (O-54) is in `show CHANGE`, which the summary points to.
             NmkRole::K => crate::nmk_digest::worker_recovery(&ws.nmk, id),
-            NmkRole::N => None,
+            // Its open questions for the user, which a new session would not know it asked.
+            NmkRole::N => crate::nmk_digest::requirement_recovery(&ws.nmk, id),
         };
         let tx = self.app_event_tx.clone();
         let error_path = path.clone();
@@ -1442,8 +1443,10 @@ impl WorkspaceRuntime {
         mailbox.retry_at = None;
         let mut told_resume = false;
         let mut handed = false;
+        // A K's summary hands over its assignment, so mail already waiting comes instead; an
+        // N's lists its open questions ahead of whatever waits.
         if let Some(summary) = recovery
-            && (role == NmkRole::M || !mailbox.has_pending())
+            && (role != NmkRole::K || !mailbox.has_pending())
         {
             told_resume = summary.contains(crate::nmk_model::RESUME_MARK);
             // A K's summary hands over its active assignment; the queue starts from there.

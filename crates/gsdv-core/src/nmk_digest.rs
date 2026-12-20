@@ -317,6 +317,33 @@ pub fn manager_recovery(state: &NmkState, manager: &str) -> String {
     text
 }
 
+/// An N's recovery summary after its session restarted: the questions it asked the user that
+/// are still open, so the new session can tie the user's reply to them; None when it has none.
+/// Example: n-ws with open d144 -> "[NMK recovery for n-ws]\n…\n- d144: 工作区测试机租约…？ (options: …)".
+pub fn requirement_recovery(state: &NmkState, n: &str) -> Option<String> {
+    let mut asked: Vec<(&str, &NmkDecision)> = crate::nmk_replies::questions(state)
+        .filter(|(source, _, _)| *source == n)
+        .map(|(_, id, decision)| (id, decision))
+        .collect();
+    if asked.is_empty() {
+        return None;
+    }
+    asked.sort_by_key(|(id, _)| serial(id));
+    let mut text = format!("[NMK recovery for {n}]\n{RECOVERY_INTRO}\n");
+    let _ = writeln!(
+        text,
+        "Questions you asked the user that are still open (the user may answer them in this conversation; then act on the answer and `answer dN <conclusion>`; one that no longer applies is answered too, saying why):"
+    );
+    for (id, decision) in asked {
+        let _ = write!(text, "- {id}: {}", decision.question);
+        if !decision.options.is_empty() {
+            let _ = write!(text, " (options: {})", decision.options.join(" / "));
+        }
+        let _ = writeln!(text);
+    }
+    Some(text)
+}
+
 /// One summary for a worker's active assignment and its queue: one line per item and the
 /// command that reads the rest (assignment text, spec commands, decision
 /// answers are all in `show CHANGE`); None when idle. Example: k2 on c4 plan 1 -> "…\n- c4

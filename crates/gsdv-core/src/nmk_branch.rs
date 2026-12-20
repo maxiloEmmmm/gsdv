@@ -109,6 +109,31 @@ pub struct Switch {
     pub repo: PathBuf,
 }
 
+/// The repository whose worktree `tree` is, when it is not `repo`; None when it is `repo`'s.
+/// Example: (/w/api, worktrees/k6 made from /w/web) -> Some(/w/web); from /w/api -> None.
+async fn foreign_repo(repo: &Path, tree: &Path) -> Result<Option<PathBuf>> {
+    let common = |dir: &Path| {
+        let dir = dir.to_path_buf();
+        async move {
+            let out = git(
+                &dir,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                &[],
+            )
+            .await?;
+            anyhow::Ok(canonical(Path::new(&out)).await)
+        }
+    };
+    let (ours, theirs) = (common(repo).await?, common(tree).await?);
+    if ours == theirs {
+        return Ok(None);
+    }
+    // A repository's common dir is its `.git`; the repository is the folder holding it.
+    Ok(Some(
+        theirs.parent().map_or(theirs.clone(), Path::to_path_buf),
+    ))
+}
+
 /// Commit everything a tree holds as "wip (gsdv)" so a branch switch or a removal keeps it;
 /// nothing to commit -> no commit. Example: k3 half done on c79 -> one wip commit on nmk/c79.
 pub async fn wip(path: &Path) -> Result<()> {
@@ -173,6 +198,16 @@ pub async fn switch(
             wip(&previous).await?;
             git(&previous, &["switch", "--detach", "-q"], &[]).await?;
         }
+    }
+    if path.join(".git").exists()
+        && let Some(other) = foreign_repo(repo, &path).await?
+    {
+        // The folder still holds this K's tree of another repository (an older assignment
+        // there): its work stays as wip on its branch there and the folder is rebuilt here.
+        wip(&path).await?;
+        let target = path.to_string_lossy().into_owned();
+        git(&other, &["worktree", "remove", "--force", &target], &[]).await?;
+        let _ = tokio::fs::remove_dir_all(&path).await;
     }
     if path.join(".git").exists() {
         let current = nmk_trunk::current_branch(&path).await?;
