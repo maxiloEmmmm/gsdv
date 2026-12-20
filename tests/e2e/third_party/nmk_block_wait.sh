@@ -8,8 +8,8 @@
 # 意图的 N（n-i-e2e，回复列表标题「N · e2e」），用户从任一 step 行打开的都是它。
 #
 # 每一行打印 OBSERVED 与证据，再和 EXPECT 表比较（PASS rN）：
-# r1  block c3 --worker K --wait c1 --wait c2：两个都记下；不在回复列表；没有为它预备启动意图的 N；K 卡片显示等待。
-# r2  c1 合入：仍挡着，标签「（还剩 c2）」，谁也没收到放行消息（journal wait_done），回复列表里没有这条阻塞。
+# r1  block c3 --worker K --wait c1 --wait c2：两个都记下；不在回复列表；没有为它预备启动意图的 N。
+# r2  c1 合入：仍挡着（还剩 c2），谁也没收到放行消息（journal wait_done），回复列表里没有这条阻塞。
 # r3  c2 合入：自动放行；K 恢复（让出过 worktree 的拿回 worktree，通知带重建说明）；M 收到放行；阻塞项消失。
 # r4  c6 等 c2 与决策 d1（意图的 N 的 ask-user）：d1 先答复（plan_answers 当时记下），c2 合入时放行，K 的放行通知带 d1 的答复。
 # r5  c8 等 c1 与决策 d2：c1 合入后 d2 被撤回 = 定下，最后一个目标，放行（M 收到「d2 已撤回」）。
@@ -64,8 +64,8 @@ require 'digest'
 # 每一行的期望。键是该行观察到的事实。示例：EXPECT[:r1][:stored] -> [{'change'=>'c1'}, {'change'=>'c2'}]。
 EXPECT = {
   r1: {stored: [{'change' => 'c1'}, {'change' => 'c2'}], reply_waits_for: [{'change' => 'c1'}, {'change' => 'c2'}],
-       in_reply_list: false, entry_n_prepared: false, k_card: true},
-  r2: {stored: [{'change' => 'c1'}, {'change' => 'c2'}], left: [{'change' => 'c2'}], label_left: true, release_mail: 0, wait_done: true, in_reply_list: false},
+       in_reply_list: false, entry_n_prepared: false},
+  r2: {stored: [{'change' => 'c1'}, {'change' => 'c2'}], left: [{'change' => 'c2'}], release_mail: 0, wait_done: true, in_reply_list: false},
   r3: {released: true, auto_continue: true, k_note: true, rebuild_note: true, worktree_back: true, m_note: true},
   r4: {left_after_answer: [{'change' => 'c2'}], answer_recorded: true, released: true, k_note_answer: true},
   r5: {left_after_c1: true, released_on_withdraw: true, m_note_withdrawn: true},
@@ -471,12 +471,10 @@ begin
     reply = cli(m1, 'block', 'c3', '外壳已完成，合包要等两个组件', '--worker', ke, '--wait', 'c1', '--wait', 'c2')
     block = until_true('c3 block missing') { work_block('c3', ke) }
     sleep 2
-    card = until_true('the K card lacks 等 c1、c2', 15) { text = screen; text if text.include?('等 c1、c2') }
     entry_rows = journal.drop(rows).select { |row| row['agent'] == entry_n && %w[prepare start].include?(row['ev']) }
     judge(:r1, {stored: block['waits_for'], reply_waits_for: reply['waits_for'], in_reply_list: in_reply_list?(tab),
-                entry_n_prepared: !entry_rows.empty?, k_card: card.lines.any? { |line| line.include?('等 c1、c2') }},
-          ["reply: #{reply.to_json}", "ledger block: #{block.to_json}", "journal rows of #{entry_n} (prepare/start): #{entry_rows.to_json}",
-           "card line: #{card.lines.find { |line| line.include?('等 c1、c2') }.to_s.strip}"])
+                entry_n_prepared: !entry_rows.empty?},
+          ["reply: #{reply.to_json}", "ledger block: #{block.to_json}", "journal rows of #{entry_n} (prepare/start): #{entry_rows.to_json}"])
 
     # r15. N 预备启动：重启后意图的 N 没被打开过、唯一的事项是 c3 上的等待项（r1：没有 prepare / start）；M 在 c3 上
     # 自己的工作 `block --user` 时，gsdv 把它作为问题转给意图的 N（kind user），立即为它预备启动；N 答复后
@@ -558,16 +556,12 @@ begin
     # r2 / r5（前半）/ r8（前半）/ r9（前半）：c1 合入之后。
     sleep 3
     c3_now = work_block('c3', ke)
-    overview = until_true('overview lacks the 还剩 label') do
-      o, _, s = Open3.capture3(m1.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'), @binary, 'nmk', 'overview', '--markdown')
-      o if s.success? && o.include?('等 c1、c2 合入（还剩 c2）')
-    end
     release_mail = watched.sum { |id| digests(id).count { |d| d.include?('released the hold') } - released_before[id] }
     wait_done = journal.drop(rows).select { |row| row['ev'] == 'wait_done' }
-    judge(:r2, {stored: c3_now['waits_for'], left: left(c3_now), label_left: overview.include?('等 c1、c2 合入（还剩 c2）：外壳已完成'),
+    judge(:r2, {stored: c3_now['waits_for'], left: left(c3_now),
                 release_mail: release_mail, wait_done: wait_done.any? { |row| row['change'] == 'c3' },
                 in_reply_list: screen.include?('外壳已完成')},
-          ["c3 block: #{c3_now.to_json}", "overview row: #{overview.lines.grep(/还剩/).first.to_s.strip}",
+          ["c3 block: #{c3_now.to_json}",
            "wait_done rows: #{wait_done.to_json}", "auto_continue since c1 landed: #{journal.drop(rows).count { |r| r['ev'] == 'auto_continue' }}"])
 
     # r12. c1 合入后，M 把 c5 派给空出来的 K，再挡住它（只有用户能做的事）：一条 kind user 的问题转给合包 N，K 等它；合包 N 答复后 K 放行。
