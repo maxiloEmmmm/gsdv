@@ -174,13 +174,8 @@ def launch(env)
   # The ledger has NMK off: gsdv opens the Agents view, F8 switches to the NMK tree.
   tmux('send-keys', '-t', @pane, 'F8') unless within(2) { screen.include?('[ ▤ ]') }
   until_true('the NMK view did not open') { screen.include?('[ ▤ ]') }
-  tmux('send-keys', '-t', @pane, 'Home')
-  3.times do
-    break if screen.include?('Delta')
-    tmux('send-keys', '-t', @pane, 'Right')
-    sleep 0.3
-  end
-  until_true('the tree does not list Delta') { screen.include?('Delta') }
+  # The flow task unfolds down to its steps.
+  nmk_tree.row('Delta')
 end
 
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })

@@ -316,19 +316,14 @@ begin
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '139', '-y', '69', '-c', @workspace, '-s', 'fi', "exec #{command}")
   until_true('gsdv did not draw') { screen.include?('[Ctrl+Q]') }
-  # Under load the tree loads late: open the NMK view and expand until Bravo shows.
-  until_true('the tree does not list Bravo', 120) do
-    text = screen
-    if !text.include?('◆ 工作区')
-      tmux('send-keys', '-t', @pane, 'F8')
-      sleep 1.5
-    elsif !text.include?('Bravo')
-      tmux('send-keys', '-t', @pane, 'Home')
-      tmux('send-keys', '-t', @pane, 'Right')
-      sleep 0.5
-    end
-    screen.include?('Bravo')
+  # Under load the view loads late: open the NMK view, then unfold the tree down to Bravo.
+  until_true('the NMK view did not open', 120) do
+    next true if screen.include?('◆ 工作区')
+    tmux('send-keys', '-t', @pane, 'F8')
+    sleep 1.5
+    false
   end
+  nmk_tree.row('Bravo', 120)
   m1 = identity('m1')
 
   # change-feed reads the feed rows of fact-scope, drop-step and scaffold-repo: it runs them first.

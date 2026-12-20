@@ -110,7 +110,7 @@ def tmux(*args)
   out
 end
 
-# Wait for terminal text. Example: shown('Keyboard').
+# Wait for terminal text. Example: shown('[Ctrl+Q]').
 def shown(text)
   until_true("missing #{text}") { screen('nmk:0.0').include?(text) }
 end
@@ -457,7 +457,6 @@ def round7(tmp, binary, step_starts: false)
     swipe = "#{task_n}-gggggg"
     shipped = "#{task_n}-ffffff"
     request = '[开工] 用户从树上开始了'
-    tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
     # The tree's Start scheduling asks the step's N (the intent's) to submit it, and starts it.
     rows = journal.size
     node_menu('Mouse', 'Start scheduling')
@@ -509,9 +508,6 @@ def round7(tmp, binary, step_starts: false)
 
   # A step row's Start agent starts the intent's N (once the tree is drawn).
   until_true('the tree did not load') { screen('nmk:0.0').lines.any? { |line| line.include?('◆') } }
-  tmux('send-keys', '-t', 'nmk:0.0', 'Home')
-  %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
-  shown('Keyboard')
   node_menu('Keyboard', 'Start agent')
   n = identity(ni)
   digest = received(ni, 'delivery c1 round 1')
@@ -702,16 +698,17 @@ def round7(tmp, binary, step_starts: false)
   git(@workspace, 'add', '--', 'notes.txt')
   # The user's keys.txt is gone; the N continues the held landing. The trunk moved in code
   # meanwhile, so the landing re-runs the --cmd cases (purpose land) on the new candidate; its
-  # k3f9 command waits on the hold, so the Step column shows the recheck.
+  # k3f9 command waits on the hold, so the landing run stays in flight.
   File.delete(File.join(@workspace, 'keys.txt'))
   before = git(@workspace, 'rev-parse', 'HEAD').strip
   File.write(hold, '')
   advances = journal.count { |row| row['ev'] == 'trunk_advance' && row['change'] == change }
   cli(n, 'continue', change)
   begin
-    # Sync: the Step column shows the landing run in flight (its badge) before the checkout check.
-    tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
-    until_true('Step landing badge') { screen('nmk:0.0').lines.any? { |row| row.include?('Keyb') && row.match?(/Merge recheck|⟳/) } }
+    # Sync: the landing run is in flight (journal) before the checkout check.
+    until_true('the landing run did not start') do
+      journal.any? { |row| row['ev'] == 'verify' && row['change'] == change && row['purpose'] == 'land' && row['state'] == 'running' }
+    end
     abort 'the landing run advanced the checkout' if File.exist?(File.join(@workspace, 'keys.txt'))
   ensure
     FileUtils.rm_f(hold)
@@ -1121,9 +1118,6 @@ def round_yield(tmp, binary)
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   shown('[Ctrl+Q]')
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
-  tmux('send-keys', '-t', 'nmk:0.0', 'Home')
-  %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
-  shown('Keyboard')
   node_menu('Keyboard', 'Start agent')
   n = identity(ni)
   user_submit_turn('Keyboard', ni)
@@ -1257,9 +1251,6 @@ def round_decisions(tmp, binary)
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   shown('[Ctrl+Q]')
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
-  tmux('send-keys', '-t', 'nmk:0.0', 'Home')
-  %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
-  shown('Keyboard')
   node_menu('Keyboard', 'Start agent')
   n = identity(ni)
   user_submit_turn('Keyboard', ni)
@@ -1599,11 +1590,16 @@ begin
     abort "#{id} rules item is #{item.bytesize} bytes: #{item}" unless item.bytesize < 200 && item.include?('nmk rules')
     env = agent.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
     rules = nil
+    # The full rules: the shared gsdv-wf-view rules and the role's own, every section of both.
+    sections = %W[SKILL.md #{role}.md].flat_map do |file|
+      File.read("assets/skills/gsdv-wf-view/#{file}").lines.grep(/\A## /).map(&:chomp)
+    end
     4.times do
       rules, err, status = Open3.capture3(env, @binary, 'nmk', 'rules')
       abort "nmk rules as #{id}: #{err}" unless status.success?
-      abort "#{id} rules: #{rules[0, 300]}" unless rules.start_with?("Your gsdv NMK role is #{role}. Node ID: #{id}.") &&
-                                                  rules.include?('## 工作循环') && rules.bytesize > 8000
+      missing = sections.reject { |heading| rules.include?(heading) }
+      abort "#{id} rules lack #{missing}: #{rules[0, 300]}" unless rules.start_with?("Your gsdv NMK role is #{role}. Node ID: #{id}.") &&
+                                                                  missing.empty?
     end
     puts "SIZE #{id}: rules item #{item.bytesize} B, `nmk rules` #{rules.bytesize} B"
   end
@@ -1663,11 +1659,8 @@ begin
   until_true('the old desktop queue field was kept') { !registry.key?('resources') }
   puts 'PASS restart: one recovery summary per agent in a private worktree, backlog dropped, user input kept'
 
-  # Open the leaf N from the graph.
-  tmux('send-keys', '-t', 'nmk:0.0', 'Home')
-  %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
-  shown('Keyboard')
-  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  # Open the leaf N from the tree (its row unfolds into view).
+  nmk_tree.open_n('Keyboard')
   n = identity(ni)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', 'Submit the changes')
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
@@ -1722,10 +1715,13 @@ begin
   seed = until_true('k2 worktree_ready missing') do
     journal.find { |row| row['ev'] == 'worktree_ready' && row['agent'] == 'k2' }
   end['seed'] || {}
-  abort "worktree_ready seed: #{seed}" unless seed['seeded'] == %w[node_modules/ target/] && seed['ms'].is_a?(Integer) &&
+  # The fixture's AGENTS.md (its lease gate line, excluded from git by LeaseGate) is ignored
+  # too, so it is seeded beside the build state.
+  abort "worktree_ready seed: #{seed}" unless seed['seeded'] - ['AGENTS.md'] == %w[node_modules/ target/] && seed['ms'].is_a?(Integer) &&
                                               seed['skipped'] == [{ 'path' => 'cache/', 'reason' => 'present in the tree' }]
   # The shared checkout is clean again for the later rounds.
-  File.write(@workspace + '/.git/info/exclude', '')
+  exclude = @workspace + '/.git/info/exclude'
+  File.write(exclude, File.readlines(exclude).reject { |line| line.strip == 'cache/' }.join)
   git(@workspace, 'reset', '-q', '--', 'cache/seed.txt')
   File.write(@workspace + '/cache/seed.txt', "tracked\n")
   until_true('k2 session provider not recorded') { registry.dig('session_providers', 'k2', 'codex') == 'fixtureprov' }
@@ -2180,8 +2176,6 @@ begin
   end
   abort "trial worktree entries changed by the restart: #{entries.()} vs #{before}" unless entries.() == before
   %w[f.txt feature.txt].each { |f| abort "#{f} lost from the trial worktree" unless File.exist?(File.join(@integration, f)) }
-  tmux('send-keys', '-t', 'nmk:0.0', 'Home')
-  %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
   node_menu('Keyboard', 'Start agent')
   fresh = ->(id) { until_true("#{id} did not start after the restart") { identity(id).then { |x| x if x['GSDV_HOOK_ENDPOINT'] == m1['GSDV_HOOK_ENDPOINT'] } } }
   n = fresh.(ni)

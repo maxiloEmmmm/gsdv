@@ -223,13 +223,8 @@ def launch(env)
   until_true('gsdv did not draw') { screen.include?('[Ctrl+Q]') }
   sleep 1
   tmux('send-keys', '-t', @pane, 'F8') unless screen.include?('Charlie')
-  tmux('send-keys', '-t', @pane, 'Home')
-  3.times do
-    break if screen.include?('Delta')
-    tmux('send-keys', '-t', @pane, 'Right')
-    sleep 0.3
-  end
-  until_true('the tree does not list Delta') { screen.include?('Delta') }
+  # The flow task unfolds down to its steps.
+  nmk_tree.row('Delta')
 end
 
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
