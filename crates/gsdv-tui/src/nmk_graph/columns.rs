@@ -486,7 +486,7 @@ fn draw_row(
 
 /// Paint a moving color wave across visible title cells, e.g. a folded Task during its Step's recheck.
 /// `tick` is the shimmer clock (one cell per tick, 24 ticks a cycle), e.g. tick 1 -> the wave moves one cell.
-fn active_title(
+pub(super) fn active_title(
     frame: &mut [RenderLine],
     area: TuiRect,
     title: &str,

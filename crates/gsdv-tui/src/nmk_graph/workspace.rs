@@ -4,8 +4,19 @@ use super::*;
 use gsdv_core::i18n::text as tr;
 use gsdv_core::nmk_canvas::Graph;
 
+/// Which N names shimmer in the workspace row and the shimmer clock.
+#[derive(Clone, Copy)]
+pub(super) struct Active<'a> {
+    /// Ids whose titles animate (busy Ns among them), e.g. {"n-ws"}.
+    pub titles: &'a std::collections::BTreeSet<&'a str>,
+    /// The shimmer clock tick.
+    pub frame: usize,
+}
+
 /// Paint the workspace row `◆ <name> >_`, then one tab per intent's N (`N · dark-mode`, `!`
-/// with a question), and record their hits, e.g. "◆ orbit >_  N · dark-mode !".
+/// with a question), and record their hits; the name of a busy N (the workspace N for the
+/// row's title) shimmers. Returns whether anything shimmered.
+/// Example: busy n-ws -> "◆ 工作区 orbit" shimmers, "N · dark-mode !" plain -> true.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_row(
     frame: &mut [RenderLine],
@@ -15,8 +26,10 @@ pub(super) fn draw_row(
     selected: Option<&str>,
     preview: bool,
     language: AppLanguage,
+    active: Active,
     hits: &mut Vec<(TuiRect, Hit)>,
-) {
+) -> bool {
+    let mut shimmering = false;
     let node = &graph.nodes[index];
     let chosen = selected == Some(node.id.as_str()) || preview;
     let bg = if chosen { ACTIVE } else { SURFACE };
@@ -32,7 +45,12 @@ pub(super) fn draw_row(
         rect.width.saturating_sub(display_width(action) as u16 + 1),
         1,
     );
-    let width = print(frame, title, &name, TEXT, bg, chosen);
+    let width = if active.titles.contains(node.id.as_str()) {
+        shimmering = true;
+        super::columns::active_title(frame, title, &name, bg, chosen, active.frame)
+    } else {
+        print(frame, title, &name, TEXT, bg, chosen)
+    };
     hits.push((TuiRect::new(rect.x, rect.y, width, 1), Hit::Preview(index)));
     let open = after(rect, width + 1);
     let w = print(frame, open, action, CYAN, bg, false);
@@ -56,14 +74,19 @@ pub(super) fn draw_row(
         } else {
             tab.label.clone()
         };
-        let w = print(
-            frame,
-            start,
-            &label,
-            if open { CYAN } else { TEXT },
-            bg,
-            open,
-        );
+        let w = if active.titles.contains(tab.id.as_str()) {
+            shimmering = true;
+            super::columns::active_title(frame, start, &label, bg, open, active.frame)
+        } else {
+            print(
+                frame,
+                start,
+                &label,
+                if open { CYAN } else { TEXT },
+                bg,
+                open,
+            )
+        };
         if w == 0 {
             break;
         }
@@ -74,6 +97,7 @@ pub(super) fn draw_row(
             next = after(next, w);
         }
     }
+    shimmering
 }
 
 /// Paint the workspace aggregate in the work pane: per-repository steps, open changes and

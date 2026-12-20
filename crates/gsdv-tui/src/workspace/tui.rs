@@ -96,8 +96,8 @@ const TUI_MIN_PANE_HEIGHT: u16 = 4;
 const TUI_COLLAPSED_ROW_HEIGHT: u16 = 1;
 const TUI_COLLAPSED_COLUMN_WIDTH: u16 = 3;
 const TUI_BUSY_ANIMATION_INTERVAL: Duration = Duration::from_millis(250);
-/// NMK 标题流光每相位 100ms：24 相位一圈约 2.4s，不随 Busy 旋转变速。
-const TUI_SHIMMER_ANIMATION_INTERVAL: Duration = Duration::from_millis(100);
+/// NMK 标题流光每相位 50ms：24 相位一圈约 1.2s，不随 Busy 旋转变速。
+const TUI_SHIMMER_ANIMATION_INTERVAL: Duration = Duration::from_millis(50);
 
 /// TUI 表单提交时创建新 Agent 的字段。
 ///
@@ -2136,7 +2136,7 @@ struct TuiState {
     sidebar_collapsed: bool,
     /// 可见 Busy 状态的旋转与颜色帧（250ms 一帧）。
     busy: animation_clock::AnimationClock,
-    /// 可见 NMK 标题流光的相位（100ms 一相位）。
+    /// 可见 NMK 标题流光的相位（50ms 一相位）。
     shimmer: animation_clock::AnimationClock,
     /// 上次绘制的番茄剩余分钟数，用于避免常驻 TUI 每秒输出。
     last_pomodoro_minute: Option<u64>,
@@ -2303,7 +2303,7 @@ impl TuiState {
 
     /// Busy 旋转与标题流光中较早的下一帧时间；两者都不可见时为空。
     ///
-    /// 适用场景：安排 uiloop 唤醒。示例：只有 Busy -> ≤250ms；上一帧画了流光标题 -> ≤100ms。
+    /// 适用场景：安排 uiloop 唤醒。示例：只有 Busy -> ≤250ms；上一帧画了流光标题 -> ≤50ms。
     fn next_status_animation_delay(&self, app: &WorkspaceApp) -> Option<Duration> {
         let busy = self.busy.next_delay(self.has_visible_busy_agent(app));
         let shimmer = self.shimmer.next_delay(self.nmk.shimmering());

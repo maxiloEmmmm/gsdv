@@ -335,7 +335,11 @@ impl NmkGraph {
         );
         // The workspace node: one row above the Repo level, not a column of its own.
         if let Some(index) = graph.workspace.filter(|_| top.height > 1) {
-            workspace::draw_row(
+            let active = workspace::Active {
+                titles: active_titles,
+                frame: shimmer_frame,
+            };
+            let shimmered = workspace::draw_row(
                 frame,
                 TuiRect::new(top.x, top.y, top.width, 1),
                 graph,
@@ -343,8 +347,11 @@ impl NmkGraph {
                 selected,
                 workspace_preview,
                 language,
+                active,
                 &mut self.hits,
             );
+            // The shimmer clock keeps ticking while the row's busy N shimmers.
+            self.columns.shimmering |= shimmered;
             top = TuiRect::new(top.x, top.y + 1, top.width, top.height - 1);
         }
         let work = after(rect, width + 1);
