@@ -149,6 +149,7 @@ Alias: `NMK_SCHED_ONLY=a|b|c|d`.
 Alias: `NMK_WY_ONLY=r1` (= idle-yield).
 - `E2E_ONLY=idle-yield sh tests/e2e/third_party/nmk_worktree_yield.sh` — r1: cap 2; the K idle longest yields its tree (worktree_yield, cause idle, `wip (gsdv)` commit on its branch) to a new K; not parked, not stopped, ledger marks what it gave up
 - `E2E_ONLY=busy-keeps-tree sh tests/e2e/third_party/nmk_worktree_yield.sh` — r2-r4 (runs r1 first as setup): busy Ks keep their trees while a dispatch waits for a K (dispatch_queued); a told yielded K requeues and is rebuilt from its wip with the taken-back note; a stopped K yields too and gets a tree again on Start agent
+- `E2E_ONLY=fresh-sessions sh tests/e2e/third_party/nmk_worktree_yield.sh` — r5 (alone: k1 / k2 on c1 / c2; full run: ends the r1-r4 scene): 全部新会话 from the canvas menu asks first, Cancel changes nothing; Confirm removes every K (ledger, worktrees; branches kept), one `fresh_sessions` journal row, m1 starts a new session (no resume) whose first digest is its recovery summary, no stall rows
 
 ## TUI
 

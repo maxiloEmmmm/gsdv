@@ -674,18 +674,26 @@ impl WorkspaceRuntime {
         if instructions.trim().is_empty() {
             return Err("assignment instructions must contain text".into());
         }
-        let old_workers = self.slots[index]
-            .data
-            .nmk
+        let state = &self.slots[index].data.nmk;
+        // The previous Ks: those assigned, and the owner of a branch whose K left the ledger
+        // (「全部新会话」), so the new K takes that branch over.
+        let old_workers = state
             .changes
             .get(change_id)
             .filter(|change| change.kind == NmkTaskKind::Development)
             .map(|change| {
+                let orphans = change
+                    .branches
+                    .keys()
+                    .filter(|old| !state.workers.contains_key(*old));
                 change
                     .workers
                     .iter()
+                    .chain(orphans)
                     .filter(|old| old.as_str() != worker)
                     .cloned()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();

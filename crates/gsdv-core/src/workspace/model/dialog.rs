@@ -58,6 +58,11 @@ pub enum AppDialog {
         /// Unapplied text in the Model or Provider column editor.
         column_text: String,
     },
+    /// Ask before 「全部新会话」 (every NMK agent stops, every K and its worktree go).
+    NmkFreshSessions {
+        /// Workspace whose agents start over.
+        path: PathBuf,
+    },
     /// Edit a field for the addressed node. Example: k2 -> change its model.
     NmkAgentSetting {
         /// Workspace that owns the terminal.
@@ -298,6 +303,8 @@ pub enum DialogAction {
 pub enum DialogCommand {
     /// Apply a field confirmed in the addressed node’s settings.
     NmkAgent(PathBuf, String, crate::nmk_model::NmkAgentAction),
+    /// Run the confirmed 「全部新会话」 on its workspace.
+    NmkFreshSessions(PathBuf),
     /// Save the model defaults of the workspace that opened the dialog.
     NmkWorkspaceModels(
         PathBuf,

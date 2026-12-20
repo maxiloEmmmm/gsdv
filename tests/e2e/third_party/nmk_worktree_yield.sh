@@ -22,8 +22,15 @@
 #     queues: the stopped k1 (not running) yields to it, its work on its branch, still stopped.
 #     The user starts k1 again (Start agent): it queues, gets k3's tree once k3 idled, rebuilt
 #     with its work, and reads the note.
-# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them): idle-yield (r1) and
-# busy-keeps-tree (r2..r4, a sequence on r1's scene: r1 runs first as its setup). The old
+# r5  全部新会话 from the canvas menu (Ks holding open changes, some with a tree): the
+#     confirmation appears; Cancel changes nothing; Confirm leaves no K in the ledger, their
+#     trees gone and their branches kept, m1 started again in a new session (no resume) whose
+#     first digest is its recovery summary, no N started, one fresh_sessions journal row, no
+#     stall row.
+# Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them): idle-yield (r1),
+# busy-keeps-tree (r2..r4, a sequence on r1's scene: r1 runs first as its setup) and
+# fresh-sessions (r5: alone it dispatches c1 / c2 to k1 / k2 itself; in the full run it ends
+# the r1..r4 scene). The old
 # NMK_WY_ONLY=r1 still runs only r1 (to observe it on an older binary). NMK_WY_KEEP=1 keeps the
 # scene on failure. Example: sh tests/e2e/third_party/nmk_worktree_yield.sh [gsdv binary]
 set -eu
@@ -44,6 +51,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 E2eCases.declare({
   'idle-yield' => 'r1: worktree cap 2; the K idle longest gives its tree (wip commit) to a new K, not parked/stopped',
   'busy-keeps-tree' => 'r2-r4 (after r1): busy Ks keep trees, a yielded K requeues and is rebuilt from its wip with a note, a stopped K yields too',
+  'fresh-sessions' => 'r5: 全部新会话 asks first (Cancel changes nothing); Confirm removes every K and its tree, keeps branches, m1 restarts fresh with its recovery summary, no stall',
 }, legacy: 'NMK_WY_ONLY', legacy_map: {'r1' => 'idle-yield'})
 
 # Expected facts per row. Example: EXPECT[:r1][:yielded] -> 'k1'.
@@ -55,6 +63,8 @@ EXPECT = {
        note_branch: true, mark: nil},
   r4: {yielded: 'k1', for: 'k3', cause: 'idle', wip: true, still_stopped: true, started_queued: true,
        k1_in_tree: true, wip_kept: true, note: true, mark: nil},
+  r5: {asked: true, cancel_kept: true, workers: [], trees_gone: true, branches_kept: true, journal_rows: 1,
+       m1_restarted: true, m1_resumed: false, recovery: true, n_started: [], stalls: []},
 }.freeze
 
 # Print the screen and stop (NMK_WY_KEEP=1 keeps tmux and the temp folder).
@@ -129,6 +139,20 @@ def node_menu(pattern, item)
   menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) }
   at = menu.lines.index(&entry)
   click_at(at, column(menu.lines[at], item) + item.length / 2 + 1)
+end
+
+# Right-click the canvas overflow control and pick an item of its menu.
+# Example: canvas_menu('New sessions for all') (the palette clips long captions).
+def canvas_menu(item)
+  node_menu(/\[…\]/, item)
+end
+
+# Click a button of the open confirmation. Example: confirm_button('[Cancel]').
+def confirm_button(label)
+  both = ->(line) { line.include?('[Confirm]') && line.include?('[Cancel]') }
+  frame = until_true('confirmation buttons missing') { text = screen; text if text.lines.any?(&both) }
+  row = frame.lines.index(&both)
+  click_at(row, column(frame.lines[row], label) + 2)
 end
 
 # The private ledger. Example: registry['worktrees'].
@@ -286,6 +310,17 @@ begin
   m1 = identity('m1')
   puts 'PASS setup: c1..c4 submitted'
 
+  # fresh-sessions alone needs only Ks with open work, some with a tree: k1 / k2 on c1 / c2.
+  fresh_only = !E2eCases.any?('idle-yield', 'busy-keeps-tree')
+  if fresh_only
+    %w[c1 c2].each_with_index do |change, i|
+      k = cli(m1, 'dispatch', change, "Build #{change}", '--plan', '0').fetch('worker_id')
+      fail("dispatch #{change} -> #{k}") unless k == "k#{i + 1}"
+      received(k, "assignment #{change} plan 0")
+      File.write(File.join(until_true("#{k} tree") { registry.dig('worktrees', k, 'path') }, "#{k}-wip.txt"), "#{k} half done\n")
+    end
+  end
+  unless fresh_only
   # r1. k1 and k2 idle with open, unheld work fill both slots; c3's K needs one.
   %w[c1 c2].each_with_index do |change, i|
     k = cli(m1, 'dispatch', change, "Build #{change}", '--plan', '0').fetch('worker_id')
@@ -313,8 +348,9 @@ begin
               stopped: !!registry.dig('agent_configs', 'k1', 'stopped'), mark: registry.dig('workers', 'k1', 'yielded')},
         ["yield row: #{yielded.to_json}", "queued rows: #{since(rows, 'worktree_queued').to_json}",
          "k3 cwd: #{cwd('k3') rescue nil}, k3 started: #{!!k3_started}", "trees: #{registry['worktrees'].to_h.keys}", "k1 branch #{branch} head: #{git(@workspace, 'log', '-1', '--format=%s', branch).strip}"])
+  end
   # r2..r4 build on r1's scene (k3 holds a tree, k1 yielded): busy-keeps-tree runs r1 first.
-  exit 0 unless E2eCases.run?('busy-keeps-tree')
+  if E2eCases.run?('busy-keeps-tree')
 
   # r2. k2 runs a turn for the rest of the scene, k3 a long turn; c4's K queues until k3 idled.
   received('k3', 'assignment c3 plan 0')
@@ -384,6 +420,51 @@ begin
               mark: registry.dig('workers', 'k1', 'yielded')},
         ["yield row (stopped k1): #{yielded.to_json}", "k3 back in a tree: #{!!k3_back}",
          "start queue row: #{started_queued.to_json}", "yields after start: #{since(rows2, 'worktree_yield').to_json}"])
+  end
+
+  # r5. 全部新会话: asked first; Cancel keeps everything; Confirm removes every K and its tree.
+  if E2eCases.run?('fresh-sessions')
+    ks = registry['workers'].keys
+    fail('no K before 全部新会话') if ks.empty?
+    trees = ks.select { |k| File.exist?(tree(k)) }
+    fail('no K holds a tree before 全部新会话') if trees.empty?
+    branches = registry['changes'].values.flat_map { |change| change.fetch('branches', {}).values }.uniq
+    rows = journal.size
+    canvas_menu('New sessions for all')
+    asked = !within(10) { screen.include?('stop every N, M and K') }.nil?
+    confirm_button('[Cancel]')
+    until_true('confirmation stayed open after Cancel') { !screen.include?('stop every N, M and K') }
+    # Cancel returns to the palette under it; Escape closes that too.
+    tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
+    until_true('palette stayed open') { !screen.include?('┌ Quick actions') }
+    sleep 1.5
+    cancel_kept = registry['workers'].keys == ks && trees.all? { |k| File.exist?(tree(k)) } &&
+                  since(rows, 'fresh_sessions').empty? && since(rows, 'stop').empty?
+    m1_starts = starts('m1')
+    m1_sessions = File.readlines(prefix('m1') + '.sessions').size
+    m1_seen = digests('m1').size
+    canvas_menu('New sessions for all')
+    until_true('confirmation did not open again') { screen.include?('stop every N, M and K') }
+    confirm_button('[Confirm]')
+    until_true('K still in the ledger') { registry['workers'].to_h.empty? }
+    trees_gone = !within(20) { trees.none? { |k| File.exist?(tree(k)) } }.nil?
+    back = restarted('m1', m1_starts)
+    session = within(20) { line = File.readlines(prefix('m1') + '.sessions').drop(m1_sessions).first; line && JSON.parse(line) }
+    recovery = within(30) { digests('m1').drop(m1_seen).first }
+    sleep 3
+    stalls = since(rows, 'stall').flat_map { |row| row.fetch('stalls', []) }
+    branches_kept = branches.all? { |name| !git(@workspace, 'branch', '--list', name).strip.empty? }
+    fresh = since(rows, 'fresh_sessions')
+    # Ns are only stopped: the user starts the one they want.
+    n_started = since(rows, 'start').map { |row| row['agent'] }.select { |id| id.start_with?('n-') }
+    judge(:r5, {asked: asked, cancel_kept: cancel_kept, workers: registry['workers'].to_h.keys,
+                trees_gone: trees_gone, branches_kept: branches_kept, journal_rows: fresh.size,
+                m1_restarted: !!back, m1_resumed: session&.fetch('resumed'),
+                recovery: recovery.to_s.include?('[NMK recovery for m1]'), n_started: n_started, stalls: stalls},
+          ["Ks #{ks}, trees #{trees}, branches #{branches}", "journal: #{fresh.to_json}",
+           "m1 session: #{session.to_json}", "m1 first digest: #{recovery.to_s.gsub("\n", ' ⏎ ')[0, 300]}",
+           "trees now: #{registry['worktrees'].to_h.keys}"])
+  end
   puts 'PASS all rows'
 ensure
   unless @keep

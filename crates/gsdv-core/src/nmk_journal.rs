@@ -94,6 +94,9 @@ pub enum NmkEvent {
     Pause,
     /// The user resumed the workspace.
     Resume,
+    /// The user's 「全部新会话」: agents stopped, sessions forgotten, every K removed, e.g.
+    /// {"stopped":["k1","m1"],"forgotten":["k1","m1"],"removed":["k1"],"holds":["c1/k1"]}.
+    FreshSessions,
     /// A resumed session runs on another provider than configured.
     SessionProvider,
     /// A launched node did not connect within the connect check (likely held by a dialog).
@@ -231,6 +234,7 @@ impl NmkEvent {
             Self::Reaped => "reaped",
             Self::Pause => "pause",
             Self::Resume => "resume",
+            Self::FreshSessions => "fresh_sessions",
             Self::SessionProvider => "session_provider",
             Self::TrunkAdvance => "trunk_advance",
             Self::TrunkRewritten => "trunk_rewritten",
