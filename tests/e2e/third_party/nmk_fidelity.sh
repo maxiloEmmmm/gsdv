@@ -40,9 +40,16 @@
 # 6 feed      Every row of the document change feed carries the size against the user's words
 #             (ledger `growth`): the first fact row said = the characters the user typed to
 #             Alpha, added > 0, steps 0; the drop row steps -1, the scaffold row steps 1.
+# 8 vanished  m1 dispatches c3 (Charlie) to a K of its own and asks flow's N a question on it; a
+#             plain commit on main (not `spec drop`, no gsdv command) deletes Charlie from the task.
+#             The next load (the user opens a node and goes back) cancels c3 by flow's N (reason
+#             「step 已从规格中删除」): its K is told to stop and its tree goes, the question is
+#             withdrawn (「c3 已取消」), and flow's N reads 「[NMK] c3 的 step 已从规格中删除」. c1, whose
+#             step is still there, stays open on k1 and k1 hears of no cancel.
 # Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one scene per run):
 # fact-scope (rows 1 + 7: 7 checks the task line 1 wrote), edit-note (2), amend-invalidates (3),
-# drop-step (4), scaffold-repo (5), change-feed (6: runs fact-scope, drop-step, scaffold-repo first).
+# drop-step (4), scaffold-repo (5), change-feed (6: runs fact-scope, drop-step, scaffold-repo first),
+# vanished-step (8).
 # Example: sh tests/e2e/third_party/nmk_fidelity.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -67,6 +74,7 @@ E2eCases.declare({
   'drop-step' => 'row 4: spec drop deletes the step on main in one commit and cancels its change',
   'scaffold-repo' => 'row 5: add-step --coord into a repo without a spec scaffolds root, project and a task citing the coordination task; spec graph clean',
   'change-feed' => 'row 6 (runs fact-scope, drop-step, scaffold-repo first): feed rows carry growth (said, added, steps) in the ledger',
+  'vanished-step' => 'row 8: a step deleted by a plain commit on main cancels its open change on the next load (K stopped, question withdrawn, N told); c1 untouched',
 })
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
@@ -168,6 +176,26 @@ end
 # The task document on the spec branch (main). Example: on_main.include?('测试机：lab-a').
 def on_main
   git(@workspace, 'show', "main:#{@task_doc.delete_prefix(@workspace + '/')}")
+end
+
+# Commit `text` as the task document straight onto main the way the user's own git does, with no
+# gsdv command; gsdv's spec commits move main without the workspace's working tree, so the commit
+# is built from main itself (a private index), not from that tree.
+# Example: plain_commit(text without Charlie, 'Charlie 不做了') -> "4f2a…" (main moved to it).
+def plain_commit(text, message)
+  env = { 'HOME' => @home, 'GIT_INDEX_FILE' => File.join(@root, 'plain.index') }
+  run = lambda do |*args, input: ''|
+    out, err, status = Open3.capture3(env, 'git', *args, chdir: @workspace, stdin_data: input)
+    abort "FAIL git #{args.join(' ')}: #{err}" unless status.success?
+    out.strip
+  end
+  old = run.('rev-parse', 'main')
+  run.('read-tree', old)
+  blob = run.('hash-object', '-w', '--stdin', input: text)
+  run.('update-index', '--cacheinfo', "100644,#{blob},#{@task_doc.delete_prefix(@workspace + '/')}")
+  commit = run.('commit-tree', run.('write-tree'), '-p', old, '-m', message)
+  run.('update-ref', 'refs/heads/main', commit, old)
+  commit
 end
 
 # Leave an open terminal for the tree. Example: back -> the tree shows Alpha and Bravo.
@@ -481,6 +509,38 @@ begin
             scaffold_row && scaffold_row.dig('growth', 'steps') == 1,
           ["fact row growth: #{first_row&.dig('growth').to_json} (the user typed #{expected} characters)",
            "drop row growth: #{drop_row&.dig('growth').to_json}; scaffold row growth: #{scaffold_row&.dig('growth').to_json}"])
+  end
+
+  if E2eCases.run?('vanished-step')
+    # 8 vanished: c3 (Charlie) has its own K and a question for flow's N, then a plain commit
+    # deletes Charlie; c1 (Alpha) keeps going on k1.
+    plan = registry.dig('changes', 'c3', 'amendments').to_a.size
+    k3 = cli(m1, 'dispatch', 'c3', '实现 Charlie', '--plan', plan.to_s).fetch('worker_id')
+    received(k3, "c3 plan #{plan}")
+    until_true("#{k3} has no tree") { registry.dig('worktrees', k3, 'change') == 'c3' }
+    asked = cli(m1, 'escalate', 'c3', 'Charlie 的列顺序？').fetch('decision_id')
+    k1_seen = digests(k1).size
+    doc = on_main
+    plain_commit(doc[0, doc.index('## [ ]cccccc Charlie')].rstrip + "\n", 'Charlie 不做了')
+    # gsdv stats the spec branch refs when the view changes: the user opens a node and goes back.
+    open_node('Alpha')
+    back
+    c3 = until_true('c3 not cancelled after the plain commit') { change = registry.dig('changes', 'c3'); change if change['cancelled'] }
+    note = received(flow, '[NMK] c3 的 step 已从规格中删除')
+    until_true("#{k3} tree not released") { registry.dig('worktrees', k3).nil? }
+    stop = journal.find { |row| row['ev'] == 'mail' && row['agent'] == k3 && row['head'].to_s.include?('c3 已取消：step 已从规格中删除') }
+    sleep 1
+    c1 = registry.dig('changes', 'c1')
+    judge('8 vanished: a step deleted by a plain commit cancels its change like spec drop; c1 untouched',
+          !on_main.include?('## [ ]cccccc') && c3.dig('cancelled', 'by') == flow &&
+            c3.dig('cancelled', 'reason') == 'step 已从规格中删除' && !stop.nil? &&
+            registry.dig('decisions', asked, 'withdrawal_reason') == 'c3 已取消' && !note.nil? &&
+            c1['cancelled'].nil? && registry.dig('worktrees', k1, 'change') == 'c1' &&
+            digests(k1).drop(k1_seen).none? { |digest| digest.include?('已取消') },
+          ["c3 cancelled: #{c3['cancelled'].to_json}", "#{k3} mail: #{stop.to_json[0, 200]}",
+           "#{asked}: withdrawal #{registry.dig('decisions', asked, 'withdrawal_reason').inspect}",
+           "#{flow} read: #{note.to_s.lines.grep(/c3 的 step/).first.to_s.strip}",
+           "c1 cancelled #{c1['cancelled'].inspect}, #{k1} tree on #{registry.dig('worktrees', k1, 'change').inspect}"])
   end
 
   abort "FAIL rows: #{@failed.join('; ')}" unless @failed.empty?

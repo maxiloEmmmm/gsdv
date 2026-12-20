@@ -16,6 +16,10 @@
 #    的 step 在两个仓库里分支同名（nmk/main-shared-x）；alpha 的变更有 worktree 并提交，beta 的变更排队等
 #    worktree（还没有车道）时，alpha 的 result 照常进门槛，不把 beta 的同名分支当成混入；同一仓库里分支真的
 #    合进另一个变更的提交时仍被拒。
+# T. K 的树目录（独立 gsdv，自建 alpha / beta，case tree-other-repo）：k1 的 `worktrees/k1` 还是 alpha 的 worktree
+#    （台账里没有这棵树，里面有未提交文件）时派给它 beta 的变更：alpha 的改动以 wip (gsdv) 提交在它的分支上、
+#    alpha 不再登记这个目录，目录重建成 beta 的 worktree，k1 收到派工，没有 worktree_failed。`worktrees/k2` 被
+#    一个普通目录占着时派给 k2 的变更：准备失败（TreeFailed::Error）只记一次左右，变更以「worktree: …」挂起，不热循环。
 # B. 目标分支归 gsdv（独立 gsdv，自建仓库 bws，case branch-import）：root 文档里旧的
 #    `目标分支：release/1.0` 加载时导入台账，gsdv 在 release/1.0 上以一个规格提交删掉它（文档变更流一行，
 #    作者 gsdv），c1 合入 release/1.0；工作区 N `nmk branch bws main` 后 TUI 工作区汇总的默认分支变成 main，
@@ -104,7 +108,7 @@
 #    add-project -> 立即 add-task，每条一次成功、不带 note；本地独有分支的 fetch 记 `remote: none`，不是失败。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_MR_KEEP=1 失败时保留现场）。
 # Cases（E2E_ONLY=<case>[,…] 只跑这些，E2E_ONLY=list 列出；旧的 NMK_MR_ONLY=agent|xrepo|branch|parts|init|r8|main
-# 仍可用）：agents-view (A)、xrepo-lanes (X)、branch-import (B)、branch-from（B 的现场上 `nmk branch --from`）、
+# 仍可用）：agents-view (A)、xrepo-lanes (X)、tree-other-repo (T)、branch-import (B)、branch-from（B 的现场上 `nmk branch --from`）、
 # one-n-parts、first-spec、remote-rewrite（第八、九轮）、orbit-setup（orbit 主 gsdv 跑到 O-01 为止）、
 # orbit-full（orbit 主 gsdv 全部段，后面的段依赖前面的变更，不能拆开）。
 # 示例：sh tests/e2e/third_party/nmk_multirepo.sh target/debug/gsdv [orbit 目录]
@@ -128,6 +132,7 @@ require 'digest'
 E2eCases.declare({
   'agents-view' => 'A: Agents view without NMK: no M until needed, ok gate, old git -> NMK cannot start, view switch keeps the K',
   'xrepo-lanes' => 'X: same intent, same branch name in two repos is no mix-in for result; a real merge in one repo is refused',
+  'tree-other-repo' => "T: a K's tree folder that is another repository's worktree is rebuilt in the change's repository (wip kept there); a failing tree holds the change once, no retry loop",
   'branch-import' => "B: old 目标分支 line imported into the ledger and removed by gsdv; lands on release/1.0; nmk branch bws main moves landing to main",
   'branch-from' => 'nmk branch REPO BRANCH --from BASE creates a missing branch at BASE without touching the checkout; refused without --from',
   'one-n-parts' => 'one N per intent: Schedule all unfinished steps -> the intent N submits cross-repo parts; O-59 plan snapshots, contract note / amend',
@@ -724,6 +729,116 @@ begin
                    *result_args(identity(xk['as0002']), xchanges['as0002'], 'test -f as0002.txt'))
     fail("refusal: #{err}") unless err.include?('contains commit')
     puts "PASS same repository: #{xchanges['as0002']}'s branch carrying #{xchanges['as0001']}'s commit is still refused"
+    E2eCleanup.stop_tmux(@socket)
+    @nmk_dir = nil
+  end
+
+  # T. K 的树目录（独立 gsdv，自建 alpha / beta，case tree-other-repo）：`worktrees/<k>` 按 K 命名、不分仓库。
+  #    k1 的目录还是 alpha 的 worktree（早先在 alpha 的派工留下、台账已没有它）时派给它 beta 的 bs0001：gsdv 把 alpha
+  #    里的改动以 wip (gsdv) 提交在那棵树的分支上，从 alpha 删掉这个 worktree，在 beta 重建（以前 `switch` 在 alpha
+  #    的树里找 beta 的分支，worktree_failed 一直循环）。k2 的目录被一个普通目录占着时派给它 alpha 的 as0001：
+  #    `worktree add` 失败（TreeFailed::Error），变更以「worktree: …」挂起，几秒内 worktree_failed 不增长。
+  if E2eCases.run?('tree-other-repo')
+    troot = File.join(@tmp, 't')
+    tws = File.join(troot, 'tws')
+    @log = File.join(troot, 'providers')
+    @store = File.join(troot, 'store', 'store.json')
+    @home = File.join(troot, 'home')
+    @binary = File.join(troot, 'gsdv')
+    tbin = File.join(troot, 'bin')
+    FileUtils.mkdir_p([tws, @log, File.dirname(@store), @home, tbin], mode: 0o700)
+    abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+    system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+    %w[codex claude].each { |name| File.symlink(fixture, File.join(tbin, name)) }
+    File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = MR Fixture\n\temail = mr@example.test\n")
+    tstep = ->(id) { "## [ ]#{id} Step #{id}\nWork of #{id}.\n\n### 需要验证如下\n#### Check #{id} case {#c#{id[-3..]}}\n\n" }
+    trepo = lambda do |name, root_id, steps|
+      dir = File.join(tws, name)
+      folder = File.join(dir, 'gsdv-spec', 'ps', 'px01.core')
+      FileUtils.mkdir_p(folder)
+      File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{name}\n")
+      File.write(File.join(folder, 'root.md'), "# core\n\nProject.\n")
+      File.write(File.join(folder, 'tx01.task-share.md'), "# share\n\n意图：tree-x\n\n#{steps.map(&tstep).join}")
+      git(dir, 'init', '-q', '-b', 'main')
+      git(dir, 'add', '-A')
+      git(dir, 'commit', '-q', '-m', 'fixture')
+      dir
+    end
+    alpha = trepo.('alpha', 'a1r1', %w[as0001])
+    beta = trepo.('beta', 'b1r1', %w[bs0001])
+    LeaseGate.local(tws)
+    File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                        nmk_defaults: {agent: 'codex'},
+                        workspaces: [{path: tws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}, intents: {'tree-x' => 'm1'},
+                                                                           branches: {repos: {'alpha' => 'main', 'beta' => 'main'}}}}]}.to_json)
+    tenv = ['env', '-i', "HOME=#{@home}", "PATH=#{tbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{troot}",
+            "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+            'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'NMK_FIXTURE_PLAIN_TURNS=1', 'GSDV_NMK_TICK_MS=200',
+            'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
+    tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', tws, '-s', 'nmk',
+         "exec #{Shellwords.join([*tenv, @binary, 'tui', '--fps', '30', '--agent=claude'])}")
+    tplain_file = File.join(@log, 'plain.json')
+    tplain = until_true('plain agent did not start') { JSON.parse(File.read(tplain_file)) if File.size?(tplain_file) }
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', 'ok')
+    tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+    @nmk_dir = until_true('journal folder missing') do
+      Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
+    end
+    until_true('ok not confirmed') { journal.find { |row| row['ev'] == 'spec_ok' && row['confirmed'] } }
+    tchanges = {'as0001' => 'alpha#as0001', 'bs0001' => 'beta#bs0001'}
+               .transform_values { |target| spec_ok(tplain, 'submit', target, "Implement #{target}").fetch('change_id') }
+    tm1 = identity('m1')
+    failed_rows = ->(k) { journal.count { |row| row['ev'] == 'worktree_failed' && row['agent'] == k } }
+
+    # k1's folder left as alpha's worktree on its own branch, with work not committed yet.
+    k1_dir = File.join(@nmk_dir, 'worktrees', 'k1')
+    FileUtils.mkdir_p(File.dirname(k1_dir))
+    git(alpha, 'worktree', 'add', '-q', '-b', 'old-k1', k1_dir, 'main')
+    File.write(File.join(k1_dir, 'left.txt'), "earlier alpha work\n")
+    cb = tchanges['bs0001']
+    k1 = cli(tm1, 'dispatch', cb, 'Implement bs0001', '--plan', '0').fetch('worker_id')
+    fail("#{cb} went to #{k1}, not k1") unless k1 == 'k1'
+    tree1 = until_true("#{k1} tree not rebuilt in beta", 60) do
+      tree = registry.dig('worktrees', k1)
+      tree if tree && tree['change'] == cb && tree['repo'] == 'beta'
+    end
+    assigned = received(k1, "assignment #{cb} plan 0", 60)
+    sleep 2
+    common = git(tree1['path'], 'rev-parse', '--path-format=absolute', '--git-common-dir').strip
+    wip = git(alpha, 'log', '-1', '--format=%s', 'old-k1').strip
+    wip_files = git(alpha, 'show', '--name-only', '--format=', 'old-k1').split
+    alpha_trees = git(alpha, 'worktree', 'list', '--porcelain')
+    facts = {beta_tree: File.realpath(common) == File.realpath(File.join(beta, '.git')),
+             wip_in_alpha: wip == 'wip (gsdv)' && wip_files.include?('left.txt'),
+             alpha_unregistered: !alpha_trees.include?('/worktrees/k1'), assigned: !assigned.nil?,
+             worktree_failed: failed_rows.(k1)}
+    puts "OBSERVED tree-other-repo a: #{facts.to_json}"
+    puts "  #{k1} tree: #{tree1.to_json}; common dir #{common}"
+    puts "  alpha old-k1: #{wip} #{wip_files}"
+    fail("a's tree differs: #{facts.to_json}") unless facts == {beta_tree: true, wip_in_alpha: true, alpha_unregistered: true,
+                                                              assigned: true, worktree_failed: 0}
+    puts "PASS #{k1}'s folder from alpha rebuilt as beta's worktree; alpha keeps its work as wip"
+
+    # k2's folder held by a plain directory: the tree fails, the change is held, no retry loop.
+    k2_dir = File.join(@nmk_dir, 'worktrees', 'k2')
+    FileUtils.mkdir_p(k2_dir)
+    File.write(File.join(k2_dir, 'stray.txt'), "not a worktree\n")
+    ca = tchanges['as0001']
+    k2 = cli(tm1, 'dispatch', ca, 'Implement as0001', '--plan', '0').fetch('worker_id')
+    fail("#{ca} went to #{k2}, not k2") unless k2 == 'k2'
+    hold = until_true("#{ca} not held for its tree", 60) do
+      registry.dig('changes', ca, 'blocks').to_a.find { |block| block['reason'].to_s.start_with?('worktree: ') }
+    end
+    first = failed_rows.(k2)
+    sleep 5
+    later = failed_rows.(k2)
+    facts = {held: true, failed_first: first.between?(1, 2), failed_after_5s: later == first,
+             no_tree: registry.dig('worktrees', k2).nil?}
+    puts "OBSERVED tree-other-repo b: #{facts.to_json}"
+    puts "  hold: #{hold.to_json[0, 300]}"
+    puts "  worktree_failed rows for #{k2}: #{first} at the hold, #{later} five seconds later"
+    fail("b's hold differs: #{facts.to_json}") unless facts.values.all?
+    puts "PASS a failing tree holds #{ca} (worktree: …) and is not retried in a loop"
     E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
   end
