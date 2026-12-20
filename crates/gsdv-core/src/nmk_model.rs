@@ -1353,6 +1353,11 @@ pub struct NmkState {
     /// Last dispatch sequence handed out, ordering each K's queue.
     #[serde(skip_serializing_if = "is_zero")]
     pub dispatch_counter: u64,
+    /// Highest K serial handed out, e.g. 3 after k3: a K removed from the ledger (「全部新会话」)
+    /// never gives its ID to a new K. Written only by [`NmkState::create_worker`]; 0 in older
+    /// ledgers, whose next K follows the existing ones.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub worker_serial: u64,
     /// The last command each agent ran and its outcome, e.g. n-i-x -> `branch …` refused at
     /// 21:28; M's recovery summary lists those of its intent lines. Written only by the
     /// runtime's `nmk_answered`, which journals every agent command.
@@ -1420,6 +1425,7 @@ impl Default for NmkState {
             lanes: Vec::new(),
             land_queue: Default::default(),
             dispatch_counter: 0,
+            worker_serial: 0,
             last_commands: Default::default(),
             branches: Default::default(),
             agent_configs: Default::default(),
@@ -1908,12 +1914,22 @@ impl NmkState {
             }
         }
     }
-    /// Create an independent K owned by `manager`, labelled by its ID, e.g. m1 -> k3 "K3".
+    /// Create an independent K owned by `manager`, labelled by its ID, e.g. m1 -> k3 "K3"; after
+    /// k1..k3 were removed the next is k4.
     pub fn create_worker(&mut self, manager: &str) -> Result<String, String> {
         if !self.managers.contains_key(manager) {
             return Err("Only a manager can create a worker".into());
         }
-        let id = next_id(&self.workers, NmkRole::K.prefix());
+        // Never an ID a removed K had: its branch records and tree folder stay its own.
+        let mut serial = self.workers.len().max(self.worker_serial as usize) + 1;
+        let id = loop {
+            let id = format!("{}{serial}", NmkRole::K.prefix());
+            if !self.workers.contains_key(&id) {
+                break id;
+            }
+            serial += 1;
+        };
+        self.worker_serial = serial as u64;
         self.workers.insert(
             id.clone(),
             NmkWorker {

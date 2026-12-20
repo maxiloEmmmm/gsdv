@@ -605,26 +605,7 @@ fn heading_level(level: HeadingLevel) -> u8 {
     }
 }
 
-/// 按显示宽度折行，宽字符不切半。
-pub fn wrap_display_text(text: &str, width: u16) -> Vec<String> {
-    let limit = usize::from(width.max(1));
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    let mut used = 0_usize;
-    for ch in text.chars() {
-        let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used > 0 && used + char_width > limit {
-            lines.push(std::mem::take(&mut current));
-            used = 0;
-        }
-        current.push(ch);
-        used += char_width;
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    lines
-}
+pub use crate::text::wrap_display_text;
 
 /// 行内粗体片段的起始标记：控制字符（显示宽度 0），只出现在 [`MarkdownLine::text`] / [`LinePart::text`]
 /// 里，[`draw_with`] 绘制时在标记处切段、片段内加粗，不会输出到终端。

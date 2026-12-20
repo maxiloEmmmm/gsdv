@@ -9,7 +9,7 @@ use crate::nmk_block::BlockedAction;
 use crate::nmk_branch::Switch;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_mailbox::MailEntry;
-use crate::nmk_model::{LaneKey, NmkWorktree};
+use crate::nmk_model::{LaneKey, NmkRole, NmkWorktree};
 use crate::nmk_priority::Priority;
 use crate::nmk_worktree::TreeProblem;
 use crate::{nmk_branch, nmk_journal, nmk_procs, nmk_scheduler, nmk_target, nmk_worktree};
@@ -531,6 +531,14 @@ impl WorkspaceRuntime {
                 self.pause_nmk_for_delivery_failure(path, worker, &error);
                 self.push_toast(format!("{worker} worktree: {error}"), ToastLevel::Error);
             }
+        }
+        // A K removed while its tree was prepared (「全部新会话」): the tree goes again at once.
+        if NmkRole::of(worker) == Some(NmkRole::K)
+            && !self.slots[index].data.nmk.workers.contains_key(worker)
+        {
+            self.nmk_remove_worktree(index, worker);
+            self.nmk_drain_worktree_queue(index);
+            return;
         }
         let has_mail = self
             .nmk_view(path)

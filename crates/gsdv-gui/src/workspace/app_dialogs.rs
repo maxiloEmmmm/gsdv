@@ -143,6 +143,22 @@ impl GsdvGuiApp {
                         next_dialog=None;
                     }
                 }
+                AppDialog::NmkFreshSessions { path } => {
+                    confirm_header(ui, theme::danger(), i18n::text(language, "New sessions for all agents"), &[&display_path(&path)]);
+                    ui.add_space(12.0);
+                    typography(ui, TextKind::Warning, i18n::text(
+                        language,
+                        "New sessions for all agents: stop every N, M and K, remove every K and its worktree (branches and commits are kept); every session starts over. Continue?",
+                    ));
+                    ui.add_space(14.0);
+                    if let Some(choice) = dialog_buttons(ui, vec![
+                        DialogButton::primary(i18n::text(language, "Confirm"), Some(DialogCommand::NmkFreshSessions(path))),
+                        DialogButton::secondary(i18n::text(language, "Cancel"), None),
+                    ]) {
+                        command = choice;
+                        next_dialog = None;
+                    }
+                }
                 AppDialog::WorkflowQuickModal => {
                     self.workflow_column_modal_surface(ui);
                 }
@@ -1212,6 +1228,14 @@ impl GsdvGuiApp {
                     RuntimeEvent::AgentAction(path, id, action),
                 )))
             }
+            DialogCommand::NmkFreshSessions(path) => {
+                self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                    RuntimeEvent::Canvas(
+                        path,
+                        crate::workspace::nmk_canvas::NmkCanvasAction::FreshSessions,
+                    ),
+                )));
+            }
             DialogCommand::NmkWorkspaceModels(path, models, defaults) => {
                 self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                     RuntimeEvent::WorkspaceModels(path, models, defaults),
@@ -1325,6 +1349,7 @@ fn app_dialog_title(dialog: &AppDialog, language: AppLanguage) -> &str {
     let title = match dialog {
         AppDialog::NmkAgentSetting { field, .. } => field.title(),
         AppDialog::NmkWorkspaceModels { .. } => "NMK Settings",
+        AppDialog::NmkFreshSessions { .. } => "New sessions for all agents",
         AppDialog::RecentMarkdownOutline { .. } => "Recent Markdown",
         AppDialog::RecentAgentHelixTargets => "Recent Helix Targets",
         AppDialog::UnsavedSwitch { .. } => "Unsaved Changes",

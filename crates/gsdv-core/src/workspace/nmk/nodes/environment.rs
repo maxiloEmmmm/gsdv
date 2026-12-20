@@ -143,36 +143,6 @@ impl WorkspaceRuntime {
         self.nmk_notify(index, id, None, entry);
     }
 
-    /// The user's 「全部新会话」: stop every NMK agent, forget all saved sessions, then start the
-    /// agents with open work again (M, its Ks), each in a new session with its recovery summary.
-    /// Example: m1, n-i-x and 10 Ks running -> all stopped; m1 and the Ks start fresh.
-    pub(in crate::workspace::nmk) fn nmk_fresh_sessions(&mut self, index: usize) {
-        let running: Vec<String> = self.slots[index]
-            .nmk
-            .as_ref()
-            .map(|view| view.live.keys().cloned().collect())
-            .unwrap_or_default();
-        for id in &running {
-            self.stop_nmk_node(index, id);
-        }
-        let forgotten = self.slots[index].data.nmk.forget_sessions();
-        self.mark_workspace_store_dirty();
-        self.mark_nmk_topology_dirty(index);
-        crate::nmk_journal::record(
-            &self.slots[index].data.path,
-            crate::nmk_journal::NmkEvent::Stop,
-            serde_json::json!({"reason": "fresh sessions", "stopped": running, "forgotten": forgotten}),
-        );
-        // Like a full stop for new settings: the agents with open work start again, each in a
-        // new session (none is saved any more), with their recovery summary.
-        let view = self.slots[index].nmk.get_or_insert_default();
-        view.live.clear();
-        view.statuses.clear();
-        view.resumed = false;
-        self.resume_nmk_workspace(index);
-        self.mark_render_dirty();
-    }
-
     /// The user's own pause from a node menu, e.g. disk at 13 GB -> stop everything now.
     pub(in crate::workspace::nmk) fn pause_nmk_by_user(
         &mut self,

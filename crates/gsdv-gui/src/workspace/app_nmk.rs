@@ -207,9 +207,7 @@ impl GsdvGuiApp {
             self.workflow_step_editor_surface_inner(ui, true);
         }
         if let Some(action) = pause_action {
-            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::Canvas(path.clone(), action),
-            )));
+            self.apply_nmk_pause_menu(&path, action);
         }
         if let Some((id, action)) = node_action {
             self.nmk_terminal_action(ui.ctx(), &path, &id, action);
