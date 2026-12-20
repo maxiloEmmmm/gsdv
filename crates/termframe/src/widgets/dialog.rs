@@ -254,15 +254,27 @@ impl<A> Confirm<A> {
         }
     }
 
-    /// 屏幕居中的位置。
+    /// 屏幕居中的位置：提示折成几行就高几行，例如一行 -> 高 5，三行 -> 高 7。
     pub fn rect(&self, (width, height): (u16, u16)) -> Rect {
         let dialog_width = (display_width(&self.message) + 6).clamp(32, 70) as u16;
+        let rows = self.message_lines(dialog_width).len().max(1) as u16;
         Rect::new(
             width.saturating_sub(dialog_width) / 2,
-            height.saturating_sub(5) / 2,
+            height.saturating_sub(4 + rows) / 2,
             dialog_width,
-            5,
+            4 + rows,
         )
+    }
+
+    /// 提示按框内宽度折行（框宽 `dialog_width`，左右各留 2 格）。
+    /// 示例：70 宽框里 110 格的中文提示 -> 两行。
+    fn message_lines(&self, dialog_width: u16) -> Vec<String> {
+        crate::text::wrap_display_text(&self.message, dialog_width.saturating_sub(4))
+    }
+
+    /// 按钮所在行：提示最后一行的下一行，例如一行提示 -> rect.y + 3。
+    fn button_row(&self, rect: Rect) -> u16 {
+        rect.y + rect.height - 2
     }
 
     /// 键盘：Enter/y 确认，Esc/n 取消。
@@ -277,7 +289,7 @@ impl<A> Confirm<A> {
     /// 左键点击 `[Confirm]` / `[Cancel]`。
     pub fn handle_click(&self, column: u16, row: u16, screen: (u16, u16)) -> DialogEvent {
         let rect = self.rect(screen);
-        if row != rect.y + 3 {
+        if row != self.button_row(rect) {
             return DialogEvent::None;
         }
         if column >= rect.x + 2 && column < rect.x + 13 {
@@ -306,15 +318,12 @@ impl<A> Confirm<A> {
     ) {
         let rect = self.rect(screen);
         draw_box(lines, rect, title, style);
-        styled_text(
-            lines,
-            rect.y + 2,
-            rect.x + 2,
-            clip_text_to(&self.message, usize::from(rect.width - 4)),
-            style,
-        );
-        styled_text(lines, rect.y + 3, rect.x + 2, confirm, style);
-        styled_text(lines, rect.y + 3, rect.x + 15, cancel, style);
+        for (at, text) in self.message_lines(rect.width).iter().enumerate() {
+            styled_text(lines, rect.y + 2 + at as u16, rect.x + 2, text, style);
+        }
+        let buttons = self.button_row(rect);
+        styled_text(lines, buttons, rect.x + 2, confirm, style);
+        styled_text(lines, buttons, rect.x + 15, cancel, style);
     }
 }
 

@@ -14,6 +14,29 @@ pub fn display_width(text: &str) -> usize {
         .sum()
 }
 
+/// 按显示宽度折行，宽字符不切半。
+///
+/// 适用场景：弹窗提示、状态行。示例：`wrap_display_text("中文ab", 4) == ["中文", "ab"]`。
+pub fn wrap_display_text(text: &str, width: u16) -> Vec<String> {
+    let limit = usize::from(width.max(1));
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut used = 0_usize;
+    for ch in text.chars() {
+        let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used > 0 && used + char_width > limit {
+            lines.push(std::mem::take(&mut current));
+            used = 0;
+        }
+        current.push(ch);
+        used += char_width;
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
 /// 按显示宽度裁剪，宽字符不会被切半。
 ///
 /// 适用场景：固定宽度标签。示例：`clip_text("中文", 3) == "中"`。
