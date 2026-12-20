@@ -240,12 +240,13 @@ impl NmkTui {
             .workspace
             .nmk_requirements(app.ctl.active_workspace());
         // An N whose questions are all answered stays open with its terminal, so its reply is
-        // visible and typing goes on (O-41); only its row leaves the reply list. The pane closes when the N itself leaves the workflow.
-        if self
-            .reply
-            .as_deref()
-            .is_some_and(|id| !requirements.iter().any(|node| node.id == id))
-        {
+        // visible and typing goes on (O-41); only its row leaves the reply list. The pane closes
+        // when the N itself leaves the workflow, or the M or K that asked leaves the ledger.
+        if self.reply.as_deref().is_some_and(|id| {
+            !requirements.iter().any(|node| node.id == id)
+                && !ws.nmk.managers.contains_key(id)
+                && !ws.nmk.workers.contains_key(id)
+        }) {
             // The user may still be typing to this N: hold the keys and say why.
             if self.focus == Focus::ReplyTerminal {
                 self.notice = Some(FocusNotice::ReplyClosed);

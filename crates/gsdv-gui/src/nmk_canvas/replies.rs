@@ -122,8 +122,7 @@ pub(super) fn reply_area(
                         &line,
                         &blocks,
                     );
-                    let row =
-                        ui.selectable_label(view.selected == Some(&reply.requirement.id), text);
+                    let row = ui.selectable_label(view.selected == Some(reply.answerer), text);
                     // The hover lists every question with its ID, choices, age and what waits
                     // on it, under the full path when the title is abbreviated or cut.
                     let mut tip = reply.tip(view.language, now).join("\n");
@@ -131,7 +130,7 @@ pub(super) fn reply_area(
                         tip = format!("{}\n{tip}", short.full);
                     }
                     if row.on_hover_text(tip).clicked() {
-                        *open = Some(ReplyItem::Questions(reply.requirement.id.clone()));
+                        *open = Some(ReplyItem::Questions(reply.answerer.to_owned()));
                     }
                 }
                 // Questions first; a stall takes the place of 「没有要你回答的问题」.

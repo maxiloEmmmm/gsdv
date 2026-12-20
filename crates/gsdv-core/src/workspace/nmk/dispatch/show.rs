@@ -240,7 +240,7 @@ impl WorkspaceRuntime {
         state
             .decisions
             .iter()
-            .filter(|(_, d)| d.source_n == n && state.decision_pending(d))
+            .filter(|(_, d)| d.answerer == n && state.decision_pending(d))
             .map(|(id, d)| {
                 let mut entry = json!({"kind":d.kind,"change_id":d.change_id,"question":d.question,"from":d.asked_by()});
                 if !crate::nmk_block::left(&d.waits_for, state).is_empty() {
@@ -345,11 +345,11 @@ impl WorkspaceRuntime {
         state
             .decisions
             .iter()
-            .filter(|(_, d)| d.source_n == n && state.decision_pending(d))
+            .filter(|(_, d)| d.answerer == n && state.decision_pending(d))
             .map(|(id, d)| {
                 (
                     id.clone(),
-                    json!({"kind":d.kind,"from":d.asked_by(),"to":d.source_n,
+                    json!({"kind":d.kind,"from":d.asked_by(),"to":d.answerer,
                         "change_id":d.change_id,"question":d.question}),
                 )
             })

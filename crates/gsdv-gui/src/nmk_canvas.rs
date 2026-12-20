@@ -198,15 +198,16 @@ fn right_elide(ui: &Ui, text: &str, font: &egui::FontId, room: f32) -> String {
 /// Horizontal padding of a Small Ant button on each side, in px.
 const TAB_PADDING: f32 = 8.0;
 
-/// A manager tab's caption: its name, with the pause's confirmation request when it is that M's.
-/// Example: m2 "M2 · dark-mode" with the pause -> "M2 · dark-mode · Needs confirmation".
+/// A manager tab's caption: its name, with the pause's confirmation request when it is that M's
+/// and the question mark when it asked the user. Example: m2 "M2 · dark-mode" with the pause ->
+/// "M2 · dark-mode · Needs confirmation"; m1 with a question -> "M1 · 问题".
 fn manager_tab_name(view: &DesktopView<'_>, node: &Node) -> String {
     let confirmation = view
         .state
         .environment_pause
         .as_ref()
         .is_some_and(|pause| pause.manager == node.id);
-    if confirmation {
+    let name = if confirmation {
         format!(
             "{} · {}",
             node.label,
@@ -214,6 +215,17 @@ fn manager_tab_name(view: &DesktopView<'_>, node: &Node) -> String {
         )
     } else {
         node.label.clone()
+    };
+    asking_title(view.language, node, name)
+}
+
+/// An M's or K's caption with 「· 问题」 while it has a question for the user (its badge, like an
+/// N row's). Example: (Chinese, k1 with d3, "K1 ui") -> "K1 ui · 问题"; without one -> "K1 ui".
+fn asking_title(language: AppLanguage, node: &Node, name: String) -> String {
+    if node.questions > 0 {
+        format!("{name} · {}", gsdv_core::i18n::text(language, "Question"))
+    } else {
+        name
     }
 }
 
@@ -302,6 +314,7 @@ fn manager_group<'s>(
                             let target = worker_card(
                                 ui,
                                 node,
+                                &asking_title(view.language, node, node.label.clone()),
                                 vec2(width, HEIGHT),
                                 view.selected == Some(&node.id),
                                 activity(&node.id),
@@ -688,10 +701,11 @@ fn manager_bar<'s>(
 /// undelivered mark takes the second line in the warning color. Example: idle K2 shows its title
 /// once; k4 after a 429 -> "K4" over "provider 繁忙，30 秒后重试（第 1 次）：…"; k2 after a quiet
 /// turn -> "空闲 · 未交付"; k3 queued for a worktree -> "等 worktree：前面 0 个"; k5 after
-/// `depend d24` -> "等 d24".
+/// `depend d24` -> "等 d24"; `title` is its caption with the question mark, e.g. "K1 · 问题".
 fn worker_card(
     ui: &mut Ui,
     node: &Node,
+    title: &str,
     size: Vec2,
     selected: bool,
     activity: NodeActivity<'_>,
@@ -730,7 +744,7 @@ fn worker_card(
     painter.text(
         rect.min + vec2(8.0, title_y),
         Align2::LEFT_CENTER,
-        &node.label,
+        title,
         metrics.font(ant::Size::Middle),
         theme.text,
     );

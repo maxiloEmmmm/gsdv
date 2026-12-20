@@ -160,7 +160,8 @@ fn draw_tabs(
             break;
         }
         let (marker, color, _) = activity(&node.id);
-        let attention = pause.is_some_and(|pause| pause.manager == node.id);
+        // The pause asks this M to confirm, or it asked the user: the same mark.
+        let attention = pause.is_some_and(|pause| pause.manager == node.id) || node.questions > 0;
         let room = usize::from(available).saturating_sub(TAB_CHROME).min(cap);
         let (name, cut) = fit_name(&node.label, room);
         let bg = if node.id == active { ACTIVE } else { SURFACE };
@@ -267,7 +268,11 @@ fn draw_workers(
         let bg = if focused { ACTIVE } else { SURFACE };
         termframe::frame::fill(frame, card, termframe::Style::new().bg(bg));
         print(frame, card, marker, color, bg, false);
-        print(frame, after(card, 2), &node.label, TEXT, bg, focused);
+        let title = print(frame, after(card, 2), &node.label, TEXT, bg, focused);
+        // A K that asked the user carries the tree's question badge.
+        if node.questions > 0 {
+            print(frame, after(after(card, 2), title), " !", GOLD, bg, false);
+        }
         if card.height > 1 {
             print(
                 frame,

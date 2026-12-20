@@ -488,7 +488,7 @@ fn wait_outcomes(id: &str, decision: &NmkDecision, state: &NmkState) -> Option<S
             WaitTarget::Decision(other) => match state.decisions.get(other) {
                 Some(settled) => match (&settled.answer, &settled.withdrawal_reason) {
                     (Some(answer), _) => {
-                        format!("- {other} 已答复（{}）：{answer}", settled.source_n)
+                        format!("- {other} 已答复（{}）：{answer}", settled.answerer)
                     }
                     (None, Some(reason)) => format!("- {other} 已撤回：{reason}"),
                     (None, None) => format!("- {other} 已结束"),

@@ -291,7 +291,7 @@ fn graph(
     let coord_index = Index::new(state, requirements, &facts.graph);
     let mut nodes: Vec<Node> = Vec::new();
     let mut workspace_row = None;
-    // Question badges count each N's questions for the user.
+    // Question badges count each asker's questions for the user (an N, M or K).
     let mut questions = BTreeMap::<&str, usize>::new();
     for (source, _, _) in crate::nmk_replies::questions(state) {
         *questions.entry(source).or_default() += 1;
@@ -425,12 +425,10 @@ fn graph(
         }
     }
     for (id, label) in &state.managers {
-        nodes.push(agent_node(
-            id,
-            manager_caption(id, label),
-            String::new(),
-            String::new(),
-        ));
+        let mut node = agent_node(id, manager_caption(id, label), String::new(), String::new());
+        // An M or K may ask the user too; its row carries the badge like an N's.
+        node.questions = questions.get(id.as_str()).copied().unwrap_or_default();
+        nodes.push(node);
     }
     let managers = demands.end..nodes.len();
     let mut by_manager = BTreeMap::<&str, Vec<(&str, &str)>>::new();
@@ -456,12 +454,14 @@ fn graph(
                 .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
                 .filter(|line| *line != label.trim())
                 .unwrap_or_default();
-            nodes.push(agent_node(
+            let mut node = agent_node(
                 id,
                 agent_caption(id, label),
                 description.chars().take(160).collect(),
                 manager.to_owned(),
-            ));
+            );
+            node.questions = questions.get(id).copied().unwrap_or_default();
+            nodes.push(node);
         }
         workers.insert(manager.to_owned(), first..nodes.len());
     }
@@ -533,6 +533,19 @@ fn agent_node(id: &str, label: String, description: String, manager: String) -> 
 /// An intent N's tab: the role, then the intent it owns. Example: "dark-mode" -> "N · dark-mode".
 pub fn intent_caption(intent: &str) -> String {
     format!("N · {intent}")
+}
+
+/// An M's or K's caption as the tree shows it, for an agent named outside the tree (a reply
+/// row of its question for the user). Example: m2 owning dark-mode -> "M2 · dark-mode"; k3
+/// labelled "ui" -> "K3 ui"; an unknown "k9" -> "K9".
+pub fn agent_title(state: &NmkState, id: &str) -> String {
+    if let Some(label) = state.managers.get(id) {
+        manager_caption(id, label)
+    } else if let Some(worker) = state.workers.get(id) {
+        agent_caption(id, &worker.label)
+    } else {
+        id.to_uppercase()
+    }
 }
 
 /// An M's tab: its ID, then the intent line it owns. Example: ("m2", "dark-mode") ->

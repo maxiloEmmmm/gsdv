@@ -159,10 +159,10 @@ pub(in crate::workspace::nmk) fn decision_wait_targets(
         .decisions
         .get(decision_id)
         .ok_or_else(|| format!("--decision {decision_id}: unknown decision. {DECISION_HOW}"))?;
-    if decision.source_n != actor {
+    if decision.answerer != actor {
         return Err(format!(
             "--decision {decision_id}: it is addressed to {}, not to you; only that N may make it wait. {DECISION_HOW}",
-            decision.source_n
+            decision.answerer
         ));
     }
     if !state.decision_pending(decision) {

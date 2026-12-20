@@ -29,7 +29,8 @@ const SHORT_HEAD: usize = 12;
 /// What one reply-list row stands for: the N it brings to the center and what the panel shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplyItem {
-    /// An N's questions for the user, e.g. Questions("n-…-ab12").
+    /// The questions for the user of the agent that asked them (an N, M or K), e.g.
+    /// Questions("n-…-ab12"), Questions("k1").
     Questions(String),
     /// A document change row and the N that wrote it, e.g. Doc { id: 17, n: "n-…-cd34" }.
     Doc {
@@ -41,8 +42,9 @@ pub enum ReplyItem {
 }
 
 impl ReplyItem {
-    /// The agent the row brings to the center: the N that asks, or the N that committed the
-    /// change (not the document's own N). Example: Doc { id: 17, n: "n-a" } -> "n-a".
+    /// The agent the row brings to the center: the agent that asks (an N, M or K), or the N
+    /// that committed the change (not the document's own N). Example: Doc { id: 17, n: "n-a" }
+    /// -> "n-a"; Questions("k1") -> "k1".
     pub fn n(&self) -> &str {
         match self {
             Self::Questions(n) | Self::Doc { n, .. } => n,
@@ -191,8 +193,9 @@ impl WorkspaceController {
         }
     }
 
-    /// The title and Markdown of N `n`'s questions; None when the workspace is not open.
-    /// Example: (/w, n-i-storage with d7) -> ("问题 · N · storage", "## 任务存哪？…").
+    /// The title and Markdown of agent `n`'s questions; None when the workspace is not open.
+    /// Example: (/w, n-i-storage with d7) -> ("问题 · N · storage", "## 任务存哪？…"); (/w, k1)
+    /// -> ("问题 · K1", …).
     fn questions_view(&self, workspace: &Path, n: &str) -> Option<(String, String)> {
         use crate::data::WorkflowAgentTargetKind as Kind;
         let index = self.workspace.slot_index_by_path(workspace)?;
@@ -202,7 +205,8 @@ impl WorkspaceController {
             .nmk_view(workspace)
             .and_then(|view| view.requirements.iter().find(|node| node.id == n))
             .map_or_else(
-                || n.to_owned(),
+                // An M or K that asked: its tree caption, e.g. 「K1 ui」.
+                || crate::nmk_canvas::agent_title(state, n),
                 |node| match node.kind {
                     Kind::Intent => crate::nmk_canvas::intent_caption(&node.label),
                     Kind::Workspace => {

@@ -1150,7 +1150,7 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     let restored = load_initial_gui_data(AgentKind::Codex);
     let state = &restored.workspaces[0].nmk;
     assert_eq!(state.mode, crate::nmk_model::WorkspaceMode::Nmk);
-    assert_eq!(state.decisions[&decision].source_n, "n-i-review");
+    assert_eq!(state.decisions[&decision].answerer, "n-i-review");
     assert_eq!(state.decisions[&decision].manager, manager);
     assert_eq!(
         state.decisions[&decision].answer.as_deref(),

@@ -228,7 +228,8 @@ pub enum Command {
         /// The user's feedback, forwarded verbatim to the worker.
         feedback: String,
     },
-    /// N answers a decision (d*), M answers a worker question (q*).
+    /// A decision (d*) settled by its answerer (the N asked, or whoever asked the user), or M
+    /// answering a worker question (q*).
     Answer {
         /// Decision or question ID.
         id: String,
@@ -279,7 +280,7 @@ pub enum Command {
         /// Why, as the user said it.
         reason: String,
     },
-    /// M: retire a decision that no longer needs an answer.
+    /// M, or whoever asked the user: retire a decision that no longer needs an answer.
     Withdraw {
         /// Decision ID.
         decision_id: String,
@@ -383,9 +384,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan: Option<u64>,
     },
-    /// N: ask the user one question the documents and the intent cannot decide (a product
+    /// Any role: ask the user one question the documents and the intent cannot decide (a product
     /// behavior or an architecture-level choice); it is the only thing in the user's list.
-    /// Answered with `answer` after the user replied.
+    /// The asker answers it with `answer` after the user replied in its conversation.
     AskUser {
         /// The phenomenon in one plain line, e.g. "导出要不要同时给 Excel？".
         question: String,
@@ -418,15 +419,16 @@ Any role:
                                                session starts with); run it when a digest says so
   gsdv nmk overview [--panel ID] [--markdown]  Live Panel of the whole workspace's NMK state
                                                (graph, lanes, K activity, blocks, open changes)
-N (the workspace N or an intent's N; it writes any document; every command takes effect at once):
   gsdv nmk ask-user QUESTION [--option A]... [--recommend A] [--detail-file F]
-                                               one question the documents and the intent cannot decide (a
-                                               product behavior or an architecture-level choice): one plain
-                                               line, its choices and your pick; F is Markdown (the design or
-                                               pseudocode) the user reads when clicking it. It is the only
-                                               thing the user's list shows; answer it with `answer` after
-                                               the user replied
+                                               one question for the user the documents and the intent
+                                               cannot decide (a product behavior or an architecture-level
+                                               choice): one plain line, its choices and your pick; F is
+                                               Markdown (the design or pseudocode) the user reads when
+                                               clicking it. It is the only thing the user's list shows;
+                                               opening it opens your conversation, where the user replies
+  gsdv nmk answer DECISION TEXT                close your question to the user once the user replied
   gsdv nmk withdraw DECISION REASON            withdraw your question to the user
+N (the workspace N or an intent's N; it writes any document; every command takes effect at once):
   gsdv nmk submit development STEP TEXT         develop a step (6-character ID or 仓库名#…/stepid)
   gsdv nmk submit smoke|research NODE TEXT     check a step, task or project
   gsdv nmk fact TEXT --scope NODE              a standing fact or rule the user said (test machine,

@@ -47,7 +47,7 @@ pub(super) fn intents(state: &NmkState, graph: &crate::spec_graph::Graph) -> BTr
                 .decisions
                 .values()
                 .filter(|decision| decision.pending())
-                .map(|decision| decision.source_n.as_str()),
+                .map(|decision| decision.answerer.as_str()),
         )
         .chain(state.handoffs.keys().map(String::as_str))
         .chain(state.news.keys().map(String::as_str))
@@ -164,15 +164,15 @@ impl WorkspaceRuntime {
                 ) && !decision.change_id.is_empty();
                 let owner = match state.changes.get(&decision.change_id) {
                     Some(change) if follows => change.source_n.clone(),
-                    _ if crate::nmk_model::is_n_agent(&decision.source_n) => return None,
-                    _ => self.nmk_owner_of(index, &decision.source_n)?,
+                    _ if crate::nmk_model::is_n_agent(&decision.answerer) => return None,
+                    _ => self.nmk_owner_of(index, &decision.answerer)?,
                 };
-                (owner != decision.source_n).then(|| (id.clone(), owner))
+                (owner != decision.answerer).then(|| (id.clone(), owner))
             })
             .collect();
         for (id, owner) in decisions {
             let decision = self.slots[index].data.nmk.decisions.get_mut(&id).unwrap();
-            let from = std::mem::replace(&mut decision.source_n, owner.clone());
+            let from = std::mem::replace(&mut decision.answerer, owner.clone());
             let by = if crate::nmk_model::is_n_agent(&from) {
                 Moved::Intent
             } else {

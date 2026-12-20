@@ -4,9 +4,10 @@
 //!   deliveries, gsdv's holds, changes waiting for an intent (the workspace N's), documents it
 //!   takes over from the workspace N — plus its questions to the user. Its startup backlog, the
 //!   prepare pump and `show` read it;
-//! - the user's questions ([`questions`]): only [`NmkDecisionKind::User`] (an N's `ask-user`,
-//!   M's `block --user` relayed to the N). The reply list, the tree's badges and the rail read
-//!   them. Each says how long it has waited and what waits on it (the one wait graph).
+//! - the user's questions ([`questions`]): only [`NmkDecisionKind::User`] (any N's, M's or K's
+//!   `ask-user`, M's `block --user` relayed to the N), keyed by the agent that answers it.
+//!   The reply list, the tree's badges and the rail read them. Each says how long it has
+//!   waited and what waits on it (the one wait graph).
 use crate::data::AppLanguage;
 use crate::nmk_block::{BlockedAction, NmkBlock, WaitTarget};
 use crate::nmk_mailbox::MailEntry;
@@ -95,7 +96,7 @@ pub fn inbox(state: &NmkState) -> impl Iterator<Item = (&str, InboxItem<'_>)> {
         })
         .map(|(id, decision)| {
             (
-                decision.source_n.as_str(),
+                decision.answerer.as_str(),
                 InboxItem::Decision(id, decision),
             )
         })
@@ -159,7 +160,7 @@ pub fn inbox_owners(state: &NmkState) -> BTreeSet<&str> {
     inbox(state).map(|(source, _)| source).collect()
 }
 
-/// The user's questions, as (N, decision ID, decision), in ledger order: pending
+/// The user's questions, as (answerer, decision ID, decision), in ledger order: pending
 /// [`NmkDecisionKind::User`] decisions whose N waits for nothing first.
 /// Example: n-a asked d7, m1's `block --user` on n-b's c15 relayed as d9 -> [("n-a", "d7", …),
 /// ("n-b", "d9", …)].
@@ -177,7 +178,8 @@ pub fn question_count(state: &NmkState) -> usize {
     questions(state).count()
 }
 
-/// Whether N `id` has a question for the user, e.g. after its last one is answered -> false.
+/// Whether agent `id` (an N, M or K) has a question for the user, e.g. after its last one is
+/// answered -> false.
 pub fn has_pending(state: &NmkState, id: &str) -> bool {
     questions(state).any(|(source, _, _)| source == id)
 }
@@ -211,7 +213,7 @@ pub fn question_line(language: AppLanguage, decision: &NmkDecision) -> KindText 
     }
 }
 
-/// N `n`'s questions for the user as the right panel shows them, oldest first: each its
+/// Agent `n`'s questions for the user as the right panel shows them, oldest first: each its
 /// question as a heading, its choices with the pick (plain text, escaped), then its detail
 /// Markdown as written; empty when it has none. Example: (Chinese, d7 with detail "```rust\nfn save()…```") ->
 /// "## 导出要不要 Excel？\n\n选项：只要 CSV / CSV 和 Excel（推荐：只要 CSV）\n\n```rust\n…".
@@ -493,16 +495,20 @@ pub fn blocks_text(
     text
 }
 
-/// One tab per N with questions for the user, e.g. two open questions produce a count of two.
+/// One tab per agent with questions for the user (an N, M or K), e.g. two open questions
+/// produce a count of two.
 pub struct ReplyTab<'a> {
-    /// Workflow node of the N that asks.
-    pub requirement: &'a NmkRequirement,
+    /// The agent that answers its questions, whose conversation the row opens: the asker, or
+    /// the change's N for M's `block --user`, e.g. "n-i-export" or "k1".
+    pub answerer: &'a str,
+    /// Workflow node of an N that asks; None for an M or K.
+    pub requirement: Option<&'a NmkRequirement>,
     /// Labels from its repository down to it, e.g. ["a", "p", "t", "s"]; empty for the
-    /// workspace N, whose title is its tree title.
+    /// workspace N, an intent's N, an M or a K, whose title is its tree caption.
     ancestry: Vec<&'a str>,
     /// Its oldest question: (decision ID, decision).
     first: (&'a str, &'a NmkDecision),
-    /// Questions of this N.
+    /// Questions of this agent.
     pub count: usize,
     /// When the oldest of them was asked (Unix ms), None when no question knows its time.
     oldest: Option<u64>,
@@ -510,8 +516,9 @@ pub struct ReplyTab<'a> {
     state: &'a NmkState,
 }
 
-/// The tabs of the Ns with questions for the user, in workflow order. Example: d9 is shown
-/// before d10 for the same N.
+/// The tabs of the agents with questions for the user: Ns in workflow order, then Ms, then Ks,
+/// each by number. Example: d9 is shown before d10 for the same N; questions of n-ws, k10, m1
+/// and k2 -> [n-ws, m1, k2, k10].
 pub fn pending_tabs<'a>(
     state: &'a NmkState,
     requirements: &'a [NmkRequirement],
@@ -537,12 +544,13 @@ pub fn pending_tabs<'a>(
         .iter()
         .map(|requirement| (requirement.id.as_str(), requirement))
         .collect();
-    requirements
+    let mut tabs: Vec<ReplyTab<'a>> = requirements
         .iter()
         .filter_map(|requirement| {
             let (first, count, oldest) = pending.remove(requirement.id.as_str())?;
             Some(ReplyTab {
-                requirement,
+                answerer: requirement.id.as_str(),
+                requirement: Some(requirement),
                 ancestry: ancestry(requirement, &by_id),
                 first,
                 count,
@@ -550,7 +558,34 @@ pub fn pending_tabs<'a>(
                 state,
             })
         })
-        .collect()
+        .collect();
+    // Ms and Ks have no workflow node: after the Ns, Ms before Ks, k2 before k10. An N the
+    // tree does not show has no row, as before.
+    use crate::nmk_model::NmkRole;
+    let mut agents: Vec<(&'a str, Row<'a>)> = pending
+        .into_iter()
+        .filter(|(asker, _)| matches!(NmkRole::of(asker), Some(NmkRole::M | NmkRole::K)))
+        .collect();
+    agents.sort_by_key(|(asker, _)| {
+        (
+            NmkRole::of(asker) == Some(NmkRole::K),
+            crate::nmk_scheduler::serial(asker),
+        )
+    });
+    tabs.extend(
+        agents
+            .into_iter()
+            .map(|(answerer, (first, count, oldest))| ReplyTab {
+                answerer,
+                requirement: None,
+                ancestry: Vec::new(),
+                first,
+                count,
+                oldest,
+                state,
+            }),
+    );
+    tabs
 }
 
 /// The labels from a node's repository down to it, walking `parent` links; the workspace N is
@@ -599,11 +634,15 @@ pub struct ShortTitle {
 pub fn short_titles(tabs: &[ReplyTab<'_>], language: AppLanguage) -> Vec<ShortTitle> {
     let workspace: Vec<String> = tabs
         .iter()
-        .map(|tab| match tab.requirement.kind {
-            crate::data::WorkflowAgentTargetKind::Intent => {
-                crate::nmk_canvas::intent_caption(&tab.requirement.label)
+        .map(|tab| match tab.requirement {
+            Some(requirement)
+                if requirement.kind == crate::data::WorkflowAgentTargetKind::Intent =>
+            {
+                crate::nmk_canvas::intent_caption(&requirement.label)
             }
-            _ => crate::nmk_canvas::workspace_title(language, &tab.requirement.label),
+            Some(requirement) => crate::nmk_canvas::workspace_title(language, &requirement.label),
+            // An M or K: its tree caption, e.g. "K1 ui".
+            None => crate::nmk_canvas::agent_title(tab.state, tab.answerer),
         })
         .collect();
     let paths: Vec<Vec<&str>> = tabs
@@ -683,7 +722,7 @@ impl ReplyTab<'_> {
     /// c13 and c12, 2 -> Some("d42 → 挡住 c2、c11 等 4 项").
     pub fn blocks(&self, language: AppLanguage, shown: usize) -> Option<String> {
         questions(self.state)
-            .filter(|(source, _, _)| *source == self.requirement.id)
+            .filter(|(source, _, _)| *source == self.answerer)
             .find_map(|(_, id, _)| {
                 let target = WaitTarget::Decision(id.to_owned());
                 let blocks = crate::nmk_block::waiting_on(self.state, &target);
@@ -695,7 +734,7 @@ impl ReplyTab<'_> {
     /// on it. Example: ["d42 · <question> · 选项：A / B · 已等 3 分钟 · d42 → 挡住 c2"].
     pub fn tip(&self, language: AppLanguage, now: u64) -> Vec<String> {
         questions(self.state)
-            .filter(|(source, _, _)| *source == self.requirement.id)
+            .filter(|(source, _, _)| *source == self.answerer)
             .map(|(_, id, decision)| question_tip(language, id, decision, self.state, now))
             .collect()
     }
