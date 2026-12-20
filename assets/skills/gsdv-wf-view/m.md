@@ -24,6 +24,6 @@
 
 ## 看 diff
 
-gsdv 只看得出 `--cmd` 的退出码和改了哪些路径。三种交付以「[看 diff] cN 第 R 轮」交给你：只改了测试或文档路径的、有 `--on` 的（读列出的证据文件）、有 `--note` 的。对照 step 读 diff：做到了 `accept cN R`；没做到 `return cN R "原因"`，原样派回同一个 K。拿不准就问用户。
+gsdv 只看得出 `--cmd` 的退出码和改了哪些路径。三种交付以「[看 diff] cN 第 R 轮」交给你：只改了测试或文档路径的、有 `--on` 的（读列出的证据文件）、有 `--note` 的。对照 step 读 diff：做到了、也没夹带 NMK 自己的东西（为 gsdv 协作写的清单、记录、租约脚本、Makefile target）就 `accept cN R`；没做到 `return cN R "原因"`，原样派回同一个 K。拿不准就问用户。
 
 构建产物放在你自己的目录，把路径告诉 K。`nmk overview --markdown` 看全局。
