@@ -314,34 +314,44 @@ pub fn manager_recovery(state: &NmkState, manager: &str) -> String {
             let _ = writeln!(text, "{}", last.line(&agent));
         }
     }
+    // Its own questions for the user, which a fresh session would not know it asked.
+    if let Some(asked) = asked_user(state, manager) {
+        text.push_str(&asked);
+    }
     text
 }
 
-/// An N's recovery summary after its session restarted: the questions it asked the user that
-/// are still open, so the new session can tie the user's reply to them; None when it has none.
-/// Example: n-ws with open d144 -> "[NMK recovery for n-ws]\n…\n- d144: 工作区测试机租约…？ (options: …)".
-pub fn requirement_recovery(state: &NmkState, n: &str) -> Option<String> {
+/// The open questions agent `id` (an N, M or K) asked the user, as a recovery section, so a
+/// restarted session ties the user's reply to them; None when it has none.
+/// Example: k12 with open d147 -> "Questions you asked the user that are still open (…):\n- d147: …".
+fn asked_user(state: &NmkState, id: &str) -> Option<String> {
     let mut asked: Vec<(&str, &NmkDecision)> = crate::nmk_replies::questions(state)
-        .filter(|(source, _, _)| *source == n)
-        .map(|(_, id, decision)| (id, decision))
+        .filter(|(source, _, _)| *source == id)
+        .map(|(_, decision_id, decision)| (decision_id, decision))
         .collect();
     if asked.is_empty() {
         return None;
     }
-    asked.sort_by_key(|(id, _)| serial(id));
-    let mut text = format!("[NMK recovery for {n}]\n{RECOVERY_INTRO}\n");
-    let _ = writeln!(
-        text,
-        "Questions you asked the user that are still open (the user may answer them in this conversation; then act on the answer and `answer dN <conclusion>`; one that no longer applies: `withdraw dN <why>`):"
+    asked.sort_by_key(|(decision_id, _)| serial(decision_id));
+    let mut text = String::from(
+        "Questions you asked the user that are still open (the user may answer them in this conversation; then act on the answer and `answer dN <conclusion>`; one that no longer applies: `withdraw dN <why>`):\n",
     );
-    for (id, decision) in asked {
-        let _ = write!(text, "- {id}: {}", decision.question);
+    for (decision_id, decision) in asked {
+        let _ = write!(text, "- {decision_id}: {}", decision.question);
         if !decision.options.is_empty() {
             let _ = write!(text, " (options: {})", decision.options.join(" / "));
         }
         let _ = writeln!(text);
     }
     Some(text)
+}
+
+/// An N's recovery summary after its session restarted: its open questions for the user
+/// ([`asked_user`]); None when it has none.
+/// Example: n-ws with open d144 -> "[NMK recovery for n-ws]\n…\n- d144: 工作区测试机租约…？ (options: …)".
+pub fn requirement_recovery(state: &NmkState, n: &str) -> Option<String> {
+    let asked = asked_user(state, n)?;
+    Some(format!("[NMK recovery for {n}]\n{RECOVERY_INTRO}\n{asked}"))
 }
 
 /// One summary for a worker's active assignment and its queue: one line per item and the
@@ -384,6 +394,10 @@ pub fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> {
                 .and_then(|c| c.branches.get(worker))
                 .map_or("", String::as_str)
         );
+    }
+    // Its own questions for the user, which a fresh session would not know it asked.
+    if let Some(asked) = asked_user(state, worker) {
+        text.push_str(&asked);
     }
     Some(text)
 }
