@@ -41,6 +41,8 @@ server.mount_proc('/') do |req,res|
   body=JSON.parse(req.body)
   inputs=body.fetch('messages') { body.fetch('input',[]) }
   user_text=Array(inputs).select { |m| m.is_a?(Hash) && m['role']=='user' }.map { |m| m['content'] }.to_json
+  # Multi-line texts reach the agent as `消息在 <path>`: read them as the model would.
+  user_text += user_text.scan(%r{/[^\s"\\]+\.agent\.md}).uniq.map { |path| File.read(path) rescue '' }.join("\n")
   if (manager=user_text[/NMK recovery for (m\d+)/,1])
     File.open(File.join(root,'manager-recoveries'),'a') { |f| f.puts manager }
   end

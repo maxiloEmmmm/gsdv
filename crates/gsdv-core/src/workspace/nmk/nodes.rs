@@ -690,7 +690,10 @@ impl WorkspaceRuntime {
         view.requirements = requirements;
         let first_load = !view.facts.loaded;
         let old_graph = std::mem::replace(&mut view.facts, facts).graph;
-        let resume = first_load && view.git_ready && view.resumed;
+        // Recorded `--cmd` runs wait only for git and this first load; Ks also wait for
+        // their resume (after the lease gate).
+        let runs_resume = first_load && view.git_ready;
+        let resume = runs_resume && view.resumed;
         view.canvas.invalidate();
         if let Some(index) = self
             .slots
@@ -726,7 +729,10 @@ impl WorkspaceRuntime {
                 if resume {
                     // Ks that waited for the first load to learn their repository start now.
                     self.nmk_resume_workers(index);
-                    // So do recorded `--cmd` runs (they read the step's repository and branch).
+                }
+                if runs_resume {
+                    // So do recorded `--cmd` runs (they read the step's repository and branch),
+                    // whether or not the lease gate has passed yet.
                     self.nmk_verify_resume(index);
                 }
                 // A removed node's N is gone (perhaps one preparing), a new one may await the
