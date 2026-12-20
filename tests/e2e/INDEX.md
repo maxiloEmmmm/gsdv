@@ -26,7 +26,7 @@ A script listed with a single bullet marked "(single case)" is one sequence; run
 ## NMK (N:M:K scheduling)
 
 ### nmk_block_wait.sh — NMK block items' wait flow: M `block --wait/--user`, K `depend`, release on landing / answer / withdrawal
-- `E2E_ONLY=wait-flow sh tests/e2e/third_party/nmk_block_wait.sh` — r1-r12, r14-r18 (one interleaved sequence on one scene): block --worker --wait c1 --wait c2, "（还剩 c2）" label, auto release (auto_continue) when targets land, mixed wait on change + decision, withdrawn decision releases, refusals (no --wait/--user, K id, both, landed target, ids in REASON), re-block replaces (--user relayed question closed), depend accumulates, M's own block, restart persists waits, user list only kind-user questions, block --user -> question for the intent's N, spec edit note, N prepare start, --cmd auto-accept, legacy `user: true` hold after restart
+- `E2E_ONLY=wait-flow sh tests/e2e/third_party/nmk_block_wait.sh` — r1-r12, r14-r18 (one interleaved sequence on one scene): block --worker --wait c1 --wait c2 (still waits for c2 after c1), auto release (auto_continue) when targets land, mixed wait on change + decision, withdrawn decision releases, refusals (no --wait/--user, K id, both, landed target, ids in REASON), re-block replaces (--user relayed question closed), depend accumulates, M's own block, restart persists waits, user list only kind-user questions, block --user -> question for the intent's N, spec edit note, N prepare start, --cmd auto-accept, legacy `user: true` hold after restart
 - `E2E_ONLY=old-store-format sh tests/e2e/third_party/nmk_block_wait.sh` — r13: old store format (waits_for a single object) shows the "Store unreadable (file kept…)" banner and the file is not overwritten
 
 ### nmk_breaker.sh — the repeat breaker stops loops, not work (M restart once, then stall shown in the TUI)
@@ -95,7 +95,7 @@ Alias: `NMK_MR_ONLY=agent|xrepo|branch|parts|init|r8|main` (branch = branch-impo
 
 ### nmk_protocol.sh — NMK agent protocol end to end in the TUI (separate rounds, then the main gsdv as one sequence)
 Alias: `NMK_PROTOCOL_ONLY=decisions|yield|round7|step-starts|blocks|main|restart|worktree|landing` (main = the four main-* stages, restart = main-recovery, worktree = main-restart, landing = main-landing).
-- `E2E_ONLY=decision-holds sh tests/e2e/third_party/nmk_protocol.sh` — Ks `depend` on a pending decision and resume with its answer or withdrawal; 「等 dX 答复」 hold in overview; plan records its dispatch spec commit; amend leaves decision holds (O-53/O-54/O-57/O-58/O-60/O-61)
+- `E2E_ONLY=decision-holds sh tests/e2e/third_party/nmk_protocol.sh` — Ks `depend` on a pending decision and resume with its answer or withdrawal; a `depend` hold has no reason text; plan records its dispatch spec commit; amend leaves decision holds (O-53/O-54/O-57/O-58/O-60/O-61)
 - `E2E_ONLY=held-yield sh tests/e2e/third_party/nmk_protocol.sh` — worktree cap 3: a held idle K yields its tree (`wip (gsdv)` commit) to the fix K, deferred tell, gets the slot back rebuilt from its branch (O-47)
 - `E2E_ONLY=intent-n-rehome sh tests/e2e/third_party/nmk_protocol.sh` — rounds 7-9 on an old per-node ledger: step N work rehomed to the intent N (n_rehome), development only for steps, `--node`/`notify` refused, M reports a defect to another step's N, gsdv picks the K (`--to` refused), held landing re-runs `--cmd` (purpose land), per-role effort, spec lint
 - `E2E_ONLY=step-starts sh tests/e2e/third_party/nmk_protocol.sh` — Start scheduling / Schedule all unfinished ask the intent N once ([开工]) skipping open and shipped steps; `start-steps` and `ask-n` removed; stopped N terminal hint on a step row (O-52)
@@ -282,10 +282,8 @@ Modes (second argument, not E2E_ONLY): `attention` (--user holds through their N
 - `E2E_ONLY=detail sh tests/e2e/third_party/tui_nmk_question_detail.sh` — the ledger keeps the detail (missing file / over 32 KiB refused), the K's hold waits for the question, one list row 「问题 [详情] …」 at 139x69 and 100x30, the right panel 「● 问题 · N · e2e」 with options and pick and a rendered ```rust code block, the answer releases the hold (auto_continue) and the panel follows (「没有要你回答的问题」)
 - `E2E_ONLY=any-asker sh tests/e2e/third_party/tui_nmk_question_detail.sh` — any NMK agent may ask the user: a K and m1 run `ask-user` (ledger `answerer` is the asker), rows 「M1」 then the K's caption, 「!」 on the M tab and the K card, the K's row opens the K's terminal and 「● 问题 · K1」, the N is refused, the K answers and its `depend` is released (auto_continue), m1 withdraws its own; an old store's `source_n` decision loads and is written back as `answerer`
 
-### tui_nmk_reply_titles.sh — NMK reply titles in the TUI, one N per intent (titles, divider, narrow layout, empty area)
-- `E2E_ONLY=titles-hover sh tests/e2e/third_party/tui_nmk_reply_titles.sh` — 1-2: one reply title per N (「N · <intent>」 with question counts, "Workspace webapp-fork"), no node path or step label; a title shown whole shows no hover box
-- `E2E_ONLY=narrow-layout sh tests/e2e/third_party/tui_nmk_reply_titles.sh` — 3-7: full-width divider above the M tab row (not clickable), the last reply's detail row opens its N and the question panel, M1 tab opens M1; at 80 columns the long intent title keeps its end after "…" with a tip, compact tabs "Replies 8│Prog│Docs", M2 tab and Progress heading cut with tips, "Question [detail]" marker kept whole
-- `E2E_ONLY=empty-reply-area sh tests/e2e/third_party/tui_nmk_reply_titles.sh` — 8: nothing pending: no reply area and no divider above the M tab row
+### tui_nmk_reply_titles.sh — NMK reply area clicks in the TUI, one N per intent
+- `E2E_ONLY=reply-clicks sh tests/e2e/third_party/tui_nmk_reply_titles.sh` — the divider above the M tab row takes no click, the last reply's detail row opens its N and the question panel, the M1 tab opens M1
 
 ### tui_nmk_workspace.sh — multi-repo NMK roles in the TUI: workspace row and aggregate, workspace N, single M (one TUI session)
 - `E2E_ONLY=workspace-row sh tests/e2e/third_party/tui_nmk_workspace.sh` — one workspace row right above the Repo level; the coordination task shows 协同 1/2
