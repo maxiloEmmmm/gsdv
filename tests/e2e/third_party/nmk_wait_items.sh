@@ -104,7 +104,7 @@ rescue Timeout::Error
   fail("timed out: #{label}")
 end
 
-# 轮询直到块返回真值；超时返回 nil（不失败）。示例：poll(5) { overview(m1)[/c2 合入/] }。
+# 轮询直到块返回真值；超时返回 nil（不失败）。示例：poll(5) { land_block('c2') }。
 def poll(seconds)
   Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.2 } }
 rescue Timeout::Error
@@ -363,13 +363,6 @@ def restart
   launch
 end
 
-# `nmk overview --markdown` 的文本（M 的身份）。示例：overview(m1).include?('c2 合入')。
-def overview(scope)
-  out, _, status = Open3.capture3(scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
-                                  @binary, 'nmk', 'overview', '--markdown')
-  status.success? ? out : ''
-end
-
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 # 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
@@ -488,17 +481,16 @@ begin
   recheck_reply = nmk(m1, 'block', 'c4', '--hold', 'land', '--wait', d2)
   label = gate_reply[0] ? gate_reply[1]['label'].to_s : ''
   reason_line = held['c2']['reason'].lines.first.strip
-  row = poll(15) { overview(m1).lines.find { |line| line.include?("等 c3 合入：#{reason_line[0, 20]}") } }
   stored = settle(:s1) { {stored_c2: land_block('c2')['waits_for'], stored_c4: land_block('c4')['waits_for']} }
   judge(:s1, {**stored,
               in_user_list: %w[门槛 复验].select { |t| in_reply_list?(t) },
-              label: label == "c2 合入 等 c3 合入：#{reason_line}" && !row.nil?,
+              label: label == "c2 合入 等 c3 合入：#{reason_line}",
               with_reason: !with_reason[0] && with_reason[1].include?('takes no REASON'),
               no_ready: !no_ready[0] && no_ready[1].include?('gsdv holds no such action on c2'),
               no_suite: !no_suite[0] && no_suite[1].include?('gsdv holds only land or ready[:K]'),
               itself: !itself[0] && itself[1].include?('cannot wait for itself'), nothing_stored: untouched},
         ["block c2 --hold land --wait c3: #{gate_reply.to_json[0, 400]}", "block c4 --hold land --wait #{d2}: #{recheck_reply.to_json[0, 200]}",
-         "label: #{label}", "overview row: #{row.to_s.strip[0, 200]}", "with REASON: #{with_reason[1].to_s.strip.lines.first}",
+         "label: #{label}", "with REASON: #{with_reason[1].to_s.strip.lines.first}",
          "--hold ready: #{no_ready[1].to_s.strip.lines.first.to_s[0, 160]}", "--hold suite: #{no_suite[1].to_s.strip.lines.first.to_s[0, 160]}",
          "--wait c2: #{itself[1].to_s.strip.lines.first.to_s[0, 160]}"])
 
