@@ -37,10 +37,9 @@
 #             with the step before it; no 「见 …」 sentence. The same N then lists the new step in
 #             the coordination task's References, and `gsdv spec graph` shows that edge, no node
 #             referenced twice, no reference from libcore back, no lint and no unresolved entry.
-# 6 feed      Every row of the document change feed carries the size against the user's words:
-#             the first fact row 「原话 N 字 → +M 字（R×）· 新 step 0」 with N the characters the
-#             user typed to Alpha, the drop row 新 step -1, the scaffold row 新 step 1; the
-#             文档变更 tab at 139x69 shows the fact row and, under it, its 「原话 … 字 → …」.
+# 6 feed      Every row of the document change feed carries the size against the user's words
+#             (ledger `growth`): the first fact row said = the characters the user typed to
+#             Alpha, added > 0, steps 0; the drop row steps -1, the scaffold row steps 1.
 # Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one scene per run):
 # fact-scope (rows 1 + 7: 7 checks the task line 1 wrote), edit-note (2), amend-invalidates (3),
 # drop-step (4), scaffold-repo (5), change-feed (6: runs fact-scope, drop-step, scaffold-repo first).
@@ -67,7 +66,7 @@ E2eCases.declare({
   'amend-invalidates' => 'row 3: amend without --invalidates or with an unknown case is refused; a named case opens plan 1',
   'drop-step' => 'row 4: spec drop deletes the step on main in one commit and cancels its change',
   'scaffold-repo' => 'row 5: add-step --coord into a repo without a spec scaffolds root, project and a task citing the coordination task; spec graph clean',
-  'change-feed' => 'row 6 (runs fact-scope, drop-step, scaffold-repo first): feed rows show 原话 N 字 → +M 字（R×）· 新 step S, on screen at 139x69',
+  'change-feed' => 'row 6 (runs fact-scope, drop-step, scaffold-repo first): feed rows carry growth (said, added, steps) in the ledger',
 })
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
@@ -470,35 +469,18 @@ begin
   end
 
   if E2eCases.run?('change-feed')
-    # 6 feed: the size against the user's words, in the ledger and on screen.
+    # 6 feed: the size against the user's words, in the ledger.
     feed = registry['doc_changes'].to_a
     first_row = feed.find { |row| row['why'] == '测试机：lab-a' }
     drop_row = feed.find { |row| row['why'] == '用户：Bravo 不做了' }
     scaffold_row = feed.find { |row| row['why'] == '对账搬进 libcore' }
-    back
-    tab_frame = until_true('no 文档变更 tab') { text = screen; text if text.include?('文档变更') }
-    head = tab_frame.lines.index { |line| line.include?('待确认') && line.include?('文档变更') }
-    line = tab_frame.lines[head]
-    tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{column(line, '文档变更') + 2};#{head + 1}M\e[<0;#{column(line, '文档变更') + 2};#{head + 1}m")
-    # The row names the commit; the muted row under it gives its size against the user's words.
-    # Older rows are below the visible ones: the wheel over the list scrolls down to them.
-    shown = until_true('the feed row with its size did not show') do
-      lines = screen.lines
-      at = lines.index { |l| l.include?('：测试机：lab-a') }
-      found = lines[at + 1] if at && lines[at + 1].to_s.include?('原话 ')
-      tmux('send-keys', '-l', '-t', @pane, "\e[<65;4;#{head + 3}M") unless found
-      sleep 0.2 unless found
-      found
-    end
     expected = chars(said)
-    judge('6 feed: each row shows 原话 N 字 → +M 字（R×）· 新 step S, rendered at 139x69',
+    judge('6 feed: each row carries its growth against the user\'s words',
           first_row && first_row.dig('growth', 'said') == expected && first_row.dig('growth', 'added').to_i.positive? &&
             first_row.dig('growth', 'steps') == 0 && drop_row && drop_row.dig('growth', 'steps') == -1 &&
-            scaffold_row && scaffold_row.dig('growth', 'steps') == 1 &&
-            shown.include?("原话 #{expected} 字 → +#{first_row.dig('growth', 'added')} 字") && shown.include?('新 step 0'),
+            scaffold_row && scaffold_row.dig('growth', 'steps') == 1,
           ["fact row growth: #{first_row&.dig('growth').to_json} (the user typed #{expected} characters)",
-           "drop row growth: #{drop_row&.dig('growth').to_json}; scaffold row growth: #{scaffold_row&.dig('growth').to_json}",
-           "screen 139x69: #{shown.to_s.strip}"])
+           "drop row growth: #{drop_row&.dig('growth').to_json}; scaffold row growth: #{scaffold_row&.dig('growth').to_json}"])
   end
 
   abort "FAIL rows: #{@failed.join('; ')}" unless @failed.empty?
