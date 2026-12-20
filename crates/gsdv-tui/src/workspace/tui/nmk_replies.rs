@@ -1,11 +1,9 @@
-//! The lower reply area in the NMK terminal workspace, three tabs under one header:
-//! 待确认 (the user's questions, two rows per N: what needs the user; then any stall line),
-//! 进度 (stall lines first, then the board: 在动, the 卡住 forest, 没人管, and 等你 with the
-//! question rows) and 文档变更 (the document change feed, newest first, unread rows bold;
-//! nothing there needs clearing). Rows are built
-//! once per frame from the ledger ([`ReplyTabs::build`]) so the graph can size the area before
-//! painting. A question or document change row is a [`ReplyItem`]; a stall line's [重启]
-//! restarts its agent.
+//! The lower reply area in the NMK terminal workspace, two tabs under one header:
+//! 待确认 (the user's questions, two rows per N: what needs the user; then any stall line)
+//! and 文档变更 (the document change feed, newest first, unread rows bold; nothing there needs
+//! clearing). Where each change stands is the tree's status. Rows are built once per frame
+//! from the ledger ([`ReplyTabs::build`]) so the graph can size the area before painting. A
+//! question or document change row is a [`ReplyItem`]; a stall line's [重启] restarts its agent.
 
 use super::*;
 use gsdv_core::nmk_replies::KindText;
@@ -17,10 +15,8 @@ const SELECTED: (u8, u8, u8) = (29, 55, 83);
 pub(super) const TEXT: (u8, u8, u8) = (216, 225, 237);
 pub(super) const MUTED: (u8, u8, u8) = (151, 166, 184);
 pub(super) const GOLD: (u8, u8, u8) = (232, 179, 57);
-/// Ink of a stall line in the progress tab.
+/// Ink of a stall line.
 const ALARM: (u8, u8, u8) = (251, 113, 133);
-/// Ink of a change someone works on now (在动) in the progress tab.
-const MOVING: (u8, u8, u8) = (74, 206, 196);
 
 /// Which tab of the reply area shows.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +24,6 @@ pub(super) enum View {
     /// The user's questions.
     #[default]
     Replies,
-    /// The progress board: 在动, the 卡住 forest, 没人管, then 等你.
-    Progress,
     /// The document change feed.
     Docs,
 }
@@ -168,8 +162,7 @@ fn push_stall(
 
 /// The user's questions, two rows per N pushed onto `rows`: its title with the oldest
 /// question's age and the count, then the question line with what waits on it; both open its
-/// questions. Shown in 待确认 and as 进度's 「等你」. Example: "N · export" · "3 分钟前  1", then
-/// "问题 导入要跳过表头吗？".
+/// questions. Example: "N · export" · "3 分钟前  1", then "问题 导入要跳过表头吗？".
 fn question_rows(rows: &mut Vec<Row>, tabs: &[ReplyTab<'_>], language: AppLanguage, now: u64) {
     let shorts = gsdv_core::nmk_replies::short_titles(tabs, language);
     for (tab, short) in tabs.iter().zip(shorts) {
@@ -194,41 +187,6 @@ fn question_rows(rows: &mut Vec<Row>, tabs: &[ReplyTab<'_>], language: AppLangua
             tip: Some(tab.tip(language, now).join("\n")),
             hit: Some(RowHit::Item(ReplyItem::Questions(id.clone()))),
             owner: Some(id),
-            full: None,
-        });
-    }
-}
-
-/// The board's rows pushed onto `rows` under their section headings (「在动」, 「卡住」,
-/// 「没人管」): a moving row in cyan, a stuck root in the row ink with its waiters muted, an
-/// unattended row in gold; the tip has every K, the N, waits and what waits on it.
-/// Example: 「卡住」, " .69 环境准备 c24 · k14 闲着 · 挡住 2 个", "   ├ 任务中心去掉下载 c14 · k13 等它".
-fn board_rows(
-    rows: &mut Vec<Row>,
-    board: &[gsdv_core::nmk_board::BoardRow],
-    language: AppLanguage,
-) {
-    use gsdv_core::nmk_board::Section;
-    let mut section = None;
-    for line in board {
-        if section != Some(line.section) {
-            section = Some(line.section);
-            rows.push(Row::heading(line.section.title(language).to_owned()));
-        }
-        let ink = match line.section {
-            Section::Moving => MOVING,
-            Section::Stuck if line.depth == 0 => TEXT,
-            Section::Stuck => MUTED,
-            Section::Unattended => GOLD,
-        };
-        rows.push(Row {
-            left: Left::Plain(format!(" {}", line.line(language))),
-            ink,
-            bold: false,
-            right: None,
-            tip: Some(line.tip(language)),
-            hit: None,
-            owner: None,
             full: None,
         });
     }
@@ -288,14 +246,13 @@ fn doc_rows(
 }
 
 impl ReplyTabs {
-    /// Build the current tab's rows from the ledger and the runtime's busy/idle facts (`live`).
+    /// Build the current tab's rows from the ledger.
     /// Example: two Ns with questions and three feed rows -> 待确认: 4 question rows; 文档变更: 3
-    /// feed rows, the unread ones bold; 进度: the board, then 「等你」 with the 4 question rows.
+    /// feed rows, the unread ones bold.
     pub(super) fn build(
         &mut self,
         state: &gsdv_core::nmk_model::NmkState,
         requirements: &[gsdv_core::nmk_model::NmkRequirement],
-        live: &gsdv_core::nmk_board::Live,
         language: AppLanguage,
     ) -> Vec<Row> {
         let now = gsdv_core::file_sink::now_ms();
@@ -317,26 +274,6 @@ impl ReplyTabs {
                         bold: false,
                         ..Row::heading(none.to_owned())
                     });
-                }
-            }
-            View::Progress => {
-                // What is stuck leads the progress, above the board.
-                for stall in &state.stalls {
-                    push_stall(&mut rows, stall, language, now);
-                }
-                let board = gsdv_core::nmk_board::board(state, requirements, live);
-                if board.is_empty() && tabs.is_empty() && state.stalls.is_empty() {
-                    let none = gsdv_core::i18n::text(language, "Nothing in progress");
-                    rows.push(Row {
-                        bold: false,
-                        ..Row::heading(none.to_owned())
-                    });
-                }
-                board_rows(&mut rows, &board, language);
-                if !tabs.is_empty() {
-                    let heading = gsdv_core::i18n::text(language, "Waiting for you");
-                    rows.push(Row::heading(heading.to_owned()));
-                    question_rows(&mut rows, &tabs, language, now);
                 }
             }
             View::Docs => {
@@ -361,11 +298,7 @@ impl ReplyTabs {
     /// Rows the area wants: the top rule, the header, its rows and the divider; none when
     /// there is nothing to show in either tab. Example: 5 rows -> 8.
     pub(super) fn wanted(&self, rows: &[Row], state: &gsdv_core::nmk_model::NmkState) -> usize {
-        if self.questions == 0
-            && state.doc_changes.is_empty()
-            && state.changes.is_empty()
-            && state.stalls.is_empty()
-        {
+        if self.questions == 0 && state.doc_changes.is_empty() && state.stalls.is_empty() {
             0
         } else {
             rows.len() + 3
@@ -374,7 +307,7 @@ impl ReplyTabs {
 
     /// Paint the rule, the header (tabs, or startup progress while it runs), the visible rows
     /// and the divider above the manager tabs. Example: a 12-row area on 待确认 -> rule,
-    /// 「待确认 2 │ 进度 │ 文档变更 1」, nine rows, divider.
+    /// 「待确认 2 │ 文档变更 1」, nine rows, divider.
     pub(super) fn draw(
         &mut self,
         frame: &mut [RenderLine],
@@ -408,20 +341,23 @@ impl ReplyTabs {
             draw_text(frame, header, &task.text(language), GOLD, SURFACE);
         } else {
             // A narrow column (panels open beside it) keeps every tab whole: short separators
-            // and the feed's short name, then compact names (「Replies 3│Prog│Docs」).
+            // and the feed's short name, then compact names (「Replies 3│Docs」). The shared
+            // label sets name a progress tab too, which the terminal leaves out (the tree
+            // shows where each change stands).
             let separator = |tier: usize| if tier == 0 { " │ " } else { "│" };
+            let shown = |labels: &[String; 3]| [labels[0].clone(), labels[2].clone()];
             let (tier, labels) = gsdv_core::nmk_replies::header_tabs(
                 language,
                 self.questions,
                 self.unread_docs,
                 |tier, labels| {
-                    termframe::text::display_width(&labels.join(separator(tier)))
+                    termframe::text::display_width(&shown(labels).join(separator(tier)))
                         <= usize::from(width)
                 },
             );
             let mut x = header.x;
-            let views = [View::Replies, View::Progress, View::Docs];
-            for (at, (text, view)) in labels.into_iter().zip(views).enumerate() {
+            let views = [View::Replies, View::Docs];
+            for (at, (text, view)) in shown(&labels).into_iter().zip(views).enumerate() {
                 let gap = if at > 0 { separator(tier) } else { "" };
                 // Narrower than even the compact set: a tab without room is left out, never cut.
                 let needed =
@@ -507,7 +443,7 @@ impl ReplyTabs {
     }
 
     /// What a click at (x, y) does: switch the tab (handled here, true) or a row's action.
-    /// Example: a click on 「进度」 -> (true, None); on a feed row -> (true, Some(Item(Doc 17))).
+    /// Example: a click on 「文档变更」 -> (true, None); on a feed row -> (true, Some(Item(Doc 17))).
     pub(super) fn click(&mut self, x: u16, y: u16) -> (bool, Option<RowHit>) {
         if let Some((_, view)) = self.heads.iter().find(|(rect, _)| rect.contains(x, y)) {
             if self.view != *view {
@@ -625,7 +561,7 @@ pub(super) fn draw_tip(frame: &mut [RenderLine], bounds: TuiRect, anchor: TuiRec
 }
 
 /// Draw `text` at column `x` of `row` (clipped to the row) and return its width.
-/// Example: ("进度", x 10) -> 4.
+/// Example: ("文档", x 10) -> 4.
 fn draw_cell(
     frame: &mut [RenderLine],
     x: u16,

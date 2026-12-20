@@ -75,7 +75,7 @@ pub(super) fn node_intent<'g>(
 /// The N that owns `node`: an N row is its own; a document node's is its intent's N, else the
 /// workspace N. Example: a step under `意图：dark-mode` -> "n-i-dark-mode"; a project without
 /// an intent -> "n-ws".
-pub(super) fn owner_in(graph: &crate::spec_graph::Graph, node: &NmkRequirement) -> String {
+pub(crate) fn owner_in(graph: &crate::spec_graph::Graph, node: &NmkRequirement) -> String {
     match node.kind {
         Kind::Workspace | Kind::Intent => node.id.clone(),
         _ => node_intent(graph, node)
