@@ -80,6 +80,7 @@ usage:
   gsdv panel open|set|append|status|close|send ...   one-shot Live Panel updates
   gsdv nmk --help                  list workspace agents, send work and resolve decisions
   gsdv lease list|acquire|take|release ...   test-machine leases of the workspace (.gsdv/machines.json)
+  gsdv lease setup gsdv|local                record how the workspace uses test machines
   gsdv spec graph [--format json|g6]   read-only relation graph of every repo's gsdv-spec
   gsdv chart-check [--strict] [--render] [--width N] <file.md|spec.json|->...   check ```chart blocks
   gsdv hook-client ...             internal: agent hook forwarding
