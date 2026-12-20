@@ -156,7 +156,7 @@ Alias: `NMK_WY_ONLY=r1` (= idle-yield).
 - `E2E_ONLY=setup-gsdv sh tests/e2e/third_party/workspace_lease.sh` — `gsdv lease setup gsdv` (over the socket) appends only the include to an existing Makefile, writes lease.mk, creates AGENTS.md `## gsdv`, prints the line; M starts
 - `E2E_ONLY=setup-local sh tests/e2e/third_party/workspace_lease.sh` — `gsdv lease setup local` records 「只在本机测试」, no Makefile or lease.mk; M starts
 - `E2E_ONLY=own-later sh tests/e2e/third_party/workspace_lease.sh` — older gsdv's 「自行提供，进行中」 counts as no choice (note, M waits); a Makefile with the four targets and an n-ws turn end pass the gate, AGENTS.md records 「（自带）」, M starts
-- `E2E_ONLY=leases sh tests/e2e/third_party/workspace_lease.sh` — lease-list usage only where set; unknown machine lists the registered ones; held error names holder and INFO; release only by holder; take needs the current holder and records taken_from; leases survive a restart
+- `E2E_ONLY=leases sh tests/e2e/third_party/workspace_lease.sh` — machine + resource leases (RESOURCES `name[:shared|:exclusive]`, `*` = whole machine): lease-list usage only where set and `leases` per holder; unknown machine lists the registered ones; bad RESOURCES syntax refused; shared+shared coexist; exclusive conflict names every holder and INFO and changes nothing (all or nothing); omitted RESOURCES = `*` conflicts with any resource, another's `*` with everything; re-acquire `already`, upgrade only without other sharers; partial release; release only by holder; leases survive a restart and an old single-lease leases.json reads as `*` exclusive; take of one share records taken_from and leaves the other sharer; take of a resource FROM does not hold refused
 
 ## TUI
 

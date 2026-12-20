@@ -15,16 +15,21 @@ pub const KEY: &str = "lease";
 const USAGE: &str = "\
 usage:
   gsdv lease list
-  gsdv lease acquire MACHINE [--info JSON]
-  gsdv lease take MACHINE --from HOLDER [--info JSON]
-  gsdv lease release MACHINE [--holder HOLDER]
+  gsdv lease acquire MACHINE [--resources LIST] [--info JSON]
+  gsdv lease take MACHINE --from HOLDER [--resources LIST] [--info JSON]
+  gsdv lease release MACHINE [--resources LIST] [--holder HOLDER]
   gsdv lease setup gsdv|local
 
 Test-machine leases of this workspace ($GSDV_WORKSPACE_DIR, else the current directory). Machines
-are registered in .gsdv/machines.json; leases never expire. --info is a JSON object about you
-and your use (who you are, what for, what you deploy, how to reach you), stored as given; its
-\"holder\" defaults to <workspace dir name>/$GSDV_AGENT_ID, like --holder. take needs --from
-naming the current holder. setup records how the workspace uses test machines (AGENTS.md
+are registered in .gsdv/machines.json; leases never expire. --resources is a comma list of
+name[:shared|:exclusive] (mode omitted = exclusive; `*` = the whole machine, the default for
+acquire): only shared+shared on one resource coexist, `*` conflicts with anything another
+holder has there, and a request that conflicts anywhere changes nothing. Acquiring again merges
+into your own lease. release and take without --resources cover all of the holder's resources
+on that machine (modes in their LIST are ignored). --info is a JSON object about you and your
+use (who you are, what for, what you deploy, how to reach you), stored as given; its \"holder\"
+defaults to <workspace dir name>/$GSDV_AGENT_ID, like --holder. take needs --from naming a
+current holder of those resources. setup records how the workspace uses test machines (AGENTS.md
 `## gsdv`): gsdv writes .gsdv/lease.mk and includes it in the Makefile, local records
 local-only testing; it prints the recorded line, the others one JSON value. Run inside a gsdv
 terminal.
@@ -34,40 +39,47 @@ terminal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    /// Workspace root, e.g. /w/com.
+    /// Workspace root, e.g. /w/ws.
     pub workspace: PathBuf,
     /// The lease operation.
     pub command: Command,
 }
 
-/// One lease operation. Example: Acquire{machine: "lab1", info: {"holder": "com/k4"}}.
+/// One lease operation. Example: Acquire{machine: "lab1", claims: {"*": Exclusive},
+/// info: {"holder": "ws/k4"}}.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    /// Every registered machine and its lease.
+    /// Every registered machine and its leases.
     List,
-    /// Take a free machine.
+    /// Claim resources of a machine.
     Acquire {
         /// Machine name, e.g. "lab1".
         machine: String,
+        /// What to claim, e.g. {"svc-a": Shared}; RESOURCES omitted = {"*": Exclusive}.
+        claims: crate::lease::Claims,
         /// The taker's information; `holder` is set.
         info: Map<String, Value>,
     },
-    /// Take a held machine over from its holder.
+    /// Take resources over from their holder.
     Take {
         /// Machine name.
         machine: String,
-        /// The current holder, e.g. "com/k2".
+        /// The current holder, e.g. "ws/k2".
         from: String,
+        /// The resources to take, e.g. Some(["svc-a"]); None = all of `from`'s.
+        resources: Option<Vec<String>>,
         /// The new holder's information; `holder` is set.
         info: Map<String, Value>,
     },
-    /// Free a machine as its holder.
+    /// Release resources as their holder.
     Release {
         /// Machine name.
         machine: String,
-        /// The holder releasing it.
+        /// The holder releasing them.
         holder: String,
+        /// The resources to release, e.g. Some(["svc-a"]); None = all of the holder's.
+        resources: Option<Vec<String>>,
     },
     /// Record the workspace's lease choice; the reply is the recorded line.
     Setup {
@@ -116,7 +128,8 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
 }
 
 /// Build the request from the arguments and the environment.
-/// Example: ["acquire", "lab1"] with GSDV_AGENT_ID=k4 in /w/com -> Acquire{lab1, {"holder": "com/k4"}};
+/// Example: ["acquire", "lab1"] with GSDV_AGENT_ID=k4 in /w/ws -> Acquire{lab1, {"*": Exclusive},
+/// {"holder": "ws/k4"}}; ["release", "lab1", "--resources", "svc-a"] -> Release{…, Some([svc-a])};
 /// ["setup", "local"] -> Setup{Local}.
 fn request(words: &[&str]) -> Result<Request> {
     let workspace = workspace()?;
@@ -159,13 +172,22 @@ fn request(words: &[&str]) -> Result<Request> {
         _ => bail!("unexpected arguments"),
     };
     let allowed: &[&str] = match op {
-        "acquire" => &["--info"],
-        "take" => &["--info", "--from"],
-        _ => &["--holder"],
+        "acquire" => &["--info", "--resources"],
+        "take" => &["--info", "--from", "--resources"],
+        _ => &["--holder", "--resources"],
     };
     if let Some(flag) = flags.keys().find(|flag| !allowed.contains(flag)) {
         bail!("{op} does not take {flag}");
     }
+    // The one place RESOURCES is parsed; release and take use only its names.
+    let claims = flags
+        .get("--resources")
+        .map(|text| crate::lease::parse_resources(text))
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
+    let names = claims
+        .as_ref()
+        .map(|claims| claims.keys().cloned().collect::<Vec<_>>());
     let info = || -> Result<Map<String, Value>> {
         let mut info = match flags.get("--info").filter(|text| !text.trim().is_empty()) {
             Some(text) => {
@@ -188,6 +210,7 @@ fn request(words: &[&str]) -> Result<Request> {
     let command = match op {
         "acquire" => Command::Acquire {
             machine,
+            claims: claims.unwrap_or_else(crate::lease::whole_machine),
             info: info()?,
         },
         "take" => Command::Take {
@@ -198,6 +221,7 @@ fn request(words: &[&str]) -> Result<Request> {
                 .context("take needs --from HOLDER (the current holder)")?
                 .trim()
                 .to_owned(),
+            resources: names,
             info: info()?,
         },
         _ => Command::Release {
@@ -209,12 +233,13 @@ fn request(words: &[&str]) -> Result<Request> {
                 Some(holder) => holder.trim().to_owned(),
                 None => default_holder()?,
             },
+            resources: names,
         },
     };
     Ok(Request { workspace, command })
 }
 
-/// Pair `--flag value` arguments. Example: ["--from", "com/k2"] -> {"--from": "com/k2"}.
+/// Pair `--flag value` arguments. Example: ["--from", "ws/k2"] -> {"--from": "ws/k2"}.
 fn flags<'a>(rest: &[&'a str]) -> Result<std::collections::BTreeMap<&'a str, &'a str>> {
     let mut flags = std::collections::BTreeMap::new();
     let mut rest = rest.iter();
@@ -231,7 +256,7 @@ fn flags<'a>(rest: &[&'a str]) -> Result<std::collections::BTreeMap<&'a str, &'a
 }
 
 /// The workspace root: `GSDV_WORKSPACE_DIR` as gsdv set it, else the current directory.
-/// Example: GSDV_WORKSPACE_DIR=/w/com -> /w/com.
+/// Example: GSDV_WORKSPACE_DIR=/w/ws -> /w/ws.
 fn workspace() -> Result<PathBuf> {
     match std::env::var_os("GSDV_WORKSPACE_DIR").filter(|dir| !dir.is_empty()) {
         Some(dir) => Ok(PathBuf::from(dir)),
