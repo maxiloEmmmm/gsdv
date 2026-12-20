@@ -9,7 +9,7 @@
 ## 派工
 
 - `dispatch CHANGE TEXT --plan P`：写范围、目标、接口和取舍，不复述 step（K 会读）。amend 之后照样派新 plan。
-- 测试机是共享的，不分给某个 K：哪个 K 要用，就用项目自己的租约命令占用，用完释放。
+- 测试机是共享的，不分给某个 K：怎么用看工作区 AGENTS.md 的 `## gsdv`「测试机租约」，K 自己申请和释放（gsdv 的这一套用 `make lease-list` 看谁占着）。
 - 一个 step 要几个人并行做时，请 N 拆成并列 step。
 - K 之间的接口：`tell K TEXT --change C`。消息说某个 K 一轮结束却没交付时，`tell` 它接着做。
 - smoke、research 的结果和合并冲突：补派，或 `review CHANGE SUMMARY --plan P`。

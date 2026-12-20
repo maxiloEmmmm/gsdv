@@ -10,6 +10,8 @@ pub mod file_log;
 pub mod file_sink;
 pub mod home;
 pub mod hook;
+pub mod lease;
+pub mod lease_cli;
 pub mod nmk_audit;
 pub mod nmk_block;
 pub mod nmk_board;
@@ -63,6 +65,7 @@ pub mod spec_source;
 pub mod task;
 pub mod workflow;
 pub mod workflow_load;
+pub mod workspace_env;
 pub mod workspace_repos;
 
 #[cfg(test)]

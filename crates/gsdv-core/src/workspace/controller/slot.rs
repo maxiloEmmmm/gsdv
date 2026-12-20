@@ -83,6 +83,8 @@ pub struct WorkspaceSlot {
     pub outline_refresh: RefreshState,
     /// On-demand file check of the visible outline, workflow and document.
     pub file_check: FileCheckState,
+    /// Test-machine leases of this workspace (`gsdv lease`).
+    pub leases: crate::workspace::nmk::LeaseSlot,
 }
 
 impl WorkspaceSlot {
@@ -111,6 +113,7 @@ impl WorkspaceSlot {
             memo_save_pending: false,
             outline_refresh: RefreshState::Idle,
             file_check: FileCheckState::default(),
+            leases: Default::default(),
         }
     }
 
@@ -143,5 +146,6 @@ impl WorkspaceSlot {
         self.memo_save_pending = false;
         self.outline_refresh = RefreshState::Idle;
         self.file_check = FileCheckState::default();
+        self.leases = Default::default();
     }
 }

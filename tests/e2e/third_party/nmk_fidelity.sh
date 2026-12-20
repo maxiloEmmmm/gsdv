@@ -55,6 +55,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require 'digest'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
@@ -281,6 +282,7 @@ begin
   bravo = "#{task}-bbbbbb"
   charlie = "#{task}-cccccc"
   dev = ->(source, text) { {source_n: source, manager: 'm1', intent: 'flow', kind: 'development', text: text, workers: [], results: {}} }
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'chinese', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex',
                                     nmk: {enabled: true, managers: {m1: 'flow'}, intents: {flow: 'm1'},

@@ -126,6 +126,8 @@ impl WorkspaceRuntime {
             || state.unhealthy.contains_key(worker)
             || state.agent_config(worker).stopped
             || state.environment_pause.is_some()
+            // The test-machine lease gate starts it once it passes.
+            || !state.lease_gate.passed()
             || *self.workspace_store_paused.borrow();
         if NmkRole::of(worker) != Some(NmkRole::K) || down || !(resume || mail) {
             return;

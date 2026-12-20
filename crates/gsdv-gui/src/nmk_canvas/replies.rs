@@ -34,17 +34,20 @@ pub(super) fn reply_area(
 ) -> Option<NmkCanvasAction> {
     let state = view.state;
     let replies = gsdv_core::nmk_replies::pending_tabs(state, view.requirements);
+    let gate = state.lease_gate;
     if replies.is_empty()
         && state.doc_changes.is_empty()
         && state.changes.is_empty()
         && state.stalls.is_empty()
+        && !gate.asks()
     {
         return None;
     }
     let mut restart = None;
     let id = egui::Id::unique("nmk-reply-view");
     let mut current: ReplyView = ui.data(|data| data.get_temp(id)).unwrap_or_default();
-    let questions: usize = replies.iter().map(|tab| tab.count).sum();
+    let questions: usize =
+        replies.iter().map(|tab| tab.count).sum::<usize>() + usize::from(gate.asks());
     ui.horizontal(|ui| {
         // A narrow column keeps all three tabs whole inside it: the feed takes its short name,
         // then every tab its compact one.
@@ -86,12 +89,16 @@ pub(super) fn reply_area(
         .auto_shrink([false, true])
         .show(ui, |ui| match current {
             ReplyView::Replies => {
+                // gsdv's own question comes first: M waits for it.
+                if let Some(action) = lease_question(ui, view) {
+                    restart = Some(action);
+                }
                 question_rows(ui, view, &replies, open, now);
                 // Questions first; a stall takes the place of 「没有要你回答的问题」.
                 if let Some(action) = stall_lines(ui, view, now) {
                     restart = Some(action);
                 }
-                if replies.is_empty() && state.stalls.is_empty() {
+                if replies.is_empty() && state.stalls.is_empty() && !gate.asks() {
                     ant::typography(
                         ui,
                         ant::TextKind::Secondary,
@@ -241,6 +248,37 @@ fn question_rows(
             *open = Some(ReplyItem::Questions(reply.answerer.to_owned()));
         }
     }
+}
+
+/// gsdv's test-machine lease question while it asks: the question line, then one button per
+/// choice (disabled while a choice is being written); returns the choice the user clicked.
+/// Example: click 「只在本机测试」 -> Some(LeaseChoice("只在本机测试")).
+fn lease_question(ui: &mut Ui, view: &DesktopView<'_>) -> Option<NmkCanvasAction> {
+    let gate = view.state.lease_gate;
+    if !gate.asks() {
+        return None;
+    }
+    let line = gsdv_core::nmk_replies::lease_line(view.language);
+    ui.add(egui::Label::new(kind_word::job(
+        ui,
+        egui::TextStyle::Body,
+        "",
+        &line,
+        "",
+    )));
+    let asking = gate == gsdv_core::workspace_env::Gate::Asking;
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        for choice in gsdv_core::workspace_env::CHOICES {
+            if ui
+                .add_enabled(asking, egui::Button::new(choice).small())
+                .clicked()
+            {
+                clicked = Some(NmkCanvasAction::LeaseChoice(choice.to_owned()));
+            }
+        }
+    });
+    clicked
 }
 
 /// Draw each stall line in the error color, with a [重启] button when an agent can be restarted

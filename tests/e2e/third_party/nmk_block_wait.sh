@@ -46,6 +46,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
@@ -426,6 +427,7 @@ begin
   ui = File.join(@workspace, 'demo-ui')
   make_repo(ui, 'r001', 'main', 'p001.app',
             {'t001.task-feature.md' => "# feature\n\n功能：两个组件、入口与合包。\n\n" + steps.map { |id, title| step.(id, title) }.join})
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',
@@ -726,6 +728,7 @@ begin
     # r13. 旧格式的 store：waits_for 是单个对象。
     old = File.join(root, 'old-store', 'store.json')
     FileUtils.mkdir_p(File.dirname(old))
+    LeaseGate.local(@workspace)
     File.write(old, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'},
                        changes: {c1: {source_n: 'n-ws', manager: 'm1', kind: 'development', text: 'old', workers: [],

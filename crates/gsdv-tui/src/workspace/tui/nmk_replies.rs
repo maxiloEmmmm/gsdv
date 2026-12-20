@@ -42,6 +42,8 @@ pub(super) enum RowHit {
     Item(ReplyItem),
     /// A stall line's [重启]: restart the agent work is stuck on, e.g. Restart("m1").
     Restart(String),
+    /// A choice of gsdv's test-machine lease question, e.g. Lease("只在本机测试").
+    Lease(String),
 }
 
 /// The left text of a row: plain, or a line whose kind word takes its ink.
@@ -160,6 +162,44 @@ fn push_stall(
             right: None,
             tip: Some(tip),
             hit: restart.map(RowHit::Restart),
+            owner: None,
+            full: None,
+        });
+    }
+}
+
+/// gsdv's test-machine lease question while it asks: the question in gold, then one row per
+/// choice, each a click target while no choice is being written.
+/// Example: "问题 工作区没有测试机租约，…", "  [用 gsdv 的（…）]", "  [只在本机测试]".
+fn lease_rows(rows: &mut Vec<Row>, gate: gsdv_core::workspace_env::Gate, language: AppLanguage) {
+    if !gate.asks() {
+        return;
+    }
+    // A narrow column cuts the rows: the hover has the question and every choice whole.
+    let line = gsdv_core::nmk_replies::lease_line(language);
+    let tip = std::iter::once(line.text())
+        .chain(gsdv_core::workspace_env::CHOICES.map(|choice| format!("  [{choice}]")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    rows.push(Row {
+        left: Left::Kind(line),
+        ink: TEXT,
+        bold: false,
+        right: None,
+        tip: Some(tip.clone()),
+        hit: None,
+        owner: None,
+        full: None,
+    });
+    let asking = gate == gsdv_core::workspace_env::Gate::Asking;
+    for choice in gsdv_core::workspace_env::CHOICES {
+        rows.push(Row {
+            left: Left::Plain(format!("  [{choice}]")),
+            ink: if asking { GOLD } else { MUTED },
+            bold: false,
+            right: None,
+            tip: Some(tip.clone()),
+            hit: asking.then(|| RowHit::Lease(choice.to_owned())),
             owner: None,
             full: None,
         });
@@ -300,17 +340,20 @@ impl ReplyTabs {
     ) -> Vec<Row> {
         let now = gsdv_core::file_sink::now_ms();
         let tabs = pending_tabs(state, requirements);
-        self.questions = tabs.iter().map(|tab| tab.count).sum();
+        self.questions =
+            tabs.iter().map(|tab| tab.count).sum::<usize>() + usize::from(state.lease_gate.asks());
         self.unread_docs = state.unread_doc_changes();
         let mut rows = Vec::new();
         match self.view {
             View::Replies => {
+                // gsdv's own question comes first: M waits for it.
+                lease_rows(&mut rows, state.lease_gate, language);
                 question_rows(&mut rows, &tabs, language, now);
                 // Questions first; a stall takes the place of 「没有要你回答的问题」.
                 for stall in &state.stalls {
                     push_stall(&mut rows, stall, language, now);
                 }
-                if tabs.is_empty() && state.stalls.is_empty() {
+                if tabs.is_empty() && state.stalls.is_empty() && !state.lease_gate.asks() {
                     let none = gsdv_core::i18n::text(language, "No questions for you");
                     rows.push(Row {
                         ink: MUTED,
@@ -530,7 +573,7 @@ impl ReplyTabs {
             .find(|(rect, _)| rect.contains(x, y))
             .and_then(|(_, hit)| match hit {
                 RowHit::Item(ReplyItem::Questions(id)) => Some(id.as_str()),
-                RowHit::Item(ReplyItem::Doc { .. }) | RowHit::Restart(_) => None,
+                RowHit::Item(ReplyItem::Doc { .. }) | RowHit::Restart(_) | RowHit::Lease(_) => None,
             })
     }
 

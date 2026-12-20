@@ -115,6 +115,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
@@ -558,6 +559,7 @@ begin
     end
     git(aapi, 'add', '-A')
     git(aapi, 'commit', '-q', '--allow-empty', '-m', 'intent of the repository')
+    LeaseGate.local(aws)
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
                         workspaces: [{path: aws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}, intents: m1_intents([aapi]),
@@ -668,6 +670,7 @@ begin
     end
     xrepo.('alpha', 'a1r1', %w[as0001 as0002])
     xrepo.('beta', 'b1r1', %w[bs0001])
+    LeaseGate.local(xws)
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
                         workspaces: [{path: xws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}, intents: {'shared-x' => 'm1'},
@@ -758,6 +761,7 @@ begin
     git(bws, 'commit', '-q', '-m', 'fixture')
     git(bws, 'branch', 'release/1.0')
     bdev = ->(step) { {source_n: "n-root-b1r1-pb01-tb01-#{step}", manager: 'm1', intent: 'e2e', kind: 'development', text: "Implement #{step}", workers: [], results: {}} }
+    LeaseGate.local(bws)
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
                         workspaces: [{path: bws, agent_kind: 'codex',
@@ -896,6 +900,7 @@ begin
     prepo.('beta', 'b1r1', 'pb01.lib', {'tb00.task-one.md' => "# one\n\n#{pstep.(' ', 'bs0001', 'Beta 单步')}",
                                         'tb01.task-two.md' => "# two\n\n#{pstep.(' ', 'bs0002', 'Beta 二')}#{pstep.('x', 'bs0003', 'Beta 三')}"})
     prepo.('gamma', 'g1r1', 'pg01.app', {'tg01.task-app.md' => "# app\n\n#{pstep.(' ', 'gs0001', 'Gamma 一')}#{pstep.('x', 'gs0002', 'Gamma 二')}"})
+    LeaseGate.local(pws)
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
                         workspaces: [{path: pws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'},
@@ -1052,6 +1057,7 @@ begin
     git(kilo, 'sparse-checkout', 'set', 'src')
     fail('kilo origin/HEAD') unless git(kilo, 'symbolic-ref', 'refs/remotes/origin/HEAD').strip == 'refs/remotes/origin/rel'
     File.rename(kbare, "#{kbare}.gone")
+    LeaseGate.local(iws)
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
                         workspaces: [{path: iws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
@@ -1195,6 +1201,7 @@ begin
       git(mate, 'commit', '-q', '-m', "teammate #{file}")
       git(mate, 'push', '-q', 'origin', 'main')
     end
+    LeaseGate.local(wws)
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
                         workspaces: [{path: wws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}}}]}.to_json)
@@ -1522,6 +1529,7 @@ begin
          inactive_codex_sessions: {frank: {'n-ws' => legacy_thread}},
          continue_sessions: {'k77' => '01a25cf5-0000-4000-8000-0000000dead0'}}
   # 主 Agent 是 Claude（普通 agent 的 ok 走 UserPromptSubmit hook）；N/M/K 用 Codex 桩。
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'claude', nmk: nmk}]}.to_json)

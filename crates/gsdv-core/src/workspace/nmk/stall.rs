@@ -99,6 +99,8 @@ impl WorkspaceRuntime {
                 let waits = state.agent_config(id).stopped
                     || view.awaiting_tree(id)
                     || !view.git_ready
+                    // M and its Ks wait for the user's answer to the lease question.
+                    || (NmkRole::of(id) != Some(NmkRole::N) && !state.lease_gate.passed())
                     || state.environment_pause.is_some()
                     || paused;
                 match NmkRole::of(id) {

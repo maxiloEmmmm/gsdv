@@ -550,7 +550,10 @@ impl WorkspaceRuntime {
             .nmk
             .active_assignment(worker)
             .is_some();
+        // Before the test-machine lease gate passes the K waits; the gate starts it.
+        let gated = !self.slots[index].data.nmk.lease_gate.passed();
         if (has_mail || has_work)
+            && !gated
             && !self.nmk_host_running(index, worker)
             && let Err(error) = self.start_nmk_node(index, worker)
         {

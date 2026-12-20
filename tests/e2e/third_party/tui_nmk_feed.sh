@@ -48,6 +48,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require 'digest'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
@@ -365,6 +366,7 @@ begin
           row.(4, '末行更新', 60, false, 'Golf', golf_commit)]
   nmk = {enabled: true, managers: {m1: 'export'}, intents: {export: 'm1'}, branches: {repos: {'' => 'main'}}, changes: changes, decisions: decisions, workers: workers,
          handoffs: {n['India'] => [handoff]}, doc_changes: feed}
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'chinese', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}, {path: notes, agent_kind: 'codex'}]}.to_json)

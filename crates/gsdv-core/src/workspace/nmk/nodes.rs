@@ -117,6 +117,8 @@ pub struct WorkspaceNodes {
     pub(super) git_checking: bool,
     /// The git check passed in this process: git is new enough and has an identity.
     pub(super) git_ready: bool,
+    /// Jobs of the test-machine lease gate on the workspace root's files.
+    pub(super) env: super::workspace_env::EnvState,
     /// Repositories whose `目标分支：` lines gsdv is removing, or failed to remove in this
     /// process (not tried again until gsdv restarts), e.g. {"svc/a"}.
     pub(super) branch_strips: BTreeSet<PathBuf>,
@@ -364,6 +366,11 @@ impl WorkspaceRuntime {
         // NMK runs on git only: the check comes before any M or K and re-enters here when it
         // is done.
         if !self.nmk_git_ready(index) {
+            return;
+        }
+        // M and its Ks wait for the test-machine lease gate (checked after a load; the user's
+        // answer in 待确认 re-enters here).
+        if !self.slots[index].data.nmk.lease_gate.passed() {
             return;
         }
         let slot = &self.slots[index];
@@ -959,6 +966,10 @@ impl WorkspaceRuntime {
                 );
                 Ok(())
             }
+            NmkCanvasAction::LeaseChoice(choice) => {
+                self.workspace_env_choose(index, &choice);
+                Ok(())
+            }
         };
         if let Err(error) = result {
             self.push_toast(error, ToastLevel::Error);
@@ -1032,6 +1043,10 @@ impl WorkspaceRuntime {
             return Err("Waiting for the NMK git check".into());
         }
         let ws = &self.slots[index].data;
+        // M and K start once the test-machine lease gate passed (the user's answer in 待确认).
+        if matches!(NmkRole::of(id), Some(NmkRole::M | NmkRole::K)) && !ws.nmk.lease_gate.passed() {
+            return Err("Waiting for the test-machine lease question in 待确认".into());
+        }
         // A K works only in its own tree on its change's branch, never in the shared checkout.
         if NmkRole::of(id) == Some(NmkRole::K) && !ws.nmk.worktrees.contains_key(id) {
             return Err("This worker gets its worktree with its next assignment".into());

@@ -33,6 +33,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
@@ -284,6 +285,7 @@ begin
          decisions: {d9: {source_n: intent_n, manager: '', change_id: '', question: '标签格式：大小写？', answer: nil, kind: 'user'}},
          # O-56：没送达的接手说明也列在全局视图里。
          handoffs: {intent_n => [{from: 'n-ws', text: "先和用户定 status 的版本格式\n细节见 task。", at: now - 7_200_000, created: true}]}}
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', theme_mode: 'light', rail_collapsed: false,
                       runtime_settings: {remote_server_enabled: false}, nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
@@ -550,6 +552,7 @@ begin
     landed = {enabled: true, managers: {m1: 'M1'},
               changes: {c1: change(release_n, '1.0 线 404', reviews: accepted,
                                    base: {repo: 'orbit-api', branch: 'release/1.0'}, landed_at: now - 3_600_000)}}
+    LeaseGate.local(@workspace)
     File.write(@store, {active: 0, language: 'english', theme_mode: 'light', rail_collapsed: false,
                         runtime_settings: {remote_server_enabled: false}, nmk_defaults: {agent: 'codex'},
                         workspaces: [{path: @workspace, agent_kind: 'codex', nmk: landed}]}.to_json)

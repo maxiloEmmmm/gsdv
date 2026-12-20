@@ -1080,7 +1080,7 @@ fn parse(args: &[&str]) -> Result<Command> {
             }
         }
         ["env", ..] => bail!(
-            "`env` was removed: gsdv does not check test machines. Take the machine with the project's own commands, deploy your branch, test, release, then `result --case ID --on MACHINE --evidence FILE...`"
+            "`env` was removed: gsdv does not check test machines. Take the machine as the workspace's lease says (AGENTS.md `## gsdv`; gsdv's set is `make lease-*` in the workspace root), deploy your branch, test, release, then `result --case ID --on MACHINE --evidence FILE...`"
         ),
         ["ask", rest @ ..] => {
             let (words, rest) = positionals(rest);
