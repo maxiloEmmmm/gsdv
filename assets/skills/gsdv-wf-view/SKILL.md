@@ -25,7 +25,7 @@ description: 仅用于 gsdv 启动时注入了 NMK 角色（`GSDV_NMK_ROLE` 为 
 
 ## 工作循环（所有角色）
 
-- gsdv 把发给你的事件放进信箱，等你空闲时合成**一条** `[NMK digest for ID · N events]` 投递。一条 digest 就是一轮：处理完能做的事，然后结束本轮。
+- gsdv 把发给你的事件放进信箱，等你空闲时合成**一条** `[NMK digest for ID · N events]` 投递；它以一行 `消息在 <路径>` 到达，先读完那个文件。一条 digest 就是一轮：处理完能做的事，然后结束本轮。
 - digest 里某行让你先运行一条命令（如 `nmk rules`、`nmk show cN`），先运行它读完，再处理其余事项。
 - 轮内不轮询 gsdv、不等别的 agent：需要等的东西会作为下一条 digest 到来。M 要等某个变更的结果时用 `await`。
 - 台账是唯一事实。过程（变更号、轮次、证据、讨论经过）只在台账、对话和 git 里；需求文档只写结论（见 `gsdv-wf`），任何角色都不往共享目录写过程记录。要看细节用 `"${GSDV_BIN:-gsdv}" nmk show [CHANGE]`，每轮最多 3 次，第 4 次会被拒。

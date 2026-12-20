@@ -14,7 +14,7 @@ use tokio::{
 };
 
 /// Drop every gsdv envelope still queued in a Codex thread, keeping user input.
-/// Example: 64 old "[NMK …]" messages + 1 typed prompt -> only the typed prompt remains.
+/// Example: 64 old "消息在 /tmp/gsdv/…" messages + 1 typed prompt -> only the typed prompt remains.
 pub async fn clear_codex_queue(
     cwd: &Path,
     env: &HashMap<String, String>,
@@ -88,20 +88,27 @@ pub async fn clear_codex_queue(
 
 /// Codex queue item type of plain text input.
 const TEXT_INPUT: &str = "text";
-/// First characters of every gsdv envelope header, e.g. "[NMK digest for m1 · 2 events]".
+/// First characters of a multi-line gsdv envelope header, e.g. "[NMK digest for m1 · 2 events]";
+/// gsdv now delivers those as a file line, but an older gsdv may have queued them.
 const ENVELOPE_START: &str = "[NMK ";
 
-/// Recognize a single-text message gsdv queued. Example: "[NMK digest for k2 · 1 events]\n…"
-/// matches, while text followed by an image is ordinary provider input.
-/// Example: [{"type":"text","text":"[NMK digest for m1 · 2 events]\n…"}] -> true.
+/// Whether a user message is something gsdv delivered, not something the user typed.
+/// Example: "消息在 /tmp/gsdv/3f2a…/9c1e….agent.md" -> true;
+/// "[NMK digest for k2 · 1 events]\n…" -> true; "提交开发吧" -> false.
+pub fn is_envelope(text: &str) -> bool {
+    crate::agent_files::names_file(text)
+        || text
+            .split_once('\n')
+            .is_some_and(|(header, _)| header.starts_with(ENVELOPE_START) && header.ends_with(']'))
+}
+
+/// Recognize a single-text message gsdv queued, while text followed by an image is ordinary
+/// provider input. Example: [{"type":"text","text":"消息在 /tmp/gsdv/…agent.md"}] -> true.
 fn workflow_input(row: &serde_json::Value) -> bool {
     let Some([item]) = row["input"].as_array().map(Vec::as_slice) else {
         return false;
     };
-    let Some((header, _)) = item["text"].as_str().and_then(|text| text.split_once('\n')) else {
-        return false;
-    };
-    item["type"] == TEXT_INPUT && header.starts_with(ENVELOPE_START) && header.ends_with(']')
+    item["type"] == TEXT_INPUT && item["text"].as_str().is_some_and(is_envelope)
 }
 
 /// Request a Codex app-server operation, ignoring unrelated notifications.
@@ -154,7 +161,7 @@ impl DeliveryReceipt {
 
 /// A message waiting for the native provider, e.g. a digest handed over after SessionStart.
 struct PendingDelivery {
-    /// Text passed verbatim to the provider.
+    /// Text for the provider: one line goes verbatim, more lines go through an agent file.
     text: String,
     /// Completion channel for this message.
     reply: watch::Sender<Option<Result<(), String>>>,
@@ -183,9 +190,11 @@ pub struct NativeDelivery {
     worker: JoinHandle<()>,
 }
 impl NativeDelivery {
-    /// Start an idle queue, e.g. first digest while Codex is still starting.
+    /// Start an idle queue, e.g. first digest while Codex is still starting. `workspace` owns
+    /// the agent files multi-line texts are written to; `cwd` is where provider commands run.
     pub fn spawn(
         handle: &Handle,
+        workspace: PathBuf,
         cwd: PathBuf,
         env: HashMap<String, String>,
         paused: watch::Receiver<bool>,
@@ -196,7 +205,6 @@ impl NativeDelivery {
             watch::channel::<Option<Result<NativeAddress, String>>>(None);
         let worker = crate::task::spawn_on(&handle, async move {
             while let Some(message) = incoming.recv().await {
-                let text = &message.text;
                 let deliver = async {
                     anyhow::ensure!(!*paused.borrow(), STORAGE_PAUSED);
                     // The app flushes only after registration; this wait covers a re-register.
@@ -207,11 +215,22 @@ impl NativeDelivery {
                         .expect("waited for node address")
                         .map_err(anyhow::Error::msg)?;
                     anyhow::ensure!(!*paused.borrow(), STORAGE_PAUSED);
+                    // A multi-line text goes into an agent file; the terminal shows one line.
+                    let text = if message.text.contains('\n') {
+                        let (workspace, text) = (workspace.clone(), message.text.clone());
+                        let file = crate::task::spawn_blocking(move || {
+                            crate::agent_files::write(&workspace, &text)
+                        })
+                        .await??;
+                        crate::agent_files::message_line(&file)
+                    } else {
+                        message.text.clone()
+                    };
                     match destination {
                         NativeAddress::Codex(thread) => {
-                            queue_codex(&cwd, &env, &thread, text).await
+                            queue_codex(&cwd, &env, &thread, &text).await
                         }
-                        NativeAddress::Claude(socket) => post_claude(&socket, text).await,
+                        NativeAddress::Claude(socket) => post_claude(&socket, &text).await,
                     }
                 };
                 let result = tokio::time::timeout(Duration::from_secs(15), deliver)

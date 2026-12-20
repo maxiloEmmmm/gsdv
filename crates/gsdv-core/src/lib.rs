@@ -1,5 +1,6 @@
 //! Services shared by the desktop and terminal workspaces.
 pub mod agent;
+pub mod agent_files;
 pub mod agent_status_hook;
 pub mod claude_provider;
 pub mod codex_config;
@@ -9,7 +10,6 @@ pub mod file_log;
 pub mod file_sink;
 pub mod home;
 pub mod hook;
-pub mod launch_prompt_file;
 pub mod nmk_audit;
 pub mod nmk_block;
 pub mod nmk_branch;
