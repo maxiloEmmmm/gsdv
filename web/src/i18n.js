@@ -94,6 +94,12 @@ const messages = new Map([
   ["Panel", ["面板", "パネル"]],
   ["Close panel", ["关闭面板", "パネルを閉じる"]],
   ["View this figure on the desktop", ["此图请在桌面端查看", "この図はデスクトップで表示してください"]],
+  ["Tell", ["改", "修正"]],
+  ["Tell the owner about {name}", ["对“{name}”提修改", "「{name}」について伝える"]],
+  ["What should change? It goes to {owner}", ["要改什么？会发给 {owner}", "何を変えますか？{owner} に送ります"]],
+  ["tell api failed: {status}", ["发送修改失败（{status}）", "修正の送信に失敗しました（{status}）"]],
+  ["In flight below", ["下方进行中的节点", "配下で進行中のノード"]],
+  ["{minutes} min", ["{minutes} 分钟", "{minutes} 分"]],
   ["Agent is not running. Send a message to start it.", ["Agent 未运行，发送消息即可启动。", "Agent は停止中です。メッセージを送ると起動します。"]],
 ]);
 

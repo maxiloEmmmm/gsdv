@@ -1882,6 +1882,11 @@ export default defineComponent({
           // Folded tree rows and the row a reference jumped to, kept across tab switches.
           collapsed: new Set(),
           highlight: null,
+          // The row whose 「改」 input is open, its draft and send state.
+          tellNode: null,
+          tellDraft: "",
+          tellSending: false,
+          tellError: "",
           status: "",
           error: "",
           socket: null,

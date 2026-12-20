@@ -5,7 +5,7 @@ use crate::nmk_model::{NmkRole, is_n_agent};
 use crate::workspace::nmk::NmkInput;
 use crate::workspace::remote_nmk::{
     NMK_AGENT_NOT_RUNNING, NmkAgentInput, NmkAgentTarget, NmkApiPayload, NmkApiRequest,
-    NmkSnapshot, nmk_panels, nmk_questions, nmk_tree_rows, remote_nmk_not_found,
+    NmkSnapshot, NmkTell, nmk_panels, nmk_questions, nmk_tree_rows, remote_nmk_not_found,
 };
 
 impl WorkspaceController {
@@ -20,6 +20,7 @@ impl WorkspaceController {
             NmkApiRequest::Image(target, stage) => self.remote_nmk_image(&target, stage),
             NmkApiRequest::SessionSubscribe(target) => self.remote_nmk_session(&target),
             NmkApiRequest::Panels(target, since) => self.remote_nmk_panels(&target, since),
+            NmkApiRequest::Tell(tell) => self.remote_nmk_tell(tell),
         };
         match result {
             Ok(payload) => RemoteApiResult::Ok(payload),
@@ -57,11 +58,30 @@ impl WorkspaceController {
             .remote_nmk_workspace(workspace_id)
             .ok_or_else(remote_nmk_not_found)?;
         let data = &self.workspace.slots[index].data;
-        let questions = nmk_questions(&data.nmk, crate::file_sink::now_ms(), |agent| {
+        let now = crate::file_sink::now_ms();
+        let questions = nmk_questions(&data.nmk, now, |agent| {
             self.nmk_agent_label(&data.path, agent)
                 .unwrap_or_else(|| agent.to_owned())
         });
-        let tree = nmk_tree_rows(&data.nmk, self.workspace.nmk_requirements(index));
+        // The same rows the TUI tree draws, from the loaded projection; none before it loads.
+        let tree = self
+            .workspace
+            .nmk_view(&data.path)
+            .map(|view| {
+                let graph = view
+                    .canvas
+                    .columns(&data.nmk, &view.requirements, &view.facts);
+                let rows = crate::nmk_tree::rows(
+                    graph,
+                    &data.nmk,
+                    &view.requirements,
+                    &view.facts,
+                    self.app_language,
+                    now,
+                );
+                nmk_tree_rows(&rows, now)
+            })
+            .unwrap_or_default();
         Ok(RemoteApiPayload::Nmk(NmkApiPayload::Snapshot(
             NmkSnapshot {
                 workspace_id: workspace_id.to_owned(),
@@ -70,6 +90,31 @@ impl WorkspaceController {
                 tree,
             },
         )))
+    }
+
+    /// The tree's 「改」: queue the user's words about a node for its owner N through the same
+    /// canvas action the TUI tree uses. Example: ("n-…-t001", "先做后端") -> the owner N reads
+    /// 「用户对 orbitws#p001/t001 fav 说：先做后端」; empty text -> 400.
+    fn remote_nmk_tell(&mut self, tell: NmkTell) -> Result<RemoteApiPayload, RemoteApiError> {
+        let text = tell.text.trim();
+        if text.is_empty() || tell.node_id.trim().is_empty() {
+            return Err(remote_bad_request(
+                "invalid_request",
+                "node_id and text must not be empty",
+            ));
+        }
+        let index = self
+            .remote_nmk_workspace(&tell.workspace_id)
+            .ok_or_else(remote_nmk_not_found)?;
+        let path = self.workspace.slots[index].data.path.clone();
+        self.queue_app_event(AppEvent::Nmk(RuntimeEvent::Canvas(
+            path,
+            crate::nmk_canvas::NmkCanvasAction::Tell {
+                node: tell.node_id,
+                text: text.to_owned(),
+            },
+        )));
+        Ok(RemoteApiPayload::AgentOk)
     }
 
     /// The agent, started first when it has no process: the user's start, as opening it on the

@@ -172,10 +172,48 @@ export default defineComponent({
     }
 
     /**
-     * Title of a tree node by id, for reference chips.
+     * Sends the user's words about a node (「改」) to its owner N, then opens that N like the TUI.
+     *
+     * Example: ("n-…-t001", "先做后端") -> POST /api/nmk/tell, then the owner's page.
      */
-    function rowTitle(nodeId) {
-      return (snapshot.value?.tree ?? []).find((row) => row.node_id === nodeId && !row.ref)?.title ?? nodeId;
+    async function submitTell(row) {
+      const text = (props.tab.tellDraft ?? "").trim();
+      if (!text || props.tab.tellSending) {
+        return;
+      }
+      props.tab.tellSending = true;
+      props.tab.tellError = "";
+      try {
+        const response = await fetch("/api/nmk/tell", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ workspace_id: props.tab.workspaceId, node_id: row.node_id, text }),
+        });
+        if (!response.ok) {
+          throw new Error(t("tell api failed: {status}", { status: response.status }));
+        }
+        props.tab.tellNode = null;
+        props.tab.tellDraft = "";
+        if (row.owner) {
+          props.onOpenAgent(row.owner, nmkAgentTitle(row.owner));
+        }
+      } catch (failure) {
+        props.tab.tellError = failure instanceof Error ? failure.message : String(failure);
+      } finally {
+        props.tab.tellSending = false;
+      }
+    }
+
+    /**
+     * The status words with how long it has waited. Example: {text: "等 d165", minutes: 12} -> "等 d165 · 12 min".
+     */
+    function statusLine(status) {
+      if (!status) {
+        return "";
+      }
+      return Number.isFinite(status.minutes)
+        ? `${status.text} · ${t("{minutes} min", { minutes: status.minutes })}`
+        : status.text;
     }
 
     onMounted(connect);
@@ -271,9 +309,14 @@ export default defineComponent({
           >
             {hasChildren ? (collapsed ? "▸" : "▾") : ""}
           </span>
-          <span class="nmk-page__row-title">
-            {reference ? `↗ ${row.title}` : row.title}
+          <span class="nmk-page__row-title" title={row.id}>
+            {reference ? `↗ ${row.id} ${row.title}` : row.title}
           </span>
+          {row.questions > 0 ? (
+            <span class="nmk-page__row-questions" title={t("Questions for you")}>
+              ? {row.questions}
+            </span>
+          ) : null}
           {(row.workers ?? []).map((worker) => (
             <button
               type="button"
@@ -287,24 +330,64 @@ export default defineComponent({
               {nmkAgentTitle(worker)}
             </button>
           ))}
-          {!reference
-            ? (row.refs ?? []).map((target) => (
-                <button
-                  type="button"
-                  class="nmk-page__ref"
-                  key={`ref:${target}`}
-                  title={rowTitle(target)}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    jumpToRow(target);
-                  }}
-                >
-                  ↗
-                </button>
-              ))
-            : null}
-          <span class="nmk-page__status">{row.status}</span>
+          {row.in_flight > 0 ? (
+            <span class="nmk-page__in-flight" title={t("In flight below")}>
+              {row.in_flight}
+            </span>
+          ) : null}
+          <span
+            class={["nmk-page__status", row.status ? `nmk-page__status--${row.status.kind}` : ""]}
+          >
+            {statusLine(row.status)}
+          </span>
+          {!reference ? (
+            <button
+              type="button"
+              class="nmk-page__tell"
+              aria-label={t("Tell the owner about {name}", { name: row.title })}
+              onClick={(event) => {
+                event.stopPropagation();
+                props.tab.tellNode = props.tab.tellNode === row.node_id ? null : row.node_id;
+                props.tab.tellError = "";
+              }}
+            >
+              {t("Tell")}
+            </button>
+          ) : null}
         </div>
+      );
+    }
+
+    /**
+     * The 「改」 input under its row: the user's words go to the node's owner N.
+     */
+    function renderTellInput(row) {
+      return (
+        <form
+          class="nmk-page__tell-form"
+          key={`tell:${row.node_id}`}
+          style={{ paddingLeft: `${32 + (Number(row.level) || 0) * 16}px` }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            submitTell(row);
+          }}
+        >
+          <input
+            class="nmk-page__tell-input"
+            aria-label={t("Tell the owner about {name}", { name: row.title })}
+            placeholder={t("What should change? It goes to {owner}", { owner: nmkAgentTitle(row.owner) })}
+            value={props.tab.tellDraft ?? ""}
+            onInput={(event) => {
+              props.tab.tellDraft = event.target.value;
+            }}
+          />
+          <button type="submit" class="nmk-page__tell-send" disabled={props.tab.tellSending}>
+            {t("Send input")}
+          </button>
+          {props.tab.tellError ? (
+            <span class="nmk-page__tell-error">{t(props.tab.tellError)}</span>
+          ) : null}
+        </form>
       );
     }
 
@@ -334,7 +417,11 @@ export default defineComponent({
               <div class="nmk-page__empty">{t("No documents yet")}</div>
             ) : (
               <div class="nmk-page__tree" ref={treeElement}>
-                {visibleTreeRows(rows, props.tab.collapsed).map(renderTreeRow)}
+                {visibleTreeRows(rows, props.tab.collapsed).flatMap((item) =>
+                  !item.row.ref && props.tab.tellNode === item.row.node_id
+                    ? [renderTreeRow(item), renderTellInput(item.row)]
+                    : [renderTreeRow(item)],
+                )}
               </div>
             )}
           </section>

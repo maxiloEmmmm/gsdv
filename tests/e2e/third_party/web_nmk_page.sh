@@ -6,6 +6,10 @@
 # Rows (each prints PASS):
 # list      /api/workspace marks the workspace `nmk`; /api/nmk lists d1 for n-i-e2e (N · e2e) with
 #           its choices, pick and waited minutes, and no stall rows.
+# tree      The tree rows come from the shared model (nmk_tree): task t001, step Alpha under it,
+#           owned by n-i-e2e, with its repo#id.
+# tell      POST /api/nmk/tell (the tree's 「改」) on Alpha reaches n-i-e2e as 「用户对 … 说：…」;
+#           empty text is refused.
 # stopped   The session socket of the workspace N (not running) says `agent_not_running`.
 # input     POST /api/nmk/agent/input to that N starts it through NMK and the text plus Enter
 #           reach its terminal (the fixture's stdin record).
@@ -177,8 +181,18 @@ begin
   abort "FAIL d1 missing: #{snapshot}" unless d1 && questions.size == 1
   abort "FAIL d1 agent: #{d1}" unless d1['agent'] == 'n-i-e2e' && d1['agent_label'] == 'N · e2e'
   abort "FAIL d1 fields: #{d1}" unless d1['options'] == %w[30s 60s] && d1['recommend'] == '30s' && d1['waited_minutes'].to_i >= 5
-  abort "FAIL tree adapter: #{snapshot['tree']}" unless snapshot['tree'] == []
   puts "PASS list: #{d1.slice('id', 'agent', 'agent_label', 'waited_minutes')}"
+
+  # tree: the shared tree model's rows, Alpha owned by the intent's N.
+  tree = until_true('the tree lacks step Alpha') do
+    rows = get("/api/nmk?#{query}")&.fetch('tree')
+    rows if rows&.any? { |row| row['title'] == 'Alpha' }
+  end
+  alpha = tree.find { |row| row['title'] == 'Alpha' }
+  task = tree.find { |row| row['node_id'].end_with?('-t001') }
+  abort "FAIL tree rows: #{tree}" unless task && alpha['level'] > task['level'] && alpha['owner'] == 'n-i-e2e' && alpha['ref'].nil?
+  abort "FAIL tree ids: #{alpha}" unless alpha['id'].end_with?('aaaaaa') && alpha['node_id'].end_with?('aaaaaa')
+  puts "PASS tree: #{tree.size} rows; #{alpha.slice('level', 'id', 'owner')}"
 
   snapshots = socket("/api/nmk/ws?#{query}")
   first = message(snapshots)
@@ -211,6 +225,21 @@ begin
   end
   abort "FAIL pushed questions: #{pushed['questions']}" unless pushed['questions'].size == 2
   puts "PASS push: the socket sent the snapshot again with #{asked2.slice('decision_id', 'id').values.first || 'the new question'} from #{n}"
+
+  # tell: 「改」 on Alpha reaches its owner N as the user's words about the node.
+  code, body = post('/api/nmk/agent/input', {workspace_id: id, agent: 'n-i-e2e', text: 'ready'})
+  abort "FAIL owner input: #{code} #{body}" unless code == 200
+  identity('n-i-e2e')
+  code, body = post('/api/nmk/tell', {workspace_id: id, node_id: alpha['node_id'], text: 'tighten the timeout'})
+  abort "FAIL tell: #{code} #{body}" unless code == 200 && body['ok'] == true
+  told = until_true('the owner N never read the tell') do
+    path = prefix('n-i-e2e') + '.messages'
+    File.file?(path) && File.readlines(path).map { |line| JSON.parse(line) }.find { |m| m.include?('说：tighten the timeout') }
+  end
+  abort "FAIL tell names no node: #{told}" unless told.include?('Alpha')
+  code, = post('/api/nmk/tell', {workspace_id: id, node_id: alpha['node_id'], text: '  '})
+  abort "FAIL empty tell accepted: #{code}" unless code == 400
+  puts "PASS tell: n-i-e2e read #{told.lines.grep(/tighten/).first.to_s.strip.inspect}"
 
   # panel: the N's panel, opened from its terminal scope, with the chart cut out.
   panel_scope = {workspace: scope.fetch('GSDV_WORKSPACE_DIR'), terminal: "agent:#{n}"}.to_json
