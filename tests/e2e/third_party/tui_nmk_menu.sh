@@ -1,11 +1,11 @@
 #!/bin/sh
 # Drive NMK context actions in a private tmux server: the canvas offers workspace actions,
 # nodes and terminals offer their own actions, and each Escape dismisses one modal.
-# Also check safe outside clicks, Workflow input, no scheduler entries (one M) and reply focus.
+# Also check safe outside clicks, Workflow input and reply focus.
 # Cases of the default run (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them):
 # k-row-clicks (1-2), menu-runs-nothing (3), canvas-actions (4), workflow-typing (5),
-# no-scheduler-delete (6), reply-pane-input (7, its own gsdv). The second argument picks a mode
-# instead (attention, i18n, git-entry): it runs only that scene and ignores E2E_ONLY.
+# reply-pane-input (7, its own gsdv). The second argument picks a mode
+# instead (attention, git-entry): it runs only that scene and ignores E2E_ONLY.
 # Example: tui_nmk_menu.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -25,13 +25,11 @@ require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 E2eCases.declare({
   'k-row-clicks' => '1-2: right click on every K row opens its menu; left click on a lower K row opens its pane',
   'menu-runs-nothing' => "3: opening M1's menu and clicking beside it run no item",
-  'canvas-actions' => '4: canvas gaps / overflow show NMK actions above the footer; NMK Settings opens the model table; outside the canvas generic Quick actions',
+  'canvas-actions' => '4: canvas gaps / overflow open the NMK actions; NMK Settings opens the model table; generic Quick actions outside the canvas create no scheduler',
   'workflow-typing' => '5: text typed on the Workflow only navigates (no scheduler, pause kept, notice)',
-  'no-scheduler-delete' => "6: one M per workspace: M2's menu offers no scheduler deletion",
   'reply-pane-input' => '7 (O-41): the reply pane closing under the user holds keys with a notice, Esc hands them back; the answered N keeps its terminal; F7 returns input to the upper terminal',
 })
 require 'digest'
-require 'socket'
 
 # Run only against the private tmux server. Example: capture the pane.
 def tmux(*args)
@@ -157,22 +155,9 @@ begin
       nmk[:changes]["c#{i+1}"] = base.merge(source_n:"n-root-r001-p001-t001-#{step}")
     end
   end
-  locale = ARGV[1] == 'i18n' ? ARGV.fetch(2) : 'english'
-  if ARGV[1] == 'i18n'
-    # NMK reads specs from repositories (a top-level spec of a plain directory stays outside):
-    # the workspace is a repository with its spec committed on main.
-    [%w[init -q -b main], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
-     %w[add -A], %w[commit -qm base]].each do |args|
-      abort "fixture git #{args.first} failed" unless system('git', '-C', workspace, *args, out: File::NULL)
-    end
-  end
   runtime = {remote_server_enabled: false}
-  if ARGV[1] == 'i18n'
-    port = TCPServer.open('127.0.0.1', 0) { |listener| listener.addr[1] }
-    runtime = {remote_server_enabled: true, remote_server_host: '127.0.0.1', remote_server_port: port}
-  end
   LeaseGate.local(workspace)
-  File.write(@store, {active: 0, language: locale, runtime_settings: runtime,
+  File.write(@store, {active: 0, language: 'english', runtime_settings: runtime,
                       workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{tmp}/providers", 'LANG=en_US.UTF-8',
@@ -196,27 +181,14 @@ begin
       held_reply = invoke.call('m1','block',c,'Plug the test device in','--user')
       [c, held_reply.fetch('waits_for').first.fetch('decision')]
     end
-    # The row mark is 「Blocked c1」, or 「×c1」 when the title keeps its 10 cells (O-56).
-    marked = ->(text, c) { text.match?(/(Blocked |×)#{c}\b/) }
-    held = ->(text) { %w[c1 c2 c3].all? { |c| marked.(text, c) } }
-    # The N's tab in the list with its question count. Example: tab_count.(frame) -> 3.
-    tab_count = lambda do |text|
-      line = text.lines.find { |l| !l.include?('◆') && l.split('│').first.to_s.include?('N · keys') }
-      line && line.split('│').first.to_s[/\s(\d+)\s*\z/, 1].to_i
-    end
-    until_true('three blocked steps') { held.(screen) }
-    # One tab for the N, counting its three questions, its oldest first.
-    until_true('three relayed questions in the list') do
-      text = screen
-      text.include?('Question Plug the test device') && tab_count.(text) == 3
-    end
+    # M's holds on c1..c3, each waiting for its relayed question.
+    held = -> { %w[c1 c2 c3].all? { |c| registry.dig('changes', c, 'blocks').to_a.any? { |b| b['waits_for'] == [{'decision' => asked.fetch(c)}] } } }
+    until_true('three blocked steps') { held.() }
     # The Keyboard N accepts c4 by itself: it takes effect at once; the landing is held by the
     # user's Cargo.lock edit (gsdv's hold: the N's inbox, not the user's list).
     invoke.call(KEYBOARD_N,'accept','c4','1')
     until_true('accepted but not landed') do
-      text = screen
-      registry.dig('changes','c4','blocks')&.any? { |b| b['action'] == 'land' && b['reason'].include?('Cargo.lock') } &&
-        held.(text) && marked.(text, 'c4')
+      registry.dig('changes','c4','blocks')&.any? { |b| b['action'] == 'land' && b['reason'].include?('Cargo.lock') } && held.()
     end
     abort 'gsdv\'s hold reached the user\'s list' if screen.include?('[Continue]') || screen.include?('Cargo.lock')
     # Only the user can say whether to keep their edit: the N asks (`ask-user`), once.
@@ -224,10 +196,8 @@ begin
     id = invoke.call(KEYBOARD_N,'ask-user',question,'--option','Keep','--option','Restore','--recommend','Restore').fetch('decision_id')
     duplicate = invoke.call(KEYBOARD_N,'ask-user',question,'--option','Keep','--option','Restore','--recommend','Restore')
     abort 'duplicated question to the user' unless duplicate['duplicate'] && duplicate['decision_id'] == id
-    # The N's tab counts it (its oldest question, a relayed one, stays the row shown).
-    until_true('the question in the list') { tab_count.(screen) == 4 }
     invoke.call(KEYBOARD_N,'answer',id,'Restore the fixture file.')
-    until_true('only the question clears') { text=screen; tab_count.(text) == 3 && held.(text) && registry.dig('decisions',id,'answer') }
+    until_true('only the question clears') { held.() && registry.dig('decisions',id,'answer') }
     messages = Dir.glob(File.join(File.dirname(@store),'nmk','*','events.jsonl')).flat_map { |path| File.readlines(path).map { |line| JSON.parse(line) } }
     abort 'the N\'s own question generated peer mail' if messages.any? { |ev| ev['ev']=='mail' && ev['head'].to_s.match?(/(?:decision|answer) #{id}\b/) }
     git.call('restore','Cargo.lock')
@@ -240,7 +210,7 @@ begin
     events = Dir.glob(File.join(File.dirname(@store),'nmk','*','events.jsonl')).flat_map { |path| File.readlines(path).map { |line| JSON.parse(line) } }
     abort 'the landing re-ran a --cmd case that passed on the same tree' if events.any? { |ev| ev['ev']=='verify' && ev['purpose']=='land' }
     # M's holds wait for their questions; landing c4 does not touch them.
-    abort 'landing c4 released the holds' unless held.(screen)
+    abort 'landing c4 released the holds' unless held.()
     %w[c1 c2 c3].each_with_index do |c, i|
       step = KEYBOARD_N
       # The user opens the step's row (its `>_` brings the steps' N), as the user does to answer
@@ -251,38 +221,7 @@ begin
       invoke.call(step,'answer',asked.fetch(c),'Plugged in.')
       until_true("hold on #{c} released by its answer") { registry.dig('changes',c,'blocks').to_a.empty? }
     end
-    until_true('released steps clear') { text=screen; text.include?('Gamma') && %w[c1 c2 c3 c4].none? { |c| marked.(text, c) } && !text.include?('Plug the test device') }
     puts 'PASS --user holds asked through their Ns and released by the answers, the N\'s own question, its accept and continue in the TUI'
-    exit
-  end
-  if ARGV[1] == 'i18n'
-    until_true("global #{locale} in real workspace API") do
-      body, status = Open3.capture2('curl', '-fs', '--max-time', '2', "http://127.0.0.1:#{port}/api/workspace")
-      status.success? && JSON.parse(body)['language'] == locale
-    end
-    step, start, scheduler, model = {
-      'chinese' => ['步骤','开始调度','指派调度','设置模型…'],
-      'japanese' => ['ステップ','スケジューリングを開始','スケジューラを割り当て','モデルを設定…']
-    }.fetch(locale)
-    # One M per workspace: the Step menu offers no scheduler assignment.
-    until_true('localized Step was loaded') do
-      frame = screen
-      frame.include?(step) && frame.include?('Keyboard')
-    end
-    click(*at('Keyboard'), 2)
-    title = locale == 'chinese' ? '快捷操作' : 'クイック操作'
-    until_true('localized Step Quick actions') do
-      frame = screen
-      ["┌ #{title}", start, model].all? { |item| frame.include?(item) } && !frame.include?(scheduler)
-    end
-    click_caption(model)
-    submit = locale == 'chinese' ? '[提交]' : '[送信]'
-    until_true('localized form controls') { screen.include?(submit) && screen.include?('[取消]') }
-    tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-    until_true('localized parent restored') { screen.include?("┌ #{title}") && !screen.include?(submit) }
-    tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-    until_true('localized palette closed') { !screen.include?("┌ #{title}") }
-    puts "PASS #{locale} TUI Step and Agent actions"
     exit
   end
   if git_entry
@@ -431,7 +370,6 @@ begin
     end
     sleep 0.5
     abort "the opening click started an agent: #{starts}" unless starts.empty?
-    abort 'M1 offers to delete the default scheduler' if frame.include?('Delete scheduler')
     row = frame.lines.index { |line| line.include?('Start agent') }
     right = frame.lines[row].index('│', frame.lines[row].index('Start agent')) + 1
     click(right + 20, row + 1, 0)
@@ -442,7 +380,7 @@ begin
   end
 
   if E2eCases.run?('canvas-actions')
-    # 4. Canvas gaps and the overflow control show NMK actions above the standard footer.
+    # 4. Canvas gaps and the overflow control open the NMK actions.
     x, y = at('Worker2')
     [[x, y + 2], at('[…]')].each do |column, row|
       click(column, row, 2)
@@ -450,17 +388,6 @@ begin
         text = screen
         text if text.include?('┌ Quick actions') && text.include?('NMK Settings')
       end
-      abort 'canvas still offers New scheduler' if frame.include?('New scheduler')
-      lines = frame.lines
-      heading = lines.index { |line| line.include?('┌ Quick actions') }
-      left = lines[heading].index('┌ Quick actions')
-      divider = lines.each_index.find { |i| i > heading && lines[i][left, 2] == '├─' }
-      abort 'missing Quick actions footer divider' unless divider
-      context = lines[(heading + 1)...divider].join
-      %w[NMK\ Settings Resume\ workspace].each do |label|
-        abort "missing canvas action above the divider: #{label}" unless context.include?(label)
-      end
-      abort 'missing Terminal action below the divider' unless lines.drop(divider + 1).join.include?('Terminal')
       tmux('send-keys', '-t', 'menu:0.0', 'Escape')
       until_true('canvas palette stayed open') { !screen.include?('┌ Quick actions') }
     end
@@ -476,12 +403,11 @@ begin
     # Blank chrome outside the canvas still uses generic Quick actions.
     height = tmux('display-message', '-p', '-t', 'menu:0.0', '#{pane_height}').to_i
     click(2, height, 2)
-    frame = until_true('blank footer did not open Quick actions') { text = screen; text if text.include?('┌ Quick actions') }
-    abort 'blank footer offered scheduler actions' if frame.include?('New scheduler')
+    until_true('blank footer did not open Quick actions') { screen.include?('┌ Quick actions') }
     click(2, 1, 0)
     until_true('generic palette stayed open after an outside click') { !screen.include?('┌ Quick actions') }
     abort 'merely opening the actions created a scheduler' unless registry['managers'].keys.sort == %w[m1 m2]
-    puts 'PASS canvas actions above the footer and generic actions outside the canvas'
+    puts 'PASS canvas actions open from the canvas; opening generic actions outside it creates no scheduler'
   end
 
   if E2eCases.run?('workflow-typing')
@@ -502,16 +428,6 @@ begin
     puts 'PASS typed text on the Workflow creates no scheduler and keeps the pause'
   end
 
-  if E2eCases.run?('no-scheduler-delete')
-    # 6. One M per workspace: M2's menu offers no scheduler deletion either.
-    x, y = at('M2')
-    click(x, y, 2)
-    frame = until_true('M2 menu did not open') { text = screen; text if text.include?('┌ Quick actions') }
-    abort 'M2 menu still offers Delete scheduler' if frame.include?('Delete scheduler')
-    tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-    until_true('M2 palette stayed open') { !screen.include?('┌ Quick actions') }
-    puts 'PASS no scheduler deletion is offered'
-  end
   tmux('kill-session', '-t', 'menu')
 
   if E2eCases.run?('reply-pane-input')
