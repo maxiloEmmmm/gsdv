@@ -243,7 +243,7 @@ pub fn terminal_env(
     }
     env.insert("GSDV_HOOK_ENDPOINT".to_string(), hook::app_hook_endpoint());
     // agent 要能调用 `gsdv panel` / `gsdv watch`：注入可执行文件路径，并把指向它的 shim 目录放进 PATH。
-    if let Ok(exe) = std::env::current_exe() {
+    if let Some(exe) = crate::self_exe::path() {
         env.insert("GSDV_BIN".to_string(), exe.display().to_string());
     }
     if let Some(dir) = hook::gsdv_shim_dir()
@@ -290,9 +290,8 @@ pub fn terminal_env(
 }
 
 pub fn helix_args(spec: &HelixLaunchSpec) -> Vec<String> {
-    let config_path = std::env::current_exe()
-        .ok()
-        .and_then(|exe| hook::write_helix_hook_config(&hook::app_hook_endpoint(), &exe).ok());
+    let config_path = crate::self_exe::path()
+        .and_then(|exe| hook::write_helix_hook_config(&hook::app_hook_endpoint(), exe).ok());
     let mut args = vec![
         "--working-dir".to_string(),
         spec.workdir.display().to_string(),

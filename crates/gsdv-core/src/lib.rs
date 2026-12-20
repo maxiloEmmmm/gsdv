@@ -2,6 +2,7 @@
 pub mod agent;
 pub mod agent_files;
 pub mod agent_status_hook;
+pub mod self_exe;
 pub mod claude_provider;
 pub mod codex_config;
 pub mod codex_turns;

@@ -17,6 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use gsdv_core::cli::{Invocation, dispatch};
     // Before any subcommand: only real entrypoints may use ~/.gsdv/store (tests never do).
     gsdv_core::data::enable_home_store();
+    // The executable path is read now, before a rebuild could replace the file.
+    let _ = gsdv_core::self_exe::path();
     let invocation = dispatch();
     if let Invocation::Exit(status) = invocation {
         std::process::exit(status);

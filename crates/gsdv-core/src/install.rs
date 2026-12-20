@@ -156,7 +156,9 @@ pub fn install_self() -> Result<()> {
     if skip_global_install() {
         return Ok(());
     }
-    let current = std::env::current_exe().context("failed to resolve current executable")?;
+    let current = crate::self_exe::path()
+        .map(Path::to_path_buf)
+        .context("failed to resolve current executable")?;
     // 每一步失败都只记日志：只读的 ~/.claude/settings.json、~/.codex/hooks.json 或受管目录
     // 不能让 gsdv 整个起不来（以前直接 exit 1）。没有 hook 时 agent 状态点不更新，其余照常。
     // hook 脚本没写成功就不在 agent 配置里登记它：否则每次 hook 都会报 command not found。

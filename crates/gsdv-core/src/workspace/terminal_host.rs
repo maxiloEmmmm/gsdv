@@ -238,7 +238,11 @@ impl WorkspaceTerminalHost {
                     args.extend(["--".into(), r#"! "$GSDV_BIN" nmk connect"#.into()]);
                 }
                 AgentKind::Claude => {
-                    let exe = std::env::current_exe()?;
+                    let exe = crate::self_exe::path()
+                        .map(std::path::Path::to_path_buf)
+                        .ok_or_else(|| {
+                            std::io::Error::other("cannot resolve the gsdv executable")
+                        })?;
                     let hook = format!(
                         "{} agent-status-hook --nmk",
                         crate::shell::shell_quote(&crate::install::agent_hook_shell_path(&exe))

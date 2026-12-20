@@ -445,7 +445,7 @@ pub fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
 pub fn gsdv_shim_dir() -> Option<PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let exe = std::env::current_exe().ok()?;
+        let exe = crate::self_exe::path()?.to_path_buf();
         let runtime = app_hook_socket_dir();
         ensure_private_dir(&runtime).ok()?;
         // Concurrent checkouts can launch different builds. Each app's terminals
