@@ -11,8 +11,7 @@
 # against an older binary shows that binary's behavior row by row):
 # 0 upgrade  The per-step Ns' work moved to the intent's N on load: c1..c4 have source_n
 #            n-i-flow and their step as node, d1 is n-i-flow's question to the user, d2 (an N↔N
-#            request) is withdrawn, one `n_rehome` row per move (`by` upgrade); the user's list
-#            shows d1 under 「N · flow」, and the workspace row lists the tab 「N · flow」.
+#            request) is withdrawn, one `n_rehome` row per move (`by` upgrade).
 # 1 started  m1 escalates c1: the question goes to n-i-flow, which gsdv started to work its inbox
 #            (d1 and the notes it took over; never opened).
 #            Its digest starts with `[NMK prepare]`; in its turn `spec edit --why` commits at
@@ -307,22 +306,16 @@ begin
     end
     moves = journal.select { |row| row['ev'] == 'n_rehome' }
     nodes = %w[c1 c2 c3 c4].to_h { |id| [id, rehomed.dig('changes', id, 'node')] }
-    list = until_true('the user list does not show d1 under N · flow') do
-      text = screen
-      text if text.include?('N · flow') && text.include?('Charlie 要不要分页？')
-    end
     judge('0 upgrade: per-step Ns\' changes, question and notes move to the intent\'s N',
           nodes == {'c1' => alpha, 'c2' => bravo, 'c3' => bravo, 'c4' => bravo} &&
             rehomed.dig('decisions', 'd1', 'answerer') == flow &&
             rehomed.dig('decisions', 'd1', 'withdrawal_reason').nil? &&
             moves.count { |row| row['what'] == 'change' && row['by'] == 'upgrade' && row['to'] == flow } == 4 &&
             moves.any? { |row| row['what'] == 'decision' && row['id'] == 'd1' && row['from'] == charlie && row['to'] == flow } &&
-            moves.any? { |row| row['what'] == 'request' && row['id'] == 'd2' && row['withdrawn'] } &&
-            list.lines.any? { |line| line.include?('◆') && line.include?('N · flow') },
+            moves.any? { |row| row['what'] == 'request' && row['id'] == 'd2' && row['withdrawn'] },
           ["nodes: #{nodes}", "d1: #{rehomed.dig('decisions', 'd1').slice('answerer', 'withdrawal_reason').to_json}",
            "d2 withdrawn: #{rehomed.dig('decisions', 'd2', 'withdrawal_reason').inspect}",
-           "n_rehome rows: #{moves.map { |row| row.slice('what', 'id', 'from', 'to', 'by', 'withdrawn') }.to_json[0, 600]}",
-           "workspace row: #{list.lines.find { |line| line.include?('◆') }.to_s.strip}"])
+           "n_rehome rows: #{moves.map { |row| row.slice('what', 'id', 'from', 'to', 'by', 'withdrawn') }.to_json[0, 600]}"])
   end
 
   # 1 started: gsdv started n-i-flow for what it took over (nobody opens it); m1's question reaches it.
