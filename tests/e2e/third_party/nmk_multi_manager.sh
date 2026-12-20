@@ -33,8 +33,11 @@
 # rl  （另一套现场，NMK_MR_ONLY=last 只跑它）意图 N 的最后一条命令失败后 gsdv 重启：它没被启动，M 的恢复摘要
 #     列出它和 K 的最后一条命令与结果（「N n-i-dark-mode 最后：HH:MM branch … → 失败：…」「k1 最后：… ask … → ok」），
 #     不列别的意图线的 N；M `tell` 自己意图线的 N：gsdv 为它准备启动，它收到这条 note；`tell` 别的意图线的 N 被拒。
+# rq  （另一套现场）意图 N n-i-dark-mode 与它的变更的 K 各 `ask-user` 一个问题，gsdv 重启：N 再启动时收到
+#     「[NMK recovery for n-i-dark-mode]」，列出「- dN: 问题 (options: A / B)」和「`withdraw dN <why>`」；K 的
+#     worker 恢复摘要里也列出它自己的问题；没有未答问题的 n-i-export-csv 再启动时没有恢复摘要。
 # 用例（E2E_ONLY=<用例>[,…] 只跑这些，E2E_ONLY=list 列出；旧的 NMK_MR_ONLY=last 仍可用）：
-# last-command-recovery（rl，自己的现场）、fresh-intents（r0，自己的现场）、
+# last-command-recovery（rl，自己的现场）、question-recovery（rq，自己的现场）、fresh-intents（r0，自己的现场）、
 # intent-routing（r1–r11，后面的行依赖前面建好的台账，是一条序列）。
 # NMK_MULTI_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_multi_manager.sh [gsdv 二进制]
 set -eu
@@ -58,6 +61,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
 E2eCases.declare({
   'last-command-recovery' => "rl: after an intent N's failed command and a restart, M's recovery lists each agent's last command and result; M tells its own line's N (prepared), another line's N refused",
+  'question-recovery' => "rq: after a restart an N's recovery lists its open ask-user question (options, withdraw hint), a K's worker recovery lists its own; an N without one gets no recovery",
   'fresh-intents' => 'r0: fresh workspace, the first intent takes the idle m1, the second creates m2',
   'intent-routing' => 'r1-r11: old ledger seeded per intent, new M per intent, cross-M refusals, own K, no-intent changes held for the workspace N, restart, intent written in the doc routes to m3, idle M parks and resumes, recovery on the M2 tab',
 }, legacy: 'NMK_MR_ONLY', legacy_map: {'last' => 'last-command-recovery'})
@@ -84,6 +88,7 @@ EXPECT = {
   r11: {paused_by: 'm1', recover_on_m2: true, resumed: true},
   rl: {n_line: true, k_line: true, other_n_line: false, n_down: true, told: true, prepared: true, received: true,
        refused: true},
+  rq: {n_recovery: true, n_question: true, n_withdraw: true, k_recovery: true, k_question: true, other_none: true},
 }.freeze
 
 # 打印屏幕并结束（NMK_MULTI_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
@@ -420,6 +425,60 @@ def round_last(binary, fixture)
   quit
 end
 
+# 让 step 行的 N 在跑并返回它的 ID：菜单是 Start agent 就点它；gsdv 已在准备启动它（菜单是 Stop agent）时关掉菜单。
+# 示例：ensure_n('丙', 'dark01') -> "n-i-dark-mode"。
+def ensure_n(title, step)
+  row, x, = tree_row(title)
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
+  menu = until_true("#{title}: no agent menu") do
+    text = screen
+    text if text.include?('Start agent') || text.include?('Stop agent')
+  end
+  at = menu.lines.index { |line| line.include?('Start agent') && !line.include?('→ Start agent') }
+  if at
+    click_at(at, column(menu.lines[at], 'Start agent') + 6)
+  else
+    tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
+  end
+  identity(n_of(step)).fetch('GSDV_AGENT_ID')
+end
+
+# rq. N 与 K 各问用户一个问题、gsdv 重启：各自的恢复摘要列出自己的问题；没有问题的 N 没有恢复摘要。
+# 示例：round_questions(binary, fixture)。
+def round_questions(binary, fixture)
+  site(File.join(@tmp, 'q'), binary, fixture)
+  launch
+  n = start_n('丙', 'dark01')
+  change = submit_in_turn('dark01', '丙', '暗色开关').fetch('change_id')
+  other = start_n('甲', 'expo01')
+  submit_in_turn('expo01', '甲', '导出 CSV')
+  m1 = identity('m1')
+  k = cli(m1, 'dispatch', change, '实现暗色开关', '--plan', '0').fetch('worker_id')
+  received(k, "assignment #{change} plan 0")
+  dn = cli(identity(n), 'ask-user', '暗色要不要跟随系统？', '--option', '跟随系统', '--option', '只手动',
+           '--recommend', '跟随系统').fetch('decision_id')
+  dk = cli(identity(k), 'ask-user', '开关放在哪一栏？', '--option', '外观', '--option', '通用').fetch('decision_id')
+  until_true('questions not saved') { [dn, dk].all? { |d| registry.dig('decisions', d) } }
+  seen = {n => digests(n).size, k => digests(k).size, other => digests(other).size}
+  restart
+  k_recovery = received(k, "[NMK recovery for #{k}]", 60, from: seen[k])
+  ensure_n('丙', 'dark01')
+  n_recovery = received(n, "[NMK recovery for #{n}]", 60, from: seen[n])
+  ensure_n('甲', 'expo01')
+  # The other N's start-up mail (if any) is out once it has run a turn; give it time to arrive.
+  sleep 5
+  other_got = digests(other).drop(seen[other])
+  judge(:rq, {n_recovery: true, n_question: n_recovery.include?("- #{dn}: 暗色要不要跟随系统？ (options: 跟随系统 / 只手动)"),
+              n_withdraw: n_recovery.include?("`withdraw dN <why>`"), k_recovery: true,
+              k_question: k_recovery.include?("- #{dk}: 开关放在哪一栏？ (options: 外观 / 通用)") &&
+                k_recovery.include?("- #{change} plan 0"),
+              other_none: other_got.none? { |digest| digest.include?('[NMK recovery for') }},
+        ["#{n}: #{n_recovery.lines.map(&:strip).join(' ⏎ ')[0, 500]}",
+         "#{k}: #{k_recovery.lines.last(3).map(&:strip).join(' ⏎ ')[0, 400]}",
+         "#{other} after the restart: #{other_got.map { |d| d[0, 80] }.inspect}"])
+  quit
+end
+
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 # 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
@@ -428,6 +487,7 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @pane = 'nmk:0.0'
 begin
   round_last(binary, fixture) if E2eCases.run?('last-command-recovery')
+  round_questions(binary, fixture) if E2eCases.run?('question-recovery')
   if E2eCases.run?('fresh-intents')
     # r0. 全新工作区：第一条意图交给空着的 m1，第二条才新建 m2。
     site(File.join(@tmp, 'f'), binary, fixture)
