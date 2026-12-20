@@ -19,9 +19,14 @@
 #               once the Makefile has the four targets and an n-ws turn ends, AGENTS.md records
 #               「（自带）」 and m1 starts.
 # leases        gsdv's set recorded, machines lab1 (with usage) and lab2: make lease-list shows
-#               usage only where set; acquire; a second acquire names the holder and its INFO;
-#               release only by the holder; take needs the current holder; the lease survives a
-#               restart; take records taken_from; the new holder releases.
+#               usage only where set; bad RESOURCES syntax is refused; shared+shared coexist; an
+#               exclusive request names every conflicting holder and its INFO and changes nothing
+#               (all or nothing); omitted RESOURCES is `*` and conflicts with any resource, another
+#               holder's `*` with everything; acquiring again is `already`, shared -> exclusive
+#               upgrades only without other sharers; partial release; release only by the holder;
+#               leases survive a restart and an older gsdv's leases.json reads as `*` exclusive;
+#               take of one share moves it (taken_from) and leaves the other sharer; take of a
+#               resource FROM does not hold is refused; the holders release.
 # Example: sh tests/e2e/third_party/workspace_lease.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -43,7 +48,7 @@ E2eCases.declare({
   'setup-gsdv' => '`gsdv lease setup gsdv` writes lease.mk, appends the include, creates AGENTS.md `## gsdv`; M starts',
   'setup-local' => '`gsdv lease setup local` records local-only; M starts',
   'own-later' => 'legacy 「自行提供，进行中」 is no choice; four own targets + an n-ws turn -> gate passes, M starts',
-  'leases' => 'make lease-*: list usage, held error names holder and INFO, release only by holder, take needs holder, survives restart',
+  'leases' => 'make lease-* with RESOURCES: shared/exclusive/`*` conflicts, all or nothing, upgrade, partial release, take of one share, restart, old leases.json',
 })
 
 NOTE = '[测试机租约]'
@@ -160,10 +165,12 @@ def made(scope, *args)
   JSON.parse(out)
 end
 
-# Require a failed make run whose error says `reason`.
-def refused(scope, reason, *args)
+# Require a failed make run whose error says `reasons` (one string or several).
+# Example: refused(k8, ['held by workspace/m1', 'nothing changed'], 'lease-acquire', 'MACHINE=lab1').
+def refused(scope, reasons, *args)
   _, err, status = make(scope, *args)
-  abort "FAIL make #{args.join(' ')} was not refused with #{reason.inspect}: #{err}" if status.success? || !err.include?(reason)
+  missing = Array(reasons).reject { |reason| err.include?(reason) }
+  abort "FAIL make #{args.join(' ')} was not refused with #{missing.inspect}: #{err}" if status.success? || missing.any?
 end
 
 # One scene: a committed workspace with `files`, a ledger with c1 for m1 and k1, gsdv running.
@@ -272,34 +279,94 @@ if E2eCases.run?('own-later')
 end
 
 if E2eCases.run?('leases')
-  machines = {lab1: {address: '192.168.32.69', usage: '额外支持云平台业务'}, lab2: {address: '192.168.32.70'}}
+  machines = {lab1: {address: '10.0.0.1', usage: 'svc-a 联调'}, lab2: {address: '10.0.0.2'}}
   files = {'AGENTS.md' => "# Rules\n\n## gsdv\n\n#{GSDV_LINE}\n", '.gsdv/machines.json' => machines.to_json}
   scene('leases', files) do
     m1 = identity('m1')
     until_true('lease.mk installed') { file('Makefile').include?('include .gsdv/lease.mk') && File.exist?(File.join(@workspace, '.gsdv', 'lease.mk')) }
-    other = m1.merge('GSDV_AGENT_ID' => 'k9')
+    k9 = m1.merge('GSDV_AGENT_ID' => 'k9')
+    k8 = m1.merge('GSDV_AGENT_ID' => 'k8')
+    k7 = m1.merge('GSDV_AGENT_ID' => 'k7')
+    # The listed row of a machine, and its leases as {holder => claims}.
+    row = ->(name) { made(m1, 'lease-list').fetch('machines').find { |entry| entry['machine'] == name } }
+    holders = ->(name) { row.(name).fetch('leases').to_h { |lease| [lease.dig('info', 'holder'), lease['claims']] } }
+
     listed = made(m1, 'lease-list').fetch('machines')
-    abort "FAIL list: #{listed}" unless listed.map { |row| row['machine'] } == %w[lab1 lab2] &&
-      listed[0]['usage'] == '额外支持云平台业务' && !listed[1].key?('usage') && listed.all? { |row| row['lease'].nil? }
+    abort "FAIL list: #{listed}" unless listed.map { |entry| entry['machine'] } == %w[lab1 lab2] &&
+      listed[0]['usage'] == 'svc-a 联调' && !listed[1].key?('usage') && listed.all? { |entry| entry['leases'] == [] }
     refused(m1, 'registered: lab1, lab2', 'lease-acquire', 'MACHINE=lab9')
-    taken = made(m1, 'lease-acquire', 'MACHINE=lab1', 'INFO={"purpose":"e2e run","contact":"m1 tell"}')
-    abort "FAIL acquire: #{taken}" unless taken.dig('lease', 'info', 'holder') == 'workspace/m1'
-    refused(other, 'held by workspace/m1', 'lease-acquire', 'MACHINE=lab1')
-    refused(other, '"purpose":"e2e run"', 'lease-acquire', 'MACHINE=lab1')
-    refused(other, 'only its holder releases it', 'lease-release', 'MACHINE=lab1')
-    refused(other, '--from must name the current holder', 'lease-take', 'MACHINE=lab1', 'FROM=workspace/k3')
+    refused(m1, 'empty item', 'lease-acquire', 'MACHINE=lab1', 'RESOURCES=svc-a,')
+    refused(m1, 'unknown mode `rw`', 'lease-acquire', 'MACHINE=lab1', 'RESOURCES=svc-a:rw')
+    refused(m1, 'always exclusive', 'lease-acquire', 'MACHINE=lab1', 'RESOURCES=*:shared')
+
+    # shared + shared coexist on one resource.
+    a = made(m1, 'lease-acquire', 'MACHINE=lab1', 'RESOURCES=svc-a:shared', 'INFO={"purpose":"e2e run","contact":"m1 tell"}')
+    abort "FAIL acquire: #{a}" unless a.dig('lease', 'info', 'holder') == 'workspace/m1' && a.dig('lease', 'claims') == {'svc-a' => 'shared'}
+    made(k9, 'lease-acquire', 'MACHINE=lab1', 'RESOURCES=svc-a:shared', 'INFO={"purpose":"call svc-a"}')
+    sharing = {'workspace/m1' => {'svc-a' => 'shared'}, 'workspace/k9' => {'svc-a' => 'shared'}}
+    abort "FAIL shared+shared: #{holders.('lab1')}" unless holders.('lab1') == sharing
+
+    # An exclusive request names every conflicting holder and changes nothing (svc-b stays free).
+    refused(k8, ['svc-a (exclusive): svc-a shared held by workspace/m1', '"purpose":"e2e run"', 'held by workspace/k9',
+                 '"purpose":"call svc-a"', 'nothing changed'], 'lease-acquire', 'MACHINE=lab1', 'RESOURCES=svc-b,svc-a')
+    abort "FAIL all or nothing: #{holders.('lab1')}" unless holders.('lab1') == sharing
+    # Omitted RESOURCES is `*`: it conflicts with any resource another holder has.
+    refused(k8, '* (exclusive): svc-a shared held by workspace/m1', 'lease-acquire', 'MACHINE=lab1')
+    b = made(k8, 'lease-acquire', 'MACHINE=lab1', 'RESOURCES=svc-b', 'INFO={"purpose":"deploy svc-b"}')
+    abort "FAIL other resource: #{b}" unless b.dig('lease', 'claims') == {'svc-b' => 'exclusive'}
+    again = made(k8, 'lease-acquire', 'MACHINE=lab1', 'RESOURCES=svc-b:shared')
+    abort "FAIL exclusive + shared again: #{again}" unless again['already'] == true && again.dig('lease', 'claims') == {'svc-b' => 'exclusive'}
+
+    # shared -> exclusive upgrades only without other sharers.
+    refused(m1, 'svc-a (exclusive): svc-a shared held by workspace/k9', 'lease-acquire', 'MACHINE=lab1', 'RESOURCES=svc-a')
+    made(m1, 'lease-acquire', 'MACHINE=lab1', 'RESOURCES=svc-c:shared')
+    up = made(m1, 'lease-acquire', 'MACHINE=lab1', 'RESOURCES=svc-c')
+    abort "FAIL upgrade: #{up}" unless up.dig('lease', 'claims') == {'svc-a' => 'shared', 'svc-c' => 'exclusive'} && !up.key?('already')
+
+    # Another holder's `*` conflicts with everything.
+    whole = made(m1, 'lease-acquire', 'MACHINE=lab2', 'INFO={"purpose":"baseline"}')
+    abort "FAIL whole machine: #{whole}" unless whole.dig('lease', 'claims') == {'*' => 'exclusive'}
+    refused(k9, 'svc-d (shared): * exclusive held by workspace/m1', 'lease-acquire', 'MACHINE=lab2', 'RESOURCES=svc-d:shared')
+
+    # Partial release; a resource not held and a non-holder are refused.
+    part = made(m1, 'lease-release', 'MACHINE=lab1', 'RESOURCES=svc-c')
+    abort "FAIL partial release: #{part}" unless part.dig('lease', 'claims') == {'svc-a' => 'shared'}
+    refused(m1, 'workspace/m1 does not hold svc-z on lab1', 'lease-release', 'MACHINE=lab1', 'RESOURCES=svc-z')
+    refused(k7, 'only its holder releases it', 'lease-release', 'MACHINE=lab1')
+    refused(k9, '--from must name a current holder', 'lease-take', 'MACHINE=lab1', 'FROM=workspace/k3')
     quit
+
+    # An older gsdv's leases.json entry: one lease of the machine, no claims.
+    path = File.join(@workspace, '.gsdv', 'leases.json')
+    saved = JSON.parse(File.read(path))
+    abort "FAIL saved format: #{saved}" unless saved['lab1'].is_a?(Array)
+    saved['lab2'] = {info: {holder: 'workspace/k7', purpose: 'old'}, since: '2026-01-01T00:00:00+08:00'}
+    File.write(path, JSON.pretty_generate(saved))
     launch
     m1 = identity('m1')
-    other = m1.merge('GSDV_AGENT_ID' => 'k9')
-    kept = made(other, 'lease-list').fetch('machines').first
-    abort "FAIL lease lost over the restart: #{kept}" unless kept.dig('lease', 'info', 'holder') == 'workspace/m1'
-    over = made(other, 'lease-take', 'MACHINE=lab1', 'FROM=workspace/m1', 'INFO={"purpose":"take over"}')
-    abort "FAIL take: #{over}" unless over.dig('lease', 'taken_from') == 'workspace/m1' &&
-      over.dig('lease', 'info', 'holder') == 'workspace/k9'
+    k9 = m1.merge('GSDV_AGENT_ID' => 'k9')
+    k8 = m1.merge('GSDV_AGENT_ID' => 'k8')
+    kept = {'workspace/m1' => {'svc-a' => 'shared'}, 'workspace/k9' => {'svc-a' => 'shared'}, 'workspace/k8' => {'svc-b' => 'exclusive'}}
+    abort "FAIL leases lost over the restart: #{holders.('lab1')}" unless holders.('lab1') == kept
+    abort "FAIL old leases.json: #{row.('lab2')}" unless holders.('lab2') == {'workspace/k7' => {'*' => 'exclusive'}}
+
+    # Take one share: it moves to k8 with its mode, k9 keeps its share.
+    over = made(k8, 'lease-take', 'MACHINE=lab1', 'FROM=workspace/m1', 'RESOURCES=svc-a', 'INFO={"purpose":"take over"}')
+    abort "FAIL take: #{over}" unless over.dig('lease', 'claims') == {'svc-a' => 'shared', 'svc-b' => 'exclusive'} &&
+      over.dig('lease', 'taken_from') == 'workspace/m1' && over.dig('lease', 'info', 'holder') == 'workspace/k8'
+    after = {'workspace/k9' => {'svc-a' => 'shared'}, 'workspace/k8' => {'svc-a' => 'shared', 'svc-b' => 'exclusive'}}
+    abort "FAIL after take: #{holders.('lab1')}" unless holders.('lab1') == after
+    refused(k8, 'workspace/k9 does not hold svc-b on lab1', 'lease-take', 'MACHINE=lab1', 'FROM=workspace/k9', 'RESOURCES=svc-b')
     refused(m1, 'only its holder releases it', 'lease-release', 'MACHINE=lab1')
-    made(other, 'lease-release', 'MACHINE=lab1')
-    abort 'FAIL lab1 still held' unless made(m1, 'lease-list').fetch('machines').first['lease'].nil?
+    old = made(m1, 'lease-take', 'MACHINE=lab2', 'FROM=workspace/k7', 'INFO={"purpose":"take the old lease"}')
+    abort "FAIL take of the old lease: #{old}" unless old.dig('lease', 'claims') == {'*' => 'exclusive'} &&
+      old.dig('lease', 'taken_from') == 'workspace/k7'
+
+    made(k8, 'lease-release', 'MACHINE=lab1')
+    made(k9, 'lease-release', 'MACHINE=lab1')
+    made(m1, 'lease-release', 'MACHINE=lab2')
+    free = made(m1, 'lease-list').fetch('machines')
+    abort "FAIL not all free: #{free}" unless free.all? { |entry| entry['leases'] == [] }
   end
 end
 RUBY

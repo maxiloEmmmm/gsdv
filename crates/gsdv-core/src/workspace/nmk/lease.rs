@@ -140,13 +140,22 @@ impl WorkspaceRuntime {
         };
         let outcome = match request.command {
             Command::List => Ok((state.list(&machines), false)),
-            Command::Acquire { machine, info } => state.acquire(&machines, &machine, info),
+            Command::Acquire {
+                machine,
+                claims,
+                info,
+            } => state.acquire(&machines, &machine, claims, info),
             Command::Take {
                 machine,
                 from,
+                resources,
                 info,
-            } => state.take(&machines, &machine, &from, info),
-            Command::Release { machine, holder } => state.release(&machine, &holder),
+            } => state.take(&machines, &machine, &from, resources, info),
+            Command::Release {
+                machine,
+                holder,
+                resources,
+            } => state.release(&machine, &holder, resources),
             // Routed to the gate's job task before any read.
             Command::Setup { .. } => Err("setup is not a lease operation".into()),
         };

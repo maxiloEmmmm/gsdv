@@ -71,26 +71,31 @@ impl Gate {
     }
 }
 
-/// `.gsdv/lease.mk`: one target per `gsdv lease` command; make variables MACHINE, INFO,
-/// HOLDER and FROM go to the command as environment variables, so JSON needs no make quoting.
+/// `.gsdv/lease.mk`: one target per `gsdv lease` command; make variables MACHINE, RESOURCES,
+/// INFO, HOLDER and FROM go to the command as environment variables, so JSON needs no make
+/// quoting; an empty RESOURCES passes no `--resources` (acquire: the whole machine; take and
+/// release: all of the holder's). Example: `make lease-release MACHINE=lab1 RESOURCES=svc-a`
+/// -> `gsdv lease release lab1 --resources svc-a --holder ""`.
 const LEASE_MK_TEXT: &str = r#"# Written by gsdv (the workspace chose gsdv's lease set); edits are overwritten.
 # make lease-list
-# make lease-acquire MACHINE=lab1 INFO='{"purpose": "…", "deploy": "…", "contact": "…"}'
-# make lease-take MACHINE=lab1 FROM=com/k2 INFO='{…}'
-# make lease-release MACHINE=lab1
+# make lease-acquire MACHINE=lab1 RESOURCES=svc-a:shared,svc-b INFO='{"purpose": "…", "deploy": "…", "contact": "…"}'
+# make lease-acquire MACHINE=lab1 INFO='{…}'          (no RESOURCES: the whole machine, `*`)
+# make lease-take MACHINE=lab1 FROM=ws/k2 RESOURCES=svc-a INFO='{…}'
+# make lease-release MACHINE=lab1 RESOURCES=svc-b     (no RESOURCES: all of yours on lab1)
+# RESOURCES: name[:shared|:exclusive],… (mode omitted = exclusive; `*` = the whole machine).
 # INFO's "holder" and HOLDER default to <workspace dir name>/$GSDV_AGENT_ID.
-export MACHINE INFO HOLDER FROM
+export MACHINE RESOURCES INFO HOLDER FROM
 GSDV_LEASE = "$${GSDV_BIN:-gsdv}" lease
 
 .PHONY: lease-list lease-acquire lease-take lease-release
 lease-list:
 	@$(GSDV_LEASE) list
 lease-acquire:
-	@$(GSDV_LEASE) acquire "$$MACHINE" --info "$$INFO"
+	@$(GSDV_LEASE) acquire "$$MACHINE" $${RESOURCES:+--resources "$$RESOURCES"} --info "$$INFO"
 lease-take:
-	@$(GSDV_LEASE) take "$$MACHINE" --from "$$FROM" --info "$$INFO"
+	@$(GSDV_LEASE) take "$$MACHINE" --from "$$FROM" $${RESOURCES:+--resources "$$RESOURCES"} --info "$$INFO"
 lease-release:
-	@$(GSDV_LEASE) release "$$MACHINE" --holder "$$HOLDER"
+	@$(GSDV_LEASE) release "$$MACHINE" $${RESOURCES:+--resources "$$RESOURCES"} --holder "$$HOLDER"
 "#;
 
 /// Check the gate after a workflow load or an N's turn: a recorded choice passes (gsdv's set

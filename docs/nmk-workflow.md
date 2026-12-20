@@ -197,12 +197,14 @@ NMK 只看提交：用户没提交的东西对 K、`--cmd` 和试用树都不存
 - `gsdv lease setup gsdv`：写 `.gsdv/lease.mk`，`Makefile` 没有就建、有就在末尾追加 `include .gsdv/lease.mk`（已有自己的 lease-* 目标时不 include，记的那行改说 `make -f .gsdv/lease.mk lease-*`，绝不覆盖用户的目标），记 gsdv 那行；`gsdv lease setup local`：只记「测试机租约：只在本机测试」。都记在 `## gsdv`（没有就在文件末尾新建段，文件不存在就新建），打印记下的那行。
 - 闸门通过前 gsdv 不启动 M 和 K（停滞检查也不把它们算作停滞），用户打开的 N 照常运行；通过后有活的 M、K 照常恢复。
 
-**gsdv 的租约**（`lease.rs`，运行中的 gsdv 是工作区租约的唯一 owner）：机器登记在 `<ws>/.gsdv/machines.json`（用户或工作区 N 写，gsdv 只读），如 `{"lab1": {"address": "192.168.32.69", "usage": "额外支持云平台业务"}}`，`usage` 可选、一句粗略用途。占用在内存里，变了在后台写 `<ws>/.gsdv/leases.json`，写完才回复，重启后读回。租约永不过期，没有排队：
+**gsdv 的租约**（`lease.rs`，运行中的 gsdv 是工作区租约的唯一 owner）：机器登记在 `<ws>/.gsdv/machines.json`（用户或工作区 N 写，gsdv 只读），如 `{"lab1": {"address": "10.0.0.1", "usage": "svc-a 联调"}}`，`usage` 可选、一句粗略用途。租约是「机器 + 资源」：每台机器上每个占用人一份租约，`claims` 记它占的资源和模式（`shared` / `exclusive`，`*` 是整台机器）。占用在内存里，变了在后台写 `<ws>/.gsdv/leases.json`（机器 -> 占用人列表；旧版每台一份、没有 `claims` 的读成 `{"*": "exclusive"}`），写完才回复，重启后读回。租约永不过期，没有排队：
 
-- `gsdv lease acquire MACHINE [--info JSON]`：未登记的机器被拒并列出已登记的；空闲就占下；被占时报占用人、开始时间和它的整份 INFO。INFO 是占用人自己写的 JSON 对象，原样保存，只有 `holder` 必需（缺省 `<工作区目录名>/$GSDV_AGENT_ID`），其余如在做的变更、部署了什么、怎么联系它都随意。
-- `release MACHINE [--holder H]`：只有占用人能释放。`take MACHINE --from H [--info JSON]`：`--from` 必须是当前占用人，记下 `taken_from`。`list`：每台登记的机器的地址、用途（有才显示）、占用（空闲的也列）。
-- 经 gsdv 的 hook socket 发给运行中的 gsdv（与 `gsdv nmk` 同一个），不用文件锁；工作区取 `GSDV_WORKSPACE_DIR`，没有时取当前目录。`.gsdv/lease.mk` 把它包成 `make lease-acquire MACHINE=… INFO='{…}'`、`lease-take … FROM=…`、`lease-release MACHINE=…`、`lease-list`。
-- 被占时由 K 按占用人的 INFO 和它是否还在做事决定：等这台（比如性能回归要同一台作基线）、换一台，或确认它已不再使用后 take。
+- `--resources LIST`（make 的 `RESOURCES`）：逗号分隔的 `name[:shared|:exclusive]`，不写模式是独占，不写 LIST 是 `*`。空项、未知模式、`*` 配 shared 都报错。
+- 冲突：同一台、同一资源只有 shared+shared 能并存；不同资源互不冲突；`*` 与别人在这台的任何资源冲突，别人的 `*` 与一切冲突。
+- `gsdv lease acquire MACHINE [--resources LIST] [--info JSON]`：未登记的机器被拒并列出已登记的；全有或全无：任一项冲突整个请求失败、什么都不变，错误逐个列出冲突的资源和占用人、开始时间、整份 INFO。同一占用人再申请并进自己的租约：已占的幂等成功（回复带 `already`），shared -> exclusive 只在没有别人占这项时升级，已独占再要 shared 仍是独占。INFO 是占用人自己写的 JSON 对象，原样保存，只有 `holder` 必需（缺省 `<工作区目录名>/$GSDV_AGENT_ID`），其余如在做的变更、部署了什么、怎么联系它都随意。
+- `release MACHINE [--resources LIST] [--holder H]`：只有占用人能释放；不带 LIST 放掉它在这台的全部，带了只放那几项，放了不占的报错；占空的租约删掉。`take MACHINE --from H [--resources LIST] [--info JSON]`：`H` 必须正占着这些资源（不带 LIST 取它的全部），按原模式移到新占用人的租约，记下 `taken_from`，其他共享者不动。`list`：每台登记的机器的地址、用途（有才显示）、`leases`（空闲的也列，每个占用人一条：`info`、`since`、`claims`、有才显示的 `taken_from`）。
+- 经 gsdv 的 hook socket 发给运行中的 gsdv（与 `gsdv nmk` 同一个），不用文件锁；工作区取 `GSDV_WORKSPACE_DIR`，没有时取当前目录。`.gsdv/lease.mk` 把它包成 `make lease-acquire MACHINE=… RESOURCES=… INFO='{…}'`、`lease-take … FROM=…`、`lease-release MACHINE=…`、`lease-list`；RESOURCES 为空时不传 `--resources`。
+- 冲突时由 K 按占用人的 INFO 和它是否还在做事决定：等这台（比如性能回归要同一台作基线）、换一台，或确认它已不再使用后 take。
 
 
 - **`--on` 交付**：gsdv 记下机器名，把证据文件复制进证据目录（台账 `verified.cases.<case>.on`：`machine`、`evidence`），这一轮交给 M 读 diff 和证据（见「v2 主流程」的自动验收）。证明里旧台账的 `builds` 在加载时忽略。
