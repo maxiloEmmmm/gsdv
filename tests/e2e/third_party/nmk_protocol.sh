@@ -682,7 +682,7 @@ def round7(tmp, binary, step_starts: false)
   again = cli(m1, 'report', change, mouse, defect)
   abort "repeated report #{again}" unless again['duplicate'] && again['decision_id'] == report_id
   saved = until_true('report not saved') { registry.dig('decisions', report_id) }
-  abort "saved report #{saved}" unless saved['kind'] == 'report' && saved['source_n'] == ni &&
+  abort "saved report #{saved}" unless saved['kind'] == 'report' && saved['answerer'] == ni &&
                                         saved['change_id'] == change && saved['manager'] == 'm1' && saved['answer'].nil? &&
                                         saved['question'].start_with?('关于 ') && saved['question'].include?('Mouse')
   abort "the change took on the fix: #{registry.dig('changes', change, 'workers')}" unless registry.dig('changes', change, 'workers') == [worker]
