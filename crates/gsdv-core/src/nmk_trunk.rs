@@ -285,8 +285,12 @@ pub async fn advance(repo: &Path, branch: &str, old: &str, new: &str) -> Result<
         let _ = git_exit(checkout, &["update-index", "-q", "--refresh"], &[]).await?;
     }
     let name = format!("{HEADS}{branch}");
+    // Not killed when gsdv drops it (quit mid-advance): a killed git leaves `<branch>.lock`
+    // behind and every later write of the branch fails; closing its stdin aborts the
+    // transaction and git removes the lock itself.
     let mut transaction = command(repo)
         .await
+        .kill_on_drop(false)
         .args(["update-ref", "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
