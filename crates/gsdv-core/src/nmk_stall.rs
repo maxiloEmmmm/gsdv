@@ -7,7 +7,7 @@
 //! (no busy agent, no deliverable mail, no job or timer, nothing waiting for the user or an
 //! N) is a stall once it has lasted [`QUIET_MS`]. The runtime gathers [`StallFacts`]; the
 //! result lives in `NmkState::stalls` (its writer is the runtime's stall check) and the
-//! 待确认 / 进度 tabs and an N's `show` read it.
+//! 待确认 tab and an N's `show` read it.
 use crate::data::AppLanguage;
 use crate::nmk_model::NmkState;
 use serde::Serialize;

@@ -1,6 +1,5 @@
-//! The reply area of the desktop NMK view, under the workflow tree: the user's questions
-//! (待确认), the progress board (进度: 在动, the 卡住 forest, 没人管, 等你), or the document change feed
-//! (文档变更).
+//! The reply area of the desktop NMK view, under the document tree: the user's questions
+//! (待确认) or the document change feed (文档变更). Where each change stands is the tree's status.
 use super::{DesktopView, kind_word, left_elide, right_elide, text_width};
 use egui::Ui;
 use egui_antd as ant;
@@ -13,19 +12,16 @@ enum ReplyView {
     /// The user's questions.
     #[default]
     Replies,
-    /// The progress board: 在动, the 卡住 forest, 没人管, then 等你.
-    Progress,
     /// The document change feed.
     Docs,
 }
 
-/// The reply area under the tree: tabs 「待确认 N」, 「进度」 and 「文档变更 M」; 待确认 lists the
-/// user's questions (one row per N, its oldest question) and then any stall line, 进度 the stall
-/// lines, then the board (在动, the 卡住 forest, 没人管) and the questions as 等你, 文档变更 the
-/// feed, newest first, unread rows strong (M unread). Nothing shows when every tab is empty. A question or feed row sets `open` to its
-/// item: the caller brings its N to the center and shows the item in the right panel. A stall
-/// line's [重启] returns the restart of its agent.
-/// Example: one question and two feed rows, one unread -> 「待确认 1 · 进度 · 文档变更 1」;
+/// The reply area under the tree: tabs 「待确认 N」 and 「文档变更 M」; 待确认 lists the user's
+/// questions (one row per N, its oldest question) and then any stall line, 文档变更 the feed,
+/// newest first, unread rows strong (M unread). Nothing shows when every tab is empty. A
+/// question or feed row sets `open` to its item: the caller brings its N to the center and shows
+/// the item in the right panel. A stall line's [重启] returns the restart of its agent.
+/// Example: one question and two feed rows, one unread -> 「待确认 1 · 文档变更 1」;
 /// clicking [重启] on 「M1 已被熔断停止 …」 -> Some(Restart("m1")).
 pub(super) fn reply_area(
     ui: &mut Ui,
@@ -34,11 +30,7 @@ pub(super) fn reply_area(
 ) -> Option<NmkCanvasAction> {
     let state = view.state;
     let replies = gsdv_core::nmk_replies::pending_tabs(state, view.requirements);
-    if replies.is_empty()
-        && state.doc_changes.is_empty()
-        && state.changes.is_empty()
-        && state.stalls.is_empty()
-    {
+    if replies.is_empty() && state.doc_changes.is_empty() && state.stalls.is_empty() {
         return None;
     }
     let mut restart = None;
@@ -46,7 +38,7 @@ pub(super) fn reply_area(
     let mut current: ReplyView = ui.data(|data| data.get_temp(id)).unwrap_or_default();
     let questions: usize = replies.iter().map(|tab| tab.count).sum();
     ui.horizontal(|ui| {
-        // A narrow column keeps all three tabs whole inside it: the feed takes its short name,
+        // A narrow column keeps both tabs whole inside it: the feed takes its short name,
         // then every tab its compact one.
         let font = egui::TextStyle::Button.resolve(ui.style());
         let pad = 2.0 * ui.spacing().button_padding.x;
@@ -67,7 +59,7 @@ pub(super) fn reply_area(
                     <= room
             },
         );
-        let tabs = [ReplyView::Replies, ReplyView::Progress, ReplyView::Docs];
+        let tabs = [ReplyView::Replies, ReplyView::Docs];
         for (text, tab) in labels.into_iter().zip(tabs) {
             if ui
                 .selectable_label(current == tab, egui::RichText::new(text).strong())
@@ -97,25 +89,6 @@ pub(super) fn reply_area(
                         ant::TextKind::Secondary,
                         gsdv_core::i18n::text(view.language, "No questions for you"),
                     );
-                }
-            }
-            ReplyView::Progress => {
-                // What is stuck leads the progress, above the board.
-                if let Some(action) = stall_lines(ui, view, now) {
-                    restart = Some(action);
-                }
-                let rows = gsdv_core::nmk_board::board(state, view.requirements, view.live);
-                if rows.is_empty() && replies.is_empty() && state.stalls.is_empty() {
-                    ant::typography(
-                        ui,
-                        ant::TextKind::Secondary,
-                        gsdv_core::i18n::text(view.language, "Nothing in progress"),
-                    );
-                }
-                board_rows(ui, view, &rows);
-                if !replies.is_empty() {
-                    ui.strong(gsdv_core::i18n::text(view.language, "Waiting for you"));
-                    question_rows(ui, view, &replies, open, now);
                 }
             }
             ReplyView::Docs => {
@@ -161,32 +134,9 @@ pub(super) fn reply_area(
     restart
 }
 
-/// The board's rows under their section headings (「在动」, 「卡住」, 「没人管」), one line each,
-/// cut to the column with the whole row (every K, the N, waits and what waits on it) on hover;
-/// a moving row in the primary color, a stuck root strong, its waiters plain.
-/// Example: 「卡住」, ".69 环境准备 c24 · k14 闲着 · 挡住 2 个", "  ├ 任务中心去掉下载 c14 · k13 等它".
-fn board_rows(ui: &mut Ui, view: &DesktopView<'_>, rows: &[gsdv_core::nmk_board::BoardRow]) {
-    use gsdv_core::nmk_board::Section;
-    let mut section = None;
-    for row in rows {
-        if section != Some(row.section) {
-            section = Some(row.section);
-            ui.strong(row.section.title(view.language));
-        }
-        let text = egui::RichText::new(format!("  {}", row.line(view.language)));
-        let text = match row.section {
-            Section::Moving => text.color(ant::Theme::current(ui).primary.normal),
-            Section::Stuck if row.depth == 0 => text.strong(),
-            Section::Stuck | Section::Unattended => text,
-        };
-        ui.add(egui::Label::new(text).truncate())
-            .on_hover_text(row.tip(view.language));
-    }
-}
-
 /// The user's questions, one row per N: its title (with the oldest question's age and the
 /// count), then the question line with what waits on it; a click sets `open` to its questions.
-/// Shown in 待确认 and as 进度's 「等你」. Example: "导入 · 已等 3 分钟 (1)" over "问题 导入要跳过表头吗？".
+/// Example: "导入 · 已等 3 分钟 (1)" over "问题 导入要跳过表头吗？".
 fn question_rows(
     ui: &mut Ui,
     view: &DesktopView<'_>,

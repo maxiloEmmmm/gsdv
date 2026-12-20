@@ -17,7 +17,7 @@ use std::path::Path;
 /// Restore the NMK canvas of a three-repo workspace and use its rows.
 ///
 /// Example: clicking `Workspace orbitws` opens the aggregate (`Coordination nodes`); the
-/// `Local part` step's Agent opens the stopped n-i-fav-delete (the user stopped it), showing
+/// `Delete button` step's Agent opens the stopped n-i-fav-delete (the user stopped it), showing
 /// `Agent is stopped.` and `Start agent`, which starts it (O-52); no per-node N is ever started.
 #[test]
 fn nmk_canvas_workspace_aggregate_and_intent_n_start() {
@@ -79,10 +79,11 @@ fn nmk_canvas_workspace_aggregate_and_intent_n_start() {
         find(h, "Coordination nodes")
     });
 
-    // 2. One N per intent: the Local part step's Agent opens n-i-fav-delete, which the user
-    // stopped (O-52): the center shows that and a [Start agent] button, which starts it.
-    let step = wait_for(&mut gui, "Local part step row", 30, |h| {
-        find_exact(h, "Local part", 0.0..400.0)
+    // 2. One N per intent: the Delete button step (the UI part fav lists) opens n-i-fav-delete,
+    // which the user stopped (O-52): the center shows that and a [Start agent] button, which
+    // starts it.
+    let step = wait_for(&mut gui, "Delete button step row", 30, |h| {
+        find_exact(h, "Delete button", 0.0..620.0)
     });
     let open = gui
         .query_all_by_label("Open Agent")
@@ -91,7 +92,7 @@ fn nmk_canvas_workspace_aggregate_and_intent_n_start() {
             let gap = |r: &egui::Rect| (r.center().y - step.center().y).abs();
             gap(a).total_cmp(&gap(b))
         })
-        .expect("Open Agent button on the Local part row");
+        .expect("Open Agent button on the Delete button row");
     click(&mut gui, open.center());
     let start = wait_for(&mut gui, "stopped N panel with Start agent", 30, |h| {
         find(h, "Agent is stopped.")?;

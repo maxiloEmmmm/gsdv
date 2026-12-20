@@ -1,7 +1,6 @@
 //! The progress board: what is moving, what is stuck and on whom, what nobody looks after.
 //! A pure function of the ledger, the requirement projection and the runtime's busy/idle facts
-//! ([`Live`]); the GUI and TUI 进度 tabs and the overview's block list all render its rows, so
-//! every frontend says the same words.
+//! ([`Live`]); the overview's block list renders its rows.
 //!
 //! 卡住 is an inverted wait forest: each root is a change that waits on no open change (it may
 //! wait on a decision or a hold), under it every open change that waits on it, recursively.

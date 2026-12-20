@@ -12,8 +12,8 @@ use serde_json::json;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-/// m1 stopped by the breaker with 6 messages and 5 open changes waiting: [Restart] in
-/// 「Progress」 returns `Restart("m1")`.
+/// m1 stopped by the breaker with 6 messages and 5 open changes waiting: [Restart] on its stall
+/// line returns `Restart("m1")`.
 ///
 /// Example: click [Restart] -> `Some(Restart("m1"))`.
 #[test]
@@ -58,7 +58,8 @@ fn stall_restart_restarts_its_agent() {
                 selected: None,
                 active_manager: "m1",
                 language: AppLanguage::English,
-                live: &Default::default(),
+                workspace: std::path::Path::new("/ws"),
+                ledger_rev: 0,
             };
             if let Some(action) =
                 nmk_canvas::show(ui, view, &mut None, |_| NodeActivity::Idle, |_, _| {})
@@ -66,8 +67,6 @@ fn stall_restart_restarts_its_agent() {
                 *clicked.borrow_mut() = Some(action);
             }
         });
-    harness.run_steps(3);
-    harness.get_by_label("Progress").click();
     harness.run_steps(3);
     harness.get_by_label("[Restart]").click();
     harness.run_steps(2);
