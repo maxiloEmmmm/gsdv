@@ -60,8 +60,10 @@ pub fn remove_workers(state: &mut NmkState) -> Removed {
     }
     let mut withdrawn = Vec::new();
     for (id, decision) in &mut state.decisions {
-        if decision.pending() && decision.manager.is_empty() && gone(&decision.answerer) {
-            decision.withdrawal_reason = Some(withdrawal_reason(&decision.answerer));
+        // A K's question: relayed to its N (worker set), or one it answered itself (older ledgers).
+        let asker = decision.asked_by().to_owned();
+        if decision.pending() && decision.manager.is_empty() && gone(&asker) {
+            decision.withdrawal_reason = Some(withdrawal_reason(&asker));
             withdrawn.push(id.clone());
         }
     }

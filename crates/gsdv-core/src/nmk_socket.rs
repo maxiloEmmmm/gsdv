@@ -386,8 +386,13 @@ pub enum Command {
     },
     /// Any role: ask the user one question the documents and the intent cannot decide (a product
     /// behavior or an architecture-level choice); it is the only thing in the user's list.
-    /// The asker answers it with `answer` after the user replied in its conversation.
+    /// Only Ns talk with the user: an N answers its own with `answer` after the user replied in
+    /// its conversation; an M's or K's goes to the intent's N, which asks the user and answers.
     AskUser {
+        /// `--change` (M only): the change whose N asks the user, e.g. Some("c3"); None for the
+        /// N of the M's one intent line.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change_id: Option<String>,
         /// The phenomenon in one plain line, e.g. "导出要不要同时给 Excel？".
         question: String,
         /// `--option` (repeatable): the choices, e.g. ["只要 CSV", "CSV 和 Excel"].
@@ -419,15 +424,20 @@ Any role:
                                                session starts with); run it when a digest says so
   gsdv nmk overview [--panel ID] [--markdown]  Live Panel of the whole workspace's NMK state
                                                (graph, lanes, K activity, blocks, open changes)
-  gsdv nmk ask-user QUESTION [--option A]... [--recommend A] [--detail-file F]
+  gsdv nmk ask-user QUESTION [--option A]... [--recommend A] [--detail-file F] [--change CHANGE]
                                                one question for the user the documents and the intent
                                                cannot decide (a product behavior or an architecture-level
                                                choice): one plain line, its choices and your pick; F is
                                                Markdown (the design or pseudocode) the user reads when
-                                               clicking it. It is the only thing the user's list shows;
-                                               opening it opens your conversation, where the user replies
-  gsdv nmk answer DECISION TEXT                close your question to the user once the user replied
-  gsdv nmk withdraw DECISION REASON            withdraw your question to the user
+                                               clicking it. It is the only thing the user's list shows.
+                                               Only Ns talk with the user: an N's opens its conversation,
+                                               where the user replies; an M's or K's goes to the intent's
+                                               N, which asks the user, and the answer comes back to you
+                                               as a message (a K's is about its assignment; an M names
+                                               the change with --change when it owns several intents)
+  gsdv nmk answer DECISION TEXT                N: close a question to the user once the user replied
+                                               (a relayed one's answer goes to its asker)
+  gsdv nmk withdraw DECISION REASON            withdraw a question to the user you asked or ask
 N (the workspace N or an intent's N; it writes any document; every command takes effect at once):
   gsdv nmk submit development STEP TEXT         develop a step (6-character ID or 仓库名#…/stepid)
   gsdv nmk submit smoke|research NODE TEXT     check a step, task or project
@@ -1093,8 +1103,9 @@ fn parse(args: &[&str]) -> Result<Command> {
         }
         ["ask-user", question, rest @ ..] => {
             let (options, rest) = repeated(rest, "--option");
-            let flags = flags(&rest, &["--recommend", "--detail-file"])?;
+            let flags = flags(&rest, &["--recommend", "--detail-file", "--change"])?;
             Command::AskUser {
+                change_id: flags.get("--change").map(|change| text(change)),
                 question: text(question),
                 options: options.into_iter().map(text).collect(),
                 recommend: flags.get("--recommend").map(|choice| text(choice)),

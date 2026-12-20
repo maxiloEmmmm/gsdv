@@ -545,15 +545,13 @@ fn wait_outcomes(id: &str, decision: &NmkDecision, state: &NmkState) -> Option<S
 }
 
 /// The question of an open decision as its N first reads it; None for the N's own question to
-/// the user (it asked it). Example: d3 from m1 -> Some("decision d3 about c4 from m1; …").
+/// the user (it asked it). Example: d3 from m1 -> Some("decision d3 about c4 from m1; …");
+/// d5 k1 asked the user -> Some("[待你问用户] d5 来自 k1（c4）：…\n在你的对话里问用户；…").
 fn decision_question(id: &str, decision: &NmkDecision) -> Option<String> {
     let from = decision.asked_by();
     let text = match decision.kind {
-        NmkDecisionKind::User if decision.manager.is_empty() => return None,
-        NmkDecisionKind::User => format!(
-            "question {id} for the user from {from} about {}: {}\nIt is in the user's list; their answer (`answer {id}`) releases {}.",
-            decision.change_id, decision.question, decision.change_id
-        ),
+        NmkDecisionKind::User if !decision.relayed() => return None,
+        NmkDecisionKind::User => relayed_question(id, decision),
         NmkDecisionKind::Question => format!(
             "decision {id} about {} from {from}; reply_to={}\n{}",
             decision.change_id,
@@ -571,6 +569,35 @@ fn decision_question(id: &str, decision: &NmkDecision) -> Option<String> {
         NmkDecisionKind::Request => return None,
     };
     Some(text)
+}
+
+/// A question an M or K asked the user (`ask-user`, M's `block --user`), as the N that asks
+/// the user for it reads it: who asked, about which change, its choices and pick, and how to
+/// settle it. Example: d5 from k1 on c4 -> "[待你问用户] d5 来自 k1（c4）：端口用哪个？\n选项：8080
+/// / 9090\n推荐：8080\n在你的对话里问用户；用户答了就 answer d5 结论，结论会转给 k1；不需要再问就
+/// withdraw d5 原因".
+fn relayed_question(id: &str, decision: &NmkDecision) -> String {
+    let from = decision.asked_by();
+    let about = if decision.change_id.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", decision.change_id)
+    };
+    let mut text = format!(
+        "[待你问用户] {id} 来自 {from}{about}：{}",
+        decision.question
+    );
+    if !decision.options.is_empty() {
+        let _ = write!(text, "\n选项：{}", decision.options.join(" / "));
+    }
+    if let Some(choice) = &decision.recommend {
+        let _ = write!(text, "\n推荐：{choice}");
+    }
+    let _ = write!(
+        text,
+        "\n在你的对话里问用户；用户答了就 answer {id} 结论，结论会转给 {from}；不需要再问就 withdraw {id} 原因"
+    );
+    text
 }
 
 /// Everything in an N's inbox, as the events it would have received online: the message of

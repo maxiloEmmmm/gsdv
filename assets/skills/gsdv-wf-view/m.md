@@ -17,10 +17,10 @@
 
 ## 回答与等待
 
-- K 的问题 `qN`：按文档和意图 `answer qN TEXT`；执行细节让 K 自己定。要改文档的事（产品行为、作废 case、拆 step）`escalate CHANGE QUESTION` 给 N；先 `show CHANGE` 看 `node_decisions`，同一件事已在途就让 K `depend` 那一条。你自己判断不了的，直接 `ask-user`。
+- K 的问题 `qN`：按文档和意图 `answer qN TEXT`；执行细节让 K 自己定。要改文档的事（产品行为、作废 case、拆 step）`escalate CHANGE QUESTION` 给 N；先 `show CHANGE` 看 `node_decisions`，同一件事已在途就让 K `depend` 那一条。你自己判断不了的 `ask-user`（拥有几条意图线时加 `--change cN`），gsdv 交给意图的 N 去问用户，答复作为消息回到你。
 - 等结果 `await CHANGE`；等变更合入或问题答复 `block CHANGE "原因" [--worker K] --wait ID...`；只有用户能亲手做的事 `block CHANGE "要用户做什么" --user`（gsdv 经 N 问用户）；gsdv 自己的阻塞要等别的变更 `block CHANGE --hold land|ready[:K] --wait ID...`。登记完结束本轮。
 - 发现别的 step 的缺陷，或要别的仓库配合改：`report CHANGE 目标 TEXT`（目标是 step ID、`仓库名#…` 或仓库名，先用 `spec graph` 找管这块的 task），写清现象、要改什么、是只改文档还是要开发。不要用 `tell` 给 K 加别的 step 的活：那些活会算进当前变更交付。
-- 变更要不要放弃、能不能按未验证收尾，由用户定：问用户，或请 N 问。
+- 变更要不要放弃、能不能按未验证收尾，由用户定：`ask-user`，经 N 问用户。
 
 ## 看 diff
 

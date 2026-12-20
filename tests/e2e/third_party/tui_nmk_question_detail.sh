@@ -20,14 +20,17 @@
 #
 # Cases (E2E_ONLY=<case>; both use the scene above, each sets up its own questions):
 # detail       the rows above (stored, depend, line, panel, answer).
-# any-asker    any NMK agent asks the user: the K and m1 each run `ask-user` (reply 「已进入用户的
-#              待确认…」, ledger `answerer` is the asker); the K `depend`s on its own question; both
-#              reach the list; clicking the K's question opens the K's terminal (「codex native session k1」) and
-#              the panel 「● 问题 · K1…」; the N may not answer it; the K answers it (hold
-#              released, journal `auto_continue`), m1 withdraws its own; an answered decision
-#              stored under the old key `source_n` loads and is written back as `answerer`.
+# relayed      only the N talks with the user: the K (`--change` refused) and m1 (one intent line,
+#              no --change) run `ask-user`; reply 「已交给 n-i-e2e 去问用户…」, ledger `answerer` is
+#              the N with `worker` / `manager` the asker, journal `ask_user` names the answerer; the N
+#              reads 「[待你问用户] dX 来自 k1（c1）：…」 with 选项 / 推荐; the K's question sits under
+#              the N's row and opens the N's terminal and panel 「● 问题 · N · e2e」 with both; the K
+#              may not answer; the N answers -> the K reads 「dX 用户答复：…」; m1 `block … --wait` on
+#              its question reads the answer in its release note only (no second note); the N
+#              withdraws a K question -> the K reads the withdrawal; an answered decision stored
+#              under the old key `source_n` loads and is written back as `answerer`.
 # Example: sh tests/e2e/third_party/tui_nmk_question_detail.sh [gsdv binary]
-#          E2E_ONLY=any-asker sh tests/e2e/third_party/tui_nmk_question_detail.sh
+#          E2E_ONLY=relayed sh tests/e2e/third_party/tui_nmk_question_detail.sh
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
@@ -45,7 +48,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 E2eCases.declare({
   'detail' => 'a question with a detail: ledger keeps it (missing / oversize refused), the K depends on it, one list row at 139x69 and 100x30, the right panel renders options, pick and code, the answer releases the hold and the panel follows',
-  'any-asker' => "a K and an M ask the user: rows 「M1」 then the K's caption, ! on the M tab and K card, the K's row opens the K's terminal and panel, only the K answers (its depend released), the M withdraws its own; an old `source_n` decision loads as `answerer`",
+  'relayed' => "a K's and an M's ask-user go to the intent's N: it reads [待你问用户], both sit under its row, which opens the N; the N answers -> the K reads 用户答复, the M's hold carries its answer once; the N's withdrawal reaches the K; an old `source_n` decision loads as `answerer`",
 })
 
 QUESTION = 'Store tasks in a JSON file or SQLite?'
@@ -68,10 +71,11 @@ DETAIL = <<~MD
   ```
 MD
 ANSWER = 'SQLite: tasks persist in tasks.db'
-# any-asker: the K's and the M's questions, the K's answer, the seeded old-format decision.
+# relayed: the K's and the M's questions, their answers, the seeded old-format decision.
 K_QUESTION = 'Which port should the demo server listen on?'
 M_QUESTION = 'Ship the demo with sample data?'
 K_ANSWER = 'port 8080'
+M_ANSWER = 'no sample data'
 OLD_DECISION = 'd1'
 
 # Print the screen and stop (NMK_QD_KEEP=1 keeps tmux and the directory).
@@ -247,68 +251,103 @@ def ink(row, text)
   cells[at][1]
 end
 
-# any-asker: the K and m1 ask the user directly; the K's row opens the K, only the K answers it
-# (its depend goes on), m1 withdraws its own; the seeded `source_n` decision reads as `answerer`.
-# Example: any_asker(n, m1, 'k1', kscope, 'c1').
-def any_asker(n, m1, k, kscope, change)
+# relayed: only the N talks with the user. The K's and m1's `ask-user` (m1 owns one intent line,
+# no --change) are the N's to ask: it reads 「[待你问用户]」, both sit under its row, the row opens
+# the N; the N answers -> the K reads 「dX 用户答复：…」; m1, holding its work on its question,
+# reads the answer in its release note only; the N withdraws a third -> the K hears it; the seeded
+# `source_n` decision reads as `answerer`.
+# Example: relayed(n, m1, 'k1', kscope, 'c1').
+def relayed(n, m1, k, kscope, change)
+  nid = n.fetch('GSDV_AGENT_ID')
   # Back to the full size, no reply pane open (a detail run leaves 100x30 with the N's pane, whose
   # frame has no tree header for `resize` to watch).
   tmux('resize-window', '-t', 'qd', '-x', '139', '-y', '69')
   until_true('resize to 139x69') { screen.lines.size == 69 }
   tmux('send-keys', '-t', @pane, 'F7') if screen.include?('[F7 Close]')
   until_true('the reply pane did not close') { !screen.include?('[F7 Close]') }
+  rows = journal.size
+  wrong = nmk(kscope, 'ask-user', K_QUESTION, '--change', change)
+  fail("a K's --change was accepted: #{wrong}") if wrong[0] || !wrong[1].include?('--change is for an M')
   asked = cli(kscope, 'ask-user', K_QUESTION, '--option', '8080', '--option', '9090', '--recommend', '8080')
   dk = asked.fetch('decision_id')
-  dm = cli(m1, 'ask-user', M_QUESTION).fetch('decision_id')
+  masked = cli(m1, 'ask-user', M_QUESTION)
+  dm = masked.fetch('decision_id')
   ledger = until_true('the questions are not saved') do
     decisions = registry['decisions']
     decisions if decisions[dk] && decisions[dm]
   end
-  puts "OBSERVED asked: K reply #{asked.to_json}; ledger #{dk} #{ledger[dk].slice('answerer', 'kind').to_json}, #{dm} #{ledger[dm].slice('answerer', 'kind').to_json}"
-  fail("the K's reply does not name the next step: #{asked}") unless asked['next'].to_s.include?('已进入用户的待确认') && asked['next'].include?("answer #{dk}")
-  fail("#{dk} is not the K's: #{ledger[dk]}") unless ledger[dk]['answerer'] == k && ledger[dk]['kind'] == 'user'
-  fail("#{dm} is not m1's: #{ledger[dm]}") unless ledger[dm]['answerer'] == 'm1'
-  puts 'PASS asked: the K and m1 asked the user; each is its question\'s answerer'
+  asks = until_true('no ask_user rows') do
+    found = journal.drop(rows).select { |r| r['ev'] == 'ask_user' }
+    found if found.size == 2
+  end
+  keys = %w[answerer worker manager change_id kind]
+  puts "OBSERVED asked: K reply #{asked.to_json}; m1 reply #{masked.to_json}"
+  puts "  ledger #{dk} #{ledger[dk].slice(*keys).to_json}, #{dm} #{ledger[dm].slice(*keys).to_json}; journal #{asks.to_json}"
+  fail("the K's reply does not hand it to the N: #{asked}") unless asked['next'].to_s.include?("已交给 #{nid} 去问用户") && asked['next'].include?("depend #{dk}")
+  fail("#{dk} is not the N's for the K: #{ledger[dk]}") unless ledger[dk]['answerer'] == nid && ledger[dk]['worker'] == k && ledger[dk]['change_id'] == change && ledger[dk]['kind'] == 'user'
+  fail("#{dm} is not the N's for m1: #{ledger[dm]}") unless ledger[dm]['answerer'] == nid && ledger[dm]['manager'] == 'm1' && masked['next'].to_s.include?("已交给 #{nid}")
+  fail("journal ask_user lacks the answerer: #{asks}") unless asks.all? { |r| r['answerer'] == nid }
+  puts "PASS asked: the K's and m1's questions are #{nid}'s to answer (worker / manager kept), journal names the answerer"
 
-  cli(kscope, 'depend', dk)
-  hold = until_true('the K hold is missing') { work_block(change, k) }
-  fail("the hold does not wait for #{dk}: #{hold}") unless hold['waits_for'] == [{'decision' => dk}]
+  note_k = received(nid, "[待你问用户] #{dk} 来自 #{k}（#{change}）：#{K_QUESTION}")
+  note_m = received(nid, "[待你问用户] #{dm} 来自 m1：#{M_QUESTION}")
+  puts "OBSERVED notes: #{note_k.gsub("\n", ' ⏎ ')[0, 400]}"
+  puts "  #{note_m.gsub("\n", ' ⏎ ')[0, 300]}"
+  fail("the K's note lacks choices or how to settle it: #{note_k}") unless note_k.include?('选项：8080 / 9090') && note_k.include?('推荐：8080') &&
+                                                                       note_k.include?("answer #{dk} 结论，结论会转给 #{k}") && note_k.include?("withdraw #{dk} 原因")
+  puts "PASS notes: #{nid} reads 「[待你问用户]」 for both, with choices, pick and how to settle"
 
   left = ->(l) { l.split('│').first.to_s.rstrip }
-  frame = until_true('the K and M rows are not listed') do
+  frame = until_true("the K's question is not listed") do
     text = screen
-    text if [K_QUESTION, M_QUESTION].all? { |q| text.lines.any? { |l| left.(l).include?(q[0, 10]) } }
+    text if text.lines.any? { |l| left.(l).include?(K_QUESTION[0, 10]) }
   end
   lines = frame.lines
   k_row = lines.index { |l| left.(l).include?(K_QUESTION[0, 10]) }
   puts "OBSERVED list:\n#{lines.map(&:rstrip).join("\n")}"
-
+  fail("the K's question is not under the N's row: #{lines[k_row - 1]}") unless left.(lines[k_row - 1]).include?(TITLE)
   click_at(k_row, column(lines[k_row], K_QUESTION[0, 10]) + 3)
-  opened = until_true("the K's row did not open the K") do
+  opened = until_true("the row did not open the N's panel") do
     text = screen
-    text if text.include?("native session #{k}") && text.include?("● 问题 · #{k.upcase}")
+    text if text.include?("native session #{nid}") && text.include?("● 问题 · #{TITLE}") &&
+            text.include?('Which port') && text.include?('Ship the demo')
   end
   puts "OBSERVED open:\n#{opened.lines.map(&:rstrip).join("\n")}"
-  fail('the K panel lacks its question') unless opened.lines.any? { |l| l.include?('Which port') }
-  puts "PASS open: the K's row opens the K's terminal and 「● 问题 · #{k.upcase}…」"
+  puts "PASS list: both under 「#{TITLE}」; the row opens the N's terminal and its panel with both questions"
 
-  refused = nmk(n, 'answer', dk, 'from the N')
-  fail("the N answered the K's question: #{refused}") if refused[0] || !refused[1].include?("Only #{k} can answer #{dk}")
-  rows = journal.size
-  cli(kscope, 'answer', dk, K_ANSWER)
-  until_true('the K hold was not released') { work_block(change, k).nil? }
-  released = until_true('no auto_continue') { journal.drop(rows).find { |r| r['ev'] == 'auto_continue' } }
-  note = received(k, "#{dk} 已答复（#{k}）：#{K_ANSWER}")
-  cli(m1, 'withdraw', dm, 'decided without the user')
+  refused = nmk(kscope, 'answer', dk, 'from the K')
+  fail("the K answered its relayed question: #{refused}") if refused[0] || !refused[1].include?("Only #{nid} can answer #{dk}")
+  cli(n, 'answer', dk, K_ANSWER)
+  told = received(k, "#{dk} 用户答复：#{K_ANSWER}")
+  # m1 waits for its question: the release note carries the answer, nothing else does (a detail
+  # run left an older release note in m1's digests).
+  seen = digests('m1').size
+  cli(m1, 'block', change, '等用户定示例数据', '--wait', dm)
+  until_true('m1 hold missing') { work_block(change, 'm1') }
+  cli(n, 'answer', dm, M_ANSWER)
+  until_true('m1 hold was not released') { work_block(change, 'm1').nil? }
+  released = until_true('m1 got no release note') do
+    digests('m1').drop(seen).find { |digest| digest.include?("gsdv released the hold on #{change}") }
+  end
+  sleep 2
+  twice = digests('m1').select { |d| d.include?("#{dm} 用户答复") }
+  puts "OBSERVED answer: refused K #{refused[1].strip}; K note: #{told.gsub("\n", ' ⏎ ')[0, 200]}"
+  puts "  m1 release: #{released.gsub("\n", ' ⏎ ')[0, 300]}; m1 「#{dm} 用户答复」 notes: #{twice.size}"
+  fail("m1's release lacks the answer: #{released}") unless released.include?("#{dm} 已答复（#{nid}）：#{M_ANSWER}")
+  fail("m1 read the answer twice: #{twice}") unless twice.empty?
+  puts "PASS answer: only #{nid} answers; the K reads 「#{dk} 用户答复：…」; m1's hold carries its answer once"
+
+  dw = cli(kscope, 'ask-user', 'Log requests to a file?').fetch('decision_id')
+  received(nid, "[待你问用户] #{dw} 来自 #{k}")
+  cli(n, 'withdraw', dw, 'the spec already says no')
+  gone = received(k, "decision #{dw} withdrawn by #{nid}: the spec already says no")
   after = until_true('the questions did not leave the list') do
     text = screen
-    text unless text.lines.any? { |l| left.(l).include?(K_QUESTION[0, 10]) || left.(l).include?(M_QUESTION[0, 10]) }
+    text unless text.lines.any? { |l| left.(l).include?(K_QUESTION[0, 10]) || left.(l).include?('Log requests') }
   end
-  puts "OBSERVED answer: refused N #{refused[1].strip}; journal #{released.to_json}; K note: #{note.gsub("\n", ' ⏎ ')[0, 200]}"
+  puts "OBSERVED withdraw: K note #{gone.gsub("\n", ' ⏎ ')[0, 200]}"
   puts "OBSERVED after:\n#{after.lines.map(&:rstrip).join("\n")}"
-  # The store writer saves the withdrawal shortly after.
-  until_true("#{dm} was not withdrawn: #{registry.dig('decisions', dm)}") { registry.dig('decisions', dm, 'withdrawal_reason') }
-  puts 'PASS answer: only the K answers its question, its depend goes on; m1 withdraws its own; both leave the list'
+  puts "PASS withdraw: #{nid} withdraws the K's question and the K hears it; the list is empty"
 
   old = until_true('the old decision was not written back') do
     decision = registry.dig('decisions', OLD_DECISION)
@@ -354,7 +393,7 @@ begin
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',
                                     nmk: {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'},
-                                          # An answered question under the old key `source_n` (any-asker reads it back).
+                                          # An answered question under the old key `source_n` (relayed reads it back).
                                           decisions: {OLD_DECISION => {source_n: 'n-i-e2e', manager: '', change_id: '',
                                                                        kind: 'user', question: 'Old store question?',
                                                                        answer: 'old answer'}}}}]}.to_json)
@@ -454,8 +493,8 @@ begin
     puts "PASS answer: hold released, the K got 「#{ANSWER}」, the question left the list"
   end
 
-  if E2eCases.run?('any-asker')
-    any_asker(n, m1, k, kscope, change)
+  if E2eCases.run?('relayed')
+    relayed(n, m1, k, kscope, change)
   end
 ensure
   if @keep

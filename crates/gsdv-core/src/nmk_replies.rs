@@ -4,8 +4,9 @@
 //!   deliveries, gsdv's holds, changes waiting for an intent (the workspace N's), documents it
 //!   takes over from the workspace N — plus its questions to the user. Its startup backlog, the
 //!   prepare pump and `show` read it;
-//! - the user's questions ([`questions`]): only [`NmkDecisionKind::User`] (any N's, M's or K's
-//!   `ask-user`, M's `block --user` relayed to the N), keyed by the agent that answers it.
+//! - the user's questions ([`questions`]): only [`NmkDecisionKind::User`] (an N's `ask-user`;
+//!   an M's or K's `ask-user` and M's `block --user`, relayed to the intent's N), keyed by the
+//!   agent that answers it: the N that asks the user (an M or K only in older ledgers).
 //!   The reply list, the tree's badges and the rail read them. Each says how long it has
 //!   waited and what waits on it (the one wait graph).
 use crate::data::AppLanguage;
@@ -511,11 +512,12 @@ pub fn blocks_text(
     text
 }
 
-/// One tab per agent with questions for the user (an N, M or K), e.g. two open questions
-/// produce a count of two.
+/// One tab per agent with questions for the user (an N; an M or K in older ledgers), e.g. two
+/// open questions produce a count of two.
 pub struct ReplyTab<'a> {
-    /// The agent that answers its questions, whose conversation the row opens: the asker, or
-    /// the change's N for M's `block --user`, e.g. "n-i-export" or "k1".
+    /// The agent that answers its questions, whose conversation the row opens: the N that asks
+    /// the user, also for an M's or K's relayed question, e.g. "n-i-export"; "k1" for a K's own
+    /// question in an older ledger.
     pub answerer: &'a str,
     /// Workflow node of an N that asks; None for an M or K.
     pub requirement: Option<&'a NmkRequirement>,

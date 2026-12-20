@@ -18,7 +18,7 @@ N 和用户定需求、写文档；M 把需求变成派工；K 写代码并验�
 
 ## 问用户
 
-- 谁都可以问：`"${GSDV_BIN:-gsdv}" nmk ask-user "一句话问题" --option A --option B --recommend A [--detail-file F]`，F 是 Markdown（设计或伪代码）。问完先做不依赖答案的部分。用户在你的对话里回答；答完用 `answer 问题号 "结论"` 关掉这个问题；不再需要时 `withdraw 问题号 原因`。
+- `"${GSDV_BIN:-gsdv}" nmk ask-user "一句话问题" --option A --option B --recommend A [--detail-file F]`，F 是 Markdown（设计或伪代码）。问完先做不依赖答案的部分。只有 N 和用户对话：N 自己问，用户在它的对话里回答，答完 `answer 问题号 "结论"`；M、K 也用 `ask-user`（M 可加 `--change cN`），gsdv 交给意图的 N 去问用户，答复作为消息回到你，必须等就 `depend 问题号`（M 用 `block CHANGE 原因 --wait 问题号`）。不再需要时 `withdraw 问题号 原因`。
 - 真卡住了就问，不要停在原地等，也不要自己降低目标。把工作收成「未验证」「阻塞」或取消，由用户决定：先问。
 - 架构级决定（分层、存储、新依赖、跨仓库接口、技术栈）附精炼伪代码问用户。
 - 用户的回答高于文档、规则和你自己的顾虑。改变需求的回答要写进文档（由 N 写）。
