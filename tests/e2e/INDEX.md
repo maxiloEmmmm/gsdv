@@ -234,8 +234,11 @@ Alias: `NMK_WY_ONLY=r1` (= idle-yield).
 - `E2E_ONLY=natural-widths bash tests/e2e/third_party/tui_live_panel.sh` — 8: blocks keep their natural widths in a narrow panel (table, 480 px chart, passage: nothing squeezed), a wider terminal shows the whole row
 - `E2E_ONLY=wide-single bash tests/e2e/third_party/tui_live_panel.sh` — 9: a single wide table and a long code line keep their width (scrolled, not wrapped)
 
-### tui_markdown_arrow_keys.sh — UTF-8 Markdown editor cursor movement with all four arrow keys
-- `bash tests/e2e/third_party/tui_markdown_arrow_keys.sh` — (single case) UTF-8 Markdown editor cursor movement with all four arrow keys
+### tui_markdown_editor.sh — the Dir view Markdown editor: cursor keys, Save clearing the unsaved state on every way out, keys following the view (each case its own TUI)
+- `E2E_ONLY=arrow-keys bash tests/e2e/third_party/tui_markdown_editor.sh` — UTF-8 Markdown editor cursor movement with all four arrow keys
+- `E2E_ONLY=saved-leave bash tests/e2e/third_party/tui_markdown_editor.sh` — after [Save] no "Save changes?" prompt: switch file, Back to the Agent view (keys typed there reach the agent), switch workspace on the rail and back, workspace Terminal, Ctrl+Q; every save is on disk
+- `E2E_ONLY=edit-again bash tests/e2e/third_party/tui_markdown_editor.sh` — after a save a new edit asks on switch file / Back / Terminal (Esc cancels); the prompt's Save writes the draft and then opens the Terminal
+- `E2E_ONLY=keys-follow bash tests/e2e/third_party/tui_markdown_editor.sh` — after leaving the editor typed keys reach the Agent and the workspace terminal, never the hidden editor (file and draft stay as saved)
 
 ### tui_markdown_charts.sh — ```chart blocks in the TUI Markdown preview and a Live Panel chart beside the agent
 - `E2E_ONLY=preview-charts bash tests/e2e/third_party/tui_markdown_charts.sh` — charts.md as one scroll sequence: no chrome or source, hover tooltip, legendFilter hides a bar, plain wheel scrolls the preview, clicks lock the tooltip without taking the keyboard, ` keys ` badge (wheel zoom, arrow keyboard tooltip, Esc), scroll clipping, enter animation, inline spec error (invalid JSON)

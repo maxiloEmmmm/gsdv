@@ -35,11 +35,11 @@ pub(super) enum MarkdownWorkbenchMode {
 pub(super) struct MarkdownWorkbench {
     /// 业务保存目标。
     pub target: MarkdownWorkbenchTarget,
-    /// 最近确认已保存文本。
     /// 编辑器：文本、光标、滚动。
     pub editor: termframe::widgets::TextArea,
     /// 预览的 Markdown 解析缓存。
     pub markdown_cache: termframe::markdown::MarkdownCache,
+    /// 最近确认已保存文本（草稿基线）。
     pub saved_text: String,
     /// Preview 或 Edit。
     pub mode: MarkdownWorkbenchMode,
@@ -73,7 +73,7 @@ impl MarkdownWorkbench {
 pub(super) struct MarkdownWorkbenches {
     /// 稳定 key 到工作台状态。
     pub items: BTreeMap<String, MarkdownWorkbench>,
-    /// 当前接收键盘输入的工作台。
+    /// 当前页面里接收键盘输入的工作台；只在路由画出它时生效（见 `editing`）。
     pub focused: Option<String>,
     /// 预览图表的悬停、焦点与拖动。
     pub chart_pointer: ChartPointer,
@@ -196,30 +196,60 @@ impl MarkdownWorkbenches {
         true
     }
 
-    /// 判断当前键盘目标是否处于编辑态。
+    /// 判断当前路由画出的键盘目标是否处于编辑态；路由（页面）是焦点的唯一来源，
+    /// 切走后留下的 `focused` 不会再抢按键。
     ///
-    /// 适用场景：路由字符输入。示例：Preview -> false。
-    pub(super) fn editing(&self) -> bool {
+    /// 适用场景：路由字符输入。示例：Dir 里编辑 -> true；切到 Agent 页（`shown` 为空）-> false。
+    pub(super) fn editing(&self, shown: &[&str]) -> bool {
         self.focused
-            .as_ref()
+            .as_deref()
+            .filter(|key| shown.contains(key))
             .and_then(|key| self.items.get(key))
-            .is_some_and(|item| item.mode == MarkdownWorkbenchMode::Edit)
+            .is_some_and(|item| item.mode == MarkdownWorkbenchMode::Edit && item.editable)
     }
 
-    /// 编辑当前工作台的文本与光标。
+    /// 当前路由画出、且处于编辑态的键盘目标。
     ///
-    /// 适用场景：无 modal 时的键盘输入。示例：Enter -> 插入换行。
-    pub(super) fn handle_key(&mut self, key: KeyEvent) -> bool {
-        let Some(item) = self
-            .focused
+    /// 适用场景：按键与粘贴。示例：Dir 编辑 README -> Some(README 工作台)。
+    fn editing_item(&mut self, shown: &[&str]) -> Option<&mut MarkdownWorkbench> {
+        if !self.editing(shown) {
+            return None;
+        }
+        self.focused
             .as_ref()
             .and_then(|focused| self.items.get_mut(focused))
-        else {
+    }
+
+    /// 当前路由画出的工作台：未保存确认只看它们，保存、放弃也只作用于它们。
+    ///
+    /// 适用场景：离开拦截。示例：Agent 页 -> 空；Dir 页 -> README 草稿。
+    pub(super) fn shown<'a>(
+        &'a self,
+        shown: &'a [&str],
+    ) -> impl Iterator<Item = &'a MarkdownWorkbench> + 'a {
+        shown.iter().filter_map(|key| self.items.get(*key))
+    }
+
+    /// `shown` 的可变版本。
+    ///
+    /// 适用场景：未保存确认里的 Save / Discard。示例：Dir 页 -> 只改 README 草稿。
+    pub(super) fn shown_mut<'a>(
+        &'a mut self,
+        shown: &'a [&str],
+    ) -> impl Iterator<Item = &'a mut MarkdownWorkbench> + 'a {
+        self.items
+            .iter_mut()
+            .filter(move |(key, _)| shown.contains(&key.as_str()))
+            .map(|(_, item)| item)
+    }
+
+    /// 编辑当前路由画出的键盘目标的文本与光标。
+    ///
+    /// 适用场景：无 modal 时的键盘输入。示例：Enter -> 插入换行；Agent 页 -> false（不吞键）。
+    pub(super) fn handle_key(&mut self, key: KeyEvent, shown: &[&str]) -> bool {
+        let Some(item) = self.editing_item(shown) else {
             return false;
         };
-        if item.mode != MarkdownWorkbenchMode::Edit || !item.editable {
-            return false;
-        }
         match item.editor.handle_key(&key) {
             termframe::widgets::TextEvent::Escape => return true,
             termframe::widgets::TextEvent::Ignored => return false,
@@ -231,20 +261,13 @@ impl MarkdownWorkbenches {
         true
     }
 
-    /// 粘贴到当前编辑工作台。
+    /// 粘贴到当前路由画出的编辑工作台。
     ///
-    /// 适用场景：bracketed paste。示例：多行文本保持换行。
-    pub(super) fn paste(&mut self, text: &str) -> bool {
-        let Some(item) = self
-            .focused
-            .as_ref()
-            .and_then(|focused| self.items.get_mut(focused))
-        else {
+    /// 适用场景：bracketed paste。示例：多行文本保持换行；Terminal 页 -> false（交给终端）。
+    pub(super) fn paste(&mut self, text: &str, shown: &[&str]) -> bool {
+        let Some(item) = self.editing_item(shown) else {
             return false;
         };
-        if item.mode != MarkdownWorkbenchMode::Edit || !item.editable {
-            return false;
-        }
         item.editor.text.insert_str(item.editor.cursor, text);
         item.editor.cursor += text.len();
         item.editor.preferred_column = None;

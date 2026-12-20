@@ -2581,6 +2581,27 @@ impl TuiState {
         }
     }
 
+    /// 当前路由画出的 Markdown 工作台 key，与 `sync_markdown_workbenches` 同步的范围一致。
+    /// 键盘焦点、离开前的未保存确认和确认里的 Save / Discard 只看这些工作台：路由切走后，
+    /// 别处的草稿既不抢按键，也不拦截无关的导航。
+    ///
+    /// 适用场景：按键路由与离开拦截。示例：Dir -> ["directory"]；Workflow 选中 step ->
+    /// ["workflow-task", "workflow-step"]；Agent / Terminal 页 -> []。
+    fn shown_workbenches(&self, app: &WorkspaceApp) -> &'static [&'static str] {
+        match app.tui_page() {
+            Page::Agents if app.tui_nmk_active() => &["nmk-step"],
+            Page::Directory => &["directory"],
+            Page::Workflow => match self.workflow_browser.selected {
+                Some(
+                    WorkflowSelectionTarget::Task { .. } | WorkflowSelectionTarget::Step { .. },
+                ) => &["workflow-task", "workflow-step"],
+                Some(_) => &["workflow-primary"],
+                None => &[],
+            },
+            Page::Agents | Page::Terminal | Page::Helix => &[],
+        }
+    }
+
     /// 从共享 Document/Workflow 状态同步 TUI Markdown 草稿基线。
     ///
     /// 适用场景：异步加载、保存或 watcher 刷新到达。示例：保存成功 -> dirty 清除。
@@ -3357,13 +3378,15 @@ impl TuiState {
                     if self.markdown_workbenches.focused.as_deref() == Some("nmk-step")
                         && !self.nmk.markdown_area().is_empty()
                     {
-                        self.markdown_workbenches.handle_key(key);
+                        let shown = self.shown_workbenches(app);
+                        self.markdown_workbenches.handle_key(key, shown);
                     } else if self.nmk.markdown_area().is_empty() || !self.route_chart_key(&key) {
                         self.nmk.key(key, app);
                     }
                     self.dirty = true;
-                } else if self.markdown_workbenches.editing()
-                    && self.markdown_workbenches.handle_key(key)
+                } else if self
+                    .markdown_workbenches
+                    .handle_key(key, self.shown_workbenches(app))
                 {
                     self.dirty = true;
                 } else if matches!(app.tui_page(), Page::Workflow | Page::Directory)
@@ -3791,14 +3814,19 @@ impl TuiState {
         if app.tui_nmk_active() {
             if self.markdown_workbenches.focused.as_deref() != Some("nmk-step")
                 || self.nmk.markdown_area().is_empty()
-                || !self.markdown_workbenches.paste(&text)
+                || !self
+                    .markdown_workbenches
+                    .paste(&text, self.shown_workbenches(app))
             {
                 self.nmk.paste(&text, app);
             }
             self.dirty = true;
             return;
         }
-        if self.markdown_workbenches.paste(&text) {
+        if self
+            .markdown_workbenches
+            .paste(&text, self.shown_workbenches(app))
+        {
             self.dirty = true;
             return;
         }
@@ -4519,7 +4547,7 @@ impl TuiState {
                     y,
                 });
             } else {
-                self.discard_dirty_workbenches();
+                self.discard_dirty_workbenches(app);
                 self.apply_hit_action(pending, x, y, app);
             }
         }
@@ -4573,8 +4601,7 @@ impl TuiState {
                 | HitAction::OpenWorkspaceHelix
         ) && self
             .markdown_workbenches
-            .items
-            .values()
+            .shown(self.shown_workbenches(app))
             .any(MarkdownWorkbench::dirty)
         {
             app.open_tui_layer(TuiLayer::MarkdownUnsaved {
@@ -5769,7 +5796,7 @@ impl TuiState {
                     y,
                 });
             } else {
-                self.discard_dirty_workbenches();
+                self.discard_dirty_workbenches(app);
                 self.apply_hit_action(pending, x, y, app);
             }
         }
@@ -6876,14 +6903,14 @@ impl TuiState {
         }
     }
 
-    /// 保存全部脏 Markdown 工作台并保留当前 Edit 模式。
+    /// 保存当前路由画出的脏 Markdown 工作台并保留当前 Edit 模式。
     ///
     /// 适用场景：未保存确认选择 Save。示例：task+step 同时脏 -> 分别进入现有保存链。
     fn save_dirty_workbenches(&mut self, app: &WorkspaceApp) {
+        let shown = self.shown_workbenches(app);
         let requests = self
             .markdown_workbenches
-            .items
-            .values()
+            .shown(shown)
             .filter(|item| item.editable && item.dirty())
             .map(|item| (item.target.clone(), item.editor.text.clone()))
             .collect::<Vec<_>>();
@@ -6902,8 +6929,8 @@ impl TuiState {
             };
             app.queue_frontend_event(AppEvent::TuiAction(action));
         }
-        for item in self.markdown_workbenches.items.values_mut() {
-            if item.dirty() {
+        for item in self.markdown_workbenches.shown_mut(shown) {
+            if item.editable && item.dirty() {
                 item.saving = true;
                 item.save_error = None;
             }
@@ -6917,18 +6944,17 @@ impl TuiState {
         if self.pending_markdown_navigation.is_none() {
             return;
         }
+        let shown = self.shown_workbenches(app);
         if self
             .markdown_workbenches
-            .items
-            .values()
+            .shown(shown)
             .any(|item| item.saving)
         {
             return;
         }
         if self
             .markdown_workbenches
-            .items
-            .values()
+            .shown(shown)
             .any(MarkdownWorkbench::dirty)
         {
             self.pending_markdown_navigation = None;
@@ -6942,11 +6968,12 @@ impl TuiState {
         self.apply_hit_action(pending.action, pending.x, pending.y, app);
     }
 
-    /// 丢弃全部脏 Markdown 草稿。
+    /// 丢弃当前路由画出的脏 Markdown 草稿。
     ///
     /// 适用场景：未保存确认选择 Discard。示例：恢复各自 saved_text。
-    fn discard_dirty_workbenches(&mut self) {
-        for item in self.markdown_workbenches.items.values_mut() {
+    fn discard_dirty_workbenches(&mut self, app: &WorkspaceApp) {
+        let shown = self.shown_workbenches(app);
+        for item in self.markdown_workbenches.shown_mut(shown) {
             if item.dirty() {
                 item.editor.text = item.saved_text.clone();
                 item.editor.cursor = item.editor.text.len();
