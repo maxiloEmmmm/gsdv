@@ -129,7 +129,7 @@ impl WorkspaceRuntime {
             let decision = &self.slots[index].data.nmk.decisions[id];
             // The N's own question to the user needs no note to that N.
             if !decision.manager.is_empty() {
-                let to = decision.source_n.clone();
+                let to = decision.answerer.clone();
                 self.nmk_notify(
                     index,
                     &to,

@@ -120,7 +120,7 @@ pub(super) fn current_item(
     selected: &str,
     language: AppLanguage,
 ) {
-    if let Some(tab) = tabs.iter().find(|tab| tab.requirement.id == selected) {
+    if let Some(tab) = tabs.iter().find(|tab| tab.answerer == selected) {
         nmk_kind::draw_line(frame, area, &tab.line(language), GOLD, SURFACE, false);
     }
 }
@@ -173,7 +173,7 @@ fn push_stall(
 fn question_rows(rows: &mut Vec<Row>, tabs: &[ReplyTab<'_>], language: AppLanguage, now: u64) {
     let shorts = gsdv_core::nmk_replies::short_titles(tabs, language);
     for (tab, short) in tabs.iter().zip(shorts) {
-        let id = tab.requirement.id.clone();
+        let id = tab.answerer.to_owned();
         let mut right = tab.waited(language, now).unwrap_or_default();
         right.push_str(&format!("  {}", tab.count));
         rows.push(Row {

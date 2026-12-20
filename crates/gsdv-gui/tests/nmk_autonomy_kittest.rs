@@ -201,8 +201,12 @@ fn user_sees_questions_document_changes_and_progress() {
     // The root's hover lists what waits on it.
     let root = find(&gui, "Import c2 · Held: uncommitted").expect("the root row");
     gui.hover_at(root.center());
-    wait_for(&mut gui, "the root's hover", 30, |h| find(h, "Blocks: c3、c4"));
-    println!("PASS progress: 卡住 root Import c2 (held) with c3, c4 under it, then 等你; hover 「Blocks: c3、c4」");
+    wait_for(&mut gui, "the root's hover", 30, |h| {
+        find(h, "Blocks: c3、c4")
+    });
+    println!(
+        "PASS progress: 卡住 root Import c2 (held) with c3, c4 under it, then 等你; hover 「Blocks: c3、c4」"
+    );
     // 5. The old drafts were dropped into one upgrade note for their N: journaled, gone from
     // the saved ledger, and the note is in Export's news or already mailed to it.
     wait_for(&mut gui, "the upgrade note", 60, |_| {

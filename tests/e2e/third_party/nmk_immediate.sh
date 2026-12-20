@@ -311,13 +311,13 @@ begin
     end
     judge('0 upgrade: per-step Ns\' changes, question and notes move to the intent\'s N',
           nodes == {'c1' => alpha, 'c2' => bravo, 'c3' => bravo, 'c4' => bravo} &&
-            rehomed.dig('decisions', 'd1', 'source_n') == flow &&
+            rehomed.dig('decisions', 'd1', 'answerer') == flow &&
             rehomed.dig('decisions', 'd1', 'withdrawal_reason').nil? &&
             moves.count { |row| row['what'] == 'change' && row['by'] == 'upgrade' && row['to'] == flow } == 4 &&
             moves.any? { |row| row['what'] == 'decision' && row['id'] == 'd1' && row['from'] == charlie && row['to'] == flow } &&
             moves.any? { |row| row['what'] == 'request' && row['id'] == 'd2' && row['withdrawn'] } &&
             list.lines.any? { |line| line.include?('◆') && line.include?('N · flow') },
-          ["nodes: #{nodes}", "d1: #{rehomed.dig('decisions', 'd1').slice('source_n', 'withdrawal_reason').to_json}",
+          ["nodes: #{nodes}", "d1: #{rehomed.dig('decisions', 'd1').slice('answerer', 'withdrawal_reason').to_json}",
            "d2 withdrawn: #{rehomed.dig('decisions', 'd2', 'withdrawal_reason').inspect}",
            "n_rehome rows: #{moves.map { |row| row.slice('what', 'id', 'from', 'to', 'by', 'withdrawn') }.to_json[0, 600]}",
            "workspace row: #{list.lines.find { |line| line.include?('◆') }.to_s.strip}"])
@@ -342,13 +342,13 @@ begin
         ledger.dig('decisions', question, 'answer') == '30 秒'
     end
     judge('1 started: the intent\'s N gsdv started (never opened) acts at once',
-          registry.dig('decisions', question, 'source_n') == flow &&
+          registry.dig('decisions', question, 'answerer') == flow &&
             started(0).include?(flow) && !prepares(0, flow).any? { |r| r['state'] == 'opened' } &&
             digest.start_with?('[NMK prepare]') && !digest.match?(/待发出|输入 done|type done|`done`/) &&
             kind_of(reply) == 'commit' && on_main.include?('Alpha 的行为：超时 30 秒。') &&
             spec && spec['why'] == why && feed && feed['n'] == flow && feed['why'] == why && feed['label'] == 'Alpha' &&
             !feed['read'] && recorded && told,
-          ["question to: #{registry.dig('decisions', question, 'source_n')}",
+          ["question to: #{registry.dig('decisions', question, 'answerer')}",
            "prepare rows: #{prepares(0, flow).map { |r| r['state'] }}",
            "digest head: #{digest.lines.first.to_s.strip[0, 110]}",
            "spec edit: #{kind_of(reply)} #{reply.slice('commit', 'node').to_json}; journal spec why: #{spec&.dig('why').inspect}",

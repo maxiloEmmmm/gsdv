@@ -310,7 +310,7 @@ begin
     ok, report = invoke('m1', 'report', 'c1', 'svc-b', '删除按钮需要 svc-b 返回删除结果码')
     abort "report to a repository failed: #{report}" unless ok
     decision = until_true('report decision saved') { registry.dig('decisions', report['decision_id']) }
-    abort "report decision wrong: #{decision}" unless decision['kind'] == 'report' && decision['source_n'] == 'n-ws' &&
+    abort "report decision wrong: #{decision}" unless decision['kind'] == 'report' && decision['answerer'] == 'n-ws' &&
                                                       decision['question'].include?('关于 svc-b')
     puts 'PASS report to a repository reaches its owner N (the workspace N) naming the node'
   end

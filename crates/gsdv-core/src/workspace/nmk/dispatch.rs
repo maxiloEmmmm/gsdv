@@ -470,9 +470,7 @@ impl WorkspaceRuntime {
                 recommend,
                 detail,
             } => {
-                if crate::nmk_model::NmkRole::of(actor) != Some(crate::nmk_model::NmkRole::N) {
-                    return Err("ask-user is for an N; K asks its M with `ask`, M asks the change's N with `escalate`".into());
-                }
+                // Any N, M or K may ask the user; the asker answers it.
                 let (id, created) = self.slots[index]
                     .data
                     .nmk
@@ -486,7 +484,7 @@ impl WorkspaceRuntime {
                     );
                     self.mark_nmk_topology_dirty(index);
                     Ok(json!({"decision_id": id,
-                        "next": "It is in the user's list now. When the user answers in this conversation, write the conclusion into the document (spec edit --why) if it changes it, then run `gsdv nmk answer DECISION TEXT`; whatever waits for it goes on then."}))
+                        "next": format!("已进入用户的待确认。用户在你的对话里回答后照做，再 `answer {id} 结论`；答复改变了需求时，K 告诉 M，M 交给 N 写进文档。")}))
                 } else {
                     Ok(json!({"decision_id": id, "duplicate": true}))
                 }
@@ -496,7 +494,7 @@ impl WorkspaceRuntime {
         Ok(Handled::Now(reply))
     }
 
-    /// Close a decision `actor` may withdraw, tell the N it was addressed to (not when the N
+    /// Close a decision `actor` may withdraw, tell the agent that answers it (not when the asker
     /// withdraws its own question to the user) and release the holds waiting for it (O-53).
     /// Example: m1 withdraws d1 -> {"decision_id":"d1","withdrawn":true}; n-a's N reads
     /// "decision d1 withdrawn by m1: …".
@@ -1110,7 +1108,7 @@ impl WorkspaceRuntime {
     /// Publish a recorded question to its source. Example: an offline N sees it when opened.
     fn notify_nmk_decision(&mut self, index: usize, actor: &str, id: &str) -> Value {
         let decision = &self.slots[index].data.nmk.decisions[id];
-        let source = decision.source_n.clone();
+        let source = decision.answerer.clone();
         // Same text as N's catch-up digest, so a question reaches N exactly once.
         let state = &self.slots[index].data.nmk;
         if let Some(entry) = crate::nmk_digest::decision_entry(id, decision, state) {
@@ -1249,7 +1247,7 @@ impl WorkspaceRuntime {
     ) -> Result<bool, String> {
         let state = &mut self.slots[index].data.nmk;
         let decision = state.decisions.get(id).ok_or("unknown decision")?;
-        if decision.source_n == origin && decision.answer.as_deref() == Some(text) {
+        if decision.answerer == origin && decision.answer.as_deref() == Some(text) {
             return Ok(false);
         }
         // The N's own question to the user: nobody else asked it; what waits on it goes on.

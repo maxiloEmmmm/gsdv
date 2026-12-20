@@ -874,10 +874,10 @@ pub enum NmkDecisionKind {
     /// M's question about the N's own change (`escalate`), for the N to settle.
     #[default]
     Question,
-    /// A question for the user (product or architecture-level): an N's `ask-user`, or M's
-    /// `block --user` (what only the user can do) relayed to the change's N. The N answers it
-    /// with `answer` after talking to the user. Ledgers before this called an N's own question
-    /// `local_question`.
+    /// A question for the user (product or architecture-level): any agent's `ask-user` (N, M
+    /// or K), answered with `answer` by that agent after the user replied in its conversation;
+    /// or M's `block --user` (what only the user can do) relayed to the change's N, which
+    /// answers it. Ledgers before this called an N's own question `local_question`.
     #[serde(alias = "local_question")]
     User,
     /// A defect in the N's step found while M worked on another step's change (`report`).
@@ -899,8 +899,11 @@ impl NmkDecisionKind {
 /// report, the step the defect belongs to.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NmkDecision {
-    /// Requirement allowed to answer.
-    pub source_n: String,
+    /// The agent that settles it with `answer`: the N it is addressed to (`escalate`,
+    /// `report`, M's `block --user`), or whoever asked the user (`ask-user`: an N, M or K),
+    /// e.g. "n-i-export", "k3". Older ledgers call it `source_n`.
+    #[serde(alias = "source_n")]
+    pub answerer: String,
     /// Manager responsible for relaying the answer.
     pub manager: String,
     /// Originating worker if a worker raised the question.
@@ -941,11 +944,11 @@ pub struct NmkDecision {
 }
 
 impl NmkDecision {
-    /// Identify the author shown in the ledger, e.g. an N's `ask-user` -> that N; M's
-    /// `block --user` -> the M.
+    /// Identify the author shown in the ledger, e.g. an N's or K's `ask-user` -> that agent;
+    /// M's `block --user` -> the M.
     pub fn asked_by(&self) -> &str {
         if self.kind == NmkDecisionKind::User && self.manager.is_empty() {
-            &self.source_n
+            &self.answerer
         } else {
             self.worker.as_deref().unwrap_or(&self.manager)
         }
@@ -2563,7 +2566,7 @@ impl NmkState {
         }
         if let Some((id, _)) = self.decisions.iter().find(|(_, d)| {
             d.kind == NmkDecisionKind::User
-                && d.source_n == actor
+                && d.answerer == actor
                 && d.manager.is_empty()
                 && d.question == question
                 && d.pending()
@@ -2574,7 +2577,7 @@ impl NmkState {
         self.decisions.insert(
             id.clone(),
             NmkDecision {
-                source_n: actor.to_owned(),
+                answerer: actor.to_owned(),
                 manager: String::new(),
                 worker: None,
                 worker_plan: None,
@@ -2710,7 +2713,7 @@ impl NmkState {
         self.decisions.insert(
             id.clone(),
             NmkDecision {
-                source_n: change.source_n.clone(),
+                answerer: change.source_n.clone(),
                 manager: change.manager.clone(),
                 worker: worker.map(|(id, _)| id.to_owned()),
                 worker_plan: worker.map(|(_, plan)| plan),
@@ -2755,7 +2758,7 @@ impl NmkState {
             decision.kind == NmkDecisionKind::Report
                 && decision.pending()
                 && decision.change_id == change_id
-                && decision.source_n == target
+                && decision.answerer == target
                 && decision.question == text
         }) {
             return Ok((id.clone(), false));
@@ -2764,7 +2767,7 @@ impl NmkState {
         self.decisions.insert(
             id.clone(),
             NmkDecision {
-                source_n: target.to_owned(),
+                answerer: target.to_owned(),
                 manager: manager.to_owned(),
                 worker: None,
                 worker_plan: None,
@@ -2811,12 +2814,17 @@ impl NmkState {
                 })
             })
     }
-    /// Resolve a specific originating requirement's decision, e.g. n2 cannot answer n1's question.
-    pub fn answer(&mut self, source_n: &str, decision_id: &str, text: &str) -> Result<(), String> {
+    /// Settle a decision as its answerer: the N it is addressed to, or whoever asked the user
+    /// (an N, M or K). Example: ("k1", d3 that k1 asked the user, "8080") -> Ok; ("n2", d1 of
+    /// n1) -> Err.
+    pub fn answer(&mut self, answerer: &str, decision_id: &str, text: &str) -> Result<(), String> {
         require_text(text)?;
         let decision = self.decisions.get(decision_id).ok_or("Unknown decision")?;
-        if decision.source_n != source_n {
-            return Err("Only the originating requirement can answer".into());
+        if decision.answerer != answerer {
+            return Err(format!(
+                "Only {} can answer {decision_id}",
+                decision.answerer
+            ));
         }
         if decision.withdrawal_reason.is_some() {
             return Err("Decision was withdrawn".into());
@@ -2883,16 +2891,17 @@ impl NmkState {
         }
     }
 
-    /// Whether `actor` may withdraw `decision_id`: a local question by its own N, any other
-    /// decision by its manager (the requesting N for a request) or by the K that asked it.
+    /// Whether `actor` may withdraw `decision_id`: a question to the user by whoever asked it
+    /// (an N, M or K) or the M whose `block --user` it relays, any other decision by its manager
+    /// (the requesting N for a request) or by the K that asked it.
     /// Example: ("m1", d1 escalated by m1) -> Ok; ("n-a", d2 asked by m1 of n-a) -> Err.
     pub fn may_withdraw(&self, actor: &str, decision_id: &str) -> Result<(), String> {
         let decision = self.decisions.get(decision_id).ok_or("Unknown decision")?;
         if decision.kind == NmkDecisionKind::User {
-            // The N that asked the user, or the M whose `block --user` it relays.
-            if decision.source_n != actor && decision.manager != actor {
+            // Whoever asked the user, or the M whose `block --user` it relays.
+            if decision.answerer != actor && decision.manager != actor {
                 return Err(
-                    "Only the N that asks the user (or the M it relays) may withdraw it".into(),
+                    "Only the agent that asks the user (or the M it relays) may withdraw it".into(),
                 );
             }
         } else if decision.manager != actor
@@ -2923,7 +2932,7 @@ impl NmkState {
             return Err("Decision is no longer pending".into());
         }
         decision.withdrawal_reason = Some(reason.to_owned());
-        Ok(Some(decision.source_n.clone()))
+        Ok(Some(decision.answerer.clone()))
     }
     /// Allow notes toward a K or an intent's N: M -> its own K or the N of an intent line it
     /// owns, or K -> a peer K of the same M.

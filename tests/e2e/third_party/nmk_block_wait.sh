@@ -586,7 +586,7 @@ begin
     pane = screen
     inbox = cli(pack, 'show').fetch('inbox')
     pending_user = registry.fetch('decisions').count do |_, d|
-      d['kind'] == 'user' && d['source_n'] == pack_n && d['answer'].nil? && d['withdrawal_reason'].nil?
+      d['kind'] == 'user' && d['answerer'] == pack_n && d['answer'].nil? && d['withdrawal_reason'].nil?
     end
     judge(:r11, {no_continue: !pane.include?('[Continue]'), waiting_hold_listed: pane.include?('c4 m1'),
                  inbox_has: [d1, d2, q12].all? { |id| inbox.any? { |item| item['id'] == id } },
@@ -600,7 +600,7 @@ begin
     until_true('c5 K hold not released by the answer') { work_block('c5', workers['c5']).nil? }
     k5_note = received(workers['c5'], 'gsdv released the hold on c5')
     auto12 = journal.any? { |row| row['ev'] == 'auto_continue' && row['change'] == 'c5' }
-    judge(:r12, {user_kind: question['kind'] == 'user', addressed_to_pack: question['source_n'] == pack_n,
+    judge(:r12, {user_kind: question['kind'] == 'user', addressed_to_pack: question['answerer'] == pack_n,
                  relayed_by_m1: question['manager'] == 'm1' && question['change_id'] == 'c5',
                  hold_waits_for_it: blocked12['waits_for'] == [{'decision' => q12}], listed: listed12,
                  released: work_block('c5', workers['c5']).nil?, auto_continue: auto12,
@@ -683,7 +683,7 @@ begin
           ["while held:  #{held_note}", "after release: #{released_note}"])
 
     judge(:r7, {user_waits_for_question: user_block['waits_for'] == [{'decision' => q7}],
-                user_question: user_listed['kind'] == 'user' && user_listed['source_n'] == pack_n,
+                user_question: user_listed['kind'] == 'user' && user_listed['answerer'] == pack_n,
                 back_to_wait: back['waits_for'], untouched_by_c1: !c10_touched, released: work_block('c10', 'm1').nil?},
           ["--user block: #{user_block.to_json}", "relayed question: #{user_listed.to_json}", "back to --wait c2: #{back.to_json}"])
 

@@ -472,7 +472,7 @@ begin
   second = cli(m1, 'escalate', 'c4', 'Foxtrot 第二个问题').fetch('decision_id')
   digest = received(foxtrot, second, seen)
   abort "FAIL second digest lacks the prepare note: #{digest}" unless digest.start_with?('[NMK prepare]')
-  asked = ->() { registry['decisions'].select { |_, d| d['kind'] == 'user' && d['source_n'] == foxtrot && d['manager'].to_s.empty? } }
+  asked = ->() { registry['decisions'].select { |_, d| d['kind'] == 'user' && d['answerer'] == foxtrot && d['manager'].to_s.empty? } }
   ok!(foxtrot, ['ask-user', 'Foxtrot 要改契约吗？', '--option', '改', '--option', '不改', '--recommend', '改'], 'ask-user on a later digest')
   until_true("the question was not asked: #{asked.()}") { asked.().values.map { |d| d['question'] } == ['Foxtrot 要改契约吗？'] }
   puts 'PASS 1: a later item to a prepared N has the note; its question to the user goes out at once'

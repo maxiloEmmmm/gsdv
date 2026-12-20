@@ -224,7 +224,7 @@ impl WorkspaceRuntime {
             .nmk
             .decisions
             .get(id)
-            .map(|decision| decision.source_n.as_str());
+            .map(|decision| decision.answerer.as_str());
         match owner {
             Some(owner) if owner == source => format!("由你答复（你信箱里的 {id}）"),
             Some(owner) => match self.nmk_requirement(index, owner) {
@@ -471,7 +471,7 @@ impl WorkspaceRuntime {
             }
             let left = crate::nmk_block::left(&decision.waits_for, state);
             if left.is_empty() {
-                returned.push((id.clone(), decision.source_n.clone()));
+                returned.push((id.clone(), decision.answerer.clone()));
             }
             refreshed.push(json!({"decision": id, "done": target.id(), "left": left}));
         }
@@ -536,7 +536,7 @@ impl WorkspaceRuntime {
         match (&decision.answer, &decision.withdrawal_reason) {
             (Some(answer), _) => Some(format!(
                 "{decision_id} 已答复（{}）：{answer}\n这条答复从此是本 plan 的规格依据之一（`gsdv nmk show` 该变更时的 `spec.decisions`），按它做，不用等 amend",
-                decision.source_n
+                decision.answerer
             )),
             (None, Some(reason)) => Some(format!(
                 "{decision_id} 已撤回：{reason}；不会再有答复，按现有文档继续，仍缺结论时 ask M"
@@ -579,7 +579,7 @@ impl WorkspaceRuntime {
         if !held.is_empty()
             && let Some(text) = decision.answer.clone()
         {
-            let from = decision.source_n.clone();
+            let from = decision.answerer.clone();
             self.nmk_record_released_answers(index, &held, decision_id, &from, &text);
         }
         self.nmk_release_target(index, &target, &why);
