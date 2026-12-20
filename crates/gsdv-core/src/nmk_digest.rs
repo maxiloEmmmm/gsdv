@@ -332,7 +332,7 @@ pub fn requirement_recovery(state: &NmkState, n: &str) -> Option<String> {
     let mut text = format!("[NMK recovery for {n}]\n{RECOVERY_INTRO}\n");
     let _ = writeln!(
         text,
-        "Questions you asked the user that are still open (the user may answer them in this conversation; then act on the answer and `answer dN <conclusion>`; one that no longer applies is answered too, saying why):"
+        "Questions you asked the user that are still open (the user may answer them in this conversation; then act on the answer and `answer dN <conclusion>`; one that no longer applies: `withdraw dN <why>`):"
     );
     for (id, decision) in asked {
         let _ = write!(text, "- {id}: {}", decision.question);
