@@ -603,6 +603,8 @@ impl WorkspaceController {
                     self.workspace.nmk_spec_moved(&workspace_path, &moves);
                     // `目标分支：` lines left in the documents move into gsdv's settings.
                     self.workspace.nmk_branch_migrate(&workspace_path);
+                    // The test-machine lease gate is checked against the workspace root.
+                    self.workspace.workspace_env_sync(&workspace_path);
                 }
                 self.apply_workflow_tree_loaded(
                     index,

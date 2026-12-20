@@ -23,6 +23,7 @@ mod fact;
 mod git_check;
 mod guard;
 mod lane;
+mod lease;
 mod load_check;
 mod mailbox;
 mod nodes;
@@ -49,11 +50,14 @@ mod upgrade;
 mod upper;
 mod verify;
 mod worker_order;
+mod workspace_env;
 mod worktree;
 mod worktree_check;
 mod worktree_yield;
+pub use lease::{LeaseEvent, LeaseSlot};
 pub use nodes::{NmkInput, UNDELIVERED, WorkspaceNodes, worktree_wait_status};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
+pub use workspace_env::{EnvDone, EnvState};
 
 /// What one workflow load learned about the workspace's repositories, installed with the
 /// requirement projection (single owner: the latest load). Example: two repos, one graph.
@@ -204,6 +208,10 @@ pub enum RuntimeEvent {
     Audited(PathBuf, String, crate::nmk_audit::Findings),
     /// Startup work of a workspace progressed (None: it is over).
     Startup(PathBuf, Option<crate::nmk_startup::StartupTask>),
+    /// A `gsdv lease` call, or the files it needed read off the drain.
+    Lease(Box<lease::LeaseEvent>),
+    /// A job of the workspace's root files finished: (workspace, outcome).
+    WorkspaceEnv(PathBuf, workspace_env::EnvDone),
     /// Apply a workspace agent command in the drain and return the result to its Unix caller.
     Request(
         crate::nmk_socket::Request,
@@ -459,6 +467,8 @@ impl WorkspaceRuntime {
                 self.spec_agent_prompt(&path, &agent, time, &prompt)
             }
             RuntimeEvent::Startup(path, task) => self.nmk_startup_progress(&path, task),
+            RuntimeEvent::Lease(event) => self.nmk_lease(*event),
+            RuntimeEvent::WorkspaceEnv(path, done) => self.workspace_env_done(&path, done),
             RuntimeEvent::Request(request, reply) => {
                 self.reply_to_nmk_request(request, reply);
             }

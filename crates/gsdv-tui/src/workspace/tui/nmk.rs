@@ -659,6 +659,10 @@ impl NmkTui {
                 Some(RowHit::Restart(agent)) => {
                     self.graph_action(NmkCanvasAction::Restart(agent), app);
                 }
+                // A choice of gsdv's test-machine lease question.
+                Some(RowHit::Lease(choice)) => {
+                    self.graph_action(NmkCanvasAction::LeaseChoice(choice), app);
+                }
                 None => {}
             }
         } else if click && self.reply_terminal.close.contains(x, y) {

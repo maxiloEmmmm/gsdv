@@ -211,6 +211,8 @@ pub enum NmkCanvasAction {
     /// Restart an agent work is stuck on, from its stall line's [重启], e.g. "m1" (resumes its
     /// session, clears a breaker stop).
     Restart(String),
+    /// The user's choice for the test-machine lease question in 待确认, e.g. "只在本机测试".
+    LeaseChoice(String),
 }
 
 /// One workflow row or agent slot, identified by its stable NMK ID.

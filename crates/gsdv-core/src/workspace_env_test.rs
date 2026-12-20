@@ -1,0 +1,78 @@
+use super::*;
+use std::path::PathBuf;
+
+/// A fresh workspace root holding `files`. Example: root("own", &[("Makefile", "…")]).
+fn root(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("gsdv-ws-env-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    dir
+}
+
+/// A file's text, empty when missing.
+fn read(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(name)).unwrap_or_default()
+}
+
+#[test]
+fn own_makefile_passes_and_writes_only_the_record() {
+    let own = "lease-acquire lease-release:\n\t@a\nlease-take:\n\t@b\nlease-list:\n\t@c\n";
+    let dir = root("own", &[("Makefile", own)]);
+    assert!(sync(&dir).unwrap());
+    assert_eq!(read(&dir, "Makefile"), own);
+    assert!(!dir.join(LEASE_MK).exists());
+    assert_eq!(
+        read(&dir, "AGENTS.md"),
+        format!("{SECTION}\n\n{OWN_LINE}\n")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gsdv_choice_installs_without_touching_other_lines() {
+    let dir = root(
+        "gsdv",
+        &[
+            ("Makefile", "all:\n\techo hi"),
+            ("AGENTS.md", "# Rules\n\n## Other\nx\n"),
+        ],
+    );
+    assert!(!sync(&dir).unwrap());
+    assert_eq!(read(&dir, "Makefile"), "all:\n\techo hi");
+    answer(&dir, USE_GSDV).unwrap();
+    assert_eq!(
+        read(&dir, "Makefile"),
+        format!("all:\n\techo hi\n{INCLUDE_LINE}\n")
+    );
+    assert!(read(&dir, LEASE_MK).contains("lease-acquire:"));
+    assert_eq!(
+        read(&dir, "AGENTS.md"),
+        format!("# Rules\n\n## Other\nx\n\n{SECTION}\n\n{GSDV_LINE}\n")
+    );
+    assert!(sync(&dir).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+    // Some own lease targets are not "provided", and gsdv never joins them.
+    let partial = root("partial", &[("Makefile", "lease-list:\n\t@mine\n")]);
+    assert!(!sync(&partial).unwrap());
+    answer(&partial, USE_GSDV).unwrap();
+    assert_eq!(read(&partial, "Makefile"), "lease-list:\n\t@mine\n");
+    assert!(read(&partial, "AGENTS.md").contains(GSDV_SEPARATE_LINE));
+    let _ = std::fs::remove_dir_all(&partial);
+}
+
+#[test]
+fn local_choice_replaces_the_line_in_place() {
+    let doc = format!("{SECTION}\n\n- {GSDV_LINE}\n备注\n\n## Next\n");
+    let dir = root("local", &[("AGENTS.md", &doc)]);
+    answer(&dir, LOCAL_ONLY).unwrap();
+    assert_eq!(
+        read(&dir, "AGENTS.md"),
+        format!("{SECTION}\n\n{LOCAL_LINE}\n备注\n\n## Next\n")
+    );
+    assert!(!dir.join("Makefile").exists());
+    assert!(sync(&dir).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}

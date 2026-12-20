@@ -100,6 +100,9 @@ impl WorkspaceRuntime {
         // its tree up back in line, O-47).
         let checking = !view.git_ready && NmkRole::of(agent) != Some(NmkRole::N);
         let state = &self.slots[index].data.nmk;
+        // M and K also wait for the test-machine lease gate, which then starts them.
+        let checking =
+            checking || (NmkRole::of(agent) != Some(NmkRole::N) && !state.lease_gate.passed());
         let unhealthy = state.unhealthy.contains_key(agent);
         let treeless =
             NmkRole::of(agent) == Some(NmkRole::K) && !state.worktrees.contains_key(agent);

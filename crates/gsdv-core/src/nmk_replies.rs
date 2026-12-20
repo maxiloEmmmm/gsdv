@@ -213,6 +213,18 @@ pub fn question_line(language: AppLanguage, decision: &NmkDecision) -> KindText 
     }
 }
 
+/// The reply-list line of gsdv's own test-machine lease question
+/// ([`crate::workspace_env::QUESTION`]); its choices are buttons under it.
+/// Example: Chinese -> ("问题", " 工作区没有测试机租约，要用 gsdv 提供的这一套吗？").
+pub fn lease_line(language: AppLanguage) -> KindText {
+    KindText {
+        before: String::new(),
+        word: crate::i18n::text(language, "Question").to_owned(),
+        marker: String::new(),
+        after: format!(" {}", crate::workspace_env::QUESTION),
+    }
+}
+
 /// Agent `n`'s questions for the user as the right panel shows them, oldest first: each its
 /// question as a heading, its choices with the pick (plain text, escaped), then its detail
 /// Markdown as written; empty when it has none. Example: (Chinese, d7 with detail "```rust\nfn save()…```") ->

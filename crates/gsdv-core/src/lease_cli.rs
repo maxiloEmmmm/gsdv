@@ -1,0 +1,271 @@
+//! `gsdv lease acquire|release|take|list`: sent over gsdv's hook socket to the running gsdv,
+//! the single owner of the workspace's leases ([`crate::lease`]); no file locks. The workspace
+//! is `GSDV_WORKSPACE_DIR`, else the current directory. No NMK identity is needed.
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::path::PathBuf;
+
+/// Hook frame key.
+pub const KEY: &str = "lease";
+
+/// Usage text.
+const USAGE: &str = "\
+usage:
+  gsdv lease list
+  gsdv lease acquire MACHINE [--info JSON]
+  gsdv lease take MACHINE --from HOLDER [--info JSON]
+  gsdv lease release MACHINE [--holder HOLDER]
+
+Test-machine leases of this workspace ($GSDV_WORKSPACE_DIR, else the current directory). Machines
+are registered in .gsdv/machines.json; leases never expire. --info is a JSON object about you
+and your use (who you are, what for, what you deploy, how to reach you), stored as given; its
+\"holder\" defaults to <workspace dir name>/$GSDV_AGENT_ID, like --holder. take needs --from
+naming the current holder. Run inside a gsdv terminal. Prints one JSON value.
+";
+
+/// What the CLI sends to the app.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    /// Workspace root, e.g. /w/com.
+    pub workspace: PathBuf,
+    /// The lease operation.
+    pub command: Command,
+}
+
+/// One lease operation. Example: Acquire{machine: "lab1", info: {"holder": "com/k4"}}.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    /// Every registered machine and its lease.
+    List,
+    /// Take a free machine.
+    Acquire {
+        /// Machine name, e.g. "lab1".
+        machine: String,
+        /// The taker's information; `holder` is set.
+        info: Map<String, Value>,
+    },
+    /// Take a held machine over from its holder.
+    Take {
+        /// Machine name.
+        machine: String,
+        /// The current holder, e.g. "com/k2".
+        from: String,
+        /// The new holder's information; `holder` is set.
+        info: Map<String, Value>,
+    },
+    /// Free a machine as its holder.
+    Release {
+        /// Machine name.
+        machine: String,
+        /// The holder releasing it.
+        holder: String,
+    },
+}
+
+/// The app's reply.
+pub type Reply = std::result::Result<Value, String>;
+
+/// Run `gsdv lease …` and return the exit code.
+/// Example: ["list"] -> prints the machines, 0; held machine -> prints why, 1; ["x"] -> 2.
+pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
+    let args: Vec<String> = args.into_iter().collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if words.is_empty() || matches!(words.as_slice(), ["--help" | "-h" | "help", ..]) {
+        print!("{USAGE}");
+        return if words.is_empty() { 2 } else { 0 };
+    }
+    let request = match request(&words) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("gsdv lease: {error:#}\n{USAGE}");
+            return 2;
+        }
+    };
+    match call(&request) {
+        Ok(value) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            );
+            0
+        }
+        Err(error) => {
+            eprintln!("gsdv lease: {error:#}");
+            1
+        }
+    }
+}
+
+/// Build the request from the arguments and the environment.
+/// Example: ["acquire", "lab1"] with GSDV_AGENT_ID=k4 in /w/com -> Acquire{lab1, {"holder": "com/k4"}}.
+fn request(words: &[&str]) -> Result<Request> {
+    let workspace = workspace()?;
+    let default_holder = || -> Result<String> {
+        let agent = std::env::var("GSDV_AGENT_ID")
+            .ok()
+            .filter(|id| !id.is_empty())
+            .context(
+                "no holder: pass it (--holder / \"holder\" in --info); GSDV_AGENT_ID is not set",
+            )?;
+        let dir = workspace
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Ok(format!("{dir}/{agent}"))
+    };
+    let (op, machine, flags) = match words {
+        ["list"] => {
+            return Ok(Request {
+                workspace,
+                command: Command::List,
+            });
+        }
+        [op @ ("acquire" | "take" | "release"), machine, rest @ ..]
+            if !machine.starts_with('-') =>
+        {
+            (*op, machine.to_string(), flags(rest)?)
+        }
+        _ => bail!("unexpected arguments"),
+    };
+    let allowed: &[&str] = match op {
+        "acquire" => &["--info"],
+        "take" => &["--info", "--from"],
+        _ => &["--holder"],
+    };
+    if let Some(flag) = flags.keys().find(|flag| !allowed.contains(flag)) {
+        bail!("{op} does not take {flag}");
+    }
+    let info = || -> Result<Map<String, Value>> {
+        let mut info = match flags.get("--info").filter(|text| !text.trim().is_empty()) {
+            Some(text) => {
+                match serde_json::from_str::<Value>(text).context("--info is not JSON")? {
+                    Value::Object(map) => map,
+                    _ => bail!("--info must be a JSON object"),
+                }
+            }
+            None => Map::new(),
+        };
+        let missing = info
+            .get("holder")
+            .and_then(Value::as_str)
+            .is_none_or(|holder| holder.trim().is_empty());
+        if missing {
+            info.insert("holder".into(), Value::String(default_holder()?));
+        }
+        Ok(info)
+    };
+    let command = match op {
+        "acquire" => Command::Acquire {
+            machine,
+            info: info()?,
+        },
+        "take" => Command::Take {
+            machine,
+            from: flags
+                .get("--from")
+                .filter(|from| !from.trim().is_empty())
+                .context("take needs --from HOLDER (the current holder)")?
+                .trim()
+                .to_owned(),
+            info: info()?,
+        },
+        _ => Command::Release {
+            machine,
+            holder: match flags
+                .get("--holder")
+                .filter(|holder| !holder.trim().is_empty())
+            {
+                Some(holder) => holder.trim().to_owned(),
+                None => default_holder()?,
+            },
+        },
+    };
+    Ok(Request { workspace, command })
+}
+
+/// Pair `--flag value` arguments. Example: ["--from", "com/k2"] -> {"--from": "com/k2"}.
+fn flags<'a>(rest: &[&'a str]) -> Result<std::collections::BTreeMap<&'a str, &'a str>> {
+    let mut flags = std::collections::BTreeMap::new();
+    let mut rest = rest.iter();
+    while let Some(flag) = rest.next() {
+        if !flag.starts_with("--") {
+            bail!("unexpected argument `{flag}`");
+        }
+        let value = rest
+            .next()
+            .with_context(|| format!("{flag} needs a value"))?;
+        flags.insert(*flag, *value);
+    }
+    Ok(flags)
+}
+
+/// The workspace root: `GSDV_WORKSPACE_DIR` as gsdv set it, else the current directory.
+/// Example: GSDV_WORKSPACE_DIR=/w/com -> /w/com.
+fn workspace() -> Result<PathBuf> {
+    match std::env::var_os("GSDV_WORKSPACE_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => std::env::current_dir().context("current directory"),
+    }
+}
+
+/// Send the request to this gsdv and wait for its reply.
+/// Example: list -> Ok({"machines": […]}).
+#[cfg(unix)]
+fn call(request: &Request) -> Result<Value> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let endpoint = std::env::var("GSDV_HOOK_ENDPOINT")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .context("missing GSDV_HOOK_ENDPOINT: run inside a gsdv terminal")?;
+    let frame = crate::hook::encode_hook_frame(KEY, &serde_json::to_string(request)?)?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut stream = tokio::net::UnixStream::connect(endpoint)
+                .await
+                .context("connect to gsdv")?;
+            stream.write_all(&frame).await.context("send request")?;
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).await.context("read reply")?;
+            let reply: Reply = serde_json::from_slice(&bytes).context("invalid gsdv reply")?;
+            reply.map_err(anyhow::Error::msg)
+        })
+}
+
+/// Other platforms have no socket.
+#[cfg(not(unix))]
+fn call(_: &Request) -> Result<Value> {
+    bail!("gsdv lease requires a Unix socket")
+}
+
+/// Decode a request, hand it to the drain, write its reply back on the same connection.
+/// Example: list -> `{"Ok": {"machines": […]}}`.
+#[cfg(unix)]
+pub async fn serve(
+    mut stream: tokio::net::UnixStream,
+    data: &str,
+    enqueue: impl FnOnce(Request, tokio::sync::oneshot::Sender<Reply>) -> bool,
+) {
+    use tokio::io::AsyncWriteExt;
+    let reply = match serde_json::from_str::<Request>(data) {
+        Ok(request) => {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            if enqueue(request, sender) {
+                receiver
+                    .await
+                    .unwrap_or_else(|_| Err("workspace closed before completion".into()))
+            } else {
+                Err("gsdv event loop is closed".into())
+            }
+        }
+        Err(error) => Err(format!("invalid lease request: {error}")),
+    };
+    if let Ok(mut bytes) = serde_json::to_vec(&reply) {
+        bytes.push(b'\n');
+        let _ = stream.write_all(&bytes).await;
+    }
+}

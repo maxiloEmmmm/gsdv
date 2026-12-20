@@ -215,6 +215,20 @@ pub async fn run_external_hook_server(
                         )
                         .await;
                     }
+                    Ok(event) if event.key == crate::lease_cli::KEY => {
+                        crate::lease_cli::serve(stream, &event.data, |request, reply| {
+                            let event = crate::workspace::nmk::LeaseEvent::Request(request, reply);
+                            if tx
+                                .send(AppEvent::Nmk(RuntimeEvent::Lease(Box::new(event))))
+                                .is_err()
+                            {
+                                return false;
+                            }
+                            repaint_ctx.request_repaint();
+                            true
+                        })
+                        .await;
+                    }
                     Ok(event) if event.key == crate::panel::client::PANEL_KEY => {
                         // 面板长连接：之后连续读取帧，按批投递。
                         serve_panel_stream(stream, &event.data, tx).await;

@@ -1327,6 +1327,10 @@ pub struct NmkState {
     /// writer), e.g. [m1 stopped by the breaker, blocking 6 messages].
     #[serde(skip)]
     pub stalls: Vec<crate::nmk_stall::NmkStall>,
+    /// The workspace's test-machine lease gate (runtime only; written by the runtime's
+    /// workspace_env glue from the root files): M and K start once it passes, 待确认 asks while not.
+    #[serde(skip)]
+    pub lease_gate: crate::workspace_env::Gate,
     /// Changes whose next worker result must wake their manager, e.g. {c4}.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub awaits: BTreeSet<String>,
@@ -1408,6 +1412,7 @@ impl Default for NmkState {
             unhealthy: Default::default(),
             breaker_restarted: Default::default(),
             stalls: Vec::new(),
+            lease_gate: Default::default(),
             awaits: Default::default(),
             log: Default::default(),
             digest_seen: Default::default(),
