@@ -1,9 +1,9 @@
-//! Desktop controls for the NMK workflow tree, manager tabs and worker cards.
+//! Desktop controls for the NMK document tree, manager tabs and worker cards.
 
 pub mod kind_word;
-mod navigation;
 mod replies;
 mod title_activity;
+mod tree;
 mod workspace;
 pub use workspace::summary as workspace_summary;
 
@@ -39,8 +39,10 @@ pub struct DesktopView<'a> {
     pub active_manager: &'a str,
     /// Labels use the app's active language.
     pub language: AppLanguage,
-    /// Which agents run and are in a turn, for the 进度 board.
-    pub live: &'a gsdv_core::nmk_board::Live,
+    /// The workspace's path, which keys the tree's folds, e.g. "/w/orbitws".
+    pub workspace: &'a std::path::Path,
+    /// Ledger revision of this frame; a new one rebuilds the tree's rows, e.g. 42.
+    pub ledger_rev: u64,
 }
 
 /// How a node's turns are going, painted as its activity dot (and status text where there is
@@ -99,9 +101,9 @@ impl<'a> NodeActivity<'a> {
     }
 }
 
-/// Draw the compact Workflow tree, the reply area and the active manager group, returning at
-/// most one command; a click on a question or document change row sets `open` to that item
-/// (its N comes to the center, the item to the right panel).
+/// Draw the cross-repository document tree, the reply area and the active manager group,
+/// returning at most one command; a click on a question or document change row sets `open` to
+/// that item (its N comes to the center, the item to the right panel).
 pub fn show<'s>(
     ui: &mut Ui,
     view: DesktopView<'_>,
@@ -113,8 +115,9 @@ pub fn show<'s>(
         .cache
         .columns(view.state, view.requirements, view.facts);
     let mut action = None;
-    let side = (ui.available_width() * 0.30)
-        .clamp(220.0, 360.0)
+    // Wide enough for the tree's full titles beside their statuses.
+    let side = (ui.available_width() * 0.34)
+        .clamp(300.0, 460.0)
         .min(ui.available_width() * 0.55);
     egui::Panel::left("nmk-workflow")
         .exact_size(side)
@@ -126,7 +129,7 @@ pub fn show<'s>(
                 |ui| {
                     ui.set_height(upper);
                     ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                    action = navigation::show(ui, &view, graph, &activity, &mut node_menu);
+                    action = tree::show(ui, &view, graph, &activity, &mut node_menu);
                 },
             );
             ui.separator();
@@ -331,240 +334,6 @@ fn manager_group<'s>(
             });
     }
     action
-}
-
-/// Draw a virtualized Workflow row with the same Ant Tree item as the normal Workflow sidebar.
-fn tree_row<'s>(
-    ui: &mut Ui,
-    view: &DesktopView<'_>,
-    node: &Node,
-    activity: &impl Fn(&str) -> NodeActivity<'s>,
-    title_active: bool,
-    node_menu: &mut impl FnMut(&mut Ui, &str),
-) -> Option<NmkCanvasAction> {
-    const INDENT: f32 = 0.0;
-    let document_row = node.depth >= 2;
-    const BLOCK_ICON: f32 = 14.0;
-    const ICON_GAP: f32 = 2.0;
-    let fallback_label = (!node.description.is_empty()).then_some(node.description.as_str());
-    let pending = if node.questions > 0 {
-        Some(gsdv_core::i18n::text(view.language, "Question"))
-    } else if node.hidden > 0 {
-        Some(gsdv_core::i18n::text(view.language, "Pending below"))
-    } else {
-        None
-    };
-    let blocked = !node.blocked.is_empty();
-    let recheck = (node.is_step && node.rechecking)
-        .then(|| gsdv_core::i18n::text(view.language, "Merge recheck"));
-    // The narrow tree row shows done/total; the blocked count is in the workspace aggregate.
-    let coord = node.coord.map(|coord| {
-        gsdv_core::nmk_canvas::coord_label(
-            gsdv_core::workspace::nmk::coord::Coord {
-                blocked: 0,
-                ..coord
-            },
-            view.language,
-        )
-    });
-    let branch_unknown = node
-        .branch_unknown
-        .then(|| gsdv_core::i18n::text(view.language, "No default branch"));
-    let parts = [branch_unknown, recheck, coord.as_deref(), pending];
-    let trailing = parts.into_iter().flatten().collect::<Vec<_>>().join("  ");
-    let trailing = if trailing.is_empty() {
-        fallback_label.map(str::to_owned)
-    } else {
-        Some(trailing)
-    };
-    let theme = ant::Theme::current(ui);
-    let label = |ui: &mut Ui| {
-        ui.push_id(&node.id, |ui| {
-            let ctx = ui.ctx().clone();
-            ant::tree_item_with_title(
-                ui,
-                &node.label,
-                ant::TreeItemOptions {
-                    depth: node.depth,
-                    indent: Some(INDENT),
-                    selected: view.selected == Some(&node.id),
-                    expanded: None,
-                    icon: node
-                        .completed
-                        .then(|| ant::OfficialIcon::find("check", ant::IconStyle::Outlined))
-                        .flatten(),
-                    color: (node.completed && !node.branch).then_some(theme.warning.normal),
-                    trailing: if document_row || blocked {
-                        None
-                    } else {
-                        trailing.as_deref()
-                    },
-                },
-                |title| {
-                    if title_active {
-                        let id = egui::Id::unique(("nmk-title-activity-tree", &node.id));
-                        title_activity::paint(&ctx, id, title, theme.is_dark());
-                    }
-                },
-            )
-        })
-        .inner
-    };
-    let (response, open_agent) = if document_row || blocked {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let metrics = ant::ThemeMetrics::current(ui);
-            let height = metrics.height(ant::Size::Small);
-            let title = ui.painter().layout_no_wrap(
-                node.label.clone(),
-                metrics.font(ant::Size::Middle),
-                theme.text,
-            );
-            let blocker_ids = blocked.then(|| {
-                ui.painter().layout_no_wrap(
-                    node.blocked.clone(),
-                    metrics.font(ant::Size::Small),
-                    theme.warning.normal,
-                )
-            });
-            let blocked_width = blocker_ids
-                .as_ref()
-                .map_or(0.0, |ids| BLOCK_ICON + ICON_GAP + ids.size().x);
-            let badge = trailing.as_ref().map(|text| {
-                ui.painter().layout_no_wrap(
-                    text.clone(),
-                    metrics.font(ant::Size::Small),
-                    theme.muted,
-                )
-            });
-            let badge_width = badge.as_ref().map_or(0.0, |text| text.size().x);
-            // Match the tree item's side padding, indentation and optional leading icon.
-            let indent =
-                8.0 + node.depth as f32 * INDENT + if node.completed { height } else { 0.0 };
-            // The title keeps at least half the row; long badges (handoff, coordination) are
-            // clipped at the row end instead of hiding the title.
-            let available = ui.available_width() - if document_row { height } else { 0.0 };
-            let width = (indent + title.size().x.ceil())
-                .min((available - blocked_width - badge_width).max(available * 0.5))
-                .max(1.0);
-            let row = ui
-                .allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), label)
-                .inner;
-            let open_agent = document_row && {
-                let hint = gsdv_core::i18n::text(view.language, "Open Agent");
-                let icon = ant::OfficialIcon::find("code", ant::IconStyle::Outlined)
-                    .expect("bundled code icon");
-                let button = ui.add(
-                    ant::Button::icon_only(hint, icon)
-                        .size(ant::Size::Small)
-                        .color(ant::ButtonColor::Primary)
-                        .variant(ant::ButtonVariant::Text),
-                );
-                ant::tooltip(button, hint).clicked()
-            };
-            if let Some(ids) = blocker_ids {
-                let width = blocked_width.min(ui.available_width()).max(0.0);
-                let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-                let size = BLOCK_ICON.min(width);
-                let icon_rect = Rect::from_center_size(
-                    rect.left_center() + vec2(size / 2.0, 0.0),
-                    Vec2::splat(size),
-                );
-                // The hint lists every block item on this row and below, one per line.
-                let hint = format!(
-                    "{} · {}\n{}",
-                    gsdv_core::i18n::text(view.language, "Blocked"),
-                    node.blocked,
-                    node.block_reasons
-                );
-                let icon = ant::OfficialIcon::find("stop", ant::IconStyle::Outlined)
-                    .expect("bundled stop icon");
-                icon.paint(
-                    ui,
-                    icon_rect,
-                    ant::IconColors {
-                        primary: theme.warning.normal,
-                        secondary: egui::Color32::TRANSPARENT,
-                    },
-                );
-                ui.painter_at(rect).galley(
-                    pos2(
-                        icon_rect.right() + ICON_GAP,
-                        rect.center().y - ids.size().y / 2.0,
-                    ),
-                    ids,
-                    theme.warning.normal,
-                );
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Image, ui.is_enabled(), &hint)
-                });
-                ant::tooltip(response, &hint);
-                if badge.is_some() {
-                    ui.add_space(ICON_GAP);
-                }
-            }
-            if let Some(badge) = badge {
-                let bounds = ui.available_rect_before_wrap();
-                ui.painter_at(bounds).galley(
-                    pos2(bounds.left(), row.rect.center().y - badge.size().y / 2.0),
-                    badge,
-                    theme.muted,
-                );
-            }
-            (row, open_agent)
-        })
-        .inner
-    } else {
-        (label(ui), false)
-    };
-    if open_agent {
-        return Some(NmkCanvasAction::Select(node.id.clone()));
-    }
-    // Document rows animate their title instead of a busy dot; a provider retry is marked on
-    // every row (its N may be a Task or Step) and named on hover.
-    let state = activity(&node.id);
-    let dot = response.rect.left_center() + vec2(5.0, 0.0);
-    let response = match state {
-        NodeActivity::Busy if !document_row => {
-            paint_activity(ui, dot, state, &theme);
-            response
-        }
-        NodeActivity::Attention(status)
-        | NodeActivity::Undelivered(status)
-        | NodeActivity::Waiting(status) => {
-            paint_activity(ui, dot, state, &theme);
-            ant::tooltip(response, status)
-        }
-        NodeActivity::Busy | NodeActivity::Idle => response,
-    };
-    let mut action = None;
-    ant::context_menu(ui, &response, |ui| {
-        let commands = view
-            .requirements
-            .iter()
-            .find(|row| row.id == node.id)
-            .map(|row| gsdv_core::nmk_canvas::step_menu(row, view.language))
-            .unwrap_or_default();
-        for (label, command) in &commands {
-            if ant::menu_action(ui, label).clicked() {
-                action = Some(command.clone());
-                ui.close();
-            }
-        }
-        if !commands.is_empty() {
-            ant::divider(ui, None);
-        }
-        node_menu(ui, &node.id);
-    });
-    if response.clicked() {
-        Some(if document_row {
-            NmkCanvasAction::PreviewStep(Some(node.id.clone()))
-        } else {
-            NmkCanvasAction::Select(node.id.clone())
-        })
-    } else {
-        action
-    }
 }
 
 /// Show compact manager tabs plus the visible settings and overflow entries.

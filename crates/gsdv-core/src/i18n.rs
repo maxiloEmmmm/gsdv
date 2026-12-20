@@ -22,7 +22,6 @@ pub fn text_with_arg(
 /// 返回简体中文静态文案。
 fn chinese_text(source: &'static str) -> &'static str {
     match source {
-        "Blocked" => "已阻塞",
         "NMK requires Git 2.40 or newer. Install Git and retry." => {
             "NMK 需要 Git 2.40 或更高版本。请安装 Git 后重试。"
         }
@@ -51,13 +50,11 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Workspace paused" => "工作区已暂停",
         "Decision" => "待确认",
         "Review" => "待验收",
-        "Pending below" => "子树待办",
         "Open Agent" => "打开 Agent",
         "Needs confirmation" => "待确认",
         "Open Agent terminal" => "打开 Agent 终端",
         "Edit" => "编辑",
         "Preview" => "预览",
-        "Merge recheck" => "合入复验中",
         "Coordination" => "协同",
         "Blocked parts" => "阻塞",
         "Handoff" => "交接",
@@ -148,10 +145,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Docs" => "文档",
         "Reading the change…" => "正在读取改动…",
         "No text changed in this commit" => "这次提交没有文本改动",
-        "Progress" => "进度",
         "Replies" => "待确认",
-        "Prog" => "进度",
-        "Nothing in progress" => "没有进行中的变更",
         "No questions for you" => "没有要你回答的问题",
         "Waiting for a K" => "等派工",
         "Developing" => "开发中",
@@ -160,13 +154,13 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Landing" => "合入中",
         "Waiting to land" => "等合入",
         "[Change]" => "[改]",
+        "Change" => "改",
         "Tell {node}: " => "对 {node} 说：",
         "Save changes before quitting?" => "退出前保存修改？",
         "Waiting for {detail}" => "等 {detail}",
         "Moving" => "在动",
         "Stuck" => "卡住",
         "Unattended" => "没人管",
-        "Waiting for you" => "等你",
         "working" => "正在做",
         "working on {detail}" => "在做 {detail}",
         "idle" => "闲着",
@@ -814,7 +808,6 @@ fn chinese_text(source: &'static str) -> &'static str {
 /// 返回日文静态文案。
 fn japanese_text(source: &'static str) -> &'static str {
     match source {
-        "Blocked" => "ブロック中",
         "NMK requires Git 2.40 or newer. Install Git and retry." => {
             "NMK には Git 2.40 以降が必要です。Git をインストールして再試行してください。"
         }
@@ -843,13 +836,11 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Workspace paused" => "作業領域を一時停止中",
         "Decision" => "確認待ち",
         "Review" => "検収待ち",
-        "Pending below" => "配下の未処理",
         "Open Agent" => "Agent を開く",
         "Needs confirmation" => "要確認",
         "Open Agent terminal" => "Agent ターミナルを開く",
         "Edit" => "編集",
         "Preview" => "プレビュー",
-        "Merge recheck" => "マージ再検証中",
         "Coordination" => "連携",
         "Blocked parts" => "ブロック",
         "Handoff" => "引き継ぎ",
@@ -948,10 +939,7 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Docs" => "変更",
         "Reading the change…" => "変更を読み込み中…",
         "No text changed in this commit" => "このコミットにテキストの変更はありません",
-        "Progress" => "進捗",
         "Replies" => "返信",
-        "Prog" => "進捗",
-        "Nothing in progress" => "進行中の変更はありません",
         "No questions for you" => "回答待ちの質問はありません",
         "Waiting for a K" => "割り当て待ち",
         "Developing" => "開発中",
@@ -960,13 +948,13 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Landing" => "マージ中",
         "Waiting to land" => "マージ待ち",
         "[Change]" => "[変更]",
+        "Change" => "変更",
         "Tell {node}: " => "{node} へ：",
         "Save changes before quitting?" => "終了する前に変更を保存しますか？",
         "Waiting for {detail}" => "{detail} 待ち",
         "Moving" => "進行中",
         "Stuck" => "停滞",
         "Unattended" => "担当なし",
-        "Waiting for you" => "あなた待ち",
         "working" => "作業中",
         "working on {detail}" => "{detail} を作業中",
         "idle" => "待機中",

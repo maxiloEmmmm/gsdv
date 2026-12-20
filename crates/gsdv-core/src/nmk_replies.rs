@@ -412,25 +412,25 @@ impl<'a> InboxItem<'a> {
     }
 }
 
-/// Label sets of the reply area's tabs (待确认 · 进度 · 文档变更), longest first: full names,
-/// then the feed's short name, then compact names for a narrow column.
-const HEADER_TIERS: [[&str; 3]; 3] = [
-    ["Awaiting reply", "Progress", "Document changes"],
-    ["Awaiting reply", "Progress", "Docs"],
-    ["Replies", "Prog", "Docs"],
+/// Label sets of the reply area's tabs (待确认 · 文档变更), longest first: full names, then the
+/// feed's short name, then compact names for a narrow column.
+const HEADER_TIERS: [[&str; 2]; 3] = [
+    ["Awaiting reply", "Document changes"],
+    ["Awaiting reply", "Docs"],
+    ["Replies", "Docs"],
 ];
 
-/// The reply area's three tab labels (questions, progress, document feed) with their counts,
-/// from the longest set `fits` accepts; a label is never cut, so a column too narrow for every
-/// set gets the compact one. Returns the set's tier (0 = full names) and the labels.
-/// Example: (English, 3 questions, 2 unread, fits 22 cells) -> (2, ["Replies 3", "Prog",
-/// "Docs 2"]); (Chinese, 3, 0, fits 22 cells) -> (1, ["待确认 3", "进度", "文档"]).
+/// The reply area's two tab labels (questions, document feed) with their counts, from the
+/// longest set `fits` accepts; a label is never cut, so a column too narrow for every set gets
+/// the compact one. Returns the set's tier (0 = full names) and the labels.
+/// Example: (English, 3 questions, 2 unread, fits 14 cells) -> (2, ["Replies 3", "Docs 2"]);
+/// (Chinese, 3, 0, fits 12 cells) -> (1, ["待确认 3", "文档"]).
 pub fn header_tabs(
     language: AppLanguage,
     questions: usize,
     unread: usize,
-    fits: impl Fn(usize, &[String; 3]) -> bool,
-) -> (usize, [String; 3]) {
+    fits: impl Fn(usize, &[String; 2]) -> bool,
+) -> (usize, [String; 2]) {
     // A count follows its label when there is one, e.g. "Docs" + 2 -> "Docs 2".
     let label = |source, count: usize| {
         let text = crate::i18n::text(language, source);
@@ -440,13 +440,8 @@ pub fn header_tabs(
             text.to_owned()
         }
     };
-    let tier = |[replies, progress, docs]: [&'static str; 3]| {
-        [
-            label(replies, questions),
-            label(progress, 0),
-            label(docs, unread),
-        ]
-    };
+    let tier =
+        |[replies, docs]: [&'static str; 2]| [label(replies, questions), label(docs, unread)];
     let last = HEADER_TIERS.len() - 1;
     HEADER_TIERS[..last]
         .iter()

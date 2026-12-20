@@ -341,23 +341,20 @@ impl ReplyTabs {
             draw_text(frame, header, &task.text(language), GOLD, SURFACE);
         } else {
             // A narrow column (panels open beside it) keeps every tab whole: short separators
-            // and the feed's short name, then compact names (「Replies 3│Docs」). The shared
-            // label sets name a progress tab too, which the terminal leaves out (the tree
-            // shows where each change stands).
+            // and the feed's short name, then compact names (「Replies 3│Docs」).
             let separator = |tier: usize| if tier == 0 { " │ " } else { "│" };
-            let shown = |labels: &[String; 3]| [labels[0].clone(), labels[2].clone()];
             let (tier, labels) = gsdv_core::nmk_replies::header_tabs(
                 language,
                 self.questions,
                 self.unread_docs,
                 |tier, labels| {
-                    termframe::text::display_width(&shown(labels).join(separator(tier)))
+                    termframe::text::display_width(&labels.join(separator(tier)))
                         <= usize::from(width)
                 },
             );
             let mut x = header.x;
             let views = [View::Replies, View::Docs];
-            for (at, (text, view)) in shown(&labels).into_iter().zip(views).enumerate() {
+            for (at, (text, view)) in labels.into_iter().zip(views).enumerate() {
                 let gap = if at > 0 { separator(tier) } else { "" };
                 // Narrower than even the compact set: a tab without room is left out, never cut.
                 let needed =

@@ -50,7 +50,6 @@ impl GsdvGuiApp {
                 Some((id.as_str(), status))
             })
             .collect();
-        let live = self.ctl.workspace.nmk_live(&path);
         if let Some(action) = crate::nmk_canvas::show(
             ui,
             crate::nmk_canvas::DesktopView {
@@ -67,7 +66,8 @@ impl GsdvGuiApp {
                     .as_deref()
                     .unwrap_or(crate::workspace::nmk_model::FIRST_MANAGER),
                 language: self.ctl.app_language,
-                live: &live,
+                workspace: &path,
+                ledger_rev: self.ctl.workspace.ledger_rev,
             },
             &mut open_reply,
             |id| {
@@ -94,9 +94,17 @@ impl GsdvGuiApp {
                 }
             },
         ) {
-            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::Canvas(path.clone(), action),
-            )));
+            // The user's words about a node (「改」) go to its owner N, whose conversation then
+            // opens in the center like the node's `>_`.
+            let then = match &action {
+                NmkCanvasAction::Tell { node, .. } => Some(NmkCanvasAction::Select(node.clone())),
+                _ => None,
+            };
+            for action in std::iter::once(action).chain(then) {
+                self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                    RuntimeEvent::Canvas(path.clone(), action),
+                )));
+            }
         }
         let owner = self
             .ctl

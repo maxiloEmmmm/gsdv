@@ -193,10 +193,10 @@ impl WorkspaceController {
         }
     }
 
-    /// The title and Markdown of agent `n`'s questions; None when the workspace is not open.
-    /// Example: (/w, n-i-storage with d7) -> ("问题 · N · storage", "## 任务存哪？…"); (/w, k1)
-    /// -> ("问题 · K1", …).
-    fn questions_view(&self, workspace: &Path, n: &str) -> Option<(String, String)> {
+    /// The caption of NMK agent `n` as the tree names it; None when the workspace is not open.
+    /// Example: (/w, n-i-storage) -> "N · storage"; (/w, k1) -> "K1 ui"; (/w, n-ws) -> the
+    /// workspace title.
+    pub fn nmk_agent_label(&self, workspace: &Path, n: &str) -> Option<String> {
         use crate::data::WorkflowAgentTargetKind as Kind;
         let index = self.workspace.slot_index_by_path(workspace)?;
         let state = &self.workspace.slots[index].data.nmk;
@@ -215,6 +215,16 @@ impl WorkspaceController {
                     _ => node.label.clone(),
                 },
             );
+        Some(label)
+    }
+
+    /// The title and Markdown of agent `n`'s questions; None when the workspace is not open.
+    /// Example: (/w, n-i-storage with d7) -> ("问题 · N · storage", "## 任务存哪？…"); (/w, k1)
+    /// -> ("问题 · K1", …).
+    fn questions_view(&self, workspace: &Path, n: &str) -> Option<(String, String)> {
+        let index = self.workspace.slot_index_by_path(workspace)?;
+        let state = &self.workspace.slots[index].data.nmk;
+        let label = self.nmk_agent_label(workspace, n)?;
         let mut text = crate::nmk_replies::questions_markdown(self.app_language, state, n);
         if text.is_empty() {
             text = crate::i18n::text(self.app_language, "No questions for you").to_owned();
