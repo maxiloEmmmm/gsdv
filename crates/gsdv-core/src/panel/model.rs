@@ -163,6 +163,9 @@ pub struct Panel {
     /// 最近一次 `scroll` 请求：(序号, 顶层块 id)。前端记下已应用的序号，序号变了才滚一次，
     /// 滚动位置仍归前端。示例：(3, "d-7")。
     pub scroll_to: Option<(u64, String)>,
+    /// The terminal whose process last wrote it, from its `GSDV_PANEL_SCOPE`; None for panels
+    /// gsdv writes itself. Example: Some("agent:k13") for a panel an NMK K opened.
+    pub terminal: Option<String>,
     producers: usize,
     next_rev: u64,
 }
@@ -185,6 +188,7 @@ impl Panel {
             last_error: None,
             rev: 0,
             scroll_to: None,
+            terminal: None,
             producers: 0,
             next_rev: 0,
         }
@@ -354,6 +358,16 @@ impl WorkspacePanels {
         {
             panel.lifecycle = Lifecycle::Static;
             panel.touch();
+        }
+    }
+
+    /// Record the terminal whose process wrote the panel, so a front end can show an agent its
+    /// own panels. Example: ("report", "agent:k13") -> panel "report" belongs to k13's terminal.
+    pub fn set_terminal(&mut self, id: &str, terminal: &str) {
+        if let Some(panel) = self.panel_mut(id)
+            && panel.terminal.as_deref() != Some(terminal)
+        {
+            panel.terminal = Some(terminal.to_owned());
         }
     }
 

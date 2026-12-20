@@ -101,6 +101,7 @@ impl WorkspaceController {
                 self.handle_remote_agent_session_subscribe(target)
             }
             RemoteApiRequest::AgentKey(input) => self.handle_remote_agent_key(input),
+            RemoteApiRequest::Nmk(request) => self.handle_remote_nmk_request(request),
         }
     }
     /// 构造 Remote Web 的 workspace 元数据响应。

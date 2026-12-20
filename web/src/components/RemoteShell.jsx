@@ -13,6 +13,8 @@ import {
 import { sessionActivity, sessionEvents } from "../sessionEvents";
 import { withSessionMarkdown } from "../sessionMarkdown";
 import { renderSessionMermaid } from "../sessionMermaid";
+import NmkPage from "./NmkPage.jsx";
+import { renderNmkPanels } from "./NmkPanels.jsx";
 
 /**
  * Max distance from the bottom (px) at which the session view keeps following.
@@ -25,6 +27,7 @@ const WORKSPACE_RECONNECT_MAX_DELAY_MS = 8000;
 const REMOTE_SHELL_VIEWPORT_HEIGHT_VAR = "--remote-shell-viewport-height";
 const SESSION_ROW_ESTIMATE_PX = 72;
 const SESSION_ROW_OVERSCAN = 6;
+const PANEL_RECONNECT_DELAY_MS = 2000;
 
 /**
  * Renders the remote terminal page layout.
@@ -70,7 +73,7 @@ export default defineComponent({
      */
     const sessionRows = computed(() => {
       const tab = activeTab();
-      if (!tab || tab.initialLoading) {
+      if (!tab || tab.kind === "nmk-page" || tab.initialLoading) {
         return [];
       }
       const rows = sessionRenderRows(
@@ -326,6 +329,16 @@ export default defineComponent({
      */
     function agentOutputUrl(tab) {
       const binding = tab.binding;
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      if (binding.nmk) {
+        const nmkParams = new URLSearchParams({
+          workspace_id: binding.workspace.workspace_id,
+          agent: binding.agent.agent_id,
+          session_id: tab.sessionId,
+          seek: String(tab.seek),
+        });
+        return `${protocol}//${window.location.host}/api/nmk/agent/session/ws?${nmkParams}`;
+      }
       const params = new URLSearchParams({
         workspace_id: binding.workspace.workspace_id,
         row_index: String(binding.row.row_index),
@@ -334,7 +347,6 @@ export default defineComponent({
         session_id: tab.sessionId,
         seek: String(tab.seek),
       });
-      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
       return `${protocol}//${window.location.host}/api/agent/session/ws?${params}`;
     }
 
@@ -446,6 +458,15 @@ export default defineComponent({
         allAgentBindings().map((binding) => [binding.id, binding]),
       );
       for (const tab of tabs.value) {
+        if (tab.binding?.nmk) {
+          const workspace = workspaces.value.find(
+            (item) => item.workspace_id === tab.binding.workspace.workspace_id,
+          );
+          if (workspace) {
+            tab.binding = { ...tab.binding, workspace };
+          }
+          continue;
+        }
         const binding = current.get(tab.id);
         if (binding) {
           tab.binding = binding;
@@ -611,10 +632,28 @@ export default defineComponent({
      * Creates a browser tab state for one remote agent binding.
      */
     function createAgentTab(workspace, row, col, agent) {
-      const binding = { workspace, row, col, agent };
+      return createSessionTab(
+        agentTabId(workspace, row, col, agent),
+        { workspace, row, col, agent },
+      );
+    }
+
+    /**
+     * Creates the session tab state shared by grid Agents and NMK agents.
+     *
+     * Example: ("nmk:ws:k1", { nmk: true, ... }) -> a tab streaming k1's session.
+     */
+    function createSessionTab(id, binding) {
+      const agent = binding.agent;
       return {
-        id: agentTabId(workspace, row, col, agent),
+        id,
+        kind: "agent",
         binding,
+        // Live Panels the NMK agent has open, and whether the panel view is shown.
+        panels: [],
+        panelOpen: false,
+        panelSocket: null,
+        panelTimer: 0,
         title: agent.title,
         events: [],
         eventIndexes: new Map(),
@@ -1025,6 +1064,19 @@ export default defineComponent({
         message = JSON.parse(rawMessage);
       } catch (_error) {
         reconnectCurrentAgent(tab, "Invalid session metadata.");
+        return;
+      }
+      if (message.type === "agent_not_running") {
+        tab.initialLoading = false;
+        tab.hasLoadedInitialSession = true;
+        tab.status = "Agent is not running. Send a message to start it.";
+        tab.error = "";
+        refreshTabs();
+        return;
+      }
+      if (message.type === "error") {
+        tab.error = String(message.message ?? message.code ?? "");
+        refreshTabs();
         return;
       }
       if (message.type !== "session_reset") {
@@ -1443,6 +1495,12 @@ export default defineComponent({
      * Builds the shared agent operation body for remote API calls.
      */
     function agentRequestBody(binding) {
+      if (binding.nmk) {
+        return {
+          workspace_id: binding.workspace.workspace_id,
+          agent: binding.agent.agent_id,
+        };
+      }
       return {
         workspace_id: binding.workspace.workspace_id,
         row_index: binding.row.row_index,
@@ -1494,7 +1552,7 @@ export default defineComponent({
         text === "/clear" ? null : appendPendingInput(tab, text);
 
       try {
-        const response = await fetch("/api/agent/input", {
+        const response = await fetch(binding.nmk ? "/api/nmk/agent/input" : "/api/agent/input", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(body),
@@ -1717,7 +1775,7 @@ export default defineComponent({
 
       try {
         const image = await readImageFile(file);
-        const response = await fetch("/api/agent/image", {
+        const response = await fetch(binding.nmk ? "/api/nmk/agent/image" : "/api/agent/image", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
@@ -1808,6 +1866,127 @@ export default defineComponent({
     }
 
     /**
+     * Opens (or shows again) the NMK page of one workspace as a tab.
+     *
+     * Example: workspace "shop" -> tab "nmk-page:<id>" with its questions and tree.
+     */
+    function openNmkPage(workspace) {
+      const id = `nmk-page:${workspace.workspace_id}`;
+      drawerOpen.value = false;
+      if (!tabs.value.some((tab) => tab.id === id)) {
+        tabs.value = tabs.value.concat({
+          id,
+          kind: "nmk-page",
+          title: "NMK",
+          workspaceId: workspace.workspace_id,
+          // Folded tree rows and the row a reference jumped to, kept across tab switches.
+          collapsed: new Set(),
+          highlight: null,
+          // The row whose 「改」 input is open, its draft and send state.
+          tellNode: null,
+          tellDraft: "",
+          tellSending: false,
+          tellError: "",
+          status: "",
+          error: "",
+          socket: null,
+          reconnectTimer: 0,
+          renderFrame: 0,
+        });
+      }
+      activateAgentTab(id);
+    }
+
+    /**
+     * Opens the page of one NMK agent, addressed by its NMK id.
+     *
+     * Example: ("ws", "k13", "K13 ui") -> session tab streaming k13.
+     */
+    function openNmkAgent(workspaceId, agentId, label) {
+      const id = `nmk:${workspaceId}:${agentId}`;
+      if (tabs.value.some((tab) => tab.id === id)) {
+        activateAgentTab(id);
+        return;
+      }
+      const workspace = workspaces.value.find(
+        (item) => item.workspace_id === workspaceId,
+      ) ?? { workspace_id: workspaceId, name: workspaceId };
+      const tab = createSessionTab(id, {
+        nmk: true,
+        workspace,
+        agent: { agent_id: agentId, title: label, agent_kind: "codex" },
+      });
+      tabs.value = tabs.value.concat(tab);
+      activateAgentTab(tab.id);
+      connectAgentSocket(tab);
+      connectPanelSocket(tab);
+    }
+
+    /**
+     * Streams the NMK agent's open Live Panels; retries while the tab stays open.
+     *
+     * Example: k13 opens a panel -> the Panel button appears.
+     */
+    function connectPanelSocket(tab) {
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const params = new URLSearchParams(agentRequestBody(tab.binding));
+      const socket = new WebSocket(
+        `${protocol}//${window.location.host}/api/nmk/agent/panel/ws?${params}`,
+      );
+      tab.panelSocket = socket;
+      socket.onmessage = (event) => {
+        if (tab.panelSocket !== socket) {
+          return;
+        }
+        try {
+          const payload = JSON.parse(event.data);
+          tab.panels = Array.isArray(payload?.panels) ? payload.panels : [];
+          if (tab.panels.length === 0) {
+            tab.panelOpen = false;
+          }
+          refreshTabs();
+        } catch (_error) {
+          // A malformed frame keeps the last panels.
+        }
+      };
+      socket.onclose = () => {
+        if (tab.panelSocket !== socket || !tabStillOpen(tab)) {
+          return;
+        }
+        tab.panelSocket = null;
+        tab.panelTimer = window.setTimeout(() => {
+          tab.panelTimer = 0;
+          if (tabStillOpen(tab)) {
+            connectPanelSocket(tab);
+          }
+        }, PANEL_RECONNECT_DELAY_MS);
+      };
+    }
+
+    /**
+     * Stops one tab's panel stream and its retry.
+     */
+    function closePanelSocket(tab) {
+      if (tab.panelTimer) {
+        window.clearTimeout(tab.panelTimer);
+        tab.panelTimer = 0;
+      }
+      if (tab.panelSocket) {
+        const socket = tab.panelSocket;
+        tab.panelSocket = null;
+        socket.close();
+      }
+    }
+
+    /**
+     * Shows or hides the panel view of the active NMK agent.
+     */
+    function togglePanel(tab) {
+      tab.panelOpen = !tab.panelOpen;
+      refreshTabs();
+    }
+
+    /**
      * Groups consecutive tool events and exposes only the active tail.
      *
      * Example: active tool + result -> open group with only the result expanded.
@@ -1860,6 +2039,7 @@ export default defineComponent({
         return;
       }
       closeAgentSocket(tab, true);
+      closePanelSocket(tab);
       const nextTabs = tabs.value.filter((candidate) => candidate.id !== tab.id);
       tabs.value = nextTabs;
       if (activeTabId.value === tab.id) {
@@ -2261,6 +2441,22 @@ export default defineComponent({
             "remote-shell__drawer-node--root",
             () => toggleWorkspaceTree(workspace),
           )}
+          {treeNodeExpanded(id) && workspace.nmk ? (
+            <button
+              class={{
+                "remote-shell__agent-node": true,
+                "remote-shell__nmk-node": true,
+                "remote-shell__agent-node--selected":
+                  activeTabId.value === `nmk-page:${workspace.workspace_id}`,
+              }}
+              style={{ paddingLeft: "24px" }}
+              type="button"
+              aria-label={t("Open NMK page")}
+              onClick={() => openNmkPage(workspace)}
+            >
+              NMK
+            </button>
+          ) : null}
           {treeNodeExpanded(id)
             ? rows.map((row) => renderRow(workspace, row))
             : null}
@@ -2274,6 +2470,9 @@ export default defineComponent({
     function cleanupRemoteShell() {
       closeWorkspaceSocket(true);
       closeAllAgentSockets();
+      for (const tab of tabs.value) {
+        closePanelSocket(tab);
+      }
       cancelTerminalScroll();
       disconnectVisualViewportObserver();
     }
@@ -2291,8 +2490,13 @@ export default defineComponent({
      */
     return () => {
       const tab = activeTab();
+      const nmkPage = tab?.kind === "nmk-page" ? tab : null;
+      const nmkPageWorkspace = nmkPage
+        ? workspaces.value.find((item) => item.workspace_id === nmkPage.workspaceId)
+        : null;
       const binding = tab?.binding ?? null;
       const terminalBanner = tab?.error || (tab?.status === "dis" ? "dis" : "");
+      const panels = binding?.nmk ? tab.panels : [];
       return (
       <div
         class={{
@@ -2400,7 +2604,9 @@ export default defineComponent({
             <div class="remote-shell__subtitle">
               {binding
                 ? `${binding.workspace.name} / ${binding.agent.title}`
-                : t("No agent selected")}
+                : nmkPage
+                  ? `${nmkPageWorkspace?.name ?? nmkPage.workspaceId} / NMK`
+                  : t("No agent selected")}
             </div>
           </div>
         </header> : null}
@@ -2418,19 +2624,23 @@ export default defineComponent({
                 key={item.id}
                 onClick={() => activateAgentTab(item.id)}
               >
-                <span
-                  class={[
-                    "remote-shell__agent-state-dot",
-                    `remote-shell__agent-state-dot--${tabDisplayActivity(item)}`,
-                  ]}
-                  aria-hidden="true"
-                />
+                {item.kind === "nmk-page" ? null : (
+                  <span
+                    class={[
+                      "remote-shell__agent-state-dot",
+                      `remote-shell__agent-state-dot--${tabDisplayActivity(item)}`,
+                    ]}
+                    aria-hidden="true"
+                  />
+                )}
                 <span class="remote-shell__tab-label">{item.title}</span>
-                <span class="remote-shell__tab-state">
-                  {t(item.status === "dis"
-                    ? "dis"
-                    : tabDisplayActivity(item))}
-                </span>
+                {item.kind === "nmk-page" ? null : (
+                  <span class="remote-shell__tab-state">
+                    {t(item.status === "dis"
+                      ? "dis"
+                      : tabDisplayActivity(item))}
+                  </span>
+                )}
                 <span
                   class="remote-shell__tab-close"
                   role="button"
@@ -2444,7 +2654,24 @@ export default defineComponent({
           </div>
         ) : null}
 
-        <main class="remote-shell__terminal" aria-label={t("Agent session output")}>
+        {nmkPage ? (
+          <main class="remote-shell__terminal remote-shell__nmk" aria-label="NMK">
+            <NmkPage
+              key={nmkPage.id}
+              tab={nmkPage}
+              onOpenAgent={(agentId, label) =>
+                openNmkAgent(nmkPage.workspaceId, agentId, label)
+              }
+            />
+          </main>
+        ) : (
+        <main
+          class={{
+            "remote-shell__terminal": true,
+            "remote-shell__terminal--panel-open": panels.length > 0 && tab.panelOpen,
+          }}
+          aria-label={t("Agent session output")}
+        >
           <div
             class="remote-shell__terminal-output remote-shell__session"
             ref={terminalOutputElement}
@@ -2487,7 +2714,40 @@ export default defineComponent({
               {t(terminalBanner)}{tab.reconnectTimer ? " " + t("Retrying...") : ""}
             </div>
           ) : null}
+          {panels.length > 0 ? (
+            <div
+              class={{
+                "remote-shell__panel-backdrop": true,
+                "remote-shell__panel-backdrop--open": tab.panelOpen,
+              }}
+              onClick={() => togglePanel(tab)}
+            />
+          ) : null}
+          {panels.length > 0 ? (
+            <aside
+              class={{
+                "remote-shell__panel": true,
+                "remote-shell__panel--open": tab.panelOpen,
+              }}
+              aria-label={t("Panel")}
+              aria-hidden={!tab.panelOpen}
+            >
+              <div class="remote-shell__panel-header">
+                <span>{t("Panel")}</span>
+                <button
+                  type="button"
+                  class="remote-shell__panel-close"
+                  aria-label={t("Close panel")}
+                  onClick={() => togglePanel(tab)}
+                >
+                  x
+                </button>
+              </div>
+              <div class="remote-shell__panel-body">{renderNmkPanels(panels)}</div>
+            </aside>
+          ) : null}
         </main>
+        )}
 
         {binding ? (
           <div
@@ -2517,10 +2777,23 @@ export default defineComponent({
             ) : (
               <span>{t(tabDisplayActivity(tab))}</span>
             )}
+            {panels.length > 0 ? (
+              <button
+                type="button"
+                class={{
+                  "remote-shell__panel-button": true,
+                  "remote-shell__panel-button--active": tab.panelOpen,
+                }}
+                aria-pressed={tab.panelOpen}
+                onClick={() => togglePanel(tab)}
+              >
+                {t("Panel")}
+              </button>
+            ) : null}
           </div>
         ) : null}
 
-        <footer class="remote-shell__composer">
+        {nmkPage ? null : <footer class="remote-shell__composer">
           <div class="remote-shell__key-control">
             <Button
               class="remote-shell__action-button"
@@ -2592,7 +2865,7 @@ export default defineComponent({
             accept="image/*"
             onChange={handleImageChange}
           />
-        </footer>
+        </footer>}
 
         <Drawer
           title={t("Workspaces")}

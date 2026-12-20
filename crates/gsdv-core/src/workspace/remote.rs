@@ -47,6 +47,16 @@ pub enum RemoteClipboard {
     /// The terminal frontend retains the system clipboard while pasting.
     System(Arc<tokio::sync::Mutex<Option<arboard::Clipboard>>>),
 }
+/// One stage of delivering a remote image, without its target: the decoded desktop image, or
+/// a system clipboard paste before (`false`) or after (`true`) the clipboard holds it.
+#[derive(Clone)]
+pub enum RemoteImageStage {
+    /// Pixels the desktop copies to its own clipboard, then pastes.
+    Decoded(Arc<image::RgbaImage>),
+    /// System clipboard paste: `false` checks the target, `true` writes the paste key.
+    Paste(bool),
+}
+
 /// A decoded desktop image or the two stages of a system clipboard paste.
 #[derive(Clone)]
 pub enum RemoteAgentImage {
@@ -73,7 +83,7 @@ const WEB_WORKSPACE_STREAM_INTERVAL: Duration = Duration::from_millis(250);
 
 /// HTTP handler 共享的 remote API 状态。
 #[derive(Clone)]
-struct RemoteApiState {
+pub(super) struct RemoteApiState {
     /// 唯一 AppEvent 队列发送端。
     event_tx: RemoteSender,
     /// 唤醒 egui update 的上下文。
@@ -81,7 +91,7 @@ struct RemoteApiState {
     /// 合并 remote API 唤醒频率的 repaint 控制器。
 
     /// Shared per-Agent session-file actors used by all browser connections.
-    session_stream_hub: SessionStreamHub,
+    pub(super) session_stream_hub: SessionStreamHub,
 }
 
 /// 从 HTTP handler 发往 GUI AppEvent drain 的请求信封。
@@ -107,6 +117,8 @@ pub enum RemoteApiRequest {
     AgentSessionSubscribe(RemoteAgentTarget),
     /// Sends one whitelisted key from the owning Web terminal session.
     AgentKey(RemoteAgentKey),
+    /// A request of the NMK Web page, addressed by NMK agent id.
+    Nmk(super::remote_nmk::NmkApiRequest),
 }
 
 /// remote API 调用处理结果。
@@ -125,6 +137,8 @@ pub enum RemoteApiPayload {
     AgentOk,
     /// Lightweight persisted-session stream descriptor.
     AgentSessionSubscription(SessionStreamDescriptor),
+    /// NMK page data: the snapshot or an agent's panels.
+    Nmk(super::remote_nmk::NmkApiPayload),
 }
 
 /// remote API 错误响应。
@@ -253,6 +267,8 @@ pub struct WebWorkspace {
     path: String,
     /// workspace 内 Agent 行。
     rows: Vec<RemoteAgentRow>,
+    /// Whether the workspace shows the NMK view, so the Web lists its NMK page, e.g. true.
+    nmk: bool,
 }
 
 /// 单个 Agent 行元数据。
@@ -390,6 +406,7 @@ fn remote_router(state: RemoteApiState) -> Router {
             "/api/agent/session/ws",
             get(remote_agent_session_ws_handler),
         )
+        .merge(super::remote_nmk::nmk_routes())
         .fallback(remote_web_handler)
         .with_state(state)
 }
@@ -448,21 +465,34 @@ async fn web_workspace_ws_handler(
 /// Streams changed workspace metadata and observes browser disconnects.
 ///
 /// Example: unchanged snapshots are suppressed; a close frame ends the task.
-async fn run_web_workspace_socket(mut socket: WebSocket, state: RemoteApiState) {
+async fn run_web_workspace_socket(socket: WebSocket, state: RemoteApiState) {
+    stream_changed_snapshots(socket, state, RemoteApiRequest::Workspace, |result| {
+        let RemoteApiResult::Ok(RemoteApiPayload::Workspace(response)) = result else {
+            return None;
+        };
+        serde_json::to_string(&response).ok()
+    })
+    .await;
+}
+
+/// Polls `request` through the drain every 250 ms and sends its encoded payload only when it
+/// changed; `encode` returning None (an error, a closed workspace) ends the stream.
+///
+/// Example: workspace snapshots A, A, B -> the browser receives A then B.
+pub(super) async fn stream_changed_snapshots(
+    mut socket: WebSocket,
+    state: RemoteApiState,
+    request: RemoteApiRequest,
+    encode: impl Fn(RemoteApiResult) -> Option<String>,
+) {
     let mut interval = tokio::time::interval(WEB_WORKSPACE_STREAM_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_payload = String::new();
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                let result = dispatch_remote_api_request_once(
-                    state.clone(),
-                    RemoteApiRequest::Workspace,
-                ).await;
-                let RemoteApiResult::Ok(RemoteApiPayload::Workspace(response)) = result else {
-                    break;
-                };
-                let Ok(payload) = serde_json::to_string(&response) else {
+                let result = dispatch_remote_api_request_once(state.clone(), request.clone()).await;
+                let Some(payload) = encode(result) else {
                     break;
                 };
                 if payload == last_payload {
@@ -504,7 +534,7 @@ async fn remote_agent_image_handler(
         Ok(input) => input,
         Err(response) => return response,
     };
-    let image = match decode_remote_agent_image(&input) {
+    let image = match decode_remote_image(&input.mime_type, &input.image_base64) {
         Ok(image) => image,
         Err(error) => return remote_error_response(error),
     };
@@ -514,7 +544,13 @@ async fn remote_agent_image_handler(
         col_index: input.col_index,
         agent_id: input.agent_id,
     };
-    deliver_remote_agent_image(state, target, image).await
+    deliver_remote_image(state, image, move |stage| {
+        RemoteApiRequest::AgentImage(match stage {
+            RemoteImageStage::Decoded(image) => RemoteAgentImage::Decoded(target.clone(), image),
+            RemoteImageStage::Paste(paste) => RemoteAgentImage::Paste(target.clone(), paste),
+        })
+    })
+    .await
 }
 
 /// Handles lightweight persisted Agent session WebSocket subscriptions.
@@ -543,11 +579,18 @@ async fn remote_agent_session_ws_handler(
     let client = state
         .session_stream_hub
         .subscribe(descriptor, query.session_id, query.seek);
-    ws.on_upgrade(|socket| run_remote_agent_session_socket(socket, client, state, target))
+    ws.on_upgrade(|socket| {
+        run_remote_agent_session_socket(socket, client, state, move |key| {
+            RemoteApiRequest::AgentKey(RemoteAgentKey {
+                target: target.clone(),
+                key,
+            })
+        })
+    })
 }
 
 /// Dispatches an API request through the unique AppEvent queue.
-async fn dispatch_remote_api_request(
+pub(super) async fn dispatch_remote_api_request(
     state: RemoteApiState,
     request: RemoteApiRequest,
 ) -> axum::response::Response {
@@ -565,7 +608,7 @@ async fn dispatch_remote_api_request(
 }
 
 /// Dispatches one API request attempt through the unique AppEvent queue.
-async fn dispatch_remote_api_request_once(
+pub(super) async fn dispatch_remote_api_request_once(
     state: RemoteApiState,
     request: RemoteApiRequest,
 ) -> RemoteApiResult {
@@ -618,19 +661,13 @@ async fn dispatch_remote_agent_session_subscription(
     }
 }
 
-/// Queues one validated Web key without blocking terminal output delivery.
+/// Queues one request (a validated Web key) without waiting for its result, so terminal
+/// output delivery never blocks on it.
 ///
-/// Example: `Enter` -> AppEvent handles the active terminal keyboard protocol.
-fn dispatch_remote_agent_key(
-    state: &RemoteApiState,
-    target: RemoteAgentTarget,
-    key: TerminalRemoteKey,
-) {
+/// Example: `AgentKey(Enter)` -> AppEvent handles the active terminal keyboard protocol.
+fn dispatch_remote_request_detached(state: &RemoteApiState, request: RemoteApiRequest) {
     let (reply, _response) = oneshot::channel();
-    let envelope = RemoteApiEnvelope {
-        request: RemoteApiRequest::AgentKey(RemoteAgentKey { target, key }),
-        reply,
-    };
+    let envelope = RemoteApiEnvelope { request, reply };
     if state
         .event_tx
         .send(RemoteEvent::ApiRequest(envelope))
@@ -639,14 +676,16 @@ fn dispatch_remote_agent_key(
 }
 
 #[allow(clippy::result_large_err)]
-fn json_payload<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, axum::response::Response> {
+pub(super) fn json_payload<T>(
+    payload: Result<Json<T>, JsonRejection>,
+) -> Result<T, axum::response::Response> {
     payload.map(|Json(value)| value).map_err(|error| {
         remote_error_response(remote_bad_request("invalid_json", error.body_text()))
     })
 }
 
 #[allow(clippy::result_large_err)]
-fn query_payload<T>(
+pub(super) fn query_payload<T>(
     payload: Result<Query<T>, QueryRejection>,
 ) -> Result<T, axum::response::Response> {
     payload.map(|Query(value)| value).map_err(|error| {
@@ -670,18 +709,22 @@ fn remote_api_result_response(result: RemoteApiResult) -> axum::response::Respon
                 "agent session subscription is websocket-only",
             ))
         }
+        RemoteApiResult::Ok(RemoteApiPayload::Nmk(payload)) => {
+            super::remote_nmk::nmk_payload_response(payload)
+        }
         RemoteApiResult::Err(error) => remote_error_response(error),
     }
 }
 
-/// Runs one persisted-session WebSocket without reading terminal render state.
+/// Runs one persisted-session WebSocket without reading terminal render state; `key_request`
+/// addresses a browser key to the agent the stream belongs to.
 ///
 /// Example: Agent wakeup grows JSONL -> one binary range frame; key text -> PTY input.
-async fn run_remote_agent_session_socket(
+pub(super) async fn run_remote_agent_session_socket(
     mut socket: WebSocket,
     mut client: crate::session_stream::SessionStreamClient,
     state: RemoteApiState,
-    target: RemoteAgentTarget,
+    key_request: impl Fn(TerminalRemoteKey) -> RemoteApiRequest,
 ) {
     let mut ping_interval = tokio::time::interval(REMOTE_AGENT_OUTPUT_PING_INTERVAL);
     ping_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -764,7 +807,7 @@ async fn run_remote_agent_session_socket(
                     continue;
                 }
                 if let Some(key) = remote_agent_output_key_message(&browser_message) {
-                    dispatch_remote_agent_key(&state, target.clone(), key);
+                    dispatch_remote_request_detached(&state, key_request(key));
                     continue;
                 }
                 if matches!(browser_message, Message::Close(_)) {
@@ -837,7 +880,7 @@ fn remote_agent_output_key_message(message: &Message) -> Option<TerminalRemoteKe
 }
 
 /// Converts a remote API error into an HTTP response.
-fn remote_error_response(error: RemoteApiError) -> axum::response::Response {
+pub(super) fn remote_error_response(error: RemoteApiError) -> axum::response::Response {
     (
         error.status,
         Json(json!(RemoteErrorResponse {
@@ -922,6 +965,7 @@ pub fn web_workspace_from_view_data(
                 )
             })
             .collect(),
+        nmk: workspace.nmk.mode.is_nmk(),
     }
 }
 
@@ -1044,23 +1088,25 @@ pub fn remote_column_agent_slot(
     })
 }
 
-async fn deliver_remote_agent_image(
+/// Deliver a decoded image through the frontend's clipboard; `request` addresses each stage to
+/// its agent. The desktop gets the pixels in one request; a terminal frontend checks the target,
+/// holds the system clipboard while it sets the image, then asks for the paste key.
+///
+/// Example: TUI frontend -> Paste(false), clipboard set, Paste(true).
+pub(super) async fn deliver_remote_image(
     state: RemoteApiState,
-    target: RemoteAgentTarget,
     image: image::RgbaImage,
+    request: impl Fn(RemoteImageStage) -> RemoteApiRequest,
 ) -> axum::response::Response {
     let RemoteClipboard::System(clipboard) = state.clipboard.clone() else {
         return dispatch_remote_api_request(
             state,
-            RemoteApiRequest::AgentImage(RemoteAgentImage::Decoded(target, Arc::new(image))),
+            request(RemoteImageStage::Decoded(Arc::new(image))),
         )
         .await;
     };
-    let ready = dispatch_remote_api_request(
-        state.clone(),
-        RemoteApiRequest::AgentImage(RemoteAgentImage::Paste(target.clone(), false)),
-    )
-    .await;
+    let ready =
+        dispatch_remote_api_request(state.clone(), request(RemoteImageStage::Paste(false))).await;
     if !ready.status().is_success() {
         return ready;
     }
@@ -1088,25 +1134,24 @@ async fn deliver_remote_agent_image(
         }
         Err(error) => return remote_error_response(remote_internal_error(&error.to_string())),
     };
-    dispatch_remote_api_request(
-        state,
-        RemoteApiRequest::AgentImage(RemoteAgentImage::Paste(target, true)),
-    )
-    .await
+    dispatch_remote_api_request(state, request(RemoteImageStage::Paste(true))).await
 }
 
 /// Decode a remote PNG attachment before it is delivered to the agent clipboard.
-fn decode_remote_agent_image(
-    input: &RemoteAgentImageHttpRequest,
+///
+/// Example: ("image/png", base64 of a 2x2 PNG) -> 2x2 RGBA; ("image/jpeg", …) -> 400.
+pub(super) fn decode_remote_image(
+    mime_type: &str,
+    image_base64: &str,
 ) -> Result<image::RgbaImage, RemoteApiError> {
-    if input.mime_type.trim() != "image/png" {
+    if mime_type.trim() != "image/png" {
         return Err(remote_bad_request(
             "unsupported_image_type",
             "only image/png is supported",
         ));
     }
     let bytes = base64::engine::general_purpose::STANDARD
-        .decode(input.image_base64.trim())
+        .decode(image_base64.trim())
         .map_err(|error| remote_bad_request("invalid_image_base64", error.to_string()))?;
     image::load_from_memory(&bytes)
         .map(|image| image.into_rgba8())

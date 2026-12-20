@@ -12,5 +12,6 @@ pub mod nmk_field;
 pub mod outline;
 pub mod palette;
 pub mod remote;
+pub mod remote_nmk;
 pub mod terminal_host;
 pub mod terminal_sessions;
