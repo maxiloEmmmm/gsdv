@@ -49,6 +49,7 @@ mod turn_check;
 mod turn_end;
 mod upgrade;
 mod upper;
+mod user_note;
 mod verify;
 mod worker_order;
 mod workspace_env;
@@ -57,6 +58,7 @@ mod worktree_check;
 mod worktree_yield;
 pub use lease::{LeaseEvent, LeaseSlot};
 pub use nodes::{NmkInput, UNDELIVERED, WorkspaceNodes, worktree_wait_status};
+pub(crate) use owner::owner_in;
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
 pub use workspace_env::{EnvDone, EnvState};
 

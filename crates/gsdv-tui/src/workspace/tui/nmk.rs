@@ -62,7 +62,7 @@ pub(super) struct NmkTui {
     graph: nmk_graph::NmkGraph,
     /// Last upper workflow area.
     graph_rect: TuiRect,
-    /// Reply area (questions and document changes, progress) and its hit targets.
+    /// Reply area (questions and document changes) and its hit targets.
     tabs: ReplyTabs,
     /// Lower terminal owner, independent of the graph's selected agent.
     reply: Option<String>,
@@ -81,6 +81,9 @@ pub(super) struct NmkTui {
     /// The pointer over the NMK view, e.g. (3, 30); None when it is outside or under an overlay.
     /// The tip of what lies under it (a cut reply title, row or M tab) is painted on top.
     pointer: Option<(u16, u16)>,
+    /// The tree folds of the other workspaces this session, by workspace path; the shown
+    /// workspace's are the tree's own.
+    folds: std::collections::HashMap<PathBuf, std::collections::BTreeMap<String, bool>>,
 }
 
 /// One native viewport, e.g. a manager's terminal stays mounted while a user replies to N.
@@ -227,10 +230,16 @@ impl NmkTui {
             return;
         };
         if self.workspace != ws.path {
+            // Each workspace keeps its tree folds for the session.
+            let mut folds = std::mem::take(&mut self.folds);
+            folds.insert(self.workspace.clone(), self.graph.take_folds());
+            let own = folds.remove(&ws.path).unwrap_or_default();
             *self = Self {
                 workspace: ws.path.clone(),
+                folds,
                 ..Default::default()
             };
+            self.graph.set_folds(own);
         }
         let Some(view) = app.ctl.workspace.nmk_view(&ws.path) else {
             return;
@@ -261,8 +270,9 @@ impl NmkTui {
             .filter(|id| Some(*id) != self.reply.as_deref());
         self.main_terminal.select(main.map(owner));
         self.reply_terminal.select(self.reply.as_deref().map(owner));
-        if self.notice == Some(FocusNotice::ReplyClosed) {
+        if self.notice == Some(FocusNotice::ReplyClosed) || self.graph.tree_focused() {
             // Held: neither the graph nor the upper terminal takes keys until Esc or a click.
+            // The tree with the keyboard keeps it until Esc or a click on the center.
             self.focus = Focus::Graph;
         } else if self.focus != Focus::ReplyTerminal || self.reply.is_none() {
             self.focus = if main.is_some() {
@@ -312,10 +322,7 @@ impl NmkTui {
             .workspace
             .nmk_requirements(app.ctl.active_workspace());
         let tabs = pending_tabs(&ws.nmk, requirements);
-        let live = app.ctl.workspace.nmk_live(&ws.path);
-        let rows = self
-            .tabs
-            .build(&ws.nmk, requirements, &live, app.ctl.app_language);
+        let rows = self.tabs.build(&ws.nmk, requirements, app.ctl.app_language);
         let wanted = self.tabs.wanted(&rows, &ws.nmk);
         self.graph_rect = area;
         let preview = view.previewed_step();
@@ -327,6 +334,7 @@ impl NmkTui {
             view.startup.as_ref(),
             requirements,
             &view.facts,
+            app.ctl.workspace.ledger_rev,
             view.active_manager
                 .as_deref()
                 .unwrap_or(crate::workspace::nmk_model::FIRST_MANAGER),
@@ -452,10 +460,29 @@ impl NmkTui {
             );
         }
         match self.focus {
-            Focus::Graph => None,
+            // The open 「改」 input has the text cursor (the input method follows it).
+            Focus::Graph => self.graph.caret(),
             Focus::MainTerminal => main_cursor,
             Focus::ReplyTerminal => reply_cursor,
         }
+    }
+
+    /// Paint the widened tree on top of the center view, after the Markdown workbench is drawn.
+    /// Example: F5 over an open N terminal -> the tree covers its upper rows.
+    pub(super) fn draw_overlay(&self, frame: &mut [RenderLine]) {
+        self.graph.draw_overlay(frame);
+    }
+
+    /// Whether this key is the tree's: F5 (which gives it the keyboard), or any key while it has
+    /// the keyboard. Example: F5 while an N terminal is open -> true.
+    pub(super) fn tree_key(&self, key: &KeyEvent) -> bool {
+        self.graph.tree_focused() || key.code == KeyCode::F(5) && key.modifiers.is_empty()
+    }
+
+    /// Whether (x, y) is on the tree, which takes the pointer before the center under it.
+    /// Example: a widened row over the Markdown preview -> true.
+    pub(super) fn over_tree(&self, x: u16, y: u16) -> bool {
+        self.graph.over_tree(x, y)
     }
 
     /// Read damage for both PTYs before repainting. Example: the lower N can reply while M is streaming above it.
@@ -473,7 +500,10 @@ impl NmkTui {
 
     /// Resolve NMK context for a right click, e.g. a pending N tab offers its Agent actions.
     pub(super) fn menu_at(&self, x: u16, y: u16) -> Option<(&Path, ContextTarget<'_>)> {
-        let target = if self.reply_terminal.rect.contains(x, y) {
+        // A widened tree lies over the terminals: it takes the pointer first.
+        let target = if self.graph.over_tree(x, y) {
+            self.graph.menu_at(x, y)?
+        } else if self.reply_terminal.rect.contains(x, y) {
             ContextTarget::Terminal(&self.reply_terminal.target.as_ref()?.0)
         } else if self.main_terminal.rect.contains(x, y) {
             ContextTarget::Terminal(&self.main_terminal.target.as_ref()?.0)
@@ -504,11 +534,13 @@ impl NmkTui {
     pub(super) fn focus_markdown(&mut self) {
         self.focus = Focus::Graph;
         self.notice = None;
+        self.graph.blur_tree();
     }
 
     /// Check live input ownership, e.g. an answered decision cannot capture the next queued shortcut.
     pub(super) fn terminal_selected(&self, app: &WorkspaceApp) -> bool {
         app.tui_nmk_active()
+            && !self.graph.tree_focused()
             && app.ctl.current_workspace().is_some_and(|ws| {
                 let reply_focused = self.workspace == ws.path
                     && self.focus == Focus::ReplyTerminal
@@ -554,6 +586,17 @@ impl NmkTui {
         if key.kind == KeyEventKind::Press {
             self.notice = None;
         }
+        // F5 gives the tree the keyboard from anywhere in the view; while it has it, keys are
+        // the tree's (Esc gives them back).
+        if self.tree_key(&key) {
+            if key.kind != KeyEventKind::Release
+                && let Some(action) = self.graph.key(key)
+            {
+                self.graph_action(action, app);
+            }
+            self.sync(app);
+            return;
+        }
         if self.focus != Focus::Graph {
             if key.code == KeyCode::F(7) && key.modifiers.is_empty() {
                 if key.kind == KeyEventKind::Press {
@@ -567,9 +610,12 @@ impl NmkTui {
                 };
                 pane.key(key, app, &self.workspace);
             }
-        } else if let Some(action) = self.graph.key(key) {
+        } else if key.kind != KeyEventKind::Release
+            && let Some(action) = self.graph.key(key)
+        {
             self.graph_action(action, app);
         } else if key.kind == KeyEventKind::Press
+            && !self.graph.tree_focused()
             && matches!(key.code, KeyCode::Char(_))
             && !key
                 .modifiers
@@ -582,7 +628,7 @@ impl NmkTui {
     /// Paste to the currently focused native session, e.g. a multiline N answer stays in its composer.
     pub(super) fn paste(&mut self, text: &str, app: &mut WorkspaceApp) {
         self.sync(app);
-        if self.notice == Some(FocusNotice::ReplyClosed) {
+        if self.notice == Some(FocusNotice::ReplyClosed) || self.graph.paste(text) {
             return;
         }
         let workspace = self.workspace.clone();
@@ -641,7 +687,13 @@ impl NmkTui {
         } else {
             (false, None)
         };
-        if taken {
+        if !taken && self.graph.over_tree(x, y) {
+            // The tree (widened over the center, too) takes the pointer before what lies under.
+            if let Some(action) = self.graph.mouse(event) {
+                self.graph_action(action, app);
+            }
+            self.sync(app);
+        } else if taken {
             match hit {
                 Some(RowHit::Item(item)) => {
                     // One path for every reply-list row: its N comes to the center (a pending
@@ -672,11 +724,14 @@ impl NmkTui {
             }
         } else if self.reply_terminal.rect.contains(x, y) {
             if click {
+                // A click on the center gives it the keyboard and narrows the tree.
+                self.graph.blur_tree();
                 self.focus = Focus::ReplyTerminal;
             }
             self.reply_terminal.mouse(event, app, &self.workspace);
         } else if self.main_terminal.rect.contains(x, y) {
             if click {
+                self.graph.blur_tree();
                 self.focus = Focus::MainTerminal;
             }
             self.main_terminal.mouse(event, app, &self.workspace);
@@ -735,17 +790,27 @@ impl NmkTui {
         }
     }
 
-    /// Reuse normal graph actions, e.g. opening a pending N from its tree row also opens its reply tab.
+    /// Reuse normal graph actions, e.g. opening a pending N from its tree row also opens its
+    /// reply tab. The user's words about a node (「改」) go to its owner N, whose conversation
+    /// then opens in the center like the node's `>_`.
     fn graph_action(&mut self, action: NmkCanvasAction, app: &mut WorkspaceApp) {
-        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-            RuntimeEvent::Canvas(self.workspace.clone(), action),
-        )));
+        let then = match &action {
+            NmkCanvasAction::Tell { node, .. } => Some(NmkCanvasAction::Select(node.clone())),
+            _ => None,
+        };
+        for action in std::iter::once(action).chain(then) {
+            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                RuntimeEvent::Canvas(self.workspace.clone(), action),
+            )));
+        }
     }
 
     /// Apply a graph selection after draft navigation is resolved, e.g. open its reply terminal.
     pub(super) fn apply_graph_action(&mut self, action: NmkCanvasAction, app: &mut WorkspaceApp) {
         match action {
             NmkCanvasAction::Select(id) => {
+                // The opened conversation takes the center and the keyboard.
+                self.graph.blur_tree();
                 if app
                     .ctl
                     .current_workspace()

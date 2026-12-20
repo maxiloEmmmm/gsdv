@@ -103,11 +103,11 @@ end
 # 1-based column inside the reply area, for the wheel: just right of the rail.
 AREA_X = 31
 
-# Rows of the reply area: [index, left text] from its header (「待确认 … 进度」) to the next rule.
-# Example: area_rows(frame) -> [[40, "待确认 1 │ 进度"], [41, "Import …"], …].
+# Rows of the reply area: [index, left text] from its header (「待确认 … 文档变更」) to the next rule.
+# Example: area_rows(frame) -> [[40, "待确认 1 │ 文档变更"], [41, "Import …"], …].
 def area_rows(frame)
   lines = frame.lines
-  head = lines.index { |line| line.include?('待确认') && line.include?('进度') } or return []
+  head = lines.index { |line| line.include?('待确认') && line.include?('文档') } or return []
   rows = [[head, lines[head].chomp.split('│', 2).last]]
   (head + 1...lines.size).each do |i|
     break if left(lines[i]).match?(/\A─{10,}/)
@@ -141,11 +141,11 @@ def find_row(needle, exact: false)
   until_true("no 「#{needle}」 in the reply area") { seek_row(needle, exact: exact) }
 end
 
-# Character column of the tree divider on the 任务 / 步骤 header row, nil while that row is not
-# drawn. Example: tree_divider(frame) -> 68.
+# Character column of the divider right of the tree, on the workspace row (「◆ 工作区」), nil
+# while that row is not drawn. Example: tree_divider(frame) -> 68.
 def tree_divider(frame)
-  line = frame.lines.find { |l| l.include?('任务') && l.include?('步骤') } or return nil
-  line.index('│', line.index('步骤'))
+  line = frame.lines.find { |l| l.include?('◆ 工作区') } or return nil
+  line.index('│', line.index('◆ 工作区'))
 end
 
 # Resize the window and wait until gsdv drew the new size: tmux crops the old frame at once, so
@@ -162,7 +162,7 @@ def resize(session, width, height)
   end
 end
 
-# Click the header tab `name` (「待确认」, 「进度」 or 「文档变更」). Example: tab('进度').
+# Click the header tab `name` (「待确认」 or 「文档变更」). Example: tab('文档变更').
 def tab(name)
   frame = until_true("no #{name} tab") { text = screen; text unless area_rows(text).empty? }
   row = area_rows(frame).first[0]

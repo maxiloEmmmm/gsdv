@@ -47,7 +47,7 @@ pub(super) fn draw_row(
     );
     let width = if active.titles.contains(node.id.as_str()) {
         shimmering = true;
-        super::columns::active_title(frame, title, &name, bg, chosen, active.frame)
+        super::shimmer::active_title(frame, title, &name, bg, chosen, active.frame)
     } else {
         print(frame, title, &name, TEXT, bg, chosen)
     };
@@ -76,7 +76,7 @@ pub(super) fn draw_row(
         };
         let w = if active.titles.contains(tab.id.as_str()) {
             shimmering = true;
-            super::columns::active_title(frame, start, &label, bg, open, active.frame)
+            super::shimmer::active_title(frame, start, &label, bg, open, active.frame)
         } else {
             print(
                 frame,

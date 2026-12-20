@@ -13,8 +13,9 @@ use gsdv_core::{
 use std::sync::Arc;
 use termframe::text::{clip_text_to, display_width};
 use termframe::{Line as RenderLine, Rect as TuiRect};
-mod columns;
 mod layout;
+mod shimmer;
+mod tree;
 mod workspace;
 
 /// Target for contextual actions, e.g. a worker card opens that Agent's actions.
@@ -105,20 +106,16 @@ fn label<'a>(language: AppLanguage, en: &'a str, zh: &'a str, ja: &'a str) -> &'
     }
 }
 
-/// Local UI action attached to a painted row, e.g. clicking a chevron expands its requirement.
+/// Local UI action attached to a painted control outside the tree, e.g. a manager tab.
 /// Ledger writes (new scheduler, assignment) are menu items, never painted rows or letter keys.
 #[derive(Clone, Copy)]
 enum Hit {
     /// Open the conversation at a projection index.
     Open(usize),
-    /// Select this requirement and reveal its children.
-    Browse(usize),
-    /// Read the Step without opening its terminal.
+    /// Read the node's document without opening its terminal.
     Preview(usize),
     /// Activate the manager tab without opening its terminal.
     Activate(usize),
-    /// Open a scope selector, e.g. Project -> available projects.
-    Picker(usize),
     /// Open the NMK settings.
     Settings,
     /// Open other workspace controls.
@@ -136,8 +133,12 @@ pub struct NmkGraph {
     cursor: usize,
     /// Keep a deliberate selection while initial workflow loading inserts its root before the manager.
     navigated: bool,
-    /// Selected Workflow path and column scroll positions.
-    columns: columns::Columns,
+    /// The cross-repository tree in the upper left.
+    tree: tree::Tree,
+    /// Keys move over the manager tabs and worker cards (Tab) instead of the tree.
+    cards: bool,
+    /// The last frame painted a shimmering title (tree or workspace row).
+    shimmering: bool,
     /// First displayed row of worker cards.
     worker_offset: usize,
     /// Agent slots reachable under the active manager tab.
@@ -221,15 +222,10 @@ fn move_cursor(key: KeyCode, cursor: &mut usize, count: usize, page: usize) -> b
 }
 
 impl NmkGraph {
-    /// The selected Workflow path as node IDs, e.g. ["orbit-web", "n-…-cmyr"] after picking
-    /// orbit-web in the top bar; a different path is a view switch (O-71).
+    /// The selected tree node and its ancestors as node IDs, e.g. ["n-…-t001", "n-…-p001",
+    /// "orbit-web"]; a different selection is a view switch (O-71).
     pub fn selection(&self) -> Vec<&str> {
-        self.columns
-            .path()
-            .iter()
-            .filter_map(|&index| self.nodes.get(index))
-            .map(|node| node.id.as_str())
-            .collect()
+        self.tree.selection()
     }
 
     /// Update navigation before the next input, e.g. Right followed immediately by Down.
@@ -239,7 +235,6 @@ impl NmkGraph {
         if !changed && self.active_manager == active {
             return;
         }
-        self.columns.sync(&self.nodes, graph);
         if changed {
             // Keep stable identities across async submissions, expansion, deletion and manager creation.
             let next = self
@@ -257,13 +252,8 @@ impl NmkGraph {
             self.worker_offset = 0;
         }
         self.visible.clear();
-        self.visible.extend(
-            graph
-                .demands
-                .clone()
-                .chain(graph.managers.clone())
-                .chain(graph.workers(active)),
-        );
+        self.visible
+            .extend(graph.managers.clone().chain(graph.workers(active)));
         if !self.visible.contains(&self.cursor) {
             self.cursor = graph
                 .managers
@@ -287,6 +277,7 @@ impl NmkGraph {
         startup: Option<&gsdv_core::nmk_startup::StartupTask>,
         requirements: &[NmkRequirement],
         facts: &SpecFacts,
+        ledger_rev: u64,
         active_manager: &str,
         selected: Option<&str>,
         preview: Option<&str>,
@@ -305,6 +296,8 @@ impl NmkGraph {
                 .is_some_and(|index| Some(graph.nodes[index].id.as_str()) == preview);
         let previewing = preview.is_some() && !workspace_preview;
         self.sync(graph, active_manager);
+        self.tree
+            .sync(graph, state, requirements, facts, ledger_rev, language);
         self.rect = rect;
         self.hits.clear();
         self.tips.clear();
@@ -351,7 +344,7 @@ impl NmkGraph {
                 &mut self.hits,
             );
             // The shimmer clock keeps ticking while the row's busy N shimmers.
-            self.columns.shimmering |= shimmered;
+            self.shimmering |= shimmered;
             top = TuiRect::new(top.x, top.y + 1, top.width, top.height - 1);
         }
         let work = after(rect, width + 1);
@@ -365,19 +358,26 @@ impl NmkGraph {
                 false,
             );
         }
-        self.columns.draw(
-            frame,
-            top,
-            &self.nodes,
-            language,
-            selected,
-            self.cursor,
-            self.follow_cursor,
-            shimmer_frame,
-            active_titles,
-            not_ready,
-            &mut self.hits,
+        // The tree with the keyboard widens over the center; it is painted again on top of the
+        // center once that is drawn (`draw_overlay`).
+        let tree_area = if self.tree.focused() {
+            TuiRect::new(top.x, top.y, rect.width, top.height)
+        } else {
+            top
+        };
+        self.tree.draw(
+            tree_area,
+            &tree::Ctx {
+                language,
+                tick: shimmer_frame,
+                active_titles,
+                not_ready,
+            },
         );
+        self.shimmering |= self.tree.shimmering;
+        if !self.tree.focused() {
+            self.tree.paint(frame);
+        }
         if managers.height >= MIN_MANAGER_ROWS {
             layout::draw(
                 self,
@@ -397,8 +397,8 @@ impl NmkGraph {
             layout::draw_controls(self, frame, work, language);
         }
         let tab_node = self
-            .columns
-            .selected()
+            .tree
+            .selected_node()
             .or_else(|| graph.demands.clone().next());
         if let Some(index) = selected
             .and_then(|id| graph.nodes.iter().position(|n| n.id == id))
@@ -445,17 +445,74 @@ impl NmkGraph {
 
     /// Forget the last frame's shimmering titles, e.g. before a frame that may not paint the graph.
     pub fn begin_frame(&mut self) {
-        self.columns.shimmering = false;
+        self.shimmering = false;
     }
 
-    /// Whether the last frame painted a shimmering title, e.g. a busy Step's Task -> true.
+    /// Whether the last frame painted a shimmering title, e.g. a busy Step's title -> true.
     pub fn shimmering(&self) -> bool {
-        self.columns.shimmering
+        self.shimmering
     }
 
-    /// The cut manager tab at (x, y) and its whole name, from the last paint. Example: over
-    /// "[  M2 · dark-mo… ›]" -> Some((tab cells, "M2 · dark-mode-settings-page")).
+    /// Paint the widened tree again on top of the center view, once that is drawn; the narrow
+    /// tree was painted with the graph. Example: F5 over an open N terminal.
+    pub fn draw_overlay(&self, frame: &mut [RenderLine]) {
+        if self.tree.focused() {
+            self.tree.paint(frame);
+        }
+    }
+
+    /// The tree has the keyboard (widened). Example: after a click on a row -> true.
+    pub fn tree_focused(&self) -> bool {
+        self.tree.focused()
+    }
+
+    /// Give the tree the keyboard and widen it, e.g. F5.
+    pub fn focus_tree(&mut self) {
+        self.cards = false;
+        self.tree.focus();
+    }
+
+    /// Give the keyboard back to the center and narrow the tree, e.g. a click on the terminal.
+    pub fn blur_tree(&mut self) {
+        self.tree.blur();
+    }
+
+    /// Whether (x, y) is on the tree's last paint, which takes the pointer before the center
+    /// under a widened tree. Example: a widened row over the N terminal -> true.
+    pub fn over_tree(&self, x: u16, y: u16) -> bool {
+        self.tree.contains(x, y)
+    }
+
+    /// Paste into the open 「改」 input; false when it is closed. Example: "先做后端" -> true.
+    pub fn paste(&mut self, text: &str) -> bool {
+        if !self.tree.editing() {
+            return false;
+        }
+        self.tree.paste(text);
+        true
+    }
+
+    /// Text cursor of the open 「改」 input, for the input method, e.g. Some((52, 20)).
+    pub fn caret(&self) -> Option<(u16, u16)> {
+        self.tree.caret()
+    }
+
+    /// The user's tree folds, kept while another workspace is shown.
+    pub fn take_folds(&mut self) -> std::collections::BTreeMap<String, bool> {
+        self.tree.take_folds()
+    }
+
+    /// Restore the tree folds kept for this workspace.
+    pub fn set_folds(&mut self, folds: std::collections::BTreeMap<String, bool>) {
+        self.tree.set_folds(folds);
+    }
+
+    /// The cut tree row or manager tab at (x, y) and its whole text, from the last paint.
+    /// Example: over "[  M2 · dark-mo… ›]" -> Some((tab cells, "M2 · dark-mode-settings-page")).
     pub fn tip_at(&self, x: u16, y: u16) -> Option<(TuiRect, &str)> {
+        if self.tree.contains(x, y) {
+            return self.tree.tip_at(x, y);
+        }
         self.tips
             .iter()
             .find(|(rect, _)| rect.contains(x, y))
@@ -470,14 +527,21 @@ impl NmkGraph {
             .map(|node| node.label.as_str())
     }
 
-    /// Resolve the canvas or node context, e.g. a blank canvas cell offers workspace actions.
+    /// Resolve the canvas or node context, e.g. a tree row offers its node's actions and a
+    /// blank canvas cell the workspace actions.
     pub fn menu_at(&self, x: u16, y: u16) -> Option<ContextTarget<'_>> {
+        if self.tree.contains(x, y) {
+            return Some(match self.tree.node_at(x, y) {
+                Some(node) => ContextTarget::Node(node),
+                None => ContextTarget::Canvas,
+            });
+        }
         if !self.rect.contains(x, y) || y == self.rect.bottom().saturating_sub(1) {
             return None;
         }
         let found = self.hits.iter().rev().find(|(rect, _)| rect.contains(x, y));
         match found.map(|(_, hit)| hit) {
-            Some(Hit::Open(i) | Hit::Browse(i) | Hit::Preview(i) | Hit::Activate(i)) => {
+            Some(Hit::Open(i) | Hit::Preview(i) | Hit::Activate(i)) => {
                 self.nodes.get(*i).map(|n| ContextTarget::Node(&n.id))
             }
             _ => Some(ContextTarget::Canvas),
@@ -486,6 +550,9 @@ impl NmkGraph {
 
     /// Identify a left click on a toolbar target. Example: the ellipsis opens the existing menu.
     pub fn toolbar_at(&self, x: u16, y: u16) -> Option<ContextTarget<'_>> {
+        if self.tree.contains(x, y) {
+            return None;
+        }
         match self
             .hits
             .iter()
@@ -499,21 +566,14 @@ impl NmkGraph {
         }
     }
 
-    /// Activate a painted control, e.g. clicking a requirement row browses its children.
+    /// Activate a painted control outside the tree, e.g. a manager tab or the MD header.
     fn activate(&mut self, hit: Hit) -> Option<NmkCanvasAction> {
         match hit {
-            Hit::Picker(level) => {
-                self.columns.picker = (self.columns.picker != Some(level)).then_some(level);
-                None
-            }
-            // The workspace row is outside the columns: it previews or opens without moving
-            // the column path; an intent's N tab on it opens that N.
+            // An intent's N tab on the workspace row opens that N.
             Hit::Open(i) if self.intents.contains(&i) => {
-                self.columns.picker = None;
                 Some(NmkCanvasAction::Select(self.nodes.get(i)?.id.clone()))
             }
-            Hit::Open(i) | Hit::Browse(i) | Hit::Preview(i) if Some(i) == self.workspace => {
-                self.columns.picker = None;
+            Hit::Open(i) | Hit::Preview(i) if Some(i) == self.workspace => {
                 let id = self.nodes.get(i)?.id.clone();
                 Some(if matches!(hit, Hit::Open(_)) {
                     NmkCanvasAction::Select(id)
@@ -521,25 +581,20 @@ impl NmkGraph {
                     NmkCanvasAction::PreviewStep(Some(id))
                 })
             }
-            Hit::Open(i)
-            | Hit::Browse(i)
-            | Hit::Preview(i)
-            | Hit::Activate(i)
-            | Hit::Recover(i) => {
-                self.columns.picker = None;
-                self.navigated = true;
-                self.cursor = i;
+            // The MD header of a document node: its Markdown, selected in the tree.
+            Hit::Preview(i) => {
+                self.tree.select_node(i);
+                Some(NmkCanvasAction::PreviewStep(Some(
+                    self.nodes.get(i)?.id.clone(),
+                )))
+            }
+            Hit::Open(i) | Hit::Activate(i) | Hit::Recover(i) => {
                 let id = self.nodes.get(i)?.id.clone();
-                if matches!(hit, Hit::Browse(_) | Hit::Preview(_)) {
-                    self.columns.select(&self.nodes, i);
-                    self.follow_cursor = true;
-                    if matches!(hit, Hit::Preview(_)) || !self.preview_area.is_empty() {
-                        return Some(NmkCanvasAction::PreviewStep(Some(id)));
-                    }
-                    return None;
-                }
-                if matches!(hit, Hit::Open(_)) && NmkRole::of(&id) == Some(NmkRole::N) {
-                    self.columns.select(&self.nodes, i);
+                if NmkRole::of(&id) == Some(NmkRole::N) {
+                    self.tree.select_node(i);
+                } else {
+                    self.navigated = true;
+                    self.cursor = i;
                 }
                 Some(if matches!(hit, Hit::Activate(_)) {
                     NmkCanvasAction::ActivateManager(id)
@@ -553,80 +608,68 @@ impl NmkGraph {
         }
     }
 
-    /// Handle a terminal key, e.g. Right expands the branch and Enter opens its owner's conversation.
-    /// Keys only navigate and open, never on a bare letter: text typed here by mistake (say
-    /// after a reply pane closed) writes nothing, so new schedulers, assignments, recovery and
-    /// settings live in menus and clickable controls.
+    /// Handle a terminal key. F5 gives the tree the keyboard; while it has it (or its 「改」
+    /// input is open) keys are the tree's ([`tree::Tree::key`]); Tab moves between the tree and
+    /// the manager tabs / worker cards. Keys only navigate and open, never on a bare letter
+    /// (the tree's `e` only opens its input): text typed here by mistake writes nothing.
+    /// Example: Down widens the tree and selects the next row.
     pub fn key(&mut self, key: KeyEvent) -> Option<NmkCanvasAction> {
+        if key.code == KeyCode::F(5) && key.modifiers.is_empty() {
+            self.focus_tree();
+            return None;
+        }
+        let page = usize::from(self.tree.page()).max(1);
+        if self.tree.editing() {
+            return self.tree.key(key, page, false).1;
+        }
         if key
             .modifiers
             .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER)
         {
             return None;
         }
-        let page = usize::from(self.rect.height.saturating_sub(2)).max(1);
-        let i = self.cursor;
-        let node = self.nodes.get(i);
-        let requirement = node.is_some_and(|node| NmkRole::of(&node.id) == Some(NmkRole::N));
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-            let next = if requirement {
-                self.visible
+            if self.cards {
+                self.focus_tree();
+            } else {
+                self.cards = true;
+                self.tree.blur();
+                if let Some(manager) = self
+                    .visible
                     .iter()
                     .copied()
                     .find(|&index| self.nodes[index].id == self.active_manager)
-            } else {
-                self.columns.selected()
-            };
-            if let Some(next) = next {
+                {
+                    self.cursor = manager;
+                    self.navigated = true;
+                    self.follow_cursor = true;
+                }
+            }
+            return None;
+        }
+        if !self.cards {
+            return self.tree.key(key, page, !self.preview_area.is_empty()).1;
+        }
+        let i = self.cursor;
+        let node = self.nodes.get(i);
+        let mut slot = self
+            .visible
+            .iter()
+            .position(|&index| index == i)
+            .unwrap_or_default();
+        let direction = match key.code {
+            KeyCode::Left => KeyCode::Up,
+            KeyCode::Right => KeyCode::Down,
+            other => other,
+        };
+        let cards = usize::from(self.rect.height.saturating_sub(2)).max(1);
+        if move_cursor(direction, &mut slot, self.visible.len(), cards) {
+            if let Some(&next) = self.visible.get(slot) {
                 self.cursor = next;
                 self.navigated = true;
                 self.follow_cursor = true;
             }
             return None;
-        }
-        if requirement {
-            let parent = node.and_then(|node| node.parent);
-            if matches!(key.code, KeyCode::Left | KeyCode::Right) {
-                let next = if key.code == KeyCode::Left {
-                    parent
-                } else {
-                    self.columns.rows(Some(i)).first().copied()
-                };
-                return next.and_then(|index| self.activate(Hit::Browse(index)));
-            }
-            let siblings = self.columns.rows(parent);
-            let mut row = siblings
-                .iter()
-                .position(|&index| index == i)
-                .unwrap_or_default();
-            if move_cursor(key.code, &mut row, siblings.len(), page) {
-                return siblings
-                    .get(row)
-                    .copied()
-                    .and_then(|index| self.activate(Hit::Browse(index)));
-            }
-        } else {
-            let agents = self
-                .visible
-                .partition_point(|&index| NmkRole::of(&self.nodes[index].id) == Some(NmkRole::N));
-            let items = &self.visible[agents..];
-            let mut slot = items
-                .iter()
-                .position(|&index| index == i)
-                .unwrap_or_default();
-            let direction = match key.code {
-                KeyCode::Left => KeyCode::Up,
-                KeyCode::Right => KeyCode::Down,
-                other => other,
-            };
-            if move_cursor(direction, &mut slot, items.len(), page) {
-                if let Some(&next) = items.get(slot) {
-                    self.cursor = next;
-                    self.navigated = true;
-                    self.follow_cursor = true;
-                }
-                return None;
-            }
         }
         let hit = match key.code {
             KeyCode::Enter => Hit::Open(i),
@@ -638,19 +681,21 @@ impl NmkGraph {
         self.activate(hit)
     }
 
-    /// Use the last painted hit map for clicks; a wheel notch moves the focused visible row.
-    /// Example: clicking a hidden-work count expands its collapsed parent.
+    /// Use the last painted hit map for clicks; a wheel notch scrolls the tree or the worker
+    /// cards under the pointer. Example: a click on a tree row opens its document.
     pub fn mouse(&mut self, event: MouseEvent) -> Option<NmkCanvasAction> {
-        if !self.rect.contains(event.column, event.row) {
+        let (x, y) = (event.column, event.row);
+        let tree = self.tree.contains(x, y);
+        if !tree && !self.rect.contains(x, y) {
             return None;
         }
         match event.kind {
+            MouseEventKind::Down(MouseButton::Left) if tree => {
+                self.cards = false;
+                self.tree.click(x, y)
+            }
             MouseEventKind::Down(MouseButton::Left) => {
-                let (_, hit) = self
-                    .hits
-                    .iter()
-                    .rev()
-                    .find(|(r, _)| r.contains(event.column, event.row))?;
+                let (_, hit) = self.hits.iter().rev().find(|(r, _)| r.contains(x, y))?;
                 self.activate(*hit)
             }
             MouseEventKind::ScrollUp
@@ -661,7 +706,9 @@ impl NmkGraph {
                     event.kind,
                     MouseEventKind::ScrollUp | MouseEventKind::ScrollLeft
                 );
-                if !self.columns.scroll(event.column, event.row, up) {
+                if tree {
+                    self.tree.scroll(up);
+                } else {
                     self.worker_offset = if up {
                         self.worker_offset.saturating_sub(3)
                     } else {
