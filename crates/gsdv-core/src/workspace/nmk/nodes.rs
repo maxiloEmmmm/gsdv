@@ -718,6 +718,8 @@ impl WorkspaceRuntime {
                 // Ns; then when the workspace N wrote an intent); changes held for their intent
                 // go to its M once the spec gives them one.
                 self.nmk_rehome(index);
+                // A step deleted by a plain commit takes its open changes with it, as spec drop.
+                self.nmk_cancel_vanished(index);
                 self.nmk_route_held(index);
                 self.nmk_retry_prerequisites(index);
                 // Lanes wait for the first load (targets and prerequisites come from the graph).

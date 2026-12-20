@@ -90,4 +90,46 @@ impl WorkspaceRuntime {
             )
             .collect()
     }
+
+    /// Cancel every open change whose node a load no longer has while an ancestor of it is still
+    /// loaded (the step was deleted from the document by a plain commit, not `spec drop`), as
+    /// `spec drop` would; the owner of that ancestor cancels it and is told.
+    /// Example: step 11d67a gone from task qkm7, c6 on it -> c6 cancelled by n-i-download, which
+    /// hears "c6 的 step 已从规格中删除"; a node whose whole repository failed to load -> kept.
+    pub(super) fn nmk_cancel_vanished(&mut self, index: usize) {
+        let state = &self.slots[index].data.nmk;
+        let vanished: Vec<(String, String)> = state
+            .changes
+            .iter()
+            .filter(|(_, change)| change.open())
+            .filter_map(|(id, change)| {
+                let target = change.target();
+                if self.nmk_requirement(index, target).is_some() {
+                    return None;
+                }
+                // The closest ancestor still loaded proves the document was read without it.
+                let mut at = target;
+                let owner = loop {
+                    let (head, _) = at.rsplit_once('-')?;
+                    if let Some(node) = self.nmk_requirement(index, head) {
+                        break self.nmk_owner(index, node);
+                    }
+                    at = head;
+                };
+                Some((id.clone(), owner))
+            })
+            .collect();
+        for (change, owner) in vanished {
+            match self.nmk_cancel_open(index, &owner, &change, "step 已从规格中删除") {
+                Ok(_) => self.nmk_notify_news(
+                    index,
+                    &owner,
+                    format!("[NMK] {change} 的 step 已从规格中删除，gsdv 已取消 {change}。"),
+                ),
+                Err(error) => {
+                    log::warn!("NMK could not cancel {change} of a deleted step: {error}")
+                }
+            }
+        }
+    }
 }
