@@ -38,6 +38,7 @@ require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
@@ -101,58 +102,14 @@ def tmux(*args)
   out
 end
 
-# Terminal column of `text` in a captured line (wide characters take 2). Example: column('中a', 'a') -> 2.
-def column(line, text)
-  line[0, line.index(text)].each_char.sum do |char|
-    code = char.ord
-    code.between?(0x1100, 0x115F) || code.between?(0x2E80, 0xA4CF) || code.between?(0xAC00, 0xD7A3) ||
-      code.between?(0xF900, 0xFAFF) || code.between?(0xFE30, 0xFE4F) || code.between?(0xFF00, 0xFF60) ? 2 : 1
-  end
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb) on the private server: rows are found by
+# unfolding. Example: nmk_tree.menu('甲', 'Start agent').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, 'nmk:0.0', ->(message) { fail(message) })
 end
 
-# Left-click row `row`, column `x` (1-based). Example: click_at(3, 10).
-def click_at(row, x)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-end
-
-# The tree row labelled `label`: [row, label column, text]. Example: tree_row('前置工作').
-def tree_row(label)
-  prefixes = label.length.downto([2, label.length].min).map { |n| label[0, n] }
-  until_true("#{label} not in the tree") do
-    lines = screen.lines
-    prefixes.lazy.filter_map do |prefix|
-      pattern = /(?:\A|[\s│])#{Regexp.escape(prefix)}[^ │]* >_/
-      row = lines.index { |line| line.match?(pattern) }
-      next unless row
-      start = lines[row].index(pattern)
-      start += 1 unless lines[row][start..].start_with?(prefix)
-      [row, column(lines[row], lines[row][start..]), lines[row]]
-    end.first
-  end
-end
-
-# Right-click a tree row and click a menu item. Example: row_menu('前置工作', 'Start agent').
-def row_menu(label, item)
-  row, x, = tree_row(label)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
-  entry = ->(line) { line.include?(item) && !line.include?("→ #{item}") }
-  running = ->(text) { item == 'Start agent' && text.include?('Quick actions') && text.include?('Stop agent') }
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) || running.(text) }
-  unless menu.lines.any?(&entry)
-    tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
-    until_true('quick actions did not close') { !screen.include?('Quick actions') }
-    return
-  end
-  at = menu.lines.index(&entry)
-  click_at(at, column(menu.lines[at], item) + item.length / 2 + 1)
-end
-
-# Open a tree row's terminal (its `>_`). Example: open_terminal('前置工作').
-def open_terminal(label)
-  row, _, line = tree_row(label)
-  click_at(row, column(line, line[line.index('>_', line.index(label[0, 2]))..]) + 1)
-end
-
+# Right-click a tree row and click a menu item. Example: nmk_tree.menu('前置工作', 'Start agent', running: :skip).
+# Open a tree row's terminal (its `>_`). Example: nmk_tree.open_n('前置工作').
 # The private ledger. Example: registry['changes']['c1'].
 def registry
   JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
@@ -236,7 +193,7 @@ def submit_in_turn(step, title, text)
   File.write(run, ['submit', 'development', step, text].to_json)
   n = agent_ending('e2e').fetch('GSDV_AGENT_ID')
   File.delete(prefix(n) + '.ran') rescue nil
-  open_terminal(title)
+  nmk_tree.open_n(title)
   until_true("#{title}: the N terminal did not open") { screen.include?('[F7 Back]') }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "提交开发：#{text}")
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
@@ -323,7 +280,7 @@ begin
   until_true('git check still running') { !screen.include?('Checking git') }
 
   changes = steps.map do |id, (title, *)|
-    row_menu(title, 'Start agent')
+    nmk_tree.menu(title, 'Start agent', running: :skip)
     agent_ending('e2e')
     submit_in_turn(id, title, title)
   end

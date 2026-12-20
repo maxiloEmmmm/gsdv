@@ -44,6 +44,7 @@ require 'digest'
 require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 E2eCases.declare({
@@ -101,11 +102,11 @@ def tmux(*args)
   out
 end
 
-# Character column of the tree divider on the 任务 / 步骤 header row, nil while that row is not
-# drawn. Example: tree_divider(frame) -> 68.
+# Character column of the divider right of the tree, on the workspace row (「◆ 工作区」), nil
+# while that row is not drawn. Example: tree_divider(frame) -> 68.
 def tree_divider(frame)
-  line = frame.lines.find { |l| l.include?('任务') && l.include?('步骤') } or return nil
-  line.index('│', line.index('步骤'))
+  line = frame.lines.find { |l| l.include?('◆ 工作区') } or return nil
+  line.index('│', line.index('◆ 工作区'))
 end
 
 # Resize the window and wait until gsdv drew the new size: tmux crops the old frame at once, so
@@ -136,16 +137,10 @@ def click_at(row, x)
   tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
 
-# Right-click a tree row by its label and pick a menu item. Example: row_menu('Storage', '开启 Agent').
-def row_menu(label, item)
-  frame = until_true("#{label} not in the tree") { text = screen; text if text.match?(/#{Regexp.escape(label)}[^│]*>_/) }
-  row = frame.lines.index { |line| line.match?(/#{Regexp.escape(label)}[^│]*>_/) }
-  x = column(frame.lines[row], label)
-  tmux('send-keys', '-l', '-t', @pane, "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
-  entry = ->(line) { line.include?(item) && !line.include?("→ #{item}") }
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) }
-  at = menu.lines.index(&entry)
-  click_at(at, column(menu.lines[at], item) + item.length / 2 + 1)
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb) on the private server: rows are found by
+# unfolding. Example: nmk_tree.menu('Storage', '开启 Agent').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, @pane, ->(message) { fail(message) })
 end
 
 # The private ledger. Example: registry['decisions']['d1'].
@@ -409,7 +404,7 @@ begin
   until_true('git check still running') { !screen.include?('Checking git') }
 
   # The intent's N, started from the step's row, submits c1; m1 gives it to a new K.
-  row_menu('Storage', '开启 Agent')
+  nmk_tree.menu('Storage', '开启 Agent')
   n = agent_ending('e2e')
   change = cli(n, 'submit', 'development', 'stor01', 'Persist the task list').fetch('change_id')
   m1 = identity('m1')

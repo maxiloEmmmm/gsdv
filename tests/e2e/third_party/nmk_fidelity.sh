@@ -64,6 +64,7 @@ require 'digest'
 require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
@@ -208,23 +209,16 @@ end
 # Example: open_node('Alpha').
 def open_node(label)
   back
-  pattern = /#{Regexp.escape(label)}[^│]*>_/
-  frame = until_true("no >_ for #{label}") { text = screen; text if text.match?(pattern) }
-  row = frame.lines.index { |line| line.match?(pattern) }
-  line = frame.lines[row]
-  x = column(line, '>_', line.index(label))
-  tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
+  nmk_tree.open_n(label)
   until_true("#{label}'s terminal did not open") { screen.include?('[F7 Back]') }
 end
 
-# Terminal columns before `text` in `line` (wide characters take two). Example: column('中a', 'a') -> 2.
-def column(line, text, from = 0)
-  line[0, line.index(text, from)].each_char.sum do |char|
-    code = char.ord
-    code.between?(0x1100, 0x115F) || code.between?(0x2E80, 0xA4CF) || code.between?(0xAC00, 0xD7A3) ||
-      code.between?(0xF900, 0xFAFF) || code.between?(0xFE30, 0xFE4F) || code.between?(0xFF00, 0xFF60) ? 2 : 1
-  end
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb): rows are found by unfolding.
+# Example: nmk_tree.open_n('Alpha').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, @pane, ->(message) { abort "FAIL #{message}" })
 end
+
 
 # Characters of `text` that are not whitespace, as gsdv counts the user's words.
 def chars(text)
@@ -514,6 +508,13 @@ begin
   if E2eCases.run?('vanished-step')
     # 8 vanished: c3 (Charlie) has its own K and a question for flow's N, then a plain commit
     # deletes Charlie; c1 (Alpha) keeps going on k1.
+    # After amend-invalidates c1's open plan is plan 1: k1 works on it again (else gsdv gives k1,
+    # idle on plan 0, to c3).
+    c1_plan = registry.dig('changes', 'c1', 'amendments').to_a.size
+    if c1_plan.positive?
+      cli(m1, 'dispatch', 'c1', '继续 Alpha', '--plan', c1_plan.to_s)
+      received(k1, "c1 plan #{c1_plan}")
+    end
     plan = registry.dig('changes', 'c3', 'amendments').to_a.size
     k3 = cli(m1, 'dispatch', 'c3', '实现 Charlie', '--plan', plan.to_s).fetch('worker_id')
     received(k3, "c3 plan #{plan}")

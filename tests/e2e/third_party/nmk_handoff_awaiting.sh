@@ -40,6 +40,7 @@ require 'shellwords'
 require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
@@ -162,14 +163,15 @@ def back
 end
 
 # Open a row's Agent like the user: click the `>_` after its name (the workspace row's is the
-# workspace N). Example: open_node('工作区').
+# workspace N). Example: open_node(/◆ 工作区/).
 def open_node(label)
-  frame = until_true("no >_ for #{label}") { text = screen; text if text.match?(/#{Regexp.escape(label)}[^│]*>_/) }
-  row = frame.lines.index { |line| line.match?(/#{Regexp.escape(label)}[^│]*>_/) }
-  line = frame.lines[row]
-  # Terminal cells, not characters: 工作区 takes two cells a character.
-  x = line[0...line.index('>_', line.index(label))].each_char.sum { |char| char.bytesize > 1 ? 2 : 1 }
-  tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
+  nmk_tree.open_n(label)
+end
+
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb): rows are found by unfolding.
+# Example: nmk_tree.open_n('Alpha').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, @pane, ->(message) { abort "FAIL #{message}" })
 end
 
 # Run git in a directory as the user would. Example: git(@workspace, 'status').
@@ -279,7 +281,7 @@ begin
 
   # The workspace N writes the documents of takeover-prepare and takeover-backlog.
   if E2eCases.any?('takeover-prepare', 'takeover-backlog')
-    open_node('工作区')
+    open_node(/◆ 工作区/)
     ws = identity('n-ws')
     back
   end

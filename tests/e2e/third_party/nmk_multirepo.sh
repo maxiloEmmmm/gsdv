@@ -65,7 +65,7 @@
 # O-16 [4] 的 --cmd 要 orbit-api main 上已有 [1]：前置未合入时失败（journal verify failed），交付不记下，
 #    K 收到哪个 case 没过；[前置完成] 列出部分下每个未完成的变更及状态（开发中、合入中）；前置合入后
 #    K 再交同一个 result，--cmd 通过并自动验收。
-# O-27 左下的回复区（待确认 · 进度）显示时 TUI 仍显示 M 标签。
+# O-27 左下的回复区（待确认）显示时 TUI 仍显示 M 标签。
 # O-28 spec 提交信息取节点标题；task 片段可带 `## References` 标题行。
 # 立即生效：N 在 gsdv 开启、用户没说话的一轮里 submit，立即成功（没有「用户开启」的门，没有 turn_check）。
 # O-21 / O-26 provider 429：消费 digest 的那一轮失败 -> 这批消息带中断说明按退避重投、节点终端标题显示
@@ -124,6 +124,7 @@ require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
@@ -193,96 +194,22 @@ def click(text, offset = 0)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
 
-# 右键一个树上的标签并点菜单项（优先「标签 >_」那一行）。示例：node_menu('删除收藏接口', 'Start agent')。
-def node_menu(label, item)
-  # 先等树上那一行（「标签…>_」，窄列里标题会被截断）：列在重排时，同名文字可能先出现在待确认列表里。
-  tree = /#{Regexp.escape(label)}[^ │]* >_/
-  frame = (Timeout.timeout(10) { loop { text = screen; break text if text.lines.any? { |line| line.match?(tree) }; sleep 0.1 } } rescue nil)
-  frame ||= until_true("missing #{label}") { text = screen; text if text.include?(label) }
-  row = frame.lines.index { |line| line.match?(tree) } || frame.lines.index { |line| line.include?(label) }
-  x = column(frame.lines[row], label) + 2
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
-  # A stopped agent's terminal reads "Right-click → Start agent" (O-52); skip that hint line.
-  entry = ->(line) { line.include?(item) && !line.include?("→ #{item}") }
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) || prepared_menu?(item, text) }
-  return open_prepared(label) unless menu.lines.any?(&entry)
-  row = menu.lines.index(&entry)
-  x = column(menu.lines[row], item) + item.length / 2 + 1
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-end
-
-# 「Start agent」的菜单却是「Stop agent」：gsdv 已因待处理项把这个 N 准备启动了。
-# 示例：prepared_menu?('Start agent', "… Stop agent …") -> true。
-def prepared_menu?(item, text)
-  item == 'Start agent' && text.include?('Quick actions') && text.include?('Stop agent')
-end
-
-# 用户打开一个 gsdv 已准备启动的 N：关掉菜单，点它的 `>_`（结束准备，用户来了），再回到树。
-# 示例：open_prepared('Delta 一')。
-def open_prepared(label)
-  tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
-  until_true('quick actions did not close') { !screen.include?('Quick actions') }
-  open_terminal(label)
-  until_true("#{label} terminal did not open") { screen.include?('[F7 Back]') }
-  tmux('send-keys', '-t', 'nmk:0.0', 'F7')
-  until_true("#{label} terminal did not close") { !screen.include?('[F7 Back]') }
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb) on the private server: rows are found by unfolding,
+# a 「Start agent」 on an N gsdv already started opens it instead (menu(…, running: :open)).
+# Example: nmk_tree.menu('rwtask', 'Start agent', running: :open).
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, 'nmk:0.0', ->(message) { fail(message) })
 end
 
 # 右键 K 卡片（标签所在行）并点菜单项。示例：k_card_menu('K3', 'Restart agent')。
 def k_card_menu(label, item)
-  frame = until_true("K card #{label}") { text = screen; text if text.include?(label) }
-  row = frame.lines.index { |line| line.include?(label) }
+  # The card starts its line with its state glyph ("○ K4"); the tree may name the K in a status.
+  card = ->(line) { line.match?(/\A\S #{Regexp.escape(label)}(?:\s|$)/) }
+  frame = until_true("K card #{label}") { text = screen; text if text.lines.any?(&card) }
+  row = frame.lines.index(&card)
   x = column(frame.lines[row], label) + 2
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
   click(item)
-end
-
-# 顶栏所在行与第 nth 个 ▾ 的列（0 起；第 0 个是仓库，第 1 个是 project）。示例：top_picker(0) -> [1, 18]。
-def top_picker(nth)
-  frame = until_true('top bar missing') { t = screen; t if t.include?('[ ▤ ]') }
-  row = frame.lines.index { |line| line.include?('[ ▤ ]') }
-  line = frame.lines[row]
-  at = -1
-  (nth + 1).times { at = line.index('▾', at + 1) || fail("top bar lacks picker #{nth}: #{line}") }
-  [row, column(line, line[at..]) + 1]
-end
-
-# 下拉里名字为 name 的一行：左栏（第一个 │ 之前）以 name 开头。示例：option_row?("orbit-api Handoff  │…", 'orbit-api') -> true。
-def option_row?(line, name)
-  left = line.split('│', 2).first.to_s
-  # A reply-list title row (name, age, count) is not an option, nor a document change row
-  # ("orbit-worker：<why> · 3 min ago").
-  left.lstrip.start_with?(name) && !left.include?('▾') && !left.rstrip.match?(/\s\d+\z/) &&
-    !left.lstrip.delete_prefix(name).start_with?('：')
-end
-
-# 打开顶栏第 nth 个下拉，返回以 name 开头的那一行（带标记），再点它关闭下拉。
-# 示例：picker_line(0, 'orbit-worker') -> "orbit-worker Handoff No default branch"。
-def picker_line(nth, name)
-  pick(nth, name).tap { until_true('picker did not close') { screen.lines.none? { |l| option_row?(l, name) } } }
-end
-
-# 打开顶栏第 nth 个下拉并点名字为 name 的一项（下拉在顶栏下面，行首就是名字），返回点之前那一行。
-# 示例：pick(0, 'orbit-web')。
-def pick(nth, name)
-  row, x = top_picker(nth)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-  frame = until_true("#{name} not in the picker") do
-    t = screen
-    t if t.lines.drop(row + 1).any? { |line| option_row?(line, name) }
-  end
-  option = frame.lines.each_index.find { |i| i > row && option_row?(frame.lines[i], name) }
-  x = column(frame.lines[option], name) + 1
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{option + 1}M\e[<0;#{x};#{option + 1}m")
-  frame.lines[option].strip
-end
-
-# 在 NMK 树上选一个仓库（顶栏 `[ ▤ ] <名字>` 的下拉；只有一个仓库时没有下拉）。示例：pick_repo('orbit-web')。
-def pick_repo(name)
-  until_true('top bar missing') { screen.include?('[ ▤ ]') }
-  return if screen.lines.any? { |line| line.include?("[ ▤ ] #{name}▾") || line.include?("[ ▤ ] #{name} ") }
-  pick(0, name)
-  until_true("repository #{name} not selected") { screen.lines.any? { |line| line.include?("[ ▤ ] #{name}▾") } }
 end
 
 # argv 里 `-c projects={…}` 的信任覆盖。示例：trust_override(identity('m1')) -> 'projects={"/…"={trust_level="trusted"}}'。
@@ -419,51 +346,10 @@ def deliver(k, change, file)
   until_true("#{change} --cmd did not pass", 60) { registry.dig('changes', change, 'deliveries', k.fetch('GSDV_AGENT_ID'), 'verified') }
 end
 
-# 树上标签为 label 的一行（窄列里标题会被截断，例如带 Blocked 标记时 `fav-delete` 显示为 `fav-del`）：
-# 返回 [行号, 标签起始列, 行文本]。示例：tree_row('fav-delete') -> [3, 1, "fav-del >_ Blocked c5 …"]。
-def tree_row(label)
-  prefixes = label.length.downto([5, label.length].min).map { |n| label[0, n] }
-  until_true("#{label} not in the tree") do
-    lines = screen.lines
-    prefixes.lazy.filter_map do |prefix|
-      pattern = /(?:\A|[\s│])#{Regexp.escape(prefix)}[^ │]* >_/
-      row = lines.index { |line| line.match?(pattern) }
-      next unless row
-      start = lines[row].index(pattern)
-      start += 1 unless lines[row][start..].start_with?(prefix)
-      [row, column(lines[row], lines[row][start..]), lines[row]]
-    end.first
-  end
-end
-
-# 左键点树上一行的标签（进入它的下一列）。示例：browse('fav-delete')。
-def browse(label)
-  row, x, = tree_row(label)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
-end
-
-# 右键树上一行的标签并点菜单项。示例：row_menu('fav-delete', 'Start agent')。
-def row_menu(label, item)
-  row, x, = tree_row(label)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.include?(item) || prepared_menu?(item, text) }
-  return open_prepared(label) unless menu.include?(item)
-  at = menu.lines.index { |line| line.include?(item) }
-  mx = column(menu.lines[at], item) + item.length / 2 + 1
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{mx};#{at + 1}M\e[<0;#{mx};#{at + 1}m")
-end
-
-# 打开树上一行的终端（点它后面的 `>_`）。示例：open_terminal('fav-delete')。
-def open_terminal(label)
-  row, x, line = tree_row(label)
-  x = column(line, line[line.index('>_', line.index(label[0, 5]))..]) + 1
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-end
-
 # 用户在树上一行的 N 终端里说一句话，再回到树（N 的命令本来就立即生效，这只是一次用户输入）。
 # 示例：talk('rwtask', 'n-…-td01')。
 def talk(label, n_id)
-  open_terminal(label)
+  nmk_tree.open_n(label)
   until_true("#{label} terminal did not open") { screen.include?('[F7 Back]') }
   input = prefix(n_id) + '.stdin'
   prior = File.size?(input).to_i
@@ -926,7 +812,7 @@ begin
     fail('main got c1') if system('git', '-C', bws, 'cat-file', '-e', 'main:c1.txt', err: File::NULL)
     puts 'PASS landing after the import: c1 is cut from and lands on release/1.0; main does not get it'
     # 用户改主意：工作区 N 照用户的话设成 main。
-    node_menu('Workspace bws', 'Start agent')
+    nmk_tree.menu('Workspace bws', 'Start agent', running: :open)
     bws_n = identity('n-ws')
     set = cli(bws_n, 'branch', 'bws', 'main')
     fail("branch reply #{set}") unless set['branch'] == 'main' && set['previous'] == 'release/1.0' && set['repo'] == 'bws'
@@ -945,7 +831,7 @@ begin
   if E2eCases.run?('branch-from')
     # 单跑时：起工作区 N，把目标分支设成 main 并等 main 上的旧行被删（branch-import 跑过时已是这样）。
     unless bws_n
-      node_menu('Workspace bws', 'Start agent')
+      nmk_tree.menu('Workspace bws', 'Start agent', running: :open)
       bws_n = identity('n-ws')
     end
     unless registry.dig('branches', 'repos', '') == 'main'
@@ -1024,8 +910,8 @@ begin
       Dir.glob(File.join(File.dirname(@store), '**', 'spec')).map { |f| File.dirname(f) }.first
     end
     # 用户在协同 task 上「Schedule all unfinished steps」：意图的 N 收到 [开工]（本 task 未完成的 step）。
-    pick_repo('alpha')
-    row_menu('coord', 'Schedule all unfinished')
+    nmk_tree.repo('alpha')
+    nmk_tree.menu('coord', 'Schedule all unfinished')
     task_n = 'n-i-e2e'
     task = identity(task_n)
     started = received(task_n, '[开工] 用户从树上开始了')
@@ -1179,7 +1065,7 @@ begin
     @nmk_dir = until_true('journal folder missing') do
       Dir.glob(File.join(File.dirname(@store), '**', 'spec')).map { |f| File.dirname(f) }.first
     end
-    node_menu('Workspace iws', 'Start agent')
+    nmk_tree.menu('Workspace iws', 'Start agent', running: :open)
     nws = identity('n-ws')
     # Opening is not presence: the user talks to the workspace N, so its spec writes commit at once.
     talk('Workspace iws', 'n-ws')
@@ -1252,9 +1138,8 @@ begin
     puts "PASS unreadable spec branch: kilo's broken checkout gives the add-project reply a note with the load's reason (#{note[0, 80]}…), a WARN in the log, and keeps kilo's nodes"
 
     # golf 的 `dev` 从没 push：打开它新 task 的 N 时 fetch 车道（golf, dev），远端没有这个分支不是失败。
-    pick_repo('golf')
-    browse('ops')
-    row_menu('rollout', 'Start agent')
+    nmk_tree.repo('golf')
+    nmk_tree.menu('rollout', 'Start agent', running: :open)
     lane = 'golf · dev'
     row = until_true('opening the golf task N did not fetch its lane') do
       journal.find { |r| r['ev'] == 'remote_fetch' && r['lane'] == lane }
@@ -1332,8 +1217,8 @@ begin
       File.write(File.join(wroot, 'new.md'), new)
       ['--old-file', File.join(wroot, 'old.md'), '--new-file', File.join(wroot, 'new.md')]
     end
-    pick_repo('delta')
-    row_menu('rwtask', 'Start agent')
+    nmk_tree.repo('delta')
+    nmk_tree.menu('rwtask', 'Start agent', running: :open)
     # One N per intent: the task row's Agent is the intent's N.
     task_n = 'n-i-e2e'
     task = identity(task_n)
@@ -1342,7 +1227,7 @@ begin
     s1 = cli(task, 'spec', 'edit', 'delta#pd01/td01', *fragment.('第八轮任务。', '第八轮任务（e1）。')).fetch('commit')
     fail("spec commit #{s1} is not main") unless head(delta, 'main') == s1
     # 用户从树上开始全部：意图的 N 收到 [开工]，自己提交两个 step，M 派给两个新 K。
-    row_menu('rwtask', 'Schedule all unfinished')
+    nmk_tree.menu('rwtask', 'Schedule all unfinished')
     received(task_n, '[开工] 用户从树上开始了')
     back.call
     changes = %w[ds0001 ds0002].to_h { |s| [s, cli(task, 'submit', 'development', s, "#{s} 的工作").fetch('change_id')] }
@@ -1380,8 +1265,8 @@ begin
     rows = journal.size
     File.write(File.join(@log, 'line-fail-e2e'), "The 'gpt-6.3' model is not supported when using Codex with a ChatGPT account.")
     File.delete(prefix(task_n) + '.failed') rescue nil
-    pick_repo('delta')
-    open_terminal('rwtask')
+    nmk_tree.repo('delta')
+    nmk_tree.open_n('rwtask')
     tmux('send-keys', '-l', '-t', 'nmk:0.0', '加一个优先级字段')
     tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
     until_true('the refused turn did not run') { File.exist?(prefix(task_n) + '.failed') }
@@ -1442,7 +1327,7 @@ begin
     end
     mate_push.('mate1.txt')
     # 打开 N 是取远端的时机之一：本地 main 落后 origin/main 1 个提交。
-    row_menu('rwtask', 'Start agent')
+    nmk_tree.menu('rwtask', 'Start agent', running: :open)
     task = identity(task_n)
     until_true("the fetch did not see the remote ahead: #{journal.select { |row| row['ev'] == 'remote_fetch' }.last(3)}") do
       journal.any? { |row| row['ev'] == 'remote_fetch' && row['ok'] && row['lane'] == 'delta · main' && row['behind'] == 1 }
@@ -1523,8 +1408,8 @@ begin
     puts "PASS O-64/O-68: main was 1 behind origin/main when #{c3} was auto-accepted; the line #{task_n} reads says so"
 
     # O-71（16:40:29 orbit-web pull --rebase，F7 与换仓库树都没识别）：只按 F7 就识别改写。
-    pick_repo('delta')
-    open_terminal('rwtask')
+    nmk_tree.repo('delta')
+    nmk_tree.open_n('rwtask')
     until_true('the task N terminal did not open') { screen.include?('[F7 Back]') }
     sleep 1
     rows = journal.size
@@ -1850,7 +1735,7 @@ begin
   held = JSON.parse(File.read(prefix(hung) + '.hang.json'))
   fail("held K lacks the trust override: #{held['argv']}") unless trust_override(held)&.include?(File.realpath(held['cwd']).dump)
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
-  pick_repo('orbit-cli')
+  nmk_tree.repo('orbit-cli')
   fail('assignment reached a K that never connected') if digests(hung).any? { |d| d.include?("assignment #{cli_change}") }
   File.delete(File.join(@log, "hang-#{hung}"))
   workers['mcbbp6'] = identity(hung)
@@ -1911,12 +1796,16 @@ begin
   fail("[3] reason #{block['reason']}") unless block['reason'].start_with?('前置未完成：') &&
     block['reason'].include?('orbit-api#cmyr/daux/mbliyd（orbit-api#cmyr/daux [1]）') &&
     block['reason'].include?('orbit-config#np4m/jusc/n51xrw（orbit-api#cmyr/daux [2]）')
-  # O-27：左下的回复区（待确认 · 进度）显示时，M 标签仍在；[3] 的阻塞是它 N 的信箱，不在用户的列表里。
+  # O-27：左下的回复区（待确认）显示时，M 标签仍在；[3] 的阻塞是它 N 的信箱，不在用户的列表里。
   until_true('the M tab is hidden by the reply area') do
     frame = screen
-    frame.include?('Awaiting reply') && frame.include?('Progress') && frame.lines.any? { |line| line.match?(/\bM1\b/) }
+    frame.include?('Awaiting reply') && frame.lines.any? { |line| line.match?(/\bM1\b/) }
   end
-  fail('a hold reached the user\'s list') if screen.include?('[Continue]') || screen.include?('前置未完成')
+  # The user's list is the reply area (the tree's status may name the hold).
+  lines = screen.lines
+  head = lines.index { |line| line.include?('Awaiting reply') } || fail('no reply area')
+  replies = lines[head..].take_while.with_index { |line, i| i.zero? || !line.match?(/\A─{10,}/) }.join
+  fail('a hold reached the user\'s list') if replies.include?('[Continue]') || replies.include?('前置未完成')
   puts 'PASS O-27: with the reply area shown the M tab stays visible; the held landing is not in the user\'s list'
   until_true('the change behind [3] did not land') { registry.dig('changes', changes[sort_step], 'landed_at') }
   fail('[3] landed before its prerequisites') if registry.dig('changes', changes['6r6z1y'], 'landed_at')
@@ -2063,7 +1952,7 @@ begin
   puts 'PASS a dirty worktree whose edits do not touch the landed paths: it moves with the landing and keeps its edits'
 
   # 7. 工作区 N。
-  node_menu('Workspace mrws', 'Start agent')
+  nmk_tree.menu('Workspace mrws', 'Start agent', running: :open)
   nws = identity('n-ws')
   # The fixture appends its session right after it writes its identity.
   until_true('n-ws session not recorded') { File.size?(prefix('n-ws') + '.sessions') }
@@ -2082,9 +1971,9 @@ begin
   fail('the frank thread left the ledger') unless registry.dig('inactive_codex_sessions', 'frank', 'n-ws') == legacy_thread
   # 注册之后再启动：resume 自己的新会话，不再提示旧 thread。
   starts = File.readlines(prefix('n-ws') + '.sessions').size
-  node_menu('Workspace mrws', 'Stop agent')
+  nmk_tree.menu('Workspace mrws', 'Stop agent')
   until_true('n-ws not stopped') { registry.dig('agent_configs', 'n-ws', 'stopped') }
-  node_menu('Workspace mrws', 'Start agent')
+  nmk_tree.menu('Workspace mrws', 'Start agent', running: :open)
   again = until_true('n-ws did not start again') do
     lines = File.readlines(prefix('n-ws') + '.sessions')
     JSON.parse(lines.last) if lines.size > starts
@@ -2098,14 +1987,10 @@ begin
   File.write(body, "# 运维\n\n部署运维。\n")
   rejected(nws, '无法确定默认分支', 'spec', 'add-task', 'orbit-worker#putf', '--name', 'daily', '--file', body)
 
-  # O-06：交接已被删除（一个意图一个 N）：`handoff` 被拒；orbit-worker 的选择器照旧标 No default branch。
+  # O-06：交接已被删除（一个意图一个 N）：`handoff` 被拒。
   rejected(nws, 'removed', 'handoff', 'orbit-worker', '请和用户定默认分支。')
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
-  pick_repo('orbit-worker')
-  until_true('top bar lacks orbit-worker') { screen.lines.any? { |l| l.include?('[ ▤ ] orbit-worker▾') } }
-  option = picker_line(0, 'orbit-worker')
-  fail("picker row lacks No default branch: #{option}") unless option.include?('No default branch')
-  puts 'PASS O-06: handoff is removed (one N per intent); the orbit-worker picker row still says No default branch'
+  puts 'PASS O-06: handoff is removed (one N per intent)'
 
   # O-19：仓库目录切到 release/1.0 时，工作区 N 改 fav-delete 协同 task（意图 fav-delete）：提交进规格分支 main，
   # 该意图的 N 收到「[接手 from n-ws]」；切视图、重新扫描后需求树仍读规格检出；仓库目录不被写。
@@ -2132,8 +2017,8 @@ begin
   until_true('the takeover note was lost') do
     registry.dig('handoffs', 'n-i-fav-delete').to_a.size == 1 || count('n-i-fav-delete', '[接手 from n-ws]') == 1
   end
-  pick_repo('orbit-api')
-  tree_row('fav-delete')
+  nmk_tree.repo('orbit-api')
+  nmk_tree.row('fav-delete')
   clean_repo!(api)
   git(api, 'switch', '-q', 'main')
   puts 'PASS O-19: with orbit-api on release/1.0 the workspace N edits the fav-delete task on main; its intent N gets the takeover note; a view switch and a rescan keep the tree (spec checkout); the directory stays clean'
@@ -2149,7 +2034,6 @@ begin
   fail('nmk branch committed to orbit-worker') unless head(worker_repo, 'main') == worker_main
   until_true("ledger branches #{registry['branches']}") { registry.dig('branches', 'repos', 'services/orbit-worker') == 'main' }
   until_true('orbit-worker spec checkout missing') { Dir.glob(File.join(@nmk_dir, 'spec', 'orbit-worker-*', 'gsdv-spec')).first }
-  until_true('picker still says No default branch') { !picker_line(0, 'orbit-worker').include?('No default branch') }
   File.write(body, "# 运维\n\n部署运维。\n")
   deploy_main = head(deploy, 'main')
   made_project = cli(nws, 'spec', 'add-project', 'orbit-deploy', '--name', 'ops', '--file', body)
@@ -2209,9 +2093,6 @@ begin
   # 接手：orbit-deploy 的意图是 e2e（root.md），工作区 N 写下的新节点交给 n-i-e2e：每个节点一条「[接手 from n-ws]」，
   # 只送达一次（gsdv 为它准备启动或在跑时投递），送达后离开台账；重启它不再投递。工作区 N 仍能改这个 task。
   task_n = 'n-i-e2e'
-  pick_repo('orbit-deploy')
-  pick(1, 'ops') unless screen.include?('>_ ops▾')
-  until_true('ops project not selected') { screen.include?('>_ ops▾') }
   note = received(task_n, "[接手 from n-ws] rollout（#{task_id}）")
   fail("takeover wording: #{note}") unless note.include?('工作区 N 和用户定下意图后新建了这个节点')
   received(task_n, "[接手 from n-ws] 按比例放量（#{task_id}/#{step}）")
@@ -2224,9 +2105,9 @@ begin
   until_true('sessions of the e2e N') { File.size?(prefix(task_n) + '.sessions') }
   sessions = File.readlines(prefix(task_n) + '.sessions').size
   delivered = count(task_n, "[接手 from n-ws] rollout（#{task_id}）")
-  node_menu('rollout', 'Stop agent')
+  nmk_tree.menu('rollout', 'Stop agent')
   until_true('e2e N not stopped') { registry.dig('agent_configs', task_n, 'stopped') }
-  node_menu('rollout', 'Start agent')
+  nmk_tree.menu('rollout', 'Start agent', running: :open)
   until_true('e2e N did not start again') { File.readlines(prefix(task_n) + '.sessions').size > sessions }
   sleep 2
   fail("takeover delivered again: #{count(task_n, "[接手 from n-ws] rollout（#{task_id}）")}") unless
@@ -2236,28 +2117,21 @@ begin
   # O-08 / O-05 / O-02：打开 deploy 的 step N，它在连接轮次（Working）里时输入「提交开发」并回车：
   # provider 排队，连接轮一结束就开始的那一轮收到它，submit development 立即生效。
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
-  pick_repo('orbit-deploy')
-  pick(1, 'deploy') unless screen.include?('>_ deploy▾')
-  until_true('deploy project not selected') { screen.include?('>_ deploy▾') }
+  nmk_tree.repo('orbit-deploy')
   step_title = 'status 显示'
   # The step's N is the e2e N: stop it, so its next start runs a connect turn.
-  node_menu(step_title, 'Stop agent')
+  nmk_tree.menu(step_title, 'Stop agent')
   until_true('e2e N not stopped') { registry.dig('agent_configs', 'n-i-e2e', 'stopped') }
   File.delete(prefix('n-i-e2e') + '.json') rescue nil
   File.delete(prefix('n-i-e2e') + '.ran') rescue nil
   File.write(File.join(@log, 'connect-turn-e2e'), '6')
   File.write(File.join(@log, 'line-run-e2e'), ['submit', 'development', 'av2kfp', '实现 status 显示版本与提交'].to_json)
   rows = journal.size
-  node_menu(step_title, 'Start agent')
+  nmk_tree.menu(step_title, 'Start agent', running: :open)
   until_true('the e2e N did not enter its connect turn') do
     journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == 'n-i-e2e' }
   end
-  frame = screen
-  row = frame.lines.index { |line| line.include?(step_title) } || fail("#{step_title} not visible")
-  line = frame.lines[row]
-  open_at = line.index('>_', line.index(step_title)) || line.index(step_title)
-  x = column(line, line[open_at..]) + 1
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+  nmk_tree.open_n(step_title)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', '提交开发')
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
   typed_at = (Time.now.to_f * 1000).to_i
@@ -2285,22 +2159,21 @@ begin
   fail("mbliyd's N #{fav_n}") unless fav_n == 'n-i-fav-delete'
   rejected(deploy_n, 'removed', 'request', 'n-ws', '新建 task：上传重试')
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
-  pick_repo('orbit-api')
-  browse('fav-delete')
+  nmk_tree.repo('orbit-api')
   # 先停下 fav-delete 的 N：下面的启动失败要从它的下一次启动看。
-  node_menu('删除收藏接口', 'Stop agent')
+  nmk_tree.menu('删除收藏接口', 'Stop agent')
   until_true('fav-delete N not stopped') { registry.dig('agent_configs', fav_n, 'stopped') }
   # O-30：这次启动时 Codex 打印一行错误就退出（连接 gsdv 之前）：节点显示未就绪与原因。
   fail_start = File.join(@log, 'fail-start-fav-delete')
   File.write(fail_start, 'account/read failed: workspace routing discovery timed out (code -32603)')
   rows = journal.size
-  node_menu('删除收藏接口', 'Start agent')
+  nmk_tree.menu('删除收藏接口', 'Start agent', running: :open)
   not_ready = until_true('no not_ready row for the failed start') do
     journal.drop(rows).find { |row| row['ev'] == 'not_ready' && row['agent'] == fav_n }
   end
   fail("not_ready row #{not_ready}") unless not_ready['output'].to_s.include?('account/read failed') && not_ready['exited']
   # 打开它的终端（再启动一次，仍失败）：原因完整显示在终端上方（标题栏放不下，O-55：曾被 [F7 Back] 截掉后半句）。
-  open_terminal('删除收藏接口')
+  nmk_tree.open_n('删除收藏接口')
   failed = until_true('the terminal lacks the full failed start') do
     t = screen
     t if t.include?('agent 未就绪：启动失败：account/read failed') && t.include?('再次打开会重新启动')
@@ -2309,7 +2182,7 @@ begin
   File.delete(fail_start)
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
   File.delete(prefix(fav_n) + '.json') rescue nil
-  open_terminal('删除收藏接口')
+  nmk_tree.open_n('删除收藏接口')
   requester = identity(fav_n)
   tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
   puts 'PASS O-30: a Codex N that exits before connecting is not ready (journal not_ready with its last line; the full reason shows above its terminal, O-55); opening it again starts it'
@@ -2419,11 +2292,7 @@ begin
   File.write(user_config, "developer_instructions = \"USER RULES\"\n")
   # K 卡片右键 -> Set model provider -> Other...（自由输入），表单底部只提示它真能用的键（O-50）。
   switch_provider = lambda do |name, erase|
-    frame = until_true("K card #{label}") { text = screen; text if text.include?(label) }
-    row = frame.lines.index { |line| line.include?(label) }
-    x = column(frame.lines[row], label) + 2
-    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
-    click('Set model provider')
+    k_card_menu(label, 'Set model provider')
     until_true('provider submenu lacks openai and Other...') { text = screen; text.include?('openai') && text.include?('Other...') }
     click('Other...')
     # 等表单画到底部提示行（任一种提示）再断言提示内容。
@@ -2532,9 +2401,8 @@ begin
   # O-50（orbit 18:37:30：焦点在 N 终端时 Ctrl+Q 按 3 次无效）：Ctrl+Q 在终端之前由 TUI 处理，gsdv 退出，
   # N 收不到 0x11。放在最后：它结束整个 gsdv。
   # orbit-web（上一段让 orbit-api 重名，不用它）。
-  pick_repo('orbit-web')
-  browse('board')
-  open_terminal('收藏排序')
+  nmk_tree.repo('orbit-web')
+  nmk_tree.open_n('收藏排序')
   until_true('the N terminal did not take the keyboard') { screen.include?('[F7 Back]') }
   input = prefix(sources[sort_step]) + '.stdin'
   prior = File.size?(input).to_i

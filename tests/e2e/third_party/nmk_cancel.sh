@@ -37,6 +37,7 @@ require 'digest'
 require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_attend.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
@@ -89,62 +90,14 @@ def tmux(*args)
   out
 end
 
-# 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
-def column(line, text)
-  NmkAttend.cells(line[0, line.index(text)])
-end
-
-# 左键点屏幕上第 row 行、第 x 列（1 起）。示例：click_at(3, 10)。
-def click_at(row, x)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-end
-
-# 树上标签为 label 的一行：返回 [行号, 标签起始列, 行文本]。示例：tree_row('甲') -> [5, 40, "… 甲 >_"]。
-def tree_row(label)
-  until_true("#{label} not in the tree") do
-    lines = screen.lines
-    pattern = /(?:\A|[\s│])#{Regexp.escape(label)}[^ │]* >_/
-    row = lines.index { |line| line.match?(pattern) }
-    next unless row
-    start = lines[row].index(pattern)
-    start += 1 unless lines[row][start..].start_with?(label)
-    [row, column(lines[row], lines[row][start..]), lines[row]]
-  end
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb) on the private server: rows are found by
+# unfolding. Example: nmk_tree.menu('甲', 'Start agent').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, 'nmk:0.0', ->(message) { fail(message) })
 end
 
 # 从树上一行的菜单启动它所属的 N（意图的 N）；它已在跑（菜单是 Stop agent）时关掉菜单即可。
-# 示例：start_n('甲')。
-def start_n(label)
-  row, x, = tree_row(label)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
-  menu = until_true("#{label}: no agent menu") do
-    text = screen
-    text if text.include?('Start agent') || text.include?('Stop agent')
-  end
-  at = menu.lines.index { |line| line.include?('Start agent') && !line.include?('→ Start agent') }
-  if at
-    click_at(at, column(menu.lines[at], 'Start agent') + 6)
-  else
-    tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
-  end
-end
-
-# 右键树上一行的标签并点菜单项。示例：row_menu('甲', 'Start agent')。
-def row_menu(label, item)
-  row, x, = tree_row(label)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
-  entry = ->(line) { line.include?(item) && !line.include?("→ #{item}") }
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) }
-  at = menu.lines.index(&entry)
-  click_at(at, column(menu.lines[at], item) + item.length / 2 + 1)
-end
-
-# 打开树上一行的终端（点它后面的 `>_`）。示例：open_terminal('甲')。
-def open_terminal(label)
-  row, _, line = tree_row(label)
-  click_at(row, column(line, line[line.index('>_', line.index(label))..]) + 1)
-end
-
+# 打开树上一行的终端（点它后面的 `>_`）。示例：nmk_tree.open_n('甲')。
 # 读私有台账。示例：registry['changes']['c1']。
 def registry
   JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
@@ -242,7 +195,7 @@ def submit_in_turn(step, title, text)
   File.write(run, ['submit', 'development', step, text].to_json)
   n = agent_ending(owner_suffix(step)).fetch('GSDV_AGENT_ID')
   File.delete(prefix(n) + '.ran') rescue nil
-  open_terminal(title)
+  nmk_tree.open_n(title)
   # Type once the N's terminal is open (keys sent before it are lost).
   until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "提交开发：#{text}")
@@ -370,7 +323,7 @@ begin
 
   # r0. 旧二进制：只做到 c1 派给 k1，然后试着取消。
   if ENV['NMK_CANCEL_BASELINE'] == '1'
-    row_menu('甲', 'Start agent')
+    nmk_tree.menu('甲', 'Start agent')
     n1 = agent_ending('alph01').fetch('GSDV_AGENT_ID')
     submit_in_turn('alph01', '甲', '甲的实现')
     m1 = identity('m1')
@@ -390,7 +343,7 @@ begin
   # 每个 step 所属的 N 在用户开启的一轮里提交开发（顺序决定 ID）。
   sources = {}
   steps.each do |id, title|
-    start_n(title)
+    nmk_tree.menu(title, 'Start agent', running: :skip)
     sources[id] = agent_ending(owner_suffix(id)).fetch('GSDV_AGENT_ID')
     submit_in_turn(id, title, "#{title}的实现")
   end
@@ -539,7 +492,7 @@ begin
   m1 = identity('m1')
   # 这次重启的恢复摘要（c7 还开着）先送到：r9 读的才一定是 r9 重启的那份。
   received('m1', '[NMK recovery for m1]', 60, from: m_seen)
-  start_n('庚')
+  nmk_tree.menu('庚', 'Start agent', running: :skip)
   identity(n7)
   File.delete(prefix(n7) + '.ran') rescue nil
   publish_trigger(prefix(n7) + '.run', %w[cancel c7 用户不要庚了].to_json)

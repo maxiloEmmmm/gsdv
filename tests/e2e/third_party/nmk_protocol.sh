@@ -69,6 +69,7 @@ require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
@@ -257,60 +258,22 @@ rescue Errno::ESRCH, Errno::EPERM
   false
 end
 
-# A menu asked for "Start agent" that offers "Stop agent": gsdv already started this N to
-# prepare its pending items. Example: prepared_menu?('Start agent', "… Stop agent …") -> true.
-def prepared_menu?(item, text)
-  item == 'Start agent' && text.include?('Quick actions') && text.include?('Stop agent')
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb) on the private server: rows are found by
+# unfolding. Example: nmk_tree.open_n('Keyboard').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, 'nmk:0.0', ->(message) { abort "FAIL #{message}" })
 end
 
-# The user opens an N gsdv already started to prepare: close the menu, click its `>_` (which
-# ends the prepare mode: the user is here) and go back to the tree. Example: open_prepared('Mouse').
-def open_prepared(label)
-  tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
-  until_true('quick actions did not close') { !screen('nmk:0.0').include?('Quick actions') }
-  tree = /#{Regexp.escape(label)}[^│]*>_/
-  frame = until_true("no >_ for #{label}") { text = screen('nmk:0.0'); text if text.match?(tree) }
-  row = frame.lines.index { |line| line.match?(tree) }
-  line = frame.lines[row]
-  x = column(line, line[line.index('>_', line.index(label))..]) + 1
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-  until_true("#{label} terminal did not open") { screen('nmk:0.0').include?('[F7 Back]') }
-  tmux('send-keys', '-t', 'nmk:0.0', 'F7')
-  until_true("#{label} terminal did not close") { !screen('nmk:0.0').include?('[F7 Back]') }
-end
-
-# Right-click a visible label and pick a menu item. Example: node_menu('Keyboard', 'Pause workspace').
+# Right-click a tree row and pick a menu item; a 「Start agent」 on an N gsdv already started to
+# prepare its pending items opens it like the user instead (its `>_` ends the prepare mode),
+# then comes back to the tree. Example: node_menu('Keyboard', 'Pause workspace').
 def node_menu(label, item)
-  screen = until_true("missing #{label}") { text = screen('nmk:0.0'); text if text.include?(label) }
-  # Prefer the tree row (label then its >_ button) over an open terminal's title.
-  tree = /#{Regexp.escape(label)} >_/
-  row = screen.lines.index { |line| line.match?(tree) } || screen.lines.index { |line| line.include?(label) }
-  x = screen.lines[row].index(label) + 2
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
-  # A stopped agent's terminal already reads "Agent is stopped. Right-click → Start agent"
-  # (O-52); the menu entry is the occurrence that does not follow "→ ".
-  entry = /(?<!→ )#{Regexp.escape(item)}/
-  menu = until_true("menu lacks #{item}") do
-    text = screen('nmk:0.0')
-    text if text.match?(entry) || prepared_menu?(item, text)
-  end
-  return open_prepared(label) unless menu.match?(entry)
-  row = menu.lines.index { |line| line.match?(entry) }
-  x = menu.lines[row].index(entry) + item.length / 2 + 1
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+  nmk_tree.menu(label, item, running: :open)
 end
 
 # Type a user instruction in a particular N's actual terminal before submit.
-def user_submit_turn(label, id, reply_tab: false, prompt: 'Submit the change')
-  screen = until_true("visible N #{label}") do
-    frame = screen('nmk:0.0')
-    frame if frame.lines.any? { |line| reply_tab ? reply_tab?(line, label) : line.include?(label) }
-  end
-  row = screen.lines.index { |line| reply_tab ? reply_tab?(line, label) : line.include?(label) }
-  line = screen.lines[row]
-  x = reply_tab ? 2 : line.index(label)
-  x = line.index('>_', x) || x unless reply_tab
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
+def user_submit_turn(label, id, prompt: 'Submit the change')
+  nmk_tree.open_n(label)
   input = prefix(id) + '.stdin'
   prior = File.size?(input).to_i
   tmux('send-keys', '-l', '-t', 'nmk:0.0', prompt)
@@ -530,10 +493,7 @@ def round7(tmp, binary, step_starts: false)
     # The Stop on a step row stops its N; opening a step of a stopped N says so (O-52).
     node_menu('Swipe', 'Stop agent')
     until_true('the N was not stopped') { registry.dig('agent_configs', ni, 'stopped') }
-    screen = screen('nmk:0.0')
-    row = screen.lines.index { |line| line.include?('Swipe >_') }
-    x = screen.lines[row].index('Swipe >_') + 'Swipe '.length + 1
-    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+    nmk_tree.open_n('Swipe')
     shown('Agent is stopped. Right-click → Start agent')
     abort 'the stopped N was started by opening it' if registry.dig('agent_configs', ni, 'stopped') != true
     puts 'PASS O-52: a step row of a stopped N reads "Agent is stopped. Right-click → Start agent"'
