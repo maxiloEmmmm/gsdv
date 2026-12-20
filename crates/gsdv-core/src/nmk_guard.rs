@@ -2,7 +2,7 @@
 //!
 //! Every probe here runs on the background runtime. The UI drain only receives
 //! the finished [`TickReport`] and decides what to pause or park. Test machines are not gsdv's
-//! (Ks use them with the project's own commands); gsdv only stops an agent's process tree.
+//! (Ks use them as the workspace's lease says); gsdv only stops an agent's process tree.
 use std::{
     path::{Path, PathBuf},
     time::Duration,

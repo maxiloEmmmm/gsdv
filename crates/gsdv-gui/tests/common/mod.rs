@@ -89,7 +89,14 @@ impl Sandbox {
     }
 
     /// Write the store the app loads at start. Example: `{"workspaces": [{"path": ws}]}`.
+    /// Every workspace with an `nmk` ledger records local-only testing ([`lease_gate_local`]), so
+    /// gsdv's test-machine lease question does not hold M and K back.
     pub fn write_store(&self, store: &Value) {
+        for workspace in store["workspaces"].as_array().into_iter().flatten() {
+            if let (Some(path), Some(_)) = (workspace["path"].as_str(), workspace.get("nmk")) {
+                lease_gate_local(Path::new(path));
+            }
+        }
         std::fs::write(&self.store, store.to_string()).expect("store");
     }
 
@@ -411,6 +418,35 @@ pub fn wheel_with(
         modifiers,
     });
     harness.step();
+}
+
+/// Record 「测试机租约：只在本机测试」 in a fixture workspace's AGENTS.md `## gsdv` (kept when a
+/// choice is there) and keep the file out of git status when the workspace is a repository.
+/// Example: `lease_gate_local(ws)` -> ws/AGENTS.md "## gsdv\n\n测试机租约：只在本机测试\n".
+pub fn lease_gate_local(workspace: &Path) {
+    let path = workspace.join("AGENTS.md");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if !text.contains("测试机租约：") {
+        let gap = match text.as_str() {
+            "" => "",
+            text if text.ends_with('\n') => "\n",
+            _ => "\n\n",
+        };
+        std::fs::write(
+            &path,
+            format!("{text}{gap}## gsdv\n\n测试机租约：只在本机测试\n"),
+        )
+        .expect("AGENTS.md");
+    }
+    let git = workspace.join(".git");
+    if git.is_dir() {
+        let exclude = git.join("info").join("exclude");
+        let lines = std::fs::read_to_string(&exclude).unwrap_or_default();
+        if !lines.lines().any(|line| line == "/AGENTS.md") {
+            std::fs::create_dir_all(exclude.parent().unwrap()).expect("git info");
+            std::fs::write(&exclude, format!("{lines}/AGENTS.md\n")).expect("git exclude");
+        }
+    }
 }
 
 /// Run a git command in `dir`, failing the test on error. Example: `git(ws, &["init", "-q"])`.

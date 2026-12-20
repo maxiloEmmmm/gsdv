@@ -206,7 +206,7 @@ NMK 只看提交：用户没提交的东西对 K、`--cmd` 和试用树都不存
 
 
 - **`--on` 交付**：gsdv 记下机器名，把证据文件复制进证据目录（台账 `verified.cases.<case>.on`：`machine`、`evidence`），这一轮交给 M 读 diff 和证据（见「v2 主流程」的自动验收）。证明里旧台账的 `builds` 在加载时忽略。
-- **`env` 已删除**：`env`、`env set`（含 `--probe`）、`env use` 等一律被拒，一行说明「gsdv 不核对测试机，用项目的命令占用、部署、测试、释放后 `--on` 交付」。旧台账的 `envs` 在加载时忽略。`--cmd` 需要的变量写进命令本身。
+- **`env` 已删除**：`env`、`env set`（含 `--probe`）、`env use` 等一律被拒，一行说明「gsdv 不核对测试机，按工作区的租约（AGENTS.md `## gsdv`，gsdv 的这一套是工作区根目录的 `make lease-*`）占用、部署、测试、释放后 `--on` 交付」。旧台账的 `envs` 在加载时忽略。`--cmd` 需要的变量写进命令本身。
 
 ## 字节精确
 
