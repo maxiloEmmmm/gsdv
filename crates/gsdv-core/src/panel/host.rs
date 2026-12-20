@@ -73,6 +73,8 @@ pub enum PanelUiCommand {
 
 struct ConnectionInfo {
     workspace: PathBuf,
+    /// The producer's terminal from its scope, e.g. Some("agent:k13"); None without a scope.
+    terminal: Option<String>,
     hello: PanelHello,
     /// 本连接写过的面板（断开时更新生命周期）。
     touched: BTreeSet<String>,
@@ -114,6 +116,16 @@ fn changes_content(op: &super::protocol::PanelOp) -> bool {
 pub fn scope_value(workspace: &Path, terminal: &str) -> String {
     serde_json::json!({"workspace": workspace.display().to_string(), "terminal": terminal})
         .to_string()
+}
+
+/// The terminal named by a `GSDV_PANEL_SCOPE`. Example: `{"terminal":"agent:k1",…}` ->
+/// Some("agent:k1"); no scope or no terminal -> None.
+fn scope_terminal(scope: Option<&str>) -> Option<String> {
+    let value = serde_json::from_str::<Value>(scope?).ok()?;
+    value
+        .get("terminal")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 fn scope_workspace(scope: Option<&str>) -> Option<PathBuf> {
@@ -167,6 +179,7 @@ impl PanelHost {
                         conn,
                         ConnectionInfo {
                             workspace,
+                            terminal: scope_terminal(hello.scope.as_deref()),
                             hello,
                             touched: BTreeSet::new(),
                             closed: BTreeSet::new(),
@@ -211,6 +224,11 @@ impl PanelHost {
                             }
                             for item in items {
                                 work.push((info.workspace.clone(), item));
+                            }
+                            if result.is_ok()
+                                && let Some(terminal) = info.terminal.as_deref()
+                            {
+                                panels.set_terminal(&target, terminal);
                             }
                             if strict {
                                 info.acks.push(match result {

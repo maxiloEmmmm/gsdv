@@ -198,6 +198,12 @@ impl WorkspaceRuntime {
         self.nmk_view(path)?.live.get(id)?.host.as_ref()
     }
 
+    /// The node's live process generation, so a reader can tell a restarted process from the old
+    /// one. Example: k1 relaunched -> a new number; k1 never started -> None.
+    pub fn nmk_generation(&self, path: &Path, id: &str) -> Option<u128> {
+        Some(self.nmk_view(path)?.live.get(id)?.generation)
+    }
+
     /// Get a node's interactive terminal. Example: the UI resizes a selected K's grid.
     pub fn nmk_host_mut(&mut self, path: &Path, id: &str) -> Option<&mut WorkspaceTerminalHost> {
         self.nmk_view_mut(path)?.live.get_mut(id)?.host.as_mut()
@@ -620,6 +626,10 @@ impl WorkspaceRuntime {
         } else {
             node.delivery
                 .unavailable("Claude did not publish a session inbox".into());
+        }
+        // The Web session stream reads the conversation from this session's file.
+        if let Some(host) = node.host.as_mut() {
+            host.bind_session(kind, Some(session_id));
         }
         let provider = node.provider.clone();
         let mut dirty = false;

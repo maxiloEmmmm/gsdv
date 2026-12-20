@@ -2182,28 +2182,7 @@ impl WorkspaceTerminalHost {
             self.session_id = workspace.session_id.clone();
         }
         self.activity = workspace.activity;
-        let metadata_changed = self
-            .session_metadata
-            .lock()
-            .map(|metadata| {
-                metadata.agent_kind != workspace.agent_kind
-                    || metadata.session_id != workspace.session_id
-            })
-            .unwrap_or(true);
-        if metadata_changed {
-            let mut metadata = self
-                .session_metadata
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            metadata.agent_kind = workspace.agent_kind;
-            metadata.session_id = workspace.session_id.clone();
-            drop(metadata);
-            // Session rollover may arrive from a Hook before the PTY emits more bytes.
-            if self.remote_output_tx.receiver_count() > 0 {
-                self.remote_output_tx
-                    .send_modify(|sequence| *sequence = sequence.wrapping_add(1));
-            }
-        }
+        self.bind_session(workspace.agent_kind, workspace.session_id.as_deref());
         if self.kind == TerminalSurfaceKind::Agent {
             self.terminal_output_roots = terminal_output_search_roots(workspace);
         }
@@ -2391,6 +2370,28 @@ impl WorkspaceTerminalHost {
             self.write_bytes(b"\x1b[13u");
         } else {
             self.write_bytes(b"\r");
+        }
+    }
+
+    /// Points the Web session stream at the provider session this terminal now runs; a change
+    /// wakes subscribed streams so they switch files without waiting for PTY output.
+    ///
+    /// Example: an NMK node registers session "s1" -> its stream opens s1's JSONL; same id -> no-op.
+    pub fn bind_session(&mut self, agent_kind: AgentKind, session_id: Option<&str>) {
+        let mut metadata = self
+            .session_metadata
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if metadata.agent_kind == agent_kind && metadata.session_id.as_deref() == session_id {
+            return;
+        }
+        metadata.agent_kind = agent_kind;
+        metadata.session_id = session_id.map(str::to_owned);
+        drop(metadata);
+        // Session rollover may arrive from a Hook before the PTY emits more bytes.
+        if self.remote_output_tx.receiver_count() > 0 {
+            self.remote_output_tx
+                .send_modify(|sequence| *sequence = sequence.wrapping_add(1));
         }
     }
 

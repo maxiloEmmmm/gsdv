@@ -82,6 +82,19 @@ const messages = new Map([
   ["input api failed: {status}", ["发送输入失败（{status}）", "入力の送信に失敗しました（{status}）"]],
   ["image api failed: {status}", ["发送图片失败（{status}）", "画像の送信に失敗しました（{status}）"]],
   ["Retrying...", ["正在重试…", "再試行中…"]],
+  ["Open NMK page", ["打开 NMK 页面", "NMK ページを開く"]],
+  ["Questions for you", ["待你回答的问题", "あなたへの質問"]],
+  ["No questions for you", ["暂无待回答的问题", "回答待ちの質問はありません"]],
+  ["Documents", ["文档", "ドキュメント"]],
+  ["No documents yet", ["暂无文档", "ドキュメントはまだありません"]],
+  ["Recommended", ["推荐", "おすすめ"]],
+  ["Waited {minutes} min", ["已等 {minutes} 分钟", "{minutes} 分待機中"]],
+  ["Loading NMK...", ["正在加载 NMK…", "NMK を読み込み中…"]],
+  ["NMK connection failed.", ["NMK 连接失败。", "NMK に接続できませんでした。"]],
+  ["Panel", ["面板", "パネル"]],
+  ["Close panel", ["关闭面板", "パネルを閉じる"]],
+  ["View this figure on the desktop", ["此图请在桌面端查看", "この図はデスクトップで表示してください"]],
+  ["Agent is not running. Send a message to start it.", ["Agent 未运行，发送消息即可启动。", "Agent は停止中です。メッセージを送ると起動します。"]],
 ]);
 
 /** Apply the host setting to the document, e.g. japanese -> ja. */
