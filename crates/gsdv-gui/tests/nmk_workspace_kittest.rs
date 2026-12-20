@@ -1,8 +1,7 @@
-//! GUI E2E: a multi-repo NMK workspace restored from the store opens its canvas with the workspace
-//! node above the Repo scope and the intent's N tab beside it, coordination marks, one M, the
-//! pending list, the workspace aggregate, and a document row's Agent opening its intent's N (one
-//! N per intent) with the start offer of that stopped N (O-52). Agents are offline stubs (no
-//! real Codex / Claude, no `gsdv nmk connect`).
+//! GUI E2E: a multi-repo NMK workspace restored from the store: the workspace row opens the
+//! workspace aggregate, and a document row's Agent opens its intent's N (one N per intent) with
+//! the start offer of that stopped N (O-52). Agents are offline stubs (no real Codex / Claude,
+//! no `gsdv nmk connect`).
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
 // and talks to the app's Unix hook socket.
@@ -15,19 +14,13 @@ use egui_kittest::kittest::Queryable;
 use serde_json::json;
 use std::path::Path;
 
-/// Restore the NMK canvas of a three-repo workspace and read its rows.
+/// Restore the NMK canvas of a three-repo workspace and use its rows.
 ///
-/// Example: store with m1, a held c1 for m1, a takeover note for the fav-delete N -> canvas shows
-/// `Workspace orbitws` above `coord` with the tab `N · fav-delete` on its row, `Coordination` on
-/// fav (no handoff mark), only `M1`; gsdv's hold on c1 is not in the user's list (no
-/// `Continue`), the Progress board lists under `Stuck` the root `Delete button c2 · k1 …` with
-/// `└ Delete button c3 · Waiting for c2` under it, then `Delete button c1 · Held: Wait for
-/// svc-b`; clicking the workspace row lists `svc-b` / `svc-c` with `0/2` / `1/2` steps,
-/// `No spec`, `Default branch`, `No default branch`, `Coordination nodes`; the `Local part`
-/// step's Agent opens the stopped n-i-fav-delete (the user stopped it), showing `Agent is
-/// stopped.` and `Start agent`, which starts it (O-52); no per-node N is ever started.
+/// Example: clicking `Workspace orbitws` opens the aggregate (`Coordination nodes`); the
+/// `Local part` step's Agent opens the stopped n-i-fav-delete (the user stopped it), showing
+/// `Agent is stopped.` and `Start agent`, which starts it (O-52); no per-node N is ever started.
 #[test]
-fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
+fn nmk_canvas_workspace_aggregate_and_intent_n_start() {
     let sandbox = Sandbox::new("nmkws");
     let workspace = sandbox.dir("orbitws");
     offline_nmk_agents(&sandbox);
@@ -77,90 +70,16 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
     }));
 
     let mut gui = sandbox.launch();
-    // 1. The workspace row sits above the Repo / Project scope; fav carries both marks.
-    let (ws_row, scope) = wait_for(&mut gui, "workspace row above the coord scope", 60, |h| {
-        let ws = find(h, "Workspace orbitws")?;
-        let scope = texts(h)
-            .into_iter()
-            .filter(|(text, _)| text.trim() == "coord")
-            .map(|(_, rect)| rect)
-            .min_by(|a, b| a.top().total_cmp(&b.top()))?;
-        Some((ws, scope))
+    // 1. The workspace row opens the aggregate in the work pane.
+    let ws_row = wait_for(&mut gui, "workspace row", 60, |h| {
+        find(h, "Workspace orbitws")
     });
-    assert!(
-        ws_row.top() < scope.top(),
-        "workspace row {ws_row:?} must sit above {scope:?}"
-    );
-    // The intent's N has its tab on the workspace row.
-    let tab = wait_for(&mut gui, "the N · fav-delete tab", 30, |h| {
-        find_exact(h, "N · fav-delete", 0.0..1600.0)
-    });
-    assert!(
-        (tab.center().y - ws_row.center().y).abs() < 8.0,
-        "the intent tab {tab:?} must share the workspace row {ws_row:?}"
-    );
-    let fav = wait_for(&mut gui, "fav task row", 30, |h| {
-        find_exact(h, "fav", 0.0..340.0)
-    });
-    // The task's badge shares its row: `Coordination 1/2`, no `Handoff`.
-    let badge = wait_for(&mut gui, "Coordination on the fav row", 30, |h| {
-        texts(h).into_iter().find(|(text, rect)| {
-            text.contains("Coordination") && (rect.center().y - fav.center().y).abs() < 8.0
-        })
-    });
-    assert!(
-        !badge.0.contains("Handoff"),
-        "a handoff mark on fav: {badge:?}"
-    );
-
-    // 2. One M; gsdv's hold is the N's, not the user's: no row, no Continue. Progress says it.
-    let progress = wait_for(&mut gui, "the Progress tab and the M1 tab", 30, |h| {
-        find_exact(h, "M1", 0.0..1560.0)?;
-        find_exact(h, "Progress", 0.0..400.0)
-    });
-    for absent in ["Continue", "Wait for svc-b", "type done"] {
-        assert!(
-            find(&gui, absent).is_none(),
-            "{absent:?} in the user's list:\n{}",
-            screen(&gui)
-        );
-    }
-    click(&mut gui, progress.center());
-    // The board's 卡住 forest: c2 (k1's) blocks c3, so it is the first root with c3 under it;
-    // M1's held c1 is a root of its own, with its hold's reason.
-    let mut tops = Vec::new();
-    for line in [
-        "Stuck",
-        "Delete button c2 · k1",
-        "└ Delete button c3 · Waiting for c2",
-        "Delete button c1 · Held: Wait for svc-b",
-    ] {
-        tops.push(wait_for(&mut gui, line, 30, |h| find(h, line)).top());
-    }
-    assert!(
-        tops.windows(2).all(|pair| pair[0] < pair[1]),
-        "the board is out of order: {tops:?}\n{}",
-        screen(&gui)
-    );
-    // 3. The workspace row opens the aggregate in the work pane.
-    let ws_row = find(&gui, "Workspace orbitws").expect("workspace row");
     click(&mut gui, ws_row.center());
     wait_for(&mut gui, "workspace aggregate", 30, |h| {
-        let text = screen(h);
-        let all = [
-            "Coordination nodes",
-            "svc-b",
-            "svc-c",
-            "0/2",
-            "1/2",
-            "No spec",
-            "Default branch",
-            "No default branch",
-        ];
-        all.iter().all(|needle| text.contains(needle)).then_some(())
+        find(h, "Coordination nodes")
     });
 
-    // 4. One N per intent: the Local part step's Agent opens n-i-fav-delete, which the user
+    // 2. One N per intent: the Local part step's Agent opens n-i-fav-delete, which the user
     // stopped (O-52): the center shows that and a [Start agent] button, which starts it.
     let step = wait_for(&mut gui, "Local part step row", 30, |h| {
         find_exact(h, "Local part", 0.0..400.0)

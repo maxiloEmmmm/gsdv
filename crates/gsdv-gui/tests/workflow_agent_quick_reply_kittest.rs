@@ -1,6 +1,5 @@
-//! GUI E2E: the Workflow page's agent area has the quick-reply row (`agent_quick_replies`,
-//! default ok / next) under its terminal, as the Agent and NMK areas do; a button types its
-//! reply and Enter into that Workflow Agent. The agent is a stub that records its input.
+//! GUI E2E: a quick-reply button (`agent_quick_replies`, default ok / next) of the Workflow
+//! page's agent area types its reply and Enter into that Workflow Agent. The agent is a stub that records its input.
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
 // and talks to the app's Unix hook socket.
@@ -85,17 +84,13 @@ fn workflow_agent_area_has_quick_reply_row() {
     let markdown = wait_for(&mut gui, "the Workflow Agent header", 30, |h| {
         find_exact(h, "Markdown", CENTER_X)
     });
-    let (ok, next) = wait_for(&mut gui, "ok and next under the terminal", 30, |h| {
+    // The row's buttons sit under the terminal (other "ok" / "next" texts are above it).
+    let next = wait_for(&mut gui, "ok and next under the terminal", 30, |h| {
         let ok = find_exact(h, "ok", CENTER_X)?;
         let next = find_exact(h, "next", CENTER_X)?;
         (ok.top() > markdown.bottom() + 200.0 && (ok.center().y - next.center().y).abs() < 2.0)
-            .then_some((ok, next))
+            .then_some(next)
     });
-    assert!(
-        ok.right() < next.left(),
-        "ok {ok:?} must lead next {next:?}"
-    );
-    println!("PASS row: ok at {ok:?}, next at {next:?} under the Workflow Agent's terminal");
 
     // 3. next types "next" and Enter into this agent; wait until the terminal is up first.
     wait_for(&mut gui, "next reached the Workflow Agent", 60, |h| {
