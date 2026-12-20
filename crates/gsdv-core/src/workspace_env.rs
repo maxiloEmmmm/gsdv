@@ -3,10 +3,11 @@
 //! `<ws>/AGENTS.md`, and, only when the user chose gsdv's lease set, `.gsdv/lease.mk` (make
 //! targets over `gsdv lease`) and the `include .gsdv/lease.mk` line of `<ws>/Makefile`.
 //! The gate passes when the line records a choice or the Makefile has all four lease targets of
-//! its own; otherwise gsdv asks the user once ([`QUESTION`]) and starts no M or K until answered.
-//! Every function here is blocking IO, run off the drain by the runtime's per-workspace job
-//! task (`workspace::nmk::workspace_env`). Other lines of the Makefile and AGENTS.md are never
-//! touched.
+//! its own; otherwise the workspace N discusses it with the user, who ends it with
+//! `gsdv lease setup gsdv|local` ([`setup`]) or the four Makefile targets; no M or K starts
+//! until then. Every function here is blocking IO, run off the drain by the runtime's
+//! per-workspace job task (`workspace::nmk::workspace_env`), the only caller.
+//! Other lines of the Makefile and AGENTS.md are never touched.
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -27,18 +28,8 @@ pub const GSDV_LINE: &str =
 pub const GSDV_SEPARATE_LINE: &str = "测试机租约：gsdv（机器登记在 .gsdv/machines.json；工作区 Makefile 有自己的 lease-* 目标，在工作区根目录用 make -f .gsdv/lease.mk lease-* 申请和释放）";
 /// Recorded for local-only testing.
 pub const LOCAL_LINE: &str = "测试机租约：只在本机测试";
-/// The question gsdv asks the user when nothing provides or records leases.
-pub const QUESTION: &str = "工作区没有测试机租约，要用 gsdv 提供的这一套吗？";
-/// Recorded while the user provides the Makefile targets themself (the gate stays closed).
-pub const PROVIDING_LINE: &str = "测试机租约：工作区 Makefile（自行提供，进行中）";
-/// Choice: gsdv's set.
-pub const USE_GSDV: &str = "gsdv 开箱即用（多台机器，登记在 .gsdv/machines.json）";
-/// Choice: no test machines.
-pub const LOCAL_ONLY: &str = "只在本机测试";
-/// Choice: the user's own Makefile targets, worked out with the workspace N.
-pub const OTHER: &str = "其他（我自己在工作区 Makefile 提供 lease-* 目标）";
-/// The choices in the order shown.
-pub const CHOICES: [&str; 3] = [USE_GSDV, LOCAL_ONLY, OTHER];
+/// What older gsdv recorded while the user provided the Makefile targets: read as no choice.
+const LEGACY_PROVIDING: &str = "工作区 Makefile（自行提供，进行中）";
 /// The make targets a lease set provides.
 const TARGETS: [&str; 4] = ["lease-acquire", "lease-release", "lease-take", "lease-list"];
 
@@ -50,36 +41,33 @@ pub enum Gate {
     Unchecked,
     /// A choice is recorded or the Makefile has its own targets.
     Passed,
-    /// The user is asked [`QUESTION`].
-    Asking,
-    /// The user chose; gsdv is writing it.
-    Answering,
-    /// The user provides the Makefile targets (with the workspace N); M and K wait until the
-    /// Makefile has all four.
-    Providing,
+    /// Nothing is chosen: the workspace N discusses it with the user; M and K wait.
+    Discussing,
 }
 
-/// What a check or an answer found.
-/// Example: an own Makefile -> Passed; nothing -> Ask; 「其他」 without all targets -> Providing.
+/// What a check found. Example: an own Makefile -> Passed; nothing -> Ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check {
     /// The gate passes.
     Passed,
-    /// Nothing provides or records leases: ask the user.
+    /// Nothing provides or records leases: the user has to choose.
     Ask,
-    /// The user's own targets are still missing.
-    Providing,
+}
+
+/// What `gsdv lease setup` records. Example: `gsdv lease setup local` -> Local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Setup {
+    /// gsdv's lease set: lease.mk, machines in `.gsdv/machines.json`.
+    Gsdv,
+    /// No test machines.
+    Local,
 }
 
 impl Gate {
-    /// Whether M and K may start. Example: Passed -> true; Asking -> false.
+    /// Whether M and K may start. Example: Passed -> true; Discussing -> false.
     pub fn passed(self) -> bool {
         self == Self::Passed
-    }
-
-    /// Whether the question shows in 待确认. Example: Answering -> true; Unchecked -> false.
-    pub fn asks(self) -> bool {
-        matches!(self, Self::Asking | Self::Answering)
     }
 }
 
@@ -105,26 +93,21 @@ lease-release:
 	@$(GSDV_LEASE) release "$$MACHINE" --holder "$$HOLDER"
 "#;
 
-/// Check the gate after a workflow load: a recorded choice passes (gsdv's set is kept
-/// current), a Makefile with its own four targets is recorded as such and passes, a Makefile
-/// already including lease.mk is recorded as gsdv's set and passes; otherwise Ask. A recorded
-/// 「自行提供，进行中」 passes only once the Makefile has all four targets (then recorded as
-/// [`OWN_LINE`]). Example: empty root -> Ask, nothing written; Makefile with all four targets
-/// -> Passed and AGENTS.md gets [`OWN_LINE`], the Makefile untouched.
+/// Check the gate after a workflow load or an N's turn: a recorded choice passes (gsdv's set
+/// is kept current), a Makefile with its own four targets is recorded as such and passes, a
+/// Makefile already including lease.mk is recorded as gsdv's set and passes; otherwise Ask.
+/// Older gsdv's 「自行提供，进行中」 counts as no choice. Example: empty root -> Ask, nothing
+/// written; Makefile with all four targets -> Passed and AGENTS.md gets [`OWN_LINE`], the
+/// Makefile untouched.
 pub fn sync(workspace: &Path) -> std::io::Result<Check> {
     let agents = workspace.join("AGENTS.md");
     let doc = read_or_empty(&agents)?;
     let makefile = read_or_empty(&workspace.join("Makefile"))?;
     let own = own_targets(&makefile).len() == TARGETS.len();
-    if let Some(value) = recorded(&doc) {
+    if let Some(value) = recorded(&doc).filter(|value| *value != LEGACY_PROVIDING) {
         if value.starts_with("gsdv") {
             let line = install(workspace, &makefile)?;
             write_line(&agents, &doc, line)?;
-        } else if value == &PROVIDING_LINE[LINE_PREFIX.len()..] {
-            if !own {
-                return Ok(Check::Providing);
-            }
-            write_line(&agents, &doc, OWN_LINE)?;
         }
         return Ok(Check::Passed);
     }
@@ -139,23 +122,22 @@ pub fn sync(workspace: &Path) -> std::io::Result<Check> {
     Ok(Check::Passed)
 }
 
-/// The user answered [`QUESTION`] with one of [`CHOICES`]: gsdv's set writes lease.mk and the
-/// include, then records it; local records only; 「其他」 records [`PROVIDING_LINE`] and is
-/// Providing. Example: USE_GSDV in an empty root -> Makefile `include .gsdv/lease.mk`,
-/// lease.mk, AGENTS.md `## gsdv` with [`GSDV_LINE`], Passed.
-pub fn answer(workspace: &Path, choice: &str) -> std::io::Result<Check> {
+/// Record the user's choice (`gsdv lease setup`): gsdv's set writes lease.mk and the include,
+/// then records it; local records only. Returns the recorded line. Example: Gsdv in an empty
+/// root -> Makefile `include .gsdv/lease.mk`, lease.mk, AGENTS.md `## gsdv` with
+/// [`GSDV_LINE`], returns GSDV_LINE; Local -> AGENTS.md gets [`LOCAL_LINE`].
+pub fn setup(workspace: &Path, choice: Setup) -> std::io::Result<&'static str> {
     let agents = workspace.join("AGENTS.md");
     let doc = read_or_empty(&agents)?;
-    let (line, check) = match choice {
-        USE_GSDV => {
+    let line = match choice {
+        Setup::Gsdv => {
             let makefile = read_or_empty(&workspace.join("Makefile"))?;
-            (install(workspace, &makefile)?, Check::Passed)
+            install(workspace, &makefile)?
         }
-        OTHER => (PROVIDING_LINE, Check::Providing),
-        _ => (LOCAL_LINE, Check::Passed),
+        Setup::Local => LOCAL_LINE,
     };
     write_line(&agents, &doc, line)?;
-    Ok(check)
+    Ok(line)
 }
 
 /// Write gsdv's lease.mk and, when the Makefile has no lease target of its own, its include;

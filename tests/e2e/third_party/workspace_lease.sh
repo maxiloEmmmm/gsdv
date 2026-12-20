@@ -5,16 +5,19 @@
 # starts as soon as the gate passes.
 #
 # Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one scene each):
-# own-makefile  A Makefile with all four lease targets of its own: no question, m1 starts, the
-#               Makefile is untouched, no .gsdv/lease.mk, AGENTS.md records 「工作区 Makefile（自带）」.
-# ask-once      Nothing provides leases: 待确认 shows gsdv's question once with its three choices and
-#               m1 does not start; after a restart it is still one question and m1 still waits.
-# choose-gsdv   A Makefile with other rules and no AGENTS.md: clicking 「gsdv 开箱即用…」 appends only
-#               `include .gsdv/lease.mk`, writes lease.mk, creates AGENTS.md with `## gsdv` and
-#               the record, and m1 starts.
-# choose-other  Clicking 「其他…」 records 「工作区 Makefile（自行提供，进行中）」, writes nothing else, the
-#               gate stays closed (m1, k1 not started), n-ws starts with the [测试机租约] note; once
-#               the Makefile has the four targets the next load records 「（自带）」 and m1 starts.
+# own-makefile  A Makefile with all four lease targets of its own: m1 starts, n-ws gets no
+#               [测试机租约] note, the Makefile is untouched, no .gsdv/lease.mk, AGENTS.md records
+#               「工作区 Makefile（自带）」.
+# discuss-once  Nothing provides leases: n-ws starts with the [测试机租约] note, m1 and k1 do not
+#               start, nothing is written; after an n-ws turn ends there is still one note.
+# setup-gsdv    A Makefile with other rules and no AGENTS.md: n-ws runs `gsdv lease setup gsdv`,
+#               which appends only `include .gsdv/lease.mk`, writes lease.mk, creates AGENTS.md
+#               with `## gsdv` and the record, prints the line, and m1 starts.
+# setup-local   n-ws runs `gsdv lease setup local`: AGENTS.md records local-only, no Makefile,
+#               m1 starts.
+# own-later     AGENTS.md has older gsdv's 「自行提供，进行中」: read as no choice (note, m1 waits);
+#               once the Makefile has the four targets and an n-ws turn ends, AGENTS.md records
+#               「（自带）」 and m1 starts.
 # leases        gsdv's set recorded, machines lab1 (with usage) and lab2: make lease-list shows
 #               usage only where set; acquire; a second acquire names the holder and its INFO;
 #               release only by the holder; take needs the current holder; the lease survives a
@@ -35,21 +38,19 @@ require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
 E2eCases.declare({
-  'own-makefile' => 'own Makefile with the four lease targets: no question, nothing written but the AGENTS.md record, M starts',
-  'ask-once' => 'no lease set: one gsdv question in 待确认, M not started, still one after a restart',
-  'choose-gsdv' => 'clicking 「gsdv 开箱即用」 writes lease.mk, appends the include, creates AGENTS.md `## gsdv`; M starts',
-  'choose-other' => 'clicking 「其他」: gate stays closed, n-ws started with the note; four own targets -> gate passes, M starts',
+  'own-makefile' => 'own Makefile with the four lease targets: no note, nothing written but the AGENTS.md record, M starts',
+  'discuss-once' => 'no lease set: n-ws gets the [测试机租约] note once, M and K not started, nothing written',
+  'setup-gsdv' => '`gsdv lease setup gsdv` writes lease.mk, appends the include, creates AGENTS.md `## gsdv`; M starts',
+  'setup-local' => '`gsdv lease setup local` records local-only; M starts',
+  'own-later' => 'legacy 「自行提供，进行中」 is no choice; four own targets + an n-ws turn -> gate passes, M starts',
   'leases' => 'make lease-*: list usage, held error names holder and INFO, release only by holder, take needs holder, survives restart',
 })
 
-# The reply column cuts long rows: match their heads.
-QUESTION = '问题 工作区没有测试机租约'
-USE_GSDV = '[gsdv 开箱即用'
-LOCAL = '[只在本机测试]'
-OTHER = '[其他'
-PROVIDING_LINE = '测试机租约：工作区 Makefile（自行提供，进行中）'
+NOTE = '[测试机租约]'
+LEGACY_LINE = '测试机租约：工作区 Makefile（自行提供，进行中）'
 GSDV_LINE = '测试机租约：gsdv（机器登记在 .gsdv/machines.json，在工作区根目录用 make lease-* 申请和释放）'
 OWN_LINE = '测试机租约：工作区 Makefile（自带）'
+LOCAL_LINE = '测试机租约：只在本机测试'
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
 def until_true(label, seconds = 60)
@@ -112,15 +113,39 @@ def quit
   E2eCleanup.stop_tmux(@socket)
 end
 
-# Click the painted text like the user (SGR press and release on its first cell + 1).
-# Example: click('[只在本机测试]').
-def click(text)
-  frame = until_true("no #{text} on screen") { shown = screen; shown if shown.include?(text) }
-  row = frame.lines.index { |line| line.include?(text) }
-  line = frame.lines[row]
-  x = line[0...line.index(text)].each_char.sum { |char| char.bytesize > 1 ? 2 : 1 } + 2
-  tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+# How many messages n-ws read that carry the lease note. Example: notes -> 1.
+def notes
+  (File.readlines(prefix('n-ws') + '.messages') rescue []).count { |line| JSON.parse(line).include?(NOTE) }
 end
+
+# Wait until n-ws started and read the note; require m1 and k1 still down and nothing written.
+# Example: discussing('AGENTS.md' => '', 'Makefile' => "all:\n").
+def discussing(files = {'AGENTS.md' => '', 'Makefile' => ''})
+  identity('n-ws')
+  until_true('n-ws got the lease note') { notes.positive? }
+  sleep 3
+  abort 'FAIL m1 started before the choice' if started?('m1')
+  abort 'FAIL k1 started before the choice' if started?('k1')
+  files.each { |name, text| abort "FAIL gsdv wrote #{name} before the choice: #{file(name).inspect}" unless file(name) == text }
+end
+
+# One n-ws turn (Working ... Ready), like the N ending its turn with the user.
+def n_turn
+  done = prefix('n-ws') + '.busy-done'
+  File.delete(done) rescue nil
+  File.write(prefix('n-ws') + '.busy', '0.5')
+  until_true('the n-ws turn ended') { File.exist?(done) }
+end
+
+# Run `gsdv lease setup CHOICE` as n-ws would; require it to print the recorded line.
+# Example: setup('local', LOCAL_LINE).
+def setup(choice, line)
+  n = identity('n-ws')
+  env = n.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID')
+  out, err, status = Open3.capture3(env, @binary, 'lease', 'setup', choice, chdir: @workspace)
+  abort "FAIL gsdv lease setup #{choice}: #{err}" unless status.success? && out == "AGENTS.md: #{line}\n"
+end
+
 
 # Run a make target of the workspace as an agent would. Example: make(m1, 'lease-list').
 def make(scope, *args)
@@ -198,58 +223,49 @@ if E2eCases.run?('own-makefile')
     until_true('AGENTS.md records the own Makefile') { file('AGENTS.md') == "## gsdv\n\n#{OWN_LINE}\n" }
     abort 'FAIL the own Makefile was touched' unless file('Makefile') == own
     abort 'FAIL lease.mk was written for an own Makefile' if File.exist?(File.join(@workspace, '.gsdv', 'lease.mk'))
-    abort 'FAIL the question showed with an own Makefile' if screen.include?(QUESTION)
+    abort 'FAIL n-ws got the lease note with an own Makefile' if notes.positive?
   end
 end
 
-if E2eCases.run?('ask-once')
-  scene('ask-once') do
-    2.times do |round|
-      frame = until_true("question in 待确认 (round #{round})") { shown = screen; shown if shown.include?(QUESTION) }
-      abort "FAIL question shown #{frame.scan(QUESTION).size} times" unless frame.scan(QUESTION).size == 1
-      abort 'FAIL choices missing' unless frame.include?(USE_GSDV) && frame.include?(LOCAL) && frame.include?(OTHER)
-      sleep 3
-      abort 'FAIL m1 started before the answer' if started?('m1')
-      abort 'FAIL k1 started before the answer' if started?('k1')
-      abort 'FAIL gsdv wrote files before the answer' unless file('AGENTS.md').empty? && file('Makefile').empty?
-      if round.zero?
-        quit
-        launch
-      end
-    end
+if E2eCases.run?('discuss-once')
+  scene('discuss-once') do
+    discussing
+    n_turn
+    sleep 2
+    abort "FAIL n-ws got the note #{notes} times" unless notes == 1
+    abort 'FAIL m1 started after an n-ws turn without a choice' if started?('m1')
   end
 end
 
-if E2eCases.run?('choose-gsdv')
+if E2eCases.run?('setup-gsdv')
   rules = "all:\n\t@echo all\n"
-  scene('choose-gsdv', 'Makefile' => rules) do
-    until_true('question in 待确认') { screen.include?(QUESTION) }
-    abort 'FAIL m1 started before the answer' if started?('m1')
-    click(USE_GSDV)
+  scene('setup-gsdv', 'Makefile' => rules) do
+    discussing('AGENTS.md' => '', 'Makefile' => rules)
+    setup('gsdv', GSDV_LINE)
     identity('m1')
-    until_true('AGENTS.md created with the record') { file('AGENTS.md') == "## gsdv\n\n#{GSDV_LINE}\n" }
+    abort "FAIL AGENTS.md: #{file('AGENTS.md').inspect}" unless file('AGENTS.md') == "## gsdv\n\n#{GSDV_LINE}\n"
     abort "FAIL Makefile: #{file('Makefile').inspect}" unless file('Makefile') == "#{rules}include .gsdv/lease.mk\n"
     abort 'FAIL lease.mk missing' unless file('.gsdv/lease.mk').include?('lease-acquire:')
-    until_true('the question left 待确认') { !screen.include?(QUESTION) }
   end
 end
 
-if E2eCases.run?('choose-other')
-  scene('choose-other') do
-    until_true('question in 待确认') { screen.include?(QUESTION) }
-    click(OTHER)
-    until_true('AGENTS.md records the own Makefile in progress') { file('AGENTS.md') == "## gsdv\n\n#{PROVIDING_LINE}\n" }
-    identity('n-ws')
-    until_true('n-ws got the lease note') { (File.read(prefix('n-ws') + '.messages') rescue '').include?('[测试机租约]') }
-    until_true('the question left 待确认') { !screen.include?(QUESTION) }
-    sleep 3
-    abort 'FAIL m1 started while the user provides the targets' if started?('m1')
-    abort 'FAIL k1 started while the user provides the targets' if started?('k1')
-    abort 'FAIL gsdv wrote a Makefile or lease.mk for 其他' if File.exist?(File.join(@workspace, 'Makefile')) ||
+if E2eCases.run?('setup-local')
+  scene('setup-local') do
+    discussing
+    setup('local', LOCAL_LINE)
+    identity('m1')
+    abort "FAIL AGENTS.md: #{file('AGENTS.md').inspect}" unless file('AGENTS.md') == "## gsdv\n\n#{LOCAL_LINE}\n"
+    abort 'FAIL gsdv wrote a Makefile or lease.mk for local' if File.exist?(File.join(@workspace, 'Makefile')) ||
       File.exist?(File.join(@workspace, '.gsdv', 'lease.mk'))
+  end
+end
+
+if E2eCases.run?('own-later')
+  legacy = "## gsdv\n\n#{LEGACY_LINE}\n"
+  scene('own-later', 'AGENTS.md' => legacy) do
+    discussing('AGENTS.md' => legacy, 'Makefile' => '')
     File.write(File.join(@workspace, 'Makefile'), "lease-acquire lease-release lease-take lease-list:\n\t@echo mine\n")
-    quit
-    launch
+    n_turn
     identity('m1')
     until_true('AGENTS.md records the own Makefile') { file('AGENTS.md') == "## gsdv\n\n#{OWN_LINE}\n" }
   end

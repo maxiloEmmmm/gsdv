@@ -1,6 +1,8 @@
-//! `gsdv lease acquire|release|take|list`: sent over gsdv's hook socket to the running gsdv,
-//! the single owner of the workspace's leases ([`crate::lease`]); no file locks. The workspace
-//! is `GSDV_WORKSPACE_DIR`, else the current directory. No NMK identity is needed.
+//! `gsdv lease acquire|release|take|list|setup`: sent over gsdv's hook socket to the running
+//! gsdv, the single owner of the workspace's leases ([`crate::lease`]) and of its lease files
+//! (`setup` goes to the workspace's lease gate job task, [`crate::workspace_env::setup`]); no
+//! file locks. The workspace is `GSDV_WORKSPACE_DIR`, else the current directory. No NMK
+//! identity is needed.
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -16,12 +18,16 @@ usage:
   gsdv lease acquire MACHINE [--info JSON]
   gsdv lease take MACHINE --from HOLDER [--info JSON]
   gsdv lease release MACHINE [--holder HOLDER]
+  gsdv lease setup gsdv|local
 
 Test-machine leases of this workspace ($GSDV_WORKSPACE_DIR, else the current directory). Machines
 are registered in .gsdv/machines.json; leases never expire. --info is a JSON object about you
 and your use (who you are, what for, what you deploy, how to reach you), stored as given; its
 \"holder\" defaults to <workspace dir name>/$GSDV_AGENT_ID, like --holder. take needs --from
-naming the current holder. Run inside a gsdv terminal. Prints one JSON value.
+naming the current holder. setup records how the workspace uses test machines (AGENTS.md
+`## gsdv`): gsdv writes .gsdv/lease.mk and includes it in the Makefile, local records
+local-only testing; it prints the recorded line, the others one JSON value. Run inside a gsdv
+terminal.
 ";
 
 /// What the CLI sends to the app.
@@ -63,6 +69,11 @@ pub enum Command {
         /// The holder releasing it.
         holder: String,
     },
+    /// Record the workspace's lease choice; the reply is the recorded line.
+    Setup {
+        /// gsdv's set or local-only, e.g. Local.
+        choice: crate::workspace_env::Setup,
+    },
 }
 
 /// The app's reply.
@@ -85,6 +96,11 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
         }
     };
     match call(&request) {
+        // setup's reply is the line it recorded.
+        Ok(Value::String(line)) if matches!(request.command, Command::Setup { .. }) => {
+            println!("AGENTS.md: {line}");
+            0
+        }
         Ok(value) => {
             println!(
                 "{}",
@@ -100,7 +116,8 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
 }
 
 /// Build the request from the arguments and the environment.
-/// Example: ["acquire", "lab1"] with GSDV_AGENT_ID=k4 in /w/com -> Acquire{lab1, {"holder": "com/k4"}}.
+/// Example: ["acquire", "lab1"] with GSDV_AGENT_ID=k4 in /w/com -> Acquire{lab1, {"holder": "com/k4"}};
+/// ["setup", "local"] -> Setup{Local}.
 fn request(words: &[&str]) -> Result<Request> {
     let workspace = workspace()?;
     let default_holder = || -> Result<String> {
@@ -121,6 +138,17 @@ fn request(words: &[&str]) -> Result<Request> {
             return Ok(Request {
                 workspace,
                 command: Command::List,
+            });
+        }
+        ["setup", choice] => {
+            let choice = match *choice {
+                "gsdv" => crate::workspace_env::Setup::Gsdv,
+                "local" => crate::workspace_env::Setup::Local,
+                _ => bail!("setup takes `gsdv` or `local`"),
+            };
+            return Ok(Request {
+                workspace,
+                command: Command::Setup { choice },
             });
         }
         [op @ ("acquire" | "take" | "release"), machine, rest @ ..]

@@ -972,10 +972,6 @@ impl WorkspaceRuntime {
                 );
                 Ok(())
             }
-            NmkCanvasAction::LeaseChoice(choice) => {
-                self.workspace_env_choose(index, &choice);
-                Ok(())
-            }
         };
         if let Err(error) = result {
             self.push_toast(error, ToastLevel::Error);

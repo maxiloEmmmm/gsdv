@@ -150,11 +150,12 @@ Alias: `NMK_WY_ONLY=r1` (= idle-yield).
 - `E2E_ONLY=busy-keeps-tree sh tests/e2e/third_party/nmk_worktree_yield.sh` — r2-r4 (runs r1 first as setup): busy Ks keep their trees while a dispatch waits for a K (dispatch_queued); a told yielded K requeues and is rebuilt from its wip with the taken-back note; a stopped K yields too and gets a tree again on Start agent
 - `E2E_ONLY=fresh-sessions sh tests/e2e/third_party/nmk_worktree_yield.sh` — r5 (alone: k1 / k2 on c1 / c2; full run: ends the r1-r4 scene): 全部新会话 from the canvas menu asks first, Cancel changes nothing; Confirm removes every K (ledger, worktrees; branches kept), one `fresh_sessions` journal row, m1 starts a new session (no resume) whose first digest is its recovery summary, no stall rows
 
-### workspace_lease.sh — workspace test-machine lease gate (AGENTS.md `## gsdv`, own Makefile, gsdv's question in 待确认) and `gsdv lease` / `make lease-*`
-- `E2E_ONLY=own-makefile sh tests/e2e/third_party/workspace_lease.sh` — a Makefile with all four lease targets: no question, M starts, Makefile untouched, no lease.mk, AGENTS.md records 「工作区 Makefile（自带）」
-- `E2E_ONLY=ask-once sh tests/e2e/third_party/workspace_lease.sh` — no lease set: one gsdv question with its three choices in 待确认, M and K not started, nothing written; after a restart still one question
-- `E2E_ONLY=choose-gsdv sh tests/e2e/third_party/workspace_lease.sh` — clicking 「gsdv 开箱即用…」 appends only the include to an existing Makefile, writes lease.mk, creates AGENTS.md `## gsdv`; M starts
-- `E2E_ONLY=choose-other sh tests/e2e/third_party/workspace_lease.sh` — clicking 「其他…」 records 「自行提供，进行中」, writes nothing else, keeps M and K down, starts n-ws with the [测试机租约] note; a Makefile with the four targets passes the gate on the next load and M starts
+### workspace_lease.sh — workspace test-machine lease gate (AGENTS.md `## gsdv`, own Makefile, the workspace N's [测试机租约] note, `gsdv lease setup`) and `gsdv lease` / `make lease-*`
+- `E2E_ONLY=own-makefile sh tests/e2e/third_party/workspace_lease.sh` — a Makefile with all four lease targets: no note to n-ws, M starts, Makefile untouched, no lease.mk, AGENTS.md records 「工作区 Makefile（自带）」
+- `E2E_ONLY=discuss-once sh tests/e2e/third_party/workspace_lease.sh` — no lease set: n-ws starts with the [测试机租约] note, M and K not started, nothing written; after an n-ws turn still one note
+- `E2E_ONLY=setup-gsdv sh tests/e2e/third_party/workspace_lease.sh` — `gsdv lease setup gsdv` (over the socket) appends only the include to an existing Makefile, writes lease.mk, creates AGENTS.md `## gsdv`, prints the line; M starts
+- `E2E_ONLY=setup-local sh tests/e2e/third_party/workspace_lease.sh` — `gsdv lease setup local` records 「只在本机测试」, no Makefile or lease.mk; M starts
+- `E2E_ONLY=own-later sh tests/e2e/third_party/workspace_lease.sh` — older gsdv's 「自行提供，进行中」 counts as no choice (note, M waits); a Makefile with the four targets and an n-ws turn end pass the gate, AGENTS.md records 「（自带）」, M starts
 - `E2E_ONLY=leases sh tests/e2e/third_party/workspace_lease.sh` — lease-list usage only where set; unknown machine lists the registered ones; held error names holder and INFO; release only by holder; take needs the current holder and records taken_from; leases survive a restart
 
 ## TUI

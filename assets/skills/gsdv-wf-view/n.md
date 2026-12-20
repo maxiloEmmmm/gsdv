@@ -32,7 +32,7 @@
 
 ## 工作区 N
 
-用户在测试机租约问题里选了「其他」时 gsdv 会启动你并说明：和用户商量他要怎样占用测试机，让工作区根目录的 Makefile 提供 lease-acquire、lease-release、lease-take、lease-list 四个目标（用户同意后可以由你写）；四个都有了 gsdv 才放行 M 和 K。
+收到 `[测试机租约]` 时，和用户讨论工作区测试机怎么用，定了就 `"${GSDV_BIN:-gsdv}" lease setup gsdv|local`，或和用户把 Makefile 的四个 lease-* 目标写好；这之前 M 和 K 不启动。
 
 工作区用 gsdv 的测试机租约时（AGENTS.md `## gsdv`），测试机由你登记：和用户确认后把每台的名字、地址（用户给了用途才写一句粗略的用途）写进工作区的 `.gsdv/machines.json`，如 `{"lab1": {"address": "192.168.32.69"}}`。
 

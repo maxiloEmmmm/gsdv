@@ -189,12 +189,12 @@ NMK 只看提交：用户没提交的东西对 K、`--cmd` 和试用树都不存
 
 测试机的占用按工作区定（工作区粒度，项目里不放租约代码），记在工作区 `AGENTS.md` 的 `## gsdv` 段一行「测试机租约：…」，K 按它用机器：占用，部署自己的分支，测试，释放，再 `result --case ID --on lab1 --evidence FILE...` 交付。gsdv 不排队、不部署、不为机器挂阻塞项，也不核对机器上跑的是什么构建。
 
-**租约闸门**（`workspace_env.rs` 是 gsdv 写工作区根目录的唯一一处）：每次加载 NMK 工作区（规格加载完且 git 检查通过）在后台检查一次：
+**租约闸门**（`workspace_env.rs` 是 gsdv 写工作区根目录的唯一一处，`gsdv lease setup` 也走它）：每次加载 NMK 工作区（规格加载完且 git 检查通过）在后台检查一次：
 
-- `## gsdv` 已有「测试机租约：」一行 -> 通过（选了 gsdv 的这一套时顺带保持 `.gsdv/lease.mk` 最新）；只有「工作区 Makefile（自行提供，进行中）」不通过，等 `Makefile` 有了全部四个目标才改记「（自带）」并通过。
+- `## gsdv` 已有「测试机租约：」一行 -> 通过（选了 gsdv 的这一套时顺带保持 `.gsdv/lease.mk` 最新）；旧版记的「工作区 Makefile（自行提供，进行中）」当作没选。
 - 工作区 `Makefile` 自己有全部四个目标（`lease-acquire`、`lease-release`、`lease-take`、`lease-list`）-> 记「测试机租约：工作区 Makefile（自带）」并通过，别的什么都不写。只有其中几个的不算自带。
-- 都没有 -> 待确认里出现 gsdv 自己的一个问题「工作区没有测试机租约，要用 gsdv 提供的这一套吗？」，选项「gsdv 开箱即用（多台机器，登记在 .gsdv/machines.json）」/「只在本机测试」/「其他（我自己在工作区 Makefile 提供 lease-* 目标）」，在待确认里点选项回答（不经 agent）。问题由文件推出、不进台账，重启后还是这一个。
-- 选 gsdv 的：写 `.gsdv/lease.mk`，`Makefile` 没有就建、有就在末尾追加 `include .gsdv/lease.mk`（已有自己的 lease-* 目标时不 include，记的那行改说 `make -f .gsdv/lease.mk lease-*`，绝不覆盖用户的目标）；选本机：只记那一行，通过；选其他：记「测试机租约：工作区 Makefile（自行提供，进行中）」，闸门不开，gsdv 启动工作区 N 并给它一条说明，让它和用户商量、让 `Makefile` 提供四个目标（用户同意后可由它来写）；之后每次规格加载和任一 N 的一轮结束都再查一次。都记在 `## gsdv`（没有就在文件末尾新建段，文件不存在就新建）。
+- 都没有 -> 闸门不开（讨论中），界面上不提问：每次运行第一次查到时给工作区 N（`n-ws`）发一条「[测试机租约]」说明（没在跑就启动它），让它和用户讨论三种做法（gsdv 开箱即用、只在本机测试、工作区 Makefile 自带四个目标），定了运行 `gsdv lease setup gsdv|local`，或和用户把四个目标写进 `Makefile`；之后每次规格加载和任一 N 的一轮结束都再查一次。
+- `gsdv lease setup gsdv`：写 `.gsdv/lease.mk`，`Makefile` 没有就建、有就在末尾追加 `include .gsdv/lease.mk`（已有自己的 lease-* 目标时不 include，记的那行改说 `make -f .gsdv/lease.mk lease-*`，绝不覆盖用户的目标），记 gsdv 那行；`gsdv lease setup local`：只记「测试机租约：只在本机测试」。都记在 `## gsdv`（没有就在文件末尾新建段，文件不存在就新建），打印记下的那行。
 - 闸门通过前 gsdv 不启动 M 和 K（停滞检查也不把它们算作停滞），用户打开的 N 照常运行；通过后有活的 M、K 照常恢复。
 
 **gsdv 的租约**（`lease.rs`，运行中的 gsdv 是工作区租约的唯一 owner）：机器登记在 `<ws>/.gsdv/machines.json`（用户或工作区 N 写，gsdv 只读），如 `{"lab1": {"address": "192.168.32.69", "usage": "额外支持云平台业务"}}`，`usage` 可选、一句粗略用途。占用在内存里，变了在后台写 `<ws>/.gsdv/leases.json`，写完才回复，重启后读回。租约永不过期，没有排队：

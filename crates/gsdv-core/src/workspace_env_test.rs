@@ -42,7 +42,7 @@ fn gsdv_choice_installs_without_touching_other_lines() {
     );
     assert_eq!(sync(&dir).unwrap(), Check::Ask);
     assert_eq!(read(&dir, "Makefile"), "all:\n\techo hi");
-    answer(&dir, USE_GSDV).unwrap();
+    assert_eq!(setup(&dir, Setup::Gsdv).unwrap(), GSDV_LINE);
     assert_eq!(
         read(&dir, "Makefile"),
         format!("all:\n\techo hi\n{INCLUDE_LINE}\n")
@@ -57,7 +57,7 @@ fn gsdv_choice_installs_without_touching_other_lines() {
     // Some own lease targets are not "provided", and gsdv never joins them.
     let partial = root("partial", &[("Makefile", "lease-list:\n\t@mine\n")]);
     assert_eq!(sync(&partial).unwrap(), Check::Ask);
-    answer(&partial, USE_GSDV).unwrap();
+    assert_eq!(setup(&partial, Setup::Gsdv).unwrap(), GSDV_SEPARATE_LINE);
     assert_eq!(read(&partial, "Makefile"), "lease-list:\n\t@mine\n");
     assert!(read(&partial, "AGENTS.md").contains(GSDV_SEPARATE_LINE));
     let _ = std::fs::remove_dir_all(&partial);
@@ -67,7 +67,7 @@ fn gsdv_choice_installs_without_touching_other_lines() {
 fn local_choice_replaces_the_line_in_place() {
     let doc = format!("{SECTION}\n\n- {GSDV_LINE}\n备注\n\n## Next\n");
     let dir = root("local", &[("AGENTS.md", &doc)]);
-    answer(&dir, LOCAL_ONLY).unwrap();
+    assert_eq!(setup(&dir, Setup::Local).unwrap(), LOCAL_LINE);
     assert_eq!(
         read(&dir, "AGENTS.md"),
         format!("{SECTION}\n\n{LOCAL_LINE}\n备注\n\n## Next\n")
@@ -78,17 +78,15 @@ fn local_choice_replaces_the_line_in_place() {
 }
 
 #[test]
-fn other_choice_waits_for_all_four_own_targets() {
-    let dir = root("other", &[]);
-    assert_eq!(answer(&dir, OTHER).unwrap(), Check::Providing);
-    assert_eq!(
-        read(&dir, "AGENTS.md"),
-        format!("{SECTION}\n\n{PROVIDING_LINE}\n")
-    );
+fn legacy_providing_line_waits_for_all_four_own_targets() {
+    let legacy = format!("{SECTION}\n\n{LINE_PREFIX}{LEGACY_PROVIDING}\n");
+    let dir = root("other", &[("AGENTS.md", &legacy)]);
+    assert_eq!(sync(&dir).unwrap(), Check::Ask);
+    assert_eq!(read(&dir, "AGENTS.md"), legacy);
     assert!(!dir.join("Makefile").exists());
     let some = "lease-acquire lease-release:\n\t@a\n";
     std::fs::write(dir.join("Makefile"), some).unwrap();
-    assert_eq!(sync(&dir).unwrap(), Check::Providing);
+    assert_eq!(sync(&dir).unwrap(), Check::Ask);
     let all = "lease-acquire lease-release lease-take lease-list:\n\t@a\n";
     std::fs::write(dir.join("Makefile"), all).unwrap();
     assert_eq!(sync(&dir).unwrap(), Check::Passed);

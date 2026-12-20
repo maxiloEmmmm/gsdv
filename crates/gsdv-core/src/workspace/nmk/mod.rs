@@ -211,7 +211,7 @@ pub enum RuntimeEvent {
     Startup(PathBuf, Option<crate::nmk_startup::StartupTask>),
     /// A `gsdv lease` call, or the files it needed read off the drain.
     Lease(Box<lease::LeaseEvent>),
-    /// A job of the workspace's root files finished: (workspace, outcome).
+    /// A job of the workspace's lease gate files finished: (workspace, outcome).
     WorkspaceEnv(PathBuf, workspace_env::EnvDone),
     /// Apply a workspace agent command in the drain and return the result to its Unix caller.
     Request(
@@ -437,7 +437,7 @@ impl WorkspaceRuntime {
             }
             RuntimeEvent::TurnEnded(path, agent, generation, end) => {
                 self.nmk_turn_ended(&path, &agent, generation, end);
-                // The user's own lease targets may be in the Makefile now.
+                // The N may have run `gsdv lease setup` or written the Makefile targets.
                 self.workspace_env_after_n_turn(&path, &agent);
             }
             RuntimeEvent::TurnChecked(request, reply, prompts) => {
