@@ -150,6 +150,12 @@ Alias: `NMK_WY_ONLY=r1` (= idle-yield).
 - `E2E_ONLY=idle-yield sh tests/e2e/third_party/nmk_worktree_yield.sh` — r1: cap 2; the K idle longest yields its tree (worktree_yield, cause idle, `wip (gsdv)` commit on its branch) to a new K; not parked, not stopped, ledger marks what it gave up
 - `E2E_ONLY=busy-keeps-tree sh tests/e2e/third_party/nmk_worktree_yield.sh` — r2-r4 (runs r1 first as setup): busy Ks keep their trees while a dispatch waits for a K (dispatch_queued); a told yielded K requeues and is rebuilt from its wip with the taken-back note; a stopped K yields too and gets a tree again on Start agent
 
+### workspace_lease.sh — workspace test-machine lease gate (AGENTS.md `## gsdv`, own Makefile, gsdv's question in 待确认) and `gsdv lease` / `make lease-*`
+- `E2E_ONLY=own-makefile sh tests/e2e/third_party/workspace_lease.sh` — a Makefile with all four lease targets: no question, M starts, Makefile untouched, no lease.mk, AGENTS.md records 「工作区 Makefile（自带）」
+- `E2E_ONLY=ask-once sh tests/e2e/third_party/workspace_lease.sh` — no lease set: one gsdv question with both choices in 待确认, M and K not started, nothing written; after a restart still one question
+- `E2E_ONLY=choose-gsdv sh tests/e2e/third_party/workspace_lease.sh` — clicking 「用 gsdv 的…」 appends only the include to an existing Makefile, writes lease.mk, creates AGENTS.md `## gsdv`; M starts
+- `E2E_ONLY=leases sh tests/e2e/third_party/workspace_lease.sh` — lease-list usage only where set; unknown machine lists the registered ones; held error names holder and INFO; release only by holder; take needs the current holder and records taken_from; leases survive a restart
+
 ## TUI
 
 ### tui_agent_provider_switch.sh — O-38 / O-50: right-click Agent -> Set model provider starts a new session (no resume) with the old session id in developer_instructions; submenu lists None, openai and ~/.codex/config.toml model_providers, Other... free input (Enter / Esc hint)
