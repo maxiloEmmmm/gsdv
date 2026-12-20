@@ -3953,6 +3953,10 @@ impl TuiState {
                 ContextTarget::Canvas => vec![
                     entry(tr("NMK Settings…").into(), NmkCanvasAction::Models),
                     pause,
+                    entry(
+                        tr("New sessions for all agents").into(),
+                        NmkCanvasAction::FreshSessions,
+                    ),
                 ],
                 ContextTarget::Node(id) | ContextTarget::Terminal(id) => {
                     // A document row's Agent controls show its owner N's state; the action keeps

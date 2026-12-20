@@ -897,6 +897,10 @@ impl WorkspaceRuntime {
             }
             NmkCanvasAction::ResumeEnvironment(id) => self.resume_nmk_environment(index, &id),
             NmkCanvasAction::PauseWorkspace => self.pause_nmk_by_user(index),
+            NmkCanvasAction::FreshSessions => {
+                self.nmk_fresh_sessions(index);
+                Ok(())
+            }
             NmkCanvasAction::PreviewStep(step) => {
                 let view = self.slots[index].nmk.get_or_insert_default();
                 if let Some(id) = step.as_ref() {

@@ -2938,6 +2938,23 @@ impl NmkState {
     /// owns, or K -> a peer K of the same M.
     /// Example: m1 -> k2 true, k2 -> k3 (both m1) true, k2 -> m1 false; m2 owning dark-mode ->
     /// n-i-dark-mode true, m1 -> n-i-dark-mode false.
+    /// Forget every NMK agent's saved sessions (current, per-provider record and threads kept
+    /// on other providers), so each starts a new session; returns the agents that had one.
+    /// Example: m1, k1 with Codex threads -> ["k1", "m1"], and both launch without resume.
+    pub fn forget_sessions(&mut self) -> Vec<String> {
+        let mut agents: std::collections::BTreeSet<String> =
+            self.sessions.keys().cloned().collect();
+        agents.extend(
+            self.inactive_codex_sessions
+                .values()
+                .flat_map(|nodes| nodes.keys().cloned()),
+        );
+        self.sessions.clear();
+        self.session_providers.clear();
+        self.inactive_codex_sessions.clear();
+        agents.into_iter().collect()
+    }
+
     pub fn can_tell(&self, actor: &str, target: &str) -> bool {
         if actor == target {
             return false;

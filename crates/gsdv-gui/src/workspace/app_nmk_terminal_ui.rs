@@ -237,6 +237,11 @@ impl GsdvGuiApp {
             ui.close();
             return Some(action);
         }
+        let fresh = i18n::text(self.ctl.app_language, "New sessions for all agents");
+        if egui_antd::menu_action(ui, fresh).clicked() {
+            ui.close();
+            return Some(NmkCanvasAction::FreshSessions);
+        }
         None
     }
 

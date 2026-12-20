@@ -197,6 +197,9 @@ pub enum NmkCanvasAction {
     ResumeEnvironment(String),
     /// The user pauses the whole workspace from a node menu.
     PauseWorkspace,
+    /// The user starts every NMK agent over: their processes stop and their saved sessions are
+    /// forgotten, so each starts a new session when it next runs.
+    FreshSessions,
     /// Read one Step in the work pane, e.g. clicking its title; None returns to workers.
     PreviewStep(Option<String>),
     /// Ask the N of a Step (or of a Task's unfinished Steps) to submit development.
