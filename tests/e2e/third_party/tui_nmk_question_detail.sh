@@ -44,6 +44,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require 'digest'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
@@ -368,6 +369,7 @@ begin
   git(repo, 'init', '-q', '-b', 'main')
   git(repo, 'add', '-A')
   git(repo, 'commit', '-q', '-m', 'fixture')
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'chinese', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',

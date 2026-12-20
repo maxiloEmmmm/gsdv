@@ -31,6 +31,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
@@ -221,6 +222,7 @@ begin
     ["c#{i + 1}", {source_n: old.fetch(name), manager: 'm1', kind: 'development', text: "#{name} work",
                    workers: [], results: {}}]
   end
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex',
                                     nmk: {enabled: false, managers: {m1: 'M1'}, changes: changes}}]}.to_json)

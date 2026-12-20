@@ -17,6 +17,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
@@ -182,6 +183,7 @@ begin
             blocks: [{id: 7, action: {work: {agent: 'm1'}}, reason: 'Wait for svc-b', since: 0}]}
   nmk = {enabled: true, managers: {m1: 'M1'},
          workers: {k1: {manager: 'm1', label: 'Old K'}}, changes: {c1: change}}
+  LeaseGate.local(workspace)
   File.write(@store, {active: 0, language: 'chinese', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",

@@ -48,6 +48,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
@@ -403,6 +404,7 @@ begin
   make_repo(app, 'r001', 'p001.app',
             {'t001.task-parties.md' => "# parties\n\n各方与工具。\n\n" + steps.map { |id, t| step.(id, t) }.join,
              't002.task-zz-coord.md' => coord})
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',

@@ -7,6 +7,7 @@ require 'digest'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'tmpdir'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
@@ -81,6 +82,7 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
               'c2' => {source_n: 'n-root-r001', manager: 'm1', kind: 'research',
                        text: 'Check reload', workers: [], results: {}}}
   }
+  LeaseGate.local(workspace)
   File.write(store, JSON.generate(active: 0, runtime_settings: {remote_server_enabled: false},
                                  workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]))
   socket = "gsdv-store-fault-#{Process.pid}"

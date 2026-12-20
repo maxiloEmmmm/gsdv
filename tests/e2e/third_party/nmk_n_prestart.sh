@@ -50,6 +50,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
@@ -314,6 +315,7 @@ begin
     [id, {source_n: source, manager: 'm1', kind: 'development', text: "#{id} work", workers: [], results: {}}]
   end
   nmk = {enabled: false, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}, changes: changes}
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   # The stub providers only: directories holding a real codex or claude are left out, so a

@@ -39,6 +39,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
@@ -189,6 +190,7 @@ begin
   decisions['d1'][:detail] = 'The plan in full.'
   nmk = {enabled: true, managers: {m1: 'M1', m2: intent}, intents: {intent => 'm2'}, changes: changes,
          decisions: decisions}
+  LeaseGate.local(workspace)
   File.write(store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                      nmk_defaults: {agent: 'codex'}, workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
@@ -349,6 +351,7 @@ begin
     tmux('kill-session', '-t', 'rt')
     quiet = File.join(root, 'quiet', 'store.json')
     FileUtils.mkdir_p(File.dirname(quiet), mode: 0o700)
+    LeaseGate.local(workspace)
     File.write(quiet, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                        nmk_defaults: {agent: 'codex'},
                        workspaces: [{path: workspace, agent_kind: 'codex',

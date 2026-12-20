@@ -14,6 +14,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
@@ -170,6 +171,7 @@ begin
     port = TCPServer.open('127.0.0.1', 0) { |listener| listener.addr[1] }
     runtime = {remote_server_enabled: true, remote_server_host: '127.0.0.1', remote_server_port: port}
   end
+  LeaseGate.local(workspace)
   File.write(@store, {active: 0, language: locale, runtime_settings: runtime,
                       workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
@@ -530,6 +532,7 @@ begin
     nmk = {enabled: true, managers: {m1: 'keys'}, intents: {keys: 'm1'},
            changes: {c1: change},
            decisions: {d1: {source_n: KEYBOARD_N, manager: '', change_id: '', kind: 'user', question: 'Which key opens search?', answer: nil}}}
+    LeaseGate.local(workspace)
     File.write(reply_store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                              workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
     @store = reply_store

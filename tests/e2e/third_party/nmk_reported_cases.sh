@@ -40,6 +40,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require 'digest'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
@@ -434,6 +435,7 @@ begin
   MD
   make_repo(File.join(@workspace, 'service'), 'a001', 'main', 'p001.api', {'t001.task-regress.md' => regress})
 
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',

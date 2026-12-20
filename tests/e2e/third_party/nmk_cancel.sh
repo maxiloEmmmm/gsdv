@@ -34,6 +34,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require 'digest'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
@@ -355,6 +356,7 @@ begin
            'zeta01' => '己', 'etaa01' => '庚'}
   ui = File.join(@workspace, 'demo-ui')
   make_repo(ui, 'main', {'t001.task-feature.md' => "# feature\n\n功能。\n\n" + steps.map { |id, title| step.(id, title) }.join})
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex',

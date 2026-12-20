@@ -64,6 +64,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
@@ -475,6 +476,7 @@ def round7(tmp, binary, step_starts: false)
                           {codex: {effort: 'medium'}, claude: {effort: 'medium'}}]},
          # The user picked Codex for k1 from its menu; M's dispatch --provider must not win.
          providers: {k1: 'codex'}}
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
@@ -950,6 +952,7 @@ def round_blocks(tmp, binary)
   nmk = {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}, branches: {repos: {'' => 'main'}},
          workers: {k1: {manager: 'm1', label: 'K1'}, k2: {manager: 'm1', label: 'K2'}, k3: {manager: 'm1', label: 'K3'}},
          changes: changes, lanes: [{key: main_lane, head: base}], land_queue: %w[c1 c2 c3 c4 c5 c6]}
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk},
                                    {path: other, agent_kind: 'codex'}]}.to_json)
@@ -1165,6 +1168,7 @@ def round_yield(tmp, binary)
   git(@workspace, 'commit', '-q', '-m', 'base')
   # One N per intent: the step is n-i-e2e's.
   ni = 'n-i-e2e'
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: false, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}, branches: {repos: {'' => 'main'}}}}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
@@ -1306,6 +1310,7 @@ def round_decisions(tmp, binary)
   task = 'n-root-r001-p001-t001'
   # One N per intent: every document here is n-i-e2e's.
   ni = 'n-i-e2e'
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: false, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}, branches: {repos: {'' => 'main'}}}}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
@@ -1622,6 +1627,7 @@ begin
          resources: {desktop: [{id: 'grant1', change_id: 'c1', worker: 'k1', plan: 0}]},
          sessions: {m1: {codex: m1_thread}, k1: {codex: k1_thread}}}
   # The workspace's own Agent runs on a named Codex provider; NMK sessions inherit it.
+  LeaseGate.local(@workspace)
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', agent_model_provider: 'fixtureprov',
                                     nmk: nmk}]}.to_json)
