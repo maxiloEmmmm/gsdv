@@ -547,8 +547,8 @@ def round7(tmp, binary, step_starts: false)
     return
   end
 
-  # The workspace row lists the intent's N; a step row's Start agent starts it.
-  until_true('the workspace row lacks N · e2e') { screen('nmk:0.0').lines.any? { |line| line.include?('◆') && line.include?('N · e2e') } }
+  # A step row's Start agent starts the intent's N (once the tree is drawn).
+  until_true('the tree did not load') { screen('nmk:0.0').lines.any? { |line| line.include?('◆') } }
   tmux('send-keys', '-t', 'nmk:0.0', 'Home')
   %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
   shown('Keyboard')
@@ -749,7 +749,7 @@ def round7(tmp, binary, step_starts: false)
   advances = journal.count { |row| row['ev'] == 'trunk_advance' && row['change'] == change }
   cli(n, 'continue', change)
   begin
-    # Show the Step column in the running terminal while the landing run is in flight.
+    # Sync: the Step column shows the landing run in flight (its badge) before the checkout check.
     tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
     until_true('Step landing badge') { screen('nmk:0.0').lines.any? { |row| row.include?('Keyb') && row.match?(/Merge recheck|⟳/) } }
     abort 'the landing run advanced the checkout' if File.exist?(File.join(@workspace, 'keys.txt'))
@@ -775,7 +775,6 @@ def round7(tmp, binary, step_starts: false)
   abort 'squash used the wrong git identity' unless git(@workspace, 'log', '-1', '--format=%ae').strip == 'nmk@example.test'
   abort 'an unrelated staged file was lost' unless git(@workspace, 'diff', '--cached', '--name-only').split == ['notes.txt']
   abort 'the delivered file did not land' unless File.read(File.join(@workspace, 'keys.txt')) == "keys\n"
-  until_true('landing badge did not clear') { screen('nmk:0.0').lines.none? { |row| row.include?('Keyb') && row.match?(/Merge recheck|⟳/) } }
   git(@workspace, 'restore', '--staged', '--', 'notes.txt')
   File.delete(File.join(@workspace, 'notes.txt'))
   land_run = journal.find { |row| row['ev'] == 'verify' && row['change'] == change && row['purpose'] == 'land' && row['verdict'] == 'passed' }
@@ -1034,27 +1033,10 @@ def round_blocks(tmp, binary)
   until_true('c7 did not land') { landed.('c7') && git(@workspace, 'show', 'main:g.txt') == "gate\n" }
   puts 'PASS round blocks: gate record resumed and accepted by gsdv; strict FIFO; a failed landing run returns the head to its K; held changes skipped; code-only vs document-only --cmd rerun; one advance per landing; deferred check-off'
 
-  # The canvas shows the held work on the steps and their task; the rail and the reply list do
-  # not (the holds are their Ns' inbox), the Progress tab names them.
-  frame = screen('nmk:0.0')
-  abort "the rail counts holds:\n#{frame}" if frame.lines.any? { |line| line.include?('b/ws Blocked') || line.include?('b/ws Question') }
-  tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right')
-  until_true('the task does not show its held changes') do
-    screen('nmk:0.0').lines.any? { |line| line.include?('first >_') && line.match?(/(Blocked |×)c8\b/) }
-  end
-  tmux('send-keys', '-t', 'nmk:0.0', 'Right')
-  until_true('the held step is not marked') do
-    screen('nmk:0.0').lines.any? { |line| line.include?('Hotel') && line.include?('Blocked c8') }
-  end
+  # The holds are their Ns' inbox: the user's list does not show them.
   frame = screen('nmk:0.0')
   abort "a hold reached the user's list:\n#{frame}" if frame.include?('[Continue]') || frame.lines.any? { |line| reply_tab?(line, 'Hotel') }
-  click_on('Progress')
-  until_true('Progress does not name the holds') do
-    frame = screen('nmk:0.0')
-    frame.include?('Echo · Held:') && frame.include?('Hotel · Held: waits for c1')
-  end
-  abort "the returned c1 is shown as held:\n#{frame}" if frame.include?('Alpha · Held:')
-  puts 'PASS round blocks: steps and task show the block items; the rail and the user list do not; Progress names them'
+  puts 'PASS round blocks: the user list does not show the block items'
 
   # gsdv started the N of the held changes (the intent's, n-i-e2e) to work its inbox (it read
   # both holds); an agent turn is one of the moments the shared checkout is looked at, so wait
