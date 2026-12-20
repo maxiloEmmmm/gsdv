@@ -153,8 +153,9 @@ Alias: `NMK_WY_ONLY=r1` (= idle-yield).
 
 ### workspace_lease.sh — workspace test-machine lease gate (AGENTS.md `## gsdv`, own Makefile, gsdv's question in 待确认) and `gsdv lease` / `make lease-*`
 - `E2E_ONLY=own-makefile sh tests/e2e/third_party/workspace_lease.sh` — a Makefile with all four lease targets: no question, M starts, Makefile untouched, no lease.mk, AGENTS.md records 「工作区 Makefile（自带）」
-- `E2E_ONLY=ask-once sh tests/e2e/third_party/workspace_lease.sh` — no lease set: one gsdv question with both choices in 待确认, M and K not started, nothing written; after a restart still one question
-- `E2E_ONLY=choose-gsdv sh tests/e2e/third_party/workspace_lease.sh` — clicking 「用 gsdv 的…」 appends only the include to an existing Makefile, writes lease.mk, creates AGENTS.md `## gsdv`; M starts
+- `E2E_ONLY=ask-once sh tests/e2e/third_party/workspace_lease.sh` — no lease set: one gsdv question with its three choices in 待确认, M and K not started, nothing written; after a restart still one question
+- `E2E_ONLY=choose-gsdv sh tests/e2e/third_party/workspace_lease.sh` — clicking 「gsdv 开箱即用…」 appends only the include to an existing Makefile, writes lease.mk, creates AGENTS.md `## gsdv`; M starts
+- `E2E_ONLY=choose-other sh tests/e2e/third_party/workspace_lease.sh` — clicking 「其他…」 records 「自行提供，进行中」, writes nothing else, keeps M and K down, starts n-ws with the [测试机租约] note; a Makefile with the four targets passes the gate on the next load and M starts
 - `E2E_ONLY=leases sh tests/e2e/third_party/workspace_lease.sh` — lease-list usage only where set; unknown machine lists the registered ones; held error names holder and INFO; release only by holder; take needs the current holder and records taken_from; leases survive a restart
 
 ## TUI

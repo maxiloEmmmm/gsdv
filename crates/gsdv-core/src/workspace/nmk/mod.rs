@@ -436,7 +436,9 @@ impl WorkspaceRuntime {
                 }
             }
             RuntimeEvent::TurnEnded(path, agent, generation, end) => {
-                self.nmk_turn_ended(&path, &agent, generation, end)
+                self.nmk_turn_ended(&path, &agent, generation, end);
+                // The user's own lease targets may be in the Makefile now.
+                self.workspace_env_after_n_turn(&path, &agent);
             }
             RuntimeEvent::TurnChecked(request, reply, prompts) => {
                 self.nmk_turn_checked(*request, reply, prompts)

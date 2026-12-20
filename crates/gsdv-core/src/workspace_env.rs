@@ -29,12 +29,16 @@ pub const GSDV_SEPARATE_LINE: &str = "测试机租约：gsdv（机器登记在 .
 pub const LOCAL_LINE: &str = "测试机租约：只在本机测试";
 /// The question gsdv asks the user when nothing provides or records leases.
 pub const QUESTION: &str = "工作区没有测试机租约，要用 gsdv 提供的这一套吗？";
+/// Recorded while the user provides the Makefile targets themself (the gate stays closed).
+pub const PROVIDING_LINE: &str = "测试机租约：工作区 Makefile（自行提供，进行中）";
 /// Choice: gsdv's set.
-pub const USE_GSDV: &str = "用 gsdv 的（机器登记在 .gsdv/machines.json）";
+pub const USE_GSDV: &str = "gsdv 开箱即用（多台机器，登记在 .gsdv/machines.json）";
 /// Choice: no test machines.
 pub const LOCAL_ONLY: &str = "只在本机测试";
+/// Choice: the user's own Makefile targets, worked out with the workspace N.
+pub const OTHER: &str = "其他（我自己在工作区 Makefile 提供 lease-* 目标）";
 /// The choices in the order shown.
-pub const CHOICES: [&str; 2] = [USE_GSDV, LOCAL_ONLY];
+pub const CHOICES: [&str; 3] = [USE_GSDV, LOCAL_ONLY, OTHER];
 /// The make targets a lease set provides.
 const TARGETS: [&str; 4] = ["lease-acquire", "lease-release", "lease-take", "lease-list"];
 
@@ -50,6 +54,21 @@ pub enum Gate {
     Asking,
     /// The user chose; gsdv is writing it.
     Answering,
+    /// The user provides the Makefile targets (with the workspace N); M and K wait until the
+    /// Makefile has all four.
+    Providing,
+}
+
+/// What a check or an answer found.
+/// Example: an own Makefile -> Passed; nothing -> Ask; 「其他」 without all targets -> Providing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    /// The gate passes.
+    Passed,
+    /// Nothing provides or records leases: ask the user.
+    Ask,
+    /// The user's own targets are still missing.
+    Providing,
 }
 
 impl Gate {
@@ -88,44 +107,55 @@ lease-release:
 
 /// Check the gate after a workflow load: a recorded choice passes (gsdv's set is kept
 /// current), a Makefile with its own four targets is recorded as such and passes, a Makefile
-/// already including lease.mk is recorded as gsdv's set and passes; otherwise false (ask).
-/// Example: empty root -> false, nothing written; Makefile with all four targets -> true and
-/// AGENTS.md gets [`OWN_LINE`], the Makefile untouched.
-pub fn sync(workspace: &Path) -> std::io::Result<bool> {
+/// already including lease.mk is recorded as gsdv's set and passes; otherwise Ask. A recorded
+/// 「自行提供，进行中」 passes only once the Makefile has all four targets (then recorded as
+/// [`OWN_LINE`]). Example: empty root -> Ask, nothing written; Makefile with all four targets
+/// -> Passed and AGENTS.md gets [`OWN_LINE`], the Makefile untouched.
+pub fn sync(workspace: &Path) -> std::io::Result<Check> {
     let agents = workspace.join("AGENTS.md");
     let doc = read_or_empty(&agents)?;
     let makefile = read_or_empty(&workspace.join("Makefile"))?;
+    let own = own_targets(&makefile).len() == TARGETS.len();
     if let Some(value) = recorded(&doc) {
         if value.starts_with("gsdv") {
             let line = install(workspace, &makefile)?;
             write_line(&agents, &doc, line)?;
+        } else if value == &PROVIDING_LINE[LINE_PREFIX.len()..] {
+            if !own {
+                return Ok(Check::Providing);
+            }
+            write_line(&agents, &doc, OWN_LINE)?;
         }
-        return Ok(true);
+        return Ok(Check::Passed);
     }
-    let line = if own_targets(&makefile).len() == TARGETS.len() {
+    let line = if own {
         OWN_LINE
     } else if has_include(&makefile) {
         install(workspace, &makefile)?
     } else {
-        return Ok(false);
+        return Ok(Check::Ask);
     };
     write_line(&agents, &doc, line)?;
-    Ok(true)
+    Ok(Check::Passed)
 }
 
 /// The user answered [`QUESTION`] with one of [`CHOICES`]: gsdv's set writes lease.mk and the
-/// include, then records it; local records only. Example: USE_GSDV in an empty root ->
-/// Makefile `include .gsdv/lease.mk`, lease.mk, AGENTS.md `## gsdv` with [`GSDV_LINE`].
-pub fn answer(workspace: &Path, choice: &str) -> std::io::Result<()> {
+/// include, then records it; local records only; 「其他」 records [`PROVIDING_LINE`] and is
+/// Providing. Example: USE_GSDV in an empty root -> Makefile `include .gsdv/lease.mk`,
+/// lease.mk, AGENTS.md `## gsdv` with [`GSDV_LINE`], Passed.
+pub fn answer(workspace: &Path, choice: &str) -> std::io::Result<Check> {
     let agents = workspace.join("AGENTS.md");
     let doc = read_or_empty(&agents)?;
-    let line = if choice == USE_GSDV {
-        let makefile = read_or_empty(&workspace.join("Makefile"))?;
-        install(workspace, &makefile)?
-    } else {
-        LOCAL_LINE
+    let (line, check) = match choice {
+        USE_GSDV => {
+            let makefile = read_or_empty(&workspace.join("Makefile"))?;
+            (install(workspace, &makefile)?, Check::Passed)
+        }
+        OTHER => (PROVIDING_LINE, Check::Providing),
+        _ => (LOCAL_LINE, Check::Passed),
     };
-    write_line(&agents, &doc, line)
+    write_line(&agents, &doc, line)?;
+    Ok(check)
 }
 
 /// Write gsdv's lease.mk and, when the Makefile has no lease target of its own, its include;

@@ -4,7 +4,7 @@
 //! (`NmkState::lease_gate`), shows the question in 待确认 when it does not pass, and starts M
 //! once it does. The user's click on a choice is written by the same task, in order.
 use super::*;
-use crate::workspace_env::{CHOICES, Gate};
+use crate::workspace_env::{CHOICES, Check, Gate};
 use tokio::sync::mpsc;
 
 /// One workspace's root-file jobs (runtime state of its NMK view).
@@ -28,10 +28,10 @@ enum Job {
 
 /// A finished job, handed back to the drain.
 pub enum EnvDone {
-    /// A check finished: whether the gate passes; Err why the files could not be read or written.
-    Synced(Result<bool, String>),
-    /// The user's choice was written; Err why not.
-    Answered(Result<(), String>),
+    /// A check finished: what it found; Err why the files could not be read or written.
+    Synced(Result<Check, String>),
+    /// The user's choice was written: what it leaves; Err why not.
+    Answered(Result<Check, String>),
 }
 
 impl WorkspaceRuntime {
@@ -67,7 +67,8 @@ impl WorkspaceRuntime {
         self.workspace_env_job(index, Job::Answer(choice.to_owned()));
     }
 
-    /// A job finished. Example: Synced(Ok(false)) -> the question shows; Answered(Ok) -> M starts.
+    /// A job finished. Example: Synced(Ok(Ask)) -> the question shows; Answered(Ok(Passed)) -> M
+    /// starts; Answered(Ok(Providing)) -> the workspace N is started with a note.
     pub(super) fn workspace_env_done(&mut self, path: &Path, done: EnvDone) {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
@@ -83,10 +84,11 @@ impl WorkspaceRuntime {
                     self.workspace_env_sync(path);
                 }
                 match result {
-                    Ok(true) => Gate::Passed,
+                    Ok(Check::Passed) => Gate::Passed,
                     // A check that read the files before the user's choice was written.
-                    Ok(false) if gate == Gate::Answering => gate,
-                    Ok(false) => Gate::Asking,
+                    Ok(_) if gate == Gate::Answering => gate,
+                    Ok(Check::Ask) => Gate::Asking,
+                    Ok(Check::Providing) => Gate::Providing,
                     Err(error) => {
                         log::warn!("lease gate of {}: {error}", path.display());
                         self.push_toast(
@@ -97,7 +99,11 @@ impl WorkspaceRuntime {
                     }
                 }
             }
-            EnvDone::Answered(Ok(())) => Gate::Passed,
+            EnvDone::Answered(Ok(Check::Providing)) => {
+                self.workspace_env_hand_to_n(index);
+                Gate::Providing
+            }
+            EnvDone::Answered(Ok(_)) => Gate::Passed,
             EnvDone::Answered(Err(error)) => {
                 self.push_toast(format!("AGENTS.md / Makefile: {error}"), ToastLevel::Error);
                 Gate::Asking
@@ -107,6 +113,34 @@ impl WorkspaceRuntime {
         if next.passed() && !gate.passed() {
             // M waited for the gate: it starts now if it has work.
             self.resume_nmk_workspace(index);
+        }
+    }
+
+    /// The user chose to provide the lease targets: the workspace N gets a note and is started
+    /// to work it out with the user. Example: n-ws not running -> started, its digest has the note.
+    fn workspace_env_hand_to_n(&mut self, index: usize) {
+        let note = "[测试机租约] 用户选择自己提供测试机租约。和用户商量他要怎样占用测试机，让工作区根目录的 Makefile 提供 lease-acquire、lease-release、lease-take、lease-list 四个目标（用户同意后可以由你来写）。四个目标都有后 gsdv 自动放行 M 和 K；在那之前它们不启动。";
+        let entry = crate::nmk_mailbox::MailEntry {
+            dedupe: false,
+            ..crate::nmk_mailbox::MailEntry::new(None, note.to_owned())
+        };
+        let n = crate::nmk_model::WORKSPACE_N;
+        self.nmk_notify(index, n, None, entry);
+        if !self.nmk_host_running(index, n)
+            && let Err(error) = self.launch_nmk_node(index, n, true)
+        {
+            self.push_toast(format!("{n}: {error}"), ToastLevel::Error);
+        }
+    }
+
+    /// An N's turn ended while the user provides the lease targets: check the Makefile again.
+    /// Example: n-ws wrote the four targets and ended its turn -> the gate passes, M starts.
+    pub(super) fn workspace_env_after_n_turn(&mut self, path: &Path, agent: &str) {
+        let providing = self
+            .slot_index_by_path(path)
+            .is_some_and(|index| self.slots[index].data.nmk.lease_gate == Gate::Providing);
+        if providing && crate::nmk_model::NmkRole::of(agent) == Some(crate::nmk_model::NmkRole::N) {
+            self.workspace_env_sync(path);
         }
     }
 
