@@ -342,7 +342,7 @@ begin
   until_true('three Ns prepared') { (first - started(0)).empty? }
   bravo_report = cli(m1, 'report', 'c1', 'bbbbbb', 'Bravo 的输入在空列表时报错').fetch('decision_id')
   request = cli(m1, 'report', 'c1', task_node, 'Flow 的契约加一行超时说明').fetch('decision_id')
-  { charlie => question, delta => 'for the user from m1 about c2: 等部署环境就绪', echo => 'delivery c3 round 1' }.each do |id, item|
+  { charlie => question, delta => '来自 m1（c2）：等部署环境就绪', echo => 'delivery c3 round 1' }.each do |id, item|
     digest = received(id, item)
     abort "FAIL #{id} digest lacks the prepare note: #{digest}" unless digest.start_with?('[NMK prepare]')
     abort "FAIL #{id} digest names drafts or done: #{digest}" if digest.match?(/待发出|输入 done|type done|`done`/)

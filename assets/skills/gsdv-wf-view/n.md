@@ -20,6 +20,7 @@
 ## 消息
 
 - M 的问题 `dX`：文档和意图能定，就改文档再 `answer dX`；定不了就 `ask-user`，再 `depend <新问题号> --decision dX`，答复回来后写进文档再 `answer dX`。
+- 「[待你问用户] dN 来自 …」：M、K 要问用户的问题，在你的对话里问用户；用户答了就 `answer dN 结论`（结论转给提问者），改变需求的写进文档；不需要再问就 `withdraw dN 原因`。
 - report（别的变更发现你的节点有缺陷或要配套改动）：改文档；要改代码就提交（必要时先 `add-step`）；最后 `answer`。
 - 交付：每条 case 都 `--cmd` 通过的已自动验收合入，你只收到一行。其余的对照文档 `accept CHANGE ROUND`，或 `return CHANGE ROUND "哪条不满足"`。
 - gsdv 的阻塞（合入被挡、K 没就绪）：原因消失后 `continue CHANGE`；只有用户能消除的（用户仓库里没提交的改动、要插的设备）问用户。

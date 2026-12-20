@@ -128,7 +128,7 @@ impl WorkspaceRuntime {
         for id in &dropped.withdrawn {
             let decision = &self.slots[index].data.nmk.decisions[id];
             // The N's own question to the user needs no note to that N.
-            if !decision.manager.is_empty() {
+            if decision.relayed() {
                 let to = decision.answerer.clone();
                 self.nmk_notify(
                     index,

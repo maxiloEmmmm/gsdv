@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Kind of a journal row, written as its `ev` string, e.g. Start -> "start".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NmkEvent {
-    /// An N, M or K asked the user a question (`ask-user`), e.g. {"agent","decision":"d7","question","detail":true}.
+    /// An N, M or K asked the user a question (`ask-user`) and the N that asks it, e.g.
+    /// {"agent":"k1","decision":"d7","question","detail":true,"answerer":"n-i-e2e"}.
     AskUser,
     /// gsdv accepted a delivery whose cases all have passing evidence, e.g. {"change":"c4","round":1}.
     AutoAccept,

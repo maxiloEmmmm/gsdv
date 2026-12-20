@@ -4,6 +4,7 @@
 //! native agents happens later, one digest per idle agent (see mailbox).
 
 mod agent_settings;
+mod ask_user;
 mod depend;
 mod report;
 mod show;
@@ -465,39 +466,30 @@ impl WorkspaceRuntime {
                 self.nmk_ask_manager(index, actor, &change_id, &question, plan)
             }
             Command::AskUser {
+                change_id,
                 question,
                 options,
                 recommend,
                 detail,
-            } => {
-                // Any N, M or K may ask the user; the asker answers it.
-                let (id, created) = self.slots[index]
-                    .data
-                    .nmk
-                    .ask_user(actor, &question, options, recommend, detail)?;
-                if created {
-                    let detail = self.slots[index].data.nmk.decisions[&id].detail.is_some();
-                    crate::nmk_journal::record(
-                        &self.slots[index].data.path,
-                        NmkEvent::AskUser,
-                        json!({"agent": actor, "decision": id, "question": question, "detail": detail}),
-                    );
-                    self.mark_nmk_topology_dirty(index);
-                    Ok(json!({"decision_id": id,
-                        "next": format!("已进入用户的待确认。用户在你的对话里回答后照做，再 `answer {id} 结论`；答复改变了需求时，K 告诉 M，M 交给 N 写进文档。")}))
-                } else {
-                    Ok(json!({"decision_id": id, "duplicate": true}))
-                }
-            }
+            } => self.nmk_ask_user(
+                index,
+                actor,
+                change_id.as_deref(),
+                &question,
+                options,
+                recommend,
+                detail,
+            ),
             Command::Continue { change_id } => self.nmk_continue_by_n(index, actor, &change_id),
         };
         Ok(Handled::Now(reply))
     }
 
     /// Close a decision `actor` may withdraw, tell the agent that answers it (not when the asker
-    /// withdraws its own question to the user) and release the holds waiting for it (O-53).
+    /// withdraws its own question to the user) and, for a question to the user the N withdraws,
+    /// the M or K that asked it; then release the holds waiting for it (O-53).
     /// Example: m1 withdraws d1 -> {"decision_id":"d1","withdrawn":true}; n-a's N reads
-    /// "decision d1 withdrawn by m1: …".
+    /// "decision d1 withdrawn by m1: …"; n-a withdraws k1's d4 -> k1 reads the same note.
     pub(super) fn nmk_withdraw(
         &mut self,
         index: usize,
@@ -511,16 +503,20 @@ impl WorkspaceRuntime {
             .withdraw_decision(actor, decision_id, reason)?;
         if let Some(source) = source {
             self.mark_nmk_topology_dirty(index);
+            let note = format!(
+                "decision {decision_id} withdrawn by {actor}: {reason}. It no longer needs an answer."
+            );
+            // The N gave up a relayed question: its asker hears it (unless its hold says so).
+            let kind = self.slots[index].data.nmk.decisions[decision_id].kind;
+            if kind == NmkDecisionKind::User && source == actor {
+                self.nmk_tell_asker(index, decision_id, note.clone());
+            }
             if source != actor {
                 self.nmk_notify(
                     index,
                     &source,
                     None,
-                    MailEntry::new(
-                        None,
-                        format!("decision {decision_id} withdrawn by {actor}: {reason}. It no longer needs an answer."),
-                    )
-                    .about(crate::nmk_mailbox::Question::Withdrawn(
+                    MailEntry::new(None, note).about(crate::nmk_mailbox::Question::Withdrawn(
                         decision_id.to_owned(),
                     )),
                 );
@@ -1245,7 +1241,8 @@ impl WorkspaceRuntime {
     }
 
     /// Record the answer and send it to whoever asked: true when it was recorded now (false
-    /// for a repeat of the same answer). Example: K1's direct question sends the answer to K1.
+    /// for a repeat of the same answer). Example: K1's direct question sends the answer to K1;
+    /// d4 that k1 asked the user -> k1 reads "d4 用户答复：8080" (unless its hold carries it).
     fn answer_nmk_decision_to_asker(
         &mut self,
         index: usize,
@@ -1258,10 +1255,12 @@ impl WorkspaceRuntime {
         if decision.answerer == origin && decision.answer.as_deref() == Some(text) {
             return Ok(false);
         }
-        // The N's own question to the user: nobody else asked it; what waits on it goes on.
-        if decision.kind == NmkDecisionKind::User && decision.manager.is_empty() {
+        // A question to the user: an N's own goes nowhere; an M's or K's goes back to its
+        // asker (before the holds waiting for it are released); what waits on it goes on.
+        if decision.kind == NmkDecisionKind::User {
             state.answer(origin, id, text)?;
             self.mark_nmk_topology_dirty(index);
+            self.nmk_tell_asker(index, id, format!("{id} 用户答复：{text}"));
             return Ok(true);
         }
         let recipient = decision.recipient().to_owned();

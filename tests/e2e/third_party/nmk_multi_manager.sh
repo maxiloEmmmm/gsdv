@@ -33,9 +33,11 @@
 # rl  （另一套现场，NMK_MR_ONLY=last 只跑它）意图 N 的最后一条命令失败后 gsdv 重启：它没被启动，M 的恢复摘要
 #     列出它和 K 的最后一条命令与结果（「N n-i-dark-mode 最后：HH:MM branch … → 失败：…」「k1 最后：… ask … → ok」），
 #     不列别的意图线的 N；M `tell` 自己意图线的 N：gsdv 为它准备启动，它收到这条 note；`tell` 别的意图线的 N 被拒。
-# rq  （另一套现场）意图 N n-i-dark-mode 与它的变更的 K 各 `ask-user` 一个问题，gsdv 重启：N 再启动时收到
-#     「[NMK recovery for n-i-dark-mode]」，列出「- dN: 问题 (options: A / B)」和「`withdraw dN <why>`」；K 的
-#     worker 恢复摘要里也列出它自己的问题；没有未答问题的 n-i-export-csv 再启动时没有恢复摘要。
+# rq  （另一套现场）意图 N n-i-dark-mode 与它的变更的 K 各 `ask-user` 一个问题（K 的转给 n-i-dark-mode），gsdv
+#     重启：N 再启动时收到「[NMK recovery for n-i-dark-mode]」，列出两个「- dN: 问题 (options: A / B)」和
+#     「`withdraw dN <why>`」；K 的 worker 恢复摘要只有它的派工、不列转走的问题；没有未答问题的 n-i-export-csv
+#     再启动时没有恢复摘要。重启前 store 给 m1 加一条意图线：m1 不带 --change 的 `ask-user` 被拒（列出两条意图线、
+#     要 --change），带 --change c1 的交给 n-i-dark-mode。
 # 用例（E2E_ONLY=<用例>[,…] 只跑这些，E2E_ONLY=list 列出；旧的 NMK_MR_ONLY=last 仍可用）：
 # last-command-recovery（rl，自己的现场）、question-recovery（rq，自己的现场）、fresh-intents（r0，自己的现场）、
 # intent-routing（r1–r11，后面的行依赖前面建好的台账，是一条序列）。
@@ -61,7 +63,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
 E2eCases.declare({
   'last-command-recovery' => "rl: after an intent N's failed command and a restart, M's recovery lists each agent's last command and result; M tells its own line's N (prepared), another line's N refused",
-  'question-recovery' => "rq: after a restart an N's recovery lists its open ask-user question (options, withdraw hint), a K's worker recovery lists its own; an N without one gets no recovery",
+  'question-recovery' => "rq: after a restart an N's recovery lists its open ask-user question and the K's relayed one (options, withdraw hint), the K's worker recovery does not; an N without one gets no recovery; an M with two intent lines needs --change",
   'fresh-intents' => 'r0: fresh workspace, the first intent takes the idle m1, the second creates m2',
   'intent-routing' => 'r1-r11: old ledger seeded per intent, new M per intent, cross-M refusals, own K, no-intent changes held for the workspace N, restart, intent written in the doc routes to m3, idle M parks and resumes, recovery on the M2 tab',
 }, legacy: 'NMK_MR_ONLY', legacy_map: {'last' => 'last-command-recovery'})
@@ -88,7 +90,8 @@ EXPECT = {
   r11: {paused_by: 'm1', recover_on_m2: true, resumed: true},
   rl: {n_line: true, k_line: true, other_n_line: false, n_down: true, told: true, prepared: true, received: true,
        refused: true},
-  rq: {n_recovery: true, n_question: true, n_withdraw: true, k_recovery: true, k_question: true, other_none: true},
+  rq: {n_recovery: true, n_question: true, n_relayed: true, n_withdraw: true, k_recovery: true, k_assignment: true,
+       k_question: false, other_none: true, several_refused: true, named_to_n: true},
 }.freeze
 
 # 打印屏幕并结束（NMK_MULTI_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
@@ -443,7 +446,8 @@ def ensure_n(title, step)
   identity(n_of(step)).fetch('GSDV_AGENT_ID')
 end
 
-# rq. N 与 K 各问用户一个问题、gsdv 重启：各自的恢复摘要列出自己的问题；没有问题的 N 没有恢复摘要。
+# rq. N 与 K 各问用户一个问题（K 的转给意图的 N）、gsdv 重启：N 的恢复摘要列出这两个问题，K 的恢复摘要不列；
+# 没有问题的 N 没有恢复摘要。重启前给 m1 记上第二条意图线：m1 不带 --change 问用户被拒，带 --change 交给变更的 N。
 # 示例：round_questions(binary, fixture)。
 def round_questions(binary, fixture)
   site(File.join(@tmp, 'q'), binary, fixture)
@@ -460,7 +464,12 @@ def round_questions(binary, fixture)
   dk = cli(identity(k), 'ask-user', '开关放在哪一栏？', '--option', '外观', '--option', '通用').fetch('decision_id')
   until_true('questions not saved') { [dn, dk].all? { |d| registry.dig('decisions', d) } }
   seen = {n => digests(n).size, k => digests(k).size, other => digests(other).size}
-  restart
+  quit
+  # m1 also owns an intent line of an older ledger (no document names it).
+  store = JSON.parse(File.read(@store))
+  store['workspaces'][0]['nmk']['intents']['legacy-line'] = 'm1'
+  File.write(@store, store.to_json)
+  launch
   k_recovery = received(k, "[NMK recovery for #{k}]", 60, from: seen[k])
   ensure_n('丙', 'dark01')
   n_recovery = received(n, "[NMK recovery for #{n}]", 60, from: seen[n])
@@ -468,14 +477,22 @@ def round_questions(binary, fixture)
   # The other N's start-up mail (if any) is out once it has run a turn; give it time to arrive.
   sleep 5
   other_got = digests(other).drop(seen[other])
+  several = refused(identity('m1'), 'ask-user', '示例数据要不要带上？')
+  named = cli(identity('m1'), 'ask-user', '示例数据要不要带上？', '--change', change)
+  # The store writer saves the question a moment after the reply.
+  until_true('the named question is not saved') { registry.dig('decisions', named['decision_id']) }
   judge(:rq, {n_recovery: true, n_question: n_recovery.include?("- #{dn}: 暗色要不要跟随系统？ (options: 跟随系统 / 只手动)"),
+              n_relayed: n_recovery.include?("- #{dk}: 开关放在哪一栏？ (options: 外观 / 通用)"),
               n_withdraw: n_recovery.include?("`withdraw dN <why>`"), k_recovery: true,
-              k_question: k_recovery.include?("- #{dk}: 开关放在哪一栏？ (options: 外观 / 通用)") &&
-                k_recovery.include?("- #{change} plan 0"),
-              other_none: other_got.none? { |digest| digest.include?('[NMK recovery for') }},
-        ["#{n}: #{n_recovery.lines.map(&:strip).join(' ⏎ ')[0, 500]}",
+              k_assignment: k_recovery.include?("- #{change} plan 0"), k_question: k_recovery.include?("- #{dk}: "),
+              other_none: other_got.none? { |digest| digest.include?('[NMK recovery for') },
+              several_refused: several.include?('m1 owns several intent lines (dark-mode, legacy-line): add --change cN'),
+              named_to_n: registry.dig('decisions', named['decision_id'], 'answerer') == n &&
+                registry.dig('decisions', named['decision_id'], 'change_id') == change},
+        ["#{n}: #{n_recovery.lines.map(&:strip).join(' ⏎ ')[0, 600]}",
          "#{k}: #{k_recovery.lines.last(3).map(&:strip).join(' ⏎ ')[0, 400]}",
-         "#{other} after the restart: #{other_got.map { |d| d[0, 80] }.inspect}"])
+         "#{other} after the restart: #{other_got.map { |d| d[0, 80] }.inspect}",
+         "m1 without --change: #{several.strip.lines.first}", "m1 --change #{change}: #{named.to_json}"])
   quit
 end
 
