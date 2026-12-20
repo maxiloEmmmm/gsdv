@@ -2,7 +2,7 @@
 //! questions Ns ask the user (`ask-user`), never M's questions, deliveries or gsdv's holds; the
 //! document change feed is its own tab, newest first, unread rows strong, its title counting the
 //! unread ones; clicking a row opens the change in the right Live Panel and marks it read. The
-//! 「Progress」 tab lists each intent line's changes. A ledger from before the redesign keeps no
+//! 「Progress」 tab shows the board (the 卡住 wait forest, then 等你). A ledger from before the redesign keeps no
 //! drafts: each N that had some gets one upgrade note, which goes to the N that owns its node now
 //! (one N per intent; here the workspace N). Agents are offline stubs.
 
@@ -22,9 +22,9 @@ use std::path::Path;
 ///
 /// Example: rows "Question 导入要跳过表头吗？(recommended: 跳过)"; tab "Document changes 1" (or
 /// "Docs 1" when narrow) with "Export：导出加表头 · 5 min ago"; a click on it shows "导出 CSV，带
-/// 表头。" in the panel and the tab then reads "Document changes"; Progress shows "export",
-/// "c2 Import · Held: … · for 20 h · blocks 2" first, then c3 and c4 waiting for c2, then
-/// "c1 Export · Landed".
+/// 表头。" in the panel and the tab then reads "Document changes"; Progress shows "Stuck",
+/// "Import c2 · Held: …" with "├ Export c3 · Waiting for c2" and "└ Export c4 · Waiting for c2"
+/// under it, then "Waiting for you"; the landed c1 is not on the board.
 #[test]
 fn user_sees_questions_document_changes_and_progress() {
     let sandbox = Sandbox::new("nmkauto");
@@ -167,15 +167,15 @@ fn user_sees_questions_document_changes_and_progress() {
         labels.iter().map(|(text, ..)| text).collect::<Vec<_>>()
     );
     click(&mut gui, tab.center());
+    // The board: Import's hold is a 卡住 root (no K, held) with the two changes waiting on it
+    // indented under it, then the question as 等你; the landed c1 is not on the board.
     let mut tops = Vec::new();
     for line in [
-        "export",
-        "c2 Import · Held: uncommitted edits touch a.rs",
-        "for 20 h",
-        "blocks 2",
-        "c3 Export · Waiting for c2",
-        "c4 Export · Waiting for c2",
-        "c1 Export · Landed",
+        "Stuck",
+        "Import c2 · Held: uncommitted",
+        "├ Export c3 · Waiting for c2",
+        "└ Export c4 · Waiting for c2",
+        "Waiting for you",
     ] {
         tops.push(wait_for(&mut gui, line, 30, |h| find(h, line)).top());
     }
@@ -189,11 +189,20 @@ fn user_sees_questions_document_changes_and_progress() {
             .join("\n")
     );
     assert!(
-        tops[1] < tops[4] && tops[4] < tops[5] && tops[5] < tops[6],
-        "Import is not first or Export · Landed not last: {tops:?}\n{}",
+        tops.windows(2).all(|pair| pair[0] < pair[1]),
+        "the board is out of order: {tops:?}\n{}",
         screen(&gui)
     );
-    println!("PASS progress lists the blocker first with 「for 20 h · blocks 2」");
+    assert!(
+        find(&gui, "c1").is_none_or(|rect| rect.left() > 400.0),
+        "the landed c1 is on the board:\n{}",
+        screen(&gui)
+    );
+    // The root's hover lists what waits on it.
+    let root = find(&gui, "Import c2 · Held: uncommitted").expect("the root row");
+    gui.hover_at(root.center());
+    wait_for(&mut gui, "the root's hover", 30, |h| find(h, "Blocks: c3、c4"));
+    println!("PASS progress: 卡住 root Import c2 (held) with c3, c4 under it, then 等你; hover 「Blocks: c3、c4」");
     // 5. The old drafts were dropped into one upgrade note for their N: journaled, gone from
     // the saved ledger, and the note is in Export's news or already mailed to it.
     wait_for(&mut gui, "the upgrade note", 60, |_| {

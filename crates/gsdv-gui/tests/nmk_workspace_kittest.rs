@@ -20,8 +20,9 @@ use std::path::Path;
 /// Example: store with m1, a held c1 for m1, a takeover note for the fav-delete N -> canvas shows
 /// `Workspace orbitws` above `coord` with the tab `N · fav-delete` on its row, `Coordination` on
 /// fav (no handoff mark), only `M1`; gsdv's hold on c1 is not in the user's list (no
-/// `Continue`), the Progress tab says `Delete button · Held: Wait for svc-b` and `Delete button ·
-/// Waiting for c2`; clicking the workspace row lists `svc-b` / `svc-c` with `0/2` / `1/2` steps,
+/// `Continue`), the Progress board lists under `Stuck` the root `Delete button c2 · k1 …` with
+/// `└ Delete button c3 · Waiting for c2` under it, then `Delete button c1 · Held: Wait for
+/// svc-b`; clicking the workspace row lists `svc-b` / `svc-c` with `0/2` / `1/2` steps,
 /// `No spec`, `Default branch`, `No default branch`, `Coordination nodes`; the `Local part`
 /// step's Agent opens the stopped n-i-fav-delete (the user stopped it), showing `Agent is
 /// stopped.` and `Start agent`, which starts it (O-52); no per-node N is ever started.
@@ -125,12 +126,22 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
         );
     }
     click(&mut gui, progress.center());
+    // The board's 卡住 forest: c2 (k1's) blocks c3, so it is the first root with c3 under it;
+    // M1's held c1 is a root of its own, with its hold's reason.
+    let mut tops = Vec::new();
     for line in [
-        "Delete button · Held: Wait for svc-b",
-        "Delete button · Waiting for c2",
+        "Stuck",
+        "Delete button c2 · k1",
+        "└ Delete button c3 · Waiting for c2",
+        "Delete button c1 · Held: Wait for svc-b",
     ] {
-        wait_for(&mut gui, line, 30, |h| find(h, line));
+        tops.push(wait_for(&mut gui, line, 30, |h| find(h, line)).top());
     }
+    assert!(
+        tops.windows(2).all(|pair| pair[0] < pair[1]),
+        "the board is out of order: {tops:?}\n{}",
+        screen(&gui)
+    );
     // 3. The workspace row opens the aggregate in the work pane.
     let ws_row = find(&gui, "Workspace orbitws").expect("workspace row");
     click(&mut gui, ws_row.center());

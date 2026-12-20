@@ -1,6 +1,6 @@
 //! NMK 全局视图：由台账、需求投影、引用图与 events.jsonl 计算出的一页总览（纯函数）。
 //!
-//! 内容：需求与引用关系图（G6）、车道与 K 活动（G2）、阻塞清单与在途变更表。
+//! 内容：需求与引用关系图（G6）、车道与 K 活动（G2）、阻塞清单（进度板）与在途变更表。
 //! drain 只拷出 [`Snapshot`]（台账摘要 + 投影 + 图的 Arc），journal 读取与计算在后台完成；
 //! CLI / 前端只负责投递 [`Overview`] 生成的面板事件或 Markdown。
 
@@ -81,15 +81,8 @@ pub struct Worker {
     pub id: String,
     /// 显示名，例：`search smoke`。
     pub label: String,
-    /// 一轮结束没有任何协议命令、手上的派工还没交付时的变更（O-29），例：`Some("c7")`。
-    /// 台账里没有这一项（运行时状态）：由拷出快照的一方补上。
-    pub undelivered: Option<String>,
     /// 当前派工（队列里最早的未交付变更），例：`Some("c23")`。
     pub active: Option<String>,
-    /// 在等什么：等空闲 worktree 时的排队位置、被 hold 时让出了 worktree（O-47），或 hold 写明在等的
-    /// 变更 / 决策（O-53），例：`Some("等 worktree：前面 1 个")`、`Some("已让出 worktree · 等 c20")`、
-    /// `Some("等 d24")`。运行时状态：由拷出快照的一方补上。
-    pub waiting: Option<String>,
 }
 
 /// 台账摘要：变更与 K。
@@ -107,6 +100,9 @@ pub struct Ledger {
     pub remotes: Vec<(String, String)>,
     /// gsdv 给单个 step 另设的目标分支（图 ID -> 分支）。
     pub step_branches: BTreeMap<String, String>,
+    /// 进度板（[`crate::nmk_board::board`]，要运行时的忙闲）：阻塞清单照它画。运行时状态：由拷出
+    /// 快照的一方补上。
+    pub board: Vec<crate::nmk_board::BoardRow>,
 }
 
 /// drain 拷出的计算输入：台账摘要、需求投影与引用图（Arc，拷贝便宜）。
@@ -166,7 +162,7 @@ pub struct Overview {
     pub lanes: Chart,
     /// K 忙闲时间线。
     pub activity: Chart,
-    /// 阻塞清单（阻塞项与未就绪的在途变更）。
+    /// 阻塞清单：进度板的在动 / 卡住（倒置的等待树）/ 没人管，再加落后远端的车道。
     pub attention: Table,
     /// 在途变更表。
     pub changes: Table,
@@ -208,9 +204,7 @@ impl Ledger {
             .map(|(id, worker)| Worker {
                 id: id.clone(),
                 label: worker.label.clone(),
-                undelivered: None,
                 active: state.active_assignment(id).map(str::to_owned),
-                waiting: None,
             })
             .collect();
         let mut handoffs: Vec<Handoff> = state
@@ -231,6 +225,7 @@ impl Ledger {
             handoffs,
             remotes: Vec::new(),
             step_branches: state.branches.steps.clone(),
+            board: Vec::new(),
         }
     }
 }
@@ -267,7 +262,7 @@ pub fn build(snapshot: &Snapshot, activity: &[Activity], now_ms: u64) -> Overvie
         graph: graph::spec(snapshot, &facts),
         lanes: charts::lanes(&facts),
         activity: charts::activity(&snapshot.ledger.workers, activity, now_ms),
-        attention: tables::attention(&facts, now_ms),
+        attention: tables::attention(snapshot),
         changes: tables::changes(&facts),
         handoffs: tables::handoffs(snapshot, now_ms),
     }

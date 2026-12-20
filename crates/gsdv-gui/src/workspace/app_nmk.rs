@@ -50,6 +50,7 @@ impl GsdvGuiApp {
                 Some((id.as_str(), status))
             })
             .collect();
+        let live = self.ctl.workspace.nmk_live(&path);
         if let Some(action) = crate::nmk_canvas::show(
             ui,
             crate::nmk_canvas::DesktopView {
@@ -66,6 +67,7 @@ impl GsdvGuiApp {
                     .as_deref()
                     .unwrap_or(crate::workspace::nmk_model::FIRST_MANAGER),
                 language: self.ctl.app_language,
+                live: &live,
             },
             &mut open_reply,
             |id| {

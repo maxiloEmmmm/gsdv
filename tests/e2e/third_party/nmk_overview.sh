@@ -5,18 +5,18 @@
 #
 # 论证（每段打印 PASS）：
 # 1. TUI：右键快捷操作有「NMK overview」，点开后面板实际渲染关系图（G6）、车道与 K 时间线（G2）、
-#    阻塞清单与在途变更表；c2 的合入被「前置未完成」挡住出现在阻塞清单。
+#    阻塞清单（进度板：区 / 变更 / 谁在做 / N / 挡住）与在途变更表；c3 的合入被「前置未完成」挡住。
 # 2. `gsdv nmk overview --markdown` 的图块通过 `chart-check --strict --render`。
-# 3. 状态变化原地更新：M 对 c6 `block` 后，同一面板（仍只有一个标签）的阻塞清单出现原因、统计变化。
+# 3. 状态变化原地更新：M 对 c6 `block` 后，同一面板（仍只有一个标签）里 c6 从「没人管」移到「卡住」。
 # O-47 / O-39（第四轮）：只允许一个 worktree 时 k3 排队，它的 K 卡片显示「等 worktree：前面 0 个」；阻塞清单
-#    一个变更一行（c5 的「未就绪」与 k3 的 worktree 排队合成一行）；关系图不声明宽度（`autoFit`），窄栏的面板
-#    不再横向延伸（没有「↔ a-b/W」）。
+#    是进度板，一个变更一行、名字在前：c5 的行写「k3 等 worktree」，c2 的行写 k1 与它的 N；关系图不声明宽度
+#    （`autoFit`），窄栏的面板不再横向延伸（没有「↔ a-b/W」）。
 # 第五轮（O-48）：约 70 列的面板（终端 196 列）里各块都带 autoFit：面板不横向溢出（没有「↔ a-b/W」，两张表在块内
 #    收窄列），车道图的车道轴标签完整（已合入数移到 tooltip）、数值轴完整；关系图放得下时照常展开（宽面板）。
 #    约 45 列的面板（终端 140 列）里展开的关系图每档都放不下：默认是仓库级概览（仓库 combo 折叠），双击仓库展开它的
 #    project / task / step；面板同样不横向溢出。
 # 第六轮（O-55）：另起一个只有已合入变更的台账：车道图的数值轴从 0 起（不是 -1 0 1）。
-# 第七轮（O-60 / O-56）：等决策 d9（意图 task-tags 的 N 问用户的问题）的阻塞项在阻塞清单读「等 d9 答复：…」、
+# 第七轮（O-60 / O-56）：等决策 d9（意图 task-tags 的 N 问用户的问题）的 c7 在阻塞清单是「卡住」、谁在做读「等 d9」，
 #    在途变更「等 d9，阻塞 1」，70 列面板截断后 c7 行仍有「等 d9」。
 # 一个意图一个 N：工作区 N 写下的节点交给意图的 N 的接手说明是信箱项、送达即结束：gsdv 为信箱里有接手说明的
 #    n-i-task-tags 做准备启动，送达后离开台账，全局视图的「待打开的交接」表里不再有它。
@@ -332,7 +332,7 @@ begin
     x = column(opened.lines[row], 'K 忙 / 总数') + 2
     tables = until_true('panel lacks the block list and the open changes', 30) do
       t = screen
-      next t if t.include?('阻塞清单') && t.include?('在途') && t.match?(/c3\s+orbit-web\b/) && t.include?('c5')
+      next t if t.include?('阻塞清单') && t.include?('在途') && t.include?('网页标签 c3') && t.match?(/│ c3\s+development/)
       tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 1}M" * 5)
       sleep 0.3
       nil
@@ -352,26 +352,35 @@ begin
     titles = blocks(markdown, 'chart').map { |spec| spec['title'].to_s }
     fail("markdown lacks the lane chart or the K timeline: #{titles}") unless titles.any? { |t| t.start_with?('车道') } &&
                                                                          titles.any? { |t| t.start_with?('K 忙闲') }
-    # O-39：一个变更一行：c5 的「未就绪」与 k3 的 worktree 排队（O-47）在同一行。
+    # 阻塞清单是进度板：每行「区 | 变更（名字在前、编号在后） | 谁在做 | N | 挡住」，一个变更一行。
     attention = markdown[/#### 阻塞清单\n(.*?)#### 在途变更/m, 1].to_s
-    c5_rows = attention.lines.select { |line| line.start_with?('| c5 |') }
-    fail("c5 should have one block-list row: #{c5_rows}") unless c5_rows.size == 1 &&
-      c5_rows.first.include?('前置未完成') && c5_rows.first.include?('等 worktree：前面 0 个')
-    changes = attention.lines.select { |line| line.match?(/\A\| c\d+ \|/) }.map { |line| line.split('|')[1].strip }
+    board = attention.lines.select { |line| line.match?(/\A\| (在动|卡住|没人管) \|/) }.map { |line| cells(line) }
+    puts "OBSERVED block list:\n#{attention}"
+    row_of = ->(id) { board.find { |row| row[1].to_s.match?(/ #{id}( ↺)?\z/) } }
+    changes = board.map { |row| row[1][/c\d+/] }
     fail("a change has more than one block-list row: #{changes}") unless changes.uniq.size == changes.size
+    c5 = row_of.('c5').to_a
+    # O-47：k3 在排队等 worktree，c5 的行说出来；名字在前。
+    fail("c5 block-list row: #{c5}") unless c5[1].to_s.start_with?('命令行标签 c5') && c5[2].to_s.include?('k3 等 worktree')
+    c2 = row_of.('c2').to_a
+    # c2 的 K 与它的 N（common 的 step 路径加忙闲）。
+    fail("c2 block-list row: #{c2}") unless c2[1].to_s.start_with?('任务标签字段 c2') && c2[2].to_s.start_with?('k1 ') &&
+                                             c2[3].to_s.include?('任务标签字段')
+    c6 = row_of.('c6').to_a
+    fail("c6 should be unattended before the block: #{c6}") unless c6[0] == '没人管' && c6[2].to_s.include?('没人在做')
     # O-39：关系图按 G6 语义适应画布（autoFit），图块不声明宽度。
     graph = blocks(markdown, 'g6').first.to_h
     fail("the overview graph does not fit the view: #{graph.slice('autoFit', 'width')}") unless graph['autoFit'] == 'view' && !graph.key?('width')
-    puts 'PASS O-39/O-47: one block-list row per change (c5 未就绪 + k3 等 worktree：前面 0 个 in one row); the graph declares autoFit'
+    puts 'PASS O-39/O-47: the block list is the board, one row per change, name first (c5 「k3 等 worktree」, c2 with k1 and its N, c6 没人管 没人在做); the graph declares autoFit'
     # O-60（第七轮 00:26：窄面板里「k2 waits for decisio…」）：在等决策的阻塞项原因以「等 d9」开头，
     # 在途变更的「关注」列也以它开头。
-    c7_row = attention.lines.find { |line| line.start_with?('| c7 |') }.to_s
-    fail("c7 block-list row: #{c7_row}") unless cells(c7_row).any? { |cell| cell.start_with?('等 d9') }
+    c7 = row_of.('c7').to_a
+    fail("c7 block-list row: #{c7}") unless c7[0] == '卡住' && c7[2].to_s.start_with?('等 d9')
     open_rows = markdown[/#### 在途变更\n(.*?)(####|\z)/m, 1].to_s
     fail("c7 open-change flag: #{open_rows}") unless open_rows.lines.any? do |line|
       line.start_with?('| c7 |') && cells(line).any? { |cell| cell.start_with?('等 d9') && cell.include?('阻塞 1') }
     end
-    puts 'PASS O-60: a hold waiting for d9 reads 「等 d9 答复：…」 in the block list and 「等 d9，阻塞 1」 in the open changes'
+    puts 'PASS O-60: c7 waiting for d9 is 卡住 with 「等 d9」 in the block list and 「等 d9，阻塞 1」 in the open changes'
     # 接手说明送达即结束。意图的 N 被 gsdv 为信箱里的接手说明启动，送达后离开台账与全局视图。
     intent_dir = File.join(@log, Digest::SHA256.hexdigest(intent_n))
     until_true('the takeover note did not reach the intent N', 60) do
@@ -391,19 +400,24 @@ begin
     puts 'PASS markdown: the overview blocks pass chart-check --strict --render'
 
     # 3. 状态变化：M block c6 -> 同一面板原地更新（面板停在表格处）。
-    # 阻塞清单里 c6 的行（左侧待确认列表也会出现 c6，只认面板表格里的「c6  infra/orbit-deploy」）。
-    row_c6 = /c6\s+orbit-deploy\b/
-    fail('c6 already blocked') if screen.match?(row_c6)
+    # 阻塞清单里 c6 的行：block 后它在「卡住」（只看面板里的列，左侧待确认列表也会出现 c6）。
+    stuck_c6 = lambda do |t|
+      lines = t.lines
+      head = lines.find { |l| l.include?('● NMK 全局视图') } or next false
+      left = column(head, '● NMK 全局视图')
+      lines.any? { |l| (p = from_column(l, left)).include?('卡住') && p.include?('status 显示版本 c6') }
+    end
+    fail('c6 already stuck') if stuck_c6.(screen)
     reply = JSON.parse(run_as(m1, 'nmk', 'block', 'c6', '等部署环境', '--user'))
     fail("block failed: #{reply}") unless reply['held'] == 'm1'
     updated = until_true('the overview did not update in place') do
       t = screen
-      t if t.match?(row_c6)
+      t if stuck_c6.(t)
     end
     save_screen('02-tui-updated')
     tabs = updated.scan('NMK 全局视图').size
     fail("expected one overview panel, saw #{tabs}:\n#{updated}") unless tabs == 1
-    puts "PASS update: after M blocks c6 the same panel gains its block row in place (#{@shots}/02-tui-updated.txt)"
+    puts "PASS update: after M blocks c6 the same panel moves it to 卡住 in place (#{@shots}/02-tui-updated.txt)"
 
     # O-48：约 70 列的面板：不横向溢出，车道轴标签完整，关系图放得下时展开。
     mid = resize(196, 64)
@@ -431,17 +445,17 @@ begin
     tables70 = until_true('70-column panel lacks both tables', 30) do
       t = screen
       # 表格在块内收窄：编号列完整，长的需求路径截成省略号。
-      next t if t.include?('在途变更') && t.match?(/│ c3\s+orbit-w/) && t.match?(/│ c6\s+orbit-de/)
+      next t if t.include?('在途变更') && t.match?(/│ c3\s+\S/) && t.match?(/│ c6\s+\S/)
       tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 4}M" * 5)
       sleep 0.3
       nil
     end
     File.write(File.join(@shots, '04c-tui-70-tables.txt'), tables70)
     [graph70, tables70].each { |t| fail("the 70-column panel scrolls sideways (#{overflow(t)}):\n#{t}") if overflow(t) }
-    # O-60：表格在块内收窄后，c7 的原因列仍以「等 d9」开头（窄栏截断时决策号还在）。
+    # O-60：表格在块内收窄后，阻塞清单里 c7 的「谁在做」仍以「等 d9」开头（窄栏截断时决策号还在）。
     c7_70 = until_true('70-column tables lack a c7 row that still reads 等 d9', 30) do
       t = screen
-      next t if t.lines.any? { |l| l.match?(/│ c7\s.*等 d9/) }
+      next t if t.lines.any? { |l| l.match?(/ c7\s+等 d9/) }
       tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 4}M" * 2)
       sleep 0.3
       nil

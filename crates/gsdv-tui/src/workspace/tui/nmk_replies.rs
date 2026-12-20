@@ -1,7 +1,8 @@
 //! The lower reply area in the NMK terminal workspace, three tabs under one header:
 //! 待确认 (the user's questions, two rows per N: what needs the user; then any stall line),
-//! 进度 (stall lines first, then per intent line one row per change) and 文档变更 (the document
-//! change feed, newest first, unread rows bold; nothing there needs clearing). Rows are built
+//! 进度 (stall lines first, then the board: 在动, the 卡住 forest, 没人管, and 等你 with the
+//! question rows) and 文档变更 (the document change feed, newest first, unread rows bold;
+//! nothing there needs clearing). Rows are built
 //! once per frame from the ledger ([`ReplyTabs::build`]) so the graph can size the area before
 //! painting. A question or document change row is a [`ReplyItem`]; a stall line's [重启]
 //! restarts its agent.
@@ -16,8 +17,10 @@ const SELECTED: (u8, u8, u8) = (29, 55, 83);
 pub(super) const TEXT: (u8, u8, u8) = (216, 225, 237);
 pub(super) const MUTED: (u8, u8, u8) = (151, 166, 184);
 pub(super) const GOLD: (u8, u8, u8) = (232, 179, 57);
-/// Ink of a failed or held change in the progress tab.
+/// Ink of a stall line in the progress tab.
 const ALARM: (u8, u8, u8) = (251, 113, 133);
+/// Ink of a change someone works on now (在动) in the progress tab.
+const MOVING: (u8, u8, u8) = (74, 206, 196);
 
 /// Which tab of the reply area shows.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +28,7 @@ pub(super) enum View {
     /// The user's questions.
     #[default]
     Replies,
-    /// One row per change, per intent line.
+    /// The progress board: 在动, the 卡住 forest, 没人管, then 等你.
     Progress,
     /// The document change feed.
     Docs,
@@ -163,6 +166,74 @@ fn push_stall(
     }
 }
 
+/// The user's questions, two rows per N pushed onto `rows`: its title with the oldest
+/// question's age and the count, then the question line with what waits on it; both open its
+/// questions. Shown in 待确认 and as 进度's 「等你」. Example: "N · export" · "3 分钟前  1", then
+/// "问题 导入要跳过表头吗？".
+fn question_rows(rows: &mut Vec<Row>, tabs: &[ReplyTab<'_>], language: AppLanguage, now: u64) {
+    let shorts = gsdv_core::nmk_replies::short_titles(tabs, language);
+    for (tab, short) in tabs.iter().zip(shorts) {
+        let id = tab.requirement.id.clone();
+        let mut right = tab.waited(language, now).unwrap_or_default();
+        right.push_str(&format!("  {}", tab.count));
+        rows.push(Row {
+            left: Left::Plain(short.text.clone()),
+            ink: TEXT,
+            bold: false,
+            right: Some((right, GOLD)),
+            tip: short.abbreviated.then(|| short.full.clone()),
+            hit: Some(RowHit::Item(ReplyItem::Questions(id.clone()))),
+            owner: Some(id.clone()),
+            full: Some(short.full.clone()),
+        });
+        rows.push(Row {
+            left: Left::Kind(tab.line(language)),
+            ink: MUTED,
+            bold: false,
+            right: tab.blocks(language, 1).map(|blocks| (blocks, GOLD)),
+            tip: Some(tab.tip(language, now).join("\n")),
+            hit: Some(RowHit::Item(ReplyItem::Questions(id.clone()))),
+            owner: Some(id),
+            full: None,
+        });
+    }
+}
+
+/// The board's rows pushed onto `rows` under their section headings (「在动」, 「卡住」,
+/// 「没人管」): a moving row in cyan, a stuck root in the row ink with its waiters muted, an
+/// unattended row in gold; the tip has every K, the N, waits and what waits on it.
+/// Example: 「卡住」, " .69 环境准备 c24 · k14 闲着 · 挡住 2 个", "   ├ 任务中心去掉下载 c14 · k13 等它".
+fn board_rows(
+    rows: &mut Vec<Row>,
+    board: &[gsdv_core::nmk_board::BoardRow],
+    language: AppLanguage,
+) {
+    use gsdv_core::nmk_board::Section;
+    let mut section = None;
+    for line in board {
+        if section != Some(line.section) {
+            section = Some(line.section);
+            rows.push(Row::heading(line.section.title(language).to_owned()));
+        }
+        let ink = match line.section {
+            Section::Moving => MOVING,
+            Section::Stuck if line.depth == 0 => TEXT,
+            Section::Stuck => MUTED,
+            Section::Unattended => GOLD,
+        };
+        rows.push(Row {
+            left: Left::Plain(format!(" {}", line.line(language))),
+            ink,
+            bold: false,
+            right: None,
+            tip: Some(line.tip(language)),
+            hit: None,
+            owner: None,
+            full: None,
+        });
+    }
+}
+
 /// A document change: 「<节点>：<why>」 (bold while unread) with its age, then a muted row with
 /// what it wrote against what the user said (display only; rows from before it was recorded
 /// have none); a tip with the N and commit, and a click on either that opens its N and its
@@ -217,12 +288,14 @@ fn doc_rows(
 }
 
 impl ReplyTabs {
-    /// Build the current tab's rows from the ledger. Example: two Ns with questions and three
-    /// feed rows -> 待确认: 4 question rows; 文档变更: 3 feed rows, the unread ones bold.
+    /// Build the current tab's rows from the ledger and the runtime's busy/idle facts (`live`).
+    /// Example: two Ns with questions and three feed rows -> 待确认: 4 question rows; 文档变更: 3
+    /// feed rows, the unread ones bold; 进度: the board, then 「等你」 with the 4 question rows.
     pub(super) fn build(
         &mut self,
         state: &gsdv_core::nmk_model::NmkState,
         requirements: &[gsdv_core::nmk_model::NmkRequirement],
+        live: &gsdv_core::nmk_board::Live,
         language: AppLanguage,
     ) -> Vec<Row> {
         let now = gsdv_core::file_sink::now_ms();
@@ -232,32 +305,7 @@ impl ReplyTabs {
         let mut rows = Vec::new();
         match self.view {
             View::Replies => {
-                let shorts = gsdv_core::nmk_replies::short_titles(&tabs, language);
-                for (tab, short) in tabs.iter().zip(shorts) {
-                    let id = tab.requirement.id.clone();
-                    let mut right = tab.waited(language, now).unwrap_or_default();
-                    right.push_str(&format!("  {}", tab.count));
-                    rows.push(Row {
-                        left: Left::Plain(short.text.clone()),
-                        ink: TEXT,
-                        bold: false,
-                        right: Some((right, GOLD)),
-                        tip: short.abbreviated.then(|| short.full.clone()),
-                        hit: Some(RowHit::Item(ReplyItem::Questions(id.clone()))),
-                        owner: Some(id.clone()),
-                        full: Some(short.full.clone()),
-                    });
-                    rows.push(Row {
-                        left: Left::Kind(tab.line(language)),
-                        ink: MUTED,
-                        bold: false,
-                        right: tab.blocks(language, 1).map(|blocks| (blocks, GOLD)),
-                        tip: Some(tab.tip(language, now).join("\n")),
-                        hit: Some(RowHit::Item(ReplyItem::Questions(id.clone()))),
-                        owner: Some(id),
-                        full: None,
-                    });
-                }
+                question_rows(&mut rows, &tabs, language, now);
                 // Questions first; a stall takes the place of 「没有要你回答的问题」.
                 for stall in &state.stalls {
                     push_stall(&mut rows, stall, language, now);
@@ -272,64 +320,23 @@ impl ReplyTabs {
                 }
             }
             View::Progress => {
-                let groups = gsdv_core::nmk_progress::lines(state, requirements, now);
-                // What is stuck leads the progress, above every line.
+                // What is stuck leads the progress, above the board.
                 for stall in &state.stalls {
                     push_stall(&mut rows, stall, language, now);
                 }
-                if groups.is_empty() && state.stalls.is_empty() {
+                let board = gsdv_core::nmk_board::board(state, requirements, live);
+                if board.is_empty() && tabs.is_empty() && state.stalls.is_empty() {
                     let none = gsdv_core::i18n::text(language, "Nothing in progress");
                     rows.push(Row {
                         bold: false,
                         ..Row::heading(none.to_owned())
                     });
                 }
-                for group in groups {
-                    rows.push(Row::heading(group.title(language)));
-                    for line in &group.changes {
-                        use gsdv_core::nmk_progress::ChangeState;
-                        let ink = if line.state.alarming() {
-                            ALARM
-                        } else if matches!(line.state, ChangeState::Landed | ChangeState::Cancelled)
-                        {
-                            MUTED
-                        } else {
-                            TEXT
-                        };
-                        // The column is narrow: an open change shows its time in state compact
-                        // on the right; a change others wait on gets a gold second row
-                        // 「已 20 小时 · 挡住 2 个」 instead, so it is never cut.
-                        let right = (!line.finished() && line.blocking == 0).then(|| {
-                            let span =
-                                gsdv_core::nmk_replies::span_text(language, line.in_state_minutes);
-                            (span, MUTED)
-                        });
-                        let tip = line.full_text(language);
-                        rows.push(Row {
-                            left: Left::Plain(format!(" {}", line.text(language))),
-                            ink,
-                            bold: false,
-                            right,
-                            tip: Some(tip.clone()),
-                            hit: None,
-                            owner: None,
-                            full: None,
-                        });
-                        if line.blocking > 0
-                            && let Some(stuck) = line.stuck(language)
-                        {
-                            rows.push(Row {
-                                left: Left::Plain(format!("   {stuck}")),
-                                ink: GOLD,
-                                bold: false,
-                                right: None,
-                                tip: Some(tip),
-                                hit: None,
-                                owner: None,
-                                full: None,
-                            });
-                        }
-                    }
+                board_rows(&mut rows, &board, language);
+                if !tabs.is_empty() {
+                    let heading = gsdv_core::i18n::text(language, "Waiting for you");
+                    rows.push(Row::heading(heading.to_owned()));
+                    question_rows(&mut rows, &tabs, language, now);
                 }
             }
             View::Docs => {

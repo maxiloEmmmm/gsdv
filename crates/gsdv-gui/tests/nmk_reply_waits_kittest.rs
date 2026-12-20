@@ -65,6 +65,7 @@ fn reply_row_shows_age_and_what_waits_on_its_items() {
                 selected: None,
                 active_manager: "m1",
                 language: AppLanguage::Chinese,
+                live: &Default::default(),
             };
             let _ = nmk_canvas::show(ui, view, &mut None, |_| NodeActivity::Idle, |_, _| {});
         });

@@ -32,16 +32,10 @@ pub fn worktree_wait_status(ahead: usize) -> String {
     format!("等 worktree：前面 {ahead} 个")
 }
 
-/// Status of a held K that gave its worktree up while it waits for `waits` (O-47); both
-/// frontends and the overview show it. Example: "c20" -> "已让出 worktree · 等 c20".
-pub fn worktree_yielded_status(waits: &str) -> String {
-    format!("已让出 worktree · 等 {waits}")
-}
-
-/// Status of a held K that keeps its worktree while its hold waits for a change or a decision
-/// (O-53); both frontends and the overview show it. Example: "d24" -> "等 d24".
-pub fn hold_wait_status(waits: &str) -> String {
-    format!("等 {waits}")
+/// Status of a held K that gave its worktree up while it waits (O-47), `wait` being what its
+/// hold waits for in words; both frontends show it. Example: "等 d20" -> "已让出 worktree · 等 d20".
+pub fn worktree_yielded_status(wait: &str) -> String {
+    format!("已让出 worktree · {wait}")
 }
 
 impl WorkspaceRuntime {
@@ -73,10 +67,29 @@ impl WorkspaceRuntime {
             .position(|queued| queued == id)
     }
 
-    /// What a K waits for, for its card and the overview: its place in the queue for a worktree
-    /// slot, that it gave its tree up while held (O-47), or what its hold names while it keeps
-    /// its tree (O-53); None otherwise. Example: k3 second in the queue -> "等 worktree：前面 1 个";
-    /// k1 held by `depend c20` without a tree -> "已让出 worktree · 等 c20"; k2 after `depend d24`
+    /// The runtime facts of the progress board: every running node with whether it is in a
+    /// turn, and the Ks queued for a worktree. Example: k3 in a turn, k14 idle, k7 queued ->
+    /// {running: {k3: true, k14: false}, queued: {k7}}; a closed workspace -> empty.
+    pub fn nmk_live(&self, path: &Path) -> crate::nmk_board::Live {
+        let Some(view) = self.nmk_view(path) else {
+            return crate::nmk_board::Live::default();
+        };
+        crate::nmk_board::Live {
+            running: view
+                .live
+                .iter()
+                .filter(|(_, node)| node.host.as_ref().is_none_or(|host| !host.has_exited()))
+                .map(|(id, node)| (id.clone(), node.busy))
+                .collect(),
+            queued: view.worktree_queue.iter().cloned().collect(),
+        }
+    }
+
+    /// What a K waits for, for its card: its place in the queue for a worktree slot, that it
+    /// gave its tree up while held (O-47), or what its hold names while it keeps its tree
+    /// (O-53), each waited change with its name and who is on it (the board's words); None
+    /// otherwise. Example: k3 second in the queue -> "等 worktree：前面 1 个"; k1 held by `depend
+    /// c20` without a tree -> "已让出 worktree · 等 导出 c20（k4 正在做）"; k2 after `depend d24`
     /// with its tree -> "等 d24".
     pub fn nmk_wait_status(&self, path: &Path, id: &str) -> Option<String> {
         if let Some(ahead) = self.nmk_worktree_wait(path, id) {
@@ -93,17 +106,31 @@ impl WorkspaceRuntime {
             return None;
         }
         let holds = crate::nmk_scheduler::worker_holds(state, id)?;
+        // What the hold still waits for, with names and who is on each waited change.
+        let wait = holds
+            .iter()
+            .find(|block| !block.waits_for.is_empty())
+            .map(|block| {
+                crate::nmk_board::wait_text(
+                    state,
+                    &view.requirements,
+                    &self.nmk_live(path),
+                    &block.left(state),
+                    crate::data::AppLanguage::Chinese,
+                )
+            });
         if !state.worktrees.contains_key(id) {
-            return Some(worktree_yielded_status(
-                &crate::nmk_scheduler::hold_subject(state, &holds),
-            ));
+            let subject = wait.unwrap_or_else(|| {
+                holds
+                    .first()
+                    .map(|block| block.reason_line(state))
+                    .unwrap_or_default()
+            });
+            return Some(worktree_yielded_status(&subject));
         }
         // Still on its tree: a hold that waits for changes or decisions is not in the change's
         // N inbox, so the card says what is left.
-        holds
-            .iter()
-            .find(|block| !block.waits_for.is_empty())
-            .map(|block| hold_wait_status(&crate::nmk_block::wait_ids(&block.left(state))))
+        wait
     }
 
     /// Return the runtime busy flag for a graph node, e.g. unopened K -> false.

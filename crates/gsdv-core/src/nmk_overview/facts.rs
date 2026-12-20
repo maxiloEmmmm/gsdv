@@ -1,6 +1,5 @@
-//! 由台账摘要、需求投影与引用图算出的视图事实：节点状态、车道计数、在途变更与需要关注的条目。
+//! 由台账摘要、需求投影与引用图算出的视图事实：节点状态、车道计数与在途变更。
 use super::{Activity, Change, Snapshot, Stat};
-use crate::nmk_block::BlockedAction;
 use crate::nmk_model::LaneKey;
 use crate::spec_graph::{Graph, NodeKind};
 use crate::workspace::nmk::coord::Phase;
@@ -67,16 +66,6 @@ pub fn phase_label(phase: Phase) -> &'static str {
     }
 }
 
-/// 被挡动作的中文名。例：`Work{agent: "k3"}` -> `k3 的工作`。
-pub fn action_label(action: &BlockedAction) -> String {
-    match action {
-        BlockedAction::Land => "合入".to_owned(),
-        BlockedAction::Work { agent } => format!("{agent} 的工作"),
-        BlockedAction::Ready { agent } => format!("{agent} 未连接"),
-        BlockedAction::Route { anchor, .. } => format!("等意图（{anchor}）"),
-    }
-}
-
 /// 一个图节点的事实。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeFact {
@@ -124,21 +113,6 @@ pub struct LaneRow {
     pub landed: usize,
 }
 
-/// 需要关注的一条：阻塞项，或前置未完成的在途变更。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttentionRow {
-    /// 变更 ID。
-    pub change: String,
-    /// 需求路径。
-    pub path: String,
-    /// 被挡的动作，例：`合入`；未就绪为 `未就绪`。
-    pub action: String,
-    /// 原因。
-    pub reason: String,
-    /// 产生时间（Unix 毫秒）；未就绪为 `None`。
-    pub since: Option<u64>,
-}
-
 /// 视图事实。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Facts {
@@ -148,9 +122,8 @@ pub struct Facts {
     pub changes: Vec<ChangeRow>,
     /// 车道，按名字排序。
     pub lanes: Vec<LaneRow>,
-    /// 需要关注的条目，一个变更一行：有阻塞项的在前，其次未就绪，再次 K 未交付 / 等 worktree；
-    /// 最后是本地目标分支落后远端的车道（O-64）。
-    pub attention: Vec<AttentionRow>,
+    /// 进度板「卡住」里的变更数（去重）。
+    pub stuck: usize,
 }
 
 impl Facts {
@@ -168,8 +141,6 @@ impl Facts {
         let mut own: Vec<Vec<&Change>> = vec![Vec::new(); graph.nodes.len()];
         let mut rows = Vec::new();
         let mut lanes: BTreeMap<String, LaneRow> = BTreeMap::new();
-        let mut attention = Vec::new();
-        let mut unready_rows = Vec::new();
         for change in &snapshot.ledger.changes {
             let node = by_n.get(change.target.as_str());
             let at = node.and_then(|node| graph.find(&node.spec_id));
@@ -189,25 +160,6 @@ impl Facts {
             }
             let path = node.map_or_else(|| change.target.clone(), |node| node.path.clone());
             let waits = at.map(|at| undone_waits(graph, at)).unwrap_or_default();
-            for block in &change.blocks {
-                attention.push(AttentionRow {
-                    change: change.id.clone(),
-                    path: path.clone(),
-                    action: action_label(&block.action),
-                    reason: block.reason.clone(),
-                    since: Some(block.since),
-                });
-            }
-            // 前置未完成、但还没有阻塞项的：提前标出（有阻塞项时那一行已经在清单里，O-39）。
-            if !waits.is_empty() && change.blocks.is_empty() {
-                unready_rows.push(AttentionRow {
-                    change: change.id.clone(),
-                    path: path.clone(),
-                    action: "未就绪".to_owned(),
-                    reason: format!("前置未完成：{}", waits.join("、")),
-                    since: None,
-                });
-            }
             rows.push(ChangeRow {
                 id: change.id.clone(),
                 kind: change.kind.to_string(),
@@ -231,57 +183,14 @@ impl Facts {
                 own[at].push(change);
             }
         }
-        attention.extend(unready_rows);
-        let path_of = |change: &str| {
-            snapshot
-                .ledger
-                .changes
-                .iter()
-                .find(|row| row.id == change)
-                .and_then(|row| by_n.get(row.target.as_str()))
-                .map_or_else(String::new, |node| node.path.clone())
-        };
-        for worker in &snapshot.ledger.workers {
-            // K 空闲但手上的派工没交付（O-29）：一轮结束没有任何协议命令。
-            if let Some(change) = worker.undelivered.as_deref() {
-                attention.push(AttentionRow {
-                    change: change.to_owned(),
-                    path: path_of(change),
-                    action: format!("{} 的工作", worker.id),
-                    reason: format!(
-                        "{} {}：一轮结束没有任何 gsdv 命令",
-                        worker.id,
-                        crate::workspace::nmk::UNDELIVERED
-                    ),
-                    since: None,
-                });
-            }
-            // K 在等空闲 worktree、被 hold 时让出了 worktree（O-47），或 hold 在等某个变更 / 决策（O-53）。
-            if let (Some(status), Some(change)) = (&worker.waiting, worker.active.as_deref()) {
-                attention.push(AttentionRow {
-                    change: change.to_owned(),
-                    path: path_of(change),
-                    action: format!("{} 的工作", worker.id),
-                    reason: status.clone(),
-                    since: None,
-                });
-            }
-        }
-        let mut attention = one_row_per_change(attention);
-        // 本地目标分支落后远端（O-64）：一条车道一行，排在变更之后。
-        attention.extend(
-            snapshot
-                .ledger
-                .remotes
-                .iter()
-                .map(|(lane, hint)| AttentionRow {
-                    change: "—".to_owned(),
-                    path: lane.clone(),
-                    action: "pull".to_owned(),
-                    reason: hint.clone(),
-                    since: None,
-                }),
-        );
+        let stuck = snapshot
+            .ledger
+            .board
+            .iter()
+            .filter(|row| row.section == crate::nmk_board::Section::Stuck)
+            .map(|row| row.change.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
         let nodes = (0..graph.nodes.len())
             .map(|at| node_fact(graph, &own, at))
             .collect();
@@ -292,21 +201,21 @@ impl Facts {
                 .into_values()
                 .filter(|row| row.open + row.review + row.landing + row.landed > 0)
                 .collect(),
-            attention,
+            stuck,
         }
     }
 
     /// 顶部统计：在途、待验、阻塞、K 忙。
     ///
-    /// 例：3 个在途、1 个待验、1 个阻塞、k1 正忙（共 2 个 K）-> `3`、`1`、`1`、`1/2`。
+    /// 例：3 个在途、1 个待验、1 个卡住、k1 正忙（共 2 个 K）-> `3`、`1`、`1`、`1/2`。
     pub fn stats(&self, activity: &[Activity], workers: usize) -> Vec<Stat> {
         let review = self
             .changes
             .iter()
             .filter(|row| row.phase == Phase::Review)
             .count();
-        // 阻塞清单一个变更一行：数字与清单的行数一致。
-        let blocked = self.attention.len();
+        // 进度板「卡住」里的变更（一个变更可能出现在几棵树下，只数一次）。
+        let blocked = self.stuck;
         let busy = activity
             .iter()
             .filter(|item| item.end.is_none())
@@ -329,7 +238,7 @@ impl Facts {
             },
             Stat {
                 id: "ov-blocked",
-                label: "阻塞 / 未就绪",
+                label: "卡住",
                 value: blocked.to_string(),
                 tone: tone(blocked > 0),
             },
@@ -341,44 +250,6 @@ impl Facts {
             },
         ]
     }
-}
-
-/// 把同一变更的多条关注合成一行（按首次出现的顺序）：被挡的动作与原因各自去重后用「；」连接，开始
-/// 时间取最早的（O-39：3 个阻塞项曾显示成 5 行，窄栏里截断后看不出两行的差别）。
-///
-/// 例：c20 的「k4 的工作 / 等 c24 合入」与「k4 的工作 / k4 空闲 · 未交付…」->
-/// 一行 `c20 · k4 的工作 · 等 c24 合入；k4 空闲 · 未交付…`。K 卡片的「等 d28」已被阻塞项的
-/// 「等 d28 答复」说到，不再重复（O-60）。
-fn one_row_per_change(rows: Vec<AttentionRow>) -> Vec<AttentionRow> {
-    // 已有的一段说到了 text：相同，或以 text 加空格 / 「：」开头（「等 c2」不算说到「等 c20 合入」）。
-    let covers = |part: &str, text: &str| {
-        part.strip_prefix(text)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '：']))
-    };
-    let mut out: Vec<AttentionRow> = Vec::new();
-    for row in rows {
-        let Some(kept) = out.iter_mut().find(|kept| kept.change == row.change) else {
-            out.push(row);
-            continue;
-        };
-        for (field, text) in [
-            (&mut kept.action, row.action),
-            (&mut kept.reason, row.reason),
-        ] {
-            if !field.split('；').any(|part| covers(part, &text)) {
-                field.push('；');
-                field.push_str(&text);
-            }
-        }
-        if kept.path.is_empty() {
-            kept.path = row.path;
-        }
-        kept.since = match (kept.since, row.since) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-    }
-    out
 }
 
 /// 变更的车道名：切出时记下的，否则按它的节点现在解析（gsdv 给 step 另设的 > 仓库默认分支）。

@@ -73,6 +73,7 @@ fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
                     selected: None,
                     active_manager: "m1",
                     language: AppLanguage::English,
+                    live: &Default::default(),
                 };
                 let _ = nmk_canvas::show(ui, view, &mut None, |_| NodeActivity::Idle, |_, _| {});
             })
@@ -228,6 +229,7 @@ fn only_user_questions_reach_the_list(theme: egui::Theme) {
                 selected: Some("n-q"),
                 active_manager: "m1",
                 language: AppLanguage::Chinese,
+                live: &Default::default(),
             };
             let _ = nmk_canvas::show(ui, view, &mut None, |_| NodeActivity::Idle, |_, _| {});
         });

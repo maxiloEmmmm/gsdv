@@ -2,28 +2,41 @@
 use super::facts::{Facts, phase_label};
 use super::{Snapshot, Table};
 
-/// 阻塞清单：阻塞项与前置未完成的在途变更。
+/// 阻塞清单：进度板（与 GUI / TUI 的「进度」同一份 [`crate::nmk_board::board`]）一行一个变更，
+/// 卡住的按倒置的等待树缩进；再加本地目标分支落后远端的车道（O-64）。
 ///
-/// 例：c12 合入被挡 10 分钟 -> `["c12", "orbit-web / … / 收藏删除按钮", "合入", "前置未完成：…", "10 分钟前"]`。
-pub fn attention(facts: &Facts, now_ms: u64) -> Table {
+/// 例：c24 卡住、c14 等它 -> `["卡住", ".69 环境准备 c24", "k14 闲着", "…/环境准备 闲着", "挡住 1 个"]`、
+/// `["卡住", "└ 任务中心去掉下载 c14", "k13 等它", "…", ""]`。
+pub fn attention(snapshot: &Snapshot) -> Table {
+    let zh = crate::data::AppLanguage::Chinese;
+    let mut rows: Vec<Vec<String>> = snapshot
+        .ledger
+        .board
+        .iter()
+        .map(|row| {
+            vec![
+                row.section.title(zh).to_owned(),
+                format!("{}{}", row.indent(), row.head()),
+                row.who(zh),
+                row.owner_text(zh),
+                row.blocking(zh).unwrap_or_default(),
+            ]
+        })
+        .collect();
+    rows.extend(snapshot.ledger.remotes.iter().map(|(lane, hint)| {
+        vec![
+            "pull".to_owned(),
+            lane.clone(),
+            hint.clone(),
+            String::new(),
+            String::new(),
+        ]
+    }));
     Table {
-        columns: ["变更", "需求", "被挡", "原因", "开始"]
+        columns: ["区", "变更", "谁在做", "N", "挡住"]
             .map(str::to_owned)
             .to_vec(),
-        rows: facts
-            .attention
-            .iter()
-            .map(|row| {
-                vec![
-                    row.change.clone(),
-                    row.path.clone(),
-                    row.action.clone(),
-                    row.reason.clone(),
-                    row.since
-                        .map_or_else(|| "—".to_owned(), |at| ago(now_ms, at)),
-                ]
-            })
-            .collect(),
+        rows,
     }
 }
 
