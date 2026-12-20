@@ -16,12 +16,16 @@
 #    an external worktree (journal worktree_failed, c2 blocked).
 # d  No concurrency cap: five ready changes get five Ks that all start at once (nothing waits
 #    for a K).
+# e  A multi-line digest reaches k1 as the one line `消息在 /tmp/gsdv/<workspace hash>/<id>.agent.md`;
+#    that file holds the whole digest with mode 0600, and once its mtime is a day old the NMK
+#    tick deletes it (younger files stay).
 #
 # On a gsdv without these rules (M had to pick: `--to K` / `--new`), a dispatch without a K is
 # refused; rows a, b and d then fall back to what M did in the replays (pile onto k1, or
 # `--new`) so the row shows what happens; row c has no fallback (gsdv picks nothing).
 # Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; the old NMK_SCHED_ONLY=a|b|c|d
-# still works): spawn-for-busy (a), dependee-first (b), amend-same-k (c), ready-all-start (d).
+# still works): spawn-for-busy (a), dependee-first (b), amend-same-k (c), ready-all-start (d),
+# digest-file (e).
 # NMK_SCHED_KEEP=1 keeps the scene on failure.
 # Example: sh tests/e2e/third_party/nmk_schedule.sh [gsdv binary]
 set -eu
@@ -38,12 +42,14 @@ require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
+require File.expand_path('tests/e2e/fixtures/xxh3.rb')
 
 E2eCases.declare({
   'spawn-for-busy' => 'a: dispatches with no K while k1 is busy start new Ks (no queued_behind)',
   'dependee-first' => 'b: one worktree; the change another waits on gets the freed K first',
   'amend-same-k' => 'c: after an amend, a dispatch naming no K returns to the K holding the branch, tree moves in place',
   'ready-all-start' => 'd: five ready changes get five Ks that start at once',
+  'digest-file' => 'e: a multi-line digest arrives as one line naming a 0600 file; the tick sweeps a day-old file',
 }, legacy: 'NMK_SCHED_ONLY', legacy_map: {'a' => 'spawn-for-busy', 'b' => 'dependee-first', 'c' => 'amend-same-k', 'd' => 'ready-all-start'})
 
 # Expected facts per row. Example: EXPECT[:a][:workers] -> ['k2', 'k3', 'k4'].
@@ -354,6 +360,33 @@ begin
     waited_for_k = journal.any? { |row| row['ev'] == 'dispatch_queued' }
     judge(:d, {workers: workers, all_started: !!started, waited_for_k: waited_for_k},
           ["dispatch replies: #{replies.map { |r| r.slice('change_id', 'worker_id', 'queued_behind') }.to_json}"])
+  end
+
+  if E2eCases.run?('digest-file')
+    # e. k1's assignment digest travels through /tmp/gsdv/<hash>/; a day-old file is swept.
+    scene(1, [])
+    first_k(['--new'])
+    index = digests('k1').index { |d| d.include?('assignment c1 plan 0') }
+    digest = digests('k1')[index]
+    line = JSON.parse(File.readlines(prefix('k1') + '.lines')[index])
+    path = line[%r{\A消息在 (/tmp/gsdv/[0-9a-f]{16}/[0-9a-f]{32}\.agent\.md)\z}, 1]
+    fail("k1 got #{line.inspect}, not one line naming its file") unless path
+    hashes = [@workspace, File.realpath(@workspace)].map { |ws| Xxh3.hex(ws) }
+    dir = File.dirname(path)
+    fail("#{dir} is not named by the workspace hash #{hashes}") unless hashes.include?(File.basename(dir))
+    fail("the digest is not multi-line: #{digest.inspect}") unless digest.start_with?('[NMK digest for k1') && digest.include?("\n")
+    fail('the file does not hold the whole digest') unless File.read(path, encoding: 'UTF-8') == digest
+    mode = File.stat(path).mode & 0o777
+    fail(format('the file has mode %o, not 600', mode)) unless mode == 0o600
+    others = Dir.glob(File.join(dir, '*.agent.md')) - [path]
+    fail('no younger file to keep (the launch instructions)') if others.empty?
+    aged = Time.now - (25 * 60 * 60)
+    File.utime(aged, aged, path)
+    until_true('the day-old file was not swept') { !File.exist?(path) }
+    kept = others.select { |other| File.exist?(other) }
+    fail("younger files were swept: #{others - kept}") unless kept == others
+    puts "PASS e: #{line} (mode 600, swept after a day, #{kept.size} younger kept)"
+    FileUtils.rm_rf(dir)
   end
 
   puts 'PASS all rows'

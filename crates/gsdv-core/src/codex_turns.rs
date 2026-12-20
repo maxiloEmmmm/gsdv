@@ -12,8 +12,6 @@ use serde_json::Value;
 
 use crate::agent::AgentKind;
 
-/// First characters of every gsdv envelope (digests, recoveries), never a typed prompt.
-const ENVELOPE_START: &str = "[NMK ";
 /// Error texts that mean the provider is overloaded or rate limited (retry later), compared
 /// case-insensitively, e.g. "exceeded retry limit, last status: 429 Too Many Requests".
 const BUSY_MARKERS: [&str; 7] = [
@@ -175,7 +173,7 @@ pub async fn prompts_since(session: &str, after: DateTime<Utc>) -> Vec<String> {
             .await
             .iter()
             .filter_map(user_prompt)
-            .filter(|text| !text.starts_with(ENVELOPE_START))
+            .filter(|text| !crate::nmk_native_delivery::is_envelope(text))
             .collect();
         if !prompts.is_empty() || read + 1 == READS {
             return prompts;
@@ -221,7 +219,7 @@ pub async fn turn_end(session: &str, after: DateTime<Utc>) -> Option<(TurnEnd, D
                 let typed = records[start..index]
                     .iter()
                     .filter_map(user_prompt)
-                    .filter(|text| !text.starts_with(ENVELOPE_START))
+                    .filter(|text| !crate::nmk_native_delivery::is_envelope(text))
                     .collect();
                 Some((TurnEnd::Failed { message, typed }, at))
             });

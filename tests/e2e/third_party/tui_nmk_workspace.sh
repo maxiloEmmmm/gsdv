@@ -252,7 +252,7 @@ begin
     facts = JSON.parse(File.read(File.join(@providers, Digest::SHA256.hexdigest('n-ws') + '.json')))
     argv_text = facts['argv'].to_s
     # gsdv passes its launch text through a file the argument names: read the file.
-    prompt_file = argv_text[/gsdv 给你的说明在 ([^：\s\\"]+)：/, 1]
+    prompt_file = argv_text[/说明在 ([^，\s\\"]+)，先读完再做/, 1]
     prompt = prompt_file && File.exist?(prompt_file) ? File.read(prompt_file) : argv_text
     repos_named = %w[orbitws svc-b svc-c].all? { |repo| prompt.include?(repo) } && prompt.match?(/svc-c[^\\]*无 spec/)
     abort 'workspace N prompt lacks the repository list' unless repos_named && prompt.include?('Scope: workspace')

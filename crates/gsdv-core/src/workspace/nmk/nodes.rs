@@ -1257,6 +1257,7 @@ impl WorkspaceRuntime {
         let cwd_shown = cwd.display().to_string();
         let delivery = NativeDelivery::spawn(
             self.background_runtime.handle(),
+            path.clone(),
             cwd.clone(),
             env.clone(),
             self.workspace_store_paused.subscribe(),

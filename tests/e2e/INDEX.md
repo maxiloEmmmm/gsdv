@@ -118,6 +118,7 @@ Alias: `NMK_SCHED_ONLY=a|b|c|d`.
 - `E2E_ONLY=dependee-first sh tests/e2e/third_party/nmk_schedule.sh` — worktree cap 1: the change another waits on (block --wait) gets the freed K before an earlier dispatch
 - `E2E_ONLY=amend-same-k sh tests/e2e/third_party/nmk_schedule.sh` — after cancel + amend, a dispatch naming no K returns to the K holding the branch; its tree moves to plan 1 in place (symlinked scene path)
 - `E2E_ONLY=ready-all-start sh tests/e2e/third_party/nmk_schedule.sh` — no concurrency cap: five ready changes get five Ks that start at once
+- `E2E_ONLY=digest-file sh tests/e2e/third_party/nmk_schedule.sh` — a multi-line digest arrives as `消息在 /tmp/gsdv/<hash>/<id>.agent.md`, the file holds the whole digest (0600), the NMK tick sweeps it once a day old
 
 ### nmk_spec_sections.sh — NMK spec edit node boundaries: only step headings and the trailing ## References split a task file (one scene per run)
 - `E2E_ONLY=section-paragraph sh tests/e2e/third_party/nmk_spec_sections.sh` — 1: the N edits a paragraph under an ordinary task heading (## 验收范围); it commits to main

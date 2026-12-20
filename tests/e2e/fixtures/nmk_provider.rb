@@ -8,6 +8,16 @@ require 'securerandom'
 require File.join(File.dirname(File.realpath(__FILE__)), 'nmk_why')
 
 STDOUT.sync = true
+
+# gsdv delivers a multi-line message as one line naming a file (`消息在 /tmp/gsdv/<hash>/<id>.agent.md`);
+# like a real agent the fixture reads that file. <prefix>.lines keeps every line as it arrived,
+# <prefix>.messages the text the agent read. Example: "消息在 /tmp/gsdv/3f/9c.agent.md" -> its text.
+def delivered_text(prefix, message)
+  message = message.dup.force_encoding('UTF-8')
+  File.open(prefix + '.lines', 'a') { |file| file.puts message.to_json }
+  path = message[%r{\A消息在 (/tmp/gsdv/\S+\.agent\.md)\z}, 1]
+  path ? File.read(path, encoding: 'UTF-8') : message
+end
 if ARGV.include?('--version')
   puts '1.0.0'
   exit
@@ -43,13 +53,14 @@ if ARGV.first == 'queue'
   thread = ARGV.fetch(ARGV.index('--thread') + 1)
   message = ARGV.find { |arg| arg.start_with?('--message=') }.delete_prefix('--message=')
   abort 'fixture provider rejected the queue request' if File.exist?(File.join(folder, 'reject-queue'))
+  prefix = File.read(File.join(folder, thread + '.thread'))
+  message = delivered_text(prefix, message)
   if message.include?('Hold manager delivery for the batch fixture')
     # Accumulate requests behind this delivery without relying on when their processes launch.
     gate = File.join(folder, 'manager-batch-gate')
     File.write(gate, '')
     sleep 0.02 while File.exist?(gate)
   end
-  prefix = File.read(File.join(folder, thread + '.thread'))
   # A test drops <prefix>.queue-error holding an error: this one request fails with it and
   # nothing is queued, like `codex queue` exiting non-zero.
   queue_error = prefix + '.queue-error'
@@ -218,7 +229,7 @@ if server
     peer = server.accept
     begin
       payload = JSON.parse(peer.readline)
-      message = payload.fetch('message').fetch('content')
+      message = delivered_text(prefix, payload.fetch('message').fetch('content'))
       File.open(prefix + '.messages', 'a') { |file| file.puts message.to_json }
     ensure
       peer.close

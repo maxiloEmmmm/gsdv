@@ -20,11 +20,11 @@ require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 # 打印屏幕并结束。示例：fail('x')。
 
 # gsdv passes its launch text through a file: the argument holds a pointer line, expanded here.
-# Example: ["-c", "developer_instructions=\"U\\n\\n[gsdv] gsdv 给你的说明在 /p：…\""] -> "U\n\n<content of /p>".
+# Example: ["-c", "developer_instructions=\"U\\n\\n说明在 /p，先读完再做\""] -> "U\n\n<content of /p>".
 def instructions_of(argv)
   arg = argv.find { |item| item.to_s.start_with?('developer_instructions=') }
   return '' unless arg
-  JSON.parse(arg.delete_prefix('developer_instructions=')).sub(/\[gsdv\] gsdv 给你的说明在 ([^：\s]+)：[^\n]*/) { File.read(Regexp.last_match(1)) }
+  JSON.parse(arg.delete_prefix('developer_instructions=')).sub(/说明在 (\S+?)，先读完再做/) { File.read(Regexp.last_match(1)) }
 end
 
 def fail(message)
