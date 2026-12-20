@@ -186,20 +186,14 @@ def launch(env)
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '200', '-y', '60', '-c', @workspace, '-s', 'ha', "exec #{command}")
   until_true('gsdv did not start') { screen.include?('Ctrl+Q') }
-  # Under load the tree loads late: open the NMK view and expand until the flow task shows (its
-  # steps, or the tasks the workspace N added beside it).
-  until_true('the tree lacks the flow task', 120) do
-    text = screen
-    if !text.include?('◆ 工作区')
-      tmux('send-keys', '-t', @pane, 'F8')
-      sleep 1.5
-    elsif !text.match?(/^flow\b/)
-      tmux('send-keys', '-t', @pane, 'Home')
-      tmux('send-keys', '-t', @pane, 'Right')
-      sleep 0.5
-    end
-    screen.match?(/^flow\b/)
+  # Under load the view loads late: open the NMK view, then find the flow task in the tree.
+  until_true('the NMK view did not open', 120) do
+    next true if screen.include?('◆ 工作区')
+    tmux('send-keys', '-t', @pane, 'F8')
+    sleep 1.5
+    false
   end
+  nmk_tree.row('flow', 120)
 end
 
 # Quit gsdv like the user (Ctrl+Q) and wait for its process to end.
@@ -342,13 +336,15 @@ begin
   if E2eCases.run?('question-age-blocks')
     # age + blocks: M holds three changes waiting for d1 (m1 has a new token after backlog's restarts).
     m1 = identity('m1', m1.fetch('GSDV_NMK_TOKEN')) if E2eCases.run?('takeover-backlog')
+    # The token of the n-i-e2e backlog's restarts left behind, read before the blocks: their mail
+    # may prepare a new n-i-e2e at once, and that one answers as well as the one the user opens.
+    old = (JSON.parse(File.read(prefix(e2e) + '.json'))['GSDV_NMK_TOKEN'] rescue nil)
     %w[c2 c3 c4].each { |c| cli(m1, 'block', c, "#{c} 等 Alpha 的超时", '--wait', 'd1') }
     %w[c2 c3 c4].each do |c|
       until_true("#{c} hold does not wait for d1") { registry.dig('changes', c, 'blocks').to_a.any? { |b| b['waits_for'] == [{'decision' => 'd1'}] } }
     end
     # n-i-e2e is not running after backlog's restarts: the user opens it from its question row to
     # ask `show`. Alone (no restart) gsdv may still run the one it prepared on load: that one answers.
-    old = (JSON.parse(File.read(prefix(e2e) + '.json'))['GSDV_NMK_TOKEN'] rescue nil)
     open_reply('N · e2e', '[F7 Back]')
     a = E2eCases.run?('takeover-backlog') ? identity(e2e, old) : identity(e2e)
     shown = cli(m1.merge('GSDV_AGENT_ID' => e2e, 'GSDV_NMK_TOKEN' => a['GSDV_NMK_TOKEN']), 'show')
