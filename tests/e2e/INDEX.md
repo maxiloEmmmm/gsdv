@@ -25,6 +25,9 @@ A script listed with a single bullet marked "(single case)" is one sequence; run
 
 ## NMK (N:M:K scheduling)
 
+The TUI scripts reach tree rows through `tests/e2e/fixtures/nmk_tree.rb` (unfold until a row shows,
+its `>_`, its menu, one repository shown).
+
 ### nmk_block_wait.sh — NMK block items' wait flow: M `block --wait/--user`, K `depend`, release on landing / answer / withdrawal
 - `E2E_ONLY=wait-flow sh tests/e2e/third_party/nmk_block_wait.sh` — r1-r12, r14-r18 (one interleaved sequence on one scene): block --worker --wait c1 --wait c2 (still waits for c2 after c1), auto release (auto_continue) when targets land, mixed wait on change + decision, withdrawn decision releases, refusals (no --wait/--user, K id, both, landed target, ids in REASON), re-block replaces (--user relayed question closed), depend accumulates, M's own block, restart persists waits, user list only kind-user questions, block --user -> question for the intent's N, spec edit note, N prepare start, --cmd auto-accept, legacy `user: true` hold after restart
 - `E2E_ONLY=old-store-format sh tests/e2e/third_party/nmk_block_wait.sh` — r13: old store format (waits_for a single object) shows the "Store unreadable (file kept…)" banner and the file is not overwritten

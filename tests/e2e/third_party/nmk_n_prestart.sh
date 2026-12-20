@@ -55,6 +55,7 @@ require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require 'digest'
@@ -153,29 +154,16 @@ def ok!(id, args, what)
   JSON.parse(ran['out'])
 end
 
-# Right-click a visible label and pick a menu item. Example: node_menu('Alpha', 'Start agent').
-def node_menu(label, item)
-  frame = until_true("missing #{label}") { text = screen; text if text.include?(label) }
-  tree = /#{Regexp.escape(label)} >_/
-  row = frame.lines.index { |line| line.match?(tree) } || frame.lines.index { |line| line.include?(label) }
-  x = frame.lines[row].index(label) + 2
-  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
-  entry = /(?<!→ )#{Regexp.escape(item)}/
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.match?(entry) }
-  row = menu.lines.index { |line| line.match?(entry) }
-  x = menu.lines[row].index(entry) + item.length / 2 + 1
-  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-end
-
 # Open a node's Agent like the user: click the `>_` after its name in the tree.
 # Example: open_node('flow').
 def open_node(label)
-  frame = until_true("no >_ for #{label}") { text = screen; text if text.match?(/#{Regexp.escape(label)}[^│]*>_/) }
-  row = frame.lines.index { |line| line.match?(/#{Regexp.escape(label)}[^│]*>_/) }
-  line = frame.lines[row]
-  x = line.index('>_', line.index(label))
-  # Columns count terminal cells; the tree's box characters are one cell each.
-  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
+  nmk_tree.open_n(label)
+end
+
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb): rows are found by unfolding.
+# Example: nmk_tree.open_n('Alpha').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, @pane, ->(message) { abort "FAIL #{message}" })
 end
 
 # Run git in a directory as the user would. Example: git(@workspace, 'status').
@@ -241,18 +229,10 @@ def launch(env)
   tmux('new-session', '-d', '-x', '180', '-y', '60', '-c', @workspace, '-s', 'np', "exec #{command}")
   shown('[Ctrl+Q]')
   sleep 1
-  # F8 opens the NMK view unless it came back open (its tree may sit on another task).
-  tmux('send-keys', '-t', 'np:0.0', 'F8') unless screen.include?('Charlie') || screen.include?('[NMK Settings]')
-  tmux('send-keys', '-t', 'np:0.0', 'Home')
-  3.times do
-    break if screen.include?('Kilo')
-    tmux('send-keys', '-t', 'np:0.0', 'Right')
-    sleep 0.3
-  end
-  # The selection may come back on another task (row ws added one): select the flow task.
-  y = screen.lines.index { |line| line.match?(/^flow >_/) }
-  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;2;#{y + 1}M\e[<0;2;#{y + 1}m") if y && !screen.include?('Kilo')
-  shown('Kilo')
+  # F8 opens the NMK view unless it came back open; the flow task unfolds down to its steps.
+  tmux('send-keys', '-t', 'np:0.0', 'F8') unless screen.include?('[NMK Settings]')
+  shown('[NMK Settings]')
+  nmk_tree.row('Kilo')
 end
 
 # Quit gsdv like the user (Ctrl+Q) and wait for its process to end.
@@ -329,7 +309,7 @@ begin
          "GSDV_WORKFLOW_LOAD_HOLD_FILE=#{@load_hold = File.join(root, 'load-hold')}"]
   launch(env)
   m1 = identity('m1')
-  node_menu('Alpha', 'Start agent')
+  nmk_tree.menu('Alpha', 'Start agent')
   a = identity(alpha)
   sleep 1
   abort "FAIL an N was prepared before any item: #{prepares(0)}" unless started(0).empty?
@@ -447,12 +427,12 @@ begin
   # Pause: Foxtrot's prepare turn ends while paused, Kilo waits until the resume.
   until_true('Juliet did not start after India\'s turn') { started(rows).include?(juliet) }
   received(foxtrot, decisions[foxtrot])
-  node_menu('Alpha', 'Pause workspace')
+  nmk_tree.menu('Alpha', 'Pause workspace')
   until_true('pause not recorded') { registry['environment_pause'] }
   take_turn(prefix(foxtrot))
   sleep 3
   abort "FAIL started during the pause: #{started(rows)}" if started(rows).include?(kilo)
-  node_menu('Alpha', 'Resume workspace')
+  nmk_tree.menu('Alpha', 'Resume workspace')
   until_true('resume not recorded') { registry['environment_pause'].nil? }
   m1 = identity('m1', m1.fetch('GSDV_NMK_TOKEN'))
   until_true('Kilo did not start after the resume') { started(rows).include?(kilo) }
@@ -515,10 +495,7 @@ begin
   # ws: the user opens the workspace N, which writes a task with `意图：export` and a step in it
   # at once (the add-task reply waited for the load, so the task is there). The intent's N
   # owns them now: it gets one takeover note per node, the step's carrying the --why.
-  frame = until_true('no workspace row') { text = screen; text if text.lines.any? { |line| line.include?('◆ Workspace') } }
-  y = frame.lines.index { |line| line.include?('◆ Workspace') }
-  x = frame.lines[y].index('>_', frame.lines[y].index('◆ Workspace'))
-  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x + 1};#{y + 1}M\e[<0;#{x + 1};#{y + 1}m")
+  nmk_tree.open_n(/◆ Workspace/)
   ws = 'n-ws'
   identity(ws)
   tmux('send-keys', '-t', 'np:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
@@ -542,27 +519,13 @@ begin
   abort "FAIL takeover rows #{takeovers}" unless takeovers.map { |r| r['node'] } == [task_spec, step_spec] && takeovers.last['text'].include?(note)
   abort 'FAIL the new task is not on main' unless git(@workspace, 'ls-tree', '-r', '--name-only', 'main').include?('task-export')
   # The user selects the new task in the tree and opens its new step: the intent's N.
-  frame = until_true('the new task is not in the tree') { text = screen; text if text.lines.any? { |line| line.match?(/export >_/) } }
-  y = frame.lines.index { |line| line.match?(/export >_/) }
-  x = frame.lines[y].index('export') + 2
-  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x};#{y + 1}M\e[<0;#{x};#{y + 1}m")
-  # Click the `>_` after the step's title; a CJK character takes two terminal cells.
-  frame = until_true('the new step is not in the tree') { text = screen; text if text.lines.any? { |line| line.match?(/导出按钮[^│]*>_/) } }
-  y = frame.lines.index { |line| line.match?(/导出按钮[^│]*>_/) }
-  line = frame.lines[y]
-  at = line.index('>_', line.index('导出按钮'))
-  wide = ->(char) { char.ord.between?(0x2E80, 0xA4CF) || char.ord.between?(0xAC00, 0xD7A3) || char.ord.between?(0xFF00, 0xFF60) }
-  x = line[0...at].each_char.sum { |char| wide.(char) ? 2 : 1 } + 1
-  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x};#{y + 1}M\e[<0;#{x};#{y + 1}m")
+  nmk_tree.open_n('导出按钮')
   digest = received(export_n, note)
   abort "FAIL the takeover note lacks its head: #{digest}" unless digest.include?('[接手 from n-ws]')
   until_true('the delivered takeover notes stayed in the ledger') { registry.dig('handoffs', export_n).to_a.empty? }
   # Back to the flow task, whose steps the rows below use.
   tmux('send-keys', '-t', 'np:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
-  frame = until_true('the flow task is not in the tree') { text = screen; text if text.lines.any? { |line| line.match?(/^flow >_/) } }
-  y = frame.lines.index { |line| line.match?(/^flow >_/) }
-  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;2;#{y + 1}M\e[<0;2;#{y + 1}m")
-  shown('Charlie')
+  nmk_tree.row('Charlie')
   puts "PASS ws: the workspace N created #{task_spec} and #{step_spec} in it at once; #{export_n} took them over and read: #{digest.lines.grep(/背景/).first.to_s.strip}"
 
   # 5. Saving the NMK settings stops every agent, three of them preparing: Echo, waiting behind

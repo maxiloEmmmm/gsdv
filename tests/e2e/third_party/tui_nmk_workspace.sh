@@ -19,6 +19,7 @@ require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
@@ -221,8 +222,7 @@ begin
   if E2eCases.run?('workspace-n-takeover')
     # 5. The intent's N reads the takeover exactly once (gsdv starts it for its inbox, or the user
     #    opens it from the fav row); delivered, it leaves the ledger by itself.
-    x, y = at('fav >_', cells('fav '))
-    click(x, y, 0)
+    NmkTree.new(@socket, @pane, ->(message) { abort "FAIL #{message}" }).open_n('fav')
     messages = File.join(@providers, Digest::SHA256.hexdigest(intent_n) + '.messages')
     delivered = -> { File.exist?(messages) ? File.readlines(messages).count { |line| line.include?('[接手 from n-ws]') } : 0 }
     until_true('takeover delivered to the intent N') { delivered.call.positive? }

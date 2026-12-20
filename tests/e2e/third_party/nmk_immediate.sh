@@ -44,6 +44,7 @@ require 'shellwords'
 require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
@@ -198,12 +199,14 @@ end
 # Example: open_node('Alpha').
 def open_node(label)
   back
-  frame = until_true("no >_ for #{label}") { text = screen; text if text.match?(/#{Regexp.escape(label)}[^│]*>_/) }
-  row = frame.lines.index { |line| line.match?(/#{Regexp.escape(label)}[^│]*>_/) }
-  line = frame.lines[row]
-  x = line.index('>_', line.index(label))
-  tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
+  nmk_tree.open_n(label)
   until_true("#{label}'s terminal did not open") { screen.include?('[F7 Back]') }
+end
+
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb): rows are found by unfolding.
+# Example: nmk_tree.open_n('Alpha').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, @pane, ->(message) { abort "FAIL #{message}" })
 end
 
 # Run git in a directory as the user would. Example: git(@workspace, 'status').
@@ -220,13 +223,8 @@ def launch(env)
   until_true('gsdv did not draw') { screen.include?('[Ctrl+Q]') }
   sleep 1
   tmux('send-keys', '-t', @pane, 'F8') unless screen.include?('Charlie')
-  tmux('send-keys', '-t', @pane, 'Home')
-  3.times do
-    break if screen.include?('Delta')
-    tmux('send-keys', '-t', @pane, 'Right')
-    sleep 0.3
-  end
-  until_true('the tree does not list Delta') { screen.include?('Delta') }
+  # The flow task unfolds down to its steps.
+  nmk_tree.row('Delta')
 end
 
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })

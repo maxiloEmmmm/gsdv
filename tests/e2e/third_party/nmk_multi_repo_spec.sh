@@ -28,6 +28,7 @@ require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
@@ -78,18 +79,9 @@ def column(line, text)
   end
 end
 
-# 右键一个可见标签并点菜单项。示例：node_menu('beta-one', 'Start agent')。
-def node_menu(label, item)
-  frame = until_true("missing #{label}") { text = screen; text if text.include?(label) }
-  row = frame.lines.index { |line| line.include?(label) }
-  x = column(frame.lines[row], label) + 2
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
-  # A stopped agent's terminal reads "Right-click → Start agent" (O-52); skip that hint line.
-  entry = ->(line) { line.include?(item) && !line.include?("→ #{item}") }
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) }
-  row = menu.lines.index(&entry)
-  x = column(menu.lines[row], item) + item.length / 2 + 1
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb) on the private server. Example: nmk_tree.menu('beta-one', 'Start agent').
+def nmk_tree
+  @tree ||= NmkTree.new(@socket, 'nmk:0.0', ->(message) { abort "FAIL: #{message}" })
 end
 
 # 由 provider fixture 记录的 agent 环境。示例：identity('n-…') -> {GSDV_NMK_TOKEN: …}。
@@ -282,7 +274,7 @@ begin
     # 3. 每个仓库的意图 N 的 add-step 进那个 task 所在仓库的规格分支。
     # 由 fixture 记录找到 N 的环境（意图的 N：`n-i-<task>`）。
     task_n = ->(task) { identity("n-i-#{task}") }
-    node_menu('alpha-one', 'Start agent')
+    nmk_tree.menu('alpha-one', 'Start agent')
     an = task_n.('alpha-one')
     ok, out, err = nmk(an, 'spec', 'add-step', 'alpha#p001/t001', '--title', 'Second', '--file', body)
     abort "alpha add-step failed: #{err}" unless ok
@@ -308,19 +300,9 @@ begin
     abort "add-step without --why was not refused: #{ok} #{err}" if ok || !err.include?('--why')
     puts 'PASS alpha intent N add-step lands on alpha main before the References tail at once; checkout follows; feed row with --why; no --why refused'
 
-    # 顶栏是 `[ ▤ ] <仓库名>▾`：打开仓库下拉，点下拉里（顶栏下面）以 beta 开头的一行。
-    click.('▾')
-    frame = until_true('beta not in the repository picker') do
-      t = screen
-      top = t.lines.index { |line| line.include?('[ ▤ ]') }
-      t if top && t.lines.drop(top + 1).any? { |line| line.lstrip.start_with?('beta') }
-    end
-    top = frame.lines.index { |line| line.include?('[ ▤ ]') }
-    row = frame.lines.each_index.find { |i| i > top && frame.lines[i].lstrip.start_with?('beta') }
-    x = column(frame.lines[row], 'beta') + 1
-    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-    until_true('beta not selected') { screen.include?('[ ▤ ] beta') }
-    node_menu('beta-one', 'Start agent')
+    # beta 的 task 在树上（beta 仓库展开、其余折叠）。
+    nmk_tree.repo('beta')
+    nmk_tree.menu('beta-one', 'Start agent')
     bn = task_n.('beta-one')
     ok, out, err = nmk(bn, 'spec', 'add-step', 'beta#p001/t001', '--title', 'Second', '--file', body)
     abort "beta add-step failed: #{err}" unless ok
@@ -386,7 +368,7 @@ begin
     # The single repository's `目标分支：main` moves into gsdv the same way before its add-step.
     strip_branch_lines([@workspace], [''])
     solo_main = git(@workspace, 'rev-parse', 'main').strip
-    node_menu('solo', 'Start agent')
+    nmk_tree.menu('solo', 'Start agent')
     sn = identity('n-i-solo')
     ok, out, err = nmk(sn, 'spec', 'add-step', 'n-root-r001-p001-t001', '--title', 'Second', '--file', body)
     abort "single-repo add-step failed: #{err}" unless ok

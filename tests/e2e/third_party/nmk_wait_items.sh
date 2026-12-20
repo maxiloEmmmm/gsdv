@@ -54,6 +54,7 @@ require 'shellwords'
 require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 
 # 每一行的期望。键是该行观察到的事实。示例：EXPECT[:s1][:stored_c2] -> [{'change' => 'c3'}]。
@@ -128,49 +129,14 @@ def tmux(*args)
   out
 end
 
-# 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
-def column(line, text)
-  line[0, line.index(text)].each_char.sum do |char|
-    code = char.ord
-    code.between?(0x1100, 0x115F) || code.between?(0x2E80, 0xA4CF) || code.between?(0xAC00, 0xD7A3) ||
-      code.between?(0xF900, 0xFAFF) || code.between?(0xFE30, 0xFE4F) || code.between?(0xFF00, 0xFF60) ? 2 : 1
-  end
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb) on the private server: rows are found by
+# unfolding. Example: nmk_tree.menu('甲', 'Start agent').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, 'nmk:0.0', ->(message) { fail(message) })
 end
 
-# 左键点屏幕上第 row 行、第 x 列（1 起）。示例：click_at(3, 10)。
-def click_at(row, x)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-end
-
-# 树上标签为 label 的一行：返回 [行号, 标签起始列, 行文本]。示例：tree_row('甲方') -> [5, 40, "… 甲方 >_"]。
-def tree_row(label)
-  pattern = /(?:\A|[\s│])#{Regexp.escape(label)}[^ │]* >_/
-  until_true("#{label} not in the tree") do
-    lines = screen.lines
-    row = lines.index { |line| line.match?(pattern) }
-    next unless row
-    start = lines[row].index(pattern)
-    start += 1 unless lines[row][start..].start_with?(label)
-    [row, column(lines[row], lines[row][start..]), lines[row]]
-  end
-end
-
-# 右键树上一行的标签并点菜单项。示例：row_menu('甲方', 'Start agent')。
-def row_menu(label, item)
-  row, x, = tree_row(label)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
-  entry = ->(line) { line.include?(item) && !line.include?("→ #{item}") }
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) }
-  at = menu.lines.index(&entry)
-  click_at(at, column(menu.lines[at], item) + item.length / 2 + 1)
-end
-
-# 打开树上一行的终端（点它后面的 `>_`）。示例：open_terminal('甲方')。
-def open_terminal(label)
-  row, _, line = tree_row(label)
-  click_at(row, column(line, line[line.index('>_', line.index(label))..]) + 1)
-end
-
+# 右键树上一行的标签并点菜单项。示例：nmk_tree.menu('甲方', 'Start agent')。
+# 打开树上一行的终端（点它后面的 `>_`）。示例：nmk_tree.open_n('甲方')。
 # 读私有台账。示例：registry['changes']['c2']。
 def registry
   JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
@@ -271,7 +237,7 @@ def submit_in_turn(step, title, text)
   File.write(run, ['submit', 'development', step, text].to_json)
   n = agent_ending(step).fetch('GSDV_AGENT_ID')
   File.delete(prefix(n) + '.ran') rescue nil
-  open_terminal(title)
+  nmk_tree.open_n(title)
   # Type once the N's terminal is open (keys sent before it are lost).
   until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "提交开发：#{text}")
@@ -304,7 +270,7 @@ end
 # 用户打开一个 N 的终端再退回树（没在跑的 N 由此启动；准备中的 N 由此不再占准备名额）。
 # 示例：user_opens('甲方')。
 def user_opens(title)
-  open_terminal(title)
+  nmk_tree.open_n(title)
   until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
   tmux('send-keys', '-t', 'nmk:0.0', 'F7')
   until_true("#{title} terminal did not close") { !screen.include?('[F7 Back]') }
@@ -414,11 +380,11 @@ begin
   sources = {}
   submitters = %w[alph01 gate01 catl01 rchk01 aftr01 fnsh01 side01]
   submitters.each do |id|
-    row_menu(steps[id], 'Start agent')
+    nmk_tree.menu(steps[id], 'Start agent')
     sources[id] = agent_ending(id).fetch('GSDV_AGENT_ID')
     submit_in_turn(id, steps[id], "#{steps[id]}的实现")
   end
-  %w[beta01 gamm01].each { |id| row_menu(steps[id], 'Start agent'); sources[id] = agent_ending(id).fetch('GSDV_AGENT_ID') }
+  %w[beta01 gamm01].each { |id| nmk_tree.menu(steps[id], 'Start agent'); sources[id] = agent_ending(id).fetch('GSDV_AGENT_ID') }
   changes = (1..7).map { |i| "c#{i}" }
   until_true("changes #{registry['changes'].to_h.keys}") { registry['changes'].to_h.keys.sort == changes.sort }
   puts 'PASS setup: demo-app; c1 甲方, c2 门槛, c3 目录, c4 复验, c5 后续, c6 收尾 (both after 目录), c7 旁支'
@@ -451,7 +417,7 @@ begin
         ["c2 hold: #{held['c2'].to_json[0, 300]}", "c4 hold: #{held['c4'].to_json[0, 300]}", "c5 hold: #{held['c5'].to_json[0, 300]}"])
 
   # d0. 甲方 N 由用户打开；M 在 c2 里 report 甲方的缺陷：d1，在甲方 N 的信箱里。
-  row_menu('甲方', 'Start agent')
+  nmk_tree.menu('甲方', 'Start agent')
   alpha = identity(sources['alph01'])
   d1 = cli(m1, 'report', 'c2', 'alph01', '甲方的接口少一个字段，门槛工具读不到').fetch('decision_id')
   received(sources['alph01'], "report #{d1}")
@@ -515,7 +481,7 @@ begin
   # d2. 旁支的 K 先 depend d1（c7 的工作等 d1）。乙方由用户打开；M 在 c1 里 report 乙方：d3。
   # 乙方先让 d3 等 c7（d3 → c7 → d1 → d2，不回到 d3：不是环，接受），再整体替换为只等 c1。
   side_hold = cli(k['c7'], 'depend', d1)
-  row_menu('乙方', 'Start agent')
+  nmk_tree.menu('乙方', 'Start agent')
   beta = identity(sources['beta01'])
   d3 = cli(m1, 'report', 'c1', 'beta01', '乙方的配置项与甲方不一致').fetch('decision_id')
   received(sources['beta01'], "report #{d3}")

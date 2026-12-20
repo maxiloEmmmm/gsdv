@@ -55,6 +55,7 @@ require 'digest'
 require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_attend.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
@@ -152,35 +153,14 @@ def click_text(text)
   click_at(row, x + 2)
 end
 
-# 树上标签为 label 的一行：返回 [行号, 标签起始列, 行文本]。示例：tree_row('甲') -> [5, 40, "… 甲 >_"]。
-def tree_row(label)
-  until_true("#{label} not in the tree") do
-    lines = screen.lines
-    pattern = /(?:\A|[\s│])#{Regexp.escape(label)}[^ │]* >_/
-    row = lines.index { |line| line.match?(pattern) }
-    next unless row
-    start = lines[row].index(pattern)
-    start += 1 unless lines[row][start..].start_with?(label)
-    [row, column(lines[row], lines[row][start..]), lines[row]]
-  end
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb) on the private server: rows are found by
+# unfolding. Example: nmk_tree.menu('甲', 'Start agent').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, 'nmk:0.0', ->(message) { fail(message) })
 end
 
-# 右键树上一行的标签并点菜单项。示例：row_menu('戊', 'Start agent')。
-def row_menu(label, item)
-  row, x, = tree_row(label)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
-  entry = ->(line) { line.include?(item) && !line.include?("→ #{item}") }
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) }
-  at = menu.lines.index(&entry)
-  click_at(at, column(menu.lines[at], item) + item.length / 2 + 1)
-end
-
-# 打开树上一行的终端（点它后面的 `>_`）。示例：open_terminal('甲')。
-def open_terminal(label)
-  row, _, line = tree_row(label)
-  click_at(row, column(line, line[line.index('>_', line.index(label))..]) + 1)
-end
-
+# 右键树上一行的标签并点菜单项。示例：nmk_tree.menu('戊', 'Start agent')。
+# 打开树上一行的终端（点它后面的 `>_`）。示例：nmk_tree.open_n('甲')。
 # 读私有台账。示例：registry['changes']['c1']。
 def registry
   JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
@@ -270,7 +250,7 @@ def submit_in_turn(step, title, text)
   run = File.join(@log, "line-run-#{n.delete_prefix('n-')}")
   File.write(run, ['submit', 'development', step, text].to_json)
   File.delete(prefix(n) + '.ran') rescue nil
-  open_terminal(title)
+  nmk_tree.open_n(title)
   # Type once the N's terminal is open (keys sent before it are lost).
   until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "提交开发：#{text}")
@@ -285,7 +265,7 @@ end
 # 从 step 行启动它的 N（还没在跑时）并返回它的 ID。示例：start_n('戊', 'misc01') -> "n-ws"。
 def start_n(title, step)
   n = n_of(step)
-  row_menu(title, 'Start agent') unless File.size?(prefix(n) + '.json') && alive?(n)
+  nmk_tree.menu(title, 'Start agent') unless File.size?(prefix(n) + '.json') && alive?(n)
   identity(n).fetch('GSDV_AGENT_ID')
 end
 
@@ -431,18 +411,7 @@ end
 # 让 step 行的 N 在跑并返回它的 ID：菜单是 Start agent 就点它；gsdv 已在准备启动它（菜单是 Stop agent）时关掉菜单。
 # 示例：ensure_n('丙', 'dark01') -> "n-i-dark-mode"。
 def ensure_n(title, step)
-  row, x, = tree_row(title)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
-  menu = until_true("#{title}: no agent menu") do
-    text = screen
-    text if text.include?('Start agent') || text.include?('Stop agent')
-  end
-  at = menu.lines.index { |line| line.include?('Start agent') && !line.include?('→ Start agent') }
-  if at
-    click_at(at, column(menu.lines[at], 'Start agent') + 6)
-  else
-    tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
-  end
+  nmk_tree.menu(title, 'Start agent', running: :skip)
   identity(n_of(step)).fetch('GSDV_AGENT_ID')
 end
 
@@ -662,7 +631,7 @@ begin
     # r9. 工作区 N 自己起意图名并写进文档（立即提交）：c7 c8 交给 m3。重启后它读过那一条、不再被自动启动准备时，
     # 用户从菜单启动它。
     started = Timeout.timeout(15) { sleep 0.1 until File.size?(prefix('n-ws') + '.json'); true } rescue false
-    row_menu('戊', 'Start agent') unless started
+    nmk_tree.menu('戊', 'Start agent') unless started
     np = identity('n-ws', 40).fetch('GSDV_AGENT_ID')
     old_file = File.join(root, 'edit-old.md')
     new_file = File.join(root, 'edit-new.md')
@@ -715,7 +684,7 @@ begin
           ["stop row: #{stop.to_json}", "start row: #{start.to_json}", "session: #{session.to_json}"])
 
     # r11. 暂停（M1 记为暂停的 M），在 M2 的 tab 上确认恢复。
-    row_menu('甲', 'Pause workspace')
+    nmk_tree.menu('甲', 'Pause workspace')
     paused = until_true('not paused') { registry['environment_pause'] }
     # The pause clears the stall rows above the M tabs (K2 / K3 [Restart]) and moves the tabs up:
     # click once the paused view is drawn, or the click lands on the row a K card moved into.

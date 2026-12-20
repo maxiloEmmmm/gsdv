@@ -33,6 +33,7 @@ require 'shellwords'
 require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
@@ -136,47 +137,13 @@ def tmux(*args)
   out
 end
 
-# 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
-def column(line, text)
-  line[0, line.index(text)].each_char.sum do |char|
-    code = char.ord
-    code.between?(0x1100, 0x115F) || code.between?(0x2E80, 0xA4CF) || code.between?(0xAC00, 0xD7A3) ||
-      code.between?(0xF900, 0xFAFF) || code.between?(0xFE30, 0xFE4F) || code.between?(0xFF00, 0xFF60) ? 2 : 1
-  end
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb) on the private server: rows are found by
+# unfolding. Example: nmk_tree.menu('甲', 'Start agent').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, 'nmk:0.0', ->(message) { fail(message) })
 end
 
-# 左键点屏幕上第 row 行、第 x 列（1 起）。示例：click_at(3, 10)。
-def click_at(row, x)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-end
-
-# 树上标签为 label 的一行（窄列里标题会被截断）：返回 [行号, 标签起始列, 行文本]。
-# 示例：tree_row('窗口打开') -> [5, 40, "… 窗口打开 >_"]。
-def tree_row(label)
-  prefixes = label.length.downto([2, label.length].min).map { |n| label[0, n] }
-  until_true("#{label} not in the tree") do
-    lines = screen.lines
-    prefixes.lazy.filter_map do |prefix|
-      pattern = /(?:\A|[\s│])#{Regexp.escape(prefix)}[^ │]* >_/
-      row = lines.index { |line| line.match?(pattern) }
-      next unless row
-      start = lines[row].index(pattern)
-      start += 1 unless lines[row][start..].start_with?(prefix)
-      [row, column(lines[row], lines[row][start..]), lines[row]]
-    end.first
-  end
-end
-
-# 右键树上一行的标签并点菜单项。示例：row_menu('窗口打开', 'Start agent')。
-def row_menu(label, item)
-  row, x, = tree_row(label)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
-  entry = ->(line) { line.include?(item) && !line.include?("→ #{item}") }
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) }
-  at = menu.lines.index(&entry)
-  click_at(at, column(menu.lines[at], item) + item.length / 2 + 1)
-end
-
+# 右键树上一行的标签并点菜单项。示例：nmk_tree.menu('窗口打开', 'Start agent')。
 # fixture 记录的、ID 以 -<suffix> 结尾的 agent 环境。示例：agent_ending('ws') -> {GSDV_AGENT_ID: n-ws}。
 def agent_ending(suffix)
   until_true("agent -#{suffix} did not start") do
@@ -268,7 +235,7 @@ begin
 
   # One N per intent: the task row's Start agent starts the workspace N, which owns these
   # documents (no intent); it edits the task and the step alike.
-  row_menu('sections', 'Start agent')
+  nmk_tree.menu('sections', 'Start agent')
   task_n = agent_ending('ws')
   step_n = task_n
   task_node = 'n-root-r001-p001-t001'

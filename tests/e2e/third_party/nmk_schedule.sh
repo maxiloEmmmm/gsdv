@@ -40,6 +40,7 @@ require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
@@ -111,31 +112,10 @@ def screen
   TmuxCapture.capture(@socket, 'nmk:0.0')
 end
 
-# Terminal column of a text in a line (wide characters take two cells). Example: column('中a', 'a') -> 2.
-def column(line, text)
-  line[0, line.index(text)].each_char.sum do |char|
-    code = char.ord
-    code.between?(0x1100, 0x115F) || code.between?(0x2E80, 0xA4CF) || code.between?(0xAC00, 0xD7A3) ||
-      code.between?(0xF900, 0xFAFF) || code.between?(0xFE30, 0xFE4F) || code.between?(0xFF00, 0xFF60) ? 2 : 1
-  end
-end
-
-# Click a cell with a mouse button (0 left, 2 right). Example: click_at(3, 10, 2).
-def click_at(row, x, button = 0)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<#{button};#{x};#{row + 1}M\e[<#{button};#{x};#{row + 1}m")
-end
-
-# Right-click the first line matching `pattern` and pick a menu item.
-# Example: node_menu(/Tools >_/, 'Start agent').
-def node_menu(pattern, item)
-  frame = until_true("missing #{pattern.inspect}") { text = screen; text if text.lines.any? { |line| line.match?(pattern) } }
-  row = frame.lines.index { |line| line.match?(pattern) }
-  line = frame.lines[row]
-  click_at(row, column(line, line[pattern]) + 2, 2)
-  entry = ->(text) { text.include?(item) && !text.include?("→ #{item}") }
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) }
-  at = menu.lines.index(&entry)
-  click_at(at, column(menu.lines[at], item) + item.length / 2 + 1)
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb) on the private server: rows are found by
+# unfolding. Example: nmk_tree.menu('Tools', 'Start agent').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, 'nmk:0.0', ->(message) { fail(message) })
 end
 
 # The private ledger. Example: registry['changes']['c1'].
@@ -251,14 +231,11 @@ def scene(count, extra)
   until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') }
   until_true('git check still running') { !screen.include?('Checking git') }
   # The intent's N, opened from the step row and talked to by the user, submits the changes.
-  node_menu(/Tools >_/, 'Start agent')
+  nmk_tree.menu('Tools', 'Start agent')
   @n = identity(leaf)
   input = prefix(leaf) + '.stdin'
   until_true('Tools terminal') do
-    frame = screen
-    row = frame.lines.index { |line| line.include?('Tools >_') }
-    line = frame.lines[row] if row
-    click_at(row, column(line, line[line.index('>_', line.index('Tools >_'))..]) + 1) if row
+    nmk_tree.open_n('Tools')
     sleep 0.5
     screen.include?('[F7 Back]')
   end

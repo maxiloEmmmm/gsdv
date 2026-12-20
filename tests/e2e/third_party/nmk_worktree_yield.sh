@@ -45,6 +45,7 @@ require 'timeout'
 require 'digest'
 require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
@@ -129,8 +130,14 @@ def click_at(row, x, button = 0)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<#{button};#{x};#{row + 1}M\e[<#{button};#{x};#{row + 1}m")
 end
 
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb) on the private server: rows are found by
+# unfolding. Example: nmk_tree.menu('Tools', 'Start agent').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, 'nmk:0.0', ->(message) { fail(message) })
+end
+
 # Right-click the first line matching `pattern` and pick a menu item.
-# Example: node_menu(/\bK1\b/, 'Stop agent').
+# Example: node_menu(/(?<=\A\S )K1\b/, 'Stop agent').
 def node_menu(pattern, item)
   frame = until_true("missing #{pattern.inspect}") { text = screen; text if text.lines.any? { |line| line.match?(pattern) } }
   row = frame.lines.index { |line| line.match?(pattern) }
@@ -292,14 +299,11 @@ begin
 
   # The intent's N, opened from the step and talked to by the user, submits four development
   # changes of the step.
-  node_menu(/Tools >_/, 'Start agent')
+  nmk_tree.menu('Tools', 'Start agent')
   n = identity(leaf)
   input = prefix(leaf) + '.stdin'
   until_true('Tools terminal') do
-    frame = screen
-    row = frame.lines.index { |line| line.include?('Tools >_') }
-    line = frame.lines[row] if row
-    click_at(row, column(line, line[line.index('>_', line.index('Tools >_'))..]) + 1) if row
+    nmk_tree.open_n('Tools')
     sleep 0.5
     screen.include?('[F7 Back]')
   end
@@ -398,7 +402,7 @@ begin
   # r4. The user stops k1; the yielded k3 is told something and takes the stopped k1's tree.
   File.write(File.join(tree('k1'), 'k1-more.txt'), "k1 more\n")
   sleep 2.5
-  node_menu(/\bK1\b/, 'Stop agent')
+  node_menu(/(?<=\A\S )K1\b/, 'Stop agent')
   until_true('k1 was not stopped') { registry.dig('agent_configs', 'k1', 'stopped') }
   rows = journal.size
   cli(m1, 'tell', 'k3', 'Interface note for k3', '--change', 'c3')
@@ -412,7 +416,7 @@ begin
   rows2 = journal.size
   before = starts('k1')
   seen = digests('k1').size
-  node_menu(/\bK1\b/, 'Start agent')
+  node_menu(/(?<=\A\S )K1\b/, 'Start agent')
   started_queued = within(10) { journal.drop(rows2).find { |row| %w[worktree_queued worktree_prepare].include?(row['ev']) && row['agent'] == 'k1' } }
   back = restarted('k1', before)
   note = within(30) { digests('k1').drop(seen).find { |d| d.include?('Your worktree was taken back while you were idle') } }

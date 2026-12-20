@@ -51,6 +51,7 @@ require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
 require 'shellwords'
 require 'timeout'
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_tree.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
@@ -118,70 +119,14 @@ def tmux(*args)
   out
 end
 
-# 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
-def column(line, text)
-  line[0, line.index(text)].each_char.sum do |char|
-    code = char.ord
-    code.between?(0x1100, 0x115F) || code.between?(0x2E80, 0xA4CF) || code.between?(0xAC00, 0xD7A3) ||
-      code.between?(0xF900, 0xFAFF) || code.between?(0xFE30, 0xFE4F) || code.between?(0xFF00, 0xFF60) ? 2 : 1
-  end
-end
-
-# 左键点屏幕上第 row 行、第 x 列（1 起）。示例：click_at(3, 10)。
-def click_at(row, x)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
-end
-
-# 树上标签为 label 的一行（窄列里标题会被截断）：返回 [行号, 标签起始列, 行文本]。
-# 示例：tree_row('入口') -> [5, 40, "… 入口 >_ Blocked c3"]。
-def tree_row(label)
-  prefixes = label.length.downto([2, label.length].min).map { |n| label[0, n] }
-  until_true("#{label} not in the tree") do
-    lines = screen.lines
-    prefixes.lazy.filter_map do |prefix|
-      pattern = /(?:\A|[\s│])#{Regexp.escape(prefix)}[^ │]* >_/
-      row = lines.index { |line| line.match?(pattern) }
-      next unless row
-      start = lines[row].index(pattern)
-      start += 1 unless lines[row][start..].start_with?(prefix)
-      [row, column(lines[row], lines[row][start..]), lines[row]]
-    end.first
-  end
+# The NMK tree (tests/e2e/fixtures/nmk_tree.rb) on the private server: rows are found by
+# unfolding. Example: nmk_tree.menu('甲', 'Start agent').
+def nmk_tree
+  @nmk_tree ||= NmkTree.new(@socket, 'nmk:0.0', ->(message) { fail(message) })
 end
 
 # 从树上一行的菜单启动它所属的 N（意图的 N）；它已在跑（菜单是 Stop agent）时关掉菜单即可。
-# 示例：start_n('甲')。
-def start_n(label)
-  row, x, = tree_row(label)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
-  menu = until_true("#{label}: no agent menu") do
-    text = screen
-    text if text.include?('Start agent') || text.include?('Stop agent')
-  end
-  at = menu.lines.index { |line| line.include?('Start agent') && !line.include?('→ Start agent') }
-  if at
-    click_at(at, column(menu.lines[at], 'Start agent') + 6)
-  else
-    tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
-  end
-end
-
-# 右键树上一行的标签并点菜单项。示例：row_menu('入口', 'Start agent')。
-def row_menu(label, item)
-  row, x, = tree_row(label)
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
-  entry = ->(line) { line.include?(item) && !line.include?("→ #{item}") }
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) }
-  at = menu.lines.index(&entry)
-  click_at(at, column(menu.lines[at], item) + item.length / 2 + 1)
-end
-
-# 打开树上一行的终端（点它后面的 `>_`）。示例：open_terminal('入口')。
-def open_terminal(label)
-  row, _, line = tree_row(label)
-  click_at(row, column(line, line[line.index('>_', line.index(label[0, 2]))..]) + 1)
-end
-
+# 打开树上一行的终端（点它后面的 `>_`）。示例：nmk_tree.open_n('入口')。
 # 读私有台账。示例：registry['changes']['c3']。
 def registry
   JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
@@ -311,7 +256,7 @@ def submit_in_turn(step, title, text)
   File.write(run, ['submit', 'development', step, text].to_json)
   n = agent_ending('e2e').fetch('GSDV_AGENT_ID')
   File.delete(prefix(n) + '.ran') rescue nil
-  open_terminal(title)
+  nmk_tree.open_n(title)
   # Type once the N's terminal is open (keys sent before it are lost).
   until_true("#{title} terminal did not open") { screen.include?('[F7 Back]') }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "提交开发：#{text}")
@@ -441,7 +386,7 @@ begin
     launch
 
     # 意图的 N 在用户开启的轮次里逐个提交开发（顺序决定 ID）；step 行的 Start agent 启动的就是它。
-    start_n('组件甲')
+    nmk_tree.menu('组件甲', 'Start agent', running: :skip)
     intent_n = agent_ending('e2e').fetch('GSDV_AGENT_ID')
     sources = %w[alph01 beta01 entr01 pack01].to_h { |id| [id, intent_n] }
     [%w[alph01 组件甲], %w[beta01 组件乙], %w[entr01 入口]].each do |id, title|
@@ -495,7 +440,7 @@ begin
            "block reply: #{blocked.to_json}"])
 
     # 用户从合包行打开意图的 N：它用 ask-user 登记两个问用户的问题 d1、d2（立即生效）。
-    start_n('合包')
+    nmk_tree.menu('合包', 'Start agent', running: :skip)
     pack = identity(pack_n)
     d1 = cli(pack, 'ask-user', '合包要不要带调试符号？', '--option', '带', '--option', '不带', '--recommend', '带').fetch('decision_id')
     d2 = cli(pack, 'ask-user', '合包放哪个目录？').fetch('decision_id')
@@ -671,7 +616,7 @@ begin
           ["plan_answers after d1 was answered: #{answers.to_json}", "#{workers['c6']} note: #{k6_note.gsub("\n", ' ⏎ ')[0, 300]}"])
 
     # r14（后半）：c6 的 K 已放行，再改一次：note 同样说 K 会在下次派工读到，不再推 amend。
-    start_n('合包')
+    nmk_tree.menu('合包', 'Start agent', running: :skip)
     pack = identity(pack_n)
     released_note = spec_note(pack, 'pack01', '合包的说明（一）。', '合包的说明（二）。', 'c6')
     reads_next = ->(note) { note.include?('K 会在下次派工读到') && note.include?('amend c6 --invalidates') && !note.include?('要 K 按') }
