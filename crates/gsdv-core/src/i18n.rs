@@ -796,6 +796,9 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Close" => "关闭",
         "Pause workspace" => "暂停工作区",
         "New sessions for all agents" => "全部新会话",
+        "New sessions for all agents: stop every N, M and K, remove every K and its worktree (branches and commits are kept); every session starts over. Continue?" => {
+            "全部新会话：停掉所有 N、M、K，删除所有 K 及其工作目录（分支和提交保留），所有会话从头开始。确认？"
+        }
         "Resume workspace" => "恢复工作区",
         "Cancel" => "取消",
         "OK" => "确定",
@@ -1618,6 +1621,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Close" => "閉じる",
         "Pause workspace" => "作業領域を一時停止",
         "New sessions for all agents" => "全エージェントを新しいセッションに",
+        "New sessions for all agents: stop every N, M and K, remove every K and its worktree (branches and commits are kept); every session starts over. Continue?" => {
+            "全エージェントを新しいセッションに：すべての N・M・K を停止し、すべての K とその作業ディレクトリを削除します（ブランチとコミットは残ります）。すべてのセッションを最初からやり直します。よろしいですか？"
+        }
         "Resume workspace" => "作業領域を再開",
         "Cancel" => "キャンセル",
         "OK" => "OK",

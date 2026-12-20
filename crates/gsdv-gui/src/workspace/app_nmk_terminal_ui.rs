@@ -101,12 +101,10 @@ impl GsdvGuiApp {
                 ui.close();
             }
         });
-        if let Some(action) = pause_action {
-            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::Canvas(path.to_owned(), action),
-            )));
-        }
         let helix_dir = config.helix_work_dir.clone();
+        if let Some(action) = pause_action {
+            self.apply_nmk_pause_menu(path, action);
+        }
         if let Some(reply) = quick_reply {
             self.queue_nmk_input(path, id, kind, NmkInput::Reply(reply));
         }
@@ -243,6 +241,26 @@ impl GsdvGuiApp {
             return Some(NmkCanvasAction::FreshSessions);
         }
         None
+    }
+
+    /// Run a choice of [`Self::nmk_pause_menu`]: 「全部新会话」 asks first in a modal, the
+    /// pause and resume go out at once. Example: FreshSessions -> the confirmation opens.
+    pub(super) fn apply_nmk_pause_menu(
+        &mut self,
+        path: &Path,
+        action: crate::workspace::nmk_canvas::NmkCanvasAction,
+    ) {
+        use crate::workspace::nmk_canvas::NmkCanvasAction;
+        if matches!(action, NmkCanvasAction::FreshSessions) {
+            self.ctl
+                .set_active_app_dialog(Some(AppDialog::NmkFreshSessions {
+                    path: path.to_owned(),
+                }));
+            return;
+        }
+        self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            RuntimeEvent::Canvas(path.to_owned(), action),
+        )));
     }
 
     /// Translate a shared context-menu choice. Example: changing K2's provider opens its input.

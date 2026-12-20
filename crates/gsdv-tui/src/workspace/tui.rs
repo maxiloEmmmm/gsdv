@@ -238,6 +238,8 @@ pub(super) enum TuiAppAction {
     Acknowledge,
     /// Apply a node command to its stable workspace and actor, e.g. stop m1 from its terminal.
     ManageNmk(PathBuf, String, NmkAgentAction),
+    /// Apply a confirmed canvas command to its workspace, e.g. 「全部新会话」 after 确认.
+    NmkCanvas(PathBuf, crate::workspace::nmk_canvas::NmkCanvasAction),
     /// Save the model and provider defaults for the addressed workspace.
     NmkWorkspaceModels(PathBuf, NmkWorkspaceModels, NmkDefaults),
     /// Apply a popup choice or column input to the still-open NMK settings table.
@@ -659,6 +661,9 @@ impl WorkspaceApp {
                 .ctl
                 .workspace
                 .apply_nmk_agent_action(&path, &id, action),
+            TuiAppAction::NmkCanvas(path, action) => self.queue_frontend_event(
+                AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Canvas(path, action))),
+            ),
             TuiAppAction::NmkSettingsEdit(parent, edit) => {
                 if let Some(TuiLayer::NmkSettings(table)) = self.tui_layer_mut(parent) {
                     table.apply(edit);
@@ -3953,9 +3958,13 @@ impl TuiState {
                 ContextTarget::Canvas => vec![
                     entry(tr("NMK Settings…").into(), NmkCanvasAction::Models),
                     pause,
-                    entry(
-                        tr("New sessions for all agents").into(),
-                        NmkCanvasAction::FreshSessions,
+                    // Destructive (every K and its tree go): asks first.
+                    menu_confirm(
+                        tr("New sessions for all agents"),
+                        tr(
+                            "New sessions for all agents: stop every N, M and K, remove every K and its worktree (branches and commits are kept); every session starts over. Continue?",
+                        ),
+                        TuiAppAction::NmkCanvas(path.to_owned(), NmkCanvasAction::FreshSessions),
                     ),
                 ],
                 ContextTarget::Node(id) | ContextTarget::Terminal(id) => {

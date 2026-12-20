@@ -20,6 +20,7 @@ mod dispatch;
 pub mod doc_change;
 mod drop;
 mod fact;
+mod fresh;
 mod git_check;
 mod guard;
 mod lane;
