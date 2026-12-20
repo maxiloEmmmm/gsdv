@@ -109,8 +109,8 @@ def verify_reply_panel
     path = File.join(@tmp, 'manager-recoveries')
     File.file?(path) && (%w[m1] - File.readlines(path,chomp:true)).empty?
   end
-  # Both edges of the five-cell document button must open the root Markdown.
-  scope = '[ ▤ ] >_'
+  # Both edges of the five-cell repository icon on the tree's root row must open the root Markdown.
+  scope = '[ ▤ ]'
   line, y = shown(scope).lines.each_with_index.find { |row, _| row.include?(scope) }
   [0, 4].each do |offset|
     click('desktop')
@@ -406,7 +406,7 @@ begin
     start_tui
     shown('[Ctrl+Q]')
     key('F8')
-    shown('Task')
+    shown('[ ▤ ]')
     if reply_panel
       verify_reply_panel
       puts 'PASS lower-left questions, full-height native terminal, typed-text restore and manager restoration'
@@ -423,12 +423,11 @@ begin
     capture('tui-node-menu')
     key('Escape')
 
-    key('Home')
-    key('Right')
-    shown('desktop')
-    key('Right')
-    shown('navigation')
-    key('Right')
+    # The tree: the navigation task is folded (nothing in flight under it); its ▸ opens it and
+    # selects it.
+    line, y = shown('▸ t001 navigation').lines.each_with_index.find { |row, _| row.include?('▸ t001 navigation') }
+    x = line.index('▸ t001 navigation') + 1
+    tmux('send-keys','-l','-t',@pane,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
     shown('Keyboard')
     # A step saved outside gsdv (an editor in another window) while NMK stays open. gsdv does not
     # watch or poll files: it looks at the next explicit moment, here the terminal regaining
@@ -504,14 +503,9 @@ begin
     reply('accept','c1','1')
     until_true('the accept did not take effect') { registry.dig('changes','c1','reviews',0,'status') == 'accepted' }
     key('F7')
-    # Back to the Keyboard step, as the graph cursor was before (Home, then Right three times).
-    click('navigation')
-    key('Home')
-    key('Right')
-    shown('desktop')
-    key('Right')
-    shown('navigation')
-    key('Right')
+    # Back to the navigation task (its row selects it and opens its Markdown); its N is the one
+    # Enter opens below.
+    click('t001 navigation')
     shown('Keyboard')
     running_before_pin = codex_children
     open_model_provider('M1')

@@ -211,6 +211,14 @@ pub enum NmkCanvasAction {
     /// Restart an agent work is stuck on, from its stall line's [重启], e.g. "m1" (resumes its
     /// session, clears a breaker stop).
     Restart(String),
+    /// The user's words about a document node, for the N that owns it (the workspace N when the
+    /// node has no intent), e.g. Tell { node: "n-root-r001-p001-t001", text: "先做后端" }.
+    Tell {
+        /// The document node the user spoke about, e.g. a task's ID.
+        node: String,
+        /// What the user typed, e.g. "先做后端".
+        text: String,
+    },
 }
 
 /// One workflow row or agent slot, identified by its stable NMK ID.

@@ -289,6 +289,14 @@ Modes (second argument, not E2E_ONLY): `attention` (--user holds through their N
 ### tui_nmk_reply_titles.sh — NMK reply area clicks in the TUI, one N per intent
 - `E2E_ONLY=reply-clicks sh tests/e2e/third_party/tui_nmk_reply_titles.sh` — the divider above the M tab row takes no click, the last reply's detail row opens its N and the question panel, the M1 tab opens M1
 
+### tui_nmk_tree.sh — the NMK view's cross-repository tree in the TUI: three repositories, a coordination task with ↗ References, one developing and one waiting change (one TUI session)
+- `E2E_ONLY=tree-status bash tests/e2e/third_party/tui_nmk_tree.sh` — all repositories in one tree; narrow titles cut with "…"; F5 widens it: full titles and statuses (`K1 开发中`, `等 d5 · N 分钟`), Esc narrows; the reply area has 待确认 │ 文档变更, no 进度 tab
+- `E2E_ONLY=fold bash tests/e2e/third_party/tui_nmk_tree.sh` — the ▾ of a repository folds it (the folded row shows `(1) K1 开发中`), ▸ unfolds it
+- `E2E_ONLY=reference-jump bash tests/e2e/third_party/tui_nmk_tree.sh` — a `↗ svc-b#bbbbbb` row under the coordination task jumps into folded svc-b: unfolded, bbbbbb selected
+- `E2E_ONLY=row-opens-doc bash tests/e2e/third_party/tui_nmk_tree.sh` — a click on a tree row opens its Markdown in the center
+- `E2E_ONLY=change-note bash tests/e2e/third_party/tui_nmk_tree.sh` — F5, `e`, text, Enter on a task: its owner N reads 「用户对 orbitws#p001/t001 fav 说：…」 (mailbox) and opens in the center
+- `E2E_ONLY=quit-unsaved bash tests/e2e/third_party/tui_nmk_tree.sh` — Ctrl+Q with an unsaved Markdown edit asks 退出前保存修改？; Cancel keeps the TUI, Discard quits without writing
+
 ### tui_nmk_workspace.sh — multi-repo NMK roles in the TUI: workspace N, report to a repository (one TUI session)
 - `E2E_ONLY=workspace-n-takeover sh tests/e2e/third_party/tui_nmk_workspace.sh` — workspace N: notify refused as removed, prompt lists the repositories, its spec edit of an intent task hands it to N · fav-delete; the takeover ([接手 from n-ws]) is delivered once, no done
 - `E2E_ONLY=report-to-repo sh tests/e2e/third_party/tui_nmk_workspace.sh` — M's `report` to a repository without an intent reaches the workspace N, naming the node

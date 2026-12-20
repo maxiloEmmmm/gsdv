@@ -458,7 +458,8 @@ begin
            'TERM=xterm-256color']
     command = Shellwords.join([*env, binary, 'tui', '--fps', '30', '--agent=codex'])
     tmux('new-session', '-d', '-x', '200', '-y', '48', '-c', workspace, '-s', 'menu', "exec #{command}")
-    repo_control = '[ ▤ ] >_'
+    # The repository row: its icon and name, then the `>_` that opens its N.
+    repo_control = '[ ▤ ] workspace >_'
     click(*at(repo_control, cells(repo_control.split('>_', 2).first)), 0)
     until_true('repo N did not start above') { screen.include?("codex native session #{ROOT_N}") }
     frame = until_true('reply tab missing') { text = screen; text if text.include?('Which key opens search?') && text.include?('N · keys') }

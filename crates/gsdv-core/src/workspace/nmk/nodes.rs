@@ -974,6 +974,10 @@ impl WorkspaceRuntime {
                 );
                 Ok(())
             }
+            NmkCanvasAction::Tell { node, text } => {
+                self.nmk_user_note(index, &node, &text);
+                Ok(())
+            }
         };
         if let Err(error) = result {
             self.push_toast(error, ToastLevel::Error);

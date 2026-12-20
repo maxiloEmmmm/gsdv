@@ -115,13 +115,7 @@ pub fn lines(state: &NmkState, requirements: &[NmkRequirement], now: u64) -> Vec
             .iter()
             .find(|node| node.id == change.target())
             .map_or_else(|| change.target().to_owned(), |node| node.label.clone());
-        let (shown, entered) = change_state(state, id, change);
-        // The stamp counts while it names the state shown; before the first stamp, the
-        // ledger's own time of the state, else now.
-        let since = match &change.state_since {
-            Some(mark) if mark.state == shown.key() => mark.at,
-            _ => entered.unwrap_or(now),
-        };
+        let (shown, since) = state_since(state, id, change, now);
         groups[at].changes.push(ProgressLine {
             change: id.clone(),
             step,
@@ -160,6 +154,19 @@ pub fn lines(state: &NmkState, requirements: &[NmkRequirement], now: u64) -> Vec
             })
     });
     groups
+}
+
+/// Where change `id` is and since when (unix ms): the stamp while it names the state shown;
+/// before the first stamp, the ledger's own time of the state, else `now`. The progress lines
+/// and the TUI tree's status read it. Example: c9 after `depend c2`, stamped {waiting, T} ->
+/// (Waiting("c2"), T); c4 developing without a stamp -> (Developing, now).
+pub fn state_since(state: &NmkState, id: &str, change: &NmkChange, now: u64) -> (ChangeState, u64) {
+    let (shown, entered) = change_state(state, id, change);
+    let since = match &change.state_since {
+        Some(mark) if mark.state == shown.key() => mark.at,
+        _ => entered.unwrap_or(now),
+    };
+    (shown, since)
 }
 
 /// How many open changes wait on each change: a hold of the waiter still lists it (`depend`,

@@ -1450,6 +1450,11 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         tui.sync_layout_and_terminals(app);
         tui.sync_markdown_workbenches(app);
         tui.finish_pending_markdown_navigation(app);
+        // Ctrl+Q confirmed in the unsaved-Markdown prompt (Discard, or once Save landed).
+        if tui.quit_requested {
+            loop_ctx.quit();
+            return;
+        }
         tui.request_markdown_images(app);
         tui.request_markdown_charts(app);
         tui.sync_live_panel(app);
@@ -1755,6 +1760,8 @@ enum HitAction {
     RefreshFiles,
     /// Open the workspace's NMK overview Live Panel, kept up to date while visible.
     OpenNmkOverview(PathBuf),
+    /// Quit the app (Ctrl+Q), after the unsaved-Markdown prompt when a draft is dirty.
+    Quit,
     /// 选择 workspace。
     SelectWorkspace(usize),
     /// 选择 Agent pane/tab。
@@ -2158,6 +2165,8 @@ struct TuiState {
     markdown_workbenches: MarkdownWorkbenches,
     /// 保存成功后才允许执行的 Markdown 导航。
     pending_markdown_navigation: Option<PendingMarkdownNavigation>,
+    /// 未保存确认之后决定退出（Discard，或 Save 成功）；本批事件结束时退出主循环。
+    quit_requested: bool,
     /// 当前布局中的可见 panes。
     visible_panes: Vec<PaneLayout>,
     /// 当前布局中的 row/column 折叠恢复区。
@@ -2217,6 +2226,7 @@ impl TuiState {
             directory_browser: DirectoryBrowser::default(),
             markdown_workbenches: MarkdownWorkbenches::default(),
             pending_markdown_navigation: None,
+            quit_requested: false,
             visible_panes: Vec::new(),
             layout_restore_regions: Vec::new(),
             quick_reply_strip: TuiRect::default(),
@@ -3323,6 +3333,7 @@ impl TuiState {
             TerminalEvent::Key(key)
                 if app.ctl.top_input_layer().is_none()
                     && self.nmk.terminal_selected(app)
+                    && !self.nmk.tree_key(&key)
                     && !(key.code == KeyCode::F(8) && key.modifiers.is_empty())
                     && !is_quit_key(&key) =>
             {
@@ -3373,9 +3384,17 @@ impl TuiState {
                         );
                     }
                 } else if self.handle_global_key(key, app) {
+                    // Ctrl+Q with an unsaved Markdown draft asks first, like leaving it.
+                    if !self.guard_markdown_leave(HitAction::Quit, 0, 0, app) {
+                        return Ok(false);
+                    }
                     return Ok(true);
                 } else if app.tui_nmk_active() {
-                    if self.markdown_workbenches.focused.as_deref() == Some("nmk-step")
+                    if self.nmk.tree_key(&key) {
+                        // The tree takes the keyboard from the Markdown editor too.
+                        self.markdown_workbenches.focused = None;
+                        self.nmk.key(key, app);
+                    } else if self.markdown_workbenches.focused.as_deref() == Some("nmk-step")
                         && !self.nmk.markdown_area().is_empty()
                     {
                         let shown = self.shown_workbenches(app);
@@ -3924,7 +3943,10 @@ impl TuiState {
             return;
         }
         if app.tui_nmk_active() {
-            if self.nmk.markdown_area().contains(event.column, event.row) {
+            // A widened tree lies over the Markdown and takes the pointer first.
+            if self.nmk.markdown_area().contains(event.column, event.row)
+                && !self.nmk.over_tree(event.column, event.row)
+            {
                 if right {
                     self.handle_right_click(event, app);
                     return;
@@ -4569,6 +4591,33 @@ impl TuiState {
         self.dirty = true;
     }
 
+    /// 离开当前路由画出的 Markdown 草稿前的拦截：有未保存草稿时打开 Save / Discard / Cancel
+    /// 确认（确认后再执行 `action`）并返回 false；没有时返回 true，调用方直接执行。
+    ///
+    /// 适用场景：切换文件、视图、工作区与 Ctrl+Q。示例：编辑中按 Ctrl+Q -> 弹确认，false。
+    fn guard_markdown_leave(
+        &mut self,
+        action: HitAction,
+        x: u16,
+        y: u16,
+        app: &mut WorkspaceApp,
+    ) -> bool {
+        if !self
+            .markdown_workbenches
+            .shown(self.shown_workbenches(app))
+            .any(MarkdownWorkbench::dirty)
+        {
+            return true;
+        }
+        app.open_tui_layer(TuiLayer::MarkdownUnsaved {
+            pending: Box::new(action),
+            x,
+            y,
+        });
+        self.dirty = true;
+        false
+    }
+
     /// 执行点击区域动作或打开对应菜单。
     ///
     /// 适用场景：鼠标 Down。示例：左键 pane -> 聚焦输入目标。
@@ -4599,20 +4648,13 @@ impl TuiState {
                 | HitAction::OpenDirectory
                 | HitAction::OpenWorkspaceTerminal
                 | HitAction::OpenWorkspaceHelix
-        ) && self
-            .markdown_workbenches
-            .shown(self.shown_workbenches(app))
-            .any(MarkdownWorkbench::dirty)
+                | HitAction::Quit
+        ) && !self.guard_markdown_leave(action.clone(), x, y, app)
         {
-            app.open_tui_layer(TuiLayer::MarkdownUnsaved {
-                pending: Box::new(action),
-                x,
-                y,
-            });
-            self.dirty = true;
             return;
         }
         match action {
+            HitAction::Quit => self.quit_requested = true,
             HitAction::NmkCanvas(path, action) => {
                 if app
                     .ctl
@@ -5865,6 +5907,8 @@ impl TuiState {
                             &mut self.hit_regions,
                             &app.ctl.local_images,
                         );
+                        // The tree with the keyboard lies over the center drawn above.
+                        self.nmk.draw_overlay(&mut frame);
                     } else {
                         self.draw_panes(&mut frame, app);
                         self.draw_quick_reply_strip(&mut frame, app);
@@ -6804,12 +6848,17 @@ impl TuiState {
                 }
                 TuiLayer::NmkSettings(table) => table.draw(language, frame, self.size),
                 TuiLayer::Pomodoro => draw_pomodoro_panel(frame, self.size, app),
-                TuiLayer::MarkdownUnsaved { .. } => {
+                TuiLayer::MarkdownUnsaved { pending, .. } => {
                     let width = 52_u16.min(self.size.0.saturating_sub(4));
                     let x = self.size.0.saturating_sub(width) / 2;
                     let y = self.size.1.saturating_sub(6) / 2;
                     draw_box(frame, x, y, width, 6, tr("Unsaved Markdown"));
-                    overlay_text(frame, y + 2, x + 2, tr("Save changes before switching?"));
+                    let question = if matches!(**pending, HitAction::Quit) {
+                        "Save changes before quitting?"
+                    } else {
+                        "Save changes before switching?"
+                    };
+                    overlay_text(frame, y + 2, x + 2, tr(question));
                     overlay_text(frame, y + 4, x + 2, tr("[Save]"));
                     overlay_text(frame, y + 4, x + 10, tr("[Discard]"));
                     overlay_text(frame, y + 4, x + 21, tr("[Cancel]"));
