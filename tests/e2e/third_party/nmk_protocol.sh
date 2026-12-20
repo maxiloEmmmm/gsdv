@@ -42,7 +42,7 @@
 # Round decisions (a separate gsdv; case decision-holds, O-53 / O-54):
 # Ks `depend` on a pending decision and go on with its answer once it is answered (or
 # withdrawn); each plan works from the spec commit recorded at its first dispatch. Orbit round 7:
-# the hold reads 「等 dX 答复」 and leads the overview rows (O-60), its N is told it answers dX
+# a `depend` hold has no reason text (O-60), its N is told it answers dX
 # (O-61), the N and its K see the decision already open (O-57). Round 7 decisions: a released
 # answer joins the plan basis (show, edit notes, O-58); an amend takes effect at once and leaves
 # holds that wait for a decision alone.
@@ -1141,7 +1141,7 @@ end
 # Ks `depend` on the fix change and idle with uncommitted work, filling every slot; the fix's K
 # still gets a slot: the K held longest yields its tree (its work committed as `wip (gsdv)` on its
 # branch, its process stopped, not parked). A tell to it is deferred and it stays down while held;
-# the overview shows 「已让出 worktree · 等 cN」. When the fix lands the hold is released: the K
+# When the fix lands the hold is released: the K
 # gets the free K's slot, its tree is rebuilt from its branch with the fix merged in, and it
 # resumes with the release note and the deferred tell. Example: round_yield(tmp, binary).
 def round_yield(tmp, binary)
@@ -1233,13 +1233,7 @@ def round_yield(tmp, binary)
   abort "tell was not deferred: #{told}" unless told['deferred'].to_s.include?('gave up its worktree')
   sleep 1
   abort 'the tell started the held k1' unless journal.count { |row| row['ev'] == 'start' && row['agent'] == 'k1' } == starts
-  overview = until_true('the overview lacks the yielded K') do
-    out, _, status = Open3.capture3(m1.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
-                                    @binary, 'nmk', 'overview', '--markdown')
-    out if status.success? && out.include?("已让出 worktree · 等 #{fix}")
-  end
-  abort 'overview' unless overview
-  puts 'PASS O-47: a tell to the yielded K is deferred (it is not started); the overview shows 已让出 worktree · 等 the fix'
+  puts 'PASS O-47: a tell to the yielded K is deferred (it is not started)'
 
   # The fix passes its gate and gsdv accepts it; its landing releases the three holds that wait
   # for it. The released Ks resume together: k2 and k3 keep their trees (no K released in the
@@ -1275,8 +1269,8 @@ end
 
 # Round decisions (O-53 / O-54, orbit round 6 21:41–21:59): a separate gsdv, one intent (e2e) and
 # its N n-i-e2e. O-53 replays d24: the intent's N asks the user (d1); k1 and k2 `depend d1`
-# instead of idling after a progress; a quiet turn of a K that waits for d1 is not 「未交付」 and
-# its card and the overview read 「等 d1」; M's `block … 等 d2` registers a decision as well, and
+# instead of idling after a progress; a quiet turn of a K that waits for d1 is not 「未交付」;
+# M's `block … 等 d2` registers a decision as well, and
 # withdrawing d2 releases k3 with 「d2 已撤回」; the N answers d1: in that same step k1 and k2 are
 # released with the answer and m1 is told. O-54: each plan's first dispatch records the spec
 # commit; the N edits the step while k1 works on plan 0 and is told the edit does not reach K;
@@ -1375,21 +1369,7 @@ def round_decisions(tmp, binary)
   sleep 3
   abort 'a K waiting for a decision was reported as undelivered' if journal.drop(rows).any? { |row| row['ev'] == 'undelivered' }
   abort 'm1 was told a K waiting for d1 left its work undelivered' if count('m1', '一轮结束但没交付') > 0
-  overview = until_true('the overview lacks 等 d1') do
-    out, _, status = Open3.capture3(m1.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
-                                    @binary, 'nmk', 'overview', '--markdown')
-    out if status.success? && out.include?("等 #{d1}")
-  end
-  abort "overview marks a waiting K undelivered: #{overview}" if overview.include?('空闲 · 未交付')
-  # O-60 (orbit 00:26: 「k2 waits for decisio…」 in the narrow panel): the reason cell is exactly
-  # 「等 d1 答复」 (the card's 「等 d1」 is not repeated), the open changes table leads with 等 d1.
-  abort "overview reason cell: #{overview}" unless overview.include?("| 等 #{d1} 答复 |") && !overview.include?('waits for')
-  abort "overview open-change flag: #{overview}" unless overview.include?("| 等 #{d1}，阻塞 1 |")
-  puts "PASS O-60: the overview's blocked list and open changes lead with 等 #{d1}"
-  # A card's status line is exactly 「等 d1」 (the dispatch text it replaces also names d1).
-  card_waits = -> { screen('nmk:0.0').lines.count { |line| line.split('│').first.to_s.strip == "等 #{d1}" } }
-  until_true('the K cards lack 等 d1') { card_waits.call == 2 }
-  puts "PASS O-53: k1 and k2 depend on #{d1} (a decision, not a change); a quiet turn is not undelivered; cards and overview read 等 #{d1}"
+  puts "PASS O-53: k1 and k2 depend on #{d1} (a decision, not a change); a quiet turn is not undelivered"
 
   # M's block naming a decision registers it too; withdrawing it releases the K with the reason.
   d2 = cli(n, 'ask-user', '统计口径要不要含已归档的任务？').fetch('decision_id')
@@ -1451,7 +1431,6 @@ def round_decisions(tmp, binary)
   end
   released = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' && row['why'].to_s.include?(d1) }.map { |row| row['change'] }
   abort "auto_continue rows for #{d1}: #{released}" unless released.sort == works[0, 2].sort
-  until_true('the cards still read 等 d1') { card_waits.call.zero? }
   puts "PASS O-53: #{d1}'s answer releases k1 and k2 in the same step with 「Asia/Shanghai」 and tells m1"
   # O-58: the release records d1's answer on the plan each K was on; it is part of that plan's basis
   # (show's spec.decisions, the release note says so). The withdrawn d2 recorded nothing.
