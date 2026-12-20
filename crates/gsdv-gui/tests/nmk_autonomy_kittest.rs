@@ -94,13 +94,19 @@ fn user_questions_feed_read_and_upgrade_notes() {
     }));
 
     let mut gui = sandbox.launch();
-    // 1. Only the question to the user is a reply row; M's question and the hold are not.
+    // 1. Only the question to the user is a reply row; M's question and the hold are not (the
+    // hold is the import step's status in the tree above the reply area).
     wait_for(&mut gui, "the user's question", 60, |h| {
         find(h, "Question 导入要跳过表头吗？(recommended: 跳过)")
     });
+    let tabs = find(&gui, "Awaiting reply")
+        .or_else(|| find(&gui, "Replies"))
+        .expect("reply tabs");
     for absent in ["超时定多少", "uncommitted edits", "Pending", "type done"] {
         assert!(
-            find(&gui, absent).is_none(),
+            texts(&gui)
+                .into_iter()
+                .all(|(text, rect)| !text.contains(absent) || rect.top() < tabs.top()),
             "{absent:?} reached the user's list:\n{}",
             screen(&gui)
         );

@@ -1,9 +1,9 @@
-//! The cross-repository NMK tree as front-end-neutral rows (the TUI draws them, the web view
-//! will too): repository > project > task > step in preorder, and after a coordination node's
-//! subtree a `↗` row for each part its References name in another repository. A row carries its
-//! ID (`repo#id`), title, owner N, the Ks on its in-flight change and a status from the ledger
-//! (the progress state the 进度 board and the K cards read): who works on it and the stage, what
-//! it waits for and since when, or landed; plus how many in-flight nodes sit under it. Folds and
+//! The cross-repository NMK tree as front-end-neutral rows (the TUI and the GUI draw them, the
+//! web view will too): repository > project > task > step in preorder, and after a coordination
+//! node's subtree a `↗` row for each part its References name in another repository. A row
+//! carries its ID (`repo#id`), title, owner N, the Ks on its in-flight change and a status from
+//! the ledger (the progress state the K cards read too): who works on it and the stage, what it
+//! waits for and since when, or landed; plus how many in-flight nodes sit under it. Folds and
 //! selection are the front end's. Built from loaded data only (the canvas projection, the ledger,
 //! the reference graph), once per projection or ledger change, never per frame.
 

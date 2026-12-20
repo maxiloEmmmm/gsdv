@@ -2,8 +2,9 @@
 //! (developing, verifying, waiting for what, landed, failed on which case), how long it has
 //! been there and how many other changes wait on it. Derived from the ledger each time; the
 //! one thing stored is when each change entered its current state ([`stamp`] is its only
-//! writer). An N's `show` reads it; the 进度 tab renders [`crate::nmk_board`], which takes its
-//! state words ([`ChangeState::text`]) from here.
+//! writer). An N's `show`, the NMK tree's statuses ([`crate::nmk_tree`]) and the overview's
+//! block list ([`crate::nmk_board`]) read it and take their state words ([`ChangeState::text`])
+//! from here.
 use crate::data::AppLanguage;
 use crate::nmk_block::{BlockedAction, WaitTarget};
 use crate::nmk_model::{NmkChange, NmkRequirement, NmkState};
