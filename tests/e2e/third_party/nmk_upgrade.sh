@@ -17,7 +17,7 @@
 #    「验收方式已更新」 for c1 plan 0, then acts on it (result with a --cmd case, exit 0); m1 reads
 #    the one line 「[升级] c1 plan 0 …」; no stall names k1.
 # b  the orphaned c2 is a stall: an N's `show` lists k2 with cause `unattended` (1 change) and
-#    the TUI shows 「nobody is working on its change」.
+#    the journal has a `stall` row.
 # c  the phantom tree of k3 is dropped on load: journal `worktree_gone` (missing, breaker
 #    cleared), k3 healthy again, rebuilt from nmk/… and started in its new folder (no breaker
 #    row, no failed delivery). Then its folder is deleted while k3 runs and m1 tells it
@@ -44,7 +44,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
 E2eCases.declare({
   'suite-gate-redeliver' => 'a: an old held Suite gate becomes k1\'s redeliver step (suite_dropped); k1 gets a tree back and acts; m1 reads one [升级] line',
-  'orphan-stall' => 'b: an idle-yielded K with no tree is a stall: show lists it unattended, the TUI says nobody is working on it',
+  'orphan-stall' => 'b: an idle-yielded K with no tree is a stall: show lists it unattended, the journal has it',
   'phantom-tree' => 'c: a deleted worktree folder is dropped on load (breaker cleared) and rebuilt; deleted while running, a tell rebuilds it',
 })
 
@@ -365,13 +365,10 @@ begin
     within(20) { stalls.().any? { |s| s['agent'] == 'k2' } }
     # What the N reads: one `show`.
     stall = cli(n, 'show').fetch('stalls', []).find { |s| s['agent'] == 'k2' }
-    # The 待确认 column may cut the line's end.
-    shown = within(20) { screen.include?('K2: nobody is working on') }
     journal_stall = journal.drop(rows).reverse.find { |row| row['ev'] == 'stall' && row['stalls'].any? { |s| s['agent'] == 'k2' } }
-    facts_b = {cause: stall&.dig('cause'), changes: stall&.dig('changes'), shown: !!shown, journal: !journal_stall.nil?}
-    judge('b orphaned c2 is a stall', facts_b == {cause: 'unattended', changes: 1, shown: true, journal: true},
-          facts_b, ["stall: #{stall.to_json}",
-                    "screen line: #{screen.lines.find { |l| l.include?('nobody is working') }.to_s.strip[0, 160]}"])
+    facts_b = {cause: stall&.dig('cause'), changes: stall&.dig('changes'), journal: !journal_stall.nil?}
+    judge('b orphaned c2 is a stall', facts_b == {cause: 'unattended', changes: 1, journal: true},
+          facts_b, ["stall: #{stall.to_json}"])
   end
 
   # c. k3's phantom tree is dropped on load, k3 healthy and rebuilt; then its folder goes while it

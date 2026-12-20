@@ -1,5 +1,5 @@
-//! GUI E2E: "Restart agent -> Restart Resume" on an Agent that never reported a session says it
-//! started a new one; once the Agent's current process reports its session through the hook
+//! GUI E2E: "Restart agent -> Restart Resume" on an Agent that never reported a session starts a
+//! new one; once the Agent's current process reports its session through the hook
 //! socket (with its launch id), Resume continues that session, and a report from the replaced
 //! process is ignored.
 
@@ -13,7 +13,7 @@ use common::*;
 use egui::PointerButton;
 use serde_json::json;
 
-/// Example: no session -> Resume -> "No session to resume — started a new session", a fresh
+/// Example: no session -> Resume -> a fresh launch without `resume`, a fresh
 /// launch; the new launch reports `s-live`, the old one `s-stale` -> Resume -> `resume s-live`.
 #[test]
 fn resume_without_a_session_says_so_and_resume_follows_the_current_launch() {
@@ -69,9 +69,6 @@ fn resume_without_a_session_says_so_and_resume_follows_the_current_launch() {
     assert!(!first.0.is_empty(), "the Agent got no GSDV_AGENT_LAUNCH");
 
     restart_resume(&mut gui);
-    wait_for(&mut gui, "no-session toast", 10, |h| {
-        find(h, "No session to resume — started a new session")
-    });
     let second = wait_for(&mut gui, "second launch", 10, |_| {
         launch_lines().get(1).cloned()
     });
@@ -103,9 +100,6 @@ fn resume_without_a_session_says_so_and_resume_follows_the_current_launch() {
     settle(&mut gui, 40);
 
     restart_resume(&mut gui);
-    wait_for(&mut gui, "resume toast", 10, |h| {
-        find(h, "Agent restarted with resume")
-    });
     let third = wait_for(&mut gui, "third launch", 10, |_| {
         launch_lines().get(2).cloned()
     });

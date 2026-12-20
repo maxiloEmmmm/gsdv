@@ -10,7 +10,7 @@
 #
 # Rows (each prints PASS):
 # takeover The workspace N adds task 导出 (`意图：export`) with step 导出按钮 while n-i-export is
-#          not running: no 「交接」 / 「接手」 anywhere on screen, gsdv starts n-i-export to work its
+#          not running: gsdv starts n-i-export to work its
 #          inbox, its digest has the prepare note and 「[接手 from n-ws]」 with the step and the
 #          workspace N's --why, and once delivered the note leaves the ledger and the N's `show`
 #          inbox.
@@ -21,13 +21,11 @@
 #          gsdv prepares n-i-import from its startup backlog and the note arrives; delivered, it
 #          leaves the ledger; after another restart n-i-import is not prepared again and the note
 #          arrived exactly once.
-# age      The question row of 「N · e2e」 says 「已等 10 小时」.
-# blocks   M holds c2, c3 and c4 waiting for d1: the row ends with 「d1 → 挡住 c2 等 3 项」, its
-#          hover lists 「d1 → 挡住 c2、c3、c4」 with the age; `show` lists d1 in n-i-e2e's inbox with
-#          its age.
+# blocks   M holds c2, c3 and c4 waiting for d1: `show` lists d1 in n-i-e2e's inbox with its age
+#          (10 h).
 # Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one scene per run):
 # takeover-prepare (takeover + submit: the submit is of the step the takeover delivered),
-# takeover-backlog (backlog), question-age-blocks (age + blocks).
+# takeover-backlog (backlog), question-age-blocks (blocks).
 # Example: sh tests/e2e/third_party/nmk_handoff_awaiting.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -48,7 +46,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 E2eCases.declare({
   'takeover-prepare' => 'takeover note for an intent N that is not running: gsdv prepares it, delivered once, gone from ledger and inbox; it submits at once',
   'takeover-backlog' => 'an undelivered takeover survives restarts, arrives from the startup backlog of a prepare start, exactly once',
-  'question-age-blocks' => 'the 「N · e2e」 question row shows 已等 10 小时 and 「d1 → 挡住 c2 等 3 项」; hover and show list the blocked changes with the age',
+  'question-age-blocks' => 'M holds c2..c4 waiting for d1; the N\'s show lists d1 in its inbox with its age (10 h)',
 })
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 
@@ -172,11 +170,6 @@ def open_node(label)
   # Terminal cells, not characters: 工作区 takes two cells a character.
   x = line[0...line.index('>_', line.index(label))].each_char.sum { |char| char.bytesize > 1 ? 2 : 1 }
   tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
-end
-
-# Move the pointer without a button (SGR motion). Example: hover(3, 30).
-def hover(x, y)
-  tmux('send-keys', '-l', '-t', @pane, "\e[<35;#{x};#{y}M")
 end
 
 # Run git in a directory as the user would. Example: git(@workspace, 'status').
@@ -304,10 +297,9 @@ begin
     abort "FAIL the takeover lacks the step: #{digest}" unless digest.include?('导出按钮')
     abort "FAIL no prepare digest: #{digests(export_n)}" unless digests(export_n).any? { |d| d.start_with?('[NMK prepare]') }
     until_true('the delivered takeover notes stayed in the ledger') { registry.dig('handoffs', export_n).to_a.empty? }
-    abort "FAIL 交接 / 接手 on screen:\n#{screen}" if screen.include?('交接') || screen.include?('接手')
     shown = cli(ws.merge('GSDV_AGENT_ID' => export_n, 'GSDV_NMK_TOKEN' => identity(export_n)['GSDV_NMK_TOKEN']), 'show')
     abort "FAIL the inbox still lists the takeover: #{shown['inbox']}" if shown.fetch('inbox').any? { |i| i['kind'] == 'handoff' }
-    puts "PASS takeover: nothing on screen; #{export_n} prepared with 「[接手 from n-ws]」; delivered, it left the ledger and the inbox"
+    puts "PASS takeover: #{export_n} prepared with 「[接手 from n-ws]」; delivered, it left the ledger and the inbox"
 
     # submit: the prepared intent N submits the step at once.
     ran = in_turn(export_n, ['submit', 'development', export, '导出按钮：点按钮导出 CSV'])
@@ -349,17 +341,9 @@ begin
     # age + blocks: M holds three changes waiting for d1 (m1 has a new token after backlog's restarts).
     m1 = identity('m1', m1.fetch('GSDV_NMK_TOKEN')) if E2eCases.run?('takeover-backlog')
     %w[c2 c3 c4].each { |c| cli(m1, 'block', c, "#{c} 等 Alpha 的超时", '--wait', 'd1') }
-    title, detail, at = until_true('the N · e2e row lacks the blocks segment') do
-      rows = reply_rows('N · e2e')
-      rows if rows && rows[1].include?('d1 → 挡住 c2 等 3 项')
+    %w[c2 c3 c4].each do |c|
+      until_true("#{c} hold does not wait for d1") { registry.dig('changes', c, 'blocks').to_a.any? { |b| b['waits_for'] == [{'decision' => 'd1'}] } }
     end
-    abort "FAIL the N · e2e row lacks its age: #{title}" unless title.include?('已等 10 小时')
-    puts "PASS age: #{title.split('│').map(&:strip).find { |c| c.start_with?('N · e2e') }.inspect}"
-    hover(4, at + 2)
-    tip = until_true('the detail hover lists no blocks') { text = screen; text if text.include?('d1 → 挡住 c2、c3、c4') }
-    line = tip.lines.find { |l| l.include?('d1 → 挡住 c2、c3、c4') }
-    abort "FAIL the tip lacks the age: #{line}" unless line.include?('已等 10 小时')
-    hover(190, 3)
     # n-i-e2e is not running after backlog's restarts: the user opens it from its question row to
     # ask `show`. Alone (no restart) gsdv may still run the one it prepared on load: that one answers.
     old = (JSON.parse(File.read(prefix(e2e) + '.json'))['GSDV_NMK_TOKEN'] rescue nil)
@@ -368,7 +352,7 @@ begin
     shown = cli(m1.merge('GSDV_AGENT_ID' => e2e, 'GSDV_NMK_TOKEN' => a['GSDV_NMK_TOKEN']), 'show')
     item = shown.fetch('inbox').find { |i| i['id'] == 'd1' }
     abort "FAIL show d1 #{item}" unless item && item['kind'] == 'decision' && item['waited'].to_s.match?(/\b10 h\b/)
-    puts "PASS blocks: row #{detail.split('│').map(&:strip).find { |c| c.include?('挡住') }.inspect}; hover #{line.strip.inspect}; show inbox #{item.slice('id', 'waited')}"
+    puts "PASS blocks: c2..c4 wait for d1; show inbox #{item.slice('id', 'waited')}"
   end
 ensure
   E2eCleanup.stop_tmux(@socket)

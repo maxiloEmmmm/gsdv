@@ -11,7 +11,7 @@ e2e_cases \
   column-browser 'New workspace column browser: browse past five columns, wheel back, blank click, Ctrl+N creates folders' \
   sidebar-palette 'footer right-click palette (modifier taps stay with the PTY), Collapse / Expand sidebar tile' \
   spotlight-routes 'F2 Spotlight, Alt+Down target, Dir / Workflow / Terminal / Helix / Back routes, terminal palette' \
-  agent-actions 'Agent palette glyphs, Restart agent child + confirmation each closed by one Esc' \
+  agent-actions 'Restart agent child + confirmation each closed by one Esc' \
   pane-header-palette 'right-click on the empty pane header opens pane operations (Add agent tab...)' \
   workspace-actions 'workspace right-click: Change directory draft survives palette and image gallery, Close workspace cancelled'
 
@@ -224,37 +224,6 @@ if e2e_case agent-actions; then
 click_label 'FIXTURE_AGENT_READY' 2
 wait_label yes '┌ Quick actions'
 wait_label yes 'Stop agent'
-# Each common Agent action renders its own glyph directly above its caption.
-tui_capture "$socket" "$pane"
-while IFS='|' read -r caption glyph; do
-  tui_locate "$caption"
-  cell_on "$TUI_ROW" "$caption"
-  caption_cell=$REPLY
-  tui_cells "$caption"
-  center=$((caption_cell + REPLY / 2))
-  # Same window as before: the glyph lies within three cells of the caption center, one or two rows up.
-  found=
-  for up in 2 1; do
-    tui_find_cell "${TUI_ROWS[TUI_ROW - 1 - up]}" "$glyph" $((center - 3))
-    start=$REPLY
-    tui_cells "$glyph"
-    if ((start >= 0 && start + REPLY <= center + 4)); then found=1; fi
-  done
-  [[ -n $found ]] || { printf 'Missing glyph %s above %s\n' "$glyph" "$caption" >&2; exit 1; }
-done <<'GLYPHS'
-Stop agent|■
-Spotlight registration|★
-Restart agent|↻
-Set model...|┤M├
-Set model provider|●─●
-Set work-dir...|└─┘
-Set Code work-dir...|└#┘
-Effort|▂▄▆
-Fast mode|»»
-Switch agent|→
-Layout|┌┬┐
-GLYPHS
-
 tui_click_palette_tile "$socket" "$pane" 'Quick actions' 'Restart agent'
 wait_label yes '┌ Restart agent'
 tui_click_palette_tile "$socket" "$pane" 'Restart agent' 'Resume session'

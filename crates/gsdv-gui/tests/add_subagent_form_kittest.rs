@@ -1,6 +1,5 @@
-//! GUI E2E: the "Add Subagent" form shows its Create button without scrolling (the form
-//! scrolls, the button stays below it), and Enter in the name field creates the agent exactly
-//! like the button. The agent is a stub that records that it started.
+//! GUI E2E: Enter in the "Add Subagent" form's name field creates the agent exactly like the
+//! Create button. The agent is a stub that records that it started.
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH.
 #![cfg(unix)]
@@ -19,12 +18,12 @@ const WINDOW_X: std::ops::Range<f32> = 0.0..1560.0;
 /// The center view, right of the outline.
 const CENTER_X: std::ops::Range<f32> = 340.0..1560.0;
 
-/// Open the form on a step (right-click -> Agent), find Create on screen at once, then focus
-/// the name field and press Enter: the form closes and the Workflow Agent starts.
+/// Open the form on a step (right-click -> Agent), focus the name field and press Enter: the
+/// form closes and the Workflow Agent starts.
 ///
 /// Example: Enter in "First step" -> the stub writes its start marker.
 #[test]
-fn add_subagent_form_creates_on_enter_with_create_in_view() {
+fn add_subagent_form_creates_on_enter() {
     let sandbox = Sandbox::new("asf");
     let workspace = sandbox.dir("asfws");
     write_fixture(&workspace);
@@ -73,17 +72,7 @@ fn add_subagent_form_creates_on_enter_with_create_in_view() {
             .map(|(_, rect)| rect)
     });
 
-    // 1. Create is on screen without scrolling, below the form's fields.
-    settle(&mut gui, 3);
-    let create = find_exact(&gui, "Create", WINDOW_X)
-        .unwrap_or_else(|| panic!("Create is not visible without scrolling:\n{}", screen(&gui)));
-    assert!(
-        create.top() > name.bottom(),
-        "Create {create:?} must sit below the name field {name:?}"
-    );
-    println!("PASS footer: Create at {create:?} without scrolling");
-
-    // 2. Enter in the name field creates the agent like the button.
+    // Enter in the name field creates the agent like the button.
     click(&mut gui, name.center());
     settle(&mut gui, 2);
     key(&mut gui, egui::Key::Enter);

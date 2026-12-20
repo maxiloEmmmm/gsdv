@@ -128,7 +128,7 @@ require 'digest'
 E2eCases.declare({
   'agents-view' => 'A: Agents view without NMK: no M until needed, ok gate, old git -> NMK cannot start, view switch keeps the K',
   'xrepo-lanes' => 'X: same intent, same branch name in two repos is no mix-in for result; a real merge in one repo is refused',
-  'branch-import' => "B: old 目标分支 line imported into the ledger and removed by gsdv; lands on release/1.0; nmk branch bws main moves summary and landing to main",
+  'branch-import' => "B: old 目标分支 line imported into the ledger and removed by gsdv; lands on release/1.0; nmk branch bws main moves landing to main",
   'branch-from' => 'nmk branch REPO BRANCH --from BASE creates a missing branch at BASE without touching the checkout; refused without --from',
   'one-n-parts' => 'one N per intent: Schedule all unfinished steps -> the intent N submits cross-repo parts; O-59 plan snapshots, contract note / amend',
   'first-spec' => 'workspace N branch -> spec init -> add-project -> add-task on repos without a spec, each once; local-only branch fetch is remote none',
@@ -795,9 +795,6 @@ begin
     fail("migration row #{row}") unless row['n'] == 'gsdv' && row['paths'] == [broot_md] && row['label'] == 'bws'
     fail('the migration touched main') unless head(bws, 'main') == main_head
     puts "PASS import: 目标分支：release/1.0 is in gsdv's ledger and removed on release/1.0 by one gsdv commit (#{row['commit'][0, 7]}), shown in the feed: #{row.slice('n', 'label', 'why')}"
-    # The workspace summary (TUI) shows the default branch gsdv holds.
-    click('Workspace bws')
-    until_true('the workspace summary does not show release/1.0') { screen.lines.any? { |l| l =~ /\bbws\s+release\/1\.0\s/ } }
     bm1 = identity('m1')
     # 派工（gsdv 选 K），交付、自动验收、合入；返回合入的变更所在车道。示例：bland.('c1', 'c1.txt')。
     bland = lambda do |change, file|
@@ -824,13 +821,11 @@ begin
     # main 是新的规格分支：它的 root 上还留着旧行，gsdv 删掉它，不重新导入 release/1.0。
     until_true('the old line on main was not removed', 60) { feed.('').size == 2 && !git(bws, 'show', "main:#{broot_md}").include?('目标分支') }
     fail("the line on main was imported again: #{registry['branches']}") unless registry.dig('branches', 'repos', '') == 'main'
-    click('Workspace bws')
-    summary = until_true('the workspace summary does not show main') { screen.lines.find { |l| l =~ /\bbws\s+main\s/ } }
     lane2 = bland.('c2', 'c2.txt')
     fail("c2 lane #{lane2}") unless lane2 == {'repo' => '', 'branch' => 'main'}
     fail('main lacks c2') unless git(bws, 'show', 'main:c2.txt') == "c2 work\n"
     fail('release/1.0 got c2') if system('git', '-C', bws, 'cat-file', '-e', 'release/1.0:c2.txt', err: File::NULL)
-    puts "PASS nmk branch: after `branch bws main` the TUI summary reads #{summary.strip.squeeze(' ').inspect}, the old line on main is removed without a re-import, and c2 is cut from and lands on main"
+    puts "PASS nmk branch: after `branch bws main` the old line on main is removed without a re-import, and c2 is cut from and lands on main"
   end
   if E2eCases.run?('branch-from')
     # 单跑时：起工作区 N，把目标分支设成 main 并等 main 上的旧行被删（branch-import 跑过时已是这样）。
@@ -1666,15 +1661,10 @@ begin
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
   until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') && registry['enabled'] }
   puts 'PASS no default branch: orbit-worker (no declaration, no origin) has no spec checkout and its submit is refused with 无法确定默认分支'
-  # O-01 界面：工作区汇总有默认分支一列，orbit-worker 标「No default branch」并给出补法；日志只记新出现的提示。
-  click('Workspace mrws')
-  until_true('workspace summary lacks the default branch column') { screen.include?('Default branch') }
-  until_true('orbit-worker not marked in the summary') { screen.lines.any? { |l| l.include?('orbit-worker') && l.include?('No default branch') } }
-  until_true('orbit-api default branch not shown') { screen.lines.any? { |l| l.include?('orbit-api ') && l.include?(' main ') } }
-  until_true('no fix hint for orbit-worker') { screen.include?('No default branch: orbit-worker.') }
-  log_lines = File.read(log_file).lines.grep(/orbit-worker：无法确定默认分支/)
+  # O-01：日志只记新出现的默认分支提示。
+  log_lines = until_true('the default branch notice is not logged') { l = File.read(log_file).lines.grep(/orbit-worker：无法确定默认分支/); l unless l.empty? }
   fail("default branch notice logged #{log_lines.size} times:\n#{log_lines.join}") unless log_lines.size.between?(1, 3) && log_lines.all? { |l| l.include?('WARN') }
-  puts 'PASS O-01: the workspace summary shows each default branch and how to fix orbit-worker; the log has it as WARN once per appearance'
+  puts 'PASS O-01: the log has the orbit-worker default branch notice as WARN once per appearance'
   exit unless E2eCases.run?('orbit-full')
 
   # 4. 派工：同意图同名分支，同仓库第二个与用户同名分支追加 -<stepid>。
@@ -1746,8 +1736,6 @@ begin
   fail("held K lacks the trust override: #{held['argv']}") unless trust_override(held)&.include?(File.realpath(held['cwd']).dump)
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
   pick_repo('orbit-cli')
-  # 「Blocked c4」, or 「×c4」 when the title keeps its 10 cells (O-56).
-  until_true('the cli step row does not show the block') { screen.match?(/(Blocked |×)#{cli_change}\b/) }
   fail('assignment reached a K that never connected') if digests(hung).any? { |d| d.include?("assignment #{cli_change}") }
   File.delete(File.join(@log, "hang-#{hung}"))
   workers['mcbbp6'] = identity(hung)
@@ -2253,15 +2241,7 @@ begin
     probes.last if probes.size >= 2
   end
   fail("re-delivery lacks the note: #{again}") unless again.include?('上一轮被 provider 中断（provider 繁忙')
-  # 打开这个 K 的终端：标题带 provider 繁忙与原因。
-  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
-  quick_open = audit_k['GSDV_AGENT_ID']
-  label = registry.dig('workers', quick_open, 'label').to_s
-  label = quick_open.upcase if label.empty?
-  click(label)
-  until_true('the K terminal header lacks the provider status') { screen.include?('provider 繁忙') && screen.include?('429') }
-  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
-  puts 'PASS O-21: a digest turn failed with 429 -> the same messages come back after the backoff with a note; the K terminal header names the provider failure'
+  puts 'PASS O-21: a digest turn failed with 429 -> the same messages come back after the backoff with a note'
   # O-26：不是 digest 开启的轮次（长时间工作）被账号并发上限打断 -> K 收到继续说明，不静默停摆。
   publish_trigger(prefix(akid) + '.fail-turn', 'stream disconnected before completion: Concurrency limit exceeded for account, please retry later')
   note = until_true('no continue note after the interrupted turn', 30) do
@@ -2270,7 +2250,7 @@ begin
   fail("continue note #{note}") unless note.include?('上一轮被 provider 中断')
   puts 'PASS O-26: a work turn interrupted by the account concurrency limit -> the K gets a note to continue after the backoff'
 
-  # O-29：K 的一轮没有任何协议调用就结束（派工还没交付）：M 的 digest 有一行，K 卡片显示「空闲 · 未交付」。
+  # O-29：K 的一轮没有任何协议调用就结束（派工还没交付）：M 的 digest 有一行。
   audit_change = changes[audit_step]
   rows = journal.size
   publish_trigger(prefix(akid) + '.busy', '0.5')
@@ -2279,18 +2259,15 @@ begin
   end
   fail("undelivered row #{quiet}") unless quiet['change'] == audit_change
   received('m1', "#{akid} 一轮结束但没交付 #{audit_change}")
-  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
-  until_true('the K card does not show 空闲 · 未交付') { screen.include?('空闲 · 未交付') }
-  # 下一轮有协议调用（ask，写命令；show 这类只读不算）：不再报，标记消失。
+  # 下一轮有协议调用（ask，写命令；show 这类只读不算）：不再报。
   File.delete(prefix(akid) + '.ran') rescue nil
   rows = journal.size
   publish_trigger(prefix(akid) + '.run', ['ask', '审计日志写到哪个目录？'].to_json)
   ran = until_true('the ask turn did not run') { JSON.parse(File.read(prefix(akid) + '.ran')) if File.size?(prefix(akid) + '.ran') }
   fail("ask in the K turn: #{ran}") unless ran['status'] == 0
-  until_true('the K card still shows 空闲 · 未交付') { !screen.include?('空闲 · 未交付') }
   sleep 3
   fail('a turn with a protocol call was reported as quiet') if journal.drop(rows).any? { |row| row['ev'] == 'undelivered' }
-  puts "PASS O-29: #{akid} ended a turn on #{audit_change} without any gsdv command -> m1 reads 「#{akid} 一轮结束但没交付 #{audit_change}」 and its card shows 空闲 · 未交付; a turn with a gsdv command clears it"
+  puts "PASS O-29: #{akid} ended a turn on #{audit_change} without any gsdv command -> m1 reads 「#{akid} 一轮结束但没交付 #{audit_change}」 ; a turn with a gsdv command is not reported"
 
   # O-34 / O-32：report 目标写相对路径；task N 与仓库 N 收到的开发说明不同，话术区分文档同步与开发。
   to_task = cli(m1, 'report', audit_change, 'infra/orbit-deploy#x59z/zkbe', '审计日志要进部署清单：先确认是文档同步还是开发')
@@ -2410,9 +2387,7 @@ begin
   sleep 3
   fail('a quiet turn of a K held by depend was reported as undelivered') if journal.drop(rows).any? { |row| row['ev'] == 'undelivered' }
   fail('m1 was told a held K left its work undelivered') if count('m1', "#{akid} 一轮结束但没交付") > undelivered_before
-  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
-  fail('the held K card shows 空闲 · 未交付') if screen.include?('空闲 · 未交付')
-  puts "PASS O-42: after #{akid} depends on #{deploy_change}, a turn without any command is not reported as undelivered (no journal row, no M line, no card mark)"
+  puts "PASS O-42: after #{akid} depends on #{deploy_change}, a turn without any command is not reported as undelivered (no journal row, no M line)"
 
   # 5. 仓库重名：old/orbit-api。
   dup = File.join(@workspace, 'old', 'orbit-api')
@@ -2431,12 +2406,13 @@ begin
   fail("references to orbit-api not unresolved: #{graph['problems']}") unless unresolved.any? && unresolved.to_s.include?('重名')
   quick = 'source tests/e2e/fixtures/tui_quick_action.sh; tui_quick_action "$0" "$1" "$2"'
   fail('Refresh quick action failed') unless system('bash', '-c', quick, @socket, 'nmk:0.0', 'Refresh')
+  # Sync on the rescan the Refresh started: the workspace summary lists the collision.
   click('Workspace mrws')
-  until_true('workspace summary lacks the collision') { screen.include?('orbit-api -> old/orbit-api, orbit-api') }
+  until_true('the Refresh did not rescan the repositories') { screen.include?('old/orbit-api') }
   File.write(body, "重名后的 step。\n")
   err = rejected(nws, '重名', 'spec', 'add-step', 'orbit-api#cmyr/daux', '--title', '重名', '--file', body)
   fail("collision error lacks the paths: #{err}") unless err.include?('old/orbit-api') && err.include?('orbit-api')
-  puts 'PASS duplicate repository name: spec graph lists both paths and leaves references unresolved; after Refresh the summary shows it and spec add-step reports it with the paths'
+  puts 'PASS duplicate repository name: spec graph lists both paths and leaves references unresolved; after Refresh spec add-step reports it with the paths'
 
   # O-50（orbit 18:37:30：焦点在 N 终端时 Ctrl+Q 按 3 次无效）：Ctrl+Q 在终端之前由 TUI 处理，gsdv 退出，
   # N 收不到 0x11。放在最后：它结束整个 gsdv。

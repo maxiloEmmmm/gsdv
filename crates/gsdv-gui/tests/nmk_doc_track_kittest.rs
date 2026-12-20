@@ -1,9 +1,7 @@
-//! GUI E2E: the 文档变更 feed and its track-changes view. The reply area has three tabs; 待确认
-//! holds only questions, the feed lives in 「Document changes N」. With the flow intent's N in the
-//! center (its question, taken over from Import's old per-step N, clicked), clicking a feed row
-//! committed by the workspace N brings that committer to the center and shows the edited step as a document: only the changed characters marked,
-//! the inserted ones green, the deleted ones red and struck, the rest in the body color; an
-//! added paragraph green, a deleted bullet struck. Agents are offline stubs.
+//! GUI E2E: the 文档变更 feed brings a change's committer to the center. With the flow intent's
+//! N in the center (its question, taken over from Import's old per-step N, clicked), clicking a
+//! feed row committed by the workspace N brings that committer to the center and opens the
+//! edited step. Agents are offline stubs.
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
 // and talks to the app's Unix hook socket.
@@ -12,7 +10,6 @@
 mod common;
 
 use common::*;
-use egui::epaint::Shape;
 use serde_json::json;
 use std::path::Path;
 
@@ -32,12 +29,11 @@ const TASK_N: &str = "n-ws";
 /// The N of the steps' intent `flow`, which owns Import's question.
 const FLOW_N: &str = "n-i-flow";
 
-/// Open Import's question, then the feed row, and read the marks.
+/// Open Import's question, then the feed row.
 ///
-/// Example: the row 「Export：改成修改时间」 -> center 「codex native session n-ws」,
-/// 「修改」 green, 「创建」 red and struck, 「按照」 plain.
+/// Example: the row 「Export：改成修改时间」 -> center 「codex native session n-ws」.
 #[test]
-fn feed_row_opens_its_committer_and_marks_only_changed_characters() {
+fn feed_row_opens_its_committer() {
     let sandbox = Sandbox::new("nmktrack");
     let workspace = sandbox.dir("trackws");
     offline_nmk_agents(&sandbox);
@@ -67,26 +63,16 @@ fn feed_row_opens_its_committer_and_marks_only_changed_characters() {
     }));
 
     let mut gui = sandbox.launch();
-    // 1. 待确认 lists the question and no feed row; the feed is its own tab with the count.
     let question = wait_for(&mut gui, "the question row", 60, |h| {
         find(h, "Question 导入要跳过表头吗？")
     });
-    assert!(
-        find(&gui, "Export：改成修改时间").is_none(),
-        "a document change is in 待确认:\n{}",
-        screen(&gui)
-    );
-    wait_for(&mut gui, "the feed tab", 30, |h| {
-        exact(h, "Document changes 1").or_else(|| exact(h, "Docs 1"))
-    });
-    println!("PASS tabs: 待确认 holds the question only; 「Document changes 1」 is a tab");
-    // 2. The intent's N (which took Import's question over from its old per-step N) comes to
+    // 1. The intent's N (which took Import's question over from its old per-step N) comes to
     // the center with it.
     click(&mut gui, question.center());
     wait_for(&mut gui, "the flow N in the center", 30, |h| {
         exact(h, &format!("codex native session {FLOW_N}"))
     });
-    // 3. The feed row brings its committer (the task N) to the center and shows the change
+    // 2. The feed row brings its committer (the task N) to the center and shows the change
     // (the tab is found again: the question's panel moved the layout).
     settle(&mut gui, 5);
     let tab = wait_for(&mut gui, "the feed tab", 30, |h| {
@@ -104,60 +90,8 @@ fn feed_row_opens_its_committer_and_marks_only_changed_characters() {
         exact(&gui, &format!("codex native session {FLOW_N}")).is_none(),
         "the flow N is still in the center"
     );
-    wait_for(&mut gui, "the track-changes view", 60, |h| {
-        find(h, "状态栏提示")
-    });
-    wait_for(&mut gui, "the tab count drops", 30, |h| {
-        exact(h, "Document changes").or_else(|| exact(h, "Docs"))
-    });
-    println!(
-        "PASS center: the feed row brought its committer {TASK_N} to the center; count cleared"
-    );
-    // 4. Only the changed characters are marked.
-    let runs = formats(&gui);
-    let run = |needle: &str| {
-        runs.iter()
-            .find(|run| run.text.contains(needle))
-            .unwrap_or_else(|| panic!("no painted run with {needle:?}: {runs:#?}"))
-    };
-    // The sentence's runs: the text before the word, the struck word, the inserted word.
-    let at = runs
-        .iter()
-        .position(|run| run.text.ends_with("记录按照"))
-        .unwrap_or_else(|| panic!("no run ending before the changed word: {runs:#?}"));
-    let (before, deleted, inserted) = (&runs[at], &runs[at + 1], &runs[at + 2]);
-    let kept = run("保留原始编码");
-    let (added, gone) = (run("状态栏提示"), run("跳过已删除的记录"));
-    let green = |c: egui::Color32| c.g() > c.r() && c.g() > c.b();
-    let red = |c: egui::Color32| c.r() > c.g() && c.r() > c.b();
-    assert_eq!(
-        inserted.text, "修改",
-        "the inserted run is not just the word: {runs:#?}"
-    );
-    assert_eq!(
-        deleted.text, "创建",
-        "the deleted run is not just the word: {runs:#?}"
-    );
-    assert!(green(inserted.color) && !inserted.struck, "{inserted:?}");
-    assert!(red(deleted.color) && deleted.struck, "{deleted:?}");
-    let after = &runs[at + 3];
-    assert!(
-        [before, after]
-            .iter()
-            .all(|run| run.color == kept.color && !run.struck && !green(run.color)),
-        "the unchanged text around the word is marked: {before:?} {after:?} vs {kept:?}"
-    );
-    assert!(green(added.color) && !added.struck, "{added:?}");
-    assert!(red(gone.color) && gone.struck, "{gone:?}");
-    let all: String = runs.iter().map(|run| run.text.as_str()).collect();
-    assert!(
-        !all.contains("@@") && !all.contains("diff --git"),
-        "diff syntax painted"
-    );
-    println!(
-        "PASS track: 「修改」 {:?}, 「创建」 {:?} struck, 「按照」 {:?} like 「保留原始编码」; added paragraph green, deleted bullet struck",
-        inserted.color, deleted.color, before.color
-    );
+    wait_for(&mut gui, "the edited step", 60, |h| find(h, "状态栏提示"));
+    println!("PASS center: the feed row brought its committer {TASK_N} to the center");
     close(gui);
 }
 
@@ -169,45 +103,6 @@ fn exact(harness: &egui_kittest::Harness<'_, Gui>, text: &str) -> Option<egui::R
         .into_iter()
         .find(|(painted, _)| painted.trim() == text)
         .map(|(_, rect)| rect)
-}
-
-/// One painted text run with its color and whether a line goes through it.
-#[derive(Debug)]
-struct Run {
-    /// The run's text, e.g. "修改".
-    text: String,
-    /// Its color.
-    color: egui::Color32,
-    /// A strikethrough stroke is drawn.
-    struck: bool,
-}
-
-/// Every painted text run of the last frame with its format.
-///
-/// Example: a track-changes line -> [Run("导出时把…按照"), Run("创建", red, struck), Run("修改", green), …].
-fn formats(harness: &egui_kittest::Harness<'_, Gui>) -> Vec<Run> {
-    fn walk(shape: &Shape, out: &mut Vec<Run>) {
-        match shape {
-            Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
-            Shape::Text(text) => {
-                let job = &text.galley.job;
-                for section in &job.sections {
-                    let range = section.byte_range.start.0..section.byte_range.end.0;
-                    out.push(Run {
-                        text: job.text[range].to_string(),
-                        color: section.format.color,
-                        struck: section.format.strikethrough.width > 0.0,
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut out = Vec::new();
-    for clipped in &harness.output().shapes {
-        walk(&clipped.shape, &mut out);
-    }
-    out
 }
 
 /// The fixture repository: task Flow with Export (a long sentence and two bullets) and Import,

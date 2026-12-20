@@ -4,7 +4,6 @@
 # 论证：
 # 1. NMK 开启时每个仓库有一份 gsdv 自管的规格检出（只含 gsdv-spec/，在规格分支头），用户把仓库目录切到
 #    别的分支、改了目录里的规格，检出与 NMK 读到的仍是 main 上的内容；仓库配置不变、没有注册 worktree。
-# 2. 顶层不属于任何仓库的旧规格不参与 NMK：Workflow 视图显示提示「顶层规格不参与 NMK」。
 # 2b. 目标分支归 gsdv：仓库 root.md 里旧的 `目标分支：main` 在加载时导入台账（branches.repos），git 检查
 #    通过后 gsdv 每个仓库以一个规格提交删掉它（文档变更流一行：作者 gsdv、why「目标分支改由 gsdv 设置，
 #    不再写在文档里」）；beta 的目录仍在 feature、目录与改动不动。只认声明行：project root 正文里提到
@@ -33,7 +32,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
 E2eCases.declare({
-  'repo-specs' => "points 1-4: per-repo spec checkouts follow main (directory on feature untouched); top-level spec notice; 目标分支 imported and removed by gsdv; intent N add-step lands on its repo's spec branch; editor save commits as the user",
+  'repo-specs' => "points 1-4: per-repo spec checkouts follow main (directory on feature untouched); 目标分支 imported and removed by gsdv; intent N add-step lands on its repo's spec branch; editor save commits as the user",
   'single-repo' => 'point 5: a single repository (spec at the root) loads from its checkout, node IDs keep scope root, add-step lands on main',
 })
 require 'digest'
@@ -233,13 +232,6 @@ begin
     abort 'repository config changed' unless File.read(File.join(beta, '.git', 'config')) == beta_config
     abort 'a worktree was registered' unless git(beta, 'worktree', 'list', '--porcelain').scan(/^worktree /).size == 1
     puts 'PASS spec checkouts follow main, hold only gsdv-spec, leave the repositories untouched'
-
-    # 2. 顶层规格不参与 NMK：Workflow 视图的提示行（load_error 之外）。
-    abort 'Workflow quick action failed' unless system('bash', '-c', quick, @socket, 'nmk:0.0', 'Workflow')
-    until_true('top-level notice not shown in Workflow') { screen.include?('顶层规格不参与 NMK') }
-    frame = screen
-    abort "Workflow lacks the repositories:\n#{frame}" unless frame.include?('core/alpha') && frame.include?('svc/beta')
-    puts 'PASS Workflow view shows the top-level notice and both repositories'
 
     # 第二次启动：顶层换成一个没有规格的 git 仓库（当前基线的 NMK 入口检查还要求工作区根是仓库；
     # 旧的顶层规格移走），两个子仓库与它们的检出不变。

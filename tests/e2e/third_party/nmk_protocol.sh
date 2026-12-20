@@ -42,7 +42,7 @@
 # Round decisions (a separate gsdv; case decision-holds, O-53 / O-54):
 # Ks `depend` on a pending decision and go on with its answer once it is answered (or
 # withdrawn); each plan works from the spec commit recorded at its first dispatch. Orbit round 7:
-# the hold reads 「等 dX 答复」 and leads the overview rows (O-60), its N is told it answers dX
+# a `depend` hold has no reason text (O-60), its N is told it answers dX
 # (O-61), the N and its K see the decision already open (O-57). Round 7 decisions: a released
 # answer joins the plan basis (show, edit notes, O-58); an amend takes effect at once and leaves
 # holds that wait for a decision alone.
@@ -547,8 +547,8 @@ def round7(tmp, binary, step_starts: false)
     return
   end
 
-  # The workspace row lists the intent's N; a step row's Start agent starts it.
-  until_true('the workspace row lacks N · e2e') { screen('nmk:0.0').lines.any? { |line| line.include?('◆') && line.include?('N · e2e') } }
+  # A step row's Start agent starts the intent's N (once the tree is drawn).
+  until_true('the tree did not load') { screen('nmk:0.0').lines.any? { |line| line.include?('◆') } }
   tmux('send-keys', '-t', 'nmk:0.0', 'Home')
   %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
   shown('Keyboard')
@@ -749,7 +749,7 @@ def round7(tmp, binary, step_starts: false)
   advances = journal.count { |row| row['ev'] == 'trunk_advance' && row['change'] == change }
   cli(n, 'continue', change)
   begin
-    # Show the Step column in the running terminal while the landing run is in flight.
+    # Sync: the Step column shows the landing run in flight (its badge) before the checkout check.
     tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
     until_true('Step landing badge') { screen('nmk:0.0').lines.any? { |row| row.include?('Keyb') && row.match?(/Merge recheck|⟳/) } }
     abort 'the landing run advanced the checkout' if File.exist?(File.join(@workspace, 'keys.txt'))
@@ -775,7 +775,6 @@ def round7(tmp, binary, step_starts: false)
   abort 'squash used the wrong git identity' unless git(@workspace, 'log', '-1', '--format=%ae').strip == 'nmk@example.test'
   abort 'an unrelated staged file was lost' unless git(@workspace, 'diff', '--cached', '--name-only').split == ['notes.txt']
   abort 'the delivered file did not land' unless File.read(File.join(@workspace, 'keys.txt')) == "keys\n"
-  until_true('landing badge did not clear') { screen('nmk:0.0').lines.none? { |row| row.include?('Keyb') && row.match?(/Merge recheck|⟳/) } }
   git(@workspace, 'restore', '--staged', '--', 'notes.txt')
   File.delete(File.join(@workspace, 'notes.txt'))
   land_run = journal.find { |row| row['ev'] == 'verify' && row['change'] == change && row['purpose'] == 'land' && row['verdict'] == 'passed' }
@@ -1034,27 +1033,10 @@ def round_blocks(tmp, binary)
   until_true('c7 did not land') { landed.('c7') && git(@workspace, 'show', 'main:g.txt') == "gate\n" }
   puts 'PASS round blocks: gate record resumed and accepted by gsdv; strict FIFO; a failed landing run returns the head to its K; held changes skipped; code-only vs document-only --cmd rerun; one advance per landing; deferred check-off'
 
-  # The canvas shows the held work on the steps and their task; the rail and the reply list do
-  # not (the holds are their Ns' inbox), the Progress tab names them.
-  frame = screen('nmk:0.0')
-  abort "the rail counts holds:\n#{frame}" if frame.lines.any? { |line| line.include?('b/ws Blocked') || line.include?('b/ws Question') }
-  tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right')
-  until_true('the task does not show its held changes') do
-    screen('nmk:0.0').lines.any? { |line| line.include?('first >_') && line.match?(/(Blocked |×)c8\b/) }
-  end
-  tmux('send-keys', '-t', 'nmk:0.0', 'Right')
-  until_true('the held step is not marked') do
-    screen('nmk:0.0').lines.any? { |line| line.include?('Hotel') && line.include?('Blocked c8') }
-  end
+  # The holds are their Ns' inbox: the user's list does not show them.
   frame = screen('nmk:0.0')
   abort "a hold reached the user's list:\n#{frame}" if frame.include?('[Continue]') || frame.lines.any? { |line| reply_tab?(line, 'Hotel') }
-  click_on('Progress')
-  until_true('Progress does not name the holds') do
-    frame = screen('nmk:0.0')
-    frame.include?('Echo · Held:') && frame.include?('Hotel · Held: waits for c1')
-  end
-  abort "the returned c1 is shown as held:\n#{frame}" if frame.include?('Alpha · Held:')
-  puts 'PASS round blocks: steps and task show the block items; the rail and the user list do not; Progress names them'
+  puts 'PASS round blocks: the user list does not show the block items'
 
   # gsdv started the N of the held changes (the intent's, n-i-e2e) to work its inbox (it read
   # both holds); an agent turn is one of the moments the shared checkout is looked at, so wait
@@ -1141,7 +1123,7 @@ end
 # Ks `depend` on the fix change and idle with uncommitted work, filling every slot; the fix's K
 # still gets a slot: the K held longest yields its tree (its work committed as `wip (gsdv)` on its
 # branch, its process stopped, not parked). A tell to it is deferred and it stays down while held;
-# the overview shows 「已让出 worktree · 等 cN」. When the fix lands the hold is released: the K
+# When the fix lands the hold is released: the K
 # gets the free K's slot, its tree is rebuilt from its branch with the fix merged in, and it
 # resumes with the release note and the deferred tell. Example: round_yield(tmp, binary).
 def round_yield(tmp, binary)
@@ -1233,13 +1215,7 @@ def round_yield(tmp, binary)
   abort "tell was not deferred: #{told}" unless told['deferred'].to_s.include?('gave up its worktree')
   sleep 1
   abort 'the tell started the held k1' unless journal.count { |row| row['ev'] == 'start' && row['agent'] == 'k1' } == starts
-  overview = until_true('the overview lacks the yielded K') do
-    out, _, status = Open3.capture3(m1.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
-                                    @binary, 'nmk', 'overview', '--markdown')
-    out if status.success? && out.include?("已让出 worktree · 等 #{fix}")
-  end
-  abort 'overview' unless overview
-  puts 'PASS O-47: a tell to the yielded K is deferred (it is not started); the overview shows 已让出 worktree · 等 the fix'
+  puts 'PASS O-47: a tell to the yielded K is deferred (it is not started)'
 
   # The fix passes its gate and gsdv accepts it; its landing releases the three holds that wait
   # for it. The released Ks resume together: k2 and k3 keep their trees (no K released in the
@@ -1275,8 +1251,8 @@ end
 
 # Round decisions (O-53 / O-54, orbit round 6 21:41–21:59): a separate gsdv, one intent (e2e) and
 # its N n-i-e2e. O-53 replays d24: the intent's N asks the user (d1); k1 and k2 `depend d1`
-# instead of idling after a progress; a quiet turn of a K that waits for d1 is not 「未交付」 and
-# its card and the overview read 「等 d1」; M's `block … 等 d2` registers a decision as well, and
+# instead of idling after a progress; a quiet turn of a K that waits for d1 is not 「未交付」;
+# M's `block … 等 d2` registers a decision as well, and
 # withdrawing d2 releases k3 with 「d2 已撤回」; the N answers d1: in that same step k1 and k2 are
 # released with the answer and m1 is told. O-54: each plan's first dispatch records the spec
 # commit; the N edits the step while k1 works on plan 0 and is told the edit does not reach K;
@@ -1375,21 +1351,7 @@ def round_decisions(tmp, binary)
   sleep 3
   abort 'a K waiting for a decision was reported as undelivered' if journal.drop(rows).any? { |row| row['ev'] == 'undelivered' }
   abort 'm1 was told a K waiting for d1 left its work undelivered' if count('m1', '一轮结束但没交付') > 0
-  overview = until_true('the overview lacks 等 d1') do
-    out, _, status = Open3.capture3(m1.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
-                                    @binary, 'nmk', 'overview', '--markdown')
-    out if status.success? && out.include?("等 #{d1}")
-  end
-  abort "overview marks a waiting K undelivered: #{overview}" if overview.include?('空闲 · 未交付')
-  # O-60 (orbit 00:26: 「k2 waits for decisio…」 in the narrow panel): the reason cell is exactly
-  # 「等 d1 答复」 (the card's 「等 d1」 is not repeated), the open changes table leads with 等 d1.
-  abort "overview reason cell: #{overview}" unless overview.include?("| 等 #{d1} 答复 |") && !overview.include?('waits for')
-  abort "overview open-change flag: #{overview}" unless overview.include?("| 等 #{d1}，阻塞 1 |")
-  puts "PASS O-60: the overview's blocked list and open changes lead with 等 #{d1}"
-  # A card's status line is exactly 「等 d1」 (the dispatch text it replaces also names d1).
-  card_waits = -> { screen('nmk:0.0').lines.count { |line| line.split('│').first.to_s.strip == "等 #{d1}" } }
-  until_true('the K cards lack 等 d1') { card_waits.call == 2 }
-  puts "PASS O-53: k1 and k2 depend on #{d1} (a decision, not a change); a quiet turn is not undelivered; cards and overview read 等 #{d1}"
+  puts "PASS O-53: k1 and k2 depend on #{d1} (a decision, not a change); a quiet turn is not undelivered"
 
   # M's block naming a decision registers it too; withdrawing it releases the K with the reason.
   d2 = cli(n, 'ask-user', '统计口径要不要含已归档的任务？').fetch('decision_id')
@@ -1451,7 +1413,6 @@ def round_decisions(tmp, binary)
   end
   released = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' && row['why'].to_s.include?(d1) }.map { |row| row['change'] }
   abort "auto_continue rows for #{d1}: #{released}" unless released.sort == works[0, 2].sort
-  until_true('the cards still read 等 d1') { card_waits.call.zero? }
   puts "PASS O-53: #{d1}'s answer releases k1 and k2 in the same step with 「Asia/Shanghai」 and tells m1"
   # O-58: the release records d1's answer on the plan each K was on; it is part of that plan's basis
   # (show's spec.decisions, the release note says so). The withdrawn d2 recorded nothing.

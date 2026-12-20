@@ -26,12 +26,12 @@ A script listed with a single bullet marked "(single case)" is one sequence; run
 ## NMK (N:M:K scheduling)
 
 ### nmk_block_wait.sh — NMK block items' wait flow: M `block --wait/--user`, K `depend`, release on landing / answer / withdrawal
-- `E2E_ONLY=wait-flow sh tests/e2e/third_party/nmk_block_wait.sh` — r1-r12, r14-r18 (one interleaved sequence on one scene): block --worker --wait c1 --wait c2, "（还剩 c2）" label, auto release (auto_continue) when targets land, mixed wait on change + decision, withdrawn decision releases, refusals (no --wait/--user, K id, both, landed target, ids in REASON), re-block replaces (--user relayed question closed), depend accumulates, M's own block, restart persists waits, user list only kind-user questions, block --user -> question for the intent's N, spec edit note, N prepare start, --cmd auto-accept, legacy `user: true` hold after restart
+- `E2E_ONLY=wait-flow sh tests/e2e/third_party/nmk_block_wait.sh` — r1-r12, r14-r18 (one interleaved sequence on one scene): block --worker --wait c1 --wait c2 (still waits for c2 after c1), auto release (auto_continue) when targets land, mixed wait on change + decision, withdrawn decision releases, refusals (no --wait/--user, K id, both, landed target, ids in REASON), re-block replaces (--user relayed question closed), depend accumulates, M's own block, restart persists waits, user list only kind-user questions, block --user -> question for the intent's N, spec edit note, N prepare start, --cmd auto-accept, legacy `user: true` hold after restart
 - `E2E_ONLY=old-store-format sh tests/e2e/third_party/nmk_block_wait.sh` — r13: old store format (waits_for a single object) shows the "Store unreadable (file kept…)" banner and the file is not overwritten
 
-### nmk_breaker.sh — the repeat breaker stops loops, not work (M restart once, then stall shown in the TUI)
+### nmk_breaker.sh — the repeat breaker stops loops, not work (M restart once, then a stall with [Restart] in the TUI)
 - `E2E_ONLY=progress-no-trip sh tests/e2e/third_party/nmk_breaker.sh` — row 1: four amends reach m1 as digests and are worked off in four redispatching turns; no `breaker` row, not unhealthy, same m1 process
-- `E2E_ONLY=loop-restart-stall sh tests/e2e/third_party/nmk_breaker.sh` — rows 2-4 (one sequence): a provider replay storm trips the breaker and gsdv restarts m1 once (resumed session); a second loop leaves m1 stopped, mail waits, `show` names the stall; 待确认 / 进度 show 「M1 stopped by the breaker [Restart]」 and [Restart] runs m1
+- `E2E_ONLY=loop-restart-stall sh tests/e2e/third_party/nmk_breaker.sh` — rows 2-4 (one sequence): a provider replay storm trips the breaker and gsdv restarts m1 once (resumed session); a second loop leaves m1 stopped, mail waits, `show` names the stall; its [Restart] in 待确认 runs m1, which gets the waiting mail
 
 ### nmk_cancel.sh — `gsdv nmk cancel CHANGE REASON` by the change's N takes effect at once (dispatch dropped, K stopped / reassigned, holds released, restart keeps it)
 - `sh tests/e2e/third_party/nmk_cancel.sh` — (single case: rows r1-r9 interleave on one ledger) cancel drops a waiting dispatch (dispatch_dropped), stops the K and hands it the next dispatch, withdraws decisions / user questions (「c1 已取消」), releases waits as done ([等待结束]), wip (gsdv) commit of uncommitted files, deleted tree / branch tolerated, refusals (other intent's N, K, M, twice, landed), cancel in a gsdv-started turn after restart, cancelled changes stay cancelled over restart and leave M's recovery summary. `NMK_CANCEL_BASELINE=1` runs r0 against an older binary
@@ -49,15 +49,15 @@ A script listed with a single bullet marked "(single case)" is one sequence; run
 - `E2E_ONLY=amend-invalidates sh tests/e2e/third_party/nmk_fidelity.sh` — row 3: `amend` without --invalidates or with an unknown case is refused (lists the cases); a named case opens plan 1 and m1 reads 「作废：…」
 - `E2E_ONLY=drop-step sh tests/e2e/third_party/nmk_fidelity.sh` — row 4: `spec drop` deletes the step on main in one commit and gsdv cancels its change (by that N, the user's words)
 - `E2E_ONLY=scaffold-repo sh tests/e2e/third_party/nmk_fidelity.sh` — row 5: `add-step --coord` into a repo without a spec writes empty root / project and a task citing the coordination task in References; spec graph clean
-- `E2E_ONLY=change-feed sh tests/e2e/third_party/nmk_fidelity.sh` — row 6 (runs fact-scope, drop-step, scaffold-repo first): document change feed rows show 「原话 N 字 → +M 字（R×）· 新 step S」, rendered in the 文档变更 tab at 139x69
+- `E2E_ONLY=change-feed sh tests/e2e/third_party/nmk_fidelity.sh` — row 6 (runs fact-scope, drop-step, scaffold-repo first): document change feed rows carry `growth` (said, added, steps) in the ledger
 
 ### nmk_handoff_awaiting.sh — takeover notes are news for the intent N (never the user's); question rows show how long they waited and what waits on them
-- `E2E_ONLY=takeover-prepare sh tests/e2e/third_party/nmk_handoff_awaiting.sh` — the workspace N writes an intent task while its N is not running: no 交接 / 接手 on screen, gsdv prepares n-i-export with 「[接手 from n-ws]」 (delivered once, gone from the ledger and `show` inbox); it submits development at once
+- `E2E_ONLY=takeover-prepare sh tests/e2e/third_party/nmk_handoff_awaiting.sh` — the workspace N writes an intent task while its N is not running: gsdv prepares n-i-export with 「[接手 from n-ws]」 (delivered once, gone from the ledger and `show` inbox); it submits development at once
 - `E2E_ONLY=takeover-backlog sh tests/e2e/third_party/nmk_handoff_awaiting.sh` — an undelivered takeover (N hangs before connecting) survives restarts, arrives from the startup backlog of a prepare start, exactly once, not prepared again
-- `E2E_ONLY=question-age-blocks sh tests/e2e/third_party/nmk_handoff_awaiting.sh` — the 「N · e2e」 reply row shows 已等 10 小时 and 「d1 → 挡住 c2 等 3 项」; the hover lists 「d1 → 挡住 c2、c3、c4」 with the age; `show` lists d1 with its wait
+- `E2E_ONLY=question-age-blocks sh tests/e2e/third_party/nmk_handoff_awaiting.sh` — M holds c2..c4 waiting for d1 (ledger); the N's `show` lists d1 in its inbox with its age (10 h)
 
 ### nmk_immediate.sh — one N per intent, every N command takes effect at once (old per-step-N ledger upgraded), one scene
-- `E2E_ONLY=upgrade-rehome sh tests/e2e/third_party/nmk_immediate.sh` — 0: per-step Ns' changes, user question and notes move to the intent's N on load (n_rehome); N↔N request withdrawn; 「N · flow」 in the user list
+- `E2E_ONLY=upgrade-rehome sh tests/e2e/third_party/nmk_immediate.sh` — 0: per-step Ns' changes, user question and notes move to the intent's N on load (n_rehome); N↔N request withdrawn
 - `E2E_ONLY=prepare-acts sh tests/e2e/third_party/nmk_immediate.sh` — 1: the intent's N gsdv started (never opened, [NMK prepare] digest) gets m1's escalation; spec edit --why commits at once (doc_changes row), amend and answer act at once
 - `E2E_ONLY=step-opens-intent-n sh tests/e2e/third_party/nmk_immediate.sh` — 2: a step's >_ opens the intent's N; silent, it commits, accepts c3 and returns c4 at once
 - `E2E_ONLY=one-n-decision sh tests/e2e/third_party/nmk_immediate.sh` — 3: one user decision -> the intent's N writes the task and two steps itself (three commits, three feed rows), no N↔N mail / handoff / request / notify
@@ -67,18 +67,18 @@ A script listed with a single bullet marked "(single case)" is one sequence; run
 ### nmk_multi_manager.sh — one M per intent line: gsdv routes each change by its document's intent, holds changes without one
 Alias: `NMK_MR_ONLY=last` (= last-command-recovery).
 - `E2E_ONLY=last-command-recovery sh tests/e2e/third_party/nmk_multi_manager.sh` — rl (own scene): after an intent N's failed command and a gsdv restart, M's recovery lists each agent's last command and result (「N … 最后：… → 失败：…」), not other intent lines' Ns; M `tell`s its own line's N (prepare start, note received), another line's N is refused
-- `E2E_ONLY=fresh-intents sh tests/e2e/third_party/nmk_multi_manager.sh` — r0 (own scene): fresh workspace, the first intent takes the idle m1 (no manager_created, tab M1 · dark-mode), the second intent creates m2
-- `E2E_ONLY=intent-routing sh tests/e2e/third_party/nmk_multi_manager.sh` — r1–r11 (one sequence): old ledger intents seeded (intent_seeded), new M per intent (route + manager_created, M2 tab), cross-M dispatch/answer/block/tell/show refused ("belongs to m2"), M gets only its own K, changes without intent held (route anchor) in the workspace N inbox, amend while held, restart keeps routes, workspace N writes 意图 via spec edit -> m3, idle M parks (no open change) and resumes its session, pause recovery confirmed on the M2 tab
+- `E2E_ONLY=fresh-intents sh tests/e2e/third_party/nmk_multi_manager.sh` — r0 (own scene): fresh workspace, the first intent takes the idle m1 (no manager_created), the second intent creates m2
+- `E2E_ONLY=intent-routing sh tests/e2e/third_party/nmk_multi_manager.sh` — r1–r11 (one sequence): old ledger intents seeded (intent_seeded), new M per intent (route + manager_created), cross-M dispatch/answer/block/tell/show refused ("belongs to m2"), M gets only its own K, changes without intent held (route anchor) in the workspace N inbox, amend while held, restart keeps routes, workspace N writes 意图 via spec edit -> m3, idle M parks (no open change) and resumes its session, pause recovery confirmed on the M2 tab
 
 ### nmk_multi_repo_spec.sh — NMK multi-repository specs: gsdv-owned spec checkouts per repository on the spec branch
-- `E2E_ONLY=repo-specs sh tests/e2e/third_party/nmk_multi_repo_spec.sh` — points 1-4 (two launches, one sequence): spec checkout per repository holds only gsdv-spec at main while the directory sits on feature (no repo config change, no worktree); top-level spec notice 「顶层规格不参与 NMK」; old `目标分支：main` imported into the ledger and removed by one gsdv commit (feed row); intent N `spec add-step REPO#p001/t001` lands on that repo's spec branch before ## References (--why feed row); editor save in the checkout commits as the user
+- `E2E_ONLY=repo-specs sh tests/e2e/third_party/nmk_multi_repo_spec.sh` — points 1-4 (two launches, one sequence): spec checkout per repository holds only gsdv-spec at main while the directory sits on feature (no repo config change, no worktree); old `目标分支：main` imported into the ledger and removed by one gsdv commit (feed row); intent N `spec add-step REPO#p001/t001` lands on that repo's spec branch before ## References (--why feed row); editor save in the checkout commits as the user
 - `E2E_ONLY=single-repo sh tests/e2e/third_party/nmk_multi_repo_spec.sh` — point 5: a single repository (spec at the root) loads from its checkout, node IDs keep scope root, add-step lands on main
 
 ### nmk_multirepo.sh — NMK across several repositories under a non-git top level (separate gsdv per case; orbit main gsdv is one sequence)
 Alias: `NMK_MR_ONLY=agent|xrepo|branch|parts|init|r8|main` (branch = branch-import + branch-from, main = orbit-full).
 - `E2E_ONLY=agents-view sh tests/e2e/third_party/nmk_multirepo.sh` — Agents view decoupled from NMK: no M or spec checkout until needed, submit refused without ok, too-old git -> "NMK 无法启动", M started on demand, view switch keeps the K running
 - `E2E_ONLY=xrepo-lanes sh tests/e2e/third_party/nmk_multirepo.sh` — same intent, same branch name in two repos (queued worktree, no lane) is not a mix-in for result; a branch really carrying another change's commit is refused (contains commit)
-- `E2E_ONLY=branch-import sh tests/e2e/third_party/nmk_multirepo.sh` — target branch owned by gsdv: old `目标分支：release/1.0` imported into the ledger and removed by a gsdv spec commit (doc change feed), c1 lands on release/1.0; `nmk branch bws main` updates the TUI summary default branch, removes the line on main without re-import, c2 lands on main
+- `E2E_ONLY=branch-import sh tests/e2e/third_party/nmk_multirepo.sh` — target branch owned by gsdv: old `目标分支：release/1.0` imported into the ledger and removed by a gsdv spec commit (doc change feed), c1 lands on release/1.0; `nmk branch bws main` removes the line on main without re-import, c2 lands on main
 - `E2E_ONLY=branch-from sh tests/e2e/third_party/nmk_multirepo.sh` — `nmk branch REPO BRANCH --from BASE`: a missing branch is refused with the --from hint; with --from main it is created at main without touching the checkout (created_from), then set back
 - `E2E_ONLY=one-n-parts sh tests/e2e/third_party/nmk_multirepo.sh` — one N per intent: "Schedule all unfinished steps" gives the intent N one [开工]; it submits the task's and cross-repo parts' steps itself, start-steps removed; O-59 plan snapshots of the coordination task, contract edit note and amend (O-58)
 - `E2E_ONLY=first-spec sh tests/e2e/third_party/nmk_multirepo.sh` — new repository's first spec: workspace N `branch` -> `spec init` -> add-project -> add-task, each succeeds once without a note on the set branch; local-only branch fetch journaled remote none, not a failure
@@ -89,13 +89,12 @@ Alias: `NMK_MR_ONLY=agent|xrepo|branch|parts|init|r8|main` (branch = branch-impo
 ### nmk_n_prestart.sh — prepare starts of N: gsdv starts at most three Ns at a time to work their inbox
 - `sh tests/e2e/third_party/nmk_n_prestart.sh` — (single case: the prepare cap counts every N, so the rows are one sequence) cap of three preparing Ns, [NMK prepare] note without skill tail, block --user becomes a user question, the user opening an N bypasses the cap, restart starts three of six, read Ns not restarted, pause / resume, N stuck before connecting stops counting, intent leaving the documents stops its N, provider failure re-delivers with the note, spec edit reply waits for the load (plan snapshot), workspace N takeover 「[接手 from n-ws]」, NMK settings save, failed start / PTY failure reported once and not retried, failed queue receipt then failed turn hands the item over once
 
-### nmk_overview.sh — NMK global overview panel (`gsdv nmk overview`): relation graph, lanes, K timeline, block list, open changes
-- `E2E_ONLY=overview-panel sh tests/e2e/third_party/nmk_overview.sh` — one sequence on one panel: quick actions open NMK overview (G6 graph, G2 lane chart and K timeline, block list, open changes, 前置未完成), `--markdown` blocks pass chart-check --strict --render, in-place update after M blocks c6, one block row per change (未就绪 + 等 worktree：前面 0 个), 等 d9 答复, takeover note leaves (prepare start), 70 / 50 / 45-column panels (autoFit, no sideways scroll ↔, lane labels, repository overview with double-click expand)
-- `E2E_ONLY=landed-lanes-axis sh tests/e2e/third_party/nmk_overview.sh` — O-55: a ledger with only landed changes: the lane chart's value axis starts at 0 (no -1)
+### nmk_overview.sh — NMK global overview panel (`gsdv nmk overview`)
+- `E2E_ONLY=overview-panel sh tests/e2e/third_party/nmk_overview.sh` — one sequence: quick actions open NMK overview, c3's landing held 前置未完成 (ledger), `--markdown` g6 / chart blocks pass chart-check --strict --render, the takeover note leaves the ledger (prepare start)
 
 ### nmk_protocol.sh — NMK agent protocol end to end in the TUI (separate rounds, then the main gsdv as one sequence)
 Alias: `NMK_PROTOCOL_ONLY=decisions|yield|round7|step-starts|blocks|main|restart|worktree|landing` (main = the four main-* stages, restart = main-recovery, worktree = main-restart, landing = main-landing).
-- `E2E_ONLY=decision-holds sh tests/e2e/third_party/nmk_protocol.sh` — Ks `depend` on a pending decision and resume with its answer or withdrawal; 「等 dX 答复」 hold in overview; plan records its dispatch spec commit; amend leaves decision holds (O-53/O-54/O-57/O-58/O-60/O-61)
+- `E2E_ONLY=decision-holds sh tests/e2e/third_party/nmk_protocol.sh` — Ks `depend` on a pending decision and resume with its answer or withdrawal; a `depend` hold has no reason text; plan records its dispatch spec commit; amend leaves decision holds (O-53/O-54/O-57/O-58/O-60/O-61)
 - `E2E_ONLY=held-yield sh tests/e2e/third_party/nmk_protocol.sh` — worktree cap 3: a held idle K yields its tree (`wip (gsdv)` commit) to the fix K, deferred tell, gets the slot back rebuilt from its branch (O-47)
 - `E2E_ONLY=intent-n-rehome sh tests/e2e/third_party/nmk_protocol.sh` — rounds 7-9 on an old per-node ledger: step N work rehomed to the intent N (n_rehome), development only for steps, `--node`/`notify` refused, M reports a defect to another step's N, gsdv picks the K (`--to` refused), held landing re-runs `--cmd` (purpose land), per-role effort, spec lint
 - `E2E_ONLY=step-starts sh tests/e2e/third_party/nmk_protocol.sh` — Start scheduling / Schedule all unfinished ask the intent N once ([开工]) skipping open and shipped steps; `start-steps` and `ask-n` removed; stopped N terminal hint on a step row (O-52)
@@ -133,7 +132,7 @@ Alias: `NMK_SCHED_ONLY=a|b|c|d`.
 
 ### nmk_upgrade.sh — upgrade hazards of an older NMK ledger (Suite gate, orphaned yielded K, phantom worktree), one aged-ledger scene
 - `E2E_ONLY=suite-gate-redeliver sh tests/e2e/third_party/nmk_upgrade.sh` — a: an old held Suite gate becomes k1's redeliver step (suite_dropped); k1 gets a tree back, reads 「验收方式已更新」 and acts; m1 reads one [升级] line
-- `E2E_ONLY=orphan-stall sh tests/e2e/third_party/nmk_upgrade.sh` — b: an idle-yielded K with no tree is a stall: show lists it unattended, the TUI says nobody is working on its change
+- `E2E_ONLY=orphan-stall sh tests/e2e/third_party/nmk_upgrade.sh` — b: an idle-yielded K with no tree is a stall: show lists it unattended, the journal has a stall row
 - `E2E_ONLY=phantom-tree sh tests/e2e/third_party/nmk_upgrade.sh` — c: a deleted worktree folder is dropped on load (worktree_gone, breaker cleared) and rebuilt; deleted while the K runs, a tell rebuilds it instead of tripping the breaker
 
 ### nmk_verify_guards.sh — NMK verification guards: --note cannot stand in for a machine case, an accepted change takes no result, provider failures are stalls (one scene per run)
@@ -160,8 +159,8 @@ Alias: `NMK_WY_ONLY=r1` (= idle-yield).
 
 ## TUI
 
-### tui_agent_provider_switch.sh — O-38 / O-50: right-click Agent -> Set model provider starts a new session (no resume) with the old session id in developer_instructions; submenu lists None, openai and ~/.codex/config.toml model_providers, Other... free input (Enter / Esc hint)
-- `sh tests/e2e/third_party/tui_agent_provider_switch.sh` — (single case) O-38 / O-50: right-click Agent -> Set model provider starts a new session (no resume) with the old session id in developer_instructions; submenu lists None, openai and ~/.codex/config.toml model_providers, Other... free input (Enter / Esc hint)
+### tui_agent_provider_switch.sh — O-38 / O-50: right-click Agent -> Set model provider starts a new session (no resume) with the old session id in developer_instructions; submenu lists None, openai and ~/.codex/config.toml model_providers, Other... free input
+- `sh tests/e2e/third_party/tui_agent_provider_switch.sh` — (single case) O-38 / O-50: right-click Agent -> Set model provider starts a new session (no resume) with the old session id in developer_instructions; submenu lists None, openai and ~/.codex/config.toml model_providers, Other... free input cancelled by Esc without a restart
 
 ### tui_agent_restart_reap.sh — restarting a plain Agent ends its old process even when it ignores SIGHUP (SIGKILL of its group); launch carries --no-daemon and a new launch id
 - `bash tests/e2e/third_party/tui_agent_restart_reap.sh` — (single case) restarting a plain Agent ends its old process even when it ignores SIGHUP (SIGKILL of its group); launch carries --no-daemon and a new launch id
@@ -180,8 +179,8 @@ Alias: `NMK_WY_ONLY=r1` (= idle-yield).
 ### tui_close_middle_workspace_refresh.sh — closing the middle of three workspaces: the focus-in file check (outline + workflow) lands on the workspace that owns the files; closing removes the workspace shell history
 - `bash tests/e2e/third_party/tui_close_middle_workspace_refresh.sh` — (single case) closing the middle of three workspaces: the focus-in file check (outline + workflow) lands on the workspace that owns the files; closing removes the workspace shell history
 
-### tui_copy_session_id.sh — Agent quick action "Copy session ID" sends the id through OSC 52 and toasts "Session ID copied"; after New session only a dimmed tile that copies nothing
-- `bash tests/e2e/third_party/tui_copy_session_id.sh` — (single case) Agent quick action "Copy session ID" sends the id through OSC 52 and toasts "Session ID copied"; after New session only a dimmed tile that copies nothing
+### tui_copy_session_id.sh — Agent quick action "Copy session ID" sends the id through OSC 52; after New session its "(after chat)" tile copies nothing
+- `bash tests/e2e/third_party/tui_copy_session_id.sh` — (single case) Agent quick action "Copy session ID" sends the id through OSC 52; after New session the "(after chat)" tile copies nothing and keeps Quick actions open
 
 ### tui_diagram_anim.sh — diagram animation (termdiagram::anim) in the TUI Markdown preview and Live Panel (one TUI; each case opens its own file)
 - `E2E_ONLY=edge-flow bash tests/e2e/third_party/tui_diagram_anim.sh` — (a) mermaid `animate: true` and g6 `ant-line` / `flow` edges move between two moments
@@ -255,49 +254,41 @@ Alias: `NMK_WY_ONLY=r1` (= idle-yield).
 - `E2E_ONLY=column-browser bash tests/e2e/third_party/tui_navigation.sh` — New workspace column browser: browse past five columns, wheel back to an ancestor, blank click keeps descendants, Ctrl+N creates folders
 - `E2E_ONLY=sidebar-palette bash tests/e2e/third_party/tui_navigation.sh` — footer right-click quick actions palette (modifier taps stay with the PTY), Collapse / Expand sidebar tile
 - `E2E_ONLY=spotlight-routes bash tests/e2e/third_party/tui_navigation.sh` — F2 Spotlight Rank, Alt+Down target typing, Dir / Workflow / Terminal / Helix / Back routes, terminal palette Esc
-- `E2E_ONLY=agent-actions bash tests/e2e/third_party/tui_navigation.sh` — Agent quick actions glyphs above captions, Restart agent child and confirmation each closed by one Esc, Enter reopens child
+- `E2E_ONLY=agent-actions bash tests/e2e/third_party/tui_navigation.sh` — Restart agent child and confirmation each closed by one Esc, Enter reopens child
 - `E2E_ONLY=pane-header-palette bash tests/e2e/third_party/tui_navigation.sh` — right-click on the empty pane header opens pane operations (Add agent tab...)
 - `E2E_ONLY=workspace-actions bash tests/e2e/third_party/tui_navigation.sh` — workspace right-click: Change directory draft survives a palette and the async image gallery, Close workspace confirmation cancelled
 
 ### tui_nmk.sh — the terminal NMK UI on a private tmux PTY (two gsdv scenes, each its own process)
 Alias: `GSDV_TUI_E2E_SCENE=replies` (= reply-panel).
-- `E2E_ONLY=native-ptys sh tests/e2e/third_party/tui_nmk.sh` — graph header without scheduler shortcuts, canvas / node menus (one M), Codex and Claude native PTYs in the canvas, slash menus, right-click, local replies, draft restore, provider / effort settings, busy N shimmer and spinner timing
-- `E2E_ONLY=reply-panel sh tests/e2e/third_party/tui_nmk.sh` — lower-left reply list with only the N's questions (deliveries never shown), full-height native terminal, typed-text restore, manager restoration, O-27 reply area keeps the M tab reachable, O-41 answered N keeps its terminal until F7
+- `E2E_ONLY=native-ptys sh tests/e2e/third_party/tui_nmk.sh` — canvas / node menus, Codex and Claude native PTYs in the canvas, slash menus, right-click, local replies, draft restore, provider / effort settings
+- `E2E_ONLY=reply-panel sh tests/e2e/third_party/tui_nmk.sh` — reply list with only the N's questions (deliveries never shown), native terminal, typed-text restore, manager restoration, O-41 answered N keeps its terminal until F7
 
-### tui_nmk_feed.sh — what the user sees of NMK in the TUI reply area (待确认 │ 进度 │ 文档变更), at 139x69 and 100x30
-- `E2E_ONLY=questions-only sh tests/e2e/third_party/tui_nmk_feed.sh` — 待确认 lists only the user's question (「N · export」, 问题 in blue, rest muted), hover tip names choices and the pick, no M question / report / request / delivery / hold / handoff on screen, rail 「问题 1」, no document change rows
-- `E2E_ONLY=doc-feed sh tests/e2e/third_party/tui_nmk_feed.sh` — 文档变更 tab: newest first with age, unread bold; clicking a row opens the docked Live Panel diff (track changes: struck red deletions, green insertions), the count drops, ledger `read: true`; the committer comes to the center; another row switches the panel in place
-- `E2E_ONLY=progress-rows sh tests/e2e/third_party/tui_nmk_feed.sh` — 进度 tab: intent heading, the blocker first with a gold 「已 20 小时 · 挡住 2 个」 row, one row per change (受阻 / 等派工 / 等 c2 / 验收中 / 已合入 last)
+### tui_nmk_feed.sh — NMK reply area in the TUI (待确认 │ 文档变更), at 139x69 and 100x30
+- `E2E_ONLY=questions-only sh tests/e2e/third_party/tui_nmk_feed.sh` — no M question / report / request / delivery / hold / handoff reaches the user's screen
+- `E2E_ONLY=doc-feed sh tests/e2e/third_party/tui_nmk_feed.sh` — a 文档变更 row opens its change in the right panel and the ledger row reads `read: true`; the committer comes to the center; another row switches the panel, the same row again keeps it
 
 ### tui_nmk_menu.sh — NMK context actions in the TUI: canvas, node, K and terminal menus; each Escape dismisses one modal
-Modes (second argument, not E2E_ONLY): `attention` (--user holds through their Ns), `i18n` (Step and Agent actions per locale), `git-entry` (first workflow of a new repository, terminal NMK Git entry).
+Modes (second argument, not E2E_ONLY): `attention` (--user holds through their Ns, ledger holds released by the answers), `git-entry` (first workflow of a new repository, terminal NMK Git entry).
 - `E2E_ONLY=k-row-clicks sh tests/e2e/third_party/tui_nmk_menu.sh` — 1-2: right click on every K row (wrapped rows) opens its menu; left click on a lower K row opens its pane
 - `E2E_ONLY=menu-runs-nothing sh tests/e2e/third_party/tui_nmk_menu.sh` — 3: opening M1's menu and clicking beside it (outside click) run no item
-- `E2E_ONLY=canvas-actions sh tests/e2e/third_party/tui_nmk_menu.sh` — 4: canvas gaps and the overflow control show NMK actions above the footer; NMK Settings… opens the model settings table; blank chrome outside the canvas keeps generic Quick actions
+- `E2E_ONLY=canvas-actions sh tests/e2e/third_party/tui_nmk_menu.sh` — 4: canvas gaps and the overflow control open the NMK actions; NMK Settings… opens the model settings table; generic Quick actions outside the canvas create no scheduler
 - `E2E_ONLY=workflow-typing sh tests/e2e/third_party/tui_nmk_menu.sh` — 5: text typed while the Workflow has focus only navigates: no scheduler, pause kept, ignored-text notice
-- `E2E_ONLY=no-scheduler-delete sh tests/e2e/third_party/tui_nmk_menu.sh` — 6: one M per workspace: M2's menu offers no scheduler deletion
 - `E2E_ONLY=reply-pane-input sh tests/e2e/third_party/tui_nmk_menu.sh` — 7 (O-41, own gsdv): the reply pane closing under the user holds keys with a visible notice (they reach neither terminal nor Workflow), Esc hands them back; the answered N keeps its terminal; F7 returns input to the upper terminal
 
 ### tui_nmk_question_detail.sh — a user question end to end in the TUI: with a detail (`ask-user --detail-file`), and asked by a K or an M
-- `E2E_ONLY=detail sh tests/e2e/third_party/tui_nmk_question_detail.sh` — the ledger keeps the detail (missing file / over 32 KiB refused), the K's hold waits for the question, one list row 「问题 [详情] …」 at 139x69 and 100x30, the right panel 「● 问题 · N · e2e」 with options and pick and a rendered ```rust code block, the answer releases the hold (auto_continue) and the panel follows (「没有要你回答的问题」)
-- `E2E_ONLY=any-asker sh tests/e2e/third_party/tui_nmk_question_detail.sh` — any NMK agent may ask the user: a K and m1 run `ask-user` (ledger `answerer` is the asker), rows 「M1」 then the K's caption, 「!」 on the M tab and the K card, the K's row opens the K's terminal and 「● 问题 · K1」, the N is refused, the K answers and its `depend` is released (auto_continue), m1 withdraws its own; an old store's `source_n` decision loads and is written back as `answerer`
+- `E2E_ONLY=detail sh tests/e2e/third_party/tui_nmk_question_detail.sh` — the ledger keeps the detail (missing file / over 32 KiB refused), the K's hold waits for the question, at 139x69 and 100x30 its row opens the right panel with the detail, the answer releases the hold (auto_continue) and the question leaves the list
+- `E2E_ONLY=any-asker sh tests/e2e/third_party/tui_nmk_question_detail.sh` — any NMK agent may ask the user: a K and m1 run `ask-user` (ledger `answerer` is the asker), both reach the list, the K's row opens the K's terminal and its question panel, the N is refused, the K answers and its `depend` is released (auto_continue), m1 withdraws its own; an old store's `source_n` decision loads and is written back as `answerer`
 
-### tui_nmk_reply_titles.sh — NMK reply titles in the TUI, one N per intent (titles, divider, narrow layout, empty area)
-- `E2E_ONLY=titles-hover sh tests/e2e/third_party/tui_nmk_reply_titles.sh` — 1-2: one reply title per N (「N · <intent>」 with question counts, "Workspace webapp-fork"), no node path or step label; a title shown whole shows no hover box
-- `E2E_ONLY=narrow-layout sh tests/e2e/third_party/tui_nmk_reply_titles.sh` — 3-7: full-width divider above the M tab row (not clickable), the last reply's detail row opens its N and the question panel, M1 tab opens M1; at 80 columns the long intent title keeps its end after "…" with a tip, compact tabs "Replies 8│Prog│Docs", M2 tab and Progress heading cut with tips, "Question [detail]" marker kept whole
-- `E2E_ONLY=empty-reply-area sh tests/e2e/third_party/tui_nmk_reply_titles.sh` — 8: nothing pending: no reply area and no divider above the M tab row
+### tui_nmk_reply_titles.sh — NMK reply area clicks in the TUI, one N per intent
+- `E2E_ONLY=reply-clicks sh tests/e2e/third_party/tui_nmk_reply_titles.sh` — the divider above the M tab row takes no click, the last reply's detail row opens its N and the question panel, the M1 tab opens M1
 
-### tui_nmk_workspace.sh — multi-repo NMK roles in the TUI: workspace row and aggregate, workspace N, single M (one TUI session)
-- `E2E_ONLY=workspace-row sh tests/e2e/third_party/tui_nmk_workspace.sh` — one workspace row right above the Repo level; the coordination task shows 协同 1/2
-- `E2E_ONLY=no-scheduler-menus sh tests/e2e/third_party/tui_nmk_workspace.sh` — canvas and node menus offer no New / Assign / Delete scheduler entries (one M)
-- `E2E_ONLY=workspace-aggregate sh tests/e2e/third_party/tui_nmk_workspace.sh` — opening the workspace node lists repo steps, open changes, blocks, 未定默认分支 default-branch hint, 无 spec and the coordination node
-- `E2E_ONLY=workspace-n-takeover sh tests/e2e/third_party/tui_nmk_workspace.sh` — workspace N: notify refused as removed, prompt lists the repositories, its spec edit of an intent task hands it to N · fav-delete; the takeover ([接手 from n-ws]) is delivered once, no tree mark, no done
-- `E2E_ONLY=long-title-blocked sh tests/e2e/third_party/tui_nmk_workspace.sh` — O-56: a long task title keeps 10 cells next to its blocked mark in a narrow Task column
+### tui_nmk_workspace.sh — multi-repo NMK roles in the TUI: workspace N, report to a repository (one TUI session)
+- `E2E_ONLY=workspace-n-takeover sh tests/e2e/third_party/tui_nmk_workspace.sh` — workspace N: notify refused as removed, prompt lists the repositories, its spec edit of an intent task hands it to N · fav-delete; the takeover ([接手 from n-ws]) is delivered once, no done
 - `E2E_ONLY=report-to-repo sh tests/e2e/third_party/tui_nmk_workspace.sh` — M's `report` to a repository without an intent reaches the workspace N, naming the node
 
-### tui_notices.sh — the TUI paints core toasts above the status bar, toned by level, gone on their own, never taking keys (one TUI)
-- `E2E_ONLY=warning-toast bash tests/e2e/third_party/tui_notices.sh` — Restart agent -> Resume session without a recorded session: gold warning toast ("No session to resume — started a new session") bottom-right, keys still reach the agent, gone after the 8 s warning lifetime (not before 5 s)
-- `E2E_ONLY=success-toast bash tests/e2e/third_party/tui_notices.sh` — Restart agent -> New session: green success toast gone within the 4 s lifetime
+### tui_notices.sh — the TUI's core toasts go on their own after their lifetime and never take keys (one TUI)
+- `E2E_ONLY=warning-toast bash tests/e2e/third_party/tui_notices.sh` — Restart agent -> Resume session without a recorded session: warning toast ("No session to resume — started a new session"), keys still reach the agent, gone after the 8 s warning lifetime (not before 5 s)
+- `E2E_ONLY=success-toast bash tests/e2e/third_party/tui_notices.sh` — Restart agent -> New session: success toast gone within the 4 s lifetime
 - `E2E_ONLY=copy-path-toast bash tests/e2e/third_party/tui_notices.sh` — Workflow -> right-click Root -> Copy path shows "Workflow path copied" and leaves on its own
 
 ### tui_pomodoro.sh — Pomodoro: the core clock drives the TUI rest screen, which owns all input while resting (typed text never reaches the Agent) and gives it back after Esc
@@ -309,8 +300,8 @@ Modes (second argument, not E2E_ONLY): `attention` (--user holds through their N
 ### tui_shift_selection_freeze.sh — Shift native selection freezes TUI writes while Agent rendering continues
 - `bash tests/e2e/third_party/tui_shift_selection_freeze.sh` — (single case) Shift native selection freezes TUI writes while Agent rendering continues
 
-### tui_store_unreadable.sh — a store this version cannot read (old NMK ledger) opens with a gold banner naming file, line and column for the whole session; the file stays byte-for-byte
-- `bash tests/e2e/third_party/tui_store_unreadable.sh` — (single case) a store this version cannot read (old NMK ledger) opens with a gold banner naming file, line and column for the whole session; the file stays byte-for-byte
+### tui_store_unreadable.sh — a store this version cannot read (old NMK ledger) opens with a warning banner; the file stays byte-for-byte
+- `bash tests/e2e/third_party/tui_store_unreadable.sh` — (single case) a store this version cannot read (old NMK ledger) opens with a warning banner; the file stays byte-for-byte through startup saves and quitting
 
 ### tui_workflow_agent_quick_reply.sh — the Workflow page agent area has the quick-reply strip ("ok · next"); a chip types its reply and Enter into that Workflow Agent
 - `bash tests/e2e/third_party/tui_workflow_agent_quick_reply.sh` — (single case) the Workflow page agent area has the quick-reply strip ("ok · next"); a chip types its reply and Enter into that Workflow Agent

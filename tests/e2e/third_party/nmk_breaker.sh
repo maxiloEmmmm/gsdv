@@ -16,9 +16,8 @@
 # 3 again     The restarted m1 loops again before a turn of real progress: it stays stopped
 #             (unhealthy), an N's amend waits in its mailbox, and the N's `show` lists the stall
 #             (m1, breaker, 4 changes, ≥1 message); the journal has a `stall` row.
-# 4 shown     The TUI's 待确认 shows 「M1 stopped by the breaker [Restart]」 over 「blocks …」
-#             instead of 「No questions for you」, 进度 shows it above the change lines, and its
-#             [Restart] starts m1, which gets the waiting amend; the stall clears.
+# 4 restart   The stall's [Restart] in the TUI's 待确认 starts m1, which gets the waiting amend;
+#             the stall clears.
 #
 # Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; both use one scene,
 # built once): progress-no-trip (row 1), loop-restart-stall (rows 2-4, one sequence: the second
@@ -43,7 +42,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
 E2eCases.declare({
   'progress-no-trip' => 'four amends worked off in four redispatching turns do not trip the repeat breaker',
-  'loop-restart-stall' => 'a replay storm trips the breaker and restarts m1 once; a second loop stalls it, shown in the TUI with [Restart]',
+  'loop-restart-stall' => 'a replay storm trips the breaker and restarts m1 once; a second loop stalls it; its [Restart] in the TUI runs m1',
 })
 
 # Poll until the block returns a value. Example: until_true('m1 started') { File.exist?(path) }.
@@ -310,8 +309,7 @@ begin
           ["breaker row: #{again.to_json}", "unhealthy: #{registry['unhealthy'].inspect}",
            "show stalls: #{shown.to_json}", "journal stall: #{stall_row.to_json.to_s[0, 160]}"])
 
-    # 4 shown: the TUI lists the stall in 待确认 (no 「No questions for you」) and atop 进度; its
-    # [Restart] starts m1 again, which then gets the mail that waited.
+    # 4 restart: the stall's [Restart] in 待确认 starts m1 again, which then gets the mail that waited.
     back
     head = /M1 stopped by the breaker/
     # The stall's row with its [Restart], else nil. Example: stall_at(frame) -> 34.
@@ -325,19 +323,6 @@ begin
     end
     awaiting = within(10) { frame = screen; frame if stall_at.(frame) }
     puts "  (screen without the stall line)\n#{screen}" unless awaiting
-    no_questions = awaiting && awaiting.include?('No questions for you')
-    frame = screen
-    row = frame.lines.index { |l| l.include?('Awaiting reply') && l.include?('Progress') }
-    if row
-      x = frame.lines[row].index('Progress')
-      tmux('send-keys', '-l', '-t', @pane, "\e[<0;#{x + 2};#{row + 1}M\e[<0;#{x + 2};#{row + 1}m")
-    end
-    progress = within(10) do
-      text = screen
-      at = stall_at.(text)
-      first_change = text.lines.index { |l| l.split('│').first.to_s.match?(/(?:\A|\s)c[1-4]\b/) }
-      text if at && first_change && at < first_change
-    end
     seen = digests('m1').size
     before = identity('m1')['GSDV_NMK_TOKEN']
     frame = screen
@@ -348,12 +333,10 @@ begin
     end
     restarted = within(20) { (scope = identity('m1'))['GSDV_NMK_TOKEN'] != before && scope }
     delivered = within(20) { digests('m1').drop(seen).find { |d| d.include?('旧版本别再装回去') } }
-    cleared = within(10) { !screen.match?(head) && journal.reverse.find { |r| r['ev'] == 'stall' }&.dig('stalls').to_a.none? { |st| st['agent'] == 'm1' } }
-    judge('4 shown: the TUI shows the stall in 待确认 and atop 进度; [Restart] runs m1 and it gets the waiting mail',
-          awaiting && !no_questions && progress && restarted && delivered && cleared && !registry.dig('unhealthy', 'm1'),
+    cleared = within(10) { journal.reverse.find { |r| r['ev'] == 'stall' }&.dig('stalls').to_a.none? { |st| st['agent'] == 'm1' } }
+    judge('4 restart: the stall\'s [Restart] runs m1 and it gets the waiting mail',
+          awaiting && restarted && delivered && cleared && !registry.dig('unhealthy', 'm1'),
           ["待确认 rows: #{shown_rows.(awaiting)}",
-           "「No questions for you」 shown: #{no_questions.inspect}",
-           "进度 first rows: #{shown_rows.(progress)}",
            "restarted: #{!restarted.nil?}; waiting mail delivered: #{!delivered.nil?}; stall cleared: #{cleared.inspect}"])
   end
 

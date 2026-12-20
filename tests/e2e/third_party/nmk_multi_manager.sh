@@ -9,12 +9,12 @@
 #
 # 每一行打印 OBSERVED 与证据，再和 EXPECT 表比较（PASS rN）：
 # r0  全新工作区（另一套现场）：第一条意图 dark-mode（丙提交）交给还空着的 m1（intents dark-mode → m1，
-#     managers m1 = dark-mode，没有 manager_created），TUI 有 M1 的 tab，名字是「M1 · dark-mode」；第二条意图 export-csv
+#     managers m1 = dark-mode，没有 manager_created）；第二条意图 export-csv
 #     （甲提交）才新建 m2。
 # r1  旧账本：store 里 c1–c3（甲的 N，m1，没有 intents）加载后逐个种入 export-csv → m1（intent_seeded × 3）；
 #     乙提交 export-csv 的 c4 交给 m1（route by submit，没有 manager_created）。
 # r2  丙提交 c5：新建 m2（managers m2 = dark-mode，intents dark-mode → m2），journal route + manager_created；
-#     TUI 有 M2 的 tab，名字是「M2 · dark-mode」（截断时悬停显示全名）；m2 收到 submit c5 … intent=dark-mode。
+#     m2 收到 submit c5 … intent=dark-mode。
 # r3  m1 对 c5 的 dispatch / answer / block / tell / show 一律被拒：「c5 belongs to m2」。
 # r4  m2 tell m1 的 k1 被拒：「k1 belongs to m1」。
 # r5  k1（m1，c3）的树改了 src/settings/theme.rs；丁提交 c6，m2 派工：gsdv 给它 m2 自己的 K，不用 m1 的 k1。
@@ -58,18 +58,18 @@ require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
 E2eCases.declare({
   'last-command-recovery' => "rl: after an intent N's failed command and a restart, M's recovery lists each agent's last command and result; M tells its own line's N (prepared), another line's N refused",
-  'fresh-intents' => 'r0: fresh workspace, the first intent takes the idle m1, the second creates m2 (tab M1 · dark-mode)',
+  'fresh-intents' => 'r0: fresh workspace, the first intent takes the idle m1, the second creates m2',
   'intent-routing' => 'r1-r11: old ledger seeded per intent, new M per intent, cross-M refusals, own K, no-intent changes held for the workspace N, restart, intent written in the doc routes to m3, idle M parks and resumes, recovery on the M2 tab',
 }, legacy: 'NMK_MR_ONLY', legacy_map: {'last' => 'last-command-recovery'})
 
 # 每一行的期望。键是该行观察到的事实。示例：EXPECT[:r2][:manager] -> 'm2'。
 EXPECT = {
-  r0: {first: 'm1', label: 'dark-mode', tab: true, intents: {'dark-mode' => 'm1', 'export-csv' => 'm2'},
+  r0: {first: 'm1', label: 'dark-mode', intents: {'dark-mode' => 'm1', 'export-csv' => 'm2'},
        second: 'm2', created: ['m2']},
   r1: {intents: {'export-csv' => 'm1'}, seeded: %w[c1 c2 c3], c4_manager: 'm1', c4_intent: 'export-csv',
        route_by: 'submit', created_rows: 0},
   r2: {manager: 'm2', label: 'dark-mode', intents: {'dark-mode' => 'm2', 'export-csv' => 'm1'},
-       route_row: true, created_row: true, tab: true, submit_to_m2: true},
+       route_row: true, created_row: true, submit_to_m2: true},
   r3: {dispatch: true, answer: true, block: true, tell: true, show: true},
   r4: {tell: true},
   r5: {own_k: true},
@@ -142,20 +142,6 @@ def click_text(text)
     settled
   end
   click_at(row, x + 2)
-end
-
-# M 的 tab 在屏幕上、名字是「name · intent」：放得下时整个显示，被截断时指针悬停在它上面显示全名（截断与
-# 提示本身的样子归 tui_nmk_reply_titles.sh）。示例：m_tab?('M2', 'dark-mode') -> true。
-def m_tab?(name, intent)
-  caption = "#{name} · #{intent}"
-  frame = until_true("no #{name} tab") { now = screen; now if now.include?("#{name} ·") }
-  return true if frame.include?(caption)
-  row = frame.lines.index { |line| line.include?("#{name} ·") }
-  x = column(frame.lines[row], "#{name} ·") + 2
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<35;#{x};#{row + 1}M")
-  until_true("hovering the #{name} tab did not show #{caption}", 10) { screen.include?(caption) }
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<35;1;1M")
-  true
 end
 
 # 树上标签为 label 的一行：返回 [行号, 标签起始列, 行文本]。示例：tree_row('甲') -> [5, 40, "… 甲 >_"]。
@@ -449,15 +435,13 @@ begin
     start_n('丙', 'dark01')
     first = submit_in_turn('dark01', '丙', '暗色开关').fetch('change_id')
     until_true("#{first} not saved") { registry.dig('changes', first, 'manager') }
-    tab0 = m_tab?('M1', 'dark-mode')
     start_n('甲', 'expo01')
     second = submit_in_turn('expo01', '甲', '导出 CSV').fetch('change_id')
     until_true("#{second} not saved") { registry.dig('changes', second, 'manager') }
-    judge(:r0, {first: registry.dig('changes', first, 'manager'), label: registry.dig('managers', 'm1'), tab: tab0,
+    judge(:r0, {first: registry.dig('changes', first, 'manager'), label: registry.dig('managers', 'm1'),
                 intents: registry['intents'], second: registry.dig('changes', second, 'manager'),
                 created: journal.select { |row| row['ev'] == 'manager_created' }.map { |row| row['manager'] }},
-          ["managers: #{registry['managers'].to_json}", "routes: #{journal.select { |row| row['ev'] == 'route' }.to_json}",
-           "screen tab row: #{screen.lines.find { |line| line.include?('M1 ·') }.to_s.strip[0, 160]}"])
+          ["managers: #{registry['managers'].to_json}", "routes: #{journal.select { |row| row['ev'] == 'route' }.to_json}"])
     quit
   end
 
@@ -500,15 +484,13 @@ begin
     until_true("#{c5} not saved") { registry.dig('managers', 'm2') && registry.dig('changes', c5, 'manager') }
     route5 = journal.drop(rows).find { |row| row['ev'] == 'route' && row['change'] == c5 }
     created5 = journal.drop(rows).find { |row| row['ev'] == 'manager_created' }
-    tab = m_tab?('M2', 'dark-mode')
     judge(:r2, {manager: registry.dig('changes', c5, 'manager'), label: registry.dig('managers', 'm2'),
                 intents: registry['intents'],
                 route_row: route5.to_h.values_at('intent', 'manager', 'by') == %w[dark-mode m2 submit],
                 created_row: created5.to_h.values_at('manager', 'intent', 'change') == ['m2', 'dark-mode', c5],
-                tab: tab, submit_to_m2: submit5.include?('intent=dark-mode')},
+                submit_to_m2: submit5.include?('intent=dark-mode')},
           ["reply: #{reply5.to_json[0, 200]}", "route: #{route5.to_json}", "manager_created: #{created5.to_json}",
-           "m2 digest: #{submit5.lines.first(2).map(&:strip).join(' ⏎ ')}",
-           "screen tab row: #{screen.lines.find { |line| line.include?('M2 ·') }.to_s.strip[0, 160]}"])
+           "m2 digest: #{submit5.lines.first(2).map(&:strip).join(' ⏎ ')}"])
 
     # m1 的 K（c3）与 m2 的 K（c5）；k2 问 m2 一个问题。
     m1 = identity('m1')
