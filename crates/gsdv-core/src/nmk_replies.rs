@@ -214,9 +214,10 @@ pub fn question_line(language: AppLanguage, decision: &NmkDecision) -> KindText 
 }
 
 /// Agent `n`'s questions for the user as the right panel shows them, oldest first: each its
-/// question as a heading, its choices with the pick (plain text, escaped), then its detail
-/// Markdown as written; empty when it has none. Example: (Chinese, d7 with detail "```rust\nfn save()…```") ->
-/// "## 导出要不要 Excel？\n\n选项：只要 CSV / CSV 和 Excel（推荐：只要 CSV）\n\n```rust\n…".
+/// question as a heading, its choices as a numbered list with the pick marked (plain text,
+/// escaped), then its detail Markdown as written; empty when it has none. Example: (Chinese,
+/// d7 with detail "```rust\nfn save()…```") -> "## 导出要不要 Excel？\n\n选项：\n\n1. 只要 CSV
+/// **（推荐）**\n2. CSV 和 Excel\n\n```rust\n…".
 pub fn questions_markdown(language: AppLanguage, state: &NmkState, n: &str) -> String {
     let mut asked: Vec<(&str, &NmkDecision)> = questions(state)
         .filter(|(source, _, _)| *source == n)
@@ -229,22 +230,37 @@ pub fn questions_markdown(language: AppLanguage, state: &NmkState, n: &str) -> S
             "## {}\n\n",
             crate::nmk_doc_diff::plain(&decision.question)
         ));
-        let recommend = decision.recommend.as_ref().map(|choice| {
-            let choice = crate::nmk_doc_diff::plain(choice);
-            crate::i18n::text_with_arg(language, "(recommended: {choice})", "{choice}", choice)
-        });
         if !decision.options.is_empty() {
+            // One numbered line per choice; the recommended one is marked on its own line.
             let options = crate::i18n::text(language, "Options");
-            let choices: Vec<String> = decision
-                .options
-                .iter()
-                .map(|option| crate::nmk_doc_diff::plain(option))
-                .collect();
-            text.push_str(&format!("{options}：{}", choices.join(" / ")));
-            text.push_str(recommend.as_deref().unwrap_or_default());
+            let mark = crate::i18n::text(language, "(recommended)");
+            text.push_str(&format!("{options}：\n\n"));
+            for (nth, option) in decision.options.iter().enumerate() {
+                let picked = decision.recommend.as_deref() == Some(option.as_str());
+                let option = crate::nmk_doc_diff::plain(option);
+                let mark = if picked {
+                    format!(" **{mark}**")
+                } else {
+                    String::new()
+                };
+                text.push_str(&format!("{}. {option}{mark}\n", nth + 1));
+            }
+            text.push('\n');
+        }
+        // A recommendation that is not one of the choices gets its own line.
+        if let Some(choice) = decision
+            .recommend
+            .as_ref()
+            .filter(|choice| !decision.options.contains(choice))
+        {
+            let choice = crate::nmk_doc_diff::plain(choice);
+            text.push_str(&crate::i18n::text_with_arg(
+                language,
+                "(recommended: {choice})",
+                "{choice}",
+                choice,
+            ));
             text.push_str("\n\n");
-        } else if let Some(recommend) = &recommend {
-            text.push_str(&format!("{recommend}\n\n"));
         }
         if let Some(detail) = &decision.detail {
             text.push_str(detail.trim_end());
