@@ -83,6 +83,9 @@ Alias: `NMK_MR_ONLY=agent|xrepo|branch|parts|init|r8|main` (branch = branch-impo
 - `E2E_ONLY=orbit-setup sh tests/e2e/third_party/nmk_multirepo.sh` — orbit main gsdv up to O-01 only: spec checkouts per repository, empty ledger starts no M, O-12 nothing written into repo dirs, O-15 spec graph reads the spec branch, plain agent ok gate (UserPromptSubmit, O-22), orbit-worker "No default branch"
 - `E2E_ONLY=orbit-full sh tests/e2e/third_party/nmk_multirepo.sh` — orbit main gsdv, all sections in one sequence (later sections need earlier changes): same-intent same-name branches/lanes, O-10 trust override and ready block, gsdv-spec change refused in result, O-16 failing --cmd, depend / block auto-release (O-25), auto-accept and prerequisite Land block, release line, user worktrees moving with a landing (3b), workspace N takeover notes, O-40/O-43/O-49 provider switch, O-21/O-26 429 retry, O-29/O-42 undelivered turns, O-34 report paths, duplicate repository name, O-50 Ctrl+Q
 
+### nmk_pending_flow.sh — the 待确认 click flow (docs/nmk-v2.md §6, §10.1) through the TUI with the fake provider v2
+- `sh tests/e2e/third_party/nmk_pending_flow.sh` — (single case) a click on d1 sets NS Main's focus, resumes the main dialogue, which gets d1 with its context and closing prompt exactly once (`.inputs`; a second click sends nothing, journal `pending`), and opens the detail panel; a click on d2 moves the focus and answering d1 is refused; "done" in the main dialogue answers d2, which leaves the list and mails m1; "done" typed into an N reaches the N and changes no question or mail
+
 ### nmk_overview.sh — NMK global overview panel (`gsdv nmk overview`)
 - `E2E_ONLY=overview-panel sh tests/e2e/third_party/nmk_overview.sh` — one sequence: quick actions open NMK overview, c3's landing held 前置未完成 (ledger), `--markdown` g6 / chart blocks pass chart-check --strict --render, the takeover note leaves the ledger (prepare start)
 
@@ -222,10 +225,8 @@ Alias: `NMK_MR_ONLY=agent|xrepo|branch|parts|init|r8|main` (branch = branch-impo
 - `E2E_ONLY=pane-header-palette bash tests/e2e/third_party/tui_navigation.sh` — right-click on the empty pane header opens pane operations (Add agent tab...)
 - `E2E_ONLY=workspace-actions bash tests/e2e/third_party/tui_navigation.sh` — workspace right-click: Change directory draft survives a palette and the async image gallery, Close workspace confirmation cancelled
 
-### tui_nmk.sh — the terminal NMK UI on a private tmux PTY (two gsdv scenes, each its own process)
-Alias: `GSDV_TUI_E2E_SCENE=replies` (= reply-panel).
-- `E2E_ONLY=native-ptys sh tests/e2e/third_party/tui_nmk.sh` — canvas / node menus, Codex and Claude native PTYs in the canvas, slash menus, right-click, local replies, draft restore, provider / effort settings
-- `E2E_ONLY=reply-panel sh tests/e2e/third_party/tui_nmk.sh` — reply list with only the N's questions (deliveries never shown), native terminal, typed-text restore, manager restoration, O-41 answered N keeps its terminal until F7
+### tui_nmk.sh — the terminal NMK v2 view (NS list, tabs N / M / Overview, center, pause) with the fake provider v2
+- `sh tests/e2e/third_party/tui_nmk.sh` — (single case) the NS list with each NS's tabs and rows; a click on an NS row starts its main dialogue (journal `start`); Overview's tree shows only unfinished nodes, folded until unfolded, and a node opens its document in the center; with the document's editor focused, opening an N and typing reaches the N's `.inputs`, the document is unchanged (§10.13); an M's `halt` shows the pause and 「Confirm resume」 clears `environment_pause` (journal `resume`); 「+ NS」 creates the NS and its main dialogue
 
 ### tui_nmk_feed.sh — NMK reply area in the TUI (待确认 │ 文档变更), at 139x69 and 100x30
 - `E2E_ONLY=questions-only sh tests/e2e/third_party/tui_nmk_feed.sh` — no M question / report / request / delivery / hold / handoff reaches the user's screen
@@ -238,18 +239,6 @@ Modes (second argument, not E2E_ONLY): `attention` (--user holds through their N
 - `E2E_ONLY=canvas-actions sh tests/e2e/third_party/tui_nmk_menu.sh` — 4: canvas gaps and the overflow control open the NMK actions; NMK Settings… opens the model settings table; generic Quick actions outside the canvas create no scheduler
 - `E2E_ONLY=workflow-typing sh tests/e2e/third_party/tui_nmk_menu.sh` — 5: text typed while the Workflow has focus only navigates: no scheduler, pause kept, ignored-text notice
 - `E2E_ONLY=reply-pane-input sh tests/e2e/third_party/tui_nmk_menu.sh` — 7 (O-41, own gsdv): the reply pane closing under the user holds keys with a visible notice (they reach neither terminal nor Workflow), Esc hands them back; the answered N keeps its terminal; F7 returns input to the upper terminal
-
-### tui_nmk_question_detail.sh — a user question end to end in the TUI: with a detail (`ask-user --detail-file`), and asked by a K or an M (relayed to the intent's N)
-- `E2E_ONLY=detail sh tests/e2e/third_party/tui_nmk_question_detail.sh` — the ledger keeps the detail (missing file / over 32 KiB refused), the K's hold waits for the question, at 139x69 and 100x30 its row opens the right panel with the detail, the answer releases the hold (auto_continue) and the question leaves the list
-- `E2E_ONLY=relayed sh tests/e2e/third_party/tui_nmk_question_detail.sh` — only Ns talk with the user: a K's (`--change` refused) and m1's `ask-user` (one intent line, no `--change`) get `answerer` the intent N (`worker` / `manager` the asker, journal `ask_user` names it), the N reads 「[待你问用户] dX 来自 k1（c1）：…」 with 选项 / 推荐, both sit under the N's row, which opens the N's terminal and panel; the K may not answer; the N answers -> the K reads 「dX 用户答复：…」; m1 `block --wait` on its question reads the answer only in its release note; the N's withdraw reaches the K; an old store's `source_n` decision loads and is written back as `answerer`
-
-### tui_nmk_tree.sh — the NMK view's cross-repository tree in the TUI: three repositories, a coordination task with ↗ References, one developing and one waiting change (one TUI session)
-- `E2E_ONLY=tree-status bash tests/e2e/third_party/tui_nmk_tree.sh` — all repositories in one tree; narrow titles cut with "…"; F5 widens it: full titles and statuses (`K1 开发中`, `等 d5 · N 分钟`), Esc narrows; the reply area has 待确认 │ 文档变更, no 进度 tab
-- `E2E_ONLY=fold bash tests/e2e/third_party/tui_nmk_tree.sh` — the ▾ of a repository folds it (the folded row shows `(1) K1 开发中`), ▸ unfolds it
-- `E2E_ONLY=reference-jump bash tests/e2e/third_party/tui_nmk_tree.sh` — a `↗ svc-b#bbbbbb` row under the coordination task jumps into folded svc-b: unfolded, bbbbbb selected
-- `E2E_ONLY=row-opens-doc bash tests/e2e/third_party/tui_nmk_tree.sh` — a click on a tree row opens its Markdown in the center
-- `E2E_ONLY=change-note bash tests/e2e/third_party/tui_nmk_tree.sh` — F5, `e`, text, Enter on a task: its owner N reads 「用户对 orbitws#p001/t001 fav 说：…」 (mailbox) and opens in the center
-- `E2E_ONLY=quit-unsaved bash tests/e2e/third_party/tui_nmk_tree.sh` — Ctrl+Q with an unsaved Markdown edit asks 退出前保存修改？; Cancel keeps the TUI, Discard quits without writing
 
 ### tui_notices.sh — the TUI's core toasts go on their own after their lifetime and never take keys (one TUI)
 - `E2E_ONLY=warning-toast bash tests/e2e/third_party/tui_notices.sh` — Restart agent -> Resume session without a recorded session: warning toast ("No session to resume — started a new session"), keys still reach the agent, gone after the 8 s warning lifetime (not before 5 s)

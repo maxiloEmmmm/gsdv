@@ -23,8 +23,6 @@ const RED: (u8, u8, u8) = (248, 113, 113);
 const AMBER: (u8, u8, u8) = (251, 191, 36);
 /// Width of the NS column, e.g. "● Main     ?2 ↻1 !~R".
 const NS_WIDTH: u16 = 21;
-/// Width of the tab column, e.g. "概览".
-const TAB_WIDTH: u16 = 6;
 
 /// The tabs of an NS, e.g. Overview for 概览.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -118,22 +116,21 @@ impl Line {
     }
 }
 
-/// Paint one line of `width` cells, its background filling the row. Example: put(f, 3, 0, 20,
-/// "Main", FG, BG, true).
+/// Paint one line into `row` (its first line), the background filling it. Example:
+/// put(f, (0, 3, 20, 1), "Main", FG, BG, true).
 pub(super) fn put(
     frame: &mut [RenderLine],
-    y: u16,
-    x: u16,
-    width: u16,
+    row: TuiRect,
     text: &str,
     fg: (u8, u8, u8),
     bg: (u8, u8, u8),
     bold: bool,
 ) {
-    if width == 0 {
+    if row.width == 0 {
         return;
     }
-    styled_overlay_text(frame, y, x, &termframe::text::pad_to_width(text, width), fg, bg, bold);
+    let text = termframe::text::pad_to_width(text, row.width);
+    styled_overlay_text(frame, row.y, row.x, &text, fg, bg, bold);
 }
 
 /// A process as a glyph: ◐ in a turn, ● running, ○ not running. Example: idle -> "●".
@@ -170,12 +167,33 @@ pub(super) fn draw(
             "⏸ {}",
             i18n::text_with_arg(language, "NMK paused by {detail}", "{detail}", who)
         );
-        put(frame, y, area.x, area.width, &text, RED, BG, true);
+        put(
+            frame,
+            TuiRect::new(area.x, y, area.width, 1),
+            &text,
+            RED,
+            BG,
+            true,
+        );
         y += 1;
         let button = format!("[{}]", i18n::text(language, "Confirm resume"));
         let width = termframe::text::display_width(&button) as u16;
-        put(frame, y, area.x, area.width, "", FG, BG, false);
-        put(frame, y, area.x + 2, width, &button, FG, SELECTED, true);
+        put(
+            frame,
+            TuiRect::new(area.x, y, area.width, 1),
+            "",
+            FG,
+            BG,
+            false,
+        );
+        put(
+            frame,
+            TuiRect::new(area.x + 2, y, width, 1),
+            &button,
+            FG,
+            SELECTED,
+            true,
+        );
         hits.push((TuiRect::new(area.x + 2, y, width, 1), Hit::Resume));
         y += 1;
     }
@@ -185,7 +203,14 @@ pub(super) fn draw(
     draw_top(frame, top, model, side, language, &mut hits);
     let rule_y = top.bottom();
     if rule_y < area.bottom() {
-        put(frame, rule_y, area.x, area.width, &"─".repeat(usize::from(area.width)), DIM, BG, false);
+        put(
+            frame,
+            TuiRect::new(area.x, rule_y, area.width, 1),
+            &"─".repeat(usize::from(area.width)),
+            DIM,
+            BG,
+            false,
+        );
     }
     let bottom = TuiRect::new(
         area.x,
@@ -195,7 +220,14 @@ pub(super) fn draw(
     );
     side.list_rect = bottom;
     let lines = bottom_lines(model, language);
-    paint_lines(frame, bottom, &lines, &mut side.list_scroll, side.cursor.as_ref(), &mut hits);
+    paint_lines(
+        frame,
+        bottom,
+        &lines,
+        &mut side.list_scroll,
+        side.cursor.as_ref(),
+        &mut hits,
+    );
     hits
 }
 
@@ -213,7 +245,14 @@ fn draw_top(
         return;
     }
     let ns_width = NS_WIDTH.min(top.width);
-    put(frame, top.y, top.x, ns_width, "NS", HEAD, BG, true);
+    put(
+        frame,
+        TuiRect::new(top.x, top.y, ns_width, 1),
+        "NS",
+        HEAD,
+        BG,
+        true,
+    );
     for (offset, ns) in model.ns.iter().enumerate() {
         let y = top.y + 1 + offset as u16;
         if y >= top.bottom() {
@@ -222,7 +261,14 @@ fn draw_top(
         let shown = ns.id == side.ns;
         let cursor = side.cursor.as_ref() == Some(&Hit::Ns(ns.id.clone()));
         let bg = if shown || cursor { SELECTED } else { BG };
-        put(frame, y, top.x, ns_width, &ns_text(ns), FG, bg, shown);
+        put(
+            frame,
+            TuiRect::new(top.x, y, ns_width, 1),
+            &ns_text(ns),
+            FG,
+            bg,
+            shown,
+        );
         hits.push((TuiRect::new(top.x, y, ns_width, 1), Hit::Ns(ns.id.clone())));
     }
     let add_y = top.y + 1 + model.ns.len() as u16;
@@ -232,14 +278,41 @@ fn draw_top(
         } else {
             BG
         };
-        put(frame, add_y, top.x, ns_width, "+ NS", DIM, bg, false);
+        put(
+            frame,
+            TuiRect::new(top.x, add_y, ns_width, 1),
+            "+ NS",
+            DIM,
+            bg,
+            false,
+        );
         hits.push((TuiRect::new(top.x, add_y, ns_width, 1), Hit::NewNs));
     }
     let tabs_x = top.x + ns_width + 1;
-    let tab_width = TAB_WIDTH.min(top.right().saturating_sub(tabs_x));
+    // Wide enough for the longest tab name and a space either side, e.g. " Overview ".
+    let longest = [Tab::N, Tab::M, Tab::Overview]
+        .map(|tab| termframe::text::display_width(names_of(tab, language)))
+        .into_iter()
+        .max()
+        .unwrap_or(1) as u16;
+    let tab_width = (longest + 2).min(top.right().saturating_sub(tabs_x));
     for y in top.y..top.bottom() {
-        put(frame, y, top.x + ns_width, 1, "│", DIM, BG, false);
-        put(frame, y, tabs_x + tab_width, 1, "│", DIM, BG, false);
+        put(
+            frame,
+            TuiRect::new(top.x + ns_width, y, 1, 1),
+            "│",
+            DIM,
+            BG,
+            false,
+        );
+        put(
+            frame,
+            TuiRect::new(tabs_x + tab_width, y, 1, 1),
+            "│",
+            DIM,
+            BG,
+            false,
+        );
     }
     for (offset, tab) in [Tab::N, Tab::M, Tab::Overview].into_iter().enumerate() {
         let name = names_of(tab, language);
@@ -250,7 +323,14 @@ fn draw_top(
         let on = side.tab == tab;
         let cursor = side.cursor.as_ref() == Some(&Hit::Tab(tab));
         let bg = if on || cursor { SELECTED } else { BG };
-        put(frame, y, tabs_x, tab_width, &format!(" {name}"), FG, bg, on);
+        put(
+            frame,
+            TuiRect::new(tabs_x, y, tab_width, 1),
+            &format!(" {name}"),
+            FG,
+            bg,
+            on,
+        );
         hits.push((TuiRect::new(tabs_x, y, tab_width, 1), Hit::Tab(tab)));
     }
     let content_x = tabs_x + tab_width + 1;
@@ -263,8 +343,15 @@ fn draw_top(
     let Some(ns) = model.ns(&side.ns) else {
         return;
     };
-    let title = format!("{} · {}", ns.label, names_of(side.tab, language));
-    put(frame, content.y, content.x, content.width, &title, HEAD, BG, true);
+    let title = format!("{} / {}", ns.label, names_of(side.tab, language));
+    put(
+        frame,
+        TuiRect::new(content.x, content.y, content.width, 1),
+        &title,
+        HEAD,
+        BG,
+        true,
+    );
     let rows = TuiRect::new(
         content.x,
         content.y + 1,
@@ -277,7 +364,14 @@ fn draw_top(
         Tab::M => m_lines(model, ns, language),
         Tab::Overview => overview_lines(model, ns, &side.unfolded, language),
     };
-    paint_lines(frame, rows, &lines, &mut side.tab_scroll, side.cursor.as_ref(), hits);
+    paint_lines(
+        frame,
+        rows,
+        &lines,
+        &mut side.tab_scroll,
+        side.cursor.as_ref(),
+        hits,
+    );
 }
 
 /// A tab's name, e.g. Overview -> "Overview" (概览 in Chinese).
@@ -348,7 +442,11 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
     }
     let mut lines = Vec::new();
     for m in &ns.m {
-        let state = if m.live.running { "Running" } else { "Not running" };
+        let state = if m.live.running {
+            "Running"
+        } else {
+            "Not running"
+        };
         lines.push(Line::hit(
             format!(
                 "{} {} · {}  >_ {}",
@@ -383,7 +481,11 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
                     "   {} {}{}",
                     flight.change,
                     flight.state.text(language),
-                    flight.k.as_deref().map(|k| format!(" {k}")).unwrap_or_default()
+                    flight
+                        .k
+                        .as_deref()
+                        .map(|k| format!(" {k}"))
+                        .unwrap_or_default()
                 ),
                 if flight.unclaimed { AMBER } else { FG },
                 false,
@@ -408,7 +510,12 @@ fn overview_lines(
     let mut lines = vec![Line::plain(i18n::text(language, "In flight"), HEAD, true)];
     for flight in &ns.in_flight {
         lines.push(Line::plain(
-            format!("  {} {} {}", flight.change, flight.m, flight.state.text(language)),
+            format!(
+                "  {} {} {}",
+                flight.change,
+                flight.m,
+                flight.state.text(language)
+            ),
             if flight.unclaimed { AMBER } else { FG },
             false,
         ));
@@ -452,7 +559,11 @@ fn overview_lines(
         }
         let indent = "  ".repeat(row.depth);
         let fold = if has_child[at] && !row.reference {
-            if unfolded.contains(&row.node) { "▾" } else { "▸" }
+            if unfolded.contains(&row.node) {
+                "▾"
+            } else {
+                "▸"
+            }
         } else {
             " "
         };
@@ -468,7 +579,11 @@ fn overview_lines(
         if row.route.is_some() {
             text.push_str(" R");
         }
-        let mut line = Line::hit(text, if row.reference { DIM } else { FG }, Hit::Doc(row.node.clone()));
+        let mut line = Line::hit(
+            text,
+            if row.reference { DIM } else { FG },
+            Hit::Doc(row.node.clone()),
+        );
         if fold != " " {
             line.fold = Some(((row.depth * 2) as u16, row.node.clone()));
         }
@@ -517,7 +632,11 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
             false,
         ));
     }
-    lines.push(Line::plain(i18n::text(language, "Document changes"), HEAD, true));
+    lines.push(Line::plain(
+        i18n::text(language, "Document changes"),
+        HEAD,
+        true,
+    ));
     for change in &model.doc_changes {
         let why = if change.why.is_empty() {
             String::new()
@@ -548,7 +667,11 @@ fn paint_lines(
     if height == 0 {
         return;
     }
-    if let Some(at) = cursor.and_then(|cursor| lines.iter().position(|line| line.hit.as_ref() == Some(cursor))) {
+    if let Some(at) = cursor.and_then(|cursor| {
+        lines
+            .iter()
+            .position(|line| line.hit.as_ref() == Some(cursor))
+    }) {
         if at < *scroll {
             *scroll = at;
         } else if at >= *scroll + height {
@@ -559,16 +682,33 @@ fn paint_lines(
     for row in 0..rect.height {
         let y = rect.y + row;
         let Some(line) = lines.get(*scroll + usize::from(row)) else {
-            put(frame, y, rect.x, rect.width, "", FG, BG, false);
+            put(
+                frame,
+                TuiRect::new(rect.x, y, rect.width, 1),
+                "",
+                FG,
+                BG,
+                false,
+            );
             continue;
         };
         let on = line.hit.is_some() && line.hit.as_ref() == cursor;
         let bg = if on { SELECTED } else { BG };
-        put(frame, y, rect.x, rect.width, &line.text, line.fg, bg, line.bold);
+        put(
+            frame,
+            TuiRect::new(rect.x, y, rect.width, 1),
+            &line.text,
+            line.fg,
+            bg,
+            line.bold,
+        );
         if let Some((cell, node)) = &line.fold
             && *cell < rect.width
         {
-            hits.push((TuiRect::new(rect.x + cell, y, 1, 1), Hit::Fold(node.clone())));
+            hits.push((
+                TuiRect::new(rect.x + cell, y, 1, 1),
+                Hit::Fold(node.clone()),
+            ));
         }
         if let Some(hit) = &line.hit {
             hits.push((TuiRect::new(rect.x, y, rect.width, 1), hit.clone()));

@@ -3823,11 +3823,7 @@ impl TuiState {
             return;
         }
         if app.tui_nmk_active() {
-            if self
-                .nmk
-                .markdown_area()
-                .contains(event.column, event.row)
-            {
+            if self.nmk.markdown_area().contains(event.column, event.row) {
                 if event.kind == MouseEventKind::Down(MouseButton::Left) {
                     self.nmk.focus_center();
                 }

@@ -39,6 +39,8 @@ pub(super) struct NmkTui {
     markdown: TuiRect,
     /// Current keyboard owner.
     focus: Focus,
+    /// The center as the last sync saw it, e.g. Agent("n1").
+    seen: Center,
 }
 
 /// The open agent's terminal viewport, e.g. c-main's Codex.
@@ -81,9 +83,12 @@ impl NmkTui {
                 ..Default::default()
             };
         }
-        if center == Center::Empty {
+        // The center closed elsewhere (a stopped agent, F7): the column takes the keyboard. Only
+        // on the change, so a click whose action is still queued keeps the center's focus.
+        if center == Center::Empty && self.seen != Center::Empty {
             self.focus = Focus::List;
         }
+        self.seen = center;
     }
 
     /// What the center shows, e.g. Doc("shop#p1").
@@ -109,14 +114,25 @@ impl NmkTui {
         let language = app.ctl.app_language;
         let Some(model) = self.model.clone() else {
             self.hits.clear();
-            pane_note(frame, area, i18n::text(language, "Starting Agent terminal..."));
+            pane_note(
+                frame,
+                area,
+                i18n::text(language, "Starting Agent terminal..."),
+            );
             return None;
         };
         let side_width = (area.width * 45 / 100).clamp(area.width.min(30), 66);
         let side = TuiRect::new(area.x, area.y, side_width, area.height);
         self.hits = nmk_side::draw(frame, side, &model, &mut self.side, language);
         for y in area.y..area.bottom() {
-            put(frame, y, side.right(), 1, "│", DIM, BG, false);
+            put(
+                frame,
+                TuiRect::new(side.right(), y, 1, 1),
+                "│",
+                DIM,
+                BG,
+                false,
+            );
         }
         let mut center = TuiRect::new(
             side.right() + 1,
@@ -137,7 +153,12 @@ impl NmkTui {
             let hits = nmk_detail::draw(frame, panel, question, language);
             self.hits.extend(hits);
         }
-        let header = TuiRect::new(center.x, center.y, center.width, u16::from(center.height > 0));
+        let header = TuiRect::new(
+            center.x,
+            center.y,
+            center.width,
+            u16::from(center.height > 0),
+        );
         let body = TuiRect::new(
             center.x,
             center.y + 1,
@@ -146,7 +167,11 @@ impl NmkTui {
         );
         match &model.center {
             Center::Empty => {
-                pane_note(frame, center, i18n::text(language, "Click an NS to open its main dialogue"));
+                pane_note(
+                    frame,
+                    center,
+                    i18n::text(language, "Click an NS to open its main dialogue"),
+                );
                 None
             }
             Center::Doc(node) => {
@@ -155,20 +180,34 @@ impl NmkTui {
                     .iter()
                     .find(|row| !row.reference && row.node == *node)
                     .map_or_else(|| node.clone(), |row| row.path.clone());
-                put(frame, header.y, header.x, header.width, &format!("{title}   [F7 Back]"), HEAD, BG, true);
+                put(
+                    frame,
+                    TuiRect::new(header.x, header.y, header.width, 1),
+                    &format!("{title}   [F7 Back]"),
+                    HEAD,
+                    BG,
+                    true,
+                );
                 self.markdown = body;
                 None
             }
             Center::Agent(id) => {
                 let title = agent_title(&model, id, language);
-                put(frame, header.y, header.x, header.width, &format!("{title}   [F7 Back]"), FG, BG, true);
+                put(
+                    frame,
+                    TuiRect::new(header.x, header.y, header.width, 1),
+                    &format!("{title}   [F7 Back]"),
+                    FG,
+                    BG,
+                    true,
+                );
                 let workspace = self.workspace.clone();
                 let Some(host) = app.ctl.workspace.nmk_host_mut(&workspace, id) else {
                     self.pane.terminal = Default::default();
-                    let note = model
-                        .statuses
-                        .get(id)
-                        .map_or(i18n::text(language, "Starting Agent terminal..."), String::as_str);
+                    let note = model.statuses.get(id).map_or(
+                        i18n::text(language, "Starting Agent terminal..."),
+                        String::as_str,
+                    );
                     pane_note(frame, body, note);
                     return None;
                 };
@@ -273,7 +312,10 @@ impl NmkTui {
             KeyCode::Left | KeyCode::Right => {
                 let right = key.code == KeyCode::Right;
                 if let Some(Hit::Doc(node)) = &self.side.cursor
-                    && self.hits.iter().any(|(_, hit)| *hit == Hit::Fold(node.clone()))
+                    && self
+                        .hits
+                        .iter()
+                        .any(|(_, hit)| *hit == Hit::Fold(node.clone()))
                 {
                     if right {
                         self.side.unfolded.insert(node.clone());
@@ -282,8 +324,15 @@ impl NmkTui {
                     }
                 } else {
                     let tabs = [Tab::N, Tab::M, Tab::Overview];
-                    let at = tabs.iter().position(|tab| *tab == self.side.tab).unwrap_or(0);
-                    let next = if right { (at + 1).min(2) } else { at.saturating_sub(1) };
+                    let at = tabs
+                        .iter()
+                        .position(|tab| *tab == self.side.tab)
+                        .unwrap_or(0);
+                    let next = if right {
+                        (at + 1).min(2)
+                    } else {
+                        at.saturating_sub(1)
+                    };
                     self.side.tab = tabs[next];
                     self.side.tab_scroll = 0;
                 }
@@ -465,7 +514,11 @@ impl NmkTui {
 fn agent_title(model: &NmkView, id: &str, language: AppLanguage) -> String {
     for ns in &model.ns {
         if ns.main == id {
-            return format!("{} · {} ({id})", ns.label, i18n::text(language, "Main dialogue"));
+            return format!(
+                "{} · {} ({id})",
+                ns.label,
+                i18n::text(language, "Main dialogue")
+            );
         }
         if let Some(n) = ns.n.iter().find(|n| n.id == id) {
             return format!("{} · N {} ({id})", ns.label, n.label);
@@ -503,5 +556,12 @@ fn pane_note(frame: &mut [RenderLine], area: TuiRect, text: &str) {
     if area.is_empty() {
         return;
     }
-    put(frame, area.y, area.x, area.width, text, DIM, BG, false);
+    put(
+        frame,
+        TuiRect::new(area.x, area.y, area.width, 1),
+        text,
+        DIM,
+        BG,
+        false,
+    );
 }

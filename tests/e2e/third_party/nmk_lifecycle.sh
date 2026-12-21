@@ -66,13 +66,13 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   puts 'ok start 1: m2 resumed, Resume mail names k1..k5 only, nudge first; m1, m3, N, main not started; M flags'
 
   # 2. N and main dialogue: flags and sessions; a nested codex exec's SessionStart is not n1's.
-  t.open(1, 'n1')
+  t.open('n1')
   t.check(t.run('n1', ['whoami'])['status'].zero?, 'n1 whoami')
   hooks_before = t.rows('n1', '.hooks').size
   t.trigger('n1', '.hook', {hook_event_name: 'SessionStart', session_id: '22222222-2222-4222-a222-222222222222'}.to_json)
   t.wait_for('nested SessionStart sent') { t.rows('n1', '.hooks').size > hooks_before }
   # From here n1 is not shown: its idle time runs.
-  t.open(0, 'c-main')
+  t.open('c-main')
   t.check(t.run('c-main', ['whoami'])['status'].zero?, 'c-main whoami')
   %w[c-main n1].each do |id|
     args = t.argv(id)
@@ -101,10 +101,10 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   t.hide
   t.wait_for('c-main parked', 20) { !t.alive?(c_pid) }
   t.check(t.ledger.dig('agents', 'n1', 'sessions', 'codex') == n1_thread, 'nested session not recorded for n1', t.ledger['agents'])
-  t.open(1, 'n1')
+  t.open('n1')
   session = JSON.parse(File.readlines(t.peer('n1', '.sessions')).last)
   t.check(session['resumed'] && session['thread'] == n1_thread, 'n1 resumed into its own session', session)
-  t.open(0, 'c-main')
+  t.open('c-main')
   session = JSON.parse(File.readlines(t.peer('c-main', '.sessions')).last)
   t.check(session['resumed'] && session['thread'] == c_thread, 'c-main resumed into its own session', session)
   %w[n1 c-main].each do |id|
@@ -113,13 +113,13 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   puts 'ok park: unshown idle N and main dialogue stop, the shown one stays, both resume their sessions'
 
   # 4. m stop without open changes: m1 and the runner it left behind end at once.
-  t.open(2, 'm1')
+  t.open('m1')
   t.check(t.run('m1', ['inbox'])['status'].zero?, 'm1 inbox')
   t.trigger('m1', '.spawn', '')
   child = t.wait_for('m1 runner') { File.size?(t.peer('m1', '.child')) && File.read(t.peer('m1', '.child')).to_i }
   m1_pid = t.pids('m1').last
   t.check(t.alive?(child), 'runner alive before the stop')
-  t.show(0)
+  t.show('c-main')
   row = t.run('c-main', ['m', 'stop', 'm1'])
   t.check(row['status'].zero? && row['out'].include?('m1 已停'), 'm stop m1', row)
   t.wait_for('m1 and its runner gone', 15) { !t.alive?(m1_pid) && !t.alive?(child) }

@@ -246,7 +246,10 @@ pub fn build(source: &ViewSource<'_>) -> NmkView {
 fn ns_view(source: &ViewSource<'_>, tree: &[Row], id: &str) -> NsView {
     let ledger = source.ledger;
     let live = |agent: &str| source.live.get(agent).copied().unwrap_or_default();
-    let label = ledger.ns.get(id).map_or_else(String::new, |ns| ns.label.clone());
+    let label = ledger
+        .ns
+        .get(id)
+        .map_or_else(String::new, |ns| ns.label.clone());
     let main = main_agent_id(id);
     let mut n: Vec<NRow> = ledger
         .agents
@@ -312,7 +315,12 @@ fn row_in_ns(ledger: &Ledger, row: &Row, ns: &str) -> bool {
 /// A question as the views show it, with its node found through its change (or its Route).
 /// Example: d155 of k13 on c34 (node shop#p1/t1/a1) -> {asker: "m1:k13", node_path: "shop /
 /// 导出 / 导出 CSV", …}.
-fn question_view(source: &ViewSource<'_>, tree: &[Row], id: &str, question: &Question) -> QuestionView {
+fn question_view(
+    source: &ViewSource<'_>,
+    tree: &[Row],
+    id: &str,
+    question: &Question,
+) -> QuestionView {
     let ledger = source.ledger;
     let node = match &question.kind {
         QKind::Route { node, .. } => Some(node.clone()),

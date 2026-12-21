@@ -32,16 +32,16 @@ NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600') do |t|
   end
 
   t.start
-  t.open(0, 'c-main')
-  t.open(1, 'n1')
-  t.open(2, 'm1')
-  t.open(3, 'm2')
+  t.open('c-main')
+  t.open('n1')
+  t.open('m1')
+  t.open('m2')
   # Their first prompt is the nudge (in flight until `inbox`).
   %w[m1 m2].each do |id|
     t.wait_for("#{id} first prompt") { t.rows(id, '.inputs').any? { |row| row['via'] == 'argv' } }
     t.check(t.run(id, ['inbox'])['status'].zero?, "#{id} inbox")
   end
-  t.show(0)
+  t.show('c-main')
 
   # 1. 50 mails within a second: one nudge. Read, one more mail: one more.
   started = Process.clock_gettime(Process::CLOCK_MONOTONIC)

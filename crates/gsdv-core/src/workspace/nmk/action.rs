@@ -38,10 +38,16 @@ impl WorkspaceRuntime {
                 return;
             }
             NmkAction::NewNs { id, label } => {
-                let label = if label.trim().is_empty() { id.clone() } else { label };
-                let result = self
-                    .nmk_ledger_mut(index)
-                    .and_then(|ledger| ledger.add_ns(id.trim(), label.trim()).map_err(|e| e.to_string()));
+                let label = if label.trim().is_empty() {
+                    id.clone()
+                } else {
+                    label
+                };
+                let result = self.nmk_ledger_mut(index).and_then(|ledger| {
+                    ledger
+                        .add_ns(id.trim(), label.trim())
+                        .map_err(|e| e.to_string())
+                });
                 (id, result)
             }
             NmkAction::Pending(id) => {

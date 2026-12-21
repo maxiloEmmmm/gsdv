@@ -83,19 +83,38 @@ pub(super) fn draw(
     }
     // A left rule separates the panel from the center.
     for y in rect.y..rect.bottom() {
-        put(frame, y, rect.x, 1, "│", DIM, BG, false);
+        put(frame, TuiRect::new(rect.x, y, 1, 1), "│", DIM, BG, false);
     }
     let x = rect.x + 2;
     let title = format!("{} {}", i18n::text(language, "Awaiting reply"), question.id);
-    put(frame, rect.y, x, width, &title, HEAD, BG, true);
+    put(
+        frame,
+        TuiRect::new(x, rect.y, width, 1),
+        &title,
+        HEAD,
+        BG,
+        true,
+    );
     let close_x = rect.right().saturating_sub(close_width);
-    put(frame, rect.y, close_x, close_width, &close, FG, SELECTED, true);
+    put(
+        frame,
+        TuiRect::new(close_x, rect.y, close_width, 1),
+        &close,
+        FG,
+        SELECTED,
+        true,
+    );
     for row in 1..rect.height {
         let y = rect.y + row;
         match lines.get(usize::from(row) - 1) {
-            Some((text, fg, bold)) => put(frame, y, x, width, text, *fg, BG, *bold),
-            None => put(frame, y, x, width, "", FG, BG, false),
+            Some((text, fg, bold)) => {
+                put(frame, TuiRect::new(x, y, width, 1), text, *fg, BG, *bold)
+            }
+            None => put(frame, TuiRect::new(x, y, width, 1), "", FG, BG, false),
         }
     }
-    vec![(TuiRect::new(close_x, rect.y, close_width, 1), Hit::CloseDetail)]
+    vec![(
+        TuiRect::new(close_x, rect.y, close_width, 1),
+        Hit::CloseDetail,
+    )]
 }

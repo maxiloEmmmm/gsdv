@@ -877,7 +877,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Running" => "実行中",
         "Not running" => "停止中",
         "Main dialogue" => "メイン対話",
-        "Clicked last: its main dialogue answers it" => "最後にクリックした項目：メイン対話はこれだけに答える",
+        "Clicked last: its main dialogue answers it" => {
+            "最後にクリックした項目：メイン対話はこれだけに答える"
+        }
         "waited {age}" => "{age} 待ち",
         "{age} ago" => "{age}前",
         "<1 min" => "1 分未満",

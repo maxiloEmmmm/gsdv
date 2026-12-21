@@ -20,6 +20,13 @@ require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/xxh3.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_v2_nav.rb')
+include NmkV2Nav
+
+# The ledger as saved. Example: ledger.dig('agents', 'm1').
+def ledger
+  JSON.parse(File.read(@ledger_path))
+end
 
 # Wait until the block returns a truthy value; fail after `seconds`.
 # Example: wait_for('ledger') { File.file?(path) } -> true.
@@ -43,16 +50,12 @@ def keys(*names)
   system('tmux', '-L', @socket, 'send-keys', '-t', @pane, *names) || raise('tmux send-keys failed')
 end
 
-# Open the agent on list row `row` (0 = first) until its process (a new pid) is there.
-# Example: open(3, 'm1') -> m1 runs.
-def open(row, id)
+# Open agent `id` like the user (nmk_v2_nav.rb `show`), again until its process (a new pid)
+# is there, since N and M wait for the lease gate. Example: open('m1') -> m1 runs.
+def open(id)
   before = File.file?(peer(id, '.pids')) ? File.readlines(peer(id, '.pids')).size : 0
   wait_for("#{id} started", 60) do
-    keys('F7')
-    sleep 0.2
-    9.times { keys('Up') }
-    row.times { keys('Down') }
-    keys('Enter')
+    show(id)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 3
     started = false
     until started || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
@@ -105,7 +108,7 @@ end
 def start_tui
   system(@env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', 'reads', '-x', '160',
          '-y', '44', '-c', @workspace, @binary, 'tui', '--fps', '30') || raise('cannot start the TUI')
-  wait_for('the NMK agent list') { screen.include?('c-main') }
+  wait_for('the NMK NS list') { screen.include?('Overview') && screen.include?('+ NS') }
 end
 
 source = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
@@ -140,6 +143,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
                                  workspaces: [{path: @workspace, agent_kind: 'codex', nmk_settings: {mode: 'nmk'}}]))
   @nmk_dir = File.join(run_dir, 'nmk', Xxh3.hex(@workspace))
   ledger_path = File.join(@nmk_dir, 'ledger.json')
+  @ledger_path = ledger_path
   @socket = "gsdv-nmk-reads-#{Process.pid}"
   @pane = 'reads:0.0'
   @env = {'PATH' => bin + File::PATH_SEPARATOR + ENV.fetch('PATH'), 'NMK_FIXTURE_DIR' => @peers,
@@ -150,7 +154,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     # 1. Learn the spec IDs from `docs --all --json` on a fresh ledger.
     start_tui
     wait_for('ledger.json') { File.size?(ledger_path) }
-    open(0, 'c-main')
+    open('c-main')
     rows = wait_for('the document tree') do
       row = run('c-main', ['--json', 'docs', '--all'])
       row['status'].zero? && JSON.parse(row['out'])['rows']
@@ -211,9 +215,9 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     File.write(ledger_path, JSON.pretty_generate(ledger))
     start_tui
     # Rows: c-main, n1, n2, m1, m2 (NS Main), c-search, m3 (NS Search).
-    open(0, 'c-main')
-    open(1, 'n1')
-    open(3, 'm1')
+    open('c-main')
+    open('n1')
+    open('m1')
     # m2 has open changes: gsdv starts it by itself, with a Resume mail for k13's c1; it reads
     # its inbox, so nothing is unread for m2 (c1's mail stays unread for k13).
     wait_for('m2 started by gsdv', 60) { File.size?(peer('m2', '.json')) }
@@ -365,7 +369,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     puts 'ok read limit: per caller and K name, actionable refusal'
 
     # 12. Once m3 runs, its stall turns into 有在途变更没人做.
-    open(6, 'm3')
+    open('m3')
     text = wait_for('m3 running') do
       sleep 1
       status = out('m2', ['status', '--ns', 'search'])
