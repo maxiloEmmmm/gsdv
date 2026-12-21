@@ -1,0 +1,165 @@
+//! NMK v2 control-plane ledger: NS, agents, bindings, changes, K declarations, questions and
+//! mail of one workspace, kept in `ledger.json` under the workspace's NMK dir. Every method is
+//! pure (time comes in as `at`, Unix milliseconds); the runtime owns the one `Ledger` and saves
+//! it through [`store::save`]. Each field is written only by the module named on it.
+mod agent;
+mod binding;
+mod carried;
+mod change;
+mod declaration;
+mod error;
+mod mail;
+mod ns;
+mod proposal;
+mod question;
+mod routing;
+pub mod store;
+mod worktree;
+
+pub use agent::{Agent, AgentRole};
+pub use binding::Binding;
+pub use carried::{
+    Delivery, EnvironmentPause, Integrated, Integration, Lane, LaneKey, MergeStatus, Review,
+    ReviewStatus, SpecReference, SpecSnapshot,
+};
+pub use change::Change;
+pub use declaration::is_k_label;
+pub use error::LedgerError;
+pub use mail::{MInbox, Mail, MailKind, Wake};
+pub use ns::{MAIN_NS, MAIN_NS_LABEL, Ns, main_agent_id};
+pub use proposal::Proposal;
+pub use question::{Asker, QKind, QState, Question, QuestionDraft};
+pub use routing::DocRoute;
+pub use worktree::Worktree;
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// The whole NMK control plane of one workspace, e.g. an empty ledger holds only NS "main"
+/// with its Main conversation agent "c-main".
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ledger {
+    /// NS by ID, e.g. "main" -> Main. Written by `ns.rs` (and `question.rs` for `focus`).
+    pub ns: BTreeMap<String, Ns>,
+    /// Main conversations, N and M by ID, e.g. "c-main", "n1", "m2". Written by `agent.rs`
+    /// (a Main conversation also by `ns.rs`, with its NS).
+    pub agents: BTreeMap<String, Agent>,
+    /// N–M bindings, e.g. {n1 -> m1}: an unassigned node an N edits defaults to its one M.
+    /// Written by `binding.rs`.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub bindings: BTreeSet<Binding>,
+    /// The M a spec node (and the nodes under it) belongs to, e.g. "shop#p1/t1" -> "m1": its
+    /// document changes go to that M. Written by `binding.rs` (`assign`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub doc_owner: BTreeMap<String, String>,
+    /// Changes by ID, e.g. "c34". Created by `change.rs` (`open_change`, `request`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub changes: BTreeMap<String, Change>,
+    /// M -> K label -> changes the M declared that K works on, e.g. m1 -> k13 -> {c34, c40}.
+    /// Written by `declaration.rs`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub declarations: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    /// The worktree of each change, keyed by change ID, e.g. c34 -> <nmk dir>/worktrees/c34.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub worktrees: BTreeMap<String, Worktree>,
+    /// Questions for the user by ID, e.g. "d155"; closed ones stay as history. Written by
+    /// `question.rs` (`proposal.rs` asks and closes through it).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub questions: BTreeMap<String, Question>,
+    /// Mail to M and to the K of a change, oldest first. Written by `mail.rs`.
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    pub mail: VecDeque<Mail>,
+    /// Merge lanes: head last seen and trial worktree per (repository, target branch).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lanes: Vec<Lane>,
+    /// Accepted changes waiting to land, in acceptance order, e.g. [c34, c40].
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    pub land_queue: VecDeque<String>,
+    /// Target branches gsdv owns per repository and step.
+    #[serde(skip_serializing_if = "crate::nmk_target::TargetBranches::is_empty")]
+    pub branches: crate::nmk_target::TargetBranches,
+    /// The document change feed, oldest first.
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    pub doc_changes: VecDeque<crate::nmk_doc_change::NmkDocChange>,
+    /// A workspace pause waiting for the user's confirmation, e.g. a full disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_pause: Option<EnvironmentPause>,
+    /// Last serial handed out per ID domain, so a removed record never gives its ID away.
+    pub serials: Serials,
+}
+
+/// Last serial handed out per ID domain, e.g. {change: 34, question: 155} -> next c35, d156.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Serials {
+    /// Changes, e.g. 34 after c34.
+    pub change: u64,
+    /// Questions, e.g. 155 after d155.
+    pub question: u64,
+    /// Mail sequence numbers, e.g. 7 after mail 7.
+    pub mail: u64,
+    /// N agents, e.g. 3 after n3.
+    pub n: u64,
+    /// M agents, e.g. 2 after m2.
+    pub m: u64,
+}
+
+impl Default for Ledger {
+    /// An empty ledger with the default NS and its Main conversation, e.g. -> {main: Main},
+    /// agents {c-main}.
+    fn default() -> Self {
+        let mut ledger = Self {
+            ns: BTreeMap::new(),
+            agents: BTreeMap::new(),
+            bindings: BTreeSet::new(),
+            doc_owner: BTreeMap::new(),
+            changes: BTreeMap::new(),
+            declarations: BTreeMap::new(),
+            worktrees: BTreeMap::new(),
+            questions: BTreeMap::new(),
+            mail: VecDeque::new(),
+            lanes: Vec::new(),
+            land_queue: VecDeque::new(),
+            branches: Default::default(),
+            doc_changes: VecDeque::new(),
+            environment_pause: None,
+            serials: Serials::default(),
+        };
+        ledger.ensure_main();
+        ledger
+    }
+}
+
+/// Numeric part of a serial ID for ordering, e.g. "d155" -> 155, "c-main" -> 0.
+fn serial_of(id: &str) -> u64 {
+    id.trim_start_matches(|c: char| !c.is_ascii_digit())
+        .parse()
+        .unwrap_or(0)
+}
+
+/// Reject blank text, e.g. "  " -> Err(EmptyText), "fix it" -> Ok.
+fn require_text(text: &str) -> Result<(), LedgerError> {
+    if text.trim().is_empty() {
+        Err(LedgerError::EmptyText)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod agent_test;
+#[cfg(test)]
+mod binding_test;
+#[cfg(test)]
+mod declaration_test;
+#[cfg(test)]
+mod mail_test;
+#[cfg(test)]
+mod ns_test;
+#[cfg(test)]
+mod proposal_test;
+#[cfg(test)]
+mod question_test;
+#[cfg(test)]
+mod store_test;

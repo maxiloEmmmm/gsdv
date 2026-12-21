@@ -29,6 +29,7 @@ pub mod nmk_integration;
 pub mod nmk_journal;
 pub mod nmk_keys;
 pub mod nmk_last_command;
+pub mod nmk_ledger;
 pub mod nmk_legacy_drafts;
 pub mod nmk_legacy_suite;
 pub mod nmk_mailbox;
