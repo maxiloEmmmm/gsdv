@@ -27,6 +27,8 @@ pub enum MailKind {
     Returned,
     /// The change landed on its target branch.
     Landed,
+    /// A delivery round waits for the M to read its diff and accept or return it.
+    Review,
 }
 
 /// One mail, oldest first in [`Ledger::mail`], e.g. #7 to m1 on c34: "n1 changed …".

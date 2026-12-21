@@ -11,20 +11,28 @@ mod questions;
 mod status;
 mod view;
 
-use super::{Caller, Handled, Out, refuse};
+use super::{Caller, Handled, Later, Out, refuse};
 use crate::nmk_cli::Command;
 use crate::nmk_ledger::AgentRole;
-use crate::workspace::nmk::WorkspaceRuntime;
 use crate::workspace::nmk::read_limit::{READS_PER_WINDOW, WINDOW};
+use crate::workspace::nmk::{RuntimeEvent, WorkspaceRuntime};
 use serde_json::json;
 
-/// A read's outcome: handled in the drain, or blocking work (the journal file) that the
-/// request exit runs on the blocking pool. Example: Whoami -> Now(Ok(…)); Log -> Later(job).
-pub(super) enum Read {
-    /// Handled now.
-    Now(Handled),
-    /// Read off the drain, then handled.
-    Later(Box<dyn FnOnce() -> Handled + Send>),
+/// A read whose blocking part (the journal file of `log`) ran on the blocking pool: its reply
+/// and outcome, back to the drain, e.g. m2's `log c1` with its rows.
+pub struct ReadDone {
+    /// The command's open reply.
+    later: Later,
+    /// What the read produced.
+    handled: Handled,
+}
+
+impl WorkspaceRuntime {
+    /// Finish a read that ran off the drain through the common reply exit. Example: m2's
+    /// `log c1` -> "日志 · c1 · 最近 7 条 …\n未读 0 条（`gsdv nmk inbox`）".
+    pub(in crate::workspace::nmk) fn nmk_read_done(&mut self, done: ReadDone) {
+        self.nmk_finish(done.later, done.handled);
+    }
 }
 
 /// Whether the command is one of these, e.g. Whoami -> true, Inbox -> false.
@@ -44,33 +52,48 @@ pub(super) fn owns(command: &Command) -> bool {
     )
 }
 
-/// Run a read-only command for `caller`; the counted reads first pass the read limit.
-/// Example: Whoami from m1 with `--as k13` -> Now("你是 m1:k13 …"); the 21st `status` of
-/// m1:k13 within a minute -> Now(Err("读命令太频繁 …")).
-pub(super) fn handle(rt: &mut WorkspaceRuntime, caller: &Caller, command: Command) -> Read {
+/// Run a read-only command for `caller`; the counted reads first pass the read limit. `log`
+/// takes the reply and reads the journal on the blocking pool ([`ReadDone`]).
+/// Example: Whoami from m1 with `--as k13` -> Ok("你是 m1:k13 …"); the 21st `status` of
+/// m1:k13 within a minute -> Err("读命令太频繁 …").
+pub(super) fn handle(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
+    command: Command,
+    later: &mut Option<Later>,
+) -> Handled {
     let counted = !matches!(command, Command::Rules | Command::Whoami);
-    if counted && let Err(refused) = limit(rt, caller) {
-        return Read::Now(Err(refused));
+    if counted {
+        limit(rt, caller)?;
     }
-    if let Command::Log {
-        change,
-        agent,
-        limit,
-    } = command
-    {
-        let workspace = rt.slots[caller.index].data.path.clone();
-        return match log::job(&workspace, change, agent, limit) {
-            Ok(job) => Read::Later(job),
-            Err(refused) => Read::Now(Err(refused)),
-        };
-    }
-    Read::Now(match command {
+    match command {
         Command::Rules => Ok(rules(caller)),
         Command::Whoami => whoami(rt, caller),
+        Command::Log {
+            change,
+            agent,
+            limit,
+        } => {
+            let workspace = rt.slots[caller.index].data.path.clone();
+            let job = log::job(&workspace, change, agent, limit)?;
+            let later = later
+                .take()
+                .ok_or_else(|| refuse("this reply cannot wait"))?;
+            let tx = rt.app_event_tx.clone();
+            let _ = crate::task::spawn_blocking_on(&rt.background_runtime, move || {
+                let handled = job();
+                (tx)(RuntimeEvent::Read(Box::new(ReadDone { later, handled })));
+            });
+            // The reply waits for the journal; this value is not sent.
+            Ok(Out {
+                text: String::new(),
+                json: json!({}),
+            })
+        }
         other => view::View::of(rt, caller)
             .map_err(refuse)
             .and_then(|view| read(&view, other)),
-    })
+    }
 }
 
 /// One counted read over the view. Example: Change {c34} -> change::run(view, "c34").

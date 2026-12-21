@@ -8,4 +8,4 @@ mod state;
 
 pub use journal_tail::{LogFilter, tail};
 pub use m_row::{Flight, Live, MRow, flight, m_rows, serial};
-pub use state::{change_state, open_waits, wait_done};
+pub use state::change_state;

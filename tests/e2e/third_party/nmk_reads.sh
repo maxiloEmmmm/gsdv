@@ -166,7 +166,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
 
     # 2. Seed the ledger: NS Main (n1 -> m1, m1, m2 with k13 on c1) and NS Search (m3), owners on
     # the repository, a task and a project; c1 developing, c2 unclaimed (m2 runs), c3 unclaimed
-    # in Search (m3 never runs), c4 landed; questions of k13, m1 and the Main; mail on c1.
+    # in Search (m3 stopped by its Main, so gsdv does not start it), c4 landed; questions of k13, m1 and the Main; mail on c1.
     E2eCleanup.stop_tmux(@socket)
     now = (Time.now.to_f * 1000).to_i
     ledger = JSON.parse(File.read(ledger_path))
@@ -175,7 +175,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     ledger['agents'].merge!(
       'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'n2' => {ns: 'main', role: 'n', label: 'spare'},
       'm1' => {ns: 'main', role: 'm', label: 'billing'}, 'm2' => {ns: 'main', role: 'm', label: 'export'},
-      'c-search' => {ns: 'search', role: 'main', label: 'Search'}, 'm3' => {ns: 'search', role: 'm', label: 'finder'}
+      'c-search' => {ns: 'search', role: 'main', label: 'Search'}, 'm3' => {ns: 'search', role: 'm', label: 'finder', stopped_by_main: true}
     )
     ledger['bindings'] = [{n: 'n1', m: 'm1'}]
     ledger['doc_owner'] = {repo => 'm1', t001 => 'm2', p002 => 'm3'}
@@ -211,7 +211,11 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     open(0, 'c-main')
     open(1, 'n1')
     open(3, 'm1')
-    open(4, 'm2')
+    # m2 has open changes: gsdv starts it by itself, with a Resume mail for k13's c1; it reads
+    # its inbox, so nothing is unread for m2 (c1's mail stays unread for k13).
+    wait_for('m2 started by gsdv', 60) { File.size?(peer('m2', '.json')) }
+    row = run('m2', ['inbox'])
+    check(row['status'].zero? && row['out'].include?('k13') && row['out'].rstrip.end_with?('未读 0 条（`gsdv nmk inbox`）'), 'm2 reads its Resume mail', row)
 
     # 3. status: N with its M, M rows with K, unread, open changes and states; the stall of m3
     # (unclaimed c3, nothing unread, not running) and the idle m2 with unclaimed c2.
@@ -224,7 +228,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     check(text.include?('⚠ 有在途变更没人做：c2（m2 空闲、没有未读'), 'idle m2 with unclaimed c2 marked', text)
     check(!text.include?('停摆') && text.include?('其他 NS：`status --all`'), 'no stall in NS Main; other NS hinted', text)
     text = out('c-main', ['status', '--ns', 'Search'])
-    check(text.include?('M m3「finder」未运行 · K 0 · 未读 0 · 在途 1'), 'status m3 row', text)
+    check(text.include?('M m3「finder」未运行（主对话停的） · K 0 · 未读 0 · 在途 1'), 'status m3 row', text)
     check(text.include?('c3 开发 m3/— 等派工') && text.include?('⚠停摆'), 'c3 marked stalled', text)
     check(text.include?('⚠ 停摆：c3 没有 K 认领，m3 没有未读也不在跑 → 主对话 `m start m3`'), 'm3 stall mark', text)
     status = JSON.parse(out('c-main', ['--json', 'status', '--all']))
@@ -317,7 +321,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     # 9. overview --markdown.
     text = out('c-main', ['overview', '--markdown'])
     check(text.start_with?('# NMK 概览 · shop') && text.include?('## NS Search（search）') &&
-          text.include?('| m3「finder」 | 未运行 | 0 | 0 | 1 | ⚠ 停摆 |') && text.include?('## 文档（未完成）'), 'overview markdown', text)
+          text.include?('| m3「finder」 | 未运行（主对话停的） | 0 | 0 | 1 | ⚠ 停摆 |') && text.include?('## 文档（未完成）'), 'overview markdown', text)
     puts 'ok overview --markdown'
 
     # 10. Spin: m1 takes empty turns (no input, no new command) -> 疑似空转 on its row; a turn with
@@ -326,7 +330,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     wait_for('the spin journal row of m1', 60) { events.any? { |e| e['ev'] == 'spin' && e['agent'] == 'm1' } }
     sleep 0.5
     text = out('c-main', ['status'])
-    check(m_block(text, 'm1').match?(/^    ⚠ 疑似空转：连续 \d 轮没有新输入也没有新动作（只标记，不停进程）$/), 'm1 marked 疑似空转', text)
+    check(m_block(text, 'm1').match?(/^    ⚠ 疑似空转：连续几轮没有新输入也没有新动作（只标记，不停进程）$/), 'm1 marked 疑似空转', text)
     check(m_block(text, 'm1').include?('M m1「billing」在跑'), 'the spinning M keeps running', text)
     run('m1', ['inbox'])
     text = wait_for('spin mark cleared') do

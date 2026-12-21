@@ -1,36 +1,8 @@
 //! Where a change is, read from the ledger alone: the one derivation every read command and
 //! view uses for [`ChangeState`], and when the change got there.
 use crate::nmk_block::WaitTarget;
-use crate::nmk_ledger::{Change, Ledger, MergeStatus, QState, ReviewStatus};
+use crate::nmk_ledger::{Change, Ledger, MergeStatus, ReviewStatus};
 use crate::nmk_progress::ChangeState;
-
-/// Whether a hold's target is done: a change once it landed, a question once it left the
-/// pending list (answered, confirmed, rejected, withdrawn); an ID the ledger no longer has
-/// holds nothing. Example: Change("c7") landed -> true; Question("d24") pending -> false.
-pub fn wait_done(ledger: &Ledger, target: &WaitTarget) -> bool {
-    match target {
-        WaitTarget::Change(id) => ledger
-            .changes
-            .get(id)
-            .is_none_or(|change| change.landed_at.is_some()),
-        WaitTarget::Question(id) => ledger
-            .questions
-            .get(id)
-            .is_none_or(|question| question.state != QState::Pending),
-    }
-}
-
-/// The targets of `change`'s holds that are not done yet, in hold order without repeats.
-/// Example: `block c9 --wait c7 --wait d24` with c7 landed -> ["d24"].
-pub fn open_waits<'a>(ledger: &Ledger, change: &'a Change) -> Vec<&'a str> {
-    let mut left: Vec<&str> = Vec::new();
-    for target in change.blocks.iter().flat_map(|block| &block.waits_for) {
-        if !wait_done(ledger, target) && !left.contains(&target.id()) {
-            left.push(target.id());
-        }
-    }
-    left
-}
 
 /// Where change `id` is and since when (Unix ms) when the ledger knows: a hold's `since`, a
 /// pending review's `at`, `landed_at`, the cancel's `at`, the opening time while nobody took
@@ -63,7 +35,7 @@ fn derive(ledger: &Ledger, id: &str, change: &Change) -> (ChangeState, Option<u6
         let left: Vec<&str> = block
             .waits_for
             .iter()
-            .filter(|target| !wait_done(ledger, target))
+            .filter(|target| !ledger.wait_done(target))
             .map(WaitTarget::id)
             .collect();
         if !left.is_empty() {

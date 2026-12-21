@@ -43,11 +43,11 @@ impl LiveNode {
         if self.input.is_empty() || !host.input_ready() {
             return;
         }
-        // User input feeds the next turn: it is no spin.
-        self.turns.input();
         for input in self.input.drain(..) {
             input.write(host);
         }
+        // The user's input feeds the next turn: that turn is not a spin.
+        self.turns.input();
     }
 }
 
@@ -66,6 +66,8 @@ impl WorkspaceRuntime {
             .and_then(|view| view.live.get_mut(id))
             .filter(|live| live.kind == kind)
         {
+            // Typing counts as use: an N or main dialogue being typed into is not idle.
+            live.active_at = std::time::Instant::now();
             live.input.push(input);
             live.release_input();
         }

@@ -7,7 +7,7 @@ use super::fmt;
 use super::view::View;
 use crate::nmk_block::{BlockedAction, WaitTarget};
 use crate::nmk_ledger::{Change, MergeStatus, ReviewStatus};
-use crate::nmk_read::{flight, wait_done};
+use crate::nmk_read::flight;
 use crate::nmk_verify::NmkCaseProof;
 use serde::Serialize;
 use serde_json::json;
@@ -247,7 +247,7 @@ fn holds(text: &mut String, view: &View, change: &Change) {
                 .waits_for
                 .iter()
                 .map(|target| {
-                    let done = if wait_done(view.ledger, target) {
+                    let done = if view.ledger.wait_done(target) {
                         "✓"
                     } else {
                         "等"

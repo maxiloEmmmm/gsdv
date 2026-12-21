@@ -111,6 +111,43 @@ impl TerminalBackend {
     }
 }
 
+/// What an NMK agent launch adds to its CLI, e.g. m1: its role prompt, role M, its identity
+/// env and the nudge as first prompt.
+pub struct NmkLaunch<'a> {
+    /// Developer instructions naming the agent and its rules, e.g. "你是 gsdv NMK 的 M：m1 …".
+    pub role_prompt: &'a str,
+    /// Its role, which picks the Codex subagent flags, e.g. M.
+    pub role: crate::nmk_ledger::AgentRole,
+    /// Identity and process env, e.g. {GSDV_NMK_TOKEN: "…", GSDV_NMK_PROC: "…"}.
+    pub env: HashMap<String, String>,
+    /// A first user turn, e.g. Some("看看 inbox：…") for an M; None starts without a turn.
+    pub first_prompt: Option<&'a str>,
+}
+
+/// Most K an M runs at once; Codex adds the M's own thread, so its session holds 21.
+const MAX_K_PER_M: u32 = 20;
+
+/// Codex subagent flags of an NMK role: only an M runs subagents (its K, one level deep); N
+/// and the main dialogue must not bypass their M with their own.
+/// Example: M -> ["-c", "agents.enabled=true", "-c",
+/// "agents.max_concurrent_threads_per_session=20", "-c", "agents.max_depth=1"]; N ->
+/// ["-c", "agents.enabled=false"].
+fn codex_agents_args(role: crate::nmk_ledger::AgentRole) -> Vec<String> {
+    use crate::nmk_ledger::AgentRole;
+    let settings = match role {
+        AgentRole::M => vec![
+            "agents.enabled=true".to_owned(),
+            format!("agents.max_concurrent_threads_per_session={MAX_K_PER_M}"),
+            "agents.max_depth=1".to_owned(),
+        ],
+        AgentRole::N | AgentRole::Main => vec!["agents.enabled=false".to_owned()],
+    };
+    settings
+        .into_iter()
+        .flat_map(|setting| ["-c".to_owned(), setting])
+        .collect()
+}
+
 impl WorkspaceTerminalHost {
     /// Launch a terminal with optional NMK role and process credentials. Example: resumed K keeps its own thread.
     pub fn spawn_with_agent_session(
@@ -124,7 +161,7 @@ impl WorkspaceTerminalHost {
         runtime_handle: Handle,
         event_sink: TerminalRuntimeEventSink,
         agent_session_id: Option<&str>,
-        node: Option<(&str, HashMap<String, String>)>,
+        node: Option<NmkLaunch<'_>>,
     ) -> Result<Self> {
         let id = TERMINAL_ID.fetch_add(1, Ordering::Relaxed);
         let (event_tx, pty_events) = unbounded_channel();
@@ -153,7 +190,7 @@ impl WorkspaceTerminalHost {
         // its system prompt.
         // Example: plain Codex after a switch -> `-c developer_instructions="<user>\n\n[gsdv] …"`.
         let instructions = [
-            node.as_ref().map(|(role, _)| *role),
+            node.as_ref().map(|node| node.role_prompt),
             continue_note.as_deref(),
         ]
         .into_iter()
@@ -182,8 +219,8 @@ impl WorkspaceTerminalHost {
         if node.is_none() && continue_note.is_some() {
             args.push("goon".to_owned());
         }
-        if let Some((_, node_env)) = node {
-            env.extend(node_env);
+        if let Some(node) = node {
+            env.extend(node.env);
             // Only the instance-owned registration hook binds this agent. A globally installed
             // hook might belong to an older gsdv release, including during isolated runs.
             env.insert("GSDV_NMK_MANAGED_HOOK".into(), "1".into());
@@ -220,6 +257,7 @@ impl WorkspaceTerminalHost {
                             workspace, kind,
                         )),
                     ]);
+                    args.extend(codex_agents_args(node.role));
                     // The session registers through this launch's own SessionStart hook (at the
                     // first turn); every `gsdv nmk` call also carries CODEX_THREAD_ID.
                     args.extend(crate::install::codex_session_start_hook_args(&hook));
@@ -256,6 +294,11 @@ impl WorkspaceTerminalHost {
                     };
                     args.extend(["--settings".into(), settings])
                 }
+            }
+            // The first user turn goes last, after every flag that takes a value, e.g.
+            // `codex … resume <id> … "看看 inbox：…"`.
+            if let Some(prompt) = node.first_prompt {
+                args.push(prompt.to_owned());
             }
         }
 

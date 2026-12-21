@@ -174,7 +174,7 @@ Dir.mktmpdir('gsdv-nmk-ledger-', '/tmp') do |run|
     check(row['status'] == 1 && row['err'].include?('--as is for a K inside its M'), '--as from an N refused', row)
     puts 'ok N: whoami, --as refused'
 
-    # 5. An M and its K: whoami, attribution, rules, stubs, every reply with the unread line.
+    # 5. An M and its K: whoami, attribution, rules, inbox, every reply with the unread line.
     open(3, 'm1')
     row = run('m1', ['whoami'])
     check(row['status'].zero? && row['out'].include?('你是 m1') && row['out'].rstrip.end_with?(unread_line(nil)), 'M whoami', row)
@@ -188,17 +188,17 @@ Dir.mktmpdir('gsdv-nmk-ledger-', '/tmp') do |run|
     row = run('m1', {argv: ['rules'], as: 'k1'})
     check(row['status'].zero? && row['out'].include?('# K · 执行') && row['out'].rstrip.end_with?(unread_line('k1')), 'K rules', row)
     row = run('m1', ['inbox'])
-    check(row['status'] == 1 && row['err'].include?('not implemented in this build') && row['err'].rstrip.end_with?(unread_line(nil)), 'M stub', row)
+    check(row['status'].zero? && row['out'].include?('没有新信') && row['out'].rstrip.end_with?(unread_line(nil)), 'M inbox', row)
     row = run('m1', {argv: ['inbox'], as: 'k1'})
-    check(row['status'] == 1 && row['err'].include?('not implemented in this build') && row['err'].rstrip.end_with?(unread_line('k1')), 'K stub', row)
+    check(row['status'] == 1 && row['err'].include?('k1 is not declared in m1') && row['err'].rstrip.end_with?(unread_line('k1')), 'undeclared K refused', row)
     row = run('m1', ['--json', 'inbox'])
-    error = JSON.parse(row['err'])
-    check(error == {'error' => 'not implemented in this build', 'command' => 'inbox', 'unread' => 0}, 'M stub --json', row)
+    reply = JSON.parse(row['out'])
+    check(reply == {'mail' => [], 'wake' => [], 'questions' => [], 'unread' => 0}, 'M inbox --json', row)
     row = run('m1', {argv: ['inbox'], sub: 'k2'})
     check(row['status'] == 1 && row['err'].include?("not in m1's own thread"), 'a K context without --as refused', row)
     events = Dir.glob(File.join(nmk_dir, 'events.jsonl')).flat_map { |path| File.readlines(path).map { |line| JSON.parse(line) } }
     check(events.any? { |event| event['ev'] == 'cmd' && event['agent'] == 'm1:k1' }, 'journal names m1:k1')
-    puts 'ok M and K: whoami, --as attribution, rules, stubs, unread line on every reply'
+    puts 'ok M and K: whoami, --as attribution, rules, inbox, unread line on every reply'
 
     # 6. A failed ledger write pauses NMK and keeps the old file; the next good save resumes.
     before = File.read(ledger_path)

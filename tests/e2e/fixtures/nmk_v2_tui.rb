@@ -1,0 +1,216 @@
+# One NMK v2 E2E run through the real TUI, socket and store writer with the fake provider v2
+# (nmk_provider_v2.rb as `codex` and `claude`): a git workspace with a settled lease gate, a
+# ledger.json written before gsdv starts, and helpers to open agents, make them run commands and
+# read what they received. Used by nmk_lifecycle.sh, nmk_mail_nudge.sh and nmk_antispin.sh.
+# Example:
+#   NmkV2Tui.run('lifecycle', agents: {'m1' => {ns: 'main', role: 'm', label: 'a'}}) do |t|
+#     t.start; t.open(2, 'm1'); t.run('m1', ['inbox'])
+#   end
+require 'digest'
+require 'fileutils'
+require 'json'
+require 'open3'
+require 'tmpdir'
+require File.expand_path('e2e_cleanup.rb', __dir__)
+require File.expand_path('lease_gate.rb', __dir__)
+require File.expand_path('nmk_trigger.rb', __dir__)
+require File.expand_path('tmux_capture.rb', __dir__)
+require File.expand_path('xxh3.rb', __dir__)
+
+class NmkV2Tui
+  # Run directory, workspace, fake provider folder, ledger.json and events.jsonl paths.
+  attr_reader :run_dir, :workspace, :peers, :ledger_path, :events_path
+
+  # Set up a run named `name` with `ledger` (merged over NS Main + c-main) and `env` (extra gsdv
+  # environment), yield it, and always stop gsdv. Example: NmkV2Tui.run('x', {...}) { |t| … }.
+  def self.run(name, ledger, env = {})
+    source = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
+    Dir.mktmpdir("gsdv-nmk-#{name}-", '/tmp') do |dir|
+      tui = new(name, File.realpath(dir), source, ledger, env)
+      begin
+        yield tui
+      rescue StandardError
+        puts(tui.screen_text) rescue nil
+        raise
+      ensure
+        tui.stop
+      end
+    end
+  end
+
+  # Build the workspace, binary copy, PATH with the fake provider and ledger.json.
+  # Example: new('x', '/tmp/gsdv-nmk-x-1', '/…/gsdv', {agents: {…}}, {}) -> ready to start.
+  def initialize(name, run_dir, source, ledger, env)
+    @run_dir = run_dir
+    @workspace = File.join(run_dir, 'workspace')
+    @peers = File.join(run_dir, 'peers')
+    bin = File.join(run_dir, 'bin')
+    store = File.join(run_dir, 'store.json')
+    @binary = File.join(run_dir, 'gsdv')
+    FileUtils.mkdir_p([File.join(@workspace, 'gsdv-spec'), @peers, bin, File.join(run_dir, 'home')])
+    FileUtils.cp(source, @binary)
+    system('codesign', '--force', '--sign', '-', @binary, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+    fixture = File.expand_path('nmk_provider_v2.rb', __dir__)
+    File.symlink(fixture, File.join(bin, 'codex'))
+    File.symlink(fixture, File.join(bin, 'claude'))
+    File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n")
+    git = ['git', '-C', @workspace]
+    raise 'cannot create the trunk' unless system(*git, 'init', '-q', '-b', 'main') &&
+      system(*git, 'config', 'user.name', 'NMK Fixture') &&
+      system(*git, 'config', 'user.email', 'nmk@example.test') &&
+      system(*git, 'add', '--', 'gsdv-spec') && system(*git, 'commit', '-qm', 'trunk')
+    LeaseGate.local(@workspace)
+    File.write(store, JSON.generate(active: 0, runtime_settings: {remote_server_enabled: false},
+                                   workspaces: [{path: @workspace, agent_kind: 'codex',
+                                                 nmk_settings: {mode: 'nmk'}}]))
+    nmk_dir = File.join(run_dir, 'nmk', Xxh3.hex(@workspace))
+    FileUtils.mkdir_p(nmk_dir)
+    @ledger_path = File.join(nmk_dir, 'ledger.json')
+    @events_path = File.join(nmk_dir, 'events.jsonl')
+    base = {ns: {main: {label: 'Main'}}, agents: {'c-main' => {ns: 'main', role: 'main', label: 'Main'}}}
+    File.write(@ledger_path, JSON.pretty_generate(deep_merge(base, ledger)))
+    @socket = "gsdv-nmk-#{name}-#{Process.pid}"
+    @pane = "#{name}:0.0"
+    @name = name
+    @env = {'PATH' => bin + File::PATH_SEPARATOR + ENV.fetch('PATH'), 'NMK_FIXTURE_DIR' => @peers,
+            'GSDV_STORE_PATH' => store, 'TMPDIR' => run_dir, 'HOME' => File.join(run_dir, 'home'),
+            'GSDV_NMK_TICK_MS' => '200', 'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil,
+            'GSDV_AGENT_ID' => nil, 'GSDV_NMK_TOKEN' => nil, 'CODEX_THREAD_ID' => nil}.merge(env)
+  end
+
+  # Merge hash `b` into `a` recursively with string keys. Example: ({a: {b: 1}}, {a: {c: 2}}) ->
+  # {"a" => {"b" => 1, "c" => 2}}.
+  def deep_merge(a, b)
+    a = JSON.parse(a.to_json)
+    JSON.parse(b.to_json).each { |key, value| a[key] = value.is_a?(Hash) && a[key].is_a?(Hash) ? deep_merge(a[key], value) : value }
+    a
+  end
+
+  # Wait until the block returns a truthy value; fail after `seconds`.
+  # Example: wait_for('ledger') { File.file?(path) } -> true.
+  def wait_for(what, seconds = 30)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+    loop do
+      value = yield
+      return value if value
+      raise "timed out waiting for #{what}" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+      sleep 0.1
+    end
+  end
+
+  # Fail with `message` and `data` unless `ok`. Example: check(row['status'] == 0, 'whoami', row).
+  def check(ok, message, data = nil)
+    raise "FAIL #{message}#{data ? ": #{data.to_json}" : ''}" unless ok
+  end
+
+  # The fake provider's file of agent `id`, e.g. peer('m1', '.ran').
+  def peer(id, suffix)
+    File.join(@peers, Digest::SHA256.hexdigest(id) + suffix)
+  end
+
+  # JSONL rows of agent `id`'s file, e.g. rows('m1', '.nudges') -> [{"via" => "queue", …}].
+  def rows(id, suffix)
+    path = peer(id, suffix)
+    File.file?(path) ? File.readlines(path).map { |line| JSON.parse(line) } : []
+  end
+
+  # Launches of agent `id` so far (its pids), e.g. pids('m1') -> [4242].
+  def pids(id)
+    path = peer(id, '.pids')
+    File.file?(path) ? File.readlines(path).map(&:to_i) : []
+  end
+
+  # Whether process `pid` runs (a zombie counts as gone). Example: alive?(4242) -> true.
+  def alive?(pid)
+    state = IO.popen(['ps', '-o', 'stat=', '-p', pid.to_s], &:read).strip
+    !state.empty? && !state.start_with?('Z')
+  end
+
+  # The launch argv of agent `id`'s last launch, e.g. ["--no-daemon", "-c", …].
+  def argv(id)
+    JSON.parse(JSON.parse(File.read(peer(id, '.json'))).fetch('argv'))
+  end
+
+  # The ledger as last written, e.g. ledger.dig('agents', 'm1', 'stopped_by_main').
+  def ledger
+    JSON.parse(File.read(@ledger_path))
+  end
+
+  # Journal rows, optionally of one kind, e.g. events('nudge') -> [{"agent" => "m1", "ok" => true}].
+  def events(kind = nil)
+    return [] unless File.file?(@events_path)
+    rows = File.readlines(@events_path).map { |line| JSON.parse(line) rescue nil }.compact
+    kind ? rows.select { |row| row['ev'] == kind } : rows
+  end
+
+  # Send keys to the TUI, e.g. keys('Down', 'Enter').
+  def keys(*names)
+    system('tmux', '-L', @socket, 'send-keys', '-t', @pane, *names) || raise('tmux send-keys failed')
+  end
+
+  # The pane's text, e.g. for a failure report.
+  def screen_text
+    TmuxCapture.capture(@socket, @pane, '-S', '-40')
+  end
+
+  # Start gsdv's TUI in a fresh tmux server and wait for the agent list.
+  # Example: start -> "c-main" on screen.
+  def start
+    system(@env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', @name, '-x', '140',
+           '-y', '40', '-c', @workspace, @binary, 'tui', '--fps', '30') || raise('cannot start the TUI')
+    wait_for('the NMK agent list') { TmuxCapture.capture(@socket, @pane).include?('c-main') }
+  end
+
+  # Stop gsdv and every process under its tmux server. Example: stop -> nothing left running.
+  def stop
+    E2eCleanup.stop_tmux(@socket)
+  end
+
+  # Show list row `row` (0 = first): back to the list, cursor to the top, down, Enter.
+  # Example: show(1) -> n1's terminal is the visible one (started when it was not running).
+  def show(row)
+    keys('F7')
+    sleep 0.2
+    8.times { keys('Up') }
+    row.times { keys('Down') }
+    keys('Enter')
+  end
+
+  # Close the visible terminal (the agent keeps running). Example: hide -> nothing shown.
+  def hide
+    keys('F7')
+    sleep 0.2
+  end
+
+  # Open the agent on list row `row` and wait for a new launch of it (N and M wait for the lease
+  # gate). Example: open(3, 'm1') -> m1 runs and its terminal is shown.
+  def open(row, id)
+    before = pids(id).size
+    wait_for("#{id} started", 60) do
+      show(row)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 3
+      sleep 0.1 until pids(id).size > before || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+      pids(id).size > before
+    end
+    wait_for("#{id} identity") { File.size?(peer(id, '.json')) }
+  end
+
+  # Make agent `id` run COMMAND (nmk_provider_v2.rb's form) and return its result row.
+  # Example: run('m1', ['whoami']) -> {"status" => 0, "out" => "你是 m1…"}.
+  def run(id, command)
+    File.delete(peer(id, '.ran')) if File.exist?(peer(id, '.ran'))
+    publish_trigger(peer(id, '.run'), command.to_json)
+    wait_for("#{id} ran #{command.to_json}") { File.size?(peer(id, '.ran')) && JSON.parse(File.read(peer(id, '.ran'))) }
+  end
+
+  # Publish trigger `suffix` of agent `id` with `text`, e.g. trigger('m1', '.busy', '2').
+  def trigger(id, suffix, text)
+    publish_trigger(peer(id, suffix), text)
+  end
+
+  # Whether agent `id`'s last turn edge in the journal is busy. Example: busy?('m1') -> false.
+  def busy?(id)
+    edge = events.reverse.find { |row| %w[busy idle].include?(row['ev']) && row['agent'] == id }
+    edge && edge['ev'] == 'busy'
+  end
+end

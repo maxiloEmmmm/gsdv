@@ -10,17 +10,16 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What gsdv knows of an agent's process at read time (runtime state, not the ledger), e.g.
-/// {running: true, busy: false, spin: Some(3)}.
+/// {running: true, busy: false, spinning: true}.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Live {
     /// A process runs for it (or its PTY is opening).
     pub running: bool,
     /// That process is in a turn.
     pub busy: bool,
-    /// Turns in a row that brought nothing in and did nothing new, once they count as a loop
-    /// ([`crate::nmk_turn_loop`]), e.g. Some(3); None while it makes progress.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub spin: Option<u32>,
+    /// An M marked 疑似空转 by the spin breaker ([`crate::nmk_turn_loop`]): turns in a row that
+    /// brought nothing in and did nothing new; cleared by progress.
+    pub spinning: bool,
 }
 
 /// One change as the reads list it, e.g. c34 development of shop#p1/t1/a1 by m1, k13

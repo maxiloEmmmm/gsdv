@@ -1,15 +1,24 @@
+//! `gsdv agent-status-hook`: the provider hook of every agent terminal. A plain Agent's events
+//! become its status (and file checks); an NMK agent's become its session and, for Claude, its
+//! turn state, from the main session only (sub-agent events are a K's, not the M's).
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::env;
 use std::io::Read;
 
+/// Status a plain Agent's hook reports, e.g. Stop -> Idle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HookStatus {
+    /// Between turns, e.g. after Stop.
     Idle,
+    /// In a turn, e.g. after UserPromptSubmit.
     Busy,
+    /// A model request failed.
     Error,
 }
 
+/// Read one hook payload from stdin and report it. Example: `{"hook_event_name":"Stop"}` from
+/// m1 (Claude) -> m1 idle; a global hook inside an NMK terminal -> nothing (its own hook reports).
 pub fn run_from_stdin() -> Result<()> {
     // A managed NMK terminal supplies its own hook at process launch. Global hook
     // entries continue serving classic terminals and should not register this node twice.
@@ -25,6 +34,8 @@ pub fn run_from_stdin() -> Result<()> {
     run_with_input(&input)
 }
 
+/// Report one hook payload of the agent named by the environment. Example: (`{"hook_event_name":
+/// "UserPromptSubmit"}`, plain Agent a1) -> a1 busy; no `GSDV_AGENT_ID` -> nothing.
 fn run_with_input(input: &str) -> Result<()> {
     let payload = serde_json::from_str::<Value>(input).unwrap_or(Value::Null);
     let Ok(agent_id) = env::var("GSDV_AGENT_ID") else {
@@ -80,9 +91,23 @@ fn nested_in_codex_shell(shell_thread: &str, payload: &Value) -> bool {
     !shell_thread.is_empty() && shell_thread != session
 }
 
-/// Bind a Claude session or forward turn activity. Example: Stop -> busy=false.
+/// Whether a hook event comes from a sub-agent inside the session (a K inside its M): Claude
+/// gives those `agent_id` / `agent_type`. Example: PreToolUse with agent_id "a5d1…" -> true;
+/// the main session's Stop -> false.
+fn from_subagent(payload: &Value) -> bool {
+    ["agent_id", "agent_type"]
+        .iter()
+        .any(|key| payload.get(key).is_some_and(|value| !value.is_null()))
+}
+
+/// Bind a Claude session or forward the main session's turn activity; a sub-agent's events say
+/// nothing about the M's own turn (a background K's PreToolUse must not mark a stopped M busy).
+/// Example: Stop -> busy=false; PreToolUse with agent_id -> nothing.
 fn notify_nmk_activity(event: &str, payload: &Value) -> Result<()> {
     use crate::nmk_cli::Command;
+    if from_subagent(payload) {
+        return Ok(());
+    }
     let command = match event {
         "SessionStart" => {
             let Some(session_id) = payload["session_id"].as_str().filter(|id| !id.is_empty())
@@ -148,6 +173,7 @@ fn claude_pids(claude_pid: &str) -> Vec<u32> {
 }
 
 /// 通过 app hook socket/pipe 直接通知 GUI 状态变化。
+/// Example: ("a1", "/repo", Busy, {"session_id":"s1"}) -> one `agent.status` frame "busy".
 fn notify_agent_status(agent_id: &str, workspace_dir: &str, status: HookStatus, payload: &Value) {
     let status = match status {
         HookStatus::Idle => "idle",

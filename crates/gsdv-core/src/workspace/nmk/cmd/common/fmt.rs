@@ -159,10 +159,8 @@ pub(super) fn marks(row: &MRow) -> Vec<String> {
             row.id
         ));
     }
-    if let Some(turns) = row.live.spin {
-        marks.push(format!(
-            "⚠ 疑似空转：连续 {turns} 轮没有新输入也没有新动作（只标记，不停进程）"
-        ));
+    if row.live.spinning {
+        marks.push("⚠ 疑似空转：连续几轮没有新输入也没有新动作（只标记，不停进程）".to_owned());
     }
     marks
 }

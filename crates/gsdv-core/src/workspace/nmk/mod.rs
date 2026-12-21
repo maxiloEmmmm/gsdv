@@ -10,15 +10,24 @@ use std::sync::Arc;
 
 mod cmd;
 mod guard;
+mod hold;
+mod lane;
 mod lease;
 mod ledger;
+mod line;
 mod nodes;
+mod plan_spec;
+mod probe;
 mod read_limit;
+mod repos;
+mod result;
+mod review;
 mod spec_agent;
-mod spin;
+mod verify;
 mod workspace_env;
+mod worktree;
 pub use lease::{LeaseEvent, LeaseSlot};
-pub use nodes::{AgentRow, NmkInput, WorkspaceNodes};
+pub use nodes::{AgentRow, NmkInput, StopM, WorkspaceNodes};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
 pub use workspace_env::{EnvDone, EnvState};
 
@@ -67,11 +76,21 @@ pub enum RuntimeEvent {
     Lease(Box<lease::LeaseEvent>),
     /// A job of the workspace's lease gate files finished: (workspace, outcome).
     WorkspaceEnv(PathBuf, workspace_env::EnvDone),
+    /// A background job of the verification and landing line finished (worktree, `result`
+    /// check, `--cmd` run, lane job, repository look).
+    Line(Box<line::LineDone>),
+    /// A read command's blocking part (the journal of `log`) finished off the drain.
+    Read(Box<cmd::ReadDone>),
     /// Apply an agent command in the drain and return the result to its Unix caller.
     Request(
         crate::nmk_socket::Request,
         tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
     ),
+    /// The periodic upkeep tick (`GSDV_NMK_TICK_MS`): unshown idle N and main dialogues stop.
+    Tick,
+    /// The transport's answer for an M's nudge: (workspace, M, process generation, nudge
+    /// number, result), e.g. (/w, "m1", g, 1, Err("codex queue exited with 1: …")).
+    Nudged(PathBuf, String, u128, u64, Result<(), String>),
 }
 
 /// Requests for the owning frontend, e.g. an unsuccessful mode switch opens a workspace dialog.
@@ -195,9 +214,17 @@ impl WorkspaceRuntime {
     fn push_toast(&self, message: impl Into<String>, level: ToastLevel) {
         (self.present)(Presentation::Toast(message.into(), level));
     }
-    /// Apply an event from the application's drain, whatever view the workspace shows.
-    /// Example: `SocketReady` -> the awake guard starts.
+    /// Apply an event from the application's drain, whatever view the workspace shows; then
+    /// bring the M processes in line with a changed ledger.
+    /// Example: `SocketReady` -> the awake guard starts; a command that mailed m1 -> m1's
+    /// nudge check.
     pub fn handle(&mut self, event: RuntimeEvent) {
+        self.handle_event(event);
+        self.nmk_reconcile_all();
+    }
+
+    /// Apply one event. Example: `Tick` -> idle unshown N stop.
+    fn handle_event(&mut self, event: RuntimeEvent) {
         match event {
             RuntimeEvent::ModeChecked(path, generation, result) => {
                 self.finish_nmk_entry(&path, generation, result)
@@ -220,7 +247,13 @@ impl WorkspaceRuntime {
             }
             RuntimeEvent::Lease(event) => self.nmk_lease(*event),
             RuntimeEvent::WorkspaceEnv(path, done) => self.workspace_env_done(&path, done),
-            RuntimeEvent::Request(request, reply) => self.nmk_answer(request, reply),
+            RuntimeEvent::Line(done) => self.nmk_line_done(*done),
+            RuntimeEvent::Request(request, reply) => self.nmk_request(request, reply),
+            RuntimeEvent::Read(done) => self.nmk_read_done(*done),
+            RuntimeEvent::Tick => self.nmk_park_idle(),
+            RuntimeEvent::Nudged(path, id, generation, sent, result) => {
+                self.nmk_nudged(&path, &id, generation, sent, result)
+            }
         }
     }
 }

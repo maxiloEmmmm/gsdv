@@ -89,6 +89,8 @@ impl WorkspaceRuntime {
             return;
         };
         let mut busy = None;
+        // Runs that began since the last read, e.g. 2 when "Ready, Working, Ready, Working"
+        // arrived between two reads.
         let mut begun = 0;
         if let Some(host) = node.host.as_mut()
             && node.kind == AgentKind::Codex
@@ -98,6 +100,7 @@ impl WorkspaceRuntime {
             node.runs_seen = starts;
             busy = Some(running);
         }
+        let was_busy = node.busy;
         let mut exited = None;
         if let Some(status) = node.host.as_ref().and_then(|h| h.exited_status_label()) {
             busy = Some(false);
@@ -116,15 +119,17 @@ impl WorkspaceRuntime {
                 exited = Some(status);
             }
         }
-        // Every run begun since the last read makes both edges, also when it began and ended
-        // between two reads, or when the previous run ended and it began between them.
-        let mut was_busy = node.busy;
-        for _ in 0..begun {
+        // Every run that began between two reads makes both its edges (each turn counts for the
+        // spin breaker): the run in progress ended when the next began.
+        if begun > 0 {
             if was_busy {
                 self.nmk_set_busy(path, id, false);
             }
+            for _ in 1..begun {
+                self.nmk_set_busy(path, id, true);
+                self.nmk_set_busy(path, id, false);
+            }
             self.nmk_set_busy(path, id, true);
-            was_busy = true;
         }
         if let Some(busy) = busy {
             self.nmk_set_busy(path, id, busy);
@@ -146,9 +151,13 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Record a turn edge of an agent: journal it and hold the host awake while any agent
-    /// works. Example: (/w, "m1", true) -> a `busy` row.
+    /// Record a turn edge of an agent: journal it, hold the host awake while any agent works,
+    /// feed an M's spin breaker, and at an M's idle check its nudge. Example: (/w, "m1", true)
+    /// -> a `busy` row; (/w, "m1", false) with unread mail -> also a nudge.
     pub(in crate::workspace::nmk) fn nmk_set_busy(&mut self, path: &Path, id: &str, busy: bool) {
+        let Some(index) = self.slot_index_by_path(path) else {
+            return;
+        };
         let Some(node) = self
             .nmk_view_mut(path)
             .and_then(|view| view.live.get_mut(id))
@@ -159,9 +168,13 @@ impl WorkspaceRuntime {
             return;
         }
         node.busy = busy;
+        node.active_at = std::time::Instant::now();
         let event = if busy { NmkEvent::Busy } else { NmkEvent::Idle };
         crate::nmk_journal::record(path, event, serde_json::json!({"agent": id}));
-        self.nmk_spin_turn(path, id, busy);
+        self.nmk_spin_edge(index, id, busy);
+        if !busy {
+            self.nmk_nudge_ready(index, id);
+        }
         self.nmk_publish_awake();
         self.mark_render_dirty();
     }

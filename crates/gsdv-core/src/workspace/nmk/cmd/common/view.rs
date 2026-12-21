@@ -44,11 +44,12 @@ impl<'a> View<'a> {
             .agents
             .keys()
             .map(|id| {
-                let node = nodes.and_then(|view| view.live.get(id));
                 let live = Live {
                     running: nodes.is_some_and(|view| view.running(id)),
-                    busy: node.is_some_and(|node| node.busy),
-                    spin: node.and_then(|node| node.spin),
+                    busy: nodes
+                        .and_then(|view| view.live.get(id))
+                        .is_some_and(|node| node.busy),
+                    spinning: rt.nmk_spinning(caller.index, id),
                 };
                 (id.clone(), live)
             })
