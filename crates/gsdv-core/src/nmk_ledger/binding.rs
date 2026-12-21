@@ -77,10 +77,17 @@ impl Ledger {
     /// nest by '/', a project under its repository by '#'). Example: {"shop#p1/t1": m2} and
     /// "shop#p1/t1/a1b2c3" -> Some("m2"); {"shop": m1} and "shop#p1" -> Some("m1").
     pub fn owner_of(&self, node: &str) -> Option<&str> {
+        self.owner_entry(node).map(|(_, m)| m)
+    }
+
+    /// Where a node's owner is assigned: (assigned node, M), the node's own assignment or its
+    /// nearest assigned ancestor's ([`Ledger::owner_of`]). Example: {"shop#p1": m2} and
+    /// "shop#p1/t1" -> Some(("shop#p1", "m2")); nothing assigned above it -> None.
+    pub fn owner_entry(&self, node: &str) -> Option<(&str, &str)> {
         let mut key = node;
         loop {
-            if let Some(m) = self.doc_owner.get(key) {
-                return Some(m);
+            if let Some((assigned, m)) = self.doc_owner.get_key_value(key) {
+                return Some((assigned, m));
             }
             key = &key[..key.rfind('/').or_else(|| key.rfind('#'))?];
         }

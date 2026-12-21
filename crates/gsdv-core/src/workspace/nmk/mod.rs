@@ -25,6 +25,7 @@ mod load_check;
 mod nodes;
 mod plan_spec;
 mod probe;
+mod read_limit;
 mod repos;
 mod result;
 mod review;
@@ -90,6 +91,8 @@ pub enum RuntimeEvent {
     /// A background job of the verification and landing line finished (worktree, `result`
     /// check, `--cmd` run, lane job, repository look).
     Line(Box<line::LineDone>),
+    /// A read command's blocking part (the journal of `log`) finished off the drain.
+    Read(Box<cmd::ReadDone>),
     /// Apply an agent command in the drain and return the result to its Unix caller.
     Request(
         crate::nmk_socket::Request,
@@ -261,6 +264,7 @@ impl WorkspaceRuntime {
             RuntimeEvent::Line(done) => self.nmk_line_done(*done),
             RuntimeEvent::Spec(event) => self.nmk_spec_event(event),
             RuntimeEvent::Request(request, reply) => self.nmk_request(request, reply),
+            RuntimeEvent::Read(done) => self.nmk_read_done(*done),
             RuntimeEvent::Tick => self.nmk_park_idle(),
             RuntimeEvent::Nudged(path, id, generation, sent, result) => {
                 self.nmk_nudged(&path, &id, generation, sent, result)

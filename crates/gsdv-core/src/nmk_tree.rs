@@ -1,0 +1,292 @@
+//! The cross-repository document tree as front-end-neutral rows (`gsdv nmk docs`, the NS
+//! overview of every front end): repository > project > task > step in preorder, and after a
+//! node's subtree a `↗` row for each part its References name in another repository. A row
+//! carries its spec ID, title and document, the M that owns it (its own assignment or the
+//! nearest assigned ancestor's, [`crate::nmk_ledger::Ledger::owner_entry`]), its open changes
+//! with their states, how many open changes sit under it, and the pending questions on them.
+//! Folds, filters and selection are the front end's ([`visible`] helps). Built from loaded data
+//! only (the requirement projection, the ledger, the reference graph), never per frame.
+use crate::data::WorkflowAgentTargetKind;
+use crate::nmk_ledger::{Ledger, QKind, QState};
+use crate::nmk_model::NmkRequirement;
+use crate::nmk_read::{Flight, flight, serial};
+use crate::spec_graph::Graph;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+/// Level of a tree node, e.g. Step for `## [ ]a1b2c3`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// A repository (its `gsdv-spec` root).
+    Repo,
+    /// A project.
+    Project,
+    /// A task.
+    Task,
+    /// A step.
+    Step,
+}
+
+/// The M owning a node and where that comes from, e.g. {m: "m2", at: "shop#p1", inherited:
+/// true} for a task under project p1 assigned to m2.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Owner {
+    /// The M, e.g. "m2".
+    pub m: String,
+    /// The node the assignment is on, e.g. "shop#p1".
+    pub at: String,
+    /// The assignment is on an ancestor, not on this node.
+    pub inherited: bool,
+}
+
+/// One row of the tree, in preorder.
+#[derive(Debug, Clone, Serialize)]
+pub struct Row {
+    /// Level of its node.
+    pub level: Level,
+    /// Indent level, e.g. 0 for a repository, 3 for a step or for a `↗` row under a task.
+    pub depth: usize,
+    /// Spec ID (reference-graph ID), e.g. "shop#p1/t1/a1b2c3"; a repository's is its name.
+    pub node: String,
+    /// Title, e.g. "导出 CSV"; a repository's name.
+    pub title: String,
+    /// Readable path, e.g. "shop / 导出 / 按钮 / 导出 CSV".
+    pub path: String,
+    /// The Markdown document holding it, joinable with the workspace path.
+    pub document: PathBuf,
+    /// A `↗` row: a part in another repository that this row's parent references.
+    pub reference: bool,
+    /// The row it sits under; None for a repository.
+    pub parent: Option<usize>,
+    /// For a `↗` row, the row of the referenced node itself.
+    pub target: Option<usize>,
+    /// It has rows under it (it can fold).
+    pub branch: bool,
+    /// Every checkbox in its subtree is ticked (never for a repository).
+    pub completed: bool,
+    /// The M its document changes go to; None when nothing above it is assigned.
+    pub owner: Option<Owner>,
+    /// Its own open changes, oldest first.
+    pub flights: Vec<Flight>,
+    /// Open changes on nodes under it, e.g. 3.
+    pub in_flight_below: usize,
+    /// Pending questions on its own open changes, e.g. 1.
+    pub questions: usize,
+    /// The pending "which M" question of this node (a changed document no M owns), e.g.
+    /// Some("d7").
+    pub route: Option<String>,
+}
+
+impl Row {
+    /// Whether it still has work: not ticked, or something in flight on or under it.
+    /// Example: a ticked step with an open smoke change -> true.
+    pub fn unfinished(&self) -> bool {
+        !self.completed || !self.flights.is_empty() || self.in_flight_below > 0
+    }
+}
+
+/// The tree's rows from the requirement projection (preorder, as loaded), the ledger and the
+/// reference graph. Example: task fav in shop listing `[1] svc-b#bbbbbb` -> [shop, p1, fav,
+/// aaaaaa, ↗ svc-b#bbbbbb, svc-b, …], the `↗` row's target the row of bbbbbb.
+pub fn rows(requirements: &[NmkRequirement], ledger: &Ledger, graph: &Graph) -> Vec<Row> {
+    let nodes: Vec<&NmkRequirement> = requirements
+        .iter()
+        .filter(|node| node.kind != WorkflowAgentTargetKind::Workspace)
+        .collect();
+    let at_of: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(at, node)| (node.id.as_str(), at))
+        .collect();
+    let parent_of: Vec<Option<usize>> = nodes
+        .iter()
+        .map(|node| node.parent.as_deref().and_then(|id| at_of.get(id).copied()))
+        .collect();
+    let mut own: Vec<Row> = nodes
+        .iter()
+        .enumerate()
+        .map(|(at, node)| own_row(node, depth(&parent_of, at), ledger))
+        .collect();
+    // Count each node's open changes on every ancestor.
+    for at in 0..own.len() {
+        let count = own[at].flights.len();
+        let mut up = parent_of[at];
+        while let Some(parent) = up {
+            own[parent].in_flight_below += count;
+            up = parent_of[parent];
+        }
+    }
+    layout(&nodes, &parent_of, own, graph)
+}
+
+/// Depth of node `at` by its parent chain, e.g. a repository -> 0, a step -> 3.
+fn depth(parent_of: &[Option<usize>], at: usize) -> usize {
+    let mut depth = 0;
+    let mut up = parent_of[at];
+    while let Some(parent) = up {
+        depth += 1;
+        up = parent_of[parent];
+    }
+    depth
+}
+
+/// One node's row before layout (no parent, target or branch yet). Example: step a1b2c3 with
+/// open c34 and {"shop#p1": m2} -> {owner m2 at shop#p1 inherited, flights [c34]}.
+fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
+    let level = match node.kind {
+        WorkflowAgentTargetKind::Project => Level::Project,
+        WorkflowAgentTargetKind::Task => Level::Task,
+        WorkflowAgentTargetKind::Step => Level::Step,
+        WorkflowAgentTargetKind::Repo | WorkflowAgentTargetKind::Workspace => Level::Repo,
+    };
+    let mut flights: Vec<Flight> = ledger
+        .changes
+        .iter()
+        .filter(|(_, change)| change.node == node.spec_id && change.is_open())
+        .map(|(id, change)| flight(ledger, id, change))
+        .collect();
+    flights.sort_by_key(|flight| serial(&flight.change));
+    let questions = ledger
+        .questions
+        .values()
+        .filter(|question| question.state == QState::Pending)
+        .filter(|question| {
+            question
+                .change
+                .as_deref()
+                .is_some_and(|id| flights.iter().any(|flight| flight.change == id))
+        })
+        .count();
+    let route = ledger
+        .questions
+        .iter()
+        .find(|(_, question)| {
+            question.state == QState::Pending
+                && matches!(&question.kind, QKind::Route { node: routed, .. } if *routed == node.spec_id)
+        })
+        .map(|(id, _)| id.clone());
+    let owner = ledger.owner_entry(&node.spec_id).map(|(at, m)| Owner {
+        m: m.to_owned(),
+        at: at.to_owned(),
+        inherited: at != node.spec_id,
+    });
+    let title = if level == Level::Repo && !node.spec_id.is_empty() {
+        node.spec_id.clone()
+    } else {
+        node.label.clone()
+    };
+    Row {
+        level,
+        depth,
+        node: node.spec_id.clone(),
+        title,
+        path: node.path.clone(),
+        document: node.document.clone(),
+        reference: false,
+        parent: None,
+        target: None,
+        branch: false,
+        completed: level != Level::Repo && node.completed,
+        owner,
+        flights,
+        in_flight_below: 0,
+        questions,
+        route,
+    }
+}
+
+/// Put the node rows in preorder with their parents, and after a node's subtree one `↗` row
+/// per part it references in another repository (a copy of the part's row pointing at it).
+/// Example: fav (shop) referencing svc-b#bbbbbb -> …, fav, aaaaaa, ↗ bbbbbb, ….
+fn layout(
+    nodes: &[&NmkRequirement],
+    parent_of: &[Option<usize>],
+    own: Vec<Row>,
+    graph: &Graph,
+) -> Vec<Row> {
+    let by_spec: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(at, node)| (node.spec_id.as_str(), at))
+        .collect();
+    let mut rows: Vec<Row> = Vec::with_capacity(own.len());
+    let mut row_of: Vec<Option<usize>> = vec![None; own.len()];
+    // Rows whose subtree is still open, with the nodes of their `↗` rows.
+    let mut pending: Vec<(usize, Vec<usize>)> = Vec::new();
+    // `↗` rows wait for every node row, to point at their target's row.
+    let mut references: Vec<(usize, usize)> = Vec::new();
+    let close = |rows: &mut Vec<Row>,
+                 references: &mut Vec<(usize, usize)>,
+                 (at, targets): (usize, Vec<usize>)| {
+        rows[at].branch = true;
+        let depth = rows[at].depth + 1;
+        for node in targets {
+            references.push((rows.len(), node));
+            rows.push(Row {
+                depth,
+                reference: true,
+                parent: Some(at),
+                target: None,
+                branch: false,
+                ..own[node].clone()
+            });
+        }
+    };
+    for (at, node) in nodes.iter().enumerate() {
+        let mut row = own[at].clone();
+        while pending
+            .last()
+            .is_some_and(|(open, _)| rows[*open].depth >= row.depth)
+        {
+            let done = pending.pop().expect("checked above");
+            close(&mut rows, &mut references, done);
+        }
+        row.parent = parent_of[at].and_then(|parent| row_of[parent]);
+        if let Some(parent) = row.parent {
+            rows[parent].branch = true;
+        }
+        row_of[at] = Some(rows.len());
+        rows.push(row);
+        let targets: Vec<usize> = graph
+            .find(&node.spec_id)
+            .map(|index| graph.parts(index))
+            .unwrap_or_default()
+            .iter()
+            .filter(|&&part| graph.nodes[part].repo != node.repo)
+            .filter_map(|&part| by_spec.get(graph.nodes[part].id.as_str()).copied())
+            .collect();
+        if !targets.is_empty() {
+            pending.push((rows.len() - 1, targets));
+        }
+    }
+    while let Some(done) = pending.pop() {
+        close(&mut rows, &mut references, done);
+    }
+    for (at, node) in references {
+        rows[at].target = row_of[node];
+    }
+    rows
+}
+
+/// Which rows to show: the rows `keep` accepts and every row above them, so the tree keeps its
+/// shape. Example: keep = unfinished, a ticked task with one open step -> the repository, the
+/// project, the task and that step.
+pub fn visible(rows: &[Row], keep: impl Fn(&Row) -> bool) -> Vec<bool> {
+    let mut shown = vec![false; rows.len()];
+    for at in 0..rows.len() {
+        if !keep(&rows[at]) {
+            continue;
+        }
+        let mut up = Some(at);
+        while let Some(row) = up {
+            if shown[row] {
+                break;
+            }
+            shown[row] = true;
+            up = rows[row].parent;
+        }
+    }
+    shown
+}

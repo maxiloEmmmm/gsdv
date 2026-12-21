@@ -46,6 +46,8 @@ pub struct WorkspaceNodes {
     /// nudge), e.g. Some(12); None until the workspace is ready to run them. Written only by
     /// `lifecycle::nmk_reconcile`.
     reconciled: Option<u64>,
+    /// Recent read commands per caller and K name, for the per-minute read limit.
+    pub(super) reads: super::read_limit::ReadLimit,
 }
 
 /// A process and the capability bound to its lifetime, e.g. m1's current Codex generation.

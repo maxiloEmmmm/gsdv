@@ -1,10 +1,39 @@
-//! The read-only commands every role runs (a K with `--as`): rules, whoami, status, changes,
-//! change, docs, questions, question, log, overview.
-use super::{Caller, Handled, Out, not_implemented, refuse};
+//! The read-only commands every role runs (a K with `--as`): rules, whoami, and the counted
+//! reads status, changes, change, docs, questions, question, log, overview (each in its own
+//! file below), limited per caller and K name per minute.
+mod change;
+mod changes;
+mod docs;
+mod fmt;
+mod log;
+mod overview;
+mod questions;
+mod status;
+mod view;
+
+use super::{Caller, Handled, Later, Out, refuse};
 use crate::nmk_cli::Command;
 use crate::nmk_ledger::AgentRole;
-use crate::workspace::nmk::WorkspaceRuntime;
+use crate::workspace::nmk::read_limit::{READS_PER_WINDOW, WINDOW};
+use crate::workspace::nmk::{RuntimeEvent, WorkspaceRuntime};
 use serde_json::json;
+
+/// A read whose blocking part (the journal file of `log`) ran on the blocking pool: its reply
+/// and outcome, back to the drain, e.g. m2's `log c1` with its rows.
+pub struct ReadDone {
+    /// The command's open reply.
+    later: Later,
+    /// What the read produced.
+    handled: Handled,
+}
+
+impl WorkspaceRuntime {
+    /// Finish a read that ran off the drain through the common reply exit. Example: m2's
+    /// `log c1` -> "日志 · c1 · 最近 7 条 …\n未读 0 条（`gsdv nmk inbox`）".
+    pub(in crate::workspace::nmk) fn nmk_read_done(&mut self, done: ReadDone) {
+        self.nmk_finish(done.later, done.handled);
+    }
+}
 
 /// Whether the command is one of these, e.g. Whoami -> true, Inbox -> false.
 pub(super) fn owns(command: &Command) -> bool {
@@ -23,14 +52,99 @@ pub(super) fn owns(command: &Command) -> bool {
     )
 }
 
-/// Run a read-only command for `caller`. Example: Whoami from m1 with `--as k13` -> "你是
-/// m1:k13（K · m1 的 subagent · NS Main）…".
-pub(super) fn handle(rt: &mut WorkspaceRuntime, caller: &Caller, command: Command) -> Handled {
+/// Run a read-only command for `caller`; the counted reads first pass the read limit. `log`
+/// takes the reply and reads the journal on the blocking pool ([`ReadDone`]).
+/// Example: Whoami from m1 with `--as k13` -> Ok("你是 m1:k13 …"); the 21st `status` of
+/// m1:k13 within a minute -> Err("读命令太频繁 …").
+pub(super) fn handle(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
+    command: Command,
+    later: &mut Option<Later>,
+) -> Handled {
+    let counted = !matches!(command, Command::Rules | Command::Whoami);
+    if counted {
+        limit(rt, caller)?;
+    }
     match command {
         Command::Rules => Ok(rules(caller)),
         Command::Whoami => whoami(rt, caller),
-        other => Err(not_implemented(&other)),
+        Command::Log {
+            change,
+            agent,
+            limit,
+        } => {
+            let workspace = rt.slots[caller.index].data.path.clone();
+            let job = log::job(&workspace, change, agent, limit)?;
+            let later = later
+                .take()
+                .ok_or_else(|| refuse("this reply cannot wait"))?;
+            let tx = rt.app_event_tx.clone();
+            let _ = crate::task::spawn_blocking_on(&rt.background_runtime, move || {
+                let handled = job();
+                (tx)(RuntimeEvent::Read(Box::new(ReadDone { later, handled })));
+            });
+            // The reply waits for the journal; this value is not sent.
+            Ok(Out {
+                text: String::new(),
+                json: json!({}),
+            })
+        }
+        other => view::View::of(rt, caller)
+            .map_err(refuse)
+            .and_then(|view| read(&view, other)),
     }
+}
+
+/// One counted read over the view. Example: Change {c34} -> change::run(view, "c34").
+fn read(view: &view::View, command: Command) -> Handled {
+    match command {
+        Command::Status { ns, all } => status::run(view, ns.as_deref(), all),
+        Command::Changes { ns, m, n, state } => changes::run(
+            view,
+            changes::Filter {
+                ns: ns.as_deref(),
+                m: m.as_deref(),
+                n: n.as_deref(),
+                state,
+            },
+        ),
+        Command::Change { change } => change::run(view, &change),
+        Command::Docs { node, ns, all } => docs::run(view, node.as_deref(), ns.as_deref(), all),
+        Command::Questions { ns, mine, all } => questions::run(view, ns.as_deref(), mine, all),
+        Command::Question { id } => questions::one(view, &id),
+        Command::Overview { panel, .. } => overview::run(view, panel.as_deref()),
+        other => Err(refuse(format!("`{}` is not a read", other.verb()))),
+    }
+}
+
+/// Count one read of the caller (its K name apart) against the per-minute limit, or the
+/// refusal that says when it may read again and what to do meanwhile. Example: m1:k13's 21st
+/// read this minute -> Err("读命令太频繁：m1:k13 …约 37 秒后再读 …").
+fn limit(rt: &mut WorkspaceRuntime, caller: &Caller) -> Result<(), Out> {
+    let Some(nodes) = rt.slots[caller.index].nmk.as_mut() else {
+        return Ok(());
+    };
+    let who = caller.name();
+    nodes
+        .reads
+        .take(&who, std::time::Instant::now())
+        .map_err(|wait| {
+            let seconds = wait.as_secs().max(1);
+            Out {
+                text: format!(
+                    "读命令太频繁：{who} 在 {} 秒内已读 {READS_PER_WINDOW} 次（每个调用者、每个 K 名各自计数），约 {seconds} 秒后再读。别轮询：先用已拿到的信息推进；`change C` 一次给全一个变更，`status` 给全 NS；有新信时回复末尾的「未读」会变。",
+                    WINDOW.as_secs()
+                ),
+                json: json!({
+                    "error": "read limit",
+                    "caller": who,
+                    "limit": READS_PER_WINDOW,
+                    "window_secs": WINDOW.as_secs(),
+                    "retry_after_secs": seconds,
+                }),
+            }
+        })
 }
 
 /// `rules`: the caller's role rules from the gsdv-wf-view skill (a K's with `--as`).

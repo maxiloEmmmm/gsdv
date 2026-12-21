@@ -22,17 +22,21 @@ pub(in crate::workspace::nmk) struct Later {
     json: bool,
     /// The verb as typed, for the journal, e.g. "worktree".
     verb: &'static str,
+    /// The changes the command names, for the journal (so `log C` finds it), e.g. ["c34"].
+    changes: Vec<String>,
     /// Where the reply goes.
     reply: tokio::sync::oneshot::Sender<Reply>,
 }
 
 impl Later {
-    /// Wrap a command's reply channel. Example: (/w, m1:k13, false, "worktree", sender).
+    /// Wrap a command's reply channel. Example: (/w, m1:k13, false, "worktree", ["c34"],
+    /// sender).
     pub(super) fn new(
         path: PathBuf,
         caller: Caller,
         json: bool,
         verb: &'static str,
+        changes: Vec<String>,
         reply: tokio::sync::oneshot::Sender<Reply>,
     ) -> Self {
         Self {
@@ -41,6 +45,7 @@ impl Later {
             caller: Some(caller),
             json,
             verb,
+            changes,
             reply,
         }
     }
@@ -59,6 +64,7 @@ impl Later {
             agent: agent.to_owned(),
             json,
             verb,
+            changes: Vec::new(),
             reply,
         }
     }
@@ -77,14 +83,17 @@ impl Later {
 }
 
 impl WorkspaceRuntime {
-    /// Answer a command now: journal row, then the reply exit. Example: m1 `inbox` -> its mail
-    /// and the unread line.
+    /// Answer a command now: journal row (with the changes it names and a refusal's reason),
+    /// then the reply exit. Example: m1 `inbox` -> its mail and the unread line.
     pub(super) fn nmk_answer(&mut self, later: Later, handled: Handled) {
-        crate::nmk_journal::record(
-            &later.path,
-            NmkEvent::Cmd,
-            json!({"agent": later.by(), "op": later.verb, "ok": handled.is_ok()}),
-        );
+        let mut row = json!({"agent": later.by(), "op": later.verb, "ok": handled.is_ok()});
+        if !later.changes.is_empty() {
+            row["changes"] = json!(later.changes);
+        }
+        if let Err(out) = &handled {
+            row["error"] = json!(out.text);
+        }
+        crate::nmk_journal::record(&later.path, NmkEvent::Cmd, row);
         let reply = match &later.caller {
             Some(caller) => self.nmk_reply(caller, handled, later.json),
             None => super::plain_reply(handled, later.json),

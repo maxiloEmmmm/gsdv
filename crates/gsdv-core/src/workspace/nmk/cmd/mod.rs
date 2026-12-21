@@ -12,6 +12,7 @@ mod main;
 mod n;
 mod plain;
 
+pub(super) use common::ReadDone;
 pub(super) use later::Later;
 
 use super::*;
@@ -65,19 +66,6 @@ pub(super) fn refuse(text: impl Into<String>) -> Out {
     Out {
         json: json!({ "error": text }),
         text,
-    }
-}
-
-/// The refusal of a command this build does not carry out yet.
-/// Example: Inbox -> "`inbox` is not implemented in this build …", {"error": "not implemented
-/// in this build", "command": "inbox"}.
-pub(super) fn not_implemented(command: &Command) -> Out {
-    let verb = command.verb();
-    Out {
-        text: format!(
-            "`{verb}` is not implemented in this build: NMK v2 is being rebuilt and this command comes in a later phase"
-        ),
-        json: json!({"error": "not implemented in this build", "command": verb}),
     }
 }
 
@@ -145,13 +133,14 @@ impl WorkspaceRuntime {
         let reads_inbox =
             caller.role == AgentRole::M && caller.k.is_none() && matches!(command, Command::Inbox);
         let path = self.slots[caller.index].data.path.clone();
-        let mut later = Some(Later::new(path, caller.clone(), json, verb, reply));
+        let changes = command.changes().into_iter().map(str::to_owned).collect();
+        let mut later = Some(Later::new(path, caller.clone(), json, verb, changes, reply));
         let paused = self.workspace_store_paused.borrow().clone();
         let handled = match paused {
             Some(reason) if !command.reads_only() => Err(refuse(format!(
                 "NMK is paused: the workspace store could not be saved ({reason}); only read commands run until a save succeeds"
             ))),
-            _ if common::owns(&command) => common::handle(self, &caller, command),
+            _ if common::owns(&command) => common::handle(self, &caller, command, &mut later),
             _ if caller.k.is_some() => k::handle(self, &caller, command, &mut later),
             _ => match caller.role {
                 AgentRole::Main => main::handle(self, &caller, command, &mut later),
