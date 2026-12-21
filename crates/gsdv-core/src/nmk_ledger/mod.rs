@@ -13,8 +13,10 @@ mod mail;
 mod ns;
 mod proposal;
 mod question;
+mod round;
 mod routing;
 pub mod store;
+mod wait;
 mod worktree;
 
 pub use agent::{Agent, AgentRole, K_RULES};

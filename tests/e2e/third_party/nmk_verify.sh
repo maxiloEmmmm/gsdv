@@ -1,0 +1,186 @@
+#!/bin/sh
+# NMK v2 verification and landing line through the real TUI, socket and ledger with the fake
+# provider v2 (docs/nmk-v2.md §8 「保留」; pitfalls §10.3 and 26–29; the valuable cases of v1's
+# reported_cases, env_verify, verify_guards and block_wait):
+# - `--cmd` delivery: gate runs, gsdv accepts by itself, the change lands, the step is checked
+#   off, Landed mail on the change; `result` afterwards is refused (accepted);
+# - a test-only delivery goes to M to read the diff: `return` (Returned mail to the K), a new
+#   round, `accept`, lands;
+# - the land queue lands one change at a time; one cut from an older trunk runs its `--cmd`
+#   again before it lands, exactly once (no endless reruns);
+# - a gate recorded as running when gsdv stops runs again after the restart, also before the
+#   lease gate passes;
+# - a delivery that changes nothing still lands (check-off only);
+# - a trunk rewritten like `git pull --rebase` (and edited again) does not retract deliveries
+#   cut before it: both deliver, land and keep the trunk's document;
+# - a K's `depend` on a landing and a question: when both are done, one DependencyMet mail
+#   (scenario 14), in either order.
+# Example: sh tests/e2e/third_party/nmk_verify.sh [gsdv binary]
+set -eu
+cd "$(dirname "$0")/../../.."
+exec ruby - "$@" <<'RUBY'
+require File.expand_path('tests/e2e/fixtures/nmk_v2_scene.rb')
+
+steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' => 'Delta',
+         'se0005' => 'Epsilon', 'sf0006' => 'Zeta', 'sg0007' => 'Eta', 'sh0008' => 'Theta',
+         'si0009' => 'Iota', 'sj0010' => 'Kappa', 'sk0011' => 'Lambda', 'sl0012' => 'Mu'}
+scene = NmkScene.new('verify', ms: %w[m1], steps: steps)
+check = scene.method(:check)
+tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
+# The change of each step, in the order started. Example: change.('sa0001') -> "c1".
+changes = {}
+change = ->(step) { changes.fetch(step) }
+# Deliver `step`'s change as `k` with one case. Example: deliver.('k1', 'sa0001', ['--cmd', 'true']).
+deliver = lambda do |k, step, proof, text: 'done'|
+  scene.run('m1', {argv: ['--json', 'result', text, '--case', scene.case_of(step), *proof, '--change', change.(step)], as: k})
+end
+landed = ->(c, seconds = 120) { scene.wait_for("#{c} landed", seconds) { scene.ledger.dig('changes', c, 'landed_at') } }
+rows = ->(ev, c) { scene.journal.select { |row| row['ev'] == ev && row['change'] == c } }
+ticked = ->(step) { scene.git('show', "main:gsdv-spec/ps/#{NmkScene::PROJECT}/#{NmkScene::TASK}").include?("## [x]#{step}") }
+begin
+  scene.start
+  scene.open('m1')
+  steps.keys.each { |step| changes[step] = scene.json('m1', ['start', scene.node(step)])['change'] }
+
+  # A. `--cmd` delivery: gate, auto-accept, land, check-off, Landed mail; result after it refused.
+  scene.json('m1', ['declare', 'k1', change.('sa0001')])
+  scene.commit(tree.(change.('sa0001')), 'src/alpha.txt', "alpha\n")
+  row = deliver.('k1', 'sa0001', ['--cmd', 'test -f src/alpha.txt'])
+  check.(row['status'].zero? && JSON.parse(row['out'])['verify'] == 'running', 'gate running', row)
+  landed.(change.('sa0001'))
+  check.(rows.('auto_accept', change.('sa0001')).size == 1, 'auto accepted once')
+  check.(scene.git('show', 'main:src/alpha.txt') == 'alpha' && ticked.('sa0001'), 'landed on main and checked off')
+  inbox = scene.json('m1', ['inbox'], as: 'k1')
+  check.(inbox['mail'].any? { |mail| mail['kind'] == 'landed' }, 'k1 reads the Landed mail', inbox)
+  row = deliver.('k1', 'sa0001', ['--cmd', 'true'], text: 'again')
+  check.(row['status'] == 1 && row['err'].include?('已验收'), 'result after acceptance is refused', row)
+  puts 'ok --cmd: gate passed, auto-accepted, landed with the check-off, Landed mail; a later result refused'
+
+  # B. Test-only delivery: M reads the diff, returns, then accepts the next round.
+  b = change.('sb0002')
+  scene.json('m1', ['declare', 'k2', b])
+  scene.commit(tree.(b), 'tests/e2e/beta.sh', "true\n")
+  deliver.('k2', 'sb0002', ['--cmd', 'test -f tests/e2e/beta.sh'])
+  scene.wait_for("#{b} manager review") { rows.('manager_review', b).any? }
+  mine = scene.json('m1', ['inbox'])
+  check.(mine['mail'].any? { |mail| mail['kind'] == 'review' && mail['text'].include?("accept #{b} 1") }, 'm1 is asked to read the diff', mine)
+  scene.json('m1', ['return', b, '1', '缺少真正的实现'])
+  k2 = scene.json('m1', ['inbox'], as: 'k2')
+  check.(k2['mail'].any? { |mail| mail['kind'] == 'returned' && mail['text'].include?('缺少真正的实现') }, 'k2 reads the return', k2)
+  scene.commit(tree.(b), 'src/beta.txt', "beta\n")
+  deliver.('k2', 'sb0002', ['--cmd', 'test -f src/beta.txt'])
+  landed.(b)
+  check.(scene.ledger.dig('changes', b, 'reviews').map { |r| r['status'].is_a?(Hash) ? r['status'].keys.first : r['status'] } == %w[returned accepted],
+         'round 1 returned, round 2 accepted', scene.ledger.dig('changes', b, 'reviews'))
+  puts 'ok diff review: a test-only round went to m1, returned with its reason to k2, the next round landed'
+
+  # C + H. Land queue: c4 cut from the old trunk reruns its --cmd once before it lands.
+  c, d = change.('sc0003'), change.('sd0004')
+  scene.json('m1', ['declare', 'k3', c])
+  scene.json('m1', ['declare', 'k4', d])
+  scene.commit(tree.(c), 'src/gamma.txt', "gamma\n")
+  scene.commit(tree.(d), 'tests/delta_test.txt', "delta\n")
+  deliver.('k3', 'sc0003', ['--cmd', 'test -f src/gamma.txt'])
+  deliver.('k4', 'sd0004', ['--cmd', 'test -f tests/delta_test.txt'])
+  landed.(c)
+  scene.wait_for("#{d} manager review") { rows.('manager_review', d).any? }
+  scene.json('m1', ['accept', d, '1'])
+  landed.(d)
+  sleep 3
+  land_runs = ->(x) { rows.('verify', x).count { |row| row['purpose'] == 'land' && row['state'] == 'running' } }
+  check.(land_runs.(d) == 1 && land_runs.(c).zero?, 'c4 reran its --cmd once before landing, c3 never',
+         rows.('verify', d))
+  check.(scene.git('show', 'main:src/gamma.txt') == 'gamma' && scene.git('show', 'main:tests/delta_test.txt') == 'delta', 'both on main')
+  puts 'ok land queue: c3 landed, c4 (older trunk) reran --cmd once, landed; no more runs'
+
+  # E. A delivery that changes nothing still lands (check-off only).
+  f = change.('sf0006')
+  scene.json('m1', ['declare', 'k6', f])
+  deliver.('k6', 'sf0006', ['--cmd', 'true'])
+  landed.(f)
+  check.(ticked.('sf0006') && rows.('trunk_advance', f).size == 1, 'the empty change checked its step off', rows.('land', f))
+  puts 'ok no diff: the change landed as its step\'s check-off'
+
+  # G. Trunk rewritten (like `git pull --rebase`) and edited again: deliveries cut before it go in.
+  g, h = change.('sg0007'), change.('sh0008')
+  doc = "gsdv-spec/ps/#{NmkScene::PROJECT}/#{NmkScene::TASK}"
+  edit = ->(from, to) { File.write(File.join(scene.workspace, doc), File.read(File.join(scene.workspace, doc)).sub(from, to)) }
+  edit.('任务说明。', '任务说明（e1）。')
+  scene.git('commit', '-qam', 'spec e1')
+  e1 = scene.git('rev-parse', 'HEAD')
+  scene.json('m1', ['declare', 'k7', g])
+  scene.json('m1', ['declare', 'k8', h])
+  scene.commit(tree.(g), 'src/eta.txt', "eta\n")
+  scene.commit(tree.(h), 'src/theta.txt', "theta\n")
+  scene.git('reset', '-q', '--hard', 'HEAD~1')
+  scene.commit(scene.workspace, 'mate.txt', "mate\n")
+  scene.git('cherry-pick', '-q', e1)
+  edit.('任务说明（e1）。', '任务说明（e2）。')
+  scene.git('commit', '-qam', 'spec e2')
+  check.(!system('git', '-C', scene.workspace, 'merge-base', '--is-ancestor', e1, 'main'), 'main was rewritten')
+  [[g, 'k7', 'sg0007', 'src/eta.txt'], [h, 'k8', 'sh0008', 'src/theta.txt']].each do |id, k, step, file|
+    row = deliver.(k, step, ['--cmd', "test -f #{file}"])
+    check.(row['status'].zero?, "#{id} delivered from before the rewrite", row)
+  end
+  landed.(g)
+  landed.(h)
+  check.(rows.('merge', g).none? { |row| %w[refused bounced].include?(row['outcome']) } &&
+         rows.('merge', h).none? { |row| %w[refused bounced].include?(row['outcome']) }, 'nothing refused or retracted')
+  main_doc = scene.git('show', "main:#{doc}")
+  check.(main_doc.include?('任务说明（e2）。') && scene.git('show', 'main:mate.txt') == 'mate', 'main kept its document and history', main_doc)
+  check.(land_runs.(h) <= 1 && land_runs.(g) <= 1, 'at most one landing rerun each')
+  puts 'ok rewritten trunk: deliveries cut before the rewrite were neither refused nor retracted, landed keeping main\'s document'
+
+  # Scenario 14: a K waits for a landing and a question; when both are done, one mail, either order.
+  [%w[si0009 sj0010 question], %w[sk0011 sl0012 landing]].each do |held_step, blocker_step, first|
+    held, blocker = change.(held_step), change.(blocker_step)
+    k, kb = "k#{held_step[-2..].to_i}", "k#{blocker_step[-2..].to_i}"
+    scene.json('m1', ['declare', k, held])
+    scene.json('m1', ['declare', kb, blocker])
+    question = scene.json('m1', ['ask', "#{held} 用哪个接口？"])['question']
+    waits = scene.json('m1', ['depend', question, blocker, '--change', held], as: k)
+    check.(waits['waits_for'] == [question, blocker], "#{held} waits for both", waits)
+    settle_question = -> { scene.json('m1', ['withdraw', question, '已定']) }
+    land_blocker = lambda do
+      scene.commit(tree.(blocker), "src/#{blocker}.txt", "#{blocker}\n")
+      deliver.(kb, blocker_step, ['--cmd', "test -f src/#{blocker}.txt"])
+      landed.(blocker)
+    end
+    met = -> { scene.ledger['mail'].to_a.count { |mail| mail['kind'] == 'dependency_met' && mail['change'] == held } }
+    first == 'question' ? settle_question.() : land_blocker.()
+    sleep 1
+    check.(met.().zero?, "#{held}: one of two done, no mail yet")
+    first == 'question' ? land_blocker.() : settle_question.()
+    scene.wait_for("#{held} released") { met.() == 1 }
+    sleep 2
+    mine = scene.json('m1', ['inbox'])
+    wake = mine['wake'].select { |line| line['k'] == k && line['change'] == held }
+    check.(met.() == 1 && wake.size == 1 && wake.first['unread'] == 1, "#{held}: exactly one mail, one wake line", mine)
+    read = scene.json('m1', ['inbox'], as: k)
+    check.(read['mail'].map { |mail| mail['kind'] } == ['dependency_met'], "#{k} reads it", read)
+    check.(scene.ledger.dig('changes', held, 'blocks').to_a.empty?, "#{held} hold released")
+  end
+  puts 'ok scenario 14: depend on a landing and a question -> one DependencyMet mail in either order, one wake line'
+  # D. Restart mid-gate, the lease gate not passed after the restart.
+  e = change.('se0005')
+  scene.json('m1', ['declare', 'k5', e])
+  scene.commit(tree.(e), 'src/epsilon.txt', "epsilon\n")
+  deliver.('k5', 'se0005', ['--cmd', 'sleep 6; test -f src/epsilon.txt'])
+  scene.wait_for("#{e} gate running") { scene.ledger.dig('changes', e, 'verify', 'state') == 'running' }
+  scene.stop
+  agents = File.join(scene.workspace, 'AGENTS.md')
+  File.write(agents, "# Rules\n")
+  scene.start
+  landed.(e, 180)
+  check.(rows.('verify', e).count { |row| row['purpose'] == 'gate' && row['state'] == 'running' } >= 2, 'the gate ran again after the restart')
+  check.(scene.git('show', 'main:src/epsilon.txt') == 'epsilon', 'epsilon landed')
+  puts 'ok restart mid-gate: the recorded --cmd ran again before the lease gate passed and the change landed'
+
+  puts 'PASS nmk_verify'
+rescue
+  puts(scene.screen) rescue nil
+  raise
+ensure
+  scene.cleanup
+end
+RUBY

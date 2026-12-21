@@ -33,6 +33,8 @@ pub struct WorkspaceNodes {
     /// Whether the workspace's test-machine lease choice is made: until it passes only the
     /// main dialogues run. Written only by the lease gate jobs (`workspace_env`).
     pub(super) lease_gate: crate::workspace_env::Gate,
+    /// Runtime state of the verification and landing line (runs and lane jobs in flight).
+    pub(super) line: super::line::LineState,
 }
 
 /// A process and the capability bound to its lifetime, e.g. m1's current Codex generation.
@@ -273,6 +275,9 @@ impl WorkspaceRuntime {
         view.requirements = requirements;
         view.facts = facts;
         self.workspace_env_sync(path);
+        if let Some(index) = self.slot_index_by_path(path) {
+            self.nmk_line_loaded(index);
+        }
         self.mark_render_dirty();
     }
 

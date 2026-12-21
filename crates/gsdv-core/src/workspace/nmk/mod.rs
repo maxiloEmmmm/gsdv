@@ -10,11 +10,21 @@ use std::sync::Arc;
 
 mod cmd;
 mod guard;
+mod hold;
+mod lane;
 mod lease;
 mod ledger;
+mod line;
 mod nodes;
+mod plan_spec;
+mod probe;
+mod repos;
+mod result;
+mod review;
 mod spec_agent;
+mod verify;
 mod workspace_env;
+mod worktree;
 pub use lease::{LeaseEvent, LeaseSlot};
 pub use nodes::{AgentRow, NmkInput, WorkspaceNodes};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
@@ -65,6 +75,9 @@ pub enum RuntimeEvent {
     Lease(Box<lease::LeaseEvent>),
     /// A job of the workspace's lease gate files finished: (workspace, outcome).
     WorkspaceEnv(PathBuf, workspace_env::EnvDone),
+    /// A background job of the verification and landing line finished (worktree, `result`
+    /// check, `--cmd` run, lane job, repository look).
+    Line(Box<line::LineDone>),
     /// Apply an agent command in the drain and return the result to its Unix caller.
     Request(
         crate::nmk_socket::Request,
@@ -218,9 +231,8 @@ impl WorkspaceRuntime {
             }
             RuntimeEvent::Lease(event) => self.nmk_lease(*event),
             RuntimeEvent::WorkspaceEnv(path, done) => self.workspace_env_done(&path, done),
-            RuntimeEvent::Request(request, reply) => {
-                let _ = reply.send(self.nmk_request(request));
-            }
+            RuntimeEvent::Line(done) => self.nmk_line_done(*done),
+            RuntimeEvent::Request(request, reply) => self.nmk_request(request, reply),
         }
     }
 }

@@ -3,19 +3,22 @@
 //! `m`, `k`), and the one reply exit, which ends every reply to an M or a K with its unread line.
 mod common;
 mod k;
+mod later;
 mod m;
 mod main;
 mod n;
 
+pub(super) use later::Later;
+
 use super::*;
 use crate::nmk_cli::Command;
-use crate::nmk_journal::NmkEvent;
 use crate::nmk_ledger::AgentRole;
 use crate::nmk_socket::{Reply, Request};
 use serde_json::{Value, json};
 
 /// Who sent a command, as gsdv verified it, e.g. {m1, M, NS main, k: Some("k13")} for
 /// `gsdv nmk --as k13 …` run inside m1.
+#[derive(Clone)]
 pub(super) struct Caller {
     /// Rail position of its workspace.
     pub index: usize,
@@ -89,13 +92,20 @@ pub(super) fn not_yours(command: &Command, caller: &Caller) -> Out {
 }
 
 impl WorkspaceRuntime {
-    /// Handle one `gsdv nmk` request and build its reply. Example: m1's `--as k13 whoami` ->
-    /// "你是 m1:k13 …\n未读 0 条（`gsdv nmk --as k13 inbox`）".
-    pub(super) fn nmk_request(&mut self, request: Request) -> Reply {
+    /// Handle one `gsdv nmk` request and send its reply; an M or K command waiting for
+    /// background work keeps the reply and answers later ([`Later`]). Afterwards every hold
+    /// whose waits are all done is released. Example: m1's `--as k13 whoami` -> "你是 m1:k13
+    /// …\n未读 0 条（`gsdv nmk --as k13 inbox`）".
+    pub(super) fn nmk_request(
+        &mut self,
+        request: Request,
+        reply: tokio::sync::oneshot::Sender<Reply>,
+    ) {
         let json = request.json;
         if request.command.is_signal() {
             self.nmk_hook(request);
-            return Ok(Value::Object(Default::default()));
+            let _ = reply.send(Ok(Value::Object(Default::default())));
+            return;
         }
         if matches!(
             request.command,
@@ -108,36 +118,39 @@ impl WorkspaceRuntime {
             } else {
                 refuse("Invalid agent capability")
             };
-            return Err(if json { out.json.to_string() } else { out.text });
+            let _ = reply.send(Err(if json { out.json.to_string() } else { out.text }));
+            return;
         }
         let caller = match self.nmk_caller(&request) {
             Ok(caller) => caller,
             Err(error) => {
                 let out = refuse(error);
-                return Err(if json { out.json.to_string() } else { out.text });
+                let _ = reply.send(Err(if json { out.json.to_string() } else { out.text }));
+                return;
             }
         };
         let command = request.command;
         let verb = command.verb();
+        let path = self.slots[caller.index].data.path.clone();
+        let mut later = Some(Later::new(path, caller.clone(), json, verb, reply));
         let paused = self.workspace_store_paused.borrow().clone();
         let handled = match paused {
             Some(reason) if !command.reads_only() => Err(refuse(format!(
                 "NMK is paused: the workspace store could not be saved ({reason}); only read commands run until a save succeeds"
             ))),
             _ if common::owns(&command) => common::handle(self, &caller, command),
-            _ if caller.k.is_some() => k::handle(self, &caller, command),
+            _ if caller.k.is_some() => k::handle(self, &caller, command, &mut later),
             _ => match caller.role {
                 AgentRole::Main => main::handle(self, &caller, command),
                 AgentRole::N => n::handle(self, &caller, command),
-                AgentRole::M => m::handle(self, &caller, command),
+                AgentRole::M => m::handle(self, &caller, command, &mut later),
             },
         };
-        crate::nmk_journal::record(
-            &self.slots[caller.index].data.path,
-            NmkEvent::Cmd,
-            json!({"agent": caller.name(), "op": verb, "ok": handled.is_ok()}),
-        );
-        self.nmk_reply(&caller, handled, json)
+        // A handler that took the reply answers once its background work is done.
+        if let Some(later) = later {
+            self.nmk_answer(later, handled);
+        }
+        self.nmk_release_waits(caller.index);
     }
 
     /// Who sent a request: a live process with its token, an agent of the ledger; `--as` only
