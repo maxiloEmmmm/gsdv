@@ -88,3 +88,9 @@ Mail { seq, m, change, kind, text, at, read_m, read_k }
 
 ## 11 · 待拍板（见与用户的讨论）
 Q1 普通 agent 的 `spec submit` 交给哪个 M；Q2 smoke/research/冲突的结果走哪；Q3「空闲未交付」；Q4 读命令次数上限；Q5 谁新建 NS；Q6 `意图：` 行；Q7 `nmk_audit`；Q8 并发换算；Q9 `claude_trust.sh`。
+
+## 12 · 遗留项（实施中记录，收尾前必须处理）
+- 目标分支被改写时提醒在途 K「先 merge」（v1 的 SpecMove 通知）未恢复（P3c）。
+- `halt` 只记 `environment_pause`，没有解除入口：界面要有「确认恢复」（P5）。
+- 文档快照只记 step 本身，不含上层协同节点的引用（`upper.rs` 已删）（P3c）。
+- 疑似空转：subagent 结束唤醒 M 的那一轮看不到输入，可能误标（P3a/P4 观察）。
