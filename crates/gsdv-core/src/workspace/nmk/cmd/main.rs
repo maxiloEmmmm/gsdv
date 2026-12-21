@@ -3,8 +3,8 @@
 //! ([`super::doc`]).
 use super::{Caller, Handled, Out, Responder, doc, not_yours, refuse};
 use crate::nmk_cli::{AnswerBody, Command, Proposal as Asked};
-use crate::nmk_ledger::{MAIN_NS, Proposal, QKind};
-use crate::workspace::nmk::WorkspaceRuntime;
+use crate::nmk_ledger::{AgentRole, MAIN_NS, Proposal, QKind};
+use crate::workspace::nmk::{StopM, WorkspaceRuntime};
 use serde_json::json;
 
 /// Run a main-dialogue command; the reply goes to `responder`. Example: `propose bind n1 m2
@@ -23,8 +23,8 @@ pub(super) fn handle(
         Command::Answer { id, body } => answer(rt, caller, &id, body),
         Command::Withdraw { id, reason } => withdraw(rt, caller, &id, &reason),
         Command::Assign { node, m } => assign(rt, caller, &node, &m),
-        Command::MStop { m } => rt.nmk_m_stop(caller, &m),
-        Command::MStart { m } => rt.nmk_m_start(caller, &m),
+        Command::MStop { m } => m_stop(rt, caller, &m),
+        Command::MStart { m } => m_start(rt, caller, &m),
         other => Err(not_yours(&other, caller)),
     };
     rt.nmk_respond(responder, handled);
@@ -116,7 +116,8 @@ fn answer(rt: &mut WorkspaceRuntime, caller: &Caller, id: &str, body: AnswerBody
             let created = ledger.confirm(&caller.ns, id, at).map_err(ledger_error)?;
             let mut text = format!("{id} 已确认");
             if let QKind::ConfirmStopM { m } = &kind {
-                rt.nmk_stop_agent_process(caller.index, m, "m stop (confirmed)");
+                // The ledger marked it stopped; stopping it now makes the reply true at once.
+                rt.nmk_stop_m(caller.index, m, true).map_err(refuse)?;
                 text.push_str(&format!("：{m} 已强行停下（连同它的 K）"));
             }
             if let Some(created) = &created {
@@ -164,7 +165,7 @@ fn assign(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str, m: &str) -> Ha
     let at = crate::file_sink::now_ms();
     let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
     let ns = ledger
-        .agent_as(m, crate::nmk_ledger::AgentRole::M)
+        .agent_as(m, AgentRole::M)
         .map_err(ledger_error)?
         .ns
         .clone();
@@ -187,5 +188,58 @@ fn assign(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str, m: &str) -> Ha
     Ok(Out {
         text,
         json: json!({"node": target.spec_id, "m": m, "settled": ids}),
+    })
+}
+
+/// The M must be of the caller's NS, e.g. ("m1" of NS main, c-main) -> Ok; m3 of NS search ->
+/// Err("m3 is not an M of NS main").
+fn own_m(rt: &WorkspaceRuntime, caller: &Caller, m: &str) -> Result<(), Out> {
+    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+    match ledger.agents.get(m) {
+        Some(agent) if agent.role == AgentRole::M && agent.ns == caller.ns => Ok(()),
+        _ => Err(refuse(format!("{m} is not an M of NS {}", caller.ns))),
+    }
+}
+
+/// `m stop M`: an M without open changes stops now with its K; with open changes the user
+/// confirms first (a ConfirmStopM 待确认; `answer D --yes` forces it). Example: m1 idle ->
+/// "m1 已停"; m1 with c34 open -> "… 已进待确认 d4".
+fn m_stop(rt: &mut WorkspaceRuntime, caller: &Caller, m: &str) -> Handled {
+    own_m(rt, caller, m)?;
+    match rt.nmk_stop_m(caller.index, m, false).map_err(refuse)? {
+        StopM::Stopped => Ok(Out {
+            text: format!("{m} 已停（连同它的 K）；gsdv 不会自己再拉起它，`m start {m}` 重新启动"),
+            json: json!({"m": m, "stopped": true}),
+        }),
+        StopM::NeedsConfirm(open) => {
+            let text = format!(
+                "{m} 还有在途变更 {}：停掉它会连带停掉它的 K，在途工作停在原地。确认要强行停吗？",
+                open.join("、")
+            );
+            let at = crate::file_sink::now_ms();
+            let id = rt
+                .nmk_ledger_mut(caller.index)
+                .map_err(refuse)?
+                .ask_stop_m(m, &text, at)
+                .map_err(ledger_error)?;
+            Ok(Out {
+                text: format!(
+                    "{m} 还有在途变更 {}：已进待确认 {id}，用户点开它确认（answer {id} --yes）后才停",
+                    open.join("、")
+                ),
+                json: json!({"m": m, "stopped": false, "question": id, "open": open}),
+            })
+        }
+    }
+}
+
+/// `m start M`: the M is no longer stopped and runs again (its saved session, back to its
+/// inbox). Example: m1 stopped -> "m1 已启动".
+fn m_start(rt: &mut WorkspaceRuntime, caller: &Caller, m: &str) -> Handled {
+    own_m(rt, caller, m)?;
+    rt.nmk_start_m(caller.index, m).map_err(refuse)?;
+    Ok(Out {
+        text: format!("{m} 已启动（接着它保存的会话）"),
+        json: json!({"m": m, "started": true}),
     })
 }
