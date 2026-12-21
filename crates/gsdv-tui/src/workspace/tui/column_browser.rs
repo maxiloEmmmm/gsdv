@@ -59,7 +59,8 @@ pub(super) fn sync_workflow_workbenches(
             return changed;
         }
     };
-    let markdown = workflow::selected_markdown(tree, Some(target)).unwrap_or_default();
+    let markdown = crate::workspace::workflow::workflow_selected_markdown(tree, Some(target))
+        .unwrap_or_default();
     changed |= workbenches.sync(
         "workflow-primary".to_string(),
         MarkdownWorkbenchTarget::Document(path.clone()),
@@ -107,7 +108,8 @@ pub(super) fn sync_step_workbench(
         }
         WorkflowSelectionTarget::WorkspaceRoot { root_path }
         | WorkflowSelectionTarget::Project { root_path } => {
-            let text = workflow::selected_markdown(tree, Some(target)).unwrap_or_default();
+            let text = crate::workspace::workflow::workflow_selected_markdown(tree, Some(target))
+                .unwrap_or_default();
             return workbenches.sync(
                 key.to_owned(),
                 MarkdownWorkbenchTarget::Document(root_path.clone()),

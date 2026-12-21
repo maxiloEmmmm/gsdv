@@ -1,6 +1,6 @@
 //! GUI E2E: the desktop NMK entry. A too-old Git turns the N:M:K click into an `NMK` modal that
-//! names the version and keeps the Agents view; with a supported Git the canvas opens and its
-//! `NMK Settings` button opens the model settings dialog.
+//! names the version and keeps the Agents view; with a supported Git the NMK view opens with its
+//! NS list and the mode is saved.
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
 // and talks to the app's Unix hook socket.
@@ -13,12 +13,12 @@ use egui::Key;
 use serde_json::json;
 use std::path::PathBuf;
 
-/// Old Git -> modal naming 2.39.5, nothing persisted; Escape closes it; real Git -> canvas ->
-/// NMK Settings -> the models dialog.
+/// Old Git -> modal naming 2.39.5, nothing persisted; Escape closes it; real Git -> the NS
+/// list (Main, + NS) and `nmk_settings.mode` "nmk" in the store.
 ///
 /// Example: `git version 2.39.5` on PATH, click `N:M:K` -> modal `NMK` with `2.39.5`.
 #[test]
-fn nmk_entry_reports_old_git_then_opens_canvas_and_model_settings() {
+fn nmk_entry_reports_old_git_then_opens_the_ns_list() {
     let sandbox = Sandbox::new("entry");
     let workspace = sandbox.dir("entryws");
     std::fs::create_dir_all(workspace.join("gsdv-spec")).unwrap();
@@ -53,8 +53,8 @@ fn nmk_entry_reports_old_git_then_opens_canvas_and_model_settings() {
         "the rail switched modes although the Git check failed"
     );
     assert_ne!(
-        sandbox.read_store()["workspaces"][0]["nmk"]["enabled"],
-        true,
+        sandbox.read_store()["workspaces"][0]["nmk_settings"]["mode"],
+        "nmk",
         "an invalid NMK mode was persisted"
     );
     key(&mut gui, Key::Escape);
@@ -62,16 +62,16 @@ fn nmk_entry_reports_old_git_then_opens_canvas_and_model_settings() {
         find(h, "2.39.5").is_none().then_some(())
     });
 
-    // 2. Supported Git: the canvas opens and NMK Settings opens the model settings dialog.
+    // 2. Supported Git: the NMK view opens with its NS list and the mode is saved.
     std::fs::remove_file(sandbox.bin.join("git")).unwrap();
     std::os::unix::fs::symlink(&real_git, sandbox.bin.join("git")).unwrap();
     click(&mut gui, entry.center());
-    let settings = wait_for(&mut gui, "NMK Settings on the canvas", 60, |h| {
-        find_exact(h, "NMK Settings", 0.0..1560.0)
+    wait_for(&mut gui, "the NS list", 60, |h| {
+        find_exact(h, "Main", 0.0..1560.0)?;
+        find_exact(h, "+ NS", 0.0..1560.0)
     });
-    click(&mut gui, settings.center());
-    wait_for(&mut gui, "NMK model settings dialog", 20, |h| {
-        find(h, "restart this project")
+    wait_for(&mut gui, "N:M:K mode saved", 30, |_| {
+        (sandbox.read_store()["workspaces"][0]["nmk_settings"]["mode"] == "nmk").then_some(())
     });
     close(gui);
 }

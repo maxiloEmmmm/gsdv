@@ -894,6 +894,57 @@ pub fn workflow_selected_task<'a>(
         .find(|task| &task.path == task_path)
 }
 
+/// The Markdown a selection shows, from the loaded tree (no file read): a root or project
+/// document whole, a task's description, a step's own text (without its heading line).
+///
+/// Used by the read-only previews of the TUI Workflow browser and the NMK document center.
+/// Example: Task t001 -> its text before the first step; Step [1] -> the second step's desc;
+/// a path no tree holds -> None.
+pub fn workflow_selected_markdown<'a>(
+    tree: &'a WorkflowTree,
+    selected: Option<&WorkflowSelectionTarget>,
+) -> Option<&'a str> {
+    let selected = selected?;
+    for current in workflow_trees(tree) {
+        match selected {
+            WorkflowSelectionTarget::WorkspaceRoot { root_path }
+                if &current.root_path == root_path =>
+            {
+                return Some(&current.content);
+            }
+            WorkflowSelectionTarget::WorkspaceRoot { .. } => {}
+            WorkflowSelectionTarget::Project { root_path } => {
+                if let Some(project) = current
+                    .projects
+                    .iter()
+                    .find(|project| &project.root_path == root_path)
+                {
+                    return Some(&project.content);
+                }
+            }
+            WorkflowSelectionTarget::Task { task_path }
+            | WorkflowSelectionTarget::Step { task_path, .. } => {
+                let Some(task) = current
+                    .projects
+                    .iter()
+                    .flat_map(|project| &project.tasks)
+                    .find(|task| &task.path == task_path)
+                else {
+                    continue;
+                };
+                return match selected {
+                    WorkflowSelectionTarget::Step { step_path, .. } => {
+                        workflow_step_node_at_path(&task.steps, step_path)
+                            .map(|step| step.desc.as_str())
+                    }
+                    _ => Some(&task.desc),
+                };
+            }
+        }
+    }
+    None
+}
+
 /// 合并 step 弹窗的默认标题：第一个所选 step（可嵌套）的标题。
 ///
 /// 适用场景：Merge steps 预填。例：子项 a、b，paths `[[0,1],[0,0]]` -> `"b"`；找不到 -> `"merged-step"`。

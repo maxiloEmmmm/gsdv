@@ -43,7 +43,7 @@ mod view;
 mod workspace_env;
 mod worktree;
 pub use lease::{LeaseEvent, LeaseSlot};
-pub use nodes::{AgentRow, NmkInput, StopM, WorkspaceNodes};
+pub use nodes::{NmkInput, StopM, WorkspaceNodes};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
 pub use workspace_env::{EnvDone, EnvState};
 
