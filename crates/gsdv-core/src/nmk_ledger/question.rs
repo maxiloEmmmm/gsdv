@@ -71,6 +71,14 @@ pub enum QKind {
     Review,
     /// A workspace precondition, e.g. the test-machine lease.
     Gate,
+    /// A changed document no M owns: the answer names the M that gets it (and the node from
+    /// then on), e.g. node "shop#p1/t1", edited by "n1".
+    Route {
+        /// The changed node, e.g. "shop#p1/t1".
+        node: String,
+        /// Who changed it, e.g. "n1"; "git" for a direct commit.
+        editor: String,
+    },
 }
 
 /// Where a question stands, e.g. Pending until the focus is answered.
@@ -330,8 +338,10 @@ impl Ledger {
     }
 
     /// NS `ns`'s Main answers its focus in text: the question closes and the answer is mailed
-    /// to its asker. Example: ("main", "d155", "只要 CSV") asked by k13 on c34 -> mail on c34
-    /// "d155 answered: 只要 CSV"; a proposal -> Err(NeedsVerdict).
+    /// to its asker; a "which M" question takes the M's ID ([`Ledger::settle_route`]).
+    /// Example: ("main", "d155", "只要 CSV") asked by k13 on c34 -> mail on c34 "d155
+    /// answered: 只要 CSV"; ("main", "d7", "m2") for Route {shop#p1} -> mail to m2; a proposal
+    /// -> Err(NeedsVerdict).
     pub fn answer(
         &mut self,
         ns: &str,
@@ -341,11 +351,16 @@ impl Ledger {
     ) -> Result<Option<u64>, LedgerError> {
         require_text(text)?;
         let question = self.check_focus(ns, id)?;
-        if matches!(
-            question.kind,
-            QKind::Proposal { .. } | QKind::ConfirmStopM { .. }
-        ) {
-            return Err(LedgerError::NeedsVerdict(id.to_owned()));
+        match &question.kind {
+            QKind::Proposal { .. } | QKind::ConfirmStopM { .. } => {
+                return Err(LedgerError::NeedsVerdict(id.to_owned()));
+            }
+            QKind::Route { .. } => {
+                return self
+                    .settle_route(id, text.trim(), at)
+                    .map(|route| Some(route.seq));
+            }
+            QKind::Ask | QKind::Review | QKind::Gate => {}
         }
         let mail = format!("{id} answered: {text}\nQuestion: {}", question.text);
         self.close_question(

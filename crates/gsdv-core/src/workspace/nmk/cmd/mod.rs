@@ -1,12 +1,16 @@
 //! `gsdv nmk` requests in the drain: who the caller is (token, `--as`, Codex thread), the store
 //! pause, routing to the caller's role (`common` for the read-only commands, then `main`, `n`,
-//! `m`, `k`), and the one reply exit, which ends every reply to an M or a K with its unread line.
+//! `m`, `k`; `doc` for the document commands the main dialogue and N share, `plain` for a plain
+//! agent's `gsdv spec`), and the one reply exit, which ends every reply to an M or a K with its
+//! unread line.
 mod common;
+mod doc;
 mod k;
 mod later;
 mod m;
 mod main;
 mod n;
+mod plain;
 
 pub(super) use common::ReadDone;
 pub(super) use later::Later;
@@ -65,19 +69,6 @@ pub(super) fn refuse(text: impl Into<String>) -> Out {
     }
 }
 
-/// The refusal of a command this build does not carry out yet.
-/// Example: Inbox -> "`inbox` is not implemented in this build …", {"error": "not implemented
-/// in this build", "command": "inbox"}.
-pub(super) fn not_implemented(command: &Command) -> Out {
-    let verb = command.verb();
-    Out {
-        text: format!(
-            "`{verb}` is not implemented in this build: NMK v2 is being rebuilt and this command comes in a later phase"
-        ),
-        json: json!({"error": "not implemented in this build", "command": verb}),
-    }
-}
-
 /// The refusal of a command another role runs. Example: (Inbox, "n1 (N)") -> "`inbox` is not
 /// a command of n1 (N); `gsdv nmk help` lists who runs what".
 pub(super) fn not_yours(command: &Command, caller: &Caller) -> Out {
@@ -124,15 +115,7 @@ impl WorkspaceRuntime {
             request.command,
             Command::PlainAddStep { .. } | Command::PlainSubmit { .. }
         ) {
-            let valid = self.slot_index_by_path(&request.workspace).is_some()
-                && request.token == super::spec_token(&request.workspace, &request.agent_id);
-            let out = if valid {
-                not_implemented(&request.command)
-            } else {
-                refuse("Invalid agent capability")
-            };
-            let _ = reply.send(Err(if json { out.json.to_string() } else { out.text }));
-            return;
+            return plain::handle(self, request, reply);
         }
         let caller = match self.nmk_caller(&request) {
             Ok(caller) => caller,
@@ -160,8 +143,8 @@ impl WorkspaceRuntime {
             _ if common::owns(&command) => common::handle(self, &caller, command, &mut later),
             _ if caller.k.is_some() => k::handle(self, &caller, command, &mut later),
             _ => match caller.role {
-                AgentRole::Main => main::handle(self, &caller, command),
-                AgentRole::N => n::handle(self, &caller, command),
+                AgentRole::Main => main::handle(self, &caller, command, &mut later),
+                AgentRole::N => n::handle(self, &caller, command, &mut later),
                 AgentRole::M => m::handle(self, &caller, command, &mut later),
             },
         };
@@ -317,5 +300,23 @@ impl WorkspaceRuntime {
                 value => value.to_string(),
             }),
         }
+    }
+}
+
+/// A reply without an unread line (a plain agent's), e.g. (Ok(out), false) -> Ok(text).
+fn plain_reply(handled: Handled, json: bool) -> Reply {
+    let value = |out: Out| {
+        if json {
+            out.json
+        } else {
+            Value::String(out.text)
+        }
+    };
+    match handled {
+        Ok(out) => Ok(value(out)),
+        Err(out) => Err(match value(out) {
+            Value::String(text) => text,
+            other => other.to_string(),
+        }),
     }
 }

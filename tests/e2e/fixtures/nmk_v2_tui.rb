@@ -54,6 +54,9 @@ class NmkV2Tui
     File.symlink(fixture, File.join(bin, 'codex'))
     File.symlink(fixture, File.join(bin, 'claude'))
     File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n")
+    # One project, `workspace#p001`, for smoke / research requests (submit checks the node).
+    FileUtils.mkdir_p(File.join(@workspace, 'gsdv-spec', 'ps', 'p001.shop'))
+    File.write(File.join(@workspace, 'gsdv-spec', 'ps', 'p001.shop', 'root.md'), "# shop\n")
     git = ['git', '-C', @workspace]
     raise 'cannot create the trunk' unless system(*git, 'init', '-q', '-b', 'main') &&
       system(*git, 'config', 'user.name', 'NMK Fixture') &&

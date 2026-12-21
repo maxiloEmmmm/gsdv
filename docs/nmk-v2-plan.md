@@ -94,3 +94,5 @@ Q1 普通 agent 的 `spec submit` 交给哪个 M；Q2 smoke/research/冲突的�
 - `halt` 只记 `environment_pause`，没有解除入口：界面要有「确认恢复」（P5）。
 - 文档快照只记 step 本身，不含上层协同节点的引用（`upper.rs` 已删）（P3c）。
 - 疑似空转：subagent 结束唤醒 M 的那一轮看不到输入，可能误标（P3a/P4 观察）。
+- 文档变更 feed 的「用户原话字数」没恢复，固定为 0（P3b）。
+- E2E 缺口：普通 agent `spec submit` 的拒绝路径、`--coord` 脚手架、`spec init/add-project/add-task`（P3b）。

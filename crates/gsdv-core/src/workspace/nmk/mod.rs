@@ -8,13 +8,20 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod amend;
+mod branch;
+mod cancel;
 mod cmd;
+mod doc_route;
+mod drop;
+mod fact;
 mod guard;
 mod hold;
 mod lane;
 mod lease;
 mod ledger;
 mod line;
+mod load_check;
 mod nodes;
 mod plan_spec;
 mod probe;
@@ -22,7 +29,12 @@ mod read_limit;
 mod repos;
 mod result;
 mod review;
+mod scaffold;
+mod spec;
 mod spec_agent;
+mod spec_commit;
+mod spec_event;
+mod spec_reply;
 mod verify;
 mod workspace_env;
 mod worktree;
@@ -86,6 +98,8 @@ pub enum RuntimeEvent {
         crate::nmk_socket::Request,
         tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
     ),
+    /// A background job of a document command finished (spec write, amend, branch).
+    Spec(spec_event::SpecEvent),
     /// The periodic upkeep tick (`GSDV_NMK_TICK_MS`): unshown idle N and main dialogues stop.
     Tick,
     /// The transport's answer for an M's nudge: (workspace, M, process generation, nudge
@@ -248,6 +262,7 @@ impl WorkspaceRuntime {
             RuntimeEvent::Lease(event) => self.nmk_lease(*event),
             RuntimeEvent::WorkspaceEnv(path, done) => self.workspace_env_done(&path, done),
             RuntimeEvent::Line(done) => self.nmk_line_done(*done),
+            RuntimeEvent::Spec(event) => self.nmk_spec_event(event),
             RuntimeEvent::Request(request, reply) => self.nmk_request(request, reply),
             RuntimeEvent::Read(done) => self.nmk_read_done(*done),
             RuntimeEvent::Tick => self.nmk_park_idle(),

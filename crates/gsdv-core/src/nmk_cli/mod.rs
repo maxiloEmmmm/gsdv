@@ -359,12 +359,14 @@ pub enum Command {
         /// Step body.
         body: String,
     },
-    /// Plain agent (`gsdv spec submit`), after the user's `ok`: hand a step to NMK.
+    /// Plain agent (`gsdv spec submit`), after the user's `ok`: hand a step to an M.
     PlainSubmit {
         /// The step, e.g. "zettos-task#k3f9aa".
         step: String,
         /// What to develop.
         text: String,
+        /// `--m M`: the M the user chose; needed when the step's M is ambiguous.
+        m: Option<String>,
     },
 }
 

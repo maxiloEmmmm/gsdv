@@ -21,7 +21,7 @@ NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600') do |t|
   nudges = ->(id) { t.rows(id, '.nudges') }
   attempts = ->(id) { t.events('nudge').select { |row| row['agent'] == id } }
   submit = lambda do |m, text|
-    row = t.run('c-main', ['submit', 'research', 'shop#p1', text, '--m', m])
+    row = t.run('c-main', ['submit', 'research', 'workspace#p001', text, '--m', m])
     t.check(row['status'].zero?, "submit to #{m}", row)
   end
   # Wait until `id` has `count` nudges, then make sure no more come for `settle` seconds.
@@ -45,7 +45,7 @@ NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600') do |t|
 
   # 1. 50 mails within a second: one nudge. Read, one more mail: one more.
   started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-  batch = (1..50).map { |i| {argv: ['submit', 'research', 'shop#p1', "r#{i}", '--m', 'm1']} }
+  batch = (1..50).map { |i| {argv: ['submit', 'research', 'workspace#p001', "r#{i}", '--m', 'm1']} }
   rows = t.run('c-main', batch)
   took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
   t.check(rows.size == 50 && rows.all? { |row| row['status'].zero? }, '50 submits', rows.reject { |row| row['status'].zero? })

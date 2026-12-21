@@ -3,7 +3,7 @@
 use super::super::{Handled, Out, refuse};
 use super::fmt;
 use super::view::View;
-use crate::nmk_ledger::{AgentRole, QState, main_agent_id};
+use crate::nmk_ledger::{AgentRole, QKind, QState, main_agent_id};
 use serde_json::{Value, json};
 
 /// Run `status`. Example: c-main, no flags -> "工作区 /w\nNS Main（main）· 主对话 c-main 在跑 · …".
@@ -79,6 +79,18 @@ fn ns_block(view: &View, ns: &str) -> (String, Value) {
         text.push_str(&format!("（焦点 {focus}）"));
     }
     text.push_str(&format!(" · 在途 {open}"));
+    // Changed documents no M owns: nothing moves on them until the user names the M.
+    for (id, question) in ledger
+        .questions
+        .iter()
+        .filter(|(_, question)| question.ns == ns && question.state == QState::Pending)
+    {
+        if let QKind::Route { node, editor } = &question.kind {
+            text.push_str(&format!(
+                "\n  ⚠ 待指定 M：{node}（{editor} 改的）没有 M → 待确认 {id}"
+            ));
+        }
+    }
     let mut ns_rows = Vec::new();
     for (id, agent) in ledger
         .agents

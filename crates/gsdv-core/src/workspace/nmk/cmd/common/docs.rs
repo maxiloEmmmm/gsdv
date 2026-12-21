@@ -138,6 +138,9 @@ fn line(row: &Row) -> String {
         Some(owner) => line.push_str(&format!(" · 归 {}", owner.m)),
         None => line.push_str(" · 未指定 M"),
     }
+    if let Some(route) = &row.route {
+        line.push_str(&format!(" · 待指定 M（{route}）"));
+    }
     if row.completed {
         line.push_str(" · ✓");
     }

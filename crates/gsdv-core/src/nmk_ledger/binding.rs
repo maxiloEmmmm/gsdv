@@ -74,9 +74,8 @@ impl Ledger {
     }
 
     /// The M owning a node: its own assignment, else its nearest assigned ancestor (node IDs
-    /// nest by '/', and a repository's nodes sit under its name before '#'). Example:
-    /// {"shop#p1/t1": m2} and "shop#p1/t1/a1b2c3" -> Some("m2"); {"shop": m1} and "shop#p2"
-    /// -> Some("m1").
+    /// nest by '/', a project under its repository by '#'). Example: {"shop#p1/t1": m2} and
+    /// "shop#p1/t1/a1b2c3" -> Some("m2"); {"shop": m1} and "shop#p1" -> Some("m1").
     pub fn owner_of(&self, node: &str) -> Option<&str> {
         self.owner_entry(node).map(|(_, m)| m)
     }
@@ -90,11 +89,7 @@ impl Ledger {
             if let Some((assigned, m)) = self.doc_owner.get_key_value(key) {
                 return Some((assigned, m));
             }
-            key = match key.rfind('/') {
-                Some(at) => &key[..at],
-                // Above a project: the repository, named before '#'.
-                None => &key[..key.find('#')?],
-            };
+            key = &key[..key.rfind('/').or_else(|| key.rfind('#'))?];
         }
     }
 }

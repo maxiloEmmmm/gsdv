@@ -151,6 +151,7 @@ fn kind(kind: &QKind) -> String {
     match kind {
         QKind::Ask => "提问".to_owned(),
         QKind::Proposal { proposal } => match proposal {
+            Proposal::NewNs { id } => format!("提议：新建 NS「{id}」"),
             Proposal::NewN { label } => format!("提议：新建 N「{label}」"),
             Proposal::NewM { label } => format!("提议：新建 M「{label}」"),
             Proposal::Bind { n, m } => format!("提议：绑定 {n} → {m}"),
@@ -159,5 +160,8 @@ fn kind(kind: &QKind) -> String {
         QKind::ConfirmStopM { m } => format!("确认停 {m}（还有在途变更）"),
         QKind::Review => "验收".to_owned(),
         QKind::Gate => "工作区前提".to_owned(),
+        QKind::Route { node, editor } => {
+            format!("指定 M：{node}（{editor} 改的）还没有 M，答 M 的 ID")
+        }
     }
 }

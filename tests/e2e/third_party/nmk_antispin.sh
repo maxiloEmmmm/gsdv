@@ -26,7 +26,7 @@ NmkV2Tui.run('antispin', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600') do |t|
   publish_trigger(t.peer('m1', '.on-nudge'), [{argv: ['inbox']}, {argv: ['declare', 'k1', 'c1']}].to_json)
   5.times do |round|
     before = runs.call
-    row = t.run('c-main', ['submit', 'research', 'shop#p1', "amend #{round + 1}", '--m', 'm1'])
+    row = t.run('c-main', ['submit', 'research', 'workspace#p001', "amend #{round + 1}", '--m', 'm1'])
     t.check(row['status'].zero?, "amend round #{round + 1}", row)
     t.wait_for("m1 redispatched (round #{round + 1})") { runs.call >= before + 2 }
     t.wait_for('m1 idle') { !t.busy?('m1') }

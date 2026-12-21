@@ -7,7 +7,7 @@
 //! Folds, filters and selection are the front end's ([`visible`] helps). Built from loaded data
 //! only (the requirement projection, the ledger, the reference graph), never per frame.
 use crate::data::WorkflowAgentTargetKind;
-use crate::nmk_ledger::{Ledger, QState};
+use crate::nmk_ledger::{Ledger, QKind, QState};
 use crate::nmk_model::NmkRequirement;
 use crate::nmk_read::{Flight, flight, serial};
 use crate::spec_graph::Graph;
@@ -74,6 +74,9 @@ pub struct Row {
     pub in_flight_below: usize,
     /// Pending questions on its own open changes, e.g. 1.
     pub questions: usize,
+    /// The pending "which M" question of this node (a changed document no M owns), e.g.
+    /// Some("d7").
+    pub route: Option<String>,
 }
 
 impl Row {
@@ -156,6 +159,14 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
                 .is_some_and(|id| flights.iter().any(|flight| flight.change == id))
         })
         .count();
+    let route = ledger
+        .questions
+        .iter()
+        .find(|(_, question)| {
+            question.state == QState::Pending
+                && matches!(&question.kind, QKind::Route { node: routed, .. } if *routed == node.spec_id)
+        })
+        .map(|(id, _)| id.clone());
     let owner = ledger.owner_entry(&node.spec_id).map(|(at, m)| Owner {
         m: m.to_owned(),
         at: at.to_owned(),
@@ -182,6 +193,7 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
         flights,
         in_flight_below: 0,
         questions,
+        route,
     }
 }
 

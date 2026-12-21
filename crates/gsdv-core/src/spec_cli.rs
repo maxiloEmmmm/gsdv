@@ -40,7 +40,7 @@ const USAGE: &str = "\
 usage:
   gsdv spec graph [--format json|g6]
   gsdv spec add-step REPO#PPPP/TTTT --title TITLE --file FILE
-  gsdv spec submit REPO#STEP TEXT
+  gsdv spec submit REPO#STEP TEXT [--m M]
 
 Read-only relation graph of every repository's gsdv-spec under the workspace
 ($GSDV_WORKSPACE_DIR, else the current directory). json (default) is for machines; g6 prints
@@ -58,7 +58,9 @@ work over to NMK:
     `### 需要验证如下` section of `#### … case` items) and the brief you will submit, then end the
     turn and wait;
   - run add-step and submit only after the user replied exactly `ok`, within the turn that reply
-    opened; without it both are refused, so ask again instead of retrying.
+    opened; without it both are refused, so ask again instead of retrying;
+  - submit goes to the M that owns the step (or the workspace's only M); when gsdv says the M is
+    ambiguous, ask the user which M in this conversation and retry with --m M.
 ";
 
 /// 输出格式。
