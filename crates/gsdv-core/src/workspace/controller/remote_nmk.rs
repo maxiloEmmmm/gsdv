@@ -53,10 +53,12 @@ impl WorkspaceController {
         let index = self
             .remote_nmk_workspace(workspace_id)
             .ok_or_else(remote_nmk_not_found)?;
-        Ok(RemoteApiPayload::Nmk(NmkApiPayload::Snapshot(NmkSnapshot {
-            workspace_id: workspace_id.to_owned(),
-            name: self.workspace.slots[index].data.name.clone(),
-        })))
+        Ok(RemoteApiPayload::Nmk(NmkApiPayload::Snapshot(
+            NmkSnapshot {
+                workspace_id: workspace_id.to_owned(),
+                name: self.workspace.slots[index].data.name.clone(),
+            },
+        )))
     }
 
     /// The agent, started first when it has no process: the user's start, as opening it on the

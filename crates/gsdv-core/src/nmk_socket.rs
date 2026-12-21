@@ -4,9 +4,9 @@
 #[cfg(unix)]
 use crate::hook;
 use crate::nmk_cli::Command;
-use anyhow::{Result, bail};
 #[cfg(unix)]
 use anyhow::Context;
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;

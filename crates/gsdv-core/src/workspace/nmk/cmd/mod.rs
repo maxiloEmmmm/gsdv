@@ -102,8 +102,7 @@ impl WorkspaceRuntime {
             Command::PlainAddStep { .. } | Command::PlainSubmit { .. }
         ) {
             let valid = self.slot_index_by_path(&request.workspace).is_some()
-                && request.token
-                    == super::spec_token(&request.workspace, &request.agent_id);
+                && request.token == super::spec_token(&request.workspace, &request.agent_id);
             let out = if valid {
                 not_implemented(&request.command)
             } else {
@@ -159,7 +158,12 @@ impl WorkspaceRuntime {
             .nmk_ledger(index)?
             .agents
             .get(&request.agent_id)
-            .ok_or_else(|| format!("{} is no longer in this workspace's ledger", request.agent_id))?;
+            .ok_or_else(|| {
+                format!(
+                    "{} is no longer in this workspace's ledger",
+                    request.agent_id
+                )
+            })?;
         let (role, ns) = (agent.role, agent.ns.clone());
         if let Some(k) = &request.as_k {
             if role != AgentRole::M {

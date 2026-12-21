@@ -220,19 +220,19 @@ pub enum Edit {
         /// New step body.
         body: String,
     },
-    /// Write the first root.md of a repository without a spec (workspace N).
+    /// Write the first root.md of a repository without a spec (N or a main dialogue).
     Init {
         /// root.md body.
         body: String,
     },
-    /// Create a project in a repository's spec (workspace N).
+    /// Create a project in a repository's spec (N or a main dialogue).
     AddProject {
         /// Project name, e.g. `upload`.
         name: String,
         /// Project root.md body.
         body: String,
     },
-    /// Create a task in a project (workspace N).
+    /// Create a task in a project (N or a main dialogue).
     AddTask {
         /// Task name, e.g. `retry`.
         name: String,
@@ -248,7 +248,7 @@ pub enum Edit {
     },
     /// Delete the node: a step from its task, a task file, a project directory.
     Drop,
-    /// A step in a repository for a coordination node (workspace N): gsdv writes the root,
+    /// A step in a repository for a coordination node (N or a main dialogue): gsdv writes the root,
     /// project and task it needs; the task cites the coordination node in its References.
     Scaffold {
         /// New step title.

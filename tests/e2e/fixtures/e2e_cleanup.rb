@@ -76,18 +76,6 @@ module E2eCleanup
   # 删除临时目录，不限时；调用前进程都已退出，没人再往里写。
   # 示例：remove_dir('/tmp/gmr20261215-1-abc') -> nil
   def remove_dir(dir)
-    agent_files(dir)
     FileUtils.remove_entry_secure(dir) if File.exist?(dir)
-  end
-
-  # gsdv 给 agent 的消息文件在 /tmp/gsdv/<工作区哈希>/；哈希与 store 下 nmk/<哈希> 同名，
-  # 测试的临时工作区以后不会再被 gsdv 清理，随临时目录一起删。
-  # 示例：agent_files('/tmp/gmr…') 发现 …/nmk/3f2a0c1d2e3f4a5b -> 删 /tmp/gsdv/3f2a0c1d2e3f4a5b
-  def agent_files(dir)
-    Dir.glob(File.join(dir, '**', 'nmk', '*')).each do |path|
-      name = File.basename(path)
-      next unless File.directory?(path) && name.match?(/\A\h{16}\z/)
-      FileUtils.rm_rf(File.join('/tmp/gsdv', name))
-    end
   end
 end

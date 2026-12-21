@@ -23,9 +23,8 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
         ("fact", [body, rest @ ..]) => flags(rest, &["--scope"]).and_then(|options| {
             Ok(Command::Fact {
                 text: text(body),
-                scope: text_of(&options, "--scope").context(
-                    "--scope NODE is required (the step, task or project it holds for)",
-                )?,
+                scope: text_of(&options, "--scope")
+                    .context("--scope NODE is required (the step, task or project it holds for)")?,
             })
         }),
         ("fact", []) => Err(anyhow!("expected `fact TEXT --scope NODE`")),

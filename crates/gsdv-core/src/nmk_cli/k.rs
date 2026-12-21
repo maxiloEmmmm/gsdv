@@ -20,9 +20,7 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
 fn worktree(rest: &[&str]) -> Result<Command> {
     let change = match rest {
         [] => None,
-        ["--change", change] | [change] if !change.starts_with("--") => {
-            Some((*change).to_owned())
-        }
+        ["--change", change] | [change] if !change.starts_with("--") => Some((*change).to_owned()),
         _ => bail!("expected `worktree [C | --change C]`"),
     };
     Ok(Command::Worktree { change })

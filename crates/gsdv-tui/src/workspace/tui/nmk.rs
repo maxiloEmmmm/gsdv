@@ -87,7 +87,11 @@ impl NmkTui {
         self.sync(app);
         self.rows.clear();
         let rows = app.ctl.workspace.nmk_agent_rows(&self.workspace);
-        if self.cursor.as_ref().is_none_or(|id| !rows.iter().any(|row| &row.id == id)) {
+        if self
+            .cursor
+            .as_ref()
+            .is_none_or(|id| !rows.iter().any(|row| &row.id == id))
+        {
             self.cursor = rows.first().map(|row| row.id.clone());
         }
         let list = TuiRect::new(area.x, area.y, area.width.min(LIST_WIDTH), area.height);
@@ -172,7 +176,10 @@ impl NmkTui {
             frame,
             header.y,
             header.x,
-            termframe::text::clip_text_to(&format!("{status}   [F7 Back]"), usize::from(header.width)),
+            termframe::text::clip_text_to(
+                &format!("{status}   [F7 Back]"),
+                usize::from(header.width),
+            ),
             (216, 225, 237),
             (11, 16, 22),
             true,
@@ -274,12 +281,14 @@ impl NmkTui {
             return;
         };
         self.pane.terminal.live();
-        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Input(
-            self.workspace.clone(),
-            id,
-            kind,
-            NmkInput::Paste(text.to_owned()),
-        ))));
+        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            RuntimeEvent::Input(
+                self.workspace.clone(),
+                id,
+                kind,
+                NmkInput::Paste(text.to_owned()),
+            ),
+        )));
     }
 
     /// Route the pointer: a list row opens its agent, the terminal takes its own events.
@@ -313,10 +322,9 @@ impl NmkTui {
     /// Open an agent: its process starts or resumes and its terminal takes the keyboard.
     /// Example: "c-main" -> RuntimeEvent::Open.
     fn open(&mut self, id: String, app: &mut WorkspaceApp) {
-        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Open(
-            self.workspace.clone(),
-            id,
-        ))));
+        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            RuntimeEvent::Open(self.workspace.clone(), id),
+        )));
         self.focus = Focus::Terminal;
     }
 

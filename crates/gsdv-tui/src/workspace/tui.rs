@@ -3099,8 +3099,7 @@ impl TuiState {
             return app
                 .ctl
                 .workspace
-                .nmk_has_busy_node(app.ctl.active_workspace())
-;
+                .nmk_has_busy_node(app.ctl.active_workspace());
         }
         let pane_busy = self.visible_panes.iter().any(|pane| {
             let slots = if pane.tabs.is_empty() {
@@ -3219,9 +3218,7 @@ impl TuiState {
                 } else if matches!(
                     app.tui_layer(),
                     Some(
-                        TuiLayer::Form(_)
-                            | TuiLayer::Confirm(_)
-                            | TuiLayer::MarkdownUnsaved { .. }
+                        TuiLayer::Form(_) | TuiLayer::Confirm(_) | TuiLayer::MarkdownUnsaved { .. }
                     )
                 ) {
                     self.handle_overlay_key(key, app);
@@ -3717,11 +3714,7 @@ impl TuiState {
         }
         if matches!(
             app.tui_layer(),
-            Some(
-                TuiLayer::Form(_)
-                    | TuiLayer::Confirm(_)
-                    | TuiLayer::MarkdownUnsaved { .. }
-            )
+            Some(TuiLayer::Form(_) | TuiLayer::Confirm(_) | TuiLayer::MarkdownUnsaved { .. })
         ) {
             self.handle_overlay_mouse(event, app);
             return;
@@ -7043,31 +7036,31 @@ fn agent_text_menu(
     app: &WorkspaceApp,
 ) -> MenuItem {
     let (value, submit) = {
-            let meta = app
-                .ctl
-                .agent_metadata_for_slot(target.workspace_index, &target.slot);
-            let text = meta
-                .map(|m| match kind {
-                    AgentTextField::Model => m.agent_model.unwrap_or_default(),
-                    AgentTextField::ModelProvider => m.agent_model_provider.unwrap_or_default(),
-                    AgentTextField::WorkDir => m
-                        .agent_work_dir
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default(),
-                    AgentTextField::HelixWorkDir => m
-                        .helix_work_dir
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default(),
-                    AgentTextField::Name => m.name,
-                })
-                .unwrap_or_default();
-            (
-                text,
-                FormSubmit::AgentText {
-                    target: target.clone(),
-                    kind,
-                },
-            )
+        let meta = app
+            .ctl
+            .agent_metadata_for_slot(target.workspace_index, &target.slot);
+        let text = meta
+            .map(|m| match kind {
+                AgentTextField::Model => m.agent_model.unwrap_or_default(),
+                AgentTextField::ModelProvider => m.agent_model_provider.unwrap_or_default(),
+                AgentTextField::WorkDir => m
+                    .agent_work_dir
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
+                AgentTextField::HelixWorkDir => m
+                    .helix_work_dir
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
+                AgentTextField::Name => m.name,
+            })
+            .unwrap_or_default();
+        (
+            text,
+            FormSubmit::AgentText {
+                target: target.clone(),
+                kind,
+            },
+        )
     };
     MenuItem {
         label: label.to_owned(),

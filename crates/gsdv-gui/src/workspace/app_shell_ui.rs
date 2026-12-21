@@ -350,7 +350,10 @@ impl GsdvGuiApp {
         };
         if response.clicked() {
             self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::Mode(workspace.path.clone(), workspace.nmk_settings.mode.toggled()),
+                RuntimeEvent::Mode(
+                    workspace.path.clone(),
+                    workspace.nmk_settings.mode.toggled(),
+                ),
             )));
         }
     }
@@ -1257,7 +1260,12 @@ impl GsdvGuiApp {
         let location = self.ctl.router.current();
         let index = self.ctl.active_workspace();
         let current_mode = location.center_mode();
-        if self.ctl.workspace.slots[index].data.nmk_settings.mode.is_nmk() {
+        if self.ctl.workspace.slots[index]
+            .data
+            .nmk_settings
+            .mode
+            .is_nmk()
+        {
             // The NMK view shares the work area with Live Panels (e.g. the NMK overview).
             self.workspace_center_with_live_panel(ui, current_mode);
             return;

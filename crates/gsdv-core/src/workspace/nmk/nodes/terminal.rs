@@ -143,7 +143,10 @@ impl WorkspaceRuntime {
     /// Record a turn edge of an agent: journal it and hold the host awake while any agent
     /// works. Example: (/w, "m1", true) -> a `busy` row.
     pub(in crate::workspace::nmk) fn nmk_set_busy(&mut self, path: &Path, id: &str, busy: bool) {
-        let Some(node) = self.nmk_view_mut(path).and_then(|view| view.live.get_mut(id)) else {
+        let Some(node) = self
+            .nmk_view_mut(path)
+            .and_then(|view| view.live.get_mut(id))
+        else {
             return;
         };
         if node.busy == busy {

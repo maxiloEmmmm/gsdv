@@ -53,7 +53,7 @@ impl TurnLoop {
     }
 
     /// A turn started: it takes the pending input, if any, and starts with nothing done.
-    /// Example: digest, turn_start -> fed turn; a replayed turn after it -> unfed.
+    /// Example: nudge, turn_start -> fed turn; a replayed turn after it -> unfed.
     pub fn turn_start(&mut self) {
         self.turn_fed = std::mem::take(&mut self.fed);
         if self.turn_fed {

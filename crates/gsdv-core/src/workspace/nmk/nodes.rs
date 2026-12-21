@@ -4,7 +4,7 @@
 use super::*;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_ledger::AgentRole;
-use crate::nmk_model::{Effort, NmkRequirement, WorkspaceMode};
+use crate::nmk_model::{NmkRequirement, WorkspaceMode};
 use crate::workspace::nmk_entry::{EngineStage, EngineWaiter};
 mod input;
 mod role_prompt;
@@ -47,10 +47,6 @@ pub struct LiveNode {
     pub(super) generation: u128,
     /// CLI of this process.
     pub(super) kind: AgentKind,
-    /// Model passed to this process, e.g. "gpt-6.2-astra".
-    model: String,
-    /// Reasoning level passed to this process.
-    effort: Effort,
     /// Model provider this process was launched on ("" = the CLI default), recorded with the
     /// session it registers, e.g. "frank".
     pub(super) provider: String,
@@ -400,7 +396,7 @@ impl WorkspaceRuntime {
         metadata.agent_id = id.to_owned();
         metadata.agent_kind = kind;
         metadata.session_id = session.clone();
-        metadata.agent_model = Some(model.clone());
+        metadata.agent_model = Some(model);
         metadata.agent_model_provider = (!provider.is_empty()).then(|| provider.clone());
         metadata.agent_effort = Some(effort.as_str().to_owned());
         metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
@@ -493,8 +489,6 @@ impl WorkspaceRuntime {
                 token,
                 generation,
                 kind,
-                model,
-                effort,
                 provider,
                 session: None,
                 busy: false,
@@ -520,13 +514,6 @@ impl WorkspaceRuntime {
             .and_then(|agent| agent.provider.or(ws.nmk_settings.models.agent(agent.role)))
             .or(self.nmk_defaults.agent)
             .unwrap_or(ws.agent_kind)
-    }
-
-    /// Model and effort of an agent's running process, e.g. m1 -> ("gpt-6.2-astra", XHigh);
-    /// None while it does not run.
-    pub fn nmk_model_effort(&self, path: &Path, id: &str) -> Option<(&str, Effort)> {
-        let live = self.nmk_view(path)?.live.get(id)?;
-        Some((live.model.as_str(), live.effort))
     }
 
     /// The provider a launch inherits: the global Codex provider, else the workspace's saved

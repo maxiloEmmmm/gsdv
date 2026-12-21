@@ -1,5 +1,5 @@
 //! Test-machine leases of one workspace: the registered machines (`<ws>/.gsdv/machines.json`,
-//! written by the user or the workspace N, only read here) and who holds what on them
+//! written by the user or Main's main dialogue, only read here) and who holds what on them
 //! (`<ws>/.gsdv/leases.json`): per machine one lease per holder, each claiming named resources
 //! (`*` = the whole machine) shared or exclusive. The running gsdv owns the lease state of each
 //! open workspace in memory (`workspace::nmk::lease`) and persists it with [`save`]; agents

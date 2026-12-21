@@ -579,6 +579,7 @@ pub fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
             }
         };
     }
+    let json = flags.json;
     match parse(words).and_then(|command| crate::nmk_socket::call(command, flags)) {
         Ok(Value::String(text)) => {
             println!("{text}");
@@ -587,6 +588,11 @@ pub fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
         Ok(reply) => {
             println!("{reply}");
             0
+        }
+        // With `--json` a refusal from gsdv is already a JSON object: printed as is.
+        Err(error) if json && error.to_string().starts_with('{') => {
+            eprintln!("{error}");
+            1
         }
         Err(error) => {
             eprintln!("gsdv nmk: {error:#}");

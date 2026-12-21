@@ -14,15 +14,13 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
                 node: (*node).to_owned(),
                 m: (*m).to_owned(),
             }),
-            _ => Err(anyhow!("expected `assign NODE M`, e.g. assign shop#p1/t1 m2")),
+            _ => Err(anyhow!(
+                "expected `assign NODE M`, e.g. assign shop#p1/t1 m2"
+            )),
         },
         "m" => match rest {
-            ["stop", m] => Ok(Command::MStop {
-                m: (*m).to_owned(),
-            }),
-            ["start", m] => Ok(Command::MStart {
-                m: (*m).to_owned(),
-            }),
+            ["stop", m] => Ok(Command::MStop { m: (*m).to_owned() }),
+            ["start", m] => Ok(Command::MStart { m: (*m).to_owned() }),
             _ => Err(anyhow!("expected `m stop M` or `m start M`")),
         },
         _ => return None,

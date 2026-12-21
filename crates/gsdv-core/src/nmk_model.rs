@@ -28,7 +28,6 @@ pub const WORKSPACE_SCOPE: &str = "workspace";
 /// Label of the workspace's own repository in the workflow tree.
 pub const ROOT_LABEL: &str = "Root";
 
-
 /// A projected workflow node: repo, project, task or step. A step is a leaf; `###` headings in
 /// its body are body text, not nodes. Example: `## [ ]aaaaaa Keyboard` -> one Step requirement.
 #[derive(Debug, Clone, Serialize)]
@@ -259,7 +258,6 @@ fn append_steps(
     }
     total
 }
-
 
 /// What a change does, e.g. a smoke run of a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

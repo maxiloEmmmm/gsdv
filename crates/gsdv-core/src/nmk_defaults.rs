@@ -1,6 +1,6 @@
 //! Global NMK defaults inherited by a role when its project settings are empty.
-use super::nmk_agent_config::{Effort, ModelSetting, RoleModels, default_model};
 use super::AgentKind;
+use super::nmk_agent_config::{Effort, ModelSetting, RoleModels, default_model};
 use crate::nmk_ledger::AgentRole;
 use serde::{Deserialize, Serialize};
 

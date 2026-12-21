@@ -118,7 +118,6 @@ pub async fn check(
     Ok(())
 }
 
-
 /// The repository's shared git directory, resolved, or None when git cannot tell.
 /// Example: a linked worktree of /ws -> Some("/ws/.git"); /ws itself -> Some("/ws/.git").
 async fn common_dir(dir: &Path) -> Option<PathBuf> {

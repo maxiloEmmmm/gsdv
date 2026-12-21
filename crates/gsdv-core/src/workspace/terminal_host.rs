@@ -234,7 +234,7 @@ impl WorkspaceTerminalHost {
                             "Stop": hook,
                             "SessionEnd": hook,
                         },
-                        // gsdv posts NMK mail to the node's inbox socket as a peer that attests
+                        // gsdv posts its nudge to the agent's inbox socket as a peer that attests
                         // no permission mode; a bypass session holds such a sender behind a
                         // review prompt by default. The node accepts its inbox (an explicit
                         // value wins over mode parity); a repository setting may still tighten.

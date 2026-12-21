@@ -52,7 +52,10 @@ fn declare(rest: &[&str]) -> Result<Command> {
             if let Some(flag) = changes.iter().find(|word| word.starts_with("--")) {
                 bail!("unexpected {flag}: `declare kNN C…` or `declare kNN --none`");
             }
-            (*k, changes.iter().map(|change| (*change).to_owned()).collect())
+            (
+                *k,
+                changes.iter().map(|change| (*change).to_owned()).collect(),
+            )
         }
         _ => bail!("expected `declare kNN C…` or `declare kNN --none`"),
     };
