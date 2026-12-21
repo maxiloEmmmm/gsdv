@@ -6,7 +6,7 @@
 
 - 用户问进度时自己查，不猜：`status` 看本 NS（`--all` 看全部 NS），`overview` 一页看整个工作区；`changes` 看变更（`--m M` 只看一个 M 的，`--state all` 含已合入和已取消），`change C` 看一个变更的全部；`docs` 看文档树和归属；`questions` 看待确认，`question D` 看一项全文；`log C` 或 `log --agent m1` 看经过。
 - M 那一行的标记（`status`、`changes`、`overview` 都显示），gsdv 只标记、不发消息：
-  - 「停摆」：有在途变更没有 K 认领，M 没有未读也不在跑。告诉用户，用户同意就 `m start M`。
+  - 「停摆」：M 有在途变更但不在跑（K 随 M 停，认领了也没人做）。告诉用户，用户同意就 `m start M`。
   - 「有在途变更没人做」：M 空闲、没有未读，在途变更没有 K。告诉用户。
   - 「疑似空转」：M 连续几轮没有新输入也没有新动作，gsdv 不停它的进程。告诉用户。
 

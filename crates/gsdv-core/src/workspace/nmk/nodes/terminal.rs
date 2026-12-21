@@ -174,6 +174,15 @@ impl WorkspaceRuntime {
         self.nmk_spin_edge(index, id, busy);
         if !busy {
             self.nmk_nudge_ready(index, id);
+            // Until the lease gate passes only main dialogues run: a turn of one may have
+            // written the workspace's own lease targets, which no load would look at.
+            let gated = self.slots[index]
+                .nmk
+                .as_ref()
+                .is_some_and(|view| !view.lease_gate.passed());
+            if gated {
+                self.workspace_env_sync(path);
+            }
         }
         self.nmk_publish_awake();
         self.mark_render_dirty();

@@ -29,6 +29,14 @@ impl WorkspaceRuntime {
             .collect()
     }
 
+    /// Why the ledger of the workspace at `path` cannot be read, for the place the NMK view
+    /// would be. Example: a ledger.json with an unknown field type -> Some("<dir>/ledger.json:
+    /// missing field `branch` …"); a readable or fresh ledger -> None.
+    pub fn nmk_ledger_unreadable(&self, path: &Path) -> Option<String> {
+        let index = self.slot_index_by_path(path)?;
+        self.slots[index].data.nmk_ledger.get().err().map(str::to_owned)
+    }
+
     /// The NMK view of the workspace at `path`, rebuilt only when the ledger, the loaded tree,
     /// a process, a status, the center or the detail panel changed. Example: two frames with
     /// nothing new -> the same `Arc`; a closed workspace or unreadable ledger -> None.

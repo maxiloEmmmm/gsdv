@@ -20,12 +20,18 @@ class NmkV2Tui
 
   # Run git in the workspace; true when it succeeded. Example: git('commit', '-qam', 'x').
   def git(*args)
-    system('git', '-C', @workspace, *args)
+    system(git_env, 'git', '-C', @workspace, *args)
+  end
+
+  # The environment of the fixture's git: the run's HOME, no system config (the user's global
+  # settings such as core.autocrlf stay out). Example: git_env -> {"HOME" => "/tmp/…/home", …}.
+  def git_env
+    {'HOME' => File.join(@run_dir, 'home'), 'GIT_CONFIG_NOSYSTEM' => '1'}
   end
 
   # Text of `path` on main, "" when missing. Example: on_main('gsdv-spec/r001.root.md').
   def on_main(path)
-    IO.popen(['git', '-C', @workspace, 'show', "main:#{path}"], err: File::NULL, &:read)
+    IO.popen([git_env, 'git', '-C', @workspace, 'show', "main:#{path}"], err: File::NULL, &:read)
   end
 
   # The bin directory on gsdv's PATH, for wrappers, e.g. a slow `git`.

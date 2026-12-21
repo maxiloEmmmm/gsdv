@@ -62,7 +62,8 @@ class NmkV2Tui
     # One project, `workspace#p001`, for smoke / research requests (submit checks the node).
     FileUtils.mkdir_p(File.join(@workspace, 'gsdv-spec', 'ps', 'p001.shop'))
     File.write(File.join(@workspace, 'gsdv-spec', 'ps', 'p001.shop', 'root.md'), "# shop\n")
-    git = ['git', '-C', @workspace]
+    # The fixture's own git sees the run's HOME, not the user's global config (e.g. autocrlf).
+    git = [{'HOME' => File.join(run_dir, 'home'), 'GIT_CONFIG_NOSYSTEM' => '1'}, 'git', '-C', @workspace]
     raise 'cannot create the trunk' unless system(*git, 'init', '-q', '-b', 'main') &&
       system(*git, 'config', 'user.name', 'NMK Fixture') &&
       system(*git, 'config', 'user.email', 'nmk@example.test') &&

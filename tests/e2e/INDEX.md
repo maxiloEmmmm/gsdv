@@ -25,8 +25,12 @@ A script listed with a single bullet marked "(single case)" is one sequence; run
 
 ## NMK (N:M:K scheduling)
 
-The TUI scripts reach tree rows through `tests/e2e/fixtures/nmk_tree.rb` (unfold until a row shows,
-its `>_`, its menu, one repository shown).
+All NMK scripts are v2 (docs/nmk-v2.md) and use the fake provider v2; none starts a real Claude or
+Codex. Scenarios marked ★ (pitfalls D/E/F) are meant to be run repeatedly. The v2 fixtures:
+`tests/e2e/fixtures/nmk_v2_tui.rb` (NmkV2Tui: workspace with one project `workspace#p001`, ledger
+written before start, agents opened like the user), `nmk_v2_docs.rb` (spec files, restarts with
+an edited ledger, `saved` waits for the debounced ledger), `nmk_v2_scene.rb` (NmkScene: steps
+with one case each, M / K flows), `nmk_v2_nav.rb` (NS list, tabs, `>_`).
 
 ### NMK v2 fixtures and live harness (docs/nmk-v2.md §9)
 - `tests/e2e/fixtures/nmk_provider_v2.rb` — fake `codex` / `claude` for v2 E2E (symlink it as both on PATH): records every input (`.inputs`: argv, terminal, queue, inbox) and gsdv's nudges (`.nudges`, `codex queue` and the Claude inbox socket); `.run` / `.on-line` / `.on-nudge` make the agent run `gsdv nmk …`, `{"as":"k13"}` as K k13 inside M (Codex sub-thread CODEX_THREAD_ID, Claude PreToolUse / SubagentStop with agent_id / agent_type), a batch runs concurrently; `.hook` sends any hook event; SessionStart reported at launch (Claude) or first turn (Codex), no `nmk connect`; `.busy`, `.busy-run`, `.spawn`, `.storm`, `.queue-error`, `fail-start-*` kept from v1. Its header lists every file
@@ -36,90 +40,73 @@ its `>_`, its menu, one repository shown).
 - `tests/e2e/live/claude_keys.sh [-L SOCKET] [--no-enter] TARGET TEXT` — types into a live Claude pane through tmux; refuses `/clear`, `/reset`, `/new`, `/resume`, `/continue`, `/branch`, `/fork` (exit 2)
 - `sh tests/e2e/live/codex_frank.sh env [DIR]` / `run -- CMD…` — isolated CODEX_HOME for live L1 / L2: only the `frank` provider table from `~/.codex/config.toml`, model gpt-6.2-sol, effort high, `service_tier = "fast"`, auth.json copied when frank needs it; prints no secrets, never writes `~/.codex`
 
-### nmk_block_wait.sh — NMK block items' wait flow: M `block --wait/--user`, K `depend`, release on landing / answer / withdrawal
-- `E2E_ONLY=wait-flow sh tests/e2e/third_party/nmk_block_wait.sh` — r1-r12, r14-r18 (one interleaved sequence on one scene): block --worker --wait c1 --wait c2 (still waits for c2 after c1), auto release (auto_continue) when targets land, mixed wait on change + decision, withdrawn decision releases, refusals (no --wait/--user, K id, both, landed target, ids in REASON), re-block replaces (--user relayed question closed), depend accumulates, M's own block, restart persists waits, user list only kind-user questions, block --user -> question for the intent's N, spec edit note, N prepare start, --cmd auto-accept, legacy `user: true` hold after restart
-- `E2E_ONLY=old-store-format sh tests/e2e/third_party/nmk_block_wait.sh` — r13: old store format (waits_for a single object) shows the "Store unreadable (file kept…)" banner and the file is not overwritten
+### nmk_antispin.sh — spin breaker (§11 「空转熔断」, pitfall 15)
+- `sh tests/e2e/third_party/nmk_antispin.sh` — (single case) 5 rounds of redispatching an amended change and 5 own turns with new commands are not marked; empty turns mark 疑似空转 (journal `spin`), the process keeps running, progress clears it
 
-### nmk_breaker.sh — the repeat breaker stops loops, not work (M restart once, then a stall with [Restart] in the TUI)
-- `E2E_ONLY=progress-no-trip sh tests/e2e/third_party/nmk_breaker.sh` — row 1: four amends reach m1 as digests and are worked off in four redispatching turns; no `breaker` row, not unhealthy, same m1 process
-- `E2E_ONLY=loop-restart-stall sh tests/e2e/third_party/nmk_breaker.sh` — rows 2-4 (one sequence): a provider replay storm trips the breaker and gsdv restarts m1 once (resumed session); a second loop leaves m1 stopped, mail waits, `show` names the stall; its [Restart] in 待确认 runs m1, which gets the waiting mail
+### nmk_autocrlf.sh — the user's git settings (pitfall 24)
+- `sh tests/e2e/third_party/nmk_autocrlf.sh` — (single case) global `core.autocrlf=true` and a sparse checkout without gsdv-spec: loads stay stable (no route question or mail for unchanged nodes, also for two project folders sharing one ID), a spec edit replies, a delivery with CRLF bytes lands byte for byte
 
-### nmk_cancel.sh — `gsdv nmk cancel CHANGE REASON` by the change's N takes effect at once (dispatch dropped, K stopped / reassigned, holds released, restart keeps it)
-- `sh tests/e2e/third_party/nmk_cancel.sh` — (single case: rows r1-r9 interleave on one ledger) cancel drops a waiting dispatch (dispatch_dropped), stops the K and hands it the next dispatch, withdraws decisions / user questions (「c1 已取消」), releases waits as done ([等待结束]), wip (gsdv) commit of uncommitted files, deleted tree / branch tolerated, refusals (other intent's N, K, M, twice, landed), cancel in a gsdv-started turn after restart, cancelled changes stay cancelled over restart and leave M's recovery summary. `NMK_CANCEL_BASELINE=1` runs r0 against an older binary
+### nmk_block_wait.sh — M `block` / `continue` (pitfalls D, 25)
+- `sh tests/e2e/third_party/nmk_block_wait.sh` — (single case) `block C REASON --wait c --wait d`: the K's result refused naming both, one done keeps it, both -> one DependencyMet mail; a second block replaces; itself / landed / unknown / other M's change refused; `--hold land` lands only after its target; a hold survives a restart; the trunk in another worktree of the user with an overlapping edit pauses the landing naming worktree and path, not retracted; cleared + `continue` lands; `continue` with nothing held refused
 
-### nmk_env_verify.sh — NMK verification v2 with test machines: the K deploys and tests itself, delivers `--on MACHINE --evidence`, M reads it (one scene per run)
-- `E2E_ONLY=args-refused sh tests/e2e/third_party/nmk_env_verify.sh` — missing case, unknown case, `run`, `env use` and `env set --probe` are refused before anything runs ("`env` was removed", one line)
-- `E2E_ONLY=on-machine-evidence sh tests/e2e/third_party/nmk_env_verify.sh` — `--cmd` + `--on lab1 --evidence`: cmd passes, machine + evidence kept, M reads the diff (manager_review, no auto-accept, the N gets nothing), m1 accepts and it lands; no env rows / deploy refs; an old ledger's `envs` dropped
-- `E2E_ONLY=test-only-review sh tests/e2e/third_party/nmk_env_verify.sh` — a change only under tests/ goes to M review (改动全在测试路径), not the N; `accept c2 1` lands it
-- `E2E_ONLY=note-review sh tests/e2e/third_party/nmk_env_verify.sh` — a `--note` case goes to M; the N's accept is refused (decided by m1); m1 `return` reaches the K
-- `E2E_ONLY=cmd-fail sh tests/e2e/third_party/nmk_env_verify.sh` — a failing `--cmd` (exit 3) is not recorded; the K hears which case failed and its output
+### nmk_cancel.sh — `cancel C REASON` and mail that follows a change (pitfalls 9, 10)
+- `sh tests/e2e/third_party/nmk_cancel.sh` — (single case) the main dialogue cancels c1: its question withdrawn, its K reads the earlier mail and the cancel once each, the change waiting on c1 gets one DependencyMet (「c1 已取消」), a later result refused; refusals (another NS, M, K, twice, no reason, landed); mail on c3 moves with it from k3 to k4 and is read once, two equal mails both read, an unclaimed change's mail is M's; after a restart c1 stays cancelled and the Resume mail names only K with open changes
 
-### nmk_ledger.sh — NMK v2 ledger and command skeleton (P2) through the real TUI with the fake provider v2
-- `sh tests/e2e/third_party/nmk_ledger.sh` — (single case) a fresh store gets NS Main in `<store dir>/nmk/<xxh3(workspace)>/ledger.json`; the v1 `nmk` store key is neither read nor migrated (gone after the next save); sessions in the ledger survive restarts (the main dialogue resumes its thread); a failed ledger write pauses NMK (write commands refused, `whoami --json` names it, a toast) and keeps the old file, the next good save resumes; `whoami` for the main dialogue, an N and an M; `--as k1` inside M is m1:k1 (journal too), `--as` from an N and a K context without `--as` are refused; every M / K reply (whoami, rules, the `not implemented in this build` stubs, `--json`) ends with 「未读 N 条」
+### nmk_capacity.sh — ★ how many K work under one M (pitfall F, scenarios 11, 16)
+- `sh tests/e2e/third_party/nmk_capacity.sh` — (single case) 25 ready steps under m1: 25 `start` in one turn (status: 25 unclaimed, 有在途变更没人做), 20 `declare` in one turn (20 worktrees; status lists the 5 without K), 60 sibling reads at once (none refused), 20 deliveries at once, each landing frees its K for one of the 5 left, all 25 land within `GSDV_E2E_CAPACITY_SECS` (300); afterwards nothing open or marked, no nudge pile-up; prints the timings
 
-### nmk_fidelity.sh — intent fidelity: gsdv, not the LLM, keeps the user's words from growing (facts, edit notes, amend, drop, scaffold, feed size)
-- `E2E_ONLY=fact-scope sh tests/e2e/third_party/nmk_fidelity.sh` — rows 1+7: `nmk fact` writes / replaces the 「## 测试环境」 line on main (约定 for other facts), k1 reads 「[约定更新]」 at once, no new plan; spec edit writing ## 测试环境 refused; `--scope` names the node (repo / none refused), a step's line overrides the project for the K (`show` standing)
-- `E2E_ONLY=edit-note sh tests/e2e/third_party/nmk_fidelity.sh` — row 2: a spec edit while k1 develops: the note says 「K 会在下次派工读到」 and names --invalidates, no amend push; the redispatch records the edit's commit as the plan spec
-- `E2E_ONLY=amend-invalidates sh tests/e2e/third_party/nmk_fidelity.sh` — row 3: `amend` without --invalidates or with an unknown case is refused (lists the cases); a named case opens plan 1 and m1 reads 「作废：…」
-- `E2E_ONLY=drop-step sh tests/e2e/third_party/nmk_fidelity.sh` — row 4: `spec drop` deletes the step on main in one commit and gsdv cancels its change (by that N, the user's words)
-- `E2E_ONLY=scaffold-repo sh tests/e2e/third_party/nmk_fidelity.sh` — row 5: `add-step --coord` into a repo without a spec writes empty root / project and a task citing the coordination task in References; spec graph clean
-- `E2E_ONLY=change-feed sh tests/e2e/third_party/nmk_fidelity.sh` — row 6 (runs fact-scope, drop-step, scaffold-repo first): document change feed rows carry `growth` (said, added, steps) in the ledger
-- `E2E_ONLY=vanished-step sh tests/e2e/third_party/nmk_fidelity.sh` — row 8: a step deleted by a plain commit on main (no `spec drop`) cancels its open change on the next load by the intent N (「step 已从规格中删除」): K told to stop and its tree released, M's question withdrawn, the N reads 「[NMK] c3 的 step 已从规格中删除」; c1 on a present step untouched
+### nmk_ledger.sh — ledger and command skeleton through the real TUI
+- `sh tests/e2e/third_party/nmk_ledger.sh` — (single case) a fresh store gets NS Main in `<store dir>/nmk/<xxh3(workspace)>/ledger.json`; the v1 `nmk` store key is neither read nor migrated (gone after the next save); sessions in the ledger survive restarts (the main dialogue resumes its thread); a failed ledger write pauses NMK (write commands refused, `whoami --json` names it, a toast) and keeps the old file, the next good save resumes; `whoami` for the main dialogue, an N and an M; `--as k1` inside M is m1:k1 (journal too), `--as` from an N and a K context without `--as` are refused; every M / K reply ends with 「未读 N 条」
 
-### nmk_multi_repo_spec.sh — NMK multi-repository specs: gsdv-owned spec checkouts per repository on the spec branch
-- `E2E_ONLY=repo-specs sh tests/e2e/third_party/nmk_multi_repo_spec.sh` — points 1-4 (two launches, one sequence): spec checkout per repository holds only gsdv-spec at main while the directory sits on feature (no repo config change, no worktree); old `目标分支：main` imported into the ledger and removed by one gsdv commit (feed row); intent N `spec add-step REPO#p001/t001` lands on that repo's spec branch before ## References (--why feed row); editor save in the checkout commits as the user
-- `E2E_ONLY=single-repo sh tests/e2e/third_party/nmk_multi_repo_spec.sh` — point 5: a single repository (spec at the root) loads from its checkout, node IDs keep scope root, add-step lands on main
+### nmk_lifecycle.sh — process lifecycle (§3, scenarios 18, 35)
+- `sh tests/e2e/third_party/nmk_lifecycle.sh` — (single case) an M with work comes back on each of three gsdv starts with a Resume mail naming only K with open changes and the nudge as first prompt; an M without work or stopped by its main dialogue does not; Codex flags per role; unshown idle N and main dialogue park and resume their own session (also after a nested `codex exec` SessionStart); `m stop` without open changes ends the M and its runner, mail does not restart it; with open changes it asks first; `m start` brings it back to its inbox
 
-### nmk_multirepo.sh — NMK across several repositories under a non-git top level (separate gsdv per case; orbit main gsdv is one sequence)
-Alias: `NMK_MR_ONLY=agent|xrepo|branch|parts|init|r8|main` (branch = branch-import + branch-from, main = orbit-full).
-- `E2E_ONLY=agents-view sh tests/e2e/third_party/nmk_multirepo.sh` — Agents view decoupled from NMK: no M or spec checkout until needed, submit refused without ok, too-old git -> "NMK 无法启动", M started on demand, view switch keeps the K running
-- `E2E_ONLY=xrepo-lanes sh tests/e2e/third_party/nmk_multirepo.sh` — same intent, same branch name in two repos (queued worktree, no lane) is not a mix-in for result; a branch really carrying another change's commit is refused (contains commit)
-- `E2E_ONLY=tree-other-repo sh tests/e2e/third_party/nmk_multirepo.sh` — a K's `worktrees/<k>` folder that is still another repository's worktree is rebuilt in the change's repository (its work committed as `wip (gsdv)` there, unregistered there, no worktree_failed); a folder blocking `worktree add` holds the change with 「worktree: …」 and worktree_failed does not grow
-- `E2E_ONLY=branch-import sh tests/e2e/third_party/nmk_multirepo.sh` — target branch owned by gsdv: old `目标分支：release/1.0` imported into the ledger and removed by a gsdv spec commit (doc change feed), c1 lands on release/1.0; `nmk branch bws main` removes the line on main without re-import, c2 lands on main
-- `E2E_ONLY=branch-from sh tests/e2e/third_party/nmk_multirepo.sh` — `nmk branch REPO BRANCH --from BASE`: a missing branch is refused with the --from hint; with --from main it is created at main without touching the checkout (created_from), then set back
-- `E2E_ONLY=one-n-parts sh tests/e2e/third_party/nmk_multirepo.sh` — one N per intent: "Schedule all unfinished steps" gives the intent N one [开工]; it submits the task's and cross-repo parts' steps itself, start-steps removed; O-59 plan snapshots of the coordination task, contract edit note and amend (O-58)
-- `E2E_ONLY=first-spec sh tests/e2e/third_party/nmk_multirepo.sh` — new repository's first spec: workspace N `branch` -> `spec init` -> add-project -> add-task, each succeeds once without a note on the set branch; local-only branch fetch journaled remote none, not a failure
-- `E2E_ONLY=remote-rewrite sh tests/e2e/third_party/nmk_multirepo.sh` — rounds 8/9 with a local bare remote and a colleague clone: O-63 unsupported model no retry / unsent input, O-64 read-only fetch behind-remote notice, O-66 `git pull --rebase` rewrites NMK spec commits (trunk_rewritten, refs/nmk/snap), auto_accept and landing keep main's docs (O-69), O-70/O-71 Set model / NMK settings stop re-send the cut batch
-- `E2E_ONLY=orbit-setup sh tests/e2e/third_party/nmk_multirepo.sh` — orbit main gsdv up to O-01 only: spec checkouts per repository, empty ledger starts no M, O-12 nothing written into repo dirs, O-15 spec graph reads the spec branch, plain agent ok gate (UserPromptSubmit, O-22), orbit-worker "No default branch"
-- `E2E_ONLY=orbit-full sh tests/e2e/third_party/nmk_multirepo.sh` — orbit main gsdv, all sections in one sequence (later sections need earlier changes): same-intent same-name branches/lanes, O-10 trust override and ready block, gsdv-spec change refused in result, O-16 failing --cmd, depend / block auto-release (O-25), auto-accept and prerequisite Land block, release line, user worktrees moving with a landing (3b), workspace N takeover notes, O-40/O-43/O-49 provider switch, O-21/O-26 429 retry, O-29/O-42 undelivered turns, O-34 report paths, duplicate repository name, O-50 Ctrl+Q
+### nmk_mail_nudge.sh — the fallback nudge (§4, pitfalls 1-4)
+- `sh tests/e2e/third_party/nmk_mail_nudge.sh` — (single case) 50 mails in a second -> one nudge, read + one mail -> one more; none while the M is busy, one at idle; a failed `codex queue` leaves nothing in flight and is retried once at the next idle; Claude through its inbox socket, a sub-agent's hook events never mark the M busy; N and main dialogue get no input; no /tmp/gsdv files
 
-### nmk_pending_flow.sh — the 待确认 click flow (docs/nmk-v2.md §6, §10.1) through the TUI with the fake provider v2
+### nmk_multirepo.sh — several repositories under a non-git top level (pitfalls G)
+- `sh tests/e2e/third_party/nmk_multirepo.sh` — (single case) svc/alpha and svc/beta: beta's directory on feature with an uncommitted spec edit, the load still reads main, nothing in the directory moves, no worktree registered; n1's `spec add-step beta#p001/t001` lands on beta's main before References; `branch beta release/1.0 --from main` creates the target; the beta change's worktree and branch live in beta and land on release/1.0, alpha's on alpha's main; nothing crosses repositories
+
+### nmk_pending_flow.sh — the 待确认 click flow (§6, §10.1, pitfall 33)
 - `sh tests/e2e/third_party/nmk_pending_flow.sh` — (single case) a click on d1 sets NS Main's focus, resumes the main dialogue, which gets d1 with its context and closing prompt exactly once (`.inputs`; a second click sends nothing, journal `pending`), and opens the detail panel; a click on d2 moves the focus and answering d1 is refused; "done" in the main dialogue answers d2, which leaves the list and mails m1; "done" typed into an N reaches the N and changes no question or mail
 
-### nmk_overview.sh — NMK global overview panel (`gsdv nmk overview`)
-- `E2E_ONLY=overview-panel sh tests/e2e/third_party/nmk_overview.sh` — one sequence: quick actions open NMK overview, c3's landing held 前置未完成 (ledger), `--markdown` g6 / chart blocks pass chart-check --strict --render, the takeover note leaves the ledger (prepare start)
+### nmk_proposals.sh — main dialogue proposals and document routing (§1, §6, §11; pitfalls 33, 36)
+- `sh tests/e2e/third_party/nmk_proposals.sh` — (single case) proposals (new M / N / bind / NS) wait in 待确认 and only the focus is answered, only by the main dialogue; assign and routing (step inherits its task's M, step-level assign overrides, unowned node -> one 「交给哪个 M」 question per node, an N bound to one M sends there, answering assigns and mails the parked change); `m stop` with open changes through ConfirmStopM, idle M stops at once, `m start`
 
-### nmk_reported_cases.sh — NMK verification v2 gates and cases on delivery (--cmd run by gsdv, --on / --note to M); one shared multi-repo scene
-- `E2E_ONLY=no-cases-step sh tests/e2e/third_party/nmk_reported_cases.sh` — p3: N `submit development` of a step without a verification section is refused
-- `E2E_ONLY=spec-branch-cases sh tests/e2e/third_party/nmk_reported_cases.sh` — p2: result cases are read from the repo's spec branch (release/1.0.0), not the K's branch; a branch that edits the step document is refused (would change requirement documents)
-- `E2E_ONLY=case-syntax sh tests/e2e/third_party/nmk_reported_cases.sh` — p1: --case by ID, STEP/ID or title; unknown case, case twice, missing case, --cmd without --case, --on without --evidence refused before anything runs; mixed result verifies, auto-accepts and lands
-- `E2E_ONLY=gates-land sh tests/e2e/third_party/nmk_reported_cases.sh` — p4/p5/p7 (one sequence): result identity (duplicate / still running / settled after auto-accept), --cmd failure tells the K and records verify_failures then retry passes, land re-runs --cmd only when the target branch moved, --on evidence goes to M review
-- `E2E_ONLY=no-code-delivery sh tests/e2e/third_party/nmk_reported_cases.sh` — p6: delivery with no diff: --note goes to M (manager_review, M accepts), --cmd true auto-accepts; landing only ticks the step on the spec branch
+### nmk_reads.sh — read commands of every role (plan §5)
+- `sh tests/e2e/third_party/nmk_reads.sh` — (single case) `status` / `changes` (open changes and states, 停摆 on an M not running, 有在途变更没人做 on an idle M, 疑似空转), `change C`, `docs`, `questions` / `question D`, `log`, `overview --markdown` (its figures pass `chart-check --strict --render`), `--json`, the read limit per caller and K name (20 K in parallel pass, the 21st read of one K is refused with when to retry)
 
-### nmk_spec_sections.sh — NMK spec edit node boundaries: only step headings and the trailing ## References split a task file (one scene per run)
-- `E2E_ONLY=section-paragraph sh tests/e2e/third_party/nmk_spec_sections.sh` — 1: the N edits a paragraph under an ordinary task heading (## 验收范围); it commits to main
-- `E2E_ONLY=section-heading sh tests/e2e/third_party/nmk_spec_sections.sh` — 2: the N edits that ## heading line together with its paragraph
-- `E2E_ONLY=step-appendix sh tests/e2e/third_party/nmk_spec_sections.sh` — 3: edit under a step's ## 附录 plus a new ## 附录二 section; verification cases and the next step stay
-- `E2E_ONLY=step-heading-refused sh tests/e2e/third_party/nmk_spec_sections.sh` — 4: a task edit carrying a step heading line is refused, naming the step heading (node boundary) and the right form
-- `E2E_ONLY=boundary-kept sh tests/e2e/third_party/nmk_spec_sections.sh` — 5: gluing text onto a step heading (removing its newline) is refused (node boundary); the heading stays
-- `E2E_ONLY=references-add-step sh tests/e2e/third_party/nmk_spec_sections.sh` — 6-7: a ## References entry edit commits; `spec add-step` lands after the last step, before ## References
+### nmk_reported_cases.sh — delivery proofs per case (§8 「保留」, pitfall 38)
+- `sh tests/e2e/third_party/nmk_reported_cases.sh` — (single case) unknown case, case twice, `--on` without `--evidence`, missing case refused before anything runs; a failing `--cmd` tells the K the case and output and is not recorded; `--on lab1 --evidence` goes to M review with the machine, evidence kept, accept lands; `--note` for a case naming lab1 is refused naming `--on lab1`, for a plain case it goes to M, return reaches the K; AGENTS.md `## gsdv` and the Makefile include of `.gsdv/lease.mk` in the user's checkout stay out of the K branch and main, the result is not refused
 
-### nmk_storage_failure.sh — store write failure pauses NMK; recovery, auto-resume, auto-park, worker reuse, delivery-failure breaker, halt
-- `sh tests/e2e/third_party/nmk_storage_failure.sh` — (single case: one sequence) an isolated store write failure pauses NMK (dispatch refused while paused), [Confirm recovery] click resumes (typing `r` does not), workers auto-resume / auto-park and are reused, a failing delivery trips the breaker, `halt`
+### nmk_restart.sh — unanswered questions over a restart (§10.7)
+- `sh tests/e2e/third_party/nmk_restart.sh` — (single case) an M and its K each ask; after a restart the M's `inbox` lists both, the K's its own; only the asker withdraws; withdrawn questions leave both lists
 
-### nmk_verify_guards.sh — NMK verification guards: --note cannot stand in for a machine case, an accepted change takes no result, provider failures are stalls (one scene per run)
-- `E2E_ONLY=note-machine-case sh tests/e2e/third_party/nmk_verify_guards.sh` — a case whose text names lab1 (在 lab1 上): the K's `--note` for it is refused, naming `--on lab1`; nothing recorded
-- `E2E_ONLY=note-after-machine sh tests/e2e/third_party/nmk_verify_guards.sh` — hv01 verified `--on lab1 --evidence`, m1 reads the diff and returns it; on plan 1 the K's `--note` for hv01 is refused (verified on the machine before)
-- `E2E_ONLY=accepted-no-result sh tests/e2e/third_party/nmk_verify_guards.sh` — `--cmd` delivery auto-accepted, landing waits for its prerequisite (References); a later `result` for the accepted change is refused, no new verify
-- `E2E_ONLY=provider-stall sh tests/e2e/third_party/nmk_verify_guards.sh` — three failed provider turns ("Concurrency limit exceeded"): gsdv keeps re-delivering (provider_retry), a provider stall line names the K, then clears
+### nmk_roles.sh — identity of K inside M (pitfalls 7, 8)
+- `sh tests/e2e/third_party/nmk_roles.sh` — (single case) `--as k13` inside m1 is m1:k13 (journal too); undeclared K, another K's change, another M's change, an M-only command, two changes without `--change` refused naming the holder; a script or nested CLI in a K's thread without `--as` refused; `gsdv lease --as k13` holds as `<workspace>/m1/k13`
 
-### workspace_lease.sh — workspace test-machine lease gate (AGENTS.md `## gsdv`, own Makefile, the workspace N's [测试机租约] note, `gsdv lease setup`) and `gsdv lease` / `make lease-*`
-- `E2E_ONLY=own-makefile sh tests/e2e/third_party/workspace_lease.sh` — a Makefile with all four lease targets: no note to n-ws, M starts, Makefile untouched, no lease.mk, AGENTS.md records 「工作区 Makefile（自带）」
-- `E2E_ONLY=discuss-once sh tests/e2e/third_party/workspace_lease.sh` — no lease set: n-ws starts with the [测试机租约] note, M and K not started, nothing written; after an n-ws turn still one note
-- `E2E_ONLY=setup-gsdv sh tests/e2e/third_party/workspace_lease.sh` — `gsdv lease setup gsdv` (over the socket) appends only the include to an existing Makefile, writes lease.mk, creates AGENTS.md `## gsdv`, prints the line; M starts
+### nmk_spec.sh — spec writes and document change routing (§1, pitfalls I, 5, 11, 30, 31)
+- `sh tests/e2e/third_party/nmk_spec.sh` — (single case) add-step replies once a load has it and names the M it went to; `fact`, `amend` (needs --invalidates, title without ID accepted); `spec drop` cancels the step's change and withdraws its question; a step deleted by a direct commit cancels its change; gsdv killed mid-commit leaves no lasting `main.lock`; `branch` lists the spec branch
+
+### nmk_spec_sections.sh — spec edit node boundaries
+- `sh tests/e2e/third_party/nmk_spec_sections.sh` — (single case) paragraphs and `##` headings under a task or a step's appendix are body text (commit); a task edit carrying a step heading and text glued onto a step heading are refused; a References entry edit commits; add-step lands before `## References`
+
+### nmk_stall.sh — ★ open changes nobody moves (§11 「停摆可见」, pitfalls D/E/F, scenarios 2, 12, 13, 18, 19, 20, 37)
+- `sh tests/e2e/third_party/nmk_stall.sh` — (single case) 10 unclaimed changes on an idle M are marked for the main dialogue (有在途变更没人做) and the M (⚠无人认领); a busy M gets no nudge and exactly one right after its turn, a K's reply carries 「未读」; empty turns (provider storm) mark 疑似空转 with the process kept and at most one nudge, then work lands; m1 killed by a signal twice while gsdv runs: gsdv sees it exit, does not restart it, marks 停摆 for every open change, `m start` resumes with the Resume mail; a forced stop with open changes is 停摆 with nothing lost, `m start` re-claims; the exclusive lease its K held stays listed and can be taken over and released; after a restart the K finds its refused last command and the reason with `log`
+
+### nmk_verify.sh — verification and landing line (§8 「保留」, §10.3, pitfalls 14, 26-29)
+- `sh tests/e2e/third_party/nmk_verify.sh` — (single case) `--cmd` gate, auto-accept, landing with check-off and Landed mail, result after acceptance refused; a test-only round goes to M, return, next round lands; the land queue lands one at a time and an older cut reruns `--cmd` once; a delivery with no diff lands as a check-off; a rewritten trunk does not retract deliveries; `depend` on a landing and a question -> one DependencyMet mail in either order; a gate recorded as running reruns after a restart before the lease gate passes
+
+### nmk_worktree.sh — per-change worktrees (§5, §10.4, pitfalls 21-23)
+- `sh tests/e2e/third_party/nmk_worktree.sh` — (single case) `declare` builds `<nmk dir>/worktrees/<change>` on `nmk/main/<change>` seeded copy-on-write, a second ask returns it; another repository's leftover tree is rebuilt with its work committed as wip; a blocked path fails once per ask (no retry loop) and holds the change, cleared -> built; a deleted folder is rebuilt from the branch; one K on two changes lands each alone; a store reached through a symlink works
+
+### workspace_lease.sh — the workspace's test-machine lease gate (§1 「默认 NS Main」, §10.10) and `gsdv lease` / `make lease-*`
+- `E2E_ONLY=own-makefile sh tests/e2e/third_party/workspace_lease.sh` — a Makefile with all four lease targets: M starts, Makefile untouched, no lease.mk, AGENTS.md records 「工作区 Makefile（自带）」
+- `E2E_ONLY=discuss sh tests/e2e/third_party/workspace_lease.sh` — no lease set: M not started, N cannot be opened, the main dialogue runs and gets nothing from gsdv, nothing written
+- `E2E_ONLY=setup-gsdv sh tests/e2e/third_party/workspace_lease.sh` — the main dialogue's `gsdv lease setup gsdv` appends only the include to an existing Makefile, writes lease.mk, creates AGENTS.md `## gsdv`, prints the line; M starts
 - `E2E_ONLY=setup-local sh tests/e2e/third_party/workspace_lease.sh` — `gsdv lease setup local` records 「只在本机测试」, no Makefile or lease.mk; M starts
-- `E2E_ONLY=own-later sh tests/e2e/third_party/workspace_lease.sh` — older gsdv's 「自行提供，进行中」 counts as no choice (note, M waits); a Makefile with the four targets and an n-ws turn end pass the gate, AGENTS.md records 「（自带）」, M starts
-- `E2E_ONLY=leases sh tests/e2e/third_party/workspace_lease.sh` — machine + resource leases (RESOURCES `name[:shared|:exclusive]`, `*` = whole machine): lease-list usage only where set and `leases` per holder; unknown machine lists the registered ones; bad RESOURCES syntax refused; shared+shared coexist; exclusive conflict names every holder and INFO and changes nothing (all or nothing); omitted RESOURCES = `*` conflicts with any resource, another's `*` with everything; re-acquire `already`, upgrade only without other sharers; partial release; release only by holder; leases survive a restart and an old single-lease leases.json reads as `*` exclusive; take of one share records taken_from and leaves the other sharer; take of a resource FROM does not hold refused
+- `E2E_ONLY=own-later sh tests/e2e/third_party/workspace_lease.sh` — older gsdv's 「自行提供，进行中」 counts as no choice (M waits); four own targets in the Makefile and a main-dialogue turn pass the gate, AGENTS.md records 「（自带）」, M starts
+- `E2E_ONLY=leases sh tests/e2e/third_party/workspace_lease.sh` — machine + resource leases (RESOURCES `name[:shared|:exclusive]`, `*` = whole machine): usage listed only where set; unknown machine lists the registered ones; bad RESOURCES refused; shared+shared coexist; exclusive conflict names every holder and INFO and changes nothing; omitted RESOURCES = `*`; re-acquire `already`, upgrade only without other sharers; partial release; release only by holder; leases survive a restart and an old single-lease leases.json reads as `*` exclusive; take of one share records taken_from and leaves the other sharer; take of a resource FROM does not hold refused
 
 ## TUI
 
@@ -225,20 +212,8 @@ Alias: `NMK_MR_ONLY=agent|xrepo|branch|parts|init|r8|main` (branch = branch-impo
 - `E2E_ONLY=pane-header-palette bash tests/e2e/third_party/tui_navigation.sh` — right-click on the empty pane header opens pane operations (Add agent tab...)
 - `E2E_ONLY=workspace-actions bash tests/e2e/third_party/tui_navigation.sh` — workspace right-click: Change directory draft survives a palette and the async image gallery, Close workspace confirmation cancelled
 
-### tui_nmk.sh — the terminal NMK v2 view (NS list, tabs N / M / Overview, center, pause) with the fake provider v2
-- `sh tests/e2e/third_party/tui_nmk.sh` — (single case) the NS list with each NS's tabs and rows; a click on an NS row starts its main dialogue (journal `start`); Overview's tree shows only unfinished nodes, folded until unfolded, and a node opens its document in the center; with the document's editor focused, opening an N and typing reaches the N's `.inputs`, the document is unchanged (§10.13); an M's `halt` shows the pause and 「Confirm resume」 clears `environment_pause` (journal `resume`); 「+ NS」 creates the NS and its main dialogue
-
-### tui_nmk_feed.sh — NMK reply area in the TUI (待确认 │ 文档变更), at 139x69 and 100x30
-- `E2E_ONLY=questions-only sh tests/e2e/third_party/tui_nmk_feed.sh` — no M question / report / request / delivery / hold / handoff reaches the user's screen
-- `E2E_ONLY=doc-feed sh tests/e2e/third_party/tui_nmk_feed.sh` — a 文档变更 row opens its change in the right panel and the ledger row reads `read: true`; the committer comes to the center; another row switches the panel, the same row again keeps it
-
-### tui_nmk_menu.sh — NMK context actions in the TUI: canvas, node, K and terminal menus; each Escape dismisses one modal
-Modes (second argument, not E2E_ONLY): `attention` (--user holds through their Ns, ledger holds released by the answers), `git-entry` (first workflow of a new repository, terminal NMK Git entry).
-- `E2E_ONLY=k-row-clicks sh tests/e2e/third_party/tui_nmk_menu.sh` — 1-2: right click on every K row (wrapped rows) opens its menu; left click on a lower K row opens its pane
-- `E2E_ONLY=menu-runs-nothing sh tests/e2e/third_party/tui_nmk_menu.sh` — 3: opening M1's menu and clicking beside it (outside click) run no item
-- `E2E_ONLY=canvas-actions sh tests/e2e/third_party/tui_nmk_menu.sh` — 4: canvas gaps and the overflow control open the NMK actions; NMK Settings… opens the model settings table; generic Quick actions outside the canvas create no scheduler
-- `E2E_ONLY=workflow-typing sh tests/e2e/third_party/tui_nmk_menu.sh` — 5: text typed while the Workflow has focus only navigates: no scheduler, pause kept, ignored-text notice
-- `E2E_ONLY=reply-pane-input sh tests/e2e/third_party/tui_nmk_menu.sh` — 7 (O-41, own gsdv): the reply pane closing under the user holds keys with a visible notice (they reach neither terminal nor Workflow), Esc hands them back; the answered N keeps its terminal; F7 returns input to the upper terminal
+### tui_nmk.sh — the terminal NMK v2 view (NS list, tabs N / M / Overview, center, pause, document change feed) with the fake provider v2
+- `sh tests/e2e/third_party/tui_nmk.sh` — (single case) the NS list with each NS's tabs and rows; a click on an NS row starts its main dialogue (journal `start`); Overview's tree shows only unfinished nodes, folded until unfolded, and a node opens its document in the center; with the document's editor focused, opening an N and typing reaches the N's `.inputs`, the document is unchanged (§10.13); an M's `halt` shows the pause and 「Confirm resume」 clears `environment_pause` (journal `resume`); 「+ NS」 creates the NS and its main dialogue; an N's spec write is one 文档变更 row (who, commit, --why, growth, unread) in the ledger and under 「Document changes」
 
 ### tui_notices.sh — the TUI's core toasts go on their own after their lifetime and never take keys (one TUI)
 - `E2E_ONLY=warning-toast bash tests/e2e/third_party/tui_notices.sh` — Restart agent -> Resume session without a recorded session: warning toast ("No session to resume — started a new session"), keys still reach the agent, gone after the 8 s warning lifetime (not before 5 s)
@@ -254,8 +229,8 @@ Modes (second argument, not E2E_ONLY): `attention` (--user holds through their N
 ### tui_shift_selection_freeze.sh — Shift native selection freezes TUI writes while Agent rendering continues
 - `bash tests/e2e/third_party/tui_shift_selection_freeze.sh` — (single case) Shift native selection freezes TUI writes while Agent rendering continues
 
-### tui_store_unreadable.sh — a store this version cannot read (old NMK ledger) opens with a warning banner; the file stays byte-for-byte
-- `bash tests/e2e/third_party/tui_store_unreadable.sh` — (single case) a store this version cannot read (old NMK ledger) opens with a warning banner; the file stays byte-for-byte through startup saves and quitting
+### tui_store_unreadable.sh — a store this version cannot read opens with a warning banner, an unreadable NMK ledger is named in the NMK view; both files stay byte-for-byte
+- `bash tests/e2e/third_party/tui_store_unreadable.sh` — (single case) a store with an NMK mode this version does not know opens with the 「Store unreadable」 banner and is kept through startup saves and quitting; a ledger.json it cannot read shows 「NMK ledger unreadable (file kept, NMK stays off): …」 instead of a never-ending start and is kept
 
 ### tui_workflow_agent_quick_reply.sh — the Workflow page agent area has the quick-reply strip ("ok · next"); a chip types its reply and Enter into that Workflow Agent
 - `bash tests/e2e/third_party/tui_workflow_agent_quick_reply.sh` — (single case) the Workflow page agent area has the quick-reply strip ("ok · next"); a chip types its reply and Enter into that Workflow Agent

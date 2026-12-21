@@ -37,6 +37,9 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Store unreadable (file kept, nothing will be saved): {reason}" => {
             "store 无法读取（文件保持原样，本次不会保存任何内容）：{reason}"
         }
+        "NMK ledger unreadable (file kept, NMK stays off): {reason}" => {
+            "NMK 账本无法读取（文件保持原样，NMK 不运行）：{reason}"
+        }
         "Awaiting reply" => "待确认",
         "Overview" => "概览",
         "New NS" => "新建 NS",
@@ -849,6 +852,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "Store unreadable (file kept, nothing will be saved): {reason}" => {
             "store を読み込めません（ファイルはそのまま、今回は何も保存しません）：{reason}"
+        }
+        "NMK ledger unreadable (file kept, NMK stays off): {reason}" => {
+            "NMK 台帳を読み込めません（ファイルはそのまま、NMK は動きません）：{reason}"
         }
         "Awaiting reply" => "返信待ち",
         "Overview" => "概要",

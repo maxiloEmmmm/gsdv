@@ -14,6 +14,7 @@ exec ruby - "$@" <<'RUBY'
 require 'digest'
 require 'fileutils'
 require 'json'
+require 'open3'
 require 'tmpdir'
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
@@ -238,7 +239,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     text = out('c-main', ['status', '--ns', 'Search'])
     check(text.include?('M m3「finder」未运行（主对话停的） · K 0 · 未读 0 · 在途 1'), 'status m3 row', text)
     check(text.include?('c3 开发 m3/— 等派工') && text.include?('⚠停摆'), 'c3 marked stalled', text)
-    check(text.include?('⚠ 停摆：c3 没有 K 认领，m3 没有未读也不在跑 → 主对话 `m start m3`'), 'm3 stall mark', text)
+    check(text.include?('⚠ 停摆：c3 在途，m3 不在跑（它的 K 随它停）→ 主对话 `m start m3`'), 'm3 stall mark', text)
     status = JSON.parse(out('c-main', ['--json', 'status', '--all']))
     m3 = status['ns'].find { |ns| ns['id'] == 'search' }['m'].first
     check(m3['stall'] && !m3['live']['running'] && m3['flights'].first['unclaimed'], 'status --json m3 stall', m3)
@@ -331,7 +332,12 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     text = out('c-main', ['overview', '--markdown'])
     check(text.start_with?('# NMK 概览 · shop') && text.include?('## NS Search（search）') &&
           text.include?('| m3「finder」 | 未运行（主对话停的） | 0 | 0 | 1 | ⚠ 停摆 |') && text.include?('## 文档（未完成）'), 'overview markdown', text)
-    puts 'ok overview --markdown'
+    # Its figures (if any) are valid chart blocks.
+    md = File.join(run_dir, 'overview.md')
+    File.write(md, text)
+    checked, status = Open3.capture2e({'HOME' => File.join(run_dir, 'home')}, @binary, 'chart-check', '--strict', md, '--render')
+    check(status.success?, 'overview --markdown passes chart-check --strict --render', checked)
+    puts 'ok overview --markdown (chart-check --strict --render)'
 
     # 10. Spin: m1 takes empty turns (no input, no new command) -> 疑似空转 on its row; a turn with
     # a new write command clears it.

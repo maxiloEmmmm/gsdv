@@ -48,9 +48,9 @@ LEDGER = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'n2' => {ns: 'm
           serials: {n: 2, m: 2}}
 
 NmkV2Tui.run('proposals', LEDGER) do |t|
-  t.add_files('gsdv-spec/ps/p001.app/root.md' => "# app\n\n项目说明。\n",
-              'gsdv-spec/ps/p001.app/t001.task-shop.md' => SHOP,
-              'gsdv-spec/ps/p001.app/t002.task-misc.md' => MISC)
+  t.add_files('gsdv-spec/ps/p001.shop/root.md' => "# app\n\n项目说明。\n",
+              'gsdv-spec/ps/p001.shop/t001.task-shop.md' => SHOP,
+              'gsdv-spec/ps/p001.shop/t002.task-misc.md' => MISC)
   files = File.join(t.run_dir, 'files')
   FileUtils.mkdir_p(files)
   # A spec edit by `id` of `node`, e.g. edit.call('n2', 'aaaaa1', '导出 CSV。', '导出 CSV 和 PDF。').

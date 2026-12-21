@@ -78,13 +78,26 @@ impl WorkspaceRuntime {
             })
             .map(|(rel, _)| rel.clone())
             .collect();
-        let nodes: Vec<(String, PathBuf, u64)> = view
+        let mut nodes: Vec<(String, PathBuf, u64)> = Vec::new();
+        // Position of each ID in `nodes`.
+        let mut at_id: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for node in view
             .requirements
             .iter()
             .filter(|node| node.kind != Kind::Workspace && !node.spec_id.is_empty())
             .filter(|node| read.contains(&node.repo))
-            .map(|node| (node.spec_id.clone(), node.repo.clone(), node.digest))
-            .collect();
+        {
+            // Two nodes sharing an ID (e.g. folders p001.app and p001.shop) count as one,
+            // their digests folded in load order; recorded one by one they would differ on
+            // every load and re-route the node each time.
+            match at_id.get(node.spec_id.as_str()) {
+                Some(&at) => nodes[at].2 = nodes[at].2.rotate_left(1) ^ node.digest,
+                None => {
+                    at_id.insert(&node.spec_id, nodes.len());
+                    nodes.push((node.spec_id.clone(), node.repo.clone(), node.digest));
+                }
+            }
+        }
         let Ok(ledger) = self.nmk_ledger(index) else {
             return;
         };
