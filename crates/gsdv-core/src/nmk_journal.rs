@@ -25,6 +25,13 @@ pub enum NmkEvent {
     Session,
     /// An agent command and its outcome, e.g. {"agent":"m1:k13","op":"inbox","ok":false}.
     Cmd,
+    /// gsdv's "看看 inbox" nudge to an M and how it went, e.g. {"agent":"m1","via":"queue",
+    /// "ok":false,"error":"codex queue exited with 1: …"}.
+    Nudge,
+    /// An M ran turns that brought nothing in and did nothing new: marked 疑似空转 (its process
+    /// keeps running), e.g. {"agent":"m1","turns":3}; {"agent":"m1","cleared":true} when it
+    /// makes progress again.
+    Spin,
 }
 
 impl NmkEvent {
@@ -38,6 +45,8 @@ impl NmkEvent {
             Self::NotReady => "not_ready",
             Self::Session => "session",
             Self::Cmd => "cmd",
+            Self::Nudge => "nudge",
+            Self::Spin => "spin",
         }
     }
 }

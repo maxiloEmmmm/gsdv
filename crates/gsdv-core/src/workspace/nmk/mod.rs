@@ -16,7 +16,7 @@ mod nodes;
 mod spec_agent;
 mod workspace_env;
 pub use lease::{LeaseEvent, LeaseSlot};
-pub use nodes::{AgentRow, NmkInput, WorkspaceNodes};
+pub use nodes::{AgentRow, NmkInput, StopM, WorkspaceNodes};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
 pub use workspace_env::{EnvDone, EnvState};
 
@@ -70,6 +70,11 @@ pub enum RuntimeEvent {
         crate::nmk_socket::Request,
         tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
     ),
+    /// The periodic upkeep tick (`GSDV_NMK_TICK_MS`): unshown idle N and main dialogues stop.
+    Tick,
+    /// The transport's answer for an M's nudge: (workspace, M, process generation, nudge
+    /// number, result), e.g. (/w, "m1", g, 1, Err("codex queue exited with 1: …")).
+    Nudged(PathBuf, String, u128, u64, Result<(), String>),
 }
 
 /// Requests for the owning frontend, e.g. an unsuccessful mode switch opens a workspace dialog.
@@ -193,9 +198,17 @@ impl WorkspaceRuntime {
     fn push_toast(&self, message: impl Into<String>, level: ToastLevel) {
         (self.present)(Presentation::Toast(message.into(), level));
     }
-    /// Apply an event from the application's drain, whatever view the workspace shows.
-    /// Example: `SocketReady` -> the awake guard starts.
+    /// Apply an event from the application's drain, whatever view the workspace shows; then
+    /// bring the M processes in line with a changed ledger.
+    /// Example: `SocketReady` -> the awake guard starts; a command that mailed m1 -> m1's
+    /// nudge check.
     pub fn handle(&mut self, event: RuntimeEvent) {
+        self.handle_event(event);
+        self.nmk_reconcile_all();
+    }
+
+    /// Apply one event. Example: `Tick` -> idle unshown N stop.
+    fn handle_event(&mut self, event: RuntimeEvent) {
         match event {
             RuntimeEvent::ModeChecked(path, generation, result) => {
                 self.finish_nmk_entry(&path, generation, result)
@@ -220,6 +233,10 @@ impl WorkspaceRuntime {
             RuntimeEvent::WorkspaceEnv(path, done) => self.workspace_env_done(&path, done),
             RuntimeEvent::Request(request, reply) => {
                 let _ = reply.send(self.nmk_request(request));
+            }
+            RuntimeEvent::Tick => self.nmk_park_idle(),
+            RuntimeEvent::Nudged(path, id, generation, sent, result) => {
+                self.nmk_nudged(&path, &id, generation, sent, result)
             }
         }
     }
