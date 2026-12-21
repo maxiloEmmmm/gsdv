@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 pub struct SpecReplyWait {
     /// Graph ID of the node it created; None for an edit.
     spec_id: Option<String>,
-    /// The graph IDs the write is about: the edited node and every created one, e.g.
+    /// The graph IDs the write is about: every node it created, else the edited one, e.g.
     /// ["shop#p1/t1/a1b2c3"].
     pub(super) nodes: Vec<String>,
     /// Who wrote it, e.g. "n1".
