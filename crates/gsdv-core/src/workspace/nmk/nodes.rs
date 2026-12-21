@@ -6,6 +6,7 @@ use crate::nmk_journal::NmkEvent;
 use crate::nmk_ledger::AgentRole;
 use crate::nmk_model::{NmkRequirement, WorkspaceMode};
 use crate::workspace::nmk_entry::{EngineStage, EngineWaiter};
+mod center;
 mod input;
 mod lifecycle;
 mod nudge;
@@ -27,8 +28,15 @@ pub struct WorkspaceNodes {
     /// Repositories, reference graph and `origin/HEAD`s of the latest workflow load,
     /// installed with `requirements`.
     pub facts: SpecFacts,
-    /// The agent whose conversation is visible, e.g. Some("c-main").
-    pub selected: Option<String>,
+    /// What the center shows: an agent's terminal or a spec node's document, e.g.
+    /// Agent("c-main"). Written only by `center.rs`.
+    pub center: crate::nmk_view::Center,
+    /// The 待确认 item whose detail panel is open, e.g. Some("d155"). Written only by
+    /// `pending.rs`.
+    pub detail: Option<String>,
+    /// The last view model built and the inputs it came from (`view.rs`), so frames that
+    /// change nothing reuse it.
+    pub(super) view_cache: Option<(u64, std::sync::Arc<crate::nmk_view::NmkView>)>,
     /// At most one running process per agent, by agent ID.
     pub(super) live: BTreeMap<String, LiveNode>,
     /// Launch failures and exit statuses, shown until the next launch, e.g. n1 -> "exit 1".
@@ -90,6 +98,9 @@ pub struct LiveNode {
     /// The spin breaker marked it 疑似空转: turns in a row without new input or a new command.
     /// The process keeps running; a turn with progress clears it.
     pub(super) spinning: bool,
+    /// The 待确认 item last pasted into this process by a click, e.g. Some("d155"): clicking it
+    /// again only shows the dialogue. Written only by `pending.rs`.
+    pub(super) pending: Option<String>,
     /// Its last turn edge or user input (or its launch), e.g. 3 min ago: an unshown N or main
     /// dialogue idle this long is stopped.
     active_at: std::time::Instant,
@@ -326,34 +337,12 @@ impl WorkspaceRuntime {
         self.mark_render_dirty();
     }
 
-    /// The user opens an agent: its process starts (resuming its saved session) or keeps
-    /// running, and its terminal becomes the visible one. Example: (/w, "n1") not running ->
-    /// launched and selected; a refusal (lease gate, engine off) -> a toast.
-    pub(super) fn nmk_open(&mut self, path: &Path, id: &str) {
-        let Some(index) = self.slot_index_by_path(path) else {
-            return;
-        };
-        if let Err(error) = self.nmk_start(index, id) {
-            self.push_toast(format!("{id}: {error}"), ToastLevel::Error);
-        }
-        self.mark_render_dirty();
-    }
-
     /// Start agent `id` of the workspace at `index` (or keep its running process) and make its
     /// terminal the visible one. Example: (0, "c-main") -> launched and selected; before the
     /// lease gate passed, (0, "n1") -> Err with the reason.
     pub fn nmk_start(&mut self, index: usize, id: &str) -> Result<(), String> {
         self.launch_nmk_agent(index, id)?;
-        let view = self.slots[index].nmk.get_or_insert_default();
-        if let Some(previous) = view.selected.replace(id.to_owned())
-            && previous != id
-            && let Some(host) = view.live.get(&previous).and_then(|node| node.host.as_ref())
-        {
-            host.set_event_repaint_enabled(false);
-        }
-        if let Some(host) = view.live.get(id).and_then(|node| node.host.as_ref()) {
-            host.set_event_repaint_enabled(true);
-        }
+        self.nmk_show(index, crate::nmk_view::Center::Agent(id.to_owned()));
         Ok(())
     }
 
@@ -580,6 +569,7 @@ impl WorkspaceRuntime {
                 nudges_sent: 0,
                 turns,
                 spinning: false,
+                pending: None,
                 active_at: std::time::Instant::now(),
                 launch,
             },
@@ -626,15 +616,15 @@ impl WorkspaceRuntime {
     /// Hide the terminal that emitted the event without stopping its process, e.g. F7 on n1
     /// cannot hide m1 after a switch.
     pub(super) fn nmk_close(&mut self, path: &Path, id: &str, kind: AgentKind) {
-        let Some(view) = self.nmk_view_mut(path) else {
+        let Some(index) = self.slot_index_by_path(path) else {
+            return;
+        };
+        let Some(view) = self.slots[index].nmk.as_ref() else {
             return;
         };
         let same = view.live.get(id).is_none_or(|live| live.kind == kind);
-        if same && view.selected.as_deref() == Some(id) {
-            view.selected = None;
-            if let Some(host) = view.live.get(id).and_then(|node| node.host.as_ref()) {
-                host.set_event_repaint_enabled(false);
-            }
+        if same && view.center.agent() == Some(id) {
+            self.nmk_show(index, crate::nmk_view::Center::Empty);
         }
         self.mark_render_dirty();
     }
@@ -648,7 +638,7 @@ impl WorkspaceRuntime {
             return 0;
         };
         let mut hasher = std::hash::DefaultHasher::new();
-        view.selected.hash(&mut hasher);
+        view.center.hash(&mut hasher);
         hasher.finish()
     }
 }

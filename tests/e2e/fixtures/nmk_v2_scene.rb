@@ -15,18 +15,21 @@ require 'tmpdir'
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_v2_nav.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/xxh3.rb')
 
 class NmkScene
+  include NmkV2Nav
+
   # Project folder and task file of the scene's steps.
   PROJECT = 'pa01.app'
   TASK = 'ta01.task-work.md'
 
   attr_reader :run_dir, :workspace, :peers, :nmk_dir, :ledger_path, :socket, :pane, :binary
 
-  # A scene in a fresh temporary directory: `ms` are the M agents put into the ledger (rows after
-  # c-main in the TUI list, in order), `steps` maps step IDs to titles, `root` (optional) is
+  # A scene in a fresh temporary directory: `ms` are the M agents put into the ledger (NS Main's
+  # tab M), `steps` maps step IDs to titles, `root` (optional) is
   # where the run directory goes, e.g. a symlinked folder, `files` (optional) are more files of
   # the first commit, e.g. {'.gitignore' => "target/\n"}. Example: NmkScene.new('wt', ms:
   # %w[m1 m2], steps: {'sa0001' => 'Alpha'}).
@@ -135,11 +138,11 @@ class NmkScene
     TmuxCapture.capture(@socket, @pane)
   end
 
-  # Start the TUI on the private tmux server. Example: start -> the NMK agent list is on screen.
+  # Start the TUI on the private tmux server. Example: start -> the NS list is on screen.
   def start
     system(@env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', @name, '-x', '160',
            '-y', '45', '-c', @workspace, @binary, 'tui', '--fps', '30') || raise('cannot start the TUI')
-    wait_for('the NMK agent list') { screen.include?('c-main') }
+    wait_for('the NMK NS list') { screen.include?('Overview') && screen.include?('+ NS') }
   end
 
   # Stop the TUI (and every process of the tmux server). Example: stop; start -> a restart.
@@ -147,17 +150,12 @@ class NmkScene
     E2eCleanup.stop_tmux(@socket)
   end
 
-  # Open agent `id` (its list row: c-main 0, then the Ms in order) until a new process of it
-  # runs. Example: open('m1') -> m1 runs and its terminal is shown.
+  # Open agent `id` like the user (nmk_v2_nav.rb `show`) until a new process of it runs.
+  # Example: open('m1') -> m1 runs and its terminal is shown.
   def open(id)
-    row = id == 'c-main' ? 0 : @ms.index(id) + 1
     before = File.file?(peer(id, '.pids')) ? File.readlines(peer(id, '.pids')).size : 0
     wait_for("#{id} started", 60) do
-      keys('F7')
-      sleep 0.2
-      8.times { keys('Up') }
-      row.times { keys('Down') }
-      keys('Enter')
+      show(id)
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 3
       started = false
       until started || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline

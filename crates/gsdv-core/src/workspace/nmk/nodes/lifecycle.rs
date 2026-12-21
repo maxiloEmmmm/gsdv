@@ -129,15 +129,19 @@ impl WorkspaceRuntime {
     /// `stop` with reason "parked".
     pub(super) fn nmk_stop_process(&mut self, index: usize, id: &str, reason: &str) {
         let path = self.slots[index].data.path.clone();
+        let shown = self.slots[index]
+            .nmk
+            .as_ref()
+            .is_some_and(|view| view.live.contains_key(id) && view.center.agent() == Some(id));
+        if shown {
+            self.nmk_show(index, crate::nmk_view::Center::Empty);
+        }
         let Some(view) = self.slots[index].nmk.as_mut() else {
             return;
         };
         let Some(live) = view.live.remove(id) else {
             return;
         };
-        if view.selected.as_deref() == Some(id) {
-            view.selected = None;
-        }
         view.statuses.remove(id);
         let marker = crate::nmk_procs::marker(&path, id, live.generation);
         // Dropping the host ends the PTY child and its process group.
@@ -168,7 +172,7 @@ impl WorkspaceRuntime {
                 .iter()
                 .filter(|(id, live)| {
                     live.role != AgentRole::M
-                        && view.selected.as_deref() != Some(id.as_str())
+                        && view.center.agent() != Some(id.as_str())
                         && !live.busy
                         && live.input.is_empty()
                         && live.host.as_ref().is_some_and(|host| !host.has_exited())

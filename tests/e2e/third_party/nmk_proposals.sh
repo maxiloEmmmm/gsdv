@@ -64,13 +64,13 @@ NmkV2Tui.run('proposals', LEDGER) do |t|
   # Restart with NS `ns`'s focus on question `id` (the user clicked it); open its main dialogue.
   focus = lambda do |id, ns = 'main'|
     t.restart { |l| l['ns'][ns]['focus'] = id }
-    t.open(0, 'c-main')
+    t.open('c-main')
   end
   question = ->(ledger, id) { ledger.dig('questions', id) }
 
   t.start
   t.baseline
-  t.open(0, 'c-main')
+  t.open('c-main')
 
   # 1. Proposals wait in 待确认; only the focus is answered, only by the main dialogue.
   row = t.run('c-main', ['propose', 'm', 'gamma', '导出单独一个 M'])
@@ -80,7 +80,7 @@ NmkV2Tui.run('proposals', LEDGER) do |t|
   t.check(t.run('c-main', ['propose', 'ns', 'search', '搜索单独一块'])['out'].include?('d4'), 'propose ns')
   row = t.run('c-main', ['answer', 'd1', '--yes'])
   t.check(row['status'] == 1 && row['err'].include?('not the focus'), 'no focus: nothing is answerable', row)
-  t.open(1, 'n1')
+  t.open('n1')
   row = t.run('n1', ['answer', 'd1', '--yes'])
   t.check(row['status'] == 1 && row['err'].include?('not a command of n1'), 'an N does not answer', row)
   row = t.run('n1', ['propose', 'm', 'x', 'y'])
@@ -119,7 +119,7 @@ NmkV2Tui.run('proposals', LEDGER) do |t|
   t.check(row['status'].zero? && row['out'].include?('归 m1'), 'assign a task', row)
   row = t.run('c-main', ['assign', 'workspace#p001/t001/bbbbb2', 'm2'])
   t.check(row['status'].zero?, 'assign a step of it to another M', row)
-  t.open(2, 'n2')
+  t.open('n2')
   row = edit.call('n2', 'aaaaa1', '导出 CSV。', '导出 CSV 和 PDF。')
   t.check(row['status'].zero? && row['out'].include?('文档变更 workspace#p001/t001/aaaaa1 → m1'), 'a step inherits its task\'s M', row)
   row = edit.call('n2', 'bbbbb2', '退款流程。', '退款流程，含部分退款。')
@@ -128,7 +128,7 @@ NmkV2Tui.run('proposals', LEDGER) do |t|
   t.check(row['status'].zero? && row['out'].include?('已进待确认 d5'), 'unowned node from the main dialogue -> 待确认', row)
   ledger = t.saved('d5 asks which M') { |l| l.dig('questions', 'd5', 'kind', 'kind') == 'route' }
   t.check(question.(ledger, 'd5')['ns'] == 'main' && question.(ledger, 'd5')['text'].include?('交给哪个 M'), 'd5', question.(ledger, 'd5'))
-  t.open(1, 'n1')
+  t.open('n1')
   row = edit.call('n1', 'ddddd4', '统计。', '统计 PV。')
   t.check(row['status'].zero? && row['out'].include?('文档变更 workspace#p001/t002/ddddd4 → m1'), 'an N bound to one M sends there', row)
   row = edit.call('n2', 'ccccc3', '记录访问日志。', '记录访问和错误日志。')
@@ -148,7 +148,7 @@ NmkV2Tui.run('proposals', LEDGER) do |t|
   puts 'ok routing: inherited, step override, unowned -> 待确认 (one per node), N with one M, answer assigns'
 
   # 3. m stop / m start.
-  t.open(1, 'n1')
+  t.open('n1')
   row = t.run('n1', ['submit', 'smoke', 'aaaaa1', '跑一遍导出'])
   t.check(row['status'].zero? && row['out'].include?('m1'), 'an open change for m1', row)
   row = t.run('c-main', ['m', 'stop', 'm1'])

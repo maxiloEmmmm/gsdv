@@ -16,11 +16,11 @@ NmkV2Tui.run('antispin', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600') do |t|
   runs = -> { t.rows('m1', '.runs').size }
 
   t.start
-  t.open(0, 'c-main')
-  t.open(1, 'm1')
+  t.open('c-main')
+  t.open('m1')
   t.wait_for('m1 first prompt') { t.rows('m1', '.inputs').any? { |row| row['via'] == 'argv' } }
   t.run('m1', ['inbox'])
-  t.show(0)
+  t.show('c-main')
 
   # 1. Five rounds: the change is amended (its mail), m1 reads and redispatches the same change.
   publish_trigger(t.peer('m1', '.on-nudge'), [{argv: ['inbox']}, {argv: ['declare', 'k1', 'c1']}].to_json)

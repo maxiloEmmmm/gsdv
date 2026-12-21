@@ -83,7 +83,7 @@ NmkV2Tui.run('spec', LEDGER) do |t|
 
   t.start
   t.baseline
-  t.open(1, 'n1')
+  t.open('n1')
 
   # 1. add-step: committed, held until loaded, routed to n1's one M; the new step is found.
   body = fragment.call('step.md', "导出 Excel 文件。\n\n### 需要验证如下\n#### 导出 case\n得到 xlsx。\n")
@@ -131,7 +131,7 @@ NmkV2Tui.run('spec', LEDGER) do |t|
                             text: '退款走哪个通道？', at: 0, state: {state: 'pending'}}
     l['serials']['question'] = 9
   end
-  t.open(1, 'n1')
+  t.open('n1')
   row = t.run('n1', ['spec', 'drop', 'workspace#p001/t001/bbbbb2'])
   t.check(row['status'].zero? && row['out'].include?('已取消 c2'), 'drop reply names the cancelled change', row)
   t.check(!t.on_main(TASK).include?('bbbbb2'), 'the step is gone from main')
@@ -167,7 +167,7 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   t.wait_for('the branch lock released after the kill', 15) { !File.exist?(lock) }
   File.delete(slow)
   t.restart
-  t.open(1, 'n1')
+  t.open('n1')
   row = t.run('n1', ['spec', 'edit', 'aaaaa1', '--old-file', old, '--new-file', new])
   t.check(row['status'].zero? && row['out'].include?('已写入'), 'the next spec write after the kill commits', row)
   t.check(t.on_main(TASK).include?('导出 CSV，UTF-8。'), 'the edit is on main')

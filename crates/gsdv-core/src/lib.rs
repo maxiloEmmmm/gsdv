@@ -41,6 +41,7 @@ pub mod nmk_trunk;
 pub mod nmk_turn_loop;
 pub mod nmk_usage;
 pub mod nmk_verify;
+pub mod nmk_view;
 pub mod nmk_worktree;
 pub mod self_exe;
 pub mod session_stream;

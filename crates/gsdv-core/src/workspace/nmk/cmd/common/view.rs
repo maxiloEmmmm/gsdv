@@ -40,20 +40,7 @@ impl<'a> View<'a> {
         let ledger = rt.nmk_ledger(caller.index)?;
         let slot = &rt.slots[caller.index];
         let nodes = slot.nmk.as_ref();
-        let live = ledger
-            .agents
-            .keys()
-            .map(|id| {
-                let live = Live {
-                    running: nodes.is_some_and(|view| view.running(id)),
-                    busy: nodes
-                        .and_then(|view| view.live.get(id))
-                        .is_some_and(|node| node.busy),
-                    spinning: rt.nmk_spinning(caller.index, id),
-                };
-                (id.clone(), live)
-            })
-            .collect();
+        let live = rt.nmk_live(caller.index);
         static EMPTY: std::sync::OnceLock<Graph> = std::sync::OnceLock::new();
         Ok(Self {
             ledger,

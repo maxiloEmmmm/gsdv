@@ -18,6 +18,13 @@ require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
 require File.expand_path('tests/e2e/fixtures/nmk_trigger.rb')
 require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/xxh3.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_v2_nav.rb')
+include NmkV2Nav
+
+# The ledger as saved. Example: ledger.dig('agents', 'm1').
+def ledger
+  JSON.parse(File.read(@ledger_path))
+end
 
 # Wait until the block returns a truthy value, e.g. a file appears; fail after `seconds`.
 # Example: wait_for('ledger') { File.file?(path) } -> true.
@@ -41,17 +48,12 @@ def keys(*names)
   system('tmux', '-L', @socket, 'send-keys', '-t', @pane, *names) || raise('tmux send-keys failed')
 end
 
-# Open the agent on list row `row` (0 = first): back to the list, cursor to the top, down, Enter;
-# again until its process (a new pid) is there, since N and M wait for the lease gate.
-# Example: open(3, 'm1') -> m1 runs and its terminal is shown.
-def open(row, id)
+# Open agent `id` like the user (nmk_v2_nav.rb `show`), again until its process (a new pid)
+# is there, since N and M wait for the lease gate. Example: open('m1') -> m1 runs.
+def open(id)
   before = File.file?(peer(id, '.pids')) ? File.readlines(peer(id, '.pids')).size : 0
   wait_for("#{id} started", 60) do
-    keys('F7')
-    sleep 0.2
-    6.times { keys('Up') }
-    row.times { keys('Down') }
-    keys('Enter')
+    show(id)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 3
     started = false
     until started || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
@@ -86,7 +88,7 @@ end
 def start_tui
   system(@env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', 'ledger', '-x', '140',
          '-y', '40', '-c', @workspace, @binary, 'tui', '--fps', '30') || raise('cannot start the TUI')
-  wait_for('the NMK agent list') { screen.include?('c-main') }
+  wait_for('the NMK NS list') { screen.include?('Overview') && screen.include?('+ NS') }
 end
 
 source = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
@@ -118,6 +120,7 @@ Dir.mktmpdir('gsdv-nmk-ledger-', '/tmp') do |run|
                                                nmk_settings: {mode: 'nmk'}}]))
   nmk_dir = File.join(run, 'nmk', Xxh3.hex(@workspace))
   ledger_path = File.join(nmk_dir, 'ledger.json')
+  @ledger_path = ledger_path
   @socket = "gsdv-nmk-ledger-#{Process.pid}"
   @pane = 'ledger:0.0'
   @env = {'PATH' => bin + File::PATH_SEPARATOR + ENV.fetch('PATH'), 'NMK_FIXTURE_DIR' => @peers,
@@ -138,7 +141,7 @@ Dir.mktmpdir('gsdv-nmk-ledger-', '/tmp') do |run|
     puts 'ok fresh store: NS Main in ledger.json, v1 nmk key neither read nor migrated'
 
     # 2. The main dialogue: whoami, no unread line (it has no mailbox).
-    open(0, 'c-main')
+    open('c-main')
     row = run('c-main', ['whoami'])
     check(row['status'].zero? && row['out'].include?('你是 c-main') && row['out'].include?('主对话'), 'main whoami', row)
     check(!row['out'].include?('未读'), 'no unread line for the main dialogue', row)
@@ -160,13 +163,13 @@ Dir.mktmpdir('gsdv-nmk-ledger-', '/tmp') do |run|
     ledger['serials'] = (ledger['serials'] || {}).merge('n' => 2, 'm' => 1)
     File.write(ledger_path, JSON.pretty_generate(ledger))
     start_tui
-    open(0, 'c-main')
+    open('c-main')
     session = JSON.parse(File.readlines(peer('c-main', '.sessions')).last)
     check(session['resumed'] && session['thread'] == thread, 'c-main resumed its session after the restart', session)
     puts 'ok ledger persists across restart: c-main resumes its thread'
 
     # 4. An N: whoami, and `--as` is refused.
-    open(1, 'n1')
+    open('n1')
     row = run('n1', ['--json', 'whoami'])
     who = JSON.parse(row['out'])
     check(who['role'] == 'n' && who['agent'] == 'n1' && !who.key?('unread'), 'N whoami', row)
@@ -175,7 +178,7 @@ Dir.mktmpdir('gsdv-nmk-ledger-', '/tmp') do |run|
     puts 'ok N: whoami, --as refused'
 
     # 5. An M and its K: whoami, attribution, rules, inbox, every reply with the unread line.
-    open(3, 'm1')
+    open('m1')
     row = run('m1', ['whoami'])
     check(row['status'].zero? && row['out'].include?('你是 m1') && row['out'].rstrip.end_with?(unread_line(nil)), 'M whoami', row)
     row = run('m1', {argv: ['--json', 'whoami'], as: 'k1'})
@@ -204,7 +207,7 @@ Dir.mktmpdir('gsdv-nmk-ledger-', '/tmp') do |run|
     before = File.read(ledger_path)
     FileUtils.chmod(0o555, nmk_dir)
     begin
-      open(2, 'n2')
+      open('n2')
       run('n2', ['whoami'])
       wait_for('NMK paused') do
         reason = JSON.parse(run('n2', ['--json', 'whoami'])['out'])['paused']

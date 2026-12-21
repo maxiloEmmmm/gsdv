@@ -1,0 +1,69 @@
+//! The runtime's side of the NMK view model ([`crate::nmk_view`]): each agent's process as the
+//! reads see it, and the view built from what the runtime holds, reused while its inputs stay
+//! the same.
+use super::*;
+use crate::nmk_read::Live;
+use crate::nmk_view::{NmkView, ViewSource};
+use std::hash::{Hash, Hasher};
+
+impl WorkspaceRuntime {
+    /// Each ledger agent's process in the workspace at `index`, e.g. {"c-main": running idle,
+    /// "m1": not running}; an unreadable ledger gives none.
+    pub(super) fn nmk_live(&self, index: usize) -> BTreeMap<String, Live> {
+        let Ok(ledger) = self.nmk_ledger(index) else {
+            return BTreeMap::new();
+        };
+        let nodes = self.slots[index].nmk.as_ref();
+        ledger
+            .agents
+            .keys()
+            .map(|id| {
+                let node = nodes.and_then(|view| view.live.get(id));
+                let live = Live {
+                    running: nodes.is_some_and(|view| view.running(id)),
+                    busy: node.is_some_and(|node| node.busy),
+                    spinning: node.is_some_and(|node| node.spinning),
+                };
+                (id.clone(), live)
+            })
+            .collect()
+    }
+
+    /// The NMK view of the workspace at `path`, rebuilt only when the ledger, the loaded tree,
+    /// a process, a status, the center or the detail panel changed. Example: two frames with
+    /// nothing new -> the same `Arc`; a closed workspace or unreadable ledger -> None.
+    pub fn nmk_view_model(&mut self, path: &Path) -> Option<Arc<NmkView>> {
+        let index = self.slot_index_by_path(path)?;
+        let live = self.nmk_live(index);
+        let slot = &self.slots[index];
+        let ledger = slot.data.nmk_ledger.get().ok()?;
+        let view = slot.nmk.as_ref()?;
+        let mut hasher = std::hash::DefaultHasher::new();
+        slot.data.nmk_ledger.rev().hash(&mut hasher);
+        Arc::as_ptr(&view.facts.graph).hash(&mut hasher);
+        view.requirements.len().hash(&mut hasher);
+        for (id, live) in &live {
+            (id, live.running, live.busy, live.spinning).hash(&mut hasher);
+        }
+        view.statuses.hash(&mut hasher);
+        view.center.hash(&mut hasher);
+        view.detail.hash(&mut hasher);
+        let key = hasher.finish();
+        if let Some((cached, model)) = &view.view_cache
+            && *cached == key
+        {
+            return Some(model.clone());
+        }
+        let model = Arc::new(crate::nmk_view::build(&ViewSource {
+            ledger,
+            live: &live,
+            requirements: &view.requirements,
+            graph: &view.facts.graph,
+            statuses: &view.statuses,
+            center: &view.center,
+            detail: view.detail.as_deref(),
+        }));
+        self.slots[index].nmk.as_mut()?.view_cache = Some((key, model.clone()));
+        Some(model)
+    }
+}

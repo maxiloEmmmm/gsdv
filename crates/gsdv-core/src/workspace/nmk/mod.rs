@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod action;
 mod amend;
 mod branch;
 mod cancel;
@@ -23,6 +24,8 @@ mod ledger;
 mod line;
 mod load_check;
 mod nodes;
+mod pause;
+mod pending;
 mod plan_spec;
 mod probe;
 mod read_limit;
@@ -36,6 +39,7 @@ mod spec_commit;
 mod spec_event;
 mod spec_reply;
 mod verify;
+mod view;
 mod workspace_env;
 mod worktree;
 pub use lease::{LeaseEvent, LeaseSlot};
@@ -73,9 +77,8 @@ pub enum RuntimeEvent {
     ModeChecked(PathBuf, u128, Result<(), crate::nmk_git::GitProblem>),
     /// Local listener is accepting agent requests.
     SocketReady,
-    /// The user opens an agent's conversation: start or resume it and show its terminal,
-    /// e.g. (/w, "c-main").
-    Open(PathBuf, String),
+    /// The user acted in the NMK view, e.g. (/w, Pending("d155")) for a 待确认 click.
+    Action(PathBuf, crate::nmk_view::NmkAction),
     /// User keys, paste or quick reply for an agent's terminal; the only input route to it.
     Input(PathBuf, String, AgentKind, NmkInput),
     /// Detach the visible terminal without stopping its process, e.g. F7 on n1.
@@ -248,7 +251,7 @@ impl WorkspaceRuntime {
                 self.nmk_socket_ready = true;
                 self.start_nmk_guards();
             }
-            RuntimeEvent::Open(path, id) => self.nmk_open(&path, &id),
+            RuntimeEvent::Action(path, action) => self.nmk_action(&path, action),
             RuntimeEvent::Input(path, id, kind, input) => self.nmk_input(&path, &id, kind, input),
             RuntimeEvent::Close(path, id, kind) => self.nmk_close(&path, &id, kind),
             RuntimeEvent::TerminalSpawned(path, id, generation, result) => {

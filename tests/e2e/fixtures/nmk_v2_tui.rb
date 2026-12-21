@@ -1,10 +1,12 @@
 # One NMK v2 E2E run through the real TUI, socket and store writer with the fake provider v2
 # (nmk_provider_v2.rb as `codex` and `claude`): a git workspace with a settled lease gate, a
 # ledger.json written before gsdv starts, and helpers to open agents, make them run commands and
-# read what they received. Used by nmk_lifecycle.sh, nmk_mail_nudge.sh and nmk_antispin.sh.
+# read what they received. Agents open the way the user opens them (nmk_v2_nav.rb). Used by
+# nmk_lifecycle.sh, nmk_mail_nudge.sh, nmk_antispin.sh, nmk_proposals.sh, nmk_spec.sh, tui_nmk.sh
+# and nmk_pending_flow.sh.
 # Example:
 #   NmkV2Tui.run('lifecycle', agents: {'m1' => {ns: 'main', role: 'm', label: 'a'}}) do |t|
-#     t.start; t.open(2, 'm1'); t.run('m1', ['inbox'])
+#     t.start; t.open('m1'); t.run('m1', ['inbox'])
 #   end
 require 'digest'
 require 'fileutils'
@@ -14,10 +16,13 @@ require 'tmpdir'
 require File.expand_path('e2e_cleanup.rb', __dir__)
 require File.expand_path('lease_gate.rb', __dir__)
 require File.expand_path('nmk_trigger.rb', __dir__)
+require File.expand_path('nmk_v2_nav.rb', __dir__)
 require File.expand_path('tmux_capture.rb', __dir__)
 require File.expand_path('xxh3.rb', __dir__)
 
 class NmkV2Tui
+  include NmkV2Nav
+
   # Run directory, workspace, fake provider folder, ledger.json and events.jsonl paths.
   attr_reader :run_dir, :workspace, :peers, :ledger_path, :events_path
 
@@ -156,27 +161,22 @@ class NmkV2Tui
     TmuxCapture.capture(@socket, @pane, '-S', '-40')
   end
 
-  # Start gsdv's TUI in a fresh tmux server and wait for the agent list.
-  # Example: start -> "c-main" on screen.
+  # The TUI's finished frame. Example: screen.include?('Overview').
+  def screen
+    TmuxCapture.capture(@socket, @pane)
+  end
+
+  # Start gsdv's TUI in a fresh tmux server and wait for the NS list with its tabs.
+  # Example: start -> "Overview" on screen.
   def start
-    system(@env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', @name, '-x', '140',
-           '-y', '40', '-c', @workspace, @binary, 'tui', '--fps', '30') || raise('cannot start the TUI')
-    wait_for('the NMK agent list') { TmuxCapture.capture(@socket, @pane).include?('c-main') }
+    system(@env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', @name, '-x', '160',
+           '-y', '45', '-c', @workspace, @binary, 'tui', '--fps', '30') || raise('cannot start the TUI')
+    wait_for('the NMK NS list') { screen.include?('Overview') && screen.include?('+ NS') }
   end
 
   # Stop gsdv and every process under its tmux server. Example: stop -> nothing left running.
   def stop
     E2eCleanup.stop_tmux(@socket)
-  end
-
-  # Show list row `row` (0 = first): back to the list, cursor to the top, down, Enter.
-  # Example: show(1) -> n1's terminal is the visible one (started when it was not running).
-  def show(row)
-    keys('F7')
-    sleep 0.2
-    8.times { keys('Up') }
-    row.times { keys('Down') }
-    keys('Enter')
   end
 
   # Close the visible terminal (the agent keeps running). Example: hide -> nothing shown.
@@ -185,12 +185,12 @@ class NmkV2Tui
     sleep 0.2
   end
 
-  # Open the agent on list row `row` and wait for a new launch of it (N and M wait for the lease
-  # gate). Example: open(3, 'm1') -> m1 runs and its terminal is shown.
-  def open(row, id)
+  # Open agent `id` like the user (nmk_v2_nav.rb `show`) and wait for a new launch of it (N and M
+  # wait for the lease gate). Example: open('m1') -> m1 runs and its terminal is shown.
+  def open(id)
     before = pids(id).size
     wait_for("#{id} started", 60) do
-      show(row)
+      show(id)
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 3
       sleep 0.1 until pids(id).size > before || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
       pids(id).size > before
