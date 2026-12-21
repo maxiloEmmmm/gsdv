@@ -114,11 +114,17 @@ impl NmkTui {
         let language = app.ctl.app_language;
         let Some(model) = self.model.clone() else {
             self.hits.clear();
-            pane_note(
-                frame,
-                area,
-                i18n::text(language, "Starting Agent terminal..."),
-            );
+            // An unreadable ledger keeps NMK down: say why instead of waiting forever.
+            let note = match app.ctl.workspace.nmk_ledger_unreadable(&self.workspace) {
+                Some(reason) => i18n::text_with_arg(
+                    language,
+                    "NMK ledger unreadable (file kept, NMK stays off): {reason}",
+                    "{reason}",
+                    reason,
+                ),
+                None => i18n::text(language, "Starting Agent terminal...").to_owned(),
+            };
+            pane_note(frame, area, &note);
             return None;
         };
         let side_width = (area.width * 45 / 100).clamp(area.width.min(30), 66);
