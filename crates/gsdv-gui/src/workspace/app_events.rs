@@ -213,7 +213,7 @@ impl GsdvGuiApp {
         mut input: egui::InputState,
     ) -> Option<InputRuntimeRequest> {
         let workspace = self.ctl.current_workspace();
-        let nmk_mode = workspace.is_some_and(|workspace| workspace.nmk.mode.is_nmk())
+        let nmk_mode = workspace.is_some_and(|workspace| workspace.nmk_settings.mode.is_nmk())
             && !self.ctl.router.current().spotlight;
         let input_layer = self.ctl.top_input_layer();
         if workspace.is_none() && input_layer.is_none() {
@@ -364,31 +364,6 @@ impl GsdvGuiApp {
     /// 这里的 match 是业务路由边界，不是第二套事件循环。
     pub(super) fn handle_app_event(&mut self, ctx: &egui::Context, event: AppEvent) {
         match event {
-            // The desktop reads a Step in its workflow editor. A click from another workspace
-            // still reaches the shared runtime, which records it for that workspace.
-            AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
-                path,
-                gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
-            ))) => {
-                let target = self
-                    .ctl
-                    .current_workspace()
-                    .filter(|ws| ws.nmk.mode.is_nmk() && ws.path == path)
-                    .and_then(|_| self.ctl.workspace.nmk_view(&path))
-                    .and_then(|view| view.requirements.iter().find(|row| row.id == id))
-                    .and_then(|row| row.markdown_target());
-                match target {
-                    Some(target) => self
-                        .request_workflow_target_with_mode(target, WorkflowTargetOpenMode::NmkStep),
-                    None => {
-                        self.ctl
-                            .handle_workspace_event(WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
-                                path,
-                                gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
-                            )))
-                    }
-                }
-            }
             AppEvent::Workspace(WorkspaceEvent::ProcessPendingSettingsSideEffects) => {
                 self.ctl
                     .handle_workspace_event(WorkspaceEvent::ProcessPendingSettingsSideEffects);

@@ -21,6 +21,5 @@ impl WorkspaceApp {
         } else {
             self.ctl.router.push(next);
         }
-        self.ctl.enter_nmk_workspace();
     }
 }

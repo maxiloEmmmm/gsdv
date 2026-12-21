@@ -29,7 +29,8 @@ fn test_agent_rows() -> Vec<crate::workspace::data::AgentRowViewData> {
 
 fn test_workspace() -> WorkspaceViewData {
     WorkspaceViewData {
-        nmk: Default::default(),
+        nmk_settings: Default::default(),
+        nmk_ledger: gsdv_core::nmk_ledger::LedgerFile::load(Path::new("/nonexistent/gsdv-test")),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -2237,7 +2238,8 @@ fn help_shortcut_event_uses_current_modifiers_when_event_modifiers_lag() {
 #[test]
 fn outline_panel_needs_workspace() {
     let workspace = WorkspaceViewData {
-        nmk: Default::default(),
+        nmk_settings: Default::default(),
+        nmk_ledger: gsdv_core::nmk_ledger::LedgerFile::load(Path::new("/nonexistent/gsdv-test")),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -2277,7 +2279,8 @@ fn outline_panel_needs_workspace() {
 #[test]
 fn workspace_terminal_drawer_opens() {
     let workspace = WorkspaceViewData {
-        nmk: Default::default(),
+        nmk_settings: Default::default(),
+        nmk_ledger: gsdv_core::nmk_ledger::LedgerFile::load(Path::new("/nonexistent/gsdv-test")),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -2839,7 +2842,8 @@ fn network_settings_change_tip_tracks_dialog_open_baseline() {
 #[test]
 fn helix_drawer_is_workspace_scoped() {
     let workspace = WorkspaceViewData {
-        nmk: Default::default(),
+        nmk_settings: Default::default(),
+        nmk_ledger: gsdv_core::nmk_ledger::LedgerFile::load(Path::new("/nonexistent/gsdv-test")),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -2887,7 +2891,8 @@ fn helix_drawer_is_workspace_scoped() {
 #[test]
 fn helix_toggle_closes_drawer() {
     let workspace = WorkspaceViewData {
-        nmk: Default::default(),
+        nmk_settings: Default::default(),
+        nmk_ledger: gsdv_core::nmk_ledger::LedgerFile::load(Path::new("/nonexistent/gsdv-test")),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,

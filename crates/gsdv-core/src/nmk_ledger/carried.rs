@@ -1,8 +1,224 @@
-//! Types v2 keeps unchanged from v1, under their v2 names. They stay defined once, in
-//! `nmk_model`, until P2 removes v1 and moves them here; e.g. `Review` is `NmkReview`.
-pub use crate::nmk_model::{
-    LaneKey, NmkDelivery as Delivery, NmkEnvironmentPause as EnvironmentPause,
-    NmkIntegrated as Integrated, NmkIntegration as Integration, NmkLane as Lane,
-    NmkMergeStatus as MergeStatus, NmkReview as Review, NmkReviewStatus as ReviewStatus,
-    NmkSpecReference as SpecReference, NmkSpecSnapshot as SpecSnapshot,
-};
+//! Records v2 keeps from v1's verification and merge line, each defined once here: spec
+//! snapshots, deliveries, merge lanes and their trial worktrees, review rounds and the
+//! workspace pause. Deliveries and merges are keyed by K label, e.g. "k13".
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Where a plan's spec is: the commit of the step's repository's spec branch gsdv had loaded
+/// when the plan was handed out, and the step's document in it.
+/// Example: {commit: "3f2a…", repo: "svc/a", document: "gsdv-spec/ps/a1b2.p/c3d4.t.md"}.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpecSnapshot {
+    /// Spec branch commit, e.g. "3f2a9c…".
+    pub commit: String,
+    /// The step's repository relative to the workspace ("" for the workspace's own), e.g. "svc/a".
+    #[serde(default)]
+    pub repo: PathBuf,
+    /// The document holding the step, relative to its repository, as git sees it in `commit`,
+    /// e.g. "gsdv-spec/ps/a1b2.p/c3d4.t.md".
+    pub document: PathBuf,
+    /// The coordination nodes whose References reach the step, walked up level by level, each
+    /// at the commit its repository's spec checkout was loaded from at the same time, e.g.
+    /// [orbit-api#cmyr/bftc at 4034262] for a step of orbit-common.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<SpecReference>,
+}
+
+/// One coordination node of a plan's spec snapshot: where its document is read.
+/// Example: {node: "orbit-api#cmyr/bftc", commit: "4034262…", repo: "core/orbit-api",
+/// document: "gsdv-spec/ps/cmyr.api/bftc.task-due.md"}.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpecReference {
+    /// The node's ID in the reference graph, e.g. "orbit-api#cmyr/bftc".
+    pub node: String,
+    /// Spec branch commit of its repository, e.g. "4034262…".
+    pub commit: String,
+    /// Its repository relative to the workspace ("" for the workspace's own), e.g. "core/orbit-api".
+    #[serde(default)]
+    pub repo: PathBuf,
+    /// The document holding the node, relative to its repository, as git sees it in `commit`.
+    pub document: PathBuf,
+}
+
+/// A K's delivery: its branch head at `result`, e.g. c4 by k13 plan 1 at nmk/main/c4 3f2a.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delivery {
+    /// Plan the delivery answered, e.g. 1.
+    pub plan: u64,
+    /// Branch delivered, e.g. "nmk/main/c4"; the change is `merge-base(trunk, head)..head`.
+    #[serde(default)]
+    pub branch: String,
+    /// Branch head at `result`, e.g. "3f2a…".
+    pub head: String,
+    /// How each case of a development delivery was verified; None for other kinds. A landing
+    /// runs its `--cmd` cases again only when its candidate differs from the tree they passed
+    /// on in paths they may read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<crate::nmk_verify::NmkVerified>,
+    /// The delivery went back to its K (it stopped merging into the trunk).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflict: bool,
+}
+
+/// Where a K's delivered branch stands: trial worktree, then trunk, e.g. `Integrated`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeStatus {
+    /// Checked and waiting for the next trial-worktree rebuild.
+    Queued,
+    /// In the trial worktree awaiting a verdict; lists the touched paths.
+    Integrated {
+        /// Paths the branch changes against the trunk, e.g. `["src/a.rs"]`.
+        files: Vec<String>,
+    },
+    /// Squashed into the trunk; lists the touched paths.
+    Landed {
+        /// Paths the squash commit changes, e.g. `["src/a.rs"]`.
+        files: Vec<String>,
+    },
+    /// The branch changes nothing against the trunk, e.g. a smoke run.
+    Empty,
+    /// The branch no longer merges into the trunk; its K resolves and reports again.
+    Conflict {
+        /// What conflicts, e.g. `src/a.rs`.
+        detail: String,
+    },
+    /// The branch merges into the trunk but not next to other deliveries awaiting a verdict;
+    /// it enters the trial worktree once those are accepted or returned.
+    Waiting {
+        /// Changes it waits for, e.g. `["c71"]`.
+        behind: Vec<String>,
+    },
+}
+
+/// One merge lane: a target branch of one repository. Same lane runs one job at a time (one
+/// ref, one CAS); different lanes run in parallel. Example: (svc/zettos-task, release/3.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct LaneKey {
+    /// Repository relative to the workspace ("" = the workspace's own repo), e.g. "svc/a".
+    #[serde(default)]
+    pub repo: PathBuf,
+    /// Target branch, e.g. "release/3.2".
+    pub branch: String,
+}
+
+impl LaneKey {
+    /// Build a key. Example: ("svc/a", "main") -> svc/a @ main.
+    pub fn new(repo: impl Into<PathBuf>, branch: impl Into<String>) -> Self {
+        Self {
+            repo: repo.into(),
+            branch: branch.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for LaneKey {
+    /// Short label for replies and journal rows, e.g. `svc/a · release/3.2`; the workspace's own
+    /// repo shows as `.`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let repo = if self.repo.as_os_str().is_empty() {
+            ".".to_owned()
+        } else {
+            self.repo.display().to_string()
+        };
+        write!(f, "{repo} · {}", self.branch)
+    }
+}
+
+/// Ledger record of one lane: the branch head gsdv last saw and the lane's trial worktree.
+/// Example: {key: (svc/a, main), head: "1b42…", trial: None}.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lane {
+    /// Repository and target branch.
+    pub key: LaneKey,
+    /// Head gsdv last saw or advanced the branch to, e.g. "1b42a4e…".
+    #[serde(default)]
+    pub head: String,
+    /// The lane's trial worktree, while deliveries await a verdict (removed when none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<Integration>,
+}
+
+/// A lane's trial worktree: the trunk head plus every branch awaiting a verdict, merged in
+/// order, e.g. main + nmk/main/c4 + nmk/main/c6.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Integration {
+    /// Root of the trial worktree, e.g. ~/.gsdv/nmk/<ws>/integration.
+    pub path: PathBuf,
+    /// The workspace's place inside it, where the user builds and tries deliveries.
+    pub cwd: PathBuf,
+    /// Trunk head the branches are merged onto, e.g. "1b42…".
+    pub base: String,
+    /// Commit checked out in the trial worktree, e.g. "9c1d…".
+    pub head: String,
+    /// Applied deliveries in order.
+    pub entries: Vec<Integrated>,
+    /// Every delivery the last rebuild was asked for, in order, including the ones left out
+    /// (waiting or conflicting); the rebuild is redone when this list changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tried: Vec<Integrated>,
+}
+
+/// One delivery applied in the trial worktree, e.g. c4 by k13 at head 3f2a.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Integrated {
+    /// Change the patch belongs to, e.g. "c4".
+    pub change_id: String,
+    /// K label that produced it, e.g. "k13".
+    pub k: String,
+    /// Delivery head, so a redelivery of the same change is noticed, e.g. "3f2a…".
+    pub head: String,
+}
+
+/// One delivery round of a change and its verdict, e.g. round 2 pending.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Review {
+    /// Increasing round number, scoped to the change, e.g. 2.
+    pub round: u64,
+    /// Delivery summary, e.g. "导出按钮完成".
+    pub summary: String,
+    /// K results visible when the round was handed in, by K label, e.g. k13 -> "done: …".
+    pub results: BTreeMap<String, String>,
+    /// Outstanding approval or the recorded disposition.
+    pub status: ReviewStatus,
+    /// Unix milliseconds when it was handed in.
+    #[serde(default)]
+    pub at: u64,
+    /// Why the change's M reads the diff and decides this round (only tests changed, or an
+    /// `--on` / `--note` case), e.g. "改动全在测试路径".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager_review: Option<String>,
+}
+
+/// Outcome of a delivery round, e.g. `Returned` with the reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewStatus {
+    /// Waiting for a verdict.
+    Pending,
+    /// Accepted.
+    Accepted,
+    /// The requirement changed while this delivery waited for its verdict.
+    Superseded,
+    /// Sent back for another pass.
+    Returned {
+        /// What to change, e.g. "导出缺少表头".
+        feedback: String,
+    },
+}
+
+/// A shared execution fault that stops the workspace's M until the user resumes it, e.g. a
+/// full disk reported by the disk guard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentPause {
+    /// Who detected it: an M, "m1:k13", or a gsdv subsystem such as "disk guard".
+    pub reported_by: String,
+    /// Brief description of the fault and where execution stopped, e.g. "free disk 1.2 GB".
+    pub reason: String,
+    /// Unix milliseconds when the pause began.
+    pub at: u64,
+    /// Agents that were running when the pause stopped them, e.g. ["m1"].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped: Vec<String>,
+}

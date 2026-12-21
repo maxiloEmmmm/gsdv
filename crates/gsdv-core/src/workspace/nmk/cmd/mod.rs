@@ -1,0 +1,271 @@
+//! `gsdv nmk` requests in the drain: who the caller is (token, `--as`, Codex thread), the store
+//! pause, routing to the caller's role (`common` for the read-only commands, then `main`, `n`,
+//! `m`, `k`), and the one reply exit, which ends every reply to an M or a K with its unread line.
+mod common;
+mod k;
+mod m;
+mod main;
+mod n;
+
+use super::*;
+use crate::nmk_cli::Command;
+use crate::nmk_journal::NmkEvent;
+use crate::nmk_ledger::AgentRole;
+use crate::nmk_socket::{Reply, Request};
+use serde_json::{Value, json};
+
+/// Who sent a command, as gsdv verified it, e.g. {m1, M, NS main, k: Some("k13")} for
+/// `gsdv nmk --as k13 …` run inside m1.
+pub(super) struct Caller {
+    /// Rail position of its workspace.
+    pub index: usize,
+    /// The agent process that ran it, e.g. "m1".
+    pub agent: String,
+    /// That agent's role.
+    pub role: AgentRole,
+    /// Its NS, e.g. "main".
+    pub ns: String,
+    /// The K inside the M (`--as`), e.g. Some("k13").
+    pub k: Option<String>,
+}
+
+impl Caller {
+    /// The name replies and the journal use, e.g. "m1" or "m1:k13".
+    pub fn name(&self) -> String {
+        match &self.k {
+            Some(k) => format!("{}:{k}", self.agent),
+            None => self.agent.clone(),
+        }
+    }
+}
+
+/// A command's answer before the unread line: compact text, and the same as JSON for
+/// `--json`. Example: {text: "你是 m1 …", json: {"agent": "m1", …}}.
+pub(super) struct Out {
+    /// What the agent reads, e.g. "你是 m1（M · billing · NS Main）".
+    pub text: String,
+    /// The same for tests, e.g. {"agent": "m1"}.
+    pub json: Value,
+}
+
+/// A handled command: Ok, or refused with the reason (text and JSON).
+pub(super) type Handled = Result<Out, Out>;
+
+/// A refusal whose JSON is `{"error": text}`. Example: "c9 belongs to m2" -> {text, {"error":
+/// "c9 belongs to m2"}}.
+pub(super) fn refuse(text: impl Into<String>) -> Out {
+    let text = text.into();
+    Out {
+        json: json!({ "error": text }),
+        text,
+    }
+}
+
+/// The refusal of a command this build does not carry out yet.
+/// Example: Inbox -> "`inbox` is not implemented in this build …", {"error": "not implemented
+/// in this build", "command": "inbox"}.
+pub(super) fn not_implemented(command: &Command) -> Out {
+    let verb = command.verb();
+    Out {
+        text: format!(
+            "`{verb}` is not implemented in this build: NMK v2 is being rebuilt and this command comes in a later phase"
+        ),
+        json: json!({"error": "not implemented in this build", "command": verb}),
+    }
+}
+
+/// The refusal of a command another role runs. Example: (Inbox, "n1 (N)") -> "`inbox` is not
+/// a command of n1 (N); `gsdv nmk help` lists who runs what".
+pub(super) fn not_yours(command: &Command, caller: &Caller) -> Out {
+    let who = match &caller.k {
+        Some(_) => "K".to_owned(),
+        None => caller.role.title().to_owned(),
+    };
+    refuse(format!(
+        "`{}` is not a command of {} ({who}); `gsdv nmk help` lists who runs what",
+        command.verb(),
+        caller.name()
+    ))
+}
+
+impl WorkspaceRuntime {
+    /// Handle one `gsdv nmk` request and build its reply. Example: m1's `--as k13 whoami` ->
+    /// "你是 m1:k13 …\n未读 0 条（`gsdv nmk --as k13 inbox`）".
+    pub(super) fn nmk_request(&mut self, request: Request) -> Reply {
+        let json = request.json;
+        if request.command.is_signal() {
+            self.nmk_hook(request);
+            return Ok(Value::Object(Default::default()));
+        }
+        if matches!(
+            request.command,
+            Command::PlainAddStep { .. } | Command::PlainSubmit { .. }
+        ) {
+            let valid = self.slot_index_by_path(&request.workspace).is_some()
+                && request.token == super::spec_token(&request.workspace, &request.agent_id);
+            let out = if valid {
+                not_implemented(&request.command)
+            } else {
+                refuse("Invalid agent capability")
+            };
+            return Err(if json { out.json.to_string() } else { out.text });
+        }
+        let caller = match self.nmk_caller(&request) {
+            Ok(caller) => caller,
+            Err(error) => {
+                let out = refuse(error);
+                return Err(if json { out.json.to_string() } else { out.text });
+            }
+        };
+        let command = request.command;
+        let verb = command.verb();
+        let paused = self.workspace_store_paused.borrow().clone();
+        let handled = match paused {
+            Some(reason) if !command.reads_only() => Err(refuse(format!(
+                "NMK is paused: the workspace store could not be saved ({reason}); only read commands run until a save succeeds"
+            ))),
+            _ if common::owns(&command) => common::handle(self, &caller, command),
+            _ if caller.k.is_some() => k::handle(self, &caller, command),
+            _ => match caller.role {
+                AgentRole::Main => main::handle(self, &caller, command),
+                AgentRole::N => n::handle(self, &caller, command),
+                AgentRole::M => m::handle(self, &caller, command),
+            },
+        };
+        crate::nmk_journal::record(
+            &self.slots[caller.index].data.path,
+            NmkEvent::Cmd,
+            json!({"agent": caller.name(), "op": verb, "ok": handled.is_ok()}),
+        );
+        self.nmk_reply(&caller, handled, json)
+    }
+
+    /// Who sent a request: a live process with its token, an agent of the ledger; `--as` only
+    /// from an M; a Codex command from another thread than the process's own only with
+    /// `--as`. The first Codex thread seen registers the process's session.
+    /// Example: n1 with `--as k1` -> Err("--as is for a K inside its M …").
+    fn nmk_caller(&mut self, request: &Request) -> Result<Caller, String> {
+        let index = self
+            .slot_index_by_path(&request.workspace)
+            .ok_or("Unknown workspace")?;
+        let live = self
+            .nmk_view(&request.workspace)
+            .and_then(|view| view.live.get(&request.agent_id))
+            .filter(|live| live.token == request.token)
+            .ok_or("Invalid agent capability")?;
+        let (kind, session) = (live.kind, live.session.clone());
+        let agent = self
+            .nmk_ledger(index)?
+            .agents
+            .get(&request.agent_id)
+            .ok_or_else(|| {
+                format!(
+                    "{} is no longer in this workspace's ledger",
+                    request.agent_id
+                )
+            })?;
+        let (role, ns) = (agent.role, agent.ns.clone());
+        if let Some(k) = &request.as_k {
+            if role != AgentRole::M {
+                return Err(format!(
+                    "--as is for a K inside its M; {} is {} and runs commands without it",
+                    request.agent_id,
+                    role.title()
+                ));
+            }
+            if !crate::nmk_ledger::is_k_label(k) {
+                return Err(format!("bad K name {k:?}: use k and digits, e.g. k13"));
+            }
+        }
+        if let (AgentKind::Codex, Some(thread), None) =
+            (kind, request.codex_thread.as_deref(), &request.as_k)
+        {
+            match session {
+                None => self.nmk_register_session(index, &request.agent_id, thread, "thread")?,
+                Some(own) if own != thread => {
+                    return Err(format!(
+                        "this command ran in Codex thread {thread}, not in {}'s own thread {own}: a K inside an M runs every command with --as kNN",
+                        request.agent_id
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(Caller {
+            index,
+            agent: request.agent_id.clone(),
+            role,
+            ns,
+            k: request.as_k.clone(),
+        })
+    }
+
+    /// A provider hook signal of a live process; one with a stale token is ignored.
+    /// Example: SessionStart of m1 -> its session recorded; Claude Stop -> m1 idle.
+    fn nmk_hook(&mut self, request: Request) {
+        let Some(index) = self.slot_index_by_path(&request.workspace) else {
+            return;
+        };
+        let Some(kind) = self
+            .nmk_view(&request.workspace)
+            .and_then(|view| view.live.get(&request.agent_id))
+            .filter(|live| live.token == request.token)
+            .map(|live| live.kind)
+        else {
+            return;
+        };
+        match request.command {
+            Command::RegisterSession {
+                kind: reported,
+                session_id,
+                ..
+            } if reported == kind => {
+                if let Err(error) =
+                    self.nmk_register_session(index, &request.agent_id, &session_id, "hook")
+                {
+                    log::warn!("{}: session not recorded: {error}", request.agent_id);
+                }
+            }
+            Command::ClaudeActivity { busy } if kind == AgentKind::Claude => {
+                self.nmk_set_busy(&request.workspace, &request.agent_id, busy);
+            }
+            _ => {}
+        }
+    }
+
+    /// The one reply exit: a reply to an M or a K (`--as`) ends with its unread line, counted
+    /// from the ledger; `--json` carries it as `unread`. Example: m1 with 2 unread ->
+    /// "…\n未读 2 条（`gsdv nmk inbox`）"; n1 -> the text alone.
+    fn nmk_reply(&self, caller: &Caller, handled: Handled, json: bool) -> Reply {
+        let unread = match (caller.role, &caller.k) {
+            (AgentRole::M, k) => self.nmk_ledger(caller.index).ok().map(|ledger| match k {
+                Some(k) => (
+                    ledger.unread_k(&caller.agent, k),
+                    format!("gsdv nmk --as {k} inbox"),
+                ),
+                None => (ledger.unread_m(&caller.agent), "gsdv nmk inbox".to_owned()),
+            }),
+            _ => None,
+        };
+        let finish = |mut out: Out| {
+            if let Some((count, command)) = &unread {
+                out.text = format!("{}\n未读 {count} 条（`{command}`）", out.text);
+                if let Value::Object(map) = &mut out.json {
+                    map.insert("unread".into(), json!(count));
+                }
+            }
+            if json {
+                out.json
+            } else {
+                Value::String(out.text)
+            }
+        };
+        match handled {
+            Ok(out) => Ok(finish(out)),
+            Err(out) => Err(match finish(out) {
+                Value::String(text) => text,
+                value => value.to_string(),
+            }),
+        }
+    }
+}

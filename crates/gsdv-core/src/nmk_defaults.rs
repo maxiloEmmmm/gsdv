@@ -1,6 +1,7 @@
 //! Global NMK defaults inherited by a role when its project settings are empty.
+use super::AgentKind;
 use super::nmk_agent_config::{Effort, ModelSetting, RoleModels, default_model};
-use super::{AgentKind, NmkRole};
+use crate::nmk_ledger::AgentRole;
 use serde::{Deserialize, Serialize};
 
 /// One store-wide default configuration, e.g. all projects may inherit the same Codex provider.
@@ -13,7 +14,9 @@ pub struct NmkDefaults {
     pub agent: Option<AgentKind>,
     /// Empty uses the workspace or CLI Codex provider.
     pub provider: String,
-    /// Model and effort per role, indexed by [`NmkRole::index`]: N, M, K.
+    /// Model and effort per role, indexed by [`AgentRole::index`]: Main, N, M. Stored as
+    /// `role_models`; the N/M/K `roles` of older stores are ignored.
+    #[serde(rename = "role_models")]
     pub roles: [RoleModels; 3],
 }
 
@@ -31,27 +34,27 @@ impl NmkDefaults {
         }
     }
 
-    /// Global settings of one role and agent, e.g. (K, Claude).
-    pub fn setting(&self, role: NmkRole, kind: AgentKind) -> &ModelSetting {
+    /// Global settings of one role and agent, e.g. (M, Claude).
+    pub fn setting(&self, role: AgentRole, kind: AgentKind) -> &ModelSetting {
         self.roles[role.index()].get(kind)
     }
 
-    /// Resolve a blank global model back to the built-in, e.g. Codex K → gpt-6.2-sol.
-    pub fn model(&self, role: NmkRole, kind: AgentKind) -> &str {
+    /// Resolve a blank global model back to the built-in, e.g. Codex M → gpt-6.2-astra.
+    pub fn model(&self, role: AgentRole, kind: AgentKind) -> &str {
         let value = self.setting(role, kind).model.trim();
         if value.is_empty() {
-            default_model(role, kind)
+            default_model(kind)
         } else {
             value
         }
     }
 
     /// Resolve a blank or unsupported global effort, e.g. Claude → high.
-    pub fn effort(&self, role: NmkRole, kind: AgentKind) -> Effort {
+    pub fn effort(&self, role: AgentRole, kind: AgentKind) -> Effort {
         self.setting(role, kind)
             .effort
             .filter(|level| level.supported(kind))
-            .unwrap_or_else(|| Effort::default_for(role, kind))
+            .unwrap_or_else(|| Effort::default_for(kind))
     }
 
     /// Normalize editable values before saving, e.g. whitespace restores inheritance.

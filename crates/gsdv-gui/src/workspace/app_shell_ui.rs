@@ -16,7 +16,7 @@ impl GsdvGuiApp {
         let nmk = self
             .ctl
             .current_workspace()
-            .is_some_and(|ws| ws.nmk.mode.is_nmk())
+            .is_some_and(|ws| ws.nmk_settings.mode.is_nmk())
             && !self.ctl.router.current().spotlight;
         let (workspace_name, mode, file_label) = self
             .ctl
@@ -338,7 +338,7 @@ impl GsdvGuiApp {
         let Some(workspace) = self.ctl.current_workspace() else {
             return;
         };
-        let (label, icon) = if workspace.nmk.mode.is_nmk() {
+        let (label, icon) = if workspace.nmk_settings.mode.is_nmk() {
             ("Agents", "code")
         } else {
             ("N:M:K", "apartment")
@@ -350,7 +350,10 @@ impl GsdvGuiApp {
         };
         if response.clicked() {
             self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::Mode(workspace.path.clone(), workspace.nmk.mode.toggled()),
+                RuntimeEvent::Mode(
+                    workspace.path.clone(),
+                    workspace.nmk_settings.mode.toggled(),
+                ),
             )));
         }
     }
@@ -386,8 +389,11 @@ impl GsdvGuiApp {
                     }
                     let active = index == self.ctl.active_workspace();
                     // Questions for the user after the name, e.g. "问题 2".
-                    let asked = if workspace.nmk.mode.is_nmk() {
-                        gsdv_core::nmk_replies::question_count(&workspace.nmk)
+                    let asked = if workspace.nmk_settings.mode.is_nmk() {
+                        workspace
+                            .nmk_ledger
+                            .get()
+                            .map_or(0, |ledger| ledger.pending(None).len())
                     } else {
                         0
                     };
@@ -1254,7 +1260,12 @@ impl GsdvGuiApp {
         let location = self.ctl.router.current();
         let index = self.ctl.active_workspace();
         let current_mode = location.center_mode();
-        if self.ctl.workspace.slots[index].data.nmk.mode.is_nmk() {
+        if self.ctl.workspace.slots[index]
+            .data
+            .nmk_settings
+            .mode
+            .is_nmk()
+        {
             // The NMK view shares the work area with Live Panels (e.g. the NMK overview).
             self.workspace_center_with_live_panel(ui, current_mode);
             return;
@@ -1358,11 +1369,11 @@ impl GsdvGuiApp {
     }
 
     /// Renders the route content that remains visible in F11 app fullscreen; an NMK workspace
-    /// shows its NMK view. Example: N:M:K on -> tree, manager group and work pane.
+    /// shows its NMK view. Example: N:M:K on -> the agent list and the open agent's terminal.
     pub(super) fn workspace_center_surface(&mut self, ui: &mut Ui, current_mode: CenterMode) {
         if self.ctl.workspace.slots[self.ctl.active_workspace()]
             .data
-            .nmk
+            .nmk_settings
             .mode
             .is_nmk()
         {

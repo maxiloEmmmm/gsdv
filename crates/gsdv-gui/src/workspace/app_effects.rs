@@ -4,12 +4,12 @@
 //! frame is painted between a core transition and its desktop tail.
 
 use super::*;
-use shared::{Effect, NmkNoticeKind};
+use shared::Effect;
 
 impl GsdvGuiApp {
     /// Apply every pending core effect to the desktop state, oldest first.
     ///
-    /// Example: `NmkModels("/r")` while `/r` is active -> NMK model dialog opens.
+    /// Example: `NmkNotice("/r", "git too old")` -> a message dialog owned by `/r`.
     pub(super) fn apply_effects(&mut self, ctx: &egui::Context) {
         let mut images_changed = false;
         for effect in self.ctl.take_effects() {
@@ -35,11 +35,7 @@ impl GsdvGuiApp {
                     self.pending_markdown_reparse.remove(&ws);
                     self.pending_markdown_outline_collapse.remove(&ws);
                 }
-                Effect::NmkNotice {
-                    path,
-                    message,
-                    kind: NmkNoticeKind::EntryError,
-                } => {
+                Effect::NmkNotice { path, message } => {
                     self.ctl.overlays.push(ScopedLayer {
                         owner: Some(path),
                         layer: AppLayer::App(AppDialog::Message {
@@ -47,18 +43,6 @@ impl GsdvGuiApp {
                             message,
                         }),
                     });
-                }
-                Effect::NmkNotice {
-                    path,
-                    message,
-                    kind: NmkNoticeKind::EngineUnavailable,
-                } => {
-                    let name = path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    self.ctl
-                        .push_toast(format!("NMK · {name}: {message}"), ToastLevel::Error);
                 }
                 Effect::Theme(mode) => theme::set_mode(ctx, mode),
                 Effect::CheckChartFiles(mode) => self.chart_deps.check(mode),
@@ -71,17 +55,6 @@ impl GsdvGuiApp {
                     self.outline_favorites_only.remove(&ws);
                     self.pending_markdown_reparse.remove(&ws);
                     self.pending_markdown_outline_collapse.remove(&ws);
-                }
-                Effect::NmkModels(path) => {
-                    if let Some(ws) = self.ctl.current_workspace().filter(|ws| ws.path == path) {
-                        self.ctl
-                            .set_active_app_dialog(Some(AppDialog::NmkWorkspaceModels {
-                                path,
-                                models: ws.nmk.models.clone(),
-                                defaults: self.ctl.workspace.nmk_defaults.clone(),
-                                column_text: String::new(),
-                            }));
-                    }
                 }
             }
         }

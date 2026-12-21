@@ -220,19 +220,19 @@ pub enum Edit {
         /// New step body.
         body: String,
     },
-    /// Write the first root.md of a repository without a spec (workspace N).
+    /// Write the first root.md of a repository without a spec (N or a main dialogue).
     Init {
         /// root.md body.
         body: String,
     },
-    /// Create a project in a repository's spec (workspace N).
+    /// Create a project in a repository's spec (N or a main dialogue).
     AddProject {
         /// Project name, e.g. `upload`.
         name: String,
         /// Project root.md body.
         body: String,
     },
-    /// Create a task in a project (workspace N).
+    /// Create a task in a project (N or a main dialogue).
     AddTask {
         /// Task name, e.g. `retry`.
         name: String,
@@ -248,7 +248,7 @@ pub enum Edit {
     },
     /// Delete the node: a step from its task, a task file, a project directory.
     Drop,
-    /// A step in a repository for a coordination node (workspace N): gsdv writes the root,
+    /// A step in a repository for a coordination node (N or a main dialogue): gsdv writes the root,
     /// project and task it needs; the task cites the coordination node in its References.
     Scaffold {
         /// New step title.
@@ -263,8 +263,6 @@ pub enum Edit {
         cite: String,
         /// Project and task name, the coordination node's own, e.g. "reconcile".
         name: String,
-        /// The coordination node's intent, copied into the task, e.g. Some("core-move").
-        intent: Option<String>,
     },
 }
 
@@ -448,7 +446,6 @@ pub fn scaffold(
         body,
         cite,
         name,
-        intent,
         ..
     } = edit
     else {
@@ -510,13 +507,9 @@ pub fn scaffold(
             (path, text)
         }
         None => {
-            let intent = intent
-                .as_ref()
-                .map(|intent| format!("意图：{intent}\n\n"))
-                .unwrap_or_default();
             let add = Edit::AddTask {
                 name: name.clone(),
-                body: format!("{intent}{DOC_REFERENCES}\n[1] {cite}\n"),
+                body: format!("{DOC_REFERENCES}\n[1] {cite}\n"),
             };
             let (created, _) = create(&add, Some(std::path::Path::new(&project)), ledger, paths)?;
             created

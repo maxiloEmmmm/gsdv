@@ -1,17 +1,13 @@
 //! The runtime side of [`crate::workspace_env`]: one job task per workspace runs its lease gate
 //! file work in order, the only writer of those files: a check after a workflow load of a
 //! workspace whose NMK engine passed its git check (keeping gsdv's set current), and
-//! `gsdv lease setup` from the socket. The drain owns the gate in the ledger's runtime field
-//! (`NmkState::lease_gate`). When nothing is chosen the workspace N gets a note (once per gsdv
-//! run) to discuss it with the user; a setup and every N turn end check again, and M starts
-//! once it passes.
+//! `gsdv lease setup` from the socket. The drain owns the gate ([`WorkspaceNodes`]'s
+//! `lease_gate`); until it passes only the main dialogues run.
 use super::*;
 use crate::lease_cli::Reply;
+use crate::workspace::nmk_entry::EngineStage;
 use crate::workspace_env::{Check, Gate, Setup};
 use tokio::sync::{mpsc, oneshot};
-
-/// The note n-ws gets when the workspace has no lease choice.
-const NOTE: &str = "[测试机租约] 工作区还没定测试机怎么用：和用户讨论三种做法——gsdv 开箱即用（多台机器登记在 .gsdv/machines.json）、只在本机测试、工作区 Makefile 自带 lease-acquire/lease-release/lease-take/lease-list 四个目标。定了就运行 `gsdv lease setup gsdv` 或 `gsdv lease setup local`；自带的就和用户把 Makefile 的四个目标写好。选 gsdv 开箱即用的，再和用户确认有哪几台机器、各自地址，写进 .gsdv/machines.json。定下之前 M 和 K 不启动。";
 
 /// One workspace's lease gate file work (runtime state of its NMK view).
 #[derive(Default)]
@@ -20,8 +16,6 @@ pub struct EnvState {
     syncing: bool,
     /// Another load finished meanwhile: check once more after this one.
     again: bool,
-    /// n-ws already got [`NOTE`] in this gsdv run.
-    noted: bool,
     /// The job task, started by the first job.
     jobs: Option<mpsc::UnboundedSender<Job>>,
 }
@@ -43,18 +37,16 @@ pub enum EnvDone {
 }
 
 impl WorkspaceRuntime {
-    /// Check the gate after a workflow load, the git check, a setup or an N's turn, once the
-    /// load and the git check both happened. Example: load while a check runs -> one more check
-    /// after it.
-    pub fn workspace_env_sync(&mut self, path: &Path) {
+    /// Check the gate after a workflow load or a setup, once the engine is ready and the
+    /// workflow loaded. Example: load while a check runs -> one more check after it.
+    pub(super) fn workspace_env_sync(&mut self, path: &Path) {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
         };
-        let facts = self.nmk_facts(index);
         let Some(view) = self.slots[index].nmk.as_mut() else {
             return;
         };
-        if !view.git_ready || !facts.loaded {
+        if view.engine() != EngineStage::Ready || !view.facts.loaded {
             return;
         }
         if view.env.syncing {
@@ -87,9 +79,8 @@ impl WorkspaceRuntime {
         self.workspace_env_job(index, Job::Setup(choice, reply));
     }
 
-    /// A job finished. Example: Synced(Ok(Ask)) -> Discussing, n-ws gets the note the first
-    /// time; Synced(Ok(Passed)) after Discussing -> M starts; SetUp(Ok(line)) -> the caller gets
-    /// the line, the gate is checked again.
+    /// A job finished. Example: Synced(Ok(Ask)) -> Discussing; Synced(Ok(Passed)) -> N and M
+    /// may start; SetUp(Ok(line)) -> the caller gets the line, the gate is checked again.
     pub(super) fn workspace_env_done(&mut self, path: &Path, done: EnvDone) {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
@@ -105,67 +96,23 @@ impl WorkspaceRuntime {
                 return;
             }
         };
-        let gate = self.slots[index].data.nmk.lease_gate;
-        let again = self.slots[index].nmk.as_mut().is_some_and(|view| {
-            view.env.syncing = false;
-            std::mem::take(&mut view.env.again)
-        });
-        if again {
-            self.workspace_env_sync(path);
-        }
-        let next = match result {
-            Ok(Check::Passed) => Gate::Passed,
-            Ok(Check::Ask) => {
-                self.workspace_env_hand_to_n(index);
-                Gate::Discussing
-            }
-            Err(error) => {
-                log::warn!("lease gate of {}: {error}", path.display());
-                self.push_toast(format!("AGENTS.md / Makefile: {error}"), ToastLevel::Error);
-                gate
-            }
-        };
-        self.slots[index].data.nmk.lease_gate = next;
-        if next.passed() && !gate.passed() {
-            // M waited for the gate: it starts now if it has work.
-            self.resume_nmk_workspace(index);
-        }
-    }
-
-    /// Nothing is chosen: the first time in this gsdv run, the workspace N gets [`NOTE`] and is
-    /// started to discuss it with the user. Example: n-ws not running -> started, its digest
-    /// has the note; a later check -> nothing sent.
-    fn workspace_env_hand_to_n(&mut self, index: usize) {
         let Some(view) = self.slots[index].nmk.as_mut() else {
             return;
         };
-        if std::mem::replace(&mut view.env.noted, true) {
-            return;
+        view.env.syncing = false;
+        let again = std::mem::take(&mut view.env.again);
+        match result {
+            Ok(Check::Passed) => view.lease_gate = Gate::Passed,
+            Ok(Check::Ask) => view.lease_gate = Gate::Discussing,
+            Err(error) => {
+                log::warn!("lease gate of {}: {error}", path.display());
+                self.push_toast(format!("AGENTS.md / Makefile: {error}"), ToastLevel::Error);
+            }
         }
-        let entry = crate::nmk_mailbox::MailEntry {
-            dedupe: false,
-            ..crate::nmk_mailbox::MailEntry::new(None, NOTE.to_owned())
-        };
-        let n = crate::nmk_model::WORKSPACE_N;
-        self.nmk_notify(index, n, None, entry);
-        if !self.nmk_host_running(index, n)
-            && let Err(error) = self.launch_nmk_node(index, n, true)
-        {
-            self.push_toast(format!("{n}: {error}"), ToastLevel::Error);
-        }
-    }
-
-    /// An N's turn ended while the gate is discussed: check again, since the N may have run
-    /// `gsdv lease setup` or written the Makefile targets. Example: n-ws ran
-    /// `gsdv lease setup local` and ended its turn -> the gate passes, M starts.
-    pub(super) fn workspace_env_after_n_turn(&mut self, path: &Path, agent: &str) {
-        let discussing = self
-            .slot_index_by_path(path)
-            .is_some_and(|index| self.slots[index].data.nmk.lease_gate == Gate::Discussing);
-        if discussing && crate::nmk_model::NmkRole::of(agent) == Some(crate::nmk_model::NmkRole::N)
-        {
+        if again {
             self.workspace_env_sync(path);
         }
+        self.mark_render_dirty();
     }
 
     /// Send a job to the workspace's job task, starting it on first use.

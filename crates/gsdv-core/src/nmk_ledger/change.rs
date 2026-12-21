@@ -52,11 +52,7 @@ pub struct Change {
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub verify_failures: VecDeque<String>,
     /// Held actions of this change with their reasons, e.g. its landing.
-    #[serde(
-        default,
-        deserialize_with = "crate::nmk_block::known_blocks",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<crate::nmk_block::NmkBlock>,
     /// Lane its branch was cut from, set with its worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]

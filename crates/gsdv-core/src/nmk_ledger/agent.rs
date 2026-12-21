@@ -19,6 +19,32 @@ pub enum AgentRole {
 }
 
 impl AgentRole {
+    /// Every role in settings-table order: Main, N, M.
+    pub const ALL: [Self; 3] = [Self::Main, Self::N, Self::M];
+
+    /// Position in [`Self::ALL`] and in per-role settings arrays, e.g. N -> 1.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Value of `GSDV_NMK_ROLE` and of `help ROLE`, e.g. Main -> "c", M -> "m".
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "c",
+            Self::N => "n",
+            Self::M => "m",
+        }
+    }
+
+    /// This role's rules from the gsdv-wf-view skill, e.g. Main -> c.md.
+    pub fn rules(self) -> &'static str {
+        match self {
+            Self::Main => include_str!("../../../../assets/skills/gsdv-wf-view/c.md"),
+            Self::N => include_str!("../../../../assets/skills/gsdv-wf-view/n.md"),
+            Self::M => include_str!("../../../../assets/skills/gsdv-wf-view/m.md"),
+        }
+    }
+
     /// Short label for replies, e.g. M -> "M", Main -> "Main".
     pub fn title(self) -> &'static str {
         match self {
@@ -54,6 +80,10 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped_by_main: bool,
 }
+
+/// The rules of a K (an M's subagent) from the gsdv-wf-view skill, e.g. what `--as k13 rules`
+/// prints.
+pub const K_RULES: &str = include_str!("../../../../assets/skills/gsdv-wf-view/k.md");
 
 impl Agent {
     /// A fresh agent with no sessions, e.g. ("main", M, "m1") -> M of NS main.
@@ -133,6 +163,27 @@ impl Ledger {
             agent.stopped_by_main = stopped;
         }
         Ok(())
+    }
+
+    /// Record the session an agent's CLI reported and the model provider it runs on ("" = the
+    /// CLI default); true when anything changed. Example: ("m1", Codex, "0199…", "frank") on a
+    /// new M -> true; the same again -> false; "m9" -> Err(UnknownAgent).
+    pub fn record_session(
+        &mut self,
+        id: &str,
+        kind: AgentKind,
+        session: &str,
+        provider: &str,
+    ) -> Result<bool, LedgerError> {
+        let agent = self
+            .agents
+            .get_mut(id)
+            .ok_or_else(|| LedgerError::UnknownAgent(id.to_owned()))?;
+        let same = agent.sessions.get(&kind).map(String::as_str) == Some(session)
+            && agent.session_providers.get(&kind).map(String::as_str) == Some(provider);
+        agent.sessions.insert(kind, session.to_owned());
+        agent.session_providers.insert(kind, provider.to_owned());
+        Ok(!same)
     }
 
     /// Remove an N or an idle M with everything that points at it (bindings; for an M also its

@@ -965,7 +965,7 @@ pub fn web_workspace_from_view_data(
                 )
             })
             .collect(),
-        nmk: workspace.nmk.mode.is_nmk(),
+        nmk: workspace.nmk_settings.mode.is_nmk(),
     }
 }
 

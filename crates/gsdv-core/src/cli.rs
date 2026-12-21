@@ -48,7 +48,7 @@ fn run_subcommand(command: Subcommand) -> i32 {
         Subcommand::AgentStatusHook => exit_status(crate::agent_status_hook::run_from_stdin()),
         Subcommand::Watch => crate::panel::watch::run_watch(std::env::args_os().skip(2)),
         Subcommand::Panel => crate::panel::cli::run_panel(std::env::args().skip(2)),
-        Subcommand::Nmk => crate::nmk_socket::run_cli(std::env::args().skip(2)),
+        Subcommand::Nmk => crate::nmk_cli::run_cli(std::env::args().skip(2)),
         Subcommand::Lease => crate::lease_cli::run(std::env::args().skip(2)),
         Subcommand::Spec => crate::spec_cli::run(std::env::args().skip(2)),
         Subcommand::ChartCheck => crate::chart_check::run(std::env::args().skip(2)),

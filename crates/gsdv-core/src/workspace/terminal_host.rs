@@ -145,16 +145,12 @@ impl WorkspaceTerminalHost {
         let continue_note = (kind == TerminalSurfaceKind::Agent
             && workspace.agent_kind == AgentKind::Codex
             && agent_session_id.is_none())
-        .then(|| {
-            crate::terminal_launch::continue_note(
-                &workspace.continue_sessions,
-                workspace.continue_change.as_deref(),
-            )
-        })
+        .then(|| crate::terminal_launch::continue_note(&workspace.continue_sessions))
         .flatten();
-        // The one place gsdv's developer instructions go, for NMK nodes and plain agents alike:
-        // the role prompt, then the continue note. Codex gets them after the user's own value
-        // (its `-c` replaces the config's); Claude appends them to its system prompt.
+        // The one place gsdv's developer instructions go, for NMK agents and plain agents
+        // alike, inline: the role prompt (a few lines), then the continue note. Codex gets them
+        // after the user's own value (its `-c` replaces the config's); Claude appends them to
+        // its system prompt.
         // Example: plain Codex after a switch -> `-c developer_instructions="<user>\n\n[gsdv] …"`.
         let instructions = [
             node.as_ref().map(|(role, _)| *role),
@@ -162,12 +158,9 @@ impl WorkspaceTerminalHost {
         ]
         .into_iter()
         .flatten()
-        .collect::<Vec<_>>();
+        .collect::<Vec<_>>()
+        .join("\n\n");
         if !instructions.is_empty() {
-            // The text goes through a file: one argument is capped (Linux 128 KiB) and an N's
-            // prompt grows with its documents; the launch carries only the pointer line.
-            let file = crate::agent_files::write(&workspace.path, &instructions.join("\n\n"))?;
-            let instructions = crate::agent_files::launch_line(&file);
             match workspace.agent_kind {
                 AgentKind::Codex => args.extend([
                     "-c".to_owned(),
@@ -185,19 +178,26 @@ impl WorkspaceTerminalHost {
             }
         }
         // Developer instructions alone start no turn: a plain agent gets a visible `goon` so it
-        // starts on the note now. NMK nodes start on their digest instead.
+        // starts on the note now.
         if node.is_none() && continue_note.is_some() {
             args.push("goon".to_owned());
         }
         if let Some((_, node_env)) = node {
             env.extend(node_env);
-            // Only the instance-owned registration hook binds this node. A globally installed
+            // Only the instance-owned registration hook binds this agent. A globally installed
             // hook might belong to an older gsdv release, including during isolated runs.
             env.insert("GSDV_NMK_MANAGED_HOOK".into(), "1".into());
+            let exe = crate::self_exe::path()
+                .map(std::path::Path::to_path_buf)
+                .ok_or_else(|| std::io::Error::other("cannot resolve the gsdv executable"))?;
+            let hook = format!(
+                "{} agent-status-hook --nmk",
+                crate::shell::shell_quote(&crate::install::agent_hook_shell_path(&exe))
+            );
             match workspace.agent_kind {
                 AgentKind::Codex => {
                     // `--no-daemon` comes from `CodexIntegration::args`: the embedded server
-                    // inherits this node's socket, capability, and working directory.
+                    // inherits this agent's socket, capability, and working directory.
                     if agent_session_id.is_none() {
                         args.splice(
                             0..0,
@@ -210,44 +210,21 @@ impl WorkspaceTerminalHost {
                         );
                     }
                     args.extend([
+                        // Turn state comes from the title's run state.
                         "-c".to_owned(),
                         r#"tui.terminal_title=["run-state"]"#.to_owned(),
-                        // NMK Codex nodes take turn state from the title and the session from
-                        // `nmk connect`, so the global gsdv hooks only no-op here. Each one is
-                        // still a `$SHELL -c` + gsdv exec around every model request, which
-                        // under load timed out at 5 s; this session runs none of them.
-                        "-c".to_owned(),
-                        "features.hooks=false".to_owned(),
-                        // An NMK node waits by ending its turn: gsdv delivers mail at turn end.
-                        // Codex's in-turn waits (sub-agent `wait_agent`, `sleep`, up to hours)
-                        // would hold that mail; NMK has no sub-agents, so the set goes.
-                        "-c".to_owned(),
-                        "agents.enabled=false".to_owned(),
-                        "-c".to_owned(),
-                        "features.sleep_tool=false".to_owned(),
-                        // Trust this session's folder for this launch only: a K worktree (or a
-                        // repository N) belongs to a repository the user never opened in Codex,
-                        // whose trust prompt would hold the node before `nmk connect`.
+                        // Trust this session's folder for this launch only, so no trust
+                        // prompt holds the agent.
                         "-c".to_owned(),
                         crate::agent::codex_trust_override(&terminal_working_directory(
                             workspace, kind,
                         )),
                     ]);
-                    // SessionStart is delayed until the first model turn in Codex. Its native
-                    // local shell receives CODEX_THREAD_ID at startup, even on an idle thread.
-                    args.extend(["--".into(), r#"! "$GSDV_BIN" nmk connect"#.into()]);
+                    // The session registers through this launch's own SessionStart hook (at the
+                    // first turn); every `gsdv nmk` call also carries CODEX_THREAD_ID.
+                    args.extend(crate::install::codex_session_start_hook_args(&hook));
                 }
                 AgentKind::Claude => {
-                    let exe = crate::self_exe::path()
-                        .map(std::path::Path::to_path_buf)
-                        .ok_or_else(|| {
-                            std::io::Error::other("cannot resolve the gsdv executable")
-                        })?;
-                    let hook = format!(
-                        "{} agent-status-hook --nmk",
-                        crate::shell::shell_quote(&crate::install::agent_hook_shell_path(&exe))
-                    );
-
                     let hook = serde_json::json!([{"hooks":[{"type":"command","command":hook}]}]);
                     let settings = serde_json::json!({
                         "hooks": {
@@ -257,7 +234,7 @@ impl WorkspaceTerminalHost {
                             "Stop": hook,
                             "SessionEnd": hook,
                         },
-                        // gsdv posts NMK mail to the node's inbox socket as a peer that attests
+                        // gsdv posts its nudge to the agent's inbox socket as a peer that attests
                         // no permission mode; a bypass session holds such a sender behind a
                         // review prompt by default. The node accepts its inbox (an explicit
                         // value wins over mode parity); a repository setting may still tighten.

@@ -8,7 +8,6 @@ pub mod markdown_outline;
 pub mod model;
 pub mod nmk;
 pub mod nmk_entry;
-pub mod nmk_field;
 pub mod outline;
 pub mod palette;
 pub mod remote;

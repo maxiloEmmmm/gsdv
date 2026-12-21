@@ -32,17 +32,8 @@ impl WorkspaceController {
                     && !route.spotlight
                     && self
                         .current_workspace()
-                        .is_some_and(|ws| ws.nmk.mode.is_nmk())
+                        .is_some_and(|ws| ws.nmk_settings.mode.is_nmk())
             }
-        }
-    }
-    /// Resume the active workspace's NMK agents when its view is visible.
-    ///
-    /// Example: TUI switches back from the workspace terminal to Agents -> agents resume.
-    pub fn enter_nmk_workspace(&mut self) {
-        if self.nmk_view_visible() {
-            let active = self.active_workspace();
-            self.workspace.resume_nmk_workspace(active);
         }
     }
     /// Route to a workspace's last page, keeping the current layout and terminal page.
@@ -66,9 +57,6 @@ impl WorkspaceController {
                 Nav::Push => self.router.push(route),
                 Nav::Replace => self.router.replace(route),
             };
-            self.enter_nmk_workspace();
-            // 切回工作区时它的 NMK 全局视图可能又可见了。
-            self.wake_overviews();
         }
     }
     /// 更新工作区页面。后台工作区只记住下次打开的位置，例如 B 的文档刚加载完毕。
@@ -141,7 +129,6 @@ impl WorkspaceController {
             slot.data.center_mode = page.mode;
         }
         if old_workspace != page.workspace {
-            self.enter_nmk_workspace();
             self.mark_extra_tools_scan_due();
             self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
         }

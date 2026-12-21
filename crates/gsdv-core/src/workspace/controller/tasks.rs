@@ -187,34 +187,6 @@ pub async fn run_external_hook_server(
                         })
                         .await;
                     }
-                    Ok(event) if event.key == crate::nmk_overview::request::KEY => {
-                        crate::nmk_overview::request::serve(
-                            stream,
-                            &event.data,
-                            |request, reply| {
-                                let event = if request.markdown {
-                                    OverviewEvent::Markdown {
-                                        workspace: request.workspace,
-                                        reply,
-                                    }
-                                } else {
-                                    OverviewEvent::Open {
-                                        workspace: request.workspace,
-                                        panel: request.panel.unwrap_or_else(|| {
-                                            crate::nmk_overview::DEFAULT_PANEL.to_owned()
-                                        }),
-                                        reply: Some(reply),
-                                    }
-                                };
-                                if tx.send(AppEvent::NmkOverview(event)).is_err() {
-                                    return false;
-                                }
-                                repaint_ctx.request_repaint();
-                                true
-                            },
-                        )
-                        .await;
-                    }
                     Ok(event) if event.key == crate::lease_cli::KEY => {
                         crate::lease_cli::serve(stream, &event.data, |request, reply| {
                             let event = crate::workspace::nmk::LeaseEvent::Request(request, reply);
@@ -770,7 +742,7 @@ impl WorkspaceController {
             return;
         };
         if key.kind == TerminalSurfaceKind::Agent
-            && slot.data.nmk.mode == crate::nmk_model::WorkspaceMode::Nmk
+            && slot.data.nmk_settings.mode == crate::nmk_model::WorkspaceMode::Nmk
         {
             return;
         }

@@ -11,25 +11,6 @@ use crate::workspace::workflow::{
 };
 
 impl GsdvGuiApp {
-    /// Render the loaded repository or project Markdown in NMK, e.g. the root document.
-    pub(super) fn nmk_document_preview(&mut self, ui: &mut Ui, target: &WorkflowSelectionTarget) {
-        let Some(tree) = self
-            .ctl
-            .workspace
-            .slots
-            .get(self.ctl.active_workspace())
-            .map(|slot| &slot.workflow)
-            .and_then(|s| s.tree.as_ref())
-        else {
-            return;
-        };
-        let tree = workflow_selected_tree(tree, Some(target)).unwrap_or(tree);
-        let Some((path, text)) = workflow_column_selected_document(tree, Some(target)) else {
-            return;
-        };
-        let blocks = self.workflow_preview_blocks(text, path);
-        workflow_column_markdown_preview(ui, &blocks, self.ctl.workspace.theme_mode);
-    }
     /// 绘制 Repo|Project|Task|Step|工作台 Workflow modal。
     ///
     /// 适用场景：底栏 Workflow 按钮。示例：选择 step -> 右侧 task/step 上下工作台。
