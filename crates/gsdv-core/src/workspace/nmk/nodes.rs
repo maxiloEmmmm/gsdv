@@ -33,6 +33,8 @@ pub struct WorkspaceNodes {
     /// Whether the workspace's test-machine lease choice is made: until it passes only the
     /// main dialogues run. Written only by the lease gate jobs (`workspace_env`).
     pub(super) lease_gate: crate::workspace_env::Gate,
+    /// Recent read commands per caller and K name, for the per-minute read limit.
+    pub(super) reads: super::read_limit::ReadLimit,
 }
 
 /// A process and the capability bound to its lifetime, e.g. m1's current Codex generation.
@@ -58,6 +60,10 @@ pub struct LiveNode {
     /// Codex runs begun (the host's `run_starts`) that `busy` already went through, so a turn
     /// that began and ended between two title reads still makes both edges.
     runs_seen: u64,
+    /// Turn bookkeeping of the anti-spin rule for this process ([`super::spin`]).
+    pub(super) turns: crate::nmk_turn_loop::TurnLoop,
+    /// 疑似空转: idle turns in a row once they count as a loop, e.g. Some(3); a mark only.
+    pub(super) spin: Option<u32>,
     /// The background launch; dropped (aborted) with the process.
     launch: tokio::task::JoinHandle<()>,
 }
@@ -493,6 +499,8 @@ impl WorkspaceRuntime {
                 session: None,
                 busy: false,
                 runs_seen: 0,
+                turns: super::spin::launched(),
+                spin: None,
                 launch,
             },
         );

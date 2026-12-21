@@ -1,7 +1,33 @@
 //! Parsing of the read-only commands any role may run: rules, whoami, status, changes, change,
-//! docs, questions, question, log, overview.
+//! docs, questions, question, log, overview; and the changes a command names, for the journal.
 use super::{Command, flags, switch, text_of};
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+/// Which changes `changes` lists, e.g. `--state landed` -> Landed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateFilter {
+    /// Not landed and not cancelled (the default).
+    #[default]
+    Open,
+    /// Landed on their target.
+    Landed,
+    /// Every change, cancelled ones too.
+    All,
+}
+
+impl StateFilter {
+    /// Whether a change in this state passes, as (open, landed). Example: Open with (true,
+    /// false) -> true; Landed with a cancelled change (false, false) -> false.
+    pub fn passes(self, open: bool, landed: bool) -> bool {
+        match self {
+            Self::Open => open,
+            Self::Landed => landed,
+            Self::All => true,
+        }
+    }
+}
 
 /// Parse a read-only command; None when the verb is not one. Example: ["changes", "--m", "m1"]
 /// -> Some(Ok(Changes {m: m1})); ["inbox"] -> None.
@@ -51,14 +77,21 @@ fn status(rest: &[&str]) -> Result<Command> {
     })
 }
 
-/// `changes [--ns NS] [--m M] [--all]`. Example: ["--m", "m1"] -> Changes {m: m1}.
+/// `changes [--ns NS] [--m M] [--n N] [--state open|landed|all]`. Example: ["--m", "m1",
+/// "--state", "all"] -> Changes {m: m1, state: All}; ["--state", "x"] -> Err.
 fn changes(rest: &[&str]) -> Result<Command> {
-    let (all, rest) = switch(rest, "--all");
-    let options = flags(&rest, &["--ns", "--m"])?;
+    let options = flags(rest, &["--ns", "--m", "--n", "--state"])?;
+    let state = match options.get("--state").copied() {
+        None | Some("open") => StateFilter::Open,
+        Some("landed") => StateFilter::Landed,
+        Some("all") => StateFilter::All,
+        Some(other) => bail!("--state takes open, landed or all (got {other:?})"),
+    };
     Ok(Command::Changes {
         ns: text_of(&options, "--ns"),
         m: text_of(&options, "--m"),
-        all,
+        n: text_of(&options, "--n"),
+        state,
     })
 }
 
@@ -77,25 +110,37 @@ fn docs(rest: &[&str]) -> Result<Command> {
     })
 }
 
-/// `questions [--ns NS | --all]`. Example: [] -> Questions for the caller's NS.
+/// `questions [--ns NS] [--mine] [--all]`. Example: ["--mine"] -> Questions {mine} for the
+/// caller's NS.
 fn questions(rest: &[&str]) -> Result<Command> {
     let (all, rest) = switch(rest, "--all");
+    let (mine, rest) = switch(&rest, "--mine");
     let options = flags(&rest, &["--ns"])?;
     Ok(Command::Questions {
         ns: text_of(&options, "--ns"),
+        mine,
         all,
     })
 }
 
-/// `log [--change C] [--agent A] [--limit N]`. Example: ["--limit", "20"] -> Log {limit: 20}.
+/// `log [C | --agent ID] [-n N]`. Example: ["c34", "-n", "20"] -> Log {change: c34, limit:
+/// 20}; ["--agent", "m1:k13"] -> Log {agent: m1:k13}.
 fn log(rest: &[&str]) -> Result<Command> {
-    let options = flags(rest, &["--change", "--agent", "--limit"])?;
+    let (change, rest) = match rest.split_first() {
+        Some((change, rest)) if !change.starts_with('-') => (Some((*change).to_owned()), rest),
+        _ => (None, rest),
+    };
+    let rest: Vec<&str> = rest
+        .iter()
+        .map(|word| if *word == "-n" { "--limit" } else { word })
+        .collect();
+    let options = flags(&rest, &["--agent", "--limit"])?;
     Ok(Command::Log {
-        change: text_of(&options, "--change"),
+        change,
         agent: text_of(&options, "--agent"),
         limit: options
             .get("--limit")
-            .map(|limit| limit.parse().context("--limit takes a number"))
+            .map(|limit| limit.parse().context("-n takes a number of rows"))
             .transpose()?,
     })
 }
@@ -108,4 +153,29 @@ fn overview(rest: &[&str]) -> Result<Command> {
         panel: text_of(&options, "--panel"),
         markdown,
     })
+}
+
+impl Command {
+    /// The changes a command names, for the journal (so `log C` finds them), e.g. `declare
+    /// k13 c34 c40` -> ["c34", "c40"]; `whoami` -> [].
+    pub fn changes(&self) -> Vec<&str> {
+        match self {
+            Self::Change { change }
+            | Self::Cancel { change, .. }
+            | Self::Amend { change, .. }
+            | Self::Accept { change, .. }
+            | Self::Return { change, .. }
+            | Self::Review { change, .. }
+            | Self::Block { change, .. }
+            | Self::BlockHold { change, .. }
+            | Self::Continue { change } => vec![change.as_str()],
+            Self::Worktree { change }
+            | Self::Result { change, .. }
+            | Self::Depend { change, .. }
+            | Self::Ask { change, .. }
+            | Self::Log { change, .. } => change.iter().map(String::as_str).collect(),
+            Self::Declare { changes, .. } => changes.iter().map(String::as_str).collect(),
+            _ => Vec::new(),
+        }
+    }
 }

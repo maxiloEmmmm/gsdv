@@ -13,7 +13,9 @@ mod guard;
 mod lease;
 mod ledger;
 mod nodes;
+mod read_limit;
 mod spec_agent;
+mod spin;
 mod workspace_env;
 pub use lease::{LeaseEvent, LeaseSlot};
 pub use nodes::{AgentRow, NmkInput, WorkspaceNodes};
@@ -218,9 +220,7 @@ impl WorkspaceRuntime {
             }
             RuntimeEvent::Lease(event) => self.nmk_lease(*event),
             RuntimeEvent::WorkspaceEnv(path, done) => self.workspace_env_done(&path, done),
-            RuntimeEvent::Request(request, reply) => {
-                let _ = reply.send(self.nmk_request(request));
-            }
+            RuntimeEvent::Request(request, reply) => self.nmk_answer(request, reply),
         }
     }
 }

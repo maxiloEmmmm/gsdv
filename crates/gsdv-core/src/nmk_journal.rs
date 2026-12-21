@@ -25,6 +25,9 @@ pub enum NmkEvent {
     Session,
     /// An agent command and its outcome, e.g. {"agent":"m1:k13","op":"inbox","ok":false}.
     Cmd,
+    /// An agent's idle turns in a row now count as a loop (疑似空转, a mark only), e.g.
+    /// {"agent":"m1","turns":3}.
+    Spin,
 }
 
 impl NmkEvent {
@@ -38,6 +41,7 @@ impl NmkEvent {
             Self::NotReady => "not_ready",
             Self::Session => "session",
             Self::Cmd => "cmd",
+            Self::Spin => "spin",
         }
     }
 }

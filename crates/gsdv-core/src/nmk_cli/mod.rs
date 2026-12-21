@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
+pub use common::StateFilter;
 pub use plain::parse_agent;
 
 /// Every command an NMK agent (or its provider hook) sends, grouped by the role that may run
@@ -50,14 +51,16 @@ pub enum Command {
         /// `--all`: every NS.
         all: bool,
     },
-    /// Any role: changes, open ones unless `--all`.
+    /// Any role: changes with state, K and marks, e.g. `changes --m m1 --state all`.
     Changes {
-        /// `--ns NS`: one NS; None for the caller's.
+        /// `--ns NS`: one NS; None for the caller's (every NS with `--m` / `--n`).
         ns: Option<String>,
         /// `--m M`: one M's changes.
         m: Option<String>,
-        /// `--all`: closed ones too, and every NS.
-        all: bool,
+        /// `--n N`: the changes N requested and those of the M it is bound to.
+        n: Option<String>,
+        /// `--state open|landed|all`, open by default.
+        state: StateFilter,
     },
     /// Any role: one change in full (snapshot, amendments, results, reviews), e.g. "c34".
     Change {
@@ -77,6 +80,8 @@ pub enum Command {
     Questions {
         /// `--ns NS`: one NS; None for the caller's.
         ns: Option<String>,
+        /// `--mine`: only the caller's (an M's include its K's).
+        mine: bool,
         /// `--all`: every NS, closed ones too.
         all: bool,
     },
@@ -85,13 +90,13 @@ pub enum Command {
         /// The question.
         id: String,
     },
-    /// Any role: the event journal, newest last.
+    /// Any role: the tail of the event journal, newest last, e.g. `log c34 -n 20`.
     Log {
-        /// `--change C`.
+        /// `C`: rows about one change.
         change: Option<String>,
-        /// `--agent A`, e.g. "m1" or "m1:k13".
+        /// `--agent A`, e.g. "m1" (with its K) or "m1:k13".
         agent: Option<String>,
-        /// `--limit N`, e.g. 50.
+        /// `-n N`, e.g. 50.
         limit: Option<usize>,
     },
     /// Any role: the overview Live Panel of the whole workspace.
@@ -501,14 +506,16 @@ Any role (read-only):
   help [c|n|m|k]                           this text, or that role's rules
   rules                                    your role's rules (K: --as kNN rules)
   whoami                                   who gsdv takes you for
-  status [--ns NS | --all]                 NS, agents, open changes, pending questions
-  changes [--ns NS] [--m M] [--all]        changes (open ones unless --all)
-  change C                                 one change: snapshot, amendments, results, reviews
-  docs [NODE] [--ns NS] [--all]            the document tree (unfinished unless --all)
-  questions [--ns NS | --all]              questions waiting for the user
+  status [--ns NS | --all]                 NS, N, M rows (K, unread, open changes, 停摆 / 空转)
+  changes [--ns NS] [--m M] [--n N] [--state open|landed|all]
+                                           changes with state, K, unread and marks
+  change C                                 everything about one change
+  docs [NODE] [--ns NS] [--all]            document tree, owner M per node (unfinished unless --all)
+  questions [--ns NS] [--mine] [--all]     questions waiting for the user
   question D                               one question in full
-  log [--change C] [--agent A] [--limit N] what happened, newest last
-  overview [--panel ID] [--markdown]       Live Panel of the whole workspace
+  log [C | --agent ID] [-n N]              the journal's tail, newest last
+  overview [--markdown]                    the whole workspace as Markdown
+Read commands: 20 per minute per caller, each K name its own count.
 Main dialogue (c):
   propose ns NAME REASON | propose n|m NAME REASON | propose bind|unbind N M REASON
   answer D TEXT | answer D --yes | answer D --no REASON

@@ -88,14 +88,44 @@ pub(super) fn not_yours(command: &Command, caller: &Caller) -> Out {
     ))
 }
 
+/// A request's reply: ready in the drain, or from blocking work (a journal read) run off it.
+/// Example: `whoami` -> Now(Ok("你是 m1 …")); `log` -> Later(read the tail, then reply).
+pub(super) enum Answer {
+    /// The reply, built in the drain.
+    Now(Reply),
+    /// Blocking work that builds the reply on the blocking pool.
+    Later(Box<dyn FnOnce() -> Reply + Send>),
+}
+
 impl WorkspaceRuntime {
-    /// Handle one `gsdv nmk` request and build its reply. Example: m1's `--as k13 whoami` ->
-    /// "你是 m1:k13 …\n未读 0 条（`gsdv nmk --as k13 inbox`）".
-    pub(super) fn nmk_request(&mut self, request: Request) -> Reply {
+    /// Answer one `gsdv nmk` request on its caller's channel: in the drain, or from the
+    /// blocking pool when the reply needs file IO. Example: `log -n 5` -> the journal tail is
+    /// read off the drain, then sent.
+    pub(super) fn nmk_answer(
+        &mut self,
+        request: Request,
+        reply: tokio::sync::oneshot::Sender<Reply>,
+    ) {
+        match self.nmk_request(request) {
+            Answer::Now(answer) => {
+                let _ = reply.send(answer);
+            }
+            Answer::Later(job) => {
+                let _ = crate::task::spawn_blocking_on(&self.background_runtime, move || {
+                    let _ = reply.send(job());
+                });
+            }
+        }
+    }
+
+    /// Handle one `gsdv nmk` request: check the caller, dispatch to its role, journal it, feed
+    /// the caller's spin bookkeeping, and end the reply with the unread line. Example: m1's
+    /// `--as k13 whoami` -> Now("你是 m1:k13 …\n未读 0 条（`gsdv nmk --as k13 inbox`）").
+    fn nmk_request(&mut self, request: Request) -> Answer {
         let json = request.json;
         if request.command.is_signal() {
             self.nmk_hook(request);
-            return Ok(Value::Object(Default::default()));
+            return Answer::Now(Ok(Value::Object(Default::default())));
         }
         if matches!(
             request.command,
@@ -108,36 +138,53 @@ impl WorkspaceRuntime {
             } else {
                 refuse("Invalid agent capability")
             };
-            return Err(if json { out.json.to_string() } else { out.text });
+            return Answer::Now(Err(if json { out.json.to_string() } else { out.text }));
         }
         let caller = match self.nmk_caller(&request) {
             Ok(caller) => caller,
             Err(error) => {
                 let out = refuse(error);
-                return Err(if json { out.json.to_string() } else { out.text });
+                return Answer::Now(Err(if json { out.json.to_string() } else { out.text }));
             }
         };
         let command = request.command;
         let verb = command.verb();
+        let path = self.slots[caller.index].data.path.clone();
+        let fingerprint = (!command.reads_only())
+            .then(|| super::spin::fingerprint(&command, caller.k.as_deref()));
+        let mut row = json!({"agent": caller.name(), "op": verb});
+        let changes = command.changes();
+        if !changes.is_empty() {
+            row["changes"] = json!(changes);
+        }
         let paused = self.workspace_store_paused.borrow().clone();
-        let handled = match paused {
-            Some(reason) if !command.reads_only() => Err(refuse(format!(
+        let read = match paused {
+            Some(reason) if !command.reads_only() => common::Read::Now(Err(refuse(format!(
                 "NMK is paused: the workspace store could not be saved ({reason}); only read commands run until a save succeeds"
-            ))),
+            )))),
             _ if common::owns(&command) => common::handle(self, &caller, command),
-            _ if caller.k.is_some() => k::handle(self, &caller, command),
-            _ => match caller.role {
+            _ if caller.k.is_some() => common::Read::Now(k::handle(self, &caller, command)),
+            _ => common::Read::Now(match caller.role {
                 AgentRole::Main => main::handle(self, &caller, command),
                 AgentRole::N => n::handle(self, &caller, command),
                 AgentRole::M => m::handle(self, &caller, command),
-            },
+            }),
         };
-        crate::nmk_journal::record(
-            &self.slots[caller.index].data.path,
-            NmkEvent::Cmd,
-            json!({"agent": caller.name(), "op": verb, "ok": handled.is_ok()}),
-        );
-        self.nmk_reply(&caller, handled, json)
+        if let Some(fingerprint) = fingerprint {
+            self.nmk_spin_command(&path, &caller.agent, fingerprint);
+        }
+        row["ok"] = json!(!matches!(read, common::Read::Now(Err(_))));
+        if let common::Read::Now(Err(out)) = &read {
+            row["error"] = json!(out.text);
+        }
+        crate::nmk_journal::record(&path, NmkEvent::Cmd, row);
+        let unread = self.nmk_unread(&caller);
+        match read {
+            common::Read::Now(handled) => Answer::Now(finish(handled, unread, json)),
+            common::Read::Later(job) => {
+                Answer::Later(Box::new(move || finish(job(), unread, json)))
+            }
+        }
     }
 
     /// Who sent a request: a live process with its token, an agent of the ledger; `--as` only
@@ -233,11 +280,11 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// The one reply exit: a reply to an M or a K (`--as`) ends with its unread line, counted
-    /// from the ledger; `--json` carries it as `unread`. Example: m1 with 2 unread ->
-    /// "…\n未读 2 条（`gsdv nmk inbox`）"; n1 -> the text alone.
-    fn nmk_reply(&self, caller: &Caller, handled: Handled, json: bool) -> Reply {
-        let unread = match (caller.role, &caller.k) {
+    /// The unread line an M or a K (`--as`) gets on every reply: its count and the command to
+    /// read it, from the ledger; None for a Main or an N. Example: m1 with 2 unread ->
+    /// Some((2, "gsdv nmk inbox")); n1 -> None.
+    fn nmk_unread(&self, caller: &Caller) -> Option<(usize, String)> {
+        match (caller.role, &caller.k) {
             (AgentRole::M, k) => self.nmk_ledger(caller.index).ok().map(|ledger| match k {
                 Some(k) => (
                     ledger.unread_k(&caller.agent, k),
@@ -246,26 +293,32 @@ impl WorkspaceRuntime {
                 None => (ledger.unread_m(&caller.agent), "gsdv nmk inbox".to_owned()),
             }),
             _ => None,
-        };
-        let finish = |mut out: Out| {
-            if let Some((count, command)) = &unread {
-                out.text = format!("{}\n未读 {count} 条（`{command}`）", out.text);
-                if let Value::Object(map) = &mut out.json {
-                    map.insert("unread".into(), json!(count));
-                }
-            }
-            if json {
-                out.json
-            } else {
-                Value::String(out.text)
-            }
-        };
-        match handled {
-            Ok(out) => Ok(finish(out)),
-            Err(out) => Err(match finish(out) {
-                Value::String(text) => text,
-                value => value.to_string(),
-            }),
         }
+    }
+}
+
+/// The one reply exit: a reply to an M or a K ends with its unread line; `--json` carries it
+/// as `unread`. Example: (Ok("ok"), Some((2, "gsdv nmk inbox")), false) ->
+/// Ok("ok\n未读 2 条（`gsdv nmk inbox`）"); (Ok("ok"), None, false) -> Ok("ok").
+fn finish(handled: Handled, unread: Option<(usize, String)>, json: bool) -> Reply {
+    let finish = |mut out: Out| {
+        if let Some((count, command)) = &unread {
+            out.text = format!("{}\n未读 {count} 条（`{command}`）", out.text);
+            if let Value::Object(map) = &mut out.json {
+                map.insert("unread".into(), json!(count));
+            }
+        }
+        if json {
+            out.json
+        } else {
+            Value::String(out.text)
+        }
+    };
+    match handled {
+        Ok(out) => Ok(finish(out)),
+        Err(out) => Err(match finish(out) {
+            Value::String(text) => text,
+            value => value.to_string(),
+        }),
     }
 }

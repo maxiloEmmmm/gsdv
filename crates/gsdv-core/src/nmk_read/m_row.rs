@@ -1,0 +1,164 @@
+//! The M row every NMK read shows: its process, its declared K, its unread mail, each open
+//! change with its state, and the marks of docs/nmk-v2.md §11 — 停摆 (stall), 有在途变更没人做
+//! (idle with unclaimed work) and 疑似空转 (suspected spin). Marks only; nobody is told or
+//! stopped.
+use super::change_state;
+use crate::nmk_ledger::{AgentRole, Change, Ledger};
+use crate::nmk_model::NmkTaskKind;
+use crate::nmk_progress::ChangeState;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What gsdv knows of an agent's process at read time (runtime state, not the ledger), e.g.
+/// {running: true, busy: false, spin: Some(3)}.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Live {
+    /// A process runs for it (or its PTY is opening).
+    pub running: bool,
+    /// That process is in a turn.
+    pub busy: bool,
+    /// Turns in a row that brought nothing in and did nothing new, once they count as a loop
+    /// ([`crate::nmk_turn_loop`]), e.g. Some(3); None while it makes progress.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spin: Option<u32>,
+}
+
+/// One change as the reads list it, e.g. c34 development of shop#p1/t1/a1 by m1, k13
+/// developing, 1 unread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Flight {
+    /// Change ID, e.g. "c34".
+    pub change: String,
+    /// Development, smoke or research.
+    pub kind: NmkTaskKind,
+    /// Its spec node, e.g. "shop#p1/t1/a1b2c3".
+    pub node: String,
+    /// Its NS, e.g. "main".
+    pub ns: String,
+    /// Its M, e.g. "m1".
+    pub m: String,
+    /// Who opened it, e.g. "n1" for a smoke request, the M for development.
+    pub source: String,
+    /// The K its M declared on it, e.g. Some("k13").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub k: Option<String>,
+    /// Where it is.
+    pub state: ChangeState,
+    /// Since when (Unix ms), when the ledger knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    /// Mail on it its K has not read, e.g. 2.
+    pub unread: usize,
+    /// Open, and nobody works on it or holds it: no K declared, not waiting, not in gsdv's
+    /// hands (verifying, accepting, landing).
+    pub unclaimed: bool,
+}
+
+/// One M with its open work and marks, e.g. m1 running idle, k13 on c34, c35 unclaimed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MRow {
+    /// Agent ID, e.g. "m1".
+    pub id: String,
+    /// Its name, e.g. "billing".
+    pub label: String,
+    /// Its NS, e.g. "main".
+    pub ns: String,
+    /// Its process.
+    pub live: Live,
+    /// Its Main stopped it; gsdv does not start it by itself.
+    pub stopped_by_main: bool,
+    /// Declared K and their changes, e.g. {k13: [c34]}.
+    pub ks: BTreeMap<String, BTreeSet<String>>,
+    /// Mail in its own mailbox it has not read, e.g. 0.
+    pub unread: usize,
+    /// Its open changes in ID order.
+    pub flights: Vec<Flight>,
+    /// 停摆: open changes nobody claimed, no unread mail, and the M not running — nothing
+    /// will move until someone starts it.
+    pub stall: bool,
+    /// 有在途变更没人做: the M runs idle with no unread mail while open changes are unclaimed.
+    pub idle_unclaimed: bool,
+}
+
+impl MRow {
+    /// Its unclaimed changes, e.g. ["c35"].
+    pub fn unclaimed(&self) -> Vec<&str> {
+        self.flights
+            .iter()
+            .filter(|flight| flight.unclaimed)
+            .map(|flight| flight.change.as_str())
+            .collect()
+    }
+}
+
+/// A change as a flight row. Example: ("c34", c34 of m1 declared to k13) -> {c34, k13,
+/// Developing, unclaimed: false}.
+pub fn flight(ledger: &Ledger, id: &str, change: &Change) -> Flight {
+    let (state, since) = change_state(ledger, id, change);
+    let k = ledger.change_k(id).map(str::to_owned);
+    let unclaimed = change.is_open()
+        && k.is_none()
+        && matches!(state, ChangeState::Queued | ChangeState::Failed(_));
+    Flight {
+        change: id.to_owned(),
+        kind: change.kind,
+        node: change.node.clone(),
+        ns: change.ns.clone(),
+        m: change.m.clone(),
+        source: change.source.clone(),
+        k,
+        state,
+        since,
+        unread: ledger
+            .mail
+            .iter()
+            .filter(|mail| mail.change.as_deref() == Some(id) && !mail.read_k)
+            .count(),
+        unclaimed,
+    }
+}
+
+/// Every M of one NS (or all) in ID order, with its process from `live` (by agent ID; absent
+/// means not running). Example: m1 not running, c35 open without a K, nothing unread ->
+/// [m1 {stall: true, flights: [c35 unclaimed]}].
+pub fn m_rows(ledger: &Ledger, live: &BTreeMap<String, Live>, ns: Option<&str>) -> Vec<MRow> {
+    let mut rows: Vec<MRow> = ledger
+        .agents
+        .iter()
+        .filter(|(_, agent)| agent.role == AgentRole::M)
+        .filter(|(_, agent)| ns.is_none_or(|ns| agent.ns == ns))
+        .map(|(id, agent)| {
+            let live = live.get(id).copied().unwrap_or_default();
+            let mut flights: Vec<Flight> = ledger
+                .changes
+                .iter()
+                .filter(|(_, change)| change.m == *id && change.is_open())
+                .map(|(change_id, change)| flight(ledger, change_id, change))
+                .collect();
+            flights.sort_by_key(|flight| serial(&flight.change));
+            let unread = ledger.unread_m(id);
+            let unclaimed = flights.iter().any(|flight| flight.unclaimed);
+            MRow {
+                id: id.clone(),
+                label: agent.label.clone(),
+                ns: agent.ns.clone(),
+                live,
+                stopped_by_main: agent.stopped_by_main,
+                ks: ledger.declarations_of(id).cloned().unwrap_or_default(),
+                unread,
+                stall: unclaimed && unread == 0 && !live.running,
+                idle_unclaimed: unclaimed && unread == 0 && live.running && !live.busy,
+                flights,
+            }
+        })
+        .collect();
+    rows.sort_by_key(|row| serial(&row.id));
+    rows
+}
+
+/// Numeric part of a serial ID for ordering, e.g. "c34" -> 34, "m2" -> 2, "c-main" -> 0.
+pub fn serial(id: &str) -> u64 {
+    id.trim_start_matches(|c: char| !c.is_ascii_digit())
+        .parse()
+        .unwrap_or(0)
+}

@@ -89,12 +89,12 @@ impl WorkspaceRuntime {
             return;
         };
         let mut busy = None;
-        let mut begun = false;
+        let mut begun = 0;
         if let Some(host) = node.host.as_mut()
             && node.kind == AgentKind::Codex
         {
             let (starts, running) = host.codex_nmk_turns();
-            begun = starts > node.runs_seen;
+            begun = starts.saturating_sub(node.runs_seen);
             node.runs_seen = starts;
             busy = Some(running);
         }
@@ -116,9 +116,15 @@ impl WorkspaceRuntime {
                 exited = Some(status);
             }
         }
-        // A run that began and ended between two reads still makes both edges.
-        if begun && !node.busy {
+        // Every run begun since the last read makes both edges, also when it began and ended
+        // between two reads, or when the previous run ended and it began between them.
+        let mut was_busy = node.busy;
+        for _ in 0..begun {
+            if was_busy {
+                self.nmk_set_busy(path, id, false);
+            }
             self.nmk_set_busy(path, id, true);
+            was_busy = true;
         }
         if let Some(busy) = busy {
             self.nmk_set_busy(path, id, busy);
@@ -155,6 +161,7 @@ impl WorkspaceRuntime {
         node.busy = busy;
         let event = if busy { NmkEvent::Busy } else { NmkEvent::Idle };
         crate::nmk_journal::record(path, event, serde_json::json!({"agent": id}));
+        self.nmk_spin_turn(path, id, busy);
         self.nmk_publish_awake();
         self.mark_render_dirty();
     }

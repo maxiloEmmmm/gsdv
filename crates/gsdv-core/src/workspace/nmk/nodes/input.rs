@@ -43,6 +43,8 @@ impl LiveNode {
         if self.input.is_empty() || !host.input_ready() {
             return;
         }
+        // User input feeds the next turn: it is no spin.
+        self.turns.input();
         for input in self.input.drain(..) {
             input.write(host);
         }

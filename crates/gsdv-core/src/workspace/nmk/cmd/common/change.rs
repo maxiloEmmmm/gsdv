@@ -1,0 +1,368 @@
+//! `change C`: everything about one change — node and document, M and declared K, branch and
+//! worktree, request text and amendments, plan spec snapshots, deliveries with their proofs
+//! and merges, results, review rounds, verification, holds and who waits on it, its questions
+//! and its mail. Mail bodies only for its M and its declared K; others see the headers.
+use super::super::{Handled, Out, refuse};
+use super::fmt;
+use super::view::View;
+use crate::nmk_block::{BlockedAction, WaitTarget};
+use crate::nmk_ledger::{Change, MergeStatus, ReviewStatus};
+use crate::nmk_read::{flight, wait_done};
+use crate::nmk_verify::NmkCaseProof;
+use serde::Serialize;
+use serde_json::json;
+
+/// Run `change C`. Example: k13 (`--as k13` in m1) on c34 -> "c34 开发 · NS Main · m1「billing」
+/// · K k13 · 开发中\n节点 …\n信件 2（k13 未读 1）\n  #7 doc_change 未读：n1 changed …".
+pub(super) fn run(view: &View, id: &str) -> Handled {
+    let ledger = view.ledger;
+    let change = ledger.changes.get(id).ok_or_else(|| {
+        refuse(format!(
+            "no change {id:?}; `changes --state all` lists them"
+        ))
+    })?;
+    let row = flight(ledger, id, change);
+    let k = row.k.clone();
+    let mut text = format!(
+        "{id} {} · NS {} · {}「{}」· K {} · {}",
+        fmt::kind(change.kind),
+        view.ns_label(&change.ns),
+        change.m,
+        view.label(&change.m),
+        k.as_deref().unwrap_or("未声明"),
+        fmt::state(&row.state)
+    );
+    if let Some(since) = row.since {
+        text.push_str(&format!(
+            "（{}）",
+            fmt::span(view.now.saturating_sub(since))
+        ));
+    }
+    if row.unclaimed {
+        text.push_str(" · ⚠无人认领");
+    }
+    let node = view.node(&change.node);
+    text.push_str(&format!("\n节点 {}", change.node));
+    if let Some(node) = node {
+        text.push_str(&format!("「{}」· {}", node.label, node.path));
+        text.push_str(&format!("\n文档 {}", node.document.display()));
+    } else if view.loaded {
+        text.push_str("（文档树里已没有这个节点）");
+    }
+    if let Some(owner) = ledger.owner_entry(&change.node) {
+        text.push_str(&format!("\n文档归属 {}（指定在 {}）", owner.1, owner.0));
+    }
+    text.push_str(&format!(
+        "\n来源 {} · 开于 {}",
+        change.source,
+        fmt::ago(view.now, change.at)
+    ));
+    text.push_str(&format!("\n内容：{}", change.text));
+    for (at, amendment) in change.amendments.iter().enumerate() {
+        text.push_str(&format!("\n补充 {}：{amendment}", at + 1));
+    }
+    text.push_str(&format!("\n分支 {}", change.branch));
+    if let Some(base) = &change.base {
+        text.push_str(&format!("（自 {base}）"));
+    }
+    match ledger.worktrees.get(id) {
+        Some(tree) => text.push_str(&format!("\nworktree {}", tree.cwd.display())),
+        None => text.push_str("\nworktree 还没建（M `declare` 或 K `worktree` 时建）"),
+    }
+    spec(&mut text, change);
+    deliveries(&mut text, change);
+    reviews(&mut text, view, change);
+    verify(&mut text, change);
+    holds(&mut text, view, change);
+    let waited_by = waited_by(view, id);
+    if !waited_by.is_empty() {
+        text.push_str(&format!("\n被等：{}", waited_by.join("、")));
+    }
+    let questions = questions(&mut text, view, id);
+    let bodies = mail_readable(view, change, k.as_deref());
+    mail(&mut text, view, id, bodies, k.as_deref());
+    if let Some(cancel) = &change.cancelled {
+        text.push_str(&format!(
+            "\n已取消：{}（{}，{}）",
+            cancel.reason,
+            cancel.by,
+            fmt::ago(view.now, cancel.at)
+        ));
+    }
+    if let Some(at) = change.landed_at {
+        text.push_str(&format!("\n已合入（{}）", fmt::ago(view.now, at)));
+        if change.tick_pending {
+            text.push_str("，step 勾选提交还欠着");
+        }
+    }
+    let mail: Vec<_> = ledger
+        .mail
+        .iter()
+        .filter(|mail| mail.change.as_deref() == Some(id))
+        .map(|mail| {
+            let mut value = json!(mail);
+            if !bodies {
+                value["text"] = json!(null);
+            }
+            value
+        })
+        .collect();
+    Ok(Out {
+        text,
+        json: json!({
+            "id": id,
+            "flight": row,
+            "node": node.map(|node| json!({"title": node.label, "path": node.path, "document": node.document})),
+            "owner": ledger.owner_entry(&change.node).map(|(at, m)| json!({"m": m, "at": at})),
+            "worktree": ledger.worktrees.get(id),
+            "change": change,
+            "waited_by": waited_by,
+            "questions": questions,
+            "mail": mail,
+            "mail_bodies": bodies,
+        }),
+    })
+}
+
+/// The plan spec snapshots, e.g. "\n快照 plan 0：gsdv-spec/ps/p1/t1.md @ 3f2a9c1（引用
+/// orbit-api#cmyr/bftc @ 4034262）".
+fn spec(text: &mut String, change: &Change) {
+    for (plan, snapshot) in &change.plan_specs {
+        text.push_str(&format!(
+            "\n快照 plan {plan}：{} @ {}",
+            joined(&snapshot.repo, &snapshot.document),
+            short(&snapshot.commit)
+        ));
+        let references: Vec<String> = snapshot
+            .references
+            .iter()
+            .map(|reference| format!("{} @ {}", reference.node, short(&reference.commit)))
+            .collect();
+        if !references.is_empty() {
+            text.push_str(&format!("（引用 {}）", references.join("、")));
+        }
+    }
+}
+
+/// Deliveries per K with their proofs and merge state, and the K results. Example:
+/// "\n交付 k13 plan 1 @ 3f2a9c1 · 合入 integrated · case a1 --cmd make t".
+fn deliveries(text: &mut String, change: &Change) {
+    for (k, delivery) in &change.deliveries {
+        text.push_str(&format!(
+            "\n交付 {k} plan {} @ {}",
+            delivery.plan,
+            short(&delivery.head)
+        ));
+        if delivery.conflict {
+            text.push_str(" · 已退回解决冲突");
+        }
+        if let Some(merge) = change.merges.get(k) {
+            text.push_str(&format!(" · 合入 {}", merge_text(merge)));
+        }
+        if let Some(verified) = &delivery.verified {
+            for (case, proof) in &verified.cases {
+                let proof = match proof {
+                    NmkCaseProof::Cmd(command) => format!("--cmd {command}"),
+                    NmkCaseProof::On { machine, evidence } => {
+                        format!("--on {machine}（证据 {} 个）", evidence.len())
+                    }
+                    NmkCaseProof::Note(note) => format!("--note {note}"),
+                };
+                text.push_str(&format!("\n  case {case} {proof}"));
+            }
+            if let Some(review) = &verified.review {
+                text.push_str(&format!("\n  M 看 diff：{review}"));
+            }
+        }
+    }
+    for (k, result) in &change.results {
+        text.push_str(&format!("\n结果 {k}：{result}"));
+    }
+}
+
+/// A merge state in words, e.g. Waiting {behind: [c71]} -> "等 c71 的裁决".
+fn merge_text(merge: &MergeStatus) -> String {
+    match merge {
+        MergeStatus::Queued => "排队".to_owned(),
+        MergeStatus::Integrated { files } => format!("已进试合并（{} 个文件）", files.len()),
+        MergeStatus::Landed { files } => format!("已合入（{} 个文件）", files.len()),
+        MergeStatus::Empty => "无改动".to_owned(),
+        MergeStatus::Conflict { detail } => format!("冲突：{detail}"),
+        MergeStatus::Waiting { behind } => format!("等 {} 的裁决", behind.join("、")),
+    }
+}
+
+/// Review rounds, e.g. "\n验收 #2 待裁决 · 导出按钮完成（3 分钟前）".
+fn reviews(text: &mut String, view: &View, change: &Change) {
+    for review in &change.reviews {
+        let status = match &review.status {
+            ReviewStatus::Pending => "待裁决".to_owned(),
+            ReviewStatus::Accepted => "已通过".to_owned(),
+            ReviewStatus::Superseded => "需求已变，作废".to_owned(),
+            ReviewStatus::Returned { feedback } => format!("已退回：{feedback}"),
+        };
+        text.push_str(&format!(
+            "\n验收 #{} {status} · {}（{}）",
+            review.round,
+            review.summary,
+            fmt::ago(view.now, review.at)
+        ));
+        if let Some(reason) = &review.manager_review {
+            text.push_str(&format!(" · M 看 diff：{reason}"));
+        }
+    }
+}
+
+/// The `--cmd` run in flight and the failed ones, e.g. "\n验证 gate 运行中（k13 plan 1）".
+fn verify(text: &mut String, change: &Change) {
+    if let Some(run) = &change.verify {
+        text.push_str(&format!(
+            "\n验证 {} {}（{} plan {}）",
+            run.purpose.name(),
+            serde_tag(&run.state),
+            run.worker,
+            run.plan
+        ));
+    }
+    for failure in &change.verify_failures {
+        let first = failure.lines().next().unwrap_or_default();
+        text.push_str(&format!("\n验证失败：{first}"));
+    }
+}
+
+/// The holds on the change with each target's state, e.g. "\n阻塞 k13 的工作：等 c7（✓）、
+/// d24 · 原因 …".
+fn holds(text: &mut String, view: &View, change: &Change) {
+    for block in &change.blocks {
+        let what = match &block.action {
+            BlockedAction::Land => "合入".to_owned(),
+            BlockedAction::Work { agent } => format!("{agent} 的工作"),
+        };
+        text.push_str(&format!(
+            "\n阻塞 {what}（{}）",
+            fmt::ago(view.now, block.since)
+        ));
+        if !block.waits_for.is_empty() {
+            let targets: Vec<String> = block
+                .waits_for
+                .iter()
+                .map(|target| {
+                    let done = if wait_done(view.ledger, target) {
+                        "✓"
+                    } else {
+                        "等"
+                    };
+                    format!("{} {done}", target.id())
+                })
+                .collect();
+            text.push_str(&format!("：{}", targets.join("、")));
+        }
+        if !block.reason.is_empty() {
+            text.push_str(&format!(" · 原因 {}", block.reason));
+        }
+    }
+}
+
+/// Open changes holding for this one, e.g. "c34" -> ["c40"].
+fn waited_by<'a>(view: &View<'a>, id: &str) -> Vec<&'a str> {
+    view.ledger
+        .changes
+        .iter()
+        .filter(|(_, other)| other.is_open())
+        .filter(|(_, other)| {
+            other
+                .blocks
+                .iter()
+                .flat_map(|block| &block.waits_for)
+                .any(|target| matches!(target, WaitTarget::Change(c) if c == id))
+        })
+        .map(|(other, _)| other.as_str())
+        .collect()
+}
+
+/// The questions on the change, pending first, e.g. "\n问题 d155 待确认（m1:k13）：只要 CSV？";
+/// returns their IDs.
+fn questions(text: &mut String, view: &View, id: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for (qid, question) in view
+        .ledger
+        .questions
+        .iter()
+        .filter(|(_, question)| question.change.as_deref() == Some(id))
+    {
+        text.push_str(&format!(
+            "\n问题 {qid}（{}）{} · {}",
+            question.asker.id(),
+            question.text,
+            fmt::question_state(&question.state)
+        ));
+        ids.push(qid.clone());
+    }
+    ids
+}
+
+/// Whether the caller may read the change's mail bodies: its M, or the K declared on it
+/// (`--as`). Example: m1 on its c34 -> true; m1 `--as k14` while k13 has c34 -> false.
+fn mail_readable(view: &View, change: &Change, k: Option<&str>) -> bool {
+    view.caller.agent == change.m && (view.caller.k.is_none() || view.caller.k.as_deref() == k)
+}
+
+/// The mail on the change, oldest first: header lines, and bodies only when `bodies`.
+/// Example: "\n信件 2（k13 未读 1）\n  #7 doc_change 未读 · 3 分钟前：n1 changed …".
+fn mail(text: &mut String, view: &View, id: &str, bodies: bool, k: Option<&str>) {
+    let on: Vec<_> = view
+        .ledger
+        .mail
+        .iter()
+        .filter(|mail| mail.change.as_deref() == Some(id))
+        .collect();
+    if on.is_empty() {
+        return;
+    }
+    let unread = on.iter().filter(|mail| !mail.read_k).count();
+    text.push_str(&format!(
+        "\n信件 {}（{} 未读 {unread}）",
+        on.len(),
+        k.unwrap_or("K")
+    ));
+    for mail in on {
+        text.push_str(&format!(
+            "\n  #{} {}{} · {}",
+            mail.seq,
+            serde_tag(&mail.kind),
+            if mail.read_k { "" } else { " 未读" },
+            fmt::ago(view.now, mail.at)
+        ));
+        if bodies {
+            text.push_str(&format!("：{}", mail.text));
+        }
+    }
+    if !bodies {
+        let k = k.map_or(String::new(), |k| {
+            format!(" 和 {}:{k}", view.ledger.changes[id].m)
+        });
+        text.push_str(&format!(
+            "\n  （正文只给 {}{k}）",
+            view.ledger.changes[id].m
+        ));
+    }
+}
+
+/// A unit enum's serde name, e.g. MailKind::DocChange -> "doc_change".
+fn serde_tag(value: &impl Serialize) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(tag)) => tag,
+        _ => String::new(),
+    }
+}
+
+/// A commit shortened for reading, e.g. "3f2a9c1e…" -> "3f2a9c1".
+fn short(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
+}
+
+/// A repository-relative document joined to its repository, e.g. ("svc/a", "gsdv-spec/x.md")
+/// -> "svc/a/gsdv-spec/x.md"; the workspace's own repository -> the document.
+fn joined(repo: &std::path::Path, document: &std::path::Path) -> String {
+    repo.join(document).display().to_string()
+}
