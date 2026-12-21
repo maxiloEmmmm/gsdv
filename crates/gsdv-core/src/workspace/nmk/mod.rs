@@ -8,12 +8,26 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod amend;
+mod branch;
+mod cancel;
 mod cmd;
+mod doc_route;
+mod drop;
+mod fact;
 mod guard;
 mod lease;
 mod ledger;
+mod load_check;
+mod m_control;
 mod nodes;
+mod repos;
+mod scaffold;
+mod spec;
 mod spec_agent;
+mod spec_commit;
+mod spec_event;
+mod spec_reply;
 mod workspace_env;
 pub use lease::{LeaseEvent, LeaseSlot};
 pub use nodes::{AgentRow, NmkInput, WorkspaceNodes};
@@ -70,6 +84,8 @@ pub enum RuntimeEvent {
         crate::nmk_socket::Request,
         tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
     ),
+    /// A background job of a document command finished (spec write, amend, branch).
+    Spec(spec_event::SpecEvent),
 }
 
 /// Requests for the owning frontend, e.g. an unsuccessful mode switch opens a workspace dialog.
@@ -218,9 +234,8 @@ impl WorkspaceRuntime {
             }
             RuntimeEvent::Lease(event) => self.nmk_lease(*event),
             RuntimeEvent::WorkspaceEnv(path, done) => self.workspace_env_done(&path, done),
-            RuntimeEvent::Request(request, reply) => {
-                let _ = reply.send(self.nmk_request(request));
-            }
+            RuntimeEvent::Request(request, reply) => self.nmk_request(request, reply),
+            RuntimeEvent::Spec(event) => self.nmk_spec_event(event),
         }
     }
 }

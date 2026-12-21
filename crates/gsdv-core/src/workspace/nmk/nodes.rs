@@ -33,6 +33,8 @@ pub struct WorkspaceNodes {
     /// Whether the workspace's test-machine lease choice is made: until it passes only the
     /// main dialogues run. Written only by the lease gate jobs (`workspace_env`).
     pub(super) lease_gate: crate::workspace_env::Gate,
+    /// Replies of spec writes waiting for the load that has their commit (`spec_reply`).
+    pub(super) spec_replies: Vec<super::spec_reply::SpecReplyWait>,
 }
 
 /// A process and the capability bound to its lifetime, e.g. m1's current Codex generation.
@@ -273,6 +275,9 @@ impl WorkspaceRuntime {
         view.requirements = requirements;
         view.facts = facts;
         self.workspace_env_sync(path);
+        // Changed documents go to their M first, so a held reply carries where they went.
+        self.nmk_route_docs(path);
+        self.nmk_release_spec_replies(path);
         self.mark_render_dirty();
     }
 
@@ -327,7 +332,7 @@ impl WorkspaceRuntime {
     /// Start agent `id` unless its process runs: its CLI, model and provider from the ledger
     /// and the NMK settings, its saved session resumed, its role prompt inline.
     /// Example: m1 with a saved Codex thread -> `codex resume <thread>` in the workspace root.
-    fn launch_nmk_agent(&mut self, index: usize, id: &str) -> Result<(), String> {
+    pub(super) fn launch_nmk_agent(&mut self, index: usize, id: &str) -> Result<(), String> {
         let slot = &self.slots[index];
         if slot.nmk.as_ref().map(WorkspaceNodes::engine) != Some(EngineStage::Ready) {
             return Err("NMK is not running on this workspace (open the N:M:K view)".into());

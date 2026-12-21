@@ -1,27 +1,191 @@
-//! The main dialogue's commands: propose, answer, withdraw, assign, `m stop|start`, cancel, and
-//! the document commands it shares with N (spec, submit).
-use super::{Caller, Handled, not_implemented, not_yours};
-use crate::nmk_cli::Command;
+//! The main dialogue's commands: propose, answer (only the NS's focus, the item the user
+//! clicked), withdraw, assign, `m stop|start`, and the document commands it shares with N
+//! ([`super::doc`]).
+use super::{Caller, Handled, Out, Responder, doc, not_yours, refuse};
+use crate::nmk_cli::{AnswerBody, Command, Proposal as Asked};
+use crate::nmk_ledger::{MAIN_NS, Proposal, QKind};
 use crate::workspace::nmk::WorkspaceRuntime;
+use serde_json::json;
 
-/// Run a main-dialogue command. Example: `propose bind n1 m2 "…"` -> not implemented in this
-/// build; `inbox` -> refused (not a command of the main dialogue).
-pub(super) fn handle(_rt: &mut WorkspaceRuntime, caller: &Caller, command: Command) -> Handled {
-    match command {
-        Command::Propose { .. }
-        | Command::Answer { .. }
-        | Command::Withdraw { .. }
-        | Command::Assign { .. }
-        | Command::MStop { .. }
-        | Command::MStart { .. }
-        | Command::Cancel { .. }
-        | Command::SpecEdit { .. }
-        | Command::SpecAddStep { .. }
-        | Command::SpecAddTask { .. }
-        | Command::SpecAddProject { .. }
-        | Command::SpecInit { .. }
-        | Command::SpecDrop { .. }
-        | Command::Submit { .. } => Err(not_implemented(&command)),
-        other => Err(not_yours(&other, caller)),
+/// Run a main-dialogue command; the reply goes to `responder`. Example: `propose bind n1 m2
+/// "…"` -> "已提议 d3 …"; `inbox` -> refused (not a command of the main dialogue).
+pub(super) fn handle(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
+    command: Command,
+    responder: Responder,
+) {
+    if doc::owns(&command) {
+        return doc::handle(rt, caller, command, responder);
     }
+    let handled = match command {
+        Command::Propose { what, reason } => propose(rt, caller, what, &reason),
+        Command::Answer { id, body } => answer(rt, caller, &id, body),
+        Command::Withdraw { id, reason } => withdraw(rt, caller, &id, &reason),
+        Command::Assign { node, m } => assign(rt, caller, &node, &m),
+        Command::MStop { m } => rt.nmk_m_stop(caller, &m),
+        Command::MStart { m } => rt.nmk_m_start(caller, &m),
+        other => Err(not_yours(&other, caller)),
+    };
+    rt.nmk_respond(responder, handled);
+}
+
+/// A ledger refusal as a command refusal, e.g. NotFocus -> "d150 is not the focus; …".
+fn ledger_error(error: crate::nmk_ledger::LedgerError) -> Out {
+    refuse(error.to_string())
+}
+
+/// `propose ns|n|m|bind|unbind …`: a 待确认 of the caller's NS that takes effect only when the
+/// user confirms it. A new NS is proposed by NS Main's main dialogue. Example: (c-main, M
+/// {billing}, "支付单独一个 M") -> "已提议 d3：新建 M「billing」…".
+fn propose(rt: &mut WorkspaceRuntime, caller: &Caller, what: Asked, reason: &str) -> Handled {
+    let (proposal, desc) = match what {
+        Asked::Ns { name } => {
+            if caller.ns != MAIN_NS {
+                return Err(refuse(
+                    "a new NS is proposed by NS Main's main dialogue (c-main)",
+                ));
+            }
+            let desc = format!("新建 NS「{name}」");
+            (Proposal::NewNs { id: name }, desc)
+        }
+        Asked::N { name } => {
+            let desc = format!("新建 N「{name}」");
+            (Proposal::NewN { label: name }, desc)
+        }
+        Asked::M { name } => {
+            let desc = format!("新建 M「{name}」");
+            (Proposal::NewM { label: name }, desc)
+        }
+        Asked::Bind { n, m } => {
+            let desc = format!("把 {n} 绑定到 {m}");
+            (Proposal::Bind { n, m }, desc)
+        }
+        Asked::Unbind { n, m } => {
+            let desc = format!("解除 {n} 与 {m} 的绑定");
+            (Proposal::Unbind { n, m }, desc)
+        }
+    };
+    let at = crate::file_sink::now_ms();
+    let text = format!("提议{desc}：{}", reason.trim());
+    let id = rt
+        .nmk_ledger_mut(caller.index)
+        .map_err(refuse)?
+        .propose(&caller.ns, proposal, &text, at)
+        .map_err(ledger_error)?;
+    Ok(Out {
+        text: format!(
+            "已提议 {id}：{desc}。它进了待确认，用户点开并确认（answer {id} --yes）后才生效"
+        ),
+        json: json!({"question": id, "proposal": desc}),
+    })
+}
+
+/// `answer D TEXT|--yes|--no REASON` on the NS's focus: a question closes and its asker is
+/// mailed; a "which M" question takes the M; a proposal runs on --yes; a stop confirmation
+/// stops the M. Example: ("d3", Yes) for NewM {billing} -> "d3 已确认：新建了 m2"; ("d150",
+/// Text) while the focus is d155 -> refused.
+fn answer(rt: &mut WorkspaceRuntime, caller: &Caller, id: &str, body: AnswerBody) -> Handled {
+    let at = crate::file_sink::now_ms();
+    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+    let kind = ledger
+        .questions
+        .get(id)
+        .map(|question| question.kind.clone())
+        .ok_or_else(|| refuse(format!("no question {id}")))?;
+    let asker = ledger.questions[id].asker.id();
+    let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
+    match body {
+        AnswerBody::Text(text) => {
+            let seq = ledger
+                .answer(&caller.ns, id, &text, at)
+                .map_err(ledger_error)?;
+            let text = match &kind {
+                QKind::Route { node, .. } => {
+                    format!("{id} 已答复：{node} 交给 {}，文档变更已发给它", text.trim())
+                }
+                _ if seq.is_some() => format!("{id} 已答复，{asker} 会在信箱里读到"),
+                _ => format!("{id} 已答复"),
+            };
+            Ok(Out {
+                text,
+                json: json!({"question": id, "answered": true, "mail": seq}),
+            })
+        }
+        AnswerBody::Yes => {
+            let created = ledger.confirm(&caller.ns, id, at).map_err(ledger_error)?;
+            let mut text = format!("{id} 已确认");
+            if let QKind::ConfirmStopM { m } = &kind {
+                rt.nmk_stop_agent_process(caller.index, m, "m stop (confirmed)");
+                text.push_str(&format!("：{m} 已强行停下（连同它的 K）"));
+            }
+            if let Some(created) = &created {
+                text.push_str(&format!("：新建了 {created}"));
+            }
+            Ok(Out {
+                text,
+                json: json!({"question": id, "confirmed": true, "created": created}),
+            })
+        }
+        AnswerBody::No(reason) => {
+            ledger
+                .reject(&caller.ns, id, &reason, at)
+                .map_err(ledger_error)?;
+            Ok(Out {
+                text: format!("{id} 已否决：什么都没改"),
+                json: json!({"question": id, "rejected": true}),
+            })
+        }
+    }
+}
+
+/// `withdraw D REASON`: the main dialogue takes back its own proposal (or any pending item of
+/// its NS; its asker is told by mail). Example: ("d3", "先不拆") -> "已撤回 d3".
+fn withdraw(rt: &mut WorkspaceRuntime, caller: &Caller, id: &str, reason: &str) -> Handled {
+    let at = crate::file_sink::now_ms();
+    let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
+    if ledger.questions.get(id).is_some_and(|q| q.ns != caller.ns) {
+        return Err(refuse(format!("{id} belongs to another NS")));
+    }
+    let seq = ledger
+        .withdraw(id, &caller.agent, reason, at)
+        .map_err(ledger_error)?;
+    Ok(Out {
+        text: format!("已撤回 {id}"),
+        json: json!({"question": id, "withdrawn": true, "mail": seq}),
+    })
+}
+
+/// `assign NODE M`: the node and the nodes under it belong to M (of the caller's NS) from now
+/// on, a step-level assignment overriding its task's; pending "which M" questions under it are
+/// settled and their parked changes mailed. Example: ("shop#p1", "m2") -> "shop#p1 归 m2".
+fn assign(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str, m: &str) -> Handled {
+    let target = rt.nmk_spec_target(caller.index, node).map_err(refuse)?;
+    let at = crate::file_sink::now_ms();
+    let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
+    let ns = ledger
+        .agent_as(m, crate::nmk_ledger::AgentRole::M)
+        .map_err(ledger_error)?
+        .ns
+        .clone();
+    if ns != caller.ns {
+        return Err(refuse(format!("{m} belongs to NS {ns}")));
+    }
+    ledger.assign(&target.spec_id, m).map_err(ledger_error)?;
+    let settled = ledger.settle_routes_under(&target.spec_id, at);
+    let ids: Vec<&str> = settled.iter().map(|(id, _)| id.as_str()).collect();
+    let mut text = format!(
+        "{} 和它下面的文档归 {m}：之后的文档变更发给 {m}",
+        target.spec_id
+    );
+    if !ids.is_empty() {
+        text.push_str(&format!(
+            "；待确认 {} 一并结了，文档变更已发出",
+            ids.join("、")
+        ));
+    }
+    Ok(Out {
+        text,
+        json: json!({"node": target.spec_id, "m": m, "settled": ids}),
+    })
 }

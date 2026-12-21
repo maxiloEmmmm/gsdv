@@ -27,6 +27,10 @@ pub enum MailKind {
     Returned,
     /// The change landed on its target branch.
     Landed,
+    /// The change was cancelled (by a Main, an N, or a deletion of its node).
+    Cancelled,
+    /// The user's words changed the expected result of cases of the change (`amend`).
+    Amended,
 }
 
 /// One mail, oldest first in [`Ledger::mail`], e.g. #7 to m1 on c34: "n1 changed …".

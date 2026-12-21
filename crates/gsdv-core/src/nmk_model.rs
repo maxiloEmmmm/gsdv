@@ -63,6 +63,21 @@ pub struct NmkRequirement {
     pub has_children: bool,
     /// True when this non-repo node has checkbox work and every checkbox in its subtree is checked.
     pub completed: bool,
+    /// Digest of the node's own text (name and body, not its children or checkbox), so NMK
+    /// tells which documents changed between two loads, e.g. a step's title and description.
+    #[serde(skip)]
+    pub digest: u64,
+}
+
+/// Digest of a node's own text parts, e.g. ["导出", "正文"] -> a 64-bit xxh3 of both,
+/// separated so ["a", "b"] and ["ab", ""] differ.
+fn text_digest(parts: &[&str]) -> u64 {
+    let mut bytes = Vec::new();
+    for part in parts {
+        bytes.extend_from_slice(part.as_bytes());
+        bytes.push(0);
+    }
+    xxhash_rust::xxh3::xxh3_64(&bytes)
 }
 
 impl NmkRequirement {
@@ -140,6 +155,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
         step_path: None,
         has_children: false,
         completed: false,
+        digest: 0,
     }];
     for repo in workflow_trees_for_display(tree) {
         let prefix = repos
@@ -180,6 +196,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
             step_path: None,
             has_children: !repo.projects.is_empty(),
             completed: false,
+            digest: text_digest(&[&repo.content]),
         });
         for project in workflow_projects_for_display(repo) {
             let project_id = child_row_id(&repo_id, &project.id);
@@ -199,6 +216,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
                 step_path: None,
                 has_children: !project.tasks.is_empty(),
                 completed: false,
+                digest: text_digest(&[&project.label, &project.content]),
             });
             for task in workflow_tasks_for_display(project) {
                 let task_id = child_row_id(&project_id, &task.id);
@@ -217,6 +235,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
                     step_path: None,
                     has_children: !task.steps.is_empty(),
                     completed: false,
+                    digest: text_digest(&[&task.label, &task.desc, &task.references]),
                 });
                 let task_node = out[task_index].clone();
                 let task_progress = append_steps(&mut out, &task.steps, &task_node, &task_path);
@@ -253,6 +272,7 @@ fn append_steps(
             step_path: Some(step.path.clone()),
             has_children: false,
             completed: progress.complete(),
+            digest: text_digest(&[&step.title, &step.desc]),
         });
         total.add(progress);
     }

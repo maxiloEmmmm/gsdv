@@ -3,10 +3,13 @@
 //! pure (time comes in as `at`, Unix milliseconds); the runtime owns the one `Ledger` and saves
 //! it through [`store::save`]. Each field is written only by the module named on it.
 mod agent;
+mod amend;
 mod binding;
+mod cancel;
 mod carried;
 mod change;
 mod declaration;
+mod doc_seen;
 mod error;
 mod file;
 mod mail;
@@ -19,19 +22,21 @@ mod worktree;
 
 pub use agent::{Agent, AgentRole, K_RULES};
 pub use binding::Binding;
+pub use cancel::Cancelled;
 pub use carried::{
     Delivery, EnvironmentPause, Integrated, Integration, Lane, LaneKey, MergeStatus, Review,
     ReviewStatus, SpecReference, SpecSnapshot,
 };
 pub use change::Change;
 pub use declaration::is_k_label;
+pub use doc_seen::{DocDiff, DocSeen, doc_parent};
 pub use error::LedgerError;
 pub use file::{LedgerFile, LedgerWrite};
 pub use mail::{MInbox, Mail, MailKind, Wake};
 pub use ns::{MAIN_NS, MAIN_NS_LABEL, Ns, main_agent_id};
 pub use proposal::Proposal;
 pub use question::{Asker, QKind, QState, Question, QuestionDraft};
-pub use routing::DocRoute;
+pub use routing::{DocOutcome, DocRoute, GIT_EDITOR};
 pub use worktree::Worktree;
 
 use serde::{Deserialize, Serialize};
@@ -84,6 +89,10 @@ pub struct Ledger {
     /// The document change feed, oldest first.
     #[serde(skip_serializing_if = "VecDeque::is_empty")]
     pub doc_changes: VecDeque<crate::nmk_doc_change::NmkDocChange>,
+    /// Each spec node as last seen on its spec branch, by graph ID, so a load finds what
+    /// changed (the work trigger). Written by `doc_seen.rs`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub doc_seen: BTreeMap<String, DocSeen>,
     /// A workspace pause waiting for the user's confirmation, e.g. a full disk.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_pause: Option<EnvironmentPause>,
@@ -125,6 +134,7 @@ impl Default for Ledger {
             land_queue: VecDeque::new(),
             branches: Default::default(),
             doc_changes: VecDeque::new(),
+            doc_seen: BTreeMap::new(),
             environment_pause: None,
             serials: Serials::default(),
         };
