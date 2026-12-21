@@ -1,32 +1,42 @@
-//! The NMK view while it is rebuilt for v2: the agents of the workspace's ledger (each NS's
-//! main dialogue, N and M) on the left, the open agent's terminal on the right. Enter opens
-//! the agent under the cursor (its process starts or resumes); F7 closes the terminal.
+//! The TUI NMK view (docs/nmk-v2.md §7): on the left the NS list with each NS's tabs N / M /
+//! 概览 and the global 待确认 list ([`nmk_side`]), in the center what the runtime shows (the
+//! open agent's terminal or a spec document, drawn by the Markdown workbench "nmk-doc"), and
+//! beside it the detail panel of a clicked 待确认 item ([`nmk_detail`]). Clicks and keys
+//! become [`NmkAction`]s for the runtime; only tabs, folds, scrolling and the keyboard owner
+//! are this view's own.
+use super::nmk_side::{BG, DIM, FG, HEAD, Hit, Side, Tab, put};
 use super::*;
+use gsdv_core::nmk_view::{Center, NmkAction, NmkView};
+use std::sync::Arc;
 
-/// Width of the agent list, e.g. 32 columns.
-const LIST_WIDTH: u16 = 32;
+/// Key of the Markdown workbench that shows a document in the center.
+pub(super) const DOC_WORKBENCH: &str = "nmk-doc";
 
-/// Which part takes the keyboard, e.g. the terminal after Enter opened an agent.
+/// Which part takes the keyboard, e.g. the terminal after an agent opened.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Hash)]
 enum Focus {
-    /// The agent list: Up / Down move, Enter opens.
+    /// The left column: Up / Down move, Enter clicks, Left / Right fold or switch tabs.
     #[default]
     List,
-    /// The open agent's terminal.
-    Terminal,
+    /// The center: the open agent's terminal, or the document's workbench.
+    Center,
 }
 
-/// The painted NMK view. Example: cursor on n1, m1's terminal open on the right.
+/// The painted NMK view. Example: NS Main on tab M, c-main's terminal in the center.
 #[derive(Default)]
 pub(super) struct NmkTui {
-    /// Workspace these selections belong to.
+    /// Workspace this view belongs to.
     workspace: PathBuf,
-    /// Agent under the list cursor, e.g. "n1"; None picks the first.
-    cursor: Option<String>,
-    /// The list rows as last painted, with their agents, for clicks.
-    rows: Vec<(TuiRect, String)>,
-    /// The terminal pane of the open agent.
+    /// The view model of the last sync.
+    model: Option<Arc<NmkView>>,
+    /// The left column's own state.
+    side: Side,
+    /// Clickable rows of the last paint, in paint order (the keyboard walks them).
+    hits: Vec<(TuiRect, Hit)>,
+    /// The open agent's terminal pane.
     pane: Pane,
+    /// Where the document workbench is drawn; empty unless a document shows.
+    markdown: TuiRect,
     /// Current keyboard owner.
     focus: Focus,
 }
@@ -43,26 +53,27 @@ struct Pane {
 }
 
 impl NmkTui {
-    /// Follow the drain's state: the workspace shown and its open agent. Example: another
-    /// workspace becomes active -> a fresh view on its list.
-    fn sync(&mut self, app: &WorkspaceApp) {
-        let Some(ws) = app.ctl.current_workspace() else {
+    /// Follow the drain's state: the workspace shown, its view model and what its center
+    /// shows. Example: a 待确认 click elsewhere opened c-main -> the pane follows c-main.
+    fn sync(&mut self, app: &mut WorkspaceApp) {
+        let Some(path) = app.ctl.current_workspace().map(|ws| ws.path.clone()) else {
             return;
         };
-        if self.workspace != ws.path {
+        if self.workspace != path {
             *self = Self {
-                workspace: ws.path.clone(),
+                workspace: path.clone(),
                 ..Default::default()
             };
         }
-        let selected = app
-            .ctl
-            .workspace
-            .nmk_view(&ws.path)
-            .and_then(|view| view.selected.clone());
-        let target = selected.map(|id| {
-            let kind = app.ctl.workspace.nmk_agent_kind(ws, &id);
-            (id, kind)
+        self.model = app.ctl.workspace.nmk_view_model(&path);
+        let center = self
+            .model
+            .as_ref()
+            .map(|model| model.center.clone())
+            .unwrap_or_default();
+        let target = center.agent().map(|id| {
+            let ws = &app.ctl.workspace.slots[app.ctl.active_workspace()].data;
+            (id.to_owned(), app.ctl.workspace.nmk_agent_kind(ws, id))
         });
         if target != self.pane.target {
             self.pane = Pane {
@@ -70,13 +81,21 @@ impl NmkTui {
                 ..Default::default()
             };
         }
-        if self.pane.target.is_none() {
+        if center == Center::Empty {
             self.focus = Focus::List;
         }
     }
 
-    /// Draw the list and the open terminal; returns the cursor of the terminal with the keyboard.
-    /// Example: c-main open -> "▸ c-main …" highlighted, its Codex screen on the right.
+    /// What the center shows, e.g. Doc("shop#p1").
+    fn center(&self) -> Center {
+        self.model
+            .as_ref()
+            .map(|model| model.center.clone())
+            .unwrap_or_default()
+    }
+
+    /// Draw the column, the center and the detail panel; returns the cursor of the terminal
+    /// with the keyboard. Example: c-main open -> its Codex screen in the center.
     pub(super) fn draw(
         &mut self,
         frame: &mut [RenderLine],
@@ -85,120 +104,79 @@ impl NmkTui {
         notify: Option<&(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
     ) -> Option<(u16, u16)> {
         self.sync(app);
-        self.rows.clear();
-        let rows = app.ctl.workspace.nmk_agent_rows(&self.workspace);
-        if self
-            .cursor
-            .as_ref()
-            .is_none_or(|id| !rows.iter().any(|row| &row.id == id))
-        {
-            self.cursor = rows.first().map(|row| row.id.clone());
-        }
-        let list = TuiRect::new(area.x, area.y, area.width.min(LIST_WIDTH), area.height);
+        self.markdown = TuiRect::default();
+        self.pane.rect = TuiRect::default();
         let language = app.ctl.app_language;
-        let title = i18n::text(language, "NMK agents (Enter opens, F7 closes)");
-        styled_overlay_text(
-            frame,
-            list.y,
-            list.x,
-            termframe::text::clip_text_to(title, usize::from(list.width)),
-            (151, 166, 184),
-            (11, 16, 22),
-            true,
-        );
-        for (offset, row) in rows.iter().enumerate() {
-            let y = list.y + 1 + offset as u16;
-            if y >= list.bottom() {
-                break;
-            }
-            let cursor = self.cursor.as_deref() == Some(row.id.as_str());
-            let marker = if row.busy {
-                "◐"
-            } else if row.running {
-                "●"
-            } else {
-                "○"
-            };
-            let role = match row.role {
-                gsdv_core::nmk_ledger::AgentRole::Main => "Main",
-                gsdv_core::nmk_ledger::AgentRole::N => "N",
-                gsdv_core::nmk_ledger::AgentRole::M => "M",
-            };
-            let text = format!(
-                "{}{marker} {} · {role} · {} [{}]",
-                if cursor { "▸" } else { " " },
-                row.id,
-                row.label,
-                row.ns
-            );
-            let rect = TuiRect::new(list.x, y, list.width, 1);
-            let (fg, bg) = if cursor && self.focus == Focus::List {
-                ((216, 225, 237), (30, 58, 138))
-            } else {
-                ((216, 225, 237), (11, 16, 22))
-            };
-            styled_overlay_text(
-                frame,
-                y,
-                list.x,
-                termframe::text::clip_text_to(&text, usize::from(list.width)),
-                fg,
-                bg,
-                cursor,
-            );
-            self.rows.push((rect, row.id.clone()));
+        let Some(model) = self.model.clone() else {
+            self.hits.clear();
+            pane_note(frame, area, i18n::text(language, "Starting Agent terminal..."));
+            return None;
+        };
+        let side_width = (area.width * 45 / 100).clamp(area.width.min(30), 66);
+        let side = TuiRect::new(area.x, area.y, side_width, area.height);
+        self.hits = nmk_side::draw(frame, side, &model, &mut self.side, language);
+        for y in area.y..area.bottom() {
+            put(frame, y, side.right(), 1, "│", DIM, BG, false);
         }
-        let right = TuiRect::new(
-            list.right() + 1,
+        let mut center = TuiRect::new(
+            side.right() + 1,
             area.y,
-            area.width.saturating_sub(list.width + 1),
+            area.right().saturating_sub(side.right() + 1),
             area.height,
         );
-        self.pane.rect = TuiRect::default();
-        let Some((id, _)) = self.pane.target.clone() else {
-            let note = i18n::text(language, "Select an agent and press Enter to open it");
-            pane_note(frame, right, note);
-            return None;
-        };
-        let header = TuiRect::new(right.x, right.y, right.width, u16::from(right.height > 0));
+        if let Some(question) = &model.detail {
+            let panel = if center.width >= 80 {
+                let width = (center.width / 2).min(48);
+                center.width -= width;
+                TuiRect::new(center.right(), center.y, width, center.height)
+            } else {
+                let height = (center.height / 2).min(14);
+                center.height -= height;
+                TuiRect::new(center.x, center.bottom(), center.width, height)
+            };
+            let hits = nmk_detail::draw(frame, panel, question, language);
+            self.hits.extend(hits);
+        }
+        let header = TuiRect::new(center.x, center.y, center.width, u16::from(center.height > 0));
         let body = TuiRect::new(
-            right.x,
-            right.y + 1,
-            right.width,
-            right.height.saturating_sub(1),
+            center.x,
+            center.y + 1,
+            center.width,
+            center.height.saturating_sub(1),
         );
-        let status = rows
-            .iter()
-            .find(|row| row.id == id)
-            .map(|row| format!("{} · {}", row.id, row.label))
-            .unwrap_or_else(|| id.clone());
-        styled_overlay_text(
-            frame,
-            header.y,
-            header.x,
-            termframe::text::clip_text_to(
-                &format!("{status}   [F7 Back]"),
-                usize::from(header.width),
-            ),
-            (216, 225, 237),
-            (11, 16, 22),
-            true,
-        );
-        let workspace = self.workspace.clone();
-        let Some(host) = app.ctl.workspace.nmk_host_mut(&workspace, &id) else {
-            self.pane.terminal = Default::default();
-            let note = app
-                .ctl
-                .workspace
-                .nmk_terminal_status(&workspace, &id)
-                .unwrap_or_else(|| i18n::text(language, "Starting Agent terminal..."))
-                .to_owned();
-            pane_note(frame, body, &note);
-            return None;
-        };
-        self.pane.rect = body;
-        let cursor = self.pane.terminal.draw(frame, body, host, notify);
-        (self.focus == Focus::Terminal).then_some(cursor).flatten()
+        match &model.center {
+            Center::Empty => {
+                pane_note(frame, center, i18n::text(language, "Click an NS to open its main dialogue"));
+                None
+            }
+            Center::Doc(node) => {
+                let title = model
+                    .tree
+                    .iter()
+                    .find(|row| !row.reference && row.node == *node)
+                    .map_or_else(|| node.clone(), |row| row.path.clone());
+                put(frame, header.y, header.x, header.width, &format!("{title}   [F7 Back]"), HEAD, BG, true);
+                self.markdown = body;
+                None
+            }
+            Center::Agent(id) => {
+                let title = agent_title(&model, id, language);
+                put(frame, header.y, header.x, header.width, &format!("{title}   [F7 Back]"), FG, BG, true);
+                let workspace = self.workspace.clone();
+                let Some(host) = app.ctl.workspace.nmk_host_mut(&workspace, id) else {
+                    self.pane.terminal = Default::default();
+                    let note = model
+                        .statuses
+                        .get(id)
+                        .map_or(i18n::text(language, "Starting Agent terminal..."), String::as_str);
+                    pane_note(frame, body, note);
+                    return None;
+                };
+                self.pane.rect = body;
+                let cursor = self.pane.terminal.draw(frame, body, host, notify);
+                (self.focus == Focus::Center).then_some(cursor).flatten()
+            }
+        }
     }
 
     /// Read damage of the open terminal before repainting. Example: m1 streams output -> true.
@@ -211,62 +189,107 @@ impl NmkTui {
         self.pane.terminal = Default::default();
     }
 
-    /// Whether keys go to an agent's terminal, e.g. after Enter opened c-main -> true.
+    /// Whether keys go to an agent's terminal, e.g. after `>_` opened n1 -> true.
     pub(super) fn terminal_selected(&self, app: &WorkspaceApp) -> bool {
-        app.tui_nmk_active() && self.focus == Focus::Terminal && self.pane.target.is_some()
+        app.tui_nmk_active() && self.focus == Focus::Center && self.pane.target.is_some()
     }
 
-    /// A key of what this view shows: the workspace, the open agent and the keyboard owner. A
+    /// The spec node whose document the center shows, e.g. Some("shop#p1/t1").
+    pub(super) fn doc_node(&self) -> Option<String> {
+        self.center().doc().map(str::to_owned)
+    }
+
+    /// Whether the document has the keyboard: shown and focused (keys then reach its
+    /// workbench, never while a terminal shows). Example: after clicking into the document ->
+    /// true; after opening n1 -> false.
+    pub(super) fn doc_focused(&self) -> bool {
+        self.focus == Focus::Center && self.center().doc().is_some() && !self.markdown.is_empty()
+    }
+
+    /// Where the document workbench is drawn; empty when none shows.
+    pub(super) fn markdown_area(&self) -> TuiRect {
+        self.markdown
+    }
+
+    /// The center takes the keyboard, e.g. a click into the document.
+    pub(super) fn focus_center(&mut self) {
+        self.focus = Focus::Center;
+    }
+
+    /// A key of what this view shows: the workspace, the center and the keyboard owner. A
     /// different key is a view switch and queues a file check. Example: F7 changes it.
     pub(super) fn view_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::hash::DefaultHasher::new();
-        (
-            &self.workspace,
-            self.pane.target.as_ref().map(|(id, _)| id),
-            self.focus,
-        )
-            .hash(&mut hasher);
+        (&self.workspace, self.center(), self.focus).hash(&mut hasher);
         hasher.finish()
     }
 
-    /// Route a key: the list moves and opens, the terminal takes everything but F7.
-    /// Example: Down, Enter on n1 -> n1 opens and takes the keyboard.
+    /// Route a key: the center takes everything but F7 (and Tab from a document); the column
+    /// moves the cursor, clicks with Enter, folds or switches tabs with Left / Right.
+    /// Example: Down, Enter on "n1" -> n1 opens and takes the keyboard.
     pub(super) fn key(&mut self, key: KeyEvent, app: &mut WorkspaceApp) {
         self.sync(app);
-        if self.focus == Focus::Terminal {
+        let press = key.kind != KeyEventKind::Release;
+        if self.focus == Focus::Center {
             if key.code == KeyCode::F(7) && key.modifiers.is_empty() {
-                if key.kind == KeyEventKind::Press {
+                if press {
                     self.close(app);
                 }
-            } else {
+            } else if self.pane.target.is_some() {
                 self.pane_key(key, app);
+            } else if press && key.code == KeyCode::Tab {
+                self.focus = Focus::List;
             }
             return;
         }
-        if key.kind == KeyEventKind::Release {
+        if !press {
             return;
         }
-        let rows = app.ctl.workspace.nmk_agent_rows(&self.workspace);
-        let at = rows
+        let order: Vec<Hit> = self
+            .hits
             .iter()
-            .position(|row| Some(&row.id) == self.cursor.as_ref())
-            .unwrap_or(0);
+            .map(|(_, hit)| hit.clone())
+            .filter(|hit| !matches!(hit, Hit::Fold(_) | Hit::CloseDetail))
+            .collect();
+        let at = self
+            .side
+            .cursor
+            .as_ref()
+            .and_then(|cursor| order.iter().position(|hit| hit == cursor));
         match key.code {
             KeyCode::Up => {
-                self.cursor = rows.get(at.saturating_sub(1)).map(|row| row.id.clone());
+                self.side.cursor = order.get(at.map_or(0, |at| at.saturating_sub(1))).cloned();
             }
             KeyCode::Down => {
-                self.cursor = rows
-                    .get((at + 1).min(rows.len().saturating_sub(1)))
-                    .map(|row| row.id.clone());
+                let next = at.map_or(0, |at| (at + 1).min(order.len().saturating_sub(1)));
+                self.side.cursor = order.get(next).cloned();
             }
             KeyCode::Enter => {
-                if let Some(id) = rows.get(at).map(|row| row.id.clone()) {
-                    self.open(id, app);
+                if let Some(hit) = at.and_then(|at| order.get(at)).cloned() {
+                    self.click(hit, app);
                 }
             }
-            KeyCode::Tab if self.pane.target.is_some() => self.focus = Focus::Terminal,
+            KeyCode::Left | KeyCode::Right => {
+                let right = key.code == KeyCode::Right;
+                if let Some(Hit::Doc(node)) = &self.side.cursor
+                    && self.hits.iter().any(|(_, hit)| *hit == Hit::Fold(node.clone()))
+                {
+                    if right {
+                        self.side.unfolded.insert(node.clone());
+                    } else {
+                        self.side.unfolded.remove(node);
+                    }
+                } else {
+                    let tabs = [Tab::N, Tab::M, Tab::Overview];
+                    let at = tabs.iter().position(|tab| *tab == self.side.tab).unwrap_or(0);
+                    let next = if right { (at + 1).min(2) } else { at.saturating_sub(1) };
+                    self.side.tab = tabs[next];
+                    self.side.tab_scroll = 0;
+                }
+            }
+            KeyCode::Tab if self.center() != Center::Empty => self.focus = Focus::Center,
+            KeyCode::F(7) if key.modifiers.is_empty() => self.close(app),
             _ => {}
         }
     }
@@ -274,7 +297,7 @@ impl NmkTui {
     /// Paste into the open terminal when it has the keyboard. Example: a multiline answer to n1.
     pub(super) fn paste(&mut self, text: &str, app: &mut WorkspaceApp) {
         self.sync(app);
-        if self.focus != Focus::Terminal {
+        if self.focus != Focus::Center {
             return;
         }
         let Some((id, kind)) = self.pane.target.clone() else {
@@ -291,22 +314,43 @@ impl NmkTui {
         )));
     }
 
-    /// Route the pointer: a list row opens its agent, the terminal takes its own events.
-    /// Example: click on "m1 · M" -> m1 opens. Returns whether the view took the event.
+    /// Route the pointer outside the document: a row click, the wheel over a list, the
+    /// terminal's own events. Returns whether the view took the event. Example: click on
+    /// "d1 …" -> the 待确认 flow of d1.
     pub(super) fn mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp) -> bool {
         let (x, y) = (event.column, event.row);
         let click = event.kind == MouseEventKind::Down(MouseButton::Left);
-        if let Some((_, id)) = self.rows.iter().find(|(rect, _)| rect.contains(x, y)) {
+        let wheel = match event.kind {
+            MouseEventKind::ScrollUp => Some(-3_isize),
+            MouseEventKind::ScrollDown => Some(3),
+            _ => None,
+        };
+        if let Some(delta) = wheel {
+            let scroll = if self.side.tab_rect.contains(x, y) {
+                Some(&mut self.side.tab_scroll)
+            } else if self.side.list_rect.contains(x, y) {
+                Some(&mut self.side.list_scroll)
+            } else {
+                None
+            };
+            if let Some(scroll) = scroll {
+                *scroll = scroll.saturating_add_signed(delta);
+                return true;
+            }
+        }
+        if let Some((_, hit)) = self.hits.iter().find(|(rect, _)| rect.contains(x, y)) {
             if click {
-                let id = id.clone();
-                self.cursor = Some(id.clone());
-                self.open(id, app);
+                let hit = hit.clone();
+                if !matches!(hit, Hit::Fold(_) | Hit::CloseDetail) {
+                    self.side.cursor = Some(hit.clone());
+                }
+                self.click(hit, app);
             }
             return true;
         }
         if self.pane.rect.contains(x, y) {
             if click {
-                self.focus = Focus::Terminal;
+                self.focus = Focus::Center;
             }
             let workspace = self.workspace.clone();
             if let Some((id, _)) = &self.pane.target
@@ -319,29 +363,84 @@ impl NmkTui {
         false
     }
 
-    /// Open an agent: its process starts or resumes and its terminal takes the keyboard.
-    /// Example: "c-main" -> RuntimeEvent::Open.
-    fn open(&mut self, id: String, app: &mut WorkspaceApp) {
-        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-            RuntimeEvent::Open(self.workspace.clone(), id),
-        )));
-        self.focus = Focus::Terminal;
+    /// Do what a row does. Example: Pending("d1") -> the runtime's 待确认 flow, its NS's tabs
+    /// show and the center (its main dialogue) takes the keyboard.
+    fn click(&mut self, hit: Hit, app: &mut WorkspaceApp) {
+        match hit {
+            Hit::Ns(ns) => {
+                self.side.ns = ns.clone();
+                self.side.tab_scroll = 0;
+                self.act(NmkAction::OpenNs(ns), app);
+                self.focus = Focus::Center;
+            }
+            Hit::NewNs => app.open_tui_layer(TuiLayer::Form(new_ns_form(
+                self.workspace.clone(),
+                app.ctl.app_language,
+            ))),
+            Hit::Tab(tab) => {
+                self.side.tab = tab;
+                self.side.tab_scroll = 0;
+            }
+            Hit::Agent(id) => {
+                self.act(NmkAction::OpenAgent(id), app);
+                self.focus = Focus::Center;
+            }
+            Hit::Fold(node) => {
+                if !self.side.unfolded.remove(&node) {
+                    self.side.unfolded.insert(node);
+                }
+            }
+            Hit::Doc(node) => {
+                self.act(NmkAction::OpenDoc(node), app);
+                self.focus = Focus::List;
+            }
+            Hit::Pending(id) => {
+                if let Some(ns) = self.model.as_ref().and_then(|model| {
+                    model
+                        .ns
+                        .iter()
+                        .find(|ns| ns.pending.iter().any(|question| question.id == id))
+                }) {
+                    self.side.ns = ns.id.clone();
+                }
+                self.act(NmkAction::Pending(id), app);
+                self.focus = Focus::Center;
+            }
+            Hit::Resume => self.act(NmkAction::ResumePause, app),
+            Hit::CloseDetail => self.act(NmkAction::CloseDetail, app),
+        }
     }
 
-    /// Close the terminal without stopping the agent; the list takes the keyboard.
-    /// Example: F7 on n1 -> n1 keeps running, the cursor stays on it.
+    /// Queue an action for the runtime. Example: OpenNs("main") -> RuntimeEvent::Action.
+    fn act(&self, action: NmkAction, app: &mut WorkspaceApp) {
+        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            RuntimeEvent::Action(self.workspace.clone(), action),
+        )));
+    }
+
+    /// Close the center without stopping anything; the column takes the keyboard.
+    /// Example: F7 on n1 -> n1 keeps running; F7 on a document -> nothing shows.
     fn close(&mut self, app: &mut WorkspaceApp) {
-        if let Some((id, kind)) = self.pane.target.take() {
-            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::Close(self.workspace.clone(), id, kind),
-            )));
+        match self.center() {
+            Center::Agent(id) => {
+                let kind = self
+                    .pane
+                    .target
+                    .as_ref()
+                    .map_or(AgentKind::Codex, |(_, kind)| *kind);
+                app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                    RuntimeEvent::Close(self.workspace.clone(), id, kind),
+                )));
+            }
+            Center::Doc(_) => self.act(NmkAction::CloseDoc, app),
+            Center::Empty => {}
         }
         self.pane = Pane::default();
         self.focus = Focus::List;
     }
 
-    /// Forward a key to the open terminal in its native protocol. Example: an arrow encoded for
-    /// the CLI's current mode.
+    /// Forward a key to the open terminal in its native protocol, through the runtime's one
+    /// input route. Example: an arrow encoded for the CLI's current mode.
     fn pane_key(&mut self, key: KeyEvent, app: &mut WorkspaceApp) {
         let Some((id, kind)) = self.pane.target.clone() else {
             return;
@@ -361,19 +460,48 @@ impl NmkTui {
     }
 }
 
-/// Paint a one-line note where no terminal is, e.g. "Starting Agent terminal...".
+/// The center header of an agent: its NS and name. Example: "c-main" -> "Main · Main dialogue
+/// (c-main)"; "n1" -> "Main · N ui (n1)".
+fn agent_title(model: &NmkView, id: &str, language: AppLanguage) -> String {
+    for ns in &model.ns {
+        if ns.main == id {
+            return format!("{} · {} ({id})", ns.label, i18n::text(language, "Main dialogue"));
+        }
+        if let Some(n) = ns.n.iter().find(|n| n.id == id) {
+            return format!("{} · N {} ({id})", ns.label, n.label);
+        }
+        if let Some(m) = ns.m.iter().find(|m| m.id == id) {
+            return format!("{} · M {} ({id})", ns.label, m.label);
+        }
+    }
+    id.to_owned()
+}
+
+/// The 「+ NS」 form: the new NS's ID (letters, digits, -) and name. Example: ("search",
+/// "Search") -> NS search with its main dialogue c-search.
+fn new_ns_form(workspace: PathBuf, language: AppLanguage) -> FormDialog {
+    FormDialog {
+        title: i18n::text(language, "New NS").to_owned(),
+        fields: vec![
+            FormField::Text {
+                label: i18n::text(language, "NS ID (a-z, 0-9, -)").to_owned(),
+                value: String::new(),
+            },
+            FormField::Text {
+                label: i18n::text(language, "Name").to_owned(),
+                value: String::new(),
+            },
+        ],
+        active: 0,
+        submit: FormSubmit::NewNs(workspace),
+        error: None,
+    }
+}
+
+/// Paint a one-line note where nothing else is, e.g. "Starting Agent terminal...".
 fn pane_note(frame: &mut [RenderLine], area: TuiRect, text: &str) {
     if area.is_empty() {
         return;
     }
-    let text = termframe::text::clip_text_to(text, usize::from(area.width));
-    styled_overlay_text(
-        frame,
-        area.y,
-        area.x,
-        text,
-        (151, 166, 184),
-        (11, 16, 22),
-        false,
-    );
+    put(frame, area.y, area.x, area.width, text, DIM, BG, false);
 }

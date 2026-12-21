@@ -62,6 +62,13 @@ pub enum NmkEvent {
     Continue,
     /// An M or K stopped the workspace, e.g. {"by":"m1:k13","reason":"disk full"}.
     Halt,
+    /// The user lifted the workspace pause (「确认恢复」), e.g. {"by":"user","reported_by":
+    /// "m1:k13","reason":"disk full"}.
+    Resume,
+    /// The user clicked a 待确认 item: it became its NS's focus and went to the main dialogue,
+    /// e.g. {"question":"d155","ns":"main","agent":"c-main","sent":true} (sent false: that
+    /// process already had it).
+    Pending,
     /// gsdv's "看看 inbox" nudge to an M and how it went, e.g. {"agent":"m1","via":"queue",
     /// "ok":false,"error":"codex queue exited with 1: …"}.
     Nudge,
@@ -99,6 +106,8 @@ impl NmkEvent {
             Self::Unblock => "unblock",
             Self::Continue => "continue",
             Self::Halt => "halt",
+            Self::Resume => "resume",
+            Self::Pending => "pending",
             Self::Nudge => "nudge",
             Self::Spin => "spin",
         }

@@ -46,6 +46,10 @@ mod markdown;
 mod menu;
 #[path = "tui/nmk.rs"]
 mod nmk;
+#[path = "tui/nmk_detail.rs"]
+mod nmk_detail;
+#[path = "tui/nmk_side.rs"]
+mod nmk_side;
 #[path = "tui/nmk_terminal.rs"]
 mod nmk_terminal;
 #[path = "tui/pomodoro.rs"]
@@ -227,6 +231,8 @@ fn queue_terminal_mouse(
 pub(super) enum TuiAppAction {
     /// Close an informational popup. Example: acknowledge a missing Git installation.
     Acknowledge,
+    /// An action of a workspace's NMK view, e.g. (/w, NewNs {search, Search}).
+    Nmk(PathBuf, gsdv_core::nmk_view::NmkAction),
     /// 选择 workspace。
     SelectWorkspace(usize),
     /// 选择一个 pane 及其 Agent tab。
@@ -638,6 +644,9 @@ impl WorkspaceApp {
     pub(super) fn apply_tui_action(&mut self, action: TuiAppAction) {
         match action {
             TuiAppAction::Acknowledge => {}
+            TuiAppAction::Nmk(path, action) => self.queue_frontend_event(AppEvent::Workspace(
+                WorkspaceEvent::Nmk(RuntimeEvent::Action(path, action)),
+            )),
             TuiAppAction::SelectWorkspace(index) => self.ctl.switch_workspace(index),
             TuiAppAction::SelectAgent {
                 workspace_index,
@@ -1949,6 +1958,8 @@ enum FormSubmit {
         /// 所属 Project key。
         project_key: String,
     },
+    /// 「+ NS」 of the NMK view of this workspace: ID and name -> a new NS.
+    NewNs(PathBuf),
     /// 新增 Workflow Step。
     WorkflowAddStep {
         /// 所属 workspace。
@@ -2492,6 +2503,9 @@ impl TuiState {
     /// ["workflow-task", "workflow-step"]；Agent / Terminal 页 -> []。
     fn shown_workbenches(&self, app: &WorkspaceApp) -> &'static [&'static str] {
         match app.tui_page() {
+            Page::Agents if app.tui_nmk_active() && self.nmk.doc_node().is_some() => {
+                &[nmk::DOC_WORKBENCH]
+            }
             Page::Directory => &["directory"],
             Page::Workflow => match self.workflow_browser.selected {
                 Some(
@@ -2509,6 +2523,28 @@ impl TuiState {
     /// 适用场景：异步加载、保存或 watcher 刷新到达。示例：保存成功 -> dirty 清除。
     fn sync_markdown_workbenches(&mut self, app: &WorkspaceApp) {
         let changed = match app.tui_page() {
+            Page::Agents if app.tui_nmk_active() => {
+                let slot = &app.ctl.workspace.slots[app.ctl.active_workspace()];
+                let target = self.nmk.doc_node().and_then(|node| {
+                    app.ctl
+                        .workspace
+                        .nmk_view(&slot.data.path)?
+                        .requirements
+                        .iter()
+                        .find(|requirement| requirement.spec_id == node)?
+                        .markdown_target()
+                });
+                target.is_some_and(|target| {
+                    column_browser::sync_step_workbench(
+                        nmk::DOC_WORKBENCH,
+                        &target,
+                        Some(&slot.workflow),
+                        &mut self.markdown_workbenches,
+                        true,
+                        &slot.data.path,
+                    )
+                })
+            }
             Page::Workflow => column_browser::sync_workflow_workbenches(
                 &self.workflow_browser,
                 app.ctl
@@ -3250,7 +3286,15 @@ impl TuiState {
                     }
                     return Ok(true);
                 } else if app.tui_nmk_active() {
-                    self.nmk.key(key, app);
+                    // The document takes keys only while it shows and has the keyboard; with a
+                    // terminal in the center no hidden editor gets them (§10.13).
+                    let shown = self.shown_workbenches(app);
+                    if !(self.nmk.doc_focused()
+                        && (self.markdown_workbenches.handle_key(key, shown)
+                            || self.route_chart_key(&key)))
+                    {
+                        self.nmk.key(key, app);
+                    }
                     self.dirty = true;
                 } else if self
                     .markdown_workbenches
@@ -3673,7 +3717,13 @@ impl TuiState {
             return;
         }
         if app.tui_nmk_active() {
-            self.nmk.paste(&text, app);
+            if !(self.nmk.doc_focused()
+                && self
+                    .markdown_workbenches
+                    .paste(&text, self.shown_workbenches(app)))
+            {
+                self.nmk.paste(&text, app);
+            }
             self.dirty = true;
             return;
         }
@@ -3772,9 +3822,22 @@ impl TuiState {
             self.handle_right_click(event, app);
             return;
         }
-        if app.tui_nmk_active() && self.nmk.mouse(event, app) {
-            self.dirty |= event.kind != MouseEventKind::Moved;
-            return;
+        if app.tui_nmk_active() {
+            if self
+                .nmk
+                .markdown_area()
+                .contains(event.column, event.row)
+            {
+                if event.kind == MouseEventKind::Down(MouseButton::Left) {
+                    self.nmk.focus_center();
+                }
+                self.handle_column_view_mouse(event, app);
+                return;
+            }
+            if self.nmk.mouse(event, app) {
+                self.dirty |= event.kind != MouseEventKind::Moved;
+                return;
+            }
         }
         if matches!(app.tui_page(), Page::Workflow | Page::Directory) {
             self.handle_column_view_mouse(event, app);
@@ -5505,6 +5568,15 @@ impl TuiState {
                             area,
                             app,
                             self.terminal_output_notify.as_ref(),
+                        );
+                        draw_markdown_workbench(
+                            app.ctl.app_language,
+                            &mut self.markdown_workbenches,
+                            nmk::DOC_WORKBENCH,
+                            &mut frame,
+                            self.nmk.markdown_area(),
+                            &mut self.hit_regions,
+                            &app.ctl.local_images,
                         );
                     } else {
                         self.draw_panes(&mut frame, app);
@@ -7292,6 +7364,13 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
                 warning_remaining_percent,
             })
         }
+        FormSubmit::NewNs(workspace) => Ok(TuiAppAction::Nmk(
+            workspace.clone(),
+            gsdv_core::nmk_view::NmkAction::NewNs {
+                id: form_text(form, 0),
+                label: form_text(form, 1),
+            },
+        )),
         FormSubmit::AddQuickReply => {
             let text = form_text(form, 0);
             if text.trim().is_empty() {

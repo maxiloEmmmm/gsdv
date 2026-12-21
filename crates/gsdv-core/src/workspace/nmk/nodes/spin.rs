@@ -55,15 +55,4 @@ impl WorkspaceRuntime {
             live.turns.command(fingerprint);
         }
     }
-
-    /// Whether M `id` of the workspace at `index` is marked 疑似空转 (its process still runs),
-    /// e.g. for `status`. Example: (0, "m1") after three empty turns -> true; not running ->
-    /// false.
-    pub fn nmk_spinning(&self, index: usize, id: &str) -> bool {
-        self.slots
-            .get(index)
-            .and_then(|slot| slot.nmk.as_ref())
-            .and_then(|view| view.live.get(id))
-            .is_some_and(|live| live.spinning)
-    }
 }

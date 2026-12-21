@@ -53,7 +53,7 @@ impl WorkspaceRuntime {
         };
         match result {
             Ok(host) => {
-                host.set_event_repaint_enabled(view.selected.as_deref() == Some(id));
+                host.set_event_repaint_enabled(view.center.agent() == Some(id));
                 live.host = Some(host);
                 view.statuses.remove(id);
                 self.nmk_terminal_changed(path, id, generation);

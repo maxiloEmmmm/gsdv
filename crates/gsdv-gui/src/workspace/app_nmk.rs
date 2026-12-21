@@ -22,7 +22,7 @@ impl GsdvGuiApp {
             .ctl
             .workspace
             .nmk_view(&path)
-            .and_then(|view| view.selected.clone());
+            .and_then(|view| view.center.agent().map(str::to_owned));
         let rows = self.ctl.workspace.nmk_agent_rows(&path);
         let mut open = None;
         ui.horizontal_wrapped(|ui| {
@@ -49,7 +49,7 @@ impl GsdvGuiApp {
         });
         if let Some(id) = open {
             self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::Open(path.clone(), id),
+                RuntimeEvent::Action(path.clone(), gsdv_core::nmk_view::NmkAction::OpenAgent(id)),
             )));
         }
         let Some(id) = selected else {

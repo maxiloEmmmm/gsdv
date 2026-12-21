@@ -1,0 +1,348 @@
+//! Front-end-neutral NMK view model (docs/nmk-v2.md §7), shared by the TUI, the GUI and the web
+//! page: the NS rows with their three tabs (N, M, 概览), the global 待确认 list grouped by NS,
+//! the document change feed, the workspace pause, what the center shows and the 待确认 whose
+//! detail panel is open; plus the [`NmkAction`]s a front end sends back. Built from data the
+//! runtime already holds (the ledger, the processes, the loaded requirement projection and
+//! reference graph), never by reading specs. Folds, tabs and scrolling are the front end's.
+use crate::nmk_doc_change::NmkDocChange;
+use crate::nmk_ledger::{
+    AgentRole, EnvironmentPause, Ledger, MAIN_NS, QKind, QState, Question, main_agent_id,
+};
+use crate::nmk_model::NmkRequirement;
+use crate::nmk_read::{Flight, Live, MRow, flight, m_rows, serial};
+use crate::nmk_tree::{self, Row};
+use crate::spec_graph::Graph;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Newest document changes the view keeps, e.g. 30.
+const DOC_CHANGES: usize = 30;
+
+/// What the center of the NMK view shows, written only by the runtime, e.g. Agent("c-main")
+/// after a 待确认 click, Doc("shop#p1/t1") after a click on a 概览 node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub enum Center {
+    /// Nothing open.
+    #[default]
+    Empty,
+    /// An agent's terminal, by agent ID, e.g. "n1".
+    Agent(String),
+    /// A spec node's document, by spec ID, e.g. "shop#p1/t1/a1b2c3".
+    Doc(String),
+}
+
+impl Center {
+    /// The agent shown, e.g. Agent("n1") -> Some("n1"); Doc(_) -> None.
+    pub fn agent(&self) -> Option<&str> {
+        match self {
+            Self::Agent(id) => Some(id),
+            Self::Empty | Self::Doc(_) => None,
+        }
+    }
+
+    /// The spec node shown, e.g. Doc("shop#p1") -> Some("shop#p1"); Agent(_) -> None.
+    pub fn doc(&self) -> Option<&str> {
+        match self {
+            Self::Doc(node) => Some(node),
+            Self::Empty | Self::Agent(_) => None,
+        }
+    }
+}
+
+/// What a front end asks the runtime to do from the NMK view, e.g. Pending("d155") for a click
+/// on a 待确认 item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NmkAction {
+    /// Click on an NS row: open its main dialogue, e.g. OpenNs("main") -> c-main.
+    OpenNs(String),
+    /// `>_` of an N or M: open its terminal, e.g. OpenAgent("n1").
+    OpenAgent(String),
+    /// Click on a 概览 node: its document in the center, e.g. OpenDoc("shop#p1/t1").
+    OpenDoc(String),
+    /// Close the document in the center (nothing shows then).
+    CloseDoc,
+    /// 「+ NS」: create an NS and its main dialogue, e.g. {id: "search", label: "Search"}; an
+    /// empty label takes the ID.
+    NewNs {
+        /// Its ID (letters, digits, -), e.g. "search".
+        id: String,
+        /// Its name, e.g. "Search".
+        label: String,
+    },
+    /// Click on a 待确认 item: the flow of docs/nmk-v2.md §6, e.g. Pending("d155").
+    Pending(String),
+    /// Close the detail panel.
+    CloseDetail,
+    /// 「确认恢复」: lift the workspace pause and resume the NMK line.
+    ResumePause,
+}
+
+/// One N of an NS tab, e.g. {n1, "ui", running} shown as 在用.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NRow {
+    /// Agent ID, e.g. "n1".
+    pub id: String,
+    /// Its name, e.g. "ui".
+    pub label: String,
+    /// Its process: running is 在用, not running is 已休眠.
+    pub live: Live,
+}
+
+/// A question as the views show it (list row and detail panel), e.g. d155 asked by m1:k13 on
+/// c34 about shop#p1/t1/a1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionView {
+    /// Question ID, e.g. "d155".
+    pub id: String,
+    /// Its NS, e.g. "main".
+    pub ns: String,
+    /// Who asked, e.g. "m1:k13", "gsdv".
+    pub asker: String,
+    /// What kind of item it is.
+    pub kind: QKind,
+    /// The change it is about, e.g. Some("c34").
+    pub change: Option<String>,
+    /// The spec node it concerns (its change's, or a Route question's), e.g.
+    /// Some("shop#p1/t1/a1").
+    pub node: Option<String>,
+    /// That node's readable path, e.g. Some("shop / 导出 / 导出 CSV"); None before a load.
+    pub node_path: Option<String>,
+    /// That node's document, joinable with the workspace path.
+    pub document: Option<PathBuf>,
+    /// The question.
+    pub text: String,
+    /// Choices, e.g. ["只要 CSV", "CSV 和 Excel"].
+    pub options: Vec<String>,
+    /// The asker's recommendation.
+    pub recommend: Option<String>,
+    /// Markdown detail from the asker.
+    pub detail: Option<String>,
+    /// Unix milliseconds when it was asked.
+    pub at: u64,
+    /// Where it stands (the detail panel stays open after it is answered).
+    pub state: QState,
+    /// It is its NS's focus: the one its main dialogue may answer.
+    pub focus: bool,
+}
+
+/// One NS with everything its row and its three tabs show, e.g. Main: c-main running, 2
+/// pending, 1 in flight.
+#[derive(Debug, Clone)]
+pub struct NsView {
+    /// NS ID, e.g. "main".
+    pub id: String,
+    /// Its name, e.g. "Main".
+    pub label: String,
+    /// Its main dialogue's agent ID, e.g. "c-main".
+    pub main: String,
+    /// That main dialogue's process.
+    pub main_live: Live,
+    /// Its pending questions, oldest first (概览 and the global list).
+    pub pending: Vec<QuestionView>,
+    /// Its open changes in ID order (概览).
+    pub in_flight: Vec<Flight>,
+    /// The N tab: its N in ID order.
+    pub n: Vec<NRow>,
+    /// The M tab: its M with their open changes and marks.
+    pub m: Vec<MRow>,
+    /// Which rows of [`NmkView::tree`] its 概览 shows: unfinished nodes of this NS (an unowned
+    /// node belongs to Main) and the rows above them.
+    pub tree_shown: Vec<bool>,
+    /// One of its M is 停摆 (open work nobody claimed, the M not running).
+    pub stall: bool,
+    /// One of its M is marked 疑似空转.
+    pub spin: bool,
+    /// Pending "which M" questions (Route), e.g. 1.
+    pub route: usize,
+}
+
+/// The whole NMK view of one workspace.
+#[derive(Debug, Clone)]
+pub struct NmkView {
+    /// NS rows: Main first, then the others by ID.
+    pub ns: Vec<NsView>,
+    /// The cross-repository document tree (every row; each NS picks its rows).
+    pub tree: Vec<Row>,
+    /// The workspace pause waiting for 「确认恢复」.
+    pub pause: Option<EnvironmentPause>,
+    /// Document changes, newest first, at most [`DOC_CHANGES`].
+    pub doc_changes: Vec<NmkDocChange>,
+    /// Launch failures and exit statuses by agent ID, e.g. {"n1": "exit 1"}.
+    pub statuses: BTreeMap<String, String>,
+    /// What the center shows.
+    pub center: Center,
+    /// The question whose detail panel is open (any state).
+    pub detail: Option<QuestionView>,
+}
+
+impl NmkView {
+    /// The NS of `id`, e.g. "main" -> Main's view.
+    pub fn ns(&self, id: &str) -> Option<&NsView> {
+        self.ns.iter().find(|ns| ns.id == id)
+    }
+
+    /// The global 待确认 list grouped by NS (NS with none left out), e.g. [(Main, [d1, d4])].
+    pub fn pending_groups(&self) -> impl Iterator<Item = &NsView> {
+        self.ns.iter().filter(|ns| !ns.pending.is_empty())
+    }
+
+    /// Pending questions over all NS, e.g. 3.
+    pub fn pending_total(&self) -> usize {
+        self.ns.iter().map(|ns| ns.pending.len()).sum()
+    }
+}
+
+/// What the view is built from: data the runtime holds, borrowed for one build.
+pub struct ViewSource<'a> {
+    /// The workspace ledger.
+    pub ledger: &'a Ledger,
+    /// Each agent's process by ID; an absent agent has none.
+    pub live: &'a BTreeMap<String, Live>,
+    /// The loaded requirement projection (empty before the first load).
+    pub requirements: &'a [NmkRequirement],
+    /// The reference graph of the same load.
+    pub graph: &'a Graph,
+    /// Launch failures and exit statuses by agent ID.
+    pub statuses: &'a BTreeMap<String, String>,
+    /// What the center shows.
+    pub center: &'a Center,
+    /// The question whose detail panel is open, e.g. Some("d155").
+    pub detail: Option<&'a str>,
+}
+
+/// Build the view. Example: a ledger with NS Main, n1, m1 (c3 open, unclaimed, m1 not running)
+/// and k13's question d1 on c3 -> [Main {n: [n1], m: [m1 stall], in_flight: [c3], pending:
+/// [d1]}].
+pub fn build(source: &ViewSource<'_>) -> NmkView {
+    let ledger = source.ledger;
+    let tree = nmk_tree::rows(source.requirements, ledger, source.graph);
+    let mut ids: Vec<&String> = ledger.ns.keys().collect();
+    ids.sort_by_key(|id| (id.as_str() != MAIN_NS, id.as_str()));
+    let ns = ids
+        .into_iter()
+        .map(|id| ns_view(source, &tree, id))
+        .collect();
+    NmkView {
+        ns,
+        pause: ledger.environment_pause.clone(),
+        doc_changes: ledger
+            .doc_changes
+            .iter()
+            .rev()
+            .take(DOC_CHANGES)
+            .cloned()
+            .collect(),
+        statuses: source.statuses.clone(),
+        center: source.center.clone(),
+        detail: source.detail.and_then(|id| {
+            let question = ledger.questions.get(id)?;
+            Some(question_view(source, &tree, id, question))
+        }),
+        tree,
+    }
+}
+
+/// One NS's row and tabs. Example: ("main") with m1 spinning -> {spin: true, …}.
+fn ns_view(source: &ViewSource<'_>, tree: &[Row], id: &str) -> NsView {
+    let ledger = source.ledger;
+    let live = |agent: &str| source.live.get(agent).copied().unwrap_or_default();
+    let label = ledger.ns.get(id).map_or_else(String::new, |ns| ns.label.clone());
+    let main = main_agent_id(id);
+    let mut n: Vec<NRow> = ledger
+        .agents
+        .iter()
+        .filter(|(_, agent)| agent.ns == id && agent.role == AgentRole::N)
+        .map(|(agent_id, agent)| NRow {
+            id: agent_id.clone(),
+            label: agent.label.clone(),
+            live: live(agent_id),
+        })
+        .collect();
+    n.sort_by_key(|row| serial(&row.id));
+    let m = m_rows(ledger, source.live, Some(id));
+    let mut in_flight: Vec<Flight> = ledger
+        .changes
+        .iter()
+        .filter(|(_, change)| change.ns == id && change.is_open())
+        .map(|(change_id, change)| flight(ledger, change_id, change))
+        .collect();
+    in_flight.sort_by_key(|flight| serial(&flight.change));
+    let pending: Vec<QuestionView> = ledger
+        .pending(Some(id))
+        .into_iter()
+        .map(|(qid, question)| question_view(source, tree, qid, question))
+        .collect();
+    let route = pending
+        .iter()
+        .filter(|question| matches!(question.kind, QKind::Route { .. }))
+        .count();
+    let tree_shown = nmk_tree::visible(tree, |row| row.unfinished() && row_in_ns(ledger, row, id));
+    NsView {
+        id: id.to_owned(),
+        label,
+        main_live: live(&main),
+        main,
+        stall: m.iter().any(|row| row.stall),
+        spin: m.iter().any(|row| row.live.spinning),
+        route,
+        pending,
+        in_flight,
+        n,
+        m,
+        tree_shown,
+    }
+}
+
+/// Whether a tree row belongs to NS `ns`: its owner M is in it, one of its open changes is, or
+/// nobody owns it and `ns` is Main. Example: a step owned by m2 of "search" -> true for
+/// "search", false for "main"; an unowned task -> true for "main".
+fn row_in_ns(ledger: &Ledger, row: &Row, ns: &str) -> bool {
+    let owner_ns = row
+        .owner
+        .as_ref()
+        .and_then(|owner| ledger.agents.get(&owner.m))
+        .map(|agent| agent.ns.as_str());
+    match owner_ns {
+        Some(owner) if owner == ns => true,
+        None if ns == MAIN_NS => true,
+        _ => row.flights.iter().any(|flight| flight.ns == ns),
+    }
+}
+
+/// A question as the views show it, with its node found through its change (or its Route).
+/// Example: d155 of k13 on c34 (node shop#p1/t1/a1) -> {asker: "m1:k13", node_path: "shop /
+/// 导出 / 导出 CSV", …}.
+fn question_view(source: &ViewSource<'_>, tree: &[Row], id: &str, question: &Question) -> QuestionView {
+    let ledger = source.ledger;
+    let node = match &question.kind {
+        QKind::Route { node, .. } => Some(node.clone()),
+        _ => question
+            .change
+            .as_ref()
+            .and_then(|change| ledger.changes.get(change))
+            .map(|change| change.node.clone()),
+    };
+    let row = node
+        .as_deref()
+        .and_then(|node| tree.iter().find(|row| !row.reference && row.node == node));
+    QuestionView {
+        id: id.to_owned(),
+        ns: question.ns.clone(),
+        asker: question.asker.id(),
+        kind: question.kind.clone(),
+        change: question.change.clone(),
+        node_path: row.map(|row| row.path.clone()),
+        document: row.map(|row| row.document.clone()),
+        node,
+        text: question.text.clone(),
+        options: question.options.clone(),
+        recommend: question.recommend.clone(),
+        detail: question.detail.clone(),
+        at: question.at,
+        state: question.state.clone(),
+        focus: ledger
+            .ns
+            .get(&question.ns)
+            .is_some_and(|ns| ns.focus.as_deref() == Some(id)),
+    }
+}
