@@ -1369,7 +1369,7 @@ impl GsdvGuiApp {
     }
 
     /// Renders the route content that remains visible in F11 app fullscreen; an NMK workspace
-    /// shows its NMK view. Example: N:M:K on -> the agent list and the open agent's terminal.
+    /// shows its NMK view. Example: N:M:K on -> the NS list, 待确认 and the center.
     pub(super) fn workspace_center_surface(&mut self, ui: &mut Ui, current_mode: CenterMode) {
         if self.ctl.workspace.slots[self.ctl.active_workspace()]
             .data

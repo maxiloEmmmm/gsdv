@@ -111,6 +111,12 @@ mod app_dialogs;
 
 #[path = "app_nmk.rs"]
 mod app_nmk;
+#[path = "app_nmk_detail.rs"]
+mod app_nmk_detail;
+#[path = "app_nmk_doc.rs"]
+mod app_nmk_doc;
+#[path = "app_nmk_side.rs"]
+mod app_nmk_side;
 #[path = "app_nmk_terminal_ui.rs"]
 mod app_nmk_terminal;
 
@@ -492,6 +498,8 @@ struct GsdvGuiApp {
     /// 同帧透镜的 GPU 资源，仅在休息动画期间持有背景纹理。
     lens_renderer: Option<super::gravity_lens::LensRenderer>,
     suppress_default_agent_input: bool,
+    /// The NMK view's own state (shown NS, tab, folds), e.g. NS "main" on tab M.
+    nmk: app_nmk::NmkGui,
     /// 本帧键盘输入的归属层：输入快照那一刻的顶层浮层，None 表示归中心 surface。
     /// input runtime 与绘制路径的终端按同一个归属判定，一次按键只有一个消费者。
     /// 例如 Esc 关掉 Help 后，同帧绘制的 Agent 终端不会再读到这个 Esc。
@@ -770,6 +778,7 @@ impl GsdvGuiApp {
             hajimi_texture: None,
             lens_renderer: None,
             suppress_default_agent_input: false,
+            nmk: Default::default(),
             frame_input_layer: None,
             ctl,
         };
@@ -799,6 +808,14 @@ enum AppEvent {
     ChartFilesChanged {
         owner: chart_deps::ChartDepOwner,
         ids: Vec<u64>,
+    },
+    /// The document shown in the NMK center was parsed in the background, keyed by a hash of
+    /// its node and text, e.g. {key: 0x3f2a…, blocks: [Paragraph "Alpha 的说明。"]}.
+    NmkDocParsed {
+        /// Hash of the node and text the parse was for.
+        key: u64,
+        /// The preview blocks.
+        blocks: Vec<markdown_preview::MarkdownBlock>,
     },
     /// 单个 workspace 文档的 Markdown 解析完成。
     MarkdownParsed {

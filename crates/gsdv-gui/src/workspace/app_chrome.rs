@@ -590,7 +590,7 @@ pub(super) fn compact_workspace_rail_row(
         repaint_controller,
     );
     if let Some(blocked) = blocked {
-        // A warning corner marks held NMK work even when the rail is collapsed.
+        // A warning corner marks NMK 待确认 items even when the rail is collapsed.
         let corner = response.rect.right_top() + Vec2::new(-3.0, 3.0);
         ui.painter()
             .circle_filled(corner, 3.0, egui_antd::Theme::current(ui).warning.normal);
@@ -619,7 +619,7 @@ pub(super) fn workspace_rail_row(
         egui_antd::TreeItemOptions {
             selected: active,
             icon: Some(shell_icon("folder")),
-            // Held NMK work after the name, e.g. "Blocked 2".
+            // NMK 待确认 items after the name, e.g. "Question 2".
             trailing: blocked,
             color: None,
             ..Default::default()

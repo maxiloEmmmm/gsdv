@@ -531,41 +531,13 @@ fn overview_lines(
         lines.push(question_line(question));
     }
     lines.push(Line::plain(i18n::text(language, "Documents"), HEAD, true));
-    let shown = &ns.tree_shown;
-    // Rows with a shown row right under them: only those fold.
-    let mut has_child = vec![false; model.tree.len()];
-    for (at, row) in model.tree.iter().enumerate() {
-        if shown[at]
-            && let Some(parent) = row.parent
-        {
-            has_child[parent] = true;
-        }
-    }
-    for (at, row) in model.tree.iter().enumerate() {
-        if !shown[at] {
-            continue;
-        }
-        let mut up = row.parent;
-        let mut open = true;
-        while let Some(parent) = up {
-            if !unfolded.contains(&model.tree[parent].node) {
-                open = false;
-                break;
-            }
-            up = model.tree[parent].parent;
-        }
-        if !open {
-            continue;
-        }
+    for (at, fold) in model.overview_rows(ns, unfolded) {
+        let row = &model.tree[at];
         let indent = "  ".repeat(row.depth);
-        let fold = if has_child[at] && !row.reference {
-            if unfolded.contains(&row.node) {
-                "▾"
-            } else {
-                "▸"
-            }
-        } else {
-            " "
+        let fold = match fold {
+            Some(true) => "▾",
+            Some(false) => "▸",
+            None => " ",
         };
         let mut text = format!(
             "{indent}{fold} {}{}",

@@ -190,6 +190,76 @@ impl NmkView {
     pub fn pending_total(&self) -> usize {
         self.ns.iter().map(|ns| ns.pending.len()).sum()
     }
+
+    /// The 概览 tree rows of `ns` a front end shows with `unfolded` open (every node starts
+    /// folded): each row's index in [`NmkView::tree`] and its fold state, Some(open) when
+    /// shown rows sit under it (references never fold). Example: workspace > shop > 导出 all
+    /// unfinished, nothing unfolded -> [(0, Some(false))]; {"workspace"} unfolded -> [(0,
+    /// Some(true)), (1, Some(false))].
+    pub fn overview_rows(
+        &self,
+        ns: &NsView,
+        unfolded: &std::collections::BTreeSet<String>,
+    ) -> Vec<(usize, Option<bool>)> {
+        let shown = &ns.tree_shown;
+        // Rows with a shown row right under them: only those fold.
+        let mut has_child = vec![false; self.tree.len()];
+        for (at, row) in self.tree.iter().enumerate() {
+            if shown[at]
+                && let Some(parent) = row.parent
+            {
+                has_child[parent] = true;
+            }
+        }
+        let open = |at: usize| {
+            let mut up = self.tree[at].parent;
+            while let Some(parent) = up {
+                if !unfolded.contains(&self.tree[parent].node) {
+                    return false;
+                }
+                up = self.tree[parent].parent;
+            }
+            true
+        };
+        (0..self.tree.len())
+            .filter(|&at| shown[at] && open(at))
+            .map(|at| {
+                let row = &self.tree[at];
+                let fold = (has_child[at] && !row.reference).then(|| unfolded.contains(&row.node));
+                (at, fold)
+            })
+            .collect()
+    }
+
+    /// The center header of an agent: its NS and name. Example: "c-main" -> "Main · Main
+    /// dialogue (c-main)"; "n1" -> "Main · N ui (n1)"; an unknown ID -> itself.
+    pub fn agent_title(&self, id: &str, language: crate::data::AppLanguage) -> String {
+        for ns in &self.ns {
+            if ns.main == id {
+                return format!(
+                    "{} · {} ({id})",
+                    ns.label,
+                    crate::i18n::text(language, "Main dialogue")
+                );
+            }
+            if let Some(n) = ns.n.iter().find(|n| n.id == id) {
+                return format!("{} · N {} ({id})", ns.label, n.label);
+            }
+            if let Some(m) = ns.m.iter().find(|m| m.id == id) {
+                return format!("{} · M {} ({id})", ns.label, m.label);
+            }
+        }
+        id.to_owned()
+    }
+
+    /// The readable path of a document node shown in the center, e.g. "shop#p1/t1" -> "shop /
+    /// 导出"; a node the tree does not hold -> its ID.
+    pub fn doc_title(&self, node: &str) -> String {
+        self.tree
+            .iter()
+            .find(|row| !row.reference && row.node == node)
+            .map_or_else(|| node.to_owned(), |row| row.path.clone())
+    }
 }
 
 /// What the view is built from: data the runtime holds, borrowed for one build.

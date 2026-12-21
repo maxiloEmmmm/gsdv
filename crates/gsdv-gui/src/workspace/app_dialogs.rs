@@ -78,6 +78,7 @@ impl GsdvGuiApp {
             AppDialog::Help => Vec2::new(760.0, 640.0),
             AppDialog::Settings => Vec2::new(620.0, 600.0),
             AppDialog::About => Vec2::new(560.0, 460.0),
+            AppDialog::NewNs { .. } => Vec2::new(460.0, 280.0),
             _ => Vec2::new(440.0, 250.0),
         };
         let language = self.ctl.app_language;
@@ -1015,6 +1016,33 @@ impl GsdvGuiApp {
                         }
                     });
                 }
+                AppDialog::NewNs { workspace, mut id, mut label } => {
+                    // 「+ NS」: the ID gets the keyboard; Enter in either field creates it.
+                    typography(ui, TextKind::Secondary, i18n::text(language, "NS ID (a-z, 0-9, -)"));
+                    let id_field = ui.add(egui_antd::Input::new(&mut id).width(f32::INFINITY));
+                    keep_focus(&id_field);
+                    ui.add_space(8.0);
+                    typography(ui, TextKind::Secondary, i18n::text(language, "Name"));
+                    let label_field = ui.add(egui_antd::Input::new(&mut label).width(f32::INFINITY));
+                    let enter = (id_field.has_focus() || label_field.has_focus())
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    let mut create = enter;
+                    ui.add_space(10.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary_action(ui, i18n::text(language, "Create")).clicked() {
+                            create = true;
+                        }
+                        if secondary_action(ui, i18n::text(language, "Cancel")).clicked() {
+                            next_dialog = None;
+                        }
+                    });
+                    if create {
+                        command = Some(DialogCommand::NewNs(workspace, id, label));
+                        next_dialog = None;
+                    } else if next_dialog.is_some() {
+                        next_dialog = Some(AppDialog::NewNs { workspace, id, label });
+                    }
+                }
                 AppDialog::Message { message, .. } => {
                     egui_antd::AntScrollArea::vertical()
                         .max_height((ui.available_height() - 42.0).max(80.0))
@@ -1245,6 +1273,14 @@ impl GsdvGuiApp {
             DialogCommand::RestartWithoutResume => {
                 self.restart_active_agent_without_resume();
             }
+            DialogCommand::NewNs(workspace, id, label) => {
+                self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                    RuntimeEvent::Action(
+                        workspace,
+                        gsdv_core::nmk_view::NmkAction::NewNs { id, label },
+                    ),
+                )));
+            }
         }
     }
 }
@@ -1286,6 +1322,7 @@ fn app_dialog_title(dialog: &AppDialog, language: AppLanguage) -> &str {
         AppDialog::Help => "Help",
         AppDialog::Settings => "Settings",
         AppDialog::About => "About gsdv",
+        AppDialog::NewNs { .. } => "New NS",
         AppDialog::Message { title, .. } => return title,
     };
     i18n::text(language, title)
