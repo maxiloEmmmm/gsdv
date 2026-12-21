@@ -38,6 +38,8 @@ pub struct WorkspaceNodes {
     /// Whether the workspace's test-machine lease choice is made: until it passes only the
     /// main dialogues run. Written only by the lease gate jobs (`workspace_env`).
     pub(super) lease_gate: crate::workspace_env::Gate,
+    /// Replies of spec writes waiting for the load that has their commit (`spec_reply`).
+    pub(super) spec_replies: Vec<super::spec_reply::SpecReplyWait>,
     /// Runtime state of the verification and landing line (runs and lane jobs in flight).
     pub(super) line: super::line::LineState,
     /// The ledger revision the M processes were last brought in line with (start, stop,
@@ -313,6 +315,9 @@ impl WorkspaceRuntime {
         view.requirements = requirements;
         view.facts = facts;
         self.workspace_env_sync(path);
+        // Changed documents go to their M first, so a held reply carries where they went.
+        self.nmk_route_docs(path);
+        self.nmk_release_spec_replies(path);
         if let Some(index) = self.slot_index_by_path(path) {
             self.nmk_line_loaded(index);
         }

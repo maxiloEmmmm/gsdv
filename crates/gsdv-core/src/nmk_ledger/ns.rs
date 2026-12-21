@@ -48,15 +48,22 @@ impl Ledger {
         }
     }
 
-    /// Create an NS and its Main conversation. Example: ("search", "Search") -> NS "search",
-    /// agent "c-search"; an existing ID -> Err(NsExists).
-    pub fn add_ns(&mut self, id: &str, label: &str) -> Result<(), LedgerError> {
+    /// Check that `id` names a new NS, e.g. "search" -> Ok; "main" -> Err(NsExists); "Bad
+    /// Name" -> Err(BadNsId).
+    pub(super) fn check_new_ns(&self, id: &str) -> Result<(), LedgerError> {
         if !valid_ns_id(id) {
             return Err(LedgerError::BadNsId(id.to_owned()));
         }
         if self.ns.contains_key(id) {
             return Err(LedgerError::NsExists(id.to_owned()));
         }
+        Ok(())
+    }
+
+    /// Create an NS and its Main conversation. Example: ("search", "Search") -> NS "search",
+    /// agent "c-search"; an existing ID -> Err(NsExists).
+    pub fn add_ns(&mut self, id: &str, label: &str) -> Result<(), LedgerError> {
+        self.check_new_ns(id)?;
         super::require_text(label)?;
         self.ns.insert(
             id.to_owned(),

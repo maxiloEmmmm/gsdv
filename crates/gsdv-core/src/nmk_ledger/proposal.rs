@@ -1,4 +1,4 @@
-//! A Main's proposals (new N, new M, bind, unbind) and stop confirmations: pending questions
+//! A Main's proposals (new NS, new N, new M, bind, unbind) and stop confirmations: pending questions
 //! that take effect only when the user confirms them as the NS's focus.
 use super::{AgentRole, Asker, Binding, Ledger, LedgerError, QKind, QState, QuestionDraft};
 use super::{main_agent_id, require_text};
@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Proposal {
+    /// Create an NS (with its Main conversation); proposed by NS Main's Main.
+    NewNs {
+        /// Its ID and name, e.g. "search".
+        id: String,
+    },
     /// Create an N in the NS.
     NewN {
         /// Its name, e.g. "ui-entry".
@@ -39,6 +44,7 @@ impl Ledger {
     /// -> Err(CrossNs); Unbind of no binding -> Err(NotBound).
     fn check_proposal(&self, ns: &str, proposal: &Proposal) -> Result<(), LedgerError> {
         match proposal {
+            Proposal::NewNs { id } => self.check_new_ns(id),
             Proposal::NewN { label } | Proposal::NewM { label } => require_text(label),
             Proposal::Bind { n, m } => {
                 self.check_pair(n, m)?;
@@ -100,8 +106,9 @@ impl Ledger {
     }
 
     /// The user confirms NS `ns`'s focus: the proposal takes effect (checked again) or the M
-    /// is marked stopped by its Main. Returns the new agent's ID for NewN / NewM. Example:
-    /// ("main", "d3") for NewM {billing} -> Ok(Some("m2")); a plain question ->
+    /// is marked stopped by its Main. Returns the new agent's ID for NewN / NewM, the new NS's
+    /// ID for NewNs. Example: ("main", "d3") for NewM {billing} -> Ok(Some("m2")); NewNs
+    /// {search} -> Ok(Some("search")); a plain question ->
     /// Err(NotProposal); a failing check -> the error and d3 stays pending.
     pub fn confirm(&mut self, ns: &str, id: &str, at: u64) -> Result<Option<String>, LedgerError> {
         let kind = self.check_focus(ns, id)?.kind.clone();
@@ -109,6 +116,10 @@ impl Ledger {
             QKind::Proposal { proposal } => {
                 self.check_proposal(ns, &proposal)?;
                 match proposal {
+                    Proposal::NewNs { id } => {
+                        self.add_ns(&id, &id)?;
+                        Some(id)
+                    }
                     Proposal::NewN { label } => Some(self.add_agent(ns, AgentRole::N, &label)?),
                     Proposal::NewM { label } => Some(self.add_agent(ns, AgentRole::M, &label)?),
                     Proposal::Bind { n, m } => {
@@ -125,7 +136,7 @@ impl Ledger {
                 self.set_stopped_by_main(&m, true)?;
                 None
             }
-            QKind::Ask | QKind::Review | QKind::Gate => {
+            QKind::Ask | QKind::Review | QKind::Gate | QKind::Route { .. } => {
                 return Err(LedgerError::NotProposal(id.to_owned()));
             }
         };

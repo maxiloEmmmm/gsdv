@@ -27,6 +27,10 @@ pub enum MailKind {
     Returned,
     /// The change landed on its target branch.
     Landed,
+    /// The change was cancelled (by a Main, an N, or a deletion of its node).
+    Cancelled,
+    /// The user's words changed the expected result of cases of the change (`amend`).
+    Amended,
     /// A delivery round waits for the M to read its diff and accept or return it.
     Review,
 }

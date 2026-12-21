@@ -6,14 +6,18 @@ use crate::nmk_journal::NmkEvent;
 use crate::nmk_socket::Reply;
 use crate::workspace::nmk::WorkspaceRuntime;
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// The open reply of one command, e.g. k13's `worktree c34` while its tree is rebuilt.
+/// The open reply of one command, e.g. k13's `worktree c34` while its tree is rebuilt, or n1's
+/// `spec edit` until the load that has its commit.
 pub(in crate::workspace::nmk) struct Later {
     /// Workspace of the caller, so a closed workspace still gets an answer, e.g. "/w".
     path: PathBuf,
-    /// Who sent it, as verified when it arrived.
-    caller: Caller,
+    /// Who sent it, as verified when it arrived; None for a plain agent's `gsdv spec` (no NMK
+    /// identity, no unread line).
+    caller: Option<Caller>,
+    /// The plain agent's ID when `caller` is None, for the journal, e.g. "a2".
+    agent: String,
     /// `--json` was given.
     json: bool,
     /// The verb as typed, for the journal, e.g. "worktree".
@@ -33,16 +37,42 @@ impl Later {
     ) -> Self {
         Self {
             path,
-            caller,
+            agent: caller.agent.clone(),
+            caller: Some(caller),
             json,
             verb,
             reply,
         }
     }
 
-    /// The caller's name, e.g. "m1:k13".
+    /// The reply of a plain agent's `gsdv spec` write, e.g. (/w, "a2", false, "spec submit").
+    pub(super) fn plain(
+        path: PathBuf,
+        agent: &str,
+        json: bool,
+        verb: &'static str,
+        reply: tokio::sync::oneshot::Sender<Reply>,
+    ) -> Self {
+        Self {
+            path,
+            caller: None,
+            agent: agent.to_owned(),
+            json,
+            verb,
+            reply,
+        }
+    }
+
+    /// The caller's name, e.g. "m1:k13"; a plain agent's ID, e.g. "a2".
     pub(in crate::workspace::nmk) fn by(&self) -> String {
-        self.caller.name()
+        self.caller
+            .as_ref()
+            .map_or_else(|| self.agent.clone(), Caller::name)
+    }
+
+    /// The workspace of the call, e.g. "/w".
+    pub(in crate::workspace::nmk) fn path(&self) -> &Path {
+        &self.path
     }
 }
 
@@ -53,9 +83,12 @@ impl WorkspaceRuntime {
         crate::nmk_journal::record(
             &later.path,
             NmkEvent::Cmd,
-            json!({"agent": later.caller.name(), "op": later.verb, "ok": handled.is_ok()}),
+            json!({"agent": later.by(), "op": later.verb, "ok": handled.is_ok()}),
         );
-        let reply = self.nmk_reply(&later.caller, handled, later.json);
+        let reply = match &later.caller {
+            Some(caller) => self.nmk_reply(caller, handled, later.json),
+            None => super::plain_reply(handled, later.json),
+        };
         let _ = later.reply.send(reply);
     }
 
@@ -64,7 +97,9 @@ impl WorkspaceRuntime {
     pub(in crate::workspace::nmk) fn nmk_finish(&mut self, mut later: Later, handled: Handled) {
         match self.slot_index_by_path(&later.path) {
             Some(index) => {
-                later.caller.index = index;
+                if let Some(caller) = later.caller.as_mut() {
+                    caller.index = index;
+                }
                 self.nmk_answer(later, handled);
             }
             None => {

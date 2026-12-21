@@ -101,6 +101,8 @@ pub(super) fn kind_label(kind: MailKind) -> &'static str {
         MailKind::Returned => "退回",
         MailKind::Landed => "已合入",
         MailKind::Review => "看 diff",
+        MailKind::Cancelled => "已取消",
+        MailKind::Amended => "改了 case",
     }
 }
 
