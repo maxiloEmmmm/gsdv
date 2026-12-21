@@ -12,6 +12,7 @@ use crate::nmk_model::NmkRequirement;
 use crate::nmk_read::{Flight, Live, MRow, flight, m_rows, serial};
 use crate::nmk_tree::{self, Row};
 use crate::spec_graph::Graph;
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -78,7 +79,7 @@ pub enum NmkAction {
 }
 
 /// One N of an NS tab, e.g. {n1, "ui", running} shown as 在用.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NRow {
     /// Agent ID, e.g. "n1".
     pub id: String,
@@ -90,7 +91,7 @@ pub struct NRow {
 
 /// A question as the views show it (list row and detail panel), e.g. d155 asked by m1:k13 on
 /// c34 about shop#p1/t1/a1.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QuestionView {
     /// Question ID, e.g. "d155".
     pub id: String,

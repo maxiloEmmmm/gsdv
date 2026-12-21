@@ -14,7 +14,7 @@ import { sessionActivity, sessionEvents } from "../sessionEvents";
 import { withSessionMarkdown } from "../sessionMarkdown";
 import { renderSessionMermaid } from "../sessionMermaid";
 import NmkPage from "./NmkPage.jsx";
-import { renderNmkPanels } from "./NmkPanels.jsx";
+import { renderNmkDetail, renderNmkPanels } from "./NmkPanels.jsx";
 
 /**
  * Max distance from the bottom (px) at which the session view keeps following.
@@ -641,7 +641,7 @@ export default defineComponent({
     /**
      * Creates the session tab state shared by grid Agents and NMK agents.
      *
-     * Example: ("nmk:ws:k1", { nmk: true, ... }) -> a tab streaming k1's session.
+     * Example: ("nmk:ws:n1", { nmk: true, ... }) -> a tab streaming n1's session.
      */
     function createSessionTab(id, binding) {
       const agent = binding.agent;
@@ -652,6 +652,8 @@ export default defineComponent({
         // Live Panels the NMK agent has open, and whether the panel view is shown.
         panels: [],
         panelOpen: false,
+        // The 待确认 item whose click opened this main dialogue, shown first in the panel view.
+        detail: null,
         panelSocket: null,
         panelTimer: 0,
         title: agent.title,
@@ -1868,7 +1870,7 @@ export default defineComponent({
     /**
      * Opens (or shows again) the NMK page of one workspace as a tab.
      *
-     * Example: workspace "shop" -> tab "nmk-page:<id>" with its questions and tree.
+     * Example: workspace "shop" -> tab "nmk-page:<id>" with its NS list and 待确认.
      */
     function openNmkPage(workspace) {
       const id = `nmk-page:${workspace.workspace_id}`;
@@ -1879,14 +1881,16 @@ export default defineComponent({
           kind: "nmk-page",
           title: "NMK",
           workspaceId: workspace.workspace_id,
-          // Folded tree rows and the row a reference jumped to, kept across tab switches.
-          collapsed: new Set(),
-          highlight: null,
-          // The row whose 「改」 input is open, its draft and send state.
-          tellNode: null,
-          tellDraft: "",
-          tellSending: false,
-          tellError: "",
+          // The NS whose tabs show and which tab (n, m, overview), kept across tab switches.
+          selectedNs: null,
+          nsTab: "n",
+          // 概览 tree rows the user unfolded; every row starts folded.
+          unfolded: new Set(),
+          // The + NS form and the last refused action.
+          newNsOpen: false,
+          newNsId: "",
+          newNsLabel: "",
+          actionError: "",
           status: "",
           error: "",
           socket: null,
@@ -1898,13 +1902,19 @@ export default defineComponent({
     }
 
     /**
-     * Opens the page of one NMK agent, addressed by its NMK id.
+     * Opens the page of one NMK agent, addressed by its NMK id (main dialogue, N or M; never
+     * K). A 待确认 click passes its item, which opens in the panel view beside the dialogue.
      *
-     * Example: ("ws", "k13", "K13 ui") -> session tab streaming k13.
+     * Example: ("ws", "c-main", "Main · Main dialogue", d1) -> c-main's page, d1's detail open.
      */
-    function openNmkAgent(workspaceId, agentId, label) {
+    function openNmkAgent(workspaceId, agentId, label, detail) {
       const id = `nmk:${workspaceId}:${agentId}`;
-      if (tabs.value.some((tab) => tab.id === id)) {
+      const existing = tabs.value.find((tab) => tab.id === id);
+      if (existing) {
+        if (detail) {
+          existing.detail = detail;
+          existing.panelOpen = true;
+        }
         activateAgentTab(id);
         return;
       }
@@ -1916,6 +1926,8 @@ export default defineComponent({
         workspace,
         agent: { agent_id: agentId, title: label, agent_kind: "codex" },
       });
+      tab.detail = detail ?? null;
+      tab.panelOpen = Boolean(detail);
       tabs.value = tabs.value.concat(tab);
       activateAgentTab(tab.id);
       connectAgentSocket(tab);
@@ -1925,7 +1937,7 @@ export default defineComponent({
     /**
      * Streams the NMK agent's open Live Panels; retries while the tab stays open.
      *
-     * Example: k13 opens a panel -> the Panel button appears.
+     * Example: n1 opens a panel -> the Panel button appears.
      */
     function connectPanelSocket(tab) {
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -1941,7 +1953,7 @@ export default defineComponent({
         try {
           const payload = JSON.parse(event.data);
           tab.panels = Array.isArray(payload?.panels) ? payload.panels : [];
-          if (tab.panels.length === 0) {
+          if (tab.panels.length === 0 && !tab.detail) {
             tab.panelOpen = false;
           }
           refreshTabs();
@@ -1983,6 +1995,20 @@ export default defineComponent({
      */
     function togglePanel(tab) {
       tab.panelOpen = !tab.panelOpen;
+      refreshTabs();
+    }
+
+    /**
+     * Closes the 待确认 detail of an NMK agent tab; the panel view closes with it when the
+     * agent has no Live Panel.
+     *
+     * Example: c-main with d1 open and no panels -> no detail, panel view closed.
+     */
+    function closeDetail(tab) {
+      tab.detail = null;
+      if (tab.panels.length === 0) {
+        tab.panelOpen = false;
+      }
       refreshTabs();
     }
 
@@ -2497,6 +2523,9 @@ export default defineComponent({
       const binding = tab?.binding ?? null;
       const terminalBanner = tab?.error || (tab?.status === "dis" ? "dis" : "");
       const panels = binding?.nmk ? tab.panels : [];
+      // The panel view holds the 待确认 detail (if any) above the agent's Live Panels.
+      const detail = binding?.nmk ? tab.detail : null;
+      const hasPanel = panels.length > 0 || Boolean(detail);
       return (
       <div
         class={{
@@ -2659,8 +2688,8 @@ export default defineComponent({
             <NmkPage
               key={nmkPage.id}
               tab={nmkPage}
-              onOpenAgent={(agentId, label) =>
-                openNmkAgent(nmkPage.workspaceId, agentId, label)
+              onOpenAgent={(agentId, label, question) =>
+                openNmkAgent(nmkPage.workspaceId, agentId, label, question)
               }
             />
           </main>
@@ -2668,7 +2697,7 @@ export default defineComponent({
         <main
           class={{
             "remote-shell__terminal": true,
-            "remote-shell__terminal--panel-open": panels.length > 0 && tab.panelOpen,
+            "remote-shell__terminal--panel-open": hasPanel && tab.panelOpen,
           }}
           aria-label={t("Agent session output")}
         >
@@ -2714,7 +2743,7 @@ export default defineComponent({
               {t(terminalBanner)}{tab.reconnectTimer ? " " + t("Retrying...") : ""}
             </div>
           ) : null}
-          {panels.length > 0 ? (
+          {hasPanel ? (
             <div
               class={{
                 "remote-shell__panel-backdrop": true,
@@ -2723,7 +2752,7 @@ export default defineComponent({
               onClick={() => togglePanel(tab)}
             />
           ) : null}
-          {panels.length > 0 ? (
+          {hasPanel ? (
             <aside
               class={{
                 "remote-shell__panel": true,
@@ -2743,7 +2772,10 @@ export default defineComponent({
                   x
                 </button>
               </div>
-              <div class="remote-shell__panel-body">{renderNmkPanels(panels)}</div>
+              <div class="remote-shell__panel-body">
+                {detail ? renderNmkDetail(detail, () => closeDetail(tab)) : null}
+                {renderNmkPanels(panels)}
+              </div>
             </aside>
           ) : null}
         </main>
@@ -2777,7 +2809,7 @@ export default defineComponent({
             ) : (
               <span>{t(tabDisplayActivity(tab))}</span>
             )}
-            {panels.length > 0 ? (
+            {hasPanel ? (
               <button
                 type="button"
                 class={{

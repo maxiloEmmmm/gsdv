@@ -1,19 +1,21 @@
-//! Drain side of the NMK Web page: answers from memory (ledger, live nodes, panels) or hands
-//! work to the NMK runtime through its one input entry (`RuntimeEvent::Input`).
+//! Drain side of the NMK Web page: answers from memory (the shared view model, live nodes,
+//! panels) or hands work to the NMK runtime through its entries (`RuntimeEvent::Action` for the
+//! view's clicks, `RuntimeEvent::Input` for an agent's input).
 use super::*;
 use crate::workspace::nmk::NmkInput;
 use crate::workspace::remote_nmk::{
     NMK_AGENT_NOT_RUNNING, NmkAgentInput, NmkAgentTarget, NmkApiPayload, NmkApiRequest,
-    NmkSnapshot, nmk_panels, remote_nmk_not_found,
+    NmkSnapshot, NmkWebAction, nmk_panels, remote_nmk_not_found,
 };
 
 impl WorkspaceController {
     /// Answer one NMK page request in the drain.
     ///
-    /// Example: Snapshot("abc") -> the name of workspace abc.
+    /// Example: Snapshot("abc") -> the view model of workspace abc.
     pub fn handle_remote_nmk_request(&mut self, request: NmkApiRequest) -> RemoteApiResult {
         let result = match request {
             NmkApiRequest::Snapshot(workspace_id) => self.remote_nmk_snapshot(&workspace_id),
+            NmkApiRequest::Action(action) => self.remote_nmk_action(action),
             NmkApiRequest::Input(input) => self.remote_nmk_input(input),
             NmkApiRequest::Key(target, key) => self.remote_nmk_key(&target, key),
             NmkApiRequest::Image(target, stage) => self.remote_nmk_image(&target, stage),
@@ -47,18 +49,45 @@ impl WorkspaceController {
         known.then(|| (index, data.path.clone()))
     }
 
-    /// The page snapshot: the workspace's name (questions and tree return with the NMK v2 page).
-    /// Example: "abc" of /w -> {workspace_id: abc, name: "w"}.
-    fn remote_nmk_snapshot(&self, workspace_id: &str) -> Result<RemoteApiPayload, RemoteApiError> {
+    /// The page snapshot: the workspace's NMK view model, reused from the frontends' cache.
+    /// Example: "abc" of /w -> {workspace_id: abc, name: "w", view: Some(Main, …)}; the NMK view
+    /// not set up yet -> view None (the page shows it loading).
+    fn remote_nmk_snapshot(
+        &mut self,
+        workspace_id: &str,
+    ) -> Result<RemoteApiPayload, RemoteApiError> {
         let index = self
             .remote_nmk_workspace(workspace_id)
             .ok_or_else(remote_nmk_not_found)?;
+        let data = &self.workspace.slots[index].data;
+        let (name, path) = (data.name.clone(), data.path.clone());
         Ok(RemoteApiPayload::Nmk(NmkApiPayload::Snapshot(
             NmkSnapshot {
                 workspace_id: workspace_id.to_owned(),
-                name: self.workspace.slots[index].data.name.clone(),
+                name,
+                language: self.app_language,
+                view: self.workspace.nmk_view_model(&path),
             },
         )))
+    }
+
+    /// A click of the page, queued as the NMK view's action (the same entry the TUI and GUI
+    /// use); a refusal shows as the desktop's toast and the next snapshot shows the effect.
+    /// Example: {abc, Pending("d1")} -> RuntimeEvent::Action(/w, Pending("d1")) queued, ok.
+    fn remote_nmk_action(
+        &mut self,
+        request: NmkWebAction,
+    ) -> Result<RemoteApiPayload, RemoteApiError> {
+        let index = self
+            .remote_nmk_workspace(&request.workspace_id)
+            .ok_or_else(remote_nmk_not_found)?;
+        let action = request
+            .action
+            .into_action()
+            .map_err(|message| remote_bad_request("invalid_request", message))?;
+        let path = self.workspace.slots[index].data.path.clone();
+        self.queue_app_event(AppEvent::Nmk(RuntimeEvent::Action(path, action)));
+        Ok(RemoteApiPayload::AgentOk)
     }
 
     /// The agent, started first when it has no process: the user's start, as opening it on the
@@ -83,7 +112,7 @@ impl WorkspaceController {
     }
 
     /// Queue input for the agent through the NMK input entry both frontends use; the node holds
-    /// it until its terminal takes it. Example: Reply("继续") to k1 -> pasted, then submitted.
+    /// it until its terminal takes it. Example: Reply("继续") to n1 -> pasted, then submitted.
     fn queue_remote_nmk_input(&self, index: usize, path: PathBuf, agent: &str, input: NmkInput) {
         let kind = self
             .workspace
@@ -97,7 +126,7 @@ impl WorkspaceController {
     }
 
     /// Text from the page, submitted as one line; a stopped agent is started first.
-    /// Example: "继续" to stopped k1 -> k1 starts and gets "继续" + Enter once it reads keys.
+    /// Example: "继续" to stopped n1 -> n1 starts and gets "继续" + Enter once it reads keys.
     fn remote_nmk_input(
         &mut self,
         input: NmkAgentInput,
@@ -181,7 +210,7 @@ impl WorkspaceController {
 
     /// The session-file stream of the agent's live process, keyed by its generation so a
     /// restarted process gets a stream of its own.
-    /// Example: k1 running -> descriptor "nmk:abc:k1:7"; never started -> `agent_not_running`.
+    /// Example: n1 running -> descriptor "nmk:abc:n1:7"; never started -> `agent_not_running`.
     fn remote_nmk_session(
         &mut self,
         target: &NmkAgentTarget,
@@ -208,7 +237,7 @@ impl WorkspaceController {
     }
 
     /// The agent's open panels, or None when no panel changed since revision `since`.
-    /// Example: (k1, Some(rev)) with the same rev -> Panels(None).
+    /// Example: (n1, Some(rev)) with the same rev -> Panels(None).
     fn remote_nmk_panels(
         &self,
         target: &NmkAgentTarget,
