@@ -129,6 +129,26 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.saved('NS billing') { |l| l.dig('ns', 'billing') && l.dig('agents', 'c-billing', 'role') == 'main' }
   t.find_text(/[◐●○] billing +\?0/)
   puts 'ok + NS creates an NS and its main dialogue'
+
+  # 7. The document change feed: an N's spec write is one row (who, what, --why, growth) in the
+  # ledger and in the lower list's 「Document changes」.
+  files = File.join(t.run_dir, 'files')
+  FileUtils.mkdir_p(files)
+  File.write(File.join(files, 'old.md'), '未完成的说明。')
+  File.write(File.join(files, 'new.md'), '未完成的说明，补上导出格式。')
+  t.open('n1') unless t.pids('n1').last && t.alive?(t.pids('n1').last)
+  row = t.run('n1', ['spec', 'edit', 'bbbbb2', '--old-file', File.join(files, 'old.md'),
+                     '--new-file', File.join(files, 'new.md'), '--why', '补导出格式'])
+  t.check(row['status'].zero?, 'n1 spec edit', row)
+  ledger = t.saved('a feed row') { |l| (l['doc_changes'] || []).any? { |c| c['why'] == '补导出格式' } }
+  feed = ledger['doc_changes'].find { |c| c['why'] == '补导出格式' }
+  t.check(feed['n'] == 'n1' && feed['commit'].to_s.size >= 7 && feed['growth'].is_a?(Hash) && !feed['read'],
+          'feed row: n1, the commit, growth, unread', feed)
+  t.keys('F7')
+  _, list_y, = t.find_text('Document changes')
+  _, row_y, = t.find_text(/n1 .*: 补导出格式/)
+  t.check(row_y > list_y, 'the row sits under Document changes', t.screen)
+  puts 'ok document change feed: the spec write is a row in the ledger and the list'
   puts 'PASS tui_nmk'
 end
 RUBY

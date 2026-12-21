@@ -36,7 +36,11 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   # naming k1..k5 only; m3 (stopped by its main dialogue) stays down.
   restored = lambda do |start|
     t.wait_for("m2 restored (start #{start})") { t.pids('m2').size == start }
-    session = JSON.parse(File.readlines(t.peer('m2', '.sessions')).last)
+    # .pids grows at launch, .sessions a moment later.
+    session = t.wait_for("m2 session (start #{start})") do
+      lines = File.file?(t.peer('m2', '.sessions')) ? File.readlines(t.peer('m2', '.sessions')) : []
+      lines.size >= start && JSON.parse(lines.last)
+    end
     t.check(session['resumed'] && session['thread'] == M2_THREAD, 'm2 resumed its own thread', session)
     first = t.wait_for('m2 first prompt') do
       rows = t.rows('m2', '.inputs').select { |row| row['via'] == 'argv' }
@@ -124,7 +128,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   t.check(row['status'].zero? && row['out'].include?('m1 已停'), 'm stop m1', row)
   t.wait_for('m1 and its runner gone', 15) { !t.alive?(m1_pid) && !t.alive?(child) }
   t.wait_for('m1 stopped_by_main') { t.ledger.dig('agents', 'm1', 'stopped_by_main') == true }
-  row = t.run('c-main', ['submit', 'research', 'shop#p9', 'look', '--m', 'm1'])
+  row = t.run('c-main', ['submit', 'research', 'workspace#p001', 'look', '--m', 'm1'])
   t.check(row['status'].zero?, 'submit to the stopped m1', row)
   sleep 1.5
   t.check(t.pids('m1').size == 1, 'stopped m1 not started by its mail', t.pids('m1'))
@@ -133,7 +137,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   # 5. m stop with open changes asks the user first; m start brings m1 back to its inbox.
   m2_pid = t.pids('m2').last
   row = t.run('c-main', ['m', 'stop', 'm2'])
-  t.check(row['status'].zero? && row['out'].include?('已请用户确认'), 'm stop m2 asks first', row)
+  t.check(row['status'].zero? && row['out'].include?('已进待确认'), 'm stop m2 asks first', row)
   t.wait_for('ConfirmStopM question') do
     (t.ledger['questions'] || {}).values.any? { |q| q.dig('kind', 'kind') == 'confirm_stop_m' && q.dig('kind', 'm') == 'm2' }
   end

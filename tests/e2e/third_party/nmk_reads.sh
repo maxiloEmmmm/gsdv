@@ -14,6 +14,7 @@ exec ruby - "$@" <<'RUBY'
 require 'digest'
 require 'fileutils'
 require 'json'
+require 'open3'
 require 'tmpdir'
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
@@ -331,7 +332,12 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     text = out('c-main', ['overview', '--markdown'])
     check(text.start_with?('# NMK 概览 · shop') && text.include?('## NS Search（search）') &&
           text.include?('| m3「finder」 | 未运行（主对话停的） | 0 | 0 | 1 | ⚠ 停摆 |') && text.include?('## 文档（未完成）'), 'overview markdown', text)
-    puts 'ok overview --markdown'
+    # Its figures (if any) are valid chart blocks.
+    md = File.join(run_dir, 'overview.md')
+    File.write(md, text)
+    checked, status = Open3.capture2e({'HOME' => File.join(run_dir, 'home')}, @binary, 'chart-check', '--strict', md, '--render')
+    check(status.success?, 'overview --markdown passes chart-check --strict --render', checked)
+    puts 'ok overview --markdown (chart-check --strict --render)'
 
     # 10. Spin: m1 takes empty turns (no input, no new command) -> 疑似空转 on its row; a turn with
     # a new write command clears it.

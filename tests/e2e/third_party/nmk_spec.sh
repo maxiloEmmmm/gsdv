@@ -17,8 +17,8 @@ cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
 require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
 
-TASK = 'gsdv-spec/ps/p001.app/t001.task-shop.md'
-MISC = 'gsdv-spec/ps/p001.app/t002.task-misc.md'
+TASK = 'gsdv-spec/ps/p001.shop/t001.task-shop.md'
+MISC = 'gsdv-spec/ps/p001.shop/t002.task-misc.md'
 SHOP = <<~MD
   # shop
 
@@ -70,7 +70,7 @@ NmkV2Tui.run('spec', LEDGER) do |t|
     exec '#{real_git}' "$@"
   SH
   File.chmod(0o755, File.join(t.bin, 'git'))
-  t.add_files('gsdv-spec/ps/p001.app/root.md' => "# app\n\n项目说明。\n", TASK => SHOP, MISC => MISC_TEXT)
+  t.add_files('gsdv-spec/ps/p001.shop/root.md' => "# app\n\n项目说明。\n", TASK => SHOP, MISC => MISC_TEXT)
   files = File.join(t.run_dir, 'files')
   FileUtils.mkdir_p(files)
   # A fragment file for a spec write, e.g. fragment('body.md', "导出 Excel。") -> its path.
