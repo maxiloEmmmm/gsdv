@@ -1,5 +1,5 @@
-//! The NMK page of the remote Web UI: the user's questions, the document tree, and each NMK
-//! agent's conversation, input and Live Panels, addressed by NMK agent id (`n-i-…`, `m1`, `k13`).
+//! The NMK page of the remote Web UI: each NMK agent's conversation, input and Live Panels,
+//! addressed by NMK agent id (`c-main`, `n1`, `m1`).
 //!
 //! Handlers here only parse requests and forward them through the remote request -> drain path
 //! (`controller/remote_nmk.rs` answers from memory or dispatches work); the page data types and
@@ -11,7 +11,6 @@ use super::remote::{
     remote_internal_error, run_remote_agent_session_socket, stream_changed_snapshots,
 };
 use super::terminal_host::TerminalRemoteKey;
-use crate::nmk_model::{NmkDecision, NmkState};
 use crate::panel::model::{BlockBuffer, PanelBlock, WorkspacePanels};
 use crate::panel::protocol::{BlockKind, StepState};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -52,17 +51,6 @@ pub struct NmkAgentInput {
     /// NMK agent id, e.g. "k13".
     pub agent: String,
     /// The message, submitted as one line of input, e.g. "继续".
-    pub text: String,
-}
-
-/// The user's words about a tree node (the tree's 「改」), sent to the node's owner N.
-#[derive(Debug, Clone, Deserialize)]
-pub struct NmkTell {
-    /// 对外稳定 workspace id.
-    pub workspace_id: String,
-    /// The node, e.g. "n-root-r001-p001-t001".
-    pub node_id: String,
-    /// What the user says about it, e.g. "先做后端".
     pub text: String,
 }
 
@@ -114,8 +102,6 @@ pub enum NmkApiRequest {
     Image(NmkAgentTarget, RemoteImageStage),
     /// The session-file stream descriptor of a running agent.
     SessionSubscribe(NmkAgentTarget),
-    /// The user's words about a tree node (「改」), for the node's owner N.
-    Tell(NmkTell),
     /// The agent's open panels, unless nothing changed since the given panel revision.
     Panels(NmkAgentTarget, Option<u64>),
 }
@@ -128,76 +114,14 @@ pub enum NmkApiPayload {
     Panels(Option<(u64, NmkPanels)>),
 }
 
-/// What the NMK page shows for one workspace.
+/// What the NMK page shows for one workspace: its name only, while the page is rebuilt for
+/// NMK v2 (no questions, no document tree yet).
 #[derive(Debug, Clone, Serialize)]
 pub struct NmkSnapshot {
     /// 对外稳定 workspace id.
     pub workspace_id: String,
     /// Workspace display name, e.g. "shop".
     pub name: String,
-    /// The user's pending questions, in ledger order.
-    pub questions: Vec<NmkQuestion>,
-    /// Rows of the document tree, in display order.
-    pub tree: Vec<NmkTreeRow>,
-}
-
-/// One question waiting for the user.
-#[derive(Debug, Clone, Serialize)]
-pub struct NmkQuestion {
-    /// Decision id, e.g. "d7".
-    pub id: String,
-    /// The agent that asked and takes the answer, e.g. "n-i-export".
-    pub agent: String,
-    /// That agent's caption as the tree names it, e.g. "N · export".
-    pub agent_label: String,
-    /// The question, e.g. "导出要不要 Excel？".
-    pub question: String,
-    /// The choices as written, e.g. ["只要 CSV", "CSV 和 Excel"].
-    pub options: Vec<String>,
-    /// The recommended choice, e.g. Some("只要 CSV").
-    pub recommend: Option<String>,
-    /// Whole minutes it has waited; None for a record without its time.
-    pub waited_minutes: Option<u64>,
-}
-
-/// One row of the document tree, from the shared tree model ([`crate::nmk_tree`]).
-#[derive(Debug, Clone, Serialize)]
-pub struct NmkTreeRow {
-    /// Indent depth, e.g. 0 for a repository, 3 for a step or a `↗` row under a task.
-    pub level: usize,
-    /// The node's id (for a `↗` row the referenced node), e.g. "n-root-r001-p001-t001".
-    pub node_id: String,
-    /// Reference-style ID, e.g. "orbitws#t001"; a repository's is its name.
-    pub id: String,
-    /// For a `↗` row, the node it jumps to; None for an ordinary row.
-    #[serde(rename = "ref")]
-    pub target: Option<String>,
-    /// Full title, e.g. "Delete API".
-    pub title: String,
-    /// The status the row shows folded or not (its own in-flight one, else the first in flight
-    /// under it, else its own); None when it has none.
-    pub status: Option<NmkTreeStatus>,
-    /// Nodes under it with an in-flight change, e.g. 3.
-    pub in_flight: usize,
-    /// The N that owns the node, e.g. "n-i-fav-delete".
-    pub owner: String,
-    /// The Ks on its in-flight change, e.g. ["k13"].
-    pub workers: Vec<String>,
-    /// Questions for the user from the node and the nodes under it, e.g. 1.
-    pub questions: usize,
-}
-
-/// A tree row's status as the page shows it right-aligned.
-#[derive(Debug, Clone, Serialize)]
-pub struct NmkTreeStatus {
-    /// How it reads: moving, waiting or landed.
-    pub kind: crate::nmk_tree::StatusKind,
-    /// The words without the time, e.g. "等 d165", "K13 开发中".
-    pub text: String,
-    /// What it waits for, e.g. Some("d165").
-    pub waits_for: Option<String>,
-    /// Whole minutes it has waited, for a waiting status, e.g. Some(12).
-    pub minutes: Option<u64>,
 }
 
 /// One agent's open Live Panels.
@@ -253,7 +177,6 @@ pub(super) fn nmk_routes() -> Router<RemoteApiState> {
     Router::new()
         .route("/api/nmk", get(nmk_snapshot_handler))
         .route("/api/nmk/ws", get(nmk_snapshot_ws_handler))
-        .route("/api/nmk/tell", post(nmk_tell_handler))
         .route("/api/nmk/agent/input", post(nmk_agent_input_handler))
         .route("/api/nmk/agent/image", post(nmk_agent_image_handler))
         .route(
@@ -341,21 +264,6 @@ async fn nmk_agent_input_handler(
         Err(response) => return response,
     };
     dispatch_remote_api_request(state, RemoteApiRequest::Nmk(NmkApiRequest::Input(input))).await
-}
-
-/// Handles `POST /api/nmk/tell`: the tree's 「改」, one note for the node's owner N.
-///
-/// Example: `{"workspace_id":"abc","node_id":"n-…-t001","text":"先做后端"}` -> `{"ok":true}`;
-/// the owner N reads 「用户对 <ref 标题> 说：先做后端」.
-async fn nmk_tell_handler(
-    State(state): State<RemoteApiState>,
-    payload: Result<Json<NmkTell>, JsonRejection>,
-) -> axum::response::Response {
-    let tell = match json_payload(payload) {
-        Ok(tell) => tell,
-        Err(response) => return response,
-    };
-    dispatch_remote_api_request(state, RemoteApiRequest::Nmk(NmkApiRequest::Tell(tell))).await
 }
 
 /// Handles `POST /api/nmk/agent/image` the way the Agent page's image route does.
@@ -524,60 +432,6 @@ async fn run_nmk_panel_socket(
             }
         }
     }
-}
-
-/// The user's questions as the page lists them, with each asker's caption from `label`.
-///
-/// Example: d7 asked by n-i-export 3 minutes before `now` -> [{id: "d7", agent: "n-i-export",
-/// agent_label: "N · export", waited_minutes: Some(3), …}].
-pub fn nmk_questions(
-    state: &NmkState,
-    now: u64,
-    label: impl Fn(&str) -> String,
-) -> Vec<NmkQuestion> {
-    crate::nmk_replies::questions(state)
-        .map(
-            |(agent, id, decision): (&str, &str, &NmkDecision)| NmkQuestion {
-                id: id.to_owned(),
-                agent: agent.to_owned(),
-                agent_label: label(agent),
-                question: decision.question.clone(),
-                options: decision.options.clone(),
-                recommend: decision.recommend.clone(),
-                waited_minutes: (decision.at > 0).then(|| now.saturating_sub(decision.at) / 60_000),
-            },
-        )
-        .collect()
-}
-
-/// The shared tree model's rows in page form, with waits measured at `now` (unix ms).
-///
-/// Example: a `↗ svc-b#bbbbbb` row -> {node_id: bbbbbb's node, ref: Some(that node), …}; a step
-/// waiting for d165 since 12 min -> status {kind: waiting, text: "等 d165", minutes: Some(12)}.
-pub fn nmk_tree_rows(rows: &[crate::nmk_tree::Row], now: u64) -> Vec<NmkTreeRow> {
-    rows.iter()
-        .map(|row| NmkTreeRow {
-            level: row.depth,
-            node_id: row.node.clone(),
-            id: row.id.clone(),
-            target: row
-                .target
-                .filter(|_| row.reference)
-                .and_then(|at| rows.get(at))
-                .map(|target| target.node.clone()),
-            title: row.title.clone(),
-            status: row.folded_status().map(|status| NmkTreeStatus {
-                kind: status.kind,
-                text: status.text.clone(),
-                waits_for: status.waits_for.clone(),
-                minutes: status.minutes(now),
-            }),
-            in_flight: row.in_flight,
-            owner: row.owner.clone(),
-            workers: row.workers.clone(),
-            questions: row.questions + row.questions_below,
-        })
-        .collect()
 }
 
 /// The open panels the terminal of `agent` wrote, in panel order.

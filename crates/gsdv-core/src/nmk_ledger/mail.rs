@@ -19,6 +19,14 @@ pub enum MailKind {
     Conflict,
     /// The M came back: which K to bring back and on what.
     Resume,
+    /// A `--cmd` run of a delivery on the change failed.
+    VerifyFailed,
+    /// Everything a K waited for with `depend` is satisfied.
+    DependencyMet,
+    /// A delivery round of the change was sent back.
+    Returned,
+    /// The change landed on its target branch.
+    Landed,
 }
 
 /// One mail, oldest first in [`Ledger::mail`], e.g. #7 to m1 on c34: "n1 changed …".

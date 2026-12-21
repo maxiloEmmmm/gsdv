@@ -263,8 +263,6 @@ pub enum Edit {
         cite: String,
         /// Project and task name, the coordination node's own, e.g. "reconcile".
         name: String,
-        /// The coordination node's intent, copied into the task, e.g. Some("core-move").
-        intent: Option<String>,
     },
 }
 
@@ -448,7 +446,6 @@ pub fn scaffold(
         body,
         cite,
         name,
-        intent,
         ..
     } = edit
     else {
@@ -510,13 +507,9 @@ pub fn scaffold(
             (path, text)
         }
         None => {
-            let intent = intent
-                .as_ref()
-                .map(|intent| format!("意图：{intent}\n\n"))
-                .unwrap_or_default();
             let add = Edit::AddTask {
                 name: name.clone(),
-                body: format!("{intent}{DOC_REFERENCES}\n[1] {cite}\n"),
+                body: format!("{DOC_REFERENCES}\n[1] {cite}\n"),
             };
             let (created, _) = create(&add, Some(std::path::Path::new(&project)), ledger, paths)?;
             created

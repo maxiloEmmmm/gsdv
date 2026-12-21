@@ -1,11 +1,9 @@
-//! One branch per change, checked out in its K's worktree: `nmk/<line>-<intent>` when the step
-//! has an intent (2.9), else `nmk/<change>`. The K commits there with the user's identity
-//! (D14); `result` checks the branch before anything uses it; an accepted change's branch is
-//! archived as a tag for 7 days once it is in its target branch.
+//! One branch per change, `nmk/<ns>/<change>`, checked out in the change's worktree. The K
+//! commits there with the user's identity; `result` checks the branch before anything uses it; an
+//! accepted change's branch is archived as a tag for 7 days once it is in its target branch.
 use super::nmk_git::{git, git_exit, git_input_exit};
-use super::nmk_model::NmkWorktree;
 use super::nmk_trunk::{self, HEADS, Merged};
-use super::nmk_worktree::canonical;
+
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -19,46 +17,6 @@ pub const WIP_MESSAGE: &str = "wip (gsdv)";
 pub const SPEC_PREFIX: &str = "gsdv-spec/";
 /// How long an archive tag is kept, in seconds (D7: 7 days).
 pub const ARCHIVE_SECS: u64 = 7 * 24 * 60 * 60;
-
-/// Branch of a further K on a change whose branch another K already holds (more than one K on
-/// a change): `nmk/<change>-<k>`, so the first K's branch stays its own.
-/// Example: ("c84", "k3") -> "nmk/c84-k3".
-pub fn further_worker_name(change: &str, worker: &str) -> String {
-    format!("{BRANCH_PREFIX}{change}-{worker}")
-}
-
-/// The release line of a target branch: its last segment (2.9).
-/// Example: "release/3.2" -> "3.2"; "main" -> "main".
-pub fn line(target: &str) -> &str {
-    target.rsplit('/').next().unwrap_or(target)
-}
-
-/// Branch name of a change (2.9, G13=a): with an intent `nmk/<line>-<intent>` (the same in every
-/// repository of that intent and line), else `nmk/<change>`; a name another in-flight change of
-/// the same repository holds (`taken`) gets `-<step>`; a name git would refuse falls back to
-/// `nmk/<change>`. Example: (Some("upload-retry"), "release/3.2", "k3f9aa", "c91", []) ->
-/// "nmk/3.2-upload-retry".
-pub fn name(
-    intent: Option<&str>,
-    target: &str,
-    step: &str,
-    change: &str,
-    taken: &[String],
-) -> String {
-    let fallback = format!("{BRANCH_PREFIX}{change}");
-    let Some(intent) = intent else {
-        return fallback;
-    };
-    let mut name = format!("{BRANCH_PREFIX}{}-{intent}", line(target));
-    if taken.contains(&name) {
-        name = format!("{name}-{step}");
-    }
-    if valid_ref(&name) && !taken.contains(&name) {
-        name
-    } else {
-        fallback
-    }
-}
 
 /// Whether `git check-ref-format` would accept `refs/heads/<name>` (its documented rules).
 /// Example: "nmk/3.2-a" -> true; "nmk/.x" -> false; "nmk/a..b" -> false.
@@ -88,52 +46,6 @@ pub async fn lock_trees() -> tokio::sync::MutexGuard<'static, ()> {
     TREE_OPS.lock().await
 }
 
-/// How a K's tree gets onto its change's branch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Switch {
-    /// Change the tree must hold, e.g. "c84".
-    pub change: String,
-    /// Its branch, e.g. "nmk/3.2-upload-retry".
-    pub branch: String,
-    /// Plan the tree is brought up to date for, e.g. 2.
-    pub plan: u64,
-    /// Merge the target branch into the branch afterwards (a new plan, a return, coming back).
-    pub merge_trunk: bool,
-    /// The change gets its first tree: an existing branch of that name is not NMK's (G5=a),
-    /// so the next name in `fallbacks` is taken instead.
-    pub fresh: bool,
-    /// Names to try in order when `branch` already exists for a fresh change, e.g.
-    /// ["nmk/3.2-upload-retry-k3f9aa", "nmk/c91"].
-    pub fallbacks: Vec<String>,
-    /// Repository the tree belongs to, relative to the workspace, e.g. "svc/zettos-task".
-    pub repo: PathBuf,
-}
-
-/// The repository whose worktree `tree` is, when it is not `repo`; None when it is `repo`'s.
-/// Example: (/w/api, worktrees/k6 made from /w/web) -> Some(/w/web); from /w/api -> None.
-async fn foreign_repo(repo: &Path, tree: &Path) -> Result<Option<PathBuf>> {
-    let common = |dir: &Path| {
-        let dir = dir.to_path_buf();
-        async move {
-            let out = git(
-                &dir,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-                &[],
-            )
-            .await?;
-            anyhow::Ok(canonical(Path::new(&out)).await)
-        }
-    };
-    let (ours, theirs) = (common(repo).await?, common(tree).await?);
-    if ours == theirs {
-        return Ok(None);
-    }
-    // A repository's common dir is its `.git`; the repository is the folder holding it.
-    Ok(Some(
-        theirs.parent().map_or(theirs.clone(), Path::to_path_buf),
-    ))
-}
-
 /// Commit everything a tree holds as "wip (gsdv)" so a branch switch or a removal keeps it;
 /// nothing to commit -> no commit. Example: k3 half done on c79 -> one wip commit on nmk/c79.
 pub async fn wip(path: &Path) -> Result<()> {
@@ -148,101 +60,6 @@ pub async fn wip(path: &Path) -> Result<()> {
         .await?;
     }
     Ok(())
-}
-
-/// Put `worker`'s tree on the branch of its change in `repo`: create the tree (`worktree add`,
-/// the branch from the target branch head when it is new), or switch an existing tree after
-/// committing what it held as wip, then merge the target branch when asked (conflict markers
-/// are left for the K). A fresh change whose name is taken by a branch NMK did not make gets
-/// the next fallback name (G5=a). Example: k3 on nmk/c79 -> wip commit, `switch nmk/c84`,
-/// `merge main` -> markers in a.rs. Returns the tree, the files still holding conflict
-/// markers and the branch actually used.
-pub async fn switch(
-    repo: &Path,
-    dir: &Path,
-    worker: &str,
-    trunk: &str,
-    to: &Switch,
-) -> Result<(NmkWorktree, Vec<String>, String)> {
-    let _ops = TREE_OPS.lock().await;
-    let path = dir.join("worktrees").join(worker);
-    let mut to = to.clone();
-    let mut existed = nmk_trunk::branch_head(repo, &to.branch).await?.is_some();
-    if to.fresh && existed {
-        for name in std::mem::take(&mut to.fallbacks) {
-            to.branch = name;
-            existed = nmk_trunk::branch_head(repo, &to.branch).await?.is_some();
-            if !existed {
-                break;
-            }
-        }
-        if existed {
-            bail!("{} already exists and is not an NMK branch", to.branch);
-        }
-    }
-    // A stale registration of a deleted folder holds no branch and would block `worktree add`.
-    let _ = git(repo, &["worktree", "prune"], &[]).await;
-    if existed {
-        // Whose tree holds the branch is decided on resolved paths: git lists trees with
-        // symlinks resolved (/tmp/s/… -> /private/tmp/s/…), the store dir may be reached
-        // through one (macOS /tmp, a symlinked home).
-        let ours = canonical(&dir.join("worktrees")).await;
-        for previous in trees_on(repo, &to.branch).await? {
-            let previous = canonical(&previous).await;
-            if previous == ours.join(worker) {
-                continue;
-            }
-            if previous.parent() != Some(ours.as_path()) {
-                anyhow::bail!("{} is checked out in an external worktree", to.branch);
-            }
-            wip(&previous).await?;
-            git(&previous, &["switch", "--detach", "-q"], &[]).await?;
-        }
-    }
-    if path.join(".git").exists()
-        && let Some(other) = foreign_repo(repo, &path).await?
-    {
-        // The folder still holds this K's tree of another repository (an older assignment
-        // there): its work stays as wip on its branch there and the folder is rebuilt here.
-        wip(&path).await?;
-        let target = path.to_string_lossy().into_owned();
-        git(&other, &["worktree", "remove", "--force", &target], &[]).await?;
-        let _ = tokio::fs::remove_dir_all(&path).await;
-    }
-    if path.join(".git").exists() {
-        let current = nmk_trunk::current_branch(&path).await?;
-        if current.as_deref() != Some(to.branch.as_str()) {
-            // The work of the change the tree held stays on its branch.
-            wip(&path).await?;
-            if existed {
-                git(&path, &["switch", "-q", &to.branch], &[]).await?;
-            } else {
-                git(&path, &["switch", "-q", "-c", &to.branch, trunk], &[]).await?;
-            }
-        }
-    } else {
-        tokio::fs::create_dir_all(dir.join("worktrees")).await?;
-        let target = path.to_string_lossy().into_owned();
-        if existed {
-            git(repo, &["worktree", "add", "-q", &target, &to.branch], &[]).await?;
-        } else {
-            let args = ["worktree", "add", "-q", "-b", &to.branch, &target, trunk];
-            git(repo, &args, &[]).await?;
-        }
-    }
-    if to.merge_trunk && existed {
-        // A conflicting merge exits non-zero and leaves markers: that is the handoff to the K.
-        let _ = git_exit(&path, &["merge", "--no-edit", "-q", trunk], &[]).await?;
-    }
-    let markers = unresolved(&path).await?;
-    let tree = NmkWorktree {
-        cwd: path.clone(),
-        path,
-        change: Some(to.change.clone()),
-        plan: Some(to.plan),
-        repo: to.repo.clone(),
-    };
-    Ok((tree, markers, to.branch))
 }
 
 /// What a K is told about requirement documents among its conflict markers (design 21, O-69):

@@ -35,29 +35,15 @@ pub(super) fn menu_submenu(label: &str, icon: quick_icons::Icon, items: Vec<Menu
     }
 }
 
-/// Copy session ID for an Agent slot or NMK node: the id gsdv recorded for it goes out through
-/// OSC 52; without one the dimmed "(after chat)" entry (rule shared with the GUI in gsdv-core).
+/// Copy session ID for an Agent slot: the id gsdv recorded for it goes out through OSC 52;
+/// without one the dimmed "(after chat)" entry (rule shared with the GUI in gsdv-core).
 ///
 /// Example: main Agent with session `s-42` -> "Copy session ID" -> copies `s-42` and toasts
-/// "Session ID copied"; a node without a session -> disabled "Copy session ID (after chat)".
-pub(super) fn copy_session_menu(
-    owner: &AgentMenuOwner,
-    app: &WorkspaceApp,
-    kind: Option<AgentKind>,
-) -> MenuItem {
-    let session = match owner {
-        AgentMenuOwner::Slot(target) => app
-            .ctl
-            .agent_slot_session_id(target.workspace_index, &target.slot),
-        AgentMenuOwner::Node(path, id) => kind.and_then(|kind| {
-            app.ctl
-                .workspace
-                .slots
-                .iter()
-                .find(|slot| slot.data.path == *path)
-                .and_then(|slot| slot.data.nmk.session(id, kind))
-        }),
-    };
+/// "Session ID copied"; a slot without a session -> disabled "Copy session ID (after chat)".
+pub(super) fn copy_session_menu(target: &AgentTarget, app: &WorkspaceApp) -> MenuItem {
+    let session = app
+        .ctl
+        .agent_slot_session_id(target.workspace_index, &target.slot);
     let entry = gsdv_core::workspace::model::copy_session_entry(app.ctl.app_language, session);
     MenuItem {
         label: entry.label.to_string(),

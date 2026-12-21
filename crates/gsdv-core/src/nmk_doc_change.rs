@@ -1,8 +1,8 @@
-//! The document change feed: one ledger row per spec commit an N made, with the N's one-line
+//! The document change feed: one ledger row per spec commit an N or a Main made, with its one-line
 //! reason (`--why`). The user reads it newest first in the 文档变更 tab and opens a row to see
 //! its track-changes view ([`crate::nmk_doc_diff`]) in the right panel; nothing waits on it. Rows are written only by
-//! [`NmkState::record_doc_change`]; `read` only by [`NmkState::mark_doc_change_read`].
-use crate::nmk_model::NmkState;
+//! [`Ledger::record_doc_change`]; `read` only by [`Ledger::mark_doc_change_read`].
+use crate::nmk_ledger::Ledger;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -19,7 +19,7 @@ pub struct NmkDocChange {
     pub id: u64,
     /// Unix milliseconds of the commit, e.g. 1765400613000.
     pub at: u64,
-    /// The N that committed, e.g. "n-ws".
+    /// The agent that committed, e.g. "n1" or "c-main".
     pub n: String,
     /// What the row names: the edited node's title, or the new node's for a creating edit,
     /// e.g. "导出按钮".
@@ -124,7 +124,7 @@ pub fn check_why(why: Option<&str>) -> Result<String, String> {
     Ok(why.to_owned())
 }
 
-impl NmkState {
+impl Ledger {
     /// Append one row (the only writer of rows), dropping the oldest beyond [`KEEP`]; returns
     /// its ID. Example: an empty feed -> 1; a feed whose newest row is 16 -> 17.
     pub fn record_doc_change(&mut self, row: NewDocChange, at: u64) -> u64 {

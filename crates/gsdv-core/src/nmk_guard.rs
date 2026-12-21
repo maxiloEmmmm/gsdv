@@ -90,7 +90,6 @@ pub async fn run_ticks(mut watch: watch::Receiver<TickWatch>, send: impl Fn(Tick
             paths
                 .into_iter()
                 .map(|path| {
-                    crate::agent_files::sweep(&path);
                     // Worktrees and each K's TMPDIR live under the NMK folder,
                     // which can sit on another volume than the workspace; the lower one counts.
                     let nmk = super::nmk_worktree::workspace_dir(&path)

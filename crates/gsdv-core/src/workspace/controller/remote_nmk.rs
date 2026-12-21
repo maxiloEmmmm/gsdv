@@ -1,17 +1,16 @@
 //! Drain side of the NMK Web page: answers from memory (ledger, live nodes, panels) or hands
 //! work to the NMK runtime through its one input entry (`RuntimeEvent::Input`).
 use super::*;
-use crate::nmk_model::{NmkRole, is_n_agent};
 use crate::workspace::nmk::NmkInput;
 use crate::workspace::remote_nmk::{
     NMK_AGENT_NOT_RUNNING, NmkAgentInput, NmkAgentTarget, NmkApiPayload, NmkApiRequest,
-    NmkSnapshot, NmkTell, nmk_panels, nmk_questions, nmk_tree_rows, remote_nmk_not_found,
+    NmkSnapshot, nmk_panels, remote_nmk_not_found,
 };
 
 impl WorkspaceController {
     /// Answer one NMK page request in the drain.
     ///
-    /// Example: Snapshot("abc") -> the questions and tree of workspace abc.
+    /// Example: Snapshot("abc") -> the name of workspace abc.
     pub fn handle_remote_nmk_request(&mut self, request: NmkApiRequest) -> RemoteApiResult {
         let result = match request {
             NmkApiRequest::Snapshot(workspace_id) => self.remote_nmk_snapshot(&workspace_id),
@@ -20,7 +19,6 @@ impl WorkspaceController {
             NmkApiRequest::Image(target, stage) => self.remote_nmk_image(&target, stage),
             NmkApiRequest::SessionSubscribe(target) => self.remote_nmk_session(&target),
             NmkApiRequest::Panels(target, since) => self.remote_nmk_panels(&target, since),
-            NmkApiRequest::Tell(tell) => self.remote_nmk_tell(tell),
         };
         match result {
             Ok(payload) => RemoteApiResult::Ok(payload),
@@ -32,93 +30,37 @@ impl WorkspaceController {
     /// Example: id of `/w` in NMK view -> Some(0); in the Agent grid -> None.
     fn remote_nmk_workspace(&self, workspace_id: &str) -> Option<usize> {
         self.workspace.slots.iter().position(|slot| {
-            slot.data.nmk.mode.is_nmk()
+            slot.data.nmk_settings.mode.is_nmk()
                 && data::workspace_store_key(&slot.data.path) == workspace_id
         })
     }
 
-    /// The workspace slot and path of an NMK agent: an N, or an M or K of its ledger.
-    /// Example: (abc, "k1") with k1 in the ledger -> Some((0, "/w")); "k99" -> None.
+    /// The workspace slot and path of an NMK agent of its ledger (a main dialogue, N or M).
+    /// Example: (abc, "m1") with m1 in the ledger -> Some((0, "/w")); "m99" -> None.
     fn remote_nmk_agent(&self, target: &NmkAgentTarget) -> Option<(usize, PathBuf)> {
         let index = self.remote_nmk_workspace(&target.workspace_id)?;
         let data = &self.workspace.slots[index].data;
-        let id = target.agent.as_str();
-        let known = match NmkRole::of(id)? {
-            NmkRole::N => is_n_agent(id),
-            NmkRole::M => data.nmk.managers.contains_key(id),
-            NmkRole::K => data.nmk.workers.contains_key(id),
-        };
+        let known = data
+            .nmk_ledger
+            .get()
+            .is_ok_and(|ledger| ledger.agents.contains_key(&target.agent));
         known.then(|| (index, data.path.clone()))
     }
 
-    /// The page snapshot: the user's questions and the document tree.
-    /// Example: d7 pending from n-i-export -> questions [d7 "N · export"].
+    /// The page snapshot: the workspace's name (questions and tree return with the NMK v2 page).
+    /// Example: "abc" of /w -> {workspace_id: abc, name: "w"}.
     fn remote_nmk_snapshot(&self, workspace_id: &str) -> Result<RemoteApiPayload, RemoteApiError> {
         let index = self
             .remote_nmk_workspace(workspace_id)
             .ok_or_else(remote_nmk_not_found)?;
-        let data = &self.workspace.slots[index].data;
-        let now = crate::file_sink::now_ms();
-        let questions = nmk_questions(&data.nmk, now, |agent| {
-            self.nmk_agent_label(&data.path, agent)
-                .unwrap_or_else(|| agent.to_owned())
-        });
-        // The same rows the TUI tree draws, from the loaded projection; none before it loads.
-        let tree = self
-            .workspace
-            .nmk_view(&data.path)
-            .map(|view| {
-                let graph = view
-                    .canvas
-                    .columns(&data.nmk, &view.requirements, &view.facts);
-                let rows = crate::nmk_tree::rows(
-                    graph,
-                    &data.nmk,
-                    &view.requirements,
-                    &view.facts,
-                    self.app_language,
-                    now,
-                );
-                nmk_tree_rows(&rows, now)
-            })
-            .unwrap_or_default();
-        Ok(RemoteApiPayload::Nmk(NmkApiPayload::Snapshot(
-            NmkSnapshot {
-                workspace_id: workspace_id.to_owned(),
-                name: data.name.clone(),
-                questions,
-                tree,
-            },
-        )))
-    }
-
-    /// The tree's 「改」: queue the user's words about a node for its owner N through the same
-    /// canvas action the TUI tree uses. Example: ("n-…-t001", "先做后端") -> the owner N reads
-    /// 「用户对 orbitws#p001/t001 fav 说：先做后端」; empty text -> 400.
-    fn remote_nmk_tell(&mut self, tell: NmkTell) -> Result<RemoteApiPayload, RemoteApiError> {
-        let text = tell.text.trim();
-        if text.is_empty() || tell.node_id.trim().is_empty() {
-            return Err(remote_bad_request(
-                "invalid_request",
-                "node_id and text must not be empty",
-            ));
-        }
-        let index = self
-            .remote_nmk_workspace(&tell.workspace_id)
-            .ok_or_else(remote_nmk_not_found)?;
-        let path = self.workspace.slots[index].data.path.clone();
-        self.queue_app_event(AppEvent::Nmk(RuntimeEvent::Canvas(
-            path,
-            crate::nmk_canvas::NmkCanvasAction::Tell {
-                node: tell.node_id,
-                text: text.to_owned(),
-            },
-        )));
-        Ok(RemoteApiPayload::AgentOk)
+        Ok(RemoteApiPayload::Nmk(NmkApiPayload::Snapshot(NmkSnapshot {
+            workspace_id: workspace_id.to_owned(),
+            name: self.workspace.slots[index].data.name.clone(),
+        })))
     }
 
     /// The agent, started first when it has no process: the user's start, as opening it on the
-    /// desktop is. Example: k1 stopped -> launched, then (0, "/w"); a K without a worktree -> 409.
+    /// desktop is. Example: n1 stopped -> launched, then (0, "/w"); a refused start -> 409.
     fn remote_nmk_started(
         &mut self,
         target: &NmkAgentTarget,
@@ -126,9 +68,9 @@ impl WorkspaceController {
         let (index, path) = self
             .remote_nmk_agent(target)
             .ok_or_else(remote_nmk_not_found)?;
-        if !self.workspace.nmk_host_running(index, &target.agent) {
+        if !self.workspace.nmk_agent_running(index, &target.agent) {
             self.workspace
-                .start_nmk_node(index, &target.agent)
+                .nmk_start(index, &target.agent)
                 .map_err(|message| RemoteApiError {
                     status: axum::http::StatusCode::CONFLICT,
                     code: "agent_start_failed",
@@ -183,7 +125,7 @@ impl WorkspaceController {
         let (index, path) = self
             .remote_nmk_agent(target)
             .ok_or_else(remote_nmk_not_found)?;
-        if !self.workspace.nmk_host_running(index, &target.agent) {
+        if !self.workspace.nmk_agent_running(index, &target.agent) {
             return Err(remote_nmk_not_found());
         }
         let input = match key {

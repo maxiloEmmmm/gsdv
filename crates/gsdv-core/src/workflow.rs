@@ -929,7 +929,7 @@ pub fn workflow_selection_is_busy<'a>(
             }
             WorkflowAgentTargetKind::Step => busy == &target,
             // NMK-only kinds; never bound to a Workflow Agent.
-            WorkflowAgentTargetKind::Workspace | WorkflowAgentTargetKind::Intent => false,
+            WorkflowAgentTargetKind::Workspace => false,
         }
     })
 }
@@ -1043,8 +1043,7 @@ fn workflow_agent_target_sidecar(
         }
         WorkflowAgentTargetKind::Repo
         | WorkflowAgentTargetKind::Project
-        | WorkflowAgentTargetKind::Workspace
-        | WorkflowAgentTargetKind::Intent => None,
+        | WorkflowAgentTargetKind::Workspace => None,
     }
 }
 
@@ -1126,7 +1125,6 @@ pub fn workflow_agent_runtime_id(workspace_scope: &Path, target: &WorkflowAgentT
             WorkflowAgentTargetKind::Task => "task",
             WorkflowAgentTargetKind::Step => "step",
             WorkflowAgentTargetKind::Workspace => "workspace",
-            WorkflowAgentTargetKind::Intent => "intent",
         }
     )
 }

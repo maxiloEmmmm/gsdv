@@ -82,7 +82,7 @@ fn nested_in_codex_shell(shell_thread: &str, payload: &Value) -> bool {
 
 /// Bind a Claude session or forward turn activity. Example: Stop -> busy=false.
 fn notify_nmk_activity(event: &str, payload: &Value) -> Result<()> {
-    use crate::nmk_socket::{Command, call};
+    use crate::nmk_cli::Command;
     let command = match event {
         "SessionStart" => {
             let Some(session_id) = payload["session_id"].as_str().filter(|id| !id.is_empty())
@@ -95,18 +95,11 @@ fn notify_nmk_activity(event: &str, payload: &Value) -> Result<()> {
                 inbox: env::var_os("CLAUDE_CODE_MESSAGING_SOCKET").map(Into::into),
             }
         }
-        "UserPromptSubmit" => Command::ClaudePrompt {
-            session_id: payload["session_id"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            prompt: payload["prompt"].as_str().unwrap_or_default().to_owned(),
-        },
-        "PreToolUse" => Command::ClaudeActivity { busy: true },
+        "UserPromptSubmit" | "PreToolUse" => Command::ClaudeActivity { busy: true },
         "Stop" | "SessionEnd" => Command::ClaudeActivity { busy: false },
         _ => return Ok(()),
     };
-    call(command)?;
+    crate::nmk_socket::call(command, Default::default())?;
     Ok(())
 }
 

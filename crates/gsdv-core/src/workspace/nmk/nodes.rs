@@ -1,418 +1,161 @@
+//! The agent processes of a workspace's NMK: each NS's main dialogue, N and M from the ledger,
+//! started when the user opens one, resumed from their saved session; and the NMK engine's
+//! entry (git check, view mode, workflow projection).
 use super::*;
+use crate::nmk_journal::NmkEvent;
+use crate::nmk_ledger::AgentRole;
+use crate::nmk_model::{Effort, NmkRequirement, WorkspaceMode};
 use crate::workspace::nmk_entry::{EngineStage, EngineWaiter};
-use crate::{
-    nmk_canvas::{self, NmkCanvasAction, StepsOutcome},
-    nmk_journal::NmkEvent,
-    nmk_model::{Effort, NmkDefaults, NmkRequirement, NmkRole, NmkWorkspaceModels, WorkspaceMode},
-    nmk_native_delivery::{NativeAddress, NativeDelivery, clear_codex_queue},
-};
-mod environment;
 mod input;
 mod role_prompt;
 mod terminal;
-mod workspace_n;
 pub use input::NmkInput;
-pub(in crate::workspace::nmk) use role_prompt::RolePrompt;
-pub use terminal::{UNDELIVERED, worktree_wait_status};
 
-/// Which settings change restarted a node (O-63 / O-70); written as the `scope` of its `stop`
-/// row and named in the note a cut-off turn gets back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::workspace::nmk) enum SettingsChange {
-    /// The NMK settings (shared models, efforts, providers) were saved.
-    Workspace,
-    /// The node's own model, model provider or CLI was set from its menu.
-    Node,
-}
-
-impl SettingsChange {
-    /// The journal's `scope`, e.g. Node -> "node".
-    pub(in crate::workspace::nmk) fn as_str(self) -> &'static str {
-        match self {
-            Self::Workspace => "workspace",
-            Self::Node => "node",
-        }
-    }
-
-    /// The note re-sent first to an agent whose turn this change cut off.
-    /// Example: Node -> 「上一轮因这个节点的设置变更被结束…」.
-    pub(in crate::workspace::nmk) fn note(self) -> &'static str {
-        match self {
-            Self::Workspace => {
-                "上一轮因 NMK 设置变更被结束（gsdv 按新设置重启了进程）：接着做被打断的事；先看台账与工作区现状，已经成功的命令不要重复。"
-            }
-            Self::Node => {
-                "上一轮因这个节点的设置变更被结束（用户改了它的模型 / provider，gsdv 按新设置重启了进程）：接着做被打断的事；先看台账与工作区现状，已经成功的命令不要重复。"
-            }
-        }
-    }
-}
-
-/// Runtime state for one workspace. Example: closing a drawer keeps its process alive.
+/// Runtime NMK state of one workspace. Example: closing a terminal keeps its process alive.
 #[derive(Default)]
 pub struct WorkspaceNodes {
     /// The NMK engine's stage and the callers waiting for its git check (runtime-owned; views
-    /// only read it). A closed workspace discards a pending result.
+    /// only read it).
     entry: crate::workspace::nmk_entry::NmkEntry,
-    /// Latest pending directory edit for each node and menu field.
-    pub(super) directory_requests: BTreeMap<String, u64>,
-    /// Geometry shared by paint passes until graph data changes.
-    pub canvas: nmk_canvas::CanvasCache,
     /// Latest workflow projection prepared outside the render loop.
     pub requirements: Vec<NmkRequirement>,
     /// Repositories, reference graph and `origin/HEAD`s of the latest workflow load,
     /// installed with `requirements`.
-    pub facts: super::SpecFacts,
-    /// Expanded workflow nodes, keyed independently of labels.
-    pub expanded: BTreeSet<String>,
-    /// The one node whose conversation is currently visible.
+    pub facts: SpecFacts,
+    /// The agent whose conversation is visible, e.g. Some("c-main").
     pub selected: Option<String>,
-    /// Step displayed in the work pane, independent of its running process.
-    pub preview_step: Option<String>,
-    /// Last workflow row visited, e.g. preserve its Task column while talking to K1.
-    pub workflow_node: Option<String>,
-    /// Manager whose workers are shown. An unopened view uses M1.
-    pub active_manager: Option<String>,
-    /// At most one running provider per business node.
+    /// At most one running process per agent, by agent ID.
     pub(super) live: BTreeMap<String, LiveNode>,
-    /// Spawn failures and exit statuses remain visible until the next launch.
+    /// Launch failures and exit statuses, shown until the next launch, e.g. n1 -> "exit 1".
     pub statuses: BTreeMap<String, String>,
-    /// Held events per agent, delivered as one digest when the agent is idle.
-    pub(super) mailboxes: BTreeMap<String, crate::nmk_mailbox::Mailbox>,
-    /// Agents with a coalescing flush already scheduled.
-    pub(super) flush_scheduled: BTreeSet<String>,
-    /// Change lines each manager saw in its last digest, for the ledger delta.
-    pub(super) digest_lines: BTreeMap<String, BTreeMap<String, String>>,
-    /// Managers whose next digest carries their recovery summary: that digest has no ledger
-    /// delta (the summary lists the open changes), whatever moved since it was written.
-    pub(super) summary_pending: BTreeSet<String>,
-    /// When each running node last became idle (launch or turn end), for parking and for giving
-    /// up worktrees; written only by the node lifecycle (launch, stop, turn edges).
-    pub(super) idle_since: BTreeMap<String, Instant>,
-    /// Workers whose worktree is being prepared or checked; they start once it is ready.
-    pub(super) worktree_pending: BTreeSet<String>,
-    /// Workers whose ledger worktree entry passed [`crate::nmk_worktree::check`] in this
-    /// process (or was built here), e.g. {"k2"}; a K starts only in such a tree. Written only by
-    /// the worktree module: set by a passed check or an installed tree, cleared when the tree
-    /// goes or a delivery to the K fails.
-    pub(super) trees_checked: BTreeSet<String>,
-    /// Workers waiting for a free worktree slot (`GSDV_NMK_MAX_WORKTREES`), oldest first.
-    pub(super) worktree_queue: VecDeque<String>,
-    /// Lanes whose job (landing, check-off, trial rebuild) runs in the background (G8: one
-    /// job per lane, lanes in parallel).
-    pub(super) merging: BTreeSet<crate::nmk_model::LaneKey>,
-    /// Lanes whose trial worktree was checked against the ledger and the branch since gsdv
-    /// started; a lane missing here runs one rebuild check (no-op when nothing moved).
-    pub(super) trials_checked: BTreeSet<crate::nmk_model::LaneKey>,
-    /// Each lane's local target branch against its remote after the last fetch (O-64), e.g.
-    /// (svc/a, main) -> 3 behind origin/main. A lane without a remote, or whose last fetch
-    /// failed, has none. Written only by the fetch result (`nmk_remote_fetched`).
-    pub(super) remotes: BTreeMap<crate::nmk_model::LaneKey, crate::nmk_remote::RemoteStatus>,
-    /// Lanes whose fetch is running; one fetch per lane at a time.
-    pub(super) fetching: BTreeSet<crate::nmk_model::LaneKey>,
-    /// The last fetch per lane that compared nothing — a failure or a remote without the branch —
-    /// journaled once per new outcome, e.g. Failed("could not resolve host"), NoBranch("origin/dev").
-    pub(super) fetch_outcomes: BTreeMap<crate::nmk_model::LaneKey, crate::nmk_remote::Fetched>,
-    /// The git check of this workspace is running; agents and the lane wait for it.
-    pub(super) git_checking: bool,
-    /// The git check passed in this process: git is new enough and has an identity.
-    pub(super) git_ready: bool,
     /// Jobs of the test-machine lease gate on the workspace root's files.
     pub(super) env: super::workspace_env::EnvState,
-    /// Repositories whose `目标分支：` lines gsdv is removing, or failed to remove in this
-    /// process (not tried again until gsdv restarts), e.g. {"svc/a"}.
-    pub(super) branch_strips: BTreeSet<PathBuf>,
-    /// A look at lane heads and repositories' uncommitted paths is running; it runs on demand
-    /// (start, an N turn, continue), never on a timer.
-    pub(super) probing: bool,
-    /// Changes whose gate or landing `--cmd` run is in a background task of this process.
-    pub(super) verifies_live: BTreeSet<String>,
-    /// Block items an N continued whose redo has not finished yet, e.g. {7313}.
-    pub(super) continuing: BTreeSet<u64>,
-    /// A deferred check-off of a landed step may be tried on the next lane pass; set by a
-    /// landing, a continue, an N turn end and the start, cleared by the try.
-    pub(super) tick_retry: bool,
-    /// The last lane error toasted; the 30 s retries of the same error stay quiet.
-    pub(super) lane_error: Option<String>,
-    /// Latest scheduling of the workspace evidence sweep.
-    pub(super) evidence_swept: Option<Instant>,
-    /// Uncommitted paths per repository directory at the last probe, e.g. svc/a ->
-    /// ["notes.md"]; Ks do not see them (E9).
-    pub(super) repo_dirty: BTreeMap<PathBuf, Vec<String>>,
-    /// Startup work agents wait for, shown in the status area, e.g. landing c70 (3/7).
-    pub startup: Option<crate::nmk_startup::StartupTask>,
-    /// After a failed lane job, that lane's next try waits until then.
-    pub(super) lane_retry_at: BTreeMap<crate::nmk_model::LaneKey, Instant>,
-    /// Workers with open work were resumed since the workspace last stopped every agent
-    /// (gsdv start, workspace pause, settings change); reset by each of those.
-    pub(super) resumed: bool,
-    /// The agent that paused the workspace with `halt`, kept until its turn ends or the
-    /// deadline passes so its command result is recorded, e.g. ("m1", now + 60 s).
-    pub(super) halting: Option<(String, Instant)>,
-    /// Replies of creating spec edits held until a workflow load shows the new node (O-56),
-    /// so the caller's next command (add-step into a new task, handoff) finds it.
-    pub(super) spec_replies: Vec<super::spec::SpecReplyWait>,
-    /// Ns whose last start failed before a process ran (the launch was refused, or its PTY did
-    /// not open). Like an N that exited by itself, gsdv does not start them to prepare again
-    /// until the user opens one; written only by `prepare` (`nmk_start_failed`, `nmk_open`),
-    /// e.g. {"n-…-cd34"}.
-    pub(super) start_failed: BTreeSet<String>,
-    /// Unix ms since when nothing has moved while work is open, for the catch-all stall; written
-    /// only by the stall check (`nmk_check_stalls`), e.g. None while an agent is busy.
-    pub(super) quiet_since: Option<u64>,
-    /// What the user typed to each N since its last spec commit, kept by the input entry and
-    /// taken by the commit's feed row; written only by `said` (`nmk_note_said`,
-    /// `nmk_take_said`), e.g. "n-…-t3k4" -> 38 characters and the line being typed.
-    pub(super) said: BTreeMap<String, super::said::Said>,
+    /// Whether the workspace's test-machine lease choice is made: until it passes only the
+    /// main dialogues run. Written only by the lease gate jobs (`workspace_env`).
+    pub(super) lease_gate: crate::workspace_env::Gate,
 }
 
-/// A process and the capability bound to its lifetime.
+/// A process and the capability bound to its lifetime, e.g. m1's current Codex generation.
 pub struct LiveNode {
-    /// Interactive terminal attached to this generation once the background launch finishes.
+    /// Interactive terminal attached once the background launch finishes.
     host: Option<WorkspaceTerminalHost>,
-    /// User input the node does not take yet, in arrival order: the PTY is still opening, the
-    /// CLI has not left canonical mode, or a submit waits for Codex's startup turn to end.
-    /// Written by `nmk_input`, emptied by `LiveNode::release_input`.
+    /// User input the process does not take yet (PTY still opening, CLI still canonical).
     input: Vec<NmkInput>,
-    /// Independent peer queue addressed to the same running provider session.
-    pub(super) delivery: NativeDelivery,
     /// Capability supplied to this process's CLI calls.
-    token: String,
-    /// Discards delayed events from previous instances.
+    pub(super) token: String,
+    /// Discards delayed events from previous processes of the same agent.
     pub(super) generation: u128,
-    /// Provider for this instance's transcript.
+    /// CLI of this process.
     pub(super) kind: AgentKind,
-    /// Model and effort passed to this generation, e.g. an active M keeps its launch settings.
+    /// Model passed to this process, e.g. "gpt-6.2-astra".
     model: String,
-    /// Reasoning level passed to this generation.
+    /// Reasoning level passed to this process.
     effort: Effort,
-    /// Model provider this generation was launched on ("" = the CLI default), recorded with
-    /// the session it registers, e.g. "example-provider".
+    /// Model provider this process was launched on ("" = the CLI default), recorded with the
+    /// session it registers, e.g. "frank".
     pub(super) provider: String,
-    /// Whether the native provider is processing a turn.
+    /// The CLI session of this process, from its SessionStart hook or (Codex) the first
+    /// command's `CODEX_THREAD_ID`, e.g. Some("0199…"); None until either arrives.
+    pub(super) session: Option<String>,
+    /// Whether the process is in a turn.
     pub(super) busy: bool,
-    /// Codex runs begun (the host's `run_starts`) that `busy` already went through, so a
-    /// turn that began and ended between two title reads still makes both edges.
-    pub(super) runs_seen: u64,
-    /// The provider published its session, so digests can be handed over.
-    pub(super) registered: bool,
-    /// `show` calls in the current turn, capped to stop in-turn polling.
-    pub(super) show_calls: u32,
-    /// Turn bookkeeping of the repeat breaker: inputs, new write commands, idle turns in a row.
-    pub(super) turn_loop: crate::nmk_turn_loop::TurnLoop,
-    /// When the last digest was handed over.
-    pub(super) delivered_at: Option<Instant>,
-    /// Where the rollout records of turns not judged yet begin, to read how a turn ended
-    /// (O-21): this process's launch, then just after the end record of the last judged turn.
-    /// It comes from the provider's record, not from when gsdv saw a title, so a turn seen
-    /// late is still found. Example: launch 10:00:00 -> a 429 ends at 10:03:12.5 ->
-    /// 10:03:12.500001.
-    pub(super) rollout_from: chrono::DateTime<chrono::Utc>,
-    /// The one-shot connect check found no registered session: the provider is likely held by
-    /// an interactive dialog; cleared when the session registers.
-    pub(super) stalled: bool,
-    /// A protocol command (a `gsdv nmk` write over the socket, not `show`) arrived during the
-    /// current turn, e.g. k2 ran `result c7`; reset when a turn starts (O-29).
-    pub(super) protocol_called: bool,
-    /// The current turn started after the session connected; the startup turn that runs
-    /// `nmk connect` is not a work turn (O-29).
-    pub(super) turn_connected: bool,
-    /// The startup turn that ran `nmk connect` is over: a turn ended after the session
-    /// registered. Until then a Codex node holds the user's submit. Written only at the turn edge
-    /// in `nmk_set_busy`, e.g. false while Codex still runs `nmk connect`.
-    pub(super) startup_turn_ended: bool,
-    /// The user typed into this terminal since its last turn ended: a turn about that is the
-    /// user's conversation with the K, not a quiet work turn (O-29).
-    pub(super) user_typed: bool,
-    /// The assignment this K still holds after a turn that ended without any protocol command
-    /// (O-29), e.g. Some("c7"): its card shows 「空闲 · 未交付」 until its next turn starts.
-    pub(super) undelivered: Option<String>,
-    /// Shared checkout snapshot for the current N turn.
-    pub(super) audit: Option<super::audit::Turn>,
-    /// The user opened this N process (clicked it, its `>_`, menu Start / Restart, a restart for
-    /// its settings): scheduling only, it bypasses and leaves the prepare cap and its digests
-    /// lose the prepare note. Written only by `nmk_open`; ends with the process, e.g. false for
-    /// an N gsdv started to prepare.
-    pub(super) opened: bool,
-    /// A turn that began after a digest was handed over has ended (its first digest turn is
-    /// over, also when the provider failed it); written only at the turn edge in `nmk_set_busy`.
-    pub(super) digest_turn_ended: bool,
-    /// Cancel asynchronous queue cleanup when this node is stopped.
+    /// Codex runs begun (the host's `run_starts`) that `busy` already went through, so a turn
+    /// that began and ended between two title reads still makes both edges.
+    runs_seen: u64,
+    /// The background launch; dropped (aborted) with the process.
     launch: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for LiveNode {
-    /// Stop the pending launch, e.g. a restart during manager queue cleanup.
+    /// Stop the pending launch, e.g. a workspace closed while the PTY opens.
     fn drop(&mut self) {
         self.launch.abort();
     }
 }
 
-/// Toast for a session resumed on the provider it was created on rather than the configured
-/// one, e.g. ("k3", "example-provider", "") -> "k3: resuming its session on example-provider … (configured: the CLI default)".
-fn session_provider_notice(id: &str, recorded: &str, configured: &str) -> String {
-    let shown = |name: &str| {
-        if name.is_empty() {
-            "the CLI default".to_owned()
-        } else {
-            name.to_owned()
-        }
-    };
-    format!(
-        "{id}: resuming its session on {}, the provider it was created on (configured: {})",
-        shown(recorded),
-        shown(configured)
-    )
+/// One agent as the NMK view lists it, e.g. {m1, M, "billing", NS Main, running}.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRow {
+    /// Agent ID, e.g. "m1".
+    pub id: String,
+    /// Its role.
+    pub role: AgentRole,
+    /// Its name, e.g. "billing".
+    pub label: String,
+    /// Its NS's name, e.g. "Main".
+    pub ns: String,
+    /// A process runs for it.
+    pub running: bool,
+    /// That process is in a turn.
+    pub busy: bool,
+    /// Launch failure or exit status, e.g. Some("exit 1").
+    pub status: Option<String>,
 }
+
 impl WorkspaceNodes {
-    /// The NMK engine's stage, e.g. `Ready` once git passed; views read it, the runtime owns it.
+    /// The NMK engine's stage, e.g. `Ready` once git passed; views read it.
     pub fn engine(&self) -> EngineStage {
         self.entry.stage()
     }
 
-    /// Whether the latest load projects a node with this graph ID, as spec commands resolve
-    /// it (O-56), e.g. "orbit-api#cmyr/bftc" after its add-task -> true; a new repository's
-    /// prefix after `spec init` counts too.
-    pub(super) fn shows_spec(&self, spec_id: &str) -> bool {
-        self.requirements.iter().any(|node| node.spec_id == spec_id)
+    /// Whether any agent of the workspace is in a turn, e.g. m1 working -> true.
+    pub fn any_busy(&self) -> bool {
+        self.live.values().any(|live| live.busy)
     }
 
-    /// Collect animated titles for both frontends, e.g. the busy intent N whose step the user
-    /// last opened lights that step, its Task and Project.
-    pub fn active_workflow_titles<'a>(
-        &'a self,
-        state: &'a crate::nmk_model::NmkState,
-    ) -> BTreeSet<&'a str> {
-        use crate::data::WorkflowAgentTargetKind::{Step, Task};
-        let mut titles: BTreeSet<_> = crate::nmk_canvas::rechecking_steps(state);
-        for (id, node) in &self.live {
-            if !node.busy {
-                continue;
-            }
-            match NmkRole::of(id) {
-                Some(NmkRole::N) => {
-                    titles.insert(id.as_str());
-                    // An N has no row of its own: it lights the row the user last opened, when
-                    // that row is its document.
-                    if let Some(row) = self
-                        .workflow_node
-                        .as_deref()
-                        .and_then(|row| self.requirements.iter().find(|node| node.id == row))
-                        .filter(|row| super::owner::owner_in(&self.facts.graph, row) == *id)
-                    {
-                        titles.insert(row.id.as_str());
-                    }
-                }
-                Some(NmkRole::K) => {
-                    let Some(worker) = state.workers.get(id).filter(|w| !w.parked) else {
-                        continue;
-                    };
-                    let change = worker
-                        .active
-                        .as_ref()
-                        .map(|a| a.change.as_str())
-                        .or_else(|| state.active_assignment(id))
-                        .and_then(|key| state.changes.get(key));
-                    if let Some(change) = change.filter(|c| c.worker_has_open_assignment(id)) {
-                        titles.insert(change.target());
-                    }
-                }
-                _ => {}
-            }
-        }
-        if !titles.is_empty() {
-            // The full tree includes folded children. Visit each child before its parent.
-            for node in self.requirements.iter().rev() {
-                if matches!(node.kind, Step | Task)
-                    && titles.contains(node.id.as_str())
-                    && let Some(parent) = node.parent.as_deref()
-                {
-                    titles.insert(parent);
-                }
-            }
-        }
-        titles
-    }
-
-    /// Read the latest workflow projection, e.g. a file refresh updates the open Step body.
-    pub fn previewed_step(&self) -> Option<&NmkRequirement> {
-        let id = self.preview_step.as_deref()?;
-        self.requirements.iter().find(|step| step.id == id)
-    }
-
-    /// Whether a K must not run yet because its tree is preparing or queued, e.g. k4 queued -> true.
-    pub(super) fn awaiting_tree(&self, id: &str) -> bool {
-        self.worktree_pending.contains(id) || self.worktree_queue.iter().any(|queued| queued == id)
+    /// Whether the process of `id` runs (or its PTY is opening), e.g. after Open -> true.
+    pub fn running(&self, id: &str) -> bool {
+        self.live
+            .get(id)
+            .is_some_and(|node| node.host.as_ref().is_none_or(|host| !host.has_exited()))
     }
 }
+
 impl WorkspaceRuntime {
-    /// Pick up the runtime of an engaged workspace whatever its view: managers with work and
-    /// workers with open assignments start; idempotent. Example: a ledger with no open change
-    /// -> no M is started.
-    pub fn resume_nmk_workspace(&mut self, index: usize) {
-        let Some(slot) = self.slots.get(index) else {
-            return;
+    /// The agents of a workspace's ledger in NS order (main dialogue, N, M), with their
+    /// processes. Example: a fresh ledger -> [c-main (Main, NS Main)].
+    pub fn nmk_agent_rows(&self, path: &Path) -> Vec<AgentRow> {
+        let Some(slot) = self.slots.iter().find(|slot| slot.data.path == path) else {
+            return Vec::new();
         };
-        // Ns with unread items in their inbox are started to prepare (the pump checks the
-        // pause, the engine and the first load itself).
-        self.nmk_prepare_soon(index);
-        if slot.nmk.as_ref().map(WorkspaceNodes::engine) != Some(EngineStage::Ready)
-            || !self.nmk_socket_ready
-            || *self.workspace_store_paused.borrow()
-            || slot.data.nmk.environment_pause.is_some()
-        {
-            return;
-        }
-        // NMK runs on git only: the check comes before any M or K and re-enters here when it
-        // is done.
-        if !self.nmk_git_ready(index) {
-            return;
-        }
-        // M and its Ks wait for the test-machine lease gate (checked after a load; the user's
-        // answer in 待确认 re-enters here).
-        if !self.slots[index].data.nmk.lease_gate.passed() {
-            return;
-        }
-        let slot = &self.slots[index];
-        let state = &slot.data.nmk;
-        // M's recovery summary lists every open change with its lane, which the first spec
-        // load settles: M resumes once that load is in (the load calls back here).
-        let loaded = slot.nmk.as_ref().is_some_and(|view| view.facts.loaded);
-        // M starts on demand: only with work in the ledger or mail waiting (an event that
-        // arrived during the git check). Without work no idle M is kept.
-        let managers: Vec<_> = state
-            .managers
-            .keys()
-            .filter(|_| loaded)
-            .filter(|id| !state.agent_config(id).stopped)
-            .filter(|id| {
-                crate::nmk_scheduler::manager_has_open_work(state, id)
-                    || slot
-                        .nmk
-                        .as_ref()
-                        .and_then(|view| view.mailboxes.get(*id))
-                        .is_some_and(|mailbox| mailbox.has_pending())
+        let Ok(ledger) = slot.data.nmk_ledger.get() else {
+            return Vec::new();
+        };
+        let view = slot.nmk.as_ref();
+        let mut rows: Vec<AgentRow> = ledger
+            .agents
+            .iter()
+            .map(|(id, agent)| AgentRow {
+                id: id.clone(),
+                role: agent.role,
+                label: agent.label.clone(),
+                ns: ledger
+                    .ns
+                    .get(&agent.ns)
+                    .map_or_else(|| agent.ns.clone(), |ns| ns.label.clone()),
+                running: view.is_some_and(|view| view.running(id)),
+                busy: view
+                    .and_then(|view| view.live.get(id))
+                    .is_some_and(|live| live.busy),
+                status: view.and_then(|view| view.statuses.get(id).cloned()),
             })
-            .cloned()
             .collect();
-        for manager in managers {
-            if let Err(error) = self.start_nmk_node(index, &manager) {
-                self.push_toast(format!("{manager}: {error}"), ToastLevel::Error);
-            }
-        }
-        // Resume Ks with open, unblocked work after every full stop (gsdv start, workspace
-        // pause, settings change), not on every visit; each gets one recovery summary
-        // (queued by start_nmk_node) instead of a replay of its old messages. M's summary
-        // lists the same verdicts.
-        let view = self.slots[index].nmk.get_or_insert_default();
-        if !std::mem::replace(&mut view.resumed, true) {
-            self.nmk_resume_workers(index);
+        rows.sort_by(|a, b| (&a.ns, a.role, &a.id).cmp(&(&b.ns, b.role, &b.id)));
+        rows
+    }
+
+    /// Restore a workspace's NMK on open: a stored N:M:K view is revalidated (git check)
+    /// before it shows. Example: settings {mode: Nmk} -> engine check, then the view.
+    pub fn restore_nmk_mode(&mut self, index: usize) {
+        let settings = &mut self.slots[index].data.nmk_settings;
+        if std::mem::take(&mut settings.mode) == WorkspaceMode::Nmk {
+            self.nmk_engage(index, EngineWaiter::OpenView);
         }
     }
 
     /// Ask for the workspace's NMK engine (git check on first need); a Ready engine answers
-    /// the waiter at once. Example: first plain-agent submit -> check, then the submit runs.
-    pub(super) fn nmk_engage(&mut self, index: usize, waiter: EngineWaiter) {
+    /// the waiter at once. Example: first F8 -> check, then the view switches.
+    fn nmk_engage(&mut self, index: usize, waiter: EngineWaiter) {
         let tx = self.app_event_tx.clone();
         let path = self.slots[index].data.path.clone();
         let handle = self.background_runtime.handle().clone();
@@ -428,9 +171,9 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Apply the engine's git check: Ready loads the workflow from the spec checkouts and
-    /// picks up the runtime; then each waiter gets its answer. Example: old git -> the submit
-    /// is refused with the reason, the view stays on Agents and a notice shows.
+    /// Apply the engine's git check: Ready loads the workflow and owes a ledger that never
+    /// reached the disk a first write; then each waiter gets its answer. Example: old git ->
+    /// the view stays on Agents and a modal shows.
     pub(super) fn finish_nmk_entry(
         &mut self,
         path: &Path,
@@ -448,37 +191,20 @@ impl WorkspaceRuntime {
         };
         match &result {
             Ok(()) => {
-                // The runtime reads specs from its checkouts from now on (G1).
+                // The runtime reads specs from its checkouts from now on.
                 (self.present)(Presentation::Refresh(path.to_owned()));
-                self.nmk_publish_tick_watch();
-                self.resume_nmk_workspace(index);
+                // NMK runs on this workspace: its ledger (NS Main) is on disk from now on.
+                self.slots[index].data.nmk_ledger.ensure_on_disk();
+                self.mark_workspace_store_dirty();
             }
             Err(problem) => {
                 log::warn!("NMK git check failed for {}: {problem:?}", path.display());
-            }
-        }
-        // One notice per kind of caller: the view's modal, or a toast for background needs.
-        if let Err(problem) = &result {
-            let view = waiters
-                .iter()
-                .any(|waiter| matches!(waiter, EngineWaiter::OpenView));
-            let background = waiters
-                .iter()
-                .any(|waiter| !matches!(waiter, EngineWaiter::OpenView));
-            if view {
                 (self.present)(Presentation::EntryError(path.to_owned(), problem.clone()));
-            }
-            if background {
-                (self.present)(Presentation::EngineUnavailable(
-                    path.to_owned(),
-                    problem.clone(),
-                ));
             }
         }
         for waiter in waiters {
             self.nmk_answer_waiter(index, waiter, &result);
         }
-        self.mark_workspace_store_dirty();
         self.mark_render_dirty();
     }
 
@@ -491,145 +217,50 @@ impl WorkspaceRuntime {
     ) {
         match (waiter, result) {
             (EngineWaiter::OpenView, Ok(())) => {
-                self.slots[index].data.nmk.mode = WorkspaceMode::Nmk;
+                self.slots[index].data.nmk_settings.mode = WorkspaceMode::Nmk;
                 self.refresh_nmk_mode(index);
             }
-            (EngineWaiter::Request(request, reply), Ok(())) => {
-                self.reply_to_nmk_request(*request, reply);
-            }
-            (EngineWaiter::Request(_, reply), Err(problem)) => {
-                let _ = reply.send(Err(format!(
-                    "{}: {}",
-                    super::spec_agent::NMK_UNAVAILABLE,
-                    problem.message(crate::data::AppLanguage::English)
-                )));
-            }
-            (EngineWaiter::Restore, _) | (EngineWaiter::OpenView, Err(_)) => {}
+            (EngineWaiter::OpenView, Err(_)) => {}
         }
     }
 
-    /// Save defaults used by future launches, e.g. an active K finishes on its original model.
-    pub fn apply_nmk_defaults(&mut self, defaults: NmkDefaults) {
-        let defaults = defaults.normalized();
-        if self.nmk_defaults != defaults {
-            self.nmk_defaults = defaults;
-            self.nmk_defaults_dirty = true;
-            self.mark_workspace_store_dirty();
-            self.mark_render_dirty();
-        }
-    }
-
-    /// Apply workspace defaults and restore live work. Every running agent is stopped (journal
-    /// `stop` with reason `settings`, O-63); one stopped mid-turn gets the batch of that turn
-    /// back with a note, so nothing is lost when it runs again.
-    /// Example: a model edit restarts M with its saved session; n-ws stopped mid-turn reads
-    /// 「上一轮因 NMK 设置变更被结束…」 when the user opens it again.
-    pub fn apply_nmk_workspace_models(&mut self, path: &Path, models: NmkWorkspaceModels) {
-        let Some(index) = self
-            .slots
-            .iter()
-            .map(|slot| &slot.data)
-            .position(|ws| ws.path == path)
-        else {
+    /// Select the workspace's view. Opening N:M:K engages the engine first; leaving it only
+    /// changes the view (agents keep running). Example: N:M:K -> Agents keeps m1 working.
+    pub(super) fn set_nmk_mode(&mut self, path: &Path, mode: WorkspaceMode) {
+        let Some(index) = self.slot_index_by_path(path) else {
             return;
         };
-        let models = models.normalized();
-        if self.slots[index].data.nmk.models == models {
-            return;
-        }
-        let inherited = self.nmk_inherited_provider(&self.slots[index].data, AgentKind::Codex);
-        self.slots[index]
-            .data
-            .nmk
-            .set_workspace_models(models, inherited.as_deref());
-        self.mark_workspace_store_dirty();
-        let view = self.slots[index].nmk.get_or_insert_default();
-        let selected_n = view.selected.take().filter(|id| {
-            NmkRole::of(id) == Some(NmkRole::N)
-                && view
-                    .live
-                    .get(id)
-                    .is_some_and(|node| node.host.as_ref().is_none_or(|host| !host.has_exited()))
-        });
-        // Stopping for the new settings is a stop like any other (O-63): journaled with its
-        // reason, and a turn it cuts off is handled like an interrupted one (batch re-sent).
-        let live: Vec<String> = view.live.keys().cloned().collect();
-        for id in live {
-            if self.nmk_host_running(index, &id) {
-                self.stop_nmk_node_for_settings(index, &id, SettingsChange::Workspace);
+        match mode {
+            WorkspaceMode::Nmk => {
+                if self.slots[index].data.nmk_settings.mode != WorkspaceMode::Nmk {
+                    self.nmk_engage(index, EngineWaiter::OpenView);
+                }
+            }
+            WorkspaceMode::Agents => {
+                let slot = &mut self.slots[index];
+                slot.nmk.get_or_insert_default().entry.leave_view();
+                slot.data.nmk_settings.mode = WorkspaceMode::Agents;
+                self.refresh_nmk_mode(index);
             }
         }
-        let view = self.slots[index].nmk.get_or_insert_default();
-        // Invalidate old capabilities and pending launches before issuing any recovery turns.
-        view.live.clear();
-        view.statuses.clear();
-        // Every agent stopped, so the Ks with open work are resumed again.
-        view.resumed = false;
-        self.resume_nmk_workspace(index);
-        (self.present)(Presentation::Resume(path.to_owned(), selected_n));
+    }
+
+    /// Refresh the current presentation, e.g. successful entry -> show the NMK view.
+    fn refresh_nmk_mode(&mut self, index: usize) {
+        if self.slots[index].data.nmk_settings.mode == WorkspaceMode::Nmk {
+            (self.present)(Presentation::Refresh(self.slots[index].data.path.clone()));
+        }
+        self.mark_workspace_store_dirty();
         self.mark_render_dirty();
     }
 
-    /// Start every K that holds open work gsdv may resume and is not running; idempotent.
-    /// Runs after a full stop and whenever M restarts, so M's recovery summary ("gsdv
-    /// resumes k3, k7") is what happens. Example: second resume in one process -> k3 starts.
-    pub(super) fn nmk_resume_workers(&mut self, index: usize) {
-        let state = &self.slots[index].data.nmk;
-        if state.environment_pause.is_some() || *self.workspace_store_paused.borrow() {
-            return;
-        }
-        let workers: Vec<String> = crate::nmk_scheduler::workers_with_open_work(state)
-            .into_iter()
-            .filter(|id| crate::nmk_scheduler::resume_blocker(state, id).is_none())
-            .map(str::to_owned)
-            .collect();
-        for worker in workers {
-            if self.nmk_host_running(index, &worker) {
-                continue;
-            }
-            // Work in flight before the restart gets a private tree too (never the shared
-            // checkout); the K starts once it is ready or a slot frees up.
-            if self.nmk_prepare_worktree(index, &worker) {
-                continue;
-            }
-            if let Err(error) = self.start_nmk_node(index, &worker) {
-                self.push_toast(format!("{worker}: {error}"), ToastLevel::Error);
-            }
-        }
-        self.nmk_publish_tick_watch();
-    }
-
-    /// Borrow a running node mutably, e.g. to count `show` calls of k2.
-    pub(super) fn nmk_live_mut(&mut self, path: &Path, id: &str) -> Option<&mut LiveNode> {
-        self.nmk_view_mut(path)?.live.get_mut(id)
-    }
-
-    /// Note a protocol command of a live node's current turn (O-29) and its `fingerprint` (the
-    /// whole command hashed) for the repeat breaker; a stale or foreign capability notes nothing.
-    /// Example: k2 `result c7` -> k2's turn is not quiet and did something new.
-    pub(super) fn nmk_note_protocol_call(
-        &mut self,
-        path: &Path,
-        id: &str,
-        token: &str,
-        fingerprint: u64,
-    ) {
-        if let Some(live) = self.nmk_live_mut(path, id)
-            && live.token == token
-        {
-            live.protocol_called = true;
-            live.turn_loop.command(fingerprint);
-        }
-    }
-
-    /// Install an immutable workflow projection, e.g. after a file rename. The workspace node
-    /// gets the directory name as its label, coordination nodes their recursive completion
-    /// (in-memory graph walk, no IO), and every intent an N row after the repository tree.
+    /// Install an immutable workflow projection, e.g. after a file rename; the workspace row
+    /// gets the directory name as its label, and the lease gate is checked against the load.
     pub fn install_nmk_requirements(
         &mut self,
         path: &Path,
         mut requirements: Vec<NmkRequirement>,
-        facts: super::SpecFacts,
+        facts: SpecFacts,
     ) {
         if let Some(node) = requirements
             .iter_mut()
@@ -640,671 +271,164 @@ impl WorkspaceRuntime {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
         }
-        if let Some(slot) = self.slots.iter().find(|slot| slot.data.path == path) {
-            super::coord::apply_recursive_completion(
-                &mut requirements,
-                &slot.data.nmk,
-                &facts.graph,
-            );
-            requirements.extend(
-                super::owner::intents(&slot.data.nmk, &facts.graph)
-                    .iter()
-                    .map(|intent| crate::nmk_model::intent_requirement(intent)),
-            );
-        }
         let Some(view) = self.nmk_view_entry(path) else {
             return;
         };
-        let ids: BTreeSet<&str> = requirements.iter().map(|n| n.id.as_str()).collect();
-        view.expanded.retain(|id| ids.contains(id.as_str()));
-        // The N of a removed node stops with it (journaled like any stop).
-        let removed: Vec<String> = view
-            .live
-            .keys()
-            .filter(|id| NmkRole::of(id) == Some(NmkRole::N) && !ids.contains(id.as_str()))
-            .cloned()
-            .collect();
-        for id in removed {
-            view.live.remove(&id);
-            view.idle_since.remove(&id);
-            crate::nmk_journal::record(
-                path,
-                NmkEvent::Stop,
-                serde_json::json!({"agent": id, "reason": "node removed"}),
-            );
-        }
-        if view
-            .selected
-            .as_ref()
-            .is_some_and(|id| NmkRole::of(id) == Some(NmkRole::N) && !ids.contains(id.as_str()))
-        {
-            view.selected = None;
-        }
-        if view
-            .preview_step
-            .as_ref()
-            .is_some_and(|id| !ids.contains(id.as_str()))
-        {
-            view.preview_step = None;
-        }
         view.requirements = requirements;
-        let first_load = !view.facts.loaded;
-        let old_graph = std::mem::replace(&mut view.facts, facts).graph;
-        // Recorded `--cmd` runs wait only for git and this first load; Ks also wait for
-        // their resume (after the lease gate).
-        let runs_resume = first_load && view.git_ready;
-        let resume = runs_resume && view.resumed;
-        view.canvas.invalidate();
-        if let Some(index) = self
-            .slots
-            .iter()
-            .map(|slot| &slot.data)
-            .position(|w| w.path == path)
-        {
-            // Spec commands answer once their commit is loaded (O-56): an amend right after
-            // reads the new spec for its plan snapshot.
-            self.nmk_release_spec_replies(path);
-            // Changes of older ledgers keep their M and seed their intent once readable.
-            self.nmk_seed_intents(index);
-            if self.slots[index].nmk.as_ref().map(WorkspaceNodes::engine)
-                == Some(EngineStage::Ready)
-            {
-                // A new graph may have completed parts: redo landings held for them (G4=b),
-                // and tell M which parts waiting for them it may dispatch now (O-11).
-                if !first_load {
-                    self.nmk_notify_released(index, &old_graph);
-                }
-                // Each change and question goes to its node's N (once for a ledger of per-node
-                // Ns; then when the workspace N wrote an intent); changes held for their intent
-                // go to its M once the spec gives them one.
-                self.nmk_rehome(index);
-                // A step deleted by a plain commit takes its open changes with it, as spec drop.
-                self.nmk_cancel_vanished(index);
-                self.nmk_route_held(index);
-                self.nmk_retry_prerequisites(index);
-                // Lanes wait for the first load (targets and prerequisites come from the graph).
-                self.nmk_run_merge(index);
-                if first_load {
-                    // An M with open work waited for the first load (its summary lists lanes).
-                    self.resume_nmk_workspace(index);
-                }
-                if resume {
-                    // Ks that waited for the first load to learn their repository start now.
-                    self.nmk_resume_workers(index);
-                }
-                if runs_resume {
-                    // So do recorded `--cmd` runs (they read the step's repository and branch),
-                    // whether or not the lease gate has passed yet.
-                    self.nmk_verify_resume(index);
-                }
-                // A removed node's N is gone (perhaps one preparing), a new one may await the
-                // user: the prepare starts are recomputed.
-                self.nmk_prepare_soon(index);
-            }
-        }
+        view.facts = facts;
+        self.workspace_env_sync(path);
+        self.mark_render_dirty();
     }
 
-    /// Tell M about parts whose prerequisites completed since `old`, with every open change
-    /// below them (undispatched, in progress, waiting): prerequisites only hold landing (G3),
-    /// so M decides whether a later part needs the earlier one's result now (a pinned version,
-    /// a bump). Each M hears only the changes it owns.
-    /// Example: common#7a95g2 ticked -> m1 gets "[前置完成] … - api#…/mbliyd：c7 未派工；c8 开发中（k3）";
-    /// c9 of m2 on the same part reaches m2 in a note of its own.
-    fn nmk_notify_released(&mut self, index: usize, old: &crate::spec_graph::Graph) {
-        let facts = self.nmk_facts(index);
-        let released = super::coord::Index::new(
-            &self.slots[index].data.nmk,
-            self.nmk_requirements(index),
-            &facts.graph,
-        )
-        .released(old);
-        if released.is_empty() {
-            return;
-        }
-        let mut waited: Vec<&str> = released
-            .iter()
-            .flat_map(|part| part.waited.iter().map(String::as_str))
-            .collect();
-        waited.sort_unstable();
-        waited.dedup();
-        // Each M hears only its own changes (one M per intent line); a change still waiting for
-        // its intent has no M to tell.
-        let state = &self.slots[index].data.nmk;
-        let mut by_manager: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for part in &released {
-            let mut mine: BTreeMap<&str, super::coord::Released> = BTreeMap::new();
-            for (id, why) in &part.changes {
-                let Some(manager) = state
-                    .changes
-                    .get(id)
-                    .map(|change| change.manager.as_str())
-                    .filter(|manager| !manager.is_empty())
-                else {
-                    continue;
-                };
-                mine.entry(manager)
-                    .or_insert_with(|| super::coord::Released {
-                        changes: Vec::new(),
-                        ..part.clone()
-                    })
-                    .changes
-                    .push((id.clone(), why.clone()));
-            }
-            for (manager, part) in mine {
-                by_manager
-                    .entry(manager.to_owned())
-                    .or_default()
-                    .push(part.line());
-            }
-        }
-        crate::nmk_journal::record(
-            &self.slots[index].data.path,
-            NmkEvent::Released,
-            serde_json::json!({"waited": waited, "parts": released.iter().map(|part| &part.part).collect::<Vec<_>>()}),
-        );
-        for (manager, lines) in by_manager {
-            let text = format!(
-                "[前置完成] {} 已完成。因此解除前置的部分与其中每个未完成的变更（未派工 / 已派工 / 等待中）：\n{}\n前置只挡合入：需要前者的产物才能开工的（例如按版本固定依赖、需要 bump），未派工的现在可以派工，已派工的可 `tell` 对应 K 现在接入；被前置挡住的合入由 gsdv 重做一次，`depend` 等这个变更的 K 由 gsdv 放行。",
-                waited.join("，"),
-                lines.join("\n")
-            );
-            self.nmk_notify(
-                index,
-                &manager,
-                None,
-                crate::nmk_mailbox::MailEntry::new(None, text),
-            );
-        }
-    }
-
-    /// Return the topology used for dispatch, e.g. a collapsed branch still has children.
-    pub fn nmk_requirements(&self, index: usize) -> &[NmkRequirement] {
-        self.nmk_view(&self.slots[index].data.path)
-            .map(|view| view.requirements.as_slice())
-            .unwrap_or_default()
-    }
-
-    /// Refresh graph geometry on topology change, e.g. a worker was created.
-    pub(super) fn mark_nmk_topology_dirty(&mut self, index: usize) {
-        if let Some(view) = self.slots[index].nmk.as_mut() {
-            view.canvas.invalidate();
-        }
-        self.mark_workspace_store_dirty();
-    }
-
-    /// Restore a workspace's NMK on open: a stored N:M:K view is revalidated (git check) before
-    /// it shows; a ledger with work in flight engages the engine in either view; anything else
-    /// starts nothing. Drafts of an older ledger are dropped first, each N with drafts left one
-    /// upgrade note ([`crate::nmk_legacy_drafts`]). Example: Agents view + an open change ->
-    /// engine check, then K resumes.
-    pub fn restore_nmk_mode(&mut self, index: usize) {
-        let dropped = crate::nmk_legacy_drafts::drop_into_news(&mut self.slots[index].data.nmk);
-        for (agent, drafts) in &dropped {
-            crate::nmk_journal::record(
-                &self.slots[index].data.path,
-                crate::nmk_journal::NmkEvent::DraftsDropped,
-                serde_json::json!({"agent": agent, "drafts": drafts}),
-            );
-        }
-        if !dropped.is_empty() {
-            self.mark_workspace_store_dirty();
-        }
-        let state = &mut self.slots[index].data.nmk;
-        if std::mem::take(&mut state.mode) == WorkspaceMode::Nmk {
-            self.nmk_engage(index, EngineWaiter::OpenView);
-        } else if crate::nmk_scheduler::ledger_in_flight(state) {
-            self.nmk_engage(index, EngineWaiter::Restore);
-        }
-    }
-
-    /// Select the workspace's view. Opening N:M:K engages the engine first; leaving it only
-    /// changes the view (the runtime keeps running). Example: N:M:K -> Agents keeps k2 working.
-    pub(super) fn set_nmk_mode(&mut self, path: &Path, mode: WorkspaceMode) {
+    /// The user opens an agent: its process starts (resuming its saved session) or keeps
+    /// running, and its terminal becomes the visible one. Example: (/w, "n1") not running ->
+    /// launched and selected; a refusal (lease gate, engine off) -> a toast.
+    pub(super) fn nmk_open(&mut self, path: &Path, id: &str) {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
         };
-        match mode {
-            WorkspaceMode::Nmk => {
-                if self.slots[index].data.nmk.mode != WorkspaceMode::Nmk {
-                    self.nmk_engage(index, EngineWaiter::OpenView);
-                }
-            }
-            WorkspaceMode::Agents => {
-                let slot = &mut self.slots[index];
-                slot.nmk.get_or_insert_default().entry.leave_view();
-                slot.data.nmk.mode = WorkspaceMode::Agents;
-                self.refresh_nmk_mode(index);
-            }
-        }
-    }
-
-    /// Refresh the current presentation, e.g. successful entry → show the workflow graph.
-    fn refresh_nmk_mode(&mut self, index: usize) {
-        if self.slots[index].data.nmk.mode == WorkspaceMode::Nmk {
-            (self.present)(Presentation::Refresh(self.slots[index].data.path.clone()));
-        }
-        self.mark_workspace_store_dirty();
-        self.mark_render_dirty();
-    }
-
-    /// Resolve graph clicks in the drain, e.g. expanding a branch never creates a process.
-    pub fn nmk_canvas_action(&mut self, path: &Path, action: NmkCanvasAction) {
-        let Some(index) = self
-            .slots
-            .iter()
-            .map(|slot| &slot.data)
-            .position(|w| w.path == path && w.nmk.mode == WorkspaceMode::Nmk)
-        else {
-            return;
-        };
-        let result = match action {
-            NmkCanvasAction::Models => {
-                self.open_nmk_workspace_models(path);
-                Ok(())
-            }
-            NmkCanvasAction::ActivateManager(id) => {
-                if self.slots[index].data.nmk.managers.contains_key(&id) {
-                    let view = self.slots[index].nmk.get_or_insert_default();
-                    view.active_manager = Some(id);
-                    view.preview_step = None;
-                }
-                Ok(())
-            }
-            NmkCanvasAction::ResumeEnvironment(id) => self.resume_nmk_environment(index, &id),
-            NmkCanvasAction::PauseWorkspace => self.pause_nmk_by_user(index),
-            NmkCanvasAction::FreshSessions => {
-                self.nmk_fresh_sessions(index);
-                Ok(())
-            }
-            NmkCanvasAction::PreviewStep(step) => {
-                let view = self.slots[index].nmk.get_or_insert_default();
-                if let Some(id) = step.as_ref() {
-                    if !view.requirements.iter().any(|row| row.id == *id) {
-                        return;
-                    }
-                    view.workflow_node = Some(id.clone());
-                    if let Some(selected) = view.selected.take()
-                        && let Some(host) =
-                            view.live.get(&selected).and_then(|node| node.host.as_ref())
-                    {
-                        host.set_event_repaint_enabled(false);
-                    }
-                }
-                view.preview_step = step;
-                Ok(())
-            }
-            NmkCanvasAction::Select(id) => {
-                // A document node opens the N that owns it (its intent's, else the workspace
-                // N); the tree keeps the node it came from.
-                let agent = self.nmk_owner_of(index, &id).unwrap_or_else(|| id.clone());
-                let slot = &mut self.slots[index];
-                let view = slot.nmk.get_or_insert_default();
-                if slot.data.nmk.managers.contains_key(&agent) {
-                    view.active_manager = Some(agent.clone());
-                }
-                view.preview_step = None;
-                if NmkRole::of(&id) == Some(NmkRole::N) && !crate::nmk_model::is_n_agent(&id) {
-                    view.workflow_node = Some(id.clone());
-                }
-                view.selected = Some(agent.clone());
-                // Opening from a document row is one of the moments its lane's remote is
-                // fetched (O-64); an N row has no lane of its own.
-                if agent != id {
-                    self.nmk_fetch_node(index, &id);
-                }
-                self.start_nmk_node(index, &agent)
-            }
-            NmkCanvasAction::StartSteps(id) => self
-                .nmk_start_steps(index, &id)
-                .map(|result| (self.present)(Presentation::Steps(StepsOutcome::Started(result)))),
-            NmkCanvasAction::Toggle(id) => {
-                let view = self.slots[index].nmk.get_or_insert_default();
-                view.canvas.invalidate();
-                if !view.expanded.remove(&id) {
-                    view.expanded.insert(id);
-                }
-                Ok(())
-            }
-            NmkCanvasAction::Restart(id) => {
-                let path = self.slots[index].data.path.clone();
-                self.apply_nmk_agent_action(
-                    &path,
-                    &id,
-                    crate::nmk_model::NmkAgentAction::Restart { resume: true },
-                );
-                Ok(())
-            }
-            NmkCanvasAction::Tell { node, text } => {
-                self.nmk_user_note(index, &node, &text);
-                Ok(())
-            }
-        };
-        if let Err(error) = result {
-            self.push_toast(error, ToastLevel::Error);
+        if let Err(error) = self.nmk_start(index, id) {
+            self.push_toast(format!("{id}: {error}"), ToastLevel::Error);
         }
         self.mark_render_dirty();
     }
 
-    /// Open the shared settings, e.g. from an individual Codex node's provider menu.
-    pub(super) fn open_nmk_workspace_models(&mut self, path: &Path) {
-        (self.present)(Presentation::Models(path.to_owned()));
-    }
-
-    /// Authenticate a process against its owning workspace, e.g. an old capability fails after restart.
-    pub(super) fn nmk_validate_caller(
-        &self,
-        path: &Path,
-        agent: &str,
-        token: &str,
-    ) -> Result<usize, String> {
-        let index = self
-            .slots
-            .iter()
-            .map(|slot| &slot.data)
-            .position(|w| w.path == path)
-            .ok_or("Unknown workspace")?;
-        let live = self
-            .nmk_view(path)
-            .and_then(|view| view.live.get(agent))
-            .ok_or("Unknown live agent")?;
-        if live.token != token || live.host.as_ref().is_some_and(|host| host.has_exited()) {
-            return Err("Invalid agent capability".into());
+    /// Start agent `id` of the workspace at `index` (or keep its running process) and make its
+    /// terminal the visible one. Example: (0, "c-main") -> launched and selected; before the
+    /// lease gate passed, (0, "n1") -> Err with the reason.
+    pub fn nmk_start(&mut self, index: usize, id: &str) -> Result<(), String> {
+        self.launch_nmk_agent(index, id)?;
+        let view = self.slots[index].nmk.get_or_insert_default();
+        if let Some(previous) = view.selected.replace(id.to_owned())
+            && previous != id
+            && let Some(host) = view.live.get(&previous).and_then(|node| node.host.as_ref())
+        {
+            host.set_event_repaint_enabled(false);
         }
-        Ok(index)
-    }
-
-    /// Start or reuse a real provider, e.g. a second click on N reuses its live session.
-    /// A new M or K generation gets one recovery summary instead of its old backlog. Every
-    /// start of an N through here is the user's (opening it, a settings restart), never capped:
-    /// the N is opened, e.g. n-e not running -> started and opened; n-a prepared by gsdv -> the
-    /// same process, opened.
-    pub fn start_nmk_node(&mut self, index: usize, id: &str) -> Result<(), String> {
-        self.launch_nmk_node(index, id, true)?;
-        self.nmk_open(index, id);
-        Ok(())
-    }
-
-    /// Launch on the selected backend, e.g. a fresh restart clears that backend’s own session
-    /// slot. Opening an N is one of the moments its lane's remote is fetched (O-64).
-    pub(super) fn launch_nmk_node(
-        &mut self,
-        index: usize,
-        id: &str,
-        resume: bool,
-    ) -> Result<(), String> {
-        self.launch_nmk_process(index, id, resume)?;
-        if NmkRole::of(id) == Some(NmkRole::N) {
-            self.nmk_fetch_node(index, id);
+        if let Some(host) = view.live.get(id).and_then(|node| node.host.as_ref()) {
+            host.set_event_repaint_enabled(true);
         }
         Ok(())
     }
 
-    /// The launch itself, e.g. k3 resumes its session in its worktree.
-    fn launch_nmk_process(&mut self, index: usize, id: &str, resume: bool) -> Result<(), String> {
-        // One N per intent: a document node has no N of its own (Select opens its owner).
-        if NmkRole::of(id) == Some(NmkRole::N) && !crate::nmk_model::is_n_agent(id) {
-            return Err("A document node has no N of its own: open its intent's N".into());
+    /// Whether agent `id` of the workspace at `index` has a process, e.g. after Open -> true.
+    pub fn nmk_agent_running(&self, index: usize, id: &str) -> bool {
+        self.slots
+            .get(index)
+            .and_then(|slot| slot.nmk.as_ref())
+            .is_some_and(|view| view.running(id))
+    }
+
+    /// Whether `id` is an agent of the workspace's ledger, e.g. (0, "m1") -> true; a plain
+    /// agent's ID -> false.
+    pub fn nmk_node_exists(&self, index: usize, id: &str) -> bool {
+        self.slots
+            .get(index)
+            .and_then(|slot| slot.data.nmk_ledger.get().ok())
+            .is_some_and(|ledger| ledger.agents.contains_key(id))
+    }
+
+    /// Start agent `id` unless its process runs: its CLI, model and provider from the ledger
+    /// and the NMK settings, its saved session resumed, its role prompt inline.
+    /// Example: m1 with a saved Codex thread -> `codex resume <thread>` in the workspace root.
+    fn launch_nmk_agent(&mut self, index: usize, id: &str) -> Result<(), String> {
+        let slot = &self.slots[index];
+        if slot.nmk.as_ref().map(WorkspaceNodes::engine) != Some(EngineStage::Ready) {
+            return Err("NMK is not running on this workspace (open the N:M:K view)".into());
         }
-        // M and K work on branches, which need the git check to pass first; they start
-        // afterwards.
-        if matches!(NmkRole::of(id), Some(NmkRole::M | NmkRole::K)) && !self.nmk_git_ready(index) {
-            return Err("Waiting for the NMK git check".into());
-        }
-        let ws = &self.slots[index].data;
-        // M and K start once the test-machine lease gate passed (the user's answer in 待确认).
-        if matches!(NmkRole::of(id), Some(NmkRole::M | NmkRole::K)) && !ws.nmk.lease_gate.passed() {
-            return Err("Waiting for the test-machine lease question in 待确认".into());
-        }
-        // A K works only in its own tree on its change's branch, never in the shared checkout.
-        if NmkRole::of(id) == Some(NmkRole::K) && !ws.nmk.worktrees.contains_key(id) {
-            return Err("This worker gets its worktree with its next assignment".into());
-        }
-        let is_manager = ws.nmk.managers.contains_key(id);
-        // N is the user's conversation and runs during a pause (it is told about it).
-        if ws.nmk.environment_pause.is_some() && !is_manager && NmkRole::of(id) != Some(NmkRole::N)
-        {
-            return Err(environment::PAUSED.into());
-        }
-        if ws.nmk.workers.get(id).is_some_and(|worker| worker.parked) {
-            return Err("Dispatch a new assignment to start this worker".into());
-        }
-        if let Some(reason) = ws.nmk.unhealthy.get(id) {
-            return Err(format!(
-                "Stopped by the repeat breaker: {reason}. Use Restart to clear it."
-            ));
-        }
-        // A K runs only in a tree whose ledger entry passed its check in this process; the
-        // check starts it once it passed (or gets it a fresh tree).
-        if NmkRole::of(id) == Some(NmkRole::K)
-            && !ws.nmk.agent_config(id).stopped
-            && self
-                .nmk_view(&ws.path)
-                .is_none_or(|view| !view.trees_checked.contains(id) && !view.awaiting_tree(id))
-        {
-            self.nmk_check_tree(index, id);
-            return Err("Waiting for its private worktree".into());
-        }
-        let path = ws.path.clone();
-        let kind = ws
-            .nmk
-            .provider(id, self.nmk_defaults.agent.unwrap_or(ws.agent_kind));
-        let workspace_provider = self.nmk_workspace_provider(ws, kind);
-        let inherited = self
-            .nmk_defaults
-            .inherited_provider(kind, workspace_provider.as_deref());
-        let slot = &mut self.slots[index];
-        let (ws, view) = (&slot.data, slot.nmk.get_or_insert_default());
-        if ws.nmk.agent_config(id).stopped {
-            return Err("Agent is stopped".into());
-        }
-        if view.awaiting_tree(id) {
-            // Starting now would run the K in the shared checkout.
-            return Err("Waiting for its private worktree".into());
-        }
-        if view
-            .live
-            .get(id)
-            .is_some_and(|live| live.host.as_ref().is_none_or(|host| !host.has_exited()))
-        {
+        if slot.nmk.as_ref().is_some_and(|view| view.running(id)) {
             return Ok(());
         }
-        view.live.remove(id);
-        // The repository directory of a document N, e.g. /w/svc/a for a step of svc/a.
-        let n_repo = view.requirements.iter().find(|n| n.id == id).map(|n| {
-            if n.repo.as_os_str().is_empty() {
-                ws.path.clone()
-            } else {
-                ws.path.join(&n.repo)
-            }
-        });
-        let Some((role, scope)) = self.nmk_role_scope(index, id) else {
-            return Err("Unknown NMK node".into());
-        };
-        let ctx = self
-            .terminal_wake
-            .clone()
-            .ok_or("Terminal context is not attached")?;
-        let global_provider_changed = kind == AgentKind::Codex
-            && self.slots[index].data.nmk.prepare_global_codex_provider(
-                id,
-                &self.nmk_defaults.provider,
-                workspace_provider.as_deref().unwrap_or_default(),
+        let ledger = self.nmk_ledger(index)?;
+        let agent = ledger
+            .agents
+            .get(id)
+            .ok_or_else(|| format!("no agent {id} in this workspace's ledger"))?;
+        let role = agent.role;
+        // Until the workspace's test-machine choice is made only the main dialogues run.
+        if role != AgentRole::Main
+            && !slot
+                .nmk
+                .as_ref()
+                .is_some_and(|view| view.lease_gate.passed())
+        {
+            return Err(
+                "the workspace's test-machine lease is not settled yet: settle it in Main's main dialogue first"
+                    .into(),
             );
-        let state = &mut self.slots[index].data.nmk;
-        let pinned = state
-            .agent_config(id)
-            .model_provider
-            .clone()
-            .filter(|_| kind == AgentKind::Codex);
-        // Older stores may need a rollout lookup before we can file the existing thread.
-        let unknown_owner =
-            state.session(id, kind).is_some() && state.session_provider(id, kind).is_none();
-        let session_switched = pinned
-            .as_deref()
-            .is_some_and(|target| !unknown_owner && state.select_codex_session(id, target));
-        if !resume {
-            state.clear_session(id, kind);
         }
-        let ws = &self.slots[index].data;
+        let ws = &slot.data;
+        let ns_label = ledger
+            .ns
+            .get(&agent.ns)
+            .map_or_else(|| agent.ns.clone(), |ns| ns.label.clone());
+        let models = &ws.nmk_settings.models;
+        let kind = agent
+            .provider
+            .or(models.agent(role))
+            .or(self.nmk_defaults.agent)
+            .unwrap_or(ws.agent_kind);
+        let model = agent
+            .config
+            .model_override(kind)
+            .map(str::to_owned)
+            .unwrap_or_else(|| models.model(role, kind, &self.nmk_defaults).to_owned());
+        let effort = models.effort(role, kind, &self.nmk_defaults);
+        let session = agent.sessions.get(&kind).cloned();
+        // A saved session continues on the provider it was created on; a new one follows
+        // agent > role > shared NMK > workspace / launch provider ("" = the CLI default).
+        let inherited = self.nmk_inherited_provider(ws, kind);
+        let configured = agent
+            .config
+            .provider_override(kind)
+            .map(str::to_owned)
+            .or_else(|| match kind {
+                AgentKind::Codex => models
+                    .codex_provider(role, inherited.as_deref())
+                    .map(str::to_owned),
+                AgentKind::Claude => inherited.clone(),
+            })
+            .unwrap_or_default();
+        let provider = session
+            .as_ref()
+            .and_then(|_| agent.session_providers.get(&kind).cloned())
+            .unwrap_or(configured);
+        let prompt = role_prompt::role_prompt(id, role, &agent.label, &ns_label);
+        let path = ws.path.clone();
+        let mut metadata = TerminalWorkspaceMetadata::from_workspace(ws);
+        metadata.name = format!("{} · {}", ns_label, agent.label);
+        metadata.agent_id = id.to_owned();
+        metadata.agent_kind = kind;
+        metadata.session_id = session.clone();
+        metadata.agent_model = Some(model.clone());
+        metadata.agent_model_provider = (!provider.is_empty()).then(|| provider.clone());
+        metadata.agent_effort = Some(effort.as_str().to_owned());
+        metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
+        metadata.agent_work_dir = None;
+        metadata.helix_work_dir = agent.config.helix_work_dir.clone();
         let generation = rand::random::<u128>();
         let token = format!("{:032x}", rand::random::<u128>());
         let mut env: std::collections::HashMap<_, _> =
             self.network_settings.env_vars().into_iter().collect();
         env.insert("GSDV_NMK_ROLE".into(), role.as_str().into());
-        env.insert("GSDV_NMK_TOKEN".into(), token.clone());
-        // Inherited by every descendant, even detached ones, so stop/pause can find them.
+        env.insert(crate::nmk_socket::TOKEN_ENV.into(), token.clone());
+        // Inherited by every descendant (an M's K too), even detached ones.
         env.insert(
             crate::nmk_procs::MARKER_ENV.into(),
             crate::nmk_procs::marker(&path, id, generation),
         );
-        let nmk_dir = crate::nmk_worktree::workspace_dir(&path);
-        // Each K gets its own TMPDIR inside the NMK folder: counted by the disk guard and
-        // deleted with the K's worktree, instead of piling up in the shared /tmp.
-        let tmp_dir = nmk_dir
-            .as_deref()
-            .filter(|_| role == NmkRole::K)
-            .map(|dir| crate::nmk_worktree::tmp_dir(dir, id));
+        // Each agent's temporary files live in the NMK folder (an M's K share its TMPDIR).
+        let tmp_dir = crate::nmk_worktree::workspace_dir(&path)
+            .map(|dir| crate::nmk_worktree::tmp_dir(&dir, id));
         if let Some(tmp) = &tmp_dir {
             env.insert("TMPDIR".into(), tmp.display().to_string());
         }
-        // The same builder `gsdv nmk rules` prints from (O-31).
-        let RolePrompt {
-            text: role_prompt,
-            rules_hash,
-        } = self.nmk_role_prompt(index, id, role, &scope);
-        // An N gets what reached its inbox while it was offline (reviews, questions, news) as
-        // the same events it would have received online, so each arrives once: entries
-        // already delivered or still queued are left out. They form its first digest.
-        let mut backlog: Vec<crate::nmk_mailbox::MailEntry> = if role == NmkRole::N {
-            crate::nmk_digest::requirement_backlog(&ws.nmk, id)
-                .into_iter()
-                .filter(|entry| !ws.nmk.was_delivered(id, entry.hash))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        // An N opened during a pause hears about it first, once per pause.
-        let pause_note = ws
-            .nmk
-            .environment_pause
-            .as_ref()
-            .filter(|pause| role == NmkRole::N && !pause.informed.iter().any(|known| known == id))
-            .map(|pause| crate::nmk_mailbox::MailEntry {
-                dedupe: false,
-                ..crate::nmk_mailbox::MailEntry::new(None, pause.requirement_text())
-            });
-        let informed = pause_note.is_some();
-        backlog.splice(0..0, pause_note);
-        let mut metadata = TerminalWorkspaceMetadata::from_workspace(ws);
-        let config = ws.nmk.agent_config(id);
-        metadata.name = scope;
-        metadata.agent_id = id.to_owned();
-        metadata.agent_kind = kind;
-        metadata.session_id = ws.nmk.session(id, kind).map(str::to_owned);
-        let model = ws.nmk.agent_model(id, kind, &self.nmk_defaults).to_owned();
-        metadata.agent_model = Some(model.clone());
-        // Codex: node > role > shared NMK > workspace/launch provider. Claude has no NMK
-        // override; it uses the workspace's Claude provider profile like the main Agent.
-        let configured = match kind {
-            AgentKind::Codex => ws.nmk.agent_codex_model_provider(id, inherited),
-            AgentKind::Claude => config
-                .claude_provider
-                .as_deref()
-                .or(inherited)
-                .map(str::to_owned),
-        }
-        .unwrap_or_default();
-        // A saved session continues on the provider it was created on; a new one follows the
-        // inheritance chain. "" stands for the CLI's default provider.
-        let recorded = metadata
-            .session_id
-            .as_ref()
-            .filter(|_| kind == AgentKind::Codex)
-            .and_then(|_| ws.nmk.session_provider(id, kind))
-            .map(str::to_owned);
-        let provider = recorded.clone().unwrap_or_else(|| configured.clone());
-        let provider_warning =
-            recorded
-                .filter(|recorded| *recorded != configured)
-                .map(|recorded| {
-                    crate::nmk_journal::record(
-                        &path,
-                        NmkEvent::SessionProvider,
-                        serde_json::json!({"agent": id, "session": metadata.session_id,
-                        "session_provider": recorded, "configured": configured}),
-                    );
-                    session_provider_notice(id, &recorded, &configured)
-                });
-        // A session saved before providers were recorded: the launch reads it from the
-        // Codex rollout and reports it back (NmkSessionProvider) before the PTY opens.
-        let probe_provider = kind == AgentKind::Codex
-            && metadata.session_id.is_some()
-            && ws.nmk.session_provider(id, kind).is_none();
-        metadata.agent_model_provider = (!provider.is_empty()).then(|| provider.clone());
-        // A Codex node continuing its work (not a user-chosen fresh session) without a thread
-        // on this provider is told where its threads on other providers are (O-40).
-        if kind == AgentKind::Codex && resume && metadata.session_id.is_none() {
-            // A K only continues an old record of its current assignment (O-49); without one
-            // its recovery summary is all it needs.
-            let change = (role == NmkRole::K).then(|| ws.nmk.active_assignment(id));
-            if change != Some(None) {
-                metadata.continue_sessions = ws.nmk.other_provider_threads(id, &provider);
-                metadata.continue_change = change.flatten().map(str::to_owned);
-            }
-        }
-        let effort = ws.nmk.models.effort(id, kind, &self.nmk_defaults);
-        metadata.agent_effort = Some(effort.as_str().to_owned());
-        metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
-        metadata.agent_work_dir = None;
-        metadata.helix_work_dir = config.helix_work_dir.clone();
-        if let Some(tree) = ws.nmk.worktrees.get(id) {
-            metadata.agent_work_dir = Some(tree.cwd.clone());
-        } else if role == NmkRole::N
-            && id != crate::nmk_model::WORKSPACE_N
-            && let Some(repo) = n_repo.as_ref()
-        {
-            // A repository / project / task / step N works in its own repository, so its git
-            // commands never reach an enclosing repository; the workspace N keeps the root.
-            metadata.agent_work_dir = Some(repo.clone());
-        }
-        let resumed = metadata.session_id.is_some();
-        let recovery = match role {
-            NmkRole::M => Some(crate::nmk_digest::manager_recovery(&ws.nmk, id)),
-            // Its spec snapshot (O-54) is in `show CHANGE`, which the summary points to.
-            NmkRole::K => crate::nmk_digest::worker_recovery(&ws.nmk, id),
-            // Its open questions for the user, which a new session would not know it asked.
-            NmkRole::N => crate::nmk_digest::requirement_recovery(&ws.nmk, id),
-        };
-        let tx = self.app_event_tx.clone();
-        let error_path = path.clone();
-        let node = id.to_owned();
-        let cwd = metadata
-            .agent_work_dir
+        let ctx = self
+            .terminal_wake
             .clone()
-            .unwrap_or_else(|| path.clone());
-        let cwd_shown = cwd.display().to_string();
-        let delivery = NativeDelivery::spawn(
-            self.background_runtime.handle(),
-            path.clone(),
-            cwd.clone(),
-            env.clone(),
-            self.workspace_store_paused.subscribe(),
-            move |error| {
-                (tx)(RuntimeEvent::TerminalError(
-                    error_path.clone(),
-                    node.clone(),
-                    generation,
-                    error,
-                ));
-            },
-        );
-        let slot = &mut self.slots[index];
-        let (ws, view) = (&slot.data, slot.nmk.get_or_insert_default());
-        view.statuses.insert(id.to_owned(), "Starting…".into());
-        let id = id.to_owned();
+            .ok_or("Terminal context is not attached")?;
         let sink_tx = self.app_event_tx.clone();
-        let sink_path = path.clone();
-        let sink_node = id.clone();
+        let (sink_path, sink_node) = (path.clone(), id.to_owned());
         let sink: TerminalRuntimeEventSink = Arc::new(move |event| {
             (sink_tx)(RuntimeEvent::TerminalEvent(
                 sink_path.clone(),
@@ -1315,21 +439,17 @@ impl WorkspaceRuntime {
         });
         let tx = self.app_event_tx.clone();
         let handle = self.background_runtime.handle().clone();
-
         let mode = self.theme_mode;
         let mut config = self.agent_launch.clone();
-        // The two CLIs use the same flags for different actions, e.g. Codex
-        // "-c key=value" would ask Claude to continue an unrelated session.
+        // The two CLIs use the same flags for different actions, e.g. Codex "-c key=value"
+        // would ask Claude to continue an unrelated session.
         if config.kind != kind {
             config.coder_args.clear();
         }
         let network = self.network_settings.clone();
-        let launch_id = id.clone();
-        let launch_path = path.clone();
-        let probe_tx = self.app_event_tx.clone();
-        let probe_configured = configured.clone();
-        // Before the launch task runs, so no record this process writes is older.
-        let launched = chrono::Utc::now();
+        let (launch_id, launch_path) = (id.to_owned(), path.clone());
+        let journal = serde_json::json!({"agent": id, "provider": kind.to_string(),
+            "model_provider": provider, "session": session});
         let launch = crate::task::spawn_on(&self.background_runtime, async move {
             if let Some(tmp) = &tmp_dir
                 && let Err(error) = tokio::fs::create_dir_all(tmp).await
@@ -1339,49 +459,8 @@ impl WorkspaceRuntime {
                     tmp.display()
                 );
             }
-            if probe_provider && let Some(session) = metadata.session_id.as_deref() {
-                let found = crate::session_stream::codex_session_provider(session).await;
-                let (reply, selected) = tokio::sync::oneshot::channel();
-                (probe_tx)(RuntimeEvent::SessionProvider(
-                    launch_path.clone(),
-                    launch_id.clone(),
-                    generation,
-                    found,
-                    probe_configured,
-                    reply,
-                ));
-                // A superseded generation drops the response and never opens a PTY.
-                let Ok((provider, session)) = selected.await else {
-                    return;
-                };
-                metadata.agent_model_provider = (!provider.is_empty()).then_some(provider);
-                metadata.session_id = session;
-            }
-            // Journaled here, after the rollout probe, so a resumed session's first start
-            // records the provider it really runs on ("" = the CLI default).
-            crate::nmk_journal::record(
-                &launch_path,
-                NmkEvent::Start,
-                serde_json::json!({"agent": launch_id, "provider": kind.to_string(),
-                    "model_provider": metadata.agent_model_provider.clone().unwrap_or_default(),
-                    "cwd": cwd_shown}),
-            );
-            if kind == AgentKind::Codex
-                && let Some(session) = metadata.session_id.as_deref()
-            {
-                // A saved Codex thread can hold gsdv messages from before a restart. Drop them
-                // (user input stays); the recovery summary from the ledger replaces them.
-                let cleanup = tokio::time::timeout(
-                    std::time::Duration::from_secs(10),
-                    clear_codex_queue(&cwd, &env, session),
-                )
-                .await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Codex queue cleanup timed out")));
-                if let Err(error) = cleanup {
-                    log::warn!("Could not clear the NMK backlog of {launch_id}: {error:#}");
-                }
-            }
-            // Detached on purpose: the launch reports back through NmkTerminalSpawned.
+            crate::nmk_journal::record(&launch_path, NmkEvent::Start, journal);
+            // Detached on purpose: the launch reports back through TerminalSpawned.
             drop(crate::task::spawn_blocking_on(&handle.clone(), move || {
                 let result = WorkspaceTerminalHost::spawn_with_agent_session(
                     ctx,
@@ -1393,7 +472,7 @@ impl WorkspaceRuntime {
                     handle,
                     sink,
                     metadata.session_id.as_deref(),
-                    Some((&role_prompt, env)),
+                    Some((&prompt, env)),
                 )
                 .map_err(|err| err.to_string());
                 (tx)(RuntimeEvent::TerminalSpawned(
@@ -1404,252 +483,97 @@ impl WorkspaceRuntime {
                 ));
             }));
         });
+        let view = self.slots[index].nmk.get_or_insert_default();
+        view.statuses.insert(id.to_owned(), "Starting…".into());
         view.live.insert(
-            id.clone(),
+            id.to_owned(),
             LiveNode {
                 host: None,
                 input: Vec::new(),
-                delivery,
                 token,
                 generation,
                 kind,
                 model,
                 effort,
                 provider,
+                session: None,
                 busy: false,
                 runs_seen: 0,
-                registered: false,
-                show_calls: 0,
-                turn_loop: Default::default(),
-                delivered_at: None,
-                rollout_from: launched,
-                stalled: false,
-                protocol_called: false,
-                turn_connected: false,
-                startup_turn_ended: false,
-                user_typed: false,
-                undelivered: None,
-                audit: None,
-                opened: false,
-                digest_turn_ended: false,
                 launch,
             },
         );
-        // A new process counts as idle until its first turn (some providers never report one);
-        // only the node lifecycle writes this clock: launch, stop and turn edges (G5=a).
-        view.idle_since.insert(id.clone(), Instant::now());
-        let mailbox = view.mailboxes.entry(id.clone()).or_default();
-        // A fresh process never saw the in-flight batch of the previous one, and the turn-end
-        // verdict and provider backoff of the old process no longer apply (its recovery
-        // summary or backlog replaces the unconfirmed batch).
-        mailbox.in_flight = false;
-        mailbox.checking = false;
-        mailbox.unconfirmed.clear();
-        mailbox.provider_failures = 0;
-        mailbox.retry_at = None;
-        let mut told_resume = false;
-        let mut handed = false;
-        // A K's summary hands over its assignment, so mail already waiting comes instead; an
-        // N's lists its open questions ahead of whatever waits.
-        if let Some(summary) = recovery
-            && (role != NmkRole::K || !mailbox.has_pending())
-        {
-            told_resume = summary.contains(crate::nmk_model::RESUME_MARK);
-            // A K's summary hands over its active assignment; the queue starts from there.
-            handed = role == NmkRole::K;
-            mailbox.requeue(vec![crate::nmk_mailbox::MailEntry::recovery(summary)]);
-            if role == NmkRole::M {
-                // The summary already lists every open change; the digest carrying it has no
-                // ledger delta and the next delta starts from that digest (lanes a resumed K
-                // settles in between are not repeated as the whole ledger).
-                view.summary_pending.insert(id.clone());
-            }
-        } else if let Some(note) = ws
-            .nmk
-            .resume_note
-            .as_ref()
-            .filter(|note| note.pending.contains(&id))
-        {
-            // No summary this time (no open work, mail already waiting, or an N that was told
-            // about the pause): the explanation still goes out once, ahead of that mail.
-            told_resume = true;
-            let text = if role == NmkRole::N {
-                note.requirement_text()
-            } else {
-                note.text()
-            };
-            mailbox.requeue(vec![crate::nmk_mailbox::MailEntry::recovery(format!(
-                "[NMK workspace resumed]\n{text}"
-            ))]);
-        }
-        for entry in backlog {
-            if !mailbox.contains(entry.hash) {
-                let _ = mailbox.push(entry, false);
-            }
-        }
-        // A resumed session that was started under other rules is told first to read the
-        // current ones (O-31): its own context still holds the old instructions. One line;
-        // the rules come from `gsdv nmk rules`.
-        let rules_changed = self.slots[index]
-            .data
-            .nmk
-            .note_rules(&id, rules_hash, resumed);
-        if rules_changed {
-            let view = self.slots[index].nmk.get_or_insert_default();
-            view.mailboxes.entry(id.clone()).or_default().requeue(vec![
-                crate::nmk_mailbox::MailEntry::recovery(role_prompt::RULES_UPDATED.to_owned()),
-            ]);
-            crate::nmk_journal::record(
-                &path,
-                NmkEvent::RulesUpdated,
-                serde_json::json!({"agent": id, "hash": format!("{rules_hash:016x}")}),
-            );
-        }
-        self.mark_workspace_store_dirty();
-        if told_resume {
-            self.slots[index].data.nmk.forget_resume_note(&id);
-            self.mark_workspace_store_dirty();
-        }
-        if informed && let Some(pause) = self.slots[index].data.nmk.environment_pause.as_mut() {
-            pause.informed.push(id.clone());
-            self.mark_workspace_store_dirty();
-        }
-        if handed {
-            let state = &mut self.slots[index].data.nmk;
-            let active = state.active_marker(&id);
-            if let Some(k) = state.workers.get_mut(&id) {
-                k.active = active;
-            }
-            self.mark_workspace_store_dirty();
-        }
-        if global_provider_changed || session_switched {
-            self.mark_workspace_store_dirty();
-        }
-        if let Some(notice) = provider_warning {
-            self.push_toast(notice, ToastLevel::Warning);
-        }
-        if role == NmkRole::M {
-            // M's summary just named the workers gsdv resumes; make it so.
-            self.nmk_resume_workers(index);
-        }
-        self.nmk_publish_tick_watch();
         Ok(())
     }
 
-    /// Keep displays and input attached to the launched generation, e.g. a live Claude N after a default change.
-    fn nmk_live_node(&self, ws: &WorkspaceViewData, id: &str) -> Option<&LiveNode> {
-        self.nmk_view(&ws.path)?
-            .live
-            .get(id)
-            .filter(|node| node.host.as_ref().is_none_or(|host| !host.has_exited()))
-    }
-
-    /// CLI for the current generation or its next launch, e.g. an offline K inherits the global agent.
+    /// CLI of an agent's running process, or the one its next launch uses, e.g. an M whose
+    /// role is set to Claude -> Claude.
     pub fn nmk_agent_kind(&self, ws: &WorkspaceViewData, id: &str) -> AgentKind {
-        self.nmk_live_node(ws, id)
-            .map(|node| node.kind)
-            .unwrap_or_else(|| {
-                ws.nmk
-                    .provider(id, self.nmk_defaults.agent.unwrap_or(ws.agent_kind))
-            })
-    }
-
-    /// Report the running generation’s model and effort, e.g. an idle K shows its next launch values.
-    pub fn nmk_model_effort<'a>(
-        &'a self,
-        ws: &'a WorkspaceViewData,
-        id: &str,
-        kind: AgentKind,
-    ) -> (&'a str, Effort) {
-        if let Some(live) = self.nmk_live_node(ws, id) {
-            (&live.model, live.effort)
-        } else {
-            (
-                ws.nmk.agent_model(id, kind, &self.nmk_defaults),
-                ws.nmk.models.effort(id, kind, &self.nmk_defaults),
-            )
+        if let Some(live) = self.nmk_view(&ws.path).and_then(|view| view.live.get(id)) {
+            return live.kind;
         }
+        let agent = ws
+            .nmk_ledger
+            .get()
+            .ok()
+            .and_then(|ledger| ledger.agents.get(id));
+        agent
+            .and_then(|agent| agent.provider.or(ws.nmk_settings.models.agent(agent.role)))
+            .or(self.nmk_defaults.agent)
+            .unwrap_or(ws.agent_kind)
     }
 
-    /// Display the running Codex backend, e.g. an active thread stays on A after a global switch to B.
-    pub fn nmk_node_codex_provider(&self, ws: &WorkspaceViewData, id: &str) -> Option<String> {
-        if let Some(node) = self.nmk_live_node(ws, id) {
-            return (node.kind == AgentKind::Codex && !node.provider.is_empty())
-                .then(|| node.provider.clone());
-        }
-        ws.nmk.agent_codex_model_provider(
-            id,
-            self.nmk_inherited_provider(ws, AgentKind::Codex).as_deref(),
-        )
+    /// Model and effort of an agent's running process, e.g. m1 -> ("gpt-6.2-astra", XHigh);
+    /// None while it does not run.
+    pub fn nmk_model_effort(&self, path: &Path, id: &str) -> Option<(&str, Effort)> {
+        let live = self.nmk_view(path)?.live.get(id)?;
+        Some((live.model.as_str(), live.effort))
     }
 
-    /// Include the global Codex provider in the launch fallback, e.g. global A overrides workspace B.
-    pub fn nmk_inherited_provider(
-        &self,
-        ws: &WorkspaceViewData,
-        kind: AgentKind,
-    ) -> Option<String> {
-        self.nmk_defaults
-            .inherited_provider(kind, self.nmk_workspace_provider(ws, kind).as_deref())
-            .map(str::to_owned)
-    }
-
-    /// Provider a node inherits without its own override: the workspace's saved Agent
-    /// provider when it belongs to the same CLI, else (Codex) the gsdv launch flag.
-    /// Example: workspace Codex Agent on example-provider -> Some("example-provider") for every Codex N/M/K.
-    pub fn nmk_workspace_provider(
-        &self,
-        workspace: &WorkspaceViewData,
-        kind: AgentKind,
-    ) -> Option<String> {
-        let saved = (workspace.agent_kind == kind)
-            .then(|| workspace.agent_model_provider.clone())
+    /// The provider a launch inherits: the global Codex provider, else the workspace's saved
+    /// Agent provider of the same CLI, else (Codex) the gsdv launch flag. Example: global A,
+    /// workspace B -> Some("A").
+    fn nmk_inherited_provider(&self, ws: &WorkspaceViewData, kind: AgentKind) -> Option<String> {
+        let saved = (ws.agent_kind == kind)
+            .then(|| ws.agent_model_provider.clone())
             .flatten()
             .filter(|provider| !provider.trim().is_empty());
-        match kind {
+        let workspace = match kind {
             AgentKind::Codex => {
                 saved.or_else(|| self.agent_launch.codex_launch_value("model_provider"))
             }
             AgentKind::Claude => saved,
-        }
+        };
+        self.nmk_defaults
+            .inherited_provider(kind, workspace.as_deref())
+            .map(str::to_owned)
     }
 
-    /// Close only the view that emitted the event, e.g. closing K1 cannot hide K2 after switching.
-    pub fn nmk_close(&mut self, path: &Path, id: &str, kind: AgentKind) {
-        if let Some(workspace) = self
-            .slots
-            .iter()
-            .map(|slot| &slot.data)
-            .find(|w| w.path == path)
-            && self.nmk_agent_kind(workspace, id) == kind
-            && let Some(view) = self.nmk_view_mut(path)
-            && view.selected.as_deref() == Some(id)
-        {
+    /// Hide the terminal that emitted the event without stopping its process, e.g. F7 on n1
+    /// cannot hide m1 after a switch.
+    pub(super) fn nmk_close(&mut self, path: &Path, id: &str, kind: AgentKind) {
+        let Some(view) = self.nmk_view_mut(path) else {
+            return;
+        };
+        let same = view.live.get(id).is_none_or(|live| live.kind == kind);
+        if same && view.selected.as_deref() == Some(id) {
             view.selected = None;
             if let Some(host) = view.live.get(id).and_then(|node| node.host.as_ref()) {
                 host.set_event_repaint_enabled(false);
             }
         }
+        self.mark_render_dirty();
     }
 
-    /// A key of what the NMK canvas of a workspace shows: the open node, the previewed step,
-    /// the workflow node, the manager tab and the expanded branches; 0 without a canvas. A
-    /// different key is a view switch, a moment for the file check (O-71).
-    /// Example: opening n-…-e4f699 and closing it again (F7) give two different keys.
+    /// A key of what the NMK view of a workspace shows (the open agent); 0 without one. A
+    /// different key is a view switch, a moment for the file check.
+    /// Example: opening n1 and closing it again give two different keys.
     pub fn nmk_view_key(&self, path: &Path) -> u64 {
         use std::hash::{Hash, Hasher};
         let Some(view) = self.nmk_view(path) else {
             return 0;
         };
         let mut hasher = std::hash::DefaultHasher::new();
-        (
-            &view.selected,
-            &view.preview_step,
-            &view.workflow_node,
-            &view.active_manager,
-            &view.expanded,
-        )
-            .hash(&mut hasher);
+        view.selected.hash(&mut hasher);
         hasher.finish()
     }
 }

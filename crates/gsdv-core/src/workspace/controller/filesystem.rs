@@ -268,7 +268,7 @@ pub fn workflow_shown(slot: &WorkspaceSlot) -> bool {
     // 运行中的 NMK 引擎（不论视图）也依赖最新的规格树。
     slot.outline_tab == OutlinePanelTab::Workflow
         || slot.workflow.tree.is_some()
-        || slot.data.nmk.mode == crate::nmk_model::WorkspaceMode::Nmk
+        || slot.data.nmk_settings.mode == crate::nmk_model::WorkspaceMode::Nmk
         || slot
             .nmk
             .as_ref()

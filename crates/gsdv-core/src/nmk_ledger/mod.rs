@@ -8,6 +8,7 @@ mod carried;
 mod change;
 mod declaration;
 mod error;
+mod file;
 mod mail;
 mod ns;
 mod proposal;
@@ -16,7 +17,7 @@ mod routing;
 pub mod store;
 mod worktree;
 
-pub use agent::{Agent, AgentRole};
+pub use agent::{Agent, AgentRole, K_RULES};
 pub use binding::Binding;
 pub use carried::{
     Delivery, EnvironmentPause, Integrated, Integration, Lane, LaneKey, MergeStatus, Review,
@@ -25,6 +26,7 @@ pub use carried::{
 pub use change::Change;
 pub use declaration::is_k_label;
 pub use error::LedgerError;
+pub use file::{LedgerFile, LedgerWrite};
 pub use mail::{MInbox, Mail, MailKind, Wake};
 pub use ns::{MAIN_NS, MAIN_NS_LABEL, Ns, main_agent_id};
 pub use proposal::Proposal;

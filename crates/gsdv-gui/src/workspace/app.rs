@@ -1123,7 +1123,7 @@ impl GsdvGuiApp {
                 if self
                     .ctl
                     .current_workspace()
-                    .is_some_and(|workspace| !workspace.nmk.mode.is_nmk())
+                    .is_some_and(|workspace| !workspace.nmk_settings.mode.is_nmk())
                 {
                     let outline_collapsed = self
                         .ctl

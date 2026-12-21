@@ -32,6 +32,10 @@ const BUNDLED_SKILLS: [BundledSkill; 6] = [
                 include_str!("../../../assets/skills/gsdv-wf-view/SKILL.md"),
             ),
             (
+                "c.md",
+                include_str!("../../../assets/skills/gsdv-wf-view/c.md"),
+            ),
+            (
                 "n.md",
                 include_str!("../../../assets/skills/gsdv-wf-view/n.md"),
             ),
@@ -536,6 +540,38 @@ fn toml_line_assigns_quoted_key(trimmed: &str, escaped_key: &str) -> bool {
         return false;
     };
     rest.trim_start().starts_with('=')
+}
+
+/// Where Codex says hooks given with `-c` come from: its session-flags layer, which names the
+/// trust key of each such hook, e.g. "/<session-flags>/config.toml:session_start:0:0".
+const CODEX_SESSION_FLAGS_SOURCE: &str = "/<session-flags>/config.toml";
+
+/// Codex `-c` overrides that give one launch its own SessionStart hook running `command`,
+/// trusted for that launch only (its trust entry is in the same override, keyed by the
+/// session-flags layer); the user's config and hooks.json are not touched.
+/// Example: "gsdv agent-status-hook --nmk" -> ["-c", "hooks={SessionStart=[{hooks=[{type=
+/// \"command\",command=\"gsdv agent-status-hook --nmk\",…}]}],state={…={trusted_hash=…}}}"].
+pub fn codex_session_start_hook_args(command: &str) -> Vec<String> {
+    let event = codex_hook_event_key("SessionStart").expect("known codex hook event");
+    let hash = codex_command_hook_hash(
+        event,
+        None,
+        command,
+        CODEX_AGENT_STATUS_HOOK_TIMEOUT,
+        Some(CODEX_AGENT_STATUS_MESSAGE),
+    );
+    let quote = |text: &str| format!("\"{}\"", toml_basic_string_escape(text));
+    let key = format!("{CODEX_SESSION_FLAGS_SOURCE}:{event}:0:0");
+    vec![
+        "-c".to_owned(),
+        format!(
+            "hooks={{SessionStart=[{{hooks=[{{type=\"command\",command={},timeout={CODEX_AGENT_STATUS_HOOK_TIMEOUT},statusMessage={}}}]}}],state={{{}={{trusted_hash={}}}}}}}",
+            quote(command),
+            quote(CODEX_AGENT_STATUS_MESSAGE),
+            quote(&key),
+            quote(&hash),
+        ),
+    ]
 }
 
 /// Codex 单个 hook handler 的信任状态写入项。

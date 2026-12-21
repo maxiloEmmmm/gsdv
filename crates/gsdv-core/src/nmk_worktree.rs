@@ -1,4 +1,4 @@
-//! Per-workspace NMK storage, worker temporary directories, Git worktree removal and the one
+//! Per-workspace NMK storage, agent temporary directories, Git worktree removal and the one
 //! check that a ledger worktree entry is still the tree it names.
 pub use super::nmk_git::{git, repo_root};
 use anyhow::Result;
@@ -21,34 +21,25 @@ pub fn workspace_hash(workspace: &Path) -> String {
     format!("{hash:016x}")
 }
 
-/// Private temporary directory of a worker, e.g. k2 -> <dir>/tmp/k2 (exported as TMPDIR).
-pub fn tmp_dir(dir: &Path, worker: &str) -> PathBuf {
-    dir.join("tmp").join(worker)
+/// Private temporary directory of an agent process (exported as TMPDIR; an M's K share it),
+/// e.g. m1 -> <dir>/tmp/m1.
+pub fn tmp_dir(dir: &Path, agent: &str) -> PathBuf {
+    dir.join("tmp").join(agent)
 }
 
-/// The user's optional cap on live worktrees per workspace, e.g. `GSDV_NMK_MAX_WORKTREES=3` ->
-/// Some(3); unset -> None: no cap (the disk guard pauses NMK if free space runs out).
-pub fn max_worktrees() -> Option<usize> {
-    std::env::var("GSDV_NMK_MAX_WORKTREES")
-        .ok()
-        .and_then(|value| value.trim().parse().ok())
-        .filter(|max| *max > 0)
-}
-
-/// Delete a worker's worktree and TMPDIR, e.g. after parking k4. Unfinished work
-/// is committed as wip on the change's branch first, so it survives the removal; when that
-/// commit fails (index.lock, full disk) the folder stays and Err says why (G4=b), e.g. a
-/// later switch of the same K reuses the folder in place.
-pub async fn remove(repo: &Path, dir: &Path, worker: &str) -> Result<()> {
-    let path = dir.join("worktrees").join(worker);
+/// Delete a change's worktree, e.g. after it landed. Unfinished work is committed as wip on the
+/// change's branch first, so it survives the removal; when that commit fails (index.lock, full
+/// disk) the folder stays and Err says why. Example: (repo, dir, "c34") -> worktrees/c34 gone.
+pub async fn remove(repo: &Path, dir: &Path, change: &str) -> Result<()> {
+    let path = crate::nmk_ledger::Worktree::path_for(dir, change);
     if path.join(".git").exists()
         && let Err(error) = super::nmk_branch::wip(&path).await
     {
         log::warn!(
-            "NMK keeps {worker}'s worktree: its unfinished work could not be committed: {error:#}"
+            "NMK keeps {change}'s worktree: its unfinished work could not be committed: {error:#}"
         );
         return Err(error.context(format!(
-            "{worker}'s unfinished work could not be committed as wip; the worktree stays"
+            "{change}'s unfinished work could not be committed as wip; the worktree stays"
         )));
     }
     let _ops = super::nmk_branch::lock_trees().await;
@@ -57,7 +48,6 @@ pub async fn remove(repo: &Path, dir: &Path, worker: &str) -> Result<()> {
         let _ = git(repo, &["worktree", "remove", "--force", &target], &[]).await;
         let _ = tokio::fs::remove_dir_all(&path).await;
     }
-    let _ = tokio::fs::remove_dir_all(tmp_dir(dir, worker)).await;
     let _ = git(repo, &["worktree", "prune"], &[]).await;
     Ok(())
 }
@@ -83,13 +73,13 @@ impl TreeProblem {
 }
 
 /// The one check of a ledger worktree entry: its folder and cwd exist, the folder is a worktree
-/// root of `repo` and, when `branch` is given, it is on that branch. A K starts in a tree, or
-/// gets mail there again after a failed delivery, only once it passed.
-/// Example: (repo, k3 tree deleted by hand, "nmk/c3") -> Err(Missing(…)); (repo, k3 tree on
-/// nmk/c3, "nmk/c3") -> Ok.
+/// root of `repo` and, when `branch` is given, it is on that branch, e.g. before a K is told
+/// where it is.
+/// Example: (repo, c3 tree deleted by hand, "nmk/main/c3") -> Err(Missing(…)); (repo, c3 tree
+/// on nmk/main/c3, "nmk/main/c3") -> Ok.
 pub async fn check(
     repo: &Path,
-    tree: &crate::nmk_model::NmkWorktree,
+    tree: &crate::nmk_ledger::Worktree,
     branch: Option<&str>,
 ) -> Result<(), TreeProblem> {
     for dir in [&tree.path, &tree.cwd] {
@@ -128,14 +118,6 @@ pub async fn check(
     Ok(())
 }
 
-/// Whether a breaker reason is a delivery that failed because a folder was missing (the K ran
-/// in a worktree that no longer existed). Example: "delivery failed 3 times: NMK delivery
-/// failed: No such file or directory (os error 2)" -> true; "3 turns in a row …" -> false.
-pub fn missing_dir_trip(reason: &str) -> bool {
-    // The OS's own words for ENOENT, the error a process spawned in a missing cwd fails with.
-    let missing = std::io::Error::from_raw_os_error(2).to_string();
-    reason.starts_with("delivery failed") && reason.contains(&missing)
-}
 
 /// The repository's shared git directory, resolved, or None when git cannot tell.
 /// Example: a linked worktree of /ws -> Some("/ws/.git"); /ws itself -> Some("/ws/.git").

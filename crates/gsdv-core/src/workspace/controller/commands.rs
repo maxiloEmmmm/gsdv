@@ -138,25 +138,6 @@ impl WorkspaceController {
             return;
         }
         let activity = workspace_activity_from_hook_status(&status.status);
-        let workspace_path = PathBuf::from(&status.workspace);
-        // A plain agent's turn and user message feed its `ok` check for `gsdv spec` writes.
-        if let Some(prompt) = &status.prompt {
-            self.workspace
-                .spec_agent_prompt(&workspace_path, &status.agent_id, None, prompt);
-        }
-        // Only turn boundaries count: a failed model request (status error) is retried by the
-        // provider inside the same turn, so it neither ends the turn nor its ok (O-22).
-        match activity {
-            crate::data::WorkspaceActivity::Busy => {
-                self.workspace
-                    .spec_agent_activity(&workspace_path, &status.agent_id, true)
-            }
-            crate::data::WorkspaceActivity::Idle => {
-                self.workspace
-                    .spec_agent_activity(&workspace_path, &status.agent_id, false)
-            }
-            crate::data::WorkspaceActivity::Error | crate::data::WorkspaceActivity::Unknown => {}
-        }
         let mut render_changed = false;
         let mut session_changed = false;
         let mut workflow_sidecars = BTreeSet::new();

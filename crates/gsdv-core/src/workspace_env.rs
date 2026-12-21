@@ -3,7 +3,7 @@
 //! `<ws>/AGENTS.md`, and, only when the user chose gsdv's lease set, `.gsdv/lease.mk` (make
 //! targets over `gsdv lease`) and the `include .gsdv/lease.mk` line of `<ws>/Makefile`.
 //! The gate passes when the line records a choice or the Makefile has all four lease targets of
-//! its own; otherwise the workspace N discusses it with the user, who ends it with
+//! its own; otherwise Main's main dialogue discusses it with the user, who ends it with
 //! `gsdv lease setup gsdv|local` ([`setup`]) or the four Makefile targets; no M or K starts
 //! until then. Every function here is blocking IO, run off the drain by the runtime's
 //! per-workspace job task (`workspace::nmk::workspace_env`), the only caller.
@@ -36,12 +36,12 @@ const TARGETS: [&str; 4] = ["lease-acquire", "lease-release", "lease-take", "lea
 /// Where a workspace's gate is (runtime only; the runtime's workspace_env glue writes it).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Gate {
-    /// Not checked since gsdv opened the workspace: M and K wait.
+    /// Not checked since gsdv opened the workspace: only the main dialogues run.
     #[default]
     Unchecked,
     /// A choice is recorded or the Makefile has its own targets.
     Passed,
-    /// Nothing is chosen: the workspace N discusses it with the user; M and K wait.
+    /// Nothing is chosen: Main's main dialogue discusses it with the user; N and M wait.
     Discussing,
 }
 
@@ -65,7 +65,7 @@ pub enum Setup {
 }
 
 impl Gate {
-    /// Whether M and K may start. Example: Passed -> true; Discussing -> false.
+    /// Whether N and M may start. Example: Passed -> true; Discussing -> false.
     pub fn passed(self) -> bool {
         self == Self::Passed
     }

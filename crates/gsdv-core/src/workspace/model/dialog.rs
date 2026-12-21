@@ -22,8 +22,6 @@ pub enum WorkflowTargetOpenMode {
     Workspace,
     /// 全屏 quick modal，仅更新 modal 内部 workflow 状态。
     QuickModal,
-    /// Edit a Step in the NMK work pane.
-    NmkStep,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,33 +45,6 @@ pub enum TerminalOutputClickOrigin {
 
 #[derive(Clone, PartialEq)]
 pub enum AppDialog {
-    /// Edit the model and provider defaults for one NMK workspace.
-    NmkWorkspaceModels {
-        /// Workspace that owns the settings.
-        path: PathBuf,
-        /// Editable settings. Save passes the draft through the app event queue.
-        models: crate::nmk_model::NmkWorkspaceModels,
-        /// Store-wide defaults edited alongside the project, e.g. the Codex K model.
-        defaults: crate::nmk_model::NmkDefaults,
-        /// Unapplied text in the Model or Provider column editor.
-        column_text: String,
-    },
-    /// Ask before 「全部新会话」 (every NMK agent stops, every K and its worktree go).
-    NmkFreshSessions {
-        /// Workspace whose agents start over.
-        path: PathBuf,
-    },
-    /// Edit a field for the addressed node. Example: k2 -> change its model.
-    NmkAgentSetting {
-        /// Workspace that owns the terminal.
-        path: PathBuf,
-        /// Stable requirement, manager or worker ID.
-        id: String,
-        /// Setting selected in the terminal menu.
-        field: crate::workspace::nmk_field::NmkField,
-        /// Current editable text until the user confirms.
-        value: String,
-    },
     RecentMarkdownOutline {
         nodes: Vec<OutlineNode>,
     },
@@ -301,16 +272,6 @@ pub enum DialogAction {
 
 /// 主弹窗内的业务操作，例如确认重命名后由 drain 更新文档。
 pub enum DialogCommand {
-    /// Apply a field confirmed in the addressed node’s settings.
-    NmkAgent(PathBuf, String, crate::nmk_model::NmkAgentAction),
-    /// Run the confirmed 「全部新会话」 on its workspace.
-    NmkFreshSessions(PathBuf),
-    /// Save the model defaults of the workspace that opened the dialog.
-    NmkWorkspaceModels(
-        PathBuf,
-        crate::nmk_model::NmkWorkspaceModels,
-        crate::nmk_model::NmkDefaults,
-    ),
     Outline(OutlineAction),
     OpenRecentHelixTarget(RecentHelixTarget),
     SaveThenOpen(PathBuf),
