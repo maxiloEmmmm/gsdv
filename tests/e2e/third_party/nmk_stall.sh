@@ -12,7 +12,10 @@
 #      does not restart it (no restart loop) but the stall is visible: m1's row says 停摆 for
 #      every open change; `m start m1` brings it back with a Resume mail naming each K with work;
 #   5. (19) the main dialogue force-stops m1 with open changes (ConfirmStopM, --yes): its row
-#      says 停摆 and nothing is lost; `m start m1` re-claims them (Resume names the K).
+#      says 停摆 and nothing is lost; `m start m1` re-claims them (Resume names the K); (37) the
+#      exclusive lease its k3 held stays listed, others are told the holder, the main dialogue
+#      takes it over and releases it; (20) after the gsdv restart in between, k2 finds its
+#      refused last command and the reason with `log`.
 # Example: sh tests/e2e/third_party/nmk_stall.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -44,6 +47,10 @@ end
 text_of = ->(who) { scene.run(who, ['status'])['out'] }
 resumes = -> { scene.ledger['mail'].to_a.select { |m| m['kind'] == 'resume' && m['m'] == 'm1' } }
 begin
+  machines = File.join(scene.workspace, '.gsdv', 'machines.json')
+  FileUtils.mkdir_p(File.dirname(machines))
+  File.write(machines, JSON.generate(lab1: {address: '10.0.0.5'}))
+  File.open(File.join(scene.workspace, '.git', 'info', 'exclude'), 'a') { |file| file.puts '/.gsdv/' }
   scene.start
   scene.open('m1')
   scene.open('c-main')
@@ -118,7 +125,17 @@ begin
     puts "ok 18 (round #{round + 1}): crashed M not restarted by gsdv, 停摆 visible, m start resumes k2..k6"
   end
 
-  # 5. Forced destroy with open changes, then back.
+  # 5. Forced destroy with open changes, then back. Before it: k3 holds lab1 exclusively
+  # (scenario 37) and k2's last command is refused (scenario 20).
+  lease = lambda do |who, *args|
+    env = JSON.parse(File.read(scene.peer(who, '.json'))).slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID')
+    out, err, status = Open3.capture3(env, scene.binary, 'lease', *args)
+    [status.success?, out + err]
+  end
+  ok, out = lease.('m1', '--as', 'k3', 'acquire', 'lab1')
+  check.(ok, 'k3 holds lab1', out)
+  row = scene.run('m1', {argv: ['result', 'done', '--case', 'c999', '--cmd', 'true', '--change', c[1]], as: 'k2'})
+  check.(row['status'] == 1, "k2's refused last command", row)
   row = scene.run('c-main', ['m', 'stop', 'm1'])
   question = row['out'][/d\d+/]
   check.(row['status'].zero? && question, 'm stop asks first', row)
@@ -135,11 +152,26 @@ begin
   scene.wait_for('m1 stopped') { scene.ledger.dig('agents', 'm1', 'stopped_by_main') && !alive.(pids.().last) }
   m = row_of.('c-main', ->(r) { !r['live']['running'] })
   check.(m['stall'] && m['flights'].size == 9, 'stopped M: 停摆 with its 9 open changes kept', m)
+  # 37: the stopped M's K lease stays visible and its holder name lets the main dialogue free it.
+  ok, out = lease.('c-main', 'list')
+  check.(ok && out.include?('"workspace/m1/k3"'), 'the lease of the stopped K is listed', out)
+  ok, out = lease.('c-main', 'acquire', 'lab1')
+  check.(!ok && out.include?('workspace/m1/k3'), 'another holder is told who holds it', out)
+  ok, out = lease.('c-main', 'take', 'lab1', '--from', 'workspace/m1/k3')
+  check.(ok, 'the main dialogue takes it over', out)
+  ok, out = lease.('c-main', 'release', 'lab1')
+  check.(ok && !lease.('c-main', 'list')[1].include?('workspace/m1/k3'), 'released', out)
+  puts 'ok 37: a stopped M\'s K lease is listed, named to others and can be taken over and released'
   count = resumes.().size
   scene.run('c-main', ['m', 'start', 'm1'])
   text = scene.wait_for('Resume mail after the forced stop') { resumes.().size > count && resumes.().last['text'] }
   check.((1..5).all? { |i| text.include?("k#{i + 1} → #{c[i]}") }, 'changes re-claimed by their K', text)
   puts 'ok 19: forced stop -> 停摆 with nothing lost; m start re-claims through the Resume mail'
+  # 20: after the gsdv restart in between, the K's refused last command and why are in `log`.
+  scene.wait_for('m1 back') { alive.(pids.().last) }
+  row = scene.run('m1', {argv: ['log', '--agent', 'm1:k2', '-n', '5'], as: 'k2'})
+  check.(row['status'].zero? && row['out'].include?('result') && row['out'].include?('c999'), "k2 reads its refused command in log", row)
+  puts 'ok 20: after a restart the K finds its refused last command and the reason with `log`'
   puts 'PASS nmk_stall'
 rescue
   puts(scene.screen) rescue nil
