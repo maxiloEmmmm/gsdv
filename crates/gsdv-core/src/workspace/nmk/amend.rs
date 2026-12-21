@@ -4,7 +4,7 @@
 //! reads it (its spec snapshot, else the spec branch), off the drain; a case heading without
 //! an ID is found by its title. Other document edits need no amend: they reach the M as
 //! document changes.
-use super::cmd::{Caller, Out, Responder, refuse};
+use super::cmd::{Caller, Later, Out, refuse};
 use super::*;
 use serde_json::json;
 
@@ -35,7 +35,7 @@ pub struct AmendChecked {
     /// Case titles in step order for each name, or the refusal.
     outcome: Result<Vec<String>, String>,
     /// The caller waiting for the reply.
-    responder: Responder,
+    later: Later,
 }
 
 /// The cases of `step` in `spec` (`commit:document`) of `repo` that `names` name, by title
@@ -89,7 +89,7 @@ impl WorkspaceRuntime {
         change: &str,
         text: &str,
         invalidates: &[String],
-        responder: Responder,
+        later: Later,
     ) {
         match self.nmk_amend_job(caller, change, text, invalidates) {
             Ok(job) => {
@@ -106,12 +106,12 @@ impl WorkspaceRuntime {
                         super::spec_event::SpecEvent::AmendChecked(Box::new(AmendChecked {
                             job,
                             outcome,
-                            responder,
+                            later,
                         })),
                     ));
                 });
             }
-            Err(error) => self.nmk_respond(responder, Err(refuse(error))),
+            Err(error) => self.nmk_finish(later, Err(refuse(error))),
         }
     }
 
@@ -141,7 +141,7 @@ impl WorkspaceRuntime {
         }
         let plan = found.amendments.len() as u64;
         let read = self
-            .nmk_node_by_spec(caller.index, &found.node)
+            .nmk_spec_node(caller.index, &found.node)
             .filter(|node| node.kind == crate::data::WorkflowAgentTargetKind::Step)
             .map(|node| {
                 let step = node.id.rsplit('-').next().unwrap_or(&node.id).to_owned();
@@ -177,10 +177,10 @@ impl WorkspaceRuntime {
         let AmendChecked {
             job,
             outcome,
-            responder,
+            later,
         } = checked;
-        let Some(index) = self.slot_index_by_path(responder.workspace()) else {
-            return self.nmk_respond(responder, Err(refuse("the workspace is closed")));
+        let Some(index) = self.slot_index_by_path(later.path()) else {
+            return self.nmk_finish(later, Err(refuse("the workspace is closed")));
         };
         let handled = outcome.map_err(refuse).and_then(|cases| {
             let text = format!("作废：{}\n{}", cases.join("；"), job.text.trim());
@@ -201,6 +201,6 @@ impl WorkspaceRuntime {
                     "m": m, "mail": seq}),
             })
         });
-        self.nmk_respond(responder, handled);
+        self.nmk_finish(later, handled);
     }
 }

@@ -57,7 +57,7 @@ impl WorkspaceRuntime {
         replaced: Option<&str>,
     ) -> (Vec<String>, Vec<String>) {
         let label = self
-            .nmk_node_by_spec(index, node)
+            .nmk_spec_node(index, node)
             .map_or_else(|| node.to_owned(), |found| found.label.clone());
         let instead = replaced
             .filter(|old| *old != line)

@@ -3,7 +3,7 @@
 //! change feed row, a fact's mail to the changes below its node, a drop's cancellations, and
 //! the reply held until the load that has the commit ([`super::spec_reply`]); the load routes
 //! the changed nodes to their M ([`super::doc_route`]).
-use super::cmd::Responder;
+use super::cmd::Later;
 use super::spec_commit::Job;
 use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
@@ -40,7 +40,7 @@ pub struct SpecCommitted {
     /// The commit's reply (`commit`, `repo_rel`, `spec_id`, …), or why it failed.
     result: Result<Value, String>,
     /// The caller waiting for it.
-    responder: Responder,
+    later: Later,
 }
 
 /// The node a step ID or graph reference names among the projected nodes, e.g. "a1b2c3" ->
@@ -75,7 +75,11 @@ impl WorkspaceRuntime {
         index: usize,
         text: &str,
     ) -> Result<NmkRequirement, String> {
-        let nodes = self.nmk_requirements(index);
+        let nodes = self.slots[index]
+            .nmk
+            .as_ref()
+            .map(|view| view.requirements.as_slice())
+            .unwrap_or_default();
         if let Some(node) = bare_step(nodes, text)? {
             return Ok(node.clone());
         }
@@ -236,9 +240,9 @@ impl WorkspaceRuntime {
     /// Run a spec write off the drain; its outcome comes back as
     /// [`super::spec_event::SpecEvent::Committed`]. Example: n1's add-step -> committed on
     /// shop's spec branch, then [`Self::nmk_spec_committed`].
-    pub(super) fn nmk_spec_run(&self, job: Job, meta: SpecMeta, responder: Responder) {
+    pub(super) fn nmk_spec_run(&self, job: Job, meta: SpecMeta, later: Later) {
         let tx = self.app_event_tx.clone();
-        let workspace = responder.workspace().to_path_buf();
+        let workspace = later.path().to_path_buf();
         crate::task::spawn_on(&self.background_runtime, async move {
             let result = super::spec_commit::commit(job)
                 .await
@@ -248,7 +252,7 @@ impl WorkspaceRuntime {
                     workspace,
                     meta,
                     result,
-                    responder,
+                    later,
                 }),
             )));
         });
@@ -263,17 +267,17 @@ impl WorkspaceRuntime {
             workspace,
             meta,
             result,
-            responder,
+            later,
         } = committed;
         let index = self.slot_index_by_path(&workspace);
         let (Some(index), Ok(mut value)) = (index, result.clone()) else {
             let handled = result
                 .map(|value| spec_out(&value))
                 .map_err(super::cmd::refuse);
-            return self.nmk_respond(responder, handled);
+            return self.nmk_finish(later, handled);
         };
         if value.get("commit").is_none() {
-            return self.nmk_respond(responder, Ok(spec_out(&value)));
+            return self.nmk_finish(later, Ok(spec_out(&value)));
         }
         let at = crate::file_sink::now_ms();
         if let Some(why) = &meta.why {
@@ -312,8 +316,10 @@ impl WorkspaceRuntime {
             let why = meta.why.clone().unwrap_or_default();
             value["cancelled"] =
                 json!(self.nmk_cancel_dropped(index, &meta.editor, &why, &meta.drops));
+            // Holds that waited for a dropped change are released.
+            self.nmk_release_waits(index);
         }
-        self.nmk_hold_spec_reply(index, meta, value, responder);
+        self.nmk_hold_spec_reply(index, meta, value, later);
         (self.present)(Presentation::Refresh(workspace));
     }
 }

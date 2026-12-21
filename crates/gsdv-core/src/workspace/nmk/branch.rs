@@ -2,7 +2,7 @@
 //! the user asks): gsdv owns each repository's target branch (also its spec branch) and a
 //! step's own one ([`crate::nmk_target::TargetBranches`] in the ledger); documents do not hold
 //! them. Setting one looks the branch up in its repository first, off the drain.
-use super::cmd::{Caller, Out, Responder, refuse};
+use super::cmd::{Caller, Later, Out, refuse};
 use super::*;
 use crate::spec_graph::NodeKind;
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ pub struct BranchChecked {
     /// The base it was just created from (`--from`), e.g. Some("main").
     created: Option<String>,
     /// The caller waiting for the answer.
-    responder: Responder,
+    later: Later,
 }
 
 impl WorkspaceRuntime {
@@ -106,7 +106,7 @@ impl WorkspaceRuntime {
         branch: Option<&str>,
         unset: bool,
         from: Option<&str>,
-        responder: Responder,
+        later: Later,
     ) {
         let index = caller.index;
         let Some(text) = node else {
@@ -121,14 +121,14 @@ impl WorkspaceRuntime {
                 .nmk_ledger(index)
                 .map(|ledger| ledger.branches.steps.clone())
                 .unwrap_or_default();
-            return self.nmk_respond(
-                responder,
+            return self.nmk_finish(
+                later,
                 Ok(branch_out(json!({"repos": repos, "steps": steps}))),
             );
         };
         let (rel, name, step) = match self.nmk_branch_node(index, text) {
             Ok(found) => found,
-            Err(error) => return self.nmk_respond(responder, Err(refuse(error))),
+            Err(error) => return self.nmk_finish(later, Err(refuse(error))),
         };
         if unset {
             let handled = self.nmk_ledger_mut(index).map_err(refuse).map(|ledger| {
@@ -144,14 +144,14 @@ impl WorkspaceRuntime {
                 value["unset"] = json!(dropped);
                 branch_out(value)
             });
-            return self.nmk_respond(responder, handled);
+            return self.nmk_finish(later, handled);
         }
         let Some(branch) = branch else {
             let value = self.nmk_branch_json(index, &rel, &name, step.as_deref());
-            return self.nmk_respond(responder, Ok(branch_out(value)));
+            return self.nmk_finish(later, Ok(branch_out(value)));
         };
         if !crate::nmk_target::valid_name(branch) {
-            return self.nmk_respond(responder, Err(refuse(format!("{branch} 不是合法的分支名"))));
+            return self.nmk_finish(later, Err(refuse(format!("{branch} 不是合法的分支名"))));
         }
         let job = BranchJob {
             by: caller.agent.clone(),
@@ -183,7 +183,7 @@ impl WorkspaceRuntime {
                     job,
                     found,
                     created,
-                    responder,
+                    later,
                 })),
             ));
         });
@@ -197,17 +197,17 @@ impl WorkspaceRuntime {
             job,
             found,
             created,
-            responder,
+            later,
         } = checked;
         let handled = self
-            .nmk_branch_apply(responder.workspace(), &job, found)
+            .nmk_branch_apply(later.path(), &job, found)
             .map(|mut value| {
                 if let Some(base) = created {
                     value["created_from"] = json!(base);
                 }
                 branch_out(value)
             });
-        self.nmk_respond(responder, handled.map_err(refuse));
+        self.nmk_finish(later, handled.map_err(refuse));
     }
 
     /// The setting part of [`Self::nmk_branch_checked`].

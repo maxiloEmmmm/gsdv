@@ -3,7 +3,7 @@
 //! could not read the repository answers with its reason. The loaded spec head decides, never
 //! a count of loads ([`super::load_check`]). While held, the reply also names who wrote the
 //! commit, for the routing of the nodes it changed ([`super::doc_route`]).
-use super::cmd::Responder;
+use super::cmd::Later;
 use super::load_check::{self, LoadChecked, LoadVerdict, Loaded};
 use super::spec::{SpecMeta, spec_out};
 use super::*;
@@ -24,7 +24,7 @@ pub struct SpecReplyWait {
     /// The reply so far (`commit`, `repo_rel`, …; `routed` is added by the load).
     pub(super) value: Value,
     /// The caller waiting for it.
-    responder: Responder,
+    later: Later,
     /// The repository written, workspace-relative, e.g. "svc/a".
     pub(super) repo: PathBuf,
     /// The spec commit, e.g. "3f2a…".
@@ -50,7 +50,7 @@ impl WorkspaceRuntime {
         index: usize,
         meta: SpecMeta,
         value: Value,
-        responder: Responder,
+        later: Later,
     ) {
         let mut nodes: Vec<String> = value["created"]
             .as_array()
@@ -72,7 +72,7 @@ impl WorkspaceRuntime {
             repo: PathBuf::from(value["repo_rel"].as_str().unwrap_or_default()),
             commit: value["commit"].as_str().unwrap_or_default().to_owned(),
             value,
-            responder,
+            later,
             checking: false,
         };
         let path = self.slots[index].data.path.clone();
@@ -203,13 +203,13 @@ impl WorkspaceRuntime {
     /// Send a held reply; `why` (the load does not show the node or the commit) becomes its
     /// note and a WARN. Example: (w, add-task bftc, None) -> plain reply; Some("the latest
     /// load could not read …") -> reply with note "orbit-api#cmyr/bftc is committed on main …".
-    fn nmk_send_held(&self, path: &Path, mut wait: SpecReplyWait, why: Option<String>) {
+    fn nmk_send_held(&mut self, path: &Path, mut wait: SpecReplyWait, why: Option<String>) {
         if let Some(why) = why {
             let what = wait.spec_id.as_deref().unwrap_or("the edit");
             let note = unloaded_note(what, &wait.value, &why);
             log::warn!("spec reply {}: {note}", path.display());
             wait.value["note"] = json!(note);
         }
-        self.nmk_respond(wait.responder, Ok(spec_out(&wait.value)));
+        self.nmk_finish(wait.later, Ok(spec_out(&wait.value)));
     }
 }

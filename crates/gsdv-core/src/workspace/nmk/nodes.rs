@@ -40,6 +40,8 @@ pub struct WorkspaceNodes {
     pub(super) lease_gate: crate::workspace_env::Gate,
     /// Replies of spec writes waiting for the load that has their commit (`spec_reply`).
     pub(super) spec_replies: Vec<super::spec_reply::SpecReplyWait>,
+    /// Runtime state of the verification and landing line (runs and lane jobs in flight).
+    pub(super) line: super::line::LineState,
     /// The ledger revision the M processes were last brought in line with (start, stop,
     /// nudge), e.g. Some(12); None until the workspace is ready to run them. Written only by
     /// `lifecycle::nmk_reconcile`.
@@ -316,6 +318,9 @@ impl WorkspaceRuntime {
         // Changed documents go to their M first, so a held reply carries where they went.
         self.nmk_route_docs(path);
         self.nmk_release_spec_replies(path);
+        if let Some(index) = self.slot_index_by_path(path) {
+            self.nmk_line_loaded(index);
+        }
         self.mark_render_dirty();
     }
 

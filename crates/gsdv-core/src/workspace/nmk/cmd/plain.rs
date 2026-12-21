@@ -2,7 +2,7 @@
 //! capability: add-step writes a step like an N's (no `--why`), submit hands the step to an M.
 //! Without `--m` the step's owner decides, else the workspace's only M; when that is ambiguous
 //! the agent is told to ask the user which M.
-use super::{Handled, Out, Responder, refuse};
+use super::{Handled, Later, Out, refuse};
 use crate::data::WorkflowAgentTargetKind as Kind;
 use crate::nmk_cli::Command;
 use crate::nmk_ledger::{AgentRole, MailKind};
@@ -14,25 +14,37 @@ use serde_json::json;
 /// Run a plain agent's spec write. Example: `add-step shop#p1/t1 --title 导出 --file f` ->
 /// "已写入 shop#p1/t1/a1b2c3 …" once loaded; `submit shop#a1b2c3 修复` with m1 and m2 and no
 /// owner -> refused: ask the user which M.
-pub(super) fn handle(rt: &mut WorkspaceRuntime, request: Request, responder: Responder) {
+pub(super) fn handle(
+    rt: &mut WorkspaceRuntime,
+    request: Request,
+    reply: tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
+) {
+    let verb = request.command.verb();
+    let later = Later::plain(
+        request.workspace.clone(),
+        &request.agent_id,
+        request.json,
+        verb,
+        reply,
+    );
     let index = match authorize(rt, &request) {
         Ok(index) => index,
-        Err(error) => return rt.nmk_respond(responder, Err(refuse(error))),
+        Err(error) => return rt.nmk_finish(later, Err(refuse(error))),
     };
     let agent = request.agent_id.as_str();
     match request.command {
         Command::PlainAddStep { task, title, body } => {
             let edit = crate::nmk_spec::Edit::AddStep { title, body };
             match rt.nmk_spec_job(index, agent, true, &task, edit, None) {
-                Ok((job, meta)) => rt.nmk_spec_run(job, meta, responder),
-                Err(error) => rt.nmk_respond(responder, Err(refuse(error))),
+                Ok((job, meta)) => rt.nmk_spec_run(job, meta, later),
+                Err(error) => rt.nmk_finish(later, Err(refuse(error))),
             }
         }
         Command::PlainSubmit { step, text, m } => {
             let handled = submit(rt, index, agent, &step, &text, m.as_deref());
-            rt.nmk_respond(responder, handled);
+            rt.nmk_finish(later, handled);
         }
-        _ => rt.nmk_respond(responder, Err(refuse("not a plain agent's spec write"))),
+        _ => rt.nmk_finish(later, Err(refuse("not a plain agent's spec write"))),
     }
 }
 

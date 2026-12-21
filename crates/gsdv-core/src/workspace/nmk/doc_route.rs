@@ -106,6 +106,10 @@ impl WorkspaceRuntime {
         for node in &diff.added {
             self.nmk_route_doc(index, node, How::Added, at);
         }
+        if !diff.removed.is_empty() {
+            // Holds that waited for a change cancelled here are released.
+            self.nmk_release_waits(index);
+        }
     }
 
     /// Route one changed node, attributed to the held spec write that wrote it (else a direct
@@ -114,7 +118,7 @@ impl WorkspaceRuntime {
     /// gets {"node": s2, "m": "m1"}.
     fn nmk_route_doc(&mut self, index: usize, node: &str, how: How, at: u64) {
         let label = self
-            .nmk_node_by_spec(index, node)
+            .nmk_spec_node(index, node)
             .map(|found| format!("{}「{}」", kind_word(found.kind), found.label.trim()))
             .unwrap_or_else(|| node.to_owned());
         let view = self.slots[index].nmk.get_or_insert_default();

@@ -3,7 +3,7 @@
 //! `submit smoke|research`. A spec write answers once the load that has its commit is in, and
 //! its changed nodes go to their M then (the work trigger); `submit` asks an M for a smoke or
 //! research. Nothing here raises a 待确认 for an N.
-use super::{Caller, Handled, Out, Responder, refuse};
+use super::{Caller, Handled, Later, Out, refuse};
 use crate::nmk_cli::Command;
 use crate::nmk_ledger::LedgerError;
 use crate::nmk_spec::Edit;
@@ -25,18 +25,15 @@ pub(super) fn owns(command: &Command) -> bool {
             | Command::Amend { .. }
             | Command::Cancel { .. }
             | Command::Submit { .. }
+            | Command::Accept { .. }
+            | Command::Return { .. }
     )
 }
 
-/// Run a document command of a main dialogue or an N; the reply goes to `responder` now or
+/// Run a document command of a main dialogue or an N; the reply goes to `later` now or
 /// once the command finished off the drain. Example: n1's `spec add-step shop#p1/t1 …` ->
 /// "已写入 shop#p1/t1/a1b2c3 …\n文档变更 shop#p1/t1/a1b2c3 → m1".
-pub(super) fn handle(
-    rt: &mut WorkspaceRuntime,
-    caller: &Caller,
-    command: Command,
-    responder: Responder,
-) {
+pub(super) fn handle(rt: &mut WorkspaceRuntime, caller: &Caller, command: Command, later: Later) {
     let spec = |target: String, edit: Edit, why: Option<String>| (target, edit, why);
     let write = match command {
         Command::SpecEdit {
@@ -102,17 +99,17 @@ pub(super) fn handle(
                 branch.as_deref(),
                 unset,
                 from.as_deref(),
-                responder,
+                later,
             );
         }
         Command::Amend {
             change,
             text,
             invalidates,
-        } => return rt.nmk_amend(caller, &change, &text, &invalidates, responder),
+        } => return rt.nmk_amend(caller, &change, &text, &invalidates, later),
         Command::Cancel { change, reason } => {
             let handled = rt.nmk_cancel(caller, &change, &reason);
-            return rt.nmk_respond(responder, handled);
+            return rt.nmk_finish(later, handled);
         }
         Command::Submit {
             kind,
@@ -121,11 +118,23 @@ pub(super) fn handle(
             m,
         } => {
             let handled = submit(rt, caller, kind, &node, &text, m.as_deref());
-            return rt.nmk_respond(responder, handled);
+            return rt.nmk_finish(later, handled);
+        }
+        Command::Accept { change, round } => {
+            let handled = verdict(rt, caller, &change, round, None);
+            return rt.nmk_finish(later, handled);
+        }
+        Command::Return {
+            change,
+            round,
+            feedback,
+        } => {
+            let handled = verdict(rt, caller, &change, round, Some(&feedback));
+            return rt.nmk_finish(later, handled);
         }
         other => {
             let out = refuse(format!("`{}` is not a document command", other.verb()));
-            return rt.nmk_respond(responder, Err(out));
+            return rt.nmk_finish(later, Err(out));
         }
     };
     let (target, edit, why) = write;
@@ -137,8 +146,8 @@ pub(super) fn handle(
         edit,
         why.as_deref(),
     ) {
-        Ok((job, meta)) => rt.nmk_spec_run(job, meta, responder),
-        Err(error) => rt.nmk_respond(responder, Err(refuse(error))),
+        Ok((job, meta)) => rt.nmk_spec_run(job, meta, later),
+        Err(error) => rt.nmk_finish(later, Err(refuse(error))),
     }
 }
 
@@ -178,5 +187,48 @@ fn submit(
             target.spec_id
         ),
         json: json!({"change": change, "m": m, "kind": kind, "node": target.spec_id}),
+    })
+}
+
+/// `accept C ROUND` / `return C ROUND FEEDBACK` on a round of the caller's own smoke or
+/// research (the requester decides it). Example: (n1, "c5", 1, None) on n1's smoke -> "c5 第 1
+/// 轮已验收"; a change n1 did not request -> refused.
+fn verdict(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
+    change: &str,
+    round: u64,
+    feedback: Option<&str>,
+) -> Handled {
+    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+    let record = ledger
+        .changes
+        .get(change)
+        .ok_or_else(|| refuse(format!("no change {change}")))?;
+    if record.source != caller.agent {
+        return Err(refuse(format!(
+            "{change} was requested by {}; you accept or return only your own smoke / research",
+            record.source
+        )));
+    }
+    let pending = record
+        .pending_review()
+        .is_some_and(|review| review.round == round && review.manager_review.is_none());
+    if !pending {
+        return Err(refuse(format!(
+            "{change} round {round} is not waiting for your verdict"
+        )));
+    }
+    rt.nmk_verdict(caller.index, change, round, feedback)
+        .map_err(refuse)?;
+    Ok(match feedback {
+        None => Out {
+            text: format!("{change} 第 {round} 轮已验收"),
+            json: json!({"change": change, "round": round, "accepted": true}),
+        },
+        Some(_) => Out {
+            text: format!("{change} 第 {round} 轮已退回，原因作为信挂在 {change} 上"),
+            json: json!({"change": change, "round": round, "accepted": false}),
+        },
     })
 }

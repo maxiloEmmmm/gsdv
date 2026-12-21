@@ -2,27 +2,28 @@
 //! pause, routing to the caller's role (`common` for the read-only commands, then `main`, `n`,
 //! `m`, `k`; `doc` for the document commands the main dialogue and N share, `plain` for a plain
 //! agent's `gsdv spec`), and the one reply exit, which ends every reply to an M or a K with its
-//! unread line. A reply may be sent later ([`Responder`]), e.g. a spec write after the load
-//! that has its commit.
+//! unread line.
 mod common;
 mod doc;
 mod k;
+mod later;
 mod m;
 mod main;
 mod n;
 mod plain;
 
+pub(super) use later::Later;
+
 use super::*;
 use crate::nmk_cli::Command;
-use crate::nmk_journal::NmkEvent;
 use crate::nmk_ledger::AgentRole;
 use crate::nmk_socket::{Reply, Request};
 use serde_json::{Value, json};
 
 /// Who sent a command, as gsdv verified it, e.g. {m1, M, NS main, k: Some("k13")} for
 /// `gsdv nmk --as k13 …` run inside m1.
-#[derive(Debug, Clone)]
-pub(in crate::workspace::nmk) struct Caller {
+#[derive(Clone)]
+pub(super) struct Caller {
     /// Rail position of its workspace.
     pub index: usize,
     /// The agent process that ran it, e.g. "m1".
@@ -47,7 +48,7 @@ impl Caller {
 
 /// A command's answer before the unread line: compact text, and the same as JSON for
 /// `--json`. Example: {text: "你是 m1 …", json: {"agent": "m1", …}}.
-pub(in crate::workspace::nmk) struct Out {
+pub(super) struct Out {
     /// What the agent reads, e.g. "你是 m1（M · billing · NS Main）".
     pub text: String,
     /// The same for tests, e.g. {"agent": "m1"}.
@@ -55,34 +56,11 @@ pub(in crate::workspace::nmk) struct Out {
 }
 
 /// A handled command: Ok, or refused with the reason (text and JSON).
-pub(in crate::workspace::nmk) type Handled = Result<Out, Out>;
-
-/// Where one command's reply goes, held while the command finishes off the drain, e.g. n1's
-/// `spec edit` until the load that has its commit. Sent once through
-/// [`WorkspaceRuntime::nmk_respond`].
-pub(in crate::workspace::nmk) struct Responder {
-    /// The workspace of the call, e.g. /w (its rail position may change meanwhile).
-    workspace: PathBuf,
-    /// The caller as verified when the command arrived; None for a plain agent.
-    caller: Option<Caller>,
-    /// The verb, for the journal, e.g. "spec edit".
-    verb: &'static str,
-    /// `--json`: reply with JSON.
-    json: bool,
-    /// The waiting CLI call.
-    tx: tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
-}
-
-impl Responder {
-    /// The workspace of the call, e.g. /w.
-    pub(in crate::workspace::nmk) fn workspace(&self) -> &Path {
-        &self.workspace
-    }
-}
+pub(super) type Handled = Result<Out, Out>;
 
 /// A refusal whose JSON is `{"error": text}`. Example: "c9 belongs to m2" -> {text, {"error":
 /// "c9 belongs to m2"}}.
-pub(in crate::workspace::nmk) fn refuse(text: impl Into<String>) -> Out {
+pub(super) fn refuse(text: impl Into<String>) -> Out {
     let text = text.into();
     Out {
         json: json!({ "error": text }),
@@ -130,100 +108,69 @@ fn fingerprint(command: &Command, k: &Option<String>) -> u64 {
 }
 
 impl WorkspaceRuntime {
-    /// Handle one `gsdv nmk` request; its reply goes to `tx` now or, for a command that
-    /// finishes off the drain, later. Example: m1's `--as k13 whoami` -> "你是 m1:k13 …\n未读
-    /// 0 条（`gsdv nmk --as k13 inbox`）"; n1's `spec edit` -> after the load with its commit.
+    /// Handle one `gsdv nmk` request and send its reply; an M or K command waiting for
+    /// background work keeps the reply and answers later ([`Later`]). Afterwards every hold
+    /// whose waits are all done is released. Example: m1's `--as k13 whoami` -> "你是 m1:k13
+    /// …\n未读 0 条（`gsdv nmk --as k13 inbox`）".
     pub(super) fn nmk_request(
         &mut self,
         request: Request,
-        tx: tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
+        reply: tokio::sync::oneshot::Sender<Reply>,
     ) {
         let json = request.json;
         if request.command.is_signal() {
             self.nmk_hook(request);
-            let _ = tx.send(Ok(Value::Object(Default::default())));
+            let _ = reply.send(Ok(Value::Object(Default::default())));
             return;
         }
-        let mut responder = Responder {
-            workspace: request.workspace.clone(),
-            caller: None,
-            verb: request.command.verb(),
-            json,
-            tx,
-        };
         if matches!(
             request.command,
             Command::PlainAddStep { .. } | Command::PlainSubmit { .. }
         ) {
-            return plain::handle(self, request, responder);
+            return plain::handle(self, request, reply);
         }
         let caller = match self.nmk_caller(&request) {
             Ok(caller) => caller,
-            Err(error) => return self.nmk_respond(responder, Err(refuse(error))),
+            Err(error) => {
+                let out = refuse(error);
+                let _ = reply.send(Err(if json { out.json.to_string() } else { out.text }));
+                return;
+            }
         };
-        responder.caller = Some(caller.clone());
         let command = request.command;
+        let verb = command.verb();
         // For the M's process: a write command feeds its spin breaker; its own `inbox` ends
         // the nudge in flight.
-        if !command.reads_only() {
-            self.nmk_spin_command(
-                caller.index,
-                &caller.agent,
-                fingerprint(&command, &caller.k),
-            );
-        }
+        let fingerprint = (!command.reads_only()).then(|| fingerprint(&command, &caller.k));
         let reads_inbox =
             caller.role == AgentRole::M && caller.k.is_none() && matches!(command, Command::Inbox);
+        let path = self.slots[caller.index].data.path.clone();
+        let mut later = Some(Later::new(path, caller.clone(), json, verb, reply));
         let paused = self.workspace_store_paused.borrow().clone();
         let handled = match paused {
             Some(reason) if !command.reads_only() => Err(refuse(format!(
                 "NMK is paused: the workspace store could not be saved ({reason}); only read commands run until a save succeeds"
             ))),
             _ if common::owns(&command) => common::handle(self, &caller, command),
-            _ if caller.k.is_some() => k::handle(self, &caller, command),
+            _ if caller.k.is_some() => k::handle(self, &caller, command, &mut later),
             _ => match caller.role {
-                AgentRole::Main => return main::handle(self, &caller, command, responder),
-                AgentRole::N => return n::handle(self, &caller, command, responder),
-                AgentRole::M => m::handle(self, &caller, command),
+                AgentRole::Main => main::handle(self, &caller, command, &mut later),
+                AgentRole::N => n::handle(self, &caller, command, &mut later),
+                AgentRole::M => m::handle(self, &caller, command, &mut later),
             },
         };
-        if reads_inbox && handled.is_ok() {
+        let ok = handled.is_ok();
+        if let Some(fingerprint) = fingerprint {
+            self.nmk_spin_command(caller.index, &caller.agent, fingerprint);
+        }
+        if reads_inbox && ok {
             self.nmk_inbox_read(caller.index, &caller.agent);
         }
-        self.nmk_respond(responder, handled);
-    }
-
-    /// The one reply exit: journal the command and send its reply (with the unread line of
-    /// an M or a K). Example: (n1's spec edit, Ok(out)) -> journal `cmd` {n1, "spec edit",
-    /// ok}, the text to the CLI.
-    pub(in crate::workspace::nmk) fn nmk_respond(&self, responder: Responder, handled: Handled) {
-        let Responder {
-            workspace,
-            caller,
-            verb,
-            json,
-            tx,
-        } = responder;
-        let name = caller
-            .as_ref()
-            .map_or_else(|| "agent".to_owned(), Caller::name);
-        crate::nmk_journal::record(
-            &workspace,
-            NmkEvent::Cmd,
-            json!({"agent": name, "op": verb, "ok": handled.is_ok()}),
-        );
-        let reply = match caller {
-            // The workspace may have moved on the rail meanwhile.
-            Some(mut caller) => match self.slot_index_by_path(&workspace) {
-                Some(index) => {
-                    caller.index = index;
-                    self.nmk_reply(&caller, handled, json)
-                }
-                None => plain_reply(handled, json),
-            },
-            None => plain_reply(handled, json),
-        };
-        let _ = tx.send(reply);
+        // A handler that took the reply answers once its background work is done.
+        if let Some(later) = later {
+            self.nmk_answer(later, handled);
+        }
+        self.nmk_release_waits(caller.index);
     }
 
     /// Who sent a request: a live process with its token, an agent of the ledger; `--as` only
@@ -330,8 +277,8 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// The reply of a caller: a reply to an M or a K (`--as`) ends with its unread line,
-    /// counted from the ledger; `--json` carries it as `unread`. Example: m1 with 2 unread ->
+    /// The one reply exit: a reply to an M or a K (`--as`) ends with its unread line, counted
+    /// from the ledger; `--json` carries it as `unread`. Example: m1 with 2 unread ->
     /// "…\n未读 2 条（`gsdv nmk inbox`）"; n1 -> the text alone.
     fn nmk_reply(&self, caller: &Caller, handled: Handled, json: bool) -> Reply {
         let unread = match (caller.role, &caller.k) {
@@ -367,8 +314,7 @@ impl WorkspaceRuntime {
     }
 }
 
-/// A reply without an unread line (a plain agent, or a workspace closed meanwhile), e.g.
-/// (Ok(out), false) -> Ok(text).
+/// A reply without an unread line (a plain agent's), e.g. (Ok(out), false) -> Ok(text).
 fn plain_reply(handled: Handled, json: bool) -> Reply {
     let value = |out: Out| {
         if json {

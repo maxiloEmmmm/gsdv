@@ -1,24 +1,32 @@
 //! The main dialogue's commands: propose, answer (only the NS's focus, the item the user
 //! clicked), withdraw, assign, `m stop|start`, and the document commands it shares with N
 //! ([`super::doc`]).
-use super::{Caller, Handled, Out, Responder, doc, not_yours, refuse};
+use super::{Caller, Handled, Later, Out, doc, not_yours, refuse};
 use crate::nmk_cli::{AnswerBody, Command, Proposal as Asked};
 use crate::nmk_ledger::{AgentRole, MAIN_NS, Proposal, QKind};
 use crate::workspace::nmk::{StopM, WorkspaceRuntime};
 use serde_json::json;
 
-/// Run a main-dialogue command; the reply goes to `responder`. Example: `propose bind n1 m2
-/// "…"` -> "已提议 d3 …"; `inbox` -> refused (not a command of the main dialogue).
+/// Run a main-dialogue command; a document command takes the reply (`later`) and answers
+/// through it ([`super::doc`]). Example: `propose bind n1 m2 "…"` -> "已提议 d3 …"; `inbox`
+/// -> refused (not a command of the main dialogue).
 pub(super) fn handle(
     rt: &mut WorkspaceRuntime,
     caller: &Caller,
     command: Command,
-    responder: Responder,
-) {
+    later: &mut Option<Later>,
+) -> Handled {
     if doc::owns(&command) {
-        return doc::handle(rt, caller, command, responder);
+        let Some(later) = later.take() else {
+            return Err(refuse("this reply cannot wait"));
+        };
+        doc::handle(rt, caller, command, later);
+        return Ok(Out {
+            text: String::new(),
+            json: json!({}),
+        });
     }
-    let handled = match command {
+    match command {
         Command::Propose { what, reason } => propose(rt, caller, what, &reason),
         Command::Answer { id, body } => answer(rt, caller, &id, body),
         Command::Withdraw { id, reason } => withdraw(rt, caller, &id, &reason),
@@ -26,8 +34,7 @@ pub(super) fn handle(
         Command::MStop { m } => m_stop(rt, caller, &m),
         Command::MStart { m } => m_start(rt, caller, &m),
         other => Err(not_yours(&other, caller)),
-    };
-    rt.nmk_respond(responder, handled);
+    }
 }
 
 /// A ledger refusal as a command refusal, e.g. NotFocus -> "d150 is not the focus; …".

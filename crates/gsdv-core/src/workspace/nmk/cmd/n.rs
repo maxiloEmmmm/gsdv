@@ -1,24 +1,28 @@
 //! N's commands: the document commands ([`super::doc`]: spec writes, fact, branch, amend,
 //! cancel, submit smoke / research), and the verdict on its own smoke / research (accept,
 //! return). An N never raises a 待确认.
-use super::{Caller, Responder, doc, not_implemented, not_yours};
+use super::{Caller, Handled, Later, doc, not_yours, refuse};
 use crate::nmk_cli::Command;
 use crate::workspace::nmk::WorkspaceRuntime;
 
-/// Run an N command; the reply goes to `responder`. Example: `spec edit …` -> after the load
-/// with its commit; `inbox` -> refused (an N has no mailbox).
+/// Run an N command; a document command takes the reply (`later`) and answers through it,
+/// now or once its background work is done. Example: `spec edit …` -> after the load with
+/// its commit; `inbox` -> refused (an N has no mailbox).
 pub(super) fn handle(
     rt: &mut WorkspaceRuntime,
     caller: &Caller,
     command: Command,
-    responder: Responder,
-) {
-    if doc::owns(&command) {
-        return doc::handle(rt, caller, command, responder);
+    later: &mut Option<Later>,
+) -> Handled {
+    if !doc::owns(&command) {
+        return Err(not_yours(&command, caller));
     }
-    let handled = match command {
-        Command::Accept { .. } | Command::Return { .. } => Err(not_implemented(&command)),
-        other => Err(not_yours(&other, caller)),
+    let Some(later) = later.take() else {
+        return Err(refuse("this reply cannot wait"));
     };
-    rt.nmk_respond(responder, handled);
+    doc::handle(rt, caller, command, later);
+    Ok(super::Out {
+        text: String::new(),
+        json: serde_json::json!({}),
+    })
 }
