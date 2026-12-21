@@ -181,7 +181,7 @@ sequenceDiagram
 - **直接删掉**：`nmk_audit`、`claude_trust.sh`；Codex 并发配置写 20（内部 +1）。
 - 以上都在实践中验证，不合适再调。
 - **命令补定**（skill 起草时发现的缺口）：
-  - 主对话的角色值是 `c`；主对话可以用 `spec …` 改文档；可以向 M 发起 smoke / research；没有 `accept/return`。
+  - 主对话的角色值是 `c`；主对话可以用 `spec …` 改文档；可以向 M 发起 smoke / research。smoke / research 由**发起者**（N 或主对话）读完结果后自己 `accept/return` 收尾。
   - 新增 `propose ns NAME`。
   - **开发变更由 M 开**：M 收到文档变更信后，用 `start NODE` 开变更（节点已有在途变更时，信直接挂在那个变更上）。N 没有 `submit development`。
   - K 名下有多个变更时，`result`、`depend`、`ask`、`worktree` 都要带 `--change C`；只有一个时可省。
