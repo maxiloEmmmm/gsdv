@@ -25,6 +25,43 @@ pub enum NmkEvent {
     Session,
     /// An agent command and its outcome, e.g. {"agent":"m1:k13","op":"inbox","ok":false}.
     Cmd,
+    /// One attempt to return or build a change's worktree, e.g. {"change":"c34","by":"m1:k13"}.
+    WorktreePrepare,
+    /// The attempt gave the worktree, e.g. {"change":"c34","path":"…","rebuilt":true}.
+    WorktreeReady,
+    /// The attempt failed; the change is held with the reason, e.g. {"change":"c34","error":"…"}.
+    WorktreeFailed,
+    /// A `--cmd` run of a delivery (gate) or a landing changed state, e.g. {"change":"c34",
+    /// "purpose":"gate","state":"running"} or {"verdict":"failed","case":"a1"}.
+    Verify,
+    /// A delivery was checked or merged into the trial worktree, e.g. {"change":"c34",
+    /// "agent":"k13","outcome":"queued"}.
+    Merge,
+    /// A lane's trial worktree was rebuilt, e.g. {"lane":". · main","entries":["c34/k13"]}.
+    Integration,
+    /// A landing or check-off came to an outcome, e.g. {"change":"c34","outcome":"landed"}.
+    Land,
+    /// gsdv moved a target branch, e.g. {"change":"c34","old":"1b42…","new":"7c0d…"}.
+    TrunkAdvance,
+    /// A lane job failed, e.g. {"lane":". · main","error":"…"}.
+    MergeFailed,
+    /// A review round opened, e.g. {"change":"c34","round":1}.
+    Review,
+    /// gsdv accepted a round by itself, e.g. {"change":"c34","round":1}.
+    AutoAccept,
+    /// A round went to its M to read the diff, e.g. {"change":"c34","round":1,"why":"…"}.
+    ManagerReview,
+    /// A round was decided, e.g. {"change":"c34","round":1,"by":"m1","accepted":false}.
+    Verdict,
+    /// An action of a change was held, e.g. {"change":"c34","action":"land","reason":"…"}.
+    Block,
+    /// A hold went away, e.g. {"change":"c34","action":"land"}.
+    Unblock,
+    /// A hold was continued by its M or by gsdv once its waits were done, e.g.
+    /// {"change":"c34","by":"gsdv","why":"c7 landed"}.
+    Continue,
+    /// An M or K stopped the workspace, e.g. {"by":"m1:k13","reason":"disk full"}.
+    Halt,
     /// gsdv's "看看 inbox" nudge to an M and how it went, e.g. {"agent":"m1","via":"queue",
     /// "ok":false,"error":"codex queue exited with 1: …"}.
     Nudge,
@@ -45,6 +82,23 @@ impl NmkEvent {
             Self::NotReady => "not_ready",
             Self::Session => "session",
             Self::Cmd => "cmd",
+            Self::WorktreePrepare => "worktree_prepare",
+            Self::WorktreeReady => "worktree_ready",
+            Self::WorktreeFailed => "worktree_failed",
+            Self::Verify => "verify",
+            Self::Merge => "merge",
+            Self::Integration => "integration",
+            Self::Land => "land",
+            Self::TrunkAdvance => "trunk_advance",
+            Self::MergeFailed => "merge_failed",
+            Self::Review => "review",
+            Self::AutoAccept => "auto_accept",
+            Self::ManagerReview => "manager_review",
+            Self::Verdict => "verdict",
+            Self::Block => "block",
+            Self::Unblock => "unblock",
+            Self::Continue => "continue",
+            Self::Halt => "halt",
             Self::Nudge => "nudge",
             Self::Spin => "spin",
         }
