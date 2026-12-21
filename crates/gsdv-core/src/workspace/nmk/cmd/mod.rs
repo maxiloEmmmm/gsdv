@@ -91,6 +91,18 @@ pub(super) fn not_yours(command: &Command, caller: &Caller) -> Out {
     ))
 }
 
+/// The whole command and its K hashed, for the spin breaker: the same command again is nothing
+/// new. Example: (Declare {k13, [c34]}, None) twice -> the same number; with Some("k13") -> another.
+fn fingerprint(command: &Command, k: &Option<String>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    serde_json::to_string(command)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    k.hash(&mut hasher);
+    hasher.finish()
+}
+
 impl WorkspaceRuntime {
     /// Handle one `gsdv nmk` request and send its reply; an M or K command waiting for
     /// background work keeps the reply and answers later ([`Later`]). Afterwards every hold
@@ -131,6 +143,11 @@ impl WorkspaceRuntime {
         };
         let command = request.command;
         let verb = command.verb();
+        // For the M's process: a write command feeds its spin breaker; its own `inbox` ends
+        // the nudge in flight.
+        let fingerprint = (!command.reads_only()).then(|| fingerprint(&command, &caller.k));
+        let reads_inbox =
+            caller.role == AgentRole::M && caller.k.is_none() && matches!(command, Command::Inbox);
         let path = self.slots[caller.index].data.path.clone();
         let mut later = Some(Later::new(path, caller.clone(), json, verb, reply));
         let paused = self.workspace_store_paused.borrow().clone();
@@ -146,6 +163,13 @@ impl WorkspaceRuntime {
                 AgentRole::M => m::handle(self, &caller, command, &mut later),
             },
         };
+        let ok = handled.is_ok();
+        if let Some(fingerprint) = fingerprint {
+            self.nmk_spin_command(caller.index, &caller.agent, fingerprint);
+        }
+        if reads_inbox && ok {
+            self.nmk_inbox_read(caller.index, &caller.agent);
+        }
         // A handler that took the reply answers once its background work is done.
         if let Some(later) = later {
             self.nmk_answer(later, handled);
@@ -231,13 +255,24 @@ impl WorkspaceRuntime {
             Command::RegisterSession {
                 kind: reported,
                 session_id,
-                ..
+                inbox,
             } if reported == kind => {
+                // Claude's inbox socket is where its nudges go.
+                if let Some(live) = self
+                    .nmk_view_mut(&request.workspace)
+                    .and_then(|view| view.live.get_mut(&request.agent_id))
+                    && kind == AgentKind::Claude
+                    && inbox.is_some()
+                {
+                    live.inbox = inbox;
+                }
                 if let Err(error) =
                     self.nmk_register_session(index, &request.agent_id, &session_id, "hook")
                 {
                     log::warn!("{}: session not recorded: {error}", request.agent_id);
                 }
+                // Its address is known now: a nudge that waited for it can go.
+                self.nmk_nudge(index, &request.agent_id);
             }
             Command::ClaudeActivity { busy } if kind == AgentKind::Claude => {
                 self.nmk_set_busy(&request.workspace, &request.agent_id, busy);

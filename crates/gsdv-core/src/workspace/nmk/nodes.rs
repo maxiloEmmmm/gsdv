@@ -7,9 +7,14 @@ use crate::nmk_ledger::AgentRole;
 use crate::nmk_model::{NmkRequirement, WorkspaceMode};
 use crate::workspace::nmk_entry::{EngineStage, EngineWaiter};
 mod input;
+mod lifecycle;
+mod nudge;
 mod role_prompt;
+mod spin;
 mod terminal;
 pub use input::NmkInput;
+pub use lifecycle::StopM;
+use nudge::Nudge;
 
 /// Runtime NMK state of one workspace. Example: closing a terminal keeps its process alive.
 #[derive(Default)]
@@ -35,6 +40,10 @@ pub struct WorkspaceNodes {
     pub(super) lease_gate: crate::workspace_env::Gate,
     /// Runtime state of the verification and landing line (runs and lane jobs in flight).
     pub(super) line: super::line::LineState,
+    /// The ledger revision the M processes were last brought in line with (start, stop,
+    /// nudge), e.g. Some(12); None until the workspace is ready to run them. Written only by
+    /// `lifecycle::nmk_reconcile`.
+    reconciled: Option<u64>,
 }
 
 /// A process and the capability bound to its lifetime, e.g. m1's current Codex generation.
@@ -60,6 +69,26 @@ pub struct LiveNode {
     /// Codex runs begun (the host's `run_starts`) that `busy` already went through, so a turn
     /// that began and ended between two title reads still makes both edges.
     runs_seen: u64,
+    /// Its role, e.g. M (only an M gets nudges and the spin check).
+    pub(super) role: AgentRole,
+    /// The environment it was launched with, which `codex queue` runs in too, e.g.
+    /// {GSDV_NMK_TOKEN: "…", TMPDIR: "…"}.
+    env: std::collections::HashMap<String, String>,
+    /// Claude's inbox socket from its SessionStart hook, e.g. Some(/tmp/claude-…/inbox.sock);
+    /// None for Codex or before the hook.
+    pub(in crate::workspace::nmk) inbox: Option<PathBuf>,
+    /// Where gsdv's "看看 inbox" nudge to this process stands (M only).
+    nudge: Nudge,
+    /// Nudges handed to the transport so far; a transport result applies only to the latest.
+    nudges_sent: u64,
+    /// Turn bookkeeping of the spin breaker (M only).
+    turns: crate::nmk_turn_loop::TurnLoop,
+    /// The spin breaker marked it 疑似空转: turns in a row without new input or a new command.
+    /// The process keeps running; a turn with progress clears it.
+    pub(super) spinning: bool,
+    /// Its last turn edge or user input (or its launch), e.g. 3 min ago: an unshown N or main
+    /// dialogue idle this long is stopped.
+    active_at: std::time::Instant,
     /// The background launch; dropped (aborted) with the process.
     launch: tokio::task::JoinHandle<()>,
 }
@@ -86,6 +115,11 @@ pub struct AgentRow {
     pub running: bool,
     /// That process is in a turn.
     pub busy: bool,
+    /// An M marked 疑似空转 by the spin breaker (its process still runs), e.g. true after
+    /// three empty turns in a row.
+    pub spinning: bool,
+    /// An M its main dialogue stopped (`m stop`); gsdv does not start it by itself.
+    pub stopped_by_main: bool,
     /// Launch failure or exit status, e.g. Some("exit 1").
     pub status: Option<String>,
 }
@@ -135,6 +169,10 @@ impl WorkspaceRuntime {
                 busy: view
                     .and_then(|view| view.live.get(id))
                     .is_some_and(|live| live.busy),
+                spinning: view
+                    .and_then(|view| view.live.get(id))
+                    .is_some_and(|live| live.spinning),
+                stopped_by_main: agent.stopped_by_main,
                 status: view.and_then(|view| view.statuses.get(id).cloned()),
             })
             .collect();
@@ -358,6 +396,21 @@ impl WorkspaceRuntime {
                     .into(),
             );
         }
+        if self.terminal_wake.is_none() {
+            return Err("Terminal context is not attached".into());
+        }
+        // An M comes back to its inbox first: a Resume mail names its K with work, and the
+        // nudge is its first prompt (scenario 18).
+        let first_prompt = (role == AgentRole::M).then_some(crate::nmk_nudge::TEXT);
+        if role == AgentRole::M {
+            self.nmk_m_comes_back(index, id)?;
+        }
+        let slot = &self.slots[index];
+        let ledger = self.nmk_ledger(index)?;
+        let agent = ledger
+            .agents
+            .get(id)
+            .ok_or_else(|| format!("no agent {id} in this workspace's ledger"))?;
         let ws = &slot.data;
         let ns_label = ledger
             .ns
@@ -451,6 +504,7 @@ impl WorkspaceRuntime {
         let (launch_id, launch_path) = (id.to_owned(), path.clone());
         let journal = serde_json::json!({"agent": id, "provider": kind.to_string(),
             "model_provider": provider, "session": session});
+        let launch_env = env.clone();
         let launch = crate::task::spawn_on(&self.background_runtime, async move {
             if let Some(tmp) = &tmp_dir
                 && let Err(error) = tokio::fs::create_dir_all(tmp).await
@@ -473,7 +527,12 @@ impl WorkspaceRuntime {
                     handle,
                     sink,
                     metadata.session_id.as_deref(),
-                    Some((&prompt, env)),
+                    Some(NmkLaunch {
+                        role_prompt: &prompt,
+                        role,
+                        env: launch_env,
+                        first_prompt,
+                    }),
                 )
                 .map_err(|err| err.to_string());
                 (tx)(RuntimeEvent::TerminalSpawned(
@@ -484,6 +543,15 @@ impl WorkspaceRuntime {
                 ));
             }));
         });
+        let mut turns = crate::nmk_turn_loop::TurnLoop::default();
+        // The first prompt is the M's nudge: in flight until it runs `inbox`, and input that
+        // feeds its first turn.
+        let nudge = if first_prompt.is_some() {
+            turns.input();
+            Nudge::InFlight
+        } else {
+            Nudge::None
+        };
         let view = self.slots[index].nmk.get_or_insert_default();
         view.statuses.insert(id.to_owned(), "Starting…".into());
         view.live.insert(
@@ -498,6 +566,14 @@ impl WorkspaceRuntime {
                 session: None,
                 busy: false,
                 runs_seen: 0,
+                role,
+                env,
+                inbox: None,
+                nudge,
+                nudges_sent: 0,
+                turns,
+                spinning: false,
+                active_at: std::time::Instant::now(),
                 launch,
             },
         );

@@ -74,6 +74,12 @@ impl LedgerFile {
         self.ledger.as_deref().map_err(String::as_str)
     }
 
+    /// The revision of the ledger in memory: a different value means it changed since, e.g. 3
+    /// after three edits. Readers compare it to act once per change.
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
     /// The ledger to change; the change is owed to the disk. Example: edit() then unsaved() ->
     /// Some(write of rev 1); an unreadable ledger -> Err and nothing owed.
     pub fn edit(&mut self) -> Result<&mut Ledger, String> {
