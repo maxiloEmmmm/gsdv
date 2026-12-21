@@ -8,6 +8,8 @@ mod m;
 mod main;
 mod n;
 mod plain;
+#[cfg(test)]
+mod skills_test;
 
 use crate::agent::AgentKind;
 use crate::nmk_model::NmkTaskKind;
