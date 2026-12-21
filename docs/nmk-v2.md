@@ -143,7 +143,7 @@ sequenceDiagram
   - N、主对话用 **Codex**（frank，可随意开）；
   - M 用 **Claude**：**全程只有一个 Claude 会话**，里面可以有多个 subagent；多次测试都复用同一个会话，**不能 clear**。
 - 不涉及 Claude 特性的测试，用什么都行（假 provider、Codex 随意开）。**只要涉及 Claude 特性，必须遵守上一条，不得违反。**
-- 真实 Codex 一律用 provider **frank**、模型 **gpt-6.2-sol**、effort **high**。
+- 真实 Codex 一律用 provider **frank**、模型 **gpt-6.2-sol**、effort **high**、**fast** 模式。
 
 ## 10 · v1 踩过的坑：v2 必须逐条回归的场景
 
