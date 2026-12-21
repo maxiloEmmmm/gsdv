@@ -180,3 +180,12 @@ sequenceDiagram
 - **smoke、research 的结果**：存在 gsdv，查询时看；合并冲突发信给 M。
 - **直接删掉**：`nmk_audit`、`claude_trust.sh`；Codex 并发配置写 20（内部 +1）。
 - 以上都在实践中验证，不合适再调。
+- **命令补定**（skill 起草时发现的缺口）：
+  - 主对话的角色值是 `c`；主对话可以用 `spec …` 改文档；可以向 M 发起 smoke / research；没有 `accept/return`。
+  - 新增 `propose ns NAME`。
+  - **开发变更由 M 开**：M 收到文档变更信后，用 `start NODE` 开变更（节点已有在途变更时，信直接挂在那个变更上）。N 没有 `submit development`。
+  - K 名下有多个变更时，`result`、`depend`、`ask`、`worktree` 都要带 `--change C`；只有一个时可省。
+  - 给 K 的信新增几类：验证失败、依赖满足、被退回、已合入；挂在变更上，K 读到、M 看到汇总。
+  - 去掉 `block --hold ready`（gsdv 不追踪 K）。
+  - 读规则统一用 `rules`（K 用 `gsdv nmk --as kNN rules`）。
+  - 空转熔断：M 里跑着 K，停 M 会连带停掉所有 K，所以**只在 M 那一行标「疑似空转」，不自动停进程**。
