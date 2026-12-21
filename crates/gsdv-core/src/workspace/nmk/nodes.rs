@@ -115,30 +115,6 @@ impl Drop for LiveNode {
     }
 }
 
-/// One agent as the NMK view lists it, e.g. {m1, M, "billing", NS Main, running}.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentRow {
-    /// Agent ID, e.g. "m1".
-    pub id: String,
-    /// Its role.
-    pub role: AgentRole,
-    /// Its name, e.g. "billing".
-    pub label: String,
-    /// Its NS's name, e.g. "Main".
-    pub ns: String,
-    /// A process runs for it.
-    pub running: bool,
-    /// That process is in a turn.
-    pub busy: bool,
-    /// An M marked 疑似空转 by the spin breaker (its process still runs), e.g. true after
-    /// three empty turns in a row.
-    pub spinning: bool,
-    /// An M its main dialogue stopped (`m stop`); gsdv does not start it by itself.
-    pub stopped_by_main: bool,
-    /// Launch failure or exit status, e.g. Some("exit 1").
-    pub status: Option<String>,
-}
-
 impl WorkspaceNodes {
     /// The NMK engine's stage, e.g. `Ready` once git passed; views read it.
     pub fn engine(&self) -> EngineStage {
@@ -159,42 +135,6 @@ impl WorkspaceNodes {
 }
 
 impl WorkspaceRuntime {
-    /// The agents of a workspace's ledger in NS order (main dialogue, N, M), with their
-    /// processes. Example: a fresh ledger -> [c-main (Main, NS Main)].
-    pub fn nmk_agent_rows(&self, path: &Path) -> Vec<AgentRow> {
-        let Some(slot) = self.slots.iter().find(|slot| slot.data.path == path) else {
-            return Vec::new();
-        };
-        let Ok(ledger) = slot.data.nmk_ledger.get() else {
-            return Vec::new();
-        };
-        let view = slot.nmk.as_ref();
-        let mut rows: Vec<AgentRow> = ledger
-            .agents
-            .iter()
-            .map(|(id, agent)| AgentRow {
-                id: id.clone(),
-                role: agent.role,
-                label: agent.label.clone(),
-                ns: ledger
-                    .ns
-                    .get(&agent.ns)
-                    .map_or_else(|| agent.ns.clone(), |ns| ns.label.clone()),
-                running: view.is_some_and(|view| view.running(id)),
-                busy: view
-                    .and_then(|view| view.live.get(id))
-                    .is_some_and(|live| live.busy),
-                spinning: view
-                    .and_then(|view| view.live.get(id))
-                    .is_some_and(|live| live.spinning),
-                stopped_by_main: agent.stopped_by_main,
-                status: view.and_then(|view| view.statuses.get(id).cloned()),
-            })
-            .collect();
-        rows.sort_by(|a, b| (&a.ns, a.role, &a.id).cmp(&(&b.ns, b.role, &b.id)));
-        rows
-    }
-
     /// Restore a workspace's NMK on open: a stored N:M:K view is revalidated (git check)
     /// before it shows. Example: settings {mode: Nmk} -> engine check, then the view.
     pub fn restore_nmk_mode(&mut self, index: usize) {

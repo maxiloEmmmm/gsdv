@@ -1,8 +1,7 @@
 //! TUI 只读 Workflow 浏览器与轻量 Markdown 渲染。
 
 use super::*;
-use crate::workspace::workflow::workflow_step_node_at_path;
-use std::borrow::Cow;
+use crate::workspace::workflow::workflow_selected_markdown;
 
 /// TUI Workflow 浏览器的持久帧状态。
 ///
@@ -40,7 +39,7 @@ pub(super) fn sync_browser(
     let Some(tree) = tree else {
         return;
     };
-    let selection_exists = selected_markdown(tree, browser.selected.as_ref()).is_some();
+    let selection_exists = workflow_selected_markdown(tree, browser.selected.as_ref()).is_some();
     if !selection_exists {
         // 虚拟根（工作区根没有规格）不可选：取第一个有规格的仓库。
         browser.selected = workflow_trees_for_display(tree).first().map(|repo| {
@@ -77,73 +76,4 @@ pub(super) fn workflow_targets(tree: &WorkflowTree) -> Vec<WorkflowSelectionTarg
         }
     }
     targets
-}
-
-/// 查找当前选择对应的 step。
-///
-/// 适用场景：右下角只渲染选中 step 自己的 Markdown。示例：[1,0] -> 第二个父 step 的首个子 step。
-fn selected_step<'a>(
-    task: &'a WorkflowTaskNode,
-    selected: Option<&WorkflowSelectionTarget>,
-) -> Option<&'a WorkflowStepNode> {
-    let WorkflowSelectionTarget::Step {
-        task_path,
-        step_path,
-    } = selected?
-    else {
-        return None;
-    };
-    if task_path != &task.path {
-        return None;
-    }
-    workflow_step_node_at_path(&task.steps, step_path)
-}
-
-/// 返回当前选择对应的完整 Markdown 文档。
-///
-/// 适用场景：root、project 和 task 使用同一个只读预览。示例：task -> 原始 task Markdown。
-pub(super) fn selected_markdown<'a>(
-    tree: &'a WorkflowTree,
-    selected: Option<&WorkflowSelectionTarget>,
-) -> Option<Cow<'a, str>> {
-    let selected = selected?;
-    for current in workflow_trees(tree) {
-        match selected {
-            WorkflowSelectionTarget::WorkspaceRoot { root_path }
-                if &current.root_path == root_path =>
-            {
-                return Some(Cow::Borrowed(&current.content));
-            }
-            WorkflowSelectionTarget::Project { root_path } => {
-                if let Some(project) = current
-                    .projects
-                    .iter()
-                    .find(|project| &project.root_path == root_path)
-                {
-                    return Some(Cow::Borrowed(&project.content));
-                }
-            }
-            WorkflowSelectionTarget::Task { task_path }
-            | WorkflowSelectionTarget::Step { task_path, .. } => {
-                if let Some(task) = current
-                    .projects
-                    .iter()
-                    .flat_map(|project| &project.tasks)
-                    .find(|task| &task.path == task_path)
-                {
-                    return match selected {
-                        WorkflowSelectionTarget::Task { .. } => {
-                            Some(Cow::Borrowed(task.desc.as_str()))
-                        }
-                        WorkflowSelectionTarget::Step { .. } => selected_step(task, Some(selected))
-                            .map(|step| Cow::Borrowed(step.desc.as_str())),
-                        WorkflowSelectionTarget::WorkspaceRoot { .. }
-                        | WorkflowSelectionTarget::Project { .. } => None,
-                    };
-                }
-            }
-            WorkflowSelectionTarget::WorkspaceRoot { .. } => {}
-        }
-    }
-    None
 }

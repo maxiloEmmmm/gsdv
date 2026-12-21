@@ -185,6 +185,16 @@ pub enum AppDialog {
         title: String,
         message: String,
     },
+    /// 「+ NS」 of the NMK view: the new NS's ID and name being typed, e.g. {/w, "search",
+    /// "Search"}.
+    NewNs {
+        /// The NMK workspace the NS goes into, e.g. "/w".
+        workspace: PathBuf,
+        /// Its ID (letters, digits, -), e.g. "search".
+        id: String,
+        /// Its name; empty takes the ID, e.g. "Search".
+        label: String,
+    },
 }
 
 /// workflow 删除确认弹窗中的删除目标。
@@ -298,6 +308,9 @@ pub enum DialogCommand {
     SetAgentHelixWorkDir(usize, AgentSlotId, String),
     ConfirmThemeSwitch(ThemeMode),
     RestartWithoutResume,
+    /// Create an NS in the NMK workspace at `PathBuf` with ID and name, e.g. (/w, "search",
+    /// "Search").
+    NewNs(PathBuf, String, String),
 }
 
 impl AppDialog {

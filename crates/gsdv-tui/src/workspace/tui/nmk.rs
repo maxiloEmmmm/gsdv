@@ -181,11 +181,7 @@ impl NmkTui {
                 None
             }
             Center::Doc(node) => {
-                let title = model
-                    .tree
-                    .iter()
-                    .find(|row| !row.reference && row.node == *node)
-                    .map_or_else(|| node.clone(), |row| row.path.clone());
+                let title = model.doc_title(node);
                 put(
                     frame,
                     TuiRect::new(header.x, header.y, header.width, 1),
@@ -198,7 +194,7 @@ impl NmkTui {
                 None
             }
             Center::Agent(id) => {
-                let title = agent_title(&model, id, language);
+                let title = model.agent_title(id, language);
                 put(
                     frame,
                     TuiRect::new(header.x, header.y, header.width, 1),
@@ -513,27 +509,6 @@ impl NmkTui {
             )));
         }
     }
-}
-
-/// The center header of an agent: its NS and name. Example: "c-main" -> "Main · Main dialogue
-/// (c-main)"; "n1" -> "Main · N ui (n1)".
-fn agent_title(model: &NmkView, id: &str, language: AppLanguage) -> String {
-    for ns in &model.ns {
-        if ns.main == id {
-            return format!(
-                "{} · {} ({id})",
-                ns.label,
-                i18n::text(language, "Main dialogue")
-            );
-        }
-        if let Some(n) = ns.n.iter().find(|n| n.id == id) {
-            return format!("{} · N {} ({id})", ns.label, n.label);
-        }
-        if let Some(m) = ns.m.iter().find(|m| m.id == id) {
-            return format!("{} · M {} ({id})", ns.label, m.label);
-        }
-    }
-    id.to_owned()
 }
 
 /// The 「+ NS」 form: the new NS's ID (letters, digits, -) and name. Example: ("search",

@@ -834,7 +834,7 @@ fn workflow_agent_menu_items(
 /// 绘制 root/project 只读 Markdown 工作台。
 ///
 /// 适用场景：尚未选 task。示例：Repo -> root.md Preview。
-fn workflow_column_markdown_preview(
+pub(super) fn workflow_column_markdown_preview(
     ui: &mut Ui,
     blocks: &[markdown_preview::MarkdownBlock],
     theme_mode: theme::ThemeMode,

@@ -1,73 +1,78 @@
-import { defineComponent, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { defineComponent, onBeforeUnmount, onMounted, ref } from "vue";
 import { t } from "../i18n.js";
 
 const NMK_RECONNECT_BASE_DELAY_MS = 500;
 const NMK_RECONNECT_MAX_DELAY_MS = 8000;
 
 /**
- * Names an NMK agent when only its id is known.
+ * Sends one NMK view action of a workspace; the next snapshot shows its effect.
  *
- * Example: "n-i-export" -> "N · export"; "k13" -> "K13".
+ * Example: ("abc", { type: "pending", id: "d1" }) -> POST /api/nmk/action, resolves on 200.
  */
-export function nmkAgentTitle(id) {
-  const agent = String(id ?? "");
-  if (agent.startsWith("n-i-")) {
-    return `N · ${agent.slice(4)}`;
+export async function postNmkAction(workspaceId, action) {
+  const response = await fetch("/api/nmk/action", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ workspace_id: workspaceId, action }),
+  });
+  if (!response.ok) {
+    throw new Error(t("NMK action failed: {status}", { status: response.status }));
   }
-  return agent.startsWith("n-") ? "N" : agent.toUpperCase();
 }
 
 /**
- * Keeps the tree rows whose ancestors are all expanded, marking rows with children.
+ * The title of an NS's main dialogue page.
  *
- * Example: [a(0), b(1)] with a collapsed -> [a(hasChildren)].
+ * Example: { label: "Main" } -> "Main · Main dialogue".
  */
-function visibleTreeRows(rows, collapsed) {
+export function nmkMainTitle(ns) {
+  return `${ns.label} · ${t("Main dialogue")}`;
+}
+
+/**
+ * A process glyph: busy, running, or not running.
+ *
+ * Example: { running: true, busy: false } -> "●".
+ */
+function liveGlyph(live) {
+  if (!live?.running) {
+    return "○";
+  }
+  return live.busy ? "◐" : "●";
+}
+
+/**
+ * Keeps the 概览 tree rows whose ancestors are all unfolded, marking rows that fold.
+ * Every row starts folded.
+ *
+ * Example: [repo(0), task(1)] with repo folded -> [repo(fold)].
+ */
+function visibleTreeRows(rows, unfolded) {
   const visible = [];
   let hiddenBelow = Infinity;
   rows.forEach((row, index) => {
-    const level = Number(row.level) || 0;
-    if (level > hiddenBelow) {
+    const depth = Number(row.depth) || 0;
+    if (depth > hiddenBelow) {
       return;
     }
     hiddenBelow = Infinity;
     const next = rows[index + 1];
-    const hasChildren = Boolean(next) && (Number(next.level) || 0) > level;
-    visible.push({ row, hasChildren });
-    if (hasChildren && collapsed.has(row.node_id)) {
-      hiddenBelow = level;
+    const folds = !row.reference && Boolean(next) && (Number(next.depth) || 0) > depth;
+    visible.push({ row, folds });
+    if (folds && !unfolded.has(row.node)) {
+      hiddenBelow = depth;
     }
   });
   return visible;
 }
 
 /**
- * Lists the node ids above one row, nearest first.
+ * The NMK page of one workspace (docs/nmk-v2.md §7): the halt banner, the NS list with its tabs
+ * N / M / 概览 and 「+ NS」, and the global 待确认 list grouped by NS.
  *
- * Example: rows a(0), b(1), c(2), target c -> ["b", "a"].
- */
-function treeAncestors(rows, nodeId) {
-  const index = rows.findIndex((row) => row.node_id === nodeId && !row.ref);
-  if (index < 0) {
-    return [];
-  }
-  const ancestors = [];
-  let level = Number(rows[index].level) || 0;
-  for (let cursor = index - 1; cursor >= 0 && level > 0; cursor -= 1) {
-    const rowLevel = Number(rows[cursor].level) || 0;
-    if (rowLevel < level) {
-      ancestors.push(rows[cursor].node_id);
-      level = rowLevel;
-    }
-  }
-  return ancestors;
-}
-
-/**
- * The NMK page of one workspace: the user's questions and the document tree.
- *
- * Props: `tab` holds per-page view state (folded rows, highlighted row) so it
- * survives switching tabs; `onOpenAgent(id, label)` opens an agent page.
+ * Props: `tab` holds per-page view state (selected NS and tab, unfolded tree rows, the + NS
+ * form) so it survives switching tabs; `onOpenAgent(id, title, question)` opens an agent page,
+ * with the clicked 待确认 item as its detail.
  */
 export default defineComponent({
   name: "NmkPage",
@@ -82,7 +87,6 @@ export default defineComponent({
   setup(props) {
     const snapshot = ref(null);
     const error = ref("");
-    const treeElement = ref(null);
     let socket = null;
     let reconnectTimer = 0;
     let reconnectAttempt = 0;
@@ -138,82 +142,73 @@ export default defineComponent({
     }
 
     /**
-     * Folds or unfolds one tree row.
+     * Sends an action and shows a refusal under the banner.
+     *
+     * Example: { type: "resume_pause" } -> POST; a 404 -> "NMK action failed: 404".
      */
-    function toggleRow(nodeId) {
-      const next = new Set(props.tab.collapsed);
-      if (next.has(nodeId)) {
-        next.delete(nodeId);
-      } else {
-        next.add(nodeId);
+    async function act(action) {
+      props.tab.actionError = "";
+      try {
+        await postNmkAction(props.tab.workspaceId, action);
+        return true;
+      } catch (failure) {
+        props.tab.actionError = failure instanceof Error ? failure.message : String(failure);
+        return false;
       }
-      props.tab.collapsed = next;
     }
 
     /**
-     * Jumps from a reference to its target row: unfolds its ancestors, scrolls to it and marks it.
+     * Click on an NS: select it, start its main dialogue and open its page (the TUI's OpenNs).
      *
-     * Example: "↗ Export" -> the Export row is shown and highlighted.
+     * Example: Main -> c-main runs, the "Main · Main dialogue" page opens.
      */
-    function jumpToRow(nodeId) {
-      const rows = snapshot.value?.tree ?? [];
-      const next = new Set(props.tab.collapsed);
-      for (const ancestor of treeAncestors(rows, nodeId)) {
-        next.delete(ancestor);
-      }
-      props.tab.collapsed = next;
-      props.tab.highlight = nodeId;
-      nextTick(() => {
-        const target = [...(treeElement.value?.querySelectorAll("[data-node-id]") ?? [])].find(
-          (element) => element.dataset.nodeId === nodeId,
-        );
-        target?.scrollIntoView({ block: "center" });
-      });
+    function openNs(ns) {
+      props.tab.selectedNs = ns.id;
+      act({ type: "open_ns", ns: ns.id });
+      props.onOpenAgent(ns.main, nmkMainTitle(ns), null);
     }
 
     /**
-     * Sends the user's words about a node (「改」) to its owner N, then opens that N like the TUI.
+     * Click on a 待确认 item: the §6 flow (focus, the main dialogue runs and gets the item
+     * once), then its main dialogue page with the item's detail.
      *
-     * Example: ("n-…-t001", "先做后端") -> POST /api/nmk/tell, then the owner's page.
+     * Example: d1 of Main -> POST pending d1, page c-main with d1's detail.
      */
-    async function submitTell(row) {
-      const text = (props.tab.tellDraft ?? "").trim();
-      if (!text || props.tab.tellSending) {
+    async function openPending(ns, question) {
+      if (await act({ type: "pending", id: question.id })) {
+        props.onOpenAgent(ns.main, nmkMainTitle(ns), question);
+      }
+    }
+
+    /**
+     * Creates the NS of the + NS form, then closes the form.
+     *
+     * Example: id "search", name "Search" -> POST new_ns.
+     */
+    async function submitNewNs() {
+      const id = (props.tab.newNsId ?? "").trim();
+      if (!id) {
         return;
       }
-      props.tab.tellSending = true;
-      props.tab.tellError = "";
-      try {
-        const response = await fetch("/api/nmk/tell", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ workspace_id: props.tab.workspaceId, node_id: row.node_id, text }),
-        });
-        if (!response.ok) {
-          throw new Error(t("tell api failed: {status}", { status: response.status }));
-        }
-        props.tab.tellNode = null;
-        props.tab.tellDraft = "";
-        if (row.owner) {
-          props.onOpenAgent(row.owner, nmkAgentTitle(row.owner));
-        }
-      } catch (failure) {
-        props.tab.tellError = failure instanceof Error ? failure.message : String(failure);
-      } finally {
-        props.tab.tellSending = false;
+      if (await act({ type: "new_ns", id, label: (props.tab.newNsLabel ?? "").trim() })) {
+        props.tab.newNsOpen = false;
+        props.tab.newNsId = "";
+        props.tab.newNsLabel = "";
+        props.tab.selectedNs = id;
       }
     }
 
     /**
-     * The status words with how long it has waited. Example: {text: "等 d165", minutes: 12} -> "等 d165 · 12 min".
+     * Folds or unfolds one 概览 tree row.
      */
-    function statusLine(status) {
-      if (!status) {
-        return "";
+    function toggleRow(node) {
+      const next = new Set(props.tab.unfolded);
+      if (next.has(node)) {
+        next.delete(node);
+      } else {
+        next.add(node);
       }
-      return Number.isFinite(status.minutes)
-        ? `${status.text} · ${t("{minutes} min", { minutes: status.minutes })}`
-        : status.text;
+      props.tab.unfolded = next;
     }
 
     onMounted(connect);
@@ -227,204 +222,333 @@ export default defineComponent({
     });
 
     /**
-     * Renders one question card; clicking it opens the asking agent.
+     * The halt banner: why the workspace paused and 「确认恢复」.
      */
-    function renderQuestion(question) {
+    function renderPause(pause) {
       return (
-        <button
-          type="button"
-          class="nmk-page__question"
-          key={question.id}
-          onClick={() => props.onOpenAgent(question.agent, question.agent_label)}
-        >
-          <span class="nmk-page__question-head">
-            <span class="nmk-page__agent">{question.agent_label}</span>
-            {Number.isFinite(question.waited_minutes) ? (
-              <span class="nmk-page__waited">
-                {t("Waited {minutes} min", { minutes: question.waited_minutes })}
-              </span>
-            ) : null}
+        <div class="nmk-page__pause" role="alert">
+          <span class="nmk-page__pause-text">
+            {t("NMK paused: {reason}", { reason: pause.reason })}
+            <span class="nmk-page__muted"> · {pause.reported_by}</span>
           </span>
-          <span class="nmk-page__question-text">{question.question}</span>
-          {question.options?.length ? (
-            <span class="nmk-page__options">
-              {question.options.map((option) => (
-                <span
-                  key={option}
-                  class={{
-                    "nmk-page__option": true,
-                    "nmk-page__option--recommended": option === question.recommend,
-                  }}
-                >
-                  {option}
-                </span>
-              ))}
-            </span>
-          ) : null}
-          {question.recommend ? (
-            <span class="nmk-page__recommend">
-              {t("Recommended")}: {question.recommend}
-            </span>
-          ) : null}
-        </button>
-      );
-    }
-
-    /**
-     * Renders one tree row: fold caret, title, K labels, status on the right.
-     */
-    function renderTreeRow({ row, hasChildren }) {
-      const reference = Boolean(row.ref);
-      const collapsed = props.tab.collapsed.has(row.node_id);
-      return (
-        <div
-          class={{
-            "nmk-page__row": true,
-            "nmk-page__row--ref": reference,
-            "nmk-page__row--highlight": !reference && props.tab.highlight === row.node_id,
-          }}
-          data-node-id={reference ? undefined : row.node_id}
-          key={`${row.node_id}:${row.ref ?? ""}`}
-          style={{ paddingLeft: `${8 + (Number(row.level) || 0) * 16}px` }}
-          role="button"
-          tabindex="0"
-          onClick={() => {
-            if (reference) {
-              jumpToRow(row.ref);
-            } else if (row.owner) {
-              props.onOpenAgent(row.owner, nmkAgentTitle(row.owner));
-            }
-          }}
-        >
-          <span
-            class="nmk-page__caret"
-            aria-hidden={!hasChildren}
-            onClick={(event) => {
-              if (!hasChildren) {
-                return;
-              }
-              event.stopPropagation();
-              toggleRow(row.node_id);
-            }}
+          <button
+            type="button"
+            class="nmk-page__primary"
+            onClick={() => act({ type: "resume_pause" })}
           >
-            {hasChildren ? (collapsed ? "▸" : "▾") : ""}
-          </span>
-          <span class="nmk-page__row-title" title={row.id}>
-            {reference ? `↗ ${row.id} ${row.title}` : row.title}
-          </span>
-          {row.questions > 0 ? (
-            <span class="nmk-page__row-questions" title={t("Questions for you")}>
-              ? {row.questions}
-            </span>
-          ) : null}
-          {(row.workers ?? []).map((worker) => (
-            <button
-              type="button"
-              class="nmk-page__worker"
-              key={worker}
-              onClick={(event) => {
-                event.stopPropagation();
-                props.onOpenAgent(worker, nmkAgentTitle(worker));
-              }}
-            >
-              {nmkAgentTitle(worker)}
-            </button>
-          ))}
-          {row.in_flight > 0 ? (
-            <span class="nmk-page__in-flight" title={t("In flight below")}>
-              {row.in_flight}
-            </span>
-          ) : null}
-          <span
-            class={["nmk-page__status", row.status ? `nmk-page__status--${row.status.kind}` : ""]}
-          >
-            {statusLine(row.status)}
-          </span>
-          {!reference ? (
-            <button
-              type="button"
-              class="nmk-page__tell"
-              aria-label={t("Tell the owner about {name}", { name: row.title })}
-              onClick={(event) => {
-                event.stopPropagation();
-                props.tab.tellNode = props.tab.tellNode === row.node_id ? null : row.node_id;
-                props.tab.tellError = "";
-              }}
-            >
-              {t("Tell")}
-            </button>
-          ) : null}
+            {t("Confirm resume")}
+          </button>
         </div>
       );
     }
 
     /**
-     * The 「改」 input under its row: the user's words go to the node's owner N.
+     * One NS row: process glyph, name, pending and in-flight counts, marks.
      */
-    function renderTellInput(row) {
+    function renderNsRow(ns) {
+      return (
+        <button
+          type="button"
+          key={ns.id}
+          class={{
+            "nmk-page__ns": true,
+            "nmk-page__ns--selected": ns.id === props.tab.selectedNs,
+          }}
+          data-ns={ns.id}
+          onClick={() => openNs(ns)}
+        >
+          <span class="nmk-page__glyph">{liveGlyph(ns.main_live)}</span>
+          <span class="nmk-page__ns-label">{ns.label}</span>
+          <span class="nmk-page__badge" title={t("Pending")}>
+            ?{ns.pending.length}
+          </span>
+          <span class="nmk-page__badge" title={t("In flight")}>
+            ↻{ns.in_flight.length}
+          </span>
+          {ns.stall ? <span class="nmk-page__mark">{t("Stalled")}</span> : null}
+          {ns.spin ? <span class="nmk-page__mark">{t("Suspected spin")}</span> : null}
+        </button>
+      );
+    }
+
+    /**
+     * Tab N: each N with `>_` and 在用 / 已休眠.
+     */
+    function renderN(ns, statuses) {
+      if (!ns.n.length) {
+        return <div class="nmk-page__empty">{t("No N yet")}</div>;
+      }
+      return ns.n.map((n) => (
+        <div class="nmk-page__agent-row" key={n.id}>
+          <span class="nmk-page__glyph">{liveGlyph(n.live)}</span>
+          <span class="nmk-page__agent-name">
+            {n.id} · {n.label}
+          </span>
+          <button
+            type="button"
+            class="nmk-page__open"
+            aria-label={t("Open {name}", { name: n.id })}
+            onClick={() => props.onOpenAgent(n.id, `N · ${n.label}`, null)}
+          >
+            {">_"}
+          </button>
+          <span class="nmk-page__muted">{t(n.live.running ? "In use" : "Parked")}</span>
+          {statuses?.[n.id] ? <div class="nmk-page__status-line">{statuses[n.id]}</div> : null}
+        </div>
+      ));
+    }
+
+    /**
+     * Tab M: each M with `>_`, its process, how many K it declared, unread mail, marks and its
+     * open changes. K are counted, never listed.
+     */
+    function renderM(ns, statuses) {
+      if (!ns.m.length) {
+        return <div class="nmk-page__empty">{t("No M yet")}</div>;
+      }
+      return ns.m.map((m) => (
+        <div class="nmk-page__agent-row" key={m.id}>
+          <span class="nmk-page__glyph">{liveGlyph(m.live)}</span>
+          <span class="nmk-page__agent-name">
+            {m.id} · {m.label}
+          </span>
+          <button
+            type="button"
+            class="nmk-page__open"
+            aria-label={t("Open {name}", { name: m.id })}
+            onClick={() => props.onOpenAgent(m.id, `M · ${m.label}`, null)}
+          >
+            {">_"}
+          </button>
+          <span class="nmk-page__muted">{t(m.live.running ? "Running" : "Not running")}</span>
+          <div class="nmk-page__status-line">
+            K {m.ks} · {t("Unread {count}", { count: m.unread })}
+            {m.stall ? <span class="nmk-page__mark">{t("Stalled")}</span> : null}
+            {m.live.spinning ? <span class="nmk-page__mark">{t("Suspected spin")}</span> : null}
+            {m.idle_unclaimed ? <span class="nmk-page__mark">{t("Unclaimed work")}</span> : null}
+          </div>
+          {m.flights.map((flight) => (
+            <div
+              class={{ "nmk-page__flight": true, "nmk-page__flight--unclaimed": flight.unclaimed }}
+              key={flight.change}
+            >
+              {flight.change} {flight.state_text}
+            </div>
+          ))}
+          {statuses?.[m.id] ? <div class="nmk-page__status-line">{statuses[m.id]}</div> : null}
+        </div>
+      ));
+    }
+
+    /**
+     * One 待确认 item: ▶ marks its NS's focus. Clicking runs the §6 flow.
+     */
+    function renderQuestion(ns, question) {
+      return (
+        <button
+          type="button"
+          class={{ "nmk-page__question": true, "nmk-page__question--focus": question.focus }}
+          key={question.id}
+          data-question={question.id}
+          onClick={() => openPending(ns, question)}
+        >
+          <span class="nmk-page__question-head">
+            <span class="nmk-page__question-id">
+              {question.focus ? "▶ " : ""}
+              {question.id}
+            </span>
+            <span class="nmk-page__muted">{question.asker}</span>
+            {question.node_path ? (
+              <span class="nmk-page__muted nmk-page__question-node">{question.node_path}</span>
+            ) : null}
+          </span>
+          <span class="nmk-page__question-text">{question.text}</span>
+        </button>
+      );
+    }
+
+    /**
+     * 概览: in-flight changes, this NS's 待确认, and its unfinished document tree (folded).
+     */
+    function renderOverview(ns) {
+      const rows = visibleTreeRows(ns.tree, props.tab.unfolded);
+      return (
+        <div class="nmk-page__overview">
+          <h3 class="nmk-page__subheading">{t("In flight")}</h3>
+          {ns.in_flight.length ? (
+            ns.in_flight.map((flight) => (
+              <div
+                class={{ "nmk-page__flight": true, "nmk-page__flight--unclaimed": flight.unclaimed }}
+                key={flight.change}
+              >
+                {flight.change} {flight.m} {flight.state_text}
+              </div>
+            ))
+          ) : (
+            <div class="nmk-page__empty">{t("Nothing in flight")}</div>
+          )}
+          <h3 class="nmk-page__subheading">
+            {t("Pending ({count})", { count: ns.pending.length })}
+          </h3>
+          {ns.pending.map((question) => renderQuestion(ns, question))}
+          <h3 class="nmk-page__subheading">{t("Documents")}</h3>
+          {rows.length ? (
+            <div class="nmk-page__tree">
+              {rows.map(({ row, folds }) => (
+                <div
+                  key={`${row.node}:${row.reference}`}
+                  class={{ "nmk-page__row": true, "nmk-page__row--ref": row.reference }}
+                  data-node={row.node}
+                  style={{ paddingLeft: `${8 + (Number(row.depth) || 0) * 16}px` }}
+                  role={folds ? "button" : undefined}
+                  onClick={() => folds && toggleRow(row.node)}
+                >
+                  <span class="nmk-page__caret">
+                    {folds ? (props.tab.unfolded.has(row.node) ? "▾" : "▸") : ""}
+                  </span>
+                  <span class="nmk-page__row-title">
+                    {row.reference ? `↗ ${row.title}` : row.title}
+                  </span>
+                  {row.open > 0 ? <span class="nmk-page__badge">↻{row.open}</span> : null}
+                  {row.route ? <span class="nmk-page__mark">R</span> : null}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div class="nmk-page__empty">{t("Nothing unfinished")}</div>
+          )}
+        </div>
+      );
+    }
+
+    /**
+     * The selected NS's tabs N / M / 概览.
+     */
+    function renderNsTabs(ns, statuses) {
+      const tabs = [
+        ["n", "N"],
+        ["m", "M"],
+        ["overview", t("Overview")],
+      ];
+      const current = props.tab.nsTab ?? "n";
+      return (
+        <div class="nmk-page__ns-tabs">
+          <div class="nmk-page__tab-strip" role="tablist">
+            {tabs.map(([key, label]) => (
+              <button
+                type="button"
+                role="tab"
+                key={key}
+                aria-selected={current === key}
+                class={{ "nmk-page__tab": true, "nmk-page__tab--active": current === key }}
+                onClick={() => {
+                  props.tab.nsTab = key;
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div class="nmk-page__tab-body" role="tabpanel">
+            {current === "n"
+              ? renderN(ns, statuses)
+              : current === "m"
+                ? renderM(ns, statuses)
+                : renderOverview(ns)}
+          </div>
+        </div>
+      );
+    }
+
+    /**
+     * The + NS form.
+     */
+    function renderNewNs() {
       return (
         <form
-          class="nmk-page__tell-form"
-          key={`tell:${row.node_id}`}
-          style={{ paddingLeft: `${32 + (Number(row.level) || 0) * 16}px` }}
+          class="nmk-page__new-ns"
           onSubmit={(event) => {
             event.preventDefault();
-            submitTell(row);
+            submitNewNs();
           }}
         >
           <input
-            class="nmk-page__tell-input"
-            aria-label={t("Tell the owner about {name}", { name: row.title })}
-            placeholder={t("What should change? It goes to {owner}", { owner: nmkAgentTitle(row.owner) })}
-            value={props.tab.tellDraft ?? ""}
+            class="nmk-page__input"
+            aria-label={t("NS ID")}
+            placeholder={t("NS ID, e.g. search")}
+            value={props.tab.newNsId ?? ""}
             onInput={(event) => {
-              props.tab.tellDraft = event.target.value;
+              props.tab.newNsId = event.target.value;
             }}
           />
-          <button type="submit" class="nmk-page__tell-send" disabled={props.tab.tellSending}>
-            {t("Send input")}
+          <input
+            class="nmk-page__input"
+            aria-label={t("NS name")}
+            placeholder={t("Name (optional)")}
+            value={props.tab.newNsLabel ?? ""}
+            onInput={(event) => {
+              props.tab.newNsLabel = event.target.value;
+            }}
+          />
+          <button type="submit" class="nmk-page__primary">
+            {t("Create")}
           </button>
-          {props.tab.tellError ? (
-            <span class="nmk-page__tell-error">{t(props.tab.tellError)}</span>
-          ) : null}
         </form>
       );
     }
 
     return () => {
       const data = snapshot.value;
-      const questions = data?.questions ?? [];
-      const rows = data?.tree ?? [];
+      const nsList = data?.ns ?? [];
+      const selected = nsList.find((ns) => ns.id === props.tab.selectedNs) ?? nsList[0];
+      const groups = data?.pending ?? [];
+      const total = groups.reduce((sum, group) => sum + group.items.length, 0);
       return (
         <div class="nmk-page">
           {error.value ? <div class="nmk-page__error">{t(error.value)}</div> : null}
-          <section class="nmk-page__section" aria-label={t("Questions for you")}>
-            <h2 class="nmk-page__heading">
-              {t("Questions for you")}
-              {questions.length ? <span class="nmk-page__count">{questions.length}</span> : null}
-            </h2>
-            {!data ? (
-              <div class="nmk-page__empty">{t("Loading NMK...")}</div>
-            ) : questions.length ? (
-              <div class="nmk-page__questions">{questions.map(renderQuestion)}</div>
-            ) : (
-              <div class="nmk-page__empty">{t("No questions for you")}</div>
-            )}
-          </section>
-          <section class="nmk-page__section" aria-label={t("Documents")}>
-            <h2 class="nmk-page__heading">{t("Documents")}</h2>
-            {data && rows.length === 0 ? (
-              <div class="nmk-page__empty">{t("No documents yet")}</div>
-            ) : (
-              <div class="nmk-page__tree" ref={treeElement}>
-                {visibleTreeRows(rows, props.tab.collapsed).flatMap((item) =>
-                  !item.row.ref && props.tab.tellNode === item.row.node_id
-                    ? [renderTreeRow(item), renderTellInput(item.row)]
-                    : [renderTreeRow(item)],
+          {data?.pause ? renderPause(data.pause) : null}
+          {props.tab.actionError ? (
+            <div class="nmk-page__error">{props.tab.actionError}</div>
+          ) : null}
+          {!data || data.loading ? (
+            <div class="nmk-page__empty">{t("Loading NMK...")}</div>
+          ) : (
+            <div class="nmk-page__layout">
+              <section class="nmk-page__section" aria-label="NS">
+                <h2 class="nmk-page__heading">
+                  NS
+                  <button
+                    type="button"
+                    class="nmk-page__add"
+                    onClick={() => {
+                      props.tab.newNsOpen = !props.tab.newNsOpen;
+                    }}
+                  >
+                    + NS
+                  </button>
+                </h2>
+                {props.tab.newNsOpen ? renderNewNs() : null}
+                <div class="nmk-page__ns-list">{nsList.map(renderNsRow)}</div>
+                {selected ? renderNsTabs(selected, data.statuses) : null}
+              </section>
+              <section class="nmk-page__section" aria-label={t("Pending")}>
+                <h2 class="nmk-page__heading">
+                  {t("Pending")}
+                  {total ? <span class="nmk-page__count">{total}</span> : null}
+                </h2>
+                {groups.length ? (
+                  groups.map((group) => (
+                    <div class="nmk-page__group" key={group.ns}>
+                      <div class="nmk-page__group-label">{group.label}</div>
+                      {group.items.map((question) => renderQuestion(group, question))}
+                    </div>
+                  ))
+                ) : (
+                  <div class="nmk-page__empty">{t("Nothing pending")}</div>
                 )}
-              </div>
-            )}
-          </section>
+              </section>
+            </div>
+          )}
         </div>
       );
     };

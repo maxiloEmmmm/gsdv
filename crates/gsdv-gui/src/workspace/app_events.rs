@@ -371,6 +371,13 @@ impl GsdvGuiApp {
                 self.process_pending_font_settings();
             }
             AppEvent::Workspace(event) => self.ctl.handle_workspace_event(event),
+            AppEvent::NmkDocParsed { key, blocks } => {
+                // Only the parse the center still waits for is kept.
+                if self.nmk.doc_requested == key {
+                    self.nmk.doc = Some((key, Arc::new(blocks)));
+                    self.ctl.mark_render_dirty();
+                }
+            }
             // TUI 循环在这里之前已经消费；GUI 不产生，直接忽略。
             AppEvent::MarkdownParsed {
                 ws,
