@@ -910,6 +910,23 @@ fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEve
             }
             emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::StateChanged);
         }
+        // The event loop ended. A child killed by a signal has no exit code, so no ChildExit
+        // came before: without this the process would look alive forever.
+        PtyEvent::Exit => {
+            if let Ok(mut state) = drainer.runtime_state.lock()
+                && state.exited_status.is_none()
+            {
+                state.exited_status = Some(KILLED_BY_SIGNAL);
+                if drainer.kind == TerminalSurfaceKind::Agent {
+                    state.abnormal_exit = Some(AgentProcessExit {
+                        command: drainer.command.clone(),
+                        status: exit_status_label(KILLED_BY_SIGNAL),
+                        session_id: drainer.launched_session_id.clone(),
+                    });
+                }
+            }
+            emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::StateChanged);
+        }
         PtyEvent::Title(title) => {
             if let Ok(mut state) = drainer.runtime_state.lock() {
                 set_terminal_title(&mut state, (!title.is_empty()).then_some(title));
@@ -931,9 +948,6 @@ fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEve
         PtyEvent::MouseCursorDirty | PtyEvent::CursorBlinkingChange => {
             crate::perf_log::count("terminal.drain.repaint_only");
             emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::Repaint);
-        }
-        other => {
-            record_unhandled_pty_event(pty_event_kind(&other));
         }
     }
 }
@@ -1795,7 +1809,16 @@ pub fn command_display(shell: &str, args: &[String]) -> String {
         .join(" ")
 }
 
+/// The exit status of a child ended by a signal (SIGKILL, SIGSEGV, …): alacritty has no exit
+/// code for it and sends only `Exit`.
+const KILLED_BY_SIGNAL: i32 = -1;
+
+/// The words for an exit status, e.g. 1 -> "exit code 1"; [`KILLED_BY_SIGNAL`] -> "killed by a
+/// signal".
 fn exit_status_label(code: i32) -> String {
+    if code == KILLED_BY_SIGNAL {
+        return "killed by a signal".to_owned();
+    }
     format!("exit code {code}")
 }
 

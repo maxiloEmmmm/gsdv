@@ -72,8 +72,8 @@ pub struct MRow {
     pub unread: usize,
     /// Its open changes in ID order.
     pub flights: Vec<Flight>,
-    /// 停摆: open changes nobody claimed, no unread mail, and the M not running — nothing
-    /// will move until someone starts it.
+    /// 停摆: open changes and the M not running — its K run inside it, so nothing moves until
+    /// someone starts it (claimed or not, unread or not).
     pub stall: bool,
     /// 有在途变更没人做: the M runs idle with no unread mail while open changes are unclaimed.
     pub idle_unclaimed: bool,
@@ -145,7 +145,9 @@ pub fn m_rows(ledger: &Ledger, live: &BTreeMap<String, Live>, ns: Option<&str>) 
                 stopped_by_main: agent.stopped_by_main,
                 ks: ledger.declarations_of(id).cloned().unwrap_or_default(),
                 unread,
-                stall: unclaimed && unread == 0 && !live.running,
+                // Its K run inside it: an M not running moves none of its changes, claimed or
+                // not (a crashed M is not restarted by gsdv, a stopped one waits for `m start`).
+                stall: !flights.is_empty() && !live.running,
                 idle_unclaimed: unclaimed && unread == 0 && live.running && !live.busy,
                 flights,
             }

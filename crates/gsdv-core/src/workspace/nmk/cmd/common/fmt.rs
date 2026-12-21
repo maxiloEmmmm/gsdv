@@ -91,12 +91,11 @@ pub(super) fn flight(view: &View, flight: &Flight, stalled: bool) -> String {
     if flight.unread > 0 {
         line.push_str(&format!(" · 未读 {}", flight.unread));
     }
-    if flight.unclaimed {
-        line.push_str(if stalled {
-            " · ⚠停摆"
-        } else {
-            " · ⚠无人认领"
-        });
+    // Every change of a stalled M is stuck; otherwise only an unclaimed one is marked.
+    if stalled {
+        line.push_str(" · ⚠停摆");
+    } else if flight.unclaimed {
+        line.push_str(" · ⚠无人认领");
     }
     line
 }
@@ -142,15 +141,18 @@ pub(super) fn m_row(view: &View, row: &MRow, indent: &str) -> String {
     text
 }
 
-/// The §11 marks of an M row in words, e.g. stall -> ["⚠ 停摆：c35 没有 K 认领、m1 没有未读也不在跑
-/// → 主对话 `m start m1`"].
+/// The §11 marks of an M row in words, e.g. stall -> ["⚠ 停摆：c35、c36 在途，m1 不在跑（它的 K
+/// 随它停）→ 主对话 `m start m1`"].
 pub(super) fn marks(row: &MRow) -> Vec<String> {
     let unclaimed = row.unclaimed().join("、");
     let mut marks = Vec::new();
     if row.stall {
+        let open: Vec<&str> = row.flights.iter().map(|f| f.change.as_str()).collect();
         marks.push(format!(
-            "⚠ 停摆：{unclaimed} 没有 K 认领，{} 没有未读也不在跑 → 主对话 `m start {}`",
-            row.id, row.id
+            "⚠ 停摆：{} 在途，{} 不在跑（它的 K 随它停）→ 主对话 `m start {}`",
+            open.join("、"),
+            row.id,
+            row.id
         ));
     }
     if row.idle_unclaimed {

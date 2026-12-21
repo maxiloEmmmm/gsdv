@@ -239,7 +239,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     text = out('c-main', ['status', '--ns', 'Search'])
     check(text.include?('M m3「finder」未运行（主对话停的） · K 0 · 未读 0 · 在途 1'), 'status m3 row', text)
     check(text.include?('c3 开发 m3/— 等派工') && text.include?('⚠停摆'), 'c3 marked stalled', text)
-    check(text.include?('⚠ 停摆：c3 没有 K 认领，m3 没有未读也不在跑 → 主对话 `m start m3`'), 'm3 stall mark', text)
+    check(text.include?('⚠ 停摆：c3 在途，m3 不在跑（它的 K 随它停）→ 主对话 `m start m3`'), 'm3 stall mark', text)
     status = JSON.parse(out('c-main', ['--json', 'status', '--all']))
     m3 = status['ns'].find { |ns| ns['id'] == 'search' }['m'].first
     check(m3['stall'] && !m3['live']['running'] && m3['flights'].first['unclaimed'], 'status --json m3 stall', m3)
