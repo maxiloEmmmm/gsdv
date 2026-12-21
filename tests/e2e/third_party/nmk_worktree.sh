@@ -41,9 +41,10 @@ begin
   check.(ready.dig('seed', 'seeded').to_a.include?('target/'), 'seeding journaled', ready)
   again = scene.json('m1', %w[worktree --change c1], as: 'k13')
   check.(again['path'] == tree.('c1') && again['rebuilt'] == false, 'asking again returns the same tree', again)
-  ledger = scene.ledger
-  check.(ledger.dig('worktrees', 'c1', 'path') == tree.('c1') && ledger.dig('changes', 'c1', 'base', 'branch') == 'main',
-         'ledger keeps the tree and the lane', ledger['worktrees'])
+  scene.wait_for('ledger keeps the tree and the lane') do
+    ledger = scene.ledger
+    ledger.dig('worktrees', 'c1', 'path') == tree.('c1') && ledger.dig('changes', 'c1', 'base', 'branch') == 'main'
+  end
   puts 'ok per change: own tree and branch, seeded copy-on-write, a second ask returns it'
 
   # 2. A folder holding another repository's worktree is rebuilt; that work is kept as wip there.
@@ -82,7 +83,7 @@ begin
   File.delete(tree.('c3'))
   fixed = scene.json('m1', %w[worktree c3], as: 'k15')
   check.(fixed['path'] == tree.('c3'), 'the cleared path is built', fixed)
-  check.(scene.ledger.dig('changes', 'c3', 'blocks').to_a.empty?, 'the hold is lifted', scene.ledger.dig('changes', 'c3'))
+  scene.wait_for('the hold is lifted (ledger saved)') { scene.ledger.dig('changes', 'c3', 'blocks').to_a.empty? }
   puts 'ok blocked path: 3 asks, 3 attempts, no retry loop, held once; cleared -> built, hold lifted'
 
   # 4. A deleted folder is rebuilt from the branch on the next ask; its commits are kept.

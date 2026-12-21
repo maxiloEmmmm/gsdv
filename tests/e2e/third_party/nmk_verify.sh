@@ -80,8 +80,9 @@ begin
   scene.json('m1', ['declare', 'k4', d])
   scene.commit(tree.(c), 'src/gamma.txt', "gamma\n")
   scene.commit(tree.(d), 'tests/delta_test.txt', "delta\n")
-  deliver.('k3', 'sc0003', ['--cmd', 'test -f src/gamma.txt'])
+  # c4 first: its gate runs on the trunk before c3 lands.
   deliver.('k4', 'sd0004', ['--cmd', 'test -f tests/delta_test.txt'])
+  deliver.('k3', 'sc0003', ['--cmd', 'test -f src/gamma.txt'])
   landed.(c)
   scene.wait_for("#{d} manager review") { rows.('manager_review', d).any? }
   scene.json('m1', ['accept', d, '1'])
@@ -103,6 +104,7 @@ begin
 
   # G. Trunk rewritten (like `git pull --rebase`) and edited again: deliveries cut before it go in.
   g, h = change.('sg0007'), change.('sh0008')
+  sleep 2
   doc = "gsdv-spec/ps/#{NmkScene::PROJECT}/#{NmkScene::TASK}"
   edit = ->(from, to) { File.write(File.join(scene.workspace, doc), File.read(File.join(scene.workspace, doc)).sub(from, to)) }
   edit.('任务说明。', '任务说明（e1）。')
@@ -114,7 +116,7 @@ begin
   scene.commit(tree.(h), 'src/theta.txt', "theta\n")
   scene.git('reset', '-q', '--hard', 'HEAD~1')
   scene.commit(scene.workspace, 'mate.txt', "mate\n")
-  scene.git('cherry-pick', '-q', e1)
+  scene.git('cherry-pick', e1)
   edit.('任务说明（e1）。', '任务说明（e2）。')
   scene.git('commit', '-qam', 'spec e2')
   check.(!system('git', '-C', scene.workspace, 'merge-base', '--is-ancestor', e1, 'main'), 'main was rewritten')
