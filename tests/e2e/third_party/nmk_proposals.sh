@@ -85,10 +85,10 @@ NmkV2Tui.run('proposals', LEDGER) do |t|
   t.check(row['status'] == 1 && row['err'].include?('not a command of n1'), 'an N does not answer', row)
   row = t.run('n1', ['propose', 'm', 'x', 'y'])
   t.check(row['status'] == 1 && row['err'].include?('not a command of n1'), 'an N does not propose', row)
-  ledger = t.saved('four proposals pending') { |l| question(l, 'd4') }
-  t.check(ledger['agents'].keyt.sort == %w[c-main m1 m2 n1 n2], 'nothing created before a confirmation', ledger['agents'])
+  ledger = t.saved('four proposals pending') { |l| question.(l, 'd4') }
+  t.check(ledger['agents'].keys.sort == %w[c-main m1 m2 n1 n2], 'nothing created before a confirmation', ledger['agents'])
 
-  focut.call('d1')
+  focus.call('d1')
   row = t.run('c-main', ['answer', 'd2', '--yes'])
   t.check(row['status'] == 1 && row['err'].include?('d2 is not the focus; the user is on d1'), 'only the focus', row)
   row = t.run('c-main', ['answer', 'd1', '好'])
@@ -97,18 +97,18 @@ NmkV2Tui.run('proposals', LEDGER) do |t|
   t.check(row['status'].zero? && row['out'].include?('新建了 m3'), 'confirm new M', row)
   t.saved('m3 created') { |l| l.dig('agents', 'm3', 'label') == 'gamma' && l.dig('questions', 'd1', 'state', 'state') == 'confirmed' }
 
-  focut.call('d2')
+  focus.call('d2')
   row = t.run('c-main', ['answer', 'd2', '--no', '先不要'])
   t.check(row['status'].zero? && row['out'].include?('已否决'), 'reject new N', row)
   ledger = t.saved('d2 rejected') { |l| l.dig('questions', 'd2', 'state', 'state') == 'rejected' }
   t.check(!ledger['agents'].key?('n3'), 'a rejected proposal creates nothing', ledger['agents'])
 
-  focut.call('d3')
+  focus.call('d3')
   row = t.run('c-main', ['answer', 'd3', '--yes'])
   t.check(row['status'].zero?, 'confirm bind', row)
   t.saved('n1 bound to m1') { |l| l.fetch('bindings', []).include?({'n' => 'n1', 'm' => 'm1'}) }
 
-  focut.call('d4')
+  focus.call('d4')
   row = t.run('c-main', ['answer', 'd4', '--yes'])
   t.check(row['status'].zero? && row['out'].include?('新建了 search'), 'confirm new NS', row)
   t.saved('NS search with its main dialogue') { |l| l.dig('ns', 'search') && l.dig('agents', 'c-search', 'role') == 'main' }
@@ -127,24 +127,24 @@ NmkV2Tui.run('proposals', LEDGER) do |t|
   row = edit.call('c-main', 'ccccc3', '记录日志。', '记录访问日志。')
   t.check(row['status'].zero? && row['out'].include?('已进待确认 d5'), 'unowned node from the main dialogue -> 待确认', row)
   ledger = t.saved('d5 asks which M') { |l| l.dig('questions', 'd5', 'kind', 'kind') == 'route' }
-  t.check(question(ledger, 'd5')['ns'] == 'main' && question(ledger, 'd5')['text'].include?('交给哪个 M'), 'd5', question(ledger, 'd5'))
+  t.check(question.(ledger, 'd5')['ns'] == 'main' && question.(ledger, 'd5')['text'].include?('交给哪个 M'), 'd5', question.(ledger, 'd5'))
   t.open(1, 'n1')
   row = edit.call('n1', 'ddddd4', '统计。', '统计 PV。')
   t.check(row['status'].zero? && row['out'].include?('文档变更 workspace#p001/t002/ddddd4 → m1'), 'an N bound to one M sends there', row)
   row = edit.call('n2', 'ccccc3', '记录访问日志。', '记录访问和错误日志。')
   t.check(row['status'].zero? && row['out'].include?('已进待确认 d5'), 'an N bound to several M adds to the same 待确认', row)
-  ledger = t.saved('d5 holds both changes') { |l| question(l, 'd5')['detail'].to_t.linet.size >= 2 }
+  ledger = t.saved('d5 holds both changes') { |l| question.(l, 'd5')['detail'].to_s.lines.size >= 2 }
   t.check(!ledger['questions'].key?('d6'), 'no second question for the node', ledger['questions'].keys)
   mail = ledger.fetch('mail', [])
   t.check(mail.any? { |m| m['m'] == 'm1' && m['text'].start_with?('n2 changed workspace#p001/t001/aaaaa1') }, 'm1 mailed', mail)
   t.check(mail.any? { |m| m['m'] == 'm2' && m['text'].start_with?('n2 changed workspace#p001/t001/bbbbb2') }, 'm2 mailed', mail)
 
-  focut.call('d5')
+  focus.call('d5')
   row = t.run('c-main', ['answer', 'd5', 'm2'])
   t.check(row['status'].zero? && row['out'].include?('交给 m2'), 'answer which M', row)
   ledger = t.saved('ccccc3 belongs to m2') { |l| l.dig('doc_owner', 'workspace#p001/t002/ccccc3') == 'm2' }
   parked = ledger['mail'].find { |m| m['m'] == 'm2' && m['text'].include?('workspace#p001/t002/ccccc3') }
-  t.check(parked && parked['text'].include?('日志') && question(ledger, 'd5')['state']['state'] == 'answered', 'the parked change mailed to m2', ledger['mail'])
+  t.check(parked && parked['text'].include?('日志') && question.(ledger, 'd5')['state']['state'] == 'answered', 'the parked change mailed to m2', ledger['mail'])
   puts 'ok routing: inherited, step override, unowned -> 待确认 (one per node), N with one M, answer assigns'
 
   # 3. m stop / m start.
@@ -155,18 +155,15 @@ NmkV2Tui.run('proposals', LEDGER) do |t|
   t.check(row['status'].zero? && row['out'].include?('已进待确认 d6'), 'm stop with open changes asks first', row)
   row = t.run('c-main', ['m', 'stop', 'm2'])
   t.check(row['status'].zero? && row['out'].include?('m2 已停'), 'an idle M stops at once', row)
-  t.saved('m2 stopped, d6 pending') { |l| l.dig('agents', 'm2', 'stopped_by_main') && question(l, 'd6') }
-  focut.call('d6')
-  t.open(3, 'm1')
-  pid = File.readlines(t.peer('m1', '.pids')).last.to_i
+  t.saved('m2 stopped, d6 pending') { |l| l.dig('agents', 'm2', 'stopped_by_main') && question.(l, 'd6') }
+  before = t.pids('m1').size
+  focus.call('d6')
+  # m1 has an open change and is not stopped: gsdv brings it back on start.
+  t.wait_for('m1 running after the restart', 60) { t.pids('m1').size > before && t.alive?(t.pids('m1').last) }
+  pid = t.pids('m1').last
   row = t.run('c-main', ['answer', 'd6', '--yes'])
   t.check(row['status'].zero? && row['out'].include?('m1 已强行停下'), 'confirm the stop', row)
-  t.wait_for('m1 process gone', 20) do
-    Procest.kill(0, pid)
-    false
-  rescue Errno::ESRCH
-    true
-  end
+  t.wait_for('m1 process gone', 20) { !t.alive?(pid) }
   t.saved('m1 stopped by main') { |l| l.dig('agents', 'm1', 'stopped_by_main') }
   before = t.pids('m2').size
   row = t.run('c-main', ['m', 'start', 'm2'])
