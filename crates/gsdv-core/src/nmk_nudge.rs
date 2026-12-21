@@ -1,7 +1,55 @@
-//! The fixed "看看 inbox" nudge gsdv sends an idle M with unread mail: the two transports, one
-//! per CLI. Which M gets one and when is the runtime's business.
-use std::{collections::HashMap, path::Path, process::Stdio};
+//! The fixed "看看 inbox" nudge gsdv sends an idle M with unread mail: its text and the two
+//! transports, one per CLI. Which M gets one and when is the runtime's business
+//! (`workspace/nmk/nodes/nudge.rs`).
+use std::{collections::HashMap, path::Path, path::PathBuf, process::Stdio, time::Duration};
 use tokio::process::Command;
+
+/// The one nudge text, also an M's first prompt: look at the inbox, with the command.
+/// Example: what `codex queue --message=…` carries.
+pub const TEXT: &str = "看看 inbox：运行 `\"${GSDV_BIN:-gsdv}\" nmk inbox`";
+
+/// Longest wait for a transport, e.g. a `codex queue` that never exits fails after 15 s.
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Where an M takes a nudge without its terminal: its CLI's own side channel.
+/// Example: Codex thread "0199…" or Claude's /tmp/claude-…/inbox.sock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Address {
+    /// The live Codex thread, for `codex queue --thread`.
+    Codex(String),
+    /// The Claude session's inbox socket (absolute path).
+    Claude(PathBuf),
+}
+
+impl Address {
+    /// The journal's name of the transport, e.g. Codex -> "queue", Claude -> "inbox".
+    pub fn via(&self) -> &'static str {
+        match self {
+            Self::Codex(_) => "queue",
+            Self::Claude(_) => "inbox",
+        }
+    }
+}
+
+/// Hand [`TEXT`] to an M through its address, within [`TIMEOUT`]; `cwd` and `env` are the M's
+/// launch folder and environment (for `codex queue`). Example: (Codex("0199…"), /w, env) ->
+/// Ok once codex exits 0; a refused socket -> Err("connection refused …").
+pub async fn send(
+    address: Address,
+    cwd: PathBuf,
+    env: HashMap<String, String>,
+) -> Result<(), String> {
+    let deliver = async {
+        match &address {
+            Address::Codex(thread) => queue_codex(&cwd, &env, thread, TEXT).await,
+            Address::Claude(socket) => post_claude(socket, TEXT).await,
+        }
+    };
+    match tokio::time::timeout(TIMEOUT, deliver).await {
+        Ok(result) => result.map_err(|error| format!("{error:#}")),
+        Err(_) => Err(format!("no answer within {} s", TIMEOUT.as_secs())),
+    }
+}
 
 /// Queue text into a live Codex thread with `codex queue`; a busy thread takes it as its next
 /// turn, independent of what the user is typing.
