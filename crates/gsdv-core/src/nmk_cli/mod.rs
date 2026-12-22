@@ -490,7 +490,7 @@ Usage: gsdv nmk [--as kNN] [--json] COMMAND …
 Replies to an M or a K end with 「未读 N 条」.
 
 Any role (read-only):
-  help [c|n|m|k]                           this text, or that role's rules
+  help [c|n|m|k | COMMAND]                 this text, that role's rules, or one command's usage
   rules                                    your role's rules (K: --as kNN rules)
   whoami                                   who gsdv takes you for
   status [--ns NS | --all]                 NS, N, M rows (K, unread, open changes, 停摆 / 空转)
@@ -617,8 +617,9 @@ fn global_flags<'a, 'b>(words: &'b [&'a str]) -> Result<(CallFlags, &'b [&'a str
     }
 }
 
-/// `help [ROLE]`, answered without gsdv; None for any other command. Example: [] or ["help"]
-/// -> the command list; ["help", "k"] -> k.md; ["help", "x"] -> Err.
+/// `help [ROLE | COMMAND]`, answered without gsdv; None for any other command. Example: [] or
+/// ["help"] -> the command list; ["help", "k"] -> k.md; ["help", "result"] -> its usage line;
+/// ["help", "x"] -> Err.
 fn help(words: &[&str]) -> Option<Result<String>> {
     use crate::nmk_ledger::AgentRole;
     Some(match words {
@@ -628,12 +629,30 @@ fn help(words: &[&str]) -> Option<Result<String>> {
             "n" => Ok(AgentRole::N.rules().to_owned()),
             "m" => Ok(AgentRole::M.rules().to_owned()),
             "k" => Ok(crate::nmk_ledger::K_RULES.to_owned()),
-            other => Err(anyhow::anyhow!(
-                "no role {other:?}: help c|n|m|k (c is the main dialogue)"
-            )),
+            verb => usage(verb).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "no role or command {verb:?}: help c|n|m|k (c is the main dialogue) or help COMMAND"
+                )
+            }),
         },
         _ => return None,
     })
+}
+
+/// The lines of [`HELP`] about one command, each once; None when it has none.
+/// Example: "result" -> "result TEXT (--case ID …"; "nope" -> None.
+fn usage(verb: &str) -> Option<String> {
+    let mut found: Vec<&str> = Vec::new();
+    for line in HELP.lines() {
+        let line = line.trim();
+        let about = line
+            .split(" | ")
+            .any(|form| form.split_whitespace().next() == Some(verb));
+        if about && !found.contains(&line) {
+            found.push(line);
+        }
+    }
+    (!found.is_empty()).then(|| found.join("\n") + "\n")
 }
 
 /// Parse one command after the global flags; each role's file knows its verbs.
