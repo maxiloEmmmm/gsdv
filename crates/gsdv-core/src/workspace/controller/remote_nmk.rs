@@ -1,6 +1,7 @@
 //! Drain side of the NMK Web page: answers from memory (the shared view model, live nodes,
-//! panels) or hands work to the NMK runtime through its entries (`RuntimeEvent::Action` for the
-//! view's clicks, `RuntimeEvent::Input` for an agent's input).
+//! panels) or hands work to the NMK runtime: the view's clicks through
+//! `WorkspaceRuntime::nmk_web_action` (answered with the runtime's result), an agent's input
+//! through `RuntimeEvent::Input`.
 use super::*;
 use crate::workspace::nmk::NmkInput;
 use crate::workspace::remote_nmk::{
@@ -71,9 +72,11 @@ impl WorkspaceController {
         )))
     }
 
-    /// A click of the page, queued as the NMK view's action (the same entry the TUI and GUI
-    /// use); a refusal shows as the desktop's toast and the next snapshot shows the effect.
-    /// Example: {abc, Pending("d1")} -> RuntimeEvent::Action(/w, Pending("d1")) queued, ok.
+    /// A click of the page, applied by the NMK runtime right here in the drain (the shared
+    /// steps of the desktop's action without its center); a refusal comes back as 409 with the
+    /// runtime's reason, and the next snapshot shows the effect.
+    /// Example: {abc, Pending("d1")} -> d1 focused and sent, ok; {abc, Pending("d9")} answered
+    /// already -> 409 `nmk_action_refused` "d9: d9 is no longer pending".
     fn remote_nmk_action(
         &mut self,
         request: NmkWebAction,
@@ -86,12 +89,19 @@ impl WorkspaceController {
             .into_action()
             .map_err(|message| remote_bad_request("invalid_request", message))?;
         let path = self.workspace.slots[index].data.path.clone();
-        self.queue_app_event(AppEvent::Nmk(RuntimeEvent::Action(path, action)));
+        self.workspace
+            .nmk_web_action(&path, action)
+            .map_err(|message| RemoteApiError {
+                status: axum::http::StatusCode::CONFLICT,
+                code: "nmk_action_refused",
+                message,
+            })?;
         Ok(RemoteApiPayload::AgentOk)
     }
 
-    /// The agent, started first when it has no process: the user's start, as opening it on the
-    /// desktop is. Example: n1 stopped -> launched, then (0, "/w"); a refused start -> 409.
+    /// The agent, started first when it has no process through the runtime's launch path (its
+    /// recorded session resumed); the desktop's center stays as it is.
+    /// Example: n1 stopped -> launched, then (0, "/w"); a refused start -> 409.
     fn remote_nmk_started(
         &mut self,
         target: &NmkAgentTarget,
@@ -101,7 +111,7 @@ impl WorkspaceController {
             .ok_or_else(remote_nmk_not_found)?;
         if !self.workspace.nmk_agent_running(index, &target.agent) {
             self.workspace
-                .nmk_start(index, &target.agent)
+                .nmk_ensure_running(index, &target.agent)
                 .map_err(|message| RemoteApiError {
                     status: axum::http::StatusCode::CONFLICT,
                     code: "agent_start_failed",
