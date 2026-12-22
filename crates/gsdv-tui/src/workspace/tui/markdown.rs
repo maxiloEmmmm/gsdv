@@ -191,7 +191,8 @@ impl MarkdownWorkbenches {
             let saving_changed = item.saving;
             if text_changed {
                 item.editor.text = text.to_string();
-                item.editor.cursor = item.editor.cursor.min(item.editor.text.len());
+                // The new text may have another character across the old byte position.
+                item.editor.cursor = item.editor.text.floor_char_boundary(item.editor.cursor);
             }
             if saved_text_changed {
                 item.saved_text = saved_text.to_string();

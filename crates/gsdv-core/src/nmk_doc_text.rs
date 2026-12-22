@@ -41,7 +41,8 @@ fn own_text(doc: &str, node: &NmkRequirement) -> Option<Range<usize>> {
 }
 
 /// `doc` with the node's text `base` replaced by `next`; the blank lines before the next node
-/// stay. Refused when the node's text is not `base` any more, or when `next` would make or
+/// stay. A step's new cases get their IDs and changed cases untick it, as with `spec edit`
+/// ([`crate::nmk_spec::put_step_body`]). Refused when the node's text is not `base` any more, or when `next` would make or
 /// remove a step. Example: ("## [ ]a1b2c3 x\n旧\n\n## [ ]d4e5f6 y\n", step a1b2c3, "旧", "新") ->
 /// Ok("## [ ]a1b2c3 x\n新\n\n## [ ]d4e5f6 y\n"); base "更旧" -> Err([`CHANGED`]).
 pub fn replace(doc: &str, node: &NmkRequirement, base: &str, next: &str) -> Result<String, String> {
@@ -55,26 +56,29 @@ pub fn replace(doc: &str, node: &NmkRequirement, base: &str, next: &str) -> Resu
     }
     let (before, after) = (&doc[..range.start], &doc[range.end..]);
     let next = next.trim_end();
-    let mut text = before.to_owned();
+    let mut text = String::new();
     if !next.is_empty() && !before.is_empty() && !before.ends_with('\n') {
         text.push('\n');
     }
     text.push_str(next);
-    let blank = &own[own.trim_end().len()..];
     text.push_str(
         match (next.is_empty(), own.trim().is_empty(), after.is_empty()) {
             // The first text of a node that had none.
             (false, true, true) => "\n",
             (false, true, false) => "\n\n",
-            _ => blank,
+            _ => &own[own.trim_end().len()..],
         },
     );
-    text.push_str(after);
-    if node.kind == Step && !crate::nmk_spec::same_boundaries(doc, &text) {
+    if node.kind != Step {
+        return Ok(format!("{before}{text}{after}"));
+    }
+    let (changed, _) = crate::nmk_spec::put_step_body(doc, range.clone(), &text, None)
+        .map_err(|error| format!("{error:#}"))?;
+    if !crate::nmk_spec::same_boundaries(doc, &changed) {
         return Err(format!(
             "A step text cannot contain the task's {} heading",
             crate::spec_refs::DOC_REFERENCES
         ));
     }
-    Ok(text)
+    Ok(changed)
 }

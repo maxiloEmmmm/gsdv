@@ -212,6 +212,8 @@ pub enum AppDialog {
         /// What the confirmation runs, e.g. Agent {m1, Stop, confirmed}.
         action: NmkAction,
     },
+    /// Quitting the app with unsaved documents of the NMK view.
+    NmkUnsavedQuit,
     /// Leaving the edited document of the NMK view with unsaved changes.
     NmkUnsaved {
         /// The NMK workspace, e.g. "/w".
@@ -336,6 +338,8 @@ pub enum DialogCommand {
     Nmk(PathBuf, NmkAction),
     /// Leave the edited NMK document, saving it first (true) or not, then run the action.
     LeaveNmkDoc(PathBuf, NmkAction, bool),
+    /// Quit with unsaved NMK documents, saving them first (true) or not.
+    QuitNmkDocs(bool),
 }
 
 impl AppDialog {

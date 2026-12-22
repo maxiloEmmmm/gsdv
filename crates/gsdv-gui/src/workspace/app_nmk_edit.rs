@@ -51,8 +51,7 @@ impl GsdvGuiApp {
 
     /// Whether the document has another text than `draft` began from. Example: a commit
     /// changed the step meanwhile, or removed it -> true; its own save under way -> false.
-    fn nmk_doc_moved(&self, node: &str, draft: &DocDraft) -> bool {
-        let index = self.ctl.active_workspace();
+    fn nmk_doc_moved(&self, index: usize, node: &str, draft: &DocDraft) -> bool {
         let text = self.ctl.workspace.nmk_doc_text(index, node);
         !draft.saving && text.is_none_or(|(_, text)| !nmk_doc_text::same(text, &draft.base))
     }
@@ -81,7 +80,7 @@ impl GsdvGuiApp {
             }
             return;
         };
-        let ready = draft.dirty() && !self.nmk_doc_moved(node, draft);
+        let ready = draft.dirty() && !self.nmk_doc_moved(index, node, draft);
         let save = small(egui_antd::Button::primary(i18n::text(language, "Save")))
             .enabled(ready)
             .loading(draft.saving);
@@ -95,30 +94,35 @@ impl GsdvGuiApp {
         }
     }
 
-    /// Save the shown document's draft; nothing when it is unchanged, saving already, or the
-    /// document moved. Example: Cmd+S on an edited step -> SaveDoc queued, the editor waits.
+    /// Save the shown document's draft, e.g. Cmd+S on an edited step.
     pub(super) fn nmk_save_doc(&mut self) {
-        let Some(key) = self.nmk_shown_doc() else {
+        if let Some(key) = self.nmk_shown_doc() {
+            self.nmk_save_draft(&key);
+        }
+    }
+
+    /// Save the draft of `key`; nothing when it is unchanged, saving already, or the document
+    /// moved. Example: an edited step -> SaveDoc queued, the editor waits.
+    fn nmk_save_draft(&mut self, key: &(WorkspaceId, String)) {
+        let Some(index) = self.ctl.workspace.slot_index(key.0) else {
             return;
         };
-        let Some(mut draft) = self.nmk_drafts.remove(&key) else {
+        let Some(draft) = self.nmk_drafts.get(key) else {
             return;
         };
-        if draft.dirty() && !draft.saving && !self.nmk_doc_moved(&key.1, &draft) {
+        if !draft.dirty() || draft.saving || self.nmk_doc_moved(index, &key.1, draft) {
+            return;
+        }
+        let action = NmkAction::SaveDoc {
+            node: key.1.clone(),
+            base: draft.base.clone(),
+            text: draft.text.clone(),
+        };
+        if let Some(draft) = self.nmk_drafts.get_mut(key) {
             draft.saving = true;
             draft.error = None;
-            let path = self.ctl.workspace.slots[self.ctl.active_workspace()]
-                .data
-                .path
-                .clone();
-            let action = NmkAction::SaveDoc {
-                node: key.1.clone(),
-                base: draft.base.clone(),
-                text: draft.text.clone(),
-            };
-            self.nmk_queue(path, action);
         }
-        self.nmk_drafts.insert(key, draft);
+        self.nmk_queue(self.ctl.workspace.slots[index].data.path.clone(), action);
     }
 
     /// Paint the editor of document `node` in place of its text; false when it is not being
@@ -132,7 +136,7 @@ impl GsdvGuiApp {
             return false;
         };
         let index = self.ctl.active_workspace();
-        let moved = self.nmk_doc_moved(node, &draft);
+        let moved = self.nmk_doc_moved(index, node, &draft);
         let present = self.ctl.workspace.nmk_doc_text(index, node).is_some();
         if moved {
             let options = egui_antd::AlertOptions {
@@ -230,6 +234,10 @@ impl GsdvGuiApp {
                     draft.saving = false;
                     draft.error = Some(error);
                     draft.then = None;
+                    // A save that fails keeps the app open, at its document.
+                    if std::mem::take(&mut self.nmk_quitting) {
+                        self.ctl.switch_workspace(index);
+                    }
                 }
                 Some(Ok(())) => {
                     let then = self.nmk_drafts.remove(&key).and_then(|draft| draft.then);
@@ -239,6 +247,66 @@ impl GsdvGuiApp {
                     }
                 }
             }
+        }
+        if self.nmk_quitting && !self.nmk_unsaved() {
+            self.nmk_close_window();
+        }
+    }
+
+    /// Whether any workspace has an unsaved document draft; quitting then asks first.
+    pub(super) fn nmk_unsaved(&self) -> bool {
+        self.nmk_drafts.values().any(DocDraft::dirty)
+    }
+
+    /// The unsaved documents by workspace and node path, for the quit question. Example:
+    /// ["shop · Root / app / work / Export"].
+    pub(super) fn nmk_unsaved_titles(&self) -> Vec<String> {
+        self.nmk_drafts
+            .iter()
+            .filter(|(_, draft)| draft.dirty())
+            .filter_map(|((ws, node), _)| {
+                let index = self.ctl.workspace.slot_index(*ws)?;
+                let name = &self.ctl.workspace.slots[index].data.name;
+                let path = self
+                    .ctl
+                    .workspace
+                    .nmk_doc_text(index, node)
+                    .map_or(node, |(node, _)| &node.path);
+                Some(format!("{name} · {path}"))
+            })
+            .collect()
+    }
+
+    /// The answer to the quit question. Example: true -> every draft is saved, the window
+    /// closes once they are in; one refused, or its document moved -> the app stays, there;
+    /// false -> the drafts are dropped and the window closes.
+    pub(super) fn nmk_quit(&mut self, save: bool) {
+        if !save {
+            self.nmk_drafts.clear();
+            return self.nmk_close_window();
+        }
+        self.nmk_quitting = true;
+        let dirty: Vec<(WorkspaceId, String)> = self
+            .nmk_drafts
+            .iter()
+            .filter(|(_, draft)| draft.dirty())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in dirty {
+            self.nmk_save_draft(&key);
+            if self.nmk_drafts.get(&key).is_some_and(|draft| !draft.saving) {
+                self.nmk_quitting = false;
+                if let Some(index) = self.ctl.workspace.slot_index(key.0) {
+                    self.ctl.switch_workspace(index);
+                }
+            }
+        }
+    }
+
+    /// Close the window; nothing is unsaved, so the close goes through.
+    fn nmk_close_window(&self) {
+        if let Some(ctx) = &self.egui_ctx {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 

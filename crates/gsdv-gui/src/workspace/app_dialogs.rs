@@ -83,6 +83,7 @@ impl GsdvGuiApp {
             AppDialog::NmkSettings { .. } => Vec2::new(880.0, 720.0),
             AppDialog::NmkConfirm { .. } => Vec2::new(520.0, 260.0),
             AppDialog::NmkUnsaved { .. } => Vec2::new(500.0, 200.0),
+            AppDialog::NmkUnsavedQuit => Vec2::new(500.0, 240.0),
             _ => Vec2::new(440.0, 250.0),
         };
         let language = self.ctl.app_language;
@@ -1090,18 +1091,19 @@ impl GsdvGuiApp {
                     }
                 }
                 AppDialog::NmkUnsaved { workspace, action } => {
-                    let unsaved = i18n::text(language, "You have unsaved changes");
-                    confirm_header(ui, theme::warning(), unsaved, &[]);
-                    ui.add_space(18.0);
-                    let leave = |save| {
-                        Some(DialogCommand::LeaveNmkDoc(workspace.clone(), action.clone(), save))
-                    };
-                    let buttons = vec![
-                        DialogButton::secondary(i18n::text(language, "Cancel"), None),
-                        DialogButton::secondary(i18n::text(language, "Discard"), leave(false)),
-                        DialogButton::primary(i18n::text(language, "Save"), leave(true)),
-                    ];
-                    if let Some(choice) = dialog_buttons(ui, buttons) {
+                    let choice = nmk_unsaved_body(ui, language, &[], |save| {
+                        DialogCommand::LeaveNmkDoc(workspace.clone(), action.clone(), save)
+                    });
+                    if let Some(choice) = choice {
+                        command = choice;
+                        next_dialog = None;
+                    }
+                }
+                AppDialog::NmkUnsavedQuit => {
+                    let titles = self.nmk_unsaved_titles();
+                    if let Some(choice) =
+                        nmk_unsaved_body(ui, language, &titles, DialogCommand::QuitNmkDocs)
+                    {
                         command = choice;
                         next_dialog = None;
                     }
@@ -1336,6 +1338,7 @@ impl GsdvGuiApp {
             DialogCommand::RestartWithoutResume => {
                 self.restart_active_agent_without_resume();
             }
+            DialogCommand::QuitNmkDocs(save) => self.nmk_quit(save),
             DialogCommand::LeaveNmkDoc(workspace, action, save) => {
                 self.nmk_leave_doc(workspace, action, save);
             }
@@ -1388,7 +1391,7 @@ fn app_dialog_title(dialog: &AppDialog, language: AppLanguage) -> &str {
         AppDialog::NewNs { .. } => "New NS",
         AppDialog::NmkSettings { .. } => "Role settings",
         AppDialog::NmkConfirm { .. } => "Confirm",
-        AppDialog::NmkUnsaved { .. } => "Unsaved Changes",
+        AppDialog::NmkUnsaved { .. } | AppDialog::NmkUnsavedQuit => "Unsaved Changes",
         AppDialog::Message { title, .. } => return title,
     };
     i18n::text(language, title)

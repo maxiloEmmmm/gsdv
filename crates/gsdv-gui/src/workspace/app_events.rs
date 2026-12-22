@@ -375,6 +375,9 @@ impl GsdvGuiApp {
                 self.ctl.handle_workspace_event(event);
                 self.nmk_settle_docs();
             }
+            AppEvent::NmkQuitAsked => self
+                .ctl
+                .set_active_app_dialog(Some(AppDialog::NmkUnsavedQuit)),
             AppEvent::NmkDocParsed(parsed) => {
                 // Only the parse the center still waits for is kept.
                 if self.nmk.doc_requested == parsed.key {

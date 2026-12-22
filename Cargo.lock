@@ -2518,6 +2518,7 @@ dependencies = [
  "markdoc",
  "mermaid",
  "naga",
+ "objc2 0.6.5",
  "panegrid",
  "pulldown-cmark",
  "reqwest",

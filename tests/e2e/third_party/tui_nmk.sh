@@ -10,7 +10,7 @@
 #   4. with the document's editor focused, opening N `>_` and typing reaches the N's input, not
 #      the hidden editor (§10.13);
 #      a step and a project edited there are saved on the spec branch, only their text; a step changed underneath is not overwritten and leaving the
-#      draft asks;
+#      draft asks; a case added to a finished step makes it to do again (`todo`);
 #   5. `halt` of an M shows the pause; 「Confirm resume」 lifts it (ledger, journal `resume`);
 #   6. 「+ NS」 creates an NS with its main dialogue;
 #   7. an N's spec write is one 文档变更 row (ledger and list); a click on it shows the tracked
@@ -122,6 +122,7 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
     x, y, = t.find_text(after)
     t.click(x + 1, y)
     t.keys('End')
+    next if typed.empty?
     t.keys(typed)
     t.find_text(typed)
   end
@@ -154,6 +155,22 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.find_text('Click an NS to open its main dialogue')
   t.click_text('未完成步骤')
   t.find_text('别人改过的说明。')
+
+  # 4d. A case added to a finished step: it gets its ID, the step is unticked and to do again.
+  t.add_files(file => t.on_main(file).sub('## [ ]bbbbb2', '## [x]bbbbb2'))
+  t.click_text('[Preview]', offset: 1)
+  todo = -> { t.run('c-main', ['todo'])['out'] }
+  t.wait_for('the finished step off the list') { !todo.call.include?('bbbbb2') }
+  edit.call('别人改过的说明。', '')
+  t.keys('Enter', 'Enter', '### 需要验证如下', 'Enter', '#### 空文件 case', 'Enter', '报错并退出。')
+  t.click_text('[Save]', offset: 1)
+  t.wait_for('the case on main, unticked') do
+    t.on_main(file).match?(/## \[ \]bbbbb2 .*#### 空文件 case \{#[0-9a-z]{4}\}/m)
+  end
+  t.wait_for('the draft clean') { !t.screen.include?('*') }
+  t.check(!t.screen.include?('The document changed'), 'the case ID is not a conflict', t.screen)
+  t.wait_for('the step to do again') { todo.call.include?('bbbbb2') }
+  puts 'ok a case added to a finished step makes it to do again'
   t.add_files(file => TASK)
   t.keys('F7')
   t.click_text('未完成步骤')

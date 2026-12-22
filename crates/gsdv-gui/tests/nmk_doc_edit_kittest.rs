@@ -10,7 +10,9 @@
 mod common;
 
 use common::*;
-use egui::{Event, ImeEvent, Key, Modifiers, Rect, pos2};
+use egui::{
+    Event, ImeEvent, Key, Modifiers, Rect, ViewportCommand, ViewportEvent, ViewportId, pos2,
+};
 use egui_kittest::Harness;
 use serde_json::json;
 use std::path::Path;
@@ -113,6 +115,26 @@ fn shot(gui: &mut App, name: &str) {
         let path = format!("{}-{name}.png", prefix.to_string_lossy());
         gui.render().expect("wgpu frame").save(path).unwrap();
     }
+}
+
+/// Whether the last frame sent `command` to the window, e.g. Close.
+fn commanded(gui: &App, command: &ViewportCommand) -> bool {
+    gui.output()
+        .viewport_output
+        .get(&ViewportId::ROOT)
+        .is_some_and(|output| output.commands.contains(command))
+}
+
+/// Ask the window to close like its close button; whether the app refused.
+fn ask_close(gui: &mut App) -> bool {
+    let input = gui.input_mut();
+    let window = input.viewports.entry(ViewportId::ROOT).or_default();
+    window.events.push(ViewportEvent::Close);
+    gui.step();
+    if let Some(window) = gui.input_mut().viewports.get_mut(&ViewportId::ROOT) {
+        window.events.clear();
+    }
+    commanded(gui, &ViewportCommand::CancelClose)
 }
 
 /// Every way through the editor of a requirement document.
@@ -292,6 +314,79 @@ fn nmk_documents_are_edited_in_the_center() {
     center(&mut gui, merged);
     assert!(on_main(&ws, TASK).contains("导出 CSV。带表头。带页脚。"));
     println!("PASS leaving asks: Cancel, Discard, Save");
+
+    // Only blank space added: nothing to commit, the editor closes.
+    let head = on_main(&ws, TASK);
+    press(&mut gui, "Edit");
+    center(&mut gui, "Cancel");
+    click(&mut gui, pos2(CENTER + 60.0, 800.0));
+    key(&mut gui, Key::Enter);
+    press(&mut gui, "Save");
+    closed(&mut gui);
+    assert_eq!(on_main(&ws, TASK), head);
+
+    // A finished step: prose keeps the tick; a new case gets its ID, unticks it and tells m1.
+    change_task(&ws, "## [ ]bbbbbb Import", "## [x]bbbbbb Import", true);
+    refocus_window(&mut gui);
+    edit(&mut gui, "补一句。");
+    press(&mut gui, "Save");
+    closed(&mut gui);
+    assert!(on_main(&ws, TASK).contains("## [x]bbbbbb Import"));
+    let told = |ws: &Path| {
+        let ledger = read_nmk_ledger(ws);
+        let mail = ledger["mail"].as_array().cloned().unwrap_or_default();
+        mail.iter()
+            .filter(|mail| mail["m"] == "m1" && mail["text"].to_string().contains("Import"))
+            .count()
+    };
+    settle(&mut gui, 60);
+    let before = told(&ws);
+    edit(
+        &mut gui,
+        "\n\n### 需要验证如下\n#### 空文件 case\n报错并退出。",
+    );
+    press(&mut gui, "Save");
+    closed(&mut gui);
+    let saved = on_main(&ws, TASK);
+    assert!(
+        saved.contains("## [ ]bbbbbb Import"),
+        "still ticked:\n{saved}"
+    );
+    assert!(
+        saved.contains("#### 空文件 case {#"),
+        "no case ID:\n{saved}"
+    );
+    center(&mut gui, "空文件 case");
+    assert!(find(&gui, "The document changed since editing began").is_none());
+    wait_for(&mut gui, "m1's mail", 30, |_| {
+        (told(&ws) > before).then_some(())
+    });
+    println!("PASS finished step: prose keeps the tick, a new case unticks it and tells m1");
+
+    // Quitting with a draft asks; Cancel stays, Save saves and closes.
+    edit(&mut gui, "退出前。");
+    assert!(ask_close(&mut gui), "the window closed over a draft");
+    wait_for(&mut gui, "the question", 20, |h| {
+        find(h, "app / work / Import")
+    });
+    find(&gui, "You have unsaved changes").expect("the question");
+    shot(&mut gui, "quit");
+    button(&mut gui, "Cancel");
+    center(&mut gui, "退出前。");
+    assert!(ask_close(&mut gui));
+    wait_for(&mut gui, "the question", 20, |h| {
+        find(h, "You have unsaved changes")
+    });
+    button(&mut gui, "Save");
+    wait_for(&mut gui, "the window closing", 30, |h| {
+        commanded(h, &ViewportCommand::Close).then_some(())
+    });
+    assert!(on_main(&ws, TASK).contains("退出前。"));
+    assert!(
+        !ask_close(&mut gui),
+        "nothing unsaved, yet the close was refused"
+    );
+    println!("PASS quit asks: Cancel, Save");
     close(gui);
 }
 

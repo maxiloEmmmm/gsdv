@@ -390,7 +390,7 @@ fn append_step(
             break candidate;
         }
     };
-    let body = assign_cases(body, "", ledger, paths)?;
+    let body = assign_cases(body, "", Some((ledger, paths)))?;
     let block = format!("{STEP_OPEN}{step} {}\n{}\n", title.trim(), body.trim_end());
     // The new step goes before the task's trailing `## References` (or at the end).
     let next = match references_start(doc) {
@@ -777,39 +777,56 @@ fn replace(
     }
     lint(checked, ledger, paths, rules)?;
     let replaced = format!("{}{}{}", &scope[..at], new, &scope[at + old.len()..]);
-    let replacement = if node.kind == Step {
-        assign_cases(&replaced, scope, ledger, paths)?
+    let start = scope.as_ptr() as usize - doc.as_ptr() as usize;
+    let range = start..start + scope.len();
+    let (next, unticked) = if node.kind == Step {
+        put_step_body(doc, range, &replaced, Some((ledger, paths)))?
     } else {
-        replaced
+        let (before, after) = (&doc[..range.start], &doc[range.end..]);
+        (format!("{before}{replaced}{after}"), false)
     };
-    let scope_start = scope.as_ptr() as usize - doc.as_ptr() as usize;
-    let mut next = format!(
-        "{}{}{}",
-        &doc[..scope_start],
-        replacement,
-        &doc[scope_start + scope.len()..]
-    );
     if matches!(node.kind, Step | Task) && !same_boundaries(doc, &next) {
         bail!(
             "the edit would remove or create a node boundary (a step heading or the task's `{DOC_REFERENCES}`): keep the line break before the next heading"
         );
     }
-    let changed_cases =
-        node.kind == Step && verification_body(scope) != verification_body(&replacement);
-    let mut unticked = false;
-    if changed_cases {
-        let header_start = doc[..scope_start]
-            .trim_end_matches('\n')
-            .rfind('\n')
-            .map_or(0, |at| at + 1);
-        unticked = STEP_DONE
-            .iter()
-            .any(|mark| doc[header_start..scope_start].starts_with(mark));
-        if unticked {
-            next.replace_range(header_start + 4..header_start + 5, " ");
-        }
-    }
     Ok((next, id.to_owned(), unticked))
+}
+
+/// The ledger IDs and repository paths an agent's text must not name (see [`lint`]).
+type AgentRules<'a> = (
+    &'a std::collections::BTreeSet<String>,
+    &'a std::collections::BTreeSet<String>,
+);
+
+/// Put `next` in place of the step body at `range` of `doc`: new cases get their IDs, and a
+/// ticked step whose cases `next` changed is unticked (it has to be verified again). The one
+/// way a step's body is written, by `spec edit` and by the user's editor (`rules` None: the
+/// user's text is not linted). Example: "## [x]a1b2c3 x\n…\n#### 导出 case\n" with
+/// "#### 导入 case" added -> ("## [ ]a1b2c3 x\n…#### 导入 case {#k3f9}…", true); only the
+/// prose changed -> (…, false), still ticked.
+pub(crate) fn put_step_body(
+    doc: &str,
+    range: std::ops::Range<usize>,
+    next: &str,
+    rules: Option<AgentRules<'_>>,
+) -> Result<(String, bool)> {
+    let previous = &doc[range.clone()];
+    let body = assign_cases(next, previous, rules)?;
+    let (before, after) = (&doc[..range.start], &doc[range.end..]);
+    let mut text = format!("{before}{body}{after}");
+    let header = before
+        .trim_end_matches('\n')
+        .rfind('\n')
+        .map_or(0, |at| at + 1);
+    let unticked = verification_body(previous) != verification_body(next)
+        && STEP_DONE
+            .iter()
+            .any(|mark| text[header..].starts_with(mark));
+    if unticked {
+        text.replace_range(header + 4..header + 5, " ");
+    }
+    Ok((text, unticked))
 }
 
 /// Replace a fragment of a step that starts with the step's heading line: the step N changes
@@ -856,21 +873,14 @@ fn rename_step(
     lint(&title[mark.len()..], ledger, paths, Lint::Section)?;
     let added = new.split_once('\n').map_or("", |(_, rest)| rest);
     lint(added, ledger, paths, Lint::Section)?;
-    let assigned = assign_cases(rest, body, ledger, paths)?;
-    let mut next = format!(
-        "{}{title}{assigned}{}",
-        &doc[..header_start],
-        &doc[body_end..]
-    );
+    let titled = format!("{}{title}{}", &doc[..header_start], &doc[body_start..]);
+    let start = header_start + title.len();
+    let range = start..start + body.len();
+    let (next, unticked) = put_step_body(&titled, range, rest, Some((ledger, paths)))?;
     if !same_boundaries(doc, &next) {
         bail!(
             "the edit would remove or create a node boundary (a step heading or the task's `{DOC_REFERENCES}`): keep the line break before the next heading"
         );
-    }
-    let ticked = STEP_DONE.iter().any(|done| mark.starts_with(done));
-    let unticked = ticked && verification_body(body) != verification_body(&assigned);
-    if unticked {
-        next.replace_range(header_start + 4..header_start + 5, " ");
     }
     Ok((next, id.to_owned(), unticked))
 }
@@ -953,13 +963,10 @@ fn verification_body(body: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Fill generated IDs on new case headings and preserve IDs already present in the old body.
-fn assign_cases(
-    body: &str,
-    previous: &str,
-    ledger: &std::collections::BTreeSet<String>,
-    paths: &std::collections::BTreeSet<String>,
-) -> Result<String> {
+/// Fill generated IDs on new case headings and preserve IDs already present in the old body;
+/// with `rules` new verification lines are linted as an agent's. Example: "#### 导出 case" ->
+/// "#### 导出 case {#k3f9}".
+fn assign_cases(body: &str, previous: &str, rules: Option<AgentRules<'_>>) -> Result<String> {
     let mut current = false;
     let mut seen = false;
     let mut added = String::new();
@@ -979,7 +986,9 @@ fn assign_cases(
             added.push_str(line);
             continue;
         }
-        if !old_lines.contains(&line.trim_end_matches(['\n', '\r'])) {
+        if let Some((ledger, paths)) = rules
+            && !old_lines.contains(&line.trim_end_matches(['\n', '\r']))
+        {
             lint(line, ledger, paths, Lint::Verification)?;
         }
         let Some(title) = line.trim_end().strip_prefix("#### ") else {

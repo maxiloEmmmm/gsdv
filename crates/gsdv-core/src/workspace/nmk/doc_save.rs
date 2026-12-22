@@ -15,8 +15,8 @@ pub struct DocSaved {
     workspace: PathBuf,
     /// The saved node, e.g. "shop#p1/t1/a1b2c3".
     node: String,
-    /// Committed (or nothing to change), or why not.
-    result: Result<(), String>,
+    /// Whether it committed (false: the document says that already), or why not.
+    result: Result<bool, String>,
 }
 
 /// What a save writes and where, captured in the drain.
@@ -36,8 +36,8 @@ struct SaveJob {
 }
 
 /// Commit the job on its spec branch head, again when the branch moved meanwhile. Example: step
-/// a1b2c3 "旧" -> "新" on main -> main one commit further; its text changed on main -> Err.
-async fn commit(job: SaveJob) -> Result<(), String> {
+/// a1b2c3 "旧" -> "新" on main -> main one commit further, Ok(true); its text changed on main -> Err.
+async fn commit(job: SaveJob) -> Result<bool, String> {
     let _writing = super::spec_commit::SPEC_WRITES.lock().await;
     let failed = |error: anyhow::Error| format!("{error:#}");
     let document = job.node.repo_document.display().to_string();
@@ -54,7 +54,7 @@ async fn commit(job: SaveJob) -> Result<(), String> {
         let doc = String::from_utf8(raw).map_err(|error| error.to_string())?;
         let next = nmk_doc_text::replace(&doc, &job.node, &job.base, &job.text)?;
         if next == doc {
-            return Ok(());
+            return Ok(false);
         }
         let path = &job.node.repo_document;
         let new = nmk_trunk::commit_document(&job.repo, &old, path, next.into_bytes(), &message)
@@ -71,7 +71,7 @@ async fn commit(job: SaveJob) -> Result<(), String> {
                 {
                     log::warn!("spec checkout sync after {new} failed: {error:#}");
                 }
-                return Ok(());
+                return Ok(true);
             }
             nmk_trunk::Advanced::Overlap { checkout, paths } => {
                 return Err(format!(
@@ -170,11 +170,11 @@ impl WorkspaceRuntime {
             self.nmk_doc_text(index, node)
                 .is_none_or(|(_, text)| !nmk_doc_text::same(text, base))
         };
-        if saved.result.is_ok() && !loaded() {
+        if saved.result == Ok(true) && !loaded() {
             return None;
         }
         let saved = self.slots[index].nmk.as_mut()?.doc_saved.take()?;
-        Some(saved.result)
+        Some(saved.result.map(|_| ()))
     }
 
     /// The node `spec_id` whose document shows with its text as last loaded; None while the

@@ -66,6 +66,10 @@ eframe = { version = "0.38", default-features = false, features = [
 ] }
 egui_extras = "0.38"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# macos_quit: Cmd+Q asks about unsaved documents (same version as eframe's).
+objc2 = "0.6"
+
 [dev-dependencies]
 # GUI E2E: tests/*_kittest.rs drive the whole GsdvGuiApp headless (features as in egui-antd).
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "x11"] }

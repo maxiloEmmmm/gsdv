@@ -115,6 +115,29 @@ pub(super) fn workflow_unsaved_switch_body(
     )
 }
 
+/// 离开未保存的 NMK 文档时的询问（换文档与退出共用），`titles` 是列出的文档。
+///
+/// 示例：点 Save -> `Some(Some(leave(true)))`；点 Cancel -> `Some(None)`；没点 -> `None`。
+pub(super) fn nmk_unsaved_body(
+    ui: &mut Ui,
+    language: AppLanguage,
+    titles: &[String],
+    leave: impl Fn(bool) -> DialogCommand,
+) -> Option<Option<DialogCommand>> {
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let unsaved = i18n::text(language, "You have unsaved changes");
+    confirm_header(ui, theme::warning(), unsaved, &titles);
+    ui.add_space(18.0);
+    dialog_buttons(
+        ui,
+        vec![
+            DialogButton::secondary(i18n::text(language, "Cancel"), None),
+            DialogButton::secondary(i18n::text(language, "Discard"), Some(leave(false))),
+            DialogButton::primary(i18n::text(language, "Save"), Some(leave(true))),
+        ],
+    )
+}
+
 /// 一个工作流 key 表单（新建 / 重命名 / 合并）的文案和可编辑草稿。
 struct WorkflowForm<'a> {
     /// 粗体标题。
