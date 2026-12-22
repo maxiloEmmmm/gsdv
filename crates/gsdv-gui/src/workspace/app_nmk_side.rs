@@ -1,23 +1,23 @@
-//! The left column of the desktop NMK view (docs/nmk-v2.md §7): the NS list with 「+ NS」, the
-//! shown NS's vertical tabs N / M / 概览 and the tab's rows, and below the global 待确认 list
+//! The left column of the desktop NMK view (docs/nmk-v2.md §7): 「概览」 and the NS list with
+//! 「+ NS」, the shown NS's vertical tabs N / M / 文档 and the tab's rows, and below the global 待确认 list
 //! grouped by NS and the document change feed. Painting only: it reports the row clicked
 //! ([`Hit`]); the view applies it.
 use super::app_nmk::NmkGui;
 use super::*;
 use gsdv_core::ago::ago;
 use gsdv_core::nmk_read::{Flight, Live};
-use gsdv_core::nmk_view::{NmkView, NsView, OpEntry, QuestionView};
+use gsdv_core::nmk_view::{Center, NmkView, NsView, OpEntry, QuestionView};
 
 /// Width of the NS list in points, e.g. "Main  ?2 Δ1".
 const NS_WIDTH: f32 = 168.0;
 
-/// Width of the tab column in points, e.g. "Overview".
+/// Width of the tab column in points, e.g. "Documents".
 const TAB_WIDTH: f32 = 84.0;
 
-/// Indent of one 概览 tree level in points.
+/// Indent of one document tree level in points.
 const INDENT: f32 = 16.0;
 
-/// The tabs of an NS, e.g. Overview for 概览.
+/// The tabs of an NS, e.g. Documents for 文档.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Tab {
     /// Its N.
@@ -25,13 +25,15 @@ pub(super) enum Tab {
     N,
     /// Its M.
     M,
-    /// 概览: in-flight changes, its 待确认, its unfinished document tree.
-    Overview,
+    /// 文档: its unfinished document tree.
+    Documents,
 }
 
 /// What a click in the view does, e.g. Pending("d1").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Hit {
+    /// 「概览」: the overview page opens in the center.
+    Overview,
     /// An NS row: its tabs show and its main dialogue opens, e.g. Ns("main").
     Ns(String),
     /// 「+ NS」: the form for a new NS.
@@ -46,9 +48,9 @@ pub(super) enum Hit {
     Tab(Tab),
     /// `>_` of an N or M: its terminal opens, e.g. Agent("n1").
     Agent(String),
-    /// The fold caret of a 概览 node, by spec ID, e.g. Fold("shop#p1").
+    /// The fold caret of a document node, by spec ID, e.g. Fold("shop#p1").
     Fold(String),
-    /// A 概览 node: its document opens in the center, e.g. Doc("shop#p1/t1").
+    /// A document node: its document opens in the center, e.g. Doc("shop#p1/t1").
     Doc(String),
     /// A 待确认 item: the click flow, e.g. Pending("d1").
     Pending(String),
@@ -94,7 +96,7 @@ enum Line {
         /// Dimmed text at the right edge, e.g. "12 min ago"; empty shows none.
         age: String,
     },
-    /// A 概览 document node, e.g. "导出 Δ1" at depth 2, folded.
+    /// A document node, e.g. "导出 Δ1" at depth 2, folded.
     Node {
         /// Its text with marks, e.g. "导出 Δ1 R".
         text: String,
@@ -110,7 +112,7 @@ enum Line {
 }
 
 /// Paint the column into `ui` and report a click into `hit`. Example: Main with tab N ->
-/// "NS", "Main ?1 Δ0", "+ NS", "N", "M", "Overview", "Main / N", "n1 · ui  >_ In use", …,
+/// "NS", "Overview", "Main ?1 Δ0", "+ NS", "N", "M", "Documents", "Main / N", "n1 · ui  >_ In use", …,
 /// "Pending (1)", "Main", "d1 m1 …".
 pub(super) fn side(
     ui: &mut Ui,
@@ -171,8 +173,8 @@ pub(super) fn agent_menu(
     }
 }
 
-/// The NS rows (main dialogue state icon, name, pending and in-flight counts, marks), then
-/// 「+ NS」, 「角色设置」 and 「暂停工作区」 (gone while paused). Example: ["NS", "Main ?2 Δ1 !",
+/// 「概览」, the NS rows (main dialogue state icon, name, pending and in-flight counts, marks), then
+/// 「+ NS」, 「角色设置」 and 「暂停工作区」 (gone while paused). Example: ["NS", "Overview", "Main ?2 Δ1 !",
 /// "Search ?0 Δ0", "+ NS", "Role settings", "Pause workspace"].
 fn ns_list(
     ui: &mut Ui,
@@ -186,6 +188,14 @@ fn ns_list(
         .id_salt("nmk-ns-list")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let options = egui_antd::TreeItemOptions {
+                selected: model.center == Center::Overview,
+                icon: egui_antd::OfficialIcon::find("dashboard", egui_antd::IconStyle::Outlined),
+                ..Default::default()
+            };
+            if egui_antd::tree_item(ui, i18n::text(language, "Overview"), options).clicked() {
+                *hit = Some(Hit::Overview);
+            }
             for ns in &model.ns {
                 let counts = ns_counts(ns);
                 let response = egui_antd::tree_item(
@@ -224,10 +234,10 @@ fn ns_list(
         });
 }
 
-/// The vertical tabs of the shown NS. Example: tab M on -> "N", ["M"], "Overview".
+/// The vertical tabs of the shown NS. Example: tab M on -> "N", ["M"], "Documents".
 fn tabs(ui: &mut Ui, state: &NmkGui, language: AppLanguage, hit: &mut Option<Hit>) {
     ui.add_space(egui_antd::ThemeMetrics::current(ui).height(egui_antd::Size::Small));
-    for tab in [Tab::N, Tab::M, Tab::Overview] {
+    for tab in [Tab::N, Tab::M, Tab::Documents] {
         let response = egui_antd::tree_item(
             ui,
             tab_name(tab, language),
@@ -264,17 +274,17 @@ fn tab_rows(
     lines.extend(match state.tab {
         Tab::N => n_lines(model, ns, language),
         Tab::M => m_lines(model, ns, language),
-        Tab::Overview => overview_lines(model, ns, &state.unfolded, language),
+        Tab::Documents => doc_lines(model, ns, &state.unfolded),
     });
     paint_lines(ui, "nmk-tab-rows", &lines, (model, language), hit);
 }
 
-/// A tab's name, e.g. Overview -> "Overview" (概览 in Chinese).
+/// A tab's name, e.g. Documents -> "Documents" (文档 in Chinese).
 fn tab_name(tab: Tab, language: AppLanguage) -> &'static str {
     match tab {
         Tab::N => "N",
         Tab::M => "M",
-        Tab::Overview => i18n::text(language, "Overview"),
+        Tab::Documents => i18n::text(language, "Documents"),
     }
 }
 
@@ -324,7 +334,7 @@ fn due_line(model: &NmkView, id: &str, language: AppLanguage) -> Option<Line> {
     Some(Line::Text(format!("   {}", due.text(language)), Tone::Warn))
 }
 
-/// An open change under its M or in 概览, with how long it is in its state. Example: ("   c3",
+/// An open change under its M, with how long it is in its state. Example: ("   c3",
 /// c3 developing by k13 for 12 min) -> "   c3 Developing k13 · 12 min ago".
 fn flight_line(lead: &str, flight: &Flight, k: &str, language: AppLanguage) -> Line {
     let mut text = format!("{lead} {}{k}", flight.state.text(language));
@@ -442,31 +452,11 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
     lines
 }
 
-/// 概览: the NS's in-flight changes, its 待确认 and its unfinished document tree (folded until
-/// unfolded). Example: ["In flight", "  c3 m1 Developing", "Pending (1)", "d1 …",
-/// "Documents", "workspace" (folded)].
-fn overview_lines(
-    model: &NmkView,
-    ns: &NsView,
-    unfolded: &BTreeSet<String>,
-    language: AppLanguage,
-) -> Vec<Line> {
-    let mut lines = vec![Line::Head(i18n::text(language, "In flight").to_owned())];
-    for flight in &ns.in_flight {
-        let lead = format!("  {} {}", flight.change, flight.m);
-        lines.push(flight_line(&lead, flight, "", language));
-    }
-    lines.push(Line::Head(i18n::text_with_arg(
-        language,
-        "Pending ({count})",
-        "{count}",
-        ns.pending.len().to_string(),
-    )));
-    for question in &ns.pending {
-        lines.push(question_line(model, question, language));
-    }
-    lines.push(Line::Head(i18n::text(language, "Documents").to_owned()));
-    for (at, fold) in model.overview_rows(ns, unfolded) {
+/// 文档: the NS's unfinished document tree (folded until unfolded). Example: ["workspace"
+/// (folded)].
+fn doc_lines(model: &NmkView, ns: &NsView, unfolded: &BTreeSet<String>) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for (at, fold) in model.doc_rows(ns, unfolded) {
         let row = &model.tree[at];
         let mut text = row.title.clone();
         let open_changes = row.flights.len() + row.in_flight_below;

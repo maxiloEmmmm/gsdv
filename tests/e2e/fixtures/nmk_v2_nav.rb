@@ -1,5 +1,5 @@
 # Pointer navigation of the TUI NMK view (docs/nmk-v2.md §7) for NMK v2 E2E fixtures: the NS
-# list with its tabs N / M / Overview on the upper left, the global pending list below it, the
+# list with its tabs N / M / Documents on the upper left, the global pending list below it, the
 # center (terminal or document) and the detail panel. Mixed into NmkV2Tui (nmk_v2_tui.rb) and
 # NmkScene (nmk_v2_scene.rb); the host gives `screen` (the finished frame), `ledger`,
 # `wait_for(what, seconds) { … }`, `@socket` and `@pane`.
@@ -45,7 +45,7 @@ module NmkV2Nav
   end
 
   # Click where `pattern` shows (its first cell, plus `offset` cells). Example:
-  # click_text('Overview') -> the 概览 tab.
+  # click_text('Documents') -> the 文档 tab.
   def click_text(pattern, offset: 0, seconds: 30)
     x, y, = find_text(pattern, seconds)
     click(x + offset, y)
@@ -61,11 +61,11 @@ module NmkV2Nav
     click_text(/[◐●○?!] #{Regexp.escape(ns_label(ns))} +\?\d/)
   end
 
-  # Show the tabs of NS `ns` and pick tab `tab` ('N', 'M' or 'Overview'); the NS row is clicked
+  # Show the tabs of NS `ns` and pick tab `tab` ('N', 'M' or 'Documents'); the NS row is clicked
   # (opening its main dialogue) only when another NS shows. Example: tab('main', 'M').
   def tab(ns, tab)
-    open_ns(ns) unless screen.match?(%r{#{Regexp.escape(ns_label(ns))} / (N|M|Overview)\b})
-    tab == 'Overview' ? click_text('│ Overview', offset: 2) : click_text("│ #{tab} ", offset: 2)
+    open_ns(ns) unless screen.match?(%r{#{Regexp.escape(ns_label(ns))} / (N|M|Documents)\b})
+    tab == 'Documents' ? click_text('│ Documents', offset: 2) : click_text("│ #{tab} ", offset: 2)
     wait_for("tab #{tab}") { screen.include?("#{ns_label(ns)} / #{tab}") }
   end
 

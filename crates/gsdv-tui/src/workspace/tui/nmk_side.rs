@@ -1,5 +1,5 @@
 //! The left column of the TUI NMK view (docs/nmk-v2.md §7): the workspace pause with
-//! 「确认恢复」, the NS list with each NS's vertical tabs N / M / 概览 and the tab's rows, and
+//! 「确认恢复」, 「概览」 and the NS list with each NS's vertical tabs N / M / 文档 and the tab's rows, and
 //! below the global 待确认 list grouped by NS and the document change feed. Painting only: it
 //! returns what each row does when clicked ([`Hit`]); the view applies it. Paging through the
 //! lists is [`nmk_paging`].
@@ -9,7 +9,7 @@ use gsdv_core::ago::ago;
 use gsdv_core::data::WorkspaceActivity;
 use gsdv_core::nmk_read::Flight;
 use gsdv_core::nmk_read::Live;
-use gsdv_core::nmk_view::{NmkView, NsView, QuestionView};
+use gsdv_core::nmk_view::{Center, NmkView, NsView, QuestionView};
 use std::collections::BTreeSet;
 
 /// Page background, e.g. behind every row.
@@ -29,7 +29,7 @@ const AMBER: (u8, u8, u8) = (251, 191, 36);
 /// Width of the NS column, e.g. "● Main     ?2 ↻1 !~R".
 const NS_WIDTH: u16 = 21;
 
-/// The tabs of an NS, e.g. Overview for 概览.
+/// The tabs of an NS, e.g. Documents for 文档.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(super) enum Tab {
     /// Its N.
@@ -37,13 +37,15 @@ pub(super) enum Tab {
     N,
     /// Its M.
     M,
-    /// 概览: in-flight changes, its 待确认, its unfinished document tree.
-    Overview,
+    /// 文档: its unfinished document tree.
+    Documents,
 }
 
 /// What a click on a painted row does, e.g. Pending("d1").
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Hit {
+    /// 「概览」: the overview page opens in the center.
+    Overview,
     /// An NS row: its tabs show and its main dialogue opens, e.g. Ns("main").
     Ns(String),
     /// 「+ NS」: the form for a new NS.
@@ -74,7 +76,7 @@ pub(super) enum Hit {
 }
 
 /// The column's own state: which NS and tab show, the unfolded tree nodes, scrolling and the
-/// keyboard cursor. Example: NS "main", tab Overview, {"shop"} unfolded.
+/// keyboard cursor. Example: NS "main", tab Documents, {"shop"} unfolded.
 #[derive(Default)]
 pub(super) struct Side {
     /// NS whose tabs show, e.g. "main"; empty picks the first.
@@ -183,7 +185,7 @@ fn glyph(live: Live) -> &'static str {
 }
 
 /// Paint the column into `area` and return its clickable rows. Example: Main with tab N ->
-/// [(row, Ns("main")), (tab, Tab(N)), …, (row, Agent("n1")), …, (row, Pending("d1"))].
+/// [(row, Overview), (row, Ns("main")), (tab, Tab(N)), …, (row, Pending("d1"))].
 pub(super) fn draw(
     frame: &mut [RenderLine],
     area: TuiRect,
@@ -282,7 +284,7 @@ pub(super) fn draw(
     hits
 }
 
-/// The NS column, the tab column and the shown tab's rows. Example: NS Main and download, tab
+/// 「概览」 and the NS column, the tab column and the shown tab's rows. Example: NS Main and download, tab
 /// M of Main -> m1 with its changes.
 fn draw_top(
     frame: &mut [RenderLine],
@@ -304,8 +306,18 @@ fn draw_top(
         BG,
         true,
     );
+    let overview = TuiRect::new(top.x, top.y + 1, ns_width, 1);
+    if overview.y < top.bottom() {
+        let shown = model.center == Center::Overview;
+        let cursor = side.cursor.as_ref() == Some(&Hit::Overview);
+        let bg = if shown || cursor { SELECTED } else { BG };
+        let text = format!("≡ {}", i18n::text(language, "Overview"));
+        put(frame, overview, &text, FG, bg, shown);
+        hits.push((overview, Hit::Overview));
+        side.order.push(Hit::Overview);
+    }
     for (offset, ns) in model.ns.iter().enumerate() {
-        let y = top.y + 1 + offset as u16;
+        let y = top.y + 2 + offset as u16;
         if y >= top.bottom() {
             break;
         }
@@ -335,7 +347,7 @@ fn draw_top(
         actions.push((format!("⏸ {label}"), Hit::Pause));
     }
     for (offset, (label, hit)) in actions.into_iter().enumerate() {
-        let y = top.y + 1 + (model.ns.len() + offset) as u16;
+        let y = top.y + 2 + (model.ns.len() + offset) as u16;
         if y >= top.bottom() {
             break;
         }
@@ -352,8 +364,8 @@ fn draw_top(
         side.order.push(hit);
     }
     let tabs_x = top.x + ns_width + 1;
-    // Wide enough for the longest tab name and a space either side, e.g. " Overview ".
-    let longest = [Tab::N, Tab::M, Tab::Overview]
+    // Wide enough for the longest tab name and a space either side, e.g. " Documents ".
+    let longest = [Tab::N, Tab::M, Tab::Documents]
         .map(|tab| termframe::text::display_width(names_of(tab, language)))
         .into_iter()
         .max()
@@ -377,7 +389,7 @@ fn draw_top(
             false,
         );
     }
-    for (offset, tab) in [Tab::N, Tab::M, Tab::Overview].into_iter().enumerate() {
+    for (offset, tab) in [Tab::N, Tab::M, Tab::Documents].into_iter().enumerate() {
         let name = names_of(tab, language);
         let y = top.y + 1 + offset as u16;
         if y >= top.bottom() {
@@ -428,7 +440,7 @@ fn draw_top(
     lines.extend(match side.tab {
         Tab::N => n_lines(model, ns, rows.width, language),
         Tab::M => m_lines(model, ns, rows.width, language),
-        Tab::Overview => overview_lines(model, ns, &side.unfolded, language),
+        Tab::Documents => doc_lines(model, ns, &side.unfolded),
     });
     let follow = side.follow.then_some(side.cursor.as_ref()).flatten();
     paint_lines(
@@ -476,7 +488,7 @@ fn due_line(model: &NmkView, id: &str, language: AppLanguage) -> Option<Line> {
     ))
 }
 
-/// An open change under its M or in 概览, with how long it is in its state. Example: ("   c3",
+/// An open change under its M, with how long it is in its state. Example: ("   c3",
 /// c3 developing by k13 for 12 min) -> "   c3 Developing k13    12 min ago".
 fn flight_line(lead: String, flight: &Flight, k: &str, language: AppLanguage) -> Line {
     Line::plain(
@@ -487,12 +499,12 @@ fn flight_line(lead: String, flight: &Flight, k: &str, language: AppLanguage) ->
     .since(flight.since, language)
 }
 
-/// A tab's name, e.g. Overview -> "Overview" (概览 in Chinese).
+/// A tab's name, e.g. Documents -> "Documents" (文档 in Chinese).
 fn names_of(tab: Tab, language: AppLanguage) -> &'static str {
     match tab {
         Tab::N => "N",
         Tab::M => "M",
-        Tab::Overview => i18n::text(language, "Overview"),
+        Tab::Documents => i18n::text(language, "Documents"),
     }
 }
 
@@ -614,36 +626,10 @@ fn m_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> V
     lines
 }
 
-/// 概览: the NS's in-flight changes, its 待确认 and its unfinished document tree (folded until
-/// unfolded). Example: ["In flight", "  c3 m1 Developing", "Pending (1)", "  d1 …",
-/// "Documents", "▸ workspace"].
-fn overview_lines(
-    model: &NmkView,
-    ns: &NsView,
-    unfolded: &BTreeSet<String>,
-    language: AppLanguage,
-) -> Vec<Line> {
-    let mut lines = vec![Line::plain(i18n::text(language, "In flight"), HEAD, true)];
-    for flight in &ns.in_flight {
-        lines.push(flight_line(
-            format!("  {} {}", flight.change, flight.m),
-            flight,
-            "",
-            language,
-        ));
-    }
-    let pending = i18n::text_with_arg(
-        language,
-        "Pending ({count})",
-        "{count}",
-        ns.pending.len().to_string(),
-    );
-    lines.push(Line::plain(pending, HEAD, true));
-    for question in &ns.pending {
-        lines.push(question_line(question, language));
-    }
-    lines.push(Line::plain(i18n::text(language, "Documents"), HEAD, true));
-    for (at, fold) in model.overview_rows(ns, unfolded) {
+/// 文档: the NS's unfinished document tree (folded until unfolded). Example: ["▸ workspace"].
+fn doc_lines(model: &NmkView, ns: &NsView, unfolded: &BTreeSet<String>) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for (at, fold) in model.doc_rows(ns, unfolded) {
         let row = &model.tree[at];
         let indent = "  ".repeat(row.depth);
         let fold = match fold {

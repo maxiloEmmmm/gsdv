@@ -7,8 +7,12 @@
 #
 # Rows (each prints ok):
 # snapshot  /api/nmk is the shared view model: NS Main and Shop with their main dialogues, tab N
-#           (n1 parked), tab M (m1, m2, K counted only), 概览's tree with the unfinished step and
+#           (n1 parked), tab M (m1, m2, K counted only), 文档's tree with the unfinished step and
 #           without the finished ones; /api/nmk/ws sends it once.
+# overview  /api/nmk/overview starts no process and writes no ledger: c1 of the past (journal) with
+#           each phase, the failed case on its verification and its landing; the step nobody started
+#           in the first column; once m1 and m2 ask, the overview socket pushes their rows first,
+#           with the question a click answers, and each tab's count.
 # input     /api/nmk/agent/input to the stopped m1 (agent page) starts it; the text plus Enter
 #           reach its terminal; m2 likewise.
 # pending   m1 and m2 ask; the socket pushes the 待确认 list grouped by NS (Main d1, Shop d2).
@@ -32,8 +36,8 @@
 # session   n1 (stopped) says `agent_not_running` and viewing does not start it; the running m1
 #           starts with session_reset.
 # notes     n2 (Claude) held by a dialog is marked 没连上 in the snapshot's notes until it registers.
-# bundle    The served bundle contains the NMK page: its action route, the 确认恢复 and figure
-#           placeholder strings.
+# bundle    The served bundle contains the NMK page: its action route, the overview page, the
+#           确认恢复 and figure placeholder strings.
 # Example: sh tests/e2e/third_party/web_nmk_page.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -58,6 +62,10 @@ TASK = <<~MD
 MD
 # Main dialogues and N run on Claude; c-main with a session recorded before: every start must resume it.
 CMAIN_SESSION = '33333333-3333-4333-a333-333333333333'
+# c1 landed 20 min ago: failed once on 「重名」, asked about, delivered again.
+NOW = (Time.now.to_f * 1000).to_i
+PAST = [[80, 'dev'], [60, 'verify'], [55, 'dev', {case: '重名'}], [50, 'you', {question: '覆盖还是改名？'}], [30, 'dev', {case: '重名'}],
+        [25, 'verify'], [21, 'land'], [20, nil]].map { |ago, phase, why| {at: NOW - ago * 60_000, ev: 'phase', of: 'c1', phase: phase, why: why}.reject { |key, value| key == :why && value.nil? } }
 LEDGER = {ns: {shop: {label: 'Shop'}},
           agents: {'c-main' => {sessions: {claude: CMAIN_SESSION}, session_providers: {claude: ''}},
                    'c-shop' => {ns: 'shop', role: 'main', label: 'Shop'},
@@ -65,7 +73,10 @@ LEDGER = {ns: {shop: {label: 'Shop'}},
                    'n2' => {ns: 'shop', role: 'n', label: 'api'},
                    'm1' => {ns: 'main', role: 'm', label: 'alpha'},
                    'm2' => {ns: 'shop', role: 'm', label: 'beta'}},
-          branches: {repos: {'' => 'main'}}, serials: {n: 2, m: 2}}
+          doc_owner: {'workspace#p002/t001' => 'm1'},
+          changes: {c1: {ns: 'main', m: 'm1', node: 'workspace#p002/t001/aaaaa1', text: '已完成步骤', at: NOW - 80 * 60_000,
+                         branch: 'nmk/main/c1', landed_at: NOW - 20 * 60_000}},
+          branches: {repos: {'' => 'main'}}, serials: {n: 2, m: 2, change: 1}}
 
 @sockets = []
 
@@ -132,6 +143,7 @@ begin
   NmkV2Tui.run('web-nmk', LEDGER, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '5') do |t|
     t.add_files('gsdv-spec/ps/p002.app/root.md' => "# app\n\n项目说明。\n",
                 'gsdv-spec/ps/p002.app/t001.task-work.md' => TASK)
+    File.write(t.events_path, PAST.map { |row| "#{row.to_json}\n" }.join)
     @port = TCPServer.open('127.0.0.1', 0) { |server| server.addr[1] }
     store = File.join(t.run_dir, 'store.json')
     File.write(store, JSON.generate(active: 0,
@@ -166,6 +178,24 @@ begin
     t.check(first['ns'].map { |ns| ns['id'] } == %w[main shop], 'the socket sends the snapshot', first)
     puts "ok snapshot: NS #{first['ns'].map { |ns| ns['label'] }.join(', ')}; tree #{titles.join(' / ')}"
 
+    # overview: the past from the journal, the next step; nothing starts, the ledger stays.
+    ledger = t.ledger
+    overview = t.wait_for('c1 with its past') do
+      (current = get("/api/nmk/overview?#{query}")) && current['ns'][0]['rows'].any? { |row| row['key'] == 'c1' && row['bars'].size == 7 } && current
+    end
+    past = overview['ns'][0]['rows'].find { |row| row['key'] == 'c1' }
+    t.check(past['bars'].map { |bar| [bar['phase'], (bar['to'] - bar['from']) / 60_000] } ==
+            [['dev', 20], ['verify', 5], ['dev', 5], ['you', 20], ['dev', 5], ['verify', 4], ['land', 1]], 'phases of c1', past)
+    t.check(past['bars'].map { |bar| bar['note'] } == [nil, 'failed: case "重名"', nil, '覆盖还是改名？', nil, nil, nil], 'notes of c1', past)
+    t.check(overview['ns'][0]['rows'].map { |row| [row['title'], row['group'], row['column'], row['text']] } ==
+            [['未完成步骤', 'next', 0, 'm1 is idle'], ['c1 已完成步骤', 'done', nil, '']], 'rows of Main', overview['ns'][0])
+    t.check(overview['ns'].map { |ns| ns.values_at('id', 'you', 'stuck', 'done', 'steps') } == [['main', 0, 0, 1, 2], ['shop', 0, 0, 0, 0]],
+            'tabs', overview['ns'])
+    looks = socket("/api/nmk/overview/ws?#{query}")
+    t.check(message(looks) == overview, 'the socket sends the same page')
+    t.check(%w[c-main c-shop n1 n2 m1 m2].all? { |id| t.pids(id).empty? } && t.ledger == ledger, 'the overview started or wrote something')
+    puts 'ok overview: c1 dev, verify (failed), dev, you, dev, verify, land; the next step; nothing started'
+
     # input: the agent page's text starts the stopped M and reaches its terminal.
     %w[m1 m2].each do |m|
       t.wait_for("#{m} accepted input", 60) do
@@ -190,6 +220,13 @@ begin
     d1 = pushed['pending'][0]['items'][0]
     t.check(d1['asker'] == 'm1' && d1['options'] == ['只要 CSV', 'CSV 和 Excel'] && d1['recommend'] == '只要 CSV', 'd1 fields', d1)
     t.check(pushed['ns'].map { |ns| ns['pending'].size } == [1, 1], 'each NS counts its own', pushed['ns'])
+    first = t.wait_for('both questions on the overview socket', 40) do
+      update = message(looks)
+      rows = update['ns'].map { |ns| ns['rows'][0] }
+      rows if update['ns'].map { |ns| ns['you'] } == [1, 1]
+    end
+    t.check(first.map { |row| row.values_at('question', 'group', 'text') } ==
+            [['d1', 'you', 'For you: 导出要不要支持 Excel？'], ['d2', 'you', 'For you: 列名用中文还是英文？']], 'the questions come first', first)
     puts "ok pending: #{groups.inspect}"
 
     # click: the §6 flow through the API; the desktop's center is not the page's.
@@ -324,7 +361,7 @@ begin
     index = fetch('/')
     scripts = index.scan(%r{src="(/assets/[^"]+\.js)"}).flatten
     bundle = scripts.map { |path| fetch(path) }.join
-    %w[/api/nmk/action nmk-page__note /api/nmk/ws 确认恢复 此图请在桌面端查看 resume_pause new_ns].each do |part|
+    %w[/api/nmk/action nmk-page__note /api/nmk/overview/ws nmk-overview__now-lane /api/nmk/ws 确认恢复 此图请在桌面端查看 resume_pause new_ns].each do |part|
       t.check(bundle.include?(part), "the bundle has #{part}", scripts)
     end
     puts "ok bundle: #{scripts.join(', ')}"

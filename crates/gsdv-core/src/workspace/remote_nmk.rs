@@ -1,5 +1,5 @@
-//! The NMK page of the remote Web UI (docs/nmk-v2.md §7): the NS list with its tabs N / M /
-//! 概览, the global 待确认 list grouped by NS, the workspace pause, and each NMK agent's
+//! The NMK page of the remote Web UI (docs/nmk-v2.md §7): the overview page, the NS list with its
+//! tabs N / M / 文档, the global 待确认 list grouped by NS, the workspace pause, and each NMK agent's
 //! conversation, input and Live Panels, addressed by NMK agent id (`c-main`, `n1`, `m1`; K never).
 //!
 //! Handlers here only parse requests and forward them through the remote request -> drain path
@@ -14,6 +14,7 @@ use super::remote::{
 use super::terminal_host::TerminalRemoteKey;
 use crate::data::{AppLanguage, WorkspaceActivity};
 use crate::nmk_ledger::EnvironmentPause;
+use crate::nmk_overview::Overview;
 use crate::nmk_read::{Flight, Live, MRow};
 use crate::nmk_tree::Level;
 use crate::nmk_view::{NRow, NmkAction, NmkView, NsView, QuestionView};
@@ -102,6 +103,8 @@ struct NmkAgentImageHttpRequest {
 pub enum NmkApiRequest {
     /// The page snapshot of a workspace, by workspace id.
     Snapshot(String),
+    /// The overview page of a workspace, by workspace id; the first one has its journal read.
+    Overview(String),
     /// An action of the NS list or the 待确认 list, e.g. a click on d155.
     Action(NmkWebAction),
     /// Text for an agent; an agent without a process is started first.
@@ -120,6 +123,8 @@ pub enum NmkApiRequest {
 pub enum NmkApiPayload {
     /// The page snapshot.
     Snapshot(NmkSnapshot),
+    /// The overview page's model; None until the workspace's NMK view exists.
+    Overview(Option<Arc<Overview>>),
     /// The agent's activity and panels with the state they were read at; None when unchanged.
     Panels(Option<(PanelState, NmkPanels)>),
 }
@@ -249,7 +254,7 @@ struct PageJson<'a> {
     statuses: Option<&'a BTreeMap<String, String>>,
 }
 
-/// One NS row with its tabs N / M / 概览.
+/// One NS row with its tabs N / M / 文档.
 #[derive(Serialize)]
 struct NsJson<'a> {
     /// NS ID, e.g. "main".
@@ -260,15 +265,15 @@ struct NsJson<'a> {
     main: &'a str,
     /// That main dialogue's process.
     main_live: Live,
-    /// Its pending questions (概览), oldest first.
+    /// Its pending questions, oldest first (the row's count).
     pending: &'a [QuestionView],
-    /// Its open changes (概览).
+    /// Its open changes (the row's count).
     in_flight: Vec<FlightJson<'a>>,
     /// Tab N.
     n: &'a [NRow],
     /// Tab M.
     m: Vec<MJson<'a>>,
-    /// 概览's unfinished document tree in preorder.
+    /// 文档's unfinished document tree in preorder.
     tree: Vec<TreeJson<'a>>,
     /// One of its M is 停摆.
     stall: bool,
@@ -326,7 +331,7 @@ struct MJson<'a> {
     idle_unclaimed: bool,
 }
 
-/// One row of 概览's document tree.
+/// One row of 文档's document tree.
 #[derive(Serialize)]
 struct TreeJson<'a> {
     /// Spec ID, e.g. "shop#p1/t1/a1b2c3".
@@ -458,6 +463,8 @@ pub(super) fn nmk_routes() -> Router<RemoteApiState> {
     Router::new()
         .route("/api/nmk", get(nmk_snapshot_handler))
         .route("/api/nmk/ws", get(nmk_snapshot_ws_handler))
+        .route("/api/nmk/overview", get(nmk_overview_handler))
+        .route("/api/nmk/overview/ws", get(nmk_overview_ws_handler))
         .route("/api/nmk/action", post(nmk_action_handler))
         .route("/api/nmk/agent/input", post(nmk_agent_input_handler))
         .route("/api/nmk/agent/image", post(nmk_agent_image_handler))
@@ -477,6 +484,12 @@ pub(super) fn nmk_payload_response(payload: NmkApiPayload) -> axum::response::Re
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
             snapshot.json(),
+        )
+            .into_response(),
+        NmkApiPayload::Overview(overview) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            overview_json(overview.as_deref()),
         )
             .into_response(),
         NmkApiPayload::Panels(_) => {
@@ -535,6 +548,70 @@ async fn nmk_snapshot_ws_handler(
                 return None;
             };
             Some(snapshot.json())
+        })
+    })
+}
+
+/// The overview page as JSON, times in Unix ms; `{"ns":[]}` before the NMK view exists. Example:
+/// `{"ns":[{"id":"main","you":1,"stuck":0,"done":12,"steps":18,"rows":[{"key":"c12",…}]}]}`.
+fn overview_json(overview: Option<&Overview>) -> String {
+    match overview {
+        Some(overview) => serde_json::to_string(overview),
+        None => serde_json::to_string(&Overview::default()),
+    }
+    .unwrap_or_default()
+}
+
+/// Handles `GET /api/nmk/overview`.
+///
+/// Example: `?workspace_id=abc` -> [`overview_json`].
+async fn nmk_overview_handler(
+    State(state): State<RemoteApiState>,
+    query: Result<Query<NmkWorkspaceQuery>, QueryRejection>,
+) -> axum::response::Response {
+    let query = match query_payload(query) {
+        Ok(query) => query,
+        Err(response) => return response,
+    };
+    let request = NmkApiRequest::Overview(query.workspace_id);
+    dispatch_remote_api_request(state, RemoteApiRequest::Nmk(request)).await
+}
+
+/// Handles `GET /api/nmk/overview/ws`: the overview, then again each time it changed. Time going
+/// on is no change: the page moves its own now line.
+///
+/// Example: c14's `--cmd` starts -> one more frame.
+async fn nmk_overview_ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<RemoteApiState>,
+    query: Result<Query<NmkWorkspaceQuery>, QueryRejection>,
+) -> axum::response::Response {
+    let query = match query_payload(query) {
+        Ok(query) => query,
+        Err(response) => return response,
+    };
+    let request = RemoteApiRequest::Nmk(NmkApiRequest::Overview(query.workspace_id));
+    // The model last sent with its JSON: an unchanged one is not written out again.
+    let sent: std::sync::Mutex<Option<(Arc<Overview>, String)>> = Default::default();
+    ws.on_upgrade(|socket| {
+        stream_changed_snapshots(socket, state, request, move |result| {
+            let RemoteApiResult::Ok(RemoteApiPayload::Nmk(NmkApiPayload::Overview(overview))) =
+                result
+            else {
+                return None;
+            };
+            let Some(overview) = overview else {
+                return Some(overview_json(None));
+            };
+            let mut sent = sent.lock().ok()?;
+            if let Some((last, json)) = &*sent
+                && Arc::ptr_eq(last, &overview)
+            {
+                return Some(json.clone());
+            }
+            let json = overview_json(Some(&overview));
+            *sent = Some((overview, json.clone()));
+            Some(json)
         })
     })
 }

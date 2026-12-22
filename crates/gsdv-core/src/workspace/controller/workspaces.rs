@@ -132,6 +132,7 @@ impl WorkspaceController {
         };
         let workspace_path = self.workspace.slots[index].data.path.clone();
         self.forget_workspace_overlays(index, &workspace_path);
+        self.workspace.nmk_let_go(index);
         let mut closed = self.workspace.slots.remove(index);
         if let Some(write) = closed.data.nmk_ledger.unsaved() {
             self.pending_closed_ledgers

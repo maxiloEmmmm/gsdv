@@ -1,5 +1,6 @@
 //! What a front end asks of the NMK view ([`NmkAction`]), applied in the drain: open an NS's
-//! main dialogue or an agent, show or close a document or the revision of a document change, run
+//! main dialogue or an agent, show or close a document, the revision of a document change or the
+//! overview, run
 //! a 待确认 click, close the detail panel, pause and resume the workspace, restart or stop one
 //! agent, save the role settings, create an NS. The desktop's
 //! actions own its center and detail panel (a refusal becomes a toast); the Web page's actions
@@ -81,6 +82,13 @@ impl WorkspaceRuntime {
             NmkAction::OpenRevision(id) if desktop => {
                 let result = self.nmk_open_revision(index, id);
                 (format!("document change {id}"), result)
+            }
+            NmkAction::OpenOverview => {
+                self.nmk_want_history(index);
+                if desktop {
+                    self.nmk_show(index, Center::Overview);
+                }
+                return Ok(());
             }
             NmkAction::CloseDoc if desktop => {
                 if self.slots[index]

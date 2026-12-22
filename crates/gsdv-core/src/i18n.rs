@@ -22,6 +22,39 @@ pub fn text_with_arg(
 /// 返回简体中文静态文案。
 fn chinese_text(source: &'static str) -> &'static str {
     match source {
+        "Develop" => "开发",
+        "Verify" => "验证",
+        "Land" => "合入",
+        "For you" => "等你",
+        "Wait" => "等",
+        "failed: case \"{detail}\"" => "没过：用例「{detail}」",
+        "failed: {detail}" => "没过：{detail}",
+        "sent back: {detail}" => "退回：{detail}",
+        "conflicts with the target branch" => "和目标分支冲突",
+        "start {detail} (stopped)" => "启动 {detail}（已停）",
+        "start {detail} (its process ended: {status})" => "启动 {detail}（进程已退出：{status}）",
+        "{detail} has no git identity" => "{detail} 没有 git 身份",
+        "look at {detail}'s terminal: it never connected" => "看 {detail} 的终端：一直没连上",
+        "settle the test-machine lease" => "先定测试机租约",
+        "confirm the resume (paused: {detail})" => "确认恢复（已暂停：{detail}）",
+        "no K on it yet" => "等派工",
+        "no K on it yet, {detail} is idle" => "等派工，{detail} 空闲",
+        "{detail} is idle" => "{detail} 空闲",
+        "no M owns it" => "没有 M",
+        "For you: {detail}" => "等你：{detail}",
+        "Stuck: {detail}" => "卡住：{detail}",
+        "Waits for {detail}" => "等 {detail}",
+        "Nothing to do yet" => "还没有要做的事",
+        "{count} finished earlier" => "更早完成 {count} 条",
+        "now" => "现在",
+        "Conversation" => "对话",
+        "Back to now" => "回到现在",
+        "Zoom in" => "放大",
+        "Zoom out" => "缩小",
+        "↑↓ Row   Enter Open   ←→ Time   +- Zoom   0 Now   [ ] NS   Tab List" => {
+            "↑↓ 选行   Enter 打开   ←→ 时间   +- 缩放   0 现在   [ ] 换 NS   Tab 列表"
+        }
+        "Answer" => "回答",
         "NMK requires Git 2.40 or newer. Install Git and retry." => {
             "NMK 需要 Git 2.40 或更高版本。请安装 Git 后重试。"
         }
@@ -882,6 +915,41 @@ fn chinese_text(source: &'static str) -> &'static str {
 /// 返回日文静态文案。
 fn japanese_text(source: &'static str) -> &'static str {
     match source {
+        "Develop" => "開発",
+        "Verify" => "検証",
+        "Land" => "マージ",
+        "For you" => "回答待ち",
+        "Wait" => "待機",
+        "failed: case \"{detail}\"" => "失敗：ケース「{detail}」",
+        "failed: {detail}" => "失敗：{detail}",
+        "sent back: {detail}" => "差し戻し：{detail}",
+        "conflicts with the target branch" => "対象ブランチと競合",
+        "start {detail} (stopped)" => "{detail} を起動（停止中）",
+        "start {detail} (its process ended: {status})" => {
+            "{detail} を起動（プロセス終了：{status}）"
+        }
+        "{detail} has no git identity" => "{detail} に git の身元がない",
+        "look at {detail}'s terminal: it never connected" => "{detail} の端末を確認：未接続",
+        "settle the test-machine lease" => "テスト機のリースを決める",
+        "confirm the resume (paused: {detail})" => "再開を確認（一時停止：{detail}）",
+        "no K on it yet" => "割り当て待ち",
+        "no K on it yet, {detail} is idle" => "割り当て待ち、{detail} は空き",
+        "{detail} is idle" => "{detail} は空き",
+        "no M owns it" => "M なし",
+        "For you: {detail}" => "回答待ち：{detail}",
+        "Stuck: {detail}" => "停滞：{detail}",
+        "Waits for {detail}" => "{detail} を待つ",
+        "Nothing to do yet" => "まだ作業はありません",
+        "{count} finished earlier" => "以前に完了 {count} 件",
+        "now" => "現在",
+        "Conversation" => "会話",
+        "Back to now" => "現在に戻る",
+        "Zoom in" => "拡大",
+        "Zoom out" => "縮小",
+        "↑↓ Row   Enter Open   ←→ Time   +- Zoom   0 Now   [ ] NS   Tab List" => {
+            "↑↓ 行   Enter 開く   ←→ 時間   +- 拡大縮小   0 現在   [ ] NS   Tab 一覧"
+        }
+        "Answer" => "回答",
         "NMK requires Git 2.40 or newer. Install Git and retry." => {
             "NMK には Git 2.40 以降が必要です。Git をインストールして再試行してください。"
         }

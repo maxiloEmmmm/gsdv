@@ -54,6 +54,10 @@ mod nmk_agent_menu;
 mod nmk_detail;
 #[path = "tui/nmk_doc.rs"]
 mod nmk_doc;
+#[path = "tui/nmk_overview.rs"]
+mod nmk_overview;
+#[path = "tui/nmk_overview_cells.rs"]
+mod nmk_overview_cells;
 #[path = "tui/nmk_paging.rs"]
 mod nmk_paging;
 #[path = "tui/nmk_revision.rs"]
@@ -1461,6 +1465,8 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         tui.refresh_chart_animation();
         tui.refresh_pomodoro_countdown(app);
         tui.refresh_status_animations(app);
+        // The overview's now line moves on: one frame, whose drawing sets the next time.
+        tui.dirty |= tui.nmk.overview_moves_on();
         // Sync passes above may call ctl methods directly; their effects land before the frame.
         app.apply_effects();
         // TUI 自有视图状态（滚动、选择、布局）并入唯一重绘信号 `ctl.render_dirty`。
@@ -1481,6 +1487,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                 .map(|delay| delay.max(frame_interval)),
             tui.next_status_animation_delay(app),
             tui.next_pomodoro_countdown_delay(app),
+            tui.nmk.next_overview_delay(app),
         ]
         .into_iter()
         .flatten()
@@ -1541,6 +1548,10 @@ impl uiloop::App<AppEvent> for TuiLoop<'_> {
             !self.app.ctl.has_effects(),
             "core effects must not outlive the frame"
         );
+        // The overview just drawn says when it next looks different.
+        if let Some(delay) = self.tui.nmk.next_overview_delay(self.app) {
+            loop_ctx.wake_after(delay);
+        }
         // 数据更新的 morph 在绘制（布局）时才开始，`batch_end` 当时还看不到它：出帧后再按可见
         // 图表的下一帧安排唤醒，否则第二帧要等别的事件，动画直接跳到终态。
         if let Some(at) = self.tui.next_chart_frame() {
@@ -3206,10 +3217,10 @@ impl TuiState {
     /// 适用场景：控制 Busy 动画生命周期。示例：同 column 的非活动 Busy tab -> true。
     fn has_visible_busy_agent(&self, app: &WorkspaceApp) -> bool {
         if app.tui_nmk_active() {
-            return app
-                .ctl
-                .workspace
-                .nmk_has_busy_node(app.ctl.active_workspace());
+            // Only the rail's mark turns; the NMK view's own glyphs stand still.
+            let nmk = &app.ctl.workspace;
+            return self.workspace_sidebar_width(app) > 0
+                && nmk.nmk_has_busy_node(app.ctl.active_workspace());
         }
         let pane_busy = self.visible_panes.iter().any(|pane| {
             let slots = if pane.tabs.is_empty() {

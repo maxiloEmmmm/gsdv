@@ -132,8 +132,13 @@ impl WorkspaceController {
             },
         ));
     }
-    /// Finish older writes before saving any remaining dirty state, e.g. switch providers and quit.
+    /// Finish older writes before saving any remaining dirty state, e.g. switch providers and
+    /// quit; the NMK journals get their last row.
     pub fn flush_workspace_store_on_exit(&mut self) {
+        for index in 0..self.workspace.slots.len() {
+            self.workspace.nmk_let_go(index);
+        }
+        crate::file_sink::flush_on_exit(self.workspace.background_runtime.handle());
         let saved = self.finish_workspace_store_save();
         if self.workspace.workspace_store_dirty_at.take().is_some()
             || saved.is_err()

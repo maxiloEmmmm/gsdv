@@ -3,9 +3,10 @@
 # with the fake provider v2 (tests/e2e/fixtures/nmk_provider_v2.rb). Behaviour is asserted on the
 # ledger, the journal and the fake agents' `.inputs`; the screen only proves that the view renders
 # (docs/nmk-v2.md §10.14):
-#   1. the NS list (Main, Search) with each NS's tabs N / M / Overview and their rows;
+#   1. the NS list (Main, Search) under 「Overview」, with each NS's tabs N / M / Documents and their
+#      rows;
 #   2. a click on an NS row starts its main dialogue and shows it in the center;
-#   3. Overview's document tree shows only unfinished nodes, folded until unfolded; a click on a
+#   3. the Documents tab's tree shows only unfinished nodes, folded until unfolded; a click on a
 #      node shows its document in the center;
 #   4. with the document's editor focused, opening N `>_` and typing reaches the N's input, not
 #      the hidden editor (§10.13);
@@ -16,7 +17,13 @@
 #   6. 「+ NS」 creates an NS with its main dialogue;
 #   7. an N's spec write is one 文档变更 row (ledger and list); a click on it shows the tracked
 #      revision of its commit in the center (inserted text green), marks the row read, scrolls,
-#      and F7 closes it (journal `center`).
+#      and F7 closes it (journal `center`);
+#   8. the overview page (second run): opening it starts no process and leaves the ledger as it is;
+#      tab counts; next steps in the order of their prerequisites; zoom brings back what landed
+#      before the window, pan leaves and returns to now; a change whose `--cmd` failed once, that
+#      was asked about and landed, on the page while it happens: the click on 「For you」 is the
+#      待确认 click, the strip tells its story, Enter opens its document; the story is still there
+#      after a restart.
 # Example: tests/e2e/third_party/tui_nmk.sh [path/to/gsdv]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -64,13 +71,13 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.find_text(/[◐●○] Search +\?0 ↻0/)
   t.find_text('│ N ')
   t.find_text('│ M ')
-  t.find_text('│ Overview')
+  t.find_text('│ Documents')
   t.tab('main', 'N')
   t.find_text(/○ n1 · ui  >_ Parked/)
   t.tab('main', 'M')
   t.find_text(/○ m1 · alpha  >_ Not running/)
   t.find_text('K 0 · Unread 0')
-  puts 'ok NS list with tabs N / M / Overview'
+  puts 'ok NS list with tabs N / M / Documents'
 
   # 2. A click on the NS row starts its main dialogue and shows it.
   before = t.pids('c-main').size
@@ -81,10 +88,9 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.check(t.pids('c-search').empty?, 'the other NS main dialogue stays down')
   puts 'ok NS row opens its main dialogue'
 
-  # 3. Overview: unfinished nodes only, folded until unfolded; a node opens its document.
+  # 3. Documents: unfinished nodes only, folded until unfolded; a node opens its document.
   t.keys('F7')
-  t.tab('main', 'Overview')
-  t.find_text('Documents')
+  t.tab('main', 'Documents')
   t.find_text(/▸ workspace/)
   t.check(!t.screen.include?('未完成步骤'), 'the tree starts folded', t.screen)
   8.times do
@@ -99,7 +105,7 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.click_text('未完成步骤')
   t.find_text('未完成的说明。')
   t.find_text(/未完成步骤 +\[F7 Back\]/)
-  puts 'ok Overview tree: unfinished only, folded, a node opens its document'
+  puts 'ok document tree: unfinished only, folded, a node opens its document'
 
   # 4. The document's editor focused, then N opens: typing reaches the N (§10.13).
   t.click_text('[Edit]', offset: 1)
@@ -109,7 +115,7 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.keys('hello n1', 'Enter')
   t.wait_for('n1 got the typed line') { t.rows('n1', '.inputs').any? { |row| row['via'] == 'terminal' && row['text'] == 'hello n1' } }
   t.keys('F7')
-  t.tab('main', 'Overview')
+  t.tab('main', 'Documents')
   t.click_text('未完成步骤')
   t.find_text('未完成的说明。')
   t.check(!t.screen.include?('hello n1'), 'the hidden editor got no keys', t.screen)
@@ -120,7 +126,12 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   file = 'gsdv-spec/ps/p002.app/t001.task-work.md'
   edit = lambda do |after, typed|
     t.click_text('[Edit]', offset: 1)
-    x, y, = t.find_text(after)
+    # The preview shows the same text on another line until the editor is painted.
+    x, y, = t.wait_for('the editor in place') do
+      at = t.find_text(after)
+      sleep 0.3
+      at if t.find_text(after) == at
+    end
     t.click(x + 1, y)
     t.keys('End')
     next if typed.empty?
@@ -260,6 +271,164 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.wait_for('the center empty') { t.events('center').last['revision'].nil? }
   t.find_text('Click an NS to open its main dialogue')
   puts 'ok the revision is read-only and F7 closes it'
+end
+
+# 10. The overview page. c9 landed 29 h ago, m2 of Search is stopped with c8 open.
+STEPS = <<~MD
+  # work
+
+  任务说明。
+
+  ## [ ]sa0001 Alpha
+  Alpha 的说明。
+
+  ### 需要验证如下
+  #### 重名 case {#c001}
+  可用。
+
+  ## [ ]sb0002 Beta
+  Beta 的说明。
+
+  ## [ ]sc0003 Gamma
+  Gamma 的说明。
+
+  ## [ ]sd0004 Delta
+  Delta 的说明。
+
+  ## [x]se0005 Epsilon
+  Epsilon 的说明。
+
+  ## [ ]sf0006 Zeta
+  Zeta 的说明。
+
+  ## References
+  [1] workspace#sb0002
+  [2] workspace#sc0003（前置：[1]）
+  [3] workspace#sd0004（前置：[2]）
+MD
+HOUR = 3_600_000
+now = (Time.now.to_f * 1000).to_i
+step = ->(id) { "workspace#p002/t001/#{id}" }
+PAST = {ns: {search: {label: 'Search'}},
+        agents: {'c-search' => {ns: 'search', role: 'main', label: 'Search'},
+                 'm1' => {ns: 'main', role: 'm', label: 'alpha'},
+                 'm2' => {ns: 'search', role: 'm', label: 'beta', stopped_by_main: true}},
+        doc_owner: {'workspace#p002/t001' => 'm1', step.('sf0006') => 'm2'},
+        changes: {c8: {ns: 'search', m: 'm2', node: step.('sf0006'), text: 'Zeta', at: now - HOUR, branch: 'nmk/search/c8'},
+                  c9: {ns: 'main', m: 'm1', node: step.('se0005'), text: 'Epsilon', at: now - 30 * HOUR,
+                       branch: 'nmk/main/c9', landed_at: now - 29 * HOUR}},
+        branches: {repos: {'' => 'main'}}, serials: {m: 2, change: 9}}
+NmkV2Tui.run('tui-overview', PAST) do |t|
+  t.add_files('gsdv-spec/ps/p002.app/root.md' => "# app\n\n项目说明。\n",
+              'gsdv-spec/ps/p002.app/t001.task-work.md' => STEPS)
+  rows = [{of: 'c9', phase: 'dev', at: now - 30 * HOUR}, {of: 'c9', phase: 'land', at: now - 29 * HOUR - 60_000},
+          {of: 'c9', phase: nil, at: now - 29 * HOUR}]
+  File.write(t.events_path, rows.map { |row| "#{{ev: 'phase', **row}.to_json}\n" }.join)
+  t.start
+  t.baseline
+  open_page = lambda do
+    t.click_text('≡ Overview', offset: 2)
+    t.find_text('[-] 2h [+]')
+  end
+  # The line of the row titled `title` right of the lists. Example: line.('Beta') -> "Beta  │ …".
+  line = ->(title) { t.screen.lines.map { |text| text.chomp[66..] || '' }.find { |text| text.start_with?(" #{title}", "│ #{title}") } }
+  sleep 1
+  before = t.ledger
+  open_page.call
+  t.check(%w[c-main c-search m1 m2].all? { |id| t.pids(id).empty? }, 'the page started a process')
+  t.find_text(/ Main +Search ●1 +\S*1\/5 +\[F7 Back\]/)
+  t.find_text('m1 is idle')
+  beta, gamma, delta = ['m1 is idle', 'Waits for Beta', 'Waits for Gamma'].map { |text| t.find_text(text) }
+  t.check(beta[0] < gamma[0] && gamma[0] < delta[0] && beta[1] < gamma[1] && gamma[1] < delta[1],
+          'next steps: free first, then what waits for them', t.screen)
+  sleep 1
+  t.check(t.ledger == before, 'the page wrote to the ledger')
+  t.check(t.events('center').last == t.events('center').last.merge('overview' => true), 'journal: the page is in the center')
+  puts 'ok overview opens without a process; tab counts; next steps in order'
+
+  # Zoom out to a week and back; pan back and 「now」.
+  t.find_text('1 finished earlier')
+  t.check(!t.screen.include?('c9 Epsilon'), 'c9 landed before the window', t.screen)
+  t.keys('-', '-', '-')
+  t.find_text('[-] 7d [+]')
+  t.find_text('c9 Epsilon')
+  t.keys('+', '+', '+')
+  t.find_text('[-] 2h [+]')
+  t.check(!t.screen.include?('[0 now]'), 'the page follows now', t.screen)
+  t.keys('-', '-', 'Left')
+  t.find_text('[0 now]')
+  t.keys('0', '+', '+')
+  t.wait_for('back at now') { !t.screen.include?('[0 now]') && t.screen.include?('[-] 2h [+]') }
+  t.keys(']')
+  t.find_text('Stuck: start m2 (stopped)')
+  t.keys('[')
+  t.find_text('Waits for Beta')
+  puts 'ok zoom, pan, tabs'
+
+  # Alpha: failed once, asked about, landed. m1 and its K k1 work; the page stays open between.
+  t.open('m1')
+  k1 = lambda do |*argv|
+    row = t.run('m1', {argv: argv, as: 'k1'})
+    t.check(row['status'].zero?, "k1 #{argv.join(' ')}", row)
+    row
+  end
+  t.check(t.run('m1', ['start', step.('sa0001')])['status'].zero?, 'm1 start')
+  t.check(t.run('m1', ['declare', 'k1', 'c10'])['status'].zero?, 'm1 declare')
+  tree = t.saved('the worktree of c10') { |l| l.dig('worktrees', 'c10') } && File.join(File.dirname(t.ledger_path), 'worktrees', 'c10')
+  FileUtils.mkdir_p(File.join(tree, 'src'))
+  File.write(File.join(tree, 'src', 'alpha.txt'), "alpha\n")
+  t.check(system(t.git_env, 'git', '-C', tree, 'add', '-A') && system(t.git_env, 'git', '-C', tree, 'commit', '-qm', 'alpha'), 'k1 commit')
+  t.keys('F7')
+  open_page.call
+  t.check(!line.('c10 Alpha').to_s.empty?, 'c10 has a row', t.screen)
+  t.check(!t.screen.include?('m1 is idle'), 'm1 has work in hand', t.screen)
+  phases = -> { t.events('phase').select { |row| row['of'] == 'c10' }.map { |row| row['phase'] } }
+  k1.call('result', 'done', '--case', 'c001', '--cmd', 'false')
+  t.wait_for('back in development') { t.events('phase').last.then { |row| row['of'] == 'c10' && row['phase'] == 'dev' && row['why'] == {'case' => '重名'} } }
+  k1.call('ask', '覆盖还是改名？', '--option', '覆盖', '--option', '改名')
+  asked = t.find_text('For you: 覆盖还是改名？')
+  t.check(line.('c10 Alpha').include?('For you: 覆盖还是改名？'), 'the question stands on its row', t.screen)
+  t.check(asked[1] < t.find_text('Waits for Beta')[1], 'what waits for the user comes first', t.screen)
+  t.find_text(/ Main ●1 +Search ●1/)
+  puts 'ok the open page follows: develop, failed, asked'
+
+  # The click on it is the 待确认 click.
+  t.click(asked[0] + 2, asked[1])
+  t.saved('d1 the focus') { |l| l.dig('ns', 'main', 'focus') == 'd1' }
+  t.find_text('Main · Main dialogue (c-main)')
+  t.wait_for('journal: d1 sent') { t.events('pending').last&.values_at('question', 'agent', 'sent') == ['d1', 'c-main', true] }
+  t.check(t.run('c-main', ['answer', 'd1', '改名'])['status'].zero?, 'c-main answers d1')
+  t.keys('F7')
+  open_page.call
+  t.wait_for('no question on the page') { !t.screen.include?('For you:') }
+  k1.call('result', 'done', '--case', 'c001', '--cmd', 'test -f src/alpha.txt')
+  t.saved('c10 landed') { |l| l.dig('changes', 'c10', 'landed_at') }
+  t.find_text('2/5')
+  seen = phases.call
+  t.check(seen.each_cons(5).include?([*%w[dev verify dev you dev]]) && seen.last.nil? && seen.include?('land'), 'phases of c10', seen)
+  # Its story in the strip, on the tab last chosen.
+  told = lambda do
+    t.click(*t.find_text('c10 Alpha')[0, 2])
+    t.find_text(/c10 Alpha · m1 · \d+/)
+    t.wait_for('the story') do
+      t.screen.lines.map { |text| text.chomp.sub(/\A.*│ */, '') }.join(' ').squeeze(' ')
+       .match?(/Develop \d+s → Verify \d+s failed: case "重名" → Develop \d+s → For you \d+s → Develop \d+s → Verify \d+s → Land \d+s/)
+    end
+  end
+  told.call
+  t.keys('Enter')
+  t.find_text('Alpha 的说明。')
+  t.keys('F7')
+  puts 'ok the click on For you, the story of a change that failed, was asked about and landed'
+
+  # Quit: the journal's last row says so; the next run goes on from it.
+  t.keys('C-q')
+  t.wait_for('the close row') { t.events.last['ev'] == 'close' }
+  t.restart
+  open_page.call
+  told.call
+  t.check(t.events('open').size == 2, 'one open row per run', t.events('open'))
+  puts 'ok the history is there after a restart'
   puts 'PASS tui_nmk'
 end
 RUBY

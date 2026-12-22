@@ -1,6 +1,6 @@
 //! GUI E2E: the NS list of the desktop NMK view (docs/nmk-v2.md §7, §11). Behaviour is asserted
 //! on the ledger and the journal; the painted text proves the rows and tabs render:
-//!   1. the NS list shows Main with its tabs N / M / Overview; tab N lists n1, tab M lists m1;
+//!   1. the NS list shows Main with its tabs N / M / Documents; tab N lists n1, tab M lists m1;
 //!   2. the workspace pause shows its banner; 「Confirm resume」 clears it (ledger + journal);
 //!   3. 「+ NS」 creates an NS in the ledger with its main dialogue;
 //!   4. clicking that NS before gsdv's lease check answered starts nothing yet; once it passes,
@@ -42,6 +42,7 @@ fn nmk_ns_list_tabs_pause_new_ns_and_open() {
         find_exact(h, "Main", 0.0..1560.0)?;
         find_exact(h, "+ NS", 0.0..1560.0)?;
         find_exact(h, "Overview", 0.0..1560.0)?;
+        find_exact(h, "Documents", 0.0..1560.0)?;
         find_exact(h, "Main / N", 0.0..1560.0)?;
         find(h, "n1 · ui  >_ Parked")
     });
@@ -51,7 +52,7 @@ fn nmk_ns_list_tabs_pause_new_ns_and_open() {
         find_exact(h, "Main / M", 0.0..1560.0)?;
         find(h, "m1 · alpha  >_ Not running")
     });
-    println!("PASS NS list: Main with tabs N / M / Overview");
+    println!("PASS NS list: Main with tabs N / M / Documents");
 
     // 2. The pause banner; Confirm resume lifts it.
     find(&gui, "NMK paused by m1:k13: disk full").expect("pause banner");

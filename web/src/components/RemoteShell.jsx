@@ -1859,11 +1859,14 @@ export default defineComponent({
           kind: "nmk-page",
           title: "NMK",
           workspaceId: workspace.workspace_id,
-          // The NS whose tabs show and which tab (n, m, overview), kept across tab switches.
+          // The NS whose tabs show and which tab (n, m, documents), kept across tab switches.
           selectedNs: null,
           nsTab: "n",
-          // 概览 tree rows the user unfolded; every row starts folded.
+          // 文档 tree rows the user unfolded; every row starts folded.
           unfolded: new Set(),
+          // The overview page: whether it shows, its NS tab, zoom step, how far back it is
+          // panned in ms (0 follows now) and the selected row.
+          overview: { open: false, ns: "", zoom: 1, back: 0, selected: "" },
           // The + NS form and the last refused action.
           newNsOpen: false,
           newNsId: "",

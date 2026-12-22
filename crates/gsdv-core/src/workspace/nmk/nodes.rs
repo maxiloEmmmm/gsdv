@@ -51,6 +51,10 @@ pub struct WorkspaceNodes {
     /// The last view model built and the inputs it came from (`view.rs`), so frames that
     /// change nothing reuse it.
     pub(super) view_cache: Option<(u64, std::sync::Arc<crate::nmk_view::NmkView>)>,
+    /// When each change was in which phase, for the overview. Written only by `phase.rs`.
+    pub(super) phases: super::phase::Phases,
+    /// The overview last built and the inputs it came from (`overview.rs`).
+    pub(super) overview_cache: Option<(u64, std::sync::Arc<crate::nmk_overview::Overview>)>,
     /// At most one running process per agent, by agent ID.
     pub(super) live: BTreeMap<String, LiveNode>,
     /// The end of each agent's stopped process and its descendants, by agent ID, until its next
@@ -70,7 +74,7 @@ pub struct WorkspaceNodes {
     /// The ledger revision the M processes were last brought in line with (start, stop),
     /// e.g. Some(12); None until the workspace is ready to run them. Written only by
     /// `lifecycle::nmk_reconcile`.
-    reconciled: Option<u64>,
+    pub(super) reconciled: Option<u64>,
     /// The ledger revision whose changes have their state times, e.g. Some(12). Written only by
     /// `stamp.rs`.
     pub(super) stamped: Option<u64>,
@@ -232,6 +236,7 @@ impl WorkspaceRuntime {
         };
         match &result {
             Ok(()) => {
+                crate::nmk_journal::record(path, NmkEvent::Open, serde_json::json!({}));
                 // The runtime reads specs from its checkouts from now on.
                 (self.present)(Presentation::Refresh(path.to_owned()));
                 // NMK runs on this workspace: its ledger (NS Main) is on disk from now on.

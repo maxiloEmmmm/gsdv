@@ -1,7 +1,8 @@
 //! The desktop NMK view (docs/nmk-v2.md §7): the workspace pause with 「确认恢复」 across the
-//! top; on the left the NS list with each NS's tabs N / M / 概览 and the global 待确认 list
+//! top; on the left 「概览」 and the NS list with each NS's tabs N / M / 文档 and the global 待确认 list
 //! ([`app_nmk_side`](super::app_nmk_side)); in the center what the runtime shows (the open
-//! agent's terminal, a spec document or the revision of a document change); beside it the detail panel of a clicked 待确认 item
+//! agent's terminal, a spec document, the revision of a document change or the overview page,
+//! [`app_nmk_overview`](super::app_nmk_overview)); beside it the detail panel of a clicked 待确认 item
 //! ([`app_nmk_detail`](super::app_nmk_detail)). Everything shown comes from the runtime's
 //! view model; clicks become [`NmkAction`]s. Only the shown NS, the tab and the folds are this
 //! view's own.
@@ -17,7 +18,7 @@ fn side_width(width: f32) -> f32 {
 /// Width of the detail panel in points, e.g. 340.
 const DETAIL_WIDTH: f32 = 340.0;
 
-/// The GUI NMK view's own state: which NS and tab show, the unfolded 概览 nodes and the parsed
+/// The GUI NMK view's own state: which NS and tab show, the unfolded document nodes and the parsed
 /// document of the center. Example: NS "main" on tab M with {"shop"} unfolded.
 #[derive(Default)]
 pub(super) struct NmkGui {
@@ -27,8 +28,10 @@ pub(super) struct NmkGui {
     pub(super) ns: String,
     /// The shown tab, e.g. Tab::M.
     pub(super) tab: Tab,
-    /// Unfolded 概览 nodes by spec ID (every node starts folded), e.g. {"shop"}.
+    /// Unfolded document nodes by spec ID (every node starts folded), e.g. {"shop"}.
     pub(super) unfolded: BTreeSet<String>,
+    /// The overview page: tab, window, selection.
+    pub(super) overview: super::app_nmk_overview::OverviewGui,
     /// The parsed text of the center's document or revision.
     pub(super) doc: Option<super::app_nmk_doc::ParsedDoc>,
     /// Key of the revision text already scrolled to its first change, e.g. 0x3f2a….
@@ -115,6 +118,13 @@ impl GsdvGuiApp {
     fn nmk_center(&mut self, ui: &mut Ui, path: &Path, model: &NmkView, hit: &mut Option<Hit>) {
         let language = self.ctl.app_language;
         let title = match &model.center {
+            Center::Overview => {
+                if let Some(overview) = self.ctl.workspace.nmk_overview_model(path, language) {
+                    let state = &mut self.nmk.overview;
+                    super::app_nmk_overview::page(ui, &overview, state, language, hit);
+                }
+                return;
+            }
             Center::Empty => {
                 ui.centered_and_justified(|ui| {
                     egui_antd::typography(
@@ -155,7 +165,7 @@ impl GsdvGuiApp {
             });
         });
         match &model.center {
-            Center::Empty => {}
+            Center::Overview | Center::Empty => {}
             Center::Doc(node) => {
                 if !self.nmk_doc_editor(ui, node) {
                     self.nmk_doc(ui, node);
@@ -200,6 +210,11 @@ impl GsdvGuiApp {
     /// runtime. Example: Pending("d1") -> d1's NS shows, RuntimeEvent::Action(Pending("d1")).
     fn nmk_click(&mut self, path: &Path, model: &NmkView, hit: Hit) {
         let action = match hit {
+            Hit::Overview => {
+                let ns = self.nmk.ns.clone();
+                self.nmk.overview.page.open(&ns);
+                NmkAction::OpenOverview
+            }
             Hit::Ns(ns) => {
                 self.nmk.ns = ns.clone();
                 NmkAction::OpenNs(ns)
@@ -282,7 +297,7 @@ impl GsdvGuiApp {
                     )));
                     return;
                 }
-                Center::Doc(_) | Center::Revision(_) => NmkAction::CloseDoc,
+                Center::Doc(_) | Center::Revision(_) | Center::Overview => NmkAction::CloseDoc,
                 Center::Empty => return,
             },
         };

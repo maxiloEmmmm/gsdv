@@ -13,15 +13,20 @@ const ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 /// Lines buffered before the writer starts; older ones are dropped beyond this.
 const EARLY_LINES: usize = 10_000;
 
-/// One line for one file, e.g. (~/.gsdv/gsdv.log, "… WARN …").
-type Line = (PathBuf, String);
+/// What the writer gets, in order.
+enum Job {
+    /// One line for one file, e.g. (~/.gsdv/gsdv.log, "… WARN …").
+    Line(PathBuf, String),
+    /// Tell the sender that every line before this is written.
+    Flush(tokio::sync::oneshot::Sender<()>),
+}
 
 /// Shared sending side plus the receiver until the writer takes it.
 struct Sink {
     /// Producer side used by every caller.
-    tx: UnboundedSender<Line>,
+    tx: UnboundedSender<Job>,
     /// Consumer side, taken once by [`start`].
-    rx: Mutex<Option<UnboundedReceiver<Line>>>,
+    rx: Mutex<Option<UnboundedReceiver<Job>>>,
     /// Lines queued before [`start`], to bound memory when no writer ever runs.
     early: std::sync::atomic::AtomicUsize,
     /// Whether the writer task runs.
@@ -52,7 +57,7 @@ pub fn append(path: &Path, line: String) {
     {
         return;
     }
-    let _ = sink.tx.send((path.to_owned(), line));
+    let _ = sink.tx.send(Job::Line(path.to_owned(), line));
 }
 
 /// Start the single writer on `runtime`; later calls do nothing.
@@ -69,11 +74,30 @@ pub fn start(runtime: &tokio::runtime::Handle) {
         let mut sizes: HashMap<PathBuf, u64> = HashMap::new();
         let mut batch = Vec::new();
         while rx.recv_many(&mut batch, 256).await > 0 {
-            for (path, line) in batch.drain(..) {
-                write_line(&mut sizes, &path, &line).await;
+            for job in batch.drain(..) {
+                match job {
+                    Job::Line(path, line) => write_line(&mut sizes, &path, &line).await,
+                    Job::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
             }
         }
     });
+}
+
+/// Wait at most a second until the lines queued so far are written, when gsdv ends. Example: quit
+/// right after the journal's `close` row -> the row is in events.jsonl.
+pub fn flush_on_exit(runtime: &tokio::runtime::Handle) {
+    let sink = sink();
+    if !sink.started.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let (done, written) = tokio::sync::oneshot::channel();
+    if sink.tx.send(Job::Flush(done)).is_ok() {
+        let wait = std::time::Duration::from_secs(1);
+        let _ = runtime.block_on(async move { tokio::time::timeout(wait, written).await });
+    }
 }
 
 /// Append one line, rotating first when the file is full.

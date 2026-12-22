@@ -1,7 +1,7 @@
 //! The TUI NMK view (docs/nmk-v2.md §7): on the left the NS list with each NS's tabs N / M /
-//! 概览 and the global 待确认 list ([`nmk_side`]), in the center what the runtime shows (the
-//! open agent's terminal, a spec document, drawn by the Markdown workbench "nmk-doc", or the
-//! revision of a document change, [`nmk_revision`]), and
+//! 文档 and the global 待确认 list ([`nmk_side`]), in the center what the runtime shows (the
+//! open agent's terminal, a spec document, drawn by the Markdown workbench "nmk-doc", the
+//! revision of a document change, [`nmk_revision`], or the overview page, [`nmk_overview`]), and
 //! beside it the detail panel of a clicked 待确认 item ([`nmk_detail`]). Clicks and keys
 //! become [`NmkAction`]s for the runtime; only tabs, folds, scrolling and the keyboard owner
 //! are this view's own.
@@ -41,6 +41,8 @@ pub(super) struct NmkTui {
     markdown: TuiRect,
     /// The revision of a document change shown in the center.
     revision: nmk_revision::RevisionPane,
+    /// The overview page; its tab and window stay while something else shows.
+    overview: nmk_overview::OverviewPane,
     /// Current keyboard owner.
     focus: Focus,
     /// The center as the last sync saw it, e.g. Agent("n1").
@@ -115,6 +117,8 @@ impl NmkTui {
         self.sync(app);
         self.markdown = TuiRect::default();
         self.revision.rect = TuiRect::default();
+        self.overview.rect = TuiRect::default();
+        self.overview.due = None;
         self.pane.rect = TuiRect::default();
         let language = app.ctl.app_language;
         let Some(model) = self.model.clone() else {
@@ -164,6 +168,18 @@ impl NmkTui {
             let hits = nmk_detail::draw(frame, panel, question, language);
             self.hits.extend(hits);
         }
+        if model.center == Center::Overview {
+            if let Some(overview) = app
+                .ctl
+                .workspace
+                .nmk_overview_model(&self.workspace, language)
+            {
+                let focused = self.focus == Focus::Center;
+                self.overview
+                    .draw(frame, center, overview, focused, language);
+            }
+            return None;
+        }
         let header = TuiRect::new(
             center.x,
             center.y,
@@ -177,7 +193,7 @@ impl NmkTui {
             center.height.saturating_sub(1),
         );
         match &model.center {
-            Center::Empty => {
+            Center::Overview | Center::Empty => {
                 pane_note(
                     frame,
                     center,
@@ -311,6 +327,9 @@ impl NmkTui {
                 self.pane_key(key, app);
             } else if press && key.code == KeyCode::Tab {
                 self.focus = Focus::List;
+            } else if press && self.center() == Center::Overview {
+                let ask = self.overview.key(key.code);
+                self.answer(ask, app);
             } else if press && self.center().revision().is_some() {
                 self.revision.key(key.code);
             }
@@ -362,7 +381,7 @@ impl NmkTui {
                         self.side.unfolded.remove(node);
                     }
                 } else {
-                    let tabs = [Tab::N, Tab::M, Tab::Overview];
+                    let tabs = [Tab::N, Tab::M, Tab::Documents];
                     let at = tabs
                         .iter()
                         .position(|tab| *tab == self.side.tab)
@@ -413,6 +432,17 @@ impl NmkTui {
             MouseEventKind::ScrollDown => Some(3),
             _ => None,
         };
+        // A drag that began on the plot goes on wherever the pointer is.
+        let dragging = matches!(event.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_))
+            && self.center() == Center::Overview;
+        if dragging || self.overview.rect.contains(x, y) {
+            if click {
+                self.focus = Focus::Center;
+            }
+            let ask = self.overview.mouse(event);
+            self.answer(ask, app);
+            return true;
+        }
         if let Some(delta) = wheel {
             if self.revision.rect.contains(x, y) {
                 self.revision.scroll_by(delta);
@@ -471,10 +501,41 @@ impl NmkTui {
         false
     }
 
+    /// Do what the overview page asks for. Example: Act(Pending("d7")) -> as the 待确认 row d7.
+    fn answer(&mut self, ask: nmk_overview::Ask, app: &mut WorkspaceApp) {
+        match ask {
+            nmk_overview::Ask::Nothing => {}
+            nmk_overview::Ask::Close => self.close(app),
+            nmk_overview::Ask::Act(NmkAction::Pending(id)) => self.click(Hit::Pending(id), app),
+            nmk_overview::Ask::Act(action) => self.act(action, app),
+        }
+    }
+
+    /// How long until the shown overview looks different though nothing happened, e.g. 15 s; None
+    /// while it is hidden or nothing on it grows.
+    pub(super) fn next_overview_delay(&self, app: &WorkspaceApp) -> Option<Duration> {
+        let due = self.overview.due.filter(|_| app.tui_nmk_active())?;
+        Some(due.saturating_duration_since(Instant::now()))
+    }
+
+    /// Whether that time has come; true once, until the page is drawn again (a frame that is not
+    /// drawn, e.g. while the host terminal selects text, is not asked for over and over).
+    pub(super) fn overview_moves_on(&mut self) -> bool {
+        self.overview
+            .due
+            .take_if(|due| *due <= Instant::now())
+            .is_some()
+    }
+
     /// Do what a row does. Example: Pending("d1") -> the runtime's 待确认 flow, its NS's tabs
     /// show and the center (its main dialogue) takes the keyboard.
     fn click(&mut self, hit: Hit, app: &mut WorkspaceApp) {
         match hit {
+            Hit::Overview => {
+                self.overview.open(&self.side.ns);
+                self.act(NmkAction::OpenOverview, app);
+                self.focus = Focus::Center;
+            }
             Hit::Ns(ns) => {
                 self.side.ns = ns.clone();
                 self.side.tab_scroll = 0;
@@ -623,7 +684,9 @@ impl NmkTui {
                     RuntimeEvent::Close(self.workspace.clone(), id, kind),
                 )));
             }
-            Center::Doc(_) | Center::Revision(_) => self.act(NmkAction::CloseDoc, app),
+            Center::Doc(_) | Center::Revision(_) | Center::Overview => {
+                self.act(NmkAction::CloseDoc, app)
+            }
             Center::Empty => {}
         }
         self.pane = Pane::default();
