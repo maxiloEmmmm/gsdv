@@ -111,14 +111,14 @@ impl TerminalBackend {
     }
 }
 
-/// What an NMK agent launch adds to its CLI, e.g. m1: its role prompt, role M, its identity
+/// What an NMK agent launch adds to its CLI, e.g. m1: its role prompt, role M, its process
 /// env and the nudge as first prompt.
 pub struct NmkLaunch<'a> {
     /// Developer instructions naming the agent and its rules, e.g. "你是 gsdv NMK 的 M：m1 …".
     pub role_prompt: &'a str,
     /// Its role, which picks the Codex subagent flags, e.g. M.
     pub role: crate::nmk_ledger::AgentRole,
-    /// Identity and process env, e.g. {GSDV_NMK_TOKEN: "…", GSDV_NMK_PROC: "…"}.
+    /// Process env, e.g. {GSDV_NMK_PROC: "…", TMPDIR: "…"}.
     pub env: HashMap<String, String>,
     /// A first user turn, e.g. Some("看看 inbox：…") for an M; None starts without a turn.
     pub first_prompt: Option<&'a str>,
@@ -149,7 +149,7 @@ fn codex_agents_args(role: crate::nmk_ledger::AgentRole) -> Vec<String> {
 }
 
 impl WorkspaceTerminalHost {
-    /// Launch a terminal with optional NMK role and process credentials. Example: resumed K keeps its own thread.
+    /// Launch a terminal, optionally as an NMK agent. Example: resumed K keeps its own thread.
     pub fn spawn_with_agent_session(
         wake: TerminalWake,
         workspace: &TerminalWorkspaceMetadata,
@@ -221,9 +221,8 @@ impl WorkspaceTerminalHost {
         }
         if let Some(node) = node {
             env.extend(node.env);
-            // Only the instance-owned registration hook binds this agent. A globally installed
-            // hook might belong to an older gsdv release, including during isolated runs.
-            env.insert("GSDV_NMK_MANAGED_HOOK".into(), "1".into());
+            // Only this launch's own hook binds the agent; gsdv drops what a globally installed
+            // one reports from below it.
             let exe = crate::self_exe::path()
                 .map(std::path::Path::to_path_buf)
                 .ok_or_else(|| std::io::Error::other("cannot resolve the gsdv executable"))?;
@@ -234,7 +233,7 @@ impl WorkspaceTerminalHost {
             match workspace.agent_kind {
                 AgentKind::Codex => {
                     // `--no-daemon` comes from `CodexIntegration::args`: the embedded server
-                    // inherits this agent's socket, capability, and working directory.
+                    // inherits this agent's environment and working directory.
                     if agent_session_id.is_none() {
                         args.splice(
                             0..0,
@@ -721,6 +720,9 @@ pub struct TerminalBackend {
     /// Pid of the program started in the PTY (a session leader, so also its process group).
     #[cfg(unix)]
     child_pid: u32,
+    /// The same child with its start time; None when it was gone right after its start.
+    #[cfg(unix)]
+    child: Option<crate::process_ancestry::ProcId>,
 }
 
 /// PTY reader thread of one terminal; it returns the event loop that owns the PTY and its child.
@@ -1996,6 +1998,9 @@ impl TerminalBackend {
         let pty = tty::new(&pty_config, size.into(), id)?;
         #[cfg(unix)]
         let child_pid = pty.child().id();
+        // Read before anything can reap the child: a pid alone may be reused later.
+        #[cfg(unix)]
+        let child = crate::process_ancestry::identify(child_pid);
         #[cfg(unix)]
         let startup_tty = settings
             .check_input_mode
@@ -2035,6 +2040,8 @@ impl TerminalBackend {
             child_stop: Some((pty_thread, settings.runtime)),
             #[cfg(unix)]
             child_pid,
+            #[cfg(unix)]
+            child,
             id,
             term,
             notifier,
@@ -2341,6 +2348,15 @@ impl WorkspaceTerminalHost {
     pub fn child_pid(&self) -> Option<u32> {
         #[cfg(unix)]
         return Some(self.backend.child_pid);
+        #[cfg(not(unix))]
+        return None;
+    }
+
+    /// The program this terminal started, with its start time; None off Unix or when it was
+    /// gone right after its start. Example: m1's codex -> Some({4242, started}).
+    pub fn child_process(&self) -> Option<crate::process_ancestry::ProcId> {
+        #[cfg(unix)]
+        return self.backend.child;
         #[cfg(not(unix))]
         return None;
     }

@@ -125,7 +125,7 @@ Dir.mktmpdir('gsdv-nmk-ledger-', '/tmp') do |run|
   @pane = 'ledger:0.0'
   @env = {'PATH' => bin + File::PATH_SEPARATOR + ENV.fetch('PATH'), 'NMK_FIXTURE_DIR' => @peers,
           'GSDV_STORE_PATH' => store, 'TMPDIR' => run, 'HOME' => File.join(run, 'home'),
-          'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil, 'GSDV_AGENT_ID' => nil, 'GSDV_NMK_TOKEN' => nil,
+          'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil, 'GSDV_AGENT_ID' => nil, 'GSDV_NMK_PROC' => nil,
           'CODEX_THREAD_ID' => nil}
   begin
     # 1. A fresh store: NS Main in ledger.json at the workspace's NMK dir; the v1 key is ignored.

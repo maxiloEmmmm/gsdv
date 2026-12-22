@@ -5,6 +5,11 @@
 //! forks, so a scan of the process table finds them even after they changed process
 //! group, session or parent (PPID 1). Live descendants of a marked process are taken
 //! too, which covers children started with a cleared environment (`env -i`).
+//!
+//! Why a variable: Codex runs every command in a session of its own, so a process that called
+//! `setsid` and lost its parent shares no parent, session, group or tty with the agent, and a
+//! periodic snapshot misses it (tests/e2e/third_party/codex_process_tree.sh). Only the
+//! inherited environment still names it. It ends processes; it never says who calls.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;

@@ -66,7 +66,7 @@ pub mod cli;
 pub mod install;
 pub mod panel;
 pub mod perf_log;
-pub mod process_parent;
+pub mod process_ancestry;
 pub mod pty_events;
 #[cfg(unix)]
 pub mod pty_reaper;

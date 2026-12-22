@@ -83,7 +83,7 @@ with one case each, M / K flows), `nmk_v2_nav.rb` (NS list, tabs, `>_`).
 - `sh tests/e2e/third_party/nmk_restart.sh` — (single case) an M and its K each ask; after a restart the M's `inbox` lists both, the K's its own; only the asker withdraws; withdrawn questions leave both lists
 
 ### nmk_roles.sh — identity of K inside M (pitfalls 7, 8)
-- `sh tests/e2e/third_party/nmk_roles.sh` — (single case) `--as k13` inside m1 is m1:k13 (journal too); undeclared K, another K's change, another M's change, an M-only command, two changes without `--change` refused naming the holder; a script or nested CLI in a K's thread without `--as` refused; `gsdv lease --as k13` holds as `<workspace>/m1/k13`
+- `sh tests/e2e/third_party/nmk_roles.sh` — (single case) `--as k13` inside m1 is m1:k13 (journal too); undeclared K, another K's change, another M's change, an M-only command, two changes without `--change` refused naming the holder; a script or nested CLI in a K's thread without `--as` refused; the caller is its process (m1's environment outside m1 and a detached process of m1 refused), a classic hook report from inside m1 dropped; `gsdv lease --as k13` holds as `<workspace>/m1/k13`
 
 ### nmk_spec.sh — spec writes and document change routing (§1, pitfalls I, 5, 11, 30, 31)
 - `sh tests/e2e/third_party/nmk_spec.sh` — (single case) add-step replies once a load has it and names the M it went to; `fact`, `amend` (needs --invalidates, title without ID accepted); `spec drop` cancels the step's change and withdraws its question; a step deleted by a direct commit cancels its change; gsdv killed mid-commit leaves no lasting `main.lock`; `branch` lists the spec branch
@@ -249,7 +249,7 @@ Explicit args still work: `sh tests/e2e/third_party/agent_busy_delivery.sh <code
 - `E2E_ONLY=codex-draft sh tests/e2e/third_party/agent_busy_delivery.sh` — codex TUI: busy input with an unsent composer draft (observes whether the draft joins the message)
 - `E2E_ONLY=codex-queue sh tests/e2e/third_party/agent_busy_delivery.sh` — `codex queue --thread` delivers a busy message; the local composer draft survives until a separate Enter
 - `E2E_ONLY=codex-queue-idle sh tests/e2e/third_party/agent_busy_delivery.sh` — codex queue to an idle thread after folder trust (thread id registered only after approval); draft preserved
-- `E2E_ONLY=codex-app sh tests/e2e/third_party/agent_busy_delivery.sh` — codex app-server: turn/steer into a busy turn, NMK token visible in the provider shell, steer to a finished turn refused
+- `E2E_ONLY=codex-app sh tests/e2e/third_party/agent_busy_delivery.sh` — codex app-server: turn/steer into a busy turn, the NMK process marker visible in the provider shell, steer to a finished turn refused
 - `E2E_ONLY=claude-busy sh tests/e2e/third_party/agent_busy_delivery.sh` — claude TUI: idle input and input typed while busy both reach the provider, reply rendered
 - `E2E_ONLY=claude-draft sh tests/e2e/third_party/agent_busy_delivery.sh` — claude TUI: busy input with an unsent composer draft (observes whether the draft joins the message)
 - `E2E_ONLY=claude-inbox sh tests/e2e/third_party/agent_busy_delivery.sh` — claude cross-session inbox (messaging socket from the SessionStart hook) delivers a busy message; draft survives until Enter
@@ -267,6 +267,10 @@ Explicit args still work: `sh tests/e2e/third_party/agent_busy_delivery.sh <code
 
 ### codex_daemon_hooks.sh — a plain gsdv Codex Agent learns its session while the user's Codex background server runs; Restart agent -> Resume session continues it (hooks carry the Agent id; needs `codex`)
 - `sh tests/e2e/third_party/codex_daemon_hooks.sh` — (single case) a plain gsdv Codex Agent learns its session while the user's Codex background server runs; Restart agent -> Resume session continues it (hooks carry the Agent id; needs `codex`)
+
+### codex_process_tree.sh — where agent commands sit in the process table and what still finds a process that outlived its command (basis of `gsdv nmk` identity and of stopping an M, docs/nmk-v2.md §3)
+- `E2E_ONLY=leftovers sh tests/e2e/third_party/codex_process_tree.sh` — no Codex: which of parent, session, group, tty, descendant snapshot and inherited marker still names a process its command left behind
+- `E2E_ONLY=codex sh tests/e2e/third_party/codex_process_tree.sh` — real Codex (provider frank): commands of the main thread, a sub-agent and a background terminal descend from the started process, each in its own session
 
 ### codex_trust.sh — real Codex's folder trust rules and the one-shot trust override gsdv gives NMK sessions (O-10); needs `codex` on PATH
 - `E2E_ONLY=untrusted-prompt sh tests/e2e/third_party/codex_trust.sh` — 1: a linked worktree of a never-trusted repository stops at "Trust this folder?", naming the main repository root

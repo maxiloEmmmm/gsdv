@@ -175,9 +175,11 @@ pub async fn run_external_hook_server(
                 }
                 match hook::parse_hook_payload(&payload) {
                     Ok(event) if event.key == crate::nmk_socket::KEY => {
+                        // The client waits for its reply, so its ancestors are still there.
+                        let peer = hook::peer_ancestry(&stream).await;
                         crate::nmk_socket::serve(stream, &event.data, |request, reply| {
                             if tx
-                                .send(AppEvent::Nmk(RuntimeEvent::Request(request, reply)))
+                                .send(AppEvent::Nmk(RuntimeEvent::Request(request, peer, reply)))
                                 .is_err()
                             {
                                 return false;
@@ -205,7 +207,14 @@ pub async fn run_external_hook_server(
                         // 面板长连接：之后连续读取帧，按批投递。
                         serve_panel_stream(stream, &event.data, tx).await;
                     }
-                    Ok(event) => {
+                    Ok(mut event) => {
+                        // Agent hooks wait for the close: gsdv drops those of NMK agents.
+                        if matches!(
+                            event.key.as_str(),
+                            hook::AGENT_STATUS_KEY | hook::AGENT_FILES_KEY
+                        ) {
+                            event.peer = hook::peer_ancestry(&stream).await;
+                        }
                         hook::hook_info(format_args!(
                             "server parsed key={} data={}",
                             event.key, event.data

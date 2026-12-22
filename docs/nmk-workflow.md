@@ -20,14 +20,17 @@
 - **NS**（`nmk_ledger/ns.rs`）：ID 只用小写字母、数字和 `-`（要进分支名）。默认 NS `main`（标签 Main）总在。新 NS 由界面「+ NS」或 Main 的主对话 `propose ns` 建，建时带上它的主对话。
 - **N、M 与绑定**：主对话 `propose n|m NAME 理由` 经用户确认后新建；`propose bind|unbind N M 理由` 建立或解除同一 NS 内的 N–M 绑定。
 - **启动**（`workspace/nmk/nodes.rs`）：CLI、模型和 provider 来自台账与 NMK 设置；有保存的会话就 resume，并继续用创建它的 provider。角色提示以 developer instructions 内联，只写「你是谁」和「先跑 `gsdv nmk rules`」（`nodes/role_prompt.rs`），所以恢复的会话读到的也是当前规则。所有 agent 的 cwd 都是工作区根，`TMPDIR` 是 `<nmk 目录>/tmp/<agent>`（K 和它的 M 共用）。
-- **注入的环境**：`GSDV_NMK_ROLE`（`c` / `n` / `m`；K 继承 M 的 `m`，以名字为准）、每个进程随机生成的 `GSDV_NMK_TOKEN`、`GSDV_NMK_PROC=<工作区>/<agent>/<代>`，以及所有 gsdv 终端都有的 `GSDV_HOOK_ENDPOINT`、`GSDV_WORKSPACE_DIR`、`GSDV_AGENT_ID`、`GSDV_BIN`。
+- **注入的环境**：`GSDV_NMK_PROC=<工作区>/<agent>/<代>`（只用来停进程，见「生命周期」），以及所有 gsdv 终端都有的 `GSDV_HOOK_ENDPOINT`、`GSDV_WORKSPACE_DIR`、`GSDV_AGENT_ID`、`GSDV_BIN`。
 - **Codex 启动参数**（`workspace/terminal_host.rs`）：
   - M：`agents.enabled=true`、`agents.max_concurrent_threads_per_session=20`、`agents.max_depth=1`；
   - N 和主对话：`agents.enabled=false`，免得绕过 M 自己派 subagent；
   - 所有角色：`--no-daemon`、`tui.terminal_title=["run-state"]`（忙闲读终端标题）、一次性的目录信任覆盖，以及本次启动的 SessionStart hook。
 - **Claude 启动参数**：`--settings` 里挂 SessionStart、UserPromptSubmit、PreToolUse、Stop、SessionEnd 的 `agent-status-hook --nmk`，并设 `crossSessionInbound: "accept"`，让 gsdv 的通知能进 inbox socket。并发用 Claude 的默认值。
 - **认人**（`workspace/nmk/cmd/mod.rs`）：
-  - 每条 `gsdv nmk …` 经工作区的 hook socket 送到运行中的 gsdv，带 `GSDV_AGENT_ID` 和 token。token 必须属于这个 agent 当前的进程。
+  - 每条 `gsdv nmk …` 经工作区的 hook socket 送到运行中的 gsdv。socket 任务取对端 pid，在 drain 之外读出它的各级父进程（`hook::peer_ancestry`、`process_ancestry.rs`）；drain 只在内存里比对，最近的一个由 gsdv 启动的 agent 进程就是调用者（`nodes/caller.rs`）。pid 和启动时间都要相同。
+  - agent 的终端还在打开、进程号还没报到 drain 时，认不出的命令先留着，等 `TerminalSpawned` 再认。
+  - 上级里没有 NMK 进程的（普通 agent；父进程已退出的 `setsid`、`nohup`、tmux 里的进程）被拒，回复说明原因和该怎么做。
+  - hook 同样按进程归属：gsdv 启动时挂的 hook 带 `--nmk`；全局 hook 在 NMK 进程里发来的 `agent.status` / `agent.files` 被丢掉（`from_nmk_agent`；已脱离父进程的再看它继承的 `GSDV_AGENT_ID`）。
   - `--as kNN` 只在 M 的进程里有效，名字必须是 `k` 加数字。
   - Codex 的命令还带 `CODEX_THREAD_ID`。第一次见到的线程登记为这个进程的会话；之后从别的线程（K 的子线程）来、又没带 `--as` 的命令被拒。
 - **会话登记**：Claude 的 SessionStart hook 在启动时报会话 ID 和 inbox socket（`CLAUDE_CODE_MESSAGING_SOCKET`）；Codex 在第一轮报。
@@ -210,7 +213,7 @@ smoke、research 的 `result` 不带 `--case`。
   - 没有在途变更：立即停，记 `stopped_by_main`，之后来信也不会拉起它；
   - 有在途变更：先进确认停 M 的待确认，用户确认后 `answer D --yes` 强行停。K 没提交的改动留在各自的 worktree，在途变更留着没人做，K 持有的测试机租约不会自动释放。
   - `m start M` 接着它保存的会话启动。
-- **停进程**（`nmk_procs.rs`）：结束 PTY 子进程，再按 `GSDV_NMK_PROC` 扫进程表，找出它的全部后代（`nohup`、`setsid`、双重 fork 的也在内）：先 SIGTERM，3 秒后对还在的 SIGKILL。M 停了，K 跟着停。
+- **停进程**（`nmk_procs.rs`）：结束 PTY 子进程，再按 `GSDV_NMK_PROC` 扫进程表，找出它的全部后代（`nohup`、`setsid`、双重 fork 的也在内；它们失去父进程后只剩这个继承来的标记可认）：先 SIGTERM，3 秒后对还在的 SIGKILL。M 停了，K 跟着停。
 - **只标记、不提醒**（`nmk_read/m_row.rs`；`status`、`changes`、`overview` 和界面的 M 行都显示）：
   - 停摆：M 有在途变更，进程不在跑；
   - 有在途变更没人做：M 在跑、空闲、没有未读，却有没有 K 声明的在途变更；

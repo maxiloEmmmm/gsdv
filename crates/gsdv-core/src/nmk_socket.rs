@@ -13,23 +13,32 @@ use std::path::PathBuf;
 
 /// Framed hook key for one command and one JSON response line.
 pub const KEY: &str = "nmk";
-/// Opaque capability set by the host for one running agent.
-pub const TOKEN_ENV: &str = "GSDV_NMK_TOKEN";
-/// Rejection when the caller has no NMK identity, e.g. a plain agent asked to hand work to NMK.
-pub const NOT_NMK: &str = "这是 gsdv 启动的 NMK 专用命令，你不是 NMK 角色；普通 agent 把工作交给 NMK 请按 `\"${GSDV_BIN:-gsdv}\" spec --help` 的流程（spec add-step / spec submit），不要寻找 token";
+/// Rejection when no ancestor of the caller is an NMK agent of this gsdv, e.g. a plain agent
+/// asked to hand work to NMK, or a daemon whose starting command has exited.
+pub const NOT_NMK: &str = "这是 gsdv 启动的 NMK 专用命令：gsdv 按进程的父进程链认人，这条命令的上级里没有 NMK 角色的进程。普通 agent 把工作交给 NMK 请按 `\"${GSDV_BIN:-gsdv}\" spec --help` 的流程（spec add-step / spec submit）。NMK 角色请直接在自己的命令里跑，不要放进脱离出去的后台进程（setsid、tmux、父进程已退出的 nohup）";
 
-/// One command bound to a workspace and an agent process. Example: m1's K k13 runs
-/// `gsdv nmk --as k13 inbox` in c34's worktree -> {agent_id: "m1", as_k: Some("k13"), cwd:
-/// Some(<worktree>), codex_thread: Some(<k13's sub-thread>), command: Inbox}.
+/// The plain agent behind a `gsdv spec` write. Example: {workspace: "/w", agent_id: "a2",
+/// token: "9c1e…"}.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlainAgent {
+    /// Workspace root from its environment, e.g. "/w".
+    pub workspace: PathBuf,
+    /// Its agent id, e.g. "a2".
+    pub agent_id: String,
+    /// Its spec capability, never included in replies or logs.
+    pub token: String,
+}
+
+/// One command. An NMK caller is not named here: gsdv finds it by the process that connected.
+/// Example: m1's K k13 runs `gsdv nmk --as k13 inbox` in c34's worktree -> {plain: None, as_k:
+/// Some("k13"), cwd: Some(<worktree>), codex_thread: Some(<k13's sub-thread>), command: Inbox}.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    /// Workspace root injected by the host, e.g. "/w".
-    pub workspace: PathBuf,
-    /// Workspace-local stable agent id, e.g. "m1".
-    pub agent_id: String,
-    /// Process capability checked by the event owner, never included in replies or logs.
-    pub token: String,
+    /// The plain agent of a `gsdv spec` write; None for every `gsdv nmk` command and hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain: Option<PlainAgent>,
     /// `--as kNN`: the K inside the calling M this command is from, e.g. Some("k13").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub as_k: Option<String>,
@@ -51,7 +60,7 @@ pub struct Request {
 /// The answer to the calling agent: Ok(text or JSON), Err(the reason), e.g. Ok("你是 m1 …").
 pub type Reply = std::result::Result<Value, String>;
 
-/// How a CLI call identifies itself beyond the injected environment, e.g. `--as k13 --json`.
+/// How a CLI call identifies itself beyond its process, e.g. `--as k13 --json`.
 #[derive(Debug, Clone, Default)]
 pub struct CallFlags {
     /// `--as kNN`, e.g. Some("k13").
@@ -60,33 +69,52 @@ pub struct CallFlags {
     pub json: bool,
 }
 
-/// Send a single command with the host-injected NMK identity. Example: no GSDV_NMK_TOKEN ->
-/// Err([`NOT_NMK`]); a refused command -> Err with the drain's reason.
+/// A variable of the agent environment. Example: "GSDV_AGENT_ID" -> Ok("a2"); unset or empty
+/// -> Err("missing GSDV_AGENT_ID in agent environment").
 #[cfg(unix)]
-pub fn call(command: Command, flags: CallFlags) -> Result<Value> {
-    // No NMK identity: point plain agents at `gsdv spec` instead of a missing token.
-    if std::env::var_os(TOKEN_ENV).is_none_or(|token| token.is_empty()) {
-        bail!("{NOT_NMK}");
-    }
-    call_with(TOKEN_ENV, command, flags)
+fn required(name: &str) -> Result<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .with_context(|| format!("missing {name} in agent environment"))
 }
 
-/// Send one command with the capability in `token_env`, e.g. a plain agent's
-/// `GSDV_SPEC_TOKEN` for `gsdv spec add-step`.
+/// Send one NMK command; gsdv takes the caller from this process's ancestors. Example: outside
+/// any gsdv terminal, or in a plain agent's -> Err([`NOT_NMK`]); a refused command -> Err with
+/// the drain's reason.
 #[cfg(unix)]
-pub fn call_with(token_env: &str, command: Command, flags: CallFlags) -> Result<Value> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let required = |name| {
-        std::env::var(name)
-            .ok()
-            .filter(|s| !s.is_empty())
-            .with_context(|| format!("missing {name} in agent environment"))
+pub fn call(command: Command, flags: CallFlags) -> Result<Value> {
+    let Ok(endpoint) = required("GSDV_HOOK_ENDPOINT") else {
+        bail!("{NOT_NMK}");
     };
+    send(&endpoint, None, command, flags)
+}
+
+/// Send a plain agent's spec write with the capability in its environment, e.g. `gsdv spec
+/// submit` in a2 -> the reply; without `GSDV_SPEC_TOKEN` -> Err naming it.
+#[cfg(unix)]
+pub fn call_plain(command: Command) -> Result<Value> {
     let endpoint = required("GSDV_HOOK_ENDPOINT")?;
-    let request = Request {
+    let plain = PlainAgent {
         workspace: required("GSDV_WORKSPACE_DIR")?.into(),
         agent_id: required("GSDV_AGENT_ID")?,
-        token: required(token_env)?,
+        token: required(crate::workspace::nmk::SPEC_TOKEN_ENV)?,
+    };
+    send(&endpoint, Some(plain), command, CallFlags::default())
+}
+
+/// Send one request and wait for its reply; this process stays until then, so gsdv can look up
+/// its ancestors. Example: (socket, None, Whoami, {}) in m1 -> Ok("你是 m1 …").
+#[cfg(unix)]
+fn send(
+    endpoint: &str,
+    plain: Option<PlainAgent>,
+    command: Command,
+    flags: CallFlags,
+) -> Result<Value> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let request = Request {
+        plain,
         as_k: flags.as_k,
         cwd: std::env::current_dir().ok(),
         codex_thread: std::env::var(crate::terminal_launch::CODEX_THREAD_ID_ENV)
@@ -122,7 +150,7 @@ pub fn call(_: Command, _: CallFlags) -> Result<Value> {
 
 /// Non-Unix builds have no socket.
 #[cfg(not(unix))]
-pub fn call_with(_: &str, _: Command, _: CallFlags) -> Result<Value> {
+pub fn call_plain(_: Command) -> Result<Value> {
     bail!("NMK requires a Unix socket")
 }
 

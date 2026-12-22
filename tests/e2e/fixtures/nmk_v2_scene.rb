@@ -26,7 +26,7 @@ class NmkScene
   PROJECT = 'pa01.app'
   TASK = 'ta01.task-work.md'
 
-  attr_reader :run_dir, :workspace, :peers, :nmk_dir, :ledger_path, :socket, :pane, :binary
+  attr_reader :run_dir, :store, :workspace, :peers, :nmk_dir, :ledger_path, :socket, :pane, :binary
 
   # A scene in a fresh temporary directory: `ms` are the M agents put into the ledger (NS Main's
   # tab M), `steps` maps step IDs to titles, `root` (optional) is
@@ -72,7 +72,7 @@ class NmkScene
     File.write(@ledger_path, JSON.pretty_generate(agents: agents, serials: {m: @ms.size}))
     @env = {'PATH' => @bin + File::PATH_SEPARATOR + ENV.fetch('PATH'), 'NMK_FIXTURE_DIR' => @peers,
             'GSDV_STORE_PATH' => @store, 'TMPDIR' => @run_dir, 'HOME' => @home,
-            'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil, 'GSDV_AGENT_ID' => nil, 'GSDV_NMK_TOKEN' => nil,
+            'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil, 'GSDV_AGENT_ID' => nil, 'GSDV_NMK_PROC' => nil,
             'CODEX_THREAD_ID' => nil, 'GIT_CONFIG_NOSYSTEM' => '1'}
   end
 

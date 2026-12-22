@@ -1,4 +1,4 @@
-//! `gsdv nmk` requests in the drain: who the caller is (token, `--as`, Codex thread), the store
+//! `gsdv nmk` requests in the drain: who the caller is (its process, `--as`, Codex thread), the store
 //! pause, routing to the caller's role (`common` for the read-only commands, then `main`, `n`,
 //! `m`, `k`; `doc` for the document commands the main dialogue and N share, `plain` for a plain
 //! agent's `gsdv spec`), and the one reply exit, which ends every reply to an M or a K with its
@@ -18,7 +18,8 @@ pub(super) use later::Later;
 use super::*;
 use crate::nmk_cli::Command;
 use crate::nmk_ledger::AgentRole;
-use crate::nmk_socket::{Reply, Request};
+use crate::nmk_socket::{NOT_NMK, Reply, Request};
+use crate::process_ancestry::ProcId;
 use serde_json::{Value, json};
 
 /// Who sent a command, as gsdv verified it, e.g. {m1, M, NS main, k: Some("k13")} for
@@ -102,22 +103,30 @@ impl WorkspaceRuntime {
     /// …\n未读 0 条（`gsdv nmk --as k13 inbox`）".
     pub(super) fn nmk_request(
         &mut self,
-        request: Request,
+        mut request: Request,
+        peer: Vec<ProcId>,
         reply: tokio::sync::oneshot::Sender<Reply>,
     ) {
         let json = request.json;
+        if let Some(agent) = request.plain.take() {
+            return plain::handle(self, agent, request.command, json, reply);
+        }
+        let agent = self.nmk_agent_of(&peer);
+        if agent.is_none() && self.nmk_opening() {
+            return self.nmk_wait_for_caller(request, peer, reply);
+        }
         if request.command.is_signal() {
-            self.nmk_hook(request);
+            if let Some((index, id)) = agent {
+                self.nmk_hook(index, &id, request.command);
+            }
+            // The hook process only waits for the look at its ancestors (`nmk_socket::serve`).
             let _ = reply.send(Ok(Value::Object(Default::default())));
             return;
         }
-        if matches!(
-            request.command,
-            Command::PlainAddStep { .. } | Command::PlainSubmit { .. }
-        ) {
-            return plain::handle(self, request, reply);
-        }
-        let caller = match self.nmk_caller(&request) {
+        let caller = agent
+            .ok_or_else(|| NOT_NMK.to_owned())
+            .and_then(|(index, id)| self.nmk_caller(index, id, &request));
+        let caller = match caller {
             Ok(caller) => caller,
             Err(error) => {
                 let out = refuse(error);
@@ -162,36 +171,32 @@ impl WorkspaceRuntime {
         self.nmk_release_waits(caller.index);
     }
 
-    /// Who sent a request: a live process with its token, an agent of the ledger; `--as` only
-    /// from an M; a Codex command from another thread than the process's own only with
+    /// The caller of a request from below agent `id`'s process: an agent of the ledger; `--as`
+    /// only from an M; a Codex command from another thread than the process's own only with
     /// `--as`. The first Codex thread seen registers the process's session.
     /// Example: n1 with `--as k1` -> Err("--as is for a K inside its M …").
-    fn nmk_caller(&mut self, request: &Request) -> Result<Caller, String> {
-        let index = self
-            .slot_index_by_path(&request.workspace)
-            .ok_or("Unknown workspace")?;
-        let live = self
-            .nmk_view(&request.workspace)
-            .and_then(|view| view.live.get(&request.agent_id))
-            .filter(|live| live.token == request.token)
-            .ok_or("Invalid agent capability")?;
+    fn nmk_caller(
+        &mut self,
+        index: usize,
+        id: String,
+        request: &Request,
+    ) -> Result<Caller, String> {
+        let live = self.slots[index]
+            .nmk
+            .as_ref()
+            .and_then(|view| view.live.get(&id))
+            .ok_or(NOT_NMK)?;
         let (kind, session) = (live.kind, live.session.clone());
         let agent = self
             .nmk_ledger(index)?
             .agents
-            .get(&request.agent_id)
-            .ok_or_else(|| {
-                format!(
-                    "{} is no longer in this workspace's ledger",
-                    request.agent_id
-                )
-            })?;
+            .get(&id)
+            .ok_or_else(|| format!("{id} is no longer in this workspace's ledger"))?;
         let (role, ns) = (agent.role, agent.ns.clone());
         if let Some(k) = &request.as_k {
             if role != AgentRole::M {
                 return Err(format!(
-                    "--as is for a K inside its M; {} is {} and runs commands without it",
-                    request.agent_id,
+                    "--as is for a K inside its M; {id} is {} and runs commands without it",
                     role.title()
                 ));
             }
@@ -203,11 +208,10 @@ impl WorkspaceRuntime {
             (kind, request.codex_thread.as_deref(), &request.as_k)
         {
             match session {
-                None => self.nmk_register_session(index, &request.agent_id, thread, "thread")?,
+                None => self.nmk_register_session(index, &id, thread, "thread")?,
                 Some(own) if own != thread => {
                     return Err(format!(
-                        "this command ran in Codex thread {thread}, not in {}'s own thread {own}: a K inside an M runs every command with --as kNN",
-                        request.agent_id
+                        "this command ran in Codex thread {thread}, not in {id}'s own thread {own}: a K inside an M runs every command with --as kNN"
                     ));
                 }
                 Some(_) => {}
@@ -215,52 +219,43 @@ impl WorkspaceRuntime {
         }
         Ok(Caller {
             index,
-            agent: request.agent_id.clone(),
+            agent: id,
             role,
             ns,
             k: request.as_k.clone(),
         })
     }
 
-    /// A provider hook signal of a live process; one with a stale token is ignored.
+    /// A provider hook signal from below agent `id`'s process.
     /// Example: SessionStart of m1 -> its session recorded; Claude Stop -> m1 idle.
-    fn nmk_hook(&mut self, request: Request) {
-        let Some(index) = self.slot_index_by_path(&request.workspace) else {
-            return;
-        };
-        let Some(kind) = self
-            .nmk_view(&request.workspace)
-            .and_then(|view| view.live.get(&request.agent_id))
-            .filter(|live| live.token == request.token)
-            .map(|live| live.kind)
+    fn nmk_hook(&mut self, index: usize, id: &str, command: Command) {
+        let Some(live) = self.slots[index]
+            .nmk
+            .as_mut()
+            .and_then(|view| view.live.get_mut(id))
         else {
             return;
         };
-        match request.command {
+        let kind = live.kind;
+        match command {
             Command::RegisterSession {
                 kind: reported,
                 session_id,
                 inbox,
             } if reported == kind => {
                 // Claude's inbox socket is where its nudges go.
-                if let Some(live) = self
-                    .nmk_view_mut(&request.workspace)
-                    .and_then(|view| view.live.get_mut(&request.agent_id))
-                    && kind == AgentKind::Claude
-                    && inbox.is_some()
-                {
+                if kind == AgentKind::Claude && inbox.is_some() {
                     live.inbox = inbox;
                 }
-                if let Err(error) =
-                    self.nmk_register_session(index, &request.agent_id, &session_id, "hook")
-                {
-                    log::warn!("{}: session not recorded: {error}", request.agent_id);
+                if let Err(error) = self.nmk_register_session(index, id, &session_id, "hook") {
+                    log::warn!("{id}: session not recorded: {error}");
                 }
                 // Its address is known now: a nudge that waited for it can go.
-                self.nmk_nudge(index, &request.agent_id);
+                self.nmk_nudge(index, id);
             }
             Command::ClaudeActivity { busy } if kind == AgentKind::Claude => {
-                self.nmk_set_busy(&request.workspace, &request.agent_id, busy);
+                let path = self.slots[index].data.path.clone();
+                self.nmk_set_busy(&path, id, busy);
             }
             _ => {}
         }

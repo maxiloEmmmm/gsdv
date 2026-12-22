@@ -67,12 +67,20 @@ impl WorkspaceController {
                 self.copy_text_to_agent(&text);
             }
             hook::AGENT_STATUS_KEY => {
-                if let Ok(status) = serde_json::from_str::<AgentStatusHookData>(&event.data) {
+                if let Ok(status) = serde_json::from_str::<AgentStatusHookData>(&event.data)
+                    && !self.from_nmk_agent(
+                        &event.peer,
+                        Path::new(&status.workspace),
+                        &status.agent_id,
+                    )
+                {
                     self.apply_agent_status_hook_data(status);
                 }
             }
             hook::AGENT_FILES_KEY => {
-                if let Ok(files) = serde_json::from_str::<AgentFilesHookData>(&event.data) {
+                if let Ok(files) = serde_json::from_str::<AgentFilesHookData>(&event.data)
+                    && !self.from_nmk_agent(&event.peer, &files.workspace, &files.agent_id)
+                {
                     // A plain agent (NMK nodes never send this) wrote a spec document directly:
                     // NMK reads the spec branch, so the user should know it went nowhere (O-18).
                     if let Some(path) = files.paths.iter().find(|path| {
@@ -102,23 +110,24 @@ impl WorkspaceController {
             _ => {}
         }
     }
+    /// Whether a classic hook report comes from inside an NMK agent, which reports through its
+    /// own hook: by the sending process, or, when that process lost its line (its parent
+    /// exited), by the agent id it inherited. Example: the global hook of a Codex in m1's
+    /// shell -> true; plain Agent a1's -> false.
+    fn from_nmk_agent(
+        &self,
+        peer: &[crate::process_ancestry::ProcId],
+        workspace: &Path,
+        agent_id: &str,
+    ) -> bool {
+        self.workspace.nmk_agent_of(peer).is_some()
+            || self
+                .workspace
+                .slot_index_by_path(workspace)
+                .is_some_and(|index| self.workspace.nmk_node_exists(index, agent_id))
+    }
     /// 应用 socket 直达的 Agent 状态变化。
     pub fn apply_agent_status_hook_data(&mut self, status: AgentStatusHookData) {
-        // Old globally installed hooks can still send classic status from NMK processes.
-        // NMK nodes report through their own socket; these scoped ids feed nothing here.
-        if self
-            .workspace
-            .slots
-            .iter()
-            .map(|slot| &slot.data)
-            .enumerate()
-            .any(|(index, ws)| {
-                ws.path == Path::new(&status.workspace)
-                    && self.workspace.nmk_node_exists(index, &status.agent_id)
-            })
-        {
-            return;
-        }
         // Only the slot's current process may report: a replaced process that still runs (or
         // is still exiting), or a CLI the Agent ran in its shell, must not overwrite the session
         // the slot resumes next.

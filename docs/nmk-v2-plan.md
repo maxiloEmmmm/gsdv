@@ -33,7 +33,7 @@ Mail { seq, m, change, kind, text, at, read_m, read_k }
 - 删除的 v1 投递：`nmk_digest.rs`、`nmk_mailbox.rs`、`workspace/nmk/mailbox.rs`（`nmk_set_busy` 只留记忙闲+空转熔断+触发兜底）、三层去重、投递熔断、`NativeDelivery`/回执、`workspace/nmk/turn_end.rs`、`codex_turns.rs` 判结局部分、`clear_codex_queue`、`agent_files.rs`、`! nmk connect`（会话 ID 改由 SessionStart hook 登记，兜底：每个请求顺带 `CODEX_THREAD_ID`）。
 
 ## 3 · 身份
-- 沿用 v1：注入环境 → CLI 读环境 → token+进程存活校验；`GSDV_NMK_PROC` 让停 M 连带清 K 的进程。
+- 沿用 v1：（已改：按父进程链认人，见 nmk-v2.md §3）`GSDV_NMK_PROC` 让停 M 连带清 K 的进程。
 - K 在 M 进程里：Codex 子线程、Claude 子 agent 都按代码推断继承环境 → **需实测 L2、L3**。
 - Request 新增：`as_k`（`--as k13`，`^k\d+$`，caller 必须是 M）、`cwd`（软约束，提醒不拒绝）、`codex_thread`（与 M 登记线程不符且无 `--as` → 拒绝）。lease 默认持有人 `<ws>/<M>/<K>`。
 

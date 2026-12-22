@@ -5,7 +5,8 @@
 #
 # Files under <prefix> = <NMK_FIXTURE_DIR>/<sha256 of GSDV_AGENT_ID>:
 #   written by the fake
-#     .json      launch facts: identity env, TMPDIR, GSDV_NMK_PROC, GSDV_NMK_ROLE, cwd, argv (JSON)
+#     .json      launch facts: gsdv env, TMPDIR, GSDV_NMK_PROC, cwd, argv (JSON), env_names (every
+#                variable name, JSON)
 #     .pids      one pid per launch;  .sessions  {"thread", "resumed"} per launch
 #     .inputs    JSONL {"via","text","at"}: every input the agent got. via = argv (first prompt
 #                on the command line), terminal (a submitted typed line), queue (`codex queue`),
@@ -21,9 +22,12 @@
 #     .hook      one hook payload object or an array: sent to gsdv as is (session_id added
 #                when missing), e.g. {"hook_event_name":"PreToolUse","agent_id":"a1",
 #                "agent_type":"general-purpose"} to test the sub-agent filter
+#     .classic   {"payload":{…},"env":{…}}: sent through `agent-status-hook` without `--nmk`, as the
+#                globally installed hook does; its result in .classic-done
 #     .busy      seconds: one long turn; .busy-done appears just before it ends
 #     .busy-run  COMMAND: one turn starts, waits for <prefix>.go, then runs it (in-turn command)
-#     .spawn     leave a detached grandchild (pid in .child), like `nohup runner &`
+#     .spawn     leave two detached runners: `nohup runner &` (pid in .child) and one that also
+#                called setsid (pid in .child-setsid)
 #     .storm     N: N empty turns back to back (anti-spin breaker)
 #     .queue-error  error text: the next `codex queue` to this agent fails with it
 #   persistent (read on each use, never consumed)
@@ -38,6 +42,9 @@
 #                                              k13's sub-agent context (below)
 #   {"argv":["inbox"],"sub":"k13"}             k13's context without `--as` (refusal tests);
 #                                              "as" with "sub": null runs `--as` from M itself
+#   {"argv":["whoami"],"detached":true}        from a process whose starting command exited, so it
+#                                              no longer descends from this agent
+#   {"argv":["whoami"],"env":{"X":"y"}}        with extra environment
 #   [{...},{...}]                              a batch: all run at once (concurrent K)
 # A sub-agent context is what a K inside M looks like to gsdv: Codex gives its shell the
 # sub-thread's id in CODEX_THREAD_ID (a stable UUID per K name) and the title stays as it is;
@@ -131,7 +138,8 @@ if ARGV.first == 'queue'
                                   SecureRandom.hex(4))), message)
   exit
 end
-unless ENV['GSDV_NMK_TOKEN']
+# Any NMK agent has the process marker; it is how gsdv ends what the agent leaves behind.
+unless ENV['GSDV_NMK_PROC']
   # Each plain Agent launch appends its argv, so a test can see resume / provider / first prompt.
   File.open(File.join(folder, 'plain.argv'), 'a') { |file| file.puts ARGV.to_json }
   puts 'Workspace terminal'
@@ -174,7 +182,7 @@ unless ENV['GSDV_NMK_TOKEN']
   exit
 end
 
-scope = ENV.to_h.slice('GSDV_HOOK_ENDPOINT', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN', 'GSDV_WORKSPACE_DIR')
+scope = ENV.to_h.slice('GSDV_HOOK_ENDPOINT', 'GSDV_AGENT_ID', 'GSDV_WORKSPACE_DIR')
 id = scope.fetch('GSDV_AGENT_ID')
 kind = ENV.fetch('GSDV_AGENT_KIND')
 claude = kind == 'claude'
@@ -185,8 +193,8 @@ thread = if resume_arg
 else
   SecureRandom.uuid
 end
-facts = ENV.to_h.slice('TMPDIR', 'GSDV_NMK_PROC', 'GSDV_NMK_ROLE', 'CARGO_TARGET_DIR')
-  .merge('cwd' => Dir.pwd, 'argv' => ARGV.to_json)
+facts = ENV.to_h.slice('TMPDIR', 'GSDV_NMK_PROC', 'CARGO_TARGET_DIR')
+  .merge('cwd' => Dir.pwd, 'argv' => ARGV.to_json, 'env_names' => ENV.keys.sort.to_json)
 fail_start = Dir.glob(File.join(folder, 'fail-start-*')).find do |path|
   id.end_with?('-' + File.basename(path).delete_prefix('fail-start-'))
 end
@@ -227,6 +235,16 @@ report_session = lambda do
   hook.call({hook_event_name: 'SessionStart', source: resume_arg ? 'resume' : 'startup'})
 end
 
+# Run `gsdv ARGV` from a process whose parent exited, and return its [stdout, stderr, status].
+# Example: detached.call({}, ['nmk', 'whoami']) -> ["", "这是 gsdv 启动的 …", 1].
+detached = lambda do |env, argv|
+  base = File.join(folder, "detached-#{SecureRandom.hex(4)}")
+  script = 'sleep 0.5; "$@" >"$0.out" 2>"$0.err"; echo $? >"$0.new"; mv "$0.new" "$0.status"'
+  system(env, 'sh', '-c', '(sh -c "$0" "$@" >/dev/null 2>&1 &)', script, base, ENV.fetch('GSDV_BIN'), *argv)
+  sleep 0.05 until File.exist?(base + '.status')
+  [File.read(base + '.out'), File.read(base + '.err'), File.read(base + '.status').to_i]
+end
+
 # Run one COMMAND entry (see the header) and return its result row.
 # Example: run_one.call({'argv' => ['inbox'], 'as' => 'k13'}) -> {status: 0, out: "…", …}.
 run_one = lambda do |entry|
@@ -240,10 +258,15 @@ run_one = lambda do |entry|
     hook.call({hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: {command: "gsdv nmk #{argv.join(' ')}"}}
                 .merge(sub ? sub_event : {}))
   end
-  env = claude ? {} : {'CODEX_THREAD_ID' => context}
-  out, err, status = Open3.capture3(env, ENV.fetch('GSDV_BIN'), 'nmk', *argv)
+  env = (claude ? {} : {'CODEX_THREAD_ID' => context}).merge(entry.fetch('env', {}))
+  if entry['detached']
+    out, err, code = detached.call(env, ['nmk', *argv])
+  else
+    out, err, status = Open3.capture3(env, ENV.fetch('GSDV_BIN'), 'nmk', *argv)
+    code = status.exitstatus
+  end
   hook.call({hook_event_name: 'SubagentStop'}.merge(sub_event)) if claude && sub
-  {status: status.exitstatus, out: out, err: err, argv: argv, thread: context, sub: sub}
+  {status: code, out: out, err: err, argv: argv, thread: context, sub: sub}
 end
 # Run a COMMAND (one entry or a batch run concurrently) and publish the result in .ran / .runs.
 # Example: run_command.call([{'argv' => ['inbox'], 'as' => 'k1'}, {'argv' => ['inbox'], 'as' => 'k2'}]).
@@ -324,6 +347,14 @@ Thread.new do
       File.delete(path)
       turns << [name.to_sym, text]
     end
+    classic = prefix + '.classic'
+    if File.exist?(classic)
+      event = JSON.parse(File.read(classic))
+      File.delete(classic)
+      _, err, status = Open3.capture3(event.fetch('env', {}), ENV.fetch('GSDV_BIN'), 'agent-status-hook',
+                                      stdin_data: event.fetch('payload').to_json)
+      publish(prefix + '.classic-done', {status: status.exitstatus, err: err}.to_json)
+    end
     spawn = prefix + '.spawn'
     if File.exist?(spawn)
       File.delete(spawn)
@@ -331,6 +362,16 @@ Thread.new do
                           out: prefix + '.child.new')
       Process.wait(pid)
       File.rename(prefix + '.child.new', prefix + '.child')
+      # A session of its own, as Codex gives a command, and then another for the runner: neither
+      # parent nor session nor group leads back here.
+      Process.wait(Process.spawn(RbConfig.ruby, '-e', <<~'RUNNER', prefix + '.child-setsid', pgroup: true))
+        fork do
+          Process.setsid
+          File.write(ARGV[0] + '.new', Process.pid.to_s)
+          File.rename(ARGV[0] + '.new', ARGV[0])
+          exec('sleep', '300', in: '/dev/null', out: '/dev/null', err: '/dev/null')
+        end
+      RUNNER
     end
     sleep 0.1
   rescue StandardError => error
