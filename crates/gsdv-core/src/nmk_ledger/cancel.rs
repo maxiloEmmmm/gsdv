@@ -1,6 +1,6 @@
-//! Cancelling a change for good: its branch and history stay, what it delivered, its
-//! landing slot, holds and pending questions go, and its M reads why on the change (so does the K declared on it; the M
-//! redeclares that K when it likes).
+//! Cancelling a change for good: its branch and history stay; what it delivered, its landing
+//! slot, holds and pending questions go, and its M reads why on the change (so does the K
+//! declared on it; the M redeclares that K when it likes).
 use super::{Ledger, LedgerError, MailKind, QState, require_text};
 
 /// What a cancellation took with it, e.g. {withdrawn: ["d5"], k: Some("k13"), seq: 9}.

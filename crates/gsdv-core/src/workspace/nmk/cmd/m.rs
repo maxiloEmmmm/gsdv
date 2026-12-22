@@ -278,9 +278,9 @@ fn start(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str) -> Handled {
     })
 }
 
-/// `declare kNN C…` / `declare kNN --none`: what a K works on. What a
-/// change delivered and waits for is the change's, whoever its K is; each declared change gets its plan's document
-/// snapshot and its worktree (returned or rebuilt), and the reply lists the paths.
+/// `declare kNN C…` / `declare kNN --none`: what a K works on. What a change delivered and waits
+/// for is the change's, whoever its K is; each declared change gets its plan's document snapshot
+/// and its worktree (returned or rebuilt), and the reply lists the paths.
 /// Example: `declare k13 c34` -> "k13 声明了：\nc34：<path>（新建），分支 nmk/main/c34".
 fn declare(
     rt: &mut WorkspaceRuntime,
@@ -452,10 +452,10 @@ fn verdict(
     })
 }
 
-/// `block C REASON --wait ID…` holds the work on a change (its K's, or the M's own while no
-/// K is declared) until every ID is done; `block C --hold land --wait ID…` holds its landing.
-/// Refused once it is accepted (its work is done). Both are released by gsdv once everything is done. Example: m1 `block c12 等接口 --wait c3`
-/// -> "c12 的工作等 c3"; `block c12 --hold land --wait c2` -> "c12 的合入等 c2".
+/// `block C REASON --wait ID…` holds the work on a change (whoever its K is; refused once it is
+/// accepted, its work is done) until every ID is done; `block C --hold land --wait ID…` holds
+/// its landing. gsdv releases both once everything is done. Example: m1 `block c12 等接口 --wait
+/// c3` -> "k13 的工作等 c3"; `block c12 --hold land --wait c2` -> "c12 的合入等 c2".
 fn block(
     rt: &mut WorkspaceRuntime,
     caller: &Caller,

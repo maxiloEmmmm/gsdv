@@ -454,7 +454,8 @@ async fn run_shell(
 /// Squash the delivered head onto the head of the target branch and run every case's command in a
 /// checkout of it, in order, stopping at the first failure. Evidence (one log per case) goes to
 /// `<store>/evidence/<change>/<run>/`. Ends early
-/// once `kept` does. Background only. Example: (main, 9f1e2a, [("55b0", "cargo test")]) -> Passed(tree of the candidate).
+/// once `kept` does. Background only.
+/// Example: (main, 9f1e2a, [("55b0", "cargo test")]) -> Passed(tree of the candidate).
 pub async fn run(job: &CmdJob, mut kept: Kept) -> CmdOutcome {
     let outcome = async {
         let base = crate::nmk_worktree::workspace_dir(&job.workspace)
