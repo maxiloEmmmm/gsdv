@@ -50,6 +50,7 @@ impl GsdvGuiApp {
                     self.spawn_runtime_fonts_apply_task(self.font_settings.clone())
                 }
                 Effect::WorkspaceReset(ws) | Effect::WorkspaceClosed { ws, .. } => {
+                    self.nmk_drafts.retain(|(of, _), _| *of != ws);
                     self.outline_tree_rects.remove(&ws);
                     self.docs.remove(&ws);
                     self.outline_favorites_only.remove(&ws);

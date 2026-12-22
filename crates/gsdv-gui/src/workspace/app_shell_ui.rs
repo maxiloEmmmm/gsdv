@@ -3249,7 +3249,7 @@ fn pomodoro_work_remaining_footer_bar(ui: &mut Ui, remaining_fraction: f32, warn
 }
 
 /// 绘制 workflow 单个片段 editor。
-fn workflow_fragment_editor(
+pub(super) fn workflow_fragment_editor(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug + Clone,
     text: &mut String,

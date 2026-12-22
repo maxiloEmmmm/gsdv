@@ -24,7 +24,9 @@ impl GsdvGuiApp {
             }
             UiCommand::OpenHelp => self.ctl.set_active_app_dialog(Some(AppDialog::Help)),
             UiCommand::SaveDocument => {
-                if matches!(
+                if self.nmk_doc_editing() {
+                    self.nmk_save_doc();
+                } else if matches!(
                     self.active_app_dialog(),
                     Some(AppDialog::WorkflowQuickModal)
                 ) || self.workflow_task_surface_visible()

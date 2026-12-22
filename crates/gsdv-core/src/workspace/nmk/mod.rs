@@ -15,6 +15,7 @@ mod branch;
 mod cancel;
 mod cmd;
 mod doc_route;
+mod doc_save;
 mod drop;
 mod evidence;
 mod fact;

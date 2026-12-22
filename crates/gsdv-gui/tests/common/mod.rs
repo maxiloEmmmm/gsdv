@@ -668,3 +668,25 @@ pub fn typst_answer(
     let _ = child.wait();
     typst_protocol::Response::decode(&payload).expect("response decodes")
 }
+
+/// Folded tree rows: (label, a point on its caret), top first. The caret sits just left of
+/// the painted label. Example: [("ovws", (402, 318))].
+pub fn folded_rows(harness: &Harness<'_, Gui>) -> Vec<(String, Pos2)> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let painted = texts(harness);
+    let mut rows: Vec<(String, Pos2)> = harness
+        .query_all_by_role(Role::TreeItem)
+        .filter(|node| node.accesskit_node().data().is_expanded() == Some(false))
+        .filter_map(|node| {
+            let label = node.accesskit_node().label()?;
+            let item = node.rect();
+            let text = painted
+                .iter()
+                .find(|(text, rect)| text.trim() == label && item.contains(rect.center()))?;
+            Some((label, egui::pos2(text.1.left() - 8.0, text.1.center().y)))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+    rows
+}

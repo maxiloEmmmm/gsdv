@@ -50,6 +50,8 @@ mod nmk;
 mod nmk_agent_menu;
 #[path = "tui/nmk_detail.rs"]
 mod nmk_detail;
+#[path = "tui/nmk_doc.rs"]
+mod nmk_doc;
 #[path = "tui/nmk_paging.rs"]
 mod nmk_paging;
 #[path = "tui/nmk_revision.rs"]
@@ -1387,6 +1389,17 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                 }
                 self.app.ctl.terminal_output_pending = true;
             }
+            // An unsaved document in the center asks first, like every other way out.
+            AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Action(path, action)))
+                if self
+                    .tui
+                    .nmk
+                    .doc_node()
+                    .is_some_and(|shown| action.leaves_doc(&shown)) =>
+            {
+                self.tui
+                    .apply_hit_action(HitAction::NmkLeave(path, action), 0, 0, self.app)
+            }
             event => {
                 crate::workspace::perf_log::count("app.drain_event");
                 // Workspace 事件由 core 标脏；TUI 动作改的是前端状态，这里显式标脏。
@@ -1716,6 +1729,8 @@ type HitRegion = termframe::widgets::HitRegion<HitAction>;
 enum HitAction {
     /// Choose the saved mode for a workspace by path. Example: F8 -> N:M:K.
     SetNmkMode(PathBuf, crate::workspace::nmk_model::WorkspaceMode),
+    /// An action of the NMK view that puts something else in the center, e.g. OpenDoc.
+    NmkLeave(PathBuf, gsdv_core::nmk_view::NmkAction),
     /// Return from the native node terminal to its graph. Example: click F7 in the footer.
     CloseNmkTerminal,
     /// Re-read the active workspace's outline, workflow, document, charts and panels.
@@ -2564,30 +2579,12 @@ impl TuiState {
     /// 从共享 Document/Workflow 状态同步 TUI Markdown 草稿基线。
     ///
     /// 适用场景：异步加载、保存或 watcher 刷新到达。示例：保存成功 -> dirty 清除。
-    fn sync_markdown_workbenches(&mut self, app: &WorkspaceApp) {
+    fn sync_markdown_workbenches(&mut self, app: &mut WorkspaceApp) {
         let changed = match app.tui_page() {
-            Page::Agents if app.tui_nmk_active() => {
-                let slot = &app.ctl.workspace.slots[app.ctl.active_workspace()];
-                let target = self.nmk.doc_node().and_then(|node| {
-                    app.ctl
-                        .workspace
-                        .nmk_view(&slot.data.path)?
-                        .requirements
-                        .iter()
-                        .find(|requirement| requirement.spec_id == node)?
-                        .markdown_target()
-                });
-                target.is_some_and(|target| {
-                    column_browser::sync_step_workbench(
-                        nmk::DOC_WORKBENCH,
-                        &target,
-                        Some(&slot.workflow),
-                        &mut self.markdown_workbenches,
-                        true,
-                        &slot.data.path,
-                    )
-                })
-            }
+            Page::Agents if app.tui_nmk_active() => match self.nmk.doc_node() {
+                Some(node) => nmk_doc::sync(&mut self.markdown_workbenches, app, &node),
+                None => false,
+            },
             Page::Workflow => column_browser::sync_workflow_workbenches(
                 &self.workflow_browser,
                 app.ctl
@@ -4424,6 +4421,7 @@ impl TuiState {
             HitAction::SelectWorkspace(_)
                 | HitAction::SelectWorkflow(_)
                 | HitAction::SetNmkMode(_, _)
+                | HitAction::NmkLeave(_, _)
                 | HitAction::SelectDirectory { .. }
                 | HitAction::OpenDirectoryMarkdown(_)
                 | HitAction::UseWorkspaceDirectory(_)
@@ -4439,6 +4437,9 @@ impl TuiState {
         }
         match action {
             HitAction::Quit => self.quit_requested = true,
+            HitAction::NmkLeave(path, action) => app
+                .ctl
+                .handle_workspace_event(WorkspaceEvent::Nmk(RuntimeEvent::Action(path, action))),
             HitAction::CloseNmkTerminal => {
                 self.nmk
                     .key(KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE), app);
@@ -4645,7 +4646,8 @@ impl TuiState {
                             },
                         ));
                     }
-                    None => {}
+                    // A document of the NMK view is edited in place.
+                    Some(MarkdownWorkbenchTarget::Spec { .. }) | None => {}
                 }
                 self.dirty = true;
             }
@@ -4663,28 +4665,12 @@ impl TuiState {
                 }
             }
             HitAction::MarkdownSave(key) => {
-                let request = self.markdown_workbenches.items.get(&key).and_then(|item| {
-                    (item.editable && item.dirty())
-                        .then(|| (item.target.clone(), item.editor.text.clone()))
-                });
-                if let Some((target, text)) = request {
-                    let action = match target {
-                        MarkdownWorkbenchTarget::Document(path) => TuiAppAction::SaveMarkdown {
-                            index: app.ctl.active_workspace(),
-                            path,
-                            text,
-                        },
-                        MarkdownWorkbenchTarget::Workflow(target) => {
-                            TuiAppAction::SaveWorkflowMarkdown {
-                                index: app.ctl.active_workspace(),
-                                target,
-                                text,
-                            }
-                        }
-                    };
-                    if let Some(item) = self.markdown_workbenches.items.get_mut(&key) {
-                        item.saving = true;
-                    }
+                if let Some(item) = self.markdown_workbenches.items.get_mut(&key)
+                    && item.editable
+                    && item.dirty()
+                {
+                    let action = item.save_action(app);
+                    item.saving = true;
                     app.queue_frontend_event(AppEvent::TuiAction(action));
                 }
                 self.dirty = true;
@@ -6672,29 +6658,9 @@ impl TuiState {
     /// 适用场景：未保存确认选择 Save。示例：task+step 同时脏 -> 分别进入现有保存链。
     fn save_dirty_workbenches(&mut self, app: &WorkspaceApp) {
         let shown = self.shown_workbenches(app);
-        let requests = self
-            .markdown_workbenches
-            .shown(shown)
-            .filter(|item| item.editable && item.dirty())
-            .map(|item| (item.target.clone(), item.editor.text.clone()))
-            .collect::<Vec<_>>();
-        for (target, text) in requests {
-            let action = match target {
-                MarkdownWorkbenchTarget::Document(path) => TuiAppAction::SaveMarkdown {
-                    index: app.ctl.active_workspace(),
-                    path,
-                    text,
-                },
-                MarkdownWorkbenchTarget::Workflow(target) => TuiAppAction::SaveWorkflowMarkdown {
-                    index: app.ctl.active_workspace(),
-                    target,
-                    text,
-                },
-            };
-            app.queue_frontend_event(AppEvent::TuiAction(action));
-        }
         for item in self.markdown_workbenches.shown_mut(shown) {
             if item.editable && item.dirty() {
+                app.queue_frontend_event(AppEvent::TuiAction(item.save_action(app)));
                 item.saving = true;
                 item.save_error = None;
             }
