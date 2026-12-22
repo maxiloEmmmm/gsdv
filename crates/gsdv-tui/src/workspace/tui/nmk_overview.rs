@@ -510,16 +510,18 @@ impl OverviewPane {
         for (at, part) in row.story(now, language).into_iter().enumerate() {
             let fg = part.phase.map_or(FG, ink);
             let lead = if at > 0 { " → " } else { "" };
-            let wide = termframe::text::display_width(&part.text) + lead.len().min(3);
+            let wide =
+                termframe::text::display_width(&part.text) + termframe::text::display_width(lead);
             if used > 0 && used + wide > width {
                 lines.push(Vec::new());
                 used = 0;
             }
-            let lead = if used > 0 { lead } else { "" };
+            // On a new line the arrow comes first.
+            let lead = if used > 0 { lead } else { lead.trim_start() };
             lines.last_mut().unwrap().push((lead.to_owned(), DIM));
             used += termframe::text::display_width(lead);
             let mut chunks =
-                termframe::text::wrap_display_text(&part.text, width as u16).into_iter();
+                termframe::text::wrap_display_text(&part.text, (width - 2) as u16).into_iter();
             if let Some(chunk) = chunks.next() {
                 used += termframe::text::display_width(&chunk);
                 lines.last_mut().unwrap().push((chunk, fg));

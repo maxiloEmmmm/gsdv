@@ -406,7 +406,7 @@ NmkV2Tui.run('tui-overview', PAST) do |t|
     t.click(*t.find_text('c10 Alpha')[0, 2])
     t.find_text(/c10 Alpha · m1 · \d+/)
     t.wait_for('the story') do
-      t.screen.gsub(/│[^│]*$/) { |text| text }.lines.map { |text| text.chomp[66..] || '' }.join(' ').squeeze(' ')
+      t.screen.lines.map { |text| text.chomp.sub(/\A.*│ */, '') }.join(' ').squeeze(' ')
        .match?(/Develop \d+s → Verify \d+s failed: case "重名" → Develop \d+s → For you \d+s → Develop \d+s → Verify \d+s → Land \d+s/)
     end
   end
@@ -416,11 +416,13 @@ NmkV2Tui.run('tui-overview', PAST) do |t|
   t.keys('F7')
   puts 'ok the click on For you, the story of a change that failed, was asked about and landed'
 
+  # Quit: the journal's last row says so; the next run goes on from it.
+  t.keys('C-q')
+  t.wait_for('the close row') { t.events.last['ev'] == 'close' }
   t.restart
   open_page.call
   told.call
-  t.check(t.events('close').size == 1 && t.events('open').size == 2, 'the journal has the end of the first run and the start of the second',
-          [t.events('close'), t.events('open')])
+  t.check(t.events('open').size == 2, 'one open row per run', t.events('open'))
   puts 'ok the history is there after a restart'
   puts 'PASS tui_nmk'
 end
