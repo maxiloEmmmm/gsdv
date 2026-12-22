@@ -171,8 +171,9 @@ impl WorkspaceRuntime {
         })
     }
 
-    /// The cases were read: record the amendment (a new plan) and mail it on the change.
-    /// Example: c4 plan 0, "实测 导出" -> plan 1; m1 (and k13) read "amend c4 plan 1 …".
+    /// The cases were read: record the amendment (a new plan) and mail it on the change. A change
+    /// already handed to a K gets the new plan's document snapshot at once: the K redoes the
+    /// cases by it. Example: c4 plan 0, "实测 导出" -> plan 1; m1 (and k13) read "amend c4 plan 1 …".
     pub(super) fn nmk_amend_checked(&mut self, checked: AmendChecked) {
         let AmendChecked {
             job,
@@ -189,7 +190,11 @@ impl WorkspaceRuntime {
             let (plan, seq) = ledger
                 .amend_change(&job.change, &job.caller.agent, &text, at)
                 .map_err(|error| refuse(error.to_string()))?;
-            let m = ledger.changes[&job.change].m.clone();
+            let record = &ledger.changes[&job.change];
+            let (m, handed) = (record.m.clone(), !record.plan_specs.is_empty());
+            if handed {
+                self.nmk_record_plan_spec(index, &job.change);
+            }
             Ok(Out {
                 text: format!(
                     "{} 进入 plan {plan}，作废：{}；{m} 已收到信（挂在 {} 上，它的 K 也读得到）",
