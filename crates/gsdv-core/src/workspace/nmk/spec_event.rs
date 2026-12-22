@@ -1,4 +1,5 @@
-//! What the background jobs of the document commands (spec writes, amend, branch) hand back to
+//! What the background jobs of the document commands (spec writes, the
+//! user's saves, amend, branch) hand back to
 //! the drain, as one [`RuntimeEvent::Spec`] variant.
 use super::*;
 
@@ -6,6 +7,8 @@ use super::*;
 pub enum SpecEvent {
     /// A spec write finished (committed, unchanged or refused).
     Committed(Box<super::spec::SpecCommitted>),
+    /// The user's save of a document from the NMK view ended.
+    DocSaved(super::doc_save::DocSaved),
     /// The git check of a loaded head against a held reply's commit finished.
     LoadChecked(super::load_check::LoadChecked),
     /// The cases an `amend` names were read.
@@ -20,6 +23,7 @@ impl WorkspaceRuntime {
     pub(super) fn nmk_spec_event(&mut self, event: SpecEvent) {
         match event {
             SpecEvent::Committed(done) => self.nmk_spec_committed(*done),
+            SpecEvent::DocSaved(saved) => self.nmk_doc_saved(saved),
             SpecEvent::LoadChecked(checked) => self.nmk_spec_reply_checked(checked),
             SpecEvent::AmendChecked(checked) => self.nmk_amend_checked(*checked),
             SpecEvent::BranchChecked(checked) => self.nmk_branch_checked(*checked),

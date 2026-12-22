@@ -41,6 +41,9 @@ pub struct WorkspaceNodes {
     /// The document change opened last with its revision; it shows only while `center` is its
     /// `Revision`, e.g. row 17 still being read. Written only by `revision.rs`.
     pub(super) revision: Option<std::sync::Arc<crate::nmk_doc_diff::Revision>>,
+    /// The document save that ended last, until the front end's editor takes it. Written only by
+    /// `doc_save.rs`.
+    pub(super) doc_saved: Option<super::doc_save::DocSaved>,
     /// The 待确认 item whose detail panel is open, e.g. Some("d155"). Written only by
     /// `pending.rs`.
     pub detail: Option<String>,

@@ -9,8 +9,6 @@
 mod common;
 
 use common::*;
-use egui::accesskit::Role;
-use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 /// The open step of task work.
@@ -44,7 +42,9 @@ fn nmk_overview_tree_unfinished_folded_and_opens_docs() {
     click(&mut gui, tab.center());
     wait_for(&mut gui, "the folded tree", 60, |h| {
         find_exact(h, "Documents", 0.0..1560.0)?;
-        folded(h).into_iter().find(|(label, _)| label == "ovws")
+        folded_rows(h)
+            .into_iter()
+            .find(|(label, _)| label == "ovws")
     });
     assert!(
         find(&gui, OPEN_STEP).is_none(),
@@ -57,10 +57,10 @@ fn nmk_overview_tree_unfinished_folded_and_opens_docs() {
         if find(&gui, OPEN_STEP).is_some() {
             break;
         }
-        let (label, caret) = folded(&gui).into_iter().next().expect("a folded node");
+        let (label, caret) = folded_rows(&gui).into_iter().next().expect("a folded node");
         click(&mut gui, caret);
         wait_for(&mut gui, "the node unfolded", 20, |h| {
-            folded(h)
+            folded_rows(h)
                 .iter()
                 .all(|(other, _)| *other != label)
                 .then_some(())
@@ -84,24 +84,4 @@ fn nmk_overview_tree_unfinished_folded_and_opens_docs() {
     });
     println!("PASS doc: the node's document opened in the center");
     close(gui);
-}
-
-/// Folded tree rows: (label, a point on its caret), top first. The caret sits just left of
-/// the painted label. Example: [("ovws", (402, 318))].
-fn folded(harness: &egui_kittest::Harness<'_, Gui>) -> Vec<(String, egui::Pos2)> {
-    let painted = texts(harness);
-    let mut rows: Vec<(String, egui::Pos2)> = harness
-        .query_all_by_role(Role::TreeItem)
-        .filter(|node| node.accesskit_node().data().is_expanded() == Some(false))
-        .filter_map(|node| {
-            let label = node.accesskit_node().label()?;
-            let item = node.rect();
-            let text = painted
-                .iter()
-                .find(|(text, rect)| text.trim() == label && item.contains(rect.center()))?;
-            Some((label, egui::pos2(text.1.left() - 8.0, text.1.center().y)))
-        })
-        .collect();
-    rows.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
-    rows
 }

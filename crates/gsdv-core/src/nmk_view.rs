@@ -86,6 +86,16 @@ pub enum NmkAction {
     OpenRevision(u64),
     /// Close the document or revision in the center (nothing shows then).
     CloseDoc,
+    /// Save the edited document of a node; the outcome goes to its editor
+    /// (`nmk_take_doc_saved`).
+    SaveDoc {
+        /// Spec ID, e.g. "shop#p1/t1/a1b2c3".
+        node: String,
+        /// The text the edit began from: the save is refused when the document has another.
+        base: String,
+        /// The new text.
+        text: String,
+    },
     /// 「+ NS」: create an NS and its main dialogue, e.g. {id: "search", label: "Search"}; an
     /// empty label takes the ID.
     NewNs {
@@ -113,6 +123,23 @@ pub enum NmkAction {
     },
     /// Save the role settings and the global defaults.
     SaveSettings(Box<NmkModelSettings>),
+}
+
+impl NmkAction {
+    /// Whether it puts something else in the center, so an unsaved document there is asked
+    /// about first. Example: (OpenAgent("n1"), "shop#p1") -> true; (OpenDoc("shop#p1"),
+    /// "shop#p1") and (Pause, …) -> false.
+    pub fn leaves_doc(&self, shown: &str) -> bool {
+        match self {
+            Self::OpenDoc(node) => node != shown,
+            Self::OpenNs(_)
+            | Self::OpenAgent(_)
+            | Self::OpenRevision(_)
+            | Self::CloseDoc
+            | Self::Pending(_) => true,
+            _ => false,
+        }
+    }
 }
 
 /// The NMK role settings as a form edits and saves them, e.g. {models: {M on Claude},

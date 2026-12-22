@@ -376,7 +376,7 @@ fn scaffold_ids(files: &nmk_spec::SpecFiles, paths: &BTreeSet<String>, step: &st
 
 /// One spec-branch write of this process at a time: two writes on one branch would otherwise
 /// prepare two ref transactions at once and the later would fail to lock it.
-static SPEC_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static SPEC_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Update one document (or write and remove files) on the repository's spec branch and return
 /// the reply: node, commit, repository, paths, growth, the created graph IDs. The repository

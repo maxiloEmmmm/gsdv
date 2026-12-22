@@ -1,7 +1,7 @@
 //! The Markdown the center of the NMK view shows: a spec node's document after a click on a
 //! 概览 node (its own text from the loaded workflow tree, no file read), or the revision of a
 //! clicked 文档变更 row (inserted text green, deleted text red and struck, opened at the first
-//! change). Both are read-only and parsed in the background once per text
+//! change). Both are parsed in the background once per text
 //! (`AppEvent::NmkDocParsed`); painting only draws the parsed blocks.
 use super::*;
 use gsdv_core::nmk_doc_diff::Revision;
@@ -66,18 +66,10 @@ impl GsdvGuiApp {
     /// Paint the document of spec node `node` of the workspace at `path`, asking for a parse
     /// when its text has none yet. Example: "ovws#pa01/ta01/bbbbb2" -> its description; while
     /// the tree loads or the parse runs -> "Loading...".
-    pub(super) fn nmk_doc(&mut self, ui: &mut Ui, path: &Path, node: &str) {
+    pub(super) fn nmk_doc(&mut self, ui: &mut Ui, node: &str) {
         let index = self.ctl.active_workspace();
-        let tree = self.ctl.workspace.slots[index].workflow.tree.as_ref();
-        let text = self.ctl.workspace.nmk_view(path).and_then(|view| {
-            let target = view
-                .requirements
-                .iter()
-                .find(|requirement| requirement.spec_id == node)?
-                .markdown_target()?;
-            crate::workspace::workflow::workflow_selected_markdown(tree?, Some(&target))
-        });
-        let doc = text.and_then(|text| {
+        let text = self.ctl.workspace.nmk_doc_text(index, node);
+        let doc = text.and_then(|(_, text)| {
             parsed(
                 &mut self.nmk,
                 &self.ctl.workspace.background_runtime,
