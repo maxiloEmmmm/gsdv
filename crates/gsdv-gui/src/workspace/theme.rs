@@ -144,13 +144,11 @@ fn build_font_definitions(
         &mut fonts,
         markdown_body_font_family(),
         markdown_strong_font_family(),
-        None,
     );
     register_markdown_strong_family(
         &mut fonts,
         terminal_system_font_family(),
         markdown_strong_monospace_font_family(),
-        None,
     );
 
     fonts
@@ -256,15 +254,24 @@ fn register_system_font(
     if let Some(existing_name) = registered_system_fonts.get(&key) {
         return Some(existing_name.clone());
     }
-    let bytes = fs::read(path).ok()?;
-    let mut font_data = FontData::from_owned(bytes);
-    font_data.index = face_index;
+    let font_data = FontData::from_blob(map_font_file(path)?, face_index);
     let font_name = font_name.to_string();
     fonts
         .font_data
         .insert(font_name.clone(), Arc::new(font_data));
     registered_system_fonts.insert(key, font_name.clone());
     Some(font_name)
+}
+
+/// Maps a font file instead of reading it: only the pages egui touches take memory, and the
+/// system can drop them again. Example: a 56 MB STHeiti Light.ttc -> its bytes, no copy; a
+/// missing or empty file -> None.
+fn map_font_file(path: &Path) -> Option<egui::epaint::text::Blob> {
+    let file = fs::File::open(path).ok()?;
+    // SAFETY: the map is read-only; installed font files are replaced by a new file, not
+    // rewritten or truncated in place.
+    let bytes = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    Some(Arc::new(bytes))
 }
 
 /// Chooses a stable face inside known TTC font collections.
@@ -307,25 +314,14 @@ fn register_markdown_body_family(fonts: &mut FontDefinitions) {
         .insert(markdown_body_font_family(), family_fonts);
 }
 
+/// Lets a strong family use the fonts of its regular one. Example: (body chain [Ubuntu, CJK],
+/// strong) -> strong: [Ubuntu, CJK].
 fn register_markdown_strong_family(
     fonts: &mut FontDefinitions,
-    fallback_family: FontFamily,
+    regular_family: FontFamily,
     strong_family: FontFamily,
-    strong_font: Option<(String, Vec<u8>)>,
 ) {
-    let mut family_fonts = fonts
-        .families
-        .get(&fallback_family)
-        .cloned()
-        .unwrap_or_default();
-
-    if let Some((name, bytes)) = strong_font {
-        fonts
-            .font_data
-            .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
-        family_fonts.insert(0, name);
-    }
-
+    let family_fonts = base_family_fonts(fonts, regular_family);
     fonts.families.insert(strong_family, family_fonts);
 }
 
