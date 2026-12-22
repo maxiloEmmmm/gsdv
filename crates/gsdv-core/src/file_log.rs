@@ -58,7 +58,7 @@ pub fn log_path() -> Option<PathBuf> {
     Some(super::data::gsdv_store_path()?.parent()?.join("gsdv.log"))
 }
 
-/// Install the logger once for app modes (GUI, TUI); CLI helpers stay silent.
+/// Install the logger once for app modes (GUI, TUI); CLI helpers stay silent. Panics are logged too.
 /// `GSDV_LOG=debug|info|warn|error|off` sets gsdv's own floor, e.g. unset -> info.
 pub fn install() {
     let Some(path) = log_path() else {
@@ -72,6 +72,12 @@ pub fn install() {
     let logger = FileLogger { path, own, deps };
     if log::set_boxed_logger(Box::new(logger)).is_ok() {
         log::set_max_level(own.max(deps));
+        // A background panic is only printed over the TUI's screen and gone with the next frame.
+        let print = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            log::error!("{info}");
+            print(info);
+        }));
         log::info!(
             "gsdv {} started, pid {}",
             env!("CARGO_PKG_VERSION"),

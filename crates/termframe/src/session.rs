@@ -13,8 +13,9 @@ use crossterm::terminal::{
 };
 use crossterm::{cursor, execute};
 use std::io::{self, Stdout, Write, stdout};
-use std::sync::Once;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, Once};
+use std::thread::ThreadId;
 use std::time::Duration;
 
 /// 会话已修改的终端状态位，供 panic 钩子恢复。
@@ -25,6 +26,8 @@ const STATE_KEYBOARD: u8 = 4;
 const STATE_PASTE: u8 = 8;
 const STATE_FOCUS: u8 = 16;
 static PANIC_HOOK: Once = Once::new();
+/// 进入会话的线程：只有它 panic 才结束会话。
+static SESSION_THREAD: Mutex<Option<ThreadId>> = Mutex::new(None);
 
 /// 会话构建器。
 #[derive(Debug, Clone)]
@@ -91,6 +94,9 @@ impl SessionBuilder {
     /// 进入 TUI 终端模式。
     pub fn enter(self) -> io::Result<Session> {
         install_panic_hook();
+        if let Ok(mut thread) = SESSION_THREAD.lock() {
+            *thread = Some(std::thread::current().id());
+        }
         enable_raw_mode()?;
         ACTIVE_STATE.store(STATE_ACTIVE, Ordering::SeqCst);
         let capabilities = match self.capabilities {
@@ -243,13 +249,21 @@ fn restore_terminal(state: u8) {
     let _ = disable_raw_mode();
 }
 
-/// panic 时先恢复终端再打印 panic 信息。
+/// 会话线程 panic 时先恢复终端再打印 panic 信息。
+///
+/// 别的线程 panic 时会话还在用终端：这时恢复成行输入模式，按键和鼠标就再也到不了应用，画面像是卡死。
+/// 示例：后台任务 panic -> 只打印；会话线程 panic -> 恢复后打印。
 fn install_panic_hook() {
     PANIC_HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let state = ACTIVE_STATE.swap(0, Ordering::SeqCst);
-            restore_terminal(state);
+            let session = SESSION_THREAD.lock().is_ok_and(|thread| {
+                thread.is_none_or(|thread| thread == std::thread::current().id())
+            });
+            if session {
+                let state = ACTIVE_STATE.swap(0, Ordering::SeqCst);
+                restore_terminal(state);
+            }
             previous(info);
         }));
     });

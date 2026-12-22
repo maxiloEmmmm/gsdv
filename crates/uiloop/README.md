@@ -102,6 +102,8 @@ async 运行时同理：在 `tokio::spawn` 之类的任务里 `.await`，完成�
 
 **发现违规**：`runtime.stats().slow_handler_calls` 是 `Handler` 回调单次耗时超过 `SLOW_HANDLER_CALL`（16ms，60Hz 的一帧）的次数，`longest_handler_call` 是最长的一次。开发时可以定期打印，或在测试里断言为 0。计时复用了循环本来就要读的时钟，空处理函数下每个事件多约 10ns。
 
+**发现卡死**：`runtime.pulse()` 是循环线程的心跳，别的线程可以随时读：`busy()` 给出正在做的事（`Handler::event_name` 的名字、`batch_start`、`batch_end`、`draw`）和已经多久；等事件时是 `None`。每个回调多两次原子写。
+
 ## 用法
 
 ```rust

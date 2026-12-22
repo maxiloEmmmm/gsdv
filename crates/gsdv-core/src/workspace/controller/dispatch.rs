@@ -883,7 +883,10 @@ impl WorkspaceController {
             AppEvent::RemoteApiRequest(envelope) => {
                 self.handle_remote_api_envelope(envelope);
             }
-            AppEvent::CheckFiles { ws, mode } => self.check_files(ws, mode),
+            AppEvent::CheckFiles { ws, mode } => {
+                crate::stall::hold();
+                self.check_files(ws, mode);
+            }
             AppEvent::FilesChecked {
                 ws,
                 workspace_path,

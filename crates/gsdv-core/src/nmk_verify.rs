@@ -333,7 +333,7 @@ fn tail(text: &str, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
-/// Run one command in `tree`: `sh -c`, gsdv's own environment without identity (`GSDV_*`,
+/// Run one command in `tree`: `sh -c` in a session of its own, gsdv's own environment without identity (`GSDV_*`,
 /// `NMK_*`, `CODEX_*`), its own `$TMPDIR`; output to `log`. Ok(None) on exit 0,
 /// Ok(Some(detail)) on a failure or the timeout; Err when `kept` ended, the command stopped.
 /// `timeout_env` names the variable overriding the default `timeout` in seconds.
@@ -356,7 +356,7 @@ async fn run_shell(
     let _ = tokio::fs::remove_dir_all(&tmp).await;
     tokio::fs::create_dir_all(&tmp).await?;
     let mut child = tokio::process::Command::new("sh");
-    child
+    crate::own_session::own_session(&mut child)
         .args(["-c", command])
         .current_dir(tree)
         .stdin(std::process::Stdio::null())

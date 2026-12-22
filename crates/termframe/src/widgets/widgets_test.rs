@@ -56,6 +56,25 @@ fn native_selection_freezes_until_next_input() {
     assert_eq!(selection, NativeSelection::Inactive);
 }
 
+/// 松开 Shift 的事件丢了（按着它切走窗口）：焦点变化或不带 Shift 的键鼠事件结束冻结。
+#[test]
+fn native_selection_ends_when_the_shift_release_is_lost() {
+    let mut selection = NativeSelection::default();
+    let key = |modifiers| Event::Key(KeyEvent::new(KeyCode::Char('a'), modifiers));
+    for ending in [Event::FocusLost, key(KeyModifiers::NONE)] {
+        selection.observe(&shift(KeyEventKind::Press));
+        assert!(selection.freezes_output());
+        assert!(selection.observe(&ending), "redraws the frozen screen");
+        assert_eq!(selection, NativeSelection::Inactive);
+        // 迟到的松开不会再冻结一次。
+        assert!(!selection.observe(&shift(KeyEventKind::Release)));
+        assert!(!selection.freezes_output());
+    }
+    selection.observe(&shift(KeyEventKind::Press));
+    assert!(!selection.observe(&key(KeyModifiers::SHIFT)));
+    assert!(selection.freezes_output(), "a combo keeps Shift held");
+}
+
 /// 验证分隔条拖拽增量按轴计算。
 #[test]
 fn splitter_drag_reports_axis_delta() {

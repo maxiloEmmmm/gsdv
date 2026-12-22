@@ -96,6 +96,13 @@ pub trait Handler<E> {
     /// 适合整理派生状态、决定是否 [`Ctx::mark_render_dirty`]、用 [`Ctx::wake_at`]
     /// 安排下一个业务截止时间。只能做轻量工作。
     fn batch_end(&mut self, _ctx: &mut Ctx<'_, E>) {}
+
+    /// 事件的名字，写进 [`Runtime::pulse`]：循环卡住时说得出卡在哪种事件上。不能带事件内容。
+    ///
+    /// 示例：`Event::Input(_)` -> `&"Input"`。
+    fn event_name(&self, _event: &E) -> &'static &'static str {
+        &"event"
+    }
 }
 
 /// 自己负责渲染的应用（[`Runtime::run`] / [`Runtime::step`] 使用）。
@@ -349,6 +356,8 @@ pub struct Runtime<E> {
     frame_began: Option<Instant>,
     stats: Stats,
     quit: bool,
+    /// 正在做的事：回调、绘制；等事件时空闲。
+    pulse: Arc<Pulse>,
 }
 
 impl<E> Runtime<E> {
@@ -376,7 +385,15 @@ impl<E> Runtime<E> {
             frame_began: None,
             stats: Stats::default(),
             quit: false,
+            pulse: Arc::default(),
         }
+    }
+
+    /// 循环线程的心跳：别的线程据此看出循环卡在哪件事上、卡了多久。
+    ///
+    /// 示例：处理函数睡了 6 秒 -> `runtime.pulse().busy()` 的 `lasted` 是 6 秒。
+    pub fn pulse(&self) -> Arc<Pulse> {
+        self.pulse.clone()
     }
 
     /// 发送端。
@@ -468,9 +485,11 @@ impl<E> Runtime<E> {
         if ctx.wake.is_some_and(|at| at <= started) {
             *ctx.wake = None;
         }
+        self.pulse.begin(&"batch_start", started);
         app.batch_start(&mut ctx);
         let mut now = self.stats.record_handler_call(started);
         while let Some(event) = ctx.timers.pop_due(started) {
+            self.pulse.begin(app.event_name(&event), now);
             app.handle(event, &mut ctx);
             now = self.stats.record_handler_call(now);
             handled += 1;
@@ -478,6 +497,7 @@ impl<E> Runtime<E> {
         while now.saturating_duration_since(started) < budget {
             match self.rx.try_recv() {
                 Ok(event) => {
+                    self.pulse.begin(app.event_name(&event), now);
                     app.handle(event, &mut ctx);
                     now = self.stats.record_handler_call(now);
                     handled += 1;
@@ -486,8 +506,10 @@ impl<E> Runtime<E> {
             }
         }
         ctx.now = Instant::now();
+        self.pulse.begin(&"batch_end", ctx.now);
         app.batch_end(&mut ctx);
         self.stats.record_handler_call(ctx.now);
+        self.pulse.idle();
         self.render_dirty |= render_requested;
         self.stats.events += handled as u64;
         self.stats.batches += 1;
@@ -537,6 +559,7 @@ impl<E> Runtime<E> {
             if ctx.wake.is_some_and(|at| at <= started) {
                 *ctx.wake = None;
             }
+            self.pulse.begin(&"batch_start", started);
             app.batch_start(&mut ctx);
             // 最近一次读到的时钟：每个回调结束时读一次，下一轮直接复用。
             let mut now = self.stats.record_handler_call(started);
@@ -544,6 +567,7 @@ impl<E> Runtime<E> {
                 ctx.now = now;
                 let timers_due = now;
                 while let Some(event) = ctx.timers.pop_due(timers_due) {
+                    self.pulse.begin(app.event_name(&event), now);
                     app.handle(event, &mut ctx);
                     now = self.stats.record_handler_call(now);
                     handled += 1;
@@ -553,6 +577,7 @@ impl<E> Runtime<E> {
                 }
                 match self.rx.try_recv() {
                     Ok(event) => {
+                        self.pulse.begin(app.event_name(&event), now);
                         app.handle(event, &mut ctx);
                         now = self.stats.record_handler_call(now);
                         handled += 1;
@@ -576,10 +601,12 @@ impl<E> Runtime<E> {
                         if handled == 0 {
                             self.stats.frame_waits += 1;
                         }
+                        self.pulse.idle();
                         match self.rx.recv_timeout(until - now) {
                             Ok(event) => {
                                 let start = Instant::now();
                                 ctx.now = start;
+                                self.pulse.begin(app.event_name(&event), start);
                                 app.handle(event, &mut ctx);
                                 now = self.stats.record_handler_call(start);
                                 handled += 1;
@@ -591,6 +618,7 @@ impl<E> Runtime<E> {
                 }
             }
             ctx.now = Instant::now();
+            self.pulse.begin(&"batch_end", ctx.now);
             app.batch_end(&mut ctx);
             self.stats.record_handler_call(ctx.now);
         }
@@ -601,6 +629,8 @@ impl<E> Runtime<E> {
         self.frame_more_pending = more_pending;
         let began = Instant::now();
         self.frame_began = Some(began);
+        // 调用方现在开始绘制，到 end_frame 为止。
+        self.pulse.begin(&"draw", began);
         FrameStep {
             handled,
             waited: began
@@ -619,6 +649,7 @@ impl<E> Runtime<E> {
     /// `render_again`：绘制过程中又请求了渲染（例如动画、绘制时状态又变了），下一帧到点再画。
     pub fn end_frame(&mut self, render_again: bool) -> Option<Duration> {
         let now = Instant::now();
+        self.pulse.idle();
         if let Some(began) = self.frame_began.take() {
             self.last_render = Some(began);
             self.stats.renders += 1;
@@ -686,16 +717,19 @@ impl<E> Runtime<E> {
             if ctx.wake.is_some_and(|at| at <= started) {
                 *ctx.wake = None;
             }
+            self.pulse.begin(&"batch_start", started);
             app.batch_start(&mut ctx);
             // 最近一次读到的时钟：每个回调结束时读一次，下一轮直接复用。
             let mut now = self.stats.record_handler_call(started);
             // 先处理到期的定时器。
             while let Some(event) = ctx.timers.pop_due(started) {
+                self.pulse.begin(app.event_name(&event), now);
                 app.handle(event, &mut ctx);
                 now = self.stats.record_handler_call(now);
                 handled += 1;
             }
             if let Some(event) = first {
+                self.pulse.begin(app.event_name(&event), now);
                 app.handle(event, &mut ctx);
                 now = self.stats.record_handler_call(now);
                 handled += 1;
@@ -722,6 +756,7 @@ impl<E> Runtime<E> {
                 }
                 match self.rx.try_recv() {
                     Ok(event) => {
+                        self.pulse.begin(app.event_name(&event), now);
                         app.handle(event, &mut ctx);
                         now = self.stats.record_handler_call(now);
                         handled += 1;
@@ -733,6 +768,7 @@ impl<E> Runtime<E> {
                 }
             }
             ctx.now = Instant::now();
+            self.pulse.begin(&"batch_end", ctx.now);
             app.batch_end(&mut ctx);
             self.stats.record_handler_call(ctx.now);
         }
@@ -757,6 +793,7 @@ impl<E> Runtime<E> {
                     quit: &mut self.quit,
                     now,
                 };
+                self.pulse.begin(&"draw", now);
                 app.render(&mut ctx);
                 let skipped = ctx.frame_skipped;
                 // 渲染里再请求渲染（例如动画）：下一帧再画。
@@ -774,6 +811,7 @@ impl<E> Runtime<E> {
             }
         }
 
+        self.pulse.idle();
         let next_wakeup = if more_pending {
             Some(Duration::ZERO)
         } else {
@@ -901,6 +939,8 @@ pub mod crossterm;
 pub mod egui;
 pub mod overlay;
 pub use overlay::{OverlayId, OverlayStack};
+pub mod pulse;
+pub use pulse::{Busy, Pulse};
 pub mod router;
 pub use router::Router;
 

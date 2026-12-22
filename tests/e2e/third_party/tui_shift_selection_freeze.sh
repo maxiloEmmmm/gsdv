@@ -111,4 +111,25 @@ done
   exit 1
 }
 
+# Shift held while the user leaves the window: the release goes to the other window. The focus
+# report ends the freeze; without that the screen stood still until Shift was pressed again.
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[57441;1u'
+sleep 0.12
+frozen_bytes="$(wc -c <"$raw_output")"
+sleep 0.2
+[[ "$(wc -c <"$raw_output")" -eq "$frozen_bytes" ]] || {
+  echo 'FAIL: the second Shift press did not freeze the TUI' >&2
+  exit 1
+}
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[O'
+for _ in $(seq 1 100); do
+  resumed_bytes="$(wc -c <"$raw_output")"
+  [[ "$resumed_bytes" -gt "$frozen_bytes" ]] && break
+  sleep 0.02
+done
+[[ "$resumed_bytes" -gt "$frozen_bytes" ]] || {
+  echo 'FAIL: the TUI stays frozen after the Shift release was lost' >&2
+  exit 1
+}
+
 printf 'PASS: Shift selection survives Agent rendering until ordinary input dismisses it\n'

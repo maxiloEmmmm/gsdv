@@ -1,6 +1,8 @@
 //! Workspace commands delivered through the native event loop.
 use super::*;
 /// Native-independent workspace command or background completion.
+#[derive(strum::EnumDiscriminants)]
+#[strum_discriminants(name(AppEventKind), derive(strum::VariantNames))]
 pub enum AppEvent {
     /// Workspace command or agent background result.
     Nmk(RuntimeEvent),
@@ -280,6 +282,20 @@ pub enum AppEvent {
     LivePanelFit(panel_actions::PanelModalFit),
     /// A command addressed to a particular open panel modal.
     LivePanelCommand(uiloop::OverlayId, crate::panel::host::PanelUiCommand),
+}
+
+impl AppEvent {
+    /// The kind of the event, without its content, for the stall record.
+    /// Example: CheckFiles{ws, mode} -> "CheckFiles"; Nmk(Tick) -> "Tick".
+    pub fn name(&self) -> &'static &'static str {
+        match self {
+            Self::Nmk(event) => event.name(),
+            event => {
+                let kind = AppEventKind::from(event) as usize;
+                &<AppEventKind as strum::VariantNames>::VARIANTS[kind]
+            }
+        }
+    }
 }
 
 /// Typed adapter onto the native event loop. A closed loop returns the undelivered event.

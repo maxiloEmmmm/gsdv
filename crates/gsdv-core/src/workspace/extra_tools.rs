@@ -568,7 +568,7 @@ fn extra_tool_command(
     network_settings: &NetworkSettings,
 ) -> tokio::process::Command {
     let mut command = tokio::process::Command::new("sh");
-    command
+    crate::own_session::own_session(&mut command)
         .arg(path)
         .arg(command_name)
         .current_dir(workdir)

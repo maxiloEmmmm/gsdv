@@ -153,6 +153,12 @@ impl WorkspaceApp {
 /// 只能表示“UI 状态如何变化”或“需要派发哪类后台工作”。
 /// 非渲染业务副作用不要塞进这里；例如 store 持久化只标 dirty，
 /// 由独立 writer 合并处理。
+#[derive(strum::EnumDiscriminants)]
+#[strum_discriminants(
+    name(AppEventKind),
+    derive(strum::VariantNames),
+    doc = "事件的种类，给卡顿记录当名字。"
+)]
 enum AppEvent {
     /// Event for the shared workspace controller.
     Workspace(WorkspaceEvent),
@@ -165,6 +171,8 @@ enum AppEvent {
     TuiInput(crossterm::event::Event),
     /// TUI 可见 terminal 有新输出（合并通知，处理时 reset）。
     TuiTerminalOutput,
+    /// 一帧写完了（或外层终端已经没了）：可以画下一帧。由 TUI 循环消费。
+    TuiFrameWritten(tui_runtime::TuiFrameWritten),
     /// TUI Markdown 预览的 chart 块在后台构建完成。由 TUI 循环消费。
     TuiChartBuilt(tui_runtime::TuiChartBuilt),
     /// TUI 预览 / 面板 md 块里的 mermaid 图在后台排好。
