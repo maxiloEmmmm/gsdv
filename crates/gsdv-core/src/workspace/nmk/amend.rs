@@ -4,7 +4,7 @@
 //! reads it (its last spec snapshot, else the spec branch), off the drain; a case heading without
 //! an ID is found by its title. Other document edits need no amend: they reach the M as
 //! document changes.
-use super::cmd::{Caller, Later, Out, refuse};
+use super::cmd::{Caller, Handled, Later, Out, refuse};
 use super::*;
 use serde_json::json;
 
@@ -168,10 +168,8 @@ impl WorkspaceRuntime {
         })
     }
 
-    /// The cases were read: record the amendment (a new plan) and mail it on the change. A change
-    /// already handed to a K gets the new plan's document snapshot at once: the K redoes the
-    /// cases by it. What it delivered is void, so the lanes run: the trial worktree drops it.
-    /// Example: c4 plan 0, "实测 导出" -> plan 1; m1 (and k13) read "amend c4 plan 1 …".
+    /// The cases were read: give the step's cases their IDs, then record the amendment
+    /// ([`Self::nmk_amend_record`]). Example: "没有 case「导出」" -> refused.
     pub(super) fn nmk_amend_checked(&mut self, checked: AmendChecked) {
         let AmendChecked {
             job,
@@ -181,30 +179,61 @@ impl WorkspaceRuntime {
         let Some(index) = self.slot_index_by_path(later.path()) else {
             return self.nmk_finish(later, Err(refuse("the workspace is closed")));
         };
-        let handled = outcome.map_err(refuse).and_then(|cases| {
-            let text = format!("作废：{}\n{}", cases.join("；"), job.text.trim());
-            let at = crate::file_sink::now_ms();
-            let ledger = self.nmk_ledger_mut(index).map_err(refuse)?;
-            let (plan, seq) = ledger
-                .amend_change(&job.change, &job.caller.agent, &text, at)
-                .map_err(|error| refuse(error.to_string()))?;
-            let record = &ledger.changes[&job.change];
-            let (m, handed) = (record.m.clone(), !record.plan_specs.is_empty());
-            if handed {
-                self.nmk_record_plan_spec(index, &job.change);
-            }
-            self.nmk_run_merge(index);
-            Ok(Out {
-                text: format!(
-                    "{} 进入 plan {plan}，作废：{}；{m} 已收到信（挂在 {} 上，它的 K 也读得到）",
-                    job.change,
-                    cases.join("；"),
-                    job.change
-                ),
-                json: json!({"change": job.change, "plan": plan, "invalidates": cases,
-                    "m": m, "mail": seq}),
-            })
-        });
-        self.nmk_finish(later, handled);
+        let cases = match outcome {
+            Ok(cases) => cases,
+            Err(refusal) => return self.nmk_finish(later, Err(refuse(refusal))),
+        };
+        let mut caller = job.caller.clone();
+        caller.index = index;
+        let node = self
+            .nmk_ledger(index)
+            .ok()
+            .and_then(|ledger| ledger.changes.get(&job.change))
+            .map(|change| change.node.clone());
+        let mut later = Some(later);
+        // The reply is there to take: nothing to answer here.
+        let _ = self.nmk_number_cases(
+            &caller,
+            node.into_iter().collect(),
+            &mut later,
+            Box::new(move |rt, caller, numbered, _| {
+                rt.nmk_amend_record(caller.index, &job, &cases, numbered)
+            }),
+        );
+    }
+
+    /// Record an amendment (a new plan) and mail it on the change. A change already handed to a K
+    /// gets the new plan's document snapshot at once: the K redoes the cases by it. What it
+    /// delivered is void, so the lanes run: the trial worktree drops it.
+    /// Example: c4 plan 0, "实测 导出" -> plan 1; m1 (and k13) read "amend c4 plan 1 …".
+    fn nmk_amend_record(
+        &mut self,
+        index: usize,
+        job: &AmendJob,
+        cases: &[String],
+        numbered: &super::case_ids::Numbered,
+    ) -> Handled {
+        let text = format!("作废：{}\n{}", cases.join("；"), job.text.trim());
+        let at = crate::file_sink::now_ms();
+        let ledger = self.nmk_ledger_mut(index).map_err(refuse)?;
+        let (plan, seq) = ledger
+            .amend_change(&job.change, &job.caller.agent, &text, at)
+            .map_err(|error| refuse(error.to_string()))?;
+        let record = &ledger.changes[&job.change];
+        let (m, handed) = (record.m.clone(), !record.plan_specs.is_empty());
+        if handed {
+            self.nmk_record_plan_spec(index, &job.change, numbered);
+        }
+        self.nmk_run_merge(index);
+        Ok(Out {
+            text: format!(
+                "{} 进入 plan {plan}，作废：{}；{m} 已收到信（挂在 {} 上，它的 K 也读得到）",
+                job.change,
+                cases.join("；"),
+                job.change
+            ),
+            json: json!({"change": job.change, "plan": plan, "invalidates": cases,
+                "m": m, "mail": seq}),
+        })
     }
 }

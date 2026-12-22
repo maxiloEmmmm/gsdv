@@ -31,7 +31,7 @@ pub use carried::{
 };
 pub use change::Change;
 pub use declaration::is_k_label;
-pub use doc_seen::{DocDiff, DocSeen, DocsRead, doc_parent};
+pub use doc_seen::{DocDiff, DocRead, DocSeen, DocsRead, doc_parent};
 pub use error::LedgerError;
 pub use file::{LedgerFile, LedgerWrite};
 pub use mail::{MInbox, Mail, MailKind, Wake};

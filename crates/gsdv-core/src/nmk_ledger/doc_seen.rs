@@ -16,12 +16,27 @@ pub struct DocSeen {
     /// Its repository, workspace-relative ("" for the workspace's own), e.g. "svc/shop".
     #[serde(default)]
     pub repo: PathBuf,
-    /// Digest of its own text (title and body, not its children or checkbox), e.g. 0x3f2a….
+    /// Digest of its own text (title and body, not its children, checkbox or case IDs), e.g.
+    /// 0x3f2a….
     pub digest: u64,
 }
 
+/// One node of a load, e.g. {id: "shop#p1/t1/a1b2c3", repo: "svc/shop", digest: 0x3f2a…,
+/// digest_with_ids: 0x91c4…}.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocRead {
+    /// Graph ID, e.g. "shop#p1/t1/a1b2c3".
+    pub id: String,
+    /// Its repository, workspace-relative, e.g. "svc/shop".
+    pub repo: PathBuf,
+    /// Digest of its own text as [`DocSeen::digest`] records it.
+    pub digest: u64,
+    /// The same with case IDs counted, as an older gsdv recorded it: also the same text.
+    pub digest_with_ids: u64,
+}
+
 /// What one load read from the spec branches, e.g. {read: {"svc/shop": "main"}, bare:
-/// {"svc/new": "main"}, nodes: [("shop#p1", "svc/shop", 0x3f2a…)], written: {}}.
+/// {"svc/new": "main"}, nodes: [shop#p1 of "svc/shop"], written: {}}.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DocsRead {
     /// Repositories whose spec it read, with the spec branch, e.g. {"svc/shop": "main"}.
@@ -29,8 +44,8 @@ pub struct DocsRead {
     /// Repositories whose spec branch has no spec (yet), with that branch: a node read there
     /// later is new, e.g. {"svc/new": "main"}.
     pub bare: BTreeMap<PathBuf, String>,
-    /// The nodes of `read`: (graph ID, repository, digest).
-    pub nodes: Vec<(String, PathBuf, u64)>,
+    /// The nodes of `read`.
+    pub nodes: Vec<DocRead>,
     /// Nodes gsdv wrote for an agent since the last load, by graph ID: edits also where the rest
     /// is a baseline, e.g. {"new"} after `spec init new`.
     pub written: BTreeSet<String>,
@@ -69,7 +84,7 @@ impl Ledger {
     /// unchanged load writes nothing. Example: the same digests -> false; a new node or a
     /// repository not seen before -> true.
     pub fn docs_differ(&self, load: &DocsRead) -> bool {
-        let now: BTreeSet<&str> = load.nodes.iter().map(|(id, _, _)| id.as_str()).collect();
+        let now: BTreeSet<&str> = load.nodes.iter().map(|node| node.id.as_str()).collect();
         let unseen = load
             .read
             .iter()
@@ -81,10 +96,10 @@ impl Ledger {
             .any(|(id, seen)| load.read.contains_key(&seen.repo) && !now.contains(id.as_str()));
         unseen
             || gone
-            || load.nodes.iter().any(|(id, repo, digest)| {
+            || load.nodes.iter().any(|node| {
                 self.doc_seen
-                    .get(id)
-                    .is_none_or(|seen| seen.digest != *digest || &seen.repo != repo)
+                    .get(&node.id)
+                    .is_none_or(|seen| seen.digest != node.digest || seen.repo != node.repo)
             })
     }
 
@@ -118,7 +133,7 @@ impl Ledger {
         }
         let baseline = |repo: &PathBuf, id: &str| first.contains(repo) && !written.contains(id);
         let mut diff = DocDiff::default();
-        let now: BTreeSet<&str> = nodes.iter().map(|(id, _, _)| id.as_str()).collect();
+        let now: BTreeSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
         let gone: BTreeSet<String> = self
             .doc_seen
             .iter()
@@ -135,10 +150,18 @@ impl Ledger {
                 diff.removed.push(id.clone());
             }
         }
-        for (id, repo, digest) in nodes {
+        for node in nodes {
+            let DocRead {
+                id,
+                repo,
+                digest,
+                digest_with_ids,
+            } = node;
             match self.doc_seen.get(&id) {
                 Some(seen) if seen.digest == digest && seen.repo == repo => continue,
                 _ if baseline(&repo, &id) => {}
+                // The same text, recorded by an older gsdv: only the record changes.
+                Some(seen) if seen.digest == digest_with_ids && seen.repo == repo => {}
                 Some(_) => diff.changed.push(id.clone()),
                 None => diff.added.push(id.clone()),
             }

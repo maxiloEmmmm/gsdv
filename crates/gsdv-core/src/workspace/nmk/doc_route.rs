@@ -7,7 +7,7 @@
 //! are cancelled first (a step deleted by a direct commit goes like `spec drop`).
 use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
-use crate::nmk_ledger::{DocOutcome, DocsRead, GIT_EDITOR};
+use crate::nmk_ledger::{DocOutcome, DocRead, DocsRead, GIT_EDITOR};
 use crate::workflow_load::SpecSource;
 use serde_json::json;
 
@@ -88,7 +88,7 @@ impl WorkspaceRuntime {
             })
             .map(|(rel, branch)| (rel.clone(), branch.clone()))
             .collect();
-        let mut nodes: Vec<(String, PathBuf, u64)> = Vec::new();
+        let mut nodes: Vec<DocRead> = Vec::new();
         // Position of each ID in `nodes`.
         let mut at_id: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for node in view
@@ -101,10 +101,19 @@ impl WorkspaceRuntime {
             // their digests folded in load order; recorded one by one they would differ on
             // every load and re-route the node each time.
             match at_id.get(node.spec_id.as_str()) {
-                Some(&at) => nodes[at].2 = nodes[at].2.rotate_left(1) ^ node.digest,
+                Some(&at) => {
+                    let one: &mut DocRead = &mut nodes[at];
+                    one.digest = one.digest.rotate_left(1) ^ node.digest;
+                    one.digest_with_ids = one.digest_with_ids.rotate_left(1) ^ node.digest_with_ids;
+                }
                 None => {
                     at_id.insert(&node.spec_id, nodes.len());
-                    nodes.push((node.spec_id.clone(), node.repo.clone(), node.digest));
+                    nodes.push(DocRead {
+                        id: node.spec_id.clone(),
+                        repo: node.repo.clone(),
+                        digest: node.digest,
+                        digest_with_ids: node.digest_with_ids,
+                    });
                 }
             }
         }
