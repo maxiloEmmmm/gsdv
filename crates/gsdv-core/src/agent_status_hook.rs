@@ -101,10 +101,17 @@ fn from_subagent(payload: &Value) -> bool {
 }
 
 /// Bind a Claude session or forward the main session's turn activity; a sub-agent's events say
-/// nothing about the M's own turn (a background K's PreToolUse must not mark a stopped M busy).
-/// Example: Stop -> busy=false; PreToolUse with agent_id -> nothing.
+/// nothing about the M's own turn (a background K's PreToolUse must not mark a stopped M busy),
+/// except that it finished: Claude then wakes the M with the result, which is input to the M.
+/// Example: Stop -> busy=false; PreToolUse with agent_id -> nothing; SubagentStop ->
+/// SubagentStop.
 fn notify_nmk_activity(event: &str, payload: &Value) -> Result<()> {
     use crate::nmk_cli::Command;
+    // The event itself names a sub-agent, with or without agent_id.
+    if event == "SubagentStop" {
+        crate::nmk_socket::call(Command::SubagentStop, Default::default())?;
+        return Ok(());
+    }
     if from_subagent(payload) {
         return Ok(());
     }

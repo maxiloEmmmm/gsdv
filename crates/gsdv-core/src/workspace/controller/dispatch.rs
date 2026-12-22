@@ -559,6 +559,7 @@ impl WorkspaceController {
                 spec_branches,
                 spec_heads,
                 unread,
+                rewrites,
                 sources,
                 notices,
                 ws,
@@ -584,6 +585,9 @@ impl WorkspaceController {
                             sources: sources.clone(),
                         },
                     );
+                    // After the install: the mail names the changes of the new projection.
+                    self.workspace
+                        .nmk_spec_rewritten(&workspace_path, &rewrites);
                 }
                 self.apply_workflow_tree_loaded(
                     index,

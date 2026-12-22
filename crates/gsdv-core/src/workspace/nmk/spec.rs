@@ -294,7 +294,7 @@ impl WorkspaceRuntime {
                     .collect(),
                 why: why.clone(),
                 growth: crate::nmk_doc_change::Growth {
-                    said: 0,
+                    said: self.nmk_take_said(&workspace, &meta.editor),
                     added: value["growth"]["added"].as_i64().unwrap_or_default(),
                     steps: value["growth"]["steps"].as_i64().unwrap_or_default(),
                 },

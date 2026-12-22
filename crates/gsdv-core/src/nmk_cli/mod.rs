@@ -42,6 +42,9 @@ pub enum Command {
         /// True after a prompt or tool activity, false on Stop or SessionEnd.
         busy: bool,
     },
+    /// Provider hook: a sub-agent of the session (a K inside its M) finished, e.g. Claude
+    /// SubagentStop with agent_id "a5d1…". The M's next turn is fed by it, not a spin.
+    SubagentStop,
     /// Any role: the caller's role rules as plain text (K: `--as kNN rules`).
     Rules,
     /// Any role: who gsdv takes the caller for, e.g. "m1:k13 (K of m1, NS Main)".
@@ -425,6 +428,7 @@ impl Command {
         match self {
             Self::RegisterSession { .. } => "register-session",
             Self::ClaudeActivity { .. } => "claude-activity",
+            Self::SubagentStop => "subagent-stop",
             Self::Rules => "rules",
             Self::Whoami => "whoami",
             Self::Status { .. } => "status",
@@ -476,7 +480,7 @@ impl Command {
     pub fn is_signal(&self) -> bool {
         matches!(
             self,
-            Self::RegisterSession { .. } | Self::ClaudeActivity { .. }
+            Self::RegisterSession { .. } | Self::ClaudeActivity { .. } | Self::SubagentStop
         )
     }
 

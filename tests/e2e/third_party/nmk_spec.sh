@@ -12,6 +12,14 @@
 #   5. gsdv killed while it holds `refs/heads/main.lock` mid-commit leaves no lock behind: the
 #      next spec write after a restart commits;
 #   6. `branch` lists the spec branch gsdv owns.
+#   7. two more repositories without a spec, libs/extra and libs/common: `spec init`,
+#      `spec add-project` and `spec add-task` write extra's first root, project and task; `spec
+#      add-step common --coord workspace#p001/t001` scaffolds common's root, project and task
+#      (citing the coordination task) around the new step; once the coordination task lists that
+#      step in its References, m1's declare records the task in the plan's spec snapshot (at the
+#      workspace's commit, kept by a snapshot ref there) and `change C` names its document; the
+#      feed row of n1's next commit counts the characters the user typed to n1 (原话), the one
+#      after it 0.
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
@@ -52,7 +60,8 @@ MISC_TEXT = <<~MD
   统计。
 MD
 LEDGER = {agents: {'n1' => {ns: 'main', role: 'n', label: 'docs'}, 'm1' => {ns: 'main', role: 'm', label: 'alpha'}},
-          bindings: [{n: 'n1', m: 'm1'}], branches: {repos: {'' => 'main'}}, serials: {n: 1, m: 1}}
+          bindings: [{n: 'n1', m: 'm1'}],
+          branches: {repos: {'' => 'main', 'libs/extra' => 'main', 'libs/common' => 'main'}}, serials: {n: 1, m: 1}}
 
 real_git = IO.popen(['sh', '-c', 'command -v git'], &:read).strip
 NmkV2Tui.run('spec', LEDGER) do |t|
@@ -80,6 +89,19 @@ NmkV2Tui.run('spec', LEDGER) do |t|
     path
   end
   mail = ->(ledger) { ledger.fetch('mail', []) }
+  # Two nested repositories with one commit each and no spec yet (kept out of the workspace's git).
+  libs = %w[extra common].to_h { |name| [name, File.join(t.workspace, 'libs', name)] }
+  libs.each_value do |dir|
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, 'README.md'), "# #{File.basename(dir)}\n")
+    ok = [%w[init -q -b main], ['config', 'user.name', 'NMK Fixture'], ['config', 'user.email', 'nmk@example.test'],
+          %w[add -A], %w[commit -qm first]].all? { |args| system(t.git_env, 'git', '-C', dir, *args) }
+    t.check(ok, "nested repository #{dir}")
+  end
+  File.open(File.join(t.workspace, '.git', 'info', 'exclude'), 'a') { |file| file.puts '/libs/' }
+  # Files of `dir`'s main under gsdv-spec, and one file's text there.
+  listed = ->(dir) { IO.popen([t.git_env, 'git', '-C', dir, 'ls-tree', '-r', '--name-only', 'main', 'gsdv-spec'], &:read).lines.map(&:strip) }
+  shown = ->(dir, path) { IO.popen([t.git_env, 'git', '-C', dir, 'show', "main:#{path}"], err: File::NULL, &:read) }
 
   t.start
   t.baseline
@@ -176,6 +198,78 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   # 6. branch lists the spec branch gsdv owns.
   row = t.run('n1', ['branch'])
   t.check(row['status'].zero? && row['out'].include?('workspace：main（gsdv 设置）'), 'branch list', row)
+  puts 'ok branch lists the spec branch gsdv owns'
+
+  # 7. init / add-project / add-task in a new repository; --coord scaffolding; the snapshot's
+  #    coordination node; the user's words in the feed.
+  spec_json = lambda do |*argv|
+    row = t.run('n1', ['--json', 'spec', *argv, '--why', "E2E spec #{argv.first}"])
+    t.check(row['status'].zero?, "spec #{argv.first(2).join(' ')}", row)
+    JSON.parse(row['out'])
+  end
+  root_body = fragment.call('extra-root.md', "# extra\n\n公共库。\n")
+  spec_json.call('init', 'extra', '--file', root_body)
+  roots = listed.(libs['extra']).select { |path| path.end_with?('root.md') && path.count('/') == 1 }
+  t.check(roots.size == 1 && shown.(libs['extra'], roots.first).include?('公共库。'), 'spec init wrote extra\'s first root on main', listed.(libs['extra']))
+  spec_json.call('add-project', 'extra', '--name', 'core', '--file', fragment.call('core.md', "# core\n\n核心。\n"))
+  project = listed.(libs['extra']).find { |path| path.match?(%r{\Agsdv-spec/ps/[0-9a-z]+\.core/root\.md\z}) }
+  t.check(project && shown.(libs['extra'], project).include?('核心。'), 'spec add-project wrote ps/<id>.core/root.md', listed.(libs['extra']))
+  pid = project[%r{ps/([0-9a-z]+)\.core/}, 1]
+  spec_json.call('add-task', "extra##{pid}", '--name', 'api', '--file', fragment.call('api.md', "# api\n\n接口。\n"))
+  task = listed.(libs['extra']).find { |path| path.match?(%r{\Agsdv-spec/ps/#{pid}\.core/[0-9a-z]+\.task-api\.md\z}) }
+  t.check(task && shown.(libs['extra'], task).include?('接口。'), 'spec add-task wrote <id>.task-api.md in the project', listed.(libs['extra']))
+  puts 'ok spec init / add-project / add-task: extra\'s root, project and task on its main'
+
+  step_body = fragment.call('common-step.md', "公共导出。\n\n### 需要验证如下\n#### 公共导出 case\n得到文件。\n")
+  added = spec_json.call('add-step', 'common', '--coord', 'workspace#p001/t001', '--title', '公共导出', '--file', step_body)
+  common_step = added['spec_id']
+  t.check(common_step.to_s.match?(%r{\Acommon#[0-9a-z]+/[0-9a-z]+/[0-9a-z]{6}\z}), 'the scaffolded step\'s ID', added)
+  scaffolded = listed.(libs['common'])
+  scaffold_task = scaffolded.find { |path| path.match?(%r{\Agsdv-spec/ps/[0-9a-z]+\.shop/[0-9a-z]+\.task-shop\.md\z}) }
+  t.check(scaffolded.any? { |path| path.end_with?('root.md') && path.count('/') == 1 } && scaffold_task &&
+          scaffolded.any? { |path| path.match?(%r{\Agsdv-spec/ps/[0-9a-z]+\.shop/root\.md\z}) }, '--coord scaffolded root, project and task', scaffolded)
+  text = shown.(libs['common'], scaffold_task)
+  t.check(text.include?("#{common_step.split('/').last} 公共导出") && text.include?('## References') &&
+          text.include?("workspace/#{TASK}"), 'the scaffolded task holds the step and cites the coordination task', text)
+  puts 'ok --coord: common\'s root, project and task scaffolded around the step, citing the coordination task'
+
+  # The coordination task lists the new step among its parts (a direct commit; the next load has it).
+  File.write(File.join(t.workspace, TASK), t.on_main(TASK) + "\n## References\n[1] common##{common_step.split('/').last}\n")
+  t.check(t.git('commit', '-qam', 'the coordination task lists the common step'), 'reference commit')
+  # The user types one line to n1; n1's next spec commit counts it in the feed, the one after it 0.
+  t.show('n1')
+  said = '告警阈值改成 五分钟'
+  t.keys('-l', said)
+  t.keys('Enter')
+  t.wait_for('n1 got the typed line') { t.rows('n1', '.inputs').any? { |input| input['via'] == 'terminal' && input['text'] == said } }
+  first = fragment.call('said-old.md', '统计 PV。')
+  second = fragment.call('said-new.md', '统计 PV 和 UV。')
+  row = t.run('n1', ['spec', 'edit', 'ddddd4', '--old-file', first, '--new-file', second, '--why', 'E2E 原话'])
+  t.check(row['status'].zero?, 'the spec write after the typed line', row)
+  row = t.run('n1', ['spec', 'edit', 'ddddd4', '--old-file', second, '--new-file', first, '--why', 'E2E 原话 again'])
+  t.check(row['status'].zero?, 'the next spec write', row)
+  ledger = t.saved('both feed rows') { |l| l.fetch('doc_changes', []).count { |r| r['why'].start_with?('E2E 原话') } == 2 }
+  rows = ledger['doc_changes'].select { |r| r['why'].start_with?('E2E 原话') }
+  t.check(rows.map { |r| r.dig('growth', 'said') } == [said.gsub(/\s/, '').size, 0], 'the feed counts the user\'s words once', rows)
+  puts "ok feed: 原话 #{said.gsub(/\s/, '').size} 字 on the commit after the typed line, 0 on the next"
+
+  t.open('m1') unless t.pids('m1').last && t.alive?(t.pids('m1').last)
+  started = JSON.parse(t.run('m1', ['--json', 'start', common_step])['out'])
+  change = started['change']
+  row = t.run('m1', ['declare', 'k1', change])
+  t.check(row['status'].zero?, 'declare the common step\'s change', row)
+  view = JSON.parse(t.run('m1', ['--json', 'change', change])['out'])
+  snapshot = view.dig('change', 'plan_specs', '0')
+  reference = snapshot && snapshot['references']&.first
+  head = IO.popen([t.git_env, 'git', '-C', t.workspace, 'rev-parse', 'main'], &:read).strip
+  t.check(snapshot && snapshot['repo'] == 'libs/common' && reference && reference['node'] == 'workspace#p001/t001' &&
+          reference['repo'] == '' && reference['document'] == TASK && reference['commit'] == head,
+          'the plan snapshot records the coordination task at the workspace\'s commit', snapshot)
+  text = t.run('m1', ['change', change])['out']
+  t.check(text.include?("（引用 workspace#p001/t001：#{TASK} @ #{head[0, 7]}）"), 'change C names the coordination task\'s document', text)
+  refs = IO.popen([t.git_env, 'git', '-C', t.workspace, 'for-each-ref', '--format=%(objectname)', "refs/nmk/snap/#{change}/"], &:read).split
+  t.check(refs == [head], 'a snapshot ref keeps the workspace commit', refs)
+  puts 'ok snapshot: the coordination task above the step recorded at its commit, named by change C, kept by a ref'
   puts 'PASS nmk_spec'
 end
 RUBY

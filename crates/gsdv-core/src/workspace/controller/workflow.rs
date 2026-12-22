@@ -696,6 +696,7 @@ impl WorkspaceController {
                 spec_branches: std::sync::Arc::new(loaded.spec_branches),
                 spec_heads: std::sync::Arc::new(loaded.spec_heads),
                 unread: std::sync::Arc::new(loaded.unread),
+                rewrites: loaded.rewrites,
                 sources: std::sync::Arc::new(loaded.sources),
                 notices: loaded.notices,
                 ws,

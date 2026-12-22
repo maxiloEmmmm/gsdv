@@ -61,6 +61,15 @@ impl WorkspaceRuntime {
         kind: AgentKind,
         input: NmkInput,
     ) {
+        // gsdv's record of what the user said to an N or a main dialogue (the feed's 原话).
+        if let Some(role) = self
+            .nmk_view(path)
+            .and_then(|view| view.live.get(id))
+            .filter(|live| live.kind == kind)
+            .map(|live| live.role)
+        {
+            self.nmk_note_said(path, id, role, &input);
+        }
         if let Some(live) = self
             .nmk_view_mut(path)
             .and_then(|view| view.live.get_mut(id))

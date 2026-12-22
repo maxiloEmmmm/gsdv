@@ -43,6 +43,10 @@ pub enum NmkEvent {
     Land,
     /// gsdv moved a target branch, e.g. {"change":"c34","old":"1b42…","new":"7c0d…"}.
     TrunkAdvance,
+    /// A load found a target branch rewritten by the user (e.g. `git pull --rebase`) and mailed
+    /// the open changes on it, e.g. {"repo":"","branch":"main","old":"1b42…","new":"7c0d…",
+    /// "merge":["c34"],"delivered":["c35"]}.
+    TrunkRewritten,
     /// A lane job failed, e.g. {"lane":". · main","error":"…"}.
     MergeFailed,
     /// A review round opened, e.g. {"change":"c34","round":1}.
@@ -97,6 +101,7 @@ impl NmkEvent {
             Self::Integration => "integration",
             Self::Land => "land",
             Self::TrunkAdvance => "trunk_advance",
+            Self::TrunkRewritten => "trunk_rewritten",
             Self::MergeFailed => "merge_failed",
             Self::Review => "review",
             Self::AutoAccept => "auto_accept",

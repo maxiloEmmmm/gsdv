@@ -124,8 +124,10 @@ pub(super) fn run(view: &View, id: &str) -> Handled {
     })
 }
 
-/// The plan spec snapshots, e.g. "\n快照 plan 0：gsdv-spec/ps/p1/t1.md @ 3f2a9c1（引用
-/// orbit-api#cmyr/bftc @ 4034262）".
+/// The plan spec snapshots with the coordination nodes whose References reach the step, each
+/// with its document and commit so the K reads it with `git show`, e.g. "\n快照 plan 0：
+/// libs/common/gsdv-spec/ps/p1/t1.md @ 3f2a9c1（引用 orbit-api#cmyr/bftc：core/orbit-api/
+/// gsdv-spec/ps/cmyr.api/bftc.task-due.md @ 4034262）".
 fn spec(text: &mut String, change: &Change) {
     for (plan, snapshot) in &change.plan_specs {
         text.push_str(&format!(
@@ -136,7 +138,14 @@ fn spec(text: &mut String, change: &Change) {
         let references: Vec<String> = snapshot
             .references
             .iter()
-            .map(|reference| format!("{} @ {}", reference.node, short(&reference.commit)))
+            .map(|reference| {
+                format!(
+                    "{}：{} @ {}",
+                    reference.node,
+                    joined(&reference.repo, &reference.document),
+                    short(&reference.commit)
+                )
+            })
             .collect();
         if !references.is_empty() {
             text.push_str(&format!("（引用 {}）", references.join("、")));
