@@ -18,7 +18,8 @@ pub enum NmkEvent {
     Start,
     /// An agent process was stopped or exited, e.g. {"agent":"n1"}.
     Stop,
-    /// An agent exited before its session registered, e.g. {"agent":"m1","exited":"exit 1"}.
+    /// An agent's process runs but its session did not register in time (没连上), e.g.
+    /// {"agent":"m1","after_secs":60}.
     NotReady,
     /// An agent's CLI session was recorded, e.g. {"agent":"m1","kind":"codex",
     /// "session":"0199…","via":"hook"}.
@@ -84,6 +85,8 @@ pub enum NmkEvent {
     /// keeps running), e.g. {"agent":"m1","turns":3}; {"agent":"m1","cleared":true} when it
     /// makes progress again.
     Spin,
+    /// Expired verification evidence was deleted, e.g. {"changes":["c12"]}.
+    EvidenceSwept,
 }
 
 impl NmkEvent {
@@ -120,6 +123,7 @@ impl NmkEvent {
             Self::Center => "center",
             Self::Nudge => "nudge",
             Self::Spin => "spin",
+            Self::EvidenceSwept => "evidence_swept",
         }
     }
 }

@@ -5,6 +5,7 @@
 //! switch, and [`WorkspaceRuntime::nmk_reconcile`] brings the processes in line with the ledger.
 //! Stopping a process also ends every process it started (an M's K with it).
 use super::*;
+use crate::workspace::nmk::identity::IdentityGate;
 
 /// Idle time before an unshown N stops, e.g. `GSDV_NMK_PARK_AFTER_SECS=2` ->
 /// 2 s; 20 minutes by default.
@@ -206,18 +207,28 @@ impl WorkspaceRuntime {
         }
     }
 
+    /// Bring the M processes in line once more though the ledger did not change, e.g. a git
+    /// identity the start of m1 waited for is set.
+    pub(in crate::workspace::nmk) fn nmk_reconcile_again(&mut self, index: usize) {
+        if let Some(view) = self.slots[index].nmk.as_mut() {
+            view.reconciled = None;
+        }
+    }
+
     /// Bring the M processes of the workspace at `index` in line with its ledger: a stopped M's
     /// process ends; an M with work (open changes or unread mail) and no process of this gsdv
-    /// run yet starts (gsdv restarted, a new M got its first mail); a running M with unread
-    /// mail gets the nudge check. An M whose process exited is left to the user (no restart
+    /// run yet starts (gsdv restarted, a new M got its first mail) once the repositories it
+    /// commits in have a git identity; a running M with unread mail gets the nudge check. An M whose process exited is left to the user (no restart
     /// loop). Example: restart with m1 {c34 open} and m2 stopped -> m1 resumes, m2 stays down.
     pub(super) fn nmk_reconcile(&mut self, index: usize) {
+        self.nmk_check_identity(index);
         let Ok(ledger) = self.slots[index].data.nmk_ledger.get() else {
             return;
         };
         let Some(view) = self.slots[index].nmk.as_ref() else {
             return;
         };
+        let work = ledger.ms_with_work();
         let (mut stop, mut start, mut nudge) = (Vec::new(), Vec::new(), Vec::new());
         for (id, agent) in &ledger.agents {
             if agent.role != AgentRole::M {
@@ -230,11 +241,8 @@ impl WorkspaceRuntime {
                 }
             } else if live {
                 nudge.push(id.clone());
-            } else if ledger.unread_m(id) > 0
-                || ledger
-                    .changes
-                    .values()
-                    .any(|change| change.m == *id && change.is_open())
+            } else if work.contains(&id.as_str())
+                && matches!(self.nmk_identity_gate(index, id), IdentityGate::Open)
             {
                 start.push(id.clone());
             }

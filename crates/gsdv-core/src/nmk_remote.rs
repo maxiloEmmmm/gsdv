@@ -1,12 +1,10 @@
-//! Read-only view of a target branch's remote (O-64, G12=b): `git fetch` the branch's upstream
-//! (else `origin`) into its remote-tracking ref and count how far the local branch is behind.
-//! gsdv never pushes and never moves a local branch: K branches are still cut from the local
-//! target branch, so a squash holds only the change (the user's own pull brings the remote's
-//! commits). It only shows the user that a pull is due. The fetch runs as the user's own git
-//! (their credential helpers, `insteadOf` and ssh settings), never prompting: a failure
-//! (offline, authentication) degrades to showing nothing. A remote that does not have the
-//! branch yet (the user has not pushed it) is a normal state of its own, not a failure.
-use crate::nmk_git::{git, git_exit};
+//! Read-only look at a target branch's remote: `git fetch` the branch's upstream (else `origin`)
+//! into its remote-tracking ref when asked, and count how far the local branch is behind. gsdv
+//! never pushes and never moves a local branch: a pull is the user's, gsdv only shows that one is
+//! due. The fetch runs as the user's own git (their credential helpers, `insteadOf` and ssh
+//! settings), never prompting; when it fails (offline, authentication, a branch never pushed) the
+//! refs already there decide, and without a remote-tracking ref nothing is shown.
+use crate::nmk_git::git;
 use std::path::Path;
 use std::time::Duration;
 use tokio::process::Command;
@@ -26,32 +24,14 @@ const REPO_ENV: [&str; 5] = [
     "GIT_COMMON_DIR",
 ];
 
-/// What a fetch of a target branch's remote came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Fetched {
-    /// The repository has neither an upstream for the branch nor an `origin`: nothing to compare.
-    NoRemote,
-    /// The remote answered but has no such branch (a local-only branch the user has not pushed
-    /// yet): nothing to compare, not a failure. Holds the ref looked for, e.g. "origin/dev".
-    NoBranch(String),
-    /// The fetch or the comparison failed (offline, authentication): the reason, journaled only.
-    Failed(String),
-    /// The local branch compared with the freshly fetched remote-tracking ref.
-    Compared(RemoteStatus),
-}
-
-/// The local target branch against its remote after a fetch.
-/// Example: {tracking: "origin/main", behind: 3, ahead: 2, remote_head: "1ac6326…"}.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The local target branch against its remote-tracking ref.
+/// Example: {tracking: "origin/main", behind: 3}.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RemoteStatus {
     /// The remote-tracking ref compared with, e.g. "origin/main".
     pub tracking: String,
     /// Commits the remote has that the local branch does not, e.g. 3.
     pub behind: u64,
-    /// Commits the local branch has that the remote does not (NMK's and the user's unpushed work).
-    pub ahead: u64,
-    /// The remote branch head, e.g. "1ac6326…".
-    pub remote_head: String,
 }
 
 impl RemoteStatus {
@@ -128,32 +108,10 @@ async fn user_git(repo: &Path) -> Command {
     command
 }
 
-/// Whether `remote` answers but has no branch `merged`, asked after a failed fetch with
-/// `git ls-remote --exit-code` (exit code 2 = no matching ref, documented); an unreachable
-/// remote or any other failure is false, so it stays a fetch failure.
-/// Example: (delta, "origin", "dev") with dev never pushed -> true; offline -> false.
-async fn remote_lacks(repo: &Path, remote: &str, merged: &str) -> bool {
-    let head = format!("{}{merged}", crate::nmk_trunk::HEADS);
-    let mut command = user_git(repo).await;
-    command
-        .args(["ls-remote", "--exit-code", remote, head.as_str()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    matches!(
-        tokio::time::timeout(FETCH_TIMEOUT, command.status()).await,
-        Ok(Ok(status)) if status.code() == Some(2)
-    )
-}
-
-/// Fetch the remote of `branch` into its remote-tracking ref and compare the local branch with
-/// it. Read-only for the user's work: no push, no local branch moves, no FETCH_HEAD written.
-/// Example: (orbit-api, "main") after a teammate pushed 1ac6326 -> Compared{behind: 1, …};
-/// (orbit-api, "dev") never pushed -> NoBranch("origin/dev").
-pub async fn fetch(repo: &Path, branch: &str) -> Fetched {
-    let Some((remote, merged)) = upstream(repo, branch).await else {
-        return Fetched::NoRemote;
-    };
-    let tracking = format!("refs/remotes/{remote}/{merged}");
+/// Fetch `merged` of `remote` into its remote-tracking ref `tracking`; Err says why not. No
+/// push, no local branch moves, no FETCH_HEAD, no maintenance of the user's repository. Example:
+/// (/w, "origin", "main", "refs/remotes/origin/main") after a teammate pushed -> that ref moves.
+async fn fetch(repo: &Path, remote: &str, merged: &str, tracking: &str) -> Result<(), String> {
     let refspec = format!("+{}{merged}:{tracking}", crate::nmk_trunk::HEADS);
     let mut command = user_git(repo).await;
     command.args([
@@ -162,56 +120,38 @@ pub async fn fetch(repo: &Path, branch: &str) -> Fetched {
         "--no-tags",
         "--no-recurse-submodules",
         "--no-write-fetch-head",
-        remote.as_str(),
+        "--no-auto-maintenance",
+        remote,
         refspec.as_str(),
     ]);
-    let output = match tokio::time::timeout(FETCH_TIMEOUT, command.output()).await {
-        Err(_) => {
-            return Fetched::Failed(format!(
-                "git fetch {remote} timed out after {} s",
-                FETCH_TIMEOUT.as_secs()
-            ));
+    match tokio::time::timeout(FETCH_TIMEOUT, command.output()).await {
+        Err(_) => Err(format!("no answer in {} s", FETCH_TIMEOUT.as_secs())),
+        Ok(Err(error)) => Err(error.to_string()),
+        Ok(Ok(output)) if output.status.success() => Ok(()),
+        Ok(Ok(output)) => {
+            let reason = String::from_utf8_lossy(&output.stderr);
+            Err(reason.lines().next().unwrap_or_default().trim().to_owned())
         }
-        Ok(Err(error)) => return Fetched::Failed(format!("git fetch {remote}: {error}")),
-        Ok(Ok(output)) => output,
-    };
-    if !output.status.success() {
-        if remote_lacks(repo, &remote, &merged).await {
-            return Fetched::NoBranch(format!("{remote}/{merged}"));
-        }
-        let reason = String::from_utf8_lossy(&output.stderr);
-        let reason = reason.lines().next().unwrap_or_default().trim();
-        return Fetched::Failed(format!("git fetch {remote}: {reason}"));
     }
-    let local = format!("{}{branch}", crate::nmk_trunk::HEADS);
-    let range = format!("{local}...{tracking}");
-    let counted = git_exit(
-        repo,
-        &["rev-list", "--left-right", "--count", range.as_str()],
-        &[],
-    )
-    .await;
-    let remote_head = git(
-        repo,
-        &["rev-parse", "--verify", "-q", tracking.as_str()],
-        &[],
-    )
-    .await;
-    match (counted, remote_head) {
-        (Ok((true, out, _)), Ok(remote_head)) => {
-            let mut counts = out
-                .split_whitespace()
-                .map(|n| n.parse::<u64>().unwrap_or(0));
-            let ahead = counts.next().unwrap_or(0);
-            let behind = counts.next().unwrap_or(0);
-            Fetched::Compared(RemoteStatus {
-                tracking: format!("{remote}/{merged}"),
-                behind,
-                ahead,
-                remote_head,
-            })
-        }
-        (Ok((false, _, err)), _) => Fetched::Failed(format!("git rev-list {range}: {err}")),
-        (Err(error), _) | (_, Err(error)) => Fetched::Failed(format!("{error:#}")),
+}
+
+/// The local `branch` against its remote, fetched first when `fetch_first`; None without a
+/// remote or a remote-tracking ref. Example: (orbit-api, "main", true) after a teammate pushed
+/// one commit -> Some({"origin/main", behind: 1}); offline before any fetch -> None.
+pub async fn look(repo: &Path, branch: &str, fetch_first: bool) -> Option<RemoteStatus> {
+    let (remote, merged) = upstream(repo, branch).await?;
+    let tracking = format!("refs/remotes/{remote}/{merged}");
+    if fetch_first && let Err(error) = fetch(repo, &remote, &merged, &tracking).await {
+        log::debug!("git fetch {remote} {merged} in {}: {error}", repo.display());
     }
+    let range = format!("{}{branch}..{tracking}", crate::nmk_trunk::HEADS);
+    let behind = git(repo, &["rev-list", "--count", range.as_str()], &[])
+        .await
+        .ok()?
+        .parse()
+        .ok()?;
+    Some(RemoteStatus {
+        tracking: format!("{remote}/{merged}"),
+        behind,
+    })
 }

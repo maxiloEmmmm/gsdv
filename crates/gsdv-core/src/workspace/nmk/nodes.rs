@@ -1,6 +1,7 @@
 //! The agent processes of a workspace's NMK: each NS's main dialogue, N and M from the ledger,
 //! started when the user opens one, resumed from their saved session; and the NMK engine's
 //! entry (git check, view mode, workflow projection).
+use super::identity::IdentityGate;
 use super::*;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_ledger::AgentRole;
@@ -8,6 +9,7 @@ use crate::nmk_model::{NmkRequirement, WorkspaceMode};
 use crate::workspace::nmk_entry::{EngineStage, EngineWaiter};
 mod caller;
 mod center;
+mod connect;
 mod input;
 mod lifecycle;
 mod nudge;
@@ -59,6 +61,13 @@ pub struct WorkspaceNodes {
     /// nudge), e.g. Some(12); None until the workspace is ready to run them. Written only by
     /// `lifecycle::nmk_reconcile`.
     reconciled: Option<u64>,
+    /// Git identity of the repositories the M commit in; written only by `identity.rs`.
+    pub(super) identity: super::identity::IdentityState,
+    /// The target branches of open changes against their remotes; written only by `remote.rs`.
+    pub(super) remotes: super::remote::RemoteWatch,
+    /// When expired evidence was last swept, e.g. Some(20 min ago); written only by
+    /// `evidence.rs`.
+    pub(super) evidence_swept: Option<std::time::Instant>,
     /// Recent read commands per caller and K name, for the per-minute read limit.
     pub(super) reads: super::read_limit::ReadLimit,
     /// What the user typed to each N and main dialogue since its last spec commit (the
@@ -105,6 +114,10 @@ pub struct LiveNode {
     /// The spin breaker marked it 疑似空转: turns in a row without new input or a new command.
     /// The process keeps running; a turn with progress clears it.
     pub(super) spinning: bool,
+    /// When it was launched, e.g. 40 s ago.
+    launched: std::time::Instant,
+    /// 没连上: its session did not register in time (`connect.rs`); cleared by the registration.
+    pub(super) unconnected: bool,
     /// The 待确认 item last pasted into this process by a click, e.g. Some("d155"): clicking it
     /// again only shows the dialogue. Written only by `pending.rs`.
     pub(super) pending: Option<String>,
@@ -143,11 +156,19 @@ impl WorkspaceNodes {
 
 impl WorkspaceRuntime {
     /// Restore a workspace's NMK on open: a stored N:M:K view is revalidated (git check)
-    /// before it shows. Example: settings {mode: Nmk} -> engine check, then the view.
+    /// before it shows; a ledger with work for an M starts the engine in either view, and the
+    /// M come back once the lease gate passed; anything else starts nothing. Example: settings
+    /// {mode: Nmk} -> engine check, then the view; Agents view and m1 {c34 open} -> engine check,
+    /// then m1 resumes, the Agents view stays.
     pub fn restore_nmk_mode(&mut self, index: usize) {
         let settings = &mut self.slots[index].data.nmk_settings;
         if std::mem::take(&mut settings.mode) == WorkspaceMode::Nmk {
             self.nmk_engage(index, EngineWaiter::OpenView);
+        } else if self
+            .nmk_ledger(index)
+            .is_ok_and(|ledger| !ledger.ms_with_work().is_empty())
+        {
+            self.nmk_engage(index, EngineWaiter::Resume);
         }
     }
 
@@ -218,7 +239,9 @@ impl WorkspaceRuntime {
                 self.slots[index].data.nmk_settings.mode = WorkspaceMode::Nmk;
                 self.refresh_nmk_mode(index);
             }
-            (EngineWaiter::OpenView, Err(_)) => {}
+            // The M follow from the ledger once the workflow is loaded (`nmk_reconcile`).
+            (EngineWaiter::Resume, Ok(())) => {}
+            (EngineWaiter::OpenView | EngineWaiter::Resume, Err(_)) => {}
         }
     }
 
@@ -341,6 +364,17 @@ impl WorkspaceRuntime {
         }
         if self.terminal_wake.is_none() {
             return Err("Terminal context is not attached".into());
+        }
+        // An M that could not commit is not started; its row says why and how to fix it.
+        if role == AgentRole::M {
+            match self.nmk_identity_gate(index, id) {
+                IdentityGate::Open => {}
+                IdentityGate::Missing(reason) => return Err(reason),
+                IdentityGate::Unknown => {
+                    self.nmk_start_when_checked(index, id);
+                    return Ok(());
+                }
+            }
         }
         // An M comes back to its inbox first: a Resume mail names its K with work, and the
         // nudge is its first prompt (scenario 18).
@@ -513,6 +547,8 @@ impl WorkspaceRuntime {
                 nudges_sent: 0,
                 turns,
                 spinning: false,
+                launched: std::time::Instant::now(),
+                unconnected: false,
                 pending: None,
                 active_at: std::time::Instant::now(),
                 launch,

@@ -34,7 +34,9 @@
 #     .on-line   COMMAND run in the turn each submitted typed line starts
 #     .on-nudge  COMMAND run in the turn each nudge (queue / inbox) starts
 # Folder-wide: <folder>/reject-queue fails every `codex queue`; <folder>/fail-start-<suffix>
-# (an error line) makes the agent whose id ends with -<suffix> print it and exit 1 at launch.
+# (an error line) makes the agent whose id ends with -<suffix> print it and exit 1 at launch;
+# <folder>/dialog-<id> (its text) holds agent <id> at launch like a trust or login dialog: it shows
+# the text and registers no session until the file is gone.
 #
 # COMMAND, the arguments of `gsdv nmk`:
 #   ["inbox"]                                  M's own turn runs `gsdv nmk inbox`
@@ -202,6 +204,12 @@ if fail_start
   File.write(prefix + '.fail-start.json', facts.to_json)
   puts File.read(fail_start)
   exit 1
+end
+dialog = File.join(folder, "dialog-#{id}")
+if File.exist?(dialog)
+  File.write(prefix + '.dialog', Process.pid.to_s)
+  puts File.read(dialog)
+  sleep 0.1 while File.exist?(dialog)
 end
 File.write(File.join(folder, thread + '.thread'), prefix)
 socket_path = File.join(folder, "#{Process.pid}.sock")

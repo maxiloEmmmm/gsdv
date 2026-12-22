@@ -7,7 +7,8 @@
 # branch, holds, questions; mail bodies only for its M and its declared K), `docs` (owner by
 # ancestor inheritance, unfinished only, --ns, NODE), `questions` / `question D`, `log`,
 # `overview --markdown`, `--json`, and the read limit (per caller and K name: 20 K reading in
-# parallel pass, the 21st read of one K is refused with when to retry).
+# parallel pass, the 21st read of one K is refused with when to retry); a target branch behind its
+# remote is marked on the M of its open changes and nothing moves it.
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
@@ -383,7 +384,6 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     end
     check(!text.include?('⚠ 停摆') && text.include?('⚠ 有在途变更没人做：c3'), 'running m3: no stall, idle with unclaimed c3', text)
     puts 'ok stall clears when the M runs'
-    puts 'PASS nmk_reads'
   rescue
     puts(screen(@pane, '-S', '-40')) rescue nil
     raise
@@ -391,4 +391,49 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     E2eCleanup.stop_tmux(@socket)
   end
 end
+
+# 13. A target branch behind its remote (a local bare repository): marked with the changes on it;
+# gsdv moves no branch; the user's pull clears it; no remote and an unreachable one stay silent.
+require File.expand_path('tests/e2e/fixtures/nmk_v2_tui.rb')
+one = {ns: 'main', m: 'm1', source: 'c-main', node: 'workspace#p001', kind: 'research', text: 'look', at: 1}
+remote_ledger = {agents: {'m1' => {ns: 'main', role: 'm', label: 'dev'}}, serials: {change: 2, m: 1},
+                 branches: {repos: {'' => 'main'}},
+                 changes: {'c1' => one.merge(branch: 'nmk/main/c1'), 'c2' => one.merge(branch: 'nmk/main/c2', landed_at: 2)}}
+NmkV2Tui.run('remote', remote_ledger, 'GSDV_NMK_FETCH_SECS' => '1') do |t|
+  bare, mate = File.join(t.run_dir, 'remote.git'), File.join(t.run_dir, 'mate')
+  git = lambda do |dir, *args|
+    out, err, status = Open3.capture3({'HOME' => File.join(t.run_dir, 'home'), 'GIT_CONFIG_NOSYSTEM' => '1'}, 'git', '-C', dir, *args)
+    raise "git #{args.join(' ')}: #{err}" unless status.success?
+    out.strip
+  end
+  mark = '目标分支落后远端'
+  t.start
+  t.open('c-main')
+  t.wait_for('m1 runs') { t.pids('m1').size == 1 }
+  sleep 2
+  t.check(!t.status.include?(mark), 'no remote: no mark')
+
+  git.call(t.run_dir, 'init', '-q', '--bare', '-b', 'main', bare)
+  git.call(t.workspace, 'remote', 'add', 'origin', bare)
+  git.call(t.workspace, 'push', '-q', 'origin', 'main')
+  sleep 2
+  t.check(!t.status.include?(mark), 'level with the remote: no mark')
+
+  git.call(t.run_dir, 'clone', '-q', bare, mate)
+  %w[user.name user.email].each { |key| git.call(mate, 'config', key, 'mate@example.test') }
+  2.times { |i| git.call(mate, 'commit', '-q', '--allow-empty', '-m', "mate #{i}") }
+  git.call(mate, 'push', '-q', 'origin', 'main')
+  local, ahead = git.call(t.workspace, 'rev-parse', 'main'), git.call(mate, 'rev-parse', 'main')
+  text = t.wait_for('main marked behind') { (out = t.status).include?(mark) && out }
+  t.check(text.include?('本地 main 落后 origin/main 2 个提交') && text.include?('（c1）') && !text.include?('c2'), 'the branch, how far and the open change', text)
+  t.check(git.call(t.workspace, 'rev-parse', 'main') == local && git.call(bare, 'rev-parse', 'main') == ahead, 'no branch moved')
+  git.call(t.workspace, 'pull', '-q', '--ff-only', 'origin', 'main')
+  t.wait_for('the mark gone after the pull') { !t.status.include?(mark) }
+
+  File.rename(bare, bare + '.away')
+  sleep 3
+  t.check(!t.status.include?(mark) && !t.screen.include?('git fetch'), 'an unreachable remote shows nothing', t.screen)
+end
+puts 'ok remote ahead: the open change on main is marked, no branch moves, the pull clears it; no or unreachable remote is silent'
+puts 'PASS nmk_reads'
 RUBY

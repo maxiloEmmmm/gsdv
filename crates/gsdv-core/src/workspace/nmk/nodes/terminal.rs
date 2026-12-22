@@ -212,6 +212,7 @@ impl WorkspaceRuntime {
             return Ok(());
         }
         node.session = Some(session.to_owned());
+        node.unconnected = false;
         let (kind, provider) = (node.kind, node.provider.clone());
         // The Web session stream reads the conversation from this session's file.
         if let Some(host) = node.host.as_mut() {

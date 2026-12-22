@@ -154,6 +154,23 @@ impl Ledger {
         Ok(())
     }
 
+    /// The M that should run: not stopped by its main dialogue, with an open change or unread
+    /// mail. Example: m1 {c34 open}, m2 stopped with c35 open, m3 without work -> ["m1"].
+    pub fn ms_with_work(&self) -> Vec<&str> {
+        self.agents
+            .iter()
+            .filter(|(_, agent)| agent.role == AgentRole::M && !agent.stopped_by_main)
+            .map(|(id, _)| id.as_str())
+            .filter(|id| {
+                self.unread_m(id) > 0
+                    || self
+                        .changes
+                        .values()
+                        .any(|change| change.m == *id && change.is_open())
+            })
+            .collect()
+    }
+
     /// Record the session an agent's CLI reported and the model provider it runs on ("" = the
     /// CLI default); true when anything changed. Example: ("m1", Codex, "0199…", "frank") on a
     /// new M -> true; the same again -> false; "m9" -> Err(UnknownAgent).

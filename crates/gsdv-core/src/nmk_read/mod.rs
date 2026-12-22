@@ -1,11 +1,13 @@
 //! Front-end-neutral read model of one workspace's NMK ledger, shared by the `gsdv nmk` read
 //! commands and the views: where each change is ([`change_state`]), each M's row with its open
-//! changes and marks ([`m_rows`]), and the tail of the event journal ([`tail`]). The document
+//! changes and marks ([`m_rows`], with the runtime's [`Marks`]), and the tail of the event journal ([`tail`]). The document
 //! tree is [`crate::nmk_tree`].
 mod journal_tail;
 mod m_row;
+mod marks;
 mod state;
 
 pub use journal_tail::{LogFilter, tail};
 pub use m_row::{Flight, Live, MRow, flight, m_rows, serial};
+pub use marks::{Behind, Marks};
 pub use state::change_state;

@@ -22,6 +22,23 @@ impl WorkspaceRuntime {
         );
     }
 
+    /// The upkeep of one tick: idle N stop; and in each workspace whose NMK runs, processes that
+    /// never registered are marked, repositories without a git identity are asked again, due
+    /// remotes are looked at and expired evidence goes. Everything slow runs in the background.
+    /// Example: a workspace that never used NMK -> nothing.
+    pub(super) fn nmk_tick(&mut self) {
+        self.nmk_park_idle();
+        for index in 0..self.slots.len() {
+            if !self.nmk_line_ready(index) {
+                continue;
+            }
+            self.nmk_mark_unconnected(index);
+            self.nmk_check_identity(index);
+            self.nmk_watch_remotes(index);
+            self.nmk_sweep_evidence(index);
+        }
+    }
+
     /// Hold the system awake while any NMK agent is busy, e.g. m1's turn running -> awake.
     pub(super) fn nmk_publish_awake(&self) {
         let busy = self

@@ -79,6 +79,9 @@ fn ns_block(view: &View, ns: &str) -> (String, Value) {
         text.push_str(&format!("（焦点 {focus}）"));
     }
     text.push_str(&format!(" · 在途 {open}"));
+    if let Some(mark) = fmt::unconnected(main_live, &main) {
+        text.push_str(&format!("\n  {mark}"));
+    }
     // Changed documents no M owns: nothing moves on them until the user names the M.
     for (id, question) in ledger
         .questions
@@ -109,6 +112,9 @@ fn ns_block(view: &View, ns: &str) -> (String, Value) {
                 bound.join(", ")
             }
         ));
+        if let Some(mark) = fmt::unconnected(live, id) {
+            text.push_str(&format!("\n    {mark}"));
+        }
         ns_rows.push(json!({"id": id, "label": agent.label, "live": live, "bound": bound}));
     }
     if rows.is_empty() {

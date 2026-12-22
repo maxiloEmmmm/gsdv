@@ -172,11 +172,17 @@ class NmkV2Tui
     TmuxCapture.capture(@socket, @pane, '-e')
   end
 
-  # Start gsdv's TUI in a fresh tmux server and wait for the NS list with its tabs.
-  # Example: start -> "Overview" on screen.
-  def start
+  # Start gsdv's TUI in a fresh tmux server and wait for the NS list with its tabs, or for the
+  # Agents view when `view` is 'agents' (the view the store then remembers for the workspace).
+  # Example: start -> "Overview" on screen; start('agents') -> the plain agent's terminal.
+  def start(view = 'nmk')
+    store = @env.fetch('GSDV_STORE_PATH')
+    saved = JSON.parse(File.read(store))
+    (saved['workspaces'][0]['nmk_settings'] ||= {})['mode'] = view
+    File.write(store, JSON.generate(saved))
     system(@env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', @name, '-x', '160',
            '-y', '45', '-c', @workspace, @binary, 'tui', '--fps', '30') || raise('cannot start the TUI')
+    return wait_for('the Agents view') { screen.include?('Workspace terminal') } if view == 'agents'
     wait_for('the NMK NS list') { screen.include?('Overview') && screen.include?('+ NS') }
   end
 
@@ -210,6 +216,15 @@ class NmkV2Tui
     File.delete(peer(id, '.ran')) if File.exist?(peer(id, '.ran'))
     publish_trigger(peer(id, '.run'), command.to_json)
     wait_for("#{id} ran #{command.to_json}") { File.size?(peer(id, '.ran')) && JSON.parse(File.read(peer(id, '.ran'))) }
+  end
+
+  # What c-main's `status` prints, spaced so a polling test stays under the read limit (20 a
+  # minute); a refused read raises. Example: status -> "工作区 /…\nNS Main（main）· …".
+  def status
+    sleep 2.5
+    row = run('c-main', ['status'])
+    check(row['status'].zero?, 'c-main status', row)
+    row['out']
   end
 
   # Publish trigger `suffix` of agent `id` with `text`, e.g. trigger('m1', '.busy', '2').

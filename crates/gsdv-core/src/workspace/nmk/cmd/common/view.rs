@@ -5,7 +5,7 @@ use super::super::Caller;
 use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_ledger::{AgentRole, Ledger};
 use crate::nmk_model::NmkRequirement;
-use crate::nmk_read::{Live, MRow, m_rows};
+use crate::nmk_read::{Live, MRow, Marks, m_rows};
 use crate::spec_graph::Graph;
 use crate::workspace::nmk::WorkspaceRuntime;
 use std::collections::BTreeMap;
@@ -17,6 +17,8 @@ pub(super) struct View<'a> {
     pub ledger: &'a Ledger,
     /// Each agent's process by ID; an absent agent has none.
     pub live: BTreeMap<String, Live>,
+    /// What the runtime found beside the ledger (git identity, branches behind).
+    pub marks: Marks,
     /// The loaded requirement projection (empty before the first workflow load).
     pub requirements: &'a [NmkRequirement],
     /// The reference graph of the same load.
@@ -45,6 +47,7 @@ impl<'a> View<'a> {
         Ok(Self {
             ledger,
             live,
+            marks: rt.nmk_marks(caller.index),
             requirements: nodes.map_or(&[][..], |view| view.requirements.as_slice()),
             graph: nodes.map_or_else(
                 || EMPTY.get_or_init(Graph::default),
@@ -144,7 +147,7 @@ impl<'a> View<'a> {
 
     /// The M rows of one NS or all.
     pub fn m_rows(&self, ns: Option<&str>) -> Vec<MRow> {
-        m_rows(self.ledger, &self.live, ns)
+        m_rows(self.ledger, &self.live, &self.marks, ns)
     }
 
     /// The process of an agent, e.g. "m1" -> {running, idle}.

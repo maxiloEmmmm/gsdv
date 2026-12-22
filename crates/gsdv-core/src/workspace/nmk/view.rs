@@ -2,7 +2,7 @@
 //! reads see it, and the view built from what the runtime holds, reused while its inputs stay
 //! the same.
 use super::*;
-use crate::nmk_read::Live;
+use crate::nmk_read::{Live, Marks};
 use crate::nmk_view::{NmkView, ViewSource};
 use std::hash::{Hash, Hasher};
 
@@ -27,14 +27,25 @@ impl WorkspaceRuntime {
             .keys()
             .map(|id| {
                 let node = nodes.and_then(|view| view.live.get(id));
+                let running = nodes.is_some_and(|view| view.running(id));
                 let live = Live {
-                    running: nodes.is_some_and(|view| view.running(id)),
+                    running,
+                    unconnected: running && node.is_some_and(|node| node.unconnected),
                     busy: node.is_some_and(|node| node.busy),
                     spinning: node.is_some_and(|node| node.spinning),
                 };
                 (id.clone(), live)
             })
             .collect()
+    }
+
+    /// What the runtime found beside the ledger for the M rows of the workspace at `index`, e.g.
+    /// {no_identity: {m1: "…"}, behind: {}}.
+    pub(super) fn nmk_marks(&self, index: usize) -> Marks {
+        Marks {
+            no_identity: self.nmk_identity_marks(index),
+            behind: self.nmk_behind_marks(index),
+        }
     }
 
     /// Why the ledger of the workspace at `path` cannot be read, for the place the NMK view
@@ -51,7 +62,7 @@ impl WorkspaceRuntime {
     }
 
     /// The NMK view of the workspace at `path`, rebuilt only when the ledger, the loaded tree,
-    /// a process, a status, the center or the detail panel changed. Example: two frames with
+    /// a process, a status, the center, the detail panel or a mark changed. Example: two frames with
     /// nothing new -> the same `Arc`; a closed workspace or unreadable ledger -> None.
     pub fn nmk_view_model(&mut self, path: &Path) -> Option<Arc<NmkView>> {
         let index = self.slot_index_by_path(path)?;
@@ -64,9 +75,11 @@ impl WorkspaceRuntime {
         Arc::as_ptr(&view.facts.graph).hash(&mut hasher);
         view.requirements.len().hash(&mut hasher);
         for (id, live) in &live {
-            (id, live.running, live.busy, live.spinning).hash(&mut hasher);
+            (id, live).hash(&mut hasher);
         }
         view.statuses.hash(&mut hasher);
+        view.identity.hash_into(&mut hasher);
+        view.remotes.hash_into(&mut hasher);
         view.center.hash(&mut hasher);
         view.detail.hash(&mut hasher);
         let revision = view.shown_revision();
@@ -77,9 +90,11 @@ impl WorkspaceRuntime {
         {
             return Some(model.clone());
         }
+        let marks = self.nmk_marks(index);
         let model = Arc::new(crate::nmk_view::build(&ViewSource {
             ledger,
             live: &live,
+            marks: &marks,
             requirements: &view.requirements,
             graph: &view.facts.graph,
             statuses: &view.statuses,
