@@ -243,12 +243,13 @@ pub async fn require_version() -> Result<(), GitProblem> {
     Ok(())
 }
 
-/// Whether the user's git config names the author of gsdv's commits (D2).
-/// Example: no user.name in the repo or global config -> Ok(false).
-pub async fn has_identity(dir: &Path) -> Result<bool, GitProblem> {
+/// The identity keys the user's git config does not set for commits in `dir`. Example: no
+/// user.email in the repo or global config -> Ok(["user.email"]); both set -> Ok([]).
+pub async fn missing_identity(dir: &Path) -> Result<Vec<&'static str>, GitProblem> {
+    let mut missing = Vec::new();
     for key in IDENTITY_KEYS {
-        // Read with the user's own configuration, like `profile`; never cached, so setting
-        // it and resuming NMK is enough.
+        // Read with the user's own configuration, like `profile`; never cached, so setting it
+        // is enough.
         let mut command = Command::new("git");
         command
             .args(["config", "--get", key])
@@ -258,16 +259,25 @@ pub async fn has_identity(dir: &Path) -> Result<bool, GitProblem> {
             .await?
             .is_some_and(|out| !String::from_utf8_lossy(&out).trim().is_empty());
         if !set {
-            return Ok(false);
+            missing.push(key);
         }
     }
-    // A cached profile from before the identity was set would commit without it.
-    if let Ok(mut map) = PROFILES.lock()
+    // Profiles resolved before the identity was set (this repo, its spec checkout and trial
+    // tree) would commit without it.
+    if missing.is_empty()
+        && let Ok(mut map) = PROFILES.lock()
         && let Some(map) = map.as_mut()
     {
-        map.remove(dir);
+        map.retain(|_, profile| {
+            IDENTITY_KEYS.iter().all(|key| {
+                profile
+                    .forwarded
+                    .iter()
+                    .any(|pair| pair.split_once('=').is_some_and(|(name, _)| name == *key))
+            })
+        });
     }
-    Ok(true)
+    Ok(missing)
 }
 
 /// A byte-exact git command for `dir`, e.g. command(repo).args(["add", "-A"]).

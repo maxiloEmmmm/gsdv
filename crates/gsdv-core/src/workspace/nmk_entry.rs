@@ -1,5 +1,5 @@
 //! Engagement of one workspace's NMK engine: the git version check runs the first time NMK is
-//! needed (opening the N:M:K view). The engine does not depend on the view; the runtime is its single owner.
+//! needed (opening the N:M:K view, or a ledger with work when the workspace opens). The engine does not depend on the view; the runtime is its single owner.
 use crate::nmk_git::GitProblem;
 use tokio::runtime::Handle;
 
@@ -20,6 +20,9 @@ pub enum EngineStage {
 pub enum EngineWaiter {
     /// The user opened the N:M:K view; the view switches only when git is usable.
     OpenView,
+    /// The workspace opened with work its M should be doing: they come back once the engine is
+    /// ready; the view stays as it is.
+    Resume,
 }
 
 /// Engine stage plus the callers waiting for the pending check.

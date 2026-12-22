@@ -15,9 +15,11 @@ mod cancel;
 mod cmd;
 mod doc_route;
 mod drop;
+mod evidence;
 mod fact;
 mod guard;
 mod hold;
+mod identity;
 mod lane;
 mod lease;
 mod ledger;
@@ -29,6 +31,7 @@ mod pending;
 mod plan_spec;
 mod probe;
 mod read_limit;
+mod remote;
 mod repos;
 mod result;
 mod review;
@@ -111,8 +114,13 @@ pub enum RuntimeEvent {
     Revision(PathBuf, u64, crate::nmk_doc_diff::RevisionState),
     /// A background job of a document command finished (spec write, amend, branch).
     Spec(spec_event::SpecEvent),
-    /// The periodic upkeep tick (`GSDV_NMK_TICK_MS`): unshown idle N and main dialogues stop.
+    /// The periodic upkeep tick (`GSDV_NMK_TICK_MS`, `guard.rs`): e.g. unshown idle N stop.
     Tick,
+    /// Repositories were asked for the user's git identity: (workspace, [(repository, what is
+    /// missing)]), e.g. (/w, [("svc/a", None)]).
+    Identity(PathBuf, Vec<(PathBuf, Option<String>)>),
+    /// Target branches were compared with their remotes, e.g. (/w, [(. · main, true, 3 behind)]).
+    Remotes(PathBuf, Vec<remote::RemoteLook>),
     /// The transport's answer for an M's nudge: (workspace, M, process generation, nudge
     /// number, result), e.g. (/w, "m1", g, 1, Err("codex queue exited with 1: …")).
     Nudged(PathBuf, String, u128, u64, Result<(), String>),
@@ -283,7 +291,9 @@ impl WorkspaceRuntime {
             RuntimeEvent::Revision(path, id, state) => self.nmk_revision_read(&path, id, state),
             RuntimeEvent::Request(request, peer, reply) => self.nmk_request(request, peer, reply),
             RuntimeEvent::Read(done) => self.nmk_read_done(*done),
-            RuntimeEvent::Tick => self.nmk_park_idle(),
+            RuntimeEvent::Tick => self.nmk_tick(),
+            RuntimeEvent::Identity(path, found) => self.nmk_identity_checked(&path, found),
+            RuntimeEvent::Remotes(path, looks) => self.nmk_remotes_looked(&path, looks),
             RuntimeEvent::Nudged(path, id, generation, sent, result) => {
                 self.nmk_nudged(&path, &id, generation, sent, result)
             }

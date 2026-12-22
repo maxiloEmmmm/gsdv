@@ -5,6 +5,7 @@
 ## 进入 NMK
 
 - 第一次打开 N:M:K 视图时 gsdv 检查 git（需要 2.40 以上，`nmk_git.rs`）；没过就弹窗写明原因，留在 Agents 视图（`workspace/nmk_entry.rs`）。过了就从各仓库的规格分支加载需求树。
+- 打开工作区时，台账里有 M 该做的活（没被主对话停的 M 有在途变更或未读信），NMK 引擎自己启动，不用先打开 N:M:K 视图，视图也不切换；测试机租约闸门过了之后这些 M 才恢复，N 和主对话不启动。没有这样的活、从没用过 NMK 的工作区什么都不启动（`nodes.rs` 的 `restore_nmk_mode`，`Ledger::ms_with_work`）。
 - NMK 运行时（台账、车道、agent 进程）由 `WorkspaceRuntime` 持有，与视图无关：切回 Agents 视图不停任何东西。
 - 普通 agent 的 `gsdv spec add-step` / `gsdv spec submit` 要求这个工作区的 NMK 已在运行，否则被拒，让用户先打开一次 N:M:K 视图（`workspace/nmk/cmd/plain.rs`）。
 
@@ -148,7 +149,7 @@
 K 用 `result TEXT --case ID 证明 … [--change C]` 交付，开发变更的每条 case 正好一个证明：
 
 - `--cmd "命令"`：gsdv 在候选（目标分支加上这个分支的 squash）的独立 detached worktree 里跑，worktree 在 `<nmk 目录>/runs/<repo-key>/r…`，跑完即删；退出码 0 才算过，每条 case 最长 30 分钟。
-- `--on 机器 --evidence 文件…`：证据复制进 `<nmk 目录>/evidence/<change>/…`（每条 case 最多 50 MiB）。
+- `--on 机器 --evidence 文件…`：证据复制进 `<nmk 目录>/evidence/<change>/…`（每条 case 最多 50 MiB）。变更合入或取消满 7 天后，它的 `evidence/<change>` 整个删掉（`nmk_evidence.rs`，引擎启动后和之后每小时在后台查一次）；在途变更的、台账里没有的、是符号链接的都不动。
 - `--note "说明"`：只靠读代码就能确认的 case。两种 case 不能用它（`nmk_note_guard.rs`）：这个变更之前用 `--on` 验过的；正文点名了对这个 step 生效的 `## 测试环境` 里某台测试机的。
 
 smoke、research 的 `result` 不带 `--case`。
@@ -214,16 +215,20 @@ smoke、research 的 `result` 不带 `--case`。
 - **M** 由台账决定，每次台账变化后对一次（`nmk_reconcile`）：
   - 没被主对话停、没有进程、有在途变更或未读信：启动（gsdv 重启后、新 M 收到第一封信时）。
   - 进程自己退出（崩溃、被信号杀）：gsdv 不重启，留给用户 `m start`。
+  - 启动前查 git 身份（`workspace/nmk/identity.rs`、`nmk_identity.rs`）：它要提交的仓库（在途变更所在的、名下文档所在的）都要能读到 `user.name` 和 `user.email`。缺了就不启动，`m start` 也被拒，M 那一行写明原因和要运行的命令；每次 tick 在后台再查缺的仓库，设好就自己启动，不用重启。M 在跑时才缺的，`declare` / `worktree` 不给 worktree，写明同样的原因。
   - 每次启动时：清掉「被主对话停」的标记；它声明过的 K 还有在途变更的话，信箱里先放一封 [恢复]（每行一个 `kNN → 变更`）；第一条输入是兜底通知那句话。M 按 [恢复] 信用原名重新派出这些 K。
 - **`m stop M`**（主对话）：
   - 没有在途变更：立即停，记 `stopped_by_main`，之后来信也不会拉起它；
   - 有在途变更：先进确认停 M 的待确认，用户确认后 `answer D --yes` 强行停。K 没提交的改动留在各自的 worktree，在途变更留着没人做，K 持有的测试机租约不会自动释放。
   - `m start M` 接着它保存的会话启动。
 - **停进程**（`nmk_procs.rs`）：结束 PTY 子进程，再按 `GSDV_NMK_PROC` 扫进程表，找出它的全部后代（`nohup`、`setsid`、双重 fork 的也在内；它们失去父进程后只剩这个继承来的标记可认）：先 SIGTERM，3 秒后对还在的 SIGKILL。M 停了，K 跟着停。
-- **只标记、不提醒**（`nmk_read/m_row.rs`；`status`、`changes`、`overview` 和界面的 M 行都显示）：
+- **只标记、不提醒**（`nmk_read/m_row.rs`、`nmk_read/marks.rs`；`status`、`changes`、`overview` 和界面视图模型的 M 行都带着）：
   - 停摆：M 有在途变更，进程不在跑；
   - 有在途变更没人做：M 在跑、空闲、没有未读，却有没有 K 声明的在途变更；
   - 疑似空转：M 连续几轮既没新输入也没新的写命令（`nmk_turn_loop.rs`、`nodes/spin.rs`）。进程不停，一有进展就清掉。
+  - 没连上：进程在跑，启动 60 秒（`GSDV_NMK_CONNECT_TIMEOUT_SECS`）后还没有登记会话，多半停在目录信任、登录之类的对话框；登记后清掉（`nodes/connect.rs`，journal `not_ready`）。只判断不靠用户就会登记的：所有 M（gsdv 给了第一条输入），以及 Claude 的 N 和主对话（启动时就报会话）。Codex 的 N 和主对话第一轮才登记，和「在等用户说第一句话」分不开，不标。
+  - 没有 git 身份：见上面「启动前查 git 身份」。
+  - 目标分支落后远端：在途变更的目标分支比它的远端跟踪分支（上游，没有就是 `origin` 的同名分支）少提交，提示用户先 pull，列出受影响的变更（`workspace/nmk/remote.rs`、`nmk_remote.rs`）。每条有在途变更的车道 10 分钟在后台 `git fetch` 一次（`GSDV_NMK_FETCH_SECS`），已经落后的每 30 秒只比较本地引用，用户 pull 后很快清掉。fetch 失败（离线、没权限）不提示，按已有引用判断；gsdv 不 pull、不 push、不动本地分支。
 - **读命令限流**（`workspace/nmk/read_limit.rs`）：每个调用者每分钟 20 次，K 按名字各自计；`rules`、`whoami` 不计。超了被拒，回复写明大约几秒后能再读。
 - 任一 NMK agent 忙时，gsdv 持有一个 `caffeinate` 防止休眠（`nmk_guard.rs`）。
 
@@ -263,7 +268,7 @@ smoke、research 的 `result` 不带 `--case`。
 ## 存储、日志与 git
 
 - `<nmk 目录>` = `<store 目录>/nmk/<工作区路径的 xxh3>/`，里面有：`ledger.json`、`events.jsonl`、`worktrees/<change>`、`tmp/<agent>`、`spec/<repo-key>`（规格检出）、`trial/<repo-key>/<分支键>`（试用树）、`runs/<repo-key>/r…`（`--cmd` 运行目录）、`evidence/<change>/…`。
-- `events.jsonl`（`nmk_journal.rs`）：一行一个事件，`at` 是 Unix 毫秒，`time` 是带 UTC 偏移的本地时间（与 `gsdv.log` 一致），超出大小后轮转；`log` 命令从尾部倒着读。事件名：`busy`、`idle`、`start`、`stop`、`not_ready`、`session`、`cmd`、`worktree_prepare`、`worktree_ready`、`worktree_failed`、`verify`、`merge`、`integration`、`land`、`trunk_advance`、`merge_failed`、`review`、`auto_accept`、`manager_review`、`verdict`、`block`、`unblock`、`continue`、`halt`、`resume`、`pending`、`nudge`、`spin`。
+- `events.jsonl`（`nmk_journal.rs`）：一行一个事件，`at` 是 Unix 毫秒，`time` 是带 UTC 偏移的本地时间（与 `gsdv.log` 一致），超出大小后轮转；`log` 命令从尾部倒着读。事件名：`busy`、`idle`、`start`、`stop`、`not_ready`、`session`、`cmd`、`worktree_prepare`、`worktree_ready`、`worktree_failed`、`verify`、`merge`、`integration`、`land`、`trunk_advance`、`merge_failed`、`review`、`auto_accept`、`manager_review`、`verdict`、`block`、`unblock`、`continue`、`halt`、`resume`、`pending`、`nudge`、`spin`、`evidence_swept`。
 - **字节精确**（`nmk_git.rs`）：gsdv 的每条 git 命令都不读全局和系统配置（`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_NOSYSTEM`），用 `-c` 覆盖仓库配置里会改字节或执行代码的键，属性从空树读（`GIT_ATTR_SOURCE`），去掉继承的 `GIT_*` 变量。保留用户的仓库文件系统事实，以及全局配置里的 `core.excludesFile`、`safe.directory`、`user.name` / `user.email`（gsdv 以用户身份提交）。K 在自己的 worktree 里跑的 git 仍用用户的配置。
 
 ## 哪个 E2E 覆盖什么
@@ -275,17 +280,17 @@ smoke、research 的 `result` 不带 `--case`。
 | 台账位置、写盘失败暂停、`whoami`、`--as`、未读行 | `nmk_ledger.sh` |
 | K 在 M 里的身份与拒绝、`gsdv lease --as` | `nmk_roles.sh` |
 | 兜底通知（一条在途、忙时不发、Claude socket、子 agent 事件） | `nmk_mail_nudge.sh` |
-| 进程生命周期、[恢复] 信、停放、`m stop` / `m start`、Codex 参数 | `nmk_lifecycle.sh` |
+| 进程生命周期、[恢复] 信、停放、`m stop` / `m start`、Codex 参数、Agents 视图下自动恢复、git 身份、没连上 | `nmk_lifecycle.sh` |
 | 停摆、有在途变更没人做、疑似空转、M 被杀后不重启 | `nmk_stall.sh`、`nmk_antispin.sh` |
 | 一个 M 下 25 个变更、20 个 K 并行 | `nmk_capacity.sh` |
-| 读命令与限流 | `nmk_reads.sh` |
+| 读命令与限流、目标分支落后远端 | `nmk_reads.sh` |
 | 待确认点击流程 | `nmk_pending_flow.sh` |
 | 提议、`assign`、文档路由、确认停 M | `nmk_proposals.sh` |
 | spec 写入、`fact`、`amend`、`spec drop`、直接提交删 step、锁残留 | `nmk_spec.sh`、`nmk_spec_sections.sh` |
 | `cancel` 与随变更移动的信 | `nmk_cancel.sh` |
 | `block` / `continue`、合入被用户检出挡住 | `nmk_block_wait.sh` |
 | 每个变更一个 worktree | `nmk_worktree.sh` |
-| `--cmd` 门槛、自动验收、合入队列、落地前重跑、`depend` | `nmk_verify.sh` |
+| `--cmd` 门槛、自动验收、合入队列、落地前重跑、`depend`、证据过期清理 | `nmk_verify.sh` |
 | `--cmd` / `--on` / `--note` 证明、NMK 自己的文件不进分支 | `nmk_reported_cases.sh` |
 | 重启后未答的问题 | `nmk_restart.sh` |
 | 多仓库：规格分支、目标分支、跨仓库不串 | `nmk_multirepo.sh` |

@@ -19,6 +19,7 @@
 #   c14's delivery awaits its verdict: the next load journals `trunk_rewritten` and mails both on
 #   the change (M sees one wake line per K, the K reads it in full): c13's K merges main first,
 #   c14's delivery goes on and is not retracted; both land.
+# - evidence of a change landed or cancelled over 7 days ago is deleted, everything else stays.
 # Example: sh tests/e2e/third_party/nmk_verify.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -228,11 +229,46 @@ begin
   check.(scene.git('show', 'main:src/epsilon.txt') == 'epsilon', 'epsilon landed')
   puts 'ok restart mid-gate: the recorded --cmd ran again before the lease gate passed and the change landed'
 
-  puts 'PASS nmk_verify'
 rescue
   puts(scene.screen) rescue nil
   raise
 ensure
   scene.cleanup
 end
+
+# F. Evidence expires 7 days after its change closed: c1 (landed) and c2 (cancelled) go; c3 (open,
+# old files), c4 (landed yesterday), c5 (a symlink out of the evidence folder), c9 (unknown) stay.
+require File.expand_path('tests/e2e/fixtures/nmk_v2_tui.rb')
+now = (Time.now.to_f * 1000).to_i
+day = 24 * 60 * 60 * 1000
+one = ->(i, more) { {ns: 'main', m: 'm1', source: 'm1', node: 'workspace#p001', kind: 'research', text: 'look', at: 1, branch: "nmk/main/c#{i}"}.merge(more) }
+evidence_ledger = {
+  agents: {'m1' => {ns: 'main', role: 'm', label: 'dev', stopped_by_main: true}}, serials: {change: 9, m: 1},
+  changes: {'c1' => one.(1, landed_at: now - 8 * day), 'c2' => one.(2, cancelled: {reason: 'x', at: now - 8 * day, by: 'c-main'}),
+            'c3' => one.(3, {}), 'c4' => one.(4, landed_at: now - day), 'c5' => one.(5, landed_at: now - 8 * day)}
+}
+NmkV2Tui.run('evidence', evidence_ledger) do |t|
+  root = File.join(File.dirname(t.ledger_path), 'evidence')
+  outside = File.join(t.run_dir, 'outside')
+  FileUtils.mkdir_p(outside)
+  File.write(File.join(outside, 'mine.txt'), "mine\n")
+  old = Time.now - 30 * 24 * 60 * 60
+  %w[c1 c2 c3 c4 c9].each do |id|
+    FileUtils.mkdir_p(File.join(root, id, 'r1', 'a1'))
+    File.write(File.join(root, id, 'r1', 'a1', 'shot.txt'), "#{id}\n")
+    File.utime(old, old, File.join(root, id, 'r1', 'a1', 'shot.txt'), File.join(root, id))
+  end
+  File.symlink(outside, File.join(root, 'c1', 'r1', 'link'))
+  File.symlink(outside, File.join(root, 'c5'))
+  t.start
+  swept = t.wait_for('the sweep journaled') { t.events('evidence_swept').first }
+  t.check(swept['changes'] == %w[c1 c2], 'c1 and c2 swept', swept)
+  t.check(Dir.children(root).sort == %w[c3 c4 c5 c9], 'the others stay', Dir.children(root))
+  t.check(%w[c3 c4 c9].all? { |id| File.file?(File.join(root, id, 'r1', 'a1', 'shot.txt')) }, 'their files stay')
+  t.check(File.read(File.join(outside, 'mine.txt')) == "mine\n", 'nothing outside the evidence folder is touched')
+  sleep 2
+  t.check(t.events('evidence_swept').size == 1, 'one sweep')
+end
+puts 'ok evidence: expired 7 days after landing or cancelling; open, recent, unknown and symlinked folders stay'
+puts 'PASS nmk_verify'
 RUBY

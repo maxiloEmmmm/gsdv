@@ -141,20 +141,39 @@ pub(super) fn m_row(view: &View, row: &MRow, indent: &str) -> String {
     text
 }
 
-/// The §11 marks of an M row in words, e.g. stall -> ["⚠ 停摆：c35、c36 在途，m1 不在跑（它的 K
+/// The 没连上 mark of an agent, e.g. n1 (Claude) at a login dialog -> Some("⚠ 没连上：…打开 n1
+/// 的终端处理"); a registered one -> None.
+pub(super) fn unconnected(live: Live, id: &str) -> Option<String> {
+    live.unconnected.then(|| {
+        format!(
+            "⚠ 没连上：启动后一直没有登记会话，可能停在对话框（目录信任、登录、更新提示）→ 打开 {id} 的终端处理"
+        )
+    })
+}
+
+/// The marks of an M row in words, e.g. stall -> ["⚠ 停摆：c35、c36 在途，m1 不在跑（它的 K
 /// 随它停）→ 主对话 `m start m1`"].
 pub(super) fn marks(row: &MRow) -> Vec<String> {
     let unclaimed = row.unclaimed().join("、");
     let mut marks = Vec::new();
     if row.stall {
         let open: Vec<&str> = row.flights.iter().map(|f| f.change.as_str()).collect();
+        // Without a git identity `m start` is refused; the next mark says what to do.
+        let next = if row.no_identity.is_some() {
+            String::new()
+        } else {
+            format!("→ 主对话 `m start {}`", row.id)
+        };
         marks.push(format!(
-            "⚠ 停摆：{} 在途，{} 不在跑（它的 K 随它停）→ 主对话 `m start {}`",
+            "⚠ 停摆：{} 在途，{} 不在跑（它的 K 随它停）{next}",
             open.join("、"),
-            row.id,
             row.id
         ));
     }
+    if let Some(reason) = &row.no_identity {
+        marks.push(format!("⚠ 没有 git 身份：{reason}"));
+    }
+    marks.extend(unconnected(row.live, &row.id));
     if row.idle_unclaimed {
         marks.push(format!(
             "⚠ 有在途变更没人做：{unclaimed}（{} 空闲、没有未读；`declare kNN C` 派 K）",
@@ -163,6 +182,13 @@ pub(super) fn marks(row: &MRow) -> Vec<String> {
     }
     if row.live.spinning {
         marks.push("⚠ 疑似空转：连续几轮没有新输入也没有新动作（只标记，不停进程）".to_owned());
+    }
+    for one in &row.behind {
+        marks.push(format!(
+            "⚠ 目标分支落后远端：{}（{}）",
+            one.hint,
+            one.changes.join("、")
+        ));
     }
     marks
 }

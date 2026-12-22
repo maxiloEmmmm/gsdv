@@ -1,8 +1,9 @@
 //! The M row every NMK read shows: its process, its declared K, its unread mail, each open
 //! change with its state, and the marks of docs/nmk-v2.md §11 — 停摆 (stall), 有在途变更没人做
-//! (idle with unclaimed work) and 疑似空转 (suspected spin). Marks only; nobody is told or
+//! (idle with unclaimed work), 疑似空转 (suspected spin), 没连上 (no session registered), a
+//! missing git identity and a target branch behind its remote. Marks only; nobody is told or
 //! stopped.
-use super::change_state;
+use super::{Behind, Marks, change_state};
 use crate::nmk_ledger::{AgentRole, Change, Ledger};
 use crate::nmk_model::NmkTaskKind;
 use crate::nmk_progress::ChangeState;
@@ -11,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// What gsdv knows of an agent's process at read time (runtime state, not the ledger), e.g.
 /// {running: true, busy: false, spinning: true}.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct Live {
     /// A process runs for it (or its PTY is opening).
     pub running: bool,
@@ -20,6 +21,10 @@ pub struct Live {
     /// An M marked 疑似空转 by the spin breaker ([`crate::nmk_turn_loop`]): turns in a row that
     /// brought nothing in and did nothing new; cleared by progress.
     pub spinning: bool,
+    /// 没连上: the process runs but its session did not register in time, e.g. it is held by a
+    /// trust or login dialog; cleared when it registers. An agent that may simply be waiting for
+    /// the user's first message (Codex N, main dialogue) is never marked.
+    pub unconnected: bool,
 }
 
 /// One change as the reads list it, e.g. c34 development of shop#p1/t1/a1 by m1, k13
@@ -77,6 +82,13 @@ pub struct MRow {
     pub stall: bool,
     /// 有在途变更没人做: the M runs idle with no unread mail while open changes are unclaimed.
     pub idle_unclaimed: bool,
+    /// Commits in one of its repositories would fail: the reason and the fix, e.g. Some("/w
+    /// 没有设置 git 的 user.name…"). gsdv does not start it until that is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_identity: Option<String>,
+    /// Target branches of its open changes that are behind their remote (the user should pull).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub behind: Vec<Behind>,
 }
 
 impl MRow {
@@ -118,9 +130,14 @@ pub fn flight(ledger: &Ledger, id: &str, change: &Change) -> Flight {
 }
 
 /// Every M of one NS (or all) in ID order, with its process from `live` (by agent ID; absent
-/// means not running). Example: m1 not running, c35 open without a K, nothing unread ->
+/// means not running) and the runtime's `marks`. Example: m1 not running, c35 open without a K, nothing unread ->
 /// [m1 {stall: true, flights: [c35 unclaimed]}].
-pub fn m_rows(ledger: &Ledger, live: &BTreeMap<String, Live>, ns: Option<&str>) -> Vec<MRow> {
+pub fn m_rows(
+    ledger: &Ledger,
+    live: &BTreeMap<String, Live>,
+    marks: &Marks,
+    ns: Option<&str>,
+) -> Vec<MRow> {
     let mut rows: Vec<MRow> = ledger
         .agents
         .iter()
@@ -149,6 +166,8 @@ pub fn m_rows(ledger: &Ledger, live: &BTreeMap<String, Live>, ns: Option<&str>) 
                 // not (a crashed M is not restarted by gsdv, a stopped one waits for `m start`).
                 stall: !flights.is_empty() && !live.running,
                 idle_unclaimed: unclaimed && unread == 0 && live.running && !live.busy,
+                no_identity: marks.no_identity.get(id).cloned(),
+                behind: marks.behind_of(flights.iter().map(|flight| flight.change.as_str())),
                 flights,
             }
         })

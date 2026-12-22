@@ -10,7 +10,7 @@ use crate::nmk_ledger::{
     AgentRole, EnvironmentPause, Ledger, MAIN_NS, QKind, QState, Question, main_agent_id,
 };
 use crate::nmk_model::NmkRequirement;
-use crate::nmk_read::{Flight, Live, MRow, flight, m_rows, serial};
+use crate::nmk_read::{Flight, Live, MRow, Marks, flight, m_rows, serial};
 use crate::nmk_tree::{self, Row};
 use crate::spec_graph::Graph;
 use serde::Serialize;
@@ -296,6 +296,8 @@ pub struct ViewSource<'a> {
     pub ledger: &'a Ledger,
     /// Each agent's process by ID; an absent agent has none.
     pub live: &'a BTreeMap<String, Live>,
+    /// What the runtime found beside the ledger (git identity, branches behind).
+    pub marks: &'a Marks,
     /// The loaded requirement projection (empty before the first load).
     pub requirements: &'a [NmkRequirement],
     /// The reference graph of the same load.
@@ -363,7 +365,7 @@ fn ns_view(source: &ViewSource<'_>, tree: &[Row], id: &str) -> NsView {
         })
         .collect();
     n.sort_by_key(|row| serial(&row.id));
-    let m = m_rows(ledger, source.live, Some(id));
+    let m = m_rows(ledger, source.live, source.marks, Some(id));
     let mut in_flight: Vec<Flight> = ledger
         .changes
         .iter()

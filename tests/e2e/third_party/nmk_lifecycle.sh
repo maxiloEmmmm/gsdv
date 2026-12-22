@@ -8,6 +8,11 @@
 # without open changes stops the M at once with every process it started, mail does not start
 # it again; with open changes it asks the user first; `m start` brings it back to its inbox;
 # Codex launch flags per role.
+# A workspace that opens in the Agents view brings its M with work back too, and starts nothing
+# without such work, without a ledger or before the lease gate passed. An M whose repository has
+# no git identity is held with the reason and the fix and starts once it is set. A process that
+# never registers its session (held by a dialog) is marked 没连上, a Codex N waiting for the
+# user's first message is not.
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
@@ -178,6 +183,113 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   t.open('c-main')
   session = JSON.parse(File.readlines(t.peer('c-main', '.sessions')).last)
   t.check(session['resumed'] && session['thread'] == c_thread, 'c-main resumed its own session after the restart', session)
-  puts 'PASS nmk_lifecycle'
+
+  # 7. The Agents view remembered: m2 and m1 come back without the N:M:K view being opened.
+  counts = -> { %w[m1 m2 m3 n1 c-main].to_h { |id| [id, t.pids(id).size] } }
+  before = counts.call
+  t.stop
+  t.start('agents')
+  restored.call(before['m2'] + 1)
+  t.wait_for('m1 back in the Agents view') { t.pids('m1').size == before['m1'] + 1 }
+  sleep 1
+  t.check(!t.screen.include?('+ NS'), 'the Agents view stays')
+  t.check(counts.call == before.merge('m1' => before['m1'] + 1, 'm2' => before['m2'] + 1), 'only M with work start', counts.call)
+  puts 'ok Agents view: the M with work come back by themselves, the view stays, m3, N and main dialogue not started'
+
+  # The lease gate not passed: nothing starts.
+  t.stop
+  agents_md = File.join(t.workspace, 'AGENTS.md')
+  settled = File.read(agents_md)
+  File.write(agents_md, "# Rules\n")
+  before = counts.call
+  t.start('agents')
+  sleep 4
+  t.check(counts.call == before, 'no agent before the lease gate passed', counts.call)
+  t.stop
+  File.write(agents_md, settled)
+
+  # No M with work (all closed, nothing unread; only the stopped m3 has an open change).
+  edited = t.ledger
+  edited['changes'].each { |id, one| one['landed_at'] = 2 unless id == 'c8' }
+  edited.delete('mail')
+  File.write(t.ledger_path, JSON.pretty_generate(edited))
+  events_before = t.events.size
+  t.start('agents')
+  sleep 4
+  t.check(counts.call == before && t.events.size == events_before, 'nothing starts without work', t.events.last(3))
+  t.stop
+  # A workspace that never used NMK: no ledger, no journal.
+  FileUtils.rm_rf(File.dirname(t.ledger_path))
+  t.start('agents')
+  sleep 4
+  t.check(counts.call == before && !File.exist?(t.ledger_path) && !File.exist?(t.events_path), 'NMK not started without a ledger')
+  puts 'ok Agents view: nothing starts before the lease gate passed, without work or without a ledger'
 end
+
+one_change = {branches: {repos: {'' => 'main'}},
+              changes: {'c1' => {ns: 'main', m: 'm1', source: 'c-main', node: 'workspace#p001', kind: 'research', text: 'look', at: 1, branch: 'nmk/main/c1'}}}
+
+# 8. Git identity: no user.name / user.email anywhere (an empty global config of the run).
+global = File.join(Dir.mktmpdir('gsdv-nmk-gitconfig-', '/tmp'), 'gitconfig')
+File.write(global, '')
+begin
+  ledger = {agents: {'m1' => {ns: 'main', role: 'm', label: 'dev'}}, serials: {change: 1, m: 1}}.merge(one_change)
+  NmkV2Tui.run('identity', ledger, 'GIT_CONFIG_GLOBAL' => global, 'GIT_CONFIG_NOSYSTEM' => '1') do |t|
+    %w[user.name user.email].each { |key| system('git', '-C', t.workspace, 'config', '--unset', key) || raise("unset #{key}") }
+    t.start
+    t.open('c-main')
+    text = t.wait_for('m1 marked') { (out = t.status).include?('没有 git 身份') && out }
+    t.check(text.scan('没有 git 身份').size == 1 && text.include?('git config --global user.name') &&
+            text.include?('git config --global user.email') && !text.include?('m start m1'), 'the reason and the fix, once', text)
+    row = t.run('c-main', ['m', 'start', 'm1'])
+    t.check(row['status'] != 0 && row['err'].include?('git config --global user.name'), 'm start is refused with the fix', row)
+    sleep 2
+    t.check(t.pids('m1').empty? && (t.ledger['mail'] || []).empty?, 'm1 held: no process, no mail', t.ledger['mail'])
+    File.write(global, "[user]\n\tname = Fixture\n")
+    t.wait_for('only user.email missing') do
+      out = t.status
+      out.include?('user.email') && !out.include?('user.name')
+    end
+    t.check(t.pids('m1').empty?, 'm1 still held')
+    File.write(global, "[user]\n\tname = Fixture\n\temail = fixture@example.test\n")
+    t.wait_for('m1 starts by itself') { t.pids('m1').size == 1 }
+    out = t.status
+    t.check(!out.include?('没有 git 身份'), 'the mark is gone', out)
+    # Lost while m1 runs: its K gets no worktree to work in, with the reason.
+    File.write(global, '')
+    row = t.run('m1', ['declare', 'k1', 'c1'])
+    t.check(row['out'].include?('git config --global user.name'), 'no worktree without an identity', row)
+    t.check(!File.exist?(File.join(File.dirname(t.ledger_path), 'worktrees', 'c1')), 'no worktree made')
+    File.write(global, "[user]\n\tname = Fixture\n\temail = fixture@example.test\n")
+    row = t.run('m1', ['declare', 'k1', 'c1'])
+    t.check(row['out'].include?('（新建）'), 'the worktree once it is set', row)
+  end
+ensure
+  FileUtils.rm_rf(File.dirname(global))
+end
+puts 'ok git identity: m1 held with the reason and the fix, started by itself once set; no worktree without it'
+
+# 9. 没连上: m1 (Codex) and n2 (Claude) held by a dialog; n1 (Codex) waits for the user.
+ledger = {agents: {'m1' => {ns: 'main', role: 'm', label: 'dev'}, 'n1' => {ns: 'main', role: 'n', label: 'ui'},
+                   'n2' => {ns: 'main', role: 'n', label: 'api', provider: 'claude'}},
+          serials: {change: 1, m: 1, n: 2}}.merge(one_change)
+NmkV2Tui.run('connect', ledger, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '3') do |t|
+  dialogs = %w[m1 n2].to_h { |id| [id, File.join(t.peers, "dialog-#{id}")] }
+  dialogs.each_value { |path| File.write(path, "Do you trust the files in this folder?\n") }
+  t.start
+  t.wait_for('m1 at its dialog') { File.exist?(t.peer('m1', '.dialog')) }
+  t.wait_for('n2 at its dialog', 60) { t.show('n2'); sleep 1; File.exist?(t.peer('n2', '.dialog')) }
+  t.open('n1')
+  t.open('c-main')
+  text = t.wait_for('m1 and n2 marked') { (out = t.status).scan('没连上').size == 2 && out }
+  t.check(text.include?('打开 m1 的终端处理') && text.include?('打开 n2 的终端处理'), 'both named', text)
+  sleep 4
+  text = t.status
+  t.check(t.rows('n1', '.hooks').empty? && !text.include?('打开 n1'), 'n1 waits for the user: not marked', text)
+  t.check(t.events('not_ready').map { |row| row['agent'] }.sort == %w[m1 n2], 'journaled once each', t.events('not_ready'))
+  dialogs.each_value { |path| File.delete(path) }
+  t.wait_for('marks cleared') { !t.status.include?('没连上') }
+end
+puts 'ok 没连上: an M and a Claude N held by a dialog are marked and cleared once registered; a waiting Codex N is not'
+puts 'PASS nmk_lifecycle'
 RUBY

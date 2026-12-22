@@ -98,7 +98,8 @@ async fn foreign_repo(repo: &Path, tree: &Path) -> anyhow::Result<Option<PathBuf
     ))
 }
 
-/// Return or build the tree of one change, under the tree lock. A folder already holding the
+/// Return or build the tree of one change, under the tree lock; refused while the repository
+/// has no git identity. A folder already holding the
 /// change's tree on its branch is returned as it is; one of this repository on another branch
 /// keeps its work as wip and switches; a linked worktree of another repository keeps its work
 /// as wip in that repository and is rebuilt here; an empty folder is rebuilt; anything else
@@ -106,6 +107,10 @@ async fn foreign_repo(repo: &Path, tree: &Path) -> anyhow::Result<Option<PathBuf
 /// deleted. A new tree is cut from the lane's head (the branch is made when missing) and
 /// seeded copy-on-write. Example: c34's folder deleted by hand -> rebuilt from nmk/main/c34.
 async fn ensure(job: &TreeJob) -> Result<Built, String> {
+    // Work whose commits would fail does not begin.
+    if let Some(problem) = crate::nmk_identity::problem(&job.repo).await {
+        return Err(problem);
+    }
     let fail = |error: anyhow::Error| format!("{error:#}");
     let _ops = nmk_branch::lock_trees().await;
     let path = Worktree::path_for(&job.dir, &job.change);
