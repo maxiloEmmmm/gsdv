@@ -76,6 +76,9 @@ pub struct WorkspaceNodes {
     pub(super) stamped: Option<u64>,
     /// Git identity of the repositories the M commit in; written only by `identity.rs`.
     pub(super) identity: super::identity::IdentityState,
+    /// Starts waiting for the lease or identity check, e.g. the click on NS shop; written only by
+    /// `start_wait.rs`.
+    pub(super) held: super::start_wait::HeldStarts,
     /// The target branches of open changes against their remotes; written only by `remote.rs`.
     pub(super) remotes: super::remote::RemoteWatch,
     /// The looks at the spec branches' local heads; written only by `probe.rs`.
@@ -365,18 +368,16 @@ impl WorkspaceRuntime {
             .get(id)
             .ok_or_else(|| format!("no agent {id} in this workspace's ledger"))?
             .role;
+        if self.nmk_start_waits(index, id) {
+            return Err("gsdv is still checking the workspace's test-machine lease and git identity: try again in a moment".into());
+        }
         // Until the workspace's test-machine choice is made only NS Main's main dialogue runs.
-        let gate = slot
+        let passed = slot
             .nmk
             .as_ref()
-            .map(|view| view.lease_gate)
-            .unwrap_or_default();
-        if !gate.passed() && id != main_agent_id(MAIN_NS) {
-            return Err(match gate {
-                Gate::Discussing => "the workspace's test-machine lease is not settled yet: click its item in NS Main's pending list and settle it with Main's main dialogue first",
-                _ => "gsdv is still checking the workspace's test-machine lease: try again in a moment",
-            }
-            .into());
+            .is_some_and(|view| view.lease_gate.passed());
+        if !passed && id != main_agent_id(MAIN_NS) {
+            return Err("the workspace's test-machine lease is not settled yet: click its item in NS Main's pending list and settle it with Main's main dialogue first".into());
         }
         if self.terminal_wake.is_none() {
             return Err("Terminal context is not attached".into());
@@ -393,20 +394,14 @@ impl WorkspaceRuntime {
     /// Start agent `id` unless its process runs: its CLI, model and provider from the NMK
     /// settings and its recorded session (`choice.rs`), that session resumed, its role prompt
     /// inline. Every process of an earlier generation goes first, one still ending (`ending`) as
-    /// well as one a crash of the agent or of gsdv left behind, so two never share a session. An M
-    /// whose repositories are still being asked for a git identity starts once they answered.
+    /// well as one a crash of the agent or of gsdv left behind, so two never share a session. While
+    /// a check has to answer first it is refused (`start_wait.rs` keeps what asked for it).
     /// Example: m1 with a saved Codex thread -> `codex resume <thread>` in the workspace root.
     pub(super) fn launch_nmk_agent(&mut self, index: usize, id: &str) -> Result<(), String> {
         if self.nmk_agent_running(index, id) {
             return Ok(());
         }
         let role = self.nmk_may_launch(index, id)?;
-        if role == AgentRole::M
-            && matches!(self.nmk_identity_gate(index, id), IdentityGate::Unknown)
-        {
-            self.nmk_start_when_checked(index, id);
-            return Ok(());
-        }
         // An M comes back to its inbox first: a Resume mail names its K with work, and the
         // nudge is its first prompt (scenario 18).
         let first_prompt = (role == AgentRole::M).then_some(crate::nmk_nudge::FIRST_TEXT);

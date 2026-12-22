@@ -13,9 +13,6 @@ pub struct IdentityState {
     repos: BTreeMap<PathBuf, Option<String>>,
     /// A check runs; its result starts the next one if needed.
     checking: bool,
-    /// M the user or a main dialogue asked to start before their repositories were checked,
-    /// e.g. {"m1"}.
-    waiting: BTreeSet<String>,
 }
 
 /// Whether an M may start.
@@ -77,15 +74,6 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Start M `m` once its repositories are checked (someone asked for it now). Example: `m
-    /// start m1` right after its first change in svc/a -> it starts when svc/a's check is back.
-    pub(super) fn nmk_start_when_checked(&mut self, index: usize, m: &str) {
-        if let Some(view) = self.slots[index].nmk.as_mut() {
-            view.identity.waiting.insert(m.to_owned());
-        }
-        self.nmk_check_identity(index);
-    }
-
     /// Check, in the background and once at a time, every repository an M that may run commits
     /// in and that is not known to have an identity. Example: first ledger pass with c34 in
     /// svc/a -> svc/a is asked; all known good -> nothing runs.
@@ -104,7 +92,7 @@ impl WorkspaceRuntime {
             .iter()
             .filter(|(id, agent)| {
                 agent.role == crate::nmk_ledger::AgentRole::M
-                    && (!agent.stopped_by_main || view.identity.waiting.contains(*id))
+                    && (!agent.stopped_by_main || view.held.wants(id))
             })
             .flat_map(|(id, _)| self.nmk_m_repos(index, id))
             .filter(|repo| !matches!(view.identity.repos.get(repo), Some(None)))
@@ -150,12 +138,7 @@ impl WorkspaceRuntime {
             let before = view.identity.repos.insert(repo, problem.clone());
             changed |= before != Some(problem);
         }
-        let waiting = std::mem::take(&mut view.identity.waiting);
-        for m in waiting {
-            if let Err(error) = self.nmk_ensure_running(index, &m) {
-                self.push_toast(format!("{m}: {error}"), ToastLevel::Error);
-            }
-        }
+        self.nmk_resume_held(index);
         if changed {
             self.nmk_reconcile_again(index);
             self.mark_render_dirty();

@@ -365,12 +365,19 @@ fn m_stop(rt: &mut WorkspaceRuntime, caller: &Caller, m: &str) -> Handled {
 }
 
 /// `m start M`: the M is no longer stopped and runs again (its saved session, back to its
-/// inbox). Example: m1 stopped -> "m1 已启动".
+/// inbox). Example: m1 stopped -> "m1 已启动…"; before gsdv checked its git identity -> "m1
+/// 等 gsdv 查完…".
 fn m_start(rt: &mut WorkspaceRuntime, caller: &Caller, m: &str) -> Handled {
     own_m(rt, caller, m)?;
-    rt.nmk_start_m(caller.index, m).map_err(refuse)?;
+    let started = rt.nmk_start_m(caller.index, m).map_err(refuse)?;
     Ok(Out {
-        text: format!("{m} 已启动（接着它保存的会话）"),
-        json: json!({"m": m, "started": true}),
+        text: if started {
+            format!("{m} 已启动（接着它保存的会话）")
+        } else {
+            format!(
+                "{m} 等 gsdv 查完测试机租约和 git 身份后自己启动；查不过就不启动，`status` 写明原因"
+            )
+        },
+        json: json!({"m": m, "started": started}),
     })
 }

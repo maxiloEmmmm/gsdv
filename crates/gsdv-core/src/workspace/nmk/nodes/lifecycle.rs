@@ -83,13 +83,18 @@ impl WorkspaceRuntime {
     }
 
     /// The main dialogue starts M `m` again: it is no longer stopped and comes back to its
-    /// inbox (Resume mail, nudge as first prompt). Example: (0, "m1") stopped -> running;
-    /// (0, "n1") -> Err.
-    pub fn nmk_start_m(&mut self, index: usize, m: &str) -> Result<(), String> {
+    /// inbox (Resume mail, nudge as first prompt); false when it starts only once the lease and
+    /// identity checks answered. Example: (0, "m1") stopped -> running, true; (0, "n1") -> Err.
+    pub fn nmk_start_m(&mut self, index: usize, m: &str) -> Result<bool, String> {
         self.nmk_ledger(index)?
             .agent_as(m, AgentRole::M)
             .map_err(|error| error.to_string())?;
-        self.nmk_ensure_running(index, m)
+        if !self.nmk_agent_running(index, m) && self.nmk_start_waits(index, m) {
+            self.nmk_start_when_checked(index, m);
+            return Ok(false);
+        }
+        self.nmk_ensure_running(index, m)?;
+        Ok(true)
     }
 
     /// Prepare an M launch: it is no longer stopped (any start is an explicit one), and when K

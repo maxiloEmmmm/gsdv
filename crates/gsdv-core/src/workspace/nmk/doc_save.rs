@@ -14,8 +14,8 @@ pub struct DocSaved {
     workspace: PathBuf,
     /// The saved node, e.g. "shop#p1/t1/a1b2c3".
     node: String,
-    /// Whether it committed (false: the document says that already), or why not.
-    result: Result<bool, String>,
+    /// The node's text as committed (None: the document says that already), or why not.
+    result: Result<Option<String>, String>,
 }
 
 /// What a save writes and where, captured in the drain.
@@ -31,17 +31,20 @@ struct SaveJob {
 }
 
 /// Commit the job on its spec branch head, again when the branch moved meanwhile. Example: step
-/// a1b2c3 "旧" -> "新" on main -> main one commit further, Ok(true); its text changed on main -> Err.
-async fn commit(job: SaveJob) -> Result<bool, String> {
+/// a1b2c3 "旧" -> "新" on main -> main one commit further, Ok(Some("新")); its text changed on
+/// main -> Err.
+async fn commit(job: SaveJob) -> Result<Option<String>, String> {
     let document = job.document.path.display().to_string();
     let shown = document.strip_prefix("gsdv-spec/").unwrap_or(&document);
     let message = format!("spec(user): edit {shown}");
-    job.document
+    let written = job
+        .document
         .rewrite(&message, "this save", |doc| {
             nmk_doc_text::replace(doc, &job.node, &job.base, &job.text)
         })
-        .await
-        .map(|written| written.changed)
+        .await?;
+    let own = nmk_doc_text::own_text(&written.text, &job.node).unwrap_or_default();
+    Ok(written.changed.then(|| written.text[own].to_owned()))
 }
 
 impl WorkspaceRuntime {
@@ -106,7 +109,8 @@ impl WorkspaceRuntime {
 
     /// The outcome of the save of `node` begun from `base`, handed out once: a refusal at once,
     /// a success when the load that has it is in. Example: committed, the tree still at `base`
-    /// -> None; the tree reloaded -> Some(Ok).
+    /// (or at `base` with the case IDs gsdv wrote meanwhile) -> None; the tree reloaded ->
+    /// Some(Ok).
     pub fn nmk_settle_doc(
         &mut self,
         index: usize,
@@ -117,11 +121,15 @@ impl WorkspaceRuntime {
         if saved.node != node {
             return None;
         }
-        let loaded = || {
-            self.nmk_doc_text(index, node)
-                .is_none_or(|(_, text)| !nmk_doc_text::same(text, base))
+        // Only `written` tells a save that did no more than give the cases their IDs.
+        let loaded = |written: &str| {
+            self.nmk_doc_text(index, node).is_none_or(|(_, text)| {
+                nmk_doc_text::equal(text, written) || !nmk_doc_text::same(text, base)
+            })
         };
-        if saved.result == Ok(true) && !loaded() {
+        if let Ok(Some(written)) = &saved.result
+            && !loaded(written)
+        {
             return None;
         }
         let saved = self.slots[index].nmk.as_mut()?.doc_saved.take()?;

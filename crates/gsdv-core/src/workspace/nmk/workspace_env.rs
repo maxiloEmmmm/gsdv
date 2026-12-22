@@ -109,8 +109,11 @@ impl WorkspaceRuntime {
                     Check::Ask => Gate::Discussing,
                 };
                 self.workspace_env_item(index);
+                self.nmk_resume_held(index);
             }
             Err(error) => {
+                let unchecked = view.lease_gate == Gate::Unchecked;
+                self.nmk_drop_held(index, &error, |_| unchecked);
                 log::warn!("lease gate of {}: {error}", path.display());
                 self.push_toast(format!("AGENTS.md / Makefile: {error}"), ToastLevel::Error);
             }

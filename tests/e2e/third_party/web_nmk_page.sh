@@ -22,6 +22,8 @@
 #           reaches c-main once without another launch. A desktop click then journals `center`.
 # refused   Refused actions come back with the runtime's reason: an unknown item, an unknown NS,
 #           an invalid NS ID (409 `nmk_action_refused`).
+# waits     After a restart, before gsdv's lease check answered: open_ns shop gets no answer until the
+#           check passes, then c-shop runs; not settled -> 409 with the reason.
 # halt      m1 `halt` shows the pause in the snapshot; resume_pause (确认恢复) lifts it.
 # new_ns    POST new_ns billing creates the NS with its main dialogue c-billing; an empty ID is
 #           refused with 400; K IDs are not agents of the page (404).
@@ -326,6 +328,23 @@ begin
       t.check(bundle.include?(part), "the bundle has #{part}", scripts)
     end
     puts "ok bundle: #{scripts.join(', ')}"
+
+    # waits: a click before the lease check answered is answered with its outcome.
+    [["## gsdv\n\n#{LeaseGate::LINE}\n", 200, nil], ['', 409, 'lease is not settled yet']].each do |text, status, reason|
+      t.stop
+      LeaseGate.hold(t.workspace)
+      before = t.pids('c-shop').size
+      t.start
+      t.wait_for('the page serves the NMK view') { snapshot&.dig('ns') }
+      asked = Thread.new { refusal(type: 'open_ns', ns: 'shop') }
+      t.check(asked.join(2).nil? && t.pids('c-shop').size == before, 'open_ns waits for the check')
+      LeaseGate.answer(t.workspace, text)
+      code, message = asked.value
+      t.check(code == status && message.to_s.include?(reason.to_s), "open_ns once the check answered: #{status}", [code, message])
+      started = -> { t.pids('c-shop').size - before }
+      status == 200 ? t.wait_for('c-shop started') { started.call == 1 } : t.check(started.call.zero?, 'c-shop not started')
+    end
+    puts 'ok waits: open_ns before the lease check: 200 and c-shop once it passed, 409 when not settled'
     puts 'PASS web_nmk_page'
   end
 ensure

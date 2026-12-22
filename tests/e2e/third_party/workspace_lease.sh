@@ -18,6 +18,8 @@
 # own-later     AGENTS.md has older gsdv's 「自行提供，进行中」: read as no choice (m1 waits); once
 #               the Makefile has the four targets and the main dialogue's turn ends, AGENTS.md
 #               records 「（自带）」 and m1 starts.
+# early-click   Clicks before the check answered: only the last one, NS Shop, opens once the gate
+#               passes; when it does not, the click on n1 is refused with the reason.
 # leases        gsdv's set recorded, machines lab1 (with usage) and lab2: make lease-list shows
 #               usage only where set; bad RESOURCES syntax is refused; shared+shared coexist; an
 #               exclusive request names every conflicting holder and its INFO and changes nothing
@@ -40,6 +42,7 @@ E2eCases.declare({
   'setup-gsdv' => '`gsdv lease setup gsdv` writes lease.mk, appends the include, creates AGENTS.md `## gsdv`; M starts',
   'setup-local' => '`gsdv lease setup local` records local-only; M starts',
   'own-later' => 'legacy 「自行提供，进行中」 is no choice; four own targets + a main-dialogue turn -> gate passes, M starts',
+  'early-click' => 'clicks before the check answered: the last one opens when the gate passes, is refused when it does not',
   'leases' => 'make lease-* with RESOURCES: shared/exclusive/`*` conflicts, all or nothing, upgrade, partial release, take of one share, restart, old leases.json',
 })
 
@@ -185,6 +188,31 @@ if E2eCases.run?('own-later')
     t.wait_for('the main dialogue turn ended') { File.exist?(t.peer('c-main', '.busy-done')) }
     m1_started(t)
     t.wait_for('AGENTS.md records the own Makefile') { file.('AGENTS.md') == "## gsdv\n\n#{OWN_LINE}\n" }
+  end
+end
+
+if E2eCases.run?('early-click')
+  scene('early-click') do |t, file|
+    # Start gsdv again with its check held, click `ids` in turn; nothing starts or is refused.
+    early = lambda do |ids|
+      t.stop
+      LeaseGate.hold(t.workspace)
+      t.start
+      ids.each { |id| t.show(id) }
+      sleep 2
+      t.check((ids + ['m1']).all? { |id| t.pids(id).empty? }, 'an agent started before the check answered')
+      t.check(!t.screen.include?('lease'), 'refused before the check answered', t.screen)
+    end
+    early.(['n1'])
+    LeaseGate.answer(t.workspace, '')
+    t.find_text('n1: the workspace')
+    t.find_text('lease is not settled yet')
+    early.(%w[n1 c-shop])
+    LeaseGate.answer(t.workspace, "## gsdv\n\n#{LOCAL_LINE}\n")
+    t.wait_for('c-shop started') { t.pids('c-shop').size == 1 }
+    t.find_text('Shop · Main dialogue (c-shop)')
+    m1_started(t)
+    t.check(t.pids('n1').empty?, 'the click before the last one was carried out too')
   end
 end
 

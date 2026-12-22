@@ -95,7 +95,7 @@
 
 - 保存把这个节点自己的正文（仓库、project 是整个文件，task 是第一个 step 之前，step 是标题下面的正文）换到规格分支头上，以用户身份提交（`spec(user): edit …`），别的节点一个字节不动；之后按直接提交发现和路由（编辑者记为 `git`）。
 - step 的验证 case 和 `spec edit` 同一套处理（`nmk_spec::put_step_body`）：新 case 由 gsdv 编号；改了 case 的已勾选 step 取消勾选，重新进 `todo`；只改别的正文，勾选不动。手写后直接提交、没有 ID 的 case 见下面「case ID」。agent 的文字检查（账本 ID、仓库路径、引用）不用在用户的文字上。
-- 编辑开始后这个节点的正文变了，拒绝保存；草稿留着。GUI 把新版本摆在草稿旁边，「标为已合并」之后才能保存；TUI 只提示，放弃草稿后看到新版本。别的节点变了不影响。
+- 编辑开始后这个节点的正文变了，拒绝保存（gsdv 这期间补上的 case ID 不算，保存时按标题留住）；草稿留着。GUI 把新版本摆在草稿旁边，「标为已合并」之后才能保存；TUI 只提示，放弃草稿后看到新版本。别的节点变了不影响。
 - 正文里出现 step 标题行、git 拒绝（如工作树里有未提交的同一文件）时报原因，什么都不写，草稿留着。
 - 有未保存草稿时打开别的内容先问：取消 / 丢弃 / 保存。GUI 切到别的工作区再回来，草稿还在；退出 GUI（关窗口、Cmd+Q）时列出未保存的文档，先问同样三选一，保存全部成功才退出。
 
@@ -285,7 +285,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 
 测试机的用法按工作区定，记在工作区 `AGENTS.md` 的 `## gsdv` 段，写成一行「测试机租约：…」（`workspace_env.rs` 是 gsdv 写工作区根目录的唯一一处）。
 
-- **租约闸门**：每次规格加载后、`gsdv lease setup` 后在后台检查；闸门没过时，Main 的主对话每结束一轮也查一次（它可能刚写好 `Makefile` 的目标）。
+- **租约闸门**：每次规格加载后、`gsdv lease setup` 后在后台检查；这次检查有结果之前，点开 NS、N、M 或待确认先留着（每个界面只留最后一次点击），有结果后照做或拒绝，Web 页的请求也等到那时才答（`workspace/nmk/start_wait.rs`，M 等 git 身份的检查同样）。闸门没过时，Main 的主对话每结束一轮也查一次（它可能刚写好 `Makefile` 的目标）。
   - 已有「测试机租约：」一行：通过（选了 gsdv 的那一套时，顺带保持 `.gsdv/lease.mk` 是最新的）。
   - 工作区 `Makefile` 自己有 `lease-acquire`、`lease-release`、`lease-take`、`lease-list` 四个目标：记「测试机租约：工作区 Makefile（自带）」并通过。
   - 都没有：闸门不开。只有 Main 的主对话能跑，其他 NS 的主对话、N 和 M 都不启动；Main 的待确认里出现一项「测试机租约还没定」（重启后还是同一项，通过后 gsdv 自动移除），点它走普通的待确认流程，界面上没有可点的选项。Main 的主对话和用户讨论后运行 `gsdv lease setup gsdv`（写 `.gsdv/lease.mk`，在 `Makefile` 末尾 include 它）或 `gsdv lease setup local`（只在本机测试），或者和用户把四个目标写进 `Makefile`。
