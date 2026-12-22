@@ -26,7 +26,7 @@ pub struct SpecReplyWait {
     /// The caller waiting for it.
     later: Later,
     /// The repository written, workspace-relative, e.g. "svc/a".
-    pub(super) repo: PathBuf,
+    repo: PathBuf,
     /// The spec commit, e.g. "3f2a…".
     commit: String,
     /// A git check of the loaded head against the commit is running.
