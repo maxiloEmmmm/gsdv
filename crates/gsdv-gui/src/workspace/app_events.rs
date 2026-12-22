@@ -24,6 +24,16 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
         self.app.pomodoro_anim.sync(&self.app.ctl.pomodoro);
     }
 
+    /// 例：`AppEvent::Workspace(CheckFiles{..})` -> "CheckFiles"；`InputUiCommand(..)` -> "InputUiCommand"。
+    fn event_name(&self, event: &AppEvent) -> &'static &'static str {
+        match event {
+            AppEvent::Workspace(event) => event.name(),
+            event => {
+                &<AppEventKind as strum::VariantNames>::VARIANTS[AppEventKind::from(event) as usize]
+            }
+        }
+    }
+
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         self.app.enqueue_workspace_action_visibility(self.ctx);
         self.app.enqueue_update_events();

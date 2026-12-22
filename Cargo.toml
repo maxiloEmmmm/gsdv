@@ -38,6 +38,8 @@ members = [
 # crates.io stops at 0.13.x. When pulldown-cmark 0.14 is published on crates.io, switch to
 # `version = "0.14"` and drop git/rev. Only the parser is used: no html renderer, no CLI (getopts).
 pulldown-cmark = { git = "https://github.com/pulldown-cmark/pulldown-cmark", rev = "a9dc6d93641238c5256e6e7a6a6ed072483c6e5e", default-features = false, features = ["std"] }
+# Names of the event kinds, for the stall record.
+strum = { version = "0.28", features = ["derive"] }
 
 [package]
 name = "gsdv"

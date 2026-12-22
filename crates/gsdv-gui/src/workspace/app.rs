@@ -669,6 +669,9 @@ impl GsdvGuiApp {
             uiloop::egui::runtime::<AppEvent>(uiloop::Config::default());
         let repaint_controller =
             repaint_gate::RepaintController::from_gate(event_frames.gate().clone());
+        if !cfg!(test) {
+            gsdv_core::stall::watch(vec![event_loop.pulse()]);
+        }
         let app_event_tx = event_loop.sender();
         let workspace_events = shared::AppEventSender(Arc::new({
             let tx = app_event_tx.clone();
@@ -810,6 +813,12 @@ impl GsdvGuiApp {
 /// 只能表示“UI 状态如何变化”或“需要派发哪类后台工作”。
 /// 非渲染业务副作用不要塞进这里；例如 store 持久化只标 dirty，
 /// 由独立 writer 合并处理。
+#[derive(strum::EnumDiscriminants)]
+#[strum_discriminants(
+    name(AppEventKind),
+    derive(strum::VariantNames),
+    doc = "事件的种类，给卡顿记录当名字。"
+)]
 enum AppEvent {
     /// Event for the shared workspace controller.
     Workspace(WorkspaceEvent),

@@ -84,6 +84,8 @@ pub struct SpecFacts {
 }
 
 /// Inputs addressed to the shared NMK runtime by either frontend or its background jobs.
+#[derive(strum::EnumDiscriminants)]
+#[strum_discriminants(name(RuntimeEventKind), derive(strum::VariantNames))]
 pub enum RuntimeEvent {
     /// Change the view of the workspace that produced the rail click.
     Mode(PathBuf, crate::nmk_model::WorkspaceMode),
@@ -135,6 +137,15 @@ pub enum RuntimeEvent {
     /// The transport's answer for an M's nudge: (workspace, M, process generation, result),
     /// e.g. (/w, "m1", g, Err("codex queue exited with 1: …")).
     Nudged(PathBuf, String, u128, Result<(), String>),
+}
+
+impl RuntimeEvent {
+    /// The kind of the event, without its content, for the stall record.
+    /// Example: Input(/w, "m1", …) -> "Input".
+    pub fn name(&self) -> &'static &'static str {
+        let kind = RuntimeEventKind::from(self) as usize;
+        &<RuntimeEventKind as strum::VariantNames>::VARIANTS[kind]
+    }
 }
 
 /// Requests for the owning frontend, e.g. an unsuccessful mode switch opens a workspace dialog.

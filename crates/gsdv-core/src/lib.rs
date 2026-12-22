@@ -56,6 +56,7 @@ pub mod spec_cli;
 pub mod spec_graph;
 pub mod spec_refs;
 pub mod spec_source;
+pub mod stall;
 pub mod status_pty;
 pub mod task;
 pub mod workflow;
