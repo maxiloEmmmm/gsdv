@@ -98,9 +98,11 @@ pub enum RuntimeEvent {
     Line(Box<line::LineDone>),
     /// A read command's blocking part (the journal of `log`) finished off the drain.
     Read(Box<cmd::ReadDone>),
-    /// Apply an agent command in the drain and return the result to its Unix caller.
+    /// Apply an agent command in the drain and return the result to its Unix caller: the
+    /// command, the calling process with its ancestors (read at the socket), the reply.
     Request(
         crate::nmk_socket::Request,
+        Vec<crate::process_ancestry::ProcId>,
         tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
     ),
     /// A background job of a document command finished (spec write, amend, branch).
@@ -140,6 +142,10 @@ pub struct WorkspaceRuntime {
     pub slots: Vec<WorkspaceSlot>,
     /// Whether the agent command socket is accepting connections.
     pub nmk_socket_ready: bool,
+    /// Commands whose caller was not found while an agent terminal was still opening: it may
+    /// be that agent, whose process gsdv learns with `TerminalSpawned`. Written only by
+    /// `nodes/caller.rs`.
+    nmk_waiting: Vec<nodes::Waiting>,
     /// First unsaved workspace change.
     pub workspace_store_dirty_at: Option<std::time::Instant>,
     /// Why NMK is paused: the last workspace store or ledger write failed, e.g. Some("…:
@@ -183,6 +189,7 @@ impl WorkspaceRuntime {
             nmk_defaults,
             nmk_defaults_dirty: false,
             nmk_socket_ready: false,
+            nmk_waiting: Vec::new(),
             workspace_store_dirty_at: None,
             workspace_store_paused: tokio::sync::watch::channel(None).0,
             network_settings: crate::data::load_network_settings(),
@@ -239,6 +246,7 @@ impl WorkspaceRuntime {
     /// nudge check.
     pub fn handle(&mut self, event: RuntimeEvent) {
         self.handle_event(event);
+        self.nmk_retry_waiting();
         self.nmk_reconcile_all();
     }
 
@@ -268,7 +276,7 @@ impl WorkspaceRuntime {
             RuntimeEvent::WorkspaceEnv(path, done) => self.workspace_env_done(&path, done),
             RuntimeEvent::Line(done) => self.nmk_line_done(*done),
             RuntimeEvent::Spec(event) => self.nmk_spec_event(event),
-            RuntimeEvent::Request(request, reply) => self.nmk_request(request, reply),
+            RuntimeEvent::Request(request, peer, reply) => self.nmk_request(request, peer, reply),
             RuntimeEvent::Read(done) => self.nmk_read_done(*done),
             RuntimeEvent::Tick => self.nmk_park_idle(),
             RuntimeEvent::Nudged(path, id, generation, sent, result) => {

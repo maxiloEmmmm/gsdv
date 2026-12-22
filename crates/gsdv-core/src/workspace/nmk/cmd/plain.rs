@@ -6,7 +6,7 @@ use super::{Handled, Later, Out, refuse};
 use crate::data::WorkflowAgentTargetKind as Kind;
 use crate::nmk_cli::Command;
 use crate::nmk_ledger::{AgentRole, MailKind};
-use crate::nmk_socket::Request;
+use crate::nmk_socket::PlainAgent;
 use crate::workspace::nmk::WorkspaceRuntime;
 use crate::workspace::nmk_entry::EngineStage;
 use serde_json::json;
@@ -16,23 +16,19 @@ use serde_json::json;
 /// owner -> refused: ask the user which M.
 pub(super) fn handle(
     rt: &mut WorkspaceRuntime,
-    request: Request,
+    plain: PlainAgent,
+    command: Command,
+    json: bool,
     reply: tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
 ) {
-    let verb = request.command.verb();
-    let later = Later::plain(
-        request.workspace.clone(),
-        &request.agent_id,
-        request.json,
-        verb,
-        reply,
-    );
-    let index = match authorize(rt, &request) {
+    let verb = command.verb();
+    let later = Later::plain(plain.workspace.clone(), &plain.agent_id, json, verb, reply);
+    let index = match authorize(rt, &plain) {
         Ok(index) => index,
         Err(error) => return rt.nmk_finish(later, Err(refuse(error))),
     };
-    let agent = request.agent_id.as_str();
-    match request.command {
+    let agent = plain.agent_id.as_str();
+    match command {
         Command::PlainAddStep { task, title, body } => {
             let edit = crate::nmk_spec::Edit::AddStep { title, body };
             match rt.nmk_spec_job(index, agent, true, &task, edit, None) {
@@ -50,11 +46,11 @@ pub(super) fn handle(
 
 /// The rail position of the caller's workspace, after its capability and NMK checks.
 /// Example: a valid token on a workspace whose NMK runs -> Ok(0); NMK off -> Err(what to do).
-fn authorize(rt: &WorkspaceRuntime, request: &Request) -> Result<usize, String> {
+fn authorize(rt: &WorkspaceRuntime, plain: &PlainAgent) -> Result<usize, String> {
     let index = rt
-        .slot_index_by_path(&request.workspace)
+        .slot_index_by_path(&plain.workspace)
         .ok_or("Invalid agent capability")?;
-    if request.token != crate::workspace::nmk::spec_token(&request.workspace, &request.agent_id) {
+    if plain.token != crate::workspace::nmk::spec_token(&plain.workspace, &plain.agent_id) {
         return Err("Invalid agent capability".into());
     }
     if let Some(reason) = rt.workspace_store_paused.borrow().clone() {

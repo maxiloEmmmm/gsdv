@@ -3,7 +3,10 @@
 # M is `--as kNN` and the journal names it m1:k13; an undeclared K, a K naming another K's
 # change, a change of another M, a K command it does not own, a K holding two changes without
 # `--change`, and a nested script in a K's sub-thread without `--as` are all refused (scenarios
-# 7, 8); `gsdv lease --as k13` holds as <workspace>/<M>/<K>, without `--as` as <workspace>/<M>.
+# 7, 8); a caller is known by its ancestors: m1's whole environment outside m1, or a process of
+# m1 whose starting command exited, is refused with the way out, and a wrong GSDV_AGENT_ID
+# changes nothing; a classic hook report from inside m1 is dropped by its process, whatever
+# agent it names; `gsdv lease --as k13` holds as <workspace>/<M>/<K>, without `--as` as <workspace>/<M>.
 # Example: sh tests/e2e/third_party/nmk_roles.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -75,6 +78,34 @@ begin
   row = scene.run('m1', {argv: ['whoami'], sub: 'nested-codex-exec'})
   check.(row['status'] == 1 && row['err'].include?("not in m1's own thread"), 'a nested CLI thread without --as', row)
   puts 'ok scenario 7: commands from a K thread or a nested CLI without --as are refused'
+
+  # Identity is the process: neither the environment nor its absence changes it.
+  full = JSON.parse(File.read(scene.peer('m1', '.json'))).slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_PROC')
+  _, err, status = Open3.capture3(full, scene.binary, 'nmk', 'whoami')
+  check.(status.exitstatus == 1 && err.include?('父进程链') && err.include?('spec add-step'), "m1's environment outside m1", err)
+  row = scene.run('m1', {argv: ['whoami'], detached: true})
+  check.(row['status'] == 1 && row['err'].include?('父进程链') && row['err'].include?('setsid'), 'a detached process of m1', row)
+  row = scene.run('m1', {argv: ['--json', 'whoami'], env: {GSDV_AGENT_ID: 'm2', GSDV_WORKSPACE_DIR: '/nowhere'}})
+  check.(row['status'].zero? && JSON.parse(row['out'])['name'] == 'm1', 'm1 with a wrong GSDV_AGENT_ID is still m1', row)
+  puts 'ok identity: by ancestor process; the environment alone names nobody, a detached process is refused'
+
+  # The global hook inside m1 naming the plain main Agent: dropped by process. The same report
+  # from outside m1 is taken as that Agent's (control): gsdv warns about its direct spec edit.
+  plain = JSON.parse(File.read(scene.store))['workspaces'].first.fetch('agent_id')
+  report = {payload: {hook_event_name: 'PostToolUse', tool_name: 'Write', tool_input: {file_path: '/x/gsdv-spec/a.md'}},
+            env: {'GSDV_AGENT_ID' => plain, 'CODEX_THREAD_ID' => ''}}
+  warned = -> { scene.screen.include?('An agent edited') }
+  publish_trigger(scene.peer('m1', '.classic'), report.to_json)
+  done = scene.wait_for('classic hook in m1') { File.size?(scene.peer('m1', '.classic-done')) && JSON.parse(File.read(scene.peer('m1', '.classic-done'))) }
+  check.(done['status'].zero?, 'classic hook in m1', done)
+  20.times do
+    check.(!warned.(), 'a report from inside m1 must not count as the plain Agent')
+    sleep 0.1
+  end
+  _, err, status = Open3.capture3(full.merge(report[:env]), scene.binary, 'agent-status-hook', stdin_data: report[:payload].to_json)
+  check.(status.success?, 'classic hook outside m1', err)
+  scene.wait_for('the warning for the plain Agent') { warned.() }
+  puts 'ok hooks: a classic report from inside m1 is dropped by its process; from outside it is the plain Agent\'s'
 
   # Lease holders: <workspace>/<M>/<K> with --as, <workspace>/<M> without.
   env = JSON.parse(File.read(scene.peer('m1', '.json'))).slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID')

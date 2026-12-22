@@ -149,7 +149,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
   @pane = 'reads:0.0'
   @env = {'PATH' => bin + File::PATH_SEPARATOR + ENV.fetch('PATH'), 'NMK_FIXTURE_DIR' => @peers,
           'GSDV_STORE_PATH' => store, 'TMPDIR' => run_dir, 'HOME' => File.join(run_dir, 'home'),
-          'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil, 'GSDV_AGENT_ID' => nil, 'GSDV_NMK_TOKEN' => nil,
+          'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil, 'GSDV_AGENT_ID' => nil, 'GSDV_NMK_PROC' => nil,
           'CODEX_THREAD_ID' => nil}
   begin
     # 1. Learn the spec IDs from `docs --all --json` on a fresh ledger.

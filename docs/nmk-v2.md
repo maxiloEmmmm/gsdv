@@ -50,6 +50,8 @@ flowchart LR
 - **M 由主对话主动销毁**；K 跑在 M 的进程里，M 停了 K 一起停。M 还有在途变更时需要你二次确认，可以强行销毁，后果自负。
 - **M 恢复时**：把之前有活的 subagent 重新拉起来，并让它们先查一下信箱。
 - **Codex 配置**：只有 M 打开子 agent 功能（并发 21 = M + 20 个 K）；N 和主对话关闭，免得绕过 M 自己派 subagent。v1 为逼 agent 结束一轮而关掉的 `sleep_tool`、`hooks`，查清没有别处依赖后再打开。
+- **身份看进程**：`gsdv nmk` 和 hook 连上 socket 时，gsdv 取对端 pid，沿父进程往上找，找到自己启动的哪个 agent 进程就是谁（pid 和启动时间都要对上，防 pid 复用）。环境变量不参与认人，agent 进程里没有 token、角色和「受管 hook」标记。父进程已退出、被重新挂靠的进程认不出来，命令被拒并说明原因。
+- **`GSDV_NMK_PROC` 保留，只用来停进程**：Codex 让每条命令自成一个会话，`setsid` 后又失去父进程的后代，和 agent 没有共同的父进程、会话、进程组或 tty，定时快照也抓不到；只有继承下来的环境还标着它属于谁（`tests/e2e/third_party/codex_process_tree.sh`）。
 - K 的命令跑在 M 的进程里，gsdv 据此认出是哪个 M；K 在命令里带上 M 给它起的名字（按规范命名，如 `k13`）。
 - gsdv 不追踪 K 的 key、id、会话。
 - **M 的声明**：M 告诉 gsdv「k13 做 c34、c40」，gsdv 只记这条声明，用来路由信件、找 worktree。K 有几个、什么状态、何时开关，全由 M 决定。

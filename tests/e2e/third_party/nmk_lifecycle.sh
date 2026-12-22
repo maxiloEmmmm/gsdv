@@ -67,6 +67,14 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   end
   t.check(args.none? { |arg| arg.include?('sleep_tool') || arg.include?('agents.enabled=false') }, 'M: no sleep_tool, subagents on', args)
   t.check(args.any? { |arg| arg.start_with?('hooks={SessionStart=') }, 'M: SessionStart hook registered', args)
+  # Who an agent is comes from its process, not from its environment; only the cleanup marker is left.
+  no_identity = lambda do |id|
+    names = JSON.parse(JSON.parse(File.read(t.peer(id, '.json'))).fetch('env_names'))
+    found = names & %w[GSDV_NMK_TOKEN GSDV_NMK_ROLE GSDV_NMK_MANAGED_HOOK]
+    t.check(found.empty? && names.include?('GSDV_NMK_PROC'), "#{id}: no identity variable in its environment", found)
+  end
+  t.wait_for('m2 launch facts') { File.size?(t.peer('m2', '.json')) }
+  no_identity.call('m2')
   puts 'ok start 1: m2 resumed, Resume mail names k1..k5 only, nudge first; m1, m3, N, main not started; M flags'
 
   # 2. N and main dialogue: flags and sessions; a nested codex exec's SessionStart is not n1's.
@@ -79,6 +87,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   t.open('c-main')
   t.check(t.run('c-main', ['whoami'])['status'].zero?, 'c-main whoami')
   %w[c-main n1].each do |id|
+    no_identity.call(id)
     args = t.argv(id)
     t.check(args.each_cons(2).include?(['-c', 'agents.enabled=false']), "#{id}: subagents off", args)
     t.check(args.none? { |arg| arg.include?('max_concurrent_threads') || arg.include?('sleep_tool') }, "#{id}: no M flags", args)
@@ -120,18 +129,21 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   t.check(t.run('m1', ['inbox'])['status'].zero?, 'm1 inbox')
   t.trigger('m1', '.spawn', '')
   child = t.wait_for('m1 runner') { File.size?(t.peer('m1', '.child')) && File.read(t.peer('m1', '.child')).to_i }
+  apart = t.wait_for('m1 setsid runner') { File.size?(t.peer('m1', '.child-setsid')) && File.read(t.peer('m1', '.child-setsid')).to_i }
   m1_pid = t.pids('m1').last
-  t.check(t.alive?(child), 'runner alive before the stop')
+  t.check(t.alive?(child) && t.alive?(apart), 'runners alive before the stop')
+  t.check(Process.getsid(apart) != Process.getsid(m1_pid) && Process.getpgid(apart) != Process.getpgid(m1_pid),
+          "the setsid runner shares neither m1's session nor its group")
   t.show('c-main')
   row = t.run('c-main', ['m', 'stop', 'm1'])
   t.check(row['status'].zero? && row['out'].include?('m1 已停'), 'm stop m1', row)
-  t.wait_for('m1 and its runner gone', 15) { !t.alive?(m1_pid) && !t.alive?(child) }
+  t.wait_for('m1 and its runners gone', 15) { !t.alive?(m1_pid) && !t.alive?(child) && !t.alive?(apart) }
   t.wait_for('m1 stopped_by_main') { t.ledger.dig('agents', 'm1', 'stopped_by_main') == true }
   row = t.run('c-main', ['submit', 'research', 'workspace#p001', 'look', '--m', 'm1'])
   t.check(row['status'].zero?, 'submit to the stopped m1', row)
   sleep 1.5
   t.check(t.pids('m1').size == 1, 'stopped m1 not started by its mail', t.pids('m1'))
-  puts 'ok m stop: m1 and its detached runner end at once; its mail does not start it'
+  puts 'ok m stop: m1 and its detached runners (nohup, setsid) end at once; its mail does not start it'
 
   # 5. m stop with open changes asks the user first; m start brings m1 back to its inbox.
   m2_pid = t.pids('m2').last

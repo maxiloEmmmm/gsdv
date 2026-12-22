@@ -6,6 +6,7 @@ use crate::nmk_journal::NmkEvent;
 use crate::nmk_ledger::AgentRole;
 use crate::nmk_model::{NmkRequirement, WorkspaceMode};
 use crate::workspace::nmk_entry::{EngineStage, EngineWaiter};
+mod caller;
 mod center;
 mod input;
 mod lifecycle;
@@ -13,6 +14,7 @@ mod nudge;
 mod role_prompt;
 mod spin;
 mod terminal;
+pub(super) use caller::Waiting;
 pub use input::NmkInput;
 pub use lifecycle::StopM;
 use nudge::Nudge;
@@ -62,14 +64,12 @@ pub struct WorkspaceNodes {
     pub(super) said: BTreeMap<String, super::said::Said>,
 }
 
-/// A process and the capability bound to its lifetime, e.g. m1's current Codex generation.
+/// A running agent process, e.g. m1's current Codex generation.
 pub struct LiveNode {
     /// Interactive terminal attached once the background launch finishes.
     host: Option<WorkspaceTerminalHost>,
     /// User input the process does not take yet (PTY still opening, CLI still canonical).
     input: Vec<NmkInput>,
-    /// Capability supplied to this process's CLI calls.
-    pub(super) token: String,
     /// Discards delayed events from previous processes of the same agent.
     pub(super) generation: u128,
     /// CLI of this process.
@@ -88,7 +88,7 @@ pub struct LiveNode {
     /// Its role, e.g. M (only an M gets nudges and the spin check).
     pub(super) role: AgentRole,
     /// The environment it was launched with, which `codex queue` runs in too, e.g.
-    /// {GSDV_NMK_TOKEN: "…", TMPDIR: "…"}.
+    /// {GSDV_NMK_PROC: "…", TMPDIR: "…"}.
     env: std::collections::HashMap<String, String>,
     /// Claude's inbox socket from its SessionStart hook, e.g. Some(/tmp/claude-…/inbox.sock);
     /// None for Codex or before the hook.
@@ -401,12 +401,10 @@ impl WorkspaceRuntime {
         metadata.agent_work_dir = None;
         metadata.helix_work_dir = agent.config.helix_work_dir.clone();
         let generation = rand::random::<u128>();
-        let token = format!("{:032x}", rand::random::<u128>());
         let mut env: std::collections::HashMap<_, _> =
             self.network_settings.env_vars().into_iter().collect();
-        env.insert("GSDV_NMK_ROLE".into(), role.as_str().into());
-        env.insert(crate::nmk_socket::TOKEN_ENV.into(), token.clone());
-        // Inherited by every descendant (an M's K too), even detached ones.
+        // Inherited by every descendant (an M's K too), even detached ones: only for ending
+        // them with the agent, never to tell who calls (`nodes/caller.rs`).
         env.insert(
             crate::nmk_procs::MARKER_ENV.into(),
             crate::nmk_procs::marker(&path, id, generation),
@@ -499,7 +497,6 @@ impl WorkspaceRuntime {
             LiveNode {
                 host: None,
                 input: Vec::new(),
-                token,
                 generation,
                 kind,
                 provider,

@@ -27,7 +27,7 @@ impl AgentRole {
         self as usize
     }
 
-    /// Value of `GSDV_NMK_ROLE` and of `help ROLE`, e.g. Main -> "c", M -> "m".
+    /// The role letter, as in `help ROLE`, e.g. Main -> "c", M -> "m".
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Main => "c",

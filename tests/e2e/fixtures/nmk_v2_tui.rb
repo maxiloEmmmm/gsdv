@@ -84,7 +84,7 @@ class NmkV2Tui
     @env = {'PATH' => bin + File::PATH_SEPARATOR + ENV.fetch('PATH'), 'NMK_FIXTURE_DIR' => @peers,
             'GSDV_STORE_PATH' => store, 'TMPDIR' => run_dir, 'HOME' => File.join(run_dir, 'home'),
             'GSDV_NMK_TICK_MS' => '200', 'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil,
-            'GSDV_AGENT_ID' => nil, 'GSDV_NMK_TOKEN' => nil, 'CODEX_THREAD_ID' => nil}.merge(env)
+            'GSDV_AGENT_ID' => nil, 'GSDV_NMK_PROC' => nil, 'CODEX_THREAD_ID' => nil}.merge(env)
   end
 
   # Merge hash `b` into `a` recursively with string keys. Example: ({a: {b: 1}}, {a: {c: 2}}) ->

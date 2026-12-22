@@ -18,25 +18,21 @@ enum HookStatus {
 }
 
 /// Read one hook payload from stdin and report it. Example: `{"hook_event_name":"Stop"}` from
-/// m1 (Claude) -> m1 idle; a global hook inside an NMK terminal -> nothing (its own hook reports).
+/// m1's own hook (`--nmk`, given at its launch) -> m1 idle; from the global hook inside m1 -> a
+/// classic report that gsdv drops, because the sender descends from m1.
 pub fn run_from_stdin() -> Result<()> {
-    // A managed NMK terminal supplies its own hook at process launch. Global hook
-    // entries continue serving classic terminals and should not register this node twice.
-    if env::var_os("GSDV_NMK_MANAGED_HOOK").is_some()
-        && env::args().nth(2).as_deref() != Some("--nmk")
-    {
-        return Ok(());
-    }
+    let nmk = env::args().nth(2).as_deref() == Some("--nmk");
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
         .context("failed to read hook stdin")?;
-    run_with_input(&input)
+    run_with_input(&input, nmk)
 }
 
-/// Report one hook payload of the agent named by the environment. Example: (`{"hook_event_name":
-/// "UserPromptSubmit"}`, plain Agent a1) -> a1 busy; no `GSDV_AGENT_ID` -> nothing.
-fn run_with_input(input: &str) -> Result<()> {
+/// Report one hook payload: an NMK agent's own hook (`nmk`) or the agent named by the
+/// environment. Example: (`{"hook_event_name":"UserPromptSubmit"}`, false) in plain Agent a1 ->
+/// a1 busy; no `GSDV_AGENT_ID` -> nothing.
+fn run_with_input(input: &str, nmk: bool) -> Result<()> {
     let payload = serde_json::from_str::<Value>(input).unwrap_or(Value::Null);
     let Ok(agent_id) = env::var("GSDV_AGENT_ID") else {
         return Ok(());
@@ -56,13 +52,13 @@ fn run_with_input(input: &str) -> Result<()> {
         .get("hook_event_name")
         .and_then(Value::as_str)
         .unwrap_or("");
-    // NMK has its own authenticated identity. The classic status receiver also
+    // gsdv finds the NMK agent by this process. The classic status receiver also
     // matches a workspace path, which would bind the node to the main Agent.
-    if env::var_os(crate::nmk_socket::TOKEN_ENV).is_some() {
+    if nmk {
         return notify_nmk_activity(event, &payload);
     }
     if let Some(paths) = changed_files(event, &payload) {
-        notify_agent_files(&workspace_dir, &paths);
+        notify_agent_files(agent_id, &workspace_dir, &paths);
     }
     let status = match event {
         "SessionStart" | "Stop" | "SessionEnd" => HookStatus::Idle,
@@ -156,13 +152,16 @@ fn changed_files(event: &str, payload: &Value) -> Option<Vec<String>> {
 
 /// Ask the running gsdv to check the files an agent touched.
 ///
-/// Example: `notify_agent_files("/repo", ["/repo/a.md"])` -> `agent.files` hook frame.
-fn notify_agent_files(workspace_dir: &str, paths: &[String]) {
-    let data = json!({ "workspace": workspace_dir, "paths": paths });
+/// Example: `notify_agent_files("a1", "/repo", ["/repo/a.md"])` -> `agent.files` hook frame.
+fn notify_agent_files(agent_id: &str, workspace_dir: &str, paths: &[String]) {
+    let data = json!({ "agent_id": agent_id, "workspace": workspace_dir, "paths": paths });
     let endpoint =
         env::var("GSDV_HOOK_ENDPOINT").unwrap_or_else(|_| crate::hook::app_hook_endpoint());
-    let _ =
-        crate::hook::send_hook_event(&endpoint, crate::hook::AGENT_FILES_KEY, &data.to_string());
+    let _ = crate::hook::send_hook_event_attributed(
+        &endpoint,
+        crate::hook::AGENT_FILES_KEY,
+        &data.to_string(),
+    );
 }
 
 /// The Claude process running this hook and its parent: Claude gives its hooks its own pid in
@@ -175,7 +174,7 @@ fn claude_pids(claude_pid: &str) -> Vec<u32> {
         return Vec::new();
     };
     std::iter::once(pid)
-        .chain(crate::process_parent::parent_pid(pid))
+        .chain(crate::process_ancestry::parent_pid(pid))
         .collect()
 }
 
@@ -205,8 +204,11 @@ fn notify_agent_status(agent_id: &str, workspace_dir: &str, status: HookStatus, 
     }
     let endpoint =
         env::var("GSDV_HOOK_ENDPOINT").unwrap_or_else(|_| crate::hook::app_hook_endpoint());
-    let _ =
-        crate::hook::send_hook_event(&endpoint, crate::hook::AGENT_STATUS_KEY, &data.to_string());
+    let _ = crate::hook::send_hook_event_attributed(
+        &endpoint,
+        crate::hook::AGENT_STATUS_KEY,
+        &data.to_string(),
+    );
 }
 
 #[cfg(test)]

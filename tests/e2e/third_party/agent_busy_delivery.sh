@@ -52,7 +52,7 @@ def reply_stream(client, receipt)
   events = if client == 'codex' && receipt == 'ProviderProbeTool'
     response = {id: 'resp_tool', object: 'response', status: 'completed'}
     item = {id: 'fc_probe', type: 'function_call', status: 'completed', call_id: 'call_probe',
-            name: 'exec_command', arguments: JSON.generate(cmd: 'test "$GSDV_NMK_TOKEN" = synthetic && echo NMK_SCOPE_AVAILABLE')}
+            name: 'exec_command', arguments: JSON.generate(cmd: 'test "$GSDV_NMK_PROC" = synthetic && echo NMK_SCOPE_AVAILABLE')}
     [['response.created', {response: response.merge(status: 'in_progress')}],
      ['response.output_item.added', {output_index: 0, item: item.merge(status: 'in_progress', arguments: '')}],
      ['response.function_call_arguments.delta', {item_id: item[:id], output_index: 0, delta: item[:arguments]}],
@@ -178,7 +178,7 @@ begin
       args += ['--settings', settings.to_json]
     end
     if client == 'codex' && ARGV[1] == 'app'
-      env['GSDV_NMK_TOKEN'] = 'synthetic'
+      env['GSDV_NMK_PROC'] = 'synthetic'
       Open3.popen3(env, 'codex', 'app-server', '--stdio', chdir: dir, unsetenv_others: true) do |stdin, stdout, stderr, child|
         errors = Thread.new { stderr.read }
         # Wait for a response id while accepting the foreground terminal tool from this synthetic model.

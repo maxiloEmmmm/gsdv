@@ -44,9 +44,12 @@ pub struct AgentStatusHookData {
 
 /// `agent.files` hook payload: an agent wrote files or ended its turn.
 ///
-/// Example: Claude Write -> `{workspace: "/repo", paths: ["/repo/a.md"]}`; Stop -> `paths: []`.
+/// Example: Claude Write -> `{agent_id: "a1", workspace: "/repo", paths: ["/repo/a.md"]}`; Stop -> `paths: []`.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct AgentFilesHookData {
+    /// The reporting agent (`GSDV_AGENT_ID`), e.g. "a1"; empty from an older hook build.
+    #[serde(default)]
+    pub agent_id: String,
     /// Workspace the agent runs in (`GSDV_WORKSPACE_DIR`).
     #[serde(default)]
     pub workspace: PathBuf,

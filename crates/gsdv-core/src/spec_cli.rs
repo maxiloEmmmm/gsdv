@@ -148,13 +148,8 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
 /// 例：`["submit", "api#k3f9aa", "修复"]` -> 打印「已交给 m1：…」，0；NMK 没在运行 -> 打印原因，1。
 fn run_agent(args: &[String]) -> i32 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let result = crate::nmk_cli::parse_agent(&words).and_then(|command| {
-        crate::nmk_socket::call_with(
-            crate::workspace::nmk::SPEC_TOKEN_ENV,
-            command,
-            Default::default(),
-        )
-    });
+    let result = crate::nmk_cli::parse_agent(&words)
+        .and_then(|command| crate::nmk_socket::call_plain(command));
     match result {
         Ok(serde_json::Value::String(text)) => {
             println!("{text}");

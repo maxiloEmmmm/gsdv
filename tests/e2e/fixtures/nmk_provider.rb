@@ -99,7 +99,7 @@ if ARGV.first == 'queue'
   end
   exit
 end
-unless ENV['GSDV_NMK_TOKEN']
+unless ENV['GSDV_NMK_PROC']
   # Each plain Agent launch appends its argv, so a test can see resume / provider / first prompt.
   File.open(File.join(folder, 'plain.argv'), 'a') { |file| file.puts ARGV.to_json }
   puts 'Workspace terminal'
@@ -150,7 +150,7 @@ unless ENV['GSDV_NMK_TOKEN']
   STDIN.each_line {}
   exit
 end
-scope = ENV.to_h.slice('GSDV_HOOK_ENDPOINT', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN', 'GSDV_WORKSPACE_DIR')
+scope = ENV.to_h.slice('GSDV_HOOK_ENDPOINT', 'GSDV_AGENT_ID', 'GSDV_WORKSPACE_DIR')
 id = scope.fetch('GSDV_AGENT_ID')
 kind = ENV.fetch('GSDV_AGENT_KIND')
 prefix = File.join(folder, Digest::SHA256.hexdigest(id))
@@ -172,7 +172,7 @@ facts = ENV.to_h.slice('TMPDIR', 'GSDV_NMK_PROC', 'CARGO_TARGET_DIR').merge('cwd
 # at an interactive dialog (Codex's folder trust prompt): that K claims it as hang-<id>
 # (facts written, so the test sees its argv) and connects once the test deletes the file.
 claim = File.join(folder, "hang-#{id}")
-if ENV['GSDV_NMK_ROLE'] == 'k' && (File.exist?(claim) || (File.rename(File.join(folder, 'hang-k'), claim) rescue false))
+if id.match?(/\Ak\d+\z/) && (File.exist?(claim) || (File.rename(File.join(folder, 'hang-k'), claim) rescue false))
   File.write(prefix + '.hang.json', scope.merge(facts).to_json)
   puts 'Trust this folder? (fixture dialog)'
   sleep 0.1 while File.exist?(claim)
@@ -182,7 +182,7 @@ end
 hang_n = Dir.glob(File.join(folder, 'hang-n-*')).find do |path|
   id.end_with?('-' + File.basename(path).delete_prefix('hang-n-'))
 end
-if ENV['GSDV_NMK_ROLE'] == 'n' && hang_n
+if hang_n
   File.write(prefix + '.hang.json', scope.merge(facts).to_json)
   puts 'Trust this folder? (fixture dialog)'
   sleep 0.1 while File.exist?(hang_n)
