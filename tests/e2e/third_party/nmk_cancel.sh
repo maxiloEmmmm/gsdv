@@ -42,19 +42,32 @@ begin
   scene.open('c-main')
   row = scene.run('c-main', ['amend', c1, '--invalidates', 'c001', '格式改成 CSV'])
   check.(row['status'].zero?, 'an unread mail on c1 before the cancel', row)
+  # Unfinished work in c1's tree survives the cancel as wip on its branch.
+  FileUtils.mkdir_p(File.join(tree.(c1), 'src'))
+  File.write(File.join(tree.(c1), 'src', 'half.txt'), "half\n")
   row = scene.run('c-main', ['cancel', c1, '需求取消'])
   check.(row['status'].zero? && row['out'].include?("已取消 #{c1}") && row['out'].include?(question), 'cancel reply', row)
   l = scene.wait_for('c1 cancelled') { (l = scene.ledger).dig('changes', c1, 'cancelled', 'by') == 'c-main' && l }
+  check.(row['out'].include?('还没勾选') && row['out'].include?('spec drop'), 'the reply says the step will be handed out again', row)
   check.(l.dig('questions', question, 'state', 'state') == 'withdrawn', 'the question withdrawn', l.dig('questions', question))
+  scene.wait_for('c1 tree gone') { !File.exist?(tree.(c1)) && !scene.git('worktree', 'list').include?(tree.(c1)) }
+  scene.wait_for('c1 tree gone from the ledger') { !scene.ledger['worktrees'].to_h.key?(c1) }
+  check.(scene.git('show', "nmk/main/#{c1}:src/half.txt") == 'half', 'the unfinished work is wip on the kept branch')
+  check.(File.exist?(tree.(c2)), 'an open change keeps its tree')
   read = scene.json('m1', ['inbox'], as: 'k1')
   kinds = read['mail'].select { |m| m['change'] == c1 }.map { |m| m['kind'] }
   check.(kinds.count('cancelled') == 1 && kinds.size == 2, 'k1 reads the earlier mail and the cancel once each', read)
   again = scene.json('m1', ['inbox'], as: 'k1')
   check.(again['mail'].none? { |m| m['change'] == c1 }, 'read once', again)
+  # c1 is closed and its mail read: it moved to the journal; k2's unread mail on c2 stays.
+  scene.wait_for('c1 mail left ledger.json') { scene.ledger['mail'].to_a.none? { |m| m['change'] == c1 } }
+  row = scene.run('c-main', ['log', c1, '-n', '100'])
+  check.(row['out'].include?('格式改成 CSV') && row['out'].include?('需求取消') && row['out'].include?('kind=cancelled'), 'log c1 shows its mail', row)
   scene.wait_for('c2 released') { mail.('dependency_met', c2).size == 1 }
   check.(mail.('dependency_met', c2).first['text'].include?("#{c1} 已取消"), 'DependencyMet names the cancel', mail.('dependency_met', c2))
   check.(scene.ledger.dig('changes', c2, 'blocks').to_a.empty?, 'c2 hold released')
-  scene.commit(tree.(c1), 'src/a.txt', "a\n")
+  k2 = scene.json('m1', ['whoami'], as: 'k2')
+  check.(k2['unread'] == 1, 'k2 still has its one unread mail', k2)
   row = scene.run('m1', {argv: ['result', 'done', '--case', 'c001', '--cmd', 'true', '--change', c1], as: 'k1'})
   check.(row['status'] == 1, 'result on a cancelled change refused', row)
   puts 'ok cancel: question withdrawn, K reads it once, the change waiting on it released, result refused'

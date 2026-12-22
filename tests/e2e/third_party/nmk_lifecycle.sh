@@ -16,10 +16,10 @@
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
-require File.expand_path('tests/e2e/fixtures/nmk_v2_tui.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
 
 M2_THREAD = '11111111-1111-4111-a111-111111111111'
-change = ->(m, i) { {ns: 'main', m: m, source: m, node: "shop#p1/t1/s#{i}", kind: 'development', text: "s#{i}", at: 1, branch: "nmk/main/c#{i}"} }
+change = ->(m, i) { {ns: 'main', m: m, node: "shop#p1/t1/s#{i}", text: "s#{i}", at: 1, branch: "nmk/main/c#{i}"} }
 changes = (1..5).to_h { |i| ["c#{i}", change.call('m2', i)] }
 (6..7).each { |i| changes["c#{i}"] = change.call('m2', i).merge(landed_at: 2) }
 changes['c8'] = change.call('m3', 8)
@@ -32,6 +32,7 @@ ledger = {
   # k1..k5 have open changes (k5 also a landed one); k6, k7 only landed ones.
   declarations: {'m2' => {'k1' => ['c1'], 'k2' => ['c2'], 'k3' => ['c3'], 'k4' => ['c4'], 'k5' => ['c5', 'c7'],
                           'k6' => ['c6'], 'k7' => ['c7']}},
+  branches: {repos: {'' => 'main'}},
   serials: {change: 8, n: 1, m: 3}
 }
 RESUME_LINES = ['k1 → c1', 'k2 → c2', 'k3 → c3', 'k4 → c4', 'k5 → c5']
@@ -62,6 +63,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
     t.check(t.pids('m3').empty?, 'm3 stopped by its main dialogue stays down', t.pids('m3'))
   end
 
+  t.add_files('gsdv-spec/ps/p001.shop/t001.task-shop.md' => "# shop\n\n订单。\n")
   # 1. First start: m2 restored; Codex flags of an M; m1 (no work), N and main not started.
   t.start
   restored.call(1)
@@ -144,8 +146,12 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   t.check(row['status'].zero? && row['out'].include?('m1 已停'), 'm stop m1', row)
   t.wait_for('m1 and its runners gone', 15) { !t.alive?(m1_pid) && !t.alive?(child) && !t.alive?(apart) }
   t.wait_for('m1 stopped_by_main') { t.ledger.dig('agents', 'm1', 'stopped_by_main') == true }
-  row = t.run('c-main', ['submit', 'research', 'workspace#p001', 'look', '--m', 'm1'])
-  t.check(row['status'].zero?, 'submit to the stopped m1', row)
+  t.check(t.run('c-main', ['assign', 'workspace#p001/t001', 'm1'])['status'].zero?, 'the task is m1\'s')
+  body = File.join(t.run_dir, 'step.md')
+  File.write(body, "看一眼。\n")
+  row = t.run('c-main', ['spec', 'add-step', 'workspace#p001/t001', '--title', 'look', '--file', body])
+  step = row['out'][%r{workspace#p001/t001/[0-9a-z]{6}}]
+  t.check(row['status'].zero? && row['out'].include?('→ m1'), 'a document change for the stopped m1', row)
   sleep 1.5
   t.check(t.pids('m1').size == 1, 'stopped m1 not started by its mail', t.pids('m1'))
   puts 'ok m stop: m1 and its detached runners (nohup, setsid) end at once; its mail does not start it'
@@ -166,10 +172,12 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   t.wait_for('m1 nudge first again') { t.rows('m1', '.inputs').count { |r| r['via'] == 'argv' } == 2 }
   row = t.run('m1', ['inbox'])
   t.check(row['out'].include?('look'), 'm1 reads the mail that waited', row)
+  t.check(t.run('m1', ['start', step])['status'].zero?, 'm1 opens a change on the new step')
+  t.saved('m1 has its change') { |l| l['changes'].values.any? { |c| c['m'] == 'm1' } }
   puts 'ok m stop with open changes asks the user; m start brings m1 back to its inbox'
 
   # 6. Two more gsdv starts: m2 back each time with a new Resume mail; m1 (open change from the
-  # submit) back too; m3, N and the main dialogue stay down.
+  # its `start`) back too; m3, N and the main dialogue stay down.
   [2, 3].each do |start|
     m1_before = t.pids('m1').size
     t.stop
@@ -227,7 +235,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
 end
 
 one_change = {branches: {repos: {'' => 'main'}},
-              changes: {'c1' => {ns: 'main', m: 'm1', source: 'c-main', node: 'workspace#p001', kind: 'research', text: 'look', at: 1, branch: 'nmk/main/c1'}}}
+              changes: {'c1' => {ns: 'main', m: 'm1', node: 'workspace#p001', text: 'look', at: 1, branch: 'nmk/main/c1'}}}
 
 # 8. Git identity: no user.name / user.email anywhere (an empty global config of the run).
 global = File.join(Dir.mktmpdir('gsdv-nmk-gitconfig-', '/tmp'), 'gitconfig')

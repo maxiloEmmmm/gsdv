@@ -8,7 +8,7 @@
 #   3. `block C --hold land --wait c`: accepted but not landed until c lands, then it lands;
 #   4. a hold survives a gsdv restart and is released by a landing after it;
 #   5. the trunk checked out in another worktree of the user with an uncommitted edit of the
-#      same file: the landing pauses naming that worktree and the path, nothing retracted; the
+#      same file: the landing pauses naming that worktree and the path, M is mailed, nothing retracted; the
 #      user clears it, M `continue` lands it, `continue` with nothing held is refused.
 # Example: sh tests/e2e/third_party/nmk_block_wait.sh [gsdv binary]
 set -eu
@@ -108,6 +108,9 @@ begin
   check.(row['status'].zero?, 'k8 delivers', row)
   held = scene.wait_for('landing paused', 90) { blocks.(t).find { |bl| bl['action'] == 'land' || bl.dig('action', 'land') } }
   check.(held['reason'].include?('user-main') && held['reason'].include?('src/x.txt'), 'pause names the worktree and path', held)
+  mine = scene.json('m1', ['inbox'])
+  told = mine['mail'].select { |m| m['kind'] == 'land_held' }
+  check.(told.size == 1 && told.first['text'].include?(t) && told.first['text'].include?('src/x.txt'), 'm1 is mailed once that the landing is held', mine)
   check.(scene.ledger.dig('changes', t, 'reviews').to_a.last.to_s.include?('accepted'), 'delivery not retracted', scene.ledger.dig('changes', t, 'reviews'))
   File.write(File.join(user_tree, 'src', 'x.txt'), "x\n")
   row = scene.run('m1', ['continue', t])

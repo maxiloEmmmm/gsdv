@@ -46,8 +46,8 @@ fn unreadable_store_shows_a_session_banner_and_is_kept() {
     close(gui);
 
     // A readable store in NMK mode whose ledger has a change without its branch.
-    let bad_ledger = json!({"changes": {"c1": {"ns": "main", "m": "m1", "source": "m1",
-        "node": "x", "kind": "research", "text": "t", "at": 1}}});
+    let bad_ledger = json!({"changes": {"c1": {"ns": "main", "m": "m1",
+        "node": "x", "text": "t", "at": 1}}});
     let nmk_ws = nmk_workspace(&sandbox, "badledger", "", &bad_ledger);
     let ledger_path = gsdv_core::nmk_ledger::store::path(&nmk_ws).expect("ledger path");
     let ledger = std::fs::read_to_string(&ledger_path).unwrap();

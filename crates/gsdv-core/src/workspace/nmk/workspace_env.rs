@@ -2,7 +2,8 @@
 //! file work in order, the only writer of those files: a check after a workflow load of a
 //! workspace whose NMK engine passed its git check (keeping gsdv's set current), and
 //! `gsdv lease setup` from the socket. The drain owns the gate ([`WorkspaceNodes`]'s
-//! `lease_gate`); until it passes only the main dialogues run.
+//! `lease_gate`) and its 待确认 item in NS Main: raised when a check finds the lease unsettled,
+//! withdrawn as soon as one passes. Until then only Main's main dialogue runs.
 use super::*;
 use crate::lease_cli::Reply;
 use crate::workspace::nmk_entry::EngineStage;
@@ -79,8 +80,8 @@ impl WorkspaceRuntime {
         self.workspace_env_job(index, Job::Setup(choice, reply));
     }
 
-    /// A job finished. Example: Synced(Ok(Ask)) -> Discussing; Synced(Ok(Passed)) -> N and M
-    /// may start; SetUp(Ok(line)) -> the caller gets the line, the gate is checked again.
+    /// A job finished. Example: Synced(Ok(Ask)) -> Discussing, the gate item d3 is raised;
+    /// Synced(Ok(Passed)) -> every agent may start, d3 is gone; SetUp(Ok(line)) -> the caller gets the line, the gate is checked again.
     pub(super) fn workspace_env_done(&mut self, path: &Path, done: EnvDone) {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
@@ -102,8 +103,13 @@ impl WorkspaceRuntime {
         view.env.syncing = false;
         let again = std::mem::take(&mut view.env.again);
         match result {
-            Ok(Check::Passed) => view.lease_gate = Gate::Passed,
-            Ok(Check::Ask) => view.lease_gate = Gate::Discussing,
+            Ok(check) => {
+                view.lease_gate = match check {
+                    Check::Passed => Gate::Passed,
+                    Check::Ask => Gate::Discussing,
+                };
+                self.workspace_env_item(index);
+            }
             Err(error) => {
                 log::warn!("lease gate of {}: {error}", path.display());
                 self.push_toast(format!("AGENTS.md / Makefile: {error}"), ToastLevel::Error);
@@ -113,6 +119,34 @@ impl WorkspaceRuntime {
             self.workspace_env_sync(path);
         }
         self.mark_render_dirty();
+    }
+
+    /// Bring the gate's 待确认 item in line with the gate; the ledger is edited only when it
+    /// differs. Example: Discussing without an item -> d3 in NS Main; Passed with d3 pending
+    /// -> d3 withdrawn by gsdv; Discussing with d3 (also from before a restart) -> nothing.
+    fn workspace_env_item(&mut self, index: usize) {
+        let passed = self.slots[index]
+            .nmk
+            .as_ref()
+            .is_some_and(|view| view.lease_gate.passed());
+        let item = match self.nmk_ledger(index) {
+            Ok(ledger) => ledger.pending_gate().map(str::to_owned),
+            Err(_) => return,
+        };
+        if passed == item.is_none() {
+            return;
+        }
+        let at = crate::file_sink::now_ms();
+        let Ok(ledger) = self.nmk_ledger_mut(index) else {
+            return;
+        };
+        let changed = match item {
+            Some(id) => ledger.withdraw(&id, "gsdv", "测试机租约已定", at).map(drop),
+            None => ledger.raise_gate(at).map(drop),
+        };
+        if let Err(error) = changed {
+            log::warn!("NMK could not update the lease gate's item: {error}");
+        }
     }
 
     /// Send a job to the workspace's job task, starting it on first use.

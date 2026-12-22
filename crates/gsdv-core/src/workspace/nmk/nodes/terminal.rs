@@ -152,8 +152,7 @@ impl WorkspaceRuntime {
     }
 
     /// Record a turn edge of an agent: journal it, hold the host awake while any agent works,
-    /// feed an M's spin breaker, and at an M's idle check its nudge. Example: (/w, "m1", true)
-    /// -> a `busy` row; (/w, "m1", false) with unread mail -> also a nudge.
+    /// feed an M's spin breaker. Example: (/w, "m1", true) -> a `busy` row.
     pub(in crate::workspace::nmk) fn nmk_set_busy(&mut self, path: &Path, id: &str, busy: bool) {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
@@ -173,8 +172,7 @@ impl WorkspaceRuntime {
         crate::nmk_journal::record(path, event, serde_json::json!({"agent": id}));
         self.nmk_spin_edge(index, id, busy);
         if !busy {
-            self.nmk_nudge_ready(index, id);
-            // Until the lease gate passes only main dialogues run: a turn of one may have
+            // Until the lease gate passes only Main's main dialogue runs: its turn may have
             // written the workspace's own lease targets, which no load would look at.
             let gated = self.slots[index]
                 .nmk

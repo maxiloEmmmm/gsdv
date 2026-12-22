@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 pub enum MailKind {
     /// A spec node the M owns changed: the work trigger.
     DocChange,
-    /// An N's or Main's smoke / research request.
+    /// A Main gave the M a node: its unfinished steps, now the M's.
+    Assigned,
+    /// A step a plain agent handed over (`gsdv spec submit`).
     Request,
     /// The user's answer to a question of the M or of a K.
     Answer,
@@ -33,6 +35,8 @@ pub enum MailKind {
     Amended,
     /// A delivery round waits for the M to read its diff and accept or return it.
     Review,
+    /// An accepted change cannot land until something is cleared and the M continues it.
+    LandHeld,
     /// The change's target branch was rewritten (e.g. `git pull --rebase`): its K merges the
     /// new target before delivering.
     TargetRewritten,
@@ -55,7 +59,8 @@ pub struct Mail {
     pub text: String,
     /// Unix milliseconds when it was written.
     pub at: u64,
-    /// The M has read it in full, or seen it summarized under its K.
+    /// The M has read it in full, or seen it summarized under its K. Read mail leaves the
+    /// ledger for the journal once it is of no use ([`Ledger::take_read_mail`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_m: bool,
     /// The K declared on its change read it; one mail is read by one K once, also when the
@@ -139,6 +144,16 @@ impl Ledger {
             .count()
     }
 
+    /// When the oldest mail an M has not read was written (Unix ms), e.g. "m1" with #7 and #9
+    /// unread -> #7's `at`; nothing unread -> None.
+    pub fn oldest_unread_m(&self, m: &str) -> Option<u64> {
+        self.mail
+            .iter()
+            .filter(|mail| mail.m == m && !mail.read_m)
+            .map(|mail| mail.at)
+            .min()
+    }
+
     /// New mail for K `k` of M `m`: unread mail on its declared changes, e.g. ("m1", "k13")
     /// -> 2.
     pub fn unread_k(&self, m: &str, k: &str) -> usize {
@@ -148,6 +163,25 @@ impl Ledger {
             .filter(|mail| mail.m == m && !mail.read_k)
             .filter(|mail| mail.change.as_deref().is_some_and(|c| changes.contains(c)))
             .count()
+    }
+
+    /// Take out the read mail of `m` that has no use left: its own (no change), and mail on
+    /// its closed changes read by the K declared there, or by the M when none is. Unread mail
+    /// and mail on open changes stay. Example: #3 (own, read), #5 on landed c34 (read by k13),
+    /// #6 on c34 unread, #7 on open c40 read -> [#3, #5].
+    pub fn take_read_mail(&mut self, m: &str) -> Vec<Mail> {
+        let all = std::mem::take(&mut self.mail);
+        let done = |mail: &Mail| match mail.change.as_deref() {
+            None => mail.read_m,
+            Some(change) => {
+                let closed = self.changes.get(change).is_none_or(|c| !c.is_open());
+                closed && (mail.read_k || (mail.read_m && self.change_k(change).is_none()))
+            }
+        };
+        let (taken, kept): (Vec<Mail>, Vec<Mail>) =
+            all.into_iter().partition(|mail| mail.m == m && done(mail));
+        self.mail = kept.into();
+        taken
     }
 
     /// An M reads its inbox: its own new mail in full, new mail on declared changes as one

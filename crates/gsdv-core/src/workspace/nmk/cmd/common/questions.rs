@@ -158,7 +158,6 @@ fn kind(kind: &QKind) -> String {
             Proposal::Unbind { n, m } => format!("提议：解绑 {n} → {m}"),
         },
         QKind::ConfirmStopM { m } => format!("确认停 {m}（还有在途变更）"),
-        QKind::Review => "验收".to_owned(),
         QKind::Gate => "工作区前提".to_owned(),
         QKind::Route { node, editor } => {
             format!("指定 M：{node}（{editor} 改的）还没有 M，答 M 的 ID")

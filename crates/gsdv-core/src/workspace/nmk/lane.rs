@@ -9,7 +9,7 @@
 //! continues it; the changes behind it go first. A landing whose prerequisites (`前置`) are not
 //! done is held the same way and tried again whenever the documents are loaded again.
 use super::*;
-use crate::nmk_block::{BlockedAction, Blocks};
+use crate::nmk_block::{BlockedAction, Blocks, PREREQ_PREFIX};
 use crate::nmk_integration::{self, Entry, Synced};
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_ledger::{Delivery, Integrated, LaneKey, Ledger, MailKind, MergeStatus};
@@ -22,10 +22,6 @@ use std::time::{Duration, Instant};
 
 /// Pause after a failed lane job before that lane's next try, e.g. git refused a write.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
-
-/// Start of a landing hold's reason when prerequisites are not done; such holds are tried
-/// again each time the documents are loaded.
-pub const PREREQ_PREFIX: &str = "前置未完成：";
 
 /// One unit of lane work.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,28 +348,13 @@ async fn tick_later(repo: &Path, spec_branch: &str, spec: &StepSpec) -> anyhow::
 }
 
 impl WorkspaceRuntime {
-    /// Queue an accepted change for its target branch when its round has merged branches or
-    /// it is a development change, whose step the landing checks off even with nothing to
-    /// squash; false when there is neither. Example: c4 accepted -> queued; c5 smoke -> false.
-    pub(super) fn nmk_queue_land(&mut self, index: usize, change_id: &str) -> bool {
+    /// Queue an accepted change for its target branch; one with nothing to squash lands as its
+    /// step's check-off. Example: c4 accepted -> queued, journal `land` {"outcome":"queued"}.
+    pub(super) fn nmk_queue_land(&mut self, index: usize, change_id: &str) {
         let path = self.slots[index].data.path.clone();
-        let tick = self.nmk_step_spec(index, change_id).is_some();
         let Ok(ledger) = self.nmk_ledger_mut(index) else {
-            return false;
+            return;
         };
-        if landing_deliveries(ledger, change_id).is_empty() && !tick {
-            // Nothing goes into a branch: the change is done here.
-            if let Some(change) = ledger.changes.get_mut(change_id) {
-                change.landed_at = Some(crate::file_sink::now_ms());
-            }
-            nmk_journal::record(
-                &path,
-                NmkEvent::Land,
-                json!({"change": change_id, "outcome": "nothing_to_land"}),
-            );
-            self.nmk_remove_worktree(index, change_id);
-            return false;
-        }
         if !ledger.landing(change_id) {
             ledger.land_queue.push_back(change_id.to_owned());
         }
@@ -383,7 +364,6 @@ impl WorkspaceRuntime {
             json!({"change": change_id, "outcome": "queued", "queue": ledger.land_queue}),
         );
         self.nmk_run_merge(index);
-        true
     }
 
     /// Commit subject of a change's squash, e.g. "c84 marjie: Batch download".
@@ -403,13 +383,9 @@ impl WorkspaceRuntime {
         format!("{change_id} {step}: {title}")
     }
 
-    /// The step a development change tests and checks off; None for other kinds or when the
-    /// step is not in the documents. Example: c84 -> ("gsdv-spec/…/t001.md", marjie).
+    /// The step a change tests and checks off; None when it is not in the documents. Example: c84 -> ("gsdv-spec/…/t001.md", marjie).
     fn nmk_step_spec(&self, index: usize, change_id: &str) -> Option<StepSpec> {
         let change = self.nmk_ledger(index).ok()?.changes.get(change_id)?;
-        if change.kind != crate::nmk_model::NmkTaskKind::Development {
-            return None;
-        }
         let node = self.nmk_spec_node(index, &change.node)?;
         if node.kind != crate::data::WorkflowAgentTargetKind::Step {
             return None;
@@ -454,7 +430,7 @@ impl WorkspaceRuntime {
         // with such cases carries the same tree.
         let checked: Vec<&NmkVerified> = landing
             .iter()
-            .filter_map(|(_, delivery)| delivery.verified.as_ref())
+            .map(|(_, delivery)| &delivery.verified)
             .filter(|verified| !verified.commands().is_empty())
             .collect();
         let tested_tree = (!checked.is_empty()).then(|| {
@@ -1007,8 +983,7 @@ impl WorkspaceRuntime {
         let _ = ledger.append_mail(&m, Some(change_id), MailKind::Conflict, &mail, now);
     }
 
-    /// Finish a landing: the change is in its target branch (Landed mail on it, its tree
-    /// removed), its `--cmd` cases run first, it is held until its M continues it, or it no
+    /// Finish a landing: the change is in its target branch (Landed mail on it), its `--cmd` cases run first, it is held until its M (mailed) continues it, or it no
     /// longer merges and its accepted round turns into a return. Example: c4 landed -> its
     /// landing hold is gone.
     pub(super) fn nmk_landed(&mut self, index: usize, change_id: &str, landed: Landed) {
@@ -1080,7 +1055,6 @@ impl WorkspaceRuntime {
                     if ticked { "，step 已勾选" } else { "" }
                 );
                 let _ = ledger.append_mail(&m, Some(change_id), MailKind::Landed, &text, now);
-                self.nmk_remove_worktree(index, change_id);
                 if ticked {
                     // The step was checked off with the squash: the spec checkout follows.
                     (self.present)(Presentation::Refresh(path.clone()));
@@ -1122,7 +1096,16 @@ impl WorkspaceRuntime {
                     key.branch,
                     nmk_branch::sample(&paths)
                 );
-                self.nmk_hold(index, change_id, BlockedAction::Land, &reason);
+                // Only the M can continue it: told once per try, not on a refreshed reason.
+                if self.nmk_hold(index, change_id, BlockedAction::Land, &reason)
+                    && let Ok(ledger) = self.nmk_ledger_mut(index)
+                    && let Some(m) = ledger.changes.get(change_id).map(|change| change.m.clone())
+                {
+                    let text = format!(
+                        "{change_id} 已验收，但合不进去：{reason}\n只有用户能处理的就 `ask` 用户。"
+                    );
+                    let _ = ledger.append_mail(&m, None, MailKind::LandHeld, &text, now);
+                }
             }
             Landed::Moved => {}
             Landed::Conflict(detail) => {

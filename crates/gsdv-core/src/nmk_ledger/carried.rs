@@ -51,11 +51,10 @@ pub struct Delivery {
     pub branch: String,
     /// Branch head at `result`, e.g. "3f2a…".
     pub head: String,
-    /// How each case of a development delivery was verified; None for other kinds. A landing
-    /// runs its `--cmd` cases again only when its candidate differs from the tree they passed
+    /// How each case of the step was verified. A landing runs its `--cmd` cases again only when its candidate differs from the tree they passed
     /// on in paths they may read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verified: Option<crate::nmk_verify::NmkVerified>,
+    #[serde(default)]
+    pub verified: crate::nmk_verify::NmkVerified,
     /// The delivery went back to its K (it stopped merging into the trunk).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conflict: bool,
@@ -77,7 +76,7 @@ pub enum MergeStatus {
         /// Paths the squash commit changes, e.g. `["src/a.rs"]`.
         files: Vec<String>,
     },
-    /// The branch changes nothing against the trunk, e.g. a smoke run.
+    /// The branch changes nothing against the trunk, e.g. the behaviour was there.
     Empty,
     /// The branch no longer merges into the trunk; its K resolves and reports again.
     Conflict {

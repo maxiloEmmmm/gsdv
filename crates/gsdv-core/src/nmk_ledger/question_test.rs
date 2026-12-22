@@ -1,13 +1,10 @@
 use super::*;
-use crate::nmk_model::NmkTaskKind;
 
 /// m1 with c1 declared to k13; NS "search" with m2.
 fn setup() -> Ledger {
     let mut ledger = Ledger::default();
     ledger.add_agent(MAIN_NS, AgentRole::M, "pay").unwrap();
-    ledger
-        .open_change("m1", "s1", NmkTaskKind::Development, "m1", "做", 1)
-        .unwrap();
+    ledger.open_change("m1", "s1", "做", 1).unwrap();
     ledger.declare("m1", "k13", &["c1"]).unwrap();
     ledger.add_ns("search", "Search").unwrap();
     ledger.add_agent("search", AgentRole::M, "index").unwrap();
@@ -105,14 +102,17 @@ fn answer_reaches_a_k_on_its_change_and_an_m_in_its_mailbox() {
 }
 
 #[test]
-fn gsdv_and_main_askers_get_no_mail() {
+fn the_gate_item_is_raised_once_and_only_gsdv_closes_it() {
     let mut ledger = setup();
-    let mut gate = QuestionDraft::ask(Asker::Gsdv, None, "测试机租约？");
-    gate.kind = QKind::Gate;
-    let d1 = ledger.ask(gate, 2).unwrap();
+    let d1 = ledger.raise_gate(2).unwrap();
+    assert_eq!(ledger.raise_gate(3).unwrap(), d1);
     assert_eq!(ledger.questions[&d1].ns, MAIN_NS);
     ledger.focus(&d1).unwrap();
-    assert_eq!(ledger.answer(MAIN_NS, &d1, "lab1", 3), Ok(None));
+    let open = Err(LedgerError::GateOpen(d1.clone()));
+    assert_eq!(ledger.answer(MAIN_NS, &d1, "lab1", 4), open);
+    assert_eq!(ledger.withdraw(&d1, "c-main", "不管了", 4), open);
+    assert_eq!(ledger.withdraw(&d1, "gsdv", "定了", 5), Ok(None));
+    assert_eq!(ledger.pending_gate(), None);
     assert!(ledger.mail.is_empty());
 }
 

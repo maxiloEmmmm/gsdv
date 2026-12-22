@@ -150,7 +150,7 @@ begin
     main, shop = page['ns']
     t.check(page['ns'].map { |ns| ns['id'] } == %w[main shop], 'NS rows Main, Shop', page['ns'])
     t.check(main['main'] == 'c-main' && shop['main'] == 'c-shop' && shop['label'] == 'Shop', 'main dialogues', page['ns'])
-    t.check(main['n'] == [{'id' => 'n1', 'label' => 'ui', 'live' => {'running' => false, 'busy' => false, 'spinning' => false}}],
+    t.check(main['n'] == [{'id' => 'n1', 'label' => 'ui', 'live' => {'running' => false, 'busy' => false, 'spinning' => false, 'unconnected' => false}}],
             'tab N', main['n'])
     t.check(main['m'].map { |m| [m['id'], m['ks'], m['live']['running']] } == [['m1', 0, false]], 'tab M of Main', main['m'])
     t.check(shop['m'].map { |m| m['id'] } == ['m2'] && shop['n'].empty?, 'tabs of Shop', shop)

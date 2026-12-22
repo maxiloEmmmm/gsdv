@@ -1,7 +1,6 @@
-//! Parsing of the document commands of N (the main dialogue shares spec, submit and cancel):
-//! `spec …`, submit, cancel, fact, branch, amend, accept, return.
-use super::{Command, flags, round, spec_fragment, text_of};
-use crate::nmk_model::NmkTaskKind;
+//! Parsing of the document commands N and the main dialogue share: `spec …`, cancel, fact,
+//! branch, amend.
+use super::{Command, flags, spec_fragment, text_of};
 use anyhow::{Context, Result, anyhow, bail};
 
 /// Parse a document command; None when the verb is not one. Example: ["spec", "drop",
@@ -14,7 +13,6 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
         ("spec", []) => Err(anyhow!(
             "expected `spec edit|add-step|add-task|add-project|init|drop …`"
         )),
-        ("submit", rest) => submit(rest),
         ("cancel", [change, reason]) => Ok(Command::Cancel {
             change: text(change),
             reason: text(reason),
@@ -31,17 +29,6 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
         ("branch", rest) => branch(rest),
         ("amend", [change, rest @ ..]) => amend(change, rest),
         ("amend", []) => Err(anyhow!("expected `amend C --invalidates CASE TEXT`")),
-        ("accept", [change, number]) => round(number).map(|round| Command::Accept {
-            change: text(change),
-            round,
-        }),
-        ("accept", _) => Err(anyhow!("expected `accept C ROUND`")),
-        ("return", [change, number, feedback]) => round(number).map(|round| Command::Return {
-            change: text(change),
-            round,
-            feedback: text(feedback),
-        }),
-        ("return", _) => Err(anyhow!("expected `return C ROUND FEEDBACK`")),
         _ => return None,
     })
 }
@@ -112,29 +99,6 @@ fn spec(what: &str, rest: &[&str]) -> Result<Command> {
             why: text_of(&flags(rest, &["--why"])?, "--why"),
         },
         _ => bail!("expected `spec edit|add-step|add-task|add-project|init|drop …` (see --help)"),
-    })
-}
-
-/// `submit smoke|research NODE TEXT [--m M]`; development is opened by the M with `start`.
-/// Example: ["smoke", "shop#p1", "跑一遍导出"] -> Submit {Smoke}; ["development", …] -> Err.
-fn submit(rest: &[&str]) -> Result<Command> {
-    let (kind, node, text, rest) = match rest {
-        [kind, node, text, rest @ ..] => (*kind, *node, *text, rest),
-        _ => bail!("expected `submit smoke|research NODE TEXT [--m M]`"),
-    };
-    let kind = match kind {
-        "smoke" => NmkTaskKind::Smoke,
-        "research" => NmkTaskKind::Research,
-        "development" => bail!(
-            "development changes are opened by the M with `start NODE`: edit the documents and the M is told"
-        ),
-        other => bail!("expected smoke or research, got {other:?}"),
-    };
-    Ok(Command::Submit {
-        kind,
-        node: node.to_owned(),
-        text: text.to_owned(),
-        m: text_of(&flags(rest, &["--m"])?, "--m"),
     })
 }
 

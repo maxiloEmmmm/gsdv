@@ -50,6 +50,13 @@ pub struct Request {
     /// K's sub-thread inside M; None outside Codex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_thread: Option<String>,
+    /// `CLAUDE_CODE_SESSION_ID` of the calling shell, e.g. Some("5d1c…"); None outside Claude.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_session: Option<String>,
+    /// `CLAUDE_CODE_MESSAGING_SOCKET` of the calling shell: that session's inbox socket, e.g.
+    /// Some("/tmp/claude-…/inbox.sock").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_inbox: Option<PathBuf>,
     /// `--json`: reply with JSON instead of compact text (tests).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub json: bool,
@@ -67,6 +74,12 @@ pub struct CallFlags {
     pub as_k: Option<String>,
     /// `--json`.
     pub json: bool,
+}
+
+/// A variable of the environment that may be missing, e.g. unset or empty -> None.
+#[cfg(unix)]
+fn optional(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 /// A variable of the agent environment. Example: "GSDV_AGENT_ID" -> Ok("a2"); unset or empty
@@ -117,9 +130,9 @@ fn send(
         plain,
         as_k: flags.as_k,
         cwd: std::env::current_dir().ok(),
-        codex_thread: std::env::var(crate::terminal_launch::CODEX_THREAD_ID_ENV)
-            .ok()
-            .filter(|thread| !thread.is_empty()),
+        codex_thread: optional(crate::terminal_launch::CODEX_THREAD_ID_ENV),
+        claude_session: optional("CLAUDE_CODE_SESSION_ID"),
+        claude_inbox: optional("CLAUDE_CODE_MESSAGING_SOCKET").map(PathBuf::from),
         json: flags.json,
         command,
     };

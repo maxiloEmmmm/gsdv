@@ -7,7 +7,7 @@ use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
 use crate::nmk_fact::Standing;
 use crate::nmk_ledger::{MailKind, doc_parent};
-use crate::nmk_model::{NmkRequirement, NmkTaskKind};
+use crate::nmk_model::NmkRequirement;
 
 /// The refusal for `--scope repo`: a repository root holds no standing facts.
 const NO_REPO_SCOPE: &str =
@@ -73,7 +73,7 @@ impl WorkspaceRuntime {
             .iter()
             .filter(|(_, change)| change.is_open())
             .filter(|(_, change)| super::doc_route::at_or_below(&change.node, node))
-            .filter(|(_, change)| !(change.node == node && change.kind == NmkTaskKind::Development))
+            .filter(|(_, change)| change.node != node)
             .map(|(id, change)| {
                 let plan = change.amendments.len() as u64;
                 (id.clone(), change.m.clone(), change.node.clone(), plan)

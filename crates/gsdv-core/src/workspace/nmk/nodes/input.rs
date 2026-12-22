@@ -12,6 +12,9 @@ pub enum NmkInput {
     Paste(String),
     /// A quick reply: paste the text, then submit it, e.g. "继续".
     Reply(String),
+    /// A clicked 待确认 item's text: pasted and submitted like a reply, but a later click
+    /// replaces it while it is still held, e.g. "这是待确认 d155：…".
+    Pending(String),
 }
 
 impl NmkInput {
@@ -20,7 +23,7 @@ impl NmkInput {
         match self {
             Self::Keys(bytes) => host.write_bytes(&bytes),
             Self::Paste(text) => host.paste_text(&text),
-            Self::Reply(text) => {
+            Self::Reply(text) | Self::Pending(text) => {
                 host.paste_text(&text);
                 host.submit_current_input();
             }
@@ -53,7 +56,9 @@ impl LiveNode {
 
 impl WorkspaceRuntime {
     /// Deliver user input in arrival order, e.g. a paste followed by Enter reaches the same
-    /// process. The agent holds the input until it takes it ([`LiveNode::release_input`]).
+    /// process. The agent holds the input until it takes it ([`LiveNode::release_input`]); of
+    /// the 待确认 clicks held meanwhile only the last stays (docs/nmk-v2.md §6).
+    /// Example: held [Pending d1, "hi"], then Pending d2 -> ["hi", Pending d2].
     pub(in crate::workspace::nmk) fn nmk_input(
         &mut self,
         path: &Path,
@@ -77,6 +82,10 @@ impl WorkspaceRuntime {
         {
             // Typing counts as use: an N or main dialogue being typed into is not idle.
             live.active_at = std::time::Instant::now();
+            if matches!(input, NmkInput::Pending(_)) {
+                live.input
+                    .retain(|held| !matches!(held, NmkInput::Pending(_)));
+            }
             live.input.push(input);
             live.release_input();
         }

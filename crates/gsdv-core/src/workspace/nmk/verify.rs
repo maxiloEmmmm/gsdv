@@ -3,7 +3,7 @@
 //! the background at most once per change, resumed after a restart (before the lease gate
 //! passes too) and finished in the drain. A failed command goes back to the K as mail on the
 //! change (a gate) or turns the accepted round into a return (a landing); gsdv's own failure
-//! to run it is retried twice with a pause, then NMK is paused.
+//! to run it is retried twice with a pause, then NMK is paused and the run waits for the resume.
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_ledger::{Delivery, EnvironmentPause, MailKind};
@@ -87,8 +87,7 @@ impl WorkspaceRuntime {
                         .collect(),
                     deliveries
                         .iter()
-                        .filter_map(|(_, delivery)| delivery.verified.as_ref())
-                        .flat_map(|verified| verified.commands())
+                        .flat_map(|(_, delivery)| delivery.verified.commands())
                         .collect(),
                 )
             }
@@ -216,13 +215,19 @@ impl WorkspaceRuntime {
                 self.nmk_verify_dispatch(index, &change);
                 return;
             }
-            // gsdv's own fault, not the K's nor the user's: NMK stops until it is fixed.
+            // gsdv's own fault, not the K's nor the user's: NMK stops until it is fixed. The run
+            // stays recorded: 「确认恢复」 starts it again, nobody has to deliver once more.
             let reason = format!(
                 "gsdv could not run the --cmd cases of {change} {ERRORS_TO_PAUSE} times: {error}"
             );
             if let Ok(ledger) = self.nmk_ledger_mut(index) {
-                if let Some(entry) = ledger.changes.get_mut(&change) {
-                    entry.verify = None;
+                if let Some(run) = ledger
+                    .changes
+                    .get_mut(&change)
+                    .and_then(|entry| entry.verify.as_mut())
+                {
+                    run.errors = 0;
+                    run.state = NmkVerifyState::Queued;
                 }
                 ledger.environment_pause.get_or_insert(EnvironmentPause {
                     reported_by: "gsdv".into(),
@@ -250,12 +255,8 @@ impl WorkspaceRuntime {
                             .collect();
                         if let Some(entry) = ledger.changes.get_mut(&change) {
                             for k in &landing {
-                                if let Some(verified) = entry
-                                    .deliveries
-                                    .get_mut(k)
-                                    .and_then(|delivery| delivery.verified.as_mut())
-                                {
-                                    verified.tree = Some(tree.clone());
+                                if let Some(delivery) = entry.deliveries.get_mut(k) {
+                                    delivery.verified.tree = Some(tree.clone());
                                 }
                             }
                         }
@@ -337,7 +338,7 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Record a K's development delivery once every case is verified (directly from `result`,
+    /// Record a K's delivery once every case is verified (directly from `result`,
     /// or when its `--cmd` run passed). Example: c84/k3 with 55b0 passed on tree 4be1 ->
     /// delivery queued for the trial worktree.
     pub(super) fn nmk_delivery_verified(
@@ -365,7 +366,7 @@ impl WorkspaceRuntime {
             plan: run.plan,
             branch: run.branch.clone(),
             head: run.head.clone(),
-            verified: Some(run.verified.clone()),
+            verified: run.verified.clone(),
             conflict: false,
         };
         ledger.record_delivery(change_id, &run.worker, &run.text, delivery, run.empty);

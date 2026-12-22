@@ -11,7 +11,8 @@ use crate::nmk_view::Center;
 
 impl WorkspaceRuntime {
     /// Run the click on item `id` of the workspace at `index`. The text is pasted and submitted
-    /// once the main dialogue reads keys itself (the held input of `nodes/input.rs`); clicking
+    /// once the main dialogue reads keys itself (the held input of `nodes/input.rs`, where a
+    /// later click replaces an item not written yet); clicking
     /// the item its process already got only shows it again. Example: (0, "d155", Desktop) of
     /// Main with c-main parked -> c-main resumes, focus d155, the text pasted + Enter, c-main
     /// shown, detail d155 open; then (0, "d156", Web) -> focus d156, d156's text pasted, the
@@ -68,7 +69,7 @@ impl WorkspaceRuntime {
         let kind = live.kind;
         if sent {
             live.pending = Some(id.to_owned());
-            self.nmk_input(&path, &main, kind, NmkInput::Reply(text));
+            self.nmk_input(&path, &main, kind, NmkInput::Pending(text));
         }
         crate::nmk_journal::record(
             &path,
@@ -115,17 +116,17 @@ fn prompt(id: &str, question: &Question, node: Option<&str>, node_path: Option<&
     {
         lines.push(format!("说明：{detail}"));
     }
-    let close = match &question.kind {
+    let how = match &question.kind {
         QKind::Proposal { .. } | QKind::ConfirmStopM { .. } => format!(
             "用户回复 done 时按讨论的结论执行 `gsdv nmk answer {id} --yes` 或 `gsdv nmk answer {id} --no <原因>`"
         ),
         QKind::Route { .. } => {
             format!("用户回复 done 时执行 `gsdv nmk answer {id} <接手的 M 的 ID>`")
         }
-        QKind::Ask | QKind::Review | QKind::Gate => {
-            format!("用户回复 done 时执行 `gsdv nmk answer {id} <结论>`")
-        }
+        QKind::Ask => format!("用户回复 done 时执行 `gsdv nmk answer {id} <结论>`"),
+        // Settling the lease closes it (`workspace_env`); `answer` is refused.
+        QKind::Gate => "用户定下来后按结论做一种：只在本机测试就执行 `gsdv lease setup local`；用 gsdv 的租约就执行 `gsdv lease setup gsdv`；工作区自己提供就和用户把工作区 Makefile 的 lease-acquire、lease-release、lease-take、lease-list 四个目标写好。定好后 gsdv 自动移除这一项，不用 `answer`".to_owned(),
     };
-    lines.push(format!("和用户讨论这一项；{close}，只处理这一项。"));
+    lines.push(format!("和用户讨论这一项；{how}，只处理这一项。"));
     lines.join("\n")
 }

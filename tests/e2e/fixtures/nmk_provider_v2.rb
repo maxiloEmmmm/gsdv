@@ -33,6 +33,9 @@
 #   persistent (read on each use, never consumed)
 #     .on-line   COMMAND run in the turn each submitted typed line starts
 #     .on-nudge  COMMAND run in the turn each nudge (queue / inbox) starts
+#     .no-session  while it exists at launch, Claude does not report SessionStart
+#     .hold      while it exists at launch the CLI is not ready: the terminal stays in canonical
+#                mode, so gsdv holds typed input
 # Folder-wide: <folder>/reject-queue fails every `codex queue`; <folder>/fail-start-<suffix>
 # (an error line) makes the agent whose id ends with -<suffix> print it and exit 1 at launch;
 # <folder>/dialog-<id> (its text) holds agent <id> at launch like a trust or login dialog: it shows
@@ -215,6 +218,8 @@ File.write(File.join(folder, thread + '.thread'), prefix)
 socket_path = File.join(folder, "#{Process.pid}.sock")
 server = UNIXServer.new(socket_path) if claude
 ENV['CLAUDE_CODE_MESSAGING_SOCKET'] = socket_path if claude
+# Real Claude gives both to every command it runs.
+ENV['CLAUDE_CODE_SESSION_ID'] = thread if claude
 hook_lock = Mutex.new
 session_reported = false
 
@@ -311,7 +316,7 @@ end
 # The persistent COMMAND at `path`, or nil. Example: standing.call(prefix + '.on-nudge') -> ["inbox"].
 standing = ->(path) { File.file?(path) ? JSON.parse(File.read(path)) : nil }
 
-report_session.call if claude
+report_session.call if claude && !File.exist?(prefix + '.no-session')
 publish(prefix + '.json', scope.merge(facts).to_json)
 File.open(prefix + '.pids', 'a') { |file| file.puts Process.pid }
 append_row(prefix + '.sessions', {thread: thread, resumed: !resume_arg.nil?})
@@ -432,6 +437,7 @@ require 'io/console'
 line = String.new(encoding: Encoding::BINARY)
 pending = String.new(encoding: Encoding::BINARY)
 pasting = false
+sleep 0.05 while File.exist?(prefix + '.hold')
 STDIN.raw! if STDIN.tty?
 loop do
   bytes = STDIN.readpartial(4096)

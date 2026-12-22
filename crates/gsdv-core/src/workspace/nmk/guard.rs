@@ -22,12 +22,13 @@ impl WorkspaceRuntime {
         );
     }
 
-    /// The upkeep of one tick: idle N stop; and in each workspace whose NMK runs, processes that
+    /// The upkeep of one tick: idle N stop, M that are due get their nudge; and in each workspace whose NMK runs, processes that
     /// never registered are marked, repositories without a git identity are asked again, due
     /// remotes are looked at and expired evidence goes. Everything slow runs in the background.
     /// Example: a workspace that never used NMK -> nothing.
     pub(super) fn nmk_tick(&mut self) {
         self.nmk_park_idle();
+        self.nmk_nudge_due();
         for index in 0..self.slots.len() {
             if !self.nmk_line_ready(index) {
                 continue;

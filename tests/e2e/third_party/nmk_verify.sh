@@ -10,6 +10,8 @@
 #   again before it lands, exactly once (no endless reruns);
 # - a gate recorded as running when gsdv stops runs again after the restart, also before the
 #   lease gate passes;
+# - gsdv itself cannot run a gate (its runs folder is blocked): the third failure pauses NMK, the
+#   run stays recorded, and 「确认恢复」 runs it again without a new `result`;
 # - a delivery that changes nothing still lands (check-off only);
 # - a trunk rewritten like `git pull --rebase` (and edited again) does not retract deliveries
 #   cut before it: both deliver, land and keep the trunk's document;
@@ -29,7 +31,7 @@ require File.expand_path('tests/e2e/fixtures/nmk_v2_scene.rb')
 steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' => 'Delta',
          'se0005' => 'Epsilon', 'sf0006' => 'Zeta', 'sg0007' => 'Eta', 'sh0008' => 'Theta',
          'si0009' => 'Iota', 'sj0010' => 'Kappa', 'sk0011' => 'Lambda', 'sl0012' => 'Mu',
-         'sm0013' => 'Nu', 'sn0014' => 'Xi'}
+         'sm0013' => 'Nu', 'sn0014' => 'Xi', 'so0015' => 'Omicron'}
 scene = NmkScene.new('verify', ms: %w[m1], steps: steps)
 check = scene.method(:check)
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
@@ -214,6 +216,22 @@ begin
   check.([dev, sent].all? { |id| rows.('merge', id).none? { |row| %w[refused bounced].include?(row['outcome']) } }, 'nothing refused or retracted')
   check.(scene.git('show', 'main:mate2.txt') == 'mate2' && scene.git('show', 'main:src/nu.txt') == 'nu', 'main kept the rewrite and got c13')
   puts 'ok rewritten target: both open changes mailed on themselves (merge first / goes on), M saw the wake lines, both landed'
+
+  # F. gsdv cannot run the gate three times: paused; the resume runs the recorded gate.
+  n = change.('so0015')
+  scene.json('m1', ['declare', 'k15', n])
+  scene.commit(tree.(n), 'src/omicron.txt', "omicron\n")
+  runs = File.join(scene.nmk_dir, 'runs')
+  FileUtils.rm_rf(runs)
+  File.write(runs, '')
+  deliver.('k15', 'so0015', ['--cmd', 'test -f src/omicron.txt'])
+  scene.wait_for('NMK paused after three errors', 150) { scene.ledger['environment_pause'] }
+  check.(scene.ledger.dig('changes', n, 'verify', 'state') == 'queued', 'the run stays recorded', scene.ledger.dig('changes', n, 'verify'))
+  File.delete(runs)
+  scene.click_text('Confirm resume')
+  landed.(n)
+  puts 'ok a gate gsdv could not run: paused, the resume runs it again and it lands'
+
   # D. Restart mid-gate, the lease gate not passed after the restart.
   e = change.('se0005')
   scene.json('m1', ['declare', 'k5', e])
@@ -241,7 +259,7 @@ end
 require File.expand_path('tests/e2e/fixtures/nmk_v2_tui.rb')
 now = (Time.now.to_f * 1000).to_i
 day = 24 * 60 * 60 * 1000
-one = ->(i, more) { {ns: 'main', m: 'm1', source: 'm1', node: 'workspace#p001', kind: 'research', text: 'look', at: 1, branch: "nmk/main/c#{i}"}.merge(more) }
+one = ->(i, more) { {ns: 'main', m: 'm1', node: 'workspace#p001', text: 'look', at: 1, branch: "nmk/main/c#{i}"}.merge(more) }
 evidence_ledger = {
   agents: {'m1' => {ns: 'main', role: 'm', label: 'dev', stopped_by_main: true}}, serials: {change: 9, m: 1},
   changes: {'c1' => one.(1, landed_at: now - 8 * day), 'c2' => one.(2, cancelled: {reason: 'x', at: now - 8 * day, by: 'c-main'}),

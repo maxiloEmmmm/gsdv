@@ -127,8 +127,18 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   puts 'ok add-step / edit: replies after the load, routed to n1\'s M, new step found at once'
 
   # 2. fact reaches the open change below its node; amend checks its cases.
-  row = t.run('n1', ['submit', 'smoke', 'aaaaa1', '跑一遍导出'])
-  t.check(row['status'].zero? && row['out'].include?('已请 m1 做 smoke：c1'), 'submit smoke', row)
+  # m1 (started by its first mail) opens a change on a step.
+  start = lambda do |step, change|
+    t.wait_for('m1 runs') { File.size?(t.peer('m1', '.json')) && t.alive?(t.pids('m1').last) }
+    row = t.run('m1', ['start', step])
+    t.check(row['status'].zero? && row['out'].include?("开了 #{change}"), "m1 starts #{step}", row)
+    # Its K's worktree; returns the path.
+    row = t.run('m1', ['--json', 'declare', change.sub('c', 'k'), change])
+    path = JSON.parse(row['out'])['worktrees'].first['path']
+    t.check(File.directory?(path), "#{change} has a worktree", row)
+    path
+  end
+  start.call('workspace#p001/t001/aaaaa1', 'c1')
   row = t.run('n1', ['fact', '测试机：lab-b', '--scope', 'workspace#p001/t001'])
   t.check(row['status'].zero? && row['out'].include?('已发给在做的变更：c1'), 'fact reply', row)
   t.check(t.on_main(TASK).include?('测试机：lab-b'), 'the fact is in the task document')
@@ -144,9 +154,8 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   puts 'ok fact mailed below its node; amend refuses no / unknown cases, takes a title without ID'
 
   # 3. spec drop cancels the step's open change and withdraws its question.
-  row = t.run('n1', ['submit', 'research', 'bbbbb2', '查退款'])
-  t.check(row['status'].zero? && row['out'].include?('c2'), 'submit research', row)
-  t.saved('c2 written') { |l| l.dig('changes', 'c2') }
+  c2_tree = start.call('workspace#p001/t001/bbbbb2', 'c2')
+  t.saved('c2 and its tree written') { |l| l.dig('worktrees', 'c2') }
   t.restart do |l|
     l['questions'] ||= {}
     l['questions']['d9'] = {ns: 'main', asker: {role: 'm', id: 'm1'}, kind: {kind: 'ask'}, change: 'c2',
@@ -161,11 +170,11 @@ NmkV2Tui.run('spec', LEDGER) do |t|
     l.dig('changes', 'c2', 'cancelled', 'by') == 'n1' && l.dig('questions', 'd9', 'state', 'state') == 'withdrawn'
   end
   t.check(mail.call(ledger).any? { |m| m['change'] == 'c2' && m['kind'] == 'cancelled' }, 'cancel mailed on c2', ledger['mail'])
-  puts 'ok spec drop: open change cancelled, its question withdrawn'
+  t.wait_for('c2 tree gone') { !File.exist?(c2_tree) }
+  puts 'ok spec drop: open change cancelled, its question withdrawn, its tree gone'
 
   # 4. A step deleted by a direct commit cancels its open change as well.
-  row = t.run('n1', ['submit', 'smoke', 'ccccc3', '看日志'])
-  t.check(row['status'].zero? && row['out'].include?('c3'), 'submit smoke on ccccc3', row)
+  c3_tree = start.call('workspace#p001/t002/ccccc3', 'c3')
   File.write(File.join(t.workspace, MISC), MISC_TEXT.sub("## [ ]ccccc3 日志\n\n记录日志。\n\n", ''))
   t.check(t.git('commit', '-qam', 'drop the log step'), 'direct commit')
   old = fragment.call('old2.md', '统计。')
@@ -174,7 +183,8 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   t.check(row['status'].zero?, 'a later spec write loads the direct commit', row)
   ledger = t.saved('c3 cancelled by gsdv') { |l| l.dig('changes', 'c3', 'cancelled', 'by') == 'gsdv' }
   t.check(mail.call(ledger).any? { |m| m['change'] == 'c3' && m['text'].include?('已从规格中删除') }, 'M told on c3', ledger['mail'])
-  puts 'ok direct-commit deletion cancels the step\'s open change'
+  t.wait_for('c3 tree gone') { !File.exist?(c3_tree) }
+  puts 'ok direct-commit deletion cancels the step\'s open change, its tree gone'
 
   # 5. gsdv killed mid-commit (branch lock held) leaves no lock; the next write commits.
   lock = File.join(t.workspace, '.git', 'refs', 'heads', 'main.lock')

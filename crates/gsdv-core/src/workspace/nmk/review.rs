@@ -1,17 +1,15 @@
-//! Who decides a delivered round. A development delivery whose every case was delivered with
-//! `--cmd` passed on the candidate is gsdv's: it is accepted at once and lands. A development
-//! change that touches only tests, or has an `--on` or `--note` case, goes to its M to read the
-//! diff (mail, then `accept` / `return`). A smoke or research round waits for the N or main
-//! dialogue that asked for it. The user is never asked to accept.
+//! Who decides a delivered round. A delivery whose every case was delivered with `--cmd` passed
+//! on the candidate is gsdv's: it is accepted at once and lands. One that touches only tests, or
+//! has an `--on` or `--note` case, goes to its M to read the diff (mail, then `accept` /
+//! `return`). The user is never asked to accept.
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_ledger::{Ledger, MailKind, MergeStatus};
-use crate::nmk_model::NmkTaskKind;
 use serde_json::json;
 
-/// Who decides a pending development round.
+/// Who decides a pending round.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Decider {
+enum Decider {
     /// gsdv accepts it by itself.
     Gsdv,
     /// The change's M reads the diff, e.g. "k3：改动全在测试路径（tests/e2e/a.sh）".
@@ -19,13 +17,10 @@ pub(super) enum Decider {
 }
 
 /// Who decides the pending round of `change_id`, or why gsdv does not.
-/// Example: c4 development, k2 delivered plan 1 with every case verified -> Ok(Gsdv); c25 whose
-/// diff is all under tests/ -> Ok(Manager("k3：改动全在测试路径…")); c5 smoke -> Err.
-pub(super) fn evidence(ledger: &Ledger, change_id: &str) -> Result<Decider, String> {
+/// Example: c4, k2 delivered plan 1 with every case verified -> Ok(Gsdv); c25 whose diff is all
+/// under tests/ -> Ok(Manager("k3：改动全在测试路径…")); a delivery in conflict -> Err.
+fn evidence(ledger: &Ledger, change_id: &str) -> Result<Decider, String> {
     let change = ledger.changes.get(change_id).ok_or("unknown change")?;
-    if change.kind != NmkTaskKind::Development {
-        return Err(format!("{} 变更没有验证结论", change.kind));
-    }
     let review = change.pending_review().ok_or("没有待验收的交付")?;
     let plan = change.plan_round();
     if review.results.is_empty() {
@@ -41,11 +36,7 @@ pub(super) fn evidence(ledger: &Ledger, change_id: &str) -> Result<Decider, Stri
         if delivery.conflict {
             return Err(format!("{k} 的交付有冲突"));
         }
-        let verified = delivery
-            .verified
-            .as_ref()
-            .ok_or_else(|| format!("{k} 的交付没有验证结论"))?;
-        if let Some(why) = &verified.review {
+        if let Some(why) = &delivery.verified.review {
             reviews.push(format!("{k}：{why}"));
         }
     }
@@ -57,10 +48,9 @@ pub(super) fn evidence(ledger: &Ledger, change_id: &str) -> Result<Decider, Stri
 }
 
 impl WorkspaceRuntime {
-    /// A delivery is in (verified and merged into the trial worktree, or changing nothing): a
-    /// development change opens its review round, which gsdv or its M decides; a smoke or
-    /// research change waits for its M's `review`. Example: c4/k13 integrated -> round 1, auto
-    /// accepted.
+    /// A delivery is in (verified and merged into the trial worktree, or changing nothing): its
+    /// review round opens, which gsdv or its M decides. Example: c4/k13 integrated -> round 1,
+    /// auto accepted.
     pub(super) fn nmk_route_result(&mut self, index: usize, change_id: &str, k: &str) {
         let Ok(ledger) = self.nmk_ledger(index) else {
             return;
@@ -68,16 +58,10 @@ impl WorkspaceRuntime {
         let Some(change) = ledger.changes.get(change_id) else {
             return;
         };
-        let ready = change.kind == NmkTaskKind::Development
-            && change
-                .deliveries
-                .get(k)
-                .is_some_and(|delivery| delivery.verified.is_some())
-            && !matches!(
-                change.merges.get(k),
-                Some(MergeStatus::Waiting { .. } | MergeStatus::Conflict { .. })
-            );
-        if !ready {
+        if matches!(
+            change.merges.get(k),
+            Some(MergeStatus::Waiting { .. } | MergeStatus::Conflict { .. })
+        ) {
             return;
         }
         let summary = format!(
@@ -94,10 +78,9 @@ impl WorkspaceRuntime {
         self.nmk_publish_review(index, change_id, round);
     }
 
-    /// A round was opened (by gsdv for a development delivery, or by M's `review`): gsdv
-    /// accepts it, hands it to the M to read the diff, or leaves it for the requester.
+    /// A round was opened: gsdv accepts it or hands it to the M to read the diff.
     /// Example: c4 round 1, every case `--cmd` passed -> accepted, queued to land.
-    pub(super) fn nmk_publish_review(&mut self, index: usize, change_id: &str, round: u64) {
+    fn nmk_publish_review(&mut self, index: usize, change_id: &str, round: u64) {
         let path = self.slots[index].data.path.clone();
         nmk_journal::record(
             &path,
@@ -173,7 +156,7 @@ impl WorkspaceRuntime {
         );
     }
 
-    /// Decide pending round `round`: accepted -> queued to land (a development change with
+    /// Decide pending round `round`: accepted -> queued to land (one with
     /// nothing to squash lands as its step's check-off); returned -> the K is told on the
     /// change. Example: (c4, 1, None) -> landing; (c4, 1, Some("缺表头")) -> mail on c4.
     pub(super) fn nmk_verdict(

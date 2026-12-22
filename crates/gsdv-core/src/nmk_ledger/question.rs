@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 pub enum Asker {
-    /// gsdv itself, e.g. a workspace precondition (gate) or a review.
+    /// gsdv itself, e.g. the workspace precondition (gate) or which M gets a document.
     Gsdv,
     /// An NS's Main conversation (proposals, stop confirmations).
     Main {
@@ -67,9 +67,8 @@ pub enum QKind {
         /// The M, e.g. "m1".
         m: String,
     },
-    /// A delivery for the user to review.
-    Review,
-    /// A workspace precondition, e.g. the test-machine lease.
+    /// The workspace precondition: the test-machine lease is not settled. In NS Main, at most
+    /// one; settling the lease closes it, not an answer.
     Gate,
     /// A changed document no M owns: the answer names the M that gets it (and the node from
     /// then on), e.g. node "shop#p1/t1", edited by "n1".
@@ -259,6 +258,35 @@ impl Ledger {
         list
     }
 
+    /// The pending gate item, e.g. Some("d3") while the test-machine lease is not settled.
+    pub fn pending_gate(&self) -> Option<&str> {
+        self.questions
+            .iter()
+            .find(|(_, q)| q.kind == QKind::Gate && q.state == QState::Pending)
+            .map(|(id, _)| id.as_str())
+    }
+
+    /// Raise the workspace's gate item in NS Main, once: a pending one is returned as it is.
+    /// Example: lease not settled -> "d3"; again, also after a restart -> "d3".
+    pub fn raise_gate(&mut self, at: u64) -> Result<String, LedgerError> {
+        if let Some(id) = self.pending_gate() {
+            return Ok(id.to_owned());
+        }
+        let mut draft = QuestionDraft::ask(
+            Asker::Gsdv,
+            None,
+            "测试机租约还没定：这个工作区要不要用测试机，怎么用？",
+        );
+        draft.kind = QKind::Gate;
+        draft.detail = Some(
+            "定下来之前只有 Main 的主对话能用，其他 NS 的主对话、N 和 M 都不启动。\n\
+             可以只在本机测试；或用 gsdv 的租约（机器登记在 .gsdv/machines.json）；\
+             或用工作区 Makefile 自己的租约目标。定好后 gsdv 自动移除这一项。"
+                .to_owned(),
+        );
+        self.ask(draft, at)
+    }
+
     /// The user clicked a pending question: it becomes its NS's focus, replacing any earlier
     /// one (which stays pending). Example: click d150 then d155 -> focus d155; returns "main".
     pub fn focus(&mut self, id: &str) -> Result<String, LedgerError> {
@@ -360,7 +388,8 @@ impl Ledger {
                     .settle_route(id, text.trim(), at)
                     .map(|route| Some(route.seq));
             }
-            QKind::Ask | QKind::Review | QKind::Gate => {}
+            QKind::Ask => {}
+            QKind::Gate => return Err(LedgerError::GateOpen(id.to_owned())),
         }
         let mail = format!("{id} answered: {text}\nQuestion: {}", question.text);
         self.close_question(
@@ -374,7 +403,8 @@ impl Ledger {
     }
 
     /// Withdraw a pending question, by its asker or its NS's Main; when the Main does it the
-    /// asker is told by mail. Example: ("d155", "m1:k13", "已解决") -> closed, no mail;
+    /// asker is told by mail; the gate item only gsdv withdraws.
+    /// Example: ("d155", "m1:k13", "已解决") -> closed, no mail;
     /// ("d155", "c-main", "不做了") -> closed, mail on c34; ("d155", "m2", …) -> Err(NotAsker).
     pub fn withdraw(
         &mut self,
@@ -386,6 +416,9 @@ impl Ledger {
         require_text(reason)?;
         let question = self.pending_question(id)?;
         let asker = question.asker.id();
+        if question.kind == QKind::Gate && by != asker {
+            return Err(LedgerError::GateOpen(id.to_owned()));
+        }
         if by != asker && by != main_agent_id(&question.ns) {
             return Err(LedgerError::NotAsker {
                 question: id.to_owned(),

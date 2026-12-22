@@ -81,7 +81,7 @@ printf 'PASS: an unreadable store shows a session banner and is kept byte-for-by
 git -C "$workspace" init -q -b main
 ledger_dir="$scratch/nmk/$(ruby -r "$repo_root/tests/e2e/fixtures/xxh3.rb" -e 'puts Xxh3.hex(ARGV[0])' "$workspace")"
 mkdir -p "$ledger_dir"
-printf '{"changes":{"c1":{"ns":"main","m":"m1","source":"m1","node":"x","kind":"research","text":"t","at":1}}}\n' \
+printf '{"changes":{"c1":{"ns":"main","m":"m1","node":"x","text":"t","at":1}}}\n' \
   >"$ledger_dir/ledger.json"
 cp "$ledger_dir/ledger.json" "$scratch/original-ledger.json"
 jq -n --arg path "$workspace" '{active:0, language:"english",

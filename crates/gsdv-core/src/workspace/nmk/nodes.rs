@@ -4,9 +4,10 @@
 use super::identity::IdentityGate;
 use super::*;
 use crate::nmk_journal::NmkEvent;
-use crate::nmk_ledger::AgentRole;
+use crate::nmk_ledger::{AgentRole, MAIN_NS, main_agent_id};
 use crate::nmk_model::{NmkRequirement, WorkspaceMode};
 use crate::workspace::nmk_entry::{EngineStage, EngineWaiter};
+use crate::workspace_env::Gate;
 mod caller;
 mod center;
 mod connect;
@@ -19,7 +20,7 @@ mod terminal;
 pub(super) use caller::Waiting;
 pub use input::NmkInput;
 pub use lifecycle::StopM;
-use nudge::Nudge;
+use nudge::Nudges;
 
 /// Runtime NMK state of one workspace. Example: closing a terminal keeps its process alive.
 #[derive(Default)]
@@ -50,15 +51,15 @@ pub struct WorkspaceNodes {
     pub statuses: BTreeMap<String, String>,
     /// Jobs of the test-machine lease gate on the workspace root's files.
     pub(super) env: super::workspace_env::EnvState,
-    /// Whether the workspace's test-machine lease choice is made: until it passes only the
-    /// main dialogues run. Written only by the lease gate jobs (`workspace_env`).
-    pub(super) lease_gate: crate::workspace_env::Gate,
+    /// Whether the workspace's test-machine lease choice is made: until it passes only NS
+    /// Main's main dialogue runs. Written only by the lease gate jobs (`workspace_env`).
+    pub(super) lease_gate: Gate,
     /// Replies of spec writes waiting for the load that has their commit (`spec_reply`).
     pub(super) spec_replies: Vec<super::spec_reply::SpecReplyWait>,
     /// Runtime state of the verification and landing line (runs and lane jobs in flight).
     pub(super) line: super::line::LineState,
-    /// The ledger revision the M processes were last brought in line with (start, stop,
-    /// nudge), e.g. Some(12); None until the workspace is ready to run them. Written only by
+    /// The ledger revision the M processes were last brought in line with (start, stop),
+    /// e.g. Some(12); None until the workspace is ready to run them. Written only by
     /// `lifecycle::nmk_reconcile`.
     reconciled: Option<u64>,
     /// Git identity of the repositories the M commit in; written only by `identity.rs`.
@@ -105,10 +106,8 @@ pub struct LiveNode {
     /// Claude's inbox socket from its SessionStart hook, e.g. Some(/tmp/claude-…/inbox.sock);
     /// None for Codex or before the hook.
     pub(in crate::workspace::nmk) inbox: Option<PathBuf>,
-    /// Where gsdv's "看看 inbox" nudge to this process stands (M only).
-    nudge: Nudge,
-    /// Nudges handed to the transport so far; a transport result applies only to the latest.
-    nudges_sent: u64,
+    /// Where gsdv's nudges to this process stand (M only).
+    nudges: Nudges,
     /// Turn bookkeeping of the spin breaker (M only).
     turns: crate::nmk_turn_loop::TurnLoop,
     /// The spin breaker marked it 疑似空转: turns in a row without new input or a new command.
@@ -311,7 +310,7 @@ impl WorkspaceRuntime {
 
     /// Start agent `id` of the workspace at `index` (or keep its running process) and make its
     /// terminal the visible one. Example: (0, "c-main") -> launched and selected; before the
-    /// lease gate passed, (0, "n1") -> Err with the reason.
+    /// lease gate passed, (0, "n1") or (0, "c-shop") -> Err with the reason.
     pub fn nmk_start(&mut self, index: usize, id: &str) -> Result<(), String> {
         self.launch_nmk_agent(index, id)?;
         self.nmk_show(index, crate::nmk_view::Center::Agent(id.to_owned()));
@@ -352,17 +351,18 @@ impl WorkspaceRuntime {
             .get(id)
             .ok_or_else(|| format!("no agent {id} in this workspace's ledger"))?;
         let role = agent.role;
-        // Until the workspace's test-machine choice is made only the main dialogues run.
-        if role != AgentRole::Main
-            && !slot
-                .nmk
-                .as_ref()
-                .is_some_and(|view| view.lease_gate.passed())
-        {
-            return Err(
-                "the workspace's test-machine lease is not settled yet: settle it in Main's main dialogue first"
-                    .into(),
-            );
+        // Until the workspace's test-machine choice is made only NS Main's main dialogue runs.
+        let gate = slot
+            .nmk
+            .as_ref()
+            .map(|view| view.lease_gate)
+            .unwrap_or_default();
+        if !gate.passed() && id != main_agent_id(MAIN_NS) {
+            return Err(match gate {
+                Gate::Discussing => "the workspace's test-machine lease is not settled yet: click its item in NS Main's pending list and settle it with Main's main dialogue first",
+                _ => "gsdv is still checking the workspace's test-machine lease: try again in a moment",
+            }
+            .into());
         }
         if self.terminal_wake.is_none() {
             return Err("Terminal context is not attached".into());
@@ -521,14 +521,10 @@ impl WorkspaceRuntime {
             }));
         });
         let mut turns = crate::nmk_turn_loop::TurnLoop::default();
-        // The first prompt is the M's nudge: in flight until it runs `inbox`, and input that
-        // feeds its first turn.
-        let nudge = if first_prompt.is_some() {
+        // The first prompt is the M's nudge: input that feeds its first turn.
+        if first_prompt.is_some() {
             turns.input();
-            Nudge::InFlight
-        } else {
-            Nudge::None
-        };
+        }
         let view = self.slots[index].nmk.get_or_insert_default();
         view.statuses.insert(id.to_owned(), "Starting…".into());
         view.live.insert(
@@ -545,8 +541,7 @@ impl WorkspaceRuntime {
                 role,
                 env,
                 inbox: None,
-                nudge,
-                nudges_sent: 0,
+                nudges: Nudges::new(first_prompt.is_some()),
                 turns,
                 spinning: false,
                 launched: std::time::Instant::now(),

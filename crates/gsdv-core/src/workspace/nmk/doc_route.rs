@@ -2,14 +2,13 @@
 //! spec branch with the last one seen ([`crate::nmk_ledger::Ledger::see_docs`]), whoever
 //! changed it (a spec command or a direct commit), and routes each changed, new or removed
 //! node: nearest-ancestor owner, else the editing N's one M, else a 待确认 asking which M; never
-//! dropped. A removed node's open changes are cancelled first (a step deleted by a direct
+//! dropped. A repository seen for the first time is only a baseline. A removed node's open changes are cancelled first (a step deleted by a direct
 //! commit goes like `spec drop`).
 use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
-use crate::nmk_ledger::{DocOutcome, GIT_EDITOR};
+use crate::nmk_ledger::{DocOutcome, DocsRead, GIT_EDITOR};
 use crate::workflow_load::SpecSource;
 use serde_json::json;
-use std::collections::BTreeSet;
 
 /// How a node changed, for the mail, e.g. Added -> "新增".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,13 +69,26 @@ impl WorkspaceRuntime {
             return;
         }
         let facts = &view.facts;
-        let read: BTreeSet<PathBuf> = facts
+        let read: BTreeMap<PathBuf, String> = facts
             .sources
             .iter()
-            .filter(|(rel, source)| {
-                matches!(source, SpecSource::Checkout { .. }) && !facts.unread.contains_key(*rel)
+            .filter(|(rel, _)| !facts.unread.contains_key(*rel))
+            .filter_map(|(rel, source)| match source {
+                SpecSource::Checkout { branch, .. } => Some((rel.clone(), branch.clone())),
+                SpecSource::Directory => None,
             })
-            .map(|(rel, _)| rel.clone())
+            .collect();
+        // A branch that is known and has no spec: neither read nor failed. A repository gsdv
+        // itself just wrote its first document into (`spec init`) had none either, whether or
+        // not a load saw it before.
+        let bare: BTreeMap<PathBuf, String> = facts
+            .spec_branches
+            .iter()
+            .filter(|(rel, _)| {
+                (!facts.sources.contains_key(*rel) && !facts.unread.contains_key(*rel))
+                    || view.spec_replies.iter().any(|wait| wait.repo == **rel)
+            })
+            .map(|(rel, branch)| (rel.clone(), branch.clone()))
             .collect();
         let mut nodes: Vec<(String, PathBuf, u64)> = Vec::new();
         // Position of each ID in `nodes`.
@@ -85,7 +97,7 @@ impl WorkspaceRuntime {
             .requirements
             .iter()
             .filter(|node| node.kind != Kind::Workspace && !node.spec_id.is_empty())
-            .filter(|node| read.contains(&node.repo))
+            .filter(|node| read.contains_key(&node.repo))
         {
             // Two nodes sharing an ID (e.g. folders p001.app and p001.shop) count as one,
             // their digests folded in load order; recorded one by one they would differ on
@@ -101,13 +113,14 @@ impl WorkspaceRuntime {
         let Ok(ledger) = self.nmk_ledger(index) else {
             return;
         };
-        if !ledger.docs_differ(&read, &nodes) {
+        let load = DocsRead { read, bare, nodes };
+        if !ledger.docs_differ(&load) {
             return;
         }
         let Ok(ledger) = self.nmk_ledger_mut(index) else {
             return;
         };
-        let diff = ledger.see_docs(&read, nodes);
+        let diff = ledger.see_docs(load);
         let at = crate::file_sink::now_ms();
         for node in &diff.removed {
             self.nmk_cancel_vanished(index, node, at);

@@ -2,7 +2,6 @@
 //! (not through any N); requests without a named M go the same way.
 use super::{AgentRole, Asker, Ledger, LedgerError, MAIN_NS, MailKind, QKind, QState, Question};
 use super::{main_agent_id, require_text};
-use crate::nmk_model::NmkTaskKind;
 
 /// Editor name of a document change gsdv found in a load rather than made for an agent: a
 /// direct commit on the spec branch, e.g. "git changed shop#p1/t1: …".
@@ -69,9 +68,10 @@ impl Ledger {
         at: u64,
     ) -> Result<DocRoute, LedgerError> {
         require_text(text)?;
-        let open = self.changes.iter().find(|(_, change)| {
-            change.node == node && change.kind == NmkTaskKind::Development && change.is_open()
-        });
+        let open = self
+            .changes
+            .iter()
+            .find(|(_, change)| change.node == node && change.is_open());
         let (m, change) = match open {
             Some((id, change)) => (change.m.clone(), Some(id.clone())),
             None => (self.route(node, editor)?.to_owned(), None),

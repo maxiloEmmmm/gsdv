@@ -12,7 +12,7 @@ use crate::nmk_verify::NmkCaseProof;
 use serde::Serialize;
 use serde_json::json;
 
-/// Run `change C`. Example: k13 (`--as k13` in m1) on c34 -> "c34 开发 · NS Main · m1「billing」
+/// Run `change C`. Example: k13 (`--as k13` in m1) on c34 -> "c34 · NS Main · m1「billing」
 /// · K k13 · 开发中\n节点 …\n信件 2（k13 未读 1）\n  #7 doc_change 未读：n1 changed …".
 pub(super) fn run(view: &View, id: &str) -> Handled {
     let ledger = view.ledger;
@@ -24,8 +24,7 @@ pub(super) fn run(view: &View, id: &str) -> Handled {
     let row = flight(ledger, id, change);
     let k = row.k.clone();
     let mut text = format!(
-        "{id} {} · NS {} · {}「{}」· K {} · {}",
-        fmt::kind(change.kind),
+        "{id} · NS {} · {}「{}」· K {} · {}",
         view.ns_label(&change.ns),
         change.m,
         view.label(&change.m),
@@ -52,11 +51,7 @@ pub(super) fn run(view: &View, id: &str) -> Handled {
     if let Some(owner) = ledger.owner_entry(&change.node) {
         text.push_str(&format!("\n文档归属 {}（指定在 {}）", owner.1, owner.0));
     }
-    text.push_str(&format!(
-        "\n来源 {} · 开于 {}",
-        change.source,
-        fmt::ago(view.now, change.at)
-    ));
+    text.push_str(&format!("\n开于 {}", fmt::ago(view.now, change.at)));
     text.push_str(&format!("\n内容：{}", change.text));
     for (at, amendment) in change.amendments.iter().enumerate() {
         text.push_str(&format!("\n补充 {}：{amendment}", at + 1));
@@ -168,20 +163,18 @@ fn deliveries(text: &mut String, change: &Change) {
         if let Some(merge) = change.merges.get(k) {
             text.push_str(&format!(" · 合入 {}", merge_text(merge)));
         }
-        if let Some(verified) = &delivery.verified {
-            for (case, proof) in &verified.cases {
-                let proof = match proof {
-                    NmkCaseProof::Cmd(command) => format!("--cmd {command}"),
-                    NmkCaseProof::On { machine, evidence } => {
-                        format!("--on {machine}（证据 {} 个）", evidence.len())
-                    }
-                    NmkCaseProof::Note(note) => format!("--note {note}"),
-                };
-                text.push_str(&format!("\n  case {case} {proof}"));
-            }
-            if let Some(review) = &verified.review {
-                text.push_str(&format!("\n  M 看 diff：{review}"));
-            }
+        for (case, proof) in &delivery.verified.cases {
+            let proof = match proof {
+                NmkCaseProof::Cmd(command) => format!("--cmd {command}"),
+                NmkCaseProof::On { machine, evidence } => {
+                    format!("--on {machine}（证据 {} 个）", evidence.len())
+                }
+                NmkCaseProof::Note(note) => format!("--note {note}"),
+            };
+            text.push_str(&format!("\n  case {case} {proof}"));
+        }
+        if let Some(review) = &delivery.verified.review {
+            text.push_str(&format!("\n  M 看 diff：{review}"));
         }
     }
     for (k, result) in &change.results {
@@ -325,6 +318,9 @@ fn mail(text: &mut String, view: &View, id: &str, bodies: bool, k: Option<&str>)
         .iter()
         .filter(|mail| mail.change.as_deref() == Some(id))
         .collect();
+    if !view.ledger.changes[id].is_open() {
+        text.push_str(&format!("\n读过的信已移到日志：`log {id}`"));
+    }
     if on.is_empty() {
         return;
     }

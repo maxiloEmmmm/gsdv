@@ -46,6 +46,8 @@ impl Said {
                 self.line.extend_from_slice(text.as_bytes());
                 self.submit();
             }
+            // gsdv's own words; the Enter after them submits what the user typed before.
+            NmkInput::Pending(_) => self.submit(),
         }
     }
 

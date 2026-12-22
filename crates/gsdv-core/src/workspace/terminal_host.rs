@@ -268,8 +268,6 @@ impl WorkspaceTerminalHost {
                             "SessionStart": hook,
                             "UserPromptSubmit": hook,
                             "PreToolUse": hook,
-                            // A K (sub-agent) finished: its wake of the M is not a spin.
-                            "SubagentStop": hook,
                             "Stop": hook,
                             "SessionEnd": hook,
                         },

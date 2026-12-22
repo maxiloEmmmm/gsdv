@@ -1,12 +1,15 @@
-//! The fixed "看看 inbox" nudge gsdv sends an idle M with unread mail: its text and the two
-//! transports, one per CLI. Which M gets one and when is the runtime's business
+//! The fixed nudges gsdv sends an M: "看看 inbox" for unread mail, and one for an M long
+//! without a command that has work of its own left; and the two transports, one per CLI. Which M gets one and when is the runtime's business
 //! (`workspace/nmk/nodes/nudge.rs`).
 use std::{collections::HashMap, path::Path, path::PathBuf, process::Stdio, time::Duration};
 use tokio::process::Command;
 
-/// The one nudge text, also an M's first prompt: look at the inbox, with the command.
+/// The nudge for unread mail, also an M's first prompt: look at the inbox, with the command.
 /// Example: what `codex queue --message=…` carries.
 pub const TEXT: &str = "看看 inbox：运行 `\"${GSDV_BIN:-gsdv}\" nmk inbox`";
+
+/// The nudge for an M long without a command while steps or open changes of its own need it.
+pub const TODO_TEXT: &str = "你闲了一阵，名下还有没做完的：运行 `\"${GSDV_BIN:-gsdv}\" nmk todo` 看一遍，没人做的派出去，派了没回话的 K 问一句进度；有未读先看 inbox。";
 
 /// Longest wait for a transport, e.g. a `codex queue` that never exits fails after 15 s.
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -31,18 +34,19 @@ impl Address {
     }
 }
 
-/// Hand [`TEXT`] to an M through its address, within [`TIMEOUT`]; `cwd` and `env` are the M's
-/// launch folder and environment (for `codex queue`). Example: (Codex("0199…"), /w, env) ->
+/// Hand `text` to an M through its address, within [`TIMEOUT`]; `cwd` and `env` are the M's
+/// launch folder and environment (for `codex queue`). Example: (Codex("0199…"), /w, env, TEXT) ->
 /// Ok once codex exits 0; a refused socket -> Err("connection refused …").
 pub async fn send(
     address: Address,
     cwd: PathBuf,
     env: HashMap<String, String>,
+    text: &'static str,
 ) -> Result<(), String> {
     let deliver = async {
         match &address {
-            Address::Codex(thread) => queue_codex(&cwd, &env, thread, TEXT).await,
-            Address::Claude(socket) => post_claude(socket, TEXT).await,
+            Address::Codex(thread) => queue_codex(&cwd, &env, thread, text).await,
+            Address::Claude(socket) => post_claude(socket, text).await,
         }
     };
     match tokio::time::timeout(TIMEOUT, deliver).await {
