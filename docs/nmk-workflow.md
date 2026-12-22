@@ -97,7 +97,12 @@
 
 改动从不丢弃。删掉的节点先取消它和它下面的在途变更（同 `spec drop`），再照上面的规则通知。
 
-**文档变更流**（`nmk_doc_change.rs`）：主对话或 N 的每个规格提交一行（谁、提交、`--why`），界面「文档变更」里新的在前（最多 30 条）；打开一行，看修订视图（`nmk_doc_diff.rs`）。
+**文档变更流**（`nmk_doc_change.rs`）：主对话或 N 的每个规格提交一行（谁、哪个节点、`--why`），界面「文档变更」里新的在前（最多 30 条），没打开过的用正常字色并在标题计数「未读 N」。TUI、GUI 点一行：
+
+- 这一行记为已读（台账 `read`），中间区切到它的修订（`Center::Revision`，journal `center` 的 `revision`），`Close` / F7 关掉；
+- 修订只读：被改节点的新文档照常排版，插入的字绿色，删掉的字红色加删除线，打开时落在第一处改动。上面是 `--why`，再一行节点、时间、「你说了 N 字 → ±M 字，新增 step K」（N 是这个 agent 上次规格提交以来用户打给它的字数，`workspace/nmk/said.rs`）；
+- git 读取和比较在后台（`workspace/nmk/revision.rs`），结果经 `RuntimeEvent::Revision` 回来；TUI 与 GUI 显示同一份 Markdown（`nmk_doc_diff.rs`）。git 读不到这个提交时显示原因，再点一次重读。
+- Web 页没有文档变更列表。
 
 **其他文档命令**（主对话和 N 都能用，`workspace/nmk/cmd/doc.rs`）
 
@@ -286,4 +291,4 @@ smoke、research 的 `result` 不带 `--case`。
 | TUI 视图、Web 页面 | `tui_nmk.sh`、`web_nmk_page.sh` |
 | git 机制 | `git_byte_exact.sh`、`git_trunk_advance.sh`、`git_advance_unchecked.sh`、`git_spec_checkout.sh`、`cow_clone.sh`、`codex_trust.sh` |
 
-GUI 侧的 kittest 在 `crates/gsdv-gui/tests/`：`nmk_entry`（git 检查）、`nmk_ns`（NS 列表、「+ NS」、确认恢复）、`nmk_pending`（待确认点击与详情）、`nmk_overview_tree`（概览文档树）、`nmk_doc_track`（文档变更流）。
+GUI 侧的 kittest 在 `crates/gsdv-gui/tests/`：`nmk_entry`（git 检查）、`nmk_ns`（NS 列表、「+ NS」、确认恢复）、`nmk_pending`（待确认点击与详情）、`nmk_overview_tree`（概览文档树）、`nmk_doc_track`（文档变更流、点一行看修订）。

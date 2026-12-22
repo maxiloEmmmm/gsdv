@@ -30,16 +30,6 @@ impl super::Change {
             .last()
             .is_some_and(|review| review.status == ReviewStatus::Accepted)
     }
-
-    /// The K whose deliveries answer the current plan, e.g. ["k13"]; empty before any delivery.
-    pub fn round_ks(&self) -> Vec<&str> {
-        let plan = self.plan_round();
-        self.deliveries
-            .iter()
-            .filter(|(_, delivery)| delivery.plan == plan)
-            .map(|(k, _)| k.as_str())
-            .collect()
-    }
 }
 
 impl Ledger {

@@ -171,6 +171,10 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Options" => "选项",
         "[detail]" => "[详情]",
         "Document changes" => "文档变更",
+        "{added} chars" => "{added} 字",
+        "you typed {said} chars → {change}, steps added {steps}" => {
+            "你说了 {said} 字 → {change}，新增 step {steps}"
+        }
         "No document changes" => "还没有文档变更",
         "Docs" => "文档",
         "Reading the change…" => "正在读取改动…",
@@ -997,6 +1001,10 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Options" => "選択肢",
         "[detail]" => "[詳細]",
         "Document changes" => "ドキュメント変更",
+        "{added} chars" => "{added} 字",
+        "you typed {said} chars → {change}, steps added {steps}" => {
+            "入力 {said} 字 → {change}、追加 step {steps}"
+        }
         "No document changes" => "ドキュメント変更はまだありません",
         "Docs" => "変更",
         "Reading the change…" => "変更を読み込み中…",

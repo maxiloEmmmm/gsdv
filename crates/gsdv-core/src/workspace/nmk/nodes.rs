@@ -28,9 +28,12 @@ pub struct WorkspaceNodes {
     /// Repositories, reference graph and `origin/HEAD`s of the latest workflow load,
     /// installed with `requirements`.
     pub facts: SpecFacts,
-    /// What the center shows: an agent's terminal or a spec node's document, e.g.
-    /// Agent("c-main"). Written only by `center.rs`.
+    /// What the center shows: an agent's terminal, a spec node's document or the revision of a
+    /// document change, e.g. Agent("c-main"). Written only by `center.rs`.
     pub center: crate::nmk_view::Center,
+    /// The document change opened last with its revision; it shows only while `center` is its
+    /// `Revision`, e.g. row 17 still being read. Written only by `revision.rs`.
+    pub(super) revision: Option<std::sync::Arc<crate::nmk_doc_diff::Revision>>,
     /// The 待确认 item whose detail panel is open, e.g. Some("d155"). Written only by
     /// `pending.rs`.
     pub detail: Option<String>,

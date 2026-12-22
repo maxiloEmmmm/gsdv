@@ -53,6 +53,8 @@ pub(super) enum Hit {
     Doc(String),
     /// A 待确认 item: the click flow, e.g. Pending("d1").
     Pending(String),
+    /// A 文档变更 row: its commit's revision opens in the center, e.g. Revision(17).
+    Revision(u64),
     /// 「确认恢复」 of the workspace pause.
     Resume,
     /// The close button of the detail panel.
@@ -579,8 +581,9 @@ fn question_line(question: &QuestionView) -> Line {
     )
 }
 
-/// The lower list: the global 待确认 grouped by NS, then the document change feed.
-/// Example: ["Pending (2)", "Main", "  d1 …", "  d2 …", "Document changes", "  n1 导出: …"].
+/// The lower list: the global 待确认 grouped by NS, then the document change feed
+/// (rows the user has not opened in normal text, and counted). Example: ["Pending (2)", "Main",
+/// "  d1 …", "  d2 …", "Document changes · Unread 1", "  n1 导出: …"].
 fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
     let header = i18n::text_with_arg(
         language,
@@ -604,21 +607,24 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
             false,
         ));
     }
-    lines.push(Line::plain(
-        i18n::text(language, "Document changes"),
-        HEAD,
-        true,
-    ));
+    let mut header = i18n::text(language, "Document changes").to_owned();
+    let unread = model.unread_changes();
+    if unread > 0 {
+        let count = unread.to_string();
+        header.push_str(" · ");
+        header.push_str(&i18n::text_with_arg(
+            language,
+            "Unread {count}",
+            "{count}",
+            count,
+        ));
+    }
+    lines.push(Line::plain(header, HEAD, true));
     for change in &model.doc_changes {
-        let why = if change.why.is_empty() {
-            String::new()
-        } else {
-            format!(": {}", change.why)
-        };
-        lines.push(Line::plain(
-            format!("  {} {}{why}", change.n, change.label),
-            DIM,
-            false,
+        lines.push(Line::hit(
+            format!("  {}", change.line()),
+            if change.read { DIM } else { FG },
+            Hit::Revision(change.id),
         ));
     }
     lines

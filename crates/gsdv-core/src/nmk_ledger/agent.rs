@@ -1,6 +1,6 @@
 //! Agents gsdv runs as processes: each NS's Main conversation, N and M. K are not agents here;
 //! an M declares them ([`super::declaration`]).
-use super::{Ledger, LedgerError, QState};
+use super::{Ledger, LedgerError};
 use crate::agent::AgentKind;
 use crate::nmk_model::NmkAgentConfig;
 use serde::{Deserialize, Serialize};
@@ -144,17 +144,6 @@ impl Ledger {
         Ok(id)
     }
 
-    /// Rename any agent, e.g. ("n1", "retry") -> label "retry".
-    pub fn rename_agent(&mut self, id: &str, label: &str) -> Result<(), LedgerError> {
-        super::require_text(label)?;
-        let agent = self
-            .agents
-            .get_mut(id)
-            .ok_or_else(|| LedgerError::UnknownAgent(id.to_owned()))?;
-        agent.label = label.to_owned();
-        Ok(())
-    }
-
     /// Mark an M stopped (or started again) by its Main; gsdv does not start a stopped one by
     /// itself. Example: ("m1", true) -> m1 stays down after a restart; "n1" -> Err(WrongRole).
     pub fn set_stopped_by_main(&mut self, m: &str, stopped: bool) -> Result<(), LedgerError> {
@@ -184,36 +173,5 @@ impl Ledger {
         agent.sessions.insert(kind, session.to_owned());
         agent.session_providers.insert(kind, provider.to_owned());
         Ok(!same)
-    }
-
-    /// Remove an N or an idle M with everything that points at it (bindings; for an M also its
-    /// document ownership and K declarations). Example: "n1" -> removed with n1 -> m1; "m1"
-    /// with an open change -> Err(AgentBusy); "c-main" -> Err(MainAgentFixed).
-    pub fn remove_agent(&mut self, id: &str) -> Result<(), LedgerError> {
-        let agent = self
-            .agents
-            .get(id)
-            .ok_or_else(|| LedgerError::UnknownAgent(id.to_owned()))?;
-        match agent.role {
-            AgentRole::Main => return Err(LedgerError::MainAgentFixed(id.to_owned())),
-            AgentRole::N => self.bindings.retain(|binding| binding.n != id),
-            AgentRole::M => {
-                let open = self
-                    .changes
-                    .values()
-                    .any(|change| change.m == id && change.is_open());
-                let asking = self.questions.values().any(|question| {
-                    question.state == QState::Pending && question.asker.m() == Some(id)
-                });
-                if open || asking {
-                    return Err(LedgerError::AgentBusy(id.to_owned()));
-                }
-                self.bindings.retain(|binding| binding.m != id);
-                self.doc_owner.retain(|_, m| m != id);
-                self.declarations.remove(id);
-            }
-        }
-        self.agents.remove(id);
-        Ok(())
     }
 }

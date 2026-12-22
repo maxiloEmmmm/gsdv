@@ -3,7 +3,8 @@
 //! [`markdoc::track::INS_OPEN`] (green) and deleted text marked [`markdoc::track::DEL_OPEN`]
 //! (red, struck) inline where it was. Lines are compared first; inside a changed line only the
 //! changed characters are marked, near runs merged; a mostly rewritten line shows whole. Above
-//! it only the N's reason in bold and, muted, the node and the time. Pure functions, run off the drain.
+//! it only the writer's reason in bold and, muted, the node, the time and what the commit added
+//! against what the user typed. Pure functions; the comparison runs off the drain.
 use crate::data::AppLanguage;
 use crate::i18n::text;
 use crate::nmk_doc_change::NmkDocChange;
@@ -13,23 +14,99 @@ use similar::{Algorithm, DiffOp, capture_diff_slices};
 /// One file a spec commit wrote, before and after; a created file has an empty `old`.
 #[derive(Debug, Clone, Default)]
 pub struct DocVersions {
-    /// Repository-relative path, e.g. "gsdv-spec/ps/p001.app/t001.task-store.md".
-    pub path: String,
     /// The text before the commit.
     pub old: String,
     /// The text after the commit.
     pub new: String,
 }
 
-/// The panel text, split where the reader should land: `head` is the muted header and the
-/// unchanged text before the block holding the first change, `changes` the rest (empty when
-/// nothing changed), so the panel scrolls to it.
+/// What is known of a revision, e.g. Reading until git answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevisionState {
+    /// Git and the comparison still run.
+    Reading,
+    /// Git could not read the commit: the error, e.g. "git cat-file: bad object 3f2a…".
+    Unreadable(String),
+    /// The marked document, split where the reader should land.
+    Read {
+        /// The unchanged text before the block holding the first change, e.g. "## 导出\n".
+        lead: String,
+        /// From that block on, e.g. "导出 <del>CSV 和 Excel</del><ins>CSV</ins>。\n"; empty when
+        /// no text changed.
+        changes: String,
+    },
+}
+
+/// The document change shown in the center, e.g. row 17, read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revision {
+    /// The feed row as it was when opened.
+    pub row: NmkDocChange,
+    /// Its revision.
+    pub state: RevisionState,
+}
+
+/// The Markdown a front end shows, split where the reader should land (a front end scrolls to
+/// `changes` when `head` is long).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TrackedView {
-    /// Header and the unchanged lead, e.g. "**导出只保留 CSV**\n\n> 导出按钮 · 10:22\n\n## 导出\n".
+pub struct RevisionText {
+    /// Header and unchanged lead, e.g. "**导出只保留 CSV**\n\n> 导出按钮 · 10:22 · …\n\n## 导出\n".
     pub head: String,
-    /// From the block of the first change on, e.g. "导出 <del>CSV 和 Excel</del><ins>CSV</ins>。\n".
+    /// From the block of the first change on; empty when there is none.
     pub changes: String,
+}
+
+impl Revision {
+    /// What tells one shown text from another: the row and how far it is read. Example: row 17
+    /// reading -> (17, 0); read -> (17, 2).
+    pub fn stamp(&self) -> (u64, u8) {
+        let state = match self.state {
+            RevisionState::Reading => 0,
+            RevisionState::Unreadable(_) => 1,
+            RevisionState::Read { .. } => 2,
+        };
+        (self.row.id, state)
+    }
+
+    /// The Markdown both front ends show. Example: 「超时 30 秒。」 -> 「超时 60 秒。」 -> head
+    /// "**改超时**\n\n> 设置 · 10:22 · …\n\n", changes "超时 <del>3</del><ins>6</ins>0 秒。\n";
+    /// still reading -> head "…\n\n正在读取改动…\n".
+    pub fn text(&self, language: AppLanguage) -> RevisionText {
+        let mut head = self.header(language);
+        let mut marked = String::new();
+        match &self.state {
+            RevisionState::Reading => {
+                head.push_str(text(language, "Reading the change…"));
+                head.push('\n');
+            }
+            RevisionState::Unreadable(error) => head.push_str(&format!("{}\n", plain(error))),
+            RevisionState::Read { changes, .. } if changes.is_empty() => {
+                head.push_str(text(language, "No text changed in this commit"));
+                head.push('\n');
+            }
+            RevisionState::Read { lead, changes } => {
+                head.push_str(lead);
+                marked.clone_from(changes);
+            }
+        }
+        RevisionText {
+            head,
+            changes: marked,
+        }
+    }
+
+    /// The reason in bold, then, muted, the node, the local time and the commit's size against
+    /// the user's words. Example: -> "**导出只保留 CSV**\n\n> 导出按钮 · 10:22 · 你说了 38 字 → +346
+    /// 字 (9×)，新增 step 0\n\n".
+    fn header(&self, language: AppLanguage) -> String {
+        format!(
+            "**{}**\n\n> {} · {} · {}\n\n",
+            plain(&self.row.why),
+            plain(&self.row.label),
+            clock(self.row.at),
+            self.row.growth.text(language)
+        )
+    }
 }
 
 /// Unchanged characters between two changes up to which both join one run, e.g. 2.
@@ -38,10 +115,10 @@ const JOIN_GAP: usize = 2;
 /// Share of a line that, once changed, shows the line whole (old struck, new green), e.g. 0.6.
 const REWRITTEN: f32 = 0.6;
 
-/// The track-changes view of a row from the files its commit wrote.
-/// Example: 「超时 30 秒。」 -> 「超时 60 秒。」 -> head "**改超时**\n\n> 设置 · 10:22\n\n",
-/// changes "超时 <del>3</del><ins>6</ins>0 秒。\n".
-pub fn tracked(language: AppLanguage, row: &NmkDocChange, files: &[DocVersions]) -> TrackedView {
+/// The revision of a row from the files its commit wrote.
+/// Example: 「超时 30 秒。」 -> 「超时 60 秒。」 -> Read{lead: "", changes: "超时
+/// <del>3</del><ins>6</ins>0 秒。\n"}; the same text twice -> Read with no changes.
+pub fn tracked(row: &NmkDocChange, files: &[DocVersions]) -> RevisionState {
     let mut lines: Vec<String> = Vec::new();
     let mut first: Option<usize> = None;
     for file in files {
@@ -59,13 +136,9 @@ pub fn tracked(language: AppLanguage, row: &NmkDocChange, files: &[DocVersions])
         }
         lines.extend(marked);
     }
-    let header = header(row);
     let Some(first) = first else {
-        return TrackedView {
-            head: format!(
-                "{header}{}\n",
-                text(language, "No text changed in this commit")
-            ),
+        return RevisionState::Read {
+            lead: String::new(),
             changes: String::new(),
         };
     };
@@ -74,38 +147,15 @@ pub fn tracked(language: AppLanguage, row: &NmkDocChange, files: &[DocVersions])
         .rev()
         .find(|&at| at == 0 || lines[at - 1].trim().is_empty() || is_heading(&lines[at]))
         .unwrap_or(0);
-    TrackedView {
-        head: format!("{header}{}", join(&lines[..cut])),
+    RevisionState::Read {
+        lead: join(&lines[..cut]),
         changes: join(&lines[cut..]),
     }
 }
 
-/// The panel text while the change is read: the header and 「正在读取改动…」.
-/// Example: row 17 -> "**导出只保留 CSV**\n\n> 导出按钮 · 10:22\n\n正在读取改动…\n".
-pub fn loading(language: AppLanguage, row: &NmkDocChange) -> String {
-    format!("{}{}\n", header(row), text(language, "Reading the change…"))
-}
-
-/// The panel text when git could not read the commit: the header and the error.
-/// Example: (row 17, "bad object") -> "**导出只保留 CSV**\n\n> 导出按钮 · 10:22\n\ngit: bad object\n".
-pub fn unreadable(row: &NmkDocChange, error: &str) -> String {
-    format!("{}git: {}\n", header(row), plain(error))
-}
-
-/// Header: the N's reason in bold, then, muted, the node and the local time.
-/// Example: -> "**导出只保留 CSV**\n\n> 导出按钮 · 10:22\n\n".
-fn header(row: &NmkDocChange) -> String {
-    format!(
-        "**{}**\n\n> {} · {}\n\n",
-        plain(&row.why),
-        plain(&row.label),
-        clock(row.at)
-    )
-}
-
 /// Local time of a commit: hour and minute today, with the date before today.
 /// Example: today 10:22 -> "10:22"; yesterday -> "12-16 10:22".
-pub(crate) fn clock(ms: u64) -> String {
+fn clock(ms: u64) -> String {
     use chrono::{Local, TimeZone};
     let Some(at) = Local.timestamp_millis_opt(ms as i64).single() else {
         return String::new();
@@ -120,7 +170,7 @@ pub(crate) fn clock(ms: u64) -> String {
 /// Plain text made literal in Markdown: every ASCII punctuation character backslash-escaped
 /// (CommonMark allows it for all of them). Example: `JSON（~/.todo.json）` ->
 /// `JSON（\~\/\.todo\.json）`, whose `~` no longer starts a strikethrough.
-pub fn plain(text: &str) -> String {
+fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_ascii_punctuation() {

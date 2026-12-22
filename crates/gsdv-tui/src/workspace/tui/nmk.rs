@@ -1,6 +1,7 @@
 //! The TUI NMK view (docs/nmk-v2.md §7): on the left the NS list with each NS's tabs N / M /
 //! 概览 and the global 待确认 list ([`nmk_side`]), in the center what the runtime shows (the
-//! open agent's terminal or a spec document, drawn by the Markdown workbench "nmk-doc"), and
+//! open agent's terminal, a spec document, drawn by the Markdown workbench "nmk-doc", or the
+//! revision of a document change, [`nmk_revision`]), and
 //! beside it the detail panel of a clicked 待确认 item ([`nmk_detail`]). Clicks and keys
 //! become [`NmkAction`]s for the runtime; only tabs, folds, scrolling and the keyboard owner
 //! are this view's own.
@@ -18,7 +19,7 @@ enum Focus {
     /// The left column: Up / Down move, Enter clicks, Left / Right fold or switch tabs.
     #[default]
     List,
-    /// The center: the open agent's terminal, or the document's workbench.
+    /// The center: the open agent's terminal, the document's workbench or the revision.
     Center,
 }
 
@@ -37,6 +38,8 @@ pub(super) struct NmkTui {
     pane: Pane,
     /// Where the document workbench is drawn; empty unless a document shows.
     markdown: TuiRect,
+    /// The revision of a document change shown in the center.
+    revision: nmk_revision::RevisionPane,
     /// Current keyboard owner.
     focus: Focus,
     /// The center as the last sync saw it, e.g. Agent("n1").
@@ -110,6 +113,7 @@ impl NmkTui {
     ) -> Option<(u16, u16)> {
         self.sync(app);
         self.markdown = TuiRect::default();
+        self.revision.rect = TuiRect::default();
         self.pane.rect = TuiRect::default();
         let language = app.ctl.app_language;
         let Some(model) = self.model.clone() else {
@@ -193,6 +197,21 @@ impl NmkTui {
                 self.markdown = body;
                 None
             }
+            Center::Revision(_) => {
+                if let Some(revision) = &model.revision {
+                    let kind = i18n::text(language, "Document changes");
+                    put(
+                        frame,
+                        TuiRect::new(header.x, header.y, header.width, 1),
+                        &format!("{kind} · {}   [F7 Back]", revision.row.label),
+                        HEAD,
+                        BG,
+                        true,
+                    );
+                    self.revision.draw(frame, body, revision, language);
+                }
+                None
+            }
             Center::Agent(id) => {
                 let title = model.agent_title(id, language);
                 put(
@@ -266,7 +285,8 @@ impl NmkTui {
         hasher.finish()
     }
 
-    /// Route a key: the center takes everything but F7 (and Tab from a document); the column
+    /// Route a key: the center takes everything but F7 (and Tab from a document or
+    /// a revision, which its other keys scroll); the column
     /// moves the cursor, clicks with Enter, folds or switches tabs with Left / Right.
     /// Example: Down, Enter on "n1" -> n1 opens and takes the keyboard.
     pub(super) fn key(&mut self, key: KeyEvent, app: &mut WorkspaceApp) {
@@ -281,6 +301,8 @@ impl NmkTui {
                 self.pane_key(key, app);
             } else if press && key.code == KeyCode::Tab {
                 self.focus = Focus::List;
+            } else if press && self.center().revision().is_some() {
+                self.revision.key(key.code);
             }
             return;
         }
@@ -377,6 +399,10 @@ impl NmkTui {
             _ => None,
         };
         if let Some(delta) = wheel {
+            if self.revision.rect.contains(x, y) {
+                self.revision.scroll_by(delta);
+                return true;
+            }
             let scroll = if self.side.tab_rect.contains(x, y) {
                 Some(&mut self.side.tab_scroll)
             } else if self.side.list_rect.contains(x, y) {
@@ -396,6 +422,12 @@ impl NmkTui {
                     self.side.cursor = Some(hit.clone());
                 }
                 self.click(hit, app);
+            }
+            return true;
+        }
+        if self.revision.rect.contains(x, y) {
+            if click {
+                self.focus = Focus::Center;
             }
             return true;
         }
@@ -445,6 +477,10 @@ impl NmkTui {
                 self.act(NmkAction::OpenDoc(node), app);
                 self.focus = Focus::List;
             }
+            Hit::Revision(id) => {
+                self.act(NmkAction::OpenRevision(id), app);
+                self.focus = Focus::List;
+            }
             Hit::Pending(id) => {
                 if let Some(ns) = self.model.as_ref().and_then(|model| {
                     model
@@ -470,7 +506,7 @@ impl NmkTui {
     }
 
     /// Close the center without stopping anything; the column takes the keyboard.
-    /// Example: F7 on n1 -> n1 keeps running; F7 on a document -> nothing shows.
+    /// Example: F7 on n1 -> n1 keeps running; F7 on a document or revision -> nothing shows.
     fn close(&mut self, app: &mut WorkspaceApp) {
         match self.center() {
             Center::Agent(id) => {
@@ -483,7 +519,7 @@ impl NmkTui {
                     RuntimeEvent::Close(self.workspace.clone(), id, kind),
                 )));
             }
-            Center::Doc(_) => self.act(NmkAction::CloseDoc, app),
+            Center::Doc(_) | Center::Revision(_) => self.act(NmkAction::CloseDoc, app),
             Center::Empty => {}
         }
         self.pane = Pane::default();

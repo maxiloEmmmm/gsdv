@@ -5,6 +5,7 @@
 //! runtime already holds (the ledger, the processes, the loaded requirement projection and
 //! reference graph), never by reading specs. Folds, tabs and scrolling are the front end's.
 use crate::nmk_doc_change::NmkDocChange;
+use crate::nmk_doc_diff::Revision;
 use crate::nmk_ledger::{
     AgentRole, EnvironmentPause, Ledger, MAIN_NS, QKind, QState, Question, main_agent_id,
 };
@@ -15,6 +16,7 @@ use crate::spec_graph::Graph;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Newest document changes the view keeps, e.g. 30.
 const DOC_CHANGES: usize = 30;
@@ -30,6 +32,8 @@ pub enum Center {
     Agent(String),
     /// A spec node's document, by spec ID, e.g. "shop#p1/t1/a1b2c3".
     Doc(String),
+    /// The revision of a document change, by feed row, e.g. 17.
+    Revision(u64),
 }
 
 impl Center {
@@ -37,7 +41,7 @@ impl Center {
     pub fn agent(&self) -> Option<&str> {
         match self {
             Self::Agent(id) => Some(id),
-            Self::Empty | Self::Doc(_) => None,
+            _ => None,
         }
     }
 
@@ -45,7 +49,21 @@ impl Center {
     pub fn doc(&self) -> Option<&str> {
         match self {
             Self::Doc(node) => Some(node),
-            Self::Empty | Self::Agent(_) => None,
+            _ => None,
+        }
+    }
+
+    /// Whether a document or a revision shows (what CloseDoc closes), e.g. Revision(17) ->
+    /// true; Agent("n1") -> false.
+    pub fn document(&self) -> bool {
+        matches!(self, Self::Doc(_) | Self::Revision(_))
+    }
+
+    /// The document change whose revision shows, e.g. Revision(17) -> Some(17); Doc(_) -> None.
+    pub fn revision(&self) -> Option<u64> {
+        match self {
+            Self::Revision(id) => Some(*id),
+            _ => None,
         }
     }
 }
@@ -60,7 +78,9 @@ pub enum NmkAction {
     OpenAgent(String),
     /// Click on a 概览 node: its document in the center, e.g. OpenDoc("shop#p1/t1").
     OpenDoc(String),
-    /// Close the document in the center (nothing shows then).
+    /// Click on a 文档变更 row: the revision of its commit in the center, e.g. OpenRevision(17).
+    OpenRevision(u64),
+    /// Close the document or revision in the center (nothing shows then).
     CloseDoc,
     /// 「+ NS」: create an NS and its main dialogue, e.g. {id: "search", label: "Search"}; an
     /// empty label takes the ID.
@@ -174,6 +194,8 @@ pub struct NmkView {
     pub center: Center,
     /// The question whose detail panel is open (any state).
     pub detail: Option<QuestionView>,
+    /// The revision the center shows; None while it shows something else.
+    pub revision: Option<Arc<Revision>>,
 }
 
 impl NmkView {
@@ -190,6 +212,11 @@ impl NmkView {
     /// Pending questions over all NS, e.g. 3.
     pub fn pending_total(&self) -> usize {
         self.ns.iter().map(|ns| ns.pending.len()).sum()
+    }
+
+    /// Shown document changes the user has not opened, e.g. 2 for two fresh commits.
+    pub fn unread_changes(&self) -> usize {
+        self.doc_changes.iter().filter(|row| !row.read).count()
     }
 
     /// The 概览 tree rows of `ns` a front end shows with `unfolded` open (every node starts
@@ -279,6 +306,8 @@ pub struct ViewSource<'a> {
     pub center: &'a Center,
     /// The question whose detail panel is open, e.g. Some("d155").
     pub detail: Option<&'a str>,
+    /// The revision the center shows, e.g. row 17's.
+    pub revision: Option<&'a Arc<Revision>>,
 }
 
 /// Build the view. Example: a ledger with NS Main, n1, m1 (c3 open, unclaimed, m1 not running)
@@ -309,6 +338,7 @@ pub fn build(source: &ViewSource<'_>) -> NmkView {
             let question = ledger.questions.get(id)?;
             Some(question_view(source, &tree, id, question))
         }),
+        revision: source.revision.cloned(),
         tree,
     }
 }

@@ -1,6 +1,6 @@
 //! NS: the logical areas of a workspace, each with one Main conversation. The default NS
 //! "main" (label Main) always exists.
-use super::{Agent, AgentRole, Ledger, LedgerError, QState};
+use super::{Agent, AgentRole, Ledger, LedgerError};
 use serde::{Deserialize, Serialize};
 
 /// ID of the default NS, which always exists, e.g. its Main conversation is "c-main".
@@ -74,46 +74,6 @@ impl Ledger {
         );
         self.agents
             .insert(main_agent_id(id), Agent::new(id, AgentRole::Main, label));
-        Ok(())
-    }
-
-    /// Rename an NS, e.g. ("search", "Find") -> label "Find"; the Main NS may be renamed too.
-    pub fn rename_ns(&mut self, id: &str, label: &str) -> Result<(), LedgerError> {
-        super::require_text(label)?;
-        let ns = self
-            .ns
-            .get_mut(id)
-            .ok_or_else(|| LedgerError::UnknownNs(id.to_owned()))?;
-        ns.label = label.to_owned();
-        Ok(())
-    }
-
-    /// Remove an empty NS and its Main conversation. Example: "search" with no N, M, open
-    /// change or pending question -> removed; "main" -> Err(MainNsFixed).
-    pub fn remove_ns(&mut self, id: &str) -> Result<(), LedgerError> {
-        if id == MAIN_NS {
-            return Err(LedgerError::MainNsFixed);
-        }
-        if !self.ns.contains_key(id) {
-            return Err(LedgerError::UnknownNs(id.to_owned()));
-        }
-        let has_agents = self
-            .agents
-            .values()
-            .any(|agent| agent.ns == id && agent.role != AgentRole::Main);
-        let has_changes = self
-            .changes
-            .values()
-            .any(|change| change.ns == id && change.is_open());
-        let has_questions = self
-            .questions
-            .values()
-            .any(|question| question.ns == id && question.state == QState::Pending);
-        if has_agents || has_changes || has_questions {
-            return Err(LedgerError::NsNotEmpty(id.to_owned()));
-        }
-        self.ns.remove(id);
-        self.agents.remove(&main_agent_id(id));
         Ok(())
     }
 }

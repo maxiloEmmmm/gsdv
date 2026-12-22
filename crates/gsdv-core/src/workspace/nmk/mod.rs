@@ -32,6 +32,7 @@ mod read_limit;
 mod repos;
 mod result;
 mod review;
+mod revision;
 mod rewrite;
 mod said;
 mod scaffold;
@@ -103,6 +104,9 @@ pub enum RuntimeEvent {
         crate::nmk_socket::Request,
         tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
     ),
+    /// The revision of a document change was read: (workspace, feed row, what came of it), e.g.
+    /// (/w, 17, Read{…}).
+    Revision(PathBuf, u64, crate::nmk_doc_diff::RevisionState),
     /// A background job of a document command finished (spec write, amend, branch).
     Spec(spec_event::SpecEvent),
     /// The periodic upkeep tick (`GSDV_NMK_TICK_MS`): unshown idle N and main dialogues stop.
@@ -268,6 +272,7 @@ impl WorkspaceRuntime {
             RuntimeEvent::WorkspaceEnv(path, done) => self.workspace_env_done(&path, done),
             RuntimeEvent::Line(done) => self.nmk_line_done(*done),
             RuntimeEvent::Spec(event) => self.nmk_spec_event(event),
+            RuntimeEvent::Revision(path, id, state) => self.nmk_revision_read(&path, id, state),
             RuntimeEvent::Request(request, reply) => self.nmk_request(request, reply),
             RuntimeEvent::Read(done) => self.nmk_read_done(*done),
             RuntimeEvent::Tick => self.nmk_park_idle(),

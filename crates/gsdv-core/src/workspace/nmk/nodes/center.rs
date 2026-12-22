@@ -1,7 +1,7 @@
-//! What the center of a workspace's NMK view shows: one agent's terminal or one spec node's
-//! document, never both. The one writer of [`WorkspaceNodes::center`] (only desktop actions
-//! reach it; each change is journaled as `center`); the terminal shown is the one whose output
-//! repaints the frame.
+//! What the center of a workspace's NMK view shows: one agent's terminal, one spec node's
+//! document or the revision of one document change. The one writer of
+//! [`WorkspaceNodes::center`] (only desktop actions reach it; each change is journaled as
+//! `center`); the terminal shown is the one whose output repaints the frame.
 use super::*;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_view::Center;
@@ -18,6 +18,7 @@ impl WorkspaceRuntime {
             let fields = match &view.center {
                 Center::Agent(id) => serde_json::json!({"agent": id}),
                 Center::Doc(node) => serde_json::json!({"doc": node}),
+                Center::Revision(id) => serde_json::json!({"revision": id}),
                 Center::Empty => serde_json::json!({}),
             };
             crate::nmk_journal::record(&path, NmkEvent::Center, fields);

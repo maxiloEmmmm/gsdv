@@ -13,10 +13,6 @@ pub enum LedgerError {
     NsExists(String),
     /// Not a valid NS ID (lowercase ASCII letters, digits and '-'), e.g. "Bad Name".
     BadNsId(String),
-    /// The default NS "main" cannot be removed.
-    MainNsFixed,
-    /// The NS still has N, M, open changes or pending questions, e.g. "search".
-    NsNotEmpty(String),
     /// No agent with this ID, e.g. "m9".
     UnknownAgent(String),
     /// The agent exists but has another role, e.g. ("m1", N) for an N-only operation.
@@ -26,10 +22,8 @@ pub enum LedgerError {
         /// The role the operation needs, e.g. N.
         want: AgentRole,
     },
-    /// A Main conversation is created and removed only with its NS, e.g. "c-main".
+    /// A Main conversation is created only with its NS, e.g. "c-main".
     MainAgentFixed(String),
-    /// The M still has open changes or pending questions, e.g. "m1".
-    AgentBusy(String),
     /// The N and the M are in different NS, e.g. ("n1", "m3").
     CrossNs {
         /// The N, e.g. "n1".
@@ -118,17 +112,11 @@ impl std::fmt::Display for LedgerError {
             Self::BadNsId(ns) => {
                 write!(f, "bad NS ID {ns:?}: use lowercase letters, digits and '-'")
             }
-            Self::MainNsFixed => write!(f, "the Main NS cannot be removed"),
-            Self::NsNotEmpty(ns) => write!(
-                f,
-                "NS {ns} still has N, M, open changes or pending questions"
-            ),
             Self::UnknownAgent(id) => write!(f, "no agent {id}"),
             Self::WrongRole { id, want } => write!(f, "{id} is not {}", want.title()),
             Self::MainAgentFixed(id) => {
-                write!(f, "{id} is a Main conversation; it goes only with its NS")
+                write!(f, "{id} is a Main conversation; it comes only with its NS")
             }
-            Self::AgentBusy(id) => write!(f, "{id} still has open changes or pending questions"),
             Self::CrossNs { n, m } => write!(f, "{n} and {m} are in different NS"),
             Self::NotBound { n, m } => write!(f, "{n} is not bound to {m}"),
             Self::NoOwner(node) => write!(f, "no M owns {node}: assign it to an M"),

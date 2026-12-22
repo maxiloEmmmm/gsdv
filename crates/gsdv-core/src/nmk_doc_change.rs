@@ -1,7 +1,9 @@
 //! The document change feed: one ledger row per spec commit an N or a Main made, with its one-line
-//! reason (`--why`). The user reads it newest first in the 文档变更 tab and opens a row to see
-//! its track-changes view ([`crate::nmk_doc_diff`]) in the right panel; nothing waits on it. Rows are written only by
-//! [`Ledger::record_doc_change`]; `read` only by [`Ledger::mark_doc_change_read`].
+//! reason (`--why`). The user reads it newest first under 文档变更 and opens a row to see the
+//! revision its commit made ([`crate::nmk_doc_diff`]) in the center; nothing waits on it.
+//! Rows are written only by [`Ledger::record_doc_change`]; `read` only by [`Ledger::mark_doc_change_read`].
+use crate::data::AppLanguage;
+use crate::i18n;
 use crate::nmk_ledger::Ledger;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -12,7 +14,7 @@ pub const KEEP: usize = 200;
 /// Longest `--why` in characters, e.g. a 121-character reason is refused.
 pub const WHY_CHARS: usize = 120;
 
-/// One spec commit of an N, e.g. n-…-ner8 edited 「导出按钮」 at 3f2a1b0c "导出只保留 CSV".
+/// One spec commit of an N, e.g. n1 edited 「导出按钮」 at 3f2a1b0c "导出只保留 CSV".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkDocChange {
     /// Feed identity, increasing with each row, e.g. 17.
@@ -32,11 +34,9 @@ pub struct NmkDocChange {
     pub paths: Vec<String>,
     /// The N's one-line reason, e.g. "导出只保留 CSV".
     pub why: String,
-    /// What the commit did to the documents against what the user said; None in rows written
-    /// before it was recorded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub growth: Option<Growth>,
-    /// The user opened its diff once.
+    /// What the commit did to the documents against what the user said.
+    pub growth: Growth,
+    /// The user opened its revision once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read: bool,
 }
@@ -79,30 +79,31 @@ pub fn chars(text: &str) -> i64 {
 }
 
 impl Growth {
-    /// The feed's view of it, the ratio rounded. Example: {38, 346, 0} -> "原话 38 字 → +346
-    /// 字（9×）· 新 step 0"; {34, 11, 0} -> "原话 34 字 → +11 字（<1×）· 新 step 0"; {8, -201,
-    /// -1} -> "原话 8 字 → −201 字 · 新 step -1"; {0, 120, 1} -> "原话 0 字 → +120 字 · 新 step 1".
-    pub fn text(&self) -> String {
-        let added = if self.added < 0 {
+    /// The revision header's view of it, the ratio rounded. Example (Chinese): {38, 346, 0} ->
+    /// "你说了 38 字 → +346 字 (9×)，新增 step 0"; {34, 11, 0} -> "你说了 34 字 → +11 字 (<1×)，…"; {8,
+    /// -201, -1} -> "你说了 8 字 → −201 字，新增 step -1"; {0, 120, 1} -> "你说了 0 字 → +120 字，新增
+    /// step 1".
+    pub fn text(&self, language: AppLanguage) -> String {
+        let mut added = if self.added < 0 {
             format!("−{}", self.added.unsigned_abs())
         } else {
             format!("+{}", self.added)
         };
-        let ratio = match (self.said, self.added) {
-            (said, added) if said > 0 && added > 0 => {
-                match (added as u64 * 2 + said) / (2 * said) {
-                    0 => "（<1×）".to_owned(),
-                    times => format!("（{times}×）"),
-                }
-            }
-            _ => String::new(),
-        };
-        // A full-width bracket already sets the ratio off: no space before the dot then.
-        let dot = if ratio.is_empty() { " · " } else { "· " };
-        format!(
-            "原话 {} 字 → {added} 字{ratio}{dot}新 step {}",
-            self.said, self.steps
+        let ratio = (self.said > 0 && self.added > 0)
+            .then(|| (self.added as u64 * 2 + self.said) / (2 * self.said));
+        added = i18n::text_with_arg(language, "{added} chars", "{added}", added);
+        match ratio {
+            Some(0) => added.push_str(" (<1×)"),
+            Some(times) => added.push_str(&format!(" ({times}×)")),
+            None => {}
+        }
+        i18n::text(
+            language,
+            "you typed {said} chars → {change}, steps added {steps}",
         )
+        .replace("{said}", &self.said.to_string())
+        .replace("{change}", &added)
+        .replace("{steps}", &self.steps.to_string())
     }
 }
 
@@ -138,7 +139,7 @@ impl Ledger {
             commit: row.commit,
             paths: row.paths,
             why: row.why,
-            growth: Some(row.growth),
+            growth: row.growth,
             read: false,
         });
         while self.doc_changes.len() > KEEP {
@@ -160,27 +161,12 @@ impl Ledger {
     pub fn doc_change(&self, id: u64) -> Option<&NmkDocChange> {
         self.doc_changes.iter().find(|row| row.id == id)
     }
-
-    /// The feed newest first, as the reply area lists it.
-    pub fn doc_changes_newest(&self) -> impl Iterator<Item = &NmkDocChange> {
-        self.doc_changes.iter().rev()
-    }
-
-    /// Rows the user has not opened, e.g. 2 for two fresh commits.
-    pub fn unread_doc_changes(&self) -> usize {
-        self.doc_changes.iter().filter(|row| !row.read).count()
-    }
 }
 
 impl NmkDocChange {
-    /// The feed line without its age: who and why, e.g. "导出按钮：导出只保留 CSV".
+    /// The feed row: who, which node and why. Example: {n1, "导出按钮", "导出只保留 CSV"} -> "n1
+    /// 导出按钮: 导出只保留 CSV".
     pub fn line(&self) -> String {
-        format!("{}：{}", self.label, self.why)
-    }
-
-    /// Its size against the user's words, e.g. "原话 38 字 → +346 字（9×）· 新 step 0"; None for
-    /// a row from before it was recorded.
-    pub fn growth_text(&self) -> Option<String> {
-        self.growth.as_ref().map(Growth::text)
+        format!("{} {}: {}", self.n, self.label, self.why)
     }
 }
