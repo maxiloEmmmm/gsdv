@@ -17,11 +17,7 @@ pub(super) fn snapshot_outdated(ledger: &Ledger, change_id: &str, since: u64) ->
     let Some(change) = ledger.changes.get(change_id) else {
         return false;
     };
-    let Some(taken) = change
-        .plan_specs
-        .get(&change.plan_round())
-        .map(|spec| spec.at)
-    else {
+    let Some(taken) = change.snapshot().map(|spec| spec.at) else {
         return false;
     };
     ledger.mail.iter().any(|mail| {

@@ -20,6 +20,58 @@ pub(super) enum HoldWait {
 }
 
 impl WorkspaceRuntime {
+    /// The unfinished prerequisites (`前置`) of a change's step or a node above it, each with the
+    /// open changes that develop it: the change lands only after them. Example: c12 on a step
+    /// after part pkg#a1b2, c6 developing a step of it -> [("pkg#a1b2", ["c6"])]; none -> [].
+    pub(super) fn nmk_prerequisites(
+        &self,
+        index: usize,
+        change: &str,
+    ) -> Vec<(String, Vec<String>)> {
+        let Ok(ledger) = self.nmk_ledger(index) else {
+            return Vec::new();
+        };
+        let facts = self.nmk_facts(index);
+        let graph = &facts.graph;
+        let Some(at) = ledger
+            .changes
+            .get(change)
+            .and_then(|record| graph.find(&record.node))
+        else {
+            return Vec::new();
+        };
+        graph
+            .waits(at)
+            .iter()
+            .filter(|wait| !graph.done(wait.from))
+            .map(|wait| {
+                let part = graph.nodes[wait.from].id.clone();
+                let open = ledger
+                    .changes
+                    .iter()
+                    .filter(|(id, other)| id.as_str() != change && other.is_open())
+                    .filter(|(_, other)| super::doc_route::at_or_below(&other.node, &part))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                (part, open)
+            })
+            .collect()
+    }
+
+    /// The targets a hold on `change` may wait for, refused when it would wait in a circle
+    /// through holds or prerequisites. Example: ("c8", ["c7"]) with c7 waiting for c8 -> Err.
+    pub(super) fn nmk_wait_targets(
+        &self,
+        index: usize,
+        change: &str,
+        ids: &[String],
+    ) -> Result<Vec<WaitTarget>, String> {
+        self.nmk_ledger(index)?.wait_targets(change, ids, |id| {
+            let parts = self.nmk_prerequisites(index, id);
+            parts.into_iter().flat_map(|(_, open)| open).collect()
+        })
+    }
+
     /// Hold `action` of a change with a reason, or refresh the reason of its item; true when
     /// it is new. Example: c84's landing refused by an edited src/a.rs -> held "uncommitted …".
     pub(super) fn nmk_hold(
@@ -33,7 +85,7 @@ impl WorkspaceRuntime {
     }
 
     /// [`Self::nmk_hold`] with targets to wait for: the one writer of `waits_for`.
-    /// Example: k13 `depend c7 d3` on c8 -> Work k13 waiting for [c7, d3].
+    /// Example: k13 `depend c7 d3` on c8 -> c8's Work waiting for [c7, d3].
     pub(super) fn nmk_hold_waiting(
         &mut self,
         index: usize,
@@ -173,9 +225,15 @@ impl WorkspaceRuntime {
             );
             match action {
                 BlockedAction::Land => land = true,
-                BlockedAction::Work { agent } => {
+                // Its waits are only the worktree's own: none.
+                BlockedAction::Worktree => {}
+                BlockedAction::Work => {
+                    let who = self
+                        .nmk_ledger(index)
+                        .map(|ledger| ledger.worker(&change).to_owned())
+                        .unwrap_or_default();
                     let text = format!(
-                        "[等待结束] {change}：{agent} 等的都已完成（{why}）。接着做 {change}，先 `inbox` 看全文。"
+                        "[等待结束] {change}：{who} 等的都已完成（{why}）。接着做 {change}，先 `inbox` 看全文。"
                     );
                     if let Ok(ledger) = self.nmk_ledger_mut(index)
                         && let Err(error) = ledger.append_mail(
@@ -231,10 +289,10 @@ impl WorkspaceRuntime {
             self.nmk_unhold(index, change, &action);
             continued.push(match &action {
                 BlockedAction::Land => format!("合入（{reason}）"),
-                BlockedAction::Work { agent } => format!("{agent} 的工作（{reason}）"),
+                BlockedAction::Work | BlockedAction::Worktree => reason,
             });
         }
-        self.nmk_line(index).tick_retry = true;
+        self.nmk_line(index).tick_retry_at.clear();
         self.nmk_probe_repos(index);
         self.nmk_run_merge(index);
         Ok(continued)

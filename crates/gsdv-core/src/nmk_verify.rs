@@ -81,12 +81,13 @@ pub enum NmkCaseProof {
 }
 
 impl NmkCaseProof {
-    /// Whether this proof answers `claim` as delivered again (a repeated `result`).
-    /// Example: Cmd("make t") vs Cmd("make t") -> true; On lab1 vs On lab2 -> false.
-    pub fn answers(&self, claim: &NmkCaseClaim) -> bool {
-        match (self, claim) {
-            (Self::Cmd(a), NmkCaseClaim::Cmd(b)) | (Self::Note(a), NmkCaseClaim::Note(b)) => a == b,
-            (Self::On { machine, .. }, NmkCaseClaim::On { machine: other, .. }) => machine == other,
+    /// Whether `other` delivers the same case the same way (a repeated `result`; fresh copies of
+    /// the evidence do not count). Example: Cmd("make t") vs Cmd("make t") -> true; On lab1 vs
+    /// On lab2 -> false.
+    fn repeats(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Cmd(a), Self::Cmd(b)) | (Self::Note(a), Self::Note(b)) => a == b,
+            (Self::On { machine: a, .. }, Self::On { machine: b, .. }) => a == b,
             _ => false,
         }
     }
@@ -120,13 +121,14 @@ impl NmkVerified {
             .collect()
     }
 
-    /// Whether these proofs answer `claims` as a repeated `result` would deliver them.
-    /// Example: {55b0: Cmd("make t")} vs [("55b0", Cmd("make t"))] -> true.
-    pub fn answers(&self, claims: &[(String, NmkCaseClaim)]) -> bool {
-        self.cases.len() == claims.len()
-            && claims
+    /// Whether `cases` deliver the same proofs again, as a repeated `result` does.
+    /// Example: {55b0: Cmd("make t")} vs {55b0: Cmd("make t")} -> true.
+    pub fn repeats(&self, cases: &BTreeMap<String, NmkCaseProof>) -> bool {
+        self.cases.len() == cases.len()
+            && self
+                .cases
                 .iter()
-                .all(|(id, claim)| self.cases.get(id).is_some_and(|proof| proof.answers(claim)))
+                .all(|(id, proof)| cases.get(id).is_some_and(|other| proof.repeats(other)))
     }
 }
 
@@ -140,33 +142,26 @@ pub enum NmkVerifyState {
     Running,
 }
 
-/// The `--cmd` run of a change in flight, written to the ledger before it starts, e.g. the gate
-/// of k3's c84 plan 0 at 9f1e2a.
+/// The `--cmd` run of a change in flight, written to the ledger before it starts: of one branch
+/// head, e.g. the gate of c84 plan 0 at 9f1e2a.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkVerifyRun {
     /// Gate or Land.
     pub purpose: Purpose,
-    /// Delivering K, e.g. "k3".
-    pub worker: String,
     /// Plan the delivery answers, e.g. 0.
     pub plan: u64,
-    /// Delivered branch head, e.g. "9f1e2a".
+    /// Delivered branch head it runs on, squashed onto the trunk, e.g. "9f1e2a".
     pub head: String,
-    /// Gate: the K's branch, e.g. "nmk/c84"; Land: empty.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub branch: String,
-    /// Gate: the `result` text recorded once the run passes; Land: empty.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// The `result` text, recorded with the delivery once a gate passes.
     pub text: String,
-    /// Gate: the branch changes nothing against the trunk.
+    /// The branch changes nothing against the trunk.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty: bool,
-    /// Gate: the delivery's proofs, the `--cmd` ones still to pass; Land: the commands of the
-    /// landing deliveries.
+    /// The delivery's proofs, the `--cmd` ones still to pass here.
     pub verified: NmkVerified,
     /// Queued or running.
     pub state: NmkVerifyState,
-    /// Attempt identity; a finished run whose attempt no longer matches is dropped.
+    /// The attempt running it (`LineState::verifies_live` names the same); 0 while queued.
     #[serde(default)]
     pub attempt: u64,
     /// Runs gsdv itself could not carry out so far (checkout, git); the third pauses NMK.
@@ -299,8 +294,8 @@ pub struct CmdJob {
     pub repo_key: String,
     /// Target branch the candidate is cut from, e.g. "main".
     pub trunk: String,
-    /// Delivered heads squashed onto it, e.g. ["9f1e2a"].
-    pub heads: Vec<String>,
+    /// Delivered head squashed onto it, e.g. "9f1e2a".
+    pub head: String,
     /// Change, for the evidence directory, e.g. "c84".
     pub change: String,
     /// Cases to run in order, e.g. [("55b0", "cargo test -p download")].
@@ -324,6 +319,15 @@ pub enum CmdOutcome {
     /// gsdv could not run it, e.g. "target branch main is gone".
     Error(String),
 }
+
+/// Keeps a run going while it lives, e.g. one per running change in `LineState`; dropping it
+/// (the change was cancelled, amended or delivered again, its workspace closed) ends the run.
+pub type Keep = tokio::sync::watch::Sender<()>;
+/// The run's side of a [`Keep`]: `changed()` returns once that was dropped.
+pub type Kept = tokio::sync::watch::Receiver<()>;
+
+/// Process marker name of every `--cmd` run, as an agent's ID is of its processes.
+pub const VERIFY_MARKER: &str = "verify";
 
 /// The candidate checked out in a detached worktree of its own, removed after the run. No pool
 /// and no cap: every run starts at once (the disk guard pauses NMK if space runs out).
@@ -378,16 +382,18 @@ fn tail(text: &str, lines: usize) -> String {
 
 /// Run one command in `tree`: `sh -c`, gsdv's own environment without identity (`GSDV_*`,
 /// `NMK_*`, `CODEX_*`), its own `$TMPDIR`; output to `log`. Ok(None) on exit 0,
-/// Ok(Some(detail)) on a failure or the timeout.
+/// Ok(Some(detail)) on a failure or the timeout; Err when `kept` ended, the command stopped.
 /// `timeout_env` names the variable overriding the default `timeout` in seconds.
 /// Example: ("exit 3") -> Some("exit status: 3：…最后 20 行…\n日志：<log>").
-pub async fn run_shell(
+async fn run_shell(
     tree: &Path,
     command: &str,
     marker: &str,
     log: &Path,
+    kept: &mut Kept,
     (timeout_env, timeout): (&str, Duration),
 ) -> Result<Option<String>> {
+    anyhow::ensure!(kept.has_changed().is_ok(), "the run was stopped");
     let timeout = std::env::var(timeout_env)
         .ok()
         .and_then(|value| value.parse().ok())
@@ -410,16 +416,24 @@ pub async fn run_shell(
         }
     }
     child.env("TMPDIR", &tmp).env(nmk_procs::MARKER_ENV, marker);
-    let output = tokio::time::timeout(timeout, child.output()).await;
+    // Dropping the losing branch kills `sh`; what it started is ended by its marker.
+    let output = tokio::select! {
+        output = tokio::time::timeout(timeout, child.output()) => Some(output),
+        _ = kept.changed() => None,
+    };
     let _ = tokio::fs::remove_dir_all(&tmp).await;
     let (status, text) = match output {
-        Err(_) => {
+        None => {
+            nmk_procs::stop_marked(vec![marker.to_owned()], Vec::new()).await;
+            anyhow::bail!("the run was stopped");
+        }
+        Some(Err(_)) => {
             nmk_procs::stop_marked(vec![marker.to_owned()], Vec::new()).await;
             let note = format!("超过 {} 秒没有结束", timeout.as_secs());
             tokio::fs::write(log, &note).await?;
             return Ok(Some(format!("{note}\n日志：{}", log.display())));
         }
-        Ok(output) => {
+        Some(Ok(output)) => {
             let output = output.context("start the command")?;
             let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
             text.push_str(&String::from_utf8_lossy(&output.stderr));
@@ -437,11 +451,12 @@ pub async fn run_shell(
     )))
 }
 
-/// Squash `heads` onto the head of the target branch and run every case's command in a
+/// Squash the delivered head onto the head of the target branch and run every case's command in a
 /// checkout of it, in order, stopping at the first failure. Evidence (one log per case) goes to
-/// `<store>/evidence/<change>/<run>/`. Background only.
-/// Example: (main, [9f1e2a], [("55b0", "cargo test")]) -> Passed(tree of the candidate).
-pub async fn run(job: &CmdJob) -> CmdOutcome {
+/// `<store>/evidence/<change>/<run>/`. Ends early
+/// once `kept` does. Background only.
+/// Example: (main, 9f1e2a, [("55b0", "cargo test")]) -> Passed(tree of the candidate).
+pub async fn run(job: &CmdJob, mut kept: Kept) -> CmdOutcome {
     let outcome = async {
         let base = crate::nmk_worktree::workspace_dir(&job.workspace)
             .context("NMK store directory is unavailable")?;
@@ -449,7 +464,7 @@ pub async fn run(job: &CmdJob) -> CmdOutcome {
             .await?
             .ok_or_else(|| anyhow::anyhow!("target branch {} is gone", job.trunk))?;
         let candidate =
-            match nmk_trunk::squash_commit(&job.repo, &old, &job.heads, "NMK candidate").await? {
+            match nmk_trunk::squash_commit(&job.repo, &old, &job.head, "NMK candidate").await? {
                 nmk_trunk::Squashed::Commit(commit, _) => commit,
                 nmk_trunk::Squashed::Conflict(files) => return Ok(CmdOutcome::Conflict(files)),
             };
@@ -460,7 +475,7 @@ pub async fn run(job: &CmdJob) -> CmdOutcome {
         )
         .await?;
         let checkout = Checkout::take(&job.repo, &job.repo_key, &candidate, &base).await?;
-        let ran = run_cases(job, &checkout.tree, &base, tree).await;
+        let ran = run_cases(job, &checkout.tree, &base, tree, &mut kept).await;
         checkout.remove().await;
         ran
     }
@@ -471,31 +486,28 @@ pub async fn run(job: &CmdJob) -> CmdOutcome {
 /// Run every case's command in `checkout`, in order, stopping at the first failure; one log per
 /// case under `<base>/evidence/<change>/<run>/`. `tree` is the candidate's tree object.
 /// Example: [("55b0", "true")] -> Passed(tree).
-async fn run_cases(job: &CmdJob, checkout: &Path, base: &Path, tree: String) -> Result<CmdOutcome> {
-    {
-        let evidence = base
-            .join("evidence")
-            .join(&job.change)
-            .join(format!("r{:016x}", rand::random::<u64>()));
-        tokio::fs::create_dir_all(&evidence).await?;
-        let marker = nmk_procs::marker(&job.workspace, "verify", rand::random());
-        for (case, command) in &job.cases {
-            let log = evidence.join(format!("{case}.log"));
-            if let Some(detail) = run_shell(
-                checkout,
-                command,
-                &marker,
-                &log,
-                ("GSDV_NMK_CMD_TIMEOUT_SECS", CMD_TIMEOUT),
-            )
-            .await?
-            {
-                return Ok(CmdOutcome::Failed {
-                    case: case.clone(),
-                    detail: format!("`{command}` {detail}"),
-                });
-            }
+async fn run_cases(
+    job: &CmdJob,
+    checkout: &Path,
+    base: &Path,
+    tree: String,
+    kept: &mut Kept,
+) -> Result<CmdOutcome> {
+    let evidence = base
+        .join("evidence")
+        .join(&job.change)
+        .join(format!("r{:016x}", rand::random::<u64>()));
+    tokio::fs::create_dir_all(&evidence).await?;
+    let marker = nmk_procs::marker(&job.workspace, VERIFY_MARKER, rand::random());
+    for (case, command) in &job.cases {
+        let log = evidence.join(format!("{case}.log"));
+        let limit = ("GSDV_NMK_CMD_TIMEOUT_SECS", CMD_TIMEOUT);
+        if let Some(detail) = run_shell(checkout, command, &marker, &log, kept, limit).await? {
+            return Ok(CmdOutcome::Failed {
+                case: case.clone(),
+                detail: format!("`{command}` {detail}"),
+            });
         }
-        Ok(CmdOutcome::Passed(tree))
     }
+    Ok(CmdOutcome::Passed(tree))
 }

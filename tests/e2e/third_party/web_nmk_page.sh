@@ -54,13 +54,13 @@ TASK = <<~MD
 
   未完成的说明。
 MD
-# c-main runs on Claude with a session recorded before: every start must resume it.
+# Main dialogues and N run on Claude; c-main with a session recorded before: every start must resume it.
 CMAIN_SESSION = '33333333-3333-4333-a333-333333333333'
 LEDGER = {ns: {shop: {label: 'Shop'}},
-          agents: {'c-main' => {provider: 'claude', sessions: {claude: CMAIN_SESSION}, session_providers: {claude: ''}},
+          agents: {'c-main' => {sessions: {claude: CMAIN_SESSION}, session_providers: {claude: ''}},
                    'c-shop' => {ns: 'shop', role: 'main', label: 'Shop'},
                    'n1' => {ns: 'main', role: 'n', label: 'ui'},
-                   'n2' => {ns: 'shop', role: 'n', label: 'api', provider: 'claude'},
+                   'n2' => {ns: 'shop', role: 'n', label: 'api'},
                    'm1' => {ns: 'main', role: 'm', label: 'alpha'},
                    'm2' => {ns: 'shop', role: 'm', label: 'beta'}},
           branches: {repos: {'' => 'main'}}, serials: {n: 2, m: 2}}
@@ -135,7 +135,7 @@ begin
     File.write(store, JSON.generate(active: 0,
                                     runtime_settings: {remote_server_enabled: true, remote_server_host: '127.0.0.1',
                                                        remote_server_port: @port},
-                                    workspaces: [{path: t.workspace, agent_kind: 'codex', nmk_settings: {mode: 'nmk'}}]))
+                                    workspaces: [{path: t.workspace, agent_kind: 'codex', nmk_settings: NmkV2Tui.settings({main: 'claude', n: 'claude'})}]))
     t.start
     t.baseline
 

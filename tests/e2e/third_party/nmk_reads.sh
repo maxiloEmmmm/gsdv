@@ -215,7 +215,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     end
     ledger['changes'] = {
       'c1' => change.('m2', 'main', a, 'CSV 导出', amendments: ['只要 UTF-8'],
-                      blocks: [{id: 7, action: {work: {agent: 'k13'}}, reason: '', since: now - 60_000,
+                      blocks: [{id: 7, action: 'work', reason: '', since: now - 60_000,
                                 waits_for: [{question: 'd1'}]}]),
       'c2' => change.('m2', 'main', b, 'Excel 导出'),
       'c3' => change.('m3', 'search', d, '模糊查找'),

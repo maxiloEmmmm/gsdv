@@ -2,8 +2,9 @@
 //! spec branch with the last one seen ([`crate::nmk_ledger::Ledger::see_docs`]), whoever
 //! changed it (a spec command or a direct commit), and routes each changed, new or removed
 //! node: nearest-ancestor owner, else the editing N's one M, else a 待确认 asking which M; never
-//! dropped. A repository seen for the first time is only a baseline. A removed node's open changes are cancelled first (a step deleted by a direct
-//! commit goes like `spec drop`).
+//! dropped. A repository seen for the first time, or on another spec branch than before, is only
+//! a baseline, except for the nodes gsdv itself just wrote there. A removed node's open changes
+//! are cancelled first (a step deleted by a direct commit goes like `spec drop`).
 use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
 use crate::nmk_ledger::{DocOutcome, DocsRead, GIT_EDITOR};
@@ -78,15 +79,12 @@ impl WorkspaceRuntime {
                 SpecSource::Directory => None,
             })
             .collect();
-        // A branch that is known and has no spec: neither read nor failed. A repository gsdv
-        // itself just wrote its first document into (`spec init`) had none either, whether or
-        // not a load saw it before.
+        // A branch that is known and has no spec: neither read nor failed.
         let bare: BTreeMap<PathBuf, String> = facts
             .spec_branches
             .iter()
             .filter(|(rel, _)| {
-                (!facts.sources.contains_key(*rel) && !facts.unread.contains_key(*rel))
-                    || view.spec_replies.iter().any(|wait| wait.repo == **rel)
+                !facts.sources.contains_key(*rel) && !facts.unread.contains_key(*rel)
             })
             .map(|(rel, branch)| (rel.clone(), branch.clone()))
             .collect();
@@ -113,7 +111,17 @@ impl WorkspaceRuntime {
         let Ok(ledger) = self.nmk_ledger(index) else {
             return;
         };
-        let load = DocsRead { read, bare, nodes };
+        let written = view
+            .spec_replies
+            .iter()
+            .flat_map(|wait| wait.nodes.iter().cloned())
+            .collect();
+        let load = DocsRead {
+            read,
+            bare,
+            nodes,
+            written,
+        };
         if !ledger.docs_differ(&load) {
             return;
         }
@@ -123,7 +131,7 @@ impl WorkspaceRuntime {
         let diff = ledger.see_docs(load);
         let at = crate::file_sink::now_ms();
         for node in &diff.removed {
-            self.nmk_cancel_vanished(index, node, at);
+            self.nmk_cancel_vanished(index, node);
             self.nmk_route_doc(index, node, How::Removed, at);
         }
         for node in &diff.changed {
@@ -195,8 +203,8 @@ impl WorkspaceRuntime {
     /// Cancel the open changes on a node a load no longer has, or below it, as `spec drop`
     /// would (a drop's own were cancelled with its commit already). Example: step 11d67a gone
     /// from task qkm7 with c6 open -> c6 cancelled by "gsdv", its M (and K) read why.
-    fn nmk_cancel_vanished(&mut self, index: usize, node: &str, at: u64) {
-        let Ok(ledger) = self.nmk_ledger_mut(index) else {
+    fn nmk_cancel_vanished(&mut self, index: usize, node: &str) {
+        let Ok(ledger) = self.nmk_ledger(index) else {
             return;
         };
         let open: Vec<String> = ledger
@@ -206,9 +214,8 @@ impl WorkspaceRuntime {
             .map(|(id, _)| id.clone())
             .collect();
         for change in open {
-            if let Err(error) =
-                ledger.cancel_change(&change, "gsdv", &format!("{node} 已从规格中删除"), at)
-            {
+            let reason = format!("{node} 已从规格中删除");
+            if let Err(error) = self.nmk_cancel_change(index, &change, "gsdv", &reason) {
                 log::warn!("NMK could not cancel {change} of a deleted node: {error}");
             }
         }

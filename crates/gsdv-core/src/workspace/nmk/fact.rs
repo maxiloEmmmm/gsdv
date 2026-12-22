@@ -75,7 +75,7 @@ impl WorkspaceRuntime {
             .filter(|(_, change)| super::doc_route::at_or_below(&change.node, node))
             .filter(|(_, change)| change.node != node)
             .map(|(id, change)| {
-                let plan = change.amendments.len() as u64;
+                let plan = change.plan_round();
                 (id.clone(), change.m.clone(), change.node.clone(), plan)
             })
             .collect();

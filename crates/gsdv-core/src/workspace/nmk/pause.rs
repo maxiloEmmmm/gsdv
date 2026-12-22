@@ -18,7 +18,6 @@ impl WorkspaceRuntime {
             reported_by: EnvironmentPause::USER.to_owned(),
             reason: reason.to_owned(),
             at: crate::file_sink::now_ms(),
-            stopped: Vec::new(),
         });
         crate::nmk_journal::record(
             &self.slots[index].data.path,
@@ -29,8 +28,8 @@ impl WorkspaceRuntime {
         Ok(())
     }
 
-    /// Lift the pause of the workspace at `index`: clear it, start the agents it stopped, queue
-    /// the recorded `--cmd` runs again and run the lanes. Example: m1:k13 `halt "磁盘满"` then
+    /// Lift the pause of the workspace at `index`: clear it, queue the recorded `--cmd`
+    /// runs again and run the lanes. Example: m1:k13 `halt "磁盘满"` then
     /// the click -> no pause, journal `resume`, c34's gate runs; no pause -> nothing.
     pub(super) fn nmk_resume_pause(&mut self, index: usize) -> Result<(), String> {
         let path = self.slots[index].data.path.clone();
@@ -42,11 +41,6 @@ impl WorkspaceRuntime {
             NmkEvent::Resume,
             serde_json::json!({"by": "user", "reported_by": pause.reported_by, "reason": pause.reason}),
         );
-        for id in &pause.stopped {
-            if let Err(error) = self.nmk_ensure_running(index, id) {
-                log::warn!("NMK could not start {id} after the pause: {error}");
-            }
-        }
         self.nmk_verify_resume(index);
         self.nmk_run_merge(index);
         self.mark_render_dirty();

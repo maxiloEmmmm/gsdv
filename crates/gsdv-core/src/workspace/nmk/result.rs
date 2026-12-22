@@ -9,9 +9,10 @@
 //! `--cmd` cases run after the reply (verify.rs); without any, the delivery is recorded at once.
 use super::cmd::{Later, Out, refuse};
 use super::*;
-use crate::nmk_block::BlockedAction;
+use crate::nmk_block::{BlockedAction, Blocks};
 use crate::nmk_branch::{self, Checked};
 use crate::nmk_journal::{self, NmkEvent};
+use crate::nmk_ledger::Ledger;
 use crate::nmk_verify::{
     NmkCaseClaim, NmkCaseProof, NmkVerified, NmkVerifyRun, NmkVerifyState, Purpose,
 };
@@ -88,11 +89,37 @@ fn step_of(node: &str) -> &str {
     node.rsplit('/').next().unwrap_or(node)
 }
 
-/// Why M reads the diff of a delivery before it merges, or None: only tests (or
-/// other non-product paths) changed, or a case was declared with `--on` or `--note`.
+/// Why `change` takes no `result` now, checked before and after the branch check: its delivery
+/// is settled, its work waits, or it has no worktree. Example: c34 held by `depend c7` ->
+/// Err("c34 的工作在等 c7：…").
+fn refuse_result(ledger: &Ledger, change_id: &str) -> Result<(), String> {
+    ledger.refuse_settled(change_id)?;
+    let blocks = &ledger.changes[change_id].blocks;
+    if let Some(hold) = blocks.held(&BlockedAction::Work) {
+        let waits: Vec<&str> = hold.waits_for.iter().map(|wait| wait.id()).collect();
+        return Err(format!(
+            "{change_id} 的工作在等 {}：都完成后 gsdv 通知你，再 result",
+            waits.join("、")
+        ));
+    }
+    if let Some(hold) = blocks.held(&BlockedAction::Worktree) {
+        return Err(format!(
+            "{change_id} 的工作被挡住：{}。修好后再跑 `worktree {change_id}`",
+            hold.reason
+        ));
+    }
+    Ok(())
+}
+
+/// Why M reads the diff of a delivery before it merges, or None: only tests (or other
+/// non-product paths) changed, a case was declared with `--on` or `--note`, or the step has no
+/// cases at all, so nothing was verified.
 /// Example: (["tests/e2e/a.sh"], {}) -> Some("改动全在测试路径（tests/e2e/a.sh）").
 fn review_reason(files: &[String], cases: &BTreeMap<String, NmkCaseProof>) -> Option<String> {
     let mut why = Vec::new();
+    if cases.is_empty() {
+        why.push("这个 step 没有写 case，没有验证过".to_owned());
+    }
     if crate::nmk_test_paths::test_only(files) {
         why.push(format!("改动全在测试路径（{}）", nmk_branch::sample(files)));
     }
@@ -176,9 +203,9 @@ async fn prove(
 }
 
 impl WorkspaceRuntime {
-    /// K `k` of M `m` delivers `change_id`: refused at once when the ledger says no, answered
-    /// at once for a repeat of the recorded result, else checked in the background (the reply
-    /// waits). Example: k13 `result c34 "done" --case a1 --cmd "make t"` -> gate queued.
+    /// K `k` of M `m` delivers `change_id`: refused at once when the ledger says no, else
+    /// checked in the background (the reply waits). Example: k13 `result c34 "done" --case a1
+    /// --cmd "make t"` -> gate queued.
     pub(super) fn nmk_result(
         &mut self,
         index: usize,
@@ -188,16 +215,9 @@ impl WorkspaceRuntime {
         claims: Vec<(String, NmkCaseClaim)>,
         later: &mut Option<Later>,
     ) -> Result<Out, Out> {
-        let begin = match self.nmk_result_begin(index, k, change_id, text, claims) {
-            Ok(Some(begin)) => begin,
-            Ok(None) => {
-                return Ok(Out {
-                    text: format!("{change_id} 的这份 result 已经记下，结束本轮。"),
-                    json: json!({"change": change_id, "duplicate": true}),
-                });
-            }
-            Err(error) => return Err(refuse(error)),
-        };
+        let begin = self
+            .nmk_result_begin(index, k, change_id, text, claims)
+            .map_err(refuse)?;
         let Some(later) = later.take() else {
             return Err(refuse("this reply cannot wait"));
         };
@@ -241,8 +261,8 @@ impl WorkspaceRuntime {
         })
     }
 
-    /// The ledger checks of a `result`; Ok(None) for a repeat of the recorded one.
-    /// Example: k13 on c34 held by `depend c7` -> Err("c34 的工作被挡住：…").
+    /// The ledger checks of a `result` and what its branch check needs.
+    /// Example: k13 on c34 held by `depend c7` -> Err("c34 的工作在等 c7：…").
     fn nmk_result_begin(
         &self,
         index: usize,
@@ -250,58 +270,13 @@ impl WorkspaceRuntime {
         change_id: &str,
         text: &str,
         claims: Vec<(String, NmkCaseClaim)>,
-    ) -> Result<Option<ResultBegin>, String> {
+    ) -> Result<ResultBegin, String> {
         if text.trim().is_empty() {
             return Err("result needs a text".into());
         }
         let ledger = self.nmk_ledger(index)?;
-        // An accepted change is settled: a repeat or a new declaration alike is refused.
-        ledger.refuse_settled(change_id)?;
-        let change = ledger
-            .changes
-            .get(change_id)
-            .ok_or_else(|| format!("no change {change_id}"))?;
-        let held = BlockedAction::Work {
-            agent: k.to_owned(),
-        };
-        if let Some(block) = change.blocks.iter().find(|block| block.action == held) {
-            let waits: Vec<&str> = block.waits_for.iter().map(|w| w.id()).collect();
-            return Err(if waits.is_empty() {
-                format!(
-                    "{change_id} 的工作被挡住：{}。等 M `continue {change_id}`",
-                    block.reason
-                )
-            } else {
-                format!(
-                    "{change_id} 的工作在等 {}：都完成后 gsdv 通知你，再 result",
-                    waits.join("、")
-                )
-            });
-        }
-        let plan = change.plan_round();
-        let duplicate = change.results.get(k).is_some_and(|stored| stored == text)
-            && change
-                .deliveries
-                .get(k)
-                .filter(|delivery| delivery.plan == plan)
-                .is_some_and(|delivery| delivery.verified.answers(&claims));
-        if duplicate {
-            return Ok(None);
-        }
-        // The `--cmd` run of this result is recorded and queued or running: a repeat is the
-        // same result, another text or other claims wait for its outcome.
-        if let Some(run) = change
-            .verify
-            .as_ref()
-            .filter(|run| run.purpose == Purpose::Gate && run.worker == k && run.plan == plan)
-        {
-            if run.text == text && run.verified.answers(&claims) {
-                return Ok(None);
-            }
-            return Err(format!(
-                "{change_id} plan {plan} 的 --cmd 还在跑；结果会作为信挂在 {change_id} 上。结束本轮。"
-            ));
-        }
+        refuse_result(ledger, change_id)?;
+        let change = &ledger.changes[change_id];
         let tree = ledger
             .worktrees
             .get(change_id)
@@ -328,17 +303,17 @@ impl WorkspaceRuntime {
             .map(|(id, other)| (id.clone(), other.branch.clone()))
             .collect();
         let cases = self.nmk_case_check(index, change_id, claims)?;
-        Ok(Some(ResultBegin {
+        Ok(ResultBegin {
             k: k.to_owned(),
             change_id: change_id.to_owned(),
             text: text.to_owned(),
-            plan,
+            plan: change.plan_round(),
             branch: change.branch.clone(),
             tree,
             trunk,
             others,
             cases,
-        }))
+        })
     }
 
     /// Where a result's cases are read and its evidence kept.
@@ -361,8 +336,8 @@ impl WorkspaceRuntime {
             .join(change_id)
             .join(format!("r{:016x}", rand::random::<u64>()));
         let on_before = change
-            .deliveries
-            .values()
+            .delivery
+            .iter()
             .flat_map(|delivery| delivery.verified.cases.iter())
             .filter_map(|(case, proof)| match proof {
                 NmkCaseProof::On { machine, .. } => Some((case.clone(), machine.clone())),
@@ -461,12 +436,9 @@ impl WorkspaceRuntime {
         };
         let cases = proofs?;
         let ledger = self.nmk_ledger(index)?;
-        ledger.refuse_settled(change_id)?;
-        let change = ledger
-            .changes
-            .get(change_id)
-            .ok_or_else(|| format!("no change {change_id}"))?;
-        if change.plan_round() != plan || change.branch != branch {
+        refuse_result(ledger, change_id)?;
+        let change = &ledger.changes[change_id];
+        if change.plan_round() != plan {
             return Err(format!(
                 "{change_id} moved on while your result was checked; read `inbox` and deliver again"
             ));
@@ -476,13 +448,29 @@ impl WorkspaceRuntime {
                 "{change_id} is no longer declared to you; ask your M"
             ));
         }
+        // The same commit delivered the same way again, its run queued or its delivery in play.
+        // Anything else is a newer version: it takes the place of the one before.
+        let known = change
+            .verify
+            .as_ref()
+            .map(|run| (&run.head, &run.text, &run.verified))
+            .or_else(|| {
+                let now = change.current()?;
+                Some((&now.head, &now.text, &now.verified))
+            });
+        if known.is_some_and(|(at, said, verified)| {
+            *at == head && said == text && verified.repeats(&cases)
+        }) {
+            return Ok(Out {
+                text: format!("{change_id} 的这份 result 已经记下，结束本轮。"),
+                json: json!({"change": change_id, "duplicate": true}),
+            });
+        }
         let review = review_reason(&files, &cases);
         let run = NmkVerifyRun {
             purpose: Purpose::Gate,
-            worker: k.to_owned(),
             plan,
             head,
-            branch: branch.to_owned(),
             text: text.to_owned(),
             empty: files.is_empty(),
             verified: NmkVerified {
@@ -504,11 +492,14 @@ impl WorkspaceRuntime {
                 json: json!({"change": change_id, "branch": branch, "verify": "running"}),
             });
         }
-        let outcome = self.nmk_delivery_verified(index, change_id, &run)?;
+        let recorded = if run.empty { "empty" } else { "queued" };
+        let review = run.verified.review.clone();
+        self.nmk_delivery_verified(index, change_id, run);
+        self.nmk_run_merge(index);
         Ok(Out {
             text: format!("{change_id} 已交付（{} 个文件）。结束本轮。", files.len()),
             json: json!({"change": change_id, "branch": branch, "files": files.len(),
-                    "recorded": outcome, "review": run.verified.review}),
+                    "recorded": recorded, "review": review}),
         })
     }
 }

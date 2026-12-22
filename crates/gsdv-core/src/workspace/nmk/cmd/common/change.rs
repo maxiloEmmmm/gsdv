@@ -1,6 +1,6 @@
 //! `change C`: everything about one change — node and document, M and declared K, branch and
-//! worktree, request text and amendments, plan spec snapshots, deliveries with their proofs
-//! and merges, results, review rounds, verification, holds and who waits on it, its questions
+//! worktree, request text and amendments, plan spec snapshots, delivery with its proofs
+//! and where it stands, review rounds, verification, holds and who waits on it, its questions
 //! and its mail. Mail bodies only for its M and its declared K; others see the headers.
 use super::super::{Handled, Out, refuse};
 use super::fmt;
@@ -65,10 +65,10 @@ pub(super) fn run(view: &View, id: &str) -> Handled {
         None => text.push_str("\nworktree 还没建（M `declare` 或 K `worktree` 时建）"),
     }
     spec(&mut text, change);
-    deliveries(&mut text, change);
+    delivery(&mut text, change);
     reviews(&mut text, view, change);
     verify(&mut text, change);
-    holds(&mut text, view, change);
+    holds(&mut text, view, id, change);
     let waited_by = waited_by(view, id);
     if !waited_by.is_empty() {
         text.push_str(&format!("\n被等：{}", waited_by.join("、")));
@@ -148,21 +148,16 @@ fn spec(text: &mut String, change: &Change) {
     }
 }
 
-/// Deliveries per K with their proofs and merge state, and the K results. Example:
-/// "\n交付 k13 plan 1 @ 3f2a9c1 · 合入 integrated · case a1 --cmd make t".
-fn deliveries(text: &mut String, change: &Change) {
-    for (k, delivery) in &change.deliveries {
+/// The delivery with its proofs and where it stands. Example: "\n交付 plan 1 @ 3f2a9c1 · 已进试
+/// 合并（2 个文件）\n  case a1 --cmd make t\n结果：导出完成".
+fn delivery(text: &mut String, change: &Change) {
+    if let Some(delivery) = &change.delivery {
         text.push_str(&format!(
-            "\n交付 {k} plan {} @ {}",
+            "\n交付 plan {} @ {} · {}",
             delivery.plan,
-            short(&delivery.head)
+            short(&delivery.head),
+            merge_text(&delivery.merge)
         ));
-        if delivery.conflict {
-            text.push_str(" · 已退回解决冲突");
-        }
-        if let Some(merge) = change.merges.get(k) {
-            text.push_str(&format!(" · 合入 {}", merge_text(merge)));
-        }
         for (case, proof) in &delivery.verified.cases {
             let proof = match proof {
                 NmkCaseProof::Cmd(command) => format!("--cmd {command}"),
@@ -176,9 +171,7 @@ fn deliveries(text: &mut String, change: &Change) {
         if let Some(review) = &delivery.verified.review {
             text.push_str(&format!("\n  M 看 diff：{review}"));
         }
-    }
-    for (k, result) in &change.results {
-        text.push_str(&format!("\n结果 {k}：{result}"));
+        text.push_str(&format!("\n结果：{}", delivery.text));
     }
 }
 
@@ -189,23 +182,25 @@ fn merge_text(merge: &MergeStatus) -> String {
         MergeStatus::Integrated { files } => format!("已进试合并（{} 个文件）", files.len()),
         MergeStatus::Landed { files } => format!("已合入（{} 个文件）", files.len()),
         MergeStatus::Empty => "无改动".to_owned(),
-        MergeStatus::Conflict { detail } => format!("冲突：{detail}"),
+        MergeStatus::Conflict { detail } => format!("已退回解决冲突：{detail}"),
+        MergeStatus::Withdrawn => "不再算数（退回、作废或有新的交付）".to_owned(),
         MergeStatus::Waiting { behind } => format!("等 {} 的裁决", behind.join("、")),
     }
 }
 
-/// Review rounds, e.g. "\n验收 #2 待裁决 · 导出按钮完成（3 分钟前）".
+/// Review rounds, e.g. "\n验收 #2 待裁决 @ 3f2a9c1 · 导出按钮完成（3 分钟前）".
 fn reviews(text: &mut String, view: &View, change: &Change) {
     for review in &change.reviews {
         let status = match &review.status {
             ReviewStatus::Pending => "待裁决".to_owned(),
             ReviewStatus::Accepted => "已通过".to_owned(),
-            ReviewStatus::Superseded => "需求已变，作废".to_owned(),
+            ReviewStatus::Superseded => "作废（又交付了，或需求变了）".to_owned(),
             ReviewStatus::Returned { feedback } => format!("已退回：{feedback}"),
         };
         text.push_str(&format!(
-            "\n验收 #{} {status} · {}（{}）",
+            "\n验收 #{} {status} @ {} · {}（{}）",
             review.round,
+            short(&review.head),
             review.summary,
             fmt::ago(view.now, review.at)
         ));
@@ -215,15 +210,15 @@ fn reviews(text: &mut String, view: &View, change: &Change) {
     }
 }
 
-/// The `--cmd` run in flight and the failed ones, e.g. "\n验证 gate 运行中（k13 plan 1）".
+/// The `--cmd` run in flight and the failed ones, e.g. "\n验证 gate running（plan 1 @ 3f2a9c1）".
 fn verify(text: &mut String, change: &Change) {
     if let Some(run) = &change.verify {
         text.push_str(&format!(
-            "\n验证 {} {}（{} plan {}）",
+            "\n验证 {} {}（plan {} @ {}）",
             run.purpose.name(),
             serde_tag(&run.state),
-            run.worker,
-            run.plan
+            run.plan,
+            short(&run.head)
         ));
     }
     for failure in &change.verify_failures {
@@ -234,11 +229,12 @@ fn verify(text: &mut String, change: &Change) {
 
 /// The holds on the change with each target's state, e.g. "\n阻塞 k13 的工作：等 c7（✓）、
 /// d24 · 原因 …".
-fn holds(text: &mut String, view: &View, change: &Change) {
+fn holds(text: &mut String, view: &View, id: &str, change: &Change) {
     for block in &change.blocks {
         let what = match &block.action {
             BlockedAction::Land => "合入".to_owned(),
-            BlockedAction::Work { agent } => format!("{agent} 的工作"),
+            BlockedAction::Work => format!("{} 的工作", view.ledger.worker(id)),
+            BlockedAction::Worktree => "worktree".to_owned(),
         };
         text.push_str(&format!(
             "\n阻塞 {what}（{}）",

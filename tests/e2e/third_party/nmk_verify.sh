@@ -20,6 +20,15 @@
 # - an accepted change that only waits to land, its M stopped by the main dialogue, then a restart in
 #   the Agents view: it lands, the M is not started nor nudged;
 # - a delivery that changes nothing still lands (check-off only);
+# - a delivered change declared to another K, while its gate runs or while the M reads its diff,
+#   keeps its delivery and lands it;
+# - a second `result` while the M reads the first: round 1 is superseded, the mail names round 2 and
+#   its commit, `accept C 1` is refused, `accept C 2` lands the second version; the same commit
+#   delivered another way is a new round too;
+# - a landing `--cmd` that fails does not stop the change queued behind it;
+# - a step without cases goes to the M, lands on its `accept` and is checked off;
+# - a check-off that could not go in (the spec branch locked) is tried again by itself;
+# - `amend` takes a pending round and a running `--cmd` with it, an accepted change refuses it;
 # - a trunk rewritten like `git pull --rebase` (and edited again) does not retract deliveries
 #   cut before it: both deliver, land and keep the trunk's document;
 # - a K's `depend` on a landing and a question: when both are done, one DependencyMet mail
@@ -39,8 +48,10 @@ steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' 
          'se0005' => 'Epsilon', 'sf0006' => 'Zeta', 'sg0007' => 'Eta', 'sh0008' => 'Theta',
          'si0009' => 'Iota', 'sj0010' => 'Kappa', 'sk0011' => 'Lambda', 'sl0012' => 'Mu',
          'sm0013' => 'Nu', 'sn0014' => 'Xi', 'so0015' => 'Omicron', 'sp0016' => 'Pi',
-         'sq0017' => 'Rho', 'sr0018' => 'Sigma', 'st0019' => 'Tau'}
-scene = NmkScene.new('verify', ms: %w[m1], steps: steps)
+         'sq0017' => 'Rho', 'sr0018' => 'Sigma', 'st0019' => 'Tau', 'su0020' => 'Upsilon',
+         'sv0021' => 'Phi', 'sw0022' => 'Chi', 'sx0023' => 'Psi', 'sy0024' => 'Omega', 'sz0025' => 'Digamma',
+         'ta0026' => 'Stigma', 'tb0027' => 'Koppa', 'tc0028' => 'Sampi'}
+scene = NmkScene.new('verify', ms: %w[m1], steps: steps, bare: %w[sy0024])
 check = scene.method(:check)
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
 # The change of each step, in the order started. Example: change.('sa0001') -> "c1".
@@ -89,6 +100,8 @@ begin
   mine = scene.json('m1', ['inbox'])
   check.(mine['mail'].any? { |mail| mail['kind'] == 'review' && mail['text'].include?("accept #{b} 1") }, 'm1 is asked to read the diff', mine)
   scene.json('m1', ['return', b, '1', '缺少真正的实现'])
+  flight = scene.json('m1', ['change', b])['flight']
+  check.(flight['state']['state'] == 'developing' && flight['since'], 'a returned change is in development again, with its age', flight)
   k2 = scene.json('m1', ['inbox'], as: 'k2')
   check.(k2['mail'].any? { |mail| mail['kind'] == 'returned' && mail['text'].include?('缺少真正的实现') }, 'k2 reads the return', k2)
   scene.commit(tree.(b), 'src/beta.txt', "beta\n")
@@ -125,6 +138,140 @@ begin
   landed.(f)
   check.(ticked.('sf0006') && rows.('trunk_advance', f).size == 1, 'the empty change checked its step off', rows.('land', f))
   puts 'ok no diff: the change landed as its step\'s check-off'
+
+  # 1. The change is declared to another K after its delivery: the delivery stays the change's.
+  statuses = ->(c) { scene.ledger.dig('changes', c, 'reviews').to_a.map { |r| r['status'].is_a?(Hash) ? r['status'].keys.first : r['status'] } }
+  rounds = ->(c, n) { scene.wait_for("#{c} manager review #{n}") { rows.('manager_review', c).size == n } }
+  moved = change.('su0020')
+  scene.json('m1', ['declare', 'k20', moved])
+  scene.commit(tree.(moved), 'tests/upsilon_test.txt', "upsilon\n")
+  deliver.('k20', 'su0020', ['--cmd', 'test -f tests/upsilon_test.txt'])
+  rounds.(moved, 1)
+  scene.json('m1', ['declare', 'k21', moved])
+  scene.json('m1', ['accept', moved, '1'])
+  landed.(moved)
+  check.(scene.git('ls-tree', '--name-only', 'main', 'tests/upsilon_test.txt') != '' && ticked.('su0020'), 'the delivery of k20 landed under k21')
+  gate = change.('tc0028')
+  scene.json('m1', ['declare', 'k22', gate])
+  scene.commit(tree.(gate), 'src/sampi.txt', "sampi\n")
+  deliver.('k22', 'tc0028', ['--cmd', 'sleep 3; test -f src/sampi.txt'])
+  scene.json('m1', ['declare', 'k23', gate])
+  landed.(gate, 30)
+  check.(scene.git('show', 'main:src/sampi.txt') == 'sampi', 'its running gate counts under the new K')
+  puts 'ok declared to another K after the delivery: the delivery and its running gate stay with the change'
+
+  # 2. A second result while the M reads the first: only what the M read lands.
+  twice = change.('sv0021')
+  scene.json('m1', ['declare', 'k24', twice])
+  phi = ['--cmd', 'test -f tests/phi_test.txt']
+  scene.commit(tree.(twice), 'tests/phi_test.txt', "v1\n")
+  deliver.('k24', 'sv0021', phi)
+  rounds.(twice, 1)
+  scene.commit(tree.(twice), 'tests/phi_test.txt', "v2\n")
+  row = deliver.('k24', 'sv0021', phi)
+  check.(row['status'].zero? && !JSON.parse(row['out'])['duplicate'], 'the same words on a new commit are a new delivery', row)
+  rounds.(twice, 2)
+  head = scene.git('rev-parse', 'HEAD', dir: tree.(twice))
+  mail = scene.json('m1', ['inbox'])['mail'].select { |m| m['kind'] == 'review' }.last
+  check.(mail['text'].include?("accept #{twice} 2") && mail['text'].include?(head[0, 10]) && mail['text'].include?('第 1 轮作废'), 'the mail names round 2, its commit and that round 1 is void', mail)
+  row = scene.run('m1', ['accept', twice, '1'])
+  check.(row['status'] == 1 && row['err'].include?("#{twice} 第 1 轮已作废") && row['err'].include?('第 2 轮'), 'round 1 takes no verdict', row)
+  # The same commit, verified another way: a new round, though the trial tree does not change.
+  row = deliver.('k24', 'sv0021', phi)
+  check.(JSON.parse(row['out'])['duplicate'], 'a plain repeat is told so', row)
+  deliver.('k24', 'sv0021', ['--cmd', 'grep -q v2 tests/phi_test.txt'])
+  rounds.(twice, 3)
+  check.(scene.run('m1', ['return', twice, '2', 'x'])['status'] == 1, 'round 2 is void as well')
+  scene.json('m1', ['accept', twice, '3'])
+  landed.(twice)
+  check.(scene.git('show', 'main:tests/phi_test.txt') == 'v2' && statuses.(twice) == %w[superseded superseded accepted], 'the accepted commit landed', statuses.(twice))
+  puts 'ok a second result supersedes the round the M reads: old rounds refused, the accepted commit lands'
+
+  # 8. The landing --cmd of the first in the queue fails: the one behind it lands.
+  first, behind = change.('sw0022'), change.('sx0023')
+  scene.json('m1', ['declare', 'k25', first])
+  scene.json('m1', ['declare', 'k26', behind])
+  scene.commit(tree.(first), 'tests/chi_test.txt', "chi\n")
+  scene.commit(tree.(behind), 'tests/psi_test.txt', "psi\n")
+  deliver.('k25', 'sw0022', ['--cmd', 'sleep 4; test ! -f src/blocker.txt'])
+  deliver.('k26', 'sx0023', ['--cmd', 'true'])
+  rounds.(first, 1)
+  rounds.(behind, 1)
+  scene.commit(scene.workspace, 'src/blocker.txt', "in the way\n")
+  scene.json('m1', ['accept', first, '1'])
+  scene.json('m1', ['accept', behind, '1'])
+  landed.(behind, 40)
+  check.(statuses.(first) == ['returned'] && !scene.ledger.dig('changes', first, 'landed_at'), 'the first went back', scene.ledger.dig('changes', first))
+  flight = scene.json('m1', ['change', first])['flight']
+  check.(flight['state']['state'] == 'failed', 'and reads as failed', flight)
+  puts 'ok land queue: a landing --cmd that fails does not stop the change behind it'
+
+  # 10. A step without cases: nothing verified it, so the M reads the diff; it is checked off.
+  bare = change.('sy0024')
+  scene.json('m1', ['declare', 'k27', bare])
+  scene.commit(tree.(bare), 'src/omega.txt', "omega\n")
+  row = scene.run('m1', {argv: ['--json', 'result', 'done', '--change', bare], as: 'k27'})
+  check.(row['status'].zero?, 'a result without cases', row)
+  rounds.(bare, 1)
+  mail = scene.json('m1', ['inbox'])['mail'].select { |m| m['kind'] == 'review' }.last
+  check.(mail['text'].include?('没有写 case'), 'the M is told why', mail)
+  scene.json('m1', ['accept', bare, '1'])
+  landed.(bare)
+  check.(ticked.('sy0024') && scene.git('show', 'main:src/omega.txt') == 'omega', 'landed and checked off')
+  puts 'ok a step without cases: read by the M, landed, checked off'
+
+  # 11. The check-off cannot go in (the spec branch is locked): owed until it is in.
+  scene.open('c-main')
+  side = change.('sz0025')
+  row = scene.run('c-main', ['branch', scene.node('sz0025'), 'side', '--from', 'main'])
+  check.(row['status'].zero?, 'the step gets a target branch of its own', row)
+  scene.json('m1', ['declare', 'k28', side])
+  scene.commit(tree.(side), 'src/digamma.txt', "digamma\n")
+  lock = File.join(scene.workspace, '.git', 'refs', 'heads', 'main.lock')
+  File.write(lock, '')
+  deliver.('k28', 'sz0025', ['--cmd', 'test -f src/digamma.txt'])
+  landed.(side)
+  scene.wait_for('the check-off tried') { scene.journal.any? { |r| r['ev'] == 'merge_failed' || (r['ev'] == 'land' && r['change'] == side && r['outcome'] == 'check_waits') } }
+  check.(!ticked.('sz0025'), 'not checked off while locked')
+  File.delete(lock)
+  scene.wait_for('the owed check-off', 50) { ticked.('sz0025') }
+  puts 'ok check-off: kept owed and tried again by itself once the spec branch is free'
+
+  # 4. amend: what was delivered for the old plan is void.
+  voided = change.('ta0026')
+  scene.json('m1', ['declare', 'k29', voided])
+  scene.commit(tree.(voided), 'tests/stigma_test.txt', "stigma\n")
+  stigma = ['--cmd', 'test -f tests/stigma_test.txt']
+  deliver.('k29', 'ta0026', stigma)
+  rounds.(voided, 1)
+  amend = ->(c, step) { scene.run('c-main', ['amend', c, '--invalidates', scene.case_of(step), '预期变了']) }
+  check.(amend.(voided, 'ta0026')['status'].zero?, 'amended while the M reads the diff')
+  scene.wait_for('round 1 superseded') { statuses.(voided) == ['superseded'] }
+  row = scene.run('m1', ['accept', voided, '1'])
+  check.(row['status'] == 1 && row['err'].include?('已作废'), 'the round of the old plan takes no verdict', row)
+  check.(scene.json('m1', ['change', voided])['flight']['state']['state'] == 'developing', 'back in development')
+  scene.wait_for('out of the trial worktree') { !scene.ledger['lanes'].to_a.to_json.include?("\"#{voided}\"") }
+  deliver.('k29', 'ta0026', stigma)
+  rounds.(voided, 2)
+  question = scene.json('m1', ['ask', '现在合入吗？'])['question']
+  scene.json('m1', ['block', voided, '--hold', 'land', '--wait', question])
+  scene.json('m1', ['accept', voided, '2'])
+  row = amend.(voided, 'ta0026')
+  check.(row['status'] == 1 && row['err'].include?('accepted and landing'), 'an accepted change takes no amend', row)
+  scene.json('m1', ['withdraw', question, '合'])
+  landed.(voided)
+  # A --cmd that runs is stopped with everything it started.
+  running = change.('tb0027')
+  scene.json('m1', ['declare', 'k30', running])
+  scene.commit(tree.(running), 'src/koppa.txt', "koppa\n")
+  sleeping = -> { system('pgrep', '-qf', 'sleep 300.27') }
+  deliver.('k30', 'tb0027', ['--cmd', 'sleep 300.27; true'])
+  scene.wait_for('the gate runs') { sleeping.() }
+  check.(amend.(running, 'tb0027')['status'].zero?, 'amended while the gate runs')
+  scene.wait_for('its command is gone', 15) { !sleeping.() }
+  deliver.('k30', 'tb0027', ['--cmd', 'test -f src/koppa.txt'])
+  landed.(running)
+  puts 'ok amend: the pending round and the running --cmd go, an accepted change refuses it'
 
   # G. Trunk rewritten (like `git pull --rebase`) and edited again: deliveries cut before it go in.
   g, h = change.('sg0007'), change.('sh0008')

@@ -1,6 +1,6 @@
 //! Changes: one development of an M on a step, with its own branch and worktree; opened by its
 //! M with `start`.
-use super::{AgentRole, Delivery, LaneKey, Ledger, LedgerError, MergeStatus, Review};
+use super::{AgentRole, Delivery, LaneKey, Ledger, LedgerError, Review};
 use super::{SpecSnapshot, require_text};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -30,15 +30,9 @@ pub struct Change {
     /// Delivery rounds and their verdicts, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviews: Vec<Review>,
-    /// Latest result per K label, e.g. k13 -> "done: …"; read by queries, never pushed.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub results: BTreeMap<String, String>,
-    /// Delivered branch head per K label, e.g. k13 -> nmk/main/c34 at 3f2a.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub deliveries: BTreeMap<String, Delivery>,
-    /// Integration state per K label, e.g. k13 -> integrated.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub merges: BTreeMap<String, MergeStatus>,
+    /// Its one delivery: the last `result` recorded, in play or not ([`Change::current`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Delivery>,
     /// The `--cmd` run in flight (gate or landing), written before it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<crate::nmk_verify::NmkVerifyRun>,
@@ -54,7 +48,8 @@ pub struct Change {
     /// Set when it was cancelled; it is closed from then on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancelled: Option<crate::nmk_cancel::NmkCancel>,
-    /// When it entered the state the progress view shows.
+    /// When it entered the state the views show. Written only by
+    /// `workspace/nmk/stamp.rs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_since: Option<crate::nmk_progress::NmkStateSince>,
     /// Unix milliseconds when it landed; it is closed from then on.
@@ -97,9 +92,7 @@ impl Ledger {
             amendments: Vec::new(),
             plan_specs: BTreeMap::new(),
             reviews: Vec::new(),
-            results: BTreeMap::new(),
-            deliveries: BTreeMap::new(),
-            merges: BTreeMap::new(),
+            delivery: None,
             verify: None,
             verify_failures: VecDeque::new(),
             blocks: Vec::new(),

@@ -8,7 +8,6 @@
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_ledger::{LaneKey, MailKind};
-use crate::nmk_progress::ChangeState;
 use crate::workflow_load::SpecRewrite;
 use serde_json::json;
 
@@ -49,11 +48,11 @@ impl WorkspaceRuntime {
             .iter()
             .filter(|(_, change)| change.is_open() && change.base.as_ref() == Some(&lane))
             .map(|(id, change)| {
-                let stage = match crate::nmk_read::flight(ledger, id, change).state {
-                    ChangeState::Verifying | ChangeState::Accepting | ChangeState::Landing => {
-                        Stage::Delivered
-                    }
-                    _ => Stage::Developing,
+                // Also a delivery that waits or whose landing is held is in gsdv's hands.
+                let stage = if change.verify.is_some() || change.current().is_some() {
+                    Stage::Delivered
+                } else {
+                    Stage::Developing
                 };
                 (id.clone(), change.m.clone(), change.branch.clone(), stage)
             })

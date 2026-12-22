@@ -57,7 +57,7 @@
 ## 交付与验收
 
 - K `result` 交付；每条 case 都是 `--cmd` 且都通过的，gsdv 自动验收、排队合入，合入后 C 上有一封 [已合入] 信。
-- gsdv 只看得出 `--cmd` 的退出码和改了哪些路径。三种交付交给你读 diff，你收到 [看 diff] 信：改动全在测试路径的、有 `--on` 的（读列出的证据文件）、有 `--note` 的。对照 step 读 diff：做到了、也没夹带 NMK 自己的东西（为 gsdv 协作写的清单、记录、交接笔记、租约脚本，为它加的 Makefile 或 target，gsdv 写进仓库的 `lease.mk` include、AGENTS.md 的 `## gsdv` 段），就 `accept C ROUND`，进入合入队列；否则 `return C ROUND "原因"`，原因作为 [退回] 信挂在 C 上给它的 K。拿不准就 `ask` 用户。
+- gsdv 只看得出 `--cmd` 的退出码和改了哪些路径。四种交付交给你读 diff，你收到 [看 diff] 信：改动全在测试路径的、有 `--on` 的（读列出的证据文件）、有 `--note` 的、step 没写 case 的。读信里写的那个提交：裁决只对它，合入的也只是它；K 又交付了，旧的一轮作废，你收到新一轮的信。对照 step 读 diff：做到了、也没夹带 NMK 自己的东西（为 gsdv 协作写的清单、记录、交接笔记、租约脚本，为它加的 Makefile 或 target，gsdv 写进仓库的 `lease.mk` include、AGENTS.md 的 `## gsdv` 段），就 `accept C ROUND`，进入合入队列；否则 `return C ROUND "原因"`，原因作为 [退回] 信挂在 C 上给它的 K。拿不准就 `ask` 用户。
 
 ## 停下
 

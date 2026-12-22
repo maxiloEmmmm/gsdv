@@ -64,6 +64,14 @@ impl Ledger {
             .collect()
     }
 
+    /// Who works on a change: its K, else its M. Example: c34 of m1 declared to k13 -> "k13";
+    /// declared to none -> "m1".
+    pub fn worker(&self, change: &str) -> &str {
+        self.change_k(change)
+            .or_else(|| self.changes.get(change).map(|record| record.m.as_str()))
+            .unwrap_or_default()
+    }
+
     /// The K declared on a change by its M, e.g. "c34" -> Some("k13"); undeclared -> None.
     pub fn change_k(&self, change: &str) -> Option<&str> {
         let m = &self.changes.get(change)?.m;
