@@ -1,8 +1,12 @@
 //! The left column of the TUI NMK view (docs/nmk-v2.md §7): the workspace pause with
 //! 「确认恢复」, the NS list with each NS's vertical tabs N / M / 概览 and the tab's rows, and
 //! below the global 待确认 list grouped by NS and the document change feed. Painting only: it
-//! returns what each row does when clicked ([`Hit`]); the view applies it.
+//! returns what each row does when clicked ([`Hit`]); the view applies it. Paging through the
+//! lists is [`nmk_paging`].
+use super::nmk_paging::Rows;
 use super::*;
+use gsdv_core::ago::ago;
+use gsdv_core::nmk_read::Flight;
 use gsdv_core::nmk_read::Live;
 use gsdv_core::nmk_view::{NmkView, NsView, QuestionView};
 use std::collections::BTreeSet;
@@ -43,6 +47,13 @@ pub(super) enum Hit {
     Ns(String),
     /// 「+ NS」: the form for a new NS.
     NewNs,
+    /// 「角色设置」: the menu of the role settings.
+    Settings,
+    /// 「暂停工作区」: asks, then landing and `--cmd` runs stop.
+    Pause,
+    /// `⋯` of an agent's row or its open terminal: its menu (mouse; `m` with the keyboard), e.g.
+    /// Menu("m1").
+    Menu(String),
     /// A tab of the shown NS.
     Tab(Tab),
     /// `>_` of an N or M: its terminal opens, e.g. Agent("n1").
@@ -77,6 +88,14 @@ pub(super) struct Side {
     pub list_scroll: usize,
     /// The row under the keyboard cursor, e.g. Some(Ns("main")).
     pub cursor: Option<Hit>,
+    /// The keyboard moved the cursor: the next paint scrolls to it (the wheel scrolls freely).
+    pub follow: bool,
+    /// Everything the keyboard walks, scrolled out rows too, in screen order, as last painted.
+    pub order: Vec<Hit>,
+    /// Every row of the shown tab as last painted.
+    pub tab_rows: Rows,
+    /// Every row of the 待确认 / 文档变更 list as last painted.
+    pub list_rows: Rows,
     /// Painted rows of the tab (for wheel scrolling).
     pub tab_rect: TuiRect,
     /// Painted rows of the 待确认 list (for wheel scrolling).
@@ -95,6 +114,10 @@ struct Line {
     hit: Option<Hit>,
     /// A fold mark at this cell of the line and its node, e.g. (4, "shop#p1").
     fold: Option<(u16, String)>,
+    /// Dimmed text at the right edge, e.g. "12 min ago".
+    age: String,
+    /// The agent whose menu opens from a `⋯` at the right edge, e.g. Some("m1").
+    menu: Option<String>,
 }
 
 impl Line {
@@ -106,6 +129,8 @@ impl Line {
             bold,
             hit: None,
             fold: None,
+            age: String::new(),
+            menu: None,
         }
     }
 
@@ -115,6 +140,15 @@ impl Line {
             hit: Some(hit),
             ..Self::plain(text, fg, false)
         }
+    }
+
+    /// The line with how long ago `at` (Unix ms) was at its right edge. Example: c3 developing
+    /// for 12 min -> "… 12 min ago"; None -> unchanged.
+    fn since(mut self, at: Option<u64>, language: AppLanguage) -> Self {
+        if let Some(at) = at {
+            self.age = ago(language, gsdv_core::file_sink::now_ms(), at);
+        }
+        self
     }
 }
 
@@ -162,13 +196,10 @@ pub(super) fn draw(
     if model.ns(&side.ns).is_none() {
         side.ns = model.ns.first().map(|ns| ns.id.clone()).unwrap_or_default();
     }
+    side.order.clear();
     let mut y = area.y;
     if let Some(pause) = &model.pause {
-        let who = format!("{}: {}", pause.reported_by, pause.reason);
-        let text = format!(
-            "⏸ {}",
-            i18n::text_with_arg(language, "NMK paused by {detail}", "{detail}", who)
-        );
+        let text = format!("⏸ {}", pause.line(language));
         put(
             frame,
             TuiRect::new(area.x, y, area.width, 1),
@@ -176,6 +207,16 @@ pub(super) fn draw(
             RED,
             BG,
             true,
+        );
+        y += 1;
+        let note = i18n::text(language, "Landing and --cmd runs wait; agents keep running");
+        put(
+            frame,
+            TuiRect::new(area.x, y, area.width, 1),
+            &format!("  {note}"),
+            DIM,
+            BG,
+            false,
         );
         y += 1;
         let button = format!("[{}]", i18n::text(language, "Confirm resume"));
@@ -197,6 +238,7 @@ pub(super) fn draw(
             true,
         );
         hits.push((TuiRect::new(area.x + 2, y, width, 1), Hit::Resume));
+        side.order.push(Hit::Resume);
         y += 1;
     }
     let left = area.bottom().saturating_sub(y);
@@ -222,14 +264,19 @@ pub(super) fn draw(
     );
     side.list_rect = bottom;
     let lines = bottom_lines(model, language);
+    let follow = side.follow.then_some(side.cursor.as_ref()).flatten();
     paint_lines(
         frame,
         bottom,
         &lines,
         &mut side.list_scroll,
-        side.cursor.as_ref(),
+        (side.cursor.as_ref(), follow),
         &mut hits,
     );
+    side.list_rows = rows_of(&lines, bottom);
+    let listed = side.tab_rows.lines.iter().chain(&side.list_rows.lines);
+    side.order.extend(listed.flatten().cloned());
+    side.follow = false;
     hits
 }
 
@@ -272,23 +319,35 @@ fn draw_top(
             shown,
         );
         hits.push((TuiRect::new(top.x, y, ns_width, 1), Hit::Ns(ns.id.clone())));
+        side.order.push(Hit::Ns(ns.id.clone()));
     }
-    let add_y = top.y + 1 + model.ns.len() as u16;
-    if add_y < top.bottom() {
-        let bg = if side.cursor.as_ref() == Some(&Hit::NewNs) {
-            SELECTED
-        } else {
-            BG
-        };
+    let mut actions = vec![
+        ("+ NS".to_owned(), Hit::NewNs),
+        (
+            format!("⚙ {}", i18n::text(language, "Role settings")),
+            Hit::Settings,
+        ),
+    ];
+    if model.pause.is_none() {
+        let label = i18n::text(language, "Pause workspace");
+        actions.push((format!("⏸ {label}"), Hit::Pause));
+    }
+    for (offset, (label, hit)) in actions.into_iter().enumerate() {
+        let y = top.y + 1 + (model.ns.len() + offset) as u16;
+        if y >= top.bottom() {
+            break;
+        }
+        let on = side.cursor.as_ref() == Some(&hit);
         put(
             frame,
-            TuiRect::new(top.x, add_y, ns_width, 1),
-            "+ NS",
+            TuiRect::new(top.x, y, ns_width, 1),
+            &label,
             DIM,
-            bg,
+            if on { SELECTED } else { BG },
             false,
         );
-        hits.push((TuiRect::new(top.x, add_y, ns_width, 1), Hit::NewNs));
+        hits.push((TuiRect::new(top.x, y, ns_width, 1), hit.clone()));
+        side.order.push(hit);
     }
     let tabs_x = top.x + ns_width + 1;
     // Wide enough for the longest tab name and a space either side, e.g. " Overview ".
@@ -334,6 +393,7 @@ fn draw_top(
             on,
         );
         hits.push((TuiRect::new(tabs_x, y, tab_width, 1), Hit::Tab(tab)));
+        side.order.push(Hit::Tab(tab));
     }
     let content_x = tabs_x + tab_width + 1;
     let content = TuiRect::new(
@@ -361,19 +421,68 @@ fn draw_top(
         content.height.saturating_sub(1),
     );
     side.tab_rect = rows;
-    let lines = match side.tab {
-        Tab::N => n_lines(model, ns, language),
-        Tab::M => m_lines(model, ns, language),
+    // The main dialogue has no row of its own in the tabs: what it needs comes first in each.
+    let mut lines = note_lines(ns, &ns.main, rows.width);
+    lines.extend(match side.tab {
+        Tab::N => n_lines(model, ns, rows.width, language),
+        Tab::M => m_lines(model, ns, rows.width, language),
         Tab::Overview => overview_lines(model, ns, &side.unfolded, language),
-    };
+    });
+    let follow = side.follow.then_some(side.cursor.as_ref()).flatten();
     paint_lines(
         frame,
         rows,
         &lines,
         &mut side.tab_scroll,
-        side.cursor.as_ref(),
+        (side.cursor.as_ref(), follow),
         hits,
     );
+    side.tab_rows = rows_of(&lines, rows);
+}
+
+/// What the keyboard pages through of painted `lines`, e.g. [header, d1] in 14 rows -> {lines:
+/// [None, Some(Pending("d1"))], height: 14}.
+fn rows_of(lines: &[Line], rect: TuiRect) -> Rows {
+    Rows {
+        lines: lines.iter().map(|line| line.hit.clone()).collect(),
+        height: usize::from(rect.height),
+    }
+}
+
+/// The amber lines of what the user has to see to on agent `id` (no git identity, 没连上, a
+/// target branch behind its remote), wrapped to `width` so the reason and the command to run
+/// stay readable. Example: m1 without an identity, width 33 -> ["   没有 git 身份：/w 没有设置",
+/// "   git 的 user.name…"]; nothing to see to -> [].
+fn note_lines(ns: &NsView, id: &str, width: u16) -> Vec<Line> {
+    ns.notes
+        .get(id)
+        .into_iter()
+        .flatten()
+        .flat_map(|note| termframe::text::wrap_display_text(note, width.saturating_sub(3)))
+        .map(|text| Line::plain(format!("   {text}"), AMBER, false))
+        .collect()
+}
+
+/// The amber line under a running agent that does not match the saved settings. Example: m1
+/// after M's model changed -> "   Restart to apply the settings"; otherwise nothing.
+fn due_line(model: &NmkView, id: &str, language: AppLanguage) -> Option<Line> {
+    let due = model.due.get(id)?;
+    Some(Line::plain(
+        format!("   {}", due.text(language)),
+        AMBER,
+        false,
+    ))
+}
+
+/// An open change under its M or in 概览, with how long it is in its state. Example: ("   c3",
+/// c3 developing by k13 for 12 min) -> "   c3 Developing k13    12 min ago".
+fn flight_line(lead: String, flight: &Flight, k: &str, language: AppLanguage) -> Line {
+    Line::plain(
+        format!("{lead} {}{k}", flight.state.text(language)),
+        if flight.unclaimed { AMBER } else { FG },
+        false,
+    )
+    .since(flight.since, language)
 }
 
 /// A tab's name, e.g. Overview -> "Overview" (概览 in Chinese).
@@ -409,7 +518,7 @@ fn ns_text(ns: &NsView) -> String {
 
 /// The N tab: each N with `>_` and 在用 / 已休眠, and a launch failure under it.
 /// Example: ["● n1 · ui  >_ In use"].
-fn n_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
+fn n_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> Vec<Line> {
     if ns.n.is_empty() {
         return vec![Line::plain(i18n::text(language, "No N yet"), DIM, false)];
     }
@@ -417,7 +526,7 @@ fn n_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
     for n in &ns.n {
         let state = if n.live.running { "In use" } else { "Parked" };
         let fg = if n.live.running { FG } else { DIM };
-        lines.push(Line::hit(
+        let mut line = Line::hit(
             format!(
                 "{} {} · {}  >_ {}",
                 glyph(n.live),
@@ -427,7 +536,11 @@ fn n_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
             ),
             fg,
             Hit::Agent(n.id.clone()),
-        ));
+        );
+        line.menu = Some(n.id.clone());
+        lines.push(line);
+        lines.extend(due_line(model, &n.id, language));
+        lines.extend(note_lines(ns, &n.id, width));
         if let Some(status) = model.statuses.get(&n.id) {
             lines.push(Line::plain(format!("   {status}"), DIM, false));
         }
@@ -438,7 +551,7 @@ fn n_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
 /// The M tab: each M with `>_`, its process, declared K, unread mail and marks, then its open
 /// changes. Example: ["● m1 · alpha  >_ Running", "   K 1 · Unread 0 [Unclaimed work]",
 /// "   c3 Developing k13"].
-fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
+fn m_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> Vec<Line> {
     if ns.m.is_empty() {
         return vec![Line::plain(i18n::text(language, "No M yet"), DIM, false)];
     }
@@ -446,10 +559,12 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
     for m in &ns.m {
         let state = if m.live.running {
             "Running"
+        } else if m.stopped_by_main {
+            "Stopped"
         } else {
             "Not running"
         };
-        lines.push(Line::hit(
+        let mut line = Line::hit(
             format!(
                 "{} {} · {}  >_ {}",
                 glyph(m.live),
@@ -459,7 +574,11 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
             ),
             if m.live.running { FG } else { DIM },
             Hit::Agent(m.id.clone()),
-        ));
+        );
+        line.menu = Some(m.id.clone());
+        lines.push(line);
+        lines.extend(due_line(model, &m.id, language));
+        lines.extend(note_lines(ns, &m.id, width));
         let mut info = format!(
             "   K {} · {}",
             m.ks.len(),
@@ -478,19 +597,12 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
         }
         lines.push(Line::plain(info, if marked { AMBER } else { DIM }, false));
         for flight in &m.flights {
-            lines.push(Line::plain(
-                format!(
-                    "   {} {}{}",
-                    flight.change,
-                    flight.state.text(language),
-                    flight
-                        .k
-                        .as_deref()
-                        .map(|k| format!(" {k}"))
-                        .unwrap_or_default()
-                ),
-                if flight.unclaimed { AMBER } else { FG },
-                false,
+            let k = flight.k.as_deref().map(|k| format!(" {k}"));
+            lines.push(flight_line(
+                format!("   {}", flight.change),
+                flight,
+                &k.unwrap_or_default(),
+                language,
             ));
         }
         if let Some(status) = model.statuses.get(&m.id) {
@@ -511,15 +623,11 @@ fn overview_lines(
 ) -> Vec<Line> {
     let mut lines = vec![Line::plain(i18n::text(language, "In flight"), HEAD, true)];
     for flight in &ns.in_flight {
-        lines.push(Line::plain(
-            format!(
-                "  {} {} {}",
-                flight.change,
-                flight.m,
-                flight.state.text(language)
-            ),
-            if flight.unclaimed { AMBER } else { FG },
-            false,
+        lines.push(flight_line(
+            format!("  {} {}", flight.change, flight.m),
+            flight,
+            "",
+            language,
         ));
     }
     let pending = i18n::text_with_arg(
@@ -530,7 +638,7 @@ fn overview_lines(
     );
     lines.push(Line::plain(pending, HEAD, true));
     for question in &ns.pending {
-        lines.push(question_line(question));
+        lines.push(question_line(question, language));
     }
     lines.push(Line::plain(i18n::text(language, "Documents"), HEAD, true));
     for (at, fold) in model.overview_rows(ns, unfolded) {
@@ -566,8 +674,9 @@ fn overview_lines(
     lines
 }
 
-/// A 待确认 row: ▶ marks its NS's focus. Example: "  ▶d1 m1:k13 只导出 CSV 吗？".
-fn question_line(question: &QuestionView) -> Line {
+/// A 待确认 row: ▶ marks its NS's focus, its age at the right edge. Example: "  ▶d1 m1:k13
+/// 只导出 CSV 吗？   12 min ago".
+fn question_line(question: &QuestionView, language: AppLanguage) -> Line {
     let text = question.text.lines().next().unwrap_or_default();
     Line::hit(
         format!(
@@ -579,6 +688,7 @@ fn question_line(question: &QuestionView) -> Line {
         FG,
         Hit::Pending(question.id.clone()),
     )
+    .since(Some(question.at), language)
 }
 
 /// The lower list: the global 待确认 grouped by NS, then the document change feed
@@ -597,7 +707,7 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
         any = true;
         lines.push(Line::plain(ns.label.clone(), DIM, true));
         for question in &ns.pending {
-            lines.push(question_line(question));
+            lines.push(question_line(question, language));
         }
     }
     if !any {
@@ -630,26 +740,24 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
     lines
 }
 
-/// Paint `lines` into `rect` from line `scroll` (clamped, and moved so the cursor row shows)
-/// and record their clicks. Example: 30 lines in 10 rows with the cursor on line 25 -> lines
-/// 16..26 painted.
+/// Paint `lines` into `rect` from line `scroll` (clamped, and moved so the row to follow shows)
+/// and record their clicks. `cursor` is the highlighted row and the one to follow. Example: 30
+/// lines in 10 rows, the keyboard just moved to line 25 -> lines 16..26 painted.
 fn paint_lines(
     frame: &mut [RenderLine],
     rect: TuiRect,
     lines: &[Line],
     scroll: &mut usize,
-    cursor: Option<&Hit>,
+    (cursor, follow): (Option<&Hit>, Option<&Hit>),
     hits: &mut Vec<(TuiRect, Hit)>,
 ) {
     let height = usize::from(rect.height);
     if height == 0 {
         return;
     }
-    if let Some(at) = cursor.and_then(|cursor| {
-        lines
-            .iter()
-            .position(|line| line.hit.as_ref() == Some(cursor))
-    }) {
+    if let Some(at) =
+        follow.and_then(|row| lines.iter().position(|line| line.hit.as_ref() == Some(row)))
+    {
         if at < *scroll {
             *scroll = at;
         } else if at >= *scroll + height {
@@ -680,6 +788,20 @@ fn paint_lines(
             bg,
             line.bold,
         );
+        // What stands at the right edge covers the end of a long text.
+        let edge = match &line.menu {
+            Some(_) => " ⋯ ".to_owned(),
+            None if line.age.is_empty() => String::new(),
+            None => format!(" {}", line.age),
+        };
+        let width = termframe::text::display_width(&edge) as u16;
+        if width > 0 && width < rect.width {
+            let at = TuiRect::new(rect.right() - width, y, width, 1);
+            put(frame, at, &edge, DIM, bg, false);
+            if let Some(id) = &line.menu {
+                hits.push((at, Hit::Menu(id.clone())));
+            }
+        }
         if let Some((cell, node)) = &line.fold
             && *cell < rect.width
         {

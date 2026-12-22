@@ -166,7 +166,7 @@ impl GsdvGuiApp {
                     ui,
                     &replies,
                     enabled,
-                    |ui| self.nmk_terminal_surface(ui, path, id),
+                    |ui| self.nmk_terminal_surface(ui, path, (model, id), hit),
                 );
                 if let Some(reply) = reply {
                     let kind = self.nmk_kind(id);
@@ -202,6 +202,42 @@ impl GsdvGuiApp {
                     label: String::new(),
                 }));
                 return;
+            }
+            Hit::Settings => {
+                let index = self.ctl.active_workspace();
+                self.ctl.set_active_app_dialog(Some(AppDialog::NmkSettings {
+                    workspace: path.to_owned(),
+                    settings: Box::new(self.ctl.workspace.nmk_model_settings(index)),
+                }));
+                return;
+            }
+            Hit::Pause => {
+                self.ctl.set_active_app_dialog(Some(AppDialog::NmkConfirm {
+                    workspace: path.to_owned(),
+                    message: i18n::text(
+                        self.ctl.app_language,
+                        "Pause this workspace? Landing and --cmd runs stop until you confirm the resume; agents keep running.",
+                    )
+                    .to_owned(),
+                    action: NmkAction::Pause,
+                }));
+                return;
+            }
+            Hit::Op(id, entry) => {
+                let action = NmkAction::Agent {
+                    id,
+                    op: entry.op,
+                    confirmed: entry.confirm.is_some(),
+                };
+                if let Some(message) = entry.confirm {
+                    self.ctl.set_active_app_dialog(Some(AppDialog::NmkConfirm {
+                        workspace: path.to_owned(),
+                        message,
+                        action,
+                    }));
+                    return;
+                }
+                action
             }
             Hit::Tab(tab) => {
                 self.nmk.tab = tab;
@@ -247,20 +283,21 @@ impl GsdvGuiApp {
     }
 }
 
-/// The workspace pause across the top with 「确认恢复」. Example: m1:k13 halted for a full disk
-/// -> error icon, "NMK paused by m1:k13: disk full [Confirm resume]".
+/// The workspace pause across the top with what it stops and 「确认恢复」. Example: m1:k13 halted
+/// for a full disk -> error icon, "NMK paused by m1:k13: disk full [Confirm resume]", "Landing
+/// and --cmd runs wait; agents keep running".
 fn nmk_pause_banner(
     ui: &mut Ui,
     pause: &gsdv_core::nmk_ledger::EnvironmentPause,
     language: AppLanguage,
     hit: &mut Option<Hit>,
 ) {
-    let who = format!("{}: {}", pause.reported_by, pause.reason);
-    let text = i18n::text_with_arg(language, "NMK paused by {detail}", "{detail}", who);
+    let text = pause.line(language);
+    let note = i18n::text(language, "Landing and --cmd runs wait; agents keep running");
     let result = egui_antd::alert_with(
         ui,
         &text,
-        None,
+        Some(note),
         egui_antd::AlertOptions {
             status: egui_antd::Status::Error,
             show_icon: true,

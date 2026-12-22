@@ -280,6 +280,19 @@ export default defineComponent({
     }
 
     /**
+     * What the user has to see to on an agent, in gsdv's own words (no git identity, not
+     * connected, target branch behind its remote).
+     * Example: renderNotes(main, "m1") -> one line per note; none -> [].
+     */
+    function renderNotes(ns, id) {
+      return (ns.notes?.[id] || []).map((note) => (
+        <div class="nmk-page__status-line nmk-page__note" key={note}>
+          {note}
+        </div>
+      ));
+    }
+
+    /**
      * Tab N: each N with `>_` and 在用 / 已休眠.
      */
     function renderN(ns, statuses) {
@@ -301,6 +314,7 @@ export default defineComponent({
             {">_"}
           </button>
           <span class="nmk-page__muted">{t(n.live.running ? "In use" : "Parked")}</span>
+          {renderNotes(ns, n.id)}
           {statuses?.[n.id] ? <div class="nmk-page__status-line">{statuses[n.id]}</div> : null}
         </div>
       ));
@@ -335,6 +349,7 @@ export default defineComponent({
             {m.live.spinning ? <span class="nmk-page__mark">{t("Suspected spin")}</span> : null}
             {m.idle_unclaimed ? <span class="nmk-page__mark">{t("Unclaimed work")}</span> : null}
           </div>
+          {renderNotes(ns, m.id)}
           {m.flights.map((flight) => (
             <div
               class={{ "nmk-page__flight": true, "nmk-page__flight--unclaimed": flight.unclaimed }}
@@ -458,6 +473,7 @@ export default defineComponent({
             ))}
           </div>
           <div class="nmk-page__tab-body" role="tabpanel">
+            {renderNotes(ns, ns.main)}
             {current === "n"
               ? renderN(ns, statuses)
               : current === "m"

@@ -66,6 +66,10 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Closed" => "已关闭",
         "Running" => "在跑",
         "Not running" => "未运行",
+        "Stopped" => "已停",
+        "Restart" => "重启",
+        "Start" => "启动",
+        "Stop" => "停止",
         "Main dialogue" => "主对话",
         "Clicked last: its main dialogue answers it" => "最后点的一项：主对话只答这一项",
         "waited {age}" => "已等 {age}",
@@ -828,13 +832,47 @@ fn chinese_text(source: &'static str) -> &'static str {
         "filter fallback fonts" => "筛选备用字体",
         "Close" => "关闭",
         "Pause workspace" => "暂停工作区",
-        "New sessions for all agents" => "全部新会话",
-        "New sessions for all agents: stop every N, M and K, remove every K and its worktree (branches and commits are kept); every session starts over. Continue?" => {
-            "全部新会话：停掉所有 N、M、K，删除所有 K 及其工作目录（分支和提交保留），所有会话从头开始。确认？"
-        }
-        "Resume workspace" => "恢复工作区",
         "Cancel" => "取消",
         "OK" => "确定",
+        "NMK paused by you" => "NMK 已手动暂停",
+        "Landing and --cmd runs wait; agents keep running" => "合入和 --cmd 停下，agent 照常运行",
+        "Pause this workspace? Landing and --cmd runs stop until you confirm the resume; agents keep running." => {
+            "暂停这个工作区？合入和 --cmd 停下，直到你点「确认恢复」；agent 照常运行。"
+        }
+        "Role settings" => "角色设置",
+        "Restart to apply the settings" => "设置已改：重启后生效",
+        "New session to apply the provider" => "供应商已改：新会话才生效",
+        "New session…" => "新会话…",
+        "Restart {id}? Its K stop with it; it brings back those on its open changes ({changes})." => {
+            "重启 {id}？它的 K 会一起停；恢复后它把在途变更（{changes}）的 K 重新拉起来。"
+        }
+        "Start {id} over in a new session? This conversation is not resumed again, its K stop with it; the new session gets its open changes ({changes}) as a Resume mail." => {
+            "让 {id} 用新会话重新开始？现在的对话不再恢复，它的 K 会一起停；新会话会收到列出在途变更（{changes}）的[恢复]信。"
+        }
+        "Start {id} over in a new session? This conversation is not resumed again." => {
+            "让 {id} 用新会话重新开始？现在的对话不再恢复。"
+        }
+        "Stop {id}? Its K stop with it, and nobody works on its open changes ({changes}) until it starts again." => {
+            "停掉 {id}？它的 K 会一起停；再次启动之前，在途变更（{changes}）没人做。"
+        }
+        "just now" => "刚刚",
+        "{count} min ago" => "{count} 分钟前",
+        "{count} h ago" => "{count} 小时前",
+        "{count} d ago" => "{count} 天前",
+        "Applies at each agent's next start; saving stops nothing" => {
+            "每个 agent 下次启动时生效；保存不会停掉任何 agent"
+        }
+        "Still running with older settings" => "还在用旧设置运行",
+        "next start" => "下次启动生效",
+        "Inherit" => "继承",
+        "Inherit ({value})" => "继承（{value}）",
+        "empty inherits" => "留空则继承",
+        "Global defaults" => "全局默认",
+        "Codex model" => "Codex 模型",
+        "Claude model" => "Claude 模型",
+        "Claude provider" => "Claude 供应商",
+        "This workspace" => "这个工作区",
+        "Actions" => "操作",
         _ => source,
     }
 }
@@ -886,6 +924,10 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Closed" => "クローズ済み",
         "Running" => "実行中",
         "Not running" => "停止中",
+        "Stopped" => "停止済み",
+        "Restart" => "再起動",
+        "Start" => "起動",
+        "Stop" => "停止",
         "Main dialogue" => "メイン対話",
         "Clicked last: its main dialogue answers it" => {
             "最後にクリックした項目：メイン対話はこれだけに答える"
@@ -1688,13 +1730,49 @@ fn japanese_text(source: &'static str) -> &'static str {
         "filter fallback fonts" => "代替フォントを絞り込み",
         "Close" => "閉じる",
         "Pause workspace" => "作業領域を一時停止",
-        "New sessions for all agents" => "全エージェントを新しいセッションに",
-        "New sessions for all agents: stop every N, M and K, remove every K and its worktree (branches and commits are kept); every session starts over. Continue?" => {
-            "全エージェントを新しいセッションに：すべての N・M・K を停止し、すべての K とその作業ディレクトリを削除します（ブランチとコミットは残ります）。すべてのセッションを最初からやり直します。よろしいですか？"
-        }
-        "Resume workspace" => "作業領域を再開",
         "Cancel" => "キャンセル",
         "OK" => "OK",
+        "NMK paused by you" => "NMK は手動で一時停止中",
+        "Landing and --cmd runs wait; agents keep running" => {
+            "マージと --cmd は停止、agent は動作継続"
+        }
+        "Pause this workspace? Landing and --cmd runs stop until you confirm the resume; agents keep running." => {
+            "この作業領域を一時停止しますか？再開を確認するまでマージと --cmd は止まり、agent は動作し続けます。"
+        }
+        "Role settings" => "ロール設定",
+        "Restart to apply the settings" => "設定変更：再起動で反映",
+        "New session to apply the provider" => "プロバイダー変更：新しいセッションで反映",
+        "New session…" => "新しいセッション…",
+        "Restart {id}? Its K stop with it; it brings back those on its open changes ({changes})." => {
+            "{id} を再起動しますか？K も一緒に止まり、再開後に進行中の変更（{changes}）の K を呼び戻します。"
+        }
+        "Start {id} over in a new session? This conversation is not resumed again, its K stop with it; the new session gets its open changes ({changes}) as a Resume mail." => {
+            "{id} を新しいセッションでやり直しますか？今の会話は再開されず、K も止まります。新しいセッションは進行中の変更（{changes}）を [恢复] メールで受け取ります。"
+        }
+        "Start {id} over in a new session? This conversation is not resumed again." => {
+            "{id} を新しいセッションでやり直しますか？今の会話は再開されません。"
+        }
+        "Stop {id}? Its K stop with it, and nobody works on its open changes ({changes}) until it starts again." => {
+            "{id} を停止しますか？K も止まり、再開するまで進行中の変更（{changes}）は誰も進めません。"
+        }
+        "just now" => "たった今",
+        "{count} min ago" => "{count} 分前",
+        "{count} h ago" => "{count} 時間前",
+        "{count} d ago" => "{count} 日前",
+        "Applies at each agent's next start; saving stops nothing" => {
+            "各 agent の次回起動時に反映。保存しても停止しません"
+        }
+        "Still running with older settings" => "古い設定で動作中",
+        "next start" => "次回起動で反映",
+        "Inherit" => "継承",
+        "Inherit ({value})" => "継承（{value}）",
+        "empty inherits" => "空なら継承",
+        "Global defaults" => "全体の既定",
+        "Codex model" => "Codex モデル",
+        "Claude model" => "Claude モデル",
+        "Claude provider" => "Claude プロバイダー",
+        "This workspace" => "この作業領域",
+        "Actions" => "操作",
         _ => source,
     }
 }

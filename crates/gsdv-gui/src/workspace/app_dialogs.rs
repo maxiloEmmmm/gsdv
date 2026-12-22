@@ -6,6 +6,7 @@
 use super::app_dialog_forms::*;
 use super::*;
 use egui_antd::{TextKind, typography};
+use gsdv_core::nmk_view::NmkAction;
 pub(super) use gsdv_core::workspace::model::dialog::{DialogAction, DialogCommand};
 
 impl GsdvGuiApp {
@@ -79,6 +80,8 @@ impl GsdvGuiApp {
             AppDialog::Settings => Vec2::new(620.0, 600.0),
             AppDialog::About => Vec2::new(560.0, 460.0),
             AppDialog::NewNs { .. } => Vec2::new(460.0, 280.0),
+            AppDialog::NmkSettings { .. } => Vec2::new(880.0, 720.0),
+            AppDialog::NmkConfirm { .. } => Vec2::new(520.0, 260.0),
             _ => Vec2::new(440.0, 250.0),
         };
         let language = self.ctl.app_language;
@@ -1037,10 +1040,52 @@ impl GsdvGuiApp {
                         }
                     });
                     if create {
-                        command = Some(DialogCommand::NewNs(workspace, id, label));
+                        command = Some(DialogCommand::Nmk(workspace, NmkAction::NewNs { id, label }));
                         next_dialog = None;
                     } else if next_dialog.is_some() {
                         next_dialog = Some(AppDialog::NewNs { workspace, id, label });
+                    }
+                }
+                AppDialog::NmkSettings { workspace, mut settings } => {
+                    match self.nmk_settings_form(ui, &workspace, &mut settings) {
+                        Some(app_nmk_settings::Outcome::Close) => next_dialog = None,
+                        Some(app_nmk_settings::Outcome::Op(id, entry)) => {
+                            let action = NmkAction::Agent {
+                                id,
+                                op: entry.op,
+                                confirmed: entry.confirm.is_some(),
+                            };
+                            match entry.confirm {
+                                Some(message) => {
+                                    next_dialog = Some(AppDialog::NmkConfirm { workspace, message, action });
+                                }
+                                None => command = Some(DialogCommand::Nmk(workspace, action)),
+                            }
+                        }
+                        saved => {
+                            if saved.is_some() {
+                                let action = NmkAction::SaveSettings(settings.clone());
+                                command = Some(DialogCommand::Nmk(workspace.clone(), action));
+                            }
+                            next_dialog = Some(AppDialog::NmkSettings { workspace, settings });
+                        }
+                    }
+                }
+                AppDialog::NmkConfirm { workspace, message, action } => {
+                    confirm_header(ui, theme::warning(), i18n::text(language, "Confirm"), &[]);
+                    ui.add_space(12.0);
+                    typography(ui, TextKind::Body, message);
+                    ui.add_space(14.0);
+                    let buttons = vec![
+                        DialogButton::primary(
+                            i18n::text(language, "Confirm"),
+                            Some(DialogCommand::Nmk(workspace, action)),
+                        ),
+                        DialogButton::secondary(i18n::text(language, "Cancel"), None),
+                    ];
+                    if let Some(choice) = dialog_buttons(ui, buttons) {
+                        command = choice;
+                        next_dialog = None;
                     }
                 }
                 AppDialog::Message { message, .. } => {
@@ -1273,12 +1318,9 @@ impl GsdvGuiApp {
             DialogCommand::RestartWithoutResume => {
                 self.restart_active_agent_without_resume();
             }
-            DialogCommand::NewNs(workspace, id, label) => {
+            DialogCommand::Nmk(workspace, action) => {
                 self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                    RuntimeEvent::Action(
-                        workspace,
-                        gsdv_core::nmk_view::NmkAction::NewNs { id, label },
-                    ),
+                    RuntimeEvent::Action(workspace, action),
                 )));
             }
         }
@@ -1323,6 +1365,8 @@ fn app_dialog_title(dialog: &AppDialog, language: AppLanguage) -> &str {
         AppDialog::Settings => "Settings",
         AppDialog::About => "About gsdv",
         AppDialog::NewNs { .. } => "New NS",
+        AppDialog::NmkSettings { .. } => "Role settings",
+        AppDialog::NmkConfirm { .. } => "Confirm",
         AppDialog::Message { title, .. } => return title,
     };
     i18n::text(language, title)
@@ -1391,7 +1435,7 @@ fn workflow_delete_target_request(target: &WorkflowDeleteTarget) -> WorkflowMuta
 }
 
 /// Pick a dialog draft value. Example: selecting "On" returns its index once.
-fn dialog_choice(
+pub(super) fn dialog_choice(
     ui: &mut Ui,
     key: (&str, usize),
     label: &str,

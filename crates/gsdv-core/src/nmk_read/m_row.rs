@@ -92,6 +92,19 @@ pub struct MRow {
 }
 
 impl MRow {
+    /// What the user has to see to on this M, in words: no git identity, 没连上, a target branch
+    /// behind its remote. Example: a current, connected M -> [].
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes: Vec<String> = self
+            .no_identity
+            .iter()
+            .map(|reason| super::identity_note(reason))
+            .collect();
+        notes.extend(super::unconnected_note(self.live, &self.id));
+        notes.extend(self.behind.iter().map(Behind::note));
+        notes
+    }
+
     /// Its unclaimed changes, e.g. ["c35"].
     pub fn unclaimed(&self) -> Vec<&str> {
         self.flights

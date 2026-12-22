@@ -1,10 +1,34 @@
-//! 「确认恢复」 of a workspace pause (`halt` of an M or K, or gsdv's own repeated failure): the
-//! user lifts it, the agents it stopped come back and the verification and landing line goes
-//! on where it stopped.
+//! The workspace pause by hand and its 「确认恢复」. A pause (the user's, a `halt` of an M or K,
+//! or gsdv's own repeated failure) stops landing and `--cmd` runs while the agents keep
+//! working; the user lifts it and the verification and landing line goes on where it stopped.
 use super::*;
 use crate::nmk_journal::NmkEvent;
+use crate::nmk_ledger::EnvironmentPause;
 
 impl WorkspaceRuntime {
+    /// The user pauses the workspace at `index`; an existing pause stays as it is. Example: the
+    /// click on 「暂停工作区」 -> pause {reported_by: "user"}, journal `halt` {"by":"user"},
+    /// c34's landing waits; m1 keeps running.
+    pub(super) fn nmk_pause(&mut self, index: usize) -> Result<(), String> {
+        if self.nmk_ledger(index)?.environment_pause.is_some() {
+            return Ok(());
+        }
+        let reason = "手动暂停";
+        self.nmk_ledger_mut(index)?.environment_pause = Some(EnvironmentPause {
+            reported_by: EnvironmentPause::USER.to_owned(),
+            reason: reason.to_owned(),
+            at: crate::file_sink::now_ms(),
+            stopped: Vec::new(),
+        });
+        crate::nmk_journal::record(
+            &self.slots[index].data.path,
+            NmkEvent::Halt,
+            serde_json::json!({"by": EnvironmentPause::USER, "reason": reason}),
+        );
+        self.mark_render_dirty();
+        Ok(())
+    }
+
     /// Lift the pause of the workspace at `index`: clear it, start the agents it stopped, queue
     /// the recorded `--cmd` runs again and run the lanes. Example: m1:k13 `halt "磁盘满"` then
     /// the click -> no pause, journal `resume`, c34's gate runs; no pause -> nothing.

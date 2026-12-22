@@ -1,9 +1,9 @@
-//! Per-role and per-node settings shared by the NMK GUI, TUI, and process launcher.
+//! Per-role settings (main dialogue, N, M) shared by the NMK GUI, TUI and process launcher. A K has
+//! none: it runs inside its M.
 use super::AgentKind;
 use super::NmkDefaults;
 use crate::nmk_ledger::AgentRole;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 /// Reasoning effort an NMK agent launches with. Only Codex offers `xhigh`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +142,10 @@ pub struct RoleSetting {
     /// Codex provider of the role; empty inherits the shared provider.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub provider: String,
+    /// Claude settings profile of the role (`~/.gsdv/claudes/<name>.json`); empty inherits the
+    /// workspace's, e.g. "work".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub claude_provider: String,
 }
 
 /// Role settings for one NMK workspace. Example: M uses Claude, Main and N use Codex.
@@ -176,21 +180,25 @@ impl NmkWorkspaceModels {
         &mut self.roles[role.index()]
     }
 
-    /// Resolve a Codex role override, shared default, or inherited provider. Example: M with
-    /// no override and shared "frank" -> Some("frank").
-    pub fn codex_provider<'a>(
+    /// Resolve the role's provider for a CLI: Codex takes the role's, then the shared one;
+    /// Claude the role's profile; both fall back to the inherited one. Example: (M, Codex) with
+    /// no override and shared "frank" -> Some("frank"); (M, Claude) set to "work" ->
+    /// Some("work").
+    pub fn provider<'a>(
         &'a self,
         role: AgentRole,
+        kind: AgentKind,
         inherited: Option<&'a str>,
     ) -> Option<&'a str> {
-        [
-            self.role(role).provider.as_str(),
-            self.model_provider.as_str(),
-        ]
-        .into_iter()
-        .map(str::trim)
-        .find(|name| !name.is_empty())
-        .or(inherited)
+        let setting = self.role(role);
+        let own = match kind {
+            AgentKind::Codex => [setting.provider.as_str(), self.model_provider.as_str()],
+            AgentKind::Claude => [setting.claude_provider.as_str(), ""],
+        };
+        own.into_iter()
+            .map(str::trim)
+            .find(|name| !name.is_empty())
+            .or(inherited)
     }
 
     /// Resolve the role's default Agent. Example: M configured as Claude -> Some(Claude).
@@ -228,55 +236,9 @@ impl NmkWorkspaceModels {
         for setting in &mut self.roles {
             setting.models.normalize();
             setting.provider = setting.provider.trim().to_owned();
+            setting.claude_provider = setting.claude_provider.trim().to_owned();
         }
         self.model_provider = self.model_provider.trim().to_owned();
         self
-    }
-}
-
-/// The settings of one logical agent. Older workspaces inherit provider defaults.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct NmkAgentConfig {
-    /// Legacy model override retained until this node is edited or switched.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// Per-CLI model selections, e.g. a worker keeps its Codex model after using Claude.
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub models: std::collections::BTreeMap<AgentKind, String>,
-    /// Explicit Claude settings profile, independent of the Codex backend.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claude_provider: Option<String>,
-    /// Codex provider for this node. None inherits the prior workspace or launch default.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model_provider: Option<String>,
-    /// Base directory for opening relative files referenced in this terminal.
-    pub helix_work_dir: Option<PathBuf>,
-    /// A user-stopped node stays stopped until explicitly started.
-    pub stopped: bool,
-}
-
-impl NmkAgentConfig {
-    /// Read a node override, e.g. an untouched Codex model stays empty in its editor.
-    pub fn model_override(&self, kind: AgentKind) -> Option<&str> {
-        self.models
-            .get(&kind)
-            .or(self.model.as_ref())
-            .map(String::as_str)
-    }
-
-    /// Bind older untyped data before changing CLI, e.g. an old Codex model stays with Codex.
-    pub fn bind_model(&mut self, kind: AgentKind) {
-        if let Some(model) = self.model.take() {
-            self.models.entry(kind).or_insert(model);
-        }
-    }
-
-    /// Return only the chosen CLI's explicit provider, e.g. a Claude node never shows its Codex override.
-    pub fn provider_override(&self, kind: AgentKind) -> Option<&str> {
-        match kind {
-            AgentKind::Codex => self.model_provider.as_deref(),
-            AgentKind::Claude => self.claude_provider.as_deref(),
-        }
     }
 }

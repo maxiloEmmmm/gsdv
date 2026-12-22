@@ -5,7 +5,7 @@
 //! beside it the detail panel of a clicked 待确认 item ([`nmk_detail`]). Clicks and keys
 //! become [`NmkAction`]s for the runtime; only tabs, folds, scrolling and the keyboard owner
 //! are this view's own.
-use super::nmk_side::{BG, DIM, FG, HEAD, Hit, Side, Tab, put};
+use super::nmk_side::{BG, DIM, FG, HEAD, Hit, SELECTED, Side, Tab, put};
 use super::*;
 use gsdv_core::nmk_view::{Center, NmkAction, NmkView};
 use std::sync::Arc;
@@ -16,7 +16,8 @@ pub(super) const DOC_WORKBENCH: &str = "nmk-doc";
 /// Which part takes the keyboard, e.g. the terminal after an agent opened.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Hash)]
 enum Focus {
-    /// The left column: Up / Down move, Enter clicks, Left / Right fold or switch tabs.
+    /// The left column: Up / Down, PageUp / PageDown and Home / End move, Enter clicks, Left /
+    /// Right fold or switch tabs, `m` opens the row's agent menu.
     #[default]
     List,
     /// The center: the open agent's terminal, the document's workbench or the revision.
@@ -32,7 +33,7 @@ pub(super) struct NmkTui {
     model: Option<Arc<NmkView>>,
     /// The left column's own state.
     side: Side,
-    /// Clickable rows of the last paint, in paint order (the keyboard walks them).
+    /// Clickable rows of the last paint, in paint order.
     hits: Vec<(TuiRect, Hit)>,
     /// The open agent's terminal pane.
     pane: Pane,
@@ -214,14 +215,23 @@ impl NmkTui {
             }
             Center::Agent(id) => {
                 let title = model.agent_title(id, language);
+                let title = format!("{title}   [F7 Back]  ");
                 put(
                     frame,
                     TuiRect::new(header.x, header.y, header.width, 1),
-                    &format!("{title}   [F7 Back]"),
+                    &title,
                     FG,
                     BG,
                     true,
                 );
+                let button = format!("[{}]", i18n::text(language, "Actions"));
+                let at = termframe::text::display_width(&title) as u16;
+                let width = termframe::text::display_width(&button) as u16;
+                if at + width <= header.width && header.height > 0 {
+                    let at = TuiRect::new(header.x + at, header.y, width, 1);
+                    put(frame, at, &button, FG, SELECTED, false);
+                    self.hits.push((at, Hit::Menu(id.clone())));
+                }
                 let workspace = self.workspace.clone();
                 let Some(host) = app.ctl.workspace.nmk_host_mut(&workspace, id) else {
                     self.pane.terminal = Default::default();
@@ -309,12 +319,7 @@ impl NmkTui {
         if !press {
             return;
         }
-        let order: Vec<Hit> = self
-            .hits
-            .iter()
-            .map(|(_, hit)| hit.clone())
-            .filter(|hit| !matches!(hit, Hit::Fold(_) | Hit::CloseDetail))
-            .collect();
+        let order = &self.side.order;
         let at = self
             .side
             .cursor
@@ -323,10 +328,20 @@ impl NmkTui {
         match key.code {
             KeyCode::Up => {
                 self.side.cursor = order.get(at.map_or(0, |at| at.saturating_sub(1))).cloned();
+                self.side.follow = true;
             }
             KeyCode::Down => {
                 let next = at.map_or(0, |at| (at + 1).min(order.len().saturating_sub(1)));
                 self.side.cursor = order.get(next).cloned();
+                self.side.follow = true;
+            }
+            KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End => {
+                self.side.page(key.code);
+            }
+            KeyCode::Char('m') if key.modifiers.is_empty() => {
+                if let Some(id) = self.cursor_agent() {
+                    self.click(Hit::Menu(id), app);
+                }
             }
             KeyCode::Enter => {
                 if let Some(hit) = at.and_then(|at| order.get(at)).cloned() {
@@ -418,7 +433,7 @@ impl NmkTui {
         if let Some((_, hit)) = self.hits.iter().find(|(rect, _)| rect.contains(x, y)) {
             if click {
                 let hit = hit.clone();
-                if !matches!(hit, Hit::Fold(_) | Hit::CloseDetail) {
+                if !matches!(hit, Hit::Fold(_) | Hit::CloseDetail | Hit::Menu(_)) {
                     self.side.cursor = Some(hit.clone());
                 }
                 self.click(hit, app);
@@ -434,6 +449,16 @@ impl NmkTui {
         if self.pane.rect.contains(x, y) {
             if click {
                 self.focus = Focus::Center;
+                // A click on a path or URL opens it, like in the Agent panes; elsewhere the
+                // CLI gets it.
+                let (column, row) = (x - self.pane.rect.x, y - self.pane.rect.y);
+                if let Some(found) = self.pane.terminal.output_at(column, row) {
+                    app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::OpenNmkOutput {
+                        path: self.workspace.clone(),
+                        click: found.click,
+                    }));
+                    return true;
+                }
             }
             let workspace = self.workspace.clone();
             if let Some((id, _)) = &self.pane.target
@@ -460,6 +485,27 @@ impl NmkTui {
                 self.workspace.clone(),
                 app.ctl.app_language,
             ))),
+            Hit::Settings => {
+                let index = app.ctl.active_workspace();
+                if let Some(model) = self.model.clone() {
+                    let items = nmk_settings::menu(app, index, &model);
+                    self.open_menu(&hit, items, app);
+                }
+            }
+            Hit::Pause => {
+                let message = i18n::text(
+                    app.ctl.app_language,
+                    "Pause this workspace? Landing and --cmd runs stop until you confirm the resume; agents keep running.",
+                );
+                app.open_tui_layer(TuiLayer::Confirm(termframe::widgets::Confirm::new(
+                    message,
+                    TuiAppAction::Nmk(self.workspace.clone(), NmkAction::Pause),
+                )));
+            }
+            Hit::Menu(ref id) => {
+                let items = self.agent_menu(id, app.ctl.app_language);
+                self.open_menu(&hit, items, app);
+            }
             Hit::Tab(tab) => {
                 self.side.tab = tab;
                 self.side.tab_scroll = 0;
@@ -496,6 +542,64 @@ impl NmkTui {
             Hit::Resume => self.act(NmkAction::ResumePause, app),
             Hit::CloseDetail => self.act(NmkAction::CloseDetail, app),
         }
+    }
+
+    /// Open a menu beside the row or button `hit` was painted at (the cursor's row for a menu
+    /// opened with `m`). Example: (Menu("m1"), [Restart, …]) -> the menu at m1's `⋯`.
+    fn open_menu(&self, hit: &Hit, items: Vec<MenuItem>, app: &mut WorkspaceApp) {
+        if items.is_empty() {
+            return;
+        }
+        let rect_of = |hit: &Hit| {
+            let found = self.hits.iter().find(|(_, painted)| painted == hit);
+            found.map(|(rect, _)| *rect)
+        };
+        let rect = rect_of(hit)
+            .or_else(|| self.side.cursor.as_ref().and_then(rect_of))
+            .unwrap_or_default();
+        let menu = ContextMenu::new(rect.x, rect.y + 1, items);
+        app.open_tui_layer(TuiLayer::Menu(menu));
+    }
+
+    /// The menu entries of agent `id`, e.g. "m1" -> [Restart, New session…, Stop].
+    fn agent_menu(&self, id: &str, language: AppLanguage) -> Vec<MenuItem> {
+        self.model.as_ref().map_or_else(Vec::new, |model| {
+            nmk_agent_menu::items(model, &self.workspace, id, language)
+        })
+    }
+
+    /// The agent of the row under the keyboard cursor, e.g. Ns("main") -> Some("c-main");
+    /// Pending(_) -> None.
+    fn cursor_agent(&self) -> Option<String> {
+        self.agent_of(self.side.cursor.as_ref()?)
+    }
+
+    /// The agent a row stands for: an NS row its main dialogue, an N or M row itself. Example:
+    /// Agent("n1") -> Some("n1"); NewNs -> None.
+    fn agent_of(&self, hit: &Hit) -> Option<String> {
+        match hit {
+            Hit::Ns(ns) => Some(self.model.as_ref()?.ns(ns)?.main.clone()),
+            Hit::Agent(id) | Hit::Menu(id) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    /// What a right click at this cell offers: the menu of the agent whose row or open terminal
+    /// is there, and whether it is a row (its own menu) or the terminal (on top of the quick
+    /// actions). Example: on n1's row -> (items, true); on a 待确认 row -> None.
+    pub(super) fn right_click(
+        &self,
+        x: u16,
+        y: u16,
+        language: AppLanguage,
+    ) -> Option<(Vec<MenuItem>, bool)> {
+        if self.pane.rect.contains(x, y) {
+            let (id, _) = self.pane.target.as_ref()?;
+            return Some((self.agent_menu(id, language), false));
+        }
+        let (_, hit) = self.hits.iter().find(|(rect, _)| rect.contains(x, y))?;
+        let id = self.agent_of(hit)?;
+        Some((self.agent_menu(&id, language), true))
     }
 
     /// Queue an action for the runtime. Example: OpenNs("main") -> RuntimeEvent::Action.

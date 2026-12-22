@@ -1,5 +1,7 @@
 //! What the runtime knows about a workspace beside its ledger and processes, read into the M
-//! rows: a missing git identity and target branches behind their remote.
+//! rows: a missing git identity and target branches behind their remote; and the words of these
+//! marks and of 没连上, the same in `status`, the TUI, the GUI and the Web page.
+use super::Live;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -22,6 +24,32 @@ pub struct Behind {
     pub hint: String,
     /// The M's open changes that land there, in ID order.
     pub changes: Vec<String>,
+}
+
+impl Behind {
+    /// The mark in words, e.g. "目标分支落后远端：本地 main 落后 origin/main 3 个提交…（c34、c35）".
+    pub fn note(&self) -> String {
+        format!(
+            "目标分支落后远端：{}（{}）",
+            self.hint,
+            self.changes.join("、")
+        )
+    }
+}
+
+/// The missing git identity in words, e.g. "/w 没有设置…" -> "没有 git 身份：/w 没有设置…".
+pub fn identity_note(reason: &str) -> String {
+    format!("没有 git 身份：{reason}")
+}
+
+/// The 没连上 mark of an agent, e.g. n1 (Claude) at a login dialog -> Some("没连上：…打开 n1 的
+/// 终端处理"); a registered one -> None.
+pub fn unconnected_note(live: Live, id: &str) -> Option<String> {
+    live.unconnected.then(|| {
+        format!(
+            "没连上：启动后一直没有登记会话，可能停在对话框（目录信任、登录、更新提示）→ 打开 {id} 的终端处理"
+        )
+    })
 }
 
 impl Marks {

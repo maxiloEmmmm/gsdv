@@ -48,7 +48,7 @@ pub(super) fn owns(command: &Command) -> bool {
             | Command::Questions { .. }
             | Command::Question { .. }
             | Command::Log { .. }
-            | Command::Overview { .. }
+            | Command::Overview
     )
 }
 
@@ -113,7 +113,7 @@ fn read(view: &view::View, command: Command) -> Handled {
         Command::Docs { node, ns, all } => docs::run(view, node.as_deref(), ns.as_deref(), all),
         Command::Questions { ns, mine, all } => questions::run(view, ns.as_deref(), mine, all),
         Command::Question { id } => questions::one(view, &id),
-        Command::Overview { panel, .. } => overview::run(view, panel.as_deref()),
+        Command::Overview => overview::run(view),
         other => Err(refuse(format!("`{}` is not a read", other.verb()))),
     }
 }
