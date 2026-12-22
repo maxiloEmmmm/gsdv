@@ -62,7 +62,7 @@ Terminal output is rendered from the emulator grid with damage-based updates. Hi
 
 ## TUI Workflow
 
-For a document-led workflow, use [N:M:K mode](docs/nmk-workflow.md). Discuss requirements in their own nodes and let the assigned manager coordinate execution.
+For a document-led workflow, use [N:M:K mode](docs/nmk-workflow.md). Discuss requirements with an N or a namespace's main dialogue; a changed document goes to the M that owns it, which runs K subagents to build and verify each change in its own worktree.
 
 ### Run Agents
 
