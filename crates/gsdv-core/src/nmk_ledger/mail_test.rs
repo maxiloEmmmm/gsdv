@@ -37,7 +37,8 @@ fn m_reads_its_own_mail_in_full_and_change_mail_as_a_wake_line_per_k() {
         [Wake {
             k: "k13".into(),
             change: "c1".into(),
-            unread: 2
+            unread: 2,
+            kinds: vec![MailKind::DocChange]
         }]
     );
     assert_eq!(ledger.unread_m("m1"), 0);

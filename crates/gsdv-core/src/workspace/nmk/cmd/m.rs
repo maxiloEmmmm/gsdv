@@ -85,6 +85,16 @@ fn own_change<'a>(ledger: &'a Ledger, caller: &Caller, change: &str) -> Result<&
     Ok(record)
 }
 
+/// How a closed change ended, e.g. landed -> Some("已合入"), cancelled -> Some("已取消"), open ->
+/// None.
+pub(super) fn ended(change: &Change) -> Option<&'static str> {
+    if change.landed_at.is_some() {
+        Some("已合入")
+    } else {
+        change.cancelled.is_some().then_some("已取消")
+    }
+}
+
 /// The mail kind in the inbox's words, e.g. DependencyMet -> "等待结束".
 pub(super) fn kind_label(kind: MailKind) -> &'static str {
     match kind {
@@ -160,7 +170,8 @@ pub(super) fn pending_questions(
 
 /// `inbox`: the M's own new mail in full, one wake line per K and change with new mail, and
 /// the questions of the M and its K still waiting for the user. Reading marks the mail read.
-/// Example: n1 changed s1, c34 (k13) got 2 -> "#7 [文档变更] …\n叫醒 k13：c34 未读 2 条…".
+/// Example: n1 changed s1, c34 (k13) was returned, c30 (k12) landed -> "#7 [文档变更] …\n
+/// c30（k12）已合入，不用叫醒 k12\n叫醒 k13：c34 未读 1 条 [退回]…".
 fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller) -> Handled {
     let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
     let read = ledger.read_inbox_m(&caller.agent);
@@ -171,10 +182,34 @@ fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller) -> Handled {
         text.push(mail_line(mail));
     }
     for wake in &read.wake {
-        text.push(format!(
-            "叫醒 {}：{} 未读 {} 条（让它 `--as {} inbox`）",
-            wake.k, wake.change, wake.unread, wake.k
-        ));
+        let kinds: String = wake
+            .kinds
+            .iter()
+            .map(|kind| format!("[{}]", kind_label(*kind)))
+            .collect();
+        text.push(if wake.kinds == [MailKind::Landed] {
+            format!("{}（{}）已合入，不用叫醒 {}", wake.change, wake.k, wake.k)
+        } else {
+            // The K works by its snapshot, which only a `declare` of its whole list renews.
+            let renew = if wake.kinds.contains(&MailKind::DocChange) {
+                let open: Vec<&str> = ledger
+                    .k_changes(&caller.agent, &wake.k)
+                    .into_iter()
+                    .filter(|change| ledger.changes.get(*change).is_some_and(Change::is_open))
+                    .collect();
+                format!(
+                    "；要它跟着新文档改，先 `declare {} {}` 换成最新快照",
+                    wake.k,
+                    open.join(" ")
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "叫醒 {}：{} 未读 {} 条 {kinds}（让它 `--as {} inbox`{renew}）",
+                wake.k, wake.change, wake.unread, wake.k
+            )
+        });
     }
     if text.is_empty() {
         text.push("没有新信。".to_owned());
@@ -188,7 +223,7 @@ fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller) -> Handled {
         json: json!({
             "mail": read.mail.iter().map(mail_json).collect::<Vec<_>>(),
             "wake": read.wake.iter().map(|wake| json!({"k": wake.k, "change": wake.change,
-                "unread": wake.unread})).collect::<Vec<_>>(),
+                "unread": wake.unread, "kinds": wake.kinds})).collect::<Vec<_>>(),
             "questions": rows,
         }),
     })
@@ -290,7 +325,7 @@ fn declare(
 }
 
 /// `declarations`: each K of this M and its changes with their worktrees.
-/// Example: "k13：c34（<path>）、c40（还没有 worktree）".
+/// Example: "k13：c30（已合入）、c34（<path>）、c40（还没有 worktree）".
 fn declarations(rt: &mut WorkspaceRuntime, caller: &Caller) -> Handled {
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
     let mut lines = Vec::new();
@@ -300,6 +335,11 @@ fn declarations(rt: &mut WorkspaceRuntime, caller: &Caller) -> Handled {
         let mut items = Vec::new();
         for change in changes {
             let tree = ledger.worktrees.get(change).map(|tree| tree.cwd.clone());
+            if let Some(end) = ledger.changes.get(change).and_then(ended) {
+                parts.push(format!("{change}（{end}）"));
+                items.push(json!({"change": change, "ended": end}));
+                continue;
+            }
             parts.push(match &tree {
                 Some(path) => format!("{change}（{}）", path.display()),
                 None => format!("{change}（还没有 worktree）"),

@@ -37,6 +37,13 @@ pub(super) fn handle(
         Command::Inbox => inbox(rt, caller, &k),
         Command::Worktree { change } => {
             let change = k_change(rt, caller, &k, change.as_deref())?;
+            let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+            // Its tree went with the end of the change; a new one would only be removed again.
+            if let Some(end) = ledger.changes.get(&change).and_then(m::ended) {
+                return Err(refuse(format!(
+                    "{change} {end}，它的 worktree 已删除，没有要做的了；分支上的提交还在"
+                )));
+            }
             let Some(reply) = later.take() else {
                 return Err(refuse("this reply cannot wait"));
             };
@@ -151,7 +158,8 @@ fn k_change(
 
 /// `inbox` of a K: every unread mail on its declared changes in full (read from now on), its
 /// changes with their worktrees, and its questions still waiting for the user.
-/// Example: k13 with 2 on c34 -> "#8 c34 [退回] …\n你的变更：c34（<path>）".
+/// Example: k13 with 2 on c34, c30 landed -> "#8 c34 [退回] …\n你的变更：c30（已合入）、c34
+/// （<path>）".
 fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller, k: &str) -> Handled {
     let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
     let mail = ledger.read_inbox_k(&caller.agent, k);
@@ -164,9 +172,14 @@ fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller, k: &str) -> Handled {
     let changes: Vec<String> = ledger
         .k_changes(&caller.agent, k)
         .into_iter()
-        .map(|change| match ledger.worktrees.get(change) {
-            Some(tree) => format!("{change}（{}）", tree.cwd.display()),
-            None => format!("{change}（还没有 worktree：`--as {k} worktree {change}`）"),
+        .map(|change| {
+            if let Some(end) = ledger.changes.get(change).and_then(m::ended) {
+                return format!("{change}（{end}）");
+            }
+            match ledger.worktrees.get(change) {
+                Some(tree) => format!("{change}（{}）", tree.cwd.display()),
+                None => format!("{change}（还没有 worktree：`--as {k} worktree {change}`）"),
+            }
         })
         .collect();
     text.push(format!("你的变更：{}", changes.join("、")));
