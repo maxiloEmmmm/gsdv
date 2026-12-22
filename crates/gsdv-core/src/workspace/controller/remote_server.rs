@@ -82,12 +82,8 @@ impl WorkspaceController {
     }
     /// 处理 remote HTTP API 通过 AppEvent 投递的请求。
     pub fn handle_remote_api_envelope(&mut self, envelope: RemoteApiEnvelope) {
-        let result = self.handle_remote_api_request(envelope.request);
-        let _ = envelope.reply.send(result);
-    }
-    /// 在 GUI 主线程处理一个 remote API 请求。
-    pub fn handle_remote_api_request(&mut self, request: RemoteApiRequest) -> RemoteApiResult {
-        match request {
+        let RemoteApiEnvelope { request, reply } = envelope;
+        let result = match request {
             RemoteApiRequest::Workspace => {
                 RemoteApiResult::Ok(RemoteApiPayload::Workspace(self.web_workspace_response()))
             }
@@ -101,8 +97,12 @@ impl WorkspaceController {
                 self.handle_remote_agent_session_subscribe(target)
             }
             RemoteApiRequest::AgentKey(input) => self.handle_remote_agent_key(input),
-            RemoteApiRequest::Nmk(request) => self.handle_remote_nmk_request(request),
-        }
+            // NMK 页的点击可能要等检查结果，由它自己回复。
+            RemoteApiRequest::Nmk(request) => {
+                return self.handle_remote_nmk_request(request, reply);
+            }
+        };
+        let _ = reply.send(result);
     }
     /// 构造 Remote Web 的 workspace 元数据响应。
     pub fn web_workspace_response(&self) -> WebWorkspaceResponse {

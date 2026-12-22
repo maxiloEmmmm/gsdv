@@ -51,6 +51,7 @@ mod spec_document;
 mod spec_event;
 mod spec_reply;
 mod stamp;
+mod start_wait;
 mod verify;
 mod view;
 mod workspace_env;

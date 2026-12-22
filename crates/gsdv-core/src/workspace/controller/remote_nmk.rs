@@ -9,24 +9,34 @@ use crate::workspace::remote_nmk::{
     NmkSnapshot, NmkWebAction, PanelState, nmk_panels, remote_nmk_not_found,
 };
 
+/// Where a request's result goes.
+type Reply = tokio::sync::oneshot::Sender<RemoteApiResult>;
+
+/// Send a request's result; a client that left takes none. Example: Err(409) -> the page shows
+/// its message.
+fn answer(reply: Reply, result: Result<RemoteApiPayload, RemoteApiError>) {
+    let _ = reply.send(match result {
+        Ok(payload) => RemoteApiResult::Ok(payload),
+        Err(error) => RemoteApiResult::Err(error),
+    });
+}
+
 impl WorkspaceController {
-    /// Answer one NMK page request in the drain.
+    /// Answer one NMK page request in the drain; a click that waits for a check is answered when
+    /// that is back.
     ///
     /// Example: Snapshot("abc") -> the view model of workspace abc.
-    pub fn handle_remote_nmk_request(&mut self, request: NmkApiRequest) -> RemoteApiResult {
+    pub fn handle_remote_nmk_request(&mut self, request: NmkApiRequest, reply: Reply) {
         let result = match request {
             NmkApiRequest::Snapshot(workspace_id) => self.remote_nmk_snapshot(&workspace_id),
-            NmkApiRequest::Action(action) => self.remote_nmk_action(action),
+            NmkApiRequest::Action(action) => return self.remote_nmk_action(action, reply),
             NmkApiRequest::Input(input) => self.remote_nmk_input(input),
             NmkApiRequest::Key(target, key) => self.remote_nmk_key(&target, key),
             NmkApiRequest::Image(target, stage) => self.remote_nmk_image(&target, stage),
             NmkApiRequest::SessionSubscribe(target) => self.remote_nmk_session(&target),
             NmkApiRequest::Panels(target, since) => self.remote_nmk_panels(&target, since),
         };
-        match result {
-            Ok(payload) => RemoteApiResult::Ok(payload),
-            Err(error) => RemoteApiResult::Err(error),
-        }
+        answer(reply, result);
     }
 
     /// The slot of the workspace with this id showing the NMK view.
@@ -77,31 +87,33 @@ impl WorkspaceController {
     /// runtime's reason, and the next snapshot shows the effect.
     /// Example: {abc, Pending("d1")} -> d1 focused and sent, ok; {abc, Pending("d9")} answered
     /// already -> 409 `nmk_action_refused` "d9: d9 is no longer pending".
-    fn remote_nmk_action(
-        &mut self,
-        request: NmkWebAction,
-    ) -> Result<RemoteApiPayload, RemoteApiError> {
-        let index = self
-            .remote_nmk_workspace(&request.workspace_id)
-            .ok_or_else(remote_nmk_not_found)?;
-        let action = request
-            .action
-            .into_action()
-            .map_err(|message| remote_bad_request("invalid_request", message))?;
+    fn remote_nmk_action(&mut self, request: NmkWebAction, reply: Reply) {
+        let Some(index) = self.remote_nmk_workspace(&request.workspace_id) else {
+            return answer(reply, Err(remote_nmk_not_found()));
+        };
+        let action = match request.action.into_action() {
+            Ok(action) => action,
+            Err(message) => {
+                let error = remote_bad_request("invalid_request", message);
+                return answer(reply, Err(error));
+            }
+        };
         let path = self.workspace.slots[index].data.path.clone();
-        self.workspace
-            .nmk_web_action(&path, action)
-            .map_err(|message| RemoteApiError {
+        let done = move |result: Result<(), String>| {
+            let result = result.map_err(|message| RemoteApiError {
                 status: axum::http::StatusCode::CONFLICT,
                 code: "nmk_action_refused",
                 message,
-            })?;
-        Ok(RemoteApiPayload::AgentOk)
+            });
+            answer(reply, result.map(|()| RemoteApiPayload::AgentOk));
+        };
+        self.workspace.nmk_web_action(&path, action, Box::new(done));
     }
 
     /// The agent, started first when it has no process through the runtime's launch path (its
     /// recorded session resumed); the desktop's center stays as it is.
-    /// Example: n1 stopped -> launched, then (0, "/w"); a refused start -> 409.
+    /// Example: n1 stopped -> launched, then (0, "/w"); a refused start -> 409; a check has to
+    /// answer first -> `agent_starting`, which the request's handler sends again.
     fn remote_nmk_started(
         &mut self,
         target: &NmkAgentTarget,
@@ -110,6 +122,10 @@ impl WorkspaceController {
             .remote_nmk_agent(target)
             .ok_or_else(remote_nmk_not_found)?;
         if !self.workspace.nmk_agent_running(index, &target.agent) {
+            if self.workspace.nmk_start_waits(index, &target.agent) {
+                self.workspace.nmk_start_when_checked(index, &target.agent);
+                return Err(remote_agent_starting());
+            }
             self.workspace
                 .nmk_ensure_running(index, &target.agent)
                 .map_err(|message| RemoteApiError {

@@ -285,7 +285,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 
 测试机的用法按工作区定，记在工作区 `AGENTS.md` 的 `## gsdv` 段，写成一行「测试机租约：…」（`workspace_env.rs` 是 gsdv 写工作区根目录的唯一一处）。
 
-- **租约闸门**：每次规格加载后、`gsdv lease setup` 后在后台检查；闸门没过时，Main 的主对话每结束一轮也查一次（它可能刚写好 `Makefile` 的目标）。
+- **租约闸门**：每次规格加载后、`gsdv lease setup` 后在后台检查；这次检查有结果之前，点开 NS、N、M 或待确认先留着（每个界面只留最后一次点击），有结果后照做或拒绝，Web 页的请求也等到那时才答（`workspace/nmk/start_wait.rs`，M 等 git 身份的检查同样）。闸门没过时，Main 的主对话每结束一轮也查一次（它可能刚写好 `Makefile` 的目标）。
   - 已有「测试机租约：」一行：通过（选了 gsdv 的那一套时，顺带保持 `.gsdv/lease.mk` 是最新的）。
   - 工作区 `Makefile` 自己有 `lease-acquire`、`lease-release`、`lease-take`、`lease-list` 四个目标：记「测试机租约：工作区 Makefile（自带）」并通过。
   - 都没有：闸门不开。只有 Main 的主对话能跑，其他 NS 的主对话、N 和 M 都不启动；Main 的待确认里出现一项「测试机租约还没定」（重启后还是同一项，通过后 gsdv 自动移除），点它走普通的待确认流程，界面上没有可点的选项。Main 的主对话和用户讨论后运行 `gsdv lease setup gsdv`（写 `.gsdv/lease.mk`，在 `Makefile` 末尾 include 它）或 `gsdv lease setup local`（只在本机测试），或者和用户把四个目标写进 `Makefile`。

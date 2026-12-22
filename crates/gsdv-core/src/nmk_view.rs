@@ -72,6 +72,28 @@ impl Center {
     }
 }
 
+impl NmkAction {
+    /// Whether it opens something in the front end that sent it, so that it takes the place of a
+    /// click still waiting there. Example: OpenDoc(_), Pending(_) -> true; Pause -> false.
+    pub fn opens(&self) -> bool {
+        match self {
+            Self::OpenNs(_)
+            | Self::OpenAgent(_)
+            | Self::OpenDoc(_)
+            | Self::OpenRevision(_)
+            | Self::CloseDoc
+            | Self::Pending(_)
+            | Self::Agent { .. } => true,
+            Self::SaveDoc { .. }
+            | Self::NewNs { .. }
+            | Self::CloseDetail
+            | Self::Pause
+            | Self::ResumePause
+            | Self::SaveSettings(_) => false,
+        }
+    }
+}
+
 /// What a front end asks the runtime to do from the NMK view, e.g. Pending("d155") for a click
 /// on a 待确认 item.
 #[derive(Debug, Clone, PartialEq, Eq)]

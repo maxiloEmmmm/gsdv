@@ -5,6 +5,7 @@
 //! actions own its center and detail panel (a refusal becomes a toast); the Web page's actions
 //! run the same shared steps (start, focus, the paste once) without touching them and get the
 //! refusal back.
+use super::start_wait::Answer;
 use super::*;
 use crate::nmk_ledger::main_agent_id;
 use crate::nmk_view::{Center, NmkAction};
@@ -17,6 +18,8 @@ pub(super) enum Origin {
     Desktop,
     /// The remote Web page.
     Web,
+    /// No click: a main dialogue's `m start`, or text from the Web page for a stopped agent.
+    Command,
 }
 
 impl Origin {
@@ -25,6 +28,7 @@ impl Origin {
         match self {
             Self::Desktop => "desktop",
             Self::Web => "web",
+            Self::Command => "command",
         }
     }
 }
@@ -32,28 +36,30 @@ impl Origin {
 impl WorkspaceRuntime {
     /// Apply one desktop action to the workspace at `path`; a refusal becomes a toast.
     /// Example: (/w, OpenNs("main")) -> c-main starts (or keeps running) and shows;
-    /// (/w, OpenAgent("n1")) before the lease gate passed -> a toast with the reason.
+    /// (/w, OpenAgent("n1")) while the lease is not settled -> a toast with the reason.
     pub(super) fn nmk_action(&mut self, path: &Path, action: NmkAction) {
-        if let Err(error) = self.nmk_apply(path, action, Origin::Desktop) {
-            self.push_toast(error, ToastLevel::Error);
-        }
+        self.nmk_act(path, action, Origin::Desktop, None);
     }
 
     /// Apply one action of the Web page to the workspace at `path` right in the drain, then
     /// bring the M processes in line as [`WorkspaceRuntime::handle`] does; the desktop's center
-    /// and detail panel stay as they are. Example: (/w, OpenNs("main")) -> Ok, c-main runs,
-    /// the desktop still shows n1; (/w, Pending("d9")) answered already -> Err("d9: d9 is no
-    /// longer pending").
-    pub fn nmk_web_action(&mut self, path: &Path, action: NmkAction) -> Result<(), String> {
-        let result = self.nmk_apply(path, action, Origin::Web);
+    /// and detail panel stay as they are. `answer` takes the outcome, later when the click waits
+    /// for a check. Example: (/w, OpenNs("main")) -> Ok, c-main runs, the desktop still shows
+    /// n1; (/w, Pending("d9")) answered already -> Err("d9: d9 is no longer pending").
+    pub fn nmk_web_action(&mut self, path: &Path, action: NmkAction, answer: Answer) {
+        self.nmk_act(path, action, Origin::Web, Some(answer));
         self.nmk_reconcile_all();
-        result
     }
 
     /// The one place an action runs; Err carries the refusal as "<what>: <reason>".
     /// Example: (/w, OpenNs("main"), Web) -> c-main runs, nothing shown; (/w, NewNs{"a b"},
     /// Desktop) -> Err("a b: invalid NS ID …"); a document action from the Web -> Err.
-    fn nmk_apply(&mut self, path: &Path, action: NmkAction, origin: Origin) -> Result<(), String> {
+    pub(super) fn nmk_apply(
+        &mut self,
+        path: &Path,
+        action: NmkAction,
+        origin: Origin,
+    ) -> Result<(), String> {
         let Some(index) = self.slot_index_by_path(path) else {
             return Err("NMK workspace not found".to_owned());
         };
@@ -138,7 +144,7 @@ impl WorkspaceRuntime {
     fn nmk_open(&mut self, index: usize, id: &str, origin: Origin) -> Result<(), String> {
         match origin {
             Origin::Desktop => self.nmk_start(index, id),
-            Origin::Web => self.nmk_ensure_running(index, id),
+            Origin::Web | Origin::Command => self.nmk_ensure_running(index, id),
         }
     }
 }

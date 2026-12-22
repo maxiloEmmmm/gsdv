@@ -446,6 +446,29 @@ pub fn lease_gate_local(workspace: &Path) {
     }
 }
 
+/// Keep gsdv's lease check of `workspace` unanswered: AGENTS.md becomes a pipe its read waits on.
+/// Call it before the app starts. Example: `lease_gate_hold(ws)`, then [`lease_gate_pass`].
+pub fn lease_gate_hold(workspace: &Path) {
+    let path = workspace.join("AGENTS.md");
+    let _ = std::fs::remove_file(&path);
+    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    assert!(made.expect("mkfifo").success(), "mkfifo {}", path.display());
+}
+
+/// Let the held check read 「只在本机测试」, which AGENTS.md is a plain file with from now on.
+/// Example: `lease_gate_pass(ws)` -> the gate passes.
+pub fn lease_gate_pass(workspace: &Path) {
+    let path = workspace.join("AGENTS.md");
+    let mut pipe = std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("AGENTS.md pipe");
+    std::fs::remove_file(&path).expect("remove the pipe");
+    lease_gate_local(workspace);
+    let text = std::fs::read(&path).expect("AGENTS.md");
+    std::io::Write::write_all(&mut pipe, &text).expect("write the pipe");
+}
+
 /// Run a git command in `dir`, failing the test on error. Example: `git(ws, &["init", "-q"])`.
 pub fn git(dir: &Path, args: &[&str]) {
     let status = std::process::Command::new("git")

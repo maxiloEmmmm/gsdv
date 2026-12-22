@@ -3,7 +3,8 @@
 //!   1. the NS list shows Main with its tabs N / M / Overview; tab N lists n1, tab M lists m1;
 //!   2. the workspace pause shows its banner; 「Confirm resume」 clears it (ledger + journal);
 //!   3. 「+ NS」 creates an NS in the ledger with its main dialogue;
-//!   4. clicking that NS starts its main dialogue and shows it in the center.
+//!   4. clicking that NS before gsdv's lease check answered starts nothing yet; once it passes,
+//!      its main dialogue starts and shows in the center without another click.
 //!
 //! Agents are the offline v2 provider.
 
@@ -33,6 +34,7 @@ fn nmk_ns_list_tabs_pause_new_ns_and_open() {
         "serials": {"n": 1, "m": 1}
     });
     let workspace = nmk_workspace(&sandbox, "nsws", "## [ ]sa0001 Alpha\nAlpha.\n", &ledger);
+    lease_gate_hold(&workspace);
     let mut gui = sandbox.launch();
 
     // 1. NS list and tabs: Main with tab N (n1) and tab M (m1).
@@ -86,11 +88,15 @@ fn nmk_ns_list_tabs_pause_new_ns_and_open() {
     });
     println!("PASS + NS: billing created with c-billing");
 
-    // 4. Clicking the new NS starts its main dialogue and shows it.
+    // 4. Clicking the new NS starts its main dialogue and shows it, here once the check is back.
     let row = wait_for(&mut gui, "billing row", 30, |h| {
         find_exact(h, "billing", 0.0..1560.0)
     });
     click(&mut gui, row.center());
+    settle(&mut gui, 30);
+    assert!(nmk_events(&workspace, "start").is_empty(), "started early");
+    assert!(find(&gui, "try again").is_none(), "the click was refused");
+    lease_gate_pass(&workspace);
     wait_for(&mut gui, "c-billing in the center", 60, |h| {
         find(h, "billing · Main dialogue (c-billing)")
     });
