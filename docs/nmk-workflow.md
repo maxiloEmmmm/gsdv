@@ -20,7 +20,7 @@
 
 - **NS**（`nmk_ledger/ns.rs`）：ID 只用小写字母、数字和 `-`（要进分支名）。默认 NS `main`（标签 Main）总在。新 NS 由界面「+ NS」或 Main 的主对话 `propose ns` 建，建时带上它的主对话。
 - **N、M 与绑定**：主对话 `propose n|m NAME 理由` 经用户确认后新建；`propose bind|unbind N M 理由` 建立或解除同一 NS 内的 N–M 绑定。
-- **启动**（`workspace/nmk/nodes.rs`）：CLI、模型、effort 和 provider 来自「角色设置」（见下）；有保存的会话就 resume，并继续用创建它的 provider（`nodes/choice.rs`）。角色提示以 developer instructions 内联，只写「你是谁」和「先跑 `gsdv nmk rules`」（`nodes/role_prompt.rs`），所以恢复的会话读到的也是当前规则。所有 agent 的 cwd 都是工作区根，`TMPDIR` 是 `<nmk 目录>/tmp/<agent>`（K 和它的 M 共用）。
+- **启动**（`workspace/nmk/nodes.rs`）：CLI、模型、effort 和 provider 来自「角色设置」（见下）；有保存的会话就 resume，并继续用创建它的 provider（`nodes/choice.rs`）。角色提示以 developer instructions 内联，只写「你是谁」和「每次启动后先跑一次 `gsdv nmk rules`」（`nodes/role_prompt.rs`），所以恢复的会话读到的也是当前规则。所有 agent 的 cwd 都是工作区根，`TMPDIR` 是 `<nmk 目录>/tmp/<agent>`（K 和它的 M 共用）。
 - **角色设置**（`nmk_agent_config.rs`、`nmk_defaults.rs`；唯一写入口 `workspace/nmk/settings.rs`）：主对话、N、M 各自的 CLI、Codex / Claude 的模型和 effort、provider（Codex 供应商或 Claude 配置），加上本工作区共享的 Codex 供应商，和所有工作区共用的全局默认。取值顺序：角色 → 共享（只有 Codex 供应商）→ 全局默认 → 工作区。K 没有设置，它跑在 M 里；单个 agent 也没有。界面 NS 列表下的「角色设置」打开（TUI 是菜单加表单，GUI 是一张表）。
   - 保存不停任何 agent，每个 agent 下次启动时生效；正在跑、和设置不一致的 agent 在它那一行标出「重启后生效」，只改了供应商时标「新会话才生效」，设置里也列出它们和对应的操作。
   - 启动时，记下的会话是在别的供应商上建的：照旧在原供应商上恢复，弹一条提示；设置换了 CLI、只有旧 CLI 的会话：开一个新会话，也弹一条提示。会话不会拿到别的供应商上去恢复。
@@ -59,7 +59,7 @@
 - 类别：[文档变更]、[接手]、[请求]、[答复]、[撤回]、[冲突]、[恢复]、[验证失败]、[等待结束]、[退回]、[已合入]、[已取消]、[改了 case]、[看 diff]、[合入受阻]、[目标分支改写]。
 - M 的 `inbox`（`workspace/nmk/cmd/m.rs`）：
   - 全文给出它自己的新信：没挂变更的，以及挂在没有 K 声明的变更上的；
-  - 挂在已声明变更上的新信，每个（K, 变更）只给一行「叫醒 kNN：C 未读 N 条」；
+  - 挂在已声明变更上的新信，每个（K, 变更）只给一行「叫醒 kNN：C 未读 N 条 [类别]」；只剩 [已合入] 的写成「C（kNN）已合入，不用叫醒 kNN」；有 [文档变更] 的附上换快照的 `declare`；
   - 末尾列出它和它的 K 问过、用户还没答的问题。
   - 读过即已读。
 - 读过的信移出台账（`workspace/nmk/mail_archive.rs`、`Ledger::take_read_mail`）：每次 `inbox` 之后，M 自己读过的信，以及已合入、已取消的变更上读过的信（声明的 K 读过；没有 K 声明时 M 读过）写进日志（事件 `mail`，全文不截断）并从台账删掉。没读的信和在途变更的信一直留着。`log C`、`log --agent M` 查得到，直到日志轮转掉。
@@ -77,7 +77,7 @@
 - 忙闲只用于界面显示、停放 N 和「疑似空转」标记：
   - Codex 读终端标题的 run state；
   - Claude 读 hook：UserPromptSubmit、PreToolUse 记忙，Stop、SessionEnd 记闲。带 `agent_id` / `agent_type` 的事件来自子 agent，直接丢掉，所以 K 的工具调用不会把 M 标成忙（`agent_status_hook.rs`）。
-- M 每次启动，这句话就是它的第一条输入，同时算作一条在途通知。
+- M 每次启动，第一条输入是「先跑 `rules`，再看看 inbox」（`nmk_nudge::FIRST_TEXT`），同时算作一条在途通知；之后的轮次不用重读规则。
 
 ## 文档变更交给归属的 M
 
@@ -116,7 +116,7 @@
 **其他文档命令**（主对话和 N 都能用，`workspace/nmk/cmd/doc.rs`）
 
 - `fact "键：原话" --scope NODE`：写进那一级的 `## 测试环境` / `## 约定`，同键替换。下面每个在途变更收到一封 [文档变更]；更窄一级已经写了同一个键的变更除外。
-- `amend C --invalidates CASE… TEXT`：用户的话让这些 case 的预期变了。变更进入新 plan，变更上发一封 [改了 case]。没有 `--invalidates` 被拒。
+- `amend C --invalidates CASE… TEXT`：用户的话让这些 case 的预期变了。变更进入新 plan（已派给 K 的随即记下新 plan 的文档快照），变更上发一封 [改了 case]。没有 `--invalidates` 被拒。
 - `branch`：查看或设置仓库、step 的目标分支（见多仓库文档）。
 - 没勾选的 step 都要做，变更取消了也一样：`todo`（`nmk_read/todo.rs`）对着已加载的文档和台账现算，列出没开工、等前置（和合入用同一套判断）、没有 K 的变更、在做的变更、没有 M 的 step。落地后只欠勾选的不算。没有 M 的 step 全列在 Main 和 `--all`；有挂起的「交给哪个 M」时也列在那一项的 NS。不做的 step 要 `spec drop` 或改写，`cancel` 的回复也这样提示。
 - `cancel C 原因`：放弃本 NS 的一个变更。分支和提交保留，step 不勾选，它的待确认撤回，变更上发一封 [已取消]。
@@ -129,7 +129,7 @@
 - smoke、research 不是变更：N 或主对话在自己的对话里做，临时代码放 `$TMPDIR`，结论写进文档。K 遇到要先试、要查清楚的，用 `ask`。
 - 普通 agent 的 `gsdv spec submit STEP TEXT [--m M]` 不开变更，只给一个 M 发一封 [请求] 信。M 的选择：`--m`，否则 step 的 M，否则工作区唯一的 M；有多个 M 而 step 没有归属时被拒，让 agent 在对话里问用户。没有归属的 step 从此归这个 M。要不要 `start`，由 M 决定。
 - 状态（`nmk_read/state.rs`，界面文字见 `nmk_progress.rs`）：等派工、开发中、验证中、验收中、合入中、等 X、受阻、失败、已合入、已取消。
-- **文档快照**（`workspace/nmk/plan_spec.rs`）：M `declare` 一个变更时，gsdv 记下这个 step 的规格分支当时已加载的提交，作为当前 plan 的快照，并用 `refs/nmk/snap/<change>/<plan>/<repo-key>` 让它一直可达，直到变更合入（`nmk_snapshot_ref.rs`）。K 按快照做（`change C` 里的「快照 plan N：文档 @ 提交」）；之后文档再改，照样作为 [文档变更] 挂在变更上，由 M 决定 K 要不要跟。
+- **文档快照**（`workspace/nmk/plan_spec.rs`）：M `declare` 一个变更时，gsdv 记下这个 step 的规格分支当时已加载的提交，作为当前 plan 的快照，并用 `refs/nmk/snap/<change>/<plan>/<repo-key>` 让它一直可达，直到变更合入（`nmk_snapshot_ref.rs`）。K 按快照做（`change C` 里的「快照 plan N：文档 @ 提交」）；之后文档再改，照样作为 [文档变更] 挂在变更上，由 M 决定 K 要不要跟；要跟就按原样再 `declare` 一次，快照换成当时已加载的提交。
 - **等待**（`nmk_block.rs`、`workspace/nmk/hold.rs`）：
   - K 的 `depend ID…` 或 M 的 `block C 原因 --wait ID…` 挡住 K 的 `result`。`depend` 不带 ID 时，等 step 前置里还没完成的部分的在途变更。
   - `block C --hold land --wait ID…` 只挡合入。
@@ -144,6 +144,7 @@
   - 已有就原样返回；
   - 目录被删了就从分支重建；
   - 目录里是别的仓库留下的旧树，就先把它没提交的改动 wip 提交，再重建。
+- 已合入、已取消的变更没有 worktree，再要就被拒。
 - 每次请求，每个变更只试一次（journal `worktree_prepare`）。失败时挡住这个变更并写明原因，gsdv 不自己重试；原因消除后再请求一次即可。
 - 一个 K 名下有多个变更时，在这几个 worktree 之间切换；每个变更独立合入。变更一结束（合入、`cancel`、`spec drop`、step 被直接提交删掉），worktree 就删除，删前把没提交的改动 wip 提交在分支上，分支保留（`worktree.rs` 的 `nmk_drop_closed_trees`、`nmk_worktree.rs`）。
 
@@ -219,7 +220,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
   - 没被停、没有进程、有在途变更或未读信：启动（gsdv 重启后、新 M 收到第一封信时）。
   - 进程自己退出（崩溃、被信号杀）：gsdv 不重启，留给用户 `m start`。
   - 启动前查 git 身份（`workspace/nmk/identity.rs`、`nmk_identity.rs`）：它要提交的仓库（在途变更所在的、名下文档所在的）都要能读到 `user.name` 和 `user.email`。缺了就不启动，`m start` 也被拒，M 那一行写明原因和要运行的命令；每次 tick 在后台再查缺的仓库，设好就自己启动，不用重启。M 在跑时才缺的，`declare` / `worktree` 不给 worktree，写明同样的原因。
-  - 每次启动时：清掉「被停」的标记；它声明过的 K 还有在途变更的话，信箱里先放一封 [恢复]（每行一个 `kNN → 变更`）；第一条输入是兜底通知那句话。M 按 [恢复] 信用原名重新派出这些 K。
+  - 每次启动时：清掉「被停」的标记；它声明过的 K 还有在途变更的话，信箱里先放一封 [恢复]（每行一个 `kNN → 变更`）；第一条输入让它先读规则、再读 inbox。M 按 [恢复] 信用原名重新派出这些 K。
 - **`m stop M`**（主对话）：
   - 没有在途变更：立即停，记 `stopped_by_main`，之后来信也不会拉起它；
   - 有在途变更：先进确认停 M 的待确认，用户确认后 `answer D --yes` 强行停。K 没提交的改动留在各自的 worktree，在途变更留着没人做，K 持有的测试机租约不会自动释放。

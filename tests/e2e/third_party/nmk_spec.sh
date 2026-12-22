@@ -151,6 +151,7 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   t.check(row['status'].zero? && row['out'].include?('c1 进入 plan 1'), 'amend of a case title without an ID', row)
   ledger = t.saved('amendment recorded') { |l| l.dig('changes', 'c1', 'amendments')&.size == 1 }
   t.check(mail.call(ledger).any? { |m| m['change'] == 'c1' && m['kind'] == 'amended' }, 'amend mailed on c1', ledger['mail'])
+  t.check(ledger.dig('changes', 'c1', 'plan_specs').keys == %w[0 1], 'the new plan has its document snapshot', ledger.dig('changes', 'c1'))
   puts 'ok fact mailed below its node; amend refuses no / unknown cases, takes a title without ID'
 
   # 3. spec drop cancels the step's open change and withdraws its question.
@@ -225,10 +226,16 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   project = listed.(libs['extra']).find { |path| path.match?(%r{\Agsdv-spec/ps/[0-9a-z]+\.core/root\.md\z}) }
   t.check(project && shown.(libs['extra'], project).include?('核心。'), 'spec add-project wrote ps/<id>.core/root.md', listed.(libs['extra']))
   pid = project[%r{ps/([0-9a-z]+)\.core/}, 1]
-  spec_json.call('add-task', "extra##{pid}", '--name', 'api', '--file', fragment.call('api.md', "# api\n\n接口。\n"))
+  spec_json.call('add-task', "extra##{pid}", '--name', 'api', '--file', fragment.call('api.md', "# api\n\n接口。\n\n## References\n"))
   task = listed.(libs['extra']).find { |path| path.match?(%r{\Agsdv-spec/ps/#{pid}\.core/[0-9a-z]+\.task-api\.md\z}) }
   t.check(task && shown.(libs['extra'], task).include?('接口。'), 'spec add-task wrote <id>.task-api.md in the project', listed.(libs['extra']))
-  puts 'ok spec init / add-project / add-task: extra\'s root, project and task on its main'
+  # The first step moves the task's `## References` out of its description: the task is not changed.
+  tid = task[%r{/([0-9a-z]+)\.task-api}, 1]
+  spec_json.call('add-step', "extra##{pid}/#{tid}", '--title', '接口一', '--file', body)
+  ledger = t.saved('the new step routed') { |l| (l['mail'].to_a + l['questions'].to_h.values).any? { |row| row.to_json.include?('接口一') } }
+  told = (ledger['mail'].to_a + ledger['questions'].to_h.values).map(&:to_json).select { |text| text.include?('改了task「api') }
+  t.check(told.empty?, 'the first step of a task does not report the task as changed', told)
+  puts 'ok spec init / add-project / add-task: extra\'s root, project and task on its main; its first step reports only itself'
 
   step_body = fragment.call('common-step.md', "公共导出。\n\n### 需要验证如下\n#### 公共导出 case\n得到文件。\n")
   added = spec_json.call('add-step', 'common', '--coord', 'workspace#p001/t001', '--title', '公共导出', '--file', step_body)
