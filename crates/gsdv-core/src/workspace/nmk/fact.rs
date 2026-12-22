@@ -1,13 +1,12 @@
 //! `gsdv nmk fact TEXT --scope NODE` in the runtime: which node a standing fact goes into (a
-//! step, task or project: the narrowest covering it, named by the N), the facts
-//! that hold for a node (its own lines with those above it, a narrower key winning), and the
-//! line that reaches every K working below the node once gsdv committed it (no new plan, no
-//! amend) unless a narrower node already states that key for the K's step. Writing the line is
-//! the spec job's ([`crate::nmk_fact`] places it).
+//! step, task or project, the narrowest covering it), and the mail on every open change below
+//! that node once gsdv committed it (no new plan, no amend), unless a narrower node already
+//! states that key for the change's step. Writing the line is the spec job's
+//! ([`crate::nmk_fact`] places it).
 use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
 use crate::nmk_fact::Standing;
-use crate::nmk_mailbox::MailEntry;
+use crate::nmk_ledger::{MailKind, doc_parent};
 use crate::nmk_model::NmkRequirement;
 
 /// The refusal for `--scope repo`: a repository root holds no standing facts.
@@ -16,15 +15,12 @@ const NO_REPO_SCOPE: &str =
 
 impl WorkspaceRuntime {
     /// The node a fact goes into: the step, task or project `scope` names; a repository root
-    /// is refused. Example: "shop-api#p1x2" -> that project; "repo" or "shop-api" -> Err.
+    /// is refused. Example: "shop#p1x2" -> that project; "repo" or "shop" -> Err.
     pub(super) fn nmk_fact_target(
         &self,
         index: usize,
         scope: &str,
     ) -> Result<NmkRequirement, String> {
-        if scope.is_empty() {
-            return Err("--scope NODE is required (the step, task or project it holds for)".into());
-        }
         if scope == "repo" {
             return Err(NO_REPO_SCOPE.into());
         }
@@ -35,67 +31,23 @@ impl WorkspaceRuntime {
         Ok(node)
     }
 
-    /// The nodes whose standing lines hold for `node`, narrowest first: itself, its tree
-    /// parents up to the repository, then the coordination nodes above it.
-    /// Example: step s1 of task t1 in project p1, listed by coordination task c9 -> [s1, t1, p1,
-    /// repo, c9, …].
-    pub(super) fn nmk_fact_chain(&self, index: usize, node: &str) -> Vec<String> {
-        let mut chain = vec![node.to_owned()];
-        let mut current = self.nmk_requirement(index, node);
-        while let Some(parent) = current.and_then(|n| n.parent.clone()) {
-            current = self.nmk_requirement(index, &parent);
-            chain.push(parent);
-        }
-        for (above, _) in self.nmk_upper_walk(index, node) {
-            if !chain.contains(&above) {
-                chain.push(above);
-            }
-        }
-        chain
-    }
-
-    /// A node's own standing lines as the latest load read them (a repository root's are the
-    /// older documents' only). Example: the step with `### 测试环境\n- 测试机：lab2` -> {env:
-    /// ["- 测试机：lab2"]}.
-    fn nmk_own_standing(&self, index: usize, node: &str) -> Standing {
-        let Some(node) = self.nmk_requirement(index, node) else {
-            return Standing::default();
-        };
+    /// A node's own standing lines as the latest load read them, by graph ID. Example: the
+    /// step with `### 测试环境\n- 测试机：lab2` -> {env: ["- 测试机：lab2"]}.
+    fn nmk_own_standing(&self, index: usize, spec_id: &str) -> Standing {
         let facts = self.nmk_facts(index);
-        if node.kind == Kind::Repo {
-            return facts
-                .graph
-                .repo_standing
-                .get(&node.repo)
-                .cloned()
-                .unwrap_or_default();
-        }
         facts
             .graph
-            .find(&node.spec_id)
+            .find(spec_id)
             .map(|at| facts.graph.nodes[at].standing.clone())
             .unwrap_or_default()
     }
 
-    /// The standing facts that hold for work on `node`: its chain's lines, a narrower key
-    /// winning ([`Standing::effective`]). Example: step 测试机：lab2 under project 测试机：lab1
-    /// -> env ["- 测试机：lab2"].
-    pub(super) fn nmk_standing(&self, index: usize, node: &str) -> Standing {
-        let chain: Vec<Standing> = self
-            .nmk_fact_chain(index, node)
-            .iter()
-            .map(|id| self.nmk_own_standing(index, id))
-            .collect();
-        Standing::effective(&chain)
-    }
-
-    /// Tell every K working on an open change at or below `node` (through the tree or the
-    /// References of a coordination node) the fact `line` committed by `by`, scoped to the
-    /// change's current plan; returns ("change→K" for each told, "change（node：line）" for each
-    /// whose own narrower node states the same key, which wins there). The plan does not change.
-    /// Example: fact 测试机：lab-b on task t3k4 replacing 测试机：lab-a, c3 with k1 on a step of it
-    /// -> k1 reads "[约定更新] 订单导出 · 测试机：lab-b（取代 测试机：lab-a）…", (["c3→k1"], []); the
-    /// step of c3 states 测试机：lab2 -> ([], ["c3（Alpha：测试机：lab2）"]).
+    /// Mail the fact `line` that `by` committed into `node` (a graph ID) on every open change
+    /// at or below it, except a development change on the node itself (the node's own change
+    /// mail reaches it) and a change whose narrower node states the same key (that line wins
+    /// there). Returns ("change", "change（node：line）" for each skipped by a narrower line).
+    /// Example: fact 测试机：lab-b on task t1 replacing 测试机：lab-a, c3 on a step of it -> c3
+    /// reads "[约定更新] 订单导出 · 测试机：lab-b（取代 测试机：lab-a）…" -> (["c3"], []).
     pub(super) fn nmk_deliver_fact(
         &mut self,
         index: usize,
@@ -105,79 +57,69 @@ impl WorkspaceRuntime {
         replaced: Option<&str>,
     ) -> (Vec<String>, Vec<String>) {
         let label = self
-            .nmk_requirement(index, node)
-            .map_or_else(|| node.to_owned(), |node| node.label.clone());
+            .nmk_spec_node(index, node)
+            .map_or_else(|| node.to_owned(), |found| found.label.clone());
         let instead = replaced
             .filter(|old| *old != line)
             .map(|old| format!("（取代 {old}）"))
             .unwrap_or_default();
         let section = crate::nmk_fact::section(line);
         let wanted = crate::nmk_fact::key(line).map(str::to_owned);
-        let state = &self.slots[index].data.nmk;
-        let targets: Vec<(String, String, u64, Vec<String>)> = state
+        let Ok(ledger) = self.nmk_ledger(index) else {
+            return (Vec::new(), Vec::new());
+        };
+        let targets: Vec<(String, String, String, u64)> = ledger
             .changes
             .iter()
-            .filter(|(_, change)| change.open())
-            .filter(|(_, change)| {
-                change.target() == node
-                    || self.nmk_upper_nodes(index, change.target()).contains(node)
-            })
+            .filter(|(_, change)| change.is_open())
+            .filter(|(_, change)| super::doc_route::at_or_below(&change.node, node))
+            .filter(|(_, change)| change.node != node)
             .map(|(id, change)| {
-                let workers = change
-                    .current_workers()
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect();
-                (
-                    id.clone(),
-                    change.target().to_owned(),
-                    change.plan_round(),
-                    workers,
-                )
+                let plan = change.plan_round();
+                (id.clone(), change.m.clone(), change.node.clone(), plan)
             })
             .collect();
-        let mut delivered = Vec::new();
+        let mut told = Vec::new();
         let mut overridden = Vec::new();
-        for (change, target, plan, workers) in targets {
-            // A narrower node between the change's step and `node` stating the key wins there.
-            let narrower = wanted.as_deref().and_then(|wanted| {
-                self.nmk_fact_chain(index, &target)
-                    .into_iter()
-                    .take_while(|id| id != node)
-                    .find_map(|id| {
-                        let own = self.nmk_own_standing(index, &id);
-                        let line = own
-                            .env
-                            .iter()
-                            .chain(&own.rules)
-                            .find(|line| crate::nmk_fact::key(line) == Some(wanted))?
-                            .trim()
-                            .trim_start_matches(['-', '*'])
-                            .trim_start()
-                            .to_owned();
-                        let label = self
-                            .nmk_requirement(index, &id)
-                            .map_or(id.clone(), |n| n.label.clone());
-                        Some(format!("{label}：{line}"))
-                    })
-            });
+        for (change, m, target, plan) in targets {
+            // A narrower node between the change's node and `node` stating the key wins there.
+            let mut narrower = None;
+            let mut at = Some(target.as_str());
+            while let (Some(id), Some(wanted)) = (at, wanted.as_deref()) {
+                if id == node {
+                    break;
+                }
+                let own = self.nmk_own_standing(index, id);
+                if let Some(found) = own
+                    .env
+                    .iter()
+                    .chain(&own.rules)
+                    .find(|line| crate::nmk_fact::key(line) == Some(wanted))
+                {
+                    let found = found.trim().trim_start_matches(['-', '*']).trim_start();
+                    narrower = Some(format!("{id}：{found}"));
+                    break;
+                }
+                at = doc_parent(id);
+            }
             if let Some(narrower) = narrower {
                 overridden.push(format!("{change}（{narrower}）"));
                 continue;
             }
-            for worker in workers {
-                let text = format!(
-                    "[约定更新] {label} · {line}{instead}\n用户定的常设事实，gsdv 已写进「{label}」的 `## {section}`。照此继续 {change}（plan {plan} 不变），不用回复。"
-                );
-                self.nmk_notify(
-                    index,
-                    &worker,
-                    Some(by),
-                    MailEntry::new(Some((&change, plan)), text),
-                );
-                delivered.push(format!("{change}→{worker}"));
+            let text = format!(
+                "[约定更新] {label} · {line}{instead}\n用户定的常设事实，{by} 已写进「{label}」的 `## {section}`。照此继续 {change}（plan {plan} 不变），不用回复。"
+            );
+            let at = crate::file_sink::now_ms();
+            let sent = self.nmk_ledger_mut(index).and_then(|ledger| {
+                ledger
+                    .append_mail(&m, Some(&change), MailKind::DocChange, &text, at)
+                    .map_err(|error| error.to_string())
+            });
+            match sent {
+                Ok(_) => told.push(change),
+                Err(error) => log::warn!("NMK could not mail the fact to {change}: {error}"),
             }
         }
-        (delivered, overridden)
+        (told, overridden)
     }
 }

@@ -5,7 +5,6 @@ mod i18n;
 
 mod local_image;
 
-use gsdv_core::nmk_canvas;
 pub(crate) use gsdv_core::panel;
 pub(crate) use gsdv_core::perf_log;
 pub(crate) use gsdv_core::{agent, data, file_sink, nmk_model, workflow};

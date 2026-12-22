@@ -1,11 +1,10 @@
 //! Engagement of one workspace's NMK engine: the git version check runs the first time NMK is
-//! needed (opening the N:M:K view, a plain agent's submit, restoring a ledger with work in
-//! flight). The engine does not depend on the view; the runtime is its single owner.
+//! needed (opening the N:M:K view, or a ledger with work when the workspace opens). The engine does not depend on the view; the runtime is its single owner.
 use crate::nmk_git::GitProblem;
 use tokio::runtime::Handle;
 
 /// How far the NMK engine of a workspace has come in this process.
-/// Example: a plain agent's first submit -> `Checking`, then `Ready`.
+/// Example: the first F8 -> `Checking`, then `Ready`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EngineStage {
     /// Nothing needed NMK yet (or the last check failed): no git check, no agents.
@@ -13,7 +12,7 @@ pub enum EngineStage {
     Off,
     /// The git version check is running; callers wait for it.
     Checking,
-    /// Git is usable: the runtime may load spec checkouts, start M and K and run lanes.
+    /// Git is usable: the runtime may load spec checkouts and start agents.
     Ready,
 }
 
@@ -21,13 +20,9 @@ pub enum EngineStage {
 pub enum EngineWaiter {
     /// The user opened the N:M:K view; the view switches only when git is usable.
     OpenView,
-    /// A stored ledger has work in flight; the runtime picks it up.
-    Restore,
-    /// A plain agent's `gsdv spec submit`, replayed (or refused) after the check.
-    Request(
-        Box<crate::nmk_socket::Request>,
-        tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
-    ),
+    /// The workspace opened with work its M should be doing: they come back once the engine is
+    /// ready; the view stays as it is.
+    Resume,
 }
 
 /// Engine stage plus the callers waiting for the pending check.
@@ -49,7 +44,7 @@ impl NmkEntry {
     }
 
     /// Ask for the engine: Ready hands the waiter back to run now; otherwise it waits for the
-    /// check, which starts if none is running. Example: two submits while Off -> one check.
+    /// check, which starts if none is running. Example: two F8 presses while Off -> one check.
     pub fn request(
         &mut self,
         waiter: EngineWaiter,
@@ -80,7 +75,7 @@ impl NmkEntry {
 
     /// Apply the matching result: Ready on success, Off on failure (the next need checks
     /// again). Returns the waiters to answer, or None for a stale result.
-    /// Example: old git -> (Err(TooOld), [Request]) and the stage is Off again.
+    /// Example: old git -> (Err(TooOld), [OpenView]) and the stage is Off again.
     pub fn finish(
         &mut self,
         generation: u128,

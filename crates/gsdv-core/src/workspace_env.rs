@@ -3,9 +3,9 @@
 //! `<ws>/AGENTS.md`, and, only when the user chose gsdv's lease set, `.gsdv/lease.mk` (make
 //! targets over `gsdv lease`) and the `include .gsdv/lease.mk` line of `<ws>/Makefile`.
 //! The gate passes when the line records a choice or the Makefile has all four lease targets of
-//! its own; otherwise the workspace N discusses it with the user, who ends it with
-//! `gsdv lease setup gsdv|local` ([`setup`]) or the four Makefile targets; no M or K starts
-//! until then. Every function here is blocking IO, run off the drain by the runtime's
+//! its own; otherwise Main's main dialogue discusses it with the user, who ends it with
+//! `gsdv lease setup gsdv|local` ([`setup`]) or the four Makefile targets; no other agent
+//! starts until then. Every function here is blocking IO, run off the drain by the runtime's
 //! per-workspace job task (`workspace::nmk::workspace_env`), the only caller.
 //! Other lines of the Makefile and AGENTS.md are never touched.
 use std::collections::BTreeSet;
@@ -36,12 +36,13 @@ const TARGETS: [&str; 4] = ["lease-acquire", "lease-release", "lease-take", "lea
 /// Where a workspace's gate is (runtime only; the runtime's workspace_env glue writes it).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Gate {
-    /// Not checked since gsdv opened the workspace: M and K wait.
+    /// Not checked since gsdv opened the workspace: only NS Main's main dialogue runs.
     #[default]
     Unchecked,
     /// A choice is recorded or the Makefile has its own targets.
     Passed,
-    /// Nothing is chosen: the workspace N discusses it with the user; M and K wait.
+    /// Nothing is chosen: Main's main dialogue discusses it with the user (a 待确认 item in NS
+    /// Main); every other agent waits.
     Discussing,
 }
 
@@ -65,7 +66,7 @@ pub enum Setup {
 }
 
 impl Gate {
-    /// Whether M and K may start. Example: Passed -> true; Discussing -> false.
+    /// Whether every agent may start. Example: Passed -> true; Discussing -> false.
     pub fn passed(self) -> bool {
         self == Self::Passed
     }
@@ -98,7 +99,7 @@ lease-release:
 	@$(GSDV_LEASE) release "$$MACHINE" $${RESOURCES:+--resources "$$RESOURCES"} --holder "$$HOLDER"
 "#;
 
-/// Check the gate after a workflow load or an N's turn: a recorded choice passes (gsdv's set
+/// Check the gate after a workflow load or a turn of Main's main dialogue: a recorded choice passes (gsdv's set
 /// is kept current), a Makefile with its own four targets is recorded as such and passes, a
 /// Makefile already including lease.mk is recorded as gsdv's set and passes; otherwise Ask.
 /// Older gsdv's 「自行提供，进行中」 counts as no choice. Example: empty root -> Ask, nothing

@@ -136,23 +136,6 @@ pub async fn left_branch(repo: &Path, old: &str, new: &str) -> bool {
     }
 }
 
-/// Whether two heads of a branch differ outside `gsdv-spec/` (O-64): the code a trial worktree
-/// was built on changed (a pull brought others' commits, a rewrite, a landing), not only N's
-/// documents. An unreadable old commit counts as changed.
-/// Example: (main before, main after `git pull` of a teammate's main.go) -> true; an N's spec
-/// commit -> false.
-pub async fn code_moved(repo: &Path, old: &str, new: &str) -> bool {
-    let outside = format!(":(exclude){}", crate::workflow::GSDV_SPEC_DIR);
-    let args = ["diff", "--quiet", old, new, "--", ".", outside.as_str()];
-    match git_exit(repo, &args, &[]).await {
-        Ok((same, _, _)) => !same,
-        Err(error) => {
-            log::warn!("git diff --quiet {old} {new}: {error:#}");
-            true
-        }
-    }
-}
-
 /// Commit a branch points at, e.g. ("main") -> "1b42a4e…"; None when it does not exist.
 pub async fn branch_head(repo: &Path, branch: &str) -> Result<Option<String>> {
     let name = format!("{HEADS}{branch}");
@@ -170,38 +153,19 @@ pub enum Squashed {
     Conflict(Vec<String>),
 }
 
-/// Squash the given branch heads (one per K of the change, usually one) onto `trunk`
-/// as one single-parent commit, without touching any working tree (D1).
-/// Example: (trunk 1b42a4e, [nmk/c84 head], "c84 marjie: Batch download") -> Commit(7c0d9e1).
+/// Squash a change's branch head onto `trunk` as one single-parent commit, without touching any
+/// working tree (D1).
+/// Example: (trunk 1b42a4e, nmk/main/c84 head, "c84 marjie: Batch download") -> Commit(7c0d9e1).
 pub async fn squash_commit(
     repo: &Path,
     trunk: &str,
-    heads: &[String],
+    head: &str,
     message: &str,
 ) -> Result<Squashed> {
-    // Merge the heads one by one; intermediate merge commits only give the next merge its
-    // base and are never referenced.
-    let mut tip = trunk.to_owned();
-    let mut tree = git(repo, &["rev-parse", &format!("{trunk}^{{tree}}")], &[]).await?;
-    for head in heads {
-        match merge_tree(repo, &tip, head).await? {
-            Merged::Conflict(files) => return Ok(Squashed::Conflict(files)),
-            Merged::Clean(merged) | Merged::TrunkSpec(merged, _) => {
-                tree = merged;
-                let args = [
-                    "commit-tree",
-                    tree.as_str(),
-                    "-p",
-                    tip.as_str(),
-                    "-p",
-                    head.as_str(),
-                    "-m",
-                    "gsdv nmk squash step",
-                ];
-                tip = git(repo, &args, &[]).await?;
-            }
-        }
-    }
+    let tree = match merge_tree(repo, trunk, head).await? {
+        Merged::Conflict(files) => return Ok(Squashed::Conflict(files)),
+        Merged::Clean(tree) | Merged::TrunkSpec(tree, _) => tree,
+    };
     let commit = git(
         repo,
         &["commit-tree", &tree, "-p", trunk, "-m", message],

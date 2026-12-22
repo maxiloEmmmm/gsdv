@@ -84,11 +84,13 @@ impl Sandbox {
     }
 
     /// Write the store the app loads at start. Example: `{"workspaces": [{"path": ws}]}`.
-    /// Every workspace with an `nmk` ledger records local-only testing ([`lease_gate_local`]), so
-    /// gsdv's test-machine lease question does not hold M and K back.
+    /// Every workspace in N:M:K mode (`nmk_settings`) records local-only testing
+    /// ([`lease_gate_local`]), so gsdv's test-machine lease question does not hold M back.
     pub fn write_store(&self, store: &Value) {
         for workspace in store["workspaces"].as_array().into_iter().flatten() {
-            if let (Some(path), Some(_)) = (workspace["path"].as_str(), workspace.get("nmk")) {
+            if let (Some(path), Some(_)) =
+                (workspace["path"].as_str(), workspace.get("nmk_settings"))
+            {
                 lease_gate_local(Path::new(path));
             }
         }
@@ -444,6 +446,29 @@ pub fn lease_gate_local(workspace: &Path) {
     }
 }
 
+/// Keep gsdv's lease check of `workspace` unanswered: AGENTS.md becomes a pipe its read waits on.
+/// Call it before the app starts. Example: `lease_gate_hold(ws)`, then [`lease_gate_pass`].
+pub fn lease_gate_hold(workspace: &Path) {
+    let path = workspace.join("AGENTS.md");
+    let _ = std::fs::remove_file(&path);
+    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    assert!(made.expect("mkfifo").success(), "mkfifo {}", path.display());
+}
+
+/// Let the held check read 「只在本机测试」, which AGENTS.md is a plain file with from now on.
+/// Example: `lease_gate_pass(ws)` -> the gate passes.
+pub fn lease_gate_pass(workspace: &Path) {
+    let path = workspace.join("AGENTS.md");
+    let mut pipe = std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("AGENTS.md pipe");
+    std::fs::remove_file(&path).expect("remove the pipe");
+    lease_gate_local(workspace);
+    let text = std::fs::read(&path).expect("AGENTS.md");
+    std::io::Write::write_all(&mut pipe, &text).expect("write the pipe");
+}
+
 /// Run a git command in `dir`, failing the test on error. Example: `git(ws, &["init", "-q"])`.
 pub fn git(dir: &Path, args: &[&str]) {
     let status = std::process::Command::new("git")
@@ -493,15 +518,16 @@ pub fn refocus_window(harness: &mut Harness<'static, Gui>) {
     harness.step();
 }
 
-/// Offline `codex` / `claude` for NMK workspaces: the repo's provider fixture
-/// (`tests/e2e/fixtures/nmk_provider.rb`) with `GSDV_BIN` pointed at `true`, so a node launch never
-/// runs this test binary as `gsdv nmk connect`; the nodes idle unconnected.
+/// Offline `codex` / `claude` for NMK workspaces: the repo's v2 provider fixture
+/// (`tests/e2e/fixtures/nmk_provider_v2.rb`) with `GSDV_BIN` pointed at `true`, so a launch
+/// never runs this test binary as `gsdv`; agents idle and record what they get under the
+/// returned directory.
 ///
-/// Example: `codex --version` -> `1.0.0`; `codex app-server` answers queue requests.
-pub fn offline_nmk_agents(sandbox: &Sandbox) {
+/// Example: `offline_nmk_agents(&sandbox)` -> `/tmp/gk-…/peers`.
+pub fn offline_nmk_agents(sandbox: &Sandbox) -> PathBuf {
     let peers = sandbox.dir("peers");
     let provider =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/e2e/fixtures/nmk_provider.rb");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/e2e/fixtures/nmk_provider_v2.rb");
     let script = format!(
         "#!/bin/sh\nGSDV_BIN=/usr/bin/true NMK_FIXTURE_DIR='{}' exec ruby '{}' \"$@\"\n",
         peers.display(),
@@ -509,6 +535,74 @@ pub fn offline_nmk_agents(sandbox: &Sandbox) {
     );
     sandbox.stub("codex", &script);
     sandbox.stub("claude", &script);
+    peers
+}
+
+/// An NMK v2 workspace for GUI tests: a repository `name` on `main` whose spec task
+/// `gsdv-spec/ps/pa01.app/ta01.task-work.md` holds `steps` (Markdown of its steps), the ledger
+/// `ledger` in gsdv's NMK dir and a store that opens it in N:M:K mode, in English.
+///
+/// Example: `nmk_workspace(&sb, "nsws", "## [ ]sa0001 Alpha\n", &json!({}))` ->
+/// `/tmp/gk-…/nsws`, its step Alpha the node `nsws#pa01/ta01/sa0001`.
+pub fn nmk_workspace(sandbox: &Sandbox, name: &str, steps: &str, ledger: &Value) -> PathBuf {
+    let workspace = sandbox.dir(name);
+    let write = |path: &Path, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        &workspace.join("gsdv-spec/r001.root.md"),
+        &format!("# {name}\n\n目标分支：main\n"),
+    );
+    write(
+        &workspace.join("gsdv-spec/ps/pa01.app/root.md"),
+        "# app\n\n项目说明。\n",
+    );
+    write(
+        &workspace.join("gsdv-spec/ps/pa01.app/ta01.task-work.md"),
+        &format!("# work\n\n任务说明。\n\n{steps}"),
+    );
+    commit_repo(&workspace);
+    write_nmk_ledger(&workspace, ledger);
+    sandbox.write_store(&serde_json::json!({
+        "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
+        "runtime_settings": {"remote_server_enabled": false, "pomodoro_enabled": false},
+        "workspaces": [{"path": workspace, "agent_kind": "codex",
+                        "nmk_settings": {"mode": "nmk"}}]
+    }));
+    workspace
+}
+
+/// Write a workspace's NMK ledger file before the app starts.
+///
+/// Example: `write_nmk_ledger(ws, &json!({}))` -> `<store dir>/nmk/<hash>/ledger.json`.
+pub fn write_nmk_ledger(workspace: &Path, ledger: &Value) {
+    let path = gsdv_core::nmk_ledger::store::path(workspace).expect("ledger path");
+    std::fs::create_dir_all(path.parent().unwrap()).expect("nmk dir");
+    std::fs::write(&path, serde_json::to_string_pretty(ledger).unwrap()).expect("ledger");
+}
+
+/// The workspace's NMK ledger as the store writer last saved it; Null before any file.
+///
+/// Example: `read_nmk_ledger(ws)["ns"]["main"]["focus"] == "d1"` after a click on d1.
+pub fn read_nmk_ledger(workspace: &Path) -> Value {
+    gsdv_core::nmk_ledger::store::path(workspace)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// The workspace's NMK journal rows (`events.jsonl`) of kind `ev`, oldest first.
+///
+/// Example: `nmk_events(ws, "pending")` -> `[{"question": "d1", "agent": "c-main", …}]`.
+pub fn nmk_events(workspace: &Path, ev: &str) -> Vec<Value> {
+    let dir = gsdv_core::nmk_worktree::workspace_dir(workspace).expect("nmk dir");
+    std::fs::read_to_string(dir.join("events.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| row["ev"] == ev)
+        .collect()
 }
 
 /// The `gsdv-typst` sidecar executable for Typst tests: `GSDV_TYPST_BIN` when the runner set it,
@@ -596,4 +690,26 @@ pub fn typst_answer(
     drop(stdin);
     let _ = child.wait();
     typst_protocol::Response::decode(&payload).expect("response decodes")
+}
+
+/// Folded tree rows: (label, a point on its caret), top first. The caret sits just left of
+/// the painted label. Example: [("ovws", (402, 318))].
+pub fn folded_rows(harness: &Harness<'_, Gui>) -> Vec<(String, Pos2)> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let painted = texts(harness);
+    let mut rows: Vec<(String, Pos2)> = harness
+        .query_all_by_role(Role::TreeItem)
+        .filter(|node| node.accesskit_node().data().is_expanded() == Some(false))
+        .filter_map(|node| {
+            let label = node.accesskit_node().label()?;
+            let item = node.rect();
+            let text = painted
+                .iter()
+                .find(|(text, rect)| text.trim() == label && item.contains(rect.center()))?;
+            Some((label, egui::pos2(text.1.left() - 8.0, text.1.center().y)))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+    rows
 }

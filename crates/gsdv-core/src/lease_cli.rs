@@ -19,6 +19,7 @@ usage:
   gsdv lease take MACHINE --from HOLDER [--resources LIST] [--info JSON]
   gsdv lease release MACHINE [--resources LIST] [--holder HOLDER]
   gsdv lease setup gsdv|local
+  gsdv lease --as kNN …   a K inside its M: the default holder is <workspace>/<M>/<kNN>
 
 Test-machine leases of this workspace ($GSDV_WORKSPACE_DIR, else the current directory). Machines
 are registered in .gsdv/machines.json; leases never expire. --resources is a comma list of
@@ -96,11 +97,20 @@ pub type Reply = std::result::Result<Value, String>;
 pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
     let args: Vec<String> = args.into_iter().collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    // `--as kNN` first: a K inside its M holds leases under its own name.
+    let (as_k, words) = match words.as_slice() {
+        ["--as", k, rest @ ..] if crate::nmk_ledger::is_k_label(k) => (Some(*k), rest.to_vec()),
+        ["--as", ..] => {
+            eprintln!("gsdv lease: --as takes a K name: k and digits, e.g. --as k13\n{USAGE}");
+            return 2;
+        }
+        _ => (None, words),
+    };
     if words.is_empty() || matches!(words.as_slice(), ["--help" | "-h" | "help", ..]) {
         print!("{USAGE}");
         return if words.is_empty() { 2 } else { 0 };
     }
-    let request = match request(&words) {
+    let request = match request(&words, as_k) {
         Ok(request) => request,
         Err(error) => {
             eprintln!("gsdv lease: {error:#}\n{USAGE}");
@@ -127,11 +137,11 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
     }
 }
 
-/// Build the request from the arguments and the environment.
-/// Example: ["acquire", "lab1"] with GSDV_AGENT_ID=k4 in /w/ws -> Acquire{lab1, {"*": Exclusive},
-/// {"holder": "ws/k4"}}; ["release", "lab1", "--resources", "svc-a"] -> Release{…, Some([svc-a])};
-/// ["setup", "local"] -> Setup{Local}.
-fn request(words: &[&str]) -> Result<Request> {
+/// Build the request from the arguments, the caller's `--as kNN` and the environment.
+/// Example: ["acquire", "lab1"] with GSDV_AGENT_ID=m1 in /w/ws -> Acquire{lab1, {"*": Exclusive},
+/// {"holder": "ws/m1"}}; the same with `--as k13` -> holder "ws/m1/k13"; ["release", "lab1",
+/// "--resources", "svc-a"] -> Release{…, Some([svc-a])}; ["setup", "local"] -> Setup{Local}.
+fn request(words: &[&str], as_k: Option<&str>) -> Result<Request> {
     let workspace = workspace()?;
     let default_holder = || -> Result<String> {
         let agent = std::env::var("GSDV_AGENT_ID")
@@ -144,7 +154,10 @@ fn request(words: &[&str]) -> Result<Request> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        Ok(format!("{dir}/{agent}"))
+        Ok(match as_k {
+            Some(k) => format!("{dir}/{agent}/{k}"),
+            None => format!("{dir}/{agent}"),
+        })
     };
     let (op, machine, flags) = match words {
         ["list"] => {

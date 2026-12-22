@@ -1,6 +1,6 @@
 //! Launch arguments, paths and hook environment for workspace terminal sessions.
 use crate::agent::{AgentKind, AgentLaunchConfig};
-use crate::data::{self, NetworkSettings, SubagentViewData, WorkspaceActivity, WorkspaceViewData};
+use crate::data::{self, NetworkSettings, SubagentViewData, WorkspaceViewData};
 use crate::hook;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -46,12 +46,6 @@ pub struct TerminalWorkspaceMetadata {
     /// new session where the newest one's rollout is, so it reads it and carries on (no
     /// re-delivery). Empty for a resumed session.
     pub continue_sessions: Vec<String>,
-    /// A K only: the change of its current assignment. The note is given only when the old
-    /// thread's last assignment was this same change (O-49), e.g. Some("c23"); None for N, M
-    /// and plain agents, which always get it.
-    pub continue_change: Option<String>,
-    /// Last known Agent activity shown by terminal chrome.
-    pub activity: WorkspaceActivity,
     /// Launch id of the slot process this metadata starts, exported as `GSDV_AGENT_LAUNCH`,
     /// e.g. Some("4242-7"); None for NMK nodes and non-Agent terminals.
     pub launch_id: Option<String>,
@@ -75,8 +69,6 @@ impl TerminalWorkspaceMetadata {
             agent_id: workspace.agent_id.clone(),
             session_id: workspace.session_id.clone(),
             continue_sessions: Vec::new(),
-            continue_change: None,
-            activity: workspace.activity,
             launch_id: None,
         }
     }
@@ -96,7 +88,6 @@ impl TerminalWorkspaceMetadata {
         metadata.helix_work_dir = subagent.helix_work_dir.clone();
         metadata.agent_id = subagent.agent_id.clone();
         metadata.session_id = subagent.session_id.clone();
-        metadata.activity = subagent.activity;
         metadata
     }
 }
@@ -104,12 +95,9 @@ impl TerminalWorkspaceMetadata {
 /// What a new Codex session is told about the session it replaces after a provider switch:
 /// the old thread ID and its rollout; of several old threads (one per earlier provider) the one
 /// whose rollout changed last. Blocking (walks the sessions tree): call it only on a blocking
-/// thread. A K (`change` set) gets it only when that record's last assignment is the same
-/// change (O-49): its recovery summary carries the current work, and an unrelated old record
-/// would only invite redoing landed work.
-/// Example: ["01a25fb5-…"], None -> Some("[gsdv] 这是新会话：… rollout-…-01a25fb5-….jsonl …");
-/// [] -> None; a K on c23 whose old record ends with c3's assignment -> None.
-pub fn continue_note(old_sessions: &[String], change: Option<&str>) -> Option<String> {
+/// thread.
+/// Example: ["01a25fb5-…"] -> Some("[gsdv] 这是新会话：… rollout-…-01a25fb5-….jsonl …"); [] -> None.
+pub fn continue_note(old_sessions: &[String]) -> Option<String> {
     let found = old_sessions.iter().map(|id| {
         let rollout = crate::session_stream::codex_rollout_blocking(id);
         let modified = rollout
@@ -120,19 +108,12 @@ pub fn continue_note(old_sessions: &[String], change: Option<&str>) -> Option<St
     });
     // The newest record wins; a thread without a rollout on disk only when none has one.
     let (old_session, rollout, _) = found.max_by_key(|(_, _, modified)| *modified)?;
-    if let Some(change) = change {
-        // Without a readable record there is nothing that says it was the same work.
-        let record = std::fs::read_to_string(rollout.as_ref()?).ok()?;
-        if crate::nmk_digest::last_assignment(&record) != Some(change) {
-            return None;
-        }
-    }
     let rollout = rollout.map_or_else(
         || format!("~/.codex/sessions/<年>/<月>/<日>/rollout-*-{old_session}.jsonl（用 find 找）"),
         |path| path.display().to_string(),
     );
     Some(format!(
-        "[gsdv] 这是新会话：provider 刚换过，之前的会话是 {old_session}，它的完整记录在 {rollout}。先读这份记录（重点看最后的部分），弄清之前在做什么、做到哪一步、还差什么，再接着做：记录里收到但还没处理完的消息（例如 [NMK] 消息里的待处理项）照样处理；已经做完的命令不要重复。"
+        "[gsdv] 这是新会话：provider 刚换过，之前的会话是 {old_session}，它的完整记录在 {rollout}。先读这份记录（重点看最后的部分），弄清之前在做什么、做到哪一步、还差什么，再接着做：记录里收到但还没处理完的消息照样处理；已经做完的命令不要重复。"
     ))
 }
 
@@ -276,7 +257,7 @@ pub fn terminal_env(
         // hooks still count; Codex and Claude set them again for what they start.
         env.insert(CODEX_THREAD_ID_ENV.to_string(), String::new());
         env.insert(CLAUDE_PID_ENV.to_string(), String::new());
-        // `gsdv spec add-step|submit` capability; the user's `ok` still has to open the turn.
+        // `gsdv spec add-step|submit` capability, checked by gsdv against this workspace and Agent.
         env.insert(
             crate::workspace::nmk::SPEC_TOKEN_ENV.to_string(),
             crate::workspace::nmk::spec_token(&workspace.path, &workspace.agent_id),

@@ -41,11 +41,11 @@ Behavior spec…
 
 ## Declarations and references
 
-One declaration line, outside code blocks (full-width or ASCII colon); the first one counts:
+A declaration is one line outside code blocks (full-width or ASCII colon), at most once in a node's own text (a step body, a task introduction, a project or repository root file):
 
 | Line | Where | Meaning |
 |---|---|---|
-| `意图：upload-retry` | task, project (usually a coordination item) or step; or the repository root file as the repository's fallback | Intent ID (`[a-z0-9._-]`): the line of work a change belongs to. NMK gives each intent its own M (the first change of a new intent creates it) and names every repository's change branch for it `nmk/<line>-<intent>`, e.g. `nmk/3.2-upload-retry`. A change whose node has none (up the chain to the repository root file) waits until one is written. Agree on it with the user. |
+| `意图：upload-retry` | task, project, step or the repository root file | Intent ID (`[a-z0-9._-]`), a label for the line of work. NMK does not read it: which M gets a document's work is set in gsdv's ledger (`assign`, inherited from the nearest assigned ancestor), and change branches are named `nmk/<ns>/<change>`. A gsdv spec write still refuses an ID outside that charset or a second `意图：` line in the same node; `spec graph` reports both under `lints`. |
 
 References use paper style: cite `[n]` in the text and list entries at the end — a step's `### References`, a task file's final `## References`, a project root's final `## References`:
 
@@ -69,7 +69,7 @@ References use paper style: cite `[n]` in the text and list entries at the end �
 - **Standing facts and rules**: a step, task introduction, project root or coordination item may hold `## 测试环境` (which machines, accounts, service addresses the work is tested on) and `## 约定` (standing permissions, e.g. `test_ 开头的测试账号可随时清理，不用问`), one line each, in the narrowest document that covers every piece of work they apply to; where two levels state the same key, the narrower one holds. Agents read them before asking, so a fact written there is not asked again. In NMK they are written only through `gsdv nmk fact` (one line per fact, the same key replaces the old line). A case never names a machine: `实测 导出 case`, not `实测 lab-a 导出 case`; where it runs is the `## 测试环境` line.
 - **Task introduction**: one feature or flow from the user's side: starting state, entry point, expected behavior, failure cases, deliverables, prerequisites or overlap with other tasks, and how the whole flow is accepted.
 - **Step body — the behavior spec**: what to implement or verify, relevant files or entry points when known, constraints, and concrete acceptance: setup, action and observable result for the normal path and each significant failure or boundary case of the product behavior asked for, with the platform or fixture where it matters. State any unresolved choice exactly, with its impact. A simple change can be short if behavior and acceptance stay clear.
-- **Step verification cases**: at most one verification section per step, each `####` one case whose title ends with `case` and carries a stable ID. A case states setup, action and observable result; a performance requirement states its threshold in the body. That is all a case has: no title prefixes, no field saying how it is verified. The developer says how at delivery (a command gsdv runs, evidence from a test machine, or reading the code); a standing rule about that belongs in `## 约定`, e.g. `前端不留可重复运行的测试脚本`:
+- **Step verification cases**: at most one verification section per step, each `####` one case whose title ends with `case`. Do not write case IDs: gsdv adds one after the title (`#### 首屏加载 case {#k3f9}`), at the latest when work on the step starts; keep an existing one as it is when you edit. A case states setup, action and observable result; a performance requirement states its threshold in the body. That is all a case has: no title prefixes, no field saying how it is verified. The developer says how at delivery (a command gsdv runs, evidence from a test machine, or reading the code); a standing rule about that belongs in `## 约定`, e.g. `前端不留可重复运行的测试脚本`:
 
   ```markdown
   ### 需要验证如下
@@ -99,7 +99,7 @@ Example: the user says "for the joint test, just temporarily edit the catalog's 
 
 Every document states the current rules: behavior, boundaries, constraints, acceptance criteria and settled decisions. It does not record how they came about: no change or decision IDs, rounds, who built or accepted what, evidence, logs, screenshots, debates or history. That record already lives in the work ledger, the conversation and git.
 
-- When acceptance passes, the step is ticked `[x]`. The tick is the conclusion. In an NMK workspace gsdv ticks it on the repository's spec branch when the accepted change lands and every case passed, so do not edit the checkbox yourself; elsewhere tick it only when every acceptance condition passed. A smoke or research run that covers part of them leaves the step open.
+- When acceptance passes, the step is ticked `[x]`. The tick is the conclusion. In an NMK workspace gsdv ticks it on the repository's spec branch when the step's development change passes acceptance and lands, so do not edit the checkbox yourself; elsewhere tick it only when every acceptance condition passed. A smoke or research run never ticks a step.
 - When a requirement changes, rewrite the rule itself so the document reads as if it had always said so. Do not append revision notes.
 - A settled decision becomes part of the rule it settles, e.g. "deleting a referenced category shows the InUse prompt", not "decided in round 2 after …".
 
@@ -113,7 +113,7 @@ Propose separate steps under the right tasks — siblings in the same task, neve
 
 Each new step gets its own scope, acceptance operations and shared dependencies, so independent steps can be built and accepted in parallel. Keep the original step's ID for the part it still covers.
 
-Every step is accepted on its own, before it lands. A case that can only be verified with other parts running together (they must be built, deployed or operated as one) is not that part's case: write it in a step under the coordination item that references those parts, and mark the parts as its prerequisites (`（前置：…）`), so it starts once they have landed. Each part keeps the cases it can verify alone, e.g. a page's behavior on a local development server, while the end-to-end flow across services is the coordination step's case.
+Every step is accepted on its own, before it lands. A case that can only be verified with other parts running together (they must be built, deployed or operated as one) is not that part's case: write it in a step under the coordination item that references those parts, and mark the parts as its prerequisites (`（前置：…）`), so it lands only after they are done. Each part keeps the cases it can verify alone, e.g. a page's behavior on a local development server, while the end-to-end flow across services is the coordination step's case.
 
 <route>
 <r.next>

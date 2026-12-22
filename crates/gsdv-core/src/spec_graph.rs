@@ -1,13 +1,12 @@
-//! 跨仓库规格关系图：节点、引用解析、递归完成 / 进度 / 等待集合 / 意图（NMK 多仓库，设计 2.3 / 3.2）。
+//! 跨仓库规格关系图：节点、引用解析、递归完成 / 进度 / 等待集合（NMK 多仓库，设计 2.3 / 3.2）。
 //!
 //! 只出图，不做语义判断：环不识别（遍历只带保护）、竞争（入度 > 1）只如实给出入度。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::nmk_fact::Standing;
-use crate::spec_branch_line;
-use crate::spec_refs::{self, DeclKey, Level, LintError, PartPath, Refs, Target};
+use crate::spec_refs::{self, Level, LintError, PartPath, Refs, Target};
 use crate::workflow::{WorkflowStepNode, WorkflowTaskNode, WorkflowTree};
 use crate::workspace_repos::{RepoLookupError, Repos};
 
@@ -74,8 +73,6 @@ pub struct Node {
     pub parent: Option<usize>,
     /// 自己正文里的 `## 测试环境` / `## 约定` 行（step 正文、task 引言、project root.md）。
     pub standing: Standing,
-    /// `意图：` 声明。
-    pub intent: Option<String>,
 }
 
 /// 一条边。
@@ -164,18 +161,8 @@ pub struct Graph {
     pub unresolved: Vec<Unresolved>,
     /// 各文档的 lint 问题。
     pub lints: Vec<DocLint>,
-    /// 仓库 root.md 里还留着的旧 `目标分支：` 行（只供 gsdv 导入台账，见 `spec_branch_line`），键为
-    /// 仓库相对路径。例：`svc/a` -> `release/1.0`。
-    pub legacy_repo_branches: BTreeMap<PathBuf, String>,
-    /// step 正文里还留着的旧 `目标分支：` 行（只供导入），键为 step 的图 ID。
-    pub legacy_step_branches: BTreeMap<String, String>,
-    /// 文档里（任何层级）还有旧 `目标分支：` 行的仓库：gsdv 以一个规格提交删掉它们。
-    pub legacy_repos: BTreeSet<PathBuf>,
     /// 仓库 root.md 自己的 `## 测试环境` / `## 约定` 行（旧文档；新的不再写在仓库根），键为仓库相对路径。
     pub repo_standing: BTreeMap<PathBuf, Standing>,
-    /// 仓库 root.md 的 `意图：`（整个仓库的兜底意图，[`Graph::intent`] 的最后一级），键为仓库相对
-    /// 路径。例：`svc/zettos-task` -> `misc-fix`。
-    pub repo_intents: BTreeMap<PathBuf, String>,
     /// 不属于任何发现的仓库、因此没有进图的规格树（如非 git 顶层下的旧 `gsdv-spec`）。
     pub skipped: Vec<PathBuf>,
     /// 节点 ID -> 下标。
@@ -217,28 +204,9 @@ impl Graph {
             let prefix = repo_prefix(repos, &repo.name, &repo.rel);
             let refs = spec_refs::parse(&tree.content, Level::Repo);
             graph.lint(&prefix, &refs, Level::Repo);
-            if let Some(branch) = spec_branch_line::first(&tree.content) {
-                graph.legacy_repo_branches.insert(repo.rel.clone(), branch);
-            }
             let standing = Standing::of(&tree.content);
             if standing != Standing::default() {
                 graph.repo_standing.insert(repo.rel.clone(), standing);
-            }
-            let legacy = spec_branch_line::count(&tree.content) > 0
-                || tree.projects.iter().any(|project| {
-                    spec_branch_line::count(&project.content) > 0
-                        || project
-                            .tasks
-                            .iter()
-                            .any(|task| spec_branch_line::count(&task.desc) > 0)
-                });
-            if legacy {
-                graph.legacy_repos.insert(repo.rel.clone());
-            }
-            if let Some(intent) = refs.decl(DeclKey::Intent) {
-                graph
-                    .repo_intents
-                    .insert(repo.rel.clone(), intent.to_owned());
             }
             for project in &tree.projects {
                 let id = format!("{prefix}#{}", project.id);
@@ -252,7 +220,6 @@ impl Graph {
                     document: project.root_path.clone(),
                     parent: None,
                     standing: Standing::of(&project.content),
-                    intent: refs.decl(DeclKey::Intent).map(str::to_owned),
                 });
                 graph.lint(&graph.nodes[p].id.clone(), &refs, Level::Project);
                 docs.push(Doc { node: p, refs });
@@ -268,7 +235,6 @@ impl Graph {
                         document: task.path.clone(),
                         parent: Some(p),
                         standing: Standing::of(&task.desc),
-                        intent: refs.decl(DeclKey::Intent).map(str::to_owned),
                     });
                     graph.lint(&graph.nodes[t].id.clone(), &refs, Level::Task);
                     docs.push(Doc { node: t, refs });
@@ -372,25 +338,6 @@ impl Graph {
         (done, total)
     }
 
-    /// 子树里可达的 step 下标（沿层级与引用，去重，带 seen），按遍历顺序。
-    ///
-    /// 例：协同 task 引用 2 个 step -> 这两个 step 的下标。
-    pub fn reachable_steps(&self, node: usize) -> Vec<usize> {
-        let mut seen = vec![false; self.nodes.len()];
-        let mut stack = vec![node];
-        let mut out = Vec::new();
-        while let Some(current) = stack.pop() {
-            if std::mem::replace(&mut seen[current], true) {
-                continue;
-            }
-            if self.nodes[current].kind == NodeKind::Step {
-                out.push(current);
-            }
-            stack.extend(self.children[current].iter().chain(&self.refs_out[current]));
-        }
-        out
-    }
-
     /// 等待集合：从 `node` 沿层级父边与引用入边向上（含自身，带 seen），收集每个经过节点的前置入边。
     ///
     /// 不判断是否已完成，调用方用 [`Graph::done`] 过滤。
@@ -418,53 +365,6 @@ impl Graph {
             stack.extend(&self.refs_in[current]);
         }
         out
-    }
-
-    /// 意图 ID：依次查 step、它的唯一引用方链，task 及其链，project 及其链，最后是节点所在仓库
-    /// root.md 的 `意图：`；第一个生效。
-    ///
-    /// 引用方链只在入度恰好为 1 时往上走；带 seen。
-    /// 例：step 与 task 都没写，引用 task 的协同 project 写了 `意图：upload-retry` -> `Some("upload-retry")`；
-    /// 都没写、仓库 root.md 写了 `意图：misc-fix` -> `Some("misc-fix")`。
-    pub fn intent(&self, node: usize) -> Option<&str> {
-        let mut seen = vec![false; self.nodes.len()];
-        let mut level = Some(node);
-        while let Some(start) = level {
-            let mut current = start;
-            while !std::mem::replace(&mut seen[current], true) {
-                if let Some(intent) = &self.nodes[current].intent {
-                    return Some(intent);
-                }
-                match self.refs_in[current].as_slice() {
-                    [only] => current = *only,
-                    _ => break,
-                }
-            }
-            level = self.nodes[start].parent;
-        }
-        self.repo_intents
-            .get(&self.nodes[node].repo)
-            .map(String::as_str)
-    }
-
-    /// 意图的锚点：从 `node` 沿父边到顶层 project，再沿唯一引用方链（入度恰好为 1）到头，即
-    /// [`Graph::intent`] 在 project 层走过的最后一个节点；写在这里的 `意图：` 覆盖它下面的全部节点。
-    /// 例：`shop-web#p003/t002/d4e5f6`，p003 没有引用方 -> `shop-web#p003` 的下标；p003 唯一被协同
-    /// task `hub#a1b2/c3d4` 引用 -> 该 task 的下标。
-    pub fn intent_anchor(&self, node: usize) -> usize {
-        let mut top = node;
-        while let Some(parent) = self.nodes[top].parent {
-            top = parent;
-        }
-        let mut seen = vec![false; self.nodes.len()];
-        seen[top] = true;
-        while let [only] = self.refs_in[top].as_slice() {
-            if std::mem::replace(&mut seen[*only], true) {
-                break;
-            }
-            top = *only;
-        }
-        top
     }
 
     /// 递归完成的实现：返回 `(完成, 是否被路径保护截断)`；未截断的结果可以缓存。
@@ -525,7 +425,7 @@ impl Graph {
         index
     }
 
-    /// 加入一组 step（含子 step），解析各自的声明、常设事实、旧 `目标分支：` 行与 lint。
+    /// 加入一组 step（含子 step），解析各自的常设事实与 lint。
     ///
     /// 例：`base = zettos-task#a1b2/c3d4`、step `k3f9aa` -> 节点 `zettos-task#a1b2/c3d4/k3f9aa`。
     fn push_steps(
@@ -548,12 +448,7 @@ impl Graph {
                 document: document.to_path_buf(),
                 parent: Some(parent),
                 standing: Standing::of(&step.desc),
-                intent: refs.decl(DeclKey::Intent).map(str::to_owned),
             });
-            if let Some(branch) = spec_branch_line::first(&step.desc) {
-                self.legacy_step_branches.insert(id.clone(), branch);
-                self.legacy_repos.insert(repo.to_path_buf());
-            }
             self.lint(&id, &refs, Level::Step);
             self.step_ids
                 .entry((repo.to_path_buf(), step.id.clone()))

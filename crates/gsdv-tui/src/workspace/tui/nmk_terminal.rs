@@ -1,4 +1,4 @@
-//! Terminal viewport for one NMK node. The interactive provider owns all visible cells.
+//! Terminal viewport for one NMK agent. The interactive provider owns all visible cells.
 
 use super::*;
 
@@ -56,6 +56,14 @@ impl NodeTerminal {
         terminal_tui_cursor_position(rect, &cache.frame)
     }
 
+    /// The URL or file reference at a cell of the pane, e.g. (12, 4) on "src/main.rs:12" -> a
+    /// path candidate; blank -> None.
+    pub(super) fn output_at(&self, column: u16, row: u16) -> Option<TerminalTuiOutputMatch> {
+        let cache = self.cache.as_ref()?;
+        let line = cache.frame.rows.get(usize::from(row))?;
+        cache.source.output_match_in_row(line, usize::from(column))
+    }
+
     /// Consume emulator damage on a PTY wakeup, e.g. an asynchronous CLI reply changes one row.
     pub(super) fn update(&mut self) -> bool {
         self.cache.as_mut().is_some_and(|c| {
@@ -69,28 +77,6 @@ impl NodeTerminal {
         if let Some(c) = self.cache.as_mut() {
             snap_terminal_to_live(&c.source, &mut c.scroll_offset, &mut c.frame);
         }
-    }
-
-    /// Match a reference in the displayed scrollback row, e.g. `src/lib.rs:8` → a file click.
-    pub(super) fn output_at(
-        &self,
-        area: TuiRect,
-        event: MouseEvent,
-    ) -> Option<TerminalOutputClick> {
-        if event.kind != MouseEventKind::Down(MouseButton::Left) {
-            return None;
-        }
-        let cache = self.cache.as_ref()?;
-        let row = cache
-            .frame
-            .rows
-            .get(usize::from(event.row.checked_sub(area.y)?))?;
-        Some(
-            cache
-                .source
-                .output_match_in_row(row, usize::from(event.column.checked_sub(area.x)?))?
-                .click,
-        )
     }
 
     /// Forward a pointer using the pane's cell origin, or scroll local history if the CLI leaves scrolling to us.

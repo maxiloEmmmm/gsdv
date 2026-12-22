@@ -66,24 +66,19 @@ pub struct NmkLoad {
     pub branches: BTreeMap<PathBuf, String>,
 }
 
-/// 一次加载发现的规格分支变化（O-64 / O-66，同一处判断）：之前看到的分支头已不在分支上（用户 `git pull
-/// --rebase`、reset 等改写），或分支在 `gsdv-spec/` 之外有了新内容（用户 pull 进别人的提交、gsdv 合入）。
-/// 只有规格文档变了的前进（N 的 spec 提交）不报。
-/// 例：`{repo: "core/orbit-api", branch: "main", old: "2fec66c…", new: "5415228…", rewritten: true, code: true}`。
+/// 一次加载发现的目标分支改写（O-66）：之前看到的分支头已不在分支上（用户 `git pull --rebase`、reset、
+/// amend）。只是前进（N 的 spec 提交、pull 进别人的提交、gsdv 合入）不报。
+/// 例：`{repo: "core/orbit-api", branch: "main", old: "2fec66c…", new: "5415228…"}`。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpecMove {
+pub struct SpecRewrite {
     /// 仓库相对工作区的路径，例：`core/orbit-api`。
     pub repo: PathBuf,
-    /// 变化的规格分支，例：`main`。
+    /// 被改写的规格分支（也是目标分支），例：`main`。
     pub branch: String,
     /// 之前看到的分支头。
     pub old: String,
     /// 现在的分支头（检出已跟过去）。
     pub new: String,
-    /// 旧头已不在分支上：历史被改写（O-66）。
-    pub rewritten: bool,
-    /// 新旧两头在 `gsdv-spec/` 之外的内容不同：试用目录基于旧头时要重新试用（O-64）。
-    pub code: bool,
 }
 
 /// 一个仓库的规格读自哪里。
@@ -113,8 +108,8 @@ pub struct Loaded {
     pub spec_branches: BTreeMap<PathBuf, String>,
     /// 读自规格检出的仓库：检出这次加载时所在的提交（plan 的规格快照取它，O-54；读目录的不放）。
     pub spec_heads: BTreeMap<PathBuf, String>,
-    /// 这次加载发现的规格分支变化（改写 O-66、外来内容 O-64），交给 NMK 记 journal 并通知在途的 K / N。
-    pub moves: Vec<SpecMove>,
+    /// 这次加载发现的目标分支改写（O-66），交给 NMK 记 journal、给分支上在途的变更发信。
+    pub rewrites: Vec<SpecRewrite>,
     /// 树里每个仓库的规格来源（相对路径为键）。
     pub sources: BTreeMap<PathBuf, SpecSource>,
     /// 不致命的提示：顶层规格、退回读目录的原因、同步被挡住、读不到规格分支、子仓库加载失败。
@@ -163,18 +158,20 @@ enum Read {
     },
 }
 
-/// 同步一个仓库的规格检出到 `branch` 的头，并记下分支相对上一次装入的变化（O-64 / O-66）。
+/// 同步一个仓库的规格检出到 `branch` 的头，并记下分支相对上一次装入是否被改写（O-66）。
 ///
-/// 适用场景：加载里每个能定出规格分支的仓库。例：`main` 前进了一个只改规格的提交 -> `Current`，没有 move；
-/// git 同步出错 -> `Failed{reason: "规格检出同步失败：…"}`。
+/// 适用场景：加载里每个能定出规格分支的仓库。例：`main` 前进了一个提交 -> `Current`，没有改写；
+/// 用户 `git pull --rebase` 后 -> `Current`，`rewrites` 多一条；git 同步出错 ->
+/// `Unread{reason: "规格检出同步失败：…"}`。
 async fn sync_branch(
     repo: &workspace_repos::Repo,
     checkout: &Checkout,
     branch: String,
     nmk: &NmkLoad,
-    moves: &mut Vec<SpecMove>,
+    rewrites: &mut Vec<SpecRewrite>,
 ) -> Read {
-    // The head seen before: the last installed load's, else the checkout's own record.
+    // The head seen before: the last installed load's, else the checkout's own record (the
+    // first load after a restart).
     let before = match nmk.known_heads.get(&repo.rel) {
         Some((seen, head)) if *seen == branch => Some(head.clone()),
         // The spec branch itself changed (the user set another one in gsdv): nothing to compare.
@@ -184,19 +181,14 @@ async fn sync_branch(
     let synced = spec_source::sync(&repo.path, checkout, &branch).await;
     if let (Some(old), Ok(Synced::Ready(new))) = (before, &synced)
         && old != *new
+        && crate::nmk_trunk::left_branch(&repo.path, &old, new).await
     {
-        let rewritten = crate::nmk_trunk::left_branch(&repo.path, &old, new).await;
-        let code = crate::nmk_trunk::code_moved(&repo.path, &old, new).await;
-        if rewritten || code {
-            moves.push(SpecMove {
-                repo: repo.rel.clone(),
-                branch: branch.clone(),
-                old,
-                new: new.clone(),
-                rewritten,
-                code,
-            });
-        }
+        rewrites.push(SpecRewrite {
+            repo: repo.rel.clone(),
+            branch: branch.clone(),
+            old,
+            new: new.clone(),
+        });
     }
     match synced {
         Ok(Synced::Ready(head)) => Read::Current { branch, head },
@@ -278,7 +270,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
     let mut sources = BTreeMap::new();
     let mut spec_branches = BTreeMap::new();
     let mut spec_heads = BTreeMap::new();
-    let mut moves = Vec::new();
+    let mut rewrites = Vec::new();
     let mut notices = Vec::new();
     let mut unread = BTreeMap::new();
     if top_spec {
@@ -318,7 +310,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
             continue;
         };
         let checkout = Checkout::of(dir, repo);
-        // gsdv 的设置优先；还没设（文档里的旧行尚未导入）时读旧行：检出里有用它，否则读仓库目录里的
+        // gsdv 的设置优先；还没设时读 root.md 的 `目标分支：` 行：检出里有用它，否则读仓库目录里的
         // root.md（未提交也算）。先读检出记录、再读它的 root.md：记录在文件之后写（`spec_source::sync`），
         // 有记录就有文件；同一份记录也决定下面「读到过它」，两者不会因为加载中途别的同步建好了检出而不一致。
         let recorded = checkout.current().await;
@@ -341,7 +333,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
         ) {
             Ok(branch) => {
                 spec_branches.insert(repo.rel.clone(), branch.clone());
-                sync_branch(repo, &checkout, branch, nmk, &mut moves).await
+                sync_branch(repo, &checkout, branch, nmk, &mut rewrites).await
             }
             // git could not read origin/HEAD: the branch is unknown this time, not absent.
             Err(error) => match origin_errors.get(&repo.rel) {
@@ -442,7 +434,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
         origin_heads,
         spec_branches,
         spec_heads,
-        moves,
+        rewrites,
         sources,
         notices,
         unread,
@@ -452,7 +444,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
 
 /// 目录下规格根文件里还留着的旧 `目标分支：` 行（未提交也算）；没有规格或没有这行时 None。
 ///
-/// 适用场景：gsdv 还没设置时解析规格分支（加载、`gsdv spec graph`），之后由导入接手。例：`/r`（root.md 写
+/// 适用场景：gsdv 还没设置时解析规格分支（加载、`gsdv spec graph`）。例：`/r`（root.md 写
 /// `目标分支：main`）-> `Some("main")`。
 pub fn root_decl(root: &Path) -> Option<String> {
     workflow::workflow_root_content(root).and_then(|text| crate::spec_branch_line::first(&text))

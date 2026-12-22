@@ -1,12 +1,14 @@
 //! The turn-loop rule of the repeat breaker, and its only owner: an agent loops when it runs
-//! turns that bring nothing new in (no digest, no user input) and do nothing new (no write
+//! turns that bring nothing new in (no nudge, no user input) and do nothing new (no write
 //! command it did not already send since its last input). Turns that each send new commands are
 //! work, however many follow one input (M redispatching six amended changes one per turn).
 //!
 //! Pure bookkeeping per running process; the runtime feeds it the turn edges, the inputs and
-//! the write commands, and stops the agent when [`TurnLoop::turn_end`] says it loops.
-use crate::nmk_mailbox::MAX_REPEATS;
+//! the write commands, and marks the M when [`TurnLoop::turn_end`] says it loops (never stops it).
 use std::collections::HashSet;
+
+/// Idle turns in a row allowed before a loop is called, e.g. the 3rd one is a loop.
+pub const MAX_REPEATS: u32 = 2;
 
 /// How one turn ended, as the breaker judges it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,14 +18,14 @@ pub enum TurnVerdict {
     /// Nothing new done, but not a loop yet: the turn read new input, or idle turns so far are
     /// within [`MAX_REPEATS`].
     Quiet,
-    /// The given number of turns in a row brought nothing in and did nothing new: stop it.
+    /// The given number of turns in a row brought nothing in and did nothing new: mark it.
     Loop(u32),
 }
 
 /// Turn bookkeeping of one agent process, e.g. m1's current generation.
 #[derive(Debug, Default)]
 pub struct TurnLoop {
-    /// A digest or user input was handed over since the last turn started.
+    /// A nudge or user input was handed over since the last turn started.
     fed: bool,
     /// The current turn started with new input.
     turn_fed: bool,
@@ -36,7 +38,7 @@ pub struct TurnLoop {
 }
 
 impl TurnLoop {
-    /// New input reached the agent (a digest handed over, user input released).
+    /// New input reached the agent (a nudge handed over, user input released).
     /// Example: input(); turn_start() -> that turn counts as fed.
     pub fn input(&mut self) {
         self.fed = true;
@@ -51,7 +53,7 @@ impl TurnLoop {
     }
 
     /// A turn started: it takes the pending input, if any, and starts with nothing done.
-    /// Example: digest, turn_start -> fed turn; a replayed turn after it -> unfed.
+    /// Example: nudge, turn_start -> fed turn; a replayed turn after it -> unfed.
     pub fn turn_start(&mut self) {
         self.turn_fed = std::mem::take(&mut self.fed);
         if self.turn_fed {

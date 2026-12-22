@@ -555,9 +555,10 @@ impl GsdvGuiApp {
         };
         if exited {
             if kind == TerminalSurfaceKind::Agent {
-                self.ctl.mark_agent_slot_idle_after_terminal_exit(
+                self.ctl.set_agent_slot_activity(
                     self.ctl.active_workspace(),
                     &agent_slot,
+                    WorkspaceActivity::Unknown,
                 );
             }
             let active_index = self.ctl.active_workspace();
@@ -601,8 +602,11 @@ impl GsdvGuiApp {
         if !exited {
             return;
         }
-        self.ctl
-            .mark_agent_slot_idle_after_terminal_exit(self.ctl.active_workspace(), agent_slot);
+        self.ctl.set_agent_slot_activity(
+            self.ctl.active_workspace(),
+            agent_slot,
+            WorkspaceActivity::Unknown,
+        );
         let active_index = self.ctl.active_workspace();
         let Some(hosts) = self
             .ctl

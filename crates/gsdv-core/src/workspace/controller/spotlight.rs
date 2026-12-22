@@ -10,13 +10,13 @@ pub fn spotlight_agent_sort_rank(entry: &SpotlightAgentEntry) -> (u8, u8, u64) {
     let activity_rank = if entry.manually_stopped
         || matches!(
             entry.activity,
-            WorkspaceActivity::Idle | WorkspaceActivity::Error
+            WorkspaceActivity::Waiting | WorkspaceActivity::Idle | WorkspaceActivity::Error
         ) {
         0
-    } else if entry.activity == WorkspaceActivity::Unknown {
-        1
-    } else {
+    } else if entry.activity == WorkspaceActivity::Busy {
         2
+    } else {
+        1
     };
     (
         activity_rank,
@@ -25,11 +25,15 @@ pub fn spotlight_agent_sort_rank(entry: &SpotlightAgentEntry) -> (u8, u8, u64) {
     )
 }
 
-/// Returns whether activity belongs to the stopped spotlight group.
+/// Returns whether activity belongs to the stopped spotlight group: the agents that wait for
+/// the user.
 ///
-/// Example: Error -> true; Busy -> false.
+/// Example: Error, Waiting -> true; Busy -> false.
 pub fn spotlight_activity_is_stopped(activity: WorkspaceActivity) -> bool {
-    matches!(activity, WorkspaceActivity::Idle | WorkspaceActivity::Error)
+    matches!(
+        activity,
+        WorkspaceActivity::Waiting | WorkspaceActivity::Idle | WorkspaceActivity::Error
+    )
 }
 
 /// Returns whether rank mode may automatically focus this entry.
@@ -149,15 +153,6 @@ impl WorkspaceController {
         let stopped = self.agent_slot_manually_stopped(workspace_index, slot)
             || spotlight_activity_is_stopped(self.agent_slot_activity(workspace_index, slot));
         self.record_spotlight_stopped_state(&agent_id, stopped);
-        self.reconcile_spotlight_leader();
-    }
-    /// Updates runtime stop order directly from a hook activity transition.
-    ///
-    /// Example: Busy -> Error -> assign stop sequence; Error -> Busy -> clear it.
-    pub fn sync_spotlight_hook_activity(&mut self, agent_id: &str, activity: WorkspaceActivity) {
-        let stopped = spotlight_activity_is_stopped(activity)
-            || self.spotlight_agent_manually_stopped(agent_id);
-        self.record_spotlight_stopped_state(agent_id, stopped);
         self.reconcile_spotlight_leader();
     }
     /// Finds whether one stable Agent id is currently manually stopped.

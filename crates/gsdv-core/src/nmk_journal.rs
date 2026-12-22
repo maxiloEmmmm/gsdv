@@ -1,313 +1,157 @@
 //! Timestamped NMK event journal, one JSON object per line in `<nmk dir>/events.jsonl`.
 //!
-//! The ledger keeps current state only; the journal keeps when things happened, enough
-//! to compute delivery latency (mail -> digest -> delivered), dispatch latency
-//! (submit -> dispatch -> start) and K busy/idle time. Writes go through [`file_sink`].
+//! The ledger keeps current state only; the journal keeps when things happened: agent starts,
+//! stops and turns, sessions and commands. Writes go through [`file_sink`].
 use super::{file_sink, nmk_worktree};
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Kind of a journal row, written as its `ev` string, e.g. Start -> "start".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NmkEvent {
-    /// An N, M or K asked the user a question (`ask-user`) and the N that asks it, e.g.
-    /// {"agent":"k1","decision":"d7","question","detail":true,"answerer":"n-i-e2e"}.
-    AskUser,
-    /// gsdv accepted a delivery whose cases all have passing evidence, e.g. {"change":"c4","round":1}.
-    AutoAccept,
-    /// The user opened a row of the document change feed, e.g. {"id":17,"commit":"3f2a…"}.
-    DocChangeRead,
-    /// Drafts of an older ledger were dropped and their N told once, e.g. {"agent":"n-a","drafts":2}.
-    DraftsDropped,
-    /// An older ledger's Suite run was taken off the ledger with its next step, e.g.
-    /// {"change":"c8","agent":"k9","plan":4,"purpose":"gate","next":"redeliver"}.
-    SuiteDropped,
-    /// A plain agent's `ok` check: the provider's user message after the user's Enter.
-    SpecOk,
-    /// One N turn completed a shared checkout audit.
-    Audit,
-    /// An event entered an agent's mailbox.
-    Mail,
-    /// A batch was merged into one digest and handed to the provider.
-    Digest,
-    /// The provider accepted a digest.
-    Delivered,
-    /// The provider refused a digest.
-    DeliveryFailed,
-    /// An agent started a turn.
+    /// An agent began a turn, e.g. {"agent":"m1"}.
     Busy,
-    /// An agent finished a turn.
+    /// An agent finished a turn, e.g. {"agent":"m1"}.
     Idle,
-    /// An agent process was launched (with the provider it runs on).
+    /// An agent process was launched with the provider it runs on, e.g. {"agent":"n1",
+    /// "provider":"codex","model_provider":"frank","cwd":"/w"}.
     Start,
-    /// An agent process was stopped.
+    /// An agent process was stopped or exited, e.g. {"agent":"n1"}.
     Stop,
-    /// An agent command and its result (read commands excluded).
-    Cmd,
-    /// A K worktree is being created or switched.
-    WorktreePrepare,
-    /// A K worktree is ready (with the seeding report).
-    WorktreeReady,
-    /// A K waits for a worktree slot.
-    WorktreeQueued,
-    /// M's dispatch waits for a K: every K of its M busy, the worktree cap reached.
-    DispatchQueued,
-    /// A waiting dispatch was dropped: its change was amended, cancelled or accepted meanwhile.
-    DispatchDropped,
-    /// A change others wait on moved off a busy K's queue to a free or new K.
-    BlockerMoved,
-    /// A K worktree and TMPDIR were deleted.
-    WorktreeRemoved,
-    /// Preparing a K worktree failed, or (with "kept": true) its removal kept the folder because
-    /// the wip commit failed.
-    WorktreeFailed,
-    /// A ledger worktree entry failed its check and was dropped (its slot freed), e.g.
-    /// {"agent":"k3","path":"/…/worktrees/k3","change":"c3","reason":"…No such file…",
-    /// "missing":true,"breaker_cleared":true}.
-    WorktreeGone,
-    /// A K with open work gave its worktree to a K that needed a slot while it was held or idle
-    /// (O-47), e.g. {"agent":"k1","change":"c21","waits":"c20","for":"k4","cause":"held",
-    /// "idle_ms":91000}.
-    WorktreeYield,
-    /// A K result was checked: queued for the trial worktree, empty, conflict or refused.
-    Merge,
-    /// The trial worktree was rebuilt.
-    Integration,
-    /// A delivered branch stopped merging and went back to its K.
-    Bounce,
-    /// An accepted change joined the land queue.
-    Landing,
-    /// A landing finished: landed (squashed into the trunk) or conflict.
-    Land,
-    /// A lane job (landing, trial rebuild) failed.
-    MergeFailed,
-    /// An idle K was parked.
-    Park,
-    /// The repeat breaker stopped an agent, e.g. {"agent":"m1","reason":"…","restart":true}.
-    Breaker,
-    /// The stalls changed: open work nothing moves, with each cause, e.g. {"stalls":[{"agent":"m1",
-    /// "cause":"breaker",…}]}; an empty list when work moves again.
-    Stall,
-    /// Leftover processes of an agent were stopped.
-    Reaped,
-    /// The workspace paused.
-    Pause,
-    /// The user resumed the workspace.
-    Resume,
-    /// The user's 「全部新会话」: agents stopped, sessions forgotten, every K removed, e.g.
-    /// {"stopped":["k1","m1"],"forgotten":["k1","m1"],"removed":["k1"],"holds":["c1/k1"]}.
-    FreshSessions,
-    /// A resumed session runs on another provider than configured.
-    SessionProvider,
-    /// A launched node did not connect within the connect check (likely held by a dialog).
+    /// An agent's process runs but its session did not register in time (没连上), e.g.
+    /// {"agent":"m1","after_secs":60}.
     NotReady,
-    /// Prerequisites completed; M was told which waiting parts it may dispatch now.
-    Released,
-    /// The trunk moved to a new commit (squash of a change), with old and new heads.
-    TrunkAdvance,
-    /// A spec load found the branch rewritten by the user (`git pull --rebase`, reset): the head
-    /// gsdv saw before is no longer on it (O-66), e.g. {"repo","branch","old","new","told":["k2"]}.
-    TrunkRewritten,
-    /// A spec load found the branch's content outside `gsdv-spec/` changed under a trial
-    /// worktree built on the old head (O-64): the Ns of the deliveries waiting there were told to
-    /// have them tried again, e.g. {"repo","branch","old","new","rewritten":false,"told":[…]}.
-    TrunkMoved,
-    /// The target branches gsdv owns changed: set by an N, imported from lines left in older
-    /// documents, or those lines removed, e.g. {"op":"import","repos":{"svc/a":"release/1.0"}}.
-    Branch,
-    /// A read-only fetch of a lane's remote (O-64): the new comparison, or a failure (shown to
-    /// nobody), e.g. {"lane":"orbit-api · main","ok":true,"tracking":"origin/main","behind":1}.
-    RemoteFetch,
-    /// Questions withdrawn in the same batch were dropped with their withdrawal.
-    Cancelled,
-    /// A change's source N cancelled it (`cancel`): what was dropped and released, e.g.
-    /// {"change":"c22","by":"n-…","reason":"…","working":["k3"],"withdrawn":["d5"],"released":[…]}.
-    ChangeCancelled,
-    /// gsdv re-dispatched a change to its K by itself (after a return or a delivery it
-    /// withdrew, O-67), e.g. {"agent":"k3","change":"c37","plan":1,"by":"gsdv","manager":"m1"}.
-    Redispatch,
-    /// A change's action became held, or its reason changed (change, action, reason, new).
-    Block,
-    /// A held action went through and its block item is gone.
-    Unblock,
-    /// An N continued a held action on its change; the action is redone once.
-    Continue,
-    /// A gate or landing `--cmd` run was queued or finished (change, purpose, verdict), e.g.
-    /// {"change":"c12","purpose":"gate","verdict":"failed","case":"55b0"}.
+    /// An agent's CLI session was recorded, e.g. {"agent":"m1","kind":"codex",
+    /// "session":"0199…","via":"hook"}.
+    Session,
+    /// An agent command and its outcome, e.g. {"agent":"m1:k13","op":"inbox","ok":false}.
+    Cmd,
+    /// One attempt to return or build a change's worktree, e.g. {"change":"c34","by":"m1:k13"}.
+    WorktreePrepare,
+    /// The attempt gave the worktree, e.g. {"change":"c34","path":"…","rebuilt":true}.
+    WorktreeReady,
+    /// The attempt failed; the change is held with the reason, e.g. {"change":"c34","error":"…"}.
+    WorktreeFailed,
+    /// A `--cmd` run of a delivery (gate) or a landing changed state, e.g. {"change":"c34",
+    /// "purpose":"gate","state":"running"} or {"verdict":"failed","case":"a1"}.
     Verify,
-    /// A delivered round went to its M to read the diff before it merges (only tests changed,
-    /// or an `--on` or `--note` case), e.g. {"change":"c25","round":1,"manager":"m1","why":"…"}.
+    /// A delivery was checked or merged into the trial worktree, e.g. {"change":"c34",
+    /// "agent":"k13","outcome":"queued"}.
+    Merge,
+    /// A lane's trial worktree was rebuilt, e.g. {"lane":". · main","entries":["c34/k13"]}.
+    Integration,
+    /// A landing or check-off came to an outcome, e.g. {"change":"c34","outcome":"landed"}.
+    Land,
+    /// gsdv moved a target branch, e.g. {"change":"c34","old":"1b42…","new":"7c0d…"}.
+    TrunkAdvance,
+    /// A load found a target branch rewritten by the user (e.g. `git pull --rebase`) and mailed
+    /// the open changes on it, e.g. {"repo":"","branch":"main","old":"1b42…","new":"7c0d…",
+    /// "merge":["c34"],"delivered":["c35"]}.
+    TrunkRewritten,
+    /// A lane job failed, e.g. {"lane":". · main","error":"…"}.
+    MergeFailed,
+    /// A review round opened, e.g. {"change":"c34","round":1}.
+    Review,
+    /// gsdv accepted a round by itself, e.g. {"change":"c34","round":1}.
+    AutoAccept,
+    /// A round went to its M to read the diff, e.g. {"change":"c34","round":1,"why":"…"}.
     ManagerReview,
-    /// M told another node's N about a defect found while working on one of its changes.
-    Report,
-    /// A change, a question or notes moved to the N that owns its node (one N per intent):
-    /// `by` "upgrade" for a per-node N's, "intent" when the node's intent changed, e.g.
-    /// {"what":"change","id":"c4","from":"n-…-a1b2c3","to":"n-i-dark-mode","by":"upgrade"}; a
-    /// pending N↔N request is withdrawn ({"what":"request","withdrawn":true}).
-    Rehome,
-    /// gsdv continued a hold once by itself after the event it waited for (O-16 / O-25).
-    AutoContinue,
-    /// One target of a hold that waits for several was done; the hold stays with the rest
-    /// (change, block, done, left).
-    WaitDone,
-    /// A provider failed an agent's turn; its messages are re-delivered after a backoff (O-21).
-    ProviderRetry,
-    /// A provider failed an N's own turn (nothing of gsdv's in it): nothing is re-sent, the
-    /// node shows the reason and what the user typed (O-63).
-    ProviderFailed,
-    /// The provider's record was read for a plain agent's `ok` (O-22 / O-24).
-    TurnCheck,
-    /// An N's `spec` command committed a requirement change to the trunk.
-    Spec,
-    /// That `spec` change altered a ticked step's cases and unticked it.
-    SpecUntick,
-    /// gsdv handed a document the workspace N wrote to the intent's N that owns it now
-    /// (target, node, delivered with its next digest or on its start).
-    Handoff,
-    /// A K's turn ended without any protocol command while it held an undelivered
-    /// assignment; its M was told (O-29), e.g. {"agent":"k2","change":"c7"}.
-    Undelivered,
-    /// A resumed session was started under other role rules and got the current ones (O-31).
-    RulesUpdated,
-    /// The user started steps from the tree: their N was asked to submit them, e.g.
-    /// {"steps":["n-…-3231bf"],"n":"n-i-dark-mode"}.
-    StartSteps,
-    /// An N's prepare start: `started` (gsdv started it for unread items in its inbox),
-    /// `failed` (an N's start failed before a process ran: launch refused or PTY not opened;
-    /// not retried until the user opens it, `error`) or `opened` (the user opened an N process
-    /// for the first time; `read`: gsdv had handed it a digest before, i.e. it was prepared),
-    /// e.g. {"agent":"n-…-ab12","state":"started"}.
-    Prepare,
-    /// gsdv gave a change to the M of its intent: at its submit, or on the spec load that gave
-    /// a change held for its intent one, e.g. {"change":"c7","intent":"dark-mode","manager":"m2",
-    /// "by":"submit"} / {"change":"c8",…,"by":"load"}.
-    Route,
-    /// The first change of an intent line created its M, e.g. {"manager":"m2",
-    /// "intent":"dark-mode","change":"c7"}.
-    ManagerCreated,
-    /// A change of an older ledger got its intent from its node and keeps its M, e.g.
-    /// {"change":"c3","intent":"export-csv","manager":"m1"}.
-    IntentSeeded,
+    /// A round was decided, e.g. {"change":"c34","round":1,"by":"m1","accepted":false}.
+    Verdict,
+    /// An action of a change was held, e.g. {"change":"c34","action":"land","reason":"…"}.
+    Block,
+    /// A hold went away, e.g. {"change":"c34","action":"land"}.
+    Unblock,
+    /// A hold was continued by its M or by gsdv once its waits were done, e.g.
+    /// {"change":"c34","by":"gsdv","why":"c7 landed"}.
+    Continue,
+    /// An M, a K or the user paused the workspace, e.g. {"by":"m1:k13","reason":"disk full"},
+    /// {"by":"user","reason":"手动暂停"}.
+    Halt,
+    /// The user lifted the workspace pause (「确认恢复」), e.g. {"by":"user","reported_by":
+    /// "m1:k13","reason":"disk full"}.
+    Resume,
+    /// The user clicked a 待确认 item: it became its NS's focus and went to the main dialogue,
+    /// e.g. {"question":"d155","ns":"main","agent":"c-main","sent":true,"origin":"web"} (sent
+    /// false: that process already had it; origin desktop or web).
+    Pending,
+    /// The desktop's NMK center changed (only desktop actions and the stop of the shown process
+    /// write it), e.g. {"agent":"c-main"}, {"doc":"shop#p1"}, {"revision":17} or {}
+    /// when nothing shows.
+    Center,
+    /// gsdv's "看看 inbox" nudge to an M and how it went, e.g. {"agent":"m1","via":"queue",
+    /// "ok":false,"error":"codex queue exited with 1: …"}.
+    Nudge,
+    /// An M ran turns that brought nothing in and did nothing new: marked 疑似空转 (its process
+    /// keeps running), e.g. {"agent":"m1","turns":3}; {"agent":"m1","cleared":true} when it
+    /// makes progress again.
+    Spin,
+    /// A read mail left the ledger, with its full text, e.g. {"agent":"m1","change":"c34",
+    /// "seq":7,"kind":"landed","sent":1764633600123,"text":"…"}.
+    Mail,
+    /// Expired verification evidence was deleted, e.g. {"changes":["c12"]}.
+    EvidenceSwept,
 }
 
 impl NmkEvent {
-    /// The `ev` value in events.jsonl, e.g. WorktreeReady -> "worktree_ready".
+    /// The `ev` value in events.jsonl, e.g. NotReady -> "not_ready".
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::AskUser => "ask_user",
-            Self::AutoAccept => "auto_accept",
-            Self::DocChangeRead => "doc_change_read",
-            Self::DraftsDropped => "drafts_dropped",
-            Self::SuiteDropped => "suite_dropped",
-            Self::SpecOk => "spec_ok",
-            Self::Audit => "audit",
-            Self::Mail => "mail",
-            Self::Digest => "digest",
-            Self::Delivered => "delivered",
-            Self::DeliveryFailed => "delivery_failed",
             Self::Busy => "busy",
             Self::Idle => "idle",
             Self::Start => "start",
             Self::Stop => "stop",
             Self::NotReady => "not_ready",
-            Self::Released => "released",
+            Self::Session => "session",
             Self::Cmd => "cmd",
             Self::WorktreePrepare => "worktree_prepare",
             Self::WorktreeReady => "worktree_ready",
-            Self::WorktreeQueued => "worktree_queued",
-            Self::DispatchQueued => "dispatch_queued",
-            Self::DispatchDropped => "dispatch_dropped",
-            Self::BlockerMoved => "blocker_moved",
-            Self::WorktreeRemoved => "worktree_removed",
             Self::WorktreeFailed => "worktree_failed",
-            Self::WorktreeGone => "worktree_gone",
-            Self::WorktreeYield => "worktree_yield",
+            Self::Verify => "verify",
             Self::Merge => "merge",
             Self::Integration => "integration",
-            Self::Bounce => "bounce",
-            Self::Landing => "landing",
             Self::Land => "land",
-            Self::MergeFailed => "merge_failed",
-            Self::Park => "park",
-            Self::Breaker => "breaker",
-            Self::Stall => "stall",
-            Self::Reaped => "reaped",
-            Self::Pause => "pause",
-            Self::Resume => "resume",
-            Self::FreshSessions => "fresh_sessions",
-            Self::SessionProvider => "session_provider",
             Self::TrunkAdvance => "trunk_advance",
             Self::TrunkRewritten => "trunk_rewritten",
-            Self::TrunkMoved => "trunk_moved",
-            Self::Branch => "branch",
-            Self::RemoteFetch => "remote_fetch",
-            Self::Cancelled => "cancelled",
-            Self::ChangeCancelled => "change_cancelled",
-            Self::Redispatch => "redispatch",
+            Self::MergeFailed => "merge_failed",
+            Self::Review => "review",
+            Self::AutoAccept => "auto_accept",
+            Self::ManagerReview => "manager_review",
+            Self::Verdict => "verdict",
             Self::Block => "block",
             Self::Unblock => "unblock",
             Self::Continue => "continue",
-            Self::Verify => "verify",
-            Self::ManagerReview => "manager_review",
-            Self::Report => "report",
-            Self::Rehome => "n_rehome",
-            Self::AutoContinue => "auto_continue",
-            Self::WaitDone => "wait_done",
-            Self::ProviderRetry => "provider_retry",
-            Self::ProviderFailed => "provider_failed",
-            Self::TurnCheck => "turn_check",
-            Self::Spec => "spec",
-            Self::SpecUntick => "spec_untick",
-            Self::Handoff => "handoff",
-            Self::Undelivered => "undelivered",
-            Self::RulesUpdated => "rules_updated",
-            Self::StartSteps => "start_steps",
-            Self::Prepare => "prepare",
-            Self::Route => "route",
-            Self::ManagerCreated => "manager_created",
-            Self::IntentSeeded => "intent_seeded",
+            Self::Halt => "halt",
+            Self::Resume => "resume",
+            Self::Pending => "pending",
+            Self::Center => "center",
+            Self::Nudge => "nudge",
+            Self::Spin => "spin",
+            Self::Mail => "mail",
+            Self::EvidenceSwept => "evidence_swept",
         }
     }
 }
 
-/// `reason` of a `stop` row: an M with no open change idled past the park limit; its session
-/// is kept and its next mail starts it again.
-pub const STOP_NO_OPEN_CHANGE: &str = "no open change";
-
-/// `reason` of a `stop` row: an N gsdv started to prepare, never opened by the user, idled past
-/// the park limit with an empty mailbox; its session is kept and its next inbox item prepares
-/// it again.
-pub const STOP_IDLE: &str = "idle";
-
-/// `reason` of a `stop` row: a settings change restarted the agent, the row's `scope` says
-/// which: `workspace` (a save of the NMK settings stops every running agent, O-63) or `node`
-/// (its own Set model / provider / CLI, O-70).
-pub const STOP_SETTINGS: &str = "settings";
-
-/// Longest string kept per field, e.g. a result body is cut to 240 chars.
+/// Longest string kept per field of every row but a mail's, e.g. a result body is cut to 240
+/// chars.
 const FIELD_CHARS: usize = 240;
 
-/// Rows recorded by this process, in any workspace; a view derived from the journal (the NMK
-/// overview panel) compares it to notice new events without reading the file.
-static REVISION: AtomicU64 = AtomicU64::new(0);
-
-/// Number of rows recorded so far by this process. Example: after two `record` calls -> 2.
-pub fn revision() -> u64 {
-    REVISION.load(Ordering::Relaxed)
-}
-
-/// Append one event for `workspace`, e.g. (Cmd, {"agent":"k2","change":"c4"})
-/// -> `{"at":1764633600123,"time":"2025-12-02T08:00:00.123+08:00","ev":"dispatch",…}`.
+/// Append one event for `workspace`, e.g. (Cmd, {"agent":"m1:k13","op":"inbox"})
+/// -> `{"at":1764633600123,"time":"2025-12-02T08:00:00.123+08:00","ev":"cmd",…}`.
 /// `at` (Unix ms) is for arithmetic; `time` is the same instant as gsdv.log writes it.
 pub fn record(workspace: &Path, event: NmkEvent, fields: Value) {
     let Some(dir) = nmk_worktree::workspace_dir(workspace) else {
         return;
     };
-    REVISION.fetch_add(1, Ordering::Relaxed);
     let at = file_sink::now_ms();
+    // A mail row is the only copy of the mail: never cut.
+    let fields = match event {
+        NmkEvent::Mail => fields,
+        _ => shorten(fields),
+    };
     let mut line = json!({"at": at, "time": file_sink::local_stamp(at), "ev": event.as_str()});
-    if let (Some(line), Value::Object(fields)) = (line.as_object_mut(), shorten(fields)) {
+    if let (Some(line), Value::Object(fields)) = (line.as_object_mut(), fields) {
         line.extend(fields);
     }
     file_sink::append(&dir.join("events.jsonl"), line.to_string());

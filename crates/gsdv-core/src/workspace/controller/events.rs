@@ -74,8 +74,8 @@ pub enum AppEvent {
         spec_heads: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
         /// 这次没能从规格分支读到最新内容的仓库与原因（`workflow_load::Loaded::unread`）。
         unread: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
-        /// 这次加载发现的规格分支变化（改写 O-66、外来内容 O-64）：NMK 记 journal、通知在途的 K / N。
-        moves: Vec<crate::workflow_load::SpecMove>,
+        /// 这次加载发现的目标分支改写（O-66）：NMK 记 journal、给在途的变更发信。
+        rewrites: Vec<crate::workflow_load::SpecRewrite>,
         /// 树里每个仓库的规格来源（仓库目录或规格检出）。
         sources:
             std::sync::Arc<std::collections::BTreeMap<PathBuf, crate::workflow_load::SpecSource>>,
@@ -276,10 +276,6 @@ pub enum AppEvent {
     ExternalHook(hook::ExternalHookEvent),
     /// Live Panel：连接、事件批、断开、后台结果与用户操作。
     Panel(crate::panel::host::PanelAppEvent),
-    /// NMK 全局视图面板：打开、合并计时、后台计算结果。
-    NmkOverview(overview::OverviewEvent),
-    /// The reply Live Panel: a feed row's diff (opened or arrived) or an N's questions.
-    NmkReplyPanel(reply_panel::ReplyPanelEvent),
     /// Geometry thresholds changed after laying out the GUI workspace.
     LivePanelFit(panel_actions::PanelModalFit),
     /// A command addressed to a particular open panel modal.

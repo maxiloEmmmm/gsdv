@@ -23,7 +23,7 @@ fn save_workspace_store(
         focus_filter_enabled,
         spotlight_agents,
         spotlight_rank_mode,
-        &BTreeMap::new(),
+        &[],
         None,
     )
     .unwrap();
@@ -541,7 +541,8 @@ fn save_workspace_store_preserves_default_agent_kind() {
         env::set_var("GSDV_STORE_PATH", &store);
     }
     let workspace = WorkspaceViewData {
-        nmk: Default::default(),
+        nmk_settings: Default::default(),
+        nmk_ledger: crate::nmk_ledger::LedgerFile::load(Path::new("/nonexistent/gsdv-test")),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -684,7 +685,8 @@ fn save_workspace_store_persists_agent_kind() {
         env::set_var("GSDV_STORE_PATH", &store);
     }
     let workspace = WorkspaceViewData {
-        nmk: Default::default(),
+        nmk_settings: Default::default(),
+        nmk_ledger: crate::nmk_ledger::LedgerFile::load(Path::new("/nonexistent/gsdv-test")),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -763,7 +765,8 @@ fn save_workspace_store_persists_non_empty_session_id() {
         env::set_var("GSDV_STORE_PATH", &store);
     }
     let workspace = WorkspaceViewData {
-        nmk: Default::default(),
+        nmk_settings: Default::default(),
+        nmk_ledger: crate::nmk_ledger::LedgerFile::load(Path::new("/nonexistent/gsdv-test")),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -880,7 +883,8 @@ fn test_workspace_data(
     outline: Vec<OutlineNode>,
 ) -> WorkspaceViewData {
     WorkspaceViewData {
-        nmk: Default::default(),
+        nmk_settings: Default::default(),
+        nmk_ledger: crate::nmk_ledger::LedgerFile::load(Path::new("/nonexistent/gsdv-test")),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -986,7 +990,7 @@ fn atomic_store_write_respects_read_only_store() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// 读不了的 store（这里是旧台账：字符串形式的 `waits_for` 与 `"merged"`）保持原样：载入、设置保存、
+/// 读不了的 store（这里 `active` 是字符串）保持原样：载入、设置保存、
 /// workspace 保存之后文件逐字节不变，两种保存都返回 Err，`store_error` 带路径与行列；目录里不多出副本。
 #[test]
 fn unreadable_store_is_kept_byte_identical_and_every_save_is_refused() {
@@ -995,15 +999,9 @@ fn unreadable_store_is_kept_byte_identical_and_every_save_is_refused() {
     let workspace = root.join("ws");
     fs::create_dir_all(&workspace).unwrap();
     let store = root.join("store");
-    let change = serde_json::json!({
-        "source_n": "n-ws", "manager": "m1", "kind": "development", "text": "old",
-        "workers": ["k1"], "results": {"k1": "done"},
-        "merges": {"k1": {"merged": {"files": ["a.rs"]}}},
-        "blocks": [{"id": 1, "action": "land", "reason": "wait", "since": 0, "waits_for": "c7"}]
-    });
     let original = serde_json::to_string_pretty(&serde_json::json!({
-        "active": 0, "theme_mode": "dark",
-        "workspaces": [{"path": workspace, "nmk": {"enabled": true, "changes": {"c1": change}}}]
+        "active": "first", "theme_mode": "dark",
+        "workspaces": [{"path": workspace}]
     }))
     .unwrap();
     fs::write(&store, &original).unwrap();
@@ -1022,7 +1020,7 @@ fn unreadable_store_is_kept_byte_identical_and_every_save_is_refused() {
         false,
         &BTreeMap::new(),
         false,
-        &BTreeMap::new(),
+        &[],
         None,
     );
     unsafe {
@@ -1048,12 +1046,12 @@ fn unreadable_store_is_kept_byte_identical_and_every_save_is_refused() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// Load an old workspace and its Markdown, dispatch a change, then reopen the actual store and resume both providers.
+/// Load a workspace and its Markdown, record its NMK view and an agent's sessions, then reopen
+/// the store and the ledger; a ledger change made just before the workspace closed survives.
 #[test]
-fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
+fn nmk_projection_settings_and_ledger_survive_reload() {
     use super::super::{
-        nmk_model::{NmkTaskKind, nmk_requirements},
-        workflow_test::load_workflow_tree,
+        nmk_ledger::AgentRole, nmk_model::nmk_requirements, workflow_test::load_workflow_tree,
     };
     let _guard = ENV_LOCK.lock().unwrap();
     let root = test_root("nmk-store");
@@ -1082,63 +1080,23 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     );
     // A step has no child steps: `###` headings in its body are text, not nodes.
     let step = requirements.iter().find(|n| n.label == "Review").unwrap();
-    // The workspace N, then repo / project / task / step.
+    // The workspace row, then repo / project / task / step.
     assert_eq!(requirements.len(), 5);
-    assert_eq!(requirements[0].id, crate::nmk_model::WORKSPACE_N);
+    assert_eq!(requirements[0].id, crate::nmk_model::WORKSPACE_ROW);
     assert!(!step.has_children);
     assert!(
         requirements
             .iter()
             .all(|n| n.label != "Check" && n.label != "Example")
     );
-    let state = &mut loaded.workspaces[0].nmk;
-    // Development is only for a step; a task is refused.
-    let task_node = requirements
-        .iter()
-        .find(|n| n.kind == crate::data::WorkflowAgentTargetKind::Task)
+    // The view goes to the store, the agents and their sessions to the workspace's ledger.
+    let ws = &mut loaded.workspaces[0];
+    ws.nmk_settings.mode = crate::nmk_model::WorkspaceMode::Nmk;
+    let ledger = ws.nmk_ledger.edit().unwrap();
+    let m = ledger.add_agent("main", AgentRole::M, "review").unwrap();
+    ledger
+        .record_session(&m, AgentKind::Codex, "codex-thread", "frank")
         .unwrap();
-    assert_eq!(step.parent.as_ref(), Some(&task_node.id));
-    assert!(
-        state
-            .submit_change(
-                task_node,
-                "n-i-review",
-                NmkTaskKind::Development,
-                "Implement",
-                Some("review")
-            )
-            .is_err()
-    );
-    // One M per intent line: the first intent of a fresh workspace goes to the empty m1.
-    let (change, created) = state
-        .submit_change(
-            step,
-            "n-i-review",
-            NmkTaskKind::Development,
-            "Implement",
-            Some("review"),
-        )
-        .unwrap();
-    assert_eq!(created, None);
-    // The change belongs to the intent's N and names its step.
-    assert_eq!(state.changes[&change].source_n, "n-i-review");
-    assert_eq!(state.changes[&change].target(), step.id);
-    let manager = "m1";
-    assert_eq!(state.changes[&change].manager, manager);
-    assert_eq!(state.managers[manager], "review");
-    let worker = state.create_worker(manager).unwrap();
-    state.dispatch(manager, &change, &worker, None).unwrap();
-    let decision = state.ask(manager, &change, "Choose a route").unwrap();
-    assert!(
-        state
-            .answer(&task_node.id, &decision, "Wrong origin")
-            .is_err()
-    );
-    state.answer("n-i-review", &decision, "Proceed").unwrap();
-    state.set_session(&step.id, AgentKind::Codex, "codex-thread".to_owned());
-    state.set_session(&step.id, AgentKind::Claude, "claude-session".to_owned());
-    state.set_provider(&step.id, AgentKind::Claude);
-    state.mode = crate::nmk_model::WorkspaceMode::Nmk;
     save_workspace_store(
         &loaded.workspaces,
         0,
@@ -1148,30 +1106,21 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
         false,
     );
     let restored = load_initial_gui_data(AgentKind::Codex);
-    let state = &restored.workspaces[0].nmk;
-    assert_eq!(state.mode, crate::nmk_model::WorkspaceMode::Nmk);
-    assert_eq!(state.decisions[&decision].answerer, "n-i-review");
-    assert_eq!(state.decisions[&decision].manager, manager);
+    let ws = &restored.workspaces[0];
+    assert_eq!(ws.nmk_settings.mode, crate::nmk_model::WorkspaceMode::Nmk);
+    let agent = &ws.nmk_ledger.get().unwrap().agents[&m];
     assert_eq!(
-        state.decisions[&decision].answer.as_deref(),
-        Some("Proceed")
-    );
-    assert_eq!(
-        state.session(&step.id, AgentKind::Codex),
+        agent.sessions.get(&AgentKind::Codex).map(String::as_str),
         Some("codex-thread")
     );
-    assert_eq!(
-        state.session(&step.id, AgentKind::Claude),
-        Some("claude-session")
-    );
-    assert_eq!(
-        state.provider(&step.id, AgentKind::Codex),
-        AgentKind::Claude
-    );
-    // Closing the last workspace must persist the newer dirty snapshot even though the rail is empty.
-    let mut latest = state.clone();
-    latest.set_session(&step.id, AgentKind::Claude, "final-before-close".into());
-    let closed = BTreeMap::from([(workspace.clone(), std::sync::Arc::new(latest))]);
+    // A change made just before the workspace closed is still written with the empty rail.
+    let mut latest = ws.nmk_ledger.clone();
+    latest
+        .edit()
+        .unwrap()
+        .record_session(&m, AgentKind::Claude, "final-before-close", "")
+        .unwrap();
+    let closed = [latest.unsaved().unwrap()];
     save_workspace_store_and_defaults(&[], 0, false, false, &BTreeMap::new(), false, &closed, None)
         .unwrap();
     assert!(
@@ -1181,13 +1130,14 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     );
     let reopened = new_workspace(workspace.clone(), AgentKind::Codex);
     assert_eq!(
-        reopened.nmk.session(&step.id, AgentKind::Claude),
+        reopened.nmk_ledger.get().unwrap().agents[&m]
+            .sessions
+            .get(&AgentKind::Claude)
+            .map(String::as_str),
         Some("final-before-close")
     );
     let other_workspace = new_workspace(root.clone(), AgentKind::Codex);
-    assert!(!other_workspace.nmk.mode.is_nmk());
-    save_workspace_store(&[reopened], 0, false, false, &BTreeMap::new(), false);
-    assert!(load_store().closed_nmk.is_empty());
+    assert!(!other_workspace.nmk_settings.mode.is_nmk());
     fs::write(&task, body.replace("Review", "Renamed")).unwrap();
     let renamed = nmk_requirements(
         &load_workflow_tree(&workspace).unwrap(),
@@ -1228,7 +1178,7 @@ fn stable_path_hash_keeps_existing_directory_names() {
 
 /// 没迁移过的旧 store（旧字段都是空值）照常载入，得到与当年迁移相同的默认值，而不是解析失败、
 /// 被当成损坏的 store 备份重置：format 1 的空 models、`codex_nm` / `codex_k` / `claude` 分组的
-/// nmk_defaults、v1 形状的空台账、`terminal` 中心视图、`spotlight_agent_ids`、带 `columns: []`
+/// nmk_defaults、v1 形状的空台账（`nmk` 键不再读取，忽略）、`terminal` 中心视图、`spotlight_agent_ids`、带 `columns: []`
 /// 的 subagent 侧车。
 #[test]
 fn unmigrated_old_store_loads_to_defaults() {
@@ -1287,11 +1237,14 @@ fn unmigrated_old_store_loads_to_defaults() {
         Some(Path::new("docs/plan.md"))
     );
     assert!(data.spotlight_agents.is_empty());
-    let nmk = &loaded.nmk;
-    assert!(nmk.mode.is_nmk());
-    assert_eq!(nmk.models, crate::nmk_model::NmkWorkspaceModels::default());
-    assert_eq!(nmk.managers.keys().collect::<Vec<_>>(), ["m1"]);
-    assert!(nmk.changes.is_empty() && nmk.lanes.is_empty() && nmk.handoffs.is_empty());
+    // The v1 `nmk` key is neither read nor migrated: default settings, a ledger with Main only.
+    assert_eq!(
+        loaded.nmk_settings,
+        crate::nmk_model::NmkSettings::default()
+    );
+    let ledger = loaded.nmk_ledger.get().unwrap();
+    assert_eq!(ledger.agents.keys().collect::<Vec<_>>(), ["c-main"]);
+    assert!(ledger.changes.is_empty());
     // An empty sidecar layout is the default one: Main alone in one column.
     assert_eq!(loaded.agent_rows.len(), 1);
     assert_eq!(loaded.agent_rows[0].columns.len(), 1);

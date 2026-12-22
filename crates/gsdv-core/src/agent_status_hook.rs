@@ -1,31 +1,27 @@
+//! `gsdv agent-status-hook`: the provider hook of every agent terminal. It reports what only a
+//! hook knows: the CLI session (SessionStart) and the file a Claude tool wrote (PostToolUse).
+//! What an agent is doing comes from its terminal ([`crate::program_status`]).
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::env;
 use std::io::Read;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HookStatus {
-    Idle,
-    Busy,
-    Error,
-}
-
+/// Read one hook payload from stdin and report it. Example: `{"hook_event_name":"SessionStart"}`
+/// from m1's own hook (`--nmk`, given at its launch) -> m1's session; from the global hook inside
+/// m1 -> a classic report that gsdv drops, because the sender descends from m1.
 pub fn run_from_stdin() -> Result<()> {
-    // A managed NMK terminal supplies its own hook at process launch. Global hook
-    // entries continue serving classic terminals and should not register this node twice.
-    if env::var_os("GSDV_NMK_MANAGED_HOOK").is_some()
-        && env::args().nth(2).as_deref() != Some("--nmk")
-    {
-        return Ok(());
-    }
+    let nmk = env::args().nth(2).as_deref() == Some("--nmk");
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
         .context("failed to read hook stdin")?;
-    run_with_input(&input)
+    run_with_input(&input, nmk)
 }
 
-fn run_with_input(input: &str) -> Result<()> {
+/// Report one hook payload: an NMK agent's own hook (`nmk`) or the agent named by the
+/// environment. Example: (`{"hook_event_name":"SessionStart","session_id":"s1"}`, false) in
+/// plain Agent a1 -> a1 runs session s1; no `GSDV_AGENT_ID` -> nothing.
+fn run_with_input(input: &str, nmk: bool) -> Result<()> {
     let payload = serde_json::from_str::<Value>(input).unwrap_or(Value::Null);
     let Ok(agent_id) = env::var("GSDV_AGENT_ID") else {
         return Ok(());
@@ -35,7 +31,7 @@ fn run_with_input(input: &str) -> Result<()> {
         return Ok(());
     }
     // A CLI the Agent ran in its shell (`codex exec`, `claude -p`) inherits GSDV_AGENT_ID too;
-    // its session and turns are not the Agent's.
+    // its session is not the Agent's.
     let shell_thread = env::var(crate::terminal_launch::CODEX_THREAD_ID_ENV).unwrap_or_default();
     if nested_in_codex_shell(&shell_thread, &payload) {
         return Ok(());
@@ -45,26 +41,19 @@ fn run_with_input(input: &str) -> Result<()> {
         .get("hook_event_name")
         .and_then(Value::as_str)
         .unwrap_or("");
-    // NMK has its own authenticated identity. The classic status receiver also
-    // matches a workspace path, which would bind the node to the main Agent.
-    if env::var_os(crate::nmk_socket::TOKEN_ENV).is_some() {
-        return notify_nmk_activity(event, &payload);
-    }
-    if let Some(paths) = changed_files(event, &payload) {
-        notify_agent_files(&workspace_dir, &paths);
-    }
-    let status = match event {
-        "SessionStart" | "Stop" | "SessionEnd" => HookStatus::Idle,
-        "UserPromptSubmit" | "PreModelRequest" => HookStatus::Busy,
-        "PostModelRequest" if payload.get("status").and_then(Value::as_str) == Some("failed") => {
-            HookStatus::Error
+    match event {
+        // gsdv finds the NMK agent by this process. The classic session receiver also
+        // matches a workspace path, which would bind the node to the main Agent.
+        "SessionStart" if nmk => return register_nmk_session(&payload),
+        "SessionStart" => notify_agent_session(agent_id, &workspace_dir, &payload),
+        "PostToolUse" if !nmk => {
+            if let Some(path) = written_file(&payload) {
+                notify_agent_file(agent_id, &workspace_dir, path);
+            }
         }
-        // A successful model request can still be followed by tool calls or another request.
-        // Stop remains the only turn-level idle signal, preventing premature reordering.
-        "PostModelRequest" => return Ok(()),
-        _ => return Ok(()),
-    };
-    notify_agent_status(agent_id, &workspace_dir, status, &payload);
+        // Events an older gsdv registered, still sent by sessions started under it.
+        _ => {}
+    }
     Ok(())
 }
 
@@ -80,64 +69,57 @@ fn nested_in_codex_shell(shell_thread: &str, payload: &Value) -> bool {
     !shell_thread.is_empty() && shell_thread != session
 }
 
-/// Bind a Claude session or forward turn activity. Example: Stop -> busy=false.
-fn notify_nmk_activity(event: &str, payload: &Value) -> Result<()> {
-    use crate::nmk_socket::{Command, call};
-    let command = match event {
-        "SessionStart" => {
-            let Some(session_id) = payload["session_id"].as_str().filter(|id| !id.is_empty())
-            else {
-                return Ok(());
-            };
-            Command::RegisterSession {
-                kind: env::var("GSDV_AGENT_KIND")?.parse()?,
-                session_id: session_id.to_owned(),
-                inbox: env::var_os("CLAUDE_CODE_MESSAGING_SOCKET").map(Into::into),
-            }
-        }
-        "UserPromptSubmit" => Command::ClaudePrompt {
-            session_id: payload["session_id"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            prompt: payload["prompt"].as_str().unwrap_or_default().to_owned(),
-        },
-        "PreToolUse" => Command::ClaudeActivity { busy: true },
-        "Stop" | "SessionEnd" => Command::ClaudeActivity { busy: false },
-        _ => return Ok(()),
+/// Whether a hook event comes from a sub-agent inside the session (a K inside its M): Claude
+/// gives those `agent_id` / `agent_type`. Example: SessionStart with agent_id "a5d1…" -> true;
+/// the main session's -> false.
+fn from_subagent(payload: &Value) -> bool {
+    ["agent_id", "agent_type"]
+        .iter()
+        .any(|key| payload.get(key).is_some_and(|value| !value.is_null()))
+}
+
+/// Bind the CLI session of an NMK agent, with Claude's inbox socket. Example: session "0199…" of
+/// m1 -> RegisterSession; without an id, or a sub-agent's -> nothing.
+fn register_nmk_session(payload: &Value) -> Result<()> {
+    let Some(session_id) = payload["session_id"].as_str().filter(|id| !id.is_empty()) else {
+        return Ok(());
     };
-    call(command)?;
+    if from_subagent(payload) {
+        return Ok(());
+    }
+    let command = crate::nmk_cli::Command::RegisterSession {
+        kind: env::var("GSDV_AGENT_KIND")?.parse()?,
+        session_id: session_id.to_owned(),
+        inbox: env::var_os("CLAUDE_CODE_MESSAGING_SOCKET").map(Into::into),
+    };
+    crate::nmk_socket::call(command, Default::default())?;
     Ok(())
 }
 
-/// Files an event asks gsdv to check: a Claude write names its file, a turn end names none.
-///
-/// Example: `PostToolUse` Write `/repo/a.md` -> `Some(["/repo/a.md"])`; `Stop` -> `Some([])`;
-/// `UserPromptSubmit` -> `None`.
-fn changed_files(event: &str, payload: &Value) -> Option<Vec<String>> {
-    match event {
-        // Codex 没有逐文件 hook：一轮结束时让 gsdv 对可见文件 stat 一次。
-        "Stop" => Some(Vec::new()),
-        "PostToolUse" => {
-            let input = payload.get("tool_input")?;
-            let path = ["file_path", "notebook_path"]
-                .into_iter()
-                .find_map(|key| input.get(key).and_then(Value::as_str))?;
-            Some(vec![path.to_owned()])
-        }
-        _ => None,
-    }
+/// The file a Claude write tool just wrote. Example: PostToolUse Write `/repo/a.md` ->
+/// Some("/repo/a.md"); PostToolUse Bash -> None.
+fn written_file(payload: &Value) -> Option<&str> {
+    let input = payload.get("tool_input")?;
+    ["file_path", "notebook_path"]
+        .into_iter()
+        .find_map(|key| input.get(key).and_then(Value::as_str))
 }
 
-/// Ask the running gsdv to check the files an agent touched.
+/// Ask the running gsdv to check the file an agent wrote.
 ///
-/// Example: `notify_agent_files("/repo", ["/repo/a.md"])` -> `agent.files` hook frame.
-fn notify_agent_files(workspace_dir: &str, paths: &[String]) {
-    let data = json!({ "workspace": workspace_dir, "paths": paths });
+/// Example: `notify_agent_file("a1", "/repo", "/repo/a.md")` -> `agent.files` hook frame.
+fn notify_agent_file(agent_id: &str, workspace_dir: &str, path: &str) {
+    send(
+        crate::hook::AGENT_FILES_KEY,
+        &json!({ "agent_id": agent_id, "workspace": workspace_dir, "paths": [path] }),
+    );
+}
+
+/// Send one frame to the running gsdv; without one it is lost. Example: ("agent.files", {…}).
+fn send(key: &str, data: &Value) {
     let endpoint =
         env::var("GSDV_HOOK_ENDPOINT").unwrap_or_else(|_| crate::hook::app_hook_endpoint());
-    let _ =
-        crate::hook::send_hook_event(&endpoint, crate::hook::AGENT_FILES_KEY, &data.to_string());
+    let _ = crate::hook::send_hook_event_attributed(&endpoint, key, &data.to_string());
 }
 
 /// The Claude process running this hook and its parent: Claude gives its hooks its own pid in
@@ -150,37 +132,25 @@ fn claude_pids(claude_pid: &str) -> Vec<u32> {
         return Vec::new();
     };
     std::iter::once(pid)
-        .chain(crate::process_parent::parent_pid(pid))
+        .chain(crate::process_ancestry::parent_pid(pid))
         .collect()
 }
 
-/// 通过 app hook socket/pipe 直接通知 GUI 状态变化。
-fn notify_agent_status(agent_id: &str, workspace_dir: &str, status: HookStatus, payload: &Value) {
-    let status = match status {
-        HookStatus::Idle => "idle",
-        HookStatus::Busy => "busy",
-        HookStatus::Error => "error",
-    };
-    let mut data = json!({
-        "agent_id": agent_id,
-        "workspace": workspace_dir,
-        "status": status,
-        "session_id": payload.get("session_id").and_then(Value::as_str).unwrap_or(""),
-        // Lets gsdv drop reports from an older process of the same slot.
-        "launch": env::var(crate::terminal_launch::AGENT_LAUNCH_ENV).unwrap_or_default(),
-        // Lets gsdv tell its Claude from a `claude -p` that Claude ran in its shell.
-        "agent_pids": claude_pids(&env::var(crate::terminal_launch::CLAUDE_PID_ENV).unwrap_or_default()),
-    });
-    // Claude's user message of a new turn: the plain agent's `ok` check reads it (2.11).
-    if payload.get("hook_event_name").and_then(Value::as_str) == Some("UserPromptSubmit")
-        && let Some(prompt) = payload.get("prompt").and_then(Value::as_str)
-    {
-        data["prompt"] = json!(prompt);
-    }
-    let endpoint =
-        env::var("GSDV_HOOK_ENDPOINT").unwrap_or_else(|_| crate::hook::app_hook_endpoint());
-    let _ =
-        crate::hook::send_hook_event(&endpoint, crate::hook::AGENT_STATUS_KEY, &data.to_string());
+/// Tell the running gsdv which CLI session an Agent runs.
+/// Example: ("a1", "/repo", {"session_id":"s1"}) -> one `agent.session` frame with "s1".
+fn notify_agent_session(agent_id: &str, workspace_dir: &str, payload: &Value) {
+    send(
+        crate::hook::AGENT_SESSION_KEY,
+        &json!({
+            "agent_id": agent_id,
+            "workspace": workspace_dir,
+            "session_id": payload.get("session_id").and_then(Value::as_str).unwrap_or(""),
+            // Lets gsdv drop reports from an older process of the same slot.
+            "launch": env::var(crate::terminal_launch::AGENT_LAUNCH_ENV).unwrap_or_default(),
+            // Lets gsdv tell its Claude from a `claude -p` that Claude ran in its shell.
+            "agent_pids": claude_pids(&env::var(crate::terminal_launch::CLAUDE_PID_ENV).unwrap_or_default()),
+        }),
+    );
 }
 
 #[cfg(test)]

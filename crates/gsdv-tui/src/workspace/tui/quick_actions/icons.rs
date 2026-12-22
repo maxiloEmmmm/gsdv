@@ -1,6 +1,7 @@
 //! Three-column, two-row glyphs for actions shown in the quick panel.
 
 use super::*;
+use gsdv_core::nmk_view::AgentOp;
 
 /// A terminal icon drawn from two rows, e.g. a square over a baseline for Stop.
 pub(in crate::workspace::app::tui_runtime) type Icon = [&'static str; 2];
@@ -23,7 +24,6 @@ pub(in crate::workspace::app::tui_runtime) const QUICK_REPLY: Icon = ["╭─╮
 pub(in crate::workspace::app::tui_runtime) const STAR: Icon = [" ★ ", "─┴─"];
 pub(in crate::workspace::app::tui_runtime) const RESTART: Icon = [" ↻ ", " ─ "];
 pub(in crate::workspace::app::tui_runtime) const REFRESH: Icon = ["╭─↓", "╰─╯"];
-pub(in crate::workspace::app::tui_runtime) const OVERVIEW: Icon = ["●─●", "▁▃▅"];
 pub(in crate::workspace::app::tui_runtime) const PROVIDER: Icon = [" ○ ", "●─●"];
 pub(in crate::workspace::app::tui_runtime) const EFFORT: Icon = ["  ▄", "▂▄▆"];
 pub(in crate::workspace::app::tui_runtime) const FAST: Icon = ["»» ", " »»"];
@@ -44,7 +44,7 @@ pub(super) fn for_menu(action: &MenuAction) -> Icon {
         MenuAction::Submenu { icon, .. } | MenuAction::Unavailable { icon } => *icon,
         MenuAction::CopyText { .. } => COPY,
         MenuAction::Form(form) => match &form.submit {
-            FormSubmit::AgentText { kind, .. } | FormSubmit::NmkText { kind, .. } => match kind {
+            FormSubmit::AgentText { kind, .. } => match kind {
                 AgentTextField::Model => ["┤M├", " ╵ "],
                 AgentTextField::ModelProvider => PROVIDER,
                 AgentTextField::WorkDir => DIRECTORY,
@@ -64,15 +64,6 @@ pub(super) fn for_menu(action: &MenuAction) -> Icon {
             _ => EDIT,
         },
         MenuAction::Queue(action) | MenuAction::Confirm { action, .. } => for_action(action),
-        MenuAction::NmkGraph(_, action) => {
-            use crate::workspace::nmk_canvas::NmkCanvasAction as Canvas;
-            match action {
-                Canvas::Models => SETTINGS,
-                Canvas::ResumeEnvironment(_) | Canvas::StartSteps(..) => START,
-                Canvas::PauseWorkspace => [" ▌▌", " ─ "],
-                _ => COMMAND,
-            }
-        }
         _ => COMMAND,
     }
 }
@@ -80,20 +71,17 @@ pub(super) fn for_menu(action: &MenuAction) -> Icon {
 /// Distinguish related controls, e.g. restart with an existing session uses a history arrow.
 fn for_action(action: &TuiAppAction) -> Icon {
     match action {
-        TuiAppAction::StartAgent { .. } | TuiAppAction::ManageNmk(_, _, NmkAgentAction::Start) => {
-            START
-        }
-        TuiAppAction::StopAgent { .. } | TuiAppAction::ManageNmk(_, _, NmkAgentAction::Stop) => {
-            STOP
-        }
-        TuiAppAction::RestartAgent { resume: true, .. }
-        | TuiAppAction::ManageNmk(_, _, NmkAgentAction::Restart { resume: true }) => [" ↶ ", " ─ "],
-        TuiAppAction::RestartAgent { resume: false, .. }
-        | TuiAppAction::ManageNmk(_, _, NmkAgentAction::Restart { resume: false }) => ADD_TAB,
-        TuiAppAction::SwitchAgentKind { .. }
-        | TuiAppAction::ManageNmk(_, _, NmkAgentAction::Switch(_)) => SWITCH,
-        TuiAppAction::SetAgentModelProvider { .. }
-        | TuiAppAction::ManageNmk(_, _, NmkAgentAction::ModelProvider(_)) => PROVIDER,
+        TuiAppAction::StartAgent { .. } => START,
+        TuiAppAction::Nmk(_, gsdv_core::nmk_view::NmkAction::Agent { op, .. }) => match op {
+            AgentOp::Restart => RESTART,
+            AgentOp::NewSession => ADD_TAB,
+            AgentOp::Stop => STOP,
+        },
+        TuiAppAction::StopAgent { .. } => STOP,
+        TuiAppAction::RestartAgent { resume: true, .. } => [" ↶ ", " ─ "],
+        TuiAppAction::RestartAgent { resume: false, .. } => ADD_TAB,
+        TuiAppAction::SwitchAgentKind { .. } => SWITCH,
+        TuiAppAction::SetAgentModelProvider { .. } => PROVIDER,
         TuiAppAction::SetAgentEffort { .. } => EFFORT,
         TuiAppAction::SetAgentFastMode { value, .. } => match value {
             Some(true) => FAST,

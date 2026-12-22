@@ -90,7 +90,7 @@ pub struct LoadChecked {
 
 impl WorkspaceRuntime {
     /// Compare loaded head `head` of `repo` (workspace-relative) with `commit` in the
-    /// background; the answer comes back as [`RuntimeEvent::LoadChecked`].
+    /// background; the answer comes back as [`super::spec_event::SpecEvent::LoadChecked`].
     /// Example: ("svc/a", c2, c1) -> later LoadChecked{verdict: Older}.
     pub(super) fn nmk_check_load(&self, index: usize, repo: &Path, commit: String, head: String) {
         let tx = self.app_event_tx.clone();
@@ -98,12 +98,14 @@ impl WorkspaceRuntime {
         let absolute = self.nmk_repo_path(index, repo);
         crate::task::spawn_on(&self.background_runtime, async move {
             let verdict = load_verdict(&absolute, &commit, &head).await;
-            (tx)(RuntimeEvent::LoadChecked(Box::new(LoadChecked {
-                workspace,
-                commit,
-                head,
-                verdict,
-            })));
+            (tx)(RuntimeEvent::Spec(
+                super::spec_event::SpecEvent::LoadChecked(LoadChecked {
+                    workspace,
+                    commit,
+                    head,
+                    verdict,
+                }),
+            ));
         });
     }
 }

@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 pub const MAX_HOOK_PAYLOAD_LEN: usize = 64 * 1024;
 /// Helix 当前文件位置 hook key。
 pub const HELIX_CURRENT_KEY: &str = "helix.current";
-/// Agent 状态变化 hook key。
-pub const AGENT_STATUS_KEY: &str = "agent.status";
-/// Agent 写了文件或一轮结束，请 gsdv 检查一次可见文件的 hook key。
+/// Agent 会话开始的 hook key。
+pub const AGENT_SESSION_KEY: &str = "agent.session";
+/// Agent 写了文件，请 gsdv 检查一次可见文件的 hook key。
 pub const AGENT_FILES_KEY: &str = "agent.files";
 /// 请求前端展示本地图片的 hook key。
 pub const IMAGE_SHOW_KEY: &str = "image.show";
@@ -20,6 +20,9 @@ pub struct ExternalHookEvent {
     pub key: String,
     /// key 后面的原始数据。
     pub data: String,
+    /// 发来这一帧的进程和它的各级父进程，近的在前；读不到（对端已退出）时为空。
+    /// 例：m1 里全局 hook 发的帧 -> [hook, codex, node]。
+    pub peer: Vec<crate::process_ancestry::ProcId>,
 }
 
 /// 返回 app 级 hook socket/pipe 地址。
@@ -203,7 +206,28 @@ pub fn parse_hook_payload(payload: &[u8]) -> Result<ExternalHookEvent> {
     Ok(ExternalHookEvent {
         key: key.to_string(),
         data: data.to_string(),
+        peer: Vec::new(),
     })
+}
+
+/// 连接对端进程和它的各级父进程，近的在前。要在对端还在等回应时调用：它退出后就查不到了。
+///
+/// 例：m1 里 K 的 `gsdv nmk` 连接 -> [cli, sh, codex, node]；对端已退出 -> []。
+#[cfg(unix)]
+pub async fn peer_ancestry(
+    stream: &tokio::net::UnixStream,
+) -> Vec<crate::process_ancestry::ProcId> {
+    let Some(pid) = stream
+        .peer_cred()
+        .ok()
+        .and_then(|cred| cred.pid())
+        .and_then(|pid| u32::try_from(pid).ok())
+    else {
+        return Vec::new();
+    };
+    crate::task::spawn_blocking(move || crate::process_ancestry::ancestry(pid))
+        .await
+        .unwrap_or_default()
 }
 
 /// hook-client 子命令入口。
@@ -234,6 +258,30 @@ where
 pub fn send_hook_event(endpoint: &str, key: &str, data: &str) -> Result<()> {
     let frame = encode_hook_frame(key, data)?;
     write_hook_frame(endpoint, &frame)
+}
+
+/// 发送 hook 事件，并等 gsdv 读完关闭连接（最多 1 秒）：gsdv 按本进程的父进程链判断它属于哪个
+/// agent，进程先退出就查不到了。
+///
+/// 例：m1 里全局 hook 发 `agent.session` -> gsdv 认出 m1，丢掉这一帧。
+#[cfg(unix)]
+pub fn send_hook_event_attributed(endpoint: &str, key: &str, data: &str) -> Result<()> {
+    use std::io::Read;
+    let mut stream = std::os::unix::net::UnixStream::connect(endpoint)
+        .with_context(|| format!("failed to connect hook socket {endpoint}"))?;
+    stream
+        .write_all(&encode_hook_frame(key, data)?)
+        .context("failed to write hook frame")?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+    // 只等关闭：gsdv 不回内容，超时也算送到。
+    let _ = stream.read(&mut [0_u8; 1]);
+    Ok(())
+}
+
+/// 非 unix 没有父进程链可查，直接发送。例：Windows -> 同 [`send_hook_event`]。
+#[cfg(not(unix))]
+pub fn send_hook_event_attributed(endpoint: &str, key: &str, data: &str) -> Result<()> {
+    send_hook_event(endpoint, key, data)
 }
 
 /// 规范化 hook-client 数据，保证 Helix current 发送绝对路径。

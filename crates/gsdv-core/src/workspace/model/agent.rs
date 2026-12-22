@@ -19,38 +19,36 @@ pub struct AgentBusyWatchdogState {
     pub auto_go_sent: bool,
 }
 
+/// `agent.session` hook payload: the CLI session an agent process started.
 #[derive(Debug, Clone, serde::Deserialize)]
-pub struct AgentStatusHookData {
-    /// Agent 运行实例 id。
+pub struct AgentSessionHookData {
+    /// The reporting agent (`GSDV_AGENT_ID`), e.g. "a1".
     pub agent_id: String,
-    /// Agent 所属 workspace 绝对路径。
-    pub workspace: String,
-    /// Agent 当前状态字符串。
-    pub status: String,
-    /// 可选 session id。
+    /// Workspace the agent runs in (`GSDV_WORKSPACE_DIR`).
+    pub workspace: PathBuf,
+    /// The session, e.g. "0199…"; empty when the CLI gave none.
     pub session_id: String,
-    /// Claude `UserPromptSubmit` 的用户原文（普通 agent 的 ok 校验用）；其他事件没有。
-    #[serde(default)]
-    pub prompt: Option<String>,
     /// `GSDV_AGENT_LAUNCH` of the reporting process, e.g. "4242-7"; empty from a process gsdv
-    /// did not launch or an older hook build.
+    /// did not launch.
     #[serde(default)]
     pub launch: String,
-    /// The reporting Claude process and its parent, e.g. [4242, 4100]; empty for Codex and
-    /// older hook builds.
+    /// The reporting Claude process and its parent, e.g. [4242, 4100]; empty for Codex.
     #[serde(default)]
     pub agent_pids: Vec<u32>,
 }
 
-/// `agent.files` hook payload: an agent wrote files or ended its turn.
+/// `agent.files` hook payload: an agent wrote files.
 ///
-/// Example: Claude Write -> `{workspace: "/repo", paths: ["/repo/a.md"]}`; Stop -> `paths: []`.
+/// Example: Claude Write -> `{agent_id: "a1", workspace: "/repo", paths: ["/repo/a.md"]}`.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct AgentFilesHookData {
+    /// The reporting agent (`GSDV_AGENT_ID`), e.g. "a1"; empty from an older hook build.
+    #[serde(default)]
+    pub agent_id: String,
     /// Workspace the agent runs in (`GSDV_WORKSPACE_DIR`).
     #[serde(default)]
     pub workspace: PathBuf,
-    /// Absolute paths the agent wrote; empty at a turn end.
+    /// Absolute paths the agent wrote.
     #[serde(default)]
     pub paths: Vec<PathBuf>,
 }
@@ -116,7 +114,7 @@ pub struct SpotlightAgentEntry {
     pub title: String,
     /// Workspace label shown below the Agent title.
     pub workspace_name: String,
-    /// Last activity received from Agent hooks.
+    /// What the Agent does now.
     pub activity: WorkspaceActivity,
     /// Whether the user explicitly stopped the underlying process.
     pub manually_stopped: bool,

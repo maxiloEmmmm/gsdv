@@ -69,7 +69,7 @@ impl QuickActions {
             }
             if let Some(ws) = app.ctl.current_workspace() {
                 palette.add(
-                    tr(if ws.nmk.mode.is_nmk() {
+                    tr(if ws.nmk_settings.mode.is_nmk() {
                         "Agents"
                     } else {
                         "N:M:K"
@@ -77,17 +77,10 @@ impl QuickActions {
                     icons::NMK,
                     Some(HitAction::SetNmkMode(
                         ws.path.clone(),
-                        ws.nmk.mode.toggled(),
+                        ws.nmk_settings.mode.toggled(),
                     )),
                 );
                 palette.add(tr("Refresh"), icons::REFRESH, Some(HitAction::RefreshFiles));
-                if ws.nmk.mode.is_nmk() {
-                    palette.add(
-                        tr("NMK overview"),
-                        icons::OVERVIEW,
-                        Some(HitAction::OpenNmkOverview(ws.path.clone())),
-                    );
-                }
             }
         }
         palette.footer = palette.tiles.len();

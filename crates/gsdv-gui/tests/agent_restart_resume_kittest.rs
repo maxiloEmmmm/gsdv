@@ -1,7 +1,8 @@
 //! GUI E2E: "Restart agent -> Restart Resume" on an Agent that never reported a session starts a
 //! new one; once the Agent's current process reports its session through the hook
 //! socket (with its launch id), Resume continues that session, and a report from the replaced
-//! process is ignored.
+//! process is ignored. What the Agent reports of itself (OSC 7501) names its workspace's state;
+//! before the first report it only runs.
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
 // and talks to the app's Unix hook socket.
@@ -21,12 +22,14 @@ fn resume_without_a_session_says_so_and_resume_follows_the_current_launch() {
     let workspace = sandbox.dir("rsmws");
     std::fs::write(workspace.join("README.md"), "# Resume\n").unwrap();
     let launches = sandbox.root.join("launches");
+    let state = sandbox.root.join("state");
     // Each launch logs "<GSDV_AGENT_LAUNCH>|<argv>".
     sandbox.stub(
         "codex",
         &format!(
-            "#!/bin/sh\nprintf '%s|%s\\n' \"$GSDV_AGENT_LAUNCH\" \"$*\" >> '{}'\nprintf 'STUB READY\\r\\n'\nexec cat\n",
-            launches.display()
+            "#!/bin/sh\nprintf '%s|%s\\n' \"$GSDV_AGENT_LAUNCH\" \"$*\" >> '{}'\nprintf 'STUB READY\\r\\n'\nwhile :; do\n  mv '{state}' '{state}.taken' 2>/dev/null && printf '\\033]7501;state=%s:app=codex\\033\\\\' \"$(cat '{state}.taken')\"\n  sleep 0.05\ndone\n",
+            launches.display(),
+            state = state.display()
         ),
     );
     sandbox.write_store(&json!({
@@ -68,6 +71,28 @@ fn resume_without_a_session_says_so_and_resume_follows_the_current_launch() {
     );
     assert!(!first.0.is_empty(), "the Agent got no GSDV_AGENT_LAUNCH");
 
+    // The rail row's tooltip names the state; nothing reported yet: it runs.
+    let row = wait_for(&mut gui, "rail row", 10, |h| {
+        find_exact(h, "rsmws", 0.0..200.0)
+    });
+    gui.event(egui::Event::PointerMoved(row.center()));
+    for (reported, shown) in [
+        ("", "Running"),
+        ("working", "Busy"),
+        ("blocked:kind=permission", "Waiting"),
+        ("error", "Error"),
+        ("done", "Idle"),
+    ] {
+        if !reported.is_empty() {
+            let fresh = state.with_extension("new");
+            std::fs::write(&fresh, reported).unwrap();
+            std::fs::rename(&fresh, &state).unwrap();
+        }
+        wait_for(&mut gui, shown, 10, |h| {
+            find(h, &format!("rsmws\n{shown}")).or_else(|| find_exact(h, shown, 0.0..WINDOW.x))
+        });
+    }
+
     restart_resume(&mut gui);
     let second = wait_for(&mut gui, "second launch", 10, |_| {
         launch_lines().get(1).cloned()
@@ -82,12 +107,12 @@ fn resume_without_a_session_says_so_and_resume_follows_the_current_launch() {
     let endpoint = sandbox.hook_endpoint();
     let report = |launch: &str, session: &str| {
         let data = json!({
-            "agent_id": "rsm-agent", "workspace": workspace, "status": "idle",
+            "agent_id": "rsm-agent", "workspace": workspace,
             "session_id": session, "launch": launch,
         });
         gsdv_core::hook::send_hook_event(
             endpoint.to_str().unwrap(),
-            gsdv_core::hook::AGENT_STATUS_KEY,
+            gsdv_core::hook::AGENT_SESSION_KEY,
             &data.to_string(),
         )
         .expect("hook frame");

@@ -90,8 +90,8 @@ impl WorkspaceController {
                     self.switch_workspace(index);
                     return;
                 }
-                if let Some(recent) = self.pending_closed_nmk.remove(&workspace.path) {
-                    workspace.nmk = Arc::unwrap_or_clone(recent);
+                if let Some(write) = self.pending_closed_ledgers.remove(&workspace.path) {
+                    workspace.nmk_ledger = crate::nmk_ledger::LedgerFile::reopened(write);
                 }
                 self.workspace.slots.push(WorkspaceSlot::new(*workspace));
             }
@@ -106,7 +106,6 @@ impl WorkspaceController {
             // 从空窗口打开首个工作区时，用它替换启动占位页。
             let route = self.remembered_workspace_route(index);
             self.router.replace(route);
-            self.enter_nmk_workspace();
         } else {
             self.activate_workspace_route(index, Nav::Push);
         }
@@ -134,16 +133,17 @@ impl WorkspaceController {
         let workspace_path = self.workspace.slots[index].data.path.clone();
         self.forget_workspace_overlays(index, &workspace_path);
         let mut closed = self.workspace.slots.remove(index);
+        if let Some(write) = closed.data.nmk_ledger.unsaved() {
+            self.pending_closed_ledgers
+                .insert(closed.data.path.clone(), write);
+        }
         // 历史 sidecar 已随关闭删除；shell 在 drop 时不能再写回。
         if let Some(host) = closed.terminals.workspace.as_mut() {
             host.discard_history();
         }
-        self.pending_closed_nmk
-            .insert(closed.data.path, Arc::new(closed.data.nmk));
         // Live Panel：丢弃面板与连接，停止 md 轮询（否则重新打开时旧面板复活）。
         self.close_workspace_panels(&workspace_path);
         self.forget_closed_workspace(ws, index);
-        self.enter_nmk_workspace();
         self.ensure_active_workspace_visible();
         self.mark_extra_tools_scan_due();
         self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
@@ -271,15 +271,20 @@ impl WorkspaceController {
         // 不能直接替换对象：workspace 身份、memo、Agent 布局和 session 要保留。
         // 防止副作用：避免切目录后所有 Agent tab 消失或 session 丢失。
         workspace.name = directory_workspace.name;
+        // The ledger belongs to the directory: the old one keeps its unsaved change for the
+        // writer, the new one is the directory's own.
         let next = state_parts
-            .pending_closed_nmk
+            .pending_closed_ledgers
             .remove(&directory_workspace.path)
-            .map(Arc::unwrap_or_clone)
-            .unwrap_or(directory_workspace.nmk);
-        let previous = std::mem::replace(&mut workspace.nmk, next);
-        state_parts
-            .pending_closed_nmk
-            .insert(workspace.path.clone(), Arc::new(previous));
+            .map(crate::nmk_ledger::LedgerFile::reopened)
+            .unwrap_or(directory_workspace.nmk_ledger);
+        let previous = std::mem::replace(&mut workspace.nmk_ledger, next);
+        if let Some(write) = previous.unsaved() {
+            state_parts
+                .pending_closed_ledgers
+                .insert(workspace.path.clone(), write);
+        }
+        workspace.nmk_settings = directory_workspace.nmk_settings;
         workspace.path = directory_workspace.path;
         workspace.selected_file = directory_workspace.selected_file;
         workspace.outline = directory_workspace.outline;

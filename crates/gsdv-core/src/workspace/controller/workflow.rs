@@ -646,7 +646,12 @@ impl WorkspaceController {
             dir: crate::nmk_worktree::workspace_dir(&slot.data.path),
             known_heads,
             // The spec branch is the repository's target branch gsdv owns (ledger).
-            branches: slot.data.nmk.branches.repos.clone(),
+            branches: slot
+                .data
+                .nmk_ledger
+                .get()
+                .map(|ledger| ledger.branches.repos.clone())
+                .unwrap_or_default(),
         });
         let request = crate::workflow_load::LoadRequest {
             workspace: slot.data.path.clone(),
@@ -691,7 +696,7 @@ impl WorkspaceController {
                 spec_branches: std::sync::Arc::new(loaded.spec_branches),
                 spec_heads: std::sync::Arc::new(loaded.spec_heads),
                 unread: std::sync::Arc::new(loaded.unread),
-                moves: loaded.moves,
+                rewrites: loaded.rewrites,
                 sources: std::sync::Arc::new(loaded.sources),
                 notices: loaded.notices,
                 ws,
@@ -904,25 +909,6 @@ impl WorkspaceController {
         if open_mode == WorkflowTargetOpenMode::QuickModal {
             self.set_active_app_dialog(Some(AppDialog::WorkflowQuickModal));
         }
-        if open_mode == WorkflowTargetOpenMode::NmkStep {
-            let workspace = self.workspace.slots[active_index].data.path.clone();
-            let Some(id) = self
-                .workspace
-                .nmk_view(&workspace)
-                .and_then(|view| {
-                    view.requirements
-                        .iter()
-                        .find(|row| row.markdown_target().as_ref() == Some(&target))
-                })
-                .map(|row| row.id.clone())
-            else {
-                return;
-            };
-            self.workspace.nmk_canvas_action(
-                &workspace,
-                crate::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
-            );
-        }
         match target.clone() {
             WorkflowSelectionTarget::WorkspaceRoot { root_path } => {
                 if let Some(state) = self
@@ -989,19 +975,6 @@ impl WorkspaceController {
                 task_path,
                 step_path,
             } => {
-                if open_mode == WorkflowTargetOpenMode::NmkStep {
-                    // Reopening the same fragment keeps any edits still in progress.
-                    if self
-                        .workspace
-                        .slots
-                        .get(active_index)
-                        .map(|slot| &slot.workflow)
-                        .and_then(|state| state.editor.as_ref())
-                        .is_some_and(|editor| editor.target == target)
-                    {
-                        return;
-                    }
-                }
                 let task_editor = self.reusable_or_fresh_workflow_task_editor(&task_path);
                 let Some(editor) = self.workflow_editor_for_step(&task_path, &step_path) else {
                     self.push_toast(

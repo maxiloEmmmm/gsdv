@@ -8,16 +8,6 @@ pub fn normalize_helix_current_hook_data(data: &str) -> Option<String> {
     Some(format!("{file}:{line}"))
 }
 
-/// 将 hook status 字符串转为 workspace activity。
-pub fn workspace_activity_from_hook_status(status: &str) -> WorkspaceActivity {
-    match status.trim().to_ascii_lowercase().as_str() {
-        "busy" => WorkspaceActivity::Busy,
-        "idle" => WorkspaceActivity::Idle,
-        "error" => WorkspaceActivity::Error,
-        _ => WorkspaceActivity::Unknown,
-    }
-}
-
 /// Shared commands operations for a workspace event loop.
 impl WorkspaceController {
     /// Show the Helix drawer of the active workspace after its host started.
@@ -66,13 +56,17 @@ impl WorkspaceController {
                 hook::hook_info(format_args!("helix.current paste text={text}"));
                 self.copy_text_to_agent(&text);
             }
-            hook::AGENT_STATUS_KEY => {
-                if let Ok(status) = serde_json::from_str::<AgentStatusHookData>(&event.data) {
-                    self.apply_agent_status_hook_data(status);
+            hook::AGENT_SESSION_KEY => {
+                if let Ok(session) = serde_json::from_str::<AgentSessionHookData>(&event.data)
+                    && !self.from_nmk_agent(&event.peer, &session.workspace, &session.agent_id)
+                {
+                    self.apply_agent_session(session);
                 }
             }
             hook::AGENT_FILES_KEY => {
-                if let Ok(files) = serde_json::from_str::<AgentFilesHookData>(&event.data) {
+                if let Ok(files) = serde_json::from_str::<AgentFilesHookData>(&event.data)
+                    && !self.from_nmk_agent(&event.peer, &files.workspace, &files.agent_id)
+                {
                     // A plain agent (NMK nodes never send this) wrote a spec document directly:
                     // NMK reads the spec branch, so the user should know it went nowhere (O-18).
                     if let Some(path) = files.paths.iter().find(|path| {
@@ -102,117 +96,71 @@ impl WorkspaceController {
             _ => {}
         }
     }
-    /// 应用 socket 直达的 Agent 状态变化。
-    pub fn apply_agent_status_hook_data(&mut self, status: AgentStatusHookData) {
-        // Old globally installed hooks can still send classic status from NMK processes.
-        // NMK nodes report through their own socket; these scoped ids feed nothing here.
-        if self
-            .workspace
-            .slots
-            .iter()
-            .map(|slot| &slot.data)
-            .enumerate()
-            .any(|(index, ws)| {
-                ws.path == Path::new(&status.workspace)
-                    && self.workspace.nmk_node_exists(index, &status.agent_id)
-            })
-        {
+    /// Whether a classic hook report comes from inside an NMK agent, which reports through its
+    /// own hook: by the sending process, or, when that process lost its line (its parent
+    /// exited), by the agent id it inherited. Example: the global hook of a Codex in m1's
+    /// shell -> true; plain Agent a1's -> false.
+    fn from_nmk_agent(
+        &self,
+        peer: &[crate::process_ancestry::ProcId],
+        workspace: &Path,
+        agent_id: &str,
+    ) -> bool {
+        self.workspace.nmk_agent_of(peer).is_some()
+            || self
+                .workspace
+                .slot_index_by_path(workspace)
+                .is_some_and(|index| self.workspace.nmk_node_exists(index, agent_id))
+    }
+    /// Record the CLI session an Agent reported, for its next resume.
+    ///
+    /// Example: SessionStart of the main Agent with "s2" -> session "s2" stored.
+    pub fn apply_agent_session(&mut self, report: AgentSessionHookData) {
+        let Some((index, slot)) = self.agent_slot_by_agent_id(&report.agent_id) else {
             return;
-        }
+        };
         // Only the slot's current process may report: a replaced process that still runs (or
         // is still exiting), or a CLI the Agent ran in its shell, must not overwrite the session
         // the slot resumes next.
-        if let Some((index, slot)) = self.agent_slot_by_agent_id(&status.agent_id)
-            && !self.workspace.slots[index]
-                .terminals
-                .agents
-                .get(&slot)
-                .map_or(status.launch.is_empty(), |host| {
-                    host.accepts_report(&status.launch, &status.agent_pids)
-                })
+        if !self.workspace.slots[index]
+            .terminals
+            .agents
+            .get(&slot)
+            .map_or(report.launch.is_empty(), |host| {
+                host.accepts_report(&report.launch, &report.agent_pids)
+            })
         {
             hook::hook_info(format_args!(
-                "agent.status ignored launch={} pids={:?} agent={}",
-                status.launch, status.agent_pids, status.agent_id
+                "agent.session ignored launch={} pids={:?} agent={}",
+                report.launch, report.agent_pids, report.agent_id
             ));
             return;
         }
-        let activity = workspace_activity_from_hook_status(&status.status);
-        let workspace_path = PathBuf::from(&status.workspace);
-        // A plain agent's turn and user message feed its `ok` check for `gsdv spec` writes.
-        if let Some(prompt) = &status.prompt {
-            self.workspace
-                .spec_agent_prompt(&workspace_path, &status.agent_id, None, prompt);
+        if report.session_id.is_empty() {
+            return;
         }
-        // Only turn boundaries count: a failed model request (status error) is retried by the
-        // provider inside the same turn, so it neither ends the turn nor its ok (O-22).
-        match activity {
-            crate::data::WorkspaceActivity::Busy => {
-                self.workspace
-                    .spec_agent_activity(&workspace_path, &status.agent_id, true)
+        let data = &mut self.workspace.slots[index].data;
+        let (session, sidecar) = match &slot {
+            AgentSlotId::Main => (&mut data.session_id, None),
+            AgentSlotId::Subagent(id) => {
+                let Some(subagent) = data.subagents.iter_mut().find(|sub| &sub.id == id) else {
+                    return;
+                };
+                (
+                    &mut subagent.session_id,
+                    subagent.workflow_sidecar_path.clone(),
+                )
             }
-            crate::data::WorkspaceActivity::Idle => {
-                self.workspace
-                    .spec_agent_activity(&workspace_path, &status.agent_id, false)
-            }
-            crate::data::WorkspaceActivity::Error | crate::data::WorkspaceActivity::Unknown => {}
+        };
+        if session.as_deref() == Some(report.session_id.as_str()) {
+            return;
         }
-        let mut render_changed = false;
-        let mut session_changed = false;
-        let mut workflow_sidecars = BTreeSet::new();
-        for (index, workspace) in self
-            .workspace
-            .slots
-            .iter_mut()
-            .map(|slot| &mut slot.data)
-            .enumerate()
-        {
-            if let Some(subagent) = workspace
-                .subagents
-                .iter_mut()
-                .find(|subagent| subagent.agent_id == status.agent_id)
-            {
-                if subagent.activity != activity {
-                    subagent.activity = activity;
-                    render_changed = true;
-                }
-                if !status.session_id.is_empty()
-                    && subagent.session_id.as_deref() != Some(status.session_id.as_str())
-                {
-                    subagent.session_id = Some(status.session_id.clone());
-                    render_changed = true;
-                    session_changed = true;
-                    if let Some(path) = subagent.workflow_sidecar_path.clone() {
-                        workflow_sidecars.insert((index, path));
-                    }
-                }
-                continue;
-            }
-            if workspace.agent_id != status.agent_id {
-                continue;
-            }
-            if workspace.activity != activity {
-                workspace.activity = activity;
-                render_changed = true;
-            }
-            if !status.session_id.is_empty()
-                && workspace.session_id.as_deref() != Some(status.session_id.as_str())
-            {
-                workspace.session_id = Some(status.session_id.clone());
-                render_changed = true;
-                session_changed = true;
-            }
+        *session = Some(report.session_id);
+        self.workspace.mark_workspace_store_dirty();
+        if let Some(path) = sidecar {
+            self.request_workflow_agent_sidecar_save(index, path);
         }
-        if session_changed {
-            self.workspace.mark_workspace_store_dirty();
-            for (index, sidecar_path) in workflow_sidecars {
-                self.request_workflow_agent_sidecar_save(index, sidecar_path);
-            }
-        }
-        if render_changed {
-            self.sync_spotlight_hook_activity(&status.agent_id, activity);
-            self.request_app_repaint();
-        }
+        self.request_app_repaint();
     }
     /// The workspace and slot whose Agent has this hook id.
     ///

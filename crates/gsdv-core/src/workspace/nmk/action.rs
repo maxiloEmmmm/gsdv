@@ -1,0 +1,150 @@
+//! What a front end asks of the NMK view ([`NmkAction`]), applied in the drain: open an NS's
+//! main dialogue or an agent, show or close a document or the revision of a document change, run
+//! a 待确认 click, close the detail panel, pause and resume the workspace, restart or stop one
+//! agent, save the role settings, create an NS. The desktop's
+//! actions own its center and detail panel (a refusal becomes a toast); the Web page's actions
+//! run the same shared steps (start, focus, the paste once) without touching them and get the
+//! refusal back.
+use super::start_wait::Answer;
+use super::*;
+use crate::nmk_ledger::main_agent_id;
+use crate::nmk_view::{Center, NmkAction};
+
+/// Who sent an action: the desktop shows its result in the center; the Web page keeps its own
+/// page in the browser, so its actions never write the desktop's center or detail panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    /// The TUI or GUI of this gsdv.
+    Desktop,
+    /// The remote Web page.
+    Web,
+    /// No click: a main dialogue's `m start`, or text from the Web page for a stopped agent.
+    Command,
+}
+
+impl Origin {
+    /// The journal's name of the origin, e.g. Web -> "web".
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Web => "web",
+            Self::Command => "command",
+        }
+    }
+}
+
+impl WorkspaceRuntime {
+    /// Apply one desktop action to the workspace at `path`; a refusal becomes a toast.
+    /// Example: (/w, OpenNs("main")) -> c-main starts (or keeps running) and shows;
+    /// (/w, OpenAgent("n1")) while the lease is not settled -> a toast with the reason.
+    pub(super) fn nmk_action(&mut self, path: &Path, action: NmkAction) {
+        self.nmk_act(path, action, Origin::Desktop, None);
+    }
+
+    /// Apply one action of the Web page to the workspace at `path` right in the drain, then
+    /// bring the M processes in line as [`WorkspaceRuntime::handle`] does; the desktop's center
+    /// and detail panel stay as they are. `answer` takes the outcome, later when the click waits
+    /// for a check. Example: (/w, OpenNs("main")) -> Ok, c-main runs, the desktop still shows
+    /// n1; (/w, Pending("d9")) answered already -> Err("d9: d9 is no longer pending").
+    pub fn nmk_web_action(&mut self, path: &Path, action: NmkAction, answer: Answer) {
+        self.nmk_act(path, action, Origin::Web, Some(answer));
+        self.nmk_reconcile_all();
+    }
+
+    /// The one place an action runs; Err carries the refusal as "<what>: <reason>".
+    /// Example: (/w, OpenNs("main"), Web) -> c-main runs, nothing shown; (/w, NewNs{"a b"},
+    /// Desktop) -> Err("a b: invalid NS ID …"); a document action from the Web -> Err.
+    pub(super) fn nmk_apply(
+        &mut self,
+        path: &Path,
+        action: NmkAction,
+        origin: Origin,
+    ) -> Result<(), String> {
+        let Some(index) = self.slot_index_by_path(path) else {
+            return Err("NMK workspace not found".to_owned());
+        };
+        let desktop = origin == Origin::Desktop;
+        let (what, result) = match action {
+            NmkAction::OpenNs(ns) => {
+                let main = main_agent_id(&ns);
+                let result = self.nmk_open(index, &main, origin);
+                (main, result)
+            }
+            NmkAction::OpenAgent(id) => {
+                let result = self.nmk_open(index, &id, origin);
+                (id, result)
+            }
+            NmkAction::OpenDoc(node) if desktop => {
+                self.nmk_show(index, Center::Doc(node));
+                return Ok(());
+            }
+            NmkAction::OpenRevision(id) if desktop => {
+                let result = self.nmk_open_revision(index, id);
+                (format!("document change {id}"), result)
+            }
+            NmkAction::CloseDoc if desktop => {
+                if self.slots[index]
+                    .nmk
+                    .as_ref()
+                    .is_some_and(|view| view.center.document())
+                {
+                    self.nmk_show(index, Center::Empty);
+                }
+                return Ok(());
+            }
+            NmkAction::SaveDoc { node, base, text } if desktop => {
+                self.nmk_save_doc(index, node, base, text);
+                return Ok(());
+            }
+            NmkAction::CloseDetail if desktop => {
+                self.nmk_close_detail(index);
+                return Ok(());
+            }
+            NmkAction::OpenDoc(_)
+            | NmkAction::OpenRevision(_)
+            | NmkAction::CloseDoc
+            | NmkAction::SaveDoc { .. }
+            | NmkAction::CloseDetail => {
+                return Err("only the desktop shows documents and the detail panel".to_owned());
+            }
+            NmkAction::NewNs { id, label } => {
+                let label = if label.trim().is_empty() {
+                    id.clone()
+                } else {
+                    label
+                };
+                let result = self.nmk_ledger_mut(index).and_then(|ledger| {
+                    ledger
+                        .add_ns(id.trim(), label.trim())
+                        .map_err(|e| e.to_string())
+                });
+                (id, result)
+            }
+            NmkAction::Pending(id) => {
+                let result = self.nmk_pending_click(index, &id, origin);
+                (id, result)
+            }
+            NmkAction::Pause => ("NMK".to_owned(), self.nmk_pause(index)),
+            NmkAction::ResumePause => ("NMK".to_owned(), self.nmk_resume_pause(index)),
+            NmkAction::Agent { id, op, confirmed } => {
+                let result = self.nmk_agent_op(index, &id, op, confirmed);
+                (id, result)
+            }
+            NmkAction::SaveSettings(settings) => {
+                self.nmk_save_settings(index, *settings);
+                return Ok(());
+            }
+        };
+        self.mark_render_dirty();
+        result.map_err(|error| format!("{what}: {error}"))
+    }
+
+    /// Start agent `id` (or keep its process); the desktop also shows it in its center.
+    /// Example: (0, "c-main", Desktop) -> runs and shows; (0, "c-main", Web) -> runs only.
+    fn nmk_open(&mut self, index: usize, id: &str, origin: Origin) -> Result<(), String> {
+        match origin {
+            Origin::Desktop => self.nmk_start(index, id),
+            Origin::Web | Origin::Command => self.nmk_ensure_running(index, id),
+        }
+    }
+}

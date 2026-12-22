@@ -8,6 +8,7 @@ pub fn terminal_runtime_app_event_label(kind: TerminalRuntimeEventKind) -> &'sta
         TerminalRuntimeEventKind::Output => "app.terminal_runtime.output",
         TerminalRuntimeEventKind::StateChanged => "app.terminal_runtime.state_changed",
         TerminalRuntimeEventKind::Repaint => "app.terminal_runtime.repaint",
+        TerminalRuntimeEventKind::Activity(_) => "app.terminal_runtime.activity",
     }
 }
 
@@ -70,6 +71,11 @@ impl WorkspaceController {
         crate::perf_log::count(terminal_runtime_app_event_label(event.kind));
         if event.kind == TerminalRuntimeEventKind::Output {
             self.record_agent_terminal_output(event.id);
+        }
+        if let TerminalRuntimeEventKind::Activity(activity) = event.kind
+            && let Some((index, slot)) = self.agent_terminal_slot_by_id(event.id)
+        {
+            self.set_agent_slot_activity(index, &slot, activity);
         }
         if crate::perf_log::enabled() {
             if self.terminal_runtime_event_visible(event.id) {
@@ -170,6 +176,13 @@ impl WorkspaceController {
             let slots = agent_slots_for_workspace(&self.workspace.slots[index].data);
             for slot in slots {
                 let is_busy = self.agent_slot_activity(index, &slot) == WorkspaceActivity::Busy;
+                // Silent because it waits for what it started: a `go` would only disturb it.
+                let waits_for_children = self.workspace.slots[index]
+                    .terminals
+                    .agents
+                    .get(&slot)
+                    .and_then(|agent| agent.host.as_ref())
+                    .is_some_and(WorkspaceTerminalHost::children_working);
                 let Some(states) = self
                     .workspace
                     .slots
@@ -187,6 +200,9 @@ impl WorkspaceController {
                 if state.busy_started_at.is_none() {
                     state.start_busy(now);
                     continue;
+                }
+                if waits_for_children {
+                    state.record_output(now);
                 }
                 if state.auto_go_sent || !state.auto_go_due(now, delay) {
                     continue;
@@ -459,11 +475,6 @@ impl WorkspaceController {
         if target == TerminalSurfaceKind::Agent && terminal_agent_input_submit_bytes(&bytes) {
             crate::perf_log::count("app.input_terminal_submitted");
         }
-        if target == TerminalSurfaceKind::Agent {
-            // The plain agent's prompt line feeds its `ok` check for `gsdv spec` writes.
-            self.workspace
-                .spec_agent_slot_input(workspace_index, &agent_slot, &bytes);
-        }
         if target != TerminalSurfaceKind::Helix {
             self.spawn_terminal_host_for_workspace(workspace_index, target);
         }
@@ -487,23 +498,14 @@ impl WorkspaceController {
             host.write_bytes(&bytes);
         }
     }
-    /// Consume shared workspace events, stamp when changes entered their progress state, then
-    /// let open NMK overview panels and the reply panel see what changed.
-    /// Every event marks the frame dirty except terminal output, which only hints PTY damage
+    /// Consume shared workspace events. Every event marks the frame dirty except terminal output, which only hints PTY damage
     /// (`terminal_output_pending`). Plain flags: the queue send already woke the frontend.
     ///
-    /// Example: a K turns busy (Nmk event) -> its overview panel is marked dirty and
-    /// `render_dirty` is set; an Agent PTY `Output` -> only `terminal_output_pending`.
+    /// Example: an agent turns busy (Nmk event) -> `render_dirty` is set; an Agent PTY
+    /// `Output` -> only `terminal_output_pending`.
     pub fn handle_workspace_event(&mut self, event: AppEvent) {
-        let nmk = matches!(
-            event,
-            AppEvent::Nmk(_) | AppEvent::WorkflowTreeLoaded { .. }
-        );
         let output_only = is_terminal_output_event(&event);
         self.apply_workspace_event(event);
-        self.workspace.stamp_progress();
-        self.observe_overviews(nmk);
-        self.observe_reply_panel();
         if output_only {
             self.terminal_output_pending = true;
         } else {
@@ -573,7 +575,7 @@ impl WorkspaceController {
                 spec_branches,
                 spec_heads,
                 unread,
-                moves,
+                rewrites,
                 sources,
                 notices,
                 ws,
@@ -599,12 +601,9 @@ impl WorkspaceController {
                             sources: sources.clone(),
                         },
                     );
-                    // After the install: the notes name the changes of the new projection.
-                    self.workspace.nmk_spec_moved(&workspace_path, &moves);
-                    // `目标分支：` lines left in the documents move into gsdv's settings.
-                    self.workspace.nmk_branch_migrate(&workspace_path);
-                    // The test-machine lease gate is checked against the workspace root.
-                    self.workspace.workspace_env_sync(&workspace_path);
+                    // After the install: the mail names the changes of the new projection.
+                    self.workspace
+                        .nmk_spec_rewritten(&workspace_path, &rewrites);
                 }
                 self.apply_workflow_tree_loaded(
                     index,
@@ -1000,8 +999,6 @@ impl WorkspaceController {
                 self.sync_live_panel_overlay();
             }
             AppEvent::Panel(event) => self.handle_panel_event(event),
-            AppEvent::NmkOverview(event) => self.handle_overview_event(event),
-            AppEvent::NmkReplyPanel(event) => self.handle_reply_panel_event(event),
         }
     }
 }

@@ -5,12 +5,14 @@
 #   2. a new Markdown file shows in the Dir view after switching views (the M2 Dir bug);
 #   3. a project added on disk shows in the Workflow view after the Refresh quick action;
 #   4. Claude's PostToolUse hook (real `gsdv agent-status-hook`, stub agent) reloads the preview;
-#   5. a Codex turn end (Stop hook) reloads the preview;
+#   5. an agent's turn end (OSC 7501: working, then done, one report cut in two) reloads the preview;
 #   6. a chart's `file=` spec changes on focus;
-#   7. with nothing happening for several seconds no stat pass runs (GSDV_PERF_LOG notes).
-# Cases 1-7 (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; all share one TUI):
-# focus-reload, dir-new-file, workflow-refresh, claude-hook, stop-hook, chart-file-focus,
-# idle-silence. A case run alone first opens the view it needs (Dir view, README preview).
+#   7. with nothing happening for several seconds no stat pass runs (GSDV_PERF_LOG notes);
+#   8. the hook files behind cases 4 and 5: a gsdv started with a private HOME takes the busy / idle
+#      hooks an older one wrote out of ~/.claude and ~/.codex and leaves the user's entries alone.
+# Cases 1-8 (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; all share one TUI):
+# focus-reload, dir-new-file, workflow-refresh, claude-hook, turn-end, chart-file-focus,
+# idle-silence, hook-files. A case run alone first opens the view it needs (Dir view, README preview).
 # Example: bash tests/e2e/third_party/tui_file_checks.sh target/debug/gsdv
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
@@ -20,9 +22,10 @@ e2e_cases \
   dir-new-file 'a new Markdown file shows in the Dir view only after switching views' \
   workflow-refresh 'a project added on disk shows in the Workflow view after the Refresh quick action' \
   claude-hook "Claude's PostToolUse Write hook (agent-status-hook) reloads the open preview" \
-  stop-hook 'a Codex turn end (Stop hook) reloads the visible file' \
+  turn-end 'an agent turn end (OSC 7501) reloads the visible file' \
   chart-file-focus "a chart's file= spec reloads on focus" \
-  idle-silence 'no stat pass while idle for 6 s (GSDV_PERF_LOG); focus-in runs one'
+  idle-silence 'no stat pass while idle for 6 s (GSDV_PERF_LOG); focus-in runs one' \
+  hook-files 'a start takes the retired hooks of an older gsdv out of the user files, and only those'
 
 repo_root=$(cd "$(dirname "$0")/../../.." && pwd)
 binary=$(realpath "${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}")
@@ -94,7 +97,7 @@ focus_in() {
 }
 
 # Run the installed agent hook exactly as Claude / Codex would, with the agent terminal's env.
-# Example: agent_hook '{"hook_event_name":"Stop"}'.
+# Example: agent_hook '{"hook_event_name":"SessionStart","session_id":"s1"}'.
 agent_hook() {
   (
     set -a
@@ -105,6 +108,19 @@ agent_hook() {
     unset CODEX_THREAD_ID CLAUDE_PID
     printf '%s' "$1" | "$binary" agent-status-hook
   )
+}
+
+# Make the stub agent print TEXT (printf escapes) and wait until it did.
+# Example: agent_prints '\033]7501;state=idle\007'.
+agent_prints() {
+  printf '%s' "$1" >"$scratch/report.new"
+  mv "$scratch/report.new" "$scratch/report"
+  for _ in $(seq 1 100); do
+    [[ -e "$scratch/report" ]] || return 0
+    sleep 0.05
+  done
+  echo 'FAIL: the stub agent printed nothing' >&2
+  return 1
 }
 
 # Lines this gsdv logged for a stat pass after `since` (ms), e.g. stat_notes 1765000000000.
@@ -142,12 +158,19 @@ write_readme() {
   current=$1
 }
 write_readme 'Version one'
-# The stub agent records the env gsdv gives every agent terminal (hook endpoint, agent id).
+# The stub agent records the env gsdv gives every agent terminal (hook endpoint, agent id) and prints
+# what a test publishes as $scratch/report (printf escapes).
 cat >"$fixture_home/bin/codex" <<STUB
 #!/bin/sh
 env | grep '^GSDV_' | sed "s/=\\(.*\\)/='\\1'/" >"$scratch/agent.env"
 printf 'FIXTURE_AGENT_READY\n'
-exec cat
+while :; do
+  if [ -f "$scratch/report" ]; then
+    printf "\$(cat "$scratch/report")"
+    rm "$scratch/report"
+  fi
+  sleep 0.1
+done
 STUB
 chmod +x "$fixture_home/bin/codex"
 jq -n --arg path "$workspace" '{active:0, default_agent_kind:"codex",
@@ -245,14 +268,16 @@ wait_label yes 'Version three'
 echo 'ok 4: Claude PostToolUse hook reloads the written file'
 fi
 
-# 5. Codex has no per-file hook: its turn end (Stop) checks the visible files once.
-if e2e_case stop-hook; then
+# 5. Codex has no per-file hook: the end of an agent's turn checks the visible files once.
+if e2e_case turn-end; then
 [[ "$view" == readme ]] || open_readme
+agent_prints '\033]7501;state=wor'
+agent_prints 'king:app=codex\033\\'
 write_readme 'Version four'
 stays_absent 'Version four'
-agent_hook '{"hook_event_name":"Stop"}'
+agent_prints '\033]7501;state=done:app=codex\033\\'
 wait_label yes 'Version four'
-echo 'ok 5: agent turn end (Stop hook) reloads the visible file'
+echo 'ok 5: agent turn end (OSC 7501) reloads the visible file'
 fi
 
 # 6. A chart's `file=` spec is checked at the same moments.
@@ -282,5 +307,60 @@ for _ in $(seq 1 100); do
 done
 [[ -n "$(stat_notes "$idle_from")" ]] || { echo 'FAIL: focus-in logged no stat pass' >&2; exit 1; }
 echo 'ok 7: no stat pass in 6 s of idle; focus-in runs one'
+fi
+
+# 8. Hook files of an older gsdv, next to entries of the user, in a private HOME without
+#    GSDV_STORE_PATH (an isolated store installs nothing).
+if e2e_case hook-files; then
+user_home="$scratch/user"
+hook="$user_home/.gsdv/hooks/agent-status-hook"
+mkdir -p "$user_home/.codex" "$user_home/.claude"
+jq -n --arg hook "$hook" '
+  def ours: {hooks: [{type: "command", command: $hook, timeout: 5, statusMessage: "updating gsdv agent status"}]};
+  def theirs: {hooks: [{type: "command", command: "/opt/my-agent-status-hook --log"}]};
+  {hooks: {SessionStart: [ours], Stop: [ours, theirs], UserPromptSubmit: [ours],
+           PreModelRequest: [ours], PostModelRequest: [theirs, ours]}}' >"$user_home/.codex/hooks.json"
+printf '[hooks.state]\n"%s:stop:1:0" = { trusted_hash = "sha256:user" }\n' "$user_home/.codex/hooks.json" >"$user_home/.codex/config.toml"
+jq -n --arg hook "$hook" '
+  def ours: {hooks: [{type: "command", command: $hook, timeout: 5}]};
+  def theirs: {hooks: [{type: "command", command: "say done"}]};
+  {model: "opus", hooks: {SessionStart: [ours], UserPromptSubmit: [ours], Stop: [theirs, ours], SessionEnd: [ours],
+    PreToolUse: [{matcher: "Bash", hooks: [{type: "command", command: "guard"}]}, (ours + {matcher: "Write|Edit|MultiEdit|NotebookEdit"})]}}' >"$user_home/.claude/settings.json"
+# Start gsdv as that user until its startup installation is through, then end it.
+# Example: start_user_gsdv -> ~/.claude/skills/gsdv-wf exists.
+start_user_gsdv() {
+  tmux -L "$socket" new-session -d -x 150 -y 50 -s hookfiles \
+    env -u GSDV_HOOK_ENDPOINT -u GSDV_STORE_PATH -u CODEX_HOME -u CLAUDE_CONFIG_DIR HOME="$user_home" \
+    XDG_RUNTIME_DIR="$scratch/runtime" TMPDIR="$scratch/runtime" PATH="$fixture_home/bin:$PATH" "$binary" tui
+  for _ in $(seq 1 100); do
+    [[ -d "$user_home/.claude/skills/gsdv-wf" ]] && break # installed after the hooks
+    sleep 0.1
+  done
+  sleep 1
+  tmux -L "$socket" kill-session -t hookfiles
+}
+start_user_gsdv
+jq -e --arg hook "$hook" '
+  (.hooks | keys) == ["PostModelRequest", "SessionStart", "Stop"]
+  and [.hooks.Stop[].hooks[].command] == ["/opt/my-agent-status-hook --log"] and .hooks.Stop[1].hooks != []
+  and [.hooks.PostModelRequest[].hooks[].command] == ["/opt/my-agent-status-hook --log"]
+  and [.hooks.SessionStart[].hooks[].command] == [$hook]' "$user_home/.codex/hooks.json" >/dev/null ||
+  { echo 'FAIL: ~/.codex/hooks.json' >&2; cat "$user_home/.codex/hooks.json" >&2; exit 1; }
+grep -qF ':stop:1:0" = { trusted_hash = "sha256:user" }' "$user_home/.codex/config.toml" &&
+  [[ $(grep -c 'trusted_hash' "$user_home/.codex/config.toml") == 2 ]] && grep -q 'session_start:0:0' "$user_home/.codex/config.toml" ||
+  { echo 'FAIL: ~/.codex/config.toml' >&2; cat "$user_home/.codex/config.toml" >&2; exit 1; }
+jq -e --arg hook "$hook" '
+  .model == "opus" and (.hooks | keys) == ["PostToolUse", "PreToolUse", "SessionStart", "Stop"]
+  and [.hooks.Stop[].hooks[].command] == ["say done"] and [.hooks.PreToolUse[].hooks[].command] == ["guard"]
+  and [.hooks.SessionStart[].hooks[].command, .hooks.PostToolUse[].hooks[].command] == [$hook, $hook]' "$user_home/.claude/settings.json" >/dev/null ||
+  { echo 'FAIL: ~/.claude/settings.json' >&2; cat "$user_home/.claude/settings.json" >&2; exit 1; }
+# A second start changes nothing; a file that is not JSON is left as it is.
+before=$(cat "$user_home/.codex/hooks.json" "$user_home/.codex/config.toml")
+printf '{"hooks": ' >"$user_home/.claude/settings.json"
+rm -r "$user_home/.claude/skills"
+start_user_gsdv
+[[ $(cat "$user_home/.codex/hooks.json" "$user_home/.codex/config.toml") == "$before" ]] || { echo 'FAIL: a second start rewrote the Codex files' >&2; exit 1; }
+[[ $(cat "$user_home/.claude/settings.json") == '{"hooks": ' ]] || { echo 'FAIL: a broken settings.json was overwritten' >&2; exit 1; }
+echo "ok 8: retired hooks leave the user's hook files, the user's own entries and their trust stay"
 fi
 printf 'PASS: tui file checks run only at explicit moments\n'

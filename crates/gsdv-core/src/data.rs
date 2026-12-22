@@ -43,13 +43,34 @@ pub const CODEX_MODEL_PROVIDER_OPENAI: &str = "openai";
 
 static STORE_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+/// What an agent does, as its terminal reported it (OSC 7501). Ordered by what matters most
+/// when several agents show as one.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceActivity {
+    /// It cannot go on until the user answers, e.g. a permission or login dialog.
+    Waiting,
+    /// At work.
     Busy,
-    Idle,
+    /// Its last turn failed, e.g. a login or model error.
     Error,
+    /// At rest: ready for input, or done with its last turn.
+    Idle,
+    /// Its process runs and has reported nothing (a CLI without OSC 7501).
+    Running,
+    /// No process.
+    #[default]
     Unknown,
+}
+
+impl WorkspaceActivity {
+    /// Whether a turn is under way, waiting for the user included.
+    /// Example: Waiting -> true; Error -> false.
+    pub fn in_turn(self) -> bool {
+        matches!(self, Self::Busy | Self::Waiting)
+    }
 }
 
 fn default_workspace_activity() -> WorkspaceActivity {
@@ -67,8 +88,10 @@ pub enum CenterMode {
 
 #[derive(Debug, Clone)]
 pub struct WorkspaceViewData {
-    /// Workspace-scoped requirement, manager and worker records.
-    pub nmk: super::nmk_model::NmkState,
+    /// NMK settings the store keeps for this workspace (view, shared models).
+    pub nmk_settings: super::nmk_model::NmkSettings,
+    /// The workspace's NMK ledger, read from its `ledger.json` with the workspace.
+    pub nmk_ledger: super::nmk_ledger::LedgerFile,
     /// 本地项目 Outline 面板是否折叠成 28px 恢复条。
     pub outline_panel_collapsed: bool,
     /// Whether this workspace is included when focus filtering is enabled.
@@ -251,12 +274,9 @@ pub enum WorkflowAgentTargetKind {
     Task,
     /// Task 内 Step。
     Step,
-    /// NMK 的工作区 N（`n-ws`）：每个工作区一个，没有文档。只出现在 NMK 投影里，
+    /// NMK 投影的工作区行：每个工作区一个，没有文档。只出现在 NMK 投影里，
     /// 从不作为 `WorkflowAgentTarget` 保存。
     Workspace,
-    /// NMK 的意图 N（`n-i-<意图>`）：每个意图一个，拥有该意图的全部文档。只出现在 NMK 投影里，
-    /// 从不作为 `WorkflowAgentTarget` 保存。
-    Intent,
 }
 
 /// Workflow Agent 的稳定层级身份。
@@ -800,9 +820,6 @@ struct StoreFile {
     /// Shared next-launch defaults for every NMK workspace in this store.
     #[serde(default)]
     nmk_defaults: super::nmk_model::NmkDefaults,
-    /// Agent relationships for workspace paths removed from the rail.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    closed_nmk: BTreeMap<PathBuf, super::nmk_model::NmkState>,
     active: Option<usize>,
     /// A new workspace starts with the compact rail. A saved false keeps the expanded rail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -835,9 +852,10 @@ struct StoreFile {
 
 #[derive(Debug, Deserialize, Serialize)]
 struct StoredWorkspace {
-    /// Workspace-scoped agent relationships and provider sessions.
+    /// NMK settings (view, shared models); the ledger lives in its own file. An older `nmk`
+    /// key is ignored and dropped by the next save.
     #[serde(default)]
-    nmk: super::nmk_model::NmkState,
+    nmk_settings: super::nmk_model::NmkSettings,
     path: String,
     /// 本地 Outline 面板的 workspace 级持久折叠状态。
     #[serde(default)]
@@ -978,16 +996,13 @@ pub fn load_nmk_defaults() -> super::nmk_model::NmkDefaults {
     load_store().nmk_defaults
 }
 
-/// Read-only copy of a workspace's target branches as the running gsdv last saved them, for a
-/// separate CLI process (`gsdv spec graph`); none when the workspace is not in the store.
+/// Read-only copy of a workspace's target branches as the running gsdv last saved them in its
+/// ledger, for a separate CLI process (`gsdv spec graph`); none without a readable ledger.
 /// Example: `/w` with `{"svc/a": "release/1.0"}` saved -> those branches; `/other` -> empty.
 pub fn load_nmk_target_branches(workspace_path: &Path) -> super::nmk_target::TargetBranches {
-    let wanted = normalize_path(workspace_path);
-    load_store()
-        .workspaces
-        .into_iter()
-        .find(|workspace| normalize_path(Path::new(&workspace.path)) == wanted)
-        .map(|workspace| workspace.nmk.branches)
+    super::nmk_ledger::LedgerFile::load(&normalize_path(workspace_path))
+        .get()
+        .map(|ledger| ledger.branches.clone())
         .unwrap_or_default()
 }
 
@@ -1297,7 +1312,7 @@ pub fn new_workspace(path: PathBuf, agent_kind: AgentKind) -> WorkspaceViewData 
     build_workspace(
         path.clone(),
         StoredWorkspace {
-            nmk: load_store().closed_nmk.remove(&path).unwrap_or_default(),
+            nmk_settings: Default::default(),
             path: path.to_string_lossy().to_string(),
             outline_panel_collapsed: false,
             focused: false,
@@ -1325,7 +1340,7 @@ pub(crate) fn save_workspace_store_and_defaults(
     focus_filter_enabled: bool,
     spotlight_agents: &BTreeMap<String, u8>,
     spotlight_rank_mode: bool,
-    pending_closed_nmk: &BTreeMap<PathBuf, std::sync::Arc<super::nmk_model::NmkState>>,
+    closed_ledgers: &[super::nmk_ledger::LedgerWrite],
     defaults: Option<&super::nmk_model::NmkDefaults>,
 ) -> std::io::Result<()> {
     update_store(|store| {
@@ -1338,7 +1353,6 @@ pub(crate) fn save_workspace_store_and_defaults(
             focus_filter_enabled,
             spotlight_agents,
             spotlight_rank_mode,
-            pending_closed_nmk,
             defaults,
         );
     })?;
@@ -1347,11 +1361,28 @@ pub(crate) fn save_workspace_store_and_defaults(
         save_workspace_outline_favorites(&workspace.path, &workspace.outline_favorites);
         let _ = save_workspace_recent_markdowns(&workspace.path, &workspace.recent_markdowns);
     }
-    Ok(())
+    // Each ledger the runtime changed since its last write, of open workspaces and of closed
+    // ones not written yet. A failure (the first one is reported) pauses NMK; that ledger.json
+    // keeps its old content (atomic rename).
+    let mut result = Ok(());
+    let open = workspaces
+        .iter()
+        .filter_map(|workspace| workspace.nmk_ledger.unsaved());
+    for write in open.chain(closed_ledgers.iter().cloned()) {
+        if let Err(error) = write.write()
+            && result.is_ok()
+        {
+            result = Err(std::io::Error::new(
+                error.kind(),
+                format!("{}: {error}", write.path.display()),
+            ));
+        }
+    }
+    result
 }
 
 /// The store after a workspace save: rail state and open workspaces from memory, everything
-/// else (settings, closed NMK ledgers not reopened) kept from the file.
+/// else (settings) kept from the file.
 ///
 /// Example: file {theme: dark, workspaces: [a]} + open [b] -> {theme: dark, workspaces: [b]}.
 #[allow(clippy::too_many_arguments)]
@@ -1363,21 +1394,10 @@ fn workspace_store_snapshot(
     focus_filter_enabled: bool,
     spotlight_agents: &BTreeMap<String, u8>,
     spotlight_rank_mode: bool,
-    pending_closed_nmk: &BTreeMap<PathBuf, std::sync::Arc<super::nmk_model::NmkState>>,
     defaults: Option<&super::nmk_model::NmkDefaults>,
 ) -> StoreFile {
-    let mut closed_nmk = existing_store.closed_nmk;
-    closed_nmk.extend(
-        pending_closed_nmk
-            .iter()
-            .map(|(path, state)| (path.clone(), state.as_ref().clone())),
-    );
-    for workspace in workspaces {
-        closed_nmk.remove(&workspace.path);
-    }
     StoreFile {
         nmk_defaults: defaults.cloned().unwrap_or(existing_store.nmk_defaults),
-        closed_nmk,
         active: (!workspaces.is_empty()).then_some(active.min(workspaces.len().saturating_sub(1))),
         rail_collapsed: Some(rail_collapsed),
         focus_filter_enabled,
@@ -1393,7 +1413,7 @@ fn workspace_store_snapshot(
         workspaces: workspaces
             .iter()
             .map(|workspace| StoredWorkspace {
-                nmk: workspace.nmk.clone(),
+                nmk_settings: workspace.nmk_settings.clone(),
                 path: workspace.path.to_string_lossy().to_string(),
                 outline_panel_collapsed: workspace.outline_panel_collapsed,
                 focused: workspace.focused,
@@ -1871,7 +1891,8 @@ fn build_workspace(
     (agent_rows, agent_focus) = normalize_agent_rows(agent_rows, agent_focus, &subagents);
 
     WorkspaceViewData {
-        nmk: stored.nmk,
+        nmk_ledger: super::nmk_ledger::LedgerFile::load(&path),
+        nmk_settings: stored.nmk_settings,
         outline_panel_collapsed: stored.outline_panel_collapsed,
         focused: stored.focused,
         name: workspace_name(&path),
@@ -2397,7 +2418,7 @@ fn stable_state_key(path: &Path) -> u64 {
 /// Read the store for a getter: an unreadable file (see [`read_store`]) gives defaults and is
 /// logged once per path; writes never use this, they go through [`update_store`].
 ///
-/// Example: store `{"theme_mode":"dark"}` -> theme Dark; `{"workspaces":[{"nmk":{…"merged"…}}]}` -> defaults.
+/// Example: store `{"theme_mode":"dark"}` -> theme Dark; `{"active":"first"}` -> defaults.
 fn load_store() -> StoreFile {
     read_store().unwrap_or_default()
 }

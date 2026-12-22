@@ -272,7 +272,7 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
                         | UiCommand::SwitchInactiveWorkspace
                         | UiCommand::ToggleNotifications
                         | UiCommand::ToggleWorkspaceTerminal
-                )
+                ) || (request.nmk_doc_editing && matches!(command, UiCommand::SaveDocument))
             })
             .map(InputRuntimeKeyboardAction::Command)
             .unwrap_or(InputRuntimeKeyboardAction::None);

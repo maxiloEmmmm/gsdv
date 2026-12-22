@@ -1,31 +1,19 @@
 //! Frontend work a core transition leaves behind; the frontend drains it after each event.
 use super::*;
 
-/// How an NMK git problem is presented. Example: `TooOld` on entry -> `EntryError`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NmkNoticeKind {
-    /// Opening the N:M:K view failed: a dismissable modal owned by that workspace.
-    EntryError,
-    /// A background start failed: a notice while the Agents view goes on.
-    EngineUnavailable,
-}
-
 /// One frontend-owned side effect of a core state change, applied in the same drain.
 ///
-/// Example: `Presentation::Models("/r")` -> `Effect::NmkModels("/r")` -> GUI opens its dialog.
+/// Example: `Presentation::EntryError("/r", TooOld)` -> `Effect::NmkNotice` -> a modal.
 #[derive(Debug)]
 pub enum Effect {
-    /// Present an NMK git problem in the frontend's own surface.
+    /// Opening the N:M:K view failed its git check: a dismissable modal owned by that
+    /// workspace.
     NmkNotice {
         /// Workspace the problem belongs to.
         path: PathBuf,
         /// Message already worded in the app language.
         message: String,
-        /// Modal on entry or notice for a background start.
-        kind: NmkNoticeKind,
     },
-    /// Open the NMK model settings of this workspace.
-    NmkModels(PathBuf),
     /// Restyle the frontend for this theme, e.g. spotlight forces Dark.
     Theme(ThemeMode),
     /// Stat the files charts read (`file=`, fetch data) and rebuild the changed blocks.

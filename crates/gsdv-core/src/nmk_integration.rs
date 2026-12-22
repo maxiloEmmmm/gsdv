@@ -7,18 +7,16 @@
 //! rewrites files whose content changes (warm builds stay warm). Gates never run here: one
 //! pending change failing would count against the others (D4).
 use super::nmk_git::git;
-use super::nmk_model::{NmkIntegrated, NmkIntegration};
+use super::nmk_ledger::{Integrated, Integration};
 use super::nmk_trunk::{self, Merged};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
-/// One delivered branch, e.g. nmk/c4 by k2 on plan 1 at 3f2a.
+/// One delivered branch, e.g. nmk/main/c4 on plan 1 at 3f2a.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     /// Change the branch belongs to.
     pub change_id: String,
-    /// Worker that delivered it.
-    pub worker: String,
     /// Plan the delivery answered.
     pub plan: u64,
     /// Delivered branch head.
@@ -26,31 +24,28 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// Subject of its merge commit in the trial worktree, e.g. "c4 plan 1 by k2".
+    /// Subject of its merge commit in the trial worktree, e.g. "c4 plan 1".
     fn subject(&self) -> String {
-        format!("{} plan {} by {}", self.change_id, self.plan, self.worker)
+        format!("{} plan {}", self.change_id, self.plan)
     }
 
-    /// Ledger record of this entry once merged, e.g. c4/k2/3f2a.
-    pub fn key(&self) -> NmkIntegrated {
-        NmkIntegrated {
+    /// Ledger record of this entry once merged, e.g. c4 at 3f2a.
+    pub fn key(&self) -> Integrated {
+        Integrated {
             change_id: self.change_id.clone(),
-            worker: self.worker.clone(),
             head: self.head.clone(),
         }
     }
 }
 
-/// A merged branch: change, worker and the paths it changes, e.g. (c4, k2, ["src/a.rs"]).
-pub type Applied = (String, String, Vec<String>);
+/// A merged branch and the paths it changes, e.g. (c4 at 3f2a, ["src/a.rs"]).
+pub type Applied = (Integrated, Vec<String>);
 
-/// A branch left out of the trial worktree, e.g. c4/k2: "conflicts in src/a.rs".
+/// A branch left out of the trial worktree, e.g. c4 at 3f2a: "conflicts in src/a.rs".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
-    /// Change of the branch.
-    pub change_id: String,
-    /// Worker of the branch.
-    pub worker: String,
+    /// The delivery left out.
+    pub entry: Integrated,
     /// What conflicts, e.g. "conflicts in src/a.rs".
     pub detail: String,
     /// It merges into the trunk alone: only other pending deliveries are in the way, so it
@@ -64,13 +59,13 @@ pub struct Conflict {
 #[derive(Debug, Clone, Default)]
 pub struct Synced {
     /// The trial worktree as it is now; None after it was removed (nothing awaits a verdict).
-    pub integration: Option<NmkIntegration>,
-    /// Merged branches and the paths each changes, e.g. (c4, k2, ["src/a.rs"]).
+    pub integration: Option<Integration>,
+    /// Merged branches and the paths each changes, e.g. (c4 at 3f2a, ["src/a.rs"]).
     pub applied: Vec<Applied>,
     /// Branches left out.
     pub conflicts: Vec<Conflict>,
     /// Branches merged with the target branch's version of their conflicting requirement
-    /// documents (O-69), as "change/worker", e.g. ["c40/k2"].
+    /// documents (O-69), e.g. ["c40"].
     pub spec_taken: Vec<String>,
 }
 
@@ -102,7 +97,7 @@ pub async fn changed_files(repo: &Path, trunk: &str, head: &str) -> Result<Vec<S
 }
 
 /// Deliveries the trial worktree was last asked for (older ledgers: the applied ones).
-pub fn tried(integration: &NmkIntegration) -> &[NmkIntegrated] {
+pub fn tried(integration: &Integration) -> &[Integrated] {
     if integration.tried.is_empty() {
         &integration.entries
     } else {
@@ -110,19 +105,19 @@ pub fn tried(integration: &NmkIntegration) -> &[NmkIntegrated] {
     }
 }
 
-/// Progress callback of a long git job: (done, total, current item), e.g. (2, 5, "c71/k3").
+/// Progress callback of a long git job: (done, total, current item), e.g. (2, 5, "c71").
 pub type Progress<'a> = &'a (dyn Fn(usize, usize, &str) + Send + Sync);
 
 /// Rebuild the trial worktree at `path` as `trunk + entries` (trunk = the lane's branch
 /// head), merged in order; with no entries it is removed (G9=a). Nothing is done when the head
 /// and the entries are what `current` already holds. Branches that do not merge are reported
 /// and left out, marked `alone` when they still merge into the branch by themselves.
-/// Example: main + [nmk/c4, nmk/c6] where c6 conflicts -> head = main + c4, conflicts = [c6/k3].
+/// Example: main + [nmk/c4, nmk/c6] where c6 conflicts -> head = main + c4, conflicts = [c6].
 pub async fn sync(
     repo: &Path,
     path: &Path,
     trunk: &str,
-    current: Option<&NmkIntegration>,
+    current: Option<&Integration>,
     entries: &[Entry],
     progress: Progress<'_>,
 ) -> Result<Synced> {
@@ -132,7 +127,7 @@ pub async fn sync(
     }
     let path = path.to_path_buf();
     let exists = path.join(".git").exists();
-    let keys: Vec<NmkIntegrated> = entries.iter().map(Entry::key).collect();
+    let keys: Vec<Integrated> = entries.iter().map(Entry::key).collect();
     if let Some(current) =
         current.filter(|c| exists && c.base == trunk && tried(c) == keys.as_slice())
     {
@@ -150,20 +145,16 @@ pub async fn sync(
     let mut conflicts = Vec::new();
     let mut spec_taken = Vec::new();
     for (done, entry) in entries.iter().enumerate() {
-        progress(
-            done,
-            entries.len(),
-            &format!("{}/{}", entry.change_id, entry.worker),
-        );
+        progress(done, entries.len(), &entry.change_id);
         let files = changed_files(repo, trunk, &entry.head).await?;
         if files.is_empty() {
-            applied.push((entry.change_id.clone(), entry.worker.clone(), files));
+            applied.push((entry.key(), files));
             continue;
         }
         let merged = nmk_trunk::merge_tree(repo, &head, &entry.head).await?;
         if matches!(merged, Merged::TrunkSpec(..)) {
             // Only old copies of N's documents were in the way; the trunk's version is in.
-            spec_taken.push(format!("{}/{}", entry.change_id, entry.worker));
+            spec_taken.push(entry.change_id.clone());
         }
         match merged {
             Merged::Clean(tree) | Merged::TrunkSpec(tree, _) => {
@@ -179,7 +170,7 @@ pub async fn sync(
                     subject.as_str(),
                 ];
                 head = git(repo, &args, &[]).await?;
-                applied.push((entry.change_id.clone(), entry.worker.clone(), files));
+                applied.push((entry.key(), files));
             }
             Merged::Conflict(paths) => {
                 // Does it merge into the trunk by itself? Then only other deliveries are in
@@ -190,14 +181,13 @@ pub async fn sync(
                     .is_some();
                 let mut behind: Vec<String> = applied
                     .iter()
-                    .filter(|(_, _, touched)| touched.iter().any(|file| files.contains(file)))
-                    .map(|(change, _, _)| change.clone())
+                    .filter(|(_, touched)| touched.iter().any(|file| files.contains(file)))
+                    .map(|(other, _)| other.change_id.clone())
                     .collect();
                 behind.sort();
                 behind.dedup();
                 conflicts.push(Conflict {
-                    change_id: entry.change_id.clone(),
-                    worker: entry.worker.clone(),
+                    entry: entry.key(),
                     detail: format!("conflicts in {}", paths.join(", ")),
                     alone,
                     behind,
@@ -224,20 +214,12 @@ pub async fn sync(
     }
     let cwd = path.clone();
     Ok(Synced {
-        integration: Some(NmkIntegration {
+        integration: Some(Integration {
             path,
             cwd,
             base: trunk.to_owned(),
             head,
-            entries: applied
-                .iter()
-                .filter_map(|(change, worker, _)| {
-                    entries
-                        .iter()
-                        .find(|e| &e.change_id == change && &e.worker == worker)
-                        .map(Entry::key)
-                })
-                .collect(),
+            entries: applied.iter().map(|(entry, _)| entry.clone()).collect(),
             tried: keys,
         }),
         applied,

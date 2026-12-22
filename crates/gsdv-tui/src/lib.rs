@@ -3,6 +3,5 @@
 
 mod workspace;
 
-pub mod nmk_graph;
 pub mod render;
 pub use workspace::app::run_tui;

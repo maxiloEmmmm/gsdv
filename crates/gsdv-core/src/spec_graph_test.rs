@@ -112,16 +112,6 @@ fn build_links_parts_across_repos() {
         graph.unresolved[0].reason,
         RefError::Repo(RepoLookupError::Unknown(_))
     ));
-    // Older `目标分支：` lines are only import input for gsdv's settings.
-    assert_eq!(
-        graph.legacy_step_branches.get(&graph.nodes[k3f].id),
-        Some(&"release/3.2".to_owned())
-    );
-    assert_eq!(
-        graph.legacy_repo_branches.get(Path::new("svc/zettos-task")),
-        Some(&"develop".to_owned())
-    );
-    assert!(graph.legacy_repos.contains(Path::new("svc/zettos-task")));
     // step 列了部分：lint 报错，图里不加边。
     assert_eq!(
         graph.lints,
@@ -218,18 +208,6 @@ fn waits_inherit_through_parent_parts() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// 意图：step 没写时沿唯一引用方找到协同 task 的意图。
-#[test]
-fn intent_follows_unique_referrer() {
-    let (root, graph, _) = zettos();
-    let k3f = graph.find("zettos-task#a1b2/e5f6/k3f9aa").unwrap();
-    let d88 = graph.find("zettos-build#pb01/tb01/d88e02").unwrap();
-
-    assert_eq!(graph.intent(k3f), Some("upload-retry"));
-    assert_eq!(graph.intent(d88), None);
-    let _ = fs::remove_dir_all(root);
-}
-
 /// 重名仓库、仓库内重复 step ID、引用环、菱形、入度 > 1。
 fn tangled() -> (PathBuf, Graph, Repos) {
     let root = temp("graph-tangled");
@@ -322,14 +300,13 @@ fn done_terminates_on_cycles_and_handles_diamonds() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// 入度 > 1 如实给出；意图不沿多引用方走，改走层级。
+/// 入度 > 1 如实给出。
 #[test]
-fn contended_step_keeps_in_degree_and_skips_referrer_chain() {
+fn contended_step_keeps_in_degree() {
     let (root, graph, _) = tangled();
     let s1 = graph.find("dup#p001/t001/s00001").unwrap();
 
     assert_eq!(graph.in_refs(s1), 2);
-    assert_eq!(graph.intent(s1), Some("loop"));
     let _ = fs::remove_dir_all(root);
 }
 

@@ -426,38 +426,6 @@ function claudeEvents(record, fallbackKey) {
 }
 
 /**
- * Derives the latest runtime activity carried by one persisted session record.
- *
- * Example: Codex task_started -> busy; Claude end_turn -> idle.
- */
-export function sessionActivity(agentKind, record) {
-  if (!record || typeof record !== "object") {
-    return null;
-  }
-  if (agentKind === "claude") {
-    if (record.type === "user") {
-      return "busy";
-    }
-    if (record.type !== "assistant") {
-      return null;
-    }
-    const stopReason = record.message?.stop_reason;
-    return stopReason === "tool_use" ? "busy" : "idle";
-  }
-  if (record.type !== "event_msg" || !record.payload) {
-    return null;
-  }
-  const eventType = record.payload.type;
-  if (eventType === "task_started") {
-    return "busy";
-  }
-  if (eventType === "task_complete" || eventType === "turn_aborted") {
-    return "idle";
-  }
-  return null;
-}
-
-/**
  * Parses one provider JSONL record without retaining the raw record.
  *
  * Example: provider "codex" with token_count -> no visible events.

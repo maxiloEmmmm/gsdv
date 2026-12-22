@@ -1,7 +1,7 @@
 //! 目标分支、仓库默认分支与规格分支的解析（NMK 多仓库，设计 2.4 / 3.4，G2=c+a，G12=a）。
 //!
 //! 目标分支归 gsdv：台账里每个仓库一个设置，单个 step 可以另设（[`TargetBranches`]，只由
-//! `gsdv nmk branch` 与加载时的旧行导入写），不写在文档里。优先级：step 的设置 > 仓库的设置 >
+//! `gsdv nmk branch` 写），不写在文档里。优先级：step 的设置 > 仓库的设置 >
 //! `refs/remotes/origin/HEAD` > 报错；仓库的默认分支同时是它的规格分支。只读本地引用，从不联网；git 走
 //! `nmk_git` 的隔离封装。
 
@@ -28,30 +28,6 @@ impl TargetBranches {
     /// 是否什么都没设。例：默认值 -> true。
     pub fn is_empty(&self) -> bool {
         self.repos.is_empty() && self.steps.is_empty()
-    }
-
-    /// 导入文档里还留着的旧行：只填没设过的仓库 / step，返回填了几条。
-    ///
-    /// 例：已有 `svc/a -> main`，导入 `{svc/a: release/1.0, svc/b: main}` -> 只加 svc/b，返回 1。
-    pub fn import(
-        &mut self,
-        repos: &BTreeMap<PathBuf, String>,
-        steps: &BTreeMap<String, String>,
-    ) -> usize {
-        let mut added = 0;
-        for (rel, branch) in repos {
-            if !self.repos.contains_key(rel) {
-                self.repos.insert(rel.clone(), branch.clone());
-                added += 1;
-            }
-        }
-        for (step, branch) in steps {
-            if !self.steps.contains_key(step) {
-                self.steps.insert(step.clone(), branch.clone());
-                added += 1;
-            }
-        }
-        added
     }
 }
 
@@ -123,7 +99,7 @@ pub async fn default_branch(repo: &Path, setting: Option<&str>) -> Result<String
     pick_default(None, origin_head(repo).await?.as_deref())
 }
 
-/// 已取到的事实里选默认分支（同步）：gsdv 的设置（还没导入时是文档里的旧行）> origin/HEAD。
+/// 已取到的事实里选默认分支（同步）：gsdv 的设置（还没设置时是 root.md 里的 `目标分支：` 行）> origin/HEAD。
 ///
 /// 例：`(Some("main"), Some("dev"))` -> `Ok("main")`；`(None, None)` -> `Err(NoDefault)`。
 pub fn pick_default(

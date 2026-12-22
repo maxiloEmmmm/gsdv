@@ -3,7 +3,8 @@ use crate::data::{self, NetworkSettings, ThemeMode, WorkspaceActivity};
 use crate::workspace::palette::{self, Rgba};
 /// Signal that a terminal frame is ready, e.g. PTY output → wake the active frontend.
 pub type TerminalWake = Arc<dyn Fn() + Send + Sync>;
-use crate::pty_events::TerminalEventProxy;
+use crate::pty_events::{PtySignal, TerminalEventProxy};
+use crate::status_pty::StatusPty;
 pub use crate::terminal_launch::{HelixLaunchSpec, TerminalSurfaceKind, TerminalWorkspaceMetadata};
 use crate::terminal_launch::{
     helix_args, terminal_args, terminal_command, terminal_env, terminal_working_directory,
@@ -45,7 +46,6 @@ pub struct WorkspaceTerminalHost {
     pub workspace_name: String,
     pub agent_title: String,
     pub session_id: Option<String>,
-    pub activity: WorkspaceActivity,
     pub helix_spec: Option<HelixLaunchSpec>,
     pub launched_with_resume: bool,
     /// Launch id this Agent slot process got (`GSDV_AGENT_LAUNCH`), e.g. Some("4242-7"); None for
@@ -111,8 +111,45 @@ impl TerminalBackend {
     }
 }
 
+/// What an NMK agent launch adds to its CLI, e.g. m1: its role prompt, role M, its process
+/// env and the nudge as first prompt.
+pub struct NmkLaunch<'a> {
+    /// Developer instructions naming the agent and its rules, e.g. "你是 gsdv NMK 的 M：m1 …".
+    pub role_prompt: &'a str,
+    /// Its role, which picks the Codex subagent flags, e.g. M.
+    pub role: crate::nmk_ledger::AgentRole,
+    /// Process env, e.g. {GSDV_NMK_PROC: "…", TMPDIR: "…"}.
+    pub env: HashMap<String, String>,
+    /// A first user turn, e.g. Some("看看 inbox：…") for an M; None starts without a turn.
+    pub first_prompt: Option<&'a str>,
+}
+
+/// Most K an M runs at once; Codex adds the M's own thread, so its session holds 21.
+const MAX_K_PER_M: u32 = 20;
+
+/// Codex subagent flags of an NMK role: only an M runs subagents (its K, one level deep); N
+/// and the main dialogue must not bypass their M with their own.
+/// Example: M -> ["-c", "agents.enabled=true", "-c",
+/// "agents.max_concurrent_threads_per_session=20", "-c", "agents.max_depth=1"]; N ->
+/// ["-c", "agents.enabled=false"].
+fn codex_agents_args(role: crate::nmk_ledger::AgentRole) -> Vec<String> {
+    use crate::nmk_ledger::AgentRole;
+    let settings = match role {
+        AgentRole::M => vec![
+            "agents.enabled=true".to_owned(),
+            format!("agents.max_concurrent_threads_per_session={MAX_K_PER_M}"),
+            "agents.max_depth=1".to_owned(),
+        ],
+        AgentRole::N | AgentRole::Main => vec!["agents.enabled=false".to_owned()],
+    };
+    settings
+        .into_iter()
+        .flat_map(|setting| ["-c".to_owned(), setting])
+        .collect()
+}
+
 impl WorkspaceTerminalHost {
-    /// Launch a terminal with optional NMK role and process credentials. Example: resumed K keeps its own thread.
+    /// Launch a terminal, optionally as an NMK agent. Example: resumed K keeps its own thread.
     pub fn spawn_with_agent_session(
         wake: TerminalWake,
         workspace: &TerminalWorkspaceMetadata,
@@ -124,7 +161,7 @@ impl WorkspaceTerminalHost {
         runtime_handle: Handle,
         event_sink: TerminalRuntimeEventSink,
         agent_session_id: Option<&str>,
-        node: Option<(&str, HashMap<String, String>)>,
+        node: Option<NmkLaunch<'_>>,
     ) -> Result<Self> {
         let id = TERMINAL_ID.fetch_add(1, Ordering::Relaxed);
         let (event_tx, pty_events) = unbounded_channel();
@@ -145,29 +182,22 @@ impl WorkspaceTerminalHost {
         let continue_note = (kind == TerminalSurfaceKind::Agent
             && workspace.agent_kind == AgentKind::Codex
             && agent_session_id.is_none())
-        .then(|| {
-            crate::terminal_launch::continue_note(
-                &workspace.continue_sessions,
-                workspace.continue_change.as_deref(),
-            )
-        })
+        .then(|| crate::terminal_launch::continue_note(&workspace.continue_sessions))
         .flatten();
-        // The one place gsdv's developer instructions go, for NMK nodes and plain agents alike:
-        // the role prompt, then the continue note. Codex gets them after the user's own value
-        // (its `-c` replaces the config's); Claude appends them to its system prompt.
+        // The one place gsdv's developer instructions go, for NMK agents and plain agents
+        // alike, inline: the role prompt (a few lines), then the continue note. Codex gets them
+        // after the user's own value (its `-c` replaces the config's); Claude appends them to
+        // its system prompt.
         // Example: plain Codex after a switch -> `-c developer_instructions="<user>\n\n[gsdv] …"`.
         let instructions = [
-            node.as_ref().map(|(role, _)| *role),
+            node.as_ref().map(|node| node.role_prompt),
             continue_note.as_deref(),
         ]
         .into_iter()
         .flatten()
-        .collect::<Vec<_>>();
+        .collect::<Vec<_>>()
+        .join("\n\n");
         if !instructions.is_empty() {
-            // The text goes through a file: one argument is capped (Linux 128 KiB) and an N's
-            // prompt grows with its documents; the launch carries only the pointer line.
-            let file = crate::agent_files::write(&workspace.path, &instructions.join("\n\n"))?;
-            let instructions = crate::agent_files::launch_line(&file);
             match workspace.agent_kind {
                 AgentKind::Codex => args.extend([
                     "-c".to_owned(),
@@ -185,19 +215,25 @@ impl WorkspaceTerminalHost {
             }
         }
         // Developer instructions alone start no turn: a plain agent gets a visible `goon` so it
-        // starts on the note now. NMK nodes start on their digest instead.
+        // starts on the note now.
         if node.is_none() && continue_note.is_some() {
             args.push("goon".to_owned());
         }
-        if let Some((_, node_env)) = node {
-            env.extend(node_env);
-            // Only the instance-owned registration hook binds this node. A globally installed
-            // hook might belong to an older gsdv release, including during isolated runs.
-            env.insert("GSDV_NMK_MANAGED_HOOK".into(), "1".into());
+        if let Some(node) = node {
+            env.extend(node.env);
+            // Only this launch's own hook binds the agent; gsdv drops what a globally installed
+            // one reports from below it.
+            let exe = crate::self_exe::path()
+                .map(std::path::Path::to_path_buf)
+                .ok_or_else(|| std::io::Error::other("cannot resolve the gsdv executable"))?;
+            let hook = format!(
+                "{} agent-status-hook --nmk",
+                crate::shell::shell_quote(&crate::install::agent_hook_shell_path(&exe))
+            );
             match workspace.agent_kind {
                 AgentKind::Codex => {
                     // `--no-daemon` comes from `CodexIntegration::args`: the embedded server
-                    // inherits this node's socket, capability, and working directory.
+                    // inherits this agent's environment and working directory.
                     if agent_session_id.is_none() {
                         args.splice(
                             0..0,
@@ -210,54 +246,25 @@ impl WorkspaceTerminalHost {
                         );
                     }
                     args.extend([
-                        "-c".to_owned(),
-                        r#"tui.terminal_title=["run-state"]"#.to_owned(),
-                        // NMK Codex nodes take turn state from the title and the session from
-                        // `nmk connect`, so the global gsdv hooks only no-op here. Each one is
-                        // still a `$SHELL -c` + gsdv exec around every model request, which
-                        // under load timed out at 5 s; this session runs none of them.
-                        "-c".to_owned(),
-                        "features.hooks=false".to_owned(),
-                        // An NMK node waits by ending its turn: gsdv delivers mail at turn end.
-                        // Codex's in-turn waits (sub-agent `wait_agent`, `sleep`, up to hours)
-                        // would hold that mail; NMK has no sub-agents, so the set goes.
-                        "-c".to_owned(),
-                        "agents.enabled=false".to_owned(),
-                        "-c".to_owned(),
-                        "features.sleep_tool=false".to_owned(),
-                        // Trust this session's folder for this launch only: a K worktree (or a
-                        // repository N) belongs to a repository the user never opened in Codex,
-                        // whose trust prompt would hold the node before `nmk connect`.
+                        // Trust this session's folder for this launch only, so no trust
+                        // prompt holds the agent.
                         "-c".to_owned(),
                         crate::agent::codex_trust_override(&terminal_working_directory(
                             workspace, kind,
                         )),
                     ]);
-                    // SessionStart is delayed until the first model turn in Codex. Its native
-                    // local shell receives CODEX_THREAD_ID at startup, even on an idle thread.
-                    args.extend(["--".into(), r#"! "$GSDV_BIN" nmk connect"#.into()]);
+                    args.extend(codex_agents_args(node.role));
+                    // The session registers through this launch's own SessionStart hook (at the
+                    // first turn); every `gsdv nmk` call also carries CODEX_THREAD_ID.
+                    args.extend(crate::install::codex_session_start_hook_args(&hook));
                 }
                 AgentKind::Claude => {
-                    let exe = crate::self_exe::path()
-                        .map(std::path::Path::to_path_buf)
-                        .ok_or_else(|| {
-                            std::io::Error::other("cannot resolve the gsdv executable")
-                        })?;
-                    let hook = format!(
-                        "{} agent-status-hook --nmk",
-                        crate::shell::shell_quote(&crate::install::agent_hook_shell_path(&exe))
-                    );
-
                     let hook = serde_json::json!([{"hooks":[{"type":"command","command":hook}]}]);
                     let settings = serde_json::json!({
                         "hooks": {
                             "SessionStart": hook,
-                            "UserPromptSubmit": hook,
-                            "PreToolUse": hook,
-                            "Stop": hook,
-                            "SessionEnd": hook,
                         },
-                        // gsdv posts NMK mail to the node's inbox socket as a peer that attests
+                        // gsdv posts its nudge to the agent's inbox socket as a peer that attests
                         // no permission mode; a bypass session holds such a sender behind a
                         // review prompt by default. The node accepts its inbox (an explicit
                         // value wins over mode parity); a repository setting may still tighten.
@@ -280,6 +287,11 @@ impl WorkspaceTerminalHost {
                     args.extend(["--settings".into(), settings])
                 }
             }
+            // The first user turn goes last, after every flag that takes a value, e.g.
+            // `codex … resume <id> … "看看 inbox：…"`.
+            if let Some(prompt) = node.first_prompt {
+                args.push(prompt.to_owned());
+            }
         }
 
         let working_directory = terminal_working_directory(workspace, kind);
@@ -295,6 +307,7 @@ impl WorkspaceTerminalHost {
             id,
             event_tx,
             BackendSettings {
+                agent: kind == TerminalSurfaceKind::Agent,
                 check_input_mode,
                 shell,
                 args,
@@ -359,7 +372,6 @@ impl WorkspaceTerminalHost {
             workspace_name: workspace.name.clone(),
             agent_title: workspace.agent_kind.title().to_string(),
             session_id: workspace.session_id.clone(),
-            activity: workspace.activity,
             helix_spec: None,
             launched_with_resume,
             launch_id: workspace.launch_id.clone(),
@@ -399,6 +411,7 @@ impl WorkspaceTerminalHost {
             id,
             event_tx,
             BackendSettings {
+                agent: false,
                 check_input_mode: false,
                 shell: "hx".to_string(),
                 args,
@@ -435,7 +448,6 @@ impl WorkspaceTerminalHost {
             workspace_name: workspace.name.clone(),
             agent_title: String::new(),
             session_id: None,
-            activity: WorkspaceActivity::Unknown,
             helix_spec: Some(spec),
             launched_with_resume: false,
             launch_id: None,
@@ -564,8 +576,11 @@ pub struct TerminalRuntimeEvent {
 pub enum TerminalRuntimeEventKind {
     /// 终端内容有新输出，用于刷新和 agent busy watchdog。
     Output,
-    /// OSC title、退出状态等可见摘要状态发生变化。
+    /// 退出状态等可见摘要状态发生变化。
     StateChanged,
+    /// The agent's state changed, by its own report (OSC 7501) or its exit. Carried here, not
+    /// sampled, so a turn shorter than a drain batch still shows both edges.
+    Activity(WorkspaceActivity),
     /// bell、光标闪烁、鼠标 cursor dirty 等只需要重绘的变化。
     Repaint,
 }
@@ -637,14 +652,13 @@ pub enum TerminalRemoteKey {
 }
 
 /// terminal runtime 写入、UI 绘制读取的共享状态。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TerminalRuntimeState {
-    /// 子进程通过 OSC title 事件请求的最近标题。
-    pub terminal_title: Option<String>,
-    /// Codex run-state titles that began a run (Starting / Working / Thinking / Waiting after
-    /// any other title), counted by the drain in title order. A reader that samples the title
-    /// later still sees every turn that began and ended between two of its reads.
-    pub run_starts: u64,
+    /// What the agent in it does, written only by the drainer: Running until its first status
+    /// report, Unknown once the process ended.
+    pub activity: WorkspaceActivity,
+    /// The agent lists something below itself as working, e.g. a background command it waits for.
+    pub children_working: bool,
     /// 终端 bell 闪烁效果持续到的时间。
     pub bell_flash_until: Option<Instant>,
     /// 子进程退出码。
@@ -653,6 +667,20 @@ pub struct TerminalRuntimeState {
     pub abnormal_exit: Option<AgentProcessExit>,
     /// 隐藏终端收到但未能落到系统剪贴板的 OSC52 文本。
     pub pending_clipboard_text: Option<(term::ClipboardType, String)>,
+}
+
+impl Default for TerminalRuntimeState {
+    /// A terminal whose process just started, e.g. Codex before its first report -> Running.
+    fn default() -> Self {
+        Self {
+            activity: WorkspaceActivity::Running,
+            children_working: false,
+            bell_flash_until: None,
+            exited_status: None,
+            abnormal_exit: None,
+            pending_clipboard_text: None,
+        }
+    }
 }
 
 impl From<TerminalSize> for WindowSize {
@@ -701,12 +729,15 @@ pub struct TerminalBackend {
     /// Pid of the program started in the PTY (a session leader, so also its process group).
     #[cfg(unix)]
     child_pid: u32,
+    /// The same child with its start time; None when it was gone right after its start.
+    #[cfg(unix)]
+    child: Option<crate::process_ancestry::ProcId>,
 }
 
 /// PTY reader thread of one terminal; it returns the event loop that owns the PTY and its child.
 #[cfg(unix)]
 type PtyReader = std::thread::JoinHandle<(
-    EventLoop<tty::Pty, TerminalEventProxy>,
+    EventLoop<StatusPty, TerminalEventProxy>,
     alacritty_terminal::event_loop::State,
 )>;
 
@@ -731,6 +762,8 @@ impl Drop for WorkspaceTerminalHost {
 
 /// Backend settings needed to spawn a terminal child process.
 struct BackendSettings {
+    /// Read the status reports of an agent, e.g. true for Codex, false for a shell.
+    agent: bool,
     /// Watch termios until a new NMK terminal takes control of its input.
     check_input_mode: bool,
     /// Program to execute inside the PTY.
@@ -790,7 +823,7 @@ struct TerminalRuntimeDrainer {
     /// resume 启动时绑定的 session id。
     launched_session_id: Option<String>,
     /// alacritty event proxy 写入的原始 PTY event 队列。
-    events: UnboundedReceiver<(u64, PtyEvent)>,
+    events: UnboundedReceiver<(u64, PtySignal)>,
     /// alacritty emulator 状态，用于 OSC color query。
     ///
     /// 必须是 `Weak`：`Term` 持有 event proxy，proxy 持有 `events` 的发送端。drainer 若持有
@@ -824,14 +857,23 @@ fn spawn_terminal_runtime_drainer(runtime_handle: Handle, drainer: TerminalRunti
 
 /// 在 terminal runtime 协程内顺序消费原始 PTY event。
 async fn drain_terminal_runtime_events_owned(mut drainer: TerminalRuntimeDrainer) {
-    while let Some((_id, event)) = drainer.events.recv().await {
-        handle_terminal_runtime_event(&drainer, event);
+    while let Some((_id, signal)) = drainer.events.recv().await {
+        match signal {
+            PtySignal::Terminal(event) => handle_terminal_runtime_event(&drainer, event),
+            PtySignal::Activity(activity) => set_activity(&drainer, activity),
+            PtySignal::Children(working) => {
+                if let Ok(mut state) = drainer.runtime_state.lock() {
+                    state.children_working = working;
+                }
+            }
+        }
     }
 }
 
 /// 处理单个原始 PTY event，并只向 AppEvent 投递粗粒度 UI 通知。
 fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEvent) {
     match event {
+        PtyEvent::Title(_) | PtyEvent::ResetTitle => {}
         PtyEvent::Wakeup => {
             crate::perf_log::count("terminal.drain.wakeup");
             emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::Output);
@@ -888,18 +930,25 @@ fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEve
                     });
                 }
             }
+            set_activity(drainer, WorkspaceActivity::Unknown);
             emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::StateChanged);
         }
-        PtyEvent::Title(title) => {
-            if let Ok(mut state) = drainer.runtime_state.lock() {
-                set_terminal_title(&mut state, (!title.is_empty()).then_some(title));
+        // The event loop ended. A child killed by a signal has no exit code, so no ChildExit
+        // came before: without this the process would look alive forever.
+        PtyEvent::Exit => {
+            if let Ok(mut state) = drainer.runtime_state.lock()
+                && state.exited_status.is_none()
+            {
+                state.exited_status = Some(KILLED_BY_SIGNAL);
+                if drainer.kind == TerminalSurfaceKind::Agent {
+                    state.abnormal_exit = Some(AgentProcessExit {
+                        command: drainer.command.clone(),
+                        status: exit_status_label(KILLED_BY_SIGNAL),
+                        session_id: drainer.launched_session_id.clone(),
+                    });
+                }
             }
-            emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::StateChanged);
-        }
-        PtyEvent::ResetTitle => {
-            if let Ok(mut state) = drainer.runtime_state.lock() {
-                set_terminal_title(&mut state, None);
-            }
+            set_activity(drainer, WorkspaceActivity::Unknown);
             emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::StateChanged);
         }
         PtyEvent::Bell => {
@@ -912,24 +961,22 @@ fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEve
             crate::perf_log::count("terminal.drain.repaint_only");
             emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::Repaint);
         }
-        other => {
-            record_unhandled_pty_event(pty_event_kind(&other));
+    }
+}
+
+/// Record what the agent does now and tell the app, in report order.
+/// Example: Idle -> Busy -> one `Activity(Busy)` event; the same state again -> nothing.
+fn set_activity(drainer: &TerminalRuntimeDrainer, activity: WorkspaceActivity) {
+    if let Ok(mut state) = drainer.runtime_state.lock() {
+        // What an exited process still had in the pipe says nothing any more.
+        if state.activity == activity
+            || state.exited_status.is_some() && activity != WorkspaceActivity::Unknown
+        {
+            return;
         }
+        state.activity = activity;
     }
-}
-
-/// Whether a title is a Codex run state, e.g. Some("Working") -> true, Some("Ready") -> false.
-fn codex_run_title(title: Option<&str>) -> bool {
-    matches!(title, Some("Starting" | "Working" | "Thinking" | "Waiting"))
-}
-
-/// Store the newest title and count a run that begins with it.
-/// Example: "Ready" -> "Working" -> run_starts + 1; "Working" -> "Thinking" -> unchanged.
-fn set_terminal_title(state: &mut TerminalRuntimeState, title: Option<String>) {
-    if !codex_run_title(state.terminal_title.as_deref()) && codex_run_title(title.as_deref()) {
-        state.run_starts += 1;
-    }
-    state.terminal_title = title;
+    emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::Activity(activity));
 }
 
 /// 投递 terminal 粗粒度 UI 通知。
@@ -1760,7 +1807,7 @@ pub fn node_tty_ready(file: &std::fs::File) -> bool {
 fn spawn_backend_with_env(
     id: u64,
 
-    event_tx: UnboundedSender<(u64, PtyEvent)>,
+    event_tx: UnboundedSender<(u64, PtySignal)>,
     settings: BackendSettings,
     env: HashMap<String, String>,
 ) -> Result<TerminalBackend> {
@@ -1775,7 +1822,16 @@ pub fn command_display(shell: &str, args: &[String]) -> String {
         .join(" ")
 }
 
+/// The exit status of a child ended by a signal (SIGKILL, SIGSEGV, …): alacritty has no exit
+/// code for it and sends only `Exit`.
+const KILLED_BY_SIGNAL: i32 = -1;
+
+/// The words for an exit status, e.g. 1 -> "exit code 1"; [`KILLED_BY_SIGNAL`] -> "killed by a
+/// signal".
 fn exit_status_label(code: i32) -> String {
+    if code == KILLED_BY_SIGNAL {
+        return "killed by a signal".to_owned();
+    }
     format!("exit code {code}")
 }
 
@@ -1938,7 +1994,7 @@ impl TerminalBackend {
     fn new(
         id: u64,
 
-        event_tx: UnboundedSender<(u64, PtyEvent)>,
+        event_tx: UnboundedSender<(u64, PtySignal)>,
         settings: BackendSettings,
         env: HashMap<String, String>,
     ) -> Result<Self> {
@@ -1953,6 +2009,9 @@ impl TerminalBackend {
         let pty = tty::new(&pty_config, size.into(), id)?;
         #[cfg(unix)]
         let child_pid = pty.child().id();
+        // Read before anything can reap the child: a pid alone may be reused later.
+        #[cfg(unix)]
+        let child = crate::process_ancestry::identify(child_pid);
         #[cfg(unix)]
         let startup_tty = settings
             .check_input_mode
@@ -1960,6 +2019,7 @@ impl TerminalBackend {
             .transpose()?;
         let repaint_enabled = Arc::new(AtomicBool::new(false));
         let wake = settings.wake;
+        let pty = StatusPty::new(pty, id, event_tx.clone(), settings.agent);
         let proxy = TerminalEventProxy::new(
             id,
             event_tx,
@@ -1967,7 +2027,6 @@ impl TerminalBackend {
             repaint_enabled.clone(),
             settings.remote_output_tx,
             settings.tui_output_tx,
-            settings.check_input_mode,
         );
         let term = Term::new(
             terminal_config(),
@@ -1992,6 +2051,8 @@ impl TerminalBackend {
             child_stop: Some((pty_thread, settings.runtime)),
             #[cfg(unix)]
             child_pid,
+            #[cfg(unix)]
+            child,
             id,
             term,
             notifier,
@@ -2029,11 +2090,15 @@ impl TerminalBackend {
             .map_err(|_| "agent terminal input channel is closed".to_string())
     }
 
-    /// Stop the PTY reader and make sure the child ends, on host drop or a user stop.
+    /// Make sure the child ends, on host drop or a user stop. The PTY reader ends with it, not
+    /// before: a child cannot exit while its output is unread ([`crate::pty_reaper`]).
     ///
     /// Example: a child that ignores SIGHUP -> its group gets SIGKILL 2 s later; a second call
     /// does nothing.
     fn shutdown(&mut self) {
+        // What it still prints is nothing to draw.
+        self.set_repaint_enabled(false);
+        #[cfg(not(unix))]
         let _ = self.notifier.0.send(Msg::Shutdown);
         #[cfg(unix)]
         if let Some((reader, runtime)) = self.child_stop.take() {
@@ -2181,7 +2246,6 @@ impl WorkspaceTerminalHost {
         if self.session_id != workspace.session_id {
             self.session_id = workspace.session_id.clone();
         }
-        self.activity = workspace.activity;
         self.bind_session(workspace.agent_kind, workspace.session_id.as_deref());
         if self.kind == TerminalSurfaceKind::Agent {
             self.terminal_output_roots = terminal_output_search_roots(workspace);
@@ -2298,6 +2362,15 @@ impl WorkspaceTerminalHost {
     pub fn child_pid(&self) -> Option<u32> {
         #[cfg(unix)]
         return Some(self.backend.child_pid);
+        #[cfg(not(unix))]
+        return None;
+    }
+
+    /// The program this terminal started, with its start time; None off Unix or when it was
+    /// gone right after its start. Example: m1's codex -> Some({4242, started}).
+    pub fn child_process(&self) -> Option<crate::process_ancestry::ProcId> {
+        #[cfg(unix)]
+        return self.backend.child;
         #[cfg(not(unix))]
         return None;
     }
@@ -2471,15 +2544,20 @@ impl WorkspaceTerminalHost {
             .find(|line| !line.is_empty())
     }
 
-    /// Read the provider's OSC run-state on StateChanged: runs begun so far and whether one
-    /// runs now, read together. Example: Working, Ready, Working -> (2, true).
-    pub fn codex_nmk_turns(&self) -> (u64, bool) {
-        self.runtime_state.lock().map_or((0, false), |state| {
-            (
-                state.run_starts,
-                codex_run_title(state.terminal_title.as_deref()),
-            )
-        })
+    /// What the agent in it does by its own reports, e.g. Codex in a turn -> Busy; an exited
+    /// process -> Unknown.
+    pub fn activity(&self) -> WorkspaceActivity {
+        self.runtime_state
+            .lock()
+            .map_or(WorkspaceActivity::Unknown, |state| state.activity)
+    }
+
+    /// Whether the agent waits for, or works beside, something it started below itself, e.g.
+    /// Claude after its answer with a background command still running -> true.
+    pub fn children_working(&self) -> bool {
+        self.runtime_state
+            .lock()
+            .is_ok_and(|state| state.children_working)
     }
 }
 

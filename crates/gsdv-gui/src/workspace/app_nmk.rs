@@ -1,249 +1,325 @@
-//! Workspace ownership of the N:M:K canvas and the selected structured conversation.
+//! The desktop NMK view (docs/nmk-v2.md §7): the workspace pause with 「确认恢复」 across the
+//! top; on the left the NS list with each NS's tabs N / M / 概览 and the global 待确认 list
+//! ([`app_nmk_side`](super::app_nmk_side)); in the center what the runtime shows (the open
+//! agent's terminal, a spec document or the revision of a document change); beside it the detail panel of a clicked 待确认 item
+//! ([`app_nmk_detail`](super::app_nmk_detail)). Everything shown comes from the runtime's
+//! view model; clicks become [`NmkAction`]s. Only the shown NS, the tab and the folds are this
+//! view's own.
+use super::app_nmk_side::{Hit, Tab};
 use super::*;
-use gsdv_core::nmk_canvas::NmkCanvasAction;
-pub(super) use gsdv_core::workspace::nmk::WorkspaceNodes;
+use gsdv_core::nmk_view::{Center, NmkAction, NmkView};
+
+/// Width of the left column in points, e.g. 520 in a 1560-point window.
+fn side_width(width: f32) -> f32 {
+    (width * 0.36).clamp(360.0_f32.min(width), 560.0)
+}
+
+/// Width of the detail panel in points, e.g. 340.
+const DETAIL_WIDTH: f32 = 340.0;
+
+/// The GUI NMK view's own state: which NS and tab show, the unfolded 概览 nodes and the parsed
+/// document of the center. Example: NS "main" on tab M with {"shop"} unfolded.
+#[derive(Default)]
+pub(super) struct NmkGui {
+    /// Workspace this state belongs to; another workspace starts fresh, e.g. "/w".
+    pub(super) workspace: PathBuf,
+    /// NS whose tabs show, e.g. "main"; empty or gone picks the first.
+    pub(super) ns: String,
+    /// The shown tab, e.g. Tab::M.
+    pub(super) tab: Tab,
+    /// Unfolded 概览 nodes by spec ID (every node starts folded), e.g. {"shop"}.
+    pub(super) unfolded: BTreeSet<String>,
+    /// The parsed text of the center's document or revision.
+    pub(super) doc: Option<super::app_nmk_doc::ParsedDoc>,
+    /// Key of the revision text already scrolled to its first change, e.g. 0x3f2a….
+    pub(super) landed: u64,
+    /// Key of the last background parse asked for (only its result is kept), e.g. 0x3f2a….
+    pub(super) doc_requested: u64,
+}
+
 impl GsdvGuiApp {
-    /// Present one conversation beside the graph, e.g. a selected M leaves the other agents unrendered.
+    /// Present the NMK view of the active workspace. Example: Main with c-main in the center
+    /// and d1's detail open -> NS list | c-main's terminal | "Awaiting reply d1".
     pub(super) fn nmk_surface(&mut self, ui: &mut Ui) {
         let index = self.ctl.active_workspace();
         let path = self.ctl.workspace.slots[index].data.path.clone();
-        let selected = self
-            .ctl
-            .workspace
-            .nmk_view(&path)
-            .and_then(|view| view.selected.clone());
-        let empty = WorkspaceNodes::default();
-        let view = self.ctl.workspace.nmk_view(&path).unwrap_or(&empty);
-        let workspace = &self.ctl.workspace.slots[index].data;
-        if let Some(error) = self
-            .ctl
-            .workspace
-            .slots
-            .get(index)
-            .map(|slot| &slot.workflow)
-            .and_then(|s| s.load_error.as_ref())
-        {
+        let language = self.ctl.app_language;
+        if let Some(error) = self.ctl.workspace.slots[index].workflow.load_error.as_ref() {
             egui_antd::typography(ui, egui_antd::TextKind::Secondary, error);
         }
-        // 不致命的加载提示（顶层规格不参与 NMK、规格分支不可用的仓库等）。
-        if let Some(slot) = self.ctl.workspace.slots.get(index) {
-            for notice in &slot.workflow.notices {
-                egui_antd::typography(ui, egui_antd::TextKind::Warning, notice);
-            }
-        }
-        let step_target = view
-            .previewed_step()
-            .and_then(|step| step.markdown_target());
-        let mut node_action = None;
-        let mut pause_action = None;
-        let mut open_overview = false;
-        let mut open_reply = None;
-        let language = self.ctl.app_language;
-        // Ks waiting for a free worktree with their place in the queue, held Ks that gave their
-        // tree up (O-47), or held Ks whose hold names a change or decision (O-53).
-        let waits: std::collections::BTreeMap<&str, String> = workspace
-            .nmk
-            .workers
-            .keys()
-            .filter_map(|id| {
-                let status = self.ctl.workspace.nmk_wait_status(&path, id)?;
-                Some((id.as_str(), status))
-            })
-            .collect();
-        if let Some(action) = crate::nmk_canvas::show(
-            ui,
-            crate::nmk_canvas::DesktopView {
-                active_titles: view.active_workflow_titles(&workspace.nmk),
-                cache: &view.canvas,
-                state: &workspace.nmk,
-                startup: view.startup.as_ref(),
-                requirements: &view.requirements,
-                facts: &view.facts,
-                navigation: view.workflow_node.as_deref(),
-                selected: selected.as_deref().or(view.preview_step.as_deref()),
-                active_manager: view
-                    .active_manager
-                    .as_deref()
-                    .unwrap_or(crate::workspace::nmk_model::FIRST_MANAGER),
-                language: self.ctl.app_language,
-                workspace: &path,
-                ledger_rev: self.ctl.workspace.ledger_rev,
-            },
-            &mut open_reply,
-            |id| {
-                crate::nmk_canvas::NodeActivity::of(
-                    self.ctl.workspace.nmk_node_busy(&path, id),
-                    self.ctl.workspace.nmk_node_attention(&path, id),
-                    waits.get(id).map(String::as_str),
-                    self.ctl.workspace.nmk_undelivered(&path, id).is_some(),
-                )
-            },
-            |ui, id| {
-                // The workspace node opens the NMK overview Live Panel.
-                if id == crate::workspace::nmk_model::WORKSPACE_N
-                    && egui_antd::menu_action(ui, i18n::text(language, "NMK overview")).clicked()
-                {
-                    ui.close();
-                    open_overview = true;
-                }
-                if let Some(action) = self.nmk_node_agent_menu(ui, id) {
-                    node_action = Some((id.to_owned(), action));
-                }
-                if let Some(action) = self.nmk_pause_menu(ui) {
-                    pause_action = Some(action);
-                }
-            },
-        ) {
-            // The user's words about a node (「改」) go to its owner N, whose conversation then
-            // opens in the center like the node's `>_`.
-            let then = match &action {
-                NmkCanvasAction::Tell { node, .. } => Some(NmkCanvasAction::Select(node.clone())),
-                _ => None,
+        let Some(model) = self.ctl.workspace.nmk_view_model(&path) else {
+            // An unreadable ledger keeps NMK down: say why instead of waiting forever.
+            let note = match self.ctl.workspace.nmk_ledger_unreadable(&path) {
+                Some(reason) => i18n::text_with_arg(
+                    language,
+                    "NMK ledger unreadable (file kept, NMK stays off): {reason}",
+                    "{reason}",
+                    reason,
+                ),
+                None => i18n::text(language, "Starting Agent terminal...").to_owned(),
             };
-            for action in std::iter::once(action).chain(then) {
-                self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                    RuntimeEvent::Canvas(path.clone(), action),
-                )));
-            }
-        }
-        let owner = self
-            .ctl
-            .workspace
-            .nmk_view(&path)
-            .and_then(|v| v.workflow_node.clone())
-            .or_else(|| {
-                self.ctl
-                    .workspace
-                    .nmk_view(&path)?
-                    .requirements
-                    .first()
-                    .map(|r| r.id.clone())
+            ui.centered_and_justified(|ui| {
+                egui_antd::typography(ui, egui_antd::TextKind::Secondary, note)
             });
-        let mut tab_action = None;
-        ui.horizontal(|ui| {
-            if ui.selectable_label(step_target.is_some(), "MD").clicked() {
-                tab_action = owner
-                    .clone()
-                    .map(|id| NmkCanvasAction::PreviewStep(Some(id)));
-            }
-            if ui
-                .selectable_label(
-                    selected.is_some(),
-                    i18n::text(self.ctl.app_language, "Agent"),
-                )
-                .clicked()
-            {
-                tab_action = selected.clone().or(owner).map(NmkCanvasAction::Select);
-            }
-        });
-        if let Some(action) = tab_action {
-            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::Canvas(path.clone(), action),
-            )));
+            return;
+        };
+        if self.nmk.workspace != path {
+            self.nmk = NmkGui {
+                workspace: path.clone(),
+                ..Default::default()
+            };
         }
-        if let Some(id) = selected.as_deref() {
-            // 打开的 N/M/K 终端下方只有一行快捷回复；终端还没起来时变暗。
-            let replies = self.ctl.runtime_settings.agent_quick_replies.clone();
-            let enabled = self.ctl.workspace.nmk_host(&path, id).is_some();
-            let ((), reply) =
-                super::app_terminal_ui::with_agent_quick_reply_row(ui, &replies, enabled, |ui| {
-                    self.nmk_terminal_surface(ui, &path, id)
+        if model.ns(&self.nmk.ns).is_none() {
+            self.nmk.ns = model.ns.first().map(|ns| ns.id.clone()).unwrap_or_default();
+        }
+        let mut hit = None;
+        if let Some(pause) = &model.pause {
+            nmk_pause_banner(ui, pause, language, &mut hit);
+        }
+        let rect = ui.available_rect_before_wrap();
+        let side = side_width(rect.width());
+        let detail = if model.detail.is_some() {
+            DETAIL_WIDTH.min((rect.width() - side) / 2.0)
+        } else {
+            0.0
+        };
+        // The strip puts its spacing between the three cells.
+        let gaps = ui.spacing().item_spacing.x * 2.0;
+        let center = (rect.width() - side - detail - gaps).max(1.0);
+        StripBuilder::new(ui)
+            .clip(true)
+            .size(Size::exact(side))
+            .size(Size::exact(center))
+            .size(Size::exact(detail))
+            .horizontal(|mut strip| {
+                strip.cell(|ui| {
+                    super::app_nmk_side::side(ui, &model, &mut self.nmk, language, &mut hit);
+                    let line = ui.max_rect().right_top()..=ui.max_rect().right_bottom();
+                    ui.painter()
+                        .line_segment([*line.start(), *line.end()], (1.0, theme::border()));
                 });
-            if let Some(reply) = reply {
-                let kind = self
-                    .ctl
-                    .workspace
-                    .nmk_agent_kind(&self.ctl.workspace.slots[index].data, id);
-                self.queue_nmk_input(
-                    &path,
-                    id,
-                    kind,
-                    gsdv_core::workspace::nmk::NmkInput::Reply(reply),
-                );
-            }
-        } else if view.preview_step.as_deref() == Some(crate::workspace::nmk_model::WORKSPACE_N) {
-            // The workspace node has no document: its aggregate takes the work pane, under the
-            // button that opens the NMK overview Live Panel.
-            if ui
-                .add(
-                    egui_antd::Button::new(i18n::text(language, "NMK overview"))
-                        .size(egui_antd::Size::Small)
-                        .color(egui_antd::ButtonColor::Primary),
-                )
-                .clicked()
-            {
-                open_overview = true;
-            }
-            let graph = view
-                .canvas
-                .columns(&workspace.nmk, &view.requirements, &view.facts);
-            crate::nmk_canvas::workspace_summary(ui, graph, self.ctl.app_language);
+                strip.cell(|ui| self.nmk_center(ui, &path, &model, &mut hit));
+                strip.cell(|ui| {
+                    if let Some(question) = &model.detail {
+                        super::app_nmk_detail::detail(ui, question, language, &mut hit);
+                    }
+                });
+            });
+        if let Some(hit) = hit {
+            self.nmk_click(&path, &model, hit);
         }
-        if let Some(target) = step_target.as_ref() {
-            match target {
-                WorkflowSelectionTarget::Task { .. } => {
-                    self.workflow_task_desc_editor_surface_inner(ui, true)
-                }
-                WorkflowSelectionTarget::WorkspaceRoot { .. }
-                | WorkflowSelectionTarget::Project { .. } => self.nmk_document_preview(ui, target),
-                WorkflowSelectionTarget::Step { .. } => {}
+    }
+
+    /// The center: a header with what shows and 「Close」, then the agent's terminal, the
+    /// document or the revision. Example: Agent("c-main") -> "Main · Main dialogue (c-main)" over its PTY.
+    fn nmk_center(&mut self, ui: &mut Ui, path: &Path, model: &NmkView, hit: &mut Option<Hit>) {
+        let language = self.ctl.app_language;
+        let title = match &model.center {
+            Center::Empty => {
+                ui.centered_and_justified(|ui| {
+                    egui_antd::typography(
+                        ui,
+                        egui_antd::TextKind::Secondary,
+                        i18n::text(language, "Click an NS to open its main dialogue"),
+                    )
+                });
+                return;
             }
-        }
-        if let Some(target) = step_target
-            && self
-                .ctl
-                .workspace
-                .slots
-                .get(index)
-                .map(|slot| &slot.workflow)
-                .and_then(|state| state.editor.as_ref())
-                .is_some_and(|editor| editor.target == target)
-        {
-            let preview = self.ctl.workspace.slots[index].workflow.preview_fragments;
-            ui.horizontal(|ui| {
-                let language = self.ctl.app_language;
-                let toggle = if preview { "Edit" } else { "Preview" };
-                if secondary_action(ui, i18n::text(language, toggle)).clicked() {
-                    self.queue_frontend_event(AppEvent::InputUiCommand(
-                        UiCommand::ToggleMarkdownEditorPreview,
-                    ));
+            Center::Agent(id) => model.agent_title(id, language),
+            Center::Doc(node) => model.doc_title(node),
+            Center::Revision(_) => {
+                let kind = i18n::text(language, "Document changes");
+                let label = model
+                    .revision
+                    .as_ref()
+                    .map(|shown| shown.row.label.as_str());
+                format!("{kind} · {}", label.unwrap_or_default())
+            }
+        };
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            egui_antd::typography(ui, egui_antd::TextKind::Strong, &title);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui_antd::Button::new(i18n::text(language, "Close"))
+                            .size(egui_antd::Size::Small),
+                    )
+                    .clicked()
+                {
+                    *hit = Some(Hit::CloseCenter);
                 }
-                if primary_action(ui, i18n::text(language, "Save")).clicked() {
-                    self.queue_frontend_event(AppEvent::InputUiCommand(UiCommand::SaveDocument));
+                if let Center::Doc(node) = &model.center {
+                    self.nmk_doc_buttons(ui, node);
                 }
             });
-            self.workflow_step_editor_surface_inner(ui, true);
+        });
+        match &model.center {
+            Center::Empty => {}
+            Center::Doc(node) => {
+                if !self.nmk_doc_editor(ui, node) {
+                    self.nmk_doc(ui, node);
+                }
+            }
+            Center::Revision(_) => {
+                if let Some(revision) = &model.revision {
+                    self.nmk_revision(ui, revision);
+                }
+            }
+            Center::Agent(id) => {
+                // The open agent's terminal has one quick-reply row under it; dimmed until the
+                // terminal is up.
+                let replies = self.ctl.runtime_settings.agent_quick_replies.clone();
+                let enabled = self.ctl.workspace.nmk_host(path, id).is_some();
+                let ((), reply) = super::app_terminal_ui::with_agent_quick_reply_row(
+                    ui,
+                    &replies,
+                    enabled,
+                    |ui| self.nmk_terminal_surface(ui, path, (model, id), hit),
+                );
+                if let Some(reply) = reply {
+                    let kind = self.nmk_kind(id);
+                    self.queue_nmk_input(
+                        path,
+                        id,
+                        kind,
+                        gsdv_core::workspace::nmk::NmkInput::Reply(reply),
+                    );
+                }
+            }
         }
-        if let Some(action) = pause_action {
-            self.apply_nmk_pause_menu(&path, action);
-        }
-        if let Some((id, action)) = node_action {
-            self.nmk_terminal_action(ui.ctx(), &path, &id, action);
-        }
-        if let Some(item) = open_reply {
-            // One path for every reply-list row: its N comes to the center and the item (a
-            // feed row's diff, read from now on, or the N's questions) to the right Live Panel.
-            use gsdv_core::workspace::controller::ReplyPanelEvent;
-            let select = NmkCanvasAction::Select(item.n().to_owned());
-            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::Canvas(path.clone(), select),
-            )));
-            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkReplyPanel(
-                ReplyPanelEvent::Open {
-                    workspace: path.clone(),
-                    item,
-                },
-            )));
-        }
-        if open_overview {
-            use gsdv_core::workspace::controller::OverviewEvent;
-            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkOverview(
-                OverviewEvent::Open {
-                    workspace: path.clone(),
-                    panel: gsdv_core::nmk_overview::DEFAULT_PANEL.to_owned(),
-                    reply: None,
-                },
-            )));
-        }
+    }
+
+    /// The CLI of agent `id` in the active workspace, e.g. "c-main" -> Codex.
+    fn nmk_kind(&self, id: &str) -> AgentKind {
+        let workspace = &self.ctl.workspace.slots[self.ctl.active_workspace()].data;
+        self.ctl.workspace.nmk_agent_kind(workspace, id)
+    }
+
+    /// Do what a click does: view state changes here, everything else is an action for the
+    /// runtime. Example: Pending("d1") -> d1's NS shows, RuntimeEvent::Action(Pending("d1")).
+    fn nmk_click(&mut self, path: &Path, model: &NmkView, hit: Hit) {
+        let action = match hit {
+            Hit::Ns(ns) => {
+                self.nmk.ns = ns.clone();
+                NmkAction::OpenNs(ns)
+            }
+            Hit::NewNs => {
+                self.ctl.set_active_app_dialog(Some(AppDialog::NewNs {
+                    workspace: path.to_owned(),
+                    id: String::new(),
+                    label: String::new(),
+                }));
+                return;
+            }
+            Hit::Settings => {
+                let index = self.ctl.active_workspace();
+                self.ctl.set_active_app_dialog(Some(AppDialog::NmkSettings {
+                    workspace: path.to_owned(),
+                    settings: Box::new(self.ctl.workspace.nmk_model_settings(index)),
+                }));
+                return;
+            }
+            Hit::Pause => {
+                self.ctl.set_active_app_dialog(Some(AppDialog::NmkConfirm {
+                    workspace: path.to_owned(),
+                    message: i18n::text(
+                        self.ctl.app_language,
+                        "Pause this workspace? Landing and --cmd runs stop until you confirm the resume; agents keep running.",
+                    )
+                    .to_owned(),
+                    action: NmkAction::Pause,
+                }));
+                return;
+            }
+            Hit::Op(id, entry) => {
+                let action = NmkAction::Agent {
+                    id,
+                    op: entry.op,
+                    confirmed: entry.confirm.is_some(),
+                };
+                if let Some(message) = entry.confirm {
+                    self.ctl.set_active_app_dialog(Some(AppDialog::NmkConfirm {
+                        workspace: path.to_owned(),
+                        message,
+                        action,
+                    }));
+                    return;
+                }
+                action
+            }
+            Hit::Tab(tab) => {
+                self.nmk.tab = tab;
+                return;
+            }
+            Hit::Fold(node) => {
+                if !self.nmk.unfolded.remove(&node) {
+                    self.nmk.unfolded.insert(node);
+                }
+                return;
+            }
+            Hit::Agent(id) => NmkAction::OpenAgent(id),
+            Hit::Doc(node) => NmkAction::OpenDoc(node),
+            Hit::Revision(id) => NmkAction::OpenRevision(id),
+            Hit::Pending(id) => {
+                if let Some(ns) = model
+                    .ns
+                    .iter()
+                    .find(|ns| ns.pending.iter().any(|question| question.id == id))
+                {
+                    self.nmk.ns = ns.id.clone();
+                }
+                NmkAction::Pending(id)
+            }
+            Hit::Resume => NmkAction::ResumePause,
+            Hit::CloseDetail => NmkAction::CloseDetail,
+            Hit::CloseCenter => match &model.center {
+                Center::Agent(id) => {
+                    // Closing hides the terminal; the agent keeps running.
+                    let kind = self.nmk_kind(id);
+                    self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                        RuntimeEvent::Close(path.to_owned(), id.clone(), kind),
+                    )));
+                    return;
+                }
+                Center::Doc(_) | Center::Revision(_) => NmkAction::CloseDoc,
+                Center::Empty => return,
+            },
+        };
+        self.nmk_act(path, action);
+    }
+}
+
+/// The workspace pause across the top with what it stops and 「确认恢复」. Example: m1:k13 halted
+/// for a full disk -> error icon, "NMK paused by m1:k13: disk full [Confirm resume]", "Landing
+/// and --cmd runs wait; agents keep running".
+fn nmk_pause_banner(
+    ui: &mut Ui,
+    pause: &gsdv_core::nmk_ledger::EnvironmentPause,
+    language: AppLanguage,
+    hit: &mut Option<Hit>,
+) {
+    let text = pause.line(language);
+    let note = i18n::text(language, "Landing and --cmd runs wait; agents keep running");
+    let result = egui_antd::alert_with(
+        ui,
+        &text,
+        Some(note),
+        egui_antd::AlertOptions {
+            status: egui_antd::Status::Error,
+            show_icon: true,
+            banner: true,
+            ..Default::default()
+        },
+        |ui| {
+            ui.add(egui_antd::Button::primary(i18n::text(
+                language,
+                "Confirm resume",
+            )))
+            .clicked()
+        },
+    );
+    if result.inner {
+        *hit = Some(Hit::Resume);
     }
 }

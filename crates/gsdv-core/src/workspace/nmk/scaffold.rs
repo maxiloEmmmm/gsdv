@@ -1,6 +1,6 @@
-//! `gsdv nmk spec add-step REPO --coord NODE …` (any N): the root, project and task a step
-//! in another repository needs are gsdv's to write: the root and project empty, the task with
-//! the intent and a References entry citing the coordination node (a document, not a part: the
+//! `gsdv nmk spec add-step REPO --coord NODE …` (a Main or an N): the root, project and task a
+//! step in another repository needs are gsdv's to write: the root and project empty, the task
+//! with a References entry citing the coordination node (a document, not a part: the
 //! coordination node lists the step, so citing it as a part would make the two parts of each
 //! other, and two scaffolded repositories would compete for it); the N writes only the step and
 //! the coordination node itself. This module resolves the coordination node into the edit;
@@ -29,10 +29,9 @@ fn coord_name(document: &Path, kind: Kind) -> Option<String> {
 impl WorkspaceRuntime {
     /// Fill a scaffold edit from its coordination node: its graph ID, the References entry the
     /// task cites it with (its repository and document, its title), its name for the project
-    /// and task, its intent for the task. Example: see
-    /// "ledger-core#2w35/tzqw" (task 对账 in reconcile, 意图：core-move) -> Scaffold { see:
-    /// "ledger-core#2w35/tzqw", cite: "ledger-core/gsdv-spec/ps/2w35.core/tzqw.task-reconcile.md
-    /// — 对账", name: "reconcile", intent: Some("core-move"), … }.
+    /// and task. Example: see "ledger-core#2w35/tzqw" (task 对账 in reconcile) -> Scaffold {
+    /// see: "ledger-core#2w35/tzqw", cite: "ledger-core/gsdv-spec/ps/2w35.core/tzqw.task-
+    /// reconcile.md — 对账", name: "reconcile", … }.
     pub(super) fn nmk_scaffold_edit(&self, index: usize, edit: Edit) -> Result<Edit, String> {
         let Edit::Scaffold {
             title, body, see, ..
@@ -58,18 +57,12 @@ impl WorkspaceRuntime {
             coord.repo_document.display(),
             coord.label.trim()
         );
-        let intent = facts
-            .graph
-            .find(&coord.spec_id)
-            .and_then(|at| facts.graph.intent(at))
-            .map(str::to_owned);
         Ok(Edit::Scaffold {
             title,
             body,
             see: coord.spec_id,
             cite,
             name,
-            intent,
         })
     }
 }

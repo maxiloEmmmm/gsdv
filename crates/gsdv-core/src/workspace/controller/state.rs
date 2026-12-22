@@ -17,10 +17,6 @@ pub struct WorkspaceController {
     pub panels: crate::panel::host::PanelHost,
     /// Modal fallback for each requested split layout at the current window size.
     pub panel_modal_fit: panel_actions::PanelModalFit,
-    /// 打开的 NMK 全局视图面板及其更新状态。
-    pub overviews: overview::Overviews,
-    /// The reply Live Panel: which feed row or which N's questions it shows.
-    pub reply_panel: reply_panel::ReplyPanel,
     /// 面板绑定的 md 文件：(workspace, panel, file) -> 上次读取时的版本戳（未读过为 `None`）。
     pub panel_files: BTreeMap<(PathBuf, String, PathBuf), Option<FsStamp>>,
     /// 复用 AddSubagent 面板时暂存的 Workflow Agent 创建目标。
@@ -64,12 +60,17 @@ pub struct WorkspaceController {
     pub pending_remote_server_restart: bool,
     /// 默认 agent 类型需要从事件阶段持久化。
     pub pending_default_agent_kind_save: bool,
-    /// Current snapshots of recently closed paths, including changes not yet saved by the writer.
-    pub pending_closed_nmk: BTreeMap<PathBuf, Arc<crate::nmk_model::NmkState>>,
+    /// Ledgers of workspaces closed (or switched to another directory) before their last
+    /// change was written, by workspace path; the store writer writes them, a reopen takes
+    /// its own back. Example: /w closed with rev 3 unsaved -> {/w: write of rev 3}.
+    pub pending_closed_ledgers: BTreeMap<PathBuf, crate::nmk_ledger::LedgerWrite>,
     /// 当前 workspace 写入任务；退出时按序等待它再保存最新 dirty 快照。
     pub workspace_store_writer: Option<crate::task::BlockingHandle<std::io::Result<()>>>,
     /// An asynchronous snapshot result has yet to reach the drain.
     pub workspace_store_save_pending: bool,
+    /// The ledger revisions the running snapshot writes, by workspace path; applied when it
+    /// succeeds. Example: [(/w, 3)] -> /w's ledger is saved up to rev 3.
+    pub workspace_store_saving_ledgers: Vec<(PathBuf, u64)>,
     /// Earliest retry after a failed snapshot, e.g. ENOSPC -> retry in two seconds.
     pub workspace_store_retry_at: Option<Instant>,
     /// Why the store file could not be read at start (path, line, column); set only by
@@ -149,8 +150,6 @@ impl WorkspaceController {
             local_images: Default::default(),
             panels: crate::panel::host::PanelHost::default(),
             panel_modal_fit: Default::default(),
-            overviews: Default::default(),
-            reply_panel: Default::default(),
             panel_files: BTreeMap::new(),
             pending_workflow_agent_binding: None,
             workflow_agent_sidecar_saves: BTreeMap::new(),
@@ -171,9 +170,10 @@ impl WorkspaceController {
             pending_network_settings_save: false,
             pending_remote_server_restart: false,
             pending_default_agent_kind_save: false,
-            pending_closed_nmk: BTreeMap::new(),
+            pending_closed_ledgers: BTreeMap::new(),
             workspace_store_writer: None,
             workspace_store_save_pending: false,
+            workspace_store_saving_ledgers: Vec::new(),
             workspace_store_retry_at: None,
             store_unreadable: None,
             render_dirty: true,

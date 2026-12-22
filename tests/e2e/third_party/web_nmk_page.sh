@@ -1,72 +1,73 @@
 #!/bin/sh
-# The NMK page of the remote Web API against a real TUI on a private tmux server: stub providers
-# (nmk_provider.rb), an isolated HOME and GSDV_STORE_PATH, the remote server on a free local port.
-# The ledger holds d1, n-i-e2e's question to the user asked 5 minutes ago.
+# The NMK v2 page of the remote Web API (docs/nmk-v2.md §6, §7) against the real TUI, socket,
+# ledger and store writer with the fake provider v2 (tests/e2e/fixtures/nmk_provider_v2.rb) and
+# the remote server on a free local port. Behaviour is asserted on the ledger, the journal and
+# the fake agents' `.inputs`; the page itself is only checked to be in the served bundle (no
+# browser tooling in the repo).
 #
-# Rows (each prints PASS):
-# list      /api/workspace marks the workspace `nmk`; /api/nmk lists d1 for n-i-e2e (N · e2e) with
-#           its choices, pick and waited minutes, and no stall rows.
-# tree      The tree rows come from the shared model (nmk_tree): task t001, step Alpha under it,
-#           owned by n-i-e2e, with its repo#id.
-# tell      POST /api/nmk/tell (the tree's 「改」) on Alpha reaches n-i-e2e as 「用户对 … 说：…」;
-#           empty text is refused.
-# stopped   The session socket of the workspace N (not running) says `agent_not_running`.
-# input     POST /api/nmk/agent/input to that N starts it through NMK and the text plus Enter
-#           reach its terminal (the fixture's stdin record).
-# push      /api/nmk/ws sent the snapshot once, and again after the N asked the user a second
-#           question.
-# panel     The N's Live Panel (opened from its terminal scope) comes over the panel socket as
-#           Markdown with the chart fence cut out as a figure placeholder; another agent sees none.
-# session   The running N's session socket starts with session_reset for its registered session.
-# bundle    The served page's bundle contains the NMK page (no browser tooling in the repo, so
-#           the pages are not driven in a browser).
+# Rows (each prints ok):
+# snapshot  /api/nmk is the shared view model: NS Main and Shop with their main dialogues, tab N
+#           (n1 parked), tab M (m1, m2, K counted only), 概览's tree with the unfinished step and
+#           without the finished ones; /api/nmk/ws sends it once.
+# input     /api/nmk/agent/input to the stopped m1 (agent page) starts it; the text plus Enter
+#           reach its terminal; m2 likewise.
+# pending   m1 and m2 ask; the socket pushes the 待确认 list grouped by NS (Main d1, Shop d2).
+# click     POST /api/nmk/action pending d2: Shop's focus, c-shop starts and gets d2 with its
+#           closing prompt exactly once (a second click sends nothing); the journal's pending
+#           rows say web, and the desktop's center and detail stay as they were (no `center`
+#           journal row, c-shop not on screen, no detail in the snapshot).
+# open_ns   POST open_ns main starts c-main (Claude) by resuming its recorded session
+#           (`--resume <id>`, one launch, no new session); the desktop's center still unchanged;
+#           c-main's session socket streams (the page's conversation), and text from the page
+#           reaches c-main once without another launch. A desktop click then journals `center`.
+# refused   Refused actions come back with the runtime's reason: an unknown item, an unknown NS,
+#           an invalid NS ID (409 `nmk_action_refused`).
+# waits     After a restart, before gsdv's lease check answered: open_ns shop gets no answer until the
+#           check passes, then c-shop runs; not settled -> 409 with the reason.
+# halt      m1 `halt` shows the pause in the snapshot; resume_pause (确认恢复) lifts it.
+# new_ns    POST new_ns billing creates the NS with its main dialogue c-billing; an empty ID is
+#           refused with 400; K IDs are not agents of the page (404).
+# panel     m1's Live Panel comes over the panel socket with its chart, G6 and Mermaid fences
+#           cut out as figure placeholders; another agent sees none.
+# session   n1 (stopped) says `agent_not_running` and viewing does not start it; the running m1
+#           starts with session_reset.
+# notes     n2 (Claude) held by a dialog is marked 没连上 in the snapshot's notes until it registers.
+# bundle    The served bundle contains the NMK page: its action route, the 确认恢复 and figure
+#           placeholder strings.
 # Example: sh tests/e2e/third_party/web_nmk_page.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
-require 'tmpdir'
-require 'fileutils'
-require 'json'
-require 'open3'
-require 'shellwords'
-require 'timeout'
-require 'digest'
-require 'socket'
 require 'net/http'
-require File.expand_path('tests/e2e/fixtures/lease_gate.rb')
-require File.expand_path('tests/e2e/fixtures/nmk_why.rb')
-require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
-require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
+require 'socket'
+require 'timeout'
+require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
 
-# Poll until the block returns a value. Example: until_true('server up') { get('/api/workspace') }.
-def until_true(label, seconds = 40)
-  Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.1 } }
-rescue Timeout::Error
-  abort "FAIL timed out: #{label}\nscreen:\n#{(screen rescue '')}"
-end
+TASK = <<~MD
+  # work
 
-# Run against the private tmux server only. Example: tmux('send-keys', '-t', 'wn:0.0', 'C-q').
-def tmux(*args)
-  out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
-  raise "tmux #{args.first}: #{err}" unless status.success?
-  out
-end
+  任务说明。
 
-# The visible TUI. Example: screen.include?('Ctrl+Q').
-def screen
-  TmuxCapture.capture(@socket, @pane)
-end
+  ## [x]aaaaa1 已完成步骤
 
-# Fixture file prefix of an agent. Example: prefix('n-ws') + '.stdin'.
-def prefix(id)
-  File.join(@log, Digest::SHA256.hexdigest(id))
-end
+  已完成的说明。
 
-# Fixture-recorded environment of a running agent. Example: identity('n-ws')['GSDV_NMK_TOKEN'].
-def identity(id)
-  path = prefix(id) + '.json'
-  until_true("provider #{id} did not start") { JSON.parse(File.read(path)) if File.size?(path) }
-end
+  ## [ ]bbbbb2 未完成步骤
+
+  未完成的说明。
+MD
+# Main dialogues and N run on Claude; c-main with a session recorded before: every start must resume it.
+CMAIN_SESSION = '33333333-3333-4333-a333-333333333333'
+LEDGER = {ns: {shop: {label: 'Shop'}},
+          agents: {'c-main' => {sessions: {claude: CMAIN_SESSION}, session_providers: {claude: ''}},
+                   'c-shop' => {ns: 'shop', role: 'main', label: 'Shop'},
+                   'n1' => {ns: 'main', role: 'n', label: 'ui'},
+                   'n2' => {ns: 'shop', role: 'n', label: 'api'},
+                   'm1' => {ns: 'main', role: 'm', label: 'alpha'},
+                   'm2' => {ns: 'shop', role: 'm', label: 'beta'}},
+          branches: {repos: {'' => 'main'}}, serials: {n: 2, m: 2}}
+
+@sockets = []
 
 # GET a remote API path; parsed JSON on 200, nil otherwise. Example: get('/api/workspace').
 def get(path)
@@ -78,14 +79,26 @@ end
 
 # GET a served file as text. Example: fetch('/') -> the index page.
 def fetch(path)
-  Net::HTTP.get_response(URI("http://127.0.0.1:#{@port}#{path}")).body.to_s
+  Net::HTTP.get_response(URI("http://127.0.0.1:#{@port}#{path}")).body.to_s.dup.force_encoding('UTF-8')
 end
 
-# POST JSON; returns [status code, parsed body]. Example: post('/api/nmk/agent/input', {...}).
+# POST JSON; returns [status code, parsed body]. Example: post('/api/nmk/action', {...}).
 def post(path, body)
   uri = URI("http://127.0.0.1:#{@port}#{path}")
   response = Net::HTTP.post(uri, body.to_json, 'content-type' => 'application/json')
   [response.code.to_i, (JSON.parse(response.body) rescue response.body)]
+end
+
+# POST one NMK page action; returns the status code. Example: action(type: 'resume_pause') -> 200.
+def action(kind)
+  post('/api/nmk/action', {workspace_id: @id, action: kind}).first
+end
+
+# POST one NMK page action; returns [status code, error message or nil].
+# Example: refusal(type: 'pending', id: 'd99') -> [409, "d99: no question d99"].
+def refusal(kind)
+  code, body = post('/api/nmk/action', {workspace_id: @id, action: kind})
+  [code, body.is_a?(Hash) ? body.dig('error', 'message') : nil]
 end
 
 # Open a WebSocket through websocat; each text message arrives as one line.
@@ -96,193 +109,248 @@ def socket(path)
   io
 end
 
-# The next text message of a socket, parsed. Example: message(ws)['questions'].
+# The next text message of a socket, parsed. Example: message(ws)['ns'].
 def message(io, seconds = 20)
   line = Timeout.timeout(seconds) { io.gets }
-  abort 'FAIL socket closed without a message' unless line
+  raise 'FAIL socket closed without a message' unless line
   JSON.parse(line)
 rescue Timeout::Error
-  abort "FAIL no socket message within #{seconds} s"
+  raise "FAIL no socket message within #{seconds} s"
 end
 
-# Run `gsdv nmk` as an agent. Example: cli(n, 'ask-user', 'Which?').
-def cli(scope, *args)
-  env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-  out, err, status = Open3.capture3(env, @binary, 'nmk', *NmkWhy.args(args))
-  abort "FAIL nmk #{args.join(' ')} as #{env['GSDV_AGENT_ID']}: #{err}" unless status.success?
-  JSON.parse(out)
+# The current page snapshot. Example: snapshot['ns'].map { |ns| ns['id'] } -> ["main", "shop"].
+def snapshot
+  get("/api/nmk?#{URI.encode_www_form(workspace_id: @id)}")
 end
 
-# Run git in a directory as the user would. Example: git(@workspace, 'status').
-def git(dir, *args)
-  out, err, status = Open3.capture3({ 'HOME' => @home }, 'git', *args, chdir: dir)
-  abort "FAIL git #{args.join(' ')}: #{err}" unless status.success?
-  out
+# Lines typed into agent `id`'s terminal that contain `text`. Example: typed(t, 'm1', 'hi') -> 1.
+def typed(t, id, text)
+  t.rows(id, '.inputs').count { |row| row['via'] == 'terminal' && row['text'].include?(text) }
 end
 
-binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
-@socket = "gsdv-web-nmk-#{Process.pid}"
-@pane = 'wn:0.0'
-@sockets = []
-dir = Dir.mktmpdir('web-nmk', '/tmp')
 begin
-  root = File.realpath(dir)
-  @workspace = File.join(root, 'workspace')
-  @log = File.join(root, 'providers')
-  @store = File.join(root, 'store', 'store.json')
-  @home = File.join(root, 'home')
-  @binary = File.join(root, 'gsdv')
-  bin = File.join(root, 'bin')
-  project = File.join(@workspace, 'gsdv-spec', 'ps', 'p001.desktop')
-  FileUtils.mkdir_p([project, @log, File.dirname(@store), @home, bin], mode: 0o700)
-  abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
-  system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
-  fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
-  %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
-  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n意图：e2e\n")
-  File.write(project + '/root.md', "# Desktop\n")
-  File.write(project + '/t001.task-flow.md', "# Flow\n\n流程任务。\n\n## [ ]aaaaaa Alpha\n\nAlpha 的行为。\n\n### 需要验证如下\n#### Alpha case {#ca01}\n")
-  git(@workspace, 'init', '-q', '-b', 'main')
-  git(@workspace, 'config', 'user.name', 'NMK Fixture')
-  git(@workspace, 'config', 'user.email', 'nmk@example.test')
-  git(@workspace, 'add', '-A')
-  git(@workspace, 'commit', '-q', '-m', 'base')
-  asked = (Time.now.to_f * 1000).to_i - 5 * 60_000
-  decisions = {d1: {answerer: 'n-i-e2e', manager: '', worker: nil, change_id: '', kind: 'user',
-                    question: 'Which timeout?', options: %w[30s 60s], recommend: '30s', answer: nil, at: asked}}
-  nmk = {enabled: true, managers: {m1: 'M1'}, intents: {'e2e' => 'm1'}, changes: {}, decisions: decisions}
-  LeaseGate.local(@workspace)
-  @port = TCPServer.open('127.0.0.1', 0) { |server| server.addr[1] }
-  File.write(@store, {active: 0, language: 'english',
-                      runtime_settings: {remote_server_enabled: true, remote_server_host: '127.0.0.1', remote_server_port: @port},
-                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
-  host_path = ENV.fetch('PATH').split(':').reject { |path| %w[codex claude].any? { |name| File.executable?(File.join(path, name)) } }
-  env = ['env', '-i', "HOME=#{@home}", "PATH=#{[bin, *host_path].join(':')}", "TMPDIR=#{root}",
-         "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
-         'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600',
-         'GSDV_NMK_CONNECT_TIMEOUT_SECS=30']
-  command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
-  tmux('new-session', '-d', '-x', '200', '-y', '60', '-c', @workspace, '-s', 'wn', "exec #{command}")
-  until_true('gsdv did not start') { screen.include?('Ctrl+Q') }
+  NmkV2Tui.run('web-nmk', LEDGER, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '5') do |t|
+    t.add_files('gsdv-spec/ps/p002.app/root.md' => "# app\n\n项目说明。\n",
+                'gsdv-spec/ps/p002.app/t001.task-work.md' => TASK)
+    @port = TCPServer.open('127.0.0.1', 0) { |server| server.addr[1] }
+    store = File.join(t.run_dir, 'store.json')
+    File.write(store, JSON.generate(active: 0,
+                                    runtime_settings: {remote_server_enabled: true, remote_server_host: '127.0.0.1',
+                                                       remote_server_port: @port},
+                                    workspaces: [{path: t.workspace, agent_kind: 'codex', nmk_settings: NmkV2Tui.settings({main: 'claude', n: 'claude'})}]))
+    t.start
+    t.baseline
 
-  # list: the workspace is marked NMK; /api/nmk lists d1 for its asker.
-  workspace = until_true('no NMK workspace in /api/workspace') do
-    get('/api/workspace')&.fetch('workspaces')&.find { |item| item['nmk'] == true }
+    # snapshot: the shared view model, NS by NS.
+    workspace = t.wait_for('an NMK workspace in /api/workspace') do
+      get('/api/workspace')&.fetch('workspaces')&.find { |item| item['nmk'] == true }
+    end
+    @id = workspace.fetch('workspace_id')
+    query = URI.encode_www_form(workspace_id: @id)
+    page = t.wait_for('the snapshot with the loaded tree') do
+      current = snapshot
+      current if current && !current['loading'] && current['ns'].any? { |ns| ns['tree'].any? { |row| row['title'] == '未完成步骤' } }
+    end
+    main, shop = page['ns']
+    t.check(page['ns'].map { |ns| ns['id'] } == %w[main shop], 'NS rows Main, Shop', page['ns'])
+    t.check(main['main'] == 'c-main' && shop['main'] == 'c-shop' && shop['label'] == 'Shop', 'main dialogues', page['ns'])
+    t.check(main['n'] == [{'id' => 'n1', 'label' => 'ui', 'live' => {'running' => false, 'activity' => 'unknown', 'spinning' => false, 'unconnected' => false}}],
+            'tab N', main['n'])
+    t.check(main['m'].map { |m| [m['id'], m['ks'], m['live']['running']] } == [['m1', 0, false]], 'tab M of Main', main['m'])
+    t.check(shop['m'].map { |m| m['id'] } == ['m2'] && shop['n'].map { |n| n['id'] } == ['n2'], 'tabs of Shop', shop)
+    titles = main['tree'].map { |row| row['title'] }
+    t.check(!titles.include?('已完成步骤') && main['tree'].all? { |row| row.key?('depth') }, 'unfinished tree only', main['tree'])
+    t.check(page['pending'].empty? && page['pause'].nil? && !page.key?('detail'), 'nothing pending yet', page)
+    pushes = socket("/api/nmk/ws?#{query}")
+    first = message(pushes)
+    t.check(first['ns'].map { |ns| ns['id'] } == %w[main shop], 'the socket sends the snapshot', first)
+    puts "ok snapshot: NS #{first['ns'].map { |ns| ns['label'] }.join(', ')}; tree #{titles.join(' / ')}"
+
+    # input: the agent page's text starts the stopped M and reaches its terminal.
+    %w[m1 m2].each do |m|
+      t.wait_for("#{m} accepted input", 60) do
+        code, = post('/api/nmk/agent/input', {workspace_id: @id, agent: m, text: "hello #{m}"})
+        code == 200 || (sleep(1) && false)
+      end
+      t.wait_for("#{m} typed line") { typed(t, m, "hello #{m}").positive? }
+    end
+    t.check(typed(t, 'm1', 'hello m1') == 1, 'one typed line', t.rows('m1', '.inputs'))
+    puts 'ok input: the agent page started m1 and m2; each read its line once'
+
+    # pending: the list arrives on the socket grouped by NS.
+    t.check(t.run('m1', ['ask', '导出要不要支持 Excel？', '--option', '只要 CSV', '--option', 'CSV 和 Excel',
+                         '--recommend', '只要 CSV'])['status'].zero?, 'm1 asks d1')
+    t.check(t.run('m2', ['ask', '列名用中文还是英文？'])['status'].zero?, 'm2 asks d2')
+    pushed = t.wait_for('a pushed snapshot with both groups', 40) do
+      update = message(pushes)
+      update if update['pending'].size == 2
+    end
+    groups = pushed['pending'].map { |group| [group['ns'], group['main'], group['items'].map { |q| q['id'] }] }
+    t.check(groups == [['main', 'c-main', ['d1']], ['shop', 'c-shop', ['d2']]], 'pending grouped by NS', groups)
+    d1 = pushed['pending'][0]['items'][0]
+    t.check(d1['asker'] == 'm1' && d1['options'] == ['只要 CSV', 'CSV 和 Excel'] && d1['recommend'] == '只要 CSV', 'd1 fields', d1)
+    t.check(pushed['ns'].map { |ns| ns['pending'].size } == [1, 1], 'each NS counts its own', pushed['ns'])
+    puts "ok pending: #{groups.inspect}"
+
+    # click: the §6 flow through the API; the desktop's center is not the page's.
+    centers = t.events('center').size
+    t.check(action(type: 'pending', id: 'd2') == 200, 'pending d2 accepted')
+    t.saved('focus d2') { |l| l.dig('ns', 'shop', 'focus') == 'd2' }
+    t.wait_for('c-shop got d2', 60) { typed(t, 'c-shop', '这是待确认 d2：列名用中文还是英文？').positive? }
+    text = t.rows('c-shop', '.inputs').find { |row| row['text'].include?('这是待确认 d2') }['text']
+    t.check(text.include?('用户回复 done 时执行 `gsdv nmk answer d2 <结论>`'), 'd2 closing prompt', text)
+    focused = t.wait_for('d2 focused in the snapshot') { (current = snapshot) && current['pending'][1]['items'][0]['focus'] && current }
+    t.check(!focused.key?('detail'), 'no detail in the snapshot', focused)
+    t.check(action(type: 'pending', id: 'd2') == 200, 'second click accepted')
+    t.wait_for('journal: second click') { t.events('pending').count { |row| row['question'] == 'd2' } == 2 }
+    sleep 2
+    t.check(typed(t, 'c-shop', '这是待确认 d2') == 1, 'd2 pasted exactly once', t.rows('c-shop', '.inputs'))
+    t.check(t.pids('c-main').empty?, 'the other NS main dialogue stays down')
+    t.check(t.events('pending').select { |row| row['question'] == 'd2' }.all? { |row| row['origin'] == 'web' }, 'pending rows from the web',
+            t.events('pending'))
+    t.check(t.events('center').size == centers, 'the desktop center unchanged by the web click', t.events('center'))
+    t.check(!t.screen.include?('native session c-shop'), 'c-shop not in the desktop center', t.screen)
+    puts 'ok click: focus d2, c-shop started and got d2 once; the desktop center unchanged'
+
+    # open_ns: a click on an NS row starts its main dialogue, resuming its recorded Claude session.
+    t.check(action(type: 'open_ns', ns: 'main') == 200, 'open_ns accepted')
+    t.wait_for('c-main started', 60) { t.pids('c-main').any? }
+    t.wait_for('c-main runs in the snapshot') { snapshot['ns'][0]['main_live']['running'] }
+    started = t.wait_for('c-main session row') { t.rows('c-main', '.sessions').last }
+    t.check(started['resumed'] && started['thread'] == CMAIN_SESSION, 'c-main resumed its recorded session', started)
+    argv = t.argv('c-main')
+    t.check(argv.each_cons(2).include?(['--resume', CMAIN_SESSION]), 'claude --resume <recorded id>', argv)
+    t.check((argv & %w[-p --print --continue -c --fork-session --session-id]).empty?, 'no fresh or forked session flags', argv)
+    t.check(t.events('center').size == centers, 'the desktop center unchanged by open_ns', t.events('center'))
+    t.check(!t.screen.include?('native session c-main'), 'c-main not in the desktop center', t.screen)
+    # The main dialogue's page: its session stream, then text from the page.
+    conversation = socket("/api/nmk/agent/session/ws?#{URI.encode_www_form(workspace_id: @id, agent: 'c-main')}")
+    streamed = t.wait_for('session_reset of c-main') do
+      update = message(conversation)
+      update if update['type'] == 'session_reset'
+    end
+    code, = post('/api/nmk/agent/input', {workspace_id: @id, agent: 'c-main', text: 'hello c-main'})
+    t.check(code == 200, 'c-main input accepted', code)
+    t.wait_for('c-main typed line', 60) { typed(t, 'c-main', 'hello c-main').positive? }
+    sleep 1
+    t.check(typed(t, 'c-main', 'hello c-main') == 1, 'one typed line in c-main', t.rows('c-main', '.inputs'))
+    t.check(t.pids('c-main').size == 1 && t.rows('c-main', '.sessions').size == 1, 'no second c-main launch', t.rows('c-main', '.sessions'))
+    t.check(t.ledger.dig('agents', 'c-main', 'sessions', 'claude') == CMAIN_SESSION, 'the recorded session kept', t.ledger['agents']['c-main'])
+    t.check(t.events('center').size == centers, 'the desktop center unchanged by the page input', t.events('center'))
+    # A desktop click is what moves the desktop center (and the journal shows it).
+    t.show('c-main')
+    t.wait_for('journal: desktop center c-main') { t.events('center').last&.dig('agent') == 'c-main' }
+    t.wait_for('c-main on the desktop screen') { t.screen.include?('native session c-main') }
+    puts "ok open_ns: c-main resumed #{CMAIN_SESSION} (#{streamed['type']}, page input once); desktop center only by the desktop"
+
+    # refused: the runtime's reason comes back to the page.
+    [[{type: 'pending', id: 'd99'}, /\Ad99: no question d99\z/],
+     [{type: 'open_ns', ns: 'nope'}, /\Ac-nope: no agent c-nope/],
+     [{type: 'new_ns', id: 'a b'}, /\Aa b: .+/]].each do |kind, reason|
+      code, message = refusal(kind)
+      t.check(code == 409 && message.to_s.match?(reason), "refused #{kind.to_json}", [code, message])
+    end
+    puts "ok refused: #{refusal(type: 'pending', id: 'd99').last}"
+
+    # halt and 确认恢复.
+    t.check(t.run('m1', ['halt', '磁盘满'])['status'].zero?, 'm1 halt')
+    pause = t.wait_for('the pause in the snapshot') { snapshot['pause'] }
+    t.check(pause['reported_by'] == 'm1' && pause['reason'] == '磁盘满', 'pause fields', pause)
+    t.check(action(type: 'resume_pause') == 200, 'resume accepted')
+    t.saved('no pause') { |l| l['environment_pause'].nil? }
+    t.wait_for('journal resume') { t.events('resume').any? { |row| row['reported_by'] == 'm1' && row['by'] == 'user' } }
+    t.wait_for('the snapshot without the pause') { snapshot['pause'].nil? }
+    puts 'ok halt: the pause showed; resume_pause lifted it'
+
+    # new_ns: + NS.
+    t.check(action(type: 'new_ns', id: 'billing', label: 'Billing') == 200, 'new_ns accepted')
+    t.saved('NS billing') { |l| l.dig('ns', 'billing', 'label') == 'Billing' && l.dig('agents', 'c-billing', 'role') == 'main' }
+    t.wait_for('billing in the snapshot') { snapshot['ns'].any? { |ns| ns['id'] == 'billing' && ns['main'] == 'c-billing' } }
+    t.check(action(type: 'new_ns', id: '  ') == 400, 'an empty NS ID is refused')
+    code, = post('/api/nmk/agent/input', {workspace_id: @id, agent: 'k13', text: 'hi'})
+    t.check(code == 404, 'a K is not an agent of the page', code)
+    puts 'ok new_ns: billing with c-billing; empty ID 400; K 404'
+
+    # panel: m1's Live Panel with its figures as placeholders.
+    scope = JSON.parse(File.read(t.peer('m1', '.json')))
+    panel_scope = {workspace: scope.fetch('GSDV_WORKSPACE_DIR'), terminal: 'agent:m1'}.to_json
+    markdown = "## Result\n\nAll green.\n\n```chart\n{\"type\":\"interval\",\"data\":[{\"a\":\"x\",\"b\":1}],\"encode\":{\"x\":\"a\",\"y\":\"b\"}}\n```\n\n" \
+               "Between.\n\n```g6\n{\"data\":{\"nodes\":[{\"id\":\"a\"}]}}\n```\n\n```mermaid\ngraph LR\n  A --> B\n```\n\nAfter.\n"
+    out, err, status = Open3.capture3({'HOME' => File.join(t.run_dir, 'home'), 'GSDV_HOOK_ENDPOINT' => scope.fetch('GSDV_HOOK_ENDPOINT'),
+                                       'GSDV_PANEL_SCOPE' => panel_scope},
+                                      File.join(t.run_dir, 'gsdv'), 'panel', 'open', '--id', 'report', '--title', 'Report', '--md', markdown)
+    t.check(status.success?, 'panel open', "#{out} #{err}")
+    panels = socket("/api/nmk/agent/panel/ws?#{URI.encode_www_form(workspace_id: @id, agent: 'm1')}")
+    shown = t.wait_for('the panel on the socket') do
+      update = message(panels)
+      update if update['panels'].any?
+    end
+    blocks = shown['panels'].first.fetch('blocks')
+    kinds = blocks.map { |block| block['type'] == 'figure' ? "figure:#{block['kind']}" : block['type'] }
+    t.check(kinds == %w[md figure:chart md figure:g6 figure:mermaid md], 'panel blocks', kinds)
+    t.check(blocks.none? { |block| block['text'].to_s.match?(/interval|graph LR|nodes/) }, 'figure sources cut out', blocks)
+    other = socket("/api/nmk/agent/panel/ws?#{URI.encode_www_form(workspace_id: @id, agent: 'c-main')}")
+    t.check(message(other)['panels'] == [], 'c-main sees no panel')
+    puts "ok panel: #{kinds.join(', ')}"
+
+    # session: a stopped N says so; the running M streams its session.
+    stopped = socket("/api/nmk/agent/session/ws?#{URI.encode_www_form(workspace_id: @id, agent: 'n1')}")
+    t.check(message(stopped)['type'] == 'agent_not_running', 'n1 not running')
+    sleep 1
+    t.check(t.pids('n1').empty?, 'viewing n1 does not start it')
+    session = socket("/api/nmk/agent/session/ws?#{URI.encode_www_form(workspace_id: @id, agent: 'm1')}")
+    reset = t.wait_for('session_reset of m1') do
+      update = message(session)
+      update if update['type'] == 'session_reset'
+    end
+    puts "ok session: n1 agent_not_running; m1 #{reset['type']}"
+
+    # notes: what the user has to see to on an agent comes with the snapshot, in status's words.
+    dialog = File.join(t.peers, 'dialog-n2')
+    File.write(dialog, "Do you trust the files in this folder?\n")
+    t.wait_for('n2 at its dialog', 60) do
+      post('/api/nmk/agent/input', {workspace_id: @id, agent: 'n2', text: 'hello n2'})
+      sleep 1
+      File.exist?(t.peer('n2', '.dialog'))
+    end
+    notes = -> { snapshot['ns'].find { |ns| ns['id'] == 'shop' }['notes'] }
+    note = t.wait_for('n2 marked in the snapshot') { notes.call['n2'] }
+    t.check(note.size == 1 && note[0].include?('没连上') && note[0].include?('打开 n2 的终端处理'), 'the note in words', note)
+    File.delete(dialog)
+    t.wait_for('the note goes') { notes.call.empty? }
+    puts "ok notes: #{note[0]}"
+
+    # bundle: the served page carries the NMK v2 page.
+    index = fetch('/')
+    scripts = index.scan(%r{src="(/assets/[^"]+\.js)"}).flatten
+    bundle = scripts.map { |path| fetch(path) }.join
+    %w[/api/nmk/action nmk-page__note /api/nmk/ws 确认恢复 此图请在桌面端查看 resume_pause new_ns].each do |part|
+      t.check(bundle.include?(part), "the bundle has #{part}", scripts)
+    end
+    puts "ok bundle: #{scripts.join(', ')}"
+
+    # waits: a click before the lease check answered is answered with its outcome.
+    [["## gsdv\n\n#{LeaseGate::LINE}\n", 200, nil], ['', 409, 'lease is not settled yet']].each do |text, status, reason|
+      t.stop
+      LeaseGate.hold(t.workspace)
+      before = t.pids('c-shop').size
+      t.start
+      t.wait_for('the page serves the NMK view') { snapshot&.dig('ns') }
+      asked = Thread.new { refusal(type: 'open_ns', ns: 'shop') }
+      t.check(asked.join(2).nil? && t.pids('c-shop').size == before, 'open_ns waits for the check')
+      LeaseGate.answer(t.workspace, text)
+      code, message = asked.value
+      t.check(code == status && message.to_s.include?(reason.to_s), "open_ns once the check answered: #{status}", [code, message])
+      started = -> { t.pids('c-shop').size - before }
+      status == 200 ? t.wait_for('c-shop started') { started.call == 1 } : t.check(started.call.zero?, 'c-shop not started')
+    end
+    puts 'ok waits: open_ns before the lease check: 200 and c-shop once it passed, 409 when not settled'
+    puts 'PASS web_nmk_page'
   end
-  id = workspace.fetch('workspace_id')
-  query = URI.encode_www_form(workspace_id: id)
-  # The tree loads in the background; the asker's caption comes from it.
-  snapshot = until_true('/api/nmk did not name d1 by its intent') do
-    current = get("/api/nmk?#{query}")
-    current if current&.fetch('questions')&.any? { |q| q['agent_label'] == 'N · e2e' }
-  end
-  questions = snapshot.fetch('questions')
-  d1 = questions.find { |question| question['id'] == 'd1' }
-  abort "FAIL d1 missing: #{snapshot}" unless d1 && questions.size == 1
-  abort "FAIL d1 agent: #{d1}" unless d1['agent'] == 'n-i-e2e' && d1['agent_label'] == 'N · e2e'
-  abort "FAIL d1 fields: #{d1}" unless d1['options'] == %w[30s 60s] && d1['recommend'] == '30s' && d1['waited_minutes'].to_i >= 5
-  puts "PASS list: #{d1.slice('id', 'agent', 'agent_label', 'waited_minutes')}"
-
-  # tree: the shared tree model's rows, Alpha owned by the intent's N.
-  tree = until_true('the tree lacks step Alpha') do
-    rows = get("/api/nmk?#{query}")&.fetch('tree')
-    rows if rows&.any? { |row| row['title'] == 'Alpha' }
-  end
-  alpha = tree.find { |row| row['title'] == 'Alpha' }
-  task = tree.find { |row| row['node_id'].end_with?('-t001') }
-  abort "FAIL tree rows: #{tree}" unless task && alpha['level'] > task['level'] && alpha['owner'] == 'n-i-e2e' && alpha['ref'].nil?
-  abort "FAIL tree ids: #{alpha}" unless alpha['id'].end_with?('aaaaaa') && alpha['node_id'].end_with?('aaaaaa')
-  puts "PASS tree: #{tree.size} rows; #{alpha.slice('level', 'id', 'owner')}"
-
-  snapshots = socket("/api/nmk/ws?#{query}")
-  first = message(snapshots)
-  abort "FAIL first pushed snapshot: #{first}" unless first['questions'].map { |q| q['id'] } == ['d1']
-
-  # stopped: the workspace N has nothing to do, so gsdv did not start it.
-  n = 'n-ws'
-  abort 'FAIL the workspace N already ran' if File.exist?(prefix(n) + '.json')
-  stopped = socket("/api/nmk/agent/session/ws?#{URI.encode_www_form(workspace_id: id, agent: n)}")
-  notice = message(stopped)
-  abort "FAIL stopped notice: #{notice}" unless notice['type'] == 'agent_not_running'
-  puts 'PASS stopped: the session socket of the stopped workspace N says agent_not_running'
-
-  # input: the text starts the N and reaches its terminal with Enter.
-  code, body = post('/api/nmk/agent/input', {workspace_id: id, agent: n, text: 'hello from web'})
-  abort "FAIL input: #{code} #{body}" unless code == 200 && body['ok'] == true
-  scope = identity(n)
-  stdin = prefix(n) + '.stdin'
-  typed = until_true('the text never reached the terminal') do
-    text = File.binread(stdin) if File.exist?(stdin)
-    text if text&.include?('hello from web') && text.match?(/hello from web.*(\r|\e\[13u)/m)
-  end
-  puts "PASS input: started #{n}; its terminal read #{typed.inspect}"
-
-  # push: a second question for the user arrives on the snapshot socket.
-  asked2 = cli(scope, 'ask-user', 'Which retry?', '--option', 'one', '--option', 'two', '--recommend', 'two')
-  pushed = until_true('no pushed snapshot with the new question') do
-    update = message(snapshots)
-    update if update['questions'].any? { |q| q['agent'] == n && q['question'] == 'Which retry?' }
-  end
-  abort "FAIL pushed questions: #{pushed['questions']}" unless pushed['questions'].size == 2
-  puts "PASS push: the socket sent the snapshot again with #{asked2.slice('decision_id', 'id').values.first || 'the new question'} from #{n}"
-
-  # tell: 「改」 on Alpha reaches its owner N as the user's words about the node.
-  code, body = post('/api/nmk/agent/input', {workspace_id: id, agent: 'n-i-e2e', text: 'ready'})
-  abort "FAIL owner input: #{code} #{body}" unless code == 200
-  identity('n-i-e2e')
-  code, body = post('/api/nmk/tell', {workspace_id: id, node_id: alpha['node_id'], text: 'tighten the timeout'})
-  abort "FAIL tell: #{code} #{body}" unless code == 200 && body['ok'] == true
-  told = until_true('the owner N never read the tell') do
-    path = prefix('n-i-e2e') + '.messages'
-    File.file?(path) && File.readlines(path).map { |line| JSON.parse(line) }.find { |m| m.include?('说：tighten the timeout') }
-  end
-  abort "FAIL tell names no node: #{told}" unless told.include?('Alpha')
-  code, = post('/api/nmk/tell', {workspace_id: id, node_id: alpha['node_id'], text: '  '})
-  abort "FAIL empty tell accepted: #{code}" unless code == 400
-  puts "PASS tell: n-i-e2e read #{told.lines.grep(/tighten/).first.to_s.strip.inspect}"
-
-  # panel: the N's panel, opened from its terminal scope, with the chart cut out.
-  panel_scope = {workspace: scope.fetch('GSDV_WORKSPACE_DIR'), terminal: "agent:#{n}"}.to_json
-  markdown = "## Result\n\nAll green.\n\n```chart\n{\"type\":\"interval\",\"data\":[{\"a\":\"x\",\"b\":1}],\"encode\":{\"x\":\"a\",\"y\":\"b\"}}\n```\n\nAfter the chart.\n"
-  out, err, status = Open3.capture3({'HOME' => @home, 'GSDV_HOOK_ENDPOINT' => scope.fetch('GSDV_HOOK_ENDPOINT'),
-                                     'GSDV_PANEL_SCOPE' => panel_scope},
-                                    @binary, 'panel', 'open', '--id', 'report', '--title', 'Report', '--md', markdown)
-  abort "FAIL panel open: #{out} #{err}" unless status.success?
-  panels = socket("/api/nmk/agent/panel/ws?#{URI.encode_www_form(workspace_id: id, agent: n)}")
-  shown = until_true('the panel did not reach the socket') do
-    update = message(panels)
-    update if update['panels'].any?
-  end
-  report = shown['panels'].first
-  blocks = report.fetch('blocks')
-  kinds = blocks.map { |block| block['type'] == 'figure' ? "figure:#{block['kind']}" : block['type'] }
-  abort "FAIL panel blocks: #{blocks}" unless report['title'] == 'Report' && kinds == ['md', 'figure:chart', 'md']
-  abort "FAIL panel markdown: #{blocks}" unless blocks[0]['text'].include?('All green.') && blocks[2]['text'].include?('After the chart.')
-  abort "FAIL the chart source leaked: #{blocks}" if blocks.any? { |block| block['text'].to_s.include?('interval') }
-  other = socket("/api/nmk/agent/panel/ws?#{URI.encode_www_form(workspace_id: id, agent: 'n-i-e2e')}")
-  abort 'FAIL another agent sees the panel' unless message(other)['panels'] == []
-  puts "PASS panel: #{kinds.join(', ')} for #{n}; n-i-e2e sees no panel"
-
-  # session: the running N's conversation stream starts with its session.
-  session = socket("/api/nmk/agent/session/ws?#{URI.encode_www_form(workspace_id: id, agent: n)}")
-  reset = until_true('no session_reset') do
-    update = message(session)
-    update if update['type'] == 'session_reset' && !update['session_id'].to_s.empty?
-  end
-  puts "PASS session: session_reset #{reset.slice('session_id', 'agent_kind')}"
-
-  # bundle: the served page carries the NMK page.
-  page = fetch('/')
-  scripts = page.scan(%r{src="(/assets/[^"]+\.js)"}).flatten
-  bundle = scripts.map { |path| fetch(path) }.join
-  abort "FAIL the served bundle lacks the NMK page (#{scripts})" unless bundle.include?('/api/nmk/ws') && bundle.include?('View this figure on the desktop')
-  puts "PASS bundle: #{scripts.join(', ')} contains the NMK page"
 ensure
-  @sockets&.each do |io|
+  @sockets.each do |io|
     Process.kill('TERM', io.pid) rescue nil
     io.close rescue nil
   end
-  E2eCleanup.stop_tmux(@socket)
-  E2eCleanup.remove_dir(dir)
 end
 RUBY

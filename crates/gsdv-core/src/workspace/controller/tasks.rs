@@ -7,6 +7,7 @@ pub fn terminal_runtime_sink_event_label(kind: TerminalRuntimeEventKind) -> &'st
         TerminalRuntimeEventKind::Output => "terminal.sink.output",
         TerminalRuntimeEventKind::StateChanged => "terminal.sink.state_changed",
         TerminalRuntimeEventKind::Repaint => "terminal.sink.repaint",
+        TerminalRuntimeEventKind::Activity(_) => "terminal.sink.activity",
     }
 }
 
@@ -175,9 +176,11 @@ pub async fn run_external_hook_server(
                 }
                 match hook::parse_hook_payload(&payload) {
                     Ok(event) if event.key == crate::nmk_socket::KEY => {
+                        // The client waits for its reply, so its ancestors are still there.
+                        let peer = hook::peer_ancestry(&stream).await;
                         crate::nmk_socket::serve(stream, &event.data, |request, reply| {
                             if tx
-                                .send(AppEvent::Nmk(RuntimeEvent::Request(request, reply)))
+                                .send(AppEvent::Nmk(RuntimeEvent::Request(request, peer, reply)))
                                 .is_err()
                             {
                                 return false;
@@ -185,34 +188,6 @@ pub async fn run_external_hook_server(
                             repaint_ctx.request_repaint();
                             true
                         })
-                        .await;
-                    }
-                    Ok(event) if event.key == crate::nmk_overview::request::KEY => {
-                        crate::nmk_overview::request::serve(
-                            stream,
-                            &event.data,
-                            |request, reply| {
-                                let event = if request.markdown {
-                                    OverviewEvent::Markdown {
-                                        workspace: request.workspace,
-                                        reply,
-                                    }
-                                } else {
-                                    OverviewEvent::Open {
-                                        workspace: request.workspace,
-                                        panel: request.panel.unwrap_or_else(|| {
-                                            crate::nmk_overview::DEFAULT_PANEL.to_owned()
-                                        }),
-                                        reply: Some(reply),
-                                    }
-                                };
-                                if tx.send(AppEvent::NmkOverview(event)).is_err() {
-                                    return false;
-                                }
-                                repaint_ctx.request_repaint();
-                                true
-                            },
-                        )
                         .await;
                     }
                     Ok(event) if event.key == crate::lease_cli::KEY => {
@@ -233,7 +208,14 @@ pub async fn run_external_hook_server(
                         // 面板长连接：之后连续读取帧，按批投递。
                         serve_panel_stream(stream, &event.data, tx).await;
                     }
-                    Ok(event) => {
+                    Ok(mut event) => {
+                        // Agent hooks wait for the close: gsdv drops those of NMK agents.
+                        if matches!(
+                            event.key.as_str(),
+                            hook::AGENT_SESSION_KEY | hook::AGENT_FILES_KEY
+                        ) {
+                            event.peer = hook::peer_ancestry(&stream).await;
+                        }
                         hook::hook_info(format_args!(
                             "server parsed key={} data={}",
                             event.key, event.data
@@ -770,7 +752,7 @@ impl WorkspaceController {
             return;
         };
         if key.kind == TerminalSurfaceKind::Agent
-            && slot.data.nmk.mode == crate::nmk_model::WorkspaceMode::Nmk
+            && slot.data.nmk_settings.mode == crate::nmk_model::WorkspaceMode::Nmk
         {
             return;
         }
@@ -821,14 +803,10 @@ impl WorkspaceController {
         key: TerminalSpawnKey,
         result: Result<WorkspaceTerminalHost, String>,
     ) {
-        let Some(slot) = self
-            .workspace
-            .slots
-            .iter_mut()
-            .find(|slot| slot.id == key.ws)
-        else {
+        let Some(index) = self.workspace.slot_index(key.ws) else {
             return;
         };
+        let slot = &mut self.workspace.slots[index];
         if key.kind == TerminalSurfaceKind::Agent && slot.data.path != key.workspace_path {
             return;
         }
@@ -836,7 +814,7 @@ impl WorkspaceController {
         match result {
             Ok(host) => match key.kind {
                 TerminalSurfaceKind::Agent => {
-                    let slot = hosts.agents.entry(key.agent_slot).or_default();
+                    let slot = hosts.agents.entry(key.agent_slot.clone()).or_default();
                     if slot.manually_stopped {
                         return;
                     }
@@ -845,8 +823,11 @@ impl WorkspaceController {
                     if !slot.accepts_launch(host.launch_id.as_deref().unwrap_or("")) {
                         return;
                     }
+                    // What it reported before it was attached here.
+                    let activity = host.activity();
                     slot.host = Some(host);
                     slot.error = None;
+                    self.set_agent_slot_activity(index, &key.agent_slot, activity);
                 }
                 TerminalSurfaceKind::Workspace => {
                     hosts.workspace = Some(host);

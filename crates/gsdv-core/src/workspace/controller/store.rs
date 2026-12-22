@@ -30,26 +30,43 @@ impl WorkspaceController {
         self.workspace.workspace_store_dirty_at = None;
         self.start_workspace_store_save(Some(self.port.clone()));
     }
-    /// Handle the background result in the app drain, e.g. ENOSPC -> retry and suspend new NMK work.
+    /// Handle the background result in the app drain, e.g. ENOSPC -> retry and pause NMK's
+    /// write commands until a save succeeds; Ok marks the ledgers it wrote as saved.
     pub fn workspace_store_saved(&mut self, result: Result<(), String>) {
         self.workspace_store_save_pending = false;
+        let saving = std::mem::take(&mut self.workspace_store_saving_ledgers);
         match result {
             Ok(()) => {
+                for (path, rev) in saving {
+                    if let Some(index) = self.workspace.slot_index_by_path(&path) {
+                        self.workspace.slots[index].data.nmk_ledger.saved(rev);
+                    }
+                    // A closed workspace's write is done unless it changed again meanwhile.
+                    if self
+                        .pending_closed_ledgers
+                        .get(&path)
+                        .is_some_and(|write| write.rev == rev)
+                    {
+                        self.pending_closed_ledgers.remove(&path);
+                    }
+                }
                 if self.workspace.workspace_store_dirty_at.is_none() {
                     self.workspace.nmk_defaults_dirty = false;
                 }
                 self.workspace_store_retry_at = None;
-                if self.workspace.workspace_store_dirty_at.is_none()
-                    && self.workspace.workspace_store_paused.send_replace(false)
-                {
-                    self.enter_nmk_workspace();
+                if self.workspace.workspace_store_dirty_at.is_none() {
+                    self.workspace.workspace_store_paused.send_replace(None);
                 }
             }
             Err(error) => {
                 self.workspace.mark_workspace_store_dirty();
                 self.workspace_store_retry_at = Some(Instant::now() + WORKSPACE_STORE_RETRY_DELAY);
-                if !self.workspace.workspace_store_paused.send_replace(true) {
-                    self.workspace.pause_nmk_for_store_failure(&error);
+                if self
+                    .workspace
+                    .workspace_store_paused
+                    .send_replace(Some(error.clone()))
+                    .is_none()
+                {
                     self.push_toast(
                         format!("Save workspace: {error}. NMK paused."),
                         ToastLevel::Error,
@@ -72,7 +89,21 @@ impl WorkspaceController {
         let focus_filter_enabled = self.focus_filter_enabled;
         let spotlight_agents = self.spotlight_agents.clone();
         let spotlight_rank_mode = self.spotlight_rank_mode;
-        let closed = self.pending_closed_nmk.clone();
+        // Which ledger revisions this snapshot writes (open workspaces, then closed ones).
+        self.workspace_store_saving_ledgers = workspaces
+            .iter()
+            .filter_map(|workspace| {
+                let write = workspace.nmk_ledger.unsaved()?;
+                Some((workspace.path.clone(), write.rev))
+            })
+            .chain(
+                self.pending_closed_ledgers
+                    .iter()
+                    .map(|(path, write)| (path.clone(), write.rev)),
+            )
+            .collect();
+        let closed: Vec<crate::nmk_ledger::LedgerWrite> =
+            self.pending_closed_ledgers.values().cloned().collect();
         let defaults = self
             .workspace
             .nmk_defaults_dirty
@@ -106,7 +137,7 @@ impl WorkspaceController {
         let saved = self.finish_workspace_store_save();
         if self.workspace.workspace_store_dirty_at.take().is_some()
             || saved.is_err()
-            || *self.workspace.workspace_store_paused.borrow()
+            || self.workspace.workspace_store_paused.borrow().is_some()
         {
             self.start_workspace_store_save(None);
             if let Err(error) = self.finish_workspace_store_save() {
