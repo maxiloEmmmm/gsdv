@@ -34,7 +34,12 @@ impl WorkspaceRuntime {
     /// missing field `branch` …"); a readable or fresh ledger -> None.
     pub fn nmk_ledger_unreadable(&self, path: &Path) -> Option<String> {
         let index = self.slot_index_by_path(path)?;
-        self.slots[index].data.nmk_ledger.get().err().map(str::to_owned)
+        self.slots[index]
+            .data
+            .nmk_ledger
+            .get()
+            .err()
+            .map(str::to_owned)
     }
 
     /// The NMK view of the workspace at `path`, rebuilt only when the ledger, the loaded tree,
