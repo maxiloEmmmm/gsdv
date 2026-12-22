@@ -48,6 +48,8 @@ mod menu;
 mod nmk;
 #[path = "tui/nmk_detail.rs"]
 mod nmk_detail;
+#[path = "tui/nmk_revision.rs"]
+mod nmk_revision;
 #[path = "tui/nmk_side.rs"]
 mod nmk_side;
 #[path = "tui/nmk_terminal.rs"]

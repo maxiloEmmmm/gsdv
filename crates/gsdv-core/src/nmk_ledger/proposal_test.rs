@@ -83,7 +83,7 @@ fn bind_proposal_is_checked_when_proposed_and_again_when_confirmed() {
     );
     let id = ledger.propose(MAIN_NS, bind, "ui 交给 pay", 1).unwrap();
     ledger.focus(&id).unwrap();
-    ledger.remove_agent(&m).unwrap();
+    ledger.agents.remove(&m);
     assert_eq!(
         ledger.confirm(MAIN_NS, &id, 2),
         Err(LedgerError::UnknownAgent(m))

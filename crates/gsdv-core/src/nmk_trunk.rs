@@ -136,23 +136,6 @@ pub async fn left_branch(repo: &Path, old: &str, new: &str) -> bool {
     }
 }
 
-/// Whether two heads of a branch differ outside `gsdv-spec/` (O-64): the code a trial worktree
-/// was built on changed (a pull brought others' commits, a rewrite, a landing), not only N's
-/// documents. An unreadable old commit counts as changed.
-/// Example: (main before, main after `git pull` of a teammate's main.go) -> true; an N's spec
-/// commit -> false.
-pub async fn code_moved(repo: &Path, old: &str, new: &str) -> bool {
-    let outside = format!(":(exclude){}", crate::workflow::GSDV_SPEC_DIR);
-    let args = ["diff", "--quiet", old, new, "--", ".", outside.as_str()];
-    match git_exit(repo, &args, &[]).await {
-        Ok((same, _, _)) => !same,
-        Err(error) => {
-            log::warn!("git diff --quiet {old} {new}: {error:#}");
-            true
-        }
-    }
-}
-
 /// Commit a branch points at, e.g. ("main") -> "1b42a4e…"; None when it does not exist.
 pub async fn branch_head(repo: &Path, branch: &str) -> Result<Option<String>> {
     let name = format!("{HEADS}{branch}");

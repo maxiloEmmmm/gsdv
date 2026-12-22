@@ -10,12 +10,16 @@
 #   4. with the document's editor focused, opening N `>_` and typing reaches the N's input, not
 #      the hidden editor (§10.13);
 #   5. `halt` of an M shows the pause; 「Confirm resume」 lifts it (ledger, journal `resume`);
-#   6. 「+ NS」 creates an NS with its main dialogue.
+#   6. 「+ NS」 creates an NS with its main dialogue;
+#   7. an N's spec write is one 文档变更 row (ledger and list); a click on it shows the tracked
+#      revision of its commit in the center (inserted text green), marks the row read, scrolls,
+#      and F7 closes it (journal `center`).
 # Example: tests/e2e/third_party/tui_nmk.sh [path/to/gsdv]
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
 require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
+require File.expand_path('tests/e2e/fixtures/sgr_cells.rb')
 
 TASK = <<~MD
   # work
@@ -149,6 +153,30 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   _, row_y, = t.find_text(/n1 .*: 补导出格式/)
   t.check(row_y > list_y, 'the row sits under Document changes', t.screen)
   puts 'ok document change feed: the spec write is a row in the ledger and the list'
+
+  # 8. A click on the row opens its commit's revision in the center.
+  t.find_text('Document changes · Unread 1')
+  t.click_text(/n1 .*: 补导出格式/)
+  t.find_text(/Document changes · 未完成步骤 +\[F7 Back\]/)
+  t.find_text(/you typed \d+ chars → \+7 chars/)
+  t.find_text('未完成的说明，补上导出格式。')
+  t.saved('the row read') { |l| l['doc_changes'].find { |c| c['id'] == feed['id'] }['read'] }
+  t.check(t.events('center').last['revision'] == feed['id'], 'journal: the revision is in the center', t.events('center').last)
+  raw = t.screen_inks
+  line = raw.lines.find { |l| SgrCells.cells(l).map(&:char).join.include?('未完成的说明，补上导出格式。') }
+  inks = SgrCells.word_inks(line, '，补上导出格式')
+  kept = SgrCells.word_inks(line, '未完成的说明')
+  t.check(inks[:word].uniq.size == 1 && inks[:word][0] != kept[:word][0], 'the inserted text has its own ink', [inks, kept])
+  t.find_text(/Document changes$|Document changes +│/)
+  puts 'ok a click opens the tracked revision and marks the row read'
+
+  # 9. The keyboard cannot write into it; F7 closes it.
+  t.keys('Tab', 'x', 'End', 'Home')
+  t.find_text('未完成的说明，补上导出格式。')
+  t.keys('F7')
+  t.wait_for('the center empty') { t.events('center').last['revision'].nil? }
+  t.find_text('Click an NS to open its main dialogue')
+  puts 'ok the revision is read-only and F7 closes it'
   puts 'PASS tui_nmk'
 end
 RUBY

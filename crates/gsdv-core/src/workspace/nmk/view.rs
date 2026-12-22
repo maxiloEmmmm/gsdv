@@ -6,6 +6,14 @@ use crate::nmk_read::Live;
 use crate::nmk_view::{NmkView, ViewSource};
 use std::hash::{Hash, Hasher};
 
+impl WorkspaceNodes {
+    /// The revision the center shows, e.g. center Revision(17) -> row 17's; Agent("n1") -> None.
+    fn shown_revision(&self) -> Option<&Arc<crate::nmk_doc_diff::Revision>> {
+        let id = self.center.revision()?;
+        self.revision.as_ref().filter(|shown| shown.row.id == id)
+    }
+}
+
 impl WorkspaceRuntime {
     /// Each ledger agent's process in the workspace at `index`, e.g. {"c-main": running idle,
     /// "m1": not running}; an unreadable ledger gives none.
@@ -61,6 +69,8 @@ impl WorkspaceRuntime {
         view.statuses.hash(&mut hasher);
         view.center.hash(&mut hasher);
         view.detail.hash(&mut hasher);
+        let revision = view.shown_revision();
+        revision.map(|shown| shown.stamp()).hash(&mut hasher);
         let key = hasher.finish();
         if let Some((cached, model)) = &view.view_cache
             && *cached == key
@@ -75,6 +85,7 @@ impl WorkspaceRuntime {
             statuses: &view.statuses,
             center: &view.center,
             detail: view.detail.as_deref(),
+            revision,
         }));
         self.slots[index].nmk.as_mut()?.view_cache = Some((key, model.clone()));
         Some(model)

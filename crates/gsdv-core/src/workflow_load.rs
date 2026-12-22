@@ -310,7 +310,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
             continue;
         };
         let checkout = Checkout::of(dir, repo);
-        // gsdv 的设置优先；还没设（文档里的旧行尚未导入）时读旧行：检出里有用它，否则读仓库目录里的
+        // gsdv 的设置优先；还没设时读 root.md 的 `目标分支：` 行：检出里有用它，否则读仓库目录里的
         // root.md（未提交也算）。先读检出记录、再读它的 root.md：记录在文件之后写（`spec_source::sync`），
         // 有记录就有文件；同一份记录也决定下面「读到过它」，两者不会因为加载中途别的同步建好了检出而不一致。
         let recorded = checkout.current().await;
@@ -444,7 +444,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
 
 /// 目录下规格根文件里还留着的旧 `目标分支：` 行（未提交也算）；没有规格或没有这行时 None。
 ///
-/// 适用场景：gsdv 还没设置时解析规格分支（加载、`gsdv spec graph`），之后由导入接手。例：`/r`（root.md 写
+/// 适用场景：gsdv 还没设置时解析规格分支（加载、`gsdv spec graph`）。例：`/r`（root.md 写
 /// `目标分支：main`）-> `Some("main")`。
 pub fn root_decl(root: &Path) -> Option<String> {
     workflow::workflow_root_content(root).and_then(|text| crate::spec_branch_line::first(&text))

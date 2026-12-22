@@ -809,14 +809,9 @@ enum AppEvent {
         owner: chart_deps::ChartDepOwner,
         ids: Vec<u64>,
     },
-    /// The document shown in the NMK center was parsed in the background, keyed by a hash of
-    /// its node and text, e.g. {key: 0x3f2a…, blocks: [Paragraph "Alpha 的说明。"]}.
-    NmkDocParsed {
-        /// Hash of the node and text the parse was for.
-        key: u64,
-        /// The preview blocks.
-        blocks: Vec<markdown_preview::MarkdownBlock>,
-    },
+    /// The document or revision shown in the NMK center was parsed in the background, e.g.
+    /// {key: 0x3f2a…, blocks: [Paragraph "Alpha 的说明。"], lead: 0}.
+    NmkDocParsed(app_nmk_doc::ParsedDoc),
     /// 单个 workspace 文档的 Markdown 解析完成。
     MarkdownParsed {
         ws: WorkspaceId,

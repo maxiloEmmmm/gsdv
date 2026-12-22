@@ -1,8 +1,9 @@
 //! What a front end asks of the NMK view ([`NmkAction`]), applied in the drain: open an NS's
-//! main dialogue or an agent, show or close a document, run a 待确认 click, close the detail
-//! panel, lift the workspace pause, create an NS. The desktop's actions own its center and
-//! detail panel (a refusal becomes a toast); the Web page's actions run the same shared steps
-//! (start, focus, the paste once) without touching them and get the refusal back.
+//! main dialogue or an agent, show or close a document or the revision of a document change, run
+//! a 待确认 click, close the detail panel, lift the workspace pause, create an NS. The desktop's
+//! actions own its center and detail panel (a refusal becomes a toast); the Web page's actions
+//! run the same shared steps (start, focus, the paste once) without touching them and get the
+//! refusal back.
 use super::*;
 use crate::nmk_ledger::main_agent_id;
 use crate::nmk_view::{Center, NmkAction};
@@ -70,11 +71,15 @@ impl WorkspaceRuntime {
                 self.nmk_show(index, Center::Doc(node));
                 return Ok(());
             }
+            NmkAction::OpenRevision(id) if desktop => {
+                let result = self.nmk_open_revision(index, id);
+                (format!("document change {id}"), result)
+            }
             NmkAction::CloseDoc if desktop => {
                 if self.slots[index]
                     .nmk
                     .as_ref()
-                    .is_some_and(|view| view.center.doc().is_some())
+                    .is_some_and(|view| view.center.document())
                 {
                     self.nmk_show(index, Center::Empty);
                 }
@@ -84,7 +89,10 @@ impl WorkspaceRuntime {
                 self.nmk_close_detail(index);
                 return Ok(());
             }
-            NmkAction::OpenDoc(_) | NmkAction::CloseDoc | NmkAction::CloseDetail => {
+            NmkAction::OpenDoc(_)
+            | NmkAction::OpenRevision(_)
+            | NmkAction::CloseDoc
+            | NmkAction::CloseDetail => {
                 return Err("only the desktop shows documents and the detail panel".to_owned());
             }
             NmkAction::NewNs { id, label } => {

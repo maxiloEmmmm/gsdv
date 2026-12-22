@@ -74,7 +74,8 @@ pub enum NmkEvent {
     /// false: that process already had it; origin desktop or web).
     Pending,
     /// The desktop's NMK center changed (only desktop actions and the stop of the shown process
-    /// write it), e.g. {"agent":"c-main"}, {"doc":"shop#p1"} or {} when nothing shows.
+    /// write it), e.g. {"agent":"c-main"}, {"doc":"shop#p1"}, {"revision":17} or {}
+    /// when nothing shows.
     Center,
     /// gsdv's "看看 inbox" nudge to an M and how it went, e.g. {"agent":"m1","via":"queue",
     /// "ok":false,"error":"codex queue exited with 1: …"}.

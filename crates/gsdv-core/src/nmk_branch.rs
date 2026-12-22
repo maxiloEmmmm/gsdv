@@ -18,25 +18,6 @@ pub const SPEC_PREFIX: &str = "gsdv-spec/";
 /// How long an archive tag is kept, in seconds (D7: 7 days).
 pub const ARCHIVE_SECS: u64 = 7 * 24 * 60 * 60;
 
-/// Whether `git check-ref-format` would accept `refs/heads/<name>` (its documented rules).
-/// Example: "nmk/3.2-a" -> true; "nmk/.x" -> false; "nmk/a..b" -> false.
-pub fn valid_ref(name: &str) -> bool {
-    const BAD: [char; 8] = [' ', '~', '^', ':', '?', '*', '[', '\\'];
-    !name.is_empty()
-        && !name.ends_with('/')
-        && !name.ends_with('.')
-        && !name.contains("..")
-        && !name.contains("//")
-        && !name.contains("@{")
-        && name != "@"
-        && !name
-            .chars()
-            .any(|c| c.is_ascii_control() || BAD.contains(&c))
-        && name
-            .split('/')
-            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
-}
-
 /// Serializes `worktree add/remove` and branch switches: evicting k2 and re-dispatching it
 /// right away must not delete the folder the new tree is being created in.
 static TREE_OPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

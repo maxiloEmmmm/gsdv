@@ -167,6 +167,11 @@ class NmkV2Tui
     TmuxCapture.capture(@socket, @pane)
   end
 
+  # The frame with its SGR colors, for SgrCells. Example: screen_inks.lines[3] -> "\e[38;2;…".
+  def screen_inks
+    TmuxCapture.capture(@socket, @pane, '-e')
+  end
+
   # Start gsdv's TUI in a fresh tmux server and wait for the NS list with its tabs.
   # Example: start -> "Overview" on screen.
   def start

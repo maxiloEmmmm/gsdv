@@ -1,7 +1,7 @@
 //! The desktop NMK view (docs/nmk-v2.md §7): the workspace pause with 「确认恢复」 across the
 //! top; on the left the NS list with each NS's tabs N / M / 概览 and the global 待确认 list
 //! ([`app_nmk_side`](super::app_nmk_side)); in the center what the runtime shows (the open
-//! agent's terminal or a spec document); beside it the detail panel of a clicked 待确认 item
+//! agent's terminal, a spec document or the revision of a document change); beside it the detail panel of a clicked 待确认 item
 //! ([`app_nmk_detail`](super::app_nmk_detail)). Everything shown comes from the runtime's
 //! view model; clicks become [`NmkAction`]s. Only the shown NS, the tab and the folds are this
 //! view's own.
@@ -29,8 +29,10 @@ pub(super) struct NmkGui {
     pub(super) tab: Tab,
     /// Unfolded 概览 nodes by spec ID (every node starts folded), e.g. {"shop"}.
     pub(super) unfolded: BTreeSet<String>,
-    /// The center document's preview blocks, keyed by a hash of its node and text.
-    pub(super) doc: Option<(u64, Arc<Vec<markdown_preview::MarkdownBlock>>)>,
+    /// The parsed text of the center's document or revision.
+    pub(super) doc: Option<super::app_nmk_doc::ParsedDoc>,
+    /// Key of the revision text already scrolled to its first change, e.g. 0x3f2a….
+    pub(super) landed: u64,
     /// Key of the last background parse asked for (only its result is kept), e.g. 0x3f2a….
     pub(super) doc_requested: u64,
 }
@@ -106,8 +108,8 @@ impl GsdvGuiApp {
         }
     }
 
-    /// The center: a header with what shows and 「Close」, then the agent's terminal or the
-    /// document. Example: Agent("c-main") -> "Main · Main dialogue (c-main)" over its PTY.
+    /// The center: a header with what shows and 「Close」, then the agent's terminal, the
+    /// document or the revision. Example: Agent("c-main") -> "Main · Main dialogue (c-main)" over its PTY.
     fn nmk_center(&mut self, ui: &mut Ui, path: &Path, model: &NmkView, hit: &mut Option<Hit>) {
         let language = self.ctl.app_language;
         let title = match &model.center {
@@ -123,6 +125,14 @@ impl GsdvGuiApp {
             }
             Center::Agent(id) => model.agent_title(id, language),
             Center::Doc(node) => model.doc_title(node),
+            Center::Revision(_) => {
+                let kind = i18n::text(language, "Document changes");
+                let label = model
+                    .revision
+                    .as_ref()
+                    .map(|shown| shown.row.label.as_str());
+                format!("{kind} · {}", label.unwrap_or_default())
+            }
         };
         ui.horizontal(|ui| {
             ui.add_space(8.0);
@@ -142,6 +152,11 @@ impl GsdvGuiApp {
         match &model.center {
             Center::Empty => {}
             Center::Doc(node) => self.nmk_doc(ui, path, node),
+            Center::Revision(_) => {
+                if let Some(revision) = &model.revision {
+                    self.nmk_revision(ui, revision);
+                }
+            }
             Center::Agent(id) => {
                 // The open agent's terminal has one quick-reply row under it; dimmed until the
                 // terminal is up.
@@ -200,6 +215,7 @@ impl GsdvGuiApp {
             }
             Hit::Agent(id) => NmkAction::OpenAgent(id),
             Hit::Doc(node) => NmkAction::OpenDoc(node),
+            Hit::Revision(id) => NmkAction::OpenRevision(id),
             Hit::Pending(id) => {
                 if let Some(ns) = model
                     .ns
@@ -221,7 +237,7 @@ impl GsdvGuiApp {
                     )));
                     return;
                 }
-                Center::Doc(_) => NmkAction::CloseDoc,
+                Center::Doc(_) | Center::Revision(_) => NmkAction::CloseDoc,
                 Center::Empty => return,
             },
         };
