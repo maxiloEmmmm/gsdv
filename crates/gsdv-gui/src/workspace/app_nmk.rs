@@ -83,7 +83,9 @@ impl GsdvGuiApp {
         } else {
             0.0
         };
-        let center = (rect.width() - side - detail).max(1.0);
+        // The strip puts its spacing between the three cells.
+        let gaps = ui.spacing().item_spacing.x * 2.0;
+        let center = (rect.width() - side - detail - gaps).max(1.0);
         StripBuilder::new(ui)
             .clip(true)
             .size(Size::exact(side))
@@ -147,11 +149,18 @@ impl GsdvGuiApp {
                 {
                     *hit = Some(Hit::CloseCenter);
                 }
+                if let Center::Doc(node) = &model.center {
+                    self.nmk_doc_buttons(ui, node);
+                }
             });
         });
         match &model.center {
             Center::Empty => {}
-            Center::Doc(node) => self.nmk_doc(ui, path, node),
+            Center::Doc(node) => {
+                if !self.nmk_doc_editor(ui, node) {
+                    self.nmk_doc(ui, node);
+                }
+            }
             Center::Revision(_) => {
                 if let Some(revision) = &model.revision {
                     self.nmk_revision(ui, revision);
@@ -277,9 +286,7 @@ impl GsdvGuiApp {
                 Center::Empty => return,
             },
         };
-        self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-            RuntimeEvent::Action(path.to_owned(), action),
-        )));
+        self.nmk_act(path, action);
     }
 }
 

@@ -78,7 +78,7 @@ fn task_text(doc: &str) -> Vec<&str> {
 /// the same order, and a trailing `## References` on both sides or on neither.
 /// Example: ("## [ ]a1b2c3 x\n", "## [ ]a1b2c3 y\n") -> true; ("a\n## [ ]a1b2c3 x\n",
 /// "a## [ ]a1b2c3 x\n") -> false (text glued onto the heading line).
-fn same_boundaries(before: &str, after: &str) -> bool {
+pub(crate) fn same_boundaries(before: &str, after: &str) -> bool {
     let ids = |text: &str| text.lines().filter_map(step_heading_id).collect::<Vec<_>>();
     ids(before) == ids(after)
         && references_offset(before).is_some() == references_offset(after).is_some()

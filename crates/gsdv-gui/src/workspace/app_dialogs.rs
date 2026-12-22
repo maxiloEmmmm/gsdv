@@ -82,6 +82,7 @@ impl GsdvGuiApp {
             AppDialog::NewNs { .. } => Vec2::new(460.0, 280.0),
             AppDialog::NmkSettings { .. } => Vec2::new(880.0, 720.0),
             AppDialog::NmkConfirm { .. } => Vec2::new(520.0, 260.0),
+            AppDialog::NmkUnsaved { .. } => Vec2::new(500.0, 200.0),
             _ => Vec2::new(440.0, 250.0),
         };
         let language = self.ctl.app_language;
@@ -1088,6 +1089,23 @@ impl GsdvGuiApp {
                         next_dialog = None;
                     }
                 }
+                AppDialog::NmkUnsaved { workspace, action } => {
+                    let unsaved = i18n::text(language, "You have unsaved changes");
+                    confirm_header(ui, theme::warning(), unsaved, &[]);
+                    ui.add_space(18.0);
+                    let leave = |save| {
+                        Some(DialogCommand::LeaveNmkDoc(workspace.clone(), action.clone(), save))
+                    };
+                    let buttons = vec![
+                        DialogButton::secondary(i18n::text(language, "Cancel"), None),
+                        DialogButton::secondary(i18n::text(language, "Discard"), leave(false)),
+                        DialogButton::primary(i18n::text(language, "Save"), leave(true)),
+                    ];
+                    if let Some(choice) = dialog_buttons(ui, buttons) {
+                        command = choice;
+                        next_dialog = None;
+                    }
+                }
                 AppDialog::Message { message, .. } => {
                     egui_antd::AntScrollArea::vertical()
                         .max_height((ui.available_height() - 42.0).max(80.0))
@@ -1318,6 +1336,9 @@ impl GsdvGuiApp {
             DialogCommand::RestartWithoutResume => {
                 self.restart_active_agent_without_resume();
             }
+            DialogCommand::LeaveNmkDoc(workspace, action, save) => {
+                self.nmk_leave_doc(workspace, action, save);
+            }
             DialogCommand::Nmk(workspace, action) => {
                 self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                     RuntimeEvent::Action(workspace, action),
@@ -1367,6 +1388,7 @@ fn app_dialog_title(dialog: &AppDialog, language: AppLanguage) -> &str {
         AppDialog::NewNs { .. } => "New NS",
         AppDialog::NmkSettings { .. } => "Role settings",
         AppDialog::NmkConfirm { .. } => "Confirm",
+        AppDialog::NmkUnsaved { .. } => "Unsaved Changes",
         AppDialog::Message { title, .. } => return title,
     };
     i18n::text(language, title)

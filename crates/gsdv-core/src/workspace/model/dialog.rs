@@ -212,6 +212,13 @@ pub enum AppDialog {
         /// What the confirmation runs, e.g. Agent {m1, Stop, confirmed}.
         action: NmkAction,
     },
+    /// Leaving the edited document of the NMK view with unsaved changes.
+    NmkUnsaved {
+        /// The NMK workspace, e.g. "/w".
+        workspace: PathBuf,
+        /// What leaves it, e.g. OpenDoc("shop#p2").
+        action: NmkAction,
+    },
 }
 
 /// workflow 删除确认弹窗中的删除目标。
@@ -327,6 +334,8 @@ pub enum DialogCommand {
     RestartWithoutResume,
     /// An action of the NMK workspace at `PathBuf`, e.g. (/w, NewNs {search, Search}).
     Nmk(PathBuf, NmkAction),
+    /// Leave the edited NMK document, saving it first (true) or not, then run the action.
+    LeaveNmkDoc(PathBuf, NmkAction, bool),
 }
 
 impl AppDialog {

@@ -41,6 +41,8 @@ fn chinese_text(source: &'static str) -> &'static str {
             "NMK 账本无法读取（文件保持原样，NMK 不运行）：{reason}"
         }
         "Awaiting reply" => "待确认",
+        "The document changed since editing began" => "开始编辑后，文档已被改动",
+        "Mark as merged" => "标为已合并",
         "Overview" => "概览",
         "New NS" => "新建 NS",
         "NS ID (a-z, 0-9, -)" => "NS ID（a-z、0-9、-）",
@@ -899,6 +901,8 @@ fn japanese_text(source: &'static str) -> &'static str {
             "NMK 台帳を読み込めません（ファイルはそのまま、NMK は動きません）：{reason}"
         }
         "Awaiting reply" => "返信待ち",
+        "The document changed since editing began" => "編集開始後に文書が変更されました",
+        "Mark as merged" => "マージ済みにする",
         "Overview" => "概要",
         "New NS" => "NS を作成",
         "NS ID (a-z, 0-9, -)" => "NS ID（a-z、0-9、-）",

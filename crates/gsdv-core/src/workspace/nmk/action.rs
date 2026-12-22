@@ -86,6 +86,10 @@ impl WorkspaceRuntime {
                 }
                 return Ok(());
             }
+            NmkAction::SaveDoc { node, base, text } if desktop => {
+                self.nmk_save_doc(index, node, base, text);
+                return Ok(());
+            }
             NmkAction::CloseDetail if desktop => {
                 self.nmk_close_detail(index);
                 return Ok(());
@@ -93,6 +97,7 @@ impl WorkspaceRuntime {
             NmkAction::OpenDoc(_)
             | NmkAction::OpenRevision(_)
             | NmkAction::CloseDoc
+            | NmkAction::SaveDoc { .. }
             | NmkAction::CloseDetail => {
                 return Err("only the desktop shows documents and the detail panel".to_owned());
             }

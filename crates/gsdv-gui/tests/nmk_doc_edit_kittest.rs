@@ -1,0 +1,312 @@
+//! GUI E2E: editing a requirement document in the center of the desktop NMK view, at every level
+//! the tree shows: the saved text reaches the spec branch and the file, only that node changes,
+//! the owning M gets the mail; Cancel writes nothing; a refused save and a document changed
+//! underneath keep the draft; leaving a draft asks, another workspace keeps it. Agents are the
+//! offline v2 provider. `GSDV_NMK_EDIT_SHOT=/tmp/edit` also writes `/tmp/edit-<name>.png`.
+
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH.
+#![cfg(unix)]
+
+mod common;
+
+use common::*;
+use egui::{Event, ImeEvent, Key, Modifiers, Rect, pos2};
+use egui_kittest::Harness;
+use serde_json::json;
+use std::path::Path;
+
+/// The app under test.
+type App = Harness<'static, Gui>;
+
+/// The task document, from the repository root.
+const TASK: &str = "gsdv-spec/ps/pa01.app/ta01.task-work.md";
+/// The project document.
+const PROJECT: &str = "gsdv-spec/ps/pa01.app/root.md";
+/// The repository document.
+const ROOT: &str = "gsdv-spec/r001.root.md";
+
+/// `path` on the spec branch, e.g. (ws, PROJECT) -> "# app\n\n项目说明。\n".
+fn on_main(ws: &Path, path: &str) -> String {
+    let out = std::process::Command::new("git")
+        .args(["show", &format!("main:{path}")])
+        .current_dir(ws)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Write the task document with `from` replaced by `to`, committed when `commit`.
+fn change_task(ws: &Path, from: &str, to: &str, commit: bool) {
+    let path = ws.join(TASK);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(from), "{from:?} is not in {text:?}");
+    std::fs::write(&path, text.replace(from, to)).unwrap();
+    if commit {
+        git(ws, &["commit", "-qam", "outside"]);
+    }
+}
+
+/// Left edge of the center: right of every tree row.
+const CENTER: f32 = 650.0;
+
+/// Text of the center once it shows. Example: "Save" -> its button's rect.
+fn center(gui: &mut App, text: &str) -> Rect {
+    wait_for(gui, text, 30, |h| {
+        texts(h)
+            .into_iter()
+            .find(|(run, rect)| run.contains(text) && rect.center().x > CENTER)
+            .map(|(_, rect)| rect)
+    })
+}
+
+/// Click a button of the center by its exact label, e.g. "Edit".
+fn press(gui: &mut App, label: &str) {
+    let rect = wait_for(gui, label, 30, |h| find_exact(h, label, CENTER..1560.0));
+    click(gui, rect.center());
+}
+
+/// Click a row of the tree, e.g. "Export".
+fn open(gui: &mut App, row: &str) {
+    let rect = wait_for(gui, row, 30, |h| {
+        texts(h)
+            .into_iter()
+            .filter(|(text, rect)| text.trim() == row && rect.center().x < CENTER)
+            .map(|(_, rect)| rect)
+            .next_back()
+    });
+    click(gui, rect.center());
+}
+
+/// Open the editor and put `text` at the end of the document through the input method.
+fn edit(gui: &mut App, text: &str) {
+    press(gui, "Edit");
+    center(gui, "Cancel");
+    type_at_end(gui, text);
+}
+
+/// Commit `text` with the input method at the end of the open editor.
+fn type_at_end(gui: &mut App, text: &str) {
+    click(gui, pos2(CENTER + 60.0, 800.0));
+    chord(gui, Modifiers::COMMAND, Key::End);
+    gui.event(Event::Ime(ImeEvent::Preedit {
+        text: "pin".into(),
+        active_range_chars: None,
+    }));
+    gui.step();
+    gui.event(Event::Ime(ImeEvent::Commit(text.to_owned())));
+    gui.step();
+    settle(gui, 2);
+    center(gui, text.trim());
+}
+
+/// The editor closed: the header offers Edit again.
+fn closed(gui: &mut App) {
+    wait_for(gui, "the editor closed", 30, |h| {
+        find_exact(h, "Edit", CENTER..1560.0)
+    });
+}
+
+/// Write the frame to `$GSDV_NMK_EDIT_SHOT-<name>.png` when asked for.
+fn shot(gui: &mut App, name: &str) {
+    if let Some(prefix) = std::env::var_os("GSDV_NMK_EDIT_SHOT") {
+        settle(gui, 20);
+        let path = format!("{}-{name}.png", prefix.to_string_lossy());
+        gui.render().expect("wgpu frame").save(path).unwrap();
+    }
+}
+
+/// Every way through the editor of a requirement document.
+///
+/// Example: Export "导出 CSV。" edited to "导出 CSV。带表头。" -> that line of the task file on
+/// main, Import byte for byte the same, a mail to m1.
+#[test]
+fn nmk_documents_are_edited_in_the_center() {
+    let sandbox = Sandbox::new("nmkedit");
+    offline_nmk_agents(&sandbox);
+    let other = sandbox.dir("otherws");
+    let ws = nmk_workspace(
+        &sandbox,
+        "editws",
+        "## [ ]aaaaaa Export\n\n导出 CSV。\n\n## [ ]bbbbbb Import\n\n读取文件。\n",
+        &json!({
+            "agents": {"m1": {"ns": "main", "role": "m", "label": "alpha"}},
+            "doc_owner": {"editws": "m1"}, "serials": {"m": 1}
+        }),
+    );
+    let mut store = sandbox.read_store();
+    store["workspaces"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path": other, "agent_kind": "codex"}));
+    sandbox.write_store(&store);
+    let mut gui = match std::env::var_os("GSDV_NMK_EDIT_SHOT") {
+        Some(_) => sandbox.launch_wgpu_system_fonts(),
+        None => sandbox.launch(),
+    };
+    open_tree(&mut gui);
+
+    // A step: only its text changes, on the branch and in the file; its M is told.
+    open(&mut gui, "Export");
+    center(&mut gui, "导出 CSV。");
+    shot(&mut gui, "view");
+    edit(&mut gui, "带表头。");
+    shot(&mut gui, "draft");
+    let before = on_main(&ws, TASK);
+    press(&mut gui, "Save");
+    closed(&mut gui);
+    let step = before.replace("导出 CSV。", "导出 CSV。带表头。");
+    assert_eq!(on_main(&ws, TASK), step);
+    assert_eq!(std::fs::read_to_string(ws.join(TASK)).unwrap(), step);
+    center(&mut gui, "导出 CSV。带表头。");
+    wait_for(&mut gui, "m1's mail", 30, |_| {
+        let ledger = read_nmk_ledger(&ws);
+        ledger["mail"].as_array()?.iter().find(|mail| {
+            mail["m"] == "m1"
+                && mail["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Export"))
+        })?;
+        Some(())
+    });
+    println!("PASS step: saved alone, m1 told");
+
+    // Task, project and repository documents, saved with Cmd+S.
+    for (row, path, old, added) in [
+        ("work", TASK, "任务说明。", "任务补充。"),
+        ("app", PROJECT, "项目说明。", "项目补充。"),
+        ("editws", ROOT, "目标分支：main", "仓库补充。"),
+    ] {
+        open(&mut gui, row);
+        center(&mut gui, old);
+        let before = on_main(&ws, path);
+        edit(&mut gui, added);
+        chord(&mut gui, Modifiers::COMMAND, Key::S);
+        closed(&mut gui);
+        assert_eq!(
+            on_main(&ws, path),
+            before.replace(old, &format!("{old}\n{added}"))
+        );
+        println!("PASS {row}: saved with Cmd+S");
+    }
+
+    // Cancel writes nothing.
+    let head = on_main(&ws, TASK);
+    open(&mut gui, "Import");
+    center(&mut gui, "读取文件。");
+    edit(&mut gui, "不要了");
+    press(&mut gui, "Cancel");
+    closed(&mut gui);
+    assert!(find(&gui, "不要了").is_none());
+    assert_eq!(on_main(&ws, TASK), head);
+    println!("PASS cancel");
+
+    // An invalid text and a git refusal: the reason shows, the draft stays, a retry saves.
+    edit(&mut gui, "\n## [ ]坏标题");
+    press(&mut gui, "Save");
+    center(&mut gui, "cannot contain step headings");
+    center(&mut gui, "坏标题");
+    press(&mut gui, "Cancel");
+    edit(&mut gui, "按行读。");
+    change_task(&ws, "# work\n", "# work \n", false);
+    press(&mut gui, "Save");
+    center(&mut gui, "uncommitted edits in");
+    center(&mut gui, "按行读。");
+    shot(&mut gui, "error");
+    assert_eq!(on_main(&ws, TASK), head);
+    git(&ws, &["checkout", "-q", "--", TASK]);
+    press(&mut gui, "Save");
+    closed(&mut gui);
+    assert!(on_main(&ws, TASK).contains("读取文件。按行读。"));
+    println!("PASS refused saves keep the draft");
+
+    // The step changed underneath: refused, both versions show, saved once merged.
+    edit(&mut gui, "我的草稿。");
+    change_task(&ws, "读取文件。按行读。", "读取文件首行。", true);
+    let theirs = on_main(&ws, TASK);
+    press(&mut gui, "Save");
+    center(&mut gui, "The document changed since editing began");
+    let new = center(&mut gui, "读取文件首行。");
+    let draft = center(&mut gui, "我的草稿。");
+    assert!(draft.right() < new.left(), "{draft:?} {new:?}");
+    shot(&mut gui, "conflict");
+    press(&mut gui, "Save");
+    settle(&mut gui, 20);
+    assert_eq!(on_main(&ws, TASK), theirs, "saved over the new version");
+    type_at_end(&mut gui, "合好了。");
+    press(&mut gui, "Mark as merged");
+    press(&mut gui, "Save");
+    closed(&mut gui);
+    let merged = "读取文件。按行读。我的草稿。合好了。";
+    assert_eq!(on_main(&ws, TASK), theirs.replace("读取文件首行。", merged));
+    println!("PASS conflict: shown beside the draft, never overwritten");
+
+    // Another row asks: Cancel stays, Discard drops, Save saves and opens it.
+    edit(&mut gui, "未保存。");
+    open(&mut gui, "Export");
+    wait_for(&mut gui, "the question", 20, |h| {
+        find(h, "You have unsaved changes")
+    });
+    shot(&mut gui, "leave");
+    let button = |gui: &mut App, label: &str| {
+        let ask = find(gui, "You have unsaved changes").expect("the question");
+        let rect = texts(gui)
+            .into_iter()
+            .filter(|(text, rect)| text.trim() == label && rect.top() > ask.bottom())
+            .map(|(_, rect)| rect)
+            .next_back()
+            .expect("its button");
+        click(gui, rect.center());
+        wait_for(gui, "the question answered", 20, |h| {
+            find(h, "You have unsaved changes").is_none().then_some(())
+        });
+    };
+    button(&mut gui, "Cancel");
+    center(&mut gui, "未保存。");
+
+    // Another workspace keeps the draft.
+    let rail = wait_for(&mut gui, "the other workspace", 20, |h| find(h, "otherws"));
+    click(&mut gui, rail.center());
+    wait_for(&mut gui, "the draft hidden", 30, |h| {
+        find(h, "未保存。").is_none().then_some(())
+    });
+    let rail = wait_for(&mut gui, "the workspace", 20, |h| find(h, "editws"));
+    click(&mut gui, rail.center());
+    center(&mut gui, "未保存。");
+    println!("PASS another workspace keeps the draft");
+
+    let head = on_main(&ws, TASK);
+    open_tree(&mut gui);
+    open(&mut gui, "Export");
+    wait_for(&mut gui, "the question", 20, |h| {
+        find(h, "You have unsaved changes")
+    });
+    button(&mut gui, "Discard");
+    center(&mut gui, "带表头。");
+    assert_eq!(on_main(&ws, TASK), head);
+    edit(&mut gui, "带页脚。");
+    open(&mut gui, "Import");
+    wait_for(&mut gui, "the question", 20, |h| {
+        find(h, "You have unsaved changes")
+    });
+    button(&mut gui, "Save");
+    center(&mut gui, merged);
+    assert!(on_main(&ws, TASK).contains("导出 CSV。带表头。带页脚。"));
+    println!("PASS leaving asks: Cancel, Discard, Save");
+    close(gui);
+}
+
+/// Show the unfolded tree again: another workspace resets the tab and the folds.
+fn open_tree(gui: &mut App) {
+    let tab = wait_for(gui, "the Overview tab", 60, |h| {
+        find_exact(h, "Overview", 0.0..CENTER)
+    });
+    click(gui, tab.center());
+    wait_for(gui, "the tree unfolded", 60, |h| {
+        if find_exact(h, "Import", 0.0..CENTER).is_some() {
+            return Some(());
+        }
+        let caret = folded_rows(h).into_iter().next()?.1;
+        click(h, caret);
+        None
+    });
+}

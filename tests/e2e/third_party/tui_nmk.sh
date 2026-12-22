@@ -9,6 +9,8 @@
 #      node shows its document in the center;
 #   4. with the document's editor focused, opening N `>_` and typing reaches the N's input, not
 #      the hidden editor (§10.13);
+#      a step and a project edited there are saved on the spec branch, only their text; a step changed underneath is not overwritten and leaving the
+#      draft asks;
 #   5. `halt` of an M shows the pause; 「Confirm resume」 lifts it (ledger, journal `resume`);
 #   6. 「+ NS」 creates an NS with its main dialogue;
 #   7. an N's spec write is one 文档变更 row (ledger and list); a click on it shows the tracked
@@ -112,6 +114,52 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.check(!t.screen.include?('hello n1'), 'the hidden editor got no keys', t.screen)
   t.check(t.on_main('gsdv-spec/ps/p002.app/t001.task-work.md') == TASK, 'the document is unchanged')
   puts 'ok typing after opening an N reaches the N, not the hidden editor'
+
+  # 4b. The same editor saves a step and a project on the spec branch, and only their text.
+  file = 'gsdv-spec/ps/p002.app/t001.task-work.md'
+  edit = lambda do |after, typed|
+    t.click_text('[Edit]', offset: 1)
+    x, y, = t.find_text(after)
+    t.click(x + 1, y)
+    t.keys('End')
+    t.keys(typed)
+    t.find_text(typed)
+  end
+  edit.call('未完成的说明。', 'more')
+  t.click_text('[Save]', offset: 1)
+  t.wait_for('the step on main') { t.on_main(file) == TASK.sub('未完成的说明。', '未完成的说明。more') }
+  t.wait_for('the draft clean') { !t.screen.include?('*') }
+  t.click_text('[Preview]', offset: 1)
+  t.click_text('▾ app', offset: 2)
+  t.find_text('项目说明。')
+  edit.call('项目说明。', 'extra')
+  t.click_text('[Save]', offset: 1)
+  t.wait_for('the project on main') { t.on_main('gsdv-spec/ps/p002.app/root.md') == "# app\n\n项目说明。extra\n" }
+  t.wait_for('the project draft clean') { !t.screen.include?('*') }
+  puts 'ok a step and a project are saved from the document editor'
+
+  # 4c. Changed underneath: refused, the draft stays; leaving it asks, Discard shows the new text.
+  t.click_text('未完成步骤')
+  t.find_text('未完成的说明。more')
+  edit.call('未完成的说明。more', 'draft')
+  t.add_files(file => t.on_main(file).sub('未完成的说明。more', '别人改过的说明。'))
+  theirs = t.on_main(file)
+  t.click_text('[Save]', offset: 1)
+  t.find_text('The document changed since editing began')
+  t.find_text('未完成的说明。moredraft')
+  t.check(t.on_main(file) == theirs, 'the new version is not overwritten')
+  t.keys('F7')
+  t.find_text('Discard')
+  t.keys('d')
+  t.find_text('Click an NS to open its main dialogue')
+  t.click_text('未完成步骤')
+  t.find_text('别人改过的说明。')
+  t.add_files(file => TASK)
+  t.keys('F7')
+  t.click_text('未完成步骤')
+  t.find_text('未完成的说明。')
+  t.click_text('[Preview]', offset: 1)
+  puts 'ok a step changed underneath keeps the draft and the new version'
 
   # 5. halt shows the pause; Confirm resume lifts it.
   t.open('m1')

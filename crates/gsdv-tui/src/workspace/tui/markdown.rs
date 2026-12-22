@@ -14,6 +14,13 @@ pub(super) enum MarkdownWorkbenchTarget {
     Document(PathBuf),
     /// Workflow task 或 step 片段。
     Workflow(WorkflowSelectionTarget),
+    /// The document of a node in the NMK view.
+    Spec {
+        /// Its workspace, e.g. "/w".
+        workspace: PathBuf,
+        /// Its spec ID, e.g. "shop#p1/t1/a1b2c3".
+        node: String,
+    },
 }
 
 /// Markdown 工作台模式。
@@ -63,6 +70,31 @@ impl MarkdownWorkbench {
     /// 适用场景：切换节点前提示。示例：text != saved -> true。
     pub(super) fn dirty(&self) -> bool {
         self.editor.text != self.saved_text
+    }
+
+    /// What saves the draft: each target through its shared save chain. Example: a node of the
+    /// NMK view -> Nmk(SaveDoc {base: the text the draft began from, …}).
+    pub(super) fn save_action(&self, app: &WorkspaceApp) -> TuiAppAction {
+        let index = app.ctl.active_workspace();
+        let text = self.editor.text.clone();
+        match self.target.clone() {
+            MarkdownWorkbenchTarget::Document(path) => {
+                TuiAppAction::SaveMarkdown { index, path, text }
+            }
+            MarkdownWorkbenchTarget::Workflow(target) => TuiAppAction::SaveWorkflowMarkdown {
+                index,
+                target,
+                text,
+            },
+            MarkdownWorkbenchTarget::Spec { workspace, node } => TuiAppAction::Nmk(
+                workspace,
+                gsdv_core::nmk_view::NmkAction::SaveDoc {
+                    node,
+                    base: self.saved_text.clone(),
+                    text,
+                },
+            ),
+        }
     }
 }
 

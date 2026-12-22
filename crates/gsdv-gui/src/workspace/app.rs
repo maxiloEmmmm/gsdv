@@ -115,6 +115,8 @@ mod app_nmk;
 mod app_nmk_detail;
 #[path = "app_nmk_doc.rs"]
 mod app_nmk_doc;
+#[path = "app_nmk_edit.rs"]
+mod app_nmk_edit;
 #[path = "app_nmk_settings.rs"]
 mod app_nmk_settings;
 #[path = "app_nmk_side.rs"]
@@ -502,6 +504,9 @@ struct GsdvGuiApp {
     suppress_default_agent_input: bool,
     /// The NMK view's own state (shown NS, tab, folds), e.g. NS "main" on tab M.
     nmk: app_nmk::NmkGui,
+    /// Documents of the NMK view being edited, by workspace and node; kept while another
+    /// workspace shows, e.g. {(ws7, "shop#p1"): draft}.
+    nmk_drafts: app_nmk_edit::DocDrafts,
     /// 本帧键盘输入的归属层：输入快照那一刻的顶层浮层，None 表示归中心 surface。
     /// input runtime 与绘制路径的终端按同一个归属判定，一次按键只有一个消费者。
     /// 例如 Esc 关掉 Help 后，同帧绘制的 Agent 终端不会再读到这个 Esc。
@@ -781,6 +786,7 @@ impl GsdvGuiApp {
             lens_renderer: None,
             suppress_default_agent_input: false,
             nmk: Default::default(),
+            nmk_drafts: Default::default(),
             frame_input_layer: None,
             ctl,
         };
@@ -948,6 +954,8 @@ enum AppEvent {
 struct InputRuntimeRequest {
     /// Route keyboard input to the workspace relationship graph. Example: Ctrl+Right stays in its chat.
     nmk_mode: bool,
+    /// The NMK view shows a document being edited: Cmd+S saves it.
+    nmk_doc_editing: bool,
     /// egui 本帧输入状态快照。
     input: egui::InputState,
     /// 当前是否有 egui 文本控件需要键盘输入。
