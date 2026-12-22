@@ -205,6 +205,21 @@ NmkV2Tui.run('quiet', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
   t.check(gaps.values.flatten.all? { |gap| gap >= 4900 }, 'at most one per interval', gaps)
   %w[m3 m6].each { |id| t.check(sent.call(id, true).empty?, "#{id} only waits: nothing", sent.call(id, true)) }
   t.check(t.events('spin').empty?, 'the nudges are input, not a spin', t.events('spin'))
+
+  # The user pauses the workspace: no nudge of either kind until it is resumed.
+  t.click_text('Pause workspace', offset: 1)
+  t.find_text('Pause this workspace?')
+  t.keys('Enter')
+  t.saved('paused') { |l| l.dig('environment_pause', 'reported_by') == 'user' }
+  sleep 1 # a nudge handed over before the pause is journaled by now
+  before = t.events('nudge').size
+  t.run('m8', ['inbox'])
+  t.check(t.run('c-main', ['cancel', 'c8', '不做了'])['status'].zero?, 'mail while paused')
+  sleep 7
+  t.check(t.events('nudge').size == before, 'silent while paused', t.events('nudge').drop(before))
+  t.click_text('Confirm resume')
+  t.wait_for('nudged once resumed', 15) { t.events('nudge').drop(before).any? { |row| row['agent'] == 'm8' } }
+  puts 'ok paused by the user: no nudge; resumed: the waiting mail is nudged'
   puts 'ok quiet: work of its own or unread mail -> nudged once per interval; not while its K runs commands or it only waits'
   puts 'PASS nmk_mail_nudge'
 end

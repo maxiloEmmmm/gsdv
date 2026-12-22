@@ -1,7 +1,7 @@
-//! `overview [--markdown]`: the whole workspace as one Markdown page — per NS its main
+//! `overview`: the whole workspace as one Markdown page — per NS its main
 //! dialogue, N, the M table with marks, open changes, pending questions — and the unfinished
-//! document tree with owners. `--panel` (a Live Panel) is not in this build.
-use super::super::{Handled, Out, refuse};
+//! document tree with owners.
+use super::super::{Handled, Out};
 use super::fmt;
 use super::view::View;
 use crate::nmk_ledger::{AgentRole, QState, main_agent_id};
@@ -10,12 +10,7 @@ use serde_json::json;
 
 /// Run `overview`. Example: -> "# NMK 概览 · w\n\n## NS Main（main）\n- 主对话 c-main：休眠 ·
 /// 待确认 1 · 在途 2\n\n| M | 进程 | K | 未读 | 在途 | 标记 |\n…".
-pub(super) fn run(view: &View, panel: Option<&str>) -> Handled {
-    if panel.is_some() {
-        return Err(refuse(
-            "`overview --panel` is not in this build; `overview --markdown` prints the page",
-        ));
-    }
+pub(super) fn run(view: &View) -> Handled {
     let name = view.workspace.file_name().map_or_else(
         || view.workspace.display().to_string(),
         |name| name.to_string_lossy().into_owned(),

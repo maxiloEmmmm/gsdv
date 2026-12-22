@@ -14,7 +14,7 @@ use super::remote::{
 use super::terminal_host::TerminalRemoteKey;
 use crate::data::AppLanguage;
 use crate::nmk_ledger::EnvironmentPause;
-use crate::nmk_read::{Behind, Flight, Live, MRow};
+use crate::nmk_read::{Flight, Live, MRow};
 use crate::nmk_tree::Level;
 use crate::nmk_view::{NRow, NmkAction, NmkView, NsView, QuestionView};
 use crate::panel::model::{BlockBuffer, PanelBlock, WorkspacePanels};
@@ -272,6 +272,8 @@ struct NsJson<'a> {
     spin: bool,
     /// Pending "which M" questions.
     route: usize,
+    /// What the user has to see to by agent ID, e.g. {"m1": ["没有 git 身份：…"]}.
+    notes: &'a BTreeMap<String, Vec<String>>,
 }
 
 /// One 待确认 group of the global list.
@@ -318,10 +320,6 @@ struct MJson<'a> {
     stall: bool,
     /// 有在途变更没人做.
     idle_unclaimed: bool,
-    /// Why its commits would fail and the fix (no git identity).
-    no_identity: Option<&'a str>,
-    /// Target branches of its open changes that are behind their remote.
-    behind: &'a [Behind],
 }
 
 /// One row of 概览's document tree.
@@ -367,8 +365,6 @@ fn ns_json<'a>(view: &'a NmkView, ns: &'a NsView, language: AppLanguage) -> NsJs
         flights: flights(&row.flights),
         stall: row.stall,
         idle_unclaimed: row.idle_unclaimed,
-        no_identity: row.no_identity.as_deref(),
-        behind: &row.behind,
     };
     let tree = view
         .tree
@@ -399,6 +395,7 @@ fn ns_json<'a>(view: &'a NmkView, ns: &'a NsView, language: AppLanguage) -> NsJs
         stall: ns.stall,
         spin: ns.spin,
         route: ns.route,
+        notes: &ns.notes,
     }
 }
 

@@ -12,8 +12,7 @@ use super::workflow::{
 };
 use crate::workspace_repos::Repos;
 pub use nmk_agent_config::{
-    Effort, ModelSetting, NmkAgentConfig, NmkWorkspaceModels, RoleModels, RoleSetting,
-    default_model,
+    Effort, ModelSetting, NmkWorkspaceModels, RoleModels, RoleSetting, default_model,
 };
 pub use nmk_defaults::NmkDefaults;
 use serde::{Deserialize, Serialize};

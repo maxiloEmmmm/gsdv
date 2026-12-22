@@ -2,7 +2,6 @@
 //! an M declares them ([`super::declaration`]).
 use super::{Ledger, LedgerError};
 use crate::agent::AgentKind;
-use crate::nmk_model::NmkAgentConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -73,10 +72,8 @@ pub struct Agent {
     /// Model provider each session was created on ("" = CLI default), e.g. Codex -> "frank".
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub session_providers: BTreeMap<AgentKind, String>,
-    /// Launch settings (models, providers, explicit stop).
-    #[serde(default)]
-    pub config: NmkAgentConfig,
-    /// An M its NS's Main stopped (`m stop`); gsdv does not start it again by itself.
+    /// An M its NS's Main (`m stop`) or the user stopped; gsdv does not start it again by
+    /// itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped_by_main: bool,
 }
@@ -95,7 +92,6 @@ impl Agent {
             provider: None,
             sessions: BTreeMap::new(),
             session_providers: BTreeMap::new(),
-            config: NmkAgentConfig::default(),
             stopped_by_main: false,
         }
     }
@@ -144,7 +140,7 @@ impl Ledger {
         Ok(id)
     }
 
-    /// Mark an M stopped (or started again) by its Main; gsdv does not start a stopped one by
+    /// Mark an M stopped (or started again) by its Main or the user; gsdv does not start a stopped one by
     /// itself. Example: ("m1", true) -> m1 stays down after a restart; "n1" -> Err(WrongRole).
     pub fn set_stopped_by_main(&mut self, m: &str, stopped: bool) -> Result<(), LedgerError> {
         self.agent_as(m, AgentRole::M)?;
@@ -190,5 +186,18 @@ impl Ledger {
         agent.sessions.insert(kind, session.to_owned());
         agent.session_providers.insert(kind, provider.to_owned());
         Ok(!same)
+    }
+
+    /// Forget every session of an agent, whichever CLI made it, so its next launch starts a new
+    /// one. Example: n1 with {codex: "0199…"} -> no session, no session provider; "n9" ->
+    /// Err(UnknownAgent).
+    pub fn forget_sessions(&mut self, id: &str) -> Result<(), LedgerError> {
+        let agent = self
+            .agents
+            .get_mut(id)
+            .ok_or_else(|| LedgerError::UnknownAgent(id.to_owned()))?;
+        agent.sessions.clear();
+        agent.session_providers.clear();
+        Ok(())
     }
 }

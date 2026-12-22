@@ -22,13 +22,32 @@ impl WorkspaceRuntime {
         );
     }
 
-    /// The upkeep of one tick: idle N stop, M that are due get their nudge; and in each workspace whose NMK runs, processes that
+    /// Repaint once a minute while a workspace shows its NMK view, so "N 分钟前" stays true with
+    /// nothing else happening. Example: ticks at 10:00:58 and 10:01:03 -> one repaint.
+    fn nmk_age_views(&mut self) {
+        let minute = crate::file_sink::now_ms() / 60_000;
+        if minute == self.nmk_age_minute {
+            return;
+        }
+        self.nmk_age_minute = minute;
+        if self
+            .slots
+            .iter()
+            .any(|slot| slot.data.nmk_settings.mode.is_nmk())
+        {
+            self.mark_render_dirty();
+        }
+    }
+
+    /// The upkeep of one tick: idle N stop, M that are due get their nudge, the shown
+    /// ages move on; and in each workspace whose NMK runs, processes that
     /// never registered are marked, repositories without a git identity are asked again, due
     /// remotes are looked at and expired evidence goes. Everything slow runs in the background.
     /// Example: a workspace that never used NMK -> nothing.
     pub(super) fn nmk_tick(&mut self) {
         self.nmk_park_idle();
         self.nmk_nudge_due();
+        self.nmk_age_views();
         for index in 0..self.slots.len() {
             if !self.nmk_line_ready(index) {
                 continue;

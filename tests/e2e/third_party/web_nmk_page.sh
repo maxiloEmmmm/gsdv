@@ -29,6 +29,7 @@
 #           cut out as figure placeholders; another agent sees none.
 # session   n1 (stopped) says `agent_not_running` and viewing does not start it; the running m1
 #           starts with session_reset.
+# notes     n2 (Claude) held by a dialog is marked 没连上 in the snapshot's notes until it registers.
 # bundle    The served bundle contains the NMK page: its action route, the 确认恢复 and figure
 #           placeholder strings.
 # Example: sh tests/e2e/third_party/web_nmk_page.sh [gsdv binary]
@@ -59,9 +60,10 @@ LEDGER = {ns: {shop: {label: 'Shop'}},
           agents: {'c-main' => {provider: 'claude', sessions: {claude: CMAIN_SESSION}, session_providers: {claude: ''}},
                    'c-shop' => {ns: 'shop', role: 'main', label: 'Shop'},
                    'n1' => {ns: 'main', role: 'n', label: 'ui'},
+                   'n2' => {ns: 'shop', role: 'n', label: 'api', provider: 'claude'},
                    'm1' => {ns: 'main', role: 'm', label: 'alpha'},
                    'm2' => {ns: 'shop', role: 'm', label: 'beta'}},
-          branches: {repos: {'' => 'main'}}, serials: {n: 1, m: 2}}
+          branches: {repos: {'' => 'main'}}, serials: {n: 2, m: 2}}
 
 @sockets = []
 
@@ -125,7 +127,7 @@ def typed(t, id, text)
 end
 
 begin
-  NmkV2Tui.run('web-nmk', LEDGER) do |t|
+  NmkV2Tui.run('web-nmk', LEDGER, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '5') do |t|
     t.add_files('gsdv-spec/ps/p002.app/root.md' => "# app\n\n项目说明。\n",
                 'gsdv-spec/ps/p002.app/t001.task-work.md' => TASK)
     @port = TCPServer.open('127.0.0.1', 0) { |server| server.addr[1] }
@@ -153,7 +155,7 @@ begin
     t.check(main['n'] == [{'id' => 'n1', 'label' => 'ui', 'live' => {'running' => false, 'busy' => false, 'spinning' => false, 'unconnected' => false}}],
             'tab N', main['n'])
     t.check(main['m'].map { |m| [m['id'], m['ks'], m['live']['running']] } == [['m1', 0, false]], 'tab M of Main', main['m'])
-    t.check(shop['m'].map { |m| m['id'] } == ['m2'] && shop['n'].empty?, 'tabs of Shop', shop)
+    t.check(shop['m'].map { |m| m['id'] } == ['m2'] && shop['n'].map { |n| n['id'] } == ['n2'], 'tabs of Shop', shop)
     titles = main['tree'].map { |row| row['title'] }
     t.check(!titles.include?('已完成步骤') && main['tree'].all? { |row| row.key?('depth') }, 'unfinished tree only', main['tree'])
     t.check(page['pending'].empty? && page['pause'].nil? && !page.key?('detail'), 'nothing pending yet', page)
@@ -301,11 +303,26 @@ begin
     end
     puts "ok session: n1 agent_not_running; m1 #{reset['type']}"
 
+    # notes: what the user has to see to on an agent comes with the snapshot, in status's words.
+    dialog = File.join(t.peers, 'dialog-n2')
+    File.write(dialog, "Do you trust the files in this folder?\n")
+    t.wait_for('n2 at its dialog', 60) do
+      post('/api/nmk/agent/input', {workspace_id: @id, agent: 'n2', text: 'hello n2'})
+      sleep 1
+      File.exist?(t.peer('n2', '.dialog'))
+    end
+    notes = -> { snapshot['ns'].find { |ns| ns['id'] == 'shop' }['notes'] }
+    note = t.wait_for('n2 marked in the snapshot') { notes.call['n2'] }
+    t.check(note.size == 1 && note[0].include?('没连上') && note[0].include?('打开 n2 的终端处理'), 'the note in words', note)
+    File.delete(dialog)
+    t.wait_for('the note goes') { notes.call.empty? }
+    puts "ok notes: #{note[0]}"
+
     # bundle: the served page carries the NMK v2 page.
     index = fetch('/')
     scripts = index.scan(%r{src="(/assets/[^"]+\.js)"}).flatten
     bundle = scripts.map { |path| fetch(path) }.join
-    %w[/api/nmk/action /api/nmk/ws 确认恢复 此图请在桌面端查看 resume_pause new_ns].each do |part|
+    %w[/api/nmk/action nmk-page__note /api/nmk/ws 确认恢复 此图请在桌面端查看 resume_pause new_ns].each do |part|
       t.check(bundle.include?(part), "the bundle has #{part}", scripts)
     end
     puts "ok bundle: #{scripts.join(', ')}"

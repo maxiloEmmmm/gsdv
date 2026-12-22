@@ -3,7 +3,7 @@
 use super::view::View;
 use crate::data::AppLanguage;
 use crate::nmk_progress::ChangeState;
-use crate::nmk_read::{Flight, Live, MRow};
+use crate::nmk_read::{self, Flight, Live, MRow};
 
 /// Open changes listed under one M row in `status`; the rest are counted.
 pub(super) const FLIGHTS_PER_M: usize = 12;
@@ -22,10 +22,7 @@ pub(super) fn span(ms: u64) -> String {
 
 /// How long ago `at` was at `now`, e.g. 12 minutes -> "12 分钟前"; under a minute -> "刚刚".
 pub(super) fn ago(now: u64, at: u64) -> String {
-    match span(now.saturating_sub(at)) {
-        text if text == "刚刚" => text,
-        text => format!("{text}前"),
-    }
+    crate::ago::ago(AppLanguage::Chinese, now, at)
 }
 
 /// A change state in words, e.g. Waiting("d7") -> "等 d7", Queued -> "等派工".
@@ -47,12 +44,12 @@ pub(super) fn question_state(state: &crate::nmk_ledger::QState) -> String {
 }
 
 /// A process in words, e.g. {running, busy} -> "在跑·忙", {running} -> "在跑·空闲",
-/// stopped by Main -> "未运行（主对话停的）".
+/// stopped by Main -> "未运行（已停）".
 pub(super) fn process(live: Live, stopped_by_main: bool) -> &'static str {
     match (live.running, live.busy, stopped_by_main) {
         (true, true, _) => "在跑·忙",
         (true, false, _) => "在跑·空闲",
-        (false, _, true) => "未运行（主对话停的）",
+        (false, _, true) => "未运行（已停）",
         (false, _, false) => "未运行",
     }
 }
@@ -131,11 +128,7 @@ pub(super) fn m_row(view: &View, row: &MRow, indent: &str) -> String {
 /// The 没连上 mark of an agent, e.g. n1 (Claude) at a login dialog -> Some("⚠ 没连上：…打开 n1
 /// 的终端处理"); a registered one -> None.
 pub(super) fn unconnected(live: Live, id: &str) -> Option<String> {
-    live.unconnected.then(|| {
-        format!(
-            "⚠ 没连上：启动后一直没有登记会话，可能停在对话框（目录信任、登录、更新提示）→ 打开 {id} 的终端处理"
-        )
-    })
+    nmk_read::unconnected_note(live, id).map(|note| format!("⚠ {note}"))
 }
 
 /// The marks of an M row in words, e.g. stall -> ["⚠ 停摆：c35、c36 在途，m1 不在跑（它的 K
@@ -158,7 +151,7 @@ pub(super) fn marks(row: &MRow) -> Vec<String> {
         ));
     }
     if let Some(reason) = &row.no_identity {
-        marks.push(format!("⚠ 没有 git 身份：{reason}"));
+        marks.push(format!("⚠ {}", nmk_read::identity_note(reason)));
     }
     marks.extend(unconnected(row.live, &row.id));
     if row.idle_unclaimed {
@@ -171,11 +164,7 @@ pub(super) fn marks(row: &MRow) -> Vec<String> {
         marks.push("⚠ 疑似空转：连续几轮没有新输入也没有新动作（只标记，不停进程）".to_owned());
     }
     for one in &row.behind {
-        marks.push(format!(
-            "⚠ 目标分支落后远端：{}（{}）",
-            one.hint,
-            one.changes.join("、")
-        ));
+        marks.push(format!("⚠ {}", one.note()));
     }
     marks
 }

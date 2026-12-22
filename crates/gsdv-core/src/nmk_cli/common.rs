@@ -54,7 +54,7 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
             _ => Err(anyhow::anyhow!("expected `question D`, e.g. question d155")),
         },
         "log" => log(rest),
-        "overview" => overview(rest),
+        "overview" => none_after("overview", rest).map(|()| Command::Overview),
         _ => return None,
     })
 }
@@ -153,16 +153,6 @@ fn log(rest: &[&str]) -> Result<Command> {
             .get("--limit")
             .map(|limit| limit.parse().context("-n takes a number of rows"))
             .transpose()?,
-    })
-}
-
-/// `overview [--panel ID] [--markdown]`. Example: ["--markdown"] -> Overview {markdown}.
-fn overview(rest: &[&str]) -> Result<Command> {
-    let (markdown, rest) = switch(rest, "--markdown");
-    let options = flags(&rest, &["--panel"])?;
-    Ok(Command::Overview {
-        panel: text_of(&options, "--panel"),
-        markdown,
     })
 }
 

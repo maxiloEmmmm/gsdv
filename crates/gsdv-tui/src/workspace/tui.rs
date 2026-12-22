@@ -46,10 +46,16 @@ mod markdown;
 mod menu;
 #[path = "tui/nmk.rs"]
 mod nmk;
+#[path = "tui/nmk_agent_menu.rs"]
+mod nmk_agent_menu;
 #[path = "tui/nmk_detail.rs"]
 mod nmk_detail;
+#[path = "tui/nmk_paging.rs"]
+mod nmk_paging;
 #[path = "tui/nmk_revision.rs"]
 mod nmk_revision;
+#[path = "tui/nmk_settings.rs"]
+mod nmk_settings;
 #[path = "tui/nmk_side.rs"]
 mod nmk_side;
 #[path = "tui/nmk_terminal.rs"]
@@ -235,6 +241,13 @@ pub(super) enum TuiAppAction {
     Acknowledge,
     /// An action of a workspace's NMK view, e.g. (/w, NewNs {search, Search}).
     Nmk(PathBuf, gsdv_core::nmk_view::NmkAction),
+    /// Open a path or URL clicked in an NMK agent's terminal, e.g. (/w, "docs/a.md:3").
+    OpenNmkOutput {
+        /// The NMK workspace: every NMK agent runs in its root.
+        path: PathBuf,
+        /// What was clicked.
+        click: TerminalOutputClick,
+    },
     /// 选择 workspace。
     SelectWorkspace(usize),
     /// 选择一个 pane 及其 Agent tab。
@@ -640,6 +653,43 @@ impl TuiOverlay {
 }
 
 impl WorkspaceApp {
+    /// Open what was clicked in a terminal of the workspace at `index`: a path is looked up in
+    /// the background first (relative to the agent `workspace` describes), a URL opens at once.
+    /// Example: (0, "docs/a.md:3") -> the Dir page on docs/a.md.
+    fn open_output(
+        &mut self,
+        index: usize,
+        click: TerminalOutputClick,
+        helix_work_dir: Option<PathBuf>,
+        workspace: gsdv_core::terminal_launch::TerminalWorkspaceMetadata,
+    ) {
+        match click {
+            TerminalOutputClick::PathCandidate(click) => {
+                self.ctl.spawn_tui_terminal_output_path_classify_task(
+                    index,
+                    click,
+                    helix_work_dir,
+                    workspace,
+                );
+            }
+            click => {
+                self.queue_frontend_event(AppEvent::Workspace(
+                    WorkspaceEvent::TerminalOutputPathClassified {
+                        ws: self
+                            .ctl
+                            .workspace
+                            .slots
+                            .get(index)
+                            .map_or(shared::NO_WORKSPACE, |slot| slot.id),
+                        click,
+                        helix_work_dir: None,
+                        origin: TerminalOutputClickOrigin::Tui,
+                    },
+                ));
+            }
+        }
+    }
+
     /// 应用 TUI 动作，所有可见业务状态仍由 AppEvent drain 修改。
     ///
     /// 适用场景：TUI 菜单确认。示例：`StopAgent -> stop_agent_slot`。
@@ -727,35 +777,24 @@ impl WorkspaceApp {
                     self.ctl
                         .prepare_spotlight_workspace(index, slot.clone(), shared::Nav::Push);
                 }
-                match click {
-                    TerminalOutputClick::PathCandidate(click) => {
-                        let Some(workspace) = self.ctl.agent_metadata_for_slot(index, &slot) else {
-                            return;
-                        };
-                        let helix_work_dir = self.ctl.agent_slot_helix_work_dir(index, &slot);
-                        self.ctl.spawn_tui_terminal_output_path_classify_task(
-                            index,
-                            click,
-                            helix_work_dir,
-                            workspace,
-                        );
-                    }
-                    click => {
-                        self.queue_frontend_event(AppEvent::Workspace(
-                            WorkspaceEvent::TerminalOutputPathClassified {
-                                ws: self
-                                    .ctl
-                                    .workspace
-                                    .slots
-                                    .get(index)
-                                    .map_or(shared::NO_WORKSPACE, |slot| slot.id),
-                                click,
-                                helix_work_dir: None,
-                                origin: TerminalOutputClickOrigin::Tui,
-                            },
-                        ));
-                    }
-                }
+                let helix_work_dir = self.ctl.agent_slot_helix_work_dir(index, &slot);
+                let Some(workspace) = self.ctl.agent_metadata_for_slot(index, &slot) else {
+                    return;
+                };
+                self.open_output(index, click, helix_work_dir, workspace);
+            }
+            TuiAppAction::OpenNmkOutput { path, click } => {
+                let Some(index) = self.ctl.workspace.slot_index_by_path(&path) else {
+                    return;
+                };
+                // Paths an NMK agent prints are relative to the workspace root, not to the main
+                // Agent's own directories.
+                let ws = &self.ctl.workspace.slots[index].data;
+                let mut workspace =
+                    gsdv_core::terminal_launch::TerminalWorkspaceMetadata::from_workspace(ws);
+                workspace.agent_work_dir = None;
+                workspace.helix_work_dir = None;
+                self.open_output(index, click, None, workspace);
             }
             TuiAppAction::OpenWorkspaceHelix { index } => {
                 self.ctl.switch_workspace(index);
@@ -1962,6 +2001,8 @@ enum FormSubmit {
     },
     /// 「+ NS」 of the NMK view of this workspace: ID and name -> a new NS.
     NewNs(PathBuf),
+    /// The NMK role settings of this workspace: one scope's fields -> saved settings.
+    NmkSettings(PathBuf, nmk_settings::Scope),
     /// 新增 Workflow Step。
     WorkflowAddStep {
         /// 所属 workspace。
@@ -3928,8 +3969,19 @@ impl TuiState {
     fn handle_right_click(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
         if let Some(action) = self.hit_regions.right_at(event.column, event.row).cloned() {
             self.apply_hit_action(action, event.column, event.row, app);
-        } else {
-            self.open_quick_actions(app, Vec::new());
+            return;
+        }
+        let nmk = app
+            .tui_nmk_active()
+            .then(|| {
+                self.nmk
+                    .right_click(event.column, event.row, app.ctl.app_language)
+            })
+            .flatten();
+        match nmk {
+            Some((items, true)) => self.open_menu(event.column, event.row, items, app),
+            Some((items, false)) => self.open_quick_actions(app, items),
+            None => self.open_quick_actions(app, Vec::new()),
         }
     }
 
@@ -7369,6 +7421,9 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
                 label: form_text(form, 1),
             },
         )),
+        FormSubmit::NmkSettings(workspace, scope) => {
+            nmk_settings::submit(form, workspace, *scope, app)
+        }
         FormSubmit::AddQuickReply => {
             let text = form_text(form, 0);
             if text.trim().is_empty() {

@@ -56,6 +56,14 @@ impl NodeTerminal {
         terminal_tui_cursor_position(rect, &cache.frame)
     }
 
+    /// The URL or file reference at a cell of the pane, e.g. (12, 4) on "src/main.rs:12" -> a
+    /// path candidate; blank -> None.
+    pub(super) fn output_at(&self, column: u16, row: u16) -> Option<TerminalTuiOutputMatch> {
+        let cache = self.cache.as_ref()?;
+        let line = cache.frame.rows.get(usize::from(row))?;
+        cache.source.output_match_in_row(line, usize::from(column))
+    }
+
     /// Consume emulator damage on a PTY wakeup, e.g. an asynchronous CLI reply changes one row.
     pub(super) fn update(&mut self) -> bool {
         self.cache.as_mut().is_some_and(|c| {

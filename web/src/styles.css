@@ -1741,6 +1741,11 @@ textarea {
   font-size: 12px;
 }
 
+.nmk-page__note {
+  color: #fbbf24;
+  overflow-wrap: anywhere;
+}
+
 .nmk-page__overview .nmk-page__flight {
   padding-left: 0;
 }

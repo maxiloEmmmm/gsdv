@@ -130,7 +130,8 @@ fn answer(rt: &mut WorkspaceRuntime, caller: &Caller, id: &str, body: AnswerBody
             let mut text = format!("{id} 已确认");
             if let QKind::ConfirmStopM { m } = &kind {
                 // The ledger marked it stopped; stopping it now makes the reply true at once.
-                rt.nmk_stop_m(caller.index, m, true).map_err(refuse)?;
+                rt.nmk_stop_m(caller.index, m, true, "stopped by main")
+                    .map_err(refuse)?;
                 text.push_str(&format!("：{m} 已强行停下（连同它的 K）"));
             }
             if let Some(created) = &created {
@@ -287,7 +288,10 @@ fn own_m(rt: &WorkspaceRuntime, caller: &Caller, m: &str) -> Result<(), Out> {
 /// "m1 已停"; m1 with c34 open -> "… 已进待确认 d4".
 fn m_stop(rt: &mut WorkspaceRuntime, caller: &Caller, m: &str) -> Handled {
     own_m(rt, caller, m)?;
-    match rt.nmk_stop_m(caller.index, m, false).map_err(refuse)? {
+    match rt
+        .nmk_stop_m(caller.index, m, false, "stopped by main")
+        .map_err(refuse)?
+    {
         StopM::Stopped => Ok(Out {
             text: format!("{m} 已停（连同它的 K）；gsdv 不会自己再拉起它，`m start {m}` 重新启动"),
             json: json!({"m": m, "stopped": true}),

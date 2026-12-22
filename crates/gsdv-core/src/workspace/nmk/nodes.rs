@@ -10,6 +10,7 @@ use crate::workspace::nmk_entry::{EngineStage, EngineWaiter};
 use crate::workspace_env::Gate;
 mod caller;
 mod center;
+mod choice;
 mod connect;
 mod input;
 mod lifecycle;
@@ -18,6 +19,7 @@ mod role_prompt;
 mod spin;
 mod terminal;
 pub(super) use caller::Waiting;
+pub use choice::RoleChoice;
 pub use input::NmkInput;
 pub use lifecycle::StopM;
 use nudge::Nudges;
@@ -47,6 +49,9 @@ pub struct WorkspaceNodes {
     pub(super) view_cache: Option<(u64, std::sync::Arc<crate::nmk_view::NmkView>)>,
     /// At most one running process per agent, by agent ID.
     pub(super) live: BTreeMap<String, LiveNode>,
+    /// The end of each agent's stopped process and its descendants, by agent ID, until its next
+    /// launch waits for it, e.g. m1 in its 3 s grace. Written by `lifecycle::nmk_stop_process`.
+    ending: BTreeMap<String, tokio::task::JoinHandle<()>>,
     /// Launch failures and exit statuses, shown until the next launch, e.g. n1 -> "exit 1".
     pub statuses: BTreeMap<String, String>,
     /// Jobs of the test-machine lease gate on the workspace root's files.
@@ -90,6 +95,10 @@ pub struct LiveNode {
     /// Model provider this process was launched on ("" = the CLI default), recorded with the
     /// session it registers, e.g. "frank".
     pub(super) provider: String,
+    /// Model it was launched with, e.g. "gpt-6.2-astra".
+    model: String,
+    /// Reasoning effort it was launched with, e.g. XHigh.
+    effort: crate::nmk_model::Effort,
     /// The CLI session of this process, from its SessionStart hook or (Codex) the first
     /// command's `CODEX_THREAD_ID`, e.g. Some("0199…"); None until either arrives.
     pub(super) session: Option<String>,
@@ -334,23 +343,19 @@ impl WorkspaceRuntime {
             .is_some_and(|ledger| ledger.agents.contains_key(id))
     }
 
-    /// Start agent `id` unless its process runs: its CLI, model and provider from the ledger
-    /// and the NMK settings, its saved session resumed, its role prompt inline.
-    /// Example: m1 with a saved Codex thread -> `codex resume <thread>` in the workspace root.
-    fn launch_nmk_agent(&mut self, index: usize, id: &str) -> Result<(), String> {
+    /// Why agent `id` cannot start now, e.g. (0, "n1") before the lease gate passed -> Err with
+    /// the reason; Ok gives its role.
+    pub(super) fn nmk_may_launch(&self, index: usize, id: &str) -> Result<AgentRole, String> {
         let slot = &self.slots[index];
         if slot.nmk.as_ref().map(WorkspaceNodes::engine) != Some(EngineStage::Ready) {
             return Err("NMK is not running on this workspace (open the N:M:K view)".into());
         }
-        if slot.nmk.as_ref().is_some_and(|view| view.running(id)) {
-            return Ok(());
-        }
-        let ledger = self.nmk_ledger(index)?;
-        let agent = ledger
+        let role = self
+            .nmk_ledger(index)?
             .agents
             .get(id)
-            .ok_or_else(|| format!("no agent {id} in this workspace's ledger"))?;
-        let role = agent.role;
+            .ok_or_else(|| format!("no agent {id} in this workspace's ledger"))?
+            .role;
         // Until the workspace's test-machine choice is made only NS Main's main dialogue runs.
         let gate = slot
             .nmk
@@ -368,15 +373,30 @@ impl WorkspaceRuntime {
             return Err("Terminal context is not attached".into());
         }
         // An M that could not commit is not started; its row says why and how to fix it.
-        if role == AgentRole::M {
-            match self.nmk_identity_gate(index, id) {
-                IdentityGate::Open => {}
-                IdentityGate::Missing(reason) => return Err(reason),
-                IdentityGate::Unknown => {
-                    self.nmk_start_when_checked(index, id);
-                    return Ok(());
-                }
-            }
+        if role == AgentRole::M
+            && let IdentityGate::Missing(reason) = self.nmk_identity_gate(index, id)
+        {
+            return Err(reason);
+        }
+        Ok(role)
+    }
+
+    /// Start agent `id` unless its process runs: its CLI, model and provider from the NMK
+    /// settings and its recorded session (`choice.rs`), that session resumed, its role prompt
+    /// inline. A process of it that is still ending (`ending`) goes first, so two never share a
+    /// session. An M whose repositories are still being asked for a git identity starts once
+    /// they answered. Example: m1 with a saved Codex thread -> `codex resume <thread>` in the
+    /// workspace root.
+    pub(super) fn launch_nmk_agent(&mut self, index: usize, id: &str) -> Result<(), String> {
+        if self.nmk_agent_running(index, id) {
+            return Ok(());
+        }
+        let role = self.nmk_may_launch(index, id)?;
+        if role == AgentRole::M
+            && matches!(self.nmk_identity_gate(index, id), IdentityGate::Unknown)
+        {
+            self.nmk_start_when_checked(index, id);
+            return Ok(());
         }
         // An M comes back to its inbox first: a Resume mail names its K with work, and the
         // nudge is its first prompt (scenario 18).
@@ -395,37 +415,12 @@ impl WorkspaceRuntime {
             .ns
             .get(&agent.ns)
             .map_or_else(|| agent.ns.clone(), |ns| ns.label.clone());
-        let models = &ws.nmk_settings.models;
-        let kind = agent
-            .provider
-            .or(models.agent(role))
-            .or(self.nmk_defaults.agent)
-            .unwrap_or(ws.agent_kind);
-        let model = agent
-            .config
-            .model_override(kind)
-            .map(str::to_owned)
-            .unwrap_or_else(|| models.model(role, kind, &self.nmk_defaults).to_owned());
-        let effort = models.effort(role, kind, &self.nmk_defaults);
-        let session = agent.sessions.get(&kind).cloned();
-        // A saved session continues on the provider it was created on; a new one follows
-        // agent > role > shared NMK > workspace / launch provider ("" = the CLI default).
-        let inherited = self.nmk_inherited_provider(ws, kind);
-        let configured = agent
-            .config
-            .provider_override(kind)
-            .map(str::to_owned)
-            .or_else(|| match kind {
-                AgentKind::Codex => models
-                    .codex_provider(role, inherited.as_deref())
-                    .map(str::to_owned),
-                AgentKind::Claude => inherited.clone(),
-            })
-            .unwrap_or_default();
-        let provider = session
-            .as_ref()
-            .and_then(|_| agent.session_providers.get(&kind).cloned())
-            .unwrap_or(configured);
+        let choice = self
+            .nmk_launch_choice(index, id)
+            .ok_or_else(|| format!("no agent {id} in this workspace's ledger"))?;
+        let note = choice.note(id);
+        let (kind, session, provider) = (choice.role.kind, choice.session, choice.provider);
+        let (model, effort) = (choice.role.model, choice.role.effort);
         let prompt = role_prompt::role_prompt(id, role, &agent.label, &ns_label);
         let path = ws.path.clone();
         let mut metadata = TerminalWorkspaceMetadata::from_workspace(ws);
@@ -433,12 +428,12 @@ impl WorkspaceRuntime {
         metadata.agent_id = id.to_owned();
         metadata.agent_kind = kind;
         metadata.session_id = session.clone();
-        metadata.agent_model = Some(model);
+        metadata.agent_model = Some(model.clone());
         metadata.agent_model_provider = (!provider.is_empty()).then(|| provider.clone());
         metadata.agent_effort = Some(effort.as_str().to_owned());
         metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
         metadata.agent_work_dir = None;
-        metadata.helix_work_dir = agent.config.helix_work_dir.clone();
+        metadata.helix_work_dir = None;
         let generation = rand::random::<u128>();
         let mut env: std::collections::HashMap<_, _> =
             self.network_settings.env_vars().into_iter().collect();
@@ -482,7 +477,14 @@ impl WorkspaceRuntime {
         let journal = serde_json::json!({"agent": id, "provider": kind.to_string(),
             "model_provider": provider, "session": session});
         let launch_env = env.clone();
+        let ending = self.slots[index]
+            .nmk
+            .as_mut()
+            .and_then(|view| view.ending.remove(id));
         let launch = crate::task::spawn_on(&self.background_runtime, async move {
+            if let Some(ending) = ending {
+                let _ = ending.await;
+            }
             if let Some(tmp) = &tmp_dir
                 && let Err(error) = tokio::fs::create_dir_all(tmp).await
             {
@@ -535,6 +537,8 @@ impl WorkspaceRuntime {
                 generation,
                 kind,
                 provider,
+                model,
+                effort,
                 session: None,
                 busy: false,
                 runs_seen: 0,
@@ -551,6 +555,9 @@ impl WorkspaceRuntime {
                 launch,
             },
         );
+        if let Some(note) = note {
+            self.push_toast(note, ToastLevel::Warning);
+        }
         Ok(())
     }
 
@@ -565,10 +572,10 @@ impl WorkspaceRuntime {
             .get()
             .ok()
             .and_then(|ledger| ledger.agents.get(id));
-        agent
-            .and_then(|agent| agent.provider.or(ws.nmk_settings.models.agent(agent.role)))
-            .or(self.nmk_defaults.agent)
-            .unwrap_or(ws.agent_kind)
+        match agent {
+            Some(agent) => self.nmk_role_choice(ws, agent.role, agent.provider).kind,
+            None => self.nmk_defaults.agent.unwrap_or(ws.agent_kind),
+        }
     }
 
     /// The provider a launch inherits: the global Codex provider, else the workspace's saved

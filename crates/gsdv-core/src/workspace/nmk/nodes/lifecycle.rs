@@ -1,7 +1,7 @@
 //! When agent processes run. An N runs while used: one that is not shown and idle for
 //! [`park_after`] stops (its session stays and resumes on the next open). A main dialogue starts
 //! on its first use and then keeps running, so chats on the desktop and the web go on. An M runs
-//! while it has work: the ledger's `stopped_by_main` (its main dialogue's `m stop`) is the one
+//! while it has work: the ledger's `stopped_by_main` (`m stop`, or the user's Stop) is the one
 //! switch, and [`WorkspaceRuntime::nmk_reconcile`] brings the processes in line with the ledger.
 //! Stopping a process also ends every process it started (an M's K with it).
 use super::*;
@@ -18,11 +18,11 @@ fn park_after() -> std::time::Duration {
     )
 }
 
-/// What `m stop` did, e.g. Stopped; NeedsConfirm(["c34"]) when the M still has open changes
+/// What stopping an M did, e.g. Stopped; NeedsConfirm(["c34"]) when the M still has open changes
 /// and the stop was not forced (the caller asks the user, then stops with force).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StopM {
-    /// Marked stopped by its main dialogue; its process and everything it started end.
+    /// Marked stopped; its process and everything it started end.
     Stopped,
     /// Nothing done: these open changes would lose their K, e.g. ["c34", "c40"].
     NeedsConfirm(Vec<String>),
@@ -38,22 +38,39 @@ impl WorkspaceRuntime {
         Ok(())
     }
 
-    /// The main dialogue stops M `m`: with open changes and no `force` nothing happens and the
-    /// changes are returned for the user's confirmation; otherwise the ledger marks it stopped
-    /// and its process ends with everything it started (its K). Example: (0, "m1", false) with
-    /// no open change -> Stopped; with c34 open -> NeedsConfirm(["c34"]); (0, "m1", true) ->
-    /// Stopped; (0, "n1", _) -> Err.
-    pub fn nmk_stop_m(&mut self, index: usize, m: &str, force: bool) -> Result<StopM, String> {
+    /// The open changes of M `m`, which nobody works on once it stops. Example: (0, "m1") with
+    /// c34 open and c35 landed -> ["c34"]; (0, "n1") -> Err.
+    pub(in crate::workspace::nmk) fn nmk_open_changes(
+        &self,
+        index: usize,
+        m: &str,
+    ) -> Result<Vec<String>, String> {
         let ledger = self.nmk_ledger(index)?;
         ledger
             .agent_as(m, AgentRole::M)
             .map_err(|error| error.to_string())?;
-        let open: Vec<String> = ledger
+        Ok(ledger
             .changes
             .iter()
             .filter(|(_, change)| change.m == m && change.is_open())
             .map(|(id, _)| id.clone())
-            .collect();
+            .collect())
+    }
+
+    /// Stop M `m` for its main dialogue or the user (`reason` goes to the journal): with open
+    /// changes and no `force` nothing happens and the changes are returned for the user's
+    /// confirmation; otherwise the ledger marks it stopped and its process ends with everything
+    /// it started (its K). Example: (0, "m1", false, "stopped by main") with no open change ->
+    /// Stopped; with c34 open -> NeedsConfirm(["c34"]); (0, "m1", true, …) -> Stopped; (0,
+    /// "n1", …) -> Err.
+    pub fn nmk_stop_m(
+        &mut self,
+        index: usize,
+        m: &str,
+        force: bool,
+        reason: &str,
+    ) -> Result<StopM, String> {
+        let open = self.nmk_open_changes(index, m)?;
         if !open.is_empty() && !force {
             return Ok(StopM::NeedsConfirm(open));
         }
@@ -61,7 +78,7 @@ impl WorkspaceRuntime {
             .set_stopped_by_main(m, true)
             .map_err(|error| error.to_string())?;
         // What the reconcile would do for this ledger change, done now for the caller's reply.
-        self.nmk_stop_process(index, m, "stopped by main");
+        self.nmk_stop_process(index, m, reason);
         Ok(StopM::Stopped)
     }
 
@@ -126,10 +143,15 @@ impl WorkspaceRuntime {
     }
 
     /// End agent `id`'s process and every process it started (descendants, detached ones too,
-    /// by its generation's `GSDV_NMK_PROC`); its session stays in the ledger for the next
-    /// launch. Example: (0, "n1", "parked") -> n1's codex and its `nohup` runner end; journal
-    /// `stop` with reason "parked".
-    pub(super) fn nmk_stop_process(&mut self, index: usize, id: &str, reason: &str) {
+    /// by their `GSDV_NMK_PROC`); its session stays in the ledger for the next launch, which
+    /// waits until they are gone. Example: (0, "n1", "parked") -> n1's codex and its `nohup`
+    /// runner end; journal `stop` with reason "parked".
+    pub(in crate::workspace::nmk) fn nmk_stop_process(
+        &mut self,
+        index: usize,
+        id: &str,
+        reason: &str,
+    ) {
         let path = self.slots[index].data.path.clone();
         let shown = self.slots[index]
             .nmk
@@ -145,12 +167,15 @@ impl WorkspaceRuntime {
             return;
         };
         view.statuses.remove(id);
-        let marker = crate::nmk_procs::marker(&path, id, live.generation);
+        // Every generation: a next launch waits for this, so nothing newer runs, and a process
+        // left by a restart that was itself stopped goes too.
+        let prefix = crate::nmk_procs::agent_prefix(&path, id);
         // Dropping the host ends the PTY child and its process group.
         drop(live);
-        crate::task::spawn_on(&self.background_runtime, async move {
-            crate::nmk_procs::stop_marked(vec![marker], Vec::new()).await;
+        let ending = crate::task::spawn_on(&self.background_runtime, async move {
+            crate::nmk_procs::stop_marked(vec![prefix], Vec::new()).await;
         });
+        view.ending.insert(id.to_owned(), ending);
         crate::nmk_journal::record(
             &path,
             NmkEvent::Stop,

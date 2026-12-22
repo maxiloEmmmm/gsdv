@@ -65,7 +65,8 @@ pub enum NmkEvent {
     /// A hold was continued by its M or by gsdv once its waits were done, e.g.
     /// {"change":"c34","by":"gsdv","why":"c7 landed"}.
     Continue,
-    /// An M or K stopped the workspace, e.g. {"by":"m1:k13","reason":"disk full"}.
+    /// An M, a K or the user paused the workspace, e.g. {"by":"m1:k13","reason":"disk full"},
+    /// {"by":"user","reason":"手动暂停"}.
     Halt,
     /// The user lifted the workspace pause (「确认恢复」), e.g. {"by":"user","reported_by":
     /// "m1:k13","reason":"disk full"}.

@@ -4,8 +4,9 @@
 //! ([`Hit`]); the view applies it.
 use super::app_nmk::NmkGui;
 use super::*;
-use gsdv_core::nmk_read::Live;
-use gsdv_core::nmk_view::{NmkView, NsView, QuestionView};
+use gsdv_core::ago::ago;
+use gsdv_core::nmk_read::{Flight, Live};
+use gsdv_core::nmk_view::{NmkView, NsView, OpEntry, QuestionView};
 
 /// Width of the NS list in points, e.g. "Main  ?2 Δ1".
 const NS_WIDTH: f32 = 168.0;
@@ -35,6 +36,12 @@ pub(super) enum Hit {
     Ns(String),
     /// 「+ NS」: the form for a new NS.
     NewNs,
+    /// 「角色设置」: the role settings dialog.
+    Settings,
+    /// 「暂停工作区」: asks, then landing and `--cmd` runs stop.
+    Pause,
+    /// An entry of an agent's menu (right click on its row or terminal), e.g. ("m1", Stop).
+    Op(String, OpEntry),
     /// A tab of the shown NS.
     Tab(Tab),
     /// `>_` of an N or M: its terminal opens, e.g. Agent("n1").
@@ -84,6 +91,8 @@ enum Line {
         hit: Hit,
         /// Highlighted, e.g. the item whose detail is open.
         selected: bool,
+        /// Dimmed text at the right edge, e.g. "12 min ago"; empty shows none.
+        age: String,
     },
     /// A 概览 document node, e.g. "导出 Δ1" at depth 2, folded.
     Node {
@@ -123,7 +132,7 @@ pub(super) fn side(
                     .size(Size::exact(TAB_WIDTH))
                     .size(Size::remainder())
                     .horizontal(|mut strip| {
-                        strip.cell(|ui| ns_list(ui, model, state, hit));
+                        strip.cell(|ui| ns_list(ui, model, state, language, hit));
                         strip.cell(|ui| tabs(ui, state, language, hit));
                         strip.cell(|ui| tab_rows(ui, model, state, language, hit));
                     });
@@ -133,14 +142,45 @@ pub(super) fn side(
             });
             strip.cell(|ui| {
                 let lines = bottom_lines(model, language);
-                paint_lines(ui, "nmk-pending-list", &lines, hit);
+                paint_lines(ui, "nmk-pending-list", &lines, (model, language), hit);
             });
         });
 }
 
-/// The NS rows (main dialogue state icon, name, pending and in-flight counts, marks) and
-/// 「+ NS」. Example: ["NS", "Main ?2 Δ1 !", "Search ?0 Δ0", "+ NS"].
-fn ns_list(ui: &mut Ui, model: &NmkView, state: &NmkGui, hit: &mut Option<Hit>) {
+/// The age of `at` for a row, e.g. 12 min ago -> "12 min ago"; None -> "".
+fn age(at: Option<u64>, language: AppLanguage) -> String {
+    at.map_or_else(String::new, |at| {
+        ago(language, gsdv_core::file_sink::now_ms(), at)
+    })
+}
+
+/// The entries of agent `id`'s menu inside an open context menu. Example: m1 with c34 open ->
+/// "Restart", "New session…", "Stop"; a click on Stop -> Op("m1", Stop with its question).
+pub(super) fn agent_menu(
+    ui: &mut Ui,
+    model: &NmkView,
+    id: &str,
+    language: AppLanguage,
+    hit: &mut Option<Hit>,
+) {
+    for entry in model.agent_ops(id, language) {
+        if egui_antd::menu_action(ui, entry.label).clicked() {
+            *hit = Some(Hit::Op(id.to_owned(), entry));
+            ui.close();
+        }
+    }
+}
+
+/// The NS rows (main dialogue state icon, name, pending and in-flight counts, marks), then
+/// 「+ NS」, 「角色设置」 and 「暂停工作区」 (gone while paused). Example: ["NS", "Main ?2 Δ1 !",
+/// "Search ?0 Δ0", "+ NS", "Role settings", "Pause workspace"].
+fn ns_list(
+    ui: &mut Ui,
+    model: &NmkView,
+    state: &NmkGui,
+    language: AppLanguage,
+    hit: &mut Option<Hit>,
+) {
     egui_antd::typography(ui, egui_antd::TextKind::Strong, "NS");
     egui_antd::AntScrollArea::vertical()
         .id_salt("nmk-ns-list")
@@ -161,17 +201,25 @@ fn ns_list(ui: &mut Ui, model: &NmkView, state: &NmkGui, hit: &mut Option<Hit>) 
                 if response.clicked() {
                     *hit = Some(Hit::Ns(ns.id.clone()));
                 }
+                egui_antd::context_menu(ui, &response, |ui| {
+                    agent_menu(ui, model, &ns.main, language, hit);
+                });
             }
-            let add = egui_antd::tree_item(
-                ui,
-                "+ NS",
-                egui_antd::TreeItemOptions {
+            let mut actions = vec![
+                ("+ NS", Hit::NewNs),
+                (i18n::text(language, "Role settings"), Hit::Settings),
+            ];
+            if model.pause.is_none() {
+                actions.push((i18n::text(language, "Pause workspace"), Hit::Pause));
+            }
+            for (label, action) in actions {
+                let options = egui_antd::TreeItemOptions {
                     color: Some(theme::primary()),
                     ..Default::default()
-                },
-            );
-            if add.clicked() {
-                *hit = Some(Hit::NewNs);
+                };
+                if egui_antd::tree_item(ui, label, options).clicked() {
+                    *hit = Some(action);
+                }
             }
         });
 }
@@ -211,12 +259,14 @@ fn tab_rows(
         egui_antd::TextKind::Strong,
         format!("{} / {}", ns.label, tab_name(state.tab, language)),
     );
-    let lines = match state.tab {
+    // The main dialogue has no row of its own in the tabs: what it needs comes first in each.
+    let mut lines: Vec<Line> = note_lines(ns, &ns.main).collect();
+    lines.extend(match state.tab {
         Tab::N => n_lines(model, ns, language),
         Tab::M => m_lines(model, ns, language),
         Tab::Overview => overview_lines(model, ns, &state.unfolded, language),
-    };
-    paint_lines(ui, "nmk-tab-rows", &lines, hit);
+    });
+    paint_lines(ui, "nmk-tab-rows", &lines, (model, language), hit);
 }
 
 /// A tab's name, e.g. Overview -> "Overview" (概览 in Chinese).
@@ -256,6 +306,36 @@ fn ns_counts(ns: &NsView) -> String {
     text
 }
 
+/// What the user has to see to on agent `id` (no git identity, 没连上, a target branch behind its
+/// remote), one wrapped warning each. Example: m1 without an identity -> ["没有 git 身份：…"].
+fn note_lines(ns: &NsView, id: &str) -> impl Iterator<Item = Line> {
+    let notes = ns.notes.get(id).into_iter().flatten();
+    notes.map(|note| Line::Text(note.clone(), Tone::Warn))
+}
+
+/// The warning under a running agent that does not match the saved settings. Example: m1 after
+/// M's model changed -> "   Restart to apply the settings"; otherwise nothing.
+fn due_line(model: &NmkView, id: &str, language: AppLanguage) -> Option<Line> {
+    let due = model.due.get(id)?;
+    Some(Line::Text(format!("   {}", due.text(language)), Tone::Warn))
+}
+
+/// An open change under its M or in 概览, with how long it is in its state. Example: ("   c3",
+/// c3 developing by k13 for 12 min) -> "   c3 Developing k13 · 12 min ago".
+fn flight_line(lead: &str, flight: &Flight, k: &str, language: AppLanguage) -> Line {
+    let mut text = format!("{lead} {}{k}", flight.state.text(language));
+    if flight.since.is_some() {
+        text.push_str(" · ");
+        text.push_str(&age(flight.since, language));
+    }
+    let tone = if flight.unclaimed {
+        Tone::Warn
+    } else {
+        Tone::Normal
+    };
+    Line::Text(text, tone)
+}
+
 /// The N tab: each N with `>_` and 在用 / 已休眠, and a launch failure under it.
 /// Example: ["n1 · ui  >_ In use"].
 fn n_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
@@ -278,7 +358,10 @@ fn n_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
             icon: Some(live_icon(n.live)),
             hit: Hit::Agent(n.id.clone()),
             selected: model.center.agent() == Some(n.id.as_str()),
+            age: String::new(),
         });
+        lines.extend(due_line(model, &n.id, language));
+        lines.extend(note_lines(ns, &n.id));
         if let Some(status) = model.statuses.get(&n.id) {
             lines.push(Line::Text(format!("   {status}"), Tone::Muted));
         }
@@ -300,6 +383,8 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
     for m in &ns.m {
         let state = if m.live.running {
             "Running"
+        } else if m.stopped_by_main {
+            "Stopped"
         } else {
             "Not running"
         };
@@ -313,7 +398,10 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
             icon: Some(live_icon(m.live)),
             hit: Hit::Agent(m.id.clone()),
             selected: model.center.agent() == Some(m.id.as_str()),
+            age: String::new(),
         });
+        lines.extend(due_line(model, &m.id, language));
+        lines.extend(note_lines(ns, &m.id));
         let mut info = format!(
             "   K {} · {}",
             m.ks.len(),
@@ -340,14 +428,8 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
                 .as_deref()
                 .map(|k| format!(" {k}"))
                 .unwrap_or_default();
-            lines.push(Line::Text(
-                format!("   {} {}{k}", flight.change, flight.state.text(language)),
-                if flight.unclaimed {
-                    Tone::Warn
-                } else {
-                    Tone::Normal
-                },
-            ));
+            let lead = format!("   {}", flight.change);
+            lines.push(flight_line(&lead, flight, &k, language));
         }
         if let Some(status) = model.statuses.get(&m.id) {
             lines.push(Line::Text(format!("   {status}"), Tone::Muted));
@@ -367,19 +449,8 @@ fn overview_lines(
 ) -> Vec<Line> {
     let mut lines = vec![Line::Head(i18n::text(language, "In flight").to_owned())];
     for flight in &ns.in_flight {
-        lines.push(Line::Text(
-            format!(
-                "  {} {} {}",
-                flight.change,
-                flight.m,
-                flight.state.text(language)
-            ),
-            if flight.unclaimed {
-                Tone::Warn
-            } else {
-                Tone::Normal
-            },
-        ));
+        let lead = format!("  {} {}", flight.change, flight.m);
+        lines.push(flight_line(&lead, flight, "", language));
     }
     lines.push(Line::Head(i18n::text_with_arg(
         language,
@@ -388,7 +459,7 @@ fn overview_lines(
         ns.pending.len().to_string(),
     )));
     for question in &ns.pending {
-        lines.push(question_line(model, question));
+        lines.push(question_line(model, question, language));
     }
     lines.push(Line::Head(i18n::text(language, "Documents").to_owned()));
     for (at, fold) in model.overview_rows(ns, unfolded) {
@@ -412,9 +483,9 @@ fn overview_lines(
     lines
 }
 
-/// A 待确认 row: » marks its NS's focus, highlighted while its detail is open.
-/// Example: "»d1 m1:k13 只导出 CSV 吗？".
-fn question_line(model: &NmkView, question: &QuestionView) -> Line {
+/// A 待确认 row: » marks its NS's focus, its age at the right edge, highlighted while its detail
+/// is open. Example: "»d1 m1:k13 只导出 CSV 吗？   12 min ago".
+fn question_line(model: &NmkView, question: &QuestionView, language: AppLanguage) -> Line {
     let text = question.text.lines().next().unwrap_or_default();
     Line::Row {
         text: format!(
@@ -430,6 +501,7 @@ fn question_line(model: &NmkView, question: &QuestionView) -> Line {
             .detail
             .as_ref()
             .is_some_and(|detail| detail.id == question.id),
+        age: age(Some(question.at), language),
     }
 }
 
@@ -448,7 +520,7 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
         any = true;
         lines.push(Line::Text(ns.label.clone(), Tone::Muted));
         for question in &ns.pending {
-            lines.push(question_line(model, question));
+            lines.push(question_line(model, question, language));
         }
     }
     if !any {
@@ -481,15 +553,22 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
             icon: None,
             hit: Hit::Revision(change.id),
             selected: model.center.revision() == Some(change.id),
+            age: String::new(),
         });
     }
     lines
 }
 
 /// Paint `lines` in a vertical scroll area and report a click. A click on a node's caret
-/// folds it; elsewhere on the node opens its document. Example: a click on "d1 m1 …" ->
-/// Some(Pending("d1")).
-fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], hit: &mut Option<Hit>) {
+/// folds it; elsewhere on the node opens its document; a right click on an agent's row opens
+/// its menu. Example: a click on "d1 m1 …" -> Some(Pending("d1")).
+fn paint_lines(
+    ui: &mut Ui,
+    id: &str,
+    lines: &[Line],
+    (model, language): (&NmkView, AppLanguage),
+    hit: &mut Option<Hit>,
+) {
     egui_antd::AntScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
@@ -513,6 +592,7 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], hit: &mut Option<Hit>) {
                         icon,
                         hit: row_hit,
                         selected,
+                        age,
                     } => {
                         let color = match tone {
                             Tone::Normal => None,
@@ -526,11 +606,17 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], hit: &mut Option<Hit>) {
                                 selected: *selected,
                                 icon: *icon,
                                 color,
+                                trailing: (!age.is_empty()).then_some(age),
                                 ..Default::default()
                             },
                         );
                         if response.clicked() {
                             *hit = Some(row_hit.clone());
+                        }
+                        if let Hit::Agent(id) = row_hit {
+                            egui_antd::context_menu(ui, &response, |ui| {
+                                agent_menu(ui, model, id, language, hit);
+                            });
                         }
                     }
                     Line::Node {

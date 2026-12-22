@@ -107,13 +107,8 @@ pub enum Command {
         /// `-n N`, e.g. 50.
         limit: Option<usize>,
     },
-    /// Any role: the overview Live Panel of the whole workspace.
-    Overview {
-        /// `--panel ID`: the panel to update.
-        panel: Option<String>,
-        /// `--markdown`: print the Markdown instead of showing a panel.
-        markdown: bool,
-    },
+    /// Any role: the whole workspace as one Markdown page.
+    Overview,
     /// Main: a proposal the user confirms in 待确认, e.g. `propose bind n1 m2 "…"`.
     Propose {
         /// What it does.
@@ -423,7 +418,7 @@ impl Command {
             Self::Questions { .. } => "questions",
             Self::Question { .. } => "question",
             Self::Log { .. } => "log",
-            Self::Overview { .. } => "overview",
+            Self::Overview => "overview",
             Self::Propose { .. } => "propose",
             Self::Answer { .. } => "answer",
             Self::Assign { .. } => "assign",
@@ -482,7 +477,7 @@ impl Command {
                 | Self::Questions { .. }
                 | Self::Question { .. }
                 | Self::Log { .. }
-                | Self::Overview { .. }
+                | Self::Overview
                 | Self::Declarations
         )
     }
@@ -507,7 +502,7 @@ Any role (read-only):
   questions [--ns NS] [--mine] [--all]     questions waiting for the user
   question D                               one question in full
   log [C | --agent ID] [-n N]              the journal's tail, newest last
-  overview [--markdown]                    the whole workspace as Markdown
+  overview                                 the whole workspace as Markdown
 Read commands: 20 per minute per caller, each K name its own count.
 Main dialogue (c):
   propose ns NAME REASON | propose n|m NAME REASON | propose bind|unbind N M REASON
