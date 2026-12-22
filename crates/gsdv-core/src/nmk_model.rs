@@ -69,14 +69,29 @@ pub struct NmkRequirement {
 }
 
 /// Digest of a node's own text parts, e.g. ["导出", "正文"] -> a 64-bit xxh3 of both,
-/// separated so ["a", "b"] and ["ab", ""] differ.
+/// separated so ["a", "b"] and ["ab", ""] differ. Blank space at the end of a part does not
+/// count: a step added below a task puts a blank line after the task's own text.
 fn text_digest(parts: &[&str]) -> u64 {
     let mut bytes = Vec::new();
     for part in parts {
-        bytes.extend_from_slice(part.as_bytes());
+        bytes.extend_from_slice(part.trim_end().as_bytes());
         bytes.push(0);
     }
     xxhash_rust::xxh3::xxh3_64(&bytes)
+}
+
+/// Digest of a task's own text. Until the task has a step, the loader leaves a trailing
+/// `## References` in its description; it is split off here, so the first step added does not
+/// make the task itself look changed. Example: ("t", "说明\n\n## References", "") equals ("t",
+/// "说明", "## References").
+fn task_digest(label: &str, desc: &str, references: &str) -> u64 {
+    let start = desc
+        .rfind(&format!("\n{}", crate::spec_refs::DOC_REFERENCES))
+        .filter(|_| references.is_empty());
+    match start {
+        Some(at) => text_digest(&[label, &desc[..at], &desc[at + 1..]]),
+        None => text_digest(&[label, desc, references]),
+    }
 }
 
 impl NmkRequirement {
@@ -234,7 +249,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
                     step_path: None,
                     has_children: !task.steps.is_empty(),
                     completed: false,
-                    digest: text_digest(&[&task.label, &task.desc, &task.references]),
+                    digest: task_digest(&task.label, &task.desc, &task.references),
                 });
                 let task_node = out[task_index].clone();
                 let task_progress = append_steps(&mut out, &task.steps, &task_node, &task_path);
