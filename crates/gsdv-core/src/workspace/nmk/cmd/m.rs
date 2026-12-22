@@ -448,7 +448,18 @@ fn verdict(
             json: json!({"change": change, "round": round, "accepted": true}),
         },
         Some(_) => Out {
-            text: format!("{change} 第 {round} 轮已退回，原因作为信挂在 {change} 上给它的 K"),
+            text: match rt
+                .nmk_ledger(caller.index)
+                .map_err(refuse)?
+                .change_k(change)
+            {
+                Some(k) => format!(
+                    "{change} 第 {round} 轮已退回，原因作为信挂在 {change} 上：叫醒 {k}，让它 `--as {k} inbox`"
+                ),
+                None => format!(
+                    "{change} 第 {round} 轮已退回，原因作为信挂在 {change} 上：`declare` 一个 K 接手"
+                ),
+            },
             json: json!({"change": change, "round": round, "accepted": false}),
         },
     })

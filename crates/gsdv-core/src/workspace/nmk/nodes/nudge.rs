@@ -1,13 +1,14 @@
 //! gsdv's nudges, only to an M and only from gsdv's own facts: whether the M is in a turn does
 //! not matter, both CLIs queue a message themselves. One check on each tick decides:
-//! - new mail: mail unread for [`mail_after`] -> 「看看 inbox」 ([`crate::nmk_nudge::TEXT`]), one
+//! - new mail: mail unread for [`mail_after`], or one a stopped K waits for at once
+//!   ([`crate::nmk_ledger::Ledger::tell_m`]) -> 「看看 inbox」 ([`crate::nmk_nudge::TEXT`]), one
 //!   until the M runs `inbox`;
 //! - quiet: no `gsdv nmk` command from the M's process (its K's count) for [`quiet_after`] while
 //!   it has unfinished business -> [`crate::nmk_nudge::TODO_TEXT`], or 「看看 inbox」 when only
 //!   mail is left; also when an earlier nudge was lost (an Esc in the M).
 //!
-//! A failed transport changes nothing: the next check sends by the same rules, at most one try
-//! per [`mail_after`].
+//! A failed transport changes nothing: the next check sends by the same rules, [`mail_after`]
+//! after the failure at the earliest.
 use super::*;
 use crate::nmk_nudge::Address;
 use std::time::{Duration, Instant};
@@ -39,8 +40,8 @@ pub(in crate::workspace::nmk) struct Nudges {
     told: bool,
     /// The transport has a nudge: whether it is 「看看 inbox」.
     sending: Option<bool>,
-    /// The last time a nudge was handed to the transport; None before the first.
-    tried: Option<Instant>,
+    /// When the last nudge failed to reach the M; None when it got there or before the first.
+    failed: Option<Instant>,
     /// The last `gsdv nmk` command from the process, or a delivered nudge, or the launch.
     quiet_since: Instant,
 }
@@ -51,7 +52,7 @@ impl Nudges {
         Self {
             told,
             sending: None,
-            tried: None,
+            failed: None,
             quiet_since: Instant::now(),
         }
     }
@@ -69,7 +70,7 @@ struct Due {
 
 impl WorkspaceRuntime {
     /// Nudge every M that is due, on each tick; nothing while the workspace is paused.
-    /// Example: m1's mail 30 s old and unread -> 「看看 inbox」 once; m2 without a command for 30
+    /// Example: m1's mail 30 s old and unread, or c34's `--cmd` just failed -> 「看看 inbox」 once; m2 without a command for 30
     /// minutes and c35 unclaimed -> the todo text; m3's K ran `inbox` a minute ago -> nothing.
     pub(in crate::workspace::nmk) fn nmk_nudge_due(&mut self) {
         for index in 0..self.slots.len() {
@@ -93,8 +94,8 @@ impl WorkspaceRuntime {
     fn nmk_due(&self, index: usize, id: &str, live: &LiveNode) -> Option<Due> {
         let nudges = &live.nudges;
         let resting = nudges
-            .tried
-            .is_some_and(|tried| tried.elapsed() < mail_after());
+            .failed
+            .is_some_and(|failed| failed.elapsed() < mail_after());
         if nudges.sending.is_some() || resting {
             return None;
         }
@@ -104,11 +105,8 @@ impl WorkspaceRuntime {
             return None;
         }
         let unread = ledger.unread_m(id);
-        let now = crate::file_sink::now_ms();
-        let old_mail = ledger
-            .oldest_unread_m(id)
-            .is_some_and(|at| now.saturating_sub(at) >= mail_after().as_millis() as u64);
-        if old_mail && !nudges.told {
+        let waited = crate::file_sink::now_ms().saturating_sub(mail_after().as_millis() as u64);
+        if !nudges.told && ledger.tell_m(id, waited) {
             return Some(Due {
                 todo: false,
                 quiet: false,
@@ -158,7 +156,6 @@ impl WorkspaceRuntime {
             return;
         };
         live.nudges.sending = Some(!due.todo);
-        live.nudges.tried = Some(Instant::now());
         // The nudge is new input: the turn it starts is not a spin.
         live.turns.input();
         let (generation, env) = (live.generation, live.env.clone());
@@ -203,10 +200,14 @@ impl WorkspaceRuntime {
         let sending = live.nudges.sending.take();
         match result {
             Ok(()) => {
+                live.nudges.failed = None;
                 live.nudges.told |= sending == Some(true);
                 live.nudges.quiet_since = Instant::now();
             }
-            Err(error) => log::warn!("NMK nudge to {id} failed: {error}"),
+            Err(error) => {
+                live.nudges.failed = Some(Instant::now());
+                log::warn!("NMK nudge to {id} failed: {error}");
+            }
         }
     }
 

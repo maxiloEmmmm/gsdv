@@ -42,6 +42,17 @@ pub enum MailKind {
     TargetRewritten,
 }
 
+impl MailKind {
+    /// Whether mail of this kind on a change waits for a K that stopped: only the M can wake it,
+    /// so it is told at once. Example: VerifyFailed -> true; Landed, DocChange -> false.
+    fn stopped_k(self) -> bool {
+        matches!(
+            self,
+            Self::VerifyFailed | Self::Returned | Self::Conflict | Self::Answer
+        )
+    }
+}
+
 /// One mail, oldest first in [`Ledger::mail`], e.g. #7 to m1 on c34: "n1 changed …".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mail {
@@ -155,14 +166,23 @@ impl Ledger {
             .count()
     }
 
-    /// When the oldest mail an M has not read was written (Unix ms), e.g. "m1" with #7 and #9
-    /// unread -> #7's `at`; nothing unread -> None.
-    pub fn oldest_unread_m(&self, m: &str) -> Option<u64> {
+    /// Whether an M is to be told of mail it has not read: one a stopped K waits for
+    /// ([`MailKind::stopped_k`]) at once, any other when written at or before `waited` (Unix
+    /// ms). Example: "m1" with a failed `--cmd` on c34 just now -> true; only a landing just now
+    /// -> false, 30 s later -> true.
+    pub fn tell_m(&self, m: &str, waited: u64) -> bool {
         self.mail
             .iter()
             .filter(|mail| mail.m == m && !mail.read_m)
-            .map(|mail| mail.at)
-            .min()
+            .any(|mail| mail.at <= waited || (mail.change.is_some() && mail.kind.stopped_k()))
+    }
+
+    /// The M wrote mail `seq` itself (its own return): it needs no telling, the K still reads
+    /// it. Example: #9 returned by m1 -> unread_m("m1") without #9.
+    pub fn own_mail(&mut self, seq: u64) {
+        if let Some(mail) = self.mail.iter_mut().find(|mail| mail.seq == seq) {
+            mail.read_m = true;
+        }
     }
 
     /// New mail for K `k` of M `m`: unread mail on its declared changes, e.g. ("m1", "k13")

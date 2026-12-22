@@ -126,6 +126,9 @@ pub enum RuntimeEvent {
     Identity(PathBuf, Vec<(PathBuf, Option<String>)>),
     /// Target branches were compared with their remotes, e.g. (/w, [(. · main, true, 3 behind)]).
     Remotes(PathBuf, Vec<remote::RemoteLook>),
+    /// The heads of the workspace's spec branches were read, e.g. (/w, [("svc/a", "main",
+    /// "1b42…")]).
+    SpecHeads(PathBuf, Vec<probe::SpecHead>),
     /// The transport's answer for an M's nudge: (workspace, M, process generation, result),
     /// e.g. (/w, "m1", g, Err("codex queue exited with 1: …")).
     Nudged(PathBuf, String, u128, Result<(), String>),
@@ -312,6 +315,7 @@ impl WorkspaceRuntime {
             RuntimeEvent::Tick => self.nmk_tick(),
             RuntimeEvent::Identity(path, found) => self.nmk_identity_checked(&path, found),
             RuntimeEvent::Remotes(path, looks) => self.nmk_remotes_looked(&path, looks),
+            RuntimeEvent::SpecHeads(path, heads) => self.nmk_specs_looked(&path, heads),
             RuntimeEvent::Nudged(path, id, generation, result) => {
                 self.nmk_nudged(&path, &id, generation, result)
             }

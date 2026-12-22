@@ -168,9 +168,10 @@ impl WorkspaceRuntime {
         let text = format!(
             "[退回] {change_id} 第 {round} 轮{by}，现在是 plan {plan}：\n{feedback}\n在这个变更的 worktree 里接着改（需要时先 `git merge {trunk}`），提交后再 result。"
         );
-        if let Err(error) = ledger.append_mail(&m, Some(change_id), MailKind::Returned, &text, now)
-        {
-            log::warn!("NMK could not mail the return of {change_id}: {error}");
+        match ledger.append_mail(&m, Some(change_id), MailKind::Returned, &text, now) {
+            Ok(seq) if origin == m => ledger.own_mail(seq),
+            Ok(_) => {}
+            Err(error) => log::warn!("NMK could not mail the return of {change_id}: {error}"),
         }
     }
 }

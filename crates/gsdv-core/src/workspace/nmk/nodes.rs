@@ -77,6 +77,8 @@ pub struct WorkspaceNodes {
     pub(super) identity: super::identity::IdentityState,
     /// The target branches of open changes against their remotes; written only by `remote.rs`.
     pub(super) remotes: super::remote::RemoteWatch,
+    /// The looks at the spec branches' local heads; written only by `probe.rs`.
+    pub(super) specs: super::probe::SpecWatch,
     /// When expired evidence was last swept, e.g. Some(20 min ago); written only by
     /// `evidence.rs`.
     pub(super) evidence_swept: Option<std::time::Instant>,

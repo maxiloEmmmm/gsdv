@@ -70,8 +70,11 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   # A `git` on gsdv's PATH that holds the checkout update of a spec commit (gsdv holds the branch
   # lock then) while <run>/slow exists, so the test can kill gsdv mid-commit.
   slow = File.join(t.run_dir, 'slow')
+  # Every git call gsdv makes is listed in <run>/git.log.
+  git_log = File.join(t.run_dir, 'git.log')
   File.write(File.join(t.bin, 'git'), <<~SH)
     #!/bin/sh
+    echo "$*" >>'#{git_log}'
     case " $* " in
       *" read-tree -m -u "*)
         if [ -f '#{slow}' ] && [ -z "${GIT_WORK_TREE:-}" ] && [ -z "${GIT_INDEX_FILE:-}" ]; then
@@ -204,15 +207,26 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   # 4. A step deleted by a direct commit cancels its open change as well.
   c3_tree = start.call('workspace#p001/t002/ccccc3', 'c3')
   File.write(File.join(t.workspace, MISC), MISC_TEXT.sub("## [ ]ccccc3 日志\n\n记录日志。\n\n", ''))
+  File.write(File.join(t.workspace, TASK), t.on_main(TASK).sub('列名用中文。', '列名用中文，逗号分隔。'))
   t.check(t.git('commit', '-qam', 'drop the log step'), 'direct commit')
+  # No spec command, no focus event: gsdv's own look at the branch (every 30 s) finds it.
+  ledger = t.saved('the direct commit found by itself', 45) { |l| l.dig('changes', 'c3', 'cancelled', 'by') == 'gsdv' }
+  t.check(mail.call(ledger).any? { |m| m['m'] == 'm1' && m['change'] == 'c1' && m['kind'] == 'doc_change' && m['text'].start_with?('git changed') },
+          'm1 told of the direct edit on c1', ledger['mail'])
+  # Nothing moves: the next look reads the head and loads no documents.
+  sleep 3 # the load's own follow-ups end
+  from = File.readlines(git_log).size
+  sleep 33
+  calls = File.readlines(git_log).drop(from)
+  t.check(calls.any? { |line| line.include?('rev-parse --verify -q refs/heads/main') } && calls.none? { |line| line.include?('ls-tree') },
+          'the look alone loads nothing', calls)
   old = fragment.call('old2.md', '统计。')
   new = fragment.call('new2.md', '统计 PV。')
   row = t.run('n1', ['spec', 'edit', 'ddddd4', '--old-file', old, '--new-file', new])
-  t.check(row['status'].zero?, 'a later spec write loads the direct commit', row)
-  ledger = t.saved('c3 cancelled by gsdv') { |l| l.dig('changes', 'c3', 'cancelled', 'by') == 'gsdv' }
+  t.check(row['status'].zero?, 'a later spec write', row)
   t.check(mail.call(ledger).any? { |m| m['change'] == 'c3' && m['text'].include?('已从规格中删除') }, 'M told on c3', ledger['mail'])
   t.wait_for('c3 tree gone') { !File.exist?(c3_tree) }
-  puts 'ok direct-commit deletion cancels the step\'s open change, its tree gone'
+  puts 'ok a direct commit is found without focus or command: its M is told, a deleted step\'s change cancelled, its tree gone; nothing moved, nothing loaded'
 
   # 5. gsdv killed mid-commit (branch lock held) leaves no lock; the next write commits.
   lock = File.join(t.workspace, '.git', 'refs', 'heads', 'main.lock')

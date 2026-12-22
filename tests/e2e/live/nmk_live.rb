@@ -5,10 +5,13 @@
 # tmp/, bin/gsdv (a copy) and tmux.sock-name. Agents are the real CLIs: Codex through
 # tests/e2e/live/codex_frank.sh (CODEX_HOME = DIR/codex-home), Claude only inside
 # `claude_session.sh run` (its guard on PATH, its GSDV_STORE_PATH and workspace).
+# NMK_LIVE_M=claude makes the M a Claude. NMK_LIVE_GATEWAY=1 (L3 only) lets Claude use the caller's
+# ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN; without it both are stripped like every other
+# variable of the caller's session. Their values are never printed or written.
 # Usage: ruby tests/e2e/live/nmk_live.rb DIR COMMAND [ARG…]
 #   up [ENV=VALUE…]      start the TUI in the NMK view (extra gsdv environment, e.g.
 #                        GSDV_NMK_QUIET_NUDGE_SECS=120); the store is created when missing
-#   down                 stop the TUI and everything under its tmux server
+#   down                 stop the TUI and everything under its tmux server, drop Codex's shell snapshots
 #   screen               print the finished frame
 #   show ID              open an agent as the user does, e.g. show m1
 #   click TEXT [OFFSET]  left click where TEXT shows
@@ -66,11 +69,30 @@ class NmkLive
     system('tmux', '-L', @socket, 'send-keys', '-t', @pane, *names) || abort('tmux send-keys failed')
   end
 
+  # Where Claude signs in when it uses the caller's address and token instead of a login.
+  GATEWAY = %w[ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN].freeze
+
+  # Whether this run may keep GATEWAY: asked for with NMK_LIVE_GATEWAY=1, a Claude M, and inside
+  # `claude_session.sh run`. Example: a Codex run -> false, both are stripped.
+  def gateway?
+    return false unless ENV['NMK_LIVE_GATEWAY'] == '1'
+    ENV['NMK_LIVE_M'] == 'claude' && ENV['CLAUDE_GUARD_STATE'] || abort('NMK_LIVE_GATEWAY is for L3 inside claude_session.sh run')
+  end
+
   # Variables of the caller's own agent session that must not reach gsdv's agents, set to nil.
-  # Example: {"CLAUDECODE" => "1"} in ENV -> {"CLAUDECODE" => nil}; the harness's guard stays.
+  # Example: {"CLAUDECODE" => "1"} in ENV -> {"CLAUDECODE" => nil}; the harness's guard stays, and
+  # with `gateway?` the two GATEWAY variables.
   def scrubbed
-    ENV.keys.grep(/\A(CLAUDE|CODEX|GSDV|ANTHROPIC|AI_AGENT|CARGO_BUILD)/).reject { |key| key.start_with?('CLAUDE_GUARD_') }
-       .to_h { |key| [key, nil] }
+    kept = gateway? ? GATEWAY : []
+    ENV.keys.grep(/\A(CLAUDE|CODEX|GSDV|ANTHROPIC|AI_AGENT|CARGO_BUILD)/)
+       .reject { |key| key.start_with?('CLAUDE_GUARD_') || kept.include?(key) }.to_h { |key| [key, nil] }
+  end
+
+  # Keep GATEWAY out of the commands the Codex agents of the run execute. Example: a config.toml
+  # without the table -> `exclude = ["ANTHROPIC_*"]` appended.
+  def hide_gateway(home)
+    config = File.join(home, 'config.toml')
+    File.write(config, "\n[shell_environment_policy]\nexclude = [\"ANTHROPIC_*\"]\n", mode: 'a')
   end
 
   # Write the store when missing and pin what every role launches with: gsdv's built-in Codex model
@@ -90,6 +112,7 @@ class NmkLive
 
   # Start the TUI. Example: up(['GSDV_NMK_QUIET_NUDGE_SECS=120']) -> the NS list is on screen.
   def up(extra)
+    gateway? # refuses a wrong use before anything is written
     FileUtils.mkdir_p([File.join(@dir, 'tmp'), File.join(@dir, 'bin')])
     binary = File.join(@dir, 'bin', 'gsdv')
     source = IO.popen([File.expand_path('../fixtures/gsdv_binary.sh', __dir__)], &:read).strip
@@ -98,6 +121,7 @@ class NmkLive
     system('codesign', '--force', '--sign', '-', binary, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
     home = File.join(@dir, 'codex-home')
     system(File.expand_path('codex_frank.sh', __dir__), 'env', home, out: File::NULL) || abort('codex_frank.sh failed')
+    hide_gateway(home) if gateway?
     # An isolated store skips installing gsdv's skills; a user's Codex has them.
     FileUtils.mkdir_p(File.join(home, 'skills'))
     FileUtils.cp_r(Dir.glob(File.expand_path('../../../assets/skills/gsdv-*', __dir__)), File.join(home, 'skills'))
@@ -107,6 +131,13 @@ class NmkLive
     system(env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', 'live', '-x', '200', '-y', '55',
            '-c', @workspace, binary, 'tui', '--fps', '10') || abort('cannot start the TUI')
     wait_for('the NMK NS list', 60) { screen.include?('+ NS') }
+  end
+
+  # Stop the TUI and drop Codex's shell snapshots: each holds the environment of the user's login
+  # shell in clear text, credentials included. Example: down -> no codex-home/shell_snapshots.
+  def down
+    E2eCleanup.stop_tmux(@socket)
+    FileUtils.rm_rf(File.join(@dir, 'codex-home', 'shell_snapshots'))
   end
 
   # The last `count` journal rows. Example: events(2) -> two "13:05:01 cmd {…}" lines.
@@ -136,7 +167,7 @@ class NmkLive
     command, *args = argv
     case command
     when 'up' then up(args)
-    when 'down' then E2eCleanup.stop_tmux(@socket)
+    when 'down' then down
     when 'screen' then puts screen
     when 'show' then show(args.fetch(0))
     when 'click' then click_text(args.fetch(0), offset: args.fetch(1, 0).to_i)
