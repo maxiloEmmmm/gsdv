@@ -2090,11 +2090,15 @@ impl TerminalBackend {
             .map_err(|_| "agent terminal input channel is closed".to_string())
     }
 
-    /// Stop the PTY reader and make sure the child ends, on host drop or a user stop.
+    /// Make sure the child ends, on host drop or a user stop. The PTY reader ends with it, not
+    /// before: a child cannot exit while its output is unread ([`crate::pty_reaper`]).
     ///
     /// Example: a child that ignores SIGHUP -> its group gets SIGKILL 2 s later; a second call
     /// does nothing.
     fn shutdown(&mut self) {
+        // What it still prints is nothing to draw.
+        self.set_repaint_enabled(false);
+        #[cfg(not(unix))]
         let _ = self.notifier.0.send(Msg::Shutdown);
         #[cfg(unix)]
         if let Some((reader, runtime)) = self.child_stop.take() {

@@ -5,6 +5,9 @@
 # recorded session starts a new one (its warning toast is covered by tui_notices.sh and
 # crates/gsdv-gui/tests/agent_restart_resume_kittest.rs) with a new launch id; the old process
 # survives the hangup at first and is gone (SIGKILL of its group) within a few seconds.
+# Then Ctrl+Q while the new agent runs, one that prints a goodbye on the hangup and has started a
+# process that keeps its terminal open: gsdv exits within seconds and the agent is gone (macOS keeps
+# such an agent exiting until its output is read; gsdv hung waiting for it).
 # Private tmux server, HOME and GSDV_STORE_PATH.
 # Example: bash tests/e2e/third_party/tui_agent_restart_reap.sh [gsdv binary]
 set -euo pipefail
@@ -60,6 +63,10 @@ cat >"$fixture_home/bin/codex" <<STUB
 #!/bin/sh
 trap '' HUP
 printf '%s|%s|%s\n' "\$\$" "\$GSDV_AGENT_LAUNCH" "\$*" >>'$launches'
+if [ "\$(wc -l <'$launches')" -gt 1 ]; then
+  sleep 30 &
+  trap 'echo STUB_GOODBYE; exit 0' HUP
+fi
 printf 'STUB_AGENT_READY\n'
 while :; do sleep 1; done
 STUB
@@ -105,5 +112,23 @@ if kill -0 "$old_pid" 2>/dev/null; then
   exit 1
 fi
 kill -0 "$new_pid" 2>/dev/null || { echo "FAIL: the new agent is not running" >&2; exit 1; }
+
+# Quit with the new agent running.
+gsdv_pid=$(tmux -L "$socket" display-message -p -t "$pane" '#{pane_pid}')
+sleep 1
+quit_at=$(date +%s)
+tmux -L "$socket" send-keys -t "$pane" C-q
+for _ in $(seq 1 100); do
+  kill -0 "$gsdv_pid" 2>/dev/null || kill -0 "$new_pid" 2>/dev/null || break
+  sleep 0.1
+done
+if kill -0 "$gsdv_pid" 2>/dev/null; then
+  echo "FAIL: gsdv $gsdv_pid still runs 10 s after Ctrl+Q; its children:" >&2
+  ps -axo pid,ppid,stat,command | awk -v p="$gsdv_pid" '$2 == p' >&2
+  kill -9 "$gsdv_pid"
+  exit 1
+fi
+kill -0 "$new_pid" 2>/dev/null && { echo "FAIL: the agent $new_pid outlived gsdv" >&2; exit 1; }
+quit_secs=$(($(date +%s) - quit_at))
 echo "PASS: launch ${old_launch} -> ${new_launch} with --no-daemon; Resume without a session started a new one;" \
-  "old agent $old_pid ignored SIGHUP and was killed $(($(date +%s) - restarted))s after the restart"
+  "old agent $old_pid ignored SIGHUP and was killed $(($(date +%s) - restarted))s after the restart; Ctrl+Q ended gsdv and an agent that prints while exiting within ${quit_secs}s"
