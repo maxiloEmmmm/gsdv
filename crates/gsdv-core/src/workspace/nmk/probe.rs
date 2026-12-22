@@ -1,8 +1,30 @@
-//! The on-demand look at each lane's branch head (no timer): a documents load and a `continue`
-//! ask for it; nothing polls. A head that moved (the user committed, pulled or rebased) makes
-//! that lane's trial worktree stale, so the lane rebuilds it on the new head.
+//! The looks at local branch heads (no fetch).
+//! - Spec branches, every [`SPEC_LOOK_EVERY`] on the tick: a head that is not the loaded one (a
+//!   commit made outside gsdv, a pull) starts the normal documents load, which mails the change
+//!   to its M; nothing moved, nothing is loaded.
+//! - Lanes, on demand: a documents load and a `continue` ask for it. A head that moved makes that
+//!   lane's trial worktree stale, so the lane rebuilds it on the new head.
 use super::*;
 use crate::nmk_ledger::LaneKey;
+use std::time::{Duration, Instant};
+
+/// Time between two looks at a workspace's spec branches.
+const SPEC_LOOK_EVERY: Duration = Duration::from_secs(30);
+
+/// The looks at one workspace's spec branches (runtime state).
+#[derive(Default)]
+pub struct SpecWatch {
+    /// When the last look started; None before the first.
+    looked: Option<Instant>,
+    /// A look runs in the background.
+    looking: bool,
+    /// Per repository the (branch, head) last seen here, so a head the load cannot take (edits
+    /// in the way, no spec on it) is asked for once, e.g. {"svc/a": ("main", "1b42…")}.
+    seen: BTreeMap<PathBuf, (String, String)>,
+}
+
+/// One repository's spec branch and its head, e.g. ("svc/a", "main", "1b42…").
+pub type SpecHead = (PathBuf, String, String);
 
 /// What one look found: the head of each lane's branch now (None: gone or git failed), e.g.
 /// [(svc/a · main, Some("1b42…"))].
@@ -13,6 +35,81 @@ pub struct RepoProbe {
 }
 
 impl WorkspaceRuntime {
+    /// Read the heads of the workspace's spec branches when a look is due, in the background and
+    /// once at a time; while a documents load runs, the next tick asks again. The caller checked
+    /// that NMK runs here. Example: 30 s after the last look -> `rev-parse` of main in each
+    /// repository.
+    pub(super) fn nmk_watch_specs(&mut self, index: usize) {
+        if self.slots[index].workflow.loading {
+            return;
+        }
+        let Some(view) = self.slots[index].nmk.as_mut() else {
+            return;
+        };
+        let watch = &mut view.specs;
+        if watch.looking
+            || watch
+                .looked
+                .is_some_and(|at| at.elapsed() < SPEC_LOOK_EVERY)
+        {
+            return;
+        }
+        watch.looking = true;
+        watch.looked = Some(Instant::now());
+        let branches = view.facts.spec_branches.clone();
+        let repos: Vec<(PathBuf, String, PathBuf)> = branches
+            .iter()
+            .map(|(rel, branch)| (rel.clone(), branch.clone(), self.nmk_repo_path(index, rel)))
+            .collect();
+        let path = self.slots[index].data.path.clone();
+        let tx = self.app_event_tx.clone();
+        crate::task::spawn_on(&self.background_runtime, async move {
+            let mut heads: Vec<SpecHead> = Vec::new();
+            for (rel, branch, repo) in repos {
+                // A branch that is gone or a git that failed says nothing about the documents.
+                if let Ok(Some(head)) = crate::nmk_trunk::branch_head(&repo, &branch).await {
+                    heads.push((rel, branch, head));
+                }
+            }
+            (tx)(RuntimeEvent::SpecHeads(path, heads));
+        });
+    }
+
+    /// Record a look and start one documents load when a spec branch moved past the loaded
+    /// commit. A repository without a loaded spec only has its head recorded at the first look.
+    /// Example: the user committed a step on main in a terminal -> a load, its M gets the mail;
+    /// the same heads as loaded -> nothing.
+    pub(super) fn nmk_specs_looked(&mut self, path: &Path, heads: Vec<SpecHead>) {
+        let Some(index) = self.slot_index_by_path(path) else {
+            return;
+        };
+        let loading = self.slots[index].workflow.loading;
+        let Some(view) = self.slots[index].nmk.as_mut() else {
+            return;
+        };
+        view.specs.looking = false;
+        if loading {
+            // That load may have the new heads already: the next look compares with it.
+            return;
+        }
+        let mut moved = false;
+        for (rel, branch, head) in heads {
+            // Another branch became the spec branch meanwhile: its own load follows.
+            if view.facts.spec_branches.get(&rel) != Some(&branch) {
+                continue;
+            }
+            let loaded = view.facts.spec_heads.get(&rel);
+            let now = (branch, head);
+            let seen = view.specs.seen.get(&rel);
+            let known = loaded.is_some() || seen.is_some_and(|(branch, _)| *branch == now.0);
+            moved |= known && loaded != Some(&now.1) && seen != Some(&now);
+            view.specs.seen.insert(rel, now);
+        }
+        if moved {
+            (self.present)(Presentation::Refresh(path.to_owned()));
+        }
+    }
+
     /// Look at every lane's branch head in the background, once at a time.
     /// Example: the user ran `git pull --rebase` on main -> that lane's trial follows.
     pub(super) fn nmk_probe_repos(&mut self, index: usize) {
