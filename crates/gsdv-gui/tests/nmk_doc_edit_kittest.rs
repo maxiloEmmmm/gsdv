@@ -363,6 +363,45 @@ fn nmk_documents_are_edited_in_the_center() {
     });
     println!("PASS finished step: prose keeps the tick, a new case unticks it and tells m1");
 
+    // gsdv writes the ID of a hand-written case while its step is edited: no conflict, the save
+    // keeps the ID. The step added with it shows that the new version is loaded.
+    let by_hand = "报错并退出。\n\n#### 手写 case\n没有编号。";
+    change_task(&ws, "报错并退出。", by_hand, true);
+    refocus_window(&mut gui);
+    center(&mut gui, "没有编号。");
+    edit(&mut gui, "我的补充。");
+    change_task(
+        &ws,
+        "#### 手写 case\n没有编号。",
+        "#### 手写 case {#zz09}\n没有编号。\n\n## [ ]cccccc Later\n\n以后。",
+        true,
+    );
+    refocus_window(&mut gui);
+    wait_for(&mut gui, "the new version loaded", 30, |h| {
+        find_exact(h, "Later", 0.0..CENTER)
+    });
+    assert!(find(&gui, "The document changed since editing began").is_none());
+    press(&mut gui, "Save");
+    closed(&mut gui);
+    let saved = on_main(&ws, TASK);
+    assert!(
+        saved.contains("#### 手写 case {#zz09}\n没有编号。我的补充。\n"),
+        "the ID or the edit is lost:\n{saved}"
+    );
+    // A save that does no more than give a case its ID ends too.
+    let by_hand = "我的补充。\n\n#### 又一条 case\n还没有编号。";
+    change_task(&ws, "我的补充。", by_hand, true);
+    refocus_window(&mut gui);
+    center(&mut gui, "还没有编号。");
+    press(&mut gui, "Edit");
+    center(&mut gui, "Cancel");
+    click(&mut gui, pos2(CENTER + 60.0, 800.0));
+    key(&mut gui, Key::Enter);
+    press(&mut gui, "Save");
+    closed(&mut gui);
+    assert!(on_main(&ws, TASK).contains("#### 又一条 case {#"));
+    println!("PASS case IDs written during an edit are no conflict and stay");
+
     // Quitting with a draft asks; Cancel stays, Save saves and closes.
     edit(&mut gui, "退出前。");
     assert!(ask_close(&mut gui), "the window closed over a draft");

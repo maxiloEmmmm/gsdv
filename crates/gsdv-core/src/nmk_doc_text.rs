@@ -9,16 +9,24 @@ use std::ops::Range;
 /// Why a save is refused when the node's text is no longer the one the edit began from.
 pub const CHANGED: &str = "The document changed since editing began";
 
-/// Whether two texts of a node are the same, blank space at the end and CRLF not counted.
-/// Example: ("正文\r\n\n", "正文") -> true; ("正文", "正文。") -> false.
+/// Whether two texts of a node say the same: case IDs are gsdv's bookkeeping, which it may write
+/// while the user edits, and do not count. Example: ("…#### 导出 case {#k3f9}", "…#### 导出 case")
+/// -> true; ("正文", "正文。") -> false.
 pub fn same(a: &str, b: &str) -> bool {
+    let plain = crate::nmk_spec::without_case_ids;
+    equal(&plain(a), &plain(b))
+}
+
+/// Whether two texts are equal, blank space at the end and CRLF not counted.
+/// Example: ("正文\r\n\n", "正文") -> true; ("a case {#k3f9}", "a case") -> false.
+pub(crate) fn equal(a: &str, b: &str) -> bool {
     let (a, b) = (a.trim_end(), b.trim_end());
     a == b || a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
 }
 
 /// Where a node's own text is in `doc`; None for a step that is gone. Example:
 /// ("引言\n## [ ]a1b2c3 x\n正文\n", step a1b2c3) -> the range of "正文\n".
-fn own_text(doc: &str, node: &NmkRequirement) -> Option<Range<usize>> {
+pub(crate) fn own_text(doc: &str, node: &NmkRequirement) -> Option<Range<usize>> {
     match node.kind {
         Step => {
             let id = node.id.rsplit('-').next().unwrap_or(&node.id);
@@ -42,8 +50,9 @@ fn own_text(doc: &str, node: &NmkRequirement) -> Option<Range<usize>> {
 
 /// `doc` with the node's text `base` replaced by `next`; the blank lines before the next node
 /// stay. A step's new cases get their IDs and changed cases untick it, as with `spec edit`
-/// ([`crate::nmk_spec::put_step_body`]). Refused when the node's text is not `base` any more, or when `next` would make or
-/// remove a step. Example: ("## [ ]a1b2c3 x\n旧\n\n## [ ]d4e5f6 y\n", step a1b2c3, "旧", "新") ->
+/// ([`crate::nmk_spec::put_step_body`]); a case `next` shows without the ID it has by now keeps
+/// it. Refused when the node's text is not `base` any more ([`same`]), or when `next` would make
+/// or remove a step. Example: ("## [ ]a1b2c3 x\n旧\n\n## [ ]d4e5f6 y\n", step a1b2c3, "旧", "新") ->
 /// Ok("## [ ]a1b2c3 x\n新\n\n## [ ]d4e5f6 y\n"); base "更旧" -> Err([`CHANGED`]).
 pub fn replace(doc: &str, node: &NmkRequirement, base: &str, next: &str) -> Result<String, String> {
     let range = own_text(doc, node).ok_or(CHANGED)?;
@@ -72,6 +81,7 @@ pub fn replace(doc: &str, node: &NmkRequirement, base: &str, next: &str) -> Resu
     if node.kind != Step {
         return Ok(format!("{before}{text}{after}"));
     }
+    let text = crate::nmk_spec::keep_case_ids(&text, own);
     let (changed, _) = crate::nmk_spec::put_step_body(doc, range.clone(), &text, None)
         .map_err(|error| format!("{error:#}"))?;
     if !crate::nmk_spec::same_boundaries(doc, &changed) {

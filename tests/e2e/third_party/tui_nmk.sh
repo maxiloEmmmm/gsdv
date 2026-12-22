@@ -10,7 +10,8 @@
 #   4. with the document's editor focused, opening N `>_` and typing reaches the N's input, not
 #      the hidden editor (§10.13);
 #      a step and a project edited there are saved on the spec branch, only their text; a step changed underneath is not overwritten and leaving the
-#      draft asks; a case added to a finished step makes it to do again (`todo`);
+#      draft asks; a case added to a finished step makes it to do again (`todo`); a case ID
+#      gsdv writes during an edit is no conflict and stays;
 #   5. `halt` of an M shows the pause; 「Confirm resume」 lifts it (ledger, journal `resume`);
 #   6. 「+ NS」 creates an NS with its main dialogue;
 #   7. an N's spec write is one 文档变更 row (ledger and list); a click on it shows the tracked
@@ -171,6 +172,23 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.check(!t.screen.include?('The document changed'), 'the case ID is not a conflict', t.screen)
   t.wait_for('the step to do again') { todo.call.include?('bbbbb2') }
   puts 'ok a case added to a finished step makes it to do again'
+
+  # 4e. gsdv writes the ID of a hand-written case while its step is edited: no conflict, the save
+  # keeps the ID.
+  handmade = t.on_main(file).sub(/ \{#[0-9a-z]{4}\}/, '').sub('空文件 case', '手写 case')
+  t.add_files(file => handmade)
+  t.click_text('[Preview]', offset: 1)
+  t.find_text('手写 case')
+  edit.call('报错并退出。', 'mine')
+  # The step added with it shows that the new version is loaded.
+  t.add_files(file => "#{handmade.sub('手写 case', '手写 case {#zz09}').rstrip}\n\n## [ ]ccccc9 后来的步骤\n\n以后。\n")
+  t.find_text('后来的步骤')
+  t.check(t.screen.include?('报错并退出。mine') && !t.screen.include?('The document changed'), 'a case ID shows as a conflict', t.screen)
+  t.click_text('[Save]', offset: 1)
+  t.wait_for('the edit on main, the ID kept') { t.on_main(file).include?("#### 手写 case {#zz09}\n报错并退出。mine\n") }
+  t.wait_for('the draft clean') { !t.screen.include?('*') }
+  t.check(!t.screen.include?('The document changed'), 'the save was refused', t.screen)
+  puts 'ok a case ID gsdv writes during an edit is no conflict and stays'
   t.add_files(file => TASK)
   t.keys('F7')
   t.click_text('未完成步骤')

@@ -239,6 +239,43 @@ pub fn without_case_ids(body: &str) -> String {
     text
 }
 
+/// The step text `body` with the IDs its cases have in `current`, found by title, on the headings
+/// that lack them; a malformed section stays as it is. Example: "…#### 导出 case\n#### 新 case\n"
+/// with "…#### 导出 case {#k3f9}\n" -> "…#### 导出 case {#k3f9}\n#### 新 case\n".
+pub(crate) fn keep_case_ids(body: &str, current: &str) -> String {
+    let (Ok(cases), Ok(known)) = (read_cases(body, 0), read_cases(current, 0)) else {
+        return body.to_owned();
+    };
+    // An ID `body` still shows belongs to that heading, also when its title changed.
+    let shown: Vec<&str> = cases.iter().filter_map(|case| case.id).collect();
+    let mut free: Vec<(&str, &str)> = known
+        .iter()
+        .filter_map(|case| Some((case.title, case.id?)))
+        .filter(|(_, id)| !shown.contains(id))
+        .collect();
+    // ID to write by line, e.g. {2: "k3f9"}.
+    let mut ids = std::collections::BTreeMap::new();
+    for case in cases.iter().filter(|case| case.id.is_none()) {
+        if let Some(at) = free.iter().position(|(title, _)| *title == case.title) {
+            ids.insert(case.line, free.remove(at).1);
+        }
+    }
+    body.split_inclusive('\n')
+        .enumerate()
+        .map(|(at, line)| match ids.get(&(at + 1)) {
+            None => line.to_owned(),
+            Some(id) => with_marker(line, id),
+        })
+        .collect()
+}
+
+/// A case heading with its ID; what ends the line (spaces, CRLF) stays as it is.
+/// Example: ("#### 导出 case\r\n", "k3f9") -> "#### 导出 case {#k3f9}\r\n".
+fn with_marker(line: &str, id: &str) -> String {
+    let shown = line.trim_end();
+    format!("{shown} {{#{id}}}{}", &line[shown.len()..])
+}
+
 /// Read the declared cases from committed Markdown, by ID, e.g. heading `打开 case {#k3f9}` in
 /// step `marjie` -> case `marjie/k3f9`. A case's body is every line under its heading up to the
 /// next heading of level 1 to 4; a heading of level 1 to 3 (e.g. `## 附录` in the step) ends the
@@ -1103,11 +1140,7 @@ fn assign_cases(body: &str, previous: &str, rules: Option<AgentRules<'_>>) -> Re
                 break id;
             }
         };
-        // What ends the line (spaces, CRLF) stays as it is.
-        let shown = line.trim_end();
-        added.push_str(shown);
-        added.push_str(&format!(" {{#{id}}}"));
-        added.push_str(&line[shown.len()..]);
+        added.push_str(&with_marker(line, &id));
     }
     read_cases(&added, 0)?;
     Ok(added)
