@@ -69,10 +69,10 @@
 
 - **主通道**：给 M 和 K 的每条回复末尾都有一行「未读 N 条（`gsdv nmk inbox`）」，K 的是 `gsdv nmk --as kNN inbox`（在 `cmd/mod.rs` 唯一的回复出口加上；`--json` 里是 `unread`）。N 和主对话的回复没有这一行。
 - **兜底通知**（`nmk_nudge.rs`、`workspace/nmk/nodes/nudge.rs`）只发给 M，不看它忙不忙：两种 CLI 都自己排队。每个 tick 检查一次（唯一的定时路径），M 的进程在跑、会话地址已知、NMK 没暂停时：
-  - 有信写下 30 秒（`GSDV_NMK_MAIL_NUDGE_SECS`）还没读：发「看看 inbox：运行 `"${GSDV_BIN:-gsdv}" nmk inbox`」。M 跑 `inbox` 之前只发一次。
+  - 有信写下 30 秒（`GSDV_NMK_MAIL_NUDGE_SECS`）还没读：发「看看 inbox：运行 `"${GSDV_BIN:-gsdv}" nmk inbox`」。变更上的 [验证失败]、gsdv 写的 [退回]、[冲突] 和 K 问题的 [答复] 不等这 30 秒，下一个 tick 就发：K 停着，只有 M 能叫醒它（`Ledger::tell_m` 按信的类别定）。M 自己 `return` 写的 [退回] 对它算已读，`return` 的回复里写明叫醒哪个 K。M 跑 `inbox` 之前只发一次。
   - M 的进程（它自己和它的 K）30 分钟（`GSDV_NMK_QUIET_NUDGE_SECS`）没跑过 `gsdv nmk` 命令，还有事没做完：有该它做的 step 或变更时发 `nmk_nudge::TODO_TEXT`（跑 `todo`），只剩未读时发「看看 inbox」。送到后重新计时；之前那句被 Esc 掉了也由它补上。
   - 没做完是指有未读，有归它、没勾选、没有在途变更、前置已完成的 step，或有轮到 M 推进的在途变更（`nmk_read::needs_m`：不在等，也不在验证、自动验收、合入；等 M 读 diff 的算它的）。gsdv 不记、不判断单个 K。
-- Codex 用 `codex queue --thread <会话> --message=…`，Claude 写进它的 inbox socket；15 秒内没送到算失败。失败等于没发，之后的检查按同样的规则再试，两次之间至少隔 30 秒。
+- Codex 用 `codex queue --thread <会话> --message=…`，Claude 写进它的 inbox socket；15 秒内没送到算失败。失败等于没发，30 秒后的检查按同样的规则再试。
 - journal `nudge`：`text` 是 `todo` / `inbox`，`quiet` 表示是不是因为安静太久。
 - 忙闲只用于界面显示、停放 N 和「疑似空转」标记：
   - Codex 读终端标题的 run state；
@@ -289,7 +289,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 |---|---|
 | 台账位置、写盘失败暂停、`whoami`、`--as`、未读行 | `nmk_ledger.sh` |
 | K 在 M 里的身份与拒绝、`gsdv lease --as` | `nmk_roles.sh` |
-| 兜底通知（30 秒未读、30 分钟安静、忙时也发、失败重试、Claude socket 与会话登记、子 agent 事件） | `nmk_mail_nudge.sh` |
+| 兜底通知（30 秒未读、要叫醒 K 的信马上发、30 分钟安静、忙时也发、失败重试、Claude socket 与会话登记、子 agent 事件） | `nmk_mail_nudge.sh` |
 | 进程生命周期、[恢复] 信、停放、`m stop` / `m start`、Codex 参数、Agents 视图下自动恢复、git 身份、没连上 | `nmk_lifecycle.sh` |
 | 停摆、有在途变更没人做、疑似空转、M 被杀后不重启 | `nmk_stall.sh`、`nmk_antispin.sh` |
 | 一个 M 下 25 个变更、20 个 K 并行 | `nmk_capacity.sh` |

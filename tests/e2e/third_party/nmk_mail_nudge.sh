@@ -7,7 +7,9 @@
 # hook events (a K inside the M) never mark the M busy; N and the main dialogue get no input from
 # gsdv; no /tmp/gsdv message files. Read mail of cancelled changes leaves ledger.json and stays
 # readable in `log C`. Quiet: no command of the M or its K for a while and work of its own left
-# gives the todo text (「看看 inbox」 when only mail is left), at most one per interval.
+# gives the todo text (「看看 inbox」 when only mail is left), at most one per interval. Mail a
+# stopped K waits for (a failed `--cmd`, the answer to its question) is nudged at once, other mail
+# after the wait.
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
@@ -221,6 +223,65 @@ NmkV2Tui.run('quiet', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
   t.wait_for('nudged once resumed', 15) { t.events('nudge').drop(before).any? { |row| row['agent'] == 'm8' } }
   puts 'ok paused by the user: no nudge; resumed: the waiting mail is nudged'
   puts 'ok quiet: work of its own or unread mail -> nudged once per interval; not while its K runs commands or it only waits'
+end
+
+# 7. Mail a stopped K waits for does not wait (ordinary mail: 12 s here). m1 has k1 on c1, whose
+# `--cmd` fails, and k2 on c2, which asked d1 (the item the user opened); c3 makes ordinary mail.
+step = ->(change, node) { {ns: 'main', m: 'm1', node: "workspace#p001/t001/#{node}", text: node, at: 1, branch: "nmk/main/#{change}"} }
+ledger = {ns: {main: {label: 'Main', focus: 'd1'}},
+          agents: {'m1' => {ns: 'main', role: 'm', label: 'work'}},
+          changes: {'c1' => step.call('c1', 'aaaaa1'), 'c2' => step.call('c2', 'bbbbb2'), 'c3' => step.call('c3', 'ccccc3')},
+          declarations: {'m1' => {'k1' => ['c1'], 'k2' => ['c2']}},
+          questions: {'d1' => {ns: 'main', asker: {role: 'k', m: 'm1', label: 'k2'}, kind: {kind: 'ask'}, change: 'c2',
+                               text: '全额还是部分？', at: 1, state: {state: 'pending'}}},
+          branches: {repos: {'' => 'main'}}, doc_owner: {'workspace#p001' => 'm1'},
+          serials: {change: 3, question: 1, m: 1}}
+NmkV2Tui.run('urgent', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAIL_NUDGE_SECS' => '12') do |t|
+  t.add_files('gsdv-spec/ps/p001.shop/t001.task-shop.md' => %w[aaaaa1 bbbbb2 ccccc3].map { |id|
+    "## [ ]#{id} 做 #{id}\n\n做。\n\n### 需要验证如下\n#### 可用 case {##{id[0]}001}\n可用。\n"
+  }.unshift("# shop\n").join("\n"))
+  sent = -> { t.events('nudge').select { |row| row['agent'] == 'm1' && row['ok'] } }
+  # The nudge after the first `count` ones, and how long after `at` (ms) it came.
+  delay = lambda do |count, at, what, seconds|
+    t.wait_for(what, seconds) { sent.call.size > count }
+    sent.call[count]['at'] - at
+  end
+  t.start
+  t.wait_for('m1 started', 60) { t.rows('m1', '.inputs').any? { |row| row['via'] == 'argv' } }
+  t.open('c-main')
+  t.check(t.run('m1', ['inbox'])['status'].zero?, 'm1 inbox')
+  row = t.run('m1', {argv: ['--json', 'worktree', 'c1'], as: 'k1'})
+  tree = JSON.parse(row['out'])['path']
+  t.check(system(t.git_env, 'git', '-C', tree, 'commit', '-q', '--allow-empty', '-m', 'work'), 'k1 commits in its tree')
+
+  # Twice in a row: a second failure right after the M read the first does not wait either.
+  2.times do |round|
+    before = sent.call.size
+    row = t.run('m1', {argv: ['result', 'done', '--case', 'a001', '--cmd', 'false', '--change', 'c1'], as: 'k1'})
+    t.check(row['status'].zero?, 'result accepted for its gate', row)
+    failed = t.wait_for('the gate failed') { t.events('verify').select { |r| r['verdict'] == 'failed' }[round] }
+    took = delay.call(before, failed['at'], "m1 nudged for failure #{round + 1}", 8)
+    t.check(took < 4000, 'a failed --cmd is nudged at once', took)
+    t.check(t.run('m1', ['inbox'])['out'].include?('[验证失败]'), 'm1 reads whom to wake')
+  end
+  before = sent.call.size
+  row = t.run('c-main', ['answer', 'd1', '全额'])
+  t.check(row['status'].zero?, 'answer d1', row)
+  took = delay.call(before, Time.now.to_f * 1000, 'm1 nudged for the answer', 8)
+  t.check(took < 4000, 'the answer to a K is nudged at once', took)
+  # At most one until the M reads: another urgent mail adds none.
+  before = sent.call.size
+  t.run('m1', {argv: ['result', 'done', '--case', 'a001', '--cmd', 'false', '--change', 'c1'], as: 'k1'})
+  t.wait_for('the third failure') { t.events('verify').count { |r| r['verdict'] == 'failed' } == 3 }
+  sleep 3
+  t.check(sent.call.size == before, 'one nudge until inbox', sent.call)
+  t.run('m1', ['inbox'])
+  before = sent.call.size
+  at = Time.now.to_f * 1000
+  t.check(t.run('c-main', ['cancel', 'c3', '不做了'])['status'].zero?, 'ordinary mail')
+  took = delay.call(before, at, 'm1 nudged for ordinary mail', 25)
+  t.check(took >= 11_000, 'ordinary mail still waits', took)
+  puts 'ok a failed --cmd and the answer to a K: nudged at once, one until inbox; ordinary mail waits'
   puts 'PASS nmk_mail_nudge'
 end
 RUBY

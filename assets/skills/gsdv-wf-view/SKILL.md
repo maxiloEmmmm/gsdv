@@ -41,7 +41,7 @@ description: 仅用于 gsdv 启动的 NMK 会话（启动提示写明你是主�
 
 - 只有 M 有信箱，内容只在 gsdv 里；给 K 的信挂在它被声明的变更上。主对话和 N 没有信箱，没人给它们发消息。
 - M 和 K 每条命令的回复末尾有一行「未读 N 条（`gsdv nmk inbox`）」，K 的是 `gsdv nmk --as kNN inbox`。手上这步做完就读，读过即已读。
-- M 的信 30 秒没读，gsdv 发来一句「看看 inbox：运行 `"${GSDV_BIN:-gsdv}" nmk inbox`」，读之前只发一次；M 和它的 K 30 分钟没跑过 `gsdv nmk` 命令、还有事没做完时，再提醒一次。
+- M 的信 30 秒没读（要它叫醒 K 的一来就发），gsdv 发来一句「看看 inbox：运行 `"${GSDV_BIN:-gsdv}" nmk inbox`」，读之前只发一次；M 和它的 K 30 分钟没跑过 `gsdv nmk` 命令、还有事没做完时，再提醒一次。
 
 ## 问用户
 
