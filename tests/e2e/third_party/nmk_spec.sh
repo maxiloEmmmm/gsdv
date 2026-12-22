@@ -5,8 +5,8 @@
 #      where the new step went (n1's one M), and a `spec edit` of the new step by its bare ID
 #      right after finds it; a write without --why is refused;
 #   2. `fact` writes the line and mails it on the open change below its node; `amend` needs
-#      --invalidates, names unknown cases, and accepts a case title without an ID (new plan,
-#      mail on the change);
+#      --invalidates, names unknown cases, and starts a new plan whose snapshot has an ID on
+#      every case, one written by hand meanwhile included (mail on the change);
 #   3. `spec drop` of a step cancels its open change and withdraws the change's question;
 #   4. a step deleted by a direct commit on the spec branch cancels its open change too;
 #   5. gsdv killed while it holds `refs/heads/main.lock` mid-commit leaves no lock behind: the
@@ -152,12 +152,18 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   t.check(row['status'] == 1 && row['err'].include?('--invalidates'), 'amend without --invalidates refused', row)
   row = t.run('n1', ['amend', 'c1', '--invalidates', '不存在', '关闭改成最小化'])
   t.check(row['status'] == 1 && row['err'].include?('没有 case「不存在」') && row['err'].include?('关闭 case'), 'unknown case named', row)
+  File.write(File.join(t.workspace, TASK), t.on_main(TASK).sub("关掉窗口。\n", "关掉窗口。\n#### 重开 case\n再打开。\n"))
+  t.check(t.git('commit', '-qm', 'a case by hand', '--', TASK), 'a case committed by hand')
   row = t.run('n1', ['amend', 'c1', '--invalidates', '关闭 case', '关闭改成最小化'])
-  t.check(row['status'].zero? && row['out'].include?('c1 进入 plan 1'), 'amend of a case title without an ID', row)
+  t.check(row['status'].zero? && row['out'].include?('c1 进入 plan 1'), 'amend by case title', row)
   ledger = t.saved('amendment recorded') { |l| l.dig('changes', 'c1', 'amendments')&.size == 1 }
   t.check(mail.call(ledger).any? { |m| m['change'] == 'c1' && m['kind'] == 'amended' }, 'amend mailed on c1', ledger['mail'])
   t.check(ledger.dig('changes', 'c1', 'plan_specs').keys == %w[0 1], 'the new plan has its document snapshot', ledger.dig('changes', 'c1'))
-  puts 'ok fact mailed below its node; amend refuses no / unknown cases, takes a title without ID'
+  commit = ledger.dig('changes', 'c1', 'plan_specs', '1', 'commit')
+  read = IO.popen([t.git_env, 'git', '-C', t.workspace, 'show', "#{commit}:#{TASK}"], &:read)
+  t.check(read.include?('#### 打开 case {#op01}') && read.match?(/^#### 关闭 case \{#[0-9a-f]{4}\}$/) && read.match?(/^#### 重开 case \{#[0-9a-f]{4}\}$/),
+          'every case has its ID in the new snapshot', read)
+  puts 'ok fact mailed below its node; amend refuses no / unknown cases, its snapshot has every case ID'
 
   # 3. spec drop cancels the step's open change and withdraws its question.
   c2_tree = start.call('workspace#p001/t001/bbbbb2', 'c2')
