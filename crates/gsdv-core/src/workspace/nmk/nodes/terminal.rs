@@ -1,5 +1,5 @@
-//! Terminals of NMK agents: the PTY a launch opens, the turn state read from it (Codex title,
-//! Claude hooks), exits, and the session each process registers.
+//! Terminals of NMK agents: the PTY a launch opens, the turn edges of what its agent reports
+//! (OSC 7501), exits, and the session each process registers.
 use super::*;
 
 /// Status of an agent whose process exited before its CLI session registered, followed by its
@@ -23,6 +23,13 @@ impl WorkspaceRuntime {
     /// The terminal of an agent's process, mutable. Example: the UI resizes n1's grid.
     pub fn nmk_host_mut(&mut self, path: &Path, id: &str) -> Option<&mut WorkspaceTerminalHost> {
         self.nmk_view_mut(path)?.live.get_mut(id)?.host.as_mut()
+    }
+
+    /// What an agent does now. Example: m1 at work -> Busy; never started -> Unknown.
+    pub fn nmk_activity(&self, path: &Path, id: &str) -> WorkspaceActivity {
+        self.nmk_view(path)
+            .and_then(|view| view.live.get(id))
+            .map_or(WorkspaceActivity::Unknown, |node| node.activity)
     }
 
     /// The agent's live process generation, so a reader can tell a restarted process from the
@@ -72,10 +79,9 @@ impl WorkspaceRuntime {
         self.mark_render_dirty();
     }
 
-    /// Read the turn state and exit of an agent's terminal after its output changed: a Codex
-    /// run begun since the last read starts a turn, the title's run state ends it, an exit
-    /// ends it and keeps the status. Example: Codex title Working -> busy; exit 1 before the
-    /// session registered -> "agent 未就绪：启动失败：<last line>".
+    /// Look at an agent's terminal after its state changed: hand over the input held for it, and
+    /// keep the status of an exit. Example: exit 1 before the session registered ->
+    /// "agent 未就绪：启动失败：<last line>".
     pub(in crate::workspace::nmk) fn nmk_terminal_changed(
         &mut self,
         path: &Path,
@@ -88,90 +94,73 @@ impl WorkspaceRuntime {
         let Some(node) = view.live.get_mut(id).filter(|n| n.generation == generation) else {
             return;
         };
-        let mut busy = None;
-        // Runs that began since the last read, e.g. 2 when "Ready, Working, Ready, Working"
-        // arrived between two reads.
-        let mut begun = 0;
-        if let Some(host) = node.host.as_mut()
-            && node.kind == AgentKind::Codex
-        {
-            let (starts, running) = host.codex_nmk_turns();
-            begun = starts.saturating_sub(node.runs_seen);
-            node.runs_seen = starts;
-            busy = Some(running);
+        node.release_input();
+        let Some(status) = node.host.as_ref().and_then(|h| h.exited_status_label()) else {
+            return;
+        };
+        let shown = if node.session.is_some() {
+            status.clone()
+        } else {
+            let last = node
+                .host
+                .as_ref()
+                .and_then(WorkspaceTerminalHost::last_output_line)
+                .unwrap_or_default();
+            format!("{START_FAILED}：{last}（{status}）")
+        };
+        if view.statuses.get(id) == Some(&shown) {
+            return;
         }
-        let was_busy = node.busy;
-        let mut exited = None;
-        if let Some(status) = node.host.as_ref().and_then(|h| h.exited_status_label()) {
-            busy = Some(false);
-            let shown = if node.session.is_some() {
-                status.clone()
-            } else {
-                let last = node
-                    .host
-                    .as_ref()
-                    .and_then(WorkspaceTerminalHost::last_output_line)
-                    .unwrap_or_default();
-                format!("{START_FAILED}：{last}（{status}）")
-            };
-            if view.statuses.get(id) != Some(&shown) {
-                view.statuses.insert(id.to_owned(), shown);
-                exited = Some(status);
-            }
-        }
-        // Every run that began between two reads makes both its edges (each turn counts for the
-        // spin breaker): the run in progress ended when the next began.
-        if begun > 0 {
-            if was_busy {
-                self.nmk_set_busy(path, id, false);
-            }
-            for _ in 1..begun {
-                self.nmk_set_busy(path, id, true);
-                self.nmk_set_busy(path, id, false);
-            }
-            self.nmk_set_busy(path, id, true);
-        }
-        if let Some(busy) = busy {
-            self.nmk_set_busy(path, id, busy);
-        }
-        if let Some(node) = self
-            .nmk_view_mut(path)
-            .and_then(|view| view.live.get_mut(id))
-            .filter(|node| node.generation == generation)
-        {
-            node.release_input();
-        }
-        if let Some(status) = exited {
-            crate::nmk_journal::record(
-                path,
-                NmkEvent::Stop,
-                serde_json::json!({"agent": id, "exited": status}),
-            );
-            self.mark_render_dirty();
-        }
+        view.statuses.insert(id.to_owned(), shown);
+        crate::nmk_journal::record(
+            path,
+            NmkEvent::Stop,
+            serde_json::json!({"agent": id, "exited": status}),
+        );
+        self.mark_render_dirty();
     }
 
-    /// Record a turn edge of an agent: journal it, hold the host awake while any agent works,
-    /// feed an M's spin breaker. Example: (/w, "m1", true) -> a `busy` row.
-    pub(in crate::workspace::nmk) fn nmk_set_busy(&mut self, path: &Path, id: &str, busy: bool) {
+    /// Record what an agent does now. A turn edge (waiting for the user stays inside the turn) is
+    /// journalled and feeds an M's spin breaker; the host stays awake while any agent works.
+    /// Example: (/w, "m1", Busy) after Idle -> a `busy` row; Busy -> Waiting -> only the mark.
+    pub(in crate::workspace::nmk) fn nmk_set_activity(
+        &mut self,
+        path: &Path,
+        id: &str,
+        generation: u128,
+        activity: WorkspaceActivity,
+    ) {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
         };
         let Some(node) = self
             .nmk_view_mut(path)
             .and_then(|view| view.live.get_mut(id))
+            .filter(|node| node.generation == generation)
         else {
             return;
         };
-        if node.busy == busy {
+        let was_in_turn = std::mem::replace(&mut node.activity, activity).in_turn();
+        let in_turn = activity.in_turn();
+        self.nmk_publish_awake();
+        self.mark_render_dirty();
+        if was_in_turn == in_turn {
             return;
         }
-        node.busy = busy;
-        node.active_at = std::time::Instant::now();
-        let event = if busy { NmkEvent::Busy } else { NmkEvent::Idle };
+        if let Some(node) = self
+            .nmk_view_mut(path)
+            .and_then(|view| view.live.get_mut(id))
+        {
+            node.active_at = std::time::Instant::now();
+        }
+        let event = if in_turn {
+            NmkEvent::Busy
+        } else {
+            NmkEvent::Idle
+        };
         crate::nmk_journal::record(path, event, serde_json::json!({"agent": id}));
-        self.nmk_spin_edge(index, id, busy);
-        if !busy {
+        self.nmk_spin_edge(index, id, in_turn);
+        if !in_turn {
             // Until the lease gate passes only Main's main dialogue runs: its turn may have
             // written the workspace's own lease targets, which no load would look at.
             let gated = self.slots[index]
@@ -182,8 +171,6 @@ impl WorkspaceRuntime {
                 self.workspace_env_sync(path);
             }
         }
-        self.nmk_publish_awake();
-        self.mark_render_dirty();
     }
 
     /// Record the CLI session a process reported (SessionStart hook) or ran its first command

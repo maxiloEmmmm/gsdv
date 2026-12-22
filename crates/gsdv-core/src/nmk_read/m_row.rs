@@ -4,19 +4,20 @@
 //! missing git identity and a target branch behind its remote. Marks only; nobody is told or
 //! stopped.
 use super::{Behind, Marks, change_state};
+use crate::data::WorkspaceActivity;
 use crate::nmk_ledger::{AgentRole, Change, Ledger};
 use crate::nmk_progress::ChangeState;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What gsdv knows of an agent's process at read time (runtime state, not the ledger), e.g.
-/// {running: true, busy: false, spinning: true}.
+/// {running: true, activity: Idle, spinning: true}.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct Live {
     /// A process runs for it (or its PTY is opening).
     pub running: bool,
-    /// That process is in a turn.
-    pub busy: bool,
+    /// What it does by its own reports, e.g. Idle; Unknown when not running.
+    pub activity: WorkspaceActivity,
     /// An M marked 疑似空转 by the spin breaker ([`crate::nmk_turn_loop`]): turns in a row that
     /// brought nothing in and did nothing new; cleared by progress.
     pub spinning: bool,
@@ -171,7 +172,10 @@ pub fn m_rows(
                 // Its K run inside it: an M not running moves none of its changes, claimed or
                 // not (a crashed M is not restarted by gsdv, a stopped one waits for `m start`).
                 stall: !flights.is_empty() && !live.running,
-                idle_unclaimed: unclaimed && unread == 0 && live.running && !live.busy,
+                idle_unclaimed: unclaimed
+                    && unread == 0
+                    && live.running
+                    && !live.activity.in_turn(),
                 no_identity: marks.no_identity.get(id).cloned(),
                 behind: marks.behind_of(flights.iter().map(|flight| flight.change.as_str())),
                 flights,

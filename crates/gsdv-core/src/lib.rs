@@ -56,6 +56,7 @@ pub mod spec_cli;
 pub mod spec_graph;
 pub mod spec_refs;
 pub mod spec_source;
+pub mod status_pty;
 pub mod task;
 pub mod workflow;
 pub mod workflow_load;
@@ -72,6 +73,7 @@ pub mod install;
 pub mod panel;
 pub mod perf_log;
 pub mod process_ancestry;
+pub mod program_status;
 pub mod pty_events;
 #[cfg(unix)]
 pub mod pty_reaper;

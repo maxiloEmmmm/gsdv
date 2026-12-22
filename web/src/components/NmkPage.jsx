@@ -35,15 +35,15 @@ export function nmkMainTitle(ns) {
 }
 
 /**
- * A process glyph: busy, running, or not running.
+ * A process glyph: at work, waiting for the user, after a failed turn, running, or not running.
  *
- * Example: { running: true, busy: false } -> "●".
+ * Example: { running: true, activity: "idle" } -> "●".
  */
 function liveGlyph(live) {
   if (!live?.running) {
     return "○";
   }
-  return live.busy ? "◐" : "●";
+  return { busy: "◐", waiting: "?", error: "!" }[live.activity] ?? "●";
 }
 
 /**

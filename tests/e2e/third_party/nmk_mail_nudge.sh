@@ -3,8 +3,9 @@
 # provider v2, from gsdv's own facts only. Unread mail: 50 mails within a second give one nudge,
 # reading and one more mail one more, mail read in time none, a busy M one all the same; a failed
 # `codex queue` is retried once an interval later; Codex through `codex queue`, Claude through its
-# inbox socket (registered by its first command when no SessionStart was reported); a sub-agent's
-# hook events (a K inside the M) never mark the M busy; N and the main dialogue get no input from
+# inbox socket (registered by its first command when no SessionStart was reported); what the M
+# reports of itself (OSC 7501: working, waiting for the user, failed, a K below it) shows in `status`
+# and in its row, one turn whatever happens inside it, and ends with its process; N and the main dialogue get no input from
 # gsdv; no /tmp/gsdv message files. Read mail of cancelled changes leaves ledger.json and stays
 # readable in `log C`. Quiet: no command of the M or its K for a while and work of its own left
 # gives the todo text (「看看 inbox」 when only mail is left), at most one per interval. Mail a
@@ -104,7 +105,7 @@ NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
   puts 'ok N and main dialogue: 0 inputs from gsdv; no /tmp/gsdv'
 end
 
-# 4. A Claude M: nudge through its inbox socket; a sub-agent's hooks do not make it busy. m7 reported
+# 4. A Claude M: nudge through its inbox socket; its reported states, a K inside its turn. m7 reported
 # no SessionStart.
 work = ->(m, extra = {}) { {ns: 'main', m: m, node: "shop#p1/t1/#{m}", text: m, at: 1, branch: "nmk/main/#{m}"}.merge(extra) }
 ledger = {agents: %w[m2 m7].to_h { |m| [m, {ns: 'main', role: 'm', label: m}] },
@@ -128,16 +129,40 @@ NmkV2Tui.run('claude', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MA
   t.check(nudges.call('m2').first['via'] == 'inbox', 'Claude nudge via the inbox socket', nudges.call('m2'))
   t.run('m2', ['inbox'])
   t.wait_for('m2 idle') { !t.busy?('m2') }
-  hooks = t.rows('m2', '.hooks').size
-  t.trigger('m2', '.hook', [{hook_event_name: 'PreToolUse', tool_name: 'Bash', agent_id: 'a1b2', agent_type: 'general-purpose'}].to_json)
-  t.wait_for('sub-agent hook sent') { t.rows('m2', '.hooks').size > hooks }
-  row = t.run('m2', {argv: ['whoami'], as: 'k1'})
-  t.check(row['status'].zero?, 'K whoami inside m2', row)
-  sleep 0.5
-  t.check(!t.busy?('m2'), 'sub-agent events left m2 idle', t.events.last(5))
   submit.call('c2', 'while K works')
   exactly.call('m2', 2)
-  puts 'ok Claude: inbox socket; sub-agent hook events do not mark M busy'
+  puts 'ok Claude: inbox socket'
+
+  # Print OSC 7501 reports as m2, then return its row of `status` and of the M tab.
+  report = lambda do |*bodies|
+    File.delete(t.peer('m2', '.status-done')) if File.exist?(t.peer('m2', '.status-done'))
+    t.trigger('m2', '.status', bodies.map { |body| "#{body}:app=claude-code" }.to_json)
+    t.wait_for('m2 reported') { File.exist?(t.peer('m2', '.status-done')) }
+    row = t.status[/M m2「m2」\S+/]
+    [row, t.screen[/(\S) m2 · m2/, 1]]
+  end
+  edges = -> { t.events.select { |row| row['agent'] == 'm2' && %w[busy idle].include?(row['ev']) }.map { |row| row['ev'] } }
+  t.run('m2', ['inbox'])
+  t.wait_for('m2 idle again') { !t.busy?('m2') }
+  before = edges.call.size
+  t.tab('main', 'M')
+  {['state=working'] => ['在跑·忙', '◐'],
+   ['state=blocked:kind=permission'] => ['在跑·等用户', '?'],
+   ['state=working', 'state=blocked:kind=question:id=k1'] => ['在跑·等用户', '?'],
+   # The K is over, then the M: still the one turn that began with the first report.
+   ['state=clear:id=k1'] => ['在跑·忙', '◐'],
+   ['state=error'] => ['在跑·上一轮出错', '!'],
+   ['state=idle'] => ['在跑·空闲', '●']}.each do |bodies, (words, glyph)|
+    row, shown = report.call(*bodies)
+    t.check(row&.end_with?(words) && shown == glyph, "m2 after #{bodies.join(', ')}", [row, shown, t.screen])
+  end
+  t.check(edges.call.drop(before) == %w[busy idle], 'one turn through working, waiting and a K below it', edges.call.drop(before))
+  # Its process ends in a turn: no state survives it.
+  report.call('state=working')
+  Process.kill('KILL', t.pids('m2').last)
+  t.wait_for('m2 idle after its end') { !t.busy?('m2') }
+  t.check(t.status[/M m2「m2」\S+/].end_with?('未运行'), 'm2 is not running', t.screen)
+  puts 'ok states: busy, waiting for the user, failed and idle told apart; one turn; none after the exit'
 
   # A Claude command registers the session and its socket when no SessionStart did.
   t.check(t.events('session').none? { |row| row['agent'] == 'm7' }, 'm7 reported no session')

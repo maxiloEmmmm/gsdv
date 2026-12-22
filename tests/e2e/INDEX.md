@@ -33,7 +33,7 @@ an edited ledger, `saved` waits for the debounced ledger), `nmk_v2_scene.rb` (Nm
 with one case each, M / K flows), `nmk_v2_nav.rb` (NS list, tabs, `>_`).
 
 ### NMK v2 fixtures and live harness (docs/nmk-v2.md §9)
-- `tests/e2e/fixtures/nmk_provider_v2.rb` — fake `codex` / `claude` for v2 E2E (symlink it as both on PATH): records every input (`.inputs`: argv, terminal, queue, inbox) and gsdv's nudges (`.nudges`, `codex queue` and the Claude inbox socket); `.run` / `.on-line` / `.on-nudge` make the agent run `gsdv nmk …`, `{"as":"k13"}` as K k13 inside M (Codex sub-thread CODEX_THREAD_ID, Claude PreToolUse / SubagentStop with agent_id / agent_type), a batch runs concurrently; `.hold` keeps the CLI from reading keys at launch; `.hook` sends any hook event; SessionStart reported at launch (Claude) or first turn (Codex); `.busy`, `.busy-run`, `.spawn`, `.storm`, `.queue-error`, `reject-queue`, `fail-start-*`, `dialog-<id>` (held at launch, no session). Its header lists every file
+- `tests/e2e/fixtures/nmk_provider_v2.rb` — fake `codex` / `claude` for v2 E2E (symlink it as both on PATH): records every input (`.inputs`: argv, terminal, queue, inbox) and gsdv's nudges (`.nudges`, `codex queue` and the Claude inbox socket); `.run` / `.on-line` / `.on-nudge` make the agent run `gsdv nmk …`, `{"as":"k13"}` as K k13 inside M (Codex sub-thread CODEX_THREAD_ID), a batch runs concurrently; `.hold` keeps the CLI from reading keys at launch; `.hook` sends any hook event; states are reported by OSC 7501 like the real CLIs, `.status` prints any report, `.no-status` is a CLI without it; SessionStart reported at launch (Claude) or first turn (Codex); `.busy`, `.busy-run`, `.spawn`, `.storm`, `.queue-error`, `reject-queue`, `fail-start-*`, `dialog-<id>` (held at launch, no session). Its header lists every file
 - `sh tests/e2e/live/claude_session.sh run -- CMD…` — runs a live check under `~/.cache/gsdv-work/nmk-live/live.lock` with the one Claude session: fixed `ws/` git repository, persistent `store.json` as GSDV_STORE_PATH, guard shim first on PATH; afterwards the Claude project folder holds only `<session-id>.jsonl` and the guard rejected nothing (`check`, `status` alone)
 - `sh tests/e2e/live/claude_session.sh selftest` — the harness, the guard and claude_keys.sh against `tests/e2e/fixtures/claude_stub.sh` in a throwaway state (never starts Claude): first launch pins the id, `--resume`/`-r`/`--resume=` pass, `--session-id`, `--continue`/`-c`, `--fork-session`, `-p`/`--print`, another id, a bare launch and flag clusters exit 97 without reaching claude, a second transcript or a lost id fails, a second run waits on the lock (75), `/clear` and kin refused
 - `tests/e2e/fixtures/claude_guard.sh` — the `claude` guard shim: only `--resume <stored id>` once an id exists (the first launch gets `--session-id` from the shim), refusals exit 97 and are logged in `guard.log`
@@ -155,9 +155,10 @@ with one case each, M / K flows), `nmk_v2_nav.rb` (NS list, tabs, `>_`).
 - `E2E_ONLY=dir-new-file bash tests/e2e/third_party/tui_file_checks.sh` — a new Markdown file shows in the Dir view only after switching views
 - `E2E_ONLY=workflow-refresh bash tests/e2e/third_party/tui_file_checks.sh` — a project added on disk shows in the Workflow view after the Refresh quick action
 - `E2E_ONLY=claude-hook bash tests/e2e/third_party/tui_file_checks.sh` — Claude PostToolUse Write hook (real agent-status-hook) reloads the open preview
-- `E2E_ONLY=stop-hook bash tests/e2e/third_party/tui_file_checks.sh` — Codex turn end (Stop hook) reloads the visible file
+- `E2E_ONLY=turn-end bash tests/e2e/third_party/tui_file_checks.sh` — an agent's turn end (OSC 7501 working -> done, one report cut in two) reloads the visible file
 - `E2E_ONLY=chart-file-focus bash tests/e2e/third_party/tui_file_checks.sh` — a chart's `file=` spec reloads on focus
 - `E2E_ONLY=idle-silence bash tests/e2e/third_party/tui_file_checks.sh` — no stat pass while idle for 6 s (GSDV_PERF_LOG fs.check notes); focus-in runs one
+- `E2E_ONLY=hook-files bash tests/e2e/third_party/tui_file_checks.sh` — a start under a private HOME takes the busy / idle hooks of an older gsdv out of ~/.claude and ~/.codex, keeps the user's entries (and their Codex trust), changes nothing the second time, leaves a broken settings.json alone
 
 ### tui_g6.sh — ```g6 graph blocks in the TUI Markdown preview and Live Panel (one TUI; each case opens its own file)
 - `E2E_ONLY=service-map bash tests/e2e/third_party/tui_g6.sh` — dagre service map with title / subtitle / legend / hull label drawn in the figure, no chrome or JSON; hover highlights a node and its neighbours, click selects without taking the keyboard, ` keys ` badge and Esc; legend hover dims the other items
@@ -314,8 +315,8 @@ Explicit args still work: `sh tests/e2e/third_party/agent_busy_delivery.sh <code
 ### gsdv_hook_macos.sh — macOS launch latency of the installed hook binary vs two isolated copies
 - `bash tests/e2e/third_party/gsdv_hook_macos.sh target/release/gsdv 125` — (single case) macOS launch latency of the installed hook binary vs two isolated copies
 
-### spotlight_mode.sh — desktop app under Xvfb: spotlight state from Codex hooks through the remote API and the store (needs Xvfb)
-- `bash tests/e2e/third_party/spotlight_mode.sh target/debug/gsdv 20179` — (single case) desktop app under Xvfb: spotlight state from Codex hooks through the remote API and the store (needs Xvfb)
+### spotlight_mode.sh — desktop app under Xvfb: spotlight state from OSC 7501 reports through the remote API and the store (needs Xvfb)
+- `bash tests/e2e/third_party/spotlight_mode.sh target/debug/gsdv 20179` — (single case) desktop app under Xvfb: spotlight state from OSC 7501 reports through the remote API and the store (needs Xvfb)
 
 ### tmux_sync_capture.sh — tmux and synchronized output (DEC mode 2026): capture-pane mid-frame is half a frame with synchronized_output_flag 1, a finished frame clears it, a stalled frame is cleared after about 1 s (what tmux_capture relies on)
 - `sh tests/e2e/third_party/tmux_sync_capture.sh` — (single case) tmux and synchronized output (DEC mode 2026): capture-pane mid-frame is half a frame with synchronized_output_flag 1, a finished frame clears it, a stalled frame is cleared after about 1 s (what tmux_capture relies on)

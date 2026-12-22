@@ -5,7 +5,7 @@ use termframe::text::pad_to_width;
 
 /// 生成 Agent 状态单字符。
 ///
-/// 适用场景：rail 与 tab。示例：Busy -> `●`，Stopped -> `■`。
+/// 适用场景：rail 与 tab。示例：Busy -> `◐`，Waiting -> `?`，Stopped -> `■`。
 pub fn status_marker(
     activity: WorkspaceActivity,
     stopped: bool,
@@ -16,8 +16,10 @@ pub fn status_marker(
     }
     match activity {
         WorkspaceActivity::Busy => ["◐", "◓", "◑", "◒"][busy_frame % 4],
+        WorkspaceActivity::Waiting => "?",
         WorkspaceActivity::Idle => "○",
         WorkspaceActivity::Error => "!",
+        WorkspaceActivity::Running => "●",
         WorkspaceActivity::Unknown => "·",
     }
 }

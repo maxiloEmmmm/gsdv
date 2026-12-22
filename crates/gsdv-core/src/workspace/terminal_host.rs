@@ -3,7 +3,8 @@ use crate::data::{self, NetworkSettings, ThemeMode, WorkspaceActivity};
 use crate::workspace::palette::{self, Rgba};
 /// Signal that a terminal frame is ready, e.g. PTY output → wake the active frontend.
 pub type TerminalWake = Arc<dyn Fn() + Send + Sync>;
-use crate::pty_events::TerminalEventProxy;
+use crate::pty_events::{PtySignal, TerminalEventProxy};
+use crate::status_pty::StatusPty;
 pub use crate::terminal_launch::{HelixLaunchSpec, TerminalSurfaceKind, TerminalWorkspaceMetadata};
 use crate::terminal_launch::{
     helix_args, terminal_args, terminal_command, terminal_env, terminal_working_directory,
@@ -45,7 +46,6 @@ pub struct WorkspaceTerminalHost {
     pub workspace_name: String,
     pub agent_title: String,
     pub session_id: Option<String>,
-    pub activity: WorkspaceActivity,
     pub helix_spec: Option<HelixLaunchSpec>,
     pub launched_with_resume: bool,
     /// Launch id this Agent slot process got (`GSDV_AGENT_LAUNCH`), e.g. Some("4242-7"); None for
@@ -246,9 +246,6 @@ impl WorkspaceTerminalHost {
                         );
                     }
                     args.extend([
-                        // Turn state comes from the title's run state.
-                        "-c".to_owned(),
-                        r#"tui.terminal_title=["run-state"]"#.to_owned(),
                         // Trust this session's folder for this launch only, so no trust
                         // prompt holds the agent.
                         "-c".to_owned(),
@@ -266,10 +263,6 @@ impl WorkspaceTerminalHost {
                     let settings = serde_json::json!({
                         "hooks": {
                             "SessionStart": hook,
-                            "UserPromptSubmit": hook,
-                            "PreToolUse": hook,
-                            "Stop": hook,
-                            "SessionEnd": hook,
                         },
                         // gsdv posts its nudge to the agent's inbox socket as a peer that attests
                         // no permission mode; a bypass session holds such a sender behind a
@@ -314,6 +307,7 @@ impl WorkspaceTerminalHost {
             id,
             event_tx,
             BackendSettings {
+                agent: kind == TerminalSurfaceKind::Agent,
                 check_input_mode,
                 shell,
                 args,
@@ -378,7 +372,6 @@ impl WorkspaceTerminalHost {
             workspace_name: workspace.name.clone(),
             agent_title: workspace.agent_kind.title().to_string(),
             session_id: workspace.session_id.clone(),
-            activity: workspace.activity,
             helix_spec: None,
             launched_with_resume,
             launch_id: workspace.launch_id.clone(),
@@ -418,6 +411,7 @@ impl WorkspaceTerminalHost {
             id,
             event_tx,
             BackendSettings {
+                agent: false,
                 check_input_mode: false,
                 shell: "hx".to_string(),
                 args,
@@ -454,7 +448,6 @@ impl WorkspaceTerminalHost {
             workspace_name: workspace.name.clone(),
             agent_title: String::new(),
             session_id: None,
-            activity: WorkspaceActivity::Unknown,
             helix_spec: Some(spec),
             launched_with_resume: false,
             launch_id: None,
@@ -583,8 +576,11 @@ pub struct TerminalRuntimeEvent {
 pub enum TerminalRuntimeEventKind {
     /// 终端内容有新输出，用于刷新和 agent busy watchdog。
     Output,
-    /// OSC title、退出状态等可见摘要状态发生变化。
+    /// 退出状态等可见摘要状态发生变化。
     StateChanged,
+    /// The agent's state changed, by its own report (OSC 7501) or its exit. Carried here, not
+    /// sampled, so a turn shorter than a drain batch still shows both edges.
+    Activity(WorkspaceActivity),
     /// bell、光标闪烁、鼠标 cursor dirty 等只需要重绘的变化。
     Repaint,
 }
@@ -656,14 +652,13 @@ pub enum TerminalRemoteKey {
 }
 
 /// terminal runtime 写入、UI 绘制读取的共享状态。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TerminalRuntimeState {
-    /// 子进程通过 OSC title 事件请求的最近标题。
-    pub terminal_title: Option<String>,
-    /// Codex run-state titles that began a run (Starting / Working / Thinking / Waiting after
-    /// any other title), counted by the drain in title order. A reader that samples the title
-    /// later still sees every turn that began and ended between two of its reads.
-    pub run_starts: u64,
+    /// What the agent in it does, written only by the drainer: Running until its first status
+    /// report, Unknown once the process ended.
+    pub activity: WorkspaceActivity,
+    /// The agent lists something below itself as working, e.g. a background command it waits for.
+    pub children_working: bool,
     /// 终端 bell 闪烁效果持续到的时间。
     pub bell_flash_until: Option<Instant>,
     /// 子进程退出码。
@@ -672,6 +667,20 @@ pub struct TerminalRuntimeState {
     pub abnormal_exit: Option<AgentProcessExit>,
     /// 隐藏终端收到但未能落到系统剪贴板的 OSC52 文本。
     pub pending_clipboard_text: Option<(term::ClipboardType, String)>,
+}
+
+impl Default for TerminalRuntimeState {
+    /// A terminal whose process just started, e.g. Codex before its first report -> Running.
+    fn default() -> Self {
+        Self {
+            activity: WorkspaceActivity::Running,
+            children_working: false,
+            bell_flash_until: None,
+            exited_status: None,
+            abnormal_exit: None,
+            pending_clipboard_text: None,
+        }
+    }
 }
 
 impl From<TerminalSize> for WindowSize {
@@ -728,7 +737,7 @@ pub struct TerminalBackend {
 /// PTY reader thread of one terminal; it returns the event loop that owns the PTY and its child.
 #[cfg(unix)]
 type PtyReader = std::thread::JoinHandle<(
-    EventLoop<tty::Pty, TerminalEventProxy>,
+    EventLoop<StatusPty, TerminalEventProxy>,
     alacritty_terminal::event_loop::State,
 )>;
 
@@ -753,6 +762,8 @@ impl Drop for WorkspaceTerminalHost {
 
 /// Backend settings needed to spawn a terminal child process.
 struct BackendSettings {
+    /// Read the status reports of an agent, e.g. true for Codex, false for a shell.
+    agent: bool,
     /// Watch termios until a new NMK terminal takes control of its input.
     check_input_mode: bool,
     /// Program to execute inside the PTY.
@@ -812,7 +823,7 @@ struct TerminalRuntimeDrainer {
     /// resume 启动时绑定的 session id。
     launched_session_id: Option<String>,
     /// alacritty event proxy 写入的原始 PTY event 队列。
-    events: UnboundedReceiver<(u64, PtyEvent)>,
+    events: UnboundedReceiver<(u64, PtySignal)>,
     /// alacritty emulator 状态，用于 OSC color query。
     ///
     /// 必须是 `Weak`：`Term` 持有 event proxy，proxy 持有 `events` 的发送端。drainer 若持有
@@ -846,14 +857,23 @@ fn spawn_terminal_runtime_drainer(runtime_handle: Handle, drainer: TerminalRunti
 
 /// 在 terminal runtime 协程内顺序消费原始 PTY event。
 async fn drain_terminal_runtime_events_owned(mut drainer: TerminalRuntimeDrainer) {
-    while let Some((_id, event)) = drainer.events.recv().await {
-        handle_terminal_runtime_event(&drainer, event);
+    while let Some((_id, signal)) = drainer.events.recv().await {
+        match signal {
+            PtySignal::Terminal(event) => handle_terminal_runtime_event(&drainer, event),
+            PtySignal::Activity(activity) => set_activity(&drainer, activity),
+            PtySignal::Children(working) => {
+                if let Ok(mut state) = drainer.runtime_state.lock() {
+                    state.children_working = working;
+                }
+            }
+        }
     }
 }
 
 /// 处理单个原始 PTY event，并只向 AppEvent 投递粗粒度 UI 通知。
 fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEvent) {
     match event {
+        PtyEvent::Title(_) | PtyEvent::ResetTitle => {}
         PtyEvent::Wakeup => {
             crate::perf_log::count("terminal.drain.wakeup");
             emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::Output);
@@ -910,6 +930,7 @@ fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEve
                     });
                 }
             }
+            set_activity(drainer, WorkspaceActivity::Unknown);
             emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::StateChanged);
         }
         // The event loop ended. A child killed by a signal has no exit code, so no ChildExit
@@ -927,18 +948,7 @@ fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEve
                     });
                 }
             }
-            emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::StateChanged);
-        }
-        PtyEvent::Title(title) => {
-            if let Ok(mut state) = drainer.runtime_state.lock() {
-                set_terminal_title(&mut state, (!title.is_empty()).then_some(title));
-            }
-            emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::StateChanged);
-        }
-        PtyEvent::ResetTitle => {
-            if let Ok(mut state) = drainer.runtime_state.lock() {
-                set_terminal_title(&mut state, None);
-            }
+            set_activity(drainer, WorkspaceActivity::Unknown);
             emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::StateChanged);
         }
         PtyEvent::Bell => {
@@ -954,18 +964,19 @@ fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEve
     }
 }
 
-/// Whether a title is a Codex run state, e.g. Some("Working") -> true, Some("Ready") -> false.
-fn codex_run_title(title: Option<&str>) -> bool {
-    matches!(title, Some("Starting" | "Working" | "Thinking" | "Waiting"))
-}
-
-/// Store the newest title and count a run that begins with it.
-/// Example: "Ready" -> "Working" -> run_starts + 1; "Working" -> "Thinking" -> unchanged.
-fn set_terminal_title(state: &mut TerminalRuntimeState, title: Option<String>) {
-    if !codex_run_title(state.terminal_title.as_deref()) && codex_run_title(title.as_deref()) {
-        state.run_starts += 1;
+/// Record what the agent does now and tell the app, in report order.
+/// Example: Idle -> Busy -> one `Activity(Busy)` event; the same state again -> nothing.
+fn set_activity(drainer: &TerminalRuntimeDrainer, activity: WorkspaceActivity) {
+    if let Ok(mut state) = drainer.runtime_state.lock() {
+        // What an exited process still had in the pipe says nothing any more.
+        if state.activity == activity
+            || state.exited_status.is_some() && activity != WorkspaceActivity::Unknown
+        {
+            return;
+        }
+        state.activity = activity;
     }
-    state.terminal_title = title;
+    emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::Activity(activity));
 }
 
 /// 投递 terminal 粗粒度 UI 通知。
@@ -1796,7 +1807,7 @@ pub fn node_tty_ready(file: &std::fs::File) -> bool {
 fn spawn_backend_with_env(
     id: u64,
 
-    event_tx: UnboundedSender<(u64, PtyEvent)>,
+    event_tx: UnboundedSender<(u64, PtySignal)>,
     settings: BackendSettings,
     env: HashMap<String, String>,
 ) -> Result<TerminalBackend> {
@@ -1983,7 +1994,7 @@ impl TerminalBackend {
     fn new(
         id: u64,
 
-        event_tx: UnboundedSender<(u64, PtyEvent)>,
+        event_tx: UnboundedSender<(u64, PtySignal)>,
         settings: BackendSettings,
         env: HashMap<String, String>,
     ) -> Result<Self> {
@@ -2008,6 +2019,7 @@ impl TerminalBackend {
             .transpose()?;
         let repaint_enabled = Arc::new(AtomicBool::new(false));
         let wake = settings.wake;
+        let pty = StatusPty::new(pty, id, event_tx.clone(), settings.agent);
         let proxy = TerminalEventProxy::new(
             id,
             event_tx,
@@ -2015,7 +2027,6 @@ impl TerminalBackend {
             repaint_enabled.clone(),
             settings.remote_output_tx,
             settings.tui_output_tx,
-            settings.check_input_mode,
         );
         let term = Term::new(
             terminal_config(),
@@ -2235,7 +2246,6 @@ impl WorkspaceTerminalHost {
         if self.session_id != workspace.session_id {
             self.session_id = workspace.session_id.clone();
         }
-        self.activity = workspace.activity;
         self.bind_session(workspace.agent_kind, workspace.session_id.as_deref());
         if self.kind == TerminalSurfaceKind::Agent {
             self.terminal_output_roots = terminal_output_search_roots(workspace);
@@ -2534,15 +2544,20 @@ impl WorkspaceTerminalHost {
             .find(|line| !line.is_empty())
     }
 
-    /// Read the provider's OSC run-state on StateChanged: runs begun so far and whether one
-    /// runs now, read together. Example: Working, Ready, Working -> (2, true).
-    pub fn codex_nmk_turns(&self) -> (u64, bool) {
-        self.runtime_state.lock().map_or((0, false), |state| {
-            (
-                state.run_starts,
-                codex_run_title(state.terminal_title.as_deref()),
-            )
-        })
+    /// What the agent in it does by its own reports, e.g. Codex in a turn -> Busy; an exited
+    /// process -> Unknown.
+    pub fn activity(&self) -> WorkspaceActivity {
+        self.runtime_state
+            .lock()
+            .map_or(WorkspaceActivity::Unknown, |state| state.activity)
+    }
+
+    /// Whether the agent waits for, or works beside, something it started below itself, e.g.
+    /// Claude after its answer with a background command still running -> true.
+    pub fn children_working(&self) -> bool {
+        self.runtime_state
+            .lock()
+            .is_ok_and(|state| state.children_working)
     }
 }
 

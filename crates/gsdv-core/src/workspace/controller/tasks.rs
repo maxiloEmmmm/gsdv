@@ -7,6 +7,7 @@ pub fn terminal_runtime_sink_event_label(kind: TerminalRuntimeEventKind) -> &'st
         TerminalRuntimeEventKind::Output => "terminal.sink.output",
         TerminalRuntimeEventKind::StateChanged => "terminal.sink.state_changed",
         TerminalRuntimeEventKind::Repaint => "terminal.sink.repaint",
+        TerminalRuntimeEventKind::Activity(_) => "terminal.sink.activity",
     }
 }
 
@@ -211,7 +212,7 @@ pub async fn run_external_hook_server(
                         // Agent hooks wait for the close: gsdv drops those of NMK agents.
                         if matches!(
                             event.key.as_str(),
-                            hook::AGENT_STATUS_KEY | hook::AGENT_FILES_KEY
+                            hook::AGENT_SESSION_KEY | hook::AGENT_FILES_KEY
                         ) {
                             event.peer = hook::peer_ancestry(&stream).await;
                         }
@@ -802,14 +803,10 @@ impl WorkspaceController {
         key: TerminalSpawnKey,
         result: Result<WorkspaceTerminalHost, String>,
     ) {
-        let Some(slot) = self
-            .workspace
-            .slots
-            .iter_mut()
-            .find(|slot| slot.id == key.ws)
-        else {
+        let Some(index) = self.workspace.slot_index(key.ws) else {
             return;
         };
+        let slot = &mut self.workspace.slots[index];
         if key.kind == TerminalSurfaceKind::Agent && slot.data.path != key.workspace_path {
             return;
         }
@@ -817,7 +814,7 @@ impl WorkspaceController {
         match result {
             Ok(host) => match key.kind {
                 TerminalSurfaceKind::Agent => {
-                    let slot = hosts.agents.entry(key.agent_slot).or_default();
+                    let slot = hosts.agents.entry(key.agent_slot.clone()).or_default();
                     if slot.manually_stopped {
                         return;
                     }
@@ -826,8 +823,11 @@ impl WorkspaceController {
                     if !slot.accepts_launch(host.launch_id.as_deref().unwrap_or("")) {
                         return;
                     }
+                    // What it reported before it was attached here.
+                    let activity = host.activity();
                     slot.host = Some(host);
                     slot.error = None;
+                    self.set_agent_slot_activity(index, &key.agent_slot, activity);
                 }
                 TerminalSurfaceKind::Workspace => {
                     hosts.workspace = Some(host);

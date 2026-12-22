@@ -1581,9 +1581,9 @@ fn hook_client_normalizes_helix_current_file_to_absolute() {
     );
 }
 
-/// 验证 socket 直达的 Agent status 会更新主 Agent。
+/// 验证 socket 直达的会话登记会更新主 Agent。
 #[test]
-fn agent_status_hook_data_updates_main_agent_without_file_refresh() {
+fn agent_session_report_updates_main_agent() {
     let mut workspace = test_workspace();
     workspace.path = app_test_root("agent_status_socket_main");
     workspace.agent_id = "agent-main".to_string();
@@ -1597,29 +1597,23 @@ fn agent_status_hook_data_updates_main_agent_without_file_refresh() {
         rail_collapsed: false,
     });
 
-    app.ctl.apply_agent_status_hook_data(AgentStatusHookData {
+    app.ctl.apply_agent_session(AgentSessionHookData {
         agent_id: "agent-main".to_string(),
-        workspace: app.ctl.workspace.slots[0].data.path.display().to_string(),
-        status: "busy".to_string(),
+        workspace: app.ctl.workspace.slots[0].data.path.clone(),
         session_id: "session-main".to_string(),
-        prompt: None,
         launch: String::new(),
         agent_pids: Vec::new(),
     });
 
-    assert_eq!(
-        app.ctl.workspace.slots[0].data.activity,
-        WorkspaceActivity::Busy
-    );
     assert_eq!(
         app.ctl.workspace.slots[0].data.session_id.as_deref(),
         Some("session-main")
     );
 }
 
-/// 验证 socket 直达的 Agent status 会更新 subagent。
+/// 验证 socket 直达的会话登记会更新 subagent。
 #[test]
-fn agent_status_hook_data_updates_subagent_without_file_refresh() {
+fn agent_session_report_updates_subagent() {
     let mut workspace = test_workspace();
     workspace.path = app_test_root("agent_status_socket_subagent");
     workspace.subagents.push(SubagentViewData {
@@ -1649,25 +1643,22 @@ fn agent_status_hook_data_updates_subagent_without_file_refresh() {
         rail_collapsed: false,
     });
 
-    app.ctl.apply_agent_status_hook_data(AgentStatusHookData {
+    app.ctl.apply_agent_session(AgentSessionHookData {
         agent_id: "agent-sub".to_string(),
-        workspace: app.ctl.workspace.slots[0].data.path.display().to_string(),
-        status: "idle".to_string(),
+        workspace: app.ctl.workspace.slots[0].data.path.clone(),
         session_id: "session-sub".to_string(),
-        prompt: None,
         launch: String::new(),
         agent_pids: Vec::new(),
     });
 
     let subagent = &app.ctl.workspace.slots[0].data.subagents[0];
-    assert_eq!(subagent.activity, WorkspaceActivity::Idle);
     assert_eq!(subagent.session_id.as_deref(), Some("session-sub"));
 }
 
 /// Only the slot's current process may report: an older launch, a report without a launch once
 /// the slot was launched, and another agent id in the same workspace all change nothing.
 #[test]
-fn agent_status_hook_data_accepts_only_the_current_launch_of_its_agent() {
+fn agent_session_report_counts_only_from_the_current_launch_of_its_agent() {
     let mut workspace = test_workspace();
     workspace.path = app_test_root("agent_status_launch");
     workspace.agent_id = "agent-main".to_string();
@@ -1680,13 +1671,11 @@ fn agent_status_hook_data_accepts_only_the_current_launch_of_its_agent() {
         rail_collapsed: false,
         store_error: None,
     });
-    let path = app.ctl.workspace.slots[0].data.path.display().to_string();
-    let report = |agent_id: &str, launch: &str, session_id: &str| AgentStatusHookData {
+    let path = app.ctl.workspace.slots[0].data.path.clone();
+    let report = |agent_id: &str, launch: &str, session_id: &str| AgentSessionHookData {
         agent_id: agent_id.to_string(),
         workspace: path.clone(),
-        status: "busy".to_string(),
         session_id: session_id.to_string(),
-        prompt: None,
         launch: launch.to_string(),
         agent_pids: Vec::new(),
     };
@@ -1704,26 +1693,18 @@ fn agent_status_hook_data_accepts_only_the_current_launch_of_its_agent() {
         .begin_launch();
 
     app.ctl
-        .apply_agent_status_hook_data(report("agent-main", &older, "session-old"));
+        .apply_agent_session(report("agent-main", &older, "session-old"));
     app.ctl
-        .apply_agent_status_hook_data(report("agent-main", "", "session-unlabeled"));
+        .apply_agent_session(report("agent-main", "", "session-unlabeled"));
     app.ctl
-        .apply_agent_status_hook_data(report("agent-elsewhere", "", "session-same-path"));
+        .apply_agent_session(report("agent-elsewhere", "", "session-same-path"));
     assert_eq!(app.ctl.workspace.slots[0].data.session_id, None);
-    assert_eq!(
-        app.ctl.workspace.slots[0].data.activity,
-        WorkspaceActivity::Unknown
-    );
 
     app.ctl
-        .apply_agent_status_hook_data(report("agent-main", &current, "session-current"));
+        .apply_agent_session(report("agent-main", &current, "session-current"));
     assert_eq!(
         app.ctl.workspace.slots[0].data.session_id.as_deref(),
         Some("session-current")
-    );
-    assert_eq!(
-        app.ctl.workspace.slots[0].data.activity,
-        WorkspaceActivity::Busy
     );
 }
 

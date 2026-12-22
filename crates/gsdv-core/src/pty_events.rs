@@ -11,7 +11,17 @@ use tokio::sync::{mpsc::UnboundedSender, watch};
 
 const TERMINAL_WAKEUP_FORWARD_INTERVAL: Duration = Duration::from_millis(100);
 const TERMINAL_REPAINT_FORWARD_INTERVAL: Duration = Duration::from_millis(200);
-const TERMINAL_TITLE_FORWARD_INTERVAL: Duration = Duration::from_millis(500);
+
+/// What a terminal's PTY side tells its runtime, in output order.
+#[derive(Clone)]
+pub enum PtySignal {
+    /// An event of the emulator, e.g. Bell.
+    Terminal(PtyEvent),
+    /// The agent in it reported another state (OSC 7501), e.g. Busy.
+    Activity(crate::data::WorkspaceActivity),
+    /// Whether something the agent started below itself is at work, e.g. a background agent.
+    Children(bool),
+}
 
 /// 将 alacritty 终端事件轻量转发到 UI 线程。
 #[derive(Clone)]
@@ -19,7 +29,7 @@ pub struct TerminalEventProxy {
     /// 终端唯一 id，用于多终端路由。
     id: u64,
     /// 终端内部事件通道，只能由 terminal runtime 独立消费。
-    tx: UnboundedSender<(u64, PtyEvent)>,
+    tx: UnboundedSender<(u64, PtySignal)>,
     /// Wake the attached frontend after a visible terminal changes.
     wake: Arc<dyn Fn() + Send + Sync>,
     /// 当前终端是否允许 PTY 输出唤醒 repaint。
@@ -36,10 +46,6 @@ pub struct TerminalEventProxy {
     next_wakeup_forward_ms: Arc<AtomicU64>,
     /// 下一次允许转发 repaint-only 事件的毫秒刻度。
     next_repaint_forward_ms: Arc<AtomicU64>,
-    /// 下一次允许转发 title 状态事件的毫秒刻度。
-    next_title_forward_ms: Arc<AtomicU64>,
-    /// NMK consumes native OSC titles as turn state.
-    preserve_titles: bool,
 }
 
 impl EventListener for TerminalEventProxy {
@@ -66,7 +72,7 @@ impl EventListener for TerminalEventProxy {
             // 触发条件：PTY 读线程解析到新的终端内容。
             // 不能只 repaint：watchdog 需要看到输出事件本身。
             // 防止后台 Agent 正常输出时被误判为卡死。
-            let _ = self.tx.send((self.id, event));
+            let _ = self.tx.send((self.id, PtySignal::Terminal(event)));
             if self.repaint_enabled.load(Ordering::Relaxed) {
                 (self.wake)();
             }
@@ -84,30 +90,18 @@ impl EventListener for TerminalEventProxy {
                 crate::perf_log::count("terminal.proxy.repaint_only_coalesced");
                 return;
             }
-            let _ = self.tx.send((self.id, event));
+            let _ = self.tx.send((self.id, PtySignal::Terminal(event)));
             if self.repaint_enabled.load(Ordering::Relaxed) {
                 (self.wake)();
             }
             return;
         }
         if matches!(event, PtyEvent::Title(_) | PtyEvent::ResetTitle) {
-            crate::perf_log::count("terminal.proxy.title");
-            // A fast turn may complete within one title interval. Dropping its final
-            // Ready would leave a background NMK node permanently busy.
-            if !self.preserve_titles
-                && !self.forward_due(&self.next_title_forward_ms, TERMINAL_TITLE_FORWARD_INTERVAL)
-            {
-                crate::perf_log::count("terminal.proxy.title_coalesced");
-                return;
-            }
-            let _ = self.tx.send((self.id, event));
-            if self.repaint_enabled.load(Ordering::Relaxed) {
-                (self.wake)();
-            }
+            // gsdv shows no program title.
             return;
         }
         crate::perf_log::count("terminal.proxy.other");
-        let _ = self.tx.send((self.id, event));
+        let _ = self.tx.send((self.id, PtySignal::Terminal(event)));
         if self.repaint_enabled.load(Ordering::Relaxed) {
             (self.wake)();
         }
@@ -118,12 +112,11 @@ impl TerminalEventProxy {
     /// Connect one PTY to its output subscribers, e.g. wake the desktop after a visible cursor moves.
     pub fn new(
         id: u64,
-        tx: UnboundedSender<(u64, PtyEvent)>,
+        tx: UnboundedSender<(u64, PtySignal)>,
         wake: Arc<dyn Fn() + Send + Sync>,
         repaint_enabled: Arc<AtomicBool>,
         remote_output_tx: watch::Sender<u64>,
         tui_output_tx: watch::Sender<u64>,
-        preserve_titles: bool,
     ) -> Self {
         let throttle_origin = Instant::now();
         Self {
@@ -136,8 +129,6 @@ impl TerminalEventProxy {
             throttle_origin,
             next_wakeup_forward_ms: Arc::new(AtomicU64::new(0)),
             next_repaint_forward_ms: Arc::new(AtomicU64::new(0)),
-            next_title_forward_ms: Arc::new(AtomicU64::new(0)),
-            preserve_titles,
         }
     }
 

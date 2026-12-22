@@ -54,7 +54,7 @@ impl WorkspaceController {
             .and_then(|slot| slot.host.as_ref())
             .is_some_and(|host| host.has_exited());
         if exited {
-            self.mark_agent_slot_idle_after_terminal_exit(workspace_index, slot_id);
+            self.set_agent_slot_activity(workspace_index, slot_id, WorkspaceActivity::Unknown);
         }
         let Some(hosts) = self
             .workspace
@@ -144,15 +144,17 @@ impl WorkspaceController {
                 .unwrap_or(WorkspaceActivity::Unknown),
         }
     }
-    /// Marks an Agent slot idle when its child process exits before hooks settle.
+    /// Record what the agent of a slot does now; the end of a turn also checks the visible files
+    /// once, which it may have written through its shell.
     ///
-    /// Example: `Busy + child exit` -> `Idle`; `Unknown + child exit` -> `Unknown`.
-    pub fn mark_agent_slot_idle_after_terminal_exit(
+    /// Example: Busy -> Idle -> its new stop order and one file check; Idle -> Idle -> nothing.
+    pub fn set_agent_slot_activity(
         &mut self,
         workspace_index: usize,
         slot: &AgentSlotId,
+        activity: WorkspaceActivity,
     ) {
-        let Some(workspace) = self
+        let Some(data) = self
             .workspace
             .slots
             .get_mut(workspace_index)
@@ -160,36 +162,23 @@ impl WorkspaceController {
         else {
             return;
         };
-        let changed = match slot {
-            AgentSlotId::Main => {
-                if workspace.activity != WorkspaceActivity::Busy {
-                    false
-                } else {
-                    workspace.activity = WorkspaceActivity::Idle;
-                    true
-                }
-            }
-            AgentSlotId::Subagent(id) => {
-                let Some(subagent) = workspace
-                    .subagents
-                    .iter_mut()
-                    .find(|subagent| &subagent.id == id)
-                else {
-                    return;
-                };
-                if subagent.activity != WorkspaceActivity::Busy {
-                    false
-                } else {
-                    subagent.activity = WorkspaceActivity::Idle;
-                    true
-                }
-            }
+        let current = match slot {
+            AgentSlotId::Main => Some(&mut data.activity),
+            AgentSlotId::Subagent(id) => data
+                .subagents
+                .iter_mut()
+                .find(|subagent| &subagent.id == id)
+                .map(|subagent| &mut subagent.activity),
         };
-        if changed {
-            self.sync_spotlight_slot_stop_order(workspace_index, slot);
-            self.workspace.mark_workspace_store_dirty();
-            self.request_app_repaint();
+        let Some(current) = current.filter(|current| **current != activity) else {
+            return;
+        };
+        let turn_ended = std::mem::replace(current, activity).in_turn() && !activity.in_turn();
+        if turn_ended {
+            self.queue_agent_file_check(&self.workspace.slots[workspace_index].data.path, &[]);
         }
+        self.sync_spotlight_slot_stop_order(workspace_index, slot);
+        self.request_app_repaint();
     }
     pub fn spawn_terminal_host_for_workspace(
         &mut self,
@@ -225,7 +214,11 @@ impl WorkspaceController {
                     .and_then(|slot| slot.host.as_ref())
                     .is_some_and(|host| host.has_exited());
                 if exited {
-                    self.mark_agent_slot_idle_after_terminal_exit(workspace_index, &slot_id);
+                    self.set_agent_slot_activity(
+                        workspace_index,
+                        &slot_id,
+                        WorkspaceActivity::Unknown,
+                    );
                 }
                 let Some(hosts) = self
                     .workspace

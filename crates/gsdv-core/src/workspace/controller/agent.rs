@@ -157,7 +157,7 @@ impl WorkspaceController {
         if !self.agent_slot_exists(index, &slot) {
             return;
         }
-        self.mark_agent_slot_idle_after_terminal_exit(index, &slot);
+        self.set_agent_slot_activity(index, &slot, WorkspaceActivity::Unknown);
         if let Some(hosts) = self
             .workspace
             .slots

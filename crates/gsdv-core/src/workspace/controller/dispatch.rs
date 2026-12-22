@@ -8,6 +8,7 @@ pub fn terminal_runtime_app_event_label(kind: TerminalRuntimeEventKind) -> &'sta
         TerminalRuntimeEventKind::Output => "app.terminal_runtime.output",
         TerminalRuntimeEventKind::StateChanged => "app.terminal_runtime.state_changed",
         TerminalRuntimeEventKind::Repaint => "app.terminal_runtime.repaint",
+        TerminalRuntimeEventKind::Activity(_) => "app.terminal_runtime.activity",
     }
 }
 
@@ -70,6 +71,11 @@ impl WorkspaceController {
         crate::perf_log::count(terminal_runtime_app_event_label(event.kind));
         if event.kind == TerminalRuntimeEventKind::Output {
             self.record_agent_terminal_output(event.id);
+        }
+        if let TerminalRuntimeEventKind::Activity(activity) = event.kind
+            && let Some((index, slot)) = self.agent_terminal_slot_by_id(event.id)
+        {
+            self.set_agent_slot_activity(index, &slot, activity);
         }
         if crate::perf_log::enabled() {
             if self.terminal_runtime_event_visible(event.id) {
@@ -170,6 +176,13 @@ impl WorkspaceController {
             let slots = agent_slots_for_workspace(&self.workspace.slots[index].data);
             for slot in slots {
                 let is_busy = self.agent_slot_activity(index, &slot) == WorkspaceActivity::Busy;
+                // Silent because it waits for what it started: a `go` would only disturb it.
+                let waits_for_children = self.workspace.slots[index]
+                    .terminals
+                    .agents
+                    .get(&slot)
+                    .and_then(|agent| agent.host.as_ref())
+                    .is_some_and(WorkspaceTerminalHost::children_working);
                 let Some(states) = self
                     .workspace
                     .slots
@@ -187,6 +200,9 @@ impl WorkspaceController {
                 if state.busy_started_at.is_none() {
                     state.start_busy(now);
                     continue;
+                }
+                if waits_for_children {
+                    state.record_output(now);
                 }
                 if state.auto_go_sent || !state.auto_go_due(now, delay) {
                     continue;
