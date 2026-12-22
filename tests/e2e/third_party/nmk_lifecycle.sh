@@ -53,7 +53,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
       rows = t.rows('m2', '.inputs').select { |row| row['via'] == 'argv' }
       rows.size == start && rows
     end
-    t.check(first.last['text'].include?('nmk rules') && first.last['text'].include?('看看 inbox'), 'rules, then the inbox, is m2 first prompt', first)
+    t.check(first.last['text'].include?('nmk rules') && first.last['text'].include?('nmk inbox`，信里要你做的现在就做'), 'rules, then the inbox, is m2 first prompt', first)
     resumes = t.wait_for("Resume mail #{start} in ledger.json") do
       mail = (t.ledger['mail'] || []).select { |row| row['kind'] == 'resume' && row['m'] == 'm2' }
       mail.size == start && mail

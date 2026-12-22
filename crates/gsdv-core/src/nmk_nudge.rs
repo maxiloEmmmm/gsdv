@@ -5,8 +5,9 @@ use std::{collections::HashMap, path::Path, path::PathBuf, process::Stdio, time:
 use tokio::process::Command;
 
 /// An M's first prompt at every launch: read the rules (a resumed session may hold older ones),
-/// then the inbox. Example: `codex resume <id> … FIRST_TEXT`.
-pub const FIRST_TEXT: &str = "gsdv 刚启动你：先运行 `\"${GSDV_BIN:-gsdv}\" nmk rules` 读规则，再看看 inbox：运行 `\"${GSDV_BIN:-gsdv}\" nmk inbox`";
+/// then the inbox, and act on it: told only to look, a new session often read the Resume mail and
+/// stopped without starting its K. Example: `codex resume <id> … FIRST_TEXT`.
+pub const FIRST_TEXT: &str = "gsdv 刚启动你：先运行 `\"${GSDV_BIN:-gsdv}\" nmk rules` 读规则，再运行 `\"${GSDV_BIN:-gsdv}\" nmk inbox`，信里要你做的现在就做（该派的 K 都派出去），做完再结束这一轮";
 
 /// The nudge for unread mail: look at the inbox, with the command.
 /// Example: what `codex queue --message=…` carries.
