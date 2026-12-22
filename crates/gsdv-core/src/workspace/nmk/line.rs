@@ -10,21 +10,24 @@ use std::time::Instant;
 /// ledger). Example: c34's gate running, lane (., main) squashing c30.
 #[derive(Default)]
 pub struct LineState {
-    /// Changes whose recorded `--cmd` run is running here, e.g. {"c34"}.
-    pub(super) verifies_live: BTreeSet<String>,
-    /// Lanes with a job running, e.g. {(., main)}.
-    pub(super) merging: BTreeSet<LaneKey>,
+    /// The `--cmd` run going on here per change, e.g. c34 -> attempt 81.
+    pub(super) verifies_live: BTreeMap<String, super::verify::LiveRun>,
+    /// Lanes with a job running, e.g. (., main) -> Land(c30).
+    pub(super) merging: BTreeMap<LaneKey, super::lane::LaneJob>,
     /// Lanes that failed, not tried again before this instant.
     pub(super) lane_retry_at: BTreeMap<LaneKey, Instant>,
     /// The last lane error shown, so a repeat is not toasted again.
     pub(super) lane_error: Option<String>,
     /// Lanes whose trial worktree was checked since gsdv started.
     pub(super) trials_checked: BTreeSet<LaneKey>,
-    /// A deferred check-off may be tried on the next lane pass (one try per trigger).
-    pub(super) tick_retry: bool,
+    /// Lanes whose owed check-offs could not go in, not tried again before this instant unless
+    /// something happens that may have cleared the way (a landing, a `continue`, a load).
+    pub(super) tick_retry_at: BTreeMap<LaneKey, Instant>,
     /// A look at the lanes' branch heads is running.
     pub(super) probing: bool,
-    /// Recorded runs were resumed after this start (once the engine and the first load are in).
+    /// What `--cmd` runs of an earlier gsdv left running is being ended (once per start).
+    pub(super) sweeping: bool,
+    /// That is done and the recorded runs were started again; no run starts before.
     pub(super) resumed: bool,
 }
 
@@ -45,6 +48,8 @@ pub enum LineDone {
     ),
     /// A look at the lanes' branch heads finished.
     Probe(PathBuf, super::probe::RepoProbe),
+    /// What `--cmd` runs of an earlier gsdv left running is gone.
+    Swept(PathBuf),
     /// A failed lane's pause is over: run the lanes again, e.g. after 30 s.
     Retry(PathBuf),
 }
@@ -58,6 +63,7 @@ impl std::fmt::Debug for LineDone {
             Self::Verify(_) => write!(f, "Verify"),
             Self::Lane(_, key, _, _) => write!(f, "Lane({key})"),
             Self::Probe(..) => write!(f, "Probe"),
+            Self::Swept(_) => write!(f, "Swept"),
             Self::Retry(_) => write!(f, "Retry"),
         }
     }
@@ -71,9 +77,10 @@ impl WorkspaceRuntime {
             LineDone::Worktree(done) => done.path.clone(),
             LineDone::Result(check) => check.path.clone(),
             LineDone::Verify(done) => done.path.clone(),
-            LineDone::Lane(path, ..) | LineDone::Probe(path, _) | LineDone::Retry(path) => {
-                path.clone()
-            }
+            LineDone::Lane(path, ..)
+            | LineDone::Probe(path, _)
+            | LineDone::Swept(path)
+            | LineDone::Retry(path) => path.clone(),
         };
         match done {
             LineDone::Worktree(done) => self.nmk_worktree_done(*done),
@@ -81,6 +88,12 @@ impl WorkspaceRuntime {
             LineDone::Verify(done) => self.nmk_verify_done(*done),
             LineDone::Lane(path, key, job, result) => self.nmk_merged(&path, key, job, result),
             LineDone::Probe(path, probe) => self.nmk_repos_probed(&path, probe),
+            LineDone::Swept(path) => {
+                if let Some(index) = self.slot_index_by_path(&path) {
+                    self.nmk_line(index).resumed = true;
+                    self.nmk_verify_resume(index);
+                }
+            }
             LineDone::Retry(path) => {
                 if let Some(index) = self.slot_index_by_path(&path) {
                     self.nmk_run_merge(index);
@@ -94,18 +107,24 @@ impl WorkspaceRuntime {
     }
 
     /// A workflow load was installed: once the engine is in, recorded `--cmd` runs resume
-    /// (whether or not the lease gate passed), the lanes look at their branch heads, landings
+    /// (whether or not the lease gate passed) as soon as what an earlier gsdv's runs left
+    /// running is gone, the lanes look at their branch heads, landings
     /// held for prerequisites try again and the lanes run.
     /// Example: restart with c34's gate recorded as running -> it runs again from the start.
     pub(super) fn nmk_line_loaded(&mut self, index: usize) {
         if !self.nmk_line_ready(index) {
             return;
         }
-        let view = self.slots[index].nmk.get_or_insert_default();
-        let first = !std::mem::replace(&mut view.line.resumed, true);
-        view.line.tick_retry = true;
-        if first {
-            self.nmk_verify_resume(index);
+        let path = self.slots[index].data.path.clone();
+        let line = self.nmk_line(index);
+        line.tick_retry_at.clear();
+        if !std::mem::replace(&mut line.sweeping, true) {
+            let runs = crate::nmk_procs::agent_prefix(&path, crate::nmk_verify::VERIFY_MARKER);
+            let sink = self.nmk_line_sink();
+            crate::task::spawn_on(&self.background_runtime, async move {
+                crate::nmk_procs::stop_marked(vec![runs], Vec::new()).await;
+                sink(LineDone::Swept(path));
+            });
         }
         self.nmk_retry_prerequisites(index);
         self.nmk_probe_repos(index);

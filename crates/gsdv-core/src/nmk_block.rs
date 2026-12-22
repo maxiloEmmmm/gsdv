@@ -14,11 +14,11 @@ pub const PREREQ_PREFIX: &str = "前置未完成：";
 pub enum BlockedAction {
     /// Squash the accepted change into its target, e.g. c84 refused by an edited src/a.rs.
     Land,
-    /// Work on the change, held by its M with `block` or by a K's `depend`, e.g. k13 on c84.
-    Work {
-        /// The held K label, or the M itself, e.g. "k13".
-        agent: String,
-    },
+    /// Its K's work, whoever the K is now: `result` is refused. Held by its M with `block` or by
+    /// its K with `depend`.
+    Work,
+    /// Building its worktree, which failed: its K has nowhere to work.
+    Worktree,
 }
 
 /// One block item on a change, e.g. {id: 7313, Land, "uncommitted edits touch src/a.rs"}.
@@ -72,7 +72,7 @@ pub trait Blocks {
 }
 
 impl Blocks for Vec<NmkBlock> {
-    /// Find by action. Example: [Land] held(Work k3) -> None.
+    /// Find by action. Example: [Land] held(Work) -> None.
     fn held(&self, action: &BlockedAction) -> Option<&NmkBlock> {
         self.iter().find(|block| &block.action == action)
     }

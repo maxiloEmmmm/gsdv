@@ -14,9 +14,6 @@ use crate::nmk_worktree::{canonical, git};
 use crate::{nmk_branch, nmk_trunk};
 use serde_json::json;
 
-/// Start of the reason of a hold a failed worktree put on its change, e.g. "worktree: …".
-pub(super) const WORKTREE_HOLD: &str = "worktree: ";
-
 /// One change's tree to return or build, gathered in the drain.
 #[derive(Debug, Clone)]
 pub struct TreeJob {
@@ -436,7 +433,6 @@ impl WorkspaceRuntime {
     /// A change's tree is there: record it, fix the change's lane, lift a worktree hold.
     /// Example: c34 at <dir>/worktrees/c34 on (., main) -> ledger.worktrees[c34].
     fn nmk_tree_installed(&mut self, index: usize, job: &TreeJob, tree: Worktree) {
-        let held = self.nmk_tree_hold(index, &job.change);
         let Ok(ledger) = self.nmk_ledger_mut(index) else {
             return;
         };
@@ -444,39 +440,19 @@ impl WorkspaceRuntime {
             change.base.get_or_insert_with(|| job.lane.clone());
         }
         ledger.worktrees.insert(job.change.clone(), tree);
-        if let Some(action) = held {
-            self.nmk_unhold(index, &job.change, &action);
-        }
+        self.nmk_unhold(index, &job.change, &BlockedAction::Worktree);
     }
 
-    /// A worktree hold on a change: held work whose reason a failed tree gave, e.g. Work k13.
-    fn nmk_tree_hold(&self, index: usize, change: &str) -> Option<BlockedAction> {
-        let ledger = self.nmk_ledger(index).ok()?;
-        ledger
-            .changes
-            .get(change)?
-            .blocks
-            .iter()
-            .find(|block| block.reason.starts_with(WORKTREE_HOLD))
-            .map(|block| block.action.clone())
-    }
-
-    /// Hold a change whose tree failed, once (a repeat refreshes the reason): its K's work, or
-    /// the M's while no K is declared. Example: c34 of k13 -> Work k13 "worktree: …".
+    /// Hold a change whose tree failed, once (a repeat refreshes the reason); one that closed
+    /// meanwhile needs none. Example: c34 -> Worktree "worktree: git worktree add …".
     fn nmk_tree_failed(&mut self, index: usize, change: &str, error: &str) {
-        let Ok(ledger) = self.nmk_ledger(index) else {
-            return;
-        };
-        let Some(record) = ledger.changes.get(change) else {
-            return;
-        };
-        let agent = ledger
-            .change_k(change)
-            .map_or_else(|| record.m.clone(), str::to_owned);
-        let action = self
-            .nmk_tree_hold(index, change)
-            .unwrap_or(BlockedAction::Work { agent });
-        self.nmk_hold(index, change, action, &format!("{WORKTREE_HOLD}{error}"));
+        let open = self
+            .nmk_ledger(index)
+            .is_ok_and(|ledger| ledger.changes.get(change).is_some_and(|c| c.is_open()));
+        if open {
+            let reason = format!("worktree: {error}");
+            self.nmk_hold(index, change, BlockedAction::Worktree, &reason);
+        }
     }
 
     /// Remove the tree of every closed change, however it closed (landed, `cancel`, `spec drop`,
@@ -502,12 +478,19 @@ impl WorkspaceRuntime {
     }
 
     /// Remove a closed change's tree in the background; its unfinished work is committed as
-    /// wip on its branch first. Example: c34 landed -> worktrees/c34 gone.
+    /// wip on its branch first. Only then a landed change's branch is archived, so the archive
+    /// tag holds that work too; when the work could not be committed, tree and branch stay.
+    /// Example: c34 landed -> worktrees/c34 gone, tag nmk/archive/c34, branch gone.
     fn nmk_remove_worktree(&mut self, index: usize, change: &str) {
         let path = self.slots[index].data.path.clone();
         let Ok(ledger) = self.nmk_ledger_mut(index) else {
             return;
         };
+        let landed = ledger
+            .changes
+            .get(change)
+            .filter(|record| record.landed_at.is_some())
+            .map(|record| record.branch.clone());
         let Some(tree) = ledger.worktrees.remove(change) else {
             return;
         };
@@ -523,6 +506,19 @@ impl WorkspaceRuntime {
                     NmkEvent::WorktreeFailed,
                     json!({"change": change, "error": format!("{error:#}"), "kept": true}),
                 );
+                return;
+            }
+            let Some(branch) = landed else {
+                return;
+            };
+            if let Err(error) = nmk_branch::archive(&repo, &branch, &change).await {
+                log::warn!("NMK could not archive {branch}: {error:#}");
+            }
+            let now = crate::file_sink::now_ms() / 1000;
+            if let Ok(removed) = nmk_branch::prune_archives(&repo, now).await
+                && !removed.is_empty()
+            {
+                log::info!("NMK removed archive tags older than 7 days: {removed:?}");
             }
         });
     }

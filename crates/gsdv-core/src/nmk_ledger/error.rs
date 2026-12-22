@@ -58,6 +58,8 @@ pub enum LedgerError {
     },
     /// The change has landed or was cancelled, e.g. "c34".
     ChangeClosed(String),
+    /// The change's delivery is accepted and landing: too late to change its cases, e.g. "c34".
+    ChangeAccepted(String),
     /// Not a K label (`k` and digits), e.g. "worker1".
     BadKLabel(String),
     /// A K asks only about one of its M's changes.
@@ -128,6 +130,10 @@ impl std::fmt::Display for LedgerError {
             Self::UnknownChange(change) => write!(f, "no change {change}"),
             Self::ChangeOfOtherM { change, m } => write!(f, "{change} belongs to {m}"),
             Self::ChangeClosed(change) => write!(f, "{change} has landed or was cancelled"),
+            Self::ChangeAccepted(change) => write!(
+                f,
+                "{change} is accepted and landing: too late to amend it. Edit the document; its M opens a new change for the step"
+            ),
             Self::BadKLabel(label) => write!(f, "bad K name {label:?}: use k and digits, e.g. k13"),
             Self::AskerNeedsChange => write!(f, "a K asks about one of its changes"),
             Self::NotDeclared { k, change } => write!(f, "{k} is not declared on {change}"),

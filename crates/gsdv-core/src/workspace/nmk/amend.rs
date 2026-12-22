@@ -1,7 +1,7 @@
 //! `gsdv nmk amend C --invalidates CASE… TEXT` (the main dialogue or an N): the user's words
 //! voided the work done for named cases, so the change starts a new plan. gsdv refuses one
 //! without `--invalidates` and checks each named case against the step as the current plan
-//! reads it (its spec snapshot, else the spec branch), off the drain; a case heading without
+//! reads it (its last spec snapshot, else the spec branch), off the drain; a case heading without
 //! an ID is found by its title. Other document edits need no amend: they reach the M as
 //! document changes.
 use super::cmd::{Caller, Later, Out, refuse};
@@ -136,16 +136,14 @@ impl WorkspaceRuntime {
         if found.ns != caller.ns {
             return Err(format!("{change} belongs to NS {}", found.ns));
         }
-        if !found.is_open() {
-            return Err(format!("{change} has landed or was cancelled"));
-        }
-        let plan = found.amendments.len() as u64;
+        let plan = found.plan_round();
         let read = self
             .nmk_spec_node(caller.index, &found.node)
             .filter(|node| node.kind == crate::data::WorkflowAgentTargetKind::Step)
             .map(|node| {
                 let step = node.id.rsplit('-').next().unwrap_or(&node.id).to_owned();
-                let (repo, spec) = match found.plan_specs.get(&plan) {
+                // A return opens a plan without a snapshot of its own: the K works by the last.
+                let (repo, spec) = match found.plan_specs.values().next_back() {
                     Some(snapshot) => (
                         self.nmk_repo_path(caller.index, &snapshot.repo),
                         format!("{}:{}", snapshot.commit, snapshot.document.display()),
@@ -173,7 +171,8 @@ impl WorkspaceRuntime {
 
     /// The cases were read: record the amendment (a new plan) and mail it on the change. A change
     /// already handed to a K gets the new plan's document snapshot at once: the K redoes the
-    /// cases by it. Example: c4 plan 0, "实测 导出" -> plan 1; m1 (and k13) read "amend c4 plan 1 …".
+    /// cases by it. What it delivered is void, so the lanes run: the trial worktree drops it.
+    /// Example: c4 plan 0, "实测 导出" -> plan 1; m1 (and k13) read "amend c4 plan 1 …".
     pub(super) fn nmk_amend_checked(&mut self, checked: AmendChecked) {
         let AmendChecked {
             job,
@@ -195,6 +194,7 @@ impl WorkspaceRuntime {
             if handed {
                 self.nmk_record_plan_spec(index, &job.change);
             }
+            self.nmk_run_merge(index);
             Ok(Out {
                 text: format!(
                     "{} 进入 plan {plan}，作废：{}；{m} 已收到信（挂在 {} 上，它的 K 也读得到）",

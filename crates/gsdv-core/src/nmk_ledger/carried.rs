@@ -1,8 +1,7 @@
 //! Records v2 keeps from v1's verification and merge line, each defined once here: spec
 //! snapshots, deliveries, merge lanes and their trial worktrees, review rounds and the
-//! workspace pause. Deliveries and merges are keyed by K label, e.g. "k13".
+//! workspace pause.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Where a plan's spec is: the commit of the step's repository's spec branch gsdv had loaded
@@ -41,26 +40,26 @@ pub struct SpecReference {
     pub document: PathBuf,
 }
 
-/// A K's delivery: its branch head at `result`, e.g. c4 by k13 plan 1 at nmk/main/c4 3f2a.
+/// The one delivery of a change: what its K's last `result` handed over, whoever the K is now,
+/// e.g. c4 plan 1 at 3f2a, in the trial worktree. A newer `result`, a return, an amendment or a
+/// cancel takes it out of play ([`super::Change::current`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Delivery {
     /// Plan the delivery answered, e.g. 1.
     pub plan: u64,
-    /// Branch delivered, e.g. "nmk/main/c4"; the change is `merge-base(trunk, head)..head`.
-    #[serde(default)]
-    pub branch: String,
-    /// Branch head at `result`, e.g. "3f2a…".
+    /// Branch head at `result`, e.g. "3f2a…"; the change is `merge-base(trunk, head)..head`.
     pub head: String,
+    /// The K's words, e.g. "done: …"; read by queries, never pushed.
+    pub text: String,
     /// How each case of the step was verified. A landing runs its `--cmd` cases again only when its candidate differs from the tree they passed
     /// on in paths they may read.
     #[serde(default)]
     pub verified: crate::nmk_verify::NmkVerified,
-    /// The delivery went back to its K (it stopped merging into the trunk).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub conflict: bool,
+    /// Where it stands, e.g. Integrated.
+    pub merge: MergeStatus,
 }
 
-/// Where a K's delivered branch stands: trial worktree, then trunk, e.g. `Integrated`.
+/// Where a delivered branch stands: trial worktree, then trunk, e.g. `Integrated`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MergeStatus {
@@ -78,7 +77,7 @@ pub enum MergeStatus {
     },
     /// The branch changes nothing against the trunk, e.g. the behaviour was there.
     Empty,
-    /// The branch no longer merges into the trunk; its K resolves and reports again.
+    /// Out of play: the branch no longer merges into the trunk; its K resolves and delivers again.
     Conflict {
         /// What conflicts, e.g. `src/a.rs`.
         detail: String,
@@ -89,6 +88,8 @@ pub enum MergeStatus {
         /// Changes it waits for, e.g. `["c71"]`.
         behind: Vec<String>,
     },
+    /// Out of play: a newer `result` took its place, or it was returned, amended or cancelled.
+    Withdrawn,
 }
 
 /// One merge lane: a target branch of one repository. Same lane runs one job at a time (one
@@ -159,13 +160,11 @@ pub struct Integration {
     pub tried: Vec<Integrated>,
 }
 
-/// One delivery applied in the trial worktree, e.g. c4 by k13 at head 3f2a.
+/// One delivery applied in the trial worktree, e.g. c4 at head 3f2a.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Integrated {
     /// Change the patch belongs to, e.g. "c4".
     pub change_id: String,
-    /// K label that produced it, e.g. "k13".
-    pub k: String,
     /// Delivery head, so a redelivery of the same change is noticed, e.g. "3f2a…".
     pub head: String,
 }
@@ -177,8 +176,9 @@ pub struct Review {
     pub round: u64,
     /// Delivery summary, e.g. "导出按钮完成".
     pub summary: String,
-    /// K results visible when the round was handed in, by K label, e.g. k13 -> "done: …".
-    pub results: BTreeMap<String, String>,
+    /// The delivered branch head it is about, e.g. "3f2a…": a verdict is on this commit, and only
+    /// this commit lands.
+    pub head: String,
     /// Outstanding approval or the recorded disposition.
     pub status: ReviewStatus,
     /// Unix milliseconds when it was handed in.
@@ -190,6 +190,13 @@ pub struct Review {
     pub manager_review: Option<String>,
 }
 
+impl Review {
+    /// The start of its commit for a mail or a reply, e.g. "3f2a9c1e7b".
+    pub fn short_head(&self) -> &str {
+        self.head.get(..10).unwrap_or(&self.head)
+    }
+}
+
 /// Outcome of a delivery round, e.g. `Returned` with the reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -198,7 +205,7 @@ pub enum ReviewStatus {
     Pending,
     /// Accepted.
     Accepted,
-    /// The requirement changed while this delivery waited for its verdict.
+    /// No verdict any more: the K delivered again, or the change was amended or cancelled.
     Superseded,
     /// Sent back for another pass.
     Returned {
@@ -207,20 +214,17 @@ pub enum ReviewStatus {
     },
 }
 
-/// A shared execution fault that stops the workspace's M until the user resumes it, e.g. a
-/// full disk reported by the disk guard.
+/// A pause of the workspace's landings and `--cmd` runs until the user resumes it, e.g. a full
+/// disk an M reported.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvironmentPause {
-    /// Who paused it: an M, "m1:k13", a gsdv subsystem such as "disk guard", or
+    /// Who paused it: an M, "m1:k13", "gsdv", or
     /// [`EnvironmentPause::USER`].
     pub reported_by: String,
     /// Brief description of the fault and where execution stopped, e.g. "free disk 1.2 GB".
     pub reason: String,
     /// Unix milliseconds when the pause began.
     pub at: u64,
-    /// Agents that were running when the pause stopped them, e.g. ["m1"].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stopped: Vec<String>,
 }
 
 impl EnvironmentPause {

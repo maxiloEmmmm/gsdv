@@ -47,6 +47,7 @@ mod spec_agent;
 mod spec_commit;
 mod spec_event;
 mod spec_reply;
+mod stamp;
 mod verify;
 mod view;
 mod workspace_env;
@@ -260,12 +261,18 @@ impl WorkspaceRuntime {
         (self.present)(Presentation::Toast(message.into(), level));
     }
     /// Apply an event from the application's drain, whatever view the workspace shows; then
-    /// bring the M processes in line with a changed ledger and drop the trees of closed changes.
+    /// bring what follows from the ledger in line with it: `--cmd` runs nobody waits for end,
+    /// changes get the time they entered their state, M processes start or stop, trees of closed
+    /// changes go.
     /// Example: `SocketReady` -> the awake guard starts; a first mail to m1 -> m1
     /// starts.
     pub fn handle(&mut self, event: RuntimeEvent) {
         self.handle_event(event);
         self.nmk_retry_waiting();
+        for index in 0..self.slots.len() {
+            self.nmk_end_stale_runs(index);
+            self.nmk_stamp_states(index);
+        }
         self.nmk_reconcile_all();
         for index in 0..self.slots.len() {
             self.nmk_drop_closed_trees(index);

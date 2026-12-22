@@ -4,78 +4,21 @@
 //! `return`). The user is never asked to accept.
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
-use crate::nmk_ledger::{Ledger, MailKind, MergeStatus};
+use crate::nmk_ledger::{MailKind, ReviewStatus};
 use serde_json::json;
-
-/// Who decides a pending round.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Decider {
-    /// gsdv accepts it by itself.
-    Gsdv,
-    /// The change's M reads the diff, e.g. "k3：改动全在测试路径（tests/e2e/a.sh）".
-    Manager(String),
-}
-
-/// Who decides the pending round of `change_id`, or why gsdv does not.
-/// Example: c4, k2 delivered plan 1 with every case verified -> Ok(Gsdv); c25 whose diff is all
-/// under tests/ -> Ok(Manager("k3：改动全在测试路径…")); a delivery in conflict -> Err.
-fn evidence(ledger: &Ledger, change_id: &str) -> Result<Decider, String> {
-    let change = ledger.changes.get(change_id).ok_or("unknown change")?;
-    let review = change.pending_review().ok_or("没有待验收的交付")?;
-    let plan = change.plan_round();
-    if review.results.is_empty() {
-        return Err("这一轮没有 K 交付".into());
-    }
-    let mut reviews = Vec::new();
-    for k in review.results.keys() {
-        let delivery = change
-            .deliveries
-            .get(k)
-            .filter(|delivery| delivery.plan == plan)
-            .ok_or_else(|| format!("{k} 没有这一轮的交付"))?;
-        if delivery.conflict {
-            return Err(format!("{k} 的交付有冲突"));
-        }
-        if let Some(why) = &delivery.verified.review {
-            reviews.push(format!("{k}：{why}"));
-        }
-    }
-    Ok(if reviews.is_empty() {
-        Decider::Gsdv
-    } else {
-        Decider::Manager(reviews.join("；"))
-    })
-}
 
 impl WorkspaceRuntime {
     /// A delivery is in (verified and merged into the trial worktree, or changing nothing): its
-    /// review round opens, which gsdv or its M decides. Example: c4/k13 integrated -> round 1,
-    /// auto accepted.
-    pub(super) fn nmk_route_result(&mut self, index: usize, change_id: &str, k: &str) {
-        let Ok(ledger) = self.nmk_ledger(index) else {
-            return;
-        };
-        let Some(change) = ledger.changes.get(change_id) else {
-            return;
-        };
-        if matches!(
-            change.merges.get(k),
-            Some(MergeStatus::Waiting { .. } | MergeStatus::Conflict { .. })
-        ) {
-            return;
-        }
-        let summary = format!(
-            "{k} delivered.\n{}",
-            change.results.get(k).cloned().unwrap_or_default()
-        );
+    /// review round opens, which gsdv or its M decides. Example: c4 integrated -> round 1, auto
+    /// accepted.
+    pub(super) fn nmk_route_result(&mut self, index: usize, change_id: &str) {
         let now = crate::file_sink::now_ms();
         let Ok(ledger) = self.nmk_ledger_mut(index) else {
             return;
         };
-        let Ok(round) = ledger.open_review(change_id, &summary, now) else {
-            return;
-        };
-        self.nmk_publish_review(index, change_id, round);
+        if let Ok(round) = ledger.open_review(change_id, now) {
+            self.nmk_publish_review(index, change_id, round);
+        }
     }
 
     /// A round was opened: gsdv accepts it or hands it to the M to read the diff.
@@ -87,26 +30,25 @@ impl WorkspaceRuntime {
             NmkEvent::Review,
             json!({"change": change_id, "round": round}),
         );
-        let Ok(ledger) = self.nmk_ledger(index) else {
-            return;
-        };
-        match evidence(ledger, change_id) {
-            Ok(Decider::Gsdv) => {
-                if self.nmk_verdict(index, change_id, round, None).is_ok() {
-                    nmk_journal::record(
-                        &path,
-                        NmkEvent::AutoAccept,
-                        json!({"change": change_id, "round": round}),
-                    );
-                }
-            }
-            Ok(Decider::Manager(why)) => self.nmk_manager_review(index, change_id, round, &why),
-            Err(_) => {}
+        let why = self
+            .nmk_ledger(index)
+            .ok()
+            .and_then(|ledger| ledger.changes.get(change_id)?.current())
+            .and_then(|delivery| delivery.verified.review.clone());
+        if let Some(why) = why {
+            self.nmk_manager_review(index, change_id, round, &why);
+        } else if self.nmk_verdict(index, change_id, round, None).is_ok() {
+            nmk_journal::record(
+                &path,
+                NmkEvent::AutoAccept,
+                json!({"change": change_id, "round": round}),
+            );
         }
     }
 
     /// Hand round `round` to the change's M to read its diff (`why`): the round records that
-    /// the M decides it, and the M gets mail saying what to read and how to answer.
+    /// the M decides it, and the M gets mail saying which commit to read, how to answer, and
+    /// which round this one takes the place of.
     /// Example: c25 round 1, only tests changed -> m1: "[看 diff] c25 第 1 轮 … `gsdv nmk accept
     /// c25 1` 或 `gsdv nmk return c25 1 原因`".
     fn nmk_manager_review(&mut self, index: usize, change_id: &str, round: u64, why: &str) {
@@ -119,34 +61,33 @@ impl WorkspaceRuntime {
             return;
         };
         let m = change.m.clone();
-        let plan = change.plan_round();
+        let branch = change.branch.clone();
         let trunk = change
             .base
             .as_ref()
             .map(|base| base.branch.clone())
             .unwrap_or_default();
-        let branches: Vec<String> = change
-            .deliveries
+        let before = change
+            .reviews
             .iter()
-            .filter(|(_, delivery)| delivery.plan == plan)
-            .map(|(k, delivery)| {
-                format!(
-                    "{k} 的 {}（{}）",
-                    delivery.branch,
-                    &delivery.head[..delivery.head.len().min(10)]
-                )
+            .rev()
+            .nth(1)
+            .filter(|review| {
+                review.status == ReviewStatus::Superseded && review.manager_review.is_some()
             })
-            .collect();
-        if let Some(review) = change
+            .map(|review| format!("（第 {} 轮作废，不用再读）", review.round))
+            .unwrap_or_default();
+        let Some(review) = change
             .reviews
             .last_mut()
             .filter(|review| review.round == round)
-        {
-            review.manager_review = Some(why.to_owned());
-        }
+        else {
+            return;
+        };
+        review.manager_review = Some(why.to_owned());
+        let head = review.short_head();
         let text = format!(
-            "[看 diff] {change_id} 第 {round} 轮所有 case 都交付了，但需要你读 diff 再合入：{why}。读 {} 相对 {trunk} 的改动（`git diff {trunk}...提交`），上面写了证据文件的一并读，对照 step 的要求判断它是否真的做到了：做到了 `gsdv nmk accept {change_id} {round}`，没做到 `gsdv nmk return {change_id} {round} \"原因\"`（原因原样转给 K）。",
-            branches.join("、")
+            "[看 diff] {change_id} 第 {round} 轮{before}所有 case 都交付了，但需要你读 diff 再合入：{why}。读 {branch} 的提交 {head} 相对 {trunk} 的改动（`git diff {trunk}...{head}`），上面写了证据文件的一并读，对照 step 的要求判断它是否真的做到了：做到了 `gsdv nmk accept {change_id} {round}`，没做到 `gsdv nmk return {change_id} {round} \"原因\"`（原因原样转给 K）。"
         );
         let _ = ledger.append_mail(&m, None, MailKind::Review, &text, now);
         nmk_journal::record(

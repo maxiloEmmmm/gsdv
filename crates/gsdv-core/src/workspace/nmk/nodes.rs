@@ -67,6 +67,9 @@ pub struct WorkspaceNodes {
     /// e.g. Some(12); None until the workspace is ready to run them. Written only by
     /// `lifecycle::nmk_reconcile`.
     reconciled: Option<u64>,
+    /// The ledger revision whose changes have their state times, e.g. Some(12). Written only by
+    /// `stamp.rs`.
+    pub(super) stamped: Option<u64>,
     /// Git identity of the repositories the M commit in; written only by `identity.rs`.
     pub(super) identity: super::identity::IdentityState,
     /// The target branches of open changes against their remotes; written only by `remote.rs`.

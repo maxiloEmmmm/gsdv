@@ -278,8 +278,8 @@ fn start(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str) -> Handled {
     })
 }
 
-/// `declare kNN C…` / `declare kNN --none`: what a K works on. A change moving from another
-/// K takes what that K delivered with it; each declared change gets its plan's document
+/// `declare kNN C…` / `declare kNN --none`: what a K works on. What a
+/// change delivered and waits for is the change's, whoever its K is; each declared change gets its plan's document
 /// snapshot and its worktree (returned or rebuilt), and the reply lists the paths.
 /// Example: `declare k13 c34` -> "k13 声明了：\nc34：<path>（新建），分支 nmk/main/c34".
 fn declare(
@@ -289,22 +289,11 @@ fn declare(
     changes: Vec<String>,
     later: &mut Option<Later>,
 ) -> Handled {
-    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
-    let moved: Vec<(String, String)> = changes
-        .iter()
-        .filter_map(|change| {
-            let from = ledger.change_k(change)?;
-            (from != k).then(|| (change.clone(), from.to_owned()))
-        })
-        .collect();
     let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
     let refs: Vec<&str> = changes.iter().map(String::as_str).collect();
     ledger
         .declare(&caller.agent, k, &refs)
         .map_err(|error| refuse(error.to_string()))?;
-    for (change, from) in &moved {
-        ledger.reassign_k(change, from, k);
-    }
     if changes.is_empty() {
         return Ok(Out {
             text: format!("{k} 不再声明任何变更"),
@@ -415,7 +404,6 @@ pub(super) fn halt(rt: &mut WorkspaceRuntime, caller: &Caller, reason: &str) -> 
         reported_by: caller.name(),
         reason: reason.to_owned(),
         at,
-        stopped: Vec::new(),
     });
     nmk_journal::record(
         &path,
@@ -439,15 +427,13 @@ fn verdict(
 ) -> Handled {
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
     let record = own_change(ledger, caller, change)?;
-    let review = record
+    if let Some(refusal) = ledger.refuse_verdict(change, round) {
+        return Err(refuse(refusal));
+    }
+    let handed = record
         .pending_review()
-        .filter(|review| review.round == round)
-        .ok_or_else(|| {
-            refuse(format!(
-                "{change} round {round} is not waiting for a verdict"
-            ))
-        })?;
-    if review.manager_review.is_none() {
+        .is_some_and(|review| review.manager_review.is_some());
+    if !handed {
         return Err(refuse(format!(
             "{change} round {round} is not yours to decide: you accept or return only the rounds gsdv hands you to read the diff"
         )));
@@ -468,7 +454,7 @@ fn verdict(
 
 /// `block C REASON --wait ID…` holds the work on a change (its K's, or the M's own while no
 /// K is declared) until every ID is done; `block C --hold land --wait ID…` holds its landing.
-/// Both are released by gsdv once everything is done. Example: m1 `block c12 等接口 --wait c3`
+/// Refused once it is accepted (its work is done). Both are released by gsdv once everything is done. Example: m1 `block c12 等接口 --wait c3`
 /// -> "c12 的工作等 c3"; `block c12 --hold land --wait c2` -> "c12 的合入等 c2".
 fn block(
     rt: &mut WorkspaceRuntime,
@@ -479,21 +465,19 @@ fn block(
 ) -> Handled {
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
     own_change(ledger, caller, change)?;
-    let targets = ledger.wait_targets(change, waits).map_err(refuse)?;
+    if reason.is_some() {
+        ledger.refuse_settled(change).map_err(refuse)?;
+    }
+    let targets = rt
+        .nmk_wait_targets(caller.index, change, waits)
+        .map_err(refuse)?;
     let ids: Vec<&str> = targets.iter().map(WaitTarget::id).collect();
     let ids = ids.join("、");
     let (action, what, reason) = match reason {
         Some(reason) => {
-            let agent = ledger
-                .change_k(change)
-                .map_or_else(|| caller.agent.clone(), str::to_owned);
-            (
-                BlockedAction::Work {
-                    agent: agent.clone(),
-                },
-                format!("{agent} 的工作"),
-                reason.to_owned(),
-            )
+            let who = ledger.worker(change);
+            let reason = reason.to_owned();
+            (BlockedAction::Work, format!("{who} 的工作"), reason)
         }
         None => (BlockedAction::Land, "合入".to_owned(), format!("等 {ids}")),
     };

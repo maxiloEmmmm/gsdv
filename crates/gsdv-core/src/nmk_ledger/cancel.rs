@@ -1,5 +1,5 @@
-//! Cancelling a change for good: its branch and history stay, its landing slot and pending
-//! questions go, and its M reads why on the change (so does the K declared on it; the M
+//! Cancelling a change for good: its branch and history stay, what it delivered, its
+//! landing slot, holds and pending questions go, and its M reads why on the change (so does the K declared on it; the M
 //! redeclares that K when it likes).
 use super::{Ledger, LedgerError, MailKind, QState, require_text};
 
@@ -18,7 +18,8 @@ pub struct Cancelled {
 
 impl Ledger {
     /// Cancel an open change: closed from now on, its pending questions withdrawn (their
-    /// askers read it in the one mail on the change to its M), out of the land queue.
+    /// askers read it in the one mail on the change to its M), its `--cmd` run, pending round,
+    /// delivery and holds gone, out of the land queue.
     /// Example: ("c34", "n1", "不做了", at) with k13 on it and d5 pending -> {m1, [d5], k13,
     /// seq}; a landed change -> Err(ChangeClosed).
     pub fn cancel_change(
@@ -63,6 +64,8 @@ impl Ledger {
         // The mail hangs on the change, so its K reads it before the declaration goes.
         let seq = self.append_mail(&m, Some(id), MailKind::Cancelled, &text, at)?;
         if let Some(change) = self.changes.get_mut(id) {
+            change.withdraw();
+            change.blocks.clear();
             change.cancelled = Some(crate::nmk_cancel::NmkCancel {
                 reason: reason.to_owned(),
                 at,

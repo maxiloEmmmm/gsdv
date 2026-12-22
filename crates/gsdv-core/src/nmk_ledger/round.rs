@@ -1,9 +1,10 @@
-//! Delivery rounds of a change: a K's result becomes a delivery, the deliveries of the current
-//! plan become a review round, the round is accepted (and lands) or returned (a new plan). The
-//! verification and landing line writes `results`, `deliveries`, `merges`, `reviews`, `verify`,
-//! `lanes` and `land_queue` only through these methods.
+//! Delivery rounds of a change: a K's result becomes the change's one delivery, the delivery
+//! becomes a review round, the round is accepted (and lands exactly the commit it was opened
+//! for) or returned (a new plan). The verification and landing line writes `delivery`,
+//! `reviews`, `verify`, `lanes` and `land_queue` only through these methods.
 use super::{Delivery, Lane, LaneKey, Ledger, MergeStatus, Review, ReviewStatus};
 use crate::nmk_block::{BlockedAction, Blocks};
+use crate::nmk_verify::NmkVerifyRun;
 
 impl super::Change {
     /// The current plan: every returned round and every amendment opens a new one.
@@ -29,6 +30,59 @@ impl super::Change {
         self.reviews
             .last()
             .is_some_and(|review| review.status == ReviewStatus::Accepted)
+    }
+
+    /// The delivery in play: recorded and neither replaced, returned, voided nor in conflict.
+    /// Example: c4 in the trial worktree -> Some; after `return c4 1` -> None.
+    pub fn current(&self) -> Option<&Delivery> {
+        self.delivery.as_ref().filter(|delivery| {
+            !matches!(
+                delivery.merge,
+                MergeStatus::Withdrawn | MergeStatus::Conflict { .. }
+            )
+        })
+    }
+
+    /// The delivery the accepted round lands: the one whose commit was accepted. Err says why
+    /// there is none, and then nothing may land or be checked off. Example: round 2 accepted at
+    /// 3f2a, delivery at 3f2a integrated -> it; no delivery at 3f2a -> Err.
+    pub fn landing(&self) -> Result<&Delivery, String> {
+        let round = self
+            .reviews
+            .last()
+            .filter(|review| review.status == ReviewStatus::Accepted)
+            .ok_or("no round of it is accepted")?;
+        self.current()
+            .filter(|delivery| delivery.head == round.head)
+            .filter(|delivery| {
+                matches!(
+                    delivery.merge,
+                    MergeStatus::Integrated { .. } | MergeStatus::Empty
+                )
+            })
+            .ok_or_else(|| {
+                format!(
+                    "round {} accepted commit {}, but the ledger holds no such delivery",
+                    round.round, round.head
+                )
+            })
+    }
+
+    /// Take everything it delivered out of play: its `--cmd` run, its pending round
+    /// (superseded) and its delivery. A newer `result`, an amendment and a cancel do this.
+    /// Example: c4 round 1 pending -> round 1 superseded, delivery withdrawn, no run.
+    pub(super) fn withdraw(&mut self) {
+        self.verify = None;
+        if let Some(review) = self.reviews.last_mut()
+            && review.status == ReviewStatus::Pending
+        {
+            review.status = ReviewStatus::Superseded;
+        }
+        if self.current().is_some()
+            && let Some(delivery) = &mut self.delivery
+        {
+            delivery.merge = MergeStatus::Withdrawn;
+        }
     }
 }
 
@@ -60,8 +114,9 @@ impl Ledger {
         self.land_queue.iter().any(|id| id == change)
     }
 
-    /// Refuse a `result` on an accepted or closed change: its delivery is settled.
-    /// Example: c4 auto-accepted and landing -> Err("c4 已验收，正在合入：…"); c4 developing -> Ok.
+    /// Refuse more work (`result`, `depend`, `block`) on an accepted or closed change: its
+    /// delivery is settled. Example: c4 auto-accepted and landing -> Err("c4 已验收，正在合入：
+    /// …"); c4 developing -> Ok.
     pub fn refuse_settled(&self, change: &str) -> Result<(), String> {
         let record = self
             .changes
@@ -82,60 +137,48 @@ impl Ledger {
             "，正在合入"
         };
         Err(format!(
-            "{change} 已验收{stage}：交付已定，result 不再改变它。还有要改的，告诉 M（它会开新的变更）；否则结束本轮"
+            "{change} 已验收{stage}：交付已定，不再改变。还有要改的，告诉 M（它会开新的变更）；否则结束本轮"
         ))
     }
 
-    /// Record K `k`'s delivery of the current plan: its result text, its branch head and how it
-    /// merges (Empty when it changes nothing, else Queued for the trial worktree).
-    /// Example: ("c4", "k13", "done", delivery at 3f2a, false) -> results/deliveries/merges of k13.
-    pub fn record_delivery(
-        &mut self,
-        change: &str,
-        k: &str,
-        text: &str,
-        delivery: Delivery,
-        empty: bool,
-    ) {
-        let Some(record) = self.changes.get_mut(change) else {
-            return;
-        };
-        record.results.insert(k.to_owned(), text.to_owned());
-        record.deliveries.insert(k.to_owned(), delivery);
-        let status = if empty {
-            MergeStatus::Empty
-        } else {
-            MergeStatus::Queued
-        };
-        record.merges.insert(k.to_owned(), status);
+    /// Record the `--cmd` run of a new `result`: what the change delivered before is out of play
+    /// from here on, also when this run fails. Example: c4 round 1 pending, a new result ->
+    /// round 1 superseded, its gate queued.
+    pub fn queue_gate(&mut self, change: &str, run: NmkVerifyRun) {
+        if let Some(record) = self.changes.get_mut(change) {
+            record.withdraw();
+            record.verify = Some(run);
+        }
     }
 
-    /// Open the next review round of a change from the deliveries of its current plan.
-    /// Refused while a round is pending or accepted, or a delivery is not in the trial worktree
-    /// yet. Example: c4 with k13's delivery integrated -> Ok(1); again -> Err(pending).
-    pub fn open_review(&mut self, change: &str, summary: &str, at: u64) -> Result<u64, String> {
-        if summary.trim().is_empty() {
-            return Err("a nonempty summary is required".into());
+    /// Record a verified delivery; it takes the place of the one before, whose pending round is
+    /// superseded. Example: ("c4", delivery at 9c1d) with round 1 pending at 3f2a -> round 1
+    /// superseded, c4's delivery at 9c1d.
+    pub fn record_delivery(&mut self, change: &str, delivery: Delivery) {
+        if let Some(record) = self.changes.get_mut(change) {
+            record.withdraw();
+            record.delivery = Some(delivery);
         }
+    }
+
+    /// Open the next review round of a change for the commit its delivery is at. Refused while
+    /// a round is pending or accepted, or the delivery is not in the trial worktree yet.
+    /// Example: c4 delivered at 3f2a and integrated -> Ok(1) for 3f2a; again -> Err(pending).
+    pub fn open_review(&mut self, change: &str, at: u64) -> Result<u64, String> {
         let record = self
             .changes
             .get_mut(change)
             .ok_or_else(|| format!("no change {change}"))?;
-        if let Some(cancel) = &record.cancelled {
-            return Err(format!("{change} was cancelled: {}", cancel.reason));
-        }
-        let plan = record.plan_round();
-        if let Some((k, _)) = record.merges.iter().find(|(k, status)| {
-            record
-                .deliveries
-                .get(*k)
-                .is_some_and(|delivery| delivery.plan == plan)
-                && matches!(status, MergeStatus::Queued | MergeStatus::Waiting { .. })
-        }) {
-            return Err(format!(
-                "the delivery of {k} is not in the trial worktree yet; gsdv opens the round when it is"
-            ));
-        }
+        let delivery = record
+            .current()
+            .filter(|delivery| {
+                matches!(
+                    delivery.merge,
+                    MergeStatus::Integrated { .. } | MergeStatus::Empty
+                )
+            })
+            .ok_or_else(|| format!("{change} has no delivery in the trial worktree"))?;
+        let (summary, head) = (delivery.text.clone(), delivery.head.clone());
         let round = match record.reviews.last() {
             None => 1,
             Some(review) => match review.status {
@@ -149,21 +192,10 @@ impl Ledger {
                 ReviewStatus::Returned { .. } | ReviewStatus::Superseded => review.round + 1,
             },
         };
-        let results = record
-            .results
-            .iter()
-            .filter(|(k, _)| {
-                record
-                    .deliveries
-                    .get(*k)
-                    .is_some_and(|delivery| delivery.plan == plan)
-            })
-            .map(|(k, text)| (k.clone(), text.clone()))
-            .collect();
         record.reviews.push(Review {
             round,
-            summary: summary.to_owned(),
-            results,
+            summary,
+            head,
             status: ReviewStatus::Pending,
             at,
             manager_review: None,
@@ -171,132 +203,100 @@ impl Ledger {
         Ok(round)
     }
 
-    /// Decide pending round `round`: accept it (`feedback` None) or return it with feedback.
-    /// Example: ("c4", 1, None) -> accepted; ("c4", 1, Some("缺表头")) -> returned, plan + 1;
-    /// a round no longer pending -> Err.
+    /// Why round `round` takes no verdict, None when it waits for one: only the last round,
+    /// still pending, does. Example: round 1 superseded, round 2 pending -> Some("c4 第 1 轮已
+    /// 作废…；现在等裁决的是第 2 轮（提交 9c1d…）").
+    pub fn refuse_verdict(&self, change: &str, round: u64) -> Option<String> {
+        let Some(record) = self.changes.get(change) else {
+            return Some(format!("no change {change}"));
+        };
+        let pending = record.pending_review();
+        if pending.is_some_and(|review| review.round == round) {
+            return None;
+        }
+        let was = match record.reviews.iter().find(|review| review.round == round) {
+            None => format!("{change} 没有第 {round} 轮"),
+            Some(review) => {
+                let end = match review.status {
+                    ReviewStatus::Superseded => "已作废（K 又交付了，或需求变了）",
+                    ReviewStatus::Accepted => "已验收",
+                    ReviewStatus::Returned { .. } => "已退回",
+                    ReviewStatus::Pending => "不是最后一轮",
+                };
+                format!("{change} 第 {round} 轮{end}")
+            }
+        };
+        let now = pending.map_or_else(
+            || "现在没有等裁决的轮次".to_owned(),
+            |review| {
+                format!(
+                    "现在等裁决的是第 {} 轮（提交 {}）",
+                    review.round,
+                    review.short_head()
+                )
+            },
+        );
+        Some(format!("{was}；{now}"))
+    }
+
+    /// Decide pending round `round`: accept it (`feedback` None; holds of its work end) or
+    /// return it with feedback. Example: ("c4", 1, None) -> accepted; ("c4", 1, Some("缺表头"))
+    /// -> returned, plan + 1; a round no longer pending -> Err.
     pub fn decide_review(
         &mut self,
         change: &str,
         round: u64,
         feedback: Option<&str>,
     ) -> Result<(), String> {
-        let record = self
-            .changes
-            .get_mut(change)
-            .ok_or_else(|| format!("no change {change}"))?;
-        let review = record
-            .reviews
-            .last_mut()
-            .ok_or_else(|| format!("{change} has no delivery round"))?;
-        if review.round != round || review.status != ReviewStatus::Pending {
-            return Err(format!("{change} round {round} is no longer pending"));
+        if let Some(refusal) = self.refuse_verdict(change, round) {
+            return Err(refusal);
         }
-        review.status = match feedback {
+        match feedback {
             Some(feedback) if feedback.trim().is_empty() => {
                 return Err("a return needs feedback".into());
             }
-            Some(feedback) => ReviewStatus::Returned {
-                feedback: feedback.to_owned(),
-            },
-            None => ReviewStatus::Accepted,
-        };
+            Some(feedback) => {
+                self.return_round(change, feedback, MergeStatus::Withdrawn);
+            }
+            None => {
+                if let Some(record) = self.changes.get_mut(change)
+                    && let Some(review) = record.reviews.last_mut()
+                {
+                    review.status = ReviewStatus::Accepted;
+                    record.blocks.release(&BlockedAction::Work);
+                }
+            }
+        }
         Ok(())
     }
 
-    /// Turn an accepted round that could not land into a return; its landing hold and run go.
-    /// Example: c4 round 2 accepted, squash conflicts -> Some(2), returned with `feedback`.
-    pub fn fail_landing(&mut self, change: &str, feedback: &str) -> Option<u64> {
+    /// Turn the open round (pending, or accepted and not landed) into a return: a new plan
+    /// begins, the delivery is out of play as `merge` says, the landing, its hold and its run
+    /// go. None when no round is open; the delivery is out of play all the same.
+    /// Example: c4 round 2 accepted, its squash conflicts -> Some(2), returned with `feedback`.
+    pub fn return_round(
+        &mut self,
+        change: &str,
+        feedback: &str,
+        merge: MergeStatus,
+    ) -> Option<u64> {
         self.land_queue.retain(|id| id != change);
         let record = self.changes.get_mut(change)?;
         record.blocks.release(&BlockedAction::Land);
         record.verify = None;
+        if let Some(delivery) = &mut record.delivery {
+            delivery.merge = merge;
+        }
         let review = record.reviews.last_mut()?;
-        if review.status != ReviewStatus::Accepted {
-            return None;
+        match review.status {
+            // Its `--cmd` cases passed since they last failed.
+            ReviewStatus::Pending => record.verify_failures.clear(),
+            ReviewStatus::Accepted => {}
+            ReviewStatus::Returned { .. } | ReviewStatus::Superseded => return None,
         }
         review.status = ReviewStatus::Returned {
             feedback: feedback.to_owned(),
         };
-        let round = review.round;
-        let ks: Vec<String> = review.results.keys().cloned().collect();
-        for k in ks {
-            if let Some(delivery) = record.deliveries.get_mut(&k) {
-                delivery.conflict = true;
-            }
-        }
-        Some(round)
-    }
-
-    /// Withdraw a pending round whose delivery stopped merging, e.g. c4 round 1 -> Some(1),
-    /// returned with `feedback`; None when no round is pending.
-    pub fn withdraw_review(&mut self, change: &str, feedback: &str) -> Option<u64> {
-        let record = self.changes.get_mut(change)?;
-        let review = record.reviews.last_mut()?;
-        if review.status != ReviewStatus::Pending {
-            return None;
-        }
-        review.status = ReviewStatus::Returned {
-            feedback: feedback.to_owned(),
-        };
-        let round = review.round;
-        let ks: Vec<String> = review.results.keys().cloned().collect();
-        record.verify_failures.clear();
-        for k in ks {
-            if let Some(delivery) = record.deliveries.get_mut(&k) {
-                delivery.conflict = true;
-            }
-        }
-        Some(round)
-    }
-
-    /// A delivery stopped merging before any round took it: its result is cleared and it is
-    /// marked in conflict, so its K resolves and delivers again.
-    /// Example: ("c4", "k13", "conflicts in src/a.rs") -> k13's result gone, merge Conflict.
-    pub fn reopen_conflict(&mut self, change: &str, k: &str, detail: &str) {
-        let Some(record) = self.changes.get_mut(change) else {
-            return;
-        };
-        record.results.remove(k);
-        record.merges.insert(
-            k.to_owned(),
-            MergeStatus::Conflict {
-                detail: detail.to_owned(),
-            },
-        );
-        if let Some(delivery) = record.deliveries.get_mut(k) {
-            delivery.conflict = true;
-        }
-    }
-
-    /// The change moved from K `from` to K `to` (a new declaration): what `from` delivered on
-    /// it goes with it, and a gate of `from` no longer counts.
-    /// Example: ("c34", "k13", "k14") -> results / deliveries / merges / holds keyed k14.
-    pub fn reassign_k(&mut self, change: &str, from: &str, to: &str) {
-        let Some(record) = self.changes.get_mut(change) else {
-            return;
-        };
-        if let Some(text) = record.results.remove(from) {
-            record.results.insert(to.to_owned(), text);
-        }
-        if let Some(delivery) = record.deliveries.remove(from) {
-            record.deliveries.insert(to.to_owned(), delivery);
-        }
-        if let Some(status) = record.merges.remove(from) {
-            record.merges.insert(to.to_owned(), status);
-        }
-        for block in &mut record.blocks {
-            if block.action
-                == (BlockedAction::Work {
-                    agent: from.to_owned(),
-                })
-            {
-                block.action = BlockedAction::Work {
-                    agent: to.to_owned(),
-                };
-            }
-        }
-        if record.verify.as_ref().is_some_and(|run| run.worker == from) {
-            record.verify = None;
-        }
+        Some(review.round)
     }
 }
