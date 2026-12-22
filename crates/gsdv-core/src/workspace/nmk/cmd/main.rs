@@ -4,6 +4,7 @@
 use super::{Caller, Handled, Later, Out, doc, not_yours, refuse};
 use crate::nmk_cli::{AnswerBody, Command, Proposal as Asked};
 use crate::nmk_ledger::{AgentRole, MAIN_NS, MailKind, Proposal, QKind};
+use crate::workspace::nmk::case_ids::Numbered;
 use crate::workspace::nmk::doc_route::at_or_below;
 use crate::workspace::nmk::plan_spec::snapshot_outdated;
 use crate::workspace::nmk::{StopM, WorkspaceRuntime};
@@ -30,7 +31,7 @@ pub(super) fn handle(
     }
     match command {
         Command::Propose { what, reason } => propose(rt, caller, what, &reason),
-        Command::Answer { id, body } => answer(rt, caller, &id, body),
+        Command::Answer { id, body } => answer(rt, caller, id, body, later),
         Command::Withdraw { id, reason } => withdraw(rt, caller, &id, &reason),
         Command::Assign { node, m } => assign(rt, caller, &node, &m),
         Command::MStop { m } => m_stop(rt, caller, &m),
@@ -90,11 +91,47 @@ fn propose(rt: &mut WorkspaceRuntime, caller: &Caller, what: Asked, reason: &str
     })
 }
 
-/// `answer D TEXT|--yes|--no REASON` on the NS's focus: a question closes and its asker is
-/// mailed (with a renewed document snapshot when the step was edited since it was asked); a "which M" question takes the M; a proposal runs on --yes; a stop confirmation
-/// stops the M. Example: ("d3", Yes) for NewM {billing} -> "d3 已确认：新建了 m2"; ("d150",
-/// Text) while the focus is d155 -> refused.
-fn answer(rt: &mut WorkspaceRuntime, caller: &Caller, id: &str, body: AnswerBody) -> Handled {
+/// `answer D TEXT|--yes|--no REASON` on the NS's focus ([`conclude`]). When the step was edited
+/// since the question was asked, the conclusion was written into its document first: the K gets
+/// both as one instruction, by a renewed snapshot, once every case has its ID.
+/// Example: ("d8", Text) after a `spec edit` of c1's step -> c1's snapshot renewed, then answered.
+fn answer(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
+    id: String,
+    body: AnswerBody,
+    later: &mut Option<Later>,
+) -> Handled {
+    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+    let written = ledger
+        .questions
+        .get(&id)
+        .filter(|question| question.kind == QKind::Ask && matches!(body, AnswerBody::Text(_)))
+        .and_then(|question| {
+            let change = question.change.clone()?;
+            snapshot_outdated(ledger, &change, question.at).then_some(change)
+        });
+    let Some(change) = written else {
+        return conclude(rt, caller, &id, body, None);
+    };
+    let nodes = vec![ledger.changes[&change].node.clone()];
+    let then = move |rt: &mut WorkspaceRuntime, caller: &Caller, numbered: &Numbered, _: &mut _| {
+        conclude(rt, caller, &id, body, Some((&change, numbered)))
+    };
+    rt.nmk_number_cases(caller, nodes, later, Box::new(then))
+}
+
+/// Close a question: its asker is mailed, after the snapshot of `written` (its change, the
+/// numbered step) is renewed; a "which M" question takes the M; a proposal runs on --yes; a stop
+/// confirmation stops the M. Example: ("d3", Yes) for NewM {billing} -> "d3 已确认：新建了 m2";
+/// ("d150", Text) while the focus is d155 -> refused.
+fn conclude(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
+    id: &str,
+    body: AnswerBody,
+    written: Option<(&str, &Numbered)>,
+) -> Handled {
     let at = crate::file_sink::now_ms();
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
     let kind = ledger
@@ -103,19 +140,14 @@ fn answer(rt: &mut WorkspaceRuntime, caller: &Caller, id: &str, body: AnswerBody
         .map(|question| question.kind.clone())
         .ok_or_else(|| refuse(format!("no question {id}")))?;
     let asker = ledger.questions[id].asker.id();
-    // The conclusion was written into the document of the asker's change before this answer: the
-    // K gets both as one instruction, by a renewed snapshot.
-    let written = ledger.questions[id].change.clone().filter(|change| {
-        kind == QKind::Ask && snapshot_outdated(ledger, change, ledger.questions[id].at)
-    });
     let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
     match body {
         AnswerBody::Text(text) => {
             let seq = ledger
                 .answer(&caller.ns, id, &text, at)
                 .map_err(ledger_error)?;
-            if let (Some(change), Some(seq)) = (&written, seq) {
-                rt.nmk_record_plan_spec(caller.index, change);
+            if let (Some((change, numbered)), Some(seq)) = (written, seq) {
+                rt.nmk_record_plan_spec(caller.index, change, numbered);
                 let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
                 ledger.add_to_mail(
                     seq,

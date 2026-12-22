@@ -9,6 +9,7 @@ use crate::nmk_ledger::{
     Asker, Change, EnvironmentPause, Ledger, Mail, MailKind, QKind, QuestionDraft,
 };
 use crate::workspace::nmk::WorkspaceRuntime;
+use crate::workspace::nmk::case_ids::Numbered;
 use crate::workspace::nmk::hold::HoldWait;
 use crate::workspace::nmk::plan_spec::snapshot_outdated;
 use crate::workspace::nmk::worktree::TreeAsk;
@@ -25,7 +26,7 @@ pub(super) fn handle(
 ) -> Handled {
     match command {
         Command::Inbox => inbox(rt, caller),
-        Command::Start { node } => start(rt, caller, &node),
+        Command::Start { node } => start(rt, caller, node, later),
         Command::Declare { k, changes } => declare(rt, caller, &k, changes, later),
         Command::Declarations => declarations(rt, caller),
         Command::Ask {
@@ -231,10 +232,37 @@ fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller) -> Handled {
     })
 }
 
-/// `start NODE`: open a development change for a step this M owns (or no M owns yet); a step
-/// with an open development change is reported, not opened twice.
-/// Example: m1 `start shop#p1/t1/a1b2c3` -> "开了 c35（分支 nmk/main/c35）…".
-fn start(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str) -> Handled {
+/// What `start` finds before it opens a change.
+enum Startable {
+    /// The step has an open change already: the reply that reports it.
+    Open(Out),
+    /// Nothing in the way; the step's title, e.g. "导出订单".
+    Step(String),
+}
+
+/// `start NODE`: open a development change for a step this M owns (or no M owns yet), once
+/// every case of the step has its ID; a step with an open development change is reported, not
+/// opened twice. Example: m1 `start shop#p1/t1/a1b2c3` -> "开了 c35（分支 nmk/main/c35）…"; two
+/// cases with one ID -> refused, naming the document and the line.
+fn start(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
+    node: String,
+    later: &mut Option<Later>,
+) -> Handled {
+    if let Startable::Open(out) = startable(rt, caller, &node)? {
+        return Ok(out);
+    }
+    let nodes = vec![node.clone()];
+    let then = move |rt: &mut WorkspaceRuntime, caller: &Caller, _: &Numbered, _: &mut _| {
+        open_change(rt, caller, &node)
+    };
+    rt.nmk_number_cases(caller, nodes, later, Box::new(then))
+}
+
+/// Whether `start` may open a change on `node` for this M. Example: a step of m2 -> Err; a step
+/// with c34 open -> Open("… 已经有在途变更 c34 …"); else Step("导出订单").
+fn startable(rt: &WorkspaceRuntime, caller: &Caller, node: &str) -> Result<Startable, Out> {
     let step = rt
         .nmk_spec_node(caller.index, node)
         .filter(|row| row.kind == crate::data::WorkflowAgentTargetKind::Step)
@@ -258,14 +286,24 @@ fn start(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str) -> Handled {
         .iter()
         .find(|(_, change)| change.node == node && change.is_open())
     {
-        return Ok(Out {
+        return Ok(Startable::Open(Out {
             text: format!(
                 "{node} 已经有在途变更 {id}（{}，分支 {}）；文档变更信挂在它上面",
                 change.m, change.branch
             ),
             json: json!({"change": id, "m": change.m, "branch": change.branch, "existing": true}),
-        });
+        }));
     }
+    Ok(Startable::Step(step))
+}
+
+/// Open the change of a `start` whose step is numbered; checked again, the ledger may have moved
+/// meanwhile. Example: m1 on step a1b2c3 -> "开了 c35（…）".
+fn open_change(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str) -> Handled {
+    let step = match startable(rt, caller, node)? {
+        Startable::Open(out) => return Ok(out),
+        Startable::Step(step) => step,
+    };
     let at = crate::file_sink::now_ms();
     let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
     let id = ledger
@@ -282,7 +320,8 @@ fn start(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str) -> Handled {
 
 /// `declare kNN C…` / `declare kNN --none`: what a K works on. What a change delivered and waits
 /// for is the change's, whoever its K is; each declared change gets its plan's document snapshot
-/// and its worktree (returned or rebuilt), and the reply lists the paths.
+/// (every case of the step with its ID) and its worktree (returned or rebuilt), and the reply
+/// lists the paths.
 /// Example: `declare k13 c34` -> "k13 声明了：\nc34：<path>（新建），分支 nmk/main/c34".
 fn declare(
     rt: &mut WorkspaceRuntime,
@@ -291,24 +330,63 @@ fn declare(
     changes: Vec<String>,
     later: &mut Option<Later>,
 ) -> Handled {
-    let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
-    let refs: Vec<&str> = changes.iter().map(String::as_str).collect();
-    ledger
-        .declare(&caller.agent, k, &refs)
-        .map_err(|error| refuse(error.to_string()))?;
     if changes.is_empty() {
+        record_declaration(rt, caller, k, &changes)?;
         return Ok(Out {
             text: format!("{k} 不再声明任何变更"),
             json: json!({"k": k, "worktrees": []}),
         });
     }
+    // Only this M's open changes; the ledger refuses the others below.
+    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+    let nodes = changes
+        .iter()
+        .filter_map(|change| ledger.changes.get(change))
+        .filter(|change| change.m == caller.agent && change.is_open())
+        .map(|change| change.node.clone())
+        .collect();
+    let k = k.to_owned();
+    let then = move |rt: &mut WorkspaceRuntime,
+                     caller: &Caller,
+                     numbered: &Numbered,
+                     later: &mut Option<Later>| {
+        declare_numbered(rt, caller, k, changes, numbered, later)
+    };
+    rt.nmk_number_cases(caller, nodes, later, Box::new(then))
+}
+
+/// Replace a K's list in the ledger, e.g. (k13, [c34]) -> k13 = {c34}; c9 of m2 -> refused.
+fn record_declaration(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
+    k: &str,
+    changes: &[String],
+) -> Result<(), Out> {
+    let refs: Vec<&str> = changes.iter().map(String::as_str).collect();
+    rt.nmk_ledger_mut(caller.index)
+        .map_err(refuse)?
+        .declare(&caller.agent, k, &refs)
+        .map_err(|error| refuse(error.to_string()))
+}
+
+/// The rest of a `declare` once the steps are numbered: the ledger, the snapshots, the
+/// worktrees, which answer. Example: (k13, [c34], {step of c34: 3f2a}) -> c34's plan at 3f2a.
+fn declare_numbered(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
+    k: String,
+    changes: Vec<String>,
+    numbered: &Numbered,
+    later: &mut Option<Later>,
+) -> Handled {
+    record_declaration(rt, caller, &k, &changes)?;
     for change in &changes {
-        rt.nmk_record_plan_spec(caller.index, change);
+        rt.nmk_record_plan_spec(caller.index, change, numbered);
     }
     let Some(reply) = later.take() else {
         return Err(refuse("this reply cannot wait"));
     };
-    rt.nmk_ensure_worktrees(caller.index, changes, reply, TreeAsk::Declare(k.to_owned()));
+    rt.nmk_ensure_worktrees(caller.index, changes, reply, TreeAsk::Declare(k));
     Ok(Out {
         text: String::new(),
         json: json!({}),

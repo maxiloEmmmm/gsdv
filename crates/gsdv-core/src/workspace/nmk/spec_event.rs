@@ -13,6 +13,8 @@ pub enum SpecEvent {
     LoadChecked(super::load_check::LoadChecked),
     /// The cases an `amend` names were read.
     AmendChecked(Box<super::amend::AmendChecked>),
+    /// The steps a command is about got their case IDs.
+    CasesNumbered(Box<super::case_ids::CasesNumbered>),
     /// The branch a `branch` command sets was looked up (or created).
     BranchChecked(Box<super::branch::BranchChecked>),
 }
@@ -26,6 +28,7 @@ impl WorkspaceRuntime {
             SpecEvent::DocSaved(saved) => self.nmk_doc_saved(saved),
             SpecEvent::LoadChecked(checked) => self.nmk_spec_reply_checked(checked),
             SpecEvent::AmendChecked(checked) => self.nmk_amend_checked(*checked),
+            SpecEvent::CasesNumbered(done) => self.nmk_cases_numbered(*done),
             SpecEvent::BranchChecked(checked) => self.nmk_branch_checked(*checked),
         }
     }

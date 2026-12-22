@@ -41,7 +41,7 @@ M 给你的说明，加上 `change C` 里的文档快照和 amendments：快照�
 
 ## 交付
 
-`--as kNN result TEXT --case ID1 证明 --case ID2 证明 … [--change C]`：一条 result 交齐 step 的全部 case，每条 case 正好一组，少一条就被拒（ID 可以是 case ID、`STEP/ID` 或完整标题），TEXT 写行为和取舍：
+`--as kNN result TEXT --case ID1 证明 --case ID2 证明 … [--change C]`：一条 result 交齐 step 的全部 case，每条 case 正好一组，少一条就被拒（ID 可以是快照里标题后 ` {#k3f9}` 的 case ID `k3f9`、`STEP/ID` 或完整标题），TEXT 写行为和取舍：
 
 - `--cmd "命令"`：gsdv 在「目标分支 + 你的分支」上跑，退出码 0 才算过，要的环境变量写进命令本身。
 - `--on 机器 --evidence 文件 …`：在部署了你分支的测试机上取的证据，`--evidence` 紧跟 `--on`、可重复。M 连同 diff 读。

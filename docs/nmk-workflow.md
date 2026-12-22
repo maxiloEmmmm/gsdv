@@ -94,7 +94,7 @@
 **用户在界面上编辑**（`workspace/nmk/doc_save.rs`、`nmk_doc_text.rs`）：TUI、GUI 的 NMK 视图里，树上任何一级打开的文档都能编辑，四级走同一条保存路径。
 
 - 保存把这个节点自己的正文（仓库、project 是整个文件，task 是第一个 step 之前，step 是标题下面的正文）换到规格分支头上，以用户身份提交（`spec(user): edit …`），别的节点一个字节不动；之后按直接提交发现和路由（编辑者记为 `git`）。
-- step 的验证 case 和 `spec edit` 同一套处理（`nmk_spec::put_step_body`）：新 case 由 gsdv 编号；改了 case 的已勾选 step 取消勾选，重新进 `todo`；只改别的正文，勾选不动。agent 的文字检查（账本 ID、仓库路径、引用）不用在用户的文字上。
+- step 的验证 case 和 `spec edit` 同一套处理（`nmk_spec::put_step_body`）：新 case 由 gsdv 编号；改了 case 的已勾选 step 取消勾选，重新进 `todo`；只改别的正文，勾选不动。手写后直接提交、没有 ID 的 case 见下面「case ID」。agent 的文字检查（账本 ID、仓库路径、引用）不用在用户的文字上。
 - 编辑开始后这个节点的正文变了，拒绝保存；草稿留着。GUI 把新版本摆在草稿旁边，「标为已合并」之后才能保存；TUI 只提示，放弃草稿后看到新版本。别的节点变了不影响。
 - 正文里出现 step 标题行、git 拒绝（如工作树里有未提交的同一文件）时报原因，什么都不写，草稿留着。
 - 有未保存草稿时打开别的内容先问：取消 / 丢弃 / 保存。GUI 切到别的工作区再回来，草稿还在；退出 GUI（关窗口、Cmd+Q）时列出未保存的文档，先问同样三选一，保存全部成功才退出。
@@ -102,7 +102,7 @@
 **发现变更**（`workspace/nmk/doc_route.rs`、`nmk_ledger/doc_seen.rs`）
 
 - NMK 引擎在运行的工作区，gsdv 每 30 秒在后台读一次各仓库规格分支的本地头（`workspace/nmk/probe.rs`，只读引用，不 fetch），头变了才加载一次文档；没变就什么都不做。所以在别处直接提交、pull 之后，不用回到 gsdv 窗口也会派活。gsdv 自己的提交、窗口重新获得焦点仍然立即加载。
-- 每次加载，把从规格分支读到的每个节点的内容哈希和 `doc_seen` 比较，得出改了、新增、删掉的节点。不管是谁改的（spec 命令还是直接提交），重启前后都一样。
+- 每次加载，把从规格分支读到的每个节点的内容哈希（不算 case ID，它是 gsdv 自己写的；旧版 gsdv 记下的带 ID 的哈希也认）和 `doc_seen` 比较，得出改了、新增、删掉的节点。不管是谁改的（spec 命令还是直接提交），重启前后都一样。
 - 基线按仓库建：一个仓库第一次读到时只记录，不算改动，后来加进工作区的仓库也一样。规格分支上还没有规格的仓库也记为见过，之后写进去的节点（如 `spec init`）都算新增。换了规格分支（`branch 仓库 分支`）按第一次读到算：两条分支的差异不是谁改的，不取消、不通知任何变更；只有 gsdv 刚替 agent 写进去的节点照常算改动。
 - 改动记在持有回复的那次 spec 写入的调用者头上；没有这样的写入，就是直接提交，编辑者记为 `git`。
 
@@ -140,7 +140,8 @@
 - smoke、research 不是变更：N 或主对话在自己的对话里做，临时代码放 `$TMPDIR`，结论写进文档。K 遇到要先试、要查清楚的，用 `ask`。
 - 普通 agent 的 `gsdv spec submit STEP TEXT [--m M]` 不开变更，只给一个 M 发一封 [请求] 信。M 的选择：`--m`，否则 step 的 M，否则工作区唯一的 M；有多个 M 而 step 没有归属时被拒，让 agent 在对话里问用户。没有归属的 step 从此归这个 M。要不要 `start`，由 M 决定。
 - 状态（`nmk_read/state.rs`，界面文字见 `nmk_progress.rs`）：等派工、开发中、验证中、验收中、合入中、等 X、受阻、失败、已合入、已取消。
-- **文档快照**（`workspace/nmk/plan_spec.rs`）：M `declare` 一个变更时，gsdv 记下这个 step 的规格分支当时已加载的提交，作为当前 plan 的快照，并用 `refs/nmk/snap/<change>/<plan>/<repo-key>` 让它一直可达，直到变更合入（`nmk_snapshot_ref.rs`）。K 按快照做（`change C` 里的「快照 plan N：文档 @ 提交」）；之后文档再改，照样作为 [文档变更] 挂在变更上，由 M 决定 K 要不要跟；要跟就按原样再 `declare` 一次，快照换成当时已加载的提交。
+- **文档快照**（`workspace/nmk/plan_spec.rs`）：M `declare` 一个变更时，gsdv 记下这个 step 的规格分支头（每条 case 都有 ID 的那个提交），作为当前 plan 的快照（别的仓库里引用它的上层协同项记已加载的提交），并用 `refs/nmk/snap/<change>/<plan>/<repo-key>` 让它一直可达，直到变更合入（`nmk_snapshot_ref.rs`）。K 按快照做（`change C` 里的「快照 plan N：文档 @ 提交」）；之后文档再改，照样作为 [文档变更] 挂在变更上，由 M 决定 K 要不要跟；要跟就按原样再 `declare` 一次，快照换成当时的分支头。
+- **case ID**（`workspace/nmk/case_ids.rs`、`nmk_spec::number_cases`）：`result`、`amend`、证据都用它指 case，由 gsdv 写进文档。`start`、`declare`、`amend`、随答复换快照的 `answer` 在开变更、记快照之前，`result` 在读 case 时，给这个 step 没有 ID 的 case 补上，以用户身份提交到规格分支（`spec(<step>): case ID`）；已有的 ID、正文、勾选一个字节不动，不算文档变更，不进文档变更流，不发信。验证段写坏了（ID 重复、两个验证段、标记残缺、标题不以 ` case` 结尾）就拒绝，写明文档、行号和该怎么写；没提交的改动挡住写入时写明是哪个检出的哪个文件。这个仓库这次不是从规格分支读的（没有快照）时 `start`、`declare` 不补，由 `result` 补。
 - **等待**（`nmk_block.rs`、`workspace/nmk/hold.rs`）：
   - K 的 `depend ID…` 或 M 的 `block C 原因 --wait ID…` 挡住 K 的 `result`。`depend` 不带 ID 时，等 step 前置里还没完成的部分的在途变更。
   - `block C --hold land --wait ID…` 只挡合入。
@@ -338,6 +339,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 每个变更一个 worktree | `nmk_worktree.sh` |
 | `--cmd` 门槛、自动验收、合入队列、落地前重跑、`depend`、手动暂停挡住合入和 `--cmd`、M 被停时照样合入、证据过期清理 | `nmk_verify.sh` |
 | `--cmd` / `--on` / `--note` 证明、NMK 自己的文件不进分支 | `nmk_reported_cases.sh` |
+| 手写提交的 step 没有 case ID：`start` 到合入勾选、中途手写新 case、验证段写坏在 `start` 被拒 | `nmk_reported_cases.sh` |
 | 重启后未答的问题；`--cmd` 途中关掉工作区、`kill -9` gsdv 后的清理与重跑 | `nmk_restart.sh` |
 | 多仓库：规格分支、目标分支、跨仓库不串 | `nmk_multirepo.sh` |
 | 用户的 git 设置（`core.autocrlf`、sparse checkout） | `nmk_autocrlf.sh` |

@@ -2,7 +2,6 @@
 
 use super::workflow::{is_step_heading, step_heading_id};
 use anyhow::{Context, Result, bail};
-use std::collections::BTreeMap;
 
 /// Title of a step's verification section (`### 需要验证如下`).
 pub const VERIFICATION_TITLE: &str = "需要验证如下";
@@ -95,72 +94,173 @@ fn closes_cases(line: &str) -> bool {
         )
 }
 
-/// Read the declared cases from committed Markdown, e.g. heading `打开 case {#k3f9}` in step
-/// `marjie` -> case `marjie/k3f9`. A case's body is every line under its heading up to the next
-/// heading of level 1 to 4; a heading of level 1 to 3 (e.g. `## 附录` in the step) ends the
-/// verification section.
-pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
-    let body = step_body(text, step).context("step not found")?;
+/// A case as its heading in a verification section reads, with or without an ID.
+struct CaseText<'a> {
+    /// Line of the heading in the text it was read from, from 1, e.g. 12.
+    line: usize,
+    /// ID in its heading; None when gsdv has not written one yet, e.g. Some("k3f9").
+    id: Option<&'a str>,
+    /// Title without its ID, e.g. "打开与重开 case".
+    title: &'a str,
+    /// The lines under its heading, e.g. "在 lab1 上打开页面：…\n".
+    body: String,
+}
+
+/// The ` {#id}` marker at the end of a case heading split off, e.g. "导出 case {#k3f9}" ->
+/// ("导出 case", Some("k3f9")); "导出 case" -> ("导出 case", None).
+fn split_marker(heading: &str) -> (&str, Option<&str>) {
+    let heading = heading.trim();
+    heading
+        .strip_suffix('}')
+        .and_then(|rest| rest.rsplit_once(" {#"))
+        .map_or((heading, None), |(title, id)| (title.trim(), Some(id)))
+}
+
+/// Whether `id` is a case ID as gsdv writes them, e.g. "k3f9" -> true; "K3F9", "k3" -> false.
+fn is_case_id(id: &str) -> bool {
+    id.len() == 4
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+}
+
+/// The cases of a step's `body` in document order. A malformed section is refused with the line
+/// and what to write there; `before` lines of the document come before the body.
+/// Example: ("### 需要验证如下\n#### 导出 case\n得到文件。\n", 4) -> [line 6, no ID, "导出 case"];
+/// the same ID on two headings -> Err("line 9: case ID k3f9 is already on line 6: …").
+fn read_cases(body: &str, before: usize) -> Result<Vec<CaseText<'_>>> {
     let mut verification = false;
-    let mut seen = false;
-    let mut all = BTreeMap::new();
-    // The case whose body the next plain lines belong to.
-    let mut open: Option<&str> = None;
-    for line in body.lines() {
+    // Line of the verification section.
+    let mut section = None;
+    let mut all: Vec<CaseText<'_>> = Vec::new();
+    // The next plain lines belong to the last case.
+    let mut open = false;
+    for (at, line) in body.lines().enumerate() {
+        let at = before + at + 1;
         if closes_cases(line) {
-            open = None;
+            open = false;
             verification = line
                 .strip_prefix("### ")
                 .is_some_and(|title| title.trim() == VERIFICATION_TITLE);
-            if verification && std::mem::replace(&mut seen, true) {
-                bail!("step {step} has more than one verification section");
+            if verification && let Some(first) = section.replace(at) {
+                bail!(
+                    "line {at}: a second `### {VERIFICATION_TITLE}` section, the first is on line {first}: a step has one, move these cases there and delete this heading"
+                );
             }
         }
-        if line.starts_with("#### ") {
-            open = None;
-        } else if let Some(id) = open {
-            let case: &mut Case = all.get_mut(id).expect("open case");
-            if !case.body.is_empty() || !line.trim().is_empty() {
+        let Some(heading) = line.strip_prefix("#### ") else {
+            if let Some(case) = all.last_mut().filter(|_| open) {
                 case.body.push_str(line);
                 case.body.push('\n');
             }
             continue;
+        };
+        open = verification;
+        if !verification {
+            continue;
         }
-        if verification && let Some(title) = line.strip_prefix("#### ") {
-            let (title, id) = title
-                .trim()
-                .strip_suffix('}')
-                .and_then(|heading| heading.rsplit_once(" {#"))
-                .context("case heading needs a stable case ID")?;
-            if id.len() != 4
-                || !id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-            {
-                bail!("invalid case ID {id}");
-            }
-            if !title.ends_with(CASE_SUFFIX) {
-                bail!("invalid case title: {title}");
-            }
-            let case = Case {
+        let (title, id) = split_marker(heading);
+        if let Some(id) = id.filter(|id| !is_case_id(id)) {
+            bail!(
+                "line {at}: `{{#{id}}}` is not a case ID: delete it, gsdv writes the ID of a new case"
+            );
+        }
+        if title.contains("{#") {
+            bail!(
+                "line {at}: broken case ID marker in `#### {title}`: write `#### 标题 case` without it, gsdv writes the ID"
+            );
+        }
+        if !title.ends_with(CASE_SUFFIX) {
+            bail!("line {at}: invalid case heading `#### {title}`: write `#### 标题 case`");
+        }
+        if let Some(id) = id
+            && let Some(first) = all.iter().find(|case| case.id == Some(id))
+        {
+            bail!(
+                "line {at}: case ID {id} is already on line {}: delete ` {{#{id}}}` on the newer of the two cases, gsdv writes it a new one",
+                first.line
+            );
+        }
+        all.push(CaseText {
+            line: at,
+            id,
+            title,
+            body: String::new(),
+        });
+    }
+    Ok(all)
+}
+
+/// Where a step's body is in its document, and how many lines come before it. Example:
+/// ("引言\n## [ ]a1b2c3 x\n正文\n", "a1b2c3") -> (the range of "正文\n", 2).
+fn step_place(doc: &str, step: &str) -> Result<(std::ops::Range<usize>, usize)> {
+    let body = step_body(doc, step).with_context(|| format!("step {step} is not in it"))?;
+    let start = body.as_ptr() as usize - doc.as_ptr() as usize;
+    Ok((start..start + body.len(), doc[..start].lines().count()))
+}
+
+/// The document with an ID on every case of `step`: missing ones are added, nothing else
+/// changes (a ticked step stays ticked). A malformed section is refused ([`read_cases`]).
+/// Example: "## [ ]a1b2c3 x\n### 需要验证如下\n#### 导出 case\n" -> "…#### 导出 case {#k3f9}\n".
+pub fn number_cases(doc: &str, step: &str) -> Result<String> {
+    let (range, before) = step_place(doc, step)?;
+    let body = &doc[range.clone()];
+    if read_cases(body, before)?
+        .iter()
+        .all(|case| case.id.is_some())
+    {
+        return Ok(doc.to_owned());
+    }
+    Ok(put_step_body(doc, range, body, None)?.0)
+}
+
+/// The text of a step without the IDs of its cases: gsdv's own bookkeeping, not part of what the
+/// document says. Example: "### 需要验证如下\n#### 导出 case {#k3f9}\n" -> "…#### 导出 case\n";
+/// a marker outside the verification section stays.
+pub fn without_case_ids(body: &str) -> String {
+    let mut verification = false;
+    let mut text = String::with_capacity(body.len());
+    for line in body.split_inclusive('\n') {
+        if closes_cases(line) {
+            verification = line
+                .strip_prefix("### ")
+                .is_some_and(|title| title.trim() == VERIFICATION_TITLE);
+        }
+        let shown = line.trim_end();
+        let marker = shown
+            .strip_prefix("#### ")
+            .filter(|_| verification)
+            .and_then(|heading| split_marker(heading).1)
+            .filter(|id| is_case_id(id))
+            .map_or(0, |id| " {#}".len() + id.len());
+        text.push_str(&shown[..shown.len() - marker]);
+        text.push_str(&line[shown.len()..]);
+    }
+    text
+}
+
+/// Read the declared cases from committed Markdown, by ID, e.g. heading `打开 case {#k3f9}` in
+/// step `marjie` -> case `marjie/k3f9`. A case's body is every line under its heading up to the
+/// next heading of level 1 to 4; a heading of level 1 to 3 (e.g. `## 附录` in the step) ends the
+/// verification section. A case without an ID is an error: [`number_cases`] comes first.
+pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
+    let (range, before) = step_place(text, step)?;
+    let mut all = read_cases(&text[range], before)?
+        .into_iter()
+        .map(|case| {
+            let id = case
+                .id
+                .with_context(|| format!("line {}: the case has no ID yet", case.line))?;
+            Ok(Case {
                 name: format!("{step}/{id}"),
                 id: id.to_owned(),
-                title: title.trim().to_owned(),
-                body: String::new(),
-            };
-            if all.insert(id, case).is_some() {
-                bail!("duplicate case ID {id}");
-            }
-            open = Some(id);
-        }
-    }
-    Ok(all
-        .into_values()
-        .map(|mut case| {
-            case.body = case.body.trim().to_owned();
-            case
+                title: case.title.to_owned(),
+                body: case.body.trim().to_owned(),
+            })
         })
-        .collect())
+        .collect::<Result<Vec<_>>>()?;
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(all)
 }
 
 /// The case titles of a step's verification section, `{#id}` dropped, also when a heading has
@@ -178,12 +278,7 @@ pub fn case_titles(text: &str, step: &str) -> Result<Vec<String>> {
                 .is_some_and(|title| title.trim() == VERIFICATION_TITLE);
         }
         if let Some(heading) = line.strip_prefix("#### ").filter(|_| verification) {
-            let heading = heading.trim();
-            let title = heading
-                .strip_suffix('}')
-                .and_then(|rest| rest.rsplit_once(" {#"))
-                .map_or(heading, |(title, _)| title);
-            titles.push(title.trim().to_owned());
+            titles.push(split_marker(heading).0.to_owned());
         }
     }
     Ok(titles)
@@ -964,11 +1059,11 @@ fn verification_body(body: &str) -> Vec<&str> {
 }
 
 /// Fill generated IDs on new case headings and preserve IDs already present in the old body;
-/// with `rules` new verification lines are linted as an agent's. Example: "#### 导出 case" ->
-/// "#### 导出 case {#k3f9}".
+/// with `rules` new verification lines are linted as an agent's. A malformed section is refused
+/// ([`read_cases`], lines counted in `body`). Example: "#### 导出 case" -> "#### 导出 case
+/// {#k3f9}".
 fn assign_cases(body: &str, previous: &str, rules: Option<AgentRules<'_>>) -> Result<String> {
     let mut current = false;
-    let mut seen = false;
     let mut added = String::new();
     let mut used = std::collections::BTreeSet::new();
     // Lines already in the old section are not linted again; only new text must comply.
@@ -978,9 +1073,6 @@ fn assign_cases(body: &str, previous: &str, rules: Option<AgentRules<'_>>) -> Re
             current = line
                 .strip_prefix("### ")
                 .is_some_and(|title| title.trim() == VERIFICATION_TITLE);
-            if current && std::mem::replace(&mut seen, true) {
-                bail!("step already has a verification section");
-            }
         }
         if !current {
             added.push_str(line);
@@ -1011,14 +1103,13 @@ fn assign_cases(body: &str, previous: &str, rules: Option<AgentRules<'_>>) -> Re
                 break id;
             }
         };
-        added.push_str(line.trim_end());
+        // What ends the line (spaces, CRLF) stays as it is.
+        let shown = line.trim_end();
+        added.push_str(shown);
         added.push_str(&format!(" {{#{id}}}"));
-        if line.ends_with('\n') {
-            added.push('\n');
-        }
+        added.push_str(&line[shown.len()..]);
     }
-    let wrapped = format!("{STEP_OPEN}spec00 example\n{added}");
-    cases(&wrapped, "spec00")?;
+    read_cases(&added, 0)?;
     Ok(added)
 }
 

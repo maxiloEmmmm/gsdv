@@ -22,12 +22,9 @@ use std::collections::BTreeMap;
 /// What a result needs checked in the background, e.g. c12's step cases.
 #[derive(Debug, Clone)]
 struct CaseCheck {
-    /// Repository of the change (absolute).
-    repo: PathBuf,
-    /// Spec branch the step's cases are read from (never the candidate), e.g. "main".
-    spec_branch: String,
-    /// Step document relative to the repository root, e.g. "gsdv-spec/ps/p/t.md".
-    document: String,
+    /// The step's cases on its spec branch (never the candidate); one without an ID, written by
+    /// hand since the snapshot, gets it here, so the refusal can name it.
+    source: super::case_ids::StepCases,
     /// Stable leaf step ID, e.g. "marjie".
     step: String,
     /// The K's claims as written, e.g. [("55b0", Cmd(…))].
@@ -150,12 +147,12 @@ fn review_reason(files: &[String], cases: &BTreeMap<String, NmkCaseProof>) -> Op
 /// `--note` for a machine case is refused ([`crate::nmk_note_guard`]).
 /// Example: step marjie with cases {55b0, fe85}, claims [55b0 cmd, fe85 on] -> resolved by ID.
 async fn read_claims(check: &CaseCheck) -> Result<Vec<(String, NmkCaseClaim)>, String> {
-    let spec = format!("refs/heads/{}:{}", check.spec_branch, check.document);
-    let document = crate::nmk_git::git_raw(&check.repo, &["show", &spec], &[])
+    let document = check
+        .source
+        .number()
         .await
-        .map_err(|error| format!("cannot read the step's cases: {error:#}"))?;
-    let document = String::from_utf8(document).map_err(|error| error.to_string())?;
-    let cases = crate::nmk_spec::cases(&document, &check.step)
+        .map_err(|error| format!("cannot read the step's cases: {error}"))?;
+    let cases = crate::nmk_spec::cases(&document.text, &check.step)
         .map_err(|error| format!("cannot read the step's cases: {error:#}"))?;
     let resolved = crate::nmk_verify::resolve(&cases, &check.step, check.claims.clone())?;
     let lines: Vec<&str> = check.env.iter().map(String::as_str).collect();
@@ -345,13 +342,10 @@ impl WorkspaceRuntime {
             })
             .collect();
         Ok(CaseCheck {
-            repo: self.nmk_repo_path(index, &node.repo),
-            spec_branch: self.nmk_spec_branch(index, &node.repo)?,
-            document: node
-                .repo_document
-                .to_str()
-                .ok_or("step document path is not UTF-8")?
-                .to_owned(),
+            source: super::case_ids::StepCases::new(
+                self.nmk_spec_document(index, node)?,
+                &change.node,
+            ),
             step: step_of(&change.node).to_owned(),
             claims,
             evidence,

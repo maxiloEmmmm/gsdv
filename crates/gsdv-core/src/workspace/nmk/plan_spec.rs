@@ -1,7 +1,7 @@
-//! The documents a K works from: when its M declares a change to it, gsdv records the commit
-//! of the step's spec branch it had loaded (`SpecFacts::spec_heads`) as the current plan's
-//! snapshot, and the same for every coordination node whose References reach the step, walked
-//! up (O-59), each at its own repository's loaded commit; later edits still reach the M as
+//! The documents a K works from: when its M declares a change to it, gsdv records the head of
+//! the step's spec branch, on which every case has its ID ([`super::case_ids`]), as the current
+//! plan's snapshot, and the same for every coordination node whose References reach the step,
+//! walked up (O-59), each other repository at its loaded commit (`SpecFacts::spec_heads`); later edits still reach the M as
 //! document changes, and the M decides whether the K follows them. A new record also gets its
 //! keep-alive refs (one per repository), so a rewritten branch (`git pull --rebase`) does not
 //! lose the commits.
@@ -29,10 +29,15 @@ pub(super) fn snapshot_outdated(ledger: &Ledger, change_id: &str, since: u64) ->
 }
 
 impl WorkspaceRuntime {
-    /// Record the snapshot of `change_id`'s current plan, when the step's repository is read
-    /// from a spec checkout and the snapshot is new. Example: c31 plan 0 at spec 3f2a ->
-    /// plan_specs {0: 3f2a} and refs/nmk/snap/c31/0/<repo-key> -> 3f2a.
-    pub(super) fn nmk_record_plan_spec(&mut self, index: usize, change_id: &str) {
+    /// Record the snapshot of `change_id`'s current plan at its step's commit in `numbered`
+    /// (none there: the step is not read from a spec checkout, no snapshot). Example: c31 plan 0
+    /// at spec 3f2a -> plan_specs {0: 3f2a} and refs/nmk/snap/c31/0/<repo-key> -> 3f2a.
+    pub(super) fn nmk_record_plan_spec(
+        &mut self,
+        index: usize,
+        change_id: &str,
+        numbered: &super::case_ids::Numbered,
+    ) {
         let Ok(ledger) = self.nmk_ledger(index) else {
             return;
         };
@@ -44,7 +49,7 @@ impl WorkspaceRuntime {
             return;
         };
         let facts = self.nmk_facts(index);
-        let Some(commit) = facts.spec_heads.get(&node.repo) else {
+        let Some(commit) = numbered.get(&change.node) else {
             return;
         };
         // A coordination node in a repository read from its directory has no commit: left out.
@@ -52,9 +57,13 @@ impl WorkspaceRuntime {
             .nmk_coordination_above(index, node)
             .into_iter()
             .filter_map(|above| {
+                let head = match above.repo == node.repo {
+                    true => commit,
+                    false => facts.spec_heads.get(&above.repo)?,
+                };
                 Some(SpecReference {
                     node: above.spec_id.clone(),
-                    commit: facts.spec_heads.get(&above.repo)?.clone(),
+                    commit: head.clone(),
                     repo: above.repo.clone(),
                     document: above.repo_document.clone(),
                 })
@@ -72,9 +81,6 @@ impl WorkspaceRuntime {
                 && known.document == spec.document
                 && known.references == spec.references
         });
-        if same {
-            return;
-        }
         // One keep-alive ref per repository: the step's and those of its coordination nodes.
         let mut keeps: Vec<(PathBuf, String, String)> = Vec::new();
         for (repo, commit) in std::iter::once((&spec.repo, &spec.commit)).chain(
@@ -91,7 +97,11 @@ impl WorkspaceRuntime {
             return;
         };
         if let Some(change) = ledger.changes.get_mut(change_id) {
+            // Also when it is the same: mail about the documents up to now is no news to its K.
             change.plan_specs.insert(plan, spec);
+        }
+        if same {
+            return;
         }
         let change = change_id.to_owned();
         crate::task::spawn_on(&self.background_runtime, async move {
