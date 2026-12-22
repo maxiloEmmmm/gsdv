@@ -12,6 +12,9 @@
 #   5. a cancel takes what the change delivered with it: a running `--cmd` ends with everything it
 #      started, a round the M reads is superseded and the delivery that waited behind it goes on; a
 #      change being squashed right now is not cancelled, it lands;
+#   6. a step deleted (`spec drop`) while its change is landing: a landing that is overtaken by the
+#      deletion on its own branch writes nothing and the change stays cancelled; one on another
+#      target branch goes in, and the change ends landed, not cancelled, its M told so;
 #   4. a restart keeps c1 cancelled and m1's Resume mail names only K with open changes.
 # Example: sh tests/e2e/third_party/nmk_cancel.sh [gsdv binary]
 set -eu
@@ -20,18 +23,23 @@ exec ruby - "$@" <<'RUBY'
 require File.expand_path('tests/e2e/fixtures/nmk_v2_scene.rb')
 
 steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' => 'Delta', 'se0005' => 'Epsilon',
-         'sf0006' => 'Zeta', 'sg0007' => 'Eta', 'sh0008' => 'Theta', 'si0009' => 'Iota'}
+         'sf0006' => 'Zeta', 'sg0007' => 'Eta', 'sh0008' => 'Theta', 'si0009' => 'Iota',
+         'sj0010' => 'Kappa', 'sk0011' => 'Lambda'}
 scene = NmkScene.new('cancel', ms: %w[m1], steps: steps)
 check = scene.method(:check)
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
 mail = ->(kind, change) { scene.ledger['mail'].to_a.select { |m| m['kind'] == kind && m['change'] == change } }
-# A `git` on gsdv's PATH that holds the checkout update of a landing while <run>/slow exists.
+# A `git` on gsdv's PATH that holds the checkout update of a landing while <run>/slow exists, and
+# the next move of a branch once <run>/hold exists: it renames that to hold.hit and waits until
+# the script deletes it.
 slow = File.join(scene.run_dir, 'slow')
+hold = File.join(scene.run_dir, 'hold')
 real_git = IO.popen(['sh', '-c', 'command -v git'], &:read).strip
 File.write(File.join(scene.run_dir, 'bin', 'git'), <<~SH)
   #!/bin/sh
   case " $* " in
     *" read-tree -m -u "*) [ -f '#{slow}' ] && { touch '#{slow}.hit'; sleep 5; } ;;
+    *" update-ref --stdin "*) mv '#{hold}' '#{hold}.hit' 2>/dev/null && while [ -f '#{hold}.hit' ]; do sleep 0.1; done ;;
   esac
   exec '#{real_git}' "$@"
 SH
@@ -45,7 +53,7 @@ begin
   scene.start
   scene.open('m1')
   c = steps.keys.to_h { |step| [step, scene.json('m1', ['start', scene.node(step)])['change']] }
-  c1, c2, c3, c4, c5, c6, c7, c8, c9 = c.values
+  c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11 = c.values
   scene.json('m1', ['declare', 'k1', c1])
   scene.json('m1', ['declare', 'k2', c2])
   scene.json('m1', ['declare', 'k3', c3])
@@ -176,6 +184,40 @@ begin
   scene.wait_for("#{c8} landed", 60) { scene.ledger.dig('changes', c8, 'landed_at') }
   check.(scene.ledger.dig('changes', c8, 'cancelled').nil? && scene.git('show', 'main:tests/same_test.txt') == 'theta', 'it landed')
   puts 'ok cancel: refused while the lane squashes the change, which lands'
+
+  # 6. The step is deleted while its change is landing.
+  row = scene.run('c-main', ['branch', scene.node('sk0011'), 'side', '--from', 'main'])
+  check.(row['status'].zero?, 'the second step gets a target branch of its own', row)
+  document = "gsdv-spec/ps/#{NmkScene::PROJECT}/#{NmkScene::TASK}"
+  # Land `id` as `k`, delete its step while git is about to move the branch, then let git go on.
+  drop_while_landing = lambda do |k, id, step, file|
+    scene.json('m1', ['declare', k, id])
+    scene.commit(tree.(id), file, "#{id}\n")
+    File.write(hold, '')
+    deliver.(k, id, step, "test -f #{file}")
+    scene.wait_for("#{id} is about to move its branch") { File.exist?(hold + '.hit') }
+    row = scene.run('c-main', ['spec', 'drop', scene.node(step), '--why', '不要了'])
+    check.(row['status'].zero?, "#{step} deleted while #{id} lands", row)
+    scene.wait_for("#{id} cancelled with its step") { scene.ledger.dig('changes', id, 'cancelled') }
+    File.delete(hold + '.hit')
+  end
+  drop_while_landing.('k10', c10, 'sj0010', 'src/kappa.txt')
+  sleep 4
+  entry = scene.ledger.dig('changes', c10)
+  check.(entry['cancelled'] && !entry['landed_at'] && !scene.ledger['land_queue'].to_a.include?(c10), 'overtaken by the deletion: it stays cancelled', entry)
+  check.(rows.('trunk_advance', c10).empty? && scene.git('ls-tree', '--name-only', 'main', 'src/kappa.txt').empty?, 'nothing of it is on main')
+  check.(!scene.git('show', "main:#{document}").include?('sj0010'), 'its step is gone from the document')
+  puts 'ok step deleted while its change lands on the same branch: nothing goes in, it stays cancelled'
+
+  drop_while_landing.('k11', c11, 'sk0011', 'src/lambda.txt')
+  scene.wait_for("#{c11} landed", 60) { scene.ledger.dig('changes', c11, 'landed_at') }
+  sleep 2
+  entry = scene.ledger.dig('changes', c11)
+  check.(entry['cancelled'].nil? && scene.git('show', 'side:src/lambda.txt') == c11, 'what went in counts as landed', entry)
+  check.(!scene.git('show', "main:#{document}").include?('sk0011'), 'the deleted step does not come back')
+  told = scene.journal.select { |r| r['ev'] == 'mail' }.map { |r| r['text'].to_s } + scene.ledger['mail'].to_a.map { |m| m['text'].to_s }
+  check.(told.any? { |text| text.include?("#{c11} 已合入 side") && text.include?('取消时它正在合入') }, 'm1 is told it went in all the same', told.last(4))
+  puts 'ok step deleted while its change lands on another branch: it is in, landed and not cancelled'
   puts 'PASS nmk_cancel'
 rescue
   puts(scene.screen) rescue nil
