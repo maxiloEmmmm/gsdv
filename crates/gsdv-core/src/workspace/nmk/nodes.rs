@@ -400,7 +400,7 @@ impl WorkspaceRuntime {
         }
         // An M comes back to its inbox first: a Resume mail names its K with work, and the
         // nudge is its first prompt (scenario 18).
-        let first_prompt = (role == AgentRole::M).then_some(crate::nmk_nudge::TEXT);
+        let first_prompt = (role == AgentRole::M).then_some(crate::nmk_nudge::FIRST_TEXT);
         if role == AgentRole::M {
             self.nmk_m_comes_back(index, id)?;
         }

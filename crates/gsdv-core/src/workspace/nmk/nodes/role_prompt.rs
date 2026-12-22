@@ -4,7 +4,7 @@
 use crate::nmk_ledger::AgentRole;
 
 /// The prompt of agent `id`. Example: ("m1", M, "billing", "Main") -> "你是 gsdv NMK 的 M：m1
-/// 「billing」，属于 NS「Main」。… 先跑 `"${GSDV_BIN:-gsdv}" nmk rules` …".
+/// 「billing」，属于 NS「Main」。… 每次启动后先跑一次 `"${GSDV_BIN:-gsdv}" nmk rules` …".
 pub(super) fn role_prompt(id: &str, role: AgentRole, label: &str, ns: &str) -> String {
     let who = match role {
         AgentRole::Main => format!("你是 gsdv NMK 中 NS「{ns}」的主对话（ID {id}）。"),
@@ -14,6 +14,6 @@ pub(super) fn role_prompt(id: &str, role: AgentRole, label: &str, ns: &str) -> S
         ),
     };
     format!(
-        "{who}\ngsdv 的命令一律写成 `\"${{GSDV_BIN:-gsdv}}\" nmk …`。先跑 `\"${{GSDV_BIN:-gsdv}}\" nmk rules` 读你的角色规则，以它为准，再做别的；拿不准自己是谁时跑 `\"${{GSDV_BIN:-gsdv}}\" nmk whoami`。"
+        "{who}\ngsdv 的命令一律写成 `\"${{GSDV_BIN:-gsdv}}\" nmk …`。每次启动后先跑一次 `\"${{GSDV_BIN:-gsdv}}\" nmk rules` 读你的角色规则，以它为准，再做别的；之后的轮次不用重读。拿不准自己是谁时跑 `\"${{GSDV_BIN:-gsdv}}\" nmk whoami`。"
     )
 }
