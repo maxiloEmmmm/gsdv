@@ -293,11 +293,15 @@ impl WorkspaceRuntime {
             RuntimeEvent::TerminalSpawned(path, id, generation, result) => {
                 self.nmk_terminal_spawned(&path, &id, generation, result)
             }
-            RuntimeEvent::TerminalEvent(path, id, generation, event) => {
-                if event.kind == TerminalRuntimeEventKind::StateChanged {
-                    self.nmk_terminal_changed(&path, &id, generation);
+            RuntimeEvent::TerminalEvent(path, id, generation, event) => match event.kind {
+                TerminalRuntimeEventKind::StateChanged => {
+                    self.nmk_terminal_changed(&path, &id, generation)
                 }
-            }
+                TerminalRuntimeEventKind::Activity(activity) => {
+                    self.nmk_set_activity(&path, &id, generation, activity)
+                }
+                TerminalRuntimeEventKind::Output | TerminalRuntimeEventKind::Repaint => {}
+            },
             RuntimeEvent::Lease(event) => self.nmk_lease(*event),
             RuntimeEvent::WorkspaceEnv(path, done) => self.workspace_env_done(&path, done),
             RuntimeEvent::Line(done) => self.nmk_line_done(*done),

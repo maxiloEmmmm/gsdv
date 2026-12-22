@@ -39,6 +39,10 @@ sha2 = "0.10"
 siphasher = "1.0.2"
 pulldown-cmark = { workspace = true }
 alacritty_terminal = "0.25.1"
+# The PTY traits of alacritty_terminal name its poller; same version.
+polling = "3"
+# Finds status reports in PTY output.
+memchr = "2.7"
 base64 = "0.22"
 futures = "0.3"
 webbrowser = "1.1"

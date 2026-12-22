@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs an isolated desktop app under Xvfb and verifies spotlight state from Codex hooks through the
+# Runs an isolated desktop app under Xvfb and verifies spotlight state from OSC 7501 reports through the
 # remote API and the store (what the window draws is covered by crates/gsdv-gui/tests kittest).
 # Example: bash tests/e2e/third_party/spotlight_mode.sh target/debug/gsdv 20179
 set -euo pipefail
@@ -13,7 +13,6 @@ test_home="$tmp_dir/home"
 workspace="$tmp_dir/workspace"
 store="$tmp_dir/store.json"
 app_log="$tmp_dir/gsdv.log"
-marker="$tmp_dir/socket-marker"
 app_pid=""
 test_status=0
 
@@ -37,15 +36,16 @@ trap cleanup EXIT
 trap on_error ERR
 
 mkdir -p "$test_home/bin" "$workspace"
-touch "$marker"
 
 cat >"$test_home/bin/codex" <<'SH'
 #!/bin/sh
-# gsdv takes status only from the Agent's current launch: hand its id to the hook sender.
-printf '%s' "$GSDV_AGENT_LAUNCH" >"$HOME/agent-launch"
+# Reports each state the test publishes in $HOME/agent-state, as Codex does (OSC 7501).
 printf 'isolated spotlight agent\n'
-while IFS= read -r line; do
-  printf 'input: %s\n' "$line"
+while :; do
+  if mv "$HOME/agent-state" "$HOME/agent-state.taken" 2>/dev/null; then
+    printf '\033]7501;state=%s:app=codex\033\\' "$(cat "$HOME/agent-state.taken")"
+  fi
+  sleep 0.05
 done
 SH
 chmod +x "$test_home/bin/codex"
@@ -140,7 +140,7 @@ JSON
 ) >"$app_log" 2>&1 &
 app_pid="$!"
 
-# Waits for the isolated remote server before sending status hooks.
+# Waits for the isolated remote server before reporting states.
 for _ in $(seq 1 160); do
   if curl --fail --silent "http://127.0.0.1:$remote_port/api/workspace" >/dev/null 2>&1; then
     break
@@ -149,36 +149,10 @@ for _ in $(seq 1 160); do
 done
 curl --fail --silent "http://127.0.0.1:$remote_port/api/workspace" >/dev/null
 
-hook_endpoint=""
-for _ in $(seq 1 100); do
-  for candidate in "${XDG_RUNTIME_DIR:-/nonexistent}"/gsdv/*.sock "${TMPDIR:-/tmp}"/gsdv-"$(id -u)"/*.sock /tmp/gsdv-"$(id -u)"/*.sock; do
-    if [ -S "$candidate" ] && [ "$candidate" -nt "$marker" ]; then
-      hook_endpoint="$candidate"
-      break
-    fi
-  done
-  [ -n "$hook_endpoint" ] && break
-  sleep 0.05
-done
-[ -n "$hook_endpoint" ]
-hook_script="$test_home/.gsdv/hooks/agent-status-hook"
-[ -x "$hook_script" ]
-
-for _ in $(seq 1 100); do
-  [ -s "$test_home/agent-launch" ] && break
-  sleep 0.05
-done
-[ -s "$test_home/agent-launch" ]
-
-# Sends one real installed hook payload to the isolated app socket, as the Agent's own process.
-send_hook() {
-  local payload="$1"
-  printf '%s' "$payload" | env -u CLAUDE_PID -u CODEX_THREAD_ID \
-    GSDV_AGENT_ID=fixture-agent \
-    GSDV_AGENT_LAUNCH="$(cat "$test_home/agent-launch")" \
-    GSDV_WORKSPACE_DIR="$workspace" \
-    GSDV_HOOK_ENDPOINT="$hook_endpoint" \
-    "$hook_script"
+# Makes the stub Codex report one state. Example: report working.
+report() {
+  printf '%s' "$1" >"$test_home/agent-state.new"
+  mv "$test_home/agent-state.new" "$test_home/agent-state"
 }
 
 # Waits until the remote metadata API exposes the expected Agent activity.
@@ -196,11 +170,13 @@ wait_activity() {
   return 1
 }
 
-send_hook '{"hook_event_name":"PreModelRequest","session_id":"fixture-session"}'
+report working
 wait_activity busy
-send_hook '{"hook_event_name":"PostModelRequest","status":"failed","error":"HTTP 503"}'
+report blocked:kind=permission
+wait_activity waiting
+report error
 wait_activity error
-send_hook '{"hook_event_name":"Stop","session_id":"fixture-session"}'
+report done
 wait_activity idle
 
 curl --fail --silent \
@@ -223,7 +199,4 @@ jq -e \
   '.spotlight_rank_mode == true
    and .spotlight_agents["fixture-agent"] == 2' "$store" >/dev/null
 
-jq -e '.hooks.PreModelRequest and .hooks.PostModelRequest' \
-  "$test_home/.codex/hooks.json" >/dev/null
-
-printf 'PASS: offscreen spotlight levels from hooks, rank persistence, and Codex hooks\n'
+printf 'PASS: offscreen spotlight levels from reported states and rank persistence\n'

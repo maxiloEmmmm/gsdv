@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 pub const MAX_HOOK_PAYLOAD_LEN: usize = 64 * 1024;
 /// Helix 当前文件位置 hook key。
 pub const HELIX_CURRENT_KEY: &str = "helix.current";
-/// Agent 状态变化 hook key。
-pub const AGENT_STATUS_KEY: &str = "agent.status";
-/// Agent 写了文件或一轮结束，请 gsdv 检查一次可见文件的 hook key。
+/// Agent 会话开始的 hook key。
+pub const AGENT_SESSION_KEY: &str = "agent.session";
+/// Agent 写了文件，请 gsdv 检查一次可见文件的 hook key。
 pub const AGENT_FILES_KEY: &str = "agent.files";
 /// 请求前端展示本地图片的 hook key。
 pub const IMAGE_SHOW_KEY: &str = "image.show";
@@ -263,7 +263,7 @@ pub fn send_hook_event(endpoint: &str, key: &str, data: &str) -> Result<()> {
 /// 发送 hook 事件，并等 gsdv 读完关闭连接（最多 1 秒）：gsdv 按本进程的父进程链判断它属于哪个
 /// agent，进程先退出就查不到了。
 ///
-/// 例：m1 里全局 hook 发 `agent.status` -> gsdv 认出 m1，丢掉这一帧。
+/// 例：m1 里全局 hook 发 `agent.session` -> gsdv 认出 m1，丢掉这一帧。
 #[cfg(unix)]
 pub fn send_hook_event_attributed(endpoint: &str, key: &str, data: &str) -> Result<()> {
     use std::io::Read;

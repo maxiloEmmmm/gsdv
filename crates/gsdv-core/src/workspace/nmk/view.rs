@@ -31,7 +31,7 @@ impl WorkspaceRuntime {
                 let live = Live {
                     running,
                     unconnected: running && node.is_some_and(|node| node.unconnected),
-                    busy: node.is_some_and(|node| node.busy),
+                    activity: node.map(|node| node.activity).unwrap_or_default(),
                     spinning: node.is_some_and(|node| node.spinning),
                 };
                 (id.clone(), live)

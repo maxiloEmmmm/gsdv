@@ -304,7 +304,7 @@ struct RemoteAgent {
     in_spotlight: bool,
     /// Persisted spotlight priority from 1 through 3.
     spotlight_level: Option<u8>,
-    /// Last activity received from Agent hooks.
+    /// What the Agent does now.
     activity: WorkspaceActivity,
     /// Whether the desktop user explicitly stopped the process.
     manually_stopped: bool,

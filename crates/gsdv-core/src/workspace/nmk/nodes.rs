@@ -3,6 +3,7 @@
 //! entry (git check, view mode, workflow projection).
 use super::identity::IdentityGate;
 use super::*;
+use crate::data::WorkspaceActivity;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_ledger::{AgentRole, MAIN_NS, main_agent_id};
 use crate::nmk_model::{NmkRequirement, WorkspaceMode};
@@ -107,11 +108,8 @@ pub struct LiveNode {
     /// The CLI session of this process, from its SessionStart hook or (Codex) the first
     /// command's `CODEX_THREAD_ID`, e.g. Some("0199…"); None until either arrives.
     pub(super) session: Option<String>,
-    /// Whether the process is in a turn.
-    pub(super) busy: bool,
-    /// Codex runs begun (the host's `run_starts`) that `busy` already went through, so a turn
-    /// that began and ended between two title reads still makes both edges.
-    runs_seen: u64,
+    /// What it does, by its own reports (`TerminalRuntimeEventKind::Activity`), e.g. Busy.
+    pub(super) activity: WorkspaceActivity,
     /// Its role, e.g. M (only an M gets nudges and the spin check).
     pub(super) role: AgentRole,
     /// The environment it was launched with, which `codex queue` runs in too, e.g.
@@ -154,9 +152,12 @@ impl WorkspaceNodes {
         self.entry.stage()
     }
 
-    /// Whether any agent of the workspace is in a turn, e.g. m1 working -> true.
+    /// Whether any agent of the workspace is at work, e.g. m1 working -> true; m1 waiting for
+    /// the user -> false.
     pub fn any_busy(&self) -> bool {
-        self.live.values().any(|live| live.busy)
+        self.live
+            .values()
+            .any(|live| live.activity == WorkspaceActivity::Busy)
     }
 
     /// Whether the process of `id` runs (or its PTY is opening), e.g. after Open -> true.
@@ -545,8 +546,7 @@ impl WorkspaceRuntime {
                 model,
                 effort,
                 session: None,
-                busy: false,
-                runs_seen: 0,
+                activity: WorkspaceActivity::Running,
                 role,
                 env,
                 inbox: None,

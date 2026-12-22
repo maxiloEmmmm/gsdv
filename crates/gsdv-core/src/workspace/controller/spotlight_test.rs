@@ -3,8 +3,8 @@ use crate::data::data_test::ENV_LOCK;
 
 /// 两个工作区（各自 main Agent 都加入 Spotlight、都 Busy），停在工作区 0 的 Spotlight 等级模式。
 ///
-/// 例：`rank_controller()` -> (控制器, 工作区 1 的 main agent_id)。
-fn rank_controller() -> (WorkspaceController, String) {
+/// 例：`rank_controller()` -> 控制器，活动工作区 0。
+fn rank_controller() -> WorkspaceController {
     let root = std::env::temp_dir().join(format!("gsdv-spotlight-rank-{}", std::process::id()));
     // SAFETY: ENV_LOCK is held by the caller; only store-path readers share this variable.
     unsafe {
@@ -22,7 +22,6 @@ fn rank_controller() -> (WorkspaceController, String) {
         .iter()
         .map(|workspace| (workspace.agent_id.clone(), 2))
         .collect();
-    let leader = workspaces[1].agent_id.clone();
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -47,7 +46,7 @@ fn rank_controller() -> (WorkspaceController, String) {
         LayerMask::of(&[]),
     );
     ctl.set_spotlight_route(true);
-    (ctl, leader)
+    ctl
 }
 
 /// 等级模式下首位变化：core 把焦点移到新首位，且不写路由历史（Back 不会回到跟随前的位置）。
@@ -56,13 +55,12 @@ fn rank_leader_change_moves_focus_without_history() {
     let _guard = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (mut ctl, leader) = rank_controller();
+    let mut ctl = rank_controller();
     assert_eq!(ctl.active_workspace(), 0);
     assert!(!ctl.router.can_back());
 
     // 工作区 1 的 Agent 停下来：它成为首位。
-    ctl.workspace.slots[1].data.activity = WorkspaceActivity::Idle;
-    ctl.sync_spotlight_hook_activity(&leader, WorkspaceActivity::Idle);
+    ctl.set_agent_slot_activity(1, &AgentSlotId::Main, WorkspaceActivity::Idle);
 
     assert_eq!(ctl.active_workspace(), 1, "focus follows the new leader");
     assert_eq!(ctl.active_agent_slot(), AgentSlotId::Main);

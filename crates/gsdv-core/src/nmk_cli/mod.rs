@@ -36,11 +36,6 @@ pub enum Command {
         /// Claude's inbox socket, when the provider published one.
         inbox: Option<PathBuf>,
     },
-    /// Provider hook: whether a Claude turn is in progress, e.g. Stop -> false.
-    ClaudeActivity {
-        /// True after a prompt or tool activity, false on Stop or SessionEnd.
-        busy: bool,
-    },
     /// Any role: the caller's role rules as plain text (K: `--as kNN rules`).
     Rules,
     /// Any role: who gsdv takes the caller for, e.g. "m1:k13 (K of m1, NS Main)".
@@ -407,7 +402,6 @@ impl Command {
     pub fn verb(&self) -> &'static str {
         match self {
             Self::RegisterSession { .. } => "register-session",
-            Self::ClaudeActivity { .. } => "claude-activity",
             Self::Rules => "rules",
             Self::Whoami => "whoami",
             Self::Status { .. } => "status",
@@ -453,13 +447,10 @@ impl Command {
         }
     }
 
-    /// A provider hook signal, acknowledged before the drain handles it, e.g. ClaudeActivity
-    /// -> true; Whoami -> false.
+    /// A provider hook signal, acknowledged before the drain handles it, e.g.
+    /// RegisterSession -> true; Whoami -> false.
     pub fn is_signal(&self) -> bool {
-        matches!(
-            self,
-            Self::RegisterSession { .. } | Self::ClaudeActivity { .. }
-        )
+        matches!(self, Self::RegisterSession { .. })
     }
 
     /// Whether it only reads the ledger (allowed while NMK is paused), e.g. Changes -> true,

@@ -6,7 +6,7 @@ use super::*;
 use crate::workspace::nmk::NmkInput;
 use crate::workspace::remote_nmk::{
     NMK_AGENT_NOT_RUNNING, NmkAgentInput, NmkAgentTarget, NmkApiPayload, NmkApiRequest,
-    NmkSnapshot, NmkWebAction, nmk_panels, remote_nmk_not_found,
+    NmkSnapshot, NmkWebAction, PanelState, nmk_panels, remote_nmk_not_found,
 };
 
 impl WorkspaceController {
@@ -246,23 +246,24 @@ impl WorkspaceController {
         ))
     }
 
-    /// The agent's open panels, or None when no panel changed since revision `since`.
-    /// Example: (n1, Some(rev)) with the same rev -> Panels(None).
+    /// The agent's activity and open panels, or None when neither changed since `since`.
+    /// Example: (n1, Some((rev, Idle))) with the same rev and n1 idle -> Panels(None).
     fn remote_nmk_panels(
         &self,
         target: &NmkAgentTarget,
-        since: Option<u64>,
+        since: Option<PanelState>,
     ) -> Result<RemoteApiPayload, RemoteApiError> {
         let (_, path) = self
             .remote_nmk_agent(target)
             .ok_or_else(remote_nmk_not_found)?;
-        let rev = self.panels.rev();
-        if since == Some(rev) {
+        let activity = self.workspace.nmk_activity(&path, &target.agent);
+        let state = (self.panels.rev(), activity);
+        if since == Some(state) {
             return Ok(RemoteApiPayload::Nmk(NmkApiPayload::Panels(None)));
         }
-        let panels = nmk_panels(self.panels.workspace(&path), &target.agent);
+        let panels = nmk_panels(self.panels.workspace(&path), &target.agent, activity);
         Ok(RemoteApiPayload::Nmk(NmkApiPayload::Panels(Some((
-            rev, panels,
+            state, panels,
         )))))
     }
 }

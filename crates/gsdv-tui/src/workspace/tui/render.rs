@@ -111,8 +111,10 @@ pub(super) fn activity_color(activity: WorkspaceActivity, stopped: bool) -> (u8,
     }
     match activity {
         WorkspaceActivity::Busy => (74, 222, 128),
+        WorkspaceActivity::Waiting => (251, 146, 60),
         WorkspaceActivity::Idle => (34, 211, 238),
         WorkspaceActivity::Error => (248, 113, 113),
+        WorkspaceActivity::Running => (226, 232, 240),
         WorkspaceActivity::Unknown => (148, 163, 184),
     }
 }

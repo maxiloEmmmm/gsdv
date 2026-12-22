@@ -6,6 +6,7 @@
 use super::nmk_paging::Rows;
 use super::*;
 use gsdv_core::ago::ago;
+use gsdv_core::data::WorkspaceActivity;
 use gsdv_core::nmk_read::Flight;
 use gsdv_core::nmk_read::Live;
 use gsdv_core::nmk_view::{NmkView, NsView, QuestionView};
@@ -169,14 +170,15 @@ pub(super) fn put(
     styled_overlay_text(frame, row.y, row.x, &text, fg, bg, bold);
 }
 
-/// A process as a glyph: ◐ in a turn, ● running, ○ not running. Example: idle -> "●".
+/// A process as a glyph: ◐ at work, ? waiting for the user, ! after a failed turn, ● running,
+/// ○ not running. Example: idle -> "●".
 fn glyph(live: Live) -> &'static str {
-    if live.busy {
-        "◐"
-    } else if live.running {
-        "●"
-    } else {
-        "○"
+    match live.activity {
+        _ if !live.running => "○",
+        WorkspaceActivity::Busy => "◐",
+        WorkspaceActivity::Waiting => "?",
+        WorkspaceActivity::Error => "!",
+        WorkspaceActivity::Idle | WorkspaceActivity::Running | WorkspaceActivity::Unknown => "●",
     }
 }
 

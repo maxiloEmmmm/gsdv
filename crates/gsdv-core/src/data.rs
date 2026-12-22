@@ -43,13 +43,34 @@ pub const CODEX_MODEL_PROVIDER_OPENAI: &str = "openai";
 
 static STORE_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+/// What an agent does, as its terminal reported it (OSC 7501). Ordered by what matters most
+/// when several agents show as one.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceActivity {
+    /// It cannot go on until the user answers, e.g. a permission or login dialog.
+    Waiting,
+    /// At work.
     Busy,
-    Idle,
+    /// Its last turn failed, e.g. a login or model error.
     Error,
+    /// At rest: ready for input, or done with its last turn.
+    Idle,
+    /// Its process runs and has reported nothing (a CLI without OSC 7501).
+    Running,
+    /// No process.
+    #[default]
     Unknown,
+}
+
+impl WorkspaceActivity {
+    /// Whether a turn is under way, waiting for the user included.
+    /// Example: Waiting -> true; Error -> false.
+    pub fn in_turn(self) -> bool {
+        matches!(self, Self::Busy | Self::Waiting)
+    }
 }
 
 fn default_workspace_activity() -> WorkspaceActivity {

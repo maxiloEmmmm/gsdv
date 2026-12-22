@@ -6,7 +6,8 @@
 //!      keeps running and is listed with its restart;
 //!   3. that Restart asks (c3 is open), then m1 starts again in the same session with the model;
 //!   4. n1's row menu: New session asks, then the recorded session is forgotten;
-//!   5. m1, which never registered its session, says so in the words of `status`; its row menu:
+//!   5. m1's reported states (OSC 7501: working, waiting for the user, failed) become its activity;
+//!      m1, which never registered its session, says so in the words of `status`; its row menu:
 //!      Stop asks, the ledger marks it, its row says Stopped;
 //!   6. Pause workspace asks, the ledger has the user's pause, the banner says what it stops.
 //!
@@ -159,6 +160,21 @@ fn nmk_role_settings_and_agent_actions() {
         find(h, "打开 m1 的终端处理")
     });
     shot(&mut gui, "marks");
+    let edges = |ev: &str| {
+        let rows = nmk_events(&workspace, ev);
+        rows.iter().filter(|row| row["agent"] == "m1").count()
+    };
+    let before = (edges("busy"), edges("idle"));
+    for state in ["working", "blocked:kind=permission", "error", "idle"] {
+        report(&peers, "m1", &format!("state={state}:app=codex"));
+        settle(&mut gui, 10);
+        shot(
+            &mut gui,
+            &format!("m1_{}", state.split(':').next().unwrap()),
+        );
+    }
+    // Working and waiting are one turn; the failure ended it.
+    assert_eq!((edges("busy"), edges("idle")), (before.0 + 1, before.1 + 1));
     menu(&mut gui, "m1 · alpha  >_", "Stop");
     wait_for(&mut gui, "the question", 20, |h| find(h, "Stop m1?"));
     confirm(&mut gui);
@@ -229,17 +245,41 @@ fn menu(harness: &mut egui_kittest::Harness<'static, Gui>, row: &str, entry: &st
     settle(harness, 2);
 }
 
-/// The last launch arguments of fake agent `id` as JSON text, e.g. "[\"--no-daemon\", …]".
-fn argv(peers: &Path, id: &str) -> Option<String> {
+/// Make fake agent `id` print one OSC 7501 report and wait until it did.
+/// Example: (peers, "m1", "state=error:app=codex").
+fn report(peers: &Path, id: &str, body: &str) {
+    let (facts, _) = facts(peers, id).expect("the agent's launch facts");
+    let done = facts.with_extension("status-done");
+    let _ = std::fs::remove_file(&done);
+    let fresh = facts.with_extension("status.new");
+    std::fs::write(&fresh, json!([body]).to_string()).unwrap();
+    std::fs::rename(&fresh, facts.with_extension("status")).unwrap();
+    for _ in 0..200 {
+        if done.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{id} printed nothing");
+}
+
+/// The launch facts file of fake agent `id` and what it holds, e.g. (<peers>/3f9c….json,
+/// {"GSDV_AGENT_ID": "m1", …}).
+fn facts(peers: &Path, id: &str) -> Option<(std::path::PathBuf, Value)> {
     std::fs::read_dir(peers).ok()?.flatten().find_map(|entry| {
         let path = entry.path();
         if path.extension().is_none_or(|ext| ext != "json") {
             return None;
         }
-        let facts: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-        (facts["GSDV_AGENT_ID"] == id)
-            .then(|| facts["argv"].as_str().unwrap_or_default().to_owned())
+        let facts: Value = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+        (facts["GSDV_AGENT_ID"] == id).then_some((path, facts))
     })
+}
+
+/// The last launch arguments of fake agent `id` as JSON text, e.g. "[\"--no-daemon\", …]".
+fn argv(peers: &Path, id: &str) -> Option<String> {
+    let (_, facts) = facts(peers, id)?;
+    Some(facts["argv"].as_str().unwrap_or_default().to_owned())
 }
 
 /// Save the frame as `<GSDV_KITTEST_SHOTS>/<name>.png` for a person to look at; without that
