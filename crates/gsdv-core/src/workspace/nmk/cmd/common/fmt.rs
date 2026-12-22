@@ -2,7 +2,6 @@
 //! change, the M row with its marks.
 use super::view::View;
 use crate::data::AppLanguage;
-use crate::nmk_model::NmkTaskKind;
 use crate::nmk_progress::ChangeState;
 use crate::nmk_read::{self, Flight, Live, MRow};
 
@@ -44,15 +43,6 @@ pub(super) fn question_state(state: &crate::nmk_ledger::QState) -> String {
     }
 }
 
-/// A change kind in short words, e.g. Development -> "开发", Smoke -> "smoke".
-pub(super) fn kind(kind: NmkTaskKind) -> &'static str {
-    match kind {
-        NmkTaskKind::Development => "开发",
-        NmkTaskKind::Smoke => "smoke",
-        NmkTaskKind::Research => "research",
-    }
-}
-
 /// A process in words, e.g. {running, busy} -> "在跑·忙", {running} -> "在跑·空闲",
 /// stopped by Main -> "未运行（已停）".
 pub(super) fn process(live: Live, stopped_by_main: bool) -> &'static str {
@@ -64,19 +54,16 @@ pub(super) fn process(live: Live, stopped_by_main: bool) -> &'static str {
     }
 }
 
-/// One change on one line, e.g. "c34 开发 m1/k13 开发中 · shop#p1/t1/a1「导出 CSV」· 未读 1";
-/// a request names its asker ("smoke←n1"), an unclaimed one is marked, a stalled M's too.
+/// One change on one line, e.g. "c34 m1/k13 开发中 · shop#p1/t1/a1「导出 CSV」· 未读 1";
+/// an unclaimed one is marked, a stalled M's too.
 pub(super) fn flight(view: &View, flight: &Flight, stalled: bool) -> String {
-    let mut line = format!("{} {}", flight.change, kind(flight.kind));
-    if flight.kind != NmkTaskKind::Development {
-        line.push_str(&format!("←{}", flight.source));
-    }
-    line.push_str(&format!(
-        " {}/{} {}",
+    let mut line = format!(
+        "{} {}/{} {}",
+        flight.change,
         flight.m,
         flight.k.as_deref().unwrap_or("—"),
         state(&flight.state)
-    ));
+    );
     if let Some(since) = flight.since {
         line.push_str(&format!(" {}", span(view.now.saturating_sub(since))));
     }

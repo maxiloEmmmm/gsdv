@@ -86,6 +86,9 @@ pub enum NmkEvent {
     /// keeps running), e.g. {"agent":"m1","turns":3}; {"agent":"m1","cleared":true} when it
     /// makes progress again.
     Spin,
+    /// A read mail left the ledger, with its full text, e.g. {"agent":"m1","change":"c34",
+    /// "seq":7,"kind":"landed","sent":1764633600123,"text":"…"}.
+    Mail,
     /// Expired verification evidence was deleted, e.g. {"changes":["c12"]}.
     EvidenceSwept,
 }
@@ -124,12 +127,14 @@ impl NmkEvent {
             Self::Center => "center",
             Self::Nudge => "nudge",
             Self::Spin => "spin",
+            Self::Mail => "mail",
             Self::EvidenceSwept => "evidence_swept",
         }
     }
 }
 
-/// Longest string kept per field, e.g. a result body is cut to 240 chars.
+/// Longest string kept per field of every row but a mail's, e.g. a result body is cut to 240
+/// chars.
 const FIELD_CHARS: usize = 240;
 
 /// Append one event for `workspace`, e.g. (Cmd, {"agent":"m1:k13","op":"inbox"})
@@ -140,8 +145,13 @@ pub fn record(workspace: &Path, event: NmkEvent, fields: Value) {
         return;
     };
     let at = file_sink::now_ms();
+    // A mail row is the only copy of the mail: never cut.
+    let fields = match event {
+        NmkEvent::Mail => fields,
+        _ => shorten(fields),
+    };
     let mut line = json!({"at": at, "time": file_sink::local_stamp(at), "ev": event.as_str()});
-    if let (Some(line), Value::Object(fields)) = (line.as_object_mut(), shorten(fields)) {
+    if let (Some(line), Value::Object(fields)) = (line.as_object_mut(), fields) {
         line.extend(fields);
     }
     file_sink::append(&dir.join("events.jsonl"), line.to_string());

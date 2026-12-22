@@ -81,7 +81,7 @@ pub struct Row {
 
 impl Row {
     /// Whether it still has work: not ticked, or something in flight on or under it.
-    /// Example: a ticked step with an open smoke change -> true.
+    /// Example: a ticked step with an open change (its text changed) -> true.
     pub fn unfinished(&self) -> bool {
         !self.completed || !self.flights.is_empty() || self.in_flight_below > 0
     }

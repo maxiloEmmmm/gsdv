@@ -11,6 +11,9 @@
 #   3. `branch beta release/1.0 --from main` creates the target branch; m1's change on a
 #      beta step gets its worktree in beta on nmk/main/<change>, and lands on beta's
 #      release/1.0 (not main); alpha's change lands on alpha's main; nothing crosses repositories.
+#   4. svc/gamma with three steps joins the workspace later: no mail, no 待确认 for them; an edit
+#      of one of its steps (direct commit) afterwards is routed;
+#   5. svc/delta has no spec: n1's `spec init delta` and the project it adds are routed.
 # Example: sh tests/e2e/third_party/nmk_multirepo.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -125,6 +128,49 @@ NmkV2Tui.run('multirepo', LEDGER) do |t|
   _, _, crossed = Open3.capture3(git_env, 'git', '-C', alpha, 'cat-file', '-e', 'main:beta.txt')
   t.check(!crossed.success?, 'nothing crossed repositories')
   puts 'ok per-repository target branch, worktree and landing; nothing crossed repositories'
+
+  # 4. A repository that joins later is only a baseline; its later edits are routed.
+  gamma = File.join(top, 'svc', 'gamma')
+  gamma_task = File.join(gamma, 'gsdv-spec', 'ps', 'p001.app', 't001.task-work.md')
+  FileUtils.mkdir_p(File.dirname(gamma_task))
+  File.write(File.join(gamma, 'gsdv-spec', 'r003.root.md'), "# gamma\n\n目标分支：main\n")
+  File.write(File.join(gamma, 'gsdv-spec', 'ps', 'p001.app', 'root.md'), "# app\n\n项目说明。\n")
+  File.write(gamma_task, "# work\n\n任务说明。\n\n" + %w[c d e].each_with_index.map { |c, i| "## [ ]#{c * 5}#{i + 1} #{c}\n\n#{c}的说明。\n" }.join("\n"))
+  delta = File.join(top, 'svc', 'delta')
+  FileUtils.mkdir_p(delta)
+  File.write(File.join(delta, 'README.md'), "delta\n")
+  [gamma, delta].each do |dir|
+    git.(dir, 'init', '-q', '-b', 'main')
+    git.(dir, 'config', 'user.name', 'NMK Fixture')
+    git.(dir, 'config', 'user.email', 'nmk@example.test')
+    # What a clone has: the spec branch is known (origin/HEAD).
+    git.(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+    git.(dir, 'add', '-A')
+    git.(dir, 'commit', '-qm', 'trunk')
+    LeaseGate.local(dir) if dir == gamma
+  end
+  t.restart
+  ledger = t.saved('gamma and delta recorded') { |l| l.dig('doc_repos', 'svc/gamma') && l.dig('doc_repos', 'svc/delta') }
+  t.check(ledger['doc_seen'].keys.count { |id| id.start_with?('gamma#p001/t001/') } == 3, 'gamma steps in the baseline', ledger['doc_seen'].keys)
+  about = ->(l, name) { l['mail'].to_a.count { |m| m['text'].include?(name) } + l['questions'].to_h.values.count { |q| q['text'].include?(name) } }
+  sleep 2
+  t.check(about.(t.ledger, 'gamma').zero?, 'no mail or 待确认 for a repository seen first', t.ledger.slice('mail', 'questions'))
+  File.write(gamma_task, File.read(gamma_task).sub('d的说明。', 'd的新说明。'))
+  git.(gamma, 'commit', '-qam', 'edit d')
+  t.restart
+  ledger = t.saved('the edit in gamma asks which M') { |l| about.(l, 'gamma') == 1 }
+  t.check(ledger['questions'].values.any? { |q| q['kind'] == {'kind' => 'route', 'node' => 'gamma#p001/t001/ddddd2', 'editor' => 'git'} }, 'only the edited step', ledger['questions'])
+  puts 'ok a repository that joins later: baseline only, a later edit routed'
+
+  # 5. spec init in a repository without a spec: the new nodes are routed.
+  t.open('n1')
+  body = File.join(t.run_dir, 'root.md')
+  File.write(body, "delta 的说明。\n")
+  row = t.run('n1', ['spec', 'init', 'delta', '--file', body])
+  t.check(row['status'].zero? && row['out'].include?('→ m1'), 'spec init is routed to m1', row)
+  row = t.run('n1', ['spec', 'add-project', 'delta', '--name', 'app', '--file', body])
+  t.check(row['status'].zero? && row['out'].include?('→ m1'), 'the project after it too', row)
+  puts 'ok spec init in a repository without a spec is routed'
   puts 'PASS nmk_multirepo'
 end
 RUBY

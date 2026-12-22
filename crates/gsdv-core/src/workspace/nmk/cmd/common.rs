@@ -1,5 +1,5 @@
 //! The read-only commands every role runs (a K with `--as`): rules, whoami, and the counted
-//! reads status, changes, change, docs, questions, question, log, overview (each in its own
+//! reads status, todo, changes, change, docs, questions, question, log, overview (each in its own
 //! file below), limited per caller and K name per minute.
 mod change;
 mod changes;
@@ -9,6 +9,7 @@ mod log;
 mod overview;
 mod questions;
 mod status;
+mod todo;
 mod view;
 
 use super::{Caller, Handled, Later, Out, refuse};
@@ -42,6 +43,7 @@ pub(super) fn owns(command: &Command) -> bool {
         Command::Rules
             | Command::Whoami
             | Command::Status { .. }
+            | Command::Todo { .. }
             | Command::Changes { .. }
             | Command::Change { .. }
             | Command::Docs { .. }
@@ -100,6 +102,7 @@ pub(super) fn handle(
 fn read(view: &view::View, command: Command) -> Handled {
     match command {
         Command::Status { ns, all } => status::run(view, ns.as_deref(), all),
+        Command::Todo { ns, all } => todo::run(view, ns.as_deref(), all),
         Command::Changes { ns, m, n, state } => changes::run(
             view,
             changes::Filter {

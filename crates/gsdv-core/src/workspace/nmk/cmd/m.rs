@@ -1,5 +1,5 @@
 //! M's own commands: inbox, start, declare, declarations, ask, withdraw, accept, return,
-//! review, block, continue, halt. `ask`, `withdraw`, `halt` and the inbox's question list are
+//! block, continue, halt. `ask`, `withdraw`, `halt` and the inbox's question list are
 //! shared with the M's K (k.rs).
 use super::{Caller, Handled, Later, Out, not_yours, refuse};
 use crate::nmk_block::{BlockedAction, WaitTarget};
@@ -8,7 +8,6 @@ use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_ledger::{
     Asker, Change, EnvironmentPause, Ledger, Mail, MailKind, QKind, QuestionDraft,
 };
-use crate::nmk_model::NmkTaskKind;
 use crate::workspace::nmk::WorkspaceRuntime;
 use crate::workspace::nmk::hold::HoldWait;
 use crate::workspace::nmk::worktree::TreeAsk;
@@ -55,7 +54,6 @@ pub(super) fn handle(
             round,
             feedback,
         } => verdict(rt, caller, &change, round, Some(&feedback)),
-        Command::Review { change, summary } => review(rt, caller, &change, &summary),
         Command::Block {
             change,
             reason,
@@ -91,6 +89,7 @@ fn own_change<'a>(ledger: &'a Ledger, caller: &Caller, change: &str) -> Result<&
 pub(super) fn kind_label(kind: MailKind) -> &'static str {
     match kind {
         MailKind::DocChange => "文档变更",
+        MailKind::Assigned => "接手",
         MailKind::Request => "请求",
         MailKind::Answer => "答复",
         MailKind::Withdrawn => "撤回",
@@ -101,6 +100,7 @@ pub(super) fn kind_label(kind: MailKind) -> &'static str {
         MailKind::Returned => "退回",
         MailKind::Landed => "已合入",
         MailKind::Review => "看 diff",
+        MailKind::LandHeld => "合入受阻",
         MailKind::Cancelled => "已取消",
         MailKind::Amended => "改了 case",
         MailKind::TargetRewritten => "目标分支改写",
@@ -164,6 +164,8 @@ pub(super) fn pending_questions(
 fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller) -> Handled {
     let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
     let read = ledger.read_inbox_m(&caller.agent);
+    rt.nmk_archive_mail(caller.index, &caller.agent);
+    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
     let mut text = Vec::new();
     for mail in &read.mail {
         text.push(mail_line(mail));
@@ -214,12 +216,14 @@ fn start(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str) -> Handled {
             caller.agent
         )));
     }
-    if let Some((id, change)) = ledger.changes.iter().find(|(_, change)| {
-        change.node == node && change.kind == NmkTaskKind::Development && change.is_open()
-    }) {
+    if let Some((id, change)) = ledger
+        .changes
+        .iter()
+        .find(|(_, change)| change.node == node && change.is_open())
+    {
         return Ok(Out {
             text: format!(
-                "{node} 已经有在途的开发变更 {id}（{}，分支 {}）；文档变更信挂在它上面",
+                "{node} 已经有在途变更 {id}（{}，分支 {}）；文档变更信挂在它上面",
                 change.m, change.branch
             ),
             json: json!({"change": id, "m": change.m, "branch": change.branch, "existing": true}),
@@ -228,14 +232,7 @@ fn start(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str) -> Handled {
     let at = crate::file_sink::now_ms();
     let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
     let id = ledger
-        .open_change(
-            &caller.agent,
-            node,
-            NmkTaskKind::Development,
-            &caller.agent,
-            &step,
-            at,
-        )
+        .open_change(&caller.agent, node, &step, at)
         .map_err(|error| refuse(error.to_string()))?;
     let branch = ledger.changes[&id].branch.clone();
     Ok(Out {
@@ -392,7 +389,7 @@ pub(super) fn halt(rt: &mut WorkspaceRuntime, caller: &Caller, reason: &str) -> 
 }
 
 /// `accept C ROUND` / `return C ROUND FEEDBACK`: the M's verdict on a round it reads the diff
-/// of. Example: m1 `accept c25 1` -> landing; a round its requester decides -> refused.
+/// of. Example: m1 `accept c25 1` -> landing; a round gsdv decides itself -> refused.
 fn verdict(
     rt: &mut WorkspaceRuntime,
     caller: &Caller,
@@ -412,8 +409,7 @@ fn verdict(
         })?;
     if review.manager_review.is_none() {
         return Err(refuse(format!(
-            "{change} round {round} is decided by {} (it asked for it); you accept or return only the rounds gsdv hands you to read the diff",
-            record.source
+            "{change} round {round} is not yours to decide: you accept or return only the rounds gsdv hands you to read the diff"
         )));
     }
     rt.nmk_verdict(caller.index, change, round, feedback)
@@ -427,41 +423,6 @@ fn verdict(
             text: format!("{change} 第 {round} 轮已退回，原因作为信挂在 {change} 上给它的 K"),
             json: json!({"change": change, "round": round, "accepted": false}),
         },
-    })
-}
-
-/// `review C SUMMARY`: hand in a round of a smoke, research or conflicted change (its
-/// requester decides it), or of a development change (gsdv or the M decides it as usual).
-/// Example: m1 `review c5 "导出正常"` -> "c5 第 1 轮已交出，等 n1 验收".
-fn review(rt: &mut WorkspaceRuntime, caller: &Caller, change: &str, summary: &str) -> Handled {
-    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
-    own_change(ledger, caller, change)?;
-    let at = crate::file_sink::now_ms();
-    let round = rt
-        .nmk_ledger_mut(caller.index)
-        .map_err(refuse)?
-        .open_review(change, summary, at)
-        .map_err(refuse)?;
-    rt.nmk_publish_review(caller.index, change, round);
-    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
-    let record = ledger.changes.get(change);
-    let accepted = record.is_some_and(Change::accepted);
-    let mine = record
-        .and_then(Change::pending_review)
-        .is_some_and(|review| review.manager_review.is_some());
-    let source = record
-        .map(|record| record.source.clone())
-        .unwrap_or_default();
-    let text = if accepted {
-        format!("{change} 第 {round} 轮已交出，gsdv 已自动验收并进入合入")
-    } else if mine {
-        format!("{change} 第 {round} 轮已交出，等你读 diff 后 accept / return")
-    } else {
-        format!("{change} 第 {round} 轮已交出，等 {source} 验收")
-    };
-    Ok(Out {
-        text,
-        json: json!({"change": change, "round": round, "accepted": accepted}),
     })
 }
 

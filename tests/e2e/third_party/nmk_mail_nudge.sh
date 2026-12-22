@@ -1,28 +1,34 @@
 #!/bin/sh
-# NMK v2 fallback nudge (docs/nmk-v2.md §4, pitfalls scenarios 1-4) through the real TUI with the
-# fake provider v2: 50 mails within a second give an idle M one nudge, reading and one more mail
-# give one more; no nudge while the M is busy, it goes at idle; a failed `codex queue` leaves
-# nothing in flight and is tried once more at the next idle (no spam); Codex gets it through
-# `codex queue`, Claude through its inbox socket; a sub-agent's hook events (a K inside the M)
-# never mark the M busy; N and the main dialogue get no input from gsdv; no /tmp/gsdv message
-# files.
+# NMK v2 nudges (docs/nmk-v2.md §4, pitfalls scenarios 1-4) through the real TUI with the fake
+# provider v2, from gsdv's own facts only. Unread mail: 50 mails within a second give one nudge,
+# reading and one more mail one more, mail read in time none, a busy M one all the same; a failed
+# `codex queue` is retried once an interval later; Codex through `codex queue`, Claude through its
+# inbox socket (registered by its first command when no SessionStart was reported); a sub-agent's
+# hook events (a K inside the M) never mark the M busy; N and the main dialogue get no input from
+# gsdv; no /tmp/gsdv message files. Read mail of cancelled changes leaves ledger.json and stays
+# readable in `log C`. Quiet: no command of the M or its K for a while and work of its own left
+# gives the todo text (「看看 inbox」 when only mail is left), at most one per interval.
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
-require File.expand_path('tests/e2e/fixtures/nmk_v2_tui.rb')
+require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
 
 ledger = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'},
                    'm1' => {ns: 'main', role: 'm', label: 'codex'},
                    'm2' => {ns: 'main', role: 'm', label: 'claude', provider: 'claude'}},
-          serials: {n: 1, m: 2}}
+          # Mail is made by cancelling an open change of the M, one mail each: c1..c70 of m1, c71..c80
+          # of m2 (so gsdv starts both by itself).
+          changes: (1..80).to_h { |i| ["c#{i}", {ns: 'main', m: i > 70 ? 'm2' : 'm1', node: "shop#p1/t1/s#{i}", text: "s#{i}", at: 1, branch: "nmk/main/c#{i}"}] },
+          serials: {change: 80, n: 1, m: 2}}
 tmp_gsdv = File.exist?('/tmp/gsdv') ? File.mtime('/tmp/gsdv') : nil
 
-NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600') do |t|
+NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAIL_NUDGE_SECS' => '2') do |t|
   nudges = ->(id) { t.rows(id, '.nudges') }
   attempts = ->(id) { t.events('nudge').select { |row| row['agent'] == id } }
+  open = {'m1' => (51..70).to_a, 'm2' => (71..80).to_a}
   submit = lambda do |m, text|
-    row = t.run('c-main', ['submit', 'research', 'workspace#p001', text, '--m', m])
-    t.check(row['status'].zero?, "submit to #{m}", row)
+    row = t.run('c-main', ['cancel', "c#{open.fetch(m).shift}", text])
+    t.check(row['status'].zero?, "mail to #{m}", row)
   end
   # Wait until `id` has `count` nudges, then make sure no more come for `settle` seconds.
   exactly = lambda do |id, count, settle = 2|
@@ -34,8 +40,6 @@ NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600') do |t|
   t.start
   t.open('c-main')
   t.open('n1')
-  t.open('m1')
-  t.open('m2')
   # Their first prompt is the nudge (in flight until `inbox`).
   %w[m1 m2].each do |id|
     t.wait_for("#{id} first prompt") { t.rows(id, '.inputs').any? { |row| row['via'] == 'argv' } }
@@ -45,49 +49,51 @@ NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600') do |t|
 
   # 1. 50 mails within a second: one nudge. Read, one more mail: one more.
   started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-  batch = (1..50).map { |i| {argv: ['submit', 'research', 'workspace#p001', "r#{i}", '--m', 'm1']} }
+  long = "r7 #{'长' * 400} 末尾"
+  batch = (1..50).map { |i| {argv: ['cancel', "c#{i}", i == 7 ? long : "r#{i}"]} }
   rows = t.run('c-main', batch)
   took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
-  t.check(rows.size == 50 && rows.all? { |row| row['status'].zero? }, '50 submits', rows.reject { |row| row['status'].zero? })
+  t.check(rows.size == 50 && rows.all? { |row| row['status'].zero? }, '50 mails', rows.reject { |row| row['status'].zero? })
   exactly.call('m1', 1)
+  before = t.saved('50 mails in ledger.json') { |l| l['mail'].to_a.count { |mail| mail['m'] == 'm1' } == 50 } && File.size(t.ledger_path)
   t.check(nudges.call('m1').first['via'] == 'queue' && nudges.call('m1').first['text'].include?('看看 inbox'), 'Codex nudge via codex queue', nudges.call('m1'))
   row = t.run('m1', ['--json', 'inbox'])
   t.check(JSON.parse(row['out'])['mail'].size == 50, 'm1 reads the 50', row)
+  # Read mail of closed changes leaves the ledger; the journal has it in full.
+  t.saved('the 50 read mails left ledger.json') { |l| l['mail'].to_a.none? { |mail| mail['m'] == 'm1' } }
+  t.check(File.size(t.ledger_path) < before - 10_000, 'ledger.json shrank', [before, File.size(t.ledger_path)])
+  row = t.run('c-main', ['log', 'c7', '-n', '100'])
+  t.check(row['status'].zero? && row['out'].include?(long), 'log c7 has the full text', row)
   exactly.call('m1', 1)
   submit.call('m1', 'one more')
   exactly.call('m1', 2)
   puts "ok 50 mails in #{took.round(2)} s -> 1 nudge; read + 1 mail -> 1 more"
 
-  # 2. Busy M: no nudge until its turn ends.
+  # 2. Mail read in time: no nudge. A busy M with old unread mail gets one (its CLI queues it).
   t.run('m1', ['inbox'])
-  t.wait_for('m1 idle') { !t.busy?('m1') }
-  t.trigger('m1', '.busy', '3')
+  submit.call('m1', 'read at once')
+  t.run('m1', ['inbox'])
+  exactly.call('m1', 2, 3)
+  t.trigger('m1', '.busy', '6')
   t.wait_for('m1 busy') { t.busy?('m1') }
   submit.call('m1', 'while busy')
-  sleep 1
-  t.check(t.busy?('m1') && nudges.call('m1').size == 2, 'no nudge while m1 is busy', nudges.call('m1'))
+  t.wait_for('nudged while busy', 5) { nudges.call('m1').size == 3 }
+  t.check(!File.exist?(t.peer('m1', '.busy-done')), 'the nudge did not wait for the turn to end')
   t.wait_for('m1 turn over') { File.exist?(t.peer('m1', '.busy-done')) }
   exactly.call('m1', 3)
-  puts 'ok busy M: the nudge waits for idle'
+  puts 'ok mail read in time: no nudge; busy M: one nudge all the same'
 
-  # 3. A failed codex queue: nothing in flight, one retry at the next idle, no spam.
+  # 3. A failed codex queue counts as not sent: one retry, no storm.
   t.run('m1', ['inbox'])
-  t.wait_for('m1 idle') { !t.busy?('m1') }
   failed_before = attempts.call('m1').count { |row| !row['ok'] }
   t.trigger('m1', '.queue-error', 'queue boom')
   submit.call('m1', 'fails once')
-  t.wait_for('failed attempt') { attempts.call('m1').count { |row| !row['ok'] } == failed_before + 1 }
-  tried = attempts.call('m1').size
   submit.call('m1', 'no retry storm')
-  submit.call('m1', 'still none')
-  sleep 1.5
-  t.check(attempts.call('m1').size == tried && nudges.call('m1').size == 3, 'no retry before the next idle', attempts.call('m1'))
-  File.delete(t.peer('m1', '.busy-done')) if File.exist?(t.peer('m1', '.busy-done'))
-  t.trigger('m1', '.busy', '0.4')
-  t.wait_for('m1 turn over') { File.exist?(t.peer('m1', '.busy-done')) }
   exactly.call('m1', 4)
-  t.check(attempts.call('m1').last['ok'] && attempts.call('m1').count { |row| !row['ok'] } == failed_before + 1, 'retried once at idle', attempts.call('m1'))
-  puts 'ok failed nudge: retried once at the next idle'
+  failed, retried = attempts.call('m1').last(2)
+  t.check(!failed['ok'] && retried['ok'] && retried['at'] - failed['at'] >= 1800 &&
+          attempts.call('m1').count { |row| !row['ok'] } == failed_before + 1, 'one failure, one retry an interval later', attempts.call('m1'))
+  puts 'ok failed nudge: retried once, an interval later'
 
   # 4. Claude M: nudge through its inbox socket; a sub-agent's hooks do not make it busy.
   submit.call('m2', 'for claude')
@@ -115,6 +121,106 @@ NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600') do |t|
   now = File.exist?('/tmp/gsdv') ? File.mtime('/tmp/gsdv') : nil
   t.check(now == tmp_gsdv, '/tmp/gsdv untouched', [tmp_gsdv, now])
   puts 'ok N and main dialogue: 0 inputs from gsdv; no /tmp/gsdv'
+end
+
+# 6. The quiet nudge (5 s here instead of 30 min, unread mail 2 s instead of 30): no command of the
+# M or its K for that long, and work of its own left; also after a nudge that was lost.
+# m1, m2: an open change without a K; m3: its change waits; m4: only unread mail, its nudge lost;
+# m5: read its document change, never ran `start`; m6: its step waits for m5's; m7: a Claude that
+# reported no SessionStart; m8: its K keeps running commands.
+work = ->(m, extra = {}) { {ns: 'main', m: m, node: "shop#p1/t1/#{m}", text: m, at: 1, branch: "nmk/main/#{m}"}.merge(extra) }
+wait = {blocks: [{id: 7, action: {work: {agent: 'm3'}}, reason: '等', since: 1, waits_for: [{question: 'd1'}]}]}
+agents = (1..8).to_h { |i| ["m#{i}", {ns: 'main', role: 'm', label: "m#{i}"}] }
+agents['m7'][:provider] = 'claude'
+ledger = {agents: agents,
+          changes: {'c1' => work.call('m1'), 'c2' => work.call('m2'), 'c3' => work.call('m3', wait),
+                    'c7' => work.call('m7'), 'c8' => work.call('m8')},
+          mail: [{seq: 1, m: 'm4', kind: 'answer', text: 'd9 answered', at: 1},
+                 {seq: 2, m: 'm5', kind: 'doc_change', text: 'aaaaa1 is new', at: 1}],
+          questions: {'d1' => {ns: 'main', asker: {role: 'm', id: 'm3'}, kind: {kind: 'ask'}, text: '?', at: 1, state: {state: 'pending'}}},
+          branches: {repos: {'' => 'main'}}, doc_owner: {'workspace#p001/t001/aaaaa1' => 'm5', 'workspace#p001/t001/bbbbb2' => 'm6'},
+          serials: {change: 8, question: 1, m: 8, mail: 2}}
+NmkV2Tui.run('quiet', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAIL_NUDGE_SECS' => '2', 'GSDV_NMK_QUIET_NUDGE_SECS' => '5') do |t|
+  sent = ->(id, quiet) { t.events('nudge').select { |row| row['agent'] == id && row['quiet'] == quiet } }
+  t.add_files('gsdv-spec/ps/p001.shop/t001.task-shop.md' => <<~MD)
+    # shop
+
+    先 [1] 再 [2]。
+
+    ## [ ]aaaaa1 导出
+
+    导出。
+
+    ## [ ]bbbbb2 退款
+
+    退款。
+
+    ## References
+    [1] workspace#aaaaa1
+    [2] workspace#bbbbb2（前置：[1]）
+  MD
+  File.write(t.peer('m7', '.no-session'), '')
+  t.start
+  %w[m1 m2 m3 m4 m5 m7 m8].each do |id|
+    t.wait_for("#{id} started by gsdv", 60) { t.rows(id, '.inputs').any? { |row| row['via'] == 'argv' } }
+  end
+  t.open('m6')
+  t.open('c-main')
+  %w[m3 m5 m6].each { |id| t.check(t.run(id, ['inbox'])['status'].zero?, "#{id} inbox") }
+
+  # A Claude command registers the session and its socket when no SessionStart did.
+  t.check(t.events('session').none? { |row| row['agent'] == 'm7' }, 'm7 reported no session')
+  t.check(t.run('m7', ['inbox'])['status'].zero?, 'm7 inbox')
+  own = JSON.parse(File.readlines(t.peer('m7', '.sessions')).last)['thread']
+  t.saved('m7 session from its command') { |l| l.dig('agents', 'm7', 'sessions', 'claude') == own }
+  nested = {argv: ['whoami'], env: {CLAUDE_CODE_SESSION_ID: '22222222-2222-4222-a222-222222222222', CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/none.sock'}}
+  t.check(t.run('m7', nested)['status'].zero?, 'a nested claude runs a command')
+  t.check(t.run('c-main', ['cancel', 'c7', '不做了'])['status'].zero?, 'mail for m7')
+  t.wait_for('m7 nudged through its socket', 10) { t.rows('m7', '.nudges').any? { |row| row['via'] == 'inbox' } }
+  t.check(t.ledger.dig('agents', 'm7', 'sessions', 'claude') == own, 'a nested claude does not replace the session', t.ledger['agents']['m7'])
+  puts 'ok Claude: a command registers session and socket; a nested claude replaces neither'
+
+  # m8's K runs a command every 1.5 s for longer than the interval.
+  before = sent.call('m8', true).size
+  6.times { t.run('m8', {argv: ['whoami'], as: 'k1'}); sleep 1.5 }
+  t.check(sent.call('m8', true).size <= before + 1 && sent.call('m8', true).drop(before).none? { |row| row['at'] > Time.now.to_f * 1000 - 7000 },
+          'no quiet nudge while its K runs commands', sent.call('m8', true))
+  t.wait_for('m8 nudged once its K went quiet', 15) { sent.call('m8', true).any? { |row| row['at'] > Time.now.to_f * 1000 - 3000 } }
+
+  todo = "你闲了一阵，名下还有没做完的：运行 `\"${GSDV_BIN:-gsdv}\" nmk todo` 看一遍，没人做的派出去，派了没回话的 K 问一句进度；有未读先看 inbox。"
+  %w[m1 m2 m5].each do |id|
+    t.wait_for("#{id} quiet nudge", 20) { sent.call(id, true).any? }
+    t.check(sent.call(id, true).all? { |row| row['text'] == 'todo' } && t.rows(id, '.nudges').any? { |row| row['text'] == todo },
+            "#{id} gets the todo text", t.rows(id, '.nudges'))
+  end
+  t.wait_for('m4 nudged again for its unread mail', 20) { sent.call('m4', true).any? }
+  t.check(sent.call('m4', true).all? { |row| row['text'] == 'inbox' }, 'only mail is left: the inbox text', sent.call('m4', true))
+  # The todo text says nothing about mail: new mail still gets its own nudge.
+  t.run('m2', ['inbox'])
+  before = sent.call('m2', false).size
+  t.check(t.run('c-main', ['cancel', 'c2', '不做了'])['status'].zero?, 'new mail for m2')
+  t.wait_for('m2 nudged for it', 5) { sent.call('m2', false).size == before + 1 }
+  t.wait_for('m1 nudged once more', 20) { sent.call('m1', true).size >= 2 }
+  gaps = %w[m1 m4 m5].to_h { |id| [id, sent.call(id, true).map { |row| row['at'] }.each_cons(2).map { |a, b| b - a }] }
+  t.check(gaps.values.flatten.all? { |gap| gap >= 4900 }, 'at most one per interval', gaps)
+  %w[m3 m6].each { |id| t.check(sent.call(id, true).empty?, "#{id} only waits: nothing", sent.call(id, true)) }
+  t.check(t.events('spin').empty?, 'the nudges are input, not a spin', t.events('spin'))
+
+  # The user pauses the workspace: no nudge of either kind until it is resumed.
+  t.click_text('Pause workspace', offset: 1)
+  t.find_text('Pause this workspace?')
+  t.keys('Enter')
+  t.saved('paused') { |l| l.dig('environment_pause', 'reported_by') == 'user' }
+  sleep 1 # a nudge handed over before the pause is journaled by now
+  before = t.events('nudge').size
+  t.run('m8', ['inbox'])
+  t.check(t.run('c-main', ['cancel', 'c8', '不做了'])['status'].zero?, 'mail while paused')
+  sleep 7
+  t.check(t.events('nudge').size == before, 'silent while paused', t.events('nudge').drop(before))
+  t.click_text('Confirm resume')
+  t.wait_for('nudged once resumed', 15) { t.events('nudge').drop(before).any? { |row| row['agent'] == 'm8' } }
+  puts 'ok paused by the user: no nudge; resumed: the waiting mail is nudged'
+  puts 'ok quiet: work of its own or unread mail -> nudged once per interval; not while its K runs commands or it only waits'
   puts 'PASS nmk_mail_nudge'
 end
 RUBY

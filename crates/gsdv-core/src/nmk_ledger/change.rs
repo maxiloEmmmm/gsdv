@@ -1,8 +1,7 @@
-//! Changes: one unit of work of an M on a spec node, with its own branch and worktree.
-//! Opened by its M (development) or by an N's / Main's smoke or research request.
-use super::{AgentRole, Delivery, LaneKey, Ledger, LedgerError, MailKind, MergeStatus, Review};
+//! Changes: one development of an M on a step, with its own branch and worktree; opened by its
+//! M with `start`.
+use super::{AgentRole, Delivery, LaneKey, Ledger, LedgerError, MergeStatus, Review};
 use super::{SpecSnapshot, require_text};
-use crate::nmk_model::NmkTaskKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -14,20 +13,15 @@ pub struct Change {
     pub ns: String,
     /// The M that owns it, e.g. "m1"; never changes.
     pub m: String,
-    /// Who opened it: the M itself, or the N / Main that requested a smoke or research,
-    /// e.g. "n1".
-    pub source: String,
-    /// The spec node it works on, e.g. "shop#p1/t1/a1b2c3".
+    /// The step it develops, e.g. "shop#p1/t1/a1b2c3".
     pub node: String,
-    /// Development, smoke or research.
-    pub kind: NmkTaskKind,
-    /// What it is about, as written when it was opened.
+    /// What it is about when it was opened: the step's title, e.g. "导出按钮".
     pub text: String,
     /// Unix milliseconds when it was opened.
     pub at: u64,
     /// Its branch, "nmk/<ns>/<id>", e.g. "nmk/main/c34".
     pub branch: String,
-    /// Later additions to the request, oldest first.
+    /// Later changes of its cases by the user's words (`amend`), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub amendments: Vec<String>,
     /// The spec each plan works from, by plan, e.g. {0: spec 3f2a}.
@@ -80,13 +74,11 @@ impl Change {
 
 impl Ledger {
     /// Open a change for an M and return its ID. Example: ("m1", "shop#p1/t1/a1b2c3",
-    /// Development, "m1", "导出按钮", at) -> "c1" on branch "nmk/main/c1".
+    /// "导出按钮", at) -> "c1" on branch "nmk/main/c1".
     pub fn open_change(
         &mut self,
         m: &str,
         node: &str,
-        kind: NmkTaskKind,
-        source: &str,
         text: &str,
         at: u64,
     ) -> Result<String, LedgerError> {
@@ -99,9 +91,7 @@ impl Ledger {
             branch: format!("nmk/{ns}/{id}"),
             ns,
             m: m.to_owned(),
-            source: source.to_owned(),
             node: node.to_owned(),
-            kind,
             text: text.to_owned(),
             at,
             amendments: Vec::new(),
@@ -121,60 +111,5 @@ impl Ledger {
         };
         self.changes.insert(id.clone(), change);
         Ok(id)
-    }
-
-    /// An N's or Main's smoke / research request: open a change for the M named (an N must be
-    /// bound to it, a Main shares its NS) or else the node's M ([`Ledger::route`]), and mail
-    /// it on the change. Example: ("n1", node, Smoke, "跑一遍导出", None, at) with n1 -> m1
-    /// -> "c2", mail to m1; Development -> Err(NotRequestKind).
-    pub fn request(
-        &mut self,
-        by: &str,
-        node: &str,
-        kind: NmkTaskKind,
-        text: &str,
-        m: Option<&str>,
-        at: u64,
-    ) -> Result<String, LedgerError> {
-        if kind == NmkTaskKind::Development {
-            return Err(LedgerError::NotRequestKind);
-        }
-        require_text(text)?;
-        let by_agent = self
-            .agents
-            .get(by)
-            .ok_or_else(|| LedgerError::UnknownAgent(by.to_owned()))?;
-        let m = match (by_agent.role, m) {
-            (AgentRole::M, _) => {
-                return Err(LedgerError::WrongRole {
-                    id: by.to_owned(),
-                    want: AgentRole::N,
-                });
-            }
-            (AgentRole::N, Some(m)) => {
-                self.check_pair(by, m)?;
-                if !self.bound_ms(by).contains(&m) {
-                    return Err(LedgerError::NotBound {
-                        n: by.to_owned(),
-                        m: m.to_owned(),
-                    });
-                }
-                m.to_owned()
-            }
-            (AgentRole::Main, Some(m)) => {
-                if self.agent_as(m, AgentRole::M)?.ns != by_agent.ns {
-                    return Err(LedgerError::CrossNs {
-                        n: by.to_owned(),
-                        m: m.to_owned(),
-                    });
-                }
-                m.to_owned()
-            }
-            (_, None) => self.route(node, by)?.to_owned(),
-        };
-        let change = self.open_change(&m, node, kind, by, text, at)?;
-        let mail = format!("{by} requests {kind} of {node} as {change}: {text}");
-        self.append_mail(&m, Some(&change), MailKind::Request, &mail, at)?;
-        Ok(change)
     }
 }

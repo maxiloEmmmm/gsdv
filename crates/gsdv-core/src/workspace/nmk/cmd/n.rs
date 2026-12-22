@@ -1,6 +1,5 @@
 //! N's commands: the document commands ([`super::doc`]: spec writes, fact, branch, amend,
-//! cancel, submit smoke / research), and the verdict on its own smoke / research (accept,
-//! return). An N never raises a 待确认.
+//! cancel). An N never raises a 待确认.
 use super::{Caller, Handled, Later, doc, not_yours, refuse};
 use crate::nmk_cli::Command;
 use crate::workspace::nmk::WorkspaceRuntime;

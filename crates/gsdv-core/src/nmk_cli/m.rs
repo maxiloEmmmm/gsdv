@@ -1,6 +1,6 @@
 //! Parsing of M's commands (inbox, ask, withdraw and halt are shared with its K): inbox, start,
-//! declare, declarations, ask, withdraw, review, block, continue, halt.
-use super::{Command, DETAIL_LIMIT, bounded_text, flags, repeated, text_of};
+//! declare, declarations, ask, withdraw, accept, return, block, continue, halt.
+use super::{Command, DETAIL_LIMIT, bounded_text, flags, repeated, round, text_of};
 use anyhow::{Result, anyhow, bail};
 
 /// Parse an M command; None when the verb is not one. Example: ["declare", "k13", "c34",
@@ -25,11 +25,17 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
             reason: text(reason),
         }),
         ("withdraw", _) => Err(anyhow!("expected `withdraw D REASON`")),
-        ("review", [change, summary]) => Ok(Command::Review {
+        ("accept", [change, number]) => round(number).map(|round| Command::Accept {
             change: text(change),
-            summary: text(summary),
+            round,
         }),
-        ("review", _) => Err(anyhow!("expected `review C SUMMARY`")),
+        ("accept", _) => Err(anyhow!("expected `accept C ROUND`")),
+        ("return", [change, number, feedback]) => round(number).map(|round| Command::Return {
+            change: text(change),
+            round,
+            feedback: text(feedback),
+        }),
+        ("return", _) => Err(anyhow!("expected `return C ROUND FEEDBACK`")),
         ("block", rest) => block(rest),
         ("continue", [change]) => Ok(Command::Continue {
             change: text(change),

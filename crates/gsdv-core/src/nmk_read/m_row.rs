@@ -5,7 +5,6 @@
 //! stopped.
 use super::{Behind, Marks, change_state};
 use crate::nmk_ledger::{AgentRole, Change, Ledger};
-use crate::nmk_model::NmkTaskKind;
 use crate::nmk_progress::ChangeState;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,16 +32,12 @@ pub struct Live {
 pub struct Flight {
     /// Change ID, e.g. "c34".
     pub change: String,
-    /// Development, smoke or research.
-    pub kind: NmkTaskKind,
     /// Its spec node, e.g. "shop#p1/t1/a1b2c3".
     pub node: String,
     /// Its NS, e.g. "main".
     pub ns: String,
     /// Its M, e.g. "m1".
     pub m: String,
-    /// Who opened it, e.g. "n1" for a smoke request, the M for development.
-    pub source: String,
     /// The K its M declared on it, e.g. Some("k13").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub k: Option<String>,
@@ -125,11 +120,9 @@ pub fn flight(ledger: &Ledger, id: &str, change: &Change) -> Flight {
         && matches!(state, ChangeState::Queued | ChangeState::Failed(_));
     Flight {
         change: id.to_owned(),
-        kind: change.kind,
         node: change.node.clone(),
         ns: change.ns.clone(),
         m: change.m.clone(),
-        source: change.source.clone(),
         k,
         state,
         since,

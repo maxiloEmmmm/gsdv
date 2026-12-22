@@ -136,9 +136,10 @@ impl Ledger {
                 self.set_stopped_by_main(&m, true)?;
                 None
             }
-            QKind::Ask | QKind::Review | QKind::Gate | QKind::Route { .. } => {
+            QKind::Ask | QKind::Route { .. } => {
                 return Err(LedgerError::NotProposal(id.to_owned()));
             }
+            QKind::Gate => return Err(LedgerError::GateOpen(id.to_owned())),
         };
         self.close_question(id, QState::Confirmed { at });
         Ok(created)
@@ -149,6 +150,9 @@ impl Ledger {
     pub fn reject(&mut self, ns: &str, id: &str, reason: &str, at: u64) -> Result<(), LedgerError> {
         require_text(reason)?;
         let question = self.check_focus(ns, id)?;
+        if question.kind == QKind::Gate {
+            return Err(LedgerError::GateOpen(id.to_owned()));
+        }
         if !matches!(
             question.kind,
             QKind::Proposal { .. } | QKind::ConfirmStopM { .. }

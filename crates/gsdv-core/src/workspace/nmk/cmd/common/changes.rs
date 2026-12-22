@@ -1,5 +1,5 @@
 //! `changes [--ns NS] [--m M] [--n N] [--state open|landed|all]`: one line per change with its
-//! kind, M and K, state and time in it, node, unread mail and marks (无人认领 / 停摆), then the
+//! M and K, state and time in it, node, unread mail and marks (无人认领 / 停摆), then the
 //! marks of the M rows involved (停摆, 有在途变更没人做, 疑似空转).
 use super::super::{Handled, Out, refuse};
 use super::fmt;
@@ -22,7 +22,7 @@ pub(super) struct Filter<'a> {
     pub state: StateFilter,
 }
 
-/// Run `changes`. Example: n1 `changes --n n1` -> "变更 · n1 请求的及 m1 的 · 在途 2\nc1 开发
+/// Run `changes`. Example: n1 `changes --n n1` -> "变更 · n1 绑定的 m1 · 在途 2\nc1
 /// m1/k13 开发中 · …".
 pub(super) fn run(view: &View, filter: Filter) -> Handled {
     let ledger = view.ledger;
@@ -43,11 +43,7 @@ pub(super) fn run(view: &View, filter: Filter) -> Handled {
         .iter()
         .filter(|(_, change)| ns.as_deref().is_none_or(|ns| change.ns == ns))
         .filter(|(_, change)| filter.m.is_none_or(|m| change.m == m))
-        .filter(|(_, change)| {
-            filter
-                .n
-                .is_none_or(|n| change.source == n || bound.contains(&change.m.as_str()))
-        })
+        .filter(|(_, change)| filter.n.is_none_or(|_| bound.contains(&change.m.as_str())))
         .filter(|(_, change)| {
             filter
                 .state
@@ -65,7 +61,7 @@ pub(super) fn run(view: &View, filter: Filter) -> Handled {
     let stalled = |m: &str| rows.iter().any(|row| row.id == m && row.stall);
     let scope = match (filter.m, filter.n, &ns) {
         (Some(m), _, _) => format!("{m} 的"),
-        (None, Some(n), _) => format!("{n} 请求的及 {} 的", bound.join("、")),
+        (None, Some(n), _) => format!("{n} 绑定的 {}", bound.join("、")),
         (None, None, Some(ns)) => format!("NS {}", view.ns_label(ns)),
         (None, None, None) => "全部".to_owned(),
     };

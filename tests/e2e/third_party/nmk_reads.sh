@@ -5,7 +5,8 @@
 # open changes and states, 停摆 on an M not running with an unclaimed change, 有在途变更没人做 on an
 # idle M, 疑似空转 after empty turns and cleared by a new command), `change C` (node, document,
 # branch, holds, questions; mail bodies only for its M and its declared K), `docs` (owner by
-# ancestor inheritance, unfinished only, --ns, NODE), `questions` / `question D`, `log`,
+# ancestor inheritance, unfinished only, --ns, NODE), `todo` (documents against the ledger),
+# `questions` / `question D`, `log`,
 # `overview`, `--json`, and the read limit (per caller and K name: 20 K reading in
 # parallel pass, the 21st read of one K is refused with when to retry); a target branch behind its
 # remote is marked on the M of its open changes and nothing moves it.
@@ -135,6 +136,24 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
   File.write(File.join(spec, 'ps', 'p001.shop', 't002.task-done.md'), "# Done\n\n## [x]cccccc Old step\nDone.\n")
   File.write(File.join(spec, 'ps', 'p002.search', 'root.md'), "# search\n")
   File.write(File.join(spec, 'ps', 'p002.search', 't003.task-find.md'), "# Find\n\n## [ ]dddddd Fuzzy find\nFind.\n")
+  File.write(File.join(spec, 'ps', 'p001.shop', 't004.task-todo.md'), <<~MD)
+    # Todo
+
+    [1] then [2].
+
+    ## [ ]eeeeee First
+    First.
+
+    ## [ ]ffffff Second
+    Second.
+
+    ## [ ]gggggg Dropped once
+    Dropped.
+
+    ## References
+    [1] shop#eeeeee
+    [2] shop#ffffff（前置：[1]）
+  MD
   git = ['git', '-C', @workspace]
   raise 'cannot create the trunk' unless system(*git, 'init', '-q', '-b', 'main') &&
     system(*git, 'config', 'user.name', 'NMK Fixture') &&
@@ -171,6 +190,11 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     check(rows.all? { |r| r['owner'].nil? }, 'nothing owned before assignment', rows)
     puts "ok spec IDs: #{repo}, #{a}, #{d}"
 
+    # Nothing owned yet: every unticked step is listed as without an M.
+    text = out('c-main', ['todo'])
+    check(text.start_with?('待办 · NS Main · 没开工 0 · 等前置 0 · 没人做的变更 0 · 在做 0 · 没有 M 6') && text.include?("#{a}「CSV export」") &&
+          text.include?("#{node.('/ffffff')}「Second」 · 等 #{node.('/eeeeee')}") && !text.include?('cccccc'), 'todo: steps without an M', text)
+
     # 2. Seed the ledger: NS Main (n1 -> m1, m1, m2 with k13 on c1) and NS Search (m3), owners on
     # the repository, a task and a project; c1 developing, c2 unclaimed (m2 runs), c3 unclaimed
     # in Search (m3 stopped by its Main, so gsdv does not start it), c4 landed; questions of k13, m1 and the Main; mail on c1.
@@ -186,16 +210,17 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     )
     ledger['bindings'] = [{n: 'n1', m: 'm1'}]
     ledger['doc_owner'] = {repo => 'm1', t001 => 'm2', p002 => 'm3'}
-    change = lambda do |m, ns, node_id, kind, text, extra = {}|
-      {ns: ns, m: m, source: m, node: node_id, kind: kind, text: text, at: now - 5 * 60_000, branch: "nmk/#{ns}/x"}.merge(extra)
+    change = lambda do |m, ns, node_id, text, extra = {}|
+      {ns: ns, m: m, node: node_id, text: text, at: now - 5 * 60_000, branch: "nmk/#{ns}/x"}.merge(extra)
     end
     ledger['changes'] = {
-      'c1' => change.('m2', 'main', a, 'development', 'CSV 导出', amendments: ['只要 UTF-8'],
+      'c1' => change.('m2', 'main', a, 'CSV 导出', amendments: ['只要 UTF-8'],
                       blocks: [{id: 7, action: {work: {agent: 'k13'}}, reason: '', since: now - 60_000,
                                 waits_for: [{question: 'd1'}]}]),
-      'c2' => change.('m2', 'main', b, 'development', 'Excel 导出'),
-      'c3' => change.('m3', 'search', d, 'development', '模糊查找'),
-      'c4' => change.('m1', 'main', p001, 'smoke', '跑一遍导出', source: 'n1', landed_at: now - 60_000)
+      'c2' => change.('m2', 'main', b, 'Excel 导出'),
+      'c3' => change.('m3', 'search', d, '模糊查找'),
+      'c4' => change.('m1', 'main', p001, '商店说明', landed_at: now - 60_000),
+      'c5' => change.('m1', 'main', node.('/gggggg'), 'Dropped once', cancelled: {reason: '先不做', by: 'c-main', at: now - 60_000})
     }
     ledger['changes'].each { |id, record| record[:branch] = "nmk/#{record[:ns]}/#{id}" }
     ledger['declarations'] = {'m2' => {'k13' => ['c1']}}
@@ -213,7 +238,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     }
     ledger['mail'] = [{seq: 1, m: 'm2', change: 'c1', kind: 'doc_change', text: 'n1 changed aaaaaa: SECRET-BODY-7',
                        at: now - 3 * 60_000, read_m: true}]
-    ledger['serials'] = {change: 4, question: 4, mail: 1, n: 2, m: 3}
+    ledger['serials'] = {change: 5, question: 4, mail: 1, n: 2, m: 3}
     File.write(ledger_path, JSON.pretty_generate(ledger))
     start_tui
     # Rows: c-main, n1, n2, m1, m2 (NS Main), c-search, m3 (NS Search).
@@ -233,13 +258,13 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     check(text.include?("  ⚠ 待指定 M：#{t002}（n1 改的）没有 M → 待确认 d4"), 'status shows the route question', text)
     check(text.include?('N n1「ui」在跑 → m1') && text.include?('N n2「spare」休眠 → 未绑定 M'), 'status N rows', text)
     check(text.match?(/M m2「export」在跑·空闲 · K k13\(c1\) · 未读 0 · 在途 2/), 'status m2 row', text)
-    check(text.match?(%r{c1 开发 m2/k13 等 d1 (?:\d+ 分钟|刚刚) · #{Regexp.escape(a)}「CSV export」 · 未读 1}), 'status c1 waiting for d1, 1 unread for k13', text)
-    check(text.match?(%r{c2 开发 m2/— 等派工 \d+ 分钟 · #{Regexp.escape(b)}「Excel export」 · ⚠无人认领}), 'status c2 unclaimed', text)
+    check(text.match?(%r{c1 m2/k13 等 d1 (?:\d+ 分钟|刚刚) · #{Regexp.escape(a)}「CSV export」 · 未读 1}), 'status c1 waiting for d1, 1 unread for k13', text)
+    check(text.match?(%r{c2 m2/— 等派工 \d+ 分钟 · #{Regexp.escape(b)}「Excel export」 · ⚠无人认领}), 'status c2 unclaimed', text)
     check(text.include?('⚠ 有在途变更没人做：c2（m2 空闲、没有未读'), 'idle m2 with unclaimed c2 marked', text)
     check(!text.include?('停摆') && text.include?('其他 NS：`status --all`'), 'no stall in NS Main; other NS hinted', text)
     text = out('c-main', ['status', '--ns', 'Search'])
     check(text.include?('M m3「finder」未运行（已停） · K 0 · 未读 0 · 在途 1'), 'status m3 row', text)
-    check(text.include?('c3 开发 m3/— 等派工') && text.include?('⚠停摆'), 'c3 marked stalled', text)
+    check(text.include?('c3 m3/— 等派工') && text.include?('⚠停摆'), 'c3 marked stalled', text)
     check(text.include?('⚠ 停摆：c3 在途，m3 不在跑（它的 K 随它停）→ 主对话 `m start m3`'), 'm3 stall mark', text)
     status = JSON.parse(out('c-main', ['--json', 'status', '--all']))
     m3 = status['ns'].find { |ns| ns['id'] == 'search' }['m'].first
@@ -250,22 +275,38 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
 
     # 4. changes: filters by NS, M, N and state; marks on the lines and the M marks after them.
     text = out('n1', ['changes'])
-    check(text.start_with?('变更 · NS Main · 在途 2') && text.include?('c1 开发') && text.include?('c2 开发') &&
+    check(text.start_with?('变更 · NS Main · 在途 2') && text.include?('c1 m2') && text.include?('c2 m2') &&
           !text.include?('c3 ') && !text.include?('c4 '), 'changes of the caller NS', text)
     check(text.include?('m2：⚠ 有在途变更没人做'), 'changes lists the M mark', text)
     text = out('n1', ['changes', '--m', 'm3'])
-    check(text.include?('c3 开发 m3/— 等派工') && text.include?('⚠停摆') && text.include?('m3：⚠ 停摆'), 'changes --m m3 stalled', text)
+    check(text.include?('c3 m3/— 等派工') && text.include?('⚠停摆') && text.include?('m3：⚠ 停摆'), 'changes --m m3 stalled', text)
     text = out('n1', ['changes', '--state', 'landed'])
-    check(text.include?('c4 smoke←n1 m1/— 已合入') && !text.include?('c1 '), 'changes --state landed', text)
+    check(text.include?('c4 m1/— 已合入') && !text.include?('c1 '), 'changes --state landed', text)
     text = out('n1', ['changes', '--n', 'n1', '--state', 'all'])
-    check(text.include?('c4 smoke←n1') && !text.include?('c1 '), 'changes --n n1: its request and m1', text)
+    check(text.start_with?('变更 · n1 绑定的 m1') && text.include?('c4 m1/—') && !text.include?('c1 '), 'changes --n n1: those of its m1', text)
     row = run('n1', ['changes', '--state', 'x'])
     check(row['status'] == 1 && row['err'].include?('--state takes open, landed or all'), 'bad --state refused', row)
     puts 'ok changes: NS, --m, --n, --state, marks'
 
+    # todo: the documents against the ledger, per scope.
+    e, f, g = node.('/eeeeee'), node.('/ffffff'), node.('/gggggg')
+    text = out('m1', ['todo'])
+    check(text.start_with?('待办 · m1 的 · 没开工 2 · 等前置 1 · 没人做的变更 0 · 在做 0 · 没有 M 0'), 'todo of m1', text)
+    todo = JSON.parse(out('m1', ['--json', 'todo']))['todo']
+    check(todo['not_started'].map { |s| s['node'] }.sort == [e, g], 'not started, the cancelled c5 step again', todo)
+    check(todo['waiting'].map { |s| [s['node'], s['waits']] } == [[f, [e]]], 'a step waiting for its prerequisite', todo)
+    text = out('m2', {argv: ['todo'], as: 'k13'})
+    check(text.start_with?('待办 · m2 的 · 没开工 0 · 等前置 0 · 没人做的变更 1 · 在做 1 · 没有 M 0') && text.include?('c1 m2/k13 等 d1') &&
+          text.include?('c2 m2/— 等派工'), 'a K sees its M: c2 unclaimed, c1 in work', text)
+    text = out('n1', ['todo', '--ns', 'search'])
+    check(text.start_with?('待办 · NS Search · 没开工 0 · 等前置 0 · 没人做的变更 1') && text.include?('c3 m3/—'), 'todo --ns', text)
+    text = out('n1', ['todo', '--all'])
+    check(text.start_with?('待办 · 全部 NS · 没开工 2 · 等前置 1 · 没人做的变更 2 · 在做 1 · 没有 M 0'), 'todo --all', text)
+    puts 'ok todo: groups, prerequisite, a cancelled change, no M, scopes'
+
     # 5. change C: everything; mail bodies only for m2 and its K k13.
     text = out('m2', ['change', 'c1'])
-    check(text.start_with?('c1 开发 · NS Main · m2「export」· K k13 · 等 d1'), 'change header', text)
+    check(text.start_with?('c1 · NS Main · m2「export」· K k13 · 等 d1'), 'change header', text)
     check(text.include?("节点 #{a}「CSV export」") && text.include?('文档 ') && text.include?('t001.task-export.md'), 'change node and document', text)
     check(text.include?("文档归属 m2（指定在 #{t001}）") && text.include?('内容：CSV 导出') && text.include?('补充 1：只要 UTF-8'), 'change owner, text, amendment', text)
     check(text.include?('分支 nmk/main/c1') && text.include?('worktree 还没建'), 'change branch and worktree', text)
@@ -293,10 +334,10 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     check(lines.include?("  #{p001}「#{title.(p001)}」 · 归 m1（继承自 #{repo}） · 下有在途 2"), 'project inherits from the repository', text)
     check(lines.include?("    #{t001}「#{title.(t001)}」 · 归 m2 · 下有在途 2"), 'task assigned to m2', text)
     check(lines.include?("      #{a}「CSV export」 · 归 m2（继承自 #{t001}） · 待确认 1"), 'step inherits the nearest owner', text)
-    check(lines.any? { |line| line.start_with?('        c1 开发 m2/k13') }, 'open change under its step', text)
+    check(lines.any? { |line| line.start_with?('        c1 m2/k13') }, 'open change under its step', text)
     check(lines.include?("  #{p002}「#{title.(p002)}」 · 归 m3 · 下有在途 1"), 'project of NS Search owned by m3', text)
     check(lines.include?("      #{d}「Fuzzy find」 · 归 m3（继承自 #{p002}）"), 'Search step inherits m3', text)
-    check(lines.any? { |line| line.start_with?('        c3 开发 m3/— 等派工') && line.end_with?('⚠停摆') }, 'stalled change under its step', text)
+    check(lines.any? { |line| line.start_with?('        c3 m3/— 等派工') && line.end_with?('⚠停摆') }, 'stalled change under its step', text)
     check(!text.include?('cccccc'), 'finished step hidden', text)
     text = out('n1', ['docs', '--all'])
     check(text.include?("#{c}「Old step」 · 归 m1（继承自 #{repo}） · ✓"), 'docs --all shows the ticked step', text)
@@ -316,7 +357,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     text = out('m1', ['questions', '--mine'])
     check(text.include?('· 1 项') && text.include?('d2 m1') && !text.include?('d1 '), 'm1 --mine', text)
     text = out('c-main', ['question', 'd1'])
-    check(text.start_with?('d1 · NS Main · 待确认（焦点）') && text.include?('提问 m2:k13 · 变更 c1 开发') &&
+    check(text.start_with?('d1 · NS Main · 待确认（焦点）') && text.include?('提问 m2:k13 · 变更 c1 ') &&
           text.include?("选项：1. 只要 CSV  2. CSV 和 Excel") && text.include?("说明：\n## 取舍"), 'question D in full', text)
     puts 'ok questions: NS list with focus, --mine (M with its K), question D'
 
@@ -395,7 +436,7 @@ end
 # 13. A target branch behind its remote (a local bare repository): marked with the changes on it;
 # gsdv moves no branch; the user's pull clears it; no remote and an unreachable one stay silent.
 require File.expand_path('tests/e2e/fixtures/nmk_v2_tui.rb')
-one = {ns: 'main', m: 'm1', source: 'c-main', node: 'workspace#p001', kind: 'research', text: 'look', at: 1}
+one = {ns: 'main', m: 'm1', node: 'workspace#p001', text: 'look', at: 1}
 remote_ledger = {agents: {'m1' => {ns: 'main', role: 'm', label: 'dev'}}, serials: {change: 2, m: 1},
                  branches: {repos: {'' => 'main'}},
                  changes: {'c1' => one.merge(branch: 'nmk/main/c1'), 'c2' => one.merge(branch: 'nmk/main/c2', landed_at: 2)}}

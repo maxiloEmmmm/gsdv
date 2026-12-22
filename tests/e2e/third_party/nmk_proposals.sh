@@ -7,7 +7,8 @@
 #   2. assign and document routing: a step inherits its task's M, a step-level assign overrides
 #      it, an unowned node edited by the main dialogue becomes a "which M" 待确认 (an N bound to
 #      several M adds to the same one), an N bound to one M sends it there; answering the
-#      待确认 with an M assigns the node and mails the parked change;
+#      待确认 with an M assigns the node and mails the parked change; `assign` also mails the M
+#      one list of the unfinished steps it takes over;
 #   3. `m stop` of an M with open changes goes through a ConfirmStopM 待确认 and --yes stops its
 #      process; an idle M stops at once; `m start` brings it back.
 #   4. a plain agent (the workspace's Agents view, not an NMK role) runs `gsdv spec submit` on a
@@ -57,7 +58,8 @@ LEDGER = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'n2' => {ns: 'm
 NmkV2Tui.run('proposals', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   t.add_files('gsdv-spec/ps/p001.shop/root.md' => "# app\n\n项目说明。\n",
               'gsdv-spec/ps/p001.shop/t001.task-shop.md' => SHOP,
-              'gsdv-spec/ps/p001.shop/t002.task-misc.md' => MISC)
+              'gsdv-spec/ps/p001.shop/t002.task-misc.md' => MISC,
+              'gsdv-spec/ps/p001.shop/t003.task-done.md' => "# done\n\n做完了。\n\n## [x]fffff6 旧的\n\n旧的。\n")
   files = File.join(t.run_dir, 'files')
   FileUtils.mkdir_p(files)
   # A spec edit by `id` of `node`, e.g. edit.call('n2', 'aaaaa1', '导出 CSV。', '导出 CSV 和 PDF。').
@@ -123,9 +125,20 @@ NmkV2Tui.run('proposals', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
 
   # 2. assign and document routing.
   row = t.run('c-main', ['assign', 'workspace#p001/t001', 'm1'])
-  t.check(row['status'].zero? && row['out'].include?('归 m1'), 'assign a task', row)
+  t.check(row['status'].zero? && row['out'].include?('归 m1') && row['out'].include?('2 个没完成的 step 已发信给它'), 'assign a task', row)
   row = t.run('c-main', ['assign', 'workspace#p001/t001/bbbbb2', 'm2'])
-  t.check(row['status'].zero?, 'assign a step of it to another M', row)
+  t.check(row['status'].zero? && row['out'].include?('1 个没完成的 step'), 'assign a step of it to another M', row)
+  # Again: bbbbb2 has its own owner now, so only aaaaa1 is listed; a finished task lists nothing.
+  row = t.run('c-main', ['assign', 'workspace#p001/t001', 'm1'])
+  t.check(row['out'].include?('1 个没完成的 step'), 'a more specific owner is respected', row)
+  row = t.run('c-main', ['assign', 'workspace#p001/t003', 'm1'])
+  t.check(row['status'].zero? && !row['out'].include?('没完成'), 'nothing unfinished: nothing listed', row)
+  ledger = t.saved('the hand-over mails') { |l| l['mail'].to_a.count { |m| m['kind'] == 'assigned' } == 3 }
+  first, second, third = ledger['mail'].select { |m| m['kind'] == 'assigned' }
+  t.check(first['m'] == 'm1' && first['text'].include?('aaaaa1「导出订单」') && first['text'].include?('bbbbb2'), 'one mail lists both steps', first)
+  t.check(second['m'] == 'm2' && second['text'].include?('bbbbb2') && !second['text'].include?('aaaaa1'), 'm2 gets its step', second)
+  t.check(third['m'] == 'm1' && !third['text'].include?('bbbbb2'), 'm1 without bbbbb2', third)
+  t.wait_for('m1 and m2 started for their mail', 60) { t.pids('m1').any? && t.pids('m2').any? }
   t.open('n2')
   row = edit.call('n2', 'aaaaa1', '导出 CSV。', '导出 CSV 和 PDF。')
   t.check(row['status'].zero? && row['out'].include?('文档变更 workspace#p001/t001/aaaaa1 → m1'), 'a step inherits its task\'s M', row)
@@ -152,12 +165,14 @@ NmkV2Tui.run('proposals', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   ledger = t.saved('ccccc3 belongs to m2') { |l| l.dig('doc_owner', 'workspace#p001/t002/ccccc3') == 'm2' }
   parked = ledger['mail'].find { |m| m['m'] == 'm2' && m['text'].include?('workspace#p001/t002/ccccc3') }
   t.check(parked && parked['text'].include?('日志') && question.(ledger, 'd5')['state']['state'] == 'answered', 'the parked change mailed to m2', ledger['mail'])
+  t.check(ledger['mail'].count { |m| m['text'].include?('ccccc3') } == 1, 'the answered step is mailed once, not listed again', ledger['mail'])
   puts 'ok routing: inherited, step override, unowned -> 待确认 (one per node), N with one M, answer assigns'
 
   # 3. m stop / m start.
   t.open('n1')
-  row = t.run('n1', ['submit', 'smoke', 'aaaaa1', '跑一遍导出'])
-  t.check(row['status'].zero? && row['out'].include?('m1'), 'an open change for m1', row)
+  t.wait_for('m1 runs') { File.size?(t.peer('m1', '.json')) && t.alive?(t.pids('m1').last) }
+  row = t.run('m1', ['start', 'workspace#p001/t001/aaaaa1'])
+  t.check(row['status'].zero?, 'an open change for m1', row)
   row = t.run('c-main', ['m', 'stop', 'm1'])
   t.check(row['status'].zero? && row['out'].include?('已进待确认 d6'), 'm stop with open changes asks first', row)
   row = t.run('c-main', ['m', 'stop', 'm2'])

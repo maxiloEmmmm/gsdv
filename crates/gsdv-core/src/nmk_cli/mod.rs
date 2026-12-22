@@ -12,7 +12,6 @@ mod plain;
 mod skills_test;
 
 use crate::agent::AgentKind;
-use crate::nmk_model::NmkTaskKind;
 use crate::nmk_socket::CallFlags;
 use crate::nmk_verify::NmkCaseClaim;
 use anyhow::{Context, Result, bail};
@@ -42,9 +41,6 @@ pub enum Command {
         /// True after a prompt or tool activity, false on Stop or SessionEnd.
         busy: bool,
     },
-    /// Provider hook: a sub-agent of the session (a K inside its M) finished, e.g. Claude
-    /// SubagentStop with agent_id "a5d1…". The M's next turn is fed by it, not a spin.
-    SubagentStop,
     /// Any role: the caller's role rules as plain text (K: `--as kNN rules`).
     Rules,
     /// Any role: who gsdv takes the caller for, e.g. "m1:k13 (K of m1, NS Main)".
@@ -56,13 +52,20 @@ pub enum Command {
         /// `--all`: every NS.
         all: bool,
     },
+    /// Any role: what is left to do, checked against the documents, e.g. `todo --all`.
+    Todo {
+        /// `--ns NS`: one NS; None for the caller's scope (an M's own, a K its M's, else the NS).
+        ns: Option<String>,
+        /// `--all`: every NS.
+        all: bool,
+    },
     /// Any role: changes with state, K and marks, e.g. `changes --m m1 --state all`.
     Changes {
         /// `--ns NS`: one NS; None for the caller's (every NS with `--m` / `--n`).
         ns: Option<String>,
         /// `--m M`: one M's changes.
         m: Option<String>,
-        /// `--n N`: the changes N requested and those of the M it is bound to.
+        /// `--n N`: the changes of the M that N is bound to.
         n: Option<String>,
         /// `--state open|landed|all`, open by default.
         state: StateFilter,
@@ -199,17 +202,6 @@ pub enum Command {
         /// `--why`.
         why: Option<String>,
     },
-    /// Main or N: request a smoke or research of a node from an M.
-    Submit {
-        /// Smoke or research (development is opened by the M with `start`).
-        kind: NmkTaskKind,
-        /// The node, e.g. "shop#p1".
-        node: String,
-        /// What to check.
-        text: String,
-        /// `--m M`: the M, when the caller is bound to several.
-        m: Option<String>,
-    },
     /// Main or N: cancel a change for good (branch kept).
     Cancel {
         /// The change.
@@ -244,14 +236,14 @@ pub enum Command {
         /// `--invalidates CASE` (repeatable).
         invalidates: Vec<String>,
     },
-    /// N (its own smoke / research) or M: accept a delivery round.
+    /// M: accept a round gsdv handed it to read the diff.
     Accept {
         /// The change.
         change: String,
         /// The round, e.g. 2.
         round: u64,
     },
-    /// N (its own smoke / research) or M: send a delivery round back.
+    /// M: send such a round back to its K.
     Return {
         /// The change.
         change: String,
@@ -295,13 +287,6 @@ pub enum Command {
         id: String,
         /// Why.
         reason: String,
-    },
-    /// M: hand in a smoke / research round.
-    Review {
-        /// The change.
-        change: String,
-        /// Summary.
-        summary: String,
     },
     /// M: hold work on a change until changes land or questions are settled.
     Block {
@@ -423,10 +408,10 @@ impl Command {
         match self {
             Self::RegisterSession { .. } => "register-session",
             Self::ClaudeActivity { .. } => "claude-activity",
-            Self::SubagentStop => "subagent-stop",
             Self::Rules => "rules",
             Self::Whoami => "whoami",
             Self::Status { .. } => "status",
+            Self::Todo { .. } => "todo",
             Self::Changes { .. } => "changes",
             Self::Change { .. } => "change",
             Self::Docs { .. } => "docs",
@@ -445,7 +430,6 @@ impl Command {
             Self::SpecAddProject { .. } => "spec add-project",
             Self::SpecInit { .. } => "spec init",
             Self::SpecDrop { .. } => "spec drop",
-            Self::Submit { .. } => "submit",
             Self::Cancel { .. } => "cancel",
             Self::Fact { .. } => "fact",
             Self::Branch { .. } => "branch",
@@ -458,7 +442,6 @@ impl Command {
             Self::Declarations => "declarations",
             Self::Ask { .. } => "ask",
             Self::Withdraw { .. } => "withdraw",
-            Self::Review { .. } => "review",
             Self::Block { .. } | Self::BlockHold { .. } => "block",
             Self::Continue { .. } => "continue",
             Self::Halt { .. } => "halt",
@@ -475,7 +458,7 @@ impl Command {
     pub fn is_signal(&self) -> bool {
         matches!(
             self,
-            Self::RegisterSession { .. } | Self::ClaudeActivity { .. } | Self::SubagentStop
+            Self::RegisterSession { .. } | Self::ClaudeActivity { .. }
         )
     }
 
@@ -487,6 +470,7 @@ impl Command {
             Self::Rules
                 | Self::Whoami
                 | Self::Status { .. }
+                | Self::Todo { .. }
                 | Self::Changes { .. }
                 | Self::Change { .. }
                 | Self::Docs { .. }
@@ -510,6 +494,7 @@ Any role (read-only):
   rules                                    your role's rules (K: --as kNN rules)
   whoami                                   who gsdv takes you for
   status [--ns NS | --all]                 NS, N, M rows (K, unread, open changes, 停摆 / 空转)
+  todo [--ns NS | --all]                   unticked steps not started, waiting, without an M; open changes
   changes [--ns NS] [--m M] [--n N] [--state open|landed|all]
                                            changes with state, K, unread and marks
   change C                                 everything about one change
@@ -527,7 +512,7 @@ Main dialogue (c):
   assign NODE M                            hand a document node to an M
   m stop M | m start M
   cancel C REASON
-  spec …, submit smoke|research …          as N
+  spec …, fact, branch, amend              as N
 N:
   spec edit NODE --old-file F --new-file F --why T
   spec add-step REPO#PPPP/TTTT --title T --file F --why T
@@ -536,12 +521,10 @@ N:
   spec add-project REPO --name N --file F --why T
   spec init REPO --file F --why T
   spec drop NODE --why T
-  submit smoke|research NODE TEXT [--m M]
   fact TEXT --scope NODE
   branch [REPO|REPO#STEP [BRANCH [--from BASE] | --unset]]
   amend C --invalidates CASE [--invalidates CASE]… TEXT
   cancel C REASON
-  accept C ROUND | return C ROUND FEEDBACK   your own smoke / research
 M:
   inbox
   start NODE                               open a development change on a step
@@ -549,8 +532,7 @@ M:
   declarations
   ask QUESTION [--option A]… [--recommend A] [--detail-file F] [--change C]
   withdraw D REASON
-  accept C ROUND | return C ROUND FEEDBACK
-  review C SUMMARY                         hand in a smoke / research round
+  accept C ROUND | return C ROUND FEEDBACK   a round gsdv handed you to read the diff
   block C REASON --wait ID…
   block C --hold land --wait ID…
   continue C

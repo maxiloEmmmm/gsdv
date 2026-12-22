@@ -1,5 +1,4 @@
 use super::*;
-use crate::nmk_model::NmkTaskKind;
 
 /// Main NS with n1, m1, m2 and NS "search" with m3; no bindings.
 fn setup() -> Ledger {
@@ -80,14 +79,7 @@ fn doc_change_goes_to_the_open_change_of_its_node_else_to_the_owner_in_full() {
     assert_eq!(first.change, None);
 
     let change = ledger
-        .open_change(
-            "m1",
-            "shop#p1/t1/s1",
-            NmkTaskKind::Development,
-            "m1",
-            "导出",
-            2,
-        )
+        .open_change("m1", "shop#p1/t1/s1", "导出", 2)
         .unwrap();
     assert_eq!(ledger.changes[&change].branch, format!("nmk/main/{change}"));
     // The node now belongs to m2, but the open change keeps its M.
@@ -103,62 +95,4 @@ fn doc_change_goes_to_the_open_change_of_its_node_else_to_the_owner_in_full() {
         Err(LedgerError::NoOwner("other#p1".into()))
     );
     assert_eq!(ledger.unread_m("m1"), 2);
-}
-
-#[test]
-fn smoke_request_routes_like_a_doc_change_or_to_a_named_bound_m() {
-    let mut ledger = setup();
-    ledger.bind("n1", "m1").unwrap();
-    let change = ledger
-        .request("n1", "shop#p1", NmkTaskKind::Smoke, "跑一遍", None, 1)
-        .unwrap();
-    assert_eq!(ledger.changes[&change].m, "m1");
-    assert_eq!(ledger.changes[&change].source, "n1");
-    assert_eq!(ledger.mail.back().unwrap().kind, MailKind::Request);
-    assert_eq!(
-        ledger.mail.back().unwrap().change.as_deref(),
-        Some(change.as_str())
-    );
-
-    assert_eq!(
-        ledger.request("n1", "shop#p1", NmkTaskKind::Research, "查", Some("m2"), 2),
-        Err(LedgerError::NotBound {
-            n: "n1".into(),
-            m: "m2".into()
-        })
-    );
-    let by_main = ledger
-        .request(
-            "c-main",
-            "shop#p1",
-            NmkTaskKind::Research,
-            "查",
-            Some("m2"),
-            3,
-        )
-        .unwrap();
-    assert_eq!(ledger.changes[&by_main].m, "m2");
-    assert_eq!(
-        ledger.request(
-            "c-main",
-            "shop#p1",
-            NmkTaskKind::Research,
-            "查",
-            Some("m3"),
-            4
-        ),
-        Err(LedgerError::CrossNs {
-            n: "c-main".into(),
-            m: "m3".into()
-        })
-    );
-    assert_eq!(
-        ledger.request("n1", "shop#p1", NmkTaskKind::Development, "做", None, 5),
-        Err(LedgerError::NotRequestKind)
-    );
-    ledger.bind("n1", "m2").unwrap();
-    assert!(matches!(
-        ledger.request("n1", "shop#p9", NmkTaskKind::Smoke, "跑", None, 6),
-        Err(LedgerError::Ambiguous { .. })
-    ));
 }

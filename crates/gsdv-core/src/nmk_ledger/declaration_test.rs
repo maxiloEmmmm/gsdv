@@ -1,5 +1,4 @@
 use super::*;
-use crate::nmk_model::NmkTaskKind;
 
 /// m1 with open changes c1, c2, c3 and m2 with c4.
 fn setup() -> Ledger {
@@ -7,9 +6,7 @@ fn setup() -> Ledger {
     ledger.add_agent(MAIN_NS, AgentRole::M, "pay").unwrap();
     ledger.add_agent(MAIN_NS, AgentRole::M, "ship").unwrap();
     for (m, node) in [("m1", "s1"), ("m1", "s2"), ("m1", "s3"), ("m2", "s4")] {
-        ledger
-            .open_change(m, node, NmkTaskKind::Development, m, "做", 1)
-            .unwrap();
+        ledger.open_change(m, node, "做", 1).unwrap();
     }
     ledger
 }

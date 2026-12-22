@@ -43,8 +43,8 @@ fn nmk_role_settings_and_agent_actions() {
             "m1": {"ns": "main", "role": "m", "label": "alpha",
                    "sessions": {"codex": M1_SESSION}, "session_providers": {"codex": ""}}
         },
-        "changes": {"c3": {"ns": "main", "m": "m1", "source": "m1", "node": "shop#p1/t1/s1",
-                           "kind": "development", "text": "s1", "at": 1, "branch": "nmk/main/c3"}},
+        "changes": {"c3": {"ns": "main", "m": "m1", "node": "shop#p1/t1/s1",
+                           "text": "s1", "at": 1, "branch": "nmk/main/c3"}},
         "serials": {"n": 1, "m": 1, "change": 3}
     });
     let workspace = nmk_workspace(

@@ -6,8 +6,10 @@
 # Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one scene each):
 # own-makefile  A Makefile with all four lease targets of its own: m1 starts, the Makefile is
 #               untouched, no .gsdv/lease.mk, AGENTS.md records 「工作区 Makefile（自带）」.
-# discuss       Nothing provides leases: m1 does not start, n1 cannot be opened, Main's main
-#               dialogue runs and gets nothing from gsdv, nothing is written.
+# discuss       Nothing provides leases: m1 does not start, n1 and NS Shop's main dialogue cannot be
+#               opened, Main's main dialogue runs and gets nothing from gsdv, nothing is written.
+#               NS Main has exactly one gate 待确认, also after a restart; a click pastes it with
+#               how to settle it; `answer` and `withdraw` are refused.
 # setup-gsdv    A Makefile with other rules and no AGENTS.md: the main dialogue runs
 #               `gsdv lease setup gsdv`, which appends only `include .gsdv/lease.mk`, writes
 #               lease.mk, creates AGENTS.md with `## gsdv` and the record, prints the line; m1 starts.
@@ -34,7 +36,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
 E2eCases.declare({
   'own-makefile' => 'own Makefile with the four lease targets: nothing written but the AGENTS.md record, M starts',
-  'discuss' => 'no lease set: M not started, N refused, the main dialogue runs and gets nothing, nothing written',
+  'discuss' => 'no lease set: M not started, N and another NS main dialogue refused, one gate 待确认 also after a restart, a click pastes how to settle it, answer / withdraw refused',
   'setup-gsdv' => '`gsdv lease setup gsdv` writes lease.mk, appends the include, creates AGENTS.md `## gsdv`; M starts',
   'setup-local' => '`gsdv lease setup local` records local-only; M starts',
   'own-later' => 'legacy 「自行提供，进行中」 is no choice; four own targets + a main-dialogue turn -> gate passes, M starts',
@@ -45,8 +47,9 @@ LEGACY_LINE = '测试机租约：工作区 Makefile（自行提供，进行中�
 GSDV_LINE = '测试机租约：gsdv（机器登记在 .gsdv/machines.json，在工作区根目录用 make lease-* 申请和释放）'
 OWN_LINE = '测试机租约：工作区 Makefile（自带）'
 LOCAL_LINE = '测试机租约：只在本机测试'
-LEDGER = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'm1' => {ns: 'main', role: 'm', label: 'lab'}},
-          changes: {'c1' => {ns: 'main', m: 'm1', source: 'c-main', node: 'workspace#p001', kind: 'research',
+LEDGER = {ns: {'shop' => {label: 'Shop'}},
+          agents: {'c-shop' => {ns: 'shop', role: 'main', label: 'Shop'}, 'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'm1' => {ns: 'main', role: 'm', label: 'lab'}},
+          changes: {'c1' => {ns: 'main', m: 'm1', node: 'workspace#p001',
                              text: 'Check the lab', at: 1, branch: 'nmk/main/c1'}},
           serials: {change: 1, n: 1, m: 1}}
 
@@ -76,12 +79,24 @@ def main_env(t)
   JSON.parse(File.read(t.peer('c-main', '.json'))).slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID')
 end
 
+# The gate's pending items; requires exactly one, in NS Main, asked by gsdv, and returns its ID.
+# Example: gate_item(t) -> "d1".
+def gate_item(t)
+  gates = ->(l) { l['questions'].to_h.select { |_, q| q.dig('kind', 'kind') == 'gate' } }
+  ledger = t.saved('the gate item') { |l| gates.(l).any? { |_, q| q.dig('state', 'state') == 'pending' } }
+  t.check(gates.(ledger).size == 1 && gates.(ledger).values.first['ns'] == 'main', 'exactly one gate item, in NS Main', gates.(ledger))
+  gates.(ledger).keys.first
+end
+
 # Require: m1 did not start, n1 cannot be opened, the main dialogue runs and got nothing from
 # gsdv, the files are as given. Example: waiting(t, file, 'AGENTS.md' => '').
 def waiting(t, file, files)
   main_env(t)
+  gate_item(t)
+  t.show('c-shop')
   t.show('n1')
   sleep 3
+  t.check(t.pids('c-shop').empty?, 'the main dialogue of NS Shop started before the choice', t.pids('c-shop'))
   t.check(t.pids('m1').empty?, 'm1 started before the choice', t.pids('m1'))
   t.check(t.pids('n1').empty?, 'n1 started before the choice', t.pids('n1'))
   t.check(t.rows('c-main', '.inputs').none? { |row| row['via'] != 'terminal' }, 'the main dialogue got input from gsdv', t.rows('c-main', '.inputs'))
@@ -97,6 +112,7 @@ end
 # Wait for m1's first launch. Example: m1_started(t).
 def m1_started(t)
   t.wait_for('m1 started', 60) { t.pids('m1').any? }
+  t.saved('no gate item left') { |l| l['questions'].to_h.values.none? { |q| q.dig('kind', 'kind') == 'gate' && q.dig('state', 'state') == 'pending' } }
 end
 
 class NmkV2Tui
@@ -115,7 +131,25 @@ if E2eCases.run?('own-makefile')
 end
 
 if E2eCases.run?('discuss')
-  scene('discuss') { |t, file| waiting(t, file, 'AGENTS.md' => '', 'Makefile' => '') }
+  scene('discuss') do |t, file|
+    waiting(t, file, 'AGENTS.md' => '', 'Makefile' => '')
+    id = gate_item(t)
+    t.restart
+    sleep 3
+    t.check(gate_item(t) == id, 'the same item after a restart')
+    t.click_text(/#{id} gsdv /)
+    got = -> { t.rows('c-main', '.inputs').map { |row| row['text'] }.find { |text| text.include?("这是待确认 #{id}") } }
+    text = t.wait_for('c-main got the gate item', 60) { got.() }
+    ['gsdv lease setup local', 'gsdv lease setup gsdv', 'lease-acquire、lease-release、lease-take、lease-list', '不用 `answer`'].each do |part|
+      t.check(text.include?(part), "the gate text has #{part}", text)
+    end
+    t.saved('the gate item is the focus') { |l| l.dig('ns', 'main', 'focus') == id }
+    [['answer', id, '只在本机'], ['withdraw', id, '不管了']].each do |argv|
+      row = t.run('c-main', argv)
+      t.check(row['status'] == 1 && row['err'].include?('closes by itself'), "#{argv.first} refused", row)
+    end
+    gate_item(t)
+  end
 end
 
 if E2eCases.run?('setup-gsdv')

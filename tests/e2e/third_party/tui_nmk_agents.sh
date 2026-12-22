@@ -30,7 +30,7 @@ ask = lambda do |i|
 end
 LEDGER = {
   agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'm1' => {ns: 'main', role: 'm', label: 'alpha'}},
-  changes: {'c3' => {ns: 'main', m: 'm1', source: 'm1', node: 'shop#p1/t1/s1', kind: 'development', text: 's1',
+  changes: {'c3' => {ns: 'main', m: 'm1', node: 'shop#p1/t1/s1', text: 's1',
                      at: 1, branch: 'nmk/main/c3'}},
   declarations: {'m1' => {'k13' => ['c3']}},
   questions: (1..40).to_h { |i| ["d#{i}", ask.call(i)] },
@@ -214,7 +214,7 @@ end
 # 8. The marks the user has to see to, on the row they concern, in the words of `status`.
 one = {branches: {repos: {'' => 'main'}}, serials: {change: 1, m: 1},
        agents: {'m1' => {ns: 'main', role: 'm', label: 'dev'}, 'c-main' => {provider: 'claude'}},
-       changes: {'c1' => {ns: 'main', m: 'm1', source: 'c-main', node: 'workspace#p001', kind: 'research', text: 'look',
+       changes: {'c1' => {ns: 'main', m: 'm1', node: 'workspace#p001', text: 'look',
                           at: 1, branch: 'nmk/main/c1'}}}
 # The screen's tab column without line breaks and spaces, so a wrapped sentence reads as one.
 flat = ->(t) { t.screen.lines.map { |line| line.split('│')[2].to_s }.join.gsub(/\s/, '') }

@@ -10,7 +10,9 @@
 #      refused and d1 stays pending;
 #   3. the main dialogue answers d2 when the user types "done": d2 leaves the list and its
 #      asker m1 gets the answer by mail;
-#   4. "done" typed into an N reaches the N and changes nothing in the ledger.
+#   4. "done" typed into an N reaches the N and changes nothing in the ledger;
+#   5. two items clicked while the main dialogue still starts: only the last one is pasted, what
+#      the user typed meanwhile arrives too; the first stays pending.
 # Example: tests/e2e/third_party/nmk_pending_flow.sh [path/to/gsdv]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -91,6 +93,32 @@ NmkV2Tui.run('pending-flow', LEDGER) do |t|
   t.check(t.ledger['questions'] == questions && t.ledger['mail'] == mail, 'an N "done" changes no question or mail')
   t.check(t.rows('c-main', '.inputs').count { |r| r['text'] == 'done' } == 1, 'the main dialogue got no second done')
   puts 'ok done typed into an N changes nothing in the ledger'
+
+  # 5. Two clicks before the main dialogue reads keys: only the second item is pasted.
+  # The fake CLI waits for <peer>.hold to go before it leaves canonical mode.
+  t.restart
+  t.wait_for('m1 idle again') { t.pids('m1').any? }
+  t.open('m1') unless t.alive?(t.pids('m1').last)
+  t.check(t.run('m1', ['ask', '要不要分页？'])['status'].zero?, 'm1 asks d3')
+  t.saved('d3 pending') { |l| l.dig('questions', 'd3', 'state', 'state') == 'pending' }
+  File.write(t.peer('c-main', '.hold'), '')
+  launches = t.pids('c-main').size
+  seen = t.rows('c-main', '.inputs').size
+  t.keys('F7')
+  t.click_text(/d1 m1 /)
+  t.wait_for('c-main starting') { t.pids('c-main').size > launches }
+  t.saved('focus d1') { |l| l.dig('ns', 'main', 'focus') == 'd1' }
+  t.keys('-l', 'hi ')
+  t.click_text(/d3 m1 /)
+  t.saved('focus d3') { |l| l.dig('ns', 'main', 'focus') == 'd3' }
+  t.check(t.rows('c-main', '.inputs').size == seen, 'nothing written while the CLI starts')
+  File.delete(t.peer('c-main', '.hold'))
+  t.wait_for('c-main got d3', 60) { got.('这是待确认 d3：要不要分页？').positive? }
+  sleep 2
+  fresh = t.rows('c-main', '.inputs').drop(seen).map { |r| r['text'] }
+  t.check(fresh.size == 1 && fresh.first.start_with?('hi 这是待确认 d3') && !fresh.first.include?('d1'), 'only d3 pasted, after what the user typed', fresh)
+  t.check(t.ledger.dig('questions', 'd1', 'state', 'state') == 'pending', 'd1 stays pending')
+  puts 'ok two clicks while the main dialogue starts: only the last is pasted'
   puts 'PASS nmk_pending_flow'
 end
 RUBY

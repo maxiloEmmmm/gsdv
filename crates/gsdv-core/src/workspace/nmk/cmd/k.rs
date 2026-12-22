@@ -155,6 +155,8 @@ fn k_change(
 fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller, k: &str) -> Handled {
     let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
     let mail = ledger.read_inbox_k(&caller.agent, k);
+    rt.nmk_archive_mail(caller.index, &caller.agent);
+    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
     let mut text: Vec<String> = mail.iter().map(m::mail_line).collect();
     if text.is_empty() {
         text.push("没有新信。".to_owned());

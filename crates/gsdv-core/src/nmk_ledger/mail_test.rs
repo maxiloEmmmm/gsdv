@@ -1,14 +1,11 @@
 use super::*;
-use crate::nmk_model::NmkTaskKind;
 
 /// m1 with changes c1, c2; k13 declared on c1; c2 undeclared.
 fn setup() -> Ledger {
     let mut ledger = Ledger::default();
     ledger.add_agent(MAIN_NS, AgentRole::M, "pay").unwrap();
     for node in ["s1", "s2"] {
-        ledger
-            .open_change("m1", node, NmkTaskKind::Development, "m1", "做", 1)
-            .unwrap();
+        ledger.open_change("m1", node, "做", 1).unwrap();
     }
     ledger.declare("m1", "k13", &["c1"]).unwrap();
     ledger

@@ -1,5 +1,4 @@
 use super::*;
-use crate::nmk_model::NmkTaskKind;
 
 /// A ledger touching every record kind: NS, agents, binding, owner, change, declaration,
 /// worktree, question, mail.
@@ -10,9 +9,7 @@ fn busy_ledger() -> Ledger {
     let m = ledger.add_agent(MAIN_NS, AgentRole::M, "pay").unwrap();
     ledger.bind(&n, &m).unwrap();
     ledger.assign("shop#p1", &m).unwrap();
-    let change = ledger
-        .open_change(&m, "shop#p1/t1/s1", NmkTaskKind::Development, &m, "做", 1)
-        .unwrap();
+    let change = ledger.open_change(&m, "shop#p1/t1/s1", "做", 1).unwrap();
     ledger.declare(&m, "k13", &[&change]).unwrap();
     ledger.worktrees.insert(
         change.clone(),

@@ -214,7 +214,7 @@ impl WorkspaceRuntime {
     }
 
     /// Bring every workspace's M processes in line with its ledger once it changed (after each
-    /// event; cheap when nothing changed). Example: a mail to m1 -> nudge check; m1 marked
+    /// event; cheap when nothing changed). Example: a first mail to m1 -> it starts; m1 marked
     /// stopped -> its process ends.
     pub(in crate::workspace::nmk) fn nmk_reconcile_all(&mut self) {
         for index in 0..self.slots.len() {
@@ -243,7 +243,7 @@ impl WorkspaceRuntime {
     /// Bring the M processes of the workspace at `index` in line with its ledger: a stopped M's
     /// process ends; an M with work (open changes or unread mail) and no process of this gsdv
     /// run yet starts (gsdv restarted, a new M got its first mail) once the repositories it
-    /// commits in have a git identity; a running M with unread mail gets the nudge check. An M whose process exited is left to the user (no restart
+    /// commits in have a git identity. An M whose process exited is left to the user (no restart
     /// loop). Example: restart with m1 {c34 open} and m2 stopped -> m1 resumes, m2 stays down.
     pub(super) fn nmk_reconcile(&mut self, index: usize) {
         self.nmk_check_identity(index);
@@ -254,7 +254,7 @@ impl WorkspaceRuntime {
             return;
         };
         let work = ledger.ms_with_work();
-        let (mut stop, mut start, mut nudge) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut stop, mut start) = (Vec::new(), Vec::new());
         for (id, agent) in &ledger.agents {
             if agent.role != AgentRole::M {
                 continue;
@@ -264,9 +264,8 @@ impl WorkspaceRuntime {
                 if live {
                     stop.push(id.clone());
                 }
-            } else if live {
-                nudge.push(id.clone());
-            } else if work.contains(&id.as_str())
+            } else if !live
+                && work.contains(&id.as_str())
                 && matches!(self.nmk_identity_gate(index, id), IdentityGate::Open)
             {
                 start.push(id.clone());
@@ -282,9 +281,6 @@ impl WorkspaceRuntime {
                     view.statuses.insert(id, error);
                 }
             }
-        }
-        for id in nudge {
-            self.nmk_nudge(index, &id);
         }
         let rev = self.slots[index].data.nmk_ledger.rev();
         if let Some(view) = self.slots[index].nmk.as_mut() {

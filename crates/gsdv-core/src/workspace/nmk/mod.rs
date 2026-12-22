@@ -26,6 +26,7 @@ mod lease;
 mod ledger;
 mod line;
 mod load_check;
+mod mail_archive;
 mod nodes;
 mod pause;
 mod pending;
@@ -123,9 +124,9 @@ pub enum RuntimeEvent {
     Identity(PathBuf, Vec<(PathBuf, Option<String>)>),
     /// Target branches were compared with their remotes, e.g. (/w, [(. · main, true, 3 behind)]).
     Remotes(PathBuf, Vec<remote::RemoteLook>),
-    /// The transport's answer for an M's nudge: (workspace, M, process generation, nudge
-    /// number, result), e.g. (/w, "m1", g, 1, Err("codex queue exited with 1: …")).
-    Nudged(PathBuf, String, u128, u64, Result<(), String>),
+    /// The transport's answer for an M's nudge: (workspace, M, process generation, result),
+    /// e.g. (/w, "m1", g, Err("codex queue exited with 1: …")).
+    Nudged(PathBuf, String, u128, Result<(), String>),
 }
 
 /// Requests for the owning frontend, e.g. an unsuccessful mode switch opens a workspace dialog.
@@ -259,13 +260,16 @@ impl WorkspaceRuntime {
         (self.present)(Presentation::Toast(message.into(), level));
     }
     /// Apply an event from the application's drain, whatever view the workspace shows; then
-    /// bring the M processes in line with a changed ledger.
-    /// Example: `SocketReady` -> the awake guard starts; a command that mailed m1 -> m1's
-    /// nudge check.
+    /// bring the M processes in line with a changed ledger and drop the trees of closed changes.
+    /// Example: `SocketReady` -> the awake guard starts; a first mail to m1 -> m1
+    /// starts.
     pub fn handle(&mut self, event: RuntimeEvent) {
         self.handle_event(event);
         self.nmk_retry_waiting();
         self.nmk_reconcile_all();
+        for index in 0..self.slots.len() {
+            self.nmk_drop_closed_trees(index);
+        }
     }
 
     /// Apply one event. Example: `Tick` -> idle unshown N stop.
@@ -300,8 +304,8 @@ impl WorkspaceRuntime {
             RuntimeEvent::Tick => self.nmk_tick(),
             RuntimeEvent::Identity(path, found) => self.nmk_identity_checked(&path, found),
             RuntimeEvent::Remotes(path, looks) => self.nmk_remotes_looked(&path, looks),
-            RuntimeEvent::Nudged(path, id, generation, sent, result) => {
-                self.nmk_nudged(&path, &id, generation, sent, result)
+            RuntimeEvent::Nudged(path, id, generation, result) => {
+                self.nmk_nudged(&path, &id, generation, result)
             }
         }
     }

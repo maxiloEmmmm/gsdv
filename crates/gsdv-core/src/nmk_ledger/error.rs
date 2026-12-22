@@ -47,8 +47,6 @@ pub enum LedgerError {
         /// The editor's bound M, e.g. ["m1", "m2"].
         ms: Vec<String>,
     },
-    /// Development starts from document changes; only smoke and research are requested.
-    NotRequestKind,
     /// No change with this ID, e.g. "c9".
     UnknownChange(String),
     /// The change belongs to another M, e.g. ("c34", "m2").
@@ -93,6 +91,8 @@ pub enum LedgerError {
     NeedsVerdict(String),
     /// Only proposals and stop confirmations take confirm / reject, e.g. "d8".
     NotProposal(String),
+    /// The gate item closes only by settling the test-machine lease, e.g. "d3".
+    GateOpen(String),
     /// Only the asker or its NS's Main may withdraw, e.g. ("d155", "m2").
     NotAsker {
         /// The question, e.g. "d155".
@@ -125,10 +125,6 @@ impl std::fmt::Display for LedgerError {
                 "no M owns {node} and the editor is bound to {}: assign it to one",
                 ms.join(", ")
             ),
-            Self::NotRequestKind => write!(
-                f,
-                "development starts from document changes; request only smoke or research"
-            ),
             Self::UnknownChange(change) => write!(f, "no change {change}"),
             Self::ChangeOfOtherM { change, m } => write!(f, "{change} belongs to {m}"),
             Self::ChangeClosed(change) => write!(f, "{change} has landed or was cancelled"),
@@ -144,6 +140,10 @@ impl std::fmt::Display for LedgerError {
             },
             Self::NeedsVerdict(id) => write!(f, "{id} takes --yes or --no"),
             Self::NotProposal(id) => write!(f, "{id} takes a text answer"),
+            Self::GateOpen(id) => write!(
+                f,
+                "{id} closes by itself once the test-machine lease is settled: `gsdv lease setup gsdv|local`, or the lease-acquire, lease-release, lease-take and lease-list targets in the workspace Makefile"
+            ),
             Self::NotAsker { question, by } => {
                 write!(f, "{by} did not ask {question} and is not its Main")
             }

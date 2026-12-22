@@ -4,8 +4,8 @@
 # v2; run it repeatedly. One M m1 with 10 ready steps:
 #   1. (13) 10 changes opened, none declared, m1 running idle with nothing unread: the main
 #      dialogue's and m1's own `status` mark 有在途变更没人做 with all 10;
-#   2. (2) m1 busy (waiting for its sub-agents) when new work arrives: no nudge while busy, a K
-#      command's reply ends with 「未读 1 条」, one nudge right after m1 goes idle;
+#   2. (2) m1 busy (waiting for its sub-agents) when new work arrives: one nudge all the same (its
+#      CLI queues it), a K command's reply ends with 「未读 1 条」;
 #   3. (12) a provider storm (empty turns): m1 marked 疑似空转 and kept running, at most one
 #      nudge in flight; it reads its inbox afterwards and its K deliver and land;
 #   4. (18) m1's process killed twice while gsdv runs, with declared K on open changes: gsdv
@@ -66,7 +66,7 @@ begin
   check.(mine.scan('⚠无人认领').size >= 5, "m1's own status marks its unclaimed changes (it is busy while it asks)", mine)
   puts 'ok 13: 10 unclaimed changes on an idle M are marked for the main dialogue and the M'
 
-  # 2. Busy M: no nudge, the K's reply carries the unread line, one nudge at idle.
+  # 2. Busy M: one nudge, queued by its CLI; the K's reply carries the unread line.
   scene.json('m1', ['declare', 'k1', c[0]])
   before = nudges.()
   File.delete(scene.peer('m1', '.busy-done')) if File.exist?(scene.peer('m1', '.busy-done'))
@@ -74,23 +74,21 @@ begin
   scene.wait_for('m1 busy') { busy.() }
   row = scene.run('c-main', ['amend', c[0], '--invalidates', 'c001', '格式改了'])
   check.(row['status'].zero?, 'new work for m1 while it is busy', row)
-  sleep 1
-  check.(nudges.() == before, 'no nudge while m1 is busy', rows.('m1', '.nudges'))
-  started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  scene.wait_for('one nudge', 5) { nudges.() == before + 1 }
+  check.(busy.(), 'sent while m1 is busy')
   scene.wait_for('m1 turn over', 30) { File.exist?(scene.peer('m1', '.busy-done')) }
-  scene.wait_for('one nudge at idle', 15) { nudges.() == before + 1 }
-  waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
   sleep 2
   check.(nudges.() == before + 1, 'exactly one nudge', rows.('m1', '.nudges'))
   reply = scene.run('m1', {argv: ['whoami'], as: 'k1'})
   check.(reply['out'].include?('未读'), "a K's reply carries the unread line", reply)
   scene.json('m1', ['inbox'])
-  puts "ok 2: busy M gets no nudge; one nudge #{waited.round(1)} s after its turn ended"
+  puts 'ok 2: a busy M gets exactly one nudge for its unread mail'
 
   # 3. Storm: empty turns -> 疑似空转, process kept, no nudge pile-up; then work goes on.
   pid = pids.().last
   before = nudges.()
   scene.run('c-main', ['amend', c[0], '--invalidates', 'c001', '又改了'])
+  scene.wait_for('its nudge, before the storm') { nudges.() == before + 1 }
   publish_trigger(scene.peer('m1', '.storm'), '5')
   scene.wait_for('m1 marked 疑似空转', 40) { scene.journal.any? { |r| r['ev'] == 'spin' && r['agent'] == 'm1' && r['turns'] } }
   scene.wait_for('storm over', 40) { !busy.() }

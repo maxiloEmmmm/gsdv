@@ -1,6 +1,6 @@
 //! Where a change is, read from the ledger alone: the one derivation every read command and
 //! view uses for [`ChangeState`], and when the change got there.
-use crate::nmk_block::WaitTarget;
+use crate::nmk_block::{PREREQ_PREFIX, WaitTarget};
 use crate::nmk_ledger::{Change, Ledger, MergeStatus, ReviewStatus};
 use crate::nmk_progress::ChangeState;
 
@@ -20,6 +20,24 @@ pub fn change_state(ledger: &Ledger, id: &str, change: &Change) -> (ChangeState,
             .and_then(|mark| known(mark.at))
     });
     (shown, since)
+}
+
+/// Whether an open change's next move is its M's (or its K's, which the M sees to): it waits for
+/// nothing and is not in gsdv's hands (verifying, accepting, landing). A round handed to the M
+/// to read its diff is the M's. Example: c35 without a K -> true; c34 waiting for d7, or its
+/// `--cmd` running, or its landing held for a prerequisite -> false.
+pub fn needs_m(ledger: &Ledger, id: &str, change: &Change) -> bool {
+    if !change.is_open() {
+        return false;
+    }
+    match change_state(ledger, id, change).0 {
+        ChangeState::Queued | ChangeState::Developing | ChangeState::Failed(_) => true,
+        ChangeState::Held(reason) => !reason.starts_with(PREREQ_PREFIX),
+        ChangeState::Accepting => change
+            .pending_review()
+            .is_some_and(|review| review.manager_review.is_some()),
+        _ => false,
+    }
 }
 
 /// The state and the ledger's own time of it, before the stamp fallback. Example: last `--cmd`

@@ -3,7 +3,8 @@
 //! ([`super::doc`]).
 use super::{Caller, Handled, Later, Out, doc, not_yours, refuse};
 use crate::nmk_cli::{AnswerBody, Command, Proposal as Asked};
-use crate::nmk_ledger::{AgentRole, MAIN_NS, Proposal, QKind};
+use crate::nmk_ledger::{AgentRole, MAIN_NS, MailKind, Proposal, QKind};
+use crate::workspace::nmk::doc_route::at_or_below;
 use crate::workspace::nmk::{StopM, WorkspaceRuntime};
 use serde_json::json;
 
@@ -109,7 +110,12 @@ fn answer(rt: &mut WorkspaceRuntime, caller: &Caller, id: &str, body: AnswerBody
                 .map_err(ledger_error)?;
             let text = match &kind {
                 QKind::Route { node, .. } => {
-                    format!("{id} 已答复：{node} 交给 {}，文档变更已发给它", text.trim())
+                    let m = text.trim();
+                    let listed = hand_over(rt, caller, node, m, std::slice::from_ref(node), at)?;
+                    format!(
+                        "{id} 已答复：{node} 交给 {m}，文档变更已发给它{}",
+                        handed_over(listed)
+                    )
                 }
                 _ if seq.is_some() => format!("{id} 已答复，{asker} 会在信箱里读到"),
                 _ => format!("{id} 已答复"),
@@ -167,7 +173,9 @@ fn withdraw(rt: &mut WorkspaceRuntime, caller: &Caller, id: &str, reason: &str) 
 
 /// `assign NODE M`: the node and the nodes under it belong to M (of the caller's NS) from now
 /// on, a step-level assignment overriding its task's; pending "which M" questions under it are
-/// settled and their parked changes mailed. Example: ("shop#p1", "m2") -> "shop#p1 归 m2".
+/// settled and their parked changes mailed, and the unfinished steps M takes over are listed
+/// in one mail. Example: ("shop#p1", "m2") -> "shop#p1 和它下面的文档归 m2：…；3 个没完成的 step
+/// 已发信给它".
 fn assign(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str, m: &str) -> Handled {
     let target = rt.nmk_spec_target(caller.index, node).map_err(refuse)?;
     let at = crate::file_sink::now_ms();
@@ -182,6 +190,14 @@ fn assign(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str, m: &str) -> Ha
     }
     ledger.assign(&target.spec_id, m).map_err(ledger_error)?;
     let settled = ledger.settle_routes_under(&target.spec_id, at);
+    let mailed: Vec<String> = settled
+        .iter()
+        .filter_map(|(id, _)| match &ledger.questions.get(id)?.kind {
+            QKind::Route { node, .. } => Some(node.clone()),
+            _ => None,
+        })
+        .collect();
+    let listed = hand_over(rt, caller, &target.spec_id, m, &mailed, at)?;
     let ids: Vec<&str> = settled.iter().map(|(id, _)| id.as_str()).collect();
     let mut text = format!(
         "{} 和它下面的文档归 {m}：之后的文档变更发给 {m}",
@@ -193,10 +209,68 @@ fn assign(rt: &mut WorkspaceRuntime, caller: &Caller, node: &str, m: &str) -> Ha
             ids.join("、")
         ));
     }
+    text.push_str(&handed_over(listed));
     Ok(Out {
         text,
-        json: json!({"node": target.spec_id, "m": m, "settled": ids}),
+        json: json!({"node": target.spec_id, "m": m, "settled": ids, "listed": listed}),
     })
+}
+
+/// One mail to M with the unfinished steps under `node` that are now its own: not ticked, not
+/// owned by a more specific M, no open change of another M, and not in `mailed` (their parked
+/// change just went out). Returns how many it lists; none -> no mail. An M not running starts
+/// for its mail as usual. Example: assign shop#p1 m2 with a1 open, a2 ticked, a3 assigned to m1
+/// -> 1, "shop#p1 归你了，下面 1 个 step 还没完成：\n- shop#p1/t1/a1「导出」\n…".
+fn hand_over(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
+    node: &str,
+    m: &str,
+    mailed: &[String],
+    at: u64,
+) -> Result<usize, Out> {
+    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+    let steps: Vec<String> = rt.slots[caller.index]
+        .nmk
+        .iter()
+        .flat_map(|view| &view.requirements)
+        .filter(|step| step.kind == crate::data::WorkflowAgentTargetKind::Step && !step.completed)
+        .filter(|step| at_or_below(&step.spec_id, node) && !mailed.contains(&step.spec_id))
+        .filter(|step| ledger.owner_of(&step.spec_id) == Some(m))
+        .filter_map(|step| {
+            let open = ledger
+                .changes
+                .iter()
+                .find(|(_, change)| change.is_open() && change.node == step.spec_id);
+            let title = format!("- {}「{}」", step.spec_id, step.label.trim());
+            match open {
+                None => Some(title),
+                Some((id, change)) if change.m == m => Some(format!("{title}（{id} 在途）")),
+                Some(_) => None,
+            }
+        })
+        .collect();
+    if steps.is_empty() {
+        return Ok(0);
+    }
+    let text = format!(
+        "{node} 归你了，下面 {} 个 step 还没完成：\n{}\n要做哪个就 `gsdv nmk start NODE`。",
+        steps.len(),
+        steps.join("\n")
+    );
+    rt.nmk_ledger_mut(caller.index)
+        .map_err(refuse)?
+        .append_mail(m, None, MailKind::Assigned, &text, at)
+        .map_err(ledger_error)?;
+    Ok(steps.len())
+}
+
+/// The end of a reply that handed steps over, e.g. 3 -> "；3 个没完成的 step 已发信给它"; 0 -> "".
+fn handed_over(listed: usize) -> String {
+    match listed {
+        0 => String::new(),
+        n => format!("；{n} 个没完成的 step 已发信给它"),
+    }
 }
 
 /// The M must be of the caller's NS, e.g. ("m1" of NS main, c-main) -> Ok; m3 of NS search ->

@@ -20,6 +20,10 @@ impl WorkspaceRuntime {
                 "{change} belongs to NS {ns}; only its NS's main dialogue or N cancel it"
             )));
         }
+        let node = ledger.changes[change].node.clone();
+        let unticked = self
+            .nmk_spec_node(caller.index, &node)
+            .is_some_and(|step| !step.completed);
         let at = crate::file_sink::now_ms();
         let done = self
             .nmk_ledger_mut(caller.index)
@@ -34,6 +38,11 @@ impl WorkspaceRuntime {
             text.push_str(&format!("；撤回了它的问题 {}", done.withdrawn.join("、")));
         }
         text.push_str("。要换个做法，改文档，M 会收到文档变更。");
+        if unticked {
+            text.push_str(&format!(
+                "\n{node} 还没勾选，文档里没勾的都要做，它会再派出去。确实不做，现在就改文档：`gsdv nmk spec drop {node}`，或改写它。"
+            ));
+        }
         Ok(Out {
             text,
             json: json!({"change": change, "m": done.m, "k": done.k,

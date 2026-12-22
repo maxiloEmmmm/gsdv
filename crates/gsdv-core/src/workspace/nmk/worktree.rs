@@ -479,9 +479,31 @@ impl WorkspaceRuntime {
         self.nmk_hold(index, change, action, &format!("{WORKTREE_HOLD}{error}"));
     }
 
+    /// Remove the tree of every closed change, however it closed (landed, `cancel`, `spec drop`,
+    /// its step deleted by a direct commit, also before a restart); after every event, once the
+    /// documents are loaded. Example: c34 landed and c40 cancelled -> both trees go; nothing
+    /// closed -> nothing written.
+    pub(super) fn nmk_drop_closed_trees(&mut self, index: usize) {
+        if !self.nmk_line_ready(index) {
+            return;
+        }
+        let Ok(ledger) = self.nmk_ledger(index) else {
+            return;
+        };
+        let closed: Vec<String> = ledger
+            .worktrees
+            .keys()
+            .filter(|id| ledger.changes.get(*id).is_none_or(|c| !c.is_open()))
+            .cloned()
+            .collect();
+        for change in closed {
+            self.nmk_remove_worktree(index, &change);
+        }
+    }
+
     /// Remove a closed change's tree in the background; its unfinished work is committed as
     /// wip on its branch first. Example: c34 landed -> worktrees/c34 gone.
-    pub(super) fn nmk_remove_worktree(&mut self, index: usize, change: &str) {
+    fn nmk_remove_worktree(&mut self, index: usize, change: &str) {
         let path = self.slots[index].data.path.clone();
         let Ok(ledger) = self.nmk_ledger_mut(index) else {
             return;

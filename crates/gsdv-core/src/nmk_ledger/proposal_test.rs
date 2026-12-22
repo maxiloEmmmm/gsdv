@@ -1,5 +1,4 @@
 use super::*;
-use crate::nmk_model::NmkTaskKind;
 
 #[test]
 fn new_m_proposal_takes_effect_only_when_confirmed_as_focus() {
@@ -111,9 +110,7 @@ fn bind_proposal_is_checked_when_proposed_and_again_when_confirmed() {
 fn confirmed_stop_marks_the_m_stopped_by_main() {
     let mut ledger = Ledger::default();
     let m = ledger.add_agent(MAIN_NS, AgentRole::M, "pay").unwrap();
-    ledger
-        .open_change(&m, "shop#s1", NmkTaskKind::Development, &m, "做", 1)
-        .unwrap();
+    ledger.open_change(&m, "shop#s1", "做", 1).unwrap();
     let id = ledger.ask_stop_m(&m, "c1 还在开发", 2).unwrap();
     ledger.focus(&id).unwrap();
     ledger.confirm(MAIN_NS, &id, 3).unwrap();

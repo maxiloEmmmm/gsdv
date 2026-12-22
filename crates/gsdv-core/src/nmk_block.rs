@@ -4,6 +4,10 @@
 //! done. The reason is text for people; gsdv never reads IDs out of it.
 use serde::{Deserialize, Serialize};
 
+/// Start of a landing hold's reason when prerequisites are not done; gsdv tries such holds again
+/// each time the documents are loaded.
+pub const PREREQ_PREFIX: &str = "前置未完成：";
+
 /// The held action of a change; continuing redoes exactly this once, e.g. `Land`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

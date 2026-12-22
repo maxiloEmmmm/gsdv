@@ -136,8 +136,8 @@ impl WorkspaceRuntime {
         };
         let command = request.command;
         let verb = command.verb();
-        // For the M's process: a write command feeds its spin breaker; its own `inbox` ends
-        // the nudge in flight.
+        // For the M's process: any command ends its quiet time, its own `inbox` what the last
+        // nudge told; a write command feeds its spin breaker.
         let fingerprint = (!command.reads_only()).then(|| fingerprint(&command, &caller.k));
         let reads_inbox =
             caller.role == AgentRole::M && caller.k.is_none() && matches!(command, Command::Inbox);
@@ -161,9 +161,7 @@ impl WorkspaceRuntime {
         if let Some(fingerprint) = fingerprint {
             self.nmk_spin_command(caller.index, &caller.agent, fingerprint);
         }
-        if reads_inbox && ok {
-            self.nmk_inbox_read(caller.index, &caller.agent);
-        }
+        self.nmk_nudge_command(caller.index, &caller.agent, reads_inbox && ok);
         // A handler that took the reply answers once its background work is done.
         if let Some(later) = later {
             self.nmk_answer(later, handled);
@@ -173,7 +171,9 @@ impl WorkspaceRuntime {
 
     /// The caller of a request from below agent `id`'s process: an agent of the ledger; `--as`
     /// only from an M; a Codex command from another thread than the process's own only with
-    /// `--as`. The first Codex thread seen registers the process's session.
+    /// `--as`. The first Codex thread seen registers the process's session; so does the session
+    /// a Claude command carries, with its inbox socket, when no SessionStart did (a nested
+    /// `claude` with a session of its own never replaces a registered one).
     /// Example: n1 with `--as k1` -> Err("--as is for a K inside its M …").
     fn nmk_caller(
         &mut self,
@@ -217,6 +217,22 @@ impl WorkspaceRuntime {
                 Some(_) => {}
             }
         }
+        if let (AgentKind::Claude, Some(reported), None) =
+            (kind, request.claude_session.as_deref(), &request.as_k)
+        {
+            if session.is_none() {
+                self.nmk_register_session(index, &id, reported, "command")?;
+            }
+            if let Some(live) = self.slots[index]
+                .nmk
+                .as_mut()
+                .and_then(|view| view.live.get_mut(&id))
+                .filter(|live| live.session.as_deref() == Some(reported))
+                && live.inbox.is_none()
+            {
+                live.inbox = request.claude_inbox.clone();
+            }
+        }
         Ok(Caller {
             index,
             agent: id,
@@ -250,15 +266,11 @@ impl WorkspaceRuntime {
                 if let Err(error) = self.nmk_register_session(index, id, &session_id, "hook") {
                     log::warn!("{id}: session not recorded: {error}");
                 }
-                // Its address is known now: a nudge that waited for it can go.
-                self.nmk_nudge(index, id);
             }
             Command::ClaudeActivity { busy } if kind == AgentKind::Claude => {
                 let path = self.slots[index].data.path.clone();
                 self.nmk_set_busy(&path, id, busy);
             }
-            // A K finished: the M's turn it wakes is fed, not a spin.
-            Command::SubagentStop => self.nmk_spin_input(index, id),
             _ => {}
         }
     }

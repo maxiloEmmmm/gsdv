@@ -1,4 +1,4 @@
-//! Parsing of the read-only commands any role may run: rules, whoami, status, changes, change,
+//! Parsing of the read-only commands any role may run: rules, whoami, status, todo, changes, change,
 //! docs, questions, question, log, overview; and the changes a command names, for the journal.
 use super::{Command, flags, switch, text_of};
 use anyhow::{Context, Result, bail};
@@ -37,6 +37,7 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
         "rules" => none_after("rules", rest).map(|()| Command::Rules),
         "whoami" => none_after("whoami", rest).map(|()| Command::Whoami),
         "status" => status(rest),
+        "todo" => todo(rest),
         "changes" => changes(rest),
         "change" => match rest {
             [change] => Ok(Command::Change {
@@ -72,6 +73,16 @@ fn status(rest: &[&str]) -> Result<Command> {
     let (all, rest) = switch(rest, "--all");
     let options = flags(&rest, &["--ns"])?;
     Ok(Command::Status {
+        ns: text_of(&options, "--ns"),
+        all,
+    })
+}
+
+/// `todo [--ns NS | --all]`. Example: [] -> Todo for the caller's own scope.
+fn todo(rest: &[&str]) -> Result<Command> {
+    let (all, rest) = switch(rest, "--all");
+    let options = flags(&rest, &["--ns"])?;
+    Ok(Command::Todo {
         ns: text_of(&options, "--ns"),
         all,
     })
@@ -155,7 +166,6 @@ impl Command {
             | Self::Amend { change, .. }
             | Self::Accept { change, .. }
             | Self::Return { change, .. }
-            | Self::Review { change, .. }
             | Self::Block { change, .. }
             | Self::BlockHold { change, .. }
             | Self::Continue { change } => vec![change.as_str()],

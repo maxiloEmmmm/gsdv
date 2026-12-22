@@ -31,7 +31,7 @@ pub use carried::{
 };
 pub use change::Change;
 pub use declaration::is_k_label;
-pub use doc_seen::{DocDiff, DocSeen, doc_parent};
+pub use doc_seen::{DocDiff, DocSeen, DocsRead, doc_parent};
 pub use error::LedgerError;
 pub use file::{LedgerFile, LedgerWrite};
 pub use mail::{MInbox, Mail, MailKind, Wake};
@@ -43,6 +43,7 @@ pub use worktree::Worktree;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
 
 /// The whole NMK control plane of one workspace, e.g. an empty ledger holds only NS "main"
 /// with its Main conversation agent "c-main".
@@ -62,7 +63,7 @@ pub struct Ledger {
     /// document changes go to that M. Written by `binding.rs` (`assign`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub doc_owner: BTreeMap<String, String>,
-    /// Changes by ID, e.g. "c34". Created by `change.rs` (`open_change`, `request`).
+    /// Changes by ID, e.g. "c34". Created by `change.rs` (`open_change`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub changes: BTreeMap<String, Change>,
     /// M -> K label -> changes the M declared that K works on, e.g. m1 -> k13 -> {c34, c40}.
@@ -95,6 +96,10 @@ pub struct Ledger {
     /// changed (the work trigger). Written by `doc_seen.rs`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub doc_seen: BTreeMap<String, DocSeen>,
+    /// Repositories whose spec branch was seen, also one without a spec, with that branch,
+    /// e.g. {"svc/shop": "main"}: only the first sight is a baseline. Written by `doc_seen.rs`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub doc_repos: BTreeMap<PathBuf, String>,
     /// A workspace pause waiting for the user's confirmation, e.g. a full disk.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_pause: Option<EnvironmentPause>,
@@ -137,6 +142,7 @@ impl Default for Ledger {
             branches: Default::default(),
             doc_changes: VecDeque::new(),
             doc_seen: BTreeMap::new(),
+            doc_repos: BTreeMap::new(),
             environment_pause: None,
             serials: Serials::default(),
         };
