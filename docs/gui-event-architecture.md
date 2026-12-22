@@ -138,6 +138,10 @@ UI 状态改变
 - `StateChanged`：标题、退出状态等可见摘要变化
 - `Repaint`：bell、光标闪烁等只需要唤醒重绘
 
+关闭 terminal 时 PTY reader 线程不能先停：它一直读到子进程退出并回收它（`pty_reaper.rs`）。macOS 上
+会话首进程退出时，只要还有别的进程开着这个终端，内核就等输出被读完；没人读，它就停在退出途中，
+SIGKILL 也没用，等它的一方（退出时的 runtime）会一直卡住。
+
 terminal 绘制路径不能 drain PTY runtime events。绘制路径可以画已经拥有的 terminal grid，
 也可以提交 UI-only 的延迟剪贴板状态，但不能消费 terminal 内部队列。
 
