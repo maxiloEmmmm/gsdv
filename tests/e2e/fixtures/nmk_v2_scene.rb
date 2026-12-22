@@ -138,10 +138,16 @@ class NmkScene
     TmuxCapture.capture(@socket, @pane)
   end
 
-  # Start the TUI on the private tmux server. Example: start -> the NS list is on screen.
-  def start
+  # Start the TUI on the private tmux server, in the NMK view or, when `view` is 'agents', in the
+  # Agents view (the view the store then remembers). Example: start -> the NS list is on screen;
+  # start('agents') -> the plain agent's terminal.
+  def start(view = 'nmk')
+    saved = JSON.parse(File.read(@store))
+    (saved['workspaces'][0]['nmk_settings'] ||= {})['mode'] = view
+    File.write(@store, JSON.generate(saved))
     system(@env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', @name, '-x', '160',
            '-y', '45', '-c', @workspace, @binary, 'tui', '--fps', '30') || raise('cannot start the TUI')
+    return wait_for('the Agents view') { screen.include?('Workspace terminal') } if view == 'agents'
     wait_for('the NMK NS list') { screen.include?('Overview') && screen.include?('+ NS') }
   end
 

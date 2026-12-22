@@ -5,7 +5,7 @@
 ## 进入 NMK
 
 - 第一次打开 N:M:K 视图时 gsdv 检查 git（需要 2.40 以上，`nmk_git.rs`）；没过就弹窗写明原因，留在 Agents 视图（`workspace/nmk_entry.rs`）。过了就从各仓库的规格分支加载需求树。
-- 打开工作区时，台账里有 M 该做的活（没被主对话停的 M 有在途变更或未读信），NMK 引擎自己启动，不用先打开 N:M:K 视图，视图也不切换；测试机租约闸门过了之后这些 M 才恢复，N 和主对话不启动。没有这样的活、从没用过 NMK 的工作区什么都不启动（`nodes.rs` 的 `restore_nmk_mode`，`Ledger::ms_with_work`）。
+- 打开工作区时，台账里有在途变更或 M 该读的信，NMK 引擎自己启动，不用先打开 N:M:K 视图，视图也不切换。M 该做的活（没被主对话停的 M 有在途变更或未读信）等测试机租约闸门过了再恢复那个 M；被停的 M 不启动，它的在途变更照样验证、合入（那是 gsdv 的事）。N 和主对话不启动。没有这样的活、从没用过 NMK 的工作区什么都不启动（`nodes.rs` 的 `restore_nmk_mode`，`Ledger::ms_with_work`）。
 - NMK 运行时（台账、车道、agent 进程）由 `WorkspaceRuntime` 持有，与视图无关：切回 Agents 视图不停任何东西。
 - 普通 agent 的 `gsdv spec add-step` / `gsdv spec submit` 要求这个工作区的 NMK 已在运行，否则被拒，让用户先打开一次 N:M:K 视图（`workspace/nmk/cmd/plain.rs`）。
 
@@ -298,7 +298,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | `cancel` 与随变更移动的信 | `nmk_cancel.sh` |
 | `block` / `continue`、合入被用户检出挡住 | `nmk_block_wait.sh` |
 | 每个变更一个 worktree | `nmk_worktree.sh` |
-| `--cmd` 门槛、自动验收、合入队列、落地前重跑、`depend`、证据过期清理 | `nmk_verify.sh` |
+| `--cmd` 门槛、自动验收、合入队列、落地前重跑、`depend`、手动暂停挡住合入和 `--cmd`、M 被停时照样合入、证据过期清理 | `nmk_verify.sh` |
 | `--cmd` / `--on` / `--note` 证明、NMK 自己的文件不进分支 | `nmk_reported_cases.sh` |
 | 重启后未答的问题 | `nmk_restart.sh` |
 | 多仓库：规格分支、目标分支、跨仓库不串 | `nmk_multirepo.sh` |
