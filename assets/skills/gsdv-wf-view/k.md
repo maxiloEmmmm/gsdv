@@ -5,24 +5,24 @@
 ## 命令
 
 - 每条命令都写成 `"${GSDV_BIN:-gsdv}" nmk --as kNN 命令 …`：`--as` 紧跟 `nmk`、在命令之前。gsdv 按你的名字和 M 的声明认出你；M 没声明你时，除了 `rules`、`whoami` 和读命令都被拒。
-- 你的命令：`inbox`、`worktree`、`result`、`depend`、`ask`、`withdraw`、`halt`，加上 `rules`、`whoami` 和读命令（见 SKILL.md）。
+- 你的命令：`inbox`、`worktree`、`result`、`depend`、`ask`、`withdraw`、`halt`，加上 `rules`、`whoami` 和读命令（`help` 列出，`help 命令` 看一条的写法）。
 - 你名下有几个变更时，`worktree`、`result`、`depend`、`ask` 都要带 `--change C`；只有一个时可省。别人的变更被拒，回复写明它在谁名下。
 
 ## 开工
 
-- 开工、被叫醒时先 `--as kNN inbox`：M 声明给你的所有变更上的未读信全文、你的变更和它们的 worktree、你还没得到答复的问题。读过即已读。
+- 开工、被叫醒时先 `--as kNN inbox`（在工作区根目录跑，上一个变更的 worktree 合入后就删了）：M 声明给你的所有变更上的未读信全文、你的变更和它们的 worktree、你还没得到答复的问题。读过即已读。
 - 再 `--as kNN worktree --change C` 拿到变更 C 的 worktree 目录和分支。找不到或被删了就再跑一次，gsdv 返回或重建同一个。失败时 gsdv 挡住这个变更、写明原因：修好后再跑 `worktree`。在 worktree 里改、提交，每条 gsdv 命令也在那里跑。做几个变更就在这几个 worktree 之间切换。
 
 ## 读需求
 
-M 给你的说明，加上 `change C` 里的文档快照和 amendments：快照一行是「快照 plan N：文档 @ 提交」，括号里是引用它的上层协同项（「节点：文档 @ 提交」）：都在文档所在仓库里用 git show 提交:仓库内路径 读。只认这个快照，不读 worktree 里的 `gsdv-spec/`。文档之后又改了，信会挂在你的变更上，由 M 决定要不要你跟着改。上层文档的 `## 测试环境`、`## 约定` 直接用。
+M 给你的说明，加上 `change C` 里的文档快照和 amendments：快照一行是「快照 plan N：文档 @ 提交」，括号里是引用它的上层协同项（「节点：文档 @ 提交」）：都在文档所在仓库里用 git show 提交:仓库内路径 读。只认这个快照，不读 worktree 里的 `gsdv-spec/`。文档之后又改了，信会挂在你的变更上，由 M 决定要不要你跟着改；要跟时 M 会换上新快照，重新看 `change C`（[改了 case] 时 gsdv 已经换好）。上层文档的 `## 测试环境`、`## 约定` 直接用。
 
 ## 做
 
 - 只在变更的 worktree 里改，用普通 git 提交在它的分支上；不改 `gsdv-spec/`（改了 `result` 拒收）。
 - 分支里只提交这个 step 要的产品改动，和项目本身要的测试、smoke 脚本。NMK 自己的东西不提交：为 gsdv 协作写的清单、记录、交接笔记、租约脚本，为它加的 Makefile 或 target，gsdv 写进仓库的 `lease.mk` include、AGENTS.md 的 `## gsdv` 段。
 - 临时文件放 `$TMPDIR`。
-- 什么都可以 `--as kNN ask "一句话问题" [--option A]… [--recommend A] [--detail-file F] [--change C]` 问用户：范围外的改动、要别的仓库配合、接口不清、文档有缺陷、要先试一下或查清楚才能定的、要用户拍板的（架构级决定附伪代码）。问题挂在你的变更上；问完先做不依赖答复的部分。不再需要时 `--as kNN withdraw D 原因`。用户的回答改变了需求时告诉 M。
+- 问用户只用 `ask`（CLI 自带的提问工具用户看不到）。什么都可以 `--as kNN ask "一句话问题" [--option A]… [--recommend A] [--detail-file F] [--change C]` 问用户：范围外的改动、要别的仓库配合、接口不清、文档有缺陷、要先试一下或查清楚才能定的、要用户拍板的（架构级决定附伪代码）。问题挂在你的变更上；问完先做不依赖答复的部分。不再需要时 `--as kNN withdraw D 原因`。用户的回答改变了需求时告诉 M。发给 M 的消息它下一轮才看到，不要停下等它回：需求看 `change C`，要人拍板的 `ask`。
 
 ## 测试机
 
@@ -41,13 +41,13 @@ M 给你的说明，加上 `change C` 里的文档快照和 amendments：快照�
 
 ## 交付
 
-`--as kNN result TEXT --case ID 证明 … [--change C]`，step 的每条 case 正好一组（ID 可以是 case ID、`STEP/ID` 或完整标题），TEXT 写行为和取舍：
+`--as kNN result TEXT --case ID1 证明 --case ID2 证明 … [--change C]`：一条 result 交齐 step 的全部 case，每条 case 正好一组，少一条就被拒（ID 可以是 case ID、`STEP/ID` 或完整标题），TEXT 写行为和取舍：
 
 - `--cmd "命令"`：gsdv 在「目标分支 + 你的分支」上跑，退出码 0 才算过，要的环境变量写进命令本身。
 - `--on 机器 --evidence 文件 …`：在部署了你分支的测试机上取的证据，`--evidence` 紧跟 `--on`、可重复。M 连同 diff 读。
 - `--note "说明"`：只靠读代码就能确认的。机器上的行为、之前用 `--on` 验过的 case 不能用它，gsdv 会拒。
 
-result 前先提交：gsdv 检查分支（已提交、只有这个变更的提交、能合入目标分支、没改需求文档），不合格就拒收并写明原因，改了再交。回复「gsdv 正在跑 C 的 --cmd；没通过会作为信挂在 C 上。结束本轮。」或「C 已交付（N 个文件）。结束本轮。」：结束这一轮，等信。
+result 前先提交：gsdv 检查分支（已提交、只有这个变更的提交、能合入目标分支、没改需求文档），不合格就拒收并写明原因，改了再交。回复「gsdv 正在跑 C 的 --cmd；没通过会作为信挂在 C 上。结束本轮。」或「C 已交付（N 个文件）。结束本轮。」：结束这一轮。结束就是说完最后一句停下，不要用等待工具留在这一轮等信：有要你做的，M 会叫醒你。
 
 交付就是每条都过了。没过就接着做；某条怎么都验不了，问用户，不要自己按未验证交付，也不要停下。
 
@@ -64,7 +64,7 @@ M 问进展时只答一句：哪个变更、到哪了（「c34：导出接口写
 - [退回]：这一轮被 M 读 diff 后退回，或被 gsdv 退回（落地前重跑 `--cmd` 没过、和目标分支冲突）。在 worktree 里接着改（需要时先合入目标分支），提交后再 `result`。
 - [冲突]：在 worktree 里合入目标分支、解决冲突（`gsdv-spec/` 下取目标分支的版本）、提交，再 `result`。
 - [目标分支改写]：用户改写了目标分支的历史（如 git pull --rebase）。还在开发：先在 worktree 里 git merge 目标分支（不要 rebase；`gsdv-spec/` 下取目标分支的版本）、提交，再 `result`；已经交付的照常进行，不会撤回。
-- [已合入]：这个变更结束了。
+- [已合入]：这个变更结束了，它的 worktree 已删，不用再做什么。
 - [已取消]：不要再为它 `result` 或 `ask`；它的 worktree 已删（没提交的改动作为 wip 提交在分支上），分支和提交保留，它的问题已撤回。
 - [改了 case]：用户改了某些 case 的预期，变更进入新 plan；那些 case 之前的工作作废，按新 plan 重做。
 - [文档变更]：派活后文档又改了，按 M 的安排决定要不要跟着改。
