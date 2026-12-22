@@ -19,35 +19,10 @@ const GSDV_WF_SKILL: &str = include_str!("../../../assets/skills/gsdv-wf/SKILL.m
 
 /// 安装到 `~/.codex/skills/<name>` 与 `~/.claude/skills/<name>` 的内置 skill。
 /// 新增 `assets/skills/<name>/` 下的文件时要加到这里（`bundled_skills_cover_every_asset_file` 会检查）。
-const BUNDLED_SKILLS: [BundledSkill; 7] = [
+const BUNDLED_SKILLS: [BundledSkill; 6] = [
     BundledSkill {
         name: "gsdv-wf",
         files: &[("SKILL.md", GSDV_WF_SKILL)],
-    },
-    BundledSkill {
-        name: "gsdv-wf-view",
-        files: &[
-            (
-                "SKILL.md",
-                include_str!("../../../assets/skills/gsdv-wf-view/SKILL.md"),
-            ),
-            (
-                "c.md",
-                include_str!("../../../assets/skills/gsdv-wf-view/c.md"),
-            ),
-            (
-                "n.md",
-                include_str!("../../../assets/skills/gsdv-wf-view/n.md"),
-            ),
-            (
-                "m.md",
-                include_str!("../../../assets/skills/gsdv-wf-view/m.md"),
-            ),
-            (
-                "k.md",
-                include_str!("../../../assets/skills/gsdv-wf-view/k.md"),
-            ),
-        ],
     },
     BundledSkill {
         name: "gsdv-nmk-handoff",
@@ -223,9 +198,10 @@ fn gsdv_shim_script(gsdv_exe: &Path) -> String {
 }
 
 /// 已下线、但旧版本装过的 skill 目录名。
-const RETIRED_SKILLS: [&str; 1] = ["gsdv-image"];
+const RETIRED_SKILLS: [&str; 2] = ["gsdv-image", "gsdv-wf-view"];
 
-/// 删除旧版本安装、现已下线的 skill 与 hook（`gsdv-image` skill 与它用的 `show-image` hook）。
+/// 删除旧版本安装、现已下线的 skill 与 hook（`gsdv-image` skill 与它用的 `show-image`
+/// hook；`gsdv-wf-view`：NMK 规则改由 `gsdv nmk rules` 给出）。
 ///
 /// 只删 gsdv 自己写的东西：skill 目录的 SKILL.md 要声明同名 `name:`，hook 脚本要是 gsdv 生成的
 /// `image.show` 调用；用户自己放的同名文件不动。

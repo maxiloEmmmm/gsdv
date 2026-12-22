@@ -5,6 +5,18 @@ use crate::agent::AgentKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// The rules of one role from assets/nmk-rules: common.md, then the role's file.
+/// Example: role_rules!("k") -> "# NMK · 所有角色 … # K …".
+macro_rules! role_rules {
+    ($role:literal) => {
+        concat!(
+            include_str!("../../../../assets/nmk-rules/common.md"),
+            "\n",
+            include_str!(concat!("../../../../assets/nmk-rules/", $role, ".md"))
+        )
+    };
+}
+
 /// Role of an agent process, e.g. "n3" -> N.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,12 +47,12 @@ impl AgentRole {
         }
     }
 
-    /// This role's rules from the gsdv-wf-view skill, e.g. Main -> c.md.
+    /// This role's rules: those every role shares, then its own, e.g. Main -> common.md + c.md.
     pub fn rules(self) -> &'static str {
         match self {
-            Self::Main => include_str!("../../../../assets/skills/gsdv-wf-view/c.md"),
-            Self::N => include_str!("../../../../assets/skills/gsdv-wf-view/n.md"),
-            Self::M => include_str!("../../../../assets/skills/gsdv-wf-view/m.md"),
+            Self::Main => role_rules!("c"),
+            Self::N => role_rules!("n"),
+            Self::M => role_rules!("m"),
         }
     }
 
@@ -75,9 +87,8 @@ pub struct Agent {
     pub stopped_by_main: bool,
 }
 
-/// The rules of a K (an M's subagent) from the gsdv-wf-view skill, e.g. what `--as k13 rules`
-/// prints.
-pub const K_RULES: &str = include_str!("../../../../assets/skills/gsdv-wf-view/k.md");
+/// The rules of a K (an M's subagent), shared part included, e.g. what `--as k13 rules` prints.
+pub const K_RULES: &str = role_rules!("k");
 
 impl Agent {
     /// A fresh agent with no sessions, e.g. ("main", M, "m1") -> M of NS main.
