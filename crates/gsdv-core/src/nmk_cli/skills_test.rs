@@ -1,28 +1,16 @@
 use super::{HELP, parse};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The gsdv-wf-view skill files, as installed and served by `rules`.
+/// The rule files served by `rules`.
 const SKILLS: [(&str, &str); 5] = [
     (
-        "SKILL.md",
-        include_str!("../../../../assets/skills/gsdv-wf-view/SKILL.md"),
+        "common.md",
+        include_str!("../../../../assets/nmk-rules/common.md"),
     ),
-    (
-        "c.md",
-        include_str!("../../../../assets/skills/gsdv-wf-view/c.md"),
-    ),
-    (
-        "n.md",
-        include_str!("../../../../assets/skills/gsdv-wf-view/n.md"),
-    ),
-    (
-        "m.md",
-        include_str!("../../../../assets/skills/gsdv-wf-view/m.md"),
-    ),
-    (
-        "k.md",
-        include_str!("../../../../assets/skills/gsdv-wf-view/k.md"),
-    ),
+    ("c.md", include_str!("../../../../assets/nmk-rules/c.md")),
+    ("n.md", include_str!("../../../../assets/nmk-rules/n.md")),
+    ("m.md", include_str!("../../../../assets/nmk-rules/m.md")),
+    ("k.md", include_str!("../../../../assets/nmk-rules/k.md")),
 ];
 
 /// Lowercase words that start a code span in the skills without being an nmk command.
@@ -107,7 +95,7 @@ fn spans(text: &str) -> impl Iterator<Item = &str> {
     text.split('`').skip(1).step_by(2)
 }
 
-/// 验证 gsdv-wf-view 各文件里写到的 nmk 命令、子命令和参数都在 CLI 的命令表里，CLI 的每个命令也都写到了。
+/// 验证 assets/nmk-rules 各文件里写到的 nmk 命令、子命令和参数都在 CLI 的命令表里，CLI 的每个命令也都写到了。
 /// 例：skill 写 `submit development …` -> 失败（CLI 没有这个子命令）；HELP 加了新命令而 skill 没写 -> 失败。
 #[test]
 fn skill_commands_match_the_cli_command_list() {

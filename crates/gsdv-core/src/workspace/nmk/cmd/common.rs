@@ -150,8 +150,8 @@ fn limit(rt: &mut WorkspaceRuntime, caller: &Caller) -> Result<(), Out> {
         })
 }
 
-/// `rules`: the caller's role rules from the gsdv-wf-view skill (a K's with `--as`).
-/// Example: m1 -> m.md; m1 `--as k13` -> k.md.
+/// `rules`: the rules every role shares and the caller's role rules (a K's with `--as`).
+/// Example: m1 -> common.md + m.md; m1 `--as k13` -> common.md + k.md.
 fn rules(caller: &Caller) -> Out {
     let text = match caller.k {
         Some(_) => crate::nmk_ledger::K_RULES,

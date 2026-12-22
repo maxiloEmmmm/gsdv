@@ -1,6 +1,6 @@
 # N:M:K 协议参考（v2）
 
-本文写给开发者：NMK v2 现在怎么运作，每条对应当前代码。设计与取舍见 [nmk-v2.md](nmk-v2.md)（定稿，§11 是实施中补定的规则）；多仓库（仓库发现、引用、目标分支、车道）见 [nmk-multirepo-design.md](nmk-multirepo-design.md)；各角色的规则原文在 `assets/skills/gsdv-wf-view/`（`gsdv nmk rules`、`gsdv nmk help c|n|m|k` 打印的就是它们）。代码位置相对 `crates/gsdv-core/src/`。
+本文写给开发者：NMK v2 现在怎么运作，每条对应当前代码。设计与取舍见 [nmk-v2.md](nmk-v2.md)（定稿，§11 是实施中补定的规则）；多仓库（仓库发现、引用、目标分支、车道）见 [nmk-multirepo-design.md](nmk-multirepo-design.md)；各角色的规则原文在 `assets/nmk-rules/`（`gsdv nmk rules`、`gsdv nmk help c|n|m|k` 打印的就是它们）。代码位置相对 `crates/gsdv-core/src/`。
 
 ## 进入 NMK
 

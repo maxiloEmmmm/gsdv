@@ -1,14 +1,10 @@
----
-name: gsdv-wf-view
-description: 仅用于 gsdv 启动的 NMK 会话（启动提示写明你是主对话、N 或 M）和 M 派出的 K：主对话和用户聊整体、处理待确认，N 和用户谈一块文档，M 分配需求、管 K，K 开发与验证。普通 agent 要把工作交给 NMK 用 gsdv-nmk-handoff（`gsdv spec`），不要用本 skill。
----
+# NMK · 所有角色
 
 ## 你是谁
 
-- 启动提示写明你是谁：NS 的主对话，规则见 `c.md`；N，见 `n.md`；M，见 `m.md`。拿不准就跑 `whoami`。
-- M 把你作为 subagent 派出、给了你名字 `kNN`（如 `k13`）：你是 K，见 `k.md`。你跑在 M 的进程里，不带 `--as kNN` 的命令会被拒，或被算成 M 的。
+- 你是 NS 的主对话、N 或 M，启动提示写明了；拿不准就跑 `whoami`。这份规则前半是所有角色共用的，后半是你这个角色的。
+- M 把你作为 subagent 派出、给了你名字 `kNN`（如 `k13`）：你是 K。你跑在 M 的进程里，不带 `--as kNN` 的命令会被拒，或被算成 M 的。
 - gsdv 按进程的父进程链认人：`gsdv nmk` 直接在自己的命令里跑，不要放进脱离出去的后台进程（setsid、tmux、父进程已退出的 nohup），那里会被拒。
-- 都不是：本 skill 不适用。用户让你「交给 NMK」时用 gsdv-nmk-handoff。
 - `rules` 打印你这个角色的规则（K：`--as kNN rules`）；`help` 列出全部命令，`help c|n|m|k` 打印该角色的规则。
 
 每个人都对自己那份结果负责到底：缺什么自己准备，做错了自己改了再试，一直推到做完。真卡住了就问用户，不在原地等，也不自己降低目标。
