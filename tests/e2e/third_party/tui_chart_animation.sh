@@ -64,14 +64,17 @@ click() {
   tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;'"$1;$2"'m'
 }
 
-# Ink of the current screen from column $INK_FROM on (1-based), e.g. ink -> 264.
+# Ink of the current screen from column $INK_FROM on (1-based), e.g. ink -> 264. awk, not python3:
+# a python start for each sample left 3 samples a second on a busy machine, too few to see a 1 s plateau.
 INK_FROM=1
 ink() {
-  capture | cut -c"$INK_FROM"- | python3 -I -c '
-import sys
-weights = {"█": 8, "▇": 7, "▆": 6, "▅": 5, "▄": 4, "▃": 3, "▂": 2, "▁": 1, "▐": 4, "▌": 4,
-           "▀": 4, "▗": 1, "▖": 1, "▝": 1, "▘": 1, "▟": 3, "▙": 3, "▛": 3, "▜": 3}
-print(sum(weights.get(c, 0) for c in sys.stdin.read()))'
+  capture | cut -c"$INK_FROM"- | awk '
+    BEGIN {
+      n = split("█8 ▇7 ▆6 ▅5 ▄4 ▃3 ▂2 ▁1 ▐4 ▌4 ▀4 ▗1 ▖1 ▝1 ▘1 ▟3 ▙3 ▛3 ▜3", cells, " ")
+      for (i = 1; i <= n; i++) { weight[i] = substr(cells[i], length(cells[i])); sub(/[0-9]$/, "", cells[i]) }
+    }
+    { for (i = 1; i <= n; i++) sum += weight[i] * gsub(cells[i], "") }
+    END { print sum + 0 }'
 }
 
 # Sample the ink every 50 ms until it differs from $2 (up to 30 s), then for $3 more seconds; prints
