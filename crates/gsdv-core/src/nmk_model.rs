@@ -2,8 +2,8 @@
 //! loaded workflow tree as rows (workspace, repository, project, task, step).
 #[path = "nmk_agent_config.rs"]
 mod nmk_agent_config;
-#[path = "nmk_defaults.rs"]
-mod nmk_defaults;
+#[path = "nmk_stored.rs"]
+mod nmk_stored;
 use super::agent::AgentKind;
 use super::data::WorkflowAgentTargetKind;
 use super::workflow::{
@@ -12,9 +12,8 @@ use super::workflow::{
 };
 use crate::workspace_repos::Repos;
 pub use nmk_agent_config::{
-    Effort, ModelSetting, NmkWorkspaceModels, RoleModels, RoleSetting, default_model,
+    Effort, ModelSetting, NmkModels, RoleModels, RoleSetting, SettingRole, default_model,
 };
-pub use nmk_defaults::NmkDefaults;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -331,12 +330,14 @@ impl WorkspaceMode {
 }
 
 /// What the store keeps of a workspace's NMK (`nmk_settings`); everything else is in its
-/// ledger. Example: {mode: Nmk, models: {N on Codex}}.
+/// ledger. Example: {mode: Nmk, ns: {main: {m on Claude}}}.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "nmk_stored::StoredSettings")]
 pub struct NmkSettings {
     /// The view the workspace shows.
     pub mode: WorkspaceMode,
-    /// Shared CLI, model and provider choices per role for the workspace's NMK agents.
-    pub models: NmkWorkspaceModels,
+    /// What the agents of each NS launch with, by NS ID; an NS without an entry inherits the
+    /// global settings.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ns: std::collections::BTreeMap<String, NmkModels>,
 }

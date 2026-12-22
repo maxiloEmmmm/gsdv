@@ -819,7 +819,7 @@ fn replace_proxy_scheme(proxy: &str, schemes: &[&str], replacement: &str) -> Opt
 struct StoreFile {
     /// Shared next-launch defaults for every NMK workspace in this store.
     #[serde(default)]
-    nmk_defaults: super::nmk_model::NmkDefaults,
+    nmk_defaults: super::nmk_model::NmkModels,
     active: Option<usize>,
     /// A new workspace starts with the compact rail. A saved false keeps the expanded rail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -992,7 +992,7 @@ pub fn load_global_outline_favorites() -> BTreeSet<PathBuf> {
 }
 
 /// Load NMK defaults for all workspaces, e.g. a store without this field uses built-ins.
-pub fn load_nmk_defaults() -> super::nmk_model::NmkDefaults {
+pub fn load_nmk_defaults() -> super::nmk_model::NmkModels {
     load_store().nmk_defaults
 }
 
@@ -1341,7 +1341,7 @@ pub(crate) fn save_workspace_store_and_defaults(
     spotlight_agents: &BTreeMap<String, u8>,
     spotlight_rank_mode: bool,
     closed_ledgers: &[super::nmk_ledger::LedgerWrite],
-    defaults: Option<&super::nmk_model::NmkDefaults>,
+    defaults: Option<&super::nmk_model::NmkModels>,
 ) -> std::io::Result<()> {
     update_store(|store| {
         let existing_store = std::mem::take(store);
@@ -1394,7 +1394,7 @@ fn workspace_store_snapshot(
     focus_filter_enabled: bool,
     spotlight_agents: &BTreeMap<String, u8>,
     spotlight_rank_mode: bool,
-    defaults: Option<&super::nmk_model::NmkDefaults>,
+    defaults: Option<&super::nmk_model::NmkModels>,
 ) -> StoreFile {
     StoreFile {
         nmk_defaults: defaults.cloned().unwrap_or(existing_store.nmk_defaults),

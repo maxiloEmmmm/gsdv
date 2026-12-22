@@ -1,15 +1,14 @@
-//! The NMK role settings dialog: one table with this workspace's CLI, model, effort and provider
-//! per role, and the global defaults behind it. Saving is [`NmkAction::SaveSettings`]; running
+//! The NMK role settings dialog: a tab per NS and one for the global set behind them; in a tab the
+//! CLI of the main dialogue / N and of M, then a section for Codex and one for Claude. Saving is [`NmkAction::SaveSettings`]; running
 //! agents keep theirs, so the dialog lists those with their restart.
 use super::app_dialogs::dialog_choice;
 use super::*;
 use egui_antd::{TextKind, typography};
-use gsdv_core::nmk_ledger::AgentRole;
-use gsdv_core::nmk_model::{Effort, ModelSetting};
+use gsdv_core::nmk_model::{Effort, NmkModels, RoleSetting, SettingRole};
 use gsdv_core::nmk_view::{AgentOp, NmkModelSettings, OpEntry, SettingsDue};
 
-/// Column widths in points: role, CLI, model, effort, provider.
-const COLUMNS: [f32; 5] = [120.0, 130.0, 230.0, 150.0, 170.0];
+/// Column widths in points: role, model, effort, provider.
+const COLUMNS: [f32; 4] = [150.0, 260.0, 170.0, 200.0];
 
 /// Height of the footer under the scrolling table, in points.
 const FOOTER: f32 = 72.0;
@@ -38,14 +37,6 @@ fn cell<R>(ui: &mut Ui, width: f32, content: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-/// A role's name, e.g. Main -> "Main dialogue", M -> "M".
-fn role_name(role: AgentRole, language: AppLanguage) -> &'static str {
-    match role {
-        AgentRole::Main => i18n::text(language, "Main dialogue"),
-        _ => role.title(),
-    }
-}
-
 /// "Inherit (xhigh)": the choice that takes the next level's value.
 fn inherit(language: AppLanguage, value: &str) -> String {
     i18n::text_with_arg(language, "Inherit ({value})", "{value}", value)
@@ -70,44 +61,10 @@ fn cli_cell(
     }
 }
 
-/// Model and effort cells of one CLI, showing what an empty value inherits. Example: ("", None)
-/// for Codex -> placeholder "gpt-6.2-astra", "Inherit (xhigh)".
-fn model_cells(
-    ui: &mut Ui,
-    id: (&str, usize),
-    value: &mut ModelSetting,
-    kind: AgentKind,
-    inherited: (&str, Effort),
-    language: AppLanguage,
-) {
-    cell(ui, COLUMNS[2], |ui| {
-        ui.add(
-            egui_antd::Input::new(&mut value.model)
-                .placeholder(inherited.0)
-                .width(COLUMNS[2] - 8.0),
-        );
-    });
-    cell(ui, COLUMNS[3], |ui| {
-        let first = inherit(language, inherited.1.as_str());
-        let levels = Effort::levels(kind);
-        let labels: Vec<&str> = std::iter::once(first.as_str())
-            .chain(levels.iter().map(|level| level.as_str()))
-            .collect();
-        let current = value.effort.map_or(first.as_str(), |level| level.as_str());
-        let label = i18n::text(language, "Effort");
-        if let Some(choice) = dialog_choice(ui, id, label, current, &labels) {
-            value.effort = choice.checked_sub(1).map(|at| levels[at]);
-        }
-    });
-}
-
-/// The heading row, e.g. "", "CLI", "Model", "Effort", "Provider".
+/// The heading row of a CLI section, e.g. "", "Model", "Effort", "Provider".
 fn heading(ui: &mut Ui, language: AppLanguage) {
     ui.horizontal(|ui| {
-        for (width, name) in COLUMNS
-            .into_iter()
-            .zip(["", "CLI", "Model", "Effort", "Provider"])
-        {
+        for (width, name) in COLUMNS.into_iter().zip(["", "Model", "Effort", "Provider"]) {
             cell(ui, width, |ui| {
                 typography(ui, TextKind::Secondary, i18n::text(language, name));
             });
@@ -115,20 +72,112 @@ fn heading(ui: &mut Ui, language: AppLanguage) {
     });
 }
 
+/// Model, effort and provider of one role on one CLI, showing what an empty value inherits from
+/// `below`. Example: (M, Codex) all empty -> placeholder "gpt-6.2-astra", "Inherit (xhigh)",
+/// placeholder "frank".
+fn cli_row(
+    ui: &mut Ui,
+    (role, kind): (SettingRole, AgentKind),
+    own: &mut RoleSetting,
+    below: &NmkModels,
+    profiles: &[String],
+    language: AppLanguage,
+) {
+    let at = role as usize;
+    let (effort_id, provider_id) = match kind {
+        AgentKind::Codex => ("nmk-codex-effort", "nmk-codex-provider"),
+        AgentKind::Claude => ("nmk-claude-effort", "nmk-claude-provider"),
+    };
+    let model = own.models.get_mut(kind);
+    ui.horizontal(|ui| {
+        cell(ui, COLUMNS[0], |ui| {
+            typography(ui, TextKind::Body, i18n::text(language, role.title()));
+        });
+        cell(ui, COLUMNS[1], |ui| {
+            ui.add(
+                egui_antd::Input::new(&mut model.model)
+                    .placeholder(below.model(role, kind, below))
+                    .width(COLUMNS[1] - 8.0),
+            );
+        });
+        cell(ui, COLUMNS[2], |ui| {
+            let first = inherit(language, below.effort(role, kind, below).as_str());
+            let levels = Effort::levels(kind);
+            let labels: Vec<&str> = std::iter::once(first.as_str())
+                .chain(levels.iter().map(|level| level.as_str()))
+                .collect();
+            let current = model.effort.map_or(first.as_str(), |level| level.as_str());
+            let label = i18n::text(language, "Effort");
+            if let Some(choice) = dialog_choice(ui, (effort_id, at), label, current, &labels) {
+                model.effort = choice.checked_sub(1).map(|at| levels[at]);
+            }
+        });
+        let inherited = below.provider(role, kind, below).unwrap_or_default();
+        cell(ui, COLUMNS[3], |ui| match kind {
+            AgentKind::Codex => {
+                let hint = match inherited {
+                    "" => i18n::text(language, "empty inherits"),
+                    name => name,
+                };
+                ui.add(
+                    egui_antd::Input::new(&mut own.provider)
+                        .placeholder(hint)
+                        .width(COLUMNS[3] - 8.0),
+                );
+            }
+            AgentKind::Claude => {
+                let first = match inherited {
+                    "" => i18n::text(language, "Inherit").to_owned(),
+                    name => inherit(language, name),
+                };
+                let labels: Vec<&str> = std::iter::once(first.as_str())
+                    .chain(profiles.iter().map(String::as_str))
+                    .collect();
+                let current = match own.claude_provider.as_str() {
+                    "" => first.as_str(),
+                    name => name,
+                };
+                let label = i18n::text(language, "Claude provider");
+                if let Some(choice) = dialog_choice(ui, (provider_id, at), label, current, &labels)
+                {
+                    let picked = choice.checked_sub(1).map(|at| profiles[at].clone());
+                    own.claude_provider = picked.unwrap_or_default();
+                }
+            }
+        });
+    });
+}
+
 impl GsdvGuiApp {
-    /// Edit `settings` of the workspace at `workspace` and report a button. Example: M's CLI set
-    /// to Claude -> its row now edits the Claude model, effort and profile; 「Save」 ->
-    /// Some(Save).
+    /// Edit `settings` of the workspace at `workspace`, showing the set of `ns` (None: the global
+    /// one), and report a button. Example: tab Main, M's CLI on Claude, 「Save」 -> Some(Save).
     pub(super) fn nmk_settings_form(
         &mut self,
         ui: &mut Ui,
         workspace: &Path,
         settings: &mut NmkModelSettings,
+        ns: &mut Option<String>,
     ) -> Option<Outcome> {
         let language = self.ctl.app_language;
         let tr = |source: &'static str| i18n::text(language, source);
         let index = self.ctl.workspace.slot_index_by_path(workspace)?;
         let agent_kind = self.ctl.workspace.slots[index].data.agent_kind;
+        let mut tabs: Vec<(Option<String>, String)> = self
+            .ctl
+            .workspace
+            .nmk_view_model(workspace)
+            .map(|model| {
+                let row =
+                    |ns: &gsdv_core::nmk_view::NsView| (Some(ns.id.clone()), ns.label.clone());
+                model.ns.iter().map(row).collect()
+            })
+            .unwrap_or_default();
+        tabs.push((None, tr("Global defaults").to_owned()));
+        let labels: Vec<&str> = tabs.iter().map(|(_, label)| label.as_str()).collect();
+        let mut shown = tabs
+            .iter()
+            .position(|(id, _)| id == ns)
+            .unwrap_or(labels.len() - 1);
         let mut outcome = None;
         egui_antd::AntScrollArea::vertical()
             .id_salt("nmk-settings")
@@ -137,67 +186,42 @@ impl GsdvGuiApp {
             .show(ui, |ui| {
                 // First, so it is in view right after saving.
                 self.due_rows(ui, workspace, &mut outcome);
-                typography(ui, TextKind::Strong, tr("This workspace"));
-                heading(ui, language);
-                for role in AgentRole::ALL {
-                    self.role_row(ui, role, settings, agent_kind);
-                }
-                ui.horizontal(|ui| {
-                    cell(
-                        ui,
-                        COLUMNS[0] + COLUMNS[1] + ui.spacing().item_spacing.x,
-                        |ui| {
-                            typography(ui, TextKind::Secondary, tr("Shared Codex provider"));
-                        },
-                    );
-                    ui.add(
-                        egui_antd::Input::new(&mut settings.models.model_provider)
-                            .placeholder(tr("empty inherits"))
-                            .width(COLUMNS[2] - 8.0),
-                    );
-                });
+                egui_antd::segmented(ui, &labels, &mut shown);
+                *ns = tabs[shown].0.clone();
+                // The global set inherits what gsdv has built in.
+                let below = match ns {
+                    Some(_) => settings.global.clone(),
+                    None => NmkModels::default(),
+                };
+                let set = settings.set_mut(ns.as_deref());
                 ui.add_space(12.0);
-                typography(ui, TextKind::Strong, tr("Global defaults"));
-                ui.horizontal(|ui| {
-                    cell(ui, COLUMNS[0], |ui| {
-                        typography(ui, TextKind::Secondary, "CLI");
-                    });
-                    cell(ui, COLUMNS[1], |ui| {
-                        let value = &mut settings.defaults.agent;
-                        cli_cell(ui, ("nmk-global-cli", 0), value, agent_kind, language);
-                    });
-                    ui.add(
-                        egui_antd::Input::new(&mut settings.defaults.provider)
-                            .placeholder(tr("Codex provider"))
-                            .width(COLUMNS[2] - 8.0),
-                    );
-                });
-                let built_in = gsdv_core::nmk_model::NmkDefaults::default();
-                for role in AgentRole::ALL {
-                    for kind in AgentKind::all() {
-                        ui.horizontal(|ui| {
-                            cell(
-                                ui,
-                                COLUMNS[0] + COLUMNS[1] + ui.spacing().item_spacing.x,
-                                |ui| {
-                                    let name =
-                                        format!("{} · {}", role_name(role, language), kind.title());
-                                    typography(ui, TextKind::Secondary, name);
-                                },
-                            );
-                            let at = role.index() * 2 + usize::from(kind == AgentKind::Claude);
-                            let inherited =
-                                (built_in.model(role, kind), built_in.effort(role, kind));
-                            let value = settings.defaults.roles[role.index()].get_mut(kind);
-                            model_cells(
-                                ui,
-                                ("nmk-global-effort", at),
-                                value,
-                                kind,
-                                inherited,
-                                language,
-                            );
+                typography(ui, TextKind::Strong, "CLI");
+                for role in SettingRole::ALL {
+                    ui.horizontal(|ui| {
+                        cell(ui, COLUMNS[0], |ui| {
+                            typography(ui, TextKind::Body, tr(role.title()));
                         });
+                        cell(ui, COLUMNS[1], |ui| {
+                            let inherited = below.agent(role, &below).unwrap_or(agent_kind);
+                            let value = &mut set.role_mut(role).agent;
+                            cli_cell(ui, ("nmk-cli", role as usize), value, inherited, language);
+                        });
+                    });
+                }
+                for kind in AgentKind::all() {
+                    ui.add_space(16.0);
+                    typography(ui, TextKind::Strong, kind.title());
+                    heading(ui, language);
+                    for role in SettingRole::ALL {
+                        let profiles = &self.ctl.claude_provider_names;
+                        cli_row(
+                            ui,
+                            (role, kind),
+                            set.role_mut(role),
+                            &below,
+                            profiles,
+                            language,
+                        );
                     }
                 }
             });
@@ -216,68 +240,6 @@ impl GsdvGuiApp {
             }
         });
         outcome
-    }
-
-    /// One role of this workspace: the cells edit the CLI the role runs with the draft as it
-    /// is. Example: M inheriting Codex -> model placeholder "gpt-6.2-astra", a provider input.
-    fn role_row(
-        &self,
-        ui: &mut Ui,
-        role: AgentRole,
-        settings: &mut NmkModelSettings,
-        agent_kind: AgentKind,
-    ) {
-        let language = self.ctl.app_language;
-        let at = role.index();
-        let defaults = &settings.defaults;
-        let inherited = defaults.agent.unwrap_or(agent_kind);
-        let draft = settings.models.role_mut(role);
-        ui.horizontal(|ui| {
-            cell(ui, COLUMNS[0], |ui| {
-                typography(ui, TextKind::Body, role_name(role, language));
-            });
-            cell(ui, COLUMNS[1], |ui| {
-                cli_cell(
-                    ui,
-                    ("nmk-role-cli", at),
-                    &mut draft.agent,
-                    inherited,
-                    language,
-                );
-            });
-            let kind = draft.agent.unwrap_or(inherited);
-            let below = (defaults.model(role, kind), defaults.effort(role, kind));
-            let value = draft.models.get_mut(kind);
-            model_cells(ui, ("nmk-role-effort", at), value, kind, below, language);
-            cell(ui, COLUMNS[4], |ui| match kind {
-                AgentKind::Codex => {
-                    ui.add(
-                        egui_antd::Input::new(&mut draft.provider)
-                            .placeholder(i18n::text(language, "empty inherits"))
-                            .width(COLUMNS[4] - 8.0),
-                    );
-                }
-                AgentKind::Claude => {
-                    let first = i18n::text(language, "Inherit");
-                    let names = &self.ctl.claude_provider_names;
-                    let labels: Vec<&str> = std::iter::once(first)
-                        .chain(names.iter().map(String::as_str))
-                        .collect();
-                    let current = match draft.claude_provider.as_str() {
-                        "" => first,
-                        name => name,
-                    };
-                    let label = i18n::text(language, "Claude provider");
-                    let id = ("nmk-role-profile", at);
-                    if let Some(choice) = dialog_choice(ui, id, label, current, &labels) {
-                        draft.claude_provider = choice
-                            .checked_sub(1)
-                            .map(|at| names[at].clone())
-                            .unwrap_or_default();
-                    }
-                }
-            });
-        });
     }
 
     /// The running agents that do not match the saved settings, each with the button that brings

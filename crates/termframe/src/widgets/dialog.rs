@@ -34,6 +34,17 @@ pub enum FormField {
         /// 选中下标。
         selected: usize,
     },
+    /// 分区标题：只显示，不能选中。
+    Section {
+        /// 标题。
+        label: String,
+    },
+}
+
+/// 标签补到 18 列，值对齐；更长的照原样。示例：`"模型"` -> `"模型"` 加 14 个空格。
+fn pad_label(label: &str) -> String {
+    let padding = 18_usize.saturating_sub(display_width(label));
+    format!("{label}{:padding$}", "")
 }
 
 /// 对话框交互结果。
@@ -77,6 +88,18 @@ impl<S> Form<S> {
         )
     }
 
+    /// 换到下一个（`forward`）或上一个能编辑的字段，跳过分区标题。
+    /// 示例：[Text, Section, Text] 在 0 上按 Tab -> 2。
+    fn step(&mut self, forward: bool) {
+        let len = self.fields.len();
+        for _ in 0..len {
+            self.active = (self.active + if forward { 1 } else { len - 1 }) % len;
+            if !matches!(self.fields[self.active], FormField::Section { .. }) {
+                return;
+            }
+        }
+    }
+
     /// 当前单选字段循环切换。
     pub fn adjust_choice(&mut self, forward: bool) {
         if let Some(FormField::Choice {
@@ -94,12 +117,11 @@ impl<S> Form<S> {
 
     /// 键盘：Tab/BackTab 切换字段，方向键切换选项，字符编辑文本，Enter 提交，Esc 取消。
     pub fn handle_key(&mut self, key: &KeyEvent) -> DialogEvent {
-        let len = self.fields.len();
         match key.code {
             KeyCode::Esc => return DialogEvent::Cancel,
             KeyCode::Enter => return DialogEvent::Submit,
-            KeyCode::Tab if len > 0 => self.active = (self.active + 1) % len,
-            KeyCode::BackTab if len > 0 => self.active = (self.active + len - 1) % len,
+            KeyCode::Tab => self.step(true),
+            KeyCode::BackTab => self.step(false),
             KeyCode::Up | KeyCode::Left => self.adjust_choice(false),
             KeyCode::Down | KeyCode::Right => self.adjust_choice(true),
             KeyCode::Backspace => {
@@ -134,8 +156,11 @@ impl<S> Form<S> {
         let field_start = rect.y + 2;
         let field_end = field_start + self.fields.len() as u16;
         if row >= field_start && row < field_end {
-            self.active = usize::from(row - field_start);
-            self.adjust_choice(true);
+            let clicked = usize::from(row - field_start);
+            if !matches!(self.fields[clicked], FormField::Section { .. }) {
+                self.active = clicked;
+                self.adjust_choice(true);
+            }
         } else if row == rect.bottom() - 2 && column >= rect.x + 2 {
             if column < rect.x + 13 {
                 return DialogEvent::Submit;
@@ -174,8 +199,10 @@ impl<S> Form<S> {
         for (index, field) in self.fields.iter().enumerate() {
             let marker = if index == self.active { "›" } else { " " };
             let line = match field {
+                FormField::Section { label } => format!("── {label} ──"),
                 FormField::Text { label, value } => format!(
-                    "{marker} {label:<18} {}",
+                    "{marker} {} {}",
+                    pad_label(label),
                     clip_text_to(value, usize::from(rect.width - 25))
                 ),
                 FormField::Choice {
@@ -183,7 +210,8 @@ impl<S> Form<S> {
                     options,
                     selected,
                 } => format!(
-                    "{marker} {label:<18} < {} >",
+                    "{marker} {} < {} >",
+                    pad_label(label),
                     options.get(*selected).map(String::as_str).unwrap_or("")
                 ),
             };

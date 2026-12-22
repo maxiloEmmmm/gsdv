@@ -1048,8 +1048,8 @@ impl GsdvGuiApp {
                         next_dialog = Some(AppDialog::NewNs { workspace, id, label });
                     }
                 }
-                AppDialog::NmkSettings { workspace, mut settings } => {
-                    match self.nmk_settings_form(ui, &workspace, &mut settings) {
+                AppDialog::NmkSettings { workspace, mut settings, mut ns } => {
+                    match self.nmk_settings_form(ui, &workspace, &mut settings, &mut ns) {
                         Some(app_nmk_settings::Outcome::Close) => next_dialog = None,
                         Some(app_nmk_settings::Outcome::Op(id, entry)) => {
                             let action = NmkAction::Agent {
@@ -1069,7 +1069,7 @@ impl GsdvGuiApp {
                                 let action = NmkAction::SaveSettings(settings.clone());
                                 command = Some(DialogCommand::Nmk(workspace.clone(), action));
                             }
-                            next_dialog = Some(AppDialog::NmkSettings { workspace, settings });
+                            next_dialog = Some(AppDialog::NmkSettings { workspace, settings, ns });
                         }
                     }
                 }

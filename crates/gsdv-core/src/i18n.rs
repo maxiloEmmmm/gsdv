@@ -106,6 +106,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Start" => "启动",
         "Stop" => "停止",
         "Main dialogue" => "主对话",
+        "Main dialogue / N" => "主对话 / N",
         "Clicked last: its main dialogue answers it" => "最后点的一项：主对话只答这一项",
         "waited {age}" => "已等 {age}",
         "{age} ago" => "{age}前",
@@ -278,7 +279,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Set model provider..." => "设置模型提供方…",
         "Set model..." => "设置模型…",
         "Set work-dir..." => "设置工作目录…",
-        "Shared Codex provider" => "共用 Codex 提供方",
         "Switch agent and resume its previous session if available?" => {
             "切换 Agent，并在已有会话可用时继续？"
         }
@@ -903,10 +903,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Inherit ({value})" => "继承（{value}）",
         "empty inherits" => "留空则继承",
         "Global defaults" => "全局默认",
-        "Codex model" => "Codex 模型",
-        "Claude model" => "Claude 模型",
         "Claude provider" => "Claude 供应商",
-        "This workspace" => "这个工作区",
         "Actions" => "操作",
         _ => source,
     }
@@ -1001,6 +998,7 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Start" => "起動",
         "Stop" => "停止",
         "Main dialogue" => "メイン対話",
+        "Main dialogue / N" => "メイン対話 / N",
         "Clicked last: its main dialogue answers it" => {
             "最後にクリックした項目：メイン対話はこれだけに答える"
         }
@@ -1187,7 +1185,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Set model provider..." => "モデルプロバイダを設定…",
         "Set model..." => "モデルを設定…",
         "Set work-dir..." => "作業ディレクトリを設定…",
-        "Shared Codex provider" => "共通の Codex プロバイダ",
         "Switch agent and resume its previous session if available?" => {
             "Agent を切り替えて、以前のセッションがあれば再開しますか？"
         }
@@ -1840,10 +1837,7 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Inherit ({value})" => "継承（{value}）",
         "empty inherits" => "空なら継承",
         "Global defaults" => "全体の既定",
-        "Codex model" => "Codex モデル",
-        "Claude model" => "Claude モデル",
         "Claude provider" => "Claude プロバイダー",
-        "This workspace" => "この作業領域",
         "Actions" => "操作",
         _ => source,
     }

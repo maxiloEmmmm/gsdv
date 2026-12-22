@@ -30,14 +30,6 @@ pub enum AgentRole {
 }
 
 impl AgentRole {
-    /// Every role in settings-table order: Main, N, M.
-    pub const ALL: [Self; 3] = [Self::Main, Self::N, Self::M];
-
-    /// Position in [`Self::ALL`] and in per-role settings arrays, e.g. N -> 1.
-    pub fn index(self) -> usize {
-        self as usize
-    }
-
     /// The role letter, as in `help ROLE`, e.g. Main -> "c", M -> "m".
     pub fn as_str(self) -> &'static str {
         match self {

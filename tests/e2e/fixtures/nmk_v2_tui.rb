@@ -45,10 +45,10 @@ class NmkV2Tui
     end
   end
 
-  # The workspace's NMK settings with these role CLIs. Example: settings({m: 'claude'}) -> {mode:
-  # 'nmk', models: {roles: [{}, {}, {agent: 'claude'}]}}.
+  # The NMK settings of NS Main with these CLIs; the main dialogue and N share one (`talk`).
+  # Example: settings({m: 'claude'}) -> {mode: 'nmk', ns: {main: {m: {agent: 'claude'}}}}.
   def self.settings(roles)
-    {mode: 'nmk', models: {roles: %i[main n m].map { |role| roles[role] ? {agent: roles[role]} : {} }}}
+    {mode: 'nmk', ns: {main: roles.transform_values { |cli| {agent: cli} }}}
   end
 
   # Build the workspace, binary copy, PATH with the fake provider and ledger.json.

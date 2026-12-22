@@ -149,7 +149,7 @@ begin
     File.write(store, JSON.generate(active: 0,
                                     runtime_settings: {remote_server_enabled: true, remote_server_host: '127.0.0.1',
                                                        remote_server_port: @port},
-                                    workspaces: [{path: t.workspace, agent_kind: 'codex', nmk_settings: NmkV2Tui.settings({main: 'claude', n: 'claude'})}]))
+                                    workspaces: [{path: t.workspace, agent_kind: 'codex', nmk_settings: NmkV2Tui.settings({talk: 'claude'})}]))
     t.start
     t.baseline
 

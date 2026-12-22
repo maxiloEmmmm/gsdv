@@ -222,7 +222,7 @@ flat = ->(t) { t.screen.lines.map { |line| line.split('│')[2].to_s }.join.gsub
 global = File.join(Dir.mktmpdir('gsdv-nmk-gitconfig-', '/tmp'), 'gitconfig')
 File.write(global, '')
 begin
-  NmkV2Tui.run('tui-identity', one, 'GIT_CONFIG_GLOBAL' => global, 'GIT_CONFIG_NOSYSTEM' => '1', roles: {main: 'claude'}) do |t|
+  NmkV2Tui.run('tui-identity', one, 'GIT_CONFIG_GLOBAL' => global, 'GIT_CONFIG_NOSYSTEM' => '1', roles: {talk: 'claude'}) do |t|
     %w[user.name user.email].each { |key| system('git', '-C', t.workspace, 'config', '--unset', key) || raise("unset #{key}") }
     t.start
     t.keys('F7')
@@ -237,7 +237,7 @@ ensure
 end
 puts 'ok no git identity: the reason and the command on the M row, gone once set'
 
-NmkV2Tui.run('tui-marks', one, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '3', 'GSDV_NMK_FETCH_SECS' => '1', roles: {main: 'claude'}) do |t|
+NmkV2Tui.run('tui-marks', one, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '3', 'GSDV_NMK_FETCH_SECS' => '1', roles: {talk: 'claude'}) do |t|
   dialogs = %w[m1 c-main].map { |id| File.join(t.peers, "dialog-#{id}") }
   dialogs.each { |path| File.write(path, "Do you trust the files in this folder?\n") }
   bare, mate = File.join(t.run_dir, 'remote.git'), File.join(t.run_dir, 'mate')

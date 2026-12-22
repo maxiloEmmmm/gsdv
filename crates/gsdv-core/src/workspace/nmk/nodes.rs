@@ -585,28 +585,25 @@ impl WorkspaceRuntime {
             .ok()
             .and_then(|ledger| ledger.agents.get(id));
         match agent {
-            Some(agent) => self.nmk_role_choice(ws, agent.role).kind,
-            None => self.nmk_defaults.agent.unwrap_or(ws.agent_kind),
+            Some(agent) => self.nmk_role_choice(ws, &agent.ns, agent.role.into()).kind,
+            None => ws.agent_kind,
         }
     }
 
-    /// The provider a launch inherits: the global Codex provider, else the workspace's saved
-    /// Agent provider of the same CLI, else (Codex) the gsdv launch flag. Example: global A,
-    /// workspace B -> Some("A").
-    fn nmk_inherited_provider(&self, ws: &WorkspaceViewData, kind: AgentKind) -> Option<String> {
+    /// The provider a launch takes from the workspace when no NMK setting names one: the saved
+    /// Agent provider of the same CLI, else (Codex) the gsdv launch flag. Example: workspace on
+    /// Codex with provider B -> (ws, Codex) Some("B"); (ws, Claude) None.
+    fn nmk_workspace_provider(&self, ws: &WorkspaceViewData, kind: AgentKind) -> Option<String> {
         let saved = (ws.agent_kind == kind)
             .then(|| ws.agent_model_provider.clone())
             .flatten()
             .filter(|provider| !provider.trim().is_empty());
-        let workspace = match kind {
+        match kind {
             AgentKind::Codex => {
                 saved.or_else(|| self.agent_launch.codex_launch_value("model_provider"))
             }
             AgentKind::Claude => saved,
-        };
-        self.nmk_defaults
-            .inherited_provider(kind, workspace.as_deref())
-            .map(str::to_owned)
+        }
     }
 
     /// Hide the terminal that emitted the event without stopping its process, e.g. F7 on n1

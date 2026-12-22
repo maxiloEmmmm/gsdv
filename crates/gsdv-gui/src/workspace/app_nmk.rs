@@ -232,6 +232,7 @@ impl GsdvGuiApp {
                 self.ctl.set_active_app_dialog(Some(AppDialog::NmkSettings {
                     workspace: path.to_owned(),
                     settings: Box::new(self.ctl.workspace.nmk_model_settings(index)),
+                    ns: Some(self.nmk.ns.clone()),
                 }));
                 return;
             }

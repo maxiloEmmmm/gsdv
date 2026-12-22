@@ -7446,7 +7446,7 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
             },
         )),
         FormSubmit::NmkSettings(workspace, scope) => {
-            nmk_settings::submit(form, workspace, *scope, app)
+            nmk_settings::submit(form, workspace, scope, app)
         }
         FormSubmit::AddQuickReply => {
             let text = form_text(form, 0);

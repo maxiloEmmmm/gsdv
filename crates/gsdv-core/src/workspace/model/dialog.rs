@@ -200,8 +200,10 @@ pub enum AppDialog {
     NmkSettings {
         /// The NMK workspace, e.g. "/w".
         workspace: PathBuf,
-        /// The draft: this workspace's roles and the global defaults.
+        /// The draft: every NS of the workspace and the global set.
         settings: Box<NmkModelSettings>,
+        /// The set shown: an NS ID, or None for the global one.
+        ns: Option<String>,
     },
     /// A question before an NMK action, e.g. "Stop m1? Its K stop with it, …".
     NmkConfirm {

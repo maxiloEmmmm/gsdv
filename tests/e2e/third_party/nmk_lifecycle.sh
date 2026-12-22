@@ -247,10 +247,12 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   edited['changes'].each { |id, one| one['landed_at'] = 2 unless id == 'c8' }
   edited.delete('mail')
   File.write(t.ledger_path, JSON.pretty_generate(edited))
-  events_before = t.events.size
+  # The overview's own rows (gsdv open / close, a change's phase) are no work.
+  events = -> { t.events.reject { |row| %w[open close phase].include?(row['ev']) }.size }
+  events_before = events.call
   t.start('agents')
   sleep 4
-  t.check(counts.call == before && t.events.size == events_before, 'nothing starts without work', t.events.last(3))
+  t.check(counts.call == before && events.call == events_before, 'nothing starts without work', t.events.last(3))
   t.stop
   # A workspace that never used NMK: no ledger, no journal.
   FileUtils.rm_rf(File.dirname(t.ledger_path))
@@ -306,7 +308,7 @@ puts 'ok git identity: m1 held with the reason and the fix, started by itself on
 # 9. 没连上: m1 (Codex) and n2 (Claude) held by a dialog.
 ledger = {agents: {'m1' => {ns: 'main', role: 'm', label: 'dev'}, 'n2' => {ns: 'main', role: 'n', label: 'api'}},
           serials: {change: 1, m: 1, n: 2}}.merge(one_change)
-NmkV2Tui.run('connect', ledger, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '3', roles: {n: 'claude'}) do |t|
+NmkV2Tui.run('connect', ledger, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '3', roles: {talk: 'claude'}) do |t|
   dialogs = %w[m1 n2].to_h { |id| [id, File.join(t.peers, "dialog-#{id}")] }
   dialogs.each_value { |path| File.write(path, "Do you trust the files in this folder?\n") }
   t.start

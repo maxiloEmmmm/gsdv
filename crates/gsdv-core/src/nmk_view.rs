@@ -9,7 +9,7 @@ use crate::nmk_doc_diff::Revision;
 use crate::nmk_ledger::{
     AgentRole, EnvironmentPause, Ledger, MAIN_NS, QKind, QState, Question, main_agent_id,
 };
-use crate::nmk_model::{NmkDefaults, NmkRequirement, NmkWorkspaceModels};
+use crate::nmk_model::{NmkModels, NmkRequirement};
 use crate::nmk_read::{Flight, Live, MRow, Marks, flight, m_rows, serial, unconnected_note};
 use crate::nmk_tree::{self, Row};
 use crate::spec_graph::Graph;
@@ -170,14 +170,25 @@ impl NmkAction {
     }
 }
 
-/// The NMK role settings as a form edits and saves them, e.g. {models: {M on Claude},
-/// defaults: {provider: "frank"}}.
+/// The NMK role settings as a form edits and saves them, e.g. {ns: {main: {m on Claude}},
+/// global: {talk and m on frank}}.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NmkModelSettings {
-    /// The workspace's settings per role.
-    pub models: NmkWorkspaceModels,
-    /// The store-wide defaults behind them (every workspace).
-    pub defaults: NmkDefaults,
+    /// The settings of the workspace's NS, by NS ID; no entry inherits everything.
+    pub ns: BTreeMap<String, NmkModels>,
+    /// The set behind them, for every workspace.
+    pub global: NmkModels,
+}
+
+impl NmkModelSettings {
+    /// The set a form edits. Example: Some("main") -> Main's (empty when it has none yet);
+    /// None -> the global one.
+    pub fn set_mut(&mut self, ns: Option<&str>) -> &mut NmkModels {
+        match ns {
+            Some(ns) => self.ns.entry(ns.to_owned()).or_default(),
+            None => &mut self.global,
+        }
+    }
 }
 
 /// One N of an NS tab, e.g. {n1, "ui", running} shown as 在用.

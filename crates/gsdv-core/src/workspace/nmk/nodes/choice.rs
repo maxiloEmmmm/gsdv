@@ -1,9 +1,9 @@
-//! What a launch of an NMK agent uses: CLI, model and effort from the role settings (its global
-//! defaults behind them), and the provider. A recorded session keeps the provider it was made
+//! What a launch of an NMK agent uses: CLI, model and effort from the settings of its NS (the
+//! global ones behind them), and the provider. A recorded session keeps the provider it was made
 //! on, whatever the settings say now. The same resolution tells the views which running agents
 //! still run with older settings.
 use super::*;
-use crate::nmk_model::Effort;
+use crate::nmk_model::{Effort, SettingRole};
 use crate::nmk_view::SettingsDue;
 
 /// What the settings give a role, e.g. M -> {Codex, "gpt-6.2-astra", XHigh, "frank"}.
@@ -71,23 +71,27 @@ impl LaunchChoice {
 }
 
 impl WorkspaceRuntime {
-    /// What the settings of workspace `ws` give a role: CLI, then model, effort and provider for
-    /// that CLI. Example: (ws, M) with M on Claude -> {Claude, "claude-opus-5-5", High, ""}.
-    pub fn nmk_role_choice(&self, ws: &WorkspaceViewData, role: AgentRole) -> RoleChoice {
-        let models = &ws.nmk_settings.models;
-        let kind = models
-            .agent(role)
-            .or(self.nmk_defaults.agent)
-            .unwrap_or(ws.agent_kind);
-        let inherited = self.nmk_inherited_provider(ws, kind);
+    /// What the settings give a role in NS `ns` of workspace `ws`: CLI, then model, effort and
+    /// provider for that CLI. Example: (ws, "main", M) with M on Claude -> {Claude,
+    /// "claude-opus-5-5", High, ""}.
+    pub fn nmk_role_choice(
+        &self,
+        ws: &WorkspaceViewData,
+        ns: &str,
+        role: SettingRole,
+    ) -> RoleChoice {
+        let global = &self.nmk_defaults;
+        let own = ws.nmk_settings.ns.get(ns).unwrap_or(global);
+        let kind = own.agent(role, global).unwrap_or(ws.agent_kind);
         RoleChoice {
             kind,
-            model: models.model(role, kind, &self.nmk_defaults).to_owned(),
-            effort: models.effort(role, kind, &self.nmk_defaults),
-            provider: models
-                .provider(role, kind, inherited.as_deref())
-                .unwrap_or_default()
-                .to_owned(),
+            model: own.model(role, kind, global).to_owned(),
+            effort: own.effort(role, kind, global),
+            provider: own
+                .provider(role, kind, global)
+                .map(str::to_owned)
+                .or_else(|| self.nmk_workspace_provider(ws, kind))
+                .unwrap_or_default(),
         }
     }
 
@@ -97,7 +101,7 @@ impl WorkspaceRuntime {
     pub(super) fn nmk_launch_choice(&self, index: usize, id: &str) -> Option<LaunchChoice> {
         let ws = &self.slots[index].data;
         let agent = ws.nmk_ledger.get().ok()?.agents.get(id)?;
-        let role = self.nmk_role_choice(ws, agent.role);
+        let role = self.nmk_role_choice(ws, &agent.ns, agent.role.into());
         let session = agent.sessions.get(&role.kind).cloned();
         let provider = session
             .as_ref()

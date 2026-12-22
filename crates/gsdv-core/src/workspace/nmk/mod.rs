@@ -173,7 +173,7 @@ pub type EventSink = Arc<dyn Fn(RuntimeEvent) -> bool + Send + Sync>;
 /// Process and ledger state for all open workspaces.
 pub struct WorkspaceRuntime {
     /// Store-wide NMK settings used when a new generation starts.
-    pub nmk_defaults: crate::nmk_model::NmkDefaults,
+    pub nmk_defaults: crate::nmk_model::NmkModels,
     /// Include global overrides in the next atomic store write.
     pub(crate) nmk_defaults_dirty: bool,
     /// Open workspaces in rail order, each with its record and runtime state.

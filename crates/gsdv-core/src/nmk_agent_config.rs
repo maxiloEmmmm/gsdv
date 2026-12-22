@@ -1,7 +1,7 @@
-//! Per-role settings (main dialogue, N, M) shared by the NMK GUI, TUI and process launcher. A K has
-//! none: it runs inside its M.
+//! The settings an NMK agent launches with, shared by the GUI, the TUI and the process launcher:
+//! one set per NS and one global set behind them, each for the two kinds of agents. A K has none:
+//! it runs inside its M.
 use super::AgentKind;
-use super::NmkDefaults;
 use crate::nmk_ledger::AgentRole;
 use serde::{Deserialize, Serialize};
 
@@ -129,38 +129,87 @@ impl RoleModels {
     }
 }
 
-/// Project settings of one role, e.g. M runs Claude with model "claude-opus-5-5".
+/// Whom one setting covers. The main dialogue and N are the same to the user: agents they talk
+/// with; an M works by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingRole {
+    /// The main dialogue and every N.
+    Talk,
+    /// Every M.
+    M,
+}
+
+impl SettingRole {
+    /// Both, in display order.
+    pub const ALL: [Self; 2] = [Self::Talk, Self::M];
+
+    /// Name in the forms before translation, e.g. Talk -> "Main dialogue / N".
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Talk => "Main dialogue / N",
+            Self::M => "M",
+        }
+    }
+}
+
+impl From<AgentRole> for SettingRole {
+    /// The setting an agent's role reads, e.g. N -> Talk.
+    fn from(role: AgentRole) -> Self {
+        match role {
+            AgentRole::Main | AgentRole::N => Self::Talk,
+            AgentRole::M => Self::M,
+        }
+    }
+}
+
+/// Settings of one [`SettingRole`], e.g. M runs Claude with model "claude-opus-5-5". Everything
+/// empty inherits the next level.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoleSetting {
-    /// Agent of the role; None inherits the global default or the workspace agent.
+    /// CLI, e.g. Some(Claude).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentKind>,
-    /// Model and effort per agent.
+    /// Model and effort per CLI.
     #[serde(flatten)]
     pub models: RoleModels,
-    /// Codex provider of the role; empty inherits the shared provider.
+    /// Codex provider, e.g. "frank".
     #[serde(skip_serializing_if = "String::is_empty")]
     pub provider: String,
-    /// Claude settings profile of the role (`~/.gsdv/claudes/<name>.json`); empty inherits the
-    /// workspace's, e.g. "work".
+    /// Claude settings profile (`~/.gsdv/claudes/<name>.json`), e.g. "work".
     #[serde(skip_serializing_if = "String::is_empty")]
     pub claude_provider: String,
 }
 
-/// Role settings for one NMK workspace. Example: M uses Claude, Main and N use Codex.
-/// Missing fields load as empty (inherit), unknown ones are ignored.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct NmkWorkspaceModels {
-    /// Settings indexed by [`AgentRole::index`]: Main, N, M.
-    pub roles: [RoleSetting; 3],
-    /// Shared Codex provider. Empty inherits the workspace launch setting.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub model_provider: String,
+impl RoleSetting {
+    /// The provider of one CLI, e.g. Codex -> "frank"; "" inherits.
+    pub fn provider(&self, kind: AgentKind) -> &str {
+        match kind {
+            AgentKind::Codex => self.provider.trim(),
+            AgentKind::Claude => self.claude_provider.trim(),
+        }
+    }
+
+    /// Trim the texts and drop levels a CLI does not have, e.g. " m " -> "m".
+    fn normalize(&mut self) {
+        self.models.normalize();
+        self.provider = self.provider.trim().to_owned();
+        self.claude_provider = self.claude_provider.trim().to_owned();
+    }
 }
 
-/// Model used without an override, the same for every role, e.g. Codex -> gpt-6.2-astra,
+/// One set of settings: of an NS, or the global one behind all of them. Example: {talk: Codex on
+/// frank, m: Claude}.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "super::nmk_stored::StoredModels")]
+pub struct NmkModels {
+    /// The main dialogue and N.
+    pub talk: RoleSetting,
+    /// M.
+    pub m: RoleSetting,
+}
+
+/// Model used without a setting, the same for every role, e.g. Codex -> gpt-6.2-astra,
 /// Claude -> "claude-opus-5-5" (a full model id the Claude CLI accepts).
 pub fn default_model(kind: AgentKind) -> &'static str {
     match kind {
@@ -169,76 +218,67 @@ pub fn default_model(kind: AgentKind) -> &'static str {
     }
 }
 
-impl NmkWorkspaceModels {
-    /// Settings of a role, e.g. M -> roles[2].
-    pub fn role(&self, role: AgentRole) -> &RoleSetting {
-        &self.roles[role.index()]
+impl NmkModels {
+    /// Settings of one role, e.g. M -> `m`.
+    pub fn role(&self, role: SettingRole) -> &RoleSetting {
+        match role {
+            SettingRole::Talk => &self.talk,
+            SettingRole::M => &self.m,
+        }
     }
 
-    /// Editable settings of a role, e.g. the settings table's M row.
-    pub fn role_mut(&mut self, role: AgentRole) -> &mut RoleSetting {
-        &mut self.roles[role.index()]
+    /// Editable settings of one role, e.g. Talk -> `talk`.
+    pub fn role_mut(&mut self, role: SettingRole) -> &mut RoleSetting {
+        match role {
+            SettingRole::Talk => &mut self.talk,
+            SettingRole::M => &mut self.m,
+        }
     }
 
-    /// Resolve the role's provider for a CLI: Codex takes the role's, then the shared one;
-    /// Claude the role's profile; both fall back to the inherited one. Example: (M, Codex) with
-    /// no override and shared "frank" -> Some("frank"); (M, Claude) set to "work" ->
-    /// Some("work").
+    /// The CLI of a role, its own or the global one. Example: M on Claude -> Some(Claude);
+    /// neither set -> None (the workspace's CLI).
+    pub fn agent(&self, role: SettingRole, global: &Self) -> Option<AgentKind> {
+        self.role(role).agent.or(global.role(role).agent)
+    }
+
+    /// The model of a role on a CLI: its own, the global one, the built-in one.
+    /// Example: (Talk, Claude) set nowhere -> "claude-opus-5-5".
+    pub fn model<'a>(&'a self, role: SettingRole, kind: AgentKind, global: &'a Self) -> &'a str {
+        [self, global]
+            .into_iter()
+            .map(|set| set.role(role).models.get(kind).model.trim())
+            .find(|model| !model.is_empty())
+            .unwrap_or_else(|| default_model(kind))
+    }
+
+    /// The effort of a role on a CLI, resolved like the model. Example: (M, Codex) set nowhere ->
+    /// XHigh.
+    pub fn effort(&self, role: SettingRole, kind: AgentKind, global: &Self) -> Effort {
+        [self, global]
+            .into_iter()
+            .filter_map(|set| set.role(role).models.get(kind).effort)
+            .find(|level| level.supported(kind))
+            .unwrap_or_else(|| Effort::default_for(kind))
+    }
+
+    /// The provider of a role on a CLI: its own, the global one, else None (the workspace's).
+    /// Example: (M, Codex) with only the global "frank" -> Some("frank").
     pub fn provider<'a>(
         &'a self,
-        role: AgentRole,
+        role: SettingRole,
         kind: AgentKind,
-        inherited: Option<&'a str>,
+        global: &'a Self,
     ) -> Option<&'a str> {
-        let setting = self.role(role);
-        let own = match kind {
-            AgentKind::Codex => [setting.provider.as_str(), self.model_provider.as_str()],
-            AgentKind::Claude => [setting.claude_provider.as_str(), ""],
-        };
-        own.into_iter()
-            .map(str::trim)
+        [self, global]
+            .into_iter()
+            .map(|set| set.role(role).provider(kind))
             .find(|name| !name.is_empty())
-            .or(inherited)
     }
 
-    /// Resolve the role's default Agent. Example: M configured as Claude -> Some(Claude).
-    pub fn agent(&self, role: AgentRole) -> Option<AgentKind> {
-        self.role(role).agent
-    }
-
-    /// Resolve a role's base model. Example: (N, Claude) unset -> claude-opus-5-5.
-    pub fn model<'a>(
-        &'a self,
-        role: AgentRole,
-        kind: AgentKind,
-        defaults: &'a NmkDefaults,
-    ) -> &'a str {
-        let value = self.role(role).models.get(kind).model.trim();
-        if value.is_empty() {
-            defaults.model(role, kind)
-        } else {
-            value
-        }
-    }
-
-    /// Resolve the role's launch effort. Example: an unset Codex M uses xhigh.
-    pub fn effort(&self, role: AgentRole, kind: AgentKind, defaults: &NmkDefaults) -> Effort {
-        self.role(role)
-            .models
-            .get(kind)
-            .effort
-            .filter(|level| level.supported(kind))
-            .unwrap_or_else(|| defaults.effort(role, kind))
-    }
-
-    /// Normalize form input. Example: a model of only spaces -> empty (inherit).
+    /// Form input ready to save. Example: a model of only spaces -> empty (inherit).
     pub fn normalized(mut self) -> Self {
-        for setting in &mut self.roles {
-            setting.models.normalize();
-            setting.provider = setting.provider.trim().to_owned();
-            setting.claude_provider = setting.claude_provider.trim().to_owned();
-        }
-        self.model_provider = self.model_provider.trim().to_owned();
+        self.talk.normalize();
+        self.m.normalize();
         self
     }
 }

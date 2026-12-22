@@ -21,7 +21,7 @@
 - **NS**（`nmk_ledger/ns.rs`）：ID 只用小写字母、数字和 `-`（要进分支名）。默认 NS `main`（标签 Main）总在。新 NS 由界面「+ NS」或 Main 的主对话 `propose ns` 建，建时带上它的主对话。
 - **N、M 与绑定**：主对话 `propose n|m NAME 理由` 经用户确认后新建；`propose bind|unbind N M 理由` 建立或解除同一 NS 内的 N–M 绑定。
 - **启动**（`workspace/nmk/nodes.rs`）：先结束这个 agent 上一代留下的进程（崩溃或 gsdv 重启留下的，按 `GSDV_NMK_PROC` 找）；CLI、模型、effort 和 provider 来自「角色设置」（见下）；有保存的会话就 resume，并继续用创建它的 provider（`nodes/choice.rs`）。角色提示以 developer instructions 内联，只写「你是谁」和「每次启动后先跑一次 `gsdv nmk rules`」（`nodes/role_prompt.rs`），所以恢复的会话读到的也是当前规则。所有 agent 的 cwd 都是工作区根，`TMPDIR` 是 `<nmk 目录>/tmp/<agent>`（K 和它的 M 共用）。
-- **角色设置**（`nmk_agent_config.rs`、`nmk_defaults.rs`；唯一写入口 `workspace/nmk/settings.rs`）：主对话、N、M 各自的 CLI、Codex / Claude 的模型和 effort、provider（Codex 供应商或 Claude 配置），加上本工作区共享的 Codex 供应商，和所有工作区共用的全局默认。取值顺序：角色 → 共享（只有 Codex 供应商）→ 全局默认 → 工作区。K 没有设置，它跑在 M 里；单个 agent 也没有。界面 NS 列表下的「角色设置」打开（TUI 是菜单加表单，GUI 是一张表）。
+- **角色设置**（`nmk_agent_config.rs`，存储格式和旧格式的转换在 `nmk_stored.rs`；唯一写入口 `workspace/nmk/settings.rs`）：每个 NS 一份，所有工作区共用的「全局默认」一份。一份里分两种角色：主对话和 N 共用一个（对用户来说都是陪他聊的 agent），M 一个；各有 CLI，以及 Codex、Claude 各自的模型、effort、供应商（Claude 的是配置名）。取值顺序：这个 NS → 全局默认 → 内置（模型、effort）或工作区（CLI、供应商）。K 没有设置，它跑在 M 里；单个 agent 也没有。界面 NS 列表下的「角色设置」打开：TUI 是每个 NS 一个子菜单加表单，GUI 是每个 NS 一个 tab；Codex 和 Claude 各占一块。
   - 保存不停任何 agent，每个 agent 下次启动时生效；正在跑、和设置不一致的 agent 在它那一行标出「重启后生效」，只改了供应商时标「新会话才生效」，设置里也列出它们和对应的操作。
   - 启动时，记下的会话是在别的供应商上建的：照旧在原供应商上恢复，弹一条提示；设置换了 CLI、只有旧 CLI 的会话：开一个新会话，也弹一条提示。会话不会拿到别的供应商上去恢复。
 - **注入的环境**：`GSDV_NMK_PROC=<工作区>/<agent>/<代>`（只用来停进程，见「生命周期」），以及所有 gsdv 终端都有的 `GSDV_HOOK_ENDPOINT`、`GSDV_WORKSPACE_DIR`、`GSDV_AGENT_ID`、`GSDV_BIN`。

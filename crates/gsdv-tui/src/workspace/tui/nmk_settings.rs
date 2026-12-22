@@ -1,70 +1,49 @@
-//! The NMK role settings in the TUI: a menu of what applies now (per role, the shared Codex
-//! provider, the global defaults) and one form per entry. Saving is
-//! [`NmkAction::SaveSettings`]; the menu also lists the running agents still on older settings
-//! with their restart.
+//! The NMK role settings in the TUI: a menu of what applies now (per NS the main dialogue / N and
+//! M, and the global set behind them) and one form per entry, with Codex and Claude in sections
+//! of their own. Saving is [`NmkAction::SaveSettings`]; the menu also lists the running agents
+//! still on older settings with their restart.
 use super::*;
-use gsdv_core::nmk_ledger::AgentRole;
-use gsdv_core::nmk_model::{Effort, RoleModels};
+use gsdv_core::nmk_model::{Effort, NmkModels, SettingRole};
 use gsdv_core::nmk_view::{AgentOp, NmkAction, NmkView, SettingsDue};
 
-/// What one form edits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Scope {
-    /// One role of this workspace, e.g. Role(M).
-    Role(AgentRole),
-    /// This workspace's shared Codex provider.
-    Shared,
-    /// The global CLI and Codex provider.
-    Global,
-    /// The global model and effort of one role, e.g. GlobalRole(N).
-    GlobalRole(AgentRole),
+/// What one form edits, e.g. {ns: Some("main"), role: M}.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Scope {
+    /// The NS; None for the global set.
+    ns: Option<String>,
+    /// Whose settings.
+    role: SettingRole,
 }
 
-/// A role's name in the forms, e.g. Main -> "Main dialogue", M -> "M".
-fn role_name(role: AgentRole, language: AppLanguage) -> &'static str {
-    match role {
-        AgentRole::Main => i18n::text(language, "Main dialogue"),
-        _ => role.title(),
-    }
-}
-
-/// The settings menu of the workspace at `index`. Example: ["Main dialogue: codex · …", "N: …",
-/// "M: claude · …", "Shared Codex provider: frank", "Global defaults" ▸, "m1: Restart to apply
-/// the settings"].
+/// The settings menu of the workspace at `index`. Example: ["Main" ▸ ["Main dialogue / N: codex ·
+/// …", "M: claude · …"], "Global defaults" ▸ …, "m1: Restart to apply the settings"].
 pub(super) fn menu(app: &WorkspaceApp, index: usize, model: &NmkView) -> Vec<MenuItem> {
     let language = app.ctl.app_language;
     let runtime = &app.ctl.workspace;
     let ws = &runtime.slots[index].data;
-    let entry = |label: String, scope: Scope| MenuItem {
+    let entry = |label: String, ns: Option<&str>, role: SettingRole| MenuItem {
         label,
-        action: Some(MenuAction::Form(form(app, index, scope))),
+        action: Some(MenuAction::Form(form(app, index, model, ns, role))),
     };
-    let mut items: Vec<MenuItem> = AgentRole::ALL
-        .into_iter()
-        .map(|role| {
-            let choice = runtime.nmk_role_choice(ws, role);
-            entry(
-                format!("{}: {}", role_name(role, language), choice.line()),
-                Scope::Role(role),
-            )
+    let mut items: Vec<MenuItem> = model
+        .ns
+        .iter()
+        .map(|ns| {
+            let roles = SettingRole::ALL.map(|role| {
+                let choice = runtime.nmk_role_choice(ws, &ns.id, role);
+                let name = i18n::text(language, role.title());
+                entry(format!("{name}: {}", choice.line()), Some(&ns.id), role)
+            });
+            menu_submenu(&ns.label, quick_icons::SETTINGS, roles.into())
         })
         .collect();
     items.push(menu_separator());
-    items.push(entry(
-        i18n::text(language, "Shared Codex provider").to_owned(),
-        Scope::Shared,
-    ));
-    let mut global = vec![entry("CLI".to_owned(), Scope::Global)];
-    global.extend(AgentRole::ALL.into_iter().map(|role| {
-        entry(
-            role_name(role, language).to_owned(),
-            Scope::GlobalRole(role),
-        )
-    }));
+    let global = SettingRole::ALL
+        .map(|role| entry(i18n::text(language, role.title()).to_owned(), None, role));
     items.push(menu_submenu(
         i18n::text(language, "Global defaults"),
         quick_icons::SETTINGS,
-        global,
+        global.into(),
     ));
     if !model.due.is_empty() {
         items.push(menu_separator());
@@ -87,68 +66,24 @@ pub(super) fn menu(app: &WorkspaceApp, index: usize, model: &NmkView) -> Vec<Men
     items
 }
 
-/// The Choice of an effort, "Inherit" first. Example: (Claude, Some(High)) -> [Inherit, medium,
-/// high] on high.
-fn effort_field(
+/// A Choice whose first option inherits `below`. Example: ("CLI", ["Codex", "Claude"], Some(1),
+/// "Codex") -> [Inherit (Codex), Codex, Claude] on Claude.
+fn choice(
     label: &'static str,
-    kind: AgentKind,
-    now: Option<Effort>,
+    options: impl Iterator<Item = String>,
+    selected: Option<usize>,
+    below: &str,
     language: AppLanguage,
 ) -> FormField {
-    let levels = Effort::levels(kind);
+    let inherit = match below {
+        "" => i18n::text(language, "Inherit").to_owned(),
+        below => i18n::text_with_arg(language, "Inherit ({value})", "{value}", below),
+    };
     FormField::Choice {
         label: i18n::text(language, label).to_owned(),
-        options: std::iter::once(i18n::text(language, "Inherit").to_owned())
-            .chain(levels.iter().map(|level| level.as_str().to_owned()))
-            .collect(),
-        selected: now
-            .and_then(|now| levels.iter().position(|level| *level == now))
-            .map_or(0, |at| at + 1),
+        options: std::iter::once(inherit).chain(options).collect(),
+        selected: selected.map_or(0, |at| at + 1),
     }
-}
-
-/// The Choice of a CLI, "Inherit" first. Example: Some(Claude) -> [Inherit, Codex, Claude] on
-/// Claude.
-fn cli_field(now: Option<AgentKind>, language: AppLanguage) -> FormField {
-    let kinds = AgentKind::all();
-    FormField::Choice {
-        label: "CLI".to_owned(),
-        options: std::iter::once(i18n::text(language, "Inherit").to_owned())
-            .chain(kinds.iter().map(|kind| kind.title().to_owned()))
-            .collect(),
-        selected: now
-            .and_then(|now| kinds.iter().position(|kind| *kind == now))
-            .map_or(0, |at| at + 1),
-    }
-}
-
-/// A text field of a form. Example: ("Codex model", "gpt-x") -> Text {…}.
-fn text_field(label: &'static str, value: &str, language: AppLanguage) -> FormField {
-    FormField::Text {
-        label: i18n::text(language, label).to_owned(),
-        value: value.to_owned(),
-    }
-}
-
-/// Model and effort of both CLIs, in form order: Codex model, Codex effort, Claude model,
-/// Claude effort.
-fn model_fields(models: &RoleModels, language: AppLanguage) -> [FormField; 4] {
-    [
-        text_field("Codex model", &models.codex.model, language),
-        effort_field(
-            "Codex effort",
-            AgentKind::Codex,
-            models.codex.effort,
-            language,
-        ),
-        text_field("Claude model", &models.claude.model, language),
-        effort_field(
-            "Claude effort",
-            AgentKind::Claude,
-            models.claude.effort,
-            language,
-        ),
-    ]
 }
 
 /// The Claude profiles a role may pick: those on this machine, and the saved one even when its
@@ -162,97 +97,118 @@ fn claude_profiles(app: &WorkspaceApp, saved: &str) -> Vec<String> {
     names
 }
 
-/// The form of `scope` with the saved values. Example: Role(M) -> "M · This workspace · next
-/// start · empty inherits" with CLI, Codex model / effort, Claude model / effort, Codex
-/// provider, Claude provider.
-fn form(app: &WorkspaceApp, index: usize, scope: Scope) -> FormDialog {
+/// The fields of one CLI under its heading: model, effort, provider. Example: Codex -> ["──
+/// Codex ──", Model "gpt-x", Effort < Inherit (xhigh) >, Provider "frank"].
+fn cli_section(
+    app: &WorkspaceApp,
+    kind: AgentKind,
+    role: SettingRole,
+    set: &NmkModels,
+    below: (&NmkModels, &NmkModels),
+) -> [FormField; 4] {
+    let language = app.ctl.app_language;
+    let own = set.role(role);
+    let model = own.models.get(kind);
+    let levels = Effort::levels(kind);
+    let name = below.0.provider(role, kind, below.1).unwrap_or_default();
+    let provider = match kind {
+        AgentKind::Codex => FormField::Text {
+            label: i18n::text(language, "Provider").to_owned(),
+            value: own.provider.clone(),
+        },
+        AgentKind::Claude => {
+            let profiles = claude_profiles(app, &own.claude_provider);
+            let at = profiles
+                .iter()
+                .position(|name| *name == own.claude_provider);
+            choice("Provider", profiles.into_iter(), at, name, language)
+        }
+    };
+    [
+        FormField::Section {
+            label: kind.title().to_owned(),
+        },
+        FormField::Text {
+            label: i18n::text(language, "Model").to_owned(),
+            value: model.model.clone(),
+        },
+        choice(
+            "Effort",
+            levels.iter().map(|level| level.as_str().to_owned()),
+            model
+                .effort
+                .and_then(|now| levels.iter().position(|level| *level == now)),
+            below.0.effort(role, kind, below.1).as_str(),
+            language,
+        ),
+        provider,
+    ]
+}
+
+/// The form of one role in an NS (None: the global set) with the saved values. Example: (Main,
+/// M) -> "Main · M · next start · empty inherits": CLI, then the Codex and the Claude section.
+fn form(
+    app: &WorkspaceApp,
+    index: usize,
+    model: &NmkView,
+    ns: Option<&str>,
+    role: SettingRole,
+) -> FormDialog {
     let language = app.ctl.app_language;
     let tr = |source: &'static str| i18n::text(language, source);
-    let settings = app.ctl.workspace.nmk_model_settings(index);
-    let (name, place, fields) = match scope {
-        Scope::Role(role) => {
-            let saved = settings.models.role(role);
-            let profiles = claude_profiles(app, &saved.claude_provider);
-            let mut fields = vec![cli_field(saved.agent, language)];
-            fields.extend(model_fields(&saved.models, language));
-            fields.push(text_field("Codex provider", &saved.provider, language));
-            fields.push(FormField::Choice {
-                label: tr("Claude provider").to_owned(),
-                selected: profiles
-                    .iter()
-                    .position(|name| *name == saved.claude_provider)
-                    .map_or(0, |at| at + 1),
-                options: std::iter::once(tr("Inherit").to_owned())
-                    .chain(profiles)
-                    .collect(),
-            });
-            (role_name(role, language), "This workspace", fields)
-        }
-        Scope::Shared => (
-            tr("Shared Codex provider"),
-            "This workspace",
-            vec![text_field(
-                "Codex provider",
-                &settings.models.model_provider,
-                language,
-            )],
-        ),
-        Scope::Global => (
-            "CLI",
-            "Global defaults",
-            vec![
-                cli_field(settings.defaults.agent, language),
-                text_field("Codex provider", &settings.defaults.provider, language),
-            ],
-        ),
-        Scope::GlobalRole(role) => (
-            role_name(role, language),
-            "Global defaults",
-            model_fields(&settings.defaults.roles[role.index()], language).into(),
-        ),
+    let mut settings = app.ctl.workspace.nmk_model_settings(index);
+    let set = settings.set_mut(ns).clone();
+    // The global set inherits what gsdv has built in.
+    let built_in = NmkModels::default();
+    let below = match ns {
+        Some(_) => (&settings.global, &settings.global),
+        None => (&built_in, &built_in),
+    };
+    let kinds = AgentKind::all();
+    let workspace = app.ctl.workspace.slots[index].data.agent_kind;
+    let mut fields = vec![choice(
+        "CLI",
+        kinds.iter().map(|kind| kind.title().to_owned()),
+        set.role(role)
+            .agent
+            .and_then(|now| kinds.iter().position(|kind| *kind == now)),
+        below.0.agent(role, below.1).unwrap_or(workspace).title(),
+        language,
+    )];
+    for kind in kinds {
+        fields.extend(cli_section(app, kind, role, &set, below));
+    }
+    let place = match ns {
+        Some(id) => model.ns(id).map_or(id, |ns| ns.label.as_str()),
+        None => tr("Global defaults"),
     };
     FormDialog {
         title: format!(
-            "{name} · {} · {} · {}",
-            tr(place),
+            "{place} · {} · {} · {}",
+            tr(role.title()),
             tr("next start"),
             tr("empty inherits")
         ),
         fields,
         active: 0,
-        submit: FormSubmit::NmkSettings(app.ctl.workspace.slots[index].data.path.clone(), scope),
+        submit: FormSubmit::NmkSettings(
+            app.ctl.workspace.slots[index].data.path.clone(),
+            Scope {
+                ns: ns.map(str::to_owned),
+                role,
+            },
+        ),
         error: None,
     }
 }
 
-/// The CLI chosen in field `at`, e.g. Inherit -> None, Claude -> Some(Claude).
-fn cli_of(form: &FormDialog, at: usize) -> Option<AgentKind> {
-    let choice = form_choice(form, at).checked_sub(1)?;
-    AgentKind::all().get(choice).copied()
-}
-
-/// The effort chosen in field `at`, e.g. (Codex, "xhigh" picked) -> Some(XHigh).
-fn effort_of(form: &FormDialog, at: usize, kind: AgentKind) -> Option<Effort> {
-    let choice = form_choice(form, at).checked_sub(1)?;
-    Effort::levels(kind).get(choice).copied()
-}
-
-/// Read [`model_fields`] back from field `at` on. Example: ["gpt-x", xhigh, "", Inherit] ->
-/// codex {gpt-x, XHigh}, claude inheriting.
-fn read_models(form: &FormDialog, at: usize, models: &mut RoleModels) {
-    models.codex.model = form_text(form, at);
-    models.codex.effort = effort_of(form, at + 1, AgentKind::Codex);
-    models.claude.model = form_text(form, at + 2);
-    models.claude.effort = effort_of(form, at + 3, AgentKind::Claude);
-}
-
 /// The save action of a submitted form: the settings as they are now with this scope's fields
-/// changed. Example: Role(M) with Codex model "gpt-x" -> SaveSettings{models: {M: gpt-x, the
-/// rest as saved}}; a workspace closed meanwhile -> Err.
+/// changed. Example: {main, M} with Codex model "gpt-x" -> SaveSettings{main: {m: gpt-x}, the
+/// rest as saved}; a workspace closed meanwhile -> Err.
 pub(super) fn submit(
     form: &FormDialog,
     path: &Path,
-    scope: Scope,
+    scope: &Scope,
     app: &WorkspaceApp,
 ) -> std::result::Result<TuiAppAction, String> {
     let index = app
@@ -261,25 +217,24 @@ pub(super) fn submit(
         .slot_index_by_path(path)
         .ok_or("the workspace is closed")?;
     let mut settings = app.ctl.workspace.nmk_model_settings(index);
-    match scope {
-        Scope::Role(role) => {
-            let saved = settings.models.role_mut(role);
-            let profiles = claude_profiles(app, &saved.claude_provider);
-            saved.agent = cli_of(form, 0);
-            read_models(form, 1, &mut saved.models);
-            saved.provider = form_text(form, 5);
-            saved.claude_provider = form_choice(form, 6)
-                .checked_sub(1)
-                .and_then(|at| profiles.get(at).cloned())
-                .unwrap_or_default();
-        }
-        Scope::Shared => settings.models.model_provider = form_text(form, 0),
-        Scope::Global => {
-            settings.defaults.agent = cli_of(form, 0);
-            settings.defaults.provider = form_text(form, 1);
-        }
-        Scope::GlobalRole(role) => {
-            read_models(form, 0, &mut settings.defaults.roles[role.index()]);
+    let own = settings.set_mut(scope.ns.as_deref()).role_mut(scope.role);
+    // Field 0 is the CLI; each CLI then takes a heading and three fields.
+    let picked = |at: usize| form_choice(form, at).checked_sub(1);
+    let kinds = AgentKind::all();
+    own.agent = picked(0).and_then(|at| kinds.get(at).copied());
+    for (section, kind) in kinds.into_iter().enumerate() {
+        let at = 2 + section * 4;
+        let model = own.models.get_mut(kind);
+        model.model = form_text(form, at);
+        model.effort = picked(at + 1).and_then(|at| Effort::levels(kind).get(at).copied());
+        match kind {
+            AgentKind::Codex => own.provider = form_text(form, at + 2),
+            AgentKind::Claude => {
+                let profiles = claude_profiles(app, &own.claude_provider);
+                own.claude_provider = picked(at + 2)
+                    .and_then(|at| profiles.get(at).cloned())
+                    .unwrap_or_default();
+            }
         }
     }
     Ok(TuiAppAction::Nmk(

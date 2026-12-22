@@ -1227,7 +1227,7 @@ fn unmigrated_old_store_loads_to_defaults() {
     let data = load_initial_gui_data(AgentKind::Codex);
     let defaults = load_nmk_defaults();
 
-    assert_eq!(defaults, crate::nmk_model::NmkDefaults::default());
+    assert_eq!(defaults, crate::nmk_model::NmkModels::default());
     assert_eq!(data.workspaces.len(), 1);
     let loaded = &data.workspaces[0];
     assert_eq!(loaded.center_mode, CenterMode::Agent);
