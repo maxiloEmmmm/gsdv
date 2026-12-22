@@ -14,6 +14,10 @@
 #   run stays recorded, and 「确认恢复」 runs it again without a new `result`;
 # - the M stopped by its main dialogue while a gate runs, then a restart: the change lands, the M is
 #   not started nor nudged;
+# - the workspace paused by hand: an accepted change does not land and a delivered `--cmd` does not
+#   start, also after a document load and a restart; 「确认恢复」 lets both go on;
+# - an accepted change that only waits to land, its M stopped by the main dialogue, then a restart in
+#   the Agents view: it lands, the M is not started nor nudged;
 # - a delivery that changes nothing still lands (check-off only);
 # - a trunk rewritten like `git pull --rebase` (and edited again) does not retract deliveries
 #   cut before it: both deliver, land and keep the trunk's document;
@@ -33,7 +37,8 @@ require File.expand_path('tests/e2e/fixtures/nmk_v2_scene.rb')
 steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' => 'Delta',
          'se0005' => 'Epsilon', 'sf0006' => 'Zeta', 'sg0007' => 'Eta', 'sh0008' => 'Theta',
          'si0009' => 'Iota', 'sj0010' => 'Kappa', 'sk0011' => 'Lambda', 'sl0012' => 'Mu',
-         'sm0013' => 'Nu', 'sn0014' => 'Xi', 'so0015' => 'Omicron', 'sp0016' => 'Pi'}
+         'sm0013' => 'Nu', 'sn0014' => 'Xi', 'so0015' => 'Omicron', 'sp0016' => 'Pi',
+         'sq0017' => 'Rho', 'sr0018' => 'Sigma', 'st0019' => 'Tau'}
 scene = NmkScene.new('verify', ms: %w[m1], steps: steps)
 check = scene.method(:check)
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
@@ -234,6 +239,56 @@ begin
   landed.(n)
   puts 'ok a gate gsdv could not run: paused, the resume runs it again and it lands'
 
+  # P. Paused by hand: q's accepted round does not land and r's `--cmd` does not start.
+  pause = lambda do
+    scene.click_text('Pause workspace', offset: 1)
+    scene.find_text('Pause this workspace?')
+    scene.keys('Enter')
+    scene.wait_for('paused by the user') { scene.ledger.dig('environment_pause', 'reported_by') == 'user' }
+  end
+  # Deliver `step`'s change as `k` with a test-only diff, up to the M's review of round 1.
+  reviewed = lambda do |k, step|
+    id = change.(step)
+    scene.json('m1', ['declare', k, id])
+    scene.commit(tree.(id), "tests/#{step}_test.txt", "#{step}\n")
+    deliver.(k, step, ['--cmd', "test -f tests/#{step}_test.txt"])
+    scene.wait_for("#{id} manager review") { rows.('manager_review', id).any? }
+    id
+  end
+  accepted = ->(id) { scene.ledger.dig('changes', id, 'reviews').to_a.last.to_h['status'] == 'accepted' }
+  q = reviewed.('k17', 'sq0017')
+  r = change.('sr0018')
+  marker = File.join(scene.run_dir, 'sigma-gate-ran')
+  scene.json('m1', ['declare', 'k18', r])
+  scene.commit(tree.(r), 'src/sigma.txt', "sigma\n")
+  pause.()
+  scene.json('m1', ['accept', q, '1'])
+  row = deliver.('k18', 'sr0018', ['--cmd', "echo ran >> #{marker}; test -f src/sigma.txt"])
+  check.(row['status'].zero?, 'a result is taken while paused', row)
+  waits = lambda do |moment|
+    scene.wait_for("#{q} accepted, #{r} queued #{moment}") { accepted.(q) && scene.ledger.dig('changes', r, 'verify', 'state') == 'queued' }
+    sleep 4
+    check.(rows.('land', q).map { |line| line['outcome'] } == ['queued'] && rows.('trunk_advance', q).empty? && !scene.ledger.dig('changes', q, 'landed_at') && !ticked.('sq0017'),
+           "#{q} does not land #{moment}", scene.ledger.dig('changes', q))
+    check.(!File.exist?(marker) && rows.('verify', r).map { |line| line['state'] } == ['queued'], "#{r}'s --cmd does not start #{moment}", rows.('verify', r))
+  end
+  waits.('while paused')
+  loads = -> { Dir.glob(File.join(scene.nmk_dir, 'spec', 'workspace-*.head')).map { |path| File.read(path).strip } }
+  scene.commit(scene.workspace, 'mate3.txt', "mate3\n")
+  scene.show('c-main')
+  scene.show('m1')
+  scene.wait_for('a load saw main') { loads.() == [scene.git('rev-parse', 'main')] }
+  waits.('after a document load')
+  scene.stop
+  scene.start
+  waits.('after a restart')
+  check.(scene.ledger.dig('environment_pause', 'reported_by') == 'user', 'still paused by the user')
+  scene.click_text('Confirm resume')
+  landed.(q)
+  landed.(r)
+  check.(ticked.('sq0017') && ticked.('sr0018') && File.read(marker).lines.size >= 1, 'both landed after the resume')
+  puts 'ok paused by hand: an accepted change does not land, a --cmd does not start (load, restart); both go on after Confirm resume'
+
   # S. The main dialogue stops m1 while a gate runs, then gsdv restarts: the line is gsdv's, so the
   # change lands; m1 is not started, nor nudged for the mail it gets.
   p = change.('sp0016')
@@ -242,11 +297,15 @@ begin
   scene.open('c-main')
   deliver.('k16', 'sp0016', ['--cmd', 'sleep 15; test -f src/pi.txt'])
   scene.wait_for("#{p} gate running") { scene.ledger.dig('changes', p, 'verify', 'state') == 'running' }
-  asked = scene.json('c-main', ['m', 'stop', 'm1'])['question']
-  scene.click_text(/#{asked} c-main /)
-  scene.wait_for('the stop is the focus') { scene.ledger.dig('ns', 'main', 'focus') == asked }
-  scene.json('c-main', ['answer', asked, '--yes'])
-  scene.wait_for('m1 stopped') { scene.ledger.dig('agents', 'm1', 'stopped_by_main') }
+  # The main dialogue stops m1, which has open changes: the user confirms.
+  stop_m1 = lambda do
+    asked = scene.json('c-main', ['m', 'stop', 'm1'])['question']
+    scene.click_text(/#{asked} c-main /)
+    scene.wait_for('the stop is the focus') { scene.ledger.dig('ns', 'main', 'focus') == asked }
+    scene.json('c-main', ['answer', asked, '--yes'])
+    scene.wait_for('m1 stopped') { scene.ledger.dig('agents', 'm1', 'stopped_by_main') }
+  end
+  stop_m1.()
   check.(scene.ledger.dig('changes', p, 'verify', 'state') == 'running', 'stopped with the gate unfinished')
   starts = -> { File.readlines(scene.peer('m1', '.pids')).size }
   nudged = -> { scene.journal.count { |row| row['ev'] == 'nudge' && row['agent'] == 'm1' } }
@@ -259,6 +318,31 @@ begin
   sleep 4
   check.([starts.(), nudged.()] == before, 'the stopped m1 is neither started nor nudged', [before, starts.(), nudged.()])
   puts 'ok stopped M: its running gate goes on after a restart and lands; the M stays down, no nudge'
+  scene.open('c-main')
+  scene.json('c-main', ['m', 'start', 'm1'])
+  scene.wait_for('m1 back') { starts.() == before.first + 1 }
+
+  # T. The same with nothing left but the landing: accepted while paused, m1 stopped, gsdv quit; the
+  # pause is taken out of the ledger, so the start alone (in the Agents view) has to land it.
+  t = reviewed.('k19', 'st0019')
+  pause.()
+  scene.json('m1', ['accept', t, '1'])
+  scene.wait_for("#{t} accepted") { accepted.(t) }
+  stop_m1.()
+  before = [starts.(), nudged.()]
+  scene.stop
+  saved = scene.ledger
+  check.(!saved.dig('changes', t, 'landed_at') && saved.dig('changes', t, 'verify').nil?, "#{t} only waits to land", saved.dig('changes', t))
+  File.write(scene.ledger_path, JSON.pretty_generate(saved.except('environment_pause')))
+  scene.start('agents')
+  landed.(t)
+  scene.wait_for("#{t} checked off") { ticked.('st0019') }
+  scene.wait_for('its Landed mail') { scene.ledger['mail'].to_a.any? { |mail| mail['kind'] == 'landed' && mail['change'] == t } }
+  sleep 4
+  check.([starts.(), nudged.()] == before, 'the stopped m1 is neither started nor nudged', [before, starts.(), nudged.()])
+  puts 'ok stopped M, a change that only waits to land: a start in the Agents view lands it, the M stays down'
+  scene.stop
+  scene.start
   scene.open('c-main')
   scene.json('c-main', ['m', 'start', 'm1'])
   scene.wait_for('m1 back') { starts.() == before.first + 1 }

@@ -145,6 +145,8 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
     app.ctl.workspace.slots[1].document.text = "right unsaved draft".into();
     let ctx = egui::Context::default();
     theme::configure(&ctx);
+    // The NMK center of a fresh ledger (NS Main, no N or M yet).
+    let nmk_center = "Click an NS to open its main dialogue";
     assert_frame(&mut app, &ctx, vec![], "left unsaved draft");
     app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
         RuntimeEvent::Mode(left_path.clone(), gsdv_core::nmk_model::WorkspaceMode::Nmk),
@@ -155,7 +157,7 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
         assert!(Instant::now() < deadline, "NMK entry did not complete");
         std::thread::yield_now();
     }
-    assert_frame(&mut app, &ctx, vec![], "M1");
+    assert_frame(&mut app, &ctx, vec![], nmk_center);
     let request = app
         .input_runtime_request(&ctx, key_input(egui::Key::Num2, egui::Modifiers::ALT))
         .unwrap();
@@ -180,7 +182,7 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
         left_path.clone(),
         WorkspaceAction::Switch,
     ));
-    assert_frame(&mut app, &ctx, vec![], "M1");
+    assert_frame(&mut app, &ctx, vec![], nmk_center);
     app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
         RuntimeEvent::Mode(left_path, gsdv_core::nmk_model::WorkspaceMode::Agents),
     )));
