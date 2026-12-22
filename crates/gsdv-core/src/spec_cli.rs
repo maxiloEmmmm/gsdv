@@ -51,16 +51,16 @@ Repositories are read from their spec branch (the documents a K and every N use)
 repository directory is on another branch; `sources` says where each one came from.
 
 add-step and submit are for a plain Agent terminal, only when the user explicitly asked to hand
-work over to NMK:
-  - never edit files under gsdv-spec/ yourself; these commands are the only way to write them
-    (they commit to the repository's spec branch);
+work over to NMK, and only while the workspace's NMK runs (otherwise both are refused):
+  - add-step commits a new step to the repository's spec branch; never edit files under
+    gsdv-spec/ yourself;
   - first tell the user the task, the step title and body (behavior, acceptance, a
     `### 需要验证如下` section of `#### … case` items) and the brief you will submit, then end the
-    turn and wait;
-  - run add-step and submit only after the user replied exactly `ok`, within the turn that reply
-    opened; without it both are refused, so ask again instead of retrying;
-  - submit goes to the M that owns the step (or the workspace's only M); when gsdv says the M is
-    ambiguous, ask the user which M in this conversation and retry with --m M.
+    turn; run add-step and submit only after the user replied exactly `ok`, within the turn that
+    reply opened (gsdv does not check this);
+  - submit mails the step to --m M, else the M that owns the step, else the workspace's only M;
+    when it is refused because several M could take it, ask the user which M in this
+    conversation and retry with --m M.
 ";
 
 /// 输出格式。
@@ -143,9 +143,9 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
     }
 }
 
-/// 普通 agent 的 spec 写命令：经 socket 交给 gsdv，凭 `GSDV_SPEC_TOKEN`，且用户须在本轮回复过 ok（2.11）。
+/// 普通 agent 的 spec 写命令：经 socket 交给 gsdv，凭 `GSDV_SPEC_TOKEN`；工作区的 NMK 没在运行时被拒。
 ///
-/// 例：`["submit", "api#k3f9aa", "修复"]` -> 打印 `{"change":"c91"}`，0；没有 ok -> 打印原因，1。
+/// 例：`["submit", "api#k3f9aa", "修复"]` -> 打印「已交给 m1：…」，0；NMK 没在运行 -> 打印原因，1。
 fn run_agent(args: &[String]) -> i32 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = crate::nmk_cli::parse_agent(&words).and_then(|command| {
@@ -263,8 +263,8 @@ pub fn load(root: &Path) -> Loaded {
     loaded
 }
 
-/// 一个仓库的规格分支：gsdv 的设置 > （还没导入时）gsdv 进程检出里的旧 `目标分支：` 行 > 仓库目录里的
-/// 旧行 > `origin/HEAD`；都没有时 Err（退回读目录的原因）。
+/// 一个仓库的规格分支：gsdv 的设置 > gsdv 进程检出里 root.md 的 `目标分支：` 行 > 仓库目录里的
+/// 同一行 > `origin/HEAD`；都没有时 Err（退回读目录的原因）。
 /// 例：gsdv 设了 `release/1.0` -> `Ok("release/1.0")`；没设、检出的 root.md 写 `目标分支：main` -> `Ok("main")`。
 async fn spec_branch(base: &Path, repo: &Repo, setting: Option<&str>) -> Result<String, String> {
     if let Some(branch) = setting {
@@ -280,8 +280,8 @@ async fn spec_branch(base: &Path, repo: &Repo, setting: Option<&str>) -> Result<
         .map_err(|error| error.to_string())
 }
 
-/// 把规格分支物化到 CLI 自己的检出并返回它的根；`follow` 时（gsdv 还没设置，分支来自旧行）以分支自己
-/// root.md 的旧 `目标分支：` 行为准（目录在旧分支上时可能不同，最多再跟一次）。Err 是退回读目录的原因。
+/// 把规格分支物化到 CLI 自己的检出并返回它的根；`follow` 时（gsdv 还没设置，分支来自 `目标分支：` 行）以分支自己
+/// root.md 的 `目标分支：` 行为准（目录在旧分支上时可能不同，最多再跟一次）。Err 是退回读目录的原因。
 /// 例：目录在 `release/1.0`、规格分支 `main` -> `Ok((<检出根>, "main"))`。
 async fn branch_read(
     base: &Path,
@@ -343,7 +343,6 @@ pub fn graph_json(loaded: &Loaded, graph: &Graph) -> Value {
                 "done": graph.done(index),
                 "steps": [done, total],
                 "in_refs": graph.in_refs(index),
-                "intent": node.intent,
                 "target_branch": loaded.branches.steps.get(&node.id),
             })
         })

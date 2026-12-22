@@ -261,7 +261,7 @@ pub fn terminal_env(
         // hooks still count; Codex and Claude set them again for what they start.
         env.insert(CODEX_THREAD_ID_ENV.to_string(), String::new());
         env.insert(CLAUDE_PID_ENV.to_string(), String::new());
-        // `gsdv spec add-step|submit` capability; the user's `ok` still has to open the turn.
+        // `gsdv spec add-step|submit` capability, checked by gsdv against this workspace and Agent.
         env.insert(
             crate::workspace::nmk::SPEC_TOKEN_ENV.to_string(),
             crate::workspace::nmk::spec_token(&workspace.path, &workspace.agent_id),
