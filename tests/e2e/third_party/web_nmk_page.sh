@@ -13,15 +13,22 @@
 #           reach its terminal; m2 likewise.
 # pending   m1 and m2 ask; the socket pushes the 待确认 list grouped by NS (Main d1, Shop d2).
 # click     POST /api/nmk/action pending d2: Shop's focus, c-shop starts and gets d2 with its
-#           closing prompt exactly once (a second click sends nothing), the snapshot's detail
-#           is d2.
-# open_ns   POST open_ns main starts c-main.
+#           closing prompt exactly once (a second click sends nothing); the journal's pending
+#           rows say web, and the desktop's center and detail stay as they were (no `center`
+#           journal row, c-shop not on screen, no detail in the snapshot).
+# open_ns   POST open_ns main starts c-main (Claude) by resuming its recorded session
+#           (`--resume <id>`, one launch, no new session); the desktop's center still unchanged;
+#           c-main's session socket streams (the page's conversation), and text from the page
+#           reaches c-main once without another launch. A desktop click then journals `center`.
+# refused   Refused actions come back with the runtime's reason: an unknown item, an unknown NS,
+#           an invalid NS ID (409 `nmk_action_refused`).
 # halt      m1 `halt` shows the pause in the snapshot; resume_pause (确认恢复) lifts it.
 # new_ns    POST new_ns billing creates the NS with its main dialogue c-billing; an empty ID is
 #           refused with 400; K IDs are not agents of the page (404).
 # panel     m1's Live Panel comes over the panel socket with its chart, G6 and Mermaid fences
 #           cut out as figure placeholders; another agent sees none.
-# session   n1 (stopped) says `agent_not_running`; the running m1 starts with session_reset.
+# session   n1 (stopped) says `agent_not_running` and viewing does not start it; the running m1
+#           starts with session_reset.
 # bundle    The served bundle contains the NMK page: its action route, the 确认恢复 and figure
 #           placeholder strings.
 # Example: sh tests/e2e/third_party/web_nmk_page.sh [gsdv binary]
@@ -46,8 +53,11 @@ TASK = <<~MD
 
   未完成的说明。
 MD
+# c-main runs on Claude with a session recorded before: every start must resume it.
+CMAIN_SESSION = '33333333-3333-4333-a333-333333333333'
 LEDGER = {ns: {shop: {label: 'Shop'}},
-          agents: {'c-shop' => {ns: 'shop', role: 'main', label: 'Shop'},
+          agents: {'c-main' => {provider: 'claude', sessions: {claude: CMAIN_SESSION}, session_providers: {claude: ''}},
+                   'c-shop' => {ns: 'shop', role: 'main', label: 'Shop'},
                    'n1' => {ns: 'main', role: 'n', label: 'ui'},
                    'm1' => {ns: 'main', role: 'm', label: 'alpha'},
                    'm2' => {ns: 'shop', role: 'm', label: 'beta'}},
@@ -78,6 +88,13 @@ end
 # POST one NMK page action; returns the status code. Example: action(type: 'resume_pause') -> 200.
 def action(kind)
   post('/api/nmk/action', {workspace_id: @id, action: kind}).first
+end
+
+# POST one NMK page action; returns [status code, error message or nil].
+# Example: refusal(type: 'pending', id: 'd99') -> [409, "d99: no question d99"].
+def refusal(kind)
+  code, body = post('/api/nmk/action', {workspace_id: @id, action: kind})
+  [code, body.is_a?(Hash) ? body.dig('error', 'message') : nil]
 end
 
 # Open a WebSocket through websocat; each text message arrives as one line.
@@ -139,7 +156,7 @@ begin
     t.check(shop['m'].map { |m| m['id'] } == ['m2'] && shop['n'].empty?, 'tabs of Shop', shop)
     titles = main['tree'].map { |row| row['title'] }
     t.check(!titles.include?('已完成步骤') && main['tree'].all? { |row| row.key?('depth') }, 'unfinished tree only', main['tree'])
-    t.check(page['pending'].empty? && page['pause'].nil? && page['detail'].nil?, 'nothing pending yet', page)
+    t.check(page['pending'].empty? && page['pause'].nil? && !page.key?('detail'), 'nothing pending yet', page)
     pushes = socket("/api/nmk/ws?#{query}")
     first = message(pushes)
     t.check(first['ns'].map { |ns| ns['id'] } == %w[main shop], 'the socket sends the snapshot', first)
@@ -171,26 +188,65 @@ begin
     t.check(pushed['ns'].map { |ns| ns['pending'].size } == [1, 1], 'each NS counts its own', pushed['ns'])
     puts "ok pending: #{groups.inspect}"
 
-    # click: the §6 flow through the API.
+    # click: the §6 flow through the API; the desktop's center is not the page's.
+    centers = t.events('center').size
     t.check(action(type: 'pending', id: 'd2') == 200, 'pending d2 accepted')
     t.saved('focus d2') { |l| l.dig('ns', 'shop', 'focus') == 'd2' }
     t.wait_for('c-shop got d2', 60) { typed(t, 'c-shop', '这是待确认 d2：列名用中文还是英文？').positive? }
     text = t.rows('c-shop', '.inputs').find { |row| row['text'].include?('这是待确认 d2') }['text']
     t.check(text.include?('用户回复 done 时执行 `gsdv nmk answer d2 <结论>`'), 'd2 closing prompt', text)
-    detail = t.wait_for('the snapshot detail d2') { (current = snapshot) && current['detail'] && current['detail']['id'] == 'd2' && current }
-    t.check(detail['pending'][1]['items'][0]['focus'] == true, 'd2 is Shop\'s focus', detail['pending'])
+    focused = t.wait_for('d2 focused in the snapshot') { (current = snapshot) && current['pending'][1]['items'][0]['focus'] && current }
+    t.check(!focused.key?('detail'), 'no detail in the snapshot', focused)
     t.check(action(type: 'pending', id: 'd2') == 200, 'second click accepted')
     t.wait_for('journal: second click') { t.events('pending').count { |row| row['question'] == 'd2' } == 2 }
     sleep 2
     t.check(typed(t, 'c-shop', '这是待确认 d2') == 1, 'd2 pasted exactly once', t.rows('c-shop', '.inputs'))
     t.check(t.pids('c-main').empty?, 'the other NS main dialogue stays down')
-    puts 'ok click: focus d2, c-shop started and got d2 once, detail d2'
+    t.check(t.events('pending').select { |row| row['question'] == 'd2' }.all? { |row| row['origin'] == 'web' }, 'pending rows from the web',
+            t.events('pending'))
+    t.check(t.events('center').size == centers, 'the desktop center unchanged by the web click', t.events('center'))
+    t.check(!t.screen.include?('native session c-shop'), 'c-shop not in the desktop center', t.screen)
+    puts 'ok click: focus d2, c-shop started and got d2 once; the desktop center unchanged'
 
-    # open_ns: a click on an NS row starts its main dialogue.
+    # open_ns: a click on an NS row starts its main dialogue, resuming its recorded Claude session.
     t.check(action(type: 'open_ns', ns: 'main') == 200, 'open_ns accepted')
     t.wait_for('c-main started', 60) { t.pids('c-main').any? }
     t.wait_for('c-main runs in the snapshot') { snapshot['ns'][0]['main_live']['running'] }
-    puts 'ok open_ns: c-main started'
+    started = t.wait_for('c-main session row') { t.rows('c-main', '.sessions').last }
+    t.check(started['resumed'] && started['thread'] == CMAIN_SESSION, 'c-main resumed its recorded session', started)
+    argv = t.argv('c-main')
+    t.check(argv.each_cons(2).include?(['--resume', CMAIN_SESSION]), 'claude --resume <recorded id>', argv)
+    t.check((argv & %w[-p --print --continue -c --fork-session --session-id]).empty?, 'no fresh or forked session flags', argv)
+    t.check(t.events('center').size == centers, 'the desktop center unchanged by open_ns', t.events('center'))
+    t.check(!t.screen.include?('native session c-main'), 'c-main not in the desktop center', t.screen)
+    # The main dialogue's page: its session stream, then text from the page.
+    conversation = socket("/api/nmk/agent/session/ws?#{URI.encode_www_form(workspace_id: @id, agent: 'c-main')}")
+    streamed = t.wait_for('session_reset of c-main') do
+      update = message(conversation)
+      update if update['type'] == 'session_reset'
+    end
+    code, = post('/api/nmk/agent/input', {workspace_id: @id, agent: 'c-main', text: 'hello c-main'})
+    t.check(code == 200, 'c-main input accepted', code)
+    t.wait_for('c-main typed line', 60) { typed(t, 'c-main', 'hello c-main').positive? }
+    sleep 1
+    t.check(typed(t, 'c-main', 'hello c-main') == 1, 'one typed line in c-main', t.rows('c-main', '.inputs'))
+    t.check(t.pids('c-main').size == 1 && t.rows('c-main', '.sessions').size == 1, 'no second c-main launch', t.rows('c-main', '.sessions'))
+    t.check(t.ledger.dig('agents', 'c-main', 'sessions', 'claude') == CMAIN_SESSION, 'the recorded session kept', t.ledger['agents']['c-main'])
+    t.check(t.events('center').size == centers, 'the desktop center unchanged by the page input', t.events('center'))
+    # A desktop click is what moves the desktop center (and the journal shows it).
+    t.show('c-main')
+    t.wait_for('journal: desktop center c-main') { t.events('center').last&.dig('agent') == 'c-main' }
+    t.wait_for('c-main on the desktop screen') { t.screen.include?('native session c-main') }
+    puts "ok open_ns: c-main resumed #{CMAIN_SESSION} (#{streamed['type']}, page input once); desktop center only by the desktop"
+
+    # refused: the runtime's reason comes back to the page.
+    [[{type: 'pending', id: 'd99'}, /\Ad99: no question d99\z/],
+     [{type: 'open_ns', ns: 'nope'}, /\Ac-nope: no agent c-nope/],
+     [{type: 'new_ns', id: 'a b'}, /\Aa b: .+/]].each do |kind, reason|
+      code, message = refusal(kind)
+      t.check(code == 409 && message.to_s.match?(reason), "refused #{kind.to_json}", [code, message])
+    end
+    puts "ok refused: #{refusal(type: 'pending', id: 'd99').last}"
 
     # halt and 确认恢复.
     t.check(t.run('m1', ['halt', '磁盘满'])['status'].zero?, 'm1 halt')
@@ -236,6 +292,8 @@ begin
     # session: a stopped N says so; the running M streams its session.
     stopped = socket("/api/nmk/agent/session/ws?#{URI.encode_www_form(workspace_id: @id, agent: 'n1')}")
     t.check(message(stopped)['type'] == 'agent_not_running', 'n1 not running')
+    sleep 1
+    t.check(t.pids('n1').empty?, 'viewing n1 does not start it')
     session = socket("/api/nmk/agent/session/ws?#{URI.encode_www_form(workspace_id: @id, agent: 'm1')}")
     reset = t.wait_for('session_reset of m1') do
       update = message(session)

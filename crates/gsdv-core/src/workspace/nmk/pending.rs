@@ -1,8 +1,9 @@
 //! A click on a 待确认 item (docs/nmk-v2.md §6): the item becomes its NS's focus (the last
 //! click wins; earlier items stay pending), the NS's main dialogue runs (resumed in its
-//! session), gets the item and a short prompt pasted once through the single input route, and
-//! shows in the center beside the item's detail panel. The one writer of
-//! [`WorkspaceNodes::detail`] and of a process's `pending` mark.
+//! session), gets the item and a short prompt pasted once through the single input route; a
+//! desktop click also shows it in the center beside the item's detail panel (the Web page opens
+//! its own). The one writer of [`WorkspaceNodes::detail`] and of a process's `pending` mark.
+use super::action::Origin;
 use super::*;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_ledger::{QKind, QState, Question, main_agent_id};
@@ -11,10 +12,16 @@ use crate::nmk_view::Center;
 impl WorkspaceRuntime {
     /// Run the click on item `id` of the workspace at `index`. The text is pasted and submitted
     /// once the main dialogue reads keys itself (the held input of `nodes/input.rs`); clicking
-    /// the item its process already got only shows it again. Example: (0, "d155") of Main with
-    /// c-main parked -> c-main resumes, focus d155, the text pasted + Enter, detail d155 open;
-    /// then (0, "d156") -> focus d156, d156's text pasted, d155 still pending.
-    pub(super) fn nmk_pending_click(&mut self, index: usize, id: &str) -> Result<(), String> {
+    /// the item its process already got only shows it again. Example: (0, "d155", Desktop) of
+    /// Main with c-main parked -> c-main resumes, focus d155, the text pasted + Enter, c-main
+    /// shown, detail d155 open; then (0, "d156", Web) -> focus d156, d156's text pasted, the
+    /// desktop still shows c-main with d155's detail, d155 still pending.
+    pub(super) fn nmk_pending_click(
+        &mut self,
+        index: usize,
+        id: &str,
+        origin: Origin,
+    ) -> Result<(), String> {
         let path = self.slots[index].data.path.clone();
         let ledger = self.nmk_ledger(index)?;
         let question = ledger
@@ -47,9 +54,13 @@ impl WorkspaceRuntime {
         self.nmk_ledger_mut(index)?
             .focus(id)
             .map_err(|error| error.to_string())?;
-        self.nmk_show(index, Center::Agent(main.clone()));
+        if origin == Origin::Desktop {
+            self.nmk_show(index, Center::Agent(main.clone()));
+        }
         let view = self.slots[index].nmk.get_or_insert_default();
-        view.detail = Some(id.to_owned());
+        if origin == Origin::Desktop {
+            view.detail = Some(id.to_owned());
+        }
         let Some(live) = view.live.get_mut(&main) else {
             return Err(format!("{main} is not running"));
         };
@@ -62,7 +73,9 @@ impl WorkspaceRuntime {
         crate::nmk_journal::record(
             &path,
             NmkEvent::Pending,
-            serde_json::json!({"question": id, "ns": ns, "agent": main, "sent": sent}),
+            serde_json::json!({
+                "question": id, "ns": ns, "agent": main, "sent": sent, "origin": origin.as_str(),
+            }),
         );
         self.mark_render_dirty();
         Ok(())

@@ -3,7 +3,7 @@
 //! conversation, input and Live Panels, addressed by NMK agent id (`c-main`, `n1`, `m1`; K never).
 //!
 //! Handlers here only parse requests and forward them through the remote request -> drain path
-//! (`controller/remote_nmk.rs` answers from memory or queues an [`NmkAction`]); the page data is
+//! (`controller/remote_nmk.rs` answers from memory or applies an [`NmkAction`]); the page data is
 //! the shared view model ([`crate::nmk_view`]), shaped into JSON here off the drain.
 use super::remote::{
     RemoteApiError, RemoteApiPayload, RemoteApiRequest, RemoteApiResult, RemoteApiState,
@@ -220,7 +220,6 @@ impl NmkSnapshot {
                     })
                     .collect()
             }),
-            detail: view.and_then(|view| view.detail.as_ref()),
             statuses: view.map(|view| &view.statuses),
         };
         serde_json::to_string(&page).unwrap_or_default()
@@ -242,8 +241,6 @@ struct PageJson<'a> {
     ns: Vec<NsJson<'a>>,
     /// The global 待确认 list grouped by NS (NS with none left out).
     pending: Vec<PendingGroupJson<'a>>,
-    /// The question whose detail panel is open (stays after it is answered).
-    detail: Option<&'a QuestionView>,
     /// Launch failures and exit statuses by agent ID, e.g. {"n1": "exit 1"}.
     statuses: Option<&'a BTreeMap<String, String>>,
 }
@@ -533,10 +530,11 @@ async fn nmk_snapshot_ws_handler(
     })
 }
 
-/// Handles `POST /api/nmk/action`: the drain queues it as the NMK view's action; its effect
-/// shows in the next snapshot.
+/// Handles `POST /api/nmk/action`: the drain applies it and answers with the runtime's result;
+/// its effect shows in the next snapshot.
 ///
-/// Example: `{"workspace_id":"abc","action":{"type":"pending","id":"d1"}}` -> `{"ok":true}`.
+/// Example: `{"workspace_id":"abc","action":{"type":"pending","id":"d1"}}` -> `{"ok":true}`;
+/// d1 answered already -> 409 `{"error":{"code":"nmk_action_refused","message":"d1: …"}}`.
 async fn nmk_action_handler(
     State(state): State<RemoteApiState>,
     payload: Result<Json<NmkWebAction>, JsonRejection>,

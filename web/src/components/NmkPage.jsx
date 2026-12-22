@@ -5,9 +5,11 @@ const NMK_RECONNECT_BASE_DELAY_MS = 500;
 const NMK_RECONNECT_MAX_DELAY_MS = 8000;
 
 /**
- * Sends one NMK view action of a workspace; the next snapshot shows its effect.
+ * Sends one NMK view action of a workspace and waits for the runtime's answer; a refusal
+ * throws with its reason, and the next snapshot shows the effect.
  *
- * Example: ("abc", { type: "pending", id: "d1" }) -> POST /api/nmk/action, resolves on 200.
+ * Example: ("abc", { type: "pending", id: "d1" }) -> resolves on 200; d1 answered already ->
+ * throws "d1: d1 is no longer pending".
  */
 export async function postNmkAction(workspaceId, action) {
   const response = await fetch("/api/nmk/action", {
@@ -16,7 +18,10 @@ export async function postNmkAction(workspaceId, action) {
     body: JSON.stringify({ workspace_id: workspaceId, action }),
   });
   if (!response.ok) {
-    throw new Error(t("NMK action failed: {status}", { status: response.status }));
+    const body = await response.json().catch(() => null);
+    throw new Error(
+      body?.error?.message || t("NMK action failed: {status}", { status: response.status }),
+    );
   }
 }
 
@@ -142,9 +147,9 @@ export default defineComponent({
     }
 
     /**
-     * Sends an action and shows a refusal under the banner.
+     * Sends an action and shows a refusal (the runtime's reason) under the banner.
      *
-     * Example: { type: "resume_pause" } -> POST; a 404 -> "NMK action failed: 404".
+     * Example: { type: "pending", id: "d9" } answered already -> "d9: d9 is no longer pending".
      */
     async function act(action) {
       props.tab.actionError = "";
@@ -158,19 +163,22 @@ export default defineComponent({
     }
 
     /**
-     * Click on an NS: select it, start its main dialogue and open its page (the TUI's OpenNs).
+     * Click on an NS: select it, start its main dialogue (the desktop keeps what it shows),
+     * then open its page here; a refusal stays on this page.
      *
      * Example: Main -> c-main runs, the "Main · Main dialogue" page opens.
      */
-    function openNs(ns) {
+    async function openNs(ns) {
       props.tab.selectedNs = ns.id;
-      act({ type: "open_ns", ns: ns.id });
-      props.onOpenAgent(ns.main, nmkMainTitle(ns), null);
+      if (await act({ type: "open_ns", ns: ns.id })) {
+        props.onOpenAgent(ns.main, nmkMainTitle(ns), null);
+      }
     }
 
     /**
      * Click on a 待确认 item: the §6 flow (focus, the main dialogue runs and gets the item
-     * once), then its main dialogue page with the item's detail.
+     * once; the desktop keeps what it shows), then its main dialogue page here with the item's
+     * detail.
      *
      * Example: d1 of Main -> POST pending d1, page c-main with d1's detail.
      */

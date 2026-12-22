@@ -66,9 +66,12 @@ pub enum NmkEvent {
     /// "m1:k13","reason":"disk full"}.
     Resume,
     /// The user clicked a 待确认 item: it became its NS's focus and went to the main dialogue,
-    /// e.g. {"question":"d155","ns":"main","agent":"c-main","sent":true} (sent false: that
-    /// process already had it).
+    /// e.g. {"question":"d155","ns":"main","agent":"c-main","sent":true,"origin":"web"} (sent
+    /// false: that process already had it; origin desktop or web).
     Pending,
+    /// The desktop's NMK center changed (only desktop actions and the stop of the shown process
+    /// write it), e.g. {"agent":"c-main"}, {"doc":"shop#p1"} or {} when nothing shows.
+    Center,
     /// gsdv's "看看 inbox" nudge to an M and how it went, e.g. {"agent":"m1","via":"queue",
     /// "ok":false,"error":"codex queue exited with 1: …"}.
     Nudge,
@@ -108,6 +111,7 @@ impl NmkEvent {
             Self::Halt => "halt",
             Self::Resume => "resume",
             Self::Pending => "pending",
+            Self::Center => "center",
             Self::Nudge => "nudge",
             Self::Spin => "spin",
         }
