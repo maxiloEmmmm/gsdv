@@ -383,10 +383,10 @@ impl WorkspaceRuntime {
 
     /// Start agent `id` unless its process runs: its CLI, model and provider from the NMK
     /// settings and its recorded session (`choice.rs`), that session resumed, its role prompt
-    /// inline. A process of it that is still ending (`ending`) goes first, so two never share a
-    /// session. An M whose repositories are still being asked for a git identity starts once
-    /// they answered. Example: m1 with a saved Codex thread -> `codex resume <thread>` in the
-    /// workspace root.
+    /// inline. Every process of an earlier generation goes first, one still ending (`ending`) as
+    /// well as one a crash of the agent or of gsdv left behind, so two never share a session. An M
+    /// whose repositories are still being asked for a git identity starts once they answered.
+    /// Example: m1 with a saved Codex thread -> `codex resume <thread>` in the workspace root.
     pub(super) fn launch_nmk_agent(&mut self, index: usize, id: &str) -> Result<(), String> {
         if self.nmk_agent_running(index, id) {
             return Ok(());
@@ -477,13 +477,17 @@ impl WorkspaceRuntime {
         let journal = serde_json::json!({"agent": id, "provider": kind.to_string(),
             "model_provider": provider, "session": session});
         let launch_env = env.clone();
+        let leftovers = crate::nmk_procs::agent_prefix(&path, id);
         let ending = self.slots[index]
             .nmk
             .as_mut()
             .and_then(|view| view.ending.remove(id));
         let launch = crate::task::spawn_on(&self.background_runtime, async move {
-            if let Some(ending) = ending {
-                let _ = ending.await;
+            // No process of this agent runs here and the new one is not there yet: whatever
+            // carries its marker is left over from an earlier generation.
+            match ending {
+                Some(ending) => drop(ending.await),
+                None => drop(crate::nmk_procs::stop_marked(vec![leftovers], Vec::new()).await),
             }
             if let Some(tmp) = &tmp_dir
                 && let Err(error) = tokio::fs::create_dir_all(tmp).await
