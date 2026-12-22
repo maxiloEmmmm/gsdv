@@ -279,7 +279,14 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 - **读命令限流**（`workspace/nmk/read_limit.rs`）：每个调用者每分钟 20 次，K 按名字各自计；`rules`、`whoami` 不计。超了被拒，回复写明大约几秒后能再读。
 - 任一 NMK agent 忙时，gsdv 持有一个 `caffeinate` 防止休眠（`nmk_guard.rs`）。
 
-**界面**（`nmk_view.rs`，TUI、GUI、Web 共用）：左上是 NS 列表，每个 NS 有三个标签：N（在用 / 已休眠，`>_` 打开）、M（进程、K 数、在途变更和标记）、概览（在途变更、待确认、未完成的文档树，点节点在中间打开文档）；左下是待确认和文档变更；界面不显示 K（K 只在 M 的终端里，由 CLI 自己的子 agent 界面查看）。待确认和在途变更都带「N 分钟前」（变更是进入当前状态以来，`ago.rs`）。TUI 的列表用 ↑↓、PageUp / PageDown、Home / End 走遍全部行；TUI 和 GUI 里点 agent 终端中的路径或网址会打开它。
+**界面**（`nmk_view.rs`，TUI、GUI、Web 共用）：左上是 NS 列表，最上面一行是「概览」，每个 NS 有三个标签：N（在用 / 已休眠，`>_` 打开）、M（进程、K 数、在途变更和标记）、文档（未完成的文档树，点节点在中间打开文档）；左下是待确认和文档变更；界面不显示 K（K 只在 M 的终端里，由 CLI 自己的子 agent 界面查看）。待确认和在途变更都带「N 分钟前」（变更是进入当前状态以来，`ago.rs`）。TUI 的列表用 ↑↓、PageUp / PageDown、Home / End 走遍全部行；TUI 和 GUI 里点 agent 终端中的路径或网址会打开它。
+
+**概览页**（`nmk_overview/`，三个前端共用一个模型；绘制在 `nmk_overview.rs`（TUI）、`app_nmk_overview.rs`（GUI）、`NmkOverview.jsx`（Web，`/api/nmk/overview`、`/api/nmk/overview/ws`））：
+
+- 每个在途变更现在处在哪一段由 `nmk_read/phase.rs` 的 `stage` 判定：在 `change_state` 之上，再看有没有它的待确认（`you`）、它的 M 能不能干活、合入有没有被挡住、工作区是不是暂停（`stuck`）；验收算 `verify`，等派工、等别的变更或前置算 `wait`。gsdv 正在验证、合入的变更即使还有待确认，也照实算验证、合入。
+- 进入另一段时写一行 journal `phase`（`workspace/nmk/phase.rs`，每个事件之后看一次，台账、M 的状态和标记都没变就不看）。M 的标记也是一行，`of` 写 `m1/behind`、`m1/identity`、`m1/unconnected`。
+- 过去只从 journal 读一次（第一次打开概览时，在后台，含轮转的 `.1`），之后跟着 gsdv 自己写的事件走（`nmk_history.rs`）。journal 里没有的变更只画台账有时间的部分：已合入的画合入那一刻，在途的从进入当前状态起画。`open` 行之前的最后一行就是上次 gsdv 停下的时间，中间不画。
+- 模型只在输入变了时重建；页面只为「现在」这条线自己重画：画面要变了才画，最多每秒一次，没有在做的活、页面没显示时不画。
 
 ## 测试环境
 
@@ -315,7 +322,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 ## 存储、日志与 git
 
 - `<nmk 目录>` = `<store 目录>/nmk/<工作区路径的 xxh3>/`，里面有：`ledger.json`、`events.jsonl`、`worktrees/<change>`、`tmp/<agent>`、`spec/<repo-key>`（规格检出）、`trial/<repo-key>/<分支键>`（试用树）、`runs/<repo-key>/r…`（`--cmd` 运行目录）、`evidence/<change>/…`。
-- `events.jsonl`（`nmk_journal.rs`）：一行一个事件，`at` 是 Unix 毫秒，`time` 是带 UTC 偏移的本地时间（与 `gsdv.log` 一致），超出大小后轮转；`log` 命令从尾部倒着读。事件名：`busy`、`idle`、`start`、`stop`、`not_ready`、`session`、`cmd`、`worktree_prepare`、`worktree_ready`、`worktree_failed`、`verify`、`merge`、`integration`、`land`、`trunk_advance`、`merge_failed`、`review`、`auto_accept`、`manager_review`、`verdict`、`block`、`unblock`、`continue`、`halt`、`resume`、`pending`、`center`、`nudge`、`spin`、`evidence_swept`、`mail`（移出台账的信，全文）。
+- `events.jsonl`（`nmk_journal.rs`）：一行一个事件，`at` 是 Unix 毫秒，`time` 是带 UTC 偏移的本地时间（与 `gsdv.log` 一致），超出大小后轮转；`log` 命令从尾部倒着读。事件名：`busy`、`idle`、`start`、`stop`、`not_ready`、`session`、`cmd`、`worktree_prepare`、`worktree_ready`、`worktree_failed`、`verify`、`merge`、`integration`、`land`、`trunk_advance`、`merge_failed`、`review`、`auto_accept`、`manager_review`、`verdict`、`block`、`unblock`、`continue`、`halt`、`resume`、`pending`、`center`、`nudge`、`spin`、`evidence_swept`、`mail`（移出台账的信，全文）、`open` / `close`（gsdv 开始、结束管理这个工作区）、`phase`（变更或 M 的标记进入概览的另一段：`of`、`phase`、`why`；结束时 `phase` 为 null）。
 - **字节精确**（`nmk_git.rs`）：gsdv 的每条 git 命令都不读全局和系统配置（`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_NOSYSTEM`），用 `-c` 覆盖仓库配置里会改字节或执行代码的键，属性从空树读（`GIT_ATTR_SOURCE`），去掉继承的 `GIT_*` 变量。保留用户的仓库文件系统事实，以及全局配置里的 `core.excludesFile`、`safe.directory`、`user.name` / `user.email`（gsdv 以用户身份提交）。K 在自己的 worktree 里跑的 git 仍用用户的配置。
 
 ## 哪个 E2E 覆盖什么
@@ -348,4 +355,4 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 角色设置、单个 agent 重启 / 新会话 / 停止、手动暂停、翻页键、点路径 | `tui_nmk_agents.sh` |
 | git 机制 | `git_byte_exact.sh`、`git_trunk_advance.sh`、`git_advance_unchecked.sh`、`git_spec_checkout.sh`、`cow_clone.sh`、`codex_trust.sh` |
 
-GUI 侧的 kittest 在 `crates/gsdv-gui/tests/`：`nmk_entry`（git 检查）、`nmk_ns`（NS 列表、「+ NS」、确认恢复）、`nmk_pending`（待确认点击与详情）、`nmk_overview_tree`（概览文档树）、`nmk_doc_track`（文档变更流、点一行看修订）、`nmk_agents`（角色设置、单个 agent 的操作、手动暂停）。
+GUI 侧的 kittest 在 `crates/gsdv-gui/tests/`：`nmk_entry`（git 检查）、`nmk_ns`（NS 列表、「+ NS」、确认恢复）、`nmk_pending`（待确认点击与详情）、`nmk_doc_tree`（文档树）、`nmk_overview`（概览页）、`nmk_doc_track`（文档变更流、点一行看修订）、`nmk_agents`（角色设置、单个 agent 的操作、手动暂停）。

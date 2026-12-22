@@ -45,6 +45,7 @@ New UI work should follow the design assets in `docs/design/`: white/light surfa
 - `crates/gsdv-core/src/nmk_ledger/`: the NMK v2 ledger of a workspace (NS, agents, bindings, document owners, changes, K declarations, questions, mail); pure methods, one writer module per field.
 - `crates/gsdv-core/src/nmk_cli/`: the `gsdv nmk` command set and its parser; the running gsdv handles each role's commands in `crates/gsdv-core/src/workspace/nmk/cmd/`.
 - `crates/gsdv-core/src/workspace/nmk/`: the NMK runtime: agent processes and their lifecycle, the inbox nudge, document change routing, per-change worktrees, `--cmd` verification, review and merge lanes.
+- `crates/gsdv-core/src/nmk_overview/`: the overview page's front-end-neutral model (rows, bars, next steps, zoom and pan, words), its past in `nmk_history.rs` from the journal's `phase` rows.
 - `assets/nmk-rules/`: NMK role rules (`common.md` shared by all roles, `c.md`, `n.md`, `m.md`, `k.md`), compiled into gsdv and printed by `gsdv nmk rules`; not a skill. NMK docs: `docs/nmk-v2.md` (design), `docs/nmk-workflow.md` (protocol reference), `docs/nmk-multirepo-design.md` (multi-repository).
 - `crates/gsdv-gui/src/workspace/app.rs`: app shell, workspace rail, outline, routes, dialogs, editor, preview, terminal surfaces.
 - `crates/gsdv-core/src/data.rs`: initial workspace data, store persistence, outline loading.

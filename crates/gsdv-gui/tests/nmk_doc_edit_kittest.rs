@@ -431,8 +431,8 @@ fn nmk_documents_are_edited_in_the_center() {
 
 /// Show the unfolded tree again: another workspace resets the tab and the folds.
 fn open_tree(gui: &mut App) {
-    let tab = wait_for(gui, "the Overview tab", 60, |h| {
-        find_exact(h, "Overview", 0.0..CENTER)
+    let tab = wait_for(gui, "the Documents tab", 60, |h| {
+        find_exact(h, "Documents", 0.0..CENTER)
     });
     click(gui, tab.center());
     wait_for(gui, "the tree unfolded", 60, |h| {

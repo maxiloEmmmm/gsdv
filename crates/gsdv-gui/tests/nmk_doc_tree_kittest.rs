@@ -1,4 +1,4 @@
-//! GUI E2E: the 概览 (Overview) document tree of the desktop NMK view (docs/nmk-v2.md §7):
+//! GUI E2E: the 文档 (Documents) tree of the desktop NMK view (docs/nmk-v2.md §7):
 //! only unfinished nodes, every node folded until its caret unfolds it, and a click on a node
 //! opens its document in the center (the runtime's center owner shows it). Agents are the
 //! offline v2 provider.
@@ -19,7 +19,7 @@ const OPEN_STEP: &str = "未完成步骤";
 /// Example: "ovws" folded -> unfold down to "未完成步骤"; "已完成步骤" and task "finished"
 /// never show; a click on "未完成步骤" -> "未完成的说明。" in the center.
 #[test]
-fn nmk_overview_tree_unfinished_folded_and_opens_docs() {
+fn nmk_doc_tree_unfinished_folded_and_opens_docs() {
     let sandbox = Sandbox::new("nmkov");
     offline_nmk_agents(&sandbox);
     let steps = format!(
@@ -36,8 +36,8 @@ fn nmk_overview_tree_unfinished_folded_and_opens_docs() {
     git(&workspace, &["commit", "-qm", "finished task"]);
     let mut gui = sandbox.launch();
 
-    let tab = wait_for(&mut gui, "the Overview tab", 60, |h| {
-        find_exact(h, "Overview", 0.0..1560.0)
+    let tab = wait_for(&mut gui, "the Documents tab", 60, |h| {
+        find_exact(h, "Documents", 0.0..1560.0)
     });
     click(&mut gui, tab.center());
     wait_for(&mut gui, "the folded tree", 60, |h| {
