@@ -36,6 +36,7 @@ impl WorkspaceRuntime {
         {
             return Some(model.clone());
         }
+        let started = std::time::Instant::now();
         let model = Arc::new(build(&OverviewSource {
             ledger,
             requirements: &view.requirements,
@@ -45,6 +46,8 @@ impl WorkspaceRuntime {
             stages: &self.nmk_stages(index),
             language,
         }));
+        crate::perf_log::duration_us("nmk.overview.build_us", started.elapsed());
+        crate::perf_log::count("nmk.overview.build");
         self.slots[index].nmk.as_mut()?.overview_cache = Some((key, model.clone()));
         Some(model)
     }

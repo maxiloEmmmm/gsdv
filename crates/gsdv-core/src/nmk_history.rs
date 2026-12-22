@@ -21,11 +21,11 @@ struct Mark {
 
 /// One stretch in one phase, e.g. Verify from 10:29 to 10:32.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Span {
+pub struct Span<'a> {
     /// The phase.
     pub phase: Phase,
     /// The last reason known in it, e.g. Case("重名").
-    pub why: Option<Why>,
+    pub why: Option<&'a Why>,
     /// Unix ms when it began.
     pub from: u64,
     /// Unix ms when it ended; None while it lasts.
@@ -103,8 +103,8 @@ impl History {
     /// The stretches of `of`, oldest first; neighbours in one phase are one, with the last reason
     /// known. Example: "c34" -> [Dev 10:00-10:29, Verify 10:29-10:32, Dev 10:32- because of
     /// 「重名」]; unknown -> [].
-    pub fn spans(&self, of: &str) -> Vec<Span> {
-        let mut spans: Vec<Span> = Vec::new();
+    pub fn spans(&self, of: &str) -> Vec<Span<'_>> {
+        let mut spans: Vec<Span<'_>> = Vec::new();
         for mark in self.marks.get(of).into_iter().flatten() {
             let from = match mark.since {
                 Some(since) if spans.is_empty() => since.min(mark.at),
@@ -114,7 +114,7 @@ impl History {
             match (open, &mark.stage) {
                 (Some(span), Some(stage)) if span.phase == stage.phase => {
                     if stage.why.is_some() {
-                        span.why.clone_from(&stage.why);
+                        span.why = stage.why.as_ref();
                     }
                     continue;
                 }
@@ -124,7 +124,7 @@ impl History {
             if let Some(stage) = &mark.stage {
                 spans.push(Span {
                     phase: stage.phase,
-                    why: stage.why.clone(),
+                    why: stage.why.as_ref(),
                     from,
                     to: None,
                 });

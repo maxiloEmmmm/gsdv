@@ -511,10 +511,20 @@ impl NmkTui {
         }
     }
 
-    /// When the shown overview looks different though nothing happened, e.g. in 15 s; None while
-    /// it is hidden or nothing on it grows.
-    pub(super) fn overview_due(&self) -> Option<Instant> {
-        self.overview.due
+    /// How long until the shown overview looks different though nothing happened, e.g. 15 s; None
+    /// while it is hidden or nothing on it grows.
+    pub(super) fn next_overview_delay(&self, app: &WorkspaceApp) -> Option<Duration> {
+        let due = self.overview.due.filter(|_| app.tui_nmk_active())?;
+        Some(due.saturating_duration_since(Instant::now()))
+    }
+
+    /// Whether that time has come; true once, until the page is drawn again (a frame that is not
+    /// drawn, e.g. while the host terminal selects text, is not asked for over and over).
+    pub(super) fn overview_moves_on(&mut self) -> bool {
+        self.overview
+            .due
+            .take_if(|due| *due <= Instant::now())
+            .is_some()
     }
 
     /// Do what a row does. Example: Pending("d1") -> the runtime's 待确认 flow, its NS's tabs

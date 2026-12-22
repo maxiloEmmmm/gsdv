@@ -591,14 +591,27 @@ async fn nmk_overview_ws_handler(
         Err(response) => return response,
     };
     let request = RemoteApiRequest::Nmk(NmkApiRequest::Overview(query.workspace_id));
+    // The model last sent with its JSON: an unchanged one is not written out again.
+    let sent: std::sync::Mutex<Option<(Arc<Overview>, String)>> = Default::default();
     ws.on_upgrade(|socket| {
-        stream_changed_snapshots(socket, state, request, |result| {
+        stream_changed_snapshots(socket, state, request, move |result| {
             let RemoteApiResult::Ok(RemoteApiPayload::Nmk(NmkApiPayload::Overview(overview))) =
                 result
             else {
                 return None;
             };
-            Some(overview_json(overview.as_deref()))
+            let Some(overview) = overview else {
+                return Some(overview_json(None));
+            };
+            let mut sent = sent.lock().ok()?;
+            if let Some((last, json)) = &*sent
+                && Arc::ptr_eq(last, &overview)
+            {
+                return Some(json.clone());
+            }
+            let json = overview_json(Some(&overview));
+            *sent = Some((overview, json.clone()));
+            Some(json)
         })
     })
 }

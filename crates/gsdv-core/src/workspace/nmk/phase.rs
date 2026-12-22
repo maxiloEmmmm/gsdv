@@ -140,7 +140,10 @@ impl WorkspaceRuntime {
         if view.phases.key == key {
             return;
         }
+        let started = std::time::Instant::now();
         let stages = self.nmk_stages(index);
+        crate::perf_log::duration_us("nmk.phases.look_us", started.elapsed());
+        crate::perf_log::count("nmk.phases.look");
         let seen = &view.phases.seen;
         let now = crate::file_sink::now_ms();
         let mut rows: Vec<(String, Option<u64>, Option<Stage>)> = Vec::new();

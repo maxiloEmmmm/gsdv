@@ -262,7 +262,7 @@ fn change_row(
                 let since = change.state_since.as_ref().map(|mark| mark.at);
                 Some(Span {
                     phase: stage.phase,
-                    why: stage.why.clone(),
+                    why: stage.why.as_ref(),
                     from: since.unwrap_or(change.at),
                     to: None,
                 })
@@ -316,7 +316,7 @@ fn change_row(
 /// The bars of a change's stretches, each with its note: what a verification came to stands on
 /// the verification, not on the work after it. Example: [Verify, Dev because of 「重名」] ->
 /// [Verify "没过：用例「重名」", Dev].
-fn bars(spans: &[Span], name: &dyn Fn(&str) -> String, language: AppLanguage) -> Vec<Bar> {
+fn bars(spans: &[Span<'_>], name: &dyn Fn(&str) -> String, language: AppLanguage) -> Vec<Bar> {
     let mut bars: Vec<Bar> = Vec::new();
     for span in spans {
         let note = span
