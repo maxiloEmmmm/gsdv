@@ -12,6 +12,9 @@ use std::path::PathBuf;
 pub struct SpecSnapshot {
     /// Spec branch commit, e.g. "3f2a9c…".
     pub commit: String,
+    /// Unix milliseconds when it was taken: a document change mailed later is not in it.
+    #[serde(default)]
+    pub at: u64,
     /// The step's repository relative to the workspace ("" for the workspace's own), e.g. "svc/a".
     #[serde(default)]
     pub repo: PathBuf,

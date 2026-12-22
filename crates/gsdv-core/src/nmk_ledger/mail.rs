@@ -133,6 +133,14 @@ impl Ledger {
         Ok(seq)
     }
 
+    /// Add a line to a mail not read yet, e.g. (9, "快照已换成最新 …") -> #9 ends in that line.
+    pub fn add_to_mail(&mut self, seq: u64, line: &str) {
+        if let Some(mail) = self.mail.iter_mut().find(|mail| mail.seq == seq) {
+            mail.text.push('\n');
+            mail.text.push_str(line);
+        }
+    }
+
     /// The K a mail goes to: the one declared on its change, e.g. mail on c34 -> Some("k13");
     /// the M's own mail or an undeclared change -> None.
     fn mail_k(&self, mail: &Mail) -> Option<&str> {
