@@ -17,18 +17,16 @@ exec ruby - "$@" <<'RUBY'
 require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
 
 ledger = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'},
-                   'm1' => {ns: 'main', role: 'm', label: 'codex'},
-                   'm2' => {ns: 'main', role: 'm', label: 'claude', provider: 'claude'}},
-          # Mail is made by cancelling an open change of the M, one mail each: c1..c70 of m1, c71..c80
-          # of m2 (so gsdv starts both by itself).
-          changes: (1..80).to_h { |i| ["c#{i}", {ns: 'main', m: i > 70 ? 'm2' : 'm1', node: "shop#p1/t1/s#{i}", text: "s#{i}", at: 1, branch: "nmk/main/c#{i}"}] },
-          serials: {change: 80, n: 1, m: 2}}
+                   'm1' => {ns: 'main', role: 'm', label: 'codex'}},
+          # Mail is made by cancelling an open change of m1, one mail each (so gsdv starts it by itself).
+          changes: (1..70).to_h { |i| ["c#{i}", {ns: 'main', m: 'm1', node: "shop#p1/t1/s#{i}", text: "s#{i}", at: 1, branch: "nmk/main/c#{i}"}] },
+          serials: {change: 70, n: 1, m: 1}}
 tmp_gsdv = File.exist?('/tmp/gsdv') ? File.mtime('/tmp/gsdv') : nil
 
 NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAIL_NUDGE_SECS' => '2') do |t|
   nudges = ->(id) { t.rows(id, '.nudges') }
   attempts = ->(id) { t.events('nudge').select { |row| row['agent'] == id } }
-  open = {'m1' => (51..70).to_a, 'm2' => (71..80).to_a}
+  open = {'m1' => (51..70).to_a}
   submit = lambda do |m, text|
     row = t.run('c-main', ['cancel', "c#{open.fetch(m).shift}", text])
     t.check(row['status'].zero?, "mail to #{m}", row)
@@ -44,10 +42,8 @@ NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
   t.open('c-main')
   t.open('n1')
   # Their first prompt is the nudge (in flight until `inbox`).
-  %w[m1 m2].each do |id|
-    t.wait_for("#{id} first prompt") { t.rows(id, '.inputs').any? { |row| row['via'] == 'argv' } }
-    t.check(t.run(id, ['inbox'])['status'].zero?, "#{id} inbox")
-  end
+  t.wait_for('m1 first prompt') { t.rows('m1', '.inputs').any? { |row| row['via'] == 'argv' } }
+  t.check(t.run('m1', ['inbox'])['status'].zero?, 'm1 inbox')
   t.show('c-main')
 
   # 1. 50 mails within a second: one nudge. Read, one more mail: one more.
@@ -98,13 +94,42 @@ NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
           attempts.call('m1').count { |row| !row['ok'] } == failed_before + 1, 'one failure, one retry an interval later', attempts.call('m1'))
   puts 'ok failed nudge: retried once, an interval later'
 
-  # 4. Claude M: nudge through its inbox socket; its reported states, its K inside its turn.
-  submit.call('m2', 'for claude')
+  # 5. N and the main dialogue got nothing from gsdv; no /tmp/gsdv message files.
+  %w[c-main n1].each do |id|
+    t.check(t.rows(id, '.inputs').none? { |row| row['via'] != 'terminal' } && nudges.call(id).empty?, "#{id} got no input from gsdv", t.rows(id, '.inputs'))
+  end
+  dirs = Dir.glob(File.join(t.run_dir, '**', 'gsdv')).select { |path| File.directory?(path) }
+  t.check(dirs.empty?, 'no gsdv message dir under TMPDIR', dirs)
+  now = File.exist?('/tmp/gsdv') ? File.mtime('/tmp/gsdv') : nil
+  t.check(now == tmp_gsdv, '/tmp/gsdv untouched', [tmp_gsdv, now])
+  puts 'ok N and main dialogue: 0 inputs from gsdv; no /tmp/gsdv'
+end
+
+# 4. A Claude M: nudge through its inbox socket; its reported states, a K inside its turn. m7 reported
+# no SessionStart.
+work = ->(m, extra = {}) { {ns: 'main', m: m, node: "shop#p1/t1/#{m}", text: m, at: 1, branch: "nmk/main/#{m}"}.merge(extra) }
+ledger = {agents: %w[m2 m7].to_h { |m| [m, {ns: 'main', role: 'm', label: m}] },
+          changes: {'c1' => work.call('m2'), 'c2' => work.call('m2'), 'c3' => work.call('m2'), 'c7' => work.call('m7')},
+          serials: {change: 7, m: 7}}
+NmkV2Tui.run('claude', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAIL_NUDGE_SECS' => '2', roles: {m: 'claude'}) do |t|
+  nudges = ->(id) { t.rows(id, '.nudges') }
+  File.write(t.peer('m7', '.no-session'), '')
+  t.start
+  t.open('c-main')
+  %w[m2 m7].each { |id| t.wait_for("#{id} first prompt") { t.rows(id, '.inputs').any? { |row| row['via'] == 'argv' } } }
+  t.check(t.run('m2', ['inbox'])['status'].zero?, 'm2 inbox')
+  submit = ->(change, text) { t.check(t.run('c-main', ['cancel', change, text])['status'].zero?, "mail for #{text}") }
+  exactly = lambda do |id, count|
+    t.wait_for("#{id}: #{count} nudges") { nudges.call(id).size >= count }
+    sleep 2
+    t.check(nudges.call(id).size == count, "#{id}: exactly #{count} nudges", nudges.call(id))
+  end
+  submit.call('c1', 'for claude')
   exactly.call('m2', 1)
   t.check(nudges.call('m2').first['via'] == 'inbox', 'Claude nudge via the inbox socket', nudges.call('m2'))
   t.run('m2', ['inbox'])
   t.wait_for('m2 idle') { !t.busy?('m2') }
-  submit.call('m2', 'while K works')
+  submit.call('c2', 'while K works')
   exactly.call('m2', 2)
   puts 'ok Claude: inbox socket'
 
@@ -113,8 +138,8 @@ NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
     File.delete(t.peer('m2', '.status-done')) if File.exist?(t.peer('m2', '.status-done'))
     t.trigger('m2', '.status', bodies.map { |body| "#{body}:app=claude-code" }.to_json)
     t.wait_for('m2 reported') { File.exist?(t.peer('m2', '.status-done')) }
-    row = t.status[/M m2「claude」\S+/]
-    [row, t.screen[/(\S) m2 · claude/, 1]]
+    row = t.status[/M m2「m2」\S+/]
+    [row, t.screen[/(\S) m2 · m2/, 1]]
   end
   edges = -> { t.events.select { |row| row['agent'] == 'm2' && %w[busy idle].include?(row['ev']) }.map { |row| row['ev'] } }
   t.run('m2', ['inbox'])
@@ -136,32 +161,32 @@ NmkV2Tui.run('nudge', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
   report.call('state=working')
   Process.kill('KILL', t.pids('m2').last)
   t.wait_for('m2 idle after its end') { !t.busy?('m2') }
-  t.check(t.status[/M m2「claude」\S+/].end_with?('未运行'), 'm2 is not running', t.screen)
+  t.check(t.status[/M m2「m2」\S+/].end_with?('未运行'), 'm2 is not running', t.screen)
   puts 'ok states: busy, waiting for the user, failed and idle told apart; one turn; none after the exit'
 
-  # 5. N and the main dialogue got nothing from gsdv; no /tmp/gsdv message files.
-  %w[c-main n1].each do |id|
-    t.check(t.rows(id, '.inputs').none? { |row| row['via'] != 'terminal' } && nudges.call(id).empty?, "#{id} got no input from gsdv", t.rows(id, '.inputs'))
-  end
-  dirs = Dir.glob(File.join(t.run_dir, '**', 'gsdv')).select { |path| File.directory?(path) }
-  t.check(dirs.empty?, 'no gsdv message dir under TMPDIR', dirs)
-  now = File.exist?('/tmp/gsdv') ? File.mtime('/tmp/gsdv') : nil
-  t.check(now == tmp_gsdv, '/tmp/gsdv untouched', [tmp_gsdv, now])
-  puts 'ok N and main dialogue: 0 inputs from gsdv; no /tmp/gsdv'
+  # A Claude command registers the session and its socket when no SessionStart did.
+  t.check(t.events('session').none? { |row| row['agent'] == 'm7' }, 'm7 reported no session')
+  t.check(t.run('m7', ['inbox'])['status'].zero?, 'm7 inbox')
+  own = JSON.parse(File.readlines(t.peer('m7', '.sessions')).last)['thread']
+  t.saved('m7 session from its command') { |l| l.dig('agents', 'm7', 'sessions', 'claude') == own }
+  nested = {argv: ['whoami'], env: {CLAUDE_CODE_SESSION_ID: '22222222-2222-4222-a222-222222222222', CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/none.sock'}}
+  t.check(t.run('m7', nested)['status'].zero?, 'a nested claude runs a command')
+  t.check(t.run('c-main', ['cancel', 'c7', '不做了'])['status'].zero?, 'mail for m7')
+  t.wait_for('m7 nudged through its socket', 10) { t.rows('m7', '.nudges').any? { |row| row['via'] == 'inbox' } }
+  t.check(t.ledger.dig('agents', 'm7', 'sessions', 'claude') == own, 'a nested claude does not replace the session', t.ledger['agents']['m7'])
+  puts 'ok Claude: a command registers session and socket; a nested claude replaces neither'
 end
 
 # 6. The quiet nudge (5 s here instead of 30 min, unread mail 2 s instead of 30): no command of the
 # M or its K for that long, and work of its own left; also after a nudge that was lost.
 # m1, m2: an open change without a K; m3: its change waits; m4: only unread mail, its nudge lost;
-# m5: read its document change, never ran `start`; m6: its step waits for m5's; m7: a Claude that
-# reported no SessionStart; m8: its K keeps running commands.
-work = ->(m, extra = {}) { {ns: 'main', m: m, node: "shop#p1/t1/#{m}", text: m, at: 1, branch: "nmk/main/#{m}"}.merge(extra) }
-wait = {blocks: [{id: 7, action: {work: {agent: 'm3'}}, reason: '等', since: 1, waits_for: [{question: 'd1'}]}]}
-agents = (1..8).to_h { |i| ["m#{i}", {ns: 'main', role: 'm', label: "m#{i}"}] }
-agents['m7'][:provider] = 'claude'
+# m5: read its document change, never ran `start`; m6: its step waits for m5's; m8: its K keeps
+# running commands.
+wait = {blocks: [{id: 7, action: 'work', reason: '等', since: 1, waits_for: [{question: 'd1'}]}]}
+agents = [1, 2, 3, 4, 5, 6, 8].to_h { |i| ["m#{i}", {ns: 'main', role: 'm', label: "m#{i}"}] }
 ledger = {agents: agents,
           changes: {'c1' => work.call('m1'), 'c2' => work.call('m2'), 'c3' => work.call('m3', wait),
-                    'c7' => work.call('m7'), 'c8' => work.call('m8')},
+                    'c8' => work.call('m8')},
           mail: [{seq: 1, m: 'm4', kind: 'answer', text: 'd9 answered', at: 1},
                  {seq: 2, m: 'm5', kind: 'doc_change', text: 'aaaaa1 is new', at: 1}],
           questions: {'d1' => {ns: 'main', asker: {role: 'm', id: 'm3'}, kind: {kind: 'ask'}, text: '?', at: 1, state: {state: 'pending'}}},
@@ -186,26 +211,13 @@ NmkV2Tui.run('quiet', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
     [1] workspace#aaaaa1
     [2] workspace#bbbbb2（前置：[1]）
   MD
-  File.write(t.peer('m7', '.no-session'), '')
   t.start
-  %w[m1 m2 m3 m4 m5 m7 m8].each do |id|
+  %w[m1 m2 m3 m4 m5 m8].each do |id|
     t.wait_for("#{id} started by gsdv", 60) { t.rows(id, '.inputs').any? { |row| row['via'] == 'argv' } }
   end
   t.open('m6')
   t.open('c-main')
   %w[m3 m5 m6].each { |id| t.check(t.run(id, ['inbox'])['status'].zero?, "#{id} inbox") }
-
-  # A Claude command registers the session and its socket when no SessionStart did.
-  t.check(t.events('session').none? { |row| row['agent'] == 'm7' }, 'm7 reported no session')
-  t.check(t.run('m7', ['inbox'])['status'].zero?, 'm7 inbox')
-  own = JSON.parse(File.readlines(t.peer('m7', '.sessions')).last)['thread']
-  t.saved('m7 session from its command') { |l| l.dig('agents', 'm7', 'sessions', 'claude') == own }
-  nested = {argv: ['whoami'], env: {CLAUDE_CODE_SESSION_ID: '22222222-2222-4222-a222-222222222222', CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/none.sock'}}
-  t.check(t.run('m7', nested)['status'].zero?, 'a nested claude runs a command')
-  t.check(t.run('c-main', ['cancel', 'c7', '不做了'])['status'].zero?, 'mail for m7')
-  t.wait_for('m7 nudged through its socket', 10) { t.rows('m7', '.nudges').any? { |row| row['via'] == 'inbox' } }
-  t.check(t.ledger.dig('agents', 'm7', 'sessions', 'claude') == own, 'a nested claude does not replace the session', t.ledger['agents']['m7'])
-  puts 'ok Claude: a command registers session and socket; a nested claude replaces neither'
 
   # m8's K runs a command every 1.5 s for longer than the interval.
   before = sent.call('m8', true).size

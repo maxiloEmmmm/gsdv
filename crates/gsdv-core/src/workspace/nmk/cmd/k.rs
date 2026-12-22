@@ -3,7 +3,7 @@
 //! names it with `--change C` when the K holds several, and a change of another K or another M
 //! is refused naming its holder.
 use super::{Caller, Handled, Later, Out, m, not_yours, refuse};
-use crate::nmk_block::BlockedAction;
+use crate::nmk_block::{BlockedAction, Blocks};
 use crate::nmk_cli::Command;
 use crate::nmk_ledger::{Asker, QKind, QuestionDraft};
 use crate::workspace::nmk::WorkspaceRuntime;
@@ -216,13 +216,14 @@ fn depend(
         ids
     };
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
-    let targets = ledger.wait_targets(change, &ids).map_err(refuse)?;
+    ledger.refuse_settled(change).map_err(refuse)?;
+    let targets = rt
+        .nmk_wait_targets(caller.index, change, &ids)
+        .map_err(refuse)?;
     rt.nmk_hold_waiting(
         caller.index,
         change,
-        BlockedAction::Work {
-            agent: k.to_owned(),
-        },
+        BlockedAction::Work,
         "",
         HoldWait::Add(targets),
     );
@@ -230,14 +231,7 @@ fn depend(
     let waits: Vec<String> = ledger
         .changes
         .get(change)
-        .and_then(|record| {
-            record.blocks.iter().find(|block| {
-                block.action
-                    == BlockedAction::Work {
-                        agent: k.to_owned(),
-                    }
-            })
-        })
+        .and_then(|record| record.blocks.held(&BlockedAction::Work))
         .map(|block| block.waits_for.iter().map(|w| w.id().to_owned()).collect())
         .unwrap_or_default();
     Ok(Out {
@@ -262,44 +256,20 @@ fn prerequisite_changes(
             "your step has no unfinished prerequisite: name what you wait for, e.g. `depend c7 d3`",
         )
     };
-    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
-    let node = &ledger.changes.get(change).ok_or_else(none)?.node;
-    let facts = rt.nmk_facts(caller.index);
-    let graph = &facts.graph;
-    let at = graph.find(node).ok_or_else(none)?;
-    let parts: Vec<&str> = graph
-        .waits(at)
-        .iter()
-        .filter(|wait| !graph.done(wait.from))
-        .map(|wait| graph.nodes[wait.from].id.as_str())
-        .collect();
+    let parts = rt.nmk_prerequisites(caller.index, change);
     if parts.is_empty() {
         return Err(none());
     }
-    let mut waits = Vec::new();
-    let mut uncovered = Vec::new();
-    for part in parts {
-        let below = |node: &str| {
-            node == part
-                || node.starts_with(&format!("{part}/"))
-                || node.starts_with(&format!("{part}#"))
-        };
-        let open: Vec<String> = ledger
-            .changes
-            .iter()
-            .filter(|(id, other)| id.as_str() != change && other.is_open() && below(&other.node))
-            .map(|(id, _)| id.clone())
-            .collect();
-        if open.is_empty() {
-            uncovered.push(part);
-        }
-        waits.extend(open);
-    }
+    let uncovered: Vec<&str> = parts
+        .iter()
+        .filter(|(_, open)| open.is_empty())
+        .map(|(part, _)| part.as_str())
+        .collect();
     if !uncovered.is_empty() {
         return Err(refuse(format!(
             "prerequisite {} has no open change to wait for yet: tell your M",
             uncovered.join(", ")
         )));
     }
-    Ok(waits)
+    Ok(parts.into_iter().flat_map(|(_, open)| open).collect())
 }

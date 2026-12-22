@@ -1,8 +1,9 @@
 //! The documents as gsdv last saw them on the spec branches: one content digest per node, so a
 //! load tells which nodes changed, were added or were removed since, whoever changed them (a
 //! spec command or a direct commit) and also across restarts. Which repositories were seen is
-//! recorded apart from their nodes ([`Ledger::doc_repos`]): the first sight of a repository is
-//! only its baseline, and one seen without a spec has every node it gets later as new.
+//! recorded apart from their nodes ([`Ledger::doc_repos`]): the first sight of a repository, and
+//! the first on another spec branch, is only its baseline (the branches differ, nobody edited
+//! anything); one seen without a spec has every node it gets later on that branch as new.
 use super::Ledger;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,7 +21,7 @@ pub struct DocSeen {
 }
 
 /// What one load read from the spec branches, e.g. {read: {"svc/shop": "main"}, bare:
-/// {"svc/new": "main"}, nodes: [("shop#p1", "svc/shop", 0x3f2a…)]}.
+/// {"svc/new": "main"}, nodes: [("shop#p1", "svc/shop", 0x3f2a…)], written: {}}.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DocsRead {
     /// Repositories whose spec it read, with the spec branch, e.g. {"svc/shop": "main"}.
@@ -30,6 +31,9 @@ pub struct DocsRead {
     pub bare: BTreeMap<PathBuf, String>,
     /// The nodes of `read`: (graph ID, repository, digest).
     pub nodes: Vec<(String, PathBuf, u64)>,
+    /// Nodes gsdv wrote for an agent since the last load, by graph ID: edits also where the rest
+    /// is a baseline, e.g. {"new"} after `spec init new`.
+    pub written: BTreeSet<String>,
 }
 
 /// What a load changed against the last one seen, as graph IDs in tree order.
@@ -52,16 +56,13 @@ pub fn doc_parent(node: &str) -> Option<&str> {
 }
 
 impl Ledger {
-    /// The spec branch to record a repository under, or None when its record stands: it was
-    /// never seen, or it was seen without a spec on another branch. Example: "svc/new" unknown
-    /// -> its branch; seen with nodes -> None, whatever its branch is now.
-    fn unseen_repo<'a>(&self, repo: &PathBuf, branch: &'a str) -> Option<&'a str> {
-        let seen = match self.doc_repos.get(repo) {
-            None => false,
-            Some(before) if before == branch => true,
-            Some(_) => self.doc_seen.values().any(|node| node.repo == *repo),
-        };
-        (!seen).then_some(branch)
+    /// Whether a repository was never seen on this spec branch: what is there is a baseline.
+    /// Example: "svc/new" unknown -> true; seen on "main", now read from "release/1.0" -> true;
+    /// seen on "main" again -> false.
+    fn unseen_repo(&self, repo: &PathBuf, branch: &str) -> bool {
+        self.doc_repos
+            .get(repo)
+            .is_none_or(|before| before != branch)
     }
 
     /// Whether a load differs from the record ([`Ledger::see_docs`] would change it), so an
@@ -73,7 +74,7 @@ impl Ledger {
             .read
             .iter()
             .chain(&load.bare)
-            .any(|(repo, branch)| self.unseen_repo(repo, branch).is_some());
+            .any(|(repo, branch)| self.unseen_repo(repo, branch));
         let gone = self
             .doc_seen
             .iter()
@@ -88,26 +89,34 @@ impl Ledger {
     }
 
     /// Record a load and return what changed since the last record. The first load that reads
-    /// a repository only sets its baseline; nodes of repositories the load did not read keep
-    /// their record.
+    /// a repository on a spec branch only sets its baseline (nodes gsdv wrote there itself count
+    /// as edits); nodes of repositories the load did not read keep their record.
     /// Example: baseline {s1: 1} and a load of the same repo with {s1: 2, s2: 5} -> {changed:
-    /// [s1], added: [s2]}; a second repository read for the first time -> nothing of it; one
-    /// recorded as bare before -> all its nodes added.
+    /// [s1], added: [s2]}; a repository read for the first time, or from another branch that
+    /// lacks s1 -> nothing of it; one recorded as bare on that branch before -> all its nodes
+    /// added.
     pub fn see_docs(&mut self, load: DocsRead) -> DocDiff {
-        let DocsRead { read, bare, nodes } = load;
-        // A repository both bare before this load and read by it is new content, not a baseline.
+        let DocsRead {
+            read,
+            bare,
+            nodes,
+            written,
+        } = load;
+        // Another branch without a spec: what the old one had says nothing about this one.
         for (repo, branch) in &bare {
-            if let Some(branch) = self.unseen_repo(repo, branch) {
-                self.doc_repos.insert(repo.clone(), branch.to_owned());
+            if self.unseen_repo(repo, branch) {
+                self.doc_repos.insert(repo.clone(), branch.clone());
+                self.doc_seen.retain(|_, seen| seen.repo != *repo);
             }
         }
         let mut first: BTreeSet<PathBuf> = BTreeSet::new();
         for (repo, branch) in &read {
-            if let Some(branch) = self.unseen_repo(repo, branch) {
-                self.doc_repos.insert(repo.clone(), branch.to_owned());
+            if self.unseen_repo(repo, branch) {
+                self.doc_repos.insert(repo.clone(), branch.clone());
                 first.insert(repo.clone());
             }
         }
+        let baseline = |repo: &PathBuf, id: &str| first.contains(repo) && !written.contains(id);
         let mut diff = DocDiff::default();
         let now: BTreeSet<&str> = nodes.iter().map(|(id, _, _)| id.as_str()).collect();
         let gone: BTreeSet<String> = self
@@ -118,16 +127,18 @@ impl Ledger {
             .collect();
         for id in &gone {
             let parent_gone = doc_parent(id).is_some_and(|parent| gone.contains(parent));
-            if !parent_gone {
+            let quiet = self
+                .doc_seen
+                .remove(id)
+                .is_some_and(|s| baseline(&s.repo, id));
+            if !parent_gone && !quiet {
                 diff.removed.push(id.clone());
             }
-            self.doc_seen.remove(id);
         }
         for (id, repo, digest) in nodes {
-            let baseline = first.contains(&repo);
             match self.doc_seen.get(&id) {
                 Some(seen) if seen.digest == digest && seen.repo == repo => continue,
-                _ if baseline => {}
+                _ if baseline(&repo, &id) => {}
                 Some(_) => diff.changed.push(id.clone()),
                 None => diff.added.push(id.clone()),
             }

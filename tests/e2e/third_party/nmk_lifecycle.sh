@@ -7,7 +7,8 @@
 # main dialogue keeps running and resumes its session after a gsdv restart (also after a nested `codex exec` reported another session, scenario 35); `m stop`
 # without open changes stops the M at once with every process it started, mail does not start
 # it again; with open changes it asks the user first; `m start` brings it back to its inbox;
-# Codex launch flags per role.
+# Codex launch flags per role. What an M that was killed, or a gsdv that was killed, left running
+# (detached runners) is ended before the M starts again; the new process and what it starts stay.
 # A workspace that opens in the Agents view brings its M with work back too, and starts nothing
 # without such work, without a ledger or before the lease gate passed. An M whose repository has
 # no git identity is held with the reason and the fix and starts once it is set. A process that
@@ -176,15 +177,40 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   t.saved('m1 has its change') { |l| l['changes'].values.any? { |c| c['m'] == 'm1' } }
   puts 'ok m stop with open changes asks the user; m start brings m1 back to its inbox'
 
+  # 5a. m1 dies (SIGKILL) and leaves runners behind: `m start` ends them first.
+  runners = lambda do
+    files = %w[.child .child-setsid].map { |suffix| t.peer('m1', suffix) }
+    files.each { |path| File.delete(path) if File.exist?(path) }
+    t.trigger('m1', '.spawn', '')
+    pids = t.wait_for('m1 runners') { files.all? { |path| File.size?(path) } && files.map { |path| File.read(path).to_i } }
+    t.check(pids.all? { |pid| t.alive?(pid) }, 'the runners run', pids)
+    pids
+  end
+  left = runners.call
+  Process.kill('KILL', t.pids('m1').last)
+  t.wait_for('gsdv saw m1 exit') { t.events('stop').any? { |row| row['agent'] == 'm1' && row['exited'] } }
+  t.check(left.all? { |pid| t.alive?(pid) }, 'they outlive m1', left)
+  started = t.pids('m1').size
+  t.check(t.run('c-main', ['m', 'start', 'm1'])['status'].zero?, 'm start after the crash')
+  t.wait_for('m1 back') { t.pids('m1').size == started + 1 }
+  t.check(left.none? { |pid| t.alive?(pid) } && t.alive?(t.pids('m1').last), 'the leftovers are gone, the new m1 runs', left)
+  puts 'ok a killed M: what it left running ends before it starts again'
+
   # 6. Two more gsdv starts: m2 back each time with a new Resume mail; m1 (open change from the
   # its `start`) back too; m3, N and the main dialogue stay down.
   [2, 3].each do |start|
     m1_before = t.pids('m1').size
+    # The second start follows a killed gsdv: nothing of it cleaned up after itself.
+    left = start == 2 ? runners.call : []
+    t.kill_gsdv if start == 2
     t.stop
+    t.check(left.all? { |pid| t.alive?(pid) }, 'the runners outlive gsdv', left)
     t.start
     restored.call(start)
     t.wait_for("m1 back with its open change (start #{start})") { t.pids('m1').size == m1_before + 1 }
-    sleep 1
+    fresh = start == 2 ? runners.call : []
+    sleep 4
+    t.check(left.none? { |pid| t.alive?(pid) } && fresh.all? { |pid| t.alive?(pid) }, 'only the leftovers of the old m1 are ended', [left, fresh])
     t.check(t.pids('n1').size == 2 && t.pids('c-main').size == 1, 'N and main dialogue stay down')
     puts "ok start #{start}: m2 and m1 back, Resume names only K with work, m3 stays down"
   end
@@ -277,26 +303,31 @@ ensure
 end
 puts 'ok git identity: m1 held with the reason and the fix, started by itself once set; no worktree without it'
 
-# 9. 没连上: m1 (Codex) and n2 (Claude) held by a dialog; n1 (Codex) waits for the user.
-ledger = {agents: {'m1' => {ns: 'main', role: 'm', label: 'dev'}, 'n1' => {ns: 'main', role: 'n', label: 'ui'},
-                   'n2' => {ns: 'main', role: 'n', label: 'api', provider: 'claude'}},
+# 9. 没连上: m1 (Codex) and n2 (Claude) held by a dialog.
+ledger = {agents: {'m1' => {ns: 'main', role: 'm', label: 'dev'}, 'n2' => {ns: 'main', role: 'n', label: 'api'}},
           serials: {change: 1, m: 1, n: 2}}.merge(one_change)
-NmkV2Tui.run('connect', ledger, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '3') do |t|
+NmkV2Tui.run('connect', ledger, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '3', roles: {n: 'claude'}) do |t|
   dialogs = %w[m1 n2].to_h { |id| [id, File.join(t.peers, "dialog-#{id}")] }
   dialogs.each_value { |path| File.write(path, "Do you trust the files in this folder?\n") }
   t.start
   t.wait_for('m1 at its dialog') { File.exist?(t.peer('m1', '.dialog')) }
   t.wait_for('n2 at its dialog', 60) { t.show('n2'); sleep 1; File.exist?(t.peer('n2', '.dialog')) }
-  t.open('n1')
   t.open('c-main')
   text = t.wait_for('m1 and n2 marked') { (out = t.status).scan('没连上').size == 2 && out }
   t.check(text.include?('打开 m1 的终端处理') && text.include?('打开 n2 的终端处理'), 'both named', text)
-  sleep 4
-  text = t.status
-  t.check(t.rows('n1', '.hooks').empty? && !text.include?('打开 n1'), 'n1 waits for the user: not marked', text)
   t.check(t.events('not_ready').map { |row| row['agent'] }.sort == %w[m1 n2], 'journaled once each', t.events('not_ready'))
   dialogs.each_value { |path| File.delete(path) }
   t.wait_for('marks cleared') { !t.status.include?('没连上') }
+end
+# n1 (Codex) registers at its first turn: it waits for the user, no dialog holds it.
+ledger = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}}, serials: {n: 1}}
+NmkV2Tui.run('waiting', ledger, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '3') do |t|
+  t.start
+  t.open('n1')
+  t.open('c-main')
+  sleep 5
+  text = t.status
+  t.check(t.rows('n1', '.hooks').empty? && !text.include?('没连上') && t.events('not_ready').empty?, 'n1 waits for the user: not marked', text)
 end
 puts 'ok 没连上: an M and a Claude N held by a dialog are marked and cleared once registered; a waiting Codex N is not'
 puts 'PASS nmk_lifecycle'

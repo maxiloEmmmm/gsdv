@@ -4,7 +4,8 @@
 #   1. `block C REASON --wait c --wait d` holds the K's work: its `result` is refused naming
 #      both; one done -> still held; both done -> one DependencyMet mail, the K delivers;
 #   2. a second `block` replaces the targets; refused: the change itself, a landed change, a
-#      change of another M, an unknown ID;
+#      change of another M, an unknown ID, and a wait that would close a circle through other holds
+#      (`depend` as well) or through a step's 前置, naming the circle;
 #   3. `block C --hold land --wait c`: accepted but not landed until c lands, then it lands;
 #   4. a hold survives a gsdv restart and is released by a landing after it;
 #   5. the trunk checked out in another worktree of the user with an uncommitted edit of the
@@ -17,7 +18,8 @@ exec ruby - "$@" <<'RUBY'
 require File.expand_path('tests/e2e/fixtures/nmk_v2_scene.rb')
 
 steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' => 'Delta',
-         'se0005' => 'Epsilon', 'sf0006' => 'Zeta', 'sg0007' => 'Eta', 'sh0008' => 'Theta', 'si0009' => 'Iota'}
+         'se0005' => 'Epsilon', 'sf0006' => 'Zeta', 'sg0007' => 'Eta', 'sh0008' => 'Theta', 'si0009' => 'Iota',
+         'sj0010' => 'Kappa', 'sk0011' => 'Lambda', 'sl0012' => 'Mu', 'sm0013' => 'Nu', 'sn0014' => 'Xi'}
 scene = NmkScene.new('block', ms: %w[m1 m2], steps: steps, files: {'src/x.txt' => "x\n"})
 check = scene.method(:check)
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
@@ -30,6 +32,9 @@ deliver = lambda do |k, c, step, file|
   scene.run('m1', {argv: ['--json', 'result', 'done', '--case', scene.case_of(step), '--cmd', probe, '--change', c], as: k})
 end
 begin
+  # Xi comes after Nu.
+  scene.commit(scene.workspace, "gsdv-spec/ps/#{NmkScene::PROJECT}/#{NmkScene::TASK}",
+               scene.task_text + "## References\n[1] workspace#sm0013\n[2] workspace#sn0014（前置：[1]）\n")
   scene.start
   scene.open('m1')
   scene.open('m2')
@@ -72,6 +77,19 @@ begin
   row = scene.run('m1', ['block', other, 'x', '--wait', e])
   check.(row['status'] == 1 && row['err'].include?('m2'), 'another M\'s change refused', row)
   puts 'ok block: a second block replaces the targets; itself, landed, unknown, other M refused'
+  ring = %w[sj0010 sk0011 sl0012 sm0013 sn0014].map { |step| scene.json('m1', ['start', scene.node(step)])['change'] }
+  r1, r2, r3, nu, xi = ring
+  { 'k10' => r1, 'k11' => r2, 'k12' => r3, 'k13' => nu }.each { |k, ch| scene.json('m1', ['declare', k, ch]) }
+  scene.json('m1', ['depend', r2, '--change', r1], as: 'k10')
+  scene.json('m1', ['block', r2, '等它', '--wait', r3])
+  row = scene.run('m1', {argv: ['depend', r1, '--change', r3], as: 'k12'})
+  check.(row['status'] == 1 && row['err'].include?("#{r3} → #{r1} → #{r2} → #{r3}"), 'depend that closes a circle refused, naming it', row)
+  row = scene.run('m1', ['block', r3, '--hold', 'land', '--wait', r1])
+  check.(row['status'] == 1 && row['err'].include?("#{r3} → #{r1} → #{r2} → #{r3}"), 'block as well', row)
+  check.(blocks.(r3).empty?, 'nothing held', blocks.(r3))
+  row = scene.run('m1', {argv: ['depend', xi, '--change', nu], as: 'k13'})
+  check.(row['status'] == 1 && row['err'].include?("#{nu} → #{xi} → #{nu}"), 'a circle through 前置 refused', row)
+  puts 'ok waits in a circle refused, naming it: through holds and through 前置'
 
   # 3. Landing held for another change.
   scene.json('m1', ['block', d, '--hold', 'land', '--wait', e])

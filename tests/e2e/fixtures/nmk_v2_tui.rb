@@ -27,11 +27,13 @@ class NmkV2Tui
   attr_reader :run_dir, :workspace, :peers, :ledger_path, :events_path
 
   # Set up a run named `name` with `ledger` (merged over NS Main + c-main) and `env` (extra gsdv
-  # environment), yield it, and always stop gsdv. Example: NmkV2Tui.run('x', {...}) { |t| … }.
+  # environment), yield it, and always stop gsdv. `:roles` in `env` sets a role's CLI in the workspace's role
+  # settings. Example: NmkV2Tui.run('x', {...}, roles: {m: 'claude'}) { |t| … }.
   def self.run(name, ledger, env = {})
+    roles, env = env.partition { |key, _| key == :roles }.map(&:to_h)
     source = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
     Dir.mktmpdir("gsdv-nmk-#{name}-", '/tmp') do |dir|
-      tui = new(name, File.realpath(dir), source, ledger, env)
+      tui = new(name, File.realpath(dir), source, ledger, env, roles.fetch(:roles, {}))
       begin
         yield tui
       rescue StandardError
@@ -43,9 +45,15 @@ class NmkV2Tui
     end
   end
 
+  # The workspace's NMK settings with these role CLIs. Example: settings({m: 'claude'}) -> {mode:
+  # 'nmk', models: {roles: [{}, {}, {agent: 'claude'}]}}.
+  def self.settings(roles)
+    {mode: 'nmk', models: {roles: %i[main n m].map { |role| roles[role] ? {agent: roles[role]} : {} }}}
+  end
+
   # Build the workspace, binary copy, PATH with the fake provider and ledger.json.
-  # Example: new('x', '/tmp/gsdv-nmk-x-1', '/…/gsdv', {agents: {…}}, {}) -> ready to start.
-  def initialize(name, run_dir, source, ledger, env)
+  # Example: new('x', '/tmp/gsdv-nmk-x-1', '/…/gsdv', {agents: {…}}, {}, {}) -> ready to start.
+  def initialize(name, run_dir, source, ledger, env, roles)
     @run_dir = run_dir
     @workspace = File.join(run_dir, 'workspace')
     @peers = File.join(run_dir, 'peers')
@@ -71,7 +79,7 @@ class NmkV2Tui
     LeaseGate.local(@workspace)
     File.write(store, JSON.generate(active: 0, runtime_settings: {remote_server_enabled: false},
                                    workspaces: [{path: @workspace, agent_kind: 'codex',
-                                                 nmk_settings: {mode: 'nmk'}}]))
+                                                 nmk_settings: NmkV2Tui.settings(roles)}]))
     nmk_dir = File.join(run_dir, 'nmk', Xxh3.hex(@workspace))
     FileUtils.mkdir_p(nmk_dir)
     @ledger_path = File.join(nmk_dir, 'ledger.json')

@@ -175,7 +175,7 @@ pub async fn check_result(
         .collect();
     if !spec.is_empty() {
         return Ok(Checked::Refused(format!(
-            "merged into {trunk}, {branch} would change requirement documents, which only N's spec commands may change: {}. Take {trunk}'s version on your branch (git merge {trunk}, then git checkout {trunk} -- gsdv-spec, commit) and report what should change to M with `ask`",
+            "merged into {trunk}, {branch} would change requirement documents, which only N's spec commands may change: {}. Take {trunk}'s version on your branch (git merge {trunk}, then git checkout {trunk} -- gsdv-spec, commit); what should change in them, `ask` the user",
             sample(&spec)
         )));
     }

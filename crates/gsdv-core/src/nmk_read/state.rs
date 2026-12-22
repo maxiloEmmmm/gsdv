@@ -1,8 +1,8 @@
 //! Where a change is, read from the ledger alone: the one derivation every read command and
 //! view uses for [`ChangeState`], and when the change got there.
 use crate::nmk_block::{PREREQ_PREFIX, WaitTarget};
-use crate::nmk_ledger::{Change, Ledger, MergeStatus, ReviewStatus};
-use crate::nmk_progress::ChangeState;
+use crate::nmk_ledger::{Change, Ledger};
+use crate::nmk_progress::{ChangeState, NmkStateSince};
 
 /// Where change `id` is and since when (Unix ms) when the ledger knows: a hold's `since`, a
 /// pending review's `at`, `landed_at`, the cancel's `at`, the opening time while nobody took
@@ -20,6 +20,30 @@ pub fn change_state(ledger: &Ledger, id: &str, change: &Change) -> (ChangeState,
             .and_then(|mark| known(mark.at))
     });
     (shown, since)
+}
+
+/// The stamps to write: each open change whose [`Change::state_since`] names another state than
+/// it is in, with the ledger's own time of that state, else `now`. Example: c4 stamped
+/// "developing", its gate queued at `now` -> [(c4, {verifying, now})]; asked again once written
+/// -> [].
+pub fn stamps(ledger: &Ledger, now: u64) -> Vec<(String, NmkStateSince)> {
+    ledger
+        .changes
+        .iter()
+        .filter(|(_, change)| change.is_open())
+        .filter_map(|(id, change)| {
+            let (state, entered) = derive(ledger, id, change);
+            let key = state.key();
+            let stamped = change.state_since.as_ref().is_some_and(|m| m.state == key);
+            (!stamped).then(|| {
+                let mark = NmkStateSince {
+                    state: key.to_owned(),
+                    at: entered.unwrap_or(now),
+                };
+                (id.clone(), mark)
+            })
+        })
+        .collect()
 }
 
 /// Whether an open change's next move is its M's (or its K's, which the M sees to): it waits for
@@ -64,27 +88,17 @@ fn derive(ledger: &Ledger, id: &str, change: &Change) -> (ChangeState, Option<u6
             return (ChangeState::Held(reason), Some(block.since));
         }
     }
-    if ledger.land_queue.iter().any(|queued| queued == id) {
+    if ledger.landing(id) {
         return (ChangeState::Landing, None);
     }
     if change.verify.is_some() {
         return (ChangeState::Verifying, None);
     }
-    if let Some(review) = change
-        .reviews
-        .iter()
-        .rev()
-        .find(|review| review.status == ReviewStatus::Pending)
-    {
+    if let Some(review) = change.pending_review() {
         return (ChangeState::Accepting, Some(review.at));
     }
-    let merging = change.merges.values().any(|merge| {
-        matches!(
-            merge,
-            MergeStatus::Queued | MergeStatus::Integrated { .. } | MergeStatus::Waiting { .. }
-        )
-    });
-    if merging {
+    // A delivery without a round yet waits for the trial worktree.
+    if change.current().is_some() {
         return (ChangeState::Verifying, None);
     }
     if let Some(summary) = change.verify_failures.back() {

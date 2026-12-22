@@ -20,7 +20,7 @@
 
 - **NS**（`nmk_ledger/ns.rs`）：ID 只用小写字母、数字和 `-`（要进分支名）。默认 NS `main`（标签 Main）总在。新 NS 由界面「+ NS」或 Main 的主对话 `propose ns` 建，建时带上它的主对话。
 - **N、M 与绑定**：主对话 `propose n|m NAME 理由` 经用户确认后新建；`propose bind|unbind N M 理由` 建立或解除同一 NS 内的 N–M 绑定。
-- **启动**（`workspace/nmk/nodes.rs`）：CLI、模型、effort 和 provider 来自「角色设置」（见下）；有保存的会话就 resume，并继续用创建它的 provider（`nodes/choice.rs`）。角色提示以 developer instructions 内联，只写「你是谁」和「每次启动后先跑一次 `gsdv nmk rules`」（`nodes/role_prompt.rs`），所以恢复的会话读到的也是当前规则。所有 agent 的 cwd 都是工作区根，`TMPDIR` 是 `<nmk 目录>/tmp/<agent>`（K 和它的 M 共用）。
+- **启动**（`workspace/nmk/nodes.rs`）：先结束这个 agent 上一代留下的进程（崩溃或 gsdv 重启留下的，按 `GSDV_NMK_PROC` 找）；CLI、模型、effort 和 provider 来自「角色设置」（见下）；有保存的会话就 resume，并继续用创建它的 provider（`nodes/choice.rs`）。角色提示以 developer instructions 内联，只写「你是谁」和「每次启动后先跑一次 `gsdv nmk rules`」（`nodes/role_prompt.rs`），所以恢复的会话读到的也是当前规则。所有 agent 的 cwd 都是工作区根，`TMPDIR` 是 `<nmk 目录>/tmp/<agent>`（K 和它的 M 共用）。
 - **角色设置**（`nmk_agent_config.rs`、`nmk_defaults.rs`；唯一写入口 `workspace/nmk/settings.rs`）：主对话、N、M 各自的 CLI、Codex / Claude 的模型和 effort、provider（Codex 供应商或 Claude 配置），加上本工作区共享的 Codex 供应商，和所有工作区共用的全局默认。取值顺序：角色 → 共享（只有 Codex 供应商）→ 全局默认 → 工作区。K 没有设置，它跑在 M 里；单个 agent 也没有。界面 NS 列表下的「角色设置」打开（TUI 是菜单加表单，GUI 是一张表）。
   - 保存不停任何 agent，每个 agent 下次启动时生效；正在跑、和设置不一致的 agent 在它那一行标出「重启后生效」，只改了供应商时标「新会话才生效」，设置里也列出它们和对应的操作。
   - 启动时，记下的会话是在别的供应商上建的：照旧在原供应商上恢复，弹一条提示；设置换了 CLI、只有旧 CLI 的会话：开一个新会话，也弹一条提示。会话不会拿到别的供应商上去恢复。
@@ -103,7 +103,7 @@
 
 - NMK 引擎在运行的工作区，gsdv 每 30 秒在后台读一次各仓库规格分支的本地头（`workspace/nmk/probe.rs`，只读引用，不 fetch），头变了才加载一次文档；没变就什么都不做。所以在别处直接提交、pull 之后，不用回到 gsdv 窗口也会派活。gsdv 自己的提交、窗口重新获得焦点仍然立即加载。
 - 每次加载，把从规格分支读到的每个节点的内容哈希和 `doc_seen` 比较，得出改了、新增、删掉的节点。不管是谁改的（spec 命令还是直接提交），重启前后都一样。
-- 基线按仓库建：一个仓库第一次读到时只记录，不算改动，后来加进工作区的仓库也一样。规格分支上还没有规格的仓库也记为见过，之后写进去的节点（如 `spec init`）都算新增；换了规格分支才读到规格的，按第一次读到算。
+- 基线按仓库建：一个仓库第一次读到时只记录，不算改动，后来加进工作区的仓库也一样。规格分支上还没有规格的仓库也记为见过，之后写进去的节点（如 `spec init`）都算新增。换了规格分支（`branch 仓库 分支`）按第一次读到算：两条分支的差异不是谁改的，不取消、不通知任何变更；只有 gsdv 刚替 agent 写进去的节点照常算改动。
 - 改动记在持有回复的那次 spec 写入的调用者头上；没有这样的写入，就是直接提交，编辑者记为 `git`。
 
 **路由**（`nmk_ledger/routing.rs`），按顺序：
@@ -127,10 +127,10 @@
 **其他文档命令**（主对话和 N 都能用，`workspace/nmk/cmd/doc.rs`）
 
 - `fact "键：原话" --scope NODE`：写进那一级的 `## 测试环境` / `## 约定`，同键替换。下面每个在途变更收到一封 [文档变更]；更窄一级已经写了同一个键的变更除外。
-- `amend C --invalidates CASE… TEXT`：用户的话让这些 case 的预期变了。变更进入新 plan（已派给 K 的随即记下新 plan 的文档快照），变更上发一封 [改了 case]。没有 `--invalidates` 被拒。
+- `amend C --invalidates CASE… TEXT`：用户的话让这些 case 的预期变了。变更进入新 plan（已派给 K 的随即记下新 plan 的文档快照），之前交付的作废（等 M 裁决的一轮、在跑的 `--cmd` 都停掉），变更上发一封 [改了 case]。没有 `--invalidates` 被拒；已验收、正在合入的变更被拒，改文档后由 M 开新变更。
 - `branch`：查看或设置仓库、step 的目标分支（见多仓库文档）。
 - 没勾选的 step 都要做，变更取消了也一样：`todo`（`nmk_read/todo.rs`）对着已加载的文档和台账现算，列出没开工、等前置（和合入用同一套判断）、没有 K 的变更、在做的变更、没有 M 的 step。落地后只欠勾选的不算。没有 M 的 step 全列在 Main 和 `--all`；有挂起的「交给哪个 M」时也列在那一项的 NS。不做的 step 要 `spec drop` 或改写，`cancel` 的回复也这样提示。
-- `cancel C 原因`：放弃本 NS 的一个变更。分支和提交保留，step 不勾选，它的待确认撤回，变更上发一封 [已取消]。
+- `cancel C 原因`：放弃本 NS 的一个变更。分支和提交保留，step 不勾选，它的待确认、等 M 裁决的一轮、在跑的 `--cmd` 一起撤掉，变更上发一封 [已取消]，排在它后面的变更接着走。车道正在合它时被拒：合进去就是 [已合入]，没合进去再取消。
 - `spec drop NODE`：删掉节点，它的在途变更随之取消。
 
 ## 变更
@@ -144,6 +144,7 @@
 - **等待**（`nmk_block.rs`、`workspace/nmk/hold.rs`）：
   - K 的 `depend ID…` 或 M 的 `block C 原因 --wait ID…` 挡住 K 的 `result`。`depend` 不带 ID 时，等 step 前置里还没完成的部分的在途变更。
   - `block C --hold land --wait ID…` 只挡合入。
+  - 会等成一圈的（经别的变更的等待，或 step 的前置）被拒，回复写出这一圈（`nmk_ledger/wait.rs`）。已验收的变更不再接受 `depend` 和挡工作的 `block`。
   - 等的变更合入或取消、等的问题结掉之后，gsdv 自动放行，在变更上发一封 [等待结束]。
   - gsdv 自己挡住的动作（worktree 失败、合入被挡）由 M `continue C` 重做一次。
 
@@ -157,13 +158,13 @@
   - 目录里是别的仓库留下的旧树，就先把它没提交的改动 wip 提交，再重建。
 - 已合入、已取消的变更没有 worktree，再要就被拒。
 - 每次请求，每个变更只试一次（journal `worktree_prepare`）。失败时挡住这个变更并写明原因，gsdv 不自己重试；原因消除后再请求一次即可。
-- 一个 K 名下有多个变更时，在这几个 worktree 之间切换；每个变更独立合入。变更一结束（合入、`cancel`、`spec drop`、step 被直接提交删掉），worktree 就删除，删前把没提交的改动 wip 提交在分支上，分支保留（`worktree.rs` 的 `nmk_drop_closed_trees`、`nmk_worktree.rs`）。
+- 一个 K 名下有多个变更时，在这几个 worktree 之间切换；每个变更独立合入。变更一结束（合入、`cancel`、`spec drop`、step 被直接提交删掉），worktree 就删除，删前把没提交的改动 wip 提交在分支上，分支保留（合入的随后归档成 tag，tag 里就有这个 wip 提交；wip 提交失败时 worktree 和分支都留着）（`worktree.rs` 的 `nmk_drop_closed_trees`、`nmk_worktree.rs`）。
 
 ## 验证与合入
 
 **交付**（`workspace/nmk/result.rs`、`nmk_verify.rs`）
 
-K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 case 正好一个证明：
+K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 case 正好一个证明；step 没写 case 时不带 `--case`：
 
 - `--cmd "命令"`：gsdv 在候选（目标分支加上这个分支的 squash）的独立 detached worktree 里跑，worktree 在 `<nmk 目录>/runs/<repo-key>/r…`，跑完即删；退出码 0 才算过，每条 case 最长 30 分钟。
 - `--on 机器 --evidence 文件…`：证据复制进 `<nmk 目录>/evidence/<change>/…`（每条 case 最多 50 MiB）。变更合入或取消满 7 天后，它的 `evidence/<change>` 整个删掉（`nmk_evidence.rs`，引擎启动后和之后每小时在后台查一次）；在途变更的、台账里没有的、是符号链接的都不动。
@@ -174,30 +175,55 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 **`--cmd` 运行**
 
 - 运行开始前先写进台账，gsdv 重启后照样重跑（租约闸门没过也跑）。
+- 每次运行有自己的编号，台账和 `LineState::verifies_live` 各记一份；结果的编号对不上就丢掉。变更被取消、改 case、又交付、工作区关掉时，在跑的命令连同它起的进程一起停。gsdv 启动后先清掉上一个 gsdv 留下的 `--cmd` 进程，再重跑。
 - 没过的 result 不记下，作为 [验证失败] 挂在变更上；同一个变更连续三次没过，M 再收到一封汇总的 [验证失败]。
 - gsdv 自己跑不起来（不是命令失败）时，20 秒后重试；第三次还不行就暂停 NMK；这次运行留在台账里，用户「确认恢复」后接着跑，K 不用再交。
 
 **验收**（`workspace/nmk/review.rs`）
 
+一个变更只有一份交付（`Change::delivery`：提交、plan、K 的话、证明、合并状态），换 K 时留在变更上。验收前再 `result`：旧的一份作废，等裁决的一轮记为作废（`Superseded`），给 M 的新信写明新的一轮和提交，对旧一轮 `accept` / `return` 被拒。
+
 交付记下后并入车道的试用树（`nmk_integration.rs`，给用户试用，验证从不在这里跑），再开一轮验收：
 
 - 每条 case 都 `--cmd` 通过，改动也不只在测试路径：gsdv 自动验收。
-- 改动全在测试、文档路径（`nmk_test_paths.rs`），或有 `--on`、`--note` 的 case：M 收到 [看 diff]，读 diff（和证据）后 `accept C ROUND` 或 `return C ROUND 原因`。
+- 改动全在测试、文档路径（`nmk_test_paths.rs`），有 `--on`、`--note` 的 case，或 step 没有 case：M 收到 [看 diff]，读 diff（和证据）后 `accept C ROUND` 或 `return C ROUND 原因`。
 - 用户从不被要求验收。
 - 退回：[退回] 挂在变更上给 K，变更进入下一轮。
 
 **合入**（`workspace/nmk/lane.rs`、`nmk_trunk.rs`）
 
+- 每一轮记着它是为哪个提交开的，合入的就是这个提交。台账里没有对应的交付时，合入被挡住并写明原因，从不当成已合入去勾选。
 - 验收通过的变更进 `land_queue`。每条车道（仓库, 目标分支）一次只跑一个作业，车道之间并行；车道内的作业顺序：合入，然后补勾选，最后重建试用树。
 - 前置（`（前置：…）`）没完成：挡住这次合入，不挡后面的变更；每次文档重新加载后再试。
 - `--cmd` 通过之后，目标分支在这些 case 可能读到的路径上变了：落地前在新候选上再跑一次 `--cmd`；没过，这一轮变成退回。
 - 合进去的方式：squash 成一个提交，用 `update-ref` CAS 推进目标分支，并在每个检出了这个分支的工作树里做两树 `read-tree -m -u`。某个检出里的未提交改动挡住要写的路径时什么都不写，合入被挡住（写明检出和路径），M 收到 [合入受阻]，原因消除后 `continue` 重试；又被挡住就再发一封。
 - 合不进去（冲突）：[冲突] 挂在变更上，K 合入目标分支、解决冲突后再交付。
 - 落地后：
-  - step 在规格分支上勾选：目标分支就是规格分支时在同一个提交里，否则另补一个提交；
-  - 分支归档成 tag `nmk/archive/<change>`，保留 7 天（`nmk_branch.rs`）；
-  - worktree 删除，变更上发一封 [已合入]。
+  - step 在规格分支上勾选：目标分支就是规格分支时在同一个提交里，否则另补一个提交；补不进去（文档有未提交的改动、分支被锁）就一直欠着，每 30 秒和每次合入、`continue`、文档加载时再试；
+  - worktree 删除，之后分支归档成 tag `nmk/archive/<change>`，保留 7 天（`nmk_branch.rs`）；
+  - 变更上发一封 [已合入]。
 - 没有提交的变更只勾选 step。
+
+**交付的每个状态遇到每件事**（代码：`nmk_ledger/round.rs`、`amend.rs`、`cancel.rs`，`workspace/nmk/lane.rs`、`verify.rs`）
+
+| 状态 | `result` | `accept` / `return` | `amend` | `cancel`、删 step |
+|---|---|---|---|---|
+| 无 / 退回 / 冲突 | 记下 | 拒 | 新 plan | 取消 |
+| `--cmd` 在跑 | 停掉旧的，跑新的；同一份回「已经记下」 | 拒 | 停掉，新 plan | 停掉，取消 |
+| 等试用树 | 取代 | 拒 | 作废，新 plan | 作废，取消 |
+| 等 M | 旧轮作废，开新轮 | 裁决那个提交 | 旧轮作废，新 plan | 旧轮作废，取消 |
+| 已验收、排队（含合入前重跑） | 拒 | 拒 | 拒 | 取消，停掉重跑，后面的接着合 |
+| 正在合 | 拒 | 拒 | 拒 | `cancel` 拒；删 step 照取消，但合进去了就算已合入 |
+| 已合入 / 已取消 | 拒 | 拒 | 拒 | 拒 |
+
+- `declare` 换 K 或 `--none`：任何状态都不动交付；已结束的变更拒。
+- `depend`、挡工作的 `block`：验收前可以，`result` 被拒到等完，已交付的照常走；验收时结束；验收后拒。`block --hold land` 验收前后都可以，挡到等完。结束的变更不留任何等待。
+- `continue`：只重试 gsdv 挡住的合入或 worktree。
+- 暂停：不起新的 `--cmd` 和车道作业，在跑的跑完、结果照记；恢复后从台账接着走。
+- 目标分支被改写或前进：等试用树的、等 M 的重新并入，合不进去的变成冲突或退回；排队的在合入时重新 squash，case 可能读到的路径变了先重跑 `--cmd`，冲突就退回。
+- 换目标分支或规格分支：已切出的变更不变；欠着的勾选等新分支的文档里有这个 step 再补。
+- gsdv 重启：`--cmd` 从头重跑，车道从台账接着走；合到一半的重来一遍，已经进去的只补勾选。
+- 试用树重建期间变更又交付、改 case、取消或验收了：那次重建的结果对它不算数。
 
 **暂停**（`environment_pause`）：M 或 K 的 `halt 原因`，用户在 NS 列表下点「暂停工作区」（先问一句，`reported_by` 是 `user`），或 gsdv 自己反复失败（`--cmd` 跑不起来、检出回滚失败），会暂停整个工作区：合入和 `--cmd` 停下，agent 照常运行。用户在界面点「确认恢复」后接着跑（`workspace/nmk/pause.rs`）。
 

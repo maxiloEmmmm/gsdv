@@ -59,20 +59,14 @@ impl WorkspaceRuntime {
         changes: &[String],
     ) -> Vec<Value> {
         let reason = format!("{why}（文档里已删除）");
-        let at = crate::file_sink::now_ms();
         changes
             .iter()
-            .map(|change| {
-                let cancelled = self.nmk_ledger_mut(index).and_then(|ledger| {
-                    ledger
-                        .cancel_change(change, by, &reason, at)
-                        .map_err(|error| error.to_string())
-                });
-                match cancelled {
+            .map(
+                |change| match self.nmk_cancel_change(index, change, by, &reason) {
                     Ok(done) => json!({"change": change, "m": done.m, "withdrawn": done.withdrawn}),
                     Err(error) => json!({"change": change, "error": error}),
-                }
-            })
+                },
+            )
             .collect()
     }
 }
