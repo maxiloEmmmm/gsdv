@@ -191,7 +191,7 @@ NmkV2Tui.run('quiet', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
   %w[m1 m2 m5].each do |id|
     t.wait_for("#{id} quiet nudge", 20) { sent.call(id, true).any? }
     t.check(sent.call(id, true).all? { |row| row['text'] == 'todo' } && t.rows(id, '.nudges').any? { |row| row['text'] == todo },
-            "#{id} gets the todo text", t.rows(id, '.nudges'))
+            "#{id} gets the todo text", {received: t.rows(id, '.nudges'), journal: sent.call(id, true)})
   end
   t.wait_for('m4 nudged again for its unread mail', 20) { sent.call('m4', true).any? }
   t.check(sent.call('m4', true).all? { |row| row['text'] == 'inbox' }, 'only mail is left: the inbox text', sent.call('m4', true))
@@ -202,7 +202,7 @@ NmkV2Tui.run('quiet', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
   t.wait_for('m2 nudged for it', 5) { sent.call('m2', false).size == before + 1 }
   t.wait_for('m1 nudged once more', 20) { sent.call('m1', true).size >= 2 }
   gaps = %w[m1 m4 m5].to_h { |id| [id, sent.call(id, true).map { |row| row['at'] }.each_cons(2).map { |a, b| b - a }] }
-  t.check(gaps.values.flatten.all? { |gap| gap >= 4900 }, 'at most one per interval', gaps)
+  t.check(gaps.values.flatten.all? { |gap| gap >= 4900 }, 'at most one per interval', [gaps, t.events('nudge').reject { |row| row['ok'] }])
   %w[m3 m6].each { |id| t.check(sent.call(id, true).empty?, "#{id} only waits: nothing", sent.call(id, true)) }
   t.check(t.events('spin').empty?, 'the nudges are input, not a spin', t.events('spin'))
 
