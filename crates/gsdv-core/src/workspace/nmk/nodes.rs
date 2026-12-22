@@ -573,7 +573,7 @@ impl WorkspaceRuntime {
             .ok()
             .and_then(|ledger| ledger.agents.get(id));
         match agent {
-            Some(agent) => self.nmk_role_choice(ws, agent.role, agent.provider).kind,
+            Some(agent) => self.nmk_role_choice(ws, agent.role).kind,
             None => self.nmk_defaults.agent.unwrap_or(ws.agent_kind),
         }
     }

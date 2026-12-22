@@ -63,9 +63,6 @@ pub struct Agent {
     pub role: AgentRole,
     /// User-visible name, e.g. "ui-entry".
     pub label: String,
-    /// CLI the user chose for it; None uses the workspace default, e.g. Some(Codex).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<AgentKind>,
     /// Session per CLI, e.g. Codex -> "0199…" (resumed when the process comes back).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sessions: BTreeMap<AgentKind, String>,
@@ -89,7 +86,6 @@ impl Agent {
             ns: ns.to_owned(),
             role,
             label: label.to_owned(),
-            provider: None,
             sessions: BTreeMap::new(),
             session_providers: BTreeMap::new(),
             stopped_by_main: false,

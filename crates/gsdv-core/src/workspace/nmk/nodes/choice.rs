@@ -71,18 +71,12 @@ impl LaunchChoice {
 }
 
 impl WorkspaceRuntime {
-    /// What the settings of workspace `ws` give a role: CLI (`cli` when the agent has its own),
-    /// then model, effort and provider for that CLI. Example: (ws, M, None) with M on Claude ->
-    /// {Claude, "claude-opus-5-5", High, ""}.
-    pub fn nmk_role_choice(
-        &self,
-        ws: &WorkspaceViewData,
-        role: AgentRole,
-        cli: Option<AgentKind>,
-    ) -> RoleChoice {
+    /// What the settings of workspace `ws` give a role: CLI, then model, effort and provider for
+    /// that CLI. Example: (ws, M) with M on Claude -> {Claude, "claude-opus-5-5", High, ""}.
+    pub fn nmk_role_choice(&self, ws: &WorkspaceViewData, role: AgentRole) -> RoleChoice {
         let models = &ws.nmk_settings.models;
-        let kind = cli
-            .or(models.agent(role))
+        let kind = models
+            .agent(role)
             .or(self.nmk_defaults.agent)
             .unwrap_or(ws.agent_kind);
         let inherited = self.nmk_inherited_provider(ws, kind);
@@ -103,7 +97,7 @@ impl WorkspaceRuntime {
     pub(super) fn nmk_launch_choice(&self, index: usize, id: &str) -> Option<LaunchChoice> {
         let ws = &self.slots[index].data;
         let agent = ws.nmk_ledger.get().ok()?.agents.get(id)?;
-        let role = self.nmk_role_choice(ws, agent.role, agent.provider);
+        let role = self.nmk_role_choice(ws, agent.role);
         let session = agent.sessions.get(&role.kind).cloned();
         let provider = session
             .as_ref()

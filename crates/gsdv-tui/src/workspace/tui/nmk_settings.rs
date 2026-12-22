@@ -42,7 +42,7 @@ pub(super) fn menu(app: &WorkspaceApp, index: usize, model: &NmkView) -> Vec<Men
     let mut items: Vec<MenuItem> = AgentRole::ALL
         .into_iter()
         .map(|role| {
-            let choice = runtime.nmk_role_choice(ws, role, None);
+            let choice = runtime.nmk_role_choice(ws, role);
             entry(
                 format!("{}: {}", role_name(role, language), choice.line()),
                 Scope::Role(role),
