@@ -79,7 +79,8 @@ async fn upstream(repo: &Path, branch: &str) -> Option<(String, String)> {
 /// Example: user_git(/w/a) -> `git -C /w/a` with GIT_TERMINAL_PROMPT=0.
 async fn user_git(repo: &Path) -> Command {
     let mut command = Command::new("git");
-    command
+    // The user's own ssh command or a credential helper may ask on the terminal: it finds none.
+    crate::own_session::own_session(&mut command)
         .arg("-C")
         .arg(repo)
         .kill_on_drop(true)

@@ -70,6 +70,7 @@ pub mod chart_block;
 pub mod chart_check;
 pub mod cli;
 pub mod install;
+pub mod own_session;
 pub mod panel;
 pub mod perf_log;
 pub mod process_ancestry;

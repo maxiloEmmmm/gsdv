@@ -69,7 +69,7 @@ pub async fn queue_codex(
     thread: &str,
     text: &str,
 ) -> anyhow::Result<()> {
-    let output = Command::new("codex")
+    let output = crate::own_session::own_session(&mut Command::new("codex"))
         .args(["queue", "--thread", thread])
         .arg(format!("--message={text}"))
         .current_dir(cwd)
