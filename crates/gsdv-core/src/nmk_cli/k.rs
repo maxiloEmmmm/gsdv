@@ -1,5 +1,5 @@
 //! Parsing of K's own commands (always run with `--as kNN`): worktree, result, depend.
-use super::{Command, flags, positionals, text_of};
+use super::{Command, flags, positionals, repeated, text_of};
 use crate::nmk_verify::NmkCaseClaim;
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -26,20 +26,25 @@ fn worktree(rest: &[&str]) -> Result<Command> {
     Ok(Command::Worktree { change })
 }
 
-/// `result TEXT (--case ID WAY)… [--change C]`. Example: ["done", "--case", "a1", "--cmd",
-/// "make t"] -> Result {text: done, cases: [(a1, Cmd("make t"))]}.
+/// `result TEXT (--case ID WAY)… [--change C]`, the parts in any order. Example: ["done",
+/// "--case", "a1", "--cmd", "make t"] and ["--change", "c4", "done", …] -> Result {text: done,
+/// cases: [(a1, Cmd("make t"))]}.
 fn result(rest: &[&str]) -> Result<Command> {
-    let (words, rest) = positionals(rest);
-    let [text] = words else {
-        bail!("expected `result TEXT --case ID …` (TEXT is one quoted argument)");
-    };
     let (cases, rest) = case_claims(rest)?;
     let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
-    let options = flags(&rest, &["--change"])?;
+    let (change, words) = repeated(&rest, "--change");
+    let (&[text], [] | [_]) = (words.as_slice(), change.as_slice()) else {
+        bail!(
+            "expected one `result` with every case of the step: `result TEXT --case ID1 --cmd CMD --case ID2 --on MACHINE --evidence FILE… --case ID3 --note TEXT … [--change C]` (TEXT is one quoted argument); got the text words {words:?}"
+        );
+    };
+    if text.starts_with("--") {
+        bail!("result has no flag {text}");
+    }
     Ok(Command::Result {
-        text: (*text).to_owned(),
+        text: text.to_owned(),
         cases,
-        change: text_of(&options, "--change"),
+        change: change.first().map(|change| (*change).to_owned()),
     })
 }
 

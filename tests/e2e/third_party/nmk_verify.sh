@@ -3,7 +3,8 @@
 # provider v2 (docs/nmk-v2.md §8 「保留」; pitfalls §10.3 and 26–29; the valuable cases of v1's
 # reported_cases, env_verify, verify_guards and block_wait):
 # - `--cmd` delivery: gate runs, gsdv accepts by itself, the change lands, the step is checked
-#   off, Landed mail on the change; `result` afterwards is refused (accepted);
+#   off, Landed mail on the change (the M reads it as a landing, no K to wake); `result` and
+#   `worktree` afterwards are refused;
 # - a test-only delivery goes to M to read the diff: `return` (Returned mail to the K), a new
 #   round, `accept`, lands;
 # - the land queue lands one change at a time; one cut from an older trunk runs its `--cmd`
@@ -60,13 +61,21 @@ begin
   # A. `--cmd` delivery: gate, auto-accept, land, check-off, Landed mail; result after it refused.
   scene.json('m1', ['declare', 'k1', change.('sa0001')])
   scene.commit(tree.(change.('sa0001')), 'src/alpha.txt', "alpha\n")
-  row = deliver.('k1', 'sa0001', ['--cmd', 'test -f src/alpha.txt'])
+  # The parts of `result` in another order, as real models write it.
+  row = scene.run('m1', {argv: ['--json', 'result', '--change', change.('sa0001'), 'done', '--case', scene.case_of('sa0001'), '--cmd', 'test -f src/alpha.txt'], as: 'k1'})
   check.(row['status'].zero? && JSON.parse(row['out'])['verify'] == 'running', 'gate running', row)
   landed.(change.('sa0001'))
   check.(rows.('auto_accept', change.('sa0001')).size == 1, 'auto accepted once')
   check.(scene.git('show', 'main:src/alpha.txt') == 'alpha' && ticked.('sa0001'), 'landed on main and checked off')
+  # The M learns of the landing without waking the K; the closed change has no worktree to give.
+  row = scene.run('m1', ['inbox'])
+  check.(row['out'].include?("#{change.('sa0001')}（k1）已合入，不用叫醒 k1"), 'm1 reads the landing itself', row)
   inbox = scene.json('m1', ['inbox'], as: 'k1')
   check.(inbox['mail'].any? { |mail| mail['kind'] == 'landed' }, 'k1 reads the Landed mail', inbox)
+  row = scene.run('m1', {argv: ['worktree', '--change', change.('sa0001')], as: 'k1'})
+  check.(row['status'] == 1 && row['err'].include?('已合入') && !File.exist?(tree.(change.('sa0001'))), 'no worktree for a landed change', row)
+  row = scene.run('m1', ['declarations'])
+  check.(row['out'].include?("k1：#{change.('sa0001')}（已合入）"), 'declarations tell a landed change', row)
   row = deliver.('k1', 'sa0001', ['--cmd', 'true'], text: 'again')
   check.(row['status'] == 1 && row['err'].include?('已验收'), 'result after acceptance is refused', row)
   puts 'ok --cmd: gate passed, auto-accepted, landed with the check-off, Landed mail; a later result refused'

@@ -69,7 +69,7 @@ pub struct Mail {
     pub read_k: bool,
 }
 
-/// A K the M should wake: its change has mail it has not read, e.g. {k13, c34, 2}.
+/// A K the M should wake: its change has mail it has not read, e.g. {k13, c34, 2, [Returned]}.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wake {
     /// The K label, e.g. "k13".
@@ -78,6 +78,9 @@ pub struct Wake {
     pub change: String,
     /// Mail on that change the K has not read, e.g. 2.
     pub unread: usize,
+    /// What that mail is about, each kind once in mail order, e.g. [DocChange, Returned]: the M
+    /// tells what needs the K from what only ends the change.
+    pub kinds: Vec<MailKind>,
 }
 
 /// What an M's `inbox` shows, e.g. {mail: [doc change of s1], wake: [k13 c34 2]}.
@@ -186,7 +189,8 @@ impl Ledger {
 
     /// An M reads its inbox: its own new mail in full, new mail on declared changes as one
     /// line per K and change; all of it is then read for the M. Example: n1 changed s1 (no
-    /// change) and c34 (k13) got 2 -> {mail: [s1], wake: [k13 c34 2]}, then unread_m = 0.
+    /// change) and c34 (k13) got 2 returns -> {mail: [s1], wake: [k13 c34 2 [Returned]]}, then
+    /// unread_m = 0.
     pub fn read_inbox_m(&mut self, m: &str) -> MInbox {
         let mut inbox = MInbox::default();
         let mut wake: Vec<(String, String)> = Vec::new();
@@ -204,14 +208,23 @@ impl Ledger {
         wake.sort_by_key(|(k, change)| (super::serial_of(k), super::serial_of(change)));
         inbox.wake = wake
             .into_iter()
-            .map(|(k, change)| Wake {
-                unread: self
-                    .mail
-                    .iter()
-                    .filter(|mail| mail.change.as_deref() == Some(&change) && !mail.read_k)
-                    .count(),
-                k,
-                change,
+            .map(|(k, change)| {
+                let mut unread = 0;
+                let mut kinds = Vec::new();
+                for mail in &self.mail {
+                    if mail.change.as_deref() == Some(&change) && !mail.read_k {
+                        unread += 1;
+                        if !kinds.contains(&mail.kind) {
+                            kinds.push(mail.kind);
+                        }
+                    }
+                }
+                Wake {
+                    k,
+                    change,
+                    unread,
+                    kinds,
+                }
             })
             .collect();
         for mail in self.mail.iter_mut().filter(|mail| mail.m == m) {
