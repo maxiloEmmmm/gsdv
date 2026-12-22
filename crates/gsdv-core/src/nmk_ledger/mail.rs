@@ -33,6 +33,9 @@ pub enum MailKind {
     Amended,
     /// A delivery round waits for the M to read its diff and accept or return it.
     Review,
+    /// The change's target branch was rewritten (e.g. `git pull --rebase`): its K merges the
+    /// new target before delivering.
+    TargetRewritten,
 }
 
 /// One mail, oldest first in [`Ledger::mail`], e.g. #7 to m1 on c34: "n1 changed …".

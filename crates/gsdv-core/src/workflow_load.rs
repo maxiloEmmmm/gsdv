@@ -66,6 +66,21 @@ pub struct NmkLoad {
     pub branches: BTreeMap<PathBuf, String>,
 }
 
+/// 一次加载发现的目标分支改写（O-66）：之前看到的分支头已不在分支上（用户 `git pull --rebase`、reset、
+/// amend）。只是前进（N 的 spec 提交、pull 进别人的提交、gsdv 合入）不报。
+/// 例：`{repo: "core/orbit-api", branch: "main", old: "2fec66c…", new: "5415228…"}`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecRewrite {
+    /// 仓库相对工作区的路径，例：`core/orbit-api`。
+    pub repo: PathBuf,
+    /// 被改写的规格分支（也是目标分支），例：`main`。
+    pub branch: String,
+    /// 之前看到的分支头。
+    pub old: String,
+    /// 现在的分支头（检出已跟过去）。
+    pub new: String,
+}
+
 /// 一个仓库的规格读自哪里。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpecSource {
@@ -93,6 +108,8 @@ pub struct Loaded {
     pub spec_branches: BTreeMap<PathBuf, String>,
     /// 读自规格检出的仓库：检出这次加载时所在的提交（plan 的规格快照取它，O-54；读目录的不放）。
     pub spec_heads: BTreeMap<PathBuf, String>,
+    /// 这次加载发现的目标分支改写（O-66），交给 NMK 记 journal、给分支上在途的变更发信。
+    pub rewrites: Vec<SpecRewrite>,
     /// 树里每个仓库的规格来源（相对路径为键）。
     pub sources: BTreeMap<PathBuf, SpecSource>,
     /// 不致命的提示：顶层规格、退回读目录的原因、同步被挡住、读不到规格分支、子仓库加载失败。
@@ -141,12 +158,39 @@ enum Read {
     },
 }
 
-/// 同步一个仓库的规格检出到 `branch` 的头。
+/// 同步一个仓库的规格检出到 `branch` 的头，并记下分支相对上一次装入是否被改写（O-66）。
 ///
-/// 适用场景：加载里每个能定出规格分支的仓库。例：`main` 前进了 -> `Current`；git 同步出错 ->
-/// `Failed{reason: "规格检出同步失败：…"}`。
-async fn sync_branch(repo: &workspace_repos::Repo, checkout: &Checkout, branch: String) -> Read {
-    match spec_source::sync(&repo.path, checkout, &branch).await {
+/// 适用场景：加载里每个能定出规格分支的仓库。例：`main` 前进了一个提交 -> `Current`，没有改写；
+/// 用户 `git pull --rebase` 后 -> `Current`，`rewrites` 多一条；git 同步出错 ->
+/// `Unread{reason: "规格检出同步失败：…"}`。
+async fn sync_branch(
+    repo: &workspace_repos::Repo,
+    checkout: &Checkout,
+    branch: String,
+    nmk: &NmkLoad,
+    rewrites: &mut Vec<SpecRewrite>,
+) -> Read {
+    // The head seen before: the last installed load's, else the checkout's own record (the
+    // first load after a restart).
+    let before = match nmk.known_heads.get(&repo.rel) {
+        Some((seen, head)) if *seen == branch => Some(head.clone()),
+        // The spec branch itself changed (the user set another one in gsdv): nothing to compare.
+        Some(_) => None,
+        None => checkout.current().await,
+    };
+    let synced = spec_source::sync(&repo.path, checkout, &branch).await;
+    if let (Some(old), Ok(Synced::Ready(new))) = (before, &synced)
+        && old != *new
+        && crate::nmk_trunk::left_branch(&repo.path, &old, new).await
+    {
+        rewrites.push(SpecRewrite {
+            repo: repo.rel.clone(),
+            branch: branch.clone(),
+            old,
+            new: new.clone(),
+        });
+    }
+    match synced {
         Ok(Synced::Ready(head)) => Read::Current { branch, head },
         Ok(Synced::Blocked(paths)) => Read::Blocked {
             reason: format!(
@@ -226,6 +270,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
     let mut sources = BTreeMap::new();
     let mut spec_branches = BTreeMap::new();
     let mut spec_heads = BTreeMap::new();
+    let mut rewrites = Vec::new();
     let mut notices = Vec::new();
     let mut unread = BTreeMap::new();
     if top_spec {
@@ -288,7 +333,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
         ) {
             Ok(branch) => {
                 spec_branches.insert(repo.rel.clone(), branch.clone());
-                sync_branch(repo, &checkout, branch).await
+                sync_branch(repo, &checkout, branch, nmk, &mut rewrites).await
             }
             // git could not read origin/HEAD: the branch is unknown this time, not absent.
             Err(error) => match origin_errors.get(&repo.rel) {
@@ -389,6 +434,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
         origin_heads,
         spec_branches,
         spec_heads,
+        rewrites,
         sources,
         notices,
         unread,

@@ -90,9 +90,11 @@ Mail { seq, m, change, kind, text, at, read_m, read_k }
 Q1 普通 agent 的 `spec submit` 交给哪个 M；Q2 smoke/research/冲突的结果走哪；Q3「空闲未交付」；Q4 读命令次数上限；Q5 谁新建 NS；Q6 `意图：` 行；Q7 `nmk_audit`；Q8 并发换算；Q9 `claude_trust.sh`。
 
 ## 12 · 遗留项（实施中记录，收尾前必须处理）
-- 目标分支被改写时提醒在途 K「先 merge」（v1 的 SpecMove 通知）未恢复（P3c）。
+- ✅ 目标分支被改写时提醒在途 K「先 merge」：加载发现规格分支（即目标分支）上一次看到的头已不在分支上（`workflow_load::SpecRewrite`，重启后第一次加载拿规格检出的记录比），`workspace/nmk/rewrite.rs` 记 journal `trunk_rewritten`，给这条 lane 上每个在途变更挂一封 [目标分支改写] 信：还在 K 手里的「先 `git merge 目标分支` 再交付」，已交付（验证、验收、合入中）的「照常进行、不撤回」。K 读全文，M 看到叫醒汇总。E2E：nmk_verify.sh R。
 - `halt` 只记 `environment_pause`，没有解除入口：界面要有「确认恢复」（P5）。
-- 文档快照只记 step 本身，不含上层协同节点的引用（`upper.rs` 已删）（P3c）。
-- 疑似空转：subagent 结束唤醒 M 的那一轮看不到输入，可能误标（P3a/P4 观察）。
-- 文档变更 feed 的「用户原话字数」没恢复，固定为 0（P3b）。
-- E2E 缺口：普通 agent `spec submit` 的拒绝路径、`--coord` 脚手架、`spec init/add-project/add-task`（P3b）。
+- ✅ 文档快照含上层协同节点：`plan_spec.rs` 记快照时顺着 References 往上走（v1 `upper.rs` 的走法），每个协同节点按它自己仓库加载时的提交记入 `references`，每个仓库一个保活 ref；`change C` 列出「节点：文档 @ 提交」。E2E：nmk_spec.sh 7。
+- ✅ 疑似空转（subagent 结束唤醒 M）：
+  - Claude：能区分。子 agent 结束时 Claude 在 M 的会话里发 SubagentStop（带 agent_id / agent_type），随后用结果唤醒 M。gsdv 给 M 的启动配置加了 SubagentStop hook，收到就算 M 的一次输入（`nmk_turn_loop::TurnLoop::input`），被它唤醒的那一轮不算空转。E2E：nmk_antispin.sh 4（对照：同样的轮次没有 SubagentStop 照样标记）。
+  - Codex：**已知限制，标记可能误报**。终端标题只有 run-state（Working / Ready），看不出这一轮为什么开始；rollout 里有（子线程结果作为 inter-agent 消息进了这一轮的输入），但 v2 不读 rollout。Codex 0.179 源码：子线程结束的结果消息 `trigger_turn=false`，只有 M 有未结束的 durable sleep（sleep 工具）或开了 `wake_on_agent_messages`（默认关）时才唤醒空闲的 M，这一轮 gsdv 看不到输入。Codex 0.179 也有带 agent_id 的 SubagentStop hook，但 gsdv 给 Codex 只装了 SessionStart；要用它得先实测（L2）子线程是否沿用这次启动的 hook 配置。误报只在 M 那一行标「疑似空转」，不停进程，M 下一轮有新命令就清掉。
+- ✅ 文档变更 feed 的「用户原话字数」：`workspace/nmk/said.rs` 从 gsdv 自己的输入入口记用户对每个 N / 主对话提交的字（不含空白），这个 agent 下一次 spec 提交的 feed 行取走（之后归零）。E2E：nmk_spec.sh 7。
+- ✅ E2E 缺口：普通 agent `spec submit` 在 M 不确定时被拒、回复叫它在对话里问用户、带 `--m` 后交出（nmk_proposals.sh 4）；`spec init` / `add-project` / `add-task` 与 `--coord` 脚手架（nmk_spec.sh 7）。

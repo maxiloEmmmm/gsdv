@@ -10,6 +10,9 @@
 #      待确认 with an M assigns the node and mails the parked change;
 #   3. `m stop` of an M with open changes goes through a ConfirmStopM 待确认 and --yes stops its
 #      process; an idle M stops at once; `m start` brings it back.
+#   4. a plain agent (the workspace's Agents view, not an NMK role) runs `gsdv spec submit` on a
+#      step no M owns while the workspace has several M: refused, the reply tells it to ask the
+#      user which M; with `--m m2` the step goes to m2 (owner and request mail).
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
@@ -40,6 +43,10 @@ MISC = <<~MD
   ## [ ]ddddd4 统计
 
   统计。
+
+  ## [ ]eeeee5 告警
+
+  告警规则。
 MD
 
 LEDGER = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'n2' => {ns: 'main', role: 'n', label: 'multi'},
@@ -47,7 +54,7 @@ LEDGER = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'n2' => {ns: 'm
           bindings: [{n: 'n2', m: 'm1'}, {n: 'n2', m: 'm2'}], branches: {repos: {'' => 'main'}},
           serials: {n: 2, m: 2}}
 
-NmkV2Tui.run('proposals', LEDGER) do |t|
+NmkV2Tui.run('proposals', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   t.add_files('gsdv-spec/ps/p001.shop/root.md' => "# app\n\n项目说明。\n",
               'gsdv-spec/ps/p001.shop/t001.task-shop.md' => SHOP,
               'gsdv-spec/ps/p001.shop/t002.task-misc.md' => MISC)
@@ -170,6 +177,29 @@ NmkV2Tui.run('proposals', LEDGER) do |t|
   t.check(row['status'].zero? && row['out'].include?('m2 已启动'), 'm start', row)
   t.wait_for('m2 started') { t.pids('m2').size > before }
   t.saved('m2 no longer stopped') { |l| !l.dig('agents', 'm2', 'stopped_by_main') }
+  puts 'ok m stop / m start: asks first with open changes, idle M stops at once, start brings it back'
+
+  # 4. A plain agent's `spec submit`: several M and no owner -> ask the user; --m picks one.
+  plain = File.join(t.peers, 'plain.json')
+  t.keys('F8')
+  scope = JSON.parse(t.wait_for('the plain agent terminal', 60) { File.size?(plain) && File.read(plain) })
+  # `gsdv spec submit …` as the plain agent runs it in its shell: its environment, gsdv's binary.
+  plain_submit = lambda do |*argv|
+    out, err, status = Open3.capture3(scope, File.join(t.run_dir, 'gsdv'), 'spec', 'submit', *argv)
+    {'status' => status.exitstatus, 'out' => out, 'err' => err}
+  end
+  row = plain_submit.call('workspace#p001/t002/eeeee5', '加告警')
+  t.check(row['status'] == 1 && row['err'].include?('workspace#p001/t002/eeeee5 没有归哪个 M，工作区有多个 M（m1、m2、m3）') &&
+          row['err'].include?('在对话里问用户交给哪个 M，再带 `--m M` 重试'), 'ambiguous M: the plain agent is told to ask the user', row)
+  ledger = t.ledger
+  t.check(!ledger.fetch('doc_owner', {}).key?('workspace#p001/t002/eeeee5') &&
+          ledger.fetch('mail', []).none? { |m| m['text'].include?('eeeee5') }, 'the refusal hands nothing over', ledger['doc_owner'])
+  row = plain_submit.call('workspace#p001/t002/eeeee5', '加告警', '--m', 'm2')
+  t.check(row['status'].zero? && row['out'].include?('已交给 m2'), 'with --m the step goes to that M', row)
+  ledger = t.saved('eeeee5 belongs to m2') { |l| l.dig('doc_owner', 'workspace#p001/t002/eeeee5') == 'm2' }
+  t.check(ledger['mail'].any? { |m| m['m'] == 'm2' && m['kind'] == 'request' && m['text'].include?('普通 agent') && m['text'].include?('加告警') },
+          'm2 gets the request mail', ledger['mail'])
+  puts 'ok plain agent spec submit: several M -> ask the user; --m m2 hands the step to m2'
   puts 'PASS nmk_proposals'
 end
 RUBY

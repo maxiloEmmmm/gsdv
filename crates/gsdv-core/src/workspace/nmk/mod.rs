@@ -32,6 +32,8 @@ mod read_limit;
 mod repos;
 mod result;
 mod review;
+mod rewrite;
+mod said;
 mod scaffold;
 mod spec;
 mod spec_agent;

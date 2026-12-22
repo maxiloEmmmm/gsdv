@@ -74,6 +74,8 @@ pub enum AppEvent {
         spec_heads: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
         /// 这次没能从规格分支读到最新内容的仓库与原因（`workflow_load::Loaded::unread`）。
         unread: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
+        /// 这次加载发现的目标分支改写（O-66）：NMK 记 journal、给在途的变更发信。
+        rewrites: Vec<crate::workflow_load::SpecRewrite>,
         /// 树里每个仓库的规格来源（仓库目录或规格检出）。
         sources:
             std::sync::Arc<std::collections::BTreeMap<PathBuf, crate::workflow_load::SpecSource>>,

@@ -56,6 +56,10 @@ pub struct WorkspaceNodes {
     reconciled: Option<u64>,
     /// Recent read commands per caller and K name, for the per-minute read limit.
     pub(super) reads: super::read_limit::ReadLimit,
+    /// What the user typed to each N and main dialogue since its last spec commit (the
+    /// feed's 原话), by agent ID; written only by `said` (`nmk_note_said`, `nmk_take_said`),
+    /// e.g. "n1" -> 38 characters and the line being typed.
+    pub(super) said: BTreeMap<String, super::said::Said>,
 }
 
 /// A process and the capability bound to its lifetime, e.g. m1's current Codex generation.

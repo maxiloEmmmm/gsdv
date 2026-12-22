@@ -15,6 +15,10 @@
 #   cut before it: both deliver, land and keep the trunk's document;
 # - a K's `depend` on a landing and a question: when both are done, one DependencyMet mail
 #   (scenario 14), in either order.
+# - the user rewrites the target branch (`pull --rebase`-like) while c13 is in development and
+#   c14's delivery awaits its verdict: the next load journals `trunk_rewritten` and mails both on
+#   the change (M sees one wake line per K, the K reads it in full): c13's K merges main first,
+#   c14's delivery goes on and is not retracted; both land.
 # Example: sh tests/e2e/third_party/nmk_verify.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -23,7 +27,8 @@ require File.expand_path('tests/e2e/fixtures/nmk_v2_scene.rb')
 
 steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' => 'Delta',
          'se0005' => 'Epsilon', 'sf0006' => 'Zeta', 'sg0007' => 'Eta', 'sh0008' => 'Theta',
-         'si0009' => 'Iota', 'sj0010' => 'Kappa', 'sk0011' => 'Lambda', 'sl0012' => 'Mu'}
+         'si0009' => 'Iota', 'sj0010' => 'Kappa', 'sk0011' => 'Lambda', 'sl0012' => 'Mu',
+         'sm0013' => 'Nu', 'sn0014' => 'Xi'}
 scene = NmkScene.new('verify', ms: %w[m1], steps: steps)
 check = scene.method(:check)
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
@@ -163,6 +168,51 @@ begin
     check.(scene.ledger.dig('changes', held, 'blocks').to_a.empty?, "#{held} hold released")
   end
   puts 'ok scenario 14: depend on a landing and a question -> one DependencyMet mail in either order, one wake line'
+
+  # R. The user rewrites main: every open change on it is mailed; deliveries are not retracted.
+  dev, sent = change.('sm0013'), change.('sn0014')
+  scene.json('m1', ['declare', 'k13', dev])
+  scene.json('m1', ['declare', 'k14', sent])
+  scene.commit(tree.(sent), 'tests/xi_test.txt', "xi\n")
+  deliver.('k14', 'sn0014', ['--cmd', 'test -f tests/xi_test.txt'])
+  scene.wait_for("#{sent} manager review") { rows.('manager_review', sent).any? }
+  # The spec checkout's record is the head the last load saw: let a load (a view switch) catch up.
+  seen = -> { Dir.glob(File.join(scene.nmk_dir, 'spec', 'workspace-*.head')).map { |path| File.read(path).strip } }
+  before = scene.git('rev-parse', 'main')
+  scene.show('m1')
+  scene.wait_for('a load saw main') { seen.call == [before] }
+  scene.git('reset', '-q', '--hard', 'HEAD~1')
+  scene.commit(scene.workspace, 'mate2.txt', "mate2\n")
+  scene.git('cherry-pick', before)
+  check.(!system('git', '-C', scene.workspace, 'merge-base', '--is-ancestor', before, 'main'), 'main was rewritten again')
+  scene.show('m1')
+  told = scene.wait_for('trunk_rewritten journaled') do
+    scene.journal.find { |row| row['ev'] == 'trunk_rewritten' && row['old'] == before }
+  end
+  # Scenario 14's held changes are still open on main too: they are told to merge as well.
+  check.(told['merge'].include?(dev) && !told['merge'].include?(sent) && told['delivered'] == [sent],
+         'c13 told to merge, c14 delivered', told)
+  mine = scene.json('m1', ['inbox'])
+  [[dev, 'k13'], [sent, 'k14']].each do |id, k|
+    check.(mine['wake'].any? { |line| line['k'] == k && line['change'] == id }, "m1 sees a wake line for #{k}", mine)
+  end
+  read = scene.json('m1', ['inbox'], as: 'k13')
+  note = read['mail'].find { |mail| mail['kind'] == 'target_rewritten' }
+  check.(note && note['text'].include?('git merge main') && note['text'].include?(before[0, 12]), 'k13 reads: merge main first', read)
+  read = scene.json('m1', ['inbox'], as: 'k14')
+  note = read['mail'].find { |mail| mail['kind'] == 'target_rewritten' }
+  check.(note && note['text'].include?('不会撤回'), 'k14 reads: its delivery goes on', read)
+  check.(scene.ledger.dig('changes', sent, 'reviews').last['status'] == 'pending', "#{sent}'s round is still pending")
+  scene.json('m1', ['accept', sent, '1'])
+  landed.(sent)
+  scene.commit(tree.(dev), 'src/nu.txt', "nu\n")
+  scene.git('merge', '-q', '--no-edit', 'main', dir: tree.(dev))
+  row = deliver.('k13', 'sm0013', ['--cmd', 'test -f src/nu.txt'])
+  check.(row['status'].zero?, "#{dev} delivered after merging main", row)
+  landed.(dev)
+  check.([dev, sent].all? { |id| rows.('merge', id).none? { |row| %w[refused bounced].include?(row['outcome']) } }, 'nothing refused or retracted')
+  check.(scene.git('show', 'main:mate2.txt') == 'mate2' && scene.git('show', 'main:src/nu.txt') == 'nu', 'main kept the rewrite and got c13')
+  puts 'ok rewritten target: both open changes mailed on themselves (merge first / goes on), M saw the wake lines, both landed'
   # D. Restart mid-gate, the lease gate not passed after the restart.
   e = change.('se0005')
   scene.json('m1', ['declare', 'k5', e])

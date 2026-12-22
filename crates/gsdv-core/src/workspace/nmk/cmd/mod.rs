@@ -223,7 +223,8 @@ impl WorkspaceRuntime {
     }
 
     /// A provider hook signal of a live process; one with a stale token is ignored.
-    /// Example: SessionStart of m1 -> its session recorded; Claude Stop -> m1 idle.
+    /// Example: SessionStart of m1 -> its session recorded; Claude Stop -> m1 idle; a K's
+    /// SubagentStop -> m1's next turn counts as fed.
     fn nmk_hook(&mut self, request: Request) {
         let Some(index) = self.slot_index_by_path(&request.workspace) else {
             return;
@@ -262,6 +263,8 @@ impl WorkspaceRuntime {
             Command::ClaudeActivity { busy } if kind == AgentKind::Claude => {
                 self.nmk_set_busy(&request.workspace, &request.agent_id, busy);
             }
+            // A K finished: the M's turn it wakes is fed, not a spin.
+            Command::SubagentStop => self.nmk_spin_input(index, &request.agent_id),
             _ => {}
         }
     }
