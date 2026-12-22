@@ -2,7 +2,7 @@
 //! becomes a review round, the round is accepted (and lands exactly the commit it was opened
 //! for) or returned (a new plan). The verification and landing line writes `delivery`,
 //! `reviews`, `verify`, `lanes` and `land_queue` only through these methods.
-use super::{Delivery, Lane, LaneKey, Ledger, MergeStatus, Review, ReviewStatus};
+use super::{Delivery, Lane, LaneKey, Ledger, MergeStatus, Review, ReviewStatus, SpecSnapshot};
 use crate::nmk_block::{BlockedAction, Blocks};
 use crate::nmk_verify::NmkVerifyRun;
 
@@ -16,6 +16,13 @@ impl super::Change {
             .filter(|review| matches!(review.status, ReviewStatus::Returned { .. }))
             .count();
         (returns as u64).saturating_add(self.amendments.len() as u64)
+    }
+
+    /// The spec its K works from: the last snapshot taken. A returned round opens a plan without
+    /// one of its own; only `declare`, `amend` or an answer takes a new one. Example: plan 0 at
+    /// 3f2a, round 1 returned -> plan 1 still works from 3f2a.
+    pub fn snapshot(&self) -> Option<&SpecSnapshot> {
+        self.plan_specs.values().next_back()
     }
 
     /// The round waiting for its verdict, e.g. round 2 pending -> Some; accepted -> None.

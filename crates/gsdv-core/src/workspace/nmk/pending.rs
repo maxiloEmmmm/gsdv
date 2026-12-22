@@ -93,7 +93,7 @@ impl WorkspaceRuntime {
 
 /// The text a click pastes into the main dialogue: the item with its context and how to close
 /// it. Example: ("d155", k13's "只导出 CSV 吗？" on c34, …) -> "这是待确认 d155：只导出 CSV 吗？\n
-/// 提问者：m1:k13；变更 c34；文档 shop / 导出 CSV\n…和用户讨论这一项；用户回复 done 时执行 `gsdv
+/// 提问者：m1:k13；变更 c34；文档 shop / 导出 CSV\n…和用户讨论这一项；…；用户回复 done 时执行 `gsdv
 /// nmk answer d155 <结论>`，只处理这一项。".
 fn prompt(id: &str, question: &Question, node: Option<&str>, node_path: Option<&str>) -> String {
     let mut lines = vec![format!("这是待确认 {id}：{}", question.text.trim())];
@@ -123,7 +123,9 @@ fn prompt(id: &str, question: &Question, node: Option<&str>, node_path: Option<&
         QKind::Route { .. } => {
             format!("用户回复 done 时执行 `gsdv nmk answer {id} <接手的 M 的 ID>`")
         }
-        QKind::Ask => format!("用户回复 done 时执行 `gsdv nmk answer {id} <结论>`"),
+        QKind::Ask => format!(
+            "结论定下或改变了需求文档写的内容时，先用 `spec` 改文档（只是操作上的答复不用改）；用户回复 done 时执行 `gsdv nmk answer {id} <结论>`"
+        ),
         // Settling the lease closes it (`workspace_env`); `answer` is refused.
         QKind::Gate => "用户定下来后按结论做一种：只在本机测试就执行 `gsdv lease setup local`；用 gsdv 的租约就执行 `gsdv lease setup gsdv`；工作区自己提供就和用户把工作区 Makefile 的 lease-acquire、lease-release、lease-take、lease-list 四个目标写好。定好后 gsdv 自动移除这一项，不用 `answer`".to_owned(),
     };

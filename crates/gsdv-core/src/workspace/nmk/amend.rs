@@ -142,8 +142,7 @@ impl WorkspaceRuntime {
             .filter(|node| node.kind == crate::data::WorkflowAgentTargetKind::Step)
             .map(|node| {
                 let step = node.id.rsplit('-').next().unwrap_or(&node.id).to_owned();
-                // A return opens a plan without a snapshot of its own: the K works by the last.
-                let (repo, spec) = match found.plan_specs.values().next_back() {
+                let (repo, spec) = match found.snapshot() {
                     Some(snapshot) => (
                         self.nmk_repo_path(caller.index, &snapshot.repo),
                         format!("{}:{}", snapshot.commit, snapshot.document.display()),

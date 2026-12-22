@@ -6,9 +6,27 @@
 //! keep-alive refs (one per repository), so a rewritten branch (`git pull --rebase`) does not
 //! lose the commits.
 use super::*;
-use crate::nmk_ledger::{SpecReference, SpecSnapshot};
+use crate::nmk_ledger::{Ledger, MailKind, SpecReference, SpecSnapshot};
 use crate::nmk_model::NmkRequirement;
 use std::collections::BTreeSet;
+
+/// Whether a document change of `change_id`, mailed at or after `since`, is newer than the
+/// snapshot its K works by. Example: snapshot taken at 10, the step edited at 20 -> true;
+/// `declare` again at 30 -> false.
+pub(super) fn snapshot_outdated(ledger: &Ledger, change_id: &str, since: u64) -> bool {
+    let Some(change) = ledger.changes.get(change_id) else {
+        return false;
+    };
+    let Some(taken) = change.snapshot().map(|spec| spec.at) else {
+        return false;
+    };
+    ledger.mail.iter().any(|mail| {
+        mail.change.as_deref() == Some(change_id)
+            && mail.kind == MailKind::DocChange
+            && mail.at >= since
+            && mail.at > taken
+    })
+}
 
 impl WorkspaceRuntime {
     /// Record the snapshot of `change_id`'s current plan, when the step's repository is read
@@ -44,11 +62,17 @@ impl WorkspaceRuntime {
             .collect();
         let spec = SpecSnapshot {
             commit: commit.clone(),
+            at: crate::file_sink::now_ms(),
             repo: node.repo.clone(),
             document: node.repo_document.clone(),
             references,
         };
-        if change.plan_specs.get(&plan) == Some(&spec) {
+        let same = change.plan_specs.get(&plan).is_some_and(|known| {
+            known.commit == spec.commit
+                && known.document == spec.document
+                && known.references == spec.references
+        });
+        if same {
             return;
         }
         // One keep-alive ref per repository: the step's and those of its coordination nodes.
