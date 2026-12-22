@@ -427,7 +427,9 @@ export default defineComponent({
             {row.bars.map((bar, index) => {
               const joins = row.bars[index - 1]?.to === bar.from;
               const joined = bar.to !== null && row.bars[index + 1]?.from === bar.to;
-              const left = Math.max(-4, x(bar.from));
+              // What is going on shows beside the now line, however short it is at this zoom.
+              const from = bar.to === null ? Math.min(x(bar.from), nowX - 5) : x(bar.from);
+              const left = Math.max(-4, from);
               const right = Math.min(width.value + 4, bar.to === null ? nowX : x(bar.to));
               const wide = Math.max(2, right - left);
               return right < 0 || left > width.value ? null : (

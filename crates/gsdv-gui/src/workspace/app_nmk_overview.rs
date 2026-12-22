@@ -496,9 +496,17 @@ fn bars(
         painter.rect_filled(rect, corners, fill);
     };
     for (at, one) in row.bars.iter().enumerate() {
-        let from = axis.x(one.from) as f32;
-        // A phase of seconds still leaves a mark.
-        let to = (axis.x(one.to.unwrap_or(axis.now)) as f32).max(from + 2.0);
+        // A phase of seconds still leaves a mark, and what is going on shows beside the now line.
+        let (from, to) = match one.to {
+            Some(to) => {
+                let from = axis.x(one.from) as f32;
+                (from, (axis.x(to) as f32).max(from + 2.0))
+            }
+            None => {
+                let to = axis.now_x as f32;
+                ((axis.x(one.from) as f32).min(to - 5.0), to)
+            }
+        };
         if to < lane.left() || from > lane.right() {
             continue;
         }
@@ -610,7 +618,7 @@ fn strip(ui: &mut Ui, row: &WorkRow, now: u64, language: AppLanguage, hit: &mut 
         }
         add(&part.text, part.phase.map_or(theme::text(), ink));
     }
-    ui.label(job);
+    ui.add(egui::Label::new(job).wrap());
     let young = |bar: &gsdv_core::nmk_overview::Bar| {
         bar.to.is_none() && now.saturating_sub(bar.from) < 60_000
     };
