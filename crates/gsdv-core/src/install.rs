@@ -19,7 +19,7 @@ const GSDV_WF_SKILL: &str = include_str!("../../../assets/skills/gsdv-wf/SKILL.m
 
 /// 安装到 `~/.codex/skills/<name>` 与 `~/.claude/skills/<name>` 的内置 skill。
 /// 新增 `assets/skills/<name>/` 下的文件时要加到这里（`bundled_skills_cover_every_asset_file` 会检查）。
-const BUNDLED_SKILLS: [BundledSkill; 6] = [
+const BUNDLED_SKILLS: [BundledSkill; 7] = [
     BundledSkill {
         name: "gsdv-wf",
         files: &[("SKILL.md", GSDV_WF_SKILL)],
@@ -54,6 +54,13 @@ const BUNDLED_SKILLS: [BundledSkill; 6] = [
         files: &[(
             "SKILL.md",
             include_str!("../../../assets/skills/gsdv-nmk-handoff/SKILL.md"),
+        )],
+    },
+    BundledSkill {
+        name: "gsdv-ask-me",
+        files: &[(
+            "SKILL.md",
+            include_str!("../../../assets/skills/gsdv-ask-me/SKILL.md"),
         )],
     },
     BundledSkill {
