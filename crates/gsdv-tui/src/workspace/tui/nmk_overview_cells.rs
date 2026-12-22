@@ -54,41 +54,25 @@ impl Strip {
         }
     }
 
-    /// A bar from `from` to `to` (cells, any fraction), its edges at the nearest eighth. In a
-    /// cell that already holds an edge the new bar's start wins. Example: (2.5, 4.25) -> "▐█▎".
-    pub(super) fn bar(&mut self, from: f64, to: f64, ink: Ink) {
+    /// Bars from `from` to `to` (cells, any fraction) in their order, edges at the nearest eighth.
+    /// Example: [(2.5, 4.25, blue)] -> "▐█▎".
+    pub(super) fn bars(&mut self, bars: impl IntoIterator<Item = (f64, f64, Ink)>) {
         let end = self.cells.len() * 8;
+        let mut parts: Vec<Option<Ink>> = vec![None; end];
         let eighth = |x: f64| ((x * 8.0).round().max(0.0) as usize).min(end);
-        let (from, to) = (eighth(from), eighth(to));
-        for at in from / 8..to.div_ceil(8) {
-            let left = from.saturating_sub(at * 8);
-            let right = (to - at * 8).min(8);
-            let cell = &mut self.cells[at];
-            *cell = match (left, right) {
-                (0, 8) => Cell {
-                    glyph: Some(' '),
-                    fg: ink,
-                    bg: ink,
-                    bold: false,
-                },
-                // Its right edge: what was there shows behind.
-                (0, right) => Cell {
-                    glyph: Some(EIGHTHS[right]),
-                    fg: ink,
-                    bg: cell.bg,
-                    bold: false,
-                },
-                // Its left edge: what was left of it stays as the filled part.
-                (left, _) => Cell {
+        for (from, to, ink) in bars {
+            parts[eighth(from)..eighth(to)].fill(Some(ink));
+        }
+        for (cell, parts) in self.cells.iter_mut().zip(parts.chunks(8)) {
+            if parts.iter().any(Option::is_some) {
+                let (left, ink, rest) = nearest(parts, cell.bg);
+                *cell = Cell {
                     glyph: Some(EIGHTHS[left]),
-                    fg: match cell.glyph {
-                        Some(' ') | None => cell.bg,
-                        _ => cell.fg,
-                    },
-                    bg: ink,
+                    fg: ink,
+                    bg: rest,
                     bold: false,
-                },
-            };
+                };
+            }
         }
     }
 
@@ -156,4 +140,44 @@ impl Strip {
             from += run;
         }
     }
+}
+
+/// How a cell whose eighths hold these bars (None: `empty`) looks best with one edge: the filled
+/// eighths from the left, their color and the color of the rest. A bar missing altogether counts
+/// more than a wrong width. Example: [blue ×3, empty ×5] -> (3, blue, empty); all green -> (0,
+/// green, green).
+fn nearest(parts: &[Option<Ink>], empty: Ink) -> (usize, Ink, Ink) {
+    let mut inks: Vec<Ink> = Vec::new();
+    for part in parts {
+        let ink = part.unwrap_or(empty);
+        if !inks.contains(&ink) {
+            inks.push(ink);
+        }
+    }
+    if let [only] = inks[..] {
+        return (0, only, only);
+    }
+    let mut best = (usize::MAX, (0, empty, empty));
+    for left in 1..8 {
+        for &ink in &inks {
+            for &rest in &inks {
+                let wrong: usize = parts
+                    .iter()
+                    .enumerate()
+                    .map(
+                        |(at, part)| match (part, if at < left { ink } else { rest }) {
+                            (Some(want), got) if *want == got => 0,
+                            (None, got) if got == empty => 0,
+                            (Some(_), got) if got == empty => 2,
+                            _ => 1,
+                        },
+                    )
+                    .sum();
+                if wrong < best.0 {
+                    best = (wrong, (left, ink, rest));
+                }
+            }
+        }
+    }
+    best.1
 }

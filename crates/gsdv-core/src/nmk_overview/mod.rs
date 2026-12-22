@@ -211,7 +211,7 @@ pub fn build(source: &OverviewSource<'_>) -> Overview {
 /// finished first. Example: You since 10:00 before You since 10:20 before Stuck.
 fn order(row: &WorkRow) -> (Group, u64) {
     let place = match row.group {
-        Group::You | Group::Stuck => row.bars.last().map_or(0, |bar| bar.from),
+        Group::You | Group::Stuck => row.since(),
         Group::Doing => row.bars.first().map_or(0, |bar| bar.from),
         Group::Next => row.column.unwrap_or(0) as u64,
         Group::Done => u64::MAX - row.end_at().unwrap_or(0),
@@ -327,6 +327,7 @@ fn bars(spans: &[Span], name: &dyn Fn(&str) -> String, language: AppLanguage) ->
             span.why,
             Some(Why::Case(_) | Why::Failed(_) | Why::Returned(_) | Why::Conflict)
         );
+        let first = bars.is_empty();
         let before = bars
             .last_mut()
             .filter(|bar| matches!(bar.phase, Phase::Verify | Phase::Land));
@@ -335,6 +336,8 @@ fn bars(spans: &[Span], name: &dyn Fn(&str) -> String, language: AppLanguage) ->
                 bar.note = note;
                 String::new()
             }
+            // Developed on after a question: the verification before that says it.
+            None if result && !first => String::new(),
             _ => note,
         };
         bars.push(Bar {
@@ -520,6 +523,16 @@ impl WorkRow {
         self.bars.last()?.to
     }
 
+    /// Since when it is in its last phase, over pauses of gsdv; 0 without a bar. Example: [Dev,
+    /// You 10:40-11:00, You 11:05-] -> 10:40.
+    fn since(&self) -> u64 {
+        let last = self.bars.last().map(|bar| bar.phase);
+        let run = self.bars.iter().rev();
+        run.take_while(|bar| Some(bar.phase) == last)
+            .last()
+            .map_or(0, |bar| bar.from)
+    }
+
     /// Whether it grows with now, e.g. in progress -> true; a next step -> false.
     pub fn live(&self) -> bool {
         self.bars.last().is_some_and(|bar| bar.to.is_none())
@@ -562,6 +575,10 @@ impl WorkRow {
                 _ => parts.push((bar.phase, took, &bar.note)),
             }
         }
+        // The moments until a K took it are not worth a word once over.
+        let going = parts.pop();
+        parts.retain(|(phase, took, _)| *phase != Phase::Wait || *took >= 60_000);
+        parts.extend(going);
         let last = parts.len() - 1;
         parts
             .into_iter()

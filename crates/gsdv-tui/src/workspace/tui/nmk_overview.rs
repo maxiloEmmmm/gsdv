@@ -36,6 +36,16 @@ fn color(phase: Phase) -> Ink {
     }
 }
 
+/// `ink` with a share of `other` in it, e.g. ((255, 255, 255), black, 0.5) -> (128, 128, 128).
+fn mix(ink: Ink, other: Ink, share: f64) -> Ink {
+    let part = |a: u8, b: u8| (f64::from(a) * (1.0 - share) + f64::from(b) * share).round() as u8;
+    (
+        part(ink.0, other.0),
+        part(ink.1, other.1),
+        part(ink.2, other.2),
+    )
+}
+
 /// The color of a word on a bar of `phase`, readable on it, e.g. Verify -> dark.
 fn on_bar(phase: Phase) -> Ink {
     match phase {
@@ -162,7 +172,14 @@ impl OverviewPane {
         let keys = u16::from(focused);
         let height = body.height.saturating_sub(strip + keys);
         let body = TuiRect::new(body.x, body.y, body.width, height);
-        let title = (area.width / 4).clamp(12, 30);
+        // As wide as the longest title, within a quarter of the page.
+        let longest = ns
+            .rows
+            .iter()
+            .map(|row| termframe::text::display_width(&row.title))
+            .max()
+            .unwrap_or(0) as u16;
+        let title = (longest + 3).clamp(15, (area.width / 4).clamp(15, 34));
         let plot = TuiRect::new(area.x + title, body.y, area.width - title - 1, body.height);
         let axis = self
             .page
@@ -311,9 +328,17 @@ impl OverviewPane {
                     axis,
                     row,
                     (columns.unwrap_or(0), now_cell),
+                    // Without lines between them, every other row is a shade darker.
+                    pitch == 1 && (self.scroll + line) % 2 == 1,
                     language,
                 );
-            } else if line % pitch == 0 && self.scroll + line / pitch == rows.len() && earlier > 0 {
+            }
+            // The now line ends with the rows.
+            if let Some(cell) = now_cell.filter(|_| self.scroll + line / pitch < rows.len()) {
+                strip.glyph(cell, '│', NOW);
+            }
+            strip.paint(frame, plot.x, y);
+            if line % pitch == 0 && self.scroll + line / pitch == rows.len() && earlier > 0 {
                 let text = i18n::text_with_arg(
                     language,
                     "{count} finished earlier",
@@ -322,10 +347,6 @@ impl OverviewPane {
                 );
                 styled_overlay_text(frame, y, body.x + 1, &text, DIM, BG, false);
             }
-            if let Some(cell) = now_cell {
-                strip.glyph(cell, '│', NOW);
-            }
-            strip.paint(frame, plot.x, y);
         }
         if total > fits {
             let last = (self.scroll + fits).min(total);
@@ -414,14 +435,16 @@ impl OverviewPane {
         axis: &Axis,
         row: &WorkRow,
         (columns, now_cell): (usize, Option<usize>),
+        darker: bool,
         language: AppLanguage,
     ) {
-        for bar in &row.bars {
+        let shade = |ink: Ink| if darker { mix(ink, BG, 0.16) } else { ink };
+        strip.bars(row.bars.iter().map(|bar| {
             let from = axis.x(bar.from) - axis.left;
             // A phase of seconds still leaves a mark.
             let to = (axis.x(bar.to.unwrap_or(axis.now)) - axis.left).max(from + 1.0 / 8.0);
-            strip.bar(from, to, color(bar.phase));
-        }
+            (from, to, shade(color(bar.phase)))
+        }));
         for bar in &row.bars {
             let from = (axis.x(bar.from) - axis.left).max(0.0).ceil() as usize;
             let to = (axis.x(bar.to.unwrap_or(axis.now)) - axis.left).min(axis.width);
@@ -434,6 +457,10 @@ impl OverviewPane {
         let Some(now) = now_cell else {
             return;
         };
+        // The cell of the now line shows what is going on, however short it is at this zoom.
+        if let Some(bar) = row.bars.last().filter(|bar| bar.to.is_none()) {
+            strip.fill(now, now + 1, shade(color(bar.phase)));
+        }
         let width = usize::from(plot.width);
         let mut x = now + 2;
         let phase = match row.group {
@@ -443,11 +470,11 @@ impl OverviewPane {
         };
         if let Some(column) = row.column {
             // Equal bars, narrower the more columns there are, so that words still fit behind.
-            let room = width.saturating_sub(x + 14);
+            let room = width.saturating_sub(x + 18);
             let each = (room / (columns + 1)).clamp(3, 10);
             let column = column.min(room.saturating_sub(each) / each);
             x += column * each;
-            strip.bar(x as f64, (x + each - 1) as f64, GRAY);
+            strip.bars([(x as f64, (x + each - 1) as f64, shade(GRAY))]);
             x += each;
         }
         if row.text.is_empty() || x + 2 >= width {

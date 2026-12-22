@@ -210,9 +210,7 @@ fn tab(ui: &mut Ui, ns: &NsOverview, on_it: bool, height: f32) -> egui::Response
     let wide: f32 = counts.iter().map(|(galley, _)| pill(galley) + 4.0).sum();
     let size = vec2(name.size().x + wide + 24.0, height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, on_it, &ns.label)
-    });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on_it, &ns.label));
     let painter = ui.painter();
     let mut x = put(painter, name, rect.left() + 12.0, rect.center().y);
     for (galley, back) in counts {
@@ -246,7 +244,13 @@ fn timeline(
     hit: &mut Option<Hit>,
 ) {
     let area = ui.available_rect_before_wrap();
-    let titles = (area.width() * 0.22).clamp(120.0, 260.0);
+    // As wide as the longest title, within a quarter of the page.
+    let longest = ns
+        .rows
+        .iter()
+        .map(|row| line(ui, &row.title, TEXT, theme::text(), 400.0).size().x)
+        .fold(0.0, f32::max);
+    let titles = (longest + SIDE + 16.0).clamp(116.0, (area.width() * 0.25).max(116.0));
     let plot = Rect::from_min_max(
         area.min + vec2(titles, 0.0),
         egui::pos2(area.right() - SIDE, area.bottom()),
@@ -276,6 +280,14 @@ fn timeline(
     let body = Rect::from_min_max(egui::pos2(area.left(), area.top() + AXIS), area.max);
     let mut list = ui.new_child(egui::UiBuilder::new().max_rect(body));
     let total = rows.len() + usize::from(earlier > 0);
+    // The lines of the times and of now end with the rows.
+    let end = (body.top() + rows.len() as f32 * ROW).min(body.bottom());
+    for (_, x) in axis.ticks(TICK) {
+        if x as f32 > plot.left() {
+            let grid = Stroke::new(1.0, theme::border().gamma_multiply(0.7));
+            ui.painter().vline(x as f32, body.top()..=end, grid);
+        }
+    }
     ScrollArea::vertical()
         .id_salt(("nmk-overview-rows", &ns.id))
         .auto_shrink([false, false])
@@ -328,9 +340,8 @@ fn timeline(
         });
     let x = axis.now_x as f32;
     if plot.x_range().contains(x) {
-        let to = (body.top() + total as f32 * ROW).min(body.bottom());
         let line = Stroke::new(1.5, theme::text());
-        ui.painter().vline(x, body.top() - 4.0..=to, line);
+        ui.painter().vline(x, body.top() - 4.0..=end, line);
     }
     if ns.live() {
         ui.ctx().request_repaint_after(axis.next_change(1.0));
@@ -412,7 +423,7 @@ fn axis_line(
         if x - half >= plot.left() && !near {
             put(painter, text, x - half, y);
             let mark = Stroke::new(1.0, theme::border());
-            painter.vline(x, top.bottom() - 5.0..=area.bottom(), mark);
+            painter.vline(x, top.bottom() - 5.0..=top.bottom(), mark);
         }
     }
     painter.hline(
@@ -566,8 +577,8 @@ fn bars(
 /// 「重名」 → 开发 23m → 等你 12m：覆盖还是改名？".
 fn strip(ui: &mut Ui, row: &WorkRow, now: u64, language: AppLanguage, hit: &mut Option<Hit>) {
     ui.set_min_width(ui.available_width());
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.set_height(24.0);
+    let head = vec2(ui.available_width(), 24.0);
+    ui.allocate_ui_with_layout(head, Layout::right_to_left(Align::Center), |ui| {
         for (at, link) in row.links().into_iter().enumerate().rev() {
             let label = i18n::text(language, link.name());
             let button = match at {

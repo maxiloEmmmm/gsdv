@@ -424,28 +424,40 @@ export default defineComponent({
             {row.title}
           </div>
           <div class="nmk-overview__plot">
-            {row.bars.map((bar) => {
+            {row.bars.map((bar, index) => {
+              const joins = row.bars[index - 1]?.to === bar.from;
+              const joined = bar.to !== null && row.bars[index + 1]?.from === bar.to;
               const left = Math.max(-4, x(bar.from));
               const right = Math.min(width.value + 4, bar.to === null ? nowX : x(bar.to));
               const wide = Math.max(2, right - left);
               return right < 0 || left > width.value ? null : (
                 <span
                   key={bar.from}
-                  class={`nmk-overview__bar nmk-overview__bar--${bar.phase}`}
+                  class={{
+                    "nmk-overview__bar": true,
+                    [`nmk-overview__bar--${bar.phase}`]: true,
+                    "nmk-overview__bar--first": !joins,
+                    "nmk-overview__bar--last": !joined,
+                  }}
                   style={{ left: `${left}px`, width: `${wide}px` }}
                 >
-                  {wide >= 48 ? t(PHASES[bar.phase]) : ""}
+                  {wide >= 48 ? <b>{t(PHASES[bar.phase])}</b> : null}
                 </span>
               );
             })}
-            {inside && step ? <span class="nmk-overview__bar nmk-overview__bar--next" style={step} /> : null}
+            {inside && step ? (
+              <span
+                class="nmk-overview__bar nmk-overview__bar--next nmk-overview__bar--first nmk-overview__bar--last"
+                style={step}
+              />
+            ) : null}
             {inside && row.text ? (
               row.question ? (
                 <button
                   type="button"
                   class="nmk-overview__text nmk-overview__text--ask"
                   data-question={row.question}
-                  style={{ left: `${after}px` }}
+                  style={{ left: `${after}px`, maxWidth: `${Math.max(0, width.value - after)}px` }}
                   onClick={(event) => {
                     event.stopPropagation();
                     props.onAnswer(row.question);
@@ -481,9 +493,13 @@ export default defineComponent({
           parts.push({ phase: bar.phase, took, note: bar.note });
         }
       }
-      return parts.map((part, index) => {
+      // The moments until a K took it are not worth a word once over.
+      const told = parts.filter(
+        (part, index) => part.phase !== "wait" || part.took >= MINUTE || index === parts.length - 1,
+      );
+      return told.map((part, index) => {
         const asks = ["you", "stuck", "wait"].includes(part.phase);
-        const note = part.note && (index === parts.length - 1 || !asks) ? part.note : "";
+        const note = part.note && (index === told.length - 1 || !asks) ? part.note : "";
         const text = `${t(PHASES[part.phase])} ${duration(part.took)}`;
         return { phase: part.phase, text: note ? `${text}${asks ? "：" : " "}${note}` : text };
       });
@@ -549,17 +565,20 @@ export default defineComponent({
               <div class="nmk-overview__rows">
                 <div class="nmk-overview__canvas">
                   {rows.map((item) => renderRow(item, columns))}
-                  {earlier ? (
-                    <div class="nmk-overview__earlier">
-                      {t("{count} finished earlier", { count: earlier })}
-                    </div>
-                  ) : null}
                   {axis.value.nowX < width.value ? (
-                    <div class="nmk-overview__title nmk-overview__now-lane" aria-hidden="true">
-                      <i style={{ left: `${axis.value.nowX}px` }} />
+                    <div class="nmk-overview__now-lane" aria-hidden="true">
+                      <div class="nmk-overview__title" />
+                      <div class="nmk-overview__plot">
+                        <i style={{ left: `${axis.value.nowX}px` }} />
+                      </div>
                     </div>
                   ) : null}
                 </div>
+                {earlier ? (
+                  <div class="nmk-overview__earlier">
+                    {t("{count} finished earlier", { count: earlier })}
+                  </div>
+                ) : null}
               </div>
             </div>
           ) : (

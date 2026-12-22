@@ -1770,14 +1770,29 @@ textarea {
   position: absolute;
   top: 7px;
   height: 16px;
-  padding: 0 8px;
   overflow: hidden;
-  border-radius: 2px;
   color: #fff;
   font-size: 11px;
   line-height: 16px;
   white-space: nowrap;
   pointer-events: none;
+}
+
+.nmk-overview__bar b {
+  padding: 0 8px;
+  font-weight: 500;
+}
+
+.nmk-overview__bar--first {
+  border-radius: 3px 0 0 3px;
+}
+
+.nmk-overview__bar--last {
+  border-radius: 0 3px 3px 0;
+}
+
+.nmk-overview__bar--first.nmk-overview__bar--last {
+  border-radius: 3px;
 }
 
 .nmk-overview__bar--dev {
@@ -1807,11 +1822,6 @@ textarea {
   background: var(--wait);
 }
 
-.nmk-overview__key {
-  position: static;
-  padding: 0;
-}
-
 .nmk-overview__text {
   position: absolute;
   right: 0;
@@ -1825,7 +1835,6 @@ textarea {
 
 .nmk-overview__text--ask {
   right: auto;
-  max-width: 45%;
   height: 30px;
   padding: 0;
   border: 0;
@@ -1847,8 +1856,9 @@ textarea {
 
 .nmk-overview__now-lane {
   position: absolute;
-  inset: 0 12px 0 var(--title);
-  padding: 0;
+  inset: 0;
+  display: flex;
+  padding-right: 12px;
   pointer-events: none;
 }
 
