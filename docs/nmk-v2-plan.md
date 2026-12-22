@@ -98,3 +98,10 @@ Q1 普通 agent 的 `spec submit` 交给哪个 M；Q2 smoke/research/冲突的�
   - Codex：**已知限制，标记可能误报**。终端标题只有 run-state（Working / Ready），看不出这一轮为什么开始；rollout 里有（子线程结果作为 inter-agent 消息进了这一轮的输入），但 v2 不读 rollout。Codex 0.179 源码：子线程结束的结果消息 `trigger_turn=false`，只有 M 有未结束的 durable sleep（sleep 工具）或开了 `wake_on_agent_messages`（默认关）时才唤醒空闲的 M，这一轮 gsdv 看不到输入。Codex 0.179 也有带 agent_id 的 SubagentStop hook，但 gsdv 给 Codex 只装了 SessionStart；要用它得先实测（L2）子线程是否沿用这次启动的 hook 配置。误报只在 M 那一行标「疑似空转」，不停进程，M 下一轮有新命令就清掉。
 - ✅ 文档变更 feed 的「用户原话字数」：`workspace/nmk/said.rs` 从 gsdv 自己的输入入口记用户对每个 N / 主对话提交的字（不含空白），这个 agent 下一次 spec 提交的 feed 行取走（之后归零）。E2E：nmk_spec.sh 7。
 - ✅ E2E 缺口：普通 agent `spec submit` 在 M 不确定时被拒、回复叫它在对话里问用户、带 `--m` 后交出（nmk_proposals.sh 4）；`spec init` / `add-project` / `add-task` 与 `--coord` 脚手架（nmk_spec.sh 7）。
+
+## 13 · v1 功能核对后的决定
+- 补：按角色设置（CLI、模型、effort、供应商）；单个 agent 重启、新会话、停止；gsdv 重启后自动恢复在途工作；启动前检查 git 身份；验证证据 7 天后清理。
+- 补：手动暂停工作区；目标分支落后远端的标记；启动后迟迟没连上的标记；待确认和变更显示「几分钟前」；TUI 点路径打开文件和翻页键。
+- 不要，连同残留字段和参数删除：「全部新会话」、单个 agent 单独设模型、概览的 Live Panel 版（`overview --panel`）、TUI 快捷回复条。
+- 不恢复：普通 agent 交活前由 gsdv 核对用户说过 ok；磁盘不足暂停。
+- 实测之后做：GUI 文档可编辑；忙闲显示改用 OSC 7501，并删掉判断忙闲的 hook 和 Codex 标题设置（SessionStart 保留）。
