@@ -9,6 +9,9 @@
 #      reason;
 #   3. mail on c3 unread while c3 moves from k3 to k4 reaches k4 only, once; with no K
 #      declared on c4, its mail is M's to read in full; two mails with the same text both come;
+#   5. a cancel takes what the change delivered with it: a running `--cmd` ends with everything it
+#      started, a round the M reads is superseded and the delivery that waited behind it goes on; a
+#      change being squashed right now is not cancelled, it lands;
 #   4. a restart keeps c1 cancelled and m1's Resume mail names only K with open changes.
 # Example: sh tests/e2e/third_party/nmk_cancel.sh [gsdv binary]
 set -eu
@@ -16,11 +19,23 @@ cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
 require File.expand_path('tests/e2e/fixtures/nmk_v2_scene.rb')
 
-steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' => 'Delta', 'se0005' => 'Epsilon'}
+steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' => 'Delta', 'se0005' => 'Epsilon',
+         'sf0006' => 'Zeta', 'sg0007' => 'Eta', 'sh0008' => 'Theta', 'si0009' => 'Iota'}
 scene = NmkScene.new('cancel', ms: %w[m1], steps: steps)
 check = scene.method(:check)
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
 mail = ->(kind, change) { scene.ledger['mail'].to_a.select { |m| m['kind'] == kind && m['change'] == change } }
+# A `git` on gsdv's PATH that holds the checkout update of a landing while <run>/slow exists.
+slow = File.join(scene.run_dir, 'slow')
+real_git = IO.popen(['sh', '-c', 'command -v git'], &:read).strip
+File.write(File.join(scene.run_dir, 'bin', 'git'), <<~SH)
+  #!/bin/sh
+  case " $* " in
+    *" read-tree -m -u "*) [ -f '#{slow}' ] && { touch '#{slow}.hit'; sleep 5; } ;;
+  esac
+  exec '#{real_git}' "$@"
+SH
+File.chmod(0o755, File.join(scene.run_dir, 'bin', 'git'))
 begin
   # A second NS whose main dialogue must not cancel Main's changes.
   extra = {'ns' => {'main' => {'label' => 'Main'}, 'search' => {'label' => 'Search'}}}
@@ -30,7 +45,7 @@ begin
   scene.start
   scene.open('m1')
   c = steps.keys.to_h { |step| [step, scene.json('m1', ['start', scene.node(step)])['change']] }
-  c1, c2, c3, c4, c5 = c.values
+  c1, c2, c3, c4, c5, c6, c7, c8, c9 = c.values
   scene.json('m1', ['declare', 'k1', c1])
   scene.json('m1', ['declare', 'k2', c2])
   scene.json('m1', ['declare', 'k3', c3])
@@ -117,6 +132,50 @@ begin
   check.(text.include?("k2 → #{c2}") && text.include?("k4 → #{c3}") && !text.include?('k1') && !text.include?('k5'),
          'Resume names k2 and k4 only', text)
   puts 'ok restart: cancelled stays cancelled; Resume skips K without open changes'
+
+  # 5. What a cancelled change delivered goes with it.
+  scene.open('c-main')
+  rows = ->(ev, id) { scene.journal.select { |r| r['ev'] == ev && r['change'] == id } }
+  deliver = lambda do |k, id, step, command|
+    row = scene.run('m1', {argv: ['--json', 'result', 'done', '--case', scene.case_of(step), '--cmd', command, '--change', id], as: k})
+    check.(row['status'].zero?, "#{id} delivered", row)
+  end
+  sleeping = -> { system('pgrep', '-qf', 'sleep 300.56') }
+  scene.json('m1', ['declare', 'k6', c6])
+  scene.commit(tree.(c6), 'src/zeta.txt', "zeta\n")
+  deliver.('k6', c6, 'sf0006', 'sleep 300.56; true')
+  scene.wait_for('the gate runs') { sleeping.() }
+  check.(scene.run('c-main', ['cancel', c6, '不做了'])['status'].zero?, 'cancelled while its --cmd runs')
+  scene.wait_for('its command is gone', 15) { !sleeping.() }
+  scene.wait_for('no run left in the ledger') { scene.ledger.dig('changes', c6, 'verify').nil? }
+  puts 'ok cancel: the running --cmd is stopped'
+
+  # c7 and c8 write the same new file: c8 waits behind c7 in the trial worktree.
+  scene.json('m1', ['declare', 'k7', c7])
+  scene.json('m1', ['declare', 'k8', c8])
+  scene.commit(tree.(c7), 'tests/same_test.txt', "eta\n")
+  scene.commit(tree.(c8), 'tests/same_test.txt', "theta\n")
+  deliver.('k7', c7, 'sg0007', 'true')
+  scene.wait_for("m1 reads #{c7}") { rows.('manager_review', c7).any? }
+  deliver.('k8', c8, 'sh0008', 'true')
+  scene.wait_for("#{c8} waits behind #{c7}") { scene.journal.any? { |r| r['ev'] == 'integration' && r['waiting'].to_s.include?(c8) } }
+  check.(scene.run('c-main', ['cancel', c7, '不做了'])['status'].zero?, 'cancelled while the M reads it')
+  scene.wait_for("m1 reads #{c8}", 25) { rows.('manager_review', c8).any? }
+  row = scene.run('m1', ['accept', c7, '1'])
+  check.(row['status'] == 1, 'a cancelled change takes no verdict', row)
+  check.(scene.ledger.dig('changes', c7, 'reviews').last['status'] == 'superseded', 'its round is superseded')
+  puts 'ok cancel: the pending round goes, the delivery that waited behind it goes on'
+
+  # A landing under way is not cancelled.
+  File.write(slow, '')
+  scene.json('m1', ['accept', c8, '1'])
+  scene.wait_for('the landing updates the checkout') { File.exist?(slow + '.hit') }
+  row = scene.run('c-main', ['cancel', c8, '晚了'])
+  check.(row['status'] == 1 && row['err'].include?('正在合入'), 'refused while it is squashed', row)
+  File.delete(slow)
+  scene.wait_for("#{c8} landed", 60) { scene.ledger.dig('changes', c8, 'landed_at') }
+  check.(scene.ledger.dig('changes', c8, 'cancelled').nil? && scene.git('show', 'main:tests/same_test.txt') == 'theta', 'it landed')
+  puts 'ok cancel: refused while the lane squashes the change, which lands'
   puts 'PASS nmk_cancel'
 rescue
   puts(scene.screen) rescue nil

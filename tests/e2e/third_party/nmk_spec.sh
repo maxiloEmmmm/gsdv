@@ -11,7 +11,9 @@
 #   4. a step deleted by a direct commit on the spec branch cancels its open change too;
 #   5. gsdv killed while it holds `refs/heads/main.lock` mid-commit leaves no lock behind: the
 #      next spec write after a restart commits;
-#   6. `branch` lists the spec branch gsdv owns.
+#   6. `branch` lists the spec branch gsdv owns; switching the repository to a branch without the
+#      steps in progress (and writing there at once) cancels nothing and mails nothing about them,
+#      nor does switching back.
 #   7. two more repositories without a spec, libs/extra and libs/common: `spec init`,
 #      `spec add-project` and `spec add-task` write extra's first root, project and task; `spec
 #      add-step common --coord workspace#p001/t001` scaffolds common's root, project and task
@@ -209,7 +211,25 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   # 6. branch lists the spec branch gsdv owns.
   row = t.run('n1', ['branch'])
   t.check(row['status'].zero? && row['out'].include?('workspace：main（gsdv 设置）'), 'branch list', row)
-  puts 'ok branch lists the spec branch gsdv owns'
+  t.check(system(t.git_env, 'git', '-C', t.workspace, 'branch', 'old', IO.popen([t.git_env, 'git', '-C', t.workspace, 'rev-list', '--max-parents=0', 'main'], &:read).strip), 'a branch without the tasks')
+  start.call('workspace#p001/t002/ddddd4', 'c4')
+  t.saved('c4 written') { |l| l.dig('changes', 'c4') }
+  about = ->(l) { [mail.call(l).size, l['questions'].to_h.size, l['changes'].values.count { |c| c['cancelled'] }] }
+  before = about.call(t.ledger)
+  switch = lambda do |branch|
+    row = t.run('n1', ['branch', 'workspace', branch])
+    t.check(row['status'].zero?, "branch workspace #{branch}", row)
+  end
+  switch.call('old')
+  row = t.run('n1', ['spec', 'add-task', 'workspace#p001', '--name', 'side', '--file', fragment.call('side.md', "# side\n\n旁支。\n")])
+  t.check(row['status'].zero? && row['out'].include?('→ m1'), 'a write on the new branch is routed', row)
+  ledger = t.saved('the new branch recorded, the write mailed') { |l| l.dig('doc_repos', '') == 'old' && mail.call(l).size > before[0] && l }
+  now = about.call(ledger)
+  t.check(now == [before[0] + 1, before[1], before[2]], 'only the write is a change: nothing cancelled', [before, now, ledger['changes'].transform_values { |c| c['cancelled'] }])
+  switch.call('main')
+  ledger = t.saved('main recorded again') { |l| l.dig('doc_repos', '') == 'main' && l }
+  t.check(about.call(ledger) == now && ledger.dig('changes', 'c1', 'cancelled').nil? && ledger.dig('changes', 'c4', 'cancelled').nil?, 'nor on the way back', ledger['mail'])
+  puts 'ok branch lists the spec branch gsdv owns; another spec branch is a new baseline, open changes go on'
 
   # 7. init / add-project / add-task in a new repository; --coord scaffolding; the snapshot's
   #    coordination node; the user's words in the feed.

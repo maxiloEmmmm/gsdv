@@ -3,6 +3,8 @@
 # ledger with the fake provider v2: an M and its K each ask the user; after gsdv restarts, the
 # M's `inbox` still lists both (its own and its K's) and the K's `--as k1 inbox` lists its own;
 # a withdrawn question leaves both lists.
+# A workspace closed while a `--cmd` runs and opened again: the closed one's run ends, the recorded
+# one runs once more and the change lands; the first run's end starts nothing.
 # Example: sh tests/e2e/third_party/nmk_restart.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -45,6 +47,49 @@ begin
   check.(ids.(scene.json('m1', ['inbox'])) == [m_question], 'the withdrawn question left M\'s list')
   check.(ids.(scene.json('m1', ['inbox'], as: 'k1')).empty?, 'and K\'s')
   puts 'ok withdraw: only the asker withdraws; withdrawn questions leave the lists'
+rescue
+  puts(scene.screen) rescue nil
+  raise
+ensure
+  scene.cleanup
+end
+
+# A directory chosen in the form is resolved: the scene's own path is, too.
+scene = NmkScene.new('reopen', ms: %w[m1], steps: {'sa0001' => 'Alpha'}, root: File.realpath('/tmp'))
+begin
+  # A second workspace keeps gsdv open and becomes the first one again after its close.
+  other = File.join(scene.run_dir, 'other')
+  FileUtils.mkdir_p(other)
+  store = JSON.parse(File.read(scene.store))
+  store['workspaces'] << {path: other, agent_kind: 'codex'}
+  File.write(scene.store, JSON.generate(store))
+  scene.start
+  scene.open('m1')
+  scene.json('m1', ['start', scene.node('sa0001')])
+  scene.json('m1', %w[declare k1 c1])
+  scene.commit(File.join(scene.nmk_dir, 'worktrees', 'c1'), 'src/a.txt', "a\n")
+  scene.json('m1', ['result', 'done', '--case', 'c001', '--cmd', 'sleep 8; test -f src/a.txt'], as: 'k1')
+  runs = -> { scene.journal.select { |row| row['ev'] == 'verify' && row['state'] == 'running' }.map { |row| row['attempt'] } }
+  scene.wait_for('the gate runs') { runs.().size == 1 && scene.ledger.dig('changes', 'c1', 'verify', 'state') == 'running' }
+  # Pick `item` in the menu of the first workspace row (its name is cut off on screen).
+  menu = lambda do |item|
+    system('tmux', '-L', scene.socket, 'send-keys', '-t', scene.pane, '-l', "\e[<2;4;1M\e[<2;4;1m") || raise('right click failed')
+    scene.click_text(item)
+  end
+  scene.keys('F8')
+  scene.wait_for('the Agents view') { !scene.screen.include?('+ NS') }
+  menu.('Close workspace')
+  scene.click_text('[Confirm]')
+  scene.wait_for('closed') { JSON.parse(File.read(scene.store))['workspaces'].size == 1 }
+  menu.('Change directory...')
+  scene.find_text('Change Workspace Directory')
+  scene.keys('-l', scene.workspace)
+  scene.keys('Enter')
+  scene.wait_for('the recorded gate runs again') { runs.().size >= 2 }
+  scene.wait_for('c1 landed', 40) { scene.ledger.dig('changes', 'c1', 'landed_at') }
+  sleep 9
+  check.(runs.().size == 2, 'one run per opening, none after the landing', runs.())
+  puts 'ok reopened: the recorded --cmd ran once more, the closed workspace\'s run started nothing'
   puts 'PASS nmk_restart'
 rescue
   puts(scene.screen) rescue nil

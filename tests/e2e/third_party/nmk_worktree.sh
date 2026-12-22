@@ -10,6 +10,8 @@
 #   builds it and lifts the hold;
 # - a deleted worktree folder is rebuilt from the branch on the next ask, its commits kept;
 # - one K on two changes with uncommitted work in both: each lands alone, no cross-over;
+# - work written after the `result` is committed as wip before the landed branch is archived: the
+#   archive tag holds it; when that commit fails, tree and branch stay;
 # - a store reached through a symlink: trees are returned and rebuilt normally.
 # Example: sh tests/e2e/third_party/nmk_worktree.sh [gsdv binary]
 set -eu
@@ -17,7 +19,8 @@ cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
 require File.expand_path('tests/e2e/fixtures/nmk_v2_scene.rb')
 
-steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' => 'Delta'}
+steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' => 'Delta', 'se0005' => 'Epsilon',
+         'sf0006' => 'Zeta'}
 scene = NmkScene.new('worktree', ms: %w[m1], steps: steps, files: {'.gitignore' => "target/\n"})
 check = scene.method(:check)
 # Journal rows of one kind for one change. Example: rows.('worktree_prepare', 'c3').size -> 3.
@@ -76,7 +79,7 @@ begin
   check.(rows.('worktree_prepare', 'c3').size == 3 && rows.('worktree_failed', 'c3').size == 3,
          'attempts == asks (3)', rows.('worktree_prepare', 'c3') + rows.('worktree_failed', 'c3'))
   blocks = scene.ledger.dig('changes', 'c3', 'blocks')
-  check.(blocks.size == 1 && blocks.first['reason'].start_with?('worktree: ') && blocks.first.dig('action', 'work', 'agent') == 'k15',
+  check.(blocks.size == 1 && blocks.first['reason'].start_with?('worktree: ') && blocks.first['action'] == 'worktree',
          'c3 held once with the reason', blocks)
   result = scene.run('m1', {argv: ['result', 'x', '--case', scene.case_of('sc0003'), '--cmd', 'true'], as: 'k15'})
   check.(result['status'] == 1 && result['err'].include?('c3 的工作被挡住'), 'result while held is refused', result)
@@ -120,6 +123,25 @@ begin
          {c1: c1_files, c4: c4_files, advances: landings})
   check.(!File.exist?(tree.('c1')) && !File.exist?(tree.('c4')), 'landed changes\' trees are removed')
   puts 'ok one K, two changes: each delivered and landed alone, no file crossed over'
+
+  # 6a. K writes on after its result: the landed change's archive holds that work.
+  scene.json('m1', %w[declare k16 c5])
+  scene.json('m1', %w[declare k17 c6])
+  %w[c5 c6].each { |change| scene.commit(tree.(change), "#{change}.txt", "#{change}\n") }
+  { 'c5' => %w[k16 se0005], 'c6' => %w[k17 sf0006] }.each do |change, (k, step)|
+    scene.json('m1', ['result', 'done', '--case', scene.case_of(step), '--cmd', "sleep 4; test -f #{change}.txt", '--change', change], as: k)
+  end
+  %w[c5 c6].each { |change| File.write(File.join(tree.(change), 'late.txt'), "late #{change}\n") }
+  held = File.join(scene.workspace, '.git', 'worktrees', 'c6', 'index.lock')
+  File.write(held, '')
+  %w[c5 c6].each { |change| scene.wait_for("#{change} landed", 60) { scene.ledger.dig('changes', change, 'landed_at') } }
+  branches = -> { scene.git('for-each-ref', '--format=%(refname:short)', 'refs/heads/nmk').split }
+  scene.wait_for('c5 archived') { !branches.().include?('nmk/main/c5') && !File.exist?(tree.('c5')) }
+  check.(scene.git('show', 'nmk/archive/c5:late.txt') == 'late c5', 'the archive tag holds the late work')
+  scene.wait_for('c6 kept') { rows.('worktree_failed', 'c6').any? { |row| row['kept'] } }
+  sleep 1
+  check.(File.read(File.join(tree.('c6'), 'late.txt')) == "late c6\n" && branches.().include?('nmk/main/c6'), 'tree and branch stay when the wip commit fails')
+  puts 'ok landed: late work is wip in the archive tag; a failed wip commit keeps tree and branch'
   scene.cleanup
 
   # 6. A store reached through a symlink.
