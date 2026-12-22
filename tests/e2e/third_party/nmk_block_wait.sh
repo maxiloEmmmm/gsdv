@@ -8,6 +8,8 @@
 #      (`depend` as well) or through a step's 前置, naming the circle;
 #   3. `block C --hold land --wait c`: accepted but not landed until c lands, then it lands;
 #   4. a hold survives a gsdv restart and is released by a landing after it;
+#   6. an accepted change whose delivery is missing in the ledger: its landing is refused and held
+#      naming that, M is mailed, nothing goes in and the step is not checked off;
 #   5. the trunk checked out in another worktree of the user with an uncommitted edit of the
 #      same file: the landing pauses naming that worktree and the path, M is mailed, nothing retracted; the
 #      user clears it, M `continue` lands it, `continue` with nothing held is refused.
@@ -114,6 +116,27 @@ begin
   scene.wait_for('f released after the restart') { met.(f) == 1 && blocks.(f).empty? }
   puts 'ok restart: hold kept, released by a landing after the restart'
 
+  # 6. The delivery an accepted round was given for is not in the ledger any more.
+  question = scene.json('m1', ['ask', 'Zeta 现在合吗？'])['question']
+  scene.json('m1', ['block', f, '--hold', 'land', '--wait', question])
+  row = deliver.('k6', f, 'sf0006', 'src/f.txt')
+  check.(row['status'].zero?, 'k6 delivers', row)
+  scene.wait_for('f accepted, waiting to land') { scene.ledger['land_queue'].to_a.include?(f) }
+  scene.stop
+  saved = scene.ledger
+  check.(saved['changes'][f].delete('delivery') && saved['changes'][f].delete('blocks'), 'the ledger had both', saved['changes'][f])
+  File.write(scene.ledger_path, JSON.pretty_generate(saved))
+  scene.start
+  held = scene.wait_for('the landing refused') { blocks.(f).find { |bl| bl['action'] == 'land' } }
+  check.(held['reason'].include?('the ledger holds no such delivery'), 'the hold says why', held)
+  told = scene.wait_for('m1 is mailed') { scene.ledger['mail'].to_a.find { |m| m['kind'] == 'land_held' && m['text'].include?(f) } }
+  check.(told['text'].include?('the ledger holds no such delivery'), 'the mail says why', told)
+  sleep 3
+  check.(!scene.ledger.dig('changes', f, 'landed_at') && scene.journal.none? { |r| r['ev'] == 'trunk_advance' && r['change'] == f } &&
+         scene.git('ls-tree', '--name-only', 'main', 'src/f.txt').empty?, 'nothing went in', scene.ledger.dig('changes', f))
+  check.(scene.git('show', "main:gsdv-spec/ps/#{NmkScene::PROJECT}/#{NmkScene::TASK}").include?('## [ ]sf0006'), 'the step is not checked off')
+  puts 'ok a landing without its delivery in the ledger: refused and held, M mailed, the step stays open'
+
   # 5. The trunk in another worktree of the user with an overlapping edit.
   scene.git('switch', '-q', '-c', 'userdev')
   user_tree = File.join(scene.run_dir, 'user-main')
@@ -127,7 +150,7 @@ begin
   held = scene.wait_for('landing paused', 90) { blocks.(t).find { |bl| bl['action'] == 'land' || bl.dig('action', 'land') } }
   check.(held['reason'].include?('user-main') && held['reason'].include?('src/x.txt'), 'pause names the worktree and path', held)
   mine = scene.json('m1', ['inbox'])
-  told = mine['mail'].select { |m| m['kind'] == 'land_held' }
+  told = mine['mail'].select { |m| m['kind'] == 'land_held' && m['text'].start_with?("#{t} ") }
   check.(told.size == 1 && told.first['text'].include?(t) && told.first['text'].include?('src/x.txt'), 'm1 is mailed once that the landing is held', mine)
   check.(scene.ledger.dig('changes', t, 'reviews').to_a.last.to_s.include?('accepted'), 'delivery not retracted', scene.ledger.dig('changes', t, 'reviews'))
   File.write(File.join(user_tree, 'src', 'x.txt'), "x\n")

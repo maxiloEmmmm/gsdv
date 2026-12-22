@@ -1,104 +1,62 @@
-//! Ends the child of a closed terminal even when it ignores SIGHUP.
+//! Ends the child of a closed terminal, also one that ignores SIGHUP.
 //!
-//! alacritty's `Pty::drop` sends SIGHUP and then blocks in `wait()`. A child that ignores the
-//! hangup (seen with Claude) then lives on for days, and keeps its terminal open, because the
-//! dropping thread never gets past `wait()`. Here the PTY owner returned by the reader thread is
-//! held until the child has exited: SIGHUP first, SIGKILL of its process group after a short grace.
-//! Everything runs as an async task: nothing blocks the UI thread or holds a thread per child.
+//! The PTY reader thread goes on reading until the child has exited, and reaps it. It must: on
+//! macOS the exit of a session leader waits until its terminal's output is read, as long as any
+//! other process has that terminal open. Such a child is past every signal, SIGKILL included, so
+//! a reader stopped before the exit leaves it exiting (state `E`) for as long as the PTY is open,
+//! and whoever waits for it hangs (gsdv did, when quitting).
+//! Everything here runs as an async task: nothing blocks the UI thread or a worker.
 
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 
-/// How long the PTY reader thread may take to stop, and a hung-up child to exit.
+/// How long a hung-up child may take to exit before SIGKILL.
 const GRACE: Duration = Duration::from_secs(2);
-/// How often the reader thread and the child are looked at while waiting.
+/// How often the reader thread is looked at while waiting.
 const POLL: Duration = Duration::from_millis(20);
 
-/// A child process as seen without reaping it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Child {
-    /// Still running.
-    Running,
-    /// Exited and waiting to be reaped by its owner.
-    Exited,
-    /// Already reaped (or not a child of this process).
-    Gone,
-}
-
-/// The PTY owner of one closed terminal, kept until its child has exited.
-struct Pending<T> {
+/// The child of one closed terminal and the thread reading its PTY, until the child has exited.
+struct Closing<T> {
     /// Child process id; alacritty starts it with `setsid`, so it is also its process group.
     pid: u32,
-    /// What the reader thread returned; dropping it reaps the child (`Pty::drop`).
-    owner: Option<T>,
+    /// The PTY reader thread; it ends, having reaped the child, once that exited. Dropped, the
+    /// thread goes on by itself and closes the PTY at its end.
+    reader: JoinHandle<T>,
 }
 
-impl<T> Drop for Pending<T> {
-    /// Kill a still running child before its owner's blocking `wait()`, e.g. when the runtime
-    /// shuts down mid-grace. Example: child running -> SIGKILL to its group, then reap.
+impl<T> Drop for Closing<T> {
+    /// Kill a child that still runs, when its grace is over or the runtime shuts down before
+    /// that (gsdv quits); nobody waits for it but its reader thread. Example: child running ->
+    /// SIGKILL to its group; child gone -> nothing.
     fn drop(&mut self) {
-        let Some(owner) = self.owner.take() else {
-            return;
-        };
-        if child(self.pid) == Child::Running {
+        if is_running(self.pid) {
             kill_group(self.pid);
         }
-        drop(owner);
     }
 }
 
-/// Stop the child of a terminal whose reader thread was told to shut down, without blocking.
+/// End the child of a closed terminal without blocking. `reader` is the PTY reader thread, still
+/// reading: do not tell it to stop.
 ///
-/// `reader` is the PTY reader thread; it returns the owner of the PTY and its child.
-/// Example: child exits on SIGHUP -> reaped at once; child ignores it -> its group gets
-/// SIGKILL after 2 s; reader thread still busy after 2 s -> left to alacritty as before.
+/// Example: child exits on SIGHUP -> reaped at once by its reader; child ignores it -> its group
+/// gets SIGKILL after 2 s, or at once when gsdv quits; child gone before -> only the PTY closes.
 pub fn reap<T: Send + 'static>(runtime: &Handle, pid: u32, reader: JoinHandle<T>) {
+    let closing = Closing { pid, reader };
     crate::task::spawn_on(runtime, async move {
+        if is_running(closing.pid) {
+            hang_up(closing.pid);
+        }
         let start = Instant::now();
-        while !reader.is_finished() {
-            if start.elapsed() >= GRACE {
-                // Dropping the handle detaches the thread: alacritty's own hangup and wait.
-                return;
-            }
+        while !closing.reader.is_finished() && start.elapsed() < GRACE {
             tokio::time::sleep(POLL).await;
         }
-        // The thread has finished, so this join does not wait.
-        let Ok(owner) = reader.join() else {
-            return;
-        };
-        let mut pending = Pending {
-            pid,
-            owner: Some(owner),
-        };
-        if child(pid) != Child::Running {
-            return;
-        }
-        hang_up(pid);
-        let start = Instant::now();
-        while child(pid) == Child::Running && start.elapsed() < GRACE {
-            tokio::time::sleep(POLL).await;
-        }
-        if child(pid) == Child::Running {
-            kill_group(pid);
-            // SIGKILL ends it almost at once; wait here rather than in `Pty::drop`'s `wait()`.
-            let start = Instant::now();
-            while child(pid) == Child::Running && start.elapsed() < GRACE {
-                tokio::time::sleep(POLL).await;
-            }
-        }
-        // The owner's drop waits for the child (`Pty::drop`). A child stuck exiting (state `E`,
-        // seen with a killed Codex) holds that wait for ever; on an async worker it would starve
-        // the whole runtime (timers, every NMK background job), so it runs on the blocking pool.
-        let owner = pending.owner.take();
-        tokio::task::spawn_blocking(move || drop(owner));
     });
 }
 
-/// Look at a child without reaping it, so its pid cannot be reused while it is still ours.
-///
-/// Example: a live child -> Running; after `exit` -> Exited; after `wait` -> Gone.
-fn child(pid: u32) -> Child {
+/// Whether a child of this process has not exited yet, without reaping it: a pid that is no longer
+/// ours is never signalled. Example: a live child -> true; exited, reaped or not a child -> false.
+fn is_running(pid: u32) -> bool {
     // SAFETY: waitid writes only into `info`; WNOWAIT leaves the child for its owner to reap.
     unsafe {
         let mut info: libc::siginfo_t = std::mem::zeroed();
@@ -106,14 +64,10 @@ fn child(pid: u32) -> Child {
         loop {
             if libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) == 0 {
                 // WNOHANG with nothing to report leaves si_pid at 0.
-                return if info.si_pid() == 0 {
-                    Child::Running
-                } else {
-                    Child::Exited
-                };
+                return info.si_pid() == 0;
             }
             if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                return Child::Gone;
+                return false;
             }
         }
     }
@@ -134,3 +88,7 @@ fn kill_group(pid: u32) {
         libc::killpg(pid as libc::pid_t, libc::SIGKILL);
     }
 }
+
+#[cfg(test)]
+#[path = "pty_reaper_test.rs"]
+mod tests;

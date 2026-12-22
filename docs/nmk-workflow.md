@@ -167,7 +167,7 @@
 
 K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 case 正好一个证明；step 没写 case 时不带 `--case`：
 
-- `--cmd "命令"`：gsdv 在候选（目标分支加上这个分支的 squash）的独立 detached worktree 里跑，worktree 在 `<nmk 目录>/runs/<repo-key>/r…`，跑完即删；退出码 0 才算过，每条 case 最长 30 分钟。
+- `--cmd "命令"`：gsdv 在候选（目标分支加上这个分支的 squash）的独立 detached worktree 里跑，worktree 在 `<nmk 目录>/runs/<repo-key>/r…`，跑完即删（`nmk_runs.rs`）；退出码 0 才算过，每条 case 最长 30 分钟。
 - `--on 机器 --evidence 文件…`：证据复制进 `<nmk 目录>/evidence/<change>/…`（每条 case 最多 50 MiB）。变更合入或取消满 7 天后，它的 `evidence/<change>` 整个删掉（`nmk_evidence.rs`，引擎启动后和之后每小时在后台查一次）；在途变更的、台账里没有的、是符号链接的都不动。
 - `--note "说明"`：只靠读代码就能确认的 case。两种 case 不能用它（`nmk_note_guard.rs`）：这个变更之前用 `--on` 验过的；正文点名了对这个 step 生效的 `## 测试环境` 里某台测试机的。
 
@@ -176,7 +176,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 **`--cmd` 运行**
 
 - 运行开始前先写进台账，gsdv 重启后照样重跑（租约闸门没过也跑）。
-- 每次运行有自己的编号，台账和 `LineState::verifies_live` 各记一份；结果的编号对不上就丢掉。变更被取消、改 case、又交付、工作区关掉时，在跑的命令连同它起的进程一起停。gsdv 启动后先清掉上一个 gsdv 留下的 `--cmd` 进程，再重跑。
+- 每次运行有自己的编号，台账和 `LineState::verifies_live` 各记一份；结果的编号对不上就丢掉。变更被取消、改 case、又交付、工作区关掉时，在跑的命令连同它起的进程一起停。gsdv 退出或被杀留下的，由下次引擎启动清理（`nmk_runs.rs`）：先结束没有主人的 `--cmd` 进程，再重跑；没有主人的检出连同 git 的 worktree 登记在后台删掉。每次运行从建检出之前到删完，一直持有检出旁边 `r….lock` 的文件锁，进程一死内核就放锁：锁被占着的（另一个 gsdv 在跑，或关掉的工作区还在收尾）都不动，锁空着或没有锁文件的才算没有主人。
 - 没过的 result 不记下，作为 [验证失败] 挂在变更上；同一个变更连续三次没过，M 再收到一封汇总的 [验证失败]。
 - gsdv 自己跑不起来（不是命令失败）时，20 秒后重试；第三次还不行就暂停 NMK；这次运行留在台账里，用户「确认恢复」后接着跑，K 不用再交。
 
@@ -334,13 +334,13 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 待确认点击流程 | `nmk_pending_flow.sh` |
 | 提议、`assign`、文档路由、确认停 M | `nmk_proposals.sh` |
 | spec 写入、`fact`、`amend`、`spec drop`、直接提交删 step、锁残留 | `nmk_spec.sh`、`nmk_spec_sections.sh` |
-| `cancel` 与随变更移动的信 | `nmk_cancel.sh` |
-| `block` / `continue`、合入被用户检出挡住 | `nmk_block_wait.sh` |
+| `cancel` 与随变更移动的信、合入途中删 step | `nmk_cancel.sh` |
+| `block` / `continue`、合入被用户检出挡住、台账里没有交付的合入被拒 | `nmk_block_wait.sh` |
 | 每个变更一个 worktree | `nmk_worktree.sh` |
 | `--cmd` 门槛、自动验收、合入队列、落地前重跑、`depend`、手动暂停挡住合入和 `--cmd`、M 被停时照样合入、证据过期清理 | `nmk_verify.sh` |
 | `--cmd` / `--on` / `--note` 证明、NMK 自己的文件不进分支 | `nmk_reported_cases.sh` |
 | 手写提交的 step 没有 case ID：`start` 到合入勾选、中途手写新 case、验证段写坏在 `start` 被拒 | `nmk_reported_cases.sh` |
-| 重启后未答的问题 | `nmk_restart.sh` |
+| 重启后未答的问题；`--cmd` 途中关掉工作区、`kill -9` gsdv 后的清理与重跑 | `nmk_restart.sh` |
 | 多仓库：规格分支、目标分支、跨仓库不串 | `nmk_multirepo.sh` |
 | 用户的 git 设置（`core.autocrlf`、sparse checkout） | `nmk_autocrlf.sh` |
 | 测试机租约闸门与 `gsdv lease` | `workspace_lease.sh` |

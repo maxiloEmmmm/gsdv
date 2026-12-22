@@ -146,6 +146,17 @@ pub async fn stop_marked(prefixes: Vec<String>, keep: Vec<String>) -> Vec<(i32, 
         .collect()
 }
 
+/// The distinct markers of running processes that start with `prefix`, e.g. "3f2a…/verify/" ->
+/// {"3f2a…/verify/0000…9c1f…"}.
+pub async fn markers(prefix: String) -> BTreeSet<String> {
+    let table = scan_async().await;
+    table
+        .into_iter()
+        .filter_map(|proc| proc.marker)
+        .filter(|marker| marker.starts_with(&prefix))
+        .collect()
+}
+
 /// Read the process table on the blocking pool, e.g. ~800 rows on a busy Mac.
 async fn scan_async() -> Vec<Proc> {
     crate::task::spawn_blocking(scan).await.unwrap_or_default()
