@@ -12,35 +12,34 @@ fn agent_status_hook_script_execs_given_binary_path() {
     );
 }
 
-/// 验证 Claude hook 安装会替换旧 gsdv hook。
+/// A gsdv hook entry as an installation in `home` writes it, e.g. "/a" -> its Claude entry.
+fn gsdv_hook(home: &str) -> Value {
+    serde_json::json!({
+        "type": "command",
+        "command": format!("'{home}/.gsdv/hooks/agent-status-hook'"),
+        "timeout": 5
+    })
+}
+
+/// 安装会替换旧 gsdv hook，同组里用户自己的 hook 留下。
 #[test]
-fn claude_hook_event_replaces_existing_gsdv_hook() {
-    let mut root = serde_json::json!({
-        "hooks": {
-            "SessionEnd": [{
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": "'/old/agent-status-hook'",
-                        "timeout": 5
-                    },
-                    {
-                        "type": "command",
-                        "command": "other-hook",
-                        "timeout": 5
-                    }
-                ]
-            }]
-        }
-    });
+fn hook_install_replaces_only_gsdv_entries() {
+    let user = serde_json::json!({"type": "command", "command": "/opt/my-agent-status-hook"});
+    let mut hooks = Map::new();
+    hooks.insert(
+        "SessionStart".to_owned(),
+        serde_json::json!([{"hooks": [gsdv_hook("/old"), user]}, {"hooks": []}]),
+    );
+    let wanted = serde_json::json!({"hooks": [gsdv_hook("/new")]});
 
-    install_claude_hook_event(&mut root, "SessionEnd", None, "'/new/agent-status-hook'");
+    let index = set_gsdv_hook(&mut hooks, "SessionStart", Some(wanted.clone()), false).unwrap();
+    let again = set_gsdv_hook(&mut hooks, "SessionStart", Some(wanted.clone()), false).unwrap();
 
-    let groups = root["hooks"]["SessionEnd"].as_array().unwrap();
-    assert_eq!(groups.len(), 2);
-    assert_eq!(groups[0]["hooks"].as_array().unwrap().len(), 1);
-    assert_eq!(groups[0]["hooks"][0]["command"], "other-hook");
-    assert_eq!(groups[1]["hooks"][0]["command"], "'/new/agent-status-hook'");
+    assert_eq!((index, again), (2, 2));
+    assert_eq!(
+        hooks["SessionStart"],
+        serde_json::json!([{"hooks": [user]}, {"hooks": []}, wanted])
+    );
 }
 
 /// 验证 Codex feature 会迁移到新版 hooks key。
@@ -57,45 +56,26 @@ fn codex_feature_migrates_deprecated_codex_hooks_key() {
     assert!(!updated.contains("codex_hooks"));
 }
 
-/// 验证 Codex hook 清理会移除 recent 遗留的工具事件。
+/// 下线的事件：gsdv 的条目拿掉，用户的条目和它在列表里的位置（Codex 按位置记信任）不变。
 #[test]
-fn codex_hook_cleanup_removes_obsolete_tool_events() {
-    let mut root = serde_json::json!({
-        "hooks": {
-            "PreToolUse": [{
-                "matcher": "apply_patch|Write|Edit",
-                "hooks": [{
-                    "type": "command",
-                    "command": "'/old/agent-status-hook'",
-                    "timeout": 5
-                }]
-            }],
-            "PostToolUse": [{
-                "matcher": "apply_patch|Write|Edit",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": "'/old/agent-status-hook'",
-                        "timeout": 5
-                    },
-                    {
-                        "type": "command",
-                        "command": "other-hook",
-                        "timeout": 5
-                    }
-                ]
-            }]
-        }
-    });
+fn retired_hook_events_lose_only_gsdv_entries() {
+    let user = serde_json::json!({"hooks": [{"type": "command", "command": "other-hook"}]});
+    let ours = serde_json::json!({"hooks": [gsdv_hook("/a")]});
+    let mut hooks = Map::new();
+    hooks.insert("Stop".to_owned(), serde_json::json!([ours]));
+    hooks.insert(
+        "UserPromptSubmit".to_owned(),
+        serde_json::json!([ours, user, ours]),
+    );
 
-    remove_codex_hook_event(&mut root, "PreToolUse");
-    remove_codex_hook_event(&mut root, "PostToolUse");
+    set_gsdv_hook(&mut hooks, "Stop", None, true).unwrap();
+    set_gsdv_hook(&mut hooks, "UserPromptSubmit", None, true).unwrap();
 
-    assert!(root["hooks"].get("PreToolUse").is_none());
-    let groups = root["hooks"]["PostToolUse"].as_array().unwrap();
-    assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0]["hooks"].as_array().unwrap().len(), 1);
-    assert_eq!(groups[0]["hooks"][0]["command"], "other-hook");
+    assert!(!hooks.contains_key("Stop"));
+    assert_eq!(
+        hooks["UserPromptSubmit"],
+        serde_json::json!([{"hooks": []}, user])
+    );
 }
 
 /// 验证 gsdv 计算出的信任 hash 与 Codex normalized identity 一致。
@@ -124,14 +104,13 @@ fn codex_hook_trust_state_is_written_after_install() {
     let config_path = root.join("config.toml");
     fs::write(&config_path, "[features]\nhooks = true\n").unwrap();
 
-    let entries = install_codex_hooks_json(&hooks_path).unwrap();
-    trust_installed_codex_hooks(&config_path, &entries).unwrap();
+    let entry = install_codex_hooks_json(&hooks_path).unwrap();
+    trust_installed_codex_hook(&config_path, &entry).unwrap();
 
     let content = fs::read_to_string(&config_path).unwrap();
     assert!(content.contains("[hooks.state]"));
     assert!(content.contains("session_start:0:0"));
-    assert!(content.contains("user_prompt_submit:0:0"));
-    assert!(content.contains("stop:0:0"));
+    assert!(!content.contains("stop:0:0"));
     // hook 命令里是当前 HOME 下的绝对路径，hash 随机器变化；hash 规则本身由
     // `codex_hook_trusted_hash_matches_normalized_identity` 钉住。
     let command = agent_status_hook_command(

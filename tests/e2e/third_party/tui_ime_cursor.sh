@@ -86,8 +86,7 @@ cat >"$test_home/bin/codex" <<'SH'
 printf '\033[2J\033[H\033[?25h\033[20;8H'
 printf 'ready'
 printf '\033[20;8H'
-printf '{"hook_event_name":"PreModelRequest","session_id":"ime-e2e"}' \
-  | "$E2E_GSDV_BINARY" agent-status-hook
+printf '\033]7501;state=working:app=codex\033\\'
 touch "$E2E_READY_FILE"
 while [ ! -f "$E2E_MOVE_FILE" ]; do
   sleep 0.01

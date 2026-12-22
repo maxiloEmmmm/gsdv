@@ -1000,6 +1000,14 @@ textarea {
   background: #3fcf8e;
 }
 
+.remote-shell__agent-state-dot--waiting {
+  background: #fb923c;
+}
+
+.remote-shell__agent-state-dot--running {
+  background: #d9dde3;
+}
+
 .remote-shell__agent-state-dot--error {
   background: #ef6461;
 }

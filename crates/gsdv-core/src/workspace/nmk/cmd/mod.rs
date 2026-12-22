@@ -243,7 +243,7 @@ impl WorkspaceRuntime {
     }
 
     /// A provider hook signal from below agent `id`'s process.
-    /// Example: SessionStart of m1 -> its session recorded; Claude Stop -> m1 idle.
+    /// Example: SessionStart of m1 -> its session recorded.
     fn nmk_hook(&mut self, index: usize, id: &str, command: Command) {
         let Some(live) = self.slots[index]
             .nmk
@@ -266,10 +266,6 @@ impl WorkspaceRuntime {
                 if let Err(error) = self.nmk_register_session(index, id, &session_id, "hook") {
                     log::warn!("{id}: session not recorded: {error}");
                 }
-            }
-            Command::ClaudeActivity { busy } if kind == AgentKind::Claude => {
-                let path = self.slots[index].data.path.clone();
-                self.nmk_set_busy(&path, id, busy);
             }
             _ => {}
         }

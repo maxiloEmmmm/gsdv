@@ -1,6 +1,6 @@
 //! Launch arguments, paths and hook environment for workspace terminal sessions.
 use crate::agent::{AgentKind, AgentLaunchConfig};
-use crate::data::{self, NetworkSettings, SubagentViewData, WorkspaceActivity, WorkspaceViewData};
+use crate::data::{self, NetworkSettings, SubagentViewData, WorkspaceViewData};
 use crate::hook;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -46,8 +46,6 @@ pub struct TerminalWorkspaceMetadata {
     /// new session where the newest one's rollout is, so it reads it and carries on (no
     /// re-delivery). Empty for a resumed session.
     pub continue_sessions: Vec<String>,
-    /// Last known Agent activity shown by terminal chrome.
-    pub activity: WorkspaceActivity,
     /// Launch id of the slot process this metadata starts, exported as `GSDV_AGENT_LAUNCH`,
     /// e.g. Some("4242-7"); None for NMK nodes and non-Agent terminals.
     pub launch_id: Option<String>,
@@ -71,7 +69,6 @@ impl TerminalWorkspaceMetadata {
             agent_id: workspace.agent_id.clone(),
             session_id: workspace.session_id.clone(),
             continue_sessions: Vec::new(),
-            activity: workspace.activity,
             launch_id: None,
         }
     }
@@ -91,7 +88,6 @@ impl TerminalWorkspaceMetadata {
         metadata.helix_work_dir = subagent.helix_work_dir.clone();
         metadata.agent_id = subagent.agent_id.clone();
         metadata.session_id = subagent.session_id.clone();
-        metadata.activity = subagent.activity;
         metadata
     }
 }

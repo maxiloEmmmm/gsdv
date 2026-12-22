@@ -28,13 +28,13 @@
 - **Codex 启动参数**（`workspace/terminal_host.rs`）：
   - M：`agents.enabled=true`、`agents.max_concurrent_threads_per_session=20`、`agents.max_depth=1`；
   - N 和主对话：`agents.enabled=false`，免得绕过 M 自己派 subagent；
-  - 所有角色：`--no-daemon`、`tui.terminal_title=["run-state"]`（忙闲读终端标题）、一次性的目录信任覆盖，以及本次启动的 SessionStart hook。
-- **Claude 启动参数**：`--settings` 里挂 SessionStart、UserPromptSubmit、PreToolUse、Stop、SessionEnd 的 `agent-status-hook --nmk`，并设 `crossSessionInbound: "accept"`，让 gsdv 的通知能进 inbox socket。并发用 Claude 的默认值。
+  - 所有角色：`--no-daemon`、一次性的目录信任覆盖，以及本次启动的 SessionStart hook。
+- **Claude 启动参数**：`--settings` 里挂 SessionStart 的 `agent-status-hook --nmk`，并设 `crossSessionInbound: "accept"`，让 gsdv 的通知能进 inbox socket。并发用 Claude 的默认值。
 - **认人**（`workspace/nmk/cmd/mod.rs`）：
   - 每条 `gsdv nmk …` 经工作区的 hook socket 送到运行中的 gsdv。socket 任务取对端 pid，在 drain 之外读出它的各级父进程（`hook::peer_ancestry`、`process_ancestry.rs`）；drain 只在内存里比对，最近的一个由 gsdv 启动的 agent 进程就是调用者（`nodes/caller.rs`）。pid 和启动时间都要相同。
   - agent 的终端还在打开、进程号还没报到 drain 时，认不出的命令先留着，等 `TerminalSpawned` 再认。
   - 上级里没有 NMK 进程的（普通 agent；父进程已退出的 `setsid`、`nohup`、tmux 里的进程）被拒，回复说明原因和该怎么做。
-  - hook 同样按进程归属：gsdv 启动时挂的 hook 带 `--nmk`；全局 hook 在 NMK 进程里发来的 `agent.status` / `agent.files` 被丢掉（`from_nmk_agent`；已脱离父进程的再看它继承的 `GSDV_AGENT_ID`）。
+  - hook 同样按进程归属：gsdv 启动时挂的 hook 带 `--nmk`；全局 hook 在 NMK 进程里发来的 `agent.session` / `agent.files` 被丢掉（`from_nmk_agent`；已脱离父进程的再看它继承的 `GSDV_AGENT_ID`）。
   - `--as kNN` 只在 M 的进程里有效，名字必须是 `k` 加数字。
   - Codex 的命令还带 `CODEX_THREAD_ID`。第一次见到的线程登记为这个进程的会话；之后从别的线程（K 的子线程）来、又没带 `--as` 的命令被拒。
 - **会话登记**：Claude 的 SessionStart hook 在启动时报会话 ID 和 inbox socket（`CLAUDE_CODE_MESSAGING_SOCKET`）；Codex 在第一轮报。Claude 的 hook 没报时，它的第一条 `gsdv nmk` 命令带的 `CLAUDE_CODE_SESSION_ID`、`CLAUDE_CODE_MESSAGING_SOCKET` 登记；已登记的会话不会被别的（如嵌套的 `claude`）覆盖。
@@ -74,9 +74,11 @@
   - 没做完是指有未读，有归它、没勾选、没有在途变更、前置已完成的 step，或有轮到 M 推进的在途变更（`nmk_read::needs_m`：不在等，也不在验证、自动验收、合入；等 M 读 diff 的算它的）。gsdv 不记、不判断单个 K。
 - Codex 用 `codex queue --thread <会话> --message=…`，Claude 写进它的 inbox socket；15 秒内没送到算失败。失败等于没发，30 秒后的检查按同样的规则再试。
 - journal `nudge`：`text` 是 `todo` / `inbox`，`quiet` 表示是不是因为安静太久。
-- 忙闲只用于界面显示、停放 N 和「疑似空转」标记：
-  - Codex 读终端标题的 run state；
-  - Claude 读 hook：UserPromptSubmit、PreToolUse 记忙，Stop、SessionEnd 记闲。带 `agent_id` / `agent_type` 的事件来自子 agent，直接丢掉，所以 K 的工具调用不会把 M 标成忙（`agent_status_hook.rs`）。
+- 忙闲只用于界面显示、停放 N、防止休眠和「疑似空转」标记。来源只有一个：CLI 自己在终端里发的 OSC 7501（`program_status.rs`，普通 agent 也走它），没有 hook，不读标题：
+  - 状态：忙（`working`）、等用户（`blocked`，权限、提问、登录；它下面任何一项在等也算）、上一轮出错（`error`）、空闲（`idle`、`done`）。CLI 不发时只有「在跑」。进程一退出，状态就没了。
+  - 一轮从忙开始，到空闲或出错结束；中途等用户仍算这一轮。
+  - Codex 一启动就发，不用问；一轮结束（`done`）时它的子 agent 可以还在跑。
+  - Claude 先问终端支不支持（`OSC 7501 ; ?`），gsdv 回答后才发；后台的子 agent 没跑完，它一直报 `working`，所以 M 等 K 时显示忙，K 结束后接着做的那一段也还是同一轮。
 - M 每次启动，第一条输入是「先跑 `rules`，再看看 inbox」（`nmk_nudge::FIRST_TEXT`），同时算作一条在途通知；之后的轮次不用重读规则。
 
 ## 文档变更交给归属的 M
@@ -323,7 +325,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 |---|---|
 | 台账位置、写盘失败暂停、`whoami`、`--as`、未读行 | `nmk_ledger.sh` |
 | K 在 M 里的身份与拒绝、`gsdv lease --as` | `nmk_roles.sh` |
-| 兜底通知（30 秒未读、要叫醒 K 的信马上发、30 分钟安静、忙时也发、失败重试、Claude socket 与会话登记、子 agent 事件） | `nmk_mail_nudge.sh` |
+| 兜底通知（30 秒未读、要叫醒 K 的信马上发、30 分钟安静、忙时也发、失败重试、Claude socket 与会话登记、上报的状态） | `nmk_mail_nudge.sh` |
 | 进程生命周期、[恢复] 信、停放、`m stop` / `m start`、Codex 参数、Agents 视图下自动恢复、git 身份、没连上 | `nmk_lifecycle.sh` |
 | 停摆、有在途变更没人做、疑似空转、M 被杀后不重启 | `nmk_stall.sh`、`nmk_antispin.sh` |
 | 一个 M 下 25 个变更、20 个 K 并行 | `nmk_capacity.sh` |

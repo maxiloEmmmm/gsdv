@@ -169,7 +169,7 @@ pub fn call_plain(_: Command) -> Result<Value> {
 
 /// Decode a request and asynchronously write its drain-confirmed result back to the same Unix
 /// connection; provider hook signals are acknowledged as soon as they are queued.
-/// Example: ClaudeActivity -> `{"Ok":{}}` at once; whoami -> the drain's reply.
+/// Example: RegisterSession -> `{"Ok":{}}` at once; whoami -> the drain's reply.
 #[cfg(unix)]
 pub async fn serve(
     mut stream: tokio::net::UnixStream,
@@ -179,7 +179,7 @@ pub async fn serve(
     use tokio::io::AsyncWriteExt;
     let reply = match serde_json::from_str::<Request>(data) {
         Ok(request) => {
-            // Provider hooks (session binding, turn activity) are one-way signals; the hook
+            // A provider hook (session binding) is a one-way signal; the hook
             // process must not wait for the UI drain, which under load takes seconds.
             let signal = request.command.is_signal();
             let (sender, receiver) = tokio::sync::oneshot::channel();

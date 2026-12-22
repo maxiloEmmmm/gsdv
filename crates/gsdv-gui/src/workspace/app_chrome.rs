@@ -650,11 +650,14 @@ pub(super) fn rail_nav_row(ui: &mut Ui, icon: &str, label: &str) -> egui::Respon
     )
 }
 
+/// An activity's dot color and name, e.g. Waiting -> (amber, "Waiting").
 pub(super) fn activity_style(activity: WorkspaceActivity) -> (Color32, &'static str) {
     match activity {
+        WorkspaceActivity::Waiting => (theme::warning(), "Waiting"),
         WorkspaceActivity::Busy => (theme::primary(), "Busy"),
         WorkspaceActivity::Idle => (theme::success(), "Idle"),
         WorkspaceActivity::Error => (theme::danger(), "Error"),
+        WorkspaceActivity::Running => (theme::text(), "Running"),
         WorkspaceActivity::Unknown => (theme::muted(), "Unknown"),
     }
 }

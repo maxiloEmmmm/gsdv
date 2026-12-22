@@ -1,7 +1,7 @@
 //! The compact Chinese text the read commands share: time spans, change states, one line per
 //! change, the M row with its marks.
 use super::view::View;
-use crate::data::AppLanguage;
+use crate::data::{AppLanguage, WorkspaceActivity};
 use crate::nmk_progress::ChangeState;
 use crate::nmk_read::{self, Flight, Live, MRow};
 
@@ -43,14 +43,17 @@ pub(super) fn question_state(state: &crate::nmk_ledger::QState) -> String {
     }
 }
 
-/// A process in words, e.g. {running, busy} -> "在跑·忙", {running} -> "在跑·空闲",
-/// stopped by Main -> "未运行（已停）".
+/// A process in words, e.g. {running, Busy} -> "在跑·忙", {running, Waiting} -> "在跑·等用户",
+/// a CLI that reports nothing -> "在跑", stopped by Main -> "未运行（已停）".
 pub(super) fn process(live: Live, stopped_by_main: bool) -> &'static str {
-    match (live.running, live.busy, stopped_by_main) {
-        (true, true, _) => "在跑·忙",
-        (true, false, _) => "在跑·空闲",
-        (false, _, true) => "未运行（已停）",
-        (false, _, false) => "未运行",
+    match (live.running, live.activity) {
+        (true, WorkspaceActivity::Busy) => "在跑·忙",
+        (true, WorkspaceActivity::Waiting) => "在跑·等用户",
+        (true, WorkspaceActivity::Error) => "在跑·上一轮出错",
+        (true, WorkspaceActivity::Idle) => "在跑·空闲",
+        (true, WorkspaceActivity::Running | WorkspaceActivity::Unknown) => "在跑",
+        (false, _) if stopped_by_main => "未运行（已停）",
+        (false, _) => "未运行",
     }
 }
 

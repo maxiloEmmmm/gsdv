@@ -46,33 +46,14 @@ pub fn agent_slots_for_workspace(workspace: &WorkspaceViewData) -> Vec<AgentSlot
         .collect()
 }
 
-/// Collapses main and subagent state into one workspace-level activity.
+/// One activity for a workspace: the most pressing of its agents.
+/// Example: main Idle, a subagent Waiting -> Waiting.
 pub fn workspace_effective_activity(workspace: &WorkspaceViewData) -> WorkspaceActivity {
-    if workspace.activity == WorkspaceActivity::Busy
-        || workspace
-            .subagents
-            .iter()
-            .any(|subagent| subagent.activity == WorkspaceActivity::Busy)
-    {
-        return WorkspaceActivity::Busy;
-    }
-    if workspace.activity == WorkspaceActivity::Error
-        || workspace
-            .subagents
-            .iter()
-            .any(|subagent| subagent.activity == WorkspaceActivity::Error)
-    {
-        return WorkspaceActivity::Error;
-    }
-    if workspace.activity == WorkspaceActivity::Idle
-        || workspace
-            .subagents
-            .iter()
-            .any(|subagent| subagent.activity == WorkspaceActivity::Idle)
-    {
-        return WorkspaceActivity::Idle;
-    }
-    WorkspaceActivity::Unknown
+    workspace
+        .subagents
+        .iter()
+        .map(|subagent| subagent.activity)
+        .fold(workspace.activity, WorkspaceActivity::min)
 }
 
 /// Chooses the Helix workdir for a terminal-detected file.

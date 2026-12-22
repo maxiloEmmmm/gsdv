@@ -58,7 +58,7 @@ module NmkV2Nav
 
   # Click NS `ns`'s row: its tabs show and its main dialogue opens. Example: open_ns('main').
   def open_ns(ns)
-    click_text(/[◐●○] #{Regexp.escape(ns_label(ns))} +\?\d/)
+    click_text(/[◐●○?!] #{Regexp.escape(ns_label(ns))} +\?\d/)
   end
 
   # Show the tabs of NS `ns` and pick tab `tab` ('N', 'M' or 'Overview'); the NS row is clicked

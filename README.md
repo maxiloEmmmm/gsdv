@@ -185,9 +185,9 @@ The GUI uses the same workspace model, PTY hosts, hooks, persistence, and event 
 
 On startup, `gsdv` installs local integration assets for the current user:
 
-- agent status hooks under `~/.gsdv/hooks`
+- agent session and file hooks under `~/.gsdv/hooks`
 - the bundled `gsdv-wf`, `gsdv-chart` and `gsdv-panel` skills (retired ones, such as `gsdv-image`, are removed)
-- a local hook endpoint used by agent status and Helix actions
+- a local hook endpoint used by agent hooks and Helix actions
 
 ### Live Panel
 
@@ -200,7 +200,7 @@ Agents and scripts can open a live panel beside the agent terminal (right, botto
 
 Runtime state lives under `~/.gsdv`, including workspace metadata, settings, recent documents, favorites, notifications and extra tools.
 
-The hook endpoint uses a Unix domain socket on Linux and macOS and a named pipe on Windows. It carries small framed messages for agent status, Helix locations, images, and other local integrations.
+The hook endpoint uses a Unix domain socket on Linux and macOS and a named pipe on Windows. It carries small framed messages for agent sessions, Helix locations, images, and other local integrations.
 
 ## Architecture
 

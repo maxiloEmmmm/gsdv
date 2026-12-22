@@ -10,7 +10,7 @@ import {
   onMounted,
   ref,
 } from "vue";
-import { sessionActivity, sessionEvents } from "../sessionEvents";
+import { sessionEvents } from "../sessionEvents";
 import { withSessionMarkdown } from "../sessionMarkdown";
 import { renderSessionMermaid } from "../sessionMermaid";
 import NmkPage from "./NmkPage.jsx";
@@ -416,8 +416,7 @@ export default defineComponent({
     function spotlightAgentRank(agent) {
       if (
         agent.manually_stopped === true ||
-        agent.activity === "idle" ||
-        agent.activity === "error"
+        ["waiting", "idle", "error"].includes(agent.activity)
       ) {
         return 0;
       }
@@ -592,33 +591,24 @@ export default defineComponent({
     }
 
     /**
-     * Returns the visible runtime state for one Agent.
+     * Returns the visible runtime state for one Agent, as gsdv reports it.
      *
      * Example: manually stopped busy Agent -> stopped.
      */
-    function agentDisplayActivity(agent, persistedActivity = null) {
+    function agentDisplayActivity(agent) {
       if (agent?.manually_stopped === true) {
         return "stopped";
       }
-      if (["busy", "idle", "error"].includes(persistedActivity)) {
-        return persistedActivity;
-      }
-      const activity = agent?.activity;
-      return ["busy", "idle", "error"].includes(activity)
-        ? activity
-        : "unknown";
+      return agent?.activity ?? "unknown";
     }
 
     /**
-     * Returns one open tab's session-derived activity with hook state as fallback.
+     * Returns the runtime state of one open tab's Agent.
      *
-     * Example: stale hook plus task_started record -> busy.
+     * Example: Codex in a turn -> busy.
      */
     function tabDisplayActivity(tab) {
-      return agentDisplayActivity(
-        tab?.binding?.agent,
-        tab?.sessionActivity ?? null,
-      );
+      return agentDisplayActivity(tab?.binding?.agent);
     }
 
     /**
@@ -664,7 +654,6 @@ export default defineComponent({
         // Inputs accepted by the PTY but not yet observed in provider JSONL.
         pendingInputs: [],
         localInputSerial: 0,
-        sessionActivity: null,
         sessionId: agent.session_id ?? "",
         // A successful /clear hides the current session until its replacement arrives.
         awaitingSessionReset: false,
@@ -718,7 +707,6 @@ export default defineComponent({
       tab.questionnaireResults = new Map();
       tab.pendingInputs = [];
       tab.localInputSerial = 0;
-      tab.sessionActivity = null;
       tab.decoder = new TextDecoder();
       tab.lineBuffer = "";
       if (!keepCursor) {
@@ -1223,13 +1211,10 @@ export default defineComponent({
         eventIndexes: new Map(),
         eventSerial: tab.eventSerial,
         questionnaireResults: new Map(tab.questionnaireResults),
-        sessionActivity: null,
       };
       const decoded = new TextDecoder().decode(bytes);
       for (const line of decoded.split("\n")) {
-        // Historical task state is stale by definition and must not replace
-        // the current busy/idle state derived from the live tail.
-        appendSessionLine(historyState, line, false);
+        appendSessionLine(historyState, line);
       }
       tab.eventSerial = historyState.eventSerial;
       tab.questionnaireResults = historyState.questionnaireResults;
@@ -1323,7 +1308,7 @@ export default defineComponent({
      *
      * Example: duplicate tool id -> replace its existing rendered event.
      */
-    function appendSessionLine(tab, line, updateActivity = true) {
+    function appendSessionLine(tab, line) {
       if (!line.trim()) {
         return;
       }
@@ -1335,10 +1320,6 @@ export default defineComponent({
       }
       const fallbackKey = `line:${tab.eventSerial}`;
       tab.eventSerial += 1;
-      const nextActivity = sessionActivity(tab.agentKind, record);
-      if (updateActivity && nextActivity) {
-        tab.sessionActivity = nextActivity;
-      }
       for (const event of sessionEvents(tab.agentKind, record, fallbackKey)) {
         const renderedEvent = withSessionMarkdown(event);
         if (!renderedEvent) {
@@ -1562,9 +1543,6 @@ export default defineComponent({
         if (!response.ok) {
           throw new Error(t("input api failed: {status}", { status: response.status }));
         }
-        // A successful response now means the complete text + submit sequence
-        // reached the PTY channel. Reflect that before JSONL catches up.
-        tab.sessionActivity = "busy";
         if (text === "/clear") {
           tab.awaitingSessionReset = true;
           tab.clearedSessionId = tab.sessionId;
@@ -1953,6 +1931,7 @@ export default defineComponent({
         try {
           const payload = JSON.parse(event.data);
           tab.panels = Array.isArray(payload?.panels) ? payload.panels : [];
+          tab.binding.agent.activity = payload?.activity;
           if (tab.panels.length === 0 && !tab.detail) {
             tab.panelOpen = false;
           }

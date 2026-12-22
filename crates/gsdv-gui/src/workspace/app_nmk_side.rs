@@ -278,15 +278,19 @@ fn tab_name(tab: Tab, language: AppLanguage) -> &'static str {
     }
 }
 
-/// A process as an icon (the UI fonts have no status glyphs): sync in a turn, check running,
-/// pause not running. Example: idle -> check-circle.
+/// A process as an icon (the UI fonts have no status glyphs): sync at work, question waiting for
+/// the user, exclamation after a failed turn, check running, pause not running.
+/// Example: idle -> check-circle.
 fn live_icon(live: Live) -> egui_antd::OfficialIcon {
-    let (name, style) = if live.busy {
-        ("sync", egui_antd::IconStyle::Outlined)
-    } else if live.running {
-        ("check-circle", egui_antd::IconStyle::Filled)
-    } else {
-        ("pause-circle", egui_antd::IconStyle::Outlined)
+    use egui_antd::IconStyle::{Filled, Outlined};
+    let (name, style) = match live.activity {
+        _ if !live.running => ("pause-circle", Outlined),
+        WorkspaceActivity::Busy => ("sync", Outlined),
+        WorkspaceActivity::Waiting => ("question-circle", Outlined),
+        WorkspaceActivity::Error => ("exclamation-circle", Outlined),
+        WorkspaceActivity::Idle | WorkspaceActivity::Running | WorkspaceActivity::Unknown => {
+            ("check-circle", Filled)
+        }
     };
     egui_antd::OfficialIcon::find(name, style).expect("bundled Ant icon")
 }

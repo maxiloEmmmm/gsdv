@@ -20,8 +20,10 @@
 #   triggers, consumed (publish whole with publish_trigger)
 #     .run       COMMAND (below): one turn that runs it
 #     .hook      one hook payload object or an array: sent to gsdv as is (session_id added
-#                when missing), e.g. {"hook_event_name":"PreToolUse","agent_id":"a1",
-#                "agent_type":"general-purpose"} to test the sub-agent filter
+#                when missing), e.g. {"hook_event_name":"Stop"} as a CLI started under an older
+#                gsdv still sends
+#     .status    JSON array of OSC 7501 report bodies printed as they are, e.g.
+#                ["state=blocked:kind=permission:app=codex"]; .status-done appears after them
 #     .classic   {"payload":{…},"env":{…}}: sent through `agent-status-hook` without `--nmk`, as the
 #                globally installed hook does; its result in .classic-done
 #     .busy      seconds: one long turn; .busy-done appears just before it ends
@@ -35,6 +37,7 @@
 #     .on-line   COMMAND run in the turn each submitted typed line starts
 #     .on-nudge  COMMAND run in the turn each nudge (queue / inbox) starts
 #     .no-session  while it exists at launch, Claude does not report SessionStart
+#     .no-status  while it exists at launch, the CLI knows no OSC 7501: it never reports a state
 #     .hold      while it exists at launch the CLI is not ready: the terminal stays in canonical
 #                mode, so gsdv holds typed input
 # Folder-wide: <folder>/reject-queue fails every `codex queue`; <folder>/fail-start-<suffix>
@@ -53,10 +56,12 @@
 #   {"argv":["whoami"],"env":{"X":"y"}}        with extra environment
 #   [{...},{...}]                              a batch: all run at once (concurrent K)
 # A sub-agent context is what a K inside M looks like to gsdv: Codex gives its shell the
-# sub-thread's id in CODEX_THREAD_ID (a stable UUID per K name) and the title stays as it is;
-# Claude reports PreToolUse and SubagentStop carrying agent_id / agent_type and no main-session
-# Stop. M's own turns: Codex sets the run-state title (Working ... Ready); Claude reports
-# UserPromptSubmit (typed lines only), PreToolUse (before a command) and Stop.
+# sub-thread's id in CODEX_THREAD_ID (a stable UUID per K name) and its state stays as it is;
+# Claude lists the K as a record below its own (`id=…`) and stays working until the K is done.
+# States (OSC 7501, as observed): Codex reports from its first frame, without asking: idle; working
+# at a turn's start; done at its end; idle once the user presses a key. Claude first asks
+# (`OSC 7501 ; ?`) and reports only after the terminal's answer, BEL-ended; its turn is over (done)
+# only when nothing it started in the background runs any more.
 #
 # Sessions: Claude reports SessionStart (with CLAUDE_CODE_MESSAGING_SOCKET) at launch; Codex,
 # like the real one, reports it at its first turn, and every Codex command carries
@@ -150,17 +155,15 @@ unless ENV['GSDV_NMK_PROC']
   File.open(File.join(folder, 'plain.argv'), 'a') { |file| file.puts ARGV.to_json }
   puts 'Workspace terminal'
   if ENV['NMK_FIXTURE_PLAIN_TURNS'] && ENV['GSDV_SPEC_TOKEN']
-    # A plain Agent terminal acting like Claude: its status hook reports each typed line as the
-    # UserPromptSubmit prompt (busy), and the turn lasts until the test drops <folder>/plain.stop
-    # (then Stop, idle). <folder>/plain.json holds its environment for `gsdv spec`.
+    # A plain Agent terminal acting like Codex: each typed line starts a turn (working), which
+    # lasts until the test drops <folder>/plain.stop (then done). <folder>/plain.json holds its
+    # environment for `gsdv spec`.
     require 'io/console'
     plain = File.join(folder, 'plain')
     scope = ENV.to_h.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_SPEC_TOKEN', 'GSDV_AGENT_KIND')
-    session = SecureRandom.uuid
-    hook = lambda do |payload|
-      Open3.capture3(ENV.fetch('GSDV_BIN'), 'agent-status-hook', stdin_data: payload.merge(session_id: session).to_json)
-    end
-    hook.call(hook_event_name: 'SessionStart')
+    Open3.capture3(ENV.fetch('GSDV_BIN'), 'agent-status-hook',
+                   stdin_data: {hook_event_name: 'SessionStart', session_id: SecureRandom.uuid}.to_json)
+    print "\e]7501;state=idle:app=codex\e\\"
     publish(plain + '.json', scope.to_json)
     STDIN.raw! if STDIN.tty?
     line = ''
@@ -172,11 +175,11 @@ unless ENV['GSDV_NMK_PROC']
           line += char
           next
         end
-        hook.call(hook_event_name: 'UserPromptSubmit', prompt: line)
+        print "\e]7501;state=working:app=codex\e\\"
         File.open(plain + '.prompts', 'a') { |file| file.puts line.to_json }
         sleep 0.05 until File.exist?(plain + '.stop')
         File.delete(plain + '.stop')
-        hook.call(hook_event_name: 'Stop')
+        print "\e]7501;state=done:app=codex\e\\"
         File.open(plain + '.stops', 'a') { |file| file.puts line.to_json }
         line = ''
       end
@@ -230,11 +233,9 @@ sub_thread = lambda do |name|
   hex = Digest::SHA256.hexdigest("#{thread}/#{name}")
   "#{hex[0, 8]}-#{hex[8, 4]}-4#{hex[13, 3]}-a#{hex[17, 3]}-#{hex[20, 12]}"
 end
-# The agent_id Claude gives a sub-agent's hook events. Example: agent_id('k13') -> "a5d1c…".
-agent_id_of = ->(name) { 'a' + Digest::SHA256.hexdigest("#{thread}/#{name}")[0, 16] }
 
 # Send one hook event to gsdv as this agent's CLI would and record it in .hooks.
-# Example: hook.call({hook_event_name: 'Stop'}) -> `gsdv agent-status-hook --nmk` ran once.
+# Example: hook.call({hook_event_name: 'SessionStart'}) -> `gsdv agent-status-hook --nmk` ran once.
 hook = lambda do |payload, context = thread|
   payload = {session_id: thread}.merge(payload.transform_keys(&:to_sym))
   env = claude ? {'CLAUDE_PID' => Process.pid.to_s} : {'CODEX_THREAD_ID' => context}
@@ -259,6 +260,11 @@ detached = lambda do |env, argv|
   [File.read(base + '.out'), File.read(base + '.err'), File.read(base + '.status').to_i]
 end
 
+# What the CLI does now, and whether it reports it: Claude only once the terminal answered.
+state = 'idle'
+silent = File.exist?(prefix + '.no-status')
+reporting = !claude && !silent
+state_lock = Mutex.new
 # Run one COMMAND entry (see the header) and return its result row.
 # Example: run_one.call({'argv' => ['inbox'], 'as' => 'k13'}) -> {status: 0, out: "…", …}.
 run_one = lambda do |entry|
@@ -267,11 +273,8 @@ run_one = lambda do |entry|
   argv = NmkWhy.args(entry.fetch('argv'))
   argv = ['--as', entry['as'], *argv] if entry['as']
   context = sub ? sub_thread.call(sub) : thread
-  sub_event = {agent_id: agent_id_of.call(sub.to_s), agent_type: entry.fetch('agent_type', 'general-purpose')}
-  if claude
-    hook.call({hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: {command: "gsdv nmk #{argv.join(' ')}"}}
-                .merge(sub ? sub_event : {}))
-  end
+  child = "id=a#{context.delete('-')[0, 16]}" if claude && sub && reporting
+  print "\e]7501;state=working:app=claude-code:#{child}\a" if child
   env = (claude ? {} : {'CODEX_THREAD_ID' => context}).merge(entry.fetch('env', {}))
   if entry['detached']
     out, err, code = detached.call(env, ['nmk', *argv])
@@ -279,7 +282,7 @@ run_one = lambda do |entry|
     out, err, status = Open3.capture3(env, ENV.fetch('GSDV_BIN'), 'nmk', *argv)
     code = status.exitstatus
   end
-  hook.call({hook_event_name: 'SubagentStop'}.merge(sub_event)) if claude && sub
+  print "\e]7501;state=clear:#{child}\a" if child
   {status: code, out: out, err: err, argv: argv, thread: context, sub: sub}
 end
 # Run a COMMAND (one entry or a batch run concurrently) and publish the result in .ran / .runs.
@@ -290,29 +293,28 @@ run_command = lambda do |command|
   results.each { |row| append_row(prefix + '.runs', row) }
   publish(prefix + '.ran', (batch ? results : results.first).to_json)
 end
-# Whether a COMMAND runs only in sub-agent contexts (then M's turn signals stay off).
+# Whether a COMMAND runs only in sub-agent contexts (then a Codex M's state stays as it is).
 # Example: sub_only?({'argv' => ['inbox'], 'as' => 'k1'}) -> true; ['inbox'] -> false.
 sub_only = lambda do |command|
   entries = command.is_a?(Array) && command.first.is_a?(Hash) ? command : [command]
   entries.all? { |entry| entry.is_a?(Hash) && (entry.key?('sub') ? entry['sub'] : entry['as']) }
 end
-# One turn of M's main session around `body`: Codex title Working ... Ready, Claude
-# UserPromptSubmit (when a typed line started it) ... Stop. Example: turn.call(prompt: 'hi') { }.
-turn = lambda do |prompt: nil, &body|
-  if claude
-    hook.call({hook_event_name: 'UserPromptSubmit', prompt: prompt}) if prompt
-  else
-    report_session.call
-    print "\e]0;Working\a"
-    sleep 0.4
+# Report a state, or remember it until reports start. Example: report.call('working') ->
+# "\e]7501;state=working:app=codex\e\\".
+report = lambda do |now|
+  state_lock.synchronize do
+    state = now
+    print claude ? "\e]7501;state=#{now}:app=claude-code\a" : "\e]7501;state=#{now}:app=codex\e\\" if reporting
   end
+end
+# One turn of M's main session around `body`: working ... done. Example: turn.call { sleep 1 }.
+turn = lambda do |&body|
+  report_session.call unless claude
+  report.call('working')
+  sleep 0.4
   body&.call
-  if claude
-    hook.call({hook_event_name: 'Stop'})
-  else
-    sleep 0.4
-    print "\e]0;Ready\a"
-  end
+  sleep 0.4
+  report.call('done')
 end
 # The persistent COMMAND at `path`, or nil. Example: standing.call(prefix + '.on-nudge') -> ["inbox"].
 standing = ->(path) { File.file?(path) ? JSON.parse(File.read(path)) : nil }
@@ -369,6 +371,12 @@ Thread.new do
                                       stdin_data: event.fetch('payload').to_json)
       publish(prefix + '.classic-done', {status: status.exitstatus, err: err}.to_json)
     end
+    status = prefix + '.status'
+    if File.exist?(status)
+      JSON.parse(File.read(status)).each { |body| print "\e]7501;#{body}\e\\" }
+      File.delete(status)
+      publish(prefix + '.status-done', '')
+    end
     shown = prefix + '.print'
     if File.exist?(shown)
       print "#{File.read(shown).chomp}\r\n"
@@ -404,14 +412,14 @@ Thread.new do
     what, text = turns.pop
     case what
     when :prompt
-      turn.call(prompt: claude ? text : nil) { (command = standing.call(prefix + '.on-line')) && run_command.call(command) }
+      turn.call { (command = standing.call(prefix + '.on-line')) && run_command.call(command) }
     when :line
-      turn.call(prompt: text) { (command = standing.call(prefix + '.on-line')) && run_command.call(command) }
+      turn.call { (command = standing.call(prefix + '.on-line')) && run_command.call(command) }
     when :nudge
       turn.call { (command = standing.call(prefix + '.on-nudge')) && run_command.call(command) }
     when :run
       command = JSON.parse(text)
-      sub_only.call(command) ? run_command.call(command) : turn.call { run_command.call(command) }
+      !claude && sub_only.call(command) ? run_command.call(command) : turn.call { run_command.call(command) }
     when :hook
       payload = JSON.parse(text)
       (payload.is_a?(Array) ? payload : [payload]).each { |event| hook.call(event) }
@@ -445,8 +453,14 @@ pending = String.new(encoding: Encoding::BINARY)
 pasting = false
 sleep 0.05 while File.exist?(prefix + '.hold')
 STDIN.raw! if STDIN.tty?
+if claude
+  print "\e]7501;?\a" unless silent
+else
+  report.call('idle')
+end
 loop do
   bytes = STDIN.readpartial(4096)
+  report.call('idle') if !claude && state == 'done'
   File.open(prefix + '.stdin', 'ab') { |file| file.write(bytes) }
   pending << bytes.b
   until pending.empty?
@@ -456,6 +470,14 @@ loop do
     elsif pending.start_with?("\e[201~")
       pasting = false
       pending.slice!(0, 6)
+    elsif pending.start_with?("\e]7501;")
+      # The terminal's answer: it supports status reports.
+      break unless (answer = pending.match(/\A\e\]7501;\?[^\a\e]*(\a|\e\\)/n))
+      pending.slice!(0, answer[0].length)
+      reporting = true
+      report.call(state)
+    elsif pending.start_with?("\e") && pending.length < 7 && "\e]7501;".start_with?(pending)
+      break
     elsif pending.start_with?("\e") && pending.length < 6 && "\e[200~\e[201~".include?(pending)
       break # an escape cut by the read: wait for its rest
     else

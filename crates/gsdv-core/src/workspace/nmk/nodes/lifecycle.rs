@@ -200,7 +200,7 @@ impl WorkspaceRuntime {
                 .filter(|(id, live)| {
                     live.role == AgentRole::N
                         && view.center.agent() != Some(id.as_str())
-                        && !live.busy
+                        && !live.activity.in_turn()
                         && live.input.is_empty()
                         && live.host.as_ref().is_some_and(|host| !host.has_exited())
                         && live.active_at.elapsed() >= after

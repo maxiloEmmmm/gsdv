@@ -43,7 +43,7 @@ Producer 可以在投递 `AppEvent` 前自行防抖、合并或丢弃高频信�
 典型来源：
 
 - 文件检查：窗口 / 终端重新获得焦点（input 层）、路由变化（batch 结束时比较）、打开文件、
-  agent hook（`agent.files`：Claude 写文件、任意 agent 一轮结束）、NMK 合入或一轮结束、刷新图标
+  agent hook（`agent.files`：Claude 写文件）、普通 agent 一轮结束（OSC 7501）、NMK 合入、刷新图标
   投递 `AppEvent::CheckFiles`；后台 stat 完成投递 `FilesChecked`，变了才重读大纲 / workflow /
   文档。没有文件监听，也没有任何周期性 stat
 - 后台任务投递 `DocumentLoaded` 这类完成事件
@@ -129,13 +129,19 @@ UI 状态改变
 
 `GuiTerminalHost` 自己拥有 terminal runtime drainer，用来消费
 `alacritty_terminal` 的原始 PTY event。这个 drainer 只处理 terminal 内部协议细节，
-例如 color query、clipboard、text area size、child exit 和 OSC title。
+例如 color query、clipboard、text area size 和 child exit。
+
+agent 的状态只有一个来源：它自己在终端里发的 Program Status Protocol（OSC 7501）。`status_pty.rs` 在 PTY
+读线程上把原始字节交给 `program_status.rs`，没有这个序列的输出只多一次子串查找；状态变了才往下发一条。
+进程退出由 drainer 把状态清成“没有进程”。CLI 不发这个序列时只有“在跑 / 没在跑”，不猜。
 
 原始 PTY event 不能进入 app event drain，也不能让 app 循环所有 host 来消费。
 如果 terminal runtime 处理后需要影响界面，它只能投递粗粒度 `AppEvent::TerminalRuntime`：
 
 - `Output`：终端有新输出，App 可以更新 agent busy watchdog
-- `StateChanged`：标题、退出状态等可见摘要变化
+- `StateChanged`：退出状态等可见摘要变化
+- `Activity`：agent 的状态变了（等用户、忙、空闲、出错、只知道在跑、没有进程）。状态随事件带来，不另外采样，
+  所以两次 drain 之间的短轮次也不丢
 - `Repaint`：bell、光标闪烁等只需要唤醒重绘
 
 terminal 绘制路径不能 drain PTY runtime events。绘制路径可以画已经拥有的 terminal grid，

@@ -93,7 +93,7 @@ Q1 普通 agent 的 `spec submit` 交给哪个 M；Q2 smoke/research/冲突的�
 - ✅ 目标分支被改写时提醒在途 K「先 merge」：加载发现规格分支（即目标分支）上一次看到的头已不在分支上（`workflow_load::SpecRewrite`，重启后第一次加载拿规格检出的记录比），`workspace/nmk/rewrite.rs` 记 journal `trunk_rewritten`，给这条 lane 上每个在途变更挂一封 [目标分支改写] 信：还在 K 手里的「先 `git merge 目标分支` 再交付」，已交付（验证、验收、合入中）的「照常进行、不撤回」。K 读全文，M 看到叫醒汇总。E2E：nmk_verify.sh R。
 - `halt` 只记 `environment_pause`，没有解除入口：界面要有「确认恢复」（P5）。
 - ✅ 文档快照含上层协同节点：`plan_spec.rs` 记快照时顺着 References 往上走（v1 `upper.rs` 的走法），每个协同节点按它自己仓库加载时的提交记入 `references`，每个仓库一个保活 ref；`change C` 列出「节点：文档 @ 提交」。E2E：nmk_spec.sh 7。
-- 疑似空转：K 结束时会唤醒 M，gsdv 看不到这一轮的输入，两种 CLI 上都可能把它算进「疑似空转」。不为此用任何 CLI 专有的子 agent 功能：它只是个标记，不停进程，M 下一条新命令就清掉。
+- 疑似空转：以前 K 结束唤醒 M 时，gsdv 会看到没有输入的一轮，可能误标。改用 OSC 7501 后不再出现：Claude 等后台子 agent 期间一直报 `working`，醒来那段仍属同一轮；Codex 的子 agent 结束不另开一轮（两者都实测过）。它仍然只是个标记，不停进程，M 下一条新命令就清掉。
 - ✅ 文档变更 feed 的「用户原话字数」：`workspace/nmk/said.rs` 从 gsdv 自己的输入入口记用户对每个 N / 主对话提交的字（不含空白），这个 agent 下一次 spec 提交的 feed 行取走（之后归零）。E2E：nmk_spec.sh 7。
 - ✅ E2E 缺口：普通 agent `spec submit` 在 M 不确定时被拒、回复叫它在对话里问用户、带 `--m` 后交出（nmk_proposals.sh 4）；`spec init` / `add-project` / `add-task` 与 `--coord` 脚手架（nmk_spec.sh 7）。
 
@@ -102,4 +102,4 @@ Q1 普通 agent 的 `spec submit` 交给哪个 M；Q2 smoke/research/冲突的�
 - 补：手动暂停工作区；目标分支落后远端的标记；启动后迟迟没连上的标记；待确认和变更显示「几分钟前」；TUI 点路径打开文件和翻页键。
 - 不要，连同残留字段和参数删除：「全部新会话」、单个 agent 单独设模型、概览的 Live Panel 版（`overview --panel`）、TUI 快捷回复条。
 - 不恢复：普通 agent 交活前由 gsdv 核对用户说过 ok；磁盘不足暂停。
-- 实测之后做：GUI 文档可编辑；忙闲显示改用 OSC 7501，并删掉判断忙闲的 hook 和 Codex 标题设置（SessionStart 保留）。
+- 实测之后做：GUI 文档可编辑；忙闲显示改用 OSC 7501，并删掉判断忙闲的 hook 和 Codex 标题设置（SessionStart 保留）——已完成，规则见 [nmk-workflow.md](nmk-workflow.md)「兜底通知」一节末尾。

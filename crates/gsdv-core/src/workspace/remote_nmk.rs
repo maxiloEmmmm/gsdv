@@ -12,7 +12,7 @@ use super::remote::{
     remote_internal_error, run_remote_agent_session_socket, stream_changed_snapshots,
 };
 use super::terminal_host::TerminalRemoteKey;
-use crate::data::AppLanguage;
+use crate::data::{AppLanguage, WorkspaceActivity};
 use crate::nmk_ledger::EnvironmentPause;
 use crate::nmk_read::{Flight, Live, MRow};
 use crate::nmk_tree::Level;
@@ -112,17 +112,21 @@ pub enum NmkApiRequest {
     Image(NmkAgentTarget, RemoteImageStage),
     /// The session-file stream descriptor of a running agent.
     SessionSubscribe(NmkAgentTarget),
-    /// The agent's open panels, unless nothing changed since the given panel revision.
-    Panels(NmkAgentTarget, Option<u64>),
+    /// What the agent does and its open panels, unless neither changed since the given state.
+    Panels(NmkAgentTarget, Option<PanelState>),
 }
 
 /// NMK page data the drain returns.
 pub enum NmkApiPayload {
     /// The page snapshot.
     Snapshot(NmkSnapshot),
-    /// The agent's panels with the panel revision they were read at; None when unchanged.
-    Panels(Option<(u64, NmkPanels)>),
+    /// The agent's activity and panels with the state they were read at; None when unchanged.
+    Panels(Option<(PanelState, NmkPanels)>),
 }
+
+/// What decides whether an agent page is current: the panel revision and the agent's activity,
+/// e.g. (12, Busy).
+pub type PanelState = (u64, WorkspaceActivity);
 
 /// A click of the NMK page, e.g. `{"workspace_id":"abc","action":{"type":"pending","id":"d1"}}`.
 #[derive(Debug, Clone, Deserialize)]
@@ -399,9 +403,11 @@ fn ns_json<'a>(view: &'a NmkView, ns: &'a NsView, language: AppLanguage) -> NsJs
     }
 }
 
-/// One agent's open Live Panels.
+/// What one agent does and its open Live Panels.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NmkPanels {
+    /// What it does, e.g. Busy; Unknown without a process.
+    pub activity: WorkspaceActivity,
     /// Panels in the workspace's panel order.
     pub panels: Vec<NmkPanel>,
 }
@@ -669,10 +675,10 @@ async fn run_nmk_session_socket(
     }
 }
 
-/// Handles `GET /api/nmk/agent/panel/ws`: the agent's open panels, then again each time they
-/// changed.
+/// Handles `GET /api/nmk/agent/panel/ws`: what the agent does and its open panels, then again
+/// each time either changed.
 ///
-/// Example: n1 updates its panel -> one `{"panels":[…]}` frame.
+/// Example: n1 updates its panel -> one `{"activity":"busy","panels":[…]}` frame.
 async fn nmk_agent_panel_ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<RemoteApiState>,
@@ -685,9 +691,9 @@ async fn nmk_agent_panel_ws_handler(
     ws.on_upgrade(|socket| run_nmk_panel_socket(socket, state, target))
 }
 
-/// Polls the agent's panels by panel revision and sends them when their content changed.
+/// Polls the agent's activity and panels and sends them when their content changed.
 ///
-/// Example: revision unchanged -> the drain answers None and nothing is built or sent.
+/// Example: state unchanged -> the drain answers None and nothing is built or sent.
 async fn run_nmk_panel_socket(
     mut socket: WebSocket,
     state: RemoteApiState,
@@ -707,10 +713,10 @@ async fn run_nmk_panel_socket(
                 else {
                     break;
                 };
-                let Some((rev, panels)) = panels else {
+                let Some((state, panels)) = panels else {
                     continue;
                 };
-                since = Some(rev);
+                since = Some(state);
                 let Ok(payload) = serde_json::to_string(&panels) else {
                     break;
                 };
@@ -731,11 +737,15 @@ async fn run_nmk_panel_socket(
     }
 }
 
-/// The open panels the terminal of `agent` wrote, in panel order.
+/// What `agent` does and the open panels its terminal wrote, in panel order.
 ///
-/// Example: (panels with "report" written by agent:n1, "n1") -> one NmkPanel "report"; ("n2")
-/// -> none.
-pub fn nmk_panels(panels: Option<&WorkspacePanels>, agent: &str) -> NmkPanels {
+/// Example: (panels with "report" written by agent:n1, "n1", Busy) -> one NmkPanel "report";
+/// ("n2") -> none.
+pub fn nmk_panels(
+    panels: Option<&WorkspacePanels>,
+    agent: &str,
+    activity: WorkspaceActivity,
+) -> NmkPanels {
     let terminal = format!("agent:{agent}");
     let panels = panels
         .map(WorkspacePanels::panels)
@@ -754,7 +764,7 @@ pub fn nmk_panels(panels: Option<&WorkspacePanels>, agent: &str) -> NmkPanels {
             }
         })
         .collect();
-    NmkPanels { panels }
+    NmkPanels { activity, panels }
 }
 
 /// Append one model block in page form; a row or column appends its children in order.
