@@ -1,6 +1,7 @@
 use super::agent::AgentFocusMove;
 use crate::agent::AgentKind;
 use crate::data::*;
+use crate::nmk_view::{NmkAction, NmkModelSettings};
 use crate::workflow::*;
 use crate::workspace::{agent_slots::AgentSlotId, outline::OutlineAction, terminal_host::*};
 use std::path::PathBuf;
@@ -195,6 +196,22 @@ pub enum AppDialog {
         /// Its name; empty takes the ID, e.g. "Search".
         label: String,
     },
+    /// The NMK role settings being edited.
+    NmkSettings {
+        /// The NMK workspace, e.g. "/w".
+        workspace: PathBuf,
+        /// The draft: this workspace's roles and the global defaults.
+        settings: Box<NmkModelSettings>,
+    },
+    /// A question before an NMK action, e.g. "Stop m1? Its K stop with it, …".
+    NmkConfirm {
+        /// The NMK workspace, e.g. "/w".
+        workspace: PathBuf,
+        /// The question.
+        message: String,
+        /// What the confirmation runs, e.g. Agent {m1, Stop, confirmed}.
+        action: NmkAction,
+    },
 }
 
 /// workflow 删除确认弹窗中的删除目标。
@@ -308,9 +325,8 @@ pub enum DialogCommand {
     SetAgentHelixWorkDir(usize, AgentSlotId, String),
     ConfirmThemeSwitch(ThemeMode),
     RestartWithoutResume,
-    /// Create an NS in the NMK workspace at `PathBuf` with ID and name, e.g. (/w, "search",
-    /// "Search").
-    NewNs(PathBuf, String, String),
+    /// An action of the NMK workspace at `PathBuf`, e.g. (/w, NewNs {search, Search}).
+    Nmk(PathBuf, NmkAction),
 }
 
 impl AppDialog {

@@ -6,7 +6,7 @@
 # idle M, 疑似空转 after empty turns and cleared by a new command), `change C` (node, document,
 # branch, holds, questions; mail bodies only for its M and its declared K), `docs` (owner by
 # ancestor inheritance, unfinished only, --ns, NODE), `questions` / `question D`, `log`,
-# `overview --markdown`, `--json`, and the read limit (per caller and K name: 20 K reading in
+# `overview`, `--json`, and the read limit (per caller and K name: 20 K reading in
 # parallel pass, the 21st read of one K is refused with when to retry); a target branch behind its
 # remote is marked on the M of its open changes and nothing moves it.
 set -eu
@@ -238,7 +238,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     check(text.include?('⚠ 有在途变更没人做：c2（m2 空闲、没有未读'), 'idle m2 with unclaimed c2 marked', text)
     check(!text.include?('停摆') && text.include?('其他 NS：`status --all`'), 'no stall in NS Main; other NS hinted', text)
     text = out('c-main', ['status', '--ns', 'Search'])
-    check(text.include?('M m3「finder」未运行（主对话停的） · K 0 · 未读 0 · 在途 1'), 'status m3 row', text)
+    check(text.include?('M m3「finder」未运行（已停） · K 0 · 未读 0 · 在途 1'), 'status m3 row', text)
     check(text.include?('c3 开发 m3/— 等派工') && text.include?('⚠停摆'), 'c3 marked stalled', text)
     check(text.include?('⚠ 停摆：c3 在途，m3 不在跑（它的 K 随它停）→ 主对话 `m start m3`'), 'm3 stall mark', text)
     status = JSON.parse(out('c-main', ['--json', 'status', '--all']))
@@ -329,16 +329,16 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     check(json['rows'].all? { |r| r['agent'] == 'm2:k14' } && json['rows'].any?, 'log --json for one K', json)
     puts 'ok log: by change, by agent, -n'
 
-    # 9. overview --markdown.
-    text = out('c-main', ['overview', '--markdown'])
+    # 9. overview.
+    text = out('c-main', ['overview'])
     check(text.start_with?('# NMK 概览 · shop') && text.include?('## NS Search（search）') &&
-          text.include?('| m3「finder」 | 未运行（主对话停的） | 0 | 0 | 1 | ⚠ 停摆 |') && text.include?('## 文档（未完成）'), 'overview markdown', text)
+          text.include?('| m3「finder」 | 未运行（已停） | 0 | 0 | 1 | ⚠ 停摆 |') && text.include?('## 文档（未完成）'), 'overview markdown', text)
     # Its figures (if any) are valid chart blocks.
     md = File.join(run_dir, 'overview.md')
     File.write(md, text)
     checked, status = Open3.capture2e({'HOME' => File.join(run_dir, 'home')}, @binary, 'chart-check', '--strict', md, '--render')
-    check(status.success?, 'overview --markdown passes chart-check --strict --render', checked)
-    puts 'ok overview --markdown (chart-check --strict --render)'
+    check(status.success?, 'overview passes chart-check --strict --render', checked)
+    puts 'ok overview (chart-check --strict --render)'
 
     # 10. Spin: m1 takes empty turns (no input, no new command) -> 疑似空转 on its row; a turn with
     # a new write command clears it.

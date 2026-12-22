@@ -28,6 +28,7 @@
 #     .busy-run  COMMAND: one turn starts, waits for <prefix>.go, then runs it (in-turn command)
 #     .spawn     leave two detached runners: `nohup runner &` (pid in .child) and one that also
 #                called setsid (pid in .child-setsid)
+#     .print     text: printed on the terminal as a line of output (no turn)
 #     .storm     N: N empty turns back to back (anti-spin breaker)
 #     .queue-error  error text: the next `codex queue` to this agent fails with it
 #   persistent (read on each use, never consumed)
@@ -362,6 +363,11 @@ Thread.new do
       _, err, status = Open3.capture3(event.fetch('env', {}), ENV.fetch('GSDV_BIN'), 'agent-status-hook',
                                       stdin_data: event.fetch('payload').to_json)
       publish(prefix + '.classic-done', {status: status.exitstatus, err: err}.to_json)
+    end
+    shown = prefix + '.print'
+    if File.exist?(shown)
+      print "#{File.read(shown).chomp}\r\n"
+      File.delete(shown)
     end
     spawn = prefix + '.spawn'
     if File.exist?(spawn)

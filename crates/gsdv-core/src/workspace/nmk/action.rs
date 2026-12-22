@@ -1,6 +1,7 @@
 //! What a front end asks of the NMK view ([`NmkAction`]), applied in the drain: open an NS's
 //! main dialogue or an agent, show or close a document or the revision of a document change, run
-//! a 待确认 click, close the detail panel, lift the workspace pause, create an NS. The desktop's
+//! a 待确认 click, close the detail panel, pause and resume the workspace, restart or stop one
+//! agent, save the role settings, create an NS. The desktop's
 //! actions own its center and detail panel (a refusal becomes a toast); the Web page's actions
 //! run the same shared steps (start, focus, the paste once) without touching them and get the
 //! refusal back.
@@ -112,7 +113,16 @@ impl WorkspaceRuntime {
                 let result = self.nmk_pending_click(index, &id, origin);
                 (id, result)
             }
+            NmkAction::Pause => ("NMK".to_owned(), self.nmk_pause(index)),
             NmkAction::ResumePause => ("NMK".to_owned(), self.nmk_resume_pause(index)),
+            NmkAction::Agent { id, op, confirmed } => {
+                let result = self.nmk_agent_op(index, &id, op, confirmed);
+                (id, result)
+            }
+            NmkAction::SaveSettings(settings) => {
+                self.nmk_save_settings(index, *settings);
+                return Ok(());
+            }
         };
         self.mark_render_dirty();
         result.map_err(|error| format!("{what}: {error}"))

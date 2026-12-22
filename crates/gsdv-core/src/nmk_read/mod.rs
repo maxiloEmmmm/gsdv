@@ -9,5 +9,5 @@ mod state;
 
 pub use journal_tail::{LogFilter, tail};
 pub use m_row::{Flight, Live, MRow, flight, m_rows, serial};
-pub use marks::{Behind, Marks};
+pub use marks::{Behind, Marks, identity_note, unconnected_note};
 pub use state::change_state;

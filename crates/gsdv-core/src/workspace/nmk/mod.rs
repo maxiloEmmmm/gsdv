@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod action;
+mod agent_op;
 mod amend;
 mod branch;
 mod cancel;
@@ -39,6 +40,7 @@ mod revision;
 mod rewrite;
 mod said;
 mod scaffold;
+mod settings;
 mod spec;
 mod spec_agent;
 mod spec_commit;
@@ -49,7 +51,7 @@ mod view;
 mod workspace_env;
 mod worktree;
 pub use lease::{LeaseEvent, LeaseSlot};
-pub use nodes::{NmkInput, StopM, WorkspaceNodes};
+pub use nodes::{NmkInput, RoleChoice, StopM, WorkspaceNodes};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
 pub use workspace_env::{EnvDone, EnvState};
 
@@ -179,6 +181,9 @@ pub struct WorkspaceRuntime {
     present: Arc<dyn Fn(Presentation) + Send + Sync>,
     /// Holds the system awake while an agent is busy.
     nmk_awake: tokio::sync::watch::Sender<bool>,
+    /// The minute (Unix) the views last painted their ages in, e.g. 29401200. Written only by
+    /// `guard::nmk_age_views`.
+    nmk_age_minute: u64,
 }
 impl WorkspaceRuntime {
     /// Bind workspaces and agent jobs to the frontend's existing event queue at startup.
@@ -207,6 +212,7 @@ impl WorkspaceRuntime {
             network_settings: crate::data::load_network_settings(),
             terminal_wake: None,
             nmk_awake: tokio::sync::watch::channel(false).0,
+            nmk_age_minute: 0,
         }
     }
     /// Rail position of an open workspace. Example: id of the second entry -> `Some(1)`.

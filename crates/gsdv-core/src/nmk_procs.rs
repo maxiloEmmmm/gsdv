@@ -18,6 +18,9 @@ use std::time::Duration;
 pub const MARKER_ENV: &str = "GSDV_NMK_PROC";
 /// Time between SIGTERM and SIGKILL, e.g. a test runner gets 3 s to clean up.
 const GRACE: Duration = Duration::from_secs(3);
+/// How often the grace looks whether everything is gone already, so a restart need not wait it
+/// out.
+const GRACE_POLL: Duration = Duration::from_millis(100);
 
 /// Marker of one agent generation, e.g. (/ws, "k2", 7) -> "3f2a…/k2/00…07".
 pub fn marker(workspace: &Path, agent: &str, generation: u128) -> String {
@@ -82,7 +85,8 @@ fn select(table: &[Proc], prefixes: &[String], keep: &BTreeSet<String>) -> Vec<P
         .collect()
 }
 
-/// Stop the selected processes: SIGTERM, a grace period, then SIGKILL for survivors.
+/// Stop the selected processes: SIGTERM, up to [`GRACE`] for them to go, then SIGKILL for
+/// survivors.
 /// Returns what was signalled, e.g. [(812, "ruby"), (813, "sleep")].
 pub async fn stop_marked(prefixes: Vec<String>, keep: Vec<String>) -> Vec<(i32, String)> {
     let keep: BTreeSet<String> = keep.into_iter().collect();
@@ -94,7 +98,10 @@ pub async fn stop_marked(prefixes: Vec<String>, keep: Vec<String>) -> Vec<(i32, 
     for proc in &targets {
         signal(proc.pid, Signal::Term);
     }
-    tokio::time::sleep(GRACE).await;
+    let deadline = tokio::time::Instant::now() + GRACE;
+    while tokio::time::Instant::now() < deadline && targets.iter().any(|proc| exists(proc.pid)) {
+        tokio::time::sleep(GRACE_POLL).await;
+    }
     // Rescan so a recycled PID that is no longer ours is never killed. Only the processes
     // signalled above (same PID and marker) and what they spawned meanwhile are killed: an
     // agent generation started during the grace (pause, then resume within the grace) is not ours.
@@ -164,6 +171,20 @@ fn signal(pid: i32, signal: Signal) {
     unsafe {
         libc::kill(pid, number);
     }
+}
+
+/// Whether a process with this PID is there (a zombie counts), e.g. 812 after it exited and was
+/// reaped -> false.
+#[cfg(unix)]
+fn exists(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks; kill(2) takes integers.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Nothing is ever signalled off Unix, so nothing is waited for.
+#[cfg(not(unix))]
+fn exists(_pid: i32) -> bool {
+    false
 }
 
 /// No process control off Unix, e.g. Windows -> no-op.

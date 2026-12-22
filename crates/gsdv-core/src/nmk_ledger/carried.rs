@@ -212,7 +212,8 @@ pub enum ReviewStatus {
 /// full disk reported by the disk guard.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvironmentPause {
-    /// Who detected it: an M, "m1:k13", or a gsdv subsystem such as "disk guard".
+    /// Who paused it: an M, "m1:k13", a gsdv subsystem such as "disk guard", or
+    /// [`EnvironmentPause::USER`].
     pub reported_by: String,
     /// Brief description of the fault and where execution stopped, e.g. "free disk 1.2 GB".
     pub reason: String,
@@ -221,4 +222,19 @@ pub struct EnvironmentPause {
     /// Agents that were running when the pause stopped them, e.g. ["m1"].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stopped: Vec<String>,
+}
+
+impl EnvironmentPause {
+    /// `reported_by` of a pause the user made by hand.
+    pub const USER: &str = "user";
+
+    /// The banner line of the views. Example (English): m1:k13's "disk full" -> "NMK paused by
+    /// m1:k13: disk full"; by hand -> "NMK paused by you".
+    pub fn line(&self, language: crate::data::AppLanguage) -> String {
+        if self.reported_by == Self::USER {
+            return crate::i18n::text(language, "NMK paused by you").to_owned();
+        }
+        let who = format!("{}: {}", self.reported_by, self.reason);
+        crate::i18n::text_with_arg(language, "NMK paused by {detail}", "{detail}", who)
+    }
 }

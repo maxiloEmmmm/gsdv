@@ -9,14 +9,18 @@ use crate::nmk_doc_diff::Revision;
 use crate::nmk_ledger::{
     AgentRole, EnvironmentPause, Ledger, MAIN_NS, QKind, QState, Question, main_agent_id,
 };
-use crate::nmk_model::NmkRequirement;
-use crate::nmk_read::{Flight, Live, MRow, Marks, flight, m_rows, serial};
+use crate::nmk_model::{NmkDefaults, NmkRequirement, NmkWorkspaceModels};
+use crate::nmk_read::{Flight, Live, MRow, Marks, flight, m_rows, serial, unconnected_note};
 use crate::nmk_tree::{self, Row};
 use crate::spec_graph::Graph;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+#[path = "nmk_view_agent.rs"]
+mod agent;
+pub use agent::{AgentOp, OpEntry, SettingsDue};
 
 /// Newest document changes the view keeps, e.g. 30.
 const DOC_CHANGES: usize = 30;
@@ -94,8 +98,31 @@ pub enum NmkAction {
     Pending(String),
     /// Close the detail panel.
     CloseDetail,
+    /// 「暂停工作区」: landing and `--cmd` runs stop until 「确认恢复」; agents keep running.
+    Pause,
     /// 「确认恢复」: lift the workspace pause and resume the NMK line.
     ResumePause,
+    /// Restart, start over or stop one agent, e.g. {id: "m1", op: Stop, confirmed: true}.
+    Agent {
+        /// Agent ID, e.g. "m1".
+        id: String,
+        /// What to do.
+        op: AgentOp,
+        /// The user confirmed what it ends (asked for by [`OpEntry::confirm`]).
+        confirmed: bool,
+    },
+    /// Save the role settings and the global defaults.
+    SaveSettings(Box<NmkModelSettings>),
+}
+
+/// The NMK role settings as a form edits and saves them, e.g. {models: {M on Claude},
+/// defaults: {provider: "frank"}}.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NmkModelSettings {
+    /// The workspace's settings per role.
+    pub models: NmkWorkspaceModels,
+    /// The store-wide defaults behind them (every workspace).
+    pub defaults: NmkDefaults,
 }
 
 /// One N of an NS tab, e.g. {n1, "ui", running} shown as 在用.
@@ -175,6 +202,10 @@ pub struct NsView {
     pub spin: bool,
     /// Pending "which M" questions (Route), e.g. 1.
     pub route: usize,
+    /// What the user has to see to per agent (its main dialogue, N, M), in the words of
+    /// `status`: no git identity, 没连上, a target branch behind its remote; agents with none
+    /// are left out. Example: {"m1": ["没有 git 身份：…"]}.
+    pub notes: BTreeMap<String, Vec<String>>,
 }
 
 /// The whole NMK view of one workspace.
@@ -190,6 +221,9 @@ pub struct NmkView {
     pub doc_changes: Vec<NmkDocChange>,
     /// Launch failures and exit statuses by agent ID, e.g. {"n1": "exit 1"}.
     pub statuses: BTreeMap<String, String>,
+    /// Running agents that still run with other settings than the saved ones, e.g. {"m1":
+    /// Restart}.
+    pub due: BTreeMap<String, SettingsDue>,
     /// What the center shows.
     pub center: Center,
     /// The question whose detail panel is open (any state).
@@ -304,6 +338,8 @@ pub struct ViewSource<'a> {
     pub graph: &'a Graph,
     /// Launch failures and exit statuses by agent ID.
     pub statuses: &'a BTreeMap<String, String>,
+    /// Running agents that do not match the settings, by agent ID.
+    pub due: &'a BTreeMap<String, SettingsDue>,
     /// What the center shows.
     pub center: &'a Center,
     /// The question whose detail panel is open, e.g. Some("d155").
@@ -335,6 +371,7 @@ pub fn build(source: &ViewSource<'_>) -> NmkView {
             .cloned()
             .collect(),
         statuses: source.statuses.clone(),
+        due: source.due.clone(),
         center: source.center.clone(),
         detail: source.detail.and_then(|id| {
             let question = ledger.questions.get(id)?;
@@ -383,10 +420,22 @@ fn ns_view(source: &ViewSource<'_>, tree: &[Row], id: &str) -> NsView {
         .filter(|question| matches!(question.kind, QKind::Route { .. }))
         .count();
     let tree_shown = nmk_tree::visible(tree, |row| row.unfinished() && row_in_ns(ledger, row, id));
+    let main_live = live(&main);
+    let mut notes: BTreeMap<String, Vec<String>> =
+        m.iter().map(|row| (row.id.clone(), row.notes())).collect();
+    let others = n.iter().map(|row| (&row.id, row.live));
+    for (agent, live) in others.chain([(&main, main_live)]) {
+        notes.insert(
+            agent.clone(),
+            unconnected_note(live, agent).into_iter().collect(),
+        );
+    }
+    notes.retain(|_, notes| !notes.is_empty());
     NsView {
         id: id.to_owned(),
         label,
-        main_live: live(&main),
+        notes,
+        main_live,
         main,
         stall: m.iter().any(|row| row.stall),
         spin: m.iter().any(|row| row.live.spinning),
