@@ -1,11 +1,12 @@
-//! When agent processes run. N and the main dialogue run while used: one that is not shown and
-//! idle for [`park_after`] stops (its session stays and resumes on the next open). An M runs
+//! When agent processes run. An N runs while used: one that is not shown and idle for
+//! [`park_after`] stops (its session stays and resumes on the next open). A main dialogue starts
+//! on its first use and then keeps running, so chats on the desktop and the web go on. An M runs
 //! while it has work: the ledger's `stopped_by_main` (its main dialogue's `m stop`) is the one
 //! switch, and [`WorkspaceRuntime::nmk_reconcile`] brings the processes in line with the ledger.
 //! Stopping a process also ends every process it started (an M's K with it).
 use super::*;
 
-/// Idle time before an unshown N or main dialogue stops, e.g. `GSDV_NMK_PARK_AFTER_SECS=2` ->
+/// Idle time before an unshown N stops, e.g. `GSDV_NMK_PARK_AFTER_SECS=2` ->
 /// 2 s; 20 minutes by default.
 fn park_after() -> std::time::Duration {
     std::time::Duration::from_secs(
@@ -158,9 +159,9 @@ impl WorkspaceRuntime {
         self.mark_render_dirty();
     }
 
-    /// Stop every N and main dialogue that is not shown and has been idle for [`park_after`]
-    /// (on each tick). Example: n1 closed 20 min ago and idle -> stopped, reason "parked";
-    /// c-main on screen -> kept.
+    /// Stop every N that is not shown and has been idle for [`park_after`] (on each tick).
+    /// Example: n1 closed 20 min ago and idle -> stopped, reason "parked"; c-main idle as
+    /// long -> kept.
     pub(in crate::workspace::nmk) fn nmk_park_idle(&mut self) {
         let after = park_after();
         for index in 0..self.slots.len() {
@@ -171,7 +172,7 @@ impl WorkspaceRuntime {
                 .live
                 .iter()
                 .filter(|(id, live)| {
-                    live.role != AgentRole::M
+                    live.role == AgentRole::N
                         && view.center.agent() != Some(id.as_str())
                         && !live.busy
                         && live.input.is_empty()

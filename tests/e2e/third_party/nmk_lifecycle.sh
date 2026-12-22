@@ -2,9 +2,9 @@
 # NMK v2 process lifecycle (docs/nmk-v2.md §3, plan §4) through the real TUI with the fake
 # provider v2: an M with work comes back on every gsdv start with a Resume mail that lists only
 # the K that still have open changes, and the nudge as its first prompt (scenario 18, three
-# starts); an M without work, or one its main dialogue stopped, does not; N and the main
-# dialogue stop when unshown and idle for GSDV_NMK_PARK_AFTER_SECS and resume into the same
-# session (also after a nested `codex exec` reported another session, scenario 35); `m stop`
+# starts); an M without work, or one its main dialogue stopped, does not; an N
+# stops when unshown and idle for GSDV_NMK_PARK_AFTER_SECS and resumes into the same session, a
+# main dialogue keeps running and resumes its session after a gsdv restart (also after a nested `codex exec` reported another session, scenario 35); `m stop`
 # without open changes stops the M at once with every process it started, mail does not start
 # it again; with open changes it asks the user first; `m start` brings it back to its inbox;
 # Codex launch flags per role.
@@ -93,7 +93,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   end
   puts 'ok N and main dialogue: subagents off, SessionStart hook, sessions recorded'
 
-  # 3. Park: n1 unshown -> stops after the idle time; the shown c-main keeps running.
+  # 3. Park: n1 unshown -> stops after the idle time; c-main keeps running, shown or not.
   n1_pid = t.pids('n1').last
   c_pid = t.pids('c-main').last
   t.wait_for('n1 parked', 20) { !t.alive?(n1_pid) }
@@ -103,18 +103,17 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   sleep 4
   t.check(t.alive?(c_pid), 'shown c-main still running past the idle time')
   t.hide
-  t.wait_for('c-main parked', 20) { !t.alive?(c_pid) }
+  sleep 6
+  t.check(t.alive?(c_pid) && t.events('stop').none? { |row| row['agent'] == 'c-main' }, 'unshown idle c-main keeps running')
   t.check(t.ledger.dig('agents', 'n1', 'sessions', 'codex') == n1_thread, 'nested session not recorded for n1', t.ledger['agents'])
   t.open('n1')
   session = JSON.parse(File.readlines(t.peer('n1', '.sessions')).last)
   t.check(session['resumed'] && session['thread'] == n1_thread, 'n1 resumed into its own session', session)
-  t.open('c-main')
-  session = JSON.parse(File.readlines(t.peer('c-main', '.sessions')).last)
-  t.check(session['resumed'] && session['thread'] == c_thread, 'c-main resumed into its own session', session)
+  t.show('c-main')
   %w[n1 c-main].each do |id|
     t.check(t.rows(id, '.inputs').none? { |row| row['via'] != 'terminal' }, "#{id} got nothing from gsdv", t.rows(id, '.inputs'))
   end
-  puts 'ok park: unshown idle N and main dialogue stop, the shown one stays, both resume their sessions'
+  puts 'ok park: the unshown idle N stops and resumes its session, the main dialogue keeps running'
 
   # 4. m stop without open changes: m1 and the runner it left behind end at once.
   t.open('m1')
@@ -161,9 +160,12 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
     restored.call(start)
     t.wait_for("m1 back with its open change (start #{start})") { t.pids('m1').size == m1_before + 1 }
     sleep 1
-    t.check(t.pids('n1').size == 2 && t.pids('c-main').size == 2, 'N and main dialogue stay down')
+    t.check(t.pids('n1').size == 2 && t.pids('c-main').size == 1, 'N and main dialogue stay down')
     puts "ok start #{start}: m2 and m1 back, Resume names only K with work, m3 stays down"
   end
+  t.open('c-main')
+  session = JSON.parse(File.readlines(t.peer('c-main', '.sessions')).last)
+  t.check(session['resumed'] && session['thread'] == c_thread, 'c-main resumed its own session after the restart', session)
   puts 'PASS nmk_lifecycle'
 end
 RUBY

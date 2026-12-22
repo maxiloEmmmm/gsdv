@@ -201,7 +201,8 @@ smoke、research 的 `result` 不带 `--case`。
 
 ## 生命周期
 
-- **主对话、N** 用时才跑：用户点 NS 行开主对话，N 标签的 `>_` 开 N，点待确认也会拉起主对话。不在中间显示、空闲超过 20 分钟（`GSDV_NMK_PARK_AFTER_SECS`）就停掉进程；会话保留，下次打开时 resume（`nodes/lifecycle.rs`）。
+- **主对话** 第一次用时启动（点 NS 行，或点待确认），之后一直运行，不因空闲停掉；gsdv 重启后下次用时 resume。
+- **N** 用时才跑：N 标签的 `>_` 打开。不在中间显示、空闲超过 20 分钟（`GSDV_NMK_PARK_AFTER_SECS`）就停掉进程；会话保留，下次打开时 resume（`nodes/lifecycle.rs`）。
 - **M** 由台账决定，每次台账变化后对一次（`nmk_reconcile`）：
   - 没被主对话停、没有进程、有在途变更或未读信：启动（gsdv 重启后、新 M 收到第一封信时）。
   - 进程自己退出（崩溃、被信号杀）：gsdv 不重启，留给用户 `m start`。
