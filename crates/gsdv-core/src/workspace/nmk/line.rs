@@ -109,7 +109,8 @@ impl WorkspaceRuntime {
     /// A workflow load was installed: once the engine is in, recorded `--cmd` runs resume
     /// (whether or not the lease gate passed) as soon as what an earlier gsdv's runs left
     /// running is gone, the lanes look at their branch heads, landings
-    /// held for prerequisites try again and the lanes run.
+    /// held for prerequisites try again and the lanes run. Checkouts such a gsdv left are deleted
+    /// in the background.
     /// Example: restart with c34's gate recorded as running -> it runs again from the start.
     pub(super) fn nmk_line_loaded(&mut self, index: usize) {
         if !self.nmk_line_ready(index) {
@@ -119,11 +120,12 @@ impl WorkspaceRuntime {
         let line = self.nmk_line(index);
         line.tick_retry_at.clear();
         if !std::mem::replace(&mut line.sweeping, true) {
-            let runs = crate::nmk_procs::agent_prefix(&path, crate::nmk_verify::VERIFY_MARKER);
             let sink = self.nmk_line_sink();
             crate::task::spawn_on(&self.background_runtime, async move {
-                crate::nmk_procs::stop_marked(vec![runs], Vec::new()).await;
-                sink(LineDone::Swept(path));
+                crate::nmk_runs::stop_orphans(&path).await;
+                sink(LineDone::Swept(path.clone()));
+                // The recorded runs start in checkouts of their own meanwhile.
+                crate::nmk_runs::remove_orphans(&path).await;
             });
         }
         self.nmk_retry_prerequisites(index);

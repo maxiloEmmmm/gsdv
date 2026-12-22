@@ -10,6 +10,7 @@
 //! The only verdict is pass: a case that fails or cannot be verified is not delivered. The
 //! ledger keeps the run in flight ([`NmkVerifyRun`]) and the proof of each delivered case
 //! ([`NmkVerified`]).
+use crate::nmk_runs::Checkout;
 use crate::nmk_spec::Case;
 use crate::{nmk_git, nmk_procs, nmk_trunk};
 use anyhow::{Context, Result};
@@ -326,54 +327,6 @@ pub type Keep = tokio::sync::watch::Sender<()>;
 /// The run's side of a [`Keep`]: `changed()` returns once that was dropped.
 pub type Kept = tokio::sync::watch::Receiver<()>;
 
-/// Process marker name of every `--cmd` run, as an agent's ID is of its processes.
-pub const VERIFY_MARKER: &str = "verify";
-
-/// The candidate checked out in a detached worktree of its own, removed after the run. No pool
-/// and no cap: every run starts at once (the disk guard pauses NMK if space runs out).
-struct Checkout {
-    /// Repository the worktree belongs to, e.g. `/w/svc`.
-    repo: PathBuf,
-    /// Root of the detached worktree, e.g. `<store>/runs/svc-1f2e3d4c/r9c1f…`.
-    tree: PathBuf,
-}
-
-impl Checkout {
-    /// Check the candidate out in a new directory of the repository's runs; its ignored files
-    /// are the shared checkout's build state, cloned copy-on-write ([`crate::nmk_seed`]).
-    /// Example: three parallel runs of svc use three runs/svc-…/r<random> directories.
-    async fn take(repo: &Path, repo_key: &str, candidate: &str, base: &Path) -> Result<Self> {
-        let runs = base.join("runs").join(repo_key);
-        let tree = runs.join(format!("r{:016x}", rand::random::<u64>()));
-        let tree_path = tree.to_str().context("checkout path is not UTF-8")?;
-        tokio::fs::create_dir_all(&runs).await?;
-        nmk_git::git(
-            repo,
-            &["worktree", "add", "--detach", tree_path, candidate],
-            &[],
-        )
-        .await?;
-        crate::nmk_seed::seed(repo, &tree).await;
-        Ok(Self {
-            repo: repo.to_owned(),
-            tree,
-        })
-    }
-
-    /// Remove the worktree and its git record, whatever the run's outcome; a failure leaves a
-    /// directory `git worktree prune` and the next removal clean up. Example: after the last
-    /// case -> runs/svc-…/r9c1f… is gone.
-    async fn remove(self) {
-        let path = self.tree.to_string_lossy().into_owned();
-        let removed =
-            nmk_git::git(&self.repo, &["worktree", "remove", "--force", &path], &[]).await;
-        if removed.is_err() {
-            let _ = tokio::fs::remove_dir_all(&self.tree).await;
-            let _ = nmk_git::git(&self.repo, &["worktree", "prune"], &[]).await;
-        }
-    }
-}
-
 /// The last `lines` lines of `text`, e.g. ("a\nb\nc", 2) -> "b\nc".
 fn tail(text: &str, lines: usize) -> String {
     let all: Vec<&str> = text.lines().collect();
@@ -474,8 +427,9 @@ pub async fn run(job: &CmdJob, mut kept: Kept) -> CmdOutcome {
             &[],
         )
         .await?;
-        let checkout = Checkout::take(&job.repo, &job.repo_key, &candidate, &base).await?;
-        let ran = run_cases(job, &checkout.tree, &base, tree, &mut kept).await;
+        let checkout =
+            Checkout::take(&job.workspace, &job.repo, &job.repo_key, &candidate, &base).await?;
+        let ran = run_cases(job, &checkout, &base, tree, &mut kept).await;
         checkout.remove().await;
         ran
     }
@@ -488,7 +442,7 @@ pub async fn run(job: &CmdJob, mut kept: Kept) -> CmdOutcome {
 /// Example: [("55b0", "true")] -> Passed(tree).
 async fn run_cases(
     job: &CmdJob,
-    checkout: &Path,
+    checkout: &Checkout,
     base: &Path,
     tree: String,
     kept: &mut Kept,
@@ -498,11 +452,12 @@ async fn run_cases(
         .join(&job.change)
         .join(format!("r{:016x}", rand::random::<u64>()));
     tokio::fs::create_dir_all(&evidence).await?;
-    let marker = nmk_procs::marker(&job.workspace, VERIFY_MARKER, rand::random());
     for (case, command) in &job.cases {
         let log = evidence.join(format!("{case}.log"));
         let limit = ("GSDV_NMK_CMD_TIMEOUT_SECS", CMD_TIMEOUT);
-        if let Some(detail) = run_shell(checkout, command, &marker, &log, kept, limit).await? {
+        if let Some(detail) =
+            run_shell(&checkout.tree, command, &checkout.marker, &log, kept, limit).await?
+        {
             return Ok(CmdOutcome::Failed {
                 case: case.clone(),
                 detail: format!("`{command}` {detail}"),

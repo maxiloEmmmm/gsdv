@@ -5,6 +5,10 @@
 # a withdrawn question leaves both lists.
 # A workspace closed while a `--cmd` runs and opened again: the closed one's run ends, the recorded
 # one runs once more and the change lands; the first run's end starts nothing.
+# gsdv killed with SIGKILL during a `--cmd` and started again: the command and the process it
+# detached end, its checkout goes with its git record, a checkout an older gsdv left (no lock file)
+# goes too, the recorded run is done again and lands. A run another gsdv is still doing (its lock is
+# held) keeps its checkout, record and process.
 # Example: sh tests/e2e/third_party/nmk_restart.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -90,11 +94,69 @@ begin
   sleep 9
   check.(runs.().size == 2, 'one run per opening, none after the landing', runs.())
   puts 'ok reopened: the recorded --cmd ran once more, the closed workspace\'s run started nothing'
+rescue
+  puts(scene.screen) rescue nil
+  raise
+ensure
+  scene.cleanup
+end
+
+# gsdv killed hard.
+scene = NmkScene.new('killed', ms: %w[m1], steps: {'sa0001' => 'Alpha'}, root: File.realpath('/tmp'))
+check = scene.method(:check)
+ours = []
+begin
+  scene.start
+  scene.open('m1')
+  scene.json('m1', ['start', scene.node('sa0001')])
+  scene.json('m1', %w[declare k1 c1])
+  scene.commit(File.join(scene.nmk_dir, 'worktrees', 'c1'), 'src/a.txt', "a\n")
+  ran, go = %w[ran go].map { |name| File.join(scene.run_dir, name) }
+  # The pid of the shell and of a process it leaves in a session of its own, then a long wait.
+  detach = %q(ruby -e 'fork { Process.setsid; puts Process.pid; $stdout.close; sleep }')
+  scene.json('m1', ['result', 'done', '--case', 'c001', '--cmd', "echo $$ >> #{ran}; [ -f #{go} ] || { #{detach} >> #{ran}; sleep 300; }; test -f src/a.txt"], as: 'k1')
+  pids = scene.wait_for('the gate runs') { File.file?(ran) && File.read(ran).split.map(&:to_i).then { |all| all if all.size == 2 } }
+  alive = ->(pid) { Process.kill(0, pid) && true rescue false }
+  checkouts = -> { Dir.glob(File.join(scene.nmk_dir, 'runs', '*', 'r*')).sort }
+  records = -> { scene.git('worktree', 'list', '--porcelain').scan(%r{/runs/[^/]+/(r\h+)$}).flatten.sort }
+  tree = checkouts.().find { |path| File.directory?(path) && !path.end_with?('.tmp') }
+  check.(checkouts.() == [tree, tree + '.lock', tree + '.tmp'] && records.() == [File.basename(tree)], 'one run, one checkout', checkouts.())
+  scene.wait_for('the run is in the ledger') { scene.ledger.dig('changes', 'c1', 'verify', 'state') == 'running' }
+
+  gsdv = Integer(IO.popen(['tmux', '-L', scene.socket, 'display-message', '-p', '-t', scene.pane, '#{pane_pid}'], &:read))
+  rest = E2eCleanup.tree(gsdv)
+  ours = E2eCleanup.claim(pids)
+  Process.kill('KILL', gsdv)
+  E2eCleanup.wait_exited(rest.first(1))
+  scene.stop
+  # The shell goes with gsdv's own terminal (SIGHUP); what it detached does not.
+  check.(alive.(pids.last) && File.directory?(tree), 'the kill left a process and the checkout', [pids, checkouts.()])
+
+  # What an older gsdv left, and a run another gsdv is doing right now.
+  runs = File.dirname(tree)
+  old, live = %w[r00000000000000aa r00000000000000bb].map { |id| File.join(runs, id) }
+  [old, live].each { |path| scene.git('worktree', 'add', '-q', '--detach', path) }
+  lock = File.open(live + '.lock', 'w')
+  lock.flock(File::LOCK_EX)
+  marker = "#{File.basename(scene.nmk_dir)}/verify/#{'0' * 16}00000000000000bb"
+  theirs = Process.spawn({'GSDV_NMK_PROC' => marker}, RbConfig.ruby, '-e', 'sleep', chdir: live)
+  ours += E2eCleanup.claim([theirs])
+
+  File.write(go, '')
+  scene.start
+  scene.wait_for('c1 landed', 60) { scene.ledger.dig('changes', 'c1', 'landed_at') }
+  check.(pids.none?(&alive), 'nothing of the killed run still runs', pids.select(&alive))
+  check.(File.read(ran).split.size == 3, 'the run was done once more', File.read(ran))
+  scene.wait_for('the left checkouts are gone') { checkouts.() == [live, live + '.lock'] }
+  check.(records.() == [File.basename(live)], 'and their git records', records.())
+  check.(alive.(theirs) && File.directory?(File.join(live, 'gsdv-spec')), 'the other gsdv\'s run is untouched')
+  puts 'ok killed during a --cmd: processes, checkouts and git records gone after the restart, the run done again; another gsdv\'s run untouched'
   puts 'PASS nmk_restart'
 rescue
   puts(scene.screen) rescue nil
   raise
 ensure
+  E2eCleanup.kill_and_wait(ours)
   scene.cleanup
 end
 RUBY
