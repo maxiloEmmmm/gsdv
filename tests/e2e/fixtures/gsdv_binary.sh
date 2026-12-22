@@ -1,8 +1,11 @@
 #!/bin/sh
 # Prints the path of a gsdv binary built from the current working tree, for E2E scripts.
 # Binaries are shared across worktrees and agents in a cache keyed by the exact source content
-# (HEAD tree + uncommitted diff + untracked files + embedded web/dist + rustc + profile), so the
-# same tree is built once and every script / agent reuses it; a changed tree never reuses a stale binary.
+# (HEAD tree + uncommitted diff + untracked files + rustc + profile; the web UI sources under
+# web/ are part of that tree), so the same tree is built once and every script / agent reuses it;
+# a changed tree, web sources included, never reuses a stale binary. On a cache miss web/dist is
+# first brought up to date from web/src through the Makefile's `web/dist/index.html` rule, so the
+# embedded web UI always matches the tree, even in a fresh worktree without web/dist.
 # Example: sh tests/e2e/fixtures/gsdv_binary.sh -> ~/.cache/gsdv-work/e2e-bin/3f9c…-release-fast/gsdv
 #
 # Environment:
@@ -32,12 +35,9 @@ key=$(
     git diff HEAD --binary
     git ls-files --others --exclude-standard -z | xargs -0 -r git hash-object --
     git ls-files --others --exclude-standard
-    # build.rs embeds web/dist unless GSDV_WEB_DEV=1.
+    # build.rs embeds web/dist unless GSDV_WEB_DEV=1. web/dist is built from the web sources
+    # (already keyed above with the tree), so the sources, not the possibly stale dist, are keyed.
     echo "web_dev=${GSDV_WEB_DEV:-}"
-    if [ "${GSDV_WEB_DEV:-}" != 1 ] && [ -d web/dist ]; then
-      find web/dist -type f | LC_ALL=C sort
-      find web/dist -type f -print0 | LC_ALL=C sort -z | xargs -0 -r git hash-object --
-    fi
     rustc -V
   } | shasum -a 256 | cut -c1-24
 )
@@ -50,6 +50,10 @@ if [ -x "$entry/gsdv" ]; then
 fi
 
 echo "gsdv_binary: no cached build for this tree, building --profile $profile" >&2
+# The embedded web UI: rebuild web/dist when web/src (or its build config) is newer or it is missing.
+if [ "${GSDV_WEB_DEV:-}" != 1 ]; then
+  make web/dist/index.html >&2
+fi
 if [ -n "$slot" ] && [ -d "$(dirname "$slot")" ]; then
   /usr/bin/lockf -k "$slot" cargo build --profile "$profile" --bin gsdv >&2
 else

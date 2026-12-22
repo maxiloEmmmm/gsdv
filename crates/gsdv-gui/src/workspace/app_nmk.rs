@@ -46,12 +46,18 @@ impl GsdvGuiApp {
             egui_antd::typography(ui, egui_antd::TextKind::Secondary, error);
         }
         let Some(model) = self.ctl.workspace.nmk_view_model(&path) else {
+            // An unreadable ledger keeps NMK down: say why instead of waiting forever.
+            let note = match self.ctl.workspace.nmk_ledger_unreadable(&path) {
+                Some(reason) => i18n::text_with_arg(
+                    language,
+                    "NMK ledger unreadable (file kept, NMK stays off): {reason}",
+                    "{reason}",
+                    reason,
+                ),
+                None => i18n::text(language, "Starting Agent terminal...").to_owned(),
+            };
             ui.centered_and_justified(|ui| {
-                egui_antd::typography(
-                    ui,
-                    egui_antd::TextKind::Secondary,
-                    i18n::text(language, "Starting Agent terminal..."),
-                )
+                egui_antd::typography(ui, egui_antd::TextKind::Secondary, note)
             });
             return;
         };
