@@ -8,7 +8,9 @@ pub mod menu;
 pub mod textarea;
 
 use crate::geom::Rect;
-use crossterm::event::{Event, KeyCode, KeyEventKind, ModifierKeyCode, MouseEventKind};
+use crossterm::event::{
+    Event, KeyCode, KeyEventKind, KeyModifiers, ModifierKeyCode, MouseEventKind,
+};
 
 pub use dialog::{Confirm, DialogEvent, Form, FormField, LayerStack};
 pub use grid::{GridLayout, GridMetrics};
@@ -111,6 +113,18 @@ impl NativeSelection {
             Event::Key(key) if is_shift_key(key.code)
         );
         let mut redraw = false;
+        // 松开 Shift 的事件会丢：按着 Shift 切走窗口，松开就报给了别的窗口。焦点变化，或者来了一个
+        // 不带 Shift 的键鼠事件，都说明它早松开了；不结束的话画面一直冻结到下次按 Shift。
+        let released = match event {
+            Event::Key(key) => !shift && !key.modifiers.contains(KeyModifiers::SHIFT),
+            Event::Mouse(mouse) => !mouse.modifiers.contains(KeyModifiers::SHIFT),
+            Event::FocusLost | Event::FocusGained => true,
+            Event::Paste(_) | Event::Resize(..) => false,
+        };
+        if matches!(self, Self::Holding { .. } | Self::Scrolling) && released {
+            redraw = self.freezes_output();
+            *self = Self::Inactive;
+        }
         if *self == Self::Latched && !shift {
             // 普通输入会让宿主终端撤销选区，此时一次性提交最新画面。
             *self = Self::Inactive;
@@ -121,15 +135,14 @@ impl NativeSelection {
                 KeyEventKind::Press => *self = Self::Holding { key_used: false },
                 KeyEventKind::Repeat => {}
                 KeyEventKind::Release => {
-                    let key_used =
-                        matches!(self, Self::Holding { key_used: true } | Self::Scrolling);
-                    *self = if key_used {
-                        Self::Inactive
-                    } else {
+                    // 只有按着期间没别的输入才可能有原生选区；用于组合键时松开即可补绘。
+                    let selecting = matches!(self, Self::Holding { key_used: false });
+                    redraw |= matches!(self, Self::Holding { key_used: true } | Self::Scrolling);
+                    *self = if selecting {
                         Self::Latched
+                    } else {
+                        Self::Inactive
                     };
-                    // Shift 用于组合键时没有原生选区，松开即可补绘。
-                    redraw |= key_used;
                 }
             },
             Event::Key(key) if key.kind != KeyEventKind::Release => {
