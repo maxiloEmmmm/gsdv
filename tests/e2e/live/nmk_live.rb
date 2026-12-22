@@ -11,7 +11,7 @@
 # Usage: ruby tests/e2e/live/nmk_live.rb DIR COMMAND [ARG…]
 #   up [ENV=VALUE…]      start the TUI in the NMK view (extra gsdv environment, e.g.
 #                        GSDV_NMK_QUIET_NUDGE_SECS=120); the store is created when missing
-#   down                 stop the TUI and everything under its tmux server
+#   down                 stop the TUI and everything under its tmux server, drop Codex's shell snapshots
 #   screen               print the finished frame
 #   show ID              open an agent as the user does, e.g. show m1
 #   click TEXT [OFFSET]  left click where TEXT shows
@@ -133,6 +133,13 @@ class NmkLive
     wait_for('the NMK NS list', 60) { screen.include?('+ NS') }
   end
 
+  # Stop the TUI and drop Codex's shell snapshots: each holds the environment of the user's login
+  # shell in clear text, credentials included. Example: down -> no codex-home/shell_snapshots.
+  def down
+    E2eCleanup.stop_tmux(@socket)
+    FileUtils.rm_rf(File.join(@dir, 'codex-home', 'shell_snapshots'))
+  end
+
   # The last `count` journal rows. Example: events(2) -> two "13:05:01 cmd {…}" lines.
   def events(count)
     path = File.join(@nmk_dir, 'events.jsonl')
@@ -160,7 +167,7 @@ class NmkLive
     command, *args = argv
     case command
     when 'up' then up(args)
-    when 'down' then E2eCleanup.stop_tmux(@socket)
+    when 'down' then down
     when 'screen' then puts screen
     when 'show' then show(args.fetch(0))
     when 'click' then click_text(args.fetch(0), offset: args.fetch(1, 0).to_i)
