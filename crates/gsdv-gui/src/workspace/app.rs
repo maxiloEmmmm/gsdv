@@ -117,6 +117,8 @@ mod app_nmk_detail;
 mod app_nmk_doc;
 #[path = "app_nmk_edit.rs"]
 mod app_nmk_edit;
+#[path = "app_nmk_overview.rs"]
+mod app_nmk_overview;
 #[path = "app_nmk_settings.rs"]
 mod app_nmk_settings;
 #[path = "app_nmk_side.rs"]

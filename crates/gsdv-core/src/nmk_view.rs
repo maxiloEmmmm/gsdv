@@ -1,5 +1,5 @@
 //! Front-end-neutral NMK view model (docs/nmk-v2.md §7), shared by the TUI, the GUI and the web
-//! page: the NS rows with their three tabs (N, M, 概览), the global 待确认 list grouped by NS,
+//! page: the NS rows with their three tabs (N, M, 文档), the global 待确认 list grouped by NS,
 //! the document change feed, the workspace pause, what the center shows and the 待确认 whose
 //! detail panel is open; plus the [`NmkAction`]s a front end sends back. Built from data the
 //! runtime already holds (the ledger, the processes, the loaded requirement projection and
@@ -26,7 +26,7 @@ pub use agent::{AgentOp, OpEntry, SettingsDue};
 const DOC_CHANGES: usize = 30;
 
 /// What the center of the NMK view shows, written only by the runtime, e.g. Agent("c-main")
-/// after a 待确认 click, Doc("shop#p1/t1") after a click on a 概览 node.
+/// after a 待确认 click, Doc("shop#p1/t1") after a click on a 文档 node.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum Center {
     /// Nothing open.
@@ -38,6 +38,8 @@ pub enum Center {
     Doc(String),
     /// The revision of a document change, by feed row, e.g. 17.
     Revision(u64),
+    /// The overview page of the workspace ([`crate::nmk_overview`]).
+    Overview,
 }
 
 impl Center {
@@ -57,10 +59,10 @@ impl Center {
         }
     }
 
-    /// Whether a document or a revision shows (what CloseDoc closes), e.g. Revision(17) ->
-    /// true; Agent("n1") -> false.
+    /// Whether a page of gsdv's own shows (what CloseDoc closes): a document, a revision, the
+    /// overview. Example: Revision(17) -> true; Agent("n1") -> false.
     pub fn document(&self) -> bool {
-        matches!(self, Self::Doc(_) | Self::Revision(_))
+        matches!(self, Self::Doc(_) | Self::Revision(_) | Self::Overview)
     }
 
     /// The document change whose revision shows, e.g. Revision(17) -> Some(17); Doc(_) -> None.
@@ -81,6 +83,7 @@ impl NmkAction {
             | Self::OpenAgent(_)
             | Self::OpenDoc(_)
             | Self::OpenRevision(_)
+            | Self::OpenOverview
             | Self::CloseDoc
             | Self::Pending(_)
             | Self::Agent { .. } => true,
@@ -102,11 +105,13 @@ pub enum NmkAction {
     OpenNs(String),
     /// `>_` of an N or M: open its terminal, e.g. OpenAgent("n1").
     OpenAgent(String),
-    /// Click on a 概览 node: its document in the center, e.g. OpenDoc("shop#p1/t1").
+    /// Click on a 文档 node: its document in the center, e.g. OpenDoc("shop#p1/t1").
     OpenDoc(String),
     /// Click on a 文档变更 row: the revision of its commit in the center, e.g. OpenRevision(17).
     OpenRevision(u64),
-    /// Close the document or revision in the center (nothing shows then).
+    /// Click on 「概览」 above the NS list: the overview page in the center; starts nothing.
+    OpenOverview,
+    /// Close the document, revision or overview in the center (nothing shows then).
     CloseDoc,
     /// Save the edited document of a node; the outcome goes to its editor
     /// (`nmk_take_doc_saved`).
@@ -157,6 +162,7 @@ impl NmkAction {
             Self::OpenNs(_)
             | Self::OpenAgent(_)
             | Self::OpenRevision(_)
+            | Self::OpenOverview
             | Self::CloseDoc
             | Self::Pending(_) => true,
             _ => false,
@@ -234,15 +240,15 @@ pub struct NsView {
     pub main: String,
     /// That main dialogue's process.
     pub main_live: Live,
-    /// Its pending questions, oldest first (概览 and the global list).
+    /// Its pending questions, oldest first (the global list and the NS row's count).
     pub pending: Vec<QuestionView>,
-    /// Its open changes in ID order (概览).
+    /// Its open changes in ID order (the NS row's count).
     pub in_flight: Vec<Flight>,
     /// The N tab: its N in ID order.
     pub n: Vec<NRow>,
     /// The M tab: its M with their open changes and marks.
     pub m: Vec<MRow>,
-    /// Which rows of [`NmkView::tree`] its 概览 shows: unfinished nodes of this NS (an unowned
+    /// Which rows of [`NmkView::tree`] its 文档 tab shows: unfinished nodes of this NS (an unowned
     /// node belongs to Main) and the rows above them.
     pub tree_shown: Vec<bool>,
     /// One of its M is 停摆 (open work nobody claimed, the M not running).
@@ -275,7 +281,7 @@ pub struct NmkView {
     pub due: BTreeMap<String, SettingsDue>,
     /// What the center shows.
     pub center: Center,
-    /// The question whose detail panel is open (any state).
+    /// The question whose detail panel is open (any state); none beside the overview.
     pub detail: Option<QuestionView>,
     /// The revision the center shows; None while it shows something else.
     pub revision: Option<Arc<Revision>>,
@@ -302,12 +308,12 @@ impl NmkView {
         self.doc_changes.iter().filter(|row| !row.read).count()
     }
 
-    /// The 概览 tree rows of `ns` a front end shows with `unfolded` open (every node starts
+    /// The 文档 tree rows of `ns` a front end shows with `unfolded` open (every node starts
     /// folded): each row's index in [`NmkView::tree`] and its fold state, Some(open) when
     /// shown rows sit under it (references never fold). Example: workspace > shop > 导出 all
     /// unfinished, nothing unfolded -> [(0, Some(false))]; {"workspace"} unfolded -> [(0,
     /// Some(true)), (1, Some(false))].
-    pub fn overview_rows(
+    pub fn doc_rows(
         &self,
         ns: &NsView,
         unfolded: &std::collections::BTreeSet<String>,
@@ -422,10 +428,14 @@ pub fn build(source: &ViewSource<'_>) -> NmkView {
         statuses: source.statuses.clone(),
         due: source.due.clone(),
         center: source.center.clone(),
-        detail: source.detail.and_then(|id| {
-            let question = ledger.questions.get(id)?;
-            Some(question_view(source, &tree, id, question))
-        }),
+        // The panel goes with its main dialogue; the overview has the whole width.
+        detail: source
+            .detail
+            .filter(|_| *source.center != Center::Overview)
+            .and_then(|id| {
+                let question = ledger.questions.get(id)?;
+                Some(question_view(source, &tree, id, question))
+            }),
         revision: source.revision.cloned(),
         tree,
     }

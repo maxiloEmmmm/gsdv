@@ -1031,11 +1031,12 @@ impl WorkspaceRuntime {
                 self.nmk_verify_queue(index, change_id, run);
             }
             Landed::Blocked(checkout, paths) => {
+                // What the user has to do comes first: the overview shows as much as fits.
                 let reason = format!(
-                    "uncommitted edits in {} (checked out on {}) touch {}. Commit or revert them, then `continue {change_id}`.",
+                    "提交或还原 {}（{} 里没提交的改动挡住合入 {}），然后 `continue {change_id}`",
+                    nmk_branch::sample(&paths),
                     checkout.display(),
                     key.branch,
-                    nmk_branch::sample(&paths)
                 );
                 self.nmk_land_held(index, change_id, &reason);
             }

@@ -619,6 +619,11 @@ pub fn warning() -> Color32 {
     egui_color(colors::warning())
 }
 
+/// attention color for desktop painting: the fill of what waits for the user.
+pub fn attention() -> Color32 {
+    egui_color(colors::attention())
+}
+
 /// danger color for desktop painting.
 pub fn danger() -> Color32 {
     egui_color(colors::danger())

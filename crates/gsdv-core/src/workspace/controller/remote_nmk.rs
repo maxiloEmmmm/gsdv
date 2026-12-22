@@ -29,6 +29,7 @@ impl WorkspaceController {
     pub fn handle_remote_nmk_request(&mut self, request: NmkApiRequest, reply: Reply) {
         let result = match request {
             NmkApiRequest::Snapshot(workspace_id) => self.remote_nmk_snapshot(&workspace_id),
+            NmkApiRequest::Overview(workspace_id) => self.remote_nmk_overview(&workspace_id),
             NmkApiRequest::Action(action) => return self.remote_nmk_action(action, reply),
             NmkApiRequest::Input(input) => self.remote_nmk_input(input),
             NmkApiRequest::Key(target, key) => self.remote_nmk_key(&target, key),
@@ -80,6 +81,22 @@ impl WorkspaceController {
                 view: self.workspace.nmk_view_model(&path),
             },
         )))
+    }
+
+    /// The overview page of a workspace: the model the desktop shows, its past read from the
+    /// journal at the first request.
+    /// Example: "abc" of /w -> [Main {rows: […]}].
+    fn remote_nmk_overview(
+        &mut self,
+        workspace_id: &str,
+    ) -> Result<RemoteApiPayload, RemoteApiError> {
+        let index = self
+            .remote_nmk_workspace(workspace_id)
+            .ok_or_else(remote_nmk_not_found)?;
+        self.workspace.nmk_want_history(index);
+        let path = self.workspace.slots[index].data.path.clone();
+        let overview = self.workspace.nmk_overview_model(&path, self.app_language);
+        Ok(RemoteApiPayload::Nmk(NmkApiPayload::Overview(overview)))
     }
 
     /// A click of the page, applied by the NMK runtime right here in the drain (the shared

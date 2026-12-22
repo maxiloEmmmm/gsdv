@@ -30,8 +30,10 @@ mod line;
 mod load_check;
 mod mail_archive;
 mod nodes;
+mod overview;
 mod pause;
 mod pending;
+mod phase;
 mod plan_spec;
 mod probe;
 mod read_limit;
@@ -122,6 +124,8 @@ pub enum RuntimeEvent {
     Revision(PathBuf, u64, crate::nmk_doc_diff::RevisionState),
     /// A background job of a document command finished (spec write, amend, branch).
     Spec(spec_event::SpecEvent),
+    /// The phases the journal of a workspace holds were read for its overview.
+    History(PathBuf, crate::nmk_history::History),
     /// The periodic upkeep tick (`GSDV_NMK_TICK_MS`, `guard.rs`): e.g. unshown idle N stop.
     Tick,
     /// Repositories were asked for the user's git identity: (workspace, [(repository, what is
@@ -269,8 +273,8 @@ impl WorkspaceRuntime {
     }
     /// Apply an event from the application's drain, whatever view the workspace shows; then
     /// bring what follows from the ledger in line with it: `--cmd` runs nobody waits for end,
-    /// changes get the time they entered their state, M processes start or stop, trees of closed
-    /// changes go.
+    /// changes get the time they entered their state, M processes start or stop, the phase
+    /// everything is in goes to the journal, trees of closed changes go.
     /// Example: `SocketReady` -> the awake guard starts; a first mail to m1 -> m1
     /// starts.
     pub fn handle(&mut self, event: RuntimeEvent) {
@@ -282,6 +286,7 @@ impl WorkspaceRuntime {
         }
         self.nmk_reconcile_all();
         for index in 0..self.slots.len() {
+            self.nmk_note_phases(index);
             self.nmk_drop_closed_trees(index);
         }
     }
@@ -319,6 +324,7 @@ impl WorkspaceRuntime {
             RuntimeEvent::Revision(path, id, state) => self.nmk_revision_read(&path, id, state),
             RuntimeEvent::Request(request, peer, reply) => self.nmk_request(request, peer, reply),
             RuntimeEvent::Read(done) => self.nmk_read_done(*done),
+            RuntimeEvent::History(path, history) => self.nmk_history_read(&path, history),
             RuntimeEvent::Tick => self.nmk_tick(),
             RuntimeEvent::Identity(path, found) => self.nmk_identity_checked(&path, found),
             RuntimeEvent::Remotes(path, looks) => self.nmk_remotes_looked(&path, looks),

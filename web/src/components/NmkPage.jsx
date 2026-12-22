@@ -1,5 +1,6 @@
 import { defineComponent, onBeforeUnmount, onMounted, ref } from "vue";
 import { t } from "../i18n.js";
+import NmkOverview from "./NmkOverview.jsx";
 
 const NMK_RECONNECT_BASE_DELAY_MS = 500;
 const NMK_RECONNECT_MAX_DELAY_MS = 8000;
@@ -47,7 +48,7 @@ function liveGlyph(live) {
 }
 
 /**
- * Keeps the 概览 tree rows whose ancestors are all unfolded, marking rows that fold.
+ * Keeps the 文档 tree rows whose ancestors are all unfolded, marking rows that fold.
  * Every row starts folded.
  *
  * Example: [repo(0), task(1)] with repo folded -> [repo(fold)].
@@ -72,11 +73,12 @@ function visibleTreeRows(rows, unfolded) {
 }
 
 /**
- * The NMK page of one workspace (docs/nmk-v2.md §7): the halt banner, the NS list with its tabs
- * N / M / 概览 and 「+ NS」, and the global 待确认 list grouped by NS.
+ * The NMK page of one workspace (docs/nmk-v2.md §7): the halt banner, 「概览」 (the overview page,
+ * beside the lists), the NS list with its tabs N / M / 文档 and 「+ NS」, and the global 待确认 list
+ * grouped by NS.
  *
- * Props: `tab` holds per-page view state (selected NS and tab, unfolded tree rows, the + NS
- * form) so it survives switching tabs; `onOpenAgent(id, title, question)` opens an agent page,
+ * Props: `tab` holds per-page view state (selected NS and tab, unfolded tree rows, the overview's
+ * tab, window and selection, the + NS form) so it survives switching tabs; `onOpenAgent(id, title, question)` opens an agent page,
  * with the clicked 待确认 item as its detail.
  */
 export default defineComponent({
@@ -189,6 +191,20 @@ export default defineComponent({
     }
 
     /**
+     * A click on a waiting row of the overview: the same as on its item in the 待确认 list.
+     *
+     * Example: "d1" -> openPending(Main, d1).
+     */
+    function openQuestion(id) {
+      for (const group of snapshot.value?.pending ?? []) {
+        const question = group.items.find((item) => item.id === id);
+        if (question) {
+          openPending(group, question);
+        }
+      }
+    }
+
+    /**
      * Creates the NS of the + NS form, then closes the form.
      *
      * Example: id "search", name "Search" -> POST new_ns.
@@ -207,7 +223,7 @@ export default defineComponent({
     }
 
     /**
-     * Folds or unfolds one 概览 tree row.
+     * Folds or unfolds one 文档 tree row.
      */
     function toggleRow(node) {
       const next = new Set(props.tab.unfolded);
@@ -391,30 +407,12 @@ export default defineComponent({
     }
 
     /**
-     * 概览: in-flight changes, this NS's 待确认, and its unfinished document tree (folded).
+     * 文档: this NS's unfinished document tree (folded).
      */
-    function renderOverview(ns) {
+    function renderDocuments(ns) {
       const rows = visibleTreeRows(ns.tree, props.tab.unfolded);
       return (
-        <div class="nmk-page__overview">
-          <h3 class="nmk-page__subheading">{t("In flight")}</h3>
-          {ns.in_flight.length ? (
-            ns.in_flight.map((flight) => (
-              <div
-                class={{ "nmk-page__flight": true, "nmk-page__flight--unclaimed": flight.unclaimed }}
-                key={flight.change}
-              >
-                {flight.change} {flight.m} {flight.state_text}
-              </div>
-            ))
-          ) : (
-            <div class="nmk-page__empty">{t("Nothing in flight")}</div>
-          )}
-          <h3 class="nmk-page__subheading">
-            {t("Pending ({count})", { count: ns.pending.length })}
-          </h3>
-          {ns.pending.map((question) => renderQuestion(ns, question))}
-          <h3 class="nmk-page__subheading">{t("Documents")}</h3>
+        <div>
           {rows.length ? (
             <div class="nmk-page__tree">
               {rows.map(({ row, folds }) => (
@@ -445,13 +443,13 @@ export default defineComponent({
     }
 
     /**
-     * The selected NS's tabs N / M / 概览.
+     * The selected NS's tabs N / M / 文档.
      */
     function renderNsTabs(ns, statuses) {
       const tabs = [
         ["n", "N"],
         ["m", "M"],
-        ["overview", t("Overview")],
+        ["documents", t("Documents")],
       ];
       const current = props.tab.nsTab ?? "n";
       return (
@@ -478,7 +476,7 @@ export default defineComponent({
               ? renderN(ns, statuses)
               : current === "m"
                 ? renderM(ns, statuses)
-                : renderOverview(ns)}
+                : renderDocuments(ns)}
           </div>
         </div>
       );
@@ -537,8 +535,38 @@ export default defineComponent({
           {!data || data.loading ? (
             <div class="nmk-page__empty">{t("Loading NMK...")}</div>
           ) : (
-            <div class="nmk-page__layout">
+            <div
+              class={{
+                "nmk-page__layout": true,
+                "nmk-page__layout--overview": props.tab.overview.open,
+              }}
+            >
+              {props.tab.overview.open ? (
+                <NmkOverview
+                  workspaceId={props.tab.workspaceId}
+                  state={props.tab.overview}
+                  selectedNs={selected?.id}
+                  onAnswer={openQuestion}
+                  onOpenAgent={(id) => props.onOpenAgent(id, `M · ${id}`, null)}
+                  onClose={() => {
+                    props.tab.overview.open = false;
+                  }}
+                />
+              ) : null}
               <section class="nmk-page__section" aria-label="NS">
+                <button
+                  type="button"
+                  class={{
+                    "nmk-page__ns": true,
+                    "nmk-page__overview-row": true,
+                    "nmk-page__ns--selected": props.tab.overview.open,
+                  }}
+                  onClick={() => {
+                    props.tab.overview.open = true;
+                  }}
+                >
+                  <span class="nmk-page__ns-label">{t("Overview")}</span>
+                </button>
                 <h2 class="nmk-page__heading">
                   NS
                   <button

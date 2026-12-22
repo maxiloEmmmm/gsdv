@@ -91,6 +91,15 @@ pub enum NmkEvent {
     Mail,
     /// Expired verification evidence was deleted, e.g. {"changes":["c12"]}.
     EvidenceSwept,
+    /// gsdv took the workspace's NMK up: the first row of a run, e.g. {}.
+    Open,
+    /// gsdv let it go (quit, workspace closed): the last row of a run, e.g. {}.
+    Close,
+    /// A change, or a mark of an M, entered another phase of the overview, e.g. {"of":"c34",
+    /// "phase":"dev","why":{"case":"重名"}}, {"of":"m1/behind","phase":"stuck","why":{"mark":
+    /// "目标分支落后远端：…"}}; `phase` null: it is over. `since` is the ledger's own time of a
+    /// phase first seen later.
+    Phase,
 }
 
 impl NmkEvent {
@@ -129,6 +138,9 @@ impl NmkEvent {
             Self::Spin => "spin",
             Self::Mail => "mail",
             Self::EvidenceSwept => "evidence_swept",
+            Self::Open => "open",
+            Self::Close => "close",
+            Self::Phase => "phase",
         }
     }
 }
@@ -141,10 +153,15 @@ const FIELD_CHARS: usize = 240;
 /// -> `{"at":1764633600123,"time":"2025-12-02T08:00:00.123+08:00","ev":"cmd",…}`.
 /// `at` (Unix ms) is for arithmetic; `time` is the same instant as gsdv.log writes it.
 pub fn record(workspace: &Path, event: NmkEvent, fields: Value) {
+    record_at(workspace, event, file_sink::now_ms(), fields);
+}
+
+/// [`record`] with the time the writer also keeps itself, e.g. a phase the overview drew from
+/// 10:32 on.
+pub fn record_at(workspace: &Path, event: NmkEvent, at: u64, fields: Value) {
     let Some(dir) = nmk_worktree::workspace_dir(workspace) else {
         return;
     };
-    let at = file_sink::now_ms();
     // A mail row is the only copy of the mail: never cut.
     let fields = match event {
         NmkEvent::Mail => fields,

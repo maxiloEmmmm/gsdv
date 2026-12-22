@@ -52,6 +52,10 @@ mod nmk_agent_menu;
 mod nmk_detail;
 #[path = "tui/nmk_doc.rs"]
 mod nmk_doc;
+#[path = "tui/nmk_overview.rs"]
+mod nmk_overview;
+#[path = "tui/nmk_overview_cells.rs"]
+mod nmk_overview_cells;
 #[path = "tui/nmk_paging.rs"]
 mod nmk_paging;
 #[path = "tui/nmk_revision.rs"]
@@ -1438,6 +1442,14 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         tui.refresh_chart_animation();
         tui.refresh_pomodoro_countdown(app);
         tui.refresh_status_animations(app);
+        // The overview's now line moves on.
+        let overview_due = app
+            .tui_nmk_active()
+            .then(|| tui.nmk.overview_due())
+            .flatten();
+        if overview_due.is_some_and(|due| due <= Instant::now()) {
+            tui.dirty = true;
+        }
         // Sync passes above may call ctl methods directly; their effects land before the frame.
         app.apply_effects();
         // TUI 自有视图状态（滚动、选择、布局）并入唯一重绘信号 `ctl.render_dirty`。
@@ -1456,6 +1468,10 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                 .map(|delay| delay.max(frame_interval)),
             tui.next_status_animation_delay(app),
             tui.next_pomodoro_countdown_delay(app),
+            overview_due.map(|due| {
+                due.saturating_duration_since(Instant::now())
+                    .max(frame_interval)
+            }),
         ]
         .into_iter()
         .flatten()

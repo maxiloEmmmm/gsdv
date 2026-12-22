@@ -50,6 +50,8 @@ pub struct Palette {
     pub primary_soft: Rgba,
     pub success: Rgba,
     pub warning: Rgba,
+    /// Fill of what waits for the user (bars, counts); its words use `warning`.
+    pub attention: Rgba,
     pub danger: Rgba,
     /// Violet accent apart from the status colors; no NMK view uses it now.
     pub accent: Rgba,
@@ -80,6 +82,7 @@ pub const LIGHT: Palette = Palette {
     success: Rgba::from_rgb(0x16, 0xA3, 0x4A),
     // Dark enough for warning text on white (5:1), e.g. a blocked change ID.
     warning: Rgba::from_rgb(0xB4, 0x53, 0x09),
+    attention: Rgba::from_rgb(0xF5, 0x9E, 0x0B),
     danger: Rgba::from_rgb(0xDC, 0x26, 0x26),
     accent: Rgba::from_rgb(0x7C, 0x3A, 0xED),
     danger_soft: Rgba::from_rgb(0xFE, 0xF0, 0xF2),
@@ -107,6 +110,7 @@ pub const DARK: Palette = Palette {
     primary_soft: Rgba::from_rgb(0x17, 0x2C, 0x4A),
     success: Rgba::from_rgb(0x34, 0xD3, 0x99),
     warning: Rgba::from_rgb(0xF5, 0xB8, 0x4B),
+    attention: Rgba::from_rgb(0xF5, 0xB8, 0x4B),
     danger: Rgba::from_rgb(0xFB, 0x71, 0x85),
     accent: Rgba::from_rgb(0xA7, 0x8B, 0xFA),
     danger_soft: Rgba::from_rgb(0x35, 0x16, 0x21),
@@ -170,6 +174,10 @@ pub fn success() -> Rgba {
 
 pub fn warning() -> Rgba {
     palette().warning
+}
+
+pub fn attention() -> Rgba {
+    palette().attention
 }
 
 pub fn danger() -> Rgba {
