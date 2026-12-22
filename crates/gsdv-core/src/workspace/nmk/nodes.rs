@@ -156,7 +156,7 @@ impl WorkspaceNodes {
 
 impl WorkspaceRuntime {
     /// Restore a workspace's NMK on open: a stored N:M:K view is revalidated (git check)
-    /// before it shows; a ledger with work for an M starts the engine in either view, and the
+    /// before it shows; a ledger with open work starts the engine in either view, and the
     /// M come back once the lease gate passed; anything else starts nothing. Example: settings
     /// {mode: Nmk} -> engine check, then the view; Agents view and m1 {c34 open} -> engine check,
     /// then m1 resumes, the Agents view stays.
@@ -164,10 +164,12 @@ impl WorkspaceRuntime {
         let settings = &mut self.slots[index].data.nmk_settings;
         if std::mem::take(&mut settings.mode) == WorkspaceMode::Nmk {
             self.nmk_engage(index, EngineWaiter::OpenView);
-        } else if self
-            .nmk_ledger(index)
-            .is_ok_and(|ledger| !ledger.ms_with_work().is_empty())
-        {
+        } else if self.nmk_ledger(index).is_ok_and(|ledger| {
+            // An open change of a stopped M needs the engine too: its verification and
+            // landing are gsdv's work, not the M's.
+            !ledger.ms_with_work().is_empty()
+                || ledger.changes.values().any(|change| change.is_open())
+        }) {
             self.nmk_engage(index, EngineWaiter::Resume);
         }
     }
