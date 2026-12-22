@@ -10,6 +10,7 @@ use crate::nmk_ledger::{
 };
 use crate::workspace::nmk::WorkspaceRuntime;
 use crate::workspace::nmk::hold::HoldWait;
+use crate::workspace::nmk::plan_spec::snapshot_outdated;
 use crate::workspace::nmk::worktree::TreeAsk;
 use serde_json::{Value, json};
 
@@ -190,8 +191,9 @@ fn inbox(rt: &mut WorkspaceRuntime, caller: &Caller) -> Handled {
         text.push(if wake.kinds == [MailKind::Landed] {
             format!("{}（{}）已合入，不用叫醒 {}", wake.change, wake.k, wake.k)
         } else {
-            // The K works by its snapshot, which only a `declare` of its whole list renews.
-            let renew = if wake.kinds.contains(&MailKind::DocChange) {
+            // The K works by its snapshot; for an edit it does not have yet, a `declare` of its
+            // whole list renews it.
+            let renew = if snapshot_outdated(ledger, &wake.change, 0) {
                 let open: Vec<&str> = ledger
                     .k_changes(&caller.agent, &wake.k)
                     .into_iter()

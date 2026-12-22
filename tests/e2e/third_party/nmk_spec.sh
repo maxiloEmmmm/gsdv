@@ -161,6 +161,10 @@ NmkV2Tui.run('spec', LEDGER) do |t|
     l['questions'] ||= {}
     l['questions']['d9'] = {ns: 'main', asker: {role: 'm', id: 'm1'}, kind: {kind: 'ask'}, change: 'c2',
                             text: '退款走哪个通道？', at: 0, state: {state: 'pending'}}
+    # Asked by c1's K after its snapshot, and opened by the user: answered in 3b.
+    l['questions']['d8'] = {ns: 'main', asker: {role: 'k', m: 'm1', label: 'k1'}, kind: {kind: 'ask'}, change: 'c1',
+                            text: '列名用中文吗？', at: (Time.now.to_f * 1000).to_i, state: {state: 'pending'}}
+    l['ns']['main']['focus'] = 'd8'
     l['serials']['question'] = 9
   end
   t.open('n1')
@@ -173,6 +177,27 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   t.check(mail.call(ledger).any? { |m| m['change'] == 'c2' && m['kind'] == 'cancelled' }, 'cancel mailed on c2', ledger['mail'])
   t.wait_for('c2 tree gone') { !File.exist?(c2_tree) }
   puts 'ok spec drop: open change cancelled, its question withdrawn, its tree gone'
+
+  # 3b. A conclusion written into the document, then the answer: one instruction for the K. The
+  # edit alone tells m1 to `declare` for a new snapshot; the answer renews it by itself.
+  t.open('c-main')
+  t.wait_for('m1 runs again') { t.alive?(t.pids('m1').last) }
+  row = t.run('c-main', ['spec', 'edit', 'workspace#p001/t001/aaaaa1', '--old-file', fragment.call('col-old.md', '导出 CSV。'),
+                         '--new-file', fragment.call('col-new.md', '导出 CSV。列名用中文。'), '--why', 'E2E 列名'])
+  t.check(row['status'].zero? && row['out'].include?('挂在 c1 上'), 'the conclusion goes into the step', row)
+  row = t.run('m1', ['inbox'])
+  t.check(row['out'].include?('[文档变更]') && row['out'].include?('先 `declare k1 c1`'), 'the edit alone asks for a declare', row)
+  row = t.run('c-main', ['answer', 'd8', '用中文'])
+  t.check(row['status'].zero?, 'answer d8', row)
+  row = t.run('m1', ['inbox'])
+  t.check(row['out'].include?('叫醒 k1：c1') && row['out'].include?('[答复]') && !row['out'].include?('declare'), 'after the answer no declare is left to do', row)
+  told = JSON.parse(t.run('m1', {argv: ['--json', 'inbox'], as: 'k1'})['out'])['mail'].last(2)
+  t.check(told.map { |m| m['kind'] } == %w[doc_change answer] && told.last['text'].include?('以文档为准'), 'k1 reads the edit and the answer together', told)
+  t.saved('the snapshot has the conclusion') do |l|
+    commit = l.dig('changes', 'c1', 'plan_specs', '1', 'commit')
+    commit && IO.popen([t.git_env, 'git', '-C', t.workspace, 'show', "#{commit}:#{TASK}"], &:read).include?('列名用中文')
+  end
+  puts 'ok a conclusion written into the document, then the answer: the snapshot renewed, one instruction'
 
   # 4. A step deleted by a direct commit cancels its open change as well.
   c3_tree = start.call('workspace#p001/t002/ccccc3', 'c3')

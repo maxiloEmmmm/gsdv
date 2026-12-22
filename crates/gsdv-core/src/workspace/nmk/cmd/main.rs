@@ -5,6 +5,7 @@ use super::{Caller, Handled, Later, Out, doc, not_yours, refuse};
 use crate::nmk_cli::{AnswerBody, Command, Proposal as Asked};
 use crate::nmk_ledger::{AgentRole, MAIN_NS, MailKind, Proposal, QKind};
 use crate::workspace::nmk::doc_route::at_or_below;
+use crate::workspace::nmk::plan_spec::snapshot_outdated;
 use crate::workspace::nmk::{StopM, WorkspaceRuntime};
 use serde_json::json;
 
@@ -90,7 +91,7 @@ fn propose(rt: &mut WorkspaceRuntime, caller: &Caller, what: Asked, reason: &str
 }
 
 /// `answer D TEXT|--yes|--no REASON` on the NS's focus: a question closes and its asker is
-/// mailed; a "which M" question takes the M; a proposal runs on --yes; a stop confirmation
+/// mailed (with a renewed document snapshot when the step was edited since it was asked); a "which M" question takes the M; a proposal runs on --yes; a stop confirmation
 /// stops the M. Example: ("d3", Yes) for NewM {billing} -> "d3 已确认：新建了 m2"; ("d150",
 /// Text) while the focus is d155 -> refused.
 fn answer(rt: &mut WorkspaceRuntime, caller: &Caller, id: &str, body: AnswerBody) -> Handled {
@@ -102,12 +103,25 @@ fn answer(rt: &mut WorkspaceRuntime, caller: &Caller, id: &str, body: AnswerBody
         .map(|question| question.kind.clone())
         .ok_or_else(|| refuse(format!("no question {id}")))?;
     let asker = ledger.questions[id].asker.id();
+    // The conclusion was written into the document of the asker's change before this answer: the
+    // K gets both as one instruction, by a renewed snapshot.
+    let written = ledger.questions[id].change.clone().filter(|change| {
+        kind == QKind::Ask && snapshot_outdated(ledger, change, ledger.questions[id].at)
+    });
     let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
     match body {
         AnswerBody::Text(text) => {
             let seq = ledger
                 .answer(&caller.ns, id, &text, at)
                 .map_err(ledger_error)?;
+            if let (Some(change), Some(seq)) = (&written, seq) {
+                rt.nmk_record_plan_spec(caller.index, change);
+                let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
+                ledger.add_to_mail(
+                    seq,
+                    "结论已写进文档，快照已换成最新：按 `change C` 里的快照做，和这封信有出入时以文档为准。",
+                );
+            }
             let text = match &kind {
                 QKind::Route { node, .. } => {
                     let m = text.trim();
