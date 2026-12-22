@@ -256,6 +256,14 @@ impl Renderer {
         &self.out
     }
 
+    /// 取走最近一次 [`Renderer::encode`] 的输出字节，换进一块可复用的内存（内容不管）。
+    ///
+    /// 适用于由别的任务写终端：编码、取走、[`Renderer::commit`]，写完把内存换回来。
+    /// 示例：`encode(..)` 后 `take_output(Vec::new())` -> 整帧字节。
+    pub fn take_output(&mut self, spare: Vec<u8>) -> Vec<u8> {
+        std::mem::replace(&mut self.out, spare)
+    }
+
     /// 把帧作为"已在终端上"的状态提交；与 `frame` 交换内存以便复用。
     pub fn commit(&mut self, frame: &mut Frame) {
         let (width, _) = frame.size();

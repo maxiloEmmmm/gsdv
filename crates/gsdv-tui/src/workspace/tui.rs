@@ -16,7 +16,6 @@ use crossterm::event::{
 use crossterm::queue;
 use crossterm::style::Print;
 use std::collections::BTreeMap;
-use std::io::Stdout;
 use std::path::PathBuf;
 use termframe::widgets::HitRegions as _;
 use unicode_width::UnicodeWidthChar;
@@ -33,6 +32,9 @@ pub(super) use directory_picker::Event as TuiDirectoryEvent;
 
 #[path = "tui/diagram.rs"]
 mod diagram;
+#[path = "tui/frame_writer.rs"]
+mod frame_writer;
+pub(super) use frame_writer::FrameWritten as TuiFrameWritten;
 #[path = "tui/keys_badge.rs"]
 mod keys_badge;
 #[path = "tui/layers.rs"]
@@ -1293,14 +1295,19 @@ pub fn run_tui(fps: u16) -> Result<()> {
     app.set_tui_page(Page::Agents);
     app.attach_frontend_runtime(&ctx);
 
-    let mut session = termframe::Session::builder()
+    let session = termframe::Session::builder()
         // 切回终端窗口是文件检查时机。
         .focus_change(true)
         .enter()
         .context("failed to enter TUI terminal mode")?;
+    let mut writer = frame_writer::FrameWriter::new(
+        app.ctl.workspace.background_runtime.handle().clone(),
+        app.app_event_tx.clone(),
+    );
     let mut state = TuiState::new(fps, session.size(), session.capabilities());
-    let result = state.run(session.writer(), &mut app, &ctx);
+    let result = state.run(&mut writer, &mut app, &ctx);
     app.ctl.flush_workspace_store_on_exit();
+    writer.finish();
     result
 }
 
@@ -1312,7 +1319,8 @@ struct TuiLoop<'a> {
     tui: &'a mut TuiState,
     app: &'a mut WorkspaceApp,
     ctx: &'a FrontendWake,
-    stdout: &'a mut Stdout,
+    /// 往外层终端写帧的唯一出口。
+    writer: &'a mut frame_writer::FrameWriter,
     /// 输入处理或绘制失败：结束循环后返回给调用方。
     error: Option<anyhow::Error>,
 }
@@ -1328,6 +1336,11 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
     fn handle(&mut self, event: AppEvent, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         match event {
             AppEvent::FrontendWake => self.ctx.reset(),
+            AppEvent::TuiFrameWritten(written) => {
+                if let Err(error) = self.writer.written(written) {
+                    self.fail(error.into(), loop_ctx);
+                }
+            }
             AppEvent::Workspace(WorkspaceEvent::MoveImageGallery(id, delta)) => {
                 if self.app.ctl.top_input_layer() == Some((id, LayerKind::ImageGallery)) {
                     self.app.ctl.move_image_gallery(id, delta);
@@ -1414,6 +1427,16 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         self.app.apply_effects();
     }
 
+    /// 例：`AppEvent::Workspace(CheckFiles{..})` -> "CheckFiles"；`TuiInput(..)` -> "TuiInput"。
+    fn event_name(&self, event: &AppEvent) -> &'static &'static str {
+        match event {
+            AppEvent::Workspace(event) => event.name(),
+            event => {
+                &<AppEventKind as strum::VariantNames>::VARIANTS[AppEventKind::from(event) as usize]
+            }
+        }
+    }
+
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         self.app.enqueue_update_events();
     }
@@ -1445,7 +1468,9 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
             app.ctl.render_dirty = true;
         }
         // PTY 输出只是 damage 提示：终端内容在出帧时才编码，没有 damage 就不出帧。
-        if app.ctl.render_dirty || app.ctl.terminal_output_pending {
+        // 上一帧还没写完时不画也不排动画：写完的 `TuiFrameWritten` 那一批再画最新的一帧。
+        let writing = self.writer.is_writing();
+        if !writing && (app.ctl.render_dirty || app.ctl.terminal_output_pending) {
             loop_ctx.mark_render_dirty();
         }
         // 业务截止时间与 GUI 一样至少间隔一帧：到期项没被消费也不会空转。
@@ -1462,6 +1487,9 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         {
             loop_ctx.wake_after(delay);
         }
+        if writing {
+            return;
+        }
         // 图表动画：只为可见图表安排下一帧，出帧频率仍受 --fps 上限约束。
         if let Some(at) = tui.next_chart_frame() {
             loop_ctx.wake_at(at);
@@ -1475,6 +1503,11 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
 
 impl uiloop::App<AppEvent> for TuiLoop<'_> {
     fn render(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        if self.writer.is_writing() {
+            // 重绘标记都留着，写完再画。
+            loop_ctx.skip_frame();
+            return;
+        }
         // PTY damage 会在 emulator 内累积；只在真正出帧时编码。
         let dirty = std::mem::take(&mut self.app.ctl.render_dirty);
         self.app.ctl.terminal_output_pending = false;
@@ -1489,7 +1522,7 @@ impl uiloop::App<AppEvent> for TuiLoop<'_> {
             loop_ctx.skip_frame();
             return;
         }
-        match self.tui.draw(self.stdout, self.app) {
+        match self.tui.draw(self.writer, self.app) {
             // 画面没变、没写终端：不占用帧时间片，后面真正变化的帧不被推迟。
             Ok(false) => loop_ctx.skip_frame(),
             Ok(true) => {}
@@ -2225,7 +2258,7 @@ impl TuiState {
     /// 适用场景：TUI 生命周期。示例：Ctrl+Q -> Ok。
     fn run(
         &mut self,
-        stdout: &mut Stdout,
+        writer: &mut frame_writer::FrameWriter,
         app: &mut WorkspaceApp,
         ctx: &FrontendWake,
     ) -> Result<()> {
@@ -2247,6 +2280,7 @@ impl TuiState {
                 .sender()
                 .coalescer(|| AppEvent::TuiTerminalOutput),
         ));
+        gsdv_core::stall::watch(vec![event_loop.pulse(), writer.pulse()]);
         // 首批立即运行：同步布局、启动可见 Agent，并画出第一帧。
         event_loop.wake_at(Instant::now());
         event_loop.mark_render_dirty();
@@ -2254,7 +2288,7 @@ impl TuiState {
             tui: self,
             app,
             ctx,
-            stdout,
+            writer,
             error: None,
         };
         event_loop.run(&mut driver);
@@ -5558,7 +5592,11 @@ impl TuiState {
     /// 构建并差量写出完整字符界面，返回是否写了终端。
     ///
     /// 适用场景：dirty 且到达 FPS 时间片。示例：只写变化行 -> true；画面与光标都没变 -> false（不写）。
-    fn draw(&mut self, stdout: &mut Stdout, app: &mut WorkspaceApp) -> Result<bool> {
+    fn draw(
+        &mut self,
+        writer: &mut frame_writer::FrameWriter,
+        app: &mut WorkspaceApp,
+    ) -> Result<bool> {
         let started = Instant::now();
         self.hit_regions.clear();
         for item in self.markdown_workbenches.items.values_mut() {
@@ -5697,26 +5735,35 @@ impl TuiState {
                 cursor,
             );
         }
+        let mut bytes = writer.buffer();
         if let Some(text) = self.pending_clipboard_text.take() {
-            queue!(stdout, Print(termframe::input::osc52_copy(&text)))?;
+            queue!(bytes, Print(termframe::input::osc52_copy(&text)))?;
         }
         // 重绘信号是粗粒度的（每个 workspace 事件都会标脏）：画面与光标都没变时不写终端，
         // 离屏动画、后台事件不产生输出字节（远程带宽）。
         if frame.lines() == self.renderer.previous() && cursor == self.presented_cursor {
-            std::io::Write::flush(stdout)?;
+            if !bytes.is_empty() {
+                writer.write(bytes);
+            }
             self.frame = frame;
             self.dirty = false;
             return Ok(false);
         }
         let built = Instant::now();
-        let stats = self.renderer.present(stdout, &mut frame, cursor)?;
+        let stats = self.renderer.encode(&frame, cursor);
+        if bytes.is_empty() {
+            bytes = self.renderer.take_output(bytes);
+        } else {
+            bytes.extend_from_slice(self.renderer.output());
+        }
+        self.renderer.commit(&mut frame);
+        writer.write(bytes);
         self.presented_cursor = cursor;
         self.frame = frame;
         crate::workspace::perf_log::count("tui.frame");
         crate::workspace::perf_log::add("tui.frame.bytes", stats.bytes as u64);
         crate::workspace::perf_log::duration_us("tui.frame.build_us", built - started);
-        crate::workspace::perf_log::duration_us("tui.frame.encode_us", stats.encode_time);
-        crate::workspace::perf_log::duration_us("tui.frame.write_us", stats.write_time);
+        crate::workspace::perf_log::duration_us("tui.frame.encode_us", built.elapsed());
         self.dirty = false;
         Ok(true)
     }

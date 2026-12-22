@@ -151,6 +151,26 @@ SIGKILL 也没用，等它的一方（退出时的 runtime）会一直卡住。
 terminal 绘制路径不能 drain PTY runtime events。绘制路径可以画已经拥有的 terminal grid，
 也可以提交 UI-only 的延迟剪贴板状态，但不能消费 terminal 内部队列。
 
+PTY reader 解析时持有模拟器锁，UI 出帧要等它。`status_pty.rs` 让 reader 每 2ms 至少放一次锁，所以这个
+等待与一次 `read` 的解析同量级（没有它时，子程序刷 REP 序列能让一帧等 4 秒多）。
+
+gsdv 替用户跑的命令（`--cmd`、外置工具、用户自己的 git / ssh 配置）用 `own_session.rs` 放进自己的会话。
+留在 gsdv 的会话里，脚本中的一个交互式 shell 就能抢走终端的前台，gsdv 下一次读键盘会被 SIGTTIN 整个停住。
+
+## 写外层终端（TUI）
+
+UI 线程只编码帧，不写 stdout：`tui/frame_writer.rs` 是 TUI 运行期间唯一的写者，写在 blocking 池上。
+同时最多写一帧；没写完时不画也不编码，写完的 `AppEvent::TuiFrameWritten` 再画最新的一帧，所以不排队、不丢状态。
+外层终端不读（tmux server 停了、ssh 断了）时画面停住，但事件照常处理，NMK 和 agent 的命令不受影响。
+
+## 卡顿记录
+
+`uiloop::Pulse` 是循环线程的心跳：每个回调（事件名、`batch_start`、`batch_end`）和 `draw` 开始时写两个原子变量，
+等事件时标为空闲。GUI、TUI 共用；TUI 写终端另有一个。`gsdv-core/src/stall.rs` 的线程每秒看一次，同一件事超过 5 秒就写
+`~/.gsdv/stalls/<时间>-<pid>.txt`（设了 `GSDV_STORE_PATH` 时在那个 store 旁边）：在做什么、多久了、所有线程的栈
+（macOS `sample`，Linux `/proc/self/task`），留最近 10 个，不含终端内容。gsdv.log 里开始和结束各一行。
+整个进程被停住或饿死时这个线程也不跑，恢复后记一行 “gsdv did not run for N s”。
+
 ## 禁止模式
 
 - 在 uiloop `Runtime<AppEvent>` 队列（`app_event_tx` 是它的 `Sender`）之外再加一条顶层 UI 状态 receiver
@@ -161,3 +181,4 @@ terminal 绘制路径不能 drain PTY runtime events。绘制路径可以画已�
 - 从 `handle_app_event` 里写磁盘
 - 从 terminal runtime drainer 里扫 transcript、递归扫文件或解析大 JSON
 - 从 terminal render code 里消费 PTY events
+- 从 UI 线程写 stdout（用 `FrameWriter`）
