@@ -126,7 +126,12 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   file = 'gsdv-spec/ps/p002.app/t001.task-work.md'
   edit = lambda do |after, typed|
     t.click_text('[Edit]', offset: 1)
-    x, y, = t.find_text(after)
+    # The preview shows the same text on another line until the editor is painted.
+    x, y, = t.wait_for('the editor in place') do
+      at = t.find_text(after)
+      sleep 0.3
+      at if t.find_text(after) == at
+    end
     t.click(x + 1, y)
     t.keys('End')
     next if typed.empty?
