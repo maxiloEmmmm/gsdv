@@ -146,10 +146,12 @@ begin
     File.write(t.events_path, PAST.map { |row| "#{row.to_json}\n" }.join)
     @port = TCPServer.open('127.0.0.1', 0) { |server| server.addr[1] }
     store = File.join(t.run_dir, 'store.json')
+    settings = NmkV2Tui.settings({talk: 'claude'})
+    settings[:ns][:shop] = settings[:ns][:main]
     File.write(store, JSON.generate(active: 0,
                                     runtime_settings: {remote_server_enabled: true, remote_server_host: '127.0.0.1',
                                                        remote_server_port: @port},
-                                    workspaces: [{path: t.workspace, agent_kind: 'codex', nmk_settings: NmkV2Tui.settings({talk: 'claude'})}]))
+                                    workspaces: [{path: t.workspace, agent_kind: 'codex', nmk_settings: settings}]))
     t.start
     t.baseline
 
