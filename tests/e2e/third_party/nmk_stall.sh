@@ -11,7 +11,7 @@
 #   4. (18) m1's process killed twice while gsdv runs, with declared K on open changes: gsdv
 #      does not restart it (no restart loop) but the stall is visible: m1's row says 停摆 for
 #      every open change; `m start m1` brings it back with a Resume mail naming each K with work;
-#   5. (19) the main dialogue force-stops m1 with open changes (ConfirmStopM, --yes): its row
+#   5. (19) the main dialogue force-stops m1 with open changes (`m stop --force`): its row
 #      says 停摆 and nothing is lost; `m start m1` re-claims them (Resume names the K); (37) the
 #      exclusive lease its k3 held stays listed, others are told the holder, the main dialogue
 #      takes it over and releases it; (20) after the gsdv restart in between, k2 finds its
@@ -134,19 +134,9 @@ begin
   check.(ok, 'k3 holds lab1', out)
   row = scene.run('m1', {argv: ['result', 'done', '--case', 'c999', '--cmd', 'true', '--change', c[1]], as: 'k2'})
   check.(row['status'] == 1, "k2's refused last command", row)
-  row = scene.run('c-main', ['m', 'stop', 'm1'])
-  question = row['out'][/d\d+/]
-  check.(row['status'].zero? && question, 'm stop asks first', row)
-  scene.wait_for('question saved') { scene.ledger.dig('questions', question) }
-  scene.stop
-  ledger = scene.ledger
-  ledger['ns'] = {'main' => {'label' => 'Main'}} unless ledger['ns'].is_a?(Hash)
-  ledger['ns']['main']['focus'] = question
-  File.write(scene.ledger_path, JSON.pretty_generate(ledger))
-  scene.start
-  scene.open('c-main')
-  row = scene.run('c-main', ['answer', question, '--yes'])
-  check.(row['status'].zero?, 'force stop confirmed', row)
+  scene.open('c-main') unless File.file?(scene.peer('c-main', '.pids')) && alive.(File.readlines(scene.peer('c-main', '.pids')).last.to_i)
+  row = scene.run('c-main', ['m', 'stop', 'm1', '--force'])
+  check.(row['status'].zero?, 'force stop', row)
   scene.wait_for('m1 stopped') { scene.ledger.dig('agents', 'm1', 'stopped_by_main') && !alive.(pids.().last) }
   m = row_of.('c-main', ->(r) { !r['live']['running'] })
   check.(m['stall'] && m['flights'].size == 9, 'stopped M: 停摆 with its 9 open changes kept', m)

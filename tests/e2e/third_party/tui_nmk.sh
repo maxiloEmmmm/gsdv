@@ -24,6 +24,9 @@
 #      was asked about and landed, on the page while it happens: the click on 「For you」 is the
 #      待确认 click, the strip tells its story, Enter opens its document; the story is still there
 #      after a restart.
+#   9. tab N with 60 tasks (third run) starts folded: carets, Left / Right and PageDown walk it, a
+#      project's row opens the project's own N, a click on a task its N; the N of a step's task is
+#      the only one; a short list has no carets.
 # Example: tests/e2e/third_party/tui_nmk.sh [path/to/gsdv]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -73,7 +76,7 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.find_text('│ M ')
   t.find_text('│ Documents')
   t.tab('main', 'N')
-  t.find_text(/○ n1 · ui  >_ Parked/)
+  t.find_text(/○ n1 · ui +Parked >_/)
   t.tab('main', 'M')
   t.find_text(/○ m1 · alpha  >_ Not running/)
   t.find_text('K 0 · Unread 0')
@@ -429,6 +432,53 @@ NmkV2Tui.run('tui-overview', PAST) do |t|
   told.call
   t.check(t.events('open').size == 2, 'one open row per run', t.events('open'))
   puts 'ok the history is there after a restart'
+end
+
+# 11. Tab N with many documents: 60 tasks in two projects, Chinese titles.
+MANY = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'm1' => {ns: 'main', role: 'm', label: 'alpha'}},
+        doc_owner: {'workspace' => 'm1'}, branches: {repos: {'' => 'main'}}, serials: {n: 1, m: 1}}
+NmkV2Tui.run('tui-many', MANY) do |t|
+  files = {'gsdv-spec/ps/p002.导出/root.md' => "# 导出\n\n导出相关。\n", 'gsdv-spec/ps/p003.导入/root.md' => "# 导入\n\n导入相关。\n"}
+  60.times do |at|
+    project = at < 40 ? 'p002.导出' : 'p003.导入'
+    files["gsdv-spec/ps/#{project}/t#{format('%03d', at)}.task-任务#{at}.md"] = "# 任务#{at}\n\n说明。\n\n## [ ]#{format('s%05d', at)} 第一步\n\n做。\n"
+  end
+  t.add_files(files)
+  t.start
+  t.baseline
+  upper = -> { t.screen.split('Pending (').first }
+  t.keys('F7')
+  t.tab('main', 'N')
+  t.find_text(/▸ +workspace +>_/)
+  t.find_text(/ n1 · ui +Parked >_/)
+  t.check(!upper.().include?('导出'), 'many documents start folded', t.screen)
+  # The caret opens a row, the row itself opens its N.
+  x, y, = t.find_text(/▸ +workspace/)
+  t.click(x, y)
+  t.find_text(/▸ +导出 +>_/)
+  t.check(t.ledger['agents'].size == 3, 'a caret creates nothing', t.ledger['agents'].keys)
+  t.click_text(/ 导出 +>_/, offset: 2)
+  ledger = t.saved('the project\'s N') { |l| l['agents'].values.any? { |a| a['node'] == 'workspace#p002' } }
+  t.check(ledger['agents']['n2'].values_at('label', 'node') == ['导出', 'workspace#p002'], 'the N of the project itself', ledger['agents']['n2'])
+  t.find_text('Main · N 导出 (n2)')
+  t.wait_for('its role prompt') { File.size?(t.peer('n2', '.json')) && t.argv('n2').join.include?('你是这份 project 文档的 N：workspace#p002「导出」') }
+  # The keyboard: Right unfolds the row under the cursor (M, Documents, workspace, shop, 导入), also
+  # one with an N; PageDown goes through the tasks.
+  t.keys('F7')
+  t.click_text('│ N ', offset: 2)
+  t.keys('Down', 'Down', 'Down', 'Down', 'Down', 'Right')
+  t.find_text(/ 任务40 +>_/)
+  t.keys('Left')
+  t.wait_for('folded again') { !upper.().include?('任务40') }
+  t.keys('Down', 'Right')
+  t.find_text(/ 任务0 +>_/)
+  t.keys('PageDown', 'PageDown', 'Up') # n1 is the last row
+  t.wait_for('scrolled') { !upper.().match?(/ 任务0 /) }
+  t.keys('Enter')
+  ledger = t.saved('a task\'s N') { |l| l['agents'].key?('n3') }
+  t.check(ledger['agents']['n3']['node'].start_with?('workspace#p002/t0'), 'Enter opens the N of the row', ledger['agents']['n3'])
+  t.find_text(/Main · N 任务\d+ \(n3\)/)
+  puts 'ok tab N with 60 tasks: folded, carets and keys, a project and a task each open their own N'
   puts 'PASS tui_nmk'
 end
 RUBY

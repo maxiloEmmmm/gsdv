@@ -1,7 +1,7 @@
 # Spec documents and restarts for an NmkV2Tui run (nmk_v2_tui.rb): commit gsdv-spec files on
 # main, read them back from main, wait for ledger.json to reach a state (the store writer
 # debounces), restart gsdv with an edited ledger (e.g. the NS focus a click sets), kill gsdv
-# outright. Used by nmk_spec.sh and nmk_proposals.sh.
+# outright. Used by nmk_spec.sh and nmk_commands.sh.
 # Example: require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
 #          t.add_files('gsdv-spec/ps/p001.app/root.md' => "# app\n"); t.start; t.baseline
 require File.expand_path('nmk_v2_tui.rb', __dir__)

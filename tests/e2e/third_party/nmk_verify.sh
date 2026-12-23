@@ -453,12 +453,9 @@ begin
   scene.open('c-main')
   deliver.('k16', 'sp0016', ['--cmd', 'sleep 15; test -f src/pi.txt'])
   scene.wait_for("#{p} gate running") { scene.ledger.dig('changes', p, 'verify', 'state') == 'running' }
-  # The main dialogue stops m1, which has open changes: the user confirms.
+  # The main dialogue stops m1, which has open changes: the user agreed.
   stop_m1 = lambda do
-    asked = scene.json('c-main', ['m', 'stop', 'm1'])['question']
-    scene.click_text(/#{asked} c-main /)
-    scene.wait_for('the stop is the focus') { scene.ledger.dig('ns', 'main', 'focus') == asked }
-    scene.json('c-main', ['answer', asked, '--yes'])
+    scene.json('c-main', ['m', 'stop', 'm1', '--force'])
     scene.wait_for('m1 stopped') { scene.ledger.dig('agents', 'm1', 'stopped_by_main') }
   end
   stop_m1.()

@@ -197,7 +197,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
 
     # 2. Seed the ledger: NS Main (n1 -> m1, m1, m2 with k13 on c1) and NS Search (m3), owners on
     # the repository, a task and a project; c1 developing, c2 unclaimed (m2 runs), c3 unclaimed
-    # in Search (m3 stopped by its Main, so gsdv does not start it), c4 landed; questions of k13, m1 and the Main; mail on c1.
+    # in Search (m3 stopped by its Main, so gsdv does not start it), c4 landed; questions of k13 and m1; mail on c1.
     E2eCleanup.stop_tmux(@socket)
     now = (Time.now.to_f * 1000).to_i
     ledger = JSON.parse(File.read(ledger_path))
@@ -229,16 +229,11 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
                text: '只要 CSV 吗？', options: ['只要 CSV', 'CSV 和 Excel'], recommend: '只要 CSV',
                detail: "## 取舍\nExcel 要新依赖。", at: now - 2 * 60_000, state: {state: 'pending'}},
       'd2' => {ns: 'main', asker: {role: 'm', id: 'm1'}, kind: {kind: 'ask'}, text: '先做哪个？',
-               at: now - 60_000, state: {state: 'pending'}},
-      'd3' => {ns: 'main', asker: {role: 'main', id: 'c-main'},
-               kind: {kind: 'proposal', proposal: {type: 'new_m', label: 'report'}}, text: '报表单独一个 M',
-               at: now - 60_000, state: {state: 'pending'}},
-      'd4' => {ns: 'main', asker: {role: 'gsdv'}, kind: {kind: 'route', node: t002, editor: 'n1'},
-               text: "#{t002} 改了，交给哪个 M？", at: now - 60_000, state: {state: 'pending'}}
+               at: now - 60_000, state: {state: 'pending'}}
     }
     ledger['mail'] = [{seq: 1, m: 'm2', change: 'c1', kind: 'doc_change', text: 'n1 changed aaaaaa: SECRET-BODY-7',
                        at: now - 3 * 60_000, read_m: true}]
-    ledger['serials'] = {change: 5, question: 4, mail: 1, n: 2, m: 3}
+    ledger['serials'] = {change: 5, question: 2, mail: 1, n: 2, m: 3}
     File.write(ledger_path, JSON.pretty_generate(ledger))
     start_tui
     # Rows: c-main, n1, n2, m1, m2 (NS Main), c-search, m3 (NS Search).
@@ -254,8 +249,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     # 3. status: N with its M, M rows with K, unread, open changes and states; the stall of m3
     # (unclaimed c3, nothing unread, not running) and the idle m2 with unclaimed c2.
     text = out('c-main', ['status'])
-    check(text.include?('NS Main（main）· 主对话 c-main 在跑 · 待确认 4（焦点 d1） · 在途 2'), 'status NS line', text)
-    check(text.include?("  ⚠ 待指定 M：#{t002}（n1 改的）没有 M → 待确认 d4"), 'status shows the route question', text)
+    check(text.include?('NS Main（main）· 主对话 c-main 在跑 · 待确认 2（焦点 d1） · 在途 2'), 'status NS line', text)
     check(text.include?('N n1「ui」在跑 → m1') && text.include?('N n2「spare」休眠 → 未绑定 M'), 'status N rows', text)
     check(text.match?(/M m2「export」在跑·空闲 · K k13\(c1\) · 未读 0 · 在途 2/), 'status m2 row', text)
     check(text.match?(%r{c1 m2/k13 等 d1 (?:\d+ 分钟|刚刚) · #{Regexp.escape(a)}「CSV export」 · 未读 1}), 'status c1 waiting for d1, 1 unread for k13', text)
@@ -341,7 +335,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     check(!text.include?('cccccc'), 'finished step hidden', text)
     text = out('n1', ['docs', '--all'])
     check(text.include?("#{c}「Old step」 · 归 m1（继承自 #{repo}） · ✓"), 'docs --all shows the ticked step', text)
-    check(text.include?("#{t002}「#{title.(t002)}」 · 归 m1（继承自 #{repo}） · 待指定 M（d4） · ✓"), 'docs --all shows the route question on its node', text)
+    check(text.include?("#{t002}「#{title.(t002)}」 · 归 m1（继承自 #{repo}） · ✓"), 'docs --all shows the finished task', text)
     text = out('n1', ['docs', '--ns', 'search'])
     check(text.include?(d) && text.include?(repo) && !text.include?(a), 'docs --ns search keeps m3 nodes and their ancestors', text)
     text = out('n1', ['docs', 'aaaaaa'])
@@ -350,8 +344,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
 
     # 7. questions and question D.
     text = out('c-main', ['questions'])
-    check(text.start_with?('待确认 · NS Main · 4 项') && text.include?('d1 [焦点] m2:k13 · c1 · 只要 CSV 吗？ · 选项 只要 CSV / CSV 和 Excel · 推荐 只要 CSV'), 'questions', text)
-    check(text.include?('d3 c-main · 提议：新建 M「report」 · 报表单独一个 M'), 'proposal listed', text)
+    check(text.start_with?('待确认 · NS Main · 2 项') && text.include?('d1 [焦点] m2:k13 · c1 · 只要 CSV 吗？ · 选项 只要 CSV / CSV 和 Excel · 推荐 只要 CSV'), 'questions', text)
     text = out('m2', ['questions', '--mine'])
     check(text.include?('m2 及其 K 的 · 1 项') && text.include?('d1 '), 'm2 --mine includes its K', text)
     text = out('m1', ['questions', '--mine'])
