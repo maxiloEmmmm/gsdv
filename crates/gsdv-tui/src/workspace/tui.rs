@@ -1969,8 +1969,6 @@ enum MenuAction {
     Queue(TuiAppAction),
     /// 打开一个表单。
     Form(FormDialog),
-    /// Open the quick actions of the page, e.g. from the NMK view's menu.
-    QuickActions,
     /// 打开确认弹层。
     Confirm {
         message: String,
@@ -3324,6 +3322,7 @@ impl TuiState {
                     && !is_quit_key(&key) =>
             {
                 self.nmk.key(key, app);
+                self.open_nmk_menu(app);
                 self.dirty = true;
             }
             // Shift 本身只驱动原生选区状态机。
@@ -3381,6 +3380,7 @@ impl TuiState {
                             || self.route_chart_key(&key)))
                     {
                         self.nmk.key(key, app);
+                        self.open_nmk_menu(app);
                     }
                     self.dirty = true;
                 } else if self
@@ -3917,7 +3917,9 @@ impl TuiState {
                 self.handle_column_view_mouse(event, app);
                 return;
             }
-            if self.nmk.mouse(event, app) {
+            let used = self.nmk.mouse(event, app);
+            self.open_nmk_menu(app);
+            if used {
                 self.dirty |= event.kind != MouseEventKind::Moved;
                 return;
             }
@@ -4009,8 +4011,16 @@ impl TuiState {
         }
     }
 
-    /// Pick the right-click action at this cell or open Quick actions, e.g. a workspace and the NMK
-    /// view have their own menus.
+    /// Open the quick actions panel the NMK view asked for, if it did. Example: a click on m1's
+    /// `⋯` -> the panel with Restart, New session, Stop first.
+    fn open_nmk_menu(&mut self, app: &mut WorkspaceApp) {
+        if let Some(items) = self.nmk.take_menu() {
+            self.open_quick_actions(app, items);
+        }
+    }
+
+    /// Pick the right-click action at this cell or open Quick actions, e.g. a workspace has its own
+    /// menu; in the NMK view the panel starts with what is under the pointer.
     fn handle_right_click(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
         if let Some(action) = self.hit_regions.right_at(event.column, event.row).cloned() {
             self.apply_hit_action(action, event.column, event.row, app);
@@ -4020,10 +4030,7 @@ impl TuiState {
             .tui_nmk_active()
             .then(|| self.nmk.right_click(event.column, event.row, app))
             .flatten();
-        match nmk {
-            Some(items) => self.open_menu(event.column, event.row, items, app),
-            None => self.open_quick_actions(app, Vec::new()),
-        }
+        self.open_quick_actions(app, nmk.unwrap_or_default());
     }
 
     /// 处理 Workflow tree 选择、菜单与分区滚轮。
@@ -5486,7 +5493,6 @@ impl TuiState {
                 app.queue_frontend_event(AppEvent::TuiAction(action));
             }
             MenuAction::Form(form) => app.open_tui_layer(TuiLayer::Form(form)),
-            MenuAction::QuickActions => self.open_quick_actions(app, Vec::new()),
             MenuAction::Confirm { message, action } => {
                 app.open_tui_layer(TuiLayer::Confirm(termframe::widgets::Confirm::new(
                     message, action,

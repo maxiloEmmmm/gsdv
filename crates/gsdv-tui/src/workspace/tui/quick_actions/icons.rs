@@ -1,7 +1,7 @@
 //! Three-column, two-row glyphs for actions shown in the quick panel.
 
 use super::*;
-use gsdv_core::nmk_view::AgentOp;
+use gsdv_core::nmk_view::{AgentOp, NmkAction};
 
 /// A terminal icon drawn from two rows, e.g. a square over a baseline for Stop.
 pub(in crate::workspace::app::tui_runtime) type Icon = [&'static str; 2];
@@ -32,6 +32,9 @@ pub(in crate::workspace::app::tui_runtime) const LAYOUT: Icon = ["┌┬┐", "�
 pub(in crate::workspace::app::tui_runtime) const MOVE: Icon = [" ↑ ", "←·→"];
 pub(in crate::workspace::app::tui_runtime) const COPY: Icon = ["┌┬┐", "└┴┘"];
 
+/// The overview page: bars along a time axis.
+const OVERVIEW: Icon = ["▄▄ ", " ▀▀"];
+const PAUSE: Icon = ["▐ ▌", "▐ ▌"];
 const START: Icon = [" ▶ ", " ─ "];
 const STOP: Icon = [" ■ ", " ─ "];
 const ADD_TAB: Icon = ["┌+┐", "└─┘"];
@@ -60,7 +63,7 @@ pub(super) fn for_menu(action: &MenuAction) -> Icon {
                 directory_picker::EntryKind::Folder => ADD_WORKSPACE,
                 directory_picker::EntryKind::Markdown => ["┌M┐", "└+┘"],
             },
-            FormSubmit::AddQuickReply => ADD_TAB,
+            FormSubmit::AddQuickReply | FormSubmit::NewNs(_) => ADD_TAB,
             _ => EDIT,
         },
         MenuAction::Queue(action) | MenuAction::Confirm { action, .. } => for_action(action),
@@ -72,10 +75,16 @@ pub(super) fn for_menu(action: &MenuAction) -> Icon {
 fn for_action(action: &TuiAppAction) -> Icon {
     match action {
         TuiAppAction::StartAgent { .. } => START,
-        TuiAppAction::Nmk(_, gsdv_core::nmk_view::NmkAction::Agent { op, .. }) => match op {
+        TuiAppAction::Nmk(_, NmkAction::Agent { op, .. }) => match op {
             AgentOp::Restart => RESTART,
             AgentOp::NewSession => ADD_TAB,
             AgentOp::Stop => STOP,
+        },
+        TuiAppAction::Nmk(_, action) => match action {
+            NmkAction::OpenOverview => OVERVIEW,
+            NmkAction::Pause => PAUSE,
+            NmkAction::ResumePause => START,
+            _ => COMMAND,
         },
         TuiAppAction::StopAgent { .. } => STOP,
         TuiAppAction::RestartAgent { resume: true, .. } => [" ↶ ", " ─ "],

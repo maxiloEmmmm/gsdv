@@ -1,25 +1,18 @@
-//! The menu of the TUI NMK view: a right click anywhere in it, `m` in the lists, an agent's `⋯`
-//! and 「操作」 over its open terminal. What it holds is core's ([`NmkView::menu`]); here each entry
-//! gets what the TUI does for it, and the quick actions of every page come last.
+//! What the TUI NMK view puts first in the quick actions panel: a right click anywhere in it, `m`
+//! in the lists, an agent's `⋯` and 「操作」 over its open terminal open that panel. The entries are
+//! core's ([`NmkView::menu`]); here each gets what the TUI does for it.
 use super::*;
 use gsdv_core::nmk_view::{MenuOp, NmkView};
 
-/// The menu opened on `agent`'s row or terminal (None: elsewhere). Example: m1 with c34 open ->
-/// ["Restart" -> confirm, "New session…" -> confirm, "Stop" -> confirm, ─, "Overview", "Role
-/// settings" ▸, "New NS" -> form, "Pause workspace" -> confirm, ─, "Quick actions"].
+/// The entries for `agent`'s row or terminal (None: elsewhere). Example: m1 with c34 open ->
+/// ["Restart" -> confirm, "New session…" -> confirm, "Stop" -> confirm, "Overview", "Role
+/// settings" ▸, "New NS" -> form, "Pause workspace" -> confirm].
 pub(super) fn items(app: &WorkspaceApp, model: &NmkView, agent: Option<&str>) -> Vec<MenuItem> {
     let index = app.ctl.active_workspace();
     let workspace = &app.ctl.workspace.slots[index].data.path;
     let language = app.ctl.app_language;
     let mut items = Vec::new();
-    for entry in model.menu(agent, language).into_iter().flat_map(|group| {
-        // A separator behind each group: the quick actions follow the last one.
-        group.into_iter().map(Some).chain([None])
-    }) {
-        let Some(entry) = entry else {
-            items.push(menu_separator());
-            continue;
-        };
+    for entry in model.menu(agent, language).into_iter().flatten() {
         items.push(match (entry.op, entry.confirm) {
             (MenuOp::Act(action), confirm) => {
                 let action = TuiAppAction::Nmk(workspace.clone(), action);
@@ -39,10 +32,6 @@ pub(super) fn items(app: &WorkspaceApp, model: &NmkView, agent: Option<&str>) ->
             },
         });
     }
-    items.push(MenuItem {
-        label: i18n::text(language, "Quick actions").to_owned(),
-        action: Some(MenuAction::QuickActions),
-    });
     items
 }
 

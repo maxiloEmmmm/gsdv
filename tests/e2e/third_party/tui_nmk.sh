@@ -543,16 +543,17 @@ NmkV2Tui.run('tui-ns', TWELVE) do |t|
   t.find_text('权限与登录改造 · Main dialogue (c-b1)')
   puts 'ok 12 NS: two lines, the chosen one in sight, wheel, arrows, keys, counts'
 
-  # The menu: which entries it holds, in order; Escape closes it.
-  own = ['Overview', 'Role settings', 'New NS', 'Pause workspace', 'Quick actions']
+  # The quick actions panel every page has, with the view's entries first; Escape closes it.
+  own = ['Overview', 'Role settings', 'New NS', 'Pause workspace', 'Back']
   known = own + ['Confirm resume', 'Restart', 'Start', 'New session…', 'Stop']
   menu = lambda do |place, want, &open|
     open.call
-    t.find_text('Role settings')
-    got = t.screen.lines.filter_map { |line| known.find { |entry| line.match?(/│[ ›] #{Regexp.escape(entry)} *›? *│/) } }
-    t.check(got == want, "the menu #{place}", [got, t.screen])
+    t.find_text('Quick actions')
+    panel = t.screen.lines.filter_map { |line| line[/│( .* )│/, 1] }.join("\n")
+    got = known.select { |entry| panel.match?(/(?<![\w ] )(?<!\w)#{Regexp.escape(entry)}(?! ?\w)/) }
+    t.check(got.sort == want.sort, "the menu #{place}", [got, t.screen])
     t.keys('Escape')
-    t.wait_for('the menu closed') { !t.screen.include?('Role settings') }
+    t.wait_for('the menu closed') { !t.screen.include?('Quick actions') }
   end
   agent = ['Restart', 'New session…', 'Stop']
   menu.call('over an open terminal', agent + own) { t.right_click(110, 20) }

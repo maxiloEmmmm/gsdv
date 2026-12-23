@@ -50,6 +50,8 @@ pub(super) struct NmkTui {
     focus: Focus,
     /// The center as the last sync saw it, e.g. Agent("n1").
     seen: Center,
+    /// Entries a key or click asked to see in the quick actions panel, e.g. m1's and the view's.
+    asked: Option<Vec<MenuItem>>,
 }
 
 /// The open agent's terminal viewport, e.g. c-main's Codex.
@@ -383,7 +385,7 @@ impl NmkTui {
             KeyCode::Char('m') if key.modifiers.is_empty() => {
                 let cursor = self.side.cursor.clone();
                 let agent = cursor.as_ref().and_then(|hit| self.agent_of(hit));
-                self.open_menu(cursor.as_ref(), agent.as_deref(), app);
+                self.ask_menu(agent.as_deref(), app);
             }
             KeyCode::Enter => {
                 if let Some(hit) = self.side.cursor.clone() {
@@ -540,7 +542,7 @@ impl NmkTui {
                 let by = if down { 1 } else { -1 };
                 self.side.ns_scroll = self.side.ns_scroll.saturating_add_signed(by);
             }
-            Hit::Menu(ref id) => self.open_menu(Some(&hit), Some(id), app),
+            Hit::Menu(id) => self.ask_menu(Some(&id), app),
             Hit::Tab(tab) => self.side.show_tab(tab),
             Hit::Agent(id) => {
                 self.act(NmkAction::OpenAgent(id), app);
@@ -581,18 +583,18 @@ impl NmkTui {
         }
     }
 
-    /// Open the menu of `agent` (None: the workspace's own actions) under the part `hit` was
-    /// painted at. Example: (Menu("m1"), "m1") -> [Restart, …, Overview, …] at m1's `⋯`.
-    fn open_menu(&self, hit: Option<&Hit>, agent: Option<&str>, app: &mut WorkspaceApp) {
-        let Some(model) = &self.model else {
-            return;
-        };
-        let rect = hit
-            .and_then(|hit| self.hits.iter().find(|(_, painted)| painted == hit))
-            .map_or(self.area, |(rect, _)| *rect);
-        let items = nmk_menu::items(app, model, agent);
-        let menu = ContextMenu::new(rect.x, rect.bottom().min(self.area.bottom()), items);
-        app.open_tui_layer(TuiLayer::Menu(menu));
+    /// Ask for the quick actions panel with the entries of `agent` (None: the view's own alone).
+    /// Example: `⋯` of m1 -> [Restart, …, Overview, …] at the next [`Self::take_menu`].
+    fn ask_menu(&mut self, agent: Option<&str>, app: &WorkspaceApp) {
+        if let Some(model) = &self.model {
+            self.asked = Some(nmk_menu::items(app, model, agent));
+        }
+    }
+
+    /// The entries asked for since the last call; the caller opens the panel. Example: after `m` on
+    /// m1's row -> Some([Restart, …]); then None.
+    pub(super) fn take_menu(&mut self) -> Option<Vec<MenuItem>> {
+        self.asked.take()
     }
 
     /// What the row under the keyboard cursor folds: the fold mark painted on its line. Example: the

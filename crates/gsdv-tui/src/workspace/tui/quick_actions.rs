@@ -59,27 +59,34 @@ impl QuickActions {
         if covered {
             palette.add(tr("Back"), icons::BACK, None);
         } else {
+            // Back leaves an auxiliary page, and the NMK view for the Agent list.
+            let leave = match app.ctl.current_workspace() {
+                Some(ws) if agents && ws.nmk_settings.mode.is_nmk() => Some(HitAction::SetNmkMode(
+                    ws.path.clone(),
+                    ws.nmk_settings.mode.toggled(),
+                )),
+                _ => (!agents).then_some(HitAction::ExitAuxiliaryView),
+            };
+            if let Some(leave) = leave {
+                palette.add(tr("Back"), icons::BACK, Some(leave));
+            }
             if agents {
                 palette.add(tr("Focus"), icons::FOCUS, Some(HitAction::ToggleSpotlight));
-            } else {
-                palette.add(tr("Back"), icons::BACK, Some(HitAction::ExitAuxiliaryView));
             }
             if state.nmk.terminal_selected(app) {
                 palette.add(tr("Close"), icons::CLOSE, Some(HitAction::CloseNmkTerminal));
             }
             if let Some(ws) = app.ctl.current_workspace() {
-                palette.add(
-                    tr(if ws.nmk_settings.mode.is_nmk() {
-                        "Agents"
-                    } else {
-                        "N:M:K"
-                    }),
-                    icons::NMK,
-                    Some(HitAction::SetNmkMode(
-                        ws.path.clone(),
-                        ws.nmk_settings.mode.toggled(),
-                    )),
-                );
+                if !ws.nmk_settings.mode.is_nmk() {
+                    palette.add(
+                        "N:M:K",
+                        icons::NMK,
+                        Some(HitAction::SetNmkMode(
+                            ws.path.clone(),
+                            ws.nmk_settings.mode.toggled(),
+                        )),
+                    );
+                }
                 palette.add(tr("Refresh"), icons::REFRESH, Some(HitAction::RefreshFiles));
             }
         }
