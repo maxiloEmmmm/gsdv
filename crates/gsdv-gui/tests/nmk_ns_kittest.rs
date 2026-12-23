@@ -4,7 +4,10 @@
 //!   2. the workspace pause shows its banner; 「Confirm resume」 clears it (ledger + journal);
 //!   3. 「+ NS」 creates an NS in the ledger with its main dialogue;
 //!   4. clicking that NS before gsdv's lease check answered starts nothing yet; once it passes,
-//!      its main dialogue starts and shows in the center without another click.
+//!      its main dialogue starts and shows in the center without another click;
+//!   5. tab N lists the documents too: a click on the task creates its N (ledger `node`), starts it
+//!      and shows it; its row then reads In use, and another click opens the same N; the task has a
+//!      step nobody owns, so its row is marked No M.
 //!
 //! Agents are the offline v2 provider.
 
@@ -44,7 +47,8 @@ fn nmk_ns_list_tabs_pause_new_ns_and_open() {
         find_exact(h, "Overview", 0.0..1560.0)?;
         find_exact(h, "Documents", 0.0..1560.0)?;
         find_exact(h, "Main / N", 0.0..1560.0)?;
-        find(h, "n1 · ui  >_ Parked")
+        find(h, "n1 · ui")?;
+        find_exact(h, "Parked >_", 0.0..1560.0)
     });
     let tab = find_exact(&gui, "M", 0.0..1560.0).expect("tab M");
     click(&mut gui, tab.center());
@@ -111,5 +115,37 @@ fn nmk_ns_list_tabs_pause_new_ns_and_open() {
         find_exact(h, "billing / M", 0.0..1560.0)
     });
     println!("PASS open NS: c-billing started and shown");
+
+    // 5. Tab N: the documents of Main; a click on the task creates and opens its N.
+    let row = find_exact(&gui, "Main", 0.0..1560.0).expect("Main row");
+    click(&mut gui, row.center());
+    wait_for(&mut gui, "Main shown", 20, |h| {
+        find_exact(h, "Main / M", 0.0..1560.0)
+    });
+    let tab = find_exact(&gui, "N", 0.0..1560.0).expect("tab N");
+    click(&mut gui, tab.center());
+    let task = wait_for(&mut gui, "the documents in tab N", 20, |h| {
+        find_exact(h, "nsws", 0.0..560.0)?;
+        find_exact(h, "app", 0.0..560.0)?;
+        find_exact(h, "No M >_", 0.0..1560.0)?;
+        find_exact(h, "work", 0.0..560.0)
+    });
+    click(&mut gui, task.center());
+    wait_for(&mut gui, "the task's N in the ledger", 30, |_| {
+        let agent = &read_nmk_ledger(&workspace)["agents"]["n2"];
+        (agent["node"] == "nsws#pa01/ta01" && agent["label"] == "work").then_some(())
+    });
+    wait_for(&mut gui, "its terminal in the center", 60, |h| {
+        find(h, "Main · N work (n2)")
+    });
+    let task = wait_for(&mut gui, "its row again", 20, |h| {
+        find_exact(h, "work", 0.0..560.0)
+    });
+    click(&mut gui, task.center());
+    settle(&mut gui, 20);
+    let started = nmk_events(&workspace, "start");
+    let started = started.iter().filter(|row| row["agent"] == "n2").count();
+    assert_eq!(started, 1, "one N per document, started once");
+    println!("PASS tab N: a click on a document creates and opens its N");
     close(gui);
 }

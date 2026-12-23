@@ -1,8 +1,8 @@
-//! Why a ledger operation was refused, e.g. a document change no M owns.
+//! Why a ledger operation was refused, e.g. an answer to a question that is not the focus.
 use super::AgentRole;
 
-/// A refused ledger operation; the ledger is unchanged. Example: a document change on an
-/// unowned node edited by a Main -> `NoOwner(node)`, "no M owns …: assign it to an M".
+/// A refused ledger operation; the ledger is unchanged. Example: binding n1 to an unknown M ->
+/// `UnknownAgent("m9")`, "no agent m9".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LedgerError {
     /// Blank text where a message is required.
@@ -38,13 +38,11 @@ pub enum LedgerError {
         /// The M, e.g. "m2".
         m: String,
     },
-    /// No M owns the node and the editor's bindings give none, e.g. "shop#p1/t1/a1b2c3".
-    NoOwner(String),
-    /// No M owns the node and the editing N is bound to several, e.g. (node, [m1, m2]).
-    Ambiguous {
-        /// The node, e.g. "shop#p1/t1/a1b2c3".
-        node: String,
-        /// The editor's bound M, e.g. ["m1", "m2"].
+    /// `--yes` on a "which M" item that recommends no M, e.g. ("d7", [m1, m2]).
+    NoRecommendation {
+        /// The item, e.g. "d7".
+        question: String,
+        /// The M to choose from, e.g. ["m1", "m2"].
         ms: Vec<String>,
     },
     /// No change with this ID, e.g. "c9".
@@ -89,10 +87,10 @@ pub enum LedgerError {
         /// The current focus, e.g. Some("d155").
         focus: Option<String>,
     },
-    /// A proposal or stop confirmation takes confirm / reject, not a text answer, e.g. "d7".
+    /// A "which M" item takes an M, --yes or --no, not a conclusion in words, e.g. "d7".
     NeedsVerdict(String),
-    /// Only proposals and stop confirmations take confirm / reject, e.g. "d8".
-    NotProposal(String),
+    /// Only a "which M" item takes --yes or --no, e.g. "d8".
+    NoVerdict(String),
     /// The gate item closes only by settling the test-machine lease, e.g. "d3".
     GateOpen(String),
     /// Only the asker or its NS's Main may withdraw, e.g. ("d155", "m2").
@@ -121,10 +119,9 @@ impl std::fmt::Display for LedgerError {
             }
             Self::CrossNs { n, m } => write!(f, "{n} and {m} are in different NS"),
             Self::NotBound { n, m } => write!(f, "{n} is not bound to {m}"),
-            Self::NoOwner(node) => write!(f, "no M owns {node}: assign it to an M"),
-            Self::Ambiguous { node, ms } => write!(
+            Self::NoRecommendation { question, ms } => write!(
                 f,
-                "no M owns {node} and the editor is bound to {}: assign it to one",
+                "{question} recommends no M: `answer {question} M` names one of {}, `answer {question} --yes NAME` creates one",
                 ms.join(", ")
             ),
             Self::UnknownChange(change) => write!(f, "no change {change}"),
@@ -144,8 +141,8 @@ impl std::fmt::Display for LedgerError {
                 Some(focus) => write!(f, "{question} is not the focus; the user is on {focus}"),
                 None => write!(f, "{question} is not the focus; the user has none open"),
             },
-            Self::NeedsVerdict(id) => write!(f, "{id} takes --yes or --no"),
-            Self::NotProposal(id) => write!(f, "{id} takes a text answer"),
+            Self::NeedsVerdict(id) => write!(f, "{id} takes an M's ID, --yes or --no"),
+            Self::NoVerdict(id) => write!(f, "{id} takes a text answer"),
             Self::GateOpen(id) => write!(
                 f,
                 "{id} closes by itself once the test-machine lease is settled: `gsdv lease setup gsdv|local`, or the lease-acquire, lease-release, lease-take and lease-list targets in the workspace Makefile"

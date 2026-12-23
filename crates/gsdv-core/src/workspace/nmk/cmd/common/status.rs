@@ -82,16 +82,14 @@ fn ns_block(view: &View, ns: &str) -> (String, Value) {
     if let Some(mark) = fmt::unconnected(main_live, &main) {
         text.push_str(&format!("\n  {mark}"));
     }
-    // Changed documents no M owns: nothing moves on them until the user names the M.
+    // Steps no M owns: nothing moves on them until the user names the M.
     for (id, question) in ledger
         .questions
         .iter()
         .filter(|(_, question)| question.ns == ns && question.state == QState::Pending)
     {
-        if let QKind::Route { node, editor } = &question.kind {
-            text.push_str(&format!(
-                "\n  ⚠ 待指定 M：{node}（{editor} 改的）没有 M → 待确认 {id}"
-            ));
+        if let QKind::Route { node } = &question.kind {
+            text.push_str(&format!("\n  ⚠ 待指定 M：{node} 没有 M → 待确认 {id}"));
         }
     }
     let mut ns_rows = Vec::new();
@@ -103,8 +101,8 @@ fn ns_block(view: &View, ns: &str) -> (String, Value) {
         let live = view.live_of(id);
         let bound = ledger.bound_ms(id);
         text.push_str(&format!(
-            "\n  N {id}「{}」{} → {}",
-            agent.label,
+            "\n  {}{} → {}",
+            fmt::n_name(id, agent),
             if live.running { "在跑" } else { "休眠" },
             if bound.is_empty() {
                 "未绑定 M".to_owned()
@@ -115,7 +113,7 @@ fn ns_block(view: &View, ns: &str) -> (String, Value) {
         if let Some(mark) = fmt::unconnected(live, id) {
             text.push_str(&format!("\n    {mark}"));
         }
-        ns_rows.push(json!({"id": id, "label": agent.label, "live": live, "bound": bound}));
+        ns_rows.push(json!({"id": id, "label": agent.label, "node": agent.node, "live": live, "bound": bound}));
     }
     if rows.is_empty() {
         text.push_str("\n  （还没有 M）");

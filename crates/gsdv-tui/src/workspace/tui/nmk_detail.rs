@@ -77,9 +77,7 @@ pub(super) fn draw(
             "Closed",
             &i18n::text_with_arg(language, "Answered: {detail}", "{detail}", answer),
         ),
-        QState::Confirmed { .. } | QState::Rejected { .. } | QState::Withdrawn { .. } => {
-            section("Closed", "")
-        }
+        QState::Rejected { .. } | QState::Withdrawn { .. } => section("Closed", ""),
     }
     // A left rule separates the panel from the center.
     for y in rect.y..rect.bottom() {

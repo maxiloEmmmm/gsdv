@@ -40,6 +40,16 @@ impl HeldStarts {
     }
 }
 
+/// Give an outcome to who asked: `answer` takes it, without one a refusal becomes a toast.
+/// Example: (None, Err("c-shop: …")) -> the toast; (None, Ok) -> nothing.
+fn finish(rt: &WorkspaceRuntime, answer: Option<Answer>, result: Result<(), String>) {
+    match (answer, result) {
+        (Some(answer), result) => answer(result),
+        (None, Err(error)) => rt.push_toast(error, ToastLevel::Error),
+        (None, Ok(())) => {}
+    }
+}
+
 impl WorkspaceRuntime {
     /// Whether a check still has to answer before agent `id` can start or be refused. Example:
     /// n1 before the first lease check -> true; the lease unsettled, or c-main -> false; m1
@@ -76,6 +86,13 @@ impl WorkspaceRuntime {
         answer: Option<Answer>,
     ) {
         if let Some(index) = self.slot_index_by_path(path) {
+            // From here on it is a click on that N: it may have to wait like any other.
+            if let NmkAction::OpenNode { ns, node } = &action {
+                return match self.nmk_n_of(index, ns, node) {
+                    Ok(id) => self.nmk_act(path, NmkAction::OpenAgent(id), origin, answer),
+                    Err(error) => finish(self, answer, Err(format!("{node}: {error}"))),
+                };
+            }
             if action.opens() {
                 self.nmk_drop_held(index, REPLACED, |held| held.origin == origin);
             }
@@ -92,11 +109,7 @@ impl WorkspaceRuntime {
             }
         }
         let result = self.nmk_apply(path, action, origin);
-        match (answer, result) {
-            (Some(answer), result) => answer(result),
-            (None, Err(error)) => self.push_toast(error, ToastLevel::Error),
-            (None, Ok(())) => {}
-        }
+        finish(self, answer, result);
     }
 
     /// Start agent `id`, shown nowhere, once the checks answered (no click asked for it).

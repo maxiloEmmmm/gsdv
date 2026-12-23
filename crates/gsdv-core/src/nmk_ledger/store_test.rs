@@ -8,7 +8,7 @@ fn busy_ledger() -> Ledger {
     let n = ledger.add_agent(MAIN_NS, AgentRole::N, "ui").unwrap();
     let m = ledger.add_agent(MAIN_NS, AgentRole::M, "pay").unwrap();
     ledger.bind(&n, &m).unwrap();
-    ledger.assign("shop#p1", &m).unwrap();
+    ledger.assign("shop#p1", &m, 1).unwrap();
     let change = ledger.open_change(&m, "shop#p1/t1/s1", "做", 1).unwrap();
     ledger.declare(&m, "k13", &[&change]).unwrap();
     ledger.worktrees.insert(
@@ -31,17 +31,6 @@ fn busy_ledger() -> Ledger {
         .ask(QuestionDraft::ask(asker, Some(&change), "CSV?"), 3)
         .unwrap();
     ledger.focus(&id).unwrap();
-    ledger
-        .propose(
-            MAIN_NS,
-            Proposal::Bind {
-                n: n.clone(),
-                m: m.clone(),
-            },
-            "绑定",
-            4,
-        )
-        .unwrap();
     ledger
 }
 

@@ -1,10 +1,12 @@
 //! `gsdv nmk` requests in the drain: who the caller is (its process, `--as`, Codex thread), the store
 //! pause, routing to the caller's role (`common` for the read-only commands, then `main`, `n`,
-//! `m`, `k`; `doc` for the document commands the main dialogue and N share, `plain` for a plain
+//! `m`, `k`; `doc` for the document commands and `hand` for handing documents to an M, which the main
+//! dialogue and N share, `plain` for a plain
 //! agent's `gsdv spec`), and the one reply exit, which ends every reply to an M or a K with its
 //! unread line.
 mod common;
 mod doc;
+mod hand;
 mod k;
 mod later;
 mod m;
@@ -68,6 +70,11 @@ pub(super) fn refuse(text: impl Into<String>) -> Out {
         json: json!({ "error": text }),
         text,
     }
+}
+
+/// A ledger refusal as a command refusal, e.g. NotFocus -> "d150 is not the focus; …".
+fn ledger_error(error: crate::nmk_ledger::LedgerError) -> Out {
+    refuse(error.to_string())
 }
 
 /// The refusal of a command another role runs. Example: (Inbox, "n1 (N)") -> "`inbox` is not

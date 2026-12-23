@@ -1,13 +1,14 @@
 //! A changed document is the work trigger: after each load NMK compares every node read from a
 //! spec branch with the last one seen ([`crate::nmk_ledger::Ledger::see_docs`]), whoever
 //! changed it (a spec command or a direct commit), and routes each changed, new or removed
-//! node: nearest-ancestor owner, else the editing N's one M, else a 待确认 asking which M; never
-//! dropped. A repository seen for the first time, or on another spec branch than before, is only
+//! node: nearest-ancestor owner, else the editing N's one M. Steps nobody owns are asked about: by
+//! the main dialogue or N that wrote them, whose reply tells it to; else (a direct commit, a save in
+//! the editor, a plain agent) by one 待确认 ([`crate::nmk_ledger::Ledger::ask_which_m`]). A repository seen for the first time, or on another spec branch than before, is only
 //! a baseline, except for the nodes gsdv itself just wrote there. A removed node's open changes
 //! are cancelled first (a step deleted by a direct commit goes like `spec drop`).
 use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
-use crate::nmk_ledger::{DocOutcome, DocRead, DocsRead, GIT_EDITOR};
+use crate::nmk_ledger::{DocRead, DocsRead, GIT_EDITOR, at_or_below};
 use crate::workflow_load::SpecSource;
 use serde_json::json;
 
@@ -31,15 +32,6 @@ impl How {
             Self::Removed => "删除了",
         }
     }
-}
-
-/// Whether node `node` is `top` or below it, by graph ID, e.g. ("shop#p1/t1/a1", "shop#p1")
-/// -> true; ("shop#p10", "shop#p1") -> false.
-pub(super) fn at_or_below(node: &str, top: &str) -> bool {
-    node == top
-        || node
-            .strip_prefix(top)
-            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('#'))
 }
 
 /// A kind's word in the mail, e.g. Step -> "step".
@@ -123,7 +115,12 @@ impl WorkspaceRuntime {
         let written = view
             .spec_replies
             .iter()
-            .flat_map(|wait| wait.nodes.iter().cloned())
+            .flat_map(|wait| {
+                let ns = ledger.agents.get(&wait.editor).map(|agent| &agent.ns);
+                wait.nodes
+                    .iter()
+                    .map(move |node| (node.clone(), ns.cloned()))
+            })
             .collect();
         let load = DocsRead {
             read,
@@ -139,16 +136,19 @@ impl WorkspaceRuntime {
         };
         let diff = ledger.see_docs(load);
         let at = crate::file_sink::now_ms();
+        // Changed nodes without an M, each with the held write it came from.
+        let mut unowned = Vec::new();
         for node in &diff.removed {
             self.nmk_cancel_vanished(index, node);
-            self.nmk_route_doc(index, node, How::Removed, at);
+            unowned.extend(self.nmk_route_doc(index, node, How::Removed, at));
         }
         for node in &diff.changed {
-            self.nmk_route_doc(index, node, How::Changed, at);
+            unowned.extend(self.nmk_route_doc(index, node, How::Changed, at));
         }
         for node in &diff.added {
-            self.nmk_route_doc(index, node, How::Added, at);
+            unowned.extend(self.nmk_route_doc(index, node, How::Added, at));
         }
+        self.nmk_without_m(index, unowned, at);
         if !diff.removed.is_empty() {
             // Holds that waited for a change cancelled here are released.
             self.nmk_release_waits(index);
@@ -156,10 +156,17 @@ impl WorkspaceRuntime {
     }
 
     /// Route one changed node, attributed to the held spec write that wrote it (else a direct
-    /// commit), and note the outcome on that write's reply. Example: (s2 added by n1's held
-    /// add-step) -> "n1 changed shop#p1/t1/s2: 新增了 step「导出」：新增导出" to m1, the reply
-    /// gets {"node": s2, "m": "m1"}.
-    fn nmk_route_doc(&mut self, index: usize, node: &str, how: How, at: u64) {
+    /// commit), and note the M it went to on that write's reply; without an M it comes back with
+    /// the write's position. Example: (s2 added by n1's held add-step) -> "n1 changed
+    /// shop#p1/t1/s2: 新增了 step「导出」：新增导出" to m1, the reply gets {"node": s2, "m": "m1"};
+    /// no M -> Some((s2, Some(0))).
+    fn nmk_route_doc(
+        &mut self,
+        index: usize,
+        node: &str,
+        how: How,
+        at: u64,
+    ) -> Option<(String, Option<usize>)> {
         let label = self
             .nmk_spec_node(index, node)
             .map(|found| format!("{}「{}」", kind_word(found.kind), found.label.trim()))
@@ -179,33 +186,124 @@ impl WorkspaceRuntime {
             None => (GIT_EDITOR.to_owned(), "直接提交到规格分支".to_owned()),
         };
         let text = format!("{}{label}：{why}", how.word());
-        let outcome = match self.nmk_ledger_mut(index) {
-            Ok(ledger) => ledger.route_or_ask(node, &editor, &text, at),
+        let routed = self.nmk_ledger_mut(index).and_then(|ledger| {
+            ledger
+                .route_doc_change(node, &editor, &text, at)
+                .map_err(|error| error.to_string())
+        });
+        match routed {
+            Ok(Some(route)) => {
+                let view = self.slots[index].nmk.as_mut();
+                if let Some(wait) = wait.and_then(|at| view?.spec_replies.get_mut(at)) {
+                    let routed = json!({"node": node, "m": route.m, "change": route.change});
+                    match wait.value["routed"].as_array_mut() {
+                        Some(list) => list.push(routed),
+                        None => wait.value["routed"] = json!([routed]),
+                    }
+                }
+                None
+            }
+            Ok(None) => Some((node.to_owned(), wait)),
             Err(error) => {
                 log::warn!("NMK could not route the change of {node}: {error}");
-                return;
+                None
             }
+        }
+    }
+
+    /// The changed nodes without an M, each with the held write it came from. A main dialogue or N
+    /// is talking with the user: its reply tells it what to ask now. For every other change gsdv
+    /// asks in 待确认. Example: n3's add-step under a task without M -> its reply's `without_m` gets
+    /// [{"node": "shop#p1/t1", "steps": 1, "hint": "…"}], no item; the same step by a direct commit
+    /// -> d1; by a plain agent -> d1 and `asked` {"node": …, "question": "d1"}.
+    fn nmk_without_m(&mut self, index: usize, unowned: Vec<(String, Option<usize>)>, at: u64) {
+        let slot = &mut self.slots[index];
+        let (Some(view), Ok(ledger)) = (slot.nmk.as_mut(), slot.data.nmk_ledger.get()) else {
+            return;
         };
-        let routed = match outcome {
-            Ok(DocOutcome::Mailed(route)) => {
-                json!({"node": node, "m": route.m, "change": route.change})
+        let mut nobody: Vec<(String, Option<usize>)> = Vec::new();
+        let mut asked: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for (node, wait) in unowned {
+            let talking = wait.filter(|&at| {
+                let editor = view.spec_replies.get(at).map(|wait| &wait.editor);
+                editor.is_some_and(|editor| ledger.agents.contains_key(editor))
+            });
+            match talking {
+                Some(wait) => asked.entry(wait).or_default().push(node),
+                None => nobody.push((node, wait)),
             }
-            Ok(DocOutcome::Asked(question)) => json!({"node": node, "question": question}),
-            Err(error) => {
-                log::warn!("NMK could not route the change of {node}: {error}");
-                json!({"node": node, "error": error.to_string()})
-            }
+        }
+        for (wait, nodes) in asked {
+            let found = ledger.without_m(&nodes, &view.requirements);
+            view.spec_replies[wait].value["without_m"] = found
+                .iter()
+                .map(|one| json!({"node": one.node, "steps": one.steps, "hint": one.hint()}))
+                .collect();
+        }
+        if nobody.is_empty() {
+            return;
+        }
+        let nodes: Vec<String> = nobody.iter().map(|(node, _)| node.clone()).collect();
+        match self.nmk_ledger_and_docs(index) {
+            Ok((ledger, docs)) => ledger.ask_which_m(&nodes, docs, at),
+            Err(error) => return log::warn!("NMK could not ask which M: {error}"),
+        }
+        let slot = &mut self.slots[index];
+        let (Some(view), Ok(ledger)) = (slot.nmk.as_mut(), slot.data.nmk_ledger.get()) else {
+            return;
         };
-        if let Some(at) = wait
-            && let Some(wait) = self.slots[index]
-                .nmk
-                .as_mut()
-                .and_then(|view| view.spec_replies.get_mut(at))
+        for (node, wait) in nobody {
+            if let Some(wait) = wait.and_then(|at| view.spec_replies.get_mut(at))
+                && let Some(question) = ledger.covering_item(&node)
+            {
+                wait.value["asked"] = json!({"node": node, "question": question});
+            }
+        }
+    }
+
+    /// Bring what the ledger says about the documents in line with them and with itself: the
+    /// "which M" items ([`crate::nmk_ledger::Ledger::route_changes`]) and the names of the
+    /// documents' N. Runs after each load and each change of the ledger, writes only what differs.
+    /// Example: d1 on a task whose last step was ticked by a direct commit -> d1 withdrawn; task
+    /// 「导出」 renamed -> its N is named so too.
+    pub(super) fn nmk_follow_docs(&mut self, index: usize) {
+        let slot = &self.slots[index];
+        let Some(view) = slot.nmk.as_ref() else {
+            return;
+        };
+        let rev = slot.data.nmk_ledger.rev();
+        if view.engine() != crate::workspace::nmk_entry::EngineStage::Ready
+            || !view.facts.loaded
+            || view.followed == Some(rev)
         {
-            match wait.value["routed"].as_array_mut() {
-                Some(list) => list.push(routed),
-                None => wait.value["routed"] = json!([routed]),
-            }
+            return;
+        }
+        let Ok(ledger) = slot.data.nmk_ledger.get() else {
+            return;
+        };
+        let routes = ledger.route_changes(&view.requirements);
+        let titles: BTreeMap<String, String> = ledger
+            .agents
+            .iter()
+            .filter_map(|(id, agent)| {
+                let node = agent.node.as_deref()?;
+                let title = view
+                    .requirements
+                    .iter()
+                    .find(|doc| doc.spec_id == node)?
+                    .title();
+                (title != agent.label).then(|| (id.clone(), title.to_owned()))
+            })
+            .collect();
+        if !(routes.is_empty() && titles.is_empty())
+            && let Ok(ledger) = self.nmk_ledger_mut(index)
+        {
+            ledger.change_routes(routes, crate::file_sink::now_ms());
+            ledger.follow_titles(&titles);
+        }
+        let slot = &mut self.slots[index];
+        if let Some(view) = slot.nmk.as_mut() {
+            view.followed = Some(slot.data.nmk_ledger.rev());
         }
     }
 

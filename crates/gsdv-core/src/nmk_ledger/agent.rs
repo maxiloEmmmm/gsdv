@@ -21,7 +21,7 @@ macro_rules! role_rules {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentRole {
-    /// The NS's Main conversation: overall scheduling, proposals, the user's pending items.
+    /// The NS's Main conversation: overall scheduling, its N and M, the user's pending items.
     Main,
     /// Talks with the user about documents; submits requirements to its bound M.
     N,
@@ -65,8 +65,12 @@ pub struct Agent {
     pub ns: String,
     /// Its role, e.g. M.
     pub role: AgentRole,
-    /// User-visible name, e.g. "ui-entry".
+    /// User-visible name, e.g. "ui-entry"; that of a document's N is the document's title.
     pub label: String,
+    /// The document an N talks about (repository, project or task), at most one N each, e.g.
+    /// Some("shop#p1/t1"); None for one created by name, and for other roles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
     /// The session to resume, by the CLI that made it, e.g. Codex -> "0199…": one entry, only an
     /// older ledger may hold one per CLI. Written by `conversation.rs`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -103,6 +107,7 @@ impl Agent {
             ns: ns.to_owned(),
             role,
             label: label.to_owned(),
+            node: None,
             sessions: BTreeMap::new(),
             session_providers: BTreeMap::new(),
             former: None,
@@ -154,6 +159,39 @@ impl Ledger {
         };
         self.agents.insert(id.clone(), Agent::new(ns, role, label));
         Ok(id)
+    }
+
+    /// The N of a document, e.g. "shop#p1/t1" -> Some("n3"); none opened yet -> None.
+    pub fn n_of(&self, node: &str) -> Option<&str> {
+        self.agents
+            .iter()
+            .find(|(_, agent)| agent.node.as_deref() == Some(node))
+            .map(|(id, _)| id.as_str())
+    }
+
+    /// The N of a document, created when it has none: in the document's NS, else (it belongs to
+    /// none yet) in `ns`, where the user opened it. Example: ("shop#p1/t1", "导出", "search")
+    /// written by c-main -> "n3" of NS main; again, from any NS -> "n3".
+    pub fn open_n_of(&mut self, node: &str, title: &str, ns: &str) -> Result<String, LedgerError> {
+        if let Some(id) = self.n_of(node) {
+            return Ok(id.to_owned());
+        }
+        let ns = self.ns_home(node).unwrap_or(ns).to_owned();
+        let id = self.add_agent(&ns, AgentRole::N, title)?;
+        if let Some(agent) = self.agents.get_mut(&id) {
+            agent.node = Some(node.to_owned());
+        }
+        Ok(id)
+    }
+
+    /// Name each document's N after its document again. Example: n3 of shop#p1/t1, renamed to
+    /// 「导出 CSV」 -> label "导出 CSV".
+    pub fn follow_titles(&mut self, titles: &BTreeMap<String, String>) {
+        for (id, title) in titles {
+            if let Some(agent) = self.agents.get_mut(id) {
+                agent.label.clone_from(title);
+            }
+        }
     }
 
     /// Mark an M stopped (or started again) by its Main or the user; gsdv does not start a stopped one by

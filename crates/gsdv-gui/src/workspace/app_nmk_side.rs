@@ -48,7 +48,9 @@ pub(super) enum Hit {
     Tab(Tab),
     /// `>_` of an N or M: its terminal opens, e.g. Agent("n1").
     Agent(String),
-    /// The fold caret of a document node, by spec ID, e.g. Fold("shop#p1").
+    /// A document of tab N without an N yet: its N is created and opens, e.g. Node("shop#p1/t1").
+    Node(String),
+    /// The fold caret of a document node, by spec ID, or 「已完成 N 个」, e.g. Fold("shop#p1").
     Fold(String),
     /// A document node: its document opens in the center, e.g. Doc("shop#p1/t1").
     Doc(String),
@@ -96,23 +98,31 @@ enum Line {
         /// Dimmed text at the right edge, e.g. "12 min ago"; empty shows none.
         age: String,
     },
-    /// A document node, e.g. "导出 Δ1" at depth 2, folded.
+    /// A row of a document tree, e.g. "导出 Δ1" at depth 2, folded.
     Node {
-        /// Its text with marks, e.g. "导出 Δ1 R".
+        /// Its text with marks, e.g. "导出 Δ1".
         text: String,
+        /// Its tone, e.g. Warn for one without an M.
+        tone: Tone,
         /// Its depth under the tree's top.
         depth: usize,
         /// Some(open) when shown rows sit under it; None for a leaf or a reference.
         fold: Option<bool>,
-        /// Its spec ID, e.g. "shop#p1/t1".
-        node: String,
-        /// A reference row: a part in another repository (dimmed, link icon).
-        reference: bool,
+        /// What the caret folds, e.g. "shop#p1/t1".
+        key: String,
+        /// Leading icon in the place of a leaf's caret.
+        icon: egui_antd::OfficialIcon,
+        /// What a click beside the caret does, e.g. Doc("shop#p1/t1").
+        hit: Hit,
+        /// Highlighted: what the center shows.
+        selected: bool,
+        /// Dimmed text at the right edge, e.g. "In use >_"; empty shows none.
+        trailing: String,
     },
 }
 
 /// Paint the column into `ui` and report a click into `hit`. Example: Main with tab N ->
-/// "NS", "Overview", "Main ?1 Δ0", "+ NS", "N", "M", "Documents", "Main / N", "n1 · ui  >_ In use", …,
+/// "NS", "Overview", "Main ?1 Δ0", "+ NS", "N", "M", "Documents", "Main / N", "n1 · ui" "In use >_", …,
 /// "Pending (1)", "Main", "d1 m1 …".
 pub(super) fn side(
     ui: &mut Ui,
@@ -272,9 +282,9 @@ fn tab_rows(
     // The main dialogue has no row of its own in the tabs: what it needs comes first in each.
     let mut lines: Vec<Line> = note_lines(ns, &ns.main).collect();
     lines.extend(match state.tab {
-        Tab::N => n_lines(model, ns, language),
+        Tab::N => n_lines(model, ns, &state.unfolded, language),
         Tab::M => m_lines(model, ns, language),
-        Tab::Documents => doc_lines(model, ns, &state.unfolded),
+        Tab::Documents => doc_lines(model, ns, &state.unfolded, language),
     });
     paint_lines(ui, "nmk-tab-rows", &lines, (model, language), hit);
 }
@@ -320,10 +330,14 @@ fn ns_counts(ns: &NsView) -> String {
     text
 }
 
-/// What the user has to see to on agent `id` (no git identity, 没连上, a target branch behind its
-/// remote), one wrapped warning each. Example: m1 without an identity -> ["没有 git 身份：…"].
+/// What the user has to see to on agent `id` of `ns`. Example: "m1" -> its [`notes`].
 fn note_lines(ns: &NsView, id: &str) -> impl Iterator<Item = Line> {
-    let notes = ns.notes.get(id).into_iter().flatten();
+    notes(ns.notes.get(id).into_iter().flatten())
+}
+
+/// Notes (no git identity, 没连上, a target branch behind its remote), one wrapped warning each.
+/// Example: m1 without an identity -> ["没有 git 身份：…"].
+fn notes<'a>(notes: impl Iterator<Item = &'a String>) -> impl Iterator<Item = Line> {
     notes.map(|note| Line::Text(note.clone(), Tone::Warn))
 }
 
@@ -343,36 +357,72 @@ fn flight_line(lead: &str, flight: &Flight, k: &str, language: AppLanguage) -> L
     Line::Text(text, tone)
 }
 
-/// The N tab: each N with `>_` and 在用 / 已休眠, and a launch failure under it.
-/// Example: ["n1 · ui  >_ In use"].
-fn n_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
-    if ns.n.is_empty() {
+/// The N tab ([`NmkView::n_lines`]): each document with its N's 在用 / 已休眠 and `>_` at the right
+/// edge (「没有 M」 in place of the state: the icon tells that too), 「已完成 N 个」, the other N; a launch
+/// failure under its N. Example: ["shop" ">_", "导出" "In use >_", "2 finished" (closed)].
+fn n_lines(
+    model: &NmkView,
+    ns: &NsView,
+    unfolded: &BTreeSet<String>,
+    language: AppLanguage,
+) -> Vec<Line> {
+    let rows = model.n_lines(ns, unfolded, language);
+    if rows.is_empty() {
         return vec![Line::Text(
             i18n::text(language, "No N yet").to_owned(),
             Tone::Muted,
         )];
     }
     let mut lines = Vec::new();
-    for n in &ns.n {
-        let state = if n.live.running { "In use" } else { "Parked" };
-        lines.push(Line::Row {
-            text: format!("{} · {}  >_ {}", n.id, n.label, i18n::text(language, state)),
-            tone: if n.live.running {
-                Tone::Normal
-            } else {
-                Tone::Muted
+    for row in rows {
+        let running = row.n.as_ref().is_some_and(|n| n.live.running);
+        let trailing = match &row.n {
+            _ if row.no_m => format!("{} >_", i18n::text(language, "No M")),
+            Some(_) if running => format!("{} >_", i18n::text(language, "In use")),
+            Some(_) => format!("{} >_", i18n::text(language, "Parked")),
+            None if row.node => ">_".to_owned(),
+            None => String::new(),
+        };
+        lines.push(Line::Node {
+            text: row.text,
+            tone: match row.n {
+                _ if row.no_m => Tone::Warn,
+                Some(_) if !running => Tone::Muted,
+                None if !row.node => Tone::Muted,
+                _ => Tone::Normal,
             },
-            icon: Some(live_icon(n.live)),
-            hit: Hit::Agent(n.id.clone()),
-            selected: model.center.agent() == Some(n.id.as_str()),
-            age: String::new(),
+            depth: row.depth,
+            fold: row.fold,
+            icon: row
+                .n
+                .as_ref()
+                .map_or_else(|| outlined("file-text"), |n| live_icon(n.live)),
+            hit: match (&row.n, row.node) {
+                (Some(n), _) => Hit::Agent(n.id.clone()),
+                (None, true) => Hit::Node(row.key.clone()),
+                (None, false) => Hit::Fold(row.key.clone()),
+            },
+            selected: row
+                .n
+                .as_ref()
+                .is_some_and(|n| model.center.agent() == Some(n.id.as_str())),
+            key: row.key,
+            trailing,
         });
-        lines.extend(note_lines(ns, &n.id));
+        let Some(n) = &row.n else {
+            continue;
+        };
+        lines.extend(notes(model.n_notes(&n.id)));
         if let Some(status) = model.statuses.get(&n.id) {
             lines.push(Line::Text(format!("   {status}"), Tone::Muted));
         }
     }
     lines
+}
+
+/// An outlined Ant icon, e.g. "link".
+fn outlined(name: &'static str) -> egui_antd::OfficialIcon {
+    egui_antd::OfficialIcon::find(name, egui_antd::IconStyle::Outlined).expect("bundled Ant icon")
 }
 
 /// The M tab: each M with `>_`, its process, declared K, unread mail and marks, then its open
@@ -445,7 +495,12 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
 
 /// 文档: the NS's unfinished document tree (folded until unfolded). Example: ["workspace"
 /// (folded)].
-fn doc_lines(model: &NmkView, ns: &NsView, unfolded: &BTreeSet<String>) -> Vec<Line> {
+fn doc_lines(
+    model: &NmkView,
+    ns: &NsView,
+    unfolded: &BTreeSet<String>,
+    language: AppLanguage,
+) -> Vec<Line> {
     let mut lines = Vec::new();
     for (at, fold) in model.doc_rows(ns, unfolded) {
         let row = &model.tree[at];
@@ -454,15 +509,25 @@ fn doc_lines(model: &NmkView, ns: &NsView, unfolded: &BTreeSet<String>) -> Vec<L
         if open_changes > 0 {
             text.push_str(&format!(" Δ{open_changes}"));
         }
-        if row.route.is_some() {
-            text.push_str(" R");
-        }
+        let no_m = row.marks_no_m(fold);
         lines.push(Line::Node {
             text,
+            tone: match (row.reference, no_m) {
+                (true, _) => Tone::Muted,
+                (false, true) => Tone::Warn,
+                (false, false) => Tone::Normal,
+            },
             depth: row.depth,
             fold,
-            node: row.node.clone(),
-            reference: row.reference,
+            key: row.node.clone(),
+            icon: outlined(if row.reference { "link" } else { "file-text" }),
+            hit: Hit::Doc(row.node.clone()),
+            selected: false,
+            trailing: if no_m {
+                i18n::text(language, "No M").to_owned()
+            } else {
+                String::new()
+            },
         });
     }
     lines
@@ -545,7 +610,7 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
 }
 
 /// Paint `lines` in a vertical scroll area and report a click. A click on a node's caret
-/// folds it; elsewhere on the node opens its document; a right click on an agent's row opens
+/// folds it; elsewhere on the node does what the row is for; a right click on an agent's row opens
 /// its menu. Example: a click on "d1 m1 …" -> Some(Pending("d1")).
 fn paint_lines(
     ui: &mut Ui,
@@ -558,10 +623,16 @@ fn paint_lines(
         .id_salt(id)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let color = |tone: Tone| match tone {
+                Tone::Normal => None,
+                Tone::Muted => Some(theme::muted()),
+                Tone::Warn => Some(theme::warning()),
+            };
             for line in lines {
-                match line {
+                let (response, row_hit) = match line {
                     Line::Head(text) => {
                         egui_antd::typography(ui, egui_antd::TextKind::Strong, text);
+                        continue;
                     }
                     Line::Text(text, tone) => {
                         let kind = match tone {
@@ -570,6 +641,7 @@ fn paint_lines(
                             Tone::Warn => egui_antd::TextKind::Warning,
                         };
                         egui_antd::typography(ui, kind, text);
+                        continue;
                     }
                     Line::Row {
                         text,
@@ -579,55 +651,42 @@ fn paint_lines(
                         selected,
                         age,
                     } => {
-                        let color = match tone {
-                            Tone::Normal => None,
-                            Tone::Muted => Some(theme::muted()),
-                            Tone::Warn => Some(theme::warning()),
+                        let options = egui_antd::TreeItemOptions {
+                            selected: *selected,
+                            icon: *icon,
+                            color: color(*tone),
+                            trailing: (!age.is_empty()).then_some(age),
+                            ..Default::default()
                         };
-                        let response = egui_antd::tree_item(
-                            ui,
-                            text,
-                            egui_antd::TreeItemOptions {
-                                selected: *selected,
-                                icon: *icon,
-                                color,
-                                trailing: (!age.is_empty()).then_some(age),
-                                ..Default::default()
-                            },
-                        );
+                        let response = egui_antd::tree_item(ui, text, options);
                         if response.clicked() {
                             *hit = Some(row_hit.clone());
                         }
-                        if let Hit::Agent(id) = row_hit {
-                            egui_antd::context_menu(ui, &response, |ui| {
-                                agent_menu(ui, model, id, language, hit);
-                            });
-                        }
+                        (response, row_hit)
                     }
                     Line::Node {
                         text,
+                        tone,
                         depth,
                         fold,
-                        node,
-                        reference,
+                        key,
+                        icon,
+                        hit: row_hit,
+                        selected,
+                        trailing,
                     } => {
                         // Leaves carry an icon in the caret's slot so titles line up.
-                        let leaf = if *reference { "link" } else { "file-text" };
-                        let response = egui_antd::tree_item(
-                            ui,
-                            text,
-                            egui_antd::TreeItemOptions {
-                                depth: *depth,
-                                indent: Some(INDENT),
-                                expanded: *fold,
-                                icon: egui_antd::OfficialIcon::find(
-                                    leaf,
-                                    egui_antd::IconStyle::Outlined,
-                                ),
-                                color: reference.then(theme::muted),
-                                ..Default::default()
-                            },
-                        );
+                        let options = egui_antd::TreeItemOptions {
+                            selected: *selected,
+                            depth: *depth,
+                            indent: Some(INDENT),
+                            expanded: *fold,
+                            icon: Some(*icon),
+                            color: color(*tone),
+                            trailing: (!trailing.is_empty()).then_some(trailing),
+                            ..Default::default()
+                        };
+                        let response = egui_antd::tree_item(ui, text, options);
                         if response.clicked() {
                             // The caret sits in the first row-height of the node's indent.
                             let caret = response.rect.left()
@@ -639,12 +698,18 @@ fn paint_lines(
                                     .interact_pointer_pos()
                                     .is_some_and(|pos| pos.x < caret);
                             *hit = Some(if on_caret {
-                                Hit::Fold(node.clone())
+                                Hit::Fold(key.clone())
                             } else {
-                                Hit::Doc(node.clone())
+                                row_hit.clone()
                             });
                         }
+                        (response, row_hit)
                     }
+                };
+                if let Hit::Agent(id) = row_hit {
+                    egui_antd::context_menu(ui, &response, |ui| {
+                        agent_menu(ui, model, id, language, hit);
+                    });
                 }
             }
         });

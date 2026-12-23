@@ -79,6 +79,9 @@ pub struct WorkspaceNodes {
     /// The ledger revision whose changes have their state times, e.g. Some(12). Written only by
     /// `stamp.rs`.
     pub(super) stamped: Option<u64>,
+    /// The ledger revision last brought in line with the loaded documents, e.g. Some(12); None
+    /// after a load. Written only by `doc_route.rs` (`nmk_follow_docs`) and the load.
+    pub(super) followed: Option<u64>,
     /// Git identity of the repositories the M commit in; written only by `identity.rs`.
     pub(super) identity: super::identity::IdentityState,
     /// Starts waiting for the lease or identity check, e.g. the click on NS shop; written only by
@@ -325,11 +328,13 @@ impl WorkspaceRuntime {
         };
         view.requirements = requirements;
         view.facts = facts;
+        view.followed = None;
         self.workspace_env_sync(path);
         // Changed documents go to their M first, so a held reply carries where they went.
         self.nmk_route_docs(path);
         self.nmk_release_spec_replies(path);
         if let Some(index) = self.slot_index_by_path(path) {
+            self.nmk_follow_docs(index);
             self.nmk_line_loaded(index);
         }
         self.mark_render_dirty();
@@ -415,15 +420,23 @@ impl WorkspaceRuntime {
         let handover = choice.handover();
         // An M comes back to its inbox first: a Resume mail names its K with work, and the
         // nudge is its first prompt (scenario 18). The others wait for the user, but in a session
-        // that replaces their conversation they first read where it was.
+        // that replaces their conversation they first read where it was, and a document's N in its
+        // first session reads the document the user clicked.
         let first_prompt = match role {
             AgentRole::M => {
                 self.nmk_m_comes_back(index, id, handover.as_deref())?;
                 Some(crate::nmk_nudge::FIRST_TEXT)
             }
-            AgentRole::Main | AgentRole::N => handover
-                .is_some()
-                .then_some(crate::nmk_nudge::HANDOVER_TEXT),
+            AgentRole::Main | AgentRole::N if handover.is_some() => {
+                Some(crate::nmk_nudge::HANDOVER_TEXT)
+            }
+            AgentRole::N if choice.session.is_none() => self
+                .nmk_ledger(index)?
+                .agents
+                .get(id)
+                .and_then(|agent| agent.node.as_ref())
+                .map(|_| crate::nmk_nudge::NODE_TEXT),
+            AgentRole::Main | AgentRole::N => None,
         };
         let slot = &self.slots[index];
         let ledger = self.nmk_ledger(index)?;
@@ -443,7 +456,11 @@ impl WorkspaceRuntime {
             effort,
             provider,
         } = choice.role;
-        let prompt = role_prompt::role_prompt(id, role, &agent.label, &ns_label);
+        let about = agent.node.as_deref().map(|node| {
+            let doc = self.nmk_spec_node(index, node);
+            role_prompt::about(node, doc, &ws.path)
+        });
+        let prompt = role_prompt::role_prompt(id, role, &agent.label, &ns_label, about.as_deref());
         let path = ws.path.clone();
         let mut metadata = TerminalWorkspaceMetadata::from_workspace(ws);
         metadata.name = format!("{} · {}", ns_label, agent.label);

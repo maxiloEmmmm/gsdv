@@ -122,6 +122,7 @@ const messages = new Map([
   ["Unclaimed work", ["有在途变更没人做", "未着手の変更あり"]],
   ["Unread {count}", ["未读 {count}", "未読 {count}"]],
   ["No N yet", ["还没有 N", "N はまだありません"]],
+  ["No M", ["没有 M", "M なし"]],
   ["No M yet", ["还没有 M", "M はまだありません"]],
   ["In use", ["在用", "使用中"]],
   ["Parked", ["已休眠", "休止中"]],

@@ -2,8 +2,8 @@
 //! overview of every front end): repository > project > task > step in preorder, and after a
 //! node's subtree a `↗` row for each part its References name in another repository. A row
 //! carries its spec ID, title and document, the M that owns it (its own assignment or the
-//! nearest assigned ancestor's, [`crate::nmk_ledger::Ledger::owner_entry`]), its open changes
-//! with their states, how many open changes sit under it, and the pending questions on them.
+//! nearest assigned ancestor's, [`crate::nmk_ledger::Ledger::owner_entry`]), the NS it is listed
+//! in, the N that talks about it, its open changes with their states, how many open changes sit under it, and the pending questions on them.
 //! Folds, filters and selection are the front end's ([`visible`] helps). Built from loaded data
 //! only (the requirement projection, the ledger, the reference graph), never per frame.
 use crate::data::WorkflowAgentTargetKind;
@@ -68,15 +68,20 @@ pub struct Row {
     pub completed: bool,
     /// The M its document changes go to; None when nothing above it is assigned.
     pub owner: Option<Owner>,
+    /// The NS it is listed in, e.g. "main" ([`Ledger::ns_of`]).
+    pub ns: String,
+    /// The N of this document, e.g. Some("n3"); None until someone opens it, never on a step.
+    pub n: Option<String>,
     /// Its own open changes, oldest first.
     pub flights: Vec<Flight>,
     /// Open changes on nodes under it, e.g. 3.
     pub in_flight_below: usize,
     /// Pending questions on its own open changes, e.g. 1.
     pub questions: usize,
-    /// The pending "which M" question of this node (a changed document no M owns), e.g.
-    /// Some("d7").
+    /// The pending "which M" item on this node (steps no M owns), e.g. Some("d7").
     pub route: Option<String>,
+    /// Steps to do on or under it that no M owns, e.g. 2.
+    pub without_m: usize,
 }
 
 impl Row {
@@ -84,6 +89,20 @@ impl Row {
     /// Example: a ticked step with an open change (its text changed) -> true.
     pub fn unfinished(&self) -> bool {
         !self.completed || !self.flights.is_empty() || self.in_flight_below > 0
+    }
+
+    /// Whether a front end marks it 「没有 M」: a step or task with steps no M owns; a project or
+    /// repository only while folded (`fold`), standing for what is under it. Example: task t1 with
+    /// one such step -> true; its project unfolded -> false, folded -> true.
+    pub fn marks_no_m(&self, fold: Option<bool>) -> bool {
+        self.without_m > 0
+            && (matches!(self.level, Level::Task | Level::Step) || fold == Some(false))
+    }
+
+    /// Whether it belongs to NS `ns`: it is listed there, or a change of that NS works on it.
+    /// Example: an unowned task c-search wrote -> true for "search", false for "main".
+    pub fn in_ns(&self, ns: &str) -> bool {
+        self.ns == ns || self.flights.iter().any(|flight| flight.ns == ns)
     }
 }
 
@@ -109,12 +128,15 @@ pub fn rows(requirements: &[NmkRequirement], ledger: &Ledger, graph: &Graph) -> 
         .enumerate()
         .map(|(at, node)| own_row(node, depth(&parent_of, at), ledger))
         .collect();
-    // Count each node's open changes on every ancestor.
+    // Count each node's open changes and each step without an M on every ancestor.
     for at in 0..own.len() {
         let count = own[at].flights.len();
+        let step = own[at].level == Level::Step;
+        let without_m = if step { own[at].without_m } else { 0 };
         let mut up = parent_of[at];
         while let Some(parent) = up {
             own[parent].in_flight_below += count;
+            own[parent].without_m += without_m;
             up = parent_of[parent];
         }
     }
@@ -164,7 +186,7 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
         .iter()
         .find(|(_, question)| {
             question.state == QState::Pending
-                && matches!(&question.kind, QKind::Route { node: routed, .. } if *routed == node.spec_id)
+                && matches!(&question.kind, QKind::Route { node: routed } if *routed == node.spec_id)
         })
         .map(|(id, _)| id.clone());
     let owner = ledger.owner_entry(&node.spec_id).map(|(at, m)| Owner {
@@ -172,16 +194,11 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
         at: at.to_owned(),
         inherited: at != node.spec_id,
     });
-    let title = if level == Level::Repo && !node.spec_id.is_empty() {
-        node.spec_id.clone()
-    } else {
-        node.label.clone()
-    };
     Row {
         level,
         depth,
         node: node.spec_id.clone(),
-        title,
+        title: node.title().to_owned(),
         path: node.path.clone(),
         document: node.document.clone(),
         reference: false,
@@ -190,10 +207,13 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
         branch: false,
         completed: level != Level::Repo && node.completed,
         owner,
+        ns: ledger.ns_of(&node.spec_id).to_owned(),
+        n: ledger.n_of(&node.spec_id).map(str::to_owned),
         flights,
         in_flight_below: 0,
         questions,
         route,
+        without_m: usize::from(ledger.needs_m(node)),
     }
 }
 

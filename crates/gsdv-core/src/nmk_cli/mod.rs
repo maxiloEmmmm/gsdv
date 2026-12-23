@@ -110,12 +110,26 @@ pub enum Command {
         /// `--before N`: what is older than position N, as the last page said.
         before: Option<u64>,
     },
-    /// Main: a proposal the user confirms in 待确认, e.g. `propose bind n1 m2 "…"`.
-    Propose {
-        /// What it does.
-        what: Proposal,
-        /// One line why.
-        reason: String,
+    /// Main: create an NS, N or M the user agreed to, e.g. `m new billing`.
+    New {
+        /// What.
+        what: NewWhat,
+        /// Its name; an NS's is its ID too, e.g. "search".
+        name: String,
+    },
+    /// Main, an N for itself: bind an N to an M, e.g. `bind n1 m2`.
+    Bind {
+        /// The N, e.g. "n1".
+        n: String,
+        /// The M, e.g. "m2".
+        m: String,
+    },
+    /// Main, an N for itself: remove an N–M binding, e.g. `unbind n1 m2`.
+    Unbind {
+        /// The N.
+        n: String,
+        /// The M.
+        m: String,
     },
     /// Main: answer the NS's focus question, e.g. `answer d155 "用 CSV"` / `--yes` / `--no R`.
     Answer {
@@ -124,17 +138,20 @@ pub enum Command {
         /// The answer.
         body: AnswerBody,
     },
-    /// Main: hand a document node to an M, e.g. `assign shop#p1/t1 m2`.
+    /// Main, an N for a node without an M: hand a document node to an M, e.g. `assign shop#p1/t1
+    /// m2` / `assign shop#p1/t1 --new billing`.
     Assign {
         /// The node.
         node: String,
         /// The M.
-        m: String,
+        to: AssignTo,
     },
-    /// Main: stop an M (`m stop M`); with open changes it asks the user first.
+    /// Main: stop an M; with open changes only by `--force`, e.g. `m stop m1 --force`.
     MStop {
         /// The M, e.g. "m1".
         m: String,
+        /// The user agreed to leave its open changes where they are.
+        force: bool,
     },
     /// Main: start a stopped M again (`m start M`).
     MStart {
@@ -356,50 +373,38 @@ pub enum Command {
     },
 }
 
-/// What a Main proposes, e.g. Bind {n1, m2}.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Proposal {
-    /// A new NS, e.g. "search".
-    Ns {
-        /// Its ID and name.
-        name: String,
-    },
-    /// A new N in the caller's NS.
-    N {
-        /// Its name, e.g. "ui-entry".
-        name: String,
-    },
-    /// A new M in the caller's NS.
-    M {
-        /// Its name, e.g. "billing".
-        name: String,
-    },
-    /// Bind an N to an M.
-    Bind {
-        /// The N, e.g. "n1".
-        n: String,
-        /// The M, e.g. "m2".
-        m: String,
-    },
-    /// Remove an N–M binding.
-    Unbind {
-        /// The N.
-        n: String,
-        /// The M.
-        m: String,
-    },
+/// What `new` creates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewWhat {
+    /// An NS with its main dialogue.
+    Ns,
+    /// An N in the caller's NS.
+    N,
+    /// An M in the caller's NS.
+    M,
 }
 
-/// The Main's answer to a question, e.g. Text("用 CSV"), or Yes / No for a proposal.
+/// The M of an `assign`, e.g. M("m2").
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssignTo {
+    /// This one.
+    M(String),
+    /// `--new NAME`: one created for it, e.g. "billing".
+    New(String),
+}
+
+/// The Main's answer to a question, e.g. Text("用 CSV"), or Yes / No to a "which M" item.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnswerBody {
     /// The conclusion in words.
     Text(String),
-    /// `--yes`: confirm a proposal or a stop.
-    Yes,
-    /// `--no REASON`: reject it.
+    /// `--yes [NAME]`: what the item recommends, or a new M; NAME names the new one, e.g.
+    /// Some("billing").
+    Yes(Option<String>),
+    /// `--no REASON`: no M for now.
     No(String),
 }
 
@@ -420,7 +425,13 @@ impl Command {
             Self::Log { .. } => "log",
             Self::Overview => "overview",
             Self::History { .. } => "history",
-            Self::Propose { .. } => "propose",
+            Self::New { what, .. } => match what {
+                NewWhat::Ns => "ns new",
+                NewWhat::N => "n new",
+                NewWhat::M => "m new",
+            },
+            Self::Bind { .. } => "bind",
+            Self::Unbind { .. } => "unbind",
             Self::Answer { .. } => "answer",
             Self::Assign { .. } => "assign",
             Self::MStop { .. } => "m stop",
@@ -504,13 +515,15 @@ Any role (read-only):
   overview                                 the whole workspace as Markdown
   history [--before N]                     your conversation before the CLI or provider changed (K: --as kNN history)
 Read commands: 20 per minute per caller, each K name its own count.
-Main dialogue (c):
-  propose ns NAME REASON | propose n|m NAME REASON | propose bind|unbind N M REASON
-  answer D TEXT | answer D --yes | answer D --no REASON
-                                           only the question the user opened
+Main dialogue (c), each once the user said yes in your conversation:
+  assign NODE M | assign NODE --new NAME   hand a document node to an M, or to a new one
+  m new NAME | n new NAME | ns new NAME    create an M or N in your NS; an NS (c-main only)
+  bind N M | unbind N M
+  m stop M [--force] | m start M           --force: also with open changes
+Main dialogue (c), for the question the user opened:
+  answer D TEXT | answer D --yes [NAME] | answer D --no REASON
+                                           which M gets a document: M's ID, --yes or --no
   withdraw D REASON
-  assign NODE M                            hand a document node to an M
-  m stop M | m start M
   cancel C REASON
   spec …, fact, branch, amend              as N
 N:
@@ -525,6 +538,8 @@ N:
   branch [REPO|REPO#STEP [BRANCH [--from BASE] | --unset]]
   amend C --invalidates CASE [--invalidates CASE]… TEXT
   cancel C REASON
+  assign NODE M | assign NODE --new NAME   once the user said yes; only a node without an M
+  bind N M | unbind N M                    N is you
 M:
   inbox
   start NODE                               open a development change on a step

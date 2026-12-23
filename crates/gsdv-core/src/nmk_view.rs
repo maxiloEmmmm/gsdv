@@ -20,7 +20,10 @@ use std::sync::Arc;
 
 #[path = "nmk_view_agent.rs"]
 mod agent;
+#[path = "nmk_view_n.rs"]
+mod n_tab;
 pub use agent::{AgentOp, OpEntry};
+pub use n_tab::{DONE_KEY, NLine, NTab};
 
 /// Newest document changes the view keeps, e.g. 30.
 const DOC_CHANGES: usize = 30;
@@ -81,6 +84,7 @@ impl NmkAction {
         match self {
             Self::OpenNs(_)
             | Self::OpenAgent(_)
+            | Self::OpenNode { .. }
             | Self::OpenDoc(_)
             | Self::OpenRevision(_)
             | Self::OpenOverview
@@ -105,6 +109,14 @@ pub enum NmkAction {
     OpenNs(String),
     /// `>_` of an N or M: open its terminal, e.g. OpenAgent("n1").
     OpenAgent(String),
+    /// A document of tab N without an N yet: create its N and open it, e.g. {ns: "main", node:
+    /// "shop#p1/t1"} -> "n3" runs and shows.
+    OpenNode {
+        /// The NS whose tab was clicked; it takes the N when the document belongs to no NS.
+        ns: String,
+        /// The repository, project or task, by spec ID.
+        node: String,
+    },
     /// Click on a 文档 node: its document in the center, e.g. OpenDoc("shop#p1/t1").
     OpenDoc(String),
     /// Click on a 文档变更 row: the revision of its commit in the center, e.g. OpenRevision(17).
@@ -162,6 +174,7 @@ impl NmkAction {
             Self::OpenDoc(node) => node != shown,
             Self::OpenNs(_)
             | Self::OpenAgent(_)
+            | Self::OpenNode { .. }
             | Self::OpenRevision(_)
             | Self::OpenOverview
             | Self::CloseDoc
@@ -192,7 +205,7 @@ impl NmkModelSettings {
     }
 }
 
-/// One N of an NS tab, e.g. {n1, "ui", running} shown as 在用.
+/// One N as the views show it, e.g. {n1, "ui", running} shown as 在用.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NRow {
     /// Agent ID, e.g. "n1".
@@ -256,12 +269,14 @@ pub struct NsView {
     pub pending: Vec<QuestionView>,
     /// Its open changes in ID order (the NS row's count).
     pub in_flight: Vec<Flight>,
-    /// The N tab: its N in ID order.
+    /// Its N in ID order, those of documents included.
     pub n: Vec<NRow>,
+    /// What its N tab lists.
+    pub n_tab: NTab,
     /// The M tab: its M with their open changes and marks.
     pub m: Vec<MRow>,
-    /// Which rows of [`NmkView::tree`] its 文档 tab shows: unfinished nodes of this NS (an unowned
-    /// node belongs to Main) and the rows above them.
+    /// Which rows of [`NmkView::tree`] its 文档 tab shows: unfinished nodes of this NS
+    /// ([`Row::in_ns`]) and the rows above them.
     pub tree_shown: Vec<bool>,
     /// One of its M is 停摆 (open work nobody claimed, the M not running).
     pub stall: bool,
@@ -327,7 +342,16 @@ impl NmkView {
         ns: &NsView,
         unfolded: &std::collections::BTreeSet<String>,
     ) -> Vec<(usize, Option<bool>)> {
-        let shown = &ns.tree_shown;
+        self.fold_rows(&ns.tree_shown, unfolded)
+    }
+
+    /// The `shown` rows of the tree with `unfolded` open, each with its fold state, as
+    /// [`NmkView::doc_rows`] tells it.
+    fn fold_rows(
+        &self,
+        shown: &[bool],
+        unfolded: &std::collections::BTreeSet<String>,
+    ) -> Vec<(usize, Option<bool>)> {
         // Rows with a shown row right under them: only those fold.
         let mut has_child = vec![false; self.tree.len()];
         for (at, row) in self.tree.iter().enumerate() {
@@ -484,7 +508,7 @@ fn ns_view(source: &ViewSource<'_>, tree: &[Row], id: &str) -> NsView {
         .iter()
         .filter(|question| matches!(question.kind, QKind::Route { .. }))
         .count();
-    let tree_shown = nmk_tree::visible(tree, |row| row.unfinished() && row_in_ns(ledger, row, id));
+    let tree_shown = nmk_tree::visible(tree, |row| row.unfinished() && row.in_ns(id));
     let main_live = live(&main);
     let mut notes: BTreeMap<String, Vec<String>> =
         m.iter().map(|row| (row.id.clone(), row.notes())).collect();
@@ -507,25 +531,10 @@ fn ns_view(source: &ViewSource<'_>, tree: &[Row], id: &str) -> NsView {
         route,
         pending,
         in_flight,
+        n_tab: NTab::of(tree, ledger, id),
         n,
         m,
         tree_shown,
-    }
-}
-
-/// Whether a tree row belongs to NS `ns`: its owner M is in it, one of its open changes is, or
-/// nobody owns it and `ns` is Main. Example: a step owned by m2 of "search" -> true for
-/// "search", false for "main"; an unowned task -> true for "main".
-fn row_in_ns(ledger: &Ledger, row: &Row, ns: &str) -> bool {
-    let owner_ns = row
-        .owner
-        .as_ref()
-        .and_then(|owner| ledger.agents.get(&owner.m))
-        .map(|agent| agent.ns.as_str());
-    match owner_ns {
-        Some(owner) if owner == ns => true,
-        None if ns == MAIN_NS => true,
-        _ => row.flights.iter().any(|flight| flight.ns == ns),
     }
 }
 
@@ -540,7 +549,7 @@ fn question_view(
 ) -> QuestionView {
     let ledger = source.ledger;
     let node = match &question.kind {
-        QKind::Route { node, .. } => Some(node.clone()),
+        QKind::Route { node } => Some(node.clone()),
         _ => question
             .change
             .as_ref()

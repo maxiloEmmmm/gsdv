@@ -17,7 +17,7 @@ use crate::nmk_ledger::EnvironmentPause;
 use crate::nmk_overview::Overview;
 use crate::nmk_read::{Flight, Live, MRow};
 use crate::nmk_tree::Level;
-use crate::nmk_view::{NRow, NmkAction, NmkView, NsView, QuestionView};
+use crate::nmk_view::{DONE_KEY, NLine, NmkAction, NmkView, NsView, QuestionView};
 use crate::panel::model::{BlockBuffer, PanelBlock, WorkspacePanels};
 use crate::panel::protocol::{BlockKind, StepState};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -125,6 +125,8 @@ pub enum NmkApiPayload {
     Snapshot(NmkSnapshot),
     /// The overview page's model; None until the workspace's NMK view exists.
     Overview(Option<Arc<Overview>>),
+    /// An action was carried out; for one that opened a document's N, that N, e.g. Some("n3").
+    Done(Option<String>),
     /// The agent's activity and panels with the state they were read at; None when unchanged.
     Panels(Option<(PanelState, NmkPanels)>),
 }
@@ -150,6 +152,14 @@ pub enum NmkWebActionKind {
     OpenNs {
         /// NS ID, e.g. "main".
         ns: String,
+    },
+    /// Click on a document of tab N without an N yet, e.g. {"type":"open_node","ns":"main","node":
+    /// "shop#p1/t1"} -> its N is created and runs; the reply names it.
+    OpenNode {
+        /// The NS whose tab was clicked, e.g. "main".
+        ns: String,
+        /// The document's spec ID.
+        node: String,
     },
     /// Click on a 待确认 item, e.g. {"type":"pending","id":"d155"}.
     Pending {
@@ -177,6 +187,10 @@ impl NmkWebActionKind {
             Self::OpenNs { ns } => filled(ns)
                 .map(NmkAction::OpenNs)
                 .ok_or("ns must not be empty"),
+            Self::OpenNode { ns, node } => match (filled(ns), filled(node)) {
+                (Some(ns), Some(node)) => Ok(NmkAction::OpenNode { ns, node }),
+                _ => Err("ns and node must not be empty"),
+            },
             Self::Pending { id } => filled(id)
                 .map(NmkAction::Pending)
                 .ok_or("id must not be empty"),
@@ -270,7 +284,7 @@ struct NsJson<'a> {
     /// Its open changes (the row's count).
     in_flight: Vec<FlightJson<'a>>,
     /// Tab N.
-    n: &'a [NRow],
+    n: NTabJson,
     /// Tab M.
     m: Vec<MJson<'a>>,
     /// 文档's unfinished document tree in preorder.
@@ -283,6 +297,29 @@ struct NsJson<'a> {
     route: usize,
     /// What the user has to see to by agent ID, e.g. {"m1": ["没有 git 身份：…"]}.
     notes: &'a BTreeMap<String, Vec<String>>,
+}
+
+/// Tab N of one NS with everything unfolded; the page folds by depth.
+#[derive(Serialize)]
+struct NTabJson {
+    /// Its lines ([`NmkView::n_lines`]) with 「已完成 N 个」 open.
+    lines: Vec<NLine>,
+    /// Many documents: they start folded.
+    folds: bool,
+}
+
+impl NTabJson {
+    /// Example: task 导出 with n3, one finished -> {lines: [shop, 导出订单, 导出 (n3), "已完成 1 个",
+    /// "导出订单 / 退款"], folds: false}.
+    fn of(view: &NmkView, ns: &NsView, language: AppLanguage) -> Self {
+        let mut open: std::collections::BTreeSet<String> =
+            view.tree.iter().map(|row| row.node.clone()).collect();
+        open.insert(DONE_KEY.to_owned());
+        Self {
+            lines: view.n_lines(ns, &open, language),
+            folds: ns.n_tab.folds,
+        }
+    }
 }
 
 /// One 待确认 group of the global list.
@@ -348,8 +385,10 @@ struct TreeJson<'a> {
     owner: Option<&'a str>,
     /// Open changes on it and under it, e.g. 2.
     open: usize,
-    /// Its pending "which M" question, e.g. Some("d7").
-    route: Option<&'a str>,
+    /// It is marked 「没有 M」 ([`crate::nmk_tree::Row::marks_no_m`]).
+    no_m: bool,
+    /// Steps without an M are on or under it: folded, it is marked too.
+    no_m_below: bool,
 }
 
 /// One NS in page form. Example: Main with m1 (k13 on c3) -> {m: [{id: "m1", ks: 1, flights:
@@ -388,7 +427,8 @@ fn ns_json<'a>(view: &'a NmkView, ns: &'a NsView, language: AppLanguage) -> NsJs
             reference: row.reference,
             owner: row.owner.as_ref().map(|owner| owner.m.as_str()),
             open: row.flights.len() + row.in_flight_below,
-            route: row.route.as_deref(),
+            no_m: row.marks_no_m(None),
+            no_m_below: row.without_m > 0,
         })
         .collect();
     NsJson {
@@ -398,7 +438,7 @@ fn ns_json<'a>(view: &'a NmkView, ns: &'a NsView, language: AppLanguage) -> NsJs
         main_live: ns.main_live,
         pending: &ns.pending,
         in_flight: flights(&ns.in_flight),
-        n: &ns.n,
+        n: NTabJson::of(view, ns, language),
         m: ns.m.iter().map(m).collect(),
         tree,
         stall: ns.stall,
@@ -492,6 +532,9 @@ pub(super) fn nmk_payload_response(payload: NmkApiPayload) -> axum::response::Re
             overview_json(overview.as_deref()),
         )
             .into_response(),
+        NmkApiPayload::Done(agent) => {
+            Json(serde_json::json!({"ok": true, "agent": agent})).into_response()
+        }
         NmkApiPayload::Panels(_) => {
             remote_error_response(remote_internal_error("nmk panels are websocket-only"))
         }
@@ -619,7 +662,8 @@ async fn nmk_overview_ws_handler(
 /// Handles `POST /api/nmk/action`: the drain applies it and answers with the runtime's result;
 /// its effect shows in the next snapshot.
 ///
-/// Example: `{"workspace_id":"abc","action":{"type":"pending","id":"d1"}}` -> `{"ok":true}`;
+/// Example: `{"workspace_id":"abc","action":{"type":"pending","id":"d1"}}` -> `{"ok":true,
+/// "agent":null}`;
 /// d1 answered already -> 409 `{"error":{"code":"nmk_action_refused","message":"d1: …"}}`.
 async fn nmk_action_handler(
     State(state): State<RemoteApiState>,

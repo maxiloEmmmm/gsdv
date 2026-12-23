@@ -1,6 +1,7 @@
 //! N's commands: the document commands ([`super::doc`]: spec writes, fact, branch, amend,
-//! cancel). An N never raises a 待确认.
-use super::{Caller, Handled, Later, doc, not_yours, refuse};
+//! cancel), and what the user agreed to in its conversation: an M for its documents
+//! ([`super::hand`]), its own bindings. An N never raises a 待确认.
+use super::{Caller, Handled, Later, doc, hand, not_yours, refuse};
 use crate::nmk_cli::Command;
 use crate::workspace::nmk::WorkspaceRuntime;
 
@@ -14,7 +15,12 @@ pub(super) fn handle(
     later: &mut Option<Later>,
 ) -> Handled {
     if !doc::owns(&command) {
-        return Err(not_yours(&command, caller));
+        return match command {
+            Command::Assign { node, to } => hand::assign(rt, caller, &node, to),
+            Command::Bind { n, m } => hand::bind(rt, caller, &n, &m, true),
+            Command::Unbind { n, m } => hand::bind(rt, caller, &n, &m, false),
+            other => Err(not_yours(&other, caller)),
+        };
     }
     let Some(later) = later.take() else {
         return Err(refuse("this reply cannot wait"));

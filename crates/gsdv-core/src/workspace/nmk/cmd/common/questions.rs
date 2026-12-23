@@ -19,7 +19,7 @@ pub(super) fn run(view: &View, ns: Option<&str>, mine: bool, all: bool) -> Handl
     let is_mine = |question: &Question| match (&question.asker, &caller.k) {
         (Asker::K { m, label }, Some(k)) => *m == caller.agent && label == k,
         (_, Some(_)) => false,
-        (Asker::M { id } | Asker::Main { id }, None) => *id == caller.agent,
+        (Asker::M { id }, None) => *id == caller.agent,
         (Asker::K { m, .. }, None) => *m == caller.agent,
         (Asker::Gsdv, None) => false,
     };
@@ -145,22 +145,11 @@ fn is_focus(view: &View, id: &str, question: &Question) -> bool {
         == Some(id)
 }
 
-/// A question kind in words, e.g. Proposal Bind {n1, m2} -> "提议：绑定 n1 → m2".
+/// A question kind in words, e.g. Route {shop#p1/t1} -> "指定 M：shop#p1/t1 还没有 M".
 fn kind(kind: &QKind) -> String {
-    use crate::nmk_ledger::Proposal;
     match kind {
         QKind::Ask => "提问".to_owned(),
-        QKind::Proposal { proposal } => match proposal {
-            Proposal::NewNs { id } => format!("提议：新建 NS「{id}」"),
-            Proposal::NewN { label } => format!("提议：新建 N「{label}」"),
-            Proposal::NewM { label } => format!("提议：新建 M「{label}」"),
-            Proposal::Bind { n, m } => format!("提议：绑定 {n} → {m}"),
-            Proposal::Unbind { n, m } => format!("提议：解绑 {n} → {m}"),
-        },
-        QKind::ConfirmStopM { m } => format!("确认停 {m}（还有在途变更）"),
         QKind::Gate => "工作区前提".to_owned(),
-        QKind::Route { node, editor } => {
-            format!("指定 M：{node}（{editor} 改的）还没有 M，答 M 的 ID")
-        }
+        QKind::Route { node } => format!("指定 M：{node} 还没有 M"),
     }
 }
