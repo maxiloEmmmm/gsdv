@@ -266,7 +266,9 @@ watch 默认填自己的 id）。
 - 存的是当时的内容：绑定的 md 文件与图片收进文件里，换机器也能看。用同一个 `--uuid` 再存一次就是更新，文档不改。
 - NMK 在跑时提交到该仓库的规格分支（`workspace/nmk/panel_save.rs`），否则写进仓库目录由用户提交
   （`controller/panel_ref.rs`）。
-- TUI / GUI 的 Markdown 预览里点引用就打开（面板 id 就是 `panel:<uuid>`）；关闭它不动仓库里的文件。
+- TUI / GUI 的 Markdown 预览里点引用就打开（面板 id 就是 `panel:<uuid>`），盖在当前面板上面，位置和宽度与它
+  相同；它没有标签、不存盘、不占面板数。×、Esc、F3、F6 关掉它，露出原来的面板；agent 更新或打开面板时它让开。
+  关闭它不动仓库里的文件。
 - 没有文档引用的面板由 `gsdv spec graph` 的 `unused_panels` 列出，不自动删。
 
 ## 9. 安全与资源

@@ -1683,7 +1683,7 @@ fn render_header(
         }
         ui.add_space(4.0);
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            if panels.panels().len() <= 1 {
+            if panels.tabs().len() <= 1 {
                 let width = ui.available_width();
                 ant::table_cell_ellipsis(ui, &panel.title, width, true);
                 return;
@@ -1695,7 +1695,7 @@ fn render_header(
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        for candidate in panels.panels() {
+                        for candidate in panels.tabs() {
                             let selected = candidate.id == panel.id;
                             if tab(ui, candidate, selected).clicked() && !selected {
                                 out.command(PanelUiCommand::Select(candidate.id.clone()));

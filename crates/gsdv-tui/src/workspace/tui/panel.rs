@@ -1325,7 +1325,7 @@ pub(super) fn draw_panel(
     // 标签放不下时从靠后的位置开始，保证前台面板的标签可见。
     let tab_width =
         |tab: &Panel| termframe::text::display_width(&clip_text(&tab.title, 22)) as u16 + 4;
-    let tabs = panels.panels();
+    let tabs = panels.tabs();
     let active_index = tabs.iter().position(|tab| tab.id == panel.id).unwrap_or(0);
     let mut first = 0;
     while first < active_index

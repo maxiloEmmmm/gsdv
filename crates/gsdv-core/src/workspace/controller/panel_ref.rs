@@ -49,20 +49,13 @@ impl WorkspaceController {
         });
     }
 
-    /// Open the panel `uuid` a document refers to; one already open comes to the front.
+    /// Open the panel `uuid` a document refers to over the panel shown, read anew each time.
     /// Example: a click on `panel:0b8e…` in /w/app/gsdv-spec/ps/a.b/root.md -> its panel shows.
     pub fn open_doc_panel(&self, document: PathBuf, uuid: String) {
         let Some(workspace) = self.current_workspace().map(|one| one.path.clone()) else {
             return;
         };
         let id = format!("{}{uuid}", refs::MARK);
-        if self
-            .active_workspace_panels()
-            .is_some_and(|panels| panels.panel(&id).is_some())
-        {
-            let select = crate::panel::host::PanelUiCommand::Select(id);
-            return self.queue_app_event(AppEvent::Panel(PanelAppEvent::Ui(select)));
-        }
         let events = self.events.clone();
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let read = crate::task::spawn_blocking(move || {

@@ -3,8 +3,8 @@
 #   1. NMK runs: `gsdv panel save` commits the open panel to the spec branch and prints the
 #      reference; its bound Markdown file and image are inside; it raises no document change;
 #   2. two repositories with documents: --repo is asked for; an unknown panel or repository is refused;
-#   3. a click on the reference in the document opens the panel, a second click only shows it;
-#      closing it leaves the file; after a restart the open one is back;
+#   3. a click on the reference in the document opens the panel over the one shown, in its place,
+#      without a tab; F3 or an update by the agent brings that one back; the file stays;
 #   4. saving with the same --uuid overwrites the file, the document stays;
 #   5. `spec graph` accepts the reference and lists only the panel nobody refers to;
 #   6. without NMK the file goes into the repository's working tree, uncommitted; outside gsdv the
@@ -75,22 +75,38 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   t.check(code == 1 && err.include?('nowhere'), 'unknown repository', err)
   puts 'ok refused: no --repo with two repositories, unknown panel, unknown repository'
 
+  # With no panel below, then over one: same place, no tab, gone with F3 and after a restart.
   gsdv.('panel', 'close', '--id', 'arch')
   t.wait_for('the panel closed') { !t.screen.include?('first-version') }
   t.tab('main', 'Documents')
   t.click_text(/ workspace/, offset: 1)
-  t.click_text(/panel:#{uuid[0, 8]}/, offset: 8)
+  reference = -> { t.click_text(/panel:#{uuid[0, 8]}/, offset: 8) }
+  reference.call
   t.find_text('first-version')
   t.find_text('text of the bound file')
-  t.click_text(/panel:#{uuid[0, 8]}/, offset: 8)
+  t.keys('F3')
+  t.wait_for('it closed') { !t.screen.include?('first-version') }
+  gsdv.('panel', 'open', '--id', 'other', '--title', 'Other one', '--layout', 'right', '--md', 'text of the other panel')
+  left = t.find_text('text of the other panel')[0]
+  reference.call
+  t.check(t.find_text('first-version')[0] == left && !t.screen.include?('text of the other panel') && !t.screen.include?('Other one'), 'it covers the other panel', t.screen)
+  reference.call
   sleep 0.5
-  t.check(t.screen.scan('Architecture').size == 1, 'opened once', t.screen)
+  t.check(t.screen.scan('↗ Architecture').size == 1, 'once', t.screen)
+  t.keys('F3')
+  t.find_text('text of the other panel')
+  reference.call
+  t.find_text('first-version')
+  gsdv.('panel', 'set', '--id', 'other', '--block', 'md', '--md', 'the agent answered')
+  t.find_text('the agent answered')
+  t.check(!t.screen.include?('first-version'), 'an answer of the agent shows', t.screen)
+  reference.call
+  t.find_text('first-version')
   sleep 2.5
   t.restart
-  t.find_text('first-version')
-  _, err, code = gsdv.('panel', 'close', '--id', "panel:#{uuid}")
-  t.check(code.zero? && t.on_main(file).include?('first-version'), 'closing leaves the document\'s copy', err)
-  puts 'ok click: the reference opens the panel once, it survives a restart, closing keeps the file'
+  t.find_text('the agent answered')
+  t.check(!t.screen.include?('first-version') && t.on_main(file).include?('first-version'), 'only the open panel is back; the file stays', t.screen)
+  puts 'ok click: the reference opens over the open panel; F3 or an answer of the agent brings that back'
 
   open_panel.('second-version')
   # Right after the start the documents are not read yet: refused, never put in the wrong place.

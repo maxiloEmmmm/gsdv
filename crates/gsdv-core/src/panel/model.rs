@@ -249,6 +249,12 @@ pub struct WorkspacePanels {
     panels: Vec<Panel>,
     active: Option<String>,
     limits: PanelLimits,
+    /// A panel a document refers to, opened by a click: it covers the front panel, with that
+    /// one's place and size, until it is closed. No tab, no file, not counted by the limit.
+    over: Option<Panel>,
+    /// Content revision the next covering panel goes on from, so what a front end cached of an
+    /// earlier one under the same ID is not taken for it.
+    over_rev: u64,
 }
 
 impl WorkspacePanels {
@@ -264,15 +270,34 @@ impl WorkspacePanels {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.panels.is_empty()
+        self.panels.is_empty() && self.over.is_none()
     }
 
     pub fn panel(&self, id: &str) -> Option<&Panel> {
-        self.panels.iter().find(|panel| panel.id == id)
+        self.all().find(|panel| panel.id == id)
     }
 
     fn panel_mut(&mut self, id: &str) -> Option<&mut Panel> {
-        self.panels.iter_mut().find(|panel| panel.id == id)
+        let mut all = self.panels.iter_mut().chain(&mut self.over);
+        all.find(|panel| panel.id == id)
+    }
+
+    /// The open panels and the one covering them, e.g. for what they still use.
+    pub fn all(&self) -> impl Iterator<Item = &Panel> {
+        self.panels.iter().chain(&self.over)
+    }
+
+    /// The tabs to draw: the open panels, or only the one covering them. Example: a document's
+    /// panel over [plan, bench] -> that one.
+    pub fn tabs(&self) -> &[Panel] {
+        self.over
+            .as_ref()
+            .map_or(self.panels.as_slice(), std::slice::from_ref)
+    }
+
+    /// ID of the panel covering the others, e.g. Some("panel:0b8e…").
+    pub fn over_id(&self) -> Option<&str> {
+        self.over.as_ref().map(|panel| panel.id.as_str())
     }
 
     /// 前台面板 id。
@@ -280,9 +305,11 @@ impl WorkspacePanels {
         self.active.as_deref()
     }
 
-    /// 前台面板。
+    /// 前台面板：盖在上面的那个优先。
     pub fn active(&self) -> Option<&Panel> {
-        self.active.as_deref().and_then(|id| self.panel(id))
+        self.over
+            .as_ref()
+            .or_else(|| self.active.as_deref().and_then(|id| self.panel(id)))
     }
 
     /// 前台且未收起的面板（应当绘制的那个）。
@@ -322,6 +349,21 @@ impl WorkspacePanels {
 
     /// 用户关闭面板。返回需要停止的后台工作。
     pub fn close(&mut self, id: &str) -> Vec<PanelWork> {
+        if let Some(over) = self.over.take_if(|panel| panel.id == id) {
+            // The one below takes over where the user moved it meanwhile.
+            let front = self.active.clone();
+            if let Some(below) = front.and_then(|id| self.panel_mut(&id)) {
+                if over.layout() != below.layout() {
+                    below.user_layout = over.user_layout;
+                }
+                below.user_split = over.user_split;
+            }
+            self.over_rev = over.next_rev;
+            let mut images = BTreeSet::new();
+            collect_data_images(&over.blocks, &mut images);
+            let release = |path| PanelWork::ReleaseImage { path };
+            return images.into_iter().map(release).collect();
+        }
         let Some(index) = self.panels.iter().position(|panel| panel.id == id) else {
             return Vec::new();
         };
@@ -348,7 +390,7 @@ impl WorkspacePanels {
 
     /// 全部面板 id（workspace 关闭时逐个关闭）。
     pub fn panel_ids(&self) -> Vec<String> {
-        self.panels.iter().map(|panel| panel.id.clone()).collect()
+        self.all().map(|panel| panel.id.clone()).collect()
     }
 
     /// 只被单次命令写过的面板变为静态（没有流式生产者时）。
@@ -609,9 +651,40 @@ impl WorkspacePanels {
         work
     }
 
-    /// Open one panel from its file, in front. Example: the panel "panel:0b8e…" of a document ->
-    /// a tab with its blocks.
-    pub fn open_saved(&mut self, one: super::saved::SavedPanel, now: Instant) -> Vec<PanelWork> {
+    /// Cover the front panel with one a document refers to; one that covers it already goes.
+    /// Example: plan docked right at 60%, a click on `panel:0b8e…` -> that panel in plan's place;
+    /// nothing open -> where its file says.
+    pub fn cover(&mut self, one: super::saved::SavedPanel, now: Instant) -> Vec<PanelWork> {
+        let event = match one.event() {
+            Ok(event) => event,
+            Err(error) => {
+                log::warn!("saved panel {} is not readable: {error}", one.id);
+                return Vec::new();
+            }
+        };
+        let mut work = match self.over_id().map(str::to_owned) {
+            Some(id) => self.close(&id),
+            None => Vec::new(),
+        };
+        let mut panel = Panel::new(&one.id, now);
+        panel.next_rev = self.over_rev;
+        let limits = self.limits;
+        apply_op(&mut panel, event.op, &limits, None, now, &mut work);
+        panel.title = format!("↗ {}", one.title);
+        panel.lifecycle = one.lifecycle;
+        panel.status = one.status;
+        panel.ended_at = panel.finished().then_some(now);
+        let elapsed = std::time::Duration::from_millis(one.elapsed_ms);
+        panel.started_at = now.checked_sub(elapsed).unwrap_or(now);
+        if let Some(below) = self.active() {
+            (panel.user_layout, panel.user_split) = (Some(below.layout()), below.user_split);
+        }
+        self.over = Some(panel);
+        work
+    }
+
+    /// Open one panel from its file, in front. Example: "plan" as it was when gsdv last ran.
+    fn open_saved(&mut self, one: super::saved::SavedPanel, now: Instant) -> Vec<PanelWork> {
         let event = match one.event() {
             Ok(event) => event,
             Err(error) => {
@@ -643,7 +716,10 @@ impl WorkspacePanels {
         let mut work = Vec::new();
         let front = self.active.clone().or(saved.active);
         for one in saved.panels {
-            if self.panel(&one.id).is_none() && self.panels.len() < self.limits.max_panels.max(1) {
+            let room = self.panels.len() < self.limits.max_panels.max(1);
+            // An earlier gsdv kept a document's panel among the open ones.
+            let of_document = super::refs::uuid_of(&one.id).is_some();
+            if self.panel(&one.id).is_none() && room && !of_document {
                 work.extend(self.open_saved(one, now));
             }
         }

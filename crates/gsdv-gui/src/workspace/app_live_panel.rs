@@ -594,8 +594,8 @@ impl GsdvGuiApp {
         let Some(panel) = panels.active() else {
             return;
         };
-        let text = if panels.panels().len() > 1 {
-            format!("{}  +{}", panel.title, panels.panels().len() - 1)
+        let text = if panels.tabs().len() > 1 {
+            format!("{}  +{}", panel.title, panels.tabs().len() - 1)
         } else {
             panel.title.clone()
         };

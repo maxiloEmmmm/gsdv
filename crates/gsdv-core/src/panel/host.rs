@@ -270,8 +270,20 @@ impl PanelHost {
                             };
                             // 单次命令改了内容：这是 agent 对用户刚才输入的回答，被收起的面板重新显示。
                             let answers = info.hello.oneshot && changes_content(&event.op);
+                            let front = panels.active_id().map(str::to_owned);
                             let (items, result) =
                                 panels.apply_checked(event, &info.hello.panel, base, now, strict);
+                            // The answer, a new or a failed panel shows: what covers it goes.
+                            if let Some(over) = panels.over_id().map(str::to_owned)
+                                && over != target
+                                && ((answers && result.is_ok())
+                                    || panels.active_id() != front.as_deref())
+                            {
+                                let items = panels.close(&over);
+                                work.extend(
+                                    items.into_iter().map(|item| (info.workspace.clone(), item)),
+                                );
+                            }
                             if answers
                                 && result.is_ok()
                                 && panels.panel(&target).is_some_and(|panel| panel.hidden)
@@ -406,7 +418,7 @@ impl PanelHost {
             PanelAppEvent::Opened { workspace, saved } => {
                 if known.contains(&workspace.as_path()) {
                     let panels = self.workspaces.entry(workspace.clone()).or_default();
-                    let items = panels.open_saved(saved, now);
+                    let items = panels.cover(saved, now);
                     work.extend(items.into_iter().map(|item| (workspace.clone(), item)));
                     self.bump();
                 }
@@ -418,6 +430,15 @@ impl PanelHost {
                 };
                 let Some(panels) = self.workspaces.get_mut(active) else {
                     return work;
+                };
+                // Folding or leaving the panel that covers the others closes it.
+                let over = panels.over_id().map(str::to_owned);
+                let command = match (command, over) {
+                    (PanelUiCommand::Hide(id), Some(over)) if id == over => {
+                        PanelUiCommand::Close(id)
+                    }
+                    (PanelUiCommand::Cycle { .. }, Some(over)) => PanelUiCommand::Close(over),
+                    (command, _) => command,
                 };
                 let changed = match command {
                     PanelUiCommand::Select(id) => panels.select(&id),
@@ -517,7 +538,7 @@ impl PanelHost {
         }
         let mut referenced = BTreeSet::new();
         for panels in self.workspaces.values() {
-            for panel in panels.panels() {
+            for panel in panels.all() {
                 super::model::collect_data_images(&panel.blocks, &mut referenced);
             }
         }
