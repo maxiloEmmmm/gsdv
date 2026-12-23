@@ -413,14 +413,16 @@ pub(super) fn workspace_rail_row(
     egui_antd::tooltip(response, &format!("{}\n{}", workspace.name, status))
 }
 
-/// Render a rail command. Example: "setting" -> gear and localized settings label.
+/// Render a rail command in the icon and name columns of the workspace rows above it.
+/// Example: "setting" -> gear and localized settings label, left aligned.
 pub(super) fn rail_nav_row(ui: &mut Ui, icon: &str, label: &str) -> egui::Response {
-    ui.add(
-        egui_antd::Button::new(label)
-            .variant(egui_antd::ButtonVariant::Text)
-            .icon(shell_icon(icon), egui_antd::IconPlacement::Start)
-            .size(egui_antd::Size::Small)
-            .block(true),
+    egui_antd::tree_item(
+        ui,
+        label,
+        egui_antd::TreeItemOptions {
+            icon: Some(shell_icon(icon)),
+            ..Default::default()
+        },
     )
 }
 

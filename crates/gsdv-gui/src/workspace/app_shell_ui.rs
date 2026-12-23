@@ -205,33 +205,36 @@ impl GsdvGuiApp {
                     self.add_workspace_from_dialog();
                 }
                 ui.add_space(4.0);
-                egui_antd::typography(
-                    ui,
-                    egui_antd::TextKind::Secondary,
-                    i18n::text(self.ctl.app_language, "WORKSPACES"),
+                // The filter belongs to the list below, so its switch ends the list's title line.
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 24.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        egui_antd::typography(
+                            ui,
+                            egui_antd::TextKind::Secondary,
+                            i18n::text(self.ctl.app_language, "WORKSPACES"),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(RAIL_EDGE_INSET);
+                            if workspace_focus_filter_switch(
+                                ui,
+                                self.ctl.focus_filter_enabled,
+                                self.ctl.app_language,
+                            )
+                            .clicked()
+                            {
+                                self.queue_frontend_event(AppEvent::Workspace(
+                                    WorkspaceEvent::ToggleWorkspaceFocusFilter,
+                                ));
+                            }
+                        });
+                    },
                 );
                 ui.add_space(2.0);
 
                 self.workspace_rail_list(ui, false);
                 self.workspace_mode_menu(ui, false);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 24.0),
-                    Layout::right_to_left(Align::Center),
-                    |ui| {
-                        ui.add_space(RAIL_EDGE_INSET);
-                        if workspace_focus_filter_switch(
-                            ui,
-                            self.ctl.focus_filter_enabled,
-                            self.ctl.app_language,
-                        )
-                        .clicked()
-                        {
-                            self.queue_frontend_event(AppEvent::Workspace(
-                                WorkspaceEvent::ToggleWorkspaceFocusFilter,
-                            ));
-                        }
-                    },
-                );
                 ui.add_space(2.0);
                 if rail_nav_row(
                     ui,
@@ -360,9 +363,10 @@ impl GsdvGuiApp {
 
     /// Leave the rail commands visible and scroll surplus workspaces. Example: a short window keeps Settings reachable.
     fn workspace_rail_list(&self, ui: &mut Ui, compact: bool) {
-        let toggle_height = if compact { 16.0 } else { 24.0 };
-        let button_height = egui_antd::ThemeMetrics::current(ui).height(egui_antd::Size::Small);
         let spacing = ui.spacing().item_spacing.y;
+        // Only the narrow rail has the filter switch below the list.
+        let toggle_height = if compact { 16.0 + spacing } else { 0.0 };
+        let button_height = egui_antd::ThemeMetrics::current(ui).height(egui_antd::Size::Small);
         let footer_height = toggle_height
             + 3.0 * (button_height + 2.0 + spacing)
             + if self.ctl.workspace.slots.is_empty() {
