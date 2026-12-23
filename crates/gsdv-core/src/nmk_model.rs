@@ -338,6 +338,32 @@ impl WorkspaceMode {
     }
 }
 
+/// The tabs of an NS in the NMK view, e.g. Documents for 文档.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NsTab {
+    /// Its N.
+    #[default]
+    N,
+    /// Its M.
+    M,
+    /// 文档: its unfinished document tree.
+    Documents,
+}
+
+/// Where the user was in the NMK view, so that gsdv opens there again. Example: {ns: "shop", tab:
+/// M, center: Agent("c-shop")}.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NmkPlace {
+    /// The NS whose tabs show; "" before the first look.
+    pub ns: String,
+    /// Its tab.
+    pub tab: NsTab,
+    /// What the center shows.
+    pub center: crate::nmk_view::Center,
+}
+
 /// What the store keeps of a workspace's NMK (`nmk_settings`); everything else is in its
 /// ledger. Example: {mode: Nmk, ns: {main: {m on Claude}}}.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +371,8 @@ impl WorkspaceMode {
 pub struct NmkSettings {
     /// The view the workspace shows.
     pub mode: WorkspaceMode,
+    /// Where the user was in the NMK view.
+    pub place: NmkPlace,
     /// What the agents of each NS launch with, by NS ID; an NS without an entry inherits the
     /// global settings.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]

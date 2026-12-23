@@ -13,7 +13,7 @@ use crate::nmk_model::{NmkModels, NmkRequirement};
 use crate::nmk_read::{Flight, Live, MRow, Marks, flight, m_rows, serial, unconnected_note};
 use crate::nmk_tree::{self, Row};
 use crate::spec_graph::Graph;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,7 +33,8 @@ const DOC_CHANGES: usize = 30;
 
 /// What the center of the NMK view shows, written only by the runtime, e.g. Agent("c-main")
 /// after a 待确认 click, Doc("shop#p1/t1") after a click on a 文档 node.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Center {
     /// Nothing open.
     #[default]

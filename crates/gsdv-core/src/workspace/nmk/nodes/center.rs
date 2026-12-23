@@ -4,7 +4,8 @@
 //! `center`); the terminal shown is the one whose output repaints the frame.
 use super::*;
 use crate::nmk_journal::NmkEvent;
-use crate::nmk_view::Center;
+use crate::nmk_model::NsTab;
+use crate::nmk_view::{Center, NmkAction};
 
 impl WorkspaceRuntime {
     /// Show `center` in the workspace at `index`: the terminal shown before stops repainting
@@ -35,6 +36,53 @@ impl WorkspaceRuntime {
         {
             host.set_event_repaint_enabled(true);
         }
+        self.slots[index].data.nmk_settings.place.center = self.slots[index]
+            .nmk
+            .as_ref()
+            .map(|view| view.center.clone())
+            .unwrap_or_default();
+        self.mark_workspace_store_dirty();
         self.mark_render_dirty();
+    }
+
+    /// Remember which NS and tab the front end shows in the workspace at `path`. Example: (/w,
+    /// "shop", M) after a click on tab M -> stored; the same again -> nothing written.
+    pub fn nmk_remember_tab(&mut self, path: &Path, ns: &str, tab: NsTab) {
+        let Some(index) = self.slot_index_by_path(path) else {
+            return;
+        };
+        let place = &mut self.slots[index].data.nmk_settings.place;
+        if place.ns != ns || place.tab != tab {
+            place.ns = ns.to_owned();
+            place.tab = tab;
+            self.mark_workspace_store_dirty();
+        }
+    }
+
+    /// Open what the center showed when gsdv last ran, as a click on it would: an agent resumes
+    /// its conversation. Example: stored Agent("c-shop") -> c-shop runs and shows; an agent the
+    /// ledger no longer has, or a revision -> the center stays empty.
+    pub(in crate::workspace::nmk) fn nmk_restore_center(&mut self, index: usize) {
+        let shown = self.slots[index]
+            .nmk
+            .as_ref()
+            .is_some_and(|view| view.center != Center::Empty);
+        if shown {
+            return;
+        }
+        let action = match self.slots[index].data.nmk_settings.place.center.clone() {
+            Center::Agent(id)
+                if self
+                    .nmk_ledger(index)
+                    .is_ok_and(|ledger| ledger.agents.contains_key(&id)) =>
+            {
+                NmkAction::OpenAgent(id)
+            }
+            Center::Doc(node) => NmkAction::OpenDoc(node),
+            Center::Overview => NmkAction::OpenOverview,
+            Center::Agent(_) | Center::Revision(_) | Center::Empty => return,
+        };
+        let path = self.slots[index].data.path.clone();
+        self.nmk_action(&path, action);
     }
 }

@@ -14,17 +14,7 @@ const TAB_WIDTH: f32 = 84.0;
 /// Indent of one document tree level in points.
 const INDENT: f32 = 16.0;
 
-/// The tabs of an NS, e.g. Documents for 文档.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum Tab {
-    /// Its N.
-    #[default]
-    N,
-    /// Its M.
-    M,
-    /// 文档: its unfinished document tree.
-    Documents,
-}
+pub(super) use gsdv_core::nmk_model::NsTab as Tab;
 
 /// What a click in the view does, e.g. Pending("d1").
 #[derive(Debug, Clone, PartialEq, Eq)]

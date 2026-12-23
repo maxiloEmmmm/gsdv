@@ -1,7 +1,7 @@
 //! How the store spells the NMK settings, older spellings included, so an update keeps what the
 //! user had set. Written is only the present form.
 use super::nmk_agent_config::{NmkModels, RoleModels, RoleSetting};
-use super::{AgentKind, NmkSettings, WorkspaceMode};
+use super::{AgentKind, NmkPlace, NmkSettings, WorkspaceMode};
 use crate::nmk_ledger::MAIN_NS;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -61,6 +61,8 @@ struct WorkspaceModels {
 pub(super) struct StoredSettings {
     /// The view the workspace shows.
     mode: WorkspaceMode,
+    /// Where the user was in the NMK view.
+    place: NmkPlace,
     /// Settings by NS ID.
     ns: BTreeMap<String, NmkModels>,
     /// Older: one set for the workspace.
@@ -88,6 +90,7 @@ impl From<StoredSettings> for NmkSettings {
         }
         Self {
             mode: stored.mode,
+            place: stored.place,
             ns,
         }
     }

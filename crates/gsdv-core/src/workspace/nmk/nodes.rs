@@ -269,6 +269,7 @@ impl WorkspaceRuntime {
             (EngineWaiter::OpenView, Ok(())) => {
                 self.slots[index].data.nmk_settings.mode = WorkspaceMode::Nmk;
                 self.refresh_nmk_mode(index);
+                self.nmk_restore_center(index);
             }
             // The M follow from the ledger once the workflow is loaded (`nmk_reconcile`).
             (EngineWaiter::Resume, Ok(())) => {}

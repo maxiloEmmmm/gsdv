@@ -37,17 +37,7 @@ const CURSOR: &str = "›";
 /// The tabs of an NS, top first.
 pub(super) const TABS: [Tab; 3] = [Tab::N, Tab::M, Tab::Documents];
 
-/// The tabs of an NS, e.g. Documents for 文档.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub(super) enum Tab {
-    /// Its N.
-    #[default]
-    N,
-    /// Its M.
-    M,
-    /// 文档: its unfinished document tree.
-    Documents,
-}
+pub(super) use gsdv_core::nmk_model::NsTab as Tab;
 
 /// What a click on a painted row does, e.g. Pending("d1").
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

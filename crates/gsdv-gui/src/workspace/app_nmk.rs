@@ -74,14 +74,21 @@ impl GsdvGuiApp {
             return;
         };
         if self.nmk.workspace != path {
+            // Where the user was in this workspace, also before gsdv was closed.
+            let place = &self.ctl.workspace.slots[index].data.nmk_settings.place;
             self.nmk = NmkGui {
                 workspace: path.clone(),
+                ns: place.ns.clone(),
+                tab: place.tab,
                 ..Default::default()
             };
         }
         if model.ns(&self.nmk.ns).is_none() {
             self.nmk.ns = model.ns.first().map(|ns| ns.id.clone()).unwrap_or_default();
         }
+        self.ctl
+            .workspace
+            .nmk_remember_tab(&path, &self.nmk.ns, self.nmk.tab);
         let mut hit = None;
         let id = ui.make_persistent_id("nmk-view");
         let view = ui.interact(ui.available_rect_before_wrap(), id, egui::Sense::hover());

@@ -80,8 +80,19 @@ impl NmkTui {
                 workspace: path.clone(),
                 ..Default::default()
             };
+            // Where the user was in this workspace, also before gsdv was closed.
+            if let Some(ws) = app.ctl.current_workspace() {
+                let place = &ws.nmk_settings.place;
+                self.side.ns.clone_from(&place.ns);
+                self.side.tab = place.tab;
+            }
         }
         self.model = app.ctl.workspace.nmk_view_model(&path);
+        if self.model.is_some() && !self.side.ns.is_empty() {
+            app.ctl
+                .workspace
+                .nmk_remember_tab(&path, &self.side.ns, self.side.tab);
+        }
         let center = self
             .model
             .as_ref()
@@ -101,6 +112,10 @@ impl NmkTui {
         // on the change, so a click whose action is still queued keeps the center's focus.
         if center == Center::Empty && self.seen != Center::Empty {
             self.focus = Focus::List;
+        }
+        // An agent opens, also the one restored at gsdv's start: the user types to it.
+        if self.seen == Center::Empty && center.agent().is_some() {
+            self.focus = Focus::Center;
         }
         // The menu opened the overview.
         if center == Center::Overview && self.seen != Center::Overview {
