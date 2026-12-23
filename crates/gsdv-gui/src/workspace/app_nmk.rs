@@ -34,7 +34,7 @@ fn side_edge(ui: &Ui, rect: Rect, side: f32) -> Option<u16> {
     // Mostly in the gap between the two, so neither the list nor the terminal loses its clicks.
     let gap = ui.spacing().item_spacing.x.max(4.0);
     let grip = Rect::from_x_y_ranges(x - 3.0..=x + gap, rect.y_range());
-    let id = ui.id().with("nmk-side-edge");
+    let id = ui.scope_id().with("nmk-side-edge");
     let response = ui.interact(grip, id, Sense::drag());
     let active = response.hovered() || response.dragged();
     if active {

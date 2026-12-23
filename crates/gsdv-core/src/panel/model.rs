@@ -51,7 +51,8 @@ impl Default for PanelLimits {
 }
 
 /// 面板生命周期。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Lifecycle {
     /// 有生产者连接，或单次命令打开后尚未结束。
     Live,
@@ -605,6 +606,44 @@ impl WorkspacePanels {
             // 失败自动切到前台。
             self.active = Some(id);
         }
+        work
+    }
+
+    /// Bring panels back from disk behind the ones open now; a panel an agent opened again
+    /// meanwhile stays the agent's, and what is over the limit stays away. The saved front panel
+    /// shows unless one is open already. Example: saved [plan, bench], front plan, nothing open ->
+    /// both back, plan in front.
+    pub fn restore(&mut self, saved: super::saved::SavedPanels, now: Instant) -> Vec<PanelWork> {
+        let mut work = Vec::new();
+        let front = self.active.clone().or(saved.active);
+        for one in saved.panels {
+            if self.panel(&one.id).is_some() || self.panels.len() >= self.limits.max_panels.max(1) {
+                continue;
+            }
+            let event = match one.event() {
+                Ok(event) => event,
+                Err(error) => {
+                    log::warn!("saved panel {} is not readable: {error}", one.id);
+                    continue;
+                }
+            };
+            work.extend(self.apply(event, &one.id, None, now));
+            let Some(panel) = self.panel_mut(&one.id) else {
+                continue;
+            };
+            panel.user_layout = one.user_layout;
+            panel.user_split = one.user_split;
+            panel.hidden = one.hidden;
+            panel.lifecycle = one.lifecycle;
+            panel.status = one.status;
+            panel.terminal = one.terminal;
+            let elapsed = std::time::Duration::from_millis(one.elapsed_ms);
+            panel.started_at = now.checked_sub(elapsed).unwrap_or(now);
+            panel.ended_at = panel.finished().then_some(now);
+        }
+        self.active = front
+            .filter(|id| self.panel(id).is_some())
+            .or_else(|| self.panels.first().map(|panel| panel.id.clone()));
         work
     }
 

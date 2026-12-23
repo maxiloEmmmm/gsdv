@@ -133,6 +133,9 @@ impl WorkspaceController {
         let live_panel = self.next_live_panel_tick_delay();
         count_next_update_candidate("app.next_update.live_panel", live_panel);
         next = min_optional_duration(next, live_panel);
+        let panel_store = self.next_panel_store_delay();
+        count_next_update_candidate("app.next_update.panel_store", panel_store);
+        next = min_optional_duration(next, panel_store);
         let toast = self.next_toast_expiration_delay();
         count_next_update_candidate("app.next_update.toast", toast);
         next = min_optional_duration(next, toast);

@@ -1438,6 +1438,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         // 切换工作区 / 视图是检查时机：路由或 NMK 视图（F7、换仓库树、开关回复区）变了就检查（O-71）。
         app.ctl.queue_route_file_check(tui.nmk.view_key());
         app.ctl.process_workspace_store_writer();
+        app.ctl.process_panel_store();
         tui.sync_layout_and_terminals(app);
         tui.sync_markdown_workbenches(app);
         tui.finish_pending_markdown_navigation(app);

@@ -70,6 +70,7 @@ pub use pomodoro::*;
 pub mod navigation;
 pub use navigation::Nav;
 pub mod panel_actions;
+pub mod panel_store;
 pub mod remote_nmk;
 pub mod remote_server;
 pub use panel_actions::*;

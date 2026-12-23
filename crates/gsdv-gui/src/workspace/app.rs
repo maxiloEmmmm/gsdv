@@ -1125,6 +1125,7 @@ impl eframe::App for GsdvGuiApp {
         self.enqueue_consumed_frame_shortcuts(&ctx);
         self.process_update_events(&ctx);
         self.ctl.process_workspace_store_writer();
+        self.ctl.process_panel_store();
         self.sync_live_panel_view();
         self.paint_update_frame(ui);
         // Rendering may call ctl methods directly; their effects run before the frame closes.

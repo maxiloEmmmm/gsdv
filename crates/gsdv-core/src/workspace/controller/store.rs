@@ -135,6 +135,7 @@ impl WorkspaceController {
     /// Finish older writes before saving any remaining dirty state, e.g. switch providers and
     /// quit; the NMK journals get their last row.
     pub fn flush_workspace_store_on_exit(&mut self) {
+        self.flush_panel_store();
         for index in 0..self.workspace.slots.len() {
             self.workspace.nmk_let_go(index);
         }

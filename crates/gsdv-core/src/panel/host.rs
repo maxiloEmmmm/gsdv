@@ -44,6 +44,13 @@ pub enum PanelAppEvent {
         rev: u64,
         natural: u32,
     },
+    /// A workspace's panels read from disk when it opened.
+    Restored {
+        /// The workspace, e.g. "/w".
+        workspace: PathBuf,
+        /// Its panels as they were when gsdv last ran.
+        saved: super::saved::SavedPanels,
+    },
     /// 用户操作（作用于 active workspace）。
     Ui(PanelUiCommand),
     /// 前端按当前窗口重算的面板视口（变化时投递；回执里告诉 agent）。
@@ -312,6 +319,15 @@ impl PanelHost {
                 if let Some(panels) = self.workspaces.get_mut(&workspace)
                     && panels.apply_markdown_measure(&panel, rev, natural)
                 {
+                    self.bump();
+                }
+            }
+            PanelAppEvent::Restored { workspace, saved } => {
+                // Closed again before its files were read: nothing to bring back.
+                if known.contains(&workspace.as_path()) && !saved.panels.is_empty() {
+                    let panels = self.workspaces.entry(workspace.clone()).or_default();
+                    let items = panels.restore(saved, now);
+                    work.extend(items.into_iter().map(|item| (workspace.clone(), item)));
                     self.bump();
                 }
             }

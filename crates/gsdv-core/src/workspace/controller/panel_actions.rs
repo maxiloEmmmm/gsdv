@@ -150,6 +150,9 @@ impl WorkspaceController {
                 None => return,
             }
         }
+        if let PanelAppEvent::Restored { workspace, saved } = &event {
+            self.panel_store.restored(workspace, saved);
+        }
         let index = self.active_workspace();
         let parts = &mut *self;
         let known = parts
@@ -189,6 +192,7 @@ impl WorkspaceController {
         for item in self.panels.remove_workspace(workspace) {
             self.dispatch_panel_work(workspace.to_path_buf(), item);
         }
+        self.panel_store.forget(workspace);
         // 兜底：任何残留的该 workspace 文件绑定。
         self.panel_files.retain(|(ws, _, _), _| ws != workspace);
         self.render_dirty = true;

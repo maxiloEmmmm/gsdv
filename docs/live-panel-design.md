@@ -244,7 +244,10 @@ watch 默认填自己的 id）。
   `insert`、`remove`）时重新显示并切到前台。用户收起 modal 往往是为了给 agent 打字，agent 的回答应当看得见；
   `gsdv watch` 的流式更新不会让它弹回来。
 - 关闭 workspace 时丢弃它的面板与连接、md 文件绑定，释放 data URL 图片。
-- gsdv 重启不恢复面板（是运行时状态）。"最近面板"（重新打开 `md.file` 绑定的面板）：**未实现（TODO）**。
+- 打开着的面板存盘，gsdv 重启后恢复成关之前的样子（内容、标签顺序、前台、收起、位置、宽度）：
+  `<store 目录>/workspaces/<key>/panels/`，一个面板一个文件加 `index.json`；变化后最多 2 秒写一次，退出时再写
+  一次。用户关闭面板删它的文件，关闭 workspace 删整个目录。还在跑的 `gsdv watch` 恢复成最后的画面，标
+  "已中断"。`controller/panel_store.rs` 是这些文件唯一的写入者；web 按面板的终端身份读同一份内存，一起恢复。
 
 ### 8.4 渲染
 
@@ -311,7 +314,6 @@ gsdv-panel，且面板只有一个 md 块（标题、```text ASCII 流程、表�
   `gsdv watch` 把动作写到子进程 stdin（`::gsdv-action {...}`）或旁路 fd 的反向管道；`gsdv panel` 增加
   `wait-action` 子命令，让单次命令的 LLM 也能阻塞等待用户选择；超时与面板关闭时的返回值。
 - 标记行前缀：`::gsdv `（纯文本；OSC 转义在终端里不可见，但 LLM 读输出时是乱码）。
-- 面板持久化（重启后恢复最近的已结束面板）：待定，第一版不做。
 - 开不开面板、用不用 watch 由 LLM 决定：默认不自动开面板，默认面板与延迟都是可选参数；skill 不规定用法。
 - ```` ```mermaid ```` 块（**已完成**，`crates/mermaid` → `crates/diagram` → `crates/termdiagram` / `crates/eguidiagram`，见 `docs/mermaid-design.md`）：Markdown 预览与面板 `md`
   块里渲染 `flowchart` + `sequenceDiagram`，TUI 与 GUI 共用同一个渲染器。```` ```g6 ```` 块（**已完成**，`docs/g6-design.md` §11）
