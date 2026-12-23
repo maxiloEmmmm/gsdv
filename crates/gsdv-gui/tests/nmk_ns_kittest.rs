@@ -1,13 +1,18 @@
-//! GUI E2E: the NS list of the desktop NMK view (docs/nmk-v2.md §7, §11). Behaviour is asserted
-//! on the ledger and the journal; the painted text proves the rows and tabs render:
-//!   1. the NS list shows Main with its tabs N / M / Documents; tab N lists n1, tab M lists m1;
+//! GUI E2E: the NS tabs and the menu of the desktop NMK view (docs/nmk-v2.md §7, §11). Behaviour is
+//! asserted on the ledger and the journal; the painted text proves the rows and tabs render:
+//!   1. Main shows as a tab with its counts, over its tabs N / M / Documents; tab N lists n1, tab M
+//!      lists m1;
 //!   2. the workspace pause shows its banner; 「Confirm resume」 clears it (ledger + journal);
-//!   3. 「+ NS」 creates an NS in the ledger with its main dialogue;
+//!   3. 「New NS」 of the menu creates an NS in the ledger with its main dialogue;
 //!   4. clicking that NS before gsdv's lease check answered starts nothing yet; once it passes,
 //!      its main dialogue starts and shows in the center without another click;
 //!   5. tab N lists the documents too: a click on the task creates its N (ledger `node`), starts it
 //!      and shows it; its row then reads In use, and another click opens the same N; the task has a
-//!      step nobody owns, so its row is marked No M.
+//!      step nobody owns, so its row is marked No M;
+//!   6. with 12 NS two rows of tabs show, the chosen NS always one of them, the rest counted and
+//!      reached with the wheel; one found that way opens; the counts stand under the names;
+//!   7. the menu: on empty center, the overview and a pending row the workspace's actions; on an NS,
+//!      an agent's row and its open terminal the agent's first; pause and resume through it.
 //!
 //! Agents are the offline v2 provider.
 
@@ -17,15 +22,36 @@
 mod common;
 
 use common::*;
-use egui::Key;
+use egui::{Key, PointerButton, Pos2};
 use serde_json::json;
 
-/// NS list, tabs, pause, + NS, opening an NS.
+/// A place in the center of the view.
+const CENTER: Pos2 = Pos2::new(1100.0, 500.0);
+/// The names of the NS besides Main in part 6, by ID order.
+const NAMES: [&str; 11] = [
+    "导出与归档",
+    "搜索",
+    "billing-reports",
+    "权限与登录改造",
+    "mobile",
+    "同步备份与灾难恢复演练",
+    "notifications",
+    "数据迁移",
+    "admin",
+    "多语言支持",
+    "release",
+];
+/// The menu's entries for the workspace.
+const OWN: [&str; 4] = ["Overview", "Role settings", "New NS", "Pause workspace"];
+/// The menu's entries for a running agent.
+const AGENT: [&str; 3] = ["Restart", "New session…", "Stop"];
+
+/// NS tabs, pause, New NS, opening an NS, many NS, the menu.
 ///
-/// Example: + NS "billing" -> ledger ns.billing and agent c-billing; a click on "billing" ->
+/// Example: New NS "billing" -> ledger ns.billing and agent c-billing; a click on "billing" ->
 /// journal start c-billing, center "billing · Main dialogue (c-billing)".
 #[test]
-fn nmk_ns_list_tabs_pause_new_ns_and_open() {
+fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     let sandbox = Sandbox::new("nmkns");
     offline_nmk_agents(&sandbox);
     let ledger = json!({
@@ -40,23 +66,24 @@ fn nmk_ns_list_tabs_pause_new_ns_and_open() {
     lease_gate_hold(&workspace);
     let mut gui = sandbox.launch();
 
-    // 1. NS list and tabs: Main with tab N (n1) and tab M (m1).
-    wait_for(&mut gui, "NS list with tabs", 60, |h| {
+    // 1. The NS and its tabs: Main with tab N (n1) and tab M (m1).
+    wait_for(&mut gui, "the NS with its tabs", 60, |h| {
         find_exact(h, "Main", 0.0..1560.0)?;
-        find_exact(h, "+ NS", 0.0..1560.0)?;
-        find_exact(h, "Overview", 0.0..1560.0)?;
+        find_exact(h, "?0 Δ0", 0.0..1560.0)?;
         find_exact(h, "Documents", 0.0..1560.0)?;
-        find_exact(h, "Main / N", 0.0..1560.0)?;
         find(h, "n1 · ui")?;
         find_exact(h, "Parked >_", 0.0..1560.0)
     });
     let tab = find_exact(&gui, "M", 0.0..1560.0).expect("tab M");
     click(&mut gui, tab.center());
     wait_for(&mut gui, "tab M rows", 20, |h| {
-        find_exact(h, "Main / M", 0.0..1560.0)?;
         find(h, "m1 · alpha  >_ Not running")
     });
-    println!("PASS NS list: Main with tabs N / M / Documents");
+    assert!(
+        find_exact(&gui, "Overview", 0.0..1560.0).is_none(),
+        "in the menu only"
+    );
+    println!("PASS NS: Main with tabs N / M / Documents");
 
     // 2. The pause banner; Confirm resume lifts it.
     find(&gui, "NMK paused by m1:k13: disk full").expect("pause banner");
@@ -76,9 +103,8 @@ fn nmk_ns_list_tabs_pause_new_ns_and_open() {
     });
     println!("PASS pause: Confirm resume cleared the ledger pause");
 
-    // 3. + NS creates an NS (an empty name takes the ID).
-    let add = find_exact(&gui, "+ NS", 0.0..1560.0).expect("+ NS");
-    click(&mut gui, add.center());
+    // 3. New NS creates an NS (an empty name takes the ID).
+    nmk_menu(&mut gui, CENTER, "New NS");
     wait_for(&mut gui, "New NS dialog", 20, |h| {
         find(h, "NS ID (a-z, 0-9, -)")
     });
@@ -91,7 +117,7 @@ fn nmk_ns_list_tabs_pause_new_ns_and_open() {
             && saved["agents"]["c-billing"]["role"] == "main")
             .then_some(())
     });
-    println!("PASS + NS: billing created with c-billing");
+    println!("PASS New NS: billing created with c-billing");
 
     // 4. Clicking the new NS starts its main dialogue and shows it, here once the check is back.
     let row = wait_for(&mut gui, "billing row", 30, |h| {
@@ -111,24 +137,21 @@ fn nmk_ns_list_tabs_pause_new_ns_and_open() {
             .any(|row| row["agent"] == "c-billing")
             .then_some(())
     });
-    wait_for(&mut gui, "billing tabs shown", 20, |h| {
-        find_exact(h, "billing / M", 0.0..1560.0)
-    });
+    wait_for(&mut gui, "billing's tab M", 20, |h| find(h, "No M yet"));
     println!("PASS open NS: c-billing started and shown");
 
     // 5. Tab N: the documents of Main; a click on the task creates and opens its N.
     let row = find_exact(&gui, "Main", 0.0..1560.0).expect("Main row");
     click(&mut gui, row.center());
-    wait_for(&mut gui, "Main shown", 20, |h| {
-        find_exact(h, "Main / M", 0.0..1560.0)
-    });
+    wait_for(&mut gui, "Main shown", 20, |h| find(h, "m1 · alpha"));
     let tab = find_exact(&gui, "N", 0.0..1560.0).expect("tab N");
     click(&mut gui, tab.center());
     let task = wait_for(&mut gui, "the documents in tab N", 20, |h| {
-        find_exact(h, "nsws", 0.0..560.0)?;
-        find_exact(h, "app", 0.0..560.0)?;
+        find_exact(h, "nsws", 0.0..660.0)?;
+        // Its only project shows as one with the repository.
+        assert!(find_exact(h, "app", 0.0..660.0).is_none());
         find_exact(h, "No M >_", 0.0..1560.0)?;
-        find_exact(h, "work", 0.0..560.0)
+        find_exact(h, "work", 0.0..660.0)
     });
     click(&mut gui, task.center());
     wait_for(&mut gui, "the task's N in the ledger", 30, |_| {
@@ -139,7 +162,7 @@ fn nmk_ns_list_tabs_pause_new_ns_and_open() {
         find(h, "Main · N work (n2)")
     });
     let task = wait_for(&mut gui, "its row again", 20, |h| {
-        find_exact(h, "work", 0.0..560.0)
+        find_exact(h, "work", 0.0..660.0)
     });
     click(&mut gui, task.center());
     settle(&mut gui, 20);
@@ -148,4 +171,156 @@ fn nmk_ns_list_tabs_pause_new_ns_and_open() {
     assert_eq!(started, 1, "one N per document, started once");
     println!("PASS tab N: a click on a document creates and opens its N");
     close(gui);
+
+    // 6. Twelve NS. The names in sight and how many the arrows say are not.
+    let mut ledger = json!({
+        "ns": {}, "serials": {"n": 1, "m": 1, "change": 1, "question": 1},
+        "agents": {"n1": {"ns": "main", "role": "n", "label": "ui"},
+                   "m1": {"ns": "main", "role": "m", "label": "alpha", "stopped_by_main": true}},
+        "changes": {"c1": {"ns": "main", "m": "m1", "node": "nsws#pa01/ta01/sa0001",
+                           "text": "Alpha", "at": 1, "branch": "nmk/main/c1"}},
+        "questions": {"d1": {"ns": "main", "asker": {"role": "m", "id": "m1"},
+                             "kind": {"kind": "ask"}, "text": "先做哪个？", "at": 1,
+                             "state": {"state": "pending"}}}
+    });
+    for (at, name) in NAMES.iter().enumerate() {
+        let id = format!("s{at:02}");
+        ledger["agents"][format!("c-{id}")] = json!({"ns": id, "role": "main", "label": name});
+        ledger["ns"][id] = json!({"label": name});
+    }
+    write_nmk_ledger(&workspace, &ledger);
+    let mut gui = sandbox.launch_wgpu_system_fonts();
+    let main = wait_for(&mut gui, "Main's tab", 60, |h| {
+        find_exact(h, "?1 Δ1 !", 0.0..660.0)?;
+        find_exact(h, "Main", 0.0..660.0)
+    });
+    // The tabs end where the tab column begins.
+    let tabs_end = find_exact(&gui, "Documents", 0.0..660.0)
+        .expect("tabs")
+        .top()
+        - 60.0;
+    let shown = |h: &egui_kittest::Harness<'_, Gui>| -> Vec<String> {
+        let rows = texts(h).into_iter();
+        rows.filter(|(text, rect)| {
+            let name = text == "Main" || NAMES.contains(&text.as_str());
+            name && rect.left() < 660.0 && rect.top() < tabs_end
+        })
+        .map(|(text, _)| text)
+        .collect()
+    };
+    let hidden = |h: &egui_kittest::Harness<'_, Gui>| -> usize {
+        let rows = texts(h).into_iter();
+        rows.filter(|(_, rect)| (560.0..660.0).contains(&rect.left()) && rect.top() < tabs_end)
+            .filter_map(|(text, _)| text.trim().parse::<usize>().ok())
+            .sum()
+    };
+    let mut seen = shown(&gui);
+    assert!(hidden(&gui) > 0, "12 NS fit nowhere:\n{}", screen(&gui));
+    shot(&mut gui, "gui-12-light");
+    for _ in 0..12 {
+        wheel(&mut gui, main.center(), 0.0, -40.0);
+        settle(&mut gui, 6);
+        let now = shown(&gui);
+        assert!(now.iter().any(|text| text == "Main"), "Main left: {now:?}");
+        assert_eq!(now.len() + hidden(&gui), 12, "{}", screen(&gui));
+        seen.extend(now);
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 12, "the wheel reaches every NS: {seen:?}");
+    let last = find_exact(&gui, "release", 0.0..660.0).expect("the last NS");
+    click(&mut gui, last.center());
+    wait_for(&mut gui, "its main dialogue", 60, |h| {
+        find(h, "release · Main dialogue (c-s10)")
+    });
+    assert!(shown(&gui).iter().any(|text| text == "release"));
+    println!("PASS 12 NS: two rows, the rest counted, the wheel, a click");
+
+    // 7. The menu.
+    let release = find_exact(&gui, "release", 0.0..660.0).expect("release");
+    let running: Vec<&str> = AGENT.into_iter().chain(OWN).collect();
+    entries(&mut gui, release.center(), &running);
+    let terminal: Vec<&str> = running.iter().copied().chain(["Close"]).collect();
+    entries(&mut gui, CENTER, &terminal);
+    shot(&mut gui, "gui-12-terminal");
+    let d1 = find(&gui, "先做哪个？").expect("d1");
+    entries(&mut gui, d1.center(), &OWN);
+    for _ in 0..12 {
+        wheel(&mut gui, release.center(), 0.0, 40.0);
+    }
+    let main = wait_for(&mut gui, "Main in reach", 20, |h| {
+        find_exact(h, "Main", 200.0..660.0)
+    });
+    click(&mut gui, main.center());
+    let n1 = wait_for(&mut gui, "n1's row", 60, |h| {
+        find(h, "Main · Main dialogue (c-main)")?;
+        find(h, "n1 · ui")
+    });
+    let parked: Vec<&str> = ["Start", "New session…"].into_iter().chain(OWN).collect();
+    entries(&mut gui, n1.center(), &parked);
+    nmk_menu(&mut gui, CENTER, "Overview");
+    wait_for(&mut gui, "the overview", 20, |h| {
+        find_exact(h, "Overview", 660.0..1560.0)
+    });
+    entries(&mut gui, CENTER, &OWN);
+    shot(&mut gui, "gui-12-overview");
+    nmk_menu(&mut gui, CENTER, "Pause workspace");
+    wait_for(&mut gui, "the question", 20, |h| {
+        find(h, "Pause this workspace?")
+    });
+    shot(&mut gui, "gui-12-pause-asked");
+    // The dialog's title says Confirm too; its button stands lowest.
+    let rows = texts(&gui).into_iter();
+    let confirm = rows
+        .filter(|(text, _)| text.trim() == "Confirm")
+        .max_by(|a, b| a.1.top().total_cmp(&b.1.top()))
+        .expect("the Confirm button");
+    click(&mut gui, confirm.1.center());
+    wait_for(&mut gui, "paused by the user", 30, |h| {
+        find(h, "NMK paused by you")?;
+        (read_nmk_ledger(&workspace)["environment_pause"]["reported_by"] == "user").then_some(())
+    });
+    settle(&mut gui, 5);
+    entries(
+        &mut gui,
+        CENTER,
+        &["Overview", "Role settings", "New NS", "Confirm resume"],
+    );
+    nmk_menu(&mut gui, CENTER, "Confirm resume");
+    wait_for(&mut gui, "resumed", 30, |h| {
+        let saved = read_nmk_ledger(&workspace);
+        (find(h, "NMK paused by").is_none() && saved.get("environment_pause").is_none())
+            .then_some(())
+    });
+    println!("PASS menu: its entries by place; pause and resume through it");
+    close(gui);
+}
+
+/// Open the menu at `at`, check that it holds exactly `want` in order, and close it. Example: (an
+/// NS, [Restart, …, Pause workspace]).
+fn entries(gui: &mut egui_kittest::Harness<'static, Gui>, at: Pos2, want: &[&str]) {
+    let before = texts(gui);
+    click_with(gui, at, PointerButton::Secondary);
+    wait_for(gui, "the menu", 20, |h| {
+        find_exact(h, "Role settings", 0.0..1560.0)
+    });
+    settle(gui, 3);
+    let known = [&AGENT[..], &OWN[..], &["Start", "Confirm resume", "Close"]].concat();
+    let mut rows: Vec<_> = texts(gui)
+        .into_iter()
+        .filter(|row| known.contains(&row.0.trim()) && !before.contains(row))
+        .collect();
+    rows.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    let got: Vec<&str> = rows.iter().map(|(text, _)| text.trim()).collect();
+    assert_eq!(got, want, "the menu at {at:?}");
+    shot(
+        gui,
+        &format!("gui-12-menu-{}", want.join("-").replace(' ', "_")),
+    );
+    key(gui, Key::Escape);
+    wait_for(gui, "the menu closed", 20, |h| {
+        find_exact(h, "Role settings", 0.0..1560.0)
+            .is_none()
+            .then_some(())
+    });
 }

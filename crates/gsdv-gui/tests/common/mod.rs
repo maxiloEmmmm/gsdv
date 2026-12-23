@@ -573,6 +573,35 @@ pub fn nmk_workspace(sandbox: &Sandbox, name: &str, steps: &str, ledger: &Value)
     workspace
 }
 
+/// Save the frame as `<GSDV_KITTEST_SHOTS>/<name>.png` for a person to look at; without that
+/// variable nothing happens. Example: shot(h, "nmk_ns_12") -> nmk_ns_12.png.
+pub fn shot(harness: &mut Harness<'static, Gui>, name: &str) {
+    if let Some(dir) = std::env::var_os("GSDV_KITTEST_SHOTS") {
+        let image = harness.render().expect("render");
+        image
+            .save(Path::new(&dir).join(format!("{name}.png")))
+            .expect("save the frame");
+    }
+}
+
+/// Pick `entry` of the menu a right click at `at` opens in the NMK view. Example: (the center,
+/// "Role settings") -> the settings dialog.
+pub fn nmk_menu(harness: &mut Harness<'static, Gui>, at: Pos2, entry: &str) {
+    click_with(harness, at, PointerButton::Secondary);
+    // The entry stands right of or below the pointer, unless the menu had to move.
+    let item = wait_for(harness, entry, 20, |h| {
+        let rows = texts(h)
+            .into_iter()
+            .filter(|(text, _)| text.trim() == entry);
+        rows.map(|(_, rect)| rect).min_by(|a, b| {
+            let far = |rect: &Rect| rect.center().distance(at);
+            far(a).total_cmp(&far(b))
+        })
+    });
+    click(harness, item.center());
+    settle(harness, 2);
+}
+
 /// Write a workspace's NMK ledger file before the app starts.
 ///
 /// Example: `write_nmk_ledger(ws, &json!({}))` -> `<store dir>/nmk/<hash>/ledger.json`.

@@ -170,7 +170,7 @@ class NmkV2Tui
     TmuxCapture.capture(@socket, @pane, '-S', '-40')
   end
 
-  # The TUI's finished frame. Example: screen.include?('Overview').
+  # The TUI's finished frame. Example: screen.include?('NS:').
   def screen
     TmuxCapture.capture(@socket, @pane)
   end
@@ -180,9 +180,9 @@ class NmkV2Tui
     TmuxCapture.capture(@socket, @pane, '-e')
   end
 
-  # Start gsdv's TUI in a fresh tmux server and wait for the NS list with its tabs, or for the
+  # Start gsdv's TUI in a fresh tmux server and wait for the NS tabs, or for the
   # Agents view when `view` is 'agents' (the view the store then remembers for the workspace).
-  # Example: start -> "Overview" on screen; start('agents') -> the plain agent's terminal.
+  # Example: start -> "NS: ● Main" on screen; start('agents') -> the plain agent's terminal.
   def start(view = 'nmk')
     store = @env.fetch('GSDV_STORE_PATH')
     saved = JSON.parse(File.read(store))
@@ -191,7 +191,7 @@ class NmkV2Tui
     system(@env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', @name, '-x', '160',
            '-y', '45', '-c', @workspace, @binary, 'tui', '--fps', '30') || raise('cannot start the TUI')
     return wait_for('the Agents view') { screen.include?('Workspace terminal') } if view == 'agents'
-    wait_for('the NMK NS list') { screen.include?('Overview') && screen.include?('+ NS') }
+    wait_for('the NMK view') { nmk_shown? }
   end
 
   # Stop gsdv and every process under its tmux server. Example: stop -> nothing left running.

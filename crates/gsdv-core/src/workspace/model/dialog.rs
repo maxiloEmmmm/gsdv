@@ -186,7 +186,7 @@ pub enum AppDialog {
         title: String,
         message: String,
     },
-    /// 「+ NS」 of the NMK view: the new NS's ID and name being typed, e.g. {/w, "search",
+    /// 「新建 NS」 of the NMK view: the new NS's ID and name being typed, e.g. {/w, "search",
     /// "Search"}.
     NewNs {
         /// The NMK workspace the NS goes into, e.g. "/w".

@@ -246,7 +246,7 @@ NmkV2Tui.run('quiet', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
   t.check(t.events('spin').empty?, 'the nudges are input, not a spin', t.events('spin'))
 
   # The user pauses the workspace: no nudge of either kind until it is resumed.
-  t.click_text('Pause workspace', offset: 1)
+  t.nmk_menu('Pause workspace')
   t.find_text('Pause this workspace?')
   t.keys('Enter')
   t.saved('paused') { |l| l.dig('environment_pause', 'reported_by') == 'user' }

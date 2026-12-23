@@ -3,11 +3,16 @@
 # nobody is talking (docs/nmk-v2.md §1, §6, §7), through the real TUI, socket, ledger and loads with
 # the fake provider v2:
 #   1. story: Search's main dialogue writes a new repository's root, a project and an empty task:
-#      no 待确认, tab N of Search lists the three (NS Main does not); a click on the task creates its
+#      no 待确认, tab N of Search lists them (NS Main does not), the only project of a repository as one
+#      row with it; a click on the task creates its
 #      N, bound to no document but that one, which starts with one prompt and a role prompt naming
 #      the document and its file; the N adds two steps: its reply tells it to ask the user, still no
 #      待确认; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
 #      and starts them; the N opened again is the same with its conversation, bound to that M;
+#      then the display of one project: the repository's row opens an N that is told of its project,
+#      its document and the project's lead to each other, paths and the 文档 tab leave the project
+#      out, `docs` does not; the project's own N keeps its row; a second project brings the level
+#      back;
 #   2. a direct commit of a project with two tasks (steps in both) in NS Main raises one item, for
 #      the project, recommending the only M; a later step under it adds none, the item counts it; the
 #      click pastes how to settle it; `answer --yes` hands the project over in one mail;
@@ -53,7 +58,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   end
   asked = ->(ledger = t.ledger) { ledger.fetch('questions', {}).select { |_, q| q.dig('state', 'state') == 'pending' } }
   mail_to = ->(m, ledger = t.ledger) { ledger.fetch('mail', []).select { |row| row['m'] == m } }
-  # The upper lists of the left column (the feed below names documents too).
+  # The upper lists of the left part (the feed below names documents too).
   upper = -> { t.screen.split('Pending (').first }
   # A direct commit on the spec branch; the terminal regains the focus, so gsdv looks at once.
   direct = lambda do |what, files, &block|
@@ -76,10 +81,11 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.check(asked.(ledger).empty?, 'nothing in 待确认 for documents without a step', ledger['questions'])
   t.keys('F7')
   t.tab('search', 'N')
-  lines = ['index', 'core', '增量更新'].map { |title| t.find_text(/ #{title} +>_/)[1] }
-  t.check(lines == lines.sort, 'repository, project, task in order', t.screen)
+  # The repository's only project is one with it: the task stands right under it.
+  lines = ['index', '增量更新'].map { |title| t.find_text(/ #{title} +>_/)[1] }
+  t.check(lines[1] == lines[0] + 1 && !upper.().include?('core'), 'repository, then its task', t.screen)
   t.tab('main', 'N')
-  t.find_text(/ shop +>_/)
+  t.find_text(/ workspace +>_/)
   t.check(!upper.().include?('增量更新'), 'NS Main does not list them', t.screen)
   puts 'ok repository, project, empty task: no 待确认; listed in the tab N of the NS that wrote them'
 
@@ -129,6 +135,56 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   sleep 1
   t.check(t.rows(n, '.inputs').count { |input| input['via'] == 'argv' } == 1, 'no first prompt on a resumed session', t.rows(n, '.inputs'))
   puts 'ok the N\'s steps: asked in its reply, assign --new creates the M, one mail, both started, no click on 待确认'
+
+  # 1b. One project shown as one with its repository; two as ever.
+  at = ->(title) { t.find_text(/ #{title} +(No M +)?(In use +|Parked +)?>_/) }
+  indent = ->(title) { at.(title)[2][/│(.*?)#{title}/, 1].length }
+  t.keys('F7')
+  t.tab('search', 'N')
+  t.check(indent.('增量更新') == indent.('index') + 2, 'the task one level under its repository', t.screen)
+  t.open_doc_n('search', 'index')
+  whole = t.saved('the N of the repository') { |l| l['agents'].find { |_, a| a['node'] == 'index' } }['agents'].find { |_, a| a['node'] == 'index' }.first
+  t.wait_for('its role prompt') { File.size?(t.peer(whole, '.json')) }
+  prompt = t.argv(whole).join
+  t.check(prompt.include?('你是这份仓库规格文档的 N：index') && prompt.include?("这个仓库只有一个 project：#{project}「core」") && prompt.include?('当成一份'), 'told of its only project', prompt)
+  t.keys('F7')
+  t.tab('search', 'Documents')
+  t.check(!upper.().include?('core'), 'the 文档 tab leaves the project out', t.screen)
+  t.click_text(/▸ index/)
+  t.find_text(/▸ +增量更新/)
+  t.click_text(/ index/, offset: 1)
+  t.find_text('搜索索引库。')
+  t.click_text('[Project document]', offset: 2)
+  t.find_text(%r{index / core +\[F7 Back\]})
+  t.find_text('核心。')
+  t.click_text('[Repository document]', offset: 2)
+  t.find_text('搜索索引库。')
+  t.click_text(/ 增量更新/, offset: 1)
+  t.find_text(%r{index / 增量更新 +\[F7 Back\]})
+  t.check(t.run('c-search', ['docs', 'index'])['out'].include?(project), '`docs` keeps the project', t.run('c-search', ['docs', 'index']))
+  # An N the project already has: its row stays.
+  value = t.ledger
+  value['serials']['n'] += 1
+  own = "n#{value['serials']['n']}"
+  value['agents'][own] = {ns: 'search', role: 'n', label: 'core', node: project}
+  t.stop
+  File.write(t.ledger_path, JSON.pretty_generate(value))
+  t.start
+  t.tab('search', 'N')
+  t.check(at.('core')[1] == at.('index')[1] + 1 && indent.('core') == indent.('增量更新'), 'the row of the project\'s N', t.screen)
+  # A second project: the level is back everywhere.
+  t.open('c-search')
+  json.('c-search', 'spec', 'add-project', 'index', '--name', 'tools', '--file', file.('tools.md', "# tools\n\n工具。\n"))
+  t.keys('F7')
+  t.tab('search', 'N')
+  t.find_text(/ tools +>_/)
+  t.check(indent.('增量更新') == indent.('index') + 4 && indent.('core') == indent.('index') + 2, 'two projects: every level', t.screen)
+  t.tab('search', 'Documents')
+  t.click_text(/ index/, offset: 1)
+  t.find_text('搜索索引库。')
+  t.check(!t.screen.include?('[Project document]'), 'no single project document', t.screen)
+  t.keys('F7')
+  puts 'ok one project: one row with its repository, both documents in reach, its own N kept; two: every level'
 
   # 2. Nobody talks: one item, for the topmost document.
   plan = 'gsdv-spec/ps/p003.plan'

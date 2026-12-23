@@ -58,6 +58,13 @@ impl AntScrollArea {
         self
     }
 
+    /// Show content taller than the space at hand at up to `height` before it scrolls. Example: a
+    /// menu that got one entry more -> it grows instead of scrolling by a row.
+    pub fn min_scrolled_height(mut self, height: f32) -> Self {
+        self.area = self.area.min_scrolled_height(height);
+        self
+    }
+
     /// Limit the visible width, for example to the hosting side panel.
     pub fn max_width(mut self, width: f32) -> Self {
         self.area = self.area.max_width(width);

@@ -1460,7 +1460,8 @@ textarea {
   }
 }
 
-/* NMK page: halt banner, 概览, NS list with tabs N / M / 文档, and the 待确认 list by NS. */
+/* NMK page: halt banner, the NS as tabs with 概览, the shown NS's tabs N / M / 文档, and the
+   待确认 list by NS. */
 .remote-shell__nmk {
   overflow: hidden;
 }
@@ -1499,8 +1500,18 @@ textarea {
   min-width: 0;
 }
 
-.nmk-page__overview-row {
-  margin-bottom: 12px;
+.nmk-page__ns-head {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+/* The NS tabs with + NS and 概览 at the right end. */
+.nmk-page__ns-line {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+  border-bottom: 1px solid #23272c;
 }
 
 /* The overview page takes the main area; the lists stand in a column beside it, or below it on a
@@ -1515,6 +1526,8 @@ textarea {
 
 @media (min-width: 900px) {
   .nmk-page__layout--overview {
+    grid-template-rows: auto auto 1fr;
+    grid-auto-flow: dense;
     grid-template-columns: 300px minmax(0, 1fr);
   }
 
@@ -1526,8 +1539,8 @@ textarea {
     position: sticky;
     top: 0;
     grid-column: 2;
-    grid-row: 1 / span 3;
-    height: calc(var(--remote-shell-viewport-height) - 150px);
+    grid-row: auto / span 2;
+    height: calc(var(--remote-shell-viewport-height) - 210px);
     min-height: 360px;
   }
 }
@@ -2025,8 +2038,15 @@ textarea {
 }
 
 .nmk-page__add {
-  margin-left: auto;
+  height: 28px;
+  margin-bottom: 12px;
   font-family: inherit;
+}
+
+.nmk-page__add--on {
+  border-color: #2563eb;
+  background: #161d27;
+  color: #eef5ff;
 }
 
 .nmk-page__add:hover,
@@ -2039,7 +2059,7 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-top: 8px;
 }
 
 .nmk-page__input {
@@ -2053,43 +2073,68 @@ textarea {
   color: #e5e7eb;
 }
 
+/* Up to two lines of tabs; with more the list scrolls and its cut edge is shaded. */
 .nmk-page__ns-list {
-  display: grid;
-  gap: 4px;
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-height: 104px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  background:
+    linear-gradient(#0b0d10 40%, transparent) top / 100% 28px no-repeat local,
+    linear-gradient(transparent, #0b0d10 60%) bottom / 100% 28px no-repeat local,
+    linear-gradient(rgb(59 130 246 / 45%), transparent) top / 100% 10px no-repeat scroll,
+    linear-gradient(transparent, rgb(59 130 246 / 45%)) bottom / 100% 10px no-repeat scroll;
 }
 
 .nmk-page__ns {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 36px;
-  padding: 4px 10px;
-  border: 1px solid #23272c;
-  border-radius: 8px;
-  background: #13161a;
-  color: inherit;
+  display: grid;
+  grid-template-columns: 12px minmax(0, auto);
+  column-gap: 6px;
+  align-content: center;
+  max-width: 100%;
+  height: 52px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: #9ba1aa;
   text-align: left;
   cursor: pointer;
 }
 
 .nmk-page__ns:hover {
-  border-color: #3b82f6;
+  color: #f1f3f5;
 }
 
 .nmk-page__ns--selected {
-  border-color: #2563eb;
+  border-bottom-color: #3b82f6;
   background: #161d27;
+  color: #c7ccd3;
 }
 
 .nmk-page__ns-label {
-  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   color: #f1f3f5;
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.nmk-page__ns-counts {
+  display: flex;
+  grid-column: 2;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.nmk-page__ns-counts .nmk-page__mark {
+  margin-left: 0;
 }
 
 .nmk-page__glyph {

@@ -312,7 +312,7 @@ fn append_steps(
 }
 
 /// Which view a workspace shows. Only a view: the NMK runtime (ledger, running agents) does not
-/// depend on it, e.g. `Nmk` shows the NS list.
+/// depend on it, e.g. `Nmk` shows the NS tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceMode {

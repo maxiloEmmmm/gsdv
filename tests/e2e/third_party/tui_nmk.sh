@@ -3,9 +3,9 @@
 # with the fake provider v2 (tests/e2e/fixtures/nmk_provider_v2.rb). Behaviour is asserted on the
 # ledger, the journal and the fake agents' `.inputs`; the screen only proves that the view renders
 # (docs/nmk-v2.md §10.14):
-#   1. the NS list (Main, Search) under 「Overview」, with each NS's tabs N / M / Documents and their
-#      rows;
-#   2. a click on an NS row starts its main dialogue and shows it in the center;
+#   1. the NS as tabs on one line with their counts under the names, the shown NS's tabs N / M /
+#      Documents and their rows;
+#   2. a click on an NS tab starts its main dialogue and shows it in the center;
 #   3. the Documents tab's tree shows only unfinished nodes, folded until unfolded; a click on a
 #      node shows its document in the center;
 #   4. with the document's editor focused, opening N `>_` and typing reaches the N's input, not
@@ -14,7 +14,7 @@
 #      draft asks; a case added to a finished step makes it to do again (`todo`); a case ID
 #      gsdv writes during an edit is no conflict and stays;
 #   5. `halt` of an M shows the pause; 「Confirm resume」 lifts it (ledger, journal `resume`);
-#   6. 「+ NS」 creates an NS with its main dialogue;
+#   6. 「New NS」 of the menu creates an NS with its main dialogue;
 #   7. an N's spec write is one 文档变更 row (ledger and list); a click on it shows the tracked
 #      revision of its commit in the center (inserted text green), marks the row read, scrolls,
 #      and F7 closes it (journal `center`);
@@ -26,7 +26,12 @@
 #      after a restart.
 #   9. tab N with 60 tasks (third run) starts folded: carets, Left / Right and PageDown walk it, a
 #      project's row opens the project's own N, a click on a task its N; the N of a step's task is
-#      the only one; a short list has no carets.
+#      the only one; a short list has no carets; a single NS.
+#  10. 12 NS (fourth run): two lines of tabs, the chosen NS always one of them, the rest counted
+#      and reached with the wheel; Left / Right / Home / End choose an NS without starting anything,
+#      Down enters its rows, Enter opens. The menu: on empty space, a list row, the overview and with
+#      `m` the workspace's actions; on an agent's row and over its terminal, also when its program
+#      asked for the mouse, the agent's first; pause and resume through it.
 # Example: tests/e2e/third_party/tui_nmk.sh [path/to/gsdv]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -69,27 +74,28 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.start
   t.baseline
 
-  # 1. The NS list and the three tabs.
-  t.find_text(/[◐●○] Main +\?0 ↻0/)
-  t.find_text(/[◐●○] Search +\?0 ↻0/)
-  t.find_text('│ N ')
-  t.find_text('│ M ')
-  t.find_text('│ Documents')
+  # 1. The NS tabs and the three tabs of the shown one.
+  t.check(%w[main search].map { |ns| t.ns_counts(ns) } == ['?0 ↻0', '?0 ↻0'], 'counts under the names', t.screen)
+  t.check(t.ns_at('main')[1] == t.ns_at('search')[1] && t.shown_ns == 'Main', 'one line of NS, Main shown', t.screen)
+  t.find_text(/^ N +│/)
+  t.find_text(/^ M +│/)
+  t.find_text(/^ Documents +│/)
+  t.check(!t.screen.match?(/Overview|Role settings|New NS$|Pause workspace/), 'the workspace actions are in the menu only', t.screen)
   t.tab('main', 'N')
   t.find_text(/○ n1 · ui +Parked >_/)
   t.tab('main', 'M')
   t.find_text(/○ m1 · alpha  >_ Not running/)
   t.find_text('K 0 · Unread 0')
-  puts 'ok NS list with tabs N / M / Documents'
+  puts 'ok NS tabs with counts, tabs N / M / Documents'
 
-  # 2. A click on the NS row starts its main dialogue and shows it.
+  # 2. A click on the NS starts its main dialogue and shows it.
   before = t.pids('c-main').size
   t.open_ns('main')
   t.wait_for('c-main started') { t.pids('c-main').size > before }
   t.check(t.events('start').any? { |row| row['agent'] == 'c-main' }, 'journal: c-main started', t.events('start'))
   t.find_text('Main · Main dialogue (c-main)')
   t.check(t.pids('c-search').empty?, 'the other NS main dialogue stays down')
-  puts 'ok NS row opens its main dialogue'
+  puts 'ok a click on an NS opens its main dialogue'
 
   # 3. Documents: unfinished nodes only, folded until unfolded; a node opens its document.
   t.keys('F7')
@@ -222,14 +228,15 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.wait_for('the banner goes') { !t.screen.include?('NMK paused by') }
   puts 'ok halt, then Confirm resume lifts the pause'
 
-  # 6. + NS creates an NS with its main dialogue.
+  # 6. New NS creates an NS with its main dialogue.
   t.keys('F7')
-  t.click_text('+ NS', offset: 1)
-  t.find_text('New NS')
+  t.nmk_menu('New NS')
+  t.find_text('NS ID (a-z')
   t.keys('billing', 'Enter')
   t.saved('NS billing') { |l| l.dig('ns', 'billing') && l.dig('agents', 'c-billing', 'role') == 'main' }
-  t.find_text(/[◐●○] billing +\?0/)
-  puts 'ok + NS creates an NS and its main dialogue'
+  t.check(t.ns_counts('billing') == '?0 ↻0', 'the tab of billing', t.screen)
+  t.check(%w[main billing search].map { |ns| t.ns_at(ns)[1] }.uniq.size == 1, '3 NS on one line', t.screen)
+  puts 'ok New NS creates an NS and its main dialogue'
 
   # 7. The document change feed: an N's spec write is one row (who, what, --why, growth) in the
   # ledger and in the lower list's 「Document changes」.
@@ -330,8 +337,9 @@ NmkV2Tui.run('tui-overview', PAST) do |t|
   t.start
   t.baseline
   open_page = lambda do
-    t.click_text('≡ Overview', offset: 2)
+    t.nmk_menu('Overview')
     t.find_text('[-] 2h [+]')
+    t.find_text(/│ Overview   Main /)
   end
   # The line of the row titled `title` right of the lists. Example: line.('Beta') -> "Beta  │ …".
   line = ->(title) { t.screen.lines.map { |text| text.chomp[66..] || '' }.find { |text| text.start_with?(" #{title}", "│ #{title}") } }
@@ -462,13 +470,17 @@ NmkV2Tui.run('tui-many', MANY) do |t|
   t.check(ledger['agents']['n2'].values_at('label', 'node') == ['导出', 'workspace#p002'], 'the N of the project itself', ledger['agents']['n2'])
   t.find_text('Main · N 导出 (n2)')
   t.wait_for('its role prompt') { File.size?(t.peer('n2', '.json')) && t.argv('n2').join.include?('你是这份 project 文档的 N：workspace#p002「导出」') }
-  # The keyboard: Right unfolds the row under the cursor (M, Documents, workspace, shop, 导入), also
-  # one with an N; PageDown goes through the tasks.
+  # The keyboard: Right enters the rows (workspace, shop, 导入) and unfolds the one under the cursor,
+  # also one with an N; Left folds, then goes back to the tabs; PageDown goes through the tasks.
   t.keys('F7')
-  t.click_text('│ N ', offset: 2)
-  t.keys('Down', 'Down', 'Down', 'Down', 'Down', 'Right')
+  t.tab('main', 'N')
+  t.keys('Right', 'Down', 'Down', 'Right')
   t.find_text(/ 任务40 +>_/)
-  t.keys('Left')
+  t.keys('Left', 'Left', 'Down')
+  t.wait_for('tab M by keys') { t.highlighted.any?(/\A›M +\z/) && t.screen.include?('m1 · alpha') }
+  t.keys('Up', 'Up', 'Left', 'Right')
+  t.wait_for('the only NS under the cursor') { t.highlighted.first.start_with?('›○ Main') && t.shown_ns == 'Main' }
+  t.keys('Down', 'Down', 'Down')
   t.wait_for('folded again') { !upper.().include?('任务40') }
   t.keys('Down', 'Right')
   t.find_text(/ 任务0 +>_/)
@@ -479,6 +491,106 @@ NmkV2Tui.run('tui-many', MANY) do |t|
   t.check(ledger['agents']['n3']['node'].start_with?('workspace#p002/t0'), 'Enter opens the N of the row', ledger['agents']['n3'])
   t.find_text(/Main · N 任务\d+ \(n3\)/)
   puts 'ok tab N with 60 tasks: folded, carets and keys, a project and a task each open their own N'
+end
+
+# 12. Twelve NS, and the menu.
+NAMES = {'a1' => '导出与归档', 'a2' => '搜索', 'a3' => 'billing-reports', 'b1' => '权限与登录改造', 'b2' => 'mobile',
+         'b3' => '同步备份', 'c1' => 'notifications', 'c2' => '数据迁移', 'c3' => 'admin', 'd1' => '多语言支持', 'd2' => 'release'}
+TWELVE = {ns: NAMES.transform_values { |label| {label: label} },
+          agents: NAMES.to_h { |id, label| ["c-#{id}", {ns: id, role: 'main', label: label}] }
+                       .merge('n1' => {ns: 'main', role: 'n', label: 'ui'}, 'n2' => {ns: 'd2', role: 'n', label: 'notes'},
+                              'm1' => {ns: 'b1', role: 'm', label: 'auth', stopped_by_main: true}),
+          changes: {c1: {ns: 'b1', m: 'm1', node: 'workspace#p001', text: 'look', at: 1, branch: 'nmk/b1/c1'}},
+          questions: {d1: {ns: 'b1', asker: {role: 'm', id: 'm1'}, kind: {kind: 'ask'}, text: '先做哪个？', at: 1, state: {state: 'pending'}}},
+          branches: {repos: {'' => 'main'}}, serials: {n: 2, m: 1, change: 1, question: 1}}
+NmkV2Tui.run('tui-ns', TWELVE) do |t|
+  t.start
+  t.baseline
+  labels = ['Main', *NAMES.values]
+  # The NS whose tabs are on screen, and how many the arrows say are not.
+  shown = -> { (upper = t.screen.split('───').first) && labels.select { |label| upper.match?(/[◐●○] #{label} /) } }
+  hidden = -> { t.screen.split('───').first.scan(/[▴▾](\d+)/).flatten.sum(&:to_i) }
+  whole = -> { shown.call.size + hidden.call == 12 }
+  t.check(shown.call.include?('Main') && hidden.call.positive? && whole.call, '12 NS: two lines, the rest counted', t.screen)
+  x, y = t.ns_at('main')
+  seen = shown.call
+  8.times do
+    t.wheel(x, y)
+    sleep 0.2
+    seen |= shown.call
+    t.check(shown.call.include?('Main') && whole.call, 'the chosen NS stays in sight', t.screen)
+  end
+  t.check(seen.sort == labels.sort, 'the wheel reaches every NS', seen)
+  8.times { t.wheel(x, y, up: true) }
+  t.wait_for('back at the top') { !t.screen.include?('▴') }
+  t.click_text(/▾\d/)
+  t.wait_for('the arrow scrolls too') { t.screen.include?('▴') }
+  # Keys: choosing an NS starts nothing.
+  t.keys('Right', 'Right')
+  t.wait_for('two NS on') { t.shown_ns == '搜索' }
+  t.keys('End')
+  t.wait_for('the last NS') { t.shown_ns == 'release' && whole.call }
+  t.find_text('n2 · notes')
+  t.keys('Left', 'Home', 'Right', 'Right', 'Right', 'Right')
+  t.wait_for('NS b1') { t.shown_ns == '权限与登录改造' }
+  t.check(t.ns_counts('b1') == '?1 ↻1 !', 'its counts and its mark', t.screen)
+  t.check(t.events('start').empty?, 'choosing an NS starts nothing', t.events('start'))
+  # Down enters its rows, Up returns, Enter opens its main dialogue.
+  t.keys('Down')
+  t.wait_for('the first row under the cursor') { t.highlighted.none?(/›/) && t.highlighted.size > 3 }
+  t.keys('Up', 'Enter')
+  t.wait_for('c-b1 started') { t.pids('c-b1').size == 1 }
+  t.find_text('权限与登录改造 · Main dialogue (c-b1)')
+  puts 'ok 12 NS: two lines, the chosen one in sight, wheel, arrows, keys, counts'
+
+  # The menu: which entries it holds, in order; Escape closes it.
+  own = ['Overview', 'Role settings', 'New NS', 'Pause workspace', 'Quick actions']
+  known = own + ['Confirm resume', 'Restart', 'Start', 'New session…', 'Stop']
+  menu = lambda do |place, want, &open|
+    open.call
+    t.find_text('Role settings')
+    got = t.screen.lines.filter_map { |line| known.find { |entry| line.match?(/│[ ›] #{Regexp.escape(entry)} *›? *│/) } }
+    t.check(got == want, "the menu #{place}", [got, t.screen])
+    t.keys('Escape')
+    t.wait_for('the menu closed') { !t.screen.include?('Role settings') }
+  end
+  agent = ['Restart', 'New session…', 'Stop']
+  menu.call('over an open terminal', agent + own) { t.right_click(110, 20) }
+  t.trigger('c-b1', '.print', "\e[?1000h\e[?1006hmouse is mine")
+  t.find_text('mouse is mine')
+  menu.call('over a terminal whose program has the mouse', agent + own) { t.right_click(110, 20) }
+  menu.call('of the title button', agent + own) { t.click_text('[Actions]', offset: 1) }
+  menu.call('on an NS with its main dialogue running', agent + own) { t.right_click(*t.ns_at('b1')) }
+  t.keys('F7')
+  menu.call('on empty center', own) { t.right_click(110, 20) }
+  menu.call('on a pending row', own) { t.right_click(*t.find_text(/d1 m1/)[0, 2]) }
+  t.keys('Home', 'Enter')
+  t.find_text('Main · Main dialogue (c-main)')
+  t.keys('F7')
+  t.tab('main', 'N')
+  menu.call("on n1's row", ['Start', 'New session…'] + own) { t.right_click(*t.find_text(/n1 · ui/)[0, 2]) }
+  sleep 0.3
+  menu.call('with m on the tab column', own) { t.keys('m') }
+  menu.call('with m on the NS', agent + own) { t.keys('Up', 'm') }
+  t.nmk_menu('Overview')
+  t.find_text(/│ Overview   Main /)
+  menu.call('on the overview', own) { t.right_click(110, 20) }
+  t.keys('F7')
+  t.find_text('Click an NS to open its main dialogue')
+  puts 'ok the menu: the same everywhere, the agent first on its row and terminal'
+
+  # Pause and resume through it.
+  t.nmk_menu('Pause workspace')
+  t.find_text('Pause this workspace?')
+  t.keys('Enter')
+  t.saved('paused by the user') { |l| l.dig('environment_pause', 'reported_by') == 'user' }
+  t.find_text('[Confirm resume]')
+  menu.call('while paused', own.map { |entry| entry == 'Pause workspace' ? 'Confirm resume' : entry }) { t.right_click(110, 20) }
+  t.right_click(110, 20)
+  t.click_text(/(?<!\[)Confirm resume/, offset: 1)
+  t.saved('resumed') { |l| l['environment_pause'].nil? }
+  t.wait_for('the banner goes') { !t.screen.include?('Confirm resume') }
+  puts 'ok pause and resume through the menu'
   puts 'PASS tui_nmk'
 end
 RUBY

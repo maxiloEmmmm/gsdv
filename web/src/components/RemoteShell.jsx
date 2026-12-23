@@ -1848,7 +1848,7 @@ export default defineComponent({
     /**
      * Opens (or shows again) the NMK page of one workspace as a tab.
      *
-     * Example: workspace "shop" -> tab "nmk-page:<id>" with its NS list and 待确认.
+     * Example: workspace "shop" -> tab "nmk-page:<id>" with its NS tabs and 待确认.
      */
     function openNmkPage(workspace) {
       const id = `nmk-page:${workspace.workspace_id}`;

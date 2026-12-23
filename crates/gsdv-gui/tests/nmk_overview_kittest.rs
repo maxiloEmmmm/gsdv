@@ -1,8 +1,9 @@
 //! GUI E2E: the overview page of the desktop NMK view (docs/nmk-v2.md §7), its past seeded in
 //! the journal:
-//!   1. 「Overview」 opens it without starting a process or writing the ledger: the question's row
-//!      first, then the stuck one, the running one, the next steps in the order of their
-//!      prerequisites, right of now what each waits for; the tab counts and the steps;
+//!   1. 「Overview」 of the menu opens it under its title, without starting a process or writing the
+//!      ledger: the question's row first, then the stuck one, the running one, the next steps in
+//!      the order of their prerequisites, right of now what each waits for; the tab counts and the
+//!      steps; a right click on it opens the same menu;
 //!   2. a click on a row shows its story; Ctrl + wheel zooms out to work that ended before the
 //!      window; a drag pans back, 「Back to now」 returns;
 //!   3. a click on 「For you: …」 is the click on d1 in the 待确认 list: focus, main dialogue, detail;
@@ -21,6 +22,8 @@ use serde_json::{Value, json};
 
 /// Left edge of the center: the lists end there in the default window.
 const CENTER: f32 = 660.0;
+/// A place in the center.
+const EMPTY: egui::Pos2 = egui::pos2(900.0, 700.0);
 
 /// Steps: one per change, and Beta, then Gamma after it.
 const STEPS: &str = "## [ ]sa0001 Alpha\nAlpha.\n\n### 需要验证如下\n#### 重名 case {#c001}\n可用。\n\n\
@@ -97,11 +100,8 @@ fn nmk_overview_shows_the_past_what_waits_and_what_comes_next() {
     let mut gui = sandbox.launch();
 
     // 1. The page: nothing starts, nothing is written.
-    let row = wait_for(&mut gui, "the Overview row", 60, |h| {
-        find(h, "Pending (1)")?;
-        find_exact(h, "Overview", 0.0..CENTER)
-    });
-    click(&mut gui, row.center());
+    wait_for(&mut gui, "the view", 60, |h| find(h, "Pending (1)"));
+    nmk_menu(&mut gui, EMPTY, "Overview");
     let rows = wait_for(&mut gui, "the rows", 60, |h| {
         find(h, "2h")?;
         let names = ["c1 Alpha", "c2 Delta", "c3 Epsilon", "Beta", "Gamma"];
@@ -113,6 +113,7 @@ fn nmk_overview_shows_the_past_what_waits_and_what_comes_next() {
         "for you, stuck, in progress, next in order:\n{}",
         screen(&gui)
     );
+    title(&gui, "Overview").expect("the page's title");
     let ask = title(&gui, "For you: 覆盖还是改名？").expect("what c1 wants");
     let stuck = title(&gui, "Stuck: 提交或还原 a.go").expect("what c2 wants");
     let after = title(&gui, "Waits for Beta").expect("what Gamma waits for");
@@ -184,8 +185,7 @@ fn nmk_overview_shows_the_past_what_waits_and_what_comes_next() {
     println!("PASS For you: the click of the 待确认 list");
 
     // 4. Back on the page: its tab, then the other one.
-    let row = find_exact(&gui, "Overview", 0.0..CENTER).unwrap();
-    click(&mut gui, row.center());
+    nmk_menu(&mut gui, EMPTY, "Overview");
     let tab = wait_for(&mut gui, "the page without the detail", 20, |h| {
         title(h, "c1 Alpha")?;
         if find(h, "Awaiting reply d1").is_some() {

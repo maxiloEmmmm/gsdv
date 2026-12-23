@@ -168,7 +168,7 @@ begin
       current if current && !current['loading'] && current['ns'].any? { |ns| ns['tree'].any? { |row| row['title'] == '未完成步骤' } }
     end
     main, shop = page['ns']
-    t.check(page['ns'].map { |ns| ns['id'] } == %w[main shop], 'NS rows Main, Shop', page['ns'])
+    t.check(page['ns'].map { |ns| ns['id'] } == %w[main shop], 'NS Main, Shop', page['ns'])
     t.check(main['main'] == 'c-main' && shop['main'] == 'c-shop' && shop['label'] == 'Shop', 'main dialogues', page['ns'])
     n_lines = ->(ns) { ns['n']['lines'].map { |line| [line['text'], line['depth'], line['node'], line['n']&.fetch('id')] } }
     t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['shop', 1, true, nil], ['n1 · ui', 0, false, 'n1']] && !main['n']['folds'],
@@ -256,7 +256,7 @@ begin
     t.check(!t.screen.include?('native session c-shop'), 'c-shop not in the desktop center', t.screen)
     puts 'ok click: focus d2, c-shop started and got d2 once; the desktop center unchanged'
 
-    # open_ns: a click on an NS row starts its main dialogue, resuming its recorded Claude session.
+    # open_ns: a click on an NS starts its main dialogue, resuming its recorded Claude session.
     t.check(action(type: 'open_ns', ns: 'main') == 200, 'open_ns accepted')
     t.wait_for('c-main started', 60) { t.pids('c-main').any? }
     t.wait_for('c-main runs in the snapshot') { snapshot['ns'][0]['main_live']['running'] }
@@ -383,7 +383,7 @@ begin
     index = fetch('/')
     scripts = index.scan(%r{src="(/assets/[^"]+\.js)"}).flatten
     bundle = scripts.map { |path| fetch(path) }.join
-    %w[/api/nmk/action nmk-page__note /api/nmk/overview/ws nmk-overview__now-lane /api/nmk/ws 确认恢复 此图请在桌面端查看 resume_pause new_ns open_node].each do |part|
+    %w[/api/nmk/action nmk-page__ns-line nmk-page__note /api/nmk/overview/ws nmk-overview__now-lane /api/nmk/ws 确认恢复 此图请在桌面端查看 resume_pause new_ns open_node].each do |part|
       t.check(bundle.include?(part), "the bundle has #{part}", scripts)
     end
     puts "ok bundle: #{scripts.join(', ')}"

@@ -14,6 +14,21 @@ pub fn context_menu<R>(
         .show(|ui| menu_content(ui, target.layer_id, content))
 }
 
+/// One menu for a whole `area`, opened at the pointer in the frame `open` is true, whatever widget
+/// is there. Example: a right click on empty space and one on a button of a view -> the same menu.
+pub fn context_menu_over<R>(
+    ui: &Ui,
+    area: &Response,
+    open: bool,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    let frame = picker_popup_frame(ui);
+    egui::Popup::context_menu(area)
+        .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
+        .frame(frame)
+        .show(|ui| menu_content(ui, area.layer_id, content))
+}
+
 /// Add an action row. Example: `menu_action(ui, "Copy").clicked()` invokes Copy.
 pub fn menu_action(ui: &mut Ui, label: impl AsRef<str>) -> Response {
     action_row(ui, DropdownItem::new(label.as_ref()), None, false)
@@ -56,7 +71,9 @@ pub fn submenu<R>(
         })
 }
 
-/// Cap tall menus to the screen and keep their rows together. Example: a long tab menu scrolls.
+/// Cap tall menus to the screen and keep their rows together; the space a popup has is what it
+/// took in the last frame, so a menu with more rows than then has to grow. Example: a long tab
+/// menu scrolls.
 fn menu_content<R>(ui: &mut Ui, parent: egui::LayerId, content: impl FnOnce(&mut Ui) -> R) -> R {
     register(ui.ctx(), ui.layer_id(), Some(parent), PopupType::Dropdown);
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -64,6 +81,7 @@ fn menu_content<R>(ui: &mut Ui, parent: egui::LayerId, content: impl FnOnce(&mut
     crate::AntScrollArea::vertical()
         .id_salt("action-scroll")
         .max_height(height)
+        .min_scrolled_height(height)
         .show(ui, content)
         .inner
 }

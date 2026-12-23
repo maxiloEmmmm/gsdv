@@ -224,7 +224,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   restored.call(before['m2'] + 1)
   t.wait_for('m1 back in the Agents view') { t.pids('m1').size == before['m1'] + 1 }
   sleep 1
-  t.check(!t.screen.include?('+ NS'), 'the Agents view stays')
+  t.check(!t.nmk_shown?, 'the Agents view stays')
   t.check(counts.call == before.merge('m1' => before['m1'] + 1, 'm2' => before['m2'] + 1), 'only M with work start', counts.call)
   puts 'ok Agents view: the M with work come back by themselves, the view stays, m3, N and main dialogue not started'
 

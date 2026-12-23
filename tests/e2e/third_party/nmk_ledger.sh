@@ -88,7 +88,7 @@ end
 def start_tui
   system(@env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', 'ledger', '-x', '140',
          '-y', '40', '-c', @workspace, @binary, 'tui', '--fps', '30') || raise('cannot start the TUI')
-  wait_for('the NMK NS list') { screen.include?('Overview') && screen.include?('+ NS') }
+  wait_for('the NMK view') { nmk_shown? }
 end
 
 source = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })

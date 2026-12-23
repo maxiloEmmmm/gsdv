@@ -1,16 +1,17 @@
 //! The desktop NMK view (docs/nmk-v2.md §7): the workspace pause with 「确认恢复」 across the
-//! top; on the left 「概览」 and the NS list with each NS's tabs N / M / 文档 and the global 待确认 list
+//! top; on the left the NS as tabs over the shown NS's N / M / 文档 and the global 待确认 list
 //! ([`app_nmk_side`](super::app_nmk_side)); in the center what the runtime shows (the open
 //! agent's terminal, a spec document, the revision of a document change or the overview page,
 //! [`app_nmk_overview`](super::app_nmk_overview)); beside it the detail panel of a clicked 待确认 item
-//! ([`app_nmk_detail`](super::app_nmk_detail)). Everything shown comes from the runtime's
+//! ([`app_nmk_detail`](super::app_nmk_detail)). A right click anywhere opens the menu
+//! ([`app_nmk_menu`](super::app_nmk_menu)). Everything shown comes from the runtime's
 //! view model; clicks become [`NmkAction`]s. Only the shown NS, the tab and the folds are this
 //! view's own.
 use super::app_nmk_side::{Hit, Tab};
 use super::*;
-use gsdv_core::nmk_view::{Center, NmkAction, NmkView};
+use gsdv_core::nmk_view::{Center, MenuOp, NmkAction, NmkView};
 
-/// Width of the left column in points, e.g. 520 in a 1560-point window.
+/// Width of the left part in points, e.g. 520 in a 1560-point window.
 fn side_width(width: f32) -> f32 {
     (width * 0.36).clamp(360.0_f32.min(width), 560.0)
 }
@@ -26,6 +27,12 @@ pub(super) struct NmkGui {
     pub(super) workspace: PathBuf,
     /// NS whose tabs show, e.g. "main"; empty or gone picks the first.
     pub(super) ns: String,
+    /// Which row of NS tabs shows beside the chosen one's, when they take more than two.
+    pub(super) ns_scroll: usize,
+    /// Points the wheel turned over the NS tabs since they last scrolled.
+    pub(super) ns_wheel: f32,
+    /// What the menu was last opened on.
+    pub(super) menu: super::app_nmk_menu::MenuOn,
     /// The shown tab, e.g. Tab::M.
     pub(super) tab: Tab,
     /// Unfolded document nodes by spec ID (every node starts folded), e.g. {"shop"}.
@@ -42,7 +49,7 @@ pub(super) struct NmkGui {
 
 impl GsdvGuiApp {
     /// Present the NMK view of the active workspace. Example: Main with c-main in the center
-    /// and d1's detail open -> NS list | c-main's terminal | "Awaiting reply d1".
+    /// and d1's detail open -> NS tabs and lists | c-main's terminal | "Awaiting reply d1".
     pub(super) fn nmk_surface(&mut self, ui: &mut Ui) {
         let index = self.ctl.active_workspace();
         let path = self.ctl.workspace.slots[index].data.path.clone();
@@ -76,6 +83,8 @@ impl GsdvGuiApp {
             self.nmk.ns = model.ns.first().map(|ns| ns.id.clone()).unwrap_or_default();
         }
         let mut hit = None;
+        let id = ui.make_persistent_id("nmk-view");
+        let view = ui.interact(ui.available_rect_before_wrap(), id, egui::Sense::hover());
         if let Some(pause) = &model.pause {
             nmk_pause_banner(ui, pause, language, &mut hit);
         }
@@ -89,6 +98,7 @@ impl GsdvGuiApp {
         // The strip puts its spacing between the three cells.
         let gaps = ui.spacing().item_spacing.x * 2.0;
         let center = (rect.width() - side - detail - gaps).max(1.0);
+        let mut center_rect = Rect::NOTHING;
         StripBuilder::new(ui)
             .clip(true)
             .size(Size::exact(side))
@@ -101,13 +111,17 @@ impl GsdvGuiApp {
                     ui.painter()
                         .line_segment([*line.start(), *line.end()], (1.0, theme::border()));
                 });
-                strip.cell(|ui| self.nmk_center(ui, &path, &model, &mut hit));
+                strip.cell(|ui| {
+                    center_rect = ui.max_rect();
+                    self.nmk_center(ui, &path, &model, &mut hit);
+                });
                 strip.cell(|ui| {
                     if let Some(question) = &model.detail {
                         super::app_nmk_detail::detail(ui, question, language, &mut hit);
                     }
                 });
             });
+        self.nmk_menu(ui, (&view, center_rect), &path, &model, &mut hit);
         if let Some(hit) = hit {
             self.nmk_click(&path, &model, hit);
         }
@@ -126,12 +140,15 @@ impl GsdvGuiApp {
                 return;
             }
             Center::Empty => {
-                ui.centered_and_justified(|ui| {
-                    egui_antd::typography(
-                        ui,
-                        egui_antd::TextKind::Secondary,
-                        i18n::text(language, "Click an NS to open its main dialogue"),
-                    )
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() / 2.0 - 24.0).max(0.0));
+                    for note in [
+                        "Click an NS to open its main dialogue",
+                        "Right click for overview, role settings, new NS and pause",
+                    ] {
+                        let note = i18n::text(language, note);
+                        egui_antd::typography(ui, egui_antd::TextKind::Secondary, note);
+                    }
                 });
                 return;
             }
@@ -161,6 +178,13 @@ impl GsdvGuiApp {
                 }
                 if let Center::Doc(node) = &model.center {
                     self.nmk_doc_buttons(ui, node);
+                    if let Some((label, other)) = model.twin_document(node) {
+                        let label = i18n::text(language, label);
+                        let button = egui_antd::Button::new(label).size(egui_antd::Size::Small);
+                        if ui.add(button).clicked() {
+                            *hit = Some(Hit::Doc(other.to_owned()));
+                        }
+                    }
                 }
             });
         });
@@ -185,7 +209,7 @@ impl GsdvGuiApp {
                     ui,
                     &replies,
                     enabled,
-                    |ui| self.nmk_terminal_surface(ui, path, (model, id), hit),
+                    |ui| self.nmk_terminal_surface(ui, path, id),
                 );
                 if let Some(reply) = reply {
                     let kind = self.nmk_kind(id);
@@ -201,7 +225,7 @@ impl GsdvGuiApp {
     }
 
     /// The CLI of agent `id` in the active workspace, e.g. "c-main" -> Codex.
-    fn nmk_kind(&self, id: &str) -> AgentKind {
+    pub(super) fn nmk_kind(&self, id: &str) -> AgentKind {
         let workspace = &self.ctl.workspace.slots[self.ctl.active_workspace()].data;
         self.ctl.workspace.nmk_agent_kind(workspace, id)
     }
@@ -210,59 +234,42 @@ impl GsdvGuiApp {
     /// runtime. Example: Pending("d1") -> d1's NS shows, RuntimeEvent::Action(Pending("d1")).
     fn nmk_click(&mut self, path: &Path, model: &NmkView, hit: Hit) {
         let action = match hit {
-            Hit::Overview => {
-                let ns = self.nmk.ns.clone();
-                self.nmk.overview.page.open(&ns);
-                NmkAction::OpenOverview
-            }
             Hit::Ns(ns) => {
                 self.nmk.ns = ns.clone();
                 NmkAction::OpenNs(ns)
             }
-            Hit::NewNs => {
-                self.ctl.set_active_app_dialog(Some(AppDialog::NewNs {
-                    workspace: path.to_owned(),
-                    id: String::new(),
-                    label: String::new(),
-                }));
-                return;
-            }
-            Hit::Settings => {
-                let index = self.ctl.active_workspace();
-                self.ctl.set_active_app_dialog(Some(AppDialog::NmkSettings {
-                    workspace: path.to_owned(),
-                    settings: Box::new(self.ctl.workspace.nmk_model_settings(index)),
-                    ns: Some(self.nmk.ns.clone()),
-                }));
-                return;
-            }
-            Hit::Pause => {
-                self.ctl.set_active_app_dialog(Some(AppDialog::NmkConfirm {
-                    workspace: path.to_owned(),
-                    message: i18n::text(
-                        self.ctl.app_language,
-                        "Pause this workspace? Landing and --cmd runs stop until you confirm the resume; agents keep running.",
-                    )
-                    .to_owned(),
-                    action: NmkAction::Pause,
-                }));
-                return;
-            }
-            Hit::Op(id, entry) => {
-                let action = NmkAction::Agent {
-                    id,
-                    op: entry.op,
-                    confirmed: entry.confirm.is_some(),
-                };
-                if let Some(message) = entry.confirm {
-                    self.ctl.set_active_app_dialog(Some(AppDialog::NmkConfirm {
+            // The menu took it.
+            Hit::Menu(_) => return,
+            Hit::Op(entry) => {
+                let dialog = match (entry.op, entry.confirm) {
+                    (MenuOp::Act(action), None) => {
+                        if action == NmkAction::OpenOverview {
+                            self.nmk.overview.page.open(&self.nmk.ns);
+                        }
+                        self.nmk_act(path, action);
+                        return;
+                    }
+                    (MenuOp::Act(action), Some(message)) => AppDialog::NmkConfirm {
                         workspace: path.to_owned(),
                         message,
                         action,
-                    }));
-                    return;
-                }
-                action
+                    },
+                    (MenuOp::Settings, _) => {
+                        let index = self.ctl.active_workspace();
+                        AppDialog::NmkSettings {
+                            workspace: path.to_owned(),
+                            settings: Box::new(self.ctl.workspace.nmk_model_settings(index)),
+                            ns: Some(self.nmk.ns.clone()),
+                        }
+                    }
+                    (MenuOp::NewNs, _) => AppDialog::NewNs {
+                        workspace: path.to_owned(),
+                        id: String::new(),
+                        label: String::new(),
+                    },
+                };
+                self.ctl.set_active_app_dialog(Some(dialog));
+                return;
             }
             Hit::Tab(tab) => {
                 self.nmk.tab = tab;

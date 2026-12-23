@@ -81,7 +81,7 @@ begin
     scene.click_text(item)
   end
   scene.keys('F8')
-  scene.wait_for('the Agents view') { !scene.screen.include?('+ NS') }
+  scene.wait_for('the Agents view') { !scene.nmk_shown? }
   menu.('Close workspace')
   scene.click_text('[Confirm]')
   scene.wait_for('closed') { JSON.parse(File.read(scene.store))['workspaces'].size == 1 }

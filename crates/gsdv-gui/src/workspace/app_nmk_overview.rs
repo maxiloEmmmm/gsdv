@@ -79,7 +79,13 @@ fn on(back: Color32) -> Color32 {
 
 /// `text` on one line of at most `width` points, shortened with "…". Example: a long title in
 /// 160 pt -> "c12 断点续传协议的…".
-fn line(ui: &Ui, text: &str, size: f32, color: Color32, width: f32) -> Arc<egui::Galley> {
+pub(super) fn line(
+    ui: &Ui,
+    text: &str,
+    size: f32,
+    color: Color32,
+    width: f32,
+) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::single_section(
         text.to_owned(),
         egui::TextFormat::simple(FontId::proportional(size), color),
@@ -89,7 +95,7 @@ fn line(ui: &Ui, text: &str, size: f32, color: Color32, width: f32) -> Arc<egui:
 }
 
 /// Paint a line with its left end at `x`, centered on `y`; returns its right end.
-fn put(painter: &egui::Painter, galley: Arc<egui::Galley>, x: f32, y: f32) -> f32 {
+pub(super) fn put(painter: &egui::Painter, galley: Arc<egui::Galley>, x: f32, y: f32) -> f32 {
     let size = galley.size();
     let color = Color32::PLACEHOLDER;
     painter.galley(egui::pos2(x, y - size.y / 2.0), galley, color);
@@ -133,8 +139,9 @@ pub(super) fn page(
     timeline(ui, ns, state, now, language, hit);
 }
 
-/// The tab line: every NS with its orange and red counts, scrolling sideways when they are many;
-/// at its right end the finished steps. Example: "Main  download (1)(1)  search      12/18".
+/// The page's title, then every NS with its orange and red counts, scrolling sideways when they
+/// are many; at the right end the finished steps and 「Close」. Example: "Overview   Main  download
+/// (1)(1)  search      12/18  [Close]".
 fn tabs(
     ui: &mut Ui,
     model: &Overview,
@@ -167,8 +174,14 @@ fn tabs(
         let text = format!("{done}/{steps}");
         egui_antd::typography(&mut right, egui_antd::TextKind::Secondary, text);
     }
+    let title = i18n::text(language, "Overview");
+    let title = line(ui, title, TEXT + 1.0, theme::text(), 200.0);
+    let middle = rect.center().y;
+    let end = put(ui.painter(), title, rect.left() + SIDE, middle) + 10.0;
+    let rule = Stroke::new(1.0, theme::border());
+    ui.painter().vline(end, middle - 8.0..=middle + 8.0, rule);
     let left = Rect::from_min_max(
-        rect.min + vec2(SIDE - 10.0, 0.0),
+        egui::pos2(end, rect.top()),
         egui::pos2(right.min_rect().left() - 12.0, rect.bottom()),
     );
     let mut area = ui.new_child(egui::UiBuilder::new().max_rect(left));

@@ -1,20 +1,11 @@
-//! The open NMK agent's terminal in the desktop view, with quick replies, the agent's own menu
-//! (restart, new session, stop) and Close in its menu.
-use super::app_nmk_side::Hit;
+//! The open NMK agent's terminal in the desktop view. Its menu is the view's
+//! ([`app_nmk_menu`](super::app_nmk_menu)).
 use super::*;
-use gsdv_core::nmk_view::NmkView;
 use gsdv_core::workspace::nmk::NmkInput;
 
 impl GsdvGuiApp {
-    /// Render only the open agent's PTY; an entry of its menu goes to `hit`. Example: reopening
-    /// m1 shows its own process.
-    pub(super) fn nmk_terminal_surface(
-        &mut self,
-        ui: &mut Ui,
-        path: &Path,
-        (model, id): (&NmkView, &str),
-        hit: &mut Option<Hit>,
-    ) {
+    /// Render only the open agent's PTY. Example: reopening m1 shows its own process.
+    pub(super) fn nmk_terminal_surface(&mut self, ui: &mut Ui, path: &Path, id: &str) {
         let language = self.ctl.app_language;
         let theme = self.ctl.workspace.theme_mode;
         let font = terminal_font_size_for_kind(&self.font_settings, TerminalSurfaceKind::Agent);
@@ -43,15 +34,7 @@ impl GsdvGuiApp {
         {
             self.queue_nmk_input(path, id, kind, NmkInput::Keys(bytes));
         }
-        let response = if let Some(output) = &output {
-            output.response.clone()
-        } else {
-            let rect = ui.available_rect_before_wrap();
-            let response = ui.interact(
-                rect,
-                ui.make_persistent_id(("nmk-terminal-status", id)),
-                egui::Sense::click(),
-            );
+        if output.is_none() {
             let status = self
                 .ctl
                 .workspace
@@ -60,33 +43,6 @@ impl GsdvGuiApp {
             ui.centered_and_justified(|ui| {
                 egui_antd::typography(ui, egui_antd::TextKind::Secondary, status)
             });
-            response
-        };
-        let mut quick_reply = None;
-        let mut close = false;
-        egui_antd::context_menu(ui, &response, |ui| {
-            // 回复列表为空时不画回复，也不画分隔线。
-            if output.is_some() && !self.ctl.runtime_settings.agent_quick_replies.is_empty() {
-                quick_reply = super::app_terminal_ui::agent_quick_reply_menu(
-                    ui,
-                    &self.ctl.runtime_settings.agent_quick_replies,
-                )
-                .map(str::to_owned);
-                egui_antd::divider(ui, None);
-            }
-            super::app_nmk_side::agent_menu(ui, model, id, language, hit);
-            if egui_antd::menu_action(ui, i18n::text(language, "Close")).clicked() {
-                close = true;
-                ui.close();
-            }
-        });
-        if let Some(reply) = quick_reply {
-            self.queue_nmk_input(path, id, kind, NmkInput::Reply(reply));
-        }
-        if close {
-            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::Close(path.to_owned(), id.to_owned(), kind),
-            )));
         }
         if let Some(output) = output
             && let Some(click) = output.output_click

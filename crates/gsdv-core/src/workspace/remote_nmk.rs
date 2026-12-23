@@ -1,4 +1,4 @@
-//! The NMK page of the remote Web UI (docs/nmk-v2.md §7): the overview page, the NS list with its
+//! The NMK page of the remote Web UI (docs/nmk-v2.md §7): the overview page, the NS tabs with their
 //! tabs N / M / 文档, the global 待确认 list grouped by NS, the workspace pause, and each NMK agent's
 //! conversation, input and Live Panels, addressed by NMK agent id (`c-main`, `n1`, `m1`; K never).
 //!
@@ -105,7 +105,7 @@ pub enum NmkApiRequest {
     Snapshot(String),
     /// The overview page of a workspace, by workspace id; the first one has its journal read.
     Overview(String),
-    /// An action of the NS list or the 待确认 list, e.g. a click on d155.
+    /// An action of an NS tab or the 待确认 list, e.g. a click on d155.
     Action(NmkWebAction),
     /// Text for an agent; an agent without a process is started first.
     Input(NmkAgentInput),
@@ -148,7 +148,7 @@ pub struct NmkWebAction {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NmkWebActionKind {
-    /// Click on an NS row, e.g. {"type":"open_ns","ns":"main"} -> its main dialogue runs.
+    /// Click on an NS tab, e.g. {"type":"open_ns","ns":"main"} -> its main dialogue runs.
     OpenNs {
         /// NS ID, e.g. "main".
         ns: String,
@@ -260,7 +260,7 @@ struct PageJson<'a> {
     loading: bool,
     /// The workspace pause waiting for 「确认恢复」.
     pause: Option<&'a EnvironmentPause>,
-    /// NS rows: Main first.
+    /// The NS: Main first.
     ns: Vec<NsJson<'a>>,
     /// The global 待确认 list grouped by NS (NS with none left out).
     pending: Vec<PendingGroupJson<'a>>,
@@ -268,7 +268,7 @@ struct PageJson<'a> {
     statuses: Option<&'a BTreeMap<String, String>>,
 }
 
-/// One NS row with its tabs N / M / 文档.
+/// One NS with its tabs N / M / 文档.
 #[derive(Serialize)]
 struct NsJson<'a> {
     /// NS ID, e.g. "main".

@@ -4,7 +4,8 @@
 //! carries its spec ID, title and document, the M that owns it (its own assignment or the
 //! nearest assigned ancestor's, [`crate::nmk_ledger::Ledger::owner_entry`]), the NS it is listed
 //! in, the N that talks about it, its open changes with their states, how many open changes sit under it, and the pending questions on them.
-//! Folds, filters and selection are the front end's ([`visible`] helps). Built from loaded data
+//! Folds, filters and selection are the front end's ([`visible`] helps); the views show a
+//! repository and its only project as one ([`merge_lone_projects`]). Built from loaded data
 //! only (the requirement projection, the ledger, the reference graph), never per frame.
 use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_ledger::{Ledger, QKind, QState};
@@ -82,6 +83,10 @@ pub struct Row {
     pub route: Option<String>,
     /// Steps to do on or under it that no M owns, e.g. 2.
     pub without_m: usize,
+    /// The only project of its repository, shown as one with it: its tasks sit right under the
+    /// repository ([`merge_lone_projects`]).
+    #[serde(skip)]
+    pub merged: bool,
 }
 
 impl Row {
@@ -214,6 +219,7 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
         questions,
         route,
         without_m: usize::from(ledger.needs_m(node)),
+        merged: false,
     }
 }
 
@@ -288,6 +294,60 @@ fn layout(
         rows[at].target = row_of[node];
     }
     rows
+}
+
+/// The project of repository `repo` (its row ID) when it has just one, finished or not; the views
+/// show both as one. Example: shop with p1 -> Some(p1); with p1 and a finished p2 -> None.
+pub fn lone_project<'a>(
+    requirements: &'a [NmkRequirement],
+    repo: &str,
+) -> Option<&'a NmkRequirement> {
+    let mut projects = requirements.iter().filter(|node| {
+        node.kind == WorkflowAgentTargetKind::Project && node.parent.as_deref() == Some(repo)
+    });
+    projects.next().filter(|_| projects.next().is_none())
+}
+
+/// Take the level of an only project out of the rows as the views show them: what is under it
+/// moves under its repository, and paths leave it out. Its own row stays, marked `merged`, for
+/// its N and its document. Example: shop > p1 "app" > t1 "导出" -> shop > [p1 merged, t1 "shop /
+/// 导出"]; a repository of two projects stays as it is.
+pub fn merge_lone_projects(rows: &mut [Row], requirements: &[NmkRequirement]) {
+    let repositories = requirements
+        .iter()
+        .filter(|node| node.kind == WorkflowAgentTargetKind::Repo);
+    for repo in repositories {
+        let Some(project) = lone_project(requirements, &repo.id) else {
+            continue;
+        };
+        let Some(at) = rows
+            .iter()
+            .position(|row| !row.reference && row.node == project.spec_id)
+        else {
+            continue;
+        };
+        let parent = rows[at].parent;
+        rows[at].merged = true;
+        let mut under = vec![false; rows.len()];
+        for row in at + 1..rows.len() {
+            let Some(above) = rows[row].parent else {
+                break;
+            };
+            under[row] = above == at || under[above];
+            if above == at {
+                rows[row].parent = parent;
+            }
+            if under[row] {
+                rows[row].depth -= 1;
+            }
+        }
+        let below = format!("{}/", project.spec_id);
+        for row in rows.iter_mut().filter(|row| row.node.starts_with(&below)) {
+            if let Some(rest) = row.path.strip_prefix(&project.path) {
+                row.path = format!("{}{rest}", repo.path);
+            }
+        }
+    }
 }
 
 /// Which rows to show: the rows `keep` accepts and every row above them, so the tree keeps its

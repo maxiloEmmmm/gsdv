@@ -12,7 +12,7 @@
 #      Claude profile resumes the session; New session by hand forgets; Restart and Stop of the row;
 #   3. the main dialogue and N share a setting: both hand over with a first prompt, the item in
 #      focus is still answered; a parked N takes the new CLI at its next start;
-#   4. the keyboard menu (`m`) stops the main dialogue;
+#   4. the keyboard menu (`m`) on the NS stops its main dialogue;
 #   5. the pause by hand: asks, ledger and journal, Confirm resume lifts it;
 #   6. ages on 待确认 items and changes; End / PageUp / Home reach items scrolled out of view;
 #   7. a click on a path in an agent's terminal opens the document;
@@ -68,7 +68,7 @@ NmkV2Tui.run('tui-nmk-agents', LEDGER) do |t|
   # Open the form of `role` ('M' or 'N') of NS Main: its submenu, then the entry.
   form = lambda do |role|
     t.keys('F7')
-    t.click_text('Role settings', offset: 1)
+    t.nmk_menu('Role settings')
     t.click_text(/Main +[▸>›]/, offset: 1)
     t.click_text(role == 'M' ? /M: (codex|claude) ·/ : %r{Main dialogue / N: (codex|claude) ·}, offset: 1)
     t.find_text('empty inherits')
@@ -290,7 +290,7 @@ NmkV2Tui.run('tui-nmk-agents', LEDGER) do |t|
   t.check(t.rows('n1', '.inputs').count { |row| row['via'] == 'argv' } == 2, 'no first prompt on a resume', t.rows('n1', '.inputs'))
   puts 'ok a parked N: the new CLI at its next start, then --resume of the recorded session'
 
-  # 4. The keyboard menu on the NS row stops the main dialogue.
+  # 4. The keyboard menu on the NS stops the main dialogue.
   t.show('c-main')
   pid = t.pids('c-main').last
   t.keys('F7')
@@ -302,7 +302,7 @@ NmkV2Tui.run('tui-nmk-agents', LEDGER) do |t|
   puts 'ok the menu key: the main dialogue stops'
 
   # 5. Pause by hand.
-  t.click_text('Pause workspace', offset: 1)
+  t.nmk_menu('Pause workspace')
   t.find_text('Pause this workspace?')
   t.check(t.ledger['environment_pause'].nil?, 'nothing paused before the answer')
   t.keys('Enter')
@@ -314,7 +314,7 @@ NmkV2Tui.run('tui-nmk-agents', LEDGER) do |t|
   t.click_text('[Confirm resume]', offset: 1)
   t.saved('no pause') { |l| l['environment_pause'].nil? }
   t.check(t.events('resume').last['reported_by'] == 'user', 'journal: resume', t.events('resume'))
-  t.find_text('Pause workspace')
+  t.wait_for('the banner gone') { !t.screen.include?('NMK paused') }
   puts 'ok pause by hand and Confirm resume'
 
   # 6. Ages, and the paging keys over items that are scrolled out.
@@ -349,8 +349,8 @@ one = {branches: {repos: {'' => 'main'}}, serials: {change: 1, m: 1},
        agents: {'m1' => {ns: 'main', role: 'm', label: 'dev'}},
        changes: {'c1' => {ns: 'main', m: 'm1', node: 'workspace#p001', text: 'look',
                           at: 1, branch: 'nmk/main/c1'}}}
-# The screen's tab column without line breaks and spaces, so a wrapped sentence reads as one.
-flat = ->(t) { t.screen.lines.map { |line| line.split('│')[2].to_s }.join.gsub(/\s/, '') }
+# The rows of the tab without line breaks and spaces, so a wrapped sentence reads as one.
+flat = ->(t) { t.screen.lines.map { |line| line.split('│')[1].to_s }.join.gsub(/\s/, '') }
 
 global = File.join(Dir.mktmpdir('gsdv-nmk-gitconfig-', '/tmp'), 'gitconfig')
 File.write(global, '')

@@ -1,15 +1,16 @@
-//! The left column of the TUI NMK view (docs/nmk-v2.md §7): the workspace pause with
-//! 「确认恢复」, 「概览」 and the NS list with each NS's vertical tabs N / M / 文档 and the tab's rows, and
-//! below the global 待确认 list grouped by NS and the document change feed. Painting only: it
-//! returns what each row does when clicked ([`Hit`]); the view applies it. Paging through the
-//! lists is [`nmk_paging`].
+//! The left part of the TUI NMK view (docs/nmk-v2.md §7): the workspace pause with 「确认恢复」, the
+//! NS as horizontal tabs, the shown NS's vertical tabs N / M / 文档 with the tab's rows, and below
+//! the global 待确认 list grouped by NS and the document change feed. Painting only: it returns what
+//! each part does when clicked ([`Hit`]); the view applies it. The keyboard's way through it is
+//! [`nmk_paging`].
+use super::nmk_overview::shorten;
 use super::nmk_paging::Rows;
 use super::*;
 use gsdv_core::ago::ago;
 use gsdv_core::data::WorkspaceActivity;
 use gsdv_core::nmk_read::Flight;
 use gsdv_core::nmk_read::Live;
-use gsdv_core::nmk_view::{Center, NmkView, NsView, QuestionView};
+use gsdv_core::nmk_view::{NmkView, NsLines, NsView, QuestionView};
 use std::collections::BTreeSet;
 
 /// Page background, e.g. behind every row.
@@ -26,8 +27,15 @@ pub(super) const SELECTED: (u8, u8, u8) = (30, 58, 138);
 const RED: (u8, u8, u8) = (248, 113, 113);
 /// Marks: 停摆, 疑似空转, 有在途变更没人做.
 const AMBER: (u8, u8, u8) = (251, 191, 36);
-/// Width of the NS column, e.g. "● Main     ?2 ↻1 !~R".
-const NS_WIDTH: u16 = 21;
+/// What stands before the NS tabs.
+const NS_LEAD: &str = "NS: ";
+/// Cells at the right end of the NS tabs for how many are hidden, e.g. " ▾12".
+const NS_MORE: u16 = 4;
+/// Marks the NS or tab under the keyboard cursor: the shown one is highlighted either way.
+const CURSOR: &str = "›";
+
+/// The tabs of an NS, top first.
+pub(super) const TABS: [Tab; 3] = [Tab::N, Tab::M, Tab::Documents];
 
 /// The tabs of an NS, e.g. Documents for 文档.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -44,16 +52,10 @@ pub(super) enum Tab {
 /// What a click on a painted row does, e.g. Pending("d1").
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Hit {
-    /// 「概览」: the overview page opens in the center.
-    Overview,
-    /// An NS row: its tabs show and its main dialogue opens, e.g. Ns("main").
+    /// An NS tab: its tabs show and its main dialogue opens, e.g. Ns("main").
     Ns(String),
-    /// 「+ NS」: the form for a new NS.
-    NewNs,
-    /// 「角色设置」: the menu of the role settings.
-    Settings,
-    /// 「暂停工作区」: asks, then landing and `--cmd` runs stop.
-    Pause,
+    /// `▾4` (true) or `▴3` beside the NS tabs: they scroll a line.
+    MoreNs(bool),
     /// `⋯` of an agent's row or its open terminal: its menu (mouse; `m` with the keyboard), e.g.
     /// Menu("m1").
     Menu(String),
@@ -77,12 +79,14 @@ pub(super) enum Hit {
     CloseDetail,
 }
 
-/// The column's own state: which NS and tab show, the unfolded tree nodes, scrolling and the
+/// The left part's own state: which NS and tab show, the unfolded tree nodes, scrolling and the
 /// keyboard cursor. Example: NS "main", tab Documents, {"shop"} unfolded.
 #[derive(Default)]
 pub(super) struct Side {
     /// NS whose tabs show, e.g. "main"; empty picks the first.
     pub ns: String,
+    /// Which line of NS tabs shows beside the chosen one's, when they take more than two.
+    pub ns_scroll: usize,
     /// The shown tab.
     pub tab: Tab,
     /// Unfolded tree nodes by spec ID (every node starts folded), e.g. {"shop"}.
@@ -95,12 +99,15 @@ pub(super) struct Side {
     pub cursor: Option<Hit>,
     /// The keyboard moved the cursor: the next paint scrolls to it (the wheel scrolls freely).
     pub follow: bool,
-    /// Everything the keyboard walks, scrolled out rows too, in screen order, as last painted.
+    /// What Up and Down walk, scrolled out rows too, in screen order, as last painted: 「确认恢复」,
+    /// the chosen NS, the rows of the tab, the lower list.
     pub order: Vec<Hit>,
     /// Every row of the shown tab as last painted.
     pub tab_rows: Rows,
     /// Every row of the 待确认 / 文档变更 list as last painted.
     pub list_rows: Rows,
+    /// Painted NS tabs (for wheel scrolling).
+    pub ns_rect: TuiRect,
     /// Painted rows of the tab (for wheel scrolling).
     pub tab_rect: TuiRect,
     /// Painted rows of the 待确认 list (for wheel scrolling).
@@ -189,8 +196,8 @@ fn glyph(live: Live) -> &'static str {
     }
 }
 
-/// Paint the column into `area` and return its clickable rows. Example: Main with tab N ->
-/// [(row, Overview), (row, Ns("main")), (tab, Tab(N)), …, (row, Pending("d1"))].
+/// Paint the left part into `area` and return what is clickable. Example: Main with tab N ->
+/// [(tab, Ns("main")), (tab, Tab(N)), …, (row, Pending("d1"))].
 pub(super) fn draw(
     frame: &mut [RenderLine],
     area: TuiRect,
@@ -204,6 +211,9 @@ pub(super) fn draw(
     }
     if model.ns(&side.ns).is_none() {
         side.ns = model.ns.first().map(|ns| ns.id.clone()).unwrap_or_default();
+    }
+    if matches!(side.cursor, None | Some(Hit::Ns(_))) {
+        side.cursor = Some(Hit::Ns(side.ns.clone()));
     }
     side.order.clear();
     let mut y = area.y;
@@ -255,16 +265,7 @@ pub(super) fn draw(
     let top = TuiRect::new(area.x, y, area.width, top_height);
     draw_top(frame, top, model, side, language, &mut hits);
     let rule_y = top.bottom();
-    if rule_y < area.bottom() {
-        put(
-            frame,
-            TuiRect::new(area.x, rule_y, area.width, 1),
-            &"─".repeat(usize::from(area.width)),
-            DIM,
-            BG,
-            false,
-        );
-    }
+    rule(frame, area, rule_y);
     let bottom = TuiRect::new(
         area.x,
         rule_y + 1,
@@ -289,8 +290,17 @@ pub(super) fn draw(
     hits
 }
 
-/// 「概览」 and the NS column, the tab column and the shown tab's rows. Example: NS Main and download, tab
-/// M of Main -> m1 with its changes.
+/// Paint a rule at line `y` of `area`, nothing below its end. Example: y 4 -> "─────".
+fn rule(frame: &mut [RenderLine], area: TuiRect, y: u16) {
+    if y < area.bottom() {
+        let line = "─".repeat(usize::from(area.width));
+        let row = TuiRect::new(area.x, y, area.width, 1);
+        put(frame, row, &line, DIM, BG, false);
+    }
+}
+
+/// The NS tabs over the shown NS's tab column and rows. Example: NS Main and download, tab M of
+/// Main -> both NS, a rule, m1 with its changes.
 fn draw_top(
     frame: &mut [RenderLine],
     top: TuiRect,
@@ -299,145 +309,41 @@ fn draw_top(
     language: AppLanguage,
     hits: &mut Vec<(TuiRect, Hit)>,
 ) {
-    if top.is_empty() {
-        return;
-    }
-    let ns_width = NS_WIDTH.min(top.width);
-    put(
-        frame,
-        TuiRect::new(top.x, top.y, ns_width, 1),
-        "NS",
-        HEAD,
-        BG,
-        true,
-    );
-    let overview = TuiRect::new(top.x, top.y + 1, ns_width, 1);
-    if overview.y < top.bottom() {
-        let shown = model.center == Center::Overview;
-        let cursor = side.cursor.as_ref() == Some(&Hit::Overview);
-        let bg = if shown || cursor { SELECTED } else { BG };
-        let text = format!("≡ {}", i18n::text(language, "Overview"));
-        put(frame, overview, &text, FG, bg, shown);
-        hits.push((overview, Hit::Overview));
-        side.order.push(Hit::Overview);
-    }
-    for (offset, ns) in model.ns.iter().enumerate() {
-        let y = top.y + 2 + offset as u16;
-        if y >= top.bottom() {
-            break;
-        }
-        let shown = ns.id == side.ns;
-        let cursor = side.cursor.as_ref() == Some(&Hit::Ns(ns.id.clone()));
-        let bg = if shown || cursor { SELECTED } else { BG };
-        put(
-            frame,
-            TuiRect::new(top.x, y, ns_width, 1),
-            &ns_text(ns),
-            FG,
-            bg,
-            shown,
-        );
-        hits.push((TuiRect::new(top.x, y, ns_width, 1), Hit::Ns(ns.id.clone())));
-        side.order.push(Hit::Ns(ns.id.clone()));
-    }
-    let mut actions = vec![
-        ("+ NS".to_owned(), Hit::NewNs),
-        (
-            format!("⚙ {}", i18n::text(language, "Role settings")),
-            Hit::Settings,
-        ),
-    ];
-    if model.pause.is_none() {
-        let label = i18n::text(language, "Pause workspace");
-        actions.push((format!("⏸ {label}"), Hit::Pause));
-    }
-    for (offset, (label, hit)) in actions.into_iter().enumerate() {
-        let y = top.y + 2 + (model.ns.len() + offset) as u16;
-        if y >= top.bottom() {
-            break;
-        }
-        let on = side.cursor.as_ref() == Some(&hit);
-        put(
-            frame,
-            TuiRect::new(top.x, y, ns_width, 1),
-            &label,
-            DIM,
-            if on { SELECTED } else { BG },
-            false,
-        );
-        hits.push((TuiRect::new(top.x, y, ns_width, 1), hit.clone()));
-        side.order.push(hit);
-    }
-    let tabs_x = top.x + ns_width + 1;
+    let below = ns_tabs(frame, top, model, side, hits);
+    side.order.push(Hit::Ns(side.ns.clone()));
+    rule(frame, top, below);
     // Wide enough for the longest tab name and a space either side, e.g. " Documents ".
-    let longest = [Tab::N, Tab::M, Tab::Documents]
+    let longest = TABS
         .map(|tab| termframe::text::display_width(names_of(tab, language)))
         .into_iter()
         .max()
         .unwrap_or(1) as u16;
-    let tab_width = (longest + 2).min(top.right().saturating_sub(tabs_x));
-    for y in top.y..top.bottom() {
-        put(
-            frame,
-            TuiRect::new(top.x + ns_width, y, 1, 1),
-            "│",
-            DIM,
-            BG,
-            false,
-        );
-        put(
-            frame,
-            TuiRect::new(tabs_x + tab_width, y, 1, 1),
-            "│",
-            DIM,
-            BG,
-            false,
-        );
-    }
-    for (offset, tab) in [Tab::N, Tab::M, Tab::Documents].into_iter().enumerate() {
-        let name = names_of(tab, language);
-        let y = top.y + 1 + offset as u16;
-        if y >= top.bottom() {
-            break;
-        }
+    let tab_width = (longest + 2).min(top.width);
+    let y = (below + 1).min(top.bottom());
+    for (offset, y) in (y..top.bottom()).enumerate() {
+        let edge = TuiRect::new(top.x + tab_width, y, 1, 1);
+        put(frame, edge, "│", DIM, BG, false);
+        let row = TuiRect::new(top.x, y, tab_width, 1);
+        let Some(&tab) = TABS.get(offset) else {
+            put(frame, row, "", FG, BG, false);
+            continue;
+        };
         let on = side.tab == tab;
         let cursor = side.cursor.as_ref() == Some(&Hit::Tab(tab));
-        let bg = if on || cursor { SELECTED } else { BG };
-        put(
-            frame,
-            TuiRect::new(tabs_x, y, tab_width, 1),
-            &format!(" {name}"),
-            FG,
-            bg,
-            on,
-        );
-        hits.push((TuiRect::new(tabs_x, y, tab_width, 1), Hit::Tab(tab)));
-        side.order.push(Hit::Tab(tab));
+        let lead = if cursor { CURSOR } else { " " };
+        let text = format!("{lead}{}", names_of(tab, language));
+        put(frame, row, &text, FG, if on { SELECTED } else { BG }, on);
+        hits.push((row, Hit::Tab(tab)));
     }
-    let content_x = tabs_x + tab_width + 1;
-    let content = TuiRect::new(
-        content_x,
-        top.y,
-        top.right().saturating_sub(content_x),
-        top.height,
-    );
     let Some(ns) = model.ns(&side.ns) else {
         return;
     };
-    let title = format!("{} / {}", ns.label, names_of(side.tab, language));
-    put(
-        frame,
-        TuiRect::new(content.x, content.y, content.width, 1),
-        &title,
-        HEAD,
-        BG,
-        true,
-    );
+    let x = top.x + tab_width + 1;
     let rows = TuiRect::new(
-        content.x,
-        content.y + 1,
-        content.width,
-        content.height.saturating_sub(1),
+        x,
+        y,
+        top.right().saturating_sub(x),
+        top.bottom().saturating_sub(y),
     );
     side.tab_rect = rows;
     // The main dialogue has no row of its own in the tabs: what it needs comes first in each.
@@ -504,26 +410,100 @@ fn names_of(tab: Tab, language: AppLanguage) -> &'static str {
     }
 }
 
-/// An NS row: its main dialogue, name, pending and in-flight counts and marks (! 停摆, ~
-/// 疑似空转, R a "which M" question). Example: "● Main     ?2 ↻1 !".
-fn ns_text(ns: &NsView) -> String {
-    let mut marks = String::new();
-    if ns.stall {
-        marks.push('!');
+/// An NS tab's two lines: its main dialogue's state and name, under the name its pending and open
+/// change counts and marks. Example: ("● Main", "  ?2 ↻1 !").
+fn ns_text(ns: &NsView, width: u16) -> [String; 2] {
+    let name = shorten(&ns.label, usize::from(width.saturating_sub(4)));
+    let counts = format!("?{} ↻{}", ns.pending.len(), ns.in_flight.len());
+    [
+        format!("{} {name}", glyph(ns.main_live)),
+        format!("  {counts} {}", ns.marks()).trim_end().to_owned(),
+    ]
+}
+
+/// The NS as tabs of two lines each, in up to two rows of tabs ([`NsLines`]); returns the line
+/// under them. Example: Main and search -> "NS: ● Main   ○ search" over "      ?2 ↻1   ?0 ↻0".
+fn ns_tabs(
+    frame: &mut [RenderLine],
+    top: TuiRect,
+    model: &NmkView,
+    side: &mut Side,
+    hits: &mut Vec<(TuiRect, Hit)>,
+) -> u16 {
+    let lead = NS_LEAD.len() as u16;
+    let room = top.width.saturating_sub(lead);
+    let texts: Vec<[String; 2]> = model.ns.iter().map(|ns| ns_text(ns, room)).collect();
+    let widths: Vec<u16> = texts
+        .iter()
+        .map(|lines| {
+            let width = |line: &String| termframe::text::display_width(line) as u16;
+            lines.iter().map(width).max().unwrap_or(0) + 2
+        })
+        .collect();
+    let chosen = model.ns.iter().position(|ns| ns.id == side.ns).unwrap_or(0);
+    let cells: Vec<f32> = widths.iter().map(|width| f32::from(*width)).collect();
+    let shown = NsLines::new(
+        &cells,
+        f32::from(room),
+        f32::from(NS_MORE),
+        chosen,
+        &mut side.ns_scroll,
+    );
+    let below = (top.y + 2 * shown.lines.len() as u16).min(top.bottom());
+    side.ns_rect = TuiRect::new(top.x, top.y, top.width, below - top.y);
+    for y in top.y..below {
+        let text = if y == top.y { NS_LEAD } else { "" };
+        put(
+            frame,
+            TuiRect::new(top.x, y, top.width, 1),
+            text,
+            HEAD,
+            BG,
+            true,
+        );
     }
-    if ns.spin {
-        marks.push('~');
+    for (row, line) in shown.lines.iter().enumerate() {
+        let y = top.y + 2 * row as u16;
+        let mut x = top.x + lead;
+        for at in line.clone() {
+            let (hit, on) = (Hit::Ns(model.ns[at].id.clone()), at == chosen);
+            let bg = if on { SELECTED } else { BG };
+            let cursor = side.cursor.as_ref() == Some(&hit);
+            for (offset, text) in texts[at].iter().enumerate() {
+                let y = y + offset as u16;
+                if y < below {
+                    let mark = if cursor && offset == 0 { CURSOR } else { " " };
+                    let fg = if offset == 0 || on { FG } else { DIM };
+                    let row = TuiRect::new(x, y, widths[at], 1);
+                    put(
+                        frame,
+                        row,
+                        &format!("{mark}{text}"),
+                        fg,
+                        bg,
+                        on && offset == 0,
+                    );
+                }
+            }
+            hits.push((TuiRect::new(x, y, widths[at], (below - y).min(2)), hit));
+            x += widths[at];
+        }
     }
-    if ns.route > 0 {
-        marks.push('R');
+    let last = shown.lines.len().saturating_sub(1) as u16;
+    for (count, mark, row, down) in [
+        (shown.before, "▴", 0, false),
+        (shown.after, "▾", last, true),
+    ] {
+        if count > 0 {
+            let y = top.y + 2 * row;
+            let at = TuiRect::new(top.right().saturating_sub(NS_MORE), y, NS_MORE, 1);
+            if y < below {
+                put(frame, at, &format!(" {mark}{count}"), HEAD, BG, false);
+                hits.push((at, Hit::MoreNs(down)));
+            }
+        }
     }
-    format!(
-        "{} {} ?{} ↻{} {marks}",
-        glyph(ns.main_live),
-        termframe::text::pad_to_width(&ns.label, 8),
-        ns.pending.len(),
-        ns.in_flight.len()
-    )
+    below
 }
 
 /// The N tab ([`NmkView::n_lines`]): each document with its N's 在用 / 已休眠 and `>_` at the right

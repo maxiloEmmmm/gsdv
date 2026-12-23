@@ -1,5 +1,5 @@
 //! Front-end-neutral NMK view model (docs/nmk-v2.md §7), shared by the TUI, the GUI and the web
-//! page: the NS rows with their three tabs (N, M, 文档), the global 待确认 list grouped by NS,
+//! page: the NS with their three tabs (N, M, 文档), the global 待确认 list grouped by NS,
 //! the document change feed, the workspace pause, what the center shows and the 待确认 whose
 //! detail panel is open; plus the [`NmkAction`]s a front end sends back. Built from data the
 //! runtime already holds (the ledger, the processes, the loaded requirement projection and
@@ -18,12 +18,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[path = "nmk_view_agent.rs"]
-mod agent;
+#[path = "nmk_view_menu.rs"]
+mod menu;
 #[path = "nmk_view_n.rs"]
 mod n_tab;
-pub use agent::{AgentOp, OpEntry};
+#[path = "nmk_view_ns.rs"]
+mod ns_line;
+pub use menu::{AgentOp, MenuEntry, MenuOp};
 pub use n_tab::{DONE_KEY, NLine, NTab};
+pub use ns_line::NsLines;
 
 /// Newest document changes the view keeps, e.g. 30.
 const DOC_CHANGES: usize = 30;
@@ -105,7 +108,7 @@ impl NmkAction {
 /// on a 待确认 item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NmkAction {
-    /// Click on an NS row: open its main dialogue, e.g. OpenNs("main") -> c-main.
+    /// Click on an NS tab: open its main dialogue, e.g. OpenNs("main") -> c-main.
     OpenNs(String),
     /// `>_` of an N or M: open its terminal, e.g. OpenAgent("n1").
     OpenAgent(String),
@@ -121,7 +124,7 @@ pub enum NmkAction {
     OpenDoc(String),
     /// Click on a 文档变更 row: the revision of its commit in the center, e.g. OpenRevision(17).
     OpenRevision(u64),
-    /// Click on 「概览」 above the NS list: the overview page in the center; starts nothing.
+    /// 「概览」 of the menu: the overview page in the center; starts nothing.
     OpenOverview,
     /// Close the document, revision or overview in the center (nothing shows then).
     CloseDoc,
@@ -135,7 +138,7 @@ pub enum NmkAction {
         /// The new text.
         text: String,
     },
-    /// 「+ NS」: create an NS and its main dialogue, e.g. {id: "search", label: "Search"}; an
+    /// 「新建 NS」: create an NS and its main dialogue, e.g. {id: "search", label: "Search"}; an
     /// empty label takes the ID.
     NewNs {
         /// Its ID (letters, digits, -), e.g. "search".
@@ -157,7 +160,7 @@ pub enum NmkAction {
         id: String,
         /// What to do.
         op: AgentOp,
-        /// The user confirmed what it ends (asked for by [`OpEntry::confirm`]).
+        /// The user confirmed what it ends (asked for by [`MenuEntry::confirm`]).
         confirmed: bool,
     },
     /// Save the role settings and the global defaults and restart the running agents they
@@ -265,9 +268,9 @@ pub struct NsView {
     pub main: String,
     /// That main dialogue's process.
     pub main_live: Live,
-    /// Its pending questions, oldest first (the global list and the NS row's count).
+    /// Its pending questions, oldest first (the global list and the NS tab's count).
     pub pending: Vec<QuestionView>,
-    /// Its open changes in ID order (the NS row's count).
+    /// Its open changes in ID order (the NS tab's count).
     pub in_flight: Vec<Flight>,
     /// Its N in ID order, those of documents included.
     pub n: Vec<NRow>,
@@ -293,9 +296,10 @@ pub struct NsView {
 /// The whole NMK view of one workspace.
 #[derive(Debug, Clone)]
 pub struct NmkView {
-    /// NS rows: Main first, then the others by ID.
+    /// The NS: Main first, then the others by ID.
     pub ns: Vec<NsView>,
-    /// The cross-repository document tree (every row; each NS picks its rows).
+    /// The cross-repository document tree (every row; each NS picks its rows), a repository and its
+    /// only project merged.
     pub tree: Vec<Row>,
     /// The workspace pause waiting for 「确认恢复」.
     pub pause: Option<EnvironmentPause>,
@@ -402,6 +406,23 @@ impl NmkView {
         id.to_owned()
     }
 
+    /// The other document of a repository and its only project, which the views show as one, with
+    /// what its button says. Example: "shop" -> Some(("Project document", "shop#p1")); "shop#p1"
+    /// -> Some(("Repository document", "shop")); with two projects -> None.
+    pub fn twin_document(&self, node: &str) -> Option<(&'static str, &str)> {
+        self.tree
+            .iter()
+            .filter(|row| row.merged && !row.reference)
+            .find_map(|project| {
+                let repo = &self.tree[project.parent?];
+                match node {
+                    _ if node == repo.node => Some(("Project document", project.node.as_str())),
+                    _ if node == project.node => Some(("Repository document", repo.node.as_str())),
+                    _ => None,
+                }
+            })
+    }
+
     /// The readable path of a document node shown in the center, e.g. "shop#p1/t1" -> "shop /
     /// 导出"; a node the tree does not hold -> its ID.
     pub fn doc_title(&self, node: &str) -> String {
@@ -439,7 +460,8 @@ pub struct ViewSource<'a> {
 /// [d1]}].
 pub fn build(source: &ViewSource<'_>) -> NmkView {
     let ledger = source.ledger;
-    let tree = nmk_tree::rows(source.requirements, ledger, source.graph);
+    let mut tree = nmk_tree::rows(source.requirements, ledger, source.graph);
+    nmk_tree::merge_lone_projects(&mut tree, source.requirements);
     let mut ids: Vec<&String> = ledger.ns.keys().collect();
     ids.sort_by_key(|id| (id.as_str() != MAIN_NS, id.as_str()));
     let ns = ids
@@ -508,7 +530,10 @@ fn ns_view(source: &ViewSource<'_>, tree: &[Row], id: &str) -> NsView {
         .iter()
         .filter(|question| matches!(question.kind, QKind::Route { .. }))
         .count();
-    let tree_shown = nmk_tree::visible(tree, |row| row.unfinished() && row.in_ns(id));
+    let mut tree_shown = nmk_tree::visible(tree, |row| row.unfinished() && row.in_ns(id));
+    for (shown, row) in tree_shown.iter_mut().zip(tree) {
+        *shown &= !row.merged;
+    }
     let main_live = live(&main);
     let mut notes: BTreeMap<String, Vec<String>> =
         m.iter().map(|row| (row.id.clone(), row.notes())).collect();

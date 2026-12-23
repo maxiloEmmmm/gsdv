@@ -102,7 +102,7 @@ pub struct NsOverview {
 /// The page: one tab per NS, Main first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Overview {
-    /// The NS in the order of the NS list.
+    /// The NS in the order of the NS tabs.
     pub ns: Vec<NsOverview>,
 }
 

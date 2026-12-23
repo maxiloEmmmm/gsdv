@@ -397,7 +397,7 @@ begin
 
   # P. Paused by hand: q's accepted round does not land and r's `--cmd` does not start.
   pause = lambda do
-    scene.click_text('Pause workspace', offset: 1)
+    scene.nmk_menu('Pause workspace')
     scene.find_text('Pause this workspace?')
     scene.keys('Enter')
     scene.wait_for('paused by the user') { scene.ledger.dig('environment_pause', 'reported_by') == 'user' }

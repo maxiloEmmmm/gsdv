@@ -74,6 +74,8 @@ fn chinese_text(source: &'static str) -> &'static str {
             "NMK 账本无法读取（文件保持原样，NMK 不运行）：{reason}"
         }
         "Awaiting reply" => "待确认",
+        "Project document" => "项目文档",
+        "Repository document" => "仓库文档",
         "The document changed since editing began" => "开始编辑后，文档已被改动",
         "Mark as merged" => "标为已合并",
         "Overview" => "概览",
@@ -95,6 +97,9 @@ fn chinese_text(source: &'static str) -> &'static str {
         "No M yet" => "还没有 M",
         "Nothing pending" => "没有待确认",
         "Click an NS to open its main dialogue" => "点击 NS 打开它的主对话",
+        "Right click for overview, role settings, new NS and pause" => {
+            "右键打开菜单：概览、角色设置、新建 NS、暂停"
+        }
         "Asked by" => "提问者",
         "Document" => "文档",
         "Recommended" => "推荐",
@@ -989,6 +994,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         "No M yet" => "M はまだありません",
         "Nothing pending" => "確認待ちはありません",
         "Click an NS to open its main dialogue" => "NS をクリックしてメイン対話を開く",
+        "Right click for overview, role settings, new NS and pause" => {
+            "右クリックでメニュー：概要、ロール設定、NS を作成、一時停止"
+        }
         "Asked by" => "質問者",
         "Document" => "ドキュメント",
         "Recommended" => "推奨",
@@ -1813,6 +1821,8 @@ fn japanese_text(source: &'static str) -> &'static str {
             "この作業領域を一時停止しますか？再開を確認するまでマージと --cmd は止まり、agent は動作し続けます。"
         }
         "Role settings" => "ロール設定",
+        "Project document" => "プロジェクト文書",
+        "Repository document" => "リポジトリ文書",
         "Save and restart {agents} now?" => "保存して {agents} を今すぐ再起動しますか？",
         "Save and restart {agents} now? New session for {fresh}: the conversation does not go on." => {
             "保存して {agents} を今すぐ再起動しますか？{fresh} は新しいセッションになり、今の会話は続きません。"

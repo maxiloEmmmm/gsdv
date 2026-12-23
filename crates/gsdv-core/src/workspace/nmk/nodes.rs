@@ -457,8 +457,9 @@ impl WorkspaceRuntime {
             provider,
         } = choice.role;
         let about = agent.node.as_deref().map(|node| {
-            let doc = self.nmk_spec_node(index, node);
-            role_prompt::about(node, doc, &ws.path)
+            let view = slot.nmk.as_ref();
+            let documents = view.map_or(&[][..], |view| &view.requirements);
+            role_prompt::about(node, documents, &ws.path)
         });
         let prompt = role_prompt::role_prompt(id, role, &agent.label, &ns_label, about.as_deref());
         let path = ws.path.clone();

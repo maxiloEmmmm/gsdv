@@ -48,7 +48,7 @@ class NmkLive
     JSON.parse(File.read(File.join(@nmk_dir, 'ledger.json')))
   end
 
-  # The TUI's finished frame. Example: screen.include?('+ NS').
+  # The TUI's finished frame. Example: screen.include?('NS:').
   def screen
     TmuxCapture.capture(@socket, @pane)
   end
@@ -110,7 +110,7 @@ class NmkLive
     File.write(@store, JSON.generate(store))
   end
 
-  # Start the TUI. Example: up(['GSDV_NMK_QUIET_NUDGE_SECS=120']) -> the NS list is on screen.
+  # Start the TUI. Example: up(['GSDV_NMK_QUIET_NUDGE_SECS=120']) -> the NS tabs are on screen.
   def up(extra)
     gateway? # refuses a wrong use before anything is written
     FileUtils.mkdir_p([File.join(@dir, 'tmp'), File.join(@dir, 'bin')])
@@ -130,7 +130,7 @@ class NmkLive
                   .merge(extra.to_h { |pair| pair.split('=', 2) })
     system(env, 'tmux', '-L', @socket, '-f', '/dev/null', 'new-session', '-d', '-s', 'live', '-x', '200', '-y', '55',
            '-c', @workspace, binary, 'tui', '--fps', '10') || abort('cannot start the TUI')
-    wait_for('the NMK NS list', 60) { screen.include?('+ NS') }
+    wait_for('the NMK view', 60) { nmk_shown? }
   end
 
   # Stop the TUI and drop Codex's shell snapshots: each holds the environment of the user's login

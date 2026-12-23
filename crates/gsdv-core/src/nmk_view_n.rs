@@ -60,11 +60,15 @@ impl NTab {
         let mut shown = visible(tree, |row| {
             !row.reference && row.in_ns(ns) && (row.unfinished() || row.n.is_some())
         });
+        // A repository's only project shows through its repository; its own N, once there, stays.
         for (shown, row) in shown.iter_mut().zip(tree) {
-            *shown &= document(row);
+            *shown &= document(row) && (!row.merged || row.n.is_some());
         }
         let done = (0..tree.len())
-            .filter(|&at| !shown[at] && document(&tree[at]) && tree[at].in_ns(ns))
+            .filter(|&at| {
+                let row = &tree[at];
+                !shown[at] && !row.merged && document(row) && row.in_ns(ns)
+            })
             .collect();
         let mut others: Vec<String> = ledger
             .agents

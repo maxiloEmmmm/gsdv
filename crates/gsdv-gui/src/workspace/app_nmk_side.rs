@@ -1,15 +1,12 @@
-//! The left column of the desktop NMK view (docs/nmk-v2.md §7): 「概览」 and the NS list with
-//! 「+ NS」, the shown NS's vertical tabs N / M / 文档 and the tab's rows, and below the global 待确认 list
-//! grouped by NS and the document change feed. Painting only: it reports the row clicked
-//! ([`Hit`]); the view applies it.
+//! The left part of the desktop NMK view (docs/nmk-v2.md §7): the NS as tabs
+//! ([`app_nmk_ns_tabs`](super::app_nmk_ns_tabs)), the shown NS's vertical tabs N / M / 文档 and the
+//! tab's rows, and below the global 待确认 list grouped by NS and the document change feed. Painting
+//! only: it reports what is clicked ([`Hit`]); the view applies it.
 use super::app_nmk::NmkGui;
 use super::*;
 use gsdv_core::ago::ago;
 use gsdv_core::nmk_read::{Flight, Live};
-use gsdv_core::nmk_view::{Center, NmkView, NsView, OpEntry, QuestionView};
-
-/// Width of the NS list in points, e.g. "Main  ?2 Δ1".
-const NS_WIDTH: f32 = 168.0;
+use gsdv_core::nmk_view::{MenuEntry, NmkView, NsView, QuestionView};
 
 /// Width of the tab column in points, e.g. "Documents".
 const TAB_WIDTH: f32 = 84.0;
@@ -32,18 +29,12 @@ pub(super) enum Tab {
 /// What a click in the view does, e.g. Pending("d1").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Hit {
-    /// 「概览」: the overview page opens in the center.
-    Overview,
-    /// An NS row: its tabs show and its main dialogue opens, e.g. Ns("main").
+    /// An NS tab: its tabs show and its main dialogue opens, e.g. Ns("main").
     Ns(String),
-    /// 「+ NS」: the form for a new NS.
-    NewNs,
-    /// 「角色设置」: the role settings dialog.
-    Settings,
-    /// 「暂停工作区」: asks, then landing and `--cmd` runs stop.
-    Pause,
-    /// An entry of an agent's menu (right click on its row or terminal), e.g. ("m1", Stop).
-    Op(String, OpEntry),
+    /// A right click on an agent's row: the menu opens on it, e.g. Menu("m1").
+    Menu(String),
+    /// An entry of the menu, e.g. "Stop" of m1.
+    Op(MenuEntry),
     /// A tab of the shown NS.
     Tab(Tab),
     /// `>_` of an N or M: its terminal opens, e.g. Agent("n1").
@@ -121,9 +112,9 @@ enum Line {
     },
 }
 
-/// Paint the column into `ui` and report a click into `hit`. Example: Main with tab N ->
-/// "NS", "Overview", "Main ?1 Δ0", "+ NS", "N", "M", "Documents", "Main / N", "n1 · ui" "In use >_", …,
-/// "Pending (1)", "Main", "d1 m1 …".
+/// Paint the left part into `ui` and report a click into `hit`. Example: Main with tab N ->
+/// "Main", "?1 Δ0", "N", "M", "Documents", "n1 · ui" "In use >_", …, "Pending (1)", "Main",
+/// "d1 m1 …".
 pub(super) fn side(
     ui: &mut Ui,
     model: &NmkView,
@@ -131,20 +122,25 @@ pub(super) fn side(
     language: AppLanguage,
     hit: &mut Option<Hit>,
 ) {
+    let whole = ui.available_height();
+    let top = ui.cursor().top();
+    super::app_nmk_ns_tabs::ns_tabs(ui, model, state, hit);
+    ui.add_space(8.0);
+    // The lists under the NS keep their share of the whole height.
+    let used = ui.cursor().top() - top;
     let height = ui.available_height();
+    let rows = (whole * 0.6 - used).max(160.0).min(height);
     StripBuilder::new(ui)
         .clip(true)
-        .size(Size::exact((height * 0.6).max(160.0).min(height)))
+        .size(Size::exact(rows))
         .size(Size::exact(9.0))
         .size(Size::remainder())
         .vertical(|mut strip| {
             strip.strip(|builder| {
                 builder
-                    .size(Size::exact(NS_WIDTH))
                     .size(Size::exact(TAB_WIDTH))
                     .size(Size::remainder())
                     .horizontal(|mut strip| {
-                        strip.cell(|ui| ns_list(ui, model, state, language, hit));
                         strip.cell(|ui| tabs(ui, state, language, hit));
                         strip.cell(|ui| tab_rows(ui, model, state, language, hit));
                     });
@@ -154,7 +150,7 @@ pub(super) fn side(
             });
             strip.cell(|ui| {
                 let lines = bottom_lines(model, language);
-                paint_lines(ui, "nmk-pending-list", &lines, (model, language), hit);
+                paint_lines(ui, "nmk-pending-list", &lines, hit);
             });
         });
 }
@@ -166,87 +162,8 @@ fn age(at: Option<u64>, language: AppLanguage) -> String {
     })
 }
 
-/// The entries of agent `id`'s menu inside an open context menu. Example: m1 with c34 open ->
-/// "Restart", "New session…", "Stop"; a click on Stop -> Op("m1", Stop with its question).
-pub(super) fn agent_menu(
-    ui: &mut Ui,
-    model: &NmkView,
-    id: &str,
-    language: AppLanguage,
-    hit: &mut Option<Hit>,
-) {
-    for entry in model.agent_ops(id, language) {
-        if egui_antd::menu_action(ui, entry.label).clicked() {
-            *hit = Some(Hit::Op(id.to_owned(), entry));
-            ui.close();
-        }
-    }
-}
-
-/// 「概览」, the NS rows (main dialogue state icon, name, pending and in-flight counts, marks), then
-/// 「+ NS」, 「角色设置」 and 「暂停工作区」 (gone while paused). Example: ["NS", "Overview", "Main ?2 Δ1 !",
-/// "Search ?0 Δ0", "+ NS", "Role settings", "Pause workspace"].
-fn ns_list(
-    ui: &mut Ui,
-    model: &NmkView,
-    state: &NmkGui,
-    language: AppLanguage,
-    hit: &mut Option<Hit>,
-) {
-    egui_antd::typography(ui, egui_antd::TextKind::Strong, "NS");
-    egui_antd::AntScrollArea::vertical()
-        .id_salt("nmk-ns-list")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            let options = egui_antd::TreeItemOptions {
-                selected: model.center == Center::Overview,
-                icon: egui_antd::OfficialIcon::find("dashboard", egui_antd::IconStyle::Outlined),
-                ..Default::default()
-            };
-            if egui_antd::tree_item(ui, i18n::text(language, "Overview"), options).clicked() {
-                *hit = Some(Hit::Overview);
-            }
-            for ns in &model.ns {
-                let counts = ns_counts(ns);
-                let response = egui_antd::tree_item(
-                    ui,
-                    &ns.label,
-                    egui_antd::TreeItemOptions {
-                        selected: ns.id == state.ns,
-                        icon: Some(live_icon(ns.main_live)),
-                        trailing: Some(&counts),
-                        ..Default::default()
-                    },
-                );
-                if response.clicked() {
-                    *hit = Some(Hit::Ns(ns.id.clone()));
-                }
-                egui_antd::context_menu(ui, &response, |ui| {
-                    agent_menu(ui, model, &ns.main, language, hit);
-                });
-            }
-            let mut actions = vec![
-                ("+ NS", Hit::NewNs),
-                (i18n::text(language, "Role settings"), Hit::Settings),
-            ];
-            if model.pause.is_none() {
-                actions.push((i18n::text(language, "Pause workspace"), Hit::Pause));
-            }
-            for (label, action) in actions {
-                let options = egui_antd::TreeItemOptions {
-                    color: Some(theme::primary()),
-                    ..Default::default()
-                };
-                if egui_antd::tree_item(ui, label, options).clicked() {
-                    *hit = Some(action);
-                }
-            }
-        });
-}
-
 /// The vertical tabs of the shown NS. Example: tab M on -> "N", ["M"], "Documents".
 fn tabs(ui: &mut Ui, state: &NmkGui, language: AppLanguage, hit: &mut Option<Hit>) {
-    ui.add_space(egui_antd::ThemeMetrics::current(ui).height(egui_antd::Size::Small));
     for tab in [Tab::N, Tab::M, Tab::Documents] {
         let response = egui_antd::tree_item(
             ui,
@@ -262,8 +179,8 @@ fn tabs(ui: &mut Ui, state: &NmkGui, language: AppLanguage, hit: &mut Option<Hit
     }
 }
 
-/// The shown tab's title and rows. Example: Main on M -> "Main / M", "m1 · alpha  >_
-/// Running", "   K 1 · Unread 0 [Stalled]", "   c3 Developing k13".
+/// The shown tab's rows. Example: Main on M -> "m1 · alpha  >_ Running", "   K 1 · Unread 0
+/// [Stalled]", "   c3 Developing k13".
 fn tab_rows(
     ui: &mut Ui,
     model: &NmkView,
@@ -274,11 +191,6 @@ fn tab_rows(
     let Some(ns) = model.ns(&state.ns) else {
         return;
     };
-    egui_antd::typography(
-        ui,
-        egui_antd::TextKind::Strong,
-        format!("{} / {}", ns.label, tab_name(state.tab, language)),
-    );
     // The main dialogue has no row of its own in the tabs: what it needs comes first in each.
     let mut lines: Vec<Line> = note_lines(ns, &ns.main).collect();
     lines.extend(match state.tab {
@@ -286,7 +198,7 @@ fn tab_rows(
         Tab::M => m_lines(model, ns, language),
         Tab::Documents => doc_lines(model, ns, &state.unfolded, language),
     });
-    paint_lines(ui, "nmk-tab-rows", &lines, (model, language), hit);
+    paint_lines(ui, "nmk-tab-rows", &lines, hit);
 }
 
 /// A tab's name, e.g. Documents -> "Documents" (文档 in Chinese).
@@ -301,7 +213,7 @@ fn tab_name(tab: Tab, language: AppLanguage) -> &'static str {
 /// A process as an icon (the UI fonts have no status glyphs): sync at work, question waiting for
 /// the user, exclamation after a failed turn, check running, pause not running.
 /// Example: idle -> check-circle.
-fn live_icon(live: Live) -> egui_antd::OfficialIcon {
+pub(super) fn live_icon(live: Live) -> egui_antd::OfficialIcon {
     use egui_antd::IconStyle::{Filled, Outlined};
     let (name, style) = match live.activity {
         _ if !live.running => ("pause-circle", Outlined),
@@ -313,21 +225,6 @@ fn live_icon(live: Live) -> egui_antd::OfficialIcon {
         }
     };
     egui_antd::OfficialIcon::find(name, style).expect("bundled Ant icon")
-}
-
-/// An NS row's counts and marks (Δ in flight, ! 停摆, ~ 疑似空转, R a "which M" question).
-/// Example: 2 pending, 1 in flight, stalled -> "?2 Δ1 !".
-fn ns_counts(ns: &NsView) -> String {
-    let mut text = format!("?{} Δ{}", ns.pending.len(), ns.in_flight.len());
-    let marks: String = [(ns.stall, '!'), (ns.spin, '~'), (ns.route > 0, 'R')]
-        .into_iter()
-        .filter_map(|(on, mark)| on.then_some(mark))
-        .collect();
-    if !marks.is_empty() {
-        text.push(' ');
-        text.push_str(&marks);
-    }
-    text
 }
 
 /// What the user has to see to on agent `id` of `ns`. Example: "m1" -> its [`notes`].
@@ -610,15 +507,9 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
 }
 
 /// Paint `lines` in a vertical scroll area and report a click. A click on a node's caret
-/// folds it; elsewhere on the node does what the row is for; a right click on an agent's row opens
-/// its menu. Example: a click on "d1 m1 …" -> Some(Pending("d1")).
-fn paint_lines(
-    ui: &mut Ui,
-    id: &str,
-    lines: &[Line],
-    (model, language): (&NmkView, AppLanguage),
-    hit: &mut Option<Hit>,
-) {
+/// folds it; elsewhere on the node does what the row is for; a right click on an agent's row is
+/// its menu's. Example: a click on "d1 m1 …" -> Some(Pending("d1")).
+fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], hit: &mut Option<Hit>) {
     egui_antd::AntScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
@@ -706,10 +597,10 @@ fn paint_lines(
                         (response, row_hit)
                     }
                 };
-                if let Hit::Agent(id) = row_hit {
-                    egui_antd::context_menu(ui, &response, |ui| {
-                        agent_menu(ui, model, id, language, hit);
-                    });
+                if let Hit::Agent(id) = row_hit
+                    && response.secondary_clicked()
+                {
+                    *hit = Some(Hit::Menu(id.clone()));
                 }
             }
         });

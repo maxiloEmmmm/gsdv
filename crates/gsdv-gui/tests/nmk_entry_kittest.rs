@@ -1,6 +1,6 @@
 //! GUI E2E: the desktop NMK entry. A too-old Git turns the N:M:K click into an `NMK` modal that
 //! names the version and keeps the Agents view; with a supported Git the NMK view opens with its
-//! NS list and the mode is saved.
+//! NS tabs and the mode is saved.
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
 // and talks to the app's Unix hook socket.
@@ -14,7 +14,7 @@ use serde_json::json;
 use std::path::PathBuf;
 
 /// Old Git -> modal naming 2.39.5, nothing persisted; Escape closes it; real Git -> the NS
-/// list (Main, + NS) and `nmk_settings.mode` "nmk" in the store.
+/// tabs (Main) and `nmk_settings.mode` "nmk" in the store.
 ///
 /// Example: `git version 2.39.5` on PATH, click `N:M:K` -> modal `NMK` with `2.39.5`.
 #[test]
@@ -62,13 +62,13 @@ fn nmk_entry_reports_old_git_then_opens_the_ns_list() {
         find(h, "2.39.5").is_none().then_some(())
     });
 
-    // 2. Supported Git: the NMK view opens with its NS list and the mode is saved.
+    // 2. Supported Git: the NMK view opens with its NS tabs and the mode is saved.
     std::fs::remove_file(sandbox.bin.join("git")).unwrap();
     std::os::unix::fs::symlink(&real_git, sandbox.bin.join("git")).unwrap();
     click(&mut gui, entry.center());
-    wait_for(&mut gui, "the NS list", 60, |h| {
+    wait_for(&mut gui, "the NS tabs", 60, |h| {
         find_exact(h, "Main", 0.0..1560.0)?;
-        find_exact(h, "+ NS", 0.0..1560.0)
+        find_exact(h, "?0 Δ0", 0.0..1560.0)
     });
     wait_for(&mut gui, "N:M:K mode saved", 30, |_| {
         (sandbox.read_store()["workspaces"][0]["nmk_settings"]["mode"] == "nmk").then_some(())

@@ -33,10 +33,11 @@ pub(super) fn role_prompt(
 
 /// Which document a document's N is for: its level, ID, title and file. Example: task shop#p1/t1
 /// -> "你是这份 task 文档的 N：shop#p1/t1「导出」，文件
-/// /w/gsdv-spec/ps/p1.app/t1.task-导出.md（只读，用 `spec` 改）。"; one the
-/// loaded documents do not have -> "… shop#p1/t1（现在的规格里没有它）。".
-pub(super) fn about(node: &str, doc: Option<&NmkRequirement>, workspace: &Path) -> String {
-    let Some(doc) = doc else {
+/// /w/gsdv-spec/ps/p1.app/t1.task-导出.md（只读，用 `spec` 改）。"; a repository with one project ->
+/// "… 这个仓库只有一个 project：shop#p1「app」，文件 …"; one the loaded documents do not have -> "…
+/// shop#p1/t1（现在的规格里没有它）。".
+pub(super) fn about(node: &str, documents: &[NmkRequirement], workspace: &Path) -> String {
+    let Some(doc) = documents.iter().find(|doc| doc.spec_id == node) else {
         return format!("你是一份文档的 N：{node}（现在的规格里没有它）。");
     };
     let level = match doc.kind {
@@ -44,9 +45,18 @@ pub(super) fn about(node: &str, doc: Option<&NmkRequirement>, workspace: &Path) 
         WorkflowAgentTargetKind::Task => " task ",
         _ => "仓库规格",
     };
+    let only = crate::nmk_tree::lone_project(documents, &doc.id).map(|project| {
+        format!(
+            "这个仓库只有一个 project：{}「{}」，文件 {}；用户在界面上看到的仓库和它是一行，当成一份，两份文档都归你谈、归你写。",
+            project.spec_id,
+            project.title(),
+            workspace.join(&project.document).display()
+        )
+    });
     format!(
-        "你是这份{level}文档的 N：{node}「{}」，文件 {}（只读，用 `spec` 改）。",
+        "你是这份{level}文档的 N：{node}「{}」，文件 {}（只读，用 `spec` 改）。{}",
         doc.title(),
-        workspace.join(&doc.document).display()
+        workspace.join(&doc.document).display(),
+        only.unwrap_or_default()
     )
 }

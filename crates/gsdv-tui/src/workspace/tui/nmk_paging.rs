@@ -1,8 +1,10 @@
-//! Keyboard movement in the left column's two scrolling lists (the shown tab's rows, the 待确认 /
-//! 文档变更 list) over every row, scrolled out ones too: PageUp / PageDown by the list's height,
-//! Home / End to its ends.
-use super::nmk_side::{Hit, Side};
+//! The keyboard's way through the left part. Up and Down go from the NS line through the rows of
+//! the shown tab and of the lower list, scrolled out ones too; Left and Right choose the NS on
+//! its line, fold in a tree, and go between the tab column and the rows; PageUp / PageDown move
+//! by a list's height, Home / End to its ends.
+use super::nmk_side::{Hit, Side, TABS, Tab};
 use super::*;
+use gsdv_core::nmk_view::NsView;
 
 /// One scrolling list as last painted: what each of its lines does when clicked, and its height.
 #[derive(Default)]
@@ -41,10 +43,95 @@ impl Rows {
     }
 }
 
+/// The first row of a list that can be clicked. Example: [None, Some(Agent("n1"))] ->
+/// Some(Agent("n1")).
+fn first(rows: &Rows) -> Option<Hit> {
+    rows.lines.iter().flatten().next().cloned()
+}
+
 impl Side {
+    /// NS `id`'s tabs show, scrolled to their top. Example: "search" -> the rows of Search.
+    pub(super) fn show_ns(&mut self, id: &str) {
+        self.ns = id.to_owned();
+        self.tab_scroll = 0;
+    }
+
+    /// Tab `tab` shows, scrolled to its top. Example: Tab::M -> the M of the shown NS.
+    pub(super) fn show_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.tab_scroll = 0;
+    }
+
+    /// Up / Down: one row on; in the tab column the next tab, which shows at once, and past its
+    /// ends the NS line or the lower list. Example: Down on NS Main -> the first row of its tab.
+    pub(super) fn step(&mut self, down: bool) {
+        self.follow = true;
+        let to = |at: Option<usize>, last: usize| match at {
+            Some(at) if down => (at + 1).min(last),
+            Some(at) => at.saturating_sub(1),
+            None => 0,
+        };
+        if let Some(Hit::Tab(tab)) = self.cursor {
+            let at = TABS.iter().position(|shown| *shown == tab);
+            let next = TABS[to(at, TABS.len() - 1)];
+            self.cursor = if next != tab {
+                self.show_tab(next);
+                Some(Hit::Tab(next))
+            } else if down {
+                first(&self.list_rows).or(self.cursor.take())
+            } else {
+                Some(Hit::Ns(self.ns.clone()))
+            };
+            return;
+        }
+        let at = self
+            .cursor
+            .as_ref()
+            .and_then(|cursor| self.order.iter().position(|hit| hit == cursor));
+        let next = to(at, self.order.len().saturating_sub(1));
+        self.cursor = self.order.get(next).cloned();
+    }
+
+    /// Left / Right on the cursor's part; `fold` is the tree node its row folds. Example: Right
+    /// on NS Main -> the tabs of the next NS show (its main dialogue opens with Enter); Left on a
+    /// row with nothing left to fold -> the tab column; Right there -> the first row.
+    pub(super) fn sideways(&mut self, right: bool, fold: Option<String>, all: &[NsView]) {
+        self.follow = true;
+        match (&self.cursor, fold) {
+            (Some(Hit::Ns(_)), _) => {
+                let at = all.iter().position(|ns| ns.id == self.ns).unwrap_or(0);
+                self.choose_ns(if right { at + 1 } else { at.saturating_sub(1) }, all);
+            }
+            (Some(Hit::Tab(_)), _) if right => {
+                self.cursor = first(&self.tab_rows).or(self.cursor.take());
+            }
+            (_, Some(node)) if right => {
+                self.unfolded.insert(node);
+            }
+            (_, Some(node)) if self.unfolded.remove(&node) => {}
+            (cursor, _) if !right && self.tab_rows.lines.contains(cursor) => {
+                self.cursor = Some(Hit::Tab(self.tab));
+            }
+            _ => {}
+        }
+    }
+
+    /// The cursor goes to NS number `at` (the last one beyond the end) and its tabs show.
+    /// Example: (9, [Main, Search]) -> Search.
+    fn choose_ns(&mut self, at: usize, all: &[NsView]) {
+        if let Some(ns) = all.get(at.min(all.len().saturating_sub(1))) {
+            self.show_ns(&ns.id);
+            self.cursor = Some(Hit::Ns(ns.id.clone()));
+        }
+    }
+
     /// PageUp / PageDown / Home / End in the list the cursor is in (the tab's rows without
-    /// one). Example: the cursor on d1 of 40 pending items, PageDown -> d11, scrolled into view.
-    pub(super) fn page(&mut self, code: KeyCode) {
+    /// one); on the NS line Home / End choose the first and the last NS. Example: the cursor on d1
+    /// of 40 pending items, PageDown -> d11, scrolled into view.
+    pub(super) fn page(&mut self, code: KeyCode, all: &[NsView]) {
+        if matches!(self.cursor, Some(Hit::Ns(_))) && matches!(code, KeyCode::Home | KeyCode::End) {
+            return self.choose_ns(if code == KeyCode::Home { 0 } else { usize::MAX }, all);
+        }
         let find = |rows: &Rows, cursor: &Option<Hit>| {
             let cursor = cursor.as_ref()?;
             rows.lines

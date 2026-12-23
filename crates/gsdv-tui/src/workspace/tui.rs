@@ -48,12 +48,12 @@ mod markdown;
 mod menu;
 #[path = "tui/nmk.rs"]
 mod nmk;
-#[path = "tui/nmk_agent_menu.rs"]
-mod nmk_agent_menu;
 #[path = "tui/nmk_detail.rs"]
 mod nmk_detail;
 #[path = "tui/nmk_doc.rs"]
 mod nmk_doc;
+#[path = "tui/nmk_menu.rs"]
+mod nmk_menu;
 #[path = "tui/nmk_overview.rs"]
 mod nmk_overview;
 #[path = "tui/nmk_overview_cells.rs"]
@@ -1969,6 +1969,8 @@ enum MenuAction {
     Queue(TuiAppAction),
     /// 打开一个表单。
     Form(FormDialog),
+    /// Open the quick actions of the page, e.g. from the NMK view's menu.
+    QuickActions,
     /// 打开确认弹层。
     Confirm {
         message: String,
@@ -2058,7 +2060,7 @@ enum FormSubmit {
         /// 所属 Project key。
         project_key: String,
     },
-    /// 「+ NS」 of the NMK view of this workspace: ID and name -> a new NS.
+    /// 「新建 NS」 of the NMK view of this workspace: ID and name -> a new NS.
     NewNs(PathBuf),
     /// The NMK role settings of this workspace: one scope's fields -> saved settings.
     NmkSettings(PathBuf, nmk_settings::Scope),
@@ -4007,7 +4009,8 @@ impl TuiState {
         }
     }
 
-    /// Pick the right-click action at this cell or open Quick actions, e.g. a workspace keeps its own menu.
+    /// Pick the right-click action at this cell or open Quick actions, e.g. a workspace and the NMK
+    /// view have their own menus.
     fn handle_right_click(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
         if let Some(action) = self.hit_regions.right_at(event.column, event.row).cloned() {
             self.apply_hit_action(action, event.column, event.row, app);
@@ -4015,14 +4018,10 @@ impl TuiState {
         }
         let nmk = app
             .tui_nmk_active()
-            .then(|| {
-                self.nmk
-                    .right_click(event.column, event.row, app.ctl.app_language)
-            })
+            .then(|| self.nmk.right_click(event.column, event.row, app))
             .flatten();
         match nmk {
-            Some((items, true)) => self.open_menu(event.column, event.row, items, app),
-            Some((items, false)) => self.open_quick_actions(app, items),
+            Some(items) => self.open_menu(event.column, event.row, items, app),
             None => self.open_quick_actions(app, Vec::new()),
         }
     }
@@ -5487,6 +5486,7 @@ impl TuiState {
                 app.queue_frontend_event(AppEvent::TuiAction(action));
             }
             MenuAction::Form(form) => app.open_tui_layer(TuiLayer::Form(form)),
+            MenuAction::QuickActions => self.open_quick_actions(app, Vec::new()),
             MenuAction::Confirm { message, action } => {
                 app.open_tui_layer(TuiLayer::Confirm(termframe::widgets::Confirm::new(
                     message, action,

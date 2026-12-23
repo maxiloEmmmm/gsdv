@@ -192,13 +192,19 @@ fn nmk_documents_are_edited_in_the_center() {
     });
     println!("PASS step: saved alone, m1 told");
 
-    // Task, project and repository documents, saved with Cmd+S.
+    // Task, project and repository documents, saved with Cmd+S. The repository's only project has
+    // no row of its own: the repository's document leads to it.
     for (row, path, old, added) in [
         ("work", TASK, "任务说明。", "任务补充。"),
-        ("app", PROJECT, "项目说明。", "项目补充。"),
         ("editws", ROOT, "目标分支：main", "仓库补充。"),
+        ("Project document", PROJECT, "项目说明。", "项目补充。"),
     ] {
-        open(&mut gui, row);
+        if path == PROJECT {
+            press(&mut gui, row);
+            center(&mut gui, "Repository document");
+        } else {
+            open(&mut gui, row);
+        }
         center(&mut gui, old);
         let before = on_main(&ws, path);
         edit(&mut gui, added);
@@ -406,7 +412,7 @@ fn nmk_documents_are_edited_in_the_center() {
     edit(&mut gui, "退出前。");
     assert!(ask_close(&mut gui), "the window closed over a draft");
     wait_for(&mut gui, "the question", 20, |h| {
-        find(h, "app / work / Import")
+        find(h, "Root / work / Import")
     });
     find(&gui, "You have unsaved changes").expect("the question");
     shot(&mut gui, "quit");

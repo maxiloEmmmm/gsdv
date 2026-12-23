@@ -1,4 +1,4 @@
-import { defineComponent, onBeforeUnmount, onMounted, ref } from "vue";
+import { defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { t } from "../i18n.js";
 import NmkOverview from "./NmkOverview.jsx";
 
@@ -93,9 +93,9 @@ function visibleNLines(tab, unfolded) {
 }
 
 /**
- * The NMK page of one workspace (docs/nmk-v2.md §7): the halt banner, 「概览」 (the overview page,
- * beside the lists), the NS list with its tabs N / M / 文档 and 「+ NS」, and the global 待确认 list
- * grouped by NS.
+ * The NMK page of one workspace (docs/nmk-v2.md §7): the halt banner, the NS as tabs with 「+ NS」
+ * and 「概览」 (the overview page, beside the lists) at the end of their line, the shown NS's tabs
+ * N / M / 文档, and the global 待确认 list grouped by NS.
  *
  * Props: `tab` holds per-page view state (selected NS and tab, unfolded tree rows, the overview's
  * tab, window and selection, the + NS form) so it survives switching tabs; `onOpenAgent(id, title, question)` opens an agent page,
@@ -114,6 +114,8 @@ export default defineComponent({
   setup(props) {
     const snapshot = ref(null);
     const error = ref("");
+    // The NS tabs, which scroll when they take more than two lines.
+    const nsList = ref(null);
     let socket = null;
     let reconnectTimer = 0;
     let reconnectAttempt = 0;
@@ -268,6 +270,23 @@ export default defineComponent({
       props.tab.unfolded = next;
     }
 
+    // The chosen NS stays in sight, also when the tabs first show or their number changes.
+    watch(
+      () => [props.tab.selectedNs, snapshot.value?.ns?.length],
+      async () => {
+        await nextTick();
+        const list = nsList.value;
+        const chosen = list?.querySelector('[aria-selected="true"]');
+        if (chosen && list.scrollHeight > list.clientHeight) {
+          const top = chosen.offsetTop - list.offsetTop;
+          list.scrollTop = Math.min(
+            top,
+            Math.max(list.scrollTop, top + chosen.offsetHeight - list.clientHeight),
+          );
+        }
+      },
+    );
+
     onMounted(connect);
     onBeforeUnmount(() => {
       closing = true;
@@ -300,31 +319,62 @@ export default defineComponent({
     }
 
     /**
-     * One NS row: process glyph, name, pending and in-flight counts, marks.
+     * One NS tab: process glyph and name, under it the pending and open change counts and the
+     * alarm marks.
      */
-    function renderNsRow(ns) {
+    function renderNsTab(ns, selected) {
       return (
         <button
           type="button"
+          role="tab"
           key={ns.id}
-          class={{
-            "nmk-page__ns": true,
-            "nmk-page__ns--selected": ns.id === props.tab.selectedNs,
-          }}
+          class={{ "nmk-page__ns": true, "nmk-page__ns--selected": ns === selected }}
+          aria-selected={ns === selected}
           data-ns={ns.id}
           onClick={() => openNs(ns)}
         >
           <span class="nmk-page__glyph">{liveGlyph(ns.main_live)}</span>
           <span class="nmk-page__ns-label">{ns.label}</span>
-          <span class="nmk-page__badge" title={t("Pending")}>
-            ?{ns.pending.length}
+          <span class="nmk-page__ns-counts">
+            <span title={t("Pending")}>?{ns.pending.length}</span>
+            <span title={t("In flight")}>↻{ns.in_flight.length}</span>
+            {ns.stall ? <span class="nmk-page__mark">{t("Stalled")}</span> : null}
+            {ns.spin ? <span class="nmk-page__mark">{t("Suspected spin")}</span> : null}
           </span>
-          <span class="nmk-page__badge" title={t("In flight")}>
-            ↻{ns.in_flight.length}
-          </span>
-          {ns.stall ? <span class="nmk-page__mark">{t("Stalled")}</span> : null}
-          {ns.spin ? <span class="nmk-page__mark">{t("Suspected spin")}</span> : null}
         </button>
+      );
+    }
+
+    /**
+     * The NS line: the tabs, then 「+ NS」 and 「概览」 (pressed while the page is open).
+     */
+    function renderNsLine(list, selected) {
+      const overview = props.tab.overview;
+      return (
+        <div class="nmk-page__ns-line">
+          <div class="nmk-page__ns-list" role="tablist" aria-label="NS" ref={nsList}>
+            {list.map((ns) => renderNsTab(ns, selected))}
+          </div>
+          <button
+            type="button"
+            class="nmk-page__add"
+            onClick={() => {
+              props.tab.newNsOpen = !props.tab.newNsOpen;
+            }}
+          >
+            + NS
+          </button>
+          <button
+            type="button"
+            class={{ "nmk-page__add": true, "nmk-page__add--on": overview.open }}
+            aria-pressed={overview.open}
+            onClick={() => {
+              overview.open = !overview.open;
+            }}
+          >
+            {t("Overview")}
+          </button>
+        </div>
       );
     }
 
@@ -591,8 +641,8 @@ export default defineComponent({
 
     return () => {
       const data = snapshot.value;
-      const nsList = data?.ns ?? [];
-      const selected = nsList.find((ns) => ns.id === props.tab.selectedNs) ?? nsList[0];
+      const list = data?.ns ?? [];
+      const selected = list.find((ns) => ns.id === props.tab.selectedNs) ?? list[0];
       const groups = data?.pending ?? [];
       const total = groups.reduce((sum, group) => sum + group.items.length, 0);
       return (
@@ -611,6 +661,10 @@ export default defineComponent({
                 "nmk-page__layout--overview": props.tab.overview.open,
               }}
             >
+              <div class="nmk-page__ns-head">
+                {renderNsLine(list, selected)}
+                {props.tab.newNsOpen ? renderNewNs() : null}
+              </div>
               {props.tab.overview.open ? (
                 <NmkOverview
                   workspaceId={props.tab.workspaceId}
@@ -623,34 +677,7 @@ export default defineComponent({
                   }}
                 />
               ) : null}
-              <section class="nmk-page__section" aria-label="NS">
-                <button
-                  type="button"
-                  class={{
-                    "nmk-page__ns": true,
-                    "nmk-page__overview-row": true,
-                    "nmk-page__ns--selected": props.tab.overview.open,
-                  }}
-                  onClick={() => {
-                    props.tab.overview.open = true;
-                  }}
-                >
-                  <span class="nmk-page__ns-label">{t("Overview")}</span>
-                </button>
-                <h2 class="nmk-page__heading">
-                  NS
-                  <button
-                    type="button"
-                    class="nmk-page__add"
-                    onClick={() => {
-                      props.tab.newNsOpen = !props.tab.newNsOpen;
-                    }}
-                  >
-                    + NS
-                  </button>
-                </h2>
-                {props.tab.newNsOpen ? renderNewNs() : null}
-                <div class="nmk-page__ns-list">{nsList.map(renderNsRow)}</div>
+              <section class="nmk-page__section" aria-label={selected?.label}>
                 {selected ? renderNsTabs(selected, data.statuses) : null}
               </section>
               <section class="nmk-page__section" aria-label={t("Pending")}>

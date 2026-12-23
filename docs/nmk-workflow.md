@@ -18,12 +18,12 @@
 | M | `m1`、`m2`… | 独立进程 | 开变更、派 K、读 diff 验收；唯一有信箱的角色 |
 | K | `k` 加数字，由 M 起名，如 `k13` | M 的 subagent，跑在 M 的进程里 | 开发与验证；gsdv 只记 M 的声明 |
 
-- **NS**（`nmk_ledger/ns.rs`）：ID 只用小写字母、数字和 `-`（要进分支名）。默认 NS `main`（标签 Main）总在。新 NS 由界面「+ NS」或 Main 的主对话 `ns new 名字` 建，建时带上它的主对话。
+- **NS**（`nmk_ledger/ns.rs`）：ID 只用小写字母、数字和 `-`（要进分支名）。默认 NS `main`（标签 Main）总在。新 NS 由界面右键菜单的「新建 NS」（Web 上「+ NS」）或 Main 的主对话 `ns new 名字` 建，建时带上它的主对话。
 - **一份文档属于哪个 NS**（`Ledger::ns_of`，`nmk_ledger/routing.rs`，唯一的规则：N 标签、文档标签、概览、`docs --ns`、`todo`、「指定 M」那一项都用它）：归它的 M 所在的 NS（归属向下继承，见「文档变更交给归属的 M」）；还没有 M 的，归最后写它的主对话或 N 的 NS，没有就看上一级文档的；都没有列在 Main。只有没有 M 的文档才记「哪个 NS 写的」（`DocSeen::ns`，spec 命令的提交加载进来时写），一有 M 就删掉，同一件事不存两份。step 是它 task 文档的一部分，不单独记。
 - **N、M 与绑定**：主对话 `m new 名字`、`n new 名字`、`bind N M`、`unbind N M`，用户在对话里同意后执行，立即生效，不进待确认。N 只能绑自己，也能 `assign NODE --new 名字` 给自己的文档新建 M。
 - **一份文档的 N**（`Agent::node`，`workspace/nmk/node_n.rs`）：仓库、project、task 各有自己的 N，最多一个；用户在 N 标签里点开那份文档时当场创建，不提议、不进待确认，之后打开的还是它（会话续用）。建在文档所属的 NS，文档还不属于任何 NS 时建在点它的那个 NS；名字是文档标题，文档改名时跟着改；绑着文档的 M（从归属算，不另存绑定）。角色提示写明是哪份文档（级别、ID、标题、文件路径）。它的第一个会话自己先跑一轮：读规则、读文档，用一句话说现在到哪，等用户（`nmk_nudge::NODE_TEXT`）；恢复会话时没有这一轮。step 没有 N，在 task 的 N 里写。
 - **启动**（`workspace/nmk/nodes.rs`）：先结束这个 agent 上一代留下的进程（崩溃或 gsdv 重启留下的，按 `GSDV_NMK_PROC` 找）；CLI、模型、effort 和 provider 来自「角色设置」（见下）；记下的会话在同一个 CLI、同一个供应商上就 resume，否则开新会话并交接（见「换供应商」；`nodes/choice.rs`）。角色提示以 developer instructions 内联，只写「你是谁」和「每次启动后先跑一次 `gsdv nmk rules`」（`nodes/role_prompt.rs`），所以恢复的会话读到的也是当前规则。所有 agent 的 cwd 都是工作区根，`TMPDIR` 是 `<nmk 目录>/tmp/<agent>`（K 和它的 M 共用）。
-- **角色设置**（`nmk_agent_config.rs`，存储格式和旧格式的转换在 `nmk_stored.rs`；唯一写入口 `workspace/nmk/settings.rs`）：每个 NS 一份，所有工作区共用的「全局默认」一份。一份里分两种角色：主对话和 N 共用一个（对用户来说都是陪他聊的 agent），M 一个；各有 CLI，以及 Codex、Claude 各自的模型、effort、供应商（Claude 的是配置名）。取值顺序：这个 NS → 全局默认 → 内置（模型、effort）或工作区（CLI、供应商）。K 没有设置，它跑在 M 里；单个 agent 也没有。界面 NS 列表下的「角色设置」打开：TUI 是每个 NS 一个子菜单加表单，GUI 是每个 NS 一个 tab；Codex 和 Claude 各占一块。
+- **角色设置**（`nmk_agent_config.rs`，存储格式和旧格式的转换在 `nmk_stored.rs`；唯一写入口 `workspace/nmk/settings.rs`）：每个 NS 一份，所有工作区共用的「全局默认」一份。一份里分两种角色：主对话和 N 共用一个（对用户来说都是陪他聊的 agent），M 一个；各有 CLI，以及 Codex、Claude 各自的模型、effort、供应商（Claude 的是配置名）。取值顺序：这个 NS → 全局默认 → 内置（模型、effort）或工作区（CLI、供应商）。K 没有设置，它跑在 M 里；单个 agent 也没有。界面右键菜单的「角色设置」打开：TUI 是每个 NS 一个子菜单加表单，GUI 是每个 NS 一个 tab；Codex 和 Claude 各占一块。
   - 保存时，gsdv 把所有工作区正在跑的 NMK agent 逐个比一遍：它现在用的 CLI、模型、effort、供应商，和它下次启动会用的。有不一样的就先问一句：谁会重启、其中谁换成新会话。确认就保存并把它们一起重启，不看角色、不看忙闲；取消就什么都不存。都一样就直接保存。没在跑的下次启动时用新设置。
   - 确认后某个 agent 眼下不能启动（如 M 的仓库读不到 git 身份），它的旧进程照跑，弹一条原因，下次启动才用新设置。工作区自己的 CLI、供应商（NMK 没设时继承它）改了不触发重启：下次保存角色设置或下次启动时生效。
 - **换供应商**（`nmk_ledger/conversation.rs`）：能不能接着原会话只由 `Recorded::resumes_on` 决定：换了 CLI 或 Codex 供应商就不能（Codex 拒绝把线程拿到别的供应商上恢复）；换 Claude 的配置名照旧 `--resume`（没有实测过）。不能接着时：
@@ -237,7 +237,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 - gsdv 重启：`--cmd` 从头重跑，车道从台账接着走；合到一半的重来一遍，已经进去的只补勾选。
 - 试用树重建期间变更又交付、改 case、取消或验收了：那次重建的结果对它不算数。
 
-**暂停**（`environment_pause`）：M 或 K 的 `halt 原因`，用户在 NS 列表下点「暂停工作区」（先问一句，`reported_by` 是 `user`），或 gsdv 自己反复失败（`--cmd` 跑不起来、检出回滚失败），会暂停整个工作区：合入和 `--cmd` 停下，agent 照常运行。用户在界面点「确认恢复」后接着跑（`workspace/nmk/pause.rs`）。
+**暂停**（`environment_pause`）：M 或 K 的 `halt 原因`，用户在右键菜单里点「暂停工作区」（先问一句，`reported_by` 是 `user`），或 gsdv 自己反复失败（`--cmd` 跑不起来、检出回滚失败），会暂停整个工作区：合入和 `--cmd` 停下，agent 照常运行。用户在界面点「确认恢复」后接着跑（`workspace/nmk/pause.rs`）。
 
 ## 待确认
 
@@ -261,7 +261,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 
 ## 生命周期
 
-- **主对话** 第一次用时启动（点 NS 行，或点待确认），之后一直运行，不因空闲停掉；gsdv 重启后下次用时 resume。
+- **主对话** 第一次用时启动（点 NS，或点待确认），之后一直运行，不因空闲停掉；gsdv 重启后下次用时 resume。
 - **N** 用时才跑：N 标签里点一份文档或 `>_` 打开。不在中间显示、空闲超过 20 分钟（`GSDV_NMK_PARK_AFTER_SECS`）就停掉进程；会话保留，下次打开时 resume（`nodes/lifecycle.rs`）。
 - **M** 由台账决定，每次台账变化后对一次（`nmk_reconcile`）：
   - 没被停、没有进程、有在途变更或未读信：启动（gsdv 重启后、新 M 收到第一封信时）。
@@ -272,7 +272,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
   - 没有在途变更：立即停，记 `stopped_by_main`，之后来信也不会拉起它；
   - 有在途变更：被拒并写明是哪几个，主对话在对话里问过用户后 `m stop M --force` 强行停。K 没提交的改动留在各自的 worktree，在途变更留着没人做，K 持有的测试机租约不会自动释放。
   - `m start M` 接着它保存的会话启动。
-- **用户对单个 agent**（`workspace/nmk/agent_op.rs`、`nmk_view_agent.rs`；TUI 和 GUI，Web 页没有）：在它那一行（NS 行是主对话）或打开的终端上右键；TUI 还可以点行尾的 `⋯`、终端标题的「操作」，或在列表里按 `m`。
+- **用户对单个 agent**（`workspace/nmk/agent_op.rs`、`nmk_view_menu.rs`；TUI 和 GUI，Web 页没有）：在它那一行（NS 的 tab 是主对话）或打开的终端上右键；TUI 还可以点行尾的 `⋯`、终端标题的「操作」，或在列表里按 `m`。
   - 重启：停掉进程，等它和它的后代都没了，再用记下的会话启动；没在跑的就是启动。
   - 新会话：先确认；忘掉这个 agent 记下的会话、上一段对话和 K 的线程，再启动。
   - 停止：主对话和 N 下次用时再启动；M 记 `stopped_by_main`，不会自动拉起。
@@ -288,7 +288,9 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 - **读命令限流**（`workspace/nmk/read_limit.rs`）：每个调用者每分钟 20 次，K 按名字各自计；`rules`、`whoami` 不计。超了被拒，回复写明大约几秒后能再读。
 - 任一 NMK agent 忙时，gsdv 持有一个 `caffeinate` 防止休眠（`nmk_guard.rs`）。
 
-**界面**（`nmk_view.rs`，TUI、GUI、Web 共用）：左上是 NS 列表，最上面一行是「概览」，每个 NS 有三个标签：N（这个 NS 的仓库、project、task，每行是那份文档的 N：没有、在用、已休眠，点一下打开，没有就当场建；超过 20 行时像文档树一样折叠；做完又没有 N 的收在「已完成 N 个」后面，照样能点；不属于文档的 N 列在最后，`nmk_view_n.rs`）、M（进程、K 数、在途变更和标记）、文档（未完成的文档树，点节点在中间打开文档；下面有没人负责的 step 时标「没有 M」）；左下是待确认和文档变更；界面不显示 K（K 只在 M 的终端里，由 CLI 自己的子 agent 界面查看）。待确认和在途变更都带「N 分钟前」（变更是进入当前状态以来，`ago.rs`）。TUI 的列表用 ↑↓、PageUp / PageDown、Home / End 走遍全部行；TUI 和 GUI 里点 agent 终端中的路径或网址会打开它。
+**界面**（`nmk_view.rs`，TUI、GUI、Web 共用）：左边顶上每个 NS 一个横 tab（名字和主对话状态，下面是待确认数、在途变更数和标记；最多两行 tab，再多滚动，选中的始终可见，`nmk_view_ns.rs`），下面是选中的 NS 的三个标签：N（这个 NS 的仓库、project、task，每行是那份文档的 N：没有、在用、已休眠，点一下打开，没有就当场建；超过 20 行时像文档树一样折叠；做完又没有 N 的收在「已完成 N 个」后面，照样能点；不属于文档的 N 列在最后，`nmk_view_n.rs`）、M（进程、K 数、在途变更和标记）、文档（未完成的文档树，点节点在中间打开文档；下面有没人负责的 step 时标「没有 M」）；左下是待确认和文档变更；界面不显示 K（K 只在 M 的终端里，由 CLI 自己的子 agent 界面查看）。待确认和在途变更都带「N 分钟前」（变更是进入当前状态以来，`ago.rs`）。概览、角色设置、新建 NS、暂停 / 确认恢复在右键菜单里：视图任何地方右键都是同一份（`NmkView::menu`，`nmk_view_menu.rs`，TUI 和 GUI 共用），点在 agent 上时它自己的操作在最前；TUI 的菜单最后是「快捷操作」，GUI 打开的终端上前面有快捷回复、最后有「关闭」。终端里的程序开了鼠标上报时，右键仍归 gsdv，其余照给程序。TUI 用键盘走遍全部行：NS 那一行 ←→、Home / End 换 NS（不启动），↓ 进入行，行上 ↑↓、PageUp / PageDown、Home / End 移动，←→ 折叠或在竖 tab 和行之间走，`m` 打开菜单（`nmk_paging.rs`）；TUI 和 GUI 里点 agent 终端中的路径或网址会打开它。
+
+**只有一个 project 的仓库**（`nmk_tree::merge_lone_projects`，只作用于 `nmk_view` 的文档树，三个前端都从它画；`docs`、`overview` 命令仍列全部层级）：project 那一行标 `merged`、不显示，它的 task 挂到仓库下，路径去掉 project；它有自己的 N 时 N 标签留着它的行。两份文档在中间互有按钮（`NmkView::twin_document`）。仓库的 N 的启动提示写明唯一的 project 是哪个、用户把两者当成一份（`role_prompt.rs`）。
 
 **概览页**（`nmk_overview/`，三个前端共用一个模型；绘制在 `nmk_overview.rs`（TUI）、`app_nmk_overview.rs`（GUI）、`NmkOverview.jsx`（Web，`/api/nmk/overview`、`/api/nmk/overview/ws`））：
 
@@ -349,7 +351,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 读命令与限流、目标分支落后远端 | `nmk_reads.sh` |
 | 待确认点击流程 | `nmk_pending_flow.sh` |
 | 直接命令（`m\|n\|ns new`、`bind`、`assign`、`m stop --force`）、文档路由、普通 agent 交 step | `nmk_commands.sh` |
-| 一份文档的 N、从新仓库到开工不点待确认、「指定 M」那一项的来去、旧台账 | `nmk_doc_n.sh` |
+| 一份文档的 N、从新仓库到开工不点待确认、「指定 M」那一项的来去、旧台账、只有一个 project 的仓库的显示 | `nmk_doc_n.sh` |
 | spec 写入、`fact`、`amend`、`spec drop`、直接提交删 step、锁残留 | `nmk_spec.sh`、`nmk_spec_sections.sh` |
 | `cancel` 与随变更移动的信、合入途中删 step | `nmk_cancel.sh` |
 | `block` / `continue`、合入被用户检出挡住、台账里没有交付的合入被拒 | `nmk_block_wait.sh` |
@@ -365,4 +367,4 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 角色设置（保存前的询问、重启）、换供应商的交接与 `history`、单个 agent 重启 / 新会话 / 停止、手动暂停、翻页键、点路径 | `tui_nmk_agents.sh` |
 | git 机制 | `git_byte_exact.sh`、`git_trunk_advance.sh`、`git_advance_unchecked.sh`、`git_spec_checkout.sh`、`cow_clone.sh`、`codex_trust.sh` |
 
-GUI 侧的 kittest 在 `crates/gsdv-gui/tests/`：`nmk_entry`（git 检查）、`nmk_ns`（NS 列表、「+ NS」、确认恢复、点文档开它的 N）、`nmk_pending`（待确认点击与详情）、`nmk_doc_tree`（文档树）、`nmk_overview`（概览页）、`nmk_doc_track`（文档变更流、点一行看修订）、`nmk_agents`（角色设置、单个 agent 的操作、手动暂停）。
+GUI 侧的 kittest 在 `crates/gsdv-gui/tests/`：`nmk_entry`（git 检查）、`nmk_ns`（NS 的 tab、12 个 NS、右键菜单、「新建 NS」、确认恢复、点文档开它的 N）、`nmk_pending`（待确认点击与详情）、`nmk_doc_tree`（文档树）、`nmk_overview`（概览页）、`nmk_doc_track`（文档变更流、点一行看修订）、`nmk_agents`（角色设置、单个 agent 的操作、手动暂停）。

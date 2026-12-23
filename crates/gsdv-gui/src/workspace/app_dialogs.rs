@@ -1022,7 +1022,7 @@ impl GsdvGuiApp {
                     });
                 }
                 AppDialog::NewNs { workspace, mut id, mut label } => {
-                    // 「+ NS」: the ID gets the keyboard; Enter in either field creates it.
+                    // 「新建 NS」: the ID gets the keyboard; Enter in either field creates it.
                     typography(ui, TextKind::Secondary, i18n::text(language, "NS ID (a-z, 0-9, -)"));
                     let id_field = ui.add(egui_antd::Input::new(&mut id).width(f32::INFINITY));
                     keep_focus(&id_field);

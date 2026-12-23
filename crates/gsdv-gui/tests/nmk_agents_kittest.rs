@@ -21,7 +21,7 @@
 mod common;
 
 use common::*;
-use egui::{PointerButton, Pos2, Rect};
+use egui::{Pos2, Rect};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -31,6 +31,8 @@ const N1_SESSION: &str = "11111111-1111-4111-a111-111111111111";
 const M1_SESSION: &str = "22222222-2222-4222-a222-222222222222";
 /// The recorded Codex session of m2, the M of the other workspace.
 const M2_SESSION: &str = "33333333-3333-4333-a333-333333333333";
+/// A place in the center of the view.
+const CENTER: Pos2 = Pos2::new(1100.0, 500.0);
 /// The whole window width.
 const WINDOW: std::ops::Range<f32> = 0.0..1560.0;
 
@@ -101,7 +103,7 @@ fn nmk_role_settings_and_agent_actions() {
 
     // 2. The dialog: what is inherited, then the global M's model.
     let open_settings = |gui: &mut egui_kittest::Harness<'static, Gui>| {
-        click_text(gui, "Role settings");
+        nmk_menu(gui, CENTER, "Role settings");
         wait_for(gui, "the settings dialog", 20, |h| {
             find_exact(h, "Global defaults", WINDOW)?;
             find(
@@ -127,7 +129,7 @@ fn nmk_role_settings_and_agent_actions() {
         });
     };
     save_model(&mut gui);
-    shot(&mut gui, "question");
+    shot(&mut gui, "nmk_agents_question");
     click_text(&mut gui, "Cancel");
     settle(&mut gui, 20);
     let global = |sandbox: &Sandbox| {
@@ -154,7 +156,7 @@ fn nmk_role_settings_and_agent_actions() {
     }
     assert_eq!(starts("n1").len(), 1, "n1 is not concerned");
     open_settings(&mut gui);
-    shot(&mut gui, "settings");
+    shot(&mut gui, "nmk_agents_settings");
     click_text(&mut gui, "Save");
     wait_for(&mut gui, "the dialog closed", 20, |h| {
         find_exact(h, "Global defaults", WINDOW)
@@ -194,7 +196,7 @@ fn nmk_role_settings_and_agent_actions() {
         find(h, "没连上")?;
         find(h, "打开 m1 的终端处理")
     });
-    shot(&mut gui, "marks");
+    shot(&mut gui, "nmk_agents_marks");
     let edges = |ev: &str| {
         let rows = nmk_events(&workspace, ev);
         rows.iter().filter(|row| row["agent"] == "m1").count()
@@ -205,7 +207,7 @@ fn nmk_role_settings_and_agent_actions() {
         settle(&mut gui, 10);
         shot(
             &mut gui,
-            &format!("m1_{}", state.split(':').next().unwrap()),
+            &format!("nmk_agents_m1_{}", state.split(':').next().unwrap()),
         );
     }
     // Working and waiting are one turn; the failure ended it.
@@ -220,7 +222,7 @@ fn nmk_role_settings_and_agent_actions() {
     println!("PASS stop: asked, marked, shown");
 
     // 6. The pause by hand.
-    click_text(&mut gui, "Pause workspace");
+    nmk_menu(&mut gui, CENTER, "Pause workspace");
     wait_for(&mut gui, "the question", 20, |h| {
         find(h, "Pause this workspace?")
     });
@@ -231,7 +233,7 @@ fn nmk_role_settings_and_agent_actions() {
         (read_nmk_ledger(&workspace)["environment_pause"]["reported_by"] == "user").then_some(())
     });
     assert_eq!(nmk_events(&workspace, "halt").len(), 1);
-    shot(&mut gui, "paused");
+    shot(&mut gui, "nmk_agents_paused");
     println!("PASS pause: ledger, journal, banner");
     close(gui);
 }
@@ -269,15 +271,7 @@ fn confirm(harness: &mut egui_kittest::Harness<'static, Gui>) {
 /// alpha", "Stop").
 fn menu(harness: &mut egui_kittest::Harness<'static, Gui>, row: &str, entry: &str) {
     let rect = wait_for(harness, row, 20, |h| find(h, row));
-    click_with(harness, rect.center(), PointerButton::Secondary);
-    let item = wait_for(harness, entry, 20, |h| {
-        rows_of(h, entry).into_iter().min_by(|a, b| {
-            let far = |r: &Rect| r.center().distance(rect.center());
-            far(a).total_cmp(&far(b))
-        })
-    });
-    click(harness, item.center());
-    settle(harness, 2);
+    nmk_menu(harness, rect.center(), entry);
 }
 
 /// Make fake agent `id` print one OSC 7501 report and wait until it did.
@@ -315,15 +309,4 @@ fn facts(peers: &Path, id: &str) -> Option<(std::path::PathBuf, Value)> {
 fn argv(peers: &Path, id: &str) -> Option<String> {
     let (_, facts) = facts(peers, id)?;
     Some(facts["argv"].as_str().unwrap_or_default().to_owned())
-}
-
-/// Save the frame as `<GSDV_KITTEST_SHOTS>/<name>.png` for a person to look at; without that
-/// variable nothing happens.
-fn shot(harness: &mut egui_kittest::Harness<'static, Gui>, name: &str) {
-    if let Some(dir) = std::env::var_os("GSDV_KITTEST_SHOTS") {
-        let image = harness.render().expect("render");
-        image
-            .save(Path::new(&dir).join(format!("nmk_agents_{name}.png")))
-            .expect("save the frame");
-    }
 }

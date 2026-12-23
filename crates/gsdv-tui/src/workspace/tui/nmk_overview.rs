@@ -120,7 +120,7 @@ pub(super) struct OverviewPane {
 }
 
 /// Shorten `text` to `width` cells, e.g. ("断点续传协议", 8) -> "断点续…".
-fn shorten(text: &str, width: usize) -> String {
+pub(super) fn shorten(text: &str, width: usize) -> String {
     if termframe::text::display_width(text) <= width {
         return text.to_owned();
     }
@@ -206,9 +206,9 @@ impl OverviewPane {
         self.axis = Some(axis);
     }
 
-    /// The tab line: every NS with its orange and red counts, scrolled so that the shown one is
-    /// seen; right of it the finished steps and 「Back」. Example: " Main  ▌download ●1 ●1▐  12/18
-    /// [F7 Back]".
+    /// The page's title, then every NS with its orange and red counts, scrolled so that the shown
+    /// one is seen; right of them the finished steps and 「Back」. Example: " Overview   Main
+    /// ▌download ●1 ●1▐  12/18 [F7 Back]".
     fn tabs(
         &mut self,
         frame: &mut [RenderLine],
@@ -220,7 +220,10 @@ impl OverviewPane {
         let back_width = termframe::text::display_width(&back) as u16;
         let progress = format!("{}/{}", shown.done, shown.steps);
         let right = back_width + progress.len() as u16 + 3;
-        let width = usize::from(area.width.saturating_sub(right));
+        let title = i18n::text(language, "Overview");
+        styled_overlay_text(frame, area.y, area.x + 1, title, HEAD, BG, true);
+        let left = area.x + termframe::text::display_width(title) as u16 + 3;
+        let width = usize::from(area.right().saturating_sub(left + right));
         let mut strip = Strip::new(width, BG);
         let size = |ns: &NsOverview| {
             let counts = [ns.you, ns.stuck].into_iter().filter(|count| *count > 0);
@@ -256,10 +259,10 @@ impl OverviewPane {
                 }
             }
             x = from + wide + 1;
-            let rect = TuiRect::new(area.x + from as u16, area.y, wide as u16, 1);
+            let rect = TuiRect::new(left + from as u16, area.y, wide as u16, 1);
             self.hits.push((rect, Hit::Tab(ns.id.clone())));
         }
-        strip.paint(frame, area.x, area.y);
+        strip.paint(frame, left, area.y);
         let at = area.right().saturating_sub(right) + 1;
         styled_overlay_text(frame, area.y, at, &progress, DIM, BG, false);
         let at = area.right().saturating_sub(back_width + 1);

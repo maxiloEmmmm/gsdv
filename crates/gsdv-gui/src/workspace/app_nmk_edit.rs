@@ -258,20 +258,19 @@ impl GsdvGuiApp {
         self.nmk_drafts.values().any(DocDraft::dirty)
     }
 
-    /// The unsaved documents by workspace and node path, for the quit question. Example:
-    /// ["shop · Root / app / work / Export"].
-    pub(super) fn nmk_unsaved_titles(&self) -> Vec<String> {
+    /// The unsaved documents by workspace and path as the view shows it, for the quit question.
+    /// Example: ["shop · Root / work / Export"].
+    pub(super) fn nmk_unsaved_titles(&mut self) -> Vec<String> {
+        let runtime = &mut self.ctl.workspace;
         self.nmk_drafts
             .iter()
             .filter(|(_, draft)| draft.dirty())
             .filter_map(|((ws, node), _)| {
-                let index = self.ctl.workspace.slot_index(*ws)?;
-                let name = &self.ctl.workspace.slots[index].data.name;
-                let path = self
-                    .ctl
-                    .workspace
-                    .nmk_doc_text(index, node)
-                    .map_or(node, |(node, _)| &node.path);
+                let index = runtime.slot_index(*ws)?;
+                let workspace = &runtime.slots[index].data;
+                let (name, path) = (workspace.name.clone(), workspace.path.clone());
+                let model = runtime.nmk_view_model(&path);
+                let path = model.map_or_else(|| node.clone(), |model| model.doc_title(node));
                 Some(format!("{name} · {path}"))
             })
             .collect()

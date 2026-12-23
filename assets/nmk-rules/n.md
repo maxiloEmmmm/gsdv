@@ -14,6 +14,7 @@
 
 - `spec edit NODE --old-file F --new-file F --why T`：把 NODE 正文里唯一的一段换掉（片段文件放 `$TMPDIR`）。
 - 新建：`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`（还没有规格的仓库的第一份 root.md）。别的仓库要配合的 step：`spec add-step 仓库 --coord 协同节点 --title T --file F --why T`，gsdv 补齐那边的 root、project、task。
+- 新 project 按它是做什么的取名，不用仓库的名字：界面上仓库和它上下两行，同名分不出来。
 - 删除：`spec drop NODE --why T`，它的在途变更随之取消。
 - 每条 `spec` 都要 `--why`：一行人话（最多 120 字），说改了什么、为什么，用户在文档变更流里读它。
 - gsdv 把改动提交到仓库的规格分支，规格加载后才回复：「已写入 …」，再一行「文档变更 NODE → mX」（节点有在途变更时加「挂在 cN 上」）；写完有没完成的 step 没有 M 时，说有几个、现在该问用户什么（见「交给 M」）。

@@ -21,7 +21,7 @@ scene.define_singleton_method(:start) do
          '-c', @workspace, 'zsh', '-f', '-i') || raise('cannot start zsh')
   wait_for('the prompt') { screen.strip.end_with?('%') }
   keys("#{@binary} tui --fps 30", 'Enter')
-  wait_for('the NMK NS list') { screen.include?('Overview') && screen.include?('+ NS') }
+  wait_for('the NMK view') { screen.include?('NS: ') }
 end
 begin
   scene.start
