@@ -59,6 +59,19 @@ impl WorkspaceRuntime {
         }
     }
 
+    /// Remember how wide the user dragged the left part of the GUI's NMK view. Example: (/w, 420)
+    /// -> stored; the same again -> nothing written.
+    pub fn nmk_remember_side_width(&mut self, path: &Path, points: u16) {
+        let Some(index) = self.slot_index_by_path(path) else {
+            return;
+        };
+        let place = &mut self.slots[index].data.nmk_settings.place;
+        if place.side_width != Some(points) {
+            place.side_width = Some(points);
+            self.mark_workspace_store_dirty();
+        }
+    }
+
     /// Open what the center showed when gsdv last ran, as a click on it would: an agent resumes
     /// its conversation. Example: stored Agent("c-shop") -> c-shop runs and shows; an agent the
     /// ledger no longer has, or a revision -> the center stays empty.

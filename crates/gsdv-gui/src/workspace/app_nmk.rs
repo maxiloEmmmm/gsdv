@@ -11,9 +11,46 @@ use super::app_nmk_side::{Hit, Tab};
 use super::*;
 use gsdv_core::nmk_view::{Center, MenuOp, NmkAction, NmkView};
 
-/// Width of the left part in points, e.g. 520 in a 1560-point window.
-fn side_width(width: f32) -> f32 {
-    (width * 0.36).clamp(360.0_f32.min(width), 560.0)
+/// Narrowest left part and center the user can drag to, in points: a terminal of about 40
+/// columns, a document row with its state.
+const SIDE_MIN: f32 = 260.0;
+const CENTER_MIN: f32 = 360.0;
+
+/// Width of the left part in points: what the user dragged it to as far as the window has room,
+/// else a share of the window. Example: (1560, None) -> 560; (1560, Some(300)) -> 300;
+/// (700, Some(600)) -> 340.
+fn side_width(width: f32, dragged: Option<u16>) -> f32 {
+    match dragged {
+        Some(points) => f32::from(points).min(width - CENTER_MIN).max(SIDE_MIN),
+        None => (width * 0.36).clamp(360.0, 560.0),
+    }
+    .min(width)
+}
+
+/// The line between the left part and the center, which the user drags: blue under the pointer.
+/// Returns the width dragged to. Example: pointer 420 points right of `rect`'s left -> Some(420).
+fn side_edge(ui: &Ui, rect: Rect, side: f32) -> Option<u16> {
+    let x = rect.left() + side;
+    // Mostly in the gap between the two, so neither the list nor the terminal loses its clicks.
+    let gap = ui.spacing().item_spacing.x.max(4.0);
+    let grip = Rect::from_x_y_ranges(x - 3.0..=x + gap, rect.y_range());
+    let id = ui.id().with("nmk-side-edge");
+    let response = ui.interact(grip, id, Sense::drag());
+    let active = response.hovered() || response.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let stroke = if active {
+        Stroke::new(2.0, theme::primary())
+    } else {
+        Stroke::new(1.0, theme::border())
+    };
+    ui.painter().vline(x, rect.y_range(), stroke);
+    let pointer = response
+        .dragged()
+        .then(|| response.interact_pointer_pos())??;
+    let most = (rect.width() - CENTER_MIN).max(SIDE_MIN);
+    Some((pointer.x - rect.left()).clamp(SIDE_MIN, most).round() as u16)
 }
 
 /// Width of the detail panel in points, e.g. 340.
@@ -96,7 +133,12 @@ impl GsdvGuiApp {
             super::app_nmk_pause::pause_line(ui, pause, language, &mut hit);
         }
         let rect = ui.available_rect_before_wrap();
-        let side = side_width(rect.width());
+        let dragged = self.ctl.workspace.slots[index]
+            .data
+            .nmk_settings
+            .place
+            .side_width;
+        let side = side_width(rect.width(), dragged);
         let detail = if model.detail.is_some() {
             DETAIL_WIDTH.min((rect.width() - side) / 2.0)
         } else {
@@ -119,9 +161,6 @@ impl GsdvGuiApp {
                     let opened = self.nmk.keys(ui, &model, area, free);
                     super::app_nmk_side::side(ui, &model, &mut self.nmk, language, &mut hit);
                     hit = hit.take().or(opened);
-                    let line = ui.max_rect().right_top()..=ui.max_rect().right_bottom();
-                    ui.painter()
-                        .line_segment([*line.start(), *line.end()], (1.0, theme::border()));
                 });
                 strip.cell(|ui| {
                     center_rect = ui.max_rect();
@@ -133,6 +172,10 @@ impl GsdvGuiApp {
                     }
                 });
             });
+        // After both parts, so the edge is above them.
+        if let Some(points) = side_edge(ui, rect, side) {
+            self.ctl.workspace.nmk_remember_side_width(&path, points);
+        }
         self.nmk_menu(ui, (&view, center_rect), &model, &mut hit);
         if let Some(hit) = hit {
             self.nmk_click(&path, &model, hit);
