@@ -1,9 +1,9 @@
 ---
 name: gsdv-ask-me
-description: 只要要向我提问、让我选择或确认，就用本技能的问答格式，放进新开的一个 panel（用 gsdv-panel），不写在回复里。禁止调用任何提问工具：AskUserQuestion（Claude Code）、request_user_input、request_user_input_async（Codex）。
+description: 只要要向我提问、让我选择或确认，就用本技能的问答格式，放进你自己的问题 panel（用 gsdv-panel；没有就新开，已有就更新），不写在回复里。禁止调用任何提问工具：AskUserQuestion（Claude Code）、request_user_input、request_user_input_async（Codex）。
 ---
 
-每一批问题新开一个 panel（新的 `--id`，不覆盖上一批），下面两个阶段的内容都放在里面。回复里只写一句：问题在 panel 里，等我回答。我在对话里回答。
+问题放在你自己创建的问题 panel 里：还没有就新开一个；已经有了就用同一个 `--id` 把内容更新成这一批，不再新开。不要动别人创建的 panel。下面两个阶段的内容都放在里面。回复里只写一句：问题在 panel 里，等我回答。我在对话里回答。
 不在 gsdv 里、开不了 panel 时，才写在回复里。
 
 当你向我提问时, 你处于2个可能的阶段
