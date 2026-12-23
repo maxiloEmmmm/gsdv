@@ -59,7 +59,7 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Remember how wide the user dragged the left part of the GUI's NMK view. Example: (/w, 420)
+    /// Remember how wide the user dragged the left part of the NMK view. Example: (/w, 420)
     /// -> stored; the same again -> nothing written.
     pub fn nmk_remember_side_width(&mut self, path: &Path, points: u16) {
         let Some(index) = self.slot_index_by_path(path) else {

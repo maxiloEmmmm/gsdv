@@ -28,6 +28,8 @@ enum Focus {
 /// The painted NMK view. Example: NS Main on tab M, c-main's terminal in the center.
 #[derive(Default)]
 pub(super) struct NmkTui {
+    /// The line the user drags between the left part and the center.
+    edge: nmk_edge::Edge,
     /// Workspace this view belongs to.
     workspace: PathBuf,
     /// The view model of the last sync.
@@ -133,6 +135,23 @@ impl NmkTui {
             .unwrap_or_default()
     }
 
+    /// Take what concerns the line between the left part and the center, before anything under the
+    /// pointer gets it; returns (consumed, to be drawn again). Example: a drag over the terminal
+    /// -> the left part follows, the CLI sees nothing.
+    pub(super) fn edge_mouse(
+        &mut self,
+        event: &MouseEvent,
+        app: &mut WorkspaceApp,
+    ) -> (bool, bool) {
+        let (used, changed, width) = self.edge.mouse(event);
+        if let Some(points) = width {
+            app.ctl
+                .workspace
+                .nmk_remember_side_width(&self.workspace, points);
+        }
+        (used, changed)
+    }
+
     /// Draw the left part, the center and the detail panel; returns the cursor of the terminal
     /// with the keyboard. Example: c-main open -> its Codex screen in the center.
     pub(super) fn draw(
@@ -166,19 +185,12 @@ impl NmkTui {
             pane_note(frame, area, &note);
             return None;
         };
-        let side_width = (area.width * 45 / 100).clamp(area.width.min(30), 66);
-        let side = TuiRect::new(area.x, area.y, side_width, area.height);
+        let dragged = app
+            .ctl
+            .current_workspace()
+            .and_then(|ws| ws.nmk_settings.place.side_width);
+        let side = self.edge.draw(frame, area, dragged);
         self.hits = nmk_side::draw(frame, side, &model, &mut self.side, language);
-        for y in area.y..area.bottom() {
-            put(
-                frame,
-                TuiRect::new(side.right(), y, 1, 1),
-                "│",
-                DIM,
-                BG,
-                false,
-            );
-        }
         let mut center = TuiRect::new(
             side.right() + 1,
             area.y,

@@ -362,8 +362,8 @@ pub struct NmkPlace {
     pub tab: NsTab,
     /// What the center shows.
     pub center: crate::nmk_view::Center,
-    /// Width of the left part in the GUI in points once the user dragged its edge, e.g. 420;
-    /// None follows the window.
+    /// Width of the left part in points once the user dragged its edge, e.g. 420 (a terminal
+    /// column is 8); None follows the window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side_width: Option<u16>,
 }

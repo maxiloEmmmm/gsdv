@@ -54,6 +54,8 @@ mod nmk;
 mod nmk_detail;
 #[path = "tui/nmk_doc.rs"]
 mod nmk_doc;
+#[path = "tui/nmk_edge.rs"]
+mod nmk_edge;
 #[path = "tui/nmk_menu.rs"]
 mod nmk_menu;
 #[path = "tui/nmk_overview.rs"]
@@ -3895,6 +3897,13 @@ impl TuiState {
         if matches!(app.ctl.top_input_layer(), Some((_, LayerKind::LivePanel))) {
             self.handle_live_panel_mouse(&event, app);
             return;
+        }
+        if app.tui_nmk_active() {
+            let (used, changed) = self.nmk.edge_mouse(&event, app);
+            self.dirty |= changed;
+            if used {
+                return;
+            }
         }
         if self.handle_live_panel_mouse(&event, app) {
             if right {
