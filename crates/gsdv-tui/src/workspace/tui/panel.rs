@@ -1317,7 +1317,6 @@ pub(super) fn draw_panel(
         return;
     };
     view.drawn = Some((place, panel.id.clone()));
-    view.full = panel.full;
     let palette = tui_markdown_palette();
     let background = termframe::Style::new()
         .fg(palette.body)
@@ -1958,6 +1957,8 @@ impl TuiState {
             .ctl
             .active_workspace_panels()
             .and_then(|panels| panels.visible());
+        // Every batch, so that a figure that was closed no longer takes the keys.
+        self.panel_view.full = panel.is_some_and(|panel| panel.full);
         let mut requests = Vec::new();
         let mut builds = Vec::new();
         if self.panel_view.sync(
