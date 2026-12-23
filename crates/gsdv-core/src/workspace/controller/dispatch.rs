@@ -617,6 +617,7 @@ impl WorkspaceController {
                     result,
                 );
                 self.finish_deferred_workflow_reload(index);
+                self.refresh_doc_panel(index);
                 self.mark_render_dirty();
             }
             AppEvent::SpecCheckoutCommitted {

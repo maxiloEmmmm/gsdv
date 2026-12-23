@@ -51,6 +51,8 @@ fn change_task(ws: &Path, from: &str, to: &str, commit: bool) {
 
 /// Left edge of the center: right of every tree row.
 const CENTER: f32 = 650.0;
+/// Left edge of what is in the Live Panel for sure, in points.
+const PANEL: f32 = 950.0;
 
 /// Text of the center once it shows. Example: "Save" -> its button's rect.
 fn center(gui: &mut App, text: &str) -> Rect {
@@ -68,7 +70,8 @@ fn press(gui: &mut App, label: &str) {
     click(gui, rect.center());
 }
 
-/// Click a row of the tree, e.g. "Export".
+/// Click a row of the tree, e.g. "Export": its document shows in a panel, whose Edit opens the
+/// editor in the center.
 fn open(gui: &mut App, row: &str) {
     let rect = wait_for(gui, row, 30, |h| {
         texts(h)
@@ -78,6 +81,19 @@ fn open(gui: &mut App, row: &str) {
             .next_back()
     });
     click(gui, rect.center());
+    // The panel's Edit is right of the center's.
+    let edit = wait_for(gui, "Edit of the panel", 30, |h| {
+        find_exact(h, "Edit", PANEL..1560.0)
+    });
+    shot(gui, "panel");
+    click(gui, edit.center());
+}
+
+/// Show a row's document in the center, not edited: its panel's Edit, then Cancel.
+fn view(gui: &mut App, row: &str) {
+    open(gui, row);
+    press(gui, "Cancel");
+    closed(gui);
 }
 
 /// Open the editor and put `text` at the end of the document through the input method.
@@ -171,7 +187,7 @@ fn nmk_documents_are_edited_in_the_center() {
     open_tree(&mut gui);
 
     // A step: only its text changes, on the branch and in the file; its M is told.
-    open(&mut gui, "Export");
+    view(&mut gui, "Export");
     center(&mut gui, "导出 CSV。");
     shot(&mut gui, "view");
     edit(&mut gui, "带表头。");
@@ -206,7 +222,7 @@ fn nmk_documents_are_edited_in_the_center() {
             press(&mut gui, row);
             center(&mut gui, "Repository document");
         } else {
-            open(&mut gui, row);
+            view(&mut gui, row);
         }
         center(&mut gui, old);
         let before = on_main(&ws, path);
@@ -222,7 +238,7 @@ fn nmk_documents_are_edited_in_the_center() {
 
     // Cancel writes nothing.
     let head = on_main(&ws, TASK);
-    open(&mut gui, "Import");
+    view(&mut gui, "Import");
     center(&mut gui, "读取文件。");
     edit(&mut gui, "不要了");
     press(&mut gui, "Cancel");
@@ -312,6 +328,8 @@ fn nmk_documents_are_edited_in_the_center() {
         find(h, "You have unsaved changes")
     });
     button(&mut gui, "Discard");
+    press(&mut gui, "Cancel");
+    closed(&mut gui);
     center(&mut gui, "带表头。");
     assert_eq!(on_main(&ws, TASK), head);
     edit(&mut gui, "带页脚。");
@@ -320,7 +338,10 @@ fn nmk_documents_are_edited_in_the_center() {
         find(h, "You have unsaved changes")
     });
     button(&mut gui, "Save");
+    // The other document comes once the save is in; until then Cancel is the saved one's, disabled.
     center(&mut gui, merged);
+    press(&mut gui, "Cancel");
+    closed(&mut gui);
     assert!(on_main(&ws, TASK).contains("导出 CSV。带表头。带页脚。"));
     println!("PASS leaving asks: Cancel, Discard, Save");
 

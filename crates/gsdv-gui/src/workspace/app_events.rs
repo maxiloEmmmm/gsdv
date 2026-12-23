@@ -381,6 +381,12 @@ impl GsdvGuiApp {
                 // The font branch is desktop state: it runs in the same event, after the shared pass.
                 self.process_pending_font_settings();
             }
+            // 「编辑」 of another document's panel: an unsaved one in the center asks first.
+            AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Action(path, action)))
+                if self.nmk_leaves_draft(&action) =>
+            {
+                self.nmk_act(&path, action)
+            }
             AppEvent::Workspace(event) => {
                 let saved = self.save_ended(&event);
                 self.ctl.handle_workspace_event(event);

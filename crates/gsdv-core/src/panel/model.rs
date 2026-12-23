@@ -167,6 +167,8 @@ pub struct Panel {
     /// The terminal whose process last wrote it, from its `GSDV_PANEL_SCOPE`; None for panels
     /// gsdv writes itself. Example: Some("agent:k13") for a panel an NMK K opened.
     pub terminal: Option<String>,
+    /// The document this panel shows, e.g. after a click on a row of the 文档 tab.
+    pub document: Option<ShownDocument>,
     producers: usize,
     next_rev: u64,
 }
@@ -190,6 +192,7 @@ impl Panel {
             rev: 0,
             scroll_to: None,
             terminal: None,
+            document: None,
             producers: 0,
             next_rev: 0,
         }
@@ -243,18 +246,35 @@ impl Panel {
     }
 }
 
+/// The document of a panel gsdv opened for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShownDocument {
+    /// The node, e.g. "shop#p1/t1".
+    pub node: String,
+    /// Its file; `panel:<uuid>` references in the text are looked up from here.
+    pub path: PathBuf,
+    /// Buttons under the title: label and what a click does, e.g. ("编辑", EditDocument(node)).
+    pub buttons: Vec<(String, super::host::PanelUiCommand)>,
+}
+
+/// ID of the block with a document's text.
+const DOCUMENT_BLOCK: &str = "document";
+
 /// 一个 workspace 的全部面板。
 #[derive(Debug, Clone, Default)]
 pub struct WorkspacePanels {
     panels: Vec<Panel>,
     active: Option<String>,
     limits: PanelLimits,
-    /// A panel a document refers to, opened by a click: it covers the front panel, with that
-    /// one's place and size, until it is closed. No tab, no file, not counted by the limit.
-    over: Option<Panel>,
+    /// What the user opened over the front panel, the last one in front: a document, a panel a
+    /// document refers to. Each takes the place and size of the one below until it is closed. No
+    /// tabs, no files, not counted by the limit.
+    over: Vec<Panel>,
     /// Content revision the next covering panel goes on from, so what a front end cached of an
     /// earlier one under the same ID is not taken for it.
     over_rev: u64,
+    /// Place and size the user gave the last covering panel, for one with nothing below.
+    over_place: (Option<PanelLayout>, Option<f32>),
 }
 
 impl WorkspacePanels {
@@ -270,7 +290,7 @@ impl WorkspacePanels {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.panels.is_empty() && self.over.is_none()
+        self.panels.is_empty() && self.over.is_empty()
     }
 
     pub fn panel(&self, id: &str) -> Option<&Panel> {
@@ -282,7 +302,7 @@ impl WorkspacePanels {
         all.find(|panel| panel.id == id)
     }
 
-    /// The open panels and the one covering them, e.g. for what they still use.
+    /// The open panels and those covering them, e.g. for what they still use.
     pub fn all(&self) -> impl Iterator<Item = &Panel> {
         self.panels.iter().chain(&self.over)
     }
@@ -291,13 +311,13 @@ impl WorkspacePanels {
     /// panel over [plan, bench] -> that one.
     pub fn tabs(&self) -> &[Panel] {
         self.over
-            .as_ref()
+            .last()
             .map_or(self.panels.as_slice(), std::slice::from_ref)
     }
 
     /// ID of the panel covering the others, e.g. Some("panel:0b8e…").
     pub fn over_id(&self) -> Option<&str> {
-        self.over.as_ref().map(|panel| panel.id.as_str())
+        self.over.last().map(|panel| panel.id.as_str())
     }
 
     /// 前台面板 id。
@@ -308,7 +328,7 @@ impl WorkspacePanels {
     /// 前台面板：盖在上面的那个优先。
     pub fn active(&self) -> Option<&Panel> {
         self.over
-            .as_ref()
+            .last()
             .or_else(|| self.active.as_deref().and_then(|id| self.panel(id)))
     }
 
@@ -319,7 +339,8 @@ impl WorkspacePanels {
 
     /// 切换前台面板（同时取消收起）。
     pub fn select(&mut self, id: &str) -> bool {
-        let Some(panel) = self.panel_mut(id) else {
+        let Some(panel) = self.panels.iter_mut().find(|panel| panel.id == id) else {
+            // A covering panel is in front already; the one below stays the front tab.
             return false;
         };
         panel.hidden = false;
@@ -349,20 +370,8 @@ impl WorkspacePanels {
 
     /// 用户关闭面板。返回需要停止的后台工作。
     pub fn close(&mut self, id: &str) -> Vec<PanelWork> {
-        if let Some(over) = self.over.take_if(|panel| panel.id == id) {
-            // The one below takes over where the user moved it meanwhile.
-            let front = self.active.clone();
-            if let Some(below) = front.and_then(|id| self.panel_mut(&id)) {
-                if over.layout() != below.layout() {
-                    below.user_layout = over.user_layout;
-                }
-                below.user_split = over.user_split;
-            }
-            self.over_rev = over.next_rev;
-            let mut images = BTreeSet::new();
-            collect_data_images(&over.blocks, &mut images);
-            let release = |path| PanelWork::ReleaseImage { path };
-            return images.into_iter().map(release).collect();
+        if let Some(at) = self.over.iter().position(|panel| panel.id == id) {
+            return self.uncover_at(at);
         }
         let Some(index) = self.panels.iter().position(|panel| panel.id == id) else {
             return Vec::new();
@@ -651,9 +660,50 @@ impl WorkspacePanels {
         work
     }
 
-    /// Cover the front panel with one a document refers to; one that covers it already goes.
-    /// Example: plan docked right at 60%, a click on `panel:0b8e…` -> that panel in plan's place;
-    /// nothing open -> where its file says.
+    /// Close the covering panel at `at`; the one below takes over where the user moved it.
+    fn uncover_at(&mut self, at: usize) -> Vec<PanelWork> {
+        let over = self.over.remove(at);
+        let front = self.active.clone();
+        let below = match at.checked_sub(1) {
+            Some(below) => self.over.get_mut(below),
+            None => front.and_then(|id| self.panel_mut(&id)),
+        };
+        if let Some(below) = below {
+            if over.layout() != below.layout() {
+                below.user_layout = over.user_layout;
+            }
+            below.user_split = over.user_split;
+        }
+        self.over_place = (over.user_layout, over.user_split);
+        self.over_rev = self.over_rev.max(over.next_rev);
+        let mut images = BTreeSet::new();
+        collect_data_images(&over.blocks, &mut images);
+        let release = |path| PanelWork::ReleaseImage { path };
+        images.into_iter().map(release).collect()
+    }
+
+    /// Close everything that covers the open panels. Example: a document with a panel of it over
+    /// "plan" -> plan shows.
+    pub fn uncover(&mut self) -> Vec<PanelWork> {
+        let mut work = Vec::new();
+        while let Some(at) = self.over.len().checked_sub(1) {
+            work.extend(self.uncover_at(at));
+        }
+        work
+    }
+
+    /// Put `panel` over what shows, in its place. Example: plan docked right at 60% -> `panel`
+    /// there; nothing open -> where the user had the last covering one.
+    fn put_over(&mut self, mut panel: Panel) {
+        (panel.user_layout, panel.user_split) = match self.active() {
+            Some(below) => (Some(below.layout()), below.user_split),
+            None => self.over_place,
+        };
+        self.over.push(panel);
+    }
+
+    /// Cover what shows with a panel a document refers to; an earlier one of these goes, the
+    /// document stays below. Example: a click on `panel:0b8e…` -> that panel in plan's place.
     pub fn cover(&mut self, one: super::saved::SavedPanel, now: Instant) -> Vec<PanelWork> {
         let event = match one.event() {
             Ok(event) => event,
@@ -662,9 +712,9 @@ impl WorkspacePanels {
                 return Vec::new();
             }
         };
-        let mut work = match self.over_id().map(str::to_owned) {
-            Some(id) => self.close(&id),
-            None => Vec::new(),
+        let mut work = match self.over.last() {
+            Some(top) if top.document.is_none() => self.uncover_at(self.over.len() - 1),
+            _ => Vec::new(),
         };
         let mut panel = Panel::new(&one.id, now);
         panel.next_rev = self.over_rev;
@@ -676,11 +726,67 @@ impl WorkspacePanels {
         panel.ended_at = panel.finished().then_some(now);
         let elapsed = std::time::Duration::from_millis(one.elapsed_ms);
         panel.started_at = now.checked_sub(elapsed).unwrap_or(now);
-        if let Some(below) = self.active() {
-            (panel.user_layout, panel.user_split) = (Some(below.layout()), below.user_split);
-        }
-        self.over = Some(panel);
+        self.put_over(panel);
         work
+    }
+
+    /// Show a document over the front panel, in place of whatever covered it. Example: a click on
+    /// 导出 in the 文档 tab -> a panel "shop / 导出" with its text.
+    pub fn show_document(
+        &mut self,
+        document: ShownDocument,
+        title: String,
+        text: String,
+        now: Instant,
+    ) -> Vec<PanelWork> {
+        let mut work = self.uncover();
+        let mut panel = Panel::new(&format!("document:{}", document.node), now);
+        panel.next_rev = self.over_rev;
+        let block = super::protocol::Block {
+            id: Some(DOCUMENT_BLOCK.to_owned()),
+            kind: BlockKind::Md(super::protocol::MdBlock { text, file: None }),
+            children: Vec::new(),
+            data: BlockData::None,
+            width: None,
+            fit: false,
+        };
+        let layout = PanelOp::Layout {
+            title: Some(title),
+            layout: None,
+            blocks: Some(vec![block]),
+        };
+        let limits = self.limits;
+        apply_op(&mut panel, layout, &limits, None, now, &mut work);
+        panel.lifecycle = Lifecycle::Static;
+        panel.document = Some(document);
+        self.put_over(panel);
+        work
+    }
+
+    /// The node of the document shown over the panels, e.g. Some("shop#p1/t1").
+    pub fn shown_document(&self) -> Option<&str> {
+        let mut shown = self.over.iter().filter_map(|panel| panel.document.as_ref());
+        shown.next().map(|document| document.node.as_str())
+    }
+
+    /// Bring the shown document to its newest text; the reader stays where they are. Example: the
+    /// N added a step -> it appears; the same text -> nothing happens (None).
+    pub fn update_document(&mut self, text: &str, now: Instant) -> Option<Vec<PanelWork>> {
+        let limits = self.limits;
+        let mut over = self.over.iter_mut();
+        let panel = over.find(|panel| panel.document.is_some())?;
+        let shown = panel.block(DOCUMENT_BLOCK)?;
+        if matches!(&shown.kind, BlockKind::Md(md) if md.text == text) {
+            return None;
+        }
+        let set = PanelOp::Set {
+            id: DOCUMENT_BLOCK.to_owned(),
+            fields: Map::from_iter([("text".to_owned(), text.into())]),
+            replace: false,
+        };
+        let mut work = Vec::new();
+        apply_op(panel, set, &limits, None, now, &mut work);
+        Some(work)
     }
 
     /// Open one panel from its file, in front. Example: "plan" as it was when gsdv last ran.

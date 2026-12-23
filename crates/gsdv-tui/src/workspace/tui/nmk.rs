@@ -252,7 +252,13 @@ impl NmkTui {
                 put(frame, header, &title, HEAD, BG, true);
                 if let Some((label, other)) = model.twin_document(node) {
                     let label = i18n::text(language, label);
-                    self.header_button(frame, header, &title, label, Hit::Doc(other.to_owned()));
+                    self.header_button(
+                        frame,
+                        header,
+                        &title,
+                        label,
+                        Hit::EditDoc(other.to_owned()),
+                    );
                 }
                 self.markdown = body;
                 None
@@ -536,6 +542,7 @@ impl NmkTui {
             nmk_overview::Ask::Nothing => {}
             nmk_overview::Ask::Close => self.close(app),
             nmk_overview::Ask::Act(NmkAction::Pending(id)) => self.click(Hit::Pending(id), app),
+            nmk_overview::Ask::Act(NmkAction::OpenDoc(node)) => self.click(Hit::Doc(node), app),
             nmk_overview::Ask::Act(action) => self.act(action, app),
         }
     }
@@ -585,7 +592,14 @@ impl NmkTui {
                     self.side.unfolded.insert(node);
                 }
             }
+            // Beside the agent, which keeps the center and the keyboard.
             Hit::Doc(node) => {
+                let show = gsdv_core::panel::host::PanelUiCommand::ShowDocument(node);
+                app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Panel(
+                    gsdv_core::panel::host::PanelAppEvent::Ui(show),
+                )));
+            }
+            Hit::EditDoc(node) => {
                 self.act(NmkAction::OpenDoc(node), app);
                 self.focus = Focus::List;
             }

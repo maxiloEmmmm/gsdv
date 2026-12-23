@@ -2626,7 +2626,15 @@ impl TuiState {
     fn sync_markdown_workbenches(&mut self, app: &mut WorkspaceApp) {
         let changed = match app.tui_page() {
             Page::Agents if app.tui_nmk_active() => match self.nmk.doc_node() {
-                Some(node) => nmk_doc::sync(&mut self.markdown_workbenches, app, &node),
+                Some(node) => {
+                    let changed = nmk_doc::sync(&mut self.markdown_workbenches, app, &node);
+                    if app.ctl.take_document_edit(&node) {
+                        self.nmk.focus_center();
+                        let edit = HitAction::MarkdownEdit(nmk::DOC_WORKBENCH.to_owned());
+                        self.apply_hit_action(edit, 0, 0, app);
+                    }
+                    changed
+                }
                 None => false,
             },
             Page::Workflow => column_browser::sync_workflow_workbenches(

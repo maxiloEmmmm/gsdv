@@ -150,6 +150,11 @@ impl WorkspaceController {
                 None => return,
             }
         }
+        if let PanelAppEvent::Ui(command) = &event
+            && self.handle_document_command(command)
+        {
+            return;
+        }
         if let PanelAppEvent::Restored { workspace, saved } = &event {
             self.panel_store.restored(workspace, saved);
         }

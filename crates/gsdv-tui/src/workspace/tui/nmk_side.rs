@@ -57,8 +57,11 @@ pub(super) enum Hit {
     Node(String),
     /// The fold mark of a tree node, by spec ID (mouse only), or 「已完成 N 个」, e.g. Fold("shop#p1").
     Fold(String),
-    /// A tree node: its document opens in the center, e.g. Doc("shop#p1/t1").
+    /// A tree node: its document opens in a panel, the center stays, e.g. Doc("shop#p1/t1").
     Doc(String),
+    /// The other document of a repository shown as one with its only project, in the center where
+    /// this one is edited, e.g. EditDoc("shop#p1").
+    EditDoc(String),
     /// A 待确认 item: the click flow, e.g. Pending("d1").
     Pending(String),
     /// A 文档变更 row: its commit's revision opens in the center, e.g. Revision(17).

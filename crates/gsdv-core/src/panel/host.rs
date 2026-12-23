@@ -83,6 +83,17 @@ pub enum PanelUiCommand {
     Hide(String),
     /// 重新显示被收起的前台面板。
     Show,
+    /// Show a node's document in a panel, e.g. a click on it in the 文档 tab. The app does it.
+    ShowDocument(String),
+    /// Close the document's panel and open its editor in the center. The app does it.
+    EditDocument(String),
+    /// Open the panel a document refers to. The app does it.
+    OpenReference {
+        /// The document's file.
+        document: PathBuf,
+        /// The panel's UUID.
+        uuid: String,
+    },
 }
 
 /// One `save` of a single command, taken when it arrived.
@@ -199,6 +210,44 @@ impl PanelHost {
         &self.viewports
     }
 
+    /// Show a document over the panels of `workspace`; returns the background work.
+    pub fn show_document(
+        &mut self,
+        workspace: &Path,
+        document: super::model::ShownDocument,
+        title: String,
+        text: String,
+        now: Instant,
+    ) -> Vec<PanelWork> {
+        let panels = self.workspaces.entry(workspace.to_path_buf()).or_default();
+        let work = panels.show_document(document, title, text, now);
+        self.bump();
+        work
+    }
+
+    /// Bring the document shown in `workspace` to `text`; returns the background work.
+    pub fn update_document(
+        &mut self,
+        workspace: &Path,
+        text: &str,
+        now: Instant,
+    ) -> Vec<PanelWork> {
+        let panels = self.workspaces.get_mut(workspace);
+        let work = panels.and_then(|panels| panels.update_document(text, now));
+        if work.is_some() {
+            self.bump();
+        }
+        work.unwrap_or_default()
+    }
+
+    /// Close whatever covers the panels of `workspace`; returns the background work.
+    pub fn uncover(&mut self, workspace: &Path) -> Vec<PanelWork> {
+        let panels = self.workspaces.get_mut(workspace);
+        let work = panels.map(WorkspacePanels::uncover).unwrap_or_default();
+        self.bump();
+        work
+    }
+
     /// The saves asked for since the last call, for the app to do in the background.
     pub fn take_saves(&mut self) -> Vec<SaveRequest> {
         std::mem::take(&mut self.saves)
@@ -274,12 +323,11 @@ impl PanelHost {
                             let (items, result) =
                                 panels.apply_checked(event, &info.hello.panel, base, now, strict);
                             // The answer, a new or a failed panel shows: what covers it goes.
-                            if let Some(over) = panels.over_id().map(str::to_owned)
-                                && over != target
+                            if panels.over_id().is_some_and(|over| over != target)
                                 && ((answers && result.is_ok())
                                     || panels.active_id() != front.as_deref())
                             {
-                                let items = panels.close(&over);
+                                let items = panels.uncover();
                                 work.extend(
                                     items.into_iter().map(|item| (info.workspace.clone(), item)),
                                 );
@@ -466,6 +514,9 @@ impl PanelHost {
                         .active_id()
                         .map(str::to_string)
                         .is_some_and(|id| panels.set_hidden(&id, false)),
+                    PanelUiCommand::ShowDocument(_)
+                    | PanelUiCommand::EditDocument(_)
+                    | PanelUiCommand::OpenReference { .. } => false,
                 };
                 if changed {
                     self.bump();

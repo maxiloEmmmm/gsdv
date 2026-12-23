@@ -237,7 +237,7 @@ impl GsdvGuiApp {
                         let label = i18n::text(language, label);
                         let button = egui_antd::Button::new(label).size(egui_antd::Size::Small);
                         if ui.add(button).clicked() {
-                            *hit = Some(Hit::Doc(other.to_owned()));
+                            *hit = Some(Hit::EditDoc(other.to_owned()));
                         }
                     }
                 }
@@ -355,7 +355,15 @@ impl GsdvGuiApp {
                 ns: self.nmk.ns.clone(),
                 node,
             },
-            Hit::Doc(node) => NmkAction::OpenDoc(node),
+            // Beside the agent, which keeps the center.
+            Hit::Doc(node) => {
+                let show = gsdv_core::panel::host::PanelUiCommand::ShowDocument(node);
+                self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Panel(
+                    gsdv_core::panel::host::PanelAppEvent::Ui(show),
+                )));
+                return;
+            }
+            Hit::EditDoc(node) => NmkAction::OpenDoc(node),
             Hit::Revision(id) => NmkAction::OpenRevision(id),
             Hit::Pending(id) => {
                 if let Some(ns) = model

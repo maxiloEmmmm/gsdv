@@ -1,0 +1,100 @@
+//! A document of the NMK view in a panel beside the agent: a click on a row of the 文档 tab shows
+//! its text over the open panel, so the terminal in the center stays. It follows the document as the
+//! workflow is loaded again. Editing takes the center, where the editor is.
+use super::*;
+use crate::nmk_view::NmkAction;
+use crate::panel::host::PanelUiCommand;
+use crate::panel::model::ShownDocument;
+
+impl WorkspaceController {
+    /// Do what a panel command about a document asks for; false for any other command.
+    /// Example: ShowDocument("shop#p1/t1") -> its panel, true; Hide("plan") -> false.
+    pub(super) fn handle_document_command(&mut self, command: &PanelUiCommand) -> bool {
+        match command {
+            PanelUiCommand::ShowDocument(node) => self.show_doc(node),
+            PanelUiCommand::EditDocument(node) => {
+                let Some(path) = self.current_workspace().map(|one| one.path.clone()) else {
+                    return true;
+                };
+                let work = self.panels.uncover(&path);
+                self.panel_documents_changed(&path, work);
+                self.edit_document = Some(node.clone());
+                let open = NmkAction::OpenDoc(node.clone());
+                self.queue_app_event(AppEvent::Nmk(RuntimeEvent::Action(path, open)));
+            }
+            PanelUiCommand::OpenReference { document, uuid } => {
+                self.open_doc_panel(document.clone(), uuid.clone());
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether the center's document `node` is to be edited right away; true once. Example: 「编辑」
+    /// in the panel of "shop#p1/t1" -> true when that document is in the center.
+    pub fn take_document_edit(&mut self, node: &str) -> bool {
+        self.edit_document
+            .take_if(|wanted| wanted == node)
+            .is_some()
+    }
+
+    /// Show the document of `node` with 「编辑」 and, for a repository shown as one with its only
+    /// project, the other one's button. Example: "shop#p1/t1" -> panel "shop / 导出".
+    fn show_doc(&mut self, node: &str) {
+        self.edit_document = None;
+        let index = self.active_workspace();
+        let Some(path) = self.current_workspace().map(|one| one.path.clone()) else {
+            return;
+        };
+        let model = self.workspace.nmk_view_model(&path);
+        let (Some(model), Some((requirement, text))) =
+            (model, self.workspace.nmk_doc_text(index, node))
+        else {
+            let loading = i18n::text(self.app_language, "Loading...");
+            return self.push_toast(loading, ToastLevel::Info);
+        };
+        let label = |text| i18n::text(self.app_language, text).to_owned();
+        let edit = PanelUiCommand::EditDocument(node.to_owned());
+        let mut buttons = vec![(label("Edit"), edit)];
+        if let Some((name, twin)) = model.twin_document(node) {
+            let show = PanelUiCommand::ShowDocument(twin.to_owned());
+            buttons.push((label(name), show));
+        }
+        let document = ShownDocument {
+            node: node.to_owned(),
+            path: path.join(&requirement.document),
+            buttons,
+        };
+        let (title, text) = (model.doc_title(node), text.to_owned());
+        let now = Instant::now();
+        let work = self.panels.show_document(&path, document, title, text, now);
+        self.panel_documents_changed(&path, work);
+    }
+
+    /// Bring a shown document to its text as just loaded. Example: n1 wrote a step -> the panel
+    /// has it; a node that is gone -> its last text stays.
+    pub(super) fn refresh_doc_panel(&mut self, index: usize) {
+        let Some(path) = self.workspace.slots.get(index).map(|slot| &slot.data.path) else {
+            return;
+        };
+        let path = path.clone();
+        let panels = self.panels.workspace(&path);
+        let Some(node) = panels.and_then(WorkspacePanels::shown_document) else {
+            return;
+        };
+        let Some((_, text)) = self.workspace.nmk_doc_text(index, node) else {
+            return;
+        };
+        let work = self.panels.update_document(&path, text, Instant::now());
+        self.panel_documents_changed(&path, work);
+    }
+
+    /// Follow a change of what covers the panels: the modal layer, the frame, background work.
+    fn panel_documents_changed(&mut self, workspace: &Path, work: Vec<PanelWork>) {
+        self.sync_live_panel_overlay();
+        self.render_dirty = true;
+        for item in work {
+            self.dispatch_panel_work(workspace.to_path_buf(), item);
+        }
+    }
+}

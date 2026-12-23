@@ -3,8 +3,9 @@
 #   1. NMK runs: `gsdv panel save` commits the open panel to the spec branch and prints the
 #      reference; its bound Markdown file and image are inside; it raises no document change;
 #   2. two repositories with documents: --repo is asked for; an unknown panel or repository is refused;
-#   3. a click on the reference in the document opens the panel over the one shown, in its place,
-#      without a tab; F3 or an update by the agent brings that one back; the file stays;
+#   3. a click on a document shows it in a panel over the one shown, the agent keeps the center; a
+#      click on its reference opens that panel over it; closing goes back one by one, an update by the
+#      agent at once; the document follows its new text; [Edit] opens the editor in the center;
 #   4. saving with the same --uuid overwrites the file, the document stays;
 #   5. `spec graph` accepts the reference and lists only the panel nobody refers to;
 #   6. without NMK the file goes into the repository's working tree, uncommitted; outside gsdv the
@@ -75,38 +76,60 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   t.check(code == 1 && err.include?('nowhere'), 'unknown repository', err)
   puts 'ok refused: no --repo with two repositories, unknown panel, unknown repository'
 
-  # With no panel below, then over one: same place, no tab, gone with F3 and after a restart.
+  # A document opens in a panel, its reference over it, both over the open panel; the agent's
+  # terminal keeps the center.
   gsdv.('panel', 'close', '--id', 'arch')
   t.wait_for('the panel closed') { !t.screen.include?('first-version') }
+  t.open('c-main')
+  t.find_text('(c-main)')
   t.tab('main', 'Documents')
-  t.click_text(/ workspace/, offset: 1)
-  reference = -> { t.click_text(/panel:#{uuid[0, 8]}/, offset: 8) }
+  # The agent has the keyboard, so F3 is the agent's: the mouse closes.
+  close = -> { t.click_text('[×]', offset: 1) }
+  document = -> { t.click_text(/ workspace/, offset: 1); t.find_text('结构见') }
+  reference = -> { t.click_text(/panel:#{uuid[0, 8]}/, offset: 8); t.find_text('first-version') }
+  document.call
+  t.check(t.screen.include?('(c-main)') && t.screen.include?('[Edit]'), 'the document is beside the agent', t.screen)
   reference.call
-  t.find_text('first-version')
   t.find_text('text of the bound file')
-  t.keys('F3')
-  t.wait_for('it closed') { !t.screen.include?('first-version') }
+  t.check(t.screen.include?('(c-main)'), 'the agent stays', t.screen)
+  t.click_text('↗ Architecture')
+  close.call
+  t.find_text('结构见')
+  close.call
+  t.wait_for('both closed') { !t.screen.include?('结构见') && !t.screen.include?('first-version') }
   gsdv.('panel', 'open', '--id', 'other', '--title', 'Other one', '--layout', 'right', '--md', 'text of the other panel')
   left = t.find_text('text of the other panel')[0]
+  document.call
   reference.call
   t.check(t.find_text('first-version')[0] == left && !t.screen.include?('text of the other panel') && !t.screen.include?('Other one'), 'it covers the other panel', t.screen)
-  reference.call
-  sleep 0.5
-  t.check(t.screen.scan('↗ Architecture').size == 1, 'once', t.screen)
-  t.keys('F3')
+  t.click_text('↗ Architecture')
+  close.call
+  t.find_text('结构见')
+  # The document changes while it shows.
+  t.add_files('gsdv-spec/r001.root.md' => "# Requirements\n\n新版结构见 [1]。\n\n## References\n[1] panel:#{uuid} — 架构图\n")
+  t.keys('-l', "\e[I")
+  t.find_text('新版结构见')
+  close.call
   t.find_text('text of the other panel')
-  reference.call
-  t.find_text('first-version')
+  document.call
   gsdv.('panel', 'set', '--id', 'other', '--block', 'md', '--md', 'the agent answered')
   t.find_text('the agent answered')
-  t.check(!t.screen.include?('first-version'), 'an answer of the agent shows', t.screen)
-  reference.call
-  t.find_text('first-version')
+  t.check(!t.screen.include?('结构见'), 'an answer of the agent shows', t.screen)
+  document.call
+  t.click_text('[Edit]', offset: 1)
+  t.find_text(/Root +\[F7 Back\]/)
+  t.find_text('the agent answered')
+  t.keys('-l', 'typed here ')
+  t.find_text('typed here')
+  t.click_text('[Discard]', offset: 2)
+  t.wait_for('the draft gone') { !t.screen.include?('typed here') }
+  t.keys('F7')
+  document.call
   sleep 2.5
   t.restart
   t.find_text('the agent answered')
-  t.check(!t.screen.include?('first-version') && t.on_main(file).include?('first-version'), 'only the open panel is back; the file stays', t.screen)
-  puts 'ok click: the reference opens over the open panel; F3 or an answer of the agent brings that back'
+  t.check(!t.screen.include?('结构见') && t.on_main(file).include?('first-version'), 'only the open panel is back; the file stays', t.screen)
+  puts 'ok documents: beside the agent, the reference over it, closing goes back one by one, new text appears, Edit takes the center'
 
   open_panel.('second-version')
   # Right after the start the documents are not read yet: refused, never put in the wrong place.

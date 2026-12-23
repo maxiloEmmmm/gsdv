@@ -11,29 +11,20 @@ struct Found {
     parts: Vec<(u16, u16, String)>,
 }
 
-/// Paint the references of the preview in `area` as links and make them clickable; `document` is
-/// the file shown. Example: a row "[1] panel:0b8e… — 架构图" -> its UUID opens the panel.
-pub(super) fn link(
-    frame: &mut [RenderLine],
-    area: TuiRect,
-    document: &Path,
-    hit_regions: &mut Vec<HitRegion>,
-) {
+/// Paint the references in `area` as links; returns where each can be clicked and its UUID.
+/// Example: a row "[1] panel:0b8e… — 架构图" -> [(its 42 columns, "0b8e…")].
+pub(super) fn link(frame: &mut [RenderLine], area: TuiRect) -> Vec<(TuiRect, String)> {
     let palette = tui_markdown_palette();
+    let mut links = Vec::new();
     for found in on_screen(frame, area) {
         for (x, y, text) in &found.parts {
             let (fg, bg) = (palette.heading, palette.background);
             styled_overlay_text(frame, *y, *x, text, fg, bg, true);
-            hit_regions.push(HitRegion {
-                rect: TuiRect::new(*x, *y, text.len() as u16, 1),
-                left: Some(HitAction::OpenPanelRef {
-                    document: document.to_owned(),
-                    uuid: found.uuid.clone(),
-                }),
-                right: None,
-            });
+            let rect = TuiRect::new(*x, *y, text.len() as u16, 1);
+            links.push((rect, found.uuid.clone()));
         }
     }
+    links
 }
 
 /// The references in the drawn rows of `area`. Example: "panel:0b8e6f0e-3c55-" at the end of one

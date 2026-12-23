@@ -189,6 +189,8 @@ pub(super) enum PanelHit {
     Splitter,
     /// 正文边缘的横向指示列：-1 = 左侧 `‹`，1 = 右侧 `›`；点击向该方向翻一屏。
     PageX(i32),
+    /// A button or reference of the document shown, e.g. EditDocument("shop#p1/t1").
+    Command(PanelUiCommand),
 }
 
 /// 下一个布局：right -> bottom -> modal -> right。
@@ -1323,9 +1325,16 @@ pub(super) fn draw_panel(
     let tabs_width = width.saturating_sub(buttons_width + 1);
     let mut column = 0_u16;
     // 标签放不下时从靠后的位置开始，保证前台面板的标签可见。
-    let tab_width =
-        |tab: &Panel| termframe::text::display_width(&clip_text(&tab.title, 22)) as u16 + 4;
     let tabs = panels.tabs();
+    // One title may take the whole line, several share it.
+    let title_width = if tabs.len() == 1 {
+        tabs_width.saturating_sub(4)
+    } else {
+        22
+    };
+    let tab_width = |tab: &Panel| {
+        termframe::text::display_width(&clip_text(&tab.title, title_width)) as u16 + 4
+    };
     let active_index = tabs.iter().position(|tab| tab.id == panel.id).unwrap_or(0);
     let mut first = 0;
     while first < active_index
@@ -1342,7 +1351,7 @@ pub(super) fn draw_panel(
             break;
         }
         let active = tab.id == panel.id;
-        let title = clip_text(&tab.title, 22);
+        let title = clip_text(&tab.title, title_width);
         let label = format!(" {title} ");
         let label_width =
             (termframe::text::display_width(&label) as u16 + 1).min(tabs_width - column);
@@ -1409,6 +1418,22 @@ pub(super) fn draw_panel(
             ),
             style(WARN, false),
         ));
+    }
+    // Buttons of a document stand where another panel has its state.
+    if let Some(document) = &panel.document {
+        let mut at = x;
+        for (label, command) in &document.buttons {
+            let label = format!("[{label}]");
+            let taken = termframe::text::display_width(&label) as u16;
+            if at + taken > x + width {
+                break;
+            }
+            let button = TuiRect::new(at, inner.y + 1, taken, 1);
+            view.hits.push((button, PanelHit::Command(command.clone())));
+            status_segments.push((label, style(palette.heading, false)));
+            status_segments.push((" ".into(), style(palette.muted, false)));
+            at += taken + 1;
+        }
     }
     let header_row = PanelRow::Styled(status_segments);
     // 正文：双向延伸的画布。纵向按行滚动；块的最小宽度（或声明宽度）超出视口时画布向右延伸，横向滚动查看。
@@ -1542,6 +1567,15 @@ pub(super) fn draw_panel(
         );
         view.scratch = scratch;
         draw_edge_indicators(view, frame, body, usize::from(scroll_x), content_cols);
+    }
+    if let Some(document) = &panel.document {
+        for (rect, uuid) in super::panel_refs::link(frame, body) {
+            let command = PanelUiCommand::OpenReference {
+                document: document.path.clone(),
+                uuid,
+            };
+            view.hits.push((rect, PanelHit::Command(command)));
+        }
     }
     let mut indicators = Vec::new();
     if content_rows > view_rows {
@@ -1782,6 +1816,7 @@ impl PanelView {
                 match self.hit_at(event.column, event.row).cloned() {
                     Some(PanelHit::Tab(tab)) => commands.push(PanelUiCommand::Select(tab)),
                     Some(PanelHit::Close(panel)) => commands.push(PanelUiCommand::Close(panel)),
+                    Some(PanelHit::Command(command)) => commands.push(command),
                     Some(PanelHit::Layout(panel)) => commands.push(PanelUiCommand::SetLayout {
                         id: panel,
                         layout: next_layout(place.kind),

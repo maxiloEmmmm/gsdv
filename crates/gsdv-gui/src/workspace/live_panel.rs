@@ -28,6 +28,7 @@ pub(crate) use crate::workspace::panel::sync::block_key;
 use crate::workspace::panel::sync::{
     PanelChartInput, chart_row, hash_text, hash_value, markdown_text, walk_blocks,
 };
+use crate::workspace::panel_ref_link;
 use crate::workspace::theme;
 use crate::workspace::tikz_picture::Picture;
 use crate::workspace::typst_doc::TypstDoc;
@@ -1467,6 +1468,14 @@ pub(crate) fn render_panel(
                 }
                 let top = ui.cursor().top();
                 render_block(ui, view, panel, block, &index.to_string(), width, ctx, out);
+                if let Some(document) = &panel.document
+                    && let Some(uuid) = panel_ref_link::take(ui.ctx())
+                {
+                    out.command(PanelUiCommand::OpenReference {
+                        document: document.path.clone(),
+                        uuid,
+                    });
+                }
                 if let Some((seq, id)) = target
                     && block.id.as_deref() == Some(id.as_str())
                 {
@@ -1706,11 +1715,24 @@ fn render_header(
         });
     });
     let status = status_label(panel, ctx.now);
-    if status.is_empty() && panel.invalid_updates == 0 && panel.last_error.is_none() {
+    let buttons = panel.document.iter().flat_map(|one| &one.buttons);
+    if status.is_empty()
+        && panel.invalid_updates == 0
+        && panel.last_error.is_none()
+        && panel.document.is_none()
+    {
         return;
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
+        for (label, command) in buttons {
+            if ui
+                .add(ant::Button::new(label.as_str()).size(ant::Size::Small))
+                .clicked()
+            {
+                out.command(command.clone());
+            }
+        }
         if !status.is_empty() {
             ant::badge_with(
                 ui,

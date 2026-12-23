@@ -17,6 +17,8 @@ pub struct WorkspaceController {
     pub panels: crate::panel::host::PanelHost,
     /// Which open panels are on disk already, and the task that writes them.
     pub panel_store: super::panel_store::PanelStore,
+    /// Node whose document was opened to be edited; its editor starts once the center shows it.
+    pub edit_document: Option<String>,
     /// Modal fallback for each requested split layout at the current window size.
     pub panel_modal_fit: panel_actions::PanelModalFit,
     /// 面板绑定的 md 文件：(workspace, panel, file) -> 上次读取时的版本戳（未读过为 `None`）。
@@ -152,6 +154,7 @@ impl WorkspaceController {
             local_images: Default::default(),
             panels: crate::panel::host::PanelHost::default(),
             panel_store: Default::default(),
+            edit_document: None,
             panel_modal_fit: Default::default(),
             panel_files: BTreeMap::new(),
             pending_workflow_agent_binding: None,

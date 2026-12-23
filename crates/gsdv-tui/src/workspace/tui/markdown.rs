@@ -514,7 +514,14 @@ pub(super) fn draw_markdown_workbench(
             if let Some(document) = &item.markdown_file
                 && item.editor.text.contains(gsdv_core::panel::refs::MARK)
             {
-                super::panel_refs::link(frame, content, document, hit_regions);
+                for (rect, uuid) in super::panel_refs::link(frame, content) {
+                    let document = document.clone();
+                    hit_regions.push(HitRegion {
+                        rect,
+                        left: Some(HitAction::OpenPanelRef { document, uuid }),
+                        right: None,
+                    });
+                }
             }
         }
         MarkdownWorkbenchMode::Edit => {

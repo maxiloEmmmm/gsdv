@@ -155,13 +155,14 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.click_text(/ index/, offset: 1)
   t.find_text('搜索索引库。')
   t.click_text('[Project document]', offset: 2)
-  t.find_text(%r{index / core +\[F7 Back\]})
+  t.find_text('index / core')
   t.find_text('核心。')
   t.click_text('[Repository document]', offset: 2)
   t.find_text('搜索索引库。')
   t.click_text(/ 增量更新/, offset: 1)
-  t.find_text(%r{index / 增量更新 +\[F7 Back\]})
-  t.check(t.run('c-search', ['docs', 'index'])['out'].include?(project), '`docs` keeps the project', t.run('c-search', ['docs', 'index']))
+  t.find_text('index / 增量更新')
+  # (Search's main dialogue does not run after the restart above, this N does.)
+  t.check(t.run(n, ['docs', 'index'])['out'].include?(project), '`docs` keeps the project', t.run(n, ['docs', 'index']))
   # An N the project already has: its row stays.
   value = t.ledger
   value['serials']['n'] += 1

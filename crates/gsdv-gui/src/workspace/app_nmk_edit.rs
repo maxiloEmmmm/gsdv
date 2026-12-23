@@ -65,13 +65,14 @@ impl GsdvGuiApp {
         let small = |button: egui_antd::Button<'static>| button.size(egui_antd::Size::Small);
         let Some(draft) = self.nmk_drafts.get(&key) else {
             let text = self.ctl.workspace.nmk_doc_text(index, node);
+            let text = text.map(|(_, text)| text.to_owned());
             let edit = small(egui_antd::Button::new(i18n::text(language, "Edit")));
-            if let Some((_, text)) = text
-                && ui.add(edit).clicked()
+            if let Some(text) = text
+                && (ui.add(edit).clicked() || self.ctl.take_document_edit(node))
             {
                 let draft = DocDraft {
-                    base: text.to_owned(),
-                    text: text.to_owned(),
+                    base: text.clone(),
+                    text,
                     saving: false,
                     error: None,
                     then: None,
@@ -285,6 +286,13 @@ impl GsdvGuiApp {
             self.nmk_drafts.remove(&key);
         }
         self.nmk_queue(path.to_owned(), action);
+    }
+
+    /// Whether `action` leaves a document whose editor is open; [`Self::nmk_act`] then asks first.
+    /// Example: 「编辑」 of another document's panel over an edited one -> true.
+    pub(super) fn nmk_leaves_draft(&self, action: &NmkAction) -> bool {
+        self.nmk_shown_doc()
+            .is_some_and(|key| action.leaves_doc(&key.1) && self.nmk_drafts.contains_key(&key))
     }
 
     /// The answer to the leave question. Example: (true, OpenDoc("shop#p2")) -> the draft is
