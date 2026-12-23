@@ -112,12 +112,17 @@ fn chart_clicks_keep_the_agent_keyboard_and_the_keys_badge_enters_keyboard_mode(
     let on_chart = Pos2::new(alpha.center().x, alpha.min.y - 40.0);
     let off_chart = after.center();
 
-    // Clicks on the chart only interact (the first locks the tooltip, the second unlocks it) and
-    // do not take the keyboard: text and arrows still reach the agent.
-    for _ in 0..2 {
-        click(&mut gui, on_chart);
-        settle(&mut gui, 3);
-    }
+    // A click shows the chart over the whole screen and Esc leads back, neither taking the keyboard:
+    // text and arrows still reach the agent, Esc does not.
+    click(&mut gui, on_chart);
+    wait_for(&mut gui, "the full-screen chart", 10, |h| {
+        find(h, "Esc closes")
+    });
+    key(&mut gui, Key::Escape);
+    wait_for(&mut gui, "the panel again", 10, |h| {
+        find(h, "Esc closes").is_none().then_some(())
+    });
+    settle(&mut gui, 3);
     type_text(&mut gui, "xq");
     key(&mut gui, Key::ArrowRight);
     wait_for(&mut gui, "the agent received xq and Right", 10, |_| {

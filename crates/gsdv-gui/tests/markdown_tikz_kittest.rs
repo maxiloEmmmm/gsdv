@@ -339,17 +339,25 @@ fn preview_draws_tikz_pictures_and_shows_errors() {
     );
     assert_eq!(pictures(&gui).len(), 1, "only the good block has a picture");
 
-    // 4. Hover shows the source; a click copies the whole ```tikz block.
+    // 4. Hover shows the source; a click shows the picture over the whole screen,
+    // enlarged, where a click copies the whole ```tikz block; Esc leads back.
     let area = pictures(&gui)[0];
     gui.event(Event::PointerMoved(area.center()));
     wait_for(&mut gui, "picture tooltip", 10, |h| {
-        find(h, "click to copy")
+        find(h, "click for full screen")
     });
     assert!(
         find(&gui, "\\fill[red!60] (0.3,0.3) circle (0.15);").is_some(),
         "tooltip shows the block's source"
     );
     click(&mut gui, area.center());
+    let full = wait_for(&mut gui, "the full-screen picture", 30, |h| {
+        find(h, "Esc closes")?;
+        let mut all = pictures(h).into_iter();
+        all.find(|full| full.width() > 2.0 * area.width())
+    });
+    settle(&mut gui, 5);
+    click(&mut gui, full.center());
     let copied: Vec<&String> = gui
         .output()
         .platform_output
@@ -362,6 +370,10 @@ fn preview_draws_tikz_pictures_and_shows_errors() {
         .collect();
     let block = format!("```tikz\n{}\n```", GOOD.trim_end());
     assert_eq!(copied, [&block], "click copies the ```tikz block");
+    key(&mut gui, Key::Escape);
+    wait_for(&mut gui, "the text again", 10, |h| {
+        find(h, "Esc closes").is_none().then_some(())
+    });
     gui.event(Event::PointerMoved(Pos2::new(5.0, 900.0)));
     settle(&mut gui, 3);
 
