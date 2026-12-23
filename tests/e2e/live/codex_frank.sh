@@ -3,6 +3,7 @@
 # provider frank, model gpt-6.2-sol, effort high, fast mode). It writes an isolated CODEX_HOME:
 #   config.toml  model_provider = "frank", model, model_reasoning_effort, service_tier = "fast",
 #                and only the [model_providers.frank] table copied from ~/.codex/config.toml
+#                no update question at startup: text typed into it updates the user's Codex
 #   auth.json    copied from ~/.codex/auth.json when that table says requires_openai_auth = true
 # Both files are 0600 in a 0700 folder. ~/.codex is only read; secrets are never printed.
 # Commands:
@@ -32,7 +33,7 @@ write_home() {
   {
     printf '%s\n' '# Written by tests/e2e/live/codex_frank.sh for live NMK checks; do not edit.'
     printf '%s\n' 'model_provider = "frank"' 'model = "gpt-6.2-sol"' \
-      'model_reasoning_effort = "high"' 'service_tier = "fast"' ''
+      'model_reasoning_effort = "high"' 'service_tier = "fast"' 'check_for_update_on_startup = false' ''
     printf '%s\n' "$block"
   } >"$home/config.toml.new"
   mv "$home/config.toml.new" "$home/config.toml"
