@@ -17,7 +17,7 @@ pub(super) use later::Later;
 
 use super::*;
 use crate::nmk_cli::Command;
-use crate::nmk_ledger::AgentRole;
+use crate::nmk_ledger::{AgentRole, Conversation, Ledger};
 use crate::nmk_socket::{NOT_NMK, Reply, Request};
 use crate::process_ancestry::ProcId;
 use serde_json::{Value, json};
@@ -233,6 +233,9 @@ impl WorkspaceRuntime {
                 live.inbox = request.claude_inbox.clone();
             }
         }
+        if let Some(k) = &request.as_k {
+            self.nmk_note_k(index, &id, k, request.codex_thread.as_deref());
+        }
         Ok(Caller {
             index,
             agent: id,
@@ -240,6 +243,42 @@ impl WorkspaceRuntime {
             ns,
             k: request.as_k.clone(),
         })
+    }
+
+    /// Note where K `k` of M `id` talks, once per conversation: its own Codex thread, which its
+    /// command carries, or the session of the Claude M it runs in. Nothing before the M's own
+    /// session is known, or for a Codex command from the M's thread. Example: k13's first `inbox`
+    /// in thread 01a2… -> the ledger has k13 at 01a2…; its next command -> no change.
+    fn nmk_note_k(&mut self, index: usize, id: &str, k: &str, thread: Option<&str>) {
+        let Some(live) = self.slots[index]
+            .nmk
+            .as_ref()
+            .and_then(|view| view.live.get(id))
+        else {
+            return;
+        };
+        let own = live.session.as_deref();
+        let session = match live.kind {
+            AgentKind::Codex => thread.filter(|thread| own.is_some_and(|own| own != *thread)),
+            AgentKind::Claude => own,
+        };
+        let Some(session) = session else {
+            return;
+        };
+        let at = Conversation {
+            cli: live.kind,
+            session: session.to_owned(),
+        };
+        let known = |ledger: &Ledger| ledger.agents.get(id)?.ks.get(k).cloned();
+        if self.nmk_ledger(index).ok().and_then(known).as_ref() == Some(&at) {
+            return;
+        }
+        let noted = self
+            .nmk_ledger_mut(index)
+            .and_then(|ledger| ledger.note_k(id, k, at).map_err(|error| error.to_string()));
+        if let Err(error) = noted {
+            log::warn!("{id}: where {k} talks was not recorded: {error}");
+        }
     }
 
     /// A provider hook signal from below agent `id`'s process.

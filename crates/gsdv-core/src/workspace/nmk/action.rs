@@ -19,7 +19,8 @@ pub(super) enum Origin {
     Desktop,
     /// The remote Web page.
     Web,
-    /// No click: a main dialogue's `m start`, or text from the Web page for a stopped agent.
+    /// No click: a main dialogue's `m start`, text from the Web page for a stopped agent, or the
+    /// restart for saved settings.
     Command,
 }
 

@@ -43,6 +43,7 @@ pub mod nmk_socket;
 pub mod nmk_spec;
 pub mod nmk_target;
 pub mod nmk_test_paths;
+pub mod nmk_transcript;
 pub mod nmk_tree;
 pub mod nmk_trunk;
 pub mod nmk_turn_loop;

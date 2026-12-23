@@ -1,6 +1,6 @@
-//! What the user does to one agent from its row ([`AgentOp`]): restart it in its recorded
-//! session, start it over in a new one, or stop it. An M with open changes needs the user's
-//! confirmation first (its K stop with it), as `m stop` does.
+//! What is done to one agent ([`AgentOp`]), by the user from its row or by saved role settings:
+//! restart it in its recorded session, start it over in a new one, or stop it. An M with open
+//! changes needs the user's confirmation first (its K stop with it), as `m stop` does.
 use super::*;
 use crate::nmk_ledger::AgentRole;
 use crate::nmk_view::{AgentOp, Center};

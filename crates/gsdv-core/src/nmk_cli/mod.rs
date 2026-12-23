@@ -104,6 +104,12 @@ pub enum Command {
     },
     /// Any role: the whole workspace as one Markdown page.
     Overview,
+    /// Any role: the caller's conversation before a new session replaced it, e.g. `history
+    /// --before 73112`.
+    History {
+        /// `--before N`: what is older than position N, as the last page said.
+        before: Option<u64>,
+    },
     /// Main: a proposal the user confirms in 待确认, e.g. `propose bind n1 m2 "…"`.
     Propose {
         /// What it does.
@@ -413,6 +419,7 @@ impl Command {
             Self::Question { .. } => "question",
             Self::Log { .. } => "log",
             Self::Overview => "overview",
+            Self::History { .. } => "history",
             Self::Propose { .. } => "propose",
             Self::Answer { .. } => "answer",
             Self::Assign { .. } => "assign",
@@ -469,6 +476,7 @@ impl Command {
                 | Self::Question { .. }
                 | Self::Log { .. }
                 | Self::Overview
+                | Self::History { .. }
                 | Self::Declarations
         )
     }
@@ -494,6 +502,7 @@ Any role (read-only):
   question D                               one question in full
   log [C | --agent ID] [-n N]              the journal's tail, newest last
   overview                                 the whole workspace as Markdown
+  history [--before N]                     your conversation before the CLI or provider changed (K: --as kNN history)
 Read commands: 20 per minute per caller, each K name its own count.
 Main dialogue (c):
   propose ns NAME REASON | propose n|m NAME REASON | propose bind|unbind N M REASON

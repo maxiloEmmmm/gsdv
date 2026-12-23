@@ -9,6 +9,11 @@ use tokio::process::Command;
 /// stopped without starting its K. Example: `codex resume <id> … FIRST_TEXT`.
 pub const FIRST_TEXT: &str = "gsdv 刚启动你：先运行 `\"${GSDV_BIN:-gsdv}\" nmk rules` 读规则，再运行 `\"${GSDV_BIN:-gsdv}\" nmk inbox`，信里要你做的现在就做（该派的 K 都派出去），做完再结束这一轮";
 
+/// The first prompt of a main dialogue or N whose conversation a new session replaced (another
+/// CLI or Codex provider): read it, say in one line what it took up, wait for the user.
+/// Example: `codex … HANDOVER_TEXT` after its NS moved from Claude to Codex.
+pub const HANDOVER_TEXT: &str = "你换了供应商，这是新会话，之前的对话没有带过来。先运行 `\"${GSDV_BIN:-gsdv}\" nmk rules` 读规则，再运行 `\"${GSDV_BIN:-gsdv}\" nmk history` 看之前和用户说到哪。看完只用一句话说你接上了什么，然后等用户。";
+
 /// The nudge for unread mail: look at the inbox, with the command.
 /// Example: what `codex queue --message=…` carries.
 pub const TEXT: &str = "看看 inbox：运行 `\"${GSDV_BIN:-gsdv}\" nmk inbox`";

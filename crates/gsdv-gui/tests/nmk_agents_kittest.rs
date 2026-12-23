@@ -1,10 +1,12 @@
 //! GUI E2E: the role settings dialog, an agent's row menu and the pause by hand in the desktop
 //! NMK view. Behaviour is asserted on the store, the ledger, the journal and the fake agents'
 //! launch arguments; the painted text proves the dialogs and rows render:
-//!   1. n1 opens in its recorded session on the session's own provider and a toast says so;
-//!   2. the settings dialog shows what each role inherits; M's model is saved, the running m1
-//!      keeps running and is listed with its restart;
-//!   3. that Restart asks (c3 is open), then m1 starts again in the same session with the model;
+//!   1. n1's recorded session was made on another Codex provider: it opens in a new one whose first
+//!      prompt sends it to `history`, and the recorded one stays in the ledger until that registers;
+//!   2. the settings dialog shows what each role inherits; a changed model of the global M asks
+//!      once and names the running M of both workspaces; cancel saves nothing;
+//!   3. confirmed, both start again in their sessions with the model; the same settings saved
+//!      again ask nothing and restart nothing;
 //!   4. n1's row menu: New session asks, then the recorded session is forgotten;
 //!   5. m1's reported states (OSC 7501: working, waiting for the user, failed) become its activity;
 //!      m1, which never registered its session, says so in the words of `status`; its row menu:
@@ -27,12 +29,14 @@ use std::path::Path;
 const N1_SESSION: &str = "11111111-1111-4111-a111-111111111111";
 /// m1's recorded Codex session.
 const M1_SESSION: &str = "22222222-2222-4222-a222-222222222222";
+/// The recorded Codex session of m2, the M of the other workspace.
+const M2_SESSION: &str = "33333333-3333-4333-a333-333333333333";
 /// The whole window width.
 const WINDOW: std::ops::Range<f32> = 0.0..1560.0;
 
 /// Settings, restart, new session, stop and pause through the real clicks.
 ///
-/// Example: M's model "gpt-kit" saved -> m1's next launch has `--model gpt-kit`.
+/// Example: M's model "gpt-kit" saved -> m1 starts again with `--model gpt-kit`.
 #[test]
 fn nmk_role_settings_and_agent_actions() {
     let sandbox = Sandbox::new("nmkagents");
@@ -48,88 +52,119 @@ fn nmk_role_settings_and_agent_actions() {
                            "text": "s1", "at": 1, "branch": "nmk/main/c3"}},
         "serials": {"n": 1, "m": 1, "change": 3}
     });
-    let workspace = nmk_workspace(
-        &sandbox,
-        "agentsws",
-        "## [ ]sa0001 Alpha\nAlpha.\n",
-        &ledger,
-    );
+    let other = json!({
+        "agents": {"m2": {"ns": "main", "role": "m", "label": "beta",
+                          "sessions": {"codex": M2_SESSION}, "session_providers": {"codex": ""}}},
+        "changes": {"c1": {"ns": "main", "m": "m2", "node": "shop#p1/t1/s1",
+                           "text": "s1", "at": 1, "branch": "nmk/main/c1"}},
+        "serials": {"m": 2, "change": 1}
+    });
+    let steps = "## [ ]sa0001 Alpha\nAlpha.\n";
+    let second = nmk_workspace(&sandbox, "otherws", steps, &other);
+    let workspace = nmk_workspace(&sandbox, "agentsws", steps, &ledger);
+    let mut store = sandbox.read_store();
+    let row = json!({"path": second, "agent_kind": "codex", "nmk_settings": {"mode": "nmk"}});
+    store["workspaces"].as_array_mut().unwrap().push(row);
+    sandbox.write_store(&store);
     // The fake agents' hooks go nowhere here, so the running m1 never registers: 没连上.
     // SAFETY: one test per file; nothing else reads the environment yet.
     unsafe { std::env::set_var("GSDV_NMK_CONNECT_TIMEOUT_SECS", "1") };
     let mut gui = sandbox.launch_wgpu_system_fonts();
     let starts = |id: &str| -> Vec<Value> {
-        nmk_events(&workspace, "start")
+        let at = if id == "m2" { &second } else { &workspace };
+        nmk_events(at, "start")
             .into_iter()
             .filter(|row| row["agent"] == id)
             .collect()
     };
 
-    // 1. m1 has work and comes back by itself; n1 opens on its session's provider.
-    wait_for(&mut gui, "m1 back in its session", 60, |_| {
-        let rows = starts("m1");
-        (rows.len() == 1 && rows[0]["session"] == M1_SESSION).then_some(())
-    });
+    // 1. Both M have work and come back by themselves; n1 leaves its session on "frank".
+    for (id, session) in [("m1", M1_SESSION), ("m2", M2_SESSION)] {
+        wait_for(&mut gui, "the M back in its session", 60, |_| {
+            let rows = starts(id);
+            (rows.len() == 1 && rows[0]["session"] == session).then_some(())
+        });
+    }
     let n1 = wait_for(&mut gui, "n1's row", 30, |h| find(h, "n1 · ui  >_"));
     click(&mut gui, n1.center());
-    wait_for(&mut gui, "the provider toast", 30, |h| {
-        find(h, "n1 resumes its codex session on provider frank")
-    });
+    let args = wait_for(&mut gui, "n1's launch", 60, |_| argv(&peers, "n1"));
+    assert!(
+        args.contains("nmk history`") && !args.contains(N1_SESSION),
+        "{args}"
+    );
     let row = starts("n1").pop().expect("journal start n1");
-    assert_eq!(row["session"], N1_SESSION);
-    assert_eq!(row["model_provider"], "frank");
-    println!("PASS n1: its session's own provider, and a toast");
+    assert!(row["session"].is_null());
+    assert_eq!(row["handover"], "frank → 默认");
+    let saved = &read_nmk_ledger(&workspace)["agents"]["n1"];
+    assert_eq!(saved["sessions"]["codex"], N1_SESSION, "{saved}");
+    println!("PASS n1: another provider, a new session told where to read the old one");
 
-    // 2. The dialog: what is inherited, then M's model.
-    click_text(&mut gui, "Role settings");
-    wait_for(&mut gui, "the settings dialog", 20, |h| {
-        find_exact(h, "This workspace", WINDOW)?;
-        find_exact(h, "Global defaults", WINDOW)?;
-        find_exact(h, "Shared Codex provider", WINDOW)?;
-        find(h, "Applies at each agent's next start")?;
-        (rows_of(h, "Inherit (xhigh)").len() >= 3).then_some(())
-    });
-    shot(&mut gui, "settings");
-    // The role rows come first: Main dialogue, N, M.
-    let model = rows_of(&gui, "gpt-6.2-astra")[2];
-    click(&mut gui, model.center());
-    settle(&mut gui, 2);
-    type_text(&mut gui, "gpt-kit");
-    settle(&mut gui, 2);
-    click_text(&mut gui, "Save");
-    wait_for(&mut gui, "M's model in the store", 30, |_| {
-        let store = sandbox.read_store();
-        let roles = &store["workspaces"][0]["nmk_settings"]["models"]["roles"];
-        (roles[2]["codex"]["model"] == "gpt-kit").then_some(())
-    });
-    let due = wait_for(&mut gui, "m1 listed with its restart", 20, |h| {
-        find(h, "m1: Restart to apply the settings")
-    });
-    assert_eq!(starts("m1").len(), 1, "saving restarts nothing");
-    shot(&mut gui, "due");
-    println!("PASS settings: rendered, saved, the running m1 only marked");
+    // 2. The dialog: what is inherited, then the global M's model.
+    let open_settings = |gui: &mut egui_kittest::Harness<'static, Gui>| {
+        click_text(gui, "Role settings");
+        wait_for(gui, "the settings dialog", 20, |h| {
+            find_exact(h, "Global defaults", WINDOW)?;
+            find(
+                h,
+                "Saving restarts the running agents it concerns, after asking",
+            )?;
+            (rows_of(h, "Inherit (xhigh)").len() == 2).then_some(())
+        });
+        click_text(gui, "Global defaults");
+        settle(gui, 2);
+    };
+    let save_model = |gui: &mut egui_kittest::Harness<'static, Gui>| {
+        open_settings(gui);
+        // One row per role, Codex first: Main dialogue / N, then M.
+        let model = rows_of(gui, "gpt-6.2-astra")[1];
+        click(gui, model.center());
+        settle(gui, 2);
+        type_text(gui, "gpt-kit");
+        settle(gui, 2);
+        click_text(gui, "Save");
+        wait_for(gui, "the question names both M", 20, |h| {
+            find(h, "Save and restart m1, m2 (otherws) now?")
+        });
+    };
+    save_model(&mut gui);
+    shot(&mut gui, "question");
+    click_text(&mut gui, "Cancel");
+    settle(&mut gui, 20);
+    let global = |sandbox: &Sandbox| {
+        sandbox.read_store()["nmk_defaults"]["m"]["codex"]["model"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    assert_eq!(global(&sandbox), None, "cancel saves nothing");
+    assert_eq!((starts("m1").len(), starts("m2").len()), (1, 1));
+    println!("PASS settings: rendered; the question names who restarts; cancel saves nothing");
 
-    // 3. Restart from the dialog: asks, then the same session with the new model.
-    let restart = *rows_of(&gui, "Restart")
-        .iter()
-        .find(|rect| (rect.center().y - due.center().y).abs() < 20.0)
-        .expect("m1's Restart button");
-    click(&mut gui, restart.center());
-    wait_for(&mut gui, "the question names c3", 20, |h| {
-        find(h, "Restart m1?")?;
-        find(h, "c3")
-    });
-    shot(&mut gui, "confirm");
+    // 3. Confirmed: saved, both restart in their sessions; then no difference, no question.
+    save_model(&mut gui);
     confirm(&mut gui);
-    wait_for(&mut gui, "m1 started again", 60, |_| {
-        let rows = starts("m1");
-        (rows.len() == 2 && rows[1]["session"] == M1_SESSION).then_some(())
+    wait_for(&mut gui, "the global model in the store", 30, |_| {
+        (global(&sandbox).as_deref() == Some("gpt-kit")).then_some(())
     });
-    wait_for(&mut gui, "the new launch has the model", 30, |_| {
-        let args = argv(&peers, "m1")?;
-        (args.contains("gpt-kit") && args.contains(M1_SESSION)).then_some(())
+    for (id, session) in [("m1", M1_SESSION), ("m2", M2_SESSION)] {
+        wait_for(&mut gui, "the new launch has the model", 60, |_| {
+            let args = argv(&peers, id)?;
+            (starts(id).len() == 2 && args.contains("gpt-kit") && args.contains(session))
+                .then_some(())
+        });
+    }
+    assert_eq!(starts("n1").len(), 1, "n1 is not concerned");
+    open_settings(&mut gui);
+    shot(&mut gui, "settings");
+    click_text(&mut gui, "Save");
+    wait_for(&mut gui, "the dialog closed", 20, |h| {
+        find_exact(h, "Global defaults", WINDOW)
+            .is_none()
+            .then_some(())
     });
-    println!("PASS restart: same session, the saved model");
+    settle(&mut gui, 20);
+    assert!(find(&gui, "Save and restart").is_none());
+    assert_eq!((starts("m1").len(), starts("m2").len()), (2, 2));
+    println!("PASS save: both M restarted with the model; saved again, nothing asked");
 
     // 4. n1's row menu: New session.
     menu(&mut gui, "n1 · ui  >_", "New session…");
@@ -144,7 +179,7 @@ fn nmk_role_settings_and_agent_actions() {
         |_| {
             let sessions = read_nmk_ledger(&workspace)["agents"]["n1"]["sessions"].clone();
             let rows = starts("n1");
-            (sessions.is_null() && rows.len() == 2 && rows[1]["session"].is_null()).then_some(())
+            (sessions.is_null() && rows.len() == 2 && rows[1]["handover"].is_null()).then_some(())
         },
     );
     println!("PASS new session: the recorded one is forgotten");

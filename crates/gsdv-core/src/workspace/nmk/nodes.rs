@@ -20,6 +20,7 @@ mod role_prompt;
 mod spin;
 mod terminal;
 pub(super) use caller::Waiting;
+pub(super) use choice::Outdated;
 pub use choice::RoleChoice;
 pub use input::NmkInput;
 pub use lifecycle::StopM;
@@ -397,22 +398,33 @@ impl WorkspaceRuntime {
     }
 
     /// Start agent `id` unless its process runs: its CLI, model and provider from the NMK
-    /// settings and its recorded session (`choice.rs`), that session resumed, its role prompt
-    /// inline. Every process of an earlier generation goes first, one still ending (`ending`) as
-    /// well as one a crash of the agent or of gsdv left behind, so two never share a session. While
-    /// a check has to answer first it is refused (`start_wait.rs` keeps what asked for it).
+    /// settings (`choice.rs`), its recorded session resumed or, where they cannot, handed over to
+    /// a new one, its role prompt inline. Every process of an earlier generation goes first, one
+    /// still ending (`ending`) as well as one a crash of the agent or of gsdv left behind, so two
+    /// never share a session. While a check has to answer first it is refused (`start_wait.rs`
+    /// keeps what asked for it).
     /// Example: m1 with a saved Codex thread -> `codex resume <thread>` in the workspace root.
     pub(super) fn launch_nmk_agent(&mut self, index: usize, id: &str) -> Result<(), String> {
         if self.nmk_agent_running(index, id) {
             return Ok(());
         }
         let role = self.nmk_may_launch(index, id)?;
+        let choice = self
+            .nmk_launch_choice(index, id, &self.nmk_model_settings(index))
+            .ok_or_else(|| format!("no agent {id} in this workspace's ledger"))?;
+        let handover = choice.handover();
         // An M comes back to its inbox first: a Resume mail names its K with work, and the
-        // nudge is its first prompt (scenario 18).
-        let first_prompt = (role == AgentRole::M).then_some(crate::nmk_nudge::FIRST_TEXT);
-        if role == AgentRole::M {
-            self.nmk_m_comes_back(index, id)?;
-        }
+        // nudge is its first prompt (scenario 18). The others wait for the user, but in a session
+        // that replaces their conversation they first read where it was.
+        let first_prompt = match role {
+            AgentRole::M => {
+                self.nmk_m_comes_back(index, id, handover.as_deref())?;
+                Some(crate::nmk_nudge::FIRST_TEXT)
+            }
+            AgentRole::Main | AgentRole::N => handover
+                .is_some()
+                .then_some(crate::nmk_nudge::HANDOVER_TEXT),
+        };
         let slot = &self.slots[index];
         let ledger = self.nmk_ledger(index)?;
         let agent = ledger
@@ -424,12 +436,13 @@ impl WorkspaceRuntime {
             .ns
             .get(&agent.ns)
             .map_or_else(|| agent.ns.clone(), |ns| ns.label.clone());
-        let choice = self
-            .nmk_launch_choice(index, id)
-            .ok_or_else(|| format!("no agent {id} in this workspace's ledger"))?;
-        let note = choice.note(id);
-        let (kind, session, provider) = (choice.role.kind, choice.session, choice.provider);
-        let (model, effort) = (choice.role.model, choice.role.effort);
+        let session = choice.session;
+        let RoleChoice {
+            kind,
+            model,
+            effort,
+            provider,
+        } = choice.role;
         let prompt = role_prompt::role_prompt(id, role, &agent.label, &ns_label);
         let path = ws.path.clone();
         let mut metadata = TerminalWorkspaceMetadata::from_workspace(ws);
@@ -484,7 +497,7 @@ impl WorkspaceRuntime {
         let network = self.network_settings.clone();
         let (launch_id, launch_path) = (id.to_owned(), path.clone());
         let journal = serde_json::json!({"agent": id, "provider": kind.to_string(),
-            "model_provider": provider, "session": session});
+            "model_provider": provider, "session": session, "handover": handover});
         let launch_env = env.clone();
         let leftovers = crate::nmk_procs::agent_prefix(&path, id);
         let ending = self.slots[index]
@@ -536,7 +549,7 @@ impl WorkspaceRuntime {
             }));
         });
         let mut turns = crate::nmk_turn_loop::TurnLoop::default();
-        // The first prompt is the M's nudge: input that feeds its first turn.
+        // The first prompt (an M's nudge) is input that feeds its first turn.
         if first_prompt.is_some() {
             turns.input();
         }
@@ -567,9 +580,6 @@ impl WorkspaceRuntime {
                 launch,
             },
         );
-        if let Some(note) = note {
-            self.push_toast(note, ToastLevel::Warning);
-        }
         Ok(())
     }
 

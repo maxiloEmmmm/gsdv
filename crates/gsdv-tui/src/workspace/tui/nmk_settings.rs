@@ -1,10 +1,10 @@
 //! The NMK role settings in the TUI: a menu of what applies now (per NS the main dialogue / N and
 //! M, and the global set behind them) and one form per entry, with Codex and Claude in sections
-//! of their own. Saving is [`NmkAction::SaveSettings`]; the menu also lists the running agents
-//! still on older settings with their restart.
+//! of their own. Saving is [`NmkAction::SaveSettings`]; when it restarts running agents,
+//! [`question`] asks first.
 use super::*;
 use gsdv_core::nmk_model::{Effort, NmkModels, SettingRole};
-use gsdv_core::nmk_view::{AgentOp, NmkAction, NmkView, SettingsDue};
+use gsdv_core::nmk_view::{NmkAction, NmkView};
 
 /// What one form edits, e.g. {ns: Some("main"), role: M}.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,7 +16,7 @@ pub(super) struct Scope {
 }
 
 /// The settings menu of the workspace at `index`. Example: ["Main" ▸ ["Main dialogue / N: codex ·
-/// …", "M: claude · …"], "Global defaults" ▸ …, "m1: Restart to apply the settings"].
+/// …", "M: claude · …"], "Global defaults" ▸ …].
 pub(super) fn menu(app: &WorkspaceApp, index: usize, model: &NmkView) -> Vec<MenuItem> {
     let language = app.ctl.app_language;
     let runtime = &app.ctl.workspace;
@@ -45,24 +45,6 @@ pub(super) fn menu(app: &WorkspaceApp, index: usize, model: &NmkView) -> Vec<Men
         quick_icons::SETTINGS,
         global.into(),
     ));
-    if !model.due.is_empty() {
-        items.push(menu_separator());
-    }
-    for (id, due) in &model.due {
-        let op = match due {
-            SettingsDue::Restart => AgentOp::Restart,
-            SettingsDue::NewSession => AgentOp::NewSession,
-        };
-        let position = model
-            .agent_ops(id, language)
-            .iter()
-            .position(|entry| entry.op == op);
-        if let Some(at) = position {
-            let mut item = nmk_agent_menu::items(model, &ws.path, id, language).swap_remove(at);
-            item.label = format!("{id}: {}", due.text(language));
-            items.push(item);
-        }
-    }
     items
 }
 
@@ -146,7 +128,7 @@ fn cli_section(
 }
 
 /// The form of one role in an NS (None: the global set) with the saved values. Example: (Main,
-/// M) -> "Main · M · next start · empty inherits": CLI, then the Codex and the Claude section.
+/// M) -> "Main · M · empty inherits": CLI, then the Codex and the Claude section.
 fn form(
     app: &WorkspaceApp,
     index: usize,
@@ -183,12 +165,7 @@ fn form(
         None => tr("Global defaults"),
     };
     FormDialog {
-        title: format!(
-            "{place} · {} · {} · {}",
-            tr(role.title()),
-            tr("next start"),
-            tr("empty inherits")
-        ),
+        title: format!("{place} · {} · {}", tr(role.title()), tr("empty inherits")),
         fields,
         active: 0,
         submit: FormSubmit::NmkSettings(
@@ -241,4 +218,16 @@ pub(super) fn submit(
         path.to_owned(),
         NmkAction::SaveSettings(Box::new(settings)),
     ))
+}
+
+/// What to ask before `action` is queued: a save of role settings that restarts running agents
+/// says which. Example: M's provider changed while m1 runs -> Some("Save and restart m1 now? …");
+/// nobody restarts, or another action -> None.
+pub(super) fn question(action: &TuiAppAction, app: &WorkspaceApp) -> Option<String> {
+    let TuiAppAction::Nmk(path, NmkAction::SaveSettings(settings)) = action else {
+        return None;
+    };
+    let runtime = &app.ctl.workspace;
+    let index = runtime.slot_index_by_path(path)?;
+    runtime.nmk_settings_question(index, settings, app.ctl.app_language)
 }

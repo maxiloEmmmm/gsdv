@@ -1051,26 +1051,23 @@ impl GsdvGuiApp {
                 AppDialog::NmkSettings { workspace, mut settings, mut ns } => {
                     match self.nmk_settings_form(ui, &workspace, &mut settings, &mut ns) {
                         Some(app_nmk_settings::Outcome::Close) => next_dialog = None,
-                        Some(app_nmk_settings::Outcome::Op(id, entry)) => {
-                            let action = NmkAction::Agent {
-                                id,
-                                op: entry.op,
-                                confirmed: entry.confirm.is_some(),
-                            };
-                            match entry.confirm {
+                        Some(app_nmk_settings::Outcome::Save) => {
+                            let runtime = &self.ctl.workspace;
+                            let question = runtime.slot_index_by_path(&workspace).and_then(|index| {
+                                runtime.nmk_settings_question(index, &settings, language)
+                            });
+                            let action = NmkAction::SaveSettings(settings);
+                            next_dialog = match question {
                                 Some(message) => {
-                                    next_dialog = Some(AppDialog::NmkConfirm { workspace, message, action });
+                                    Some(AppDialog::NmkConfirm { workspace, message, action })
                                 }
-                                None => command = Some(DialogCommand::Nmk(workspace, action)),
-                            }
+                                None => {
+                                    command = Some(DialogCommand::Nmk(workspace, action));
+                                    None
+                                }
+                            };
                         }
-                        saved => {
-                            if saved.is_some() {
-                                let action = NmkAction::SaveSettings(settings.clone());
-                                command = Some(DialogCommand::Nmk(workspace.clone(), action));
-                            }
-                            next_dialog = Some(AppDialog::NmkSettings { workspace, settings, ns });
-                        }
+                        None => next_dialog = Some(AppDialog::NmkSettings { workspace, settings, ns }),
                     }
                 }
                 AppDialog::NmkConfirm { workspace, message, action } => {

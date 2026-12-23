@@ -13,7 +13,8 @@
 # without such work, without a ledger or before the lease gate passed. An M whose repository has
 # no git identity is held with the reason and the fix and starts once it is set. A process that
 # never registers its session (held by a dialog) is marked 没连上, a Codex N waiting for the
-# user's first message is not.
+# user's first message is not. An M whose settings name another CLI than its recorded session's is
+# handed over to a new session, which replaces the recorded one only once it registered.
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
@@ -332,5 +333,33 @@ NmkV2Tui.run('waiting', ledger, 'GSDV_NMK_CONNECT_TIMEOUT_SECS' => '3') do |t|
   t.check(t.rows('n1', '.hooks').empty? && !text.include?('没连上') && t.events('not_ready').empty?, 'n1 waits for the user: not marked', text)
 end
 puts 'ok 没连上: an M and a Claude N held by a dialog are marked and cleared once registered; a waiting Codex N is not'
+
+# 10. The settings name another CLI than the recorded session's: the start hands m1 over, and does
+# so again until a new session registered; only then does it replace the recorded one.
+ledger = {agents: {'m1' => {ns: 'main', role: 'm', label: 'dev', sessions: {codex: M2_THREAD}, session_providers: {codex: 'frank'}}},
+          serials: {change: 1, m: 1}}.merge(one_change)
+NmkV2Tui.run('handover', ledger, roles: {m: 'claude'}) do |t|
+  File.write(t.peer('m1', '.no-session'), '')
+  [1, 2].each do |start|
+    t.start
+    t.wait_for("m1 started (start #{start})") { t.pids('m1').size == start }
+    t.saved('one unread mail of the handover') do |l|
+      mail = (l['mail'] || []).select { |row| row['kind'] == 'resume' }
+      mail.size == 1 && mail[0]['text'] == "m1 换了供应商（codex → claude），这是新会话：之前的对话和 K 都不在了。\n你自己之前做过什么：`\"${GSDV_BIN:-gsdv}\" nmk history`。"
+    end
+    t.check(!t.argv('m1').include?('--resume'), 'a new Claude session', t.argv('m1'))
+    m1 = t.ledger.dig('agents', 'm1')
+    t.check(m1['sessions'] == {'codex' => M2_THREAD} && m1['former'].nil?, 'nothing registered: the recorded session stays', m1)
+    t.stop
+  end
+  File.delete(t.peer('m1', '.no-session'))
+  t.start
+  t.wait_for('m1 started (start 3)') { t.pids('m1').size == 3 }
+  t.saved('the recorded session is the former one') do |l|
+    m1 = l.dig('agents', 'm1')
+    m1['sessions'].keys == ['claude'] && m1['former'] == {'cli' => 'codex', 'session' => M2_THREAD}
+  end
+end
+puts 'ok another CLI in the settings: handed over at the start, the old session kept until a new one registered'
 puts 'PASS nmk_lifecycle'
 RUBY

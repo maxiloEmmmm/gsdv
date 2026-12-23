@@ -875,8 +875,10 @@ fn chinese_text(source: &'static str) -> &'static str {
             "暂停这个工作区？合入和 --cmd 停下，直到你点「确认恢复」；agent 照常运行。"
         }
         "Role settings" => "角色设置",
-        "Restart to apply the settings" => "设置已改：重启后生效",
-        "New session to apply the provider" => "供应商已改：新会话才生效",
+        "Save and restart {agents} now?" => "保存并立刻重启 {agents}？",
+        "Save and restart {agents} now? New session for {fresh}: the conversation does not go on." => {
+            "保存并立刻重启 {agents}？其中 {fresh} 换成新会话，原来的对话不再继续。"
+        }
         "New session…" => "新会话…",
         "Restart {id}? Its K stop with it; it brings back those on its open changes ({changes})." => {
             "重启 {id}？它的 K 会一起停；恢复后它把在途变更（{changes}）的 K 重新拉起来。"
@@ -894,11 +896,9 @@ fn chinese_text(source: &'static str) -> &'static str {
         "{count} min ago" => "{count} 分钟前",
         "{count} h ago" => "{count} 小时前",
         "{count} d ago" => "{count} 天前",
-        "Applies at each agent's next start; saving stops nothing" => {
-            "每个 agent 下次启动时生效；保存不会停掉任何 agent"
+        "Saving restarts the running agents it concerns, after asking" => {
+            "保存后，受影响的运行中 agent 会重启（先问你）"
         }
-        "Still running with older settings" => "还在用旧设置运行",
-        "next start" => "下次启动生效",
         "Inherit" => "继承",
         "Inherit ({value})" => "继承（{value}）",
         "empty inherits" => "留空则继承",
@@ -1809,8 +1809,10 @@ fn japanese_text(source: &'static str) -> &'static str {
             "この作業領域を一時停止しますか？再開を確認するまでマージと --cmd は止まり、agent は動作し続けます。"
         }
         "Role settings" => "ロール設定",
-        "Restart to apply the settings" => "設定変更：再起動で反映",
-        "New session to apply the provider" => "プロバイダー変更：新しいセッションで反映",
+        "Save and restart {agents} now?" => "保存して {agents} を今すぐ再起動しますか？",
+        "Save and restart {agents} now? New session for {fresh}: the conversation does not go on." => {
+            "保存して {agents} を今すぐ再起動しますか？{fresh} は新しいセッションになり、今の会話は続きません。"
+        }
         "New session…" => "新しいセッション…",
         "Restart {id}? Its K stop with it; it brings back those on its open changes ({changes})." => {
             "{id} を再起動しますか？K も一緒に止まり、再開後に進行中の変更（{changes}）の K を呼び戻します。"
@@ -1828,11 +1830,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         "{count} min ago" => "{count} 分前",
         "{count} h ago" => "{count} 時間前",
         "{count} d ago" => "{count} 日前",
-        "Applies at each agent's next start; saving stops nothing" => {
-            "各 agent の次回起動時に反映。保存しても停止しません"
+        "Saving restarts the running agents it concerns, after asking" => {
+            "保存すると、影響を受ける実行中の agent を確認のうえ再起動します"
         }
-        "Still running with older settings" => "古い設定で動作中",
-        "next start" => "次回起動で反映",
         "Inherit" => "継承",
         "Inherit ({value})" => "継承（{value}）",
         "empty inherits" => "空なら継承",

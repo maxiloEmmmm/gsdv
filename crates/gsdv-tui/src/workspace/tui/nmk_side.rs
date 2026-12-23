@@ -477,17 +477,6 @@ fn note_lines(ns: &NsView, id: &str, width: u16) -> Vec<Line> {
         .collect()
 }
 
-/// The amber line under a running agent that does not match the saved settings. Example: m1
-/// after M's model changed -> "   Restart to apply the settings"; otherwise nothing.
-fn due_line(model: &NmkView, id: &str, language: AppLanguage) -> Option<Line> {
-    let due = model.due.get(id)?;
-    Some(Line::plain(
-        format!("   {}", due.text(language)),
-        AMBER,
-        false,
-    ))
-}
-
 /// An open change under its M, with how long it is in its state. Example: ("   c3",
 /// c3 developing by k13 for 12 min) -> "   c3 Developing k13    12 min ago".
 fn flight_line(lead: String, flight: &Flight, k: &str, language: AppLanguage) -> Line {
@@ -553,7 +542,6 @@ fn n_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> V
         );
         line.menu = Some(n.id.clone());
         lines.push(line);
-        lines.extend(due_line(model, &n.id, language));
         lines.extend(note_lines(ns, &n.id, width));
         if let Some(status) = model.statuses.get(&n.id) {
             lines.push(Line::plain(format!("   {status}"), DIM, false));
@@ -591,7 +579,6 @@ fn m_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> V
         );
         line.menu = Some(m.id.clone());
         lines.push(line);
-        lines.extend(due_line(model, &m.id, language));
         lines.extend(note_lines(ns, &m.id, width));
         let mut info = format!(
             "   K {} · {}",

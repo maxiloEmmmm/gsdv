@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 #[path = "nmk_view_agent.rs"]
 mod agent;
-pub use agent::{AgentOp, OpEntry, SettingsDue};
+pub use agent::{AgentOp, OpEntry};
 
 /// Newest document changes the view keeps, e.g. 30.
 const DOC_CHANGES: usize = 30;
@@ -148,7 +148,8 @@ pub enum NmkAction {
         /// The user confirmed what it ends (asked for by [`OpEntry::confirm`]).
         confirmed: bool,
     },
-    /// Save the role settings and the global defaults.
+    /// Save the role settings and the global defaults and restart the running agents they
+    /// concern; the front end asked first (`WorkspaceRuntime::nmk_settings_question`).
     SaveSettings(Box<NmkModelSettings>),
 }
 
@@ -287,9 +288,6 @@ pub struct NmkView {
     pub doc_changes: Vec<NmkDocChange>,
     /// Launch failures and exit statuses by agent ID, e.g. {"n1": "exit 1"}.
     pub statuses: BTreeMap<String, String>,
-    /// Running agents that still run with other settings than the saved ones, e.g. {"m1":
-    /// Restart}.
-    pub due: BTreeMap<String, SettingsDue>,
     /// What the center shows.
     pub center: Center,
     /// The question whose detail panel is open (any state); none beside the overview.
@@ -404,8 +402,6 @@ pub struct ViewSource<'a> {
     pub graph: &'a Graph,
     /// Launch failures and exit statuses by agent ID.
     pub statuses: &'a BTreeMap<String, String>,
-    /// Running agents that do not match the settings, by agent ID.
-    pub due: &'a BTreeMap<String, SettingsDue>,
     /// What the center shows.
     pub center: &'a Center,
     /// The question whose detail panel is open, e.g. Some("d155").
@@ -437,7 +433,6 @@ pub fn build(source: &ViewSource<'_>) -> NmkView {
             .cloned()
             .collect(),
         statuses: source.statuses.clone(),
-        due: source.due.clone(),
         center: source.center.clone(),
         // The panel goes with its main dialogue; the overview has the whole width.
         detail: source

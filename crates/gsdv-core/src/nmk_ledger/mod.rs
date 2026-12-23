@@ -8,6 +8,7 @@ mod binding;
 mod cancel;
 mod carried;
 mod change;
+mod conversation;
 mod declaration;
 mod doc_seen;
 mod error;
@@ -30,6 +31,7 @@ pub use carried::{
     ReviewStatus, SpecReference, SpecSnapshot,
 };
 pub use change::Change;
+pub use conversation::{Conversation, Recorded};
 pub use declaration::is_k_label;
 pub use doc_seen::{DocDiff, DocRead, DocSeen, DocsRead, doc_parent};
 pub use error::LedgerError;
@@ -53,7 +55,7 @@ pub struct Ledger {
     /// NS by ID, e.g. "main" -> Main. Written by `ns.rs` (and `question.rs` for `focus`).
     pub ns: BTreeMap<String, Ns>,
     /// Main conversations, N and M by ID, e.g. "c-main", "n1", "m2". Written by `agent.rs`
-    /// (a Main conversation also by `ns.rs`, with its NS).
+    /// (a Main conversation also by `ns.rs`, with its NS; their sessions by `conversation.rs`).
     pub agents: BTreeMap<String, Agent>,
     /// N–M bindings, e.g. {n1 -> m1}: an unassigned node an N edits defaults to its one M.
     /// Written by `binding.rs`.

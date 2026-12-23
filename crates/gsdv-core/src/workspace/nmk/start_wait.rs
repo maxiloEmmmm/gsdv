@@ -103,7 +103,31 @@ impl WorkspaceRuntime {
     /// Example: `m start m1` right after its first change in svc/a -> it starts when svc/a's
     /// check is back.
     pub(crate) fn nmk_start_when_checked(&mut self, index: usize, id: &str) {
-        let action = NmkAction::OpenAgent(id.to_owned());
+        self.nmk_hold_command(index, id, NmkAction::OpenAgent(id.to_owned()));
+    }
+
+    /// Restart agent `id` for changed settings, now or once the check it needs answered; one that
+    /// may not start now keeps its process and a toast says why. Example: m1 of a repository
+    /// without a git identity -> a toast, m1 keeps running with the older settings.
+    pub(super) fn nmk_restart_when_checked(&mut self, index: usize, id: &str) {
+        let action = NmkAction::Agent {
+            id: id.to_owned(),
+            op: AgentOp::Restart,
+            confirmed: true,
+        };
+        if self.nmk_start_waits(index, id) {
+            return self.nmk_hold_command(index, id, action);
+        }
+        let path = self.slots[index].data.path.clone();
+        if let Err(error) = self.nmk_apply(&path, action, Origin::Command) {
+            self.push_toast(error, ToastLevel::Error);
+        }
+    }
+
+    /// Keep what gsdv itself does to agent `id` until its check answers; it takes the place of an
+    /// earlier one for the same agent. Example: (0, "m1", restart) after `m start m1` -> the
+    /// restart alone.
+    fn nmk_hold_command(&mut self, index: usize, id: &str, action: NmkAction) {
         self.nmk_drop_held(index, REPLACED, |held| {
             held.origin == Origin::Command && held.agent == id
         });

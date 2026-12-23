@@ -1,5 +1,5 @@
 //! What the user can do to one agent from its row (restart, new session, stop), with the
-//! question a front end asks first, and the mark of an agent still running with older settings.
+//! question a front end asks first.
 use super::NmkView;
 use crate::data::AppLanguage;
 use crate::i18n;
@@ -14,29 +14,6 @@ pub enum AgentOp {
     NewSession,
     /// The process ends; an M stays down until someone starts it.
     Stop,
-}
-
-/// Why a running agent does not match the saved settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SettingsDue {
-    /// Its CLI, model, effort or provider changed: a restart applies them.
-    Restart,
-    /// Its session stays on the provider it was made on: only a new session applies the new one.
-    NewSession,
-}
-
-impl SettingsDue {
-    /// The mark under the agent's row, e.g. (Restart, English) -> "Restart to apply the
-    /// settings".
-    pub fn text(self, language: AppLanguage) -> &'static str {
-        i18n::text(
-            language,
-            match self {
-                Self::Restart => "Restart to apply the settings",
-                Self::NewSession => "New session to apply the provider",
-            },
-        )
-    }
 }
 
 /// One entry of an agent's menu, e.g. {Stop, "Stop", confirm: Some("Stop m1? …")}.
