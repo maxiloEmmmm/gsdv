@@ -85,7 +85,7 @@ fn nmk_role_settings_and_agent_actions() {
             (rows.len() == 1 && rows[0]["session"] == session).then_some(())
         });
     }
-    let n1 = wait_for(&mut gui, "n1's row", 30, |h| find(h, "n1 · ui  >_"));
+    let n1 = wait_for(&mut gui, "n1's row", 30, |h| find(h, "n1 · ui"));
     click(&mut gui, n1.center());
     let args = wait_for(&mut gui, "n1's launch", 60, |_| argv(&peers, "n1"));
     assert!(
@@ -167,7 +167,7 @@ fn nmk_role_settings_and_agent_actions() {
     println!("PASS save: both M restarted with the model; saved again, nothing asked");
 
     // 4. n1's row menu: New session.
-    menu(&mut gui, "n1 · ui  >_", "New session…");
+    menu(&mut gui, "n1 · ui", "New session…");
     wait_for(&mut gui, "the question", 20, |h| {
         find(h, "Start n1 over in a new session?")
     });

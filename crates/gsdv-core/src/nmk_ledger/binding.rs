@@ -1,6 +1,6 @@
 //! N–M bindings and document ownership: the two records that decide which M a document
 //! change or a request goes to ([`super::routing`]).
-use super::{AgentRole, Ledger, LedgerError};
+use super::{AgentRole, Ledger, LedgerError, QState};
 use serde::{Deserialize, Serialize};
 
 /// One N–M binding, e.g. {n: "n1", m: "m1"}: n1's documents default to m1.
@@ -52,7 +52,9 @@ impl Ledger {
         Ok(())
     }
 
-    /// The M an N is bound to, in ID order, e.g. "n1" -> ["m1", "m2"].
+    /// The M an N is bound to, in ID order: its bindings, and for the N of a document the M of its
+    /// NS that owns the document. Example: "n1" bound to m1 and m2 -> ["m1", "m2"]; "n3" of
+    /// shop#p1/t1, which m2 owns -> ["m2"].
     pub fn bound_ms(&self, n: &str) -> Vec<&str> {
         let mut ms: Vec<&str> = self
             .bindings
@@ -60,17 +62,42 @@ impl Ledger {
             .filter(|binding| binding.n == n)
             .map(|binding| binding.m.as_str())
             .collect();
+        let agent = self.agents.get(n);
+        ms.extend(
+            agent
+                .and_then(|agent| self.owner_of(agent.node.as_deref()?))
+                .filter(|m| self.agents.get(*m).map(|m| &m.ns) == agent.map(|n| &n.ns)),
+        );
         ms.sort_by_key(|m| super::serial_of(m));
+        ms.dedup();
         ms
     }
 
-    /// Give a spec node (and the nodes under it) to an M, e.g. ("shop#p1/t1", "m2") -> its
-    /// steps' document changes go to m2.
-    pub fn assign(&mut self, node: &str, m: &str) -> Result<(), LedgerError> {
+    /// Give a spec node and the nodes under it to an M, the one way a node gets its M: the pending
+    /// "which M" items on them are answered with it, and which NS wrote the documents no longer
+    /// matters. Returns the items it answered. Example: ("shop#p1", "m2") with d7 pending on
+    /// shop#p1/t1 -> its steps' document changes go to m2, ["d7"].
+    pub fn assign(&mut self, node: &str, m: &str, at: u64) -> Result<Vec<String>, LedgerError> {
         super::require_text(node)?;
         self.agent_as(m, AgentRole::M)?;
         self.doc_owner.insert(node.to_owned(), m.to_owned());
-        Ok(())
+        for (_, seen) in self
+            .doc_seen
+            .iter_mut()
+            .filter(|(id, _)| super::at_or_below(id, node))
+        {
+            seen.ns = None;
+        }
+        let answered: Vec<String> = self
+            .which_m_items()
+            .filter(|(_, asked)| super::at_or_below(asked, node))
+            .map(|(id, _)| id.to_owned())
+            .collect();
+        for id in &answered {
+            let answer = m.to_owned();
+            self.close_question(id, QState::Answered { answer, at });
+        }
+        Ok(answered)
     }
 
     /// The M owning a node: its own assignment, else its nearest assigned ancestor (node IDs

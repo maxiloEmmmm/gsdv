@@ -50,7 +50,7 @@ impl WorkspaceRuntime {
                     .changes
                     .iter()
                     .filter(|(id, other)| id.as_str() != change && other.is_open())
-                    .filter(|(_, other)| super::doc_route::at_or_below(&other.node, &part))
+                    .filter(|(_, other)| crate::nmk_ledger::at_or_below(&other.node, &part))
                     .map(|(id, _)| id.clone())
                     .collect();
                 (part, open)
@@ -195,7 +195,6 @@ impl WorkspaceRuntime {
                                     QState::Withdrawn { reason, .. } => {
                                         format!("{d} 已撤回：{reason}")
                                     }
-                                    QState::Confirmed { .. } => format!("{d} 已确认"),
                                     QState::Rejected { reason, .. } => {
                                         format!("{d} 被拒绝：{reason}")
                                     }

@@ -61,7 +61,9 @@ pub(super) enum Hit {
     Tab(Tab),
     /// `>_` of an N or M: its terminal opens, e.g. Agent("n1").
     Agent(String),
-    /// The fold mark of a tree node, by spec ID (mouse only), e.g. Fold("shop#p1").
+    /// A document of tab N without an N yet: its N is created and opens, e.g. Node("shop#p1/t1").
+    Node(String),
+    /// The fold mark of a tree node, by spec ID (mouse only), or 「已完成 N 个」, e.g. Fold("shop#p1").
     Fold(String),
     /// A tree node: its document opens in the center, e.g. Doc("shop#p1/t1").
     Doc(String),
@@ -117,8 +119,10 @@ struct Line {
     hit: Option<Hit>,
     /// A fold mark at this cell of the line and its node, e.g. (4, "shop#p1").
     fold: Option<(u16, String)>,
-    /// Dimmed text at the right edge, e.g. "12 min ago".
+    /// Dimmed text at the right edge, e.g. "12 min ago", "In use >_".
     age: String,
+    /// Amber text left of `age`, e.g. "No M"; the title may be cut, this is not.
+    mark: &'static str,
     /// The agent whose menu opens from a `⋯` at the right edge, e.g. Some("m1").
     menu: Option<String>,
 }
@@ -133,6 +137,7 @@ impl Line {
             hit: None,
             fold: None,
             age: String::new(),
+            mark: "",
             menu: None,
         }
     }
@@ -438,9 +443,9 @@ fn draw_top(
     // The main dialogue has no row of its own in the tabs: what it needs comes first in each.
     let mut lines = note_lines(ns, &ns.main, rows.width);
     lines.extend(match side.tab {
-        Tab::N => n_lines(model, ns, rows.width, language),
+        Tab::N => n_lines(model, ns, &side.unfolded, rows.width, language),
         Tab::M => m_lines(model, ns, rows.width, language),
-        Tab::Documents => doc_lines(model, ns, &side.unfolded),
+        Tab::Documents => doc_lines(model, ns, &side.unfolded, language),
     });
     let follow = side.follow.then_some(side.cursor.as_ref()).flatten();
     paint_lines(
@@ -463,15 +468,17 @@ fn rows_of(lines: &[Line], rect: TuiRect) -> Rows {
     }
 }
 
-/// The amber lines of what the user has to see to on agent `id` (no git identity, 没连上, a
-/// target branch behind its remote), wrapped to `width` so the reason and the command to run
-/// stay readable. Example: m1 without an identity, width 33 -> ["   没有 git 身份：/w 没有设置",
-/// "   git 的 user.name…"]; nothing to see to -> [].
+/// The amber lines of what the user has to see to on agent `id` of `ns`. Example: "m1" -> its
+/// [`notes`].
 fn note_lines(ns: &NsView, id: &str, width: u16) -> Vec<Line> {
-    ns.notes
-        .get(id)
-        .into_iter()
-        .flatten()
+    notes(ns.notes.get(id).into_iter().flatten(), width)
+}
+
+/// Notes (no git identity, 没连上, a target branch behind its remote) as amber lines, wrapped to
+/// `width` so the reason and the command to run stay readable. Example: m1 without an identity,
+/// width 33 -> ["   没有 git 身份：/w 没有设置", "   git 的 user.name…"]; none -> [].
+fn notes<'a>(notes: impl Iterator<Item = &'a String>, width: u16) -> Vec<Line> {
+    notes
         .flat_map(|note| termframe::text::wrap_display_text(note, width.saturating_sub(3)))
         .map(|text| Line::plain(format!("   {text}"), AMBER, false))
         .collect()
@@ -519,30 +526,70 @@ fn ns_text(ns: &NsView) -> String {
     )
 }
 
-/// The N tab: each N with `>_` and 在用 / 已休眠, and a launch failure under it.
-/// Example: ["● n1 · ui  >_ In use"].
-fn n_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> Vec<Line> {
-    if ns.n.is_empty() {
+/// The N tab ([`NmkView::n_lines`]): each document with its N's 在用 / 已休眠 and `>_` at the right
+/// edge (「没有 M」 in place of the state: the glyph tells that too), 「已完成 N 个」, the other N; a launch
+/// failure under its N. Example: ["  shop          >_", "● 导出   In use >_ ⋯", "▸ 2 finished"].
+fn n_lines(
+    model: &NmkView,
+    ns: &NsView,
+    unfolded: &BTreeSet<String>,
+    width: u16,
+    language: AppLanguage,
+) -> Vec<Line> {
+    let rows = model.n_lines(ns, unfolded, language);
+    if rows.is_empty() {
         return vec![Line::plain(i18n::text(language, "No N yet"), DIM, false)];
     }
     let mut lines = Vec::new();
-    for n in &ns.n {
-        let state = if n.live.running { "In use" } else { "Parked" };
-        let fg = if n.live.running { FG } else { DIM };
-        let mut line = Line::hit(
-            format!(
-                "{} {} · {}  >_ {}",
-                glyph(n.live),
-                n.id,
-                n.label,
-                i18n::text(language, state)
-            ),
-            fg,
-            Hit::Agent(n.id.clone()),
-        );
-        line.menu = Some(n.id.clone());
+    for row in rows {
+        let indent = "  ".repeat(row.depth);
+        let caret = match row.fold {
+            Some(true) => "▾ ",
+            Some(false) => "▸ ",
+            None if ns.n_tab.folds => "  ",
+            None => "",
+        };
+        let running = row.n.as_ref().is_some_and(|n| n.live.running);
+        let state = row.n.as_ref().map_or(" ", |n| glyph(n.live));
+        let hit = match (&row.n, row.node) {
+            (Some(n), _) => Hit::Agent(n.id.clone()),
+            (None, true) => Hit::Node(row.key.clone()),
+            (None, false) => Hit::Fold(row.key.clone()),
+        };
+        let bright = running || (row.node && row.n.is_none());
+        let text = match hit {
+            Hit::Fold(_) => format!("{indent}{caret}{}", row.text),
+            _ => format!("{indent}{caret}{state} {}", row.text),
+        };
+        let fg = match (row.no_m, bright) {
+            (true, _) => AMBER,
+            (false, true) => FG,
+            (false, false) => DIM,
+        };
+        let mut line = Line::hit(text, fg, hit);
+        if row.fold.is_some() {
+            line.fold = Some(((row.depth * 2) as u16, row.key.clone()));
+        }
+        if row.no_m {
+            line.mark = i18n::text(language, "No M");
+        }
+        if row.node || row.n.is_some() {
+            let state = match &row.n {
+                Some(_) if row.no_m => "",
+                Some(_) if running => i18n::text(language, "In use"),
+                Some(_) => i18n::text(language, "Parked"),
+                None => "",
+            };
+            // Without a `⋯` its place stays empty, so every `>_` is in one column.
+            let menu = if row.n.is_some() { "" } else { "   " };
+            line.age = format!("{state} >_{menu}").trim_start().to_owned();
+        }
+        line.menu = row.n.as_ref().map(|n| n.id.clone());
         lines.push(line);
-        lines.extend(note_lines(ns, &n.id, width));
+        let Some(n) = &row.n else {
+            continue;
+        };
+        lines.extend(notes(model.n_notes(&n.id), width));
         if let Some(status) = model.statuses.get(&n.id) {
             lines.push(Line::plain(format!("   {status}"), DIM, false));
         }
@@ -614,18 +661,23 @@ fn m_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> V
 }
 
 /// 文档: the NS's unfinished document tree (folded until unfolded). Example: ["▸ workspace"].
-fn doc_lines(model: &NmkView, ns: &NsView, unfolded: &BTreeSet<String>) -> Vec<Line> {
+fn doc_lines(
+    model: &NmkView,
+    ns: &NsView,
+    unfolded: &BTreeSet<String>,
+    language: AppLanguage,
+) -> Vec<Line> {
     let mut lines = Vec::new();
     for (at, fold) in model.doc_rows(ns, unfolded) {
         let row = &model.tree[at];
         let indent = "  ".repeat(row.depth);
-        let fold = match fold {
+        let caret = match fold {
             Some(true) => "▾",
             Some(false) => "▸",
             None => " ",
         };
         let mut text = format!(
-            "{indent}{fold} {}{}",
+            "{indent}{caret} {}{}",
             if row.reference { "↗ " } else { "" },
             row.title
         );
@@ -633,15 +685,17 @@ fn doc_lines(model: &NmkView, ns: &NsView, unfolded: &BTreeSet<String>) -> Vec<L
         if open_changes > 0 {
             text.push_str(&format!(" ↻{open_changes}"));
         }
-        if row.route.is_some() {
-            text.push_str(" R");
+        let no_m = row.marks_no_m(fold);
+        let fg = match (row.reference, no_m) {
+            (true, _) => DIM,
+            (false, true) => AMBER,
+            (false, false) => FG,
+        };
+        let mut line = Line::hit(text, fg, Hit::Doc(row.node.clone()));
+        if no_m {
+            line.mark = i18n::text(language, "No M");
         }
-        let mut line = Line::hit(
-            text,
-            if row.reference { DIM } else { FG },
-            Hit::Doc(row.node.clone()),
-        );
-        if fold != " " {
+        if fold.is_some() {
             line.fold = Some(((row.depth * 2) as u16, row.node.clone()));
         }
         lines.push(line);
@@ -764,18 +818,27 @@ fn paint_lines(
             line.bold,
         );
         // What stands at the right edge covers the end of a long text.
-        let edge = match &line.menu {
-            Some(_) => " ⋯ ".to_owned(),
-            None if line.age.is_empty() => String::new(),
-            None => format!(" {}", line.age),
-        };
-        let width = termframe::text::display_width(&edge) as u16;
-        if width > 0 && width < rect.width {
-            let at = TuiRect::new(rect.right() - width, y, width, 1);
-            put(frame, at, &edge, DIM, bg, false);
-            if let Some(id) = &line.menu {
-                hits.push((at, Hit::Menu(id.clone())));
+        let mut right = rect.right();
+        let mut edge = |text: &str, fg, frame: &mut [RenderLine]| {
+            let width = termframe::text::display_width(text) as u16;
+            if width == 0 || width >= right - rect.x {
+                return None;
             }
+            right -= width;
+            let at = TuiRect::new(right, y, width, 1);
+            put(frame, at, text, fg, bg, false);
+            Some(at)
+        };
+        if let Some(id) = &line.menu
+            && let Some(at) = edge(" ⋯ ", DIM, frame)
+        {
+            hits.push((at, Hit::Menu(id.clone())));
+        }
+        if !line.age.is_empty() {
+            edge(&format!(" {}", line.age), DIM, frame);
+        }
+        if !line.mark.is_empty() {
+            edge(&format!(" {}", line.mark), AMBER, frame);
         }
         if let Some((cell, node)) = &line.fold
             && *cell < rect.width

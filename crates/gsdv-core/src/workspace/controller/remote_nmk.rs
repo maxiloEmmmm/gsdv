@@ -3,6 +3,7 @@
 //! `WorkspaceRuntime::nmk_web_action` (answered with the runtime's result), an agent's input
 //! through `RuntimeEvent::Input`.
 use super::*;
+use crate::nmk_view::NmkAction;
 use crate::workspace::nmk::NmkInput;
 use crate::workspace::remote_nmk::{
     NMK_AGENT_NOT_RUNNING, NmkAgentInput, NmkAgentTarget, NmkApiPayload, NmkApiRequest,
@@ -19,6 +20,16 @@ fn answer(reply: Reply, result: Result<RemoteApiPayload, RemoteApiError>) {
         Ok(payload) => RemoteApiResult::Ok(payload),
         Err(error) => RemoteApiResult::Err(error),
     });
+}
+
+/// The runtime's refusal of an action. Example: "d9: d9 is no longer pending" -> 409
+/// `nmk_action_refused` with it.
+fn refused(message: String) -> RemoteApiError {
+    RemoteApiError {
+        status: axum::http::StatusCode::CONFLICT,
+        code: "nmk_action_refused",
+        message,
+    }
 }
 
 impl WorkspaceController {
@@ -116,13 +127,19 @@ impl WorkspaceController {
             }
         };
         let path = self.workspace.slots[index].data.path.clone();
+        // The page opens the N it clicked, so it is named right away.
+        let (action, agent) = match action {
+            NmkAction::OpenNode { ns, node } => match self.workspace.nmk_n_of(index, &ns, &node) {
+                Ok(id) => (NmkAction::OpenAgent(id.clone()), Some(id)),
+                Err(message) => {
+                    return answer(reply, Err(refused(format!("{node}: {message}"))));
+                }
+            },
+            action => (action, None),
+        };
         let done = move |result: Result<(), String>| {
-            let result = result.map_err(|message| RemoteApiError {
-                status: axum::http::StatusCode::CONFLICT,
-                code: "nmk_action_refused",
-                message,
-            });
-            answer(reply, result.map(|()| RemoteApiPayload::AgentOk));
+            let done = |()| RemoteApiPayload::Nmk(NmkApiPayload::Done(agent));
+            answer(reply, result.map(done).map_err(refused));
         };
         self.workspace.nmk_web_action(&path, action, Box::new(done));
     }

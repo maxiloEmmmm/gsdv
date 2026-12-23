@@ -1,76 +1,74 @@
-//! Parsing of the main dialogue's own commands: propose, answer, assign, `m stop|start`.
-use super::{AnswerBody, Command, Proposal};
+//! Parsing of the main dialogue's own commands: `ns|n|m new`, bind, unbind, answer, assign,
+//! `m stop|start` (an N shares bind, unbind and assign).
+use super::{AnswerBody, AssignTo, Command, NewWhat};
 use anyhow::{Result, anyhow};
 
 /// Parse a main-dialogue command; None when the verb is not one. Example: ["m", "stop", "m1"]
-/// -> Some(Ok(MStop {m1})); ["inbox"] -> None.
+/// -> Some(Ok(MStop {m1, force: false})); ["assign", "shop#p1", "--new", "billing"] ->
+/// Some(Ok(Assign {shop#p1, New("billing")})); ["inbox"] -> None.
 pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
     let (verb, rest) = args.split_first()?;
-    Some(match *verb {
-        "propose" => propose(rest),
-        "answer" => answer(rest),
-        "assign" => match rest {
-            [node, m] => Ok(Command::Assign {
-                node: (*node).to_owned(),
-                m: (*m).to_owned(),
-            }),
-            _ => Err(anyhow!(
-                "expected `assign NODE M`, e.g. assign shop#p1/t1 m2"
-            )),
-        },
-        "m" => match rest {
-            ["stop", m] => Ok(Command::MStop { m: (*m).to_owned() }),
-            ["start", m] => Ok(Command::MStart { m: (*m).to_owned() }),
-            _ => Err(anyhow!("expected `m stop M` or `m start M`")),
-        },
+    let text = |word: &str| word.to_owned();
+    let new = |what| match rest {
+        ["new", name] => Ok(Command::New {
+            what,
+            name: text(name),
+        }),
+        _ => Err(anyhow!("expected `{verb} new NAME`")),
+    };
+    Some(match (*verb, rest) {
+        ("answer", _) => answer(rest),
+        ("ns", _) => new(NewWhat::Ns),
+        ("n", _) => new(NewWhat::N),
+        ("m", ["new", ..]) => new(NewWhat::M),
+        ("m", ["stop", m]) => Ok(Command::MStop {
+            m: text(m),
+            force: false,
+        }),
+        ("m", ["stop", m, "--force"]) => Ok(Command::MStop {
+            m: text(m),
+            force: true,
+        }),
+        ("m", ["start", m]) => Ok(Command::MStart { m: text(m) }),
+        ("m", _) => Err(anyhow!(
+            "expected `m new NAME`, `m stop M [--force]` or `m start M`"
+        )),
+        ("bind", [n, m]) => Ok(Command::Bind {
+            n: text(n),
+            m: text(m),
+        }),
+        ("unbind", [n, m]) => Ok(Command::Unbind {
+            n: text(n),
+            m: text(m),
+        }),
+        ("bind" | "unbind", _) => Err(anyhow!("expected `{verb} N M`, e.g. {verb} n1 m2")),
+        ("assign", [node, "--new", name]) => Ok(Command::Assign {
+            node: text(node),
+            to: AssignTo::New(text(name)),
+        }),
+        ("assign", [node, m]) if !m.starts_with("--") => Ok(Command::Assign {
+            node: text(node),
+            to: AssignTo::M(text(m)),
+        }),
+        ("assign", _) => Err(anyhow!(
+            "expected `assign NODE M` or `assign NODE --new NAME`, e.g. assign shop#p1/t1 m2"
+        )),
         _ => return None,
     })
 }
 
-/// `propose ns|n|m NAME REASON` or `propose bind|unbind N M REASON`.
-/// Example: ["bind", "n1", "m2", "导出归 m2"] -> Propose {Bind {n1, m2}, "导出归 m2"}.
-fn propose(rest: &[&str]) -> Result<Command> {
-    let name = |name: &str| name.to_owned();
-    let (what, reason) = match rest {
-        ["ns", id, reason] => (Proposal::Ns { name: name(id) }, reason),
-        ["n", label, reason] => (Proposal::N { name: name(label) }, reason),
-        ["m", label, reason] => (Proposal::M { name: name(label) }, reason),
-        ["bind", n, m, reason] => (
-            Proposal::Bind {
-                n: name(n),
-                m: name(m),
-            },
-            reason,
-        ),
-        ["unbind", n, m, reason] => (
-            Proposal::Unbind {
-                n: name(n),
-                m: name(m),
-            },
-            reason,
-        ),
-        _ => {
-            return Err(anyhow!(
-                "expected `propose ns|n|m NAME REASON` or `propose bind|unbind N M REASON` (REASON is one quoted argument)"
-            ));
-        }
-    };
-    Ok(Command::Propose {
-        what,
-        reason: (*reason).to_owned(),
-    })
-}
-
-/// `answer D TEXT`, `answer D --yes` or `answer D --no REASON`.
-/// Example: ["d7", "--no", "先不加 M"] -> Answer {d7, No("先不加 M")}.
+/// `answer D TEXT`, `answer D --yes [NAME]` or `answer D --no REASON`.
+/// Example: ["d7", "--no", "先不加 M"] -> Answer {d7, No("先不加 M")}; ["d1", "--yes", "billing"]
+/// -> Answer {d1, Yes(Some("billing"))}.
 fn answer(rest: &[&str]) -> Result<Command> {
     let (id, body) = match rest {
-        [id, "--yes"] => (id, AnswerBody::Yes),
+        [id, "--yes"] => (id, AnswerBody::Yes(None)),
+        [id, "--yes", name] => (id, AnswerBody::Yes(Some((*name).to_owned()))),
         [id, "--no", reason] => (id, AnswerBody::No((*reason).to_owned())),
         [id, text] if !text.starts_with("--") => (id, AnswerBody::Text((*text).to_owned())),
         _ => {
             return Err(anyhow!(
-                "expected `answer D TEXT`, `answer D --yes` or `answer D --no REASON`"
+                "expected `answer D TEXT`, `answer D --yes [NAME]` or `answer D --no REASON`"
             ));
         }
     };

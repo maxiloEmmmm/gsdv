@@ -1,7 +1,7 @@
 //! `docs [NODE] [--ns NS] [--all]`: the document tree ([`crate::nmk_tree`]), unfinished nodes
 //! unless `--all`, each with the M it belongs to (own assignment or inherited from the nearest
 //! assigned ancestor), its open changes and what is in flight under it. NODE shows its subtree;
-//! `--ns` keeps the nodes owned by, or worked on by, M of that NS.
+//! `--ns` keeps the nodes of that NS ([`Row::in_ns`]).
 use super::super::{Handled, Out, refuse};
 use super::fmt;
 use super::view::View;
@@ -34,16 +34,7 @@ pub(super) fn run(view: &View, node: Option<&str>, ns: Option<&str>, all: bool) 
             false
         })
     };
-    let in_ns = |row: &Row| {
-        ns.as_deref().is_none_or(|ns| {
-            let owner_ns = row
-                .owner
-                .as_ref()
-                .and_then(|owner| view.ledger.agents.get(&owner.m))
-                .is_some_and(|agent| agent.ns == ns);
-            owner_ns || row.flights.iter().any(|flight| flight.ns == ns)
-        })
-    };
+    let in_ns = |row: &Row| ns.as_deref().is_none_or(|ns| row.in_ns(ns));
     // M whose unclaimed changes are stalled (停摆), so their lines say so.
     let stalled: Vec<String> = view
         .m_rows(None)

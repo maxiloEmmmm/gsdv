@@ -152,14 +152,14 @@ NmkV2Tui.run('multirepo', LEDGER) do |t|
   t.restart
   ledger = t.saved('gamma and delta recorded') { |l| l.dig('doc_repos', 'svc/gamma') && l.dig('doc_repos', 'svc/delta') }
   t.check(ledger['doc_seen'].keys.count { |id| id.start_with?('gamma#p001/t001/') } == 3, 'gamma steps in the baseline', ledger['doc_seen'].keys)
-  about = ->(l, name) { l['mail'].to_a.count { |m| m['text'].include?(name) } + l['questions'].to_h.values.count { |q| q['text'].include?(name) } }
+  about = ->(l, name) { l['mail'].to_a.count { |m| m['text'].include?(name) } + l['questions'].to_h.values.count { |q| q.dig('kind', 'node').to_s.include?(name) } }
   sleep 2
   t.check(about.(t.ledger, 'gamma').zero?, 'no mail or 待确认 for a repository seen first', t.ledger.slice('mail', 'questions'))
   File.write(gamma_task, File.read(gamma_task).sub('d的说明。', 'd的新说明。'))
   git.(gamma, 'commit', '-qam', 'edit d')
   t.restart
   ledger = t.saved('the edit in gamma asks which M') { |l| about.(l, 'gamma') == 1 }
-  t.check(ledger['questions'].values.any? { |q| q['kind'] == {'kind' => 'route', 'node' => 'gamma#p001/t001/ddddd2', 'editor' => 'git'} }, 'only the edited step', ledger['questions'])
+  t.check(ledger['questions'].values.any? { |q| q['kind'] == {'kind' => 'route', 'node' => 'gamma#p001/t001'} && q['text'].include?('3 个 step') }, 'one item for the task of the edited step', ledger['questions'])
   puts 'ok a repository that joins later: baseline only, a later edit routed'
 
   # 5. spec init in a repository without a spec: the new nodes are routed.

@@ -33,7 +33,7 @@ cat > "$body" <<'EOF'
 EOF
 "${GSDV_BIN:-gsdv}" spec add-step repo#pppp/tttt --title 'Short title' --file "$body"
 # 已写入 repo#pppp/tttt/k3f9aa（repo 的规格分支 main @1a2b3c4d）
-# 文档变更 repo#pppp/tttt/k3f9aa → m1     (or: … 已进待确认 d7 …, when no M owns the new step)
+# 文档变更 repo#pppp/tttt/k3f9aa → m1     (or: 没有 M 负责 …：已进待确认 d7 …, when no M owns the new step)
 
 "${GSDV_BIN:-gsdv}" spec submit repo#pppp/tttt/k3f9aa 'Implement …; see the step body' [--m M]
 # 已交给 m1：repo#pppp/tttt/k3f9aa 由它安排开发

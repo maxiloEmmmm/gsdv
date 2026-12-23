@@ -1,19 +1,20 @@
 #!/bin/sh
-# NMK v2 main dialogue and document routing through the real TUI, socket and loads, with the
-# fake provider v2 (docs/nmk-v2.md §1, §6, §11; docs/nmk-v2-pitfalls.md K, R, 33, 36):
-#   1. proposals (new M, new N, bind, new NS) wait in 待确认; only the NS's focus (the item the
-#      user clicked, set here in ledger.json across a restart) is answered, only by the main
-#      dialogue: --yes runs it, --no changes nothing, a text answer is refused;
+# What the user agrees to in an agent's conversation takes effect at once, and where documents go,
+# through the real TUI, socket and loads, with the fake provider v2 (docs/nmk-v2.md §1, §6, §11;
+# docs/nmk-v2-pitfalls.md K, R, 33, 36):
+#   1. the main dialogue creates an M, an N and an NS and binds N and M by direct commands, nothing
+#      in 待确认; another NS's main dialogue creates no NS; an N binds only itself and creates
+#      nothing but the M of `assign --new`; `propose` is no command any more;
 #   2. assign and document routing: a step inherits its task's M, a step-level assign overrides
-#      it, an unowned node edited by the main dialogue becomes a "which M" 待确认 (an N bound to
-#      several M adds to the same one), an N bound to one M sends it there; answering the
-#      待确认 with an M assigns the node and mails the parked change; `assign` also mails the M
-#      one list of the unfinished steps it takes over;
-#   3. `m stop` of an M with open changes goes through a ConfirmStopM 待确认 and --yes stops its
-#      process; an idle M stops at once; `m start` brings it back.
-#   4. a plain agent (the workspace's Agents view, not an NMK role) runs `gsdv spec submit` on a
-#      step no M owns while the workspace has several M: refused, the reply tells it to ask the
-#      user which M; with `--m m2` the step goes to m2 (owner and request mail).
+#      it; steps without an M: the write's reply tells the main dialogue or N what to ask, no item;
+#      an N bound to one M sends a step there and it stays that M's; `assign` mails the M one list of
+#      the unfinished steps it takes over;
+#   3. `m stop` of an M with open changes is refused naming them, `--force` stops its process; an
+#      idle M stops at once; `m start` brings it back;
+#   4. a plain agent (the workspace's Agents view, not an NMK role): its `gsdv spec add-step` under a
+#      task without an M raises an item; `gsdv spec submit` while the workspace has several M is
+#      refused, the reply tells it to ask the user which M; with `--m m2` the step goes to m2 (owner
+#      and request mail) and the item goes.
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
@@ -55,7 +56,7 @@ LEDGER = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'n2' => {ns: 'm
           bindings: [{n: 'n2', m: 'm1'}, {n: 'n2', m: 'm2'}], branches: {repos: {'' => 'main'}},
           serials: {n: 2, m: 2}}
 
-NmkV2Tui.run('proposals', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
+NmkV2Tui.run('commands', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   t.add_files('gsdv-spec/ps/p001.shop/root.md' => "# app\n\n项目说明。\n",
               'gsdv-spec/ps/p001.shop/t001.task-shop.md' => SHOP,
               'gsdv-spec/ps/p001.shop/t002.task-misc.md' => MISC,
@@ -70,58 +71,41 @@ NmkV2Tui.run('proposals', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
     File.write(new_path, new)
     t.run(id, ['spec', 'edit', node, '--old-file', old_path, '--new-file', new_path])
   end
-  # Restart with NS `ns`'s focus on question `id` (the user clicked it); open its main dialogue.
-  focus = lambda do |id, ns = 'main'|
-    t.restart { |l| l['ns'][ns]['focus'] = id }
-    t.open('c-main')
-  end
-  question = ->(ledger, id) { ledger.dig('questions', id) }
-
   t.start
   t.baseline
   t.open('c-main')
 
-  # 1. Proposals wait in 待确认; only the focus is answered, only by the main dialogue.
-  row = t.run('c-main', ['propose', 'm', 'gamma', '导出单独一个 M'])
-  t.check(row['status'].zero? && row['out'].include?('已提议 d1') && row['out'].include?('新建 M「gamma」'), 'propose m', row)
-  t.check(t.run('c-main', ['propose', 'n', 'spare', '备用'])['out'].include?('d2'), 'propose n')
-  t.check(t.run('c-main', ['propose', 'bind', 'n1', 'm1', 'n1 的文档归 m1'])['out'].include?('d3'), 'propose bind')
-  t.check(t.run('c-main', ['propose', 'ns', 'search', '搜索单独一块'])['out'].include?('d4'), 'propose ns')
-  row = t.run('c-main', ['answer', 'd1', '--yes'])
-  t.check(row['status'] == 1 && row['err'].include?('not the focus'), 'no focus: nothing is answerable', row)
+  # 1. Direct commands; nothing waits in 待确认.
+  ok = lambda do |id, argv, text|
+    row = t.run(id, argv)
+    t.check(row['status'].zero? && row['out'].include?(text), "#{id} #{argv.join(' ')}", row)
+  end
+  no = lambda do |id, argv, text|
+    row = t.run(id, argv)
+    t.check(row['status'] == 1 && row['err'].include?(text), "#{id} #{argv.join(' ')} is refused", row)
+  end
+  ok.('c-main', %w[m new gamma], '新建了 m3「gamma」')
+  ok.('c-main', %w[n new spare], '新建了 n3「spare」')
+  ok.('c-main', %w[bind n1 m1], 'n1 绑定到 m1')
+  ok.('c-main', %w[bind n3 m3], 'n3 绑定到 m3')
+  ok.('c-main', %w[unbind n3 m3], 'n3 与 m3 的绑定解除了')
+  ok.('c-main', %w[ns new search], '新建了 NS search，主对话 c-search')
+  no.('c-main', ['propose', 'm', 'x', 'y'], 'unknown command')
+  no.('c-main', %w[answer d1 --yes], 'no question d1')
+  ledger = t.saved('all of it') { |l| l.dig('agents', 'c-search', 'role') == 'main' }
+  t.check(ledger['agents'].slice('m3', 'n3').transform_values { |a| a.values_at('ns', 'label') } == {'m3' => %w[main gamma], 'n3' => %w[main spare]}, 'm3 and n3', ledger['agents'])
+  t.check(ledger['bindings'].include?({'n' => 'n1', 'm' => 'm1'}) && ledger['bindings'].none? { |b| b['n'] == 'n3' }, 'bindings', ledger['bindings'])
+  t.check(ledger.fetch('questions', {}).empty? && ledger.dig('ns', 'main', 'focus').nil?, 'nothing in 待确认', ledger['questions'])
+  t.open('c-search')
+  no.('c-search', %w[ns new other], "NS Main's main dialogue")
+  no.('c-search', %w[bind n1 m1], 'belongs to NS main')
   t.open('n1')
-  row = t.run('n1', ['answer', 'd1', '--yes'])
-  t.check(row['status'] == 1 && row['err'].include?('not a command of n1'), 'an N does not answer', row)
-  row = t.run('n1', ['propose', 'm', 'x', 'y'])
-  t.check(row['status'] == 1 && row['err'].include?('not a command of n1'), 'an N does not propose', row)
-  ledger = t.saved('four proposals pending') { |l| question.(l, 'd4') }
-  t.check(ledger['agents'].keys.sort == %w[c-main m1 m2 n1 n2], 'nothing created before a confirmation', ledger['agents'])
-
-  focus.call('d1')
-  row = t.run('c-main', ['answer', 'd2', '--yes'])
-  t.check(row['status'] == 1 && row['err'].include?('d2 is not the focus; the user is on d1'), 'only the focus', row)
-  row = t.run('c-main', ['answer', 'd1', '好'])
-  t.check(row['status'] == 1 && row['err'].include?('takes --yes or --no'), 'a proposal takes a verdict', row)
-  row = t.run('c-main', ['answer', 'd1', '--yes'])
-  t.check(row['status'].zero? && row['out'].include?('新建了 m3'), 'confirm new M', row)
-  t.saved('m3 created') { |l| l.dig('agents', 'm3', 'label') == 'gamma' && l.dig('questions', 'd1', 'state', 'state') == 'confirmed' }
-
-  focus.call('d2')
-  row = t.run('c-main', ['answer', 'd2', '--no', '先不要'])
-  t.check(row['status'].zero? && row['out'].include?('已否决'), 'reject new N', row)
-  ledger = t.saved('d2 rejected') { |l| l.dig('questions', 'd2', 'state', 'state') == 'rejected' }
-  t.check(!ledger['agents'].key?('n3'), 'a rejected proposal creates nothing', ledger['agents'])
-
-  focus.call('d3')
-  row = t.run('c-main', ['answer', 'd3', '--yes'])
-  t.check(row['status'].zero?, 'confirm bind', row)
-  t.saved('n1 bound to m1') { |l| l.fetch('bindings', []).include?({'n' => 'n1', 'm' => 'm1'}) }
-
-  focus.call('d4')
-  row = t.run('c-main', ['answer', 'd4', '--yes'])
-  t.check(row['status'].zero? && row['out'].include?('新建了 search'), 'confirm new NS', row)
-  t.saved('NS search with its main dialogue') { |l| l.dig('ns', 'search') && l.dig('agents', 'c-search', 'role') == 'main' }
-  puts 'ok proposals: confirm / reject / bind / new NS, only the focus, only the main dialogue'
+  no.('n1', %w[m new x], 'not a command of n1')
+  no.('n1', %w[m stop m1], 'not a command of n1')
+  no.('n1', %w[bind n2 m1], 'an N binds only itself')
+  ok.('n1', %w[bind n1 m2], 'n1 绑定到 m2')
+  ok.('n1', %w[unbind n1 m2], '绑定解除了')
+  puts 'ok direct commands: m / n / ns new, bind, unbind take effect at once; each role its own'
 
   # 2. assign and document routing.
   row = t.run('c-main', ['assign', 'workspace#p001/t001', 'm1'])
@@ -145,46 +129,39 @@ NmkV2Tui.run('proposals', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   row = edit.call('n2', 'bbbbb2', '退款流程。', '退款流程，含部分退款。')
   t.check(row['status'].zero? && row['out'].include?('文档变更 workspace#p001/t001/bbbbb2 → m2'), 'a step-level assign overrides', row)
   row = edit.call('c-main', 'ccccc3', '记录日志。', '记录访问日志。')
-  t.check(row['status'].zero? && row['out'].include?('已进待确认 d5'), 'unowned node from the main dialogue -> 待确认', row)
-  ledger = t.saved('d5 asks which M') { |l| l.dig('questions', 'd5', 'kind', 'kind') == 'route' }
-  t.check(question.(ledger, 'd5')['ns'] == 'main' && question.(ledger, 'd5')['text'].include?('交给哪个 M'), 'd5', question.(ledger, 'd5'))
-  t.open('n1')
+  t.check(row['status'].zero? && row['out'].include?('misc 有 3 个 step 还没有 M。现在就问用户：交给 m1「alpha」、m2「beta」、m3「gamma」 中的哪个，还是新建一个 M？') &&
+          row['out'].include?('`assign workspace#p001/t002 <M 的 ID>` 或 `assign workspace#p001/t002 --new 名字`'), 'the reply tells it what to ask', row)
   row = edit.call('n1', 'ddddd4', '统计。', '统计 PV。')
   t.check(row['status'].zero? && row['out'].include?('文档变更 workspace#p001/t002/ddddd4 → m1'), 'an N bound to one M sends there', row)
+  t.saved('that step is m1\'s from now on') { |l| l.dig('doc_owner', 'workspace#p001/t002/ddddd4') == 'm1' }
   row = edit.call('n2', 'ccccc3', '记录访问日志。', '记录访问和错误日志。')
-  t.check(row['status'].zero? && row['out'].include?('已进待确认 d5'), 'an N bound to several M adds to the same 待确认', row)
-  ledger = t.saved('d5 holds both changes') { |l| question.(l, 'd5')['detail'].to_s.lines.size >= 2 }
-  t.check(!ledger['questions'].key?('d6'), 'no second question for the node', ledger['questions'].keys)
+  t.check(row['status'].zero? && row['out'].include?('misc 有 2 个 step 还没有 M'), 'an N bound to several M asks too', row)
+  ledger = t.ledger
+  t.check(ledger.fetch('questions', {}).empty?, 'nothing in 待确认: they ask the user themselves', ledger['questions'])
   mail = ledger.fetch('mail', [])
   t.check(mail.any? { |m| m['m'] == 'm1' && m['text'].start_with?('n2 changed workspace#p001/t001/aaaaa1') }, 'm1 mailed', mail)
   t.check(mail.any? { |m| m['m'] == 'm2' && m['text'].start_with?('n2 changed workspace#p001/t001/bbbbb2') }, 'm2 mailed', mail)
-
-  focus.call('d5')
-  row = t.run('c-main', ['answer', 'd5', 'm2'])
-  t.check(row['status'].zero? && row['out'].include?('交给 m2'), 'answer which M', row)
+  t.check(t.run('c-main', ['todo'])['out'].include?('没有 M 2'), 'todo lists them')
+  t.check(t.run('n2', ['assign', 'workspace#p001/t001', 'm2'])['err'].include?('already belongs to m1'), 'an N hands over only what has no M')
+  row = t.run('n2', ['assign', 'workspace#p001/t002/ccccc3', 'm2'])
+  t.check(row['status'].zero? && row['out'].include?('归 m2') && row['out'].include?('1 个没完成的 step 已发信给它'), 'n2 hands its step over', row)
   ledger = t.saved('ccccc3 belongs to m2') { |l| l.dig('doc_owner', 'workspace#p001/t002/ccccc3') == 'm2' }
-  parked = ledger['mail'].find { |m| m['m'] == 'm2' && m['text'].include?('workspace#p001/t002/ccccc3') }
-  t.check(parked && parked['text'].include?('日志') && question.(ledger, 'd5')['state']['state'] == 'answered', 'the parked change mailed to m2', ledger['mail'])
-  t.check(ledger['mail'].count { |m| m['text'].include?('ccccc3') } == 1, 'the answered step is mailed once, not listed again', ledger['mail'])
-  puts 'ok routing: inherited, step override, unowned -> 待确认 (one per node), N with one M, answer assigns'
+  t.check(ledger['mail'].count { |m| m['text'].include?('ccccc3') } == 1, 'mailed once', ledger['mail'])
+  puts 'ok routing: inherited, step override, N with one M; steps without an M are asked about in the reply'
 
   # 3. m stop / m start.
-  t.open('n1')
   t.wait_for('m1 runs') { File.size?(t.peer('m1', '.json')) && t.alive?(t.pids('m1').last) }
   row = t.run('m1', ['start', 'workspace#p001/t001/aaaaa1'])
   t.check(row['status'].zero?, 'an open change for m1', row)
   row = t.run('c-main', ['m', 'stop', 'm1'])
-  t.check(row['status'].zero? && row['out'].include?('已进待确认 d6'), 'm stop with open changes asks first', row)
+  t.check(row['status'] == 1 && row['err'].include?('m1 还有在途变更 c1') && row['err'].include?('`m stop m1 --force`'), 'm stop with open changes: ask first', row)
   row = t.run('c-main', ['m', 'stop', 'm2'])
   t.check(row['status'].zero? && row['out'].include?('m2 已停'), 'an idle M stops at once', row)
-  t.saved('m2 stopped, d6 pending') { |l| l.dig('agents', 'm2', 'stopped_by_main') && question.(l, 'd6') }
-  before = t.pids('m1').size
-  focus.call('d6')
-  # m1 has an open change and is not stopped: gsdv brings it back on start.
-  t.wait_for('m1 running after the restart', 60) { t.pids('m1').size > before && t.alive?(t.pids('m1').last) }
+  ledger = t.saved('m2 stopped') { |l| l.dig('agents', 'm2', 'stopped_by_main') }
+  t.check(!ledger['agents']['m1']['stopped_by_main'] && ledger.fetch('questions', {}).empty?, 'm1 untouched, nothing in 待确认', ledger['agents']['m1'])
   pid = t.pids('m1').last
-  row = t.run('c-main', ['answer', 'd6', '--yes'])
-  t.check(row['status'].zero? && row['out'].include?('m1 已强行停下'), 'confirm the stop', row)
+  row = t.run('c-main', ['m', 'stop', 'm1', '--force'])
+  t.check(row['status'].zero? && row['out'].include?('m1 已停'), 'the user agreed', row)
   t.wait_for('m1 process gone', 20) { !t.alive?(pid) }
   t.saved('m1 stopped by main') { |l| l.dig('agents', 'm1', 'stopped_by_main') }
   before = t.pids('m2').size
@@ -192,7 +169,7 @@ NmkV2Tui.run('proposals', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   t.check(row['status'].zero? && row['out'].include?('m2 已启动'), 'm start', row)
   t.wait_for('m2 started') { t.pids('m2').size > before }
   t.saved('m2 no longer stopped') { |l| !l.dig('agents', 'm2', 'stopped_by_main') }
-  puts 'ok m stop / m start: asks first with open changes, idle M stops at once, start brings it back'
+  puts 'ok m stop / m start: --force with open changes, idle M stops at once, start brings it back'
 
   # 4. A plain agent's `spec submit`: several M and no owner -> ask the user; --m picks one.
   plain = File.join(t.peers, 'plain.json')
@@ -203,6 +180,11 @@ NmkV2Tui.run('proposals', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
     out, err, status = Open3.capture3(scope, File.join(t.run_dir, 'gsdv'), 'spec', 'submit', *argv)
     {'status' => status.exitstatus, 'out' => out, 'err' => err}
   end
+  body = File.join(files, 'plain.md')
+  File.write(body, "告警静默。\n")
+  out, err, status = Open3.capture3(scope, File.join(t.run_dir, 'gsdv'), 'spec', 'add-step', 'workspace#p001/t002', '--title', '静默', '--file', body)
+  t.check(status.success? && out.include?('没有 M 负责') && out.include?('已进待确认 d1'), 'a plain agent\'s step asks in 待确认', [out, err])
+  added = out[%r{workspace#p001/t002/[0-9a-z]{6}}]
   row = plain_submit.call('workspace#p001/t002/eeeee5', '加告警')
   t.check(row['status'] == 1 && row['err'].include?('workspace#p001/t002/eeeee5 没有归哪个 M，工作区有多个 M（m1、m2、m3）') &&
           row['err'].include?('在对话里问用户交给哪个 M，再带 `--m M` 重试'), 'ambiguous M: the plain agent is told to ask the user', row)
@@ -214,7 +196,10 @@ NmkV2Tui.run('proposals', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   ledger = t.saved('eeeee5 belongs to m2') { |l| l.dig('doc_owner', 'workspace#p001/t002/eeeee5') == 'm2' }
   t.check(ledger['mail'].any? { |m| m['m'] == 'm2' && m['kind'] == 'request' && m['text'].include?('普通 agent') && m['text'].include?('加告警') },
           'm2 gets the request mail', ledger['mail'])
-  puts 'ok plain agent spec submit: several M -> ask the user; --m m2 hands the step to m2'
-  puts 'PASS nmk_proposals'
+  t.check(ledger.dig('questions', 'd1', 'state', 'state') == 'pending' && ledger['questions']['d1']['text'].include?('misc 有 1 个 step'), 'the item asks for the one left', ledger['questions'])
+  t.check(plain_submit.call(added, '静默', '--m', 'm2')['status'].zero?, 'the added step goes too')
+  t.saved('nothing left to ask') { |l| l.dig('questions', 'd1', 'state', 'state') != 'pending' }
+  puts 'ok plain agent: add-step raises one item; submit with several M -> ask the user; --m m2 hands the step to m2'
+  puts 'PASS nmk_commands'
 end
 RUBY

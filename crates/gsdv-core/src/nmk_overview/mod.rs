@@ -59,7 +59,7 @@ pub struct WorkRow {
     pub group: Group,
     /// Its title, e.g. "c12 重名处理".
     pub title: String,
-    /// Its M, e.g. Some("m1"); None for a step no M owns and an item of gsdv or a main dialogue.
+    /// Its M, e.g. Some("m1"); None for a step no M owns and an item of gsdv.
     pub m: Option<String>,
     /// What happened, oldest first; empty for a step not started.
     pub bars: Vec<Bar>,
@@ -174,11 +174,7 @@ pub fn build(source: &OverviewSource<'_>) -> Overview {
     let mut count: HashMap<&str, (usize, usize)> = HashMap::new();
     for step in source.requirements {
         if step.kind == WorkflowAgentTargetKind::Step {
-            let owner = ledger.owner_of(&step.spec_id);
-            let ns = owner
-                .and_then(|m| ledger.agents.get(m))
-                .map_or(MAIN_NS, |agent| agent.ns.as_str());
-            let (done, all) = count.entry(ns).or_default();
+            let (done, all) = count.entry(ledger.ns_of(&step.spec_id)).or_default();
             *done += usize::from(step.completed);
             *all += 1;
         }
@@ -350,9 +346,9 @@ fn bars(spans: &[Span<'_>], name: &dyn Fn(&str) -> String, language: AppLanguage
     bars
 }
 
-/// The row of a pending question no change row shows: a proposal, the lease, a second question
-/// on one change. Titled by who asked (a K by its M). Example: d9 of c-main -> {title: "Main
-/// 主对话", text: "等你：新建 NS search？", question: d9}.
+/// The row of a pending question no change row shows: which M, the lease, a second question on one
+/// change. Titled by who asked (a K by its M). Example: d9 of m1 -> {title: "d9 m1 alpha", text:
+/// "等你：先做哪个？", question: d9}.
 fn question_row(
     source: &OverviewSource<'_>,
     id: &str,
@@ -362,19 +358,11 @@ fn question_row(
     let m = question.asker.m().map(str::to_owned);
     let title = match &question.asker {
         Asker::Gsdv => "gsdv".to_owned(),
-        Asker::Main { .. } => {
-            let ns = ledger.ns.get(&question.ns).map(|ns| ns.label.as_str());
-            format!(
-                "{} {}",
-                ns.unwrap_or(&question.ns),
-                crate::i18n::text(language, "Main dialogue")
-            )
-        }
         Asker::M { id } | Asker::K { m: id, .. } => m_name(ledger, id),
     };
     let text = question.text.trim().lines().next().unwrap_or_default();
     let node = match &question.kind {
-        QKind::Route { node, .. } => Some(node.clone()),
+        QKind::Route { node } => Some(node.clone()),
         _ => question
             .change
             .as_ref()

@@ -1,0 +1,242 @@
+#!/bin/sh
+# From a new repository to work under way without one click on 待确认, and who asks which M when
+# nobody is talking (docs/nmk-v2.md §1, §6, §7), through the real TUI, socket, ledger and loads with
+# the fake provider v2:
+#   1. story: Search's main dialogue writes a new repository's root, a project and an empty task:
+#      no 待确认, tab N of Search lists the three (NS Main does not); a click on the task creates its
+#      N, bound to no document but that one, which starts with one prompt and a role prompt naming
+#      the document and its file; the N adds two steps: its reply tells it to ask the user, still no
+#      待确认; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
+#      and starts them; the N opened again is the same with its conversation, bound to that M;
+#   2. a direct commit of a project with two tasks (steps in both) in NS Main raises one item, for
+#      the project, recommending the only M; a later step under it adds none, the item counts it; the
+#      click pastes how to settle it; `answer --yes` hands the project over in one mail;
+#   3. a direct commit without a step asks nothing; its first step does (two M, none fits: --yes is
+#      refused, `--yes NAME` creates one); ticked by a direct commit the item goes; `--no` leaves the
+#      node alone; `assign` settles the item of its node; a project changed above a pending item
+#      takes it in;
+#   4. a finished task sits behind 「finished」, a click there opens its N; a renamed document
+#      renames its N;
+#   5. a ledger of an older gsdv: items for repository, project and task become one, items with
+#      nothing to do and proposals go, also as the NS's focus.
+# Example: tests/e2e/third_party/nmk_doc_n.sh [path/to/gsdv]
+set -eu
+cd "$(dirname "$0")/../../.."
+exec ruby - "$@" <<'RUBY'
+require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
+
+LEDGER = {ns: {search: {label: 'Search'}},
+          agents: {'c-search' => {ns: 'search', role: 'main', label: 'Search'},
+                   'm1' => {ns: 'main', role: 'm', label: 'alpha'}},
+          branches: {repos: {'' => 'main', 'libs/index' => 'main'}}, serials: {m: 1}}
+
+NmkV2Tui.run('doc-n', LEDGER) do |t|
+  t.add_files('gsdv-spec/ps/p001.shop/root.md' => "# shop\n\n商店。\n")
+  repo = File.join(t.workspace, 'libs', 'index')
+  FileUtils.mkdir_p(repo)
+  File.write(File.join(repo, 'README.md'), "# index\n")
+  [%w[init -q -b main], ['config', 'user.name', 'NMK Fixture'], ['config', 'user.email', 'nmk@example.test'],
+   %w[add -A], %w[commit -qm first]].each { |args| system(t.git_env, 'git', '-C', repo, *args) || raise('nested repository') }
+  File.open(File.join(t.workspace, '.git', 'info', 'exclude'), 'a') { |file| file.puts '/libs/' }
+  files = File.join(t.run_dir, 'files')
+  FileUtils.mkdir_p(files)
+  file = lambda do |name, text|
+    path = File.join(files, name)
+    File.write(path, text)
+    path
+  end
+  # `gsdv nmk --json …` of agent `id`, refused never. Example: json.('n1', 'spec', 'init', …)['spec_id'].
+  json = lambda do |id, *argv|
+    row = t.run(id, ['--json', *argv, *(argv.first == 'spec' ? ['--why', 'E2E'] : [])])
+    t.check(row['status'].zero?, "#{id} #{argv.first(3).join(' ')}", row)
+    JSON.parse(row['out'])
+  end
+  asked = ->(ledger = t.ledger) { ledger.fetch('questions', {}).select { |_, q| q.dig('state', 'state') == 'pending' } }
+  mail_to = ->(m, ledger = t.ledger) { ledger.fetch('mail', []).select { |row| row['m'] == m } }
+  # The upper lists of the left column (the feed below names documents too).
+  upper = -> { t.screen.split('Pending (').first }
+  # A direct commit on the spec branch; the terminal regains the focus, so gsdv looks at once.
+  direct = lambda do |what, files, &block|
+    t.add_files(files)
+    t.keys('-l', "\e[I")
+    t.saved(what, 50, &block)
+  end
+
+  t.start
+  t.baseline
+
+  # 1. The story.
+  t.open('c-search')
+  json.('c-search', 'spec', 'init', 'index', '--file', file.('root.md', "# index\n\n搜索索引库。\n"))
+  project = json.('c-search', 'spec', 'add-project', 'index', '--name', 'core', '--file', file.('core.md', "# core\n\n核心。\n"))['spec_id']
+  row = t.run('c-search', ['spec', 'add-task', project, '--name', '增量更新', '--file', file.('task.md', "# 增量更新\n\n只写改动的部分。\n")])
+  task = row['out'][%r{已写入 (index#\S+/[0-9a-z]+)}, 1]
+  t.check(row['status'].zero? && task && !row['out'].include?('待确认') && !row['out'].include?('没有 M'), 'an empty task needs no M', row)
+  ledger = t.saved('the three documents belong to Search') { |l| ['index', project, task].all? { |id| l.dig('doc_seen', id, 'ns') == 'search' } }
+  t.check(asked.(ledger).empty?, 'nothing in 待确认 for documents without a step', ledger['questions'])
+  t.keys('F7')
+  t.tab('search', 'N')
+  lines = ['index', 'core', '增量更新'].map { |title| t.find_text(/ #{title} +>_/)[1] }
+  t.check(lines == lines.sort, 'repository, project, task in order', t.screen)
+  t.tab('main', 'N')
+  t.find_text(/ shop +>_/)
+  t.check(!upper.().include?('增量更新'), 'NS Main does not list them', t.screen)
+  puts 'ok repository, project, empty task: no 待确认; listed in the tab N of the NS that wrote them'
+
+  t.open_doc_n('search', '增量更新')
+  n = t.saved('the task\'s N') { |l| l['agents'].find { |_, agent| agent['node'] == task } }['agents'].find { |_, agent| agent['node'] == task }.first
+  agent = t.ledger['agents'][n]
+  t.check(agent.values_at('ns', 'role', 'label') == ['search', 'n', '增量更新'], 'its NS, role and name', agent)
+  t.wait_for('the N started') { File.size?(t.peer(n, '.json')) && t.rows(n, '.inputs').any? }
+  prompt = t.argv(n).join("\n")
+  document = prompt[/文件 (\S+?)（只读/, 1]
+  t.check(prompt.include?("你是这份 task 文档的 N：#{task}「增量更新」") && document && File.read(document).include?('只写改动的部分。'), 'the role prompt names the document and its file', prompt)
+  first = t.rows(n, '.inputs')
+  t.check(first.size == 1 && first[0]['via'] == 'argv' && first[0]['text'].include?('用户刚点开你负责的那份文档') && first[0]['text'].include?('只用一句话'), 'one first prompt', first)
+  t.find_text("Search · N 增量更新 (#{n})")
+  puts 'ok a click on the task creates and opens its N, which is told its document'
+
+  step = ->(title) { file.("#{title}.md", "#{title}的说明。\n\n### 需要验证如下\n#### #{title} case\n可用。\n") }
+  row = t.run(n, ['spec', 'add-step', task, '--title', '记录水位', '--file', step.('记录水位')])
+  t.check(row['status'].zero? && row['out'].include?('增量更新 有 1 个 step 还没有 M。现在就问用户：这个 NS 还没有 M，要不要新建一个来做？') &&
+          row['out'].include?("`assign #{task} --new 名字`"), 'the reply tells it to ask', row)
+  row = t.run(n, ['spec', 'add-step', task, '--title', '只写改动', '--file', step.('只写改动')])
+  t.check(row['out'].include?('有 2 个 step 还没有 M'), 'both steps counted', row)
+  t.check(asked.().empty? && !t.ledger['agents'].key?('m2'), 'asked in the conversation, not in 待确认', t.ledger['questions'])
+  t.keys('F7')
+  t.tab('search', 'N')
+  t.find_text(/ 增量更新 +No M >_/)
+  row = t.run(n, ['assign', task, '--new', 'indexer'])
+  t.check(row['status'].zero? && row['out'].include?('新建了 m2「indexer」') && row['out'].include?('2 个没完成的 step 已发信给它'), 'assign --new', row)
+  ledger = t.saved('m2 owns the task') { |l| l.dig('doc_owner', task) == 'm2' && !mail_to.('m2', l).empty? }
+  t.check(ledger.dig('agents', 'm2').values_at('ns', 'label') == %w[search indexer], 'm2 of Search', ledger['agents']['m2'])
+  mails = mail_to.('m2', ledger)
+  t.check(mails.size == 1 && mails[0]['kind'] == 'assigned' && mails[0]['text'].include?('「记录水位」') && mails[0]['text'].include?('「只写改动」'), 'one mail with both steps', mails)
+  t.check(ledger['doc_seen'][task]['ns'].nil?, 'the M\'s NS is the document\'s: nothing else recorded', ledger['doc_seen'][task])
+  t.wait_for('m2 started for its mail', 60) { File.size?(t.peer('m2', '.json')) }
+  t.check(t.run('m2', ['inbox'])['out'].include?('[接手]'), 'm2 reads it')
+  mails[0]['text'].scan(%r{#{Regexp.escape(task)}/[0-9a-z]{6}}).uniq.each { |node| t.check(t.run('m2', ['start', node])['status'].zero?, "m2 starts #{node}") }
+  ledger = t.saved('two changes of m2') { |l| l.fetch('changes', {}).values.count { |c| c['m'] == 'm2' && c['ns'] == 'search' } == 2 }
+  t.check(t.events('pending').empty? && ledger.fetch('questions', {}).empty?, 'not one click on 待确认', t.events('pending'))
+  row = t.run(n, ['spec', 'add-step', task, '--title', '回收旧段', '--file', step.('回收旧段')])
+  t.check(row['out'].include?('→ m2') && !row['out'].include?('没有 M'), 'with an M: the document mail as ever', row)
+  t.check(t.run('c-search', ['status'])['out'].include?("N #{n}「增量更新」（文档 #{task}）在跑 → m2"), 'the N is bound to the task\'s M')
+  t.check(t.run(n, ['assign', task, 'm1'])['err'].include?('already belongs to m2'), 'an N does not take a document from its M')
+  session = t.rows(n, '.sessions').last['thread']
+  t.restart
+  t.open(n)
+  t.check(t.rows(n, '.sessions').last.values_at('thread', 'resumed') == [session, true] && t.ledger['agents'].count { |_, a| a['node'] == task } == 1, 'the same N with its conversation', t.rows(n, '.sessions'))
+  sleep 1
+  t.check(t.rows(n, '.inputs').count { |input| input['via'] == 'argv' } == 1, 'no first prompt on a resumed session', t.rows(n, '.inputs'))
+  puts 'ok the N\'s steps: asked in its reply, assign --new creates the M, one mail, both started, no click on 待确认'
+
+  # 2. Nobody talks: one item, for the topmost document.
+  plan = 'gsdv-spec/ps/p003.plan'
+  steps = ->(title, *ids) { "# #{title}\n\n#{title}。\n\n" + ids.map { |id| "## [ ]#{id} #{id}\n\n#{id}。\n" }.join("\n") }
+  ledger = direct.('one item for the project', {"#{plan}/root.md" => "# plan\n\n计划。\n", "#{plan}/t001.task-a.md" => steps.('a', 'aaaaa1', 'aaaaa2'),
+                                                 "#{plan}/t002.task-b.md" => steps.('b', 'bbbbb1')}) { |l| asked.(l).any? }
+  sleep 1
+  t.check(asked.().size == 1, 'one item for repository-wide work, not one per level', asked.())
+  id, item = asked.().first
+  t.check(item.values_at('ns', 'recommend', 'options') == ['main', 'm1', ['m1']] && item['kind'] == {'kind' => 'route', 'node' => 'workspace#p003'} &&
+          item['text'] == 'plan 有 3 个 step 要做：交给 m1「alpha」？（这个 NS 只有它一个 M）', 'the item', item)
+  ledger = direct.('the item counts the new step', {"#{plan}/t002.task-b.md" => steps.('b', 'bbbbb1', 'bbbbb2')}) { |l| l.dig('questions', id, 'text').include?('4 个 step') }
+  t.check(asked.(ledger).keys == [id], 'a change below adds nothing', asked.(ledger))
+  t.keys('F7')
+  t.click_text(/#{id} gsdv /)
+  t.wait_for('the item pasted', 60) { t.rows('c-main', '.inputs').any? { |input| input['text'].include?("这是待确认 #{id}：plan 有 4 个 step") } }
+  text = t.rows('c-main', '.inputs').last['text']
+  t.check(text.include?("`gsdv nmk answer #{id} --yes`（交给 m1") && text.include?("`gsdv nmk answer #{id} --no <原因>`"), 'how to settle it', text)
+  t.check(t.run('c-main', ['status'])['out'].include?("⚠ 待指定 M：workspace#p003 没有 M → 待确认 #{id}"), 'status shows it')
+  t.check(t.run('c-main', ['docs', 'workspace#p003'])['out'].include?("「plan」 · 未指定 M · 待指定 M（#{id}）"), 'docs shows it on its node')
+  t.check(t.run('c-main', ['questions'])['out'].include?("#{id} [焦点] gsdv · 指定 M：workspace#p003 还没有 M · plan 有 4 个 step"), 'questions lists it')
+  row = t.run('c-main', ['answer', id, 'yes please'])
+  t.check(row['status'] == 1 && row['err'].include?('no agent yes please'), 'words name no M', row)
+  row = t.run('c-main', ['answer', id, '--yes'])
+  t.check(row['status'].zero? && row['out'].include?('workspace#p003 交给 m1；4 个没完成的 step 已发信给它'), '--yes takes the recommendation', row)
+  ledger = t.saved('the project is m1\'s') { |l| l.dig('doc_owner', 'workspace#p003') == 'm1' }
+  t.check(asked.(ledger).empty? && mail_to.('m1', ledger).size == 1, 'answered, one mail', [asked.(ledger), mail_to.('m1', ledger)])
+  puts 'ok a direct commit: one item for the topmost document, kept current; --yes hands it over in one mail'
+
+  # 3. Its reason comes and goes.
+  t.check(t.run('c-main', ['m', 'new', 'beta'])['out'].include?('m3「beta」'), 'a second M in Main')
+  t.check(t.run('c-main', %w[assign workspace#p001 m3])['status'].zero?, 'both M own a project of the repository')
+  other = 'gsdv-spec/ps/p004.other'
+  t.add_files("#{other}/root.md" => "# other\n\n别的。\n", "#{other}/t001.task-x.md" => "# x\n\n还没想好。\n")
+  t.keys('-l', "\e[I")
+  t.saved('the empty task seen', 50) { |l| l['doc_seen'].key?('workspace#p004/t001') }
+  sleep 1
+  t.check(asked.().empty?, 'no step, no item', asked.())
+  ledger = direct.('its first step asks', {"#{other}/t001.task-x.md" => steps.('x', 'xxxxx1')}) { |l| asked.(l).any? }
+  id, item = asked.(ledger).first
+  t.check(item['kind']['node'] == 'workspace#p004/t001' && item['options'] == %w[m1 m3] && item['recommend'].nil? && item['text'].include?('交给哪个 M'), 'no M fits clearly', item)
+  t.keys('F7')
+  t.click_text(/#{id} gsdv /)
+  t.saved('the focus') { |l| l.dig('ns', 'main', 'focus') == id }
+  row = t.run('c-main', ['answer', id, '--yes'])
+  t.check(row['status'] == 1 && row['err'].include?("answer #{id} --yes NAME"), '--yes without a recommendation is refused', row)
+  ledger = direct.('done, nothing left to ask', {"#{other}/t001.task-x.md" => steps.('x', 'xxxxx1').sub('[ ]', '[x]')}) { |l| asked.(l).empty? }
+  t.check(ledger['questions'][id]['state'].values_at('state', 'by') == %w[withdrawn gsdv] && ledger.dig('ns', 'main', 'focus').nil?, 'the item went with its reason', ledger['questions'][id])
+  ledger = direct.('a new step asks again', {"#{other}/t001.task-x.md" => steps.('x', 'xxxxx1', 'xxxxx2').sub('[ ]xxxxx1', '[x]xxxxx1')}) { |l| asked.(l).any? }
+  id = asked.(ledger).keys.first
+  t.click_text(/#{id} gsdv /)
+  t.saved('the focus') { |l| l.dig('ns', 'main', 'focus') == id }
+  t.check(t.run('c-main', ['answer', id, '--no', '先放着'])['status'].zero?, '--no')
+  ledger = t.saved('left without an M') { |l| l.dig('questions', id, 'state', 'state') == 'rejected' }
+  t.check(ledger.dig('doc_owner', 'workspace#p004/t001').nil?, 'no owner', ledger['doc_owner'])
+  ledger = direct.('another step, another item', {"#{other}/t001.task-x.md" => steps.('x', 'xxxxx1', 'xxxxx2', 'xxxxx3').sub('[ ]xxxxx1', '[x]xxxxx1')}) { |l| asked.(l).any? }
+  low = asked.(ledger).keys.first
+  ledger = direct.('the project takes it in', {"#{other}/root.md" => "# other\n\n别的，写清楚了。\n"}) { |l| asked.(l).values.any? { |q| q['kind']['node'] == 'workspace#p004' } }
+  top = asked.(ledger).keys.first
+  t.check(asked.(ledger).size == 1 && ledger['questions'][low]['state']['reason'] == "并入 #{top}", 'one item, the higher one', ledger['questions'])
+  row = t.run('c-main', ['assign', 'workspace#p004', 'm3'])
+  t.check(row['status'].zero? && row['out'].include?("待确认 #{top} 一并结了"), 'assign settles it', row)
+  puts 'ok items: none without a step, gone with their reason, --no leaves it, one per piece of work, assign settles'
+
+  # 4. A finished task; a renamed one.
+  done = 'gsdv-spec/ps/p005.old'
+  t.add_files("#{done}/root.md" => "# old\n\n旧的。\n", "#{done}/t001.task-legacy.md" => steps.('legacy', 'ddddd1').sub('[ ]', '[x]'))
+  t.keys('-l', "\e[I")
+  t.saved('the finished project seen', 50) { |l| l['doc_seen'].key?('workspace#p005/t001') }
+  t.keys('F7')
+  t.tab('main', 'N')
+  t.find_text(/▸ 2 finished/)
+  t.check(!upper.().include?('legacy'), 'finished documents are behind it', t.screen)
+  t.click_text(/▸ 2 finished/)
+  t.find_text(/old \/ legacy +>_/)
+  x, y, = t.find_text(/old \/ legacy/)
+  t.click(x, y)
+  ledger = t.saved('the finished task\'s N') { |l| l['agents'].values.any? { |a| a['node'] == 'workspace#p005/t001' } }
+  late = ledger['agents'].find { |_, a| a['node'] == 'workspace#p005/t001' }.first
+  t.check(ledger['agents'][late]['ns'] == 'main', 'written by nobody here: the NS it was opened in', ledger['agents'][late])
+  t.keys('F7')
+  t.find_text(/ legacy +In use >_/)
+  t.check(!upper.().include?('finished'), 'with an N it stands in the tree', t.screen)
+  t.check(system(t.git_env, 'git', '-C', t.workspace, 'mv', "#{done}/t001.task-legacy.md", "#{done}/t001.task-archive.md"), 'rename')
+  ledger = direct.('the N follows its document', {"#{done}/t001.task-archive.md" => steps.('archive', 'ddddd1').sub('[ ]', '[x]')}) { |l| l.dig('agents', late, 'label') == 'archive' }
+  puts 'ok finished documents behind a line, still clickable; an N is named after its document'
+
+  # 5. What an older gsdv left.
+  side = 'gsdv-spec/ps/p006.side'
+  t.stop
+  t.add_files("#{side}/root.md" => "# side\n\n旁支。\n", "#{side}/t001.task-y.md" => steps.('y', 'yyyyy1'), "#{side}/t002.task-z.md" => "# z\n\n空的。\n")
+  route = ->(node, n) { {ns: 'main', asker: {role: 'gsdv'}, kind: {kind: 'route', node: node, editor: 'c-main'}, text: "文档 #{node} 变了", detail: '新增', at: n, state: {state: 'pending'}} }
+  own = ->(kind, state) { {ns: 'main', asker: {role: 'main', id: 'c-main'}, kind: kind, text: '提议', at: 1, state: state} }
+  value = t.ledger
+  value['doc_seen'].merge!('workspace#p006' => {repo: '', digest: 1}, 'workspace#p006/t001' => {repo: '', digest: 1}, 'workspace#p006/t001/yyyyy1' => {repo: '', digest: 1}, 'workspace#p006/t002' => {repo: '', digest: 1})
+  value['questions'].merge!('d90' => route.('workspace#p006', 90), 'd91' => route.('workspace#p006/t001', 91), 'd92' => route.('workspace#p006/t001/yyyyy1', 92),
+                            'd93' => route.('workspace#p003/t001', 93), 'd94' => route.('workspace#gone', 94),
+                            'd95' => own.({kind: 'proposal', proposal: {type: 'new_m', label: 'gamma'}}, {state: 'pending'}),
+                            'd96' => own.({kind: 'confirm_stop_m', m: 'm1'}, {state: 'confirmed', at: 2}))
+  value['serials']['question'] = 96
+  value['ns']['main']['focus'] = 'd95'
+  File.write(t.ledger_path, JSON.pretty_generate(value))
+  t.start
+  ledger = t.saved('the old items settled', 60) { |l| asked.(l).keys == ['d90'] }
+  states = ->(ids) { ids.map { |one| ledger.dig('questions', one, 'state', 'state') } }
+  t.check(states.(%w[d91 d92 d93 d94]) == %w[withdrawn withdrawn answered withdrawn] && (ledger['questions'].keys & %w[d95 d96]).empty?, 'old kinds', ledger['questions'].slice('d91', 'd92', 'd93', 'd94', 'd95', 'd96'))
+  t.check(ledger['questions']['d90']['text'].start_with?('side 有 1 个 step 要做') && ledger.dig('ns', 'main', 'focus').nil?, 'the one left says it in today\'s words', ledger['questions']['d90'])
+  puts 'ok an older ledger: one item left of three levels, the settled and the pointless gone, no proposals'
+  puts 'PASS nmk_doc_n'
+end
+RUBY

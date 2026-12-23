@@ -99,6 +99,15 @@ fn task_digest(label: &str, desc: &str, references: &str) -> u64 {
 }
 
 impl NmkRequirement {
+    /// Its title in lists: a repository by its name, everything else by its own title. Example:
+    /// repository shop with "# 商店" -> "shop"; "## [ ]a1b2c3 导出 " -> "导出".
+    pub fn title(&self) -> &str {
+        match self.kind {
+            WorkflowAgentTargetKind::Repo if !self.spec_id.is_empty() => &self.spec_id,
+            _ => self.label.trim(),
+        }
+    }
+
     /// Open the Markdown behind a navigation label, e.g. Task -> task description, Step -> fragment.
     /// The workspace row has no document: None.
     pub fn markdown_target(&self) -> Option<crate::workflow::WorkflowSelectionTarget> {

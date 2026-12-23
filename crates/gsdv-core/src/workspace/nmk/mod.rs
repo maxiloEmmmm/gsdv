@@ -29,6 +29,7 @@ mod ledger;
 mod line;
 mod load_check;
 mod mail_archive;
+mod node_n;
 mod nodes;
 mod overview;
 mod pause;
@@ -284,8 +285,9 @@ impl WorkspaceRuntime {
     }
     /// Apply an event from the application's drain, whatever view the workspace shows; then
     /// bring what follows from the ledger in line with it: `--cmd` runs nobody waits for end,
-    /// changes get the time they entered their state, M processes start or stop, the phase
-    /// everything is in goes to the journal, trees of closed changes go.
+    /// changes get the time they entered their state, what no longer fits the documents is
+    /// corrected, M processes start or stop, the phase everything is in goes to the journal, trees
+    /// of closed changes go.
     /// Example: `SocketReady` -> the awake guard starts; a first mail to m1 -> m1
     /// starts.
     pub fn handle(&mut self, event: RuntimeEvent) {
@@ -294,6 +296,7 @@ impl WorkspaceRuntime {
         for index in 0..self.slots.len() {
             self.nmk_end_stale_runs(index);
             self.nmk_stamp_states(index);
+            self.nmk_follow_docs(index);
         }
         self.nmk_reconcile_all();
         for index in 0..self.slots.len() {

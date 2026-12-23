@@ -19,6 +19,11 @@ pub struct DocSeen {
     /// Digest of its own text (title and body, not its children, checkbox or case IDs), e.g.
     /// 0x3f2a….
     pub digest: u64,
+    /// The NS whose main dialogue or N wrote this document last, kept only while no M owns it
+    /// (then the M's NS is the document's), e.g. Some("search"); never on a step, which is part of
+    /// its task's document. Read through [`Ledger::ns_home`]; cleared by `binding.rs` (`assign`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ns: Option<String>,
 }
 
 /// One node of a load, e.g. {id: "shop#p1/t1/a1b2c3", repo: "svc/shop", digest: 0x3f2a…,
@@ -46,9 +51,10 @@ pub struct DocsRead {
     pub bare: BTreeMap<PathBuf, String>,
     /// The nodes of `read`.
     pub nodes: Vec<DocRead>,
-    /// Nodes gsdv wrote for an agent since the last load, by graph ID: edits also where the rest
-    /// is a baseline, e.g. {"new"} after `spec init new`.
-    pub written: BTreeSet<String>,
+    /// Nodes gsdv wrote for an agent since the last load, by graph ID, with that agent's NS (None
+    /// for a plain agent): edits also where the rest is a baseline, e.g. {"new": Some("main")}
+    /// after c-main's `spec init new`.
+    pub written: BTreeMap<String, Option<String>>,
 }
 
 /// What a load changed against the last one seen, as graph IDs in tree order.
@@ -68,6 +74,28 @@ pub struct DocDiff {
 pub fn doc_parent(node: &str) -> Option<&str> {
     let at = node.rfind('/').or_else(|| node.rfind('#'))?;
     Some(&node[..at])
+}
+
+/// Whether node `node` is `top` or below it, by graph ID, e.g. ("shop#p1/t1/a1", "shop#p1")
+/// -> true; ("shop#p10", "shop#p1") -> false.
+pub fn at_or_below(node: &str, top: &str) -> bool {
+    node == top
+        || node
+            .strip_prefix(top)
+            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('#'))
+}
+
+/// The document a node is written in: a step's task, else the node itself. Example:
+/// "shop#p1/t1/a1b2c3" -> "shop#p1/t1"; "shop#p1" -> "shop#p1"; "shop" -> "shop".
+pub fn document_of(node: &str) -> &str {
+    let step = node
+        .rsplit_once('#')
+        .is_some_and(|(_, path)| path.matches('/').count() == 2);
+    if step {
+        doc_parent(node).unwrap_or(node)
+    } else {
+        node
+    }
 }
 
 impl Ledger {
@@ -109,7 +137,7 @@ impl Ledger {
     /// Example: baseline {s1: 1} and a load of the same repo with {s1: 2, s2: 5} -> {changed:
     /// [s1], added: [s2]}; a repository read for the first time, or from another branch that
     /// lacks s1 -> nothing of it; one recorded as bare on that branch before -> all its nodes
-    /// added.
+    /// added. A document written for an agent notes that agent's NS while no M owns it.
     pub fn see_docs(&mut self, load: DocsRead) -> DocDiff {
         let DocsRead {
             read,
@@ -131,7 +159,7 @@ impl Ledger {
                 first.insert(repo.clone());
             }
         }
-        let baseline = |repo: &PathBuf, id: &str| first.contains(repo) && !written.contains(id);
+        let baseline = |repo: &PathBuf, id: &str| first.contains(repo) && !written.contains_key(id);
         let mut diff = DocDiff::default();
         let now: BTreeSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
         let gone: BTreeSet<String> = self
@@ -165,7 +193,17 @@ impl Ledger {
                 Some(_) => diff.changed.push(id.clone()),
                 None => diff.added.push(id.clone()),
             }
-            self.doc_seen.insert(id, DocSeen { repo, digest });
+            let ns = self.doc_seen.remove(&id).and_then(|seen| seen.ns);
+            self.doc_seen.insert(id, DocSeen { repo, digest, ns });
+        }
+        for (node, ns) in written {
+            let document = document_of(&node);
+            if ns.is_some()
+                && self.owner_of(document).is_none()
+                && let Some(seen) = self.doc_seen.get_mut(document)
+            {
+                seen.ns = ns;
+            }
         }
         diff
     }

@@ -324,6 +324,31 @@ impl WorkspaceRuntime {
     }
 }
 
+/// Where the changed nodes of a spec write went: a line per node with an M; for those without one
+/// what to ask the user now ([`crate::nmk_ledger::WhichM::hint`], a main dialogue's or N's write)
+/// or the 待确认 it raised (a plain agent's). Example: [{"node": s1, "m": "m1"}] and without_m
+/// ["导出 有 2 个 step 还没有 M。…"] -> ["文档变更 s1 → m1", "导出 有 2 个 step 还没有 M。…"].
+fn routed_lines(value: &Value) -> Vec<String> {
+    let list = |key: &str| value[key].as_array().into_iter().flatten();
+    let mut lines: Vec<String> = list("routed")
+        .filter_map(|routed| {
+            let (node, m) = (routed["node"].as_str()?, routed["m"].as_str()?);
+            Some(match routed["change"].as_str() {
+                Some(change) => format!("文档变更 {node} → {m}（挂在 {change} 上）"),
+                None => format!("文档变更 {node} → {m}"),
+            })
+        })
+        .collect();
+    lines.extend(list("without_m").filter_map(|one| Some(one["hint"].as_str()?.to_owned())));
+    if let Some(question) = value["asked"]["question"].as_str() {
+        let node = value["asked"]["node"].as_str().unwrap_or_default();
+        lines.push(format!(
+            "没有 M 负责 {node}：已进待确认 {question}，由用户在主对话里定交给哪个 M"
+        ));
+    }
+    lines
+}
+
 /// The reply of a spec write as text and JSON: what was written where and what became of
 /// it. Example: {"node": "a1b2c3", "spec_id": "shop#p1/t1/a1b2c3", "commit": "3f2a…",
 /// "branch": "main", "routed": [{"node": …, "m": "m1"}]} -> "已写入 shop#p1/t1/a1b2c3（main
@@ -352,20 +377,7 @@ pub(super) fn spec_out(value: &Value) -> super::cmd::Out {
             value["branch"].as_str().unwrap_or_default()
         ));
     }
-    for routed in value["routed"].as_array().into_iter().flatten() {
-        let node = routed["node"].as_str().unwrap_or_default();
-        let line = match (routed["m"].as_str(), routed["question"].as_str()) {
-            (Some(m), _) => match routed["change"].as_str() {
-                Some(change) => format!("文档变更 {node} → {m}（挂在 {change} 上）"),
-                None => format!("文档变更 {node} → {m}"),
-            },
-            (None, Some(question)) => format!(
-                "文档变更 {node} 没有 M 负责：已进待确认 {question}，由主对话和用户定交给哪个 M"
-            ),
-            _ => continue,
-        };
-        lines.push(line);
-    }
+    lines.extend(routed_lines(value));
     for cancelled in value["cancelled"].as_array().into_iter().flatten() {
         match cancelled["error"].as_str() {
             Some(error) => lines.push(format!(

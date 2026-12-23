@@ -9,8 +9,8 @@ const NMK_RECONNECT_MAX_DELAY_MS = 8000;
  * Sends one NMK view action of a workspace and waits for the runtime's answer; a refusal
  * throws with its reason, and the next snapshot shows the effect.
  *
- * Example: ("abc", { type: "pending", id: "d1" }) -> resolves on 200; d1 answered already ->
- * throws "d1: d1 is no longer pending".
+ * Example: ("abc", { type: "pending", id: "d1" }) -> { ok: true, agent: null }; open_node of a task
+ * -> { ok: true, agent: "n3" }; d1 answered already -> throws "d1: d1 is no longer pending".
  */
 export async function postNmkAction(workspaceId, action) {
   const response = await fetch("/api/nmk/action", {
@@ -18,12 +18,13 @@ export async function postNmkAction(workspaceId, action) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ workspace_id: workspaceId, action }),
   });
+  const body = await response.json().catch(() => null);
   if (!response.ok) {
-    const body = await response.json().catch(() => null);
     throw new Error(
       body?.error?.message || t("NMK action failed: {status}", { status: response.status }),
     );
   }
+  return body;
 }
 
 /**
@@ -48,12 +49,12 @@ function liveGlyph(live) {
 }
 
 /**
- * Keeps the 文档 tree rows whose ancestors are all unfolded, marking rows that fold.
- * Every row starts folded.
+ * Keeps the rows of a tree whose ancestors are all unfolded, marking rows that fold.
+ * Every row starts folded. `key` names a row for `unfolded`.
  *
  * Example: [repo(0), task(1)] with repo folded -> [repo(fold)].
  */
-function visibleTreeRows(rows, unfolded) {
+function visibleTreeRows(rows, unfolded, key) {
   const visible = [];
   let hiddenBelow = Infinity;
   rows.forEach((row, index) => {
@@ -64,12 +65,31 @@ function visibleTreeRows(rows, unfolded) {
     hiddenBelow = Infinity;
     const next = rows[index + 1];
     const folds = !row.reference && Boolean(next) && (Number(next.depth) || 0) > depth;
-    visible.push({ row, folds });
-    if (folds && !unfolded.has(row.node)) {
+    const folded = folds && !unfolded.has(row[key]);
+    visible.push({ row, folds, folded });
+    if (folded) {
       hiddenBelow = depth;
     }
   });
   return visible;
+}
+
+/**
+ * The lines of tab N that show: a short list has folds only on 「已完成 N 个」.
+ *
+ * Example: { lines: [shop, 导出, "已完成 1 个", 退款], folds: false } -> shop, 导出, "已完成 1 个"
+ * (folded).
+ */
+function visibleNLines(tab, unfolded) {
+  if (tab.folds) {
+    return visibleTreeRows(tab.lines, unfolded, "key");
+  }
+  const done = tab.lines.findIndex((line) => line.fold !== null && !line.node);
+  const flat = done < 0 ? tab.lines : tab.lines.slice(0, done);
+  return [
+    ...flat.map((row) => ({ row, folds: false, folded: false })),
+    ...visibleTreeRows(done < 0 ? [] : tab.lines.slice(done), unfolded, "key"),
+  ];
 }
 
 /**
@@ -149,18 +169,31 @@ export default defineComponent({
     }
 
     /**
-     * Sends an action and shows a refusal (the runtime's reason) under the banner.
+     * Sends an action and shows a refusal (the runtime's reason) under the banner; null then.
      *
      * Example: { type: "pending", id: "d9" } answered already -> "d9: d9 is no longer pending".
      */
     async function act(action) {
       props.tab.actionError = "";
       try {
-        await postNmkAction(props.tab.workspaceId, action);
-        return true;
+        return await postNmkAction(props.tab.workspaceId, action);
       } catch (failure) {
         props.tab.actionError = failure instanceof Error ? failure.message : String(failure);
-        return false;
+        return null;
+      }
+    }
+
+    /**
+     * Click on a line of tab N: the N's page; a document without an N gets one first, which
+     * starts right away.
+     *
+     * Example: task 导出 without an N -> POST open_node, page n3 "N · 导出"; again -> page n3.
+     */
+    async function openN(ns, line) {
+      const id =
+        line.n?.id ?? (await act({ type: "open_node", ns: ns.id, node: line.key }))?.agent;
+      if (id) {
+        props.onOpenAgent(id, `N · ${line.n?.label ?? line.text}`, null);
       }
     }
 
@@ -298,10 +331,11 @@ export default defineComponent({
     /**
      * What the user has to see to on an agent, in gsdv's own words (no git identity, not
      * connected, target branch behind its remote).
-     * Example: renderNotes(main, "m1") -> one line per note; none -> [].
+     * Example: renderNotes("m1") -> one line per note; none -> [].
      */
-    function renderNotes(ns, id) {
-      return (ns.notes?.[id] || []).map((note) => (
+    function renderNotes(id) {
+      const notes = (snapshot.value?.ns ?? []).flatMap((ns) => ns.notes?.[id] ?? []);
+      return notes.map((note) => (
         <div class="nmk-page__status-line nmk-page__note" key={note}>
           {note}
         </div>
@@ -309,31 +343,67 @@ export default defineComponent({
     }
 
     /**
-     * Tab N: each N with `>_` and 在用 / 已休眠.
+     * The 「没有 M」 mark of a document row: steps no M owns on it, or, while folded, under it.
+     */
+    function renderNoM(row, folded) {
+      return row.no_m || (folded && row.no_m_below) ? (
+        <span class="nmk-page__mark">{t("No M")}</span>
+      ) : null;
+    }
+
+    /**
+     * Tab N: each document with its N's `>_` and 在用 / 已休眠, 「已完成 N 个」, the other N.
      */
     function renderN(ns, statuses) {
-      if (!ns.n.length) {
+      const rows = visibleNLines(ns.n, props.tab.unfolded);
+      if (!rows.length) {
         return <div class="nmk-page__empty">{t("No N yet")}</div>;
       }
-      return ns.n.map((n) => (
-        <div class="nmk-page__agent-row" key={n.id}>
-          <span class="nmk-page__glyph">{liveGlyph(n.live)}</span>
-          <span class="nmk-page__agent-name">
-            {n.id} · {n.label}
-          </span>
-          <button
-            type="button"
-            class="nmk-page__open"
-            aria-label={t("Open {name}", { name: n.id })}
-            onClick={() => props.onOpenAgent(n.id, `N · ${n.label}`, null)}
-          >
-            {">_"}
-          </button>
-          <span class="nmk-page__muted">{t(n.live.running ? "In use" : "Parked")}</span>
-          {renderNotes(ns, n.id)}
-          {statuses?.[n.id] ? <div class="nmk-page__status-line">{statuses[n.id]}</div> : null}
+      return (
+        <div class="nmk-page__tree">
+          {rows.map(({ row, folds, folded }) => {
+            const opens = row.node || row.n;
+            return [
+              <div
+                key={row.key}
+                class={{ "nmk-page__row": true, "nmk-page__row--parked": row.n && !row.n.live.running }}
+                data-node={row.node ? row.key : undefined}
+                style={{ paddingLeft: `${8 + row.depth * 16}px` }}
+                role="button"
+                aria-label={opens ? t("Open {name}", { name: row.text }) : undefined}
+                onClick={() => (opens ? openN(ns, row) : toggleRow(row.key))}
+              >
+                {folds || ns.n.folds ? (
+                  <span
+                    class="nmk-page__caret"
+                    onClick={(event) => {
+                      if (folds) {
+                        event.stopPropagation();
+                        toggleRow(row.key);
+                      }
+                    }}
+                  >
+                    {folds ? (folded ? "▸" : "▾") : ""}
+                  </span>
+                ) : null}
+                {opens ? (
+                  <span class="nmk-page__glyph">{row.n ? liveGlyph(row.n.live) : ""}</span>
+                ) : null}
+                <span class="nmk-page__row-title">{row.text}</span>
+                {renderNoM(row, folded)}
+                {row.n ? (
+                  <span class="nmk-page__muted">{t(row.n.live.running ? "In use" : "Parked")}</span>
+                ) : null}
+                {opens ? <span class="nmk-page__open">{">_"}</span> : null}
+              </div>,
+              row.n ? renderNotes(row.n.id) : null,
+              row.n && statuses?.[row.n.id] ? (
+                <div class="nmk-page__status-line">{statuses[row.n.id]}</div>
+              ) : null,
+            ];
+          })}
         </div>
-      ));
+      );
     }
 
     /**
@@ -365,7 +435,7 @@ export default defineComponent({
             {m.live.spinning ? <span class="nmk-page__mark">{t("Suspected spin")}</span> : null}
             {m.idle_unclaimed ? <span class="nmk-page__mark">{t("Unclaimed work")}</span> : null}
           </div>
-          {renderNotes(ns, m.id)}
+          {renderNotes(m.id)}
           {m.flights.map((flight) => (
             <div
               class={{ "nmk-page__flight": true, "nmk-page__flight--unclaimed": flight.unclaimed }}
@@ -410,12 +480,12 @@ export default defineComponent({
      * 文档: this NS's unfinished document tree (folded).
      */
     function renderDocuments(ns) {
-      const rows = visibleTreeRows(ns.tree, props.tab.unfolded);
+      const rows = visibleTreeRows(ns.tree, props.tab.unfolded, "node");
       return (
         <div>
           {rows.length ? (
             <div class="nmk-page__tree">
-              {rows.map(({ row, folds }) => (
+              {rows.map(({ row, folds, folded }) => (
                 <div
                   key={`${row.node}:${row.reference}`}
                   class={{ "nmk-page__row": true, "nmk-page__row--ref": row.reference }}
@@ -425,13 +495,13 @@ export default defineComponent({
                   onClick={() => folds && toggleRow(row.node)}
                 >
                   <span class="nmk-page__caret">
-                    {folds ? (props.tab.unfolded.has(row.node) ? "▾" : "▸") : ""}
+                    {folds ? (folded ? "▸" : "▾") : ""}
                   </span>
                   <span class="nmk-page__row-title">
                     {row.reference ? `↗ ${row.title}` : row.title}
                   </span>
                   {row.open > 0 ? <span class="nmk-page__badge">↻{row.open}</span> : null}
-                  {row.route ? <span class="nmk-page__mark">R</span> : null}
+                  {renderNoM(row, folded)}
                 </div>
               ))}
             </div>
@@ -471,7 +541,7 @@ export default defineComponent({
             ))}
           </div>
           <div class="nmk-page__tab-body" role="tabpanel">
-            {renderNotes(ns, ns.main)}
+            {renderNotes(ns.main)}
             {current === "n"
               ? renderN(ns, statuses)
               : current === "m"

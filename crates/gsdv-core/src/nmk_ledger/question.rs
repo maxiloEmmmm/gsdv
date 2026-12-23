@@ -1,22 +1,18 @@
-//! Questions for the user (待确认): asked by gsdv, a Main, an M or a K, never by an N. The
-//! user clicks one to make it its NS's focus; only the focus is answered, by the NS's Main.
+//! Questions for the user (待确认) of those who are not in front of the user: gsdv, an M or a K.
+//! A Main and an N ask in their own conversation. The user clicks one to make it its NS's focus;
+//! only the focus is answered, by the NS's Main.
 //! An answer or a withdrawal takes it off the pending list and mails the asker when it is an
 //! M or a K (a K's on its change).
-use super::{AgentRole, Ledger, LedgerError, MAIN_NS, MailKind, Proposal, main_agent_id};
+use super::{AgentRole, Ledger, LedgerError, MAIN_NS, MailKind, main_agent_id};
 use super::{is_k_label, require_text};
 use serde::{Deserialize, Serialize};
 
-/// Who asked, e.g. K {m: "m1", label: "k13"}; an N never asks.
+/// Who asked, e.g. K {m: "m1", label: "k13"}; a Main and an N never ask here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 pub enum Asker {
     /// gsdv itself, e.g. the workspace precondition (gate) or which M gets a document.
     Gsdv,
-    /// An NS's Main conversation (proposals, stop confirmations).
-    Main {
-        /// Its agent ID, e.g. "c-main".
-        id: String,
-    },
     /// An M.
     M {
         /// Its agent ID, e.g. "m1".
@@ -36,47 +32,35 @@ impl Asker {
     pub fn id(&self) -> String {
         match self {
             Self::Gsdv => "gsdv".to_owned(),
-            Self::Main { id } | Self::M { id } => id.clone(),
+            Self::M { id } => id.clone(),
             Self::K { m, label } => format!("{m}:{label}"),
         }
     }
 
-    /// The M behind it, e.g. K m1/k13 -> Some("m1"), M m2 -> Some("m2"), Main -> None.
+    /// The M behind it, e.g. K m1/k13 -> Some("m1"), M m2 -> Some("m2"), gsdv -> None.
     pub fn m(&self) -> Option<&str> {
         match self {
             Self::M { id } => Some(id),
             Self::K { m, .. } => Some(m),
-            Self::Gsdv | Self::Main { .. } => None,
+            Self::Gsdv => None,
         }
     }
 }
 
-/// What kind of item it is, e.g. a proposal the user confirms or rejects.
+/// What kind of item it is, e.g. a plain question of a K.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum QKind {
     /// A plain question answered in text.
     Ask,
-    /// A Main's proposal: confirmed or rejected.
-    Proposal {
-        /// What takes effect on confirmation.
-        proposal: Proposal,
-    },
-    /// Stopping an M with open changes: confirmed (forced) or rejected.
-    ConfirmStopM {
-        /// The M, e.g. "m1".
-        m: String,
-    },
     /// The workspace precondition: the test-machine lease is not settled. In NS Main, at most
     /// one; settling the lease closes it, not an answer.
     Gate,
-    /// A changed document no M owns: the answer names the M that gets it (and the node from
-    /// then on), e.g. node "shop#p1/t1", edited by "n1".
+    /// Steps no M owns: the answer gives the document and what is under it to an M. gsdv keeps
+    /// its text current and takes it back when its reason goes (`which_m.rs`).
     Route {
-        /// The changed node, e.g. "shop#p1/t1".
+        /// The repository, project or task the item is about, e.g. "shop#p1/t1".
         node: String,
-        /// Who changed it, e.g. "n1"; "git" for a direct commit.
-        editor: String,
     },
 }
 
@@ -93,12 +77,7 @@ pub enum QState {
         /// Unix milliseconds.
         at: u64,
     },
-    /// A proposal or stop the user confirmed.
-    Confirmed {
-        /// Unix milliseconds.
-        at: u64,
-    },
-    /// A proposal or stop the user rejected.
+    /// A "which M" item the user wants to leave as it is.
     Rejected {
         /// Why, e.g. "先不拆".
         reason: String,
@@ -201,7 +180,6 @@ impl Ledger {
             Asker::Gsdv => Ok(change
                 .and_then(|id| self.changes.get(id))
                 .map_or_else(|| MAIN_NS.to_owned(), |c| c.ns.clone())),
-            Asker::Main { id } => Ok(self.agent_as(id, AgentRole::Main)?.ns.clone()),
             Asker::M { id } => Ok(self.agent_as(id, AgentRole::M)?.ns.clone()),
             Asker::K { m, label } => {
                 if !is_k_label(label) {
@@ -345,7 +323,7 @@ impl Ledger {
     }
 
     /// Mail a closed question's outcome to its asker: an M in its mailbox, a K on its change;
-    /// gsdv and a Main get none. Example: k13's d155 -> mail on c34 -> Some(seq).
+    /// gsdv gets none. Example: k13's d155 -> mail on c34 -> Some(seq).
     fn tell_asker(
         &mut self,
         id: &str,
@@ -357,7 +335,7 @@ impl Ledger {
             return Ok(None);
         };
         let (m, change) = match &question.asker {
-            Asker::Gsdv | Asker::Main { .. } => return Ok(None),
+            Asker::Gsdv => return Ok(None),
             Asker::M { id } => (id.clone(), None),
             Asker::K { m, .. } => (m.clone(), question.change.clone()),
         };
@@ -366,10 +344,9 @@ impl Ledger {
     }
 
     /// NS `ns`'s Main answers its focus in text: the question closes and the answer is mailed
-    /// to its asker; a "which M" question takes the M's ID ([`Ledger::settle_route`]).
-    /// Example: ("main", "d155", "只要 CSV") asked by k13 on c34 -> mail on c34 "d155
-    /// answered: 只要 CSV"; ("main", "d7", "m2") for Route {shop#p1} -> mail to m2; a proposal
-    /// -> Err(NeedsVerdict).
+    /// to its asker. Example: ("main", "d155", "只要 CSV") asked by k13 on c34 -> mail on c34 "d155
+    /// answered: 只要 CSV"; a "which M" item -> Err(NeedsVerdict), it is answered through
+    /// [`Ledger::answer_which_m`].
     pub fn answer(
         &mut self,
         ns: &str,
@@ -380,13 +357,8 @@ impl Ledger {
         require_text(text)?;
         let question = self.check_focus(ns, id)?;
         match &question.kind {
-            QKind::Proposal { .. } | QKind::ConfirmStopM { .. } => {
-                return Err(LedgerError::NeedsVerdict(id.to_owned()));
-            }
             QKind::Route { .. } => {
-                return self
-                    .settle_route(id, text.trim(), at)
-                    .map(|route| Some(route.seq));
+                return Err(LedgerError::NeedsVerdict(id.to_owned()));
             }
             QKind::Ask => {}
             QKind::Gate => return Err(LedgerError::GateOpen(id.to_owned())),

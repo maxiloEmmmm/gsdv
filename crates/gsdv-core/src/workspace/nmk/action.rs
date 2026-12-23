@@ -109,6 +109,8 @@ impl WorkspaceRuntime {
                 self.nmk_close_detail(index);
                 return Ok(());
             }
+            // `nmk_act` turned it into OpenAgent.
+            NmkAction::OpenNode { node, .. } => (node, Err("no N of it".to_owned())),
             NmkAction::OpenDoc(_)
             | NmkAction::OpenRevision(_)
             | NmkAction::CloseDoc

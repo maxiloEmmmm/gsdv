@@ -1,19 +1,52 @@
 //! The role prompt an NMK agent launches with, passed inline as developer instructions: who it
-//! is and where its rules are. The rules themselves come from `gsdv nmk rules`, so a resumed
-//! session always reads the current ones.
+//! is, for a document's N which document, and where its rules are. The rules themselves come from
+//! `gsdv nmk rules`, so a resumed session always reads the current ones.
+use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_ledger::AgentRole;
+use crate::nmk_model::NmkRequirement;
+use std::path::Path;
 
-/// The prompt of agent `id`. Example: ("m1", M, "billing", "Main") -> "你是 gsdv NMK 的 M：m1
-/// 「billing」，属于 NS「Main」。… 每次启动后先跑一次 `"${GSDV_BIN:-gsdv}" nmk rules` …".
-pub(super) fn role_prompt(id: &str, role: AgentRole, label: &str, ns: &str) -> String {
+/// The prompt of agent `id`; `about` names the document of a document's N ([`about`]). Example:
+/// ("m1", M, "billing", "Main", None) -> "你是 gsdv NMK 的 M：m1「billing」，属于 NS「Main」。… 每次启动后
+/// 先跑一次 `"${GSDV_BIN:-gsdv}" nmk rules` …".
+pub(super) fn role_prompt(
+    id: &str,
+    role: AgentRole,
+    label: &str,
+    ns: &str,
+    about: Option<&str>,
+) -> String {
     let who = match role {
         AgentRole::Main => format!("你是 gsdv NMK 中 NS「{ns}」的主对话（ID {id}）。"),
-        AgentRole::N => format!("你是 gsdv NMK 的 N：{id}「{label}」，属于 NS「{ns}」。"),
+        AgentRole::N => format!(
+            "你是 gsdv NMK 的 N：{id}「{label}」，属于 NS「{ns}」。{}",
+            about.unwrap_or_default()
+        ),
         AgentRole::M => format!(
             "你是 gsdv NMK 的 M：{id}「{label}」，属于 NS「{ns}」。你派出的 subagent 是 K，K 的每条命令都写成 `\"${{GSDV_BIN:-gsdv}}\" nmk --as kNN …`。"
         ),
     };
     format!(
         "{who}\ngsdv 的命令一律写成 `\"${{GSDV_BIN:-gsdv}}\" nmk …`。每次启动后先跑一次 `\"${{GSDV_BIN:-gsdv}}\" nmk rules` 读你的角色规则，以它为准，再做别的；之后的轮次不用重读。拿不准自己是谁时跑 `\"${{GSDV_BIN:-gsdv}}\" nmk whoami`。"
+    )
+}
+
+/// Which document a document's N is for: its level, ID, title and file. Example: task shop#p1/t1
+/// -> "你是这份 task 文档的 N：shop#p1/t1「导出」，文件
+/// /w/gsdv-spec/ps/p1.app/t1.task-导出.md（只读，用 `spec` 改）。"; one the
+/// loaded documents do not have -> "… shop#p1/t1（现在的规格里没有它）。".
+pub(super) fn about(node: &str, doc: Option<&NmkRequirement>, workspace: &Path) -> String {
+    let Some(doc) = doc else {
+        return format!("你是一份文档的 N：{node}（现在的规格里没有它）。");
+    };
+    let level = match doc.kind {
+        WorkflowAgentTargetKind::Project => " project ",
+        WorkflowAgentTargetKind::Task => " task ",
+        _ => "仓库规格",
+    };
+    format!(
+        "你是这份{level}文档的 N：{node}「{}」，文件 {}（只读，用 `spec` 改）。",
+        doc.title(),
+        workspace.join(&doc.document).display()
     )
 }

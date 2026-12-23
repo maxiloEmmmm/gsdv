@@ -5,6 +5,14 @@ use crate::data::{AppLanguage, WorkspaceActivity};
 use crate::nmk_progress::ChangeState;
 use crate::nmk_read::{self, Flight, Live, MRow};
 
+/// An N by ID, name and, for the N of a document, that document. Example: n1 -> "N n1「ui」"; n3 of
+/// a task -> "N n3「导出」（文档 shop#p1/t1）".
+pub(super) fn n_name(id: &str, agent: &crate::nmk_ledger::Agent) -> String {
+    let about = agent.node.as_ref();
+    let about = about.map_or_else(String::new, |node| format!("（文档 {node}）"));
+    format!("N {id}「{}」{about}", agent.label)
+}
+
 /// Open changes listed under one M row in `status`; the rest are counted.
 pub(super) const FLIGHTS_PER_M: usize = 12;
 
@@ -37,7 +45,6 @@ pub(super) fn question_state(state: &crate::nmk_ledger::QState) -> String {
     match state {
         QState::Pending => "待确认".to_owned(),
         QState::Answered { answer, .. } => format!("已答：{answer}"),
-        QState::Confirmed { .. } => "已确认".to_owned(),
         QState::Rejected { reason, .. } => format!("已否决：{reason}"),
         QState::Withdrawn { reason, by, .. } => format!("已撤回（{by}）：{reason}"),
     }

@@ -26,7 +26,7 @@ impl WorkspaceRuntime {
             .nodes
             .iter()
             .enumerate()
-            .filter(|(_, at)| super::doc_route::at_or_below(&at.id, &node.spec_id))
+            .filter(|(_, at)| crate::nmk_ledger::at_or_below(&at.id, &node.spec_id))
             .flat_map(|(at, _)| graph.referrers(at))
             .map(|&from| graph.nodes[from].id.clone())
             .collect();
@@ -42,7 +42,7 @@ impl WorkspaceRuntime {
             .changes
             .iter()
             .filter(|(_, change)| change.is_open())
-            .filter(|(_, change)| super::doc_route::at_or_below(&change.node, &node.spec_id))
+            .filter(|(_, change)| crate::nmk_ledger::at_or_below(&change.node, &node.spec_id))
             .map(|(id, _)| id.clone())
             .collect();
         Ok((node, changes))

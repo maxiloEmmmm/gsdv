@@ -120,9 +120,8 @@ fn submit(
     };
     if owner.is_none() {
         ledger
-            .assign(&node.spec_id, &chosen)
+            .assign(&node.spec_id, &chosen, at)
             .map_err(|error| refuse(error.to_string()))?;
-        ledger.settle_routes_under(&node.spec_id, at);
     }
     let mail = format!(
         "{agent}（普通 agent，用户已同意）交来 step {}「{}」：{}\n要开发就 `gsdv nmk start {}`。",

@@ -3,7 +3,7 @@
 //! Derived from the loaded steps and the ledger on each read, nothing stored.
 use super::{Flight, flight, serial};
 use crate::data::WorkflowAgentTargetKind;
-use crate::nmk_ledger::{Ledger, MAIN_NS, QKind, QState, doc_parent};
+use crate::nmk_ledger::Ledger;
 use crate::nmk_model::NmkRequirement;
 use crate::spec_graph::Graph;
 use serde::Serialize;
@@ -17,8 +17,7 @@ pub struct TodoStep {
     pub title: String,
     /// The M it belongs to; None when no M owns it.
     pub m: Option<String>,
-    /// The NS it is listed in: its M's; without one, that of the pending "which M" question on
-    /// it or a node above it, else "main".
+    /// The NS it is listed in ([`Ledger::ns_of`]), e.g. "main".
     pub ns: String,
     /// Its unfinished prerequisites (`前置`), e.g. ["api#p1/t1/c77e01"]; empty: it can start.
     pub waits: Vec<String>,
@@ -67,26 +66,8 @@ fn unfinished_prerequisites(graph: &Graph, node: &str) -> Vec<String> {
     waits
 }
 
-/// The NS an unowned step is listed in ([`TodoStep::ns`]), e.g. a1 under shop#p1 with d7 (NS
-/// search) pending on shop#p1 -> "search"; no question -> "main".
-fn unowned_ns(ledger: &Ledger, node: &str) -> String {
-    let mut at = Some(node);
-    while let Some(id) = at {
-        let asked = ledger.questions.values().find(|question| {
-            question.state == QState::Pending
-                && matches!(&question.kind, QKind::Route { node: routed, .. } if routed == id)
-        });
-        if let Some(question) = asked {
-            return question.ns.clone();
-        }
-        at = doc_parent(id);
-    }
-    MAIN_NS.to_owned()
-}
-
 /// What is unfinished in `scope`. A step whose change landed and only owes its check-off is
-/// gsdv's to finish and not listed; steps without an M show in every scope but an M's (NS Main
-/// lists all of them). Example: M("m1") with a1 unstarted, b2 after a1, c7 developing by k3 ->
+/// gsdv's to finish and not listed; steps without an M show in every scope but an M's. Example: M("m1") with a1 unstarted, b2 after a1, c7 developing by k3 ->
 /// {not_started: [a1], waiting: [b2 waits a1], working: [c7]}.
 pub fn todo(
     ledger: &Ledger,
@@ -108,13 +89,10 @@ pub fn todo(
     });
     for step in steps {
         let m = ledger.owner_of(&step.spec_id);
-        let ns = match m.and_then(|m| ledger.agents.get(m)) {
-            Some(agent) => agent.ns.clone(),
-            None => unowned_ns(ledger, &step.spec_id),
-        };
+        let ns = ledger.ns_of(&step.spec_id);
         let shown = match scope {
             TodoScope::M(id) => m == Some(id),
-            TodoScope::Ns(id) => ns == id || (m.is_none() && id == MAIN_NS),
+            TodoScope::Ns(id) => ns == id,
             TodoScope::All => true,
         };
         if !shown {
@@ -124,7 +102,7 @@ pub fn todo(
             node: step.spec_id.clone(),
             title: step.label.trim().to_owned(),
             m: m.map(str::to_owned),
-            ns,
+            ns: ns.to_owned(),
             waits: unfinished_prerequisites(graph, &step.spec_id),
         };
         match (&row.m, row.waits.is_empty()) {

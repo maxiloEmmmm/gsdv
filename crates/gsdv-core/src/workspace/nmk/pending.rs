@@ -35,7 +35,7 @@ impl WorkspaceRuntime {
         let ns = question.ns.clone();
         let main = main_agent_id(&ns);
         let node = match &question.kind {
-            QKind::Route { node, .. } => Some(node.clone()),
+            QKind::Route { node } => Some(node.clone()),
             _ => question
                 .change
                 .as_ref()
@@ -117,11 +117,15 @@ fn prompt(id: &str, question: &Question, node: Option<&str>, node_path: Option<&
         lines.push(format!("说明：{detail}"));
     }
     let how = match &question.kind {
-        QKind::Proposal { .. } | QKind::ConfirmStopM { .. } => format!(
-            "用户回复 done 时按讨论的结论执行 `gsdv nmk answer {id} --yes` 或 `gsdv nmk answer {id} --no <原因>`"
-        ),
         QKind::Route { .. } => {
-            format!("用户回复 done 时执行 `gsdv nmk answer {id} <接手的 M 的 ID>`")
+            let done = match &question.recommend {
+                Some(m) => format!("`gsdv nmk answer {id} --yes`（交给 {m}；换一个就 `gsdv nmk answer {id} <M 的 ID>`，新建一个就 `gsdv nmk answer {id} --yes <名字>`）"),
+                None if question.options.is_empty() => {
+                    format!("`gsdv nmk answer {id} --yes [名字]`（新建一个 M，把它交过去）")
+                }
+                None => format!("`gsdv nmk answer {id} <接手的 M 的 ID>`（新建一个就 `gsdv nmk answer {id} --yes <名字>`）"),
+            };
+            format!("用户回复 done 时执行 {done}，用户说先不做时执行 `gsdv nmk answer {id} --no <原因>`")
         }
         QKind::Ask => format!(
             "结论定下或改变了需求文档写的内容时，先用 `spec` 改文档（只是操作上的答复不用改）；用户回复 done 时执行 `gsdv nmk answer {id} <结论>`"

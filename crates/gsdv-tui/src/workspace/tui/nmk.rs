@@ -369,16 +369,11 @@ impl NmkTui {
             }
             KeyCode::Left | KeyCode::Right => {
                 let right = key.code == KeyCode::Right;
-                if let Some(Hit::Doc(node)) = &self.side.cursor
-                    && self
-                        .hits
-                        .iter()
-                        .any(|(_, hit)| *hit == Hit::Fold(node.clone()))
-                {
+                if let Some(node) = self.cursor_fold() {
                     if right {
-                        self.side.unfolded.insert(node.clone());
+                        self.side.unfolded.insert(node);
                     } else {
-                        self.side.unfolded.remove(node);
+                        self.side.unfolded.remove(&node);
                     }
                 } else {
                     let tabs = [Tab::N, Tab::M, Tab::Documents];
@@ -575,6 +570,11 @@ impl NmkTui {
                 self.act(NmkAction::OpenAgent(id), app);
                 self.focus = Focus::Center;
             }
+            Hit::Node(node) => {
+                let ns = self.side.ns.clone();
+                self.act(NmkAction::OpenNode { ns, node }, app);
+                self.focus = Focus::Center;
+            }
             Hit::Fold(node) => {
                 if !self.side.unfolded.remove(&node) {
                     self.side.unfolded.insert(node);
@@ -633,6 +633,20 @@ impl NmkTui {
     /// Pending(_) -> None.
     fn cursor_agent(&self) -> Option<String> {
         self.agent_of(self.side.cursor.as_ref()?)
+    }
+
+    /// What the row under the keyboard cursor folds: the fold mark painted on its line. Example: the
+    /// cursor on a project of the 文档 tree -> Some("shop#p1"); on n1 -> None.
+    fn cursor_fold(&self) -> Option<String> {
+        let cursor = self.side.cursor.as_ref()?;
+        if let Hit::Fold(node) = cursor {
+            return Some(node.clone());
+        }
+        let row = self.hits.iter().find(|(_, hit)| hit == cursor)?.0;
+        self.hits.iter().find_map(|(rect, hit)| match hit {
+            Hit::Fold(node) if row.contains(rect.x, rect.y) => Some(node.clone()),
+            _ => None,
+        })
     }
 
     /// The agent a row stands for: an NS row its main dialogue, an N or M row itself. Example:

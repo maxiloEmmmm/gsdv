@@ -44,36 +44,25 @@ fn bind_checks_roles_and_ns_and_unbind_needs_a_binding() {
 #[test]
 fn route_prefers_the_nearest_owner_then_the_editors_single_binding() {
     let mut ledger = setup();
-    ledger.assign("shop#p1/t1", "m2").unwrap();
-    assert_eq!(ledger.route("shop#p1/t1/s1", "n1"), Ok("m2"));
-    assert_eq!(ledger.route("shop#p1/t1", "c-main"), Ok("m2"));
+    ledger.assign("shop#p1/t1", "m2", 1).unwrap();
+    assert_eq!(ledger.route("shop#p1/t1/s1", "n1"), Some("m2"));
+    assert_eq!(ledger.route("shop#p1/t1", "c-main"), Some("m2"));
 
-    assert_eq!(
-        ledger.route("shop#p2/t1/s1", "n1"),
-        Err(LedgerError::NoOwner("shop#p2/t1/s1".into()))
-    );
+    assert_eq!(ledger.route("shop#p2/t1/s1", "n1"), None);
     ledger.bind("n1", "m1").unwrap();
-    assert_eq!(ledger.route("shop#p2/t1/s1", "n1"), Ok("m1"));
-    assert_eq!(
-        ledger.route("shop#p2/t1/s1", "c-main"),
-        Err(LedgerError::NoOwner("shop#p2/t1/s1".into()))
-    );
+    assert_eq!(ledger.route("shop#p2/t1/s1", "n1"), Some("m1"));
+    assert_eq!(ledger.route("shop#p2/t1/s1", "c-main"), None);
     ledger.bind("n1", "m2").unwrap();
-    assert_eq!(
-        ledger.route("shop#p2/t1/s1", "n1"),
-        Err(LedgerError::Ambiguous {
-            node: "shop#p2/t1/s1".into(),
-            ms: vec!["m1".into(), "m2".into()]
-        })
-    );
+    assert_eq!(ledger.route("shop#p2/t1/s1", "n1"), None);
 }
 
 #[test]
 fn doc_change_goes_to_the_open_change_of_its_node_else_to_the_owner_in_full() {
     let mut ledger = setup();
-    ledger.assign("shop#p1", "m1").unwrap();
+    ledger.assign("shop#p1", "m1", 1).unwrap();
     let first = ledger
         .route_doc_change("shop#p1/t1/s1", "n1", "导出只保留 CSV", 1)
+        .unwrap()
         .unwrap();
     assert_eq!(first.m, "m1");
     assert_eq!(first.change, None);
@@ -83,16 +72,17 @@ fn doc_change_goes_to_the_open_change_of_its_node_else_to_the_owner_in_full() {
         .unwrap();
     assert_eq!(ledger.changes[&change].branch, format!("nmk/main/{change}"));
     // The node now belongs to m2, but the open change keeps its M.
-    ledger.assign("shop#p1", "m2").unwrap();
+    ledger.assign("shop#p1", "m2", 3).unwrap();
     let second = ledger
         .route_doc_change("shop#p1/t1/s1", "c-main", "加上表头", 3)
+        .unwrap()
         .unwrap();
     assert_eq!(second.m, "m1");
     assert_eq!(second.change.as_deref(), Some(change.as_str()));
 
     assert_eq!(
         ledger.route_doc_change("other#p1", "c-main", "x", 4),
-        Err(LedgerError::NoOwner("other#p1".into()))
+        Ok(None)
     );
     assert_eq!(ledger.unread_m("m1"), 2);
 }

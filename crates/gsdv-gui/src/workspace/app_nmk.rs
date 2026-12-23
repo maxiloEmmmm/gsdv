@@ -275,6 +275,10 @@ impl GsdvGuiApp {
                 return;
             }
             Hit::Agent(id) => NmkAction::OpenAgent(id),
+            Hit::Node(node) => NmkAction::OpenNode {
+                ns: self.nmk.ns.clone(),
+                node,
+            },
             Hit::Doc(node) => NmkAction::OpenDoc(node),
             Hit::Revision(id) => NmkAction::OpenRevision(id),
             Hit::Pending(id) => {

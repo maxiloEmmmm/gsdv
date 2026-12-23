@@ -13,9 +13,28 @@ pub fn path(workspace: &Path) -> Option<PathBuf> {
     crate::nmk_worktree::workspace_dir(workspace).map(|dir| dir.join(FILE))
 }
 
-/// Parse a ledger and make sure Main is there, e.g. "{}" -> an empty ledger with NS "main".
+/// Kinds of questions only an older gsdv asked (a main dialogue asks in its conversation now);
+/// they are dropped when a ledger is read.
+const DROPPED_KINDS: [&str; 2] = ["proposal", "confirm_stop_m"];
+
+/// Parse a ledger and make sure Main is there. Example: "{}" -> an empty ledger with NS "main"; one
+/// with a pending proposal d3 as Main's focus -> neither d3 nor the focus.
 pub fn parse(text: &str) -> serde_json::Result<Ledger> {
-    let mut ledger: Ledger = serde_json::from_str(text)?;
+    let mut json: serde_json::Value = serde_json::from_str(text)?;
+    if let Some(questions) = json
+        .get_mut("questions")
+        .and_then(|all| all.as_object_mut())
+    {
+        questions.retain(|_, question| {
+            let kind = question["kind"]["kind"].as_str();
+            kind.is_none_or(|kind| !DROPPED_KINDS.contains(&kind))
+        });
+    }
+    let mut ledger: Ledger = serde_json::from_value(json)?;
+    for ns in ledger.ns.values_mut() {
+        ns.focus
+            .take_if(|focus| !ledger.questions.contains_key(focus));
+    }
     ledger.ensure_main();
     Ok(ledger)
 }

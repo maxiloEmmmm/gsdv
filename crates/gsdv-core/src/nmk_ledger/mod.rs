@@ -15,12 +15,12 @@ mod error;
 mod file;
 mod mail;
 mod ns;
-mod proposal;
 mod question;
 mod round;
 mod routing;
 pub mod store;
 mod wait;
+mod which_m;
 mod worktree;
 
 pub use agent::{Agent, AgentRole, K_RULES};
@@ -33,14 +33,15 @@ pub use carried::{
 pub use change::Change;
 pub use conversation::{Conversation, Recorded};
 pub use declaration::is_k_label;
-pub use doc_seen::{DocDiff, DocRead, DocSeen, DocsRead, doc_parent};
+use doc_seen::document_of;
+pub use doc_seen::{DocDiff, DocRead, DocSeen, DocsRead, at_or_below, doc_parent};
 pub use error::LedgerError;
 pub use file::{LedgerFile, LedgerWrite};
 pub use mail::{MInbox, Mail, MailKind, Wake};
 pub use ns::{MAIN_NS, MAIN_NS_LABEL, Ns, main_agent_id};
-pub use proposal::Proposal;
 pub use question::{Asker, QKind, QState, Question, QuestionDraft};
-pub use routing::{DocOutcome, DocRoute, GIT_EDITOR};
+pub use routing::{DocRoute, GIT_EDITOR};
+pub use which_m::{Given, Pick, RouteChange, WhichM};
 pub use worktree::Worktree;
 
 use serde::{Deserialize, Serialize};
@@ -76,7 +77,7 @@ pub struct Ledger {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub worktrees: BTreeMap<String, Worktree>,
     /// Questions for the user by ID, e.g. "d155"; closed ones stay as history. Written by
-    /// `question.rs` (`proposal.rs` asks and closes through it).
+    /// `question.rs` (`which_m.rs` asks and closes through it).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub questions: BTreeMap<String, Question>,
     /// Mail to M and to the K of a change, oldest first. Written by `mail.rs`.
@@ -179,8 +180,6 @@ mod declaration_test;
 mod mail_test;
 #[cfg(test)]
 mod ns_test;
-#[cfg(test)]
-mod proposal_test;
 #[cfg(test)]
 mod question_test;
 #[cfg(test)]

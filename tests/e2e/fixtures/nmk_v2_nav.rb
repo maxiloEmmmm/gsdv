@@ -29,7 +29,7 @@ module NmkV2Nav
   end
 
   # Where `pattern` (String or Regexp) first shows: [1-based x, 1-based y, the line], waiting up
-  # to `seconds`. Example: find_text('>_') -> [40, 3, "… n1 · ui  >_ Parked"].
+  # to `seconds`. Example: find_text(">_") -> [40, 3, "… n1 · ui   Parked >_"].
   def find_text(pattern, seconds = 30)
     wait_for("#{pattern.inspect} on screen", seconds) do
       lines = screen.lines.map(&:chomp)
@@ -69,8 +69,20 @@ module NmkV2Nav
     wait_for("tab #{tab}") { screen.include?("#{ns_label(ns)} / #{tab}") }
   end
 
+  # Click document `title` in tab N of NS `ns`: its N opens, created when it has none. Example:
+  # open_doc_n('main', '导出') -> the row "  导出 … >_".
+  def open_doc_n(ns, title)
+    keys('F7')
+    sleep 0.2
+    tab(ns, 'N')
+    x, y, line = find_text(/[ ○●◐?!] #{Regexp.escape(title)} .*>_/)
+    open = line.rindex('>_')
+    click(cells(line[0, open]) + 1, y)
+  end
+
   # Make agent `id` the one in the center: an NS's main dialogue by its NS row, an N or M by its
-  # tab row's `>_`. Example: show('m1') -> tab M, then `>_` of m1.
+  # tab row's `>_`, a document's N by its document's row. Example: show('m1') -> tab M, then `>_` of
+  # m1.
   def show(id)
     keys('F7')
     sleep 0.2
@@ -80,6 +92,7 @@ module NmkV2Nav
       open_ns(ns)
       return
     end
+    return open_doc_n(ns, agent['label']) if agent['node']
     tab(ns, agent['role'] == 'n' ? 'N' : 'M')
     x, y, line = find_text(/ #{Regexp.escape(id)} · /)
     open = line.index('>_') or raise("no >_ on #{line}")

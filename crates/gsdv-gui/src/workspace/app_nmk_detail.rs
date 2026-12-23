@@ -95,8 +95,6 @@ fn body(ui: &mut Ui, question: &QuestionView, language: AppLanguage) {
             "Closed",
             &i18n::text_with_arg(language, "Answered: {detail}", "{detail}", answer),
         ),
-        QState::Confirmed { .. } | QState::Rejected { .. } | QState::Withdrawn { .. } => {
-            section(ui, "Closed", "")
-        }
+        QState::Rejected { .. } | QState::Withdrawn { .. } => section(ui, "Closed", ""),
     }
 }

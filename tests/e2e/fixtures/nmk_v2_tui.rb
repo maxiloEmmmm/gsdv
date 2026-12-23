@@ -2,7 +2,7 @@
 # (nmk_provider_v2.rb as `codex` and `claude`): a git workspace with a settled lease gate, a
 # ledger.json written before gsdv starts, and helpers to open agents, make them run commands and
 # read what they received. Agents open the way the user opens them (nmk_v2_nav.rb). Used by
-# nmk_lifecycle.sh, nmk_mail_nudge.sh, nmk_antispin.sh, nmk_proposals.sh, nmk_spec.sh, tui_nmk.sh
+# nmk_lifecycle.sh, nmk_mail_nudge.sh, nmk_antispin.sh, nmk_commands.sh, nmk_spec.sh, tui_nmk.sh
 # and nmk_pending_flow.sh.
 # Example:
 #   NmkV2Tui.run('lifecycle', agents: {'m1' => {ns: 'main', role: 'm', label: 'a'}}) do |t|

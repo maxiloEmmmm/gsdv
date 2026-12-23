@@ -7,7 +7,7 @@
 #
 # Rows (each prints ok):
 # snapshot  /api/nmk is the shared view model: NS Main and Shop with their main dialogues, tab N
-#           (n1 parked), tab M (m1, m2, K counted only), 文档's tree with the unfinished step and
+#           (every document of Main, then n1 parked), tab M (m1, m2, K counted only), 文档's tree with the unfinished step and
 #           without the finished ones; /api/nmk/ws sends it once.
 # overview  /api/nmk/overview starts no process and writes no ledger: c1 of the past (journal) with
 #           each phase, the failed case on its verification and its landing; the step nobody started
@@ -24,6 +24,8 @@
 #           (`--resume <id>`, one launch, no new session); the desktop's center still unchanged;
 #           c-main's session socket streams (the page's conversation), and text from the page
 #           reaches c-main once without another launch. A desktop click then journals `center`.
+# open_node POST open_node of a task without an N creates its N (n3), starts it with its first prompt
+#           and names it in the reply; again the same N; a step is refused.
 # refused   Refused actions come back with the runtime's reason: an unknown item, an unknown NS,
 #           an invalid NS ID (409 `nmk_action_refused`).
 # waits     After a restart, before gsdv's lease check answered: open_ns shop gets no answer until the
@@ -168,10 +170,13 @@ begin
     main, shop = page['ns']
     t.check(page['ns'].map { |ns| ns['id'] } == %w[main shop], 'NS rows Main, Shop', page['ns'])
     t.check(main['main'] == 'c-main' && shop['main'] == 'c-shop' && shop['label'] == 'Shop', 'main dialogues', page['ns'])
-    t.check(main['n'] == [{'id' => 'n1', 'label' => 'ui', 'live' => {'running' => false, 'activity' => 'unknown', 'spinning' => false, 'unconnected' => false}}],
-            'tab N', main['n'])
+    n_lines = ->(ns) { ns['n']['lines'].map { |line| [line['text'], line['depth'], line['node'], line['n']&.fetch('id')] } }
+    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['shop', 1, true, nil], ['n1 · ui', 0, false, 'n1']] && !main['n']['folds'],
+            'tab N: every document of Main, then n1', main['n'])
+    n1 = main['n']['lines'].last['n']
+    t.check(n1['live'] == {'running' => false, 'activity' => 'unknown', 'spinning' => false, 'unconnected' => false}, 'n1 parked', n1)
     t.check(main['m'].map { |m| [m['id'], m['ks'], m['live']['running']] } == [['m1', 0, false]], 'tab M of Main', main['m'])
-    t.check(shop['m'].map { |m| m['id'] } == ['m2'] && shop['n'].map { |n| n['id'] } == ['n2'], 'tabs of Shop', shop)
+    t.check(shop['m'].map { |m| m['id'] } == ['m2'] && n_lines.(shop) == [['n2 · api', 0, false, 'n2']], 'tabs of Shop', shop)
     titles = main['tree'].map { |row| row['title'] }
     t.check(!titles.include?('已完成步骤') && main['tree'].all? { |row| row.key?('depth') }, 'unfinished tree only', main['tree'])
     t.check(page['pending'].empty? && page['pause'].nil? && !page.key?('detail'), 'nothing pending yet', page)
@@ -282,6 +287,21 @@ begin
     t.wait_for('c-main on the desktop screen') { t.screen.include?('native session c-main') }
     puts "ok open_ns: c-main resumed #{CMAIN_SESSION} (#{streamed['type']}, page input once); desktop center only by the desktop"
 
+    # open_node: a click on a document of tab N creates its N and starts it; the reply names it.
+    post_node = ->(node) { post('/api/nmk/action', {workspace_id: @id, action: {type: 'open_node', ns: 'main', node: node}}) }
+    code, body = post_node.('workspace#p002/t001')
+    t.check(code == 200 && body == {'ok' => true, 'agent' => 'n3'}, 'open_node names the new N', [code, body])
+    ledger = t.saved('n3 of the task') { |l| l.dig('agents', 'n3', 'node') == 'workspace#p002/t001' }
+    t.check(ledger['agents']['n3'].values_at('ns', 'label') == %w[main work], 'its NS and name', ledger['agents']['n3'])
+    t.wait_for('n3 got its first prompt', 60) { t.rows('n3', '.inputs').any? { |row| row['via'] == 'argv' && row['text'].include?('用户刚点开你负责的那份文档') } }
+    t.check(post_node.('workspace#p002/t001') == [200, {'ok' => true, 'agent' => 'n3'}] && t.pids('n3').size == 1, 'again: the same N, no second start')
+    line = t.wait_for('n3 in tab N') { snapshot['ns'][0]['n']['lines'].find { |one| one['n']&.fetch('id') == 'n3' } }
+    t.check(line['text'] == 'work' && line['n']['live']['running'], 'the document shows its running N', line)
+    code, body = post_node.('workspace#p002/t001/bbbbb2')
+    t.check(code == 409 && body.dig('error', 'message').include?('only a repository, project or task has an N'), 'a step has no N', [code, body])
+    t.check(t.events('center').none? { |row| row['agent'] == 'n3' }, 'the desktop center unchanged', t.events('center'))
+    puts 'ok open_node: the task\'s N created, started once with its first prompt, named in the reply; a step refused'
+
     # refused: the runtime's reason comes back to the page.
     [[{type: 'pending', id: 'd99'}, /\Ad99: no question d99\z/],
      [{type: 'open_ns', ns: 'nope'}, /\Ac-nope: no agent c-nope/],
@@ -363,7 +383,7 @@ begin
     index = fetch('/')
     scripts = index.scan(%r{src="(/assets/[^"]+\.js)"}).flatten
     bundle = scripts.map { |path| fetch(path) }.join
-    %w[/api/nmk/action nmk-page__note /api/nmk/overview/ws nmk-overview__now-lane /api/nmk/ws 确认恢复 此图请在桌面端查看 resume_pause new_ns].each do |part|
+    %w[/api/nmk/action nmk-page__note /api/nmk/overview/ws nmk-overview__now-lane /api/nmk/ws 确认恢复 此图请在桌面端查看 resume_pause new_ns open_node].each do |part|
       t.check(bundle.include?(part), "the bundle has #{part}", scripts)
     end
     puts "ok bundle: #{scripts.join(', ')}"

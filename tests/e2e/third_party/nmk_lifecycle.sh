@@ -6,7 +6,7 @@
 # stops when unshown and idle for GSDV_NMK_PARK_AFTER_SECS and resumes into the same session, a
 # main dialogue keeps running and resumes its session after a gsdv restart (also after a nested `codex exec` reported another session, scenario 35); `m stop`
 # without open changes stops the M at once with every process it started, mail does not start
-# it again; with open changes it asks the user first; `m start` brings it back to its inbox;
+# it again; with open changes it is refused until the user agreed (`--force`); `m start` brings it back to its inbox;
 # Codex launch flags per role. What an M that was killed, or a gsdv that was killed, left running
 # (detached runners) is ended before the M starts again; the new process and what it starts stay.
 # A workspace that opens in the Agents view brings its M with work back too, and starts nothing
@@ -158,13 +158,10 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   t.check(t.pids('m1').size == 1, 'stopped m1 not started by its mail', t.pids('m1'))
   puts 'ok m stop: m1 and its detached runners (nohup, setsid) end at once; its mail does not start it'
 
-  # 5. m stop with open changes asks the user first; m start brings m1 back to its inbox.
+  # 5. m stop with open changes is refused naming them; m start brings m1 back to its inbox.
   m2_pid = t.pids('m2').last
   row = t.run('c-main', ['m', 'stop', 'm2'])
-  t.check(row['status'].zero? && row['out'].include?('已进待确认'), 'm stop m2 asks first', row)
-  t.wait_for('ConfirmStopM question') do
-    (t.ledger['questions'] || {}).values.any? { |q| q.dig('kind', 'kind') == 'confirm_stop_m' && q.dig('kind', 'm') == 'm2' }
-  end
+  t.check(row['status'] == 1 && row['err'].include?('m2 还有在途变更') && row['err'].include?('`m stop m2 --force`'), 'm stop m2: ask first', row)
   sleep 1
   t.check(t.alive?(m2_pid) && !t.ledger.dig('agents', 'm2', 'stopped_by_main'), 'm2 still running')
   row = t.run('c-main', ['m', 'start', 'm1'])
@@ -176,7 +173,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   t.check(row['out'].include?('look'), 'm1 reads the mail that waited', row)
   t.check(t.run('m1', ['start', step])['status'].zero?, 'm1 opens a change on the new step')
   t.saved('m1 has its change') { |l| l['changes'].values.any? { |c| c['m'] == 'm1' } }
-  puts 'ok m stop with open changes asks the user; m start brings m1 back to its inbox'
+  puts 'ok m stop with open changes is refused naming them; m start brings m1 back to its inbox'
 
   # 5a. m1 dies (SIGKILL) and leaves runners behind: `m start` ends them first.
   runners = lambda do

@@ -63,8 +63,8 @@ fn ns_section(md: &mut String, view: &View, ns: &str) {
     {
         let bound = ledger.bound_ms(id);
         md.push_str(&format!(
-            "- N {id}「{}」：{} → {}\n",
-            agent.label,
+            "- {}：{} → {}\n",
+            fmt::n_name(id, agent),
             if view.live_of(id).running {
                 "在跑"
             } else {
