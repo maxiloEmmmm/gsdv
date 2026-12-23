@@ -11,7 +11,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=GSDV_WEB_DEV");
     let mut assets = Vec::new();
     if env::var("GSDV_WEB_DEV").as_deref() != Ok("1") {
-        let web_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web/dist");
+        // Asked at run time: checkouts sharing a target directory reuse one compiled build script,
+        // and `env!` would keep the path of the checkout that compiled it.
+        let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("missing manifest dir");
+        let web_dist = PathBuf::from(manifest_dir).join("../../web/dist");
         // Also re-runs once `make web-build` creates the directory.
         println!("cargo:rerun-if-changed=../../web/dist");
         if web_dist.join("index.html").is_file() {
