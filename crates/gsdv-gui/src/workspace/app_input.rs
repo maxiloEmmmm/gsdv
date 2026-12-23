@@ -168,7 +168,10 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
     if request.recent_agent_helix_targets_dialog_open && recent_agent_helix_targets_shortcut {
         return InputRuntimeKeyboardAction::Command(UiCommand::ToggleRecentAgentHelixTargets);
     }
-    if matches!(layer_kind, Some(LayerKind::App | LayerKind::Quick)) {
+    if matches!(
+        layer_kind,
+        Some(LayerKind::App | LayerKind::Quick | LayerKind::Native)
+    ) {
         if request.workflow_quick_dialog_open
             && input.modifiers.command
             && input.key_pressed(egui::Key::S)

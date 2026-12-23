@@ -62,40 +62,9 @@ impl GsdvGuiApp {
                     spotlight_agent_row(ui, &entry, selected, &self.repaint_controller)
                 };
                 let mut action = None;
-                let menu = self.spotlight_agent_menu_values(&entry);
                 egui_antd::context_menu(ui, &response, |ui| {
-                    if let Some((
-                        kind,
-                        model,
-                        provider,
-                        effort,
-                        fast_mode,
-                        work_dir,
-                        helix_dir,
-                        name,
-                        session,
-                    )) = menu.as_ref()
-                    {
-                        agent_slot_context_menu(
-                            ui,
-                            entry.slot.clone(),
-                            entry.manually_stopped,
-                            *kind,
-                            model.as_deref(),
-                            provider.as_deref(),
-                            effort.as_deref(),
-                            *fast_mode,
-                            work_dir.as_deref(),
-                            helix_dir.as_deref(),
-                            name.as_deref(),
-                            session.as_deref(),
-                            Some(entry.spotlight_level),
-                            true,
-                            false,
-                            &mut action,
-                            self.ctl.app_language,
-                        );
-                    }
+                    let entries = self.agent_entries(entry.workspace_index, &entry.slot);
+                    menu_rows(ui, &entries, &mut action);
                 });
                 if response.clicked() || response.secondary_clicked() || action.is_some() {
                     self.queue_frontend_event(AppEvent::Workspace(
@@ -134,62 +103,6 @@ impl GsdvGuiApp {
             return;
         };
         self.agent_terminal_host_surface(ui, entry.slot, None, false);
-    }
-
-    /// Copies the small Agent configuration subset needed by a context menu.
-    ///
-    /// Example: subagent slot -> its own model, paths, name, and session.
-    #[allow(clippy::type_complexity)]
-    fn spotlight_agent_menu_values(
-        &self,
-        entry: &SpotlightAgentEntry,
-    ) -> Option<(
-        AgentKind,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<bool>,
-        Option<PathBuf>,
-        Option<PathBuf>,
-        Option<String>,
-        Option<String>,
-    )> {
-        let workspace = self
-            .ctl
-            .workspace
-            .slots
-            .get(entry.workspace_index)
-            .map(|slot| &slot.data)?;
-        match &entry.slot {
-            AgentSlotId::Main => Some((
-                workspace.agent_kind,
-                workspace.agent_model.clone(),
-                workspace.agent_model_provider.clone(),
-                workspace.agent_effort.clone(),
-                workspace.agent_fast_mode,
-                workspace.agent_work_dir.clone(),
-                workspace.helix_work_dir.clone(),
-                None,
-                workspace.session_id.clone(),
-            )),
-            AgentSlotId::Subagent(id) => workspace
-                .subagents
-                .iter()
-                .find(|subagent| &subagent.id == id)
-                .map(|subagent| {
-                    (
-                        subagent.agent_kind,
-                        subagent.agent_model.clone(),
-                        subagent.agent_model_provider.clone(),
-                        subagent.agent_effort.clone(),
-                        subagent.agent_fast_mode,
-                        subagent.agent_work_dir.clone(),
-                        subagent.helix_work_dir.clone(),
-                        Some(subagent.name.clone()),
-                        subagent.session_id.clone(),
-                    )
-                }),
-        }
     }
 }
 

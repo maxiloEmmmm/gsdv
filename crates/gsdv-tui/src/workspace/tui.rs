@@ -1076,20 +1076,7 @@ impl WorkspaceApp {
                 delta,
                 content_height,
             } => self.resize_tui_agent_rows(index, top_index, bottom_index, delta, content_height),
-            TuiAppAction::ExpandAllAgents { index } => {
-                if let Some(workspace) = self
-                    .ctl
-                    .workspace
-                    .slots
-                    .get_mut(index)
-                    .map(|slot| &mut slot.data)
-                {
-                    panegrid::expand_all(&mut workspace.agent_rows);
-                }
-                self.ctl.normalize_agent_focus(index);
-                self.ctl.persist_workspaces();
-                self.ctl.request_app_repaint();
-            }
+            TuiAppAction::ExpandAllAgents { index } => self.ctl.expand_all_agents(index),
             TuiAppAction::TerminalKey { index, slot, key } => {
                 self.ctl.ensure_agent_terminal_host(index, &slot);
                 if let Some(host) = self.terminal_host_mut(&TerminalSurface::Agent { index, slot })

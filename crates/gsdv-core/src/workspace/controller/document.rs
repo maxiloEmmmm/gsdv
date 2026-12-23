@@ -83,22 +83,23 @@ impl WorkspaceController {
             collapsed: markdown_outline_collapsed,
         });
     }
+    /// Save the Markdown document of the active workspace, e.g. Cmd+S in the editor.
     pub fn save_active_document(&mut self) {
-        let Some(workspace_root) = self
-            .current_workspace()
-            .map(|workspace| workspace.path.clone())
-        else {
+        self.save_document(self.active_workspace());
+    }
+    /// Save the Markdown document of workspace `index` in the background. Example: 1 with an
+    /// edited docs/a.md -> the file is written, then `DocumentSaved`.
+    pub fn save_document(&mut self, index: usize) {
+        let Some(slot) = self.workspace.slots.get(index) else {
             return;
         };
-        let Some(document) = self.active_document_mut() else {
-            return;
-        };
+        let workspace_root = slot.data.path.clone();
+        let document = &slot.document;
         let Some(path) = document.path.clone() else {
             return;
         };
         let text = document.text.clone();
         let previous_text = document.saved_text.clone();
-        let index = self.active_workspace();
         let absolute = resolve_workspace_path(&workspace_root, &path);
         self.spawn_document_save_task(index, workspace_root, path, absolute, previous_text, text);
     }

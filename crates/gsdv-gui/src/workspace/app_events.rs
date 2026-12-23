@@ -382,12 +382,15 @@ impl GsdvGuiApp {
                 self.process_pending_font_settings();
             }
             AppEvent::Workspace(event) => {
+                let saved = self.save_ended(&event);
                 self.ctl.handle_workspace_event(event);
                 self.nmk_settle_docs();
+                self.settle_closing(saved);
             }
-            AppEvent::NmkQuitAsked => self
-                .ctl
-                .set_active_app_dialog(Some(AppDialog::NmkUnsavedQuit)),
+            AppEvent::QuickOpen(tiles) => self.quick_open(tiles),
+            AppEvent::QuickPick(id, at) => self.quick_pick(ctx, id, at),
+            AppEvent::QuickClose(id) => self.ctl.close_overlay(id),
+            AppEvent::QuitAsked => self.ctl.set_active_app_dialog(Some(AppDialog::UnsavedQuit)),
             AppEvent::NmkDocParsed(parsed) => {
                 // Only the parse the center still waits for is kept.
                 if self.nmk.doc_requested == parsed.key {

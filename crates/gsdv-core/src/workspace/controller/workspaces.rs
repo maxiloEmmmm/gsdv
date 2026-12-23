@@ -292,6 +292,16 @@ impl WorkspaceController {
         workspace.outline_favorites = directory_workspace.outline_favorites;
         workspace.recent_markdowns = directory_workspace.recent_markdowns;
     }
+    /// Unfold every row and column of the Agent grid of workspace `index`. Example: two folded
+    /// columns -> all three show.
+    pub fn expand_all_agents(&mut self, index: usize) {
+        if let Some(slot) = self.workspace.slots.get_mut(index) {
+            panegrid::expand_all(&mut slot.data.agent_rows);
+        }
+        self.normalize_agent_focus(index);
+        self.persist_workspaces();
+        self.request_app_repaint();
+    }
     /// Opens the destructive close confirmation for a workspace.
     pub fn request_close_workspace(&mut self, index: usize) {
         if index >= self.workspace.slots.len() {

@@ -168,16 +168,16 @@ impl GsdvGuiApp {
             .ctl
             .overlays
             .iter()
-            .filter_map(|(_, entry)| {
+            .filter_map(|(id, entry)| {
                 let kind = entry.layer.kind();
                 (kind != LayerKind::Toast
                     && (entry.owner.is_none() || entry.owner.as_ref() == workspace))
-                    .then_some(kind)
+                    .then_some((id, kind))
             })
             .collect();
-        for kind in kinds {
+        for (id, kind) in kinds {
             match kind {
-                LayerKind::Native => {}
+                LayerKind::Native => self.quick_panel(ctx, id),
                 LayerKind::LivePanel => self.paint_live_panel_modal(ctx),
                 LayerKind::App => self.app_dialog(ctx),
                 LayerKind::Quick => self.quick_dialog(ctx),

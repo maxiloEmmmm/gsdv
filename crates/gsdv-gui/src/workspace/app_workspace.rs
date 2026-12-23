@@ -67,6 +67,7 @@ impl GsdvGuiApp {
         match action {
             WorkspaceAction::Switch => self.ctl.switch_workspace(index),
             WorkspaceAction::ToggleFocus => self.ctl.toggle_workspace_focus(index),
+            WorkspaceAction::ExpandAgents => self.ctl.expand_all_agents(index),
             WorkspaceAction::Close => self.ctl.request_close_workspace(index),
             WorkspaceAction::ChangeDirectory => self.change_workspace_directory_from_dialog(index),
             WorkspaceAction::SetMode(mode) => {

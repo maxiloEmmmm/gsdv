@@ -2,6 +2,8 @@
 //!
 //! 该模块负责 terminal host 的绘制、点击输出处理和 Helix 抽屉启动 glue。
 
+use super::app_agent_menu::grid_entries;
+use super::app_quick::Under;
 use super::*;
 use egui_antd as ant;
 
@@ -243,7 +245,6 @@ impl GsdvGuiApp {
         let terminal_size = Vec2::new(ui.available_width(), ui.available_height().max(1.0));
         let theme_mode = self.ctl.workspace.theme_mode;
         let terminal_font_size = terminal_font_size_for_kind(&self.font_settings, kind);
-        let quick_replies = self.ctl.runtime_settings.agent_quick_replies.clone();
         let terminal_output = ui.allocate_ui(terminal_size, |ui| {
             let shortcut_scope = match kind {
                 TerminalSurfaceKind::Agent => agent_shortcut_scope,
@@ -269,16 +270,8 @@ impl GsdvGuiApp {
             (agent_exit, host_output)
         });
         let (agent_exit, host_output) = terminal_output.inner;
-        let mut quick_reply = None;
-        if kind == TerminalSurfaceKind::Agent
-            && let Some(host_output) = host_output.as_ref()
-        {
-            ant::context_menu(ui, &host_output.response, |ui| {
-                quick_reply = agent_quick_reply_menu(ui, &quick_replies);
-            });
-        }
-        if let Some(reply) = quick_reply {
-            self.submit_agent_quick_reply(&agent_slot, reply);
+        if let Some(host_output) = host_output.as_ref() {
+            self.quick_note_terminal(ui, host_output, None, None);
         }
         if let Some(output) = host_output
             && let Some(click) = output.output_click
@@ -296,6 +289,26 @@ impl GsdvGuiApp {
         {
             self.ctl
                 .set_active_app_dialog(Some(AppDialog::AgentExitedAbnormally { exit }));
+        }
+    }
+
+    /// Note what a right click on a terminal was on: an Agent's own entries, or a program that takes
+    /// the mouse. Example: Codex in the only pane -> [Stop agent, …, Layout ▸]; Helix -> the click
+    /// is its own.
+    fn quick_note_terminal(
+        &mut self,
+        ui: &Ui,
+        output: &super::super::terminal_host::TerminalHostUiOutput,
+        slot: Option<&AgentSlotId>,
+        pane: Option<(usize, usize, &AgentSurfaceSnapshot)>,
+    ) {
+        if output.response.contains_pointer() && ui.input(|input| input.pointer.secondary_clicked())
+        {
+            self.quick_under = match slot {
+                _ if output.takes_mouse => Under::Program,
+                Some(slot) => Under::Tiles(self.agent_tiles(slot, pane)),
+                None => Under::Nothing,
+            };
         }
     }
 
@@ -417,27 +430,25 @@ impl GsdvGuiApp {
         let (agent_exit, host_output) = terminal_output.inner;
         let mut quick_reply = None;
         let mut agent_tab_action = None;
-        if slot_accepts_input && let Some(host_output) = host_output.as_ref() {
-            ant::context_menu(ui, &host_output.response, |ui| {
-                quick_reply = agent_quick_reply_menu(ui, &quick_replies);
-                if let Some(grid_menu) = grid_menu {
-                    // 回复列表为空时上面没有内容，不画分隔线。
-                    if !quick_replies.is_empty() {
-                        ant::divider(ui, None);
+        if let Some(host_output) = host_output.as_ref() {
+            let pane = grid_menu
+                .as_ref()
+                .map(|grid| (grid.row_index, grid.column_index, grid.workspace));
+            self.quick_note_terminal(ui, host_output, Some(&agent_slot), pane);
+            // A program that takes the mouse keeps this menu beside its own click.
+            if slot_accepts_input && host_output.takes_mouse {
+                ant::context_menu(ui, &host_output.response, |ui| {
+                    quick_reply = agent_quick_reply_menu(ui, &quick_replies);
+                    if let Some((row, column, workspace)) = pane {
+                        // 回复列表为空时上面没有内容，不画分隔线。
+                        if !quick_replies.is_empty() {
+                            ant::divider(ui, None);
+                        }
+                        let entries = grid_entries(row, column, workspace, self.ctl.app_language);
+                        menu_rows(ui, &entries, &mut agent_tab_action);
                     }
-                    self.agent_grid_menu_items(
-                        ui,
-                        grid_menu.row_index,
-                        grid_menu.column_index,
-                        grid_menu.column_id,
-                        true,
-                        None,
-                        &mut agent_tab_action,
-                        grid_menu.workspace,
-                        grid_menu.workspace_targets,
-                    );
-                }
-            });
+                });
+            }
         }
         if let Some(reply) = quick_reply {
             self.submit_active_agent_quick_reply(reply);

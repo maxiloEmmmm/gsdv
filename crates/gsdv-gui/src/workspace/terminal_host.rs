@@ -36,6 +36,8 @@ pub struct TerminalHostUiOutput {
     pub output_click_copy_only: bool,
     /// 本帧键盘与 IME 输入；仅 `InputRoute::Output` 时非空，由调用方投递 AppEvent。
     pub input: Vec<u8>,
+    /// The program in the terminal takes mouse clicks itself, e.g. Helix.
+    pub takes_mouse: bool,
 }
 
 /// 聚焦 terminal 的键盘输入去向。
@@ -239,6 +241,7 @@ impl DesktopTerminal for GuiTerminalHost {
             output_click: clicked_output,
             output_click_copy_only,
             input,
+            takes_mouse: self.terminal_mode().intersects(TermMode::MOUSE_MODE),
         })
     }
 

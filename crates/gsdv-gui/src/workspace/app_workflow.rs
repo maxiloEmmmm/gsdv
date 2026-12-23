@@ -128,26 +128,8 @@ impl GsdvGuiApp {
             });
         });
         egui_antd::context_menu(ui, &header.response, |ui| {
-            agent_slot_context_menu(
-                ui,
-                slot.clone(),
-                self.ctl
-                    .agent_slot_manually_stopped(self.ctl.active_workspace(), &slot),
-                agent.agent_kind,
-                agent.agent_model.as_deref(),
-                agent.agent_model_provider.as_deref(),
-                agent.agent_effort.as_deref(),
-                agent.agent_fast_mode,
-                agent.agent_work_dir.as_deref(),
-                agent.helix_work_dir.as_deref(),
-                Some(agent.name.as_str()),
-                agent.session_id.as_deref(),
-                None,
-                false,
-                false,
-                &mut agent_action,
-                self.ctl.app_language,
-            );
+            let entries = self.agent_entries(self.ctl.active_workspace(), &slot);
+            menu_rows(ui, &entries, &mut agent_action);
             egui_antd::divider_with(
                 ui,
                 egui_antd::DividerOptions {
