@@ -1,7 +1,8 @@
 //! GUI E2E: editing a requirement document in the center of the desktop NMK view, at every level
 //! the tree shows: the saved text reaches the spec branch and the file, only that node changes,
 //! the owning M gets the mail; Cancel writes nothing; a refused save and a document changed
-//! underneath keep the draft; leaving a draft asks, another workspace keeps it. Agents are the
+//! underneath keep the draft; leaving a draft asks, another workspace keeps it; quitting asks once
+//! for it and an unsaved Markdown file of another workspace. Agents are the
 //! offline v2 provider. `GSDV_NMK_EDIT_SHOT=/tmp/edit` also writes `/tmp/edit-<name>.png`.
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH.
@@ -146,6 +147,8 @@ fn nmk_documents_are_edited_in_the_center() {
     let sandbox = Sandbox::new("nmkedit");
     offline_nmk_agents(&sandbox);
     let other = sandbox.dir("otherws");
+    let note = other.join("README.md");
+    std::fs::write(&note, "旧文\n").unwrap();
     let ws = nmk_workspace(
         &sandbox,
         "editws",
@@ -408,31 +411,76 @@ fn nmk_documents_are_edited_in_the_center() {
     assert!(on_main(&ws, TASK).contains("#### 又一条 case {#"));
     println!("PASS case IDs written during an edit are no conflict and stay");
 
-    // Quitting with a draft asks; Cancel stays, Save saves and closes.
+    // Quitting asks once for every unsaved document of every workspace, here a requirement
+    // document and a Markdown file; Cancel keeps both, Save saves both and closes.
     edit(&mut gui, "退出前。");
-    assert!(ask_close(&mut gui), "the window closed over a draft");
-    wait_for(&mut gui, "the question", 20, |h| {
-        find(h, "Root / work / Import")
+    let rail = find(&gui, "otherws").expect("the other workspace");
+    click(&mut gui, rail.center());
+    let md = wait_for(&mut gui, "the Markdown view", 30, |h| {
+        find_exact(h, "Md", 200.0..1560.0)
     });
-    find(&gui, "You have unsaved changes").expect("the question");
+    click(&mut gui, md.center());
+    type_note(&mut gui, "一稿");
+    let ask = |gui: &mut App, listed: &[&str]| {
+        assert!(ask_close(gui), "the window closed over a draft");
+        wait_for(gui, "the question", 20, |h| {
+            find(h, "You have unsaved changes")?;
+            listed.iter().try_for_each(|title| find(h, title).map(drop))
+        });
+    };
+    let both = ["Root / work / Import", "otherws · README.md"];
+    ask(&mut gui, &both);
     shot(&mut gui, "quit");
     button(&mut gui, "Cancel");
-    center(&mut gui, "退出前。");
-    assert!(ask_close(&mut gui));
-    wait_for(&mut gui, "the question", 20, |h| {
-        find(h, "You have unsaved changes")
-    });
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "旧文\n");
+    ask(&mut gui, &both);
     button(&mut gui, "Save");
     wait_for(&mut gui, "the window closing", 30, |h| {
         commanded(h, &ViewportCommand::Close).then_some(())
     });
     assert!(on_main(&ws, TASK).contains("退出前。"));
+    assert!(std::fs::read_to_string(&note).unwrap().contains("一稿"));
     assert!(
         !ask_close(&mut gui),
         "nothing unsaved, yet the close was refused"
     );
-    println!("PASS quit asks: Cancel, Save");
+    println!("PASS quit asks for both: Cancel, Save");
+
+    // A save that fails keeps gsdv open with the draft; Discard drops it and closes.
+    type_note(&mut gui, "二稿");
+    let saved = std::fs::read_to_string(&note).unwrap();
+    let writable = std::fs::metadata(&note).unwrap().permissions();
+    let mut locked = writable.clone();
+    locked.set_readonly(true);
+    std::fs::set_permissions(&note, locked).unwrap();
+    ask(&mut gui, &both[1..]);
+    button(&mut gui, "Save");
+    wait_for(&mut gui, "the failed save", 20, |h| {
+        assert!(!commanded(h, &ViewportCommand::Close), "closed unsaved");
+        find(h, "Save failed")
+    });
+    settle(&mut gui, 5);
+    std::fs::set_permissions(&note, writable).unwrap();
+    ask(&mut gui, &both[1..]);
+    // The click and the close come within the frames `button` runs: look for the next close.
+    button(&mut gui, "Discard");
+    assert!(!ask_close(&mut gui), "discarded, yet the close was refused");
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), saved);
+    println!("PASS quit: a failed save stays, Discard drops");
     close(gui);
+}
+
+/// Type `text` at the end of the Markdown document in the open editor.
+fn type_note(gui: &mut App, text: &str) {
+    let line = wait_for(gui, "the document", 30, |h| {
+        let mut rows = texts(h).into_iter();
+        rows.find(|(text, rect)| text.starts_with("旧文") && rect.center().x > 340.0)
+            .map(|(_, rect)| rect)
+    });
+    click(gui, line.center());
+    chord(gui, Modifiers::COMMAND, Key::End);
+    type_text(gui, text);
+    wait_for(gui, "the text in the editor", 20, |h| find(h, text));
 }
 
 /// Show the unfolded tree again: another workspace resets the tab and the folds.

@@ -115,10 +115,10 @@ pub(super) fn workflow_unsaved_switch_body(
     )
 }
 
-/// 离开未保存的 NMK 文档时的询问（换文档与退出共用），`titles` 是列出的文档。
+/// 有未保存文档时的询问（换 NMK 文档、退出、关闭工作区共用），`titles` 是列出的文档。
 ///
 /// 示例：点 Save -> `Some(Some(leave(true)))`；点 Cancel -> `Some(None)`；没点 -> `None`。
-pub(super) fn nmk_unsaved_body(
+pub(super) fn unsaved_body(
     ui: &mut Ui,
     language: AppLanguage,
     titles: &[String],

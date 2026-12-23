@@ -1062,8 +1062,17 @@ impl WorkspaceController {
         pending_target: Option<WorkflowSelectionTarget>,
         pending_target_mode: WorkflowTargetOpenMode,
     ) {
-        let active_workspace = self.active_workspace();
-        let Some(slot) = self.workspace.slots.get_mut(active_workspace) else {
+        self.save_workflow_step(self.active_workspace(), pending_target, pending_target_mode);
+    }
+    /// Save the Workflow editor of workspace `index`, then open `pending_target` if there is one.
+    /// Example: (1, None, Workspace) -> its task file is written, then `WorkflowStepSaved`.
+    pub fn save_workflow_step(
+        &mut self,
+        index: usize,
+        pending_target: Option<WorkflowSelectionTarget>,
+        pending_target_mode: WorkflowTargetOpenMode,
+    ) {
+        let Some(slot) = self.workspace.slots.get_mut(index) else {
             return;
         };
         let (workspace, state) = (&slot.data, &mut slot.workflow);
@@ -1089,8 +1098,8 @@ impl WorkspaceController {
             step_text,
         };
         let path = workspace.path.clone();
-        let commit = self.spec_checkout_for_path(active_workspace, &request.task_path);
-        self.spawn_workflow_step_save_task(active_workspace, path, selected, request, commit);
+        let commit = self.spec_checkout_for_path(index, &request.task_path);
+        self.spawn_workflow_step_save_task(index, path, selected, request, commit);
     }
     /// 后台保存 workflow step 片段；文档在规格检出里时随后提交到规格分支（`commit`）。
     pub fn spawn_workflow_step_save_task(

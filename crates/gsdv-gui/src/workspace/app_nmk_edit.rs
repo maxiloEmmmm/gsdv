@@ -103,7 +103,7 @@ impl GsdvGuiApp {
 
     /// Save the draft of `key`; nothing when it is unchanged, saving already, or the document
     /// moved. Example: an edited step -> SaveDoc queued, the editor waits.
-    fn nmk_save_draft(&mut self, key: &(WorkspaceId, String)) {
+    pub(super) fn nmk_save_draft(&mut self, key: &(WorkspaceId, String)) {
         let Some(index) = self.ctl.workspace.slot_index(key.0) else {
             return;
         };
@@ -234,10 +234,6 @@ impl GsdvGuiApp {
                     draft.saving = false;
                     draft.error = Some(error);
                     draft.then = None;
-                    // A save that fails keeps the app open, at its document.
-                    if std::mem::take(&mut self.nmk_quitting) {
-                        self.ctl.switch_workspace(index);
-                    }
                 }
                 Some(Ok(())) => {
                     let then = self.nmk_drafts.remove(&key).and_then(|draft| draft.then);
@@ -248,65 +244,27 @@ impl GsdvGuiApp {
                 }
             }
         }
-        if self.nmk_quitting && !self.nmk_unsaved() {
-            self.nmk_close_window();
-        }
     }
 
-    /// Whether any workspace has an unsaved document draft; quitting then asks first.
-    pub(super) fn nmk_unsaved(&self) -> bool {
-        self.nmk_drafts.values().any(DocDraft::dirty)
-    }
-
-    /// The unsaved documents by workspace and path as the view shows it, for the quit question.
-    /// Example: ["shop · Root / work / Export"].
-    pub(super) fn nmk_unsaved_titles(&mut self) -> Vec<String> {
-        let runtime = &mut self.ctl.workspace;
+    /// The spec IDs of the unsaved drafts of workspace `ws`, e.g. ws7 -> ["shop#p1"].
+    pub(super) fn nmk_dirty(&self, ws: WorkspaceId) -> impl Iterator<Item = &String> {
         self.nmk_drafts
             .iter()
-            .filter(|(_, draft)| draft.dirty())
-            .filter_map(|((ws, node), _)| {
-                let index = runtime.slot_index(*ws)?;
-                let workspace = &runtime.slots[index].data;
-                let (name, path) = (workspace.name.clone(), workspace.path.clone());
-                let model = runtime.nmk_view_model(&path);
-                let path = model.map_or_else(|| node.clone(), |model| model.doc_title(node));
-                Some(format!("{name} · {path}"))
-            })
-            .collect()
+            .filter(move |((at, _), draft)| *at == ws && draft.dirty())
+            .map(|((_, node), _)| node)
     }
 
-    /// The answer to the quit question. Example: true -> every draft is saved, the window
-    /// closes once they are in; one refused, or its document moved -> the app stays, there;
-    /// false -> the drafts are dropped and the window closes.
-    pub(super) fn nmk_quit(&mut self, save: bool) {
-        if !save {
-            self.nmk_drafts.clear();
-            return self.nmk_close_window();
-        }
-        self.nmk_quitting = true;
-        let dirty: Vec<(WorkspaceId, String)> = self
-            .nmk_drafts
-            .iter()
-            .filter(|(_, draft)| draft.dirty())
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in dirty {
-            self.nmk_save_draft(&key);
-            if self.nmk_drafts.get(&key).is_some_and(|draft| !draft.saving) {
-                self.nmk_quitting = false;
-                if let Some(index) = self.ctl.workspace.slot_index(key.0) {
-                    self.ctl.switch_workspace(index);
-                }
-            }
-        }
+    /// Whether the save of draft `key` runs, e.g. right after Save -> true.
+    pub(super) fn nmk_saving(&self, key: &(WorkspaceId, String)) -> bool {
+        self.nmk_drafts.get(key).is_some_and(|draft| draft.saving)
     }
 
-    /// Close the window; nothing is unsaved, so the close goes through.
-    fn nmk_close_window(&self) {
-        if let Some(ctx) = &self.egui_ctx {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
+    /// Where the document of a draft is, as the view shows it. Example: (0, "shop#p1/t1") ->
+    /// "Root / work / Export".
+    pub(super) fn nmk_draft_title(&mut self, index: usize, node: &str) -> String {
+        let path = self.ctl.workspace.slots[index].data.path.clone();
+        let model = self.ctl.workspace.nmk_view_model(&path);
+        model.map_or_else(|| node.to_owned(), |model| model.doc_title(node))
     }
 
     /// Queue an action for the runtime, asking first when it leaves an unsaved document; an

@@ -52,7 +52,12 @@ impl GsdvGuiApp {
             AppDialog::CreateMarkdown { .. }
             | AppDialog::CreateFolder { .. }
             | AppDialog::RenamePath { .. } => Vec2::new(460.0, 300.0),
-            AppDialog::CloseWorkspace { .. } => Vec2::new(500.0, 280.0),
+            AppDialog::CloseWorkspace { index } => {
+                let slot = self.ctl.workspace.slots.get(index);
+                let unsaved = slot.map_or(0, |slot| self.unsaved(Some(slot.id)).len());
+                let question = if unsaved > 0 { 60.0 } else { 0.0 };
+                Vec2::new(500.0, 280.0 + question + 24.0 * unsaved.min(8) as f32)
+            }
             AppDialog::CloseAgentColumn { .. }
             | AppDialog::CloseAgentSubagent { .. }
             | AppDialog::CloseAgentRow { .. } => Vec2::new(500.0, 260.0),
@@ -83,7 +88,10 @@ impl GsdvGuiApp {
             AppDialog::NmkSettings { .. } => Vec2::new(880.0, 720.0),
             AppDialog::NmkConfirm { .. } => Vec2::new(520.0, 260.0),
             AppDialog::NmkUnsaved { .. } => Vec2::new(500.0, 200.0),
-            AppDialog::NmkUnsavedQuit => Vec2::new(500.0, 240.0),
+            AppDialog::UnsavedQuit => Vec2::new(
+                500.0,
+                200.0 + 24.0 * self.unsaved(None).len().min(12) as f32,
+            ),
             _ => Vec2::new(440.0, 250.0),
         };
         let language = self.ctl.app_language;
@@ -296,17 +304,28 @@ impl GsdvGuiApp {
                 }
                 AppDialog::CloseWorkspace { index } => {
                     // core 关闭工作区时会移除指向它的弹窗（forget_workspace_overlays），这里只防御。
-                    let Some(workspace) = self.ctl.workspace.slots.get(index).map(|slot| &slot.data) else {
+                    let Some((ws, name, path)) = self.ctl.workspace.slots.get(index).map(|slot| (slot.id, slot.data.name.clone(), slot.data.path.clone())) else {
                         next_dialog = None;
                         return;
                     };
-                    confirm_header(ui, theme::danger(), i18n::text(language, "Close workspace?"), &[&workspace.name, &display_path(&workspace.path)]);
+                    let unsaved = self.unsaved_titles(Some(ws));
+                    confirm_header(ui, theme::danger(), i18n::text(language, "Close workspace?"), &[&name, &display_path(&path)]);
                     ui.add_space(12.0);
                     typography(ui, TextKind::Warning, i18n::text(
                         language,
                         "This removes the workspace from gsdv and deletes its workspace memo file under ~/.gsdv/workspaces/<workspace-hash>/memo.md. The project directory itself is not deleted.",
                     ));
                     ui.add_space(14.0);
+                    if !unsaved.is_empty() {
+                        let choice = unsaved_body(ui, language, &unsaved, |save| {
+                            DialogCommand::CloseUnsaved(Some(index), save)
+                        });
+                        if let Some(choice) = choice {
+                            command = choice;
+                            next_dialog = None;
+                        }
+                        return;
+                    }
                     if let Some(choice) = dialog_buttons(ui, vec![
                         DialogButton::primary(i18n::text(language, "Close Workspace"), Some(DialogCommand::CloseWorkspace(index))),
                         DialogButton::secondary(i18n::text(language, "Cancel"), None),
@@ -1088,7 +1107,7 @@ impl GsdvGuiApp {
                     }
                 }
                 AppDialog::NmkUnsaved { workspace, action } => {
-                    let choice = nmk_unsaved_body(ui, language, &[], |save| {
+                    let choice = unsaved_body(ui, language, &[], |save| {
                         DialogCommand::LeaveNmkDoc(workspace.clone(), action.clone(), save)
                     });
                     if let Some(choice) = choice {
@@ -1096,11 +1115,12 @@ impl GsdvGuiApp {
                         next_dialog = None;
                     }
                 }
-                AppDialog::NmkUnsavedQuit => {
-                    let titles = self.nmk_unsaved_titles();
-                    if let Some(choice) =
-                        nmk_unsaved_body(ui, language, &titles, DialogCommand::QuitNmkDocs)
-                    {
+                AppDialog::UnsavedQuit => {
+                    let titles = self.unsaved_titles(None);
+                    let choice = unsaved_body(ui, language, &titles, |save| {
+                        DialogCommand::CloseUnsaved(None, save)
+                    });
+                    if let Some(choice) = choice {
                         command = choice;
                         next_dialog = None;
                     }
@@ -1335,7 +1355,7 @@ impl GsdvGuiApp {
             DialogCommand::RestartWithoutResume => {
                 self.restart_active_agent_without_resume();
             }
-            DialogCommand::QuitNmkDocs(save) => self.nmk_quit(save),
+            DialogCommand::CloseUnsaved(index, save) => self.close_unsaved(index, save),
             DialogCommand::LeaveNmkDoc(workspace, action, save) => {
                 self.nmk_leave_doc(workspace, action, save);
             }
@@ -1388,7 +1408,7 @@ fn app_dialog_title(dialog: &AppDialog, language: AppLanguage) -> &str {
         AppDialog::NewNs { .. } => "New NS",
         AppDialog::NmkSettings { .. } => "Role settings",
         AppDialog::NmkConfirm { .. } => "Confirm",
-        AppDialog::NmkUnsaved { .. } | AppDialog::NmkUnsavedQuit => "Unsaved Changes",
+        AppDialog::NmkUnsaved { .. } | AppDialog::UnsavedQuit => "Unsaved Changes",
         AppDialog::Message { title, .. } => return title,
     };
     i18n::text(language, title)
