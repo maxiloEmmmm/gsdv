@@ -37,6 +37,7 @@ pub mod nmk_progress;
 pub mod nmk_read;
 pub mod nmk_remote;
 pub mod nmk_runs;
+pub mod nmk_say;
 pub mod nmk_seed;
 pub mod nmk_snapshot_ref;
 pub mod nmk_socket;

@@ -518,6 +518,7 @@ impl WorkspaceRuntime {
             "model_provider": provider, "session": session, "handover": handover});
         let launch_env = env.clone();
         let leftovers = crate::nmk_procs::agent_prefix(&path, id);
+        let say_dir = crate::nmk_worktree::workspace_dir(&path);
         let ending = self.slots[index]
             .nmk
             .as_mut()
@@ -537,6 +538,17 @@ impl WorkspaceRuntime {
                     tmp.display()
                 );
             }
+            let first_prompt = match (first_prompt, &say_dir) {
+                (Some(text), Some(dir)) => {
+                    let line = crate::nmk_say::say(dir, &format!("{launch_id}-start"), text).await;
+                    // Unreadable beats not started.
+                    Some(line.unwrap_or_else(|error| {
+                        log::warn!("Could not write the first prompt of {launch_id}: {error}");
+                        text.to_owned()
+                    }))
+                }
+                (text, _) => text.map(str::to_owned),
+            };
             crate::nmk_journal::record(&launch_path, NmkEvent::Start, journal);
             // Detached on purpose: the launch reports back through TerminalSpawned.
             drop(crate::task::spawn_blocking_on(&handle.clone(), move || {
@@ -554,7 +566,7 @@ impl WorkspaceRuntime {
                         role_prompt: &prompt,
                         role,
                         env: launch_env,
-                        first_prompt,
+                        first_prompt: first_prompt.as_deref(),
                     }),
                 )
                 .map_err(|err| err.to_string());

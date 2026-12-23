@@ -97,7 +97,13 @@ end
 # Record an input the agent received and, for gsdv's nudges, the nudge.
 # Example: record_input(prefix, 'inbox', '看看 inbox') -> a row in .inputs and .nudges.
 def record_input(prefix, via, text)
-  row = {via: via, text: text.dup.force_encoding('UTF-8').scrub, at: Time.now.utc.iso8601(6)}
+  text = text.dup.force_encoding('UTF-8').scrub
+  row = {via: via, text: text, at: Time.now.utc.iso8601(6)}
+  # gsdv's own words are one line naming a file; the agent reads it. `shown` is that line.
+  if (file = text.strip[/Read this first: (\S.*)\z/, 1])
+    said = File.read(file, encoding: 'UTF-8')
+    row.merge!(text: text.sub(/Read this first: .*\z/m) { said }, shown: text.strip)
+  end
   append_row(prefix + '.inputs', row)
   append_row(prefix + '.nudges', row) if %w[queue inbox].include?(via)
 end

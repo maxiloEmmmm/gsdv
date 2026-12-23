@@ -13,7 +13,7 @@ pub enum NmkInput {
     /// A quick reply: paste the text, then submit it, e.g. "继续".
     Reply(String),
     /// A clicked 待确认 item's text: pasted and submitted like a reply, but a later click
-    /// replaces it while it is still held, e.g. "这是待确认 d155：…".
+    /// replaces it while it is still held, e.g. "Read this first: /…/say/d155.md".
     Pending(String),
 }
 
