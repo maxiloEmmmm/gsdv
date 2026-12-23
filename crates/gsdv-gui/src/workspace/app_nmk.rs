@@ -3,7 +3,7 @@
 //! ([`app_nmk_side`](super::app_nmk_side)); in the center what the runtime shows (the open
 //! agent's terminal, a spec document, the revision of a document change or the overview page,
 //! [`app_nmk_overview`](super::app_nmk_overview)); beside it the detail panel of a clicked 待确认 item
-//! ([`app_nmk_detail`](super::app_nmk_detail)). A right click anywhere opens the menu
+//! ([`app_nmk_detail`](super::app_nmk_detail)). A right click anywhere opens the quick actions panel
 //! ([`app_nmk_menu`](super::app_nmk_menu)). Everything shown comes from the runtime's
 //! view model; clicks become [`NmkAction`]s. Only the shown NS, the tab and the folds are this
 //! view's own.
@@ -31,8 +31,6 @@ pub(super) struct NmkGui {
     pub(super) ns_scroll: usize,
     /// Points the wheel turned over the NS tabs since they last scrolled.
     pub(super) ns_wheel: f32,
-    /// What the menu was last opened on.
-    pub(super) menu: super::app_nmk_menu::MenuOn,
     /// The shown tab, e.g. Tab::M.
     pub(super) tab: Tab,
     /// Unfolded document nodes by spec ID (every node starts folded), e.g. {"shop"}.
@@ -128,7 +126,7 @@ impl GsdvGuiApp {
                     }
                 });
             });
-        self.nmk_menu(ui, (&view, center_rect), &path, &model, &mut hit);
+        self.nmk_menu(ui, (&view, center_rect), &model, &mut hit);
         if let Some(hit) = hit {
             self.nmk_click(&path, &model, hit);
         }
@@ -228,6 +226,19 @@ impl GsdvGuiApp {
                     );
                 }
             }
+        }
+    }
+
+    /// Do what `hit` stands for in the NMK view shown, e.g. Op(Stop of m1) from the quick actions
+    /// panel -> the question; nothing without a view.
+    pub(super) fn nmk_hit(&mut self, hit: Hit) {
+        let index = self.ctl.active_workspace();
+        let Some(slot) = self.ctl.workspace.slots.get(index) else {
+            return;
+        };
+        let path = slot.data.path.clone();
+        if let Some(model) = self.ctl.workspace.nmk_view_model(&path) {
+            self.nmk_click(&path, &model, hit);
         }
     }
 

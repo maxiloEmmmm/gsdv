@@ -263,6 +263,8 @@ pub enum OutlineFavoriteScope {
 pub enum WorkspaceAction {
     Switch,
     ToggleFocus,
+    /// Unfold every row and column of the Agent grid.
+    ExpandAgents,
     Close,
     ChangeDirectory,
     SetMode(CenterMode),

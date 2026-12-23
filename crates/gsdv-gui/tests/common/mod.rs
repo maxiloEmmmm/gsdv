@@ -584,7 +584,7 @@ pub fn shot(harness: &mut Harness<'static, Gui>, name: &str) {
     }
 }
 
-/// Pick `entry` of the menu a right click at `at` opens in the NMK view. Example: (the center,
+/// Pick `entry` of the panel a right click at `at` opens in the NMK view. Example: (the center,
 /// "Role settings") -> the settings dialog.
 pub fn nmk_menu(harness: &mut Harness<'static, Gui>, at: Pos2, entry: &str) {
     click_with(harness, at, PointerButton::Secondary);

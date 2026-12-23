@@ -104,6 +104,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[path = "app_overlay.rs"]
 mod app_overlay;
 
+#[path = "app_agent_menu.rs"]
+mod app_agent_menu;
+use app_agent_menu::menu_rows;
+#[path = "app_quick.rs"]
+mod app_quick;
+#[path = "app_quick_tiles.rs"]
+mod app_quick_tiles;
 #[path = "app_unsaved.rs"]
 mod app_unsaved;
 
@@ -523,6 +530,8 @@ struct GsdvGuiApp {
     /// Documents of the NMK view being edited, by workspace and node; kept while another
     /// workspace shows, e.g. {(ws7, "shop#p1"): draft}.
     nmk_drafts: app_nmk_edit::DocDrafts,
+    /// What this frame's right click was on, for the quick actions panel; taken after painting.
+    quick_under: app_quick::Under,
     /// A quit or workspace close that waits for its saves.
     closing: Option<app_unsaved::Closing>,
     /// 本帧键盘输入的归属层：输入快照那一刻的顶层浮层，None 表示归中心 surface。
@@ -809,6 +818,7 @@ impl GsdvGuiApp {
             nmk: Default::default(),
             nmk_drafts: Default::default(),
             closing: None,
+            quick_under: Default::default(),
             frame_input_layer: None,
             ctl,
         };
@@ -845,6 +855,12 @@ enum AppEvent {
         owner: chart_deps::ChartDepOwner,
         ids: Vec<u64>,
     },
+    /// A right click opens the quick actions panel with these tiles in front, e.g. [Restart, Stop].
+    QuickOpen(Vec<app_quick_tiles::Tile>),
+    /// Tile number `usize` of this quick actions panel was taken.
+    QuickPick(uiloop::OverlayId, usize),
+    /// A click beside this quick actions panel closes it.
+    QuickClose(uiloop::OverlayId),
     /// The window was asked to close with unsaved documents: ask before quitting.
     QuitAsked,
     /// The document or revision shown in the NMK center was parsed in the background, e.g.
@@ -1213,6 +1229,7 @@ impl GsdvGuiApp {
         }
 
         self.paint_layers(ctx);
+        self.quick_open_on_click(ctx);
         self.toast_overlay(ctx);
         self.bottom_bar_overlay(ctx);
         self.ctl.rendering_frame = false;

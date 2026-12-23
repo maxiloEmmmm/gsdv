@@ -310,7 +310,11 @@ fn entries(gui: &mut egui_kittest::Harness<'static, Gui>, at: Pos2, want: &[&str
         .into_iter()
         .filter(|row| known.contains(&row.0.trim()) && !before.contains(row))
         .collect();
-    rows.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    // Tiles read row by row.
+    rows.sort_by(|a, b| {
+        let place = |rect: &egui::Rect| (rect.top().round() as i32, rect.left().round() as i32);
+        place(&a.1).cmp(&place(&b.1))
+    });
     let got: Vec<&str> = rows.iter().map(|(text, _)| text.trim()).collect();
     assert_eq!(got, want, "the menu at {at:?}");
     shot(

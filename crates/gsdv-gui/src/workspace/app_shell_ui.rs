@@ -436,6 +436,18 @@ impl GsdvGuiApp {
                         }
                         if egui_antd::menu_action(
                             ui,
+                            i18n::text(self.ctl.app_language, "Expand all Agent panes"),
+                        )
+                        .clicked()
+                        {
+                            self.queue_frontend_event(AppEvent::WorkspaceAction(
+                                workspace.path.clone(),
+                                WorkspaceAction::ExpandAgents,
+                            ));
+                            ui.close();
+                        }
+                        if egui_antd::menu_action(
+                            ui,
                             i18n::text(self.ctl.app_language, "Change workspace directory"),
                         )
                         .clicked()
@@ -1835,25 +1847,8 @@ impl GsdvGuiApp {
                     &self.repaint_controller,
                 );
                 egui_antd::context_menu(ui, &response, |ui| {
-                    agent_slot_context_menu(
-                        ui,
-                        slot.clone(),
-                        manually_stopped,
-                        workspace.agent_kind,
-                        workspace.agent_model.as_deref(),
-                        workspace.agent_model_provider.as_deref(),
-                        workspace.agent_effort.as_deref(),
-                        workspace.agent_fast_mode,
-                        workspace.agent_work_dir.as_deref(),
-                        workspace.helix_work_dir.as_deref(),
-                        None,
-                        workspace.session_id.as_deref(),
-                        self.ctl.spotlight_agents.get(&workspace.agent_id).copied(),
-                        true,
-                        false,
-                        agent_tab_action,
-                        self.ctl.app_language,
-                    );
+                    let entries = self.agent_entries(self.ctl.active_workspace(), &slot);
+                    menu_rows(ui, &entries, agent_tab_action);
                 });
                 if response.clicked() {
                     *next_slot = Some(slot);
@@ -1884,33 +1879,15 @@ impl GsdvGuiApp {
                     &self.repaint_controller,
                 );
                 egui_antd::context_menu(ui, &response, |ui| {
-                    agent_slot_context_menu(
-                        ui,
-                        slot.clone(),
-                        manually_stopped,
-                        subagent.agent_kind,
-                        subagent.agent_model.as_deref(),
-                        subagent.agent_model_provider.as_deref(),
-                        subagent.agent_effort.as_deref(),
-                        subagent.agent_fast_mode,
-                        subagent.agent_work_dir.as_deref(),
-                        subagent.helix_work_dir.as_deref(),
-                        Some(subagent.name.as_str()),
-                        subagent.session_id.as_deref(),
-                        self.ctl.spotlight_agents.get(&subagent.agent_id).copied(),
-                        true,
-                        false,
-                        agent_tab_action,
-                        self.ctl.app_language,
-                    );
+                    let entries = self.agent_entries(self.ctl.active_workspace(), &slot);
+                    menu_rows(ui, &entries, agent_tab_action);
                     egui_antd::divider(ui, None);
-                    self.agent_grid_menu_items(
+                    self.subagent_tab_menu_items(
                         ui,
                         row_index,
                         column_index,
                         column_id,
-                        false,
-                        Some((id.clone(), tab_index)),
+                        (id.clone(), tab_index),
                         agent_tab_action,
                         workspace,
                         workspace_targets,
@@ -1923,100 +1900,20 @@ impl GsdvGuiApp {
         }
     }
 
-    /// Renders structural Agent grid menu actions.
-    pub(super) fn agent_grid_menu_items(
+    /// Menu rows that close a subagent's tab or move it. Example: the second tab -> "Close
+    /// subagent", ─, "Move to workspace" ▸, "Move left", ….
+    pub(super) fn subagent_tab_menu_items(
         &self,
         ui: &mut Ui,
         row_index: usize,
         column_index: usize,
         column_id: &str,
-        include_structure: bool,
-        subagent: Option<(String, usize)>,
+        (id, tab_index): (String, usize),
         agent_tab_action: &mut Option<AgentTabAction>,
         workspace: &AgentSurfaceSnapshot,
         workspace_targets: &[(usize, String)],
     ) {
-        if include_structure {
-            if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Add row")).clicked() {
-                *agent_tab_action = Some(AgentTabAction::AddRow { row_index });
-                ui.close();
-            }
-            if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Add col")).clicked() {
-                *agent_tab_action = Some(AgentTabAction::AddColumn { row_index });
-                ui.close();
-            }
-            if row_index > 0
-                && egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Close row"))
-                    .clicked()
-            {
-                *agent_tab_action = Some(AgentTabAction::CloseRow { row_index });
-                ui.close();
-            }
-            if (row_index != 0 || column_index != 0)
-                && egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Close col"))
-                    .clicked()
-            {
-                *agent_tab_action = Some(AgentTabAction::CloseColumn {
-                    row_index,
-                    column_index,
-                });
-                ui.close();
-            }
-            egui_antd::divider(ui, None);
-            if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Collapse col"))
-                .clicked()
-            {
-                *agent_tab_action = Some(AgentTabAction::CollapseColumn {
-                    row_index,
-                    column_index,
-                });
-                ui.close();
-            }
-            if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Collapse other cols"))
-                .clicked()
-            {
-                *agent_tab_action = Some(AgentTabAction::CollapseOtherColumns {
-                    row_index,
-                    column_index,
-                });
-                ui.close();
-            }
-            if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Collapse row"))
-                .clicked()
-            {
-                *agent_tab_action = Some(AgentTabAction::CollapseRow { row_index });
-                ui.close();
-            }
-            if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Collapse other rows"))
-                .clicked()
-            {
-                *agent_tab_action = Some(AgentTabAction::CollapseOtherRows { row_index });
-                ui.close();
-            }
-            let row_col_count = workspace
-                .agent_rows
-                .get(row_index)
-                .map(|row| row.columns.len())
-                .unwrap_or_default();
-            if row_col_count > 1
-                && egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Equalize cols"))
-                    .clicked()
-            {
-                *agent_tab_action = Some(AgentTabAction::EqualizeColumns { row_index });
-                ui.close();
-            }
-            if workspace.agent_rows.len() > 1
-                && egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Equalize rows"))
-                    .clicked()
-            {
-                *agent_tab_action = Some(AgentTabAction::EqualizeRows);
-                ui.close();
-            }
-        }
-        if let Some((id, tab_index)) = subagent {
-            if include_structure {
-                egui_antd::divider(ui, None);
-            }
+        {
             if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Close subagent"))
                 .clicked()
             {

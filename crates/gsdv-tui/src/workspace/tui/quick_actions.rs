@@ -1,5 +1,6 @@
 //! Terminal-native quick actions and their stacked child panels.
 use super::*;
+use gsdv_core::workspace::quick_entries::{QuickEntry, QuickPlace};
 
 #[path = "quick_actions/icons.rs"]
 pub(super) mod icons;
@@ -53,105 +54,61 @@ impl QuickActions {
     /// Build actions for the current route, e.g. a single-workspace NMK graph omits the hidden rail.
     fn new(app: &WorkspaceApp, state: &TuiState, items: Vec<MenuItem>) -> Self {
         let tr = |key| i18n::text(app.ctl.app_language, key);
+        let ws = app.ctl.current_workspace();
+        let place = QuickPlace {
+            covered: app.ctl.top_input_layer().is_some(),
+            page: app.tui_page(),
+            workspace: ws.is_some(),
+            nmk: ws.is_some_and(|ws| ws.nmk_settings.mode.is_nmk()),
+            terminal: state.nmk.terminal_selected(app),
+            sidebar: TuiState::workspace_sidebar_available(app).then_some(state.sidebar_collapsed),
+        };
         let mut palette = Self::from_menu(tr("Quick actions").into(), items);
-        let covered = app.ctl.top_input_layer().is_some();
-        let agents = app.tui_page() == Page::Agents;
-        if covered {
-            palette.add(tr("Back"), icons::BACK, None);
-        } else {
-            // Back leaves an auxiliary page, and the NMK view for the Agent list.
-            let leave = match app.ctl.current_workspace() {
-                Some(ws) if agents && ws.nmk_settings.mode.is_nmk() => Some(HitAction::SetNmkMode(
-                    ws.path.clone(),
-                    ws.nmk_settings.mode.toggled(),
-                )),
-                _ => (!agents).then_some(HitAction::ExitAuxiliaryView),
-            };
-            if let Some(leave) = leave {
-                palette.add(tr("Back"), icons::BACK, Some(leave));
-            }
-            if agents {
-                palette.add(tr("Focus"), icons::FOCUS, Some(HitAction::ToggleSpotlight));
-            }
-            if state.nmk.terminal_selected(app) {
-                palette.add(tr("Close"), icons::CLOSE, Some(HitAction::CloseNmkTerminal));
-            }
-            if let Some(ws) = app.ctl.current_workspace() {
-                if !ws.nmk_settings.mode.is_nmk() {
-                    palette.add(
-                        "N:M:K",
-                        icons::NMK,
-                        Some(HitAction::SetNmkMode(
-                            ws.path.clone(),
-                            ws.nmk_settings.mode.toggled(),
-                        )),
-                    );
-                }
-                palette.add(tr("Refresh"), icons::REFRESH, Some(HitAction::RefreshFiles));
-            }
+        let [context, footer] = place.entries();
+        palette.footer = palette.tiles.len() + context.len();
+        for entry in context.into_iter().chain(footer) {
+            palette.tiles.push(Tile {
+                label: tr(place.label(entry)).into(),
+                icon: icons::for_entry(entry),
+                action: Self::entry_action(app, place, entry),
+            });
         }
-        palette.footer = palette.tiles.len();
-        if !covered && agents && TuiState::workspace_sidebar_available(app) {
-            let label = if state.sidebar_collapsed {
-                tr("Expand sidebar")
-            } else {
-                tr("Collapse sidebar")
-            };
-            palette.add(label, icons::SIDEBAR, Some(HitAction::ToggleSidebar));
-        }
-        if !covered {
-            for (page, label, icon, action) in [
-                (
-                    Page::Directory,
-                    "Dir",
-                    icons::DIRECTORY,
-                    HitAction::OpenDirectory,
-                ),
-                (
-                    Page::Workflow,
-                    "Workflow",
-                    icons::WORKFLOW,
-                    HitAction::OpenWorkflow,
-                ),
-                (
-                    Page::Terminal,
-                    "Terminal",
-                    icons::TERMINAL,
-                    HitAction::OpenWorkspaceTerminal,
-                ),
-                (
-                    Page::Helix,
-                    "Helix",
-                    icons::HELIX,
-                    HitAction::OpenWorkspaceHelix,
-                ),
-            ] {
-                if app.tui_page() != page {
-                    palette.add(tr(label), icon, Some(action));
-                }
-            }
-        }
-        palette.add(
-            tr("New workspace"),
-            icons::ADD_WORKSPACE,
-            Some(HitAction::NewWorkspace),
-        );
-        palette.add(
-            tr("Settings"),
-            icons::SETTINGS,
-            Some(HitAction::OpenSettings),
-        );
-        // Opens the editable list: `× reply` removes one, the last tile adds one.
-        palette.tiles.push(Tile {
-            label: tr("Quick replies").into(),
-            icon: icons::QUICK_REPLY,
-            action: Some(Action::Menu(MenuAction::Submenu {
-                icon: icons::QUICK_REPLY,
-                items: quick_replies::settings_items(app),
-            })),
-        });
-        palette.add(tr("Pomodoro"), icons::TIMER, Some(HitAction::PomodoroMenu));
         palette
+    }
+
+    /// What a shared entry does here; None uncovers the dialog below. Example: Back on the
+    /// Workflow page -> ExitAuxiliaryView.
+    fn entry_action(app: &WorkspaceApp, place: QuickPlace, entry: QuickEntry) -> Option<Action> {
+        let mode = || {
+            let ws = app.ctl.current_workspace()?;
+            let mode = ws.nmk_settings.mode.toggled();
+            Some(HitAction::SetNmkMode(ws.path.clone(), mode))
+        };
+        let hit = match entry {
+            QuickEntry::Back if place.covered => return None,
+            QuickEntry::Back if place.page == Page::Agents => mode()?,
+            QuickEntry::Back => HitAction::ExitAuxiliaryView,
+            QuickEntry::Focus => HitAction::ToggleSpotlight,
+            QuickEntry::Close => HitAction::CloseNmkTerminal,
+            QuickEntry::Nmk => mode()?,
+            QuickEntry::Refresh => HitAction::RefreshFiles,
+            QuickEntry::Sidebar => HitAction::ToggleSidebar,
+            QuickEntry::Directory => HitAction::OpenDirectory,
+            QuickEntry::Workflow => HitAction::OpenWorkflow,
+            QuickEntry::Terminal => HitAction::OpenWorkspaceTerminal,
+            QuickEntry::Helix => HitAction::OpenWorkspaceHelix,
+            QuickEntry::NewWorkspace => HitAction::NewWorkspace,
+            QuickEntry::Settings => HitAction::OpenSettings,
+            // Opens the editable list: `× reply` removes one, the last tile adds one.
+            QuickEntry::QuickReplies => {
+                return Some(Action::Menu(MenuAction::Submenu {
+                    icon: icons::QUICK_REPLY,
+                    items: quick_replies::settings_items(app),
+                }));
+            }
+            QuickEntry::Pomodoro => HitAction::PomodoroMenu,
+        };
+        Some(Action::Hit(hit))
     }
 
     /// Turn existing menu entries into tiles, e.g. Layout opens another palette.
@@ -174,15 +131,6 @@ impl QuickActions {
             tiles,
             selected: 0,
         }
-    }
-
-    /// Add a workspace action, e.g. Terminal is available from the directory browser.
-    fn add(&mut self, label: &str, icon: icons::Icon, action: Option<HitAction>) {
-        self.tiles.push(Tile {
-            label: label.into(),
-            icon,
-            action: action.map(Action::Hit),
-        });
     }
 
     /// Find a tile's logical row and column, e.g. the first footer tile begins a new row.

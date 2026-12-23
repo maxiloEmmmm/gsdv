@@ -387,6 +387,9 @@ impl GsdvGuiApp {
                 self.nmk_settle_docs();
                 self.settle_closing(saved);
             }
+            AppEvent::QuickOpen(tiles) => self.quick_open(tiles),
+            AppEvent::QuickPick(id, at) => self.quick_pick(ctx, id, at),
+            AppEvent::QuickClose(id) => self.ctl.close_overlay(id),
             AppEvent::QuitAsked => self.ctl.set_active_app_dialog(Some(AppDialog::UnsavedQuit)),
             AppEvent::NmkDocParsed(parsed) => {
                 // Only the parse the center still waits for is kept.

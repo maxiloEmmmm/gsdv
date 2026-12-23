@@ -41,6 +41,26 @@ const ADD_TAB: Icon = ["┌+┐", "└─┘"];
 const EDIT: Icon = [" ╱ ", "╱──"];
 const COMMAND: Icon = [" · ", " ─ "];
 
+/// The icon of a shared entry of the panel, e.g. Helix -> a double helix.
+pub(super) fn for_entry(entry: QuickEntry) -> Icon {
+    match entry {
+        QuickEntry::Back => BACK,
+        QuickEntry::Focus => FOCUS,
+        QuickEntry::Close => CLOSE,
+        QuickEntry::Nmk => NMK,
+        QuickEntry::Refresh => REFRESH,
+        QuickEntry::Sidebar => SIDEBAR,
+        QuickEntry::Directory => DIRECTORY,
+        QuickEntry::Workflow => WORKFLOW,
+        QuickEntry::Terminal => TERMINAL,
+        QuickEntry::Helix => HELIX,
+        QuickEntry::NewWorkspace => ADD_WORKSPACE,
+        QuickEntry::Settings => SETTINGS,
+        QuickEntry::QuickReplies => QUICK_REPLY,
+        QuickEntry::Pomodoro => TIMER,
+    }
+}
+
 /// Resolve a menu tile by its action, e.g. Set model uses a chip regardless of UI language.
 pub(super) fn for_menu(action: &MenuAction) -> Icon {
     match action {
