@@ -1,4 +1,5 @@
-//! When verification evidence expires ([`crate::nmk_evidence`]): on the first tick of a running
+//! When verification evidence ([`crate::nmk_evidence`]) and what gsdv said in dialogues
+//! ([`crate::nmk_say`]) expire: on the first tick of a running
 //! NMK and then once an hour per workspace, deleted in the background.
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
 impl WorkspaceRuntime {
-    /// Sweep the workspace's expired evidence when a sweep is due. Example: c1 landed 8 days ago
+    /// Sweep the workspace's expired evidence and `say` files when a sweep is due. Example: c1 landed 8 days ago
     /// -> evidence/c1 goes, journal `evidence_swept {"changes": ["c1"]}`; nothing expired -> no
     /// file is touched.
     pub(super) fn nmk_sweep_evidence(&mut self, index: usize) {
@@ -27,10 +28,11 @@ impl WorkspaceRuntime {
         let Some(dir) = crate::nmk_worktree::workspace_dir(&path) else {
             return;
         };
-        if expired.is_empty() {
-            return;
-        }
         crate::task::spawn_on(&self.background_runtime, async move {
+            crate::nmk_say::sweep(&dir).await;
+            if expired.is_empty() {
+                return;
+            }
             let gone = crate::nmk_evidence::sweep(&dir, &expired).await;
             if !gone.is_empty() {
                 nmk_journal::record(
