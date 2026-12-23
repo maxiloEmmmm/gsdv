@@ -383,6 +383,13 @@ pub enum PanelOp {
         block: String,
     },
     Close,
+    /// Keep the panel as it is now for documents that refer to it, as `panel:<uuid>`.
+    Save {
+        /// The reference's UUID; one used before is overwritten.
+        uuid: String,
+        /// Repository whose `gsdv-spec` gets it, e.g. "app"; None is the only one with documents.
+        repo: Option<String>,
+    },
     /// 回传（§6.4）预留：v1 解析但不处理。
     Action(Value),
 }
@@ -399,6 +406,7 @@ impl PanelOp {
             Self::Status { .. } => "status",
             Self::Scroll { .. } => "scroll",
             Self::Close => "close",
+            Self::Save { .. } => "save",
             Self::Action(_) => "action",
         }
     }
@@ -562,6 +570,13 @@ pub fn parse_event(value: &Value) -> Result<PanelEvent, ProtocolError> {
             }
         }
         "close" => PanelOp::Close,
+        "save" => match object.get("uuid").and_then(Value::as_str) {
+            Some(uuid) if super::refs::is_uuid(uuid) => PanelOp::Save {
+                uuid: uuid.to_owned(),
+                repo: optional_string(object, "repo")?,
+            },
+            _ => return err("save: `uuid` must be a lower-case UUID"),
+        },
         "scroll" => match object.get("block") {
             Some(Value::String(block)) if !block.is_empty() => PanelOp::Scroll {
                 block: block.clone(),

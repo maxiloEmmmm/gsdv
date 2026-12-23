@@ -239,6 +239,8 @@ impl PanelConnection {
 pub const HELLO_ACK_TIMEOUT: Duration = Duration::from_secs(1);
 /// 等事件结果的最长时间（从发完事件算起）：app 忙时超时，提示后静默成功。
 pub const RESULT_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long `gsdv panel save` waits for its result.
+pub const SAVE_ACK_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 单次命令的回执结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,13 +304,20 @@ pub fn read_acks<R: std::io::BufRead>(
 }
 
 /// 单次发送：连接、hello（请求回执）、事件、bye，再读回执。`gsdv panel` 用。
+///
+/// A `save` ends with a Git commit, so its result may take longer.
 pub fn send_oneshot(endpoint: &str, panel: &str, events: &[Value]) -> Result<AckOutcome> {
+    let saves = events.iter().any(|event| event["op"] == "save");
     send_oneshot_with(
         endpoint,
         panel,
         events,
         HELLO_ACK_TIMEOUT,
-        RESULT_ACK_TIMEOUT,
+        if saves {
+            SAVE_ACK_TIMEOUT
+        } else {
+            RESULT_ACK_TIMEOUT
+        },
     )
 }
 

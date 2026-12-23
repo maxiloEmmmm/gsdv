@@ -51,6 +51,13 @@ pub enum PanelAppEvent {
         /// Its panels as they were when gsdv last ran.
         saved: super::saved::SavedPanels,
     },
+    /// A panel a document refers to was read after a click on the reference.
+    Opened {
+        /// The workspace it opens in, e.g. "/w".
+        workspace: PathBuf,
+        /// The panel, e.g. "panel:0b8e…".
+        saved: super::saved::SavedPanel,
+    },
     /// 用户操作（作用于 active workspace）。
     Ui(PanelUiCommand),
     /// 前端按当前窗口重算的面板视口（变化时投递；回执里告诉 agent）。
@@ -78,6 +85,32 @@ pub enum PanelUiCommand {
     Show,
 }
 
+/// One `save` of a single command, taken when it arrived.
+#[derive(Debug)]
+pub struct SaveItem {
+    /// Its place among the command's events, where its answer goes, e.g. 0.
+    pub at: usize,
+    /// The panel as it was.
+    pub panel: super::model::Panel,
+    /// The reference's UUID.
+    pub uuid: String,
+    /// The named repository, e.g. Some("app").
+    pub repo: Option<String>,
+}
+
+/// The saves of a command that waits for its answer until they are done.
+#[derive(Debug)]
+pub struct SaveRequest {
+    /// The command's workspace, e.g. "/w".
+    pub workspace: PathBuf,
+    /// What to save.
+    pub items: Vec<SaveItem>,
+    /// The answer so far; a save that fails is entered into it.
+    pub report: AckReport,
+    /// Where the answer goes.
+    pub ack: AckSender,
+}
+
 struct ConnectionInfo {
     workspace: PathBuf,
     /// The producer's terminal from its scope, e.g. Some("agent:k13"); None without a scope.
@@ -89,6 +122,8 @@ struct ConnectionInfo {
     closed: BTreeSet<String>,
     /// 请求回执的连接：每个事件的结果（按到达顺序）。
     acks: Vec<EventAck>,
+    /// Saves asked for on this connection, done when it ends.
+    saves: Vec<SaveItem>,
 }
 
 /// 所有 workspace 的面板。
@@ -100,6 +135,8 @@ pub struct PanelHost {
     rev: u64,
     /// 前端最近报告的面板视口（不影响绘制，不递增 `rev`）。
     viewports: PanelViewports,
+    /// Saves for the app to do.
+    saves: Vec<SaveRequest>,
 }
 
 /// 事件是否改变面板内容（不含标题 / 位置 / 状态 / 关闭）。
@@ -162,6 +199,11 @@ impl PanelHost {
         &self.viewports
     }
 
+    /// The saves asked for since the last call, for the app to do in the background.
+    pub fn take_saves(&mut self) -> Vec<SaveRequest> {
+        std::mem::take(&mut self.saves)
+    }
+
     fn bump(&mut self) {
         self.rev = self.rev.wrapping_add(1);
     }
@@ -191,6 +233,7 @@ impl PanelHost {
                             touched: BTreeSet::new(),
                             closed: BTreeSet::new(),
                             acks: Vec::new(),
+                            saves: Vec::new(),
                         },
                     );
                 }
@@ -219,6 +262,12 @@ impl PanelHost {
                                 continue;
                             }
                             let closing = matches!(event.op, super::protocol::PanelOp::Close);
+                            let save = match &event.op {
+                                super::protocol::PanelOp::Save { uuid, repo } if strict => {
+                                    Some((uuid.clone(), repo.clone()))
+                                }
+                                _ => None,
+                            };
                             // 单次命令改了内容：这是 agent 对用户刚才输入的回答，被收起的面板重新显示。
                             let answers = info.hello.oneshot && changes_content(&event.op);
                             let (items, result) =
@@ -236,6 +285,17 @@ impl PanelHost {
                                 && let Some(terminal) = info.terminal.as_deref()
                             {
                                 panels.set_terminal(&target, terminal);
+                            }
+                            if let Some((uuid, repo)) = save
+                                && result.is_ok()
+                                && let Some(panel) = panels.panel(&target)
+                            {
+                                info.saves.push(SaveItem {
+                                    at: info.acks.len(),
+                                    panel: panel.clone(),
+                                    uuid,
+                                    repo,
+                                });
                             }
                             if strict {
                                 info.acks.push(match result {
@@ -267,7 +327,11 @@ impl PanelHost {
                 self.bump();
             }
             PanelAppEvent::Disconnected { conn, clean, ack } => {
-                let info = self.connections.remove(&conn);
+                let mut info = self.connections.remove(&conn);
+                let saves = info
+                    .as_mut()
+                    .map(|info| std::mem::take(&mut info.saves))
+                    .unwrap_or_default();
                 if let Some(ack) = ack {
                     // 不在任何 workspace 上的连接（没有 active workspace）没有结果：回空列表。
                     let report = info
@@ -280,7 +344,15 @@ impl PanelHost {
                                 &info.hello.panel,
                             ),
                         });
-                    ack.send(report);
+                    match info.as_ref().filter(|_| !saves.is_empty()) {
+                        Some(info) => self.saves.push(SaveRequest {
+                            workspace: info.workspace.clone(),
+                            items: saves,
+                            report,
+                            ack,
+                        }),
+                        None => ack.send(report),
+                    }
                 }
                 let Some(info) = info else {
                     return work;
@@ -327,6 +399,14 @@ impl PanelHost {
                 if known.contains(&workspace.as_path()) && !saved.panels.is_empty() {
                     let panels = self.workspaces.entry(workspace.clone()).or_default();
                     let items = panels.restore(saved, now);
+                    work.extend(items.into_iter().map(|item| (workspace.clone(), item)));
+                    self.bump();
+                }
+            }
+            PanelAppEvent::Opened { workspace, saved } => {
+                if known.contains(&workspace.as_path()) {
+                    let panels = self.workspaces.entry(workspace.clone()).or_default();
+                    let items = panels.open_saved(saved, now);
                     work.extend(items.into_iter().map(|item| (workspace.clone(), item)));
                     self.bump();
                 }

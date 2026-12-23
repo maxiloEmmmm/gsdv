@@ -10,6 +10,7 @@
 "${GSDV_BIN:-gsdv}" panel append --id bench --block log --line "case 7 ok"
 "${GSDV_BIN:-gsdv}" panel status --id bench --state ok --text "all green"
 "${GSDV_BIN:-gsdv}" panel close  --id plan
+"${GSDV_BIN:-gsdv}" panel save   --id plan --repo app                      # for a document, see SKILL.md
 "${GSDV_BIN:-gsdv}" panel viewport --id plan                               # print the visible size only
 "${GSDV_BIN:-gsdv}" panel send   --id bench '{"op":"remove","id":"eta"}'   # raw event(s) as an argument
 "${GSDV_BIN:-gsdv}" panel send   --id bench - <<'JSON'                      # or from stdin (`-`)

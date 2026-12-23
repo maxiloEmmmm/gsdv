@@ -3,7 +3,7 @@
 //! is one `layout` event and images and bound Markdown files load the usual way.
 
 use super::model::{BlockBuffer, Lifecycle, Panel, PanelBlock};
-use super::protocol::{self, PanelEvent, PanelLayout, ProtocolError, RunState};
+use super::protocol::{self, BlockKind, PanelEvent, PanelLayout, ProtocolError, RunState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -74,6 +74,21 @@ impl SavedPanel {
         }
     }
 
+    /// The file of `panel` for a document: on its own, so another machine shows the same. Bound
+    /// Markdown files and images are taken in, who wrote it and where the user had it are left
+    /// out. Reads the disk. Example: ("plan", "0b8e…") -> JSON of panel "panel:0b8e…".
+    pub fn for_document(panel: &Panel, uuid: &str) -> Result<Vec<u8>, String> {
+        let mut saved = Self::of(panel, Instant::now());
+        saved.id = format!("{}{uuid}", super::refs::MARK);
+        (saved.user_layout, saved.user_split) = (None, None);
+        saved.hidden = false;
+        saved.terminal = None;
+        for (value, block) in saved.blocks.iter_mut().zip(&panel.blocks) {
+            take_in(value, block)?;
+        }
+        serde_json::to_vec_pretty(&saved).map_err(|error| error.to_string())
+    }
+
     /// The event that builds it again. Example: SavedPanel "plan" -> layout of panel "plan".
     pub fn event(&self) -> Result<PanelEvent, ProtocolError> {
         protocol::parse_event(&json!({
@@ -81,6 +96,46 @@ impl SavedPanel {
             "layout": self.layout.as_str(), "blocks": self.blocks,
         }))
     }
+}
+
+/// Replace the files a block shows by their content, also in its children. Example: an image
+/// block {"path": "/w/a.png"} -> {"data": "data:image/png;base64,…"}.
+fn take_in(value: &mut Value, block: &PanelBlock) -> Result<(), String> {
+    use base64::Engine;
+    match &block.kind {
+        BlockKind::Md(md) => {
+            if let Some(path) = &md.file {
+                let text = match &block.file_text {
+                    Some(text) => text.clone(),
+                    None => std::fs::read_to_string(path)
+                        .map_err(|error| format!("{}: {error}", path.display()))?,
+                };
+                value["text"] = text.into();
+                value.as_object_mut().map(|block| block.remove("file"));
+            }
+        }
+        BlockKind::Image(image) => {
+            if let Some(path) = &image.path {
+                let limit = crate::workspace::local_image::MAX_IMAGE_BYTES;
+                let (bytes, _) =
+                    crate::workspace::local_image::read_regular_file_bounded(path, limit)
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                let kind = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or("png");
+                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                value["data"] = format!("data:image/{kind};base64,{data}").into();
+                value.as_object_mut().map(|block| block.remove("path"));
+            }
+        }
+        _ => {}
+    }
+    let children = value.get_mut("children").and_then(Value::as_array_mut);
+    for (value, block) in children.into_iter().flatten().zip(&block.children) {
+        take_in(value, block)?;
+    }
+    Ok(())
 }
 
 /// A block as the protocol writes it, with the rows or lines it holds now. Example: a log block

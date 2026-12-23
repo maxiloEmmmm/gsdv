@@ -41,6 +41,8 @@ mod keys_badge;
 mod layers;
 #[path = "tui/panel.rs"]
 mod live_panel;
+#[path = "tui/panel_refs.rs"]
+mod panel_refs;
 
 #[path = "tui/markdown.rs"]
 mod markdown;
@@ -1858,6 +1860,13 @@ enum HitAction {
         origin_x: u16,
         /// 编辑正文左上角，用于把终端坐标换算为文本坐标。
         origin_y: u16,
+    },
+    /// Open the panel a document refers to. Example: click `panel:0b8e…` -> its Live Panel.
+    OpenPanelRef {
+        /// The document shown.
+        document: PathBuf,
+        /// The panel's UUID.
+        uuid: String,
     },
     /// 保存指定 Markdown 工作台。
     MarkdownSave(String),
@@ -4703,6 +4712,7 @@ impl TuiState {
                     self.dirty = true;
                 }
             }
+            HitAction::OpenPanelRef { document, uuid } => app.ctl.open_doc_panel(document, uuid),
             HitAction::MarkdownSave(key) => {
                 if let Some(item) = self.markdown_workbenches.items.get_mut(&key)
                     && item.editable

@@ -104,6 +104,21 @@ unknown `--id` or `--block`; `set` / `append` never create a panel, `open` / `la
 for usage errors. Outside gsdv both commands are safe: `panel` exits 0 and prints nothing, `watch`
 just runs the command.
 
+## A panel a document refers to
+
+Open panels are kept by gsdv itself and come back after a restart; closing one deletes it. Only when
+the user asks for a document to refer to a panel, keep it for good:
+
+```sh
+"${GSDV_BIN:-gsdv}" panel save --id ID --repo REPO      # prints the reference, e.g. panel:0b8e6f0e-3c55-4f0a-9d53-0d6a1c0f7a11
+```
+
+gsdv writes it to `gsdv-spec/.panels/<uuid>.json` of that repository (on the spec branch while NMK
+runs); never write there yourself. Put the printed reference into the document as it is, e.g.
+`[1] panel:0b8e… — architecture`: the user clicks it to open the panel, an agent reads the JSON file.
+It is the panel as it was then. When the user asks to update it, change the panel and save it again
+with `--uuid UUID`; the document stays as it is.
+
 ## References (read what you need)
 
 - `explain.md` — explanation and presentation layouts; a verified multi-block example (row with

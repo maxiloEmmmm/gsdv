@@ -609,28 +609,18 @@ impl WorkspacePanels {
         work
     }
 
-    /// Bring panels back from disk behind the ones open now; a panel an agent opened again
-    /// meanwhile stays the agent's, and what is over the limit stays away. The saved front panel
-    /// shows unless one is open already. Example: saved [plan, bench], front plan, nothing open ->
-    /// both back, plan in front.
-    pub fn restore(&mut self, saved: super::saved::SavedPanels, now: Instant) -> Vec<PanelWork> {
-        let mut work = Vec::new();
-        let front = self.active.clone().or(saved.active);
-        for one in saved.panels {
-            if self.panel(&one.id).is_some() || self.panels.len() >= self.limits.max_panels.max(1) {
-                continue;
+    /// Open one panel from its file, in front. Example: the panel "panel:0b8e…" of a document ->
+    /// a tab with its blocks.
+    pub fn open_saved(&mut self, one: super::saved::SavedPanel, now: Instant) -> Vec<PanelWork> {
+        let event = match one.event() {
+            Ok(event) => event,
+            Err(error) => {
+                log::warn!("saved panel {} is not readable: {error}", one.id);
+                return Vec::new();
             }
-            let event = match one.event() {
-                Ok(event) => event,
-                Err(error) => {
-                    log::warn!("saved panel {} is not readable: {error}", one.id);
-                    continue;
-                }
-            };
-            work.extend(self.apply(event, &one.id, None, now));
-            let Some(panel) = self.panel_mut(&one.id) else {
-                continue;
-            };
+        };
+        let work = self.apply(event, &one.id, None, now);
+        if let Some(panel) = self.panel_mut(&one.id) {
             panel.user_layout = one.user_layout;
             panel.user_split = one.user_split;
             panel.hidden = one.hidden;
@@ -640,6 +630,22 @@ impl WorkspacePanels {
             let elapsed = std::time::Duration::from_millis(one.elapsed_ms);
             panel.started_at = now.checked_sub(elapsed).unwrap_or(now);
             panel.ended_at = panel.finished().then_some(now);
+        }
+        self.active = Some(one.id);
+        work
+    }
+
+    /// Bring panels back from disk behind the ones open now; a panel an agent opened again
+    /// meanwhile stays the agent's, and what is over the limit stays away. The saved front panel
+    /// shows unless one is open already. Example: saved [plan, bench], front plan, nothing open ->
+    /// both back, plan in front.
+    pub fn restore(&mut self, saved: super::saved::SavedPanels, now: Instant) -> Vec<PanelWork> {
+        let mut work = Vec::new();
+        let front = self.active.clone().or(saved.active);
+        for one in saved.panels {
+            if self.panel(&one.id).is_none() && self.panels.len() < self.limits.max_panels.max(1) {
+                work.extend(self.open_saved(one, now));
+            }
         }
         self.active = front
             .filter(|id| self.panel(id).is_some())
@@ -795,7 +801,8 @@ fn apply_op(
         PanelOp::Action(_) => {
             panel.invalid("actions are reserved and not supported in protocol v1".into());
         }
-        PanelOp::Close => {}
+        // The host saves it (only for `gsdv panel save`, which waits for the answer).
+        PanelOp::Close | PanelOp::Save { .. } => {}
     }
     false
 }

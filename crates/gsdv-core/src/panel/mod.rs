@@ -10,6 +10,7 @@ pub mod host;
 pub mod measure;
 pub mod model;
 pub mod protocol;
+pub mod refs;
 pub mod saved;
 pub mod sync;
 pub mod watch;

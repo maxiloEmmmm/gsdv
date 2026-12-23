@@ -90,6 +90,8 @@ pub enum Target {
         /// 仓库内路径，例：`docs/artifact.md`。
         path: String,
     },
+    /// 存进仓库的面板：`panel:<uuid>`（[`crate::panel::refs`]）。
+    Panel(String),
     /// 含 `./`、`../` 或以 `/` 开头。
     Relative,
     /// 认不出的写法。
@@ -220,7 +222,7 @@ impl std::fmt::Display for LintError {
             }
             Self::InvalidTarget(no, text) => write!(
                 f,
-                "[{no}]：认不出目标 `{text}`：写 URL、仓库名#id 或 仓库名/仓库内路径"
+                "[{no}]：认不出目标 `{text}`：写 URL、仓库名#id、仓库名/仓库内路径 或 panel:<uuid>"
             ),
         }
     }
@@ -373,8 +375,11 @@ pub fn is_intent_id(value: &str) -> bool {
 /// 给引用目标分类。
 ///
 /// 例：`https://x` -> Url；`a#c77e01` -> Part(StepId)；`a#p1q2/t3t4` -> Part(Task)；
-/// `a/docs/x.md` -> Path；`../a/x.md` -> Relative；`a` -> Invalid。
+/// `panel:0b8e…` -> Panel；`a/docs/x.md` -> Path；`../a/x.md` -> Relative；`a` -> Invalid。
 pub fn classify(text: &str) -> Target {
+    if let Some(uuid) = crate::panel::refs::uuid_of(text) {
+        return Target::Panel(uuid.to_owned());
+    }
     if text.contains(URL_MARK) {
         return Target::Url(text.to_owned());
     }

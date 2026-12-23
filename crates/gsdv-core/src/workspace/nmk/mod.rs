@@ -32,6 +32,8 @@ mod mail_archive;
 mod node_n;
 mod nodes;
 mod overview;
+mod panel_save;
+pub use panel_save::PanelTarget;
 mod pause;
 mod pending;
 mod phase;

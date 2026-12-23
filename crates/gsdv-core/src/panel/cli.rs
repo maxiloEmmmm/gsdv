@@ -14,6 +14,10 @@ const USAGE: &str = "usage:
   gsdv panel append --id ID --block B [--rows JSON] [--line TEXT]... [--text TEXT]
   gsdv panel status --id ID --state running|ok|failed [--text T]
   gsdv panel close  --id ID
+  gsdv panel save   --id ID [--repo REPO] [--uuid UUID]
+                    (keep the panel as it is now in REPO's gsdv-spec/.panels for documents to refer
+                    to, and print the reference `panel:UUID`; a UUID used before is overwritten;
+                    only when the user asked for it)
   gsdv panel send   [--id ID] JSON|-        (raw event object or array; `-` reads stdin)
   gsdv panel viewport --id ID                (print the panel's visible size; changes nothing)
 
@@ -79,6 +83,12 @@ where
             }
             "--tone" => {
                 fields.insert("tone".into(), Value::String(value("--tone")?));
+            }
+            "--repo" => {
+                fields.insert("repo".into(), Value::String(value("--repo")?));
+            }
+            "--uuid" => {
+                fields.insert("uuid".into(), Value::String(value("--uuid")?));
             }
             "--state" => {
                 fields.insert("state".into(), Value::String(value("--state")?));
@@ -172,6 +182,16 @@ where
             vec![event]
         }
         "close" => vec![json!({"op": "close"})],
+        "save" => {
+            let uuid = fields
+                .remove("uuid")
+                .unwrap_or_else(|| super::refs::new_uuid().into());
+            let mut event = json!({"op": "save", "uuid": uuid});
+            if let Some(repo) = fields.remove("repo") {
+                event["repo"] = repo;
+            }
+            vec![event]
+        }
         // 只读：不发事件，回执里带视口。
         "viewport" => Vec::new(),
         "send" => {
@@ -286,10 +306,44 @@ where
             return EXIT_USAGE;
         }
     };
+    // The reference a save prints once it is there.
+    let saved = command
+        .events
+        .iter()
+        .find(|event| event["op"] == "save")
+        .and_then(|event| event["uuid"].as_str());
     let Some(endpoint) = client::env_endpoint() else {
+        if saved.is_some() {
+            eprintln!("gsdv panel: save works only inside gsdv; nothing was saved");
+            return EXIT_REJECTED;
+        }
         return 0;
     };
-    match client::send_oneshot(&endpoint, &command.panel, &command.events) {
+    let sent = client::send_oneshot(&endpoint, &command.panel, &command.events);
+    if let Some(uuid) = saved {
+        return match &sent {
+            Ok(client::AckOutcome::Acked { acks, .. }) if acks.iter().all(|ack| ack.is_ok()) => {
+                println!("{}{uuid}", super::refs::MARK);
+                0
+            }
+            Ok(outcome @ client::AckOutcome::Acked { .. }) => report_outcome(
+                outcome,
+                &command.panel,
+                &command.events,
+                &mut std::io::sink(),
+                &mut std::io::stderr(),
+            ),
+            Ok(_) => {
+                eprintln!("gsdv panel: save was not confirmed; do not refer to it yet");
+                EXIT_REJECTED
+            }
+            Err(error) => {
+                eprintln!("gsdv panel: nothing was saved: {error:#}");
+                EXIT_REJECTED
+            }
+        };
+    }
+    match sent {
         Ok(outcome) => report_outcome(
             &outcome,
             &command.panel,

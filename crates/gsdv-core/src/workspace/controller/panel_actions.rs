@@ -177,6 +177,9 @@ impl WorkspaceController {
         for (workspace, item) in work {
             self.dispatch_panel_work(workspace, item);
         }
+        for request in self.panels.take_saves() {
+            self.save_doc_panels(request);
+        }
     }
     /// 当前 workspace 的面板。
     pub fn active_workspace_panels(&self) -> Option<&WorkspacePanels> {

@@ -511,6 +511,11 @@ pub(super) fn draw_markdown_workbench(
                 content,
                 images,
             );
+            if let Some(document) = &item.markdown_file
+                && item.editor.text.contains(gsdv_core::panel::refs::MARK)
+            {
+                super::panel_refs::link(frame, content, document, hit_regions);
+            }
         }
         MarkdownWorkbenchMode::Edit => {
             draw_markdown_editor(item, frame, content);

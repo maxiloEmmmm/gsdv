@@ -1,0 +1,120 @@
+#!/bin/sh
+# Panels a document refers to (`panel:<uuid>`, docs/live-panel-design.md §8.5), through the real TUI:
+#   1. NMK runs: `gsdv panel save` commits the open panel to the spec branch and prints the
+#      reference; its bound Markdown file and image are inside; it raises no document change;
+#   2. two repositories with documents: --repo is asked for; an unknown panel or repository is refused;
+#   3. a click on the reference in the document opens the panel, a second click only shows it;
+#      closing it leaves the file; after a restart the open one is back;
+#   4. saving with the same --uuid overwrites the file, the document stays;
+#   5. `spec graph` accepts the reference and lists only the panel nobody refers to;
+#   6. without NMK the file goes into the repository's working tree, uncommitted; outside gsdv the
+#      command fails instead of printing a reference.
+# Example: tests/e2e/third_party/panel_refs.sh [path/to/gsdv]
+set -eu
+cd "$(dirname "$0")/../../.."
+exec ruby - "$@" <<'RUBY'
+require 'base64'
+require 'open3'
+require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
+
+PNG = Base64.decode64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==')
+REFERENCE = /\Apanel:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\n\z/
+
+NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |t|
+  # `gsdv ARGV` like from a terminal of gsdv; `inside` false: no gsdv around it.
+  gsdv = lambda do |*argv, inside: true|
+    env = t.instance_variable_get(:@env).dup
+    env['GSDV_PANEL_SCOPE'] = JSON.generate(workspace: t.workspace, terminal: 'agent:c-main')
+    env['GSDV_WORKSPACE_DIR'] = t.workspace
+    if inside
+      env['GSDV_HOOK_ENDPOINT'] = t.wait_for('the hook socket') { Dir[File.join(t.run_dir, "gsdv-#{Process.uid}", '*.sock')].max_by { |path| File.mtime(path) } }
+    end
+    out, err, status = Open3.capture3(env, t.instance_variable_get(:@binary), *argv, chdir: t.workspace)
+    [out, err, status.exitstatus]
+  end
+  File.write(File.join(t.run_dir, 'bound.md'), "text of the bound file\n")
+  File.binwrite(File.join(t.run_dir, 'dot.png'), PNG)
+  open_panel = lambda do |value|
+    layout = {op: 'layout', title: 'Architecture', layout: 'right', blocks: [
+      {id: 'v', type: 'stat', label: 'version', value: value},
+      {type: 'row', children: [{type: 'md', file: File.join(t.run_dir, 'bound.md')}, {type: 'image', path: File.join(t.run_dir, 'dot.png')}]}]}
+    _, err, code = gsdv.('panel', 'send', '--id', 'arch', JSON.generate(layout))
+    t.check(code.zero?, 'the panel opens', err)
+    t.find_text(value)
+  end
+
+  # A second repository with documents.
+  web = File.join(t.workspace, 'web')
+  FileUtils.mkdir_p(File.join(web, 'gsdv-spec'))
+  File.write(File.join(web, 'gsdv-spec', 'w001.root.md'), "# web\n")
+  [%w[init -q -b main], ['config', 'user.name', 'NMK Fixture'], ['config', 'user.email', 'nmk@example.test'],
+   %w[add -A], %w[commit -qm first]].each { |args| system(t.git_env, 'git', '-C', web, *args) || raise('nested repository') }
+  File.open(File.join(t.workspace, '.git', 'info', 'exclude'), 'a') { |list| list.puts '/web/' }
+
+  t.start
+  t.baseline
+  open_panel.('first-version')
+  out, err, code = gsdv.('panel', 'save', '--id', 'arch', '--repo', 'workspace')
+  t.check(code.zero? && out =~ REFERENCE, 'save prints the reference', [out, err, code])
+  uuid = out[REFERENCE, 1]
+  file = "gsdv-spec/.panels/#{uuid}.json"
+  saved = JSON.parse(t.on_main(file))
+  text = JSON.generate(saved)
+  t.check(text.include?('first-version') && text.include?('text of the bound file') && text.include?('data:image/png;base64,') && !text.include?(t.run_dir), 'on its own', saved)
+  sleep 1
+  t.check(t.events('doc_change').empty? && t.ledger.fetch('questions', {}).empty?, 'no document change, no question', t.events('doc_change'))
+  puts 'ok save: committed to the spec branch, with its file and image, nothing else happens'
+
+  t.add_files('gsdv-spec/r001.root.md' => "# Requirements\n\n结构见 [1]。\n\n## References\n[1] panel:#{uuid} — 架构图\n")
+  t.keys('-l', "\e[I")
+  _, err, code = gsdv.('panel', 'save', '--id', 'arch')
+  t.check(code == 1 && err.include?('--repo NAME'), 'two repositories: --repo', err)
+  _, err, code = gsdv.('panel', 'save', '--id', 'nope', '--repo', 'web')
+  t.check(code == 1 && err.include?('unknown panel id'), 'unknown panel', err)
+  _, err, code = gsdv.('panel', 'save', '--id', 'arch', '--repo', 'nowhere')
+  t.check(code == 1 && err.include?('nowhere'), 'unknown repository', err)
+  puts 'ok refused: no --repo with two repositories, unknown panel, unknown repository'
+
+  gsdv.('panel', 'close', '--id', 'arch')
+  t.wait_for('the panel closed') { !t.screen.include?('first-version') }
+  t.tab('main', 'Documents')
+  t.click_text(/ workspace/, offset: 1)
+  t.click_text(/panel:#{uuid[0, 8]}/, offset: 8)
+  t.find_text('first-version')
+  t.find_text('text of the bound file')
+  t.click_text(/panel:#{uuid[0, 8]}/, offset: 8)
+  sleep 0.5
+  t.check(t.screen.scan('Architecture').size == 1, 'opened once', t.screen)
+  sleep 2.5
+  t.restart
+  t.find_text('first-version')
+  _, err, code = gsdv.('panel', 'close', '--id', "panel:#{uuid}")
+  t.check(code.zero? && t.on_main(file).include?('first-version'), 'closing leaves the document\'s copy', err)
+  puts 'ok click: the reference opens the panel once, it survives a restart, closing keeps the file'
+
+  open_panel.('second-version')
+  # Right after the start the documents are not read yet: refused, never put in the wrong place.
+  out, err, code = t.wait_for('the documents read') do
+    result = gsdv.('panel', 'save', '--id', 'arch', '--repo', 'workspace', '--uuid', uuid)
+    result unless result[1].include?('still reading')
+  end
+  t.check(code.zero? && out[REFERENCE, 1] == uuid && t.on_main(file).include?('second-version'), 'the same UUID is overwritten', [out, err])
+  spare = gsdv.('panel', 'save', '--id', 'arch', '--repo', 'workspace').first[REFERENCE, 1]
+  graph = JSON.parse(gsdv.('spec', 'graph').first)
+  t.check(graph['lints'].empty? && graph['problems'].empty?, 'the reference is well-formed', graph)
+  t.check(graph['unused_panels'].map { |row| row['panel'] } == ["panel:#{spare}"], 'only the spare one is unused', graph['unused_panels'])
+  puts 'ok update keeps the UUID; spec graph takes the reference and lists the unused panel'
+
+  t.stop
+  t.start('agents')
+  open_panel.('plain-version')
+  out, err, code = gsdv.('panel', 'save', '--id', 'arch', '--repo', 'web')
+  path = File.join(web, 'gsdv-spec', '.panels', "#{out[REFERENCE, 1]}.json")
+  t.check(code.zero? && File.read(path).include?('plain-version'), 'in the working tree', [out, err])
+  status = IO.popen([t.git_env, 'git', '-C', web, 'status', '--short'], &:read)
+  t.check(status.include?('?? gsdv-spec/.panels/'), 'uncommitted', status)
+  out, err, code = gsdv.('panel', 'save', '--id', 'arch', inside: false)
+  t.check(code == 1 && out.empty? && err.include?('nothing was saved'), 'outside gsdv', [out, err])
+  puts 'ok without NMK: written into the repository for the user to commit; outside gsdv it fails'
+end
+RUBY

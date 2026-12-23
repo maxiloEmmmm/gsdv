@@ -57,6 +57,7 @@ References use paper style: cite `[n]` in the text and list entries at the end �
 [4] https://example.com/rfc
 ```
 
+- `[n] panel:<uuid> — note` refers to a Live Panel kept in this repository's `gsdv-spec/.panels`. Add one only when the user asks for it: `gsdv panel save --id ID --repo REPO` stores the open panel and prints the reference (never create the file or the UUID yourself). `spec graph` lists kept panels no document refers to under `unused_panels`; remove those only when the user says so.
 - Entries are numbered from 1 without gaps; every cited `[n]` has an entry. `../`, `./` and absolute paths are refused.
 - A step, task or project target is a **part**. `（前置：[a]，[b]）` may follow a part entry and only names other part entries of the same list: this part lands only after those parts are done.
 - **Self first**: a step lists only documents, code and URLs. Coordination across parts is written in a task or project; a task or project that lists parts is a coordination item, done when its own children and every listed part are done.

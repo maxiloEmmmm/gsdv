@@ -247,7 +247,7 @@ watch 默认填自己的 id）。
 - 打开着的面板存盘，gsdv 重启后恢复成关之前的样子（内容、标签顺序、前台、收起、位置、宽度）：
   `<store 目录>/workspaces/<key>/panels/`，一个面板一个文件加 `index.json`；变化后最多 2 秒写一次，退出时再写
   一次。用户关闭面板删它的文件，关闭 workspace 删整个目录。还在跑的 `gsdv watch` 恢复成最后的画面，标
-  "已中断"。`controller/panel_store.rs` 是这些文件唯一的写入者；web 按面板的终端身份读同一份内存，一起恢复。
+  "已中断"。文档要引用的面板另存一份，见 §8.5。`controller/panel_store.rs` 是这些文件唯一的写入者；web 按面板的终端身份读同一份内存，一起恢复。
 
 ### 8.4 渲染
 
@@ -257,6 +257,17 @@ watch 默认填自己的 id）。
 | chart | termchart（实时数据走 `set_data` + morph 动画） | eguichart |
 | progress / stat / steps / table / log | termframe 组件 | egui 组件，按 docs/design 视觉规范 |
 | image | 图片协议 / 半格降级 | 纹理 |
+
+### 8.5 文档引用的面板
+
+- 引用写 `panel:<uuid>`（References 条目：`[1] panel:<uuid> — 说明`），面板在同一仓库的
+  `gsdv-spec/.panels/<uuid>.json`；默认没有，用户要求引用时 agent 才执行
+  `gsdv panel save --id ID [--repo REPO] [--uuid UUID]`，gsdv 写文件并打印引用。
+- 存的是当时的内容：绑定的 md 文件与图片收进文件里，换机器也能看。用同一个 `--uuid` 再存一次就是更新，文档不改。
+- NMK 在跑时提交到该仓库的规格分支（`workspace/nmk/panel_save.rs`），否则写进仓库目录由用户提交
+  （`controller/panel_ref.rs`）。
+- TUI / GUI 的 Markdown 预览里点引用就打开（面板 id 就是 `panel:<uuid>`）；关闭它不动仓库里的文件。
+- 没有文档引用的面板由 `gsdv spec graph` 的 `unused_panels` 列出，不自动删。
 
 ## 9. 安全与资源
 

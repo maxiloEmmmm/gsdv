@@ -575,6 +575,12 @@ impl GsdvGuiApp {
         };
         let blocks = self.workflow_preview_blocks(markdown, path);
         workflow_column_markdown_preview(ui, &blocks, self.ctl.workspace.theme_mode);
+        if let Some(uuid) = panel_ref_link::take(ui.ctx())
+            && let Some(workspace) = self.ctl.current_workspace()
+        {
+            let document = workspace.path.join(path);
+            self.ctl.open_doc_panel(document, uuid);
+        }
     }
 }
 

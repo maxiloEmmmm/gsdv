@@ -67,6 +67,7 @@ use crate::workspace::outline::{
     recent_markdown_outline_dialog_content, recent_markdown_outline_nodes,
     render_favorite_outline_node, render_outline_node, toggle_path_in_set,
 };
+use crate::workspace::panel_ref_link;
 use crate::workspace::repaint_gate;
 use crate::workspace::terminal_host::{
     DesktopTerminal, GuiTerminalHost, HelixLaunchSpec, InputRoute, TerminalInputShortcutScope,

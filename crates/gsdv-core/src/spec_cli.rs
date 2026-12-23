@@ -46,6 +46,7 @@ Read-only relation graph of every repository's gsdv-spec under the workspace
 ($GSDV_WORKSPACE_DIR, else the current directory). json (default) is for machines; g6 prints
 options that go straight into a ```g6 block: nodes referenced more than once are red, unresolved
 entries are amber diamonds, done nodes are green.
+`unused_panels` in the json lists panels in gsdv-spec/.panels no document refers to any more.
 
 Repositories are read from their spec branch (the documents a K and every N use), also when the
 repository directory is on another branch; `sources` says where each one came from.
@@ -79,6 +80,8 @@ pub struct Loaded {
     pub repos: Repos,
     /// 有 `gsdv-spec` 且加载成功的规格树。
     pub trees: Vec<WorkflowTree>,
+    /// 没有文档引用的面板（`gsdv-spec/.panels`）：(仓库相对路径, uuid)。
+    pub unused_panels: Vec<(PathBuf, String)>,
     /// 有 `gsdv-spec` 但加载失败的仓库：(相对路径, 错误)。
     pub errors: Vec<(PathBuf, String)>,
     /// 进了图的仓库各自读自哪里（相对路径为键）。
@@ -246,6 +249,9 @@ pub fn load(root: &Path) -> Loaded {
             Err(_) if !workflow::has_workflow_spec(&repo.path) => continue,
             Err(reason) => (repo.path.clone(), Source::Directory(reason)),
         };
+        let unused = crate::panel::refs::unused(&read.join(workflow::GSDV_SPEC_DIR));
+        let unused = unused.into_iter().map(|uuid| (repo.rel.clone(), uuid));
+        loaded.unused_panels.extend(unused);
         match workflow::load_workflow_tree_from(root, &repo.rel, &read) {
             Ok(tree) => {
                 loaded.trees.push(tree);
@@ -405,6 +411,14 @@ pub fn graph_json(loaded: &Loaded, graph: &Graph) -> Value {
             (rel.display().to_string(), value)
         })
         .collect::<serde_json::Map<_, _>>();
+    let unused_panels = loaded
+        .unused_panels
+        .iter()
+        .map(|(repo, uuid)| {
+            let panel = format!("{}{uuid}", crate::panel::refs::MARK);
+            json!({"repo": repo.display().to_string(), "panel": panel})
+        })
+        .collect::<Vec<_>>();
     json!({
         "nodes": nodes,
         "edges": edges,
@@ -413,6 +427,7 @@ pub fn graph_json(loaded: &Loaded, graph: &Graph) -> Value {
         "collisions": collisions,
         "errors": errors,
         "skipped": skipped,
+        "unused_panels": unused_panels,
         "sources": sources,
     })
 }

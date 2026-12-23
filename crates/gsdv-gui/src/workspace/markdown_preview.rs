@@ -1,5 +1,6 @@
 use crate::workspace::markdown_chart::{self, ChartBlock, ChartOccurrences, ChartRenderContext};
 use crate::workspace::math_paint::MathPaint;
+use crate::workspace::panel_ref_link;
 use crate::workspace::tikz_picture::Picture;
 use crate::workspace::typst_doc::TypstDoc;
 use crate::workspace::{chart_block, math_block, math_inline, theme, tikz_block, typst_block};
@@ -785,14 +786,16 @@ fn append_text(stack: &mut [BlockContext], text: &str, style: &InlineStyle) {
         return;
     }
 
-    append_span(
-        stack,
-        InlineSpan {
-            text: text.to_string(),
-            style: style.clone(),
-            math: None,
-        },
-    );
+    // A `panel:<uuid>` reference is a link of its own.
+    for (range, reference) in panel_ref_link::pieces(text) {
+        let text = text[range].to_string();
+        let mut style = style.clone();
+        if reference {
+            style.link = Some(text.clone());
+        }
+        let math = None;
+        append_span(stack, InlineSpan { text, style, math });
+    }
 }
 
 /// 把一个行内段加到当前上下文（段落、标题、单元格；紧凑列表项等块上下文里接到末尾段落）。
@@ -1501,19 +1504,34 @@ fn render_inline(
 
     let (mut job, inline_math) =
         inline_layout_job(spans, width, size, heading, alignment, mode, ui, math);
-    if !has_typeset_math(spans, math) {
+    let panel_refs = spans.iter().any(|span| panel_ref(span).is_some());
+    if !has_typeset_math(spans, math) && !panel_refs {
         ui.add(Label::new(job).wrap());
         return;
     }
     // 与 `Label::new(job).wrap()` 在纵向布局里的排法相同：按可用宽度折行。
     job.wrap.max_width = ui.available_width();
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    let response = ui.add(Label::new(galley.clone()));
+    let label = Label::new(galley.clone());
+    let response = ui.add(if panel_refs {
+        label.sense(egui::Sense::click())
+    } else {
+        label
+    });
     let origin = match galley.job.halign {
         Align::LEFT => response.rect.left_top(),
         Align::Center => response.rect.center_top(),
         Align::RIGHT => response.rect.right_top(),
     };
+    if panel_refs
+        && let Some(pointer) = response.hover_pos()
+        && let Some(link) = panel_ref_at(spans, &galley, pointer - origin)
+    {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            panel_ref_link::click(ui.ctx(), link);
+        }
+    }
     if let Some(math) = math
         && ui.is_rect_visible(response.rect)
     {
@@ -1524,6 +1542,30 @@ fn render_inline(
     {
         response.on_hover_text_at_pointer(note.to_string());
     }
+}
+
+/// The `panel:<uuid>` a span is, if it is one. Example: a link to "https://x" -> None.
+fn panel_ref(span: &InlineSpan) -> Option<&str> {
+    let link = span.style.link.as_deref()?;
+    gsdv_core::panel::refs::uuid_of(link).map(|_| link)
+}
+
+/// The panel reference under `at` (from the text's origin). Example: over "panel:0b8e…" -> that.
+fn panel_ref_at<'a>(spans: &'a [InlineSpan], galley: &egui::Galley, at: Vec2) -> Option<&'a str> {
+    // Beside a line's end the nearest cursor is still in the text: ask for the row's own extent.
+    let row = galley
+        .rows
+        .iter()
+        .find(|row| row.rect().contains(at.to_pos2()));
+    row?;
+    let index = galley.cursor_from_pos(at).index.0;
+    let mut start = 0;
+    spans.iter().find_map(|span| {
+        let end = start + span.text.chars().count();
+        let inside = (start..end).contains(&index);
+        start = end;
+        panel_ref(span).filter(|_| inside)
+    })
 }
 
 /// 这串行内段要不要按公式排（有公式段，且有公式状态可查）。

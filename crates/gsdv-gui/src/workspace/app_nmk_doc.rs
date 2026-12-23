@@ -87,6 +87,13 @@ impl GsdvGuiApp {
             &doc.blocks,
             self.ctl.workspace.theme_mode,
         );
+        if let Some(uuid) = panel_ref_link::take(ui.ctx())
+            && let Some((node, _)) = self.ctl.workspace.nmk_doc_text(index, node)
+        {
+            let workspace = &self.ctl.workspace.slots[index].data.path;
+            let document = workspace.join(&node.document);
+            self.ctl.open_doc_panel(document, uuid);
+        }
     }
 
     /// Paint the revision of a document change; a text not shown before opens at its first
