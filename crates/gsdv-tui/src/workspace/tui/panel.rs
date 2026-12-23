@@ -360,6 +360,14 @@ impl PanelView {
                 seen_workspace == workspace && *seen_rev == rev
             })
         {
+            // Folding a graph's node lays it out again though the panel's content is the same.
+            let origin = panel.and_then(|panel| origin_of(panel, workspace));
+            for (key, entry) in &mut self.markdown {
+                for request in entry.charts.diagrams.take_requests() {
+                    let origin = origin.clone();
+                    self.diagram_requests.push((key.clone(), request, origin));
+                }
+            }
             return dirty;
         }
         self.seen = Some((workspace.to_string(), rev));

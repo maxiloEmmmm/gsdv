@@ -2976,15 +2976,20 @@ impl TuiState {
                 false
             }
             ChartRoute::Consumed(commands) => {
-                let reacted = self.apply_chart_commands(commands);
-                // A press that moved the view (its minimap) is no click on the figure.
-                if diagram
-                    && reacted
-                    && event.kind == MouseEventKind::Down(MouseButton::Left)
-                    && let Some((_, _, moved)) =
+                self.apply_chart_commands(commands);
+                // A press on its minimap moves the view: no click on the figure.
+                if diagram && event.kind == MouseEventKind::Down(MouseButton::Left) {
+                    let dragging = self.markdown_workbenches.chart_pointer.dragging.as_ref();
+                    let pressed = dragging.map(|(region, _, _)| (region.key.clone(), region.id));
+                    let on_map = pressed.is_some_and(|(key, id)| {
+                        self.fenced_blocks_mut(&key)
+                            .is_some_and(|charts| charts.diagrams.on_minimap(id))
+                    });
+                    if let Some((_, _, moved)) =
                         self.markdown_workbenches.chart_pointer.dragging.as_mut()
-                {
-                    *moved = true;
+                    {
+                        *moved |= on_map;
+                    }
                 }
                 true
             }

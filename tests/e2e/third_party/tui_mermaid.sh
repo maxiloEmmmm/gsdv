@@ -321,9 +321,13 @@ if capture | grep -F 'hotel' >/dev/null; then
   exit 1
 fi
 read -r col row < <(capture | locate 'alpha' 0)
-# A plain click does not take the keyboard; the ` keys ` badge does.
+# A click shows it over the whole screen, Esc leads back without keyboard mode; the ` keys ` badge
+# enters that.
 click "$col" "$row"
-sleep 0.3
+wait_for 'Esc closes'
+key Escape
+for _ in $(seq 1 100); do capture | grep -F 'Esc closes' >/dev/null || break; sleep 0.02; done
+absent 'Esc closes'
 if capture | grep -F ' keys · Esc' >/dev/null; then
   printf 'FAIL: a click put the diagram in keyboard mode\n' >&2
   exit 1

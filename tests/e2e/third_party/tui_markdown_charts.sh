@@ -137,6 +137,18 @@ if e2e_case preview-charts; then
 # Open Dir, select the workspace root, then charts.md.
 tui_quick_action "$socket_name" "$target" Dir
 wait_for 'Root'
+# A click on a figure in a text or panel shows it over the whole screen; Esc leads back.
+# Example: full 40 12; …; leave_full.
+full() {
+  click "$1" "$2"
+  wait_for 'Esc closes'
+  sleep 0.4
+}
+leave_full() {
+  key Escape
+  wait_gone 'Esc closes'
+}
+
 click 1 2
 wait_for 'charts.md'
 read -r file_col file_row < <(capture | locate 'charts.md' 1)
@@ -162,7 +174,10 @@ sleep 0.5
 snapshot 02-hover
 capture | grep -F '╭' >/dev/null || { printf 'FAIL: hover tooltip missing\n' >&2; capture >&2; exit 1; }
 
-# Click the "Strategy" legend item: legendFilter hides its bar and hollows the legend marker.
+# In full screen a click on the "Strategy" legend item (legendFilter) hides its bar and hollows the
+# legend marker; the chart in the text stays as it is.
+read -r legend_col legend_row < <(capture | locate '■ Strategy' 2)
+full "$legend_col" "$legend_row"
 read -r legend_col legend_row < <(capture | locate '■ Strategy' 2)
 click "$legend_col" "$legend_row"
 sleep 0.5
@@ -172,8 +187,8 @@ capture | grep -F '○ Strategy' >/dev/null || {
   capture >&2
   exit 1
 }
-click "$legend_col" "$legend_row"
-sleep 0.3
+leave_full
+wait_for '■ Strategy'
 
 # Plain wheel over the unfocused line chart scrolls the preview (down then back up).
 read -r line_col line_row < <(capture | locate '━ sin' 0)
@@ -188,13 +203,10 @@ fi
 wheel 64 "$line_col" "$line_row"
 wait_for 'Charts in Markdown'
 
-# Clicks on the line chart only interact (the first locks the tooltip, the second unlocks it) and
-# never take the keyboard: no keyboard mode, and the wheel still scrolls the preview.
+# A look at the line chart in full screen does not take the keyboard: no keyboard mode, and the wheel still scrolls the preview.
 capture | grep -F '22.5' >/dev/null || { printf 'FAIL: line chart x axis missing\n' >&2; capture >&2; exit 1; }
-click "$line_col" "$line_row"
-sleep 0.2
-click "$line_col" "$line_row"
-sleep 0.3
+full "$line_col" "$line_row"
+leave_full
 absent ' keys · Esc'
 wheel 65 "$line_col" "$line_row"
 sleep 0.3
@@ -263,7 +275,7 @@ grep -F '{"type": "interval"}' <<<"$late" >/dev/null || { printf 'FAIL: plain js
 fi
 
 if e2e_case panel-chart; then
-# Live Panel beside the agent terminal: clicking the chart keeps the keys with the terminal (the
+# Live Panel beside the agent terminal: after a look in full screen the keys are the terminal's (the
 # chart keys `+` `-` and → echo there); the badge's keyboard mode takes them (letters still reach
 # the terminal), Esc leaves without reaching it.
 key Escape
@@ -282,10 +294,8 @@ wait_for 'Mango'
 sleep 0.5
 snapshot 08-panel
 read -r kiwi_col kiwi_row < <(capture | locate 'Kiwi' 1)
-click "$kiwi_col" "$((kiwi_row - 2))"
-sleep 0.2
-click "$kiwi_col" "$((kiwi_row - 2))"
-sleep 0.3
+full "$kiwi_col" "$((kiwi_row - 2))"
+leave_full
 absent ' keys · Esc'
 key -l 'x+-x'
 key Right

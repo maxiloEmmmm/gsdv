@@ -937,6 +937,15 @@ impl DiagramBlocks {
         Some((entry.info.to_string(), entry.source.to_string()))
     }
 
+    /// Whether the mouse button went down on the minimap of block `id`: such a click moves the view.
+    pub(super) fn on_minimap(&self, id: u64) -> bool {
+        self.entries.get(&id).is_some_and(|entry| {
+            let graph = entry.graph.as_ref().and_then(|graph| graph.browse.as_ref());
+            let browse = graph.map(|graph| &graph.browse).or(entry.browse.as_ref());
+            browse.is_some_and(Browse::pressed_on_minimap)
+        })
+    }
+
     /// Whether block `id` is a diagram (not an error box or one still being built).
     pub(super) fn drawn(&self, id: u64) -> bool {
         let entry = self.entries.get(&id);

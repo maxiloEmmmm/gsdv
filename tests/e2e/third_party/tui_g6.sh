@@ -315,6 +315,18 @@ endpoint="$tmp_dir/t/gsdv-$(id -u)/$pane_pid.sock"
 gsdv_client() { env HOME="$test_home" GSDV_STORE_PATH="$store" GSDV_HOOK_ENDPOINT="$endpoint" "$binary" "$@"; }
 
 tui_quick_action "$socket_name" "$target" Dir
+# A click on a figure in a text or panel shows it over the whole screen; Esc leads back.
+# Example: full 40 12; …; leave_full.
+full() {
+  click "$1" "$2"
+  wait_for 'Esc closes'
+  sleep 0.4
+}
+leave_full() {
+  key Escape
+  wait_gone 'Esc closes'
+}
+
 wait_for 'Root'
 click 1 2
 wait_for 'graph.md'
@@ -338,17 +350,20 @@ read -r col row < <(capture | locate 'orders' 0)
 hover "$col" "$((row - 1))"
 wait_style '38;2;37;99;235'
 snapshot 02-graph-hover
-# Click the node: selected cells get the light blue background (#DBEAFE). The click does not take
-# the keyboard: the graph shows its ` keys ` badge, not ` keys · Esc `.
-click "$col" "$((row - 1))"
+# Full screen: a click on a node selects it (light blue background, #DBEAFE); one Esc leads back to
+# the text, where nothing is selected.
+full "$col" "$((row - 1))"
+absent 'After the graph.'
+read -r ncol nrow < <(capture | locate 'orders' 0)
+click "$ncol" "$((nrow - 1))"
 wait_style '48;2;219;234;254'
-wait_for ' keys'
-absent ' keys · Esc'
 snapshot 03-graph-selected
-# The badge enters keyboard mode; Esc there clears the selection and leaves it.
+leave_full
+wait_for 'After the graph.'
+wait_no_style '48;2;219;234;254'
+# The badge enters keyboard mode, Esc leaves it.
 graph_keys "$col" "$((row - 1))"
 key Escape
-wait_no_style '48;2;219;234;254'
 wait_gone ' keys · Esc'
 
 # Legend (default `trigger: hover`): hovering an item makes its category active (accent) and dims
@@ -364,13 +379,15 @@ wait_no_style '38;2;37;99;235'
 fi
 
 if e2e_case tree-fold; then
-# Indented tree: clicking a node twice on the same cell folds its subtree (`+2` marker), the same
-# again unfolds it; with the graph focused Tab / Shift+Tab move the cursor and `c` folds its node.
+# Indented tree, in full screen: clicking a node twice on the same cell folds its subtree (`+2`
+# marker), the same again unfolds it; Tab / Shift+Tab move the cursor and `c` folds its node.
 open_file 'tree.md'
 wait_for 'panels'
 sleep 0.4
 snapshot 04-tree
 expect 'app' 'ui' 'editor' 'core' 'store' 'events'
+read -r col row < <(capture | locate ' ui' 1)
+full "$((col - 2))" "$row"
 read -r col row < <(capture | locate ' ui' 1)
 for _ in 1 2; do click "$((col - 2))" "$row"; done
 # Folding animates (children collapse into `ui`): wait for the end state, not the first frame.
@@ -379,17 +396,14 @@ wait_gone 'editor'
 wait_for '+2'
 expect 'core' 'store'
 snapshot 05-tree-folded
-for _ in 1 2; do click "$((col - 2))" "$row"; done
+# The smaller graph stands in the middle again: the node is elsewhere.
+sleep 0.4
+read -r col row < <(capture | locate '+2' 0)
+for _ in 1 2; do click "$col" "$row"; done
 wait_for 'panels'
 expect 'editor'
-# Clicks never took the keyboard: `c` does not reach the graph.
-key c
-sleep 0.4
-expect 'store' 'panels'
-absent '+6'
-# The click left the keyboard cursor on `ui` (kept across the relayout by element id). In keyboard
-# mode Shift+Tab moves it to the root, `c` folds everything under it, `c` again unfolds.
-graph_keys "$((col - 2))" "$row"
+# The click left the keyboard cursor on `ui` (kept across the relayout by element id). Shift+Tab
+# moves it to the root, `c` folds everything under it, `c` again unfolds.
 key BTab
 key c
 wait_gone 'store'
@@ -397,18 +411,19 @@ wait_for '+6'
 snapshot 06-tree-root-folded
 key c
 wait_for 'store'
-key Escape
-wait_gone ' keys · Esc'
+leave_full
 snapshot 07-tree-unfolded
 fi
 
 if e2e_case legend-click; then
-# Legend with `trigger: click`: clicking an item selects its category and dims the other items, a
-# second click toggles it back. The clicks left the keyboard cursor on `api`: in keyboard mode Tab
+# Legend with `trigger: click`, in full screen: clicking an item selects its category and dims the
+# other items, a second click toggles it back. The clicks left the keyboard cursor on `api`: Tab
 # moves it to the next legend item (`db`) and Space clicks it.
 open_file 'legend.md'
 wait_for '● api'
 sleep 0.4
+read -r col row < <(capture | locate '● api' 2)
+full "$col" "$row"
 read -r col row < <(capture | locate '● api' 2)
 click "$col" "$row"
 wait_row_style 'gateway' '48;2;219;234;254'
@@ -416,15 +431,13 @@ wait_row_style '● db' $'\e[2m'
 snapshot 07b-legend-click
 click "$col" "$row"
 wait_no_style '48;2;219;234;254'
-graph_keys "$col" "$row"
 key Tab
 key Space
 wait_row_style 'postgres' '48;2;219;234;254'
 wait_row_style '● api' $'\e[2m'
 snapshot 07c-legend-keyboard
-key Escape
+leave_full
 wait_no_style '48;2;219;234;254'
-wait_gone ' keys · Esc'
 fi
 
 if e2e_case error-box; then
@@ -445,8 +458,9 @@ absent 'service-24'
 # Without the minimap plugin the terminal minimap is off until `m`.
 absent '▄'
 read -r col row < <(capture | locate 'service-01' 0)
-# A plain click does not take the keyboard: arrows do not browse.
-click "$col" "$row"
+# A look at it in full screen does not take the keyboard: arrows do not browse.
+full "$col" "$row"
+leave_full
 for _ in $(seq 1 10); do key Right; done
 sleep 0.4
 absent 'service-24'
@@ -470,6 +484,7 @@ snapshot 10b-minimap
 read -r col row < <(capture | locate '▄' 0)
 click "$col" "$row"
 sleep 0.4
+absent 'Esc closes'
 if capture_ansi | grep -F '48;2;219;234;254' >/dev/null; then
   printf 'FAIL: a click on the minimap selected an element\n' >&2
   capture >&2
@@ -508,8 +523,8 @@ if [[ -n "$capture_dir" ]]; then printf '%s\n' "$check" >"$capture_dir/13-chart-
 fi
 
 if e2e_case panel-keys; then
-# Live Panel beside the agent terminal: clicking the graph selects but keeps the keys with the
-# terminal (graph keys `j` `k` `c` `m` Tab echo there); the badge's keyboard mode takes them.
+# Live Panel beside the agent terminal: after a look in full screen the keys are the terminal's
+# (graph keys `j` `k` `c` `m` Tab echo there); the badge's keyboard mode takes them.
 key Escape
 sleep 0.3
 (cd "$workspace" && gsdv_client panel open --id owners --title 'Owners' --layout right --md-file explain.md)
@@ -518,8 +533,8 @@ wait_for 'panel-api'
 sleep 0.3
 snapshot 14-panel
 read -r col row < <(capture | locate 'panel-ui' 0)
-click "$col" "$((row - 1))"
-wait_style '48;2;219;234;254'
+full "$col" "$((row - 1))"
+leave_full
 key -l 'xjkcmx'
 wait_for 'xjkcmx'
 snapshot 15-panel-selected
