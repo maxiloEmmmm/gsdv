@@ -67,7 +67,7 @@ Mail { seq, m, change, kind, text, at, read_m, read_k }
 - 文档：删 `docs/nmk-v2-design.md`（旧）；重写 `docs/nmk-workflow.md`；`docs/nmk-multirepo-design.md` 删意图和 K 进程段；同步 `tests/e2e/INDEX.md`、AGENTS.md。
 
 ## 9 · 验证
-- 新 E2E（假 provider）：`nmk_ledger.sh`、`nmk_roles.sh`、`nmk_proposals.sh`、`nmk_pending_flow.sh`、`nmk_mail_nudge.sh`、`nmk_worktree.sh`、`nmk_lifecycle.sh`、`nmk_verify.sh`、`nmk_spec.sh`、`nmk_gate.sh`、`nmk_restart.sh`、`nmk_antispin.sh`、`tui_nmk.sh` 等、kittest（nmk_ns、nmk_pending、nmk_overview_tree、nmk_entry、nmk_doc_track）、`web_nmk_page.sh`。
+- 新 E2E（假 provider）：`nmk_ledger.sh`、`nmk_roles.sh`、`nmk_commands.sh`、`nmk_pending_flow.sh`、`nmk_mail_nudge.sh`、`nmk_worktree.sh`、`nmk_lifecycle.sh`、`nmk_verify.sh`、`nmk_spec.sh`、`nmk_gate.sh`、`nmk_restart.sh`、`nmk_antispin.sh`、`tui_nmk.sh` 等、kittest（nmk_ns、nmk_pending、nmk_overview_tree、nmk_entry、nmk_doc_track）、`web_nmk_page.sh`。
 - 实测：L1 Codex 作 N/主对话（frank）；L2 Codex 作 M（`--as` 归属、并发 20、queue 通知、标题 run-state）；L3 Claude 作 M（只用那一个会话：子 agent 继承环境、socket 通知、子 agent 事件不误标忙、恢复拉起 K、20 个并发）。
 - Claude 单会话 harness：`tests/e2e/live/claude_session.sh` + `tests/e2e/fixtures/claude_guard.sh`；状态放 `~/.cache/gsdv-work/nmk-live/`（session id、固定工作区 `ws/`、持久 store 与账本、`live.lock`）；guard shim 只放行 `--resume <该 id>`，拒绝 `--session-id`/`--continue`/`-c`/`--fork-session`/`-p`；每轮断言项目目录下只有那一个 `.jsonl`。
 - §10 回归清单逐条对应见原计划报告（1→pending_flow+L1；2→mail_nudge；3→verify restart-mid-gate；4→worktree foreign/blocked；5→spec drop/直接删；6→self_exe 单测+Linux E2E；7→restart；8→不适用；9→规则+verify 的 diff 用例（部分适用）；10→gate；11→spec kill-mid-commit；12→L1/L2；13→tui_nmk；14→规则；15→harness）。
@@ -95,7 +95,7 @@ Q1 普通 agent 的 `spec submit` 交给哪个 M；Q2 smoke/research/冲突的�
 - ✅ 文档快照含上层协同节点：`plan_spec.rs` 记快照时顺着 References 往上走（v1 `upper.rs` 的走法），每个协同节点按它自己仓库加载时的提交记入 `references`，每个仓库一个保活 ref；`change C` 列出「节点：文档 @ 提交」。E2E：nmk_spec.sh 7。
 - 疑似空转：以前 K 结束唤醒 M 时，gsdv 会看到没有输入的一轮，可能误标。改用 OSC 7501 后不再出现：Claude 等后台子 agent 期间一直报 `working`，醒来那段仍属同一轮；Codex 的子 agent 结束不另开一轮（两者都实测过）。它仍然只是个标记，不停进程，M 下一条新命令就清掉。
 - ✅ 文档变更 feed 的「用户原话字数」：`workspace/nmk/said.rs` 从 gsdv 自己的输入入口记用户对每个 N / 主对话提交的字（不含空白），这个 agent 下一次 spec 提交的 feed 行取走（之后归零）。E2E：nmk_spec.sh 7。
-- ✅ E2E 缺口：普通 agent `spec submit` 在 M 不确定时被拒、回复叫它在对话里问用户、带 `--m` 后交出（nmk_proposals.sh 4）；`spec init` / `add-project` / `add-task` 与 `--coord` 脚手架（nmk_spec.sh 7）。
+- ✅ E2E 缺口：普通 agent `spec submit` 在 M 不确定时被拒、回复叫它在对话里问用户、带 `--m` 后交出（nmk_commands.sh 4）；`spec init` / `add-project` / `add-task` 与 `--coord` 脚手架（nmk_spec.sh 7）。
 
 ## 13 · v1 功能核对后的决定
 - 补：按角色设置（CLI、模型、effort、供应商）；单个 agent 重启、新会话、停止；gsdv 重启后自动恢复在途工作；启动前检查 git 身份；验证证据 7 天后清理。
