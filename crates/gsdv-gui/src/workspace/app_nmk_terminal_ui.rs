@@ -1,4 +1,4 @@
-//! The open NMK agent's terminal in the desktop view. Its menu is the view's
+//! The open NMK agent's terminal in the desktop view. Its right click is the view's
 //! ([`app_nmk_menu`](super::app_nmk_menu)).
 use super::*;
 use gsdv_core::workspace::nmk::NmkInput;
@@ -11,12 +11,14 @@ impl GsdvGuiApp {
         let font = terminal_font_size_for_kind(&self.font_settings, TerminalSurfaceKind::Agent);
         let accept_input =
             self.center_surface_accepts_keyboard_input() && !egui::Popup::is_any_open(ui.ctx());
+        // The left part keeps the keyboard after a click there, until one on the terminal.
+        let held = self.nmk.keys.held;
         let mut output = self.ctl.workspace.nmk_host_mut(path, id).and_then(|host| {
             host.ui(
                 ui,
                 theme,
                 font,
-                accept_input,
+                accept_input && !held,
                 accept_input,
                 TerminalInputShortcutScope::AgentSurface,
                 InputRoute::Output,
@@ -26,6 +28,12 @@ impl GsdvGuiApp {
             let workspace = &self.ctl.workspace.slots[self.ctl.active_workspace()].data;
             self.ctl.workspace.nmk_agent_kind(workspace, id)
         };
+        if let Some(output) = &output
+            && output.response.contains_pointer()
+            && ui.input(|input| input.pointer.primary_pressed())
+        {
+            self.nmk.keys.held = false;
+        }
         // Keys reach the PTY only through the NMK input event.
         if let Some(bytes) = output
             .as_mut()

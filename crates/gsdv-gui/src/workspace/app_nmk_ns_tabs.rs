@@ -59,6 +59,9 @@ pub(super) fn ns_tabs(ui: &mut Ui, model: &NmkView, state: &mut NmkGui, hit: &mu
                 at == chosen,
                 hit,
             );
+            if state.keys.on(&Hit::Ns(model.ns[at].id.clone())) {
+                super::app_nmk_keys::mark(ui, rect);
+            }
             left = rect.right();
         }
     }

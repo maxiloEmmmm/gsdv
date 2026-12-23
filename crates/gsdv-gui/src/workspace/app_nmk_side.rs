@@ -3,6 +3,7 @@
 //! tab's rows, and below the global 待确认 list grouped by NS and the document change feed. Painting
 //! only: it reports what is clicked ([`Hit`]); the view applies it.
 use super::app_nmk::NmkGui;
+use super::app_nmk_keys::{Keys, Row, Rows};
 use super::*;
 use gsdv_core::ago::ago;
 use gsdv_core::nmk_read::{Flight, Live};
@@ -140,7 +141,8 @@ pub(super) fn side(
             });
             strip.cell(|ui| {
                 let lines = bottom_lines(model, language);
-                paint_lines(ui, "nmk-pending-list", &lines, hit);
+                state.keys.list = paint_lines(ui, "nmk-pending-list", &lines, &state.keys, hit);
+                state.keys.follow = false;
             });
         });
 }
@@ -163,6 +165,9 @@ fn tabs(ui: &mut Ui, state: &NmkGui, language: AppLanguage, hit: &mut Option<Hit
                 ..Default::default()
             },
         );
+        if state.keys.on(&Hit::Tab(tab)) {
+            super::app_nmk_keys::mark(ui, response.rect);
+        }
         if response.clicked() {
             *hit = Some(Hit::Tab(tab));
         }
@@ -174,10 +179,11 @@ fn tabs(ui: &mut Ui, state: &NmkGui, language: AppLanguage, hit: &mut Option<Hit
 fn tab_rows(
     ui: &mut Ui,
     model: &NmkView,
-    state: &NmkGui,
+    state: &mut NmkGui,
     language: AppLanguage,
     hit: &mut Option<Hit>,
 ) {
+    state.keys.tab = Rows::default();
     let Some(ns) = model.ns(&state.ns) else {
         return;
     };
@@ -188,7 +194,7 @@ fn tab_rows(
         Tab::M => m_lines(model, ns, language),
         Tab::Documents => doc_lines(model, ns, &state.unfolded, language),
     });
-    paint_lines(ui, "nmk-tab-rows", &lines, hit);
+    state.keys.tab = paint_lines(ui, "nmk-tab-rows", &lines, &state.keys, hit);
 }
 
 /// A tab's name, e.g. Documents -> "Documents" (文档 in Chinese).
@@ -499,7 +505,14 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
 /// Paint `lines` in a vertical scroll area and report a click. A click on a node's caret
 /// folds it; elsewhere on the node does what the row is for; a right click on an agent's row is
 /// its menu's. Example: a click on "d1 m1 …" -> Some(Pending("d1")).
-fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], hit: &mut Option<Hit>) {
+/// The result is its clickable rows for the keyboard, whose cursor is marked.
+fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Option<Hit>) -> Rows {
+    let row = egui_antd::ThemeMetrics::current(ui).height(egui_antd::Size::Small)
+        + ui.spacing().item_spacing.y;
+    let mut rows = Rows {
+        rows: Vec::new(),
+        page: ((ui.available_height() / row) as usize).max(1),
+    };
     egui_antd::AntScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
@@ -587,6 +600,19 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], hit: &mut Option<Hit>) {
                         (response, row_hit)
                     }
                 };
+                rows.rows.push(Row {
+                    hit: row_hit.clone(),
+                    fold: match line {
+                        Line::Node { fold, key, .. } => fold.map(|_| key.clone()),
+                        _ => None,
+                    },
+                });
+                if keys.on(row_hit) {
+                    super::app_nmk_keys::mark(ui, response.rect);
+                    if keys.follow {
+                        response.scroll_to_me(None);
+                    }
+                }
                 if let Hit::Agent(id) = row_hit
                     && response.secondary_clicked()
                 {
@@ -594,4 +620,5 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], hit: &mut Option<Hit>) {
                 }
             }
         });
+    rows
 }

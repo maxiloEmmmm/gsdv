@@ -1,5 +1,5 @@
 //! The desktop NMK view (docs/nmk-v2.md §7): the workspace pause with 「确认恢复」 across the
-//! top; on the left the NS as tabs over the shown NS's N / M / 文档 and the global 待确认 list
+//! top ([`app_nmk_pause`](super::app_nmk_pause)); on the left the NS as tabs over the shown NS's N / M / 文档 and the global 待确认 list
 //! ([`app_nmk_side`](super::app_nmk_side)); in the center what the runtime shows (the open
 //! agent's terminal, a spec document, the revision of a document change or the overview page,
 //! [`app_nmk_overview`](super::app_nmk_overview)); beside it the detail panel of a clicked 待确认 item
@@ -31,6 +31,8 @@ pub(super) struct NmkGui {
     pub(super) ns_scroll: usize,
     /// Points the wheel turned over the NS tabs since they last scrolled.
     pub(super) ns_wheel: f32,
+    /// The keyboard's cursor in the left part.
+    pub(super) keys: super::app_nmk_keys::Keys,
     /// The shown tab, e.g. Tab::M.
     pub(super) tab: Tab,
     /// Unfolded document nodes by spec ID (every node starts folded), e.g. {"shop"}.
@@ -91,7 +93,7 @@ impl GsdvGuiApp {
         let id = ui.make_persistent_id("nmk-view");
         let view = ui.interact(ui.available_rect_before_wrap(), id, egui::Sense::hover());
         if let Some(pause) = &model.pause {
-            nmk_pause_banner(ui, pause, language, &mut hit);
+            super::app_nmk_pause::pause_line(ui, pause, language, &mut hit);
         }
         let rect = ui.available_rect_before_wrap();
         let side = side_width(rect.width());
@@ -104,6 +106,8 @@ impl GsdvGuiApp {
         let gaps = ui.spacing().item_spacing.x * 2.0;
         let center = (rect.width() - side - detail - gaps).max(1.0);
         let mut center_rect = Rect::NOTHING;
+        let free =
+            self.center_surface_accepts_keyboard_input() && !egui::Popup::is_any_open(ui.ctx());
         StripBuilder::new(ui)
             .clip(true)
             .size(Size::exact(side))
@@ -111,7 +115,10 @@ impl GsdvGuiApp {
             .size(Size::exact(detail))
             .horizontal(|mut strip| {
                 strip.cell(|ui| {
+                    let area = ui.max_rect();
+                    let opened = self.nmk.keys(ui, &model, area, free);
                     super::app_nmk_side::side(ui, &model, &mut self.nmk, language, &mut hit);
+                    hit = hit.take().or(opened);
                     let line = ui.max_rect().right_top()..=ui.max_rect().right_bottom();
                     ui.painter()
                         .line_segment([*line.start(), *line.end()], (1.0, theme::border()));
@@ -251,6 +258,7 @@ impl GsdvGuiApp {
     /// Do what a click does: view state changes here, everything else is an action for the
     /// runtime. Example: Pending("d1") -> d1's NS shows, RuntimeEvent::Action(Pending("d1")).
     fn nmk_click(&mut self, path: &Path, model: &NmkView, hit: Hit) {
+        self.nmk.keys_after(&hit);
         let action = match hit {
             Hit::Ns(ns) => {
                 self.nmk.ns = ns.clone();
@@ -332,39 +340,5 @@ impl GsdvGuiApp {
             },
         };
         self.nmk_act(path, action);
-    }
-}
-
-/// The workspace pause across the top with what it stops and 「确认恢复」. Example: m1:k13 halted
-/// for a full disk -> error icon, "NMK paused by m1:k13: disk full [Confirm resume]", "Landing
-/// and --cmd runs wait; agents keep running".
-fn nmk_pause_banner(
-    ui: &mut Ui,
-    pause: &gsdv_core::nmk_ledger::EnvironmentPause,
-    language: AppLanguage,
-    hit: &mut Option<Hit>,
-) {
-    let text = pause.line(language);
-    let note = i18n::text(language, "Landing and --cmd runs wait; agents keep running");
-    let result = egui_antd::alert_with(
-        ui,
-        &text,
-        Some(note),
-        egui_antd::AlertOptions {
-            status: egui_antd::Status::Error,
-            show_icon: true,
-            banner: true,
-            ..Default::default()
-        },
-        |ui| {
-            ui.add(egui_antd::Button::primary(i18n::text(
-                language,
-                "Confirm resume",
-            )))
-            .clicked()
-        },
-    );
-    if result.inner {
-        *hit = Some(Hit::Resume);
     }
 }

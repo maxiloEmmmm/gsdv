@@ -127,12 +127,16 @@ mod app_nmk_detail;
 mod app_nmk_doc;
 #[path = "app_nmk_edit.rs"]
 mod app_nmk_edit;
+#[path = "app_nmk_keys.rs"]
+mod app_nmk_keys;
 #[path = "app_nmk_menu.rs"]
 mod app_nmk_menu;
 #[path = "app_nmk_ns_tabs.rs"]
 mod app_nmk_ns_tabs;
 #[path = "app_nmk_overview.rs"]
 mod app_nmk_overview;
+#[path = "app_nmk_pause.rs"]
+mod app_nmk_pause;
 #[path = "app_nmk_settings.rs"]
 mod app_nmk_settings;
 #[path = "app_nmk_side.rs"]
