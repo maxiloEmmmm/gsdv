@@ -327,13 +327,6 @@ fn note_lines(ns: &NsView, id: &str) -> impl Iterator<Item = Line> {
     notes.map(|note| Line::Text(note.clone(), Tone::Warn))
 }
 
-/// The warning under a running agent that does not match the saved settings. Example: m1 after
-/// M's model changed -> "   Restart to apply the settings"; otherwise nothing.
-fn due_line(model: &NmkView, id: &str, language: AppLanguage) -> Option<Line> {
-    let due = model.due.get(id)?;
-    Some(Line::Text(format!("   {}", due.text(language)), Tone::Warn))
-}
-
 /// An open change under its M, with how long it is in its state. Example: ("   c3",
 /// c3 developing by k13 for 12 min) -> "   c3 Developing k13 · 12 min ago".
 fn flight_line(lead: &str, flight: &Flight, k: &str, language: AppLanguage) -> Line {
@@ -374,7 +367,6 @@ fn n_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
             selected: model.center.agent() == Some(n.id.as_str()),
             age: String::new(),
         });
-        lines.extend(due_line(model, &n.id, language));
         lines.extend(note_lines(ns, &n.id));
         if let Some(status) = model.statuses.get(&n.id) {
             lines.push(Line::Text(format!("   {status}"), Tone::Muted));
@@ -414,7 +406,6 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
             selected: model.center.agent() == Some(m.id.as_str()),
             age: String::new(),
         });
-        lines.extend(due_line(model, &m.id, language));
         lines.extend(note_lines(ns, &m.id));
         let mut info = format!(
             "   K {} · {}",

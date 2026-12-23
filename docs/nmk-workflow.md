@@ -20,10 +20,15 @@
 
 - **NS**（`nmk_ledger/ns.rs`）：ID 只用小写字母、数字和 `-`（要进分支名）。默认 NS `main`（标签 Main）总在。新 NS 由界面「+ NS」或 Main 的主对话 `propose ns` 建，建时带上它的主对话。
 - **N、M 与绑定**：主对话 `propose n|m NAME 理由` 经用户确认后新建；`propose bind|unbind N M 理由` 建立或解除同一 NS 内的 N–M 绑定。
-- **启动**（`workspace/nmk/nodes.rs`）：先结束这个 agent 上一代留下的进程（崩溃或 gsdv 重启留下的，按 `GSDV_NMK_PROC` 找）；CLI、模型、effort 和 provider 来自「角色设置」（见下）；有保存的会话就 resume，并继续用创建它的 provider（`nodes/choice.rs`）。角色提示以 developer instructions 内联，只写「你是谁」和「每次启动后先跑一次 `gsdv nmk rules`」（`nodes/role_prompt.rs`），所以恢复的会话读到的也是当前规则。所有 agent 的 cwd 都是工作区根，`TMPDIR` 是 `<nmk 目录>/tmp/<agent>`（K 和它的 M 共用）。
+- **启动**（`workspace/nmk/nodes.rs`）：先结束这个 agent 上一代留下的进程（崩溃或 gsdv 重启留下的，按 `GSDV_NMK_PROC` 找）；CLI、模型、effort 和 provider 来自「角色设置」（见下）；记下的会话在同一个 CLI、同一个供应商上就 resume，否则开新会话并交接（见「换供应商」；`nodes/choice.rs`）。角色提示以 developer instructions 内联，只写「你是谁」和「每次启动后先跑一次 `gsdv nmk rules`」（`nodes/role_prompt.rs`），所以恢复的会话读到的也是当前规则。所有 agent 的 cwd 都是工作区根，`TMPDIR` 是 `<nmk 目录>/tmp/<agent>`（K 和它的 M 共用）。
 - **角色设置**（`nmk_agent_config.rs`，存储格式和旧格式的转换在 `nmk_stored.rs`；唯一写入口 `workspace/nmk/settings.rs`）：每个 NS 一份，所有工作区共用的「全局默认」一份。一份里分两种角色：主对话和 N 共用一个（对用户来说都是陪他聊的 agent），M 一个；各有 CLI，以及 Codex、Claude 各自的模型、effort、供应商（Claude 的是配置名）。取值顺序：这个 NS → 全局默认 → 内置（模型、effort）或工作区（CLI、供应商）。K 没有设置，它跑在 M 里；单个 agent 也没有。界面 NS 列表下的「角色设置」打开：TUI 是每个 NS 一个子菜单加表单，GUI 是每个 NS 一个 tab；Codex 和 Claude 各占一块。
-  - 保存不停任何 agent，每个 agent 下次启动时生效；正在跑、和设置不一致的 agent 在它那一行标出「重启后生效」，只改了供应商时标「新会话才生效」，设置里也列出它们和对应的操作。
-  - 启动时，记下的会话是在别的供应商上建的：照旧在原供应商上恢复，弹一条提示；设置换了 CLI、只有旧 CLI 的会话：开一个新会话，也弹一条提示。会话不会拿到别的供应商上去恢复。
+  - 保存时，gsdv 把所有工作区正在跑的 NMK agent 逐个比一遍：它现在用的 CLI、模型、effort、供应商，和它下次启动会用的。有不一样的就先问一句：谁会重启、其中谁换成新会话。确认就保存并把它们一起重启，不看角色、不看忙闲；取消就什么都不存。都一样就直接保存。没在跑的下次启动时用新设置。
+  - 确认后某个 agent 眼下不能启动（如 M 的仓库读不到 git 身份），它的旧进程照跑，弹一条原因，下次启动才用新设置。工作区自己的 CLI、供应商（NMK 没设时继承它）改了不触发重启：下次保存角色设置或下次启动时生效。
+- **换供应商**（`nmk_ledger/conversation.rs`）：能不能接着原会话只由 `Recorded::resumes_on` 决定：换了 CLI 或 Codex 供应商就不能（Codex 拒绝把线程拿到别的供应商上恢复）；换 Claude 的配置名照旧 `--resume`（没有实测过）。不能接着时：
+  - 新会话登记的那一刻，台账把旧会话（CLI、会话 ID）记为这个 agent 的上一段对话，把每个 K 的线程也记下来。K 的线程从它自己的命令里来：Codex 带 `CODEX_THREAD_ID`，Claude 只知道它在 M 的哪个会话里。再换一次时，中间没说过话的 K 保留更早的那段。
+  - `gsdv nmk history [--before N]` 打印调用者上一段对话的末尾（`--as kNN` 是那个 K 的）：两种 CLI 都转成同一种纯文本，消息、命令和截短的输出，从旧到新，一页约 24 KB，开头写明怎么往前翻。文件从末尾按块读，在后台跑（`nmk_transcript/`）。K 的 Codex 线程开头是 M 对话的副本，不算它的；Claude 的 K 按它跑过的 `nmk --as kNN` 命令在 `<会话>/subagents/` 里认文件。
+  - M 的 [恢复] 信换成另一种写法（只有一封）：说明换了什么、列出还有在途变更的 K、让每个 K 先看 `history` 再 `inbox`。主对话和 N 的第一条输入是先读规则、再看 `history`，用一句话说接上了什么，然后等用户。还是焦点的待确认照样能 `answer`。
+  - 「新会话」是手动忘掉，不交接，`history` 也清空。
 - **注入的环境**：`GSDV_NMK_PROC=<工作区>/<agent>/<代>`（只用来停进程，见「生命周期」），以及所有 gsdv 终端都有的 `GSDV_HOOK_ENDPOINT`、`GSDV_WORKSPACE_DIR`、`GSDV_AGENT_ID`、`GSDV_BIN`。
 - **Codex 启动参数**（`workspace/terminal_host.rs`）：
   - M：`agents.enabled=true`、`agents.max_concurrent_threads_per_session=20`、`agents.max_depth=1`；
@@ -54,7 +59,7 @@
 
 ## 信件
 
-- 只有 M 有信箱，信的内容只存在台账里（`nmk_ledger/mail.rs`）。N 和主对话没有信箱：gsdv 从不往 N 的对话里写，主对话只在用户点一项待确认时收到那一项（见「待确认」）。
+- 只有 M 有信箱，信的内容只存在台账里（`nmk_ledger/mail.rs`）。N 和主对话没有信箱：gsdv 不往它们的对话里写，只有两个例外：换供应商开新会话时的第一条输入，和用户点一项待确认时主对话收到的那一项（见「待确认」）。
 - 每封信属于一个 M；挂在某个变更上的信，归被声明在这个变更上的 K 读。
 - 类别：[文档变更]、[接手]、[请求]、[答复]、[撤回]、[冲突]、[恢复]、[验证失败]、[等待结束]、[退回]、[已合入]、[已取消]、[改了 case]、[看 diff]、[合入受阻]、[目标分支改写]。
 - M 的 `inbox`（`workspace/nmk/cmd/m.rs`）：
@@ -265,7 +270,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
   - `m start M` 接着它保存的会话启动。
 - **用户对单个 agent**（`workspace/nmk/agent_op.rs`、`nmk_view_agent.rs`；TUI 和 GUI，Web 页没有）：在它那一行（NS 行是主对话）或打开的终端上右键；TUI 还可以点行尾的 `⋯`、终端标题的「操作」，或在列表里按 `m`。
   - 重启：停掉进程，等它和它的后代都没了，再用记下的会话启动；没在跑的就是启动。
-  - 新会话：先确认；忘掉这个 agent 记下的全部会话（各 CLI 的），再启动。
+  - 新会话：先确认；忘掉这个 agent 记下的会话、上一段对话和 K 的线程，再启动。
   - 停止：主对话和 N 下次用时再启动；M 记 `stopped_by_main`，不会自动拉起。
   - 在跑的 M 有在途变更时，三种都先确认（它的 K 一起停）；M 重启或开新会话后照样收到 [恢复] 信。
 - **停进程**（`nmk_procs.rs`）：结束 PTY 子进程，再按 `GSDV_NMK_PROC` 扫进程表，找出它的全部后代（`nohup`、`setsid`、双重 fork 的也在内；它们失去父进程后只剩这个继承来的标记可认）：先 SIGTERM，最多等 3 秒，对还在的 SIGKILL。M 停了，K 跟着停。
@@ -308,7 +313,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 
 | 谁 | 命令 |
 |---|---|
-| 所有角色（只读；K 带 `--as`） | `rules`、`whoami`、`status [--ns NS \| --all]`、`todo [--ns NS \| --all]`、`changes [--ns NS] [--m M] [--n N] [--state open\|landed\|all]`、`change C`、`docs [NODE] [--ns NS] [--all]`、`questions [--ns NS] [--mine] [--all]`、`question D`、`log [C \| --agent ID] [-n N]`、`overview` |
+| 所有角色（只读；K 带 `--as`） | `rules`、`whoami`、`status [--ns NS \| --all]`、`todo [--ns NS \| --all]`、`changes [--ns NS] [--m M] [--n N] [--state open\|landed\|all]`、`change C`、`docs [NODE] [--ns NS] [--all]`、`questions [--ns NS] [--mine] [--all]`、`question D`、`log [C \| --agent ID] [-n N]`、`overview`、`history [--before N]` |
 | 主对话 | `propose ns\|n\|m NAME 理由`、`propose bind\|unbind N M 理由`（`propose ns` 只有 `c-main` 能提）、`answer D 结论 \| --yes \| --no 原因`、`withdraw D 原因`、`assign NODE M`、`m stop M`、`m start M`，以及下面 N 的文档命令 |
 | N（主对话同样能用） | `spec edit NODE --old-file F --new-file F --why T`、`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-step 仓库 --coord NODE --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`、`spec drop NODE --why T`、`fact TEXT --scope NODE`、`branch [仓库\|仓库#step [分支 [--from 基线] \| --unset]]`、`amend C --invalidates CASE… TEXT`、`cancel C 原因` |
 | M | `inbox`、`start STEP`、`declare kNN C… \| declare kNN --none`、`declarations`、`ask …`、`withdraw D 原因`、`accept C ROUND` / `return C ROUND 原因`、`block C 原因 --wait ID…`、`block C --hold land --wait ID…`、`continue C`、`halt 原因` |
@@ -352,7 +357,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 用户的 git 设置（`core.autocrlf`、sparse checkout） | `nmk_autocrlf.sh` |
 | 测试机租约闸门与 `gsdv lease` | `workspace_lease.sh` |
 | TUI 视图、Web 页面 | `tui_nmk.sh`、`web_nmk_page.sh` |
-| 角色设置、单个 agent 重启 / 新会话 / 停止、手动暂停、翻页键、点路径 | `tui_nmk_agents.sh` |
+| 角色设置（保存前的询问、重启）、换供应商的交接与 `history`、单个 agent 重启 / 新会话 / 停止、手动暂停、翻页键、点路径 | `tui_nmk_agents.sh` |
 | git 机制 | `git_byte_exact.sh`、`git_trunk_advance.sh`、`git_advance_unchecked.sh`、`git_spec_checkout.sh`、`cow_clone.sh`、`codex_trust.sh` |
 
 GUI 侧的 kittest 在 `crates/gsdv-gui/tests/`：`nmk_entry`（git 检查）、`nmk_ns`（NS 列表、「+ NS」、确认恢复）、`nmk_pending`（待确认点击与详情）、`nmk_doc_tree`（文档树）、`nmk_overview`（概览页）、`nmk_doc_track`（文档变更流、点一行看修订）、`nmk_agents`（角色设置、单个 agent 的操作、手动暂停）。

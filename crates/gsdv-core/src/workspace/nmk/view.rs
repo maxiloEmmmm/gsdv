@@ -62,7 +62,7 @@ impl WorkspaceRuntime {
     }
 
     /// The NMK view of the workspace at `path`, rebuilt only when the ledger, the loaded tree,
-    /// a process, a status, the settings, the center, the detail panel or a mark changed.
+    /// a process, a status, the center, the detail panel or a mark changed.
     /// Example: two frames with
     /// nothing new -> the same `Arc`; a closed workspace or unreadable ledger -> None.
     pub fn nmk_view_model(&mut self, path: &Path) -> Option<Arc<NmkView>> {
@@ -78,8 +78,6 @@ impl WorkspaceRuntime {
         for (id, live) in &live {
             (id, live).hash(&mut hasher);
         }
-        let due = self.nmk_settings_due(index);
-        due.hash(&mut hasher);
         view.statuses.hash(&mut hasher);
         view.identity.hash_into(&mut hasher);
         view.remotes.hash_into(&mut hasher);
@@ -101,7 +99,6 @@ impl WorkspaceRuntime {
             requirements: &view.requirements,
             graph: &view.facts.graph,
             statuses: &view.statuses,
-            due: &due,
             center: &view.center,
             detail: view.detail.as_deref(),
             revision,

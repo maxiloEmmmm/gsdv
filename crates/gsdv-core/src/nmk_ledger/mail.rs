@@ -104,6 +104,13 @@ pub struct MInbox {
 }
 
 impl Ledger {
+    /// Drop the Resume mail an M has not read: the one of a handover takes its place. Example: m1
+    /// restarted twice without reading, then moved to another CLI -> only the handover's mail.
+    pub fn drop_unread_resume(&mut self, m: &str) {
+        self.mail
+            .retain(|mail| mail.m != m || mail.kind != MailKind::Resume || mail.read_m);
+    }
+
     /// Append a mail to an M's mailbox and return its sequence number. Example: ("m1",
     /// Some("c34"), DocChange, "n1 changed …", at) -> 7; a change of m2 -> Err(ChangeOfOtherM).
     pub fn append_mail(

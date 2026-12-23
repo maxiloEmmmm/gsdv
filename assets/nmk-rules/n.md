@@ -30,7 +30,7 @@
 
 ## 看进度
 
-用户问起时自己查：`todo` 看还剩什么，`changes --n` 加你的 ID（你绑定的 M 的变更），`change C`，`docs NODE`，`log C`，`overview`。
+用户问起时自己查：`todo` 看还剩什么，`changes --n` 加你的 ID（你绑定的 M 的变更），`change C`，`docs NODE`，`log C`，`overview`。换供应商后你是新会话，之前和用户谈到哪看 `history`。
 
 ## 协同项
 

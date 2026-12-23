@@ -99,7 +99,7 @@ impl TerminalWorkspaceMetadata {
 /// Example: ["01a25fb5-…"] -> Some("[gsdv] 这是新会话：… rollout-…-01a25fb5-….jsonl …"); [] -> None.
 pub fn continue_note(old_sessions: &[String]) -> Option<String> {
     let found = old_sessions.iter().map(|id| {
-        let rollout = crate::session_stream::codex_rollout_blocking(id);
+        let rollout = crate::session_stream::session_file_blocking(AgentKind::Codex, id);
         let modified = rollout
             .as_ref()
             .and_then(|path| std::fs::metadata(path).ok())

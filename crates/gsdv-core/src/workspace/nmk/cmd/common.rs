@@ -1,10 +1,11 @@
 //! The read-only commands every role runs (a K with `--as`): rules, whoami, and the counted
-//! reads status, todo, changes, change, docs, questions, question, log, overview (each in its own
-//! file below), limited per caller and K name per minute.
+//! reads status, todo, changes, change, docs, questions, question, log, overview, history (each
+//! in its own file below), limited per caller and K name per minute.
 mod change;
 mod changes;
 mod docs;
 mod fmt;
+mod history;
 mod log;
 mod overview;
 mod questions;
@@ -19,8 +20,8 @@ use crate::workspace::nmk::read_limit::{READS_PER_WINDOW, WINDOW};
 use crate::workspace::nmk::{RuntimeEvent, WorkspaceRuntime};
 use serde_json::json;
 
-/// A read whose blocking part (the journal file of `log`) ran on the blocking pool: its reply
-/// and outcome, back to the drain, e.g. m2's `log c1` with its rows.
+/// A read whose blocking part (the journal of `log`, the record file of `history`) ran on the
+/// blocking pool: its reply and outcome, back to the drain, e.g. m2's `log c1` with its rows.
 pub struct ReadDone {
     /// The command's open reply.
     later: Later,
@@ -51,11 +52,12 @@ pub(super) fn owns(command: &Command) -> bool {
             | Command::Question { .. }
             | Command::Log { .. }
             | Command::Overview
+            | Command::History { .. }
     )
 }
 
-/// Run a read-only command for `caller`; the counted reads first pass the read limit. `log`
-/// takes the reply and reads the journal on the blocking pool ([`ReadDone`]).
+/// Run a read-only command for `caller`; the counted reads first pass the read limit. `log` and
+/// `history` take the reply and read their file on the blocking pool ([`ReadDone`]).
 /// Example: Whoami from m1 with `--as k13` -> Ok("你是 m1:k13 …"); the 21st `status` of
 /// m1:k13 within a minute -> Err("读命令太频繁 …").
 pub(super) fn handle(
@@ -78,24 +80,37 @@ pub(super) fn handle(
         } => {
             let workspace = rt.slots[caller.index].data.path.clone();
             let job = log::job(&workspace, change, agent, limit)?;
-            let later = later
-                .take()
-                .ok_or_else(|| refuse("this reply cannot wait"))?;
-            let tx = rt.app_event_tx.clone();
-            let _ = crate::task::spawn_blocking_on(&rt.background_runtime, move || {
-                let handled = job();
-                (tx)(RuntimeEvent::Read(Box::new(ReadDone { later, handled })));
-            });
-            // The reply waits for the journal; this value is not sent.
-            Ok(Out {
-                text: String::new(),
-                json: json!({}),
-            })
+            off_drain(rt, later, job)
+        }
+        Command::History { before } => {
+            let job = history::job(rt.nmk_ledger(caller.index).map_err(refuse)?, caller, before);
+            off_drain(rt, later, job)
         }
         other => view::View::of(rt, caller)
             .map_err(refuse)
             .and_then(|view| read(&view, other)),
     }
+}
+
+/// Run the blocking part of a read off the drain; its reply waits for it. Example: the job of
+/// `log c1` -> [`RuntimeEvent::Read`] with its rows; the value returned here is not sent.
+fn off_drain(
+    rt: &WorkspaceRuntime,
+    later: &mut Option<Later>,
+    job: Box<dyn FnOnce() -> Handled + Send>,
+) -> Handled {
+    let later = later
+        .take()
+        .ok_or_else(|| refuse("this reply cannot wait"))?;
+    let tx = rt.app_event_tx.clone();
+    let _ = crate::task::spawn_blocking_on(&rt.background_runtime, move || {
+        let handled = job();
+        (tx)(RuntimeEvent::Read(Box::new(ReadDone { later, handled })));
+    });
+    Ok(Out {
+        text: String::new(),
+        json: json!({}),
+    })
 }
 
 /// One counted read over the view. Example: Change {c34} -> change::run(view, "c34").

@@ -78,7 +78,7 @@ require File.join(File.dirname(File.realpath(__FILE__)), 'nmk_why')
 STDOUT.sync = true
 UUID = /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/
 # Provider flags that take a value, skipped when looking for the prompt on the command line.
-VALUE_FLAGS = %w[-c -C --cd -m --model -p --profile --settings --add-dir --permission-mode
+VALUE_FLAGS = %w[-c -C --cd -m --model --effort -p --profile --settings --add-dir --permission-mode
                  --append-system-prompt --system-prompt -s --sandbox -a --ask-for-approval
                  --session-id --resume -r --mcp-config --allowedTools --disallowedTools].freeze
 

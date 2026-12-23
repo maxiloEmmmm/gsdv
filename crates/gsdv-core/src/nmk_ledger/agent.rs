@@ -1,6 +1,6 @@
 //! Agents gsdv runs as processes: each NS's Main conversation, N and M. K are not agents here;
 //! an M declares them ([`super::declaration`]).
-use super::{Ledger, LedgerError};
+use super::{Conversation, Ledger, LedgerError};
 use crate::agent::AgentKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -67,12 +67,26 @@ pub struct Agent {
     pub role: AgentRole,
     /// User-visible name, e.g. "ui-entry".
     pub label: String,
-    /// Session per CLI, e.g. Codex -> "0199…" (resumed when the process comes back).
+    /// The session to resume, by the CLI that made it, e.g. Codex -> "0199…": one entry, only an
+    /// older ledger may hold one per CLI. Written by `conversation.rs`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sessions: BTreeMap<AgentKind, String>,
-    /// Model provider each session was created on ("" = CLI default), e.g. Codex -> "frank".
+    /// The provider that session runs on ("" = CLI default), e.g. Codex -> "frank". Written by
+    /// `conversation.rs`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub session_providers: BTreeMap<AgentKind, String>,
+    /// The conversation a new session replaced when its CLI or provider changed, e.g. {Codex,
+    /// "0198…"}: what `gsdv nmk history` prints. Written by `conversation.rs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub former: Option<Conversation>,
+    /// Where each K of an M talks in the present session, noted from its commands, e.g. "k13" ->
+    /// {Codex, "01a2…"}. Written by `conversation.rs`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ks: BTreeMap<String, Conversation>,
+    /// Where each K last talked before a new session replaced its M's, e.g. "k13" -> {Claude,
+    /// "5d1c…"}: what `--as k13 history` prints. Written by `conversation.rs`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub former_ks: BTreeMap<String, Conversation>,
     /// An M its NS's Main (`m stop`) or the user stopped; gsdv does not start it again by
     /// itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -91,6 +105,9 @@ impl Agent {
             label: label.to_owned(),
             sessions: BTreeMap::new(),
             session_providers: BTreeMap::new(),
+            former: None,
+            ks: BTreeMap::new(),
+            former_ks: BTreeMap::new(),
             stopped_by_main: false,
         }
     }
@@ -164,39 +181,5 @@ impl Ledger {
                         .any(|change| change.m == *id && change.is_open())
             })
             .collect()
-    }
-
-    /// Record the session an agent's CLI reported and the model provider it runs on ("" = the
-    /// CLI default); true when anything changed. Example: ("m1", Codex, "0199…", "frank") on a
-    /// new M -> true; the same again -> false; "m9" -> Err(UnknownAgent).
-    pub fn record_session(
-        &mut self,
-        id: &str,
-        kind: AgentKind,
-        session: &str,
-        provider: &str,
-    ) -> Result<bool, LedgerError> {
-        let agent = self
-            .agents
-            .get_mut(id)
-            .ok_or_else(|| LedgerError::UnknownAgent(id.to_owned()))?;
-        let same = agent.sessions.get(&kind).map(String::as_str) == Some(session)
-            && agent.session_providers.get(&kind).map(String::as_str) == Some(provider);
-        agent.sessions.insert(kind, session.to_owned());
-        agent.session_providers.insert(kind, provider.to_owned());
-        Ok(!same)
-    }
-
-    /// Forget every session of an agent, whichever CLI made it, so its next launch starts a new
-    /// one. Example: n1 with {codex: "0199…"} -> no session, no session provider; "n9" ->
-    /// Err(UnknownAgent).
-    pub fn forget_sessions(&mut self, id: &str) -> Result<(), LedgerError> {
-        let agent = self
-            .agents
-            .get_mut(id)
-            .ok_or_else(|| LedgerError::UnknownAgent(id.to_owned()))?;
-        agent.sessions.clear();
-        agent.session_providers.clear();
-        Ok(())
     }
 }

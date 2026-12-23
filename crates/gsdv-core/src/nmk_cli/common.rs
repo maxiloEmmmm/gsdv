@@ -1,5 +1,5 @@
 //! Parsing of the read-only commands any role may run: rules, whoami, status, todo, changes, change,
-//! docs, questions, question, log, overview; and the changes a command names, for the journal.
+//! docs, questions, question, log, overview, history; and the changes a command names, for the journal.
 use super::{Command, flags, switch, text_of};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,7 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
         },
         "log" => log(rest),
         "overview" => none_after("overview", rest).map(|()| Command::Overview),
+        "history" => history(rest),
         _ => return None,
     })
 }
@@ -152,6 +153,20 @@ fn log(rest: &[&str]) -> Result<Command> {
         limit: options
             .get("--limit")
             .map(|limit| limit.parse().context("-n takes a number of rows"))
+            .transpose()?,
+    })
+}
+
+/// `history [--before N]`. Example: ["--before", "73112"] -> History {before: 73112}.
+fn history(rest: &[&str]) -> Result<Command> {
+    let options = flags(rest, &["--before"])?;
+    Ok(Command::History {
+        before: options
+            .get("--before")
+            .map(|at| {
+                at.parse()
+                    .context("--before takes the number the last page gave")
+            })
             .transpose()?,
     })
 }

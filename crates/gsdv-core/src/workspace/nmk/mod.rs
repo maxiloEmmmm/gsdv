@@ -112,7 +112,7 @@ pub enum RuntimeEvent {
     /// A background job of the verification and landing line finished (worktree, `result`
     /// check, `--cmd` run, lane job, repository look).
     Line(Box<line::LineDone>),
-    /// A read command's blocking part (the journal of `log`) finished off the drain.
+    /// A read command's blocking part (the file of `log` or `history`) finished off the drain.
     Read(Box<cmd::ReadDone>),
     /// Apply an agent command in the drain and return the result to its Unix caller: the
     /// command, the calling process with its ancestors (read at the socket), the reply.

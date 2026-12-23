@@ -5528,16 +5528,29 @@ impl TuiState {
         use termframe::widgets::DialogEvent;
         match event {
             DialogEvent::Submit => {
-                let action = match app.tui_layer() {
-                    Some(TuiLayer::Form(form)) => submit_form(form, app),
-                    Some(TuiLayer::Confirm(confirm)) => Ok(confirm.action.clone()),
+                // A form's save may need the user's word first; a confirmation is that word.
+                let (action, question) = match app.tui_layer() {
+                    Some(TuiLayer::Form(form)) => {
+                        let action = submit_form(form, app);
+                        let question = action
+                            .as_ref()
+                            .ok()
+                            .and_then(|action| nmk_settings::question(action, app));
+                        (action, question)
+                    }
+                    Some(TuiLayer::Confirm(confirm)) => (Ok(confirm.action.clone()), None),
                     _ => return,
                 };
                 match action {
                     Ok(action) => {
                         app.ctl.overlays.remove(id);
                         app.close_quick_layers();
-                        app.queue_frontend_event(AppEvent::TuiAction(action));
+                        match question {
+                            Some(message) => app.open_tui_layer(TuiLayer::Confirm(
+                                termframe::widgets::Confirm::new(message, action),
+                            )),
+                            None => app.queue_frontend_event(AppEvent::TuiAction(action)),
+                        }
                     }
                     Err(error) => {
                         if let Some(TuiLayer::Form(form)) = app.tui_layer_mut(id) {

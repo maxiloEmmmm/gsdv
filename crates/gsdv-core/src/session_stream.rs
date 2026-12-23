@@ -749,31 +749,24 @@ async fn tail_line_start(
 /// Example: Codex id under a dated rollout directory -> matching JSONL path.
 pub async fn locate_session_file(agent_kind: AgentKind, session_id: &str) -> Option<PathBuf> {
     let session_id = session_id.to_string();
-    crate::task::spawn_blocking(move || {
-        let home = crate::home::home_dir()?;
-        let root = match agent_kind {
-            AgentKind::Codex => std::env::var_os("CODEX_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".codex"))
-                .join("sessions"),
-            AgentKind::Claude => home.join(".claude").join("projects"),
-        };
-        find_session_file(&root, &session_id, 0)
-    })
-    .await
-    .ok()
-    .flatten()
+    crate::task::spawn_blocking(move || session_file_blocking(agent_kind, &session_id))
+        .await
+        .ok()
+        .flatten()
 }
 
-/// Path of a Codex thread's rollout, found by walking the sessions tree. Blocking: call it only
-/// on a blocking thread (a terminal spawn). Example: "01a25fb5-…" ->
+/// Path of a Codex thread's rollout or a Claude session's file, found by walking the CLI's
+/// sessions tree. Blocking: call it only on a blocking thread. Example: (Codex, "01a25fb5-…") ->
 /// Some("~/.codex/sessions/2026/12/10/rollout-2026-12-10T19-27-10-01a25fb5-….jsonl").
-pub fn codex_rollout_blocking(session_id: &str) -> Option<PathBuf> {
+pub fn session_file_blocking(agent_kind: AgentKind, session_id: &str) -> Option<PathBuf> {
     let home = crate::home::home_dir()?;
-    let root = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".codex"))
-        .join("sessions");
+    let root = match agent_kind {
+        AgentKind::Codex => std::env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".codex"))
+            .join("sessions"),
+        AgentKind::Claude => home.join(".claude").join("projects"),
+    };
     find_session_file(&root, session_id, 0)
 }
 

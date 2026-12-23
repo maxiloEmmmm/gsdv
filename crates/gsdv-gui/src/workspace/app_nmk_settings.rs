@@ -1,11 +1,12 @@
 //! The NMK role settings dialog: a tab per NS and one for the global set behind them; in a tab the
-//! CLI of the main dialogue / N and of M, then a section for Codex and one for Claude. Saving is [`NmkAction::SaveSettings`]; running
-//! agents keep theirs, so the dialog lists those with their restart.
+//! CLI of the main dialogue / N and of M, then a section for Codex and one for Claude. Saving is
+//! [`NmkAction::SaveSettings`], which restarts the running agents it concerns; the dialog that
+//! shows this form asks first.
 use super::app_dialogs::dialog_choice;
 use super::*;
 use egui_antd::{TextKind, typography};
 use gsdv_core::nmk_model::{Effort, NmkModels, RoleSetting, SettingRole};
-use gsdv_core::nmk_view::{AgentOp, NmkModelSettings, OpEntry, SettingsDue};
+use gsdv_core::nmk_view::NmkModelSettings;
 
 /// Column widths in points: role, model, effort, provider.
 const COLUMNS: [f32; 4] = [150.0, 260.0, 170.0, 200.0];
@@ -15,12 +16,10 @@ const FOOTER: f32 = 72.0;
 
 /// What a click in the dialog asks for.
 pub(super) enum Outcome {
-    /// Save the draft; the dialog stays, now listing who still runs with older settings.
+    /// Save the draft.
     Save,
     /// Close without saving.
     Close,
-    /// Bring a running agent in line, e.g. ("m1", Restart).
-    Op(String, OpEntry),
 }
 
 /// One table cell of a fixed width. Example: cell(ui, 230.0, |ui| input) -> 230 points taken.
@@ -184,8 +183,6 @@ impl GsdvGuiApp {
             .max_height((ui.available_height() - FOOTER).max(120.0))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // First, so it is in view right after saving.
-                self.due_rows(ui, workspace, &mut outcome);
                 egui_antd::segmented(ui, &labels, &mut shown);
                 *ns = tabs[shown].0.clone();
                 // The global set inherits what gsdv has built in.
@@ -229,7 +226,7 @@ impl GsdvGuiApp {
         typography(
             ui,
             TextKind::Secondary,
-            tr("Applies at each agent's next start; saving stops nothing"),
+            tr("Saving restarts the running agents it concerns, after asking"),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if primary_action(ui, tr("Save")).clicked() {
@@ -240,41 +237,5 @@ impl GsdvGuiApp {
             }
         });
         outcome
-    }
-
-    /// The running agents that do not match the saved settings, each with the button that brings
-    /// it in line. Example: m1 after M's model was saved -> "m1: Restart to apply the settings
-    /// [Restart]".
-    fn due_rows(&mut self, ui: &mut Ui, workspace: &Path, outcome: &mut Option<Outcome>) {
-        let language = self.ctl.app_language;
-        let Some(model) = self.ctl.workspace.nmk_view_model(workspace) else {
-            return;
-        };
-        if model.due.is_empty() {
-            return;
-        }
-        typography(
-            ui,
-            TextKind::Strong,
-            i18n::text(language, "Still running with older settings"),
-        );
-        for (id, due) in &model.due {
-            let op = match due {
-                SettingsDue::Restart => AgentOp::Restart,
-                SettingsDue::NewSession => AgentOp::NewSession,
-            };
-            let ops = model.agent_ops(id, language);
-            let Some(entry) = ops.into_iter().find(|entry| entry.op == op) else {
-                continue;
-            };
-            ui.horizontal(|ui| {
-                let text = format!("{id}: {}", due.text(language));
-                typography(ui, TextKind::Warning, text);
-                if secondary_action(ui, entry.label).clicked() {
-                    *outcome = Some(Outcome::Op(id.clone(), entry));
-                }
-            });
-        }
-        ui.add_space(12.0);
     }
 }

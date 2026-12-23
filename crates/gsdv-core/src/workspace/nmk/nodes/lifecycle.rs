@@ -28,6 +28,29 @@ pub enum StopM {
     NeedsConfirm(Vec<String>),
 }
 
+/// The Resume mail of M `m`: its K with work (`with_work`, e.g. ["k13 → c34"]) and, when a new
+/// session replaces its conversation, what changed and how it and its K read the old ones; None
+/// when there is nothing to say. Example: ("m1", ["k13 → c34"], None) -> "m1 恢复了：…\nk13 →
+/// c34"; ("m1", [], Some("frank → work")) -> "m1 换了供应商（frank → work），…"; ("m1", [], None)
+/// -> None.
+fn resume_text(m: &str, with_work: &[String], handover: Option<&str>) -> Option<String> {
+    let ks = with_work.join("\n");
+    let Some(change) = handover else {
+        return (!with_work.is_empty()).then(|| format!(
+            "{m} 恢复了：下面这些 K 还有在途变更，把它们重新拉起来，让每个 K 先跑 `\"${{GSDV_BIN:-gsdv}}\" nmk --as kNN inbox` 查信再接着做：\n{ks}"
+        ));
+    };
+    let bring_back = match with_work.is_empty() {
+        true => String::new(),
+        false => format!(
+            "现在就按原名重新派出下面这些 K（声明还在，不用再 declare），告诉每个 K：「你接替上一个 kNN。先运行 `\"${{GSDV_BIN:-gsdv}}\" nmk --as kNN history` 看它做到哪、得出了什么，再跑 `\"${{GSDV_BIN:-gsdv}}\" nmk --as kNN inbox`，接着做，不从头来。」\n{ks}\n"
+        ),
+    };
+    Some(format!(
+        "{m} 换了供应商（{change}），这是新会话：之前的对话和 K 都不在了。\n{bring_back}你自己之前做过什么：`\"${{GSDV_BIN:-gsdv}}\" nmk history`。"
+    ))
+}
+
 impl WorkspaceRuntime {
     /// Make sure agent `id` runs without showing it, e.g. the main dialogue a 待确认 click
     /// needs; a running one is left as it is. Example: (0, "c-main") parked -> resumed in its
@@ -99,9 +122,17 @@ impl WorkspaceRuntime {
 
     /// Prepare an M launch: it is no longer stopped (any start is an explicit one), and when K
     /// it declared still have open changes a Resume mail lists them, so its first look at the
-    /// inbox tells it whom to bring back. Example: m1 with k13 -> {c34 open, c40 landed} and
-    /// k14 -> {c35 landed} -> mail "… k13 → c34"; no K with work -> no mail.
-    pub(super) fn nmk_m_comes_back(&mut self, index: usize, m: &str) -> Result<(), String> {
+    /// inbox tells it whom to bring back. A launch that replaces its conversation (`handover`
+    /// says what changed) always writes the mail, which tells it so and where to read the old
+    /// one, in place of earlier ones it has not read. Example: m1 with k13 -> {c34 open, c40 landed} and k14 -> {c35 landed} -> mail "… k13 →
+    /// c34"; no K with work -> no mail; with Some("claude → codex") -> "m1 换了供应商（claude →
+    /// codex）…".
+    pub(super) fn nmk_m_comes_back(
+        &mut self,
+        index: usize,
+        m: &str,
+        handover: Option<&str>,
+    ) -> Result<(), String> {
         let ledger = self.nmk_ledger(index)?;
         let stopped = ledger
             .agents
@@ -120,7 +151,8 @@ impl WorkspaceRuntime {
                 (!open.is_empty()).then(|| format!("{k} → {}", open.join(", ")))
             })
             .collect();
-        if !stopped && with_work.is_empty() {
+        let text = resume_text(m, &with_work, handover);
+        if !stopped && text.is_none() {
             return Ok(());
         }
         let ledger = self.nmk_ledger_mut(index)?;
@@ -129,11 +161,10 @@ impl WorkspaceRuntime {
                 .set_stopped_by_main(m, false)
                 .map_err(|error| error.to_string())?;
         }
-        if !with_work.is_empty() {
-            let text = format!(
-                "{m} 恢复了：下面这些 K 还有在途变更，把它们重新拉起来，让每个 K 先跑 `\"${{GSDV_BIN:-gsdv}}\" nmk --as kNN inbox` 查信再接着做：\n{}",
-                with_work.join("\n")
-            );
+        if let Some(text) = text {
+            if handover.is_some() {
+                ledger.drop_unread_resume(m);
+            }
             ledger
                 .append_mail(
                     m,
