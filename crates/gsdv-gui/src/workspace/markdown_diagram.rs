@@ -187,10 +187,14 @@ pub(crate) fn fit(natural: egui::Vec2, available: f32) -> (f32, egui::Vec2) {
 
 /// 浏览选项：库默认值（10pt 可读下限、最高 480pt、小地图与冻结表头），图四周不留额外边框；`visible` 决定循环
 /// 动效推进与否。示例：`view_options(false).visible` -> `false`（流动停住、不约下一帧）。
-fn view_options(visible: bool) -> eguidiagram::view::Options {
+/// `full` is the space of the full-screen view, which the figure fills.
+fn view_options(visible: bool, full: Option<egui::Vec2>) -> eguidiagram::view::Options {
+    let base = eguidiagram::view::Options::default();
     eguidiagram::view::Options {
         visible,
-        ..eguidiagram::view::Options::default()
+        whole: full.is_some(),
+        max_height: full.map_or(base.max_height, |size| size.y),
+        ..base
     }
 }
 
@@ -251,7 +255,7 @@ pub(crate) fn render_diagram_block(
             );
         }
         (Some(Ok(layout)), Some(charts)) => {
-            render_browse(ui, block.id, layout, width, mode, charts);
+            render_browse(ui, block, layout, width, mode, charts);
         }
         (Some(Ok(layout)), None) => render_static(ui, block.id, layout, width, mode),
     }
@@ -260,12 +264,13 @@ pub(crate) fn render_diagram_block(
 /// 浏览控件：先按状态算高度占位；只有可见时才处理输入与绘制（测量整篇文档时不画）。
 fn render_browse(
     ui: &mut Ui,
-    id: u64,
+    block: &DiagramBlock,
     base: &Arc<DiagramLayout>,
     width: f32,
     mode: theme::ThemeMode,
     charts: &mut ChartRenderContext<'_>,
 ) {
+    let id = block.id;
     let style = charts.diagram_style(mode);
     let state = charts.diagram_view(id);
     // g6 图拖动 / 折叠后重排出的几何（基于这份解析结果时）优先。
@@ -279,7 +284,7 @@ fn render_browse(
             .graph
             .as_ref()
             .and_then(|m| m.interaction.plugins.minimap),
-        ..view_options(true)
+        ..view_options(true, charts.full())
     };
     let height = eguidiagram::view::height(&layout.geom, &style, &state.browse, &opts, width);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -301,13 +306,18 @@ fn render_browse(
         gpu,
         key,
         shown,
+        full: charts.full(),
     };
+    let focus = markdown_chart::response_focus(ui);
     let (response, wake) = match &layout.graph {
         None => show_mermaid(&mut child, id, &layout, &paint, &mut next, charts),
         Some(model) => {
             let (response, actions, wake) =
                 show_g6(&mut child, id, &layout, model, &paint, &mut next, charts);
             let from = Arc::as_ptr(base) as usize;
+            // In a text a click opens the figure; selecting and folding are for the full view.
+            let opens = opens_full(&response, focus, &state, &next, charts);
+            let actions = if opens { Vec::new() } else { actions };
             for job in relayout_jobs(model, &layout, &actions, charts, id, from) {
                 charts.push_command(id, MarkdownChartCommand::DiagramRelayout(Box::new(job)));
             }
@@ -316,11 +326,28 @@ fn render_browse(
     };
     // 动画的下一帧：只是重绘唤醒，由宿主交给 `request_repaint_after`。
     charts.wake_at(wake);
-    if next != state {
+    if opens_full(&response, focus, &state, &next, charts) {
+        crate::workspace::figure_click::note_fence(ui.ctx(), &block.info, &block.source);
+    } else if next != state {
         charts.push_command(id, MarkdownChartCommand::DiagramView(Box::new(next)));
     }
     // 跟踪焦点的宿主（Live Panel）：egui 焦点与 app 记下的不一致时上报（与 chart 块同一处）。
     charts.track_focus(id, response.has_focus());
+}
+
+/// Whether this pass has a click that opens the figure over the screen: one in a text, not on the
+/// `keys` badge (it changes the focus) or the minimap (it moves the view).
+fn opens_full(
+    response: &egui::Response,
+    focus: Option<egui::Id>,
+    before: &DiagramView,
+    after: &DiagramView,
+    charts: &ChartRenderContext<'_>,
+) -> bool {
+    charts.full().is_none()
+        && response.clicked()
+        && response.has_focus() == (focus == Some(response.id))
+        && before.browse.view == after.browse.view
 }
 
 /// 一帧里画图块的公共输入。
@@ -333,6 +360,8 @@ struct Paint<'a> {
     key: crate::workspace::diagram_view::StyleKey,
     /// 动画是否推进。
     shown: AnimVisibility,
+    /// The space of the full-screen view; None in a text.
+    full: Option<egui::Vec2>,
 }
 
 /// mermaid：GPU 浏览（有设备时，场景在后台编译，好之前这一帧 CPU），否则 CPU 浏览。两条路径都从块的绘制缓存
@@ -346,7 +375,7 @@ fn show_mermaid(
     charts: &mut ChartRenderContext<'_>,
 ) -> (egui::Response, Option<std::time::Instant>) {
     let visible = paint.shown.visible();
-    let opts = view_options(visible);
+    let opts = view_options(visible, paint.full);
     let views = charts.diagrams_mut();
     let Some(gpu) = paint.gpu.clone() else {
         if !matches!(views.cache_mut(id), Some(DiagramCache::Cpu(..))) {
@@ -443,7 +472,7 @@ fn show_g6(
         &layout.geom,
         paint.style,
         gv,
-        &view_options(paint.shown.visible()),
+        &view_options(paint.shown.visible(), paint.full),
     );
     next.browse = gv.browse;
     next.graph = gv.state.clone();

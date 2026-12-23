@@ -1,6 +1,7 @@
 //! 块公式（`$$…$$`、```` ```math ````）在预览里的显示：排好的居中画（比内容宽时可横向滚动），
 //! 排版中 / 未写完显示淡色源码，出错或太大（像素超上限）显示错误框（标题是消息，源码从出错位置起加下划线）。
 
+use crate::workspace::figure_click;
 use crate::workspace::markdown_math::MathView;
 use crate::workspace::markdown_preview::{
     MathBlock, error_note, render_code_block, too_large_note,
@@ -38,7 +39,10 @@ pub(crate) fn render_math_block(
     };
     match math.state.view(block.ordinal) {
         MathView::Ready(formula) => {
-            let scale = size / 10.0;
+            let natural = formula.size(1.0);
+            let (_, ink) = ink_of(natural.width);
+            let natural = Vec2::new(ink, natural.height + natural.depth);
+            let scale = math.scale(size / 10.0, natural);
             let ppp = ui.ctx().pixels_per_point();
             match math_raster::too_large(formula.size(scale), ppp, math.max_side) {
                 Some(pixels) => render_error(
@@ -74,6 +78,14 @@ pub(crate) fn render_math_block(
     };
 }
 
+/// Where the formula begins in the line it was set in and how wide it is, from the width of its box
+/// (which ends at the formula's right end), in TeX pt. Example: 202 -> (143, 59); wider than the line
+/// -> (0, all of it).
+fn ink_of(width: f32) -> (f32, f32) {
+    let indent = (DISPLAY_LINE_WIDTH_PT - width).clamp(0.0, (width - 1.0).max(0.0));
+    (indent, width - indent)
+}
+
 /// 排好的块公式：TeX 排它的那一行（[`DISPLAY_LINE_WIDTH_PT`]，公式已在行内居中）在 `width` 内居中；
 /// 比 `width` 宽时放进横向滚动区，左对齐。
 /// 示例：正文 15pt（行宽 517.5）、`width` 800 -> 行左端距左边 141.25。
@@ -88,7 +100,19 @@ fn render_display(
 ) -> egui::Response {
     let box_size = formula.size(scale);
     let height = box_size.height + box_size.depth + 2.0 * DISPLAY_PADDING;
-    let line_width = (DISPLAY_LINE_WIDTH_PT * scale).max(box_size.width);
+    // Enlarged, the line it was set in is wider than the screen: center what is on it.
+    let (indent, ink) = ink_of(box_size.width / scale);
+    let line_width = match math.full {
+        Some(_) => ink * scale,
+        None => (DISPLAY_LINE_WIDTH_PT * scale).max(box_size.width),
+    };
+    let indent = match math.full {
+        Some(full) => {
+            ui.add_space(((full.y - height) * 0.5).max(0.0));
+            indent * scale
+        }
+        None => 0.0,
+    };
     let color = theme::markdown_text_for(mode);
     let source = FormulaSource {
         ordinal: block.ordinal,
@@ -97,9 +121,12 @@ fn render_display(
     };
     let paint = |ui: &mut Ui, area_width: f32| {
         let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(area_width, height), Sense::hover());
+            ui.allocate_exact_size(Vec2::new(area_width, height), Sense::click());
+        if response.clicked() && math.full.is_none() {
+            figure_click::note_fence(ui.ctx(), "math", &block.source);
+        }
         if ui.is_rect_visible(rect) {
-            let left = rect.left() + ((area_width - line_width) * 0.5).max(0.0);
+            let left = rect.left() + ((area_width - line_width) * 0.5).max(0.0) - indent;
             let baseline = rect.top() + DISPLAY_PADDING + box_size.height;
             math_paint::paint_formula(
                 ui,

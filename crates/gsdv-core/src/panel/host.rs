@@ -58,6 +58,15 @@ pub enum PanelAppEvent {
         /// The panel, e.g. "panel:0b8e…".
         saved: super::saved::SavedPanel,
     },
+    /// A clicked figure with the files it names read: it shows over the whole screen.
+    Figure {
+        /// The workspace it was clicked in.
+        workspace: PathBuf,
+        /// Title, e.g. "Full screen · Esc closes".
+        title: String,
+        /// One fenced block.
+        markdown: String,
+    },
     /// 用户操作（作用于 active workspace）。
     Ui(PanelUiCommand),
     /// 前端按当前窗口重算的面板视口（变化时投递；回执里告诉 agent）。
@@ -87,6 +96,10 @@ pub enum PanelUiCommand {
     ShowDocument(String),
     /// Close the document's panel and open its editor in the center. The app does it.
     EditDocument(String),
+    /// Show a figure over the whole screen, e.g. a click on it. The app does it.
+    ShowFigure(super::figure::Figure),
+    /// The same for a chart block of a panel, by its content revision. The app does it.
+    ShowChart(u64),
     /// Open the panel a document refers to. The app does it.
     OpenReference {
         /// The document's file.
@@ -323,7 +336,9 @@ impl PanelHost {
                             let (items, result) =
                                 panels.apply_checked(event, &info.hello.panel, base, now, strict);
                             // The answer, a new or a failed panel shows: what covers it goes.
+                            // A figure over the whole screen stays: the user is looking at it.
                             if panels.over_id().is_some_and(|over| over != target)
+                                && !panels.active().is_some_and(|panel| panel.full)
                                 && ((answers && result.is_ok())
                                     || panels.active_id() != front.as_deref())
                             {
@@ -471,6 +486,18 @@ impl PanelHost {
                     self.bump();
                 }
             }
+            PanelAppEvent::Figure {
+                workspace,
+                title,
+                markdown,
+            } => {
+                if known.contains(&workspace.as_path()) {
+                    let panels = self.workspaces.entry(workspace.clone()).or_default();
+                    let items = panels.show_figure(title, markdown, now);
+                    work.extend(items.into_iter().map(|item| (workspace.clone(), item)));
+                    self.bump();
+                }
+            }
             PanelAppEvent::Viewports(viewports) => self.viewports = viewports,
             PanelAppEvent::Ui(command) => {
                 let Some(active) = active else {
@@ -516,7 +543,9 @@ impl PanelHost {
                         .is_some_and(|id| panels.set_hidden(&id, false)),
                     PanelUiCommand::ShowDocument(_)
                     | PanelUiCommand::EditDocument(_)
-                    | PanelUiCommand::OpenReference { .. } => false,
+                    | PanelUiCommand::OpenReference { .. }
+                    | PanelUiCommand::ShowFigure(_)
+                    | PanelUiCommand::ShowChart(_) => false,
                 };
                 if changed {
                     self.bump();

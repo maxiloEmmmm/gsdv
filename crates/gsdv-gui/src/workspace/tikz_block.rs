@@ -2,6 +2,7 @@
 //! 与 Typst 块共用放置、纸卡片、纹理、悬停与复制）；排版中、未写完、资源不可用显示源码代码块；出错、
 //! 太大（像素超上限）显示错误框（与 chart 共用 `render_error_box`）加源码代码块。
 
+use crate::workspace::figure_block::Figure;
 use crate::workspace::figure_block::{figure_params, render_figure, too_large};
 use crate::workspace::markdown_chart::render_error_box;
 use crate::workspace::markdown_math::MathView;
@@ -31,7 +32,7 @@ pub(crate) fn render_tikz_block(
     };
     match tikz.state.view(block.ordinal) {
         MathView::Ready(picture) => {
-            let scale = size / 10.0;
+            let scale = tikz.scale(size / 10.0, picture.extent(1.0));
             let params = figure_params(scale, ui.ctx().pixels_per_point());
             match too_large(tikz, picture, params) {
                 Some(note) => {

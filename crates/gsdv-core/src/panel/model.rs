@@ -169,6 +169,8 @@ pub struct Panel {
     pub terminal: Option<String>,
     /// The document this panel shows, e.g. after a click on a row of the 文档 tab.
     pub document: Option<ShownDocument>,
+    /// One figure over the whole screen, opened by a click on it.
+    pub full: bool,
     producers: usize,
     next_rev: u64,
 }
@@ -193,6 +195,7 @@ impl Panel {
             scroll_to: None,
             terminal: None,
             document: None,
+            full: false,
             producers: 0,
             next_rev: 0,
         }
@@ -218,6 +221,18 @@ impl Panel {
         self.ended_at
             .unwrap_or(now)
             .saturating_duration_since(self.started_at)
+    }
+
+    /// The block with content revision `rev`, e.g. the chart under a click.
+    pub fn block_of(&self, rev: u64) -> Option<&PanelBlock> {
+        fn find(blocks: &[PanelBlock], rev: u64) -> Option<&PanelBlock> {
+            let mut each = blocks.iter();
+            each.find_map(|block| match block.rev == rev {
+                true => Some(block),
+                false => find(&block.children, rev),
+            })
+        }
+        find(&self.blocks, rev)
     }
 
     /// 按 id 查找块（深度优先）。
@@ -257,6 +272,8 @@ pub struct ShownDocument {
     pub buttons: Vec<(String, super::host::PanelUiCommand)>,
 }
 
+/// ID of the full-screen panel.
+const FIGURE_PANEL: &str = "figure";
 /// ID of the block with a document's text.
 const DOCUMENT_BLOCK: &str = "document";
 
@@ -668,13 +685,16 @@ impl WorkspacePanels {
             Some(below) => self.over.get_mut(below),
             None => front.and_then(|id| self.panel_mut(&id)),
         };
-        if let Some(below) = below {
+        // A figure fills the screen: where it was says nothing about the one below.
+        if let Some(below) = below.filter(|_| !over.full) {
             if over.layout() != below.layout() {
                 below.user_layout = over.user_layout;
             }
             below.user_split = over.user_split;
         }
-        self.over_place = (over.user_layout, over.user_split);
+        if !over.full {
+            self.over_place = (over.user_layout, over.user_split);
+        }
         self.over_rev = self.over_rev.max(over.next_rev);
         let mut images = BTreeSet::new();
         collect_data_images(&over.blocks, &mut images);
@@ -740,7 +760,37 @@ impl WorkspacePanels {
         now: Instant,
     ) -> Vec<PanelWork> {
         let mut work = self.uncover();
-        let mut panel = Panel::new(&format!("document:{}", document.node), now);
+        let id = format!("document:{}", document.node);
+        let mut panel = self.markdown_panel(&id, title, text, now, &mut work);
+        panel.document = Some(document);
+        self.put_over(panel);
+        work
+    }
+
+    /// Show one figure over the whole screen, whatever else is open. Example: a click on a diagram
+    /// -> it alone; closing it leads back to where it was clicked.
+    pub fn show_figure(&mut self, title: String, markdown: String, now: Instant) -> Vec<PanelWork> {
+        let mut work = Vec::new();
+        if let Some(at) = self.over.iter().position(|panel| panel.full) {
+            work = self.uncover_at(at);
+        }
+        let mut panel = self.markdown_panel(FIGURE_PANEL, title, markdown, now, &mut work);
+        panel.agent_layout = PanelLayout::Modal;
+        panel.full = true;
+        self.over.push(panel);
+        work
+    }
+
+    /// A panel gsdv fills with one Markdown block. Example: ("figure", "```mermaid …") -> static.
+    fn markdown_panel(
+        &self,
+        id: &str,
+        title: String,
+        text: String,
+        now: Instant,
+        work: &mut Vec<PanelWork>,
+    ) -> Panel {
+        let mut panel = Panel::new(id, now);
         panel.next_rev = self.over_rev;
         let block = super::protocol::Block {
             id: Some(DOCUMENT_BLOCK.to_owned()),
@@ -756,11 +806,9 @@ impl WorkspacePanels {
             blocks: Some(vec![block]),
         };
         let limits = self.limits;
-        apply_op(&mut panel, layout, &limits, None, now, &mut work);
+        apply_op(&mut panel, layout, &limits, None, now, work);
         panel.lifecycle = Lifecycle::Static;
-        panel.document = Some(document);
-        self.put_over(panel);
-        work
+        panel
     }
 
     /// The node of the document shown over the panels, e.g. Some("shop#p1/t1").

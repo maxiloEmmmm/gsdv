@@ -387,6 +387,7 @@ impl GsdvGuiApp {
             mode: theme::current_mode(),
             math_rasters: &self.math_rasters,
             typst_notice: self.typst_notice.as_deref(),
+            full: false,
         };
         let Some(panels) = self
             .ctl
@@ -461,6 +462,26 @@ impl GsdvGuiApp {
         }
     }
 
+    /// Show the figure clicked in this pass over the whole screen. Example: a click on a chart of
+    /// a.md -> ShowFigure, its files looked up from a.md.
+    pub(super) fn open_clicked_figure(&self, ctx: &egui::Context) {
+        let Some(mut command) = figure_click::take(ctx) else {
+            return;
+        };
+        if let PanelUiCommand::ShowFigure(figure) = &mut command {
+            let panels = self.ctl.active_workspace_panels();
+            let panel = panels.and_then(|panels| panels.visible());
+            let shown = panel.and_then(|panel| panel.document.as_ref());
+            figure.document = shown.map(|one| one.path.clone()).or_else(|| {
+                let document = self.ctl.active_document();
+                document.and_then(|document| document.absolute_path.clone())
+            });
+        }
+        self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Panel(
+            PanelAppEvent::Ui(command),
+        )));
+    }
+
     /// Paint the modal stack instance. A newer confirmation receives keyboard and pointer input.
     pub(super) fn paint_live_panel_modal(&mut self, ctx: &egui::Context) {
         let Some((id, _)) = self.ctl.visible_layer(LayerKind::LivePanel) else {
@@ -490,6 +511,11 @@ impl GsdvGuiApp {
             screen,
         )
         .rect;
+        // All but the status line, which is painted over everything.
+        let rect = match panel.full {
+            true => screen.with_max_y(screen.bottom() - 2.0 * BOTTOM_BAR_HEIGHT),
+            false => rect,
+        };
         let scope = workspace.path.display().to_string();
         let modal = self.ant_modal(id);
         let mut out = PanelRenderOutput::default();
@@ -504,6 +530,7 @@ impl GsdvGuiApp {
             mode: theme::current_mode(),
             math_rasters: &self.math_rasters,
             typst_notice: self.typst_notice.as_deref(),
+            full: panel.full,
         };
         let open = modal.show(
             ctx,

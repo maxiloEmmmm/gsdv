@@ -9,6 +9,7 @@
 //!   在 pass 不会被丢弃时投递。
 
 use crate::workspace::chart_image::{self, ChartImages};
+use crate::workspace::figure_click;
 use crate::workspace::live_panel_math::{PanelMath, PanelMathWork, panel_doc};
 use crate::workspace::local_image::LocalImages;
 use crate::workspace::markdown_chart::{
@@ -1373,6 +1374,9 @@ impl PanelRenderOutput {
     }
 }
 
+/// Space kept free below a full-screen figure, so its view does not scroll.
+const FULL_MARGIN: f32 = 12.0;
+
 /// 绘制所需的只读上下文。
 pub(crate) struct PanelRenderCtx<'a> {
     pub scope: &'a str,
@@ -1384,6 +1388,8 @@ pub(crate) struct PanelRenderCtx<'a> {
     pub math_rasters: &'a MathRasters,
     /// Typst 组件还没就绪时块上方的提示（app 的 `typst_notice`）。
     pub typst_notice: Option<&'a str>,
+    /// The panel is one figure over the whole screen.
+    pub full: bool,
 }
 
 /// 面板状态点颜色：core 的语义色映射到主题色。
@@ -1655,6 +1661,14 @@ fn render_header(
         if icon_button(ui, "close", "Close panel").clicked() {
             out.command(PanelUiCommand::Close(panel.id.clone()));
         }
+        if panel.full {
+            // One figure over the screen is only closed.
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let width = ui.available_width();
+                ant::table_cell_ellipsis(ui, &panel.title, width, true);
+            });
+            return;
+        }
         if icon_button(ui, "minus", "Hide panel (F3)").clicked() {
             out.command(PanelUiCommand::Hide(panel.id.clone()));
         }
@@ -1863,7 +1877,7 @@ fn render_block(
             });
         }
         BlockKind::Md(_) => render_markdown(ui, view, &key, width, ctx, out),
-        BlockKind::Chart(spec) => render_chart(ui, view, &key, spec, width, out),
+        BlockKind::Chart(spec) => render_chart(ui, view, &key, block.rev, spec, width, out),
         BlockKind::Progress(progress) => render_progress(
             ui,
             progress.fraction(),
@@ -1954,18 +1968,21 @@ fn render_markdown(
 ) {
     let chart_gpu = view.chart_gpu.clone();
     let focused = view.diagram_focus_in(key);
+    let full = ctx
+        .full
+        .then(|| Vec2::new(width, (ui.clip_rect().height() - FULL_MARGIN).max(120.0)));
     let math = view
         .math
         .as_ref()
-        .map(|math| MathPaint::new(math.math(), ctx.math_rasters, ui.ctx()));
+        .map(|math| MathPaint::new(math.math(), ctx.math_rasters, ui.ctx()).with_full(full));
     let tikz = view
         .math
         .as_ref()
-        .map(|math| MathPaint::new(math.tikz(), ctx.math_rasters, ui.ctx()));
+        .map(|math| MathPaint::new(math.tikz(), ctx.math_rasters, ui.ctx()).with_full(full));
     let typst = view
         .math
         .as_ref()
-        .map(|math| MathPaint::new(math.typst(), ctx.math_rasters, ui.ctx()));
+        .map(|math| MathPaint::new(math.typst(), ctx.math_rasters, ui.ctx()).with_full(full));
     let Some(PanelMarkdown { blocks, charts, .. }) = view.markdown.get_mut(key) else {
         return;
     };
@@ -1978,7 +1995,8 @@ fn render_markdown(
     let mut chart_ctx = ChartRenderContext::new(charts, ctx.mode)
         .with_gpu(chart_gpu)
         .with_surface(surface)
-        .with_diagram_focus(focused);
+        .with_diagram_focus(focused)
+        .with_full(full);
     // 公式状态是整个面板一份（块里的序号已按面板顺序编好）。
     let mut preview_ctx = markdown_preview::PreviewRenderContext {
         charts: Some(&mut chart_ctx),
@@ -2012,6 +2030,7 @@ fn render_chart(
     ui: &mut Ui,
     view: &mut LivePanelView,
     key: &str,
+    rev: u64,
     spec: &ChartBlock,
     width: f32,
     out: &mut PanelRenderOutput,
@@ -2027,7 +2046,13 @@ fn render_chart(
         if chart.uses_gpu() != view.chart_gpu.is_some() {
             chart.set_gpu(view.chart_gpu.clone());
         }
+        let focus = crate::workspace::markdown_chart::response_focus(ui);
         let response = chart.show_scene(ui, size, &entry.state);
+        let opens = response.response.clicked()
+            && response.response.has_focus() == (focus == Some(response.response.id));
+        if opens {
+            figure_click::note(ui.ctx(), PanelUiCommand::ShowChart(rev));
+        }
         // 键盘模式（`keys` 徽标）与 app 记下的不一致时上报：持有期间 Agent 终端让出键盘（与 md 块里的图同一规则）。
         let has = response.response.has_focus();
         if has != held {
@@ -2042,7 +2067,7 @@ fn render_chart(
                 job: Box::new(job),
             });
         }
-        if !response.actions.is_empty() {
+        if !response.actions.is_empty() && !opens {
             out.events.push(LivePanelViewEvent::ChartActions {
                 key: key.to_string(),
                 actions: response.actions,

@@ -81,6 +81,8 @@ pub(super) struct PanelPlacement {
     pub rest: TuiRect,
     /// 分屏前的区域（拖动换算比例用）。
     pub area: TuiRect,
+    /// A frame around it (a modal); a full-screen figure has none.
+    pub border: bool,
 }
 
 /// auto 按宽度落到 right / bottom。
@@ -111,6 +113,16 @@ fn placement_kind(layout: PanelLayout, area: TuiRect) -> PlacementKind {
 
 /// 计算面板摆放。`area` 是 Agent 视图主体，`screen` 是整个终端（modal 居中用）。
 pub(super) fn placement(panel: &Panel, area: TuiRect, screen: (u16, u16)) -> PanelPlacement {
+    if panel.full {
+        return PanelPlacement {
+            kind: PlacementKind::Modal,
+            rect: TuiRect::new(0, 0, screen.0, screen.1),
+            splitter: None,
+            rest: area,
+            area,
+            border: false,
+        };
+    }
     placement_for(panel.layout(), panel.user_split, area, screen)
 }
 
@@ -136,6 +148,7 @@ fn placement_for(
                 splitter: Some(TuiRect::new(area.x + rest_width, area.y, 1, area.height)),
                 rest: TuiRect::new(area.x, area.y, rest_width, area.height),
                 area,
+                border: true,
             }
         }
         PlacementKind::Bottom => {
@@ -148,6 +161,7 @@ fn placement_for(
                 splitter: Some(TuiRect::new(area.x, area.y + rest_height, area.width, 1)),
                 rest: TuiRect::new(area.x, area.y, area.width, rest_height),
                 area,
+                border: true,
             }
         }
         PlacementKind::Modal => {
@@ -164,6 +178,7 @@ fn placement_for(
                 splitter: None,
                 rest: area,
                 area,
+                border: true,
             }
         }
     }
@@ -272,6 +287,8 @@ pub(super) struct PanelView {
     )>,
     /// 获得焦点的 md 块图（与预览共用 `ChartPointer` 的焦点；绘制前从它复制，用来画焦点提示）。
     pub focused_chart: Option<(String, u64)>,
+    /// The panel shown is one figure over the whole screen.
+    pub full: bool,
     /// 指针所在的 md 块图（绘制前从 `ChartPointer` 复制，图块据此画键盘模式徽标）。
     pub hovered_chart: Option<(String, u64)>,
 }
@@ -302,6 +319,16 @@ fn panel_block_keys(workspace: &str, panel: &Panel) -> HashMap<*const PanelBlock
             )
         })
         .collect()
+}
+
+/// Where files named by the figures of `panel` are looked up: from the document it shows. Example: a
+/// document of /w/app -> that file, workspace /w; an agent's panel -> None.
+fn origin_of(panel: &Panel, workspace: &str) -> Option<termchart::source::Origin> {
+    let document = panel.document.as_ref()?;
+    Some(termchart::source::Origin {
+        file: document.path.clone(),
+        workspace: Some(PathBuf::from(workspace)),
+    })
 }
 
 impl PanelView {
@@ -358,9 +385,11 @@ impl PanelView {
                         for request in entry.charts.take_build_requests() {
                             requests.push((key.clone(), request));
                         }
-                        // 面板没有 Markdown 路径：`file=` 报与 chart 相同的错误。
+                        // 面板没有 Markdown 路径（它显示一份文档时有）：`file=` 报与 chart 相同的错误。
+                        let origin = origin_of(panel, workspace);
                         for request in entry.charts.diagrams.take_requests() {
-                            self.diagram_requests.push((key.clone(), request, None));
+                            let origin = origin.clone();
+                            self.diagram_requests.push((key.clone(), request, origin));
                         }
                     }
                     _ => {}
@@ -755,11 +784,13 @@ fn measure(
     images: &local_image::LocalImageStore,
 ) -> u16 {
     let width = block_columns(block, width);
+    let full = view.full;
     match (&block.kind, &block.buffer) {
         (BlockKind::Md(md), _) => {
             let key = key_of(block);
             let text = markdown_text(md, block);
             let entry = view.markdown.entry(key.clone()).or_default();
+            entry.charts.full = full;
             let mut hits = Vec::new();
             let renderer = TuiChartRenderer {
                 workbench: &key,
@@ -1135,7 +1166,9 @@ fn draw_block(
                 .as_ref()
                 .filter(|(hovered, _)| *hovered == key)
                 .map(|(_, id)| *id);
+            let full = view.full;
             let entry = view.markdown.entry(key.clone()).or_default();
+            entry.charts.full = full;
             let screen_y = ctx.top + (visible_start - ctx.scroll) as u16;
             let mut scroll = visible_start - vy;
             let mut renderer = TuiChartRenderer {
@@ -1210,6 +1243,17 @@ fn draw_block(
             for (index, row) in rows.iter().enumerate().take(usize::from(height)) {
                 ctx.put_row(x, vy + index, width, row);
             }
+            let top = vy.max(ctx.scroll);
+            let bottom = (vy + usize::from(height)).min(ctx.scroll + ctx.view_rows);
+            if top < bottom {
+                let y = ctx.top + (top - ctx.scroll) as u16;
+                let figure = super::figure_click::FigureRef::Chart(block.rev);
+                ctx.hit_regions.push(HitRegion {
+                    rect: TuiRect::new(x, y, width, (bottom - top) as u16),
+                    left: Some(HitAction::StillFigure(figure)),
+                    right: None,
+                });
+            }
         }
         (BlockKind::Image(_), _) => {
             let ready = block
@@ -1273,6 +1317,7 @@ pub(super) fn draw_panel(
         return;
     };
     view.drawn = Some((place, panel.id.clone()));
+    view.full = panel.full;
     let palette = tui_markdown_palette();
     let background = termframe::Style::new()
         .fg(palette.body)
@@ -1297,7 +1342,7 @@ pub(super) fn draw_panel(
         view.hits.push((splitter, PanelHit::Splitter));
     }
     termframe::frame::fill(frame, place.rect, background);
-    if place.kind == PlacementKind::Modal {
+    if place.kind == PlacementKind::Modal && place.border {
         termframe::frame::draw_box(
             frame,
             place.rect,
@@ -1313,14 +1358,17 @@ pub(super) fn draw_panel(
     let width = body.width;
     // 标签栏。
     let close = "[×]";
-    let layout_label = format!(
-        "[{}]",
-        match place.kind {
-            PlacementKind::Right => "⇥ right",
-            PlacementKind::Bottom => "⤓ bottom",
-            PlacementKind::Modal => "▣ modal",
-        }
-    );
+    let layout_label = match panel.full {
+        true => String::new(),
+        false => format!(
+            "[{}]",
+            match place.kind {
+                PlacementKind::Right => "⇥ right",
+                PlacementKind::Bottom => "⤓ bottom",
+                PlacementKind::Modal => "▣ modal",
+            }
+        ),
+    };
     let buttons_width = (termframe::text::display_width(&layout_label) + 1 + 3) as u16;
     let tabs_width = width.saturating_sub(buttons_width + 1);
     let mut column = 0_u16;
@@ -1511,6 +1559,11 @@ pub(super) fn draw_panel(
         hit_regions: &mut *hit_regions,
     }
     .put_row(x, 0, width, &header_row);
+    // A small figure on its own stands in the middle of the screen.
+    let middle = match panel.full {
+        true => view_rows.saturating_sub(content_rows) / 2,
+        false => 0,
+    };
     let empty = PanelRow::Styled(vec![(
         "(no blocks yet)".into(),
         style(palette.muted, false),
@@ -1529,7 +1582,7 @@ pub(super) fn draw_panel(
         if panel.blocks.is_empty() {
             ctx.put_row(x, 0, width, &empty);
         }
-        let mut vy = 0_usize;
+        let mut vy = middle;
         for (block, height) in panel.blocks.iter().zip(heights) {
             draw_block(view, &mut ctx, &key_of, block, x, vy, width, height);
             vy += usize::from(height + BLOCK_GAP);
@@ -1549,7 +1602,7 @@ pub(super) fn draw_panel(
             images,
             hit_regions: &mut hits,
         };
-        let mut vy = 0_usize;
+        let mut vy = middle;
         for (block, height) in panel.blocks.iter().zip(heights) {
             draw_block(view, &mut ctx, &key_of, block, 0, vy, width, height);
             vy += usize::from(height + BLOCK_GAP);
@@ -1650,7 +1703,7 @@ fn draw_edge_indicators(
 ///
 /// 适用场景：绘制标签栏与计算正文。示例：modal 100x30 -> 98x28。
 fn panel_inner(place: &PanelPlacement) -> TuiRect {
-    if place.kind != PlacementKind::Modal {
+    if place.kind != PlacementKind::Modal || !place.border {
         return place.rect;
     }
     TuiRect::new(
@@ -1947,16 +2000,23 @@ impl TuiState {
                 }));
             });
         }
+        let origin = app
+            .ctl
+            .active_workspace_panels()
+            .and_then(|panels| panels.visible())
+            .and_then(|panel| origin_of(panel, &workspace));
         for (workbench, request) in requests {
+            let origin = origin.clone();
             let tx = app.app_event_tx.clone();
             let background = background.clone();
             let id = request.id;
             gsdv_core::task::spawn_on(&app.ctl.workspace.background_runtime, async move {
-                // 面板的块没有 Markdown 文件：`file=` / fetch 引用报出可读错误（面板图表保持内联）。
-                let (result, meta) =
-                    gsdv_core::task::spawn_blocking(move || request.build(None, &background))
-                        .await
-                        .unwrap_or_else(|error| (Err(error.to_string()), Default::default()));
+                // 面板的块没有 Markdown 文件（它显示一份文档时有）：`file=` / fetch 引用报出可读错误。
+                let (result, meta) = gsdv_core::task::spawn_blocking(move || {
+                    request.build(origin.as_ref(), &background)
+                })
+                .await
+                .unwrap_or_else(|error| (Err(error.to_string()), Default::default()));
                 let _ = tx.send(AppEvent::TuiChartBuilt(TuiChartBuilt {
                     meta,
                     workbench,
@@ -2069,6 +2129,7 @@ impl TuiState {
 
     /// 面板键盘；返回是否消费。
     pub(super) fn handle_live_panel_key(&mut self, key: &KeyEvent, app: &WorkspaceApp) -> bool {
+        self.focus_full_figure();
         // 面板里获得焦点的图（md 块的 mermaid）先拿按键：与预览同一套焦点路由，Esc 释放。
         let panel_focus = self
             .markdown_workbenches
@@ -2076,7 +2137,10 @@ impl TuiState {
             .focused
             .as_ref()
             .is_some_and(|(workbench, _)| workbench.starts_with(PANEL_CHART_PREFIX));
-        if panel_focus && self.route_chart_key(key) {
+        if self.panel_view.full && key.code == KeyCode::Esc {
+            // One Esc leaves the full screen, whatever is selected in the figure.
+            self.markdown_workbenches.chart_pointer.focused = None;
+        } else if panel_focus && self.route_chart_key(key) {
             return true;
         }
         let active = app
@@ -2116,6 +2180,7 @@ impl TuiState {
         event: &MouseEvent,
         app: &WorkspaceApp,
     ) -> bool {
+        self.focus_full_figure();
         // 面板 md 块里的图：按下、拖动、焦点滚轮交给与预览相同的图表指针路由；点面板别处释放焦点。
         let inside = self
             .panel_view
@@ -2135,6 +2200,15 @@ impl TuiState {
             .as_ref()
             .is_some_and(|(region, _, _)| region.key.starts_with(PANEL_CHART_PREFIX));
         if (inside || panel_drag) && self.route_chart_mouse(event) {
+            return true;
+        }
+        if inside
+            && event.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some(HitAction::StillFigure(figure)) =
+                self.hit_regions.left_at(event.column, event.row)
+        {
+            let figure = figure.clone();
+            self.figure_click.press(figure, event.column, event.row);
             return true;
         }
         let mut commands = Vec::new();

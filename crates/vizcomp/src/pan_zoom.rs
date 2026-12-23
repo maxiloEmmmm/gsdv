@@ -63,6 +63,9 @@ pub struct Frame {
     pub max_scale: f64,
     /// 适应宽度时的最小缩放：再小正文就低于可读字号（egui：`10pt / 正文字号`；终端 1）。
     pub readable: f64,
+    /// A view of its own (full screen): start with the whole content in it, enlarged when it is
+    /// small, instead of with its width.
+    pub whole: bool,
 }
 
 impl Frame {
@@ -70,7 +73,13 @@ impl Frame {
     ///
     /// 示例：内容宽 1200、视口宽 600、`readable 0.625` -> `0.625`；内容宽 400 -> `1.0`。
     pub fn fit_scale(&self) -> f64 {
-        let (cw, _) = self.content;
+        let (cw, ch) = self.content;
+        if self.whole && cw > 0.0 && ch > 0.0 {
+            return (self.viewport.0 / cw)
+                .min(self.viewport.1 / ch)
+                .max(self.readable)
+                .clamp(self.min_scale, self.max_scale);
+        }
         let raw = if cw > 0.0 { self.viewport.0 / cw } else { 1.0 };
         raw.min(1.0)
             .max(self.readable)
@@ -239,7 +248,8 @@ pub fn clamp(mut v: View, frame: &Frame) -> View {
         v.x.clamp(0.0, cw - vw)
     };
     v.y = if ch <= vh {
-        0.0
+        // A figure with a view of its own stands in its middle.
+        if frame.whole { -(vh - ch) / 2.0 } else { 0.0 }
     } else {
         v.y.clamp(0.0, ch - vh)
     };

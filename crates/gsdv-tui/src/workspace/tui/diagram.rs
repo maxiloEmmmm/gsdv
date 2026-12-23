@@ -440,8 +440,13 @@ fn view_options(toggled: bool, plugin: Option<&vizcomp::minimap_plugin::Plugin>)
 /// 块视口最多占多少行：预览可见行数的四分之三（至少 8 行），留出上下文让人知道这是页面里的一幅图，
 /// 页面也还能滚动。
 ///
-/// 示例：预览 40 行 -> 30；预览 6 行 -> 8。
-pub(super) fn max_view_rows(viewport_rows: u16) -> u16 {
+/// 全屏（`full`）时用满，只留一行浏览提示。
+///
+/// 示例：预览 40 行 -> 30，全屏 -> 39；预览 6 行 -> 8。
+pub(super) fn max_view_rows(viewport_rows: u16, full: bool) -> u16 {
+    if full {
+        return viewport_rows.saturating_sub(1).max(1);
+    }
     (viewport_rows.saturating_mul(3) / 4).max(8)
 }
 
@@ -460,6 +465,8 @@ pub(super) enum DiagramInput {
     Graph(GraphKey),
     /// Esc：释放焦点（g6 同时清空选中与光标）。
     Escape,
+    /// 按下后没移动就松开、单击另有用处（正文里单击是全屏）：放开指针，不选中。
+    Cancel,
 }
 
 /// 双击判定：两次单击间隔。
@@ -924,6 +931,18 @@ impl DiagramBlocks {
         (self.entries.contains_key(&id), changed)
     }
 
+    /// Info string and source of block `id`, e.g. ("g6", "{\"data\": …").
+    pub(super) fn figure(&self, id: u64) -> Option<(String, String)> {
+        let entry = self.entries.get(&id)?;
+        Some((entry.info.to_string(), entry.source.to_string()))
+    }
+
+    /// Whether block `id` is a diagram (not an error box or one still being built).
+    pub(super) fn drawn(&self, id: u64) -> bool {
+        let entry = self.entries.get(&id);
+        entry.is_some_and(|entry| matches!(entry.body, Body::Ready { .. }))
+    }
+
     /// 是否是 g6 块（焦点路由把 Tab / 空格 / `c` 交给它）。
     pub(super) fn is_graph(&self, id: u64) -> bool {
         self.entries
@@ -953,7 +972,7 @@ impl DiagramBlocks {
             DiagramInput::View(ev) => {
                 browse.apply(grid, entry.viewport, ev, &view_options(entry.minimap, None))
             }
-            DiagramInput::Escape => browse.apply(
+            DiagramInput::Escape | DiagramInput::Cancel => browse.apply(
                 grid,
                 entry.viewport,
                 tview::Input::Release,
@@ -1322,6 +1341,10 @@ fn handle_graph(entry: &mut DiagramEntry, input: DiagramInput) -> bool {
         // 离开走状态机：清掉悬停与 active，悬停触发的图例也恢复。
         DiagramInput::Leave => graph_input(gb, GraphInput::Leave),
         DiagramInput::Graph(key) => graph_input(gb, GraphInput::Key(key)),
+        DiagramInput::Cancel => {
+            graph.press = None;
+            graph_input(gb, GraphInput::View(tview::Input::Release))
+        }
         DiagramInput::Escape => {
             graph.press = None;
             let (a, _) = graph_input(gb, GraphInput::View(tview::Input::Release));

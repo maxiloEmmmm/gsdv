@@ -1,10 +1,13 @@
 //! A document of the NMK view in a panel beside the agent: a click on a row of the 文档 tab shows
 //! its text over the open panel, so the terminal in the center stays. It follows the document as the
-//! workflow is loaded again. Editing takes the center, where the editor is.
+//! workflow is loaded again. Editing takes the center, where the editor is. A figure clicked in any
+//! text shows over the whole screen the same way.
 use super::*;
 use crate::nmk_view::NmkAction;
+use crate::panel::figure::Figure;
 use crate::panel::host::PanelUiCommand;
-use crate::panel::model::ShownDocument;
+use crate::panel::model::{BlockBuffer, ShownDocument};
+use crate::panel::protocol::BlockKind;
 
 impl WorkspaceController {
     /// Do what a panel command about a document asks for; false for any other command.
@@ -25,9 +28,41 @@ impl WorkspaceController {
             PanelUiCommand::OpenReference { document, uuid } => {
                 self.open_doc_panel(document.clone(), uuid.clone());
             }
+            PanelUiCommand::ShowFigure(figure) => self.show_figure(figure.clone()),
+            PanelUiCommand::ShowChart(rev) => {
+                let panel = self.active_workspace_panels().and_then(|all| all.visible());
+                let block = panel.and_then(|panel| panel.block_of(*rev));
+                if let Some(block) = block
+                    && let (BlockKind::Chart(chart), BlockBuffer::Chart(rows)) =
+                        (&block.kind, &block.buffer)
+                {
+                    self.show_figure(Figure::of_chart(chart, rows.rows.iter()));
+                }
+            }
             _ => return false,
         }
         true
+    }
+
+    /// Show `figure` over the whole screen once the files it names are read. Example: a click on a
+    /// ```mermaid file=d/a.mmd block -> that diagram alone; Esc -> back to the text.
+    fn show_figure(&self, figure: Figure) {
+        let Some(workspace) = self.current_workspace().map(|one| one.path.clone()) else {
+            return;
+        };
+        let title = i18n::text(self.app_language, "Full screen · Esc closes").to_owned();
+        let events = self.events.clone();
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let root = workspace.clone();
+            let markdown = crate::task::spawn_blocking(move || figure.markdown(root)).await;
+            if let Ok(markdown) = markdown {
+                let _ = events.send(AppEvent::Panel(PanelAppEvent::Figure {
+                    workspace,
+                    title,
+                    markdown,
+                }));
+            }
+        });
     }
 
     /// Whether the center's document `node` is to be edited right away; true once. Example: 「编辑」

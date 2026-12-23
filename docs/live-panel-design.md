@@ -258,6 +258,14 @@ watch 默认填自己的 id）。
 | progress / stat / steps / table / log | termframe 组件 | egui 组件，按 docs/design 视觉规范 |
 | image | 图片协议 / 半格降级 | 纹理 |
 
+### 8.6 图的全屏
+
+- 正文与面板里的图（chart、g6、mermaid；GUI 另有块公式、TikZ、Typst）单击就铺满整个窗口，Esc 或 × 回到原处；
+  按下后移动算拖动，不打开。`keys` 徽标和小地图上的单击照旧。
+- 正文里的单击只做这一件事：图例筛选、选中、折叠、复制源码都在全屏里点。悬停、拖动、滚轮两处相同。
+- 全屏是盖在最上面的一个面板（`Panel::full`），内容是只有这一个围栏块的 Markdown（`panel/figure.rs`，引用的文件
+  先读进来），所以各种图用的还是原来的渲染器；图按整个窗口取大小并居中。agent 更新别的面板不会关掉它。
+
 ### 8.5 文档引用的面板
 
 - 引用写 `panel:<uuid>`（References 条目：`[1] panel:<uuid> — 说明`），面板在同一仓库的

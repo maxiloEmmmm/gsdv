@@ -51,6 +51,7 @@ use crate::workspace::data::{
     self, AppLanguage, CenterMode, FontSettings, InitialGuiData, NetworkSettings, OutlineNode,
     RuntimeSettings, WorkspaceActivity, WorkspaceViewData,
 };
+use crate::workspace::figure_click;
 use crate::workspace::fonts::SystemFontEntry;
 use crate::workspace::i18n;
 use crate::workspace::local_image;
@@ -1129,6 +1130,7 @@ impl eframe::App for GsdvGuiApp {
         self.ctl.process_panel_store();
         self.sync_live_panel_view();
         self.paint_update_frame(ui);
+        self.open_clicked_figure(&ctx);
         // Rendering may call ctl methods directly; their effects run before the frame closes.
         self.apply_effects(&ctx);
         self.finish_update_frame();

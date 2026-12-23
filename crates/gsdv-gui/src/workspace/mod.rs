@@ -4,6 +4,7 @@ mod chart_image;
 mod diagram;
 mod diagram_view;
 mod figure_block;
+mod figure_click;
 mod fonts;
 mod frame_stats;
 mod gpu;

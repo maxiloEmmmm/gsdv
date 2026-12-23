@@ -3,6 +3,7 @@
 //! 显示一行提示（[`render_notice`]）加源码代码块；编译错误、超时、太大（像素超上限）显示错误框（与 chart
 //! 共用 `render_error_box`：Typst 的消息、提示与块内行列）加源码代码块。
 
+use crate::workspace::figure_block::Figure;
 use crate::workspace::figure_block::{figure_params, render_figure, too_large};
 use crate::workspace::markdown_chart::render_error_box;
 use crate::workspace::markdown_math::MathView;
@@ -37,7 +38,8 @@ pub(crate) fn render_typst_block(
     };
     match typst.state.view(block.ordinal) {
         MathView::Ready(doc) => {
-            let params = figure_params(size / 10.0, ui.ctx().pixels_per_point());
+            let scale = typst.scale(size / 10.0, doc.extent(1.0));
+            let params = figure_params(scale, ui.ctx().pixels_per_point());
             match too_large(typst, doc, params) {
                 Some(note) => {
                     render_error_box(ui, ERROR_TITLE, &note, width, mode);

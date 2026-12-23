@@ -32,6 +32,8 @@ pub(super) use directory_picker::Event as TuiDirectoryEvent;
 
 #[path = "tui/diagram.rs"]
 mod diagram;
+#[path = "tui/figure_click.rs"]
+mod figure_click;
 #[path = "tui/frame_writer.rs"]
 mod frame_writer;
 pub(super) use frame_writer::FrameWritten as TuiFrameWritten;
@@ -1870,6 +1872,8 @@ enum HitAction {
         /// The panel's UUID.
         uuid: String,
     },
+    /// Press on a figure without browsing of its own; released there it opens over the screen.
+    StillFigure(figure_click::FigureRef),
     /// 保存指定 Markdown 工作台。
     MarkdownSave(String),
     /// 丢弃指定 Markdown 工作台草稿。
@@ -2197,6 +2201,8 @@ struct TuiState {
     splitter_regions: Vec<SplitterRegion>,
     /// 当前进行中的 splitter 拖动。
     splitter_drag: Option<SplitterDrag>,
+    /// The mouse button on a figure: a click opens it over the screen.
+    figure_click: figure_click::FigureClick,
     /// 鼠标当前悬停的 splitter，用粗线提供终端内拖动反馈。
     splitter_hover: Option<SplitterTarget>,
     /// 鼠标悬停 splitter 时的 cell 坐标，用箭头标出可拖动方向。
@@ -2248,6 +2254,7 @@ impl TuiState {
             panel_view: PanelView::default(),
             splitter_regions: Vec::new(),
             splitter_drag: None,
+            figure_click: Default::default(),
             splitter_hover: None,
             splitter_hover_position: None,
             sidebar_scroll: 0,
@@ -2865,7 +2872,15 @@ impl TuiState {
                 }
                 ChartCommand::CancelBrush { key, id } => {
                     if let Some(charts) = self.fenced_blocks_mut(&key) {
-                        self.dirty |= charts.apply_action(id, termchart::Action::Brush(None));
+                        let ends = [
+                            termchart::Action::Brush(None),
+                            termchart::Action::PointMove(None),
+                            termchart::Action::Orbit(None),
+                        ];
+                        let changed = ends
+                            .into_iter()
+                            .fold(false, |any, end| any | charts.apply_action(id, end));
+                        self.dirty |= changed;
                     }
                 }
                 ChartCommand::Diagram { key, id, input } => {
@@ -2922,7 +2937,29 @@ impl TuiState {
             .map(|(region, _, _)| (region.key.clone(), region.id))
             .or_else(|| hit.as_ref().map(|region| (region.key.clone(), region.id)));
         let diagram = target.is_some_and(|(key, id)| self.is_diagram_block(&key, id));
+        // Released where it was pressed, in a text or panel: the figure opens over the screen.
         let pointer = &mut self.markdown_workbenches.chart_pointer;
+        if event.kind == MouseEventKind::Up(MouseButton::Left)
+            && !self.panel_view.full
+            && let Some((region, _, _)) = pointer.dragging.take_if(|(_, _, moved)| !*moved)
+        {
+            let (key, id) = (region.key, region.id);
+            let cancel = match diagram {
+                true => ChartCommand::Diagram {
+                    key: key.clone(),
+                    id,
+                    input: diagram::DiagramInput::Cancel,
+                },
+                false => ChartCommand::CancelBrush {
+                    key: key.clone(),
+                    id,
+                },
+            };
+            self.apply_chart_commands(vec![cancel]);
+            let figure = figure_click::FigureRef::Fence { key, id };
+            self.figure_click.click(figure);
+            return true;
+        }
         let route = if diagram {
             pointer.route_diagram(event, hit)
         } else {
@@ -2939,7 +2976,16 @@ impl TuiState {
                 false
             }
             ChartRoute::Consumed(commands) => {
-                self.apply_chart_commands(commands);
+                let reacted = self.apply_chart_commands(commands);
+                // A press that moved the view (its minimap) is no click on the figure.
+                if diagram
+                    && reacted
+                    && event.kind == MouseEventKind::Down(MouseButton::Left)
+                    && let Some((_, _, moved)) =
+                        self.markdown_workbenches.chart_pointer.dragging.as_mut()
+                {
+                    *moved = true;
+                }
                 true
             }
             ChartRoute::Wheel(command) => self.apply_chart_commands(vec![command]),
@@ -3316,7 +3362,11 @@ impl TuiState {
                     mode: FileCheckMode::Stat,
                 }));
             }
-            TerminalEvent::Mouse(event) => self.handle_mouse(event, app),
+            TerminalEvent::Mouse(event) => {
+                self.figure_click.follow(&event);
+                self.handle_mouse(event, app);
+                self.open_clicked_figure(app);
+            }
             TerminalEvent::Paste(text) => self.handle_paste(text, app),
             // The selected CLI owns ordinary keys, including Escape, Tab and kitty release events.
             // Route it before workspace shortcuts so commands typed in the PTY stay in that process.
@@ -4729,6 +4779,7 @@ impl TuiState {
                     self.dirty = true;
                 }
             }
+            HitAction::StillFigure(figure) => self.figure_click.press(figure, x, y),
             HitAction::OpenPanelRef { document, uuid } => app.ctl.open_doc_panel(document, uuid),
             HitAction::MarkdownSave(key) => {
                 if let Some(item) = self.markdown_workbenches.items.get_mut(&key)

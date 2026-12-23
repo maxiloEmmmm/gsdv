@@ -164,6 +164,8 @@ pub(super) struct ChartBlocks {
     layout_generation: u64,
     /// 同一文档里的 ```` ```mermaid ```` 块（共用同步、绘制钩子与指针路由）。
     pub diagrams: super::diagram::DiagramBlocks,
+    /// The one figure of the full-screen view: it takes all rows and columns there are.
+    pub full: bool,
 }
 
 impl std::fmt::Debug for ChartBlocks {
@@ -176,6 +178,14 @@ impl std::fmt::Debug for ChartBlocks {
 }
 
 impl ChartBlocks {
+    /// Info string and source of block `id`, e.g. ("mermaid", "flowchart LR …").
+    pub(super) fn figure(&self, id: u64) -> Option<(String, String)> {
+        let chart = self.blocks.entries.get(&id);
+        chart
+            .map(|entry| (entry.info.to_string(), entry.source.to_string()))
+            .or_else(|| self.diagrams.figure(id))
+    }
+
     /// 文本变化时重新识别 chart 块。
     ///
     /// 新块等待构建、消失的块丢弃；同一位置的块原文被改动时沿用旧图表与交互状态，
@@ -873,6 +883,9 @@ const FOCUS_HINT: &str = " wheel zoom · ←→↑↓ · Enter ";
 impl TuiChartRenderer<'_> {
     fn content_rows(&self, id: u64, source: &str, width: u16) -> u16 {
         let max_rows = self.viewport_rows;
+        if self.charts.full {
+            return max_rows.max(1);
+        }
         match self.charts.blocks.entries.get(&id) {
             Some(ChartEntry {
                 body: ChartBody::Failed(message),
@@ -911,6 +924,7 @@ impl TuiChartRenderer<'_> {
         }
         let content_height = block.height;
         let focused = self.focused == Some(block.id);
+        let full = self.charts.full;
         let Some(entry) = self.charts.blocks.entries.get_mut(&block.id) else {
             return;
         };
@@ -936,10 +950,13 @@ impl TuiChartRenderer<'_> {
             }
             ChartBody::Ready(_) if entry.enter_pending => {}
             ChartBody::Ready(chart) => {
-                let width = chart_block::chart_columns(
-                    chart_block::spec_size_hint(&entry.source),
-                    area.width,
-                );
+                let width = match full {
+                    true => area.width,
+                    false => chart_block::chart_columns(
+                        chart_block::spec_size_hint(&entry.source),
+                        area.width,
+                    ),
+                };
                 let height = content_height.max(1);
                 let rendered = render_cached(
                     chart,
@@ -1024,7 +1041,7 @@ impl TuiChartRenderer<'_> {
             );
         }
         let focused = self.focused == Some(block.id);
-        let max_rows = super::diagram::max_view_rows(self.viewport_rows);
+        let max_rows = super::diagram::max_view_rows(self.viewport_rows, self.charts.full);
         if let Some(rect) = self.charts.diagrams.draw(
             lines,
             block.id,
@@ -1054,6 +1071,18 @@ impl TuiChartRenderer<'_> {
                 })),
                 right: None,
             });
+        } else if !self.charts.full && self.charts.diagrams.drawn(block.id) {
+            // A diagram that fits has nothing to browse: only the click on it.
+            self.hit_regions.push(HitRegion {
+                rect: area,
+                left: Some(HitAction::StillFigure(
+                    super::figure_click::FigureRef::Fence {
+                        key: self.workbench.to_string(),
+                        id: block.id,
+                    },
+                )),
+                right: None,
+            });
         }
     }
 }
@@ -1061,7 +1090,7 @@ impl TuiChartRenderer<'_> {
 impl FencedBlockRenderer for TuiChartRenderer<'_> {
     fn measure(&self, info: &str, source: &str, id: u64, width: u16) -> Option<u16> {
         if crate::workspace::markdown_diagram::is_diagram_fence(info) {
-            let max_rows = super::diagram::max_view_rows(self.viewport_rows);
+            let max_rows = super::diagram::max_view_rows(self.viewport_rows, self.charts.full);
             return Some(self.charts.diagrams.rows(id, width, max_rows));
         }
         chart_block::is_chart_fence(info).then(|| self.content_rows(id, source, width))

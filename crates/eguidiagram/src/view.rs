@@ -62,6 +62,8 @@ pub struct Options {
     pub readable_pt: f32,
     /// 视口最大高度（px）；图更高时纵向浏览。
     pub max_height: f32,
+    /// Full screen: the viewport is `max_height` high and starts with the whole figure in it.
+    pub whole: bool,
     /// 图四周的留白（内容单位）。
     pub pad: f32,
     /// 手动缩放范围。
@@ -99,6 +101,7 @@ impl Default for Options {
         Options {
             readable_pt: 10.0,
             max_height: 480.0,
+            whole: false,
             pad: 8.0,
             min_scale: 0.1,
             max_scale: 4.0,
@@ -149,6 +152,7 @@ pub fn frame(geom: &Geometry, style: &Style, opts: &Options, viewport: (f32, f32
         min_scale: f64::from(opts.min_scale),
         max_scale: f64::from(opts.max_scale),
         readable: f64::from(opts.readable_pt / body).min(1.0),
+        whole: opts.whole,
     }
 }
 
@@ -894,6 +898,9 @@ fn layout_height(
             .unwrap_or_else(|| View::initial_at(&frame(geom, style, opts, (width, h)), start));
         bar_gutters(geom, style, opts, &v, (width, h))
     };
+    if opts.whole {
+        return (opts.max_height, guess(opts.max_height));
+    }
     let natural = (probe.content.1 * scale) as f32;
     let h0 = natural.min(opts.max_height).max(24.0);
     let height = (natural + guess(h0).1).min(opts.max_height).max(24.0);

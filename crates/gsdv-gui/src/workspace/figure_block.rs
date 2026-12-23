@@ -7,6 +7,7 @@
 //! 才是 PDF 里的样子），所以每张图都放在一张白色“纸”卡片上（四周留 [`PAPER_PAD`]），亮色主题里它与页面
 //! 几乎一样，暗色主题里它像一张插图：黑线、黑字照样可读，彩色也不被暗底改变。
 
+use crate::workspace::figure_click;
 use crate::workspace::math_paint::{FormulaSize, MathPaint, raster_note};
 use crate::workspace::math_raster::{
     MAX_PICTURE_PIXELS, Raster, RasterItem, RasterKey, RasterParams, too_large_for,
@@ -95,6 +96,9 @@ pub(crate) fn render_figure<T: Figure>(
 ) {
     let extent = item.extent(params.scale);
     let outer = extent + Vec2::splat(2.0 * PAPER_PAD);
+    if let Some(full) = paint.full {
+        ui.add_space(((full.y - outer.y) * 0.5).max(0.0));
+    }
     let place = |ui: &mut Ui, area_width: f32| {
         let (row, _) = ui.allocate_exact_size(Vec2::new(area_width, outer.y), Sense::hover());
         let left = row.left() + ((area_width - outer.x) * 0.5).max(0.0) + PAPER_PAD;
@@ -114,7 +118,7 @@ pub(crate) fn render_figure<T: Figure>(
 /// 图的绘制入口（唯一）：`rect` 是图区域在屏幕上的位置（参考点在 `rect.top() + anchor`）。先画纸卡片
 /// （区域外扩 [`PAPER_PAD`]），再在取整到物理像素的参考点画图的纹理（预乘 RGBA，不着色）；纹理还没有时
 /// 请求光栅并沿用旧纹理（缩放、像素比变了时不闪空白）。区域是一个可点的控件：悬停显示块的源码（画不了的
-/// 东西、警告附在下面），点击复制整个围栏块。
+/// 东西、警告附在下面），点击全屏显示；全屏里点击复制整个围栏块。
 /// 示例：纹理就绪 -> 白卡片上的图；第一次可见 -> 一条光栅请求，本帧只有卡片。
 pub(crate) fn paint_figure<T: Figure>(
     ui: &Ui,
@@ -156,7 +160,10 @@ pub(crate) fn paint_figure<T: Figure>(
         origin,
         Color32::WHITE,
     );
-    if response.clicked() && !ui.ctx().will_discard() {
+    let full = paint.full.is_some();
+    if response.clicked() && !full {
+        figure_click::note_fence(ui.ctx(), T::FENCE, source);
+    } else if response.clicked() && !ui.ctx().will_discard() {
         ui.ctx().copy_text(copy_text(T::FENCE, source));
     }
     response.on_hover_ui(|ui| {
@@ -167,7 +174,12 @@ pub(crate) fn paint_figure<T: Figure>(
         if let Some(note) = raster.and_then(raster_note) {
             ui.label(RichText::new(note).small().weak());
         }
-        ui.label(RichText::new("click to copy").small().weak());
+        let click = if full {
+            "click to copy"
+        } else {
+            "click for full screen"
+        };
+        ui.label(RichText::new(click).small().weak());
     });
 }
 

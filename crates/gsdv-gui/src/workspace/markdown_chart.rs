@@ -252,6 +252,8 @@ pub(crate) struct ChartPaintOutput {
     pub images: Vec<String>,
     /// 需要后台构建的场景（大图；小图已在本帧构建）。
     pub build: Option<eguichart::SceneJob>,
+    /// The figure itself was clicked (not its `keys` badge).
+    pub clicked: bool,
     /// 画完后图表是否持有 egui 焦点（键盘模式）；只预建场景、没有画时为 `None`。
     pub focused: Option<bool>,
 }
@@ -278,6 +280,7 @@ pub(crate) fn paint_chart(
         chart.chart.set_gpu(gpu.cloned());
     }
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+    let focused = response_focus(ui);
     let response = chart
         .chart
         .show_scene(&mut child, rect.size(), &state.chart);
@@ -286,8 +289,16 @@ pub(crate) fn paint_chart(
         next_frame: response.next_frame,
         images: chart.chart.image_sources(),
         build: response.build,
+        clicked: response.response.clicked()
+            && response.response.has_focus() == (focused == Some(response.response.id)),
         focused: Some(response.response.has_focus()),
     }
+}
+
+/// The widget with the keyboard before a figure is drawn, to tell a click on its `keys` badge (which
+/// changes it) from one on the figure.
+pub(crate) fn response_focus(ui: &Ui) -> Option<egui::Id> {
+    ui.memory(|memory| memory.focused())
 }
 
 /// 视口附近（还不可见）的图：场景过期时只派发后台构建，不画。
@@ -312,6 +323,7 @@ fn prefetch_chart(
         next_frame: None,
         images: Vec::new(),
         build: Some(job),
+        clicked: false,
         focused: None,
     })
 }
@@ -760,9 +772,23 @@ pub(crate) struct ChartRenderContext<'a> {
     /// 图（chart / mermaid / g6 块）的键盘焦点跟踪：`None` = 不跟踪（文档预览）；`Some(f)` = 跟踪，`f` 是这组块里
     /// 当前持有焦点的块（Live Panel：焦点持有期间 Agent 终端让出键盘）。
     diagram_focus: Option<Option<u64>>,
+    /// The one figure of the full-screen view and the space it fills; None in a text, where a click
+    /// opens that view.
+    full: Option<Vec2>,
 }
 
 impl<'a> ChartRenderContext<'a> {
+    /// Draw for the full-screen view of `size`, e.g. `.with_full(Some(vec2(1500, 900)))`.
+    pub(crate) fn with_full(mut self, size: Option<Vec2>) -> Self {
+        self.full = size;
+        self
+    }
+
+    /// The space of the full-screen view; None in a text.
+    pub(crate) fn full(&self) -> Option<Vec2> {
+        self.full
+    }
+
     /// 为一次预览绘制创建上下文。
     pub(crate) fn new(charts: &'a mut MarkdownCharts, mode: theme::ThemeMode) -> Self {
         Self {
@@ -774,6 +800,7 @@ impl<'a> ChartRenderContext<'a> {
             pass: None,
             surface: None,
             diagram_focus: None,
+            full: None,
         }
     }
 
@@ -950,7 +977,9 @@ fn render_body(
             None
         }
         ChartBody::Pending => {
-            let size = chart_body_size(block_size, width);
+            let size = ctx
+                .full
+                .unwrap_or_else(|| chart_body_size(block_size, width));
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             if ui.is_rect_visible(rect) {
                 ui.painter().rect_filled(
@@ -962,7 +991,9 @@ fn render_body(
             None
         }
         ChartBody::Ready(chart) => {
-            let size = chart_body_size(block_size, width);
+            let size = ctx
+                .full
+                .unwrap_or_else(|| chart_body_size(block_size, width));
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             // 只画可见的图表：测量整篇文档时不做图表布局与绘制。视口附近的图在后台预建场景
             // （被 GPU 预算释放过的图滚回来时不闪）。
@@ -985,7 +1016,9 @@ fn render_body(
     let Some(output) = output else {
         return;
     };
-    if !output.actions.is_empty() {
+    if output.clicked && ctx.full.is_none() {
+        crate::workspace::figure_click::note_fence(ui.ctx(), &block.info, &block.source);
+    } else if !output.actions.is_empty() {
         ctx.push(block.id, MarkdownChartCommand::Apply(output.actions));
     }
     let images = ctx.charts.images.wanted(output.images);

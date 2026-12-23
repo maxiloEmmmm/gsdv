@@ -6,6 +6,7 @@ pub mod ack;
 pub mod canvas;
 pub mod cli;
 pub mod client;
+pub mod figure;
 pub mod host;
 pub mod measure;
 pub mod model;

@@ -172,6 +172,7 @@ pub fn frame(grid: &Grid, viewport: (u16, u16)) -> Frame {
         min_scale: 1.0,
         max_scale: 1.0,
         readable: 1.0,
+        whole: false,
     }
 }
 

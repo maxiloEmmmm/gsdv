@@ -7,6 +7,7 @@
 //! 光栅请求（调用方在 `!ctx.will_discard()` 时投递成 `AppEvent::MathRaster`）。贴图、缺纹理时请求、
 //! 沿用旧纹理的共同部分是 [`MathPaint::paint_item`]。
 
+use crate::workspace::figure_click;
 use crate::workspace::markdown_math::MarkdownMath;
 use crate::workspace::math_raster::{
     MathRasters, Raster, RasterItem, RasterKey, RasterLayer, RasterParams, RasterRequest,
@@ -144,7 +145,14 @@ pub(crate) struct MathPaint<'a, T: Typeset = Formula> {
     pub(crate) max_side: usize,
     /// 这次绘制收集的光栅请求。
     requests: RefCell<Vec<RasterRequest>>,
+    /// The space of the full-screen view, which the figure fills; None in a text.
+    pub(crate) full: Option<egui::Vec2>,
 }
+
+/// Largest enlargement of a formula or picture in the full-screen view, over its size in a text.
+const FULL_MAX: f32 = 5.0;
+/// Share of the screen it takes there.
+const FULL_SHARE: f32 = 0.9;
 
 impl<'a, T: Typeset> MathPaint<'a, T> {
     /// 这一帧的上下文。示例：`MathPaint::new(&view.markdown_math, &app.math_rasters, ctx)`。
@@ -164,7 +172,24 @@ impl<'a, T: Typeset> MathPaint<'a, T> {
             pass: ctx.cumulative_pass_nr(),
             max_side: ctx.input(|input| input.max_texture_side),
             requests: RefCell::new(Vec::new()),
+            full: None,
         }
+    }
+
+    /// Draw for the full-screen view of `size`; None: in a text.
+    pub(crate) fn with_full(mut self, size: Option<egui::Vec2>) -> Self {
+        self.full = size;
+        self
+    }
+
+    /// The scale of something `natural` large at scale 1: `text` in a text, as large as fits in the
+    /// full-screen view. Example: 100×50 at 1.5 in a text, 1500×900 full -> 7.5.
+    pub(crate) fn scale(&self, text: f32, natural: egui::Vec2) -> f32 {
+        let Some(full) = self.full else {
+            return text;
+        };
+        let fit = (full.x / natural.x.max(1.0)).min(full.y / natural.y.max(1.0));
+        (fit * FULL_SHARE).clamp(text.min(fit), text * FULL_MAX)
     }
 
     /// 绘制结束：交出收集的光栅请求。示例：两条可见公式还没纹理 -> 两条请求。
@@ -297,7 +322,11 @@ pub(crate) fn paint_formula(
         )
         .on_hover_cursor(CursorIcon::PointingHand);
     response.widget_info(|| WidgetInfo::labeled(Role::Math, true, source.source));
-    if response.clicked() && !ui.ctx().will_discard() {
+    // A formula on its own is a figure: a click opens it over the screen, one there copies it.
+    let opens = source.display && math.full.is_none();
+    if response.clicked() && opens {
+        figure_click::note_fence(ui.ctx(), "math", source.source);
+    } else if response.clicked() && !ui.ctx().will_discard() {
         ui.ctx().copy_text(source.copy_text());
     }
     response.on_hover_ui(|ui| {
@@ -305,7 +334,12 @@ pub(crate) fn paint_formula(
         if let Some(note) = raster.and_then(raster_note) {
             ui.label(RichText::new(note).small().weak());
         }
-        ui.label(RichText::new("click to copy").small().weak());
+        let click = if opens {
+            "click for full screen"
+        } else {
+            "click to copy"
+        };
+        ui.label(RichText::new(click).small().weak());
     });
 }
 
