@@ -260,8 +260,8 @@ fn draw_prim(
             }
             draw_shape(g, r, *kind, paint, theme, look, breath);
             // 节点框的内部不画盲文点：斜线边穿过别的节点时，框里的点像是连到了这个节点。
-            // 只挡节点（combo / 子图的框里本来就有边经过）。
-            if matches!(role, vizshape::geom::Role::Node(_)) {
+            // 只挡节点（combo / 子图的框里本来就有边经过）；没有填色的节点是透的，线从里面透出来（同 G6）。
+            if matches!(role, vizshape::geom::Role::Node(_)) && !paint.no_fill {
                 g.block(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
             }
         }
@@ -501,6 +501,19 @@ fn draw_shape(
     } else {
         LineStyle::Light
     };
+    // 只占一格的节点是一个字符：填色与边框同色（或没有边框）是实心，否则空心、填色铺在底下
+    // （选中的节点靠它看出来）。
+    if let (ShapeKind::Node(shape), 1, 1) = (kind, r.w, r.h)
+        && let Some((solid, hollow)) = dot_glyphs(shape)
+    {
+        let filled = paint.fill.filter(|_| !paint.no_fill);
+        let is_solid = filled.is_some() && paint.stroke.is_none_or(|s| Some(s) == filled);
+        if let Some(fill) = filled.filter(|_| !is_solid) {
+            g.tint(r.x, r.y, 1, 1, look.color(fill));
+        }
+        g.put(r.x, r.y, if is_solid { solid } else { hollow }, pen(fg));
+        return;
+    }
     // 显式填色：先铺背景。
     if let Some(fill) = paint.fill
         && !paint.no_fill
@@ -578,6 +591,19 @@ fn draw_shape(
             }
         }
     }
+}
+
+/// 一格大小的节点用的字符（实心, 空心）；流程图自己有字符的形状返回 `None`。示例：`Circle` -> `●` `○`。
+fn dot_glyphs(shape: Symbol) -> Option<(char, char)> {
+    use Symbol::*;
+    Some(match shape {
+        Circle | Ellipse | Donut | DoubleCircle => ('●', '○'),
+        Rect | Round => ('■', '□'),
+        Diamond | Hexagon | PointyHexagon => ('◆', '◇'),
+        Triangle => ('▲', '△'),
+        Star => ('★', '☆'),
+        _ => return None,
+    })
 }
 
 fn fill_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, fill: Rgb) {

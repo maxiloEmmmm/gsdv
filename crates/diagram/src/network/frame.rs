@@ -35,9 +35,19 @@ pub(super) fn offset(l: &NetLabel, u: Units) -> (f64, f64) {
 
 /// 节点标签（转之前）的框：按九宫格贴在节点框 `node` 外（或正中），字符格取整。
 ///
-/// 示例：字符格、节点 `(4, 1, 3, 2)`、标签 6×1、`Bottom` -> `(3, 3, 6, 1)`（`2.5` 取整到 `3`）。
+/// 示例：字符格、节点 `(4, 1, 3, 2)`、标签 6×1、`Bottom` -> `(3, 3, 6, 1)`（`2.5` 取整到 `3`）；
+/// 一格的节点 `(4, 1, 1, 1)`、标签 3×1、`Right` -> `(6, 1, 3, 1)`。
 pub(super) fn label_rect(node: Rect, l: &NetLabel, m: &Measured, u: Units) -> Rect {
-    u.snap(around(node, m.size, l.placement, offset(l, u)))
+    let mut rect = u.snap(around(node, m.size, l.placement, offset(l, u)));
+    // 只有一个字符的节点没有边框隔着，左右两侧的文字留一格空。
+    if u.cells && node.w <= 1.0 {
+        if rect.x >= node.right() {
+            rect.x += 1.0;
+        } else if rect.right() <= node.x {
+            rect.x -= 1.0;
+        }
+    }
+    rect
 }
 
 /// 转过的节点标签（只在 GUI；字符格总是横排）：返回中心已就位的水平框与转角。`radial` 是径向标签用的

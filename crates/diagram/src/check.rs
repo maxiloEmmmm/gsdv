@@ -11,20 +11,28 @@ pub fn geometry_issues(geom: &Geometry) -> Vec<String> {
     let mut out = Vec::new();
     let bounds = Rect::new(0.0, 0.0, geom.width, geom.height);
     let mut nodes: Vec<(Role, Rect)> = Vec::new();
+    // 没有填色的节点是透的：别的边和文字从里面透出来，不算压住。
+    let mut clear: Vec<Role> = Vec::new();
     let mut clusters: Vec<(Role, Rect)> = Vec::new();
     let mut labels: Vec<(Role, Rect)> = Vec::new();
     let mut boxes: Vec<(Role, Rect)> = Vec::new();
     for p in &geom.prims {
         match p {
             Prim::Shape {
-                rect, kind, role, ..
+                rect,
+                kind,
+                role,
+                paint,
             } => {
                 if !bounds.contains_rect(rect) {
                     out.push(format!("{role:?} {rect:?} is outside the canvas"));
                 }
                 match kind {
                     ShapeKind::Node(_) if matches!(role, Role::Node(_)) => {
-                        nodes.push((*role, *rect))
+                        nodes.push((*role, *rect));
+                        if paint.no_fill {
+                            clear.push(*role);
+                        }
                     }
                     ShapeKind::Cluster => clusters.push((*role, *rect)),
                     ShapeKind::Note => boxes.push((*role, *rect)),
@@ -65,7 +73,7 @@ pub fn geometry_issues(geom: &Geometry) -> Vec<String> {
     }
     for (r, l) in &labels {
         for (nr, n) in &nodes {
-            if l.overlaps(n) {
+            if l.overlaps(n) && !clear.contains(nr) {
                 out.push(format!("label of {r:?} overlaps {nr:?}"));
             }
         }

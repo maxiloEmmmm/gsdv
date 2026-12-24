@@ -405,6 +405,10 @@ if e2e_case fold-midway; then
 # (d) Folding a tree node (double click on `ui`): a frame between unfolded and folded.
 open_file 'tree.md'
 wait_for 'panels'
+# A click in the text opens the figure over the whole screen; folding happens there.
+read -r col row < <(capture | locate ' ui' 1)
+click "$((col - 2))" "$row"
+wait_for 'Esc closes'
 sleep 1.5
 capture_ansi >"$burst_dir/fold-old.ansi"
 keep "$burst_dir/fold-old.ansi" d-fold-0-old
@@ -416,8 +420,9 @@ sleep 1.5
 capture_ansi >"$burst_dir/fold-new.ansi"
 keep "$burst_dir/fold-new.ansi" d-fold-2-new
 grep -F '+2' <(strip <"$burst_dir/fold-new.ansi") >/dev/null || { printf 'FAIL: folded marker missing\n' >&2; exit 1; }
-expect_midway fold 'Module tree' 'End of tree' "$burst_dir/fold-old.ansi" "$burst_dir/fold-new.ansi" d-fold-1-midway
-# The clicks did not take the keyboard (only the ` keys ` badge does), so there is no focus to release.
+expect_midway fold 'Esc closes' '\[Ctrl+Q\]' "$burst_dir/fold-old.ansi" "$burst_dir/fold-new.ansi" d-fold-1-midway
+tmux -L "$socket_name" send-keys -t "$target" Escape
+wait_gone 'Esc closes'
 fi
 
 if e2e_case offscreen-silence; then
