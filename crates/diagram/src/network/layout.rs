@@ -7,6 +7,7 @@
 use super::edge::{self, EdgePath, flatten, point_at};
 use super::frame::{self, Boxes};
 use super::label::{around, on_edge, turn_about, turned_bounds, upright};
+use super::port::CellPort;
 use super::shape::clip;
 use super::{ComboShape, EdgeKind, End, LabelTurn, NetLabel, NetLayout, Network, Placement};
 use crate::diag::Error;
@@ -312,6 +313,9 @@ fn build(
                 cw = cw.max(m.size.0 + 2.0);
                 ch = ch.max(m.size.1 + 2.0);
             }
+            // 同一条边上的桩各占一格，再加两个角。
+            let (pw, ph) = super::port::cell_room(&n.ports);
+            (cw, ch) = (cw.max(pw), ch.max(ph));
             (cw / u.sx, ch / u.sy)
         })
         .collect();
@@ -572,6 +576,16 @@ fn build(
         &net.layout,
         NetLayout::Tree(t) if matches!(t.kind, graphlayout::TreeKind::Indented { .. })
     );
+    // 字符格里各节点的桩（矢量后端为空）。
+    let cell_ports: Vec<Vec<CellPort>> = net
+        .nodes
+        .iter()
+        .zip(&node_rects)
+        .map(|(n, r)| match u.cells {
+            true => super::port::cells(*r, &n.ports),
+            false => Vec::new(),
+        })
+        .collect();
     let mut li = 0usize;
     for (i, e) in net.edges.iter().enumerate() {
         let (Some(sgeom), Some(tgeom), Some(sclip), Some(tclip)) = (
@@ -607,6 +621,20 @@ fn build(
         } else {
             Vec::new()
         };
+        // 两端的连接桩：矢量后端端点落在桩的圆上；字符格里接在边框上桩的那一格。自环不用桩：环要绕着节点画。
+        let picked = |end, port, rect, other, other_rect| {
+            let k = super::port::pick(&net.nodes, end, port, rect, other, other_rect)?;
+            let End::Node(n) = end else { return None };
+            cell_ports[n].get(k).copied()
+        };
+        let (sport, tport) = if u.cells && e.source != e.target {
+            (
+                picked(e.source, e.source_port, sgeom.0, e.target, tgeom.0),
+                picked(e.target, e.target_port, tgeom.0, e.source, sgeom.0),
+            )
+        } else {
+            (None, None)
+        };
         // 字符格里的正交边（`router: orth`、树布局的折线、缩进树的所有边）：在字符格里路由，横竖段落在格子中线上，
         // 终端画成框线而不是盲文斜线（见 [`cell_orth`]）。
         let cell_route = if u.cells && e.source != e.target {
@@ -625,14 +653,13 @@ fn build(
                 (Some(pad), Some(s), Some(t)) => {
                     let ctrl: Vec<Point> = ctrl.iter().map(|p| u.pt(*p)).collect();
                     let pad = [pad[0] * u.sy, pad[1] * u.sx, pad[2] * u.sy, pad[3] * u.sx];
-                    cell_orth(s, t, &ctrl, pad)
+                    cell_orth(s, t, (sport, tport), &ctrl, pad)
                 }
                 _ => None,
             }
         } else {
             None
         };
-        // 连接桩（只在 GUI；字符格里桩太小，端点仍裁到节点框上）。自环不用桩：环要绕着节点画。
         let (sgeom0, tgeom0) = (sgeom, tgeom);
         let (sgeom, tgeom) = if u.cells || e.source == e.target {
             (sgeom, tgeom)
@@ -673,7 +700,7 @@ fn build(
         let path = edge::route(e, sgeom, tgeom, &ctrl, origin);
         let (points, curve) = match cell_route {
             Some(points) => (points, Curve::Linear),
-            None => to_units(&path, u, sclip, tclip),
+            None => to_units(&path, u, (sclip, sport), (tclip, tport)),
         };
         if points.len() < 2 {
             continue;
@@ -774,9 +801,10 @@ fn build(
         if !u.cells && n.shape == Symbol::Donut {
             prims.extend(donut_segments(i, node_rects[i], &n.donut));
         }
-        if !u.cells {
-            prims.extend(super::port::prims(i, n, node_rects[i]));
-        }
+        prims.extend(match u.cells {
+            true => super::port::cell_prims(i, n, &cell_ports[i]),
+            false => super::port::prims(i, n, node_rects[i]),
+        });
         if let (Some(l), Some(m), Some((r, angle))) =
             (&n.label, &node_labels[i], node_label_turned[i])
         {
@@ -934,8 +962,15 @@ fn with_init(layout: &NetLayout, init: Vec<graphlayout::Point>) -> NetLayout {
 
 /// 像素路径 → 输出单位。GUI 原样；字符格展平贝塞尔、换算、首尾裁到字符格框上，曲线改直线段。
 ///
+/// 一端有桩时端点就是桩的接点，不裁。
+///
 /// 示例：字符格、两点直线 `(16,16)`→`(96,16)`，节点框 `(0,0,4,2)`、`(10,0,4,2)` -> `[(4,1), (10,1)]`。
-fn to_units(path: &EdgePath, u: Units, rs: Rect, rt: Rect) -> (Vec<Point>, Curve) {
+fn to_units(
+    path: &EdgePath,
+    u: Units,
+    (rs, sport): (Rect, Option<CellPort>),
+    (rt, tport): (Rect, Option<CellPort>),
+) -> (Vec<Point>, Curve) {
     if !u.cells {
         return (path.points.clone(), path.curve);
     }
@@ -944,8 +979,19 @@ fn to_units(path: &EdgePath, u: Units, rs: Rect, rt: Rect) -> (Vec<Point>, Curve
     if n < 2 {
         return (pts, Curve::Linear);
     }
-    pts[0] = clip(Symbol::Rect, rs, pts[1], true);
-    pts[n - 1] = clip(Symbol::Rect, rt, pts[n - 2], true);
+    // 桩先就位：另一端朝着它裁。
+    if let Some(p) = sport {
+        pts[0] = p.attach;
+    }
+    if let Some(p) = tport {
+        pts[n - 1] = p.attach;
+    }
+    if sport.is_none() {
+        pts[0] = clip(Symbol::Rect, rs, pts[1], true);
+    }
+    if tport.is_none() {
+        pts[n - 1] = clip(Symbol::Rect, rt, pts[n - 2], true);
+    }
     // 去掉落在端点框里的中间点（贝塞尔起步的一小段在框内）。
     let inside =
         |r: &Rect, p: &Point| p.x > r.x && p.x < r.right() && p.y > r.y && p.y < r.bottom();
@@ -964,13 +1010,14 @@ fn to_units(path: &EdgePath, u: Units, rs: Rect, rt: Rect) -> (Vec<Point>, Curve
 /// `ctrl`、绕开加了留白 `pad` 的框），所有点吸附到格子中线（`floor + 0.5`，横竖关系不变），首尾裁到框的
 /// 边界上：裁的是第一段离开 / 最后一段进入框的那一段，裁完仍是横竖段，终端画成框线并接到节点边框上。
 /// 线离开框后马上进了自己的标签时裁到"框 ∪ 标签"上。路由退化（两端框重叠、全在框里）时返回 `None`，
-/// 交给普通的换算。
+/// 交给普通的换算。一端有桩（`ports`）时从桩那一格出发，垂直离开框。
 ///
 /// 示例：`s (2,0,3,2)`、`t (8,4,3,2)`（无标签）-> `[(3.5,2), (3.5,5.5), (8,5.5)]`：从源框底边竖下来、
 /// 横着进目标框左边。
 fn cell_orth(
     s: (Rect, Option<Rect>),
     t: (Rect, Option<Rect>),
+    ports: (Option<CellPort>, Option<CellPort>),
     ctrl: &[Point],
     pad: [f64; 4],
 ) -> Option<Vec<Point>> {
@@ -978,7 +1025,8 @@ fn cell_orth(
     // 先按真实中心路由（G6 靠"起点是不是框的中心"选路由方式），再吸附：拐点的坐标都取自端点或控制点，
     // 同一个坐标吸附到同一条中线，横竖关系不变。
     let snap = |p: Point| Point::new(p.x.floor() + 0.5, p.y.floor() + 0.5);
-    let (sc, tc) = (rs.center(), rt.center());
+    let from = |port: Option<CellPort>, r: Rect| port.map_or(r.center(), |p| p.cell);
+    let (sc, tc) = (from(ports.0, rs), from(ports.1, rt));
     let mut pts = vec![snap(sc)];
     pts.extend(
         super::orth::orth(sc, tc, rs, rt, ctrl, pad)

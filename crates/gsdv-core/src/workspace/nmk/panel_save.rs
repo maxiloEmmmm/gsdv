@@ -3,6 +3,7 @@
 use super::*;
 use crate::panel::refs;
 use crate::workspace::controller::panel_ref::pick;
+use crate::workspace::nmk_entry::EngineStage;
 use crate::{nmk_trunk, spec_source};
 
 /// Where a saved panel is committed, captured in the drain, e.g. app's spec branch main.
@@ -24,10 +25,12 @@ impl WorkspaceRuntime {
         repo: Option<&str>,
     ) -> Option<Result<PanelTarget, String>> {
         let index = self.slot_index_by_path(workspace)?;
-        let facts = self.nmk_facts(index);
-        if !self.slots[index].data.nmk_settings.mode.is_nmk() {
+        let engine = self.slots[index].nmk.as_ref()?.engine();
+        // Whether NMK runs, not which view shows: it keeps running behind the Agents view.
+        if engine == EngineStage::Off {
             return None;
         }
+        let facts = self.nmk_facts(index);
         // Not known yet which branch the documents are on: the working tree is the wrong place.
         if !facts.loaded {
             let wait =

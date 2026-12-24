@@ -144,6 +144,14 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   t.check(graph['unused_panels'].map { |row| row['panel'] } == ["panel:#{spare}"], 'only the spare one is unused', graph['unused_panels'])
   puts 'ok update keeps the UUID; spec graph takes the reference and lists the unused panel'
 
+  # NMK keeps running behind the Agents view: the file still goes to the spec branch.
+  t.keys('F8')
+  t.wait_for('the Agents view') { !t.screen.include?('Overview') }
+  open_panel.('behind-agents')
+  _, err, code = gsdv.('panel', 'save', '--id', 'arch', '--repo', 'workspace', '--uuid', uuid)
+  t.check(code.zero? && t.on_main(file).include?('behind-agents'), 'committed from the Agents view', err)
+  puts 'ok the Agents view shows while NMK runs: still committed'
+
   t.stop
   t.start('agents')
   open_panel.('plain-version')

@@ -70,7 +70,7 @@ does not scroll sideways; a declared `width` still wins.
 | `log` | `lines` (rows kept), `text` (initial) |
 | `table` | `columns`, `rows` (arrays or objects), `max_rows` |
 | `steps` | `items: [{"text", "state", "id"?}]`, state: todo / doing / done / failed / skipped |
-| `image` | `path` or `data` (base64 data URL), `height` |
+| `image` | `path` or `data` (base64 data URL), `height` — only for pictures that already exist (a screenshot, a photo). Never draw a diagram as SVG / PNG for it: a terminal shows pictures as coarse colour blocks with unreadable text. Diagrams are native blocks (`g6`, `mermaid`, `chart`) |
 | `row` / `col` | `children`, `weights` — row = side by side, col = stacked |
 | any | `width` — px; `autoFit` — true to fit the parent width; see above |
 

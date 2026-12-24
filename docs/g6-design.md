@@ -103,7 +103,7 @@ eguidiagram 按 egui `TextShape::angle` 画、背景换成转过的四边形，t
 | `iconText` `iconFill` `iconFontSize` | 正中的文字 |
 | `halo` `haloLineWidth` `haloStroke` `haloStrokeOpacity` | 沿轮廓的宽描边（只在矢量后端） |
 | `badges` | 不画（警告） |
-| `ports`（`key` `placement` 名字或 `[x, y]` 比例 `r` `linkToCenter` `fill` `stroke` `lineWidth`，节点的 `port` `portR` `port*` 默认） | 显示时画成节点框上的小圆（半径 `r`，缺省 `portR`），不显示时只留没给 `r` 的简单桩；边按 `sourcePort` / `targetPort` 连到桩上，没指定时取离对端最近的桩（G6 `findPort`）；只在矢量后端，自环不用桩 |
+| `ports`（`key` `placement` 名字或 `[x, y]` 比例 `r` `linkToCenter` `fill` `stroke` `lineWidth`，节点的 `port` `portR` `port*` 默认） | 显示时画成节点框上的小圆（半径 `r`，缺省 `portR`），不显示时只留没给 `r` 的简单桩；边按 `sourcePort` / `targetPort` 连到桩上，没指定时取离对端最近的桩（G6 `findPort`）；自环不用桩。终端里一个桩占边框上的一格（`●`，填充色），同一条边上的桩各占一格、框按桩数加高 / 加宽，边从那一格离开框；框不到 3×3 格时没有桩 |
 | 边 `line` `polyline` `cubic` `cubic-horizontal` `cubic-vertical` `quadratic` | 端点裁到节点真实轮廓；控制点同 G6（`curveOffset` 垂直于连线，`perpendicular(v, false)`） |
 | `cubic-radial` | 控制点沿源节点相对圆心（第一个根节点，没有入边的节点）的径向方向；起点在源节点背向圆心的一侧、终点在目标节点朝向圆心的一侧（G6 `CubicRadial`） |
 | `endArrow` / `startArrow` + `*ArrowType` | triangle / vee / triangleRect → 实心箭头，simple → 开放箭头，circle、diamond、rect |

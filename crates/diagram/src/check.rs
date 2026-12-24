@@ -50,9 +50,13 @@ pub fn geometry_issues(geom: &Geometry) -> Vec<String> {
             }
         }
     }
-    for list in [&nodes, &boxes] {
+    // 同一个节点的连接桩落在它自己的框上，不算压住。
+    for (list, parts) in [(&nodes, true), (&boxes, false)] {
         for i in 0..list.len() {
             for j in i + 1..list.len() {
+                if parts && list[i].0 == list[j].0 {
+                    continue;
+                }
                 if list[i].1.overlaps(&list[j].1) {
                     out.push(format!("{:?} overlaps {:?}", list[i].0, list[j].0));
                 }

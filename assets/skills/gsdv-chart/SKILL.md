@@ -7,7 +7,7 @@ Choose the visual operation the reader needs to perform.
 
 | What can the reader do with the evidence? | Native figure |
 |---|---|
-| Trace competing routes, find what shares a dependency, inspect a boundary | `g6`. Keep alternatives on one topology. Label important edges, distinguish the chosen or failed link, group members with a combo or outline a set with a hull. See `graphs.md`. |
+| Trace competing routes, find what shares a dependency, inspect a boundary | `g6`. Keep alternatives on one topology. Label important edges, distinguish the chosen or failed link, group members with a combo or outline a set with a hull. One box with several inputs or outputs is one node with `ports`. See `graphs.md`. |
 | Locate a crossover, compare a distribution to a limit, follow how a total splits | `chart` (G2). Put competing series on shared axes, layer a reference line over observations, or encode additive flows as Sankey band widths. See `patterns.md` and `relations.md`. |
 | Work through a decision rule, or determine which party can act next from message order | `mermaid` flowchart or sequence diagram. Name the condition or message on the arrow. See `diagrams.md`. |
 

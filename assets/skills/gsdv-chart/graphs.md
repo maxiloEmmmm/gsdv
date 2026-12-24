@@ -64,8 +64,41 @@ the relationship the reader should find. [G6 combo playground](https://g6.antv.a
   `ellipse`, `diamond`, `triangle`, `star`, `hexagon`, `donut`. Edge `type`: `line` (default),
   `polyline` (with `router: {"type": "orth"}` for right angles), `cubic`, `cubic-horizontal`,
   `cubic-vertical`, `quadratic`, `cubic-radial`.
+- One box with several connection points (inputs, outputs, slots): give the node `ports` and let each
+  edge name its own, see "Connection points" below.
 - `palette: {"field": "team"}` colors nodes (or edges) by a data field; `"type": "value"` maps a
   number onto a color ramp.
+
+## Connection points
+
+When it matters *where* a line meets a box (two inputs and two outputs of one service, a pipe that
+passes through), keep one node and give it `ports`. Do not split it into small boxes and do not
+fall back to a drawn picture.
+
+```g6
+{"data": {
+  "nodes": [
+    {"id": "client", "style": {"x": 0, "y": 60}},
+    {"id": "gateway", "style": {"x": 260, "y": 60, "size": [160, 120], "ports": [
+      {"key": "in-a", "placement": [0, 0.25], "r": 5, "fill": "#0d9488"},
+      {"key": "in-b", "placement": [0, 0.75], "r": 5, "fill": "#2563eb"},
+      {"key": "out-a", "placement": [1, 0.25], "r": 5, "fill": "#0d9488"},
+      {"key": "out-b", "placement": [1, 0.75], "r": 5, "fill": "#2563eb"}]}},
+    {"id": "store", "style": {"x": 520, "y": 20}},
+    {"id": "queue", "style": {"x": 520, "y": 100}}],
+  "edges": [
+    {"source": "client", "target": "gateway", "style": {"targetPort": "in-a", "labelText": "read"}},
+    {"source": "client", "target": "gateway", "style": {"targetPort": "in-b", "labelText": "write"}},
+    {"source": "gateway", "target": "store", "style": {"sourcePort": "out-a"}},
+    {"source": "gateway", "target": "queue", "style": {"sourcePort": "out-b"}}]},
+ "node": {"type": "rect", "style": {"size": [100, 40], "labelText": {"expr": "d.id"}, "labelPlacement": "center"}},
+ "edge": {"type": "polyline", "style": {"endArrow": true}}}
+```
+
+`placement` is a side (`left`, `right`, `top`, `bottom`) or `[x, y]` ratios of the box; `r` draws
+the dot (without it the port is only an attachment point). An edge names its ends with `sourcePort`
+/ `targetPort`; without a name it takes the port nearest to the other end. Works in the TUI and the
+GUI.
 
 ## Layouts
 
