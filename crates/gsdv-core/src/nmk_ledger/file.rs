@@ -88,6 +88,12 @@ impl LedgerFile {
         Ok(Arc::make_mut(ledger))
     }
 
+    /// Whether NMK ever started on the workspace. Example: a workspace whose N:M:K view was opened
+    /// once -> true, whichever view shows now; a fresh one -> false.
+    pub fn started(&self) -> bool {
+        self.on_disk
+    }
+
     /// Owe a first write of a ledger that is not on disk yet (NMK started on the workspace).
     /// Example: fresh workspace -> ledger.json with NS Main at the next store write; a ledger
     /// read from its file -> nothing.

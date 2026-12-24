@@ -34,6 +34,8 @@ pub struct NmkEntry {
     pending: Option<u128>,
     /// Callers waiting for the pending check, in arrival order.
     waiters: Vec<EngineWaiter>,
+    /// The last check failed, e.g. git is too old.
+    failed: bool,
 }
 
 impl NmkEntry {
@@ -41,6 +43,12 @@ impl NmkEntry {
     /// Example: never engaged -> `EngineStage::Off`.
     pub fn stage(&self) -> EngineStage {
         self.stage
+    }
+
+    /// Whether nobody asked for the engine yet. Example: never engaged -> true; checking, ready or
+    /// refused by the last check -> false.
+    pub fn idle(&self) -> bool {
+        self.stage == EngineStage::Off && !self.failed
     }
 
     /// Ask for the engine: Ready hands the waiter back to run now; otherwise it waits for the
@@ -85,6 +93,7 @@ impl NmkEntry {
             return None;
         }
         self.pending = None;
+        self.failed = result.is_err();
         self.stage = if result.is_ok() {
             EngineStage::Ready
         } else {

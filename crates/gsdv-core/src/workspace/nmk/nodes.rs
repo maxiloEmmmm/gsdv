@@ -220,6 +220,19 @@ impl WorkspaceRuntime {
         }
     }
 
+    /// The Web page of the workspace is open: its engine starts when it is off, the desktop keeps its
+    /// view. A failed git check is not repeated by the page. Example: gsdv restarted on the Agents
+    /// view, no open work -> engine check, then the page has its documents and agents.
+    pub(crate) fn nmk_serve_page(&mut self, index: usize) {
+        let idle = self.slots[index]
+            .nmk
+            .as_ref()
+            .is_none_or(|view| view.entry.idle());
+        if idle {
+            self.nmk_engage(index, EngineWaiter::Resume);
+        }
+    }
+
     /// Apply the engine's git check: Ready loads the workflow and owes a ledger that never
     /// reached the disk a first write; then each waiter gets its answer. Example: old git ->
     /// the view stays on Agents and a modal shows.

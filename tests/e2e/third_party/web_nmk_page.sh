@@ -39,6 +39,8 @@
 # session   n1 (stopped) says `agent_not_running` and viewing does not start it; the running m1
 #           starts with session_reset.
 # notes     n2 (Claude) held by a dialog is marked 没连上 in the snapshot's notes until it registers.
+# agents    gsdv restarted on the Agents view, without open work: the workspace still offers its NMK page,
+#           which loads; the desktop keeps its view.
 # bundle    The served bundle contains the NMK page: its action route, the overview page, the
 #           确认恢复 and figure strings.
 # Example: sh tests/e2e/third_party/web_nmk_page.sh [gsdv binary]
@@ -397,6 +399,19 @@ begin
     File.delete(dialog)
     t.wait_for('the note goes') { notes.call.empty? }
     puts "ok notes: #{note[0]}"
+
+    # agents view: the page does not depend on what the desktop shows.
+    t.stop
+    value = t.ledger
+    value['changes'] = {}
+    value['mail'] = []
+    File.write(t.ledger_path, JSON.pretty_generate(value))
+    t.start('agents')
+    listed = t.wait_for('the workspace on the page') { get('/api/workspace')&.fetch('workspaces')&.find { |item| item['workspace_id'] == @id } }
+    t.check(listed['nmk'] == true, 'NMK is offered while the desktop shows Agents', listed)
+    t.wait_for('the snapshot with its documents') { (current = snapshot) && !current['loading'] && current['ns'].any? { |ns| ns['tree'].any? } }
+    t.check(!t.nmk_shown?, 'the desktop keeps the Agents view', t.screen)
+    puts 'ok agents view: the page keeps NMK, gsdv restarted without open work'
 
     # bundle: the served page carries the NMK v2 page.
     index = fetch('/')

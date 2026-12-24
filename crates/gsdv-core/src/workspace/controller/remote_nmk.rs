@@ -52,11 +52,11 @@ impl WorkspaceController {
         answer(reply, result);
     }
 
-    /// The slot of the workspace with this id showing the NMK view.
-    /// Example: id of `/w` in NMK view -> Some(0); in the Agent grid -> None.
+    /// The slot of the workspace with this id where NMK was started, whichever view the desktop
+    /// shows. Example: id of `/w` with a ledger -> Some(0); a workspace without NMK -> None.
     fn remote_nmk_workspace(&self, workspace_id: &str) -> Option<usize> {
         self.workspace.slots.iter().position(|slot| {
-            slot.data.nmk_settings.mode.is_nmk()
+            slot.data.nmk_ledger.started()
                 && data::workspace_store_key(&slot.data.path) == workspace_id
         })
     }
@@ -83,6 +83,7 @@ impl WorkspaceController {
         let index = self
             .remote_nmk_workspace(workspace_id)
             .ok_or_else(remote_nmk_not_found)?;
+        self.workspace.nmk_serve_page(index);
         let data = &self.workspace.slots[index].data;
         let (name, path) = (data.name.clone(), data.path.clone());
         Ok(RemoteApiPayload::Nmk(NmkApiPayload::Snapshot(
