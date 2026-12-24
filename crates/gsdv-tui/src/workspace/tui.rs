@@ -87,6 +87,8 @@ mod settings;
 mod store_banner;
 #[path = "tui/toasts.rs"]
 mod toasts;
+#[path = "tui/view_switch.rs"]
+mod view_switch;
 #[path = "tui/workflow.rs"]
 mod workflow;
 
@@ -1763,7 +1765,7 @@ type HitRegion = termframe::widgets::HitRegion<HitAction>;
 /// 适用场景：render 产生、event loop 消费。示例：右键 workspace -> menu。
 #[derive(Debug, Clone)]
 enum HitAction {
-    /// Choose the saved mode for a workspace by path. Example: F8 -> N:M:K.
+    /// Choose the saved mode for a workspace by path. Example: F1 -> N:M:K.
     SetNmkMode(PathBuf, crate::workspace::nmk_model::WorkspaceMode),
     /// An action of the NMK view that puts something else in the center, e.g. OpenDoc.
     NmkLeave(PathBuf, gsdv_core::nmk_view::NmkAction),
@@ -3378,7 +3380,7 @@ impl TuiState {
             TerminalEvent::Key(key)
                 if app.ctl.top_input_layer().is_none()
                     && self.nmk.terminal_selected(app)
-                    && !(key.code == KeyCode::F(8) && key.modifiers.is_empty())
+                    && !view_switch::is_switch_key(&key)
                     && !is_quit_key(&key) =>
             {
                 self.nmk.key(key, app);
@@ -3410,7 +3412,7 @@ impl TuiState {
                     self.handle_live_panel_key(&key, app);
                 } else if self.handle_live_panel_key(&key, app) {
                     // Live Panel：F3 / F4 / F6，modal 可见时接管键盘。
-                } else if key.code == KeyCode::F(8) && key.modifiers.is_empty() {
+                } else if view_switch::is_switch_key(&key) {
                     if let Some(ws) = app
                         .ctl
                         .workspace
@@ -6031,14 +6033,10 @@ impl TuiState {
                 let prefix = if selected { "›" } else { " " };
                 let activity = super::app_chrome::workspace_effective_activity(workspace);
                 // Questions waiting for the user after the name, e.g. "demo 问题 2".
-                let asked = if workspace.nmk_settings.mode.is_nmk() {
-                    workspace
-                        .nmk_ledger
-                        .get()
-                        .map_or(0, |ledger| ledger.pending(None).len())
-                } else {
-                    0
-                };
+                let asked = workspace
+                    .nmk_ledger
+                    .get()
+                    .map_or(0, |ledger| ledger.pending(None).len());
                 let blocked = if asked > 0 {
                     format!(
                         " {} {asked}",
@@ -6076,6 +6074,17 @@ impl TuiState {
         }
 
         let bottom = height.saturating_sub(1);
+        if app.tui_page() == Page::Agents {
+            // The clock and the closing button have the other end.
+            let room = width.saturating_sub(36);
+            for (rect, action) in view_switch::draw(frame, bottom, room, app, self.busy.frame()) {
+                self.hit_regions.push(HitRegion {
+                    rect,
+                    left: Some(action),
+                    right: None,
+                });
+            }
+        }
         let pomodoro = pomodoro_status(app);
         let pomodoro_width = display_width(&pomodoro).min(26) as u16;
         let pomodoro_x = width.saturating_sub(pomodoro_width.saturating_add(10));

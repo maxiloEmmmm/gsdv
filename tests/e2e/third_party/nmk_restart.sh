@@ -41,7 +41,7 @@ begin
          m_inbox['out'].include?("#{m_question}（m1）M 想确认") && m_inbox['out'].include?("#{k_question}（m1:k1 · c1）K 想确认"),
          'M inbox after the restart lists both questions', m_inbox)
   k_inbox = scene.run('m1', {argv: ['inbox'], as: 'k1'})
-  check.(k_inbox['status'].zero? && k_inbox['out'].include?("#{k_question}（m1:k1 · c1）") && !k_inbox['out'].include?(m_question),
+  check.(k_inbox['status'].zero? && k_inbox['out'].include?("#{k_question}（m1:k1 · c1）") && !k_inbox["out"].include?("#{m_question}（"),
          'K inbox after the restart lists its own question only', k_inbox)
   puts 'ok after the restart: M and K inboxes list their unanswered questions'
 

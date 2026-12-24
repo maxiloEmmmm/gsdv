@@ -173,7 +173,7 @@ NmkV2Tui.run('commands', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
 
   # 4. A plain agent's `spec submit`: several M and no owner -> ask the user; --m picks one.
   plain = File.join(t.peers, 'plain.json')
-  t.keys('F8')
+  t.keys('F1')
   scope = JSON.parse(t.wait_for('the plain agent terminal', 60) { File.size?(plain) && File.read(plain) })
   # `gsdv spec submit …` as the plain agent runs it in its shell: its environment, gsdv's binary.
   plain_submit = lambda do |*argv|

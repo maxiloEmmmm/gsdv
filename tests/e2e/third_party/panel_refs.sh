@@ -174,8 +174,19 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   puts 'ok update keeps the UUID; spec graph takes the reference and lists the unused panel'
 
   # NMK keeps running behind the Agents view: the file still goes to the spec branch.
-  t.keys('F8')
-  t.wait_for('the Agents view') { !t.screen.include?('Overview') }
+  # The switch at the left end of the bottom line: the same cells lead there and back; F1 too.
+  bottom = -> { t.screen.lines.map(&:chomp).rindex { |line| line.include?(' Agents ') && line.include?(' N:M:K ') } + 1 }
+  row = bottom.call
+  t.click(12, row)
+  t.check(t.nmk_shown?, 'N:M:K is shown already')
+  t.click(3, row)
+  t.wait_for('the Agents view') { !t.nmk_shown? }
+  t.check(bottom.call == row, 'the switch stays where it is', t.screen)
+  t.click(12, row)
+  t.wait_for('N:M:K again') { t.nmk_shown? }
+  t.show('c-main'); t.find_text('(c-main)')
+  t.keys('F1')
+  t.wait_for('Agents by F1 from a terminal with the keyboard') { !t.nmk_shown? }
   open_panel.('behind-agents')
   _, err, code = gsdv.('panel', 'save', '--id', 'arch', '--repo', 'workspace', '--uuid', uuid)
   t.check(code.zero? && t.on_main(file).include?('behind-agents'), 'committed from the Agents view', err)

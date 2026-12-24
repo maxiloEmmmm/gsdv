@@ -2,6 +2,7 @@
 //! reads see it, and the view built from what the runtime holds, reused while its inputs stay
 //! the same.
 use super::*;
+use crate::data::WorkspaceActivity;
 use crate::nmk_read::{Live, Marks};
 use crate::nmk_view::{NmkView, ViewSource};
 use std::hash::{Hash, Hasher};
@@ -37,6 +38,22 @@ impl WorkspaceRuntime {
                 (id.clone(), live)
             })
             .collect()
+    }
+
+    /// What goes on in the N:M:K of the workspace at `index`, for places outside its view: the most
+    /// pressing activity of its agents and how many items wait for the user. Example: m1 busy, n1
+    /// idle, d1 pending -> (Busy, 1); NMK never started -> (Unknown, 0).
+    pub fn nmk_brief(&self, index: usize) -> (WorkspaceActivity, usize) {
+        let activity = self
+            .nmk_live(index)
+            .values()
+            .filter(|live| live.running)
+            .map(|live| live.activity)
+            .fold(WorkspaceActivity::Unknown, WorkspaceActivity::min);
+        let asked = self
+            .nmk_ledger(index)
+            .map_or(0, |ledger| ledger.pending(None).len());
+        (activity, asked)
     }
 
     /// What the runtime found beside the ledger for the M rows of the workspace at `index`, e.g.
