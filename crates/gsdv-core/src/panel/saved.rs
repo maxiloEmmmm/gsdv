@@ -13,6 +13,10 @@ use std::time::Instant;
 pub struct SavedPanel {
     /// Panel ID, e.g. "plan".
     pub id: String,
+    /// In a document's file: the ID of the panel it was saved from, e.g. "plan"; files of an older
+    /// gsdv have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     /// Title, e.g. "Upload flow".
     pub title: String,
     /// Where the agent asked to show it.
@@ -57,6 +61,7 @@ impl SavedPanel {
     pub fn of(panel: &Panel, now: Instant) -> Self {
         Self {
             id: panel.id.clone(),
+            from: None,
             title: panel.title.clone(),
             layout: panel.agent_layout,
             user_layout: panel.user_layout,
@@ -79,6 +84,8 @@ impl SavedPanel {
     /// out. Reads the disk. Example: ("plan", "0b8e…") -> JSON of panel "panel:0b8e…".
     pub fn for_document(panel: &Panel, uuid: &str) -> Result<Vec<u8>, String> {
         let mut saved = Self::of(panel, Instant::now());
+        // Saved again from the copy a reference opened, it is still the first one's.
+        saved.from = Some(saved.id).filter(|id| !id.starts_with(super::refs::MARK));
         saved.id = format!("{}{uuid}", super::refs::MARK);
         (saved.user_layout, saved.user_split) = (None, None);
         saved.hidden = false;

@@ -98,7 +98,24 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   t.find_text('结构见')
   close.call
   t.wait_for('both closed') { !t.screen.include?('结构见') && !t.screen.include?('first-version') }
+  # The panel it was saved from is open behind another: its tab comes to the front, no copy.
+  open_panel.('live-version')
   gsdv.('panel', 'open', '--id', 'other', '--title', 'Other one', '--layout', 'right', '--md', 'text of the other panel')
+  t.find_text('text of the other panel')
+  document.call
+  t.click_text(/panel:#{uuid[0, 8]}/, offset: 8)
+  t.find_text('live-version')
+  t.check(!t.screen.include?('↗') && !t.screen.include?('结构见') && !t.screen.include?('first-version'), 'the open panel itself', t.screen)
+  gsdv.('panel', 'send', '--id', 'arch', {op: 'layout', title: 'Next topic', layout: 'right', blocks: [{type: 'md', text: 'about something else'}]}.to_json)
+  t.find_text('about something else')
+  document.call
+  reference.call
+  t.check(t.screen.include?('↗ Architecture'), 'under another title it is another panel: the file shows', t.screen)
+  t.click_text('↗ Architecture')
+  close.call
+  t.find_text('结构见')
+  close.call
+  gsdv.('panel', 'close', '--id', 'arch')
   left = t.find_text('text of the other panel')[0]
   document.call
   reference.call
@@ -141,7 +158,7 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   t.restart
   t.find_text('the agent answered')
   t.check(!t.screen.include?('结构见') && t.on_main(file).include?('first-version'), 'only the open panel is back; the file stays', t.screen)
-  puts 'ok documents: beside the agent, the reference over it, closing goes back one by one, new text appears, Edit takes the center, both ways out lead back to the agent'
+  puts 'ok documents: beside the agent, the reference over it, closing goes back one by one, an open panel is shown itself, new text appears, Edit takes the center, both ways out lead back to the agent'
 
   open_panel.('second-version')
   # Right after the start the documents are not read yet: refused, never put in the wrong place.

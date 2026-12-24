@@ -722,9 +722,27 @@ impl WorkspacePanels {
         self.over.push(panel);
     }
 
-    /// Cover what shows with a panel a document refers to; an earlier one of these goes, the
-    /// document stays below. Example: a click on `panel:0b8e…` -> that panel in plan's place.
+    /// The open panel a document's file was saved from. Under another title it is about something
+    /// else by now, e.g. a question panel at its next question. Example: file {from: "plan",
+    /// title: "Upload flow"} with plan "Upload flow" open -> "plan"; plan titled "Login" -> None.
+    fn open_source(&self, one: &super::saved::SavedPanel) -> Option<String> {
+        self.panels
+            .iter()
+            .find(|panel| {
+                panel.title == one.title && one.from.as_ref().is_none_or(|from| *from == panel.id)
+            })
+            .map(|panel| panel.id.clone())
+    }
+
+    /// Show a panel a document refers to: the open one it was saved from comes to the front;
+    /// otherwise the file covers what shows, an earlier one of these goes and the document stays
+    /// below. Example: a click on `panel:0b8e…` -> plan's tab, or that panel in plan's place.
     pub fn cover(&mut self, one: super::saved::SavedPanel, now: Instant) -> Vec<PanelWork> {
+        if let Some(id) = self.open_source(&one) {
+            let work = self.uncover();
+            self.select(&id);
+            return work;
+        }
         let event = match one.event() {
             Ok(event) => event,
             Err(error) => {
