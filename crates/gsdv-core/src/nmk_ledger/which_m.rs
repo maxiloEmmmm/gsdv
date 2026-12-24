@@ -289,7 +289,7 @@ impl Ledger {
     }
 
     /// Carry out what [`Ledger::route_changes`] found. Example: [("d2", Withdrawn("并入 d1"))] ->
-    /// d2 off the pending list; an item that moves to another NS stops being the old one's focus.
+    /// d2 off the pending list.
     pub fn change_routes(&mut self, changes: Vec<(String, RouteChange)>, at: u64) {
         for (id, change) in changes {
             match change {
@@ -298,13 +298,7 @@ impl Ledger {
                 }
                 RouteChange::Withdrawn(reason) => self.withdraw_item(&id, &reason, at),
                 RouteChange::Rewritten(now) => {
-                    let ns = now.ns.clone();
-                    let before = self.questions.insert(id.clone(), now);
-                    if let Some(before) = before.filter(|before| before.ns != ns)
-                        && let Some(ns) = self.ns.get_mut(&before.ns)
-                    {
-                        ns.focus.take_if(|focus| *focus == id);
-                    }
+                    self.questions.insert(id, now);
                 }
             }
         }
@@ -317,30 +311,31 @@ impl Ledger {
         self.close_question(id, QState::Withdrawn { reason, by, at });
     }
 
-    /// The node of NS `ns`'s focus `id`, a "which M" item. Example: ("main", "d1") -> "shop#p1/t1"; a
-    /// plain question -> Err(NoVerdict); the lease item -> Err(GateOpen).
-    fn which_m_focus(&self, ns: &str, id: &str) -> Result<String, LedgerError> {
-        match &self.check_focus(ns, id)?.kind {
+    /// The node of the "which M" item `id` that agent `by` may answer. Example: ("c-main", "d1") ->
+    /// "shop#p1/t1"; a plain question -> Err(NoVerdict); the lease item -> Err(GateOpen).
+    fn which_m_node(&self, by: &str, id: &str) -> Result<String, LedgerError> {
+        match &self.check_answerer(by, id)?.kind {
             QKind::Route { node } => Ok(node.clone()),
             QKind::Ask => Err(LedgerError::NoVerdict(id.to_owned())),
             QKind::Gate => Err(LedgerError::GateOpen(id.to_owned())),
         }
     }
 
-    /// NS `ns`'s Main answers its focus, a "which M" item: the picked M, created when the pick
-    /// says so, gets the node ([`Ledger::assign`]). Example: ("main", "d1", Proposed) in an NS
-    /// without M -> m1「导出」 created, shop#p1/t1 its own; ("main", "d1", M("n1")) ->
+    /// Agent `by` answers a "which M" item: the picked M, created in the item's NS when the pick
+    /// says so, gets the node ([`Ledger::assign`]). Example: ("n3", "d1", Proposed) in an NS
+    /// without M -> m1「导出」 created, shop#p1/t1 its own; ("n3", "d1", M("n1")) ->
     /// Err(WrongRole), d1 stays pending.
     pub fn answer_which_m(
         &mut self,
-        ns: &str,
+        by: &str,
         id: &str,
         pick: Pick,
         docs: &[NmkRequirement],
         at: u64,
     ) -> Result<Given, LedgerError> {
-        let node = self.which_m_focus(ns, id)?;
+        let node = self.which_m_node(by, id)?;
         let question = &self.questions[id];
+        let ns = &question.ns.clone();
         let (options, recommend) = (question.options.clone(), question.recommend.clone());
         let (m, created) = match pick {
             Pick::M(m) => (m, false),
@@ -357,7 +352,7 @@ impl Ledger {
             }
             Pick::New(name) => (self.add_agent(ns, AgentRole::M, name.trim())?, true),
         };
-        if self.agent_as(&m, AgentRole::M)?.ns != ns {
+        if self.agent_as(&m, AgentRole::M)?.ns != *ns {
             return Err(LedgerError::CrossNs {
                 n: main_agent_id(ns),
                 m,
@@ -372,18 +367,18 @@ impl Ledger {
         })
     }
 
-    /// NS `ns`'s Main closes its focus, a "which M" item, for a user who wants no M now; the steps
-    /// stay without one. Example: ("main", "d1", "先放着") -> d1 rejected; a plain question ->
+    /// Agent `by` closes a "which M" item for a user who wants no M now; the steps stay without
+    /// one. Example: ("n3", "d1", "先放着") -> d1 rejected; a plain question ->
     /// Err(NoVerdict).
     pub fn leave_without_m(
         &mut self,
-        ns: &str,
+        by: &str,
         id: &str,
         reason: &str,
         at: u64,
     ) -> Result<(), LedgerError> {
         super::require_text(reason)?;
-        self.which_m_focus(ns, id)?;
+        self.which_m_node(by, id)?;
         let reason = reason.to_owned();
         self.close_question(id, QState::Rejected { reason, at });
         Ok(())

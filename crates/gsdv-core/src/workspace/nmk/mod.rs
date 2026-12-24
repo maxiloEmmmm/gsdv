@@ -102,8 +102,15 @@ pub enum RuntimeEvent {
     Action(PathBuf, crate::nmk_view::NmkAction),
     /// User keys, paste or quick reply for an agent's terminal; the only input route to it.
     Input(PathBuf, String, AgentKind, NmkInput),
-    /// The file of a clicked 待确认 item is written: (/w, "c-main", Codex, "d155", the line to send).
-    PendingSaid(PathBuf, String, AgentKind, String, Result<String, String>),
+    /// The file of an agent's 待确认 items is written: (/w, "n3", Codex, ["d1", "d4"], the line to
+    /// send).
+    PendingSaid(
+        PathBuf,
+        String,
+        AgentKind,
+        Vec<String>,
+        Result<String, String>,
+    ),
     /// Detach the visible terminal without stopping its process, e.g. F7 on n1.
     Close(PathBuf, String, AgentKind),
     /// A real interactive PTY finished opening for this generation.
@@ -322,8 +329,8 @@ impl WorkspaceRuntime {
             }
             RuntimeEvent::Action(path, action) => self.nmk_action(&path, action),
             RuntimeEvent::Input(path, id, kind, input) => self.nmk_input(&path, &id, kind, input),
-            RuntimeEvent::PendingSaid(path, main, kind, id, line) => {
-                self.nmk_pending_said(&path, &main, kind, &id, line);
+            RuntimeEvent::PendingSaid(path, agent, kind, ids, line) => {
+                self.nmk_pending_said(&path, &agent, kind, ids, line);
             }
             RuntimeEvent::Close(path, id, kind) => self.nmk_close(&path, &id, kind),
             RuntimeEvent::TerminalSpawned(path, id, generation, result) => {

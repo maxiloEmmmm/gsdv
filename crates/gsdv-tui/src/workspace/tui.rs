@@ -52,8 +52,6 @@ mod markdown;
 mod menu;
 #[path = "tui/nmk.rs"]
 mod nmk;
-#[path = "tui/nmk_detail.rs"]
-mod nmk_detail;
 #[path = "tui/nmk_doc.rs"]
 mod nmk_doc;
 #[path = "tui/nmk_edge.rs"]

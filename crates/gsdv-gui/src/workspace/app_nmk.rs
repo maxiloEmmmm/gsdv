@@ -2,8 +2,7 @@
 //! top ([`app_nmk_pause`](super::app_nmk_pause)); on the left the NS as tabs over the shown NS's N / M / 文档 and the global 待确认 list
 //! ([`app_nmk_side`](super::app_nmk_side)); in the center what the runtime shows (the open
 //! agent's terminal, a spec document, the revision of a document change or the overview page,
-//! [`app_nmk_overview`](super::app_nmk_overview)); beside it the detail panel of a clicked 待确认 item
-//! ([`app_nmk_detail`](super::app_nmk_detail)). A right click anywhere opens the quick actions panel
+//! [`app_nmk_overview`](super::app_nmk_overview)). A right click anywhere opens the quick actions panel
 //! ([`app_nmk_menu`](super::app_nmk_menu)). Everything shown comes from the runtime's
 //! view model; clicks become [`NmkAction`]s. Only the shown NS, the tab and the folds are this
 //! view's own.
@@ -53,9 +52,6 @@ fn side_edge(ui: &Ui, rect: Rect, side: f32) -> Option<u16> {
     Some((pointer.x - rect.left()).clamp(SIDE_MIN, most).round() as u16)
 }
 
-/// Width of the detail panel in points, e.g. 340.
-const DETAIL_WIDTH: f32 = 340.0;
-
 /// The GUI NMK view's own state: which NS and tab show, the unfolded document nodes and the parsed
 /// document of the center. Example: NS "main" on tab M with {"shop"} unfolded.
 #[derive(Default)]
@@ -86,7 +82,7 @@ pub(super) struct NmkGui {
 
 impl GsdvGuiApp {
     /// Present the NMK view of the active workspace. Example: Main with c-main in the center
-    /// and d1's detail open -> NS tabs and lists | c-main's terminal | "Awaiting reply d1".
+    /// -> NS tabs and lists | c-main's terminal.
     pub(super) fn nmk_surface(&mut self, ui: &mut Ui) {
         let index = self.ctl.active_workspace();
         let path = self.ctl.workspace.slots[index].data.path.clone();
@@ -139,14 +135,8 @@ impl GsdvGuiApp {
             .place
             .side_width;
         let side = side_width(rect.width(), dragged);
-        let detail = if model.detail.is_some() {
-            DETAIL_WIDTH.min((rect.width() - side) / 2.0)
-        } else {
-            0.0
-        };
-        // The strip puts its spacing between the three cells.
-        let gaps = ui.spacing().item_spacing.x * 2.0;
-        let center = (rect.width() - side - detail - gaps).max(1.0);
+        // The strip puts its spacing between the two cells.
+        let center = (rect.width() - side - ui.spacing().item_spacing.x).max(1.0);
         let mut center_rect = Rect::NOTHING;
         let free =
             self.center_surface_accepts_keyboard_input() && !egui::Popup::is_any_open(ui.ctx());
@@ -154,7 +144,6 @@ impl GsdvGuiApp {
             .clip(true)
             .size(Size::exact(side))
             .size(Size::exact(center))
-            .size(Size::exact(detail))
             .horizontal(|mut strip| {
                 strip.cell(|ui| {
                     let area = ui.max_rect();
@@ -165,11 +154,6 @@ impl GsdvGuiApp {
                 strip.cell(|ui| {
                     center_rect = ui.max_rect();
                     self.nmk_center(ui, &path, &model, &mut hit);
-                });
-                strip.cell(|ui| {
-                    if let Some(question) = &model.detail {
-                        super::app_nmk_detail::detail(ui, question, language, &mut hit);
-                    }
                 });
             });
         // After both parts, so the edge is above them.
@@ -376,7 +360,6 @@ impl GsdvGuiApp {
                 NmkAction::Pending(id)
             }
             Hit::Resume => NmkAction::ResumePause,
-            Hit::CloseDetail => NmkAction::CloseDetail,
             Hit::CloseCenter => match &model.center {
                 Center::Agent(id) => {
                     // Closing hides the terminal; the agent keeps running.

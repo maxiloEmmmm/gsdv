@@ -6,7 +6,7 @@
 //!      steps; a right click on it opens the same menu;
 //!   2. a click on a row shows its story; Ctrl + wheel zooms out to work that ended before the
 //!      window; a drag pans back, 「Back to now」 returns;
-//!   3. a click on 「For you: …」 is the click on d1 in the 待确认 list: focus, main dialogue, detail;
+//!   3. a click on 「For you: …」 is the click on d1 in the 待确认 list: the agent that answers it opens;
 //!   4. 「Overview」 again comes back to the tab shown last; a tab shows its NS.
 //!
 //! Agents are the offline v2 provider.
@@ -126,7 +126,7 @@ fn nmk_overview_shows_the_past_what_waits_and_what_comes_next() {
     assert_eq!(nmk_events(&workspace, "start"), Vec::<Value>::new());
     let saved = read_nmk_ledger(&workspace);
     assert_eq!(saved["changes"]["c1"]["at"], ledger["changes"]["c1"]["at"]);
-    assert!(saved["ns"]["main"]["focus"].is_null());
+    assert!(saved["agents"]["c-main"]["told"].is_null());
     println!("PASS page: order, texts, counts; no process");
 
     // 2. The story, zoom and pan.
@@ -175,22 +175,19 @@ fn nmk_overview_shows_the_past_what_waits_and_what_comes_next() {
     lease_gate_pass(&workspace);
     let ask = wait_for(&mut gui, "the question", 20, |h| title(h, "For you: 覆盖"));
     click(&mut gui, egui::pos2(ask.left() + 20.0, ask.center().y));
-    wait_for(&mut gui, "focus d1", 60, |_| {
-        (read_nmk_ledger(&workspace)["ns"]["main"]["focus"] == "d1").then_some(())
-    });
-    wait_for(&mut gui, "the main dialogue and d1's detail", 60, |h| {
-        find(h, "Main · Main dialogue (c-main)")?;
-        find(h, "Awaiting reply d1")
+    wait_for(&mut gui, "the agent of d1", 60, |h| {
+        nmk_events(&workspace, "pending")
+            .iter()
+            .any(|row| row["questions"] == serde_json::json!(["d1"]))
+            .then_some(())?;
+        find(h, "Main · Main dialogue (c-main)").or_else(|| find(h, "Main · N "))
     });
     println!("PASS For you: the click of the 待确认 list");
 
     // 4. Back on the page: its tab, then the other one.
     nmk_menu(&mut gui, EMPTY, "Overview");
-    let tab = wait_for(&mut gui, "the page without the detail", 20, |h| {
+    let tab = wait_for(&mut gui, "the page", 20, |h| {
         title(h, "c1 Alpha")?;
-        if find(h, "Awaiting reply d1").is_some() {
-            return None;
-        }
         title(h, "Search")
     });
     click(&mut gui, tab.center());

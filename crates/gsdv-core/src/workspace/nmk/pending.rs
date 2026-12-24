@@ -1,185 +1,209 @@
-//! A click on a 待确认 item (docs/nmk-v2.md §6): the item becomes its NS's focus (the last
-//! click wins; earlier items stay pending), the NS's main dialogue runs (resumed in its
-//! session), gets one line naming the file with the item and what to do, pasted once through the single input route; a
-//! desktop click also shows it in the center beside the item's detail panel (the Web page opens
-//! its own). The one writer of [`WorkspaceNodes::detail`] and of a process's `pending` mark.
+//! 待确认 items go to the agent that talks them over with the user (docs/nmk-v2.md §6): the N of
+//! the document an item is about, or its NS's main dialogue
+//! ([`crate::nmk_ledger::Ledger::answerer`]). Opening that agent, by its own row or by a click on
+//! one of its items, gives it every item of its own that its session was not given yet, in one
+//! file named by one line. The one writer of a process's `telling` mark.
 use super::action::Origin;
 use super::*;
 use crate::nmk_journal::NmkEvent;
-use crate::nmk_ledger::{QKind, QState, Question, main_agent_id};
-use crate::nmk_view::Center;
+use crate::nmk_ledger::{Answerer, Ledger, QKind, Question};
+use crate::nmk_model::NmkRequirement;
+
+/// How an agent works through the items, below them in the file.
+const HOW: &str = include_str!("../../../../../assets/nmk-rules/questions.md");
 
 impl WorkspaceRuntime {
-    /// Run the click on item `id` of the workspace at `index`. The text is pasted and submitted
-    /// once the main dialogue reads keys itself (the held input of `nodes/input.rs`, where a
-    /// later click replaces an item not written yet); clicking
-    /// the item its process already got only shows it again. Example: (0, "d155", Desktop) of
-    /// Main with c-main parked -> c-main resumes, focus d155, the text pasted + Enter, c-main
-    /// shown, detail d155 open; then (0, "d156", Web) -> focus d156, d156's text pasted, the
-    /// desktop still shows c-main with d155's detail, d155 still pending.
-    pub(super) fn nmk_pending_click(
-        &mut self,
-        index: usize,
-        id: &str,
-        origin: Origin,
-    ) -> Result<(), String> {
+    /// The agent a click on item `id` opens, its document's N created when there is none.
+    /// Example: d155 on shop#p1/t1/a1 without any N -> "n3", new; "d9" answered -> Err("d9 is no
+    /// longer pending").
+    pub(super) fn nmk_pending_agent(&mut self, index: usize, id: &str) -> Result<String, String> {
+        let question = self
+            .nmk_ledger(index)?
+            .pending_question(id)
+            .map_err(|error| error.to_string())?
+            .clone();
+        let (ledger, docs) = self.nmk_ledger_and_loaded(index)?;
+        match ledger.answerer(&question, docs) {
+            Answerer::Agent(id) => Ok(id),
+            Answerer::NewN(_) if docs.is_none() => {
+                Err("gsdv is still reading the documents; click again in a moment".to_owned())
+            }
+            Answerer::NewN(document) => self.nmk_n_of(index, &question.ns, &document),
+        }
+    }
+
+    /// The user opened agent `id`, which runs: give it the pending items of its own that its
+    /// session was not given yet, oldest first. Example: n3 opened with d1 and d4 on its task ->
+    /// "Read this first: /…/say/n3-d1-d4.md" in its dialogue; opened again -> nothing.
+    pub(super) fn nmk_bring_pending(&mut self, index: usize, id: &str, origin: Origin) {
         let path = self.slots[index].data.path.clone();
-        let ledger = self.nmk_ledger(index)?;
-        let question = ledger
-            .questions
-            .get(id)
-            .ok_or_else(|| format!("no question {id}"))?;
-        if question.state != QState::Pending {
-            return Err(format!("{id} is no longer pending"));
-        }
-        let ns = question.ns.clone();
-        let main = main_agent_id(&ns);
-        let node = match &question.kind {
-            QKind::Route { node } => Some(node.clone()),
-            _ => question
-                .change
+        let Ok((ledger, docs)) = self.nmk_ledger_and_loaded(index) else {
+            return;
+        };
+        let mine = Answerer::Agent(id.to_owned());
+        let (Some(agent), Some(live)) = (
+            ledger.agents.get(id),
+            self.slots[index]
+                .nmk
                 .as_ref()
-                .and_then(|change| ledger.changes.get(change))
-                .map(|change| change.node.clone()),
+                .and_then(|view| view.live.get(id)),
+        ) else {
+            return;
         };
-        let node_path = node.as_deref().and_then(|node| {
-            self.slots[index].nmk.as_ref().and_then(|view| {
-                view.requirements
-                    .iter()
-                    .find(|requirement| requirement.spec_id == node)
-                    .map(|requirement| requirement.path.clone())
-            })
-        });
-        let text = prompt(id, question, node.as_deref(), node_path.as_deref());
-        self.nmk_ensure_running(index, &main)?;
-        self.nmk_ledger_mut(index)?
-            .focus(id)
-            .map_err(|error| error.to_string())?;
-        if origin == Origin::Desktop {
-            self.nmk_show(index, Center::Agent(main.clone()));
+        let items: Vec<(&str, &Question)> = ledger
+            .pending(None)
+            .into_iter()
+            .filter(|(item, _)| !agent.told.contains(*item) && !live.telling.contains(*item))
+            .filter(|(_, question)| ledger.answerer(question, docs) == mine)
+            .collect();
+        if items.is_empty() {
+            return;
         }
-        let view = self.slots[index].nmk.get_or_insert_default();
-        if origin == Origin::Desktop {
-            view.detail = Some(id.to_owned());
-        }
-        let Some(live) = view.live.get_mut(&main) else {
-            return Err(format!("{main} is not running"));
-        };
-        let sent = live.pending.as_deref() != Some(id);
+        let blocks: Vec<String> = items
+            .iter()
+            .map(|(item, question)| self.nmk_pending_text(index, item, question))
+            .collect();
+        let text = format!(
+            "用户点开了你。待确认里有 {} 项归你和用户谈：\n\n{}\n\n{HOW}",
+            blocks.len(),
+            blocks.join("\n\n")
+        );
+        let ids: Vec<String> = items.iter().map(|(item, _)| (*item).to_owned()).collect();
         let kind = live.kind;
-        if sent {
-            live.pending = Some(id.to_owned());
-            self.nmk_say_pending(&path, &main, kind, id, text);
+        if let Some(live) = self
+            .nmk_view_mut(&path)
+            .and_then(|view| view.live.get_mut(id))
+        {
+            live.telling.extend(ids.iter().cloned());
         }
         crate::nmk_journal::record(
             &path,
             NmkEvent::Pending,
-            serde_json::json!({
-                "question": id, "ns": ns, "agent": main, "sent": sent, "origin": origin.as_str(),
-            }),
+            serde_json::json!({"agent": id, "questions": ids, "origin": origin.as_str()}),
         );
-        self.mark_render_dirty();
-        Ok(())
+        self.nmk_say_pending(&path, id, kind, ids, text);
     }
 
-    /// Put the item's text in its file and then the line naming it into the main dialogue.
-    /// Example: d155 -> "Read this first: /…/say/d155.md" + Enter.
-    fn nmk_say_pending(&self, path: &Path, main: &str, kind: AgentKind, id: &str, text: String) {
+    /// Put the items' text in its file and then the line naming it into the dialogue. Example:
+    /// (n3, [d1, d4]) -> "Read this first: /…/say/n3-d1-d4.md" + Enter.
+    fn nmk_say_pending(
+        &self,
+        path: &Path,
+        agent: &str,
+        kind: AgentKind,
+        ids: Vec<String>,
+        text: String,
+    ) {
         let Some(dir) = crate::nmk_worktree::workspace_dir(path) else {
             return;
         };
         let tx = self.app_event_tx.clone();
-        let (path, main, id) = (path.to_owned(), main.to_owned(), id.to_owned());
+        let (path, agent) = (path.to_owned(), agent.to_owned());
         crate::task::spawn_on(&self.background_runtime, async move {
-            let line = crate::nmk_say::say(&dir, &id, &text).await;
+            let mut name = format!("{agent}-{}", ids[0]);
+            if let [_, .., last] = ids.as_slice() {
+                name.push_str(&format!("-{last}"));
+            }
+            let line = crate::nmk_say::say(&dir, &name, &text).await;
             (tx)(RuntimeEvent::PendingSaid(
                 path,
-                main,
+                agent,
                 kind,
-                id,
+                ids,
                 line.map_err(|error| error.to_string()),
             ));
         });
     }
 
-    /// The item's file is written: its line goes to the dialogue unless the user clicked another
-    /// item meanwhile. Example: d155 written, d156 clicked since -> nothing; a write error -> a
-    /// toast, and the next click tries again.
+    /// The items' file is written: its line goes to the dialogue. Example: Ok -> pasted + Enter
+    /// once the CLI reads keys; a write error -> a toast, and the next opening tries again.
     pub(super) fn nmk_pending_said(
         &mut self,
         path: &Path,
-        main: &str,
+        agent: &str,
         kind: AgentKind,
-        id: &str,
+        ids: Vec<String>,
         line: Result<String, String>,
     ) {
-        let Some(live) = self
-            .nmk_view_mut(path)
-            .and_then(|view| view.live.get_mut(main))
-            .filter(|live| live.pending.as_deref() == Some(id))
-        else {
-            return;
-        };
         match line {
-            Ok(line) => self.nmk_input(path, main, kind, NmkInput::Pending(line)),
+            Ok(line) => self.nmk_input(path, agent, kind, NmkInput::Pending { line, ids }),
             Err(error) => {
-                live.pending = None;
-                self.push_toast(format!("{id}: {error}"), ToastLevel::Error);
+                if let Some(live) = self
+                    .nmk_view_mut(path)
+                    .and_then(|view| view.live.get_mut(agent))
+                {
+                    live.telling.retain(|id| !ids.contains(id));
+                }
+                self.push_toast(format!("{}: {error}", ids.join(", ")), ToastLevel::Error);
             }
         }
     }
 
-    /// Close the detail panel of the workspace at `index`. Example: d155 open -> none.
-    pub(super) fn nmk_close_detail(&mut self, index: usize) {
-        if let Some(view) = self.slots[index].nmk.as_mut() {
-            view.detail = None;
+    /// The ledger with the loaded documents, None before the first load. Example: right after start ->
+    /// (ledger, None).
+    fn nmk_ledger_and_loaded(
+        &self,
+        index: usize,
+    ) -> Result<(&Ledger, Option<&[NmkRequirement]>), String> {
+        let docs = self.slots[index]
+            .nmk
+            .as_ref()
+            .filter(|view| view.facts.loaded)
+            .map(|view| view.requirements.as_slice());
+        Ok((self.nmk_ledger(index)?, docs))
+    }
+
+    /// One item as its agent reads it: who asks, about what, and the command that closes it.
+    /// Example: ("d155", k13's "只导出 CSV 吗？" on c34) -> "### d155 只导出 CSV 吗？\n提问者：m1:k13；
+    /// 变更 c34；文档 shop#p1/t1/a1（shop / 导出）\n…\n提交：`gsdv nmk answer d155 <结论>`".
+    fn nmk_pending_text(&self, index: usize, id: &str, question: &Question) -> String {
+        let node = self
+            .nmk_ledger(index)
+            .ok()
+            .and_then(|ledger| ledger.question_node(question));
+        let mut lines = vec![format!("### {id} {}", question.text.trim())];
+        let mut about = format!("提问者：{}", question.asker.id());
+        if let Some(change) = &question.change {
+            about.push_str(&format!("；变更 {change}"));
         }
-        self.mark_render_dirty();
+        if let Some(node) = node {
+            about.push_str(&format!("；文档 {node}"));
+            if let Some(doc) = self.nmk_spec_node(index, node) {
+                about.push_str(&format!("（{}）", doc.path));
+            }
+        }
+        lines.push(about);
+        if !question.options.is_empty() {
+            lines.push(format!("选项：{}", question.options.join(" / ")));
+        }
+        if let Some(recommend) = &question.recommend {
+            lines.push(format!("提问者的推荐：{recommend}"));
+        }
+        if let Some(detail) = question.detail.as_deref().map(str::trim)
+            && !detail.is_empty()
+        {
+            lines.push(format!("说明：{detail}"));
+        }
+        lines.push(format!("提交：{}", closing(id, question)));
+        lines.join("\n")
     }
 }
 
-/// The text a click puts before the main dialogue (in a file, `nmk_say.rs`): the item with its context and how to close
-/// it. Example: ("d155", k13's "只导出 CSV 吗？" on c34, …) -> "这是待确认 d155：只导出 CSV 吗？\n
-/// 提问者：m1:k13；变更 c34；文档 shop / 导出 CSV\n…和用户讨论这一项；…；用户回复 done 时执行 `gsdv
-/// nmk answer d155 <结论>`，只处理这一项。".
-fn prompt(id: &str, question: &Question, node: Option<&str>, node_path: Option<&str>) -> String {
-    let mut lines = vec![format!("这是待确认 {id}：{}", question.text.trim())];
-    let mut about = format!("提问者：{}", question.asker.id());
-    if let Some(change) = &question.change {
-        about.push_str(&format!("；变更 {change}"));
-    }
-    if let Some(node) = node {
-        about.push_str(&format!("；文档 {}", node_path.unwrap_or(node)));
-    }
-    lines.push(about);
-    if !question.options.is_empty() {
-        lines.push(format!("选项：{}", question.options.join(" / ")));
-    }
-    if let Some(recommend) = &question.recommend {
-        lines.push(format!("推荐：{recommend}"));
-    }
-    if let Some(detail) = question.detail.as_deref().map(str::trim)
-        && !detail.is_empty()
-    {
-        lines.push(format!("说明：{detail}"));
-    }
-    let how = match &question.kind {
+/// How an item is closed. Example: ("d155", a plain question) -> "`gsdv nmk answer d155 <结论>`".
+fn closing(id: &str, question: &Question) -> String {
+    match &question.kind {
+        QKind::Ask => format!("`gsdv nmk answer {id} <结论>`"),
         QKind::Route { .. } => {
-            let done = match &question.recommend {
-                Some(m) => format!("`gsdv nmk answer {id} --yes`（交给 {m}；换一个就 `gsdv nmk answer {id} <M 的 ID>`，新建一个就 `gsdv nmk answer {id} --yes <名字>`）"),
+            let give = match &question.recommend {
+                Some(m) => format!("交给 {m} 用 `gsdv nmk answer {id} --yes`，换一个用 `gsdv nmk answer {id} <M 的 ID>`，新建一个用 `gsdv nmk answer {id} --yes <名字>`"),
                 None if question.options.is_empty() => {
-                    format!("`gsdv nmk answer {id} --yes [名字]`（新建一个 M，把它交过去）")
+                    format!("新建一个 M 交过去用 `gsdv nmk answer {id} --yes [名字]`")
                 }
-                None => format!("`gsdv nmk answer {id} <接手的 M 的 ID>`（新建一个就 `gsdv nmk answer {id} --yes <名字>`）"),
+                None => format!("交给一个 M 用 `gsdv nmk answer {id} <M 的 ID>`，新建一个用 `gsdv nmk answer {id} --yes <名字>`"),
             };
-            format!("用户回复 done 时执行 {done}，用户说先不做时执行 `gsdv nmk answer {id} --no <原因>`")
+            format!("{give}，用户说不做用 `gsdv nmk answer {id} --no <原因>`")
         }
-        QKind::Ask => format!(
-            "结论定下或改变了需求文档写的内容时，先用 `spec` 改文档（只是操作上的答复不用改）；用户回复 done 时执行 `gsdv nmk answer {id} <结论>`"
-        ),
         // Settling the lease closes it (`workspace_env`); `answer` is refused.
-        QKind::Gate => "用户定下来后按结论做一种：只在本机测试就执行 `gsdv lease setup local`；用 gsdv 的租约就执行 `gsdv lease setup gsdv`；工作区自己提供就和用户把工作区 Makefile 的 lease-acquire、lease-release、lease-take、lease-list 四个目标写好。定好后 gsdv 自动移除这一项，不用 `answer`".to_owned(),
-    };
-    lines.push(format!("和用户讨论这一项；{how}，只处理这一项。"));
-    lines.join("\n")
+        QKind::Gate => "按结论做一种：只在本机测试就执行 `gsdv lease setup local`；用 gsdv 的租约就执行 `gsdv lease setup gsdv`；工作区自己提供就和用户把工作区 Makefile 的 lease-acquire、lease-release、lease-take、lease-list 四个目标写好。定好后 gsdv 自动移除这一项，不用 `answer`".to_owned(),
+    }
 }

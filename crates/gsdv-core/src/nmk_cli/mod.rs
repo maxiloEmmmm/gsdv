@@ -131,7 +131,7 @@ pub enum Command {
         /// The M.
         m: String,
     },
-    /// Main: answer the NS's focus question, e.g. `answer d155 "用 CSV"` / `--yes` / `--no R`.
+    /// Main, N: answer a question that is its own, e.g. `answer d155 "用 CSV"` / `--yes` / `--no R`.
     Answer {
         /// The question, e.g. "d155".
         id: String,
@@ -395,7 +395,7 @@ pub enum AssignTo {
     New(String),
 }
 
-/// The Main's answer to a question, e.g. Text("用 CSV"), or Yes / No to a "which M" item.
+/// The answer to a question, e.g. Text("用 CSV"), or Yes / No to a "which M" item.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnswerBody {
@@ -520,9 +520,10 @@ Main dialogue (c), each once the user said yes in your conversation:
   m new NAME | n new NAME | ns new NAME    create an M or N in your NS; an NS (c-main only)
   bind N M | unbind N M
   m stop M [--force] | m start M           --force: also with open changes
-Main dialogue (c), for the question the user opened:
+Main dialogue (c), N: a question of yours (`questions --mine`), once settled with the user:
   answer D TEXT | answer D --yes [NAME] | answer D --no REASON
                                            which M gets a document: M's ID, --yes or --no
+Main dialogue (c):
   withdraw D REASON
   cancel C REASON
   spec …, fact, branch, amend              as N

@@ -62,7 +62,6 @@ fn ns_block(view: &View, ns: &str) -> (String, Value) {
         .filter(|(_, question)| question.ns == ns && question.state == QState::Pending)
         .map(|(id, _)| id.as_str())
         .collect();
-    let focus = ledger.ns.get(ns).and_then(|ns| ns.focus.clone());
     let rows = view.m_rows(Some(ns));
     let open: usize = rows.iter().map(|row| row.flights.len()).sum();
     let mut text = format!(
@@ -75,9 +74,6 @@ fn ns_block(view: &View, ns: &str) -> (String, Value) {
         },
         pending.len()
     );
-    if let Some(focus) = &focus {
-        text.push_str(&format!("（焦点 {focus}）"));
-    }
     text.push_str(&format!(" · 在途 {open}"));
     if let Some(mark) = fmt::unconnected(main_live, &main) {
         text.push_str(&format!("\n  {mark}"));
@@ -126,7 +122,6 @@ fn ns_block(view: &View, ns: &str) -> (String, Value) {
         "label": view.ns_label(ns),
         "main": {"id": main, "live": main_live},
         "pending": pending,
-        "focus": focus,
         "open": open,
         "n": ns_rows,
         "m": rows,

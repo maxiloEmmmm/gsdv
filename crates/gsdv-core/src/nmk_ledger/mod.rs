@@ -39,7 +39,7 @@ pub use error::LedgerError;
 pub use file::{LedgerFile, LedgerWrite};
 pub use mail::{MInbox, Mail, MailKind, Wake};
 pub use ns::{MAIN_NS, MAIN_NS_LABEL, Ns, main_agent_id};
-pub use question::{Asker, QKind, QState, Question, QuestionDraft};
+pub use question::{Answerer, Asker, QKind, QState, Question, QuestionDraft};
 pub use routing::{DocRoute, GIT_EDITOR};
 pub use which_m::{Given, Pick, RouteChange, WhichM};
 pub use worktree::Worktree;
@@ -53,7 +53,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ledger {
-    /// NS by ID, e.g. "main" -> Main. Written by `ns.rs` (and `question.rs` for `focus`).
+    /// NS by ID, e.g. "main" -> Main. Written by `ns.rs`.
     pub ns: BTreeMap<String, Ns>,
     /// Main conversations, N and M by ID, e.g. "c-main", "n1", "m2". Written by `agent.rs`
     /// (a Main conversation also by `ns.rs`, with its NS; their sessions by `conversation.rs`).

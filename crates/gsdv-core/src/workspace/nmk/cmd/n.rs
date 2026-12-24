@@ -1,7 +1,8 @@
 //! N's commands: the document commands ([`super::doc`]: spec writes, fact, branch, amend,
 //! cancel), and what the user agreed to in its conversation: an M for its documents
-//! ([`super::hand`]), its own bindings. An N never raises a 待确认.
-use super::{Caller, Handled, Later, doc, hand, not_yours, refuse};
+//! ([`super::hand`]), its own bindings; and the 待确认 items of its document ([`super::answer`]). An
+//! N never raises one.
+use super::{Caller, Handled, Later, answer, doc, hand, not_yours, refuse};
 use crate::nmk_cli::Command;
 use crate::workspace::nmk::WorkspaceRuntime;
 
@@ -16,6 +17,7 @@ pub(super) fn handle(
 ) -> Handled {
     if !doc::owns(&command) {
         return match command {
+            Command::Answer { id, body } => answer::run(rt, caller, id, body, later),
             Command::Assign { node, to } => hand::assign(rt, caller, &node, to),
             Command::Bind { n, m } => hand::bind(rt, caller, &n, &m, true),
             Command::Unbind { n, m } => hand::bind(rt, caller, &n, &m, false),

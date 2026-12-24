@@ -172,10 +172,9 @@ NmkV2Tui.run('spec', LEDGER) do |t|
     l['questions'] ||= {}
     l['questions']['d9'] = {ns: 'main', asker: {role: 'm', id: 'm1'}, kind: {kind: 'ask'}, change: 'c2',
                             text: '退款走哪个通道？', at: 0, state: {state: 'pending'}}
-    # Asked by c1's K after its snapshot, and opened by the user: answered in 3b.
+    # Asked by c1's K after its snapshot: answered in 3b.
     l['questions']['d8'] = {ns: 'main', asker: {role: 'k', m: 'm1', label: 'k1'}, kind: {kind: 'ask'}, change: 'c1',
                             text: '列名用中文吗？', at: (Time.now.to_f * 1000).to_i, state: {state: 'pending'}}
-    l['ns']['main']['focus'] = 'd8'
     l['serials']['question'] = 9
   end
   t.open('n1')

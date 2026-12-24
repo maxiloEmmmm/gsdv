@@ -100,11 +100,8 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Right click for overview, role settings, new NS and pause" => {
             "右键打开菜单：概览、角色设置、新建 NS、暂停"
         }
-        "Asked by" => "提问者",
         "Document" => "文档",
-        "Recommended" => "推荐",
         "Details" => "说明",
-        "Answered: {detail}" => "已答复：{detail}",
         "Closed" => "已关闭",
         "Running" => "在跑",
         "Not running" => "未运行",
@@ -114,7 +111,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Stop" => "停止",
         "Main dialogue" => "主对话",
         "Main dialogue / N" => "主对话 / N",
-        "Clicked last: its main dialogue answers it" => "最后点的一项：主对话只答这一项",
         "waited {age}" => "已等 {age}",
         "{age} ago" => "{age}前",
         "<1 min" => "不到 1 分钟",
@@ -998,11 +994,8 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Right click for overview, role settings, new NS and pause" => {
             "右クリックでメニュー：概要、ロール設定、NS を作成、一時停止"
         }
-        "Asked by" => "質問者",
         "Document" => "ドキュメント",
-        "Recommended" => "推奨",
         "Details" => "説明",
-        "Answered: {detail}" => "回答済み：{detail}",
         "Closed" => "クローズ済み",
         "Running" => "実行中",
         "Not running" => "停止中",
@@ -1012,9 +1005,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Stop" => "停止",
         "Main dialogue" => "メイン対話",
         "Main dialogue / N" => "メイン対話 / N",
-        "Clicked last: its main dialogue answers it" => {
-            "最後にクリックした項目：メイン対話はこれだけに答える"
-        }
         "waited {age}" => "{age} 待ち",
         "{age} ago" => "{age}前",
         "<1 min" => "1 分未満",

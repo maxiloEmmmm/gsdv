@@ -68,8 +68,6 @@ pub(super) enum Hit {
     Revision(u64),
     /// 「确认恢复」 of the workspace pause.
     Resume,
-    /// The close button of the detail panel.
-    CloseDetail,
 }
 
 /// The left part's own state: which NS and tab show, the unfolded tree nodes, scrolling and the
@@ -676,17 +674,12 @@ fn doc_lines(
     lines
 }
 
-/// A 待确认 row: ▶ marks its NS's focus, its age at the right edge. Example: "  ▶d1 m1:k13
+/// A 待确认 row, its age at the right edge. Example: "  d1 m1:k13
 /// 只导出 CSV 吗？   12 min ago".
 fn question_line(question: &QuestionView, language: AppLanguage) -> Line {
     let text = question.text.lines().next().unwrap_or_default();
     Line::hit(
-        format!(
-            "  {}{} {} {text}",
-            if question.focus { "▶" } else { "" },
-            question.id,
-            question.asker
-        ),
+        format!("  {} {} {text}", question.id, question.asker),
         FG,
         Hit::Pending(question.id.clone()),
     )

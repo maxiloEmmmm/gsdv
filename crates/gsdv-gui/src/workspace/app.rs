@@ -123,8 +123,6 @@ mod app_dialogs;
 
 #[path = "app_nmk.rs"]
 mod app_nmk;
-#[path = "app_nmk_detail.rs"]
-mod app_nmk_detail;
 #[path = "app_nmk_doc.rs"]
 mod app_nmk_doc;
 #[path = "app_nmk_edit.rs"]

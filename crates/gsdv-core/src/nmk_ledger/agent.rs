@@ -3,7 +3,7 @@
 use super::{Conversation, Ledger, LedgerError};
 use crate::agent::AgentKind;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The rules of one role from assets/nmk-rules: common.md, then the role's file.
 /// Example: role_rules!("k") -> "# NMK · 所有角色 … # K …".
@@ -91,6 +91,10 @@ pub struct Agent {
     /// "5d1c…"}: what `--as k13 history` prints. Written by `conversation.rs`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub former_ks: BTreeMap<String, Conversation>,
+    /// The pending items its present session was given (`workspace/nmk/pending.rs`), e.g. ["d1"].
+    /// Written by `question.rs`, emptied with the session (`conversation.rs`, a launch).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub told: BTreeSet<String>,
     /// An M its NS's Main (`m stop`) or the user stopped; gsdv does not start it again by
     /// itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -113,6 +117,7 @@ impl Agent {
             former: None,
             ks: BTreeMap::new(),
             former_ks: BTreeMap::new(),
+            told: BTreeSet::new(),
             stopped_by_main: false,
         }
     }

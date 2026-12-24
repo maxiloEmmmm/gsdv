@@ -30,7 +30,7 @@ fn busy_ledger() -> Ledger {
     let id = ledger
         .ask(QuestionDraft::ask(asker, Some(&change), "CSV?"), 3)
         .unwrap();
-    ledger.focus(&id).unwrap();
+    ledger.note_told("c-main", vec![id.clone()]);
     ledger
 }
 

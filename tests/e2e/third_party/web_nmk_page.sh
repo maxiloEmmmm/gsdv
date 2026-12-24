@@ -16,10 +16,10 @@
 # input     /api/nmk/agent/input to the stopped m1 (agent page) starts it; the text plus Enter
 #           reach its terminal; m2 likewise.
 # pending   m1 and m2 ask; the socket pushes the 待确认 list grouped by NS (Main d1, Shop d2).
-# click     POST /api/nmk/action pending d2: Shop's focus, c-shop starts and gets d2 with its
+# click     POST /api/nmk/action pending d2: c-shop starts and gets d2 with its
 #           closing prompt exactly once (a second click sends nothing); the journal's pending
-#           rows say web, and the desktop's center and detail stay as they were (no `center`
-#           journal row, c-shop not on screen, no detail in the snapshot).
+#           rows say web, and the desktop's center stays as it was (no `center`
+#           journal row, c-shop not on screen).
 # open_ns   POST open_ns main starts c-main (Claude) by resuming its recorded session
 #           (`--resume <id>`, one launch, no new session); the desktop's center still unchanged;
 #           c-main's session socket streams (the page's conversation), and text from the page
@@ -179,7 +179,7 @@ begin
     t.check(shop['m'].map { |m| m['id'] } == ['m2'] && n_lines.(shop) == [['n2 · api', 0, false, 'n2']], 'tabs of Shop', shop)
     titles = main['tree'].map { |row| row['title'] }
     t.check(!titles.include?('已完成步骤') && main['tree'].all? { |row| row.key?('depth') }, 'unfinished tree only', main['tree'])
-    t.check(page['pending'].empty? && page['pause'].nil? && !page.key?('detail'), 'nothing pending yet', page)
+    t.check(page['pending'].empty? && page['pause'].nil?, 'nothing pending yet', page)
     pushes = socket("/api/nmk/ws?#{query}")
     first = message(pushes)
     t.check(first['ns'].map { |ns| ns['id'] } == %w[main shop], 'the socket sends the snapshot', first)
@@ -225,7 +225,7 @@ begin
     groups = pushed['pending'].map { |group| [group['ns'], group['main'], group['items'].map { |q| q['id'] }] }
     t.check(groups == [['main', 'c-main', ['d1']], ['shop', 'c-shop', ['d2']]], 'pending grouped by NS', groups)
     d1 = pushed['pending'][0]['items'][0]
-    t.check(d1['asker'] == 'm1' && d1['options'] == ['只要 CSV', 'CSV 和 Excel'] && d1['recommend'] == '只要 CSV', 'd1 fields', d1)
+    t.check(d1.values_at('asker', 'text') == ['m1', '导出要不要支持 Excel？'], 'd1 fields', d1)
     t.check(pushed['ns'].map { |ns| ns['pending'].size } == [1, 1], 'each NS counts its own', pushed['ns'])
     first = t.wait_for('both questions on the overview socket', 40) do
       update = message(looks)
@@ -239,22 +239,18 @@ begin
     # click: the §6 flow through the API; the desktop's center is not the page's.
     centers = t.events('center').size
     t.check(action(type: 'pending', id: 'd2') == 200, 'pending d2 accepted')
-    t.saved('focus d2') { |l| l.dig('ns', 'shop', 'focus') == 'd2' }
-    t.wait_for('c-shop got d2', 60) { typed(t, 'c-shop', '这是待确认 d2：列名用中文还是英文？').positive? }
-    text = t.rows('c-shop', '.inputs').find { |row| row['text'].include?('这是待确认 d2') }['text']
-    t.check(text.include?('用户回复 done 时执行 `gsdv nmk answer d2 <结论>`'), 'd2 closing prompt', text)
-    focused = t.wait_for('d2 focused in the snapshot') { (current = snapshot) && current['pending'][1]['items'][0]['focus'] && current }
-    t.check(!focused.key?('detail'), 'no detail in the snapshot', focused)
+    t.wait_for('c-shop got d2', 60) { typed(t, 'c-shop', '### d2 列名用中文还是英文？').positive? }
+    text = t.rows('c-shop', '.inputs').find { |row| row['text'].include?('### d2 ') }['text']
+    t.check(text.include?('提交：`gsdv nmk answer d2 <结论>`'), 'd2 closing prompt', text)
     t.check(action(type: 'pending', id: 'd2') == 200, 'second click accepted')
-    t.wait_for('journal: second click') { t.events('pending').count { |row| row['question'] == 'd2' } == 2 }
     sleep 2
-    t.check(typed(t, 'c-shop', '这是待确认 d2') == 1, 'd2 pasted exactly once', t.rows('c-shop', '.inputs'))
+    t.check(typed(t, 'c-shop', '### d2 ') == 1, 'd2 pasted exactly once', t.rows('c-shop', '.inputs'))
     t.check(t.pids('c-main').empty?, 'the other NS main dialogue stays down')
-    t.check(t.events('pending').select { |row| row['question'] == 'd2' }.all? { |row| row['origin'] == 'web' }, 'pending rows from the web',
+    t.check(t.events('pending').map { |row| row.values_at('questions', 'origin') } == [[['d2'], 'web']], 'pending rows from the web',
             t.events('pending'))
     t.check(t.events('center').size == centers, 'the desktop center unchanged by the web click', t.events('center'))
     t.check(!t.screen.include?('native session c-shop'), 'c-shop not in the desktop center', t.screen)
-    puts 'ok click: focus d2, c-shop started and got d2 once; the desktop center unchanged'
+    puts 'ok click: c-shop started and got d2 once; the desktop center unchanged'
 
     # open_ns: a click on an NS starts its main dialogue, resuming its recorded Claude session.
     t.check(action(type: 'open_ns', ns: 'main') == 200, 'open_ns accepted')

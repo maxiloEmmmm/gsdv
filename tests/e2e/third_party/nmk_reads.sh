@@ -202,7 +202,6 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     now = (Time.now.to_f * 1000).to_i
     ledger = JSON.parse(File.read(ledger_path))
     ledger['ns']['search'] = {label: 'Search'}
-    ledger['ns']['main']['focus'] = 'd1'
     ledger['agents'].merge!(
       'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'n2' => {ns: 'main', role: 'n', label: 'spare'},
       'm1' => {ns: 'main', role: 'm', label: 'billing'}, 'm2' => {ns: 'main', role: 'm', label: 'export'},
@@ -249,7 +248,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     # 3. status: N with its M, M rows with K, unread, open changes and states; the stall of m3
     # (unclaimed c3, nothing unread, not running) and the idle m2 with unclaimed c2.
     text = out('c-main', ['status'])
-    check(text.include?('NS Main（main）· 主对话 c-main 在跑 · 待确认 2（焦点 d1） · 在途 2'), 'status NS line', text)
+    check(text.include?('NS Main（main）· 主对话 c-main 在跑 · 待确认 2 · 在途 2'), 'status NS line', text)
     check(text.include?('N n1「ui」在跑 → m1') && text.include?('N n2「spare」休眠 → 未绑定 M'), 'status N rows', text)
     check(text.match?(/M m2「export」在跑·空闲 · K k13\(c1\) · 未读 0 · 在途 2/), 'status m2 row', text)
     check(text.match?(%r{c1 m2/k13 等 d1 (?:\d+ 分钟|刚刚) · #{Regexp.escape(a)}「CSV export」 · 未读 1}), 'status c1 waiting for d1, 1 unread for k13', text)
@@ -344,13 +343,13 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
 
     # 7. questions and question D.
     text = out('c-main', ['questions'])
-    check(text.start_with?('待确认 · NS Main · 2 项') && text.include?('d1 [焦点] m2:k13 · c1 · 只要 CSV 吗？ · 选项 只要 CSV / CSV 和 Excel · 推荐 只要 CSV'), 'questions', text)
+    check(text.start_with?('待确认 · NS Main · 2 项') && text.include?('d1 m2:k13 · c1 · 只要 CSV 吗？ · 选项 只要 CSV / CSV 和 Excel · 推荐 只要 CSV'), 'questions', text)
     text = out('m2', ['questions', '--mine'])
     check(text.include?('m2 及其 K 的 · 1 项') && text.include?('d1 '), 'm2 --mine includes its K', text)
     text = out('m1', ['questions', '--mine'])
     check(text.include?('· 1 项') && text.include?('d2 m1') && !text.include?('d1 '), 'm1 --mine', text)
     text = out('c-main', ['question', 'd1'])
-    check(text.start_with?('d1 · NS Main · 待确认（焦点）') && text.include?('提问 m2:k13 · 变更 c1 ') &&
+    check(text.start_with?('d1 · NS Main · 待确认 ·') && text.include?('提问 m2:k13 · 归 ') &&
           text.include?("选项：1. 只要 CSV  2. CSV 和 Excel") && text.include?("说明：\n## 取舍"), 'question D in full', text)
     puts 'ok questions: NS list with focus, --mine (M with its K), question D'
 

@@ -4,6 +4,7 @@
 //! dialogue and N share, `plain` for a plain
 //! agent's `gsdv spec`), and the one reply exit, which ends every reply to an M or a K with its
 //! unread line.
+mod answer;
 mod common;
 mod doc;
 mod hand;
@@ -72,7 +73,7 @@ pub(super) fn refuse(text: impl Into<String>) -> Out {
     }
 }
 
-/// A ledger refusal as a command refusal, e.g. NotFocus -> "d150 is not the focus; …".
+/// A ledger refusal as a command refusal, e.g. NotYours -> "d150 is answered by n3".
 fn ledger_error(error: crate::nmk_ledger::LedgerError) -> Out {
     refuse(error.to_string())
 }

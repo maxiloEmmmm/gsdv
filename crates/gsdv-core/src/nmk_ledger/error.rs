@@ -1,4 +1,4 @@
-//! Why a ledger operation was refused, e.g. an answer to a question that is not the focus.
+//! Why a ledger operation was refused, e.g. an answer to a question of another agent.
 use super::AgentRole;
 
 /// A refused ledger operation; the ledger is unchanged. Example: binding n1 to an unknown M ->
@@ -73,19 +73,12 @@ pub enum LedgerError {
     UnknownQuestion(String),
     /// The question is no longer pending, e.g. "d155".
     QuestionClosed(String),
-    /// The question belongs to another NS than the answering Main, e.g. ("d155", "search").
-    WrongNs {
+    /// Another agent talks this question over with the user, e.g. ("d155", "n3").
+    NotYours {
         /// The question, e.g. "d155".
         question: String,
-        /// Its NS, e.g. "search".
-        ns: String,
-    },
-    /// Only the NS's focus (the item the user clicked last) is answerable.
-    NotFocus {
-        /// The question that was answered, e.g. "d150".
-        question: String,
-        /// The current focus, e.g. Some("d155").
-        focus: Option<String>,
+        /// Who answers it, e.g. "n3".
+        by: String,
     },
     /// A "which M" item takes an M, --yes or --no, not a conclusion in words, e.g. "d7".
     NeedsVerdict(String),
@@ -136,11 +129,7 @@ impl std::fmt::Display for LedgerError {
             Self::NotDeclared { k, change } => write!(f, "{k} is not declared on {change}"),
             Self::UnknownQuestion(id) => write!(f, "no question {id}"),
             Self::QuestionClosed(id) => write!(f, "{id} is no longer pending"),
-            Self::WrongNs { question, ns } => write!(f, "{question} belongs to NS {ns}"),
-            Self::NotFocus { question, focus } => match focus {
-                Some(focus) => write!(f, "{question} is not the focus; the user is on {focus}"),
-                None => write!(f, "{question} is not the focus; the user has none open"),
-            },
+            Self::NotYours { question, by } => write!(f, "{question} is answered by {by}"),
             Self::NeedsVerdict(id) => write!(f, "{id} takes an M's ID, --yes or --no"),
             Self::NoVerdict(id) => write!(f, "{id} takes a text answer"),
             Self::GateOpen(id) => write!(

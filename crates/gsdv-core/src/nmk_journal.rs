@@ -71,9 +71,8 @@ pub enum NmkEvent {
     /// The user lifted the workspace pause (「确认恢复」), e.g. {"by":"user","reported_by":
     /// "m1:k13","reason":"disk full"}.
     Resume,
-    /// The user clicked a 待确认 item: it became its NS's focus and went to the main dialogue,
-    /// e.g. {"question":"d155","ns":"main","agent":"c-main","sent":true,"origin":"web"} (sent
-    /// false: that process already had it; origin desktop or web).
+    /// The user opened an agent with 待确认 items its session did not have, and it was given them,
+    /// e.g. {"agent":"n3","questions":["d1","d4"],"origin":"web"} (origin desktop or web).
     Pending,
     /// The desktop's NMK center changed (only desktop actions and the stop of the shown process
     /// write it), e.g. {"agent":"c-main"}, {"doc":"shop#p1"}, {"revision":17} or {}

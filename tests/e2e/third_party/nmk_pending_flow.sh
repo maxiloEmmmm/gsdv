@@ -1,124 +1,127 @@
 #!/bin/sh
-# The 待确认 click flow of docs/nmk-v2.md §6 through the real TUI, socket, ledger and store writer
-# with the fake provider v2 (tests/e2e/fixtures/nmk_provider_v2.rb); regression of §10.1 and
-# pitfall 33. Behaviour is asserted on the ledger, the journal and the fake agents' `.inputs`;
-# the screen only proves the detail panel renders (§10.14):
-#   1. a click on d1 makes it NS Main's focus, starts the main dialogue, pastes d1 with its
-#      context and the closing prompt exactly once (a second click on d1 sends nothing), shows
-#      the main dialogue and d1's detail panel;
-#   2. a click on d2 moves the focus; the main dialogue gets d2 once; answering the older d1 is
-#      refused and d1 stays pending;
-#   3. the main dialogue answers d2 when the user types "done": d2 leaves the list and its
-#      asker m1 gets the answer by mail;
-#   4. "done" typed into an N reaches the N and changes nothing in the ledger;
-#   5. two items clicked while the main dialogue still starts: only the last one is pasted, what
-#      the user typed meanwhile arrives too; the first stays pending.
+# 待确认 items go to the agent that answers them (docs/nmk-v2.md §6), through the real TUI, socket,
+# ledger and store writer with the fake provider v2 (tests/e2e/fixtures/nmk_provider_v2.rb).
+# Asserted on the ledger, the journal and the fake agents' `.inputs`:
+#   1. a click on d1, about a step of task 导出 without any N, creates that task's N and opens it;
+#      it gets every item of the task (d1, d2) in one line, not d3 (about no document) nor d5 (of
+#      another task); the main dialogue is not started; the file says how to work through them;
+#   2. another click on them, or on the N, brings nothing again; of a new item d4 only that one;
+#      after a restart of gsdv the same session gets nothing again, and a click before the lease check answered waits for it;
+#   3. the N answers its own, not d3 and not d5; the asker gets the mail; the NS's main dialogue may
+#      answer them too; `questions --mine` lists what is each one's;
+#   4. a click on the NS gives its main dialogue d3;
+#   5. d5, whose task has no N, goes to the N of its repository once there is one.
 # Example: tests/e2e/third_party/nmk_pending_flow.sh [path/to/gsdv]
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
 require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
 
-LEDGER = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'm1' => {ns: 'main', role: 'm', label: 'alpha'}},
-          serials: {n: 1, m: 1}}
+STEP = ->(id, title) { "## [ ]#{id} #{title}\n\n#{title}。\n\n### 需要验证如下\n#### #{title} case\n可用。\n" }
+LEDGER = {agents: {'m1' => {ns: 'main', role: 'm', label: 'alpha'}}, serials: {m: 1},
+          branches: {repos: {'' => 'main'}}, doc_owner: {'workspace#p001' => 'm1'}}
 
 NmkV2Tui.run('pending-flow', LEDGER) do |t|
+  t.add_files('gsdv-spec/ps/p001.shop/t001.task-export.md' => "# 导出\n\n导出订单。\n\n#{STEP.('aaaaa1', '导出CSV')}",
+              'gsdv-spec/ps/p001.shop/t002.task-import.md' => "# 导入\n\n导入订单。\n\n#{STEP.('bbbbb1', '导入CSV')}")
   t.start
-  # The asker: m1 puts two questions on the pending list.
+  t.baseline
   t.open('m1')
+  changes = %w[aaaaa1 bbbbb1].map do |step|
+    row = t.run('m1', ['start', "workspace#p001/#{step == 'aaaaa1' ? 't001' : 't002'}/#{step}"])
+    t.check(row['status'].zero?, "m1 starts #{step}", row)
+    row['out'][/\bc\d+\b/]
+  end
   detail = File.join(t.run_dir, 'detail.md')
   File.write(detail, "用户上次说过只要 CSV。\n")
-  row = t.run('m1', ['ask', '导出要不要支持 Excel？', '--option', '只要 CSV', '--option', 'CSV 和 Excel',
-                     '--recommend', '只要 CSV', '--detail-file', detail])
-  t.check(row['status'].zero?, 'm1 asks d1', row)
-  t.check(t.run('m1', ['ask', '列名用中文还是英文？'])['status'].zero?, 'm1 asks d2')
-  t.saved('d1 and d2 pending') { |l| %w[d1 d2].all? { |id| l.dig('questions', id, 'state', 'state') == 'pending' } }
-  # The main dialogue's typed lines (pastes submitted with Enter) that carry `text`.
-  got = ->(text) { t.rows('c-main', '.inputs').count { |r| r['via'] == 'terminal' && r['text'].include?(text) } }
+  ask = ->(*argv) { t.check(t.run('m1', ['ask', *argv])['status'].zero?, "ask #{argv.first}") }
+  ask.('要不要支持 Excel？', '--option', '只要 CSV', '--option', 'CSV 和 Excel', '--recommend', '只要 CSV', '--detail-file', detail, '--change', changes[0])
+  ask.('列名用中文还是英文？', '--change', changes[0])
+  ask.('要不要再加一个 M？')
+  t.saved('d1 d2 d3 pending') { |l| %w[d1 d2 d3].all? { |id| l.dig('questions', id, 'state', 'state') == 'pending' } }
+  given = ->(id) { t.rows(id, '.inputs').select { |row| row['via'] == 'terminal' && row['text'].include?('待确认里有') } }
+  answered = ->(id) { t.ledger.dig('questions', id, 'state', 'state') == 'answered' }
 
-  # 1. Click d1: focus, the main dialogue resumes and gets d1 once, the detail panel opens.
+  # 1.
   t.keys('F7')
   t.click_text(/d1 m1 /)
-  t.saved('focus d1') { |l| l.dig('ns', 'main', 'focus') == 'd1' }
-  t.wait_for('c-main got d1', 60) { got.('这是待确认 d1：导出要不要支持 Excel？').positive? }
-  text = t.rows('c-main', '.inputs').find { |r| r['text'].include?('这是待确认 d1') }['text']
-  ['提问者：m1', '选项：只要 CSV / CSV 和 Excel', '推荐：只要 CSV', '说明：用户上次说过只要 CSV。',
-   '用户回复 done 时执行 `gsdv nmk answer d1 <结论>`，只处理这一项'].each do |part|
-    t.check(text.include?(part), "d1 text has #{part}", text)
-  end
-  t.find_text('Awaiting reply d1')
-  t.find_text('导出要不要支持 Excel？')
-  t.find_text('Main · Main dialogue (c-main)')
-  t.wait_for('journal: d1 sent') { t.events('pending').any? { |r| r['question'] == 'd1' && r['sent'] } }
-  t.click_text(/d1 m1 /)
-  t.wait_for('journal: second click') { t.events('pending').count { |r| r['question'] == 'd1' } == 2 }
-  sleep 2
-  t.check(got.('这是待确认 d1') == 1, 'd1 pasted exactly once', t.rows('c-main', '.inputs'))
-  t.check(t.events('pending').last['sent'] == false, 'the second click sends nothing', t.events('pending'))
-  puts 'ok a click focuses d1, resumes the main dialogue, pastes d1 once, opens its detail'
+  ledger = t.saved('the task\'s N') { |l| l['agents'].any? { |_, agent| agent['node'] == 'workspace#p001/t001' } }
+  n = ledger['agents'].find { |_, agent| agent['node'] == 'workspace#p001/t001' }.first
+  t.wait_for('its items', 60) { given.(n).any? }
+  text = given.(n).first['text']
+  ['待确认里有 2 项', '### d1 要不要支持 Excel？', "提问者：m1；变更 #{changes[0]}；文档 workspace#p001/t001/aaaaa1（", '选项：只要 CSV / CSV 和 Excel',
+   '提问者的推荐：只要 CSV', '说明：用户上次说过只要 CSV。', '提交：`gsdv nmk answer d1 <结论>`', '### d2 列名用中文还是英文？',
+   '按 gsdv-ask-me 技能', '不等用户说 done', '`questions --mine`'].each { |part| t.check(text.include?(part), "the file has #{part}", text) }
+  t.check(!text.include?('d3'), 'd3 is about no document', text)
+  t.find_text(/N export \(#{n}\)/)
+  t.saved('told') { |l| l.dig('agents', n, 'told') == %w[d1 d2] }
+  t.check(t.pids('c-main').empty?, 'the main dialogue has nothing to do with it')
+  row = t.events('pending').last
+  t.check(row.values_at('agent', 'questions', 'origin') == [n, %w[d1 d2], 'desktop'], 'journal', row)
+  puts 'ok a click on an item opens its document\'s N, new here, with every item of the document'
 
-  # 2. Click d2: the focus moves; answering the older d1 is refused.
+  # 2.
+  t.keys('F7')
   t.click_text(/d2 m1 /)
-  t.saved('focus d2') { |l| l.dig('ns', 'main', 'focus') == 'd2' }
-  t.wait_for('c-main got d2', 60) { got.('这是待确认 d2：列名用中文还是英文？').positive? }
-  t.find_text('Awaiting reply d2')
-  row = t.run('c-main', ['answer', 'd1', '只要 CSV'])
-  t.check(!row['status'].zero?, 'answering the older d1 is refused', row)
-  t.check(t.ledger.dig('questions', 'd1', 'state', 'state') == 'pending', 'd1 stays pending')
-  sleep 1
-  t.check(got.('这是待确认 d2') == 1 && got.('这是待确认 d1') == 1, 'each item pasted once', t.rows('c-main', '.inputs'))
-  puts 'ok the last click wins; the older item cannot be answered'
-
-  # 3. The user says done: the main dialogue answers d2, d2 leaves the list, m1 gets the answer.
-  File.write(t.peer('c-main', '.on-line.new'), ['answer', 'd2', '列名用中文'].to_json)
-  File.rename(t.peer('c-main', '.on-line.new'), t.peer('c-main', '.on-line'))
-  t.keys('done', 'Enter')
-  t.wait_for('c-main got done') { t.rows('c-main', '.inputs').any? { |r| r['via'] == 'terminal' && r['text'] == 'done' } }
-  t.saved('d2 answered') { |l| l.dig('questions', 'd2', 'state', 'state') == 'answered' }
-  t.check(t.rows('c-main', '.runs').last['status'].zero?, 'answer d2 accepted', t.rows('c-main', '.runs').last)
-  ledger = t.saved('mail to m1') { |l| (l['mail'] || []).any? { |m| m['m'] == 'm1' && m['text'].include?('d2 answered: 列名用中文') } }
-  t.check(ledger.dig('ns', 'main', 'focus').nil?, 'the focus is cleared', ledger['ns'])
-  t.check(ledger.dig('questions', 'd1', 'state', 'state') == 'pending', 'd1 still pending')
-  t.wait_for('d2 leaves the list') { !t.screen.include?('d2 m1 ') }
-  File.delete(t.peer('c-main', '.on-line'))
-  puts 'ok done: the main dialogue answers, the item leaves, the asker gets mail'
-
-  # 4. "done" typed into an N changes nothing.
-  questions = t.ledger['questions']
-  mail = t.ledger['mail']
-  t.open('n1')
-  t.keys('done', 'Enter')
-  t.wait_for('n1 got done') { t.rows('n1', '.inputs').any? { |r| r['via'] == 'terminal' && r['text'] == 'done' } }
-  sleep 2
-  t.check(t.ledger['questions'] == questions && t.ledger['mail'] == mail, 'an N "done" changes no question or mail')
-  t.check(t.rows('c-main', '.inputs').count { |r| r['text'] == 'done' } == 1, 'the main dialogue got no second done')
-  puts 'ok done typed into an N changes nothing in the ledger'
-
-  # 5. Two clicks before the main dialogue reads keys: only the second item is pasted.
-  # The fake CLI waits for <peer>.hold to go before it leaves canonical mode.
+  t.find_text(/N export \(#{n}\)/)
+  sleep 1.5
+  t.check(given.(n).size == 1, 'nothing twice', given.(n))
+  ask.('分隔符用什么？', '--change', changes[0])
+  ask.('导入要不要去重？', '--change', changes[1])
+  t.saved('d4 d5 pending') { |l| l.dig('questions', 'd5', 'state', 'state') == 'pending' }
+  t.keys('F7')
+  t.open_doc_n('main', 'export')
+  t.wait_for('the new item', 60) { given.(n).size == 2 }
+  text = given.(n).last['text']
+  t.check(text.include?('待确认里有 1 项') && text.include?('### d4 分隔符用什么？'), 'only the new one', text)
+  t.saved('told') { |l| l.dig('agents', n, 'told') == %w[d1 d2 d4] }
+  # Clicked before the lease check answered: the click waits.
+  LeaseGate.hold(t.workspace)
   t.restart
-  t.wait_for('m1 idle again') { t.pids('m1').any? }
-  t.open('m1') unless t.alive?(t.pids('m1').last)
-  t.check(t.run('m1', ['ask', '要不要分页？'])['status'].zero?, 'm1 asks d3')
-  t.saved('d3 pending') { |l| l.dig('questions', 'd3', 'state', 'state') == 'pending' }
-  File.write(t.peer('c-main', '.hold'), '')
-  launches = t.pids('c-main').size
-  seen = t.rows('c-main', '.inputs').size
   t.keys('F7')
   t.click_text(/d1 m1 /)
-  t.wait_for('c-main starting') { t.pids('c-main').size > launches }
-  t.saved('focus d1') { |l| l.dig('ns', 'main', 'focus') == 'd1' }
-  t.keys('-l', 'hi ')
-  t.click_text(/d3 m1 /)
-  t.saved('focus d3') { |l| l.dig('ns', 'main', 'focus') == 'd3' }
-  t.check(t.rows('c-main', '.inputs').size == seen, 'nothing written while the CLI starts')
-  File.delete(t.peer('c-main', '.hold'))
-  t.wait_for('c-main got d3', 60) { got.('这是待确认 d3：要不要分页？').positive? }
-  sleep 2
-  fresh = t.rows('c-main', '.inputs').drop(seen).map { |r| r['text'] }
-  t.check(fresh.size == 1 && fresh.first.start_with?('hi 这是待确认 d3') && !fresh.first.include?('d1'), 'only d3 pasted, after what the user typed', fresh)
-  t.check(t.ledger.dig('questions', 'd1', 'state', 'state') == 'pending', 'd1 stays pending')
-  puts 'ok two clicks while the main dialogue starts: only the last is pasted'
+  sleep 1
+  t.check(t.pids(n).size == 1, 'nothing starts before the check')
+  LeaseGate.answer(t.workspace, "## gsdv\n\n#{LeaseGate::LINE}\n")
+  t.wait_for('the N again', 60) { t.pids(n).size == 2 }
+  sleep 3
+  t.check(given.(n).size == 2, 'its session has them', given.(n))
+  puts 'ok each item once per session: opened again nothing, a new item alone, nothing after a restart'
+
+  # 3.
+  t.check(t.run(n, ['questions', '--mine'])['out'].scan(/^d\d+/) == %w[d1 d2 d4], 'its own')
+  %w[d3 d5].each do |id|
+    row = t.run(n, ['answer', id, '好'])
+    t.check(row['status'] == 1 && row['err'].include?("#{id} is answered by c-main"), "#{id} is not its", row)
+  end
+  row = t.run(n, ['answer', 'd1', '只要 CSV'])
+  t.check(row['status'].zero? && row['out'].include?('m1 会在信箱里读到'), 'd1 answered', row)
+  ledger = t.saved('mail to m1') { |l| (l['mail'] || []).any? { |m| m['m'] == 'm1' && m['text'].include?('d1 answered: 只要 CSV') } }
+  t.check(ledger.dig('agents', n, 'told') == %w[d2 d4], 'a closed item is told to no one', ledger['agents'][n])
+  t.wait_for('d1 leaves the list') { !t.screen.include?('d1 m1 ') }
+  puts 'ok the N answers its own items only'
+
+  # 4.
+  t.open('c-main')
+  t.wait_for('d3 for the main dialogue', 60) { given.('c-main').any? }
+  text = given.('c-main').first['text']
+  t.check(text.include?('待确认里有 1 项') && text.include?('### d3 要不要再加一个 M？'), 'd3 alone', text)
+  t.check(t.run('c-main', ['questions', '--mine'])['out'].scan(/^d\d+/) == %w[d3], 'its own')
+  t.check(t.run('c-main', ['answer', 'd2', '中文'])['status'].zero?, 'the main dialogue may answer an item of its NS')
+  t.saved('d2 answered') { answered.('d2') }
+  puts 'ok an item about no document goes to the main dialogue'
+
+  # 5.
+  t.keys('F7')
+  # The row of a repository with one project is the repository's.
+  t.open_doc_n('main', 'workspace')
+  ledger = t.saved('the repository\'s N') { |l| l['agents'].any? { |_, agent| agent['node'] == 'workspace' } }
+  project = ledger['agents'].find { |_, agent| agent['node'] == 'workspace' }.first
+  t.wait_for('d5 for it', 60) { given.(project).any? }
+  text = given.(project).first['text']
+  t.check(text.include?('待确认里有 1 项') && text.include?('### d5 导入要不要去重？'), 'd5 alone, d4 is the task\'s', text)
+  t.check(t.run('c-main', ['question', 'd5'])['out'].include?("归 #{project}"), 'question D names it')
+  puts 'ok an item goes to the nearest N above its document'
   puts 'PASS nmk_pending_flow'
 end
 RUBY

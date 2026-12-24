@@ -14,7 +14,7 @@ import { sessionEvents } from "../sessionEvents";
 import { withSessionMarkdown } from "../sessionMarkdown";
 import { renderSessionMermaid } from "../sessionMermaid";
 import NmkPage from "./NmkPage.jsx";
-import { renderNmkDetail, renderNmkPanels } from "./NmkPanels.jsx";
+import { renderNmkPanels } from "./NmkPanels.jsx";
 
 /**
  * Max distance from the bottom (px) at which the session view keeps following.
@@ -643,7 +643,6 @@ export default defineComponent({
         panels: [],
         panelOpen: false,
         // The 待确认 item whose click opened this main dialogue, shown first in the panel view.
-        detail: null,
         panelSocket: null,
         panelTimer: 0,
         title: agent.title,
@@ -1884,18 +1883,14 @@ export default defineComponent({
 
     /**
      * Opens the page of one NMK agent, addressed by its NMK id (main dialogue, N or M; never
-     * K). A 待确认 click passes its item, which opens in the panel view beside the dialogue.
+     * K).
      *
-     * Example: ("ws", "c-main", "Main · Main dialogue", d1) -> c-main's page, d1's detail open.
+     * Example: ("ws", "c-main", "Main · Main dialogue") -> c-main's page.
      */
-    function openNmkAgent(workspaceId, agentId, label, detail) {
+    function openNmkAgent(workspaceId, agentId, label) {
       const id = `nmk:${workspaceId}:${agentId}`;
       const existing = tabs.value.find((tab) => tab.id === id);
       if (existing) {
-        if (detail) {
-          existing.detail = detail;
-          existing.panelOpen = true;
-        }
         activateAgentTab(id);
         return;
       }
@@ -1907,8 +1902,6 @@ export default defineComponent({
         workspace,
         agent: { agent_id: agentId, title: label, agent_kind: "codex" },
       });
-      tab.detail = detail ?? null;
-      tab.panelOpen = Boolean(detail);
       tabs.value = tabs.value.concat(tab);
       activateAgentTab(tab.id);
       connectAgentSocket(tab);
@@ -1935,7 +1928,7 @@ export default defineComponent({
           const payload = JSON.parse(event.data);
           tab.panels = Array.isArray(payload?.panels) ? payload.panels : [];
           tab.binding.agent.activity = payload?.activity;
-          if (tab.panels.length === 0 && !tab.detail) {
+          if (tab.panels.length === 0) {
             tab.panelOpen = false;
           }
           refreshTabs();
@@ -1977,20 +1970,6 @@ export default defineComponent({
      */
     function togglePanel(tab) {
       tab.panelOpen = !tab.panelOpen;
-      refreshTabs();
-    }
-
-    /**
-     * Closes the 待确认 detail of an NMK agent tab; the panel view closes with it when the
-     * agent has no Live Panel.
-     *
-     * Example: c-main with d1 open and no panels -> no detail, panel view closed.
-     */
-    function closeDetail(tab) {
-      tab.detail = null;
-      if (tab.panels.length === 0) {
-        tab.panelOpen = false;
-      }
       refreshTabs();
     }
 
@@ -2505,9 +2484,7 @@ export default defineComponent({
       const binding = tab?.binding ?? null;
       const terminalBanner = tab?.error || (tab?.status === "dis" ? "dis" : "");
       const panels = binding?.nmk ? tab.panels : [];
-      // The panel view holds the 待确认 detail (if any) above the agent's Live Panels.
-      const detail = binding?.nmk ? tab.detail : null;
-      const hasPanel = panels.length > 0 || Boolean(detail);
+      const hasPanel = panels.length > 0;
       return (
       <div
         class={{
@@ -2670,8 +2647,8 @@ export default defineComponent({
             <NmkPage
               key={nmkPage.id}
               tab={nmkPage}
-              onOpenAgent={(agentId, label, question) =>
-                openNmkAgent(nmkPage.workspaceId, agentId, label, question)
+              onOpenAgent={(agentId, label) =>
+                openNmkAgent(nmkPage.workspaceId, agentId, label)
               }
             />
           </main>
@@ -2755,7 +2732,6 @@ export default defineComponent({
                 </button>
               </div>
               <div class="remote-shell__panel-body">
-                {detail ? renderNmkDetail(detail, () => closeDetail(tab)) : null}
                 {renderNmkPanels(panels)}
               </div>
             </aside>

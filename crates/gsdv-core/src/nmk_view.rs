@@ -7,7 +7,7 @@
 use crate::nmk_doc_change::NmkDocChange;
 use crate::nmk_doc_diff::Revision;
 use crate::nmk_ledger::{
-    AgentRole, EnvironmentPause, Ledger, MAIN_NS, QKind, QState, Question, main_agent_id,
+    AgentRole, EnvironmentPause, Ledger, MAIN_NS, QKind, Question, main_agent_id,
 };
 use crate::nmk_model::{NmkModels, NmkRequirement};
 use crate::nmk_read::{Flight, Live, MRow, Marks, flight, m_rows, serial, unconnected_note};
@@ -15,7 +15,6 @@ use crate::nmk_tree::{self, Row};
 use crate::spec_graph::Graph;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 #[path = "nmk_view_menu.rs"]
@@ -97,7 +96,6 @@ impl NmkAction {
             | Self::Agent { .. } => true,
             Self::SaveDoc { .. }
             | Self::NewNs { .. }
-            | Self::CloseDetail
             | Self::Pause
             | Self::ResumePause
             | Self::SaveSettings(_) => false,
@@ -149,8 +147,6 @@ pub enum NmkAction {
     },
     /// Click on a 待确认 item: the flow of docs/nmk-v2.md §6, e.g. Pending("d155").
     Pending(String),
-    /// Close the detail panel.
-    CloseDetail,
     /// 「暂停工作区」: landing and `--cmd` runs stop until 「确认恢复」; agents keep running.
     Pause,
     /// 「确认恢复」: lift the workspace pause and resume the NMK line.
@@ -220,7 +216,7 @@ pub struct NRow {
     pub live: Live,
 }
 
-/// A question as the views show it (list row and detail panel), e.g. d155 asked by m1:k13 on
+/// A question as the views show it (its list row), e.g. d155 asked by m1:k13 on
 /// c34 about shop#p1/t1/a1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QuestionView {
@@ -239,22 +235,10 @@ pub struct QuestionView {
     pub node: Option<String>,
     /// That node's readable path, e.g. Some("shop / 导出 / 导出 CSV"); None before a load.
     pub node_path: Option<String>,
-    /// That node's document, joinable with the workspace path.
-    pub document: Option<PathBuf>,
     /// The question.
     pub text: String,
-    /// Choices, e.g. ["只要 CSV", "CSV 和 Excel"].
-    pub options: Vec<String>,
-    /// The asker's recommendation.
-    pub recommend: Option<String>,
-    /// Markdown detail from the asker.
-    pub detail: Option<String>,
     /// Unix milliseconds when it was asked.
     pub at: u64,
-    /// Where it stands (the detail panel stays open after it is answered).
-    pub state: QState,
-    /// It is its NS's focus: the one its main dialogue may answer.
-    pub focus: bool,
 }
 
 /// One NS with everything its row and its three tabs show, e.g. Main: c-main running, 2
@@ -310,8 +294,6 @@ pub struct NmkView {
     pub statuses: BTreeMap<String, String>,
     /// What the center shows.
     pub center: Center,
-    /// The question whose detail panel is open (any state); none beside the overview.
-    pub detail: Option<QuestionView>,
     /// The revision the center shows; None while it shows something else.
     pub revision: Option<Arc<Revision>>,
 }
@@ -450,8 +432,6 @@ pub struct ViewSource<'a> {
     pub statuses: &'a BTreeMap<String, String>,
     /// What the center shows.
     pub center: &'a Center,
-    /// The question whose detail panel is open, e.g. Some("d155").
-    pub detail: Option<&'a str>,
     /// The revision the center shows, e.g. row 17's.
     pub revision: Option<&'a Arc<Revision>>,
 }
@@ -481,14 +461,6 @@ pub fn build(source: &ViewSource<'_>) -> NmkView {
             .collect(),
         statuses: source.statuses.clone(),
         center: source.center.clone(),
-        // The panel goes with its main dialogue; the overview has the whole width.
-        detail: source
-            .detail
-            .filter(|_| *source.center != Center::Overview)
-            .and_then(|id| {
-                let question = ledger.questions.get(id)?;
-                Some(question_view(source, &tree, id, question))
-            }),
         revision: source.revision.cloned(),
         tree,
     }
@@ -574,14 +546,7 @@ fn question_view(
     question: &Question,
 ) -> QuestionView {
     let ledger = source.ledger;
-    let node = match &question.kind {
-        QKind::Route { node } => Some(node.clone()),
-        _ => question
-            .change
-            .as_ref()
-            .and_then(|change| ledger.changes.get(change))
-            .map(|change| change.node.clone()),
-    };
+    let node = ledger.question_node(question).map(str::to_owned);
     let row = node
         .as_deref()
         .and_then(|node| tree.iter().find(|row| !row.reference && row.node == node));
@@ -592,17 +557,8 @@ fn question_view(
         kind: question.kind.clone(),
         change: question.change.clone(),
         node_path: row.map(|row| row.path.clone()),
-        document: row.map(|row| row.document.clone()),
         node,
         text: question.text.clone(),
-        options: question.options.clone(),
-        recommend: question.recommend.clone(),
-        detail: question.detail.clone(),
         at: question.at,
-        state: question.state.clone(),
-        focus: ledger
-            .ns
-            .get(&question.ns)
-            .is_some_and(|ns| ns.focus.as_deref() == Some(id)),
     }
 }

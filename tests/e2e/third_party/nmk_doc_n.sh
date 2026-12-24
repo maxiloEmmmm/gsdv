@@ -23,7 +23,7 @@
 #   4. a finished task sits behind 「finished」, a click there opens its N; a renamed document
 #      renames its N;
 #   5. a ledger of an older gsdv: items for repository, project and task become one, items with
-#      nothing to do and proposals go, also as the NS's focus.
+#      nothing to do and proposals go.
 # Example: tests/e2e/third_party/nmk_doc_n.sh [path/to/gsdv]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -188,6 +188,8 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   puts 'ok one project: one row with its repository, both documents in reach, its own N kept; two: every level'
 
   # 2. Nobody talks: one item, for the topmost document.
+  # The N a click on an item of `node` opens, nil before it.
+  talker = ->(node) { t.ledger['agents'].find { |_, agent| agent['node'] == node }&.first || 'none' }
   plan = 'gsdv-spec/ps/p003.plan'
   steps = ->(title, *ids) { "# #{title}\n\n#{title}。\n\n" + ids.map { |id| "## [ ]#{id} #{id}\n\n#{id}。\n" }.join("\n") }
   ledger = direct.('one item for the project', {"#{plan}/root.md" => "# plan\n\n计划。\n", "#{plan}/t001.task-a.md" => steps.('a', 'aaaaa1', 'aaaaa2'),
@@ -201,12 +203,13 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.check(asked.(ledger).keys == [id], 'a change below adds nothing', asked.(ledger))
   t.keys('F7')
   t.click_text(/#{id} gsdv /)
-  t.wait_for('the item pasted', 60) { t.rows('c-main', '.inputs').any? { |input| input['text'].include?("这是待确认 #{id}：plan 有 4 个 step") } }
-  text = t.rows('c-main', '.inputs').last['text']
-  t.check(text.include?("`gsdv nmk answer #{id} --yes`（交给 m1") && text.include?("`gsdv nmk answer #{id} --no <原因>`"), 'how to settle it', text)
+  t.wait_for('the item pasted', 60) { t.rows(talker.('workspace#p003'), '.inputs').any? { |input| input['text'].include?("### #{id} plan 有 4 个 step") } }
+  text = t.rows(talker.('workspace#p003'), '.inputs').last['text']
+  t.check(text.include?("交给 m1 用 `gsdv nmk answer #{id} --yes`") && text.include?("`gsdv nmk answer #{id} --no <原因>`"), 'how to settle it', text)
+  t.open('c-main')
   t.check(t.run('c-main', ['status'])['out'].include?("⚠ 待指定 M：workspace#p003 没有 M → 待确认 #{id}"), 'status shows it')
   t.check(t.run('c-main', ['docs', 'workspace#p003'])['out'].include?("「plan」 · 未指定 M · 待指定 M（#{id}）"), 'docs shows it on its node')
-  t.check(t.run('c-main', ['questions'])['out'].include?("#{id} [焦点] gsdv · 指定 M：workspace#p003 还没有 M · plan 有 4 个 step"), 'questions lists it')
+  t.check(t.run('c-main', ['questions'])['out'].include?("#{id} gsdv · 指定 M：workspace#p003 还没有 M · plan 有 4 个 step"), 'questions lists it')
   row = t.run('c-main', ['answer', id, 'yes please'])
   t.check(row['status'] == 1 && row['err'].include?('no agent yes please'), 'words name no M', row)
   row = t.run('c-main', ['answer', id, '--yes'])
@@ -229,15 +232,15 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.check(item['kind']['node'] == 'workspace#p004/t001' && item['options'] == %w[m1 m3] && item['recommend'].nil? && item['text'].include?('交给哪个 M'), 'no M fits clearly', item)
   t.keys('F7')
   t.click_text(/#{id} gsdv /)
-  t.saved('the focus') { |l| l.dig('ns', 'main', 'focus') == id }
+  t.saved('given to its N') { |l| l['agents'].values.any? { |a| a['told']&.include?(id) } }
   row = t.run('c-main', ['answer', id, '--yes'])
   t.check(row['status'] == 1 && row['err'].include?("answer #{id} --yes NAME"), '--yes without a recommendation is refused', row)
   ledger = direct.('done, nothing left to ask', {"#{other}/t001.task-x.md" => steps.('x', 'xxxxx1').sub('[ ]', '[x]')}) { |l| asked.(l).empty? }
-  t.check(ledger['questions'][id]['state'].values_at('state', 'by') == %w[withdrawn gsdv] && ledger.dig('ns', 'main', 'focus').nil?, 'the item went with its reason', ledger['questions'][id])
+  t.check(ledger['questions'][id]['state'].values_at('state', 'by') == %w[withdrawn gsdv], 'the item went with its reason', ledger['questions'][id])
   ledger = direct.('a new step asks again', {"#{other}/t001.task-x.md" => steps.('x', 'xxxxx1', 'xxxxx2').sub('[ ]xxxxx1', '[x]xxxxx1')}) { |l| asked.(l).any? }
   id = asked.(ledger).keys.first
   t.click_text(/#{id} gsdv /)
-  t.saved('the focus') { |l| l.dig('ns', 'main', 'focus') == id }
+  t.saved('given to its N') { |l| l['agents'].values.any? { |a| a['told']&.include?(id) } }
   t.check(t.run('c-main', ['answer', id, '--no', '先放着'])['status'].zero?, '--no')
   ledger = t.saved('left without an M') { |l| l.dig('questions', id, 'state', 'state') == 'rejected' }
   t.check(ledger.dig('doc_owner', 'workspace#p004/t001').nil?, 'no owner', ledger['doc_owner'])
@@ -286,13 +289,12 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
                             'd95' => own.({kind: 'proposal', proposal: {type: 'new_m', label: 'gamma'}}, {state: 'pending'}),
                             'd96' => own.({kind: 'confirm_stop_m', m: 'm1'}, {state: 'confirmed', at: 2}))
   value['serials']['question'] = 96
-  value['ns']['main']['focus'] = 'd95'
   File.write(t.ledger_path, JSON.pretty_generate(value))
   t.start
   ledger = t.saved('the old items settled', 60) { |l| asked.(l).keys == ['d90'] }
   states = ->(ids) { ids.map { |one| ledger.dig('questions', one, 'state', 'state') } }
   t.check(states.(%w[d91 d92 d93 d94]) == %w[withdrawn withdrawn answered withdrawn] && (ledger['questions'].keys & %w[d95 d96]).empty?, 'old kinds', ledger['questions'].slice('d91', 'd92', 'd93', 'd94', 'd95', 'd96'))
-  t.check(ledger['questions']['d90']['text'].start_with?('side 有 1 个 step 要做') && ledger.dig('ns', 'main', 'focus').nil?, 'the one left says it in today\'s words', ledger['questions']['d90'])
+  t.check(ledger['questions']['d90']['text'].start_with?('side 有 1 个 step 要做'), 'the one left says it in today\'s words', ledger['questions']['d90'])
   puts 'ok an older ledger: one item left of three levels, the settled and the pointless gone, no proposals'
   puts 'PASS nmk_doc_n'
 end

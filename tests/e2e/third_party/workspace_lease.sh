@@ -141,12 +141,11 @@ if E2eCases.run?('discuss')
     sleep 3
     t.check(gate_item(t) == id, 'the same item after a restart')
     t.click_text(/#{id} gsdv /)
-    got = -> { t.rows('c-main', '.inputs').map { |row| row['text'] }.find { |text| text.include?("这是待确认 #{id}") } }
+    got = -> { t.rows('c-main', '.inputs').map { |row| row['text'] }.find { |text| text.include?("### #{id} ") } }
     text = t.wait_for('c-main got the gate item', 60) { got.() }
     ['gsdv lease setup local', 'gsdv lease setup gsdv', 'lease-acquire、lease-release、lease-take、lease-list', '不用 `answer`'].each do |part|
       t.check(text.include?(part), "the gate text has #{part}", text)
     end
-    t.saved('the gate item is the focus') { |l| l.dig('ns', 'main', 'focus') == id }
     [['answer', id, '只在本机'], ['withdraw', id, '不管了']].each do |argv|
       row = t.run('c-main', argv)
       t.check(row['status'] == 1 && row['err'].include?('closes by itself'), "#{argv.first} refused", row)

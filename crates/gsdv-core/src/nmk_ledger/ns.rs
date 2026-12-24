@@ -13,10 +13,6 @@ pub const MAIN_NS_LABEL: &str = "Main";
 pub struct Ns {
     /// User-visible name, e.g. "Main".
     pub label: String,
-    /// The question the user clicked last in this NS, the only one its Main may answer, e.g.
-    /// Some("d155"). Written only by `question.rs` (focus, answer, withdraw).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub focus: Option<String>,
 }
 
 /// The Main conversation agent of an NS, e.g. "main" -> "c-main", "search" -> "c-search".
@@ -39,7 +35,6 @@ impl Ledger {
     pub fn ensure_main(&mut self) {
         self.ns.entry(MAIN_NS.to_owned()).or_insert_with(|| Ns {
             label: MAIN_NS_LABEL.to_owned(),
-            focus: None,
         });
         for (id, ns) in &self.ns {
             self.agents
@@ -69,7 +64,6 @@ impl Ledger {
             id.to_owned(),
             Ns {
                 label: label.to_owned(),
-                focus: None,
             },
         );
         self.agents

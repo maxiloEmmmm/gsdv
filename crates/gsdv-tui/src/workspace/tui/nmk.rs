@@ -1,8 +1,8 @@
 //! The TUI NMK view (docs/nmk-v2.md §7): on the left the NS as tabs over the shown NS's N / M /
 //! 文档 and the global 待确认 list ([`nmk_side`]), in the center what the runtime shows (the
 //! open agent's terminal, a spec document, drawn by the Markdown workbench "nmk-doc", the
-//! revision of a document change, [`nmk_revision`], or the overview page, [`nmk_overview`]), and
-//! beside it the detail panel of a clicked 待确认 item ([`nmk_detail`]). A right click anywhere, or
+//! revision of a document change, [`nmk_revision`], or the overview page, [`nmk_overview`]). A
+//! right click anywhere, or
 //! `m`, opens the menu ([`nmk_menu`]): the agent's own actions, the overview, the role settings, a
 //! new NS, the pause. Clicks and keys become [`NmkAction`]s for the runtime; only tabs, folds,
 //! scrolling and the keyboard owner are this view's own.
@@ -152,7 +152,7 @@ impl NmkTui {
         (used, changed)
     }
 
-    /// Draw the left part, the center and the detail panel; returns the cursor of the terminal
+    /// Draw the left part and the center; returns the cursor of the terminal
     /// with the keyboard. Example: c-main open -> its Codex screen in the center.
     pub(super) fn draw(
         &mut self,
@@ -191,25 +191,12 @@ impl NmkTui {
             .and_then(|ws| ws.nmk_settings.place.side_width);
         let side = self.edge.draw(frame, area, dragged);
         self.hits = nmk_side::draw(frame, side, &model, &mut self.side, language);
-        let mut center = TuiRect::new(
+        let center = TuiRect::new(
             side.right() + 1,
             area.y,
             area.right().saturating_sub(side.right() + 1),
             area.height,
         );
-        if let Some(question) = &model.detail {
-            let panel = if center.width >= 80 {
-                let width = (center.width / 2).min(48);
-                center.width -= width;
-                TuiRect::new(center.right(), center.y, width, center.height)
-            } else {
-                let height = (center.height / 2).min(14);
-                center.height -= height;
-                TuiRect::new(center.x, center.bottom(), center.width, height)
-            };
-            let hits = nmk_detail::draw(frame, panel, question, language);
-            self.hits.extend(hits);
-        }
         if model.center == Center::Overview {
             if let Some(overview) = app
                 .ctl
@@ -620,7 +607,6 @@ impl NmkTui {
                 self.focus = Focus::Center;
             }
             Hit::Resume => self.act(NmkAction::ResumePause, app),
-            Hit::CloseDetail => self.act(NmkAction::CloseDetail, app),
         }
     }
 

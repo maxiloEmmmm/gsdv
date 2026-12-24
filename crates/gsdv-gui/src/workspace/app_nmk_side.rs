@@ -45,8 +45,6 @@ pub(super) enum Hit {
     Revision(u64),
     /// 「确认恢复」 of the workspace pause.
     Resume,
-    /// 「Close」 of the detail panel.
-    CloseDetail,
     /// 「Close」 of the center (the agent keeps running).
     CloseCenter,
 }
@@ -78,7 +76,7 @@ enum Line {
         icon: Option<egui_antd::OfficialIcon>,
         /// What a click does.
         hit: Hit,
-        /// Highlighted, e.g. the item whose detail is open.
+        /// Highlighted, e.g. the document change that shows.
         selected: bool,
         /// Dimmed text at the right edge, e.g. "12 min ago"; empty shows none.
         age: String,
@@ -429,24 +427,15 @@ fn doc_lines(
     lines
 }
 
-/// A 待确认 row: » marks its NS's focus, its age at the right edge, highlighted while its detail
-/// is open. Example: "»d1 m1:k13 只导出 CSV 吗？   12 min ago".
-fn question_line(model: &NmkView, question: &QuestionView, language: AppLanguage) -> Line {
+/// A 待确认 row, its age at the right edge. Example: "d1 m1:k13 只导出 CSV 吗？   12 min ago".
+fn question_line(question: &QuestionView, language: AppLanguage) -> Line {
     let text = question.text.lines().next().unwrap_or_default();
     Line::Row {
-        text: format!(
-            "{}{} {} {text}",
-            if question.focus { "»" } else { "" },
-            question.id,
-            question.asker
-        ),
+        text: format!("{} {} {text}", question.id, question.asker),
         tone: Tone::Normal,
         icon: None,
         hit: Hit::Pending(question.id.clone()),
-        selected: model
-            .detail
-            .as_ref()
-            .is_some_and(|detail| detail.id == question.id),
+        selected: false,
         age: age(Some(question.at), language),
     }
 }
@@ -466,7 +455,7 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
         any = true;
         lines.push(Line::Text(ns.label.clone(), Tone::Muted));
         for question in &ns.pending {
-            lines.push(question_line(model, question, language));
+            lines.push(question_line(question, language));
         }
     }
     if !any {

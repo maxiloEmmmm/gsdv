@@ -1,5 +1,5 @@
 //! Parsing of the main dialogue's own commands: `ns|n|m new`, bind, unbind, answer, assign,
-//! `m stop|start` (an N shares bind, unbind and assign).
+//! `m stop|start` (an N shares answer, bind, unbind and assign).
 use super::{AnswerBody, AssignTo, Command, NewWhat};
 use anyhow::{Result, anyhow};
 

@@ -113,8 +113,8 @@ impl WorkspaceController {
     /// A click of the page, applied by the NMK runtime right here in the drain (the shared
     /// steps of the desktop's action without its center); a refusal comes back as 409 with the
     /// runtime's reason, and the next snapshot shows the effect.
-    /// Example: {abc, Pending("d1")} -> d1 focused and sent, ok; {abc, Pending("d9")} answered
-    /// already -> 409 `nmk_action_refused` "d9: d9 is no longer pending".
+    /// Example: {abc, Pending("d1")} -> the agent that answers d1 runs and has it, {agent: "n3"};
+    /// {abc, Pending("d9")} answered already -> 409 `nmk_action_refused` "d9: d9 is no longer pending".
     fn remote_nmk_action(&mut self, request: NmkWebAction, reply: Reply) {
         let Some(index) = self.remote_nmk_workspace(&request.workspace_id) else {
             return answer(reply, Err(remote_nmk_not_found()));
@@ -127,15 +127,11 @@ impl WorkspaceController {
             }
         };
         let path = self.workspace.slots[index].data.path.clone();
-        // The page opens the N it clicked, so it is named right away.
-        let (action, agent) = match action {
-            NmkAction::OpenNode { ns, node } => match self.workspace.nmk_n_of(index, &ns, &node) {
-                Ok(id) => (NmkAction::OpenAgent(id.clone()), Some(id)),
-                Err(message) => {
-                    return answer(reply, Err(refused(format!("{node}: {message}"))));
-                }
-            },
-            action => (action, None),
+        // The page opens the agent its click led to, so it is named right away.
+        let (action, agent) = match self.workspace.nmk_named_agent(index, &action) {
+            None => (action, None),
+            Some(Ok(id)) => (NmkAction::OpenAgent(id.clone()), Some(id)),
+            Some(Err(message)) => return answer(reply, Err(refused(message))),
         };
         let done = move |result: Result<(), String>| {
             let done = |()| RemoteApiPayload::Nmk(NmkApiPayload::Done(agent));

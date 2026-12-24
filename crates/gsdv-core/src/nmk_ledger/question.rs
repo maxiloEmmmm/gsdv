@@ -1,10 +1,12 @@
 //! Questions for the user (待确认) of those who are not in front of the user: gsdv, an M or a K.
-//! A Main and an N ask in their own conversation. The user clicks one to make it its NS's focus;
-//! only the focus is answered, by the NS's Main.
+//! A Main and an N ask in their own conversation. Each item has one agent that talks it over with
+//! the user and answers it ([`Ledger::answerer`]): the N of the document it is about, or its NS's
+//! Main when it is about none.
 //! An answer or a withdrawal takes it off the pending list and mails the asker when it is an
 //! M or a K (a K's on its change).
 use super::{AgentRole, Ledger, LedgerError, MAIN_NS, MailKind, main_agent_id};
-use super::{is_k_label, require_text};
+use super::{at_or_below, doc_parent, document_of, is_k_label, require_text};
+use crate::nmk_model::NmkRequirement;
 use serde::{Deserialize, Serialize};
 
 /// Who asked, e.g. K {m: "m1", label: "k13"}; a Main and an N never ask here.
@@ -64,7 +66,7 @@ pub enum QKind {
     },
 }
 
-/// Where a question stands, e.g. Pending until the focus is answered.
+/// Where a question stands, e.g. Pending until it is answered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum QState {
@@ -98,7 +100,7 @@ pub enum QState {
 /// One question, keyed by its ID in [`Ledger::questions`], e.g. "d155".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Question {
-    /// The NS whose Main handles it, e.g. "main".
+    /// Its NS, e.g. "main".
     pub ns: String,
     /// Who asked.
     pub asker: Asker,
@@ -158,7 +160,66 @@ impl QuestionDraft {
     }
 }
 
+/// Who talks a pending item over with the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answerer {
+    /// This agent: an N, or the NS's Main, e.g. "n3".
+    Agent(String),
+    /// The N of this document, which has none yet, e.g. "shop#p1/t1".
+    NewN(String),
+}
+
 impl Ledger {
+    /// The node a question is about: its "which M" node, else its change's. Example: k13's d155 on
+    /// c34 -> "shop#p1/t1/a1"; the lease item -> None.
+    pub fn question_node<'a>(&'a self, question: &'a Question) -> Option<&'a str> {
+        match &question.kind {
+            QKind::Route { node } => Some(node),
+            QKind::Ask | QKind::Gate => {
+                let change = self.changes.get(question.change.as_deref()?)?;
+                Some(&change.node)
+            }
+        }
+    }
+
+    /// Who talks a question over with the user: the N of its document, else of the nearest one
+    /// above it, else a new N of its document; without a document, or with one that is not in the
+    /// loaded `docs` (None: not loaded yet), its NS's Main. Example: d155 on
+    /// step shop#p1/t1/a1 with n1 of shop#p1 and no N of the task -> Agent("n1"); no N at all ->
+    /// NewN("shop#p1/t1"); the lease item -> Agent("c-main").
+    pub fn answerer(&self, question: &Question, docs: Option<&[NmkRequirement]>) -> Answerer {
+        let Some(node) = self.question_node(question) else {
+            return Answerer::Agent(main_agent_id(&question.ns));
+        };
+        let document = document_of(node);
+        let mut at = Some(document);
+        while let Some(node) = at {
+            if let Some(n) = self.n_of(node) {
+                return Answerer::Agent(n.to_owned());
+            }
+            at = doc_parent(node);
+        }
+        if docs.is_some_and(|docs| !docs.iter().any(|doc| doc.spec_id == document)) {
+            return Answerer::Agent(main_agent_id(&question.ns));
+        }
+        Answerer::NewN(document.to_owned())
+    }
+
+    /// Items `ids` were put before agent `id` in its present session: opening it again does not
+    /// bring them again. Example: ("n3", ["d1", "d2"]) -> told [d1, d2].
+    pub fn note_told(&mut self, id: &str, ids: Vec<String>) {
+        if let Some(agent) = self.agents.get_mut(id) {
+            agent.told.extend(ids);
+        }
+    }
+
+    /// Agent `id` starts a new session, which knows no item yet. Example: "n3" told [d1] -> [].
+    pub fn forget_told(&mut self, id: &str) {
+        if let Some(agent) = self.agents.get_mut(id) {
+            agent.told.clear();
+        }
+    }
+
     /// The NS a question lands in, after checking the asker and its change. Example: K m1/k13
     /// on c34 (declared to k13) -> m1's NS; a K without a change -> Err(AskerNeedsChange);
     /// gsdv -> the change's NS, else "main".
@@ -265,19 +326,8 @@ impl Ledger {
         self.ask(draft, at)
     }
 
-    /// The user clicked a pending question: it becomes its NS's focus, replacing any earlier
-    /// one (which stays pending). Example: click d150 then d155 -> focus d155; returns "main".
-    pub fn focus(&mut self, id: &str) -> Result<String, LedgerError> {
-        let question = self.pending_question(id)?;
-        let ns = question.ns.clone();
-        if let Some(record) = self.ns.get_mut(&ns) {
-            record.focus = Some(id.to_owned());
-        }
-        Ok(ns)
-    }
-
     /// A pending question, e.g. "d155" -> Ok; answered -> Err(QuestionClosed).
-    fn pending_question(&self, id: &str) -> Result<&Question, LedgerError> {
+    pub fn pending_question(&self, id: &str) -> Result<&Question, LedgerError> {
         let question = self
             .questions
             .get(id)
@@ -288,37 +338,41 @@ impl Ledger {
         Ok(question)
     }
 
-    /// Check that NS `ns`'s Main may settle `id` now: pending, in that NS and its focus.
-    /// Example: ("main", "d150") while the focus is d155 -> Err(NotFocus).
-    pub(super) fn check_focus(&self, ns: &str, id: &str) -> Result<&Question, LedgerError> {
+    /// Check that agent `by` may settle `id` now: pending, and `by` is its NS's Main or the N of a
+    /// document it is about or below. Example: ("n3" of shop#p1/t1, d155 on shop#p1/t1/a1) -> Ok;
+    /// ("n4" of shop#p1/t2, d155) and (c-search, d155 of main) -> Err(NotYours).
+    pub(super) fn check_answerer(&self, by: &str, id: &str) -> Result<&Question, LedgerError> {
         let question = self.pending_question(id)?;
-        if question.ns != ns {
-            return Err(LedgerError::WrongNs {
+        let agent = self
+            .agents
+            .get(by)
+            .ok_or_else(|| LedgerError::UnknownAgent(by.to_owned()))?;
+        let own = match (&agent.node, self.question_node(question)) {
+            _ if agent.role == AgentRole::Main => agent.ns == question.ns,
+            (Some(document), Some(node)) => at_or_below(node, document),
+            _ => false,
+        };
+        if !own {
+            return Err(LedgerError::NotYours {
                 question: id.to_owned(),
-                ns: question.ns.clone(),
-            });
-        }
-        let focus = self.ns.get(ns).and_then(|record| record.focus.clone());
-        if focus.as_deref() != Some(id) {
-            return Err(LedgerError::NotFocus {
-                question: id.to_owned(),
-                focus,
+                by: match self.answerer(question, None) {
+                    Answerer::Agent(id) => id,
+                    Answerer::NewN(_) => main_agent_id(&question.ns),
+                },
             });
         }
         Ok(question)
     }
 
-    /// Close a question: record its state and drop it as its NS's focus. Example: ("d155",
-    /// Answered) -> off the pending list, focus None.
+    /// Close a question. Example: ("d155", Answered) -> off the pending list, and told to no one
+    /// any more.
     pub(super) fn close_question(&mut self, id: &str, state: QState) {
         let Some(question) = self.questions.get_mut(id) else {
             return;
         };
         question.state = state;
-        if let Some(ns) = self.ns.get_mut(&question.ns)
-            && ns.focus.as_deref() == Some(id)
-        {
-            ns.focus = None;
+        for agent in self.agents.values_mut() {
+            agent.told.remove(id);
         }
     }
 
@@ -343,19 +397,19 @@ impl Ledger {
             .map(Some)
     }
 
-    /// NS `ns`'s Main answers its focus in text: the question closes and the answer is mailed
-    /// to its asker. Example: ("main", "d155", "只要 CSV") asked by k13 on c34 -> mail on c34 "d155
+    /// Agent `by` answers a question in text: it closes and the answer is mailed to its asker
+    /// ([`Ledger::check_answerer`] says who may). Example: ("n3", "d155", "只要 CSV") asked by k13 on c34 -> mail on c34 "d155
     /// answered: 只要 CSV"; a "which M" item -> Err(NeedsVerdict), it is answered through
     /// [`Ledger::answer_which_m`].
     pub fn answer(
         &mut self,
-        ns: &str,
+        by: &str,
         id: &str,
         text: &str,
         at: u64,
     ) -> Result<Option<u64>, LedgerError> {
         require_text(text)?;
-        let question = self.check_focus(ns, id)?;
+        let question = self.check_answerer(by, id)?;
         match &question.kind {
             QKind::Route { .. } => {
                 return Err(LedgerError::NeedsVerdict(id.to_owned()));

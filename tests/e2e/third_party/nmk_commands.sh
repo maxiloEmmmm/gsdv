@@ -95,7 +95,7 @@ NmkV2Tui.run('commands', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   ledger = t.saved('all of it') { |l| l.dig('agents', 'c-search', 'role') == 'main' }
   t.check(ledger['agents'].slice('m3', 'n3').transform_values { |a| a.values_at('ns', 'label') } == {'m3' => %w[main gamma], 'n3' => %w[main spare]}, 'm3 and n3', ledger['agents'])
   t.check(ledger['bindings'].include?({'n' => 'n1', 'm' => 'm1'}) && ledger['bindings'].none? { |b| b['n'] == 'n3' }, 'bindings', ledger['bindings'])
-  t.check(ledger.fetch('questions', {}).empty? && ledger.dig('ns', 'main', 'focus').nil?, 'nothing in 待确认', ledger['questions'])
+  t.check(ledger.fetch('questions', {}).empty?, 'nothing in 待确认', ledger['questions'])
   t.open('c-search')
   no.('c-search', %w[ns new other], "NS Main's main dialogue")
   no.('c-search', %w[bind n1 m1], 'belongs to NS main')

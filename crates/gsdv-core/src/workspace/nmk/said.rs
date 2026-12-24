@@ -47,7 +47,7 @@ impl Said {
                 self.submit();
             }
             // gsdv's own words; the Enter after them submits what the user typed before.
-            NmkInput::Pending(_) => self.submit(),
+            NmkInput::Pending { .. } => self.submit(),
         }
     }
 

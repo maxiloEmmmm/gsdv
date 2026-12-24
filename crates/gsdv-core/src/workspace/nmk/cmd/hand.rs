@@ -78,7 +78,7 @@ pub(super) fn answer(
 ) -> Handled {
     let (ledger, docs) = rt.nmk_ledger_and_docs(caller.index).map_err(refuse)?;
     let given = ledger
-        .answer_which_m(&caller.ns, id, pick, docs, at)
+        .answer_which_m(&caller.agent, id, pick, docs, at)
         .map_err(ledger_error)?;
     let label = ledger.agents[&given.m].label.clone();
     let listed = hand_over(rt, caller, &given.node, &given.m, at)?;

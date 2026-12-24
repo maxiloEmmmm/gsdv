@@ -16,7 +16,7 @@ pub const HANDOVER_TEXT: &str = "你换了供应商，这是新会话，之前�
 
 /// The first prompt of a document's N in a new session: the user just clicked the document. Example:
 /// `codex … NODE_TEXT` after a click on task 「导出」 without an N; its role prompt names the document.
-pub const NODE_TEXT: &str = "用户刚点开你负责的那份文档。先运行 `\"${GSDV_BIN:-gsdv}\" nmk rules` 读规则，再读角色提示里写的那份文档，用 `\"${GSDV_BIN:-gsdv}\" nmk docs <文档 ID>` 看它的归属和进度。看完只用一句话说它现在到哪，然后等用户；用户开口之前不做别的。";
+pub const NODE_TEXT: &str = "用户刚点开你负责的那份文档。先运行 `\"${GSDV_BIN:-gsdv}\" nmk rules` 读规则，再读角色提示里写的那份文档，用 `\"${GSDV_BIN:-gsdv}\" nmk docs <文档 ID>` 看它的归属和进度。看完只用一句话说它现在到哪，然后等用户；用户开口之前不做别的。gsdv 接着给你待确认时，照它做。";
 
 /// The nudge for unread mail: look at the inbox, with the command.
 /// Example: what `codex queue --message=…` carries.

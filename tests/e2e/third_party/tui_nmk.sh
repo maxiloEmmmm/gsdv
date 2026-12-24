@@ -405,9 +405,8 @@ NmkV2Tui.run('tui-overview', PAST) do |t|
 
   # The click on it is the 待确认 click.
   t.click(asked[0] + 2, asked[1])
-  t.saved('d1 the focus') { |l| l.dig('ns', 'main', 'focus') == 'd1' }
   t.find_text('Main · Main dialogue (c-main)')
-  t.wait_for('journal: d1 sent') { t.events('pending').last&.values_at('question', 'agent', 'sent') == ['d1', 'c-main', true] }
+  t.wait_for('journal: d1 sent') { t.events('pending').last&.values_at('questions', 'agent') == [['d1'], 'c-main'] }
   t.check(t.run('c-main', ['answer', 'd1', '改名'])['status'].zero?, 'c-main answers d1')
   t.keys('F7')
   open_page.call

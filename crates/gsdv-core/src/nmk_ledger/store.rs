@@ -18,7 +18,7 @@ pub fn path(workspace: &Path) -> Option<PathBuf> {
 const DROPPED_KINDS: [&str; 2] = ["proposal", "confirm_stop_m"];
 
 /// Parse a ledger and make sure Main is there. Example: "{}" -> an empty ledger with NS "main"; one
-/// with a pending proposal d3 as Main's focus -> neither d3 nor the focus.
+/// with a pending proposal d3 -> without d3.
 pub fn parse(text: &str) -> serde_json::Result<Ledger> {
     let mut json: serde_json::Value = serde_json::from_str(text)?;
     if let Some(questions) = json
@@ -31,10 +31,6 @@ pub fn parse(text: &str) -> serde_json::Result<Ledger> {
         });
     }
     let mut ledger: Ledger = serde_json::from_value(json)?;
-    for ns in ledger.ns.values_mut() {
-        ns.focus
-            .take_if(|focus| !ledger.questions.contains_key(focus));
-    }
     ledger.ensure_main();
     Ok(ledger)
 }

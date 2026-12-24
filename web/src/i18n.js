@@ -86,13 +86,11 @@ const messages = new Map([
   ["image api failed: {status}", ["发送图片失败（{status}）", "画像の送信に失敗しました（{status}）"]],
   ["Retrying...", ["正在重试…", "再試行中…"]],
   ["Open NMK page", ["打开 NMK 页面", "NMK ページを開く"]],
-  ["Recommended", ["推荐", "おすすめ"]],
   ["Loading NMK...", ["正在加载 NMK…", "NMK を読み込み中…"]],
   ["NMK connection failed.", ["NMK 连接失败。", "NMK に接続できませんでした。"]],
   ["NMK action failed: {status}", ["NMK 操作失败（{status}）", "NMK の操作に失敗しました（{status}）"]],
   ["Panel", ["面板", "パネル"]],
   ["Close panel", ["关闭面板", "パネルを閉じる"]],
-  ["Close detail", ["关闭详情", "詳細を閉じる"]],
   ["View this figure on the desktop", ["此图请在桌面端查看", "この図はデスクトップで表示してください"]],
   ["Main dialogue", ["主对话", "メイン対話"]],
   ["NMK paused: {reason}", ["NMK 已停摆：{reason}", "NMK 一時停止中：{reason}"]],
@@ -134,8 +132,6 @@ const messages = new Map([
   ["NS name", ["NS 名称", "NS 名"]],
   ["Name (optional)", ["名称（可选）", "名前（任意）"]],
   ["Create", ["创建", "作成"]],
-  ["Change", ["变更", "変更"]],
-  ["Document", ["文档", "ドキュメント"]],
   ["Agent is not running. Send a message to start it.", ["Agent 未运行，发送消息即可启动。", "Agent は停止中です。メッセージを送ると起動します。"]],
 ]);
 

@@ -18,9 +18,9 @@ const REPLACED: &str = "a later click replaced this one";
 
 /// One start that waits, e.g. {agent: "c-shop", action: OpenNs("shop"), origin: Desktop}.
 pub(super) struct HeldStart {
-    /// The agent it starts, e.g. "c-shop".
+    /// The agent it starts, e.g. "c-shop"; "" for an item whose agent is not known yet.
     agent: String,
-    /// What was asked for, e.g. Pending("d2").
+    /// What was asked for, e.g. OpenAgent("n3").
     action: NmkAction,
     /// Who asked.
     origin: Origin,
@@ -86,11 +86,23 @@ impl WorkspaceRuntime {
         answer: Option<Answer>,
     ) {
         if let Some(index) = self.slot_index_by_path(path) {
-            // From here on it is a click on that N: it may have to wait like any other.
-            if let NmkAction::OpenNode { ns, node } = &action {
-                return match self.nmk_n_of(index, ns, node) {
+            // Whose the item is follows from the documents, which are read before the lease check
+            // answers: until then the click itself waits.
+            if matches!(action, NmkAction::Pending(_)) && self.nmk_gate_unchecked(index) {
+                self.nmk_drop_held(index, REPLACED, |held| held.origin == origin);
+                let held = HeldStart {
+                    agent: String::new(),
+                    action,
+                    origin,
+                    answer,
+                };
+                return self.nmk_hold_start(index, held);
+            }
+            // From here on it is a click on that agent: it may have to wait like any other.
+            if let Some(agent) = self.nmk_named_agent(index, &action) {
+                return match agent {
                     Ok(id) => self.nmk_act(path, NmkAction::OpenAgent(id), origin, answer),
-                    Err(error) => finish(self, answer, Err(format!("{node}: {error}"))),
+                    Err(error) => finish(self, answer, Err(error)),
                 };
             }
             if action.opens() {
@@ -110,6 +122,30 @@ impl WorkspaceRuntime {
         }
         let result = self.nmk_apply(path, action, origin);
         finish(self, answer, result);
+    }
+
+    /// Whether the first lease check, which follows the first load of the documents, is still to
+    /// come. Example: right after the NMK view opened -> true.
+    fn nmk_gate_unchecked(&self, index: usize) -> bool {
+        self.slots[index].nmk.as_ref().is_some_and(|view| {
+            view.engine() == EngineStage::Ready && view.lease_gate == Gate::Unchecked
+        })
+    }
+
+    /// The agent a click on a document or a 待确认 item opens, created when it is a document's
+    /// first N; None for an action that is no such click. Example: Pending("d1") -> Some(Ok("n3"));
+    /// Pending("d9") answered already -> Some(Err("d9: d9 is no longer pending")).
+    pub(crate) fn nmk_named_agent(
+        &mut self,
+        index: usize,
+        action: &NmkAction,
+    ) -> Option<Result<String, String>> {
+        let (what, agent) = match action {
+            NmkAction::OpenNode { ns, node } => (node, self.nmk_n_of(index, ns, node)),
+            NmkAction::Pending(id) => (id, self.nmk_pending_agent(index, id)),
+            _ => return None,
+        };
+        Some(agent.map_err(|error| format!("{what}: {error}")))
     }
 
     /// Start agent `id`, shown nowhere, once the checks answered (no click asked for it).
@@ -202,16 +238,12 @@ impl WorkspaceRuntime {
     }
 
     /// The agent `action` would start that waits for a check; None when the action can go on.
-    /// Example: Pending("d2") of NS shop before the lease check -> Some("c-shop"); c-shop runs
+    /// Example: OpenNs("shop") before the lease check -> Some("c-shop"); c-shop runs
     /// already -> None; a restart ends the process first, so it waits also for a running m1.
     fn nmk_agent_waited_for(&self, index: usize, action: &NmkAction) -> Option<String> {
         let (agent, replaces) = match action {
             NmkAction::OpenNs(ns) => (main_agent_id(ns), false),
             NmkAction::OpenAgent(id) => (id.clone(), false),
-            NmkAction::Pending(id) => {
-                let question = self.nmk_ledger(index).ok()?.questions.get(id)?;
-                (main_agent_id(&question.ns), false)
-            }
             NmkAction::Agent {
                 id,
                 op: AgentOp::Restart | AgentOp::NewSession,

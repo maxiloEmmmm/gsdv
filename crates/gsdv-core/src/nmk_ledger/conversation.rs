@@ -72,11 +72,16 @@ impl Ledger {
         let agent = self.agent_mut(id)?;
         if let Some(old) = agent.recorded(cli)
             && old.at.session != session
-            && !old.resumes_on(cli, provider)
         {
-            agent.former = Some(old.at);
-            let ks = std::mem::take(&mut agent.ks);
-            agent.former_ks.extend(ks);
+            if old.resumes_on(cli, provider) {
+                // `/new` in the CLI: this session was given nothing yet. (A launch of a new one
+                // empties the list itself, before what it is given.)
+                agent.told.clear();
+            } else {
+                agent.former = Some(old.at);
+                let ks = std::mem::take(&mut agent.ks);
+                agent.former_ks.extend(ks);
+            }
         }
         agent.sessions = [(cli, session.to_owned())].into();
         agent.session_providers = [(cli, provider.to_owned())].into();
@@ -100,6 +105,7 @@ impl Ledger {
         agent.former = None;
         agent.ks.clear();
         agent.former_ks.clear();
+        agent.told.clear();
         Ok(())
     }
 

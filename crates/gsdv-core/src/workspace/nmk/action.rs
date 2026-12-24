@@ -1,10 +1,10 @@
 //! What a front end asks of the NMK view ([`NmkAction`]), applied in the drain: open an NS's
 //! main dialogue or an agent, show or close a document, the revision of a document change or the
 //! overview, run
-//! a 待确认 click, close the detail panel, pause and resume the workspace, restart or stop one
+//! a 待确认 click, pause and resume the workspace, restart or stop one
 //! agent, save the role settings, create an NS. The desktop's
-//! actions own its center and detail panel (a refusal becomes a toast); the Web page's actions
-//! run the same shared steps (start, focus, the paste once) without touching them and get the
+//! actions own its center (a refusal becomes a toast); the Web page's actions
+//! run the same shared steps (start, the items given once) without touching them and get the
 //! refusal back.
 use super::start_wait::Answer;
 use super::*;
@@ -12,7 +12,7 @@ use crate::nmk_ledger::main_agent_id;
 use crate::nmk_view::{Center, NmkAction};
 
 /// Who sent an action: the desktop shows its result in the center; the Web page keeps its own
-/// page in the browser, so its actions never write the desktop's center or detail panel.
+/// page in the browser, so its actions never write the desktop's center.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Origin {
     /// The TUI or GUI of this gsdv.
@@ -45,7 +45,7 @@ impl WorkspaceRuntime {
 
     /// Apply one action of the Web page to the workspace at `path` right in the drain, then
     /// bring the M processes in line as [`WorkspaceRuntime::handle`] does; the desktop's center
-    /// and detail panel stay as they are. `answer` takes the outcome, later when the click waits
+    /// stays as it is. `answer` takes the outcome, later when the click waits
     /// for a check. Example: (/w, OpenNs("main")) -> Ok, c-main runs, the desktop still shows
     /// n1; (/w, Pending("d9")) answered already -> Err("d9: d9 is no longer pending").
     pub fn nmk_web_action(&mut self, path: &Path, action: NmkAction, answer: Answer) {
@@ -105,18 +105,14 @@ impl WorkspaceRuntime {
                 self.nmk_save_doc(index, node, base, text);
                 return Ok(());
             }
-            NmkAction::CloseDetail if desktop => {
-                self.nmk_close_detail(index);
-                return Ok(());
-            }
-            // `nmk_act` turned it into OpenAgent.
+            // `nmk_act` turned both into OpenAgent.
             NmkAction::OpenNode { node, .. } => (node, Err("no N of it".to_owned())),
+            NmkAction::Pending(id) => (id, Err("nobody answers it".to_owned())),
             NmkAction::OpenDoc(_)
             | NmkAction::OpenRevision(_)
             | NmkAction::CloseDoc
-            | NmkAction::SaveDoc { .. }
-            | NmkAction::CloseDetail => {
-                return Err("only the desktop shows documents and the detail panel".to_owned());
+            | NmkAction::SaveDoc { .. } => {
+                return Err("only the desktop shows documents".to_owned());
             }
             NmkAction::NewNs { id, label } => {
                 let label = if label.trim().is_empty() {
@@ -129,10 +125,6 @@ impl WorkspaceRuntime {
                         .add_ns(id.trim(), label.trim())
                         .map_err(|e| e.to_string())
                 });
-                (id, result)
-            }
-            NmkAction::Pending(id) => {
-                let result = self.nmk_pending_click(index, &id, origin);
                 (id, result)
             }
             NmkAction::Pause => ("NMK".to_owned(), self.nmk_pause(index)),
@@ -150,12 +142,16 @@ impl WorkspaceRuntime {
         result.map_err(|error| format!("{what}: {error}"))
     }
 
-    /// Start agent `id` (or keep its process); the desktop also shows it in its center.
+    /// Start agent `id` (or keep its process); the desktop also shows it in its center. One the
+    /// user opened is given its 待确认 items (`pending.rs`).
     /// Example: (0, "c-main", Desktop) -> runs and shows; (0, "c-main", Web) -> runs only.
     fn nmk_open(&mut self, index: usize, id: &str, origin: Origin) -> Result<(), String> {
         match origin {
-            Origin::Desktop => self.nmk_start(index, id),
-            Origin::Web | Origin::Command => self.nmk_ensure_running(index, id),
+            Origin::Desktop => self.nmk_start(index, id)?,
+            Origin::Web => self.nmk_ensure_running(index, id)?,
+            Origin::Command => return self.nmk_ensure_running(index, id),
         }
+        self.nmk_bring_pending(index, id, origin);
+        Ok(())
     }
 }

@@ -98,8 +98,7 @@ function visibleNLines(tab, unfolded) {
  * N / M / 文档, and the global 待确认 list grouped by NS.
  *
  * Props: `tab` holds per-page view state (selected NS and tab, unfolded tree rows, the overview's
- * tab, window and selection, the + NS form) so it survives switching tabs; `onOpenAgent(id, title, question)` opens an agent page,
- * with the clicked 待确认 item as its detail.
+ * tab, window and selection, the + NS form) so it survives switching tabs; `onOpenAgent(id, title)` opens an agent page.
  */
 export default defineComponent({
   name: "NmkPage",
@@ -195,7 +194,7 @@ export default defineComponent({
       const id =
         line.n?.id ?? (await act({ type: "open_node", ns: ns.id, node: line.key }))?.agent;
       if (id) {
-        props.onOpenAgent(id, `N · ${line.n?.label ?? line.text}`, null);
+        props.onOpenAgent(id, `N · ${line.n?.label ?? line.text}`);
       }
     }
 
@@ -208,20 +207,21 @@ export default defineComponent({
     async function openNs(ns) {
       props.tab.selectedNs = ns.id;
       if (await act({ type: "open_ns", ns: ns.id })) {
-        props.onOpenAgent(ns.main, nmkMainTitle(ns), null);
+        props.onOpenAgent(ns.main, nmkMainTitle(ns));
       }
     }
 
     /**
-     * Click on a 待确认 item: the §6 flow (focus, the main dialogue runs and gets the item
-     * once; the desktop keeps what it shows), then its main dialogue page here with the item's
-     * detail.
+     * Click on a 待确认 item: the agent that answers it runs and gets its items (the desktop keeps
+     * what it shows), then its page opens here.
      *
-     * Example: d1 of Main -> POST pending d1, page c-main with d1's detail.
+     * Example: d1 of n3's document -> POST pending d1 -> {agent: "n3"}, page n3.
      */
     async function openPending(ns, question) {
-      if (await act({ type: "pending", id: question.id })) {
-        props.onOpenAgent(ns.main, nmkMainTitle(ns), question);
+      const done = await act({ type: "pending", id: question.id });
+      if (done) {
+        const title = done.agent === ns.main ? nmkMainTitle(ns) : `N · ${done.agent}`;
+        props.onOpenAgent(done.agent, title);
       }
     }
 
@@ -474,7 +474,7 @@ export default defineComponent({
             type="button"
             class="nmk-page__open"
             aria-label={t("Open {name}", { name: m.id })}
-            onClick={() => props.onOpenAgent(m.id, `M · ${m.label}`, null)}
+            onClick={() => props.onOpenAgent(m.id, `M · ${m.label}`)}
           >
             {">_"}
           </button>
@@ -500,22 +500,19 @@ export default defineComponent({
     }
 
     /**
-     * One 待确认 item: ▶ marks its NS's focus. Clicking runs the §6 flow.
+     * One 待确认 item. Clicking opens the agent that answers it.
      */
     function renderQuestion(ns, question) {
       return (
         <button
           type="button"
-          class={{ "nmk-page__question": true, "nmk-page__question--focus": question.focus }}
+          class="nmk-page__question"
           key={question.id}
           data-question={question.id}
           onClick={() => openPending(ns, question)}
         >
           <span class="nmk-page__question-head">
-            <span class="nmk-page__question-id">
-              {question.focus ? "▶ " : ""}
-              {question.id}
-            </span>
+            <span class="nmk-page__question-id">{question.id}</span>
             <span class="nmk-page__muted">{question.asker}</span>
             {question.node_path ? (
               <span class="nmk-page__muted nmk-page__question-node">{question.node_path}</span>
@@ -671,7 +668,7 @@ export default defineComponent({
                   state={props.tab.overview}
                   selectedNs={selected?.id}
                   onAnswer={openQuestion}
-                  onOpenAgent={(id) => props.onOpenAgent(id, `M · ${id}`, null)}
+                  onOpenAgent={(id) => props.onOpenAgent(id, `M · ${id}`)}
                   onClose={() => {
                     props.tab.overview.open = false;
                   }}

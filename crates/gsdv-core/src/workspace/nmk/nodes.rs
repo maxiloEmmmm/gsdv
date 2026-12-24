@@ -46,9 +46,6 @@ pub struct WorkspaceNodes {
     /// The document save that ended last, until the front end's editor takes it. Written only by
     /// `doc_save.rs`.
     pub(super) doc_saved: Option<super::doc_save::DocSaved>,
-    /// The 待确认 item whose detail panel is open, e.g. Some("d155"). Written only by
-    /// `pending.rs`.
-    pub detail: Option<String>,
     /// The last view model built and the inputs it came from (`view.rs`), so frames that
     /// change nothing reuse it.
     pub(super) view_cache: Option<(u64, std::sync::Arc<crate::nmk_view::NmkView>)>,
@@ -143,9 +140,9 @@ pub struct LiveNode {
     launched: std::time::Instant,
     /// 没连上: its session did not register in time (`connect.rs`); cleared by the registration.
     pub(super) unconnected: bool,
-    /// The 待确认 item last pasted into this process by a click, e.g. Some("d155"): clicking it
-    /// again only shows the dialogue. Written only by `pending.rs`.
-    pub(super) pending: Option<String>,
+    /// The 待确认 items on their way into its dialogue, e.g. ["d1"]; once there they are the agent's
+    /// `told`. Written only by `pending.rs`.
+    pub(super) telling: std::collections::BTreeSet<String>,
     /// Its last turn edge or user input (or its launch), e.g. 3 min ago: an unshown N or main
     /// dialogue idle this long is stopped.
     active_at: std::time::Instant,
@@ -418,6 +415,9 @@ impl WorkspaceRuntime {
         let choice = self
             .nmk_launch_choice(index, id, &self.nmk_model_settings(index))
             .ok_or_else(|| format!("no agent {id} in this workspace's ledger"))?;
+        if choice.session.is_none() {
+            self.nmk_ledger_mut(index)?.forget_told(id);
+        }
         let handover = choice.handover();
         // An M comes back to its inbox first: a Resume mail names its K with work, and the
         // nudge is its first prompt (scenario 18). The others wait for the user, but in a session
@@ -606,7 +606,7 @@ impl WorkspaceRuntime {
                 spinning: false,
                 launched: std::time::Instant::now(),
                 unconnected: false,
-                pending: None,
+                telling: Default::default(),
                 active_at: std::time::Instant::now(),
                 launch,
             },

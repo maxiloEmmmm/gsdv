@@ -94,19 +94,20 @@ impl WorkspaceRuntime {
         let Some(node) = view.live.get_mut(id).filter(|n| n.generation == generation) else {
             return;
         };
-        node.release_input();
-        let Some(status) = node.host.as_ref().and_then(|h| h.exited_status_label()) else {
+        let told = node.release_input();
+        let exited = node.host.as_ref().and_then(|host| {
+            let status = host.exited_status_label()?;
+            let shown = if node.session.is_some() {
+                status.clone()
+            } else {
+                let last = host.last_output_line().unwrap_or_default();
+                format!("{START_FAILED}：{last}（{status}）")
+            };
+            Some((status, shown))
+        });
+        self.nmk_note_told(path, id, told);
+        let (Some((status, shown)), Some(view)) = (exited, self.nmk_view_mut(path)) else {
             return;
-        };
-        let shown = if node.session.is_some() {
-            status.clone()
-        } else {
-            let last = node
-                .host
-                .as_ref()
-                .and_then(WorkspaceTerminalHost::last_output_line)
-                .unwrap_or_default();
-            format!("{START_FAILED}：{last}（{status}）")
         };
         if view.statuses.get(id) == Some(&shown) {
             return;

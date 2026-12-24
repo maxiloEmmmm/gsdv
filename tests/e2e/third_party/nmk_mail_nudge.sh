@@ -265,7 +265,7 @@ end
 # 7. Mail a stopped K waits for does not wait (ordinary mail: 12 s here). m1 has k1 on c1, whose
 # `--cmd` fails, and k2 on c2, which asked d1 (the item the user opened); c3 makes ordinary mail.
 step = ->(change, node) { {ns: 'main', m: 'm1', node: "workspace#p001/t001/#{node}", text: node, at: 1, branch: "nmk/main/#{change}"} }
-ledger = {ns: {main: {label: 'Main', focus: 'd1'}},
+ledger = {ns: {main: {label: 'Main'}},
           agents: {'m1' => {ns: 'main', role: 'm', label: 'work'}},
           changes: {'c1' => step.call('c1', 'aaaaa1'), 'c2' => step.call('c2', 'bbbbb2'), 'c3' => step.call('c3', 'ccccc3')},
           declarations: {'m1' => {'k1' => ['c1'], 'k2' => ['c2']}},
