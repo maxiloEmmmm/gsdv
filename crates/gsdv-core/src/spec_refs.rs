@@ -1,6 +1,6 @@
 //! 规格文档的声明行与论文格式 References：解析与 lint（NMK 多仓库，设计 2.2 / 3.2）。
 //!
-//! 只处理文本，不解析目标是否存在（那是 `spec_graph::Graph::resolve` 的事）。
+//! 条目是标准的有序列表（`1. 目标 — 说明`），正文里用 `[1]` 引用它。只处理文本，不解析目标是否存在（那是 `spec_graph::Graph::resolve` 的事）。
 //! References 位置：step 正文尾 `### References`；task 文件尾、project / 仓库 `root.md` 尾 `## References`。
 
 use crate::workflow::{NODE_ID_LEN, STEP_ID_LEN, is_stable_id, is_step_heading};
@@ -153,7 +153,7 @@ impl Refs {
 /// lint 发现的问题。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LintError {
-    /// References 里某行不是 `[n] 目标` 格式。
+    /// References 里某行不是 `n. 目标` 格式。
     Malformed(usize),
     /// 编号不是从 1 开始连续：第几个条目应为 `expected`，实际 `found`。
     Numbering { expected: u32, found: u32 },
@@ -185,7 +185,7 @@ impl std::fmt::Display for LintError {
         match self {
             Self::Malformed(line) => write!(
                 f,
-                "第 {line} 行：References 条目写作 `[n] 目标`，可选 ` — 说明` 与 `（前置：[a]，[b]）`"
+                "第 {line} 行：References 条目写作有序列表 `n. 目标`，可选 ` — 说明` 与 `（前置：[a]，[b]）`"
             ),
             Self::Numbering { expected, found } => {
                 write!(f, "[{found}]：编号从 1 开始连续，这里应为 [{expected}]")
@@ -233,7 +233,7 @@ impl std::fmt::Display for LintError {
 /// `text` 按层级给：仓库 / project 是 root.md 全文；task 是 task 文件全文（只有首个 step 之前的引言算
 /// task 正文，References 取文件里最后一个 `## References`）；step 是该 step 的正文（不含标题行，遇到
 /// task 尾部的 `## References` 即结束）。声明行与 `[n]` 只在代码块外的正文里认。
-/// 例：`"意图：upload-retry\n见 [1]\n## References\n[1] zettos-build#c77e01 — 产物"`, Task
+/// 例：`"意图：upload-retry\n见 [1]\n## References\n1. zettos-build#c77e01 — 产物"`, Task
 /// -> decls `[意图=upload-retry]`、entries `[1 -> Part(StepId c77e01)]`、cited `[1]`。
 pub fn parse(text: &str, level: Level) -> Refs {
     let lines = text.lines().collect::<Vec<_>>();
@@ -495,10 +495,14 @@ fn collect_citations(line: &str, out: &mut Vec<u32>) {
 
 /// 解析一个条目行；格式不对返回 None。
 ///
-/// 例：`[2] zettos-task#k3f9aa — 读取（前置：[1]，[3]）` -> no 2、目标 StepId、说明「读取」、前置 [1, 3]。
+/// 例：`2. zettos-task#k3f9aa — 读取（前置：[1]，[3]）` -> no 2、目标 StepId、说明「读取」、前置 [1, 3]。
 fn parse_entry(line: &str, line_no: usize) -> Option<Entry> {
-    let rest = line.trim().strip_prefix('[')?;
-    let (no, rest) = rest.split_once(']')?;
+    let line = line.trim();
+    // 标准的有序列表 `1. 目标`；旧文档里的 `[1] 目标` 照样读（Markdown 会把那样的几行并成一段）。
+    let (no, rest) = match line.strip_prefix('[') {
+        Some(rest) => rest.split_once(']')?,
+        None => line.split_once('.')?,
+    };
     let no = no.parse::<u32>().ok()?;
     if !rest.starts_with(char::is_whitespace) {
         return None;

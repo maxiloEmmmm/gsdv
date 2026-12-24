@@ -92,13 +92,7 @@ impl WorkspaceRuntime {
                 return Ok(());
             }
             NmkAction::CloseDoc if desktop => {
-                if self.slots[index]
-                    .nmk
-                    .as_ref()
-                    .is_some_and(|view| view.center.document())
-                {
-                    self.nmk_show(index, Center::Empty);
-                }
+                self.nmk_close_page(index);
                 return Ok(());
             }
             NmkAction::SaveDoc { node, base, text } if desktop => {

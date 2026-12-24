@@ -35,13 +35,13 @@
 
 ```markdown
 ## References
-[1] zettos-build#c77e01 — 构建产物写入 task 元数据
-[2] zettos-task#k3f9aa — 任务端读取元数据（前置：[1]）
+1. zettos-build#c77e01 — 构建产物写入 task 元数据
+2. zettos-task#k3f9aa — 任务端读取元数据（前置：[1]）
 [3] zettos-build/docs/artifact.md
 [4] https://example.com/rfc
 ```
 
-- 条目格式：`[n] <目标>`，可选 ` — 说明`，可选行尾 `（前置：[a]，[b]）`（半角括号、逗号也认）。`n` 从 1 开始连续编号。
+- 条目是 Markdown 有序列表：`n. <目标>`（旧写法 `[n] <目标>` 照样读，但 Markdown 会把那样的几行并成一段），可选 ` — 说明`，可选行尾 `（前置：[a]，[b]）`（半角括号、逗号也认）。`n` 从 1 开始连续编号。
 - 目标的分类：
   - 含 `://` 的是 URL；
   - `名#pppp` 是 project，`名#pppp/tttt` 是 task，`名#pppp/tttt/ssssss` 或 `名#ssssss` 是 step，这三类统称**部分**；

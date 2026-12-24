@@ -125,7 +125,7 @@ pub enum NmkAction {
     OpenRevision(u64),
     /// 「概览」 of the menu: the overview page in the center; starts nothing.
     OpenOverview,
-    /// Close the document, revision or overview in the center (nothing shows then).
+    /// Close the document, revision or overview in the center (the agent behind it shows again).
     CloseDoc,
     /// Save the edited document of a node; the outcome goes to its editor
     /// (`nmk_take_doc_saved`).

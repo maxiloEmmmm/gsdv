@@ -66,6 +66,8 @@ pub(super) enum Hit {
     Pending(String),
     /// A 文档变更 row: its commit's revision opens in the center, e.g. Revision(17).
     Revision(u64),
+    /// 「F7 返回」 of the center: what F7 does.
+    Back,
     /// 「确认恢复」 of the workspace pause.
     Resume,
 }

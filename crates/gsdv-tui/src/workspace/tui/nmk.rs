@@ -235,32 +235,19 @@ impl NmkTui {
                 None
             }
             Center::Doc(node) => {
-                let title = format!("{}   [F7 Back]  ", model.doc_title(node));
-                put(frame, header, &title, HEAD, BG, true);
-                if let Some((label, other)) = model.twin_document(node) {
+                let twin = model.twin_document(node).map(|(label, other)| {
                     let label = i18n::text(language, label);
-                    self.header_button(
-                        frame,
-                        header,
-                        &title,
-                        label,
-                        Hit::EditDoc(other.to_owned()),
-                    );
-                }
+                    (label, Hit::EditDoc(other.to_owned()))
+                });
+                self.header(frame, header, &model.doc_title(node), HEAD, twin, language);
                 self.markdown = body;
                 None
             }
             Center::Revision(_) => {
                 if let Some(revision) = &model.revision {
                     let kind = i18n::text(language, "Document changes");
-                    put(
-                        frame,
-                        TuiRect::new(header.x, header.y, header.width, 1),
-                        &format!("{kind} · {}   [F7 Back]", revision.row.label),
-                        HEAD,
-                        BG,
-                        true,
-                    );
+                    let title = format!("{kind} · {}", revision.row.label);
+                    self.header(frame, header, &title, HEAD, None, language);
                     self.revision.draw(frame, body, revision, language);
                 }
                 None
@@ -268,17 +255,8 @@ impl NmkTui {
             Center::Agent(id) => {
                 self.pane.area = center;
                 let title = model.agent_title(id, language);
-                let title = format!("{title}   [F7 Back]  ");
-                put(
-                    frame,
-                    TuiRect::new(header.x, header.y, header.width, 1),
-                    &title,
-                    FG,
-                    BG,
-                    true,
-                );
-                let label = i18n::text(language, "Actions");
-                self.header_button(frame, header, &title, label, Hit::Menu(id.clone()));
+                let menu = (i18n::text(language, "Actions"), Hit::Menu(id.clone()));
+                self.header(frame, header, &title, FG, Some(menu), language);
                 let workspace = self.workspace.clone();
                 let Some(host) = app.ctl.workspace.nmk_host_mut(&workspace, id) else {
                     self.pane.terminal = Default::default();
@@ -296,23 +274,36 @@ impl NmkTui {
         }
     }
 
-    /// A button behind the center's title when it fits. Example: ("Main · N ui (n1)   [F7 Back]  ",
-    /// "Actions", Menu("n1")) -> "[Actions]", a click opens n1's menu.
-    fn header_button(
+    /// The center's title with its buttons, those that fit: back, then the page's own. Example:
+    /// ("Main · N ui (n1)", Actions -> Menu("n1")) -> "Main · N ui (n1)   [F7 Back]  [Actions]".
+    fn header(
         &mut self,
         frame: &mut [RenderLine],
         header: TuiRect,
         title: &str,
-        label: &str,
-        hit: Hit,
+        color: (u8, u8, u8),
+        own: Option<(&str, Hit)>,
+        language: AppLanguage,
     ) {
-        let button = format!("[{label}]");
-        let at = termframe::text::display_width(title) as u16;
-        let width = termframe::text::display_width(&button) as u16;
-        if at + width <= header.width && header.height > 0 {
-            let at = TuiRect::new(header.x + at, header.y, width, 1);
-            put(frame, at, &button, FG, SELECTED, false);
-            self.hits.push((at, hit));
+        if header.height == 0 {
+            return;
+        }
+        put(frame, header, title, color, BG, true);
+        let back = format!("F7 {}", i18n::text(language, "Back"));
+        let mut at = termframe::text::display_width(title) as u16 + 3;
+        for (label, hit) in [Some((back.as_str(), Hit::Back)), own]
+            .into_iter()
+            .flatten()
+        {
+            let button = format!("[{label}]");
+            let width = termframe::text::display_width(&button) as u16;
+            if at + width > header.width {
+                return;
+            }
+            let rect = TuiRect::new(header.x + at, header.y, width, 1);
+            put(frame, rect, &button, FG, SELECTED, false);
+            self.hits.push((rect, hit));
+            at += width + 2;
         }
     }
 
@@ -606,6 +597,7 @@ impl NmkTui {
                 self.act(NmkAction::Pending(id), app);
                 self.focus = Focus::Center;
             }
+            Hit::Back => self.close(app),
             Hit::Resume => self.act(NmkAction::ResumePause, app),
         }
     }
@@ -671,7 +663,7 @@ impl NmkTui {
     }
 
     /// Close the center without stopping anything; the column takes the keyboard.
-    /// Example: F7 on n1 -> n1 keeps running; F7 on a document or revision -> nothing shows.
+    /// Example: F7 on n1 -> n1 keeps running; F7 on a document or revision -> the agent behind it.
     fn close(&mut self, app: &mut WorkspaceApp) {
         match self.center() {
             Center::Agent(id) => {

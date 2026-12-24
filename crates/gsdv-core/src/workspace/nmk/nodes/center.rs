@@ -15,6 +15,11 @@ impl WorkspaceRuntime {
         let path = self.slots[index].data.path.clone();
         let view = self.slots[index].nmk.get_or_insert_default();
         let previous = std::mem::replace(&mut view.center, center);
+        match (previous.agent(), view.center.document()) {
+            (Some(agent), true) => view.behind = Some(agent.to_owned()),
+            (_, true) => {}
+            (_, false) => view.behind = None,
+        }
         if previous != view.center {
             let fields = match &view.center {
                 Center::Agent(id) => serde_json::json!({"agent": id}),
@@ -43,6 +48,20 @@ impl WorkspaceRuntime {
             .unwrap_or_default();
         self.mark_workspace_store_dirty();
         self.mark_render_dirty();
+    }
+
+    /// Close the document, revision or overview in the center: the agent it was opened over shows
+    /// again, else nothing. Example: n1, then Doc("shop#p1"), closed -> Agent("n1"); n1 stopped
+    /// meanwhile -> Empty; an agent in the center -> stays.
+    pub(in crate::workspace::nmk) fn nmk_close_page(&mut self, index: usize) {
+        let Some(view) = self.slots[index].nmk.as_mut() else {
+            return;
+        };
+        if !view.center.document() {
+            return;
+        }
+        let behind = view.behind.take().filter(|id| view.live.contains_key(id));
+        self.nmk_show(index, behind.map_or(Center::Empty, Center::Agent));
     }
 
     /// Remember which NS and tab the front end shows in the workspace at `path`. Example: (/w,

@@ -66,7 +66,7 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   t.check(t.events('doc_change').empty? && t.ledger.fetch('questions', {}).empty?, 'no document change, no question', t.events('doc_change'))
   puts 'ok save: committed to the spec branch, with its file and image, nothing else happens'
 
-  t.add_files('gsdv-spec/r001.root.md' => "# Requirements\n\n结构见 [1]。\n\n## References\n[1] panel:#{uuid} — 架构图\n")
+  t.add_files('gsdv-spec/r001.root.md' => "# Requirements\n\n结构见 [1]。\n\n## References\n1. panel:#{uuid} — 架构图\n2. https://example.com/rfc — 另一条\n")
   t.keys('-l', "\e[I")
   _, err, code = gsdv.('panel', 'save', '--id', 'arch')
   t.check(code == 1 && err.include?('--repo NAME'), 'two repositories: --repo', err)
@@ -89,6 +89,7 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   reference = -> { t.click_text(/panel:#{uuid[0, 8]}/, offset: 8); t.find_text('first-version') }
   document.call
   t.check(t.screen.include?('(c-main)') && t.screen.include?('[Edit]'), 'the document is beside the agent', t.screen)
+  t.check(t.find_text(/2\. https:/)[1] > t.find_text(/1\. panel:/)[1], 'each reference on its own line', t.screen)
   reference.call
   t.find_text('text of the bound file')
   t.check(t.screen.include?('(c-main)'), 'the agent stays', t.screen)
@@ -106,7 +107,7 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   close.call
   t.find_text('结构见')
   # The document changes while it shows.
-  t.add_files('gsdv-spec/r001.root.md' => "# Requirements\n\n新版结构见 [1]。\n\n## References\n[1] panel:#{uuid} — 架构图\n")
+  t.add_files('gsdv-spec/r001.root.md' => "# Requirements\n\n新版结构见 [1]。\n\n## References\n1. panel:#{uuid} — 架构图\n2. https://example.com/rfc — 另一条\n")
   t.keys('-l', "\e[I")
   t.find_text('新版结构见')
   close.call
@@ -123,13 +124,24 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   t.find_text('typed here')
   t.click_text('[Discard]', offset: 2)
   t.wait_for('the draft gone') { !t.screen.include?('typed here') }
-  t.keys('F7')
+  # Both ways out by mouse lead back to the agent the editor was opened over.
+  center = -> { t.events('center').last.slice('agent', 'doc') }
+  t.check(center.call['doc'], 'the editor in the center', center.call)
+  t.click_text('[Exit Markdown]', offset: 2)
+  t.wait_for('back from Exit Markdown') { center.call['agent'] }
+  agent = center.call
+  document.call
+  t.click_text('[Edit]', offset: 1)
+  t.find_text(/Root +\[F7 Back\]/)
+  t.click_text('[F7 Back]', offset: 2)
+  t.wait_for('back from Back') { center.call == agent }
+  t.wait_for('the editor gone') { !t.screen.include?('[Exit Markdown]') }
   document.call
   sleep 2.5
   t.restart
   t.find_text('the agent answered')
   t.check(!t.screen.include?('结构见') && t.on_main(file).include?('first-version'), 'only the open panel is back; the file stays', t.screen)
-  puts 'ok documents: beside the agent, the reference over it, closing goes back one by one, new text appears, Edit takes the center'
+  puts 'ok documents: beside the agent, the reference over it, closing goes back one by one, new text appears, Edit takes the center, both ways out lead back to the agent'
 
   open_panel.('second-version')
   # Right after the start the documents are not read yet: refused, never put in the wrong place.

@@ -268,7 +268,7 @@ watch 默认填自己的 id）。
 
 ### 8.5 文档引用的面板
 
-- 引用写 `panel:<uuid>`（References 条目：`[1] panel:<uuid> — 说明`），面板在同一仓库的
+- 引用写 `panel:<uuid>`（References 条目：`1. panel:<uuid> — 说明`，正文里写 `[1]`），面板在同一仓库的
   `gsdv-spec/.panels/<uuid>.json`；默认没有，用户要求引用时 agent 才执行
   `gsdv panel save --id ID [--repo REPO] [--uuid UUID]`，gsdv 写文件并打印引用。
 - 存的是当时的内容：绑定的 md 文件与图片收进文件里，换机器也能看。用同一个 `--uuid` 再存一次就是更新，文档不改。

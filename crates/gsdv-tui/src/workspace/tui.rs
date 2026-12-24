@@ -4804,6 +4804,12 @@ impl TuiState {
                 }
                 self.dirty = true;
             }
+            // The document is all the center shows here: leaving it closes it.
+            HitAction::MarkdownExit(key) if key == nmk::DOC_WORKBENCH => {
+                self.nmk
+                    .key(KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE), app);
+                self.dirty = true;
+            }
             HitAction::MarkdownExit(key) => {
                 if let Some(item) = self.markdown_workbenches.items.get_mut(&key) {
                     item.mode = MarkdownWorkbenchMode::Preview;

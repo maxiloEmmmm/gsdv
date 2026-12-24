@@ -115,8 +115,8 @@ the user asks for a document to refer to a panel, keep it for good:
 
 gsdv writes it to `gsdv-spec/.panels/<uuid>.json` of that repository (on the spec branch while NMK
 runs); never write there yourself. Saving and referring are one job: right after the save, put the
-printed reference into the document this conversation is about, e.g. `[1] panel:0b8e… — architecture`
-in its References, cited in the text where it helps. A bare "save" / 「存一下」 about a panel in a
+printed reference into the document this conversation is about, e.g. `1. panel:0b8e… — architecture`
+in its References, cited as `[1]` in the text where it helps. A bare "save" / 「存一下」 about a panel in a
 document's conversation (an N) means both. When no document is in question, ask which one instead of
 saving. The user clicks the reference to open the panel over the ones shown, an agent reads the JSON
 file.

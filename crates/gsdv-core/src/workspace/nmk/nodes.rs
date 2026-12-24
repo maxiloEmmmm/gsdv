@@ -40,6 +40,9 @@ pub struct WorkspaceNodes {
     /// What the center shows: an agent's terminal, a spec node's document or the revision of a
     /// document change, e.g. Agent("c-main"). Written only by `center.rs`.
     pub center: crate::nmk_view::Center,
+    /// The agent a document, revision or the overview took the center from: closing it leads back
+    /// there, e.g. Some("n1"). Written only by `center.rs`.
+    behind: Option<String>,
     /// The document change opened last with its revision; it shows only while `center` is its
     /// `Revision`, e.g. row 17 still being read. Written only by `revision.rs`.
     pub(super) revision: Option<std::sync::Arc<crate::nmk_doc_diff::Revision>>,

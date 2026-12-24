@@ -641,7 +641,7 @@ pub fn scaffold(
         None => {
             let add = Edit::AddTask {
                 name: name.clone(),
-                body: format!("{DOC_REFERENCES}\n[1] {cite}\n"),
+                body: format!("{DOC_REFERENCES}\n1. {cite}\n"),
             };
             let (created, _) = create(&add, Some(std::path::Path::new(&project)), ledger, paths)?;
             created

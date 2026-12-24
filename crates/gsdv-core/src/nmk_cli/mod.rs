@@ -672,10 +672,17 @@ fn usage(verb: &str) -> Option<String> {
 }
 
 /// Parse one command after the global flags; each role's file knows its verbs.
-/// Example: ["declare", "k13", "c34"] -> Declare; ["show"] -> Err with the command list.
+/// Example: ["declare", "k13", "c34"] -> Declare; ["show"] -> Err with the command list; ["panel",
+/// "open"] -> Err naming `gsdv panel`.
 pub fn parse(args: &[&str]) -> Result<Command> {
     if args.iter().any(|arg| arg.trim().is_empty()) {
         bail!("arguments must contain text");
+    }
+    // Told only that it is unknown here, an agent concluded that gsdv has no panels.
+    if let Some(verb @ ("panel" | "watch" | "chart-check" | "lease")) = args.first().copied() {
+        bail!(
+            "`{verb}` is a command of gsdv itself: `\"${{GSDV_BIN:-gsdv}}\" {verb} …`, without `nmk`"
+        );
     }
     common::parse(args)
         .or_else(|| main::parse(args))

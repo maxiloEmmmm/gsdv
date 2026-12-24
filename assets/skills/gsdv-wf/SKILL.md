@@ -47,17 +47,18 @@ A declaration is one line outside code blocks (full-width or ASCII colon), at mo
 |---|---|---|
 | `意图：upload-retry` | task, project, step or the repository root file | Intent ID (`[a-z0-9._-]`), a label for the line of work. NMK does not read it: which M gets a document's work is set in gsdv's ledger (`assign`, inherited from the nearest assigned ancestor), and change branches are named `nmk/<ns>/<change>`. A gsdv spec write still refuses an ID outside that charset or a second `意图：` line in the same node; `spec graph` reports both under `lints`. |
 
-References use paper style: cite `[n]` in the text and list entries at the end — a step's `### References`, a task file's final `## References`, a project root's final `## References`:
+References use paper style: cite `[n]` in the text and give entry n in an ordered list at the end — a step's `### References`, a task file's final `## References`, a project root's final `## References`:
 
 ```markdown
 ## References
-[1] zettos-build#c77e01 — artifact metadata
-[2] zettos-task#k3f9aa — read the metadata (前置：[1])
-[3] zettos-build/docs/artifact.md
-[4] https://example.com/rfc
+1. zettos-build#c77e01 — artifact metadata
+2. zettos-task#k3f9aa — read the metadata (前置：[1])
+3. zettos-build/docs/artifact.md
+4. https://example.com/rfc
 ```
 
-- `[n] panel:<uuid> — note` refers to a Live Panel kept in this repository's `gsdv-spec/.panels`. Add one only when the user asks for it: `gsdv panel save --id ID --repo REPO` stores the open panel and prints the reference, then write that reference into the document in the same turn (never create the file or the UUID yourself). `spec graph` lists kept panels no document refers to under `unused_panels`; remove those only when the user says so.
+- Entries are a Markdown list (`1. target`), one line each. Older documents write them `[1] target`, which Markdown joins into one paragraph: when you edit such a section, rewrite all its entries as `1.`, `2.`, ….
+- `n. panel:<uuid> — note` refers to a Live Panel kept in this repository's `gsdv-spec/.panels`. Add one only when the user asks for it: `gsdv panel save --id ID --repo REPO` stores the open panel and prints the reference, then write that reference into the document in the same turn (never create the file or the UUID yourself). `spec graph` lists kept panels no document refers to under `unused_panels`; remove those only when the user says so.
 - Entries are numbered from 1 without gaps; every cited `[n]` has an entry. `../`, `./` and absolute paths are refused.
 - A step, task or project target is a **part**. `（前置：[a]，[b]）` may follow a part entry and only names other part entries of the same list: this part lands only after those parts are done.
 - **Self first**: a step lists only documents, code and URLs. Coordination across parts is written in a task or project; a task or project that lists parts is a coordination item, done when its own children and every listed part are done.

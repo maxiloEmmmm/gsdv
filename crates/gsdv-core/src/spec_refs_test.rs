@@ -227,3 +227,21 @@ fn citations_skip_links_definitions_and_code() {
 
     assert_eq!(refs.cited, [4]);
 }
+
+/// 条目是有序列表；旧文档的 `[n]` 写法读出来一样。
+#[test]
+fn entries_are_an_ordered_list_and_the_old_form_still_reads() {
+    let body = "见 [1][2]。\n\n## References\n1. zettos-build#c77e01 — 产物\n2. zettos-task#k3f9aa（前置：[1]）\n";
+    let old = body.replace("\n1. ", "\n[1] ").replace("\n2. ", "\n[2] ");
+
+    let refs = parse(body, Level::Task);
+
+    assert!(lint(&refs, Level::Task).is_empty());
+    assert_eq!(refs.entries.len(), 2);
+    assert_eq!(refs.entries[1].before, [1]);
+    assert_eq!(parse(&old, Level::Task).entries, refs.entries);
+    assert_eq!(
+        parse("## References\n1 a/b.md\n- a/b.md\n", Level::Task).malformed,
+        [2, 3]
+    );
+}
