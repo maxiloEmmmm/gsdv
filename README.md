@@ -1,261 +1,141 @@
 # gsdv
 
-`gsdv` is a terminal-first workspace for agent-centered development.
+和编程 agent 一起干活的工作台。Codex、Claude Code 跑在真实终端里，gsdv 在旁边放上需求文档、实时面板和待你定的问题；事情多了，还能按文档把活派给一组 agent，隔离开发、逐条验收、自动合入。
 
-It keeps coding agents, project notes, workflow plans, a workspace shell, and Helix inside one persistent process. The recommended interface is the native TUI: it runs in your existing terminal, uses real PTYs, supports mouse input, and does not depend on tmux.
+有三个入口，背后是同一个进程：终端界面（TUI，推荐）、桌面界面（GUI）、网页（手机上也能看、能回话）。不依赖 tmux。
 
 ```text
-workspace rail | agent grid
----------------+----------------------------------------
-               | Codex / Claude terminals
-               | resizable rows, columns, and agent tabs
----------------+----------------------------------------
- [Dir] [Workflow] [Terminal] [Helix]              [Ctrl+Q]
+ 工作区        │ agent 终端（可分行、分列、开标签）      │ 面板
+ ○ shop       │                                       │ 上传流程
+ ● gateway    │ › 给导出加一个 --json                  │ ┌────────┐   ┌────────┐
+   docs       │                                       │ │ client ├──▶│ server │
+              │ • 改好了，图在右边                     │ └────────┘   └────────┘
+──────────────┴───────────────────────────────────────┴──────────────────────────
 ```
 
-The desktop GUI is still available, but the TUI is the primary experience.
+## 快速开始
 
-## Quick Start
+要有 [Codex](https://github.com/openai/codex) 或 [Claude Code](https://claude.com/claude-code)，以及 git（用 N:M:K 时需要 2.40 以上）。
 
-Requirements:
+**下载**：到 [Releases](https://github.com/maxiloEmmmm/gsdv/releases/latest) 取对应的包，解开后运行：
 
-- Rust toolchain
-- `pnpm` for browser development and release packaging
-- Codex or Claude Code
-- Helix for the embedded editor view
-
-From a fresh checkout:
-
-```sh
-make run-tui fps=60
-```
-
-To develop the browser view, leave the GUI or TUI running with the remote server enabled on port 20050. Start Vite in a second terminal and open the address it prints. Vite serves the UI with hot reload and forwards HTTP and WebSocket API traffic to the running app.
-
-```sh
-make web-dev
-```
-
-An installed binary uses the same entrypoint:
-
-```sh
-gsdv tui --fps 60
-```
-
-`--fps` is a maximum render rate, not a permanent redraw loop. The TUI redraws when terminal output or UI state changes. The default is `4`; `60` gives the smoothest interactive experience.
-
-## Why The TUI
-
-Agent work already happens in a terminal. `gsdv` keeps that environment intact while adding the coordination layer that a single agent process does not provide:
-
-- multiple visible agent sessions in resizable rows and columns
-- workspace isolation for agents, terminals, documents, and workflow state
-- clickable agent output for URLs, paths, and `file:line` references
-- hover feedback for recognized output targets
-- an embedded Helix surface with keyboard, wheel, click, and drag input
-- Markdown directory browsing, editing, and preview
-- a `gsdv-spec` workflow browser beside the running agent
-- a persistent workspace shell
-- status hooks, notifications, and pomodoro focus state
-
-Terminal output is rendered from the emulator grid with damage-based updates. Hidden panes do not need to be scanned or repainted continuously, so idle workspaces stay idle.
-
-## TUI Workflow
-
-For a document-led workflow, use [N:M:K mode](docs/nmk-workflow.md). Discuss requirements with an N or a namespace's main dialogue; a changed document goes to the M that owns it, which runs K subagents to build and verify each change in its own worktree.
-
-### Run Agents
-
-The Agent view is the home screen. Each workspace begins with one agent and can grow into a grid of rows and columns. Columns contain agent tabs; the focused pane receives keyboard input.
-
-Each agent can have its own model, provider, effort, fast-mode setting, and working directory. Sessions can be stopped, restarted, and resumed without collapsing the rest of the workspace.
-
-Codex is the main integration target. Claude-compatible launch and hook paths remain available.
-
-Useful controls:
-
-| Input | Action |
+| 平台 | 文件 |
 | --- | --- |
-| `F2` | Toggle spotlight mode |
-| `Alt+Up` / `Alt+Down` | Cycle agents |
-| `Ctrl+Q` | Exit the TUI |
-| Left click | Focus panes, follow recognized output, or activate controls |
-| Right click | Open Quick actions or the menu assigned to that location |
-| Mouse wheel | Scroll the pane under the pointer |
+| Linux x86_64 | `linux-amd64.tgz` |
+| macOS Apple 芯片 | `macos-arm64.tgz` |
+| macOS Intel | `macos-intel.tgz` |
+| Windows x86_64 | `windows-amd64.tgz` |
 
-### Follow Agent Output
+```sh
+gsdv tui --fps 60    # 终端界面
+gsdv                 # 桌面界面
+```
 
-The TUI recognizes useful targets directly from the rendered agent output:
+**自己编译**：需要 Rust 工具链和 `pnpm`（编网页用）。
 
-- `https://...` opens in the browser
-- `path/to/file.rs:42` opens the file at the requested line
-- Markdown targets open in the directory/document view
-- directories and supported images are revealed with their native handler
-- other files open in the workspace Helix session
+```sh
+make run-tui fps=60  # 终端界面，不编译 GUI
+make run             # 桌面界面
+```
 
-Recognized targets are underlined on hover. Resolution uses the agent working directory, Helix working directory, and workspace root, so paths produced by agents with custom working directories still resolve correctly.
+`--fps` 是刷新上限，画面没变就不重画；远程连接想省带宽时调低它。
 
-### Edit With Helix
+## 能做什么
 
-Choose `[Helix]` in the bottom bar to open the workspace editor. It is the real Helix process running through the same PTY backend as the agent terminals, not a recreated editor widget.
+### 同时跑多个 agent
 
-Keyboard input, paste, wheel scrolling, click-to-position, and mouse drag selection are forwarded to Helix. Opening a recognized `file:line` target reuses the workspace Helix session and jumps to that location.
+每个工作区有自己的一组 agent，各自选模型、供应商、推理强度和工作目录，停掉再开会接着原来的会话。agent 输出里的网址、`path/to/file.rs:42`、Markdown 文件都能直接点开。
 
-Inside Helix, `Alt+D` or `Cmd+D` can send the current `file:line` through the local hook socket and paste it into the active agent input.
+### 面板：别让 agent 用字符画图
 
-### Browse Project Knowledge
+agent 能在对话旁边开一个面板，放 Markdown、表格、进度和图，边说边更新。图是真图：G2 图表、G6 关系图、Mermaid，在终端、桌面和网页里都能画，点一下铺满全屏。桌面界面还能排公式、TikZ 和 Typst。
 
-Choose `[Dir]` for a column-based workspace browser. Markdown files can be opened as editable documents or rendered previews without leaving the TUI.
+脚本也能用。下面这条命令照常运行，进度和日志显示在面板里：
 
-Workspace notes belong to the workspace, along with recent documents, favorites, and the active document state.
+```sh
+gsdv watch --panel -- cargo test
+```
 
-### Drive Work From `gsdv-spec`
+重要的面板可以存进仓库，在文档里引用，以后点开就能看。
 
-Choose `[Workflow]` to browse the repository's `./gsdv-spec` tree. Projects, tasks, steps, and their Markdown descriptions stay visible beside the implementation session.
+### 要你定的事，集中问
 
-The format is intentionally plain Markdown:
+gsdv 自带的技能让 agent 把问题整理到一个面板里：背景、每个选项的后果和它的推荐都写清楚。你用自己的话回答就行，没提到的按推荐办。
+
+### 需求写成文档
+
+需求放在仓库的 `gsdv-spec/` 里，就是普通 Markdown：仓库、project、task、step 四级，每个 step 写清行为和验收 case。界面里有文档树，点开就能看、能改。
 
 ```text
 gsdv-spec/
-  <repo_id>.root.md
-  ps/
-    <project_id>.<name>/
-      root.md
-      <task_id>.task-<name>.md
+  <仓库 ID>.root.md
+  ps/<project ID>.<名字>/
+    root.md
+    <task ID>.task-<名字>.md     ## [ ]a1b2c3 一个 step
 ```
 
-A task file looks like this:
+## N:M:K：按文档派活
 
-```md
-Task-level description before the first step.
+一个 agent 忙不过来时，按 `F8` 切到 N:M:K 视图。你只管谈需求和拍板，中间的事由 gsdv 安排：
 
-## [x]a1b2c3 Implement storage path
-Step description.
+- **主对话**谈整体和调度，**N** 谈一份文档，两个都直接跟你聊；
+- **M** 领活、分给 **K** 去开发和验证，再读改动验收。
 
-## [ ]d4e5f6 Handle restore flow
-Step description.
+```mermaid
+flowchart LR
+  you(["你"]) <--> talk["主对话 · N<br/>陪你谈"]
+  talk --> doc[("需求文档")]
+  doc -->|改了就是派活| m["M<br/>派活、验收"]
+  m --> k["K<br/>开发、验证"]
+  k -->|交付| g{{"gsdv<br/>跑验证、合入"}}
+  g -->|通过| repo[("目标分支")]
+  k -.->|拿不准的| q["待确认"]
+  q -.-> talk
 ```
 
-Rules:
+- **改文档就是派活**：文档归哪个 M，改动就发给哪个 M。
+- **互不踩脚**：每个变更有自己的 worktree 和分支。
+- **按 case 验收**：每条 case 都要有交代：能用命令验证的由 gsdv 亲自跑，其余的交证据，由 M 看过再收。全过了才排队合入。
+- **拿不准就问你**：M、K 的问题进「待确认」，你点开一项，谈这份文档的 N 会把相关问题一次摆出来。
+- **一眼看全局**：概览页列出谁在做什么、卡在哪、哪些在等你。
 
-- IDs are random `[0-9a-z]`: 4 characters for the repository root, projects and tasks, 6 for steps
-- content before the first valid step heading is the task description
-- a step heading is `## [ ]<step_id> title` or `## [x]<step_id> title`; `[x]` means every acceptance condition passed
-- a step description continues until the next valid step heading
-- the older layout (`root.md`, `ps/<name>`, `task-*.md`, `## [ ] title`) is migrated lazily and never created
-- logical paths copy as `project > task > step`
+完整规则见 [N:M:K 协议](docs/nmk-workflow.md)，为什么这样设计见 [设计定稿](docs/nmk-v2.md)。
 
-The bundled `gsdv-wf` skill lets Codex and Claude work with the same structure.
+## 常用按键
 
-### Use The Workspace Shell
+| 按键 | 作用 |
+| --- | --- |
+| `F2` | 专注模式 |
+| `F8` | 切换 Agents 和 N:M:K 视图 |
+| `F7` | 从打开的终端或文档返回 |
+| `F3` / `F4` / `F6` | 面板：收起或展开 / 换位置 / 下一个 |
+| `Alt+↑` / `Alt+↓` | 换 agent |
+| 右键 | 快捷操作 |
+| `Ctrl+Q` | 退出 |
 
-Choose `[Terminal]` for a shell rooted in the current workspace. It is separate from the agent and remains attached to that workspace when you switch views.
+NMK 视图里，agent 的终端拿着键盘时，`F7` 以外的按键都交给它，面板用鼠标操作。
 
-## Workspace Model
+## 网页
 
-A workspace is the unit of isolation. Each one owns:
+gsdv 运行时打开 `http://<这台机器>:20050`，就能看会话、回话、处理待确认、看面板里的图。
 
-- its agent grid and per-agent launch settings
-- its workspace terminal and Helix process
-- its Markdown outline and open documents
-- its `gsdv-spec` workflow state
-- its dialogs, notifications, recent files, and runtime state
+> [!WARNING]
+> 网页**默认就开着**，监听所有网卡，而且没有登录验证：能访问这个端口的人就能指挥你的 agent。只在信任的网络里用；不需要就在设置里关掉，或把监听地址改成 `127.0.0.1`。
 
-Switching workspaces swaps the complete context bundle. Agent sessions and editor state never become accidental global state.
+## 它会动你的哪些东西
 
-## Desktop GUI
+- `~/.gsdv/`：工作区、设置、面板、日志和 N:M:K 的台账。
+- Codex 和 Claude Code 的用户配置：启动时加上 gsdv 的 hook，并安装名字以 `gsdv-` 开头的技能。
+- 你的仓库：N:M:K 运行时，会以你的 git 身份提交文档和验收通过的改动。只提交到本地，gsdv 不替你 push。
 
-Run the desktop interface when you want native Markdown preview or the desktop layout:
+## 文档
 
-```sh
-make run
-```
+| 想了解 | 看这里 |
+| --- | --- |
+| N:M:K 怎么运作 | [docs/nmk-workflow.md](docs/nmk-workflow.md) |
+| 多个仓库一起做 | [docs/nmk-multirepo-design.md](docs/nmk-multirepo-design.md) |
+| 图表怎么写 | [docs/chart-authoring.md](docs/chart-authoring.md) |
+| 面板协议 | [docs/live-panel-design.md](docs/live-panel-design.md) |
+| 代码结构和开发约定 | [AGENTS.md](AGENTS.md) |
 
-The GUI uses the same workspace model, PTY hosts, hooks, persistence, and event queue as the TUI.
-
-![gsdv agent workspace](assets/examples/ig_023f35ae25010aa7016a1cf1395a608191b1eecb31267809ca.png)
-
-## Optional Web View
-
-`gsdv` also includes a browser client for viewing active agent sessions. It is an additional presentation surface, not a remote workspace runtime; agents and PTYs remain owned by the local `gsdv` process.
-
-![gsdv web view](assets/showcase/remote-web-demo.gif)
-
-## Integration And Storage
-
-On startup, `gsdv` installs local integration assets for the current user:
-
-- agent session and file hooks under `~/.gsdv/hooks`
-- the bundled `gsdv-wf`, `gsdv-chart` and `gsdv-panel` skills (retired ones, such as `gsdv-image`, are removed)
-- a local hook endpoint used by agent hooks and Helix actions
-
-### Live Panel
-
-Agents and scripts can open a live panel beside the agent terminal (right, bottom or modal) and update it in real time: Markdown, streaming charts, progress, stats, logs, tables, step lists and images.
-
-- `gsdv watch [--id ID] [--title T] [--layout right|bottom|modal|auto] [--panel] [--delay MS] -- cmd …` runs a command transparently (stdin, stdout/stderr bytes and exit code are preserved) and forwards panel events the command writes as `::gsdv {json}` lines or to `$GSDV_PANEL_FD`. No panel opens unless the command emits events or `--panel` asks for the default panel (elapsed time, output tail, final status); `--delay` defers that default panel so quick commands open nothing.
-- `gsdv panel open|set|append|status|close|send` sends one-shot updates; `--md-file` binds a Markdown file that gsdv re-reads when it changes.
-- Hosted terminals get `GSDV_PANEL_SCOPE`, so a panel attaches to the workspace that started it. Outside gsdv both commands degrade silently.
-- TUI: F3 hide/show, F4 cycle layout, F6 next panel; in a modal Esc hides and `x` closes. Protocol: `docs/live-panel-design.md`; agent guide: the `gsdv-panel` skill; demos: `examples/panel/`.
-
-Runtime state lives under `~/.gsdv`, including workspace metadata, settings, recent documents, favorites, notifications and extra tools.
-
-The hook endpoint uses a Unix domain socket on Linux and macOS and a named pipe on Windows. It carries small framed messages for agent sessions, Helix locations, images, and other local integrations.
-
-## Architecture
-
-`gsdv` is one Rust application with two local frontends:
-
-```text
-native TUI (recommended) ─┐
-                         ├─ AppEvent queue ─ workspace state ─ PTY hosts
-desktop egui GUI ─────────┘
-```
-
-Important properties:
-
-- terminal processes are embedded directly with `alacritty_terminal`
-- `gsdv tui` (`make run-tui`) runs the terminal frontend from `gsdv-tui` with `crossterm` input and ANSI output
-- `gsdv-gui` owns the desktop frontend, including `egui`, `eframe` and GPU rendering
-- each frontend runs its own `AppEvent` queue and uses the workspace, PTY and NMK logic in `gsdv-core`
-- slow IO and CPU work stay outside the event drain
-- terminal rendering consumes emulator damage instead of parsing shell history every frame
-- no tmux, Ratatui pane layer, terminal screenshots, or legacy TUI bridge is used
-
-## Build Commands
-
-```sh
-# Build browser assets used by the binary.
-make web-build
-
-# Build the release binary.
-make build
-
-# Run the recommended TUI (built without the GUI; the web UI is rebuilt only when web/ changes).
-make run-tui fps=60
-
-# Run the desktop GUI (with the web UI).
-make run
-```
-
-For direct Cargo checks:
-
-```sh
-cargo check --bin gsdv
-cargo fmt
-```
-
-## Product Boundary
-
-`gsdv` is not trying to become a general IDE, terminal multiplexer, or project-management service. It is a focused loop for agent-driven projects:
-
-```text
-plan in Markdown
-run one or more agents
-follow their output
-inspect and edit the result
-update intent
-repeat
-```
-
-The TUI keeps that loop in the place where agent work already lives: your terminal.
+终端界面、图表、排版这些部件都是仓库里的独立 Rust 库，在 [`crates/`](crates)。
