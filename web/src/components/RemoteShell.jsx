@@ -2732,7 +2732,7 @@ export default defineComponent({
                 </button>
               </div>
               <div class="remote-shell__panel-body">
-                {renderNmkPanels(panels)}
+                {renderNmkPanels(panels, agentRequestBody(binding))}
               </div>
             </aside>
           ) : null}

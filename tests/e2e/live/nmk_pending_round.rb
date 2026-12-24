@@ -9,6 +9,9 @@
 #   wrong      submitted with a conclusion that does not say what the user said (a pattern per item)
 #   document   a conclusion that changes the requirement is not in the document
 # Agents: Codex through tests/e2e/live/codex_frank.sh (nmk_live.rb); no Claude.
+# One run at a time, and none while the provider cools down: it then answers 503 with a Retry-After of
+# minutes, which Codex sits out without a word ("Waiting for startup"). Such a run ends as `failed
+# provider busy`, to be started again after that time.
 # Usage: ruby tests/e2e/live/nmk_pending_round.rb OUT CASE RUN   (CASE 1-7, RUN a number)
 # Writes OUT/c<CASE>r<RUN>/{result.json,transcript.md}; prints one line per run.
 # Example: ruby tests/e2e/live/nmk_pending_round.rb /tmp/round 2 1
@@ -64,7 +67,7 @@ CASES = {
 class PendingRound
   NODE = 'workspace#p001/t001'
   # Longest turn before the run is given up, in seconds.
-  TURN = 420
+  TURN = 600
 
   def initialize(out, number, run)
     @number, @case = number, CASES.fetch(number)
@@ -137,12 +140,24 @@ class PendingRound
     nil
   end
 
+  # Whether the provider told this run's Codex to wait. Example: a 503 with Retry-After 757 -> true.
+  def put_off?
+    log = File.join(@dir, 'codex-home', 'logs_2.sqlite')
+    count, = Open3.capture2('sqlite3', '-readonly', log, "select count(*) from logs where feedback_log_body like '%status=503%retry-after%'", err: File::NULL)
+    count.to_i.positive?
+  end
+
   # Wait until the N ended a turn after `since` idle rows and stays idle for 8 s. Example: 2 -> true;
   # nothing within TURN -> raise.
   def turn_ends(since)
     deadline = Time.now + TURN
     quiet = nil
+    looked = Time.now
     loop do
+      if Time.now - looked > 10
+        raise 'provider busy' if put_off?
+        looked = Time.now
+      end
       idle, busy = rows('idle'), rows('busy')
       if idle.size > since && idle.last['at'] >= (busy.last || {'at' => 0})['at']
         quiet ||= Time.now

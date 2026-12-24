@@ -31,6 +31,18 @@ async function loadMermaid() {
 }
 
 /**
+ * Draws one Mermaid source: its SVG and what binds the diagram's own events.
+ *
+ * Example: "graph LR\n a-->b" -> { svg: "<svg …>", bindFunctions }.
+ */
+export async function renderMermaid(source) {
+  const mermaid = await loadMermaid();
+  const id = `gsdv-mermaid-${diagramSerial}`;
+  diagramSerial += 1;
+  return mermaid.render(id, source);
+}
+
+/**
  * Replaces newly mounted Mermaid code fences with strict-mode SVG diagrams.
  *
  * Example: `pre > code.language-mermaid` -> `.remote-shell__mermaid > svg`.
@@ -46,7 +58,6 @@ export async function renderSessionMermaid(root) {
     return false;
   }
 
-  const mermaid = await loadMermaid();
   let rendered = false;
   for (const block of blocks) {
     const source = block.textContent ?? "";
@@ -56,9 +67,7 @@ export async function renderSessionMermaid(root) {
     }
     container.dataset.mermaidState = "loading";
     try {
-      const id = `gsdv-mermaid-${diagramSerial}`;
-      diagramSerial += 1;
-      const result = await mermaid.render(id, source);
+      const result = await renderMermaid(source);
       if (!container.isConnected) {
         continue;
       }

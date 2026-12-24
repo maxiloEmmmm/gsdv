@@ -344,3 +344,12 @@ gsdv-panel，且面板只有一个 md 块（标题、```text ASCII 流程、表�
   走同一条路：md 块里的 G6 options，可交互（选中、悬停、折叠）。**不加**单独的 `diagram` / `mermaid`
   块类型：图本身就是 Markdown 围栏块，放进 `md` 块里不需要任何协议改动，还能和表格、说明文字排在一起；
   单独的块类型只会多一份解析、模型与两端渲染，而没有新能力（图没有流式追加的需求）。
+
+## 网页里的图
+
+网页（NMK agent 页的 Panel）自己画图，服务端不出图：TUI 构建里没有矢量渲染器，而三种图的源码本来就是浏览器库的格式。
+
+- `/api/nmk/agent/panel/ws` 的 figure 块带 `kind` 和 `source`：chart 是并入数据行的 G2 spec，g6、mermaid 是围栏正文，image 是文件路径。图片经 `/api/nmk/agent/panel/image` 取，只给该 agent 打开着的 panel 里有的那个文件，且内容须是 png / jpeg / gif / webp。
+- `web/src/figures/`：`expression.js` 解释我们的表达式（解析后遍历，不执行 JavaScript）；`spec.js` 把 spec 换成 AntV G2 5 / G6 5 的选项（表达式变函数、ISO 日期、深色主题、`flow` / `breathe` / `ripple`、同两点间的多条边等差别都在这里）；`draw.js` 按需加载库并画。源码变了原地更新，标记移到新值。
+- `components/NmkFigure.jsx`：单击铺满整页（图可拖动、缩放），Esc 或 × 返回；拖动不算单击；画不出来时显示原因。
+- 不画的：`file=` 引用、公式、TikZ、Typst 仍显示源码。

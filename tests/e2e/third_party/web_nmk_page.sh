@@ -33,13 +33,14 @@
 # halt      m1 `halt` shows the pause in the snapshot; resume_pause (确认恢复) lifts it.
 # new_ns    POST new_ns billing creates the NS with its main dialogue c-billing; an empty ID is
 #           refused with 400; K IDs are not agents of the page (404).
-# panel     m1's Live Panel comes over the panel socket with its chart, G6 and Mermaid fences
-#           cut out as figure placeholders; another agent sees none.
+# panel     m1's Live Panel comes over the panel socket with its chart, G6 and Mermaid fences and its
+#           chart and image blocks as figures the page draws, each with its source; another agent sees
+#           none; the image route gives that image, to that agent, and no other file.
 # session   n1 (stopped) says `agent_not_running` and viewing does not start it; the running m1
 #           starts with session_reset.
 # notes     n2 (Claude) held by a dialog is marked 没连上 in the snapshot's notes until it registers.
 # bundle    The served bundle contains the NMK page: its action route, the overview page, the
-#           确认恢复 and figure placeholder strings.
+#           确认恢复 and figure strings.
 # Example: sh tests/e2e/third_party/web_nmk_page.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -326,7 +327,7 @@ begin
     t.check(code == 404, 'a K is not an agent of the page', code)
     puts 'ok new_ns: billing with c-billing; empty ID 400; K 404'
 
-    # panel: m1's Live Panel with its figures as placeholders.
+    # panel: m1's Live Panel with the sources of its figures.
     scope = JSON.parse(File.read(t.peer('m1', '.json')))
     panel_scope = {workspace: scope.fetch('GSDV_WORKSPACE_DIR'), terminal: 'agent:m1'}.to_json
     markdown = "## Result\n\nAll green.\n\n```chart\n{\"type\":\"interval\",\"data\":[{\"a\":\"x\",\"b\":1}],\"encode\":{\"x\":\"a\",\"y\":\"b\"}}\n```\n\n" \
@@ -343,7 +344,29 @@ begin
     blocks = shown['panels'].first.fetch('blocks')
     kinds = blocks.map { |block| block['type'] == 'figure' ? "figure:#{block['kind']}" : block['type'] }
     t.check(kinds == %w[md figure:chart md figure:g6 figure:mermaid md], 'panel blocks', kinds)
-    t.check(blocks.none? { |block| block['text'].to_s.match?(/interval|graph LR|nodes/) }, 'figure sources cut out', blocks)
+    figures = ->(all) { all.select { |block| block['type'] == 'figure' }.to_h { |block| [block['kind'], block['source']] } }
+    drawn = figures.(blocks)
+    t.check(JSON.parse(drawn['chart'])['type'] == 'interval' && JSON.parse(drawn['g6']).key?('data') && drawn['mermaid'].start_with?('graph LR'), 'each with its source', drawn)
+    t.check(blocks.none? { |block| block['text'].to_s.match?(/interval|graph LR|nodes/) }, 'the Markdown without them', blocks)
+    picture = File.join(t.run_dir, 'picture.png')
+    FileUtils.cp('assets/gsdv-icon.png', picture)
+    rows = [{day: '2026-11-03', n: 3}, {day: '2026-11-04', n: 5}, {day: '2026-11-05', n: 4}]
+    event = {op: 'layout', title: 'Report', blocks: [{type: 'md', text: markdown}, {type: 'image', path: picture},
+                                                     {id: 'live', type: 'chart', spec: {type: 'line', encode: {x: 'day', y: 'n'}}, data: rows}]}
+    out, err, status = Open3.capture3({'HOME' => File.join(t.run_dir, 'home'), 'GSDV_HOOK_ENDPOINT' => scope.fetch('GSDV_HOOK_ENDPOINT'),
+                                       'GSDV_PANEL_SCOPE' => panel_scope},
+                                      File.join(t.run_dir, 'gsdv'), 'panel', 'send', '--id', 'report', event.to_json)
+    t.check(status.success?, 'panel send', "#{out} #{err}")
+    shown = t.wait_for('the image and the chart block') do
+      update = message(panels)
+      update if update['panels'].first&.fetch('blocks')&.any? { |block| block['kind'] == 'image' && block['source'] != '' }
+    end
+    all = shown['panels'].first['blocks']
+    t.check(JSON.parse(all.last['source']).values_at('type', 'data') == ['line', JSON.parse(rows.to_json)], 'a chart block with its rows', all.last)
+    image = ->(agent, path) { Net::HTTP.get_response(URI("http://127.0.0.1:#{@port}/api/nmk/agent/panel/image?#{URI.encode_www_form(workspace_id: @id, agent: agent, path: path)}")) }
+    got = image.('m1', all.find { |block| block['kind'] == 'image' }['source'])
+    t.check(got.code == '200' && got['content-type'] == 'image/png' && got.body.b == File.binread(picture), 'the image itself', got.code)
+    t.check([image.('c-main', picture), image.('m1', '/etc/hosts'), image.('m1', File.join(t.workspace, 'AGENTS.md'))].all? { |reply| reply.code == '404' }, 'no other file, no other agent')
     other = socket("/api/nmk/agent/panel/ws?#{URI.encode_www_form(workspace_id: @id, agent: 'c-main')}")
     t.check(message(other)['panels'] == [], 'c-main sees no panel')
     puts "ok panel: #{kinds.join(', ')}"
@@ -379,7 +402,7 @@ begin
     index = fetch('/')
     scripts = index.scan(%r{src="(/assets/[^"]+\.js)"}).flatten
     bundle = scripts.map { |path| fetch(path) }.join
-    %w[/api/nmk/action nmk-page__ns-line nmk-page__note /api/nmk/overview/ws nmk-overview__now-lane /api/nmk/ws 确认恢复 此图请在桌面端查看 resume_pause new_ns open_node].each do |part|
+    %w[/api/nmk/action nmk-page__ns-line nmk-page__note /api/nmk/overview/ws nmk-overview__now-lane /api/nmk/ws 确认恢复 这张图画不出来 resume_pause new_ns open_node].each do |part|
       t.check(bundle.include?(part), "the bundle has #{part}", scripts)
     end
     puts "ok bundle: #{scripts.join(', ')}"

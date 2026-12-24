@@ -1,12 +1,24 @@
-import { t } from "../i18n.js";
+import NmkFigure from "./NmkFigure.jsx";
 import { renderSessionMarkdown } from "../sessionMarkdown";
 
 /**
- * Renders one panel block as the server sent it.
+ * What a figure is drawn from; an image file is fetched through the agent whose panel shows it.
  *
- * Example: { type: "figure", kind: "chart" } -> the "view on desktop" line.
+ * Example: { kind: "image", source: "/w/a.png" } of n1 -> "/api/nmk/agent/panel/image?…&path=%2Fw%2Fa.png".
  */
-function renderBlock(block, index) {
+function figureSource(block, agent) {
+  if (block.kind !== "image" || !block.source) {
+    return block.source;
+  }
+  return `/api/nmk/agent/panel/image?${new URLSearchParams({ ...agent, path: block.source })}`;
+}
+
+/**
+ * Renders one panel block as the server sent it; `agent` is {workspace_id, agent}.
+ *
+ * Example: { type: "figure", kind: "chart", source: "{…}" } -> the chart.
+ */
+function renderBlock(block, index, agent) {
   if (block.type === "md") {
     return (
       <div
@@ -48,22 +60,20 @@ function renderBlock(block, index) {
     );
   }
   return (
-    <div class="nmk-panel__figure" key={index} data-kind={block.kind}>
-      {t("View this figure on the desktop")}
-    </div>
+    <NmkFigure key={`${index}:${block.kind}`} kind={block.kind} source={figureSource(block, agent)} />
   );
 }
 
 /**
- * Renders an agent's open Live Panels, one titled section each.
+ * Renders an agent's open Live Panels, one titled section each; `agent` is {workspace_id, agent}.
  *
  * Example: [{ title: "Report", blocks: [md] }] -> "Report" heading and its Markdown.
  */
-export function renderNmkPanels(panels) {
+export function renderNmkPanels(panels, agent) {
   return panels.map((panel) => (
     <section class="nmk-panel" key={panel.id}>
       <h3 class="nmk-panel__title">{panel.title}</h3>
-      {(panel.blocks ?? []).map(renderBlock)}
+      {(panel.blocks ?? []).map((block, index) => renderBlock(block, index, agent))}
     </section>
   ));
 }

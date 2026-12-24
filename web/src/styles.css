@@ -2422,7 +2422,7 @@ textarea {
 
 .nmk-panel__md,
 .nmk-panel__text,
-.nmk-panel__figure,
+.nmk-figure,
 .nmk-panel__table-wrap {
   margin: 0 0 8px;
 }
@@ -2435,12 +2435,80 @@ textarea {
   overflow-wrap: anywhere;
 }
 
-.nmk-panel__figure {
+.nmk-figure {
+  cursor: zoom-in;
+}
+
+.nmk-figure__drawing {
+  overflow-x: auto;
+}
+
+.nmk-figure__draw--light {
+  border-radius: 6px;
+  background: #fff;
+}
+
+.nmk-figure__draw svg,
+.nmk-figure__draw img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.nmk-figure__waiting,
+.nmk-figure__error {
+  color: #8b929c;
+  font-size: 12px;
+}
+
+.nmk-figure__error {
+  margin: 0;
   padding: 10px 12px;
   border: 1px dashed #3a3f46;
   border-radius: 6px;
-  color: #8b929c;
-  font-size: 12px;
+  font-family: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nmk-figure__full {
+  position: fixed;
+  z-index: 1200;
+  inset: 0;
+  padding: 44px 12px 12px;
+  background: #0b0d10;
+}
+
+.nmk-figure__drawing--full {
+  height: 100%;
+  overflow: auto;
+}
+
+.nmk-figure__drawing--full .nmk-figure__draw {
+  height: 100%;
+}
+
+.nmk-figure__drawing--full svg,
+.nmk-figure__drawing--full img {
+  width: 100%;
+  max-width: 100% !important;
+  height: 100%;
+  object-fit: contain;
+}
+
+.nmk-figure__close {
+  position: absolute;
+  top: 6px;
+  right: 12px;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 6px;
+  background: #1f2329;
+  color: #dfe3e8;
+  font-size: 18px;
+  cursor: pointer;
 }
 
 .nmk-panel__table-wrap {

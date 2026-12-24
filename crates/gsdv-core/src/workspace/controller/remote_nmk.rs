@@ -7,7 +7,7 @@ use crate::nmk_view::NmkAction;
 use crate::workspace::nmk::NmkInput;
 use crate::workspace::remote_nmk::{
     NMK_AGENT_NOT_RUNNING, NmkAgentInput, NmkAgentTarget, NmkApiPayload, NmkApiRequest,
-    NmkSnapshot, NmkWebAction, PanelState, nmk_panels, remote_nmk_not_found,
+    NmkSnapshot, NmkWebAction, PanelState, nmk_panel_shows, nmk_panels, remote_nmk_not_found,
 };
 
 /// Where a request's result goes.
@@ -47,6 +47,7 @@ impl WorkspaceController {
             NmkApiRequest::Image(target, stage) => self.remote_nmk_image(&target, stage),
             NmkApiRequest::SessionSubscribe(target) => self.remote_nmk_session(&target),
             NmkApiRequest::Panels(target, since) => self.remote_nmk_panels(&target, since),
+            NmkApiRequest::PanelImage(target, path) => self.remote_nmk_panel_image(&target, path),
         };
         answer(reply, result);
     }
@@ -311,5 +312,21 @@ impl WorkspaceController {
         Ok(RemoteApiPayload::Nmk(NmkApiPayload::Panels(Some((
             state, panels,
         )))))
+    }
+
+    /// Whether the page may have the image file at `path`: an open panel of the agent shows it.
+    /// Example: (n1, /w/shot.png) in n1's panel -> PanelImage; a path no panel shows -> 404.
+    fn remote_nmk_panel_image(
+        &self,
+        target: &NmkAgentTarget,
+        path: PathBuf,
+    ) -> Result<RemoteApiPayload, RemoteApiError> {
+        let (_, workspace) = self
+            .remote_nmk_agent(target)
+            .ok_or_else(remote_nmk_not_found)?;
+        if !nmk_panel_shows(self.panels.workspace(&workspace), &target.agent, &path) {
+            return Err(remote_nmk_not_found());
+        }
+        Ok(RemoteApiPayload::Nmk(NmkApiPayload::PanelImage(path)))
     }
 }

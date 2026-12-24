@@ -5,6 +5,7 @@
 //! Handlers here only parse requests and forward them through the remote request -> drain path
 //! (`controller/remote_nmk.rs` answers from memory or applies an [`NmkAction`]); the page data is
 //! the shared view model ([`crate::nmk_view`]), shaped into JSON here off the drain.
+use super::local_image::MAX_IMAGE_BYTES;
 use super::remote::{
     RemoteApiError, RemoteApiPayload, RemoteApiRequest, RemoteApiResult, RemoteApiState,
     RemoteImageStage, decode_remote_image, deliver_remote_image, dispatch_remote_api_request,
@@ -18,8 +19,9 @@ use crate::nmk_overview::Overview;
 use crate::nmk_read::{Flight, Live, MRow};
 use crate::nmk_tree::Level;
 use crate::nmk_view::{DONE_KEY, NLine, NmkAction, NmkView, NsView, QuestionView};
-use crate::panel::model::{BlockBuffer, PanelBlock, WorkspacePanels};
+use crate::panel::model::{BlockBuffer, Panel, PanelBlock, WorkspacePanels};
 use crate::panel::protocol::{BlockKind, StepState};
+use crate::panel::sync::spec_with_rows;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
@@ -30,6 +32,7 @@ use axum::{Json, Router};
 use pulldown_cmark::{CodeBlockKind, Event, Tag};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::MissedTickBehavior;
@@ -117,6 +120,8 @@ pub enum NmkApiRequest {
     SessionSubscribe(NmkAgentTarget),
     /// What the agent does and its open panels, unless neither changed since the given state.
     Panels(NmkAgentTarget, Option<PanelState>),
+    /// Whether an open panel of the agent shows the image file at this path.
+    PanelImage(NmkAgentTarget, PathBuf),
 }
 
 /// NMK page data the drain returns.
@@ -129,6 +134,8 @@ pub enum NmkApiPayload {
     Done(Option<String>),
     /// The agent's activity and panels with the state they were read at; None when unchanged.
     Panels(Option<(PanelState, NmkPanels)>),
+    /// The image file is shown in a panel of the agent, so the page may have it.
+    PanelImage(PathBuf),
 }
 
 /// What decides whether an agent page is current: the panel revision and the agent's activity,
@@ -489,10 +496,13 @@ pub enum NmkPanelBlock {
         /// The text, line breaks kept, e.g. "✓ build\n◐ test".
         text: String,
     },
-    /// A figure the page does not draw yet (chart, g6, mermaid, image): a placeholder line.
+    /// A figure the page draws itself with the library its source is written for.
     Figure {
-        /// What it is, e.g. "chart".
+        /// What it is: "chart" (AntV G2), "g6", "mermaid" or "image".
         kind: String,
+        /// What it is drawn from: a chart's spec with its rows and a g6 fence as JSON, a mermaid
+        /// fence's text, the path of an image file ("" while it is not there yet).
+        source: String,
     },
 }
 
@@ -513,6 +523,10 @@ pub(super) fn nmk_routes() -> Router<RemoteApiState> {
             get(nmk_agent_session_ws_handler),
         )
         .route("/api/nmk/agent/panel/ws", get(nmk_agent_panel_ws_handler))
+        .route(
+            "/api/nmk/agent/panel/image",
+            get(nmk_agent_panel_image_handler),
+        )
 }
 
 /// Converts NMK page data into an HTTP response; panels are WebSocket-only.
@@ -535,8 +549,8 @@ pub(super) fn nmk_payload_response(payload: NmkApiPayload) -> axum::response::Re
         NmkApiPayload::Done(agent) => {
             Json(serde_json::json!({"ok": true, "agent": agent})).into_response()
         }
-        NmkApiPayload::Panels(_) => {
-            remote_error_response(remote_internal_error("nmk panels are websocket-only"))
+        NmkApiPayload::Panels(_) | NmkApiPayload::PanelImage(_) => {
+            remote_error_response(remote_internal_error("not an answer of this route"))
         }
     }
 }
@@ -812,6 +826,95 @@ async fn nmk_agent_panel_ws_handler(
     ws.on_upgrade(|socket| run_nmk_panel_socket(socket, state, target))
 }
 
+/// The image file one of the agent's open panels shows: `GET /api/nmk/agent/panel/image`.
+#[derive(Debug, Clone, Deserialize)]
+struct NmkPanelImageQuery {
+    /// 对外稳定 workspace id.
+    workspace_id: String,
+    /// Agent ID, e.g. "n1".
+    agent: String,
+    /// The figure's `source`, e.g. "/w/shot.png".
+    path: PathBuf,
+}
+
+/// Handles `GET /api/nmk/agent/panel/image`: only a file an open panel of the agent shows, and only
+/// when its bytes are an image. Example: ("n1", "/w/shot.png") shown by n1 -> its bytes as
+/// image/png; "/etc/passwd" -> 404.
+async fn nmk_agent_panel_image_handler(
+    State(state): State<RemoteApiState>,
+    query: Result<Query<NmkPanelImageQuery>, QueryRejection>,
+) -> axum::response::Response {
+    let query = match query_payload(query) {
+        Ok(query) => query,
+        Err(response) => return response,
+    };
+    let target = NmkAgentTarget {
+        workspace_id: query.workspace_id,
+        agent: query.agent,
+    };
+    let request = RemoteApiRequest::Nmk(NmkApiRequest::PanelImage(target, query.path));
+    let RemoteApiResult::Ok(RemoteApiPayload::Nmk(NmkApiPayload::PanelImage(path))) =
+        dispatch_remote_api_request_once(state, request).await
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match panel_image(&path).await {
+        Some((mime, bytes)) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// An image file with its type, told by its first bytes. Example: shot.png -> ("image/png", …); a
+/// text file or one above [`MAX_IMAGE_BYTES`] -> None.
+async fn panel_image(path: &Path) -> Option<(&'static str, Vec<u8>)> {
+    let meta = tokio::fs::metadata(path).await.ok()?;
+    if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let bytes = tokio::fs::read(path).await.ok()?;
+    let mime = match image::guess_format(&bytes).ok()? {
+        image::ImageFormat::Png => "image/png",
+        image::ImageFormat::Jpeg => "image/jpeg",
+        image::ImageFormat::Gif => "image/gif",
+        image::ImageFormat::WebP => "image/webp",
+        _ => return None,
+    };
+    Some((mime, bytes))
+}
+
+/// Whether an open panel `agent` wrote shows the image at `path`. Example: n1's "report" with
+/// /w/shot.png -> (…, "n1", "/w/shot.png") true, (…, "n2", …) false.
+pub fn nmk_panel_shows(panels: Option<&WorkspacePanels>, agent: &str, path: &Path) -> bool {
+    /// Whether the block or one inside it is that image.
+    fn shows(block: &PanelBlock, path: &Path) -> bool {
+        block.image_path.as_deref() == Some(path)
+            || block.children.iter().any(|child| shows(child, path))
+    }
+    agent_panels(panels, agent).any(|panel| panel.blocks.iter().any(|block| shows(block, path)))
+}
+
+/// The open panels `agent`'s terminal wrote, in panel order. Example: "report" of agent:n1, "n1" ->
+/// ["report"]; "n2" -> [].
+fn agent_panels<'a>(
+    panels: Option<&'a WorkspacePanels>,
+    agent: &str,
+) -> impl Iterator<Item = &'a Panel> {
+    let terminal = format!("agent:{agent}");
+    panels
+        .map(WorkspacePanels::panels)
+        .unwrap_or_default()
+        .iter()
+        .filter(move |panel| panel.terminal.as_deref() == Some(terminal.as_str()))
+}
+
 /// Polls the agent's activity and panels and sends them when their content changed.
 ///
 /// Example: state unchanged -> the drain answers None and nothing is built or sent.
@@ -867,12 +970,7 @@ pub fn nmk_panels(
     agent: &str,
     activity: WorkspaceActivity,
 ) -> NmkPanels {
-    let terminal = format!("agent:{agent}");
-    let panels = panels
-        .map(WorkspacePanels::panels)
-        .unwrap_or_default()
-        .iter()
-        .filter(|panel| panel.terminal.as_deref() == Some(terminal.as_str()))
+    let panels = agent_panels(panels, agent)
         .map(|panel| {
             let mut blocks = Vec::new();
             for block in &panel.blocks {
@@ -890,7 +988,7 @@ pub fn nmk_panels(
 
 /// Append one model block in page form; a row or column appends its children in order.
 ///
-/// Example: md "A\n```chart\n{}\n```\nB" -> [Md "A", Figure chart, Md "B"].
+/// Example: md "A\n```chart\n{}\n```\nB" -> [Md "A", Figure chart "{}", Md "B"].
 fn push_panel_block(block: &PanelBlock, out: &mut Vec<NmkPanelBlock>) {
     let text = |text: String| NmkPanelBlock::Text { text };
     match &block.kind {
@@ -898,11 +996,22 @@ fn push_panel_block(block: &PanelBlock, out: &mut Vec<NmkPanelBlock>) {
             let source = block.file_text.as_deref().unwrap_or(&md.text);
             push_markdown(source, out);
         }
-        BlockKind::Chart(_) => out.push(NmkPanelBlock::Figure {
-            kind: "chart".to_owned(),
-        }),
+        BlockKind::Chart(chart) => {
+            let rows = match &block.buffer {
+                BlockBuffer::Chart(rows) => rows.rows.iter().cloned().collect(),
+                _ => Vec::new(),
+            };
+            out.push(NmkPanelBlock::Figure {
+                kind: "chart".to_owned(),
+                source: spec_with_rows(&chart.spec, rows.into_iter()).to_string(),
+            });
+        }
         BlockKind::Image(_) => out.push(NmkPanelBlock::Figure {
             kind: "image".to_owned(),
+            source: block
+                .image_path
+                .as_ref()
+                .map_or_else(String::new, |path| path.display().to_string()),
         }),
         BlockKind::Table(table) => {
             let rows = match &block.buffer {
@@ -966,12 +1075,13 @@ fn push_panel_block(block: &PanelBlock, out: &mut Vec<NmkPanelBlock>) {
 }
 
 /// Split Markdown at its chart, G6 and Mermaid fences: the text between them stays Markdown,
-/// each fence becomes a figure placeholder.
+/// each fence becomes a figure with its text.
 ///
-/// Example: "# T\n\n```mermaid\ngraph LR\n```\n" -> [Md "# T\n\n", Figure mermaid].
+/// Example: "# T\n\n```mermaid\ngraph LR\n```\n" -> [Md "# T\n\n", Figure mermaid "graph LR\n"].
 fn push_markdown(source: &str, out: &mut Vec<NmkPanelBlock>) {
     let mut start = 0;
-    for (event, range) in markdoc::parse::events_with_offsets(source) {
+    let mut events = markdoc::parse::events_with_offsets(source).into_iter();
+    while let Some((event, range)) = events.next() {
         let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = &event else {
             continue;
         };
@@ -982,8 +1092,16 @@ fn push_markdown(source: &str, out: &mut Vec<NmkPanelBlock>) {
             continue;
         }
         push_markdown_text(&source[start..range.start], out);
+        let mut body = String::new();
+        for (event, _) in events.by_ref() {
+            match event {
+                Event::Text(text) => body.push_str(&text),
+                _ => break,
+            }
+        }
         out.push(NmkPanelBlock::Figure {
             kind: kind.to_owned(),
+            source: body,
         });
         start = range.end;
     }
