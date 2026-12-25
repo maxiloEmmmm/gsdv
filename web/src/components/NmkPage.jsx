@@ -202,13 +202,12 @@ export default defineComponent({
     }
 
     /**
-     * Click on an NS: select it, start its main dialogue (the desktop keeps what it shows),
-     * then open its page here; a refusal stays on this page.
+     * Click on the main dialogue of an NS: start it (the desktop keeps what it shows), then open
+     * its page here; a refusal stays on this page.
      *
      * Example: Main -> c-main runs, the "Main · Main dialogue" page opens.
      */
-    async function openNs(ns) {
-      props.tab.selectedNs = ns.id;
+    async function openMain(ns) {
       if (await act({ type: "open_ns", ns: ns.id })) {
         props.onOpenAgent(ns.main, nmkMainTitle(ns));
       }
@@ -323,7 +322,7 @@ export default defineComponent({
 
     /**
      * One NS tab: process glyph and name, under it the pending and open change counts and the
-     * alarm marks.
+     * alarm marks. A click only shows the NS; its main dialogue is the first row of its tab N.
      */
     function renderNsTab(ns, selected) {
       return (
@@ -334,7 +333,9 @@ export default defineComponent({
           class={{ "nmk-page__ns": true, "nmk-page__ns--selected": ns === selected }}
           aria-selected={ns === selected}
           data-ns={ns.id}
-          onClick={() => openNs(ns)}
+          onClick={() => {
+            props.tab.selectedNs = ns.id;
+          }}
         >
           <span class="nmk-page__glyph">{liveGlyph(ns.main_live)}</span>
           <span class="nmk-page__ns-label">{ns.label}</span>
@@ -405,16 +406,24 @@ export default defineComponent({
     }
 
     /**
-     * Tab N: the box 「显示已完成」, each document with its N's `>_` and 在用 / 已休眠, the other N.
+     * Tab N: the main dialogue, the box 「显示已完成」, each document with its N's `>_` and 在用 / 已休眠, the other N.
      */
     function renderN(ns, statuses) {
       const rows = visibleNLines(ns.n, props.tab.unfolded);
-      if (!rows.length) {
-        return <div class="nmk-page__empty">{t("No N yet")}</div>;
-      }
       const carets = rows.some((one) => one.folds);
       return (
         <div class="nmk-page__tree">
+          <div
+            key="main"
+            class="nmk-page__row"
+            role="button"
+            aria-label={t("Open {name}", { name: t("Main dialogue") })}
+            onClick={() => openMain(ns)}
+          >
+            <span class="nmk-page__glyph">{liveGlyph(ns.main_live)}</span>
+            <span class="nmk-page__row-title">{t("Main dialogue")}</span>
+            <span class="nmk-page__open">{">_"}</span>
+          </div>
           {rows.map(({ row, folds, folded }) => {
             if (typeof row.check === "boolean") {
               return (
