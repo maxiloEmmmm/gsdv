@@ -7,7 +7,7 @@
 #      row with it; a click on the task creates its
 #      N, bound to no document but that one, which starts with one prompt and a role prompt naming
 #      the document and its file; the N adds two steps: its reply tells it to ask the user, still no
-#      待确认; both stand under the task, a click on one opens its own N, told its step, with the step beside it; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
+#      待确认; both stand under the task, a click on one opens its own N, told its step, with the step beside it, like the title of the task; `>_` opens the N alone; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
 #      and starts them; the N opened again is the same with its conversation, bound to that M;
 #      then the display of one project: the repository's row opens an N that is told of its project,
 #      its document and the project's lead to each other, paths and the 文档 tab leave the project
@@ -128,6 +128,22 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.click_text('[×]', offset: 1)
   t.wait_for('the step closed') { !t.screen.include?('只写改动的说明。') }
   t.keys('F7')
+  # The title of the task: its N with its own text, not its steps'; its `>_`: the N alone.
+  t.click_text(/ 增量更新 +No M/, offset: 2)
+  t.find_text("Search · N 增量更新 (#{n})")
+  t.find_text('只写改动的部分。')
+  t.check(!t.screen.include?('只写改动的说明。'), 'the head of the task alone', t.screen)
+  t.click_text('[×]', offset: 1)
+  t.show('c-search')
+  t.open_doc_n('search', '增量更新')
+  t.find_text("Search · N 增量更新 (#{n})")
+  sleep 1
+  t.check(!t.screen.include?('只写改动的部分。') && !t.screen.include?('[Edit]'), '>_ opens no document', t.screen)
+  t.open_doc_n('search', '只写改动')
+  t.find_text("Search · N 只写改动 (#{own})")
+  sleep 1
+  t.check(!t.screen.include?('只写改动的说明。'), 'nor on a step', t.screen)
+  t.keys('F7')
   row = t.run(n, ['assign', task, '--new', 'indexer'])
   t.check(row['status'].zero? && row['out'].include?('新建了 m2「indexer」') && row['out'].include?('2 个没完成的 step 已发信给它'), 'assign --new', row)
   ledger = t.saved('m2 owns the task') { |l| l.dig('doc_owner', task) == 'm2' && !mail_to.('m2', l).empty? }
@@ -151,6 +167,25 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   sleep 1
   t.check(t.rows(n, '.inputs').count { |input| input['via'] == 'argv' } == 1, 'no first prompt on a resumed session', t.rows(n, '.inputs'))
   puts 'ok the N\'s steps: asked in its reply, assign --new creates the M, one mail, both started, no click on 待确认'
+
+  # The `docs/` folder stands among the tasks: its mark under their states, its name under their
+  # titles, a file one level deeper. `cells` are the columns of a pattern's text.
+  cells = ->(pattern, part) { line = t.find_text(pattern)[2]; t.cells(line[0, line.index(part)]) }
+  lined_up = lambda do |task, file, moment|
+    folder = cells.(/ ▸ docs\//, 'docs/')
+    t.check(folder == cells.(/ #{task} .*>_/, task) && folder == cells.(/ ▸ docs\//, '▸') + 2, "docs/ among the tasks, #{moment}", t.screen)
+    t.click_text(/▸ docs\//)
+    t.check(cells.(/ #{file}/, file) == folder + 2 && cells.(/ ▾ docs\//, 'docs/') == folder, "its file one level deeper, #{moment}", t.screen)
+    t.click_text(/▾ docs\//)
+    t.find_text(/▸ docs\//)
+  end
+  FileUtils.mkdir_p(File.join(repo, 'gsdv-spec', 'docs'))
+  File.write(File.join(repo, 'gsdv-spec', 'docs', 'layout.md'), "# layout\n")
+  t.keys('F7')
+  t.tab('search', 'N')
+  lined_up.('增量更新', 'layout.md', 'in a short list')
+  FileUtils.rm_r(File.join(repo, 'gsdv-spec', 'docs'))
+  t.wait_for('the folder gone') { !t.screen.include?('docs/') }
 
   # 1b. One project shown as one with its repository; two as ever.
   at = ->(title) { t.find_text(/ #{title} +(No M +)?(Active +)?(In use +|Parked +)?>_/) }
@@ -287,6 +322,9 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   late = ledger['agents'].find { |_, a| a['node'] == 'workspace#p005/t001' }.first
   t.check(ledger['agents'][late]['ns'] == 'main', 'written by nobody here: the NS it was opened in', ledger['agents'][late])
   t.keys('F7')
+  t.find_text('Root / old / legacy')
+  t.click_text('[×]', offset: 1)
+  t.keys('F7')
   t.find_text(/ ✓ legacy +In use >_/)
   t.click_text('[✓] Show finished', offset: 1)
   t.find_text(box)
@@ -314,6 +352,14 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   states = ->(ids) { ids.map { |one| ledger.dig('questions', one, 'state', 'state') } }
   t.check(states.(%w[d91 d92 d93 d94]) == %w[withdrawn withdrawn answered withdrawn] && (ledger['questions'].keys & %w[d95 d96]).empty?, 'old kinds', ledger['questions'].slice('d91', 'd92', 'd93', 'd94', 'd95', 'd96'))
   t.check(ledger['questions']['d90']['text'].start_with?('side 有 1 个 step 要做'), 'the one left says it in today\'s words', ledger['questions']['d90'])
+  many = 'gsdv-spec/ps/p007.many'
+  t.add_files({"#{many}/root.md" => "# many\n\n很多。\n", "#{many}/docs/layout.md" => "# layout\n"}
+    .merge((10..31).to_h { |n| ["#{many}/t0#{n}.task-part#{n}.md", "# part#{n}\n\n第几份。\n"] }))
+  t.keys('-l', "\e[I")
+  t.tab('main', 'N')
+  t.click_text(/▸ +workspace/)
+  t.click_text(/▸ +many/)
+  lined_up.('part10', 'layout.md', 'in a long list')
   puts 'ok an older ledger: one item left of three levels, the settled and the pointless gone, no proposals'
   puts 'PASS nmk_doc_n'
 end

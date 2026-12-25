@@ -53,13 +53,14 @@ pub(super) enum Hit {
     Tab(Tab),
     /// `>_` of an N or M: its terminal opens, e.g. Agent("n1").
     Agent(String),
-    /// A document of tab N without an N yet: its N is created and opens, e.g. Node("shop#p1/t1").
+    /// `>_` of a document or step of tab N without an N yet: its N is created and opens, e.g.
+    /// Node("shop#p1/t1").
     Node(String),
-    /// A step of tab N: its N opens (created when there is none) with its text beside it, e.g. Step
-    /// {step: "shop#p1/t1/a1b2c3", n: Some("n4")}.
-    Step {
-        /// The step's spec ID.
-        step: String,
+    /// The row of a document or step of tab N: its N opens (created when there is none) with its own
+    /// text beside it, e.g. Open {node: "shop#p1/t1", n: Some("n3")}.
+    Open {
+        /// The spec ID.
+        node: String,
         /// Its N, once someone opened it.
         n: Option<String>,
     },
@@ -142,6 +143,9 @@ struct Line {
     mark: &'static str,
     /// The agent whose menu opens from a `⋯` at the right edge, e.g. Some("m1").
     menu: Option<String>,
+    /// What a click on the `>_` in `age` does, when that is not what the line does, e.g.
+    /// Some(Agent("n3")) on a document's row.
+    open: Option<Hit>,
 }
 
 impl Line {
@@ -156,6 +160,7 @@ impl Line {
             age: String::new(),
             mark: "",
             menu: None,
+            open: None,
         }
     }
 
@@ -531,7 +536,10 @@ fn n_lines(
     if rows.is_empty() {
         return vec![Line::plain(i18n::text(language, "No N yet"), DIM, false)];
     }
-    let folds = rows.iter().any(|row| row.fold.is_some());
+    // Rows that fold have a column for their mark; a `docs/` folder has its own where the documents
+    // beside it have their state, so the names stand in one column.
+    let folds = rows.iter().any(|row| row.fold.is_some() && !row.folder);
+    let column = if folds { 2 } else { 0 };
     let mut lines = Vec::new();
     for row in rows {
         if let Some(ticked) = row.check {
@@ -546,6 +554,13 @@ fn n_lines(
             None if folds => "  ",
             None => "",
         };
+        if row.folder {
+            let text = format!("{indent}{:column$}{caret}{}", "", row.text);
+            let mut line = Line::hit(text, DIM, Hit::Fold(row.key.clone()));
+            line.fold = Some(((row.depth * 2 + column) as u16, row.key));
+            lines.push(line);
+            continue;
+        }
         if let Some(file) = row.file {
             let text = format!("{indent}{caret}  {}", row.text);
             lines.push(Line::hit(text, DIM, Hit::File(file)));
@@ -554,12 +569,11 @@ fn n_lines(
         let running = row.n.as_ref().is_some_and(|n| n.live.running);
         let state = row.n.as_ref().map_or(" ", |n| glyph(n.live));
         let hit = match (&row.n, row.node) {
-            (n, _) if row.state.is_some() => Hit::Step {
-                step: row.key.clone(),
+            (n, true) => Hit::Open {
+                node: row.key.clone(),
                 n: n.as_ref().map(|n| n.id.clone()),
             },
-            (Some(n), _) => Hit::Agent(n.id.clone()),
-            (None, true) => Hit::Node(row.key.clone()),
+            (Some(n), false) => Hit::Agent(n.id.clone()),
             (None, false) => Hit::Fold(row.key.clone()),
         };
         // A step nobody opened stays behind the documents.
@@ -605,6 +619,11 @@ fn n_lines(
                 .join(" ");
         }
         line.menu = row.n.as_ref().map(|n| n.id.clone());
+        line.open = match (&row.n, row.node) {
+            (Some(n), _) => Some(Hit::Agent(n.id.clone())),
+            (None, true) => Some(Hit::Node(row.key)),
+            (None, false) => None,
+        };
         lines.push(line);
         let Some(n) = &row.n else {
             continue;
@@ -865,7 +884,19 @@ fn paint_lines(
             hits.push((at, Hit::Menu(id.clone())));
         }
         if !line.age.is_empty() {
-            edge(&format!(" {}", line.age), DIM, frame);
+            let text = format!(" {}", line.age);
+            let at = edge(&text, DIM, frame);
+            if let (Some(at), Some(cell), Some(open)) = (at, text.rfind(">_"), &line.open) {
+                let before = termframe::text::display_width(&text[..cell]) as u16;
+                // The cells beside it count too: it is a small target.
+                let mark = TuiRect::new(
+                    at.x + before - 1,
+                    y,
+                    4.min(at.right() + 1 - at.x - before),
+                    1,
+                );
+                hits.push((mark, open.clone()));
+            }
         }
         if !line.mark.is_empty() {
             edge(&format!(" {}", line.mark), AMBER, frame);

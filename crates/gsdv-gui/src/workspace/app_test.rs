@@ -1231,6 +1231,7 @@ fn outline_workflow_shortcut_toggles_tab_and_center_surface() {
             }],
         }],
         docs: Vec::new(),
+        docs_stamp: 0,
         agents: Vec::new(),
         sub_workflows: Vec::new(),
     });

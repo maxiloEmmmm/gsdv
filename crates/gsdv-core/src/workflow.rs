@@ -391,6 +391,9 @@ pub struct WorkflowTree {
     pub projects: Vec<WorkflowProjectNode>,
     /// The Markdown files of `gsdv-spec/docs`.
     pub docs: Vec<DocFile>,
+    /// What the repository's `docs/` folders were when this was read
+    /// ([`crate::workflow_docs::stamp`]).
+    pub docs_stamp: u64,
     /// 当前 repo 从分层 sidecar 加载的 Workflow Agent。
     pub agents: Vec<SubagentViewData>,
     /// workspace 内手动或首次扫描发现的子 repo workflow。
@@ -1556,6 +1559,8 @@ pub fn load_workflow_tree_from(
 ) -> Result<WorkflowTree, String> {
     let spec_root = repo_root.join(GSDV_SPEC_DIR);
     let on_disk = workspace_root.join(repo_path).join(GSDV_SPEC_DIR);
+    // Before the files are listed: a change in between is seen by the next look.
+    let docs_stamp = crate::workflow_docs::stamp(&on_disk);
     let root_md = workflow_root_file(&spec_root)?
         .ok_or_else(|| format!("{} not found", spec_root.display()))?;
     let repo_id = repo_id_from_root_path(&root_md)?;
@@ -1598,6 +1603,7 @@ pub fn load_workflow_tree_from(
         content,
         projects,
         docs: crate::workflow_docs::load(workspace_root, &on_disk, &spec_root),
+        docs_stamp,
         agents: Vec::new(),
         sub_workflows: Vec::new(),
     };

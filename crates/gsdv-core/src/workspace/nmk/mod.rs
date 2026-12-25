@@ -151,8 +151,8 @@ pub enum RuntimeEvent {
     /// The heads of the workspace's spec branches were read, e.g. (/w, [("svc/a", "main",
     /// "1b42…")]).
     SpecHeads(PathBuf, Vec<probe::SpecHead>),
-    /// A look at a workspace's `docs/` folders finished; None when it failed.
-    DocFolders(PathBuf, Option<Vec<u64>>),
+    /// A look at a workspace's `docs/` folders finished: each repository with its stamp.
+    DocFolders(PathBuf, Vec<(PathBuf, u64)>),
     /// The transport's answer for an M's nudge: (workspace, M, process generation, result),
     /// e.g. (/w, "m1", g, Err("codex queue exited with 1: …")).
     Nudged(PathBuf, String, u128, Result<(), String>),

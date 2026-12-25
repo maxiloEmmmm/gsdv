@@ -23,8 +23,6 @@ pub struct DocsWatch {
     looked: Option<Instant>,
     /// A look runs in the background.
     looking: bool,
-    /// What the last look found ([`crate::workflow_docs::stamp`] of each repository).
-    seen: Option<Vec<u64>>,
 }
 
 /// The looks at one workspace's spec branches (runtime state).
@@ -92,7 +90,7 @@ impl WorkspaceRuntime {
     }
 
     /// Look at the `docs/` folders of the workspace's repositories when a look is due, in the
-    /// background and once at a time. Example: 3 s after the last look -> [stamp of each].
+    /// background and once at a time. Example: 3 s after the last look -> [("svc/a", its stamp)].
     pub(super) fn nmk_watch_docs(&mut self, index: usize) {
         let Some(view) = self.slots[index].nmk.as_mut() else {
             return;
@@ -107,11 +105,11 @@ impl WorkspaceRuntime {
         watch.looking = true;
         watch.looked = Some(Instant::now());
         let repos: Vec<PathBuf> = view.facts.spec_branches.keys().cloned().collect();
-        let specs: Vec<PathBuf> = repos
-            .iter()
+        let specs: Vec<(PathBuf, PathBuf)> = repos
+            .into_iter()
             .map(|rel| {
-                self.nmk_repo_path(index, rel)
-                    .join(crate::workflow::GSDV_SPEC_DIR)
+                let folder = self.nmk_repo_path(index, &rel);
+                (rel, folder.join(crate::workflow::GSDV_SPEC_DIR))
             })
             .collect();
         let path = self.slots[index].data.path.clone();
@@ -119,33 +117,42 @@ impl WorkspaceRuntime {
         crate::task::spawn_on(&self.background_runtime, async move {
             let stamps = crate::task::spawn_blocking(move || {
                 specs
-                    .iter()
-                    .map(|spec| crate::workflow_docs::stamp(spec))
-                    .collect::<Vec<u64>>()
+                    .into_iter()
+                    .map(|(rel, spec)| (rel, crate::workflow_docs::stamp(&spec)))
+                    .collect()
             })
             .await;
-            (tx)(RuntimeEvent::DocFolders(path, stamps.ok()));
+            (tx)(RuntimeEvent::DocFolders(path, stamps.unwrap_or_default()));
         });
     }
 
-    /// Record a look at the `docs/` folders and load the documents again when something in them
-    /// changed; while a load runs the next look compares again. Example: an N wrote docs/a.md -> a
-    /// load, the file is listed; the same as before -> nothing.
-    pub(super) fn nmk_docs_looked(&mut self, path: &Path, stamps: Option<Vec<u64>>) {
+    /// A look at the `docs/` folders finished: load the documents again when a repository has others
+    /// than the installed load saw; while a load runs the next look compares. Example: an N wrote
+    /// docs/a.md -> a load, the file is listed; as loaded -> nothing.
+    pub(super) fn nmk_docs_looked(&mut self, path: &Path, stamps: Vec<(PathBuf, u64)>) {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
         };
-        let loading = self.slots[index].workflow.loading;
-        let Some(view) = self.slots[index].nmk.as_mut() else {
+        let slot = &mut self.slots[index];
+        if let Some(view) = slot.nmk.as_mut() {
+            view.docs.looking = false;
+        }
+        let Some(tree) = slot
+            .workflow
+            .tree
+            .as_ref()
+            .filter(|_| !slot.workflow.loading)
+        else {
             return;
         };
-        view.docs.looking = false;
-        if loading || stamps.is_none() || view.docs.seen == stamps {
-            return;
+        let trees = std::iter::once(tree).chain(&tree.sub_workflows);
+        let changed = trees.filter(|tree| !tree.is_virtual()).any(|tree| {
+            let now = stamps.iter().find(|(rel, _)| *rel == tree.repo_path);
+            now.is_some_and(|(_, stamp)| *stamp != tree.docs_stamp)
+        });
+        if changed {
+            (self.present)(Presentation::Refresh(path.to_owned()));
         }
-        // Also after the first look: whether the load before it had these files is not known.
-        view.docs.seen = stamps;
-        (self.present)(Presentation::Refresh(path.to_owned()));
     }
 
     /// Record a look and start one documents load when a spec branch moved past the loaded

@@ -409,7 +409,8 @@ export default defineComponent({
      */
     function renderN(ns, statuses) {
       const rows = visibleNLines(ns.n, props.tab.unfolded);
-      const carets = rows.some((one) => one.folds);
+      // A `docs/` folder has its caret where the documents beside it have their state.
+      const carets = rows.some((one) => one.folds && !one.row.folder);
       return (
         <div class="nmk-page__tree">
           <div
@@ -448,21 +449,23 @@ export default defineComponent({
                 aria-label={opens ? t("Open {name}", { name: row.text }) : undefined}
                 onClick={() => (opens ? openN(ns, row) : row.folder ? toggleRow(row.key) : undefined)}
               >
-                {folds || carets ? (
+                {carets ? (
                   <span
                     class="nmk-page__caret"
                     onClick={(event) => {
-                      if (folds) {
+                      if (folds && !row.folder) {
                         event.stopPropagation();
                         toggleRow(row.key);
                       }
                     }}
                   >
-                    {folds ? (folded ? "▸" : "▾") : ""}
+                    {folds && !row.folder ? (folded ? "▸" : "▾") : ""}
                   </span>
                 ) : null}
-                {opens ? (
-                  <span class="nmk-page__glyph">{row.n ? liveGlyph(row.n.live) : ""}</span>
+                {opens || row.folder || row.file ? (
+                  <span class={{ "nmk-page__glyph": true, "nmk-page__glyph--fold": row.folder }}>
+                    {row.folder ? (folded ? "▸" : "▾") : row.n ? liveGlyph(row.n.live) : ""}
+                  </span>
                 ) : null}
                 <span class="nmk-page__row-title">{row.text}</span>
                 {renderNoM(row, folded)}

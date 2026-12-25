@@ -32,12 +32,14 @@ pub(super) enum Hit {
     Tab(Tab),
     /// `>_` of an N or M: its terminal opens, e.g. Agent("n1").
     Agent(String),
-    /// A document of tab N without an N yet: its N is created and opens, e.g. Node("shop#p1/t1").
+    /// `>_` of a document or step of tab N without an N yet: its N is created and opens, e.g.
+    /// Node("shop#p1/t1").
     Node(String),
-    /// A step of tab N: its N opens (created when there is none) with its text beside it.
-    Step {
-        /// The step's spec ID, e.g. "shop#p1/t1/a1b2c3".
-        step: String,
+    /// The row of a document or step of tab N: its N opens (created when there is none) with its own
+    /// text beside it.
+    Open {
+        /// The spec ID, e.g. "shop#p1/t1".
+        node: String,
         /// Its N, once someone opened it.
         n: Option<String>,
     },
@@ -59,6 +61,9 @@ pub(super) enum Hit {
     /// 「Close」 of the center (the agent keeps running).
     CloseCenter,
 }
+
+/// What stands at the right end of a row whose agent a click there opens.
+const OPEN: &str = ">_";
 
 /// How a plain line reads, e.g. Warn for 停摆.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -328,12 +333,11 @@ fn n_lines(
             },
             hit: match (&row.n, row.node) {
                 _ if row.file.is_some() => Hit::File(row.file.unwrap_or_default()),
-                (n, _) if row.state.is_some() => Hit::Step {
-                    step: row.key.clone(),
+                (n, true) => Hit::Open {
+                    node: row.key.clone(),
                     n: n.as_ref().map(|n| n.id.clone()),
                 },
-                (Some(n), _) => Hit::Agent(n.id.clone()),
-                (None, true) => Hit::Node(row.key.clone()),
+                (Some(n), false) => Hit::Agent(n.id.clone()),
                 (None, false) => Hit::Fold(row.key.clone()),
             },
             selected: row
@@ -560,7 +564,8 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
 }
 
 /// Paint `lines` in a vertical scroll area and report a click. A click on a node's caret
-/// folds it; elsewhere on the node does what the row is for; a right click on an agent's row is
+/// folds it, on the `>_` of a document opens its agent alone; elsewhere on the node does what the row
+/// is for; a right click on an agent's row is
 /// its menu's. Example: a click on "d1 m1 …" -> Some(Pending("d1")).
 /// The result is its clickable rows for the keyboard, whose cursor is marked.
 fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Option<Hit>) -> Rows {
@@ -579,6 +584,12 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                 Tone::Muted => Some(theme::muted()),
                 Tone::Warn => Some(theme::warning()),
             };
+            let font = egui_antd::ThemeMetrics::current(ui).font(egui_antd::Size::Small);
+            let open = ui
+                .painter()
+                .layout_no_wrap(OPEN.to_owned(), font, theme::muted());
+            // With what is around it: it is a small target.
+            let open = open.rect.width() + 12.0;
             for line in lines {
                 let (response, row_hit) = match line {
                     Line::Head(text) => {
@@ -648,10 +659,17 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                                 && response
                                     .interact_pointer_pos()
                                     .is_some_and(|pos| pos.x < caret);
-                            *hit = Some(if on_caret {
-                                Hit::Fold(key.clone())
-                            } else {
-                                row_hit.clone()
+                            let on_open = trailing.ends_with(OPEN)
+                                && response
+                                    .interact_pointer_pos()
+                                    .is_some_and(|pos| pos.x > response.rect.right() - open);
+                            *hit = Some(match row_hit {
+                                _ if on_caret => Hit::Fold(key.clone()),
+                                // `>_` opens the agent alone.
+                                Hit::Open { node, n } if on_open => {
+                                    n.clone().map_or(Hit::Node(node.clone()), Hit::Agent)
+                                }
+                                row_hit => row_hit.clone(),
                             });
                         }
                         (response, row_hit)
@@ -672,10 +690,10 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                 }
                 if response.secondary_clicked() {
                     match row_hit {
-                        Hit::Agent(id) | Hit::Step { n: Some(id), .. } => {
+                        Hit::Agent(id) | Hit::Open { n: Some(id), .. } => {
                             *hit = Some(Hit::Menu(id.clone()));
                         }
-                        Hit::Node(node) | Hit::Doc(node) | Hit::Step { step: node, .. } => {
+                        Hit::Node(node) | Hit::Doc(node) | Hit::Open { node, .. } => {
                             *hit = Some(Hit::DocMenu(node.clone()));
                         }
                         _ => {}

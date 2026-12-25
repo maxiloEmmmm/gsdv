@@ -2143,6 +2143,10 @@ textarea {
   text-align: center;
 }
 
+.nmk-page__glyph--fold {
+  color: #8b929c;
+}
+
 .nmk-page__badge {
   flex: 0 0 auto;
   padding: 0 6px;
