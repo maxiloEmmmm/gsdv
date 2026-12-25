@@ -24,7 +24,7 @@ mod n_tab;
 #[path = "nmk_view_ns.rs"]
 mod ns_line;
 pub use menu::{AgentOp, MenuEntry, MenuOp};
-pub use n_tab::{DONE_KEY, NLine, NTab};
+pub use n_tab::{DONE_KEY, NLine, NTab, StepLine};
 pub use ns_line::NsLines;
 
 /// Newest document changes the view keeps, e.g. 30.

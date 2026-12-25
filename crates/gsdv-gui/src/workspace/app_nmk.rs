@@ -339,6 +339,10 @@ impl GsdvGuiApp {
                 ns: self.nmk.ns.clone(),
                 node,
             },
+            Hit::Step { task, step } => {
+                self.nmk_click(path, model, Hit::Doc(step));
+                return self.nmk_click(path, model, Hit::Node(task));
+            }
             // Beside the agent, which keeps the center.
             Hit::Doc(node) => {
                 let show = gsdv_core::panel::host::PanelUiCommand::ShowDocument(node);

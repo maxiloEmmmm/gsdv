@@ -55,6 +55,14 @@ pub(super) enum Hit {
     Agent(String),
     /// A document of tab N without an N yet: its N is created and opens, e.g. Node("shop#p1/t1").
     Node(String),
+    /// A step of tab N: its task's N opens (created when there is none) with the step beside it,
+    /// e.g. Step {task: "shop#p1/t1", step: "shop#p1/t1/a1b2c3"}.
+    Step {
+        /// The task's spec ID.
+        task: String,
+        /// The step's spec ID.
+        step: String,
+    },
     /// The fold mark of a tree node, by spec ID (mouse only), or 「已完成 N 个」, e.g. Fold("shop#p1").
     Fold(String),
     /// A tree node: its document opens in a panel, the center stays, e.g. Doc("shop#p1/t1").
@@ -524,6 +532,24 @@ fn n_lines(
         };
         let running = row.n.as_ref().is_some_and(|n| n.live.running);
         let state = row.n.as_ref().map_or(" ", |n| glyph(n.live));
+        if let Some(step) = row.step {
+            let hit = Hit::Step {
+                task: step.task,
+                step: row.key,
+            };
+            // Under its task's title, past the state mark.
+            let text = format!("{indent}{caret}  {}", row.text);
+            let mut line = Line::hit(text, if row.no_m { AMBER } else { DIM }, hit);
+            if row.no_m {
+                line.mark = i18n::text(language, "No M");
+            }
+            // Its state ends where the `>_` of the others begins.
+            if !step.state.is_empty() {
+                line.age = format!("{}   ", step.state);
+            }
+            lines.push(line);
+            continue;
+        }
         let hit = match (&row.n, row.node) {
             (Some(n), _) => Hit::Agent(n.id.clone()),
             (None, true) => Hit::Node(row.key.clone()),

@@ -565,6 +565,10 @@ impl NmkTui {
                 self.act(NmkAction::OpenNode { ns, node }, app);
                 self.focus = Focus::Center;
             }
+            Hit::Step { task, step } => {
+                self.click(Hit::Doc(step), app);
+                self.click(Hit::Node(task), app);
+            }
             Hit::Fold(node) => {
                 if !self.side.unfolded.remove(&node) {
                     self.side.unfolded.insert(node);

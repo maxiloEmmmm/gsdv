@@ -248,7 +248,9 @@ impl NmkGui {
         }
         match hit {
             Hit::Tab(_) | Hit::Fold(_) => self.keys.held = true,
-            Hit::Ns(_) | Hit::Agent(_) | Hit::Node(_) | Hit::Pending(_) => self.keys.held = false,
+            Hit::Ns(_) | Hit::Agent(_) | Hit::Node(_) | Hit::Step { .. } | Hit::Pending(_) => {
+                self.keys.held = false
+            }
             _ => {}
         }
     }

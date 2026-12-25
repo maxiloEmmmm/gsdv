@@ -7,7 +7,7 @@
 #      row with it; a click on the task creates its
 #      N, bound to no document but that one, which starts with one prompt and a role prompt naming
 #      the document and its file; the N adds two steps: its reply tells it to ask the user, still no
-#      待确认; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
+#      待确认; both stand under the task, a click on one shows it beside the task's N; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
 #      and starts them; the N opened again is the same with its conversation, bound to that M;
 #      then the display of one project: the repository's row opens an N that is told of its project,
 #      its document and the project's lead to each other, paths and the 文档 tab leave the project
@@ -112,6 +112,17 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.keys('F7')
   t.tab('search', 'N')
   t.find_text(/ 增量更新 +No M >_/)
+  # Its steps stand under it; a click on one shows the step beside the task's N.
+  t.show('c-search')
+  t.keys('F7')
+  rows = [/ 增量更新 +No M >_/, / 只写改动 +No M/, / 记录水位 +No M/].map { |text| t.find_text(text)[1] }
+  t.check(rows[1..].sort == [rows[0] + 1, rows[0] + 2], 'the steps under their task', t.screen)
+  t.click_text(/ 只写改动 +No M/, offset: 2)
+  t.find_text("Search · N 增量更新 (#{n})")
+  t.find_text('只写改动的说明。')
+  t.click_text('[×]', offset: 1)
+  t.wait_for('the step closed') { !t.screen.include?('只写改动的说明。') }
+  t.keys('F7')
   row = t.run(n, ['assign', task, '--new', 'indexer'])
   t.check(row['status'].zero? && row['out'].include?('新建了 m2「indexer」') && row['out'].include?('2 个没完成的 step 已发信给它'), 'assign --new', row)
   ledger = t.saved('m2 owns the task') { |l| l.dig('doc_owner', task) == 'm2' && !mail_to.('m2', l).empty? }

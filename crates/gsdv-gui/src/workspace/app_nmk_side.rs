@@ -32,6 +32,13 @@ pub(super) enum Hit {
     Agent(String),
     /// A document of tab N without an N yet: its N is created and opens, e.g. Node("shop#p1/t1").
     Node(String),
+    /// A step of tab N: its task's N opens (created when there is none) with the step beside it.
+    Step {
+        /// The task's spec ID, e.g. "shop#p1/t1".
+        task: String,
+        /// The step's spec ID.
+        step: String,
+    },
     /// The fold caret of a document node, by spec ID, or 「已完成 N 个」, e.g. Fold("shop#p1").
     Fold(String),
     /// A document node: its document opens in a panel, the center stays, e.g. Doc("shop#p1/t1").
@@ -269,6 +276,26 @@ fn n_lines(
     }
     let mut lines = Vec::new();
     for row in rows {
+        if let Some(step) = row.step {
+            lines.push(Line::Node {
+                text: row.text,
+                tone: if row.no_m { Tone::Warn } else { Tone::Muted },
+                depth: row.depth,
+                fold: None,
+                icon: outlined("check-square"),
+                hit: Hit::Step {
+                    task: step.task,
+                    step: row.key.clone(),
+                },
+                selected: false,
+                key: row.key,
+                trailing: match row.no_m {
+                    true => i18n::text(language, "No M").to_owned(),
+                    false => step.state,
+                },
+            });
+            continue;
+        }
         let running = row.n.as_ref().is_some_and(|n| n.live.running);
         let trailing = match &row.n {
             _ if row.no_m => format!("{} >_", i18n::text(language, "No M")),

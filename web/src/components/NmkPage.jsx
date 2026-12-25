@@ -186,15 +186,16 @@ export default defineComponent({
 
     /**
      * Click on a line of tab N: the N's page; a document without an N gets one first, which
-     * starts right away.
+     * starts right away. A step has none: its task's opens.
      *
      * Example: task 导出 without an N -> POST open_node, page n3 "N · 导出"; again -> page n3.
      */
     async function openN(ns, line) {
-      const id =
-        line.n?.id ?? (await act({ type: "open_node", ns: ns.id, node: line.key }))?.agent;
+      const task = line.step && ns.n.lines.find((other) => other.key === line.step.task);
+      const { n, key, text } = task || line;
+      const id = n?.id ?? (await act({ type: "open_node", ns: ns.id, node: key }))?.agent;
       if (id) {
-        props.onOpenAgent(id, `N · ${line.n?.label ?? line.text}`);
+        props.onOpenAgent(id, `N · ${n?.label ?? text}`);
       }
     }
 
@@ -412,12 +413,12 @@ export default defineComponent({
       return (
         <div class="nmk-page__tree">
           {rows.map(({ row, folds, folded }) => {
-            const opens = row.node || row.n;
+            const opens = row.node || row.n || row.step;
             return [
               <div
                 key={row.key}
-                class={{ "nmk-page__row": true, "nmk-page__row--parked": row.n && !row.n.live.running }}
-                data-node={row.node ? row.key : undefined}
+                class={{ "nmk-page__row": true, "nmk-page__row--parked": row.step || (row.n && !row.n.live.running) }}
+                data-node={row.node || row.step ? row.key : undefined}
                 style={{ paddingLeft: `${8 + row.depth * 16}px` }}
                 role="button"
                 aria-label={opens ? t("Open {name}", { name: row.text }) : undefined}
@@ -444,7 +445,10 @@ export default defineComponent({
                 {row.n ? (
                   <span class="nmk-page__muted">{t(row.n.live.running ? "In use" : "Parked")}</span>
                 ) : null}
-                {opens ? <span class="nmk-page__open">{">_"}</span> : null}
+                {row.step?.state && !row.no_m ? (
+                  <span class="nmk-page__muted">{row.step.state}</span>
+                ) : null}
+                {opens && !row.step ? <span class="nmk-page__open">{">_"}</span> : null}
               </div>,
               row.n ? renderNotes(row.n.id) : null,
               row.n && statuses?.[row.n.id] ? (

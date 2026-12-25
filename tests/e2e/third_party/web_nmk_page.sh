@@ -7,7 +7,7 @@
 #
 # Rows (each prints ok):
 # snapshot  /api/nmk is the shared view model: NS Main and Shop with their main dialogues, tab N
-#           (every document of Main, then n1 parked), tab M (m1, m2, K counted only), 文档's tree with the unfinished step and
+#           (every document of Main, the step to do under its task, then n1 parked), tab M (m1, m2, K counted only), 文档's tree with the unfinished step and
 #           without the finished ones; /api/nmk/ws sends it once.
 # overview  /api/nmk/overview starts no process and writes no ledger: c1 of the past (journal) with
 #           each phase, the failed case on its verification and its landing; the step nobody started
@@ -173,9 +173,9 @@ begin
     main, shop = page['ns']
     t.check(page['ns'].map { |ns| ns['id'] } == %w[main shop], 'NS Main, Shop', page['ns'])
     t.check(main['main'] == 'c-main' && shop['main'] == 'c-shop' && shop['label'] == 'Shop', 'main dialogues', page['ns'])
-    n_lines = ->(ns) { ns['n']['lines'].map { |line| [line['text'], line['depth'], line['node'], line['n']&.fetch('id')] } }
-    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['shop', 1, true, nil], ['n1 · ui', 0, false, 'n1']] && !main['n']['folds'],
-            'tab N: every document of Main, then n1', main['n'])
+    n_lines = ->(ns) { ns['n']['lines'].map { |line| [line['text'], line['depth'], line['node'], line['n']&.fetch('id') || line.dig('step', 'task')] } }
+    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['未完成步骤', 3, false, 'workspace#p002/t001'], ['shop', 1, true, nil], ['n1 · ui', 0, false, 'n1']] && !main['n']['folds'],
+            'tab N: every document of Main, the step to do under its task, then n1', main['n'])
     n1 = main['n']['lines'].last['n']
     t.check(n1['live'] == {'running' => false, 'activity' => 'unknown', 'spinning' => false, 'unconnected' => false}, 'n1 parked', n1)
     t.check(main['m'].map { |m| [m['id'], m['ks'], m['live']['running']] } == [['m1', 0, false]], 'tab M of Main', main['m'])
