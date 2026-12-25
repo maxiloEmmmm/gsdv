@@ -212,7 +212,6 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
     t.check(t.pids('n1').size == 2 && t.pids('c-main').size == start, 'N stays down; the main dialogue in the center is back')
     puts "ok start #{start}: m2 and m1 back, Resume names only K with work, m3 stays down"
   end
-  t.open('c-main')
   session = JSON.parse(File.readlines(t.peer('c-main', '.sessions')).last)
   t.check(session['resumed'] && session['thread'] == c_thread, 'c-main resumed its own session after the restart', session)
 

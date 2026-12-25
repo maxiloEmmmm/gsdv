@@ -90,9 +90,15 @@ fn nmk_role_settings_and_agent_actions() {
     let n1 = wait_for(&mut gui, "n1's row", 30, |h| find(h, "n1 · ui"));
     click(&mut gui, n1.center());
     let args = wait_for(&mut gui, "n1's launch", 60, |_| argv(&peers, "n1"));
+    // Its first prompt names the file with what it is told.
+    let file = args.split("Read this first: ").nth(1);
+    let file = file
+        .and_then(|rest| rest.split('"').next())
+        .expect("the file");
+    let told = std::fs::read_to_string(file).expect("what n1 is told");
     assert!(
-        args.contains("nmk history`") && !args.contains(N1_SESSION),
-        "{args}"
+        told.contains("nmk history`") && !args.contains(N1_SESSION),
+        "{args}\n{told}"
     );
     let row = starts("n1").pop().expect("journal start n1");
     assert!(row["session"].is_null());

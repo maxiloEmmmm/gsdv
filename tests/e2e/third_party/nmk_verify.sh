@@ -471,7 +471,9 @@ begin
   sleep 4
   check.([starts.(), nudged.()] == before, 'the stopped m1 is neither started nor nudged', [before, starts.(), nudged.()])
   puts 'ok stopped M: its running gate goes on after a restart and lands; the M stays down, no nudge'
-  scene.open('c-main')
+  # The center brings the main dialogue it showed back.
+  scene.show('c-main')
+  scene.wait_for('c-main back') { scene.json('c-main', ['whoami']) rescue nil }
   scene.json('c-main', ['m', 'start', 'm1'])
   scene.wait_for('m1 back') { starts.() == before.first + 1 }
 
@@ -496,7 +498,9 @@ begin
   puts 'ok stopped M, a change that only waits to land: a start in the Agents view lands it, the M stays down'
   scene.stop
   scene.start
-  scene.open('c-main')
+  # The center brings the main dialogue it showed back.
+  scene.show('c-main')
+  scene.wait_for('c-main back') { scene.json('c-main', ['whoami']) rescue nil }
   scene.json('c-main', ['m', 'start', 'm1'])
   scene.wait_for('m1 back') { starts.() == before.first + 1 }
 
