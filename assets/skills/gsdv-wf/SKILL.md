@@ -34,7 +34,7 @@ Behavior spec…
 - A step heading is one line: checkbox, ID, space, title. `[x]` means every acceptance condition of the step has passed.
 - The step body is everything up to the next step heading (or the task's trailing `## References`).
 - Only step headings and the trailing `## References` divide a task file; any other heading (`## 验收范围`, `### 附录`) may appear anywhere and belongs to the node around it: the introduction before the first step, otherwise that step.
-- A step is the smallest requirement unit and has no child steps. Work too big for one step becomes several sibling steps in the same task.
+- A step is one deliverable and has no child steps; its scenarios are its cases (see "One step, or several").
 - Generate new IDs randomly and retry until unique. Never change an existing ID or derive identity from a name.
 - Malformed checkboxes, invalid or duplicate IDs, several repo roots or mixed legacy/stable roots are invalid data: report them, do not parse around them. gsdv migrates legacy `root.md`, `ps/<name>`, `task-*.md` and `## [ ] title` lazily; never create legacy data.
 - Designs, contracts and notes that several documents need go into a `docs/` folder at their level: `$GSDV_SPEC/docs/**.md` for the repository, `$GSDV_SPEC/ps/<project_id>.<name>/docs/**.md` for a project. gsdv lists them under that level as they are on the disk, committed or not.
@@ -106,22 +106,26 @@ Every document states the current rules: behavior, boundaries, constraints, acce
 - When a requirement changes, rewrite the rule itself so the document reads as if it had always said so. Do not append revision notes.
 - A settled decision becomes part of the rule it settles, e.g. "deleting a referenced category shows the InUse prompt", not "decided in round 2 after …".
 
-## When to split
+## One step, or several
 
-Propose separate steps under the right tasks — siblings in the same task, never steps inside a step — when:
+One deliverable is one step, however many scenarios it has: each scenario is a case under it. A client library with device lookup, route choice, connection reuse, notifications and history is one step with cases for each, not five steps.
 
-- a second independently developable scope appears, e.g. a data migration and a settings entry in one step;
-- a smoke or research run covers only part of the acceptance;
-- outcomes in one step could be accepted or returned separately.
+Write several steps only when one cannot do:
 
-Each new step gets its own scope, acceptance operations and shared dependencies, so independent steps can be built and accepted in parallel. Keep the original step's ID for the part it still covers.
+- the user asks for them;
+- they change different repositories;
+- one part has to be finished and landed by itself before the rest can begin.
+
+None of these is a reason: the parts could be accepted or built separately, the discussion went through them as separate topics, the text is long, there are many cases. After a long discussion, ask what is delivered at the end, not which topics were talked about.
+
+Before writing two or more, tell the user in one sentence how many, and why one step cannot do; write them after the user agreed. The same before dividing a step that exists; the original keeps its ID for what it still covers. A smoke or research run that covers part of the acceptance leaves the step open as it is.
 
 Every step is accepted on its own, before it lands. A case that can only be verified with other parts running together (they must be built, deployed or operated as one) is not that part's case: write it in a step under the coordination item that references those parts, and mark the parts as its prerequisites (`（前置：…）`), so it lands only after they are done. Each part keeps the cases it can verify alone, e.g. a page's behavior on a local development server, while the end-to-end flow across services is the coordination step's case.
 
 <route>
 <r.next>
   1. Find the first unchecked step across all project tasks, ordered by project name and task name.
-  2. Read the project, task and step. Fill missing behavior and acceptance before working; split per "When to split".
+  2. Read the project, task and step. Fill missing behavior and acceptance before working.
   3. Check how far the implementation of this step has progressed, then continue from the step title and body.
   4. Tick the step only when it is implemented and every acceptance condition passed.
   5. If entry args include loop:true, repeat r.next after each completed step; stop when no unchecked step remains or the step is blocked by an unresolved choice stated in the document.
@@ -130,8 +134,8 @@ Every step is accepted on its own, before it lands. A case that can only be veri
 <r.step>
   Find the task file and target step from entry args.
   If the task file can't be identified, ask which task file to use, then stop.
-  Read the project and task context; identify missing, too broad or underspecified steps.
-  Propose concrete steps, raising only the scope choices that change the result.
+  Read the project and task context; identify what is missing or underspecified.
+  Propose one step per deliverable ("One step, or several"), raising only the scope choices that change the result.
   When the scope is authorized, write the steps with full behavior specs and new unique 6-character IDs.
 </r.step>
 

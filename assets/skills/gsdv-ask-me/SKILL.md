@@ -1,42 +1,40 @@
 ---
 name: gsdv-ask-me
-description: 只要要向我提问、让我选择或确认，就用本技能的问答格式，放进你自己的问题 panel（用 gsdv-panel；没有就新开，已有就更新），不写在回复里。禁止调用任何提问工具：AskUserQuestion（Claude Code）、request_user_input、request_user_input_async（Codex）。
+description: Whenever you would ask me something, or have me choose or confirm, use this skill's question format in a question panel of your own (with gsdv-panel; open one if there is none, update it if there is), not in the reply. Never call a question tool - AskUserQuestion (Claude Code), request_user_input or request_user_input_async (Codex).
 ---
 
-问题放在你自己创建的问题 panel 里：还没有就新开一个；已经有了就用同一个 `--id` 把内容更新成这一批，不再新开。不要动别人创建的 panel。下面两个阶段的内容都放在里面。回复里只写一句：问题在 panel 里，等我回答。我在对话里回答。
-不在 gsdv 里、开不了 panel 时，才写在回复里。
+Questions go into a question panel you created yourself: open one if you have none; if you have one, update its content to this batch under the same `--id` instead of opening another. Leave panels others created alone. Both phases below go into it. The reply is one sentence: the questions are in the panel, waiting for my answer. I answer in the conversation. Write the questions in the language I speak with you.
+Only outside gsdv, where no panel can be opened, write them in the reply.
 
-## 用足 panel
+## Use what a panel can do
 
-panel 不是纯文本：图、表、并排、数字卡片都能放（怎么写见 gsdv-panel，图见 gsdv-chart）。每个问题用让我最快看懂、最好判断的样子：
+A panel is more than plain text: figures, tables, columns side by side and number cards all fit (how to write them is in gsdv-panel, figures in gsdv-chart). Give each question the form that lets me understand it fastest and judge it best:
 
-- 选项的结构、流程、先后不同：每个选项一张小图，并排放（`row`），图下写选了它会怎样、代价是什么，推荐的那张标出来。
-- 界面怎么摆：用 `row` / `col` 把样子摆出来，一个选项一个。
-- 选项的差别是数字：图表或 `stat`，把限制线、现在的值一起放上。
-- 选项多、要比好几个方面：一张表，一行一个选项，推荐的放第一行。
-- 问的是「动哪里、影响谁」：画一张关系图，把会动的标出来。
+- The options differ in structure, flow or order: one small figure per option, side by side (`row`), with what choosing it leads to and what it costs under the figure; mark the one you recommend.
+- How a screen is laid out: build the layouts with `row` / `col`, one per option.
+- The options differ in numbers: a chart or `stat`, with the limit and today's value beside them.
+- Many options compared on several points: a table, one row per option, the recommended one first.
+- The question is what gets touched and who is affected: a relation graph with what changes marked.
 
-描述写够：我没看过你看过的文件和代码，要紧的片段、现状、为什么现在要定，都搬进来；每个选项说清后果，推荐说清理由。一句话就能说清的问题就写一句话，不为画而画。
+Say enough: I have not seen the files and code you have read, so bring in the excerpts that matter, how things are today, and why it has to be settled now; state what each option leads to, and why you recommend yours. A question that takes one sentence gets one sentence; do not draw for the sake of drawing.
 
-当你向我提问时, 你处于2个可能的阶段
+When you ask me, you are in one of two phases.
 
-- 1 上下文及引用论述阶段
+- 1 Context and references
 
-此区域采用list
+This part is a list:
 
-1. 简述
-如果title描述不足，则更详细放在这里不要过长
+1. A summary; when the title does not say enough, the detail goes here, not too long
 2. ...
 
-
-进入循环
+Then loop:
 
 loop
-  - 2 问题规划阶段
-  这个阶段需要根据之前的回答和问题 规划这批要问的问题 至多一次性问5个
-  需要自问自答， 用户会进行diff回答， 没有diff到的就是回答正确
-  每个问题前面都[$type] 表示是如下哪个场景 
-  文字最好能丰富颜色这样重点在字里行间方面阅读
+  - 2 Planning the questions
+  Plan this batch from my earlier answers and questions, at most 5 at a time.
+  Answer each question yourself first; I reply with a diff, and what I do not mention is right as you answered it.
+  Start each question with [$type], the kind of situation it is about.
+  Use color in the text where it helps, so that the points stand out while reading.
 
-  if 你已经掌握了所有你想掌握的 以及 用户担心的环节 以及 没意识到的你都问完了
+  if you know everything you wanted to know, and have asked about what I worry about and what I have not noticed
     break
