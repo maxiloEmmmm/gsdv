@@ -73,6 +73,9 @@ fn derive(ledger: &Ledger, id: &str, change: &Change) -> (ChangeState, Option<u6
     if let Some(at) = change.landed_at {
         return (ChangeState::Landed, Some(at));
     }
+    if !ledger.active(&change.node) {
+        return (ChangeState::Inactive, change.paused_at);
+    }
     for block in &change.blocks {
         let left: Vec<&str> = block
             .waits_for

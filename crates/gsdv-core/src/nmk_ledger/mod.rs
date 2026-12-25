@@ -2,6 +2,7 @@
 //! mail of one workspace, kept in `ledger.json` under the workspace's NMK dir. Every method is
 //! pure (time comes in as `at`, Unix milliseconds); the runtime owns the one `Ledger` and saves
 //! it through [`store::save`]. Each field is written only by the module named on it.
+mod active;
 mod agent;
 mod amend;
 mod binding;
@@ -23,6 +24,7 @@ mod wait;
 mod which_m;
 mod worktree;
 
+pub use active::Halted;
 pub use agent::{Agent, AgentRole, K_RULES};
 pub use binding::Binding;
 pub use cancel::Cancelled;
@@ -66,6 +68,11 @@ pub struct Ledger {
     /// document changes go to that M. Written by `binding.rs` (`assign`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub doc_owner: BTreeMap<String, String>,
+    /// What the user said about working on a spec node (and the nodes under it), e.g. "shop#p1/t1"
+    /// -> true (begin), "shop#p1/t1/a1" -> false (not this one); nothing said is inactive. Written
+    /// by `active.rs`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub doc_active: BTreeMap<String, bool>,
     /// Changes by ID, e.g. "c34". Created by `change.rs` (`open_change`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub changes: BTreeMap<String, Change>,
@@ -135,6 +142,7 @@ impl Default for Ledger {
             agents: BTreeMap::new(),
             bindings: BTreeSet::new(),
             doc_owner: BTreeMap::new(),
+            doc_active: BTreeMap::new(),
             changes: BTreeMap::new(),
             declarations: BTreeMap::new(),
             worktrees: BTreeMap::new(),

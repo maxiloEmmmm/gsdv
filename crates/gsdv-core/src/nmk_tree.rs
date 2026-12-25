@@ -69,6 +69,8 @@ pub struct Row {
     pub target: Option<usize>,
     /// It has rows under it (it can fold).
     pub branch: bool,
+    /// The user began it ([`Ledger::active`]).
+    pub active: bool,
     /// Every checkbox in its subtree is ticked (never for a repository).
     pub completed: bool,
     /// The M its document changes go to; None when nothing above it is assigned.
@@ -215,6 +217,7 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
         parent: None,
         target: None,
         branch: false,
+        active: ledger.active(&node.spec_id),
         completed: level != Level::Repo && node.completed,
         owner,
         ns: ledger.ns_of(&node.spec_id).to_owned(),

@@ -511,8 +511,8 @@ impl WorkspaceRuntime {
         keys
     }
 
-    /// The next job of one lane: its first landing in acceptance order (held changes are
-    /// skipped, a change whose landing `--cmd` run runs is waited for: strict FIFO per lane; a
+    /// The next job of one lane: its first landing in acceptance order (held changes and
+    /// those of an inactive document are skipped, a change whose landing `--cmd` run runs is waited for: strict FIFO per lane; a
     /// change with prerequisites not done is held), else the check-offs it owes unless they
     /// failed a moment ago, else a rebuild when its trial worktree is stale.
     /// Example: [c4 held, c6 in its landing run, c9] -> None for landings.
@@ -534,7 +534,8 @@ impl WorkspaceRuntime {
         for id in queue {
             let ledger = self.nmk_ledger(index).ok()?;
             let change = &ledger.changes[&id];
-            let held = change.blocks.held(&BlockedAction::Land).is_some();
+            let held =
+                change.blocks.held(&BlockedAction::Land).is_some() || !ledger.active(&change.node);
             if held {
                 continue;
             }

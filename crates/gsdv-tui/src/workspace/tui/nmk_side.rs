@@ -595,9 +595,17 @@ fn n_lines(
                 Some(_) => i18n::text(language, "Parked"),
                 None => "",
             };
+            let active = match row.active && !row.no_m {
+                true => i18n::text(language, "Active"),
+                false => "",
+            };
             // Without a `⋯` its place stays empty, so every `>_` is in one column.
             let menu = if row.n.is_some() { "" } else { "   " };
-            line.age = format!("{state} >_{menu}").trim_start().to_owned();
+            line.age = [active, state, &format!(">_{menu}")]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
         }
         line.menu = row.n.as_ref().map(|n| n.id.clone());
         lines.push(line);
@@ -737,10 +745,9 @@ fn doc_lines(
 /// A 待确认 row, its age at the right edge. Example: "  d1 m1:k13
 /// 只导出 CSV 吗？   12 min ago".
 fn question_line(question: &QuestionView, language: AppLanguage) -> Line {
-    let text = question.text.lines().next().unwrap_or_default();
     Line::hit(
-        format!("  {} {} {text}", question.id, question.asker),
-        FG,
+        format!("  {}", question.line(language)),
+        if question.talking { DIM } else { FG },
         Hit::Pending(question.id.clone()),
     )
     .since(Some(question.at), language)

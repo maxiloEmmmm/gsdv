@@ -129,11 +129,12 @@ impl Ledger {
         })
     }
 
-    /// Whether a node is a step that needs an M: unticked, no M owns it, none works on it. Example:
+    /// Whether a node is a step that needs an M: unticked, active, no M owns it, none works on it. Example:
     /// a1 to do -> true; ticked, m1's, started by m1, or a task -> false.
     pub fn needs_m(&self, node: &NmkRequirement) -> bool {
         node.kind == WorkflowAgentTargetKind::Step
             && !node.completed
+            && self.active(&node.spec_id)
             && self.owner_of(&node.spec_id).is_none()
             && !self.changes.values().any(|change| {
                 change.node == node.spec_id && (change.is_open() || change.tick_pending)

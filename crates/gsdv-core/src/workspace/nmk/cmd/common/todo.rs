@@ -39,12 +39,16 @@ pub(super) fn run(view: &View, ns: Option<&str>, all: bool) -> Handled {
 /// counts line alone.
 fn text(view: &View, todo: &Todo, title: &str) -> String {
     let mut text = format!(
-        "待办 · {title} · 没开工 {} · 等前置 {} · 没人做的变更 {} · 在做 {} · 没有 M {}",
+        "待办 · {title} · 没开工 {} · 等前置 {} · 没人做的变更 {} · 在做 {} · 没有 M {}{}",
         todo.not_started.len(),
         todo.waiting.len(),
         todo.unclaimed.len(),
         todo.working.len(),
-        todo.unowned.len()
+        todo.unowned.len(),
+        match todo.inactive.len() {
+            0 => String::new(),
+            count => format!(" · 未激活 {count}"),
+        }
     );
     let mut group = |head: &str, lines: Vec<String>| {
         if !lines.is_empty() {
@@ -68,6 +72,10 @@ fn text(view: &View, todo: &Todo, title: &str) -> String {
     group(
         "没有 M 的 step（主对话 `assign NODE M`）",
         steps(&todo.unowned),
+    );
+    group(
+        "未激活的 step（用户说开始做，再 `activate NODE`）",
+        steps(&todo.inactive),
     );
     text
 }

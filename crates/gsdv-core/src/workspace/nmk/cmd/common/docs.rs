@@ -134,6 +134,8 @@ fn line(row: &Row) -> String {
     }
     if row.completed {
         line.push_str(" · ✓");
+    } else if !row.active {
+        line.push_str(" · 未激活");
     }
     if row.in_flight_below > 0 {
         line.push_str(&format!(" · 下有在途 {}", row.in_flight_below));

@@ -121,8 +121,8 @@ impl Ledger {
         self.land_queue.iter().any(|id| id == change)
     }
 
-    /// Refuse more work (`result`, `depend`, `block`) on an accepted or closed change: its
-    /// delivery is settled. Example: c4 auto-accepted and landing -> Err("c4 已验收，正在合入：
+    /// Refuse more work (`result`, `depend`, `block`) on an accepted or closed change, whose
+    /// delivery is settled, and on one whose document is inactive. Example: c4 auto-accepted and landing -> Err("c4 已验收，正在合入：
     /// …"); c4 developing -> Ok.
     pub fn refuse_settled(&self, change: &str) -> Result<(), String> {
         let record = self
@@ -134,6 +134,9 @@ impl Ledger {
                 "{change} was cancelled by {}: {}. It takes no more work",
                 cancel.by, cancel.reason
             ));
+        }
+        if record.landed_at.is_none() {
+            self.refuse_inactive(&record.node)?;
         }
         if !record.accepted() && !self.landing(change) && record.landed_at.is_none() {
             return Ok(());

@@ -24,6 +24,8 @@ pub(super) enum Hit {
     Ns(String),
     /// A right click on an agent's row: the menu opens on it, e.g. Menu("m1").
     Menu(String),
+    /// A right click on the row of a document or step without an agent, by spec ID.
+    DocMenu(String),
     /// An entry of the menu, e.g. "Stop" of m1.
     Op(MenuEntry),
     /// A tab of the shown NS.
@@ -321,6 +323,10 @@ fn n_lines(
             None if row.node => ">_".to_owned(),
             None => String::new(),
         };
+        let trailing = match row.active && !row.no_m {
+            true => format!("{} {trailing}", i18n::text(language, "Active")),
+            false => trailing,
+        };
         lines.push(Line::Node {
             text: row.text,
             tone: match row.n {
@@ -496,10 +502,12 @@ fn doc_lines(
 
 /// A 待确认 row, its age at the right edge. Example: "d1 m1:k13 只导出 CSV 吗？   12 min ago".
 fn question_line(question: &QuestionView, language: AppLanguage) -> Line {
-    let text = question.text.lines().next().unwrap_or_default();
     Line::Row {
-        text: format!("{} {} {text}", question.id, question.asker),
-        tone: Tone::Normal,
+        text: question.line(language),
+        tone: match question.talking {
+            true => Tone::Muted,
+            false => Tone::Normal,
+        },
         icon: None,
         hit: Hit::Pending(question.id.clone()),
         selected: false,
@@ -672,10 +680,14 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                         response.scroll_to_me(None);
                     }
                 }
-                if let Hit::Agent(id) = row_hit
-                    && response.secondary_clicked()
-                {
-                    *hit = Some(Hit::Menu(id.clone()));
+                if response.secondary_clicked() {
+                    match row_hit {
+                        Hit::Agent(id) => *hit = Some(Hit::Menu(id.clone())),
+                        Hit::Node(node) | Hit::Doc(node) | Hit::Step { step: node, .. } => {
+                            *hit = Some(Hit::DocMenu(node.clone()));
+                        }
+                        _ => {}
+                    }
                 }
             }
         });

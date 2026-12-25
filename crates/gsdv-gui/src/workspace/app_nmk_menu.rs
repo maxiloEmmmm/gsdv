@@ -8,7 +8,7 @@ use gsdv_core::nmk_view::NmkView;
 
 impl GsdvGuiApp {
     /// Note what a right click on `view` was on. `hit` holds [`Hit::Menu`] when it was on an agent's
-    /// row, `center` is where the center stands. Example: a right click on m1's row, or on m1's open
+    /// row, [`Hit::DocMenu`] on a document's without one, `center` is where the center stands. Example: a right click on m1's row, or on m1's open
     /// terminal -> [Restart, New session…, Stop, Overview, Role settings, New NS, Pause workspace].
     pub(super) fn nmk_menu(
         &mut self,
@@ -25,13 +25,15 @@ impl GsdvGuiApp {
             .center
             .agent()
             .filter(|_| at.is_some_and(|at| center.contains(at)));
-        let agent = match (terminal, hit.take()) {
-            (Some(id), _) => Some(id.to_owned()),
-            (None, Some(Hit::Menu(id))) => Some(id),
-            _ => None,
+        let (agent, node) = match (terminal, hit.take()) {
+            (Some(id), _) => (Some(id.to_owned()), None),
+            (None, Some(Hit::Menu(id))) => (Some(id), None),
+            (None, Some(Hit::DocMenu(node))) => (None, Some(node)),
+            _ => (None, None),
         };
         let language = self.ctl.app_language;
-        let tiles = super::app_quick_tiles::nmk_tiles(model, agent.as_deref(), language);
+        let on = (agent.as_deref(), node.as_deref());
+        let tiles = super::app_quick_tiles::nmk_tiles(model, on, language);
         self.quick_under = Under::Tiles(tiles);
     }
 }

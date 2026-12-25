@@ -97,6 +97,8 @@ pub enum Why {
     Prerequisites(String),
     /// Opened, no K on it yet.
     Unclaimed,
+    /// Its document is inactive.
+    Inactive,
     /// What an M's own mark says, e.g. "目标分支落后远端：…" (a row of the M, not of a change).
     Mark(String),
 }
@@ -196,6 +198,7 @@ pub fn stage(
     }
     Some(match state {
         ChangeState::Landed | ChangeState::Cancelled => return None,
+        ChangeState::Inactive => Stage::because(Phase::Wait, Why::Inactive),
         ChangeState::Queued => Stage::because(Phase::Wait, Why::Unclaimed),
         ChangeState::Waiting(_) => {
             let changes = change

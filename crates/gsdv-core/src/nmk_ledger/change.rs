@@ -52,6 +52,10 @@ pub struct Change {
     /// `workspace/nmk/stamp.rs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_since: Option<crate::nmk_progress::NmkStateSince>,
+    /// Unix milliseconds when it stopped because its document is inactive; None once it goes on.
+    /// Written by `active.rs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<u64>,
     /// Unix milliseconds when it landed; it is closed from then on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_at: Option<u64>,
@@ -99,6 +103,7 @@ impl Ledger {
             base: None,
             cancelled: None,
             state_since: None,
+            paused_at: None,
             landed_at: None,
             tick_pending: false,
         };

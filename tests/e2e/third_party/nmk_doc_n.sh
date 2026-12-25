@@ -82,10 +82,10 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.keys('F7')
   t.tab('search', 'N')
   # The repository's only project is one with it: the task stands right under it.
-  lines = ['index', '增量更新'].map { |title| t.find_text(/ #{title} +>_/)[1] }
+  lines = ['index', '增量更新'].map { |title| t.find_text(/ #{title} +(Active +)?>_/)[1] }
   t.check(lines[1] == lines[0] + 1 && !upper.().include?('core'), 'repository, then its task', t.screen)
   t.tab('main', 'N')
-  t.find_text(/ workspace +>_/)
+  t.find_text(/ workspace +(Active +)?>_/)
   t.check(!upper.().include?('增量更新'), 'NS Main does not list them', t.screen)
   puts 'ok repository, project, empty task: no 待确认; listed in the tab N of the NS that wrote them'
 
@@ -148,7 +148,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   puts 'ok the N\'s steps: asked in its reply, assign --new creates the M, one mail, both started, no click on 待确认'
 
   # 1b. One project shown as one with its repository; two as ever.
-  at = ->(title) { t.find_text(/ #{title} +(No M +)?(In use +|Parked +)?>_/) }
+  at = ->(title) { t.find_text(/ #{title} +(No M +)?(Active +)?(In use +|Parked +)?>_/) }
   indent = ->(title) { at.(title)[2][/│(.*?)#{title}/, 1].length }
   t.keys('F7')
   t.tab('search', 'N')
@@ -189,7 +189,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   json.('c-search', 'spec', 'add-project', 'index', '--name', 'tools', '--file', file.('tools.md', "# tools\n\n工具。\n"))
   t.keys('F7')
   t.tab('search', 'N')
-  t.find_text(/ tools +>_/)
+  t.find_text(/ tools +(Active +)?>_/)
   t.check(indent.('增量更新') == indent.('index') + 4 && indent.('core') == indent.('index') + 2, 'two projects: every level', t.screen)
   t.tab('search', 'Documents')
   t.click_text(/ index/, offset: 1)

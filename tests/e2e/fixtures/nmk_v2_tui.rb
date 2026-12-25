@@ -84,7 +84,10 @@ class NmkV2Tui
     FileUtils.mkdir_p(nmk_dir)
     @ledger_path = File.join(nmk_dir, 'ledger.json')
     @events_path = File.join(nmk_dir, 'events.jsonl')
-    base = {ns: {main: {label: 'Main'}}, agents: {'c-main' => {ns: 'main', role: 'main', label: 'Main'}}}
+    # Every document is being worked on, as most tests need; `doc_active: {workspace: false}` or
+    # no word on another repository leaves it inactive (nmk_active.sh).
+    repos = ledger.dig(:branches, :repos).to_h.keys.map { |rel| rel.to_s.empty? ? 'workspace' : File.basename(rel.to_s) }
+    base = {doc_active: ['workspace', 'shop', *repos].to_h { |repo| [repo, true] }, ns: {main: {label: 'Main'}}, agents: {'c-main' => {ns: 'main', role: 'main', label: 'Main'}}}
     File.write(@ledger_path, JSON.pretty_generate(deep_merge(base, ledger)))
     @socket = "gsdv-nmk-#{name}-#{Process.pid}"
     @pane = "#{name}:0.0"

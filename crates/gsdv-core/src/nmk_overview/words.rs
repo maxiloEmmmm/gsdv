@@ -60,6 +60,7 @@ pub fn why(why: &Why, name: &dyn Fn(&str) -> String, language: AppLanguage) -> S
         Why::Paused(reason) => with("confirm the resume (paused: {detail})", reason),
         Why::Changes(ids) => ids.iter().map(|id| name(id)).collect::<Vec<_>>().join("、"),
         Why::Unclaimed => text("no K on it yet"),
+        Why::Inactive => text("Inactive"),
     }
 }
 

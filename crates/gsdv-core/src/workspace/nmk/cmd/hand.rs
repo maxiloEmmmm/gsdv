@@ -1,9 +1,10 @@
 //! Handing documents to an M, once the user agreed: `assign` in a main dialogue's or N's own
-//! conversation, the answer to a "which M" 待确认; and the N–M bindings. Whichever way a node gets
+//! conversation, the answer to a "which M" 待确认; whether they are worked on (`activate`); and the
+//! N–M bindings. Whichever way a node gets
 //! its M, it is [`crate::nmk_ledger::Ledger::assign`] and one mail with the steps to do.
 use super::{Caller, Handled, Out, ledger_error, refuse};
 use crate::nmk_cli::AssignTo;
-use crate::nmk_ledger::{AgentRole, MailKind, Pick, at_or_below};
+use crate::nmk_ledger::{AgentRole, Pick};
 use crate::workspace::nmk::WorkspaceRuntime;
 use serde_json::json;
 
@@ -53,6 +54,9 @@ pub(super) fn assign(
     }
     let settled = ledger.assign(&node, &m, at).map_err(ledger_error)?;
     let listed = hand_over(rt, caller, &node, &m, at)?;
+    let idle = rt
+        .nmk_ledger(caller.index)
+        .is_ok_and(|ledger| !ledger.active(&node));
     text.push_str(&format!(
         "{node} 和它下面的文档归 {m}：之后的文档变更发给 {m}"
     ));
@@ -60,9 +64,71 @@ pub(super) fn assign(
         text.push_str(&format!("；待确认 {} 一并结了", settled.join("、")));
     }
     text.push_str(&handed_over(listed));
+    if listed == 0 && idle {
+        text.push_str(&format!(
+            "。{node} 未激活，{m} 不会开工：用户说开始做时 `activate {node}`"
+        ));
+    }
     Ok(Out {
         text,
         json: json!({"node": node, "m": m, "settled": settled, "listed": listed}),
+    })
+}
+
+/// One mail to M `m` with the steps under `node` that it can begin now
+/// ([`WorkspaceRuntime::nmk_send_steps`]). Example: ("shop#p1", "m2") with two to do -> 2.
+fn hand_over(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
+    node: &str,
+    m: &str,
+    at: u64,
+) -> Result<usize, Out> {
+    rt.nmk_send_steps(caller.index, node, m, &format!("{node} 归你了"), at)
+        .map_err(refuse)
+}
+
+/// `activate NODE` / `deactivate NODE` (`on`), as the user said in the caller's conversation: the
+/// node of its NS and everything under it begins, or is left alone. Example: (n1, "shop#p1/t1",
+/// true) with m1 its M and two steps -> "shop#p1/t1 和它下面的开始做：m1 收到 2 个 step"; (…, false)
+/// with c1 open -> "… 先不做；c1 停手，分支和做到一半的东西都留着".
+pub(super) fn activate(
+    rt: &mut WorkspaceRuntime,
+    caller: &Caller,
+    node: &str,
+    on: bool,
+) -> Handled {
+    let node = rt
+        .nmk_spec_target(caller.index, node)
+        .map_err(refuse)?
+        .spec_id;
+    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
+    if let Some(ns) = ledger.ns_home(&node).filter(|ns| *ns != caller.ns) {
+        return Err(refuse(format!(
+            "{node} belongs to NS {ns}: say it to its main dialogue or N"
+        )));
+    }
+    let done = rt
+        .nmk_set_active(caller.index, &node, on, Some(&caller.agent))
+        .map_err(refuse)?;
+    let mut text = match on {
+        true => format!("{node} 和它下面的开始做，以后加的也是"),
+        false => format!("{node} 和它下面的先不做：文档还在，M 不会开工"),
+    };
+    for (m, listed) in &done.handed {
+        text.push_str(&format!("；{m} 收到 {listed} 个 step"));
+    }
+    if !done.halted.is_empty() {
+        let halted = done.halted.join("、");
+        text.push_str(&format!("；{halted} 停手，分支和做到一半的东西都留着"));
+    }
+    for hint in &done.hints {
+        text.push('\n');
+        text.push_str(hint);
+    }
+    Ok(Out {
+        text,
+        json: json!({"node": node, "active": on, "handed": done.handed, "halted": done.halted}),
     })
 }
 
@@ -93,53 +159,6 @@ pub(super) fn answer(
         json: json!({"question": id, "answered": true, "node": node, "m": m,
             "created": given.created, "settled": given.settled, "listed": listed}),
     })
-}
-
-/// One mail to M with the unfinished steps under `node` that are now its own: not ticked, not
-/// owned by a more specific M, no open change of another M. Returns how many it lists; none -> no
-/// mail. An M not running starts for its mail as usual. Example: assign shop#p1 m2 with a1 open, a2 ticked, a3 assigned to m1
-/// -> 1, "shop#p1 归你了，下面 1 个 step 还没完成：\n- shop#p1/t1/a1「导出」\n…".
-fn hand_over(
-    rt: &mut WorkspaceRuntime,
-    caller: &Caller,
-    node: &str,
-    m: &str,
-    at: u64,
-) -> Result<usize, Out> {
-    let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
-    let steps: Vec<String> = rt.slots[caller.index]
-        .nmk
-        .iter()
-        .flat_map(|view| &view.requirements)
-        .filter(|step| step.kind == crate::data::WorkflowAgentTargetKind::Step && !step.completed)
-        .filter(|step| at_or_below(&step.spec_id, node))
-        .filter(|step| ledger.owner_of(&step.spec_id) == Some(m))
-        .filter_map(|step| {
-            let open = ledger
-                .changes
-                .iter()
-                .find(|(_, change)| change.is_open() && change.node == step.spec_id);
-            let title = format!("- {}「{}」", step.spec_id, step.label.trim());
-            match open {
-                None => Some(title),
-                Some((id, change)) if change.m == m => Some(format!("{title}（{id} 在途）")),
-                Some(_) => None,
-            }
-        })
-        .collect();
-    if steps.is_empty() {
-        return Ok(0);
-    }
-    let text = format!(
-        "{node} 归你了，下面 {} 个 step 还没完成：\n{}\n要做哪个就 `gsdv nmk start NODE`。",
-        steps.len(),
-        steps.join("\n")
-    );
-    rt.nmk_ledger_mut(caller.index)
-        .map_err(refuse)?
-        .append_mail(m, None, MailKind::Assigned, &text, at)
-        .map_err(ledger_error)?;
-    Ok(steps.len())
 }
 
 /// The end of a reply that handed steps over, e.g. 3 -> "；3 个没完成的 step 已发信给它"; 0 -> "".

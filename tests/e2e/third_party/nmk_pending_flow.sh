@@ -44,7 +44,7 @@ NmkV2Tui.run('pending-flow', LEDGER) do |t|
 
   # 1.
   t.keys('F7')
-  t.click_text(/d1 m1 /)
+  t.click_text(/d1 (in talk )?m1 /)
   ledger = t.saved('the task\'s N') { |l| l['agents'].any? { |_, agent| agent['node'] == 'workspace#p001/t001' } }
   n = ledger['agents'].find { |_, agent| agent['node'] == 'workspace#p001/t001' }.first
   t.wait_for('its items', 60) { given.(n).any? }
@@ -62,7 +62,7 @@ NmkV2Tui.run('pending-flow', LEDGER) do |t|
 
   # 2.
   t.keys('F7')
-  t.click_text(/d2 m1 /)
+  t.click_text(/d2 (in talk )?m1 /)
   t.find_text(/N export \(#{n}\)/)
   sleep 1.5
   t.check(given.(n).size == 1, 'nothing twice', given.(n))
@@ -79,7 +79,7 @@ NmkV2Tui.run('pending-flow', LEDGER) do |t|
   LeaseGate.hold(t.workspace)
   t.restart
   t.keys('F7')
-  t.click_text(/d1 m1 /)
+  t.click_text(/d1 (in talk )?m1 /)
   sleep 1
   t.check(t.pids(n).size == 1, 'nothing starts before the check')
   LeaseGate.answer(t.workspace, "## gsdv\n\n#{LeaseGate::LINE}\n")
@@ -98,7 +98,7 @@ NmkV2Tui.run('pending-flow', LEDGER) do |t|
   t.check(row['status'].zero? && row['out'].include?('m1 会在信箱里读到'), 'd1 answered', row)
   ledger = t.saved('mail to m1') { |l| (l['mail'] || []).any? { |m| m['m'] == 'm1' && m['text'].include?('d1 answered: 只要 CSV') } }
   t.check(ledger.dig('agents', n, 'told') == %w[d2 d4], 'a closed item is told to no one', ledger['agents'][n])
-  t.wait_for('d1 leaves the list') { !t.screen.include?('d1 m1 ') }
+  t.wait_for('d1 leaves the list') { !t.screen.match?(/d1 (in talk )?m1 /) }
   puts 'ok the N answers its own items only'
 
   # 4.

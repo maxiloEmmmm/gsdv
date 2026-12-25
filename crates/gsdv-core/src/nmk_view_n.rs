@@ -50,6 +50,8 @@ pub struct NLine {
     pub no_m_below: bool,
     /// The N a click opens; None on a document nobody opened one for, on a step, and on the box.
     pub n: Option<NRow>,
+    /// The user began this document (never on a step, whose state says it).
+    pub active: bool,
     /// It shows only while the box is ticked.
     pub done: bool,
     /// Whether the box is ticked, on the box's own line.
@@ -63,7 +65,8 @@ pub struct NLine {
 pub struct StepLine {
     /// The task it is in, whose N talks about it, e.g. "shop#p1/t1".
     pub task: String,
-    /// Where its open change is, in words, e.g. "Developing"; "" before one is opened.
+    /// Where its open change is, in words, e.g. "Developing"; "Inactive" before the user began it, ""
+    /// before a change is opened.
     pub state: String,
 }
 
@@ -155,6 +158,7 @@ impl NmkView {
                 no_m: false,
                 no_m_below: false,
                 n: None,
+                active: false,
                 done: false,
                 check: Some(ticked),
                 step: None,
@@ -173,10 +177,11 @@ impl NmkView {
                 task: row
                     .parent
                     .map_or_else(String::new, |task| self.tree[task].node.clone()),
-                state: row
-                    .flights
-                    .last()
-                    .map_or_else(String::new, |flight| flight.state.text(language).to_owned()),
+                state: match row.flights.last() {
+                    Some(flight) => flight.state.text(language),
+                    None if done || row.active => String::new(),
+                    None => i18n::text(language, "Inactive").to_owned(),
+                },
             });
             NLine {
                 text: if done {
@@ -187,6 +192,7 @@ impl NmkView {
                 depth: row.depth,
                 fold,
                 key: row.node.clone(),
+                active: step.is_none() && row.active && !done,
                 node: step.is_none(),
                 step,
                 no_m: row.marks_no_m(fold),
@@ -207,6 +213,7 @@ impl NmkView {
                 no_m: false,
                 no_m_below: false,
                 n: Some(n.clone()),
+                active: false,
                 done: false,
                 check: None,
                 step: None,

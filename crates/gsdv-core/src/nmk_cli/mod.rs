@@ -146,6 +146,14 @@ pub enum Command {
         /// The M.
         to: AssignTo,
     },
+    /// Main, N: the user begins a document and what is under it, or leaves it alone, e.g.
+    /// `activate shop#p1/t1` / `deactivate shop#p1/t1/a1b2c3`.
+    Activate {
+        /// The node.
+        node: String,
+        /// Begin it; false leaves it alone.
+        on: bool,
+    },
     /// Main: stop an M; with open changes only by `--force`, e.g. `m stop m1 --force`.
     MStop {
         /// The M, e.g. "m1".
@@ -434,6 +442,8 @@ impl Command {
             Self::Unbind { .. } => "unbind",
             Self::Answer { .. } => "answer",
             Self::Assign { .. } => "assign",
+            Self::Activate { on: true, .. } => "activate",
+            Self::Activate { on: false, .. } => "deactivate",
             Self::MStop { .. } => "m stop",
             Self::MStart { .. } => "m start",
             Self::SpecEdit { .. } => "spec edit",
@@ -517,6 +527,7 @@ Any role (read-only):
 Read commands: 20 per minute per caller, each K name its own count.
 Main dialogue (c), each once the user said yes in your conversation:
   assign NODE M | assign NODE --new NAME   hand a document node to an M, or to a new one
+  activate NODE | deactivate NODE          begin it and what is under it, or leave it alone
   m new NAME | n new NAME | ns new NAME    create an M or N in your NS; an NS (c-main only)
   bind N M | unbind N M
   m stop M [--force] | m start M           --force: also with open changes
@@ -539,6 +550,7 @@ N:
   branch [REPO|REPO#STEP [BRANCH [--from BASE] | --unset]]
   amend C --invalidates CASE [--invalidates CASE]… TEXT
   cancel C REASON
+  activate NODE | deactivate NODE          the user said to begin it (with what is under it), or not to
   assign NODE M | assign NODE --new NAME   once the user said yes; only a node without an M
   bind N M | unbind N M                    N is you
 M:

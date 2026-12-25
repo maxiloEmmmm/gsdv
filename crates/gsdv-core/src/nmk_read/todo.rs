@@ -1,4 +1,5 @@
-//! What is left to do, checked against the documents: every unticked step is to be done, so a
+//! What is left to do, checked against the documents: every unticked step of an active document
+//! ([`Ledger::active`]) is to be done, so a
 //! step without an open change is work nobody started, also when its last change was cancelled.
 //! Derived from the loaded steps and the ledger on each read, nothing stored.
 use super::{Flight, flight, serial};
@@ -36,6 +37,8 @@ pub struct Todo {
     pub working: Vec<Flight>,
     /// Steps no M owns.
     pub unowned: Vec<TodoStep>,
+    /// Steps the user has not begun; none in an M's scope, they are no work of its.
+    pub inactive: Vec<TodoStep>,
 }
 
 /// Whose unfinished work, e.g. Ns("main").
@@ -105,6 +108,12 @@ pub fn todo(
             ns: ns.to_owned(),
             waits: unfinished_prerequisites(graph, &step.spec_id),
         };
+        if !ledger.active(&row.node) {
+            if !matches!(scope, TodoScope::M(_)) {
+                todo.inactive.push(row);
+            }
+            continue;
+        }
         match (&row.m, row.waits.is_empty()) {
             (None, _) => todo.unowned.push(row),
             (Some(_), true) => todo.not_started.push(row),

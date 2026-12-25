@@ -111,6 +111,8 @@ const messages = new Map([
   ["Stuck", ["卡住", "停滞"]],
   ["Wait", ["等", "待機"]],
   ["Nothing to do yet", ["还没有要做的事", "まだ作業はありません"]],
+  ["in talk", ["在谈", "相談中"]],
+  ["Active", ["已激活", "開始済み"]],
   ["{count} finished earlier", ["更早完成 {count} 条", "以前に完了 {count} 件"]],
   ["Conversation", ["对话", "会話"]],
   ["Back to now", ["回到现在", "現在に戻る"]],

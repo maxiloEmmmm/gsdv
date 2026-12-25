@@ -114,6 +114,7 @@ pub(super) fn kind_label(kind: MailKind) -> &'static str {
         MailKind::Review => "看 diff",
         MailKind::LandHeld => "合入受阻",
         MailKind::Cancelled => "已取消",
+        MailKind::Paused => "停手",
         MailKind::Amended => "改了 case",
         MailKind::TargetRewritten => "目标分支改写",
     }
@@ -261,7 +262,7 @@ fn start(
 }
 
 /// Whether `start` may open a change on `node` for this M. Example: a step of m2 -> Err; a step
-/// with c34 open -> Open("… 已经有在途变更 c34 …"); else Step("导出订单").
+/// with c34 open -> Open("… 已经有在途变更 c34 …"); an inactive one -> Err; else Step("导出订单").
 fn startable(rt: &WorkspaceRuntime, caller: &Caller, node: &str) -> Result<Startable, Out> {
     let step = rt
         .nmk_spec_node(caller.index, node)
@@ -294,6 +295,7 @@ fn startable(rt: &WorkspaceRuntime, caller: &Caller, node: &str) -> Result<Start
             json: json!({"change": id, "m": change.m, "branch": change.branch, "existing": true}),
         }));
     }
+    ledger.refuse_inactive(node).map_err(refuse)?;
     Ok(Startable::Step(step))
 }
 
@@ -339,12 +341,15 @@ fn declare(
     }
     // Only this M's open changes; the ledger refuses the others below.
     let ledger = rt.nmk_ledger(caller.index).map_err(refuse)?;
-    let nodes = changes
+    let nodes: Vec<String> = changes
         .iter()
         .filter_map(|change| ledger.changes.get(change))
         .filter(|change| change.m == caller.agent && change.is_open())
         .map(|change| change.node.clone())
         .collect();
+    for node in &nodes {
+        ledger.refuse_inactive(node).map_err(refuse)?;
+    }
     let k = k.to_owned();
     let then = move |rt: &mut WorkspaceRuntime,
                      caller: &Caller,
@@ -439,6 +444,9 @@ pub(super) fn ask(rt: &mut WorkspaceRuntime, caller: &Caller, draft: QuestionDra
     }
     let at = crate::file_sink::now_ms();
     let ledger = rt.nmk_ledger_mut(caller.index).map_err(refuse)?;
+    if let Some(change) = draft.change.as_ref().and_then(|id| ledger.changes.get(id)) {
+        ledger.refuse_inactive(&change.node).map_err(refuse)?;
+    }
     let id = ledger
         .ask(draft, at)
         .map_err(|error| refuse(error.to_string()))?;

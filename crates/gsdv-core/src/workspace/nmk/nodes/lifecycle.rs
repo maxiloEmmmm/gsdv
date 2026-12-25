@@ -145,7 +145,10 @@ impl WorkspaceRuntime {
             .filter_map(|(k, changes)| {
                 let open: Vec<&str> = changes
                     .iter()
-                    .filter(|id| ledger.changes.get(*id).is_some_and(|c| c.is_open()))
+                    .filter(|id| {
+                        let change = ledger.changes.get(*id);
+                        change.is_some_and(|c| c.is_open() && ledger.active(&c.node))
+                    })
                     .map(String::as_str)
                     .collect();
                 (!open.is_empty()).then(|| format!("{k} → {}", open.join(", ")))

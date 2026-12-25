@@ -159,7 +159,7 @@ impl WorkspaceRuntime {
     /// commit), and note the M it went to on that write's reply; without an M it comes back with
     /// the write's position. Example: (s2 added by n1's held add-step) -> "n1 changed
     /// shop#p1/t1/s2: 新增了 step「导出」：新增导出" to m1, the reply gets {"node": s2, "m": "m1"};
-    /// no M -> Some((s2, Some(0))).
+    /// s2 inactive -> no mail, the reply gets "inactive"; no M -> Some((s2, Some(0))).
     fn nmk_route_doc(
         &mut self,
         index: usize,
@@ -186,6 +186,20 @@ impl WorkspaceRuntime {
             None => (GIT_EDITOR.to_owned(), "直接提交到规格分支".to_owned()),
         };
         let text = format!("{}{label}：{why}", how.word());
+        let inactive = !self
+            .nmk_ledger(index)
+            .is_ok_and(|ledger| ledger.active(node));
+        if inactive {
+            // Only a document so far: its M reads it when it likes.
+            let view = self.slots[index].nmk.as_mut();
+            if let Some(wait) = wait.and_then(|at| view?.spec_replies.get_mut(at)) {
+                let top = wait.value["inactive"].as_str();
+                if how != How::Removed && top.is_none_or(|top| node.len() < top.len()) {
+                    wait.value["inactive"] = json!(node);
+                }
+            }
+            return None;
+        }
         let routed = self.nmk_ledger_mut(index).and_then(|ledger| {
             ledger
                 .route_doc_change(node, &editor, &text, at)

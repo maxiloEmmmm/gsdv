@@ -121,6 +121,10 @@ impl WorkspaceRuntime {
                 });
                 (id, result)
             }
+            NmkAction::SetActive { node, on } => {
+                let result = self.nmk_set_active(index, &node, on, None).map(drop);
+                (node, result)
+            }
             NmkAction::Pause => ("NMK".to_owned(), self.nmk_pause(index)),
             NmkAction::ResumePause => ("NMK".to_owned(), self.nmk_resume_pause(index)),
             NmkAction::Agent { id, op, confirmed } => {

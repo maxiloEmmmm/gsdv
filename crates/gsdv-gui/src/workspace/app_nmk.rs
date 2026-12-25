@@ -292,7 +292,7 @@ impl GsdvGuiApp {
                 NmkAction::OpenNs(ns)
             }
             // The menu took it.
-            Hit::Menu(_) => return,
+            Hit::Menu(_) | Hit::DocMenu(_) => return,
             Hit::Op(entry) => {
                 let dialog = match (entry.op, entry.confirm) {
                     (MenuOp::Act(action), None) => {

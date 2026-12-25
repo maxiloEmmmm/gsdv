@@ -71,6 +71,10 @@ pub enum NmkEvent {
     /// The user lifted the workspace pause (「确认恢复」), e.g. {"by":"user","reported_by":
     /// "m1:k13","reason":"disk full"}.
     Resume,
+    /// The user began a document or left it alone, e.g. {"node":"shop#p1/t1","active":true,
+    /// "by":"n3"}, or a change stopped with its document, e.g. {"change":"c1","active":false,
+    /// "withdrawn":["d5"]}.
+    Active,
     /// The user opened an agent with 待确认 items its session did not have, and it was given them,
     /// e.g. {"agent":"n3","questions":["d1","d4"],"origin":"web"} (origin desktop or web).
     Pending,
@@ -131,6 +135,7 @@ impl NmkEvent {
             Self::Continue => "continue",
             Self::Halt => "halt",
             Self::Resume => "resume",
+            Self::Active => "active",
             Self::Pending => "pending",
             Self::Center => "center",
             Self::Nudge => "nudge",

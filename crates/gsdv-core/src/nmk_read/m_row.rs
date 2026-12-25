@@ -171,7 +171,8 @@ pub fn m_rows(
                 unread,
                 // Its K run inside it: an M not running moves none of its changes, claimed or
                 // not (a crashed M is not restarted by gsdv, a stopped one waits for `m start`).
-                stall: !flights.is_empty() && !live.running,
+                stall: !live.running
+                    && flights.iter().any(|one| one.state != ChangeState::Inactive),
                 idle_unclaimed: unclaimed
                     && unread == 0
                     && live.running

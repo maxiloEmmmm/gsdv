@@ -118,6 +118,8 @@ fn submit(
             )));
         }
     };
+    // The user agreed to have it done.
+    ledger.set_active(&node.spec_id, true);
     if owner.is_none() {
         ledger
             .assign(&node.spec_id, &chosen, at)

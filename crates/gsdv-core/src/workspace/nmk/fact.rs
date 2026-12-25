@@ -71,7 +71,7 @@ impl WorkspaceRuntime {
         let targets: Vec<(String, String, String, u64)> = ledger
             .changes
             .iter()
-            .filter(|(_, change)| change.is_open())
+            .filter(|(_, change)| change.is_open() && change.paused_at.is_none())
             .filter(|(_, change)| crate::nmk_ledger::at_or_below(&change.node, node))
             .filter(|(_, change)| change.node != node)
             .map(|(id, change)| {

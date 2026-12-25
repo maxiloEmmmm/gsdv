@@ -1,0 +1,116 @@
+#!/bin/sh
+# A document is worked on once the user begins it (docs/nmk-workflow.md 「一份文档激活没有」), through
+# the real TUI, socket, ledger and loads with the fake provider v2:
+#   1. an inactive step: its M gets no mail, sees it in `docs` as 未激活, `start` is refused;
+#   2. `activate` on the task: one mail with the step; a step added later goes to the M at once;
+#   3. `deactivate`: the open change stops, its question is withdrawn, `ask`, `result` and `declare` are
+#      refused; `activate` on the one step goes on with it, the other stays inactive;
+#   4. the menu of the task's row begins and stops it; a 待确认 item given to its agent reads "in talk";
+#   5. the ledger of an older gsdv: nothing is active, the open change stops, its question goes, its M
+#      is not started.
+# Example: tests/e2e/third_party/nmk_active.sh [path/to/gsdv]
+set -eu
+cd "$(dirname "$0")/../../.."
+exec ruby - "$@" <<'RUBY'
+require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
+
+TASK = 'workspace#p001/t001'
+LEDGER = {doc_active: {workspace: false}, doc_owner: {'workspace#p001' => 'm1'},
+          agents: {'m1' => {ns: 'main', role: 'm', label: 'alpha'}}, branches: {repos: {'' => 'main'}}, serials: {m: 1}}
+
+NmkV2Tui.run('active', LEDGER) do |t|
+  t.add_files('gsdv-spec/ps/p001.shop/t001.task-export.md' => "# export\n\n导出。\n\n## [ ]aaaaa1 导出 CSV\n\n导出。\n\n### 需要验证如下\n#### 导出 case\n可用。\n")
+  mail = ->(ledger = t.ledger) { ledger.fetch('mail', []).select { |row| row['m'] == 'm1' } }
+  state = -> { JSON.parse(t.run('c-main', ['--json', 'changes'])['out'])['changes'].to_a.to_json }
+  t.start
+  t.baseline
+  t.open('c-main')
+  file = File.join(t.run_dir, 'step.md')
+  File.write(file, "重试。\n\n### 需要验证如下\n#### 重试 case\n可用。\n")
+  add = ->(title) { t.run('c-main', ['spec', 'add-step', TASK, '--title', title, '--file', file, '--why', 'E2E']) }
+
+  row = add.('失败重试')
+  step = row['out'][%r{#{TASK}/[0-9a-z]{6}}]
+  t.check(row['status'].zero? && step && row['out'].include?("#{step} 未激活：M 看得到，不会开工") && !row['out'].include?('→ m1'), 'the reply', row)
+  sleep 1
+  t.check(mail.().empty?, 'no mail', mail.())
+  t.open('m1')
+  docs = t.run('m1', ['docs'])['out']
+  t.check(docs.include?("#{step}「失败重试」 · 归 m1（继承自 workspace#p001） · 未激活"), 'm1 sees it', docs)
+  row = t.run('m1', ['start', step])
+  t.check(row['status'] == 1 && row['err'].include?("#{step} 未激活"), 'start is refused', row)
+  t.check(t.run('m1', ['todo'])['out'].include?('没开工 0') && t.run('c-main', ['todo'])['out'].include?('未激活 2'), 'no work of m1')
+  puts 'ok inactive: no mail, m1 sees it, start refused'
+
+  row = t.run('c-main', ['activate', TASK])
+  t.check(row['status'].zero? && row['out'].include?('m1 收到 2 个 step'), 'activate', row)
+  ledger = t.saved('the mail') { |l| mail.(l).size == 1 }
+  t.check(ledger['doc_active'] == {'workspace' => false, TASK => true} && mail.(ledger)[0]['text'].include?("用户说 #{TASK} 开始做"), 'what is kept', ledger['doc_active'])
+  row = t.run('m1', ['start', step])
+  t.check(row['status'].zero? && row['out'].include?('c1'), 'start', row)
+  row = add.('后来加的')
+  later = row['out'][%r{#{TASK}/[0-9a-z]{6}}]
+  t.check(row['out'].include?("文档变更 #{later} → m1"), 'a later step goes to m1 at once', row)
+  puts 'ok activate on the task: one mail, what comes later too'
+
+  row = t.run('m1', ['declare', 'k1', 'c1'])
+  t.check(row['status'].zero?, 'declare', row)
+  row = t.run('m1', ['--as', 'k1', 'ask', '要 CSV 吗？', '--change', 'c1'])
+  t.check(row['status'].zero?, 'ask', row)
+  t.saved('d1 pending') { |l| l.dig('questions', 'd1', 'state', 'state') == 'pending' }
+  row = t.run('c-main', ['deactivate', TASK])
+  t.check(row['status'].zero? && row['out'].include?('c1 停手'), 'deactivate', row)
+  ledger = t.saved('c1 stopped') { |l| l.dig('changes', 'c1', 'paused_at') }
+  t.check(ledger.dig('questions', 'd1', 'state', 'state') == 'withdrawn' && mail.(ledger).last.values_at('kind', 'change') == ['paused', 'c1'], 'question and mail', [ledger['questions'], mail.(ledger)])
+  t.check(t.run('m1', ['inbox'])['out'].include?('叫醒 k1') && t.run('m1', ['--as', 'k1', 'inbox'])['out'].include?('[停手]'), 'm1 stops k1')
+  [['--as', 'k1', 'ask', '还要吗？', '--change', 'c1'], ['--as', 'k1', 'result', '好了', '--change', 'c1'], ['declare', 'k1', 'c1']].each do |argv|
+    row = t.run('m1', argv)
+    t.check(row['status'] == 1 && row['err'].include?('未激活'), "#{argv[-3..].join(' ')} is refused", row)
+  end
+  t.check(t.run('c-main', ['changes'])['out'].include?('未激活'), 'its state', t.run('c-main', ['changes']))
+  row = t.run('c-main', ['activate', step])
+  t.check(row['out'].include?('m1 收到 1 个 step'), 'one step', row)
+  ledger = t.saved('c1 goes on') { |l| !l.dig('changes', 'c1').key?('paused_at') }
+  t.check(mail.(ledger).last['text'].include?('（c1 停着，接着做）'), 'the mail says so', mail.(ledger).last)
+  t.check(t.run('m1', ['declare', 'k1', 'c1'])['status'].zero? && t.run('m1', ['start', later])['err'].include?('未激活'), 'only that step')
+  puts 'ok deactivate stops the change, activate on one step goes on with it'
+
+  t.keys('F7')
+  t.tab('main', 'N')
+  t.find_text(/后来加的 +Inactive/)
+  x, y, = t.find_text(/ export +>_/)
+  t.right_click(x + 2, y)
+  t.click_text('Begin')
+  t.saved('begun by the menu') { |l| l['doc_active'][TASK] == true && !l['doc_active'].key?(step) }
+  t.find_text(/ export +Active >_/)
+  x, y, = t.find_text(/ export +Active >_/)
+  t.right_click(x + 2, y)
+  t.click_text('Not now')
+  t.saved('left alone by the menu') { |l| !l['doc_active'].key?(TASK) && l.dig('changes', 'c1', 'paused_at') }
+  t.run('c-main', ['activate', TASK])
+  t.saved('active again') { |l| l['doc_active'][TASK] == true }
+  t.run('m1', ['--as', 'k1', 'ask', '第一件？', '--change', 'c1'])
+  t.run('m1', ['--as', 'k1', 'ask', '第二件？', '--change', 'c1'])
+  t.click_text(/d2 m1:k1 第一件？/)
+  t.find_text(/d2 in talk m1:k1 第一件？/)
+  t.find_text(/d3 in talk m1:k1 第二件？/)
+  puts 'ok the menu of the row; both items in talk after one click'
+
+  # (Unread mail would start m1.)
+  t.run('m1', ['inbox'])
+  t.run('m1', ['--as', 'k1', 'inbox'])
+  t.saved('read') { |l| mail.(l).all? { |one| one['read_m'] } }
+  value = t.ledger
+  value.delete('doc_active')
+  t.stop
+  runs = t.rows('m1', '.sessions').size
+  File.write(t.ledger_path, JSON.pretty_generate(value))
+  t.start
+  ledger = t.saved('an older ledger') { |l| l.dig('changes', 'c1', 'paused_at') }
+  t.check(%w[d2 d3].all? { |id| ledger.dig('questions', id, 'state', 'state') == 'withdrawn' }, 'its questions are gone', ledger['questions'])
+  sleep 2
+  t.check(t.rows('m1', '.sessions').size == runs, 'm1 is not started', t.rows('m1', '.sessions'))
+  puts 'ok an older ledger: nothing is active, the open change stopped, its questions gone, no M started'
+  puts 'PASS nmk_active'
+end
+RUBY

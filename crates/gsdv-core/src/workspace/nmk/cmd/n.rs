@@ -19,6 +19,7 @@ pub(super) fn handle(
         return match command {
             Command::Answer { id, body } => answer::run(rt, caller, id, body, later),
             Command::Assign { node, to } => hand::assign(rt, caller, &node, to),
+            Command::Activate { node, on } => hand::activate(rt, caller, &node, on),
             Command::Bind { n, m } => hand::bind(rt, caller, &n, &m, true),
             Command::Unbind { n, m } => hand::bind(rt, caller, &n, &m, false),
             other => Err(not_yours(&other, caller)),

@@ -195,7 +195,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   puts 'ok a killed M: what it left running ends before it starts again'
 
   # 6. Two more gsdv starts: m2 back each time with a new Resume mail; m1 (open change from the
-  # its `start`) back too; m3, N and the main dialogue stay down.
+  # its `start`) back too, and the main dialogue the center showed; m3 and N stay down.
   [2, 3].each do |start|
     m1_before = t.pids('m1').size
     # The second start follows a killed gsdv: nothing of it cleaned up after itself.
@@ -209,7 +209,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
     fresh = start == 2 ? runners.call : []
     sleep 4
     t.check(left.none? { |pid| t.alive?(pid) } && fresh.all? { |pid| t.alive?(pid) }, 'only the leftovers of the old m1 are ended', [left, fresh])
-    t.check(t.pids('n1').size == 2 && t.pids('c-main').size == 1, 'N and main dialogue stay down')
+    t.check(t.pids('n1').size == 2 && t.pids('c-main').size == start, 'N stays down; the main dialogue in the center is back')
     puts "ok start #{start}: m2 and m1 back, Resume names only K with work, m3 stays down"
   end
   t.open('c-main')

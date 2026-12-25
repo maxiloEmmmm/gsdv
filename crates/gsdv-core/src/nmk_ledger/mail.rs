@@ -31,6 +31,8 @@ pub enum MailKind {
     Landed,
     /// The change was cancelled (by a Main, an N, or a deletion of its node).
     Cancelled,
+    /// Its document became inactive: the change stops where it is.
+    Paused,
     /// The user's words changed the expected result of cases of the change (`amend`).
     Amended,
     /// A delivery round waits for the M to read its diff and accept or return it.
@@ -43,12 +45,12 @@ pub enum MailKind {
 }
 
 impl MailKind {
-    /// Whether mail of this kind on a change waits for a K that stopped: only the M can wake it,
-    /// so it is told at once. Example: VerifyFailed -> true; Landed, DocChange -> false.
+    /// Whether mail of this kind on a change waits for a K that stopped, which only the M can wake,
+    /// or has to stop one at work: it is told at once. Example: VerifyFailed -> true; Landed, DocChange -> false.
     fn stopped_k(self) -> bool {
         matches!(
             self,
-            Self::VerifyFailed | Self::Returned | Self::Conflict | Self::Answer
+            Self::VerifyFailed | Self::Returned | Self::Conflict | Self::Answer | Self::Paused
         )
     }
 }

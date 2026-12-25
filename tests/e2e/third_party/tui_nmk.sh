@@ -456,15 +456,15 @@ NmkV2Tui.run('tui-many', MANY) do |t|
   upper = -> { t.screen.split('Pending (').first }
   t.keys('F7')
   t.tab('main', 'N')
-  t.find_text(/▸ +workspace +>_/)
+  t.find_text(/▸ +workspace +(Active +)?>_/)
   t.find_text(/ n1 · ui +Parked >_/)
   t.check(!upper.().include?('导出'), 'many documents start folded', t.screen)
   # The caret opens a row, the row itself opens its N.
   x, y, = t.find_text(/▸ +workspace/)
   t.click(x, y)
-  t.find_text(/▸ +导出 +>_/)
+  t.find_text(/▸ +导出 +(Active +)?>_/)
   t.check(t.ledger['agents'].size == 3, 'a caret creates nothing', t.ledger['agents'].keys)
-  t.click_text(/ 导出 +>_/, offset: 2)
+  t.click_text(/ 导出 +(Active +)?>_/, offset: 2)
   ledger = t.saved('the project\'s N') { |l| l['agents'].values.any? { |a| a['node'] == 'workspace#p002' } }
   t.check(ledger['agents']['n2'].values_at('label', 'node') == ['导出', 'workspace#p002'], 'the N of the project itself', ledger['agents']['n2'])
   t.find_text('Main · N 导出 (n2)')
@@ -474,7 +474,7 @@ NmkV2Tui.run('tui-many', MANY) do |t|
   t.keys('F7')
   t.tab('main', 'N')
   t.keys('Right', 'Down', 'Down', 'Right')
-  t.find_text(/ 任务40 +>_/)
+  t.find_text(/ 任务40 +(Active +)?>_/)
   t.keys('Left', 'Left', 'Down')
   t.wait_for('tab M by keys') { t.highlighted.any?(/\A›M +\z/) && t.screen.include?('m1 · alpha') }
   t.keys('Up', 'Up', 'Left', 'Right')
@@ -482,7 +482,7 @@ NmkV2Tui.run('tui-many', MANY) do |t|
   t.keys('Down', 'Down', 'Down')
   t.wait_for('folded again') { !upper.().include?('任务40') }
   t.keys('Down', 'Right')
-  t.find_text(/ 任务0 +>_/)
+  t.find_text(/ 任务0 +(Active +)?>_/)
   t.keys('PageDown', 'PageDown', 'Up') # n1 is the last row
   t.wait_for('scrolled') { !upper.().match?(/ 任务0 /) }
   t.keys('Enter')

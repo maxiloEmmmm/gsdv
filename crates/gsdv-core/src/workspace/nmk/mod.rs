@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod action;
+mod activate;
 mod agent_op;
 mod amend;
 mod branch;
@@ -296,7 +297,7 @@ impl WorkspaceRuntime {
     }
     /// Apply an event from the application's drain, whatever view the workspace shows; then
     /// bring what follows from the ledger in line with it: `--cmd` runs nobody waits for end,
-    /// changes get the time they entered their state, what no longer fits the documents is
+    /// changes stop and go on with their documents and get the time they entered their state, what no longer fits the documents is
     /// corrected, M processes start or stop, the phase everything is in goes to the journal, trees
     /// of closed changes go.
     /// Example: `SocketReady` -> the awake guard starts; a first mail to m1 -> m1
@@ -306,6 +307,7 @@ impl WorkspaceRuntime {
         self.nmk_retry_waiting();
         for index in 0..self.slots.len() {
             self.nmk_end_stale_runs(index);
+            self.nmk_follow_active(index);
             self.nmk_stamp_states(index);
             self.nmk_follow_docs(index);
         }

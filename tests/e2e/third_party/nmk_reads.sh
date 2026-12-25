@@ -190,10 +190,10 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     check(rows.all? { |r| r['owner'].nil? }, 'nothing owned before assignment', rows)
     puts "ok spec IDs: #{repo}, #{a}, #{d}"
 
-    # Nothing owned yet: every unticked step is listed as without an M.
+    # Nothing said yet: every unticked step is listed as inactive.
     text = out('c-main', ['todo'])
-    check(text.start_with?('待办 · NS Main · 没开工 0 · 等前置 0 · 没人做的变更 0 · 在做 0 · 没有 M 6') && text.include?("#{a}「CSV export」") &&
-          text.include?("#{node.('/ffffff')}「Second」 · 等 #{node.('/eeeeee')}") && !text.include?('cccccc'), 'todo: steps without an M', text)
+    check(text.start_with?('待办 · NS Main · 没开工 0 · 等前置 0 · 没人做的变更 0 · 在做 0 · 没有 M 0 · 未激活 6') && text.include?("#{a}「CSV export」") &&
+          text.include?("#{node.('/ffffff')}「Second」 · 等 #{node.('/eeeeee')}") && !text.include?('cccccc'), 'todo: inactive steps', text)
 
     # 2. Seed the ledger: NS Main (n1 -> m1, m1, m2 with k13 on c1) and NS Search (m3), owners on
     # the repository, a task and a project; c1 developing, c2 unclaimed (m2 runs), c3 unclaimed
@@ -202,6 +202,7 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     now = (Time.now.to_f * 1000).to_i
     ledger = JSON.parse(File.read(ledger_path))
     ledger['ns']['search'] = {label: 'Search'}
+    ledger['doc_active'] = {repo => true}
     ledger['agents'].merge!(
       'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'n2' => {ns: 'main', role: 'n', label: 'spare'},
       'm1' => {ns: 'main', role: 'm', label: 'billing'}, 'm2' => {ns: 'main', role: 'm', label: 'export'},

@@ -455,6 +455,9 @@ export default defineComponent({
                 ) : null}
                 <span class="nmk-page__row-title">{row.text}</span>
                 {renderNoM(row, folded)}
+                {row.active && !row.no_m ? (
+                  <span class="nmk-page__muted">{t("Active")}</span>
+                ) : null}
                 {row.n ? (
                   <span class="nmk-page__muted">{t(row.n.live.running ? "In use" : "Parked")}</span>
                 ) : null}
@@ -530,6 +533,7 @@ export default defineComponent({
         >
           <span class="nmk-page__question-head">
             <span class="nmk-page__question-id">{question.id}</span>
+            {question.talking ? <span class="nmk-page__muted">{t("in talk")}</span> : null}
             <span class="nmk-page__muted">{question.asker}</span>
             {question.node_path ? (
               <span class="nmk-page__muted nmk-page__question-node">{question.node_path}</span>

@@ -33,6 +33,7 @@ pub(super) fn handle(
         Command::Answer { id, body } => answer::run(rt, caller, id, body, later),
         Command::Withdraw { id, reason } => withdraw(rt, caller, &id, &reason),
         Command::Assign { node, to } => hand::assign(rt, caller, &node, to),
+        Command::Activate { node, on } => hand::activate(rt, caller, &node, on),
         Command::MStop { m, force } => m_stop(rt, caller, &m, force),
         Command::MStart { m } => m_start(rt, caller, &m),
         other => Err(not_yours(&other, caller)),

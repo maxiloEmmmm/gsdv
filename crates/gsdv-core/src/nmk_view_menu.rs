@@ -1,5 +1,5 @@
 //! The menu of the NMK view, one for the TUI and the GUI: what can be done to the agent it opens
-//! on (restart, new session, stop), then to the workspace (overview, role settings, new NS,
+//! on (begin or leave alone a document; restart, new session, stop of an agent), then to the workspace (overview, role settings, new NS,
 //! pause), each with the question a front end asks first.
 use super::{NmkAction, NmkView};
 use crate::data::AppLanguage;
@@ -51,11 +51,17 @@ impl MenuEntry {
 }
 
 impl NmkView {
-    /// The menu opened on `agent`'s row or terminal (None: elsewhere in the view) in groups, a
-    /// separator between them. Example: on m1 -> [[Restart, New session…, Stop], [Overview, Role
+    /// The menu opened on `agent`'s row or terminal and on the row of document `node` (None:
+    /// elsewhere in the view) in groups, a separator between them. Example: on an inactive task with
+    /// n3 -> [[开始做], [Restart, …], [Overview, …]]; on m1 -> [[Restart, New session…, Stop], [Overview, Role
     /// settings, New NS, Pause workspace]]; elsewhere while paused -> [[Overview, Role settings,
     /// New NS, Confirm resume]].
-    pub fn menu(&self, agent: Option<&str>, language: AppLanguage) -> Vec<Vec<MenuEntry>> {
+    pub fn menu(
+        &self,
+        agent: Option<&str>,
+        node: Option<&str>,
+        language: AppLanguage,
+    ) -> Vec<Vec<MenuEntry>> {
         let tr = |source: &'static str| i18n::text(language, source);
         let open = |op: MenuOp, label: &'static str| MenuEntry {
             op,
@@ -78,8 +84,22 @@ impl NmkView {
             open(MenuOp::NewNs, "New NS"),
             pause,
         ];
+        let mut document = Vec::new();
+        let row = self.tree.iter().find(|row| match node {
+            Some(node) => row.node == node,
+            // An N stands for its document.
+            None => agent.is_some() && row.n.as_deref() == agent,
+        });
+        if let Some(row) = row {
+            let label = if row.active { "Not now" } else { "Begin" };
+            let action = NmkAction::SetActive {
+                node: row.node.clone(),
+                on: !row.active,
+            };
+            document.push(MenuEntry::act(tr(label), action));
+        }
         let agent = agent.map_or_else(Vec::new, |id| self.agent_ops(id, language));
-        [agent, workspace]
+        [document, agent, workspace]
             .into_iter()
             .filter(|group| !group.is_empty())
             .collect()

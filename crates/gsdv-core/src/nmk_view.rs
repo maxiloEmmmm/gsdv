@@ -99,6 +99,7 @@ impl NmkAction {
             | Self::Agent { .. } => true,
             Self::SaveDoc { .. }
             | Self::NewNs { .. }
+            | Self::SetActive { .. }
             | Self::Pause
             | Self::ResumePause
             | Self::SaveSettings(_) => false,
@@ -147,6 +148,13 @@ pub enum NmkAction {
         id: String,
         /// Its name, e.g. "Search".
         label: String,
+    },
+    /// 「开始做」 / 「先不做」 in the menu of a document or step, e.g. {node: "shop#p1/t1", on: true}.
+    SetActive {
+        /// The spec node; what is under it goes along.
+        node: String,
+        /// Begin it; false leaves it alone.
+        on: bool,
     },
     /// Click on a 待确认 item: the flow of docs/nmk-v2.md §6, e.g. Pending("d155").
     Pending(String),
@@ -240,6 +248,8 @@ pub struct QuestionView {
     pub node_path: Option<String>,
     /// The question.
     pub text: String,
+    /// It was given to the agent that talks it over; it stays until that agent answers it.
+    pub talking: bool,
     /// Unix milliseconds when it was asked.
     pub at: u64,
 }
@@ -299,6 +309,19 @@ pub struct NmkView {
     pub center: Center,
     /// The revision the center shows; None while it shows something else.
     pub revision: Option<Arc<Revision>>,
+}
+
+impl QuestionView {
+    /// Its row in the 待确认 list. Example: d5 given to n1 -> "d5 在谈 m1:k01 只导出 CSV 吗？"; not
+    /// given yet -> "d5 m1:k01 只导出 CSV 吗？".
+    pub fn line(&self, language: crate::data::AppLanguage) -> String {
+        let text = self.text.lines().next().unwrap_or_default();
+        let talking = match self.talking {
+            true => crate::i18n::text(language, "in talk "),
+            false => "",
+        };
+        format!("{} {talking}{} {text}", self.id, self.asker)
+    }
 }
 
 impl NmkView {
@@ -553,6 +576,7 @@ fn question_view(
         node_path: row.map(|row| row.path.clone()),
         node,
         text: question.text.clone(),
+        talking: ledger.agents.values().any(|agent| agent.told.contains(id)),
         at: question.at,
     }
 }

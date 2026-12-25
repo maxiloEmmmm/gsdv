@@ -1,5 +1,5 @@
 //! Holds on a change's actions in the runtime: produce or refresh one, drop it when its action
-//! goes through, release it once everything it waits for is done (level-driven: checked after
+//! goes through, release it once everything it waits for is done (level-driven, for active documents: checked after
 //! every command and every finished job, so whoever settled the last target needs not know),
 //! and redo gsdv's own held action when the change's M continues it.
 use super::*;
@@ -169,7 +169,8 @@ impl WorkspaceRuntime {
             return;
         };
         let mut released = Vec::new();
-        for (id, change) in &ledger.changes {
+        let active = ledger.changes.iter();
+        for (id, change) in active.filter(|(_, change)| ledger.active(&change.node)) {
             for block in &change.blocks {
                 if !block.waits_for.is_empty()
                     && block

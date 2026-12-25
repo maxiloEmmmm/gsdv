@@ -70,6 +70,15 @@ struct Pane {
     area: TuiRect,
 }
 
+/// The document or step a row stands for, when it has no agent of its own. Example: Step {step:
+/// "shop#p1/t1/a1"} -> Some("shop#p1/t1/a1"); Agent("n1") -> None.
+fn node_of(hit: &Hit) -> Option<&str> {
+    match hit {
+        Hit::Node(node) | Hit::Doc(node) | Hit::Step { step: node, .. } => Some(node),
+        _ => None,
+    }
+}
+
 impl NmkTui {
     /// Follow the drain's state: the workspace shown, its view model and what its center
     /// shows. Example: a 待确认 click elsewhere opened c-main -> the pane follows c-main.
@@ -401,7 +410,8 @@ impl NmkTui {
             KeyCode::Char('m') if key.modifiers.is_empty() => {
                 let cursor = self.side.cursor.clone();
                 let agent = cursor.as_ref().and_then(|hit| self.agent_of(hit));
-                self.ask_menu(agent.as_deref(), app);
+                let node = cursor.as_ref().and_then(node_of);
+                self.ask_menu((agent.as_deref(), node), app);
             }
             KeyCode::Enter => {
                 if let Some(hit) = self.side.cursor.clone() {
@@ -559,7 +569,7 @@ impl NmkTui {
                 let by = if down { 1 } else { -1 };
                 self.side.ns_scroll = self.side.ns_scroll.saturating_add_signed(by);
             }
-            Hit::Menu(id) => self.ask_menu(Some(&id), app),
+            Hit::Menu(id) => self.ask_menu((Some(&id), None), app),
             Hit::Tab(tab) => self.side.show_tab(tab),
             Hit::Agent(id) => {
                 self.act(NmkAction::OpenAgent(id), app);
@@ -620,9 +630,9 @@ impl NmkTui {
 
     /// Ask for the quick actions panel with the entries of `agent` (None: the view's own alone).
     /// Example: `⋯` of m1 -> [Restart, …, Overview, …] at the next [`Self::take_menu`].
-    fn ask_menu(&mut self, agent: Option<&str>, app: &WorkspaceApp) {
+    fn ask_menu(&mut self, on: (Option<&str>, Option<&str>), app: &WorkspaceApp) {
         if let Some(model) = &self.model {
-            self.asked = Some(nmk_menu::items(app, model, agent));
+            self.asked = Some(nmk_menu::items(app, model, on));
         }
     }
 
@@ -662,13 +672,14 @@ impl NmkTui {
     /// -> [Overview, …]; outside the view -> None.
     pub(super) fn right_click(&self, x: u16, y: u16, app: &WorkspaceApp) -> Option<Vec<MenuItem>> {
         let model = self.model.as_ref().filter(|_| self.area.contains(x, y))?;
-        let agent = if self.pane.area.contains(x, y) {
-            self.pane.target.as_ref().map(|(id, _)| id.clone())
+        let (agent, node) = if self.pane.area.contains(x, y) {
+            (self.pane.target.as_ref().map(|(id, _)| id.clone()), None)
         } else {
-            let hit = self.hits.iter().find(|(rect, _)| rect.contains(x, y));
-            hit.and_then(|(_, hit)| self.agent_of(hit))
+            let mut under = self.hits.iter().filter(|(rect, _)| rect.contains(x, y));
+            let agent = under.clone().find_map(|(_, hit)| self.agent_of(hit));
+            (agent, under.find_map(|(_, hit)| node_of(hit)))
         };
-        Some(nmk_menu::items(app, model, agent.as_deref()))
+        Some(nmk_menu::items(app, model, (agent.as_deref(), node)))
     }
 
     /// Queue an action for the runtime. Example: OpenNs("main") -> RuntimeEvent::Action.

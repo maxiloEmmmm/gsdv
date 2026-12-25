@@ -78,6 +78,8 @@ fn nmk_icon(op: &MenuOp, label: &str, language: AppLanguage) -> &'static str {
         MenuOp::Settings => "sliders",
         MenuOp::NewNs => "plus-square",
         MenuOp::Act(NmkAction::OpenOverview) => "bar-chart",
+        MenuOp::Act(NmkAction::SetActive { on: true, .. }) => "play-circle",
+        MenuOp::Act(NmkAction::SetActive { .. }) => "pause-circle",
         MenuOp::Act(NmkAction::Pause) => "pause-circle",
         MenuOp::Act(NmkAction::ResumePause) => "play-circle",
         MenuOp::Act(NmkAction::Agent { op, .. }) => match op {
@@ -90,11 +92,16 @@ fn nmk_icon(op: &MenuOp, label: &str, language: AppLanguage) -> &'static str {
     }
 }
 
-/// What the NMK view puts in front: the entries of `agent` (None: elsewhere) and of the view.
+/// What the NMK view puts in front: the entries of document `node`, of `agent` (None: elsewhere) and
+/// of the view.
 /// Example: m1's row -> [Restart, New session…, Stop, Overview, Role settings, New NS, Pause
 /// workspace].
-pub(super) fn nmk_tiles(model: &NmkView, agent: Option<&str>, language: AppLanguage) -> Vec<Tile> {
-    let entries = model.menu(agent, language).into_iter().flatten();
+pub(super) fn nmk_tiles(
+    model: &NmkView,
+    (agent, node): (Option<&str>, Option<&str>),
+    language: AppLanguage,
+) -> Vec<Tile> {
+    let entries = model.menu(agent, node, language).into_iter().flatten();
     entries
         .map(|entry| {
             let icon = nmk_icon(&entry.op, entry.label, language);

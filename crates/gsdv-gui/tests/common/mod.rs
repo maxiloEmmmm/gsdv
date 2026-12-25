@@ -606,6 +606,13 @@ pub fn nmk_menu(harness: &mut Harness<'static, Gui>, at: Pos2, entry: &str) {
 ///
 /// Example: `write_nmk_ledger(ws, &json!({}))` -> `<store dir>/nmk/<hash>/ledger.json`.
 pub fn write_nmk_ledger(workspace: &Path, ledger: &Value) {
+    // Its documents are being worked on, as the tests need, unless the ledger says otherwise.
+    let mut ledger = ledger.clone();
+    if ledger.get("doc_active").is_none() {
+        let name = workspace.file_name().unwrap_or_default().to_string_lossy();
+        ledger["doc_active"] = serde_json::json!({ name: true, "shop": true });
+    }
+    let ledger = &ledger;
     let path = gsdv_core::nmk_ledger::store::path(workspace).expect("ledger path");
     std::fs::create_dir_all(path.parent().unwrap()).expect("nmk dir");
     std::fs::write(&path, serde_json::to_string_pretty(ledger).unwrap()).expect("ledger");

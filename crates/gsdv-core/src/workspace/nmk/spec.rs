@@ -340,6 +340,11 @@ fn routed_lines(value: &Value) -> Vec<String> {
         })
         .collect();
     lines.extend(list("without_m").filter_map(|one| Some(one["hint"].as_str()?.to_owned())));
+    if let Some(node) = value["inactive"].as_str() {
+        lines.push(format!(
+            "{node} 未激活：M 看得到，不会开工。用户说开始做，再 `activate {node}`（或它上面的 task、project）"
+        ));
+    }
     if let Some(question) = value["asked"]["question"].as_str() {
         let node = value["asked"]["node"].as_str().unwrap_or_default();
         lines.push(format!(

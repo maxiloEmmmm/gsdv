@@ -4,15 +4,19 @@
 use super::*;
 use gsdv_core::nmk_view::{MenuOp, NmkView};
 
-/// The entries for `agent`'s row or terminal (None: elsewhere). Example: m1 with c34 open ->
+/// The entries for `agent`'s row or terminal and for the row of document `node` (None: elsewhere). Example: m1 with c34 open ->
 /// ["Restart" -> confirm, "New session…" -> confirm, "Stop" -> confirm, "Overview", "Role
 /// settings" ▸, "New NS" -> form, "Pause workspace" -> confirm].
-pub(super) fn items(app: &WorkspaceApp, model: &NmkView, agent: Option<&str>) -> Vec<MenuItem> {
+pub(super) fn items(
+    app: &WorkspaceApp,
+    model: &NmkView,
+    (agent, node): (Option<&str>, Option<&str>),
+) -> Vec<MenuItem> {
     let index = app.ctl.active_workspace();
     let workspace = &app.ctl.workspace.slots[index].data.path;
     let language = app.ctl.app_language;
     let mut items = Vec::new();
-    for entry in model.menu(agent, language).into_iter().flatten() {
+    for entry in model.menu(agent, node, language).into_iter().flatten() {
         items.push(match (entry.op, entry.confirm) {
             (MenuOp::Act(action), confirm) => {
                 let action = TuiAppAction::Nmk(workspace.clone(), action);

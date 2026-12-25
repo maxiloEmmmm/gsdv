@@ -23,6 +23,8 @@ pub enum ChangeState {
     Held(String),
     /// Its last `--cmd` run failed and its K is on it again: the failed case, e.g. "r4p2".
     Failed(String),
+    /// Stopped where it was: its document is inactive.
+    Inactive,
     /// Landed on its target branch.
     Landed,
     /// Cancelled.
@@ -55,6 +57,7 @@ impl ChangeState {
             Self::Waiting(what) => with("Waiting for {detail}", what),
             Self::Held(reason) => with("Held: {detail}", reason),
             Self::Failed(cases) => with("Failed: {detail}", cases),
+            Self::Inactive => plain("Inactive"),
             Self::Landed => plain("Landed"),
             Self::Cancelled => plain("Cancelled"),
         }
@@ -72,6 +75,7 @@ impl ChangeState {
             Self::Waiting(_) => "waiting",
             Self::Held(_) => "held",
             Self::Failed(_) => "failed",
+            Self::Inactive => "inactive",
             Self::Landed => "landed",
             Self::Cancelled => "cancelled",
         }
