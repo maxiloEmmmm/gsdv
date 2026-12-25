@@ -17,12 +17,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+#[path = "nmk_view_docs.rs"]
+mod docs;
 #[path = "nmk_view_menu.rs"]
 mod menu;
 #[path = "nmk_view_n.rs"]
 mod n_tab;
 #[path = "nmk_view_ns.rs"]
 mod ns_line;
+pub use docs::{DocKind, DocLine};
 pub use menu::{AgentOp, MenuEntry, MenuOp};
 pub use n_tab::{DONE_KEY, NLine, NTab, StepLine};
 pub use ns_line::NsLines;
@@ -319,25 +322,15 @@ impl NmkView {
         self.doc_changes.iter().filter(|row| !row.read).count()
     }
 
-    /// The 文档 tree rows of `ns` a front end shows with `unfolded` open (every node starts
-    /// folded): each row's index in [`NmkView::tree`] and its fold state, Some(open) when
-    /// shown rows sit under it (references never fold). Example: workspace > shop > 导出 all
-    /// unfinished, nothing unfolded -> [(0, Some(false))]; {"workspace"} unfolded -> [(0,
-    /// Some(true)), (1, Some(false))].
-    pub fn doc_rows(
-        &self,
-        ns: &NsView,
-        unfolded: &std::collections::BTreeSet<String>,
-    ) -> Vec<(usize, Option<bool>)> {
-        self.fold_rows(&ns.tree_shown, unfolded)
-    }
-
-    /// The `shown` rows of the tree with `unfolded` open, each with its fold state, as
-    /// [`NmkView::doc_rows`] tells it.
+    /// The `shown` rows of the tree a front end lists (every node starts folded): each row's index
+    /// in [`NmkView::tree`] and its fold state, Some(open) when shown rows sit under it or it
+    /// `holds` other lines (references never fold). Example: workspace > shop > 导出 all shown,
+    /// nothing open -> [(0, Some(false))]; "workspace" open -> [(0, Some(true)), (1, Some(false))].
     fn fold_rows(
         &self,
         shown: &[bool],
-        unfolded: &std::collections::BTreeSet<String>,
+        unfolded: impl Fn(&str) -> bool,
+        holds: impl Fn(usize) -> bool,
     ) -> Vec<(usize, Option<bool>)> {
         // Rows with a shown row right under them: only those fold.
         let mut has_child = vec![false; self.tree.len()];
@@ -351,7 +344,7 @@ impl NmkView {
         let open = |at: usize| {
             let mut up = self.tree[at].parent;
             while let Some(parent) = up {
-                if !unfolded.contains(&self.tree[parent].node) {
+                if !unfolded(&self.tree[parent].node) {
                     return false;
                 }
                 up = self.tree[parent].parent;
@@ -362,7 +355,8 @@ impl NmkView {
             .filter(|&at| shown[at] && open(at))
             .map(|at| {
                 let row = &self.tree[at];
-                let fold = (has_child[at] && !row.reference).then(|| unfolded.contains(&row.node));
+                let folds = (has_child[at] || holds(at)) && !row.reference;
+                let fold = folds.then(|| unfolded(&row.node));
                 (at, fold)
             })
             .collect()

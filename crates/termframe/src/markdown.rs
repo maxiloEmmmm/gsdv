@@ -1,6 +1,7 @@
 //! Markdown 转带类型的终端行（pulldown-cmark），带解析缓存。
 //!
-//! 支持标题、段落、引用、代码块、有序/无序/任务列表、链接地址、行内代码、公式（粗体 `[公式@gui]` 占位）、
+//! 支持标题、段落、引用、代码块、有序/无序/任务列表、链接（地址写在后面；gsdv 自己打开的只显示文字、
+//! 可点，规则归 [`markdoc::refs`]）、行内代码、公式（粗体 `[公式@gui]` 占位）、
 //! TikZ 图块与 Typst 块（```` ```tikz ```` / ```` ```typst ````，独占一行粗体 `[TikZ@gui]` / `[Typst@gui]` 占位）、分隔线，
 //! 按显示宽度折行（宽字符不切半）。
 //!
@@ -15,6 +16,7 @@ use markdoc::events::{fix_task_items, keep_field_line_breaks, task_marker};
 use markdoc::fence::Occurrences;
 use markdoc::layout;
 use markdoc::math::MATH_PLACEHOLDER;
+use markdoc::refs;
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use unicode_width::UnicodeWidthChar;
 
@@ -163,6 +165,17 @@ pub struct MarkdownDocument {
     pub lines: Vec<MarkdownLine>,
     /// 被接管的围栏块。
     pub blocks: Vec<FencedBlock>,
+    /// 可点引用的目标，行文字里的 [`LINK_START`] 后面是下标，例如 `["docs/x.md"]`。
+    pub links: Vec<String>,
+}
+
+/// 画出来的一段可点引用；折成两行时是两段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkArea {
+    /// 屏幕上的位置。
+    pub rect: Rect,
+    /// 目标，例如 `docs/x.md`、`panel:0b8e…`。
+    pub target: String,
 }
 
 /// 解析 Markdown 并按 `width` 折行。
@@ -180,6 +193,7 @@ pub fn markdown_document(
     renderer: &dyn FencedBlockRenderer,
 ) -> MarkdownDocument {
     let mut blocks = Vec::new();
+    let mut links = Vec::new();
     let mut occurrences = Occurrences::default();
     let lines = if layout::has_layout(markdown) {
         let nodes = layout::parse(markdown);
@@ -190,12 +204,24 @@ pub fn markdown_document(
                 renderer,
                 occurrences: &mut occurrences,
                 blocks: &mut blocks,
+                links: &mut links,
             },
         )
     } else {
-        flow_lines(markdown, width, renderer, &mut occurrences, &mut blocks)
+        flow_lines(
+            markdown,
+            width,
+            renderer,
+            &mut occurrences,
+            &mut blocks,
+            &mut links,
+        )
     };
-    MarkdownDocument { lines, blocks }
+    MarkdownDocument {
+        lines,
+        blocks,
+        links,
+    }
 }
 
 /// 普通（无布局）Markdown 排版；块的 `first_line` 相对本次输出。
@@ -205,6 +231,7 @@ fn flow_lines(
     renderer: &dyn FencedBlockRenderer,
     occurrences: &mut Occurrences,
     blocks: &mut Vec<FencedBlock>,
+    targets: &mut Vec<String>,
 ) -> Vec<MarkdownLine> {
     let mut out = Builder {
         lines: Vec::new(),
@@ -375,11 +402,20 @@ fn flow_lines(
                 out.flush(kind);
                 out.hang = 0;
             }
-            Event::Start(Tag::Link { dest_url, .. }) => links.push(dest_url.into_string()),
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                if refs::opens(&dest_url) {
+                    push_link_start(&mut out.current, targets, &dest_url);
+                }
+                links.push(dest_url.into_string());
+            }
             Event::End(TagEnd::Link) => {
                 if let Some(url) = links.pop()
                     && !url.is_empty()
                 {
+                    if refs::opens(&url) {
+                        out.current.push(LINK_END);
+                        continue;
+                    }
                     out.current.push_str(" (");
                     out.current.push_str(&url);
                     out.current.push(')');
@@ -395,12 +431,12 @@ fn flow_lines(
                         }
                     }
                 } else {
-                    out.current.push_str(&text);
+                    push_text(&mut out.current, targets, &text, links.is_empty());
                 }
             }
             Event::Code(text) => {
                 out.current.push('`');
-                out.current.push_str(&text);
+                push_text(&mut out.current, targets, &text, links.is_empty());
                 out.current.push('`');
             }
             // 终端不绘制公式：行内公式在文字流里显示粗体占位（像一个词一样折行）。
@@ -480,7 +516,7 @@ impl Builder {
         } else {
             wrap_words(&self.current, self.width.max(1), self.hang)
         };
-        for text in carry_track_marks(wrapped) {
+        for text in carry_marks(wrapped) {
             self.lines.push(MarkdownLine {
                 text,
                 kind,
@@ -535,7 +571,7 @@ fn table_lines(rows: &[Vec<String>], header_rows: usize, width: usize) -> Vec<Ma
         } else {
             LineKind::Body
         };
-        for text in wrap_display_text(&render_row(row), width as u16) {
+        for text in carry_marks(wrap_display_text(&render_row(row), width as u16)) {
             lines.push(MarkdownLine {
                 text,
                 kind,
@@ -579,6 +615,8 @@ fn fit_cell(text: &str, width: usize) -> String {
     }
     out.push('…');
     used += 1;
+    // 截掉的结束标记补上，样式与点击不越出这一格。
+    let mut out: String = carry_marks(vec![out]).concat();
     out.push_str(&" ".repeat(width.saturating_sub(used)));
     out
 }
@@ -627,6 +665,48 @@ pub const DEL_START: char = '\u{13}';
 /// 修订删除段的结束标记，见 [`DEL_START`]。
 pub const DEL_END: char = '\u{14}';
 
+/// 可点引用的起始标记，后面跟 [`LINK_DIGITS`] 个零宽字符写的 [`MarkdownDocument::links`] 下标。
+pub const LINK_START: char = '\u{15}';
+
+/// 可点引用的结束标记，见 [`LINK_START`]。
+pub const LINK_END: char = '\u{16}';
+
+/// 下标的位数（十六进制，65536 个引用以内）。
+const LINK_DIGITS: usize = 4;
+
+/// 下标的数字 0：之后 16 个变体选择符都是零宽字符。
+const LINK_ZERO: u32 = 0xFE00;
+
+/// 开始一段可点引用。示例：第 18 个引用 `docs/x.md` -> 起始标记加 `0011` 四个零宽数字。
+fn push_link_start(current: &mut String, targets: &mut Vec<String>, target: &str) {
+    let index = targets.len();
+    targets.push(target.to_owned());
+    current.push(LINK_START);
+    for digit in (0..LINK_DIGITS).rev() {
+        let value = (index >> (4 * digit)) as u32 & 0xf;
+        current.extend(char::from_u32(LINK_ZERO + value));
+    }
+}
+
+/// 追加一段文字；`find` 时文字里写出的引用可点（链接的文字已经属于它的链接）。
+/// 示例：`"见 docs/x.md"` -> `"见 "`、可点的 `"docs/x.md"`。
+fn push_text(current: &mut String, targets: &mut Vec<String>, text: &str, find: bool) {
+    if !find {
+        current.push_str(text);
+        return;
+    }
+    for (range, reference) in refs::pieces(text) {
+        let text = &text[range];
+        if reference {
+            push_link_start(current, targets, text);
+        }
+        current.push_str(text);
+        if reference {
+            current.push(LINK_END);
+        }
+    }
+}
+
 /// 修订标记对应的标记字符。示例：`Mark::InsOpen` -> [`INS_START`]。
 fn track_char(mark: markdoc::track::Mark) -> char {
     use markdoc::track::Mark;
@@ -638,29 +718,33 @@ fn track_char(mark: markdoc::track::Mark) -> char {
     }
 }
 
-/// 折行后让跨行的修订段在每一行各自成对：上一行没闭合的段在行尾闭合、下一行开头重开，
-/// 每一行单独绘制也保持颜色。示例：`["a\u{11}bc", "de\u{12}f"]` -> `["a\u{11}bc\u{12}",
+/// 折行后让跨行的修订段与可点引用在每一行各自成对：上一行没闭合的段在行尾闭合、下一行开头重开，
+/// 每一行单独绘制也保持样式。示例：`["a\u{11}bc", "de\u{12}f"]` -> `["a\u{11}bc\u{12}",
 /// "\u{11}de\u{12}f"]`。
-fn carry_track_marks(lines: Vec<String>) -> Vec<String> {
-    let mut open: Option<(char, char)> = None;
+fn carry_marks(lines: Vec<String>) -> Vec<String> {
+    let mut track: Option<(char, char)> = None;
+    // 没闭合的引用：它的起始标记连同下标。
+    let mut link = String::new();
     lines
         .into_iter()
         .map(|line| {
             let mut out = String::with_capacity(line.len() + 2);
-            if let Some((start, _)) = open {
-                out.push(start);
-            }
-            for ch in line.chars() {
+            out.push_str(&link);
+            out.extend(track.map(|(start, _)| start));
+            for (at, ch) in line.char_indices() {
                 match ch {
-                    INS_START => open = Some((INS_START, INS_END)),
-                    DEL_START => open = Some((DEL_START, DEL_END)),
-                    INS_END | DEL_END => open = None,
+                    INS_START => track = Some((INS_START, INS_END)),
+                    DEL_START => track = Some((DEL_START, DEL_END)),
+                    INS_END | DEL_END => track = None,
+                    LINK_START => link = line[at..].chars().take(1 + LINK_DIGITS).collect(),
+                    LINK_END => link.clear(),
                     _ => {}
                 }
                 out.push(ch);
             }
-            if let Some((_, end)) = open {
-                out.push(end);
+            out.extend(track.map(|(_, end)| end));
+            if !link.is_empty() {
+                out.push(LINK_END);
             }
             out
         })
@@ -677,8 +761,8 @@ fn push_bold(current: &mut String, text: &str) {
 }
 
 /// 绘制一行文字：[`BOLD_START`]…[`BOLD_END`] 之间加粗，[`INS_START`]…[`INS_END`] 画插入色，
-/// [`DEL_START`]…[`DEL_END`] 画删除色加删除线；标记本身不输出，`text` 已按宽度裁剪（截掉的结束
-/// 标记让样式延续到行尾）。
+/// [`DEL_START`]…[`DEL_END`] 画删除色加删除线，[`LINK_START`]…[`LINK_END`] 画标题色加下划线，返回
+/// 每段引用的（列, 宽度, 下标）；标记本身不输出，`text` 已按宽度裁剪（截掉的结束标记让样式延续到行尾）。
 ///
 /// 示例：`"a \u{2}[公式@gui]\u{3} b"` -> overlay `"a "`、粗体 `"[公式@gui]"`、`" b"`；
 /// `"超时 \u{13}30\u{14}\u{11}60\u{12}"` -> `"超时 "`、红色删除线 `"30"`、绿色 `"60"`。
@@ -689,43 +773,59 @@ fn draw_marked_text(
     text: &str,
     style: Style,
     palette: &MarkdownPalette,
-) {
-    const MARKS: [char; 6] = [BOLD_START, BOLD_END, INS_START, INS_END, DEL_START, DEL_END];
+) -> Vec<(u16, u16, usize)> {
+    const MARKS: [char; 8] = [
+        BOLD_START, BOLD_END, INS_START, INS_END, DEL_START, DEL_END, LINK_START, LINK_END,
+    ];
+    let mut areas = Vec::new();
     if !text.contains(MARKS) {
         styled_text(lines, y, x, text, style);
-        return;
+        return areas;
     }
     let mut x = x;
-    let (mut bold, mut track) = (false, None);
+    let (mut bold, mut track, mut link) = (false, None, None);
     let mut segment = String::new();
-    let mut flush = |segment: &mut String, x: &mut u16, bold: bool, track: Option<char>| {
+    let mut flush = |segment: &mut String, bold: bool, track: Option<char>, link: Option<usize>| {
         if segment.is_empty() {
             return;
         }
         let mut current = style.attr(Style::BOLD, bold || style.attrs & Style::BOLD != 0);
+        let width = display_width(segment) as u16;
+        if let Some(index) = link {
+            current = current.fg(palette.heading).underline();
+            areas.push((x, width, index));
+        }
         match track {
             Some(INS_START) => current = current.fg(palette.inserted),
             Some(_) => current = current.fg(palette.deleted).strike(),
             None => {}
         }
-        styled_text(lines, y, *x, segment, current);
-        *x = x.saturating_add(display_width(segment) as u16);
+        styled_text(lines, y, x, segment, current);
+        x = x.saturating_add(width);
         segment.clear();
     };
-    for ch in text.chars() {
-        if MARKS.contains(&ch) {
-            flush(&mut segment, &mut x, bold, track);
-            match ch {
-                BOLD_START => bold = true,
-                BOLD_END => bold = false,
-                INS_START | DEL_START => track = Some(ch),
-                _ => track = None,
-            }
-        } else {
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if !MARKS.contains(&ch) {
             segment.push(ch);
+            continue;
+        }
+        flush(&mut segment, bold, track, link);
+        match ch {
+            BOLD_START => bold = true,
+            BOLD_END => bold = false,
+            INS_START | DEL_START => track = Some(ch),
+            LINK_START => {
+                let digits = chars.by_ref().take(LINK_DIGITS);
+                let digit = |ch: char| u32::from(ch).wrapping_sub(LINK_ZERO) as usize & 0xf;
+                link = Some(digits.fold(0, |index, ch| index << 4 | digit(ch)));
+            }
+            LINK_END => link = None,
+            _ => track = None,
         }
     }
-    flush(&mut segment, &mut x, bold, track);
+    flush(&mut segment, bold, track, link);
+    areas
 }
 
 fn display_width(text: &str) -> usize {
@@ -855,7 +955,7 @@ impl MarkdownCache {
     }
 }
 
-/// 在矩形里绘制 Markdown，`scroll` 会被夹在有效范围内；空内容显示 `(empty)`。
+/// 在矩形里绘制 Markdown，`scroll` 会被夹在有效范围内；空内容显示 `(empty)`。返回画出的可点引用。
 pub fn draw(
     lines: &mut [Line],
     cache: &mut MarkdownCache,
@@ -863,7 +963,7 @@ pub fn draw(
     rect: Rect,
     scroll: &mut usize,
     palette: &MarkdownPalette,
-) {
+) -> Vec<LinkArea> {
     draw_with(
         lines,
         cache,
@@ -872,7 +972,7 @@ pub fn draw(
         scroll,
         palette,
         &mut NoFencedBlocks,
-    );
+    )
 }
 
 /// 同 [`draw`]，自定义围栏块交给 `renderer` 绘制可见部分（部分滚出视口时按行裁剪）。
@@ -884,9 +984,10 @@ pub fn draw_with(
     scroll: &mut usize,
     palette: &MarkdownPalette,
     renderer: &mut dyn FencedBlockRenderer,
-) {
+) -> Vec<LinkArea> {
+    let mut areas = Vec::new();
     if rect.is_empty() {
-        return;
+        return areas;
     }
     let document = cache.document(markdown, rect.width.max(1), &*renderer);
     let rendered = &document.lines;
@@ -899,7 +1000,7 @@ pub fn draw_with(
             "(empty)",
             Style::new().fg(palette.muted).bg(palette.background),
         );
-        return;
+        return areas;
     }
     let visible = &rendered[*scroll..rendered.len().min(*scroll + usize::from(rect.height))];
     // 每个可见块的（块下标, 首个可见屏幕行, 块内起始行, 可见行数）：文本画完后每块绘制一次。
@@ -911,18 +1012,23 @@ pub fn draw_with(
         Some(run) => run.3 += 1,
         None => runs.push((block, y, row, 1)),
     };
+    let mut note_links = |y: u16, links: Vec<(u16, u16, usize)>| {
+        areas.extend(links.into_iter().filter_map(|(x, width, index)| {
+            let target = document.links.get(index)?.clone();
+            let rect = Rect::new(x, y, width, 1);
+            Some(LinkArea { rect, target })
+        }));
+    };
     for (screen, line) in visible.iter().enumerate() {
         let y = rect.y + screen as u16;
         match line.kind {
             LineKind::Block { block, row } => note_block(block, y, row),
-            kind => draw_marked_text(
-                lines,
-                y,
-                rect.x,
-                clip_text_to(&line.text, usize::from(rect.width)),
-                palette.style(kind),
-                palette,
-            ),
+            kind => {
+                let text = clip_text_to(&line.text, usize::from(rect.width));
+                let style = palette.style(kind);
+                let links = draw_marked_text(lines, y, rect.x, text, style, palette);
+                note_links(y, links);
+            }
         }
         for part in &line.parts {
             if part.x >= rect.width {
@@ -930,14 +1036,12 @@ pub fn draw_with(
             }
             match part.kind {
                 LineKind::Block { block, row } => note_block(block, y, row),
-                kind => draw_marked_text(
-                    lines,
-                    y,
-                    rect.x + part.x,
-                    clip_text_to(&part.text, usize::from(rect.width - part.x)),
-                    palette.style(kind),
-                    palette,
-                ),
+                kind => {
+                    let text = clip_text_to(&part.text, usize::from(rect.width - part.x));
+                    let (x, style) = (rect.x + part.x, palette.style(kind));
+                    let links = draw_marked_text(lines, y, x, text, style, palette);
+                    note_links(y, links);
+                }
             }
         }
     }
@@ -951,6 +1055,7 @@ pub fn draw_with(
             renderer.draw(lines, fenced, area, row);
         }
     }
+    areas
 }
 
 #[path = "markdown_columns.rs"]

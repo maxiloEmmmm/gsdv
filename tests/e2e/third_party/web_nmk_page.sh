@@ -173,9 +173,11 @@ begin
     main, shop = page['ns']
     t.check(page['ns'].map { |ns| ns['id'] } == %w[main shop], 'NS Main, Shop', page['ns'])
     t.check(main['main'] == 'c-main' && shop['main'] == 'c-shop' && shop['label'] == 'Shop', 'main dialogues', page['ns'])
-    n_lines = ->(ns) { ns['n']['lines'].map { |line| [line['text'], line['depth'], line['node'], line['n']&.fetch('id') || line.dig('step', 'task')] } }
-    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['未完成步骤', 3, false, 'workspace#p002/t001'], ['shop', 1, true, nil], ['n1 · ui', 0, false, 'n1']] && !main['n']['folds'],
+    n_lines = ->(ns) { ns['n']['lines'].reject { |line| line['done'] || !line['check'].nil? }.map { |line| [line['text'], line['depth'], line['node'], line['n']&.fetch('id') || line.dig('step', 'task')] } }
+    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['未完成步骤', 3, false, 'workspace#p002/t001'], ['shop', 1, true, nil], ['n1 · ui', 0, false, 'n1']] && main['n']['folds'] == [false, false],
             'tab N: every document of Main, the step to do under its task, then n1', main['n'])
+    finished = main['n']['lines'].select { |line| line['done'] }.map { |line| line['text'] }
+    t.check(finished.include?('✓ 已完成步骤') && main['n']['lines'][0].values_at('key', 'check') == ['done documents', true], 'the box first; the finished ones are marked', main['n'])
     n1 = main['n']['lines'].last['n']
     t.check(n1['live'] == {'running' => false, 'activity' => 'unknown', 'spinning' => false, 'unconnected' => false}, 'n1 parked', n1)
     t.check(main['m'].map { |m| [m['id'], m['ks'], m['live']['running']] } == [['m1', 0, false]], 'tab M of Main', main['m'])

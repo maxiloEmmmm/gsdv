@@ -7,7 +7,7 @@ use super::app_nmk_keys::{Keys, Row, Rows};
 use super::*;
 use gsdv_core::ago::ago;
 use gsdv_core::nmk_read::{Flight, Live};
-use gsdv_core::nmk_view::{MenuEntry, NmkView, NsView, QuestionView};
+use gsdv_core::nmk_view::{DocKind, MenuEntry, NmkView, NsView, QuestionView};
 
 /// Width of the tab column in points, e.g. "Documents".
 const TAB_WIDTH: f32 = 84.0;
@@ -39,10 +39,12 @@ pub(super) enum Hit {
         /// The step's spec ID.
         step: String,
     },
-    /// The fold caret of a document node, by spec ID, or 「已完成 N 个」, e.g. Fold("shop#p1").
+    /// The fold caret of a document node, by spec ID, or the box 「显示已完成」, e.g. Fold("shop#p1").
     Fold(String),
     /// A document node: its document opens in a panel, the center stays, e.g. Doc("shop#p1/t1").
     Doc(String),
+    /// A file of a `docs/` folder: it shows in a panel, e.g. File("app/gsdv-spec/docs/a.md").
+    File(std::path::PathBuf),
     /// The other document of a repository shown as one with its only project, in the center where
     /// this one is edited, e.g. EditDoc("shop#p1").
     EditDoc(String),
@@ -259,8 +261,9 @@ fn flight_line(lead: &str, flight: &Flight, k: &str, language: AppLanguage) -> L
 }
 
 /// The N tab ([`NmkView::n_lines`]): each document with its N's 在用 / 已休眠 and `>_` at the right
-/// edge (「没有 M」 in place of the state: the icon tells that too), 「已完成 N 个」, the other N; a launch
-/// failure under its N. Example: ["shop" ">_", "导出" "In use >_", "2 finished" (closed)].
+/// edge (「没有 M」 in place of the state: the icon tells that too), the other N; a launch failure under
+/// its N; first the box that shows the finished ones. Example: ["Show finished (2)" (off), "shop"
+/// ">_", "导出" "In use >_"].
 fn n_lines(
     model: &NmkView,
     ns: &NsView,
@@ -276,13 +279,27 @@ fn n_lines(
     }
     let mut lines = Vec::new();
     for row in rows {
+        if let Some(ticked) = row.check {
+            lines.push(Line::Node {
+                text: row.text,
+                tone: Tone::Muted,
+                depth: row.depth,
+                fold: None,
+                icon: outlined(if ticked { "check-square" } else { "border" }),
+                hit: Hit::Fold(row.key.clone()),
+                selected: false,
+                key: row.key,
+                trailing: String::new(),
+            });
+            continue;
+        }
         if let Some(step) = row.step {
             lines.push(Line::Node {
                 text: row.text,
                 tone: if row.no_m { Tone::Warn } else { Tone::Muted },
                 depth: row.depth,
                 fold: None,
-                icon: outlined("check-square"),
+                icon: outlined("unordered-list"),
                 hit: Hit::Step {
                     task: step.task,
                     step: row.key.clone(),
@@ -414,7 +431,7 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
     lines
 }
 
-/// 文档: the NS's unfinished document tree (folded until unfolded). Example: ["workspace"
+/// 文档: the NS's unfinished document tree and its `docs/` folders (folded until unfolded). Example: ["workspace"
 /// (folded)].
 fn doc_lines(
     model: &NmkView,
@@ -423,7 +440,30 @@ fn doc_lines(
     language: AppLanguage,
 ) -> Vec<Line> {
     let mut lines = Vec::new();
-    for (at, fold) in model.doc_rows(ns, unfolded) {
+    for doc in model.doc_lines(ns, unfolded) {
+        let (depth, fold) = (doc.depth, doc.fold);
+        let plain = |icon, hit| Line::Node {
+            text: doc.title.clone(),
+            tone: Tone::Muted,
+            depth,
+            fold,
+            key: doc.key.clone(),
+            icon: outlined(icon),
+            hit,
+            selected: false,
+            trailing: String::new(),
+        };
+        let at = match &doc.kind {
+            DocKind::Node(at) => *at,
+            DocKind::Folder => {
+                lines.push(plain("folder", Hit::Fold(doc.key.clone())));
+                continue;
+            }
+            DocKind::File(path) => {
+                lines.push(plain("file-markdown", Hit::File(path.clone())));
+                continue;
+            }
+        };
         let row = &model.tree[at];
         let mut text = row.title.clone();
         let open_changes = row.flights.len() + row.in_flight_below;

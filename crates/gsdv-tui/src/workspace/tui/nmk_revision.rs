@@ -28,17 +28,17 @@ pub(super) struct RevisionPane {
 impl RevisionPane {
     /// Paint `revision` into `rect`; a text not shown before opens at its first change.
     /// Example: row 17 with 40 unchanged lines above the change -> the change's paragraph on
-    /// the first line; with 3 -> the reason on the first line.
+    /// the first line; with 3 -> the reason on the first line. Returns the references to click.
     pub(super) fn draw(
         &mut self,
         frame: &mut [RenderLine],
         rect: TuiRect,
         revision: &Revision,
         language: AppLanguage,
-    ) {
+    ) -> Vec<termframe::markdown::LinkArea> {
         self.rect = rect;
         if rect.is_empty() {
-            return;
+            return Vec::new();
         }
         let made = Some((revision.stamp(), language));
         if self.made != made {
@@ -64,7 +64,7 @@ impl RevisionPane {
             rect,
             &mut self.scroll,
             &tui_markdown_palette().to_termframe(),
-        );
+        )
     }
 
     /// Scroll by lines, e.g. the wheel's 3 or -3.

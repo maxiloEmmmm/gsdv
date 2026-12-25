@@ -58,6 +58,19 @@ pub enum PanelAppEvent {
         /// The panel, e.g. "panel:0b8e…".
         saved: super::saved::SavedPanel,
     },
+    /// A Markdown file that is not in the document tree was read, e.g. one of a `docs/` folder.
+    Document {
+        /// The workspace it shows in, e.g. "/w".
+        workspace: PathBuf,
+        /// The file.
+        document: super::model::ShownDocument,
+        /// Title, e.g. "docs/x.md".
+        title: String,
+        /// Its text.
+        text: String,
+        /// How it shows.
+        how: ShowHow,
+    },
     /// A clicked figure with the files it names read: it shows over the whole screen.
     Figure {
         /// The workspace it was clicked in.
@@ -71,6 +84,17 @@ pub enum PanelAppEvent {
     Ui(PanelUiCommand),
     /// 前端按当前窗口重算的面板视口（变化时投递；回执里告诉 agent）。
     Viewports(PanelViewports),
+}
+
+/// How a document read from its file shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShowHow {
+    /// In place of whatever covers the panels: a click in the 文档 tab.
+    Alone,
+    /// Over the text it was clicked in, which closing leads back to.
+    Over,
+    /// Where it already shows, with its new text; nothing once it is closed.
+    Refresh,
 }
 
 /// 用户对面板的操作。
@@ -94,18 +118,21 @@ pub enum PanelUiCommand {
     Show,
     /// Show a node's document in a panel, e.g. a click on it in the 文档 tab. The app does it.
     ShowDocument(String),
+    /// Show a Markdown file of a `docs/` folder in a panel, by its path (joinable with the
+    /// workspace path). The app does it.
+    ShowFile(PathBuf),
     /// Close the document's panel and open its editor in the center. The app does it.
     EditDocument(String),
     /// Show a figure over the whole screen, e.g. a click on it. The app does it.
     ShowFigure(super::figure::Figure),
     /// The same for a chart block of a panel, by its content revision. The app does it.
     ShowChart(u64),
-    /// Open the panel a document refers to. The app does it.
+    /// Open what a text refers to over it ([`markdoc::refs`]). The app does it.
     OpenReference {
-        /// The document's file.
-        document: PathBuf,
-        /// The panel's UUID.
-        uuid: String,
+        /// The file of the text; None for a text without one, e.g. an agent's panel.
+        document: Option<PathBuf>,
+        /// The reference, e.g. "docs/x.md", "panel:0b8e…".
+        link: String,
     },
 }
 
@@ -238,15 +265,16 @@ impl PanelHost {
         work
     }
 
-    /// Bring the document shown in `workspace` to `text`; returns the background work.
+    /// Bring a document shown in `workspace` to `text`; returns the background work.
     pub fn update_document(
         &mut self,
         workspace: &Path,
+        document: &super::model::ShownDocument,
         text: &str,
         now: Instant,
     ) -> Vec<PanelWork> {
         let panels = self.workspaces.get_mut(workspace);
-        let work = panels.and_then(|panels| panels.update_document(text, now));
+        let work = panels.and_then(|panels| panels.update_document(document, text, now));
         if work.is_some() {
             self.bump();
         }
@@ -486,6 +514,28 @@ impl PanelHost {
                     self.bump();
                 }
             }
+            PanelAppEvent::Document {
+                workspace,
+                document,
+                title,
+                text,
+                how,
+            } => {
+                if known.contains(&workspace.as_path()) {
+                    let panels = self.workspaces.entry(workspace.clone()).or_default();
+                    let items = match how {
+                        ShowHow::Alone => Some(panels.show_document(document, title, text, now)),
+                        ShowHow::Over => {
+                            Some(panels.cover_with_document(document, title, text, now))
+                        }
+                        ShowHow::Refresh => panels.update_document(&document, &text, now),
+                    };
+                    if let Some(items) = items {
+                        work.extend(items.into_iter().map(|item| (workspace.clone(), item)));
+                        self.bump();
+                    }
+                }
+            }
             PanelAppEvent::Figure {
                 workspace,
                 title,
@@ -542,6 +592,7 @@ impl PanelHost {
                         .map(str::to_string)
                         .is_some_and(|id| panels.set_hidden(&id, false)),
                     PanelUiCommand::ShowDocument(_)
+                    | PanelUiCommand::ShowFile(_)
                     | PanelUiCommand::EditDocument(_)
                     | PanelUiCommand::OpenReference { .. }
                     | PanelUiCommand::ShowFigure(_)

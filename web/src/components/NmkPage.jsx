@@ -74,22 +74,22 @@ function visibleTreeRows(rows, unfolded, key) {
   return visible;
 }
 
+/** Key of the box 「显示已完成」 of tab N among the unfolded keys (`DONE_KEY` of gsdv). */
+const DONE_KEY = "done documents";
+
 /**
- * The lines of tab N that show: a short list has folds only on 「已完成 N 个」.
+ * The lines of tab N that show: the finished ones only while its box is ticked; a short list has
+ * no folds.
  *
- * Example: { lines: [shop, 导出, "已完成 1 个", 退款], folds: false } -> shop, 导出, "已完成 1 个"
- * (folded).
+ * Example: { lines: ["显示已完成（1）", shop, 导出, "✓ 退款" (done)], folds: [false, false] }, box off
+ * -> "显示已完成（1）", shop, 导出.
  */
 function visibleNLines(tab, unfolded) {
-  if (tab.folds) {
-    return visibleTreeRows(tab.lines, unfolded, "key");
-  }
-  const done = tab.lines.findIndex((line) => line.fold !== null && !line.node);
-  const flat = done < 0 ? tab.lines : tab.lines.slice(0, done);
-  return [
-    ...flat.map((row) => ({ row, folds: false, folded: false })),
-    ...visibleTreeRows(done < 0 ? [] : tab.lines.slice(done), unfolded, "key"),
-  ];
+  const ticked = unfolded.has(DONE_KEY);
+  const lines = tab.lines.filter((line) => ticked || !line.done);
+  return tab.folds[Number(ticked)]
+    ? visibleTreeRows(lines, unfolded, "key")
+    : lines.map((row) => ({ row, folds: false, folded: false }));
 }
 
 /**
@@ -403,16 +403,29 @@ export default defineComponent({
     }
 
     /**
-     * Tab N: each document with its N's `>_` and 在用 / 已休眠, 「已完成 N 个」, the other N.
+     * Tab N: the box 「显示已完成」, each document with its N's `>_` and 在用 / 已休眠, the other N.
      */
     function renderN(ns, statuses) {
       const rows = visibleNLines(ns.n, props.tab.unfolded);
       if (!rows.length) {
         return <div class="nmk-page__empty">{t("No N yet")}</div>;
       }
+      const carets = rows.some((one) => one.folds);
       return (
         <div class="nmk-page__tree">
           {rows.map(({ row, folds, folded }) => {
+            if (typeof row.check === "boolean") {
+              return (
+                <label key={row.key} class="nmk-page__row nmk-page__row--parked">
+                  <input
+                    type="checkbox"
+                    checked={props.tab.unfolded.has(DONE_KEY)}
+                    onChange={() => toggleRow(row.key)}
+                  />
+                  <span class="nmk-page__row-title">{row.text}</span>
+                </label>
+              );
+            }
             const opens = row.node || row.n || row.step;
             return [
               <div
@@ -424,7 +437,7 @@ export default defineComponent({
                 aria-label={opens ? t("Open {name}", { name: row.text }) : undefined}
                 onClick={() => (opens ? openN(ns, row) : toggleRow(row.key))}
               >
-                {folds || ns.n.folds ? (
+                {folds || carets ? (
                   <span
                     class="nmk-page__caret"
                     onClick={(event) => {
@@ -528,7 +541,7 @@ export default defineComponent({
     }
 
     /**
-     * 文档: this NS's unfinished document tree (folded).
+     * 文档: this NS's unfinished document tree and its `docs/` folders (folded).
      */
     function renderDocuments(ns) {
       const rows = visibleTreeRows(ns.tree, props.tab.unfolded, "node");
@@ -539,7 +552,11 @@ export default defineComponent({
               {rows.map(({ row, folds, folded }) => (
                 <div
                   key={`${row.node}:${row.reference}`}
-                  class={{ "nmk-page__row": true, "nmk-page__row--ref": row.reference }}
+                  class={{
+                    "nmk-page__row": true,
+                    "nmk-page__row--ref": row.reference,
+                    "nmk-page__row--parked": !row.level,
+                  }}
                   data-node={row.node}
                   style={{ paddingLeft: `${8 + (Number(row.depth) || 0) * 16}px` }}
                   role={folds ? "button" : undefined}

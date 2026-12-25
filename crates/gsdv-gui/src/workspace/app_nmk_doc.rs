@@ -87,12 +87,12 @@ impl GsdvGuiApp {
             &doc.blocks,
             self.ctl.workspace.theme_mode,
         );
-        if let Some(uuid) = panel_ref_link::take(ui.ctx())
+        if let Some(link) = reference_link::take(ui.ctx())
             && let Some((node, _)) = self.ctl.workspace.nmk_doc_text(index, node)
         {
             let workspace = &self.ctl.workspace.slots[index].data.path;
             let document = workspace.join(&node.document);
-            self.ctl.open_doc_panel(document, uuid);
+            self.ctl.open_reference(Some(document), &link);
         }
     }
 
@@ -132,6 +132,12 @@ impl GsdvGuiApp {
                     theme_mode,
                     &mut Default::default(),
                 );
+                if let Some(link) = reference_link::take(ui.ctx())
+                    && let Some(workspace) = self.ctl.current_workspace()
+                {
+                    let document = revision.document(&workspace.path);
+                    self.ctl.open_reference(document, &link);
+                }
                 if self.nmk.landed != doc.key {
                     self.nmk.landed = doc.key;
                     let top = metrics.block_tops.get(doc.lead).copied().unwrap_or(0.0);

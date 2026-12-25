@@ -16,6 +16,7 @@ pub(super) struct Context<'a> {
     pub renderer: &'a dyn FencedBlockRenderer,
     pub occurrences: &'a mut Occurrences,
     pub blocks: &'a mut Vec<FencedBlock>,
+    pub links: &'a mut Vec<String>,
 }
 
 /// 卡片边框加内边距占用的列数（左右各 2）。
@@ -37,7 +38,8 @@ pub(super) fn nodes_lines(
         let is_container = matches!(node, LayoutNode::Container(_));
         let lines = match node {
             LayoutNode::Markdown { text, .. } => {
-                flow_lines(text, width, ctx.renderer, ctx.occurrences, ctx.blocks)
+                let (occurrences, blocks) = (&mut *ctx.occurrences, &mut *ctx.blocks);
+                flow_lines(text, width, ctx.renderer, occurrences, blocks, ctx.links)
             }
             LayoutNode::Warning(message) => wrap_display_text(&format!("⚠ {message}"), width)
                 .into_iter()

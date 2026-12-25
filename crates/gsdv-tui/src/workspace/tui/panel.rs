@@ -651,6 +651,8 @@ struct DrawCtx<'a> {
     now: Instant,
     images: &'a local_image::LocalImageStore,
     hit_regions: &'a mut Vec<HitRegion>,
+    /// The file of the document shown; references in it are looked up from there.
+    document: Option<&'a Path>,
 }
 
 impl DrawCtx<'_> {
@@ -1188,7 +1190,7 @@ fn draw_block(
                 hit_regions: ctx.hit_regions,
                 now: ctx.now,
             };
-            termframe::markdown::draw_with(
+            let links = termframe::markdown::draw_with(
                 ctx.frame,
                 &mut entry.cache,
                 &text,
@@ -1197,6 +1199,16 @@ fn draw_block(
                 &tui_markdown_palette().to_termframe(),
                 &mut renderer,
             );
+            let document = ctx.document.map(Path::to_path_buf);
+            ctx.hit_regions
+                .extend(links.into_iter().map(|area| HitRegion {
+                    rect: area.rect,
+                    left: Some(HitAction::OpenReference {
+                        document: document.clone(),
+                        link: area.target,
+                    }),
+                    right: None,
+                }));
         }
         (BlockKind::Chart(_), _) => {
             let key = key_of(block);
@@ -1555,6 +1567,7 @@ pub(super) fn draw_panel(
         .copied()
         .unwrap_or(0)
         .min(content_cols.saturating_sub(usize::from(width))) as u16;
+    let document = panel.document.as_ref().map(|one| one.path.as_path());
     // 状态行不滚动。
     DrawCtx {
         frame: &mut *frame,
@@ -1564,6 +1577,7 @@ pub(super) fn draw_panel(
         now,
         images,
         hit_regions: &mut *hit_regions,
+        document,
     }
     .put_row(x, 0, width, &header_row);
     // A small figure on its own stands in the middle of the screen.
@@ -1585,6 +1599,7 @@ pub(super) fn draw_panel(
             now,
             images,
             hit_regions: &mut *hit_regions,
+            document,
         };
         if panel.blocks.is_empty() {
             ctx.put_row(x, 0, width, &empty);
@@ -1608,6 +1623,7 @@ pub(super) fn draw_panel(
             now,
             images,
             hit_regions: &mut hits,
+            document,
         };
         let mut vy = middle;
         for (block, height) in panel.blocks.iter().zip(heights) {
@@ -1627,15 +1643,6 @@ pub(super) fn draw_panel(
         );
         view.scratch = scratch;
         draw_edge_indicators(view, frame, body, usize::from(scroll_x), content_cols);
-    }
-    if let Some(document) = &panel.document {
-        for (rect, uuid) in super::panel_refs::link(frame, body) {
-            let command = PanelUiCommand::OpenReference {
-                document: document.path.clone(),
-                uuid,
-            };
-            view.hits.push((rect, PanelHit::Command(command)));
-        }
     }
     let mut indicators = Vec::new();
     if content_rows > view_rows {
@@ -2211,14 +2218,18 @@ impl TuiState {
         if (inside || panel_drag) && self.route_chart_mouse(event) {
             return true;
         }
-        if inside
-            && event.kind == MouseEventKind::Down(MouseButton::Left)
-            && let Some(HitAction::StillFigure(figure)) =
-                self.hit_regions.left_at(event.column, event.row)
-        {
-            let figure = figure.clone();
-            self.figure_click.press(figure, event.column, event.row);
-            return true;
+        if inside && event.kind == MouseEventKind::Down(MouseButton::Left) {
+            match self.hit_regions.left_at(event.column, event.row).cloned() {
+                Some(HitAction::StillFigure(figure)) => {
+                    self.figure_click.press(figure, event.column, event.row);
+                    return true;
+                }
+                Some(HitAction::OpenReference { document, link }) => {
+                    app.ctl.open_reference(document, &link);
+                    return true;
+                }
+                _ => {}
+            }
         }
         let mut commands = Vec::new();
         let (consumed, dirty) = self.panel_view.handle_mouse(event, &mut commands);

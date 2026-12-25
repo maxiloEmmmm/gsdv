@@ -6,13 +6,13 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// How a reference starts, e.g. `panel:0b8e…`.
-pub const MARK: &str = "panel:";
+pub use markdoc::refs::PANEL as MARK;
+pub use markdoc::refs::{is_uuid, uuid_of};
+
 /// The folder in `gsdv-spec` that holds the panels.
 pub const DIR: &str = ".panels";
 /// Lengths of a UUID's groups.
 const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
-/// Characters of a UUID.
-const UUID_LEN: usize = 36;
 
 /// A new random UUID (version 4), e.g. "0b8e6f0e-3c55-4f0a-9d53-0d6a1c0f7a11".
 pub fn new_uuid() -> String {
@@ -24,35 +24,6 @@ pub fn new_uuid() -> String {
         &hex[at - len..at]
     });
     groups.join("-")
-}
-
-/// Whether `text` is a UUID in lower case. Example: "0b8e6f0e-3c55-…" -> true; "plan" -> false.
-pub fn is_uuid(text: &str) -> bool {
-    let groups: Vec<&str> = text.split('-').collect();
-    groups.len() == GROUPS.len()
-        && groups.iter().zip(GROUPS).all(|(group, len)| {
-            group.len() == len
-                && group
-                    .bytes()
-                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        })
-}
-
-/// The UUID of a whole reference. Example: "panel:0b8e…" -> Some("0b8e…"); "docs/x.md" -> None.
-pub fn uuid_of(text: &str) -> Option<&str> {
-    text.strip_prefix(MARK).filter(|uuid| is_uuid(uuid))
-}
-
-/// Every reference in `text` as (byte offset, UUID). Example: "see panel:0b8e… now" ->
-/// [(4, "0b8e…")].
-pub fn find(text: &str) -> Vec<(usize, &str)> {
-    text.match_indices(MARK)
-        .filter_map(|(at, _)| {
-            let start = at + MARK.len();
-            let uuid = text.get(start..start + UUID_LEN)?;
-            is_uuid(uuid).then_some((at, uuid))
-        })
-        .collect()
 }
 
 /// The file of `uuid` below a repository, e.g. "gsdv-spec/.panels/0b8e….json".
@@ -92,7 +63,7 @@ pub fn unused(spec_dir: &Path) -> Vec<String> {
                 Ok(kind) if kind.is_dir() && entry.file_name() != DIR => folders.push(path),
                 Ok(kind) if kind.is_file() && path.extension().is_some_and(|ext| ext == "md") => {
                     let text = std::fs::read_to_string(&path).unwrap_or_default();
-                    for (_, uuid) in find(&text) {
+                    for (_, uuid) in markdoc::refs::panels(&text) {
                         panels.remove(uuid);
                     }
                 }

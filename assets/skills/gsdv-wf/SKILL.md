@@ -37,7 +37,8 @@ Behavior spec…
 - A step is the smallest requirement unit and has no child steps. Work too big for one step becomes several sibling steps in the same task.
 - Generate new IDs randomly and retry until unique. Never change an existing ID or derive identity from a name.
 - Malformed checkboxes, invalid or duplicate IDs, several repo roots or mixed legacy/stable roots are invalid data: report them, do not parse around them. gsdv migrates legacy `root.md`, `ps/<name>`, `task-*.md` and `## [ ] title` lazily; never create legacy data.
-- Other docs or PRDs can be referenced from a task with `@path`.
+- Designs, contracts and notes that several documents need go into a `docs/` folder at their level: `$GSDV_SPEC/docs/**.md` for the repository, `$GSDV_SPEC/ps/<project_id>.<name>/docs/**.md` for a project. gsdv lists them under that level.
+- Refer to such a file with a Markdown link, `[List design](docs/ui/list.md)`, or by its path in the text or in `## References`: gsdv makes it clickable and shows the file over the document. The path is relative to the document's folder; `docs/…` is also looked up in the repository's `gsdv-spec`, and `repo/path` names another repository.
 
 ## Declarations and references
 

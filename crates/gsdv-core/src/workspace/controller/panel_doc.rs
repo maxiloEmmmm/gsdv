@@ -5,7 +5,7 @@
 use super::*;
 use crate::nmk_view::NmkAction;
 use crate::panel::figure::Figure;
-use crate::panel::host::PanelUiCommand;
+use crate::panel::host::{PanelUiCommand, ShowHow};
 use crate::panel::model::{BlockBuffer, ShownDocument};
 use crate::panel::protocol::BlockKind;
 
@@ -25,8 +25,14 @@ impl WorkspaceController {
                 let open = NmkAction::OpenDoc(node.clone());
                 self.queue_app_event(AppEvent::Nmk(RuntimeEvent::Action(path, open)));
             }
-            PanelUiCommand::OpenReference { document, uuid } => {
-                self.open_doc_panel(document.clone(), uuid.clone());
+            PanelUiCommand::ShowFile(path) => {
+                if let Some(workspace) = self.current_workspace().map(|one| one.path.clone()) {
+                    let path = workspace.join(path);
+                    self.read_document(workspace, ShowHow::Alone, move || Ok(path));
+                }
+            }
+            PanelUiCommand::OpenReference { document, link } => {
+                self.open_reference(document.clone(), link);
             }
             PanelUiCommand::ShowFigure(figure) => self.show_figure(figure.clone()),
             PanelUiCommand::ShowChart(rev) => {
@@ -96,7 +102,7 @@ impl WorkspaceController {
             buttons.push((label(name), show));
         }
         let document = ShownDocument {
-            node: node.to_owned(),
+            node: Some(node.to_owned()),
             path: path.join(&requirement.document),
             buttons,
         };
@@ -106,22 +112,68 @@ impl WorkspaceController {
         self.panel_documents_changed(&path, work);
     }
 
-    /// Bring a shown document to its text as just loaded. Example: n1 wrote a step -> the panel
-    /// has it; a node that is gone -> its last text stays.
+    /// Bring the shown documents to their texts as just loaded; a file outside the document tree
+    /// is read again. Example: n1 wrote a step -> the panel has it; a node that is gone -> its last
+    /// text stays.
     pub(super) fn refresh_doc_panel(&mut self, index: usize) {
         let Some(path) = self.workspace.slots.get(index).map(|slot| &slot.data.path) else {
             return;
         };
         let path = path.clone();
         let panels = self.panels.workspace(&path);
-        let Some(node) = panels.and_then(WorkspacePanels::shown_document) else {
-            return;
-        };
-        let Some((_, text)) = self.workspace.nmk_doc_text(index, node) else {
-            return;
-        };
-        let work = self.panels.update_document(&path, text, Instant::now());
-        self.panel_documents_changed(&path, work);
+        let shown = panels
+            .into_iter()
+            .flat_map(WorkspacePanels::shown_documents);
+        for document in shown.cloned().collect::<Vec<_>>() {
+            let Some(node) = &document.node else {
+                let file = document.path.clone();
+                self.read_document(path.clone(), ShowHow::Refresh, move || Ok(file));
+                continue;
+            };
+            let Some((_, text)) = self.workspace.nmk_doc_text(index, node) else {
+                continue;
+            };
+            let now = Instant::now();
+            let work = self.panels.update_document(&path, &document, text, now);
+            self.panel_documents_changed(&path, work);
+        }
+    }
+
+    /// Read the Markdown file `locate` finds and show it; `locate` runs off the UI thread too.
+    /// Example: Ok("/w/gsdv-spec/docs/a.md") -> the panel "docs/a.md"; Err("…") -> a toast, but
+    /// none for a refresh: the last text stays.
+    pub(super) fn read_document(
+        &self,
+        workspace: PathBuf,
+        how: ShowHow,
+        locate: impl FnOnce() -> Result<PathBuf, String> + Send + 'static,
+    ) {
+        let events = self.events.clone();
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let read = crate::task::spawn_blocking(move || {
+                let path = locate()?;
+                let text = fs::read_to_string(&path)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                Ok((path, text))
+            })
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+            let _ = events.send(match read {
+                Ok((path, text)) => AppEvent::Panel(PanelAppEvent::Document {
+                    title: crate::panel::doc_file::title(&path),
+                    document: ShownDocument {
+                        node: None,
+                        path,
+                        buttons: Vec::new(),
+                    },
+                    workspace,
+                    text,
+                    how,
+                }),
+                Err(_) if how == ShowHow::Refresh => return,
+                Err(error) => AppEvent::ShowToast(error, ToastLevel::Error),
+            });
+        });
     }
 
     /// Follow a change of what covers the panels: the modal layer, the frame, background work.

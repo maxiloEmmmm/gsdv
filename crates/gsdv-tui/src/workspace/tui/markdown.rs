@@ -501,7 +501,7 @@ pub(super) fn draw_markdown_workbench(
                 hit_regions,
                 now: Instant::now(),
             };
-            draw_markdown_preview(
+            let links = draw_markdown_preview(
                 &item.editor.text,
                 &mut item.editor.scroll,
                 &mut item.markdown_cache,
@@ -511,18 +511,14 @@ pub(super) fn draw_markdown_workbench(
                 content,
                 images,
             );
-            if let Some(document) = &item.markdown_file
-                && item.editor.text.contains(gsdv_core::panel::refs::MARK)
-            {
-                for (rect, uuid) in super::panel_refs::link(frame, content) {
-                    let document = document.clone();
-                    hit_regions.push(HitRegion {
-                        rect,
-                        left: Some(HitAction::OpenPanelRef { document, uuid }),
-                        right: None,
-                    });
-                }
-            }
+            hit_regions.extend(links.into_iter().map(|area| HitRegion {
+                rect: area.rect,
+                left: Some(HitAction::OpenReference {
+                    document: item.markdown_file.clone(),
+                    link: area.target,
+                }),
+                right: None,
+            }));
         }
         MarkdownWorkbenchMode::Edit => {
             draw_markdown_editor(item, frame, content);
@@ -532,7 +528,7 @@ pub(super) fn draw_markdown_workbench(
 
 /// 绘制带本地图片的 Markdown 预览。
 ///
-/// 适用场景：TUI 没有 Kitty/Sixel 时使用 TrueColor 半块字符。示例：PNG -> ANSI 预览。
+/// 适用场景：TUI 没有 Kitty/Sixel 时使用 TrueColor 半块字符。示例：PNG -> ANSI 预览。返回可点的引用。
 #[allow(clippy::too_many_arguments)]
 fn draw_markdown_preview(
     text: &str,
@@ -543,7 +539,7 @@ fn draw_markdown_preview(
     frame: &mut [RenderLine],
     rect: TuiRect,
     images: &local_image::LocalImageStore,
-) {
+) -> Vec<termframe::markdown::LinkArea> {
     let mut y = rect.y;
     let mut remaining = rect.height;
     for path in image_paths {
@@ -581,7 +577,7 @@ fn draw_markdown_preview(
         scroll,
         &tui_markdown_palette().to_termframe(),
         charts,
-    );
+    )
 }
 
 /// 用 ANSI TrueColor 半块字符绘制一张已解码图片。

@@ -10,6 +10,7 @@ use super::workflow::{
     WorkflowStepNode, WorkflowTree, workflow_projects_for_display, workflow_steps_for_display,
     workflow_tasks_for_display, workflow_trees_for_display,
 };
+use crate::workflow_docs::DocFile;
 use crate::workspace_repos::Repos;
 pub use nmk_agent_config::{
     Effort, ModelSetting, NmkModels, RoleModels, RoleSetting, SettingRole, default_model,
@@ -57,6 +58,9 @@ pub struct NmkRequirement {
     /// Original Workflow selection path, e.g. the first Step is [0] even after display sorting.
     #[serde(skip)]
     pub step_path: Option<Vec<usize>>,
+    /// The Markdown files of its `docs/` folder (a repository or project).
+    #[serde(skip)]
+    pub docs: Vec<DocFile>,
     /// True when the underlying workflow node has children.
     pub has_children: bool,
     /// True when this non-repo node has checkbox work and every checkbox in its subtree is checked.
@@ -180,6 +184,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
         repo_document: PathBuf::new(),
         spec_id: String::new(),
         step_path: None,
+        docs: Vec::new(),
         has_children: false,
         completed: false,
         digest: 0,
@@ -222,6 +227,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
             repo_document: repo.repo_relative(&repo.root_path),
             spec_id: prefix.clone(),
             step_path: None,
+            docs: repo.docs.clone(),
             has_children: !repo.projects.is_empty(),
             completed: false,
             digest: text_digest(&[&repo.content]),
@@ -243,6 +249,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
                 repo_document: repo.repo_relative(&project.root_path),
                 spec_id: format!("{prefix}#{}", project.id),
                 step_path: None,
+                docs: project.docs.clone(),
                 has_children: !project.tasks.is_empty(),
                 completed: false,
                 digest: text_digest(&[&project.label, &project.content]),
@@ -263,6 +270,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
                     repo_document: repo.repo_relative(&task.path),
                     spec_id: format!("{prefix}#{}/{}", project.id, task.id),
                     step_path: None,
+                    docs: Vec::new(),
                     has_children: !task.steps.is_empty(),
                     completed: false,
                     digest: task_digest(&task.label, &task.desc, &task.references),
@@ -301,6 +309,7 @@ fn append_steps(
             repo_document: task.repo_document.clone(),
             spec_id: format!("{}/{}", task.spec_id, step.id),
             step_path: Some(step.path.clone()),
+            docs: Vec::new(),
             has_children: false,
             completed: progress.complete(),
             digest: text_digest(&[&step.title, &crate::nmk_spec::without_case_ids(&step.desc)]),

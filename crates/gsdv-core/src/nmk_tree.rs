@@ -12,6 +12,7 @@ use crate::nmk_ledger::{Ledger, QKind, QState};
 use crate::nmk_model::NmkRequirement;
 use crate::nmk_read::{Flight, flight, serial};
 use crate::spec_graph::Graph;
+use crate::workflow_docs::DocFile;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -57,6 +58,9 @@ pub struct Row {
     pub path: String,
     /// The Markdown document holding it, joinable with the workspace path.
     pub document: PathBuf,
+    /// The Markdown files of its `docs/` folder; those of an only project are its repository's.
+    #[serde(skip)]
+    pub docs: Vec<DocFile>,
     /// A `↗` row: a part in another repository that this row's parent references.
     pub reference: bool,
     /// The row it sits under; None for a repository.
@@ -206,6 +210,7 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
         title: node.title().to_owned(),
         path: node.path.clone(),
         document: node.document.clone(),
+        docs: node.docs.clone(),
         reference: false,
         parent: None,
         target: None,
@@ -328,6 +333,10 @@ pub fn merge_lone_projects(rows: &mut [Row], requirements: &[NmkRequirement]) {
         };
         let parent = rows[at].parent;
         rows[at].merged = true;
+        if let Some(repo) = parent {
+            let docs = std::mem::take(&mut rows[at].docs);
+            rows[repo].docs.extend(docs);
+        }
         let mut under = vec![false; rows.len()];
         for row in at + 1..rows.len() {
             let Some(above) = rows[row].parent else {

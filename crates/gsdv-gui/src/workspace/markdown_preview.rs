@@ -1,6 +1,6 @@
 use crate::workspace::markdown_chart::{self, ChartBlock, ChartOccurrences, ChartRenderContext};
 use crate::workspace::math_paint::MathPaint;
-use crate::workspace::panel_ref_link;
+use crate::workspace::reference_link;
 use crate::workspace::tikz_picture::Picture;
 use crate::workspace::typst_doc::TypstDoc;
 use crate::workspace::{chart_block, math_block, math_inline, theme, tikz_block, typst_block};
@@ -786,8 +786,12 @@ fn append_text(stack: &mut [BlockContext], text: &str, style: &InlineStyle) {
         return;
     }
 
-    // A `panel:<uuid>` reference is a link of its own.
-    for (range, reference) in panel_ref_link::pieces(text) {
+    // A reference written out is a link of its own; the text of a link belongs to that link.
+    let pieces = match style.link {
+        Some(_) => vec![(0..text.len(), false)],
+        None => markdoc::refs::pieces(text),
+    };
+    for (range, reference) in pieces {
         let text = text[range].to_string();
         let mut style = style.clone();
         if reference {
@@ -1504,8 +1508,8 @@ fn render_inline(
 
     let (mut job, inline_math) =
         inline_layout_job(spans, width, size, heading, alignment, mode, ui, math);
-    let panel_refs = spans.iter().any(|span| panel_ref(span).is_some());
-    if !has_typeset_math(spans, math) && !panel_refs {
+    let references = spans.iter().any(|span| reference(span).is_some());
+    if !has_typeset_math(spans, math) && !references {
         ui.add(Label::new(job).wrap());
         return;
     }
@@ -1513,7 +1517,7 @@ fn render_inline(
     job.wrap.max_width = ui.available_width();
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     let label = Label::new(galley.clone());
-    let response = ui.add(if panel_refs {
+    let response = ui.add(if references {
         label.sense(egui::Sense::click())
     } else {
         label
@@ -1523,13 +1527,13 @@ fn render_inline(
         Align::Center => response.rect.center_top(),
         Align::RIGHT => response.rect.right_top(),
     };
-    if panel_refs
+    if references
         && let Some(pointer) = response.hover_pos()
-        && let Some(link) = panel_ref_at(spans, &galley, pointer - origin)
+        && let Some(link) = reference_at(spans, &galley, pointer - origin)
     {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         if response.clicked() {
-            panel_ref_link::click(ui.ctx(), link);
+            reference_link::click(ui.ctx(), link);
         }
     }
     if let Some(math) = math
@@ -1544,14 +1548,15 @@ fn render_inline(
     }
 }
 
-/// The `panel:<uuid>` a span is, if it is one. Example: a link to "https://x" -> None.
-fn panel_ref(span: &InlineSpan) -> Option<&str> {
+/// The reference gsdv opens itself that a span is, if it is one. Example: a link to "docs/x.md" ->
+/// that; to "https://x" -> None.
+fn reference(span: &InlineSpan) -> Option<&str> {
     let link = span.style.link.as_deref()?;
-    gsdv_core::panel::refs::uuid_of(link).map(|_| link)
+    markdoc::refs::opens(link).then_some(link)
 }
 
-/// The panel reference under `at` (from the text's origin). Example: over "panel:0b8e…" -> that.
-fn panel_ref_at<'a>(spans: &'a [InlineSpan], galley: &egui::Galley, at: Vec2) -> Option<&'a str> {
+/// The reference under `at` (from the text's origin). Example: over "docs/x.md" -> that.
+fn reference_at<'a>(spans: &'a [InlineSpan], galley: &egui::Galley, at: Vec2) -> Option<&'a str> {
     // Beside a line's end the nearest cursor is still in the text: ask for the row's own extent.
     let row = galley
         .rows
@@ -1564,7 +1569,7 @@ fn panel_ref_at<'a>(spans: &'a [InlineSpan], galley: &egui::Galley, at: Vec2) ->
         let end = start + span.text.chars().count();
         let inside = (start..end).contains(&index);
         start = end;
-        panel_ref(span).filter(|_| inside)
+        reference(span).filter(|_| inside)
     })
 }
 

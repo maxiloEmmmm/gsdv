@@ -14,7 +14,7 @@
 //! 片段里的 `$` 不会再开启新的公式；跨行片段在引用块里会带出续行的 `>`。
 
 use crate::options::parse_options;
-use pulldown_cmark::{CowStr, Event, Parser};
+use pulldown_cmark::{CowStr, Event, Parser, TextMergeStream};
 use std::ops::Range;
 
 /// 解析 Markdown，返回事件及其在源码中的字节范围（已应用公式规则）。
@@ -37,12 +37,11 @@ pub fn events_with_offsets(markdown: &str) -> Vec<(Event<'_>, Range<usize>)> {
 /// 解析 Markdown，返回事件（已应用公式规则）。
 ///
 /// 适用场景：只关心事件的消费者（渲染、测量、收集围栏块）。
-/// 示例：`"@$HOME/a.md\n@$HOME/b.md"` -> 段落文字 `@`、`$HOME/a.md`、软换行、`@$`、`HOME/b.md`，没有公式。
+/// 示例：`"@$HOME/a.md\n@$HOME/b.md"` -> 段落文字 `@`、`$HOME/a.md`、软换行、`@$HOME/b.md`，没有公式。
 pub fn events(markdown: &str) -> Vec<Event<'_>> {
-    events_with_offsets(markdown)
-        .into_iter()
-        .map(|(event, _)| event)
-        .collect()
+    let events = events_with_offsets(markdown);
+    // 解析器在可能的分隔符处切开文字；合回一段，跨过 `_` 的文件名才认得出来。
+    TextMergeStream::new(events.into_iter().map(|(event, _)| event)).collect()
 }
 
 /// 行内公式的闭合 `$`（范围末字节）后面紧跟 ASCII 字母或数字。

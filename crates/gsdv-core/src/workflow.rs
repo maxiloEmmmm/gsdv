@@ -9,6 +9,8 @@ use std::path::{Component, Path, PathBuf};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
+use crate::workflow_docs::DocFile;
+
 use crate::data::{
     SubagentViewData, WorkflowAgentTarget, WorkflowAgentTargetKind, WorkspaceActivity,
 };
@@ -387,6 +389,8 @@ pub struct WorkflowTree {
     pub content: String,
     /// 当前 workspace 的 workflow 项目列表。
     pub projects: Vec<WorkflowProjectNode>,
+    /// The Markdown files of `gsdv-spec/docs`.
+    pub docs: Vec<DocFile>,
     /// 当前 repo 从分层 sidecar 加载的 Workflow Agent。
     pub agents: Vec<SubagentViewData>,
     /// workspace 内手动或首次扫描发现的子 repo workflow。
@@ -536,6 +540,8 @@ pub struct WorkflowProjectNode {
     pub content: String,
     /// 项目下的 task 文档节点。
     pub tasks: Vec<WorkflowTaskNode>,
+    /// The Markdown files of the project's `docs/` folder.
+    pub docs: Vec<DocFile>,
 }
 
 /// workflow task 节点。
@@ -1576,6 +1582,7 @@ pub fn load_workflow_tree_from(
             root_path: relative_to_workspace(workspace_root, &root_path),
             content: project_content,
             tasks,
+            docs: crate::workflow_docs::load(workspace_root, &entry),
         });
     }
     let mut tree = WorkflowTree {
@@ -1585,6 +1592,7 @@ pub fn load_workflow_tree_from(
         root_path: relative_to_workspace(workspace_root, &root_md),
         content,
         projects,
+        docs: crate::workflow_docs::load(workspace_root, &spec_root),
         agents: Vec::new(),
         sub_workflows: Vec::new(),
     };

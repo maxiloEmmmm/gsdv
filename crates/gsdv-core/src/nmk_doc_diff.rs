@@ -68,6 +68,13 @@ impl Revision {
         (self.row.id, state)
     }
 
+    /// The file it changed, in the repository of `workspace`; None when it wrote none. Example:
+    /// "/w" -> Some("/w/svc/a/gsdv-spec/ps/a.b/root.md").
+    pub fn document(&self, workspace: &std::path::Path) -> Option<std::path::PathBuf> {
+        let file = self.row.paths.first()?;
+        Some(workspace.join(&self.row.repo).join(file))
+    }
+
     /// The Markdown both front ends show. Example: 「超时 30 秒。」 -> 「超时 60 秒。」 -> head
     /// "**改超时**\n\n> 设置 · 10:22 · …\n\n", changes "超时 <del>3</del><ins>6</ins>0 秒。\n";
     /// still reading -> head "…\n\n正在读取改动…\n".

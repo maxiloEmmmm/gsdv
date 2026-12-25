@@ -10,7 +10,7 @@ use gsdv_core::ago::ago;
 use gsdv_core::data::WorkspaceActivity;
 use gsdv_core::nmk_read::Flight;
 use gsdv_core::nmk_read::Live;
-use gsdv_core::nmk_view::{NmkView, NsLines, NsView, QuestionView};
+use gsdv_core::nmk_view::{DocKind, NmkView, NsLines, NsView, QuestionView};
 use std::collections::BTreeSet;
 
 /// Page background, e.g. behind every row.
@@ -63,10 +63,19 @@ pub(super) enum Hit {
         /// The step's spec ID.
         step: String,
     },
-    /// The fold mark of a tree node, by spec ID (mouse only), or 「已完成 N 个」, e.g. Fold("shop#p1").
+    /// The fold mark of a tree node, by spec ID (mouse only), or the box 「显示已完成」, e.g. Fold("shop#p1").
     Fold(String),
     /// A tree node: its document opens in a panel, the center stays, e.g. Doc("shop#p1/t1").
     Doc(String),
+    /// A file of a `docs/` folder: it shows in a panel, e.g. File("app/gsdv-spec/docs/a.md").
+    File(std::path::PathBuf),
+    /// A reference in the revision shown, e.g. {link: "docs/a.md"}.
+    Reference {
+        /// The file the revision is of.
+        document: Option<std::path::PathBuf>,
+        /// What it refers to.
+        link: String,
+    },
     /// The other document of a repository shown as one with its only project, in the center where
     /// this one is edited, e.g. EditDoc("shop#p1").
     EditDoc(String),
@@ -508,8 +517,9 @@ fn ns_tabs(
 }
 
 /// The N tab ([`NmkView::n_lines`]): each document with its N's 在用 / 已休眠 and `>_` at the right
-/// edge (「没有 M」 in place of the state: the glyph tells that too), 「已完成 N 个」, the other N; a launch
-/// failure under its N. Example: ["  shop          >_", "● 导出   In use >_ ⋯", "▸ 2 finished"].
+/// edge (「没有 M」 in place of the state: the glyph tells that too), the other N; a launch failure under
+/// its N; first the box that shows the finished ones. Example: ["[ ] Show finished (2)", "  shop
+///          >_", "● 导出   In use >_ ⋯"].
 fn n_lines(
     model: &NmkView,
     ns: &NsView,
@@ -521,13 +531,19 @@ fn n_lines(
     if rows.is_empty() {
         return vec![Line::plain(i18n::text(language, "No N yet"), DIM, false)];
     }
+    let folds = rows.iter().any(|row| row.fold.is_some());
     let mut lines = Vec::new();
     for row in rows {
+        if let Some(ticked) = row.check {
+            let text = format!("{} {}", if ticked { "[✓]" } else { "[ ]" }, row.text);
+            lines.push(Line::hit(text, DIM, Hit::Fold(row.key)));
+            continue;
+        }
         let indent = "  ".repeat(row.depth);
         let caret = match row.fold {
             Some(true) => "▾ ",
             Some(false) => "▸ ",
-            None if ns.n_tab.folds => "  ",
+            None if folds => "  ",
             None => "",
         };
         let running = row.n.as_ref().is_some_and(|n| n.live.running);
@@ -659,7 +675,8 @@ fn m_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> V
     lines
 }
 
-/// 文档: the NS's unfinished document tree (folded until unfolded). Example: ["▸ workspace"].
+/// 文档: the NS's unfinished document tree and its `docs/` folders (folded until unfolded).
+/// Example: ["▸ workspace"].
 fn doc_lines(
     model: &NmkView,
     ns: &NsView,
@@ -667,24 +684,39 @@ fn doc_lines(
     language: AppLanguage,
 ) -> Vec<Line> {
     let mut lines = Vec::new();
-    for (at, fold) in model.doc_rows(ns, unfolded) {
-        let row = &model.tree[at];
-        let indent = "  ".repeat(row.depth);
-        let caret = match fold {
+    for doc in model.doc_lines(ns, unfolded) {
+        let indent = "  ".repeat(doc.depth);
+        let caret = match doc.fold {
             Some(true) => "▾",
             Some(false) => "▸",
             None => " ",
         };
+        let at = match doc.kind {
+            DocKind::Node(at) => at,
+            DocKind::Folder => {
+                let text = format!("{indent}{caret} {}/", doc.title);
+                let mut line = Line::hit(text, DIM, Hit::Fold(doc.key.clone()));
+                line.fold = Some(((doc.depth * 2) as u16, doc.key));
+                lines.push(line);
+                continue;
+            }
+            DocKind::File(path) => {
+                let text = format!("{indent}{caret} {}", doc.title);
+                lines.push(Line::hit(text, DIM, Hit::File(path)));
+                continue;
+            }
+        };
+        let row = &model.tree[at];
         let mut text = format!(
             "{indent}{caret} {}{}",
             if row.reference { "↗ " } else { "" },
-            row.title
+            doc.title
         );
         let open_changes = row.flights.len() + row.in_flight_below;
         if open_changes > 0 {
             text.push_str(&format!(" ↻{open_changes}"));
         }
-        let no_m = row.marks_no_m(fold);
+        let no_m = row.marks_no_m(doc.fold);
         let fg = match (row.reference, no_m) {
             (true, _) => DIM,
             (false, true) => AMBER,
@@ -694,8 +726,8 @@ fn doc_lines(
         if no_m {
             line.mark = i18n::text(language, "No M");
         }
-        if fold.is_some() {
-            line.fold = Some(((row.depth * 2) as u16, row.node.clone()));
+        if doc.fold.is_some() {
+            line.fold = Some(((doc.depth * 2) as u16, doc.key));
         }
         lines.push(line);
     }

@@ -1,7 +1,7 @@
-//! Tab N of an NS: its documents (repositories, projects, tasks), each with the N that talks about
-//! it, folded like the 文档 tree once there are many; the finished ones behind 「已完成 N 个」; then the
-//! N of no document. Under a task stand its unfinished steps with where each is: a step has no N of
-//! its own, its row leads to the task's.
+//! Tab N of an NS: its documents to do (repositories, projects, tasks), each with the N that talks
+//! about it, folded like the 文档 tree once there are many; then the N of no document. Under a task
+//! stand its steps with where each is: a step has no N of its own, its row leads to the task's.
+//! What is finished shows in its place only while the box on the first line is ticked.
 use super::{NRow, NmkView, NsView};
 use crate::data::AppLanguage;
 use crate::i18n;
@@ -13,30 +13,28 @@ use std::collections::BTreeSet;
 /// Documents a tab lists without folding, e.g. 20: a short list is read at a glance.
 const FLAT: usize = 20;
 
-/// Fold key of the 「已完成 N 个」 line, beside the spec IDs of the documents; no spec ID has a space.
+/// Key of the box 「显示已完成」, ticked while it is among the unfolded keys; no spec ID has a space.
 pub const DONE_KEY: &str = "done documents";
 
 /// What tab N lists, picked once per view model.
 #[derive(Debug, Clone, Default)]
 pub struct NTab {
-    /// Which rows of [`NmkView::tree`] it shows: the NS's unfinished documents, those with an N, and
-    /// the documents above them.
-    shown: Vec<bool>,
-    /// Which rows of [`NmkView::tree`] are its steps to do, each under a task shown.
-    steps: Vec<bool>,
-    /// The NS's finished documents without an N, as rows of the tree.
-    pub done: Vec<usize>,
+    /// Which rows of [`NmkView::tree`] it lists with the box off: the NS's unfinished documents,
+    /// the documents above them, and their steps to do.
+    open: Vec<bool>,
+    /// The same with the box on: the finished ones too.
+    all: Vec<bool>,
     /// Its N of no document, e.g. ["n1"]: created by name, or their document is gone.
     pub others: Vec<String>,
-    /// More documents than a glance takes: they fold, closed at first.
-    pub folds: bool,
+    /// With the box off, on: more documents than a glance takes, so they fold, closed at first.
+    pub folds: [bool; 2],
 }
 
 /// One line of tab N, ready to paint, e.g. {text: "导出", depth: 2, key: "shop#p1/t1", node: true, n:
 /// Some(n3 running)}.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NLine {
-    /// Its text: a document's title, "n1 · ui", "已完成 3 个".
+    /// Its text: a document's title ("✓ 退款" when finished), "n1 · ui", "显示已完成（3）".
     pub text: String,
     /// Indent level, e.g. 2 for a task.
     pub depth: usize,
@@ -50,8 +48,12 @@ pub struct NLine {
     pub no_m: bool,
     /// Steps without an M are on or under it: folded, it is marked too.
     pub no_m_below: bool,
-    /// The N a click opens; None on a document nobody opened one for, on a step, and on 「已完成 N 个」.
+    /// The N a click opens; None on a document nobody opened one for, on a step, and on the box.
     pub n: Option<NRow>,
+    /// It shows only while the box is ticked.
+    pub done: bool,
+    /// Whether the box is ticked, on the box's own line.
+    pub check: Option<bool>,
     /// Set on a step's line.
     pub step: Option<StepLine>,
 }
@@ -66,24 +68,33 @@ pub struct StepLine {
 }
 
 impl NTab {
-    /// What NS `ns` lists. Example: shop#p1/t1 to do, t2 finished, t3 finished with n3, n1 of no
-    /// document -> {shown: [shop, p1, t1, t3], done: [t2], others: ["n1"], folds: false}.
+    /// What NS `ns` lists. Example: shop#p1/t1 to do with one of its two steps ticked, t2 finished,
+    /// n1 of no document -> {open: [shop, p1, t1, its other step], all: also that step and t2,
+    /// others: ["n1"], folds: [false, false]}.
     pub(super) fn of(tree: &[Row], ledger: &Ledger, ns: &str) -> Self {
-        let document = |row: &Row| row.level != Level::Step && !row.reference;
-        // An unfinished step of the NS shows its task, whoever that belongs to.
-        let mut shown = visible(tree, |row| {
-            !row.reference && row.in_ns(ns) && (row.unfinished() || row.n.is_some())
-        });
-        // A repository's only project shows through its repository; its own N, once there, stays.
-        for (shown, row) in shown.iter_mut().zip(tree) {
-            *shown &= document(row) && (!row.merged || row.n.is_some());
-        }
-        let done = (0..tree.len())
-            .filter(|&at| {
-                let row = &tree[at];
-                !shown[at] && !row.merged && document(row) && row.in_ns(ns)
-            })
-            .collect();
+        let listed = |finished: bool| {
+            let wanted = |row: &Row| !row.reference && (finished || row.unfinished());
+            // A step of the NS shows its task, whoever that belongs to.
+            let mut shown = visible(tree, |row| wanted(row) && row.in_ns(ns));
+            for (at, row) in tree.iter().enumerate() {
+                shown[at] = match row.level {
+                    // Its task stands before it.
+                    Level::Step => wanted(row) && row.parent.is_some_and(|task| shown[task]),
+                    // A repository's only project shows through its repository; its own N stays.
+                    _ => shown[at] && !row.reference && (!row.merged || row.n.is_some()),
+                };
+            }
+            shown
+        };
+        let (open, all) = (listed(false), listed(true));
+        let many = |listed: &[bool]| {
+            let documents = tree.iter().zip(listed);
+            documents
+                .filter(|(row, shown)| **shown && row.level != Level::Step)
+                .count()
+                > FLAT
+        };
+        let folds = [many(&open), many(&all)];
         let mut others: Vec<String> = ledger
             .agents
             .iter()
@@ -95,20 +106,9 @@ impl NTab {
             .map(|(id, _)| id.clone())
             .collect();
         others.sort_by_key(|id| crate::nmk_read::serial(id));
-        let folds = shown.iter().filter(|shown| **shown).count() > FLAT;
-        let steps = tree
-            .iter()
-            .map(|row| {
-                row.level == Level::Step
-                    && !row.reference
-                    && row.unfinished()
-                    && row.parent.is_some_and(|task| shown[task])
-            })
-            .collect();
         Self {
-            shown,
-            steps,
-            done,
+            open,
+            all,
             others,
             folds,
         }
@@ -129,9 +129,9 @@ impl NmkView {
             .flatten()
     }
 
-    /// The lines of `ns`'s tab N with `unfolded` open; a short list has no folds but 「已完成」.
-    /// Example: one task to do, one finished, nothing unfolded -> ["shop", "导出订单" depth 1, "导出"
-    /// depth 2, its step "导出 CSV" depth 3, "已完成 1 个" (closed)]; [`DONE_KEY`] unfolded -> also "导出订单 / 退款".
+    /// The lines of `ns`'s tab N with `unfolded` open; a short list has no folds. Example: one task
+    /// to do, one finished, nothing unfolded -> ["显示已完成（1）" (off), "shop", "导出订单" depth 1,
+    /// "导出" depth 2, its step "导出 CSV" depth 3]; [`DONE_KEY`] unfolded -> also "✓ 退款" depth 2.
     pub fn n_lines(
         &self,
         ns: &NsView,
@@ -139,9 +139,37 @@ impl NmkView {
         language: AppLanguage,
     ) -> Vec<NLine> {
         let tab = &ns.n_tab;
-        let document = |at: usize, text: String, depth: usize, fold: Option<bool>| {
+        let ticked = unfolded.contains(DONE_KEY);
+        let listed = if ticked { &tab.all } else { &tab.open };
+        let mut lines = Vec::new();
+        let count = |listed: &[bool]| listed.iter().filter(|shown| **shown).count();
+        let finished = count(&tab.all) - count(&tab.open);
+        if finished > 0 {
+            let finished = finished.to_string();
+            lines.push(NLine {
+                text: i18n::text_with_arg(language, "Show finished ({count})", "{count}", finished),
+                depth: 0,
+                fold: None,
+                key: DONE_KEY.to_owned(),
+                node: false,
+                no_m: false,
+                no_m_below: false,
+                n: None,
+                done: false,
+                check: Some(ticked),
+                step: None,
+            });
+        }
+        let rows = if tab.folds[usize::from(ticked)] {
+            self.fold_rows(listed, |key| unfolded.contains(key), |_| false)
+        } else {
+            let shown = (0..self.tree.len()).filter(|&at| listed[at]);
+            shown.map(|at| (at, None)).collect()
+        };
+        lines.extend(rows.into_iter().map(|(at, fold)| {
             let row = &self.tree[at];
-            let step = tab.steps[at].then(|| StepLine {
+            let done = !tab.open[at];
+            let step = (row.level == Level::Step).then(|| StepLine {
                 task: row
                     .parent
                     .map_or_else(String::new, |task| self.tree[task].node.clone()),
@@ -151,8 +179,12 @@ impl NmkView {
                     .map_or_else(String::new, |flight| flight.state.text(language).to_owned()),
             });
             NLine {
-                text,
-                depth,
+                text: if done {
+                    format!("✓ {}", row.title)
+                } else {
+                    row.title.clone()
+                },
+                depth: row.depth,
                 fold,
                 key: row.node.clone(),
                 node: step.is_none(),
@@ -160,49 +192,10 @@ impl NmkView {
                 no_m: row.marks_no_m(fold),
                 no_m_below: row.without_m > 0,
                 n: row.n.as_deref().and_then(|id| self.n_row(id)).cloned(),
+                done,
+                check: None,
             }
-        };
-        let title = |at: usize| self.tree[at].title.clone();
-        let listed: Vec<bool> = tab
-            .shown
-            .iter()
-            .zip(&tab.steps)
-            .map(|(document, step)| *document || *step)
-            .collect();
-        let mut lines: Vec<NLine> = if tab.folds {
-            self.fold_rows(&listed, unfolded)
-                .into_iter()
-                .map(|(at, fold)| document(at, title(at), self.tree[at].depth, fold))
-                .collect()
-        } else {
-            (0..self.tree.len())
-                .filter(|&at| listed[at])
-                .map(|at| document(at, title(at), self.tree[at].depth, None))
-                .collect()
-        };
-        if !tab.done.is_empty() {
-            let open = unfolded.contains(DONE_KEY);
-            let count = tab.done.len().to_string();
-            lines.push(NLine {
-                text: i18n::text_with_arg(language, "{count} finished", "{count}", count),
-                depth: 0,
-                fold: Some(open),
-                key: DONE_KEY.to_owned(),
-                node: false,
-                no_m: false,
-                no_m_below: false,
-                n: None,
-                step: None,
-            });
-            // Out of their place in the tree, they name what they are in.
-            lines.extend(tab.done.iter().filter(|_| open).map(|&at| {
-                let text = match self.tree[at].parent {
-                    Some(parent) => format!("{} / {}", title(parent), title(at)),
-                    None => title(at),
-                };
-                document(at, text, 1, None)
-            }));
-        }
+        }));
         lines.extend(tab.others.iter().filter_map(|id| {
             let n = self.n_row(id)?;
             Some(NLine {
@@ -214,6 +207,8 @@ impl NmkView {
                 no_m: false,
                 no_m_below: false,
                 n: Some(n.clone()),
+                done: false,
+                check: None,
                 step: None,
             })
         }));

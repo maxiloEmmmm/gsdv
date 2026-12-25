@@ -351,6 +351,13 @@ impl GsdvGuiApp {
                 )));
                 return;
             }
+            Hit::File(file) => {
+                let show = gsdv_core::panel::host::PanelUiCommand::ShowFile(file);
+                self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Panel(
+                    gsdv_core::panel::host::PanelAppEvent::Ui(show),
+                )));
+                return;
+            }
             Hit::EditDoc(node) => NmkAction::OpenDoc(node),
             Hit::Revision(id) => NmkAction::OpenRevision(id),
             Hit::Pending(id) => {

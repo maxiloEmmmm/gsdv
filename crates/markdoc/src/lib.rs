@@ -5,6 +5,7 @@
 //! - [`events`]：对解析事件的修正（字段行保持分行、任务项序号）与任务标记字形。
 //! - [`layout`]：报告布局（`:::: row` / `::: col` / `::: box`）的布局树与列宽分配。
 //! - [`math`]：公式在终端里的占位文字。
+//! - [`refs`]：文档里由 gsdv 打开的引用：别的 Markdown 文件与存下的面板。
 //! - [`tikz`]：```` ```tikz ```` 围栏（TikZ 图块）：识别、交给 TeX 的源码、终端占位文字。
 //! - [`typst`]：```` ```typst ```` 围栏（Typst 块）：识别、终端占位文字。
 //! - [`track`]：修订标记（`<ins>` 插入、`<del>` 删除）的写法与识别。
@@ -17,6 +18,7 @@ pub mod layout;
 pub mod math;
 mod options;
 pub mod parse;
+pub mod refs;
 pub mod tikz;
 pub mod track;
 pub mod typst;

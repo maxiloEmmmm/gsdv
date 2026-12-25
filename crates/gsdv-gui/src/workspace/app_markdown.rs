@@ -237,11 +237,11 @@ impl GsdvGuiApp {
                                         chart_next_frame,
                                     );
                                     app.queue_math_raster(ui.ctx(), math_requests);
-                                    if let Some(uuid) = panel_ref_link::take(ui.ctx())
+                                    if let Some(link) = reference_link::take(ui.ctx())
                                         && let Some(document) = app.ctl.active_document()
                                         && let Some(path) = document.absolute_path.clone()
                                     {
-                                        app.ctl.open_doc_panel(path, uuid);
+                                        app.ctl.open_reference(Some(path), &link);
                                     }
                                     next_scroll_y
                                 }

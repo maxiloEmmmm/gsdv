@@ -1212,6 +1212,7 @@ fn outline_workflow_shortcut_toggles_tab_and_center_surface() {
             key: "project1".to_string(),
             label: "project1".to_string(),
             root_path: PathBuf::from("gsdv-spec/ps/project1/root.md"),
+            docs: Vec::new(),
             tasks: vec![WorkflowTaskNode {
                 id: "task1".to_string(),
                 label: "a".to_string(),
@@ -1229,6 +1230,7 @@ fn outline_workflow_shortcut_toggles_tab_and_center_surface() {
                 }],
             }],
         }],
+        docs: Vec::new(),
         agents: Vec::new(),
         sub_workflows: Vec::new(),
     });

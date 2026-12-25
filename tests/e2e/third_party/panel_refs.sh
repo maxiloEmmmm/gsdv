@@ -6,6 +6,10 @@
 #   3. a click on a document shows it in a panel over the one shown, the agent keeps the center; a
 #      click on its reference opens that panel over it; closing goes back one by one, an update by the
 #      agent at once; the document follows its new text; [Edit] opens the editor in the center;
+#   3b. the `docs/` folders of the repository and its project are in the 文档 tab, a click shows a
+#      file; a link, a path in the text and a path by repository name open that file over the
+#      document, closing leads back, a file already open below comes back; a missing one says so;
+#      new text appears;
 #   4. saving with the same --uuid overwrites the file, the document stays;
 #   5. `spec graph` accepts the reference and lists only the panel nobody refers to;
 #   6. without NMK the file goes into the repository's working tree, uncommitted; outside gsdv the
@@ -159,6 +163,50 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   t.find_text('the agent answered')
   t.check(!t.screen.include?('结构见') && t.on_main(file).include?('first-version'), 'only the open panel is back; the file stays', t.screen)
   puts 'ok documents: beside the agent, the reference over it, closing goes back one by one, an open panel is shown itself, new text appears, Edit takes the center, both ways out lead back to the agent'
+
+  # docs/ folders, and references to files.
+  t.wait_for('the panel of the restart') { t.screen.include?('the agent answered') }
+  t.add_files('gsdv-spec/r001.root.md' => "# Requirements\n\n先看 [总体设计](docs/design.md)，约定见ps/p001.shop/docs/contract_v2.md。\n\n## References\n1. web/gsdv-spec/notes.md — 网页\n2. docs/none.md — 没有\n3. panel:#{uuid} — 架构图\n",
+              'gsdv-spec/docs/design.md' => "# Design\n\n整体怎么分层。\n\n排法见 `ui/list.md`。\n",
+              'gsdv-spec/docs/ui/list.md' => "# List\n\n列表怎么排。\n\n回到 [上一份](../design.md#part)。\n",
+              'gsdv-spec/docs/ui/shot.png' => 'no text',
+              'gsdv-spec/ps/p001.shop/docs/contract_v2.md' => "# Contract\n\n两边的约定。\n")
+  File.write(File.join(web, 'gsdv-spec', 'notes.md'), "# Notes\n\n网页的笔记。\n")
+  system(t.git_env, 'git', '-C', web, 'add', '-A') && system(t.git_env, 'git', '-C', web, 'commit', '-qm', 'notes') || raise('notes')
+  t.keys('-l', "\e[I")
+  t.tab('main', 'Documents')
+  t.click_text(/▸ workspace/)
+  t.click_text(/▸ docs\//)
+  files = ['design.md', 'ui/list.md', 'contract_v2.md'].map { |name| t.find_text(/ #{Regexp.escape(name)}/)[1] }
+  t.check(files == files.sort && !t.screen.include?('shot.png'), 'the files of both folders', t.screen)
+  t.click_text(/ contract_v2\.md/, offset: 2)
+  t.find_text('两边的约定。')
+  close.call
+  document = -> { t.click_text(/▾ workspace/, offset: 3); t.find_text('先看') }
+  document.call
+  t.check(!t.screen.include?('(docs/design.md)'), 'a link shows its text only', t.screen)
+  t.click_text(/总体设计/, offset: 1)
+  t.find_text('整体怎么分层。')
+  t.click_text('ui/list.md`', offset: 2)
+  t.find_text('列表怎么排。')
+  t.click_text(/上一份/, offset: 1)
+  t.wait_for('the one open below') { t.screen.include?('整体怎么分层。') && !t.screen.include?('列表怎么排。') }
+  t.add_files('gsdv-spec/docs/design.md' => "# Design\n\n新的分层。\n")
+  t.keys('-l', "\e[I")
+  t.find_text('新的分层。')
+  close.call
+  t.find_text('先看')
+  t.click_text(/ps\/p001\.shop\/docs/, offset: 1)
+  t.find_text('两边的约定。')
+  close.call
+  t.click_text(/web\/gsdv-spec\/notes\.md/, offset: 1)
+  t.find_text('网页的笔记。')
+  close.call
+  t.click_text(/docs\/none\.md/, offset: 1)
+  t.find_text('docs/none.md: no such file')
+  t.check(t.screen.include?('先看'), 'the document stays', t.screen)
+  close.call
+  puts 'ok docs folders: listed at their level, a click shows a file; links and paths open it over the document'
 
   open_panel.('second-version')
   # Right after the start the documents are not read yet: refused, never put in the wrong place.

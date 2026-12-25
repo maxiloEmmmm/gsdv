@@ -1,10 +1,12 @@
-//! Panels documents refer to (`panel:<uuid>`, see [`crate::panel::refs`]): `gsdv panel save` puts
+//! What documents refer to: other Markdown files ([`crate::panel::doc_file`]) and panels
+//! (`panel:<uuid>`, see [`crate::panel::refs`]): `gsdv panel save` puts
 //! an open panel into the repository's `gsdv-spec/.panels`, a click on the reference opens it.
 //! While NMK runs in the workspace the file is committed to the repository's spec branch, like
 //! every document; otherwise it is written into the repository for the user to commit.
 use super::*;
 use crate::panel::ack::EventAck;
-use crate::panel::host::SaveRequest;
+use crate::panel::doc_file::Place;
+use crate::panel::host::{SaveRequest, ShowHow};
 use crate::panel::refs;
 use crate::panel::saved::SavedPanel;
 use crate::workspace_repos::{Repo, Repos};
@@ -49,17 +51,34 @@ impl WorkspaceController {
         });
     }
 
-    /// Open the panel `uuid` a document refers to over the panel shown, read anew each time.
-    /// Example: a click on `panel:0b8e…` in /w/app/gsdv-spec/ps/a.b/root.md -> its panel shows.
-    pub fn open_doc_panel(&self, document: PathBuf, uuid: String) {
-        let Some(workspace) = self.current_workspace().map(|one| one.path.clone()) else {
+    /// Open what `document` refers to over the panel shown, read anew each time; a text without a
+    /// file looks from the workspace. Example: a click on `panel:0b8e…` or `docs/x.md` in
+    /// /w/app/gsdv-spec/ps/a.b/root.md -> that panel, or that file's text.
+    pub fn open_reference(&self, document: Option<PathBuf>, link: &str) {
+        let slot = self.workspace.slots.get(self.active_workspace());
+        let Some(slot) = slot else {
             return;
         };
-        let id = format!("{}{uuid}", refs::MARK);
+        let workspace = slot.data.path.clone();
+        let trees = slot.workflow.tree.iter();
+        let trees = trees.flat_map(|tree| std::iter::once(tree).chain(&tree.sub_workflows));
+        let specs = trees
+            .filter(|tree| !tree.is_virtual())
+            .map(|tree| (tree.repo_path.clone(), workspace.join(&tree.spec_path)))
+            .collect();
+        let place = Place::new(workspace.clone(), document, specs);
+        let link = link.to_owned();
+        let Some(uuid) = refs::uuid_of(&link).map(str::to_owned) else {
+            self.read_document(workspace, ShowHow::Over, move || {
+                place.document(&link).ok_or(format!("{link}: no such file"))
+            });
+            return;
+        };
         let events = self.events.clone();
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let read = crate::task::spawn_blocking(move || {
-                let path = refs::locate(&document, &uuid)
+                let path = place
+                    .panel(&uuid)
                     .ok_or_else(|| format!("no {} for this document", refs::repo_path(&uuid)))?;
                 let bytes = fs::read(&path).map_err(|error| error.to_string())?;
                 serde_json::from_slice::<SavedPanel>(&bytes).map_err(|error| error.to_string())
@@ -68,7 +87,7 @@ impl WorkspaceController {
             .unwrap_or_else(|error| Err(error.to_string()));
             let _ = events.send(match read {
                 Ok(saved) => AppEvent::Panel(PanelAppEvent::Opened { workspace, saved }),
-                Err(error) => AppEvent::ShowToast(format!("{id}: {error}"), ToastLevel::Error),
+                Err(error) => AppEvent::ShowToast(format!("{link}: {error}"), ToastLevel::Error),
             });
         });
     }

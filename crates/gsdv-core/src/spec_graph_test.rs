@@ -321,6 +321,7 @@ fn empty_project_is_not_done() {
             root_path: PathBuf::from("gsdv-spec/ps/p001.empty/root.md"),
             content: String::new(),
             tasks: Vec::new(),
+            docs: Vec::new(),
         }],
         ..WorkflowTree::default()
     };

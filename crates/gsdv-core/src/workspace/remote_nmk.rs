@@ -18,7 +18,7 @@ use crate::nmk_ledger::EnvironmentPause;
 use crate::nmk_overview::Overview;
 use crate::nmk_read::{Flight, Live, MRow};
 use crate::nmk_tree::Level;
-use crate::nmk_view::{DONE_KEY, NLine, NmkAction, NmkView, NsView, QuestionView};
+use crate::nmk_view::{DONE_KEY, DocKind, NLine, NmkAction, NmkView, NsView, QuestionView};
 use crate::panel::model::{BlockBuffer, Panel, PanelBlock, WorkspacePanels};
 use crate::panel::protocol::{BlockKind, StepState};
 use crate::panel::sync::spec_with_rows;
@@ -309,15 +309,16 @@ struct NsJson<'a> {
 /// Tab N of one NS with everything unfolded; the page folds by depth.
 #[derive(Serialize)]
 struct NTabJson {
-    /// Its lines ([`NmkView::n_lines`]) with 「已完成 N 个」 open.
+    /// Its lines ([`NmkView::n_lines`]) with 「显示已完成」 ticked; the page leaves the finished ones
+    /// out while its own box is off.
     lines: Vec<NLine>,
-    /// Many documents: they start folded.
-    folds: bool,
+    /// With the box off, on: many documents, they start folded.
+    folds: [bool; 2],
 }
 
 impl NTabJson {
-    /// Example: task 导出 with n3, one finished -> {lines: [shop, 导出订单, 导出 (n3), "已完成 1 个",
-    /// "导出订单 / 退款"], folds: false}.
+    /// Example: task 导出 with n3, one finished -> {lines: ["显示已完成（1）", shop, 导出订单, 导出
+    /// (n3), "✓ 退款" (done)], folds: [false, false]}.
     fn of(view: &NmkView, ns: &NsView, language: AppLanguage) -> Self {
         let mut open: std::collections::BTreeSet<String> =
             view.tree.iter().map(|row| row.node.clone()).collect();
@@ -378,12 +379,13 @@ struct MJson<'a> {
 /// One row of 文档's document tree.
 #[derive(Serialize)]
 struct TreeJson<'a> {
-    /// Spec ID, e.g. "shop#p1/t1/a1b2c3".
-    node: &'a str,
+    /// Spec ID, e.g. "shop#p1/t1/a1b2c3"; "shop docs" for a `docs/` folder, "shop docs/a.md" for a
+    /// file in it.
+    node: String,
     /// Title.
-    title: &'a str,
-    /// Level of its node.
-    level: Level,
+    title: String,
+    /// Level of its node; None for a `docs/` folder and its files.
+    level: Option<Level>,
     /// Indent level.
     depth: usize,
     /// A `↗` row (a referenced part of another repository).
@@ -422,20 +424,26 @@ fn ns_json<'a>(view: &'a NmkView, ns: &'a NsView, language: AppLanguage) -> NsJs
         idle_unclaimed: row.idle_unclaimed,
     };
     let tree = view
-        .tree
-        .iter()
-        .zip(&ns.tree_shown)
-        .filter(|(_, shown)| **shown)
-        .map(|(row, _)| TreeJson {
-            node: &row.node,
-            title: &row.title,
-            level: row.level,
-            depth: row.depth,
-            reference: row.reference,
-            owner: row.owner.as_ref().map(|owner| owner.m.as_str()),
-            open: row.flights.len() + row.in_flight_below,
-            no_m: row.marks_no_m(None),
-            no_m_below: row.without_m > 0,
+        .doc_lines_all(ns)
+        .into_iter()
+        .map(|line| {
+            let row = match line.kind {
+                DocKind::Node(at) => Some(&view.tree[at]),
+                DocKind::Folder | DocKind::File(_) => None,
+            };
+            TreeJson {
+                node: line.key,
+                title: line.title,
+                level: row.map(|row| row.level),
+                depth: line.depth,
+                reference: row.is_some_and(|row| row.reference),
+                owner: row
+                    .and_then(|row| row.owner.as_ref())
+                    .map(|owner| owner.m.as_str()),
+                open: row.map_or(0, |row| row.flights.len() + row.in_flight_below),
+                no_m: row.is_some_and(|row| row.marks_no_m(None)),
+                no_m_below: row.is_some_and(|row| row.without_m > 0),
+            }
         })
         .collect();
     NsJson {

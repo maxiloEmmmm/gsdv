@@ -29,6 +29,7 @@ fn tree() -> WorkflowTree {
             label: "core".to_string(),
             root_path: project.join("root.md"),
             content: String::new(),
+            docs: Vec::new(),
             tasks: vec![WorkflowTaskNode {
                 id: "t001".to_string(),
                 label: "alpha".to_string(),

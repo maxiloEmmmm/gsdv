@@ -248,7 +248,12 @@ impl NmkTui {
                     let kind = i18n::text(language, "Document changes");
                     let title = format!("{kind} · {}", revision.row.label);
                     self.header(frame, header, &title, HEAD, None, language);
-                    self.revision.draw(frame, body, revision, language);
+                    let document = revision.document(&self.workspace);
+                    let links = self.revision.draw(frame, body, revision, language);
+                    self.hits.extend(links.into_iter().map(|area| {
+                        let (document, link) = (document.clone(), area.target);
+                        (area.rect, Hit::Reference { document, link })
+                    }));
                 }
                 None
             }
@@ -581,6 +586,13 @@ impl NmkTui {
                     gsdv_core::panel::host::PanelAppEvent::Ui(show),
                 )));
             }
+            Hit::File(path) => {
+                let show = gsdv_core::panel::host::PanelUiCommand::ShowFile(path);
+                app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Panel(
+                    gsdv_core::panel::host::PanelAppEvent::Ui(show),
+                )));
+            }
+            Hit::Reference { document, link } => app.ctl.open_reference(document, &link),
             Hit::EditDoc(node) => {
                 self.act(NmkAction::OpenDoc(node), app);
                 self.focus = Focus::List;

@@ -264,12 +264,21 @@ impl Panel {
 /// The document of a panel gsdv opened for it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShownDocument {
-    /// The node, e.g. "shop#p1/t1".
-    pub node: String,
-    /// Its file; `panel:<uuid>` references in the text are looked up from here.
+    /// The node of the document tree it is, e.g. Some("shop#p1/t1"); None for any other Markdown
+    /// file, e.g. one of a `docs/` folder.
+    pub node: Option<String>,
+    /// Its file; references in the text are looked up from here.
     pub path: PathBuf,
     /// Buttons under the title: label and what a click does, e.g. ("编辑", EditDocument(node)).
     pub buttons: Vec<(String, super::host::PanelUiCommand)>,
+}
+
+impl ShownDocument {
+    /// Whether both are the same document, whatever their buttons. Example: a step and its task,
+    /// both in one file -> false.
+    fn same(&self, other: &Self) -> bool {
+        self.path == other.path && self.node == other.node
+    }
 }
 
 /// ID of the full-screen panel.
@@ -778,7 +787,53 @@ impl WorkspacePanels {
         now: Instant,
     ) -> Vec<PanelWork> {
         let mut work = self.uncover();
-        let id = format!("document:{}", document.node);
+        work.extend(self.add_document(document, title, text, now));
+        work
+    }
+
+    /// Show a document another one refers to over that one; one already open below comes back to
+    /// the front. Example: root.md > docs/a.md, a click on docs/b.md -> it over both; from there a
+    /// click on docs/a.md -> b.md goes, a.md shows.
+    pub fn cover_with_document(
+        &mut self,
+        document: ShownDocument,
+        title: String,
+        text: String,
+        now: Instant,
+    ) -> Vec<PanelWork> {
+        let same = |panel: &Panel| {
+            panel
+                .document
+                .as_ref()
+                .is_some_and(|one| one.same(&document))
+        };
+        let Some(at) = self.over.iter().position(same) else {
+            return self.add_document(document, title, text, now);
+        };
+        let mut work = Vec::new();
+        while self.over.len() > at + 1 {
+            work.extend(self.uncover_at(self.over.len() - 1));
+        }
+        work.extend(
+            self.update_document(&document, &text, now)
+                .unwrap_or_default(),
+        );
+        work
+    }
+
+    /// Put a document's panel over everything. Example: docs/a.md -> panel "document:/w/…/a.md".
+    fn add_document(
+        &mut self,
+        document: ShownDocument,
+        title: String,
+        text: String,
+        now: Instant,
+    ) -> Vec<PanelWork> {
+        let mut work = Vec::new();
+        let id = match &document.node {
+            Some(node) => format!("document:{node}"),
+            None => format!("document:{}", document.path.display()),
+        };
         let mut panel = self.markdown_panel(&id, title, text, now, &mut work);
         panel.document = Some(document);
         self.put_over(panel);
@@ -829,18 +884,27 @@ impl WorkspacePanels {
         panel
     }
 
-    /// The node of the document shown over the panels, e.g. Some("shop#p1/t1").
-    pub fn shown_document(&self) -> Option<&str> {
-        let mut shown = self.over.iter().filter_map(|panel| panel.document.as_ref());
-        shown.next().map(|document| document.node.as_str())
+    /// The documents shown over the panels, the front one last.
+    pub fn shown_documents(&self) -> impl Iterator<Item = &ShownDocument> {
+        self.over.iter().filter_map(|panel| panel.document.as_ref())
     }
 
-    /// Bring the shown document to its newest text; the reader stays where they are. Example: the
-    /// N added a step -> it appears; the same text -> nothing happens (None).
-    pub fn update_document(&mut self, text: &str, now: Instant) -> Option<Vec<PanelWork>> {
+    /// Bring a shown document to its newest text; the reader stays where they are. Example: the
+    /// N added a step -> it appears; the same text, or no longer shown -> nothing happens (None).
+    pub fn update_document(
+        &mut self,
+        document: &ShownDocument,
+        text: &str,
+        now: Instant,
+    ) -> Option<Vec<PanelWork>> {
         let limits = self.limits;
         let mut over = self.over.iter_mut();
-        let panel = over.find(|panel| panel.document.is_some())?;
+        let panel = over.find(|panel| {
+            panel
+                .document
+                .as_ref()
+                .is_some_and(|one| one.same(document))
+        })?;
         let shown = panel.block(DOCUMENT_BLOCK)?;
         if matches!(&shown.kind, BlockKind::Md(md) if md.text == text) {
             return None;

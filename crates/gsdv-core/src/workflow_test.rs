@@ -345,6 +345,7 @@ fn repo_tree(
             label: "project1".to_string(),
             root_path: project_dir.join("root.md"),
             content: String::new(),
+            docs: Vec::new(),
             tasks: vec![super::workflow::WorkflowTaskNode {
                 id: "ta01".to_string(),
                 label: "a".to_string(),

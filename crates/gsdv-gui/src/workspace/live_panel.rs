@@ -29,7 +29,7 @@ pub(crate) use crate::workspace::panel::sync::block_key;
 use crate::workspace::panel::sync::{
     PanelChartInput, chart_row, hash_text, hash_value, markdown_text, walk_blocks,
 };
-use crate::workspace::panel_ref_link;
+use crate::workspace::reference_link;
 use crate::workspace::theme;
 use crate::workspace::tikz_picture::Picture;
 use crate::workspace::typst_doc::TypstDoc;
@@ -1474,13 +1474,9 @@ pub(crate) fn render_panel(
                 }
                 let top = ui.cursor().top();
                 render_block(ui, view, panel, block, &index.to_string(), width, ctx, out);
-                if let Some(document) = &panel.document
-                    && let Some(uuid) = panel_ref_link::take(ui.ctx())
-                {
-                    out.command(PanelUiCommand::OpenReference {
-                        document: document.path.clone(),
-                        uuid,
-                    });
+                if let Some(link) = reference_link::take(ui.ctx()) {
+                    let document = panel.document.as_ref().map(|one| one.path.clone());
+                    out.command(PanelUiCommand::OpenReference { document, link });
                 }
                 if let Some((seq, id)) = target
                     && block.id.as_deref() == Some(id.as_str())

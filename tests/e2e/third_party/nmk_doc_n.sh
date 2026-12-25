@@ -20,8 +20,8 @@
 #      refused, `--yes NAME` creates one); ticked by a direct commit the item goes; `--no` leaves the
 #      node alone; `assign` settles the item of its node; a project changed above a pending item
 #      takes it in;
-#   4. a finished task sits behind 「finished」, a click there opens its N; a renamed document
-#      renames its N;
+#   4. finished projects, tasks and steps show only while the box of tab N is ticked, also with an
+#      N; a click on one opens its N; a renamed document renames its N;
 #   5. a ledger of an older gsdv: items for repository, project and task become one, items with
 #      nothing to do and proposals go.
 # Example: tests/e2e/third_party/nmk_doc_n.sh [path/to/gsdv]
@@ -271,21 +271,24 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.saved('the finished project seen', 50) { |l| l['doc_seen'].key?('workspace#p005/t001') }
   t.keys('F7')
   t.tab('main', 'N')
-  t.find_text(/▸ 2 finished/)
-  t.check(!upper.().include?('legacy'), 'finished documents are behind it', t.screen)
-  t.click_text(/▸ 2 finished/)
-  t.find_text(/old \/ legacy +>_/)
-  x, y, = t.find_text(/old \/ legacy/)
-  t.click(x, y)
+  box = /\[ \] Show finished \(\d+\)/
+  t.find_text(box)
+  t.check(['old', 'legacy', 'ddddd1', 'xxxxx1'].none? { |title| upper.().match?(/ #{title} /) }, 'what is finished does not show', t.screen)
+  t.click_text(box, offset: 1)
+  t.find_text('[✓] Show finished')
+  ['✓ old +>_', '✓ legacy +>_', '✓ ddddd1', '✓ xxxxx1'].each { |line| t.find_text(/#{line}/) }
+  t.click_text(/✓ legacy/, offset: 2)
   ledger = t.saved('the finished task\'s N') { |l| l['agents'].values.any? { |a| a['node'] == 'workspace#p005/t001' } }
   late = ledger['agents'].find { |_, a| a['node'] == 'workspace#p005/t001' }.first
   t.check(ledger['agents'][late]['ns'] == 'main', 'written by nobody here: the NS it was opened in', ledger['agents'][late])
   t.keys('F7')
-  t.find_text(/ legacy +In use >_/)
-  t.check(!upper.().include?('finished'), 'with an N it stands in the tree', t.screen)
+  t.find_text(/ ✓ legacy +In use >_/)
+  t.click_text('[✓] Show finished', offset: 1)
+  t.find_text(box)
+  t.check(!upper.().include?('legacy'), 'hidden again, also with an N', t.screen)
   t.check(system(t.git_env, 'git', '-C', t.workspace, 'mv', "#{done}/t001.task-legacy.md", "#{done}/t001.task-archive.md"), 'rename')
   ledger = direct.('the N follows its document', {"#{done}/t001.task-archive.md" => steps.('archive', 'ddddd1').sub('[ ]', '[x]')}) { |l| l.dig('agents', late, 'label') == 'archive' }
-  puts 'ok finished documents behind a line, still clickable; an N is named after its document'
+  puts 'ok finished documents and steps only with the box ticked, still clickable; an N is named after its document'
 
   # 5. What an older gsdv left.
   side = 'gsdv-spec/ps/p006.side'
