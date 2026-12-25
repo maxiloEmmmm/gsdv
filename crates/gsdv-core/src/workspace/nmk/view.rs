@@ -90,8 +90,7 @@ impl WorkspaceRuntime {
         let view = slot.nmk.as_ref()?;
         let mut hasher = std::hash::DefaultHasher::new();
         slot.data.nmk_ledger.rev().hash(&mut hasher);
-        Arc::as_ptr(&view.facts.graph).hash(&mut hasher);
-        view.requirements.len().hash(&mut hasher);
+        view.loads.hash(&mut hasher);
         for (id, live) in &live {
             (id, live).hash(&mut hasher);
         }

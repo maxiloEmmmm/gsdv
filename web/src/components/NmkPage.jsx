@@ -78,8 +78,8 @@ function visibleTreeRows(rows, unfolded, key) {
 const DONE_KEY = "done documents";
 
 /**
- * The lines of tab N that show: the finished ones only while its box is ticked; a short list has
- * no folds.
+ * The lines of tab N that show: the finished ones only while its box is ticked; a short list
+ * folds only its `docs/` folders.
  *
  * Example: { lines: ["显示已完成（1）", shop, 导出, "✓ 退款" (done)], folds: [false, false] }, box off
  * -> "显示已完成（1）", shop, 导出.
@@ -89,7 +89,9 @@ function visibleNLines(tab, unfolded) {
   const lines = tab.lines.filter((line) => ticked || !line.done);
   return tab.folds[Number(ticked)]
     ? visibleTreeRows(lines, unfolded, "key")
-    : lines.map((row) => ({ row, folds: false, folded: false }));
+    : lines
+        .filter((line) => !line.file || unfolded.has(line.key.slice(0, line.key.indexOf(" docs/") + 5)))
+        .map((row) => ({ row, folds: row.folder, folded: row.folder && !unfolded.has(row.key) }));
 }
 
 /**
@@ -430,12 +432,12 @@ export default defineComponent({
             return [
               <div
                 key={row.key}
-                class={{ "nmk-page__row": true, "nmk-page__row--parked": row.step || (row.n && !row.n.live.running) }}
+                class={{ "nmk-page__row": true, "nmk-page__row--parked": row.step || row.folder || row.file || (row.n && !row.n.live.running) }}
                 data-node={row.node || row.step ? row.key : undefined}
                 style={{ paddingLeft: `${8 + row.depth * 16}px` }}
                 role="button"
                 aria-label={opens ? t("Open {name}", { name: row.text }) : undefined}
-                onClick={() => (opens ? openN(ns, row) : toggleRow(row.key))}
+                onClick={() => (opens ? openN(ns, row) : row.folder ? toggleRow(row.key) : undefined)}
               >
                 {folds || carets ? (
                   <span

@@ -65,15 +65,56 @@ function renderBlock(block, index, agent) {
 }
 
 /**
- * Renders an agent's open Live Panels, one titled section each; `agent` is {workspace_id, agent}.
+ * The ID of the panel to show once `next` replaces `panels`: one that just opened comes to the
+ * front, else the shown one stays, else the first.
  *
- * Example: [{ title: "Report", blocks: [md] }] -> "Report" heading and its Markdown.
+ * Example: plan shown, [plan] -> [plan, report] gives report; [plan, report] -> [plan] gives plan.
  */
-export function renderNmkPanels(panels, agent) {
-  return panels.map((panel) => (
+export function shownPanel(panels, next, shown) {
+  const opened = panels.length
+    ? next.filter((panel) => !panels.some((old) => old.id === panel.id)).pop()
+    : null;
+  const kept = next.find((panel) => panel.id === shown);
+  return (opened ?? kept ?? next[0])?.id ?? null;
+}
+
+/**
+ * Tabs of an agent's open Live Panels; one that does not fit is reached by scrolling the row.
+ *
+ * Example: [plan, report], shown "plan" -> "Plan" (selected), "Report"; a click on it -> onShow("report").
+ */
+export function renderPanelTabs(panels, shown, onShow) {
+  return (
+    <div class="nmk-panel__tabs" role="tablist">
+      {panels.map((panel) => (
+        <button
+          key={panel.id}
+          type="button"
+          role="tab"
+          class={{ "nmk-panel__tab": true, "nmk-panel__tab--on": panel.id === shown }}
+          aria-selected={panel.id === shown}
+          title={panel.title}
+          onClick={(event) => {
+            onShow(panel.id);
+            event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+          }}
+        >
+          {panel.title}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Renders the blocks of one Live Panel; `agent` is {workspace_id, agent}.
+ *
+ * Example: { id: "report", blocks: [md] } -> its Markdown.
+ */
+export function renderNmkPanel(panel, agent) {
+  return (
     <section class="nmk-panel" key={panel.id}>
-      <h3 class="nmk-panel__title">{panel.title}</h3>
       {(panel.blocks ?? []).map((block, index) => renderBlock(block, index, agent))}
     </section>
-  ));
+  );
 }

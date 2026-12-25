@@ -45,7 +45,7 @@ NmkV2Tui.run('active', LEDGER) do |t|
   row = t.run('c-main', ['activate', TASK])
   t.check(row['status'].zero? && row['out'].include?('m1 收到 2 个 step'), 'activate', row)
   ledger = t.saved('the mail') { |l| mail.(l).size == 1 }
-  t.check(ledger['doc_active'] == {'workspace' => false, TASK => true} && mail.(ledger)[0]['text'].include?("用户说 #{TASK} 开始做"), 'what is kept', ledger['doc_active'])
+  t.check(ledger['doc_active'].except('shop') == {'workspace' => false, TASK => true} && mail.(ledger)[0]['text'].include?("用户说 #{TASK} 开始做"), 'what is kept', ledger['doc_active'])
   row = t.run('m1', ['start', step])
   t.check(row['status'].zero? && row['out'].include?('c1'), 'start', row)
   row = add.('后来加的')

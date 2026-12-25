@@ -1,4 +1,6 @@
-//! The looks at local branch heads (no fetch).
+//! The looks at what changes outside gsdv: local branch heads (no fetch) and the `docs/` folders.
+//! - `docs/` folders, every [`DOCS_LOOK_EVERY`] on the tick: a file written, changed or deleted in a
+//!   repository, committed or not, starts the documents load, which lists it.
 //! - Spec branches, every [`SPEC_LOOK_EVERY`] on the tick: a head that is not the loaded one (a
 //!   commit made outside gsdv, a pull) starts the normal documents load, which mails the change
 //!   to its M; nothing moved, nothing is loaded.
@@ -10,6 +12,20 @@ use std::time::{Duration, Instant};
 
 /// Time between two looks at a workspace's spec branches.
 const SPEC_LOOK_EVERY: Duration = Duration::from_secs(30);
+
+/// Time between two looks at a workspace's `docs/` folders: only names, sizes and times are read.
+const DOCS_LOOK_EVERY: Duration = Duration::from_secs(3);
+
+/// The looks at one workspace's `docs/` folders (runtime state).
+#[derive(Default)]
+pub struct DocsWatch {
+    /// When the last look started; None before the first.
+    looked: Option<Instant>,
+    /// A look runs in the background.
+    looking: bool,
+    /// What the last look found ([`crate::workflow_docs::stamp`] of each repository).
+    seen: Option<Vec<u64>>,
+}
 
 /// The looks at one workspace's spec branches (runtime state).
 #[derive(Default)]
@@ -73,6 +89,63 @@ impl WorkspaceRuntime {
             }
             (tx)(RuntimeEvent::SpecHeads(path, heads));
         });
+    }
+
+    /// Look at the `docs/` folders of the workspace's repositories when a look is due, in the
+    /// background and once at a time. Example: 3 s after the last look -> [stamp of each].
+    pub(super) fn nmk_watch_docs(&mut self, index: usize) {
+        let Some(view) = self.slots[index].nmk.as_mut() else {
+            return;
+        };
+        let watch = &mut view.docs;
+        let recent = watch
+            .looked
+            .is_some_and(|at| at.elapsed() < DOCS_LOOK_EVERY);
+        if watch.looking || recent {
+            return;
+        }
+        watch.looking = true;
+        watch.looked = Some(Instant::now());
+        let repos: Vec<PathBuf> = view.facts.spec_branches.keys().cloned().collect();
+        let specs: Vec<PathBuf> = repos
+            .iter()
+            .map(|rel| {
+                self.nmk_repo_path(index, rel)
+                    .join(crate::workflow::GSDV_SPEC_DIR)
+            })
+            .collect();
+        let path = self.slots[index].data.path.clone();
+        let tx = self.app_event_tx.clone();
+        crate::task::spawn_on(&self.background_runtime, async move {
+            let stamps = crate::task::spawn_blocking(move || {
+                specs
+                    .iter()
+                    .map(|spec| crate::workflow_docs::stamp(spec))
+                    .collect::<Vec<u64>>()
+            })
+            .await;
+            (tx)(RuntimeEvent::DocFolders(path, stamps.ok()));
+        });
+    }
+
+    /// Record a look at the `docs/` folders and load the documents again when something in them
+    /// changed; while a load runs the next look compares again. Example: an N wrote docs/a.md -> a
+    /// load, the file is listed; the same as before -> nothing.
+    pub(super) fn nmk_docs_looked(&mut self, path: &Path, stamps: Option<Vec<u64>>) {
+        let Some(index) = self.slot_index_by_path(path) else {
+            return;
+        };
+        let loading = self.slots[index].workflow.loading;
+        let Some(view) = self.slots[index].nmk.as_mut() else {
+            return;
+        };
+        view.docs.looking = false;
+        if loading || stamps.is_none() || view.docs.seen == stamps {
+            return;
+        }
+        // Also after the first look: whether the load before it had these files is not known.
+        view.docs.seen = stamps;
+        (self.present)(Presentation::Refresh(path.to_owned()));
     }
 
     /// Record a look and start one documents load when a spec branch moved past the loaded

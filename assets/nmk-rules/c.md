@@ -18,6 +18,7 @@
 
 ## 改文档
 
+- 单独成篇的设计、调研直接写进仓库目录里那一级的 `docs/`（仓库 `gsdv-spec/docs/`，project `gsdv-spec/ps/<project>/docs/`），不用命令和提交，界面上就能看到。
 - 文档命令和 N 一样，写法见 `help n`：`spec …`、`fact`、`branch`、`amend`、`cancel`。激活的文档改了就是派活：gsdv 按文档归属给对应的 M 发文档变更信。
 - 文档默认**未激活**：M 看得到，不会收到信，也不能开工。用户说开始做才 `activate NODE`，说先不做就 `deactivate NODE`；task、project 连同它下面全部和以后新加的，以最后一句为准。写完文档、确认写法不算让它开始，不要自己决定激活。`deactivate` 时在做的变更停手，东西都留着。
 - 新 project 按它是做什么的取名，不用仓库的名字：界面上仓库和它上下两行，同名分不出来。

@@ -1,14 +1,15 @@
 //! Tab N of an NS: its documents to do (repositories, projects, tasks), each with the N that talks
 //! about it, folded like the 文档 tree once there are many; then the N of no document. Under a task
 //! stand its steps with where each is: a step has no N of its own, its row leads to the task's.
-//! What is finished shows in its place only while the box on the first line is ticked.
-use super::{NRow, NmkView, NsView};
+//! Under a repository or project stands its `docs/` folder, closed at first. What is finished shows in its place only while the box on the first line is ticked.
+use super::{DocKind, NRow, NmkView, NsView};
 use crate::data::AppLanguage;
 use crate::i18n;
 use crate::nmk_ledger::{AgentRole, Ledger};
 use crate::nmk_tree::{Level, Row, visible};
 use serde::Serialize;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 /// Documents a tab lists without folding, e.g. 20: a short list is read at a glance.
 const FLAT: usize = 20;
@@ -56,6 +57,10 @@ pub struct NLine {
     pub done: bool,
     /// Whether the box is ticked, on the box's own line.
     pub check: Option<bool>,
+    /// It is a `docs/` folder: it folds also in a short list.
+    pub folder: bool,
+    /// The file of a `docs/` folder it stands for (joinable with the workspace path).
+    pub file: Option<PathBuf>,
     /// Set on a step's line.
     pub step: Option<StepLine>,
 }
@@ -132,7 +137,8 @@ impl NmkView {
             .flatten()
     }
 
-    /// The lines of `ns`'s tab N with `unfolded` open; a short list has no folds. Example: one task
+    /// The lines of `ns`'s tab N with `unfolded` open; a short list folds only its `docs/`
+    /// folders. Example: one task
     /// to do, one finished, nothing unfolded -> ["显示已完成（1）" (off), "shop", "导出订单" depth 1,
     /// "导出" depth 2, its step "导出 CSV" depth 3]; [`DONE_KEY`] unfolded -> also "✓ 退款" depth 2.
     pub fn n_lines(
@@ -159,18 +165,24 @@ impl NmkView {
                 no_m_below: false,
                 n: None,
                 active: false,
+                folder: false,
+                file: None,
                 done: false,
                 check: Some(ticked),
                 step: None,
             });
         }
         let rows = if tab.folds[usize::from(ticked)] {
-            self.fold_rows(listed, |key| unfolded.contains(key), |_| false)
+            self.fold_rows(
+                listed,
+                |key| unfolded.contains(key),
+                |at| self.has_files(at),
+            )
         } else {
             let shown = (0..self.tree.len()).filter(|&at| listed[at]);
             shown.map(|at| (at, None)).collect()
         };
-        lines.extend(rows.into_iter().map(|(at, fold)| {
+        for (at, fold) in rows {
             let row = &self.tree[at];
             let done = !tab.open[at];
             let step = (row.level == Level::Step).then(|| StepLine {
@@ -183,7 +195,7 @@ impl NmkView {
                     None => i18n::text(language, "Inactive").to_owned(),
                 },
             });
-            NLine {
+            lines.push(NLine {
                 text: if done {
                     format!("✓ {}", row.title)
                 } else {
@@ -199,9 +211,37 @@ impl NmkView {
                 no_m_below: row.without_m > 0,
                 n: row.n.as_deref().and_then(|id| self.n_row(id)).cloned(),
                 done,
+                folder: false,
+                file: None,
                 check: None,
+            });
+            if fold == Some(false) {
+                continue;
             }
-        }));
+            let files = self.folder_lines(at, |key| unfolded.contains(key));
+            lines.extend(files.into_iter().map(|line| NLine {
+                folder: line.kind == DocKind::Folder,
+                text: match line.kind {
+                    DocKind::Folder => format!("{}/", line.title),
+                    _ => line.title,
+                },
+                file: match line.kind {
+                    DocKind::File(path) => Some(path),
+                    _ => None,
+                },
+                depth: line.depth,
+                fold: line.fold,
+                key: line.key,
+                node: false,
+                no_m: false,
+                no_m_below: false,
+                n: None,
+                active: false,
+                done,
+                check: None,
+                step: None,
+            }));
+        }
         lines.extend(tab.others.iter().filter_map(|id| {
             let n = self.n_row(id)?;
             Some(NLine {
@@ -214,6 +254,8 @@ impl NmkView {
                 no_m_below: false,
                 n: Some(n.clone()),
                 active: false,
+                folder: false,
+                file: None,
                 done: false,
                 check: None,
                 step: None,

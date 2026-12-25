@@ -56,6 +56,7 @@ impl WorkspaceRuntime {
             self.nmk_check_identity(index);
             self.nmk_watch_remotes(index);
             self.nmk_watch_specs(index);
+            self.nmk_watch_docs(index);
             self.nmk_sweep_evidence(index);
         }
     }

@@ -9,7 +9,7 @@
 #   3b. the `docs/` folders of the repository and its project are in the 文档 tab, a click shows a
 #      file; a link, a path in the text and a path by repository name open that file over the
 #      document, closing leads back, a file already open below comes back; a missing one says so;
-#      new text appears;
+#      new text appears; a file only on the disk, uncommitted, is listed, followed and linked too;
 #   4. saving with the same --uuid overwrites the file, the document stays;
 #   5. `spec graph` accepts the reference and lists only the panel nobody refers to;
 #   6. without NMK the file goes into the repository's working tree, uncommitted; outside gsdv the
@@ -182,6 +182,16 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   t.click_text(/ contract_v2\.md/, offset: 2)
   t.find_text('两边的约定。')
   close.call
+  # Tab N has the same folder, folded together with it.
+  t.tab('main', 'N')
+  t.click_text(/ ui\/list\.md/, offset: 2)
+  t.find_text('列表怎么排。')
+  close.call
+  t.click_text(/▾ docs\//)
+  t.wait_for('the folder closed') { !t.screen.include?('list.md') }
+  t.click_text(/▸ docs\//)
+  t.find_text(/ ui\/list\.md/)
+  t.tab('main', 'Documents')
   document = -> { t.click_text(/▾ workspace/, offset: 3); t.find_text('先看') }
   document.call
   t.check(!t.screen.include?('(docs/design.md)'), 'a link shows its text only', t.screen)
@@ -206,6 +216,25 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   t.find_text('docs/none.md: no such file')
   t.check(t.screen.include?('先看'), 'the document stays', t.screen)
   close.call
+  # On the disk is enough: written, changed and deleted without a commit.
+  put = File.join(t.workspace, 'gsdv-spec', 'ps', 'p001.shop', 'docs', 'so', 'event.md')
+  FileUtils.mkdir_p(File.dirname(put))
+  File.write(put, "# Events\n\n第一批事件。\n\n还有 [第二份](more.md)。\n")
+  File.write(File.join(File.dirname(put), 'more.md'), "# More\n\n第二份的内容。\n")
+  t.click_text(/ so\/event\.md/, offset: 2)
+  t.find_text('第一批事件。')
+  File.write(put, "# Events\n\n第一批事件，改过。\n\n还有 [第二份](more.md)。\n")
+  t.find_text('第一批事件，改过。')
+  t.click_text(/第二份/, offset: 1)
+  t.find_text('第二份的内容。')
+  close.call
+  close.call
+  document.call
+  close.call
+  File.delete(put)
+  t.wait_for('the deleted file gone') { !t.screen.include?('so/event.md') && t.screen.include?('so/more.md') }
+  File.delete(File.join(File.dirname(put), 'more.md'))
+  t.check(IO.popen([t.git_env, 'git', '-C', t.workspace, 'status', '--short', '--', 'gsdv-spec'], &:read).empty?, 'gsdv committed nothing of it')
   puts 'ok docs folders: listed at their level, a click shows a file; links and paths open it over the document'
 
   open_panel.('second-version')

@@ -323,6 +323,7 @@ impl NTabJson {
         let mut open: std::collections::BTreeSet<String> =
             view.tree.iter().map(|row| row.node.clone()).collect();
         open.insert(DONE_KEY.to_owned());
+        open.extend(view.doc_lines_all(ns).into_iter().map(|line| line.key));
         Self {
             lines: view.n_lines(ns, &open, language),
             folds: ns.n_tab.folds,

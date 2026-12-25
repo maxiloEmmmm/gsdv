@@ -91,6 +91,11 @@ pub struct WorkspaceNodes {
     pub(super) remotes: super::remote::RemoteWatch,
     /// The looks at the spec branches' local heads; written only by `probe.rs`.
     pub(super) specs: super::probe::SpecWatch,
+    /// Documents loads installed so far: what is made from the documents is made again after one.
+    /// Written only by `install_nmk_requirements`.
+    pub(super) loads: u64,
+    /// The looks at the `docs/` folders. Written only by `probe.rs`.
+    pub(super) docs: super::probe::DocsWatch,
     /// When expired evidence was last swept, e.g. Some(20 min ago); written only by
     /// `evidence.rs`.
     pub(super) evidence_swept: Option<std::time::Instant>,
@@ -341,6 +346,7 @@ impl WorkspaceRuntime {
             return;
         };
         view.requirements = requirements;
+        view.loads += 1;
         view.facts = facts;
         view.followed = None;
         self.workspace_env_sync(path);

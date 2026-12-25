@@ -337,11 +337,14 @@ fn n_lines(
             },
             depth: row.depth,
             fold: row.fold,
-            icon: row
-                .n
-                .as_ref()
-                .map_or_else(|| outlined("file-text"), |n| live_icon(n.live)),
+            icon: match &row.n {
+                Some(n) => live_icon(n.live),
+                None if row.folder => outlined("folder"),
+                None if row.file.is_some() => outlined("file-markdown"),
+                None => outlined("file-text"),
+            },
             hit: match (&row.n, row.node) {
+                _ if row.file.is_some() => Hit::File(row.file.unwrap_or_default()),
                 (Some(n), _) => Hit::Agent(n.id.clone()),
                 (None, true) => Hit::Node(row.key.clone()),
                 (None, false) => Hit::Fold(row.key.clone()),

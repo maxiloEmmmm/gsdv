@@ -22,8 +22,7 @@ impl WorkspaceRuntime {
         let (history, rev) = view.phases.history();
         let mut hasher = std::hash::DefaultHasher::new();
         slot.data.nmk_ledger.rev().hash(&mut hasher);
-        Arc::as_ptr(&view.facts.graph).hash(&mut hasher);
-        view.requirements.len().hash(&mut hasher);
+        view.loads.hash(&mut hasher);
         live.hash(&mut hasher);
         view.statuses.hash(&mut hasher);
         view.identity.hash_into(&mut hasher);

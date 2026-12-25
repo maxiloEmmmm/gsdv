@@ -1555,6 +1555,7 @@ pub fn load_workflow_tree_from(
     repo_root: &Path,
 ) -> Result<WorkflowTree, String> {
     let spec_root = repo_root.join(GSDV_SPEC_DIR);
+    let on_disk = workspace_root.join(repo_path).join(GSDV_SPEC_DIR);
     let root_md = workflow_root_file(&spec_root)?
         .ok_or_else(|| format!("{} not found", spec_root.display()))?;
     let repo_id = repo_id_from_root_path(&root_md)?;
@@ -1582,7 +1583,11 @@ pub fn load_workflow_tree_from(
             root_path: relative_to_workspace(workspace_root, &root_path),
             content: project_content,
             tasks,
-            docs: crate::workflow_docs::load(workspace_root, &entry),
+            docs: crate::workflow_docs::load(
+                workspace_root,
+                &on_disk.join(PROJECTS_DIR).join(project_name),
+                &entry,
+            ),
         });
     }
     let mut tree = WorkflowTree {
@@ -1592,7 +1597,7 @@ pub fn load_workflow_tree_from(
         root_path: relative_to_workspace(workspace_root, &root_md),
         content,
         projects,
-        docs: crate::workflow_docs::load(workspace_root, &spec_root),
+        docs: crate::workflow_docs::load(workspace_root, &on_disk, &spec_root),
         agents: Vec::new(),
         sub_workflows: Vec::new(),
     };

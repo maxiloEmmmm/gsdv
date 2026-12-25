@@ -546,6 +546,11 @@ fn n_lines(
             None if folds => "  ",
             None => "",
         };
+        if let Some(file) = row.file {
+            let text = format!("{indent}{caret}  {}", row.text);
+            lines.push(Line::hit(text, DIM, Hit::File(file)));
+            continue;
+        }
         let running = row.n.as_ref().is_some_and(|n| n.live.running);
         let state = row.n.as_ref().map_or(" ", |n| glyph(n.live));
         if let Some(step) = row.step {

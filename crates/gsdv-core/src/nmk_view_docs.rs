@@ -48,11 +48,7 @@ impl NmkView {
     /// The lines with the folds `open` accepts. Example: |_| false -> the repositories.
     fn doc_lines_open(&self, ns: &NsView, open: impl Fn(&str) -> bool) -> Vec<DocLine> {
         let mut lines = Vec::new();
-        let files = |at: usize| match self.tree[at].reference {
-            true => [].as_slice(),
-            false => self.tree[at].docs.as_slice(),
-        };
-        for (at, fold) in self.fold_rows(&ns.tree_shown, &open, |at| !files(at).is_empty()) {
+        for (at, fold) in self.fold_rows(&ns.tree_shown, &open, |at| self.has_files(at)) {
             let row = &self.tree[at];
             lines.push(DocLine {
                 title: row.title.clone(),
@@ -61,26 +57,41 @@ impl NmkView {
                 key: row.node.clone(),
                 kind: DocKind::Node(at),
             });
-            if fold != Some(true) || files(at).is_empty() {
-                continue;
+            if fold == Some(true) {
+                lines.extend(self.folder_lines(at, &open));
             }
-            let key = format!("{} {DOCS_DIR}", row.node);
-            let shown = open(&key);
-            lines.push(DocLine {
-                title: DOCS_DIR.to_owned(),
-                depth: row.depth + 1,
-                fold: Some(shown),
-                key: key.clone(),
-                kind: DocKind::Folder,
-            });
-            lines.extend(files(at).iter().filter(|_| shown).map(|file| DocLine {
-                title: file.name.clone(),
-                depth: row.depth + 2,
-                fold: None,
-                key: format!("{key}/{}", file.name),
-                kind: DocKind::File(file.path.clone()),
-            }));
         }
         lines
+    }
+
+    /// Whether row `at` of the tree has a `docs/` folder to list (a `↗` row never does).
+    pub(super) fn has_files(&self, at: usize) -> bool {
+        !self.tree[at].reference && !self.tree[at].docs.is_empty()
+    }
+
+    /// The `docs/` folder right under row `at` of the tree, with its files when `open` accepts its
+    /// key; nothing without files. Example: project 导出订单 with a.md, folded -> ["docs" (closed)].
+    pub(super) fn folder_lines(&self, at: usize, open: impl Fn(&str) -> bool) -> Vec<DocLine> {
+        if !self.has_files(at) {
+            return Vec::new();
+        }
+        let row = &self.tree[at];
+        let key = format!("{} {DOCS_DIR}", row.node);
+        let shown = open(&key);
+        let files = row.docs.iter().filter(|_| shown).map(|file| DocLine {
+            title: file.name.clone(),
+            depth: row.depth + 2,
+            fold: None,
+            key: format!("{key}/{}", file.name),
+            kind: DocKind::File(file.path.clone()),
+        });
+        let folder = DocLine {
+            title: DOCS_DIR.to_owned(),
+            depth: row.depth + 1,
+            fold: Some(shown),
+            key: key.clone(),
+            kind: DocKind::Folder,
+        };
+        std::iter::once(folder).chain(files).collect()
     }
 }

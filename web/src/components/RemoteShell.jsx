@@ -14,7 +14,7 @@ import { sessionEvents } from "../sessionEvents";
 import { withSessionMarkdown } from "../sessionMarkdown";
 import { renderSessionMermaid } from "../sessionMermaid";
 import NmkPage from "./NmkPage.jsx";
-import { renderNmkPanels } from "./NmkPanels.jsx";
+import { renderNmkPanel, renderPanelTabs, shownPanel } from "./NmkPanels.jsx";
 
 /**
  * Max distance from the bottom (px) at which the session view keeps following.
@@ -76,10 +76,7 @@ export default defineComponent({
       if (!tab || tab.kind === "nmk-page" || tab.initialLoading) {
         return [];
       }
-      const rows = sessionRenderRows(
-        tab.events,
-        tabDisplayActivity(tab) === "busy",
-      );
+      const rows = sessionRenderRows(tab.events);
       if (tab.historyStartSeek > 0) {
         rows.unshift({
           kind: "history_loader",
@@ -641,6 +638,7 @@ export default defineComponent({
         binding,
         // Live Panels the NMK agent has open, and whether the panel view is shown.
         panels: [],
+        panelId: null,
         panelOpen: false,
         // The 待确认 item whose click opened this main dialogue, shown first in the panel view.
         panelSocket: null,
@@ -1926,7 +1924,9 @@ export default defineComponent({
         }
         try {
           const payload = JSON.parse(event.data);
-          tab.panels = Array.isArray(payload?.panels) ? payload.panels : [];
+          const next = Array.isArray(payload?.panels) ? payload.panels : [];
+          tab.panelId = shownPanel(tab.panels, next, tab.panelId);
+          tab.panels = next;
           tab.binding.agent.activity = payload?.activity;
           if (tab.panels.length === 0) {
             tab.panelOpen = false;
@@ -1974,30 +1974,19 @@ export default defineComponent({
     }
 
     /**
-     * Groups consecutive tool events and exposes only the active tail.
+     * Groups consecutive tool events; tools and groups are closed until the reader opens them.
      *
-     * Example: active tool + result -> open group with only the result expanded.
+     * Example: [assistant, tool, result, tool] -> assistant, one group of three.
      */
-    function sessionRenderRows(events, agentBusy) {
+    function sessionRenderRows(events) {
       const rows = [];
       let tools = [];
-      // Only a trailing Tool block is current. A later assistant/user event
-      // closes both levels so completed history never keeps stealing space.
-      const flushTools = (active) => {
-        const lastIndex = tools.length - 1;
-        const renderedTools = tools.map((event, index) => ({
-          ...event,
-          expanded: active && index === lastIndex,
-        }));
+      const flushTools = () => {
         if (tools.length === 1) {
-          rows.push(renderedTools[0]);
+          rows.push(tools[0]);
         } else if (tools.length > 1) {
-          rows.push({
-            kind: "tool_group",
-            id: `tool-group:${tools[0].id}:${tools[tools.length - 1].id}`,
-            events: renderedTools,
-            expanded: active,
-          });
+          // Named after its first tool, so an opened group stays open while more arrive.
+          rows.push({ kind: "tool_group", id: `tool-group:${tools[0].id}`, events: tools });
         }
         tools = [];
       };
@@ -2006,12 +1995,10 @@ export default defineComponent({
           tools.push(event);
           continue;
         }
-        flushTools(false);
+        flushTools();
         rows.push(event);
       }
-      // Historical sessions can end with an aborted Tool and no result. Agent
-      // activity prevents that stale tail from opening after reload.
-      flushTools(agentBusy);
+      flushTools();
       return rows;
     }
 
@@ -2236,7 +2223,6 @@ export default defineComponent({
           <details
             class="remote-shell__session-tool-group"
             key={event.id}
-            open={event.expanded}
           >
             <summary>{t("Tools ({count})", { count: event.events.length })}</summary>
             <div class="remote-shell__session-tool-group-items">
@@ -2253,7 +2239,6 @@ export default defineComponent({
               `remote-shell__session-tool--${event.kind}`,
             ]}
             key={event.id}
-            open={event.expanded}
           >
             <summary>{event.kind === "tool_result" ? t(event.title) : event.title}</summary>
             <pre>{event.text}</pre>
@@ -2484,6 +2469,7 @@ export default defineComponent({
       const binding = tab?.binding ?? null;
       const terminalBanner = tab?.error || (tab?.status === "dis" ? "dis" : "");
       const panels = binding?.nmk ? tab.panels : [];
+      const panel = panels.find((one) => one.id === tab.panelId) ?? panels[0];
       const hasPanel = panels.length > 0;
       return (
       <div
@@ -2721,7 +2707,14 @@ export default defineComponent({
               aria-hidden={!tab.panelOpen}
             >
               <div class="remote-shell__panel-header">
-                <span>{t("Panel")}</span>
+                {panels.length > 1 ? (
+                  renderPanelTabs(panels, panel.id, (id) => {
+                    tab.panelId = id;
+                    refreshTabs();
+                  })
+                ) : (
+                  <span class="remote-shell__panel-title">{panel.title}</span>
+                )}
                 <button
                   type="button"
                   class="remote-shell__panel-close"
@@ -2731,8 +2724,8 @@ export default defineComponent({
                   x
                 </button>
               </div>
-              <div class="remote-shell__panel-body">
-                {renderNmkPanels(panels, agentRequestBody(binding))}
+              <div class="remote-shell__panel-body" key={panel.id}>
+                {renderNmkPanel(panel, agentRequestBody(binding))}
               </div>
             </aside>
           ) : null}
