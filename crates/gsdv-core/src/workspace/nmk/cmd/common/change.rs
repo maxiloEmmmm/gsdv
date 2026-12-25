@@ -64,7 +64,7 @@ pub(super) fn run(view: &View, id: &str) -> Handled {
         Some(tree) => text.push_str(&format!("\nworktree {}", tree.cwd.display())),
         None => text.push_str("\nworktree 还没建（M `declare` 或 K `worktree` 时建）"),
     }
-    spec(&mut text, change);
+    spec(&mut text, view, change);
     delivery(&mut text, change);
     reviews(&mut text, view, change);
     verify(&mut text, change);
@@ -122,8 +122,21 @@ pub(super) fn run(view: &View, id: &str) -> Handled {
 /// The plan spec snapshots with the coordination nodes whose References reach the step, each
 /// with its document and commit so the K reads it with `git show`, e.g. "\n快照 plan 0：
 /// libs/common/gsdv-spec/ps/p1/t1.md @ 3f2a9c1（引用 orbit-api#cmyr/bftc：core/orbit-api/
-/// gsdv-spec/ps/cmyr.api/bftc.task-due.md @ 4034262）".
-fn spec(text: &mut String, change: &Change) {
+/// gsdv-spec/ps/cmyr.api/bftc.task-due.md @ 4034262）", then what stands above the step in the same
+/// commit, from the top: "\n  先读上面的：libs/common/gsdv-spec/a1b2.root.md @ 3f2a9c1 →
+/// libs/common/gsdv-spec/ps/p1/root.md @ 3f2a9c1".
+fn spec(text: &mut String, view: &View, change: &Change) {
+    // The step's task is the snapshot's own document.
+    let node = view
+        .requirements
+        .iter()
+        .find(|row| row.spec_id == change.node);
+    let above: Vec<_> = node
+        .map(|node| crate::nmk_model::above(node, view.requirements))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| node.is_some_and(|node| row.repo_document != node.repo_document))
+        .collect();
     for (plan, snapshot) in &change.plan_specs {
         text.push_str(&format!(
             "\n快照 plan {plan}：{} @ {}",
@@ -144,6 +157,16 @@ fn spec(text: &mut String, change: &Change) {
             .collect();
         if !references.is_empty() {
             text.push_str(&format!("（引用 {}）", references.join("、")));
+        }
+        let above: Vec<String> = above
+            .iter()
+            .map(|row| {
+                let document = joined(&snapshot.repo, &row.repo_document);
+                format!("{document} @ {}", short(&snapshot.commit))
+            })
+            .collect();
+        if !above.is_empty() {
+            text.push_str(&format!("\n  先读上面的：{}", above.join(" → ")));
         }
     }
 }

@@ -55,6 +55,8 @@ NmkV2Tui.run('active', LEDGER) do |t|
 
   row = t.run('m1', ['declare', 'k1', 'c1'])
   t.check(row['status'].zero?, 'declare', row)
+  shown = t.run('m1', ['--as', 'k1', 'change', 'c1'])['out']
+  t.check(shown.match?(%r{快照 plan 0：gsdv-spec/ps/p001\.shop/t001\.task-export\.md @ (\h{7})\S*\n  先读上面的：gsdv-spec/r001\.root\.md @ \1 → gsdv-spec/ps/p001\.shop/root\.md @ \1$}), 'k1 sees what stands above its step', shown)
   row = t.run('m1', ['--as', 'k1', 'ask', '要 CSV 吗？', '--change', 'c1'])
   t.check(row['status'].zero?, 'ask', row)
   t.saved('d1 pending') { |l| l.dig('questions', 'd1', 'state', 'state') == 'pending' }

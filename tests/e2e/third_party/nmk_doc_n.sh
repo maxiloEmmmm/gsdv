@@ -124,7 +124,11 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.find_text("Search · N 只写改动 (#{own})")
   t.wait_for('its role prompt') { File.size?(t.peer(own, '.json')) }
   step_id = ledger['agents'][own]['node']
-  t.check(t.argv(own).join.include?("你是这个 step 的 N：#{step_id}「只写改动」"), 'told its step', t.argv(own))
+  told = t.argv(own).join
+  t.check(told.include?("你是这个 step 的 N：#{step_id}「只写改动」"), 'told its step', told)
+  above = told[/先从上到下读它上面的文档：([^。]*)。/, 1].to_s.split('；')
+  t.check(above.size == 3 && above.zip(['1. 仓库：', '2. project：', '3. task 的说明（第一个 step 之前那段）：']).all? { |line, level| line.start_with?(level) }, 'the documents above it, from the top', above)
+  t.check(above.map { |line| File.read(line[%r{/.*}]) }.zip(['搜索索引库。', '核心。', '只写改动的部分。']).all? { |file, words| file.include?(words) }, 'as files it can open', above)
   t.click_text('[×]', offset: 1)
   t.wait_for('the step closed') { !t.screen.include?('只写改动的说明。') }
   t.keys('F7')

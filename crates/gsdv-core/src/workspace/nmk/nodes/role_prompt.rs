@@ -31,41 +31,63 @@ pub(super) fn role_prompt(
     )
 }
 
-/// Which document a document's N is for: its level, ID, title and file. Example: task shop#p1/t1
-/// -> "你是这份 task 文档的 N：shop#p1/t1「导出」，文件
-/// /w/gsdv-spec/ps/p1.app/t1.task-导出.md（只读，用 `spec` 改）。"; step a1b2c3 in it -> "你是这个
-/// step 的 N：…，正文是文件 … 里 `## [ ]a1b2c3` 那一段…"; a repository with one project ->
+/// Which document a document's N is for: its level, ID, title and file, then the files above it to
+/// read first, from the top. Example: task shop#p1/t1 -> "你是这份 task 文档的 N：shop#p1/t1「导出」，
+/// 文件 /w/gsdv-spec/ps/p1.app/t1.task-导出.md（只读，用 `spec` 改）。先从上到下读它上面的文档：
+/// 1. 仓库：/w/gsdv-spec/a1b2.root.md；2. project：/w/gsdv-spec/ps/p1.app/root.md。"; step a1b2c3 in
+/// it -> "你是这个 step 的 N：…", its task's introduction as the third; a repository with one project ->
 /// "… 这个仓库只有一个 project：shop#p1「app」，文件 …"; one the loaded documents do not have -> "…
 /// shop#p1/t1（现在的规格里没有它）。".
 pub(super) fn about(node: &str, documents: &[NmkRequirement], workspace: &Path) -> String {
+    use WorkflowAgentTargetKind as Kind;
     let Some(doc) = documents.iter().find(|doc| doc.spec_id == node) else {
         return format!("你是一份文档的 N：{node}（现在的规格里没有它）。");
     };
+    let file = |doc: &NmkRequirement| workspace.join(&doc.document).display().to_string();
     let level = match doc.kind {
-        WorkflowAgentTargetKind::Project => " project ",
-        WorkflowAgentTargetKind::Task => " task ",
-        WorkflowAgentTargetKind::Step => {
+        Kind::Project => " project ",
+        Kind::Task => " task ",
+        _ => "仓库规格",
+    };
+    let own = match doc.kind {
+        Kind::Step => {
             let id = node.rsplit('/').next().unwrap_or(node);
-            return format!(
+            format!(
                 "你是这个 step 的 N：{node}「{}」，正文是文件 {} 里 `## [ ]{id}` 那一段（只读，用 `spec edit {node}` 改）。",
                 doc.title(),
-                workspace.join(&doc.document).display()
-            );
+                file(doc)
+            )
         }
-        _ => "仓库规格",
+        _ => format!(
+            "你是这份{level}文档的 N：{node}「{}」，文件 {}（只读，用 `spec` 改）。",
+            doc.title(),
+            file(doc)
+        ),
     };
     let only = crate::nmk_tree::lone_project(documents, &doc.id).map(|project| {
         format!(
             "这个仓库只有一个 project：{}「{}」，文件 {}；用户在界面上看到的仓库和它是一行，当成一份，两份文档都归你谈、归你写。",
             project.spec_id,
             project.title(),
-            workspace.join(&project.document).display()
+            file(project)
         )
     });
-    format!(
-        "你是这份{level}文档的 N：{node}「{}」，文件 {}（只读，用 `spec` 改）。{}",
-        doc.title(),
-        workspace.join(&doc.document).display(),
-        only.unwrap_or_default()
-    )
+    let above: Vec<String> = crate::nmk_model::above(doc, documents)
+        .iter()
+        .enumerate()
+        .map(|(at, row)| match row.kind {
+            Kind::Repo => format!("{}. 仓库：{}", at + 1, file(row)),
+            Kind::Project => format!("{}. project：{}", at + 1, file(row)),
+            _ => format!(
+                "{}. task 的说明（第一个 step 之前那段）：{}",
+                at + 1,
+                file(row)
+            ),
+        })
+        .collect();
+    let above = match above.is_empty() {
+        true => String::new(),
+        false => format!("先从上到下读它上面的文档：{}。", above.join("；")),
+    };
+    format!("{own}{}{above}", only.unwrap_or_default())
 }

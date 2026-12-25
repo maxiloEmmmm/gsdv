@@ -391,3 +391,22 @@ pub struct NmkSettings {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub ns: std::collections::BTreeMap<String, NmkModels>,
 }
+
+/// The nodes above `node` whose documents hold for it too, from the top: its repository, project
+/// and task, as far as there are. Example: step a1b2c3 of shop#p1/t1 -> [shop, shop#p1, shop#p1/t1];
+/// a repository -> [].
+pub fn above<'a>(
+    node: &NmkRequirement,
+    documents: &'a [NmkRequirement],
+) -> Vec<&'a NmkRequirement> {
+    let mut chain = Vec::new();
+    let mut parent = node.parent.as_deref();
+    while let Some(row) = parent.and_then(|id| documents.iter().find(|row| row.id == id)) {
+        if row.kind != WorkflowAgentTargetKind::Workspace {
+            chain.push(row);
+        }
+        parent = row.parent.as_deref();
+    }
+    chain.reverse();
+    chain
+}
