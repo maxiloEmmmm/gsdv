@@ -34,12 +34,12 @@ pub(super) enum Hit {
     Agent(String),
     /// A document of tab N without an N yet: its N is created and opens, e.g. Node("shop#p1/t1").
     Node(String),
-    /// A step of tab N: its task's N opens (created when there is none) with the step beside it.
+    /// A step of tab N: its N opens (created when there is none) with its text beside it.
     Step {
-        /// The task's spec ID, e.g. "shop#p1/t1".
-        task: String,
-        /// The step's spec ID.
+        /// The step's spec ID, e.g. "shop#p1/t1/a1b2c3".
         step: String,
+        /// Its N, once someone opened it.
+        n: Option<String>,
     },
     /// The fold caret of a document node, by spec ID, or the box 「显示已完成」, e.g. Fold("shop#p1").
     Fold(String),
@@ -295,26 +295,6 @@ fn n_lines(
             });
             continue;
         }
-        if let Some(step) = row.step {
-            lines.push(Line::Node {
-                text: row.text,
-                tone: if row.no_m { Tone::Warn } else { Tone::Muted },
-                depth: row.depth,
-                fold: None,
-                icon: outlined("unordered-list"),
-                hit: Hit::Step {
-                    task: step.task,
-                    step: row.key.clone(),
-                },
-                selected: false,
-                key: row.key,
-                trailing: match row.no_m {
-                    true => i18n::text(language, "No M").to_owned(),
-                    false => step.state,
-                },
-            });
-            continue;
-        }
         let running = row.n.as_ref().is_some_and(|n| n.live.running);
         let trailing = match &row.n {
             _ if row.no_m => format!("{} >_", i18n::text(language, "No M")),
@@ -323,28 +303,35 @@ fn n_lines(
             None if row.node => ">_".to_owned(),
             None => String::new(),
         };
-        let trailing = match row.active && !row.no_m {
-            true => format!("{} {trailing}", i18n::text(language, "Active")),
-            false => trailing,
+        let trailing = match &row.state {
+            _ if row.no_m => trailing,
+            Some(state) => format!("{state} {trailing}").trim_start().to_owned(),
+            None if row.active => format!("{} {trailing}", i18n::text(language, "Active")),
+            None => trailing,
         };
         lines.push(Line::Node {
             text: row.text,
             tone: match row.n {
                 _ if row.no_m => Tone::Warn,
                 Some(_) if !running => Tone::Muted,
-                None if !row.node => Tone::Muted,
+                None if !row.node || row.state.is_some() => Tone::Muted,
                 _ => Tone::Normal,
             },
             depth: row.depth,
             fold: row.fold,
             icon: match &row.n {
                 Some(n) => live_icon(n.live),
+                None if row.state.is_some() => outlined("unordered-list"),
                 None if row.folder => outlined("folder"),
                 None if row.file.is_some() => outlined("file-markdown"),
                 None => outlined("file-text"),
             },
             hit: match (&row.n, row.node) {
                 _ if row.file.is_some() => Hit::File(row.file.unwrap_or_default()),
+                (n, _) if row.state.is_some() => Hit::Step {
+                    step: row.key.clone(),
+                    n: n.as_ref().map(|n| n.id.clone()),
+                },
                 (Some(n), _) => Hit::Agent(n.id.clone()),
                 (None, true) => Hit::Node(row.key.clone()),
                 (None, false) => Hit::Fold(row.key.clone()),
@@ -685,7 +672,9 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                 }
                 if response.secondary_clicked() {
                     match row_hit {
-                        Hit::Agent(id) => *hit = Some(Hit::Menu(id.clone())),
+                        Hit::Agent(id) | Hit::Step { n: Some(id), .. } => {
+                            *hit = Some(Hit::Menu(id.clone()));
+                        }
                         Hit::Node(node) | Hit::Doc(node) | Hit::Step { step: node, .. } => {
                             *hit = Some(Hit::DocMenu(node.clone()));
                         }

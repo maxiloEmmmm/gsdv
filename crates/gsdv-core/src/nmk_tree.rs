@@ -77,7 +77,7 @@ pub struct Row {
     pub owner: Option<Owner>,
     /// The NS it is listed in, e.g. "main" ([`Ledger::ns_of`]).
     pub ns: String,
-    /// The N of this document, e.g. Some("n3"); None until someone opens it, never on a step.
+    /// The N of this document, e.g. Some("n3"); None until someone opens it.
     pub n: Option<String>,
     /// Its own open changes, oldest first.
     pub flights: Vec<Flight>,

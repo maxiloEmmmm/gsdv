@@ -339,9 +339,9 @@ impl GsdvGuiApp {
                 ns: self.nmk.ns.clone(),
                 node,
             },
-            Hit::Step { task, step } => {
-                self.nmk_click(path, model, Hit::Doc(step));
-                return self.nmk_click(path, model, Hit::Node(task));
+            Hit::Step { step, n } => {
+                self.nmk_click(path, model, Hit::Doc(step.clone()));
+                return self.nmk_click(path, model, n.map_or(Hit::Node(step), Hit::Agent));
             }
             // Beside the agent, which keeps the center.
             Hit::Doc(node) => {

@@ -7,7 +7,7 @@
 #      row with it; a click on the task creates its
 #      N, bound to no document but that one, which starts with one prompt and a role prompt naming
 #      the document and its file; the N adds two steps: its reply tells it to ask the user, still no
-#      待确认; both stand under the task, a click on one shows it beside the task's N; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
+#      待确认; both stand under the task, a click on one opens its own N, told its step, with the step beside it; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
 #      and starts them; the N opened again is the same with its conversation, bound to that M;
 #      then the display of one project: the repository's row opens an N that is told of its project,
 #      its document and the project's lead to each other, paths and the 文档 tab leave the project
@@ -118,8 +118,13 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   rows = [/ 增量更新 +No M >_/, / 只写改动 +No M/, / 记录水位 +No M/].map { |text| t.find_text(text)[1] }
   t.check(rows[1..].sort == [rows[0] + 1, rows[0] + 2], 'the steps under their task', t.screen)
   t.click_text(/ 只写改动 +No M/, offset: 2)
-  t.find_text("Search · N 增量更新 (#{n})")
   t.find_text('只写改动的说明。')
+  ledger = t.saved('the N of the step') { |l| l['agents'].values.any? { |a| a['label'] == '只写改动' } }
+  own = ledger['agents'].find { |_, a| a['label'] == '只写改动' }.first
+  t.find_text("Search · N 只写改动 (#{own})")
+  t.wait_for('its role prompt') { File.size?(t.peer(own, '.json')) }
+  step_id = ledger['agents'][own]['node']
+  t.check(t.argv(own).join.include?("你是这个 step 的 N：#{step_id}「只写改动」"), 'told its step', t.argv(own))
   t.click_text('[×]', offset: 1)
   t.wait_for('the step closed') { !t.screen.include?('只写改动的说明。') }
   t.keys('F7')

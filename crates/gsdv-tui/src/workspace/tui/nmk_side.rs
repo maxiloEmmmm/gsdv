@@ -55,13 +55,13 @@ pub(super) enum Hit {
     Agent(String),
     /// A document of tab N without an N yet: its N is created and opens, e.g. Node("shop#p1/t1").
     Node(String),
-    /// A step of tab N: its task's N opens (created when there is none) with the step beside it,
-    /// e.g. Step {task: "shop#p1/t1", step: "shop#p1/t1/a1b2c3"}.
+    /// A step of tab N: its N opens (created when there is none) with its text beside it, e.g. Step
+    /// {step: "shop#p1/t1/a1b2c3", n: Some("n4")}.
     Step {
-        /// The task's spec ID.
-        task: String,
         /// The step's spec ID.
         step: String,
+        /// Its N, once someone opened it.
+        n: Option<String>,
     },
     /// The fold mark of a tree node, by spec ID (mouse only), or the box 「显示已完成」, e.g. Fold("shop#p1").
     Fold(String),
@@ -553,30 +553,17 @@ fn n_lines(
         }
         let running = row.n.as_ref().is_some_and(|n| n.live.running);
         let state = row.n.as_ref().map_or(" ", |n| glyph(n.live));
-        if let Some(step) = row.step {
-            let hit = Hit::Step {
-                task: step.task,
-                step: row.key,
-            };
-            // Under its task's title, past the state mark.
-            let text = format!("{indent}{caret}  {}", row.text);
-            let mut line = Line::hit(text, if row.no_m { AMBER } else { DIM }, hit);
-            if row.no_m {
-                line.mark = i18n::text(language, "No M");
-            }
-            // Its state ends where the `>_` of the others begins.
-            if !step.state.is_empty() {
-                line.age = format!("{}   ", step.state);
-            }
-            lines.push(line);
-            continue;
-        }
         let hit = match (&row.n, row.node) {
+            (n, _) if row.state.is_some() => Hit::Step {
+                step: row.key.clone(),
+                n: n.as_ref().map(|n| n.id.clone()),
+            },
             (Some(n), _) => Hit::Agent(n.id.clone()),
             (None, true) => Hit::Node(row.key.clone()),
             (None, false) => Hit::Fold(row.key.clone()),
         };
-        let bright = running || (row.node && row.n.is_none());
+        // A step nobody opened stays behind the documents.
+        let bright = running || (row.node && row.n.is_none() && row.state.is_none());
         let text = match hit {
             Hit::Fold(_) => format!("{indent}{caret}{}", row.text),
             _ => format!("{indent}{caret}{state} {}", row.text),
@@ -604,9 +591,14 @@ fn n_lines(
                 true => i18n::text(language, "Active"),
                 false => "",
             };
+            let word = row
+                .state
+                .as_deref()
+                .filter(|_| !row.no_m)
+                .unwrap_or_default();
             // Without a `⋯` its place stays empty, so every `>_` is in one column.
             let menu = if row.n.is_some() { "" } else { "   " };
-            line.age = [active, state, &format!(">_{menu}")]
+            line.age = [word, active, state, &format!(">_{menu}")]
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()

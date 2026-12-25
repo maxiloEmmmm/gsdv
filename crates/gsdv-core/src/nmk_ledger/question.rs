@@ -182,7 +182,7 @@ impl Ledger {
         }
     }
 
-    /// Who talks a question over with the user: the N of its document, else of the nearest one
+    /// Who talks a question over with the user: the N of its step, else of the nearest document
     /// above it, else a new N of its document; without a document, or with one that is not in the
     /// loaded `docs` (None: not loaded yet), its NS's Main. Example: d155 on
     /// step shop#p1/t1/a1 with n1 of shop#p1 and no N of the task -> Agent("n1"); no N at all ->
@@ -192,7 +192,7 @@ impl Ledger {
             return Answerer::Agent(main_agent_id(&question.ns));
         };
         let document = document_of(node);
-        let mut at = Some(document);
+        let mut at = Some(node);
         while let Some(node) = at {
             if let Some(n) = self.n_of(node) {
                 return Answerer::Agent(n.to_owned());

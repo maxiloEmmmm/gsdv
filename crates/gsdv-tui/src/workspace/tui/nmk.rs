@@ -70,7 +70,7 @@ struct Pane {
     area: TuiRect,
 }
 
-/// The document or step a row stands for, when it has no agent of its own. Example: Step {step:
+/// The document or step a row stands for. Example: Step {step:
 /// "shop#p1/t1/a1"} -> Some("shop#p1/t1/a1"); Agent("n1") -> None.
 fn node_of(hit: &Hit) -> Option<&str> {
     match hit {
@@ -580,9 +580,9 @@ impl NmkTui {
                 self.act(NmkAction::OpenNode { ns, node }, app);
                 self.focus = Focus::Center;
             }
-            Hit::Step { task, step } => {
-                self.click(Hit::Doc(step), app);
-                self.click(Hit::Node(task), app);
+            Hit::Step { step, n } => {
+                self.click(Hit::Doc(step.clone()), app);
+                self.click(n.map_or(Hit::Node(step), Hit::Agent), app);
             }
             Hit::Fold(node) => {
                 if !self.side.unfolded.remove(&node) {
@@ -662,6 +662,7 @@ impl NmkTui {
         match hit {
             Hit::Ns(ns) => Some(self.model.as_ref()?.ns(ns)?.main.clone()),
             Hit::Agent(id) | Hit::Menu(id) => Some(id.clone()),
+            Hit::Step { n, .. } => n.clone(),
             _ => None,
         }
     }

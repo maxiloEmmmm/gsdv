@@ -25,7 +25,7 @@
 #           c-main's session socket streams (the page's conversation), and text from the page
 #           reaches c-main once without another launch. A desktop click then journals `center`.
 # open_node POST open_node of a task without an N creates its N (n3), starts it with its first prompt
-#           and names it in the reply; again the same N; a step is refused.
+#           and names it in the reply; again the same N; a step gets its own.
 # refused   Refused actions come back with the runtime's reason: an unknown item, an unknown NS,
 #           an invalid NS ID (409 `nmk_action_refused`).
 # waits     After a restart, before gsdv's lease check answered: open_ns shop gets no answer until the
@@ -173,8 +173,8 @@ begin
     main, shop = page['ns']
     t.check(page['ns'].map { |ns| ns['id'] } == %w[main shop], 'NS Main, Shop', page['ns'])
     t.check(main['main'] == 'c-main' && shop['main'] == 'c-shop' && shop['label'] == 'Shop', 'main dialogues', page['ns'])
-    n_lines = ->(ns) { ns['n']['lines'].reject { |line| line['done'] || !line['check'].nil? }.map { |line| [line['text'], line['depth'], line['node'], line['n']&.fetch('id') || line.dig('step', 'task')] } }
-    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['未完成步骤', 3, false, 'workspace#p002/t001'], ['shop', 1, true, nil], ['n1 · ui', 0, false, 'n1']] && main['n']['folds'] == [false, false],
+    n_lines = ->(ns) { ns['n']['lines'].reject { |line| line['done'] || !line['check'].nil? }.map { |line| [line['text'], line['depth'], line['node'], line['n']&.fetch('id') || line['state']] } }
+    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['未完成步骤', 3, true, ''], ['shop', 1, true, nil], ['n1 · ui', 0, false, 'n1']] && main['n']['folds'] == [false, false],
             'tab N: every document of Main, the step to do under its task, then n1', main['n'])
     finished = main['n']['lines'].select { |line| line['done'] }.map { |line| line['text'] }
     t.check(finished.include?('✓ 已完成步骤') && main['n']['lines'][0].values_at('key', 'check') == ['done documents', true], 'the box first; the finished ones are marked', main['n'])
@@ -299,9 +299,9 @@ begin
     line = t.wait_for('n3 in tab N') { snapshot['ns'][0]['n']['lines'].find { |one| one['n']&.fetch('id') == 'n3' } }
     t.check(line['text'] == 'work' && line['n']['live']['running'], 'the document shows its running N', line)
     code, body = post_node.('workspace#p002/t001/bbbbb2')
-    t.check(code == 409 && body.dig('error', 'message').include?('only a repository, project or task has an N'), 'a step has no N', [code, body])
+    t.check(code == 200 && body == {'ok' => true, 'agent' => 'n4'}, 'a step has its own N', [code, body])
     t.check(t.events('center').none? { |row| row['agent'] == 'n3' }, 'the desktop center unchanged', t.events('center'))
-    puts 'ok open_node: the task\'s N created, started once with its first prompt, named in the reply; a step refused'
+    puts 'ok open_node: the task\'s N created, started once with its first prompt, named in the reply; a step has its own'
 
     # refused: the runtime's reason comes back to the page.
     [[{type: 'pending', id: 'd99'}, /\Ad99: no question d99\z/],

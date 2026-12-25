@@ -1,6 +1,6 @@
 //! Tab N of an NS: its documents to do (repositories, projects, tasks), each with the N that talks
 //! about it, folded like the 文档 tree once there are many; then the N of no document. Under a task
-//! stand its steps with where each is: a step has no N of its own, its row leads to the task's.
+//! stand its steps, each with its N too and where its work is.
 //! Under a repository or project stands its `docs/` folder, closed at first. What is finished shows in its place only while the box on the first line is ticked.
 use super::{DocKind, NRow, NmkView, NsView};
 use crate::data::AppLanguage;
@@ -49,7 +49,7 @@ pub struct NLine {
     pub no_m: bool,
     /// Steps without an M are on or under it: folded, it is marked too.
     pub no_m_below: bool,
-    /// The N a click opens; None on a document nobody opened one for, on a step, and on the box.
+    /// The N a click opens; None on a document nobody opened one for and on the box.
     pub n: Option<NRow>,
     /// The user began this document (never on a step, whose state says it).
     pub active: bool,
@@ -61,18 +61,9 @@ pub struct NLine {
     pub folder: bool,
     /// The file of a `docs/` folder it stands for (joinable with the workspace path).
     pub file: Option<PathBuf>,
-    /// Set on a step's line.
-    pub step: Option<StepLine>,
-}
-
-/// What a step's line has beside its title.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StepLine {
-    /// The task it is in, whose N talks about it, e.g. "shop#p1/t1".
-    pub task: String,
-    /// Where its open change is, in words, e.g. "Developing"; "Inactive" before the user began it, ""
-    /// before a change is opened.
-    pub state: String,
+    /// Set on a step's line: where its open change is, in words, e.g. "Developing"; "Inactive" before
+    /// the user began it, "" before a change is opened.
+    pub state: Option<String>,
 }
 
 impl NTab {
@@ -169,7 +160,7 @@ impl NmkView {
                 file: None,
                 done: false,
                 check: Some(ticked),
-                step: None,
+                state: None,
             });
         }
         let rows = if tab.folds[usize::from(ticked)] {
@@ -185,15 +176,10 @@ impl NmkView {
         for (at, fold) in rows {
             let row = &self.tree[at];
             let done = !tab.open[at];
-            let step = (row.level == Level::Step).then(|| StepLine {
-                task: row
-                    .parent
-                    .map_or_else(String::new, |task| self.tree[task].node.clone()),
-                state: match row.flights.last() {
-                    Some(flight) => flight.state.text(language),
-                    None if done || row.active => String::new(),
-                    None => i18n::text(language, "Inactive").to_owned(),
-                },
+            let state = (row.level == Level::Step).then(|| match row.flights.last() {
+                Some(flight) => flight.state.text(language),
+                None if done || row.active => String::new(),
+                None => i18n::text(language, "Inactive").to_owned(),
             });
             lines.push(NLine {
                 text: if done {
@@ -204,9 +190,9 @@ impl NmkView {
                 depth: row.depth,
                 fold,
                 key: row.node.clone(),
-                active: step.is_none() && row.active && !done,
-                node: step.is_none(),
-                step,
+                active: state.is_none() && row.active && !done,
+                node: true,
+                state,
                 no_m: row.marks_no_m(fold),
                 no_m_below: row.without_m > 0,
                 n: row.n.as_deref().and_then(|id| self.n_row(id)).cloned(),
@@ -239,7 +225,7 @@ impl NmkView {
                 active: false,
                 done,
                 check: None,
-                step: None,
+                state: None,
             }));
         }
         lines.extend(tab.others.iter().filter_map(|id| {
@@ -258,7 +244,7 @@ impl NmkView {
                 file: None,
                 done: false,
                 check: None,
-                step: None,
+                state: None,
             })
         }));
         lines

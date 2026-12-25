@@ -33,7 +33,8 @@ pub(super) fn role_prompt(
 
 /// Which document a document's N is for: its level, ID, title and file. Example: task shop#p1/t1
 /// -> "你是这份 task 文档的 N：shop#p1/t1「导出」，文件
-/// /w/gsdv-spec/ps/p1.app/t1.task-导出.md（只读，用 `spec` 改）。"; a repository with one project ->
+/// /w/gsdv-spec/ps/p1.app/t1.task-导出.md（只读，用 `spec` 改）。"; step a1b2c3 in it -> "你是这个
+/// step 的 N：…，正文是文件 … 里 `## [ ]a1b2c3` 那一段…"; a repository with one project ->
 /// "… 这个仓库只有一个 project：shop#p1「app」，文件 …"; one the loaded documents do not have -> "…
 /// shop#p1/t1（现在的规格里没有它）。".
 pub(super) fn about(node: &str, documents: &[NmkRequirement], workspace: &Path) -> String {
@@ -43,6 +44,14 @@ pub(super) fn about(node: &str, documents: &[NmkRequirement], workspace: &Path) 
     let level = match doc.kind {
         WorkflowAgentTargetKind::Project => " project ",
         WorkflowAgentTargetKind::Task => " task ",
+        WorkflowAgentTargetKind::Step => {
+            let id = node.rsplit('/').next().unwrap_or(node);
+            return format!(
+                "你是这个 step 的 N：{node}「{}」，正文是文件 {} 里 `## [ ]{id}` 那一段（只读，用 `spec edit {node}` 改）。",
+                doc.title(),
+                workspace.join(&doc.document).display()
+            );
+        }
         _ => "仓库规格",
     };
     let only = crate::nmk_tree::lone_project(documents, &doc.id).map(|project| {

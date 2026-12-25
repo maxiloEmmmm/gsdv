@@ -27,7 +27,7 @@ mod n_tab;
 mod ns_line;
 pub use docs::{DocKind, DocLine};
 pub use menu::{AgentOp, MenuEntry, MenuOp};
-pub use n_tab::{DONE_KEY, NLine, NTab, StepLine};
+pub use n_tab::{DONE_KEY, NLine, NTab};
 pub use ns_line::NsLines;
 
 /// Newest document changes the view keeps, e.g. 30.
@@ -120,7 +120,7 @@ pub enum NmkAction {
     OpenNode {
         /// The NS whose tab was clicked; it takes the N when the document belongs to no NS.
         ns: String,
-        /// The repository, project or task, by spec ID.
+        /// The repository, project, task or step, by spec ID.
         node: String,
     },
     /// Click on a 文档 node: its document in the center, e.g. OpenDoc("shop#p1/t1").
