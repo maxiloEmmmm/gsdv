@@ -98,6 +98,8 @@ impl NmkView {
             };
             document.push(MenuEntry::act(tr(label), action));
         }
+        // The row of a document is also its N's.
+        let agent = agent.or(row.and_then(|row| row.n.as_deref()));
         let agent = agent.map_or_else(Vec::new, |id| self.agent_ops(id, language));
         [document, agent, workspace]
             .into_iter()

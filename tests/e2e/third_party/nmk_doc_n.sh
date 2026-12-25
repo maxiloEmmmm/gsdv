@@ -4,10 +4,10 @@
 # the fake provider v2:
 #   1. story: Search's main dialogue writes a new repository's root, a project and an empty task:
 #      no 待确认, tab N of Search lists them (NS Main does not), the only project of a repository as one
-#      row with it; a click on the task creates its
+#      row with it; the `>_` of the task creates its
 #      N, bound to no document but that one, which starts with one prompt and a role prompt naming
 #      the document and its file; the N adds two steps: its reply tells it to ask the user, still no
-#      待确认; both stand under the task, a click on one opens its own N, told its step, with the step beside it, like the title of the task; `>_` opens the N alone; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
+#      待确认; both stand under the task, the text of a row shows only the document and starts nothing, its `>_` (or `o`) opens only its N, told its step; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
 #      and starts them; the N opened again is the same with its conversation, bound to that M;
 #      then the display of one project: the repository's row opens an N that is told of its project,
 #      its document and the project's lead to each other, paths and the 文档 tab leave the project
@@ -21,7 +21,7 @@
 #      node alone; `assign` settles the item of its node; a project changed above a pending item
 #      takes it in;
 #   4. finished projects, tasks and steps show only while the box of tab N is ticked, also with an
-#      N; a click on one opens its N; a renamed document renames its N, whose role
+#      N; `>_` of one opens its N; a renamed document renames its N, whose role
 #      file follows while it runs;
 #   5. a ledger of an older gsdv: items for repository, project and task become one, items with
 #      nothing to do and proposals go.
@@ -90,7 +90,24 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.check(!upper.().include?('增量更新'), 'NS Main does not list them', t.screen)
   puts 'ok repository, project, empty task: no 待确认; listed in the tab N of the NS that wrote them'
 
-  t.open_doc_n('search', '增量更新')
+  # Its text shows the document and nothing else: no agent, no process, the center stays.
+  t.tab('search', 'N')
+  t.show('c-search')
+  t.keys('F7')
+  sleep 1
+  before = [t.ledger['agents'].keys, t.events('start').size, t.events('center').size]
+  t.click_text(/ 增量更新 +(Active +)?>_/, offset: 1)
+  t.find_text('index / 增量更新')
+  t.find_text('只写改动的部分。')
+  sleep 1
+  t.check([t.ledger['agents'].keys, t.events('start').size, t.events('center').size] == before, 'the text starts no agent', [t.ledger['agents'].keys, t.events('start')])
+  t.click_text('[×]', offset: 1)
+  # The same by keyboard: Enter shows the document, `o` opens the N.
+  t.keys('Enter')
+  t.find_text('只写改动的部分。')
+  t.check([t.ledger['agents'].keys, t.events('start').size] == before[..1], 'nor does Enter')
+  t.click_text('[×]', offset: 1)
+  t.keys('o')
   n = t.saved('the task\'s N') { |l| l['agents'].find { |_, agent| agent['node'] == task } }['agents'].find { |_, agent| agent['node'] == task }.first
   agent = t.ledger['agents'][n]
   t.check(agent.values_at('ns', 'role', 'label') == ['search', 'n', '增量更新'], 'its NS, role and name', agent)
@@ -102,7 +119,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   first = t.rows(n, '.inputs')
   t.check(first.size == 1 && first[0]['via'] == 'argv' && first[0]['text'].include?('用户刚点开你负责的那份文档') && first[0]['text'].include?('只用一句话'), 'one first prompt', first)
   t.find_text("Search · N 增量更新 (#{n})")
-  puts 'ok a click on the task creates and opens its N, which is told its document'
+  puts 'ok the text of the task shows it and starts nothing; o creates and opens its N, which is told its document'
 
   step = ->(title) { file.("#{title}.md", "#{title}的说明。\n\n### 需要验证如下\n#### #{title} case\n可用。\n") }
   row = t.run(n, ['spec', 'add-step', task, '--title', '记录水位', '--file', step.('记录水位')])
@@ -114,16 +131,22 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.keys('F7')
   t.tab('search', 'N')
   t.find_text(/ 增量更新 +No M >_/)
-  # Its steps stand under it; a click on one shows the step beside the task's N.
+  # Its steps stand under it, each with its own N.
   t.show('c-search')
   t.keys('F7')
   rows = [/ 增量更新 +No M >_/, / 只写改动 +No M/, / 记录水位 +No M/].map { |text| t.find_text(text)[1] }
   t.check(rows[1..].sort == [rows[0] + 1, rows[0] + 2], 'the steps under their task', t.screen)
+  agents = t.ledger['agents'].keys
   t.click_text(/ 只写改动 +No M/, offset: 2)
   t.find_text('只写改动的说明。')
+  sleep 1
+  t.check(t.ledger['agents'].keys == agents, 'the text of a step starts no agent', t.ledger['agents'].keys)
+  t.click_text('[×]', offset: 1)
+  t.open_doc_n('search', '只写改动')
   ledger = t.saved('the N of the step') { |l| l['agents'].values.any? { |a| a['label'] == '只写改动' } }
   own = ledger['agents'].find { |_, a| a['label'] == '只写改动' }.first
   t.find_text("Search · N 只写改动 (#{own})")
+  t.check(!t.screen.include?('只写改动的说明。'), 'its >_ opens no document', t.screen)
   t.wait_for('its role prompt') { File.size?(t.peer(own, '.json')) }
   step_id = ledger['agents'][own]['node']
   told = t.role(own)[1]
@@ -131,24 +154,19 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   above = told[/先从上到下读它上面的文档，再读它自己：\n(.*?)\n\n/m, 1].to_s.lines.map(&:chomp)
   t.check(above.size == 3 && above.zip(['1. 仓库：', '2. project：', '3. task 的说明（第一个 step 之前那段）：']).all? { |line, level| line.start_with?(level) }, 'the documents above it, from the top', above)
   t.check(above.map { |line| File.read(line[%r{/.*}]) }.zip(['搜索索引库。', '核心。', '只写改动的部分。']).all? { |file, words| file.include?(words) }, 'as files it can open', above)
-  t.click_text('[×]', offset: 1)
-  t.wait_for('the step closed') { !t.screen.include?('只写改动的说明。') }
+  # A row with an N already: its text is still only the document, the center stays.
   t.keys('F7')
-  # The title of the task: its N with its own text, not its steps'; its `>_`: the N alone.
-  t.click_text(/ 增量更新 +No M/, offset: 2)
-  t.find_text("Search · N 增量更新 (#{n})")
-  t.find_text('只写改动的部分。')
-  t.check(!t.screen.include?('只写改动的说明。'), 'the head of the task alone', t.screen)
-  t.click_text('[×]', offset: 1)
   t.show('c-search')
+  t.keys('F7')
+  center = t.events('center').last
+  t.click_text(/ 增量更新 +No M/, offset: 2)
+  t.find_text('只写改动的部分。')
+  t.check(!t.screen.include?('只写改动的说明。') && t.events('center').last == center, 'the head of the task alone, the center as it was', t.screen)
+  t.click_text('[×]', offset: 1)
   t.open_doc_n('search', '增量更新')
   t.find_text("Search · N 增量更新 (#{n})")
   sleep 1
   t.check(!t.screen.include?('只写改动的部分。') && !t.screen.include?('[Edit]'), '>_ opens no document', t.screen)
-  t.open_doc_n('search', '只写改动')
-  t.find_text("Search · N 只写改动 (#{own})")
-  sleep 1
-  t.check(!t.screen.include?('只写改动的说明。'), 'nor on a step', t.screen)
   t.keys('F7')
   row = t.run(n, ['assign', task, '--new', 'indexer'])
   t.check(row['status'].zero? && row['out'].include?('新建了 m2「indexer」') && row['out'].include?('2 个没完成的 step 已发信给它'), 'assign --new', row)
@@ -323,13 +341,10 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.click_text(box, offset: 1)
   t.find_text('[✓] Show finished')
   ['✓ old +>_', '✓ legacy +>_', '✓ ddddd1', '✓ xxxxx1'].each { |line| t.find_text(/#{line}/) }
-  t.click_text(/✓ legacy/, offset: 2)
+  t.open_doc_n('main', 'legacy')
   ledger = t.saved('the finished task\'s N') { |l| l['agents'].values.any? { |a| a['node'] == 'workspace#p005/t001' } }
   late = ledger['agents'].find { |_, a| a['node'] == 'workspace#p005/t001' }.first
   t.check(ledger['agents'][late]['ns'] == 'main', 'written by nobody here: the NS it was opened in', ledger['agents'][late])
-  t.keys('F7')
-  t.find_text('Root / old / legacy')
-  t.click_text('[×]', offset: 1)
   t.keys('F7')
   t.find_text(/ ✓ legacy +In use >_/)
   t.click_text('[✓] Show finished', offset: 1)

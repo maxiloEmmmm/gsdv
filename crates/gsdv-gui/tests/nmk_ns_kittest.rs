@@ -140,7 +140,8 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     wait_for(&mut gui, "billing's tab M", 20, |h| find(h, "No M yet"));
     println!("PASS open NS: c-billing started and shown");
 
-    // 5. Tab N: the documents of Main; a click on the task creates and opens its N.
+    // 5. Tab N: the documents of Main; the text of the task shows it and starts nothing, its `>_`
+    // creates and opens its N.
     let row = find_exact(&gui, "Main", 0.0..1560.0).expect("Main row");
     click(&mut gui, row.center());
     wait_for(&mut gui, "Main shown", 20, |h| find(h, "m1 · alpha"));
@@ -153,7 +154,20 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         find_exact(h, "No M >_", 0.0..1560.0)?;
         find_exact(h, "work", 0.0..660.0)
     });
+    let before = nmk_events(&workspace, "start").len();
     click(&mut gui, task.center());
+    wait_for(&mut gui, "the document in a panel", 20, |h| {
+        find(h, "Root / work")
+    });
+    settle(&mut gui, 20);
+    assert!(read_nmk_ledger(&workspace)["agents"]["n2"].is_null());
+    assert_eq!(nmk_events(&workspace, "start").len(), before);
+    // The `>_` ends the words at the right edge of the same row.
+    let task = wait_for(&mut gui, "its row beside the panel", 20, |h| {
+        find_exact(h, "work", 0.0..660.0)
+    });
+    let words = find_exact(&gui, "No M >_", 0.0..1560.0).expect("the words of its row");
+    click(&mut gui, egui::pos2(words.right() - 6.0, task.center().y));
     wait_for(&mut gui, "the task's N in the ledger", 30, |_| {
         let agent = &read_nmk_ledger(&workspace)["agents"]["n2"];
         (agent["node"] == "nsws#pa01/ta01" && agent["label"] == "work").then_some(())
@@ -164,12 +178,13 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     let task = wait_for(&mut gui, "its row again", 20, |h| {
         find_exact(h, "work", 0.0..660.0)
     });
-    click(&mut gui, task.center());
+    let words = find_exact(&gui, "No M >_", 0.0..1560.0).expect("the words of its row");
+    click(&mut gui, egui::pos2(words.right() - 6.0, task.center().y));
     settle(&mut gui, 20);
     let started = nmk_events(&workspace, "start");
     let started = started.iter().filter(|row| row["agent"] == "n2").count();
     assert_eq!(started, 1, "one N per document, started once");
-    println!("PASS tab N: a click on a document creates and opens its N");
+    println!("PASS tab N: the text shows the document, >_ creates and opens its N");
     close(gui);
 
     // 6. Twelve NS. The names in sight and how many the arrows say are not.

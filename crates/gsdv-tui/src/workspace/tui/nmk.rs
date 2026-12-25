@@ -70,11 +70,11 @@ struct Pane {
     area: TuiRect,
 }
 
-/// The document or step a row stands for. Example: Open {node:
-/// "shop#p1/t1/a1"} -> Some("shop#p1/t1/a1"); Agent("n1") -> None.
+/// The document or step a row stands for. Example:
+/// Doc("shop#p1/t1/a1") -> Some("shop#p1/t1/a1"); Agent("n1") -> None.
 fn node_of(hit: &Hit) -> Option<&str> {
     match hit {
-        Hit::Node(node) | Hit::Doc(node) | Hit::Open { node, .. } => Some(node),
+        Hit::Node(node) | Hit::Doc(node) => Some(node),
         _ => None,
     }
 }
@@ -418,6 +418,11 @@ impl NmkTui {
                     self.click(hit, app);
                 }
             }
+            KeyCode::Char('o') if key.modifiers.is_empty() => {
+                if let Some(hit) = self.cursor_open() {
+                    self.click(hit, app);
+                }
+            }
             KeyCode::Tab if self.center() != Center::Empty => self.focus = Focus::Center,
             KeyCode::F(7) if key.modifiers.is_empty() => self.close(app),
             _ => {}
@@ -580,10 +585,6 @@ impl NmkTui {
                 self.act(NmkAction::OpenNode { ns, node }, app);
                 self.focus = Focus::Center;
             }
-            Hit::Open { node, n } => {
-                self.click(Hit::Doc(node.clone()), app);
-                self.click(n.map_or(Hit::Node(node), Hit::Agent), app);
-            }
             Hit::Fold(node) => {
                 if !self.side.unfolded.remove(&node) {
                     self.side.unfolded.insert(node);
@@ -656,13 +657,25 @@ impl NmkTui {
         })
     }
 
+    /// What the `>_` of the row under the keyboard cursor opens. Example: the cursor on task 导出 with
+    /// n3 -> Some(Agent("n3")); on a row without one -> None.
+    fn cursor_open(&self) -> Option<Hit> {
+        let cursor = self.side.cursor.as_ref()?;
+        let row = self.hits.iter().find(|(_, hit)| hit == cursor)?.0;
+        let mut on_row = self
+            .hits
+            .iter()
+            .filter(|(rect, _)| row.contains(rect.x, rect.y));
+        let open = on_row.find(|(_, hit)| matches!(hit, Hit::Agent(_) | Hit::Node(_)));
+        open.map(|(_, hit)| hit.clone())
+    }
+
     /// The agent a part stands for: an NS its main dialogue, an N or M row itself. Example:
     /// Agent("n1") -> Some("n1"); Pending(_) -> None.
     fn agent_of(&self, hit: &Hit) -> Option<String> {
         match hit {
             Hit::Ns(ns) => Some(self.model.as_ref()?.ns(ns)?.main.clone()),
             Hit::Agent(id) | Hit::Menu(id) => Some(id.clone()),
-            Hit::Open { n, .. } => n.clone(),
             _ => None,
         }
     }

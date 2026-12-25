@@ -56,17 +56,10 @@ pub(super) enum Hit {
     /// `>_` of a document or step of tab N without an N yet: its N is created and opens, e.g.
     /// Node("shop#p1/t1").
     Node(String),
-    /// The row of a document or step of tab N: its N opens (created when there is none) with its own
-    /// text beside it, e.g. Open {node: "shop#p1/t1", n: Some("n3")}.
-    Open {
-        /// The spec ID.
-        node: String,
-        /// Its N, once someone opened it.
-        n: Option<String>,
-    },
     /// The fold mark of a tree node, by spec ID (mouse only), or the box 「显示已完成」, e.g. Fold("shop#p1").
     Fold(String),
-    /// A tree node: its document opens in a panel, the center stays, e.g. Doc("shop#p1/t1").
+    /// The text of a document or step, in tab N as in 文档: it opens in a panel, no agent starts and
+    /// the center stays, e.g. Doc("shop#p1/t1").
     Doc(String),
     /// A file of a `docs/` folder: it shows in a panel, e.g. File("app/gsdv-spec/docs/a.md").
     File(std::path::PathBuf),
@@ -569,10 +562,8 @@ fn n_lines(
         let running = row.n.as_ref().is_some_and(|n| n.live.running);
         let state = row.n.as_ref().map_or(" ", |n| glyph(n.live));
         let hit = match (&row.n, row.node) {
-            (n, true) => Hit::Open {
-                node: row.key.clone(),
-                n: n.as_ref().map(|n| n.id.clone()),
-            },
+            // Its text is the document; its agent opens by the `>_`.
+            (_, true) => Hit::Doc(row.key.clone()),
             (Some(n), false) => Hit::Agent(n.id.clone()),
             (None, false) => Hit::Fold(row.key.clone()),
         };

@@ -18,6 +18,8 @@ pub(super) struct Row {
     pub(super) hit: Hit,
     /// The node its caret folds; None for a row without one.
     pub(super) fold: Option<String>,
+    /// What its `>_` opens, which `o` does too, e.g. Some(Agent("n3")); None: nothing of its own.
+    pub(super) open: Option<Hit>,
 }
 
 /// One scrolling list as last painted.
@@ -120,6 +122,7 @@ impl NmkGui {
             Key::End,
             Key::Tab,
             Key::Enter,
+            Key::O,
         ] {
             if !ui.input_mut(|input| input.consume_key(Modifiers::NONE, key)) {
                 continue;
@@ -128,6 +131,13 @@ impl NmkGui {
                 Key::Tab if terminal => self.keys.held = false,
                 Key::Tab => {}
                 Key::Enter => open = self.keys.cursor.clone(),
+                Key::O => {
+                    let rows = &self.keys.tab.rows;
+                    let row = rows
+                        .iter()
+                        .find(|row| Some(&row.hit) == self.keys.cursor.as_ref());
+                    open = row.and_then(|row| row.open.clone());
+                }
                 Key::ArrowUp | Key::ArrowDown => self.step(key == Key::ArrowDown),
                 Key::ArrowLeft | Key::ArrowRight => {
                     self.sideways(key == Key::ArrowRight, &model.ns);
@@ -248,9 +258,7 @@ impl NmkGui {
         }
         match hit {
             Hit::Tab(_) | Hit::Fold(_) => self.keys.held = true,
-            Hit::Ns(_) | Hit::Agent(_) | Hit::Node(_) | Hit::Open { .. } | Hit::Pending(_) => {
-                self.keys.held = false
-            }
+            Hit::Ns(_) | Hit::Agent(_) | Hit::Node(_) | Hit::Pending(_) => self.keys.held = false,
             _ => {}
         }
     }

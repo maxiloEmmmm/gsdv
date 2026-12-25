@@ -35,17 +35,10 @@ pub(super) enum Hit {
     /// `>_` of a document or step of tab N without an N yet: its N is created and opens, e.g.
     /// Node("shop#p1/t1").
     Node(String),
-    /// The row of a document or step of tab N: its N opens (created when there is none) with its own
-    /// text beside it.
-    Open {
-        /// The spec ID, e.g. "shop#p1/t1".
-        node: String,
-        /// Its N, once someone opened it.
-        n: Option<String>,
-    },
     /// The fold caret of a document node, by spec ID, or the box 「显示已完成」, e.g. Fold("shop#p1").
     Fold(String),
-    /// A document node: its document opens in a panel, the center stays, e.g. Doc("shop#p1/t1").
+    /// The text of a document or step, in tab N as in 文档: it opens in a panel, no agent starts and
+    /// the center stays, e.g. Doc("shop#p1/t1").
     Doc(String),
     /// A file of a `docs/` folder: it shows in a panel, e.g. File("app/gsdv-spec/docs/a.md").
     File(std::path::PathBuf),
@@ -62,7 +55,7 @@ pub(super) enum Hit {
     CloseCenter,
 }
 
-/// What stands at the right end of a row whose agent a click there opens.
+/// What stands at the right end of a row with an agent; a click there opens it.
 const OPEN: &str = ">_";
 
 /// How a plain line reads, e.g. Warn for 停摆.
@@ -117,6 +110,9 @@ enum Line {
         selected: bool,
         /// Dimmed text at the right edge, e.g. "In use >_"; empty shows none.
         trailing: String,
+        /// What a click on the `>_` in `trailing` does, e.g. Some(Agent("n3")) for the N of a
+        /// document; None: what the row does.
+        open: Option<Hit>,
     },
 }
 
@@ -297,6 +293,7 @@ fn n_lines(
                 selected: false,
                 key: row.key,
                 trailing: String::new(),
+                open: None,
             });
             continue;
         }
@@ -333,10 +330,8 @@ fn n_lines(
             },
             hit: match (&row.n, row.node) {
                 _ if row.file.is_some() => Hit::File(row.file.unwrap_or_default()),
-                (n, true) => Hit::Open {
-                    node: row.key.clone(),
-                    n: n.as_ref().map(|n| n.id.clone()),
-                },
+                // Its text is the document; its agent opens by the `>_`.
+                (_, true) => Hit::Doc(row.key.clone()),
                 (Some(n), false) => Hit::Agent(n.id.clone()),
                 (None, false) => Hit::Fold(row.key.clone()),
             },
@@ -344,6 +339,11 @@ fn n_lines(
                 .n
                 .as_ref()
                 .is_some_and(|n| model.center.agent() == Some(n.id.as_str())),
+            open: match (&row.n, row.node) {
+                (Some(n), _) => Some(Hit::Agent(n.id.clone())),
+                (None, true) => Some(Hit::Node(row.key.clone())),
+                (None, false) => None,
+            },
             key: row.key,
             trailing,
         });
@@ -452,6 +452,7 @@ fn doc_lines(
             hit,
             selected: false,
             trailing: String::new(),
+            open: None,
         };
         let at = match &doc.kind {
             DocKind::Node(at) => *at,
@@ -489,6 +490,7 @@ fn doc_lines(
             } else {
                 String::new()
             },
+            open: None,
         });
     }
     lines
@@ -585,11 +587,11 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                 Tone::Warn => Some(theme::warning()),
             };
             let font = egui_antd::ThemeMetrics::current(ui).font(egui_antd::Size::Small);
-            let open = ui
+            let mark = ui
                 .painter()
                 .layout_no_wrap(OPEN.to_owned(), font, theme::muted());
             // With what is around it: it is a small target.
-            let open = open.rect.width() + 12.0;
+            let mark = mark.rect.width() + 12.0;
             for line in lines {
                 let (response, row_hit) = match line {
                     Line::Head(text) => {
@@ -636,6 +638,7 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                         hit: row_hit,
                         selected,
                         trailing,
+                        open,
                     } => {
                         // Leaves carry an icon in the caret's slot so titles line up.
                         let options = egui_antd::TreeItemOptions {
@@ -659,16 +662,14 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                                 && response
                                     .interact_pointer_pos()
                                     .is_some_and(|pos| pos.x < caret);
-                            let on_open = trailing.ends_with(OPEN)
+                            let on_open = open.is_some()
                                 && response
                                     .interact_pointer_pos()
-                                    .is_some_and(|pos| pos.x > response.rect.right() - open);
+                                    .is_some_and(|pos| pos.x > response.rect.right() - mark);
                             *hit = Some(match row_hit {
                                 _ if on_caret => Hit::Fold(key.clone()),
                                 // `>_` opens the agent alone.
-                                Hit::Open { node, n } if on_open => {
-                                    n.clone().map_or(Hit::Node(node.clone()), Hit::Agent)
-                                }
+                                _ if on_open => open.clone().unwrap_or(row_hit.clone()),
                                 row_hit => row_hit.clone(),
                             });
                         }
@@ -681,6 +682,10 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                         Line::Node { fold, key, .. } => fold.map(|_| key.clone()),
                         _ => None,
                     },
+                    open: match line {
+                        Line::Node { open, .. } => open.clone(),
+                        _ => None,
+                    },
                 });
                 if keys.on(row_hit) {
                     super::app_nmk_keys::mark(ui, response.rect);
@@ -690,10 +695,10 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                 }
                 if response.secondary_clicked() {
                     match row_hit {
-                        Hit::Agent(id) | Hit::Open { n: Some(id), .. } => {
+                        Hit::Agent(id) => {
                             *hit = Some(Hit::Menu(id.clone()));
                         }
-                        Hit::Node(node) | Hit::Doc(node) | Hit::Open { node, .. } => {
+                        Hit::Node(node) | Hit::Doc(node) => {
                             *hit = Some(Hit::DocMenu(node.clone()));
                         }
                         _ => {}

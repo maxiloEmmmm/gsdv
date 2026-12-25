@@ -131,7 +131,7 @@ module NmkV2Nav
     keys('F7')
     sleep 0.2
     tab(ns, 'N')
-    x, y, line = find_text(/[ ○●◐?!] #{Regexp.escape(title)} .*>_/)
+    x, y, line = find_text(/[ ○●◐?!✓] #{Regexp.escape(title)} .*>_/)
     open = line.rindex('>_')
     click(cells(line[0, open]) + 1, y)
   end
