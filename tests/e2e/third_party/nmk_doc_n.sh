@@ -21,7 +21,8 @@
 #      node alone; `assign` settles the item of its node; a project changed above a pending item
 #      takes it in;
 #   4. finished projects, tasks and steps show only while the box of tab N is ticked, also with an
-#      N; a click on one opens its N; a renamed document renames its N;
+#      N; a click on one opens its N; a renamed document renames its N, whose role
+#      file follows while it runs;
 #   5. a ledger of an older gsdv: items for repository, project and task become one, items with
 #      nothing to do and proposals go.
 # Example: tests/e2e/third_party/nmk_doc_n.sh [path/to/gsdv]
@@ -94,7 +95,8 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   agent = t.ledger['agents'][n]
   t.check(agent.values_at('ns', 'role', 'label') == ['search', 'n', '增量更新'], 'its NS, role and name', agent)
   t.wait_for('the N started') { File.size?(t.peer(n, '.json')) && t.rows(n, '.inputs').any? }
-  prompt = t.argv(n).join("\n")
+  line, prompt = t.role(n)
+  t.check(line.lines.size == 1 && !line.include?('nmk rules') && !line.include?(task), 'one line, the rest is in the file', line)
   document = prompt[/文件 (\S+?)（只读/, 1]
   t.check(prompt.include?("你是这份 task 文档的 N：#{task}「增量更新」") && document && File.read(document).include?('只写改动的部分。'), 'the role prompt names the document and its file', prompt)
   first = t.rows(n, '.inputs')
@@ -124,9 +126,9 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.find_text("Search · N 只写改动 (#{own})")
   t.wait_for('its role prompt') { File.size?(t.peer(own, '.json')) }
   step_id = ledger['agents'][own]['node']
-  told = t.argv(own).join
+  told = t.role(own)[1]
   t.check(told.include?("你是这个 step 的 N：#{step_id}「只写改动」"), 'told its step', told)
-  above = told[/先从上到下读它上面的文档：([^。]*)。/, 1].to_s.split('；')
+  above = told[/先从上到下读它上面的文档，再读它自己：\n(.*?)\n\n/m, 1].to_s.lines.map(&:chomp)
   t.check(above.size == 3 && above.zip(['1. 仓库：', '2. project：', '3. task 的说明（第一个 step 之前那段）：']).all? { |line, level| line.start_with?(level) }, 'the documents above it, from the top', above)
   t.check(above.map { |line| File.read(line[%r{/.*}]) }.zip(['搜索索引库。', '核心。', '只写改动的部分。']).all? { |file, words| file.include?(words) }, 'as files it can open', above)
   t.click_text('[×]', offset: 1)
@@ -200,7 +202,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.open_doc_n('search', 'index')
   whole = t.saved('the N of the repository') { |l| l['agents'].find { |_, a| a['node'] == 'index' } }['agents'].find { |_, a| a['node'] == 'index' }.first
   t.wait_for('its role prompt') { File.size?(t.peer(whole, '.json')) }
-  prompt = t.argv(whole).join
+  prompt = t.role(whole)[1]
   t.check(prompt.include?('你是这份仓库规格文档的 N：index') && prompt.include?("这个仓库只有一个 project：#{project}「core」") && prompt.include?('当成一份'), 'told of its only project', prompt)
   t.keys('F7')
   t.tab('search', 'Documents')
@@ -335,6 +337,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.check(!upper.().include?('legacy'), 'hidden again, also with an N', t.screen)
   t.check(system(t.git_env, 'git', '-C', t.workspace, 'mv', "#{done}/t001.task-legacy.md", "#{done}/t001.task-archive.md"), 'rename')
   ledger = direct.('the N follows its document', {"#{done}/t001.task-archive.md" => steps.('archive', 'ddddd1').sub('[ ]', '[x]')}) { |l| l.dig('agents', late, 'label') == 'archive' }
+  t.wait_for('the role file of the running N follows too') { t.role(late)[1].include?('task-archive.md') && t.role(late)[1].include?('「archive」') }
   puts 'ok finished documents and steps only with the box ticked, still clickable; an N is named after its document'
 
   # 5. What an older gsdv left.

@@ -468,7 +468,7 @@ NmkV2Tui.run('tui-many', MANY) do |t|
   ledger = t.saved('the project\'s N') { |l| l['agents'].values.any? { |a| a['node'] == 'workspace#p002' } }
   t.check(ledger['agents']['n2'].values_at('label', 'node') == ['导出', 'workspace#p002'], 'the N of the project itself', ledger['agents']['n2'])
   t.find_text('Main · N 导出 (n2)')
-  t.wait_for('its role prompt') { File.size?(t.peer('n2', '.json')) && t.argv('n2').join.include?('你是这份 project 文档的 N：workspace#p002「导出」') }
+  t.wait_for('its role prompt') { File.size?(t.peer('n2', '.json')) && t.role('n2')[1].include?('你是这份 project 文档的 N：workspace#p002「导出」') }
   # The keyboard: Right enters the rows (workspace, shop, 导入) and unfolds the one under the cursor,
   # also one with an N; Left folds, then goes back to the tabs; PageDown goes through the tasks.
   t.keys('F7')

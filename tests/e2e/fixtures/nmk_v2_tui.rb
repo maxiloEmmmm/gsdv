@@ -151,6 +151,14 @@ class NmkV2Tui
     JSON.parse(JSON.parse(File.read(peer(id, '.json'))).fetch('argv'))
   end
 
+  # What agent `id` was told it is: the one line it was launched with, and its role file. Example:
+  # role('n1') -> ["你是 gsdv NMK 的 N：n1 … Read this first: /…/prompts/n1.md …", "gsdv 的命令一律 …"].
+  def role(id)
+    given = argv(id).find { |arg| arg.include?('你是 gsdv NMK') } or raise "#{id} was not told who it is: #{argv(id)}"
+    file = given[%r{Read this first: (/\S+/prompts/#{Regexp.escape(id)}\.md) }, 1] or raise "no role file: #{given}"
+    [given, File.read(file)]
+  end
+
   # The ledger as last written, e.g. ledger.dig('agents', 'm1', 'stopped_by_main').
   def ledger
     JSON.parse(File.read(@ledger_path))

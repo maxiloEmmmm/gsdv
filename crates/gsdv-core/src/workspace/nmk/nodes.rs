@@ -16,6 +16,7 @@ mod connect;
 mod input;
 mod lifecycle;
 mod nudge;
+mod role_file;
 mod role_prompt;
 mod spin;
 mod terminal;
@@ -94,6 +95,9 @@ pub struct WorkspaceNodes {
     /// Documents loads installed so far: what is made from the documents is made again after one.
     /// Written only by `install_nmk_requirements`.
     pub(super) loads: u64,
+    /// The load and ledger revision the role files were compared with last. Written only by
+    /// `nodes/role_file.rs`.
+    pub(super) roles_at: Option<(u64, u64)>,
     /// The looks at the `docs/` folders. Written only by `probe.rs`.
     pub(super) docs: super::probe::DocsWatch,
     /// When expired evidence was last swept, e.g. Some(20 min ago); written only by
@@ -151,6 +155,9 @@ pub struct LiveNode {
     /// The 待确认 items on their way into its dialogue, e.g. ["d1"]; once there they are the agent's
     /// `told`. Written only by `pending.rs`.
     pub(super) telling: std::collections::BTreeSet<String>,
+    /// What its role file says ([`role_prompt::text`]). Written at launch, then only by
+    /// `role_file.rs`.
+    pub(super) role_text: String,
     /// Its last turn edge or user input (or its launch), e.g. 3 min ago: an unshown N or main
     /// dialogue idle this long is stopped.
     active_at: std::time::Instant,
@@ -355,6 +362,7 @@ impl WorkspaceRuntime {
         self.nmk_release_spec_replies(path);
         if let Some(index) = self.slot_index_by_path(path) {
             self.nmk_follow_docs(index);
+            self.nmk_follow_roles(index);
             self.nmk_line_loaded(index);
         }
         self.mark_render_dirty();
@@ -424,7 +432,7 @@ impl WorkspaceRuntime {
 
     /// Start agent `id` unless its process runs: its CLI, model and provider from the NMK
     /// settings (`choice.rs`), its recorded session resumed or, where they cannot, handed over to
-    /// a new one, its role prompt inline. Every process of an earlier generation goes first, one
+    /// a new one, one line of who it is and its role file (`role_file.rs`). Every process of an earlier generation goes first, one
     /// still ending (`ending`) as well as one a crash of the agent or of gsdv left behind, so two
     /// never share a session. While a check has to answer first it is refused (`start_wait.rs`
     /// keeps what asked for it).
@@ -479,12 +487,8 @@ impl WorkspaceRuntime {
             effort,
             provider,
         } = choice.role;
-        let about = agent.node.as_deref().map(|node| {
-            let view = slot.nmk.as_ref();
-            let documents = view.map_or(&[][..], |view| &view.requirements);
-            role_prompt::about(node, documents, &ws.path)
-        });
-        let prompt = role_prompt::role_prompt(id, role, &agent.label, &ns_label, about.as_deref());
+        let who = role_prompt::who(id, role, &agent.label, &ns_label);
+        let role_text = self.nmk_role_text(index, id).unwrap_or_default();
         let path = ws.path.clone();
         let mut metadata = TerminalWorkspaceMetadata::from_workspace(ws);
         metadata.name = format!("{} · {}", ns_label, agent.label);
@@ -542,6 +546,11 @@ impl WorkspaceRuntime {
         let launch_env = env.clone();
         let leftovers = crate::nmk_procs::agent_prefix(&path, id);
         let say_dir = crate::nmk_worktree::workspace_dir(&path);
+        let role_file = say_dir
+            .as_ref()
+            .map(|dir| role_file::RoleFile::new(dir, id, role_text.clone()));
+        // What it is told when the file cannot be: unreadable beats not started.
+        let whole = format!("{who}\n{role_text}");
         let ending = self.slots[index]
             .nmk
             .as_mut()
@@ -561,6 +570,16 @@ impl WorkspaceRuntime {
                     tmp.display()
                 );
             }
+            let prompt = match &role_file {
+                Some(file) => match file.write().await {
+                    Ok(()) => role_prompt::line(&who, &file.path),
+                    Err(error) => {
+                        log::warn!("role file {}: {error}", file.path.display());
+                        whole
+                    }
+                },
+                None => whole,
+            };
             let first_prompt = match (first_prompt, &say_dir) {
                 (Some(text), Some(dir)) => {
                     let line = crate::nmk_say::say(dir, &format!("{launch_id}-start"), text).await;
@@ -629,6 +648,7 @@ impl WorkspaceRuntime {
                 launched: std::time::Instant::now(),
                 unconnected: false,
                 telling: Default::default(),
+                role_text,
                 active_at: std::time::Instant::now(),
                 launch,
             },

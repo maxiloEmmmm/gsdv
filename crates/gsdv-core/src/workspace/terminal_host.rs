@@ -114,7 +114,8 @@ impl TerminalBackend {
 /// What an NMK agent launch adds to its CLI, e.g. m1: its role prompt, role M, its process
 /// env and the nudge as first prompt.
 pub struct NmkLaunch<'a> {
-    /// Developer instructions naming the agent and its rules, e.g. "你是 gsdv NMK 的 M：m1 …".
+    /// Developer instructions: one line of who it is and the file with its role, e.g. "你是 gsdv NMK 的
+    /// M：m1 … Read this first: /…/prompts/m1.md …".
     pub role_prompt: &'a str,
     /// Its role, which picks the Codex subagent flags, e.g. M.
     pub role: crate::nmk_ledger::AgentRole,
@@ -185,7 +186,7 @@ impl WorkspaceTerminalHost {
         .then(|| crate::terminal_launch::continue_note(&workspace.continue_sessions))
         .flatten();
         // The one place gsdv's developer instructions go, for NMK agents and plain agents
-        // alike, inline: the role prompt (a few lines), then the continue note. Codex gets them
+        // alike, inline: the role line, then the continue note, each naming a file. Codex gets them
         // after the user's own value (its `-c` replaces the config's); Claude appends them to
         // its system prompt.
         // Example: plain Codex after a switch -> `-c developer_instructions="<user>\n\n[gsdv] …"`.

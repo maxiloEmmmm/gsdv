@@ -312,6 +312,7 @@ impl WorkspaceRuntime {
             self.nmk_follow_active(index);
             self.nmk_stamp_states(index);
             self.nmk_follow_docs(index);
+            self.nmk_follow_roles(index);
         }
         self.nmk_reconcile_all();
         for index in 0..self.slots.len() {

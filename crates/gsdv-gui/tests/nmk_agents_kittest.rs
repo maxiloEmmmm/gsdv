@@ -90,8 +90,8 @@ fn nmk_role_settings_and_agent_actions() {
     let n1 = wait_for(&mut gui, "n1's row", 30, |h| find(h, "n1 · ui"));
     click(&mut gui, n1.center());
     let args = wait_for(&mut gui, "n1's launch", 60, |_| argv(&peers, "n1"));
-    // Its first prompt names the file with what it is told.
-    let file = args.split("Read this first: ").nth(1);
+    // Its first prompt, after the line with its role file, names the file with what it is told.
+    let file = args.split("Read this first: ").nth(2);
     let file = file
         .and_then(|rest| rest.split('"').next())
         .expect("the file");
