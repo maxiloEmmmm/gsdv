@@ -68,11 +68,17 @@ References use paper style: cite `[n]` in the text and give entry n in an ordere
 
 ## What each document says
 
-- **Project root**: the outcome and who needs it, how the current system works, target behavior and boundaries, shared contracts and external dependencies, and how the project is accepted across tasks. Link the design docs that set those boundaries. For a migration, list existing user flows and platform capabilities, including what is explicitly deferred.
+Every level has its own content, and one thing is written in one place: at the narrowest level that covers everything it holds for. An agent reads the documents above its own first, so a lower one refers to an upper one instead of repeating it; where they differ, the narrower one holds.
+
+- **Repository root**: what the repository is for, and what holds for all of its projects.
+- **Project root**: the outcome and who needs it, its boundaries, what its tasks share (contracts, external dependencies), and how the project is accepted across tasks. For a migration, list existing user flows and platform capabilities, including what is explicitly deferred. Nothing about how a single task behaves.
+- **Task introduction**: what the feature is for and who uses it, its boundaries, prerequisites or overlap with other tasks, and what several of its steps share. No behavior rules, failure cases or acceptance: those are the step's.
+- **Step body — the behavior spec**, in full: what to implement or verify, the rules, relevant files or entry points when known, constraints, and concrete acceptance: setup, action and observable result for the normal path and each significant failure or boundary case of the product behavior asked for, with the platform or fixture where it matters. State any unresolved choice exactly, with its impact. A simple change can be short if behavior and acceptance stay clear.
+- **`docs/`**: research, Q&A, diagrams, long material. The other documents only refer to it.
+
+Writing something further down means moving it: take it out above, and check that nothing was lost on the way.
+
 - **Standing facts and rules**: a step, task introduction, project root or coordination item may hold `## 测试环境` (which machines, accounts, service addresses the work is tested on) and `## 约定` (standing permissions, e.g. `test_ 开头的测试账号可随时清理，不用问`), one line each, in the narrowest document that covers every piece of work they apply to; where two levels state the same key, the narrower one holds. Agents read them before asking, so a fact written there is not asked again. In NMK they are written only through `gsdv nmk fact` (one line per fact, the same key replaces the old line). A case never names a machine: `实测 导出 case`, not `实测 lab-a 导出 case`; where it runs is the `## 测试环境` line.
-- What a repository root, project root or task introduction says is read by every agent that works below it: write shared goals, boundaries and contracts there once, and do not repeat them in the steps. Where a narrower document says otherwise, the narrower one holds.
-- **Task introduction**: one feature or flow from the user's side: starting state, entry point, expected behavior, failure cases, deliverables, prerequisites or overlap with other tasks, and how the whole flow is accepted.
-- **Step body — the behavior spec**: what to implement or verify, relevant files or entry points when known, constraints, and concrete acceptance: setup, action and observable result for the normal path and each significant failure or boundary case of the product behavior asked for, with the platform or fixture where it matters. State any unresolved choice exactly, with its impact. A simple change can be short if behavior and acceptance stay clear.
 - **Step verification cases**: at most one verification section per step, each `####` one case whose title ends with `case`. Do not write case IDs: gsdv adds one after the title (`#### 首屏加载 case {#k3f9}`), at the latest when work on the step starts; keep an existing one as it is when you edit. A case states setup, action and observable result; a performance requirement states its threshold in the body. That is all a case has: no title prefixes, no field saying how it is verified. The developer says how at delivery (a command gsdv runs, evidence from a test machine, or reading the code); a standing rule about that belongs in `## 约定`, e.g. `前端不留可重复运行的测试脚本`:
 
   ```markdown
@@ -89,7 +95,7 @@ References use paper style: cite `[n]` in the text and give entry n in an ordere
 
 Check before handing off: could another agent make the same scope decisions from the document, and could a reviewer verify the result independently? If either would guess about product behavior, fill the gap from the source and docs you have read.
 
-Example: "fix the login screen" becomes: from an expired session, opening a protected page shows the login prompt and keeps the destination; a successful login returns there; an invalid login keeps the prompt and shows a retryable error; verify both paths from the same protected page with an expired test session.
+Example: "fix the login screen" becomes a step that says: from an expired session, opening a protected page shows the login prompt and keeps the destination; a successful login returns there; an invalid login keeps the prompt and shows a retryable error; verify both paths from the same protected page with an expired test session.
 
 ## The user's words are the scope
 
@@ -119,6 +125,8 @@ Write several steps only when one cannot do:
 
 None of these is a reason: the parts could be accepted or built separately, the discussion went through them as separate topics, the text is long, there are many cases. After a long discussion, ask what is delivered at the end, not which topics were talked about.
 
+Create the step as soon as it is clear what is delivered, and write each settled conclusion into it from then on; do not collect them in the task introduction first. In NMK a new step is inactive, so nobody starts on it.
+
 Before writing two or more, tell the user in one sentence how many, and why one step cannot do; write them after the user agreed. The same before dividing a step that exists; the original keeps its ID for what it still covers. A smoke or research run that covers part of the acceptance leaves the step open as it is.
 
 Every step is accepted on its own, before it lands. A case that can only be verified with other parts running together (they must be built, deployed or operated as one) is not that part's case: write it in a step under the coordination item that references those parts, and mark the parts as its prerequisites (`（前置：…）`), so it lands only after they are done. Each part keeps the cases it can verify alone, e.g. a page's behavior on a local development server, while the end-to-end flow across services is the coordination step's case.
@@ -126,7 +134,7 @@ Every step is accepted on its own, before it lands. A case that can only be veri
 <route>
 <r.next>
   1. Find the first unchecked step across all project tasks, ordered by project name and task name.
-  2. Read the project, task and step. Fill missing behavior and acceptance before working.
+  2. Read the project, task and step. Fill missing behavior and acceptance in the step before working.
   3. Check how far the implementation of this step has progressed, then continue from the step title and body.
   4. Tick the step only when it is implemented and every acceptance condition passed.
   5. If entry args include loop:true, repeat r.next after each completed step; stop when no unchecked step remains or the step is blocked by an unresolved choice stated in the document.
