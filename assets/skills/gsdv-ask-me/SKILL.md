@@ -33,6 +33,7 @@ loop
   - 2 Planning the questions
   Plan this batch from my earlier answers and questions, at most 5 at a time.
   Answer each question yourself first; I reply with a diff, and what I do not mention is right as you answered it.
+  Exception: a choice that creates, splits, merges or deletes documents or work, or that cannot be undone, is confirmed only when I name it. If I left it out, ask it again on its own.
   Start each question with [$type], the kind of situation it is about.
   Use color in the text where it helps, so that the points stand out while reading.
 

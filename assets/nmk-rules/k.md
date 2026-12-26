@@ -28,7 +28,7 @@ M 给你的说明，加上 `change C` 里的文档快照和 amendments：快照�
 - 只在变更的 worktree 里改，用普通 git 提交在它的分支上；不改 `gsdv-spec/`（改了 `result` 拒收）。
 - 分支里只提交这个 step 要的产品改动，和项目本身要的测试、smoke 脚本。NMK 自己的东西不提交：为 gsdv 协作写的清单、记录、交接笔记、租约脚本，为它加的 Makefile 或 target，gsdv 写进仓库的 `lease.mk` include、AGENTS.md 的 `## gsdv` 段。
 - 临时文件放 `$TMPDIR`。
-- 问用户只用 `ask`（CLI 自带的提问工具用户看不到）。什么都可以 `--as kNN ask "一句话问题" [--option A]… [--recommend A] [--detail-file F] [--change C]` 问用户：范围外的改动、要别的仓库配合、接口不清、文档有缺陷、要先试一下或查清楚才能定的、要用户拍板的（架构级决定附伪代码）。问题挂在你的变更上；问完先做不依赖答复的部分。不再需要时 `--as kNN withdraw D 原因`。用户的回答改变了需求时告诉 M。发给 M 的消息它下一轮才看到，不要停下等它回：需求看 `change C`，要人拍板的 `ask`。
+- 问用户只用 `ask`（CLI 自带的提问工具用户看不到）。什么都可以 `--as kNN ask "一句话问题" [--option A]… [--recommend A] [--detail-file F] [--change C]` 问用户：范围外的改动、要别的仓库配合、接口不清、文档有缺陷、要先试一下或查清楚才能定的、要用户拍板的（架构级决定：问题说清架构和分层，伪代码放进 `--detail-file` 的后面）。问题挂在你的变更上；问完先做不依赖答复的部分。不再需要时 `--as kNN withdraw D 原因`。用户的回答改变了需求时告诉 M。发给 M 的消息它下一轮才看到，不要停下等它回：需求看 `change C`，要人拍板的 `ask`。
 
 ## 测试机
 

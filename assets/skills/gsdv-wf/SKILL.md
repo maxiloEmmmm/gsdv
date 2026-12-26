@@ -125,9 +125,9 @@ Write several steps only when one cannot do:
 
 None of these is a reason: the parts could be accepted or built separately, the discussion went through them as separate topics, the text is long, there are many cases. After a long discussion, ask what is delivered at the end, not which topics were talked about.
 
-Create the step as soon as it is clear what is delivered, and write each settled conclusion into it from then on; do not collect them in the task introduction first. In NMK a new step is inactive, so nobody starts on it.
+As soon as it is clear what is delivered, ask the user to open the step, and write each settled conclusion into it from then on; do not collect them in the task introduction first. In NMK a new step is inactive, so nobody starts on it.
 
-Before writing two or more, tell the user in one sentence how many, and why one step cannot do; write them after the user agreed. The same before dividing a step that exists; the original keeps its ID for what it still covers. A smoke or research run that covers part of the acceptance leaves the step open as it is.
+Opening, dividing, merging or deleting a step (a task or project too) needs the user's explicit yes to exactly that. Say in one sentence which one and why, for several also why one step cannot do, and write after the yes. A question the user left unmentioned, or an "ok to the rest", is not that yes: ask it again on its own. When the user asked for the step in the first place, no second question is needed. After a division the original keeps its ID for what it still covers. A smoke or research run that covers part of the acceptance leaves the step open as it is.
 
 Every step is accepted on its own, before it lands. A case that can only be verified with other parts running together (they must be built, deployed or operated as one) is not that part's case: write it in a step under the coordination item that references those parts, and mark the parts as its prerequisites (`（前置：…）`), so it lands only after they are done. Each part keeps the cases it can verify alone, e.g. a page's behavior on a local development server, while the end-to-end flow across services is the coordination step's case.
 
