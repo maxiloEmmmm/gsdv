@@ -6,8 +6,9 @@ use super::app_nmk::NmkGui;
 use super::app_nmk_keys::{Keys, Row, Rows};
 use super::*;
 use gsdv_core::ago::ago;
+use gsdv_core::nmk_model::NmkFolds;
 use gsdv_core::nmk_read::{Flight, Live};
-use gsdv_core::nmk_view::{DocKind, MenuEntry, NmkView, NsView, QuestionView};
+use gsdv_core::nmk_view::{DocKind, MenuEntry, NmkView, NsView, QuestionView, Shown};
 
 /// Width of the tab column in points, e.g. "Documents".
 const TAB_WIDTH: f32 = 84.0;
@@ -106,8 +107,10 @@ enum Line {
         icon: egui_antd::OfficialIcon,
         /// The icon's own color, e.g. green for an idle N; None: the text's.
         icon_color: Option<egui::Color32>,
-        /// The caret has its own place before the icon, e.g. in a tab N with rows that fold.
+        /// The caret has its own place before the icon, as in tab N.
         caret_slot: bool,
+        /// It is closed and hides the open agent's row: a bar at its left edge says so.
+        hides: bool,
         /// What a click beside the caret does, e.g. Doc("shop#p1/t1").
         hit: Hit,
         /// Highlighted: what the center shows.
@@ -120,13 +123,33 @@ enum Line {
     },
 }
 
+impl Line {
+    /// Whether it is the open agent's row or the closed one that hides it.
+    fn has_center(&self) -> bool {
+        match self {
+            Self::Row { selected, .. } => *selected,
+            Self::Node {
+                selected, hides, ..
+            } => *selected || *hides,
+            _ => false,
+        }
+    }
+}
+
+/// The bar beside what has the open agent out of sight: a closed row, the tab of another NS.
+/// Example: a closed task that hides n5 -> a blue bar at its left edge.
+pub(super) fn hides_bar(ui: &Ui, rect: Rect) {
+    let bar = Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height()));
+    ui.painter().rect_filled(bar, 1.0, theme::primary());
+}
+
 /// Paint the left part into `ui` and report a click into `hit`. Example: Main with tab N ->
 /// "Main", "?1 Δ0", "N", "M", "Documents", "n1 · ui" ">_", …, "Pending (1)", "Main",
 /// "d1 m1 …".
 pub(super) fn side(
     ui: &mut Ui,
     model: &NmkView,
-    state: &mut NmkGui,
+    (state, folds): (&mut NmkGui, &NmkFolds),
     language: AppLanguage,
     hit: &mut Option<Hit>,
 ) {
@@ -150,7 +173,7 @@ pub(super) fn side(
                     .size(Size::remainder())
                     .horizontal(|mut strip| {
                         strip.cell(|ui| tabs(ui, state, language, hit));
-                        strip.cell(|ui| tab_rows(ui, model, state, language, hit));
+                        strip.cell(|ui| tab_rows(ui, model, (state, folds), language, hit));
                     });
             });
             strip.cell(|ui| {
@@ -158,7 +181,8 @@ pub(super) fn side(
             });
             strip.cell(|ui| {
                 let lines = bottom_lines(model, language);
-                state.keys.list = paint_lines(ui, "nmk-pending-list", &lines, &state.keys, hit);
+                let cursor = (&state.keys, false);
+                state.keys.list = paint_lines(ui, "nmk-pending-list", &lines, cursor, hit);
                 state.keys.follow = false;
             });
         });
@@ -196,7 +220,7 @@ fn tabs(ui: &mut Ui, state: &NmkGui, language: AppLanguage, hit: &mut Option<Hit
 fn tab_rows(
     ui: &mut Ui,
     model: &NmkView,
-    state: &mut NmkGui,
+    (state, folds): (&mut NmkGui, &NmkFolds),
     language: AppLanguage,
     hit: &mut Option<Hit>,
 ) {
@@ -207,11 +231,18 @@ fn tab_rows(
     // The main dialogue has no row of its own in the tabs: what it needs comes first in each.
     let mut lines: Vec<Line> = note_lines(ns, &ns.main).collect();
     lines.extend(match state.tab {
-        Tab::N => n_lines(model, ns, &state.unfolded, language),
+        Tab::N => n_lines(model, ns, folds, language),
         Tab::M => m_lines(model, ns, language),
-        Tab::Documents => doc_lines(model, ns, &state.unfolded, language),
+        Tab::Documents => doc_lines(model, ns, folds, language),
     });
-    state.keys.tab = paint_lines(ui, "nmk-tab-rows", &lines, &state.keys, hit);
+    // The open agent's row comes into view once: then the wheel is the user's.
+    let center = model.center.agent();
+    let own = lines.iter().any(Line::has_center);
+    let reveal = own && state.revealed.as_deref() != center;
+    if reveal {
+        state.revealed = center.map(str::to_owned);
+    }
+    state.keys.tab = paint_lines(ui, "nmk-tab-rows", &lines, (&state.keys, reveal), hit);
 }
 
 /// A tab's name, e.g. Documents -> "Documents" (文档 in Chinese).
@@ -282,25 +313,18 @@ fn flight_line(lead: &str, flight: &Flight, language: AppLanguage) -> Line {
     Line::Text(text, tone)
 }
 
-/// The N tab ([`NmkView::n_lines`]): each document with its N's state as a colored icon and
-/// `>_` at the right edge, the other N; a launch failure under
-/// its N; first the box that shows the finished ones. Example: ["Show finished (2)" (off), "shop"
-/// ">_", "导出" "Active >_"].
-fn n_lines(
-    model: &NmkView,
-    ns: &NsView,
-    unfolded: &BTreeSet<String>,
-    language: AppLanguage,
-) -> Vec<Line> {
-    let rows = model.n_lines(ns, unfolded, language);
+/// The N tab ([`NmkView::n_lines`]): the box that shows the finished ones, each document with its
+/// caret, its N's state as a colored icon and `>_` at the right edge, the other N; a launch failure
+/// under its N. A closed row says what is under it. Example: ["Show finished (2)" (off), "shop"
+/// ">_", "导出" "7 Developing Active >_"].
+fn n_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage) -> Vec<Line> {
+    let rows = model.n_lines(ns, folds, language);
     if rows.is_empty() {
         return vec![Line::Text(
             i18n::text(language, "No N yet").to_owned(),
             Tone::Muted,
         )];
     }
-    // A row that folds shows its N's state too: the caret has a place of its own then.
-    let caret_slot = rows.iter().any(|row| row.fold.is_some());
     let mut lines = Vec::new();
     for row in rows {
         if let Some(ticked) = row.check {
@@ -312,6 +336,7 @@ fn n_lines(
                 icon: outlined(if ticked { "check-square" } else { "border" }),
                 icon_color: None,
                 caret_slot: false,
+                hides: false,
                 hit: Hit::Fold(row.key.clone()),
                 selected: false,
                 key: row.key,
@@ -321,36 +346,52 @@ fn n_lines(
             continue;
         }
         let running = row.n.as_ref().is_some_and(|n| n.live.running);
-        let trailing = match &row.n {
-            _ if row.no_m => format!("{} >_", i18n::text(language, "No M")),
-            None if !row.node => String::new(),
-            _ => ">_".to_owned(),
+        let live = row.live();
+        let below = row.below.clone().unwrap_or_default();
+        let steps = match below.steps {
+            0 => String::new(),
+            steps => steps.to_string(),
         };
-        let trailing = match &row.state {
-            _ if row.no_m => trailing,
-            Some(state) => format!("{state} {trailing}").trim_start().to_owned(),
-            None if row.active => format!("{} {trailing}", i18n::text(language, "Active")),
-            None => trailing,
-        };
+        let word = |on: bool, word| if on { i18n::text(language, word) } else { "" };
+        // (The UI fonts have no ↻.)
+        let trailing = [
+            steps.as_str(),
+            word(row.no_m, "No M"),
+            &below.progress("Δ"),
+            row.state.as_deref().filter(|_| !row.no_m).unwrap_or(""),
+            word(row.active && !row.no_m, "Active"),
+            if row.node || row.n.is_some() {
+                OPEN
+            } else {
+                ""
+            },
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+        let selected = row.shown == Some(Shown::Here);
         lines.push(Line::Node {
             text: row.text,
             tone: match row.n {
                 _ if row.no_m => Tone::Warn,
+                _ if selected => Tone::Normal,
                 Some(_) if !running => Tone::Muted,
                 None if !row.node || row.state.is_some() => Tone::Muted,
                 _ => Tone::Normal,
             },
             depth: row.depth,
             fold: row.fold,
-            icon: match &row.n {
-                Some(n) => live_icon(n.live),
+            icon: match live {
+                Some(live) => live_icon(live),
                 None if row.state.is_some() => outlined("unordered-list"),
                 None if row.folder => outlined("folder"),
                 None if row.file.is_some() => outlined("file-markdown"),
                 None => outlined("file-text"),
             },
-            icon_color: row.n.as_ref().map(|n| live_color(n.live)),
-            caret_slot,
+            icon_color: live.map(live_color),
+            caret_slot: true,
+            hides: row.shown == Some(Shown::Below),
             hit: match (&row.n, row.node) {
                 _ if row.file.is_some() => Hit::File(row.file.unwrap_or_default()),
                 // Its text is the document; its agent opens by the `>_`.
@@ -358,10 +399,7 @@ fn n_lines(
                 (Some(n), false) => Hit::Agent(n.id.clone()),
                 (None, false) => Hit::Fold(row.key.clone()),
             },
-            selected: row
-                .n
-                .as_ref()
-                .is_some_and(|n| model.center.agent() == Some(n.id.as_str())),
+            selected,
             open: match (&row.n, row.node) {
                 (Some(n), _) => Some(Hit::Agent(n.id.clone())),
                 (None, true) => Some(Hit::Node(row.key.clone())),
@@ -451,14 +489,9 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
 
 /// 文档: the NS's unfinished document tree and its `docs/` folders (folded until unfolded). Example: ["workspace"
 /// (folded)].
-fn doc_lines(
-    model: &NmkView,
-    ns: &NsView,
-    unfolded: &BTreeSet<String>,
-    language: AppLanguage,
-) -> Vec<Line> {
+fn doc_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage) -> Vec<Line> {
     let mut lines = Vec::new();
-    for doc in model.doc_lines(ns, unfolded) {
+    for doc in model.doc_lines(ns, folds) {
         let (depth, fold) = (doc.depth, doc.fold);
         let plain = |icon, hit| Line::Node {
             text: doc.title.clone(),
@@ -469,6 +502,7 @@ fn doc_lines(
             icon: outlined(icon),
             icon_color: None,
             caret_slot: false,
+            hides: false,
             hit,
             selected: false,
             trailing: String::new(),
@@ -505,6 +539,7 @@ fn doc_lines(
             icon: outlined(if row.reference { "link" } else { "file-text" }),
             icon_color: None,
             caret_slot: false,
+            hides: false,
             hit: Hit::Doc(row.node.clone()),
             selected: false,
             trailing: if no_m {
@@ -591,8 +626,15 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
 /// folds it, on the `>_` of a document opens its agent alone; elsewhere on the node does what the row
 /// is for; a right click on an agent's row is
 /// its menu's. Example: a click on "d1 m1 …" -> Some(Pending("d1")).
-/// The result is its clickable rows for the keyboard, whose cursor is marked.
-fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Option<Hit>) -> Rows {
+/// The result is its clickable rows for the keyboard, whose cursor is marked; `reveal` scrolls to
+/// the open agent's row.
+fn paint_lines(
+    ui: &mut Ui,
+    id: &str,
+    lines: &[Line],
+    (keys, reveal): (&Keys, bool),
+    hit: &mut Option<Hit>,
+) -> Rows {
     let row = egui_antd::ThemeMetrics::current(ui).height(egui_antd::Size::Small)
         + ui.spacing().item_spacing.y;
     let mut rows = Rows {
@@ -660,6 +702,7 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                         icon,
                         icon_color,
                         caret_slot,
+                        hides,
                         hit: row_hit,
                         selected,
                         trailing,
@@ -679,6 +722,9 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                             ..Default::default()
                         };
                         let response = egui_antd::tree_item(ui, text, options);
+                        if *hides {
+                            hides_bar(ui, response.rect);
+                        }
                         if response.clicked() {
                             // The caret sits in the first row-height of the node's indent.
                             let caret = response.rect.left()
@@ -706,7 +752,7 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                 rows.rows.push(Row {
                     hit: row_hit.clone(),
                     fold: match line {
-                        Line::Node { fold, key, .. } => fold.map(|_| key.clone()),
+                        Line::Node { fold, key, .. } => fold.map(|open| (key.clone(), open)),
                         _ => None,
                     },
                     open: match line {
@@ -714,6 +760,9 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                         _ => None,
                     },
                 });
+                if reveal && line.has_center() {
+                    response.scroll_to_me(None);
+                }
                 if keys.on(row_hit) {
                     super::app_nmk_keys::mark(ui, response.rect);
                     if keys.follow {

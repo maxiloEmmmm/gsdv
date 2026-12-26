@@ -173,12 +173,15 @@ begin
     main, shop = page['ns']
     t.check(page['ns'].map { |ns| ns['id'] } == %w[main shop], 'NS Main, Shop', page['ns'])
     t.check(main['main'] == 'c-main' && shop['main'] == 'c-shop' && shop['label'] == 'Shop', 'main dialogues', page['ns'])
-    n_lines = ->(ns) { ns['n']['lines'].reject { |line| line['done'] || !line['check'].nil? }.map { |line| [line['text'], line['depth'], line['node'], line['n']&.fetch('id') || line['state']] } }
-    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['未完成步骤', 3, true, ''], ['shop', 1, true, nil], ['n1 · ui', 0, false, 'n1']] && main['n']['folds'] == [false, false],
+    n_lines = ->(ns) { ns['n'].reject { |line| line['done'] || !line['check'].nil? }.map { |line| [line['text'], line['depth'], line['node'], line['n']&.fetch('id') || line['state']] } }
+    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['未完成步骤', 3, true, ''], ['shop', 1, true, nil], ['n1 · ui', 0, false, 'n1']],
             'tab N: every document of Main, the step to do under its task, then n1', main['n'])
-    finished = main['n']['lines'].select { |line| line['done'] }.map { |line| line['text'] }
-    t.check(finished.include?('✓ 已完成步骤') && main['n']['lines'][0].values_at('key', 'check') == ['done documents', true], 'the box first; the finished ones are marked', main['n'])
-    n1 = main['n']['lines'].last['n']
+    finished = main['n'].select { |line| line['done'] }.map { |line| line['text'] }
+    t.check(finished.include?('✓ 已完成步骤') && main['n'][0].values_at('key', 'check') == ['done documents', false], 'the box first; the finished ones are marked', main['n'])
+    starts = main['n'].select { |line| line['node'] && !line['done'] }.map { |line| line.values_at('text', 'fold', 'title') }
+    t.check(starts.first(4) == [['workspace', true, 'repository · workspace'], ['app', true, 'project · app'], ['work', false, 'task · work'], ['未完成步骤', nil, 'step · 未完成步骤']] &&
+            main['n'].find { |line| line['text'] == 'work' }['below'] == {'steps' => 1, 'moving' => 0, 'state' => nil, 'live' => nil}, 'how the rows start, their titles, what a closed task says', main['n'])
+    n1 = main['n'].last['n']
     t.check(n1['live'] == {'running' => false, 'activity' => 'unknown', 'spinning' => false, 'unconnected' => false}, 'n1 parked', n1)
     t.check(main['m'].map { |m| [m['id'], m['ks'], m['live']['running']] } == [['m1', 0, false]], 'tab M of Main', main['m'])
     t.check(shop['m'].map { |m| m['id'] } == ['m2'] && n_lines.(shop) == [['n2 · api', 0, false, 'n2']], 'tabs of Shop', shop)
@@ -296,7 +299,7 @@ begin
     t.check(ledger['agents']['n3'].values_at('ns', 'label') == %w[main work], 'its NS and name', ledger['agents']['n3'])
     t.wait_for('n3 got its first prompt', 60) { t.rows('n3', '.inputs').any? { |row| row['via'] == 'argv' && row['text'].include?('用户刚点开你负责的那份文档') } }
     t.check(post_node.('workspace#p002/t001') == [200, {'ok' => true, 'agent' => 'n3'}] && t.pids('n3').size == 1, 'again: the same N, no second start')
-    line = t.wait_for('n3 in tab N') { snapshot['ns'][0]['n']['lines'].find { |one| one['n']&.fetch('id') == 'n3' } }
+    line = t.wait_for('n3 in tab N') { snapshot['ns'][0]['n'].find { |one| one['n']&.fetch('id') == 'n3' } }
     t.check(line['text'] == 'work' && line['n']['live']['running'], 'the document shows its running N', line)
     code, body = post_node.('workspace#p002/t001/bbbbb2')
     t.check(code == 200 && body == {'ok' => true, 'agent' => 'n4'}, 'a step has its own N', [code, body])

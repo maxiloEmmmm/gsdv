@@ -13,7 +13,7 @@ import {
 import { sessionEvents } from "../sessionEvents";
 import { withSessionMarkdown } from "../sessionMarkdown";
 import { renderSessionMermaid } from "../sessionMermaid";
-import NmkPage from "./NmkPage.jsx";
+import NmkPage, { keptFolds } from "./NmkPage.jsx";
 import { renderNmkPanel, renderPanelTabs, shownPanel } from "./NmkPanels.jsx";
 
 /**
@@ -53,6 +53,8 @@ export default defineComponent({
     const expandedTreeNodes = ref(new Set());
     const tabs = ref([]);
     const activeTabId = ref(null);
+    // The NMK agent whose page the user looked at last, by workspace ID.
+    const lastNmkAgent = ref({});
     const draftInputElement = ref(null);
     const terminalOutputElement = ref(null);
     const imageInputElement = ref(null);
@@ -1827,6 +1829,10 @@ export default defineComponent({
       cancelTerminalScroll();
       activeTabId.value = tabId;
       const tab = activeTab();
+      if (tab?.binding?.nmk) {
+        const { workspace, agent } = tab.binding;
+        lastNmkAgent.value = { ...lastNmkAgent.value, [workspace.workspace_id]: agent.agent_id };
+      }
       nextTick(async () => {
         refreshTabs();
         sessionVirtualizer.value.measure();
@@ -1859,8 +1865,8 @@ export default defineComponent({
           // The NS whose tabs show and which tab (n, m, documents), kept across tab switches.
           selectedNs: null,
           nsTab: "n",
-          // 文档 tree rows the user unfolded; every row starts folded.
-          unfolded: new Set(),
+          // The rows the user turned from how their list starts them, kept by this browser.
+          folds: keptFolds(workspace.workspace_id),
           // The overview page: whether it shows, its NS tab, zoom step, how far back it is
           // panned in ms (0 follows now) and the selected row.
           overview: { open: false, ns: "", zoom: 1, back: 0, selected: "" },
@@ -1880,10 +1886,20 @@ export default defineComponent({
     }
 
     /**
+     * The NMK agent of a workspace whose page was looked at last and is still open, else null.
+     *
+     * Example: n3's page open, back on the NMK page -> "n3"; closed -> null.
+     */
+    function openNmkAgentOf(workspaceId) {
+      const agentId = lastNmkAgent.value[workspaceId];
+      return tabs.value.some((tab) => tab.id === `nmk:${workspaceId}:${agentId}`) ? agentId : null;
+    }
+
+    /**
      * Opens the page of one NMK agent, addressed by its NMK id (main dialogue, N or M; never
      * K).
      *
-     * Example: ("ws", "c-main", "Main · Main dialogue") -> c-main's page.
+     * Example: ("ws", "c-main", "Main dialogue (c-main)") -> c-main's page.
      */
     function openNmkAgent(workspaceId, agentId, label) {
       const id = `nmk:${workspaceId}:${agentId}`;
@@ -2633,6 +2649,7 @@ export default defineComponent({
             <NmkPage
               key={nmkPage.id}
               tab={nmkPage}
+              openAgent={openNmkAgentOf(nmkPage.workspaceId)}
               onOpenAgent={(agentId, label) =>
                 openNmkAgent(nmkPage.workspaceId, agentId, label)
               }

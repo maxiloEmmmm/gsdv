@@ -2,8 +2,8 @@
 //! repository or project the files of its `docs/` folder. A file has no state and no M: a click
 //! shows it.
 use super::{NmkView, NsView};
+use crate::nmk_model::NmkFolds;
 use crate::workflow_docs::DOCS_DIR;
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// What a line of the 文档 tab stands for.
@@ -34,10 +34,10 @@ pub struct DocLine {
 }
 
 impl NmkView {
-    /// The lines of `ns`'s 文档 tab with `unfolded` open. Example: shop with a file docs/a.md and
-    /// 导出 to do, {"shop", "shop docs"} unfolded -> ["shop" (open), "docs" (open), "a.md", "导出"].
-    pub fn doc_lines(&self, ns: &NsView, unfolded: &BTreeSet<String>) -> Vec<DocLine> {
-        self.doc_lines_open(ns, |key| unfolded.contains(key))
+    /// The lines of `ns`'s 文档 tab as the user folded it. Example: shop with a file docs/a.md and
+    /// 导出 to do, "shop" and "shop docs" opened -> ["shop" (open), "docs" (open), "a.md", "导出"].
+    pub fn doc_lines(&self, ns: &NsView, folds: &NmkFolds) -> Vec<DocLine> {
+        self.doc_lines_open(ns, |key| folds.document_open(key))
     }
 
     /// Every line of `ns`'s 文档 tab, for a front end that folds them itself.
@@ -48,7 +48,12 @@ impl NmkView {
     /// The lines with the folds `open` accepts. Example: |_| false -> the repositories.
     fn doc_lines_open(&self, ns: &NsView, open: impl Fn(&str) -> bool) -> Vec<DocLine> {
         let mut lines = Vec::new();
-        for (at, fold) in self.fold_rows(&ns.tree_shown, &open, |at| self.has_files(at)) {
+        let rows = self.fold_rows(
+            &ns.tree_shown,
+            |at| open(&self.tree[at].node),
+            |at| self.has_files(at),
+        );
+        for (at, fold) in rows {
             let row = &self.tree[at];
             lines.push(DocLine {
                 title: row.title.clone(),

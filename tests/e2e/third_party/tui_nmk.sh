@@ -93,7 +93,7 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.open_ns('main')
   t.wait_for('c-main started') { t.pids('c-main').size > before }
   t.check(t.events('start').any? { |row| row['agent'] == 'c-main' }, 'journal: c-main started', t.events('start'))
-  t.find_text('Main · Main dialogue (c-main)')
+  t.find_text('Main dialogue (c-main)')
   t.check(t.pids('c-search').empty?, 'the other NS main dialogue stays down')
   puts 'ok a click on an NS opens its main dialogue'
 
@@ -405,7 +405,7 @@ NmkV2Tui.run('tui-overview', PAST) do |t|
 
   # The click on it is the 待确认 click.
   t.click(asked[0] + 2, asked[1])
-  t.find_text('Main · Main dialogue (c-main)')
+  t.find_text('Main dialogue (c-main)')
   t.wait_for('journal: d1 sent') { t.events('pending').last&.values_at('questions', 'agent') == [['d1'], 'c-main'] }
   t.check(t.run('c-main', ['answer', 'd1', '改名'])['status'].zero?, 'c-main answers d1')
   t.keys('F7')
@@ -456,25 +456,26 @@ NmkV2Tui.run('tui-many', MANY) do |t|
   upper = -> { t.screen.split('Pending (').first }
   t.keys('F7')
   t.tab('main', 'N')
-  t.find_text(/▸ +workspace +(Active +)?>_/)
+  t.find_text(/▾ . workspace .*>_/)
+  t.find_text(/▸ . 任务0 +1 .*>_/)
+  t.check(!upper.().include?('第一步'), 'tasks start closed', t.screen)
+  # The caret folds a row, the row itself opens its document.
+  t.click_text(/▾ . 导出 /)
+  t.click_text(/▾ . 导入 /)
+  t.find_text(/▸ . 导出 +40 .*>_/)
   t.find_text(/○ n1 · ui +>_/)
-  t.check(!upper.().include?('导出'), 'many documents start folded', t.screen)
-  # The caret opens a row, the row itself opens its N.
-  x, y, = t.find_text(/▸ +workspace/)
-  t.click(x, y)
-  t.find_text(/▸ +导出 +(Active +)?>_/)
   t.check(t.ledger['agents'].size == 3, 'a caret creates nothing', t.ledger['agents'].keys)
-  t.click_text(/ 导出 +(Active +)?>_/, offset: 2)
+  t.open_doc_n('main', '导出')
   ledger = t.saved('the project\'s N') { |l| l['agents'].values.any? { |a| a['node'] == 'workspace#p002' } }
   t.check(ledger['agents']['n2'].values_at('label', 'node') == ['导出', 'workspace#p002'], 'the N of the project itself', ledger['agents']['n2'])
-  t.find_text('Main · N 导出 (n2)')
+  t.find_text('project · 导出 (n2)')
   t.wait_for('its role prompt') { File.size?(t.peer('n2', '.json')) && t.role('n2')[1].include?('你是这份 project 文档的 N：workspace#p002「导出」') }
   # The keyboard: Right enters the rows (workspace, shop, 导入) and unfolds the one under the cursor,
   # also one with an N; Left folds, then goes back to the tabs; PageDown goes through the tasks.
   t.keys('F7')
   t.tab('main', 'N')
   t.keys('Right', 'Down', 'Down', 'Right')
-  t.find_text(/ 任务40 +(Active +)?>_/)
+  t.find_text(/ 任务40 .*>_/)
   t.keys('Left', 'Left', 'Down')
   t.wait_for('tab M by keys') { t.highlighted.any?(/\A›M +\z/) && t.screen.include?('m1 · alpha') }
   t.keys('Up', 'Up', 'Left', 'Right')
@@ -482,13 +483,13 @@ NmkV2Tui.run('tui-many', MANY) do |t|
   t.keys('Down', 'Down', 'Down')
   t.wait_for('folded again') { !upper.().include?('任务40') }
   t.keys('Down', 'Right')
-  t.find_text(/ 任务0 +(Active +)?>_/)
+  t.find_text(/ 任务0 .*>_/)
   t.keys('PageDown', 'PageDown', 'Up') # n1 is the last row
   t.wait_for('scrolled') { !upper.().match?(/ 任务0 /) }
-  t.keys('Enter')
+  t.keys('o')
   ledger = t.saved('a task\'s N') { |l| l['agents'].key?('n3') }
-  t.check(ledger['agents']['n3']['node'].start_with?('workspace#p002/t0'), 'Enter opens the N of the row', ledger['agents']['n3'])
-  t.find_text(/Main · N 任务\d+ \(n3\)/)
+  t.check(ledger['agents']['n3']['node'].start_with?('workspace#p002/t0'), 'o opens the N of the row', ledger['agents']['n3'])
+  t.find_text(/task · 任务\d+ \(n3\)/)
   puts 'ok tab N with 60 tasks: folded, carets and keys, a project and a task each open their own N'
 end
 
@@ -539,7 +540,7 @@ NmkV2Tui.run('tui-ns', TWELVE) do |t|
   t.wait_for('the first row under the cursor') { t.highlighted.none?(/›/) && t.highlighted.size > 3 }
   t.keys('Up', 'Enter')
   t.wait_for('c-b1 started') { t.pids('c-b1').size == 1 }
-  t.find_text('权限与登录改造 · Main dialogue (c-b1)')
+  t.find_text('Main dialogue (c-b1)')
   puts 'ok 12 NS: two lines, the chosen one in sight, wheel, arrows, keys, counts'
 
   # The quick actions panel every page has, with the view's entries first; Escape closes it.
@@ -565,7 +566,7 @@ NmkV2Tui.run('tui-ns', TWELVE) do |t|
   menu.call('on empty center', own) { t.right_click(110, 20) }
   menu.call('on a pending row', own) { t.right_click(*t.find_text(/d1 m1/)[0, 2]) }
   t.keys('Home', 'Enter')
-  t.find_text('Main · Main dialogue (c-main)')
+  t.find_text('Main dialogue (c-main)')
   t.keys('F7')
   t.tab('main', 'N')
   menu.call("on n1's row", ['Start', 'New session…'] + own) { t.right_click(*t.find_text(/n1 · ui/)[0, 2]) }

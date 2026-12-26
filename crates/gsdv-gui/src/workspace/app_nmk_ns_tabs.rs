@@ -4,7 +4,7 @@
 //! NS at the right end ([`NsLines`]).
 use super::app_nmk::NmkGui;
 use super::app_nmk_overview::{line, put};
-use super::app_nmk_side::{Hit, live_color, live_icon};
+use super::app_nmk_side::{Hit, hides_bar, live_color, live_icon};
 use super::*;
 use egui::{Align2, CornerRadius, FontId, Sense, pos2, vec2};
 use egui_antd::{IconColors, IconStyle, OfficialIcon};
@@ -44,6 +44,8 @@ pub(super) fn ns_tabs(ui: &mut Ui, model: &NmkView, state: &mut NmkGui, hit: &mu
         .position(|ns| ns.id == state.ns)
         .unwrap_or(0);
     let shown = NsLines::new(&widths, width, MORE, chosen, &mut state.ns_scroll);
+    // An open agent of another NS than the chosen one marks its tab.
+    let center = model.center_ns();
     let size = vec2(width, HEIGHT * shown.lines.len() as f32);
     let (area, over) = ui.allocate_exact_size(size, Sense::hover());
     for (row, line) in shown.lines.iter().enumerate() {
@@ -59,6 +61,9 @@ pub(super) fn ns_tabs(ui: &mut Ui, model: &NmkView, state: &mut NmkGui, hit: &mu
                 at == chosen,
                 hit,
             );
+            if at != chosen && center == Some(model.ns[at].id.as_str()) {
+                hides_bar(ui, rect);
+            }
             if state.keys.on(&Hit::Ns(model.ns[at].id.clone())) {
                 super::app_nmk_keys::mark(ui, rect);
             }

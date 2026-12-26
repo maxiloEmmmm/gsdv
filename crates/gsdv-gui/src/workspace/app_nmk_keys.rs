@@ -12,12 +12,12 @@ use gsdv_core::nmk_view::{NmkView, NsView};
 /// The tabs from top to bottom.
 const TABS: [Tab; 3] = [Tab::N, Tab::M, Tab::Documents];
 
-/// One clickable row as last painted, e.g. {hit: Doc("shop#p1"), fold: Some("shop#p1")}.
+/// One clickable row as last painted, e.g. {hit: Doc("shop#p1"), fold: Some(("shop#p1", true))}.
 pub(super) struct Row {
     /// What a click on it does; the cursor stands on it by this.
     pub(super) hit: Hit,
-    /// The node its caret folds; None for a row without one.
-    pub(super) fold: Option<String>,
+    /// The node its caret folds and whether it is open; None for a row without one.
+    pub(super) fold: Option<(String, bool)>,
     /// What its `>_` opens, which `o` does too, e.g. Some(Agent("n3")); None: nothing of its own.
     pub(super) open: Option<Hit>,
 }
@@ -74,8 +74,8 @@ pub(super) fn mark(ui: &Ui, rect: Rect) {
 
 impl NmkGui {
     /// Take the keys of this frame when the left part, painted in `area`, has the keyboard;
-    /// `free` is false while a dialog or a menu has it. The result is what Enter opens. Example:
-    /// Down, Down, Enter on Main -> Some(Agent("n1")).
+    /// `free` is false while a dialog or a menu has it. The result is what the keys click. Example:
+    /// Down, Down, Enter on Main -> Some(Agent("n1")); Right on a closed task -> Some(Fold(_)).
     pub(super) fn keys(
         &mut self,
         ui: &mut Ui,
@@ -140,7 +140,7 @@ impl NmkGui {
                 }
                 Key::ArrowUp | Key::ArrowDown => self.step(key == Key::ArrowDown),
                 Key::ArrowLeft | Key::ArrowRight => {
-                    self.sideways(key == Key::ArrowRight, &model.ns);
+                    open = self.sideways(key == Key::ArrowRight, &model.ns).or(open);
                 }
                 _ => self.page(key, &model.ns),
             }
@@ -182,9 +182,9 @@ impl NmkGui {
         self.keys.cursor = Some(order.swap_remove(next));
     }
 
-    /// Left / Right on the cursor's part. Example: Right on NS Main -> the tabs of the next NS show;
+    /// Left / Right on the cursor's part; the result is the row to fold or unfold. Example: Right on NS Main -> the tabs of the next NS show;
     /// Left on a row with nothing left to fold -> the tab column; Right there -> the first row.
-    fn sideways(&mut self, right: bool, all: &[NsView]) {
+    fn sideways(&mut self, right: bool, all: &[NsView]) -> Option<Hit> {
         match self.keys.cursor.clone() {
             Some(Hit::Ns(_)) => {
                 let at = all.iter().position(|ns| ns.id == self.ns).unwrap_or(0);
@@ -198,16 +198,14 @@ impl NmkGui {
             Some(cursor) => {
                 let row = self.keys.tab.rows.iter().find(|row| row.hit == cursor);
                 match row.map(|row| row.fold.clone()) {
-                    Some(Some(node)) if right => {
-                        self.unfolded.insert(node);
-                    }
-                    Some(Some(node)) if self.unfolded.remove(&node) => {}
+                    Some(Some((node, open))) if right != open => return Some(Hit::Fold(node)),
                     Some(_) if !right => self.keys.cursor = Some(Hit::Tab(self.tab)),
                     _ => {}
                 }
             }
             None => self.step(true),
         }
+        None
     }
 
     /// The cursor goes to NS number `at` (the last one beyond the end) and its tabs show.

@@ -11,6 +11,8 @@ use gsdv_core::nmk_view::NsView;
 pub(super) struct Rows {
     /// Every line in order, None for a line without a click, e.g. [None, Some(Pending("d1"))].
     pub lines: Vec<Option<Hit>>,
+    /// What each line folds and whether that is open, e.g. [None, Some(("shop#p1", false))].
+    pub folds: Vec<Option<(String, bool)>>,
     /// Painted height in lines, e.g. 14.
     pub height: usize,
 }
@@ -92,11 +94,16 @@ impl Side {
         self.cursor = self.order.get(next).cloned();
     }
 
-    /// Left / Right on the cursor's part; `fold` is the tree node its row folds. Example: Right
-    /// on NS Main -> the tabs of the next NS show (its main dialogue opens with Enter); Left on a
-    /// row with nothing left to fold -> the tab column; Right there -> the first row.
-    pub(super) fn sideways(&mut self, right: bool, fold: Option<String>, all: &[NsView]) {
+    /// Left / Right on the cursor's part; the result is the row to fold or unfold. Example: Right
+    /// on NS Main -> the tabs of the next NS show (its main dialogue opens with Enter); Right on a
+    /// closed task -> Some("shop#p1/t1"); Left on a row with nothing left to fold -> the tab column;
+    /// Right there -> the first row.
+    pub(super) fn sideways(&mut self, right: bool, all: &[NsView]) -> Option<String> {
         self.follow = true;
+        let rows = &self.tab_rows;
+        let mut lines = rows.lines.iter();
+        let at = lines.position(|line| line.is_some() && *line == self.cursor);
+        let fold = at.and_then(|at| rows.folds[at].clone());
         match (&self.cursor, fold) {
             (Some(Hit::Ns(_)), _) => {
                 let at = all.iter().position(|ns| ns.id == self.ns).unwrap_or(0);
@@ -105,15 +112,13 @@ impl Side {
             (Some(Hit::Tab(_)), _) if right => {
                 self.cursor = first(&self.tab_rows).or(self.cursor.take());
             }
-            (_, Some(node)) if right => {
-                self.unfolded.insert(node);
-            }
-            (_, Some(node)) if self.unfolded.remove(&node) => {}
+            (_, Some((node, open))) if right != open => return Some(node),
             (cursor, _) if !right && self.tab_rows.lines.contains(cursor) => {
                 self.cursor = Some(Hit::Tab(self.tab));
             }
             _ => {}
         }
+        None
     }
 
     /// The cursor goes to NS number `at` (the last one beyond the end) and its tabs show.

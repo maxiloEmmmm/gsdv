@@ -25,10 +25,13 @@ mod menu;
 mod n_tab;
 #[path = "nmk_view_ns.rs"]
 mod ns_line;
+#[path = "nmk_view_title.rs"]
+mod title;
 pub use docs::{DocKind, DocLine};
 pub use menu::{AgentOp, MenuEntry, MenuOp};
-pub use n_tab::{DONE_KEY, NLine, NTab};
+pub use n_tab::{Below, DONE_KEY, NLine, NTab, Shown};
 pub use ns_line::NsLines;
+pub use title::AgentTitle;
 
 /// Newest document changes the view keeps, e.g. 30.
 const DOC_CHANGES: usize = 30;
@@ -345,14 +348,15 @@ impl NmkView {
         self.doc_changes.iter().filter(|row| !row.read).count()
     }
 
-    /// The `shown` rows of the tree a front end lists (every node starts folded): each row's index
-    /// in [`NmkView::tree`] and its fold state, Some(open) when shown rows sit under it or it
-    /// `holds` other lines (references never fold). Example: workspace > shop > 导出 all shown,
-    /// nothing open -> [(0, Some(false))]; "workspace" open -> [(0, Some(true)), (1, Some(false))].
+    /// The `shown` rows of the tree a front end lists, those under a row `unfolded` refuses left out:
+    /// each row's index in [`NmkView::tree`] and its fold state, Some(open) when shown rows sit
+    /// under it or it `holds` other lines (references never fold). Example: workspace > shop > 导出
+    /// all shown, nothing open -> [(0, Some(false))]; workspace open -> [(0, Some(true)), (1,
+    /// Some(false))].
     fn fold_rows(
         &self,
         shown: &[bool],
-        unfolded: impl Fn(&str) -> bool,
+        unfolded: impl Fn(usize) -> bool,
         holds: impl Fn(usize) -> bool,
     ) -> Vec<(usize, Option<bool>)> {
         // Rows with a shown row right under them: only those fold.
@@ -367,7 +371,7 @@ impl NmkView {
         let open = |at: usize| {
             let mut up = self.tree[at].parent;
             while let Some(parent) = up {
-                if !unfolded(&self.tree[parent].node) {
+                if !unfolded(parent) {
                     return false;
                 }
                 up = self.tree[parent].parent;
@@ -379,31 +383,10 @@ impl NmkView {
             .map(|at| {
                 let row = &self.tree[at];
                 let folds = (has_child[at] || holds(at)) && !row.reference;
-                let fold = folds.then(|| unfolded(&row.node));
+                let fold = folds.then(|| unfolded(at));
                 (at, fold)
             })
             .collect()
-    }
-
-    /// The center header of an agent: its NS and name. Example: "c-main" -> "Main · Main
-    /// dialogue (c-main)"; "n1" -> "Main · N ui (n1)"; an unknown ID -> itself.
-    pub fn agent_title(&self, id: &str, language: crate::data::AppLanguage) -> String {
-        for ns in &self.ns {
-            if ns.main == id {
-                return format!(
-                    "{} · {} ({id})",
-                    ns.label,
-                    crate::i18n::text(language, "Main dialogue")
-                );
-            }
-            if let Some(n) = ns.n.iter().find(|n| n.id == id) {
-                return format!("{} · N {} ({id})", ns.label, n.label);
-            }
-            if let Some(m) = ns.m.iter().find(|m| m.id == id) {
-                return format!("{} · M {} ({id})", ns.label, m.label);
-            }
-        }
-        id.to_owned()
     }
 
     /// The other document of a repository and its only project, which the views show as one, with

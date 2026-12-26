@@ -49,7 +49,7 @@ const AGENT: [&str; 3] = ["Restart", "New session…", "Stop"];
 /// NS tabs, pause, New NS, opening an NS, many NS, the menu.
 ///
 /// Example: New NS "billing" -> ledger ns.billing and agent c-billing; a click on "billing" ->
-/// journal start c-billing, center "billing · Main dialogue (c-billing)".
+/// journal start c-billing, center "(c-billing)".
 #[test]
 fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     let sandbox = Sandbox::new("nmkns");
@@ -129,7 +129,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     assert!(find(&gui, "try again").is_none(), "the click was refused");
     lease_gate_pass(&workspace);
     wait_for(&mut gui, "c-billing in the center", 60, |h| {
-        find(h, "billing · Main dialogue (c-billing)")
+        find(h, "(c-billing)")
     });
     wait_for(&mut gui, "journal: c-billing started", 30, |_| {
         nmk_events(&workspace, "start")
@@ -173,7 +173,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         (agent["node"] == "nsws#pa01/ta01" && agent["label"] == "work").then_some(())
     });
     wait_for(&mut gui, "its terminal in the center", 60, |h| {
-        find(h, "Main · N work (n2)")
+        find(h, "(n2)")
     });
     let task = wait_for(&mut gui, "its row again", 20, |h| {
         find_exact(h, "work", 0.0..660.0)
@@ -245,9 +245,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     assert_eq!(seen.len(), 12, "the wheel reaches every NS: {seen:?}");
     let last = find_exact(&gui, "release", 0.0..660.0).expect("the last NS");
     click(&mut gui, last.center());
-    wait_for(&mut gui, "its main dialogue", 60, |h| {
-        find(h, "release · Main dialogue (c-s10)")
-    });
+    wait_for(&mut gui, "its main dialogue", 60, |h| find(h, "(c-s10)"));
     assert!(shown(&gui).iter().any(|text| text == "release"));
     println!("PASS 12 NS: two rows, the rest counted, the wheel, a click");
 
@@ -268,7 +266,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     });
     click(&mut gui, main.center());
     let n1 = wait_for(&mut gui, "n1's row", 60, |h| {
-        find(h, "Main · Main dialogue (c-main)")?;
+        find(h, "(c-main)")?;
         find(h, "n1 · ui")
     });
     let parked: Vec<&str> = ["Start", "New session…"].into_iter().chain(OWN).collect();

@@ -180,7 +180,7 @@ fn nmk_overview_shows_the_past_what_waits_and_what_comes_next() {
             .iter()
             .any(|row| row["questions"] == serde_json::json!(["d1"]))
             .then_some(())?;
-        find(h, "Main · Main dialogue (c-main)").or_else(|| find(h, "Main · N "))
+        find(h, "(c-main)").or_else(|| find(h, "Main · N "))
     });
     println!("PASS For you: the click of the 待确认 list");
 

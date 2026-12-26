@@ -79,6 +79,9 @@ NmkV2Tui.run('active', LEDGER) do |t|
 
   t.keys('F7')
   t.tab('main', 'N')
+  # The closed task says nothing of its inactive step.
+  t.check(t.find_text(/▸ . export .*>_/)[2] !~ /Inactive/, 'closed', t.screen)
+  t.unfold('export')
   t.find_text(/后来加的 +Inactive/)
   x, y, = t.find_text(/ export +>_/)
   t.right_click(x + 2, y)

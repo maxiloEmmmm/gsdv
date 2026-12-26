@@ -91,6 +91,23 @@ impl WorkspaceRuntime {
         }
     }
 
+    /// Fold or unfold row `key` in `tab` of the NMK view of the workspace at `path` and remember it;
+    /// rows of documents that are gone are forgotten with it. Example: (/w, N, "shop#p1/t1") -> its
+    /// steps show, also after a restart.
+    pub fn nmk_turn_fold(&mut self, path: &Path, tab: NsTab, key: &str) {
+        let Some(index) = self.slot_index_by_path(path) else {
+            return;
+        };
+        let slot = &mut self.slots[index];
+        let folds = &mut slot.data.nmk_settings.place.folds;
+        folds.turn(tab, key);
+        // Before the first load nothing is known to be gone.
+        if let Some(view) = slot.nmk.as_ref().filter(|view| view.loads > 0) {
+            folds.keep(|node| view.requirements.iter().any(|row| row.spec_id == node));
+        }
+        self.mark_workspace_store_dirty();
+    }
+
     /// Open what the center showed when gsdv last ran, as a click on it would: an agent resumes
     /// its conversation. Example: stored Agent("c-shop") -> c-shop runs and shows; an agent the
     /// ledger no longer has, or a revision -> the center stays empty.

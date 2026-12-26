@@ -2,6 +2,8 @@
 //! loaded workflow tree as rows (workspace, repository, project, task, step).
 #[path = "nmk_agent_config.rs"]
 mod nmk_agent_config;
+#[path = "nmk_folds.rs"]
+mod nmk_folds;
 #[path = "nmk_stored.rs"]
 mod nmk_stored;
 use super::agent::AgentKind;
@@ -15,6 +17,7 @@ use crate::workspace_repos::Repos;
 pub use nmk_agent_config::{
     Effort, ModelSetting, NmkModels, RoleModels, RoleSetting, SettingRole, default_model,
 };
+pub use nmk_folds::NmkFolds;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -375,6 +378,8 @@ pub struct NmkPlace {
     /// column is 8); None follows the window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side_width: Option<u16>,
+    /// The rows the user folded or unfolded in tab N and 文档.
+    pub folds: NmkFolds,
 }
 
 /// What the store keeps of a workspace's NMK (`nmk_settings`); everything else is in its

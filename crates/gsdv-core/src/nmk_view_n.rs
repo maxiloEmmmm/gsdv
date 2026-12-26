@@ -1,20 +1,21 @@
-//! Tab N of an NS: its documents to do (repositories, projects, tasks), each with the N that talks
-//! about it, folded like the 文档 tree once there are many; then the N of no document. Under a task
-//! stand its steps, each with its N too and where its work is.
-//! Under a repository or project stands its `docs/` folder, closed at first. What is finished shows in its place only while the box on the first line is ticked.
+//! Tab N of an NS: its documents to do (repositories, projects, tasks, steps), each with the N that
+//! talks about it, then the N of no document. Repositories and projects start open, tasks and
+//! `docs/` folders closed; what the user turned is in [`NmkFolds`]. A closed row says what is under
+//! it ([`Below`]). What is finished shows in its place only while the box on the first line is
+//! ticked.
+use super::title::node_title;
 use super::{DocKind, NRow, NmkView, NsView};
-use crate::data::AppLanguage;
+use crate::data::{AppLanguage, WorkspaceActivity};
 use crate::i18n;
 use crate::nmk_ledger::{AgentRole, Ledger};
+use crate::nmk_model::NmkFolds;
+use crate::nmk_progress::ChangeState;
+use crate::nmk_read::Live;
 use crate::nmk_tree::{Level, Row, visible};
 use serde::Serialize;
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// Documents a tab lists without folding, e.g. 20: a short list is read at a glance.
-const FLAT: usize = 20;
-
-/// Key of the box 「显示已完成」, ticked while it is among the unfolded keys; no spec ID has a space.
+/// Key of the box 「显示已完成」, off at first; no spec ID has a space.
 pub const DONE_KEY: &str = "done documents";
 
 /// What tab N lists, picked once per view model.
@@ -27,19 +28,53 @@ pub struct NTab {
     all: Vec<bool>,
     /// Its N of no document, e.g. ["n1"]: created by name, or their document is gone.
     pub others: Vec<String>,
-    /// With the box off, on: more documents than a glance takes, so they fold, closed at first.
-    pub folds: [bool; 2],
+}
+
+/// What is under a closed row, e.g. a task with 7 steps to do, one developing: {steps: 7, state:
+/// Some("开发中"), moving: 1}.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Below {
+    /// Steps to do, e.g. 7.
+    pub steps: usize,
+    /// Steps whose change moves (not one stopped with its inactive document), e.g. 2.
+    pub moving: usize,
+    /// Where the only moving one is, in words, e.g. "开发中"; None for none or several.
+    pub state: Option<String>,
+    /// The most urgent of the N below, when its own N is at nothing as urgent: waiting for the
+    /// user, then after a failed turn, then at work.
+    pub live: Option<Live>,
+}
+
+impl Below {
+    /// Its steps in progress: the state of the only one, else their number behind `arrow`. Example:
+    /// one developing -> "开发中"; two -> "↻2"; none -> "".
+    pub fn progress(&self, arrow: &str) -> String {
+        match &self.state {
+            Some(state) => state.clone(),
+            None if self.moving > 0 => format!("{arrow}{}", self.moving),
+            None => String::new(),
+        }
+    }
+}
+
+/// How a row stands to the agent in the center.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// The agent is this row's.
+    Here,
+    /// The agent's row is under this one, which is closed.
+    Below,
 }
 
 /// One line of tab N, ready to paint, e.g. {text: "导出", depth: 2, key: "shop#p1/t1", node: true, n:
 /// Some(n3 running)}.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct NLine {
     /// Its text: a document's title ("✓ 退款" when finished), "n1 · ui", "显示已完成（3）".
     pub text: String,
     /// Indent level, e.g. 2 for a task.
     pub depth: usize,
-    /// Some(open) when lines fold under it.
+    /// Some(open) when lines fold under it; in [`NmkView::n_lines_all`] how it starts.
     pub fold: Option<bool>,
     /// The document's or step's spec ID, the N's ID or [`DONE_KEY`]; also its fold key.
     pub key: String,
@@ -57,19 +92,79 @@ pub struct NLine {
     pub done: bool,
     /// Whether the box is ticked, on the box's own line.
     pub check: Option<bool>,
-    /// It is a `docs/` folder: it folds also in a short list.
+    /// It is a `docs/` folder.
     pub folder: bool,
     /// The file of a `docs/` folder it stands for (joinable with the workspace path).
     pub file: Option<PathBuf>,
     /// Set on a step's line: where its open change is, in words, e.g. "Developing"; "Inactive" before
     /// the user began it, "" before a change is opened.
     pub state: Option<String>,
+    /// What is under it, on a closed row; in [`NmkView::n_lines_all`] on each that folds.
+    pub below: Option<Below>,
+    /// The title over its agent without the ID, e.g. "step · 导出 CSV"; "" on a line without one.
+    pub title: String,
+    /// The center shows its agent, or one under it while it is closed.
+    #[serde(skip)]
+    pub shown: Option<Shown>,
+}
+
+impl NLine {
+    /// The process its glyph shows: that of a more urgent N under it while closed, else its own N's;
+    /// None shows none. Example: a closed task without an N, one of a step's waiting -> waiting.
+    pub fn live(&self) -> Option<Live> {
+        let below = self.below.as_ref().and_then(|below| below.live);
+        below.or(self.n.as_ref().map(|n| n.live))
+    }
+}
+
+/// How the lines are folded.
+#[derive(Clone, Copy)]
+enum Folds<'a> {
+    /// As the user turned them: rows under a closed one are left out.
+    Turned(&'a NmkFolds),
+    /// Every line, each marked with how it starts, for a front end that folds by itself.
+    All,
+}
+
+impl Folds<'_> {
+    /// Whether the lines under row `key`, which starts `start`, are listed. Example: (All, a task) ->
+    /// true.
+    fn lists(self, key: &str, start: bool) -> bool {
+        match self {
+            Self::Turned(folds) => folds.n_open(key, start),
+            Self::All => true,
+        }
+    }
+
+    /// The fold mark of that row. Example: (All, a task) -> false, closed.
+    fn mark(self, key: &str, start: bool) -> bool {
+        match self {
+            Self::Turned(folds) => folds.n_open(key, start),
+            Self::All => start,
+        }
+    }
+}
+
+/// How urgently an agent wants to be seen on a closed row above it: waiting for the user 3, after a
+/// failed turn 2, at work 1, else 0.
+fn urgency(live: Option<Live>) -> u8 {
+    match live.filter(|live| live.running).map(|live| live.activity) {
+        Some(WorkspaceActivity::Waiting) => 3,
+        Some(WorkspaceActivity::Error) => 2,
+        Some(WorkspaceActivity::Busy) => 1,
+        _ => 0,
+    }
+}
+
+/// Whether a row of this level starts open in tab N, e.g. a project -> true, a task -> false.
+fn starts_open(level: Level) -> bool {
+    matches!(level, Level::Repo | Level::Project)
 }
 
 impl NTab {
     /// What NS `ns` lists. Example: shop#p1/t1 to do with one of its two steps ticked, t2 finished,
     /// n1 of no document -> {open: [shop, p1, t1, its other step], all: also that step and t2,
-    /// others: ["n1"], folds: [false, false]}.
+    /// others: ["n1"]}.
     pub(super) fn of(tree: &[Row], ledger: &Ledger, ns: &str) -> Self {
         let listed = |finished: bool| {
             let wanted = |row: &Row| !row.reference && (finished || row.unfinished());
@@ -86,14 +181,6 @@ impl NTab {
             shown
         };
         let (open, all) = (listed(false), listed(true));
-        let many = |listed: &[bool]| {
-            let documents = tree.iter().zip(listed);
-            documents
-                .filter(|(row, shown)| **shown && row.level != Level::Step)
-                .count()
-                > FLAT
-        };
-        let folds = [many(&open), many(&all)];
         let mut others: Vec<String> = ledger
             .agents
             .iter()
@@ -105,12 +192,7 @@ impl NTab {
             .map(|(id, _)| id.clone())
             .collect();
         others.sort_by_key(|id| crate::nmk_read::serial(id));
-        Self {
-            open,
-            all,
-            others,
-            folds,
-        }
+        Self { open, all, others }
     }
 }
 
@@ -128,19 +210,27 @@ impl NmkView {
             .flatten()
     }
 
-    /// The lines of `ns`'s tab N with `unfolded` open; a short list folds only its `docs/`
-    /// folders. Example: one task
-    /// to do, one finished, nothing unfolded -> ["显示已完成（1）" (off), "shop", "导出订单" depth 1,
-    /// "导出" depth 2, its step "导出 CSV" depth 3]; [`DONE_KEY`] unfolded -> also "✓ 退款" depth 2.
-    pub fn n_lines(
-        &self,
-        ns: &NsView,
-        unfolded: &BTreeSet<String>,
-        language: AppLanguage,
-    ) -> Vec<NLine> {
+    /// The lines of `ns`'s tab N as the user folded it. Example: one task to do, one finished,
+    /// nothing turned -> ["显示已完成（1）" (off), "shop" (open), "导出订单" depth 1 (open), "导出"
+    /// depth 2 (closed, 1 step below)]; the task turned -> also its step "导出 CSV" depth 3;
+    /// [`DONE_KEY`] turned -> also "✓ 退款" depth 2.
+    pub fn n_lines(&self, ns: &NsView, folds: &NmkFolds, language: AppLanguage) -> Vec<NLine> {
+        self.n_lines_folded(ns, Folds::Turned(folds), language)
+    }
+
+    /// Every line of `ns`'s tab N, the finished ones too, each marked with how it starts, for a
+    /// front end that folds them itself.
+    pub fn n_lines_all(&self, ns: &NsView, language: AppLanguage) -> Vec<NLine> {
+        self.n_lines_folded(ns, Folds::All, language)
+    }
+
+    /// The lines with `folds`: the box, the documents with their `docs/` folders, the other N.
+    fn n_lines_folded(&self, ns: &NsView, folds: Folds<'_>, language: AppLanguage) -> Vec<NLine> {
         let tab = &ns.n_tab;
-        let ticked = unfolded.contains(DONE_KEY);
-        let listed = if ticked { &tab.all } else { &tab.open };
+        let listed = match folds.lists(DONE_KEY, false) {
+            true => &tab.all,
+            false => &tab.open,
+        };
         let mut lines = Vec::new();
         let count = |listed: &[bool]| listed.iter().filter(|shown| **shown).count();
         let finished = count(&tab.all) - count(&tab.open);
@@ -148,105 +238,144 @@ impl NmkView {
             let finished = finished.to_string();
             lines.push(NLine {
                 text: i18n::text_with_arg(language, "Show finished ({count})", "{count}", finished),
-                depth: 0,
-                fold: None,
                 key: DONE_KEY.to_owned(),
-                node: false,
-                no_m: false,
-                no_m_below: false,
-                n: None,
-                active: false,
-                folder: false,
-                file: None,
-                done: false,
-                check: Some(ticked),
-                state: None,
+                check: Some(folds.mark(DONE_KEY, false)),
+                ..NLine::default()
             });
         }
-        let rows = if tab.folds[usize::from(ticked)] {
-            self.fold_rows(
-                listed,
-                |key| unfolded.contains(key),
-                |at| self.has_files(at),
-            )
-        } else {
-            let shown = (0..self.tree.len()).filter(|&at| listed[at]);
-            shown.map(|at| (at, None)).collect()
-        };
+        let start = |at: usize| starts_open(self.tree[at].level);
+        let rows = self.fold_rows(
+            listed,
+            |at| folds.lists(&self.tree[at].node, start(at)),
+            |at| self.has_files(at),
+        );
         for (at, fold) in rows {
-            let row = &self.tree[at];
-            let done = !tab.open[at];
-            let state = (row.level == Level::Step).then(|| match row.flights.last() {
-                Some(flight) => flight.state.text(language),
-                None if done || row.active => String::new(),
-                None => i18n::text(language, "Inactive").to_owned(),
-            });
-            lines.push(NLine {
-                text: if done {
-                    format!("✓ {}", row.title)
-                } else {
-                    row.title.clone()
-                },
-                depth: row.depth,
-                fold,
-                key: row.node.clone(),
-                active: state.is_none() && row.active && !done,
-                node: true,
-                state,
-                no_m: row.marks_no_m(fold),
-                no_m_below: row.without_m > 0,
-                n: row.n.as_deref().and_then(|id| self.n_row(id)).cloned(),
-                done,
-                folder: false,
-                file: None,
-                check: None,
-            });
-            if fold == Some(false) {
+            let fold = fold.map(|_| folds.mark(&self.tree[at].node, start(at)));
+            let line = self.document_line(tab, at, (fold, folds), language);
+            let done = line.done;
+            lines.push(line);
+            if fold.is_none() || !folds.lists(&self.tree[at].node, start(at)) {
                 continue;
             }
-            let files = self.folder_lines(at, |key| unfolded.contains(key));
-            lines.extend(files.into_iter().map(|line| NLine {
-                folder: line.kind == DocKind::Folder,
-                text: match line.kind {
-                    DocKind::Folder => format!("{}/", line.title),
-                    _ => line.title,
-                },
-                file: match line.kind {
-                    DocKind::File(path) => Some(path),
-                    _ => None,
-                },
-                depth: line.depth,
-                fold: line.fold,
-                key: line.key,
-                node: false,
-                no_m: false,
-                no_m_below: false,
-                n: None,
-                active: false,
-                done,
-                check: None,
-                state: None,
+            let files = self.folder_lines(at, |key| folds.lists(key, false));
+            lines.extend(files.into_iter().map(|line| {
+                let folder = line.kind == DocKind::Folder;
+                NLine {
+                    fold: line.fold.map(|_| folds.mark(&line.key, false)),
+                    folder,
+                    text: match folder {
+                        true => format!("{}/", line.title),
+                        false => line.title,
+                    },
+                    file: match line.kind {
+                        DocKind::File(path) => Some(path),
+                        _ => None,
+                    },
+                    depth: line.depth,
+                    key: line.key,
+                    done,
+                    ..NLine::default()
+                }
             }));
         }
+        let center = self.center.agent();
         lines.extend(tab.others.iter().filter_map(|id| {
             let n = self.n_row(id)?;
             Some(NLine {
                 text: format!("{} · {}", n.id, n.label),
-                depth: 0,
-                fold: None,
                 key: n.id.clone(),
-                node: false,
-                no_m: false,
-                no_m_below: false,
                 n: Some(n.clone()),
-                active: false,
-                folder: false,
-                file: None,
-                done: false,
-                check: None,
-                state: None,
+                title: format!("N · {}", n.label),
+                shown: (center == Some(id)).then_some(Shown::Here),
+                ..NLine::default()
             })
         }));
         lines
+    }
+
+    /// The line of the document or step at row `at` of the tree, folded as `fold` says. Example: a
+    /// closed task with 7 steps to do -> {text: "导出", fold: Some(false), below: {steps: 7}}.
+    fn document_line(
+        &self,
+        tab: &NTab,
+        at: usize,
+        (fold, folds): (Option<bool>, Folds<'_>),
+        language: AppLanguage,
+    ) -> NLine {
+        let row = &self.tree[at];
+        let done = !tab.open[at];
+        let state = (row.level == Level::Step).then(|| match row.flights.last() {
+            Some(flight) => flight.state.text(language),
+            None if done || row.active => String::new(),
+            None => i18n::text(language, "Inactive").to_owned(),
+        });
+        let n = row.n.as_deref().and_then(|id| self.n_row(id)).cloned();
+        // A front end that folds by itself needs it on every row it can close.
+        let closed = fold == Some(false) || fold.is_some() && matches!(folds, Folds::All);
+        let below = closed.then(|| {
+            let own = n.as_ref().map(|n| n.live);
+            self.below(tab, at, own, language)
+        });
+        let center = self.center.agent();
+        let shown = match center {
+            None => None,
+            Some(id) if row.n.as_deref() == Some(id) => Some(Shown::Here),
+            Some(id) => (fold == Some(false)
+                && self.under(at).any(|(_, row)| row.n.as_deref() == Some(id)))
+            .then_some(Shown::Below),
+        };
+        NLine {
+            text: match done {
+                true => format!("✓ {}", row.title),
+                false => row.title.clone(),
+            },
+            depth: row.depth,
+            fold,
+            key: row.node.clone(),
+            active: state.is_none() && row.active && !done,
+            node: true,
+            state,
+            no_m: row.marks_no_m(fold),
+            no_m_below: row.without_m > 0,
+            n,
+            done,
+            below,
+            title: node_title(row, language),
+            shown,
+            ..NLine::default()
+        }
+    }
+
+    /// The documents and steps under row `at` of the tree, with their rows. Example: a task -> its
+    /// steps.
+    fn under(&self, at: usize) -> impl Iterator<Item = (usize, &Row)> {
+        let depth = self.tree[at].depth;
+        let rows = self.tree.iter().enumerate().skip(at + 1);
+        rows.take_while(move |(_, row)| row.depth > depth)
+            .filter(|(_, row)| !row.reference)
+    }
+
+    /// What is to do under row `at`, whose own N is `own`. Example: a task with 3 steps to do, one
+    /// developing, the N of another waiting -> {steps: 3, moving: 1, state: "开发中", live: waiting}.
+    fn below(&self, tab: &NTab, at: usize, own: Option<Live>, language: AppLanguage) -> Below {
+        let mut below = Below::default();
+        let mut most = own;
+        for (_, row) in self.under(at).filter(|(at, _)| tab.open[*at]) {
+            let live = row.n.as_deref().and_then(|id| self.n_row(id));
+            let live = live.map(|n| n.live);
+            if urgency(live) > urgency(most) {
+                (most, below.live) = (live, live);
+            }
+            if row.level != Level::Step {
+                continue;
+            }
+            below.steps += 1;
+            let last = row.flights.last().map(|flight| &flight.state);
+            if let Some(state) = last.filter(|state| **state != ChangeState::Inactive) {
+                below.moving += 1;
+                below.state = (below.moving == 1).then(|| state.text(language));
+            }
+        }
+        below
     }
 }

@@ -26,6 +26,21 @@ module SgrCells
     out
   end
 
+  # The background in force at the first `word` of a raw row, nil for the default or without the word.
+  # Example: background("\e[48;2;30;58;138m ● Main", 'Main') -> [30, 58, 138].
+  def background(row, word)
+    all = cells(row)
+    start = all.map(&:char).join.index(word) or return nil
+    row[0...all[start].at].scan(/\e\[([0-9;:]*)m/).flatten.inject(nil) do |bg, codes|
+      codes = codes.tr(':', ';')
+      if (own = codes[/(?:^|;)48;2;(\d+;\d+;\d+)/, 1])
+        own.split(';').map(&:to_i)
+      else
+        codes.empty? || codes.match?(/\A0(;|\z)|(^|;)49(;|\z)/) ? nil : bg
+      end
+    end
+  end
+
   # The foreground after one SGR parameter list. Example: apply([38, 2, 1, 2, 3], nil) -> [1, 2, 3].
   def apply(params, fg)
     params = [0] if params.empty?

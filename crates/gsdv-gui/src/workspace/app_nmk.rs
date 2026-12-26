@@ -8,7 +8,7 @@
 //! view's own.
 use super::app_nmk_side::{Hit, Tab};
 use super::*;
-use gsdv_core::nmk_view::{Center, MenuOp, NmkAction, NmkView};
+use gsdv_core::nmk_view::{AgentTitle, Center, MenuOp, NmkAction, NmkView};
 
 /// Narrowest left part and center the user can drag to, in points: a terminal of about 40
 /// columns, a document row with its state.
@@ -71,8 +71,8 @@ fn side_edge(ui: &Ui, rect: Rect, side: f32) -> Option<u16> {
     Some(dragged.round() as u16)
 }
 
-/// The GUI NMK view's own state: which NS and tab show, the unfolded document nodes and the parsed
-/// document of the center. Example: NS "main" on tab M with {"shop"} unfolded.
+/// The GUI NMK view's own state: which NS and tab show and the parsed document of the center; the
+/// folds are the workspace's ([`gsdv_core::nmk_model::NmkFolds`]). Example: NS "main" on tab M.
 #[derive(Default)]
 pub(super) struct NmkGui {
     /// Workspace this state belongs to; another workspace starts fresh, e.g. "/w".
@@ -87,8 +87,8 @@ pub(super) struct NmkGui {
     pub(super) keys: super::app_nmk_keys::Keys,
     /// The shown tab, e.g. Tab::M.
     pub(super) tab: Tab,
-    /// Unfolded document nodes by spec ID (every node starts folded), e.g. {"shop"}.
-    pub(super) unfolded: BTreeSet<String>,
+    /// The agent whose row has been scrolled into view since the center shows it, e.g. "n3".
+    pub(super) revealed: Option<String>,
     /// The overview page: tab, window, selection.
     pub(super) overview: super::app_nmk_overview::OverviewGui,
     /// The parsed text of the center's document or revision.
@@ -97,6 +97,54 @@ pub(super) struct NmkGui {
     pub(super) landed: u64,
     /// Key of the last background parse asked for (only its result is kept), e.g. 0x3f2a….
     pub(super) doc_requested: u64,
+}
+
+/// The title of a page that is no agent's. Example: "shop / 导出" -> that alone.
+fn plain_title(name: String) -> AgentTitle {
+    AgentTitle {
+        name,
+        task: None,
+        id: String::new(),
+    }
+}
+
+/// The center's title in the width that is left, cut by [`AgentTitle::rooms`]. Example: n5 of a
+/// step -> "step · 导出 CSV", dim "‹ 导出", "(n5)".
+fn center_title(ui: &mut Ui, title: &AgentTitle) {
+    let size = egui_antd::ThemeMetrics::current(ui)
+        .font(egui_antd::Size::Middle)
+        .size;
+    let task = title.task.as_ref().map(|task| format!("‹ {task}"));
+    let parts = [
+        (title.name.clone(), true),
+        (task.unwrap_or_default(), false),
+        (title.id.clone(), true),
+    ];
+    let line = |(text, strong): &(String, bool), width: f32| {
+        let ink = if *strong {
+            theme::text()
+        } else {
+            theme::muted()
+        };
+        let mut format = egui::TextFormat::simple(egui::FontId::proportional(size), ink);
+        if *strong {
+            format.coords.push("wght", 600.0);
+        }
+        let mut job = egui::text::LayoutJob::single_section(text.clone(), format);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        ui.painter().layout_job(job)
+    };
+    let widths = [0, 1, 2].map(|at| line(&parts[at], f32::INFINITY).size().x);
+    let gap = ui.spacing().item_spacing.x;
+    let (name, task) = AgentTitle::rooms(ui.available_width(), widths, gap, 48.0);
+    let cut = [name, task, widths[2]].map(f32::ceil);
+    let shown: Vec<_> = (0..3)
+        .filter(|&at| cut[at] > 0.0)
+        .map(|at| line(&parts[at], cut[at]))
+        .collect();
+    for galley in shown {
+        ui.label(galley);
+    }
 }
 
 impl GsdvGuiApp {
@@ -167,7 +215,13 @@ impl GsdvGuiApp {
                 strip.cell(|ui| {
                     let area = ui.max_rect();
                     let opened = self.nmk.keys(ui, &model, area, free);
-                    super::app_nmk_side::side(ui, &model, &mut self.nmk, language, &mut hit);
+                    let folds = &self.ctl.workspace.slots[index]
+                        .data
+                        .nmk_settings
+                        .place
+                        .folds;
+                    let state = (&mut self.nmk, folds);
+                    super::app_nmk_side::side(ui, &model, state, language, &mut hit);
                     hit = hit.take().or(opened);
                 });
                 strip.cell(|ui| {
@@ -211,19 +265,18 @@ impl GsdvGuiApp {
                 return;
             }
             Center::Agent(id) => model.agent_title(id, language),
-            Center::Doc(node) => model.doc_title(node),
+            Center::Doc(node) => plain_title(model.doc_title(node)),
             Center::Revision(_) => {
                 let kind = i18n::text(language, "Document changes");
                 let label = model
                     .revision
                     .as_ref()
                     .map(|shown| shown.row.label.as_str());
-                format!("{kind} · {}", label.unwrap_or_default())
+                plain_title(format!("{kind} · {}", label.unwrap_or_default()))
             }
         };
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            egui_antd::typography(ui, egui_antd::TextKind::Strong, &title);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(
@@ -244,6 +297,10 @@ impl GsdvGuiApp {
                         }
                     }
                 }
+                // The buttons first: the title has what they leave.
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    center_title(ui, &title);
+                });
             });
         });
         match &model.center {
@@ -348,9 +405,8 @@ impl GsdvGuiApp {
                 return;
             }
             Hit::Fold(node) => {
-                if !self.nmk.unfolded.remove(&node) {
-                    self.nmk.unfolded.insert(node);
-                }
+                let tab = self.nmk.tab;
+                self.ctl.workspace.nmk_turn_fold(path, tab, &node);
                 return;
             }
             Hit::Agent(id) => NmkAction::OpenAgent(id),

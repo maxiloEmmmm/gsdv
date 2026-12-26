@@ -18,7 +18,7 @@ use crate::nmk_ledger::EnvironmentPause;
 use crate::nmk_overview::Overview;
 use crate::nmk_read::{Flight, Live, MRow};
 use crate::nmk_tree::Level;
-use crate::nmk_view::{DONE_KEY, DocKind, NLine, NmkAction, NmkView, NsView, QuestionView};
+use crate::nmk_view::{DocKind, NLine, NmkAction, NmkView, NsView, QuestionView};
 use crate::panel::model::{BlockBuffer, Panel, PanelBlock, WorkspacePanels};
 use crate::panel::protocol::{BlockKind, StepState};
 use crate::panel::sync::spec_with_rows;
@@ -290,8 +290,9 @@ struct NsJson<'a> {
     pending: &'a [QuestionView],
     /// Its open changes (the row's count).
     in_flight: Vec<FlightJson<'a>>,
-    /// Tab N.
-    n: NTabJson,
+    /// Every line of tab N, the finished ones too, marked with how it starts
+    /// ([`NmkView::n_lines_all`]); the page folds them.
+    n: Vec<NLine>,
     /// Tab M.
     m: Vec<MJson<'a>>,
     /// 文档's unfinished document tree in preorder.
@@ -304,31 +305,6 @@ struct NsJson<'a> {
     route: usize,
     /// What the user has to see to by agent ID, e.g. {"m1": ["没有 git 身份：…"]}.
     notes: &'a BTreeMap<String, Vec<String>>,
-}
-
-/// Tab N of one NS with everything unfolded; the page folds by depth.
-#[derive(Serialize)]
-struct NTabJson {
-    /// Its lines ([`NmkView::n_lines`]) with 「显示已完成」 ticked; the page leaves the finished ones
-    /// out while its own box is off.
-    lines: Vec<NLine>,
-    /// With the box off, on: many documents, they start folded.
-    folds: [bool; 2],
-}
-
-impl NTabJson {
-    /// Example: task 导出 with n3, one finished -> {lines: ["显示已完成（1）", shop, 导出订单, 导出
-    /// (n3), "✓ 退款" (done)], folds: [false, false]}.
-    fn of(view: &NmkView, ns: &NsView, language: AppLanguage) -> Self {
-        let mut open: std::collections::BTreeSet<String> =
-            view.tree.iter().map(|row| row.node.clone()).collect();
-        open.insert(DONE_KEY.to_owned());
-        open.extend(view.doc_lines_all(ns).into_iter().map(|line| line.key));
-        Self {
-            lines: view.n_lines(ns, &open, language),
-            folds: ns.n_tab.folds,
-        }
-    }
 }
 
 /// One 待确认 group of the global list.
@@ -454,7 +430,7 @@ fn ns_json<'a>(view: &'a NmkView, ns: &'a NsView, language: AppLanguage) -> NsJs
         main_live: ns.main_live,
         pending: &ns.pending,
         in_flight: flights(&ns.in_flight),
-        n: NTabJson::of(view, ns, language),
+        n: view.n_lines_all(ns, language),
         m: ns.m.iter().map(m).collect(),
         tree,
         stall: ns.stall,

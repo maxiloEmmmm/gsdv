@@ -28,12 +28,12 @@ export async function postNmkAction(workspaceId, action) {
 }
 
 /**
- * The title of an NS's main dialogue page.
+ * The title of an NS's main dialogue page; as over an agent on the desktop, the NS is not named.
  *
- * Example: { label: "Main" } -> "Main · Main dialogue".
+ * Example: { main: "c-main" } -> "Main dialogue (c-main)".
  */
 export function nmkMainTitle(ns) {
-  return `${ns.label} · ${t("Main dialogue")}`;
+  return `${t("Main dialogue")} (${ns.main})`;
 }
 
 /**
@@ -64,12 +64,12 @@ function renderLive(live) {
 }
 
 /**
- * Keeps the rows of a tree whose ancestors are all unfolded, marking rows that fold.
- * Every row starts folded. `key` names a row for `unfolded`.
+ * Keeps the rows of a tree whose ancestors are all open, marking rows that fold.
+ * `isOpen` tells whether a row is.
  *
- * Example: [repo(0), task(1)] with repo folded -> [repo(fold)].
+ * Example: [repo(0), task(1)] with repo closed -> [repo(fold)].
  */
-function visibleTreeRows(rows, unfolded, key) {
+function visibleTreeRows(rows, isOpen) {
   const visible = [];
   let hiddenBelow = Infinity;
   rows.forEach((row, index) => {
@@ -80,7 +80,7 @@ function visibleTreeRows(rows, unfolded, key) {
     hiddenBelow = Infinity;
     const next = rows[index + 1];
     const folds = !row.reference && Boolean(next) && (Number(next.depth) || 0) > depth;
-    const folded = folds && !unfolded.has(row[key]);
+    const folded = folds && !isOpen(row);
     visible.push({ row, folds, folded });
     if (folded) {
       hiddenBelow = depth;
@@ -89,24 +89,66 @@ function visibleTreeRows(rows, unfolded, key) {
   return visible;
 }
 
-/** Key of the box 「显示已完成」 of tab N among the unfolded keys (`DONE_KEY` of gsdv). */
+/** Key of the box 「显示已完成」 of tab N among the turned rows (`DONE_KEY` of gsdv). */
 const DONE_KEY = "done documents";
 
 /**
- * The lines of tab N that show: the finished ones only while its box is ticked; a short list
- * folds only its `docs/` folders.
+ * The lines of tab N that show: the finished ones only while its box is ticked, none under a closed
+ * row. `turned` holds the rows the user turned from how gsdv starts them (`fold`).
  *
- * Example: { lines: ["显示已完成（1）", shop, 导出, "✓ 退款" (done)], folds: [false, false] }, box off
- * -> "显示已完成（1）", shop, 导出.
+ * Example: ["显示已完成（1）", shop (open), 导出 (closed), its step, "✓ 退款" (done)], nothing turned ->
+ * "显示已完成（1）", shop, 导出.
  */
-function visibleNLines(tab, unfolded) {
-  const ticked = unfolded.has(DONE_KEY);
-  const lines = tab.lines.filter((line) => ticked || !line.done);
-  return tab.folds[Number(ticked)]
-    ? visibleTreeRows(lines, unfolded, "key")
-    : lines
-        .filter((line) => !line.file || unfolded.has(line.key.slice(0, line.key.indexOf(" docs/") + 5)))
-        .map((row) => ({ row, folds: row.folder, folded: row.folder && !unfolded.has(row.key) }));
+function visibleNLines(all, turned) {
+  const ticked = turned.has(DONE_KEY);
+  const lines = all.filter((line) => ticked || !line.done);
+  return visibleTreeRows(lines, (line) => Boolean(line.fold) !== turned.has(line.key));
+}
+
+/**
+ * How a line of tab N stands to agent `open`, whose page the user had open last: "here" on its own
+ * row, "hides" on a closed row above it, else "".
+ *
+ * Example: 导出 closed, n5 of its step open -> "hides".
+ */
+function lineStands(lines, { row, folded }, open) {
+  if (!open) {
+    return "";
+  }
+  if (row.n?.id === open) {
+    return "here";
+  }
+  if (!folded) {
+    return "";
+  }
+  for (const line of lines.slice(lines.indexOf(row) + 1)) {
+    if (line.depth <= row.depth) {
+      break;
+    }
+    if (line.n?.id === open) {
+      return "hides";
+    }
+  }
+  return "";
+}
+
+/** Where this browser keeps the turned rows of a workspace's NMK page. */
+const foldsKey = (workspaceId) => `gsdv.nmk.folds:${workspaceId}`;
+
+/**
+ * The rows this browser turned in a workspace's tab N and 文档, each a set of its own.
+ *
+ * Example: nothing kept -> { n: Set {}, documents: Set {} }.
+ */
+export function keptFolds(workspaceId) {
+  let kept = {};
+  try {
+    kept = JSON.parse(window.localStorage.getItem(foldsKey(workspaceId)) ?? "{}") ?? {};
+  } catch (_error) {
+    // Without storage every row is as it starts.
+  }
+  const set = (keys) => new Set(Array.isArray(keys) ? keys : []);
+  return { n: set(kept.n), documents: set(kept.documents) };
 }
 
 /**
@@ -114,13 +156,15 @@ function visibleNLines(tab, unfolded) {
  * and 「概览」 (the overview page, beside the lists) at the end of their line, the shown NS's tabs
  * N / M / 文档, and the global 待确认 list grouped by NS.
  *
- * Props: `tab` holds per-page view state (selected NS and tab, unfolded tree rows, the overview's
- * tab, window and selection, the + NS form) so it survives switching tabs; `onOpenAgent(id, title)` opens an agent page.
+ * Props: `tab` holds per-page view state (selected NS and tab, turned rows, the overview's
+ * tab, window and selection, the + NS form) so it survives switching tabs; `openAgent` is the agent
+ * whose page the user had open last, null once it is closed; `onOpenAgent(id, title)` opens an agent page.
  */
 export default defineComponent({
   name: "NmkPage",
   props: {
     tab: { type: Object, required: true },
+    openAgent: { type: String, default: null },
     onOpenAgent: { type: Function, required: true },
   },
 
@@ -132,6 +176,7 @@ export default defineComponent({
     const error = ref("");
     // The NS tabs, which scroll when they take more than two lines.
     const nsList = ref(null);
+    const page = ref(null);
     let socket = null;
     let reconnectTimer = 0;
     let reconnectAttempt = 0;
@@ -205,13 +250,13 @@ export default defineComponent({
      * Click on a line of tab N: the N's page; a document without an N gets one first, which
      * starts right away.
      *
-     * Example: task 导出 without an N -> POST open_node, page n3 "N · 导出"; again -> page n3.
+     * Example: task 导出 without an N -> POST open_node, page n3 "task · 导出 (n3)"; again -> page n3.
      */
     async function openN(ns, line) {
-      const { n, key, text } = line;
+      const { n, key, title } = line;
       const id = n?.id ?? (await act({ type: "open_node", ns: ns.id, node: key }))?.agent;
       if (id) {
-        props.onOpenAgent(id, `N · ${n?.label ?? text}`);
+        props.onOpenAgent(id, `${title} (${id})`);
       }
     }
 
@@ -219,7 +264,7 @@ export default defineComponent({
      * Click on the main dialogue of an NS: start it (the desktop keeps what it shows), then open
      * its page here; a refusal stays on this page.
      *
-     * Example: Main -> c-main runs, the "Main · Main dialogue" page opens.
+     * Example: Main -> c-main runs, the "Main dialogue (c-main)" page opens.
      */
     async function openMain(ns) {
       if (await act({ type: "open_ns", ns: ns.id })) {
@@ -236,8 +281,12 @@ export default defineComponent({
     async function openPending(ns, question) {
       const done = await act({ type: "pending", id: question.id });
       if (done) {
-        const title = done.agent === ns.main ? nmkMainTitle(ns) : `N · ${done.agent}`;
-        props.onOpenAgent(done.agent, title);
+        const lines = (snapshot.value?.ns ?? []).flatMap((one) => one.n);
+        const title = lines.find((line) => line.n?.id === done.agent)?.title ?? "N";
+        props.onOpenAgent(
+          done.agent,
+          done.agent === ns.main ? nmkMainTitle(ns) : `${title} (${done.agent})`,
+        );
       }
     }
 
@@ -274,17 +323,41 @@ export default defineComponent({
     }
 
     /**
-     * Folds or unfolds one 文档 tree row.
+     * Folds or unfolds a row of `tab` ("n" or "documents"), or turns the box of tab N; this browser
+     * remembers it.
+     *
+     * Example: ("n", "shop#p1/t1") -> the steps of t1 show, also after a reload.
      */
-    function toggleRow(node) {
-      const next = new Set(props.tab.unfolded);
-      if (next.has(node)) {
-        next.delete(node);
-      } else {
-        next.add(node);
+    function toggleRow(tab, key) {
+      const next = new Set(props.tab.folds[tab]);
+      if (!next.delete(key)) {
+        next.add(key);
       }
-      props.tab.unfolded = next;
+      props.tab.folds = { ...props.tab.folds, [tab]: next };
+      const { n, documents } = props.tab.folds;
+      try {
+        window.localStorage.setItem(
+          foldsKey(props.tab.workspaceId),
+          JSON.stringify({ n: [...n], documents: [...documents] }),
+        );
+      } catch (_error) {
+        // Without storage the folds last as long as the page.
+      }
     }
+
+    // The row of the open agent comes into view once, when it first shows.
+    let revealed = null;
+    watch(
+      () => [props.openAgent, snapshot.value, props.tab.selectedNs, props.tab.nsTab],
+      async () => {
+        await nextTick();
+        const row = page.value?.querySelector(".nmk-page__row--here, .nmk-page__row--hides");
+        if (row && revealed !== props.openAgent) {
+          revealed = props.openAgent;
+          row.scrollIntoView({ block: "nearest" });
+        }
+      },
+    );
 
     // The chosen NS stays in sight, also when the tabs first show or their number changes.
     watch(
@@ -336,15 +409,21 @@ export default defineComponent({
 
     /**
      * One NS tab: process glyph and name, under it the pending and open change counts and the
-     * alarm marks. A click only shows the NS; its main dialogue is the first row of its tab N.
+     * alarm marks; a bar while it has the open agent and another NS shows. A click only shows the NS; its main dialogue is the first row of its tab N.
      */
     function renderNsTab(ns, selected) {
+      const own = [ns.main, ...ns.n.map((line) => line.n?.id), ...ns.m.map((m) => m.id)];
+      const hides = ns !== selected && Boolean(props.openAgent) && own.includes(props.openAgent);
       return (
         <button
           type="button"
           role="tab"
           key={ns.id}
-          class={{ "nmk-page__ns": true, "nmk-page__ns--selected": ns === selected }}
+          class={{
+            "nmk-page__ns": true,
+            "nmk-page__ns--selected": ns === selected,
+            "nmk-page__ns--hides": hides,
+          }}
           aria-selected={ns === selected}
           data-ns={ns.id}
           onClick={() => {
@@ -420,17 +499,17 @@ export default defineComponent({
     }
 
     /**
-     * Tab N: the main dialogue, the box 「显示已完成」, each document with its N's colored state glyph and `>_`, the other N.
+     * Tab N: the main dialogue, the box 「显示已完成」, each document with its N's colored state glyph
+     * and `>_`, the other N. A closed row says how many steps to do are under it, what they are at and
+     * the most urgent N.
      */
     function renderN(ns, statuses) {
-      const rows = visibleNLines(ns.n, props.tab.unfolded);
-      // A `docs/` folder has its caret where the documents beside it have their state.
-      const carets = rows.some((one) => one.folds && !one.row.folder);
+      const rows = visibleNLines(ns.n, props.tab.folds.n);
       return (
         <div class="nmk-page__tree">
           <div
             key="main"
-            class="nmk-page__row"
+            class={{ "nmk-page__row": true, "nmk-page__row--here": props.openAgent === ns.main }}
             role="button"
             aria-label={t("Open {name}", { name: t("Main dialogue") })}
             onClick={() => openMain(ns)}
@@ -439,14 +518,15 @@ export default defineComponent({
             <span class="nmk-page__row-title">{t("Main dialogue")}</span>
             <span class="nmk-page__open">{">_"}</span>
           </div>
-          {rows.map(({ row, folds, folded }) => {
+          {rows.map((shown) => {
+            const { row, folds, folded } = shown;
             if (typeof row.check === "boolean") {
               return (
                 <label key={row.key} class="nmk-page__row nmk-page__row--parked">
                   <input
                     type="checkbox"
-                    checked={props.tab.unfolded.has(DONE_KEY)}
-                    onChange={() => toggleRow(row.key)}
+                    checked={props.tab.folds.n.has(DONE_KEY)}
+                    onChange={() => toggleRow("n", row.key)}
                   />
                   <span class="nmk-page__row-title">{row.text}</span>
                 </label>
@@ -454,36 +534,41 @@ export default defineComponent({
             }
             const opens = row.node || row.n;
             const step = typeof row.state === "string";
+            const below = folded ? row.below : null;
+            const live = below?.live ?? row.n?.live;
+            const moving = below?.state ?? (below?.moving > 0 ? `↻${below.moving}` : "");
+            const stands = lineStands(ns.n, shown, props.openAgent);
             return [
               <div
                 key={row.key}
-                class={{ "nmk-page__row": true, "nmk-page__row--parked": (step && !row.n) || row.folder || row.file || (row.n && !row.n.live.running) }}
+                class={{
+                  "nmk-page__row": true,
+                  "nmk-page__row--parked": (step && !row.n) || row.folder || row.file || (row.n && !row.n.live.running),
+                  "nmk-page__row--here": stands === "here",
+                  "nmk-page__row--hides": stands === "hides",
+                }}
                 data-node={row.node ? row.key : undefined}
                 style={{ paddingLeft: `${8 + row.depth * 16}px` }}
                 role="button"
                 aria-label={opens ? t("Open {name}", { name: row.text }) : undefined}
-                onClick={() => (opens ? openN(ns, row) : row.folder ? toggleRow(row.key) : undefined)}
+                onClick={() => (opens ? openN(ns, row) : row.folder ? toggleRow("n", row.key) : undefined)}
               >
-                {carets ? (
-                  <span
-                    class="nmk-page__caret"
-                    onClick={(event) => {
-                      if (folds && !row.folder) {
-                        event.stopPropagation();
-                        toggleRow(row.key);
-                      }
-                    }}
-                  >
-                    {folds && !row.folder ? (folded ? "▸" : "▾") : ""}
-                  </span>
-                ) : null}
-                {row.n ? renderLive(row.n.live) : opens || row.folder || row.file ? (
-                  <span class={{ "nmk-page__glyph": true, "nmk-page__glyph--fold": row.folder }}>
-                    {row.folder ? (folded ? "▸" : "▾") : ""}
-                  </span>
-                ) : null}
+                <span
+                  class="nmk-page__caret"
+                  onClick={(event) => {
+                    if (folds) {
+                      event.stopPropagation();
+                      toggleRow("n", row.key);
+                    }
+                  }}
+                >
+                  {folds ? (folded ? "▸" : "▾") : ""}
+                </span>
+                {live ? renderLive(live) : <span class="nmk-page__glyph" />}
                 <span class="nmk-page__row-title">{row.text}</span>
+                {below?.steps > 0 ? <span class="nmk-page__muted">{below.steps}</span> : null}
                 {renderNoM(row, folded)}
+                {moving ? <span class="nmk-page__muted">{moving}</span> : null}
                 {row.active && !row.no_m ? (
                   <span class="nmk-page__muted">{t("Active")}</span>
                 ) : null}
@@ -511,7 +596,13 @@ export default defineComponent({
         return <div class="nmk-page__empty">{t("No M yet")}</div>;
       }
       return ns.m.map((m) => (
-        <div class="nmk-page__agent-row" key={m.id}>
+        <div
+          class={{
+            "nmk-page__agent-row": true,
+            "nmk-page__row--here": props.openAgent === m.id,
+          }}
+          key={m.id}
+        >
           {renderLive(m.live)}
           <span class="nmk-page__agent-name">
             {m.id} · {m.label}
@@ -520,7 +611,7 @@ export default defineComponent({
             type="button"
             class="nmk-page__open"
             aria-label={t("Open {name}", { name: m.id })}
-            onClick={() => props.onOpenAgent(m.id, `M · ${m.label}`)}
+            onClick={() => props.onOpenAgent(m.id, `M · ${m.label} (${m.id})`)}
           >
             {">_"}
           </button>
@@ -574,7 +665,7 @@ export default defineComponent({
      * 文档: this NS's unfinished document tree and its `docs/` folders (folded).
      */
     function renderDocuments(ns) {
-      const rows = visibleTreeRows(ns.tree, props.tab.unfolded, "node");
+      const rows = visibleTreeRows(ns.tree, (row) => props.tab.folds.documents.has(row.node));
       return (
         <div>
           {rows.length ? (
@@ -590,7 +681,7 @@ export default defineComponent({
                   data-node={row.node}
                   style={{ paddingLeft: `${8 + (Number(row.depth) || 0) * 16}px` }}
                   role={folds ? "button" : undefined}
-                  onClick={() => folds && toggleRow(row.node)}
+                  onClick={() => folds && toggleRow("documents", row.node)}
                 >
                   <span class="nmk-page__caret">
                     {folds ? (folded ? "▸" : "▾") : ""}
@@ -694,7 +785,7 @@ export default defineComponent({
       const groups = data?.pending ?? [];
       const total = groups.reduce((sum, group) => sum + group.items.length, 0);
       return (
-        <div class="nmk-page">
+        <div class="nmk-page" ref={page}>
           {error.value ? <div class="nmk-page__error">{t(error.value)}</div> : null}
           {data?.pause ? renderPause(data.pause) : null}
           {props.tab.actionError ? (
@@ -719,7 +810,10 @@ export default defineComponent({
                   state={props.tab.overview}
                   selectedNs={selected?.id}
                   onAnswer={openQuestion}
-                  onOpenAgent={(id) => props.onOpenAgent(id, `M · ${id}`)}
+                  onOpenAgent={(id) => {
+                    const m = list.flatMap((ns) => ns.m).find((one) => one.id === id);
+                    props.onOpenAgent(id, `M · ${m?.label ?? id} (${id})`);
+                  }}
                   onClose={() => {
                     props.tab.overview.open = false;
                   }}

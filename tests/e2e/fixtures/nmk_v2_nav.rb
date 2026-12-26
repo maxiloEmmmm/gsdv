@@ -130,7 +130,15 @@ module NmkV2Nav
     wait_for("tab #{tab} of #{ns}") { shown_ns == ns_label(ns) && highlighted.any? { |text| text.match?(/\A[ ›]#{tab} +\z/) } }
   end
 
-  # Click document `title` in tab N of NS `ns`: its N opens, created when it has none. Example:
+  # Open the closed row `title` of the shown tab N by its arrow. Example: unfold('导出') -> its steps
+  # stand under it.
+  def unfold(title)
+    x, y, = find_text(/▸ . #{Regexp.escape(title)}(?= )/)
+    click(x, y)
+    find_text(/▾ . #{Regexp.escape(title)}(?= )/)
+  end
+
+  # Click document `title` in tab N of NS `ns`, whose row shows: its N opens, created when it has none. Example:
   # open_doc_n('main', '导出') -> the row "  导出 … >_".
   def open_doc_n(ns, title)
     keys('F7')

@@ -8,7 +8,7 @@
 //! scrolling and the keyboard owner are this view's own.
 use super::nmk_side::{BG, DIM, FG, HEAD, Hit, SELECTED, Side, put};
 use super::*;
-use gsdv_core::nmk_view::{Center, NmkAction, NmkView};
+use gsdv_core::nmk_view::{AgentTitle, Center, NmkAction, NmkView};
 use std::sync::Arc;
 
 /// Key of the Markdown workbench that shows a document in the center.
@@ -76,6 +76,18 @@ fn node_of(hit: &Hit) -> Option<&str> {
     match hit {
         Hit::Node(node) | Hit::Doc(node) => Some(node),
         _ => None,
+    }
+}
+
+/// Cells a title keeps at least beside its buttons, e.g. "step · 导出… (n5)".
+const TITLE_LEAST: u16 = 20;
+
+/// The title of a page that is no agent's. Example: "shop / 导出" -> that alone.
+fn plain_title(name: String) -> AgentTitle {
+    AgentTitle {
+        name,
+        task: None,
+        id: String::new(),
     }
 }
 
@@ -194,12 +206,12 @@ impl NmkTui {
             pane_note(frame, area, &note);
             return None;
         };
-        let dragged = app
-            .ctl
-            .current_workspace()
-            .and_then(|ws| ws.nmk_settings.place.side_width);
+        let place = app.ctl.current_workspace().map(|ws| &ws.nmk_settings.place);
+        let dragged = place.and_then(|place| place.side_width);
         let side = self.edge.draw(frame, area, dragged);
-        self.hits = nmk_side::draw(frame, side, &model, &mut self.side, language);
+        let none = Default::default();
+        let folds = place.map_or(&none, |place| &place.folds);
+        self.hits = nmk_side::draw(frame, side, &model, (&mut self.side, folds), language);
         let center = TuiRect::new(
             side.right() + 1,
             area.y,
@@ -248,14 +260,15 @@ impl NmkTui {
                     let label = i18n::text(language, label);
                     (label, Hit::EditDoc(other.to_owned()))
                 });
-                self.header(frame, header, &model.doc_title(node), HEAD, twin, language);
+                let title = plain_title(model.doc_title(node));
+                self.header(frame, header, &title, HEAD, twin, language);
                 self.markdown = body;
                 None
             }
             Center::Revision(_) => {
                 if let Some(revision) = &model.revision {
                     let kind = i18n::text(language, "Document changes");
-                    let title = format!("{kind} · {}", revision.row.label);
+                    let title = plain_title(format!("{kind} · {}", revision.row.label));
                     self.header(frame, header, &title, HEAD, None, language);
                     let document = revision.document(&self.workspace);
                     let links = self.revision.draw(frame, body, revision, language);
@@ -288,13 +301,14 @@ impl NmkTui {
         }
     }
 
-    /// The center's title with its buttons, those that fit: back, then the page's own. Example:
-    /// ("Main · N ui (n1)", Actions -> Menu("n1")) -> "Main · N ui (n1)   [F7 Back]  [Actions]".
+    /// The center's title with its buttons: back, then the page's own. A long title is cut to leave
+    /// them room ([`AgentTitle::rooms`]). Example: n5 of a step, Actions -> "step · 导出 CSV  ‹ 导出
+    /// (n5)   [F7 Back]  [Actions]".
     fn header(
         &mut self,
         frame: &mut [RenderLine],
         header: TuiRect,
-        title: &str,
+        title: &AgentTitle,
         color: (u8, u8, u8),
         own: Option<(&str, Hit)>,
         language: AppLanguage,
@@ -302,22 +316,55 @@ impl NmkTui {
         if header.height == 0 {
             return;
         }
-        put(frame, header, title, color, BG, true);
+        put(frame, header, "", color, BG, false);
+        let cells = |text: &str| termframe::text::display_width(text) as u16;
         let back = format!("F7 {}", i18n::text(language, "Back"));
-        let mut at = termframe::text::display_width(title) as u16 + 3;
-        for (label, hit) in [Some((back.as_str(), Hit::Back)), own]
+        let buttons: Vec<(String, Hit)> = [Some((back.as_str(), Hit::Back)), own]
             .into_iter()
             .flatten()
-        {
-            let button = format!("[{label}]");
-            let width = termframe::text::display_width(&button) as u16;
-            if at + width > header.width {
+            .map(|(label, hit)| (format!("[{label}]"), hit))
+            .collect();
+        let taken: u16 = buttons.iter().map(|(label, _)| cells(label) + 2).sum();
+        // Too narrow for both: the title alone.
+        let room = match header.width.checked_sub(taken + 1) {
+            Some(room) if room >= TITLE_LEAST => room,
+            _ => header.width,
+        };
+        let task = title.task.as_ref().map(|task| format!(" ‹ {task}"));
+        let task = task.unwrap_or_default();
+        let widths = [&title.name, &task, &title.id].map(|text| f32::from(cells(text)));
+        let (name, above) = AgentTitle::rooms(f32::from(room), widths, 1.0, 6.0);
+        let mut x = header.x;
+        for (text, width, ink, bold) in [
+            (title.name.as_str(), name as usize, color, true),
+            (&task, above as usize, DIM, false),
+            (&title.id, widths[2] as usize, color, true),
+        ] {
+            let text = nmk_overview::shorten(text, width);
+            let width = cells(&text).min(header.right() - x);
+            if width == 0 {
+                continue;
+            }
+            put(
+                frame,
+                TuiRect::new(x, header.y, width, 1),
+                &text,
+                ink,
+                BG,
+                bold,
+            );
+            x = (x + width + 1).min(header.right());
+        }
+        x += 2;
+        for (button, hit) in buttons {
+            let width = cells(&button);
+            if x + width > header.right() {
                 return;
             }
-            let rect = TuiRect::new(header.x + at, header.y, width, 1);
+            let rect = TuiRect::new(x, header.y, width, 1);
             put(frame, rect, &button, FG, SELECTED, false);
             self.hits.push((rect, hit));
-            at += width + 2;
+            x += width + 2;
         }
     }
 
@@ -400,9 +447,10 @@ impl NmkTui {
         match key.code {
             KeyCode::Up | KeyCode::Down => self.side.step(key.code == KeyCode::Down),
             KeyCode::Left | KeyCode::Right => {
-                let fold = self.cursor_fold();
-                self.side
-                    .sideways(key.code == KeyCode::Right, fold, &model.ns);
+                let fold = self.side.sideways(key.code == KeyCode::Right, &model.ns);
+                if let Some(node) = fold {
+                    self.click(Hit::Fold(node), app);
+                }
             }
             KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End => {
                 self.side.page(key.code, &model.ns);
@@ -586,9 +634,8 @@ impl NmkTui {
                 self.focus = Focus::Center;
             }
             Hit::Fold(node) => {
-                if !self.side.unfolded.remove(&node) {
-                    self.side.unfolded.insert(node);
-                }
+                let tab = self.side.tab;
+                app.ctl.workspace.nmk_turn_fold(&self.workspace, tab, &node);
             }
             // Beside the agent, which keeps the center and the keyboard.
             Hit::Doc(node) => {
@@ -641,20 +688,6 @@ impl NmkTui {
     /// m1's row -> Some([Restart, …]); then None.
     pub(super) fn take_menu(&mut self) -> Option<Vec<MenuItem>> {
         self.asked.take()
-    }
-
-    /// What the row under the keyboard cursor folds: the fold mark painted on its line. Example: the
-    /// cursor on a project of the 文档 tree -> Some("shop#p1"); on n1 -> None.
-    fn cursor_fold(&self) -> Option<String> {
-        let cursor = self.side.cursor.as_ref()?;
-        if let Hit::Fold(node) = cursor {
-            return Some(node.clone());
-        }
-        let row = self.hits.iter().find(|(_, hit)| hit == cursor)?.0;
-        self.hits.iter().find_map(|(rect, hit)| match hit {
-            Hit::Fold(node) if row.contains(rect.x, rect.y) => Some(node.clone()),
-            _ => None,
-        })
     }
 
     /// What the `>_` of the row under the keyboard cursor opens. Example: the cursor on task 导出 with

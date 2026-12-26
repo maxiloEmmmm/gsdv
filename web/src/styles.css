@@ -2116,6 +2116,11 @@ textarea {
   color: #c7ccd3;
 }
 
+/* Another NS has the agent whose page was open last. */
+.nmk-page__ns--hides {
+  box-shadow: inset 3px 0 #60a5fa;
+}
+
 .nmk-page__ns-label {
   min-width: 0;
   overflow: hidden;
@@ -2143,7 +2148,6 @@ textarea {
   text-align: center;
 }
 
-.nmk-page__glyph--fold,
 .nmk-page__glyph--parked {
   color: #8b929c;
 }
@@ -2335,6 +2339,23 @@ textarea {
 
 .nmk-page__row:hover {
   background: #151a20;
+}
+
+/* The agent whose page was open last, and a closed row that hides it. */
+.nmk-page__row--here,
+.nmk-page__row--here:hover {
+  background: #1e3a8a;
+}
+
+.nmk-page__row--here .nmk-page__row-title,
+.nmk-page__row--here .nmk-page__agent-name {
+  color: #fff;
+  font-weight: 650;
+}
+
+.nmk-page__row--hides {
+  background: #142242;
+  box-shadow: inset 3px 0 #60a5fa;
 }
 
 .nmk-page__row--ref .nmk-page__row-title {

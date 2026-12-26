@@ -54,9 +54,7 @@ fn nmk_pending_click_opens_the_agent_with_its_items() {
             .any(|row| row["agent"] == "c-main" && row["questions"] == json!(["d1", "d2"]));
         (started && given).then_some(())
     });
-    wait_for(&mut gui, "c-main shown", 30, |h| {
-        find(h, "Main · Main dialogue (c-main)")
-    });
+    wait_for(&mut gui, "c-main shown", 30, |h| find(h, "(c-main)"));
     wait_for(&mut gui, "told in the ledger", 30, |_| {
         (read_nmk_ledger(&workspace)["agents"]["c-main"]["told"] == json!(["d1", "d2"]))
             .then_some(())

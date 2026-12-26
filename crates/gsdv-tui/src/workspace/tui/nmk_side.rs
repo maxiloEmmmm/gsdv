@@ -8,10 +8,10 @@ use super::nmk_paging::Rows;
 use super::*;
 use gsdv_core::ago::ago;
 use gsdv_core::data::WorkspaceActivity;
+use gsdv_core::nmk_model::NmkFolds;
 use gsdv_core::nmk_read::Flight;
 use gsdv_core::nmk_read::Live;
-use gsdv_core::nmk_view::{DocKind, NmkView, NsLines, NsView, QuestionView};
-use std::collections::BTreeSet;
+use gsdv_core::nmk_view::{DocKind, NmkView, NsLines, NsView, QuestionView, Shown};
 
 /// Page background, e.g. behind every row.
 pub(super) const BG: (u8, u8, u8) = (11, 16, 22);
@@ -23,6 +23,14 @@ pub(super) const DIM: (u8, u8, u8) = (151, 166, 184);
 pub(super) const HEAD: (u8, u8, u8) = (147, 197, 253);
 /// Background of the selected row or tab.
 pub(super) const SELECTED: (u8, u8, u8) = (30, 58, 138);
+/// Background of the row under the keyboard cursor.
+const CURSOR_BG: (u8, u8, u8) = (45, 55, 72);
+/// Background of a closed row that hides the open agent's, behind its [`HIDES`].
+const HIDES_BG: (u8, u8, u8) = (20, 34, 66);
+/// The title of the open agent's row.
+const BRIGHT: (u8, u8, u8) = (255, 255, 255);
+/// The bar beside what has the open agent out of sight: a closed row, the tab of another NS.
+const HIDES_INK: (u8, u8, u8) = (96, 165, 250);
 /// The workspace pause.
 const RED: (u8, u8, u8) = (248, 113, 113);
 /// Marks: 停摆, 疑似空转, 有在途变更没人做.
@@ -35,6 +43,8 @@ const NS_LEAD: &str = "NS: ";
 const NS_MORE: u16 = 4;
 /// Marks the NS or tab under the keyboard cursor: the shown one is highlighted either way.
 const CURSOR: &str = "›";
+/// The bar in [`HIDES_INK`].
+const HIDES: &str = "▎";
 
 /// The tabs of an NS, top first.
 pub(super) const TABS: [Tab; 3] = [Tab::N, Tab::M, Tab::Documents];
@@ -85,8 +95,8 @@ pub(super) enum Hit {
     Resume,
 }
 
-/// The left part's own state: which NS and tab show, the unfolded tree nodes, scrolling and the
-/// keyboard cursor. Example: NS "main", tab Documents, {"shop"} unfolded.
+/// The left part's own state: which NS and tab show, scrolling and the keyboard cursor; the folds
+/// are the workspace's ([`NmkFolds`]). Example: NS "main", tab Documents.
 #[derive(Default)]
 pub(super) struct Side {
     /// NS whose tabs show, e.g. "main"; empty picks the first.
@@ -95,8 +105,8 @@ pub(super) struct Side {
     pub ns_scroll: usize,
     /// The shown tab.
     pub tab: Tab,
-    /// Unfolded tree nodes by spec ID (every node starts folded), e.g. {"shop"}.
-    pub unfolded: BTreeSet<String>,
+    /// The agent whose row has been scrolled into view since the center shows it, e.g. "n3".
+    pub revealed: Option<String>,
     /// First shown line of the tab's rows.
     pub tab_scroll: usize,
     /// First shown line of the 待确认 / 文档变更 list.
@@ -132,8 +142,13 @@ struct Line {
     bold: bool,
     /// What a click on the line does.
     hit: Option<Hit>,
-    /// A fold mark at this cell of the line and its node, e.g. (4, "shop#p1").
-    fold: Option<(u16, String)>,
+    /// A fold mark at this cell of the line, its node and whether it is open, e.g. (4, "shop#p1",
+    /// true).
+    fold: Option<(u16, String, bool)>,
+    /// How it stands to the agent in the center.
+    shown: Option<Shown>,
+    /// Steps to do under a closed row, dimmed left of `mark`, e.g. "7".
+    steps: String,
     /// Dimmed text at the right edge, e.g. "12 min ago", "Active >_".
     age: String,
     /// Amber text left of `age`, e.g. "No M"; the title may be cut, this is not.
@@ -155,6 +170,8 @@ impl Line {
             bold,
             hit: None,
             fold: None,
+            shown: None,
+            steps: String::new(),
             age: String::new(),
             mark: "",
             menu: None,
@@ -239,7 +256,7 @@ pub(super) fn draw(
     frame: &mut [RenderLine],
     area: TuiRect,
     model: &NmkView,
-    side: &mut Side,
+    (side, folds): (&mut Side, &NmkFolds),
     language: AppLanguage,
 ) -> Vec<(TuiRect, Hit)> {
     let mut hits = Vec::new();
@@ -300,7 +317,7 @@ pub(super) fn draw(
     let left = area.bottom().saturating_sub(y);
     let top_height = (left * 3 / 5).max(6).min(left);
     let top = TuiRect::new(area.x, y, area.width, top_height);
-    draw_top(frame, top, model, side, language, &mut hits);
+    draw_top(frame, top, model, (side, folds), language, &mut hits);
     let rule_y = top.bottom();
     rule(frame, area, rule_y);
     let bottom = TuiRect::new(
@@ -342,7 +359,7 @@ fn draw_top(
     frame: &mut [RenderLine],
     top: TuiRect,
     model: &NmkView,
-    side: &mut Side,
+    (side, folds): (&mut Side, &NmkFolds),
     language: AppLanguage,
     hits: &mut Vec<(TuiRect, Hit)>,
 ) {
@@ -384,12 +401,22 @@ fn draw_top(
     );
     side.tab_rect = rows;
     // The main dialogue has no row of its own in the tabs: what it needs comes first in each.
-    let mut lines = note_lines(ns, &ns.main, rows.width);
+    let width = rows.width.saturating_sub(1);
+    let mut lines = note_lines(ns, &ns.main, width);
     lines.extend(match side.tab {
-        Tab::N => n_lines(model, ns, &side.unfolded, rows.width, language),
-        Tab::M => m_lines(model, ns, rows.width, language),
-        Tab::Documents => doc_lines(model, ns, &side.unfolded, language),
+        Tab::N => n_lines(model, ns, folds, width, language),
+        Tab::M => m_lines(model, ns, width, language),
+        Tab::Documents => doc_lines(model, ns, folds, language),
     });
+    // The open agent's row, once: then the wheel is the user's.
+    let center = model.center.agent();
+    let own = lines.iter().position(|line| line.shown.is_some());
+    if side.revealed.as_deref() != center
+        && let Some(at) = own.filter(|_| rows.height > 0)
+    {
+        side.revealed = center.map(str::to_owned);
+        scroll_to(&mut side.tab_scroll, at, usize::from(rows.height));
+    }
     let follow = side.follow.then_some(side.cursor.as_ref()).flatten();
     paint_lines(
         frame,
@@ -403,10 +430,12 @@ fn draw_top(
 }
 
 /// What the keyboard pages through of painted `lines`, e.g. [header, d1] in 14 rows -> {lines:
-/// [None, Some(Pending("d1"))], height: 14}.
+/// [None, Some(Pending("d1"))], folds: [None, None], height: 14}.
 fn rows_of(lines: &[Line], rect: TuiRect) -> Rows {
+    let fold = |line: &Line| line.fold.clone().map(|(_, node, open)| (node, open));
     Rows {
         lines: lines.iter().map(|line| line.hit.clone()).collect(),
+        folds: lines.iter().map(fold).collect(),
         height: usize::from(rect.height),
     }
 }
@@ -488,6 +517,7 @@ fn ns_tabs(
         chosen,
         &mut side.ns_scroll,
     );
+    let center = model.center_ns();
     let below = (top.y + 2 * shown.lines.len() as u16).min(top.bottom());
     side.ns_rect = TuiRect::new(top.x, top.y, top.width, below - top.y);
     for y in top.y..below {
@@ -522,6 +552,10 @@ fn ns_tabs(
                         bg,
                         on && offset == 0,
                     );
+                    if !on && center == Some(model.ns[at].id.as_str()) {
+                        let bar = TuiRect::new(x, y, 1, 1);
+                        put(frame, bar, HIDES, HIDES_INK, bg, false);
+                    }
                     if offset == 0 && widths[at] > 1 {
                         put_live(frame, (x + 1, y), model.ns[at].main_live, bg, on);
                     }
@@ -548,25 +582,21 @@ fn ns_tabs(
     below
 }
 
-/// The N tab ([`NmkView::n_lines`]): each document with its N's state as a colored glyph and
-/// `>_` at the right edge, the other N; a launch failure under
-/// its N; first the box that shows the finished ones. Example: ["[ ] Show finished (2)", "  shop
-///          >_", "● 导出   Active >_ ⋯"].
+/// The N tab ([`NmkView::n_lines`]): the box that shows the finished ones, each document with its
+/// fold mark, its N's state as a colored glyph and `>_` at the right edge, the other N; a launch
+/// failure under its N. A closed row says what is under it. Example: ["[ ] Show finished (2)", "▾
+/// shop   >_", "  ▸ ● 导出   7 Developing Active >_ ⋯"].
 fn n_lines(
     model: &NmkView,
     ns: &NsView,
-    unfolded: &BTreeSet<String>,
+    folds: &NmkFolds,
     width: u16,
     language: AppLanguage,
 ) -> Vec<Line> {
-    let rows = model.n_lines(ns, unfolded, language);
+    let rows = model.n_lines(ns, folds, language);
     if rows.is_empty() {
         return vec![Line::plain(i18n::text(language, "No N yet"), DIM, false)];
     }
-    // Rows that fold have a column for their mark; a `docs/` folder has its own where the documents
-    // beside it have their state, so the names stand in one column.
-    let folds = rows.iter().any(|row| row.fold.is_some() && !row.folder);
-    let column = if folds { 2 } else { 0 };
     let mut lines = Vec::new();
     for row in rows {
         if let Some(ticked) = row.check {
@@ -574,68 +604,52 @@ fn n_lines(
             lines.push(Line::hit(text, DIM, Hit::Fold(row.key)));
             continue;
         }
-        let indent = "  ".repeat(row.depth);
+        // Every row has the columns of the fold mark, the state and the title.
+        let indent = 2 * row.depth;
         let caret = match row.fold {
-            Some(true) => "▾ ",
-            Some(false) => "▸ ",
-            None if folds => "  ",
-            None => "",
+            Some(true) => "▾",
+            Some(false) => "▸",
+            None => " ",
         };
-        if row.folder {
-            let text = format!("{indent}{:column$}{caret}{}", "", row.text);
-            let mut line = Line::hit(text, DIM, Hit::Fold(row.key.clone()));
-            line.fold = Some(((row.depth * 2 + column) as u16, row.key));
-            lines.push(line);
-            continue;
-        }
-        if let Some(file) = row.file {
-            let text = format!("{indent}{caret}  {}", row.text);
-            lines.push(Line::hit(text, DIM, Hit::File(file)));
-            continue;
-        }
-        let running = row.n.as_ref().is_some_and(|n| n.live.running);
-        let state = row.n.as_ref().map_or(" ", |n| glyph(n.live));
-        let hit = match (&row.n, row.node) {
+        let live = row.live();
+        let state = live.map_or(" ", glyph);
+        let text = format!("{:indent$}{caret} {state} {}", "", row.text);
+        let hit = match (&row.n, row.file) {
+            (_, Some(file)) => Hit::File(file),
             // Its text is the document; its agent opens by the `>_`.
-            (_, true) => Hit::Doc(row.key.clone()),
-            (Some(n), false) => Hit::Agent(n.id.clone()),
-            (None, false) => Hit::Fold(row.key.clone()),
+            _ if row.node => Hit::Doc(row.key.clone()),
+            (Some(n), None) => Hit::Agent(n.id.clone()),
+            // A `docs/` folder.
+            (None, None) => Hit::Fold(row.key.clone()),
         };
+        let running = row.n.as_ref().is_some_and(|n| n.live.running);
         // A step nobody opened stays behind the documents.
         let bright = running || (row.node && row.n.is_none() && row.state.is_none());
-        let text = match hit {
-            Hit::Fold(_) => format!("{indent}{caret}{}", row.text),
-            _ => format!("{indent}{caret}{state} {}", row.text),
-        };
         let fg = match (row.no_m, bright) {
             (true, _) => AMBER,
             (false, true) => FG,
             (false, false) => DIM,
         };
         let mut line = Line::hit(text, fg, hit);
-        if let Some(n) = &row.n {
-            let before = termframe::text::display_width(&format!("{indent}{caret}"));
-            line.live = Some((before as u16, n.live));
-        }
-        if row.fold.is_some() {
-            line.fold = Some(((row.depth * 2) as u16, row.key.clone()));
-        }
+        line.live = live.map(|live| (indent as u16 + 2, live));
+        line.fold = row.fold.map(|open| (indent as u16, row.key.clone(), open));
+        line.shown = row.shown;
         if row.no_m {
             line.mark = i18n::text(language, "No M");
+        }
+        let below = row.below.unwrap_or_default();
+        if below.steps > 0 {
+            line.steps = below.steps.to_string();
         }
         if row.node || row.n.is_some() {
             let active = match row.active && !row.no_m {
                 true => i18n::text(language, "Active"),
                 false => "",
             };
-            let word = row
-                .state
-                .as_deref()
-                .filter(|_| !row.no_m)
-                .unwrap_or_default();
+            let word = row.state.filter(|_| !row.no_m).unwrap_or_default();
             // Without a `⋯` its place stays empty, so every `>_` is in one column.
             let menu = if row.n.is_some() { "" } else { "   " };
-            line.age = [word, active, &format!(">_{menu}")]
+            line.age = [&below.progress("↻"), &word, active, &format!(">_{menu}")]
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
@@ -687,6 +701,7 @@ fn m_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> V
             Hit::Agent(m.id.clone()),
         );
         line.live = Some((0, m.live));
+        line.shown = (model.center.agent() == Some(m.id.as_str())).then_some(Shown::Here);
         line.menu = Some(m.id.clone());
         lines.push(line);
         lines.extend(note_lines(ns, &m.id, width));
@@ -723,14 +738,9 @@ fn m_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> V
 
 /// 文档: the NS's unfinished document tree and its `docs/` folders (folded until unfolded).
 /// Example: ["▸ workspace"].
-fn doc_lines(
-    model: &NmkView,
-    ns: &NsView,
-    unfolded: &BTreeSet<String>,
-    language: AppLanguage,
-) -> Vec<Line> {
+fn doc_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage) -> Vec<Line> {
     let mut lines = Vec::new();
-    for doc in model.doc_lines(ns, unfolded) {
+    for doc in model.doc_lines(ns, folds) {
         let indent = "  ".repeat(doc.depth);
         let caret = match doc.fold {
             Some(true) => "▾",
@@ -742,7 +752,7 @@ fn doc_lines(
             DocKind::Folder => {
                 let text = format!("{indent}{caret} {}/", doc.title);
                 let mut line = Line::hit(text, DIM, Hit::Fold(doc.key.clone()));
-                line.fold = Some(((doc.depth * 2) as u16, doc.key));
+                line.fold = doc.fold.map(|open| ((doc.depth * 2) as u16, doc.key, open));
                 lines.push(line);
                 continue;
             }
@@ -772,9 +782,7 @@ fn doc_lines(
         if no_m {
             line.mark = i18n::text(language, "No M");
         }
-        if doc.fold.is_some() {
-            line.fold = Some(((doc.depth * 2) as u16, doc.key));
-        }
+        line.fold = doc.fold.map(|open| ((doc.depth * 2) as u16, doc.key, open));
         lines.push(line);
     }
     lines
@@ -840,8 +848,16 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
     lines
 }
 
+/// Move `scroll` just as far as line `at` needs to show in `height` lines. Example: (0, 25, 10) ->
+/// 16; a line in sight -> as it was.
+fn scroll_to(scroll: &mut usize, at: usize, height: usize) {
+    *scroll = (*scroll).clamp((at + 1).saturating_sub(height), at);
+}
+
 /// Paint `lines` into `rect` from line `scroll` (clamped, and moved so the row to follow shows)
-/// and record their clicks. `cursor` is the highlighted row and the one to follow. Example: 30
+/// and record their clicks. `cursor` is the row under the keyboard and the one to follow; its mark
+/// stands in the first column, as does the bar of a closed row that hides the open agent's; the
+/// open agent's own row has the background of a chosen tab and a bright title. Example: 30
 /// lines in 10 rows, the keyboard just moved to line 25 -> lines 16..26 painted.
 fn paint_lines(
     frame: &mut [RenderLine],
@@ -858,11 +874,7 @@ fn paint_lines(
     if let Some(at) =
         follow.and_then(|row| lines.iter().position(|line| line.hit.as_ref() == Some(row)))
     {
-        if at < *scroll {
-            *scroll = at;
-        } else if at >= *scroll + height {
-            *scroll = at + 1 - height;
-        }
+        scroll_to(scroll, at, height);
     }
     *scroll = (*scroll).min(lines.len().saturating_sub(height));
     for row in 0..rect.height {
@@ -879,19 +891,36 @@ fn paint_lines(
             continue;
         };
         let on = line.hit.is_some() && line.hit.as_ref() == cursor;
-        let bg = if on { SELECTED } else { BG };
+        let bg = match line.shown {
+            Some(Shown::Here) => SELECTED,
+            Some(Shown::Below) => HIDES_BG,
+            None if on => CURSOR_BG,
+            None => BG,
+        };
+        let here = line.shown == Some(Shown::Here);
+        let (lead, ink) = match line.shown {
+            _ if on => (CURSOR, FG),
+            Some(Shown::Below) => (HIDES, HIDES_INK),
+            _ => (" ", FG),
+        };
+        put(frame, TuiRect::new(rect.x, y, 1, 1), lead, ink, bg, false);
+        let x = rect.x + 1;
         put(
             frame,
-            TuiRect::new(rect.x, y, rect.width, 1),
+            TuiRect::new(x, y, rect.width.saturating_sub(1), 1),
             &line.text,
-            line.fg,
+            if here && line.mark.is_empty() {
+                BRIGHT
+            } else {
+                line.fg
+            },
             bg,
-            line.bold,
+            line.bold || here,
         );
         if let Some((cell, live)) = line.live
-            && cell < rect.width
+            && x + cell < rect.right()
         {
-            put_live(frame, (rect.x + cell, y), live, bg, line.bold);
+            put_live(frame, (x + cell, y), live, bg, line.bold);
         }
         // What stands at the right edge covers the end of a long text.
         let mut right = rect.right();
@@ -928,13 +957,15 @@ fn paint_lines(
         if !line.mark.is_empty() {
             edge(&format!(" {}", line.mark), AMBER, frame);
         }
-        if let Some((cell, node)) = &line.fold
-            && *cell < rect.width
+        if !line.steps.is_empty() {
+            edge(&format!(" {}", line.steps), DIM, frame);
+        }
+        if let Some((cell, node, _)) = &line.fold
+            && x + *cell < rect.right()
         {
-            hits.push((
-                TuiRect::new(rect.x + cell, y, 1, 1),
-                Hit::Fold(node.clone()),
-            ));
+            // The blank beside the mark counts too: it is a small target.
+            let mark = TuiRect::new(x + cell, y, 2.min(rect.right() - x - cell), 1);
+            hits.push((mark, Hit::Fold(node.clone())));
         }
         if let Some(hit) = &line.hit {
             hits.push((TuiRect::new(rect.x, y, rect.width, 1), hit.clone()));

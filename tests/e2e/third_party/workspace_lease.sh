@@ -209,7 +209,7 @@ if E2eCases.run?('early-click')
     early.(%w[n1 c-shop])
     LeaseGate.answer(t.workspace, "## gsdv\n\n#{LOCAL_LINE}\n")
     t.wait_for('c-shop started') { t.pids('c-shop').size == 1 }
-    t.find_text('Shop · Main dialogue (c-shop)')
+    t.find_text('Main dialogue (c-shop)')
     m1_started(t)
     t.check(t.pids('n1').empty?, 'the click before the last one was carried out too')
   end

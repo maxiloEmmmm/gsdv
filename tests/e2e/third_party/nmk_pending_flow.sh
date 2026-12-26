@@ -58,7 +58,7 @@ NmkV2Tui.run('pending-flow', LEDGER) do |t|
    '提问者的推荐：只要 CSV', '说明：用户上次说过只要 CSV。', '提交：`gsdv nmk answer d1 <结论>`', '### d2 列名用中文还是英文？',
    '按 gsdv-ask-me 技能', '不等用户说 done', '`questions --mine`'].each { |part| t.check(text.include?(part), "the file has #{part}", text) }
   t.check(!text.include?('d3') && !text.include?('几个 step') && !text.include?('这一项刚才在'), 'd3 is about no document; one step', text)
-  t.find_text(/N 导出CSV \(#{n}\)/)
+  t.find_text(/step · 导出CSV .*\(#{n}\)/)
   t.saved('told') { |l| l.dig('agents', n, 'told') == %w[d1 d2] }
   t.check(t.pids('c-main').empty?, 'the main dialogue has nothing to do with it')
   row = t.events('pending').last
@@ -68,13 +68,15 @@ NmkV2Tui.run('pending-flow', LEDGER) do |t|
   # 2.
   t.keys('F7')
   t.click_text(/d2 (in talk )?m1 /)
-  t.find_text(/N 导出CSV \(#{n}\)/)
+  t.find_text(/step · 导出CSV .*\(#{n}\)/)
   sleep 1.5
   t.check(given.(n).size == 1, 'nothing twice', given.(n))
   ask.('分隔符用什么？', '--change', changes[0])
   ask.('导入要不要去重？', '--change', changes[1])
   t.saved('d4 d5 pending') { |l| l.dig('questions', 'd5', 'state', 'state') == 'pending' }
   t.keys('F7')
+  t.tab('main', 'N')
+  t.unfold('export')
   t.open_doc_n('main', '导出CSV')
   t.wait_for('the new item', 60) { given.(n).size == 2 }
   text = given.(n).last['text']
@@ -129,7 +131,7 @@ NmkV2Tui.run('pending-flow', LEDGER) do |t|
   t.saved('d4 d6 answered') { %w[d4 d6].all?(&answered) }
   t.keys('F7')
   t.click_text(/d2 in talk m1 /)
-  t.find_text(/N export \(#{task}\)/)
+  t.find_text(/task · export \(#{task}\)/)
   sleep 1.5
   t.check([given.(task).size, given.(n).size] == [1, 2], 'one step left: it stays with the task\'s N, nothing again', [given.(task), given.(n)])
   puts 'ok several steps of a task: all go to the task\'s N at once, also those in talk; the step\'s N answers its own'
