@@ -9,12 +9,12 @@
 //!   `TermDiagram::render` 相同）。带 G6 `autoFit` 的图在用户还没折叠 / 展开过时另排一份概览（顶层 combo
 //!   全折叠，[`Overview`]），排在展开各档之后：展开的图每档都放不下块宽时显示概览（终端不能缩放，概览是
 //!   `autoFit: 'view'` 的对应），宽的块照常显示展开的图；在概览上双击 combo 从概览的折叠状态展开它。
-//!   块高度是图高，最多 [`max_view_rows`]（预览可见行数的四分之三）；图比这个
-//!   视口大时下面多一行浏览提示。
+//!   块高度是图高，最多 [`FigureWindow`]（预览可见行数的四分之三）；图比这个
+//!   视口大时下面多一行浏览提示，只高出这一行时整张画出来，不要提示。
 //! - 放得下的图直接把字符格拷进帧里（居中）。放不下时用 `termdiagram::view` 浏览：拖动平移不需要焦点；
 //!   键盘模式只经右上角的 `keys` 徽标（`keys_badge.rs`，与 chart 块共用）进入（指针在可交互的图上或已进入时
 //!   显示；再点徽标、Esc、点别处退出），之后方向键 / `hjkl` 平移、PgUp / PgDn 翻页、Home / End、滚轮纵向 /
-//!   Shift + 滚轮横向；`m` 开关小地图；时序图滚过参与者行时把它钉在视口顶部。没有焦点时滚轮照常滚动预览，图滚到头时也把滚轮交还预览。
+//!   Shift + 滚轮横向；`m` 开关小地图；时序图在正文和面板里整张移动，只有全屏时滚过参与者行把它钉在视口顶部。没有焦点时滚轮照常滚动预览，图滚到头时也把滚轮交还预览。
 //!   点 / 拖图本身不改焦点：键盘留给原来的输入目标（终端、编辑区）。
 //! - g6 块总是可交互（`termdiagram::interact`，状态机与命中索引与 GUI 共用 `vizcomp::graph`）：点击选中、
 //!   再点一次（400ms 内同一格）折叠 / 展开、指针悬停高亮邻居，图例项按 legend 的 `trigger` 悬停 / 单击；
@@ -422,7 +422,8 @@ fn diagram_theme() -> termdiagram::render::Theme {
 }
 
 /// 浏览选项：方向键横向 8 列（与原来的横向滚动步长相同）、纵向 2 行。小地图：`m` 切换（`toggled`）；写了 G6
-/// `minimap` 插件的块默认打开，尺寸、角与写明的颜色按插件（[`tview::g6_minimap_options`]）。
+/// `minimap` 插件的块默认打开，尺寸、角与写明的颜色按插件（[`tview::g6_minimap_options`]）。The names of a
+/// sequence diagram stay at the top only over the full screen (see [`FigureWindow`]).
 ///
 /// 示例：`view_options(false, None).minimap` -> `false`；插件、没按 `m` -> `true`；插件、按过 `m` -> `false`。
 fn view_options(toggled: bool, plugin: Option<&vizcomp::minimap_plugin::Plugin>) -> tview::Options {
@@ -433,21 +434,44 @@ fn view_options(toggled: bool, plugin: Option<&vizcomp::minimap_plugin::Plugin>)
         minimap_options: plugin.map_or(base.minimap_options, |p| {
             tview::g6_minimap_options(&base.minimap_options, p)
         }),
+        frozen_header: false,
         ..base
     }
 }
 
-/// 块视口最多占多少行：预览可见行数的四分之三（至少 8 行），留出上下文让人知道这是页面里的一幅图，
-/// 页面也还能滚动。
-///
-/// 全屏（`full`）时用满，只留一行浏览提示。
-///
-/// 示例：预览 40 行 -> 30，全屏 -> 39；预览 6 行 -> 8。
-pub(super) fn max_view_rows(viewport_rows: u16, full: bool) -> u16 {
-    if full {
-        return viewport_rows.saturating_sub(1).max(1);
+/// How a figure stands in its page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FigureWindow {
+    /// The most rows its window has.
+    rows: u16,
+    /// Alone over the whole screen: the participants of a sequence diagram stay at its top. In a
+    /// text or panel the figure moves as one picture.
+    full: bool,
+}
+
+impl FigureWindow {
+    /// 块视口最多占多少行：预览可见行数的四分之三（至少 8 行），留出上下文让人知道这是页面里的一幅图，
+    /// 页面也还能滚动。全屏（`full`）时用满，只留一行浏览提示。
+    ///
+    /// 示例：预览 40 行 -> 30，全屏 -> 39；预览 6 行 -> 8。
+    pub(super) fn of(viewport_rows: u16, full: bool) -> Self {
+        let rows = match full {
+            true => viewport_rows.saturating_sub(1).max(1),
+            false => (viewport_rows.saturating_mul(3) / 4).max(8),
+        };
+        Self { rows, full }
     }
-    (viewport_rows.saturating_mul(3) / 4).max(8)
+
+    /// The rows a figure of `height` rows gets for itself, and whether it is browsed there, with one
+    /// more row for the hint. One that is whole in the hint's row needs no hint. `fits`: it is no
+    /// wider than its block. Example: at most 30 rows: 30 -> (30, false); 31 -> (31, false); 32 ->
+    /// (30, true); 12, too wide -> (12, true).
+    fn place(self, height: u16, fits: bool) -> (u16, bool) {
+        if fits && height <= self.rows.saturating_add(1) {
+            return (height.max(1), false);
+        }
+        (height.clamp(1, self.rows.max(1)), true)
+    }
 }
 
 /// 交给图块的输入（焦点路由 `ChartPointer` 产生）。
@@ -885,10 +909,10 @@ impl DiagramBlocks {
         true
     }
 
-    /// 测量：块在 `width` 列宽、视口最多 `max_rows` 行时占的行数（图比视口大时加一行提示）。
+    /// 测量：块在 `width` 列宽、页面里的窗口是 `window` 时占的行数（图比窗口大时加一行提示）。
     ///
     /// 示例：图 60×12、宽 100、上限 30 -> 12；图 60×80 -> 31（30 行视口 + 提示）。
-    pub(super) fn rows(&self, id: u64, width: u16, max_rows: u16) -> u16 {
+    pub(super) fn rows(&self, id: u64, width: u16, window: FigureWindow) -> u16 {
         match self.entries.get(&id).map(|entry| &entry.body) {
             Some(Body::Failed(message)) => {
                 u16::try_from(titled_error_box(&self.error_title(id), message, width).len())
@@ -896,8 +920,8 @@ impl DiagramBlocks {
             }
             Some(Body::Ready { sizes, .. }) => match pick(sizes, width) {
                 Some((_, (_, h), fits)) => {
-                    let browse = !fits || h > max_rows;
-                    h.clamp(1, max_rows.max(1)) + u16::from(browse)
+                    let (rows, browsing) = window.place(h, fits);
+                    rows + u16::from(browsing)
                 }
                 None => 1,
             },
@@ -1042,7 +1066,7 @@ impl DiagramBlocks {
     }
 
     /// 画块的可见部分：`area` 是屏幕上的可见矩形，`skip` 是顶部滚出的行数，`width` 是块宽度，
-    /// `max_rows` 是视口行数上限，`now` 是这一帧的动画时刻。返回可交互区域（图比视口大时）。
+    /// `window` 是图在页面里的窗口，`now` 是这一帧的动画时刻。返回可交互区域（图比视口大时）。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw(
         &mut self,
@@ -1051,7 +1075,7 @@ impl DiagramBlocks {
         area: TuiRect,
         skip: u16,
         width: u16,
-        max_rows: u16,
+        window: FigureWindow,
         focused: bool,
         now: Instant,
     ) -> Option<TuiRect> {
@@ -1101,8 +1125,7 @@ impl DiagramBlocks {
                 }
                 let raster = entry.raster.as_mut()?;
                 let vw = area.width.min(width);
-                let vh = h.clamp(1, max_rows.max(1));
-                let browsing = !(fits && h <= max_rows);
+                let (vh, browsing) = window.place(h, fits);
                 if let Some(graph) = entry.graph.as_mut() {
                     // g6：总是可交互（放得下时视口就是整张图）。
                     // 树图可折叠；折叠着的节点可展开（命中索引按它们判断双击 / `c` 的含义）。
@@ -1142,7 +1165,13 @@ impl DiagramBlocks {
                         &gb.browse.view,
                         viewport,
                         raster.header,
-                        &view_options(entry.minimap, graph.interaction.plugins.minimap.as_ref()),
+                        &tview::Options {
+                            frozen_header: window.full,
+                            ..view_options(
+                                entry.minimap,
+                                graph.interaction.plugins.minimap.as_ref(),
+                            )
+                        },
                     );
                     tinteract::decorate(
                         &mut painted,
@@ -1214,7 +1243,10 @@ impl DiagramBlocks {
                     &browse.view,
                     viewport,
                     raster.header,
-                    &view_options(entry.minimap, None),
+                    &tview::Options {
+                        frozen_header: window.full,
+                        ..view_options(entry.minimap, None)
+                    },
                 );
                 for row in 0..area.height {
                     let r = skip + row;

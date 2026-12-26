@@ -5,9 +5,11 @@
 # layout, the inline error box (line:col + hint), horizontal scrolling of a diagram wider than the
 # preview, and live reload after the Markdown file changes on disk. Browsing (termdiagram::view):
 # a plain click keeps the keyboard where it was, the ` keys ` badge enters keyboard mode, then
-# arrows / Shift+wheel / focused wheel / PageDown / End, frozen sequence header,
+# arrows / Shift+wheel / focused wheel / PageDown / End; a sequence diagram moves as one picture in
+# a page and keeps its participants at the top only over the full screen;
 # `m` minimap, Esc; ```mermaid file= (live reload of the .mmd, URL refused, chart-check); and a
-# Live Panel md block with a long sequence diagram browsed through the same focus routing.
+# Live Panel md block with a long sequence diagram browsed through the same focus routing, dragged
+# while the panel stands still, and drawn whole when it is one row over its window.
 # Cases (E2E_ONLY=<case>[,…] runs only those, E2E_ONLY=list lists them; one TUI, each case opens
 # its own file): flowchart-reload, sequence-label, layout-diagram, error-box, wide-browse,
 # seq-viewport, file-source, panel-browse.
@@ -22,9 +24,9 @@ e2e_cases \
   layout-diagram 'a mermaid diagram inside a row / col layout' \
   error-box 'inline mermaid error box with line:col and hint' \
   wide-browse 'wide diagram clipped, not squeezed; a plain click keeps the keyboard, the keys badge enters keyboard mode, arrows / Shift+wheel scroll, Esc' \
-  seq-viewport 'long sequence diagram in a viewport: focused wheel, PageDown, frozen header, m minimap, End, Esc' \
+  seq-viewport 'long sequence diagram in a viewport: focused wheel, PageDown, no pinned header, m minimap, End, Esc; pinned header over the full screen' \
   file-source '```mermaid file=: local .mmd rendered, URL refused, live reload, chart-check positions' \
-  panel-browse 'Live Panel md block with a long sequence diagram browsed through the same focus routing (keys badge, PageDown, header, Esc)'
+  panel-browse 'Live Panel md block with a long sequence diagram browsed through the same focus routing (keys badge, PageDown, Esc), dragged as one picture, whole when one row over'
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
@@ -184,7 +186,7 @@ flowchart LR
   a[alpha service] --> b[bravo service] --> c[charlie service] --> d[delta service] --> e[echo service] --> f[foxtrot service] --> g[golf service] --> h[hotel service]
 ${fence}
 EOF
-# A sequence diagram much taller than the preview: browsed inside its viewport, header pinned.
+# A sequence diagram much taller than the preview: browsed inside its viewport.
 {
   printf '# Long handshake\n\n%smermaid\nsequenceDiagram\n' "$fence"
   printf '  participant C as Client\n  participant G as Gateway\n  participant S as Storage\n'
@@ -237,6 +239,27 @@ gsdv_client() { env HOME="$test_home" GSDV_STORE_PATH="$store" GSDV_HOOK_ENDPOIN
 # SGR mouse wheel at column $1 row $2: $3 = 64 up / 65 down, +4 with Shift (68 / 69).
 wheel() {
   tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<'"$3;$1;$2"'M'
+}
+
+# Presses at column $1 row $2, moves to column $3 row $4 one row at a time, releases.
+drag() {
+  local y step=1
+  (($4 < $2)) && step=-1
+  tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;'"$1;$2"'M'
+  for ((y = $2 + step; y != $4 + step; y += step)); do
+    tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<32;'"$3;$y"'M'
+  done
+  tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;'"$3;$4"'m'
+}
+
+# Waits until the screen no longer contains $1, e.g. a title scrolled out of its window.
+wait_gone() {
+  local at
+  for at in $(seq 1 150); do
+    capture | grep -F -- "$1" >/dev/null || return 0
+    sleep 0.02
+  done
+  absent "$1"
 }
 
 key() {
@@ -348,8 +371,8 @@ wait_for 'drag · keys ↗'
 fi
 
 if e2e_case seq-viewport; then
-# Long sequence diagram: browsed in a viewport, page wheel untouched until focused, header pinned,
-# minimap toggle, End, Esc.
+# Long sequence diagram: browsed in a viewport, page wheel untouched until focused, the whole picture
+# moves, minimap toggle, End, Esc; over the full screen the header stays pinned.
 open_file 'seqlong.md'
 wait_for 'request 1'
 sleep 0.3
@@ -372,8 +395,9 @@ done
 }
 key PageDown
 key j
-wait_for '▔'
-expect 'Client' 'Gateway' 'Storage' '▴▾'
+wait_for '▴▾'
+wait_gone 'Gateway'
+absent '▔'
 snapshot 09-seqlong-header
 key m
 for _ in $(seq 1 100); do capture | grep -E '▐|▕' >/dev/null && break; sleep 0.02; done
@@ -381,9 +405,18 @@ capture | grep -E '▐|▕' >/dev/null || { printf 'FAIL: minimap bars missing\n
 snapshot 10-seqlong-minimap
 key End
 wait_for 'response 16'
-expect '▔' 'Client'
+absent '▔'
 key Escape
 wait_for 'drag · keys ↗'
+read -r col row < <(capture | locate 'response 16' 0)
+click "$col" "$row"
+wait_for '▾ 1–'
+key PageDown
+wait_for '▔'
+expect 'Client' 'Gateway' 'Storage'
+snapshot 10-seqlong-full
+key Escape
+wait_gone 'Esc closes'
 fi
 
 if e2e_case file-source; then
@@ -404,10 +437,10 @@ fi
 
 if e2e_case panel-browse; then
 # Live Panel explanation: the md block's sequence diagram is browsed inside the panel with the same
-# focus routing (keys badge, PageDown, header pinned, Esc).
+# focus routing (keys badge, PageDown, Esc).
 key Escape
 sleep 0.3
-(cd "$workspace" && gsdv_client panel open --id explain --title 'Upload flow' --layout right --md-file explain.md)
+viewport="$(cd "$workspace" && gsdv_client panel open --id explain --title 'Upload flow' --layout right --md-file explain.md)"
 wait_for 'Upload flow'
 wait_for 'part 1'
 sleep 0.3
@@ -416,10 +449,48 @@ read -r col row < <(capture | locate 'part 2' 0)
 tui_graph_keys "$socket_name" "$target" "$col" "$row"
 wait_for 'PgUp/PgDn'
 key PageDown
-wait_for '▔'
-expect 'Uploader' 'Proxy'
+wait_gone 'Uploader'
+absent '▔'
 snapshot 14-panel-browsed
+for _ in $(seq 1 4); do key PageUp; done
+wait_for 'Uploader'
 key Escape
+wait_for 'drag · keys ↗'
+
+# Dragged up 12 rows in its window: the participants go with the rest, the panel stands still.
+heading="$(capture | locate 'How upload works' 0)"
+read -r col row < <(capture | locate 'part 6' 0)
+drag "$col" "$row" "$col" $((row - 12))
+wait_gone 'Uploader'
+absent '▔'
+[[ "$(capture | locate 'How upload works' 0)" == "$heading" ]] || {
+  printf 'FAIL: the panel moved with the figure (%s)\n' "$heading" >&2
+  capture >&2
+  exit 1
+}
+[[ "$(capture | locate 'part 6' 0)" == "$col $((row - 12))" ]] || {
+  printf 'FAIL: the figure did not follow the pointer\n' >&2
+  capture >&2
+  exit 1
+}
+snapshot 15-panel-dragged
+
+# One row over the window (three quarters of the panel): whole, in the row the hint would take.
+high="$(capture | grep -oE '[0-9]+–[0-9]+/[0-9]+' | head -n 1)"
+high="${high##*/}"
+rows="$(grep -oE 'x[0-9]+ px' <<<"$viewport" | grep -oE '[0-9]+')"
+wanted=8
+while ((wanted * 3 / 4 < high - 1)); do ((wanted += 1)); done
+tmux -L "$socket_name" resize-window -t "$session_name" -x 150 -y $((60 + wanted - rows / 16))
+wait_gone 'drag · keys ↗'
+[[ "$(capture | grep -oF 'Uploader' | wc -l | tr -d ' ')" == 2 ]] || {
+  printf 'FAIL: the figure of %s rows is not whole in %s\n' "$high" "$wanted" >&2
+  capture >&2
+  exit 1
+}
+expect 'part 1' 'ack 20'
+snapshot 16-panel-whole
+tmux -L "$socket_name" resize-window -t "$session_name" -x 150 -y $((59 + wanted - rows / 16))
 wait_for 'drag · keys ↗'
 fi
 

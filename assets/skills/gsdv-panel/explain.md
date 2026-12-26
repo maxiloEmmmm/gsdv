@@ -32,9 +32,9 @@ sideways to reach the second half.
 Examples of relation specs are in gsdv-chart's `relations.md`. Directed flowcharts and sequence diagrams are
 ```` ```mermaid ```` blocks inside an `md` block (gsdv-chart's `diagrams.md`); they sit well next to a
 `table` of the parties or the numbers, e.g. a `row` with the sequence diagram and a table. In a
-panel they are browsable like in the preview (pan / zoom, minimap, pinned participant row in long
-sequences), so a long handshake can stay one diagram; the source is written inline in the `md`
-text (`file=` is not resolved in panels).
+panel they are browsable like in the preview (pan / zoom, minimap; over the full screen the
+participant row stays pinned), so a long handshake can stay one diagram; the source is written
+inline in the `md` text (`file=` is not resolved in panels).
 
 This example pairs a description of a write path with measured latency, then continues below the row.
 

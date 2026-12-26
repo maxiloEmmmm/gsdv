@@ -259,3 +259,9 @@ fn edited_mermaid_transitions_without_a_gpu() {
         "the transition ends and the still diagram stops asking for frames"
     );
 }
+
+#[test]
+fn participants_stay_at_the_top_only_over_the_full_screen() {
+    assert!(!view_options(true, None).frozen_header);
+    assert!(view_options(true, Some(egui::vec2(800.0, 600.0))).frozen_header);
+}

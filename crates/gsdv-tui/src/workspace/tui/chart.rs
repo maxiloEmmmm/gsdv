@@ -1041,14 +1041,14 @@ impl TuiChartRenderer<'_> {
             );
         }
         let focused = self.focused == Some(block.id);
-        let max_rows = super::diagram::max_view_rows(self.viewport_rows, self.charts.full);
+        let window = super::diagram::FigureWindow::of(self.viewport_rows, self.charts.full);
         if let Some(rect) = self.charts.diagrams.draw(
             lines,
             block.id,
             area,
             skip,
             block.width,
-            max_rows,
+            window,
             focused,
             self.now,
         ) {
@@ -1090,8 +1090,8 @@ impl TuiChartRenderer<'_> {
 impl FencedBlockRenderer for TuiChartRenderer<'_> {
     fn measure(&self, info: &str, source: &str, id: u64, width: u16) -> Option<u16> {
         if crate::workspace::markdown_diagram::is_diagram_fence(info) {
-            let max_rows = super::diagram::max_view_rows(self.viewport_rows, self.charts.full);
-            return Some(self.charts.diagrams.rows(id, width, max_rows));
+            let window = super::diagram::FigureWindow::of(self.viewport_rows, self.charts.full);
+            return Some(self.charts.diagrams.rows(id, width, window));
         }
         chart_block::is_chart_fence(info).then(|| self.content_rows(id, source, width))
     }

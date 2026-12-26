@@ -8,7 +8,7 @@
 //!   改动后重新解析文档。
 //! - 绘制：正文里的一幅图，没有标题栏、按钮与边框。mermaid 用 `eguidiagram::gpu::show_response` 浏览（GPU 场景，
 //!   没有设备或场景还没编译好时 CPU）：默认适应宽度（正文不小于 10pt），放不下时按可读尺寸平移浏览；点右上角
-//!   `keys` 徽标才取得焦点（点 / 拖图本身不改焦点），有焦点时滚轮 / 方向键平移，Ctrl/Cmd + 滚轮缩放，双击切换适应宽度 / 原尺寸，小地图与时序图冻结表头。
+//!   `keys` 徽标才取得焦点（点 / 拖图本身不改焦点），有焦点时滚轮 / 方向键平移，Ctrl/Cmd + 滚轮缩放，双击切换适应宽度 / 原尺寸，小地图；时序图的参与者只在全屏时钉在顶部。
 //!   g6 用 `eguidiagram::graph_view::show_graph`：同样的浏览，加上 G6 `behaviors`（没写时：拖画布、缩放、
 //!   单击选中、悬停高亮邻居、双击折叠 / 展开）与 `plugins`（minimap、tooltip、grid-line、watermark；
 //!   title / legend / hull 已画进几何）。状态归 `MarkdownCharts`
@@ -185,14 +185,16 @@ pub(crate) fn fit(natural: egui::Vec2, available: f32) -> (f32, egui::Vec2) {
     (scale, natural * scale)
 }
 
-/// 浏览选项：库默认值（10pt 可读下限、最高 480pt、小地图与冻结表头），图四周不留额外边框；`visible` 决定循环
+/// 浏览选项：库默认值（10pt 可读下限、最高 480pt、小地图），图四周不留额外边框；`visible` 决定循环
 /// 动效推进与否。示例：`view_options(false).visible` -> `false`（流动停住、不约下一帧）。
-/// `full` is the space of the full-screen view, which the figure fills.
+/// `full` is the space of the full-screen view, which the figure fills; only there the participants of
+/// a sequence diagram stay at the top, in a text or panel the figure moves as one picture.
 fn view_options(visible: bool, full: Option<egui::Vec2>) -> eguidiagram::view::Options {
     let base = eguidiagram::view::Options::default();
     eguidiagram::view::Options {
         visible,
         whole: full.is_some(),
+        frozen_header: full.is_some(),
         max_height: full.map_or(base.max_height, |size| size.y),
         ..base
     }

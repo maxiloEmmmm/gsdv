@@ -88,9 +88,12 @@ fn mermaid_blocks_are_synced_built_in_background_and_drawn() {
     assert!(blocks.diagrams.take_requests().is_empty());
     let (id, source) = (&requests[0].id, &requests[0].source);
     // 构建完成前只占一行，什么都不画。
-    assert_eq!(blocks.diagrams.rows(*id, 100, 30), 1);
+    assert_eq!(
+        blocks.diagrams.rows(*id, 100, FigureWindow::of(40, false)),
+        1
+    );
     assert!(blocks.apply_diagram_built(*id, build_diagram(source)));
-    let rows = blocks.diagrams.rows(*id, 100, 30);
+    let rows = blocks.diagrams.rows(*id, 100, FigureWindow::of(40, false));
     assert!(rows >= 3, "{rows}");
     let (lines, _) = draw_preview(&mut blocks, &md, TuiRect::new(0, 0, 100, 40), None);
     let text = screen(&lines);
@@ -363,4 +366,74 @@ fn folding_a_tree_node_transitions_with_collapse() {
         blocks.apply_diagram_built(id, result);
     }
     assert!(blocks.diagrams.transitioning(id, Instant::now()));
+}
+
+/// A sequence diagram of `messages` messages between two participants, as a document.
+fn sequence(messages: usize) -> String {
+    let lines: String = (1..=messages)
+        .map(|at| format!("  U->>P: part {at}\n"))
+        .collect();
+    format!(
+        "```mermaid\nsequenceDiagram\n  participant U as Uploader\n  participant P as Proxy\n{lines}```\n"
+    )
+}
+
+/// The `rows` by 80 screen with `markdown` in it, its figure over the whole of it when `full`.
+fn sequence_screen(blocks: &mut ChartBlocks, markdown: &str, rows: u16, full: bool) -> String {
+    blocks.full = full;
+    let rect = TuiRect::new(0, 0, 80, rows);
+    screen(&draw_preview(blocks, markdown, rect, None).0)
+}
+
+#[test]
+fn a_figure_one_row_over_its_window_is_drawn_whole() {
+    let window = FigureWindow::of(40, false);
+    assert_eq!(window.place(30, true), (30, false));
+    assert_eq!(window.place(31, true), (31, false));
+    assert_eq!(window.place(32, true), (30, true));
+    assert_eq!(window.place(31, false), (30, true));
+    assert_eq!(FigureWindow::of(40, true).place(41, true), (39, true));
+
+    let markdown = sequence(14);
+    let mut blocks = ChartBlocks::default();
+    ready(&mut blocks, &markdown);
+    let id = first_id(&blocks);
+    let high = blocks.diagrams.rows(id, 80, FigureWindow::of(400, false));
+    // The page in which three quarters are one row less than the figure, and the next smaller one.
+    let page = (8..400).find(|rows| FigureWindow::of(*rows, false).rows == high - 1);
+    let page = page.expect("such a page");
+    assert_eq!(
+        blocks.diagrams.rows(id, 80, FigureWindow::of(page, false)),
+        high
+    );
+    let whole = sequence_screen(&mut blocks, &markdown, page, false);
+    assert!(!whole.contains("drag"), "{whole}");
+    assert_eq!(whole.matches("Proxy").count(), 2, "both ends: {whole}");
+    let browsed = sequence_screen(&mut blocks, &markdown, page - 2, false);
+    assert!(browsed.contains("drag · keys ↗"), "{browsed}");
+}
+
+#[test]
+fn a_browsed_sequence_moves_as_one_picture_except_over_the_full_screen() {
+    let markdown = sequence(40);
+    let mut blocks = ChartBlocks::default();
+    ready(&mut blocks, &markdown);
+    let id = first_id(&blocks);
+    for full in [false, true] {
+        let before = sequence_screen(&mut blocks, &markdown, 40, full);
+        assert!(
+            before.contains("Uploader") && !before.contains('▔'),
+            "{before}"
+        );
+        blocks.handle_input(id, ChartInput::DragStart(10, 20));
+        blocks.handle_input(id, ChartInput::Drag(10, 8));
+        blocks.handle_input(id, ChartInput::DragEnd(10, 8));
+        let after = sequence_screen(&mut blocks, &markdown, 40, full);
+        assert_eq!(after.contains("Uploader"), full, "full {full}: {after}");
+        assert_eq!(after.contains('▔'), full, "full {full}: {after}");
+        // Back to the top for the next round.
+        blocks.handle_input(id, ChartInput::DragStart(10, 8));
+        blocks.handle_input(id, ChartInput::Drag(10, 20));
+        blocks.handle_input(id, ChartInput::DragEnd(10, 20));
+    }
 }
