@@ -14,16 +14,35 @@ use gsdv_core::nmk_view::{Center, MenuOp, NmkAction, NmkView};
 /// columns, a document row with its state.
 const SIDE_MIN: f32 = 260.0;
 const CENTER_MIN: f32 = 360.0;
+/// Height the view keeps above a docked panel: the center's header and some rows of its terminal.
+const HEIGHT_MIN: f32 = 200.0;
+/// The gap between the two at most.
+const GAP: f32 = 16.0;
 
 /// Width of the left part in points: what the user dragged it to as far as the window has room,
 /// else a share of the window. Example: (1560, None) -> 560; (1560, Some(300)) -> 300;
-/// (700, Some(600)) -> 340.
+/// (700, Some(600)) -> 324; (640, None) -> 264.
 fn side_width(width: f32, dragged: Option<u16>) -> f32 {
+    let most = side_most(width);
     match dragged {
-        Some(points) => f32::from(points).min(width - CENTER_MIN).max(SIDE_MIN),
-        None => (width * 0.36).clamp(360.0, 560.0),
+        Some(points) => f32::from(points).clamp(SIDE_MIN, most),
+        None => (width * 0.36).clamp(360.0, 560.0).min(most),
     }
     .min(width)
+}
+
+/// Widest left part that leaves the center its minimum in a view `width` wide. Example: 700 -> 324.
+fn side_most(width: f32) -> f32 {
+    (width - GAP - CENTER_MIN).max(SIDE_MIN)
+}
+
+/// What the view keeps beside or above a docked panel: the list as wide as the user dragged it
+/// (else at its narrowest) and the center; the list gives way first when that is more than `most`
+/// wide. Example: (1200, Some(300)) -> 676 by 200; (640, Some(300)) -> 640 by 200.
+pub(super) fn view_min(most: f32, dragged: Option<u16>) -> egui::Vec2 {
+    let side = dragged.map_or(SIDE_MIN, |points| f32::from(points).max(SIDE_MIN));
+    let least = SIDE_MIN + GAP + CENTER_MIN;
+    egui::vec2((side + GAP + CENTER_MIN).min(most).max(least), HEIGHT_MIN)
 }
 
 /// The line between the left part and the center, which the user drags: blue under the pointer.
@@ -48,8 +67,8 @@ fn side_edge(ui: &Ui, rect: Rect, side: f32) -> Option<u16> {
     let pointer = response
         .dragged()
         .then(|| response.interact_pointer_pos())??;
-    let most = (rect.width() - CENTER_MIN).max(SIDE_MIN);
-    Some((pointer.x - rect.left()).clamp(SIDE_MIN, most).round() as u16)
+    let dragged = (pointer.x - rect.left()).clamp(SIDE_MIN, side_most(rect.width()));
+    Some(dragged.round() as u16)
 }
 
 /// The GUI NMK view's own state: which NS and tab show, the unfolded document nodes and the parsed

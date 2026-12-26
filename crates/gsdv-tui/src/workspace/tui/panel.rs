@@ -24,6 +24,10 @@ use std::sync::Arc;
 pub(super) const PANEL_CHART_PREFIX: &str = "panel\u{1f}";
 /// 默认面板占比。
 const DEFAULT_SPLIT: f32 = 0.42;
+/// Columns and rows a docked panel leaves to the view beside or above it: one usable agent.
+pub(super) const REST_MIN: (u16, u16) = (nmk_edge::CENTER_MIN, 8);
+/// Columns and rows of the smallest docked panel.
+const PANEL_MIN: (u16, u16) = (24, 6);
 /// auto 布局：宽于此值放右侧。
 const AUTO_RIGHT_MIN_WIDTH: u16 = 110;
 /// 块之间的空行。
@@ -96,15 +100,17 @@ pub(super) fn resolve_kind(layout: PanelLayout, area: TuiRect) -> PlacementKind 
     }
 }
 
-/// Resolve a split request against the terminal size. Example: a short split opens as a modal.
-fn placement_kind(layout: PanelLayout, area: TuiRect) -> PlacementKind {
+/// Resolve a split request against the terminal size; `rest` is what the view beside the panel
+/// keeps ([`TuiState::panel_rest_min`]). Example: too narrow for both side by side -> below; too
+/// short for that too -> a modal.
+fn placement_kind(layout: PanelLayout, area: TuiRect, rest: (u16, u16)) -> PlacementKind {
     let kind = resolve_kind(layout, area);
-    let kind = if kind == PlacementKind::Right && area.width < 60 {
+    let kind = if kind == PlacementKind::Right && area.width < rest.0 + 1 + PANEL_MIN.0 {
         PlacementKind::Bottom
     } else {
         kind
     };
-    if kind == PlacementKind::Bottom && area.height < 14 {
+    if kind == PlacementKind::Bottom && area.height < rest.1 + 1 + PANEL_MIN.1 {
         PlacementKind::Modal
     } else {
         kind
@@ -112,7 +118,12 @@ fn placement_kind(layout: PanelLayout, area: TuiRect) -> PlacementKind {
 }
 
 /// 计算面板摆放。`area` 是 Agent 视图主体，`screen` 是整个终端（modal 居中用）。
-pub(super) fn placement(panel: &Panel, area: TuiRect, screen: (u16, u16)) -> PanelPlacement {
+pub(super) fn placement(
+    panel: &Panel,
+    area: TuiRect,
+    screen: (u16, u16),
+    rest: (u16, u16),
+) -> PanelPlacement {
     if panel.full {
         return PanelPlacement {
             kind: PlacementKind::Modal,
@@ -123,24 +134,27 @@ pub(super) fn placement(panel: &Panel, area: TuiRect, screen: (u16, u16)) -> Pan
             border: false,
         };
     }
-    placement_for(panel.layout(), panel.user_split, area, screen)
+    placement_for(panel.layout(), panel.user_split, area, screen, rest)
 }
 
 /// 按 layout 与分栏比例计算摆放（面板可以还不存在：回执视口用）。
 ///
-/// 适用场景：绘制与视口估计。示例：`Right`、无比例、200 列 -> 宽 84 列的右侧面板。
+/// The view beside the panel keeps `rest` columns or rows whatever share the user dragged to; the
+/// share itself is left as it is. 示例：`Right`、无比例、200 列 -> 宽 84 列的右侧面板；0.85、rest 61 列 ->
+/// 宽 138 列。
 fn placement_for(
     layout: PanelLayout,
     user_split: Option<f32>,
     area: TuiRect,
     screen: (u16, u16),
+    rest: (u16, u16),
 ) -> PanelPlacement {
-    let kind = placement_kind(layout, area);
+    let kind = placement_kind(layout, area, rest);
     let fraction = user_split.unwrap_or(DEFAULT_SPLIT);
     match kind {
         PlacementKind::Right => {
             let width = ((f32::from(area.width) * fraction).round() as u16)
-                .clamp(24, area.width.saturating_sub(21));
+                .clamp(PANEL_MIN.0, area.width - 1 - rest.0);
             let rest_width = area.width - width - 1;
             PanelPlacement {
                 kind,
@@ -153,7 +167,7 @@ fn placement_for(
         }
         PlacementKind::Bottom => {
             let height = ((f32::from(area.height) * fraction).round() as u16)
-                .clamp(6, area.height.saturating_sub(6));
+                .clamp(PANEL_MIN.1, area.height - 1 - rest.1);
             let rest_height = area.height - height - 1;
             PanelPlacement {
                 kind,
@@ -189,10 +203,11 @@ pub(super) fn split_area(
     panels: Option<&crate::workspace::panel::model::WorkspacePanels>,
     area: TuiRect,
     screen: (u16, u16),
+    rest: (u16, u16),
 ) -> TuiRect {
     panels
         .and_then(|panels| panels.visible())
-        .map_or(area, |panel| placement(panel, area, screen).rest)
+        .map_or(area, |panel| placement(panel, area, screen, rest).rest)
 }
 
 /// 面板上的鼠标目标。
@@ -1924,9 +1939,12 @@ pub(super) fn queue_panel_commands(app: &WorkspaceApp, commands: Vec<PanelUiComm
 
 impl TuiState {
     /// Agent 视图主体（侧栏右侧、状态栏上方），面板在这里分屏。
-    fn live_panel_area(&self) -> TuiRect {
+    ///
+    /// The one area the view and the panel share. Example: 160 by 45 with a lone N:M:K workspace, which
+    /// has no rail -> 160 by 44 from column 0.
+    fn live_panel_area(&self, app: &WorkspaceApp) -> TuiRect {
         let (width, height) = self.size;
-        let sidebar = sidebar_width(width, self.sidebar_collapsed);
+        let sidebar = self.workspace_sidebar_width(app);
         let separator = u16::from(sidebar > 0);
         TuiRect::new(
             sidebar + separator,
@@ -1936,9 +1954,25 @@ impl TuiState {
         )
     }
 
+    /// What a docked panel leaves to the view: one agent; in the N:M:K view beside the list too, at
+    /// its present width as far as the smallest panel allows. Example: list 40 columns, 180 for
+    /// both -> (71, 8).
+    fn panel_rest_min(&self, app: &WorkspaceApp) -> (u16, u16) {
+        if !app.tui_nmk_active() {
+            return REST_MIN;
+        }
+        let most = self.live_panel_area(app).width;
+        let most = most.saturating_sub(1 + PANEL_MIN.0);
+        let workspace = app.ctl.current_workspace();
+        let dragged = workspace.and_then(|one| one.nmk_settings.place.side_width);
+        (nmk_edge::view_min(most, dragged), REST_MIN.1)
+    }
+
     /// pane 布局用的主体：右 / 下分屏时让出面板区域。
-    pub(super) fn panel_split_body(&self, app: &WorkspaceApp, body: TuiRect) -> TuiRect {
-        split_area(app.ctl.active_workspace_panels(), body, self.size)
+    pub(super) fn panel_split_body(&self, app: &WorkspaceApp) -> TuiRect {
+        let rest = self.panel_rest_min(app);
+        let body = self.live_panel_area(app);
+        split_area(app.ctl.active_workspace_panels(), body, self.size, rest)
     }
 
     fn active_workspace_key(app: &WorkspaceApp) -> String {
@@ -1953,8 +1987,9 @@ impl TuiState {
 
     /// batch_end：模型变化、流式图表、时长时钟。
     pub(super) fn sync_live_panel(&mut self, app: &mut WorkspaceApp) {
-        let area = self.live_panel_area();
-        let modal = |layout| placement_kind(layout, area) == PlacementKind::Modal;
+        let area = self.live_panel_area(app);
+        let rest = self.panel_rest_min(app);
+        let modal = |layout| placement_kind(layout, area, rest) == PlacementKind::Modal;
         app.ctl.panel_modal_fit = shared::panel_actions::PanelModalFit {
             auto: modal(PanelLayout::Auto),
             right: modal(PanelLayout::Right),
@@ -2047,8 +2082,9 @@ impl TuiState {
     ///
     /// 适用场景：batch_end 与已报告的视口比较，变化时投递给回执。示例：右侧 60 列面板 -> 宽 464px。
     fn live_panel_viewports(&self, app: &WorkspaceApp, area: TuiRect) -> PanelViewports {
+        let rest = self.panel_rest_min(app);
         let body = |layout: PanelLayout, split: Option<f32>| {
-            let place = placement_for(layout, split, area, self.size);
+            let place = placement_for(layout, split, area, self.size, rest);
             panel_body(&place).map(|body| PanelViewport::from_cells(body.width, body.height))
         };
         let panels = app.ctl.active_workspace_panels();
@@ -2121,7 +2157,8 @@ impl TuiState {
             self.panel_view.hits.clear();
             return;
         };
-        let place = placement(panel, self.live_panel_area(), self.size);
+        let rest = self.panel_rest_min(app);
+        let place = placement(panel, self.live_panel_area(app), self.size, rest);
         if place.kind != PlacementKind::Modal && app.tui_page() != Page::Agents {
             self.panel_view.drawn = None;
             self.panel_view.hits.clear();
@@ -2163,7 +2200,9 @@ impl TuiState {
             .ctl
             .active_workspace_panels()
             .and_then(|panels| panels.active());
-        let kind = active.map(|panel| placement_kind(panel.layout(), self.live_panel_area()));
+        let rest = self.panel_rest_min(app);
+        let area = self.live_panel_area(app);
+        let kind = active.map(|panel| placement_kind(panel.layout(), area, rest));
         let Some(action) = panel_key(key, active, kind, self.panel_view.view_rows) else {
             return false;
         };

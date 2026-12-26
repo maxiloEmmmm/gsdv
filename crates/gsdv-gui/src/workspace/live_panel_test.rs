@@ -42,7 +42,7 @@ fn context(kind: PlacementKind, hidden: bool) -> LivePanelKeyContext {
 #[test]
 fn right_placement_splits_area_with_default_fraction_and_splitter() {
     let area = rect(1200.0, 800.0);
-    let placed = placement(PanelLayout::Right, None, area, screen());
+    let placed = placement(PanelLayout::Right, None, area, screen(), REST_MIN);
     assert_eq!(placed.kind, PlacementKind::Right);
     assert_eq!(placed.rect.width(), (1200.0 * DEFAULT_SPLIT).round());
     let splitter = placed.splitter.unwrap();
@@ -56,23 +56,37 @@ fn right_placement_splits_area_with_default_fraction_and_splitter() {
 #[test]
 fn bottom_placement_uses_user_split_and_clamps_extremes() {
     let area = rect(800.0, 900.0);
-    let placed = placement(PanelLayout::Bottom, Some(0.5), area, screen());
+    let placed = placement(PanelLayout::Bottom, Some(0.5), area, screen(), REST_MIN);
     assert_eq!(placed.kind, PlacementKind::Bottom);
     assert_eq!(placed.rect.height(), 450.0);
     assert_eq!(placed.rect.bottom(), area.bottom());
-    // 比例超出范围被夹住，工作区至少留 MIN_REST_HEIGHT。
-    let placed = placement(PanelLayout::Bottom, Some(5.0), area, screen());
-    assert!(placed.rest.height() >= MIN_REST_HEIGHT);
+    // 比例超出范围被夹住，工作区至少留 REST_MIN.y。
+    let placed = placement(PanelLayout::Bottom, Some(5.0), area, screen(), REST_MIN);
+    assert!(placed.rest.height() >= REST_MIN.y);
 }
 
 #[test]
 fn auto_layout_is_right_on_wide_and_bottom_on_narrow_areas() {
     assert_eq!(
-        placement(PanelLayout::Auto, None, rect(1200.0, 800.0), screen()).kind,
+        placement(
+            PanelLayout::Auto,
+            None,
+            rect(1200.0, 800.0),
+            screen(),
+            REST_MIN
+        )
+        .kind,
         PlacementKind::Right
     );
     assert_eq!(
-        placement(PanelLayout::Auto, None, rect(700.0, 800.0), screen()).kind,
+        placement(
+            PanelLayout::Auto,
+            None,
+            rect(700.0, 800.0),
+            screen(),
+            REST_MIN
+        )
+        .kind,
         PlacementKind::Bottom
     );
 }
@@ -80,11 +94,25 @@ fn auto_layout_is_right_on_wide_and_bottom_on_narrow_areas() {
 #[test]
 fn split_placements_degrade_when_area_is_too_small() {
     assert_eq!(
-        placement(PanelLayout::Right, None, rect(400.0, 800.0), screen()).kind,
+        placement(
+            PanelLayout::Right,
+            None,
+            rect(400.0, 800.0),
+            screen(),
+            REST_MIN
+        )
+        .kind,
         PlacementKind::Bottom
     );
     assert_eq!(
-        placement(PanelLayout::Bottom, None, rect(800.0, 200.0), screen()).kind,
+        placement(
+            PanelLayout::Bottom,
+            None,
+            rect(800.0, 200.0),
+            screen(),
+            REST_MIN
+        )
+        .kind,
         PlacementKind::Modal
     );
 }
@@ -92,7 +120,7 @@ fn split_placements_degrade_when_area_is_too_small() {
 #[test]
 fn modal_placement_is_centered_on_screen_and_keeps_full_area() {
     let area = rect(1200.0, 800.0);
-    let placed = placement(PanelLayout::Modal, Some(0.3), area, screen());
+    let placed = placement(PanelLayout::Modal, Some(0.3), area, screen(), REST_MIN);
     assert_eq!(placed.kind, PlacementKind::Modal);
     assert_eq!(placed.rect.center(), screen().center());
     assert_eq!(placed.rest, area);
@@ -119,7 +147,7 @@ fn splitter_drag_maps_pointer_to_clamped_fraction() {
     );
     assert_eq!(split_fraction(PlacementKind::Modal, area, Pos2::ZERO), None);
     // 拖动结果再摆放：面板宽度跟随指针。
-    let placed = placement(PanelLayout::Right, Some(fraction), area, area);
+    let placed = placement(PanelLayout::Right, Some(fraction), area, area, REST_MIN);
     assert!((placed.rect.left() - 600.0).abs() <= 1.0);
 }
 

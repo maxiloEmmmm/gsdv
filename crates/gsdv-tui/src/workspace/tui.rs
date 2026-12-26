@@ -3109,16 +3109,8 @@ impl TuiState {
         if width < TUI_MIN_WIDTH || height < TUI_MIN_HEIGHT {
             return AgentPaneLayout::default();
         }
-        let sidebar = sidebar_width(width, self.sidebar_collapsed);
-        let sidebar_separator = u16::from(sidebar > 0);
-        let body = TuiRect {
-            x: sidebar.saturating_add(sidebar_separator),
-            y: 0,
-            width: width.saturating_sub(sidebar.saturating_add(sidebar_separator)),
-            height: height.saturating_sub(1),
-        };
         // Live Panel 右 / 下分屏时让出面板区域。
-        let body = self.panel_split_body(app, body);
+        let body = self.panel_split_body(app);
         // 整个 Agent 区（网格或专注 pane）的最底一行让给唯一的快捷回复条。
         let (body, quick_reply_strip) =
             quick_replies::split(body, &app.ctl.runtime_settings.agent_quick_replies);
@@ -5729,19 +5721,9 @@ impl TuiState {
                 Page::Agents => {
                     self.draw_chrome(&mut frame, app);
                     if app.tui_nmk_active() {
-                        let sidebar = self.workspace_sidebar_width(app);
-                        let start = sidebar + u16::from(sidebar > 0);
                         // A Live Panel docked right or below takes its share, like beside the
                         // Agent panes: it never covers the N pane's title row or terminal.
-                        let area = self.panel_split_body(
-                            app,
-                            TuiRect::new(
-                                start,
-                                0,
-                                self.size.0.saturating_sub(start),
-                                self.size.1.saturating_sub(1),
-                            ),
-                        );
+                        let area = self.panel_split_body(app);
                         self.cursor_position = self.nmk.draw(
                             &mut frame,
                             area,

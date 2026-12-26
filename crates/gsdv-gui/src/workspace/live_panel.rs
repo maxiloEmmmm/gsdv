@@ -49,18 +49,15 @@ use std::time::Instant;
 pub(crate) const DEFAULT_SPLIT: f32 = 0.42;
 /// auto 落到 right 需要的最小宽度（points）。
 pub(crate) const AUTO_RIGHT_MIN_WIDTH: f32 = 960.0;
-/// right 分屏需要的最小区域宽度，再窄退到 bottom。
-const RIGHT_MIN_AREA_WIDTH: f32 = 560.0;
-/// bottom 分屏需要的最小区域高度，再矮退到 modal。
-const BOTTOM_MIN_AREA_HEIGHT: f32 = 260.0;
 /// 分隔条粗细。
 pub(crate) const SPLITTER: f32 = 6.0;
 /// 面板最小宽 / 高。
 const MIN_PANEL_WIDTH: f32 = 280.0;
 const MIN_PANEL_HEIGHT: f32 = 160.0;
-/// 分屏后留给工作区的最小宽 / 高。
-const MIN_REST_WIDTH: f32 = 240.0;
-const MIN_REST_HEIGHT: f32 = 120.0;
+/// Width the smallest docked panel takes with its splitter.
+pub(crate) const PANEL_SPACE: f32 = MIN_PANEL_WIDTH + SPLITTER;
+/// 分屏后留给工作区的最小宽、高；N:M:K 视图要更多（`app_nmk::view_min`）。
+pub(crate) const REST_MIN: Vec2 = Vec2::new(274.0, 120.0);
 /// 用户拖动比例范围（与 model 一致）。
 const SPLIT_RANGE: (f32, f32) = (0.15, 0.85);
 /// chart 块默认高度（points）：TUI 面板默认 12 行，一行 24pt（与 Markdown 预览同一比例）。
@@ -119,32 +116,35 @@ pub(crate) fn resolve_kind(layout: PanelLayout, area: Rect) -> PlacementKind {
     }
 }
 
-/// Resolve responsive placement, e.g. a short bottom split becomes a modal.
-pub(crate) fn placement_kind(layout: PanelLayout, area: Rect) -> PlacementKind {
+/// Resolve responsive placement; `rest` is what the view beside the panel keeps. Example: too
+/// narrow for both side by side -> below; too short for that too -> a modal.
+pub(crate) fn placement_kind(layout: PanelLayout, area: Rect, rest: Vec2) -> PlacementKind {
     let mut kind = resolve_kind(layout, area);
-    if kind == PlacementKind::Right && area.width() < RIGHT_MIN_AREA_WIDTH {
+    if kind == PlacementKind::Right && area.width() < rest.x + SPLITTER + MIN_PANEL_WIDTH {
         kind = PlacementKind::Bottom;
     }
-    if kind == PlacementKind::Bottom && area.height() < BOTTOM_MIN_AREA_HEIGHT {
+    if kind == PlacementKind::Bottom && area.height() < rest.y + SPLITTER + MIN_PANEL_HEIGHT {
         kind = PlacementKind::Modal;
     }
     kind
 }
 
-/// 计算摆放。`area` 是工作区中心视图，`screen` 是整个窗口（modal 居中用）。
+/// 计算摆放。`area` 是工作区中心视图，`screen` 是整个窗口（modal 居中用），`rest` 是旁边的视图至少留下的
+/// 大小，不论用户拖到什么比例。
 pub(crate) fn placement(
     layout: PanelLayout,
     user_split: Option<f32>,
     area: Rect,
     screen: Rect,
+    rest: Vec2,
 ) -> PanelPlacement {
-    let kind = placement_kind(layout, area);
+    let kind = placement_kind(layout, area, rest);
     let fraction = user_split
         .unwrap_or(DEFAULT_SPLIT)
         .clamp(SPLIT_RANGE.0, SPLIT_RANGE.1);
     match kind {
         PlacementKind::Right => {
-            let max = (area.width() - MIN_REST_WIDTH - SPLITTER).max(MIN_PANEL_WIDTH);
+            let max = area.width() - rest.x - SPLITTER;
             let width = (area.width() * fraction)
                 .round()
                 .clamp(MIN_PANEL_WIDTH, max);
@@ -161,7 +161,7 @@ pub(crate) fn placement(
             }
         }
         PlacementKind::Bottom => {
-            let max = (area.height() - MIN_REST_HEIGHT - SPLITTER).max(MIN_PANEL_HEIGHT);
+            let max = area.height() - rest.y - SPLITTER;
             let height = (area.height() * fraction)
                 .round()
                 .clamp(MIN_PANEL_HEIGHT, max);

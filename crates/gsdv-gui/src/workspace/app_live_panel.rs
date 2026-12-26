@@ -316,6 +316,17 @@ impl GsdvGuiApp {
         }
     }
 
+    /// What a docked panel leaves to the view: one agent; in the N:M:K view beside the list too, at
+    /// its present width as far as the smallest panel allows.
+    fn live_panel_rest_min(&self, area: Rect) -> egui::Vec2 {
+        if !self.ctl.nmk_view_visible() {
+            return live_panel::REST_MIN;
+        }
+        let workspace = self.ctl.current_workspace();
+        let dragged = workspace.and_then(|one| one.nmk_settings.place.side_width);
+        super::app_nmk::view_min(area.width() - live_panel::PANEL_SPACE, dragged)
+    }
+
     /// 中心视图 + 面板：分屏时切出面板区域，modal 时叠加在上层。
     pub(super) fn workspace_center_with_live_panel(&mut self, ui: &mut Ui, mode: CenterMode) {
         let Some(scope) = self.live_panel_scope() else {
@@ -325,7 +336,8 @@ impl GsdvGuiApp {
         let area = ui.available_rect_before_wrap();
         let screen = ui.ctx().content_rect();
         use crate::workspace::panel::protocol::PanelLayout;
-        let modal = |layout| live_panel::placement_kind(layout, area) == PlacementKind::Modal;
+        let rest = self.live_panel_rest_min(area);
+        let modal = |layout| live_panel::placement_kind(layout, area, rest) == PlacementKind::Modal;
         let fit = shared::panel_actions::PanelModalFit {
             auto: modal(PanelLayout::Auto),
             right: modal(PanelLayout::Right),
@@ -347,7 +359,7 @@ impl GsdvGuiApp {
             .map(|panel| {
                 (
                     panel.id.clone(),
-                    live_panel::placement(panel.layout(), panel.user_split, area, screen),
+                    live_panel::placement(panel.layout(), panel.user_split, area, screen, rest),
                 )
             });
         let Some((panel_id, placement)) = visible else {
@@ -421,8 +433,9 @@ impl GsdvGuiApp {
     /// 适用场景：每帧与已报告的视口比较，变化时投递给回执。示例：右侧停靠 600pt 宽 -> `right.width ≈ 580`。
     fn live_panel_viewports(&self, scope: &str, area: Rect, screen: Rect) -> PanelViewports {
         use crate::workspace::panel::protocol::PanelLayout;
+        let rest = self.live_panel_rest_min(area);
         let body = |layout, split| {
-            let placement = live_panel::placement(layout, split, area, screen);
+            let placement = live_panel::placement(layout, split, area, screen, rest);
             live_panel::estimated_body(placement.kind, placement.rect)
         };
         let layout = |layout| Some(live_panel::viewport_px(body(layout, None)));
@@ -509,6 +522,7 @@ impl GsdvGuiApp {
             None,
             screen,
             screen,
+            live_panel::REST_MIN,
         )
         .rect;
         // All but the status line, which is painted over everything.

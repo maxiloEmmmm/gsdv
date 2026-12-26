@@ -46,7 +46,7 @@ fn row_text(lines: &[RenderLine], y: usize) -> String {
 fn render(panels: &WorkspacePanels, view: &mut PanelView, size: (u16, u16)) -> Vec<String> {
     let mut frame = termframe::Frame::new(size);
     let area = TuiRect::new(0, 0, size.0, size.1);
-    let place = placement(panels.visible().unwrap(), area, size);
+    let place = placement(panels.visible().unwrap(), area, size, REST_MIN);
     let mut hits = Vec::new();
     let images = local_image::LocalImageStore::default();
     let mut lines = frame.lines().to_vec();
@@ -80,15 +80,15 @@ fn key(code: KeyCode) -> KeyEvent {
 fn placement_splits_right_bottom_and_centers_modal() {
     let area = TuiRect::new(10, 0, 150, 40);
     let mut panels = panels_with(&[json!({"op": "layout", "layout": "right"})]);
-    let right = placement(panels.visible().unwrap(), area, (160, 41));
+    let right = placement(panels.visible().unwrap(), area, (160, 41), REST_MIN);
     assert_eq!(right.kind, PlacementKind::Right);
     assert_eq!(right.rest.width + 1 + right.rect.width, area.width);
     assert_eq!(right.splitter.unwrap().x, right.rect.x - 1);
     panels.set_user_layout("p", PanelLayout::Bottom);
-    let bottom = placement(panels.visible().unwrap(), area, (160, 41));
+    let bottom = placement(panels.visible().unwrap(), area, (160, 41), REST_MIN);
     assert_eq!(bottom.rest.height + 1 + bottom.rect.height, area.height);
     panels.set_user_layout("p", PanelLayout::Modal);
-    let modal = placement(panels.visible().unwrap(), area, (160, 41));
+    let modal = placement(panels.visible().unwrap(), area, (160, 41), REST_MIN);
     assert_eq!(modal.rest, area, "modal leaves panes untouched");
     assert!(modal.rect.x > 0 && modal.rect.y > 0);
 }
@@ -113,6 +113,7 @@ fn user_split_fraction_sizes_the_panel() {
         panels.visible().unwrap(),
         TuiRect::new(0, 0, 200, 40),
         (200, 41),
+        REST_MIN,
     );
     assert_eq!(place.rect.width, 50);
 }
@@ -121,9 +122,9 @@ fn user_split_fraction_sizes_the_panel() {
 fn hidden_panel_gives_panes_the_whole_area() {
     let mut panels = panels_with(&[json!({"op": "layout", "layout": "right"})]);
     let area = TuiRect::new(0, 0, 150, 40);
-    assert_ne!(split_area(Some(&panels), area, (150, 41)), area);
+    assert_ne!(split_area(Some(&panels), area, (150, 41), REST_MIN), area);
     panels.set_hidden("p", true);
-    assert_eq!(split_area(Some(&panels), area, (150, 41)), area);
+    assert_eq!(split_area(Some(&panels), area, (150, 41), REST_MIN), area);
 }
 
 #[test]

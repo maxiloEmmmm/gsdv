@@ -6,8 +6,8 @@ use super::*;
 
 /// Narrowest left part the user can drag to, in columns.
 const SIDE_MIN: u16 = 30;
-/// Columns the center keeps beside the line.
-const CENTER_MIN: u16 = 40;
+/// Columns the center keeps beside the line, also with a panel docked on its other side.
+pub(super) const CENTER_MIN: u16 = 30;
 /// Points of one column.
 const COLUMN: u16 = 8;
 
@@ -25,7 +25,7 @@ pub(super) struct Edge {
 }
 
 /// Columns of the left part: what the user dragged it to as far as there is room, else a share of
-/// the view. Example: (140, None) -> 63; (140, Some(320)) -> 40; (75, Some(480)) -> 34.
+/// the view. Example: (140, None) -> 63; (140, Some(320)) -> 40; (75, Some(480)) -> 44.
 fn side_columns(width: u16, dragged: Option<u16>) -> u16 {
     match dragged {
         Some(points) => (points / COLUMN)
@@ -34,6 +34,16 @@ fn side_columns(width: u16, dragged: Option<u16>) -> u16 {
         None => (width * 45 / 100).clamp(SIDE_MIN, 66),
     }
     .min(width)
+}
+
+/// Columns the view keeps beside a docked panel: the list as wide as the user dragged it (else at
+/// its narrowest), the line and the center; the list gives way first when that is more than `most`.
+/// Example: (180, Some(320)) -> 71; (65, Some(320)) -> 65; (50, _) -> 61.
+pub(super) fn view_min(most: u16, dragged: Option<u16>) -> u16 {
+    let side = dragged.map_or(SIDE_MIN, |points| (points / COLUMN).max(SIDE_MIN));
+    (side + 1 + CENTER_MIN)
+        .min(most)
+        .max(SIDE_MIN + 1 + CENTER_MIN)
 }
 
 impl Edge {

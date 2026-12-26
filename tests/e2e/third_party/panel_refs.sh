@@ -12,6 +12,8 @@
 #      new text appears; a file only on the disk, uncommitted, is listed, followed and linked too;
 #   4. saving with the same --uuid overwrites the file, the document stays;
 #   5. `spec graph` accepts the reference and lists only the panel nobody refers to;
+#   5b. the panel's edge dragged to the far left leaves the agent 30 columns beside the list, also
+#      with a share saved too large; it is dragged back, and the list's edge keeps the same room;
 #   6. without NMK the file goes into the repository's working tree, uncommitted; outside gsdv the
 #      command fails instead of printing a reference.
 # Example: tests/e2e/third_party/panel_refs.sh [path/to/gsdv]
@@ -268,6 +270,45 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   _, err, code = gsdv.('panel', 'save', '--id', 'arch', '--repo', 'workspace', '--uuid', uuid)
   t.check(code.zero? && t.on_main(file).include?('behind-agents'), 'committed from the Agents view', err)
   puts 'ok the Agents view shows while NMK runs: still committed'
+
+  # Dragging the panel's edge never takes the agent's room beside the list of the view, and the edge
+  # stays within reach. The vertical lines are the columns with a bar on most rows.
+  row = bottom.call
+  t.click(12, row)
+  t.wait_for('N:M:K again') { t.nmk_shown? }
+  t.show('c-main'); t.find_text('(c-main)')
+  t.find_text('behind-agents')
+  bars = lambda do
+    lines = t.screen.lines.map(&:chomp)[4..38]
+    lines.flat_map { |line| line.enum_for(:scan, /│/).map { t.cells(line[0, $~.begin(0)]) + 1 } }.tally.select { |_, rows| rows > 25 }.keys.sort.last(2)
+  end
+  drag = lambda do |from, to|
+    t.keys('-l', "\e[<0;#{from};20M\e[<32;#{(from + to) / 2};20M\e[<32;#{to};20M\e[<0;#{to};20m")
+    sleep 0.5
+    bars.call
+  end
+  room = ->(lines) { lines[1] - lines[0] - 1 }
+  before = bars.call
+  far = drag.(before[1], 2)
+  t.check(far[1] < before[1] && room.(far) >= 30, 'the agent keeps 30 columns', [before, far])
+  t.check(t.screen.include?('(c-main)'), 'the agent still shows', t.screen)
+  back = drag.(far[1], before[1])
+  t.check(back[1] == before[1], 'the edge is dragged back', [before, far, back])
+  wide = drag.(back[0], back[1] + 10)
+  t.check(wide[1] == back[1] && wide[0] > back[0] && room.(wide) == 30, "the list's edge leaves the agent the same room", [back, wide])
+  narrow = drag.(wide[1], wide[1] + 20)
+  t.check(narrow == [wide[0], wide[1] + 20], "a press on the panel's edge moves the panel", [wide, narrow])
+  far = drag.(narrow[1], 2)
+  t.check(room.(far) >= 30 && t.screen.include?('(c-main)'), 'the wide list gives way too', [narrow, far])
+  # The share the user dragged to is kept as it was, and comes right when drawn.
+  saved = -> { Dir[File.join(t.run_dir, 'workspaces', '**', 'panels', '*.json')].filter_map { |path| JSON.parse(File.read(path))['user_split'] rescue nil } }
+  t.wait_for('the share saved') { saved.call.any? { |share| (share - 0.85).abs < 0.001 } }
+  t.stop
+  t.start
+  t.show('c-main'); t.find_text('(c-main)')
+  t.find_text('behind-agents')
+  t.check(bars.call == far, 'a share saved too large leaves the agent its room', [far, bars.call])
+  puts 'ok the edge of the panel: the agent keeps 30 columns, the edge can be dragged back, also after a restart'
 
   t.stop
   t.start('agents')
