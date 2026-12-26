@@ -216,14 +216,14 @@ impl NmkModelSettings {
     }
 }
 
-/// One N as the views show it, e.g. {n1, "ui", running} shown as 在用.
+/// One N as the views show it, e.g. {n1, "ui", running} shown as a green ●.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NRow {
     /// Agent ID, e.g. "n1".
     pub id: String,
     /// Its name, e.g. "ui".
     pub label: String,
-    /// Its process: running is 在用, not running is 已休眠.
+    /// Its process: its state is the color of the glyph, e.g. grey ○ when not running.
     pub live: Live,
 }
 

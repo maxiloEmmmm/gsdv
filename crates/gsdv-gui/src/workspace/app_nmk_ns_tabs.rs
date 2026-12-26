@@ -4,7 +4,7 @@
 //! NS at the right end ([`NsLines`]).
 use super::app_nmk::NmkGui;
 use super::app_nmk_overview::{line, put};
-use super::app_nmk_side::{Hit, live_icon};
+use super::app_nmk_side::{Hit, live_color, live_icon};
 use super::*;
 use egui::{Align2, CornerRadius, FontId, Sense, pos2, vec2};
 use egui_antd::{IconColors, IconStyle, OfficialIcon};
@@ -137,8 +137,8 @@ fn tab(
     let left = rect.left() + PAD;
     let (first, second) = (rect.top() + 15.0, rect.top() + 33.0);
     let icon = Rect::from_center_size(pos2(left + 7.0, first), vec2(14.0, 14.0));
-    let ink = if on { theme::primary() } else { theme::muted() };
-    live_icon(ns.main_live).paint(ui, icon, IconColors::solid(ink));
+    let ink = IconColors::solid(live_color(ns.main_live));
+    live_icon(ns.main_live).paint(ui, icon, ink);
     put(ui.painter(), name, left + ICON, first);
     put(ui.painter(), counts, left + ICON, second);
     if on {

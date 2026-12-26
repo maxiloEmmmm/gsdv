@@ -30,6 +30,7 @@ set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
 require File.expand_path('tests/e2e/fixtures/nmk_v2_docs.rb')
+require File.expand_path('tests/e2e/fixtures/sgr_cells.rb')
 
 LEDGER = {ns: {search: {label: 'Search'}},
           agents: {'c-search' => {ns: 'search', role: 'main', label: 'Search'},
@@ -212,7 +213,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.wait_for('the folder gone') { !t.screen.include?('docs/') }
 
   # 1b. One project shown as one with its repository; two as ever.
-  at = ->(title) { t.find_text(/ #{title} +(No M +)?(Active +)?(In use +|Parked +)?>_/) }
+  at = ->(title) { t.find_text(/ #{title} +(No M +)?(Active +)?>_/) }
   indent = ->(title) { at.(title)[2][/│(.*?)#{title}/, 1].length }
   t.keys('F7')
   t.tab('search', 'N')
@@ -346,7 +347,16 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   late = ledger['agents'].find { |_, a| a['node'] == 'workspace#p005/t001' }.first
   t.check(ledger['agents'][late]['ns'] == 'main', 'written by nobody here: the NS it was opened in', ledger['agents'][late])
   t.keys('F7')
-  t.find_text(/ ✓ legacy +In use >_/)
+  t.find_text(/● ✓ legacy +>_/)
+  # The glyph alone tells the state: green idle, grey not running.
+  glyph = lambda do |pattern, mark|
+    row = t.find_text(pattern)[1]
+    SgrCells.word_inks(t.screen_inks.lines[row - 1], mark)[:word].first
+  end
+  t.right_click(*t.find_text(/● x +Active +>_/)[0, 2])
+  t.click_text(/ Stop\b/, offset: 1)
+  inks = [glyph.(/● ✓ legacy +>_/, '●'), glyph.(/○ x +Active +>_/, '○')]
+  t.check(inks == [[74, 222, 128], [151, 166, 184]], 'green while it runs, grey when parked', inks)
   t.click_text('[✓] Show finished', offset: 1)
   t.find_text(box)
   t.check(!upper.().include?('legacy'), 'hidden again, also with an N', t.screen)

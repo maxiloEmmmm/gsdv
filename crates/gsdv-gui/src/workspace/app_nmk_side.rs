@@ -81,8 +81,8 @@ enum Line {
         text: String,
         /// Its tone.
         tone: Tone,
-        /// Leading icon, e.g. an agent's process state.
-        icon: Option<egui_antd::OfficialIcon>,
+        /// The agent whose process state leads the row as an icon; None shows none.
+        live: Option<Live>,
         /// What a click does.
         hit: Hit,
         /// Highlighted, e.g. the document change that shows.
@@ -104,11 +104,15 @@ enum Line {
         key: String,
         /// Leading icon in the place of a leaf's caret.
         icon: egui_antd::OfficialIcon,
+        /// The icon's own color, e.g. green for an idle N; None: the text's.
+        icon_color: Option<egui::Color32>,
+        /// The caret has its own place before the icon, e.g. in a tab N with rows that fold.
+        caret_slot: bool,
         /// What a click beside the caret does, e.g. Doc("shop#p1/t1").
         hit: Hit,
         /// Highlighted: what the center shows.
         selected: bool,
-        /// Dimmed text at the right edge, e.g. "In use >_"; empty shows none.
+        /// Dimmed text at the right edge, e.g. "Active >_"; empty shows none.
         trailing: String,
         /// What a click on the `>_` in `trailing` does, e.g. Some(Agent("n3")) for the N of a
         /// document; None: what the row does.
@@ -117,7 +121,7 @@ enum Line {
 }
 
 /// Paint the left part into `ui` and report a click into `hit`. Example: Main with tab N ->
-/// "Main", "?1 Δ0", "N", "M", "Documents", "n1 · ui" "In use >_", …, "Pending (1)", "Main",
+/// "Main", "?1 Δ0", "N", "M", "Documents", "n1 · ui" ">_", …, "Pending (1)", "Main",
 /// "d1 m1 …".
 pub(super) fn side(
     ui: &mut Ui,
@@ -236,6 +240,19 @@ pub(super) fn live_icon(live: Live) -> egui_antd::OfficialIcon {
     egui_antd::OfficialIcon::find(name, style).expect("bundled Ant icon")
 }
 
+/// The color of [`live_icon`]: amber at work or waiting for the user, red after a failed turn,
+/// green idle, grey not running. Example: idle -> success green.
+pub(super) fn live_color(live: Live) -> egui::Color32 {
+    match live.activity {
+        _ if !live.running => theme::muted(),
+        WorkspaceActivity::Busy | WorkspaceActivity::Waiting => theme::warning(),
+        WorkspaceActivity::Error => theme::danger(),
+        WorkspaceActivity::Idle | WorkspaceActivity::Running | WorkspaceActivity::Unknown => {
+            theme::success()
+        }
+    }
+}
+
 /// What the user has to see to on agent `id` of `ns`. Example: "m1" -> its [`notes`].
 fn note_lines(ns: &NsView, id: &str) -> impl Iterator<Item = Line> {
     notes(ns.notes.get(id).into_iter().flatten())
@@ -265,10 +282,10 @@ fn flight_line(lead: &str, flight: &Flight, language: AppLanguage) -> Line {
     Line::Text(text, tone)
 }
 
-/// The N tab ([`NmkView::n_lines`]): each document with its N's 在用 / 已休眠 and `>_` at the right
-/// edge (「没有 M」 in place of the state: the icon tells that too), the other N; a launch failure under
+/// The N tab ([`NmkView::n_lines`]): each document with its N's state as a colored icon and
+/// `>_` at the right edge, the other N; a launch failure under
 /// its N; first the box that shows the finished ones. Example: ["Show finished (2)" (off), "shop"
-/// ">_", "导出" "In use >_"].
+/// ">_", "导出" "Active >_"].
 fn n_lines(
     model: &NmkView,
     ns: &NsView,
@@ -282,6 +299,8 @@ fn n_lines(
             Tone::Muted,
         )];
     }
+    // A row that folds shows its N's state too: the caret has a place of its own then.
+    let caret_slot = rows.iter().any(|row| row.fold.is_some());
     let mut lines = Vec::new();
     for row in rows {
         if let Some(ticked) = row.check {
@@ -291,6 +310,8 @@ fn n_lines(
                 depth: row.depth,
                 fold: None,
                 icon: outlined(if ticked { "check-square" } else { "border" }),
+                icon_color: None,
+                caret_slot: false,
                 hit: Hit::Fold(row.key.clone()),
                 selected: false,
                 key: row.key,
@@ -302,10 +323,8 @@ fn n_lines(
         let running = row.n.as_ref().is_some_and(|n| n.live.running);
         let trailing = match &row.n {
             _ if row.no_m => format!("{} >_", i18n::text(language, "No M")),
-            Some(_) if running => format!("{} >_", i18n::text(language, "In use")),
-            Some(_) => format!("{} >_", i18n::text(language, "Parked")),
-            None if row.node => ">_".to_owned(),
-            None => String::new(),
+            None if !row.node => String::new(),
+            _ => ">_".to_owned(),
         };
         let trailing = match &row.state {
             _ if row.no_m => trailing,
@@ -330,6 +349,8 @@ fn n_lines(
                 None if row.file.is_some() => outlined("file-markdown"),
                 None => outlined("file-text"),
             },
+            icon_color: row.n.as_ref().map(|n| live_color(n.live)),
+            caret_slot,
             hit: match (&row.n, row.node) {
                 _ if row.file.is_some() => Hit::File(row.file.unwrap_or_default()),
                 // Its text is the document; its agent opens by the `>_`.
@@ -391,7 +412,7 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
             } else {
                 Tone::Muted
             },
-            icon: Some(live_icon(m.live)),
+            live: Some(m.live),
             hit: Hit::Agent(m.id.clone()),
             selected: model.center.agent() == Some(m.id.as_str()),
             age: String::new(),
@@ -446,6 +467,8 @@ fn doc_lines(
             fold,
             key: doc.key.clone(),
             icon: outlined(icon),
+            icon_color: None,
+            caret_slot: false,
             hit,
             selected: false,
             trailing: String::new(),
@@ -480,6 +503,8 @@ fn doc_lines(
             fold,
             key: row.node.clone(),
             icon: outlined(if row.reference { "link" } else { "file-text" }),
+            icon_color: None,
+            caret_slot: false,
             hit: Hit::Doc(row.node.clone()),
             selected: false,
             trailing: if no_m {
@@ -501,7 +526,7 @@ fn question_line(question: &QuestionView, language: AppLanguage) -> Line {
             true => Tone::Muted,
             false => Tone::Normal,
         },
-        icon: None,
+        live: None,
         hit: Hit::Pending(question.id.clone()),
         selected: false,
         age: age(Some(question.at), language),
@@ -553,7 +578,7 @@ fn bottom_lines(model: &NmkView, language: AppLanguage) -> Vec<Line> {
             } else {
                 Tone::Normal
             },
-            icon: None,
+            live: None,
             hit: Hit::Revision(change.id),
             selected: model.center.revision() == Some(change.id),
             age: String::new(),
@@ -607,14 +632,15 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                     Line::Row {
                         text,
                         tone,
-                        icon,
+                        live,
                         hit: row_hit,
                         selected,
                         age,
                     } => {
                         let options = egui_antd::TreeItemOptions {
                             selected: *selected,
-                            icon: *icon,
+                            icon: live.map(live_icon),
+                            icon_color: live.map(live_color),
                             color: color(*tone),
                             trailing: (!age.is_empty()).then_some(age),
                             ..Default::default()
@@ -632,6 +658,8 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                         fold,
                         key,
                         icon,
+                        icon_color,
+                        caret_slot,
                         hit: row_hit,
                         selected,
                         trailing,
@@ -644,6 +672,8 @@ fn paint_lines(ui: &mut Ui, id: &str, lines: &[Line], keys: &Keys, hit: &mut Opt
                             indent: Some(INDENT),
                             expanded: *fold,
                             icon: Some(*icon),
+                            icon_color: *icon_color,
+                            caret_slot: *caret_slot,
                             color: color(*tone),
                             trailing: (!trailing.is_empty()).then_some(trailing),
                             ..Default::default()

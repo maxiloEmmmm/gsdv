@@ -7,7 +7,7 @@
 //!   4. clicking that NS before gsdv's lease check answered starts nothing yet; once it passes,
 //!      its main dialogue starts and shows in the center without another click;
 //!   5. tab N lists the documents too: a click on the task creates its N (ledger `node`), starts it
-//!      and shows it; its row then reads In use, and another click opens the same N; the task has a
+//!      and shows it; its icon then turns green, and another click opens the same N; the task has a
 //!      step nobody owns, so its row is marked No M;
 //!   6. with 12 NS two rows of tabs show, the chosen NS always one of them, the rest counted and
 //!      reached with the wheel; one found that way opens; the counts stand under the names;
@@ -72,7 +72,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         find_exact(h, "?0 Δ0", 0.0..1560.0)?;
         find_exact(h, "Documents", 0.0..1560.0)?;
         find(h, "n1 · ui")?;
-        find_exact(h, "Parked >_", 0.0..1560.0)
+        find_exact(h, ">_", 0.0..1560.0)
     });
     let tab = find_exact(&gui, "M", 0.0..1560.0).expect("tab M");
     click(&mut gui, tab.center());

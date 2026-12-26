@@ -27,6 +27,8 @@ pub(super) const SELECTED: (u8, u8, u8) = (30, 58, 138);
 const RED: (u8, u8, u8) = (248, 113, 113);
 /// Marks: 停摆, 疑似空转, 有在途变更没人做.
 const AMBER: (u8, u8, u8) = (251, 191, 36);
+/// An idle process.
+const GREEN: (u8, u8, u8) = (74, 222, 128);
 /// What stands before the NS tabs.
 const NS_LEAD: &str = "NS: ";
 /// Cells at the right end of the NS tabs for how many are hidden, e.g. " ▾12".
@@ -124,13 +126,15 @@ struct Line {
     text: String,
     /// Text color.
     fg: (u8, u8, u8),
+    /// The process whose glyph stands at this cell of the text, in its own color, e.g. (2, idle).
+    live: Option<(u16, Live)>,
     /// Bold, e.g. a header.
     bold: bool,
     /// What a click on the line does.
     hit: Option<Hit>,
     /// A fold mark at this cell of the line and its node, e.g. (4, "shop#p1").
     fold: Option<(u16, String)>,
-    /// Dimmed text at the right edge, e.g. "12 min ago", "In use >_".
+    /// Dimmed text at the right edge, e.g. "12 min ago", "Active >_".
     age: String,
     /// Amber text left of `age`, e.g. "No M"; the title may be cut, this is not.
     mark: &'static str,
@@ -147,6 +151,7 @@ impl Line {
         Self {
             text: text.into(),
             fg,
+            live: None,
             bold,
             hit: None,
             fold: None,
@@ -202,6 +207,30 @@ fn glyph(live: Live) -> &'static str {
         WorkspaceActivity::Error => "!",
         WorkspaceActivity::Idle | WorkspaceActivity::Running | WorkspaceActivity::Unknown => "●",
     }
+}
+
+/// The color of a process's glyph: amber at work or waiting for the user, red after a failed
+/// turn, green idle, grey not running. Example: idle -> GREEN.
+fn live_color(live: Live) -> (u8, u8, u8) {
+    match live.activity {
+        _ if !live.running => DIM,
+        WorkspaceActivity::Busy | WorkspaceActivity::Waiting => AMBER,
+        WorkspaceActivity::Error => RED,
+        WorkspaceActivity::Idle | WorkspaceActivity::Running | WorkspaceActivity::Unknown => GREEN,
+    }
+}
+
+/// Paint the glyph of a process over its place in a painted line. Example: idle at (3, 5) -> a
+/// green "●" there.
+fn put_live(
+    frame: &mut [RenderLine],
+    (x, y): (u16, u16),
+    live: Live,
+    bg: (u8, u8, u8),
+    bold: bool,
+) {
+    let at = TuiRect::new(x, y, 1, 1);
+    put(frame, at, glyph(live), live_color(live), bg, bold);
 }
 
 /// Paint the left part into `area` and return what is clickable. Example: Main with tab N ->
@@ -493,6 +522,9 @@ fn ns_tabs(
                         bg,
                         on && offset == 0,
                     );
+                    if offset == 0 && widths[at] > 1 {
+                        put_live(frame, (x + 1, y), model.ns[at].main_live, bg, on);
+                    }
                 }
             }
             hits.push((TuiRect::new(x, y, widths[at], (below - y).min(2)), hit));
@@ -516,10 +548,10 @@ fn ns_tabs(
     below
 }
 
-/// The N tab ([`NmkView::n_lines`]): each document with its N's 在用 / 已休眠 and `>_` at the right
-/// edge (「没有 M」 in place of the state: the glyph tells that too), the other N; a launch failure under
+/// The N tab ([`NmkView::n_lines`]): each document with its N's state as a colored glyph and
+/// `>_` at the right edge, the other N; a launch failure under
 /// its N; first the box that shows the finished ones. Example: ["[ ] Show finished (2)", "  shop
-///          >_", "● 导出   In use >_ ⋯"].
+///          >_", "● 导出   Active >_ ⋯"].
 fn n_lines(
     model: &NmkView,
     ns: &NsView,
@@ -581,6 +613,10 @@ fn n_lines(
             (false, false) => DIM,
         };
         let mut line = Line::hit(text, fg, hit);
+        if let Some(n) = &row.n {
+            let before = termframe::text::display_width(&format!("{indent}{caret}"));
+            line.live = Some((before as u16, n.live));
+        }
         if row.fold.is_some() {
             line.fold = Some(((row.depth * 2) as u16, row.key.clone()));
         }
@@ -588,12 +624,6 @@ fn n_lines(
             line.mark = i18n::text(language, "No M");
         }
         if row.node || row.n.is_some() {
-            let state = match &row.n {
-                Some(_) if row.no_m => "",
-                Some(_) if running => i18n::text(language, "In use"),
-                Some(_) => i18n::text(language, "Parked"),
-                None => "",
-            };
             let active = match row.active && !row.no_m {
                 true => i18n::text(language, "Active"),
                 false => "",
@@ -605,7 +635,7 @@ fn n_lines(
                 .unwrap_or_default();
             // Without a `⋯` its place stays empty, so every `>_` is in one column.
             let menu = if row.n.is_some() { "" } else { "   " };
-            line.age = [word, active, state, &format!(">_{menu}")]
+            line.age = [word, active, &format!(">_{menu}")]
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
@@ -656,6 +686,7 @@ fn m_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> V
             if m.live.running { FG } else { DIM },
             Hit::Agent(m.id.clone()),
         );
+        line.live = Some((0, m.live));
         line.menu = Some(m.id.clone());
         lines.push(line);
         lines.extend(note_lines(ns, &m.id, width));
@@ -857,6 +888,11 @@ fn paint_lines(
             bg,
             line.bold,
         );
+        if let Some((cell, live)) = line.live
+            && cell < rect.width
+        {
+            put_live(frame, (rect.x + cell, y), live, bg, line.bold);
+        }
         // What stands at the right edge covers the end of a long text.
         let mut right = rect.right();
         let mut edge = |text: &str, fg, frame: &mut [RenderLine]| {

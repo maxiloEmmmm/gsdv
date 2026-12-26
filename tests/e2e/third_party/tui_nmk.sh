@@ -82,7 +82,7 @@ NmkV2Tui.run('tui-nmk', LEDGER) do |t|
   t.find_text(/^ Documents +│/)
   t.check(!t.screen.match?(/Overview|Role settings|New NS$|Pause workspace/), 'the workspace actions are in the menu only', t.screen)
   t.tab('main', 'N')
-  t.find_text(/○ n1 · ui +Parked >_/)
+  t.find_text(/○ n1 · ui +>_/)
   t.tab('main', 'M')
   t.find_text(/○ m1 · alpha  >_ Not running/)
   t.find_text('K 0 · Unread 0')
@@ -457,7 +457,7 @@ NmkV2Tui.run('tui-many', MANY) do |t|
   t.keys('F7')
   t.tab('main', 'N')
   t.find_text(/▸ +workspace +(Active +)?>_/)
-  t.find_text(/ n1 · ui +Parked >_/)
+  t.find_text(/○ n1 · ui +>_/)
   t.check(!upper.().include?('导出'), 'many documents start folded', t.screen)
   # The caret opens a row, the row itself opens its N.
   x, y, = t.find_text(/▸ +workspace/)

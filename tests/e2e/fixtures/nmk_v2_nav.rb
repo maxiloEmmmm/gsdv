@@ -35,7 +35,7 @@ module NmkV2Nav
   end
 
   # Where `pattern` (String or Regexp) first shows: [1-based x, 1-based y, the line], waiting up
-  # to `seconds`. Example: find_text(">_") -> [40, 3, "… n1 · ui   Parked >_"].
+  # to `seconds`. Example: find_text(">_") -> [40, 3, "… n1 · ui   >_"].
   def find_text(pattern, seconds = 30)
     wait_for("#{pattern.inspect} on screen", seconds) do
       lines = screen.lines.map(&:chomp)
@@ -90,16 +90,21 @@ module NmkV2Nav
   end
 
   # The highlighted texts on screen: the shown NS and tab, the row under the cursor. Example:
-  # highlighted -> [" ● Main ", "   ?0 ↻0 ", " N         "].
+  # highlighted -> [" ● Main ", "   ?0 ↻0 ", " N         "]; a glyph in its own color does not split
+  # its text.
   def highlighted
     on = false
     found = []
     TmuxCapture.capture(@socket, @pane, '-e').each_line do |line|
+      run = nil
       line.chomp.scan(/\e\[([0-9;:]*)m|([^\e]+)/) do |codes, text|
         if codes
           on = codes.tr(':', ';').include?('48;2;30;58;138') || (on && !codes.match?(/(^|;)(0|48|49)?(;|$)/))
+          run = nil unless on
+        elsif run
+          run << text
         elsif on
-          found << text
+          found << (run = text.dup)
         end
       end
       on = false

@@ -2143,8 +2143,18 @@ textarea {
   text-align: center;
 }
 
-.nmk-page__glyph--fold {
+.nmk-page__glyph--fold,
+.nmk-page__glyph--parked {
   color: #8b929c;
+}
+
+.nmk-page__glyph--busy,
+.nmk-page__glyph--waiting {
+  color: #f4b942;
+}
+
+.nmk-page__glyph--error {
+  color: #f87171;
 }
 
 .nmk-page__badge {

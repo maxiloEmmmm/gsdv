@@ -49,6 +49,21 @@ function liveGlyph(live) {
 }
 
 /**
+ * A process as its colored glyph, named on hover: amber at work or waiting, red after a failed
+ * turn, green idle, grey parked.
+ *
+ * Example: { running: false } -> a grey "○" titled "Parked".
+ */
+function renderLive(live) {
+  const state = live?.running ? live.activity : "parked";
+  return (
+    <span class={["nmk-page__glyph", `nmk-page__glyph--${state}`]} title={t(live?.running ? "In use" : "Parked")}>
+      {liveGlyph(live)}
+    </span>
+  );
+}
+
+/**
  * Keeps the rows of a tree whose ancestors are all unfolded, marking rows that fold.
  * Every row starts folded. `key` names a row for `unfolded`.
  *
@@ -336,7 +351,7 @@ export default defineComponent({
             props.tab.selectedNs = ns.id;
           }}
         >
-          <span class="nmk-page__glyph">{liveGlyph(ns.main_live)}</span>
+          {renderLive(ns.main_live)}
           <span class="nmk-page__ns-label">{ns.label}</span>
           <span class="nmk-page__ns-counts">
             <span title={t("Pending")}>?{ns.pending.length}</span>
@@ -405,7 +420,7 @@ export default defineComponent({
     }
 
     /**
-     * Tab N: the main dialogue, the box 「显示已完成」, each document with its N's `>_` and 在用 / 已休眠, the other N.
+     * Tab N: the main dialogue, the box 「显示已完成」, each document with its N's colored state glyph and `>_`, the other N.
      */
     function renderN(ns, statuses) {
       const rows = visibleNLines(ns.n, props.tab.unfolded);
@@ -420,7 +435,7 @@ export default defineComponent({
             aria-label={t("Open {name}", { name: t("Main dialogue") })}
             onClick={() => openMain(ns)}
           >
-            <span class="nmk-page__glyph">{liveGlyph(ns.main_live)}</span>
+            {renderLive(ns.main_live)}
             <span class="nmk-page__row-title">{t("Main dialogue")}</span>
             <span class="nmk-page__open">{">_"}</span>
           </div>
@@ -462,18 +477,15 @@ export default defineComponent({
                     {folds && !row.folder ? (folded ? "▸" : "▾") : ""}
                   </span>
                 ) : null}
-                {opens || row.folder || row.file ? (
+                {row.n ? renderLive(row.n.live) : opens || row.folder || row.file ? (
                   <span class={{ "nmk-page__glyph": true, "nmk-page__glyph--fold": row.folder }}>
-                    {row.folder ? (folded ? "▸" : "▾") : row.n ? liveGlyph(row.n.live) : ""}
+                    {row.folder ? (folded ? "▸" : "▾") : ""}
                   </span>
                 ) : null}
                 <span class="nmk-page__row-title">{row.text}</span>
                 {renderNoM(row, folded)}
                 {row.active && !row.no_m ? (
                   <span class="nmk-page__muted">{t("Active")}</span>
-                ) : null}
-                {row.n ? (
-                  <span class="nmk-page__muted">{t(row.n.live.running ? "In use" : "Parked")}</span>
                 ) : null}
                 {row.state && !row.no_m ? (
                   <span class="nmk-page__muted">{row.state}</span>
@@ -500,7 +512,7 @@ export default defineComponent({
       }
       return ns.m.map((m) => (
         <div class="nmk-page__agent-row" key={m.id}>
-          <span class="nmk-page__glyph">{liveGlyph(m.live)}</span>
+          {renderLive(m.live)}
           <span class="nmk-page__agent-name">
             {m.id} · {m.label}
           </span>

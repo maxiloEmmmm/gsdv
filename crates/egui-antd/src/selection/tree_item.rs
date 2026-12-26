@@ -15,6 +15,10 @@ pub struct TreeItemOptions<'a> {
     pub icon: Option<OfficialIcon>,
     /// Optional semantic foreground for the title and its icon.
     pub color: Option<Color32>,
+    /// Color of the icon alone, e.g. a process state; None: the title's.
+    pub icon_color: Option<Color32>,
+    /// Keep a slot for the caret before the icon, so a branch shows both and leaves line up.
+    pub caret_slot: bool,
     /// Short secondary annotation aligned to the far edge.
     pub trailing: Option<&'a str>,
 }
@@ -42,19 +46,26 @@ pub fn tree_item_with_title(
         theme.muted
     };
     let enabled = ui.is_enabled();
+    let caret = options.expanded.and_then(|expanded| {
+        OfficialIcon::find(
+            if expanded {
+                "caret-down"
+            } else {
+                "caret-right"
+            },
+            IconStyle::Filled,
+        )
+    });
+    // Without a slot of its own the caret takes the icon's place.
     let icon = options
-        .expanded
-        .and_then(|expanded| {
-            OfficialIcon::find(
-                if expanded {
-                    "caret-down"
-                } else {
-                    "caret-right"
-                },
-                IconStyle::Filled,
-            )
-        })
-        .or(options.icon);
+        .icon
+        .filter(|_| options.caret_slot || caret.is_none());
+    let icon_slot = usize::from(options.caret_slot);
+    let slots = if options.caret_slot {
+        2
+    } else {
+        usize::from(caret.is_some() || icon.is_some())
+    };
     let truncated = std::cell::Cell::new(false);
     let render = |painter: &egui::Painter, rect: Rect| {
         // A caller can walk a deeply expanded tree. Skip label layout for rows outside the viewport.
@@ -63,9 +74,7 @@ pub fn tree_item_with_title(
         }
         let mut left = rect.left() + options.depth as f32 * indent;
         let mut right = rect.right();
-        if icon.is_some() {
-            left += height;
-        }
+        left += slots as f32 * height;
         if let Some(trailing) = options.trailing {
             let bounds = painter.text(
                 pos2(right, rect.center().y),
@@ -112,13 +121,20 @@ pub fn tree_item_with_title(
         false,
         Some(&render),
     );
-    if let Some(icon) = icon {
-        let extent = if options.expanded.is_some() {
-            10.0
-        } else {
-            metrics.font(Size::Middle).size
+    let icon_color = options
+        .icon_color
+        .filter(|_| ui.is_enabled())
+        .unwrap_or(color);
+    let marks = [
+        (caret, 0, 10.0, color),
+        (icon, icon_slot, metrics.font(Size::Middle).size, icon_color),
+    ];
+    for (icon, slot, extent, color) in marks {
+        let Some(icon) = icon else {
+            continue;
         };
-        let x = response.rect.left() + 4.0 + options.depth as f32 * indent + 0.5 * height;
+        let start = response.rect.left() + 4.0 + options.depth as f32 * indent;
+        let x = start + (slot as f32 + 0.5) * height;
         let bounds = Rect::from_center_size(pos2(x, response.rect.center().y), Vec2::splat(extent));
         if response.rect.contains_rect(bounds) && ui.is_rect_visible(bounds) {
             icon.paint(ui, bounds, IconColors::solid(color));
