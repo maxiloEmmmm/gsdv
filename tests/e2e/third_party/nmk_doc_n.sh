@@ -8,7 +8,7 @@
 #      N (the title over it names level and document, not the NS; its row, or the closed one above, is
 #      marked), bound to no document but that one, which starts with one prompt and a role prompt naming
 #      the document and its file; the N adds two steps: its reply tells it to ask the user, still no
-#      待确认; both stand under the task, which starts closed with their number, opens by its arrow and stays as left over a restart, the text of a row shows only the document and starts nothing, its `>_` (or `o`) opens only its N, told its step; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
+#      待确认; both stand under the task, which starts closed with their number, opens by its arrow and stays as left over a restart, the text of a row shows only the document and starts nothing, its `>_` (or `o`) opens only its N, told its step; what already shows beside the center follows the opened agent: document for document, panel for panel; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
 #      and starts them; the N opened again is the same with its conversation, bound to that M;
 #      then the display of one project: the repository's row opens an N that is told of its project,
 #      its document and the project's lead to each other, paths and the 文档 tab leave the project
@@ -187,6 +187,48 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   sleep 1
   t.check(!t.screen.include?('只写改动的部分。') && !t.screen.include?('[Edit]'), '>_ opens no document', t.screen)
   t.check(ground.('增量更新') == [30, 58, 138] && ground.('只写改动') != [30, 58, 138], 'the marked row follows the center', t.screen_inks)
+  # What shows beside the center follows the opened agent: a document becomes its document, a panel
+  # its panel (without one its document, until an agent with a panel comes); nothing opens by itself.
+  panel = lambda do |id, *argv|
+    env = t.instance_variable_get(:@env).merge(
+      'GSDV_PANEL_SCOPE' => JSON.generate(workspace: t.workspace, terminal: "agent:#{id}"), 'GSDV_WORKSPACE_DIR' => t.workspace,
+      'GSDV_HOOK_ENDPOINT' => Dir[File.join(t.run_dir, "gsdv-#{Process.uid}", '*.sock')].max_by { |path| File.mtime(path) })
+    system(env, t.instance_variable_get(:@binary), 'panel', *argv, chdir: t.workspace, out: File::NULL) || raise("panel #{argv}")
+  end
+  only = lambda do |shown, *gone|
+    t.find_text(shown)
+    t.wait_for("#{shown} alone") { t.screen.include?(shown) && gone.none? { |text| t.screen.include?(text) } }
+  end
+  t.keys('F7')
+  t.click_text(/ 增量更新 +No M/, offset: 2)
+  t.find_text('只写改动的部分。')
+  t.open_doc_n('search', '只写改动')
+  only.('只写改动的说明。', '只写改动的部分。')
+  t.open_doc_n('search', '增量更新')
+  only.('只写改动的部分。', '只写改动的说明。')
+  t.click_text('[×]', offset: 1)
+  panel.(own, 'open', '--id', 'of-step', '--title', 'Of the step', '--layout', 'right', '--md', 'question of the step')
+  panel.(n, 'open', '--id', 'old', '--title', 'Old one', '--layout', 'right', '--md', 'older of the task')
+  panel.(n, 'open', '--id', 'of-task', '--title', 'Of the task', '--layout', 'right', '--md', 'question of the task')
+  t.find_text('question of the task')
+  t.open_doc_n('search', '只写改动')
+  only.('question of the step', 'question of the task', '只写改动的说明。')
+  t.open_doc_n('search', '增量更新')
+  only.('question of the task', 'question of the step', 'older of the task')
+  t.open_doc_n('search', '记录水位')
+  only.('记录水位的说明。', 'question of the task')
+  t.show('c-search')
+  sleep 1
+  t.check(t.screen.include?('记录水位的说明。'), 'an agent without a document and a panel changes nothing', t.screen)
+  t.open_doc_n('search', '增量更新')
+  only.('question of the task', '记录水位的说明。', '只写改动的部分。')
+  %w[of-step old of-task].each { |id| panel.(n, 'close', '--id', id) }
+  t.wait_for('no panel') { !t.screen.include?('question of') && !t.screen.include?('older of') }
+  t.open_doc_n('search', '只写改动')
+  sleep 1
+  t.check(!t.screen.include?('只写改动的说明。'), 'nothing opens by itself', t.screen)
+  t.open_doc_n('search', '增量更新')
+  puts 'ok beside the center: the document or the latest panel of the agent just opened'
   t.keys('F7')
   row = t.run(n, ['assign', task, '--new', 'indexer'])
   t.check(row['status'].zero? && row['out'].include?('新建了 m2「indexer」') && row['out'].include?('2 个没完成的 step 已发信给它'), 'assign --new', row)

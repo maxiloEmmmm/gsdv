@@ -167,8 +167,14 @@ pub struct Panel {
     /// The terminal whose process last wrote it, from its `GSDV_PANEL_SCOPE`; None for panels
     /// gsdv writes itself. Example: Some("agent:k13") for a panel an NMK K opened.
     pub terminal: Option<String>,
+    /// When it was last written, counted over the panels of its workspace: the highest one of an
+    /// agent is its latest. 0 for one brought back from disk.
+    written: u64,
     /// The document this panel shows, e.g. after a click on a row of the 文档 tab.
     pub document: Option<ShownDocument>,
+    /// Its document took the place of a panel: the agent in the center has none of its own. With
+    /// the next agent a panel shows again, not another document.
+    stands_in: bool,
     /// One figure over the whole screen, opened by a click on it.
     pub full: bool,
     producers: usize,
@@ -194,7 +200,9 @@ impl Panel {
             rev: 0,
             scroll_to: None,
             terminal: None,
+            written: 0,
             document: None,
+            stands_in: false,
             full: false,
             producers: 0,
             next_rev: 0,
@@ -301,6 +309,19 @@ pub struct WorkspacePanels {
     over_rev: u64,
     /// Place and size the user gave the last covering panel, for one with nothing below.
     over_place: (Option<PanelLayout>, Option<f32>),
+    /// Writes of its panels so far, the source of [`Panel::written`].
+    writes: u64,
+}
+
+/// What the panels did when the user opened another agent ([`WorkspacePanels::follow`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Followed {
+    /// What shows stays, or nothing shows.
+    Stays,
+    /// The agent's own panel is in front now; the background work of what went.
+    Panel(Vec<PanelWork>),
+    /// The agent's document is to be shown; `stands_in`: in the place of a panel.
+    Document { stands_in: bool },
 }
 
 impl WorkspacePanels {
@@ -442,10 +463,80 @@ impl WorkspacePanels {
     /// Record the terminal whose process wrote the panel, so a front end can show an agent its
     /// own panels. Example: ("report", "agent:k13") -> panel "report" belongs to k13's terminal.
     pub fn set_terminal(&mut self, id: &str, terminal: &str) {
-        if let Some(panel) = self.panel_mut(id)
-            && panel.terminal.as_deref() != Some(terminal)
-        {
+        self.writes += 1;
+        let written = self.writes;
+        let Some(panel) = self.panel_mut(id) else {
+            return;
+        };
+        panel.written = written;
+        if panel.terminal.as_deref() != Some(terminal) {
             panel.terminal = Some(terminal.to_owned());
+        }
+    }
+
+    /// The user opened the agent of `terminal`, whose document is `node`: what shows beside it
+    /// becomes its own, a document for a document, a panel for a panel; one without a panel shows
+    /// its document instead. Nothing opens by itself, and what the user put away stays away.
+    /// Example: plan of agent:n5 shows, ("agent:n6", Some("shop#p1/t2")) with panel "ask" of n6 ->
+    /// ask in front; without one -> Document {stands_in: true}; nothing shown -> Stays.
+    pub fn follow(&mut self, terminal: &str, node: Option<&str>) -> Followed {
+        let Some(front) = self.visible() else {
+            return Followed::Stays;
+        };
+        let covered = !self.over.is_empty() && !front.stands_in;
+        let own = front.terminal.as_deref() == Some(terminal);
+        let shows_node = node.is_some()
+            && front
+                .document
+                .as_ref()
+                .is_some_and(|one| one.node.as_deref() == node);
+        if own || shows_node {
+            return Followed::Stays;
+        }
+        if covered && node.is_some() {
+            return Followed::Document { stands_in: false };
+        }
+        let latest = self
+            .panels
+            .iter()
+            .filter(|panel| !panel.hidden && panel.terminal.as_deref() == Some(terminal))
+            .max_by_key(|panel| panel.written)
+            .map(|panel| panel.id.clone());
+        match latest {
+            Some(id) => {
+                let work = self.uncover();
+                self.select(&id);
+                Followed::Panel(work)
+            }
+            None if node.is_some() => Followed::Document { stands_in: true },
+            None => Followed::Stays,
+        }
+    }
+
+    /// The document in front took the place of a panel ([`Panel::stands_in`]). Example: after
+    /// `follow` answered Document {stands_in: true} and it was shown.
+    pub fn stand_in(&mut self) {
+        if let Some(panel) = self.over.last_mut() {
+            panel.stands_in = true;
+        }
+    }
+
+    /// The refused updates noted on panel `id`: how many and the last reason. Example: a watch sent
+    /// a bad chart row -> (1, Some("append: …")).
+    pub fn faults(&self, id: &str) -> (u32, Option<String>) {
+        self.panel(id).map_or((0, None), |panel| {
+            (panel.invalid_updates, panel.last_error.clone())
+        })
+    }
+
+    /// Note `faults` on panel `id` instead of what it has. Example: ("plan", (0, None)) -> the line
+    /// 「⚠ 1 invalid update」 goes.
+    pub fn set_faults(&mut self, id: &str, faults: (u32, Option<String>)) {
+        if self.faults(id) != faults
+            && let Some(panel) = self.panel_mut(id)
+        {
+            (panel.invalid_updates, panel.last_error) = faults;
+            panel.touch();
         }
     }
 

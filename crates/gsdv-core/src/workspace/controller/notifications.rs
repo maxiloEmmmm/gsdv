@@ -90,6 +90,9 @@ impl WorkspaceController {
                     self.push_effect(Effect::NmkNotice { path, message });
                 }
             }
+            Presentation::AgentOpened { path, agent, node } => {
+                self.panels_follow_agent(&path, &agent, node.as_deref());
+            }
             Presentation::Refresh(path) => {
                 if let Some(i) = self.workspace.slot_index_by_path(&path) {
                     self.request_workflow_tree_refresh(i);

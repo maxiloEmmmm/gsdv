@@ -173,6 +173,15 @@ pub enum Presentation {
     EntryError(PathBuf, crate::nmk_git::GitProblem),
     /// Refresh the workflow of the addressed workspace.
     Refresh(PathBuf),
+    /// The user opened another agent in the center: what shows beside it follows.
+    AgentOpened {
+        /// The workspace, e.g. /w.
+        path: PathBuf,
+        /// The agent, e.g. "n6".
+        agent: String,
+        /// Its document, e.g. Some("shop#p1/t2"); None for an M or a main dialogue.
+        node: Option<String>,
+    },
     /// Show a transient notification at this severity.
     Toast(String, ToastLevel),
     /// Invalidate the current frame.

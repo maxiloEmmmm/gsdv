@@ -265,6 +265,30 @@ impl PanelHost {
         work
     }
 
+    /// The user opened the agent of `terminal`, whose document is `node`: see
+    /// [`WorkspacePanels::follow`]. Example: ("/w", "agent:n6", Some("shop#p1/t2")) while a panel
+    /// of n5 shows -> n6's latest panel in front.
+    pub fn follow(
+        &mut self,
+        workspace: &Path,
+        terminal: &str,
+        node: Option<&str>,
+    ) -> super::model::Followed {
+        let Some(panels) = self.workspaces.get_mut(workspace) else {
+            return super::model::Followed::Stays;
+        };
+        let followed = panels.follow(terminal, node);
+        self.bump();
+        followed
+    }
+
+    /// The document just shown in `workspace` stands in for a panel its agent does not have.
+    pub fn stand_in(&mut self, workspace: &Path) {
+        if let Some(panels) = self.workspaces.get_mut(workspace) {
+            panels.stand_in();
+        }
+    }
+
     /// Bring a document shown in `workspace` to `text`; returns the background work.
     pub fn update_document(
         &mut self,
@@ -335,6 +359,8 @@ impl PanelHost {
                 let panels = self.workspaces.entry(info.workspace.clone()).or_default();
                 let base = info.hello.cwd.as_deref().map(Path::new);
                 let strict = info.hello.ack;
+                // Whether the sender is told of each refusal and is there to correct it.
+                let answered = strict && info.hello.oneshot;
                 for event in events {
                     match event {
                         Ok(event) => {
@@ -361,8 +387,17 @@ impl PanelHost {
                             // 单次命令改了内容：这是 agent 对用户刚才输入的回答，被收起的面板重新显示。
                             let answers = info.hello.oneshot && changes_content(&event.op);
                             let front = panels.active_id().map(str::to_owned);
+                            let faults = panels.faults(&target);
                             let (items, result) =
                                 panels.apply_checked(event, &info.hello.panel, base, now, strict);
+                            // A command reads its own refusal and corrects it: the panel says
+                            // nothing. A stream has no reader: the panel shows what was refused
+                            // until an update applies again.
+                            match result {
+                                Ok(()) => panels.set_faults(&target, (0, None)),
+                                Err(_) if answered => panels.set_faults(&target, faults),
+                                Err(_) => {}
+                            }
                             // The answer, a new or a failed panel shows: what covers it goes.
                             // A figure over the whole screen stays: the user is looking at it.
                             if panels.over_id().is_some_and(|over| over != target)
@@ -423,7 +458,9 @@ impl PanelHost {
                             if strict {
                                 info.acks.push(EventAck::rejected(error.0.clone(), None));
                             }
-                            panels.record_invalid(&info.hello.panel, error.0);
+                            if !answered {
+                                panels.record_invalid(&info.hello.panel, error.0);
+                            }
                         }
                     }
                 }

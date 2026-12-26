@@ -156,6 +156,16 @@ fn parse_errors_are_counted_on_the_default_panel() {
     );
     let panel = host.workspace(Path::new(A)).unwrap().panel("w").unwrap();
     assert_eq!(panel.invalid_updates, 1);
+    // Nobody reads a stream's refusals: they stay on the panel until an update applies again.
+    run(&mut host, batch(1, &[json!({"op": "set", "id": "x"})]));
+    let panel = host.workspace(Path::new(A)).unwrap().panel("w").unwrap();
+    assert_eq!(panel.invalid_updates, 2);
+    run(
+        &mut host,
+        batch(1, &[json!({"op": "status", "state": "running"})]),
+    );
+    let panel = host.workspace(Path::new(A)).unwrap().panel("w").unwrap();
+    assert_eq!((panel.invalid_updates, &panel.last_error), (0, &None));
 }
 
 #[test]
@@ -359,6 +369,9 @@ fn acked_oneshot_reports_each_event_and_does_not_create_typo_panels() {
     );
     let panels = host.workspace(Path::new(A)).unwrap();
     assert_eq!(panels.panel_ids(), vec!["plan".to_string()]);
+    // The sender was told of each: the panel shows none of it.
+    let plan = panels.panel("plan").unwrap();
+    assert_eq!((plan.invalid_updates, &plan.last_error), (0, &None));
 }
 
 #[test]

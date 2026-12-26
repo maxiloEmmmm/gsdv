@@ -141,11 +141,23 @@ impl WorkspaceRuntime {
     }
 
     /// Start agent `id` (or keep its process); the desktop also shows it in its center. One the
-    /// user opened is given its 待确认 items (`pending.rs`).
+    /// user opened is given its 待确认 items (`pending.rs`), and what shows beside the center
+    /// follows it; the one gsdv brings back at its start is in the stored place already.
     /// Example: (0, "c-main", Desktop) -> runs and shows; (0, "c-main", Web) -> runs only.
     fn nmk_open(&mut self, index: usize, id: &str, origin: Origin) -> Result<(), String> {
         match origin {
-            Origin::Desktop => self.nmk_start(index, id)?,
+            Origin::Desktop => {
+                let before = self.slots[index].data.nmk_settings.place.center.clone();
+                self.nmk_start(index, id)?;
+                if before.agent() != Some(id) {
+                    let agent = self.nmk_ledger(index)?.agents.get(id);
+                    (self.present)(Presentation::AgentOpened {
+                        path: self.slots[index].data.path.clone(),
+                        agent: id.to_owned(),
+                        node: agent.and_then(|agent| agent.node.clone()),
+                    });
+                }
+            }
             Origin::Web => self.nmk_ensure_running(index, id)?,
             Origin::Command => return self.nmk_ensure_running(index, id),
         }

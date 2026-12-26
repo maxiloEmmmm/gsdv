@@ -6,7 +6,7 @@ use super::*;
 use crate::nmk_view::NmkAction;
 use crate::panel::figure::Figure;
 use crate::panel::host::{PanelUiCommand, ShowHow};
-use crate::panel::model::{BlockBuffer, ShownDocument};
+use crate::panel::model::{BlockBuffer, Followed, ShownDocument};
 use crate::panel::protocol::BlockKind;
 
 impl WorkspaceController {
@@ -14,7 +14,12 @@ impl WorkspaceController {
     /// Example: ShowDocument("shop#p1/t1") -> its panel, true; Hide("plan") -> false.
     pub(super) fn handle_document_command(&mut self, command: &PanelUiCommand) -> bool {
         match command {
-            PanelUiCommand::ShowDocument(node) => self.show_doc(node),
+            PanelUiCommand::ShowDocument(node) => {
+                if !self.show_doc(node) {
+                    let loading = i18n::text(self.app_language, "Loading...");
+                    self.push_toast(loading, ToastLevel::Info);
+                }
+            }
             PanelUiCommand::EditDocument(node) => {
                 let Some(path) = self.current_workspace().map(|one| one.path.clone()) else {
                     return true;
@@ -79,20 +84,48 @@ impl WorkspaceController {
             .is_some()
     }
 
+    /// The user opened `agent`, whose document is `node`, in the center of `workspace`: what shows
+    /// beside it becomes that agent's. Example: n5's document shows, n6 is opened -> n6's document;
+    /// a panel of n5 shows -> the latest one of n6, without one its document; nothing shows, or m1
+    /// has no panel -> as it was.
+    pub(super) fn panels_follow_agent(
+        &mut self,
+        workspace: &Path,
+        agent: &str,
+        node: Option<&str>,
+    ) {
+        if self
+            .current_workspace()
+            .is_none_or(|one| one.path != workspace)
+        {
+            return;
+        }
+        let terminal = format!("agent:{agent}");
+        match (self.panels.follow(workspace, &terminal, node), node) {
+            (Followed::Panel(work), _) => self.panel_documents_changed(workspace, work),
+            (Followed::Document { stands_in }, Some(node)) => {
+                if self.show_doc(node) && stands_in {
+                    self.panels.stand_in(workspace);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Show the document of `node` with 「编辑」 and, for a repository shown as one with its only
-    /// project, the other one's button. Example: "shop#p1/t1" -> panel "shop / 导出".
-    fn show_doc(&mut self, node: &str) {
+    /// project, the other one's button; false while the documents are still being read. Example:
+    /// "shop#p1/t1" -> panel "shop / 导出", true.
+    fn show_doc(&mut self, node: &str) -> bool {
         self.edit_document = None;
         let index = self.active_workspace();
         let Some(path) = self.current_workspace().map(|one| one.path.clone()) else {
-            return;
+            return false;
         };
         let model = self.workspace.nmk_view_model(&path);
         let (Some(model), Some((requirement, text))) =
             (model, self.workspace.nmk_doc_text(index, node))
         else {
-            let loading = i18n::text(self.app_language, "Loading...");
-            return self.push_toast(loading, ToastLevel::Info);
+            return false;
         };
         let label = |text| i18n::text(self.app_language, text).to_owned();
         let edit = PanelUiCommand::EditDocument(node.to_owned());
@@ -110,6 +143,7 @@ impl WorkspaceController {
         let now = Instant::now();
         let work = self.panels.show_document(&path, document, title, text, now);
         self.panel_documents_changed(&path, work);
+        true
     }
 
     /// Bring the shown documents to their texts as just loaded; a file outside the document tree
