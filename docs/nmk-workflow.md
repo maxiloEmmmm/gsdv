@@ -149,7 +149,7 @@
 
 - 变更（`nmk_ledger/change.rs`）是一个 M 对一个 step 的开发，之后不换 M。分支是 `nmk/<ns>/<change>`。
 - M 用 `start STEP` 开。一个 step 同时只有一个在途变更，再 `start` 只报出已有的那个。
-- smoke、research 不是变更：N 或主对话在自己的对话里做，临时代码放 `$TMPDIR`，结论写进文档。K 遇到要先试、要查清楚的，用 `ask`。
+- smoke、research 不是变更：N 或主对话在自己的对话里做，临时代码放 `$TMPDIR`，结论写进文档。K 在自己的模块里要先试的自己试，牵涉架构的 `ask`。
 - 普通 agent 的 `gsdv spec submit STEP TEXT [--m M]` 不开变更，只给一个 M 发一封 [请求] 信。M 的选择：`--m`，否则 step 的 M，否则工作区唯一的 M；有多个 M 而 step 没有归属时被拒，让 agent 在对话里问用户。没有归属的 step 从此归这个 M。要不要 `start`，由 M 决定。
 - 状态（`nmk_read/state.rs`，界面文字见 `nmk_progress.rs`）：等派工、开发中、验证中、验收中、合入中、等 X、受阻、失败、已合入、已取消。
 - **文档快照**（`workspace/nmk/plan_spec.rs`）：M `declare` 一个变更时，gsdv 记下这个 step 的规格分支头（每条 case 都有 ID 的那个提交），作为当前 plan 的快照（别的仓库里引用它的上层协同项记已加载的提交）。`change C` 在它下面按同一个提交列出 step 上面的文档：仓库根文件、project 的 root.md，K 从上到下读；路径从已加载的文档得出，不另存。快照用 `refs/nmk/snap/<change>/<plan>/<repo-key>` 让它一直可达，直到变更合入（`nmk_snapshot_ref.rs`）。K 按快照做（`change C` 里的「快照 plan N：文档 @ 提交」）；之后文档再改，照样作为 [文档变更] 挂在变更上，由 M 决定 K 要不要跟；要跟就按原样再 `declare` 一次，快照换成当时的分支头。
@@ -249,7 +249,8 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 - 每一项属于一个 NS：M、K 的问题在 M 的 NS；「指定 M」在文档所属的 NS。界面左下的待确认是全局列表，按 NS 分组。
 - **归谁谈**（`Ledger::answerer`）：同一个 task 下没答的项一起看。都在一个 step 上，归这个 step 的 N；涉及 task 下几个节点，整批归 task 的 N；没有就当场建。task（或更上面）的 N 已经在谈其中一项的，这一批都留在它那里，不退回 step 的 N。不同 task 的不合并。只挂在 task、project、仓库文档本身上的，归那份文档的 N，没有就是上面最近的一个。说不上是哪份文档的，或文档已经不在规格里的，归它那个 NS 的主对话。
 - **打开就带入**（`workspace/nmk/pending.rs`）：用户点一项，打开的是负责它的 agent（文档还没有 N 就当场建）；直接打开那个 N 或主对话也一样。打开时，归它的、它这个会话还没收到过的各项写进一个文件（`say/<agent>-<第一项>-<最后一项>.md`：每项的全文、提交它的命令，后面是 `assets/nmk-rules/questions.md`），对话里粘贴一行「Read this first: …」。收到过哪些记在台账的 `Agent::told`，换新会话就清空；一项同一时刻只记在一个 agent 上（`note_told`），转给 task 的 N 时原来那个就不再有，文件里写明它刚才在哪谈。gsdv 自己拉起 agent 时不带。
-- **问和收**：agent 按 gsdv-ask-me 在自己的问题 panel 里一轮一轮问；一项没有下一轮了就当场 `answer`，不等用户说 done；用户说先放着的不提交。
+- **问什么**（各角色的规则，gsdv 不检查）：架构由 task 的 N 在拆 step、开工前整份拿给用户，同意后写进 task 说明的 `## 架构`；M、K 的 `ask` 只用于架构或契约得改、范围外、别的仓库、新依赖、不能反悔、只有用户有的机器和权限、文档互相矛盾。业务行为和边界写成 case，模块里面怎么做由 K 定。
+- **问和收**：agent 先筛一遍：文档里有的、用户说过的直接 `answer`；剩下的按 gsdv-ask-me 在自己的问题 panel 里一轮一轮问；一项没有下一轮了就当场 `answer`，不等用户说 done；用户说先放着的不提交。
 - **答**：这个 NS 的主对话，或者那份文档（及上面各级文档）的 N 能答，别的被拒。
   - 普通问题：结论定下或改变了文档写的内容时，先改文档；然后 `answer D "结论"`，答复作为 [答复] 信进提问者的信箱（K 的挂在它的变更上）。提问之后这个变更的文档改过，gsdv 随答复把快照换成最新，信里写明以文档为准；M 的叫醒那一行不再要它 `declare`。
   - 「指定 M」：`answer D --yes [名字]` 交给推荐的 M，NS 没有 M 或写了名字时新建一个（默认名取文档标题的前 12 个字）；`answer D <M 的 ID>`；`answer D --no 原因` 先不指定，下次有新改动再问。

@@ -72,7 +72,7 @@ Every level has its own content, and one thing is written in one place: at the n
 
 - **Repository root**: what the repository is for, and what holds for all of its projects.
 - **Project root**: the outcome and who needs it, its boundaries, what its tasks share (contracts, external dependencies), and how the project is accepted across tasks. For a migration, list existing user flows and platform capabilities, including what is explicitly deferred. Nothing about how a single task behaves.
-- **Task introduction**: what the feature is for and who uses it, its boundaries, prerequisites or overlap with other tasks, and what several of its steps share. No behavior rules, failure cases or acceptance: those are the step's.
+- **Task introduction**: what the feature is for and who uses it, its boundaries, prerequisites or overlap with other tasks, the architecture the user agreed on (its own section, `## 架构` in an NMK workspace), and what several of its steps share. No behavior rules, failure cases or acceptance: those are the step's.
 - **Step body — the behavior spec**, in full: what to implement or verify, the rules, relevant files or entry points when known, constraints, and concrete acceptance: setup, action and observable result for the normal path and each significant failure or boundary case of the product behavior asked for, with the platform or fixture where it matters. State any unresolved choice exactly, with its impact. A simple change can be short if behavior and acceptance stay clear.
 - **`docs/`**: research, Q&A, diagrams, long material. The other documents only refer to it.
 
