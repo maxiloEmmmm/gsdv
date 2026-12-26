@@ -8,7 +8,7 @@
 #      N (the title over it names level and document, not the NS; its row, or the closed one above, is
 #      marked), bound to no document but that one, which starts with one prompt and a role prompt naming
 #      the document and its file; the N adds two steps: its reply tells it to ask the user, still no
-#      待确认; both stand under the task, which starts closed with their number, opens by its arrow and stays as left over a restart, the text of a row shows only the document and starts nothing, its `>_` (or `o`) opens only its N, told its step; what already shows beside the center follows the opened agent: document for document, panel for panel; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
+#      待确认; both stand under the task, which starts closed with their number, opens by its arrow and stays as left over a restart, the text of a row shows only the document and starts nothing, its `>_` (or `o`) opens only its N, told its step; what already shows beside the center follows the opened agent: document for document, panel for panel; coming back to tab N or M shows the agent last opened of it; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
 #      and starts them; the N opened again is the same with its conversation, bound to that M;
 #      then the display of one project: the repository's row opens an N that is told of its project,
 #      its document and the project's lead to each other, paths and the 文档 tab leave the project
@@ -246,6 +246,47 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.check(row['out'].include?('→ m2') && !row['out'].include?('没有 M'), 'with an M: the document mail as ever', row)
   t.check(t.run('c-search', ['status'])['out'].include?("N #{n}「增量更新」（文档 #{task}）在跑 → m2"), 'the N is bound to the task\'s M')
   t.check(t.run(n, ['assign', task, 'm1'])['err'].include?('already belongs to m2'), 'an N does not take a document from its M')
+
+  # Coming back to tab N or M shows the agent last opened of it, its row in view, its document beside it.
+  row_of = ->(title) { t.find_text(/ #{title} .*>_/) }
+  t.open_doc_n('search', '只写改动')
+  t.find_text(/│ ?step · 只写改动 .*\(#{own}\)/)
+  x, y, = row_of.('只写改动')
+  t.click(x + 2, y)
+  t.find_text('只写改动的说明。')
+  t.click_text(/▾ . 增量更新/)
+  t.find_text(/▸ . 增量/)
+  t.tab('search', 'M')
+  t.find_text(/│ ?step · 只写改动 .*\(#{own}\)/)
+  t.show('m2')
+  t.find_text(/│ ?M · indexer \(m2\)/)
+  t.check(t.screen.include?('只写改动的说明。'), 'an M has no document: the right side stays', t.screen)
+  t.tab('search', 'N')
+  t.find_text(/│ ?step · 只写改动 .*\(#{own}\)/)
+  t.find_text(/▾ . 增量更新/)
+  # (Its state leaves no room for the title beside the panel.)
+  marked = t.screen_inks.lines.select { |line| line.include?('Waiting for') && SgrCells.background(line, 'Waiting') == [30, 58, 138] }
+  t.check(marked.size == 1, 'its row is marked', t.screen_inks)
+  t.check(t.screen.include?('只写改动的说明。'), 'its document', t.screen)
+  t.tab('search', 'M')
+  t.find_text(/│ ?M · indexer \(m2\)/)
+  t.tab('search', 'Documents')
+  sleep 1
+  t.check(t.screen.include?('(m2)'), '文档 leaves the center', t.screen)
+  # The document of another row, and its N by the button on it.
+  t.tab('search', 'N')
+  t.find_text(/\(#{own}\)/)
+  x, y, = row_of.('增量更新')
+  t.click(x + 2, y)
+  t.find_text('只写改动的部分。')
+  sleep 0.5
+  t.check(t.screen.include?("(#{own})"), 'the text opens no agent', t.screen)
+  known = t.ledger['agents'].keys
+  t.click_text('[Agent]', offset: 2)
+  t.find_text(/│ ?task · 增量更新 \(#{n}\)/)
+  t.check(t.screen.include?('只写改动的部分。') && t.ledger['agents'].keys == known, 'the button opens its N', t.screen)
+  t.click_text('[×]', offset: 1)
+  puts 'ok back to a tab: its agent, row and document again; [Agent] on a document opens its N'
   t.open_doc_n('search', '增量更新')
   t.wait_for('it is in the center') { t.events('center').last['agent'] == n }
   sleep 2 # (`restart` kills gsdv; the store is written a moment after a change.)
@@ -340,7 +381,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   # The N a click on an item of `node` opens, nil before it.
   talker = ->(node) { t.ledger['agents'].find { |_, agent| agent['node'] == node }&.first || 'none' }
   plan = 'gsdv-spec/ps/p003.plan'
-  steps = ->(title, *ids) { "# #{title}\n\n#{title}。\n\n" + ids.map { |id| "## [ ]#{id} #{id}\n\n#{id}。\n" }.join("\n") }
+  steps = ->(title, *ids) { "# #{title}\n\n#{title}。\n\n" + ids.map { |id| "## [ ]#{id} #{id}\n\n#{id}。\n\n### 需要验证如下\n#### #{id} case\n可用。\n" }.join("\n") }
   ledger = direct.('one item for the project', {"#{plan}/root.md" => "# plan\n\n计划。\n", "#{plan}/t001.task-a.md" => steps.('a', 'aaaaa1', 'aaaaa2'),
                                                  "#{plan}/t002.task-b.md" => steps.('b', 'bbbbb1')}) { |l| asked.(l).any? }
   sleep 1
@@ -432,6 +473,8 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.click_text(/ Stop\b/, offset: 1)
   inks = [glyph.(/● ✓ legacy +>_/, '●'), glyph.(/○ x +Active +>_/, '○')]
   t.check(inks == [[74, 222, 128], [151, 166, 184]], 'green while it runs, grey when parked', inks)
+  # (An open document followed to its N.)
+  t.click_text('[×]', offset: 1) if t.screen.include?('[Edit]')
   t.click_text('[✓] Show finished', offset: 1)
   t.find_text(box)
   t.check(!upper.().include?('legacy'), 'hidden again, also with an N', t.screen)

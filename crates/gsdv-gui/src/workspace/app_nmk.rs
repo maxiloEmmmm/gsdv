@@ -189,6 +189,7 @@ impl GsdvGuiApp {
         self.ctl
             .workspace
             .nmk_remember_tab(&path, &self.nmk.ns, self.nmk.tab);
+        let before = (self.nmk.ns.clone(), self.nmk.tab);
         let mut hit = None;
         let id = ui.make_persistent_id("nmk-view");
         let view = ui.interact(ui.available_rect_before_wrap(), id, egui::Sense::hover());
@@ -236,6 +237,14 @@ impl GsdvGuiApp {
         self.nmk_menu(ui, (&view, center_rect), &model, &mut hit);
         if let Some(hit) = hit {
             self.nmk_click(&path, &model, hit);
+        }
+        // By a click or a key: the agent last opened of the tab shows again, its row in view.
+        if self.nmk.ns == before.0 && self.nmk.tab != before.1 {
+            self.nmk.revealed = None;
+            let (ns, tab) = (&self.nmk.ns, self.nmk.tab);
+            if let Some(id) = self.ctl.workspace.nmk_come_back(&path, ns, tab) {
+                self.nmk_act(&path, NmkAction::OpenAgent(id));
+            }
         }
     }
 

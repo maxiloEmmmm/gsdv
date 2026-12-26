@@ -126,6 +126,10 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   document.call
   reference.call
   t.check(t.find_text('first-version')[0] == left && !t.screen.include?('text of the other panel') && !t.screen.include?('Other one'), 'it covers the other panel', t.screen)
+  # A click on a document that is covered brings it to the front.
+  document.call
+  t.check(!t.screen.include?('first-version'), 'the document itself again', t.screen)
+  reference.call
   t.click_text('↗ Architecture')
   close.call
   t.find_text('结构见')

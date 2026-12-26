@@ -118,6 +118,8 @@ pub enum PanelUiCommand {
     Show,
     /// Show a node's document in a panel, e.g. a click on it in the 文档 tab. The app does it.
     ShowDocument(String),
+    /// 「Agent」 in the panel of a document: its N opens in the center, created when there is none.
+    OpenDocumentAgent(String),
     /// Show a Markdown file of a `docs/` folder in a panel, by its path (joinable with the
     /// workspace path). The app does it.
     ShowFile(PathBuf),
@@ -631,6 +633,7 @@ impl PanelHost {
                     PanelUiCommand::ShowDocument(_)
                     | PanelUiCommand::ShowFile(_)
                     | PanelUiCommand::EditDocument(_)
+                    | PanelUiCommand::OpenDocumentAgent(_)
                     | PanelUiCommand::OpenReference { .. }
                     | PanelUiCommand::ShowFigure(_)
                     | PanelUiCommand::ShowChart(_) => false,

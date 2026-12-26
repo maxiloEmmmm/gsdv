@@ -30,6 +30,17 @@ impl WorkspaceController {
                 let open = NmkAction::OpenDoc(node.clone());
                 self.queue_app_event(AppEvent::Nmk(RuntimeEvent::Action(path, open)));
             }
+            PanelUiCommand::OpenDocumentAgent(node) => {
+                let index = self.active_workspace();
+                if let Some(slot) = self.workspace.slots.get(index) {
+                    let open = NmkAction::OpenNode {
+                        ns: slot.data.nmk_settings.place.ns.clone(),
+                        node: node.clone(),
+                    };
+                    let path = slot.data.path.clone();
+                    self.queue_app_event(AppEvent::Nmk(RuntimeEvent::Action(path, open)));
+                }
+            }
             PanelUiCommand::ShowFile(path) => {
                 if let Some(workspace) = self.current_workspace().map(|one| one.path.clone()) {
                     let path = workspace.join(path);
@@ -112,7 +123,7 @@ impl WorkspaceController {
         }
     }
 
-    /// Show the document of `node` with 「编辑」 and, for a repository shown as one with its only
+    /// Show the document of `node` with 「编辑」, 「Agent」 (its N) and, for a repository shown as one with its only
     /// project, the other one's button; false while the documents are still being read. Example:
     /// "shop#p1/t1" -> panel "shop / 导出", true.
     fn show_doc(&mut self, node: &str) -> bool {
@@ -129,7 +140,8 @@ impl WorkspaceController {
         };
         let label = |text| i18n::text(self.app_language, text).to_owned();
         let edit = PanelUiCommand::EditDocument(node.to_owned());
-        let mut buttons = vec![(label("Edit"), edit)];
+        let agent = PanelUiCommand::OpenDocumentAgent(node.to_owned());
+        let mut buttons = vec![(label("Edit"), edit), (label("Agent"), agent)];
         if let Some((name, twin)) = model.twin_document(node) {
             let show = PanelUiCommand::ShowDocument(twin.to_owned());
             buttons.push((label(name), show));

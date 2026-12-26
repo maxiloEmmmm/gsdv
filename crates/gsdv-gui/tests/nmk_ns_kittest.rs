@@ -62,7 +62,12 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         "environment_pause": {"reported_by": "m1:k13", "reason": "disk full", "at": 1},
         "serials": {"n": 1, "m": 1}
     });
-    let workspace = nmk_workspace(&sandbox, "nsws", "## [ ]sa0001 Alpha\nAlpha.\n", &ledger);
+    let workspace = nmk_workspace(
+        &sandbox,
+        "nsws",
+        "## [ ]sa0001 Alpha\nAlpha.\n\n### 需要验证如下\n#### Alpha case {#c001}\n可用。\n",
+        &ledger,
+    );
     lease_gate_hold(&workspace);
     let mut gui = sandbox.launch();
 
@@ -151,7 +156,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         find_exact(h, "nsws", 0.0..660.0)?;
         // Its only project shows as one with the repository.
         assert!(find_exact(h, "app", 0.0..660.0).is_none());
-        find_exact(h, "No M >_", 0.0..1560.0)?;
+        find_exact(h, "1 No M >_", 0.0..1560.0)?;
         find_exact(h, "work", 0.0..660.0)
     });
     let before = nmk_events(&workspace, "start").len();
@@ -166,7 +171,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     let task = wait_for(&mut gui, "its row beside the panel", 20, |h| {
         find_exact(h, "work", 0.0..660.0)
     });
-    let words = find_exact(&gui, "No M >_", 0.0..1560.0).expect("the words of its row");
+    let words = find_exact(&gui, "1 No M >_", 0.0..1560.0).expect("the words of its row");
     click(&mut gui, egui::pos2(words.right() - 6.0, task.center().y));
     wait_for(&mut gui, "the task's N in the ledger", 30, |_| {
         let agent = &read_nmk_ledger(&workspace)["agents"]["n2"];
@@ -178,13 +183,25 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     let task = wait_for(&mut gui, "its row again", 20, |h| {
         find_exact(h, "work", 0.0..660.0)
     });
-    let words = find_exact(&gui, "No M >_", 0.0..1560.0).expect("the words of its row");
+    let words = find_exact(&gui, "1 No M >_", 0.0..1560.0).expect("the words of its row");
     click(&mut gui, egui::pos2(words.right() - 6.0, task.center().y));
     settle(&mut gui, 20);
     let started = nmk_events(&workspace, "start");
     let started = started.iter().filter(|row| row["agent"] == "n2").count();
     assert_eq!(started, 1, "one N per document, started once");
     println!("PASS tab N: the text shows the document, >_ creates and opens its N");
+
+    // Tab M with m1 opened, then tab N again: n2 is back in the center, its document beside it.
+    let tab = find_exact(&gui, "M", 0.0..1560.0).expect("tab M");
+    click(&mut gui, tab.center());
+    let m = wait_for(&mut gui, "m1's row", 20, |h| find(h, "m1 · alpha"));
+    click(&mut gui, m.center());
+    wait_for(&mut gui, "m1 in the center", 60, |h| find(h, "(m1)"));
+    let tab = find_exact(&gui, "N", 0.0..1560.0).expect("tab N");
+    click(&mut gui, tab.center());
+    wait_for(&mut gui, "n2 in the center again", 60, |h| find(h, "(n2)"));
+    assert!(find(&gui, "Root / work").is_some(), "its document stays");
+    println!("PASS back to tab N: its agent and document again");
     close(gui);
 
     // 6. Twelve NS. The names in sight and how many the arrows say are not.

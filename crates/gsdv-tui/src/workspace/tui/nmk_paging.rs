@@ -58,10 +58,11 @@ impl Side {
         self.tab_scroll = 0;
     }
 
-    /// Tab `tab` shows, scrolled to its top. Example: Tab::M -> the M of the shown NS.
+    /// Tab `tab` shows, scrolled to its top or to the open agent's row. Example: Tab::M -> the M of the shown NS.
     pub(super) fn show_tab(&mut self, tab: Tab) {
         self.tab = tab;
         self.tab_scroll = 0;
+        self.revealed = None;
     }
 
     /// Up / Down: one row on; in the tab column the next tab, which shows at once, and past its

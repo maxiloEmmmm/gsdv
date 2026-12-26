@@ -29,6 +29,7 @@ mod ns_line;
 mod title;
 pub use docs::{DocKind, DocLine};
 pub use menu::{AgentOp, MenuEntry, MenuOp};
+pub(crate) use n_tab::starts_open;
 pub use n_tab::{Below, DONE_KEY, NLine, NTab, Shown};
 pub use ns_line::NsLines;
 pub use title::AgentTitle;

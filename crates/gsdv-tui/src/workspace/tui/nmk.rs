@@ -445,7 +445,13 @@ impl NmkTui {
             return;
         };
         match key.code {
-            KeyCode::Up | KeyCode::Down => self.side.step(key.code == KeyCode::Down),
+            KeyCode::Up | KeyCode::Down => {
+                let tab = self.side.tab;
+                self.side.step(key.code == KeyCode::Down);
+                if self.side.tab != tab {
+                    self.come_back(app);
+                }
+            }
             KeyCode::Left | KeyCode::Right => {
                 let fold = self.side.sideways(key.code == KeyCode::Right, &model.ns);
                 if let Some(node) = fold {
@@ -623,7 +629,11 @@ impl NmkTui {
                 self.side.ns_scroll = self.side.ns_scroll.saturating_add_signed(by);
             }
             Hit::Menu(id) => self.ask_menu((Some(&id), None), app),
-            Hit::Tab(tab) => self.side.show_tab(tab),
+            Hit::Tab(tab) if tab == self.side.tab => self.side.show_tab(tab),
+            Hit::Tab(tab) => {
+                self.side.show_tab(tab);
+                self.come_back(app);
+            }
             Hit::Agent(id) => {
                 self.act(NmkAction::OpenAgent(id), app);
                 self.focus = Focus::Center;
@@ -673,6 +683,16 @@ impl NmkTui {
             }
             Hit::Back => self.close(app),
             Hit::Resume => self.act(NmkAction::ResumePause, app),
+        }
+    }
+
+    /// The user came to another tab: the agent they last opened of it shows again; the keyboard
+    /// stays in the left part. Example: n5 opened, tab M with m1, tab N -> n5 in the center.
+    fn come_back(&mut self, app: &mut WorkspaceApp) {
+        let (ns, tab) = (&self.side.ns, self.side.tab);
+        let agent = app.ctl.workspace.nmk_come_back(&self.workspace, ns, tab);
+        if let Some(id) = agent {
+            self.act(NmkAction::OpenAgent(id), app);
         }
     }
 

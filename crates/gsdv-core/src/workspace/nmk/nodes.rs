@@ -44,6 +44,10 @@ pub struct WorkspaceNodes {
     /// The agent a document, revision or the overview took the center from: closing it leads back
     /// there, e.g. Some("n1"). Written only by `center.rs`.
     behind: Option<String>,
+    /// The agent last opened of each NS's tab N and tab M, which coming back to the tab shows
+    /// again, e.g. {("main", N): "n5", ("main", M): "m1"}; not kept over a restart. Written only by
+    /// `center.rs`.
+    tab_agents: std::collections::HashMap<(String, crate::nmk_model::NsTab), String>,
     /// The document change opened last with its revision; it shows only while `center` is its
     /// `Revision`, e.g. row 17 still being read. Written only by `revision.rs`.
     pub(super) revision: Option<std::sync::Arc<crate::nmk_doc_diff::Revision>>,

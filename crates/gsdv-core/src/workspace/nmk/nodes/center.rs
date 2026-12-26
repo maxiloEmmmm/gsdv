@@ -4,8 +4,19 @@
 //! `center`); the terminal shown is the one whose output repaints the frame.
 use super::*;
 use crate::nmk_journal::NmkEvent;
+use crate::nmk_ledger::{AgentRole, at_or_below};
 use crate::nmk_model::NsTab;
-use crate::nmk_view::{Center, NmkAction};
+use crate::nmk_tree::Level;
+use crate::nmk_view::{Center, NmkAction, starts_open};
+
+/// The tab that lists agents of `role`; a main dialogue has none. Example: N -> Some(NsTab::N).
+fn tab_of(role: AgentRole) -> Option<NsTab> {
+    match role {
+        AgentRole::N => Some(NsTab::N),
+        AgentRole::M => Some(NsTab::M),
+        AgentRole::Main => None,
+    }
+}
 
 impl WorkspaceRuntime {
     /// Show `center` in the workspace at `index`: the terminal shown before stops repainting
@@ -13,7 +24,14 @@ impl WorkspaceRuntime {
     /// keeps running unshown, its document is in the center; journal `center` {"doc":"shop#p1"}.
     pub(in crate::workspace::nmk) fn nmk_show(&mut self, index: usize, center: Center) {
         let path = self.slots[index].data.path.clone();
+        let tab = center.agent().and_then(|id| {
+            let agent = self.nmk_ledger(index).ok()?.agents.get(id)?;
+            Some((agent.ns.clone(), tab_of(agent.role)?))
+        });
         let view = self.slots[index].nmk.get_or_insert_default();
+        if let (Some(tab), Some(id)) = (tab, center.agent()) {
+            view.tab_agents.insert(tab, id.to_owned());
+        }
         let previous = std::mem::replace(&mut view.center, center);
         match (previous.agent(), view.center.document()) {
             (Some(agent), true) => view.behind = Some(agent.to_owned()),
@@ -62,6 +80,51 @@ impl WorkspaceRuntime {
         }
         let behind = view.behind.take().filter(|id| view.live.contains_key(id));
         self.nmk_show(index, behind.map_or(Center::Empty, Center::Agent));
+    }
+
+    /// The user came back to `tab` of NS `ns`: the agent last opened of it, for the front end to
+    /// open; None when nothing was, or it is gone or in the center already. An M that does not run
+    /// was stopped on purpose, so it stays so. The rows above the document of an N unfold, so that its
+    /// row shows. Example: n5 opened, then m1 from tab M, now (…, "main", N) -> Some("n5"); (…,
+    /// Documents) -> None.
+    pub fn nmk_come_back(&mut self, path: &Path, ns: &str, tab: NsTab) -> Option<String> {
+        let index = self.slot_index_by_path(path)?;
+        let view = self.slots[index].nmk.as_ref()?;
+        let id = view.tab_agents.get(&(ns.to_owned(), tab))?.clone();
+        if tab == NsTab::M && !view.running(&id) {
+            return None;
+        }
+        let shown = view.center.agent() == Some(id.as_str());
+        let node = self.nmk_ledger(index).ok()?.agents.get(&id)?.node.clone();
+        if let Some(node) = node {
+            self.nmk_unfold_above(index, &node);
+        }
+        (!shown).then_some(id)
+    }
+
+    /// Open every closed row of tab N above document `node` and remember it. Example: step
+    /// "shop#p1/t1/a1" with its task closed -> the task open.
+    fn nmk_unfold_above(&mut self, index: usize, node: &str) {
+        let slot = &mut self.slots[index];
+        let Some(view) = slot.nmk.as_ref() else {
+            return;
+        };
+        let folds = &mut slot.data.nmk_settings.place.folds;
+        let closed: Vec<&str> = view
+            .requirements
+            .iter()
+            .filter(|row| row.spec_id != node && at_or_below(node, &row.spec_id))
+            .filter(|row| !folds.n_open(&row.spec_id, starts_open(Level::of(row.kind))))
+            .map(|row| row.spec_id.as_str())
+            .collect();
+        if closed.is_empty() {
+            return;
+        }
+        for key in closed {
+            folds.turn(NsTab::N, key);
+        }
+        self.mark_workspace_store_dirty();
+        self.mark_render_dirty();
     }
 
     /// Remember which NS and tab the front end shows in the workspace at `path`. Example: (/w,
