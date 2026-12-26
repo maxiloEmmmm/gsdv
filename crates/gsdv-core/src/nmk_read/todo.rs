@@ -1,10 +1,10 @@
-//! What is left to do, checked against the documents: every unticked step of an active document
-//! ([`Ledger::active`]) is to be done, so a
+//! What is left to do, checked against the documents: every unticked step that may be worked on
+//! ([`Ledger::idle`]) is to be done, so a
 //! step without an open change is work nobody started, also when its last change was cancelled.
 //! Derived from the loaded steps and the ledger on each read, nothing stored.
 use super::{Flight, flight, serial};
 use crate::data::WorkflowAgentTargetKind;
-use crate::nmk_ledger::Ledger;
+use crate::nmk_ledger::{Idle, Ledger};
 use crate::nmk_model::NmkRequirement;
 use crate::spec_graph::Graph;
 use serde::Serialize;
@@ -22,6 +22,8 @@ pub struct TodoStep {
     pub ns: String,
     /// Its unfinished prerequisites (`前置`), e.g. ["api#p1/t1/c77e01"]; empty: it can start.
     pub waits: Vec<String>,
+    /// The user began it, but it has no acceptance case yet.
+    pub no_case: bool,
 }
 
 /// Everything unfinished in some scope, in tree / ID order.
@@ -37,7 +39,7 @@ pub struct Todo {
     pub working: Vec<Flight>,
     /// Steps no M owns.
     pub unowned: Vec<TodoStep>,
-    /// Steps the user has not begun; none in an M's scope, they are no work of its.
+    /// Steps the user has not begun or that have no acceptance case; none in an M's scope, they are no work of its.
     pub inactive: Vec<TodoStep>,
 }
 
@@ -101,14 +103,16 @@ pub fn todo(
         if !shown {
             continue;
         }
+        let idle = ledger.idle(step);
         let row = TodoStep {
             node: step.spec_id.clone(),
             title: step.label.trim().to_owned(),
             m: m.map(str::to_owned),
             ns: ns.to_owned(),
             waits: unfinished_prerequisites(graph, &step.spec_id),
+            no_case: idle == Some(Idle::NoCase),
         };
-        if !ledger.active(&row.node) {
+        if idle.is_some() {
             if !matches!(scope, TodoScope::M(_)) {
                 todo.inactive.push(row);
             }

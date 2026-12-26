@@ -31,11 +31,9 @@ class NmkScene
   # A scene in a fresh temporary directory: `ms` are the M agents put into the ledger (NS Main's
   # tab M), `steps` maps step IDs to titles, `root` (optional) is
   # where the run directory goes, e.g. a symlinked folder, `files` (optional) are more files of
-  # the first commit, e.g. {'.gitignore' => "target/\n"}, `bare` (optional) the steps written without
-  # a verification section. Example: NmkScene.new('wt', ms:
+  # the first commit, e.g. {'.gitignore' => "target/\n"}. Example: NmkScene.new('wt', ms:
   # %w[m1 m2], steps: {'sa0001' => 'Alpha'}).
-  def initialize(name, ms:, steps:, root: '/tmp', files: {}, bare: [])
-    @bare = bare
+  def initialize(name, ms:, steps:, root: '/tmp', files: {})
     @name = name
     @ms = ms
     @steps = steps
@@ -78,12 +76,10 @@ class NmkScene
             'CODEX_THREAD_ID' => nil, 'GIT_CONFIG_NOSYSTEM' => '1'}
   end
 
-  # The scene's step document text: each step with one case `{#c<last 3 of its ID>}`, a bare one
-  # with none.
+  # The scene's step document text: each step with one case `{#c<last 3 of its ID>}`.
   # Example: {'sa0001' => 'Alpha'} -> "## [ ]sa0001 Alpha\n…#### Alpha case {#c001}\n".
   def task_text
     steps = @steps.map do |id, title|
-      next "## [ ]#{id} #{title}\n#{title}的说明。\n\n" if @bare.include?(id)
       "## [ ]#{id} #{title}\n#{title}的说明。\n\n### 需要验证如下\n#### #{title} case {#c#{id[-3..]}}\n#{title} 可用。\n\n"
     end
     "# work\n\n任务说明。\n\n#{steps.join}"

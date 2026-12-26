@@ -118,6 +118,12 @@ pub(super) fn activate(
     for (m, listed) in &done.handed {
         text.push_str(&format!("；{m} 收到 {listed} 个 step"));
     }
+    if !done.no_case.is_empty() {
+        text.push_str(&format!(
+            "；{}还没有验收 case，先不开工，写上就自动开始",
+            done.no_case.concat()
+        ));
+    }
     if !done.halted.is_empty() {
         let halted = done.halted.join("、");
         text.push_str(&format!("；{halted} 停手，分支和做到一半的东西都留着"));
@@ -128,7 +134,8 @@ pub(super) fn activate(
     }
     Ok(Out {
         text,
-        json: json!({"node": node, "active": on, "handed": done.handed, "halted": done.halted}),
+        json: json!({"node": node, "active": on, "handed": done.handed, "halted": done.halted,
+            "no_case": done.no_case}),
     })
 }
 

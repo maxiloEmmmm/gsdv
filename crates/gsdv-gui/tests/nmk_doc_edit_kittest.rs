@@ -168,7 +168,7 @@ fn nmk_documents_are_edited_in_the_center() {
     let ws = nmk_workspace(
         &sandbox,
         "editws",
-        "## [ ]aaaaaa Export\n\n导出 CSV。\n\n## [ ]bbbbbb Import\n\n读取文件。\n",
+        "## [ ]aaaaaa Export\n\n### 需要验证如下\n#### 导出 case {#c001}\n导出 CSV。\n\n## [ ]bbbbbb Import\n\n读取文件。\n",
         &json!({
             "agents": {"m1": {"ns": "main", "role": "m", "label": "alpha"}},
             "doc_owner": {"editws": "m1"}, "serials": {"m": 1}

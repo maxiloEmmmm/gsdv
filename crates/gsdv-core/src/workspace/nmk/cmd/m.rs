@@ -262,12 +262,11 @@ fn start(
 }
 
 /// Whether `start` may open a change on `node` for this M. Example: a step of m2 -> Err; a step
-/// with c34 open -> Open("… 已经有在途变更 c34 …"); an inactive one -> Err; else Step("导出订单").
+/// with c34 open -> Open("… 已经有在途变更 c34 …"); one that is idle -> Err; else Step("导出订单").
 fn startable(rt: &WorkspaceRuntime, caller: &Caller, node: &str) -> Result<Startable, Out> {
     let step = rt
         .nmk_spec_node(caller.index, node)
         .filter(|row| row.kind == crate::data::WorkflowAgentTargetKind::Step)
-        .map(|row| row.label.clone())
         .ok_or_else(|| {
             refuse(format!(
                 "{node} is not a step of the loaded documents (`gsdv nmk docs` lists them)"
@@ -295,8 +294,8 @@ fn startable(rt: &WorkspaceRuntime, caller: &Caller, node: &str) -> Result<Start
             json: json!({"change": id, "m": change.m, "branch": change.branch, "existing": true}),
         }));
     }
-    ledger.refuse_inactive(node).map_err(refuse)?;
-    Ok(Startable::Step(step))
+    ledger.refuse_idle(step).map_err(refuse)?;
+    Ok(Startable::Step(step.label.clone()))
 }
 
 /// Open the change of a `start` whose step is numbered; checked again, the ledger may have moved

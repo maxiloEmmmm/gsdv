@@ -89,5 +89,8 @@ fn step(step: &TodoStep) -> String {
     if !step.waits.is_empty() {
         line.push_str(&format!(" · 等 {}", step.waits.join("、")));
     }
+    if step.no_case {
+        line.push_str(" · 缺验收 case");
+    }
     line
 }

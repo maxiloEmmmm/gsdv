@@ -1,8 +1,19 @@
 //! Which documents are being worked on. A document starts inactive: it is written and talked about,
 //! its M sees it but gets no mail and starts nothing. The user says to begin (or not to) for a
 //! step, task, project or repository; that holds for everything under it, also what comes later,
-//! until the user says otherwise.
+//! until the user says otherwise. A step also needs an acceptance case: without one nobody can tell
+//! when it is done, so it waits ([`Ledger::idle`]) until one is written.
 use super::{Ledger, MailKind, QState, at_or_below, doc_parent};
+use crate::nmk_model::NmkRequirement;
+
+/// Why nobody may begin work on a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Idle {
+    /// The user has not said to begin.
+    NotBegun,
+    /// The user has, but the step has no acceptance case yet.
+    NoCase,
+}
 
 /// An open change that stopped with its document, e.g. {change: "c1", withdrawn: ["d5"]}.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,8 +25,68 @@ pub struct Halted {
 }
 
 impl Ledger {
-    /// Whether work on `node` may begin and go on: what the user last said for it or the nearest
-    /// document above it. Example: {"shop#p1/t1": true} and "shop#p1/t1/a1b2c3" -> true; nothing
+    /// Why work on document `doc` may not begin, None when it may: the user has not begun it, or it
+    /// is a step without an acceptance case. Every place that hands work out asks this. A change
+    /// open already goes on, also when the cases were removed since. Example: a1 with a case under an
+    /// active task -> None; without -> Some(NoCase); a1 with c3 open and its cases gone -> None.
+    pub fn idle(&self, doc: &NmkRequirement) -> Option<Idle> {
+        if !self.active(&doc.spec_id) {
+            return Some(Idle::NotBegun);
+        }
+        (doc.lacks_case && !self.working_on(&doc.spec_id)).then_some(Idle::NoCase)
+    }
+
+    /// Whether a change on `node` is open, e.g. c3 on a1 in development -> true.
+    fn working_on(&self, node: &str) -> bool {
+        self.changes
+            .values()
+            .any(|change| change.is_open() && change.node == node)
+    }
+
+    /// Refuse to begin `doc` while it is [`idle`](Ledger::idle). Example: a step without a case ->
+    /// Err("shop#p1/t1/a1「导出」还没有验收 case，gsdv 不开工：…").
+    pub fn refuse_idle(&self, doc: &NmkRequirement) -> Result<(), String> {
+        match self.idle(doc) {
+            None => Ok(()),
+            Some(Idle::NotBegun) => self.refuse_inactive(&doc.spec_id),
+            Some(Idle::NoCase) => Err(format!(
+                "{}「{}」还没有验收 case，gsdv 不开工：由文档的 N 和用户补上，补好后有信来，不用 ask 催",
+                doc.spec_id,
+                doc.title()
+            )),
+        }
+    }
+
+    /// The unticked steps at or under `node` that cannot be begun for want of a case, by title. Err
+    /// when that is all of them: then there is nothing to begin. Example: a task with 「导出」 (a case)
+    /// and 「重试」 (none) -> Ok(["重试"]); with 「重试」 alone -> Err("「重试」还没有验收 case，不能
+    /// 激活；先写上再激活"); a task without steps -> Ok([]).
+    pub fn without_case(&self, node: &str, docs: &[NmkRequirement]) -> Result<Vec<String>, String> {
+        let steps: Vec<&NmkRequirement> = docs
+            .iter()
+            .filter(|doc| {
+                doc.kind == crate::data::WorkflowAgentTargetKind::Step
+                    && !doc.completed
+                    && at_or_below(&doc.spec_id, node)
+            })
+            .collect();
+        let without: Vec<String> = steps
+            .iter()
+            .filter(|step| step.lacks_case && !self.working_on(&step.spec_id))
+            .map(|step| format!("「{}」", step.title()))
+            .collect();
+        if !without.is_empty() && without.len() == steps.len() {
+            return Err(format!(
+                "{}还没有验收 case，不能激活；先写上再激活",
+                without.concat()
+            ));
+        }
+        Ok(without)
+    }
+
+    /// Whether the user has begun `node`: what was last said for it or the nearest
+    /// document above it. A change goes on or stops by this alone; whether work may begin is
+    /// [`idle`](Ledger::idle). Example: {"shop#p1/t1": true} and "shop#p1/t1/a1b2c3" -> true; nothing
     /// said -> false.
     pub fn active(&self, node: &str) -> bool {
         let mut at = Some(node);

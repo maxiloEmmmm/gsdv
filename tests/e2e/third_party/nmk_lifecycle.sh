@@ -150,7 +150,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   t.wait_for('m1 stopped_by_main') { t.ledger.dig('agents', 'm1', 'stopped_by_main') == true }
   t.check(t.run('c-main', ['assign', 'workspace#p001/t001', 'm1'])['status'].zero?, 'the task is m1\'s')
   body = File.join(t.run_dir, 'step.md')
-  File.write(body, "看一眼。\n")
+  File.write(body, "看一眼。\n\n### 需要验证如下\n#### 看 case\n看到了。\n")
   row = t.run('c-main', ['spec', 'add-step', 'workspace#p001/t001', '--title', 'look', '--file', body])
   step = row['out'][%r{workspace#p001/t001/[0-9a-z]{6}}]
   t.check(row['status'].zero? && row['out'].include?('→ m1'), 'a document change for the stopped m1', row)

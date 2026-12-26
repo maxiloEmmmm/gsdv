@@ -205,9 +205,17 @@ NmkV2Tui.run('quiet', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
 
     导出。
 
+    ### 需要验证如下
+    #### 导出 case
+    可用。
+
     ## [ ]bbbbb2 退款
 
     退款。
+
+    ### 需要验证如下
+    #### 退款 case
+    可用。
 
     ## References
     [1] workspace#aaaaa1

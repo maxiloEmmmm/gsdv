@@ -29,9 +29,17 @@ SHOP = <<~MD
 
   导出 CSV。
 
+  ### 需要验证如下
+  #### 导出 case
+  可用。
+
   ## [ ]bbbbb2 退款
 
   退款流程。
+
+  ### 需要验证如下
+  #### 退款 case
+  可用。
 MD
 MISC = <<~MD
   # misc
@@ -42,13 +50,25 @@ MISC = <<~MD
 
   记录日志。
 
+  ### 需要验证如下
+  #### 日志 case
+  可用。
+
   ## [ ]ddddd4 统计
 
   统计。
 
+  ### 需要验证如下
+  #### 统计 case
+  可用。
+
   ## [ ]eeeee5 告警
 
   告警规则。
+
+  ### 需要验证如下
+  #### 告警 case
+  可用。
 MD
 
 LEDGER = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'n2' => {ns: 'main', role: 'n', label: 'multi'},
@@ -181,7 +201,7 @@ NmkV2Tui.run('commands', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
     {'status' => status.exitstatus, 'out' => out, 'err' => err}
   end
   body = File.join(files, 'plain.md')
-  File.write(body, "告警静默。\n")
+  File.write(body, "告警静默。\n\n### 需要验证如下\n#### 静默 case\n可用。\n")
   out, err, status = Open3.capture3(scope, File.join(t.run_dir, 'gsdv'), 'spec', 'add-step', 'workspace#p001/t002', '--title', '静默', '--file', body)
   t.check(status.success? && out.include?('没有 M 负责') && out.include?('已进待确认 d1'), 'a plain agent\'s step asks in 待确认', [out, err])
   added = out[%r{workspace#p001/t002/[0-9a-z]{6}}]

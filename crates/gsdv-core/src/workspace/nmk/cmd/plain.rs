@@ -87,6 +87,9 @@ fn submit(
     if node.kind != Kind::Step {
         return Err(refuse(format!("{step} 不是 step：submit 交的是一个 step")));
     }
+    // The user agreed to have it done, which needs a case like any other step.
+    let (ledger, docs) = rt.nmk_ledger_and_docs(index).map_err(refuse)?;
+    ledger.without_case(&node.spec_id, docs).map_err(refuse)?;
     let at = crate::file_sink::now_ms();
     let ledger = rt.nmk_ledger_mut(index).map_err(refuse)?;
     let owner = ledger.owner_of(&node.spec_id).map(str::to_owned);
@@ -118,7 +121,6 @@ fn submit(
             )));
         }
     };
-    // The user agreed to have it done.
     ledger.set_active(&node.spec_id, true);
     if owner.is_none() {
         ledger

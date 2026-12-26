@@ -24,7 +24,7 @@ mod wait;
 mod which_m;
 mod worktree;
 
-pub use active::Halted;
+pub use active::{Halted, Idle};
 pub use agent::{Agent, AgentRole, K_RULES};
 pub use binding::Binding;
 pub use cancel::Cancelled;

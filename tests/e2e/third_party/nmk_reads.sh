@@ -132,10 +132,10 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
   File.write(File.join(spec, 'r001.root.md'), "# Shop\n")
   File.write(File.join(spec, 'ps', 'p001.shop', 'root.md'), "# shop\n")
   File.write(File.join(spec, 'ps', 'p001.shop', 't001.task-export.md'),
-             "# Export\n\n## [ ]aaaaaa CSV export\nCSV.\n\n## [ ]bbbbbb Excel export\nExcel.\n")
+             "# Export\n\n## [ ]aaaaaa CSV export\nCSV.\n\n### 需要验证如下\n#### 可用 case\n可用。\n\n## [ ]bbbbbb Excel export\nExcel.\n\n### 需要验证如下\n#### 可用 case\n可用。\n")
   File.write(File.join(spec, 'ps', 'p001.shop', 't002.task-done.md'), "# Done\n\n## [x]cccccc Old step\nDone.\n")
   File.write(File.join(spec, 'ps', 'p002.search', 'root.md'), "# search\n")
-  File.write(File.join(spec, 'ps', 'p002.search', 't003.task-find.md'), "# Find\n\n## [ ]dddddd Fuzzy find\nFind.\n")
+  File.write(File.join(spec, 'ps', 'p002.search', 't003.task-find.md'), "# Find\n\n## [ ]dddddd Fuzzy find\nFind.\n\n### 需要验证如下\n#### 可用 case\n可用。\n")
   File.write(File.join(spec, 'ps', 'p001.shop', 't004.task-todo.md'), <<~MD)
     # Todo
 
@@ -144,11 +144,23 @@ Dir.mktmpdir('gsdv-nmk-reads-', '/tmp') do |run_dir|
     ## [ ]eeeeee First
     First.
 
+    ### 需要验证如下
+    #### First case
+    可用。
+
     ## [ ]ffffff Second
     Second.
 
+    ### 需要验证如下
+    #### Second case
+    可用。
+
     ## [ ]gggggg Dropped once
     Dropped.
+
+    ### 需要验证如下
+    #### Dropped case
+    可用。
 
     ## References
     [1] shop#eeeeee

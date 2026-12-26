@@ -61,7 +61,7 @@ fn nmk_role_settings_and_agent_actions() {
                            "text": "s1", "at": 1, "branch": "nmk/main/c1"}},
         "serials": {"m": 2, "change": 1}
     });
-    let steps = "## [ ]sa0001 Alpha\nAlpha.\n";
+    let steps = "## [ ]sa0001 Alpha\nAlpha.\n\n### 需要验证如下\n#### Alpha case {#c001}\n可用。\n";
     let second = nmk_workspace(&sandbox, "otherws", steps, &other);
     let workspace = nmk_workspace(&sandbox, "agentsws", steps, &ledger);
     let mut store = sandbox.read_store();

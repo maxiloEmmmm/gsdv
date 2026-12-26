@@ -8,7 +8,7 @@
 //! are cancelled first (a step deleted by a direct commit goes like `spec drop`).
 use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
-use crate::nmk_ledger::{DocRead, DocsRead, GIT_EDITOR, at_or_below};
+use crate::nmk_ledger::{DocRead, DocsRead, GIT_EDITOR, Idle, at_or_below};
 use crate::workflow_load::SpecSource;
 use serde_json::json;
 
@@ -159,7 +159,8 @@ impl WorkspaceRuntime {
     /// commit), and note the M it went to on that write's reply; without an M it comes back with
     /// the write's position. Example: (s2 added by n1's held add-step) -> "n1 changed
     /// shop#p1/t1/s2: 新增了 step「导出」：新增导出" to m1, the reply gets {"node": s2, "m": "m1"};
-    /// s2 inactive -> no mail, the reply gets "inactive"; no M -> Some((s2, Some(0))).
+    /// s2 inactive -> no mail, the reply gets "inactive"; without an acceptance case -> none either,
+    /// "no_case" gets it; no M -> Some((s2, Some(0))).
     fn nmk_route_doc(
         &mut self,
         index: usize,
@@ -186,10 +187,25 @@ impl WorkspaceRuntime {
             None => (GIT_EDITOR.to_owned(), "直接提交到规格分支".to_owned()),
         };
         let text = format!("{}{label}：{why}", how.word());
-        let inactive = !self
-            .nmk_ledger(index)
-            .is_ok_and(|ledger| ledger.active(node));
-        if inactive {
+        // A removed node has only what was said about it.
+        let found = self.nmk_spec_node(index, node);
+        let idle = match (self.nmk_ledger(index), found) {
+            (Ok(ledger), Some(found)) => ledger.idle(found),
+            (Ok(ledger), None) => (!ledger.active(node)).then_some(Idle::NotBegun),
+            (Err(_), _) => Some(Idle::NotBegun),
+        };
+        if idle == Some(Idle::NoCase) {
+            // Its M hears of it with the first case.
+            let view = self.slots[index].nmk.as_mut();
+            if let Some(wait) = wait.and_then(|at| view?.spec_replies.get_mut(at)) {
+                match wait.value["no_case"].as_array_mut() {
+                    Some(list) => list.push(json!(node)),
+                    None => wait.value["no_case"] = json!([node]),
+                }
+            }
+            return None;
+        }
+        if idle.is_some() {
             // Only a document so far: its M reads it when it likes.
             let view = self.slots[index].nmk.as_mut();
             if let Some(wait) = wait.and_then(|at| view?.spec_replies.get_mut(at)) {

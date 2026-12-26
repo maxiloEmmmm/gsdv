@@ -36,7 +36,12 @@ fn nmk_pending_click_opens_the_agent_with_its_items() {
         "questions": {"d1": d1, "d2": ask("列名用中文还是英文？")},
         "serials": {"m": 1, "question": 2}
     });
-    let workspace = nmk_workspace(&sandbox, "pendws", "## [ ]sa0001 Alpha\nAlpha.\n", &ledger);
+    let workspace = nmk_workspace(
+        &sandbox,
+        "pendws",
+        "## [ ]sa0001 Alpha\nAlpha.\n\n### 需要验证如下\n#### Alpha case {#c001}\n可用。\n",
+        &ledger,
+    );
     let mut gui = sandbox.launch();
 
     // 1. Click d1 in the global list (the last row painted with that text).

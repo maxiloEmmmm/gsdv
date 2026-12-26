@@ -122,7 +122,15 @@ impl WorkspaceRuntime {
                 (id, result)
             }
             NmkAction::SetActive { node, on } => {
-                let result = self.nmk_set_active(index, &node, on, None).map(drop);
+                let result = self.nmk_set_active(index, &node, on, None).map(|done| {
+                    if !done.no_case.is_empty() {
+                        let text = format!(
+                            "{}还没有验收 case，先不开工，写上就自动开始",
+                            done.no_case.concat()
+                        );
+                        self.push_toast(text, ToastLevel::Info);
+                    }
+                });
                 (node, result)
             }
             NmkAction::Pause => ("NMK".to_owned(), self.nmk_pause(index)),

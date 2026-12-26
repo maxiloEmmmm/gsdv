@@ -18,12 +18,15 @@ pub(super) struct Activated {
     pub hints: Vec<String>,
     /// Its open changes that stopped, e.g. ["c1"].
     pub halted: Vec<String>,
+    /// Its steps that wait for an acceptance case, e.g. ["「重试」"].
+    pub no_case: Vec<String>,
 }
 
 impl WorkspaceRuntime {
     /// Begin `node` with everything under it, or leave it alone. `editor` is the agent the user
     /// said it to: its one M takes a step nobody owns, and it asks about the rest; without one gsdv
-    /// asks in 待确认. Example: ("shop#p1/t1", true, "n1") owned by m1 with two steps to do -> one
+    /// asks in 待确认. Steps without an acceptance case stay idle; when that is all there is to do,
+    /// it is refused and nothing changes. Example: ("shop#p1/t1", true, "n1") owned by m1 with two steps to do -> one
     /// mail to m1, {handed: [("m1", 2)]}; (…, false, …) with c1 open -> {halted: ["c1"]}.
     pub(super) fn nmk_set_active(
         &mut self,
@@ -35,6 +38,10 @@ impl WorkspaceRuntime {
         let at = crate::file_sink::now_ms();
         let path = self.slots[index].data.path.clone();
         let mut done = Activated::default();
+        if on {
+            let (ledger, docs) = self.nmk_ledger_and_docs(index)?;
+            done.no_case = ledger.without_case(node, docs)?;
+        }
         let ledger = self.nmk_ledger_mut(index)?;
         ledger.set_active(node, on);
         if on
@@ -116,7 +123,7 @@ impl WorkspaceRuntime {
         halted.into_iter().map(|one| one.change).collect()
     }
 
-    /// One mail to M `m` with the active steps under `node` that are its own and still to do: not
+    /// One mail to M `m` with the steps that may be worked on under `node` that are its own and still to do: not
     /// ticked, not of a more specific M, no open change of another M. Returns how many it lists;
     /// none -> no mail. An M not running starts for its mail as usual. Example: ("shop#p1", "m2",
     /// "shop#p1 归你了") with a1 stopped as c4, a2 ticked, a3 of m1 -> 1, "shop#p1 归你了，下面 1 个
@@ -136,7 +143,7 @@ impl WorkspaceRuntime {
             .iter()
             .flat_map(|view| &view.requirements)
             .filter(|step| step.kind == Kind::Step && !step.completed)
-            .filter(|step| at_or_below(&step.spec_id, node) && ledger.active(&step.spec_id))
+            .filter(|step| at_or_below(&step.spec_id, node) && ledger.idle(step).is_none())
             .filter(|step| ledger.owner_of(&step.spec_id) == Some(m))
             .filter_map(|step| {
                 let open = ledger

@@ -47,6 +47,10 @@ SHOP = <<~MD
   ## [ ]bbbbb2 退款
 
   退款流程。
+
+  ### 需要验证如下
+  #### 退款 case
+  可用。
 MD
 MISC_TEXT = <<~MD
   # misc
@@ -57,9 +61,17 @@ MISC_TEXT = <<~MD
 
   记录日志。
 
+  ### 需要验证如下
+  #### 日志 case
+  可用。
+
   ## [ ]ddddd4 统计
 
   统计。
+
+  ### 需要验证如下
+  #### 统计 case
+  可用。
 MD
 LEDGER = {agents: {'n1' => {ns: 'main', role: 'n', label: 'docs'}, 'm1' => {ns: 'main', role: 'm', label: 'alpha'}},
           bindings: [{n: 'n1', m: 'm1'}],
@@ -211,7 +223,7 @@ NmkV2Tui.run('spec', LEDGER) do |t|
 
   # 4. A step deleted by a direct commit cancels its open change as well.
   c3_tree = start.call('workspace#p001/t002/ccccc3', 'c3')
-  File.write(File.join(t.workspace, MISC), MISC_TEXT.sub("## [ ]ccccc3 日志\n\n记录日志。\n\n", ''))
+  File.write(File.join(t.workspace, MISC), MISC_TEXT.sub(/## \[ \]ccccc3.*?(?=## \[ \]ddddd4)/m, ''))
   File.write(File.join(t.workspace, TASK), t.on_main(TASK).sub('列名用中文。', '列名用中文，逗号分隔。'))
   t.check(t.git('commit', '-qam', 'drop the log step'), 'direct commit')
   # No spec command, no focus event: gsdv's own look at the branch (every 30 s) finds it.

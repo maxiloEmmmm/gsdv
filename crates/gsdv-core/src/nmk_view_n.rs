@@ -157,7 +157,7 @@ fn urgency(live: Option<Live>) -> u8 {
 }
 
 /// Whether a row of this level starts open in tab N, e.g. a project -> true, a task -> false.
-fn starts_open(level: Level) -> bool {
+pub(crate) fn starts_open(level: Level) -> bool {
     matches!(level, Level::Repo | Level::Project)
 }
 
@@ -307,6 +307,7 @@ impl NmkView {
         let state = (row.level == Level::Step).then(|| match row.flights.last() {
             Some(flight) => flight.state.text(language),
             None if done || row.active => String::new(),
+            None if row.no_case => i18n::text(language, "No acceptance case").to_owned(),
             None => i18n::text(language, "Inactive").to_owned(),
         });
         let n = row.n.as_deref().and_then(|id| self.n_row(id)).cloned();

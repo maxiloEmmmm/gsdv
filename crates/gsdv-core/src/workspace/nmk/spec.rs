@@ -345,6 +345,11 @@ fn routed_lines(value: &Value) -> Vec<String> {
             "{node} 未激活：M 看得到，不会开工。用户说开始做，再 `activate {node}`（或它上面的 task、project）"
         ));
     }
+    for node in list("no_case").filter_map(|node| node.as_str()) {
+        lines.push(format!(
+            "{node} 还没有验收 case：不会开工，也没有告诉 M；写上 case 就自动开始"
+        ));
+    }
     if let Some(question) = value["asked"]["question"].as_str() {
         let node = value["asked"]["node"].as_str().unwrap_or_default();
         lines.push(format!(

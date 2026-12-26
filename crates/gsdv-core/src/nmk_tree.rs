@@ -8,7 +8,7 @@
 //! repository and its only project as one ([`merge_lone_projects`]). Built from loaded data
 //! only (the requirement projection, the ledger, the reference graph), never per frame.
 use crate::data::WorkflowAgentTargetKind;
-use crate::nmk_ledger::{Ledger, QKind, QState};
+use crate::nmk_ledger::{Idle, Ledger, QKind, QState};
 use crate::nmk_model::NmkRequirement;
 use crate::nmk_read::{Flight, flight, serial};
 use crate::spec_graph::Graph;
@@ -29,6 +29,18 @@ pub enum Level {
     Task,
     /// A step.
     Step,
+}
+
+impl Level {
+    /// The level of a node of the documents, e.g. a `## [ ]a1b2c3` heading -> Step.
+    pub fn of(kind: WorkflowAgentTargetKind) -> Self {
+        match kind {
+            WorkflowAgentTargetKind::Project => Self::Project,
+            WorkflowAgentTargetKind::Task => Self::Task,
+            WorkflowAgentTargetKind::Step => Self::Step,
+            WorkflowAgentTargetKind::Repo | WorkflowAgentTargetKind::Workspace => Self::Repo,
+        }
+    }
 }
 
 /// The M owning a node and where that comes from, e.g. {m: "m2", at: "shop#p1", inherited:
@@ -69,8 +81,10 @@ pub struct Row {
     pub target: Option<usize>,
     /// It has rows under it (it can fold).
     pub branch: bool,
-    /// The user began it ([`Ledger::active`]).
+    /// Work on it may begin or goes on ([`Ledger::idle`]).
     pub active: bool,
+    /// The user began it, but it is a step without an acceptance case: not active until it has one.
+    pub no_case: bool,
     /// Every checkbox in its subtree is ticked (never for a repository).
     pub completed: bool,
     /// The M its document changes go to; None when nothing above it is assigned.
@@ -168,12 +182,7 @@ fn depth(parent_of: &[Option<usize>], at: usize) -> usize {
 /// One node's row before layout (no parent, target or branch yet). Example: step a1b2c3 with
 /// open c34 and {"shop#p1": m2} -> {owner m2 at shop#p1 inherited, flights [c34]}.
 fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
-    let level = match node.kind {
-        WorkflowAgentTargetKind::Project => Level::Project,
-        WorkflowAgentTargetKind::Task => Level::Task,
-        WorkflowAgentTargetKind::Step => Level::Step,
-        WorkflowAgentTargetKind::Repo | WorkflowAgentTargetKind::Workspace => Level::Repo,
-    };
+    let level = Level::of(node.kind);
     let mut flights: Vec<Flight> = ledger
         .changes
         .iter()
@@ -205,6 +214,7 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
         at: at.to_owned(),
         inherited: at != node.spec_id,
     });
+    let idle = ledger.idle(node);
     Row {
         level,
         depth,
@@ -217,7 +227,8 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
         parent: None,
         target: None,
         branch: false,
-        active: ledger.active(&node.spec_id),
+        active: idle.is_none(),
+        no_case: idle == Some(Idle::NoCase),
         completed: level != Level::Repo && node.completed,
         owner,
         ns: ledger.ns_of(&node.spec_id).to_owned(),

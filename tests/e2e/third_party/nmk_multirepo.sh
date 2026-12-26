@@ -36,7 +36,7 @@ TASK = <<~MD
   ## References
   [1] https://example.com/spec
 MD
-LEDGER = {agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'm1' => {ns: 'main', role: 'm', label: 'repos'}},
+LEDGER = {doc_active: {alpha: true, beta: true, gamma: true, delta: true}, agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'}, 'm1' => {ns: 'main', role: 'm', label: 'repos'}},
           bindings: [{n: 'n1', m: 'm1'}], serials: {n: 1, m: 1}}
 
 NmkV2Tui.run('multirepo', LEDGER) do |t|
@@ -88,7 +88,7 @@ NmkV2Tui.run('multirepo', LEDGER) do |t|
   # 2. add-step into beta lands on beta's main before References.
   t.open('n1')
   body = File.join(t.run_dir, 'step.md')
-  File.write(body, "导出 Excel。\n")
+  File.write(body, "导出 Excel。\n\n### 需要验证如下\n#### 导出 Excel case\n可用。\n")
   row = t.run('n1', ['spec', 'add-step', 'beta#p001/t001', '--title', '导出 Excel', '--file', body])
   step = row['out'].to_s[%r{beta#p001/t001/([0-9a-z]{6})}, 1]
   t.check(row['status'].zero? && step, 'add-step into beta', row)
@@ -135,7 +135,7 @@ NmkV2Tui.run('multirepo', LEDGER) do |t|
   FileUtils.mkdir_p(File.dirname(gamma_task))
   File.write(File.join(gamma, 'gsdv-spec', 'r003.root.md'), "# gamma\n\n目标分支：main\n")
   File.write(File.join(gamma, 'gsdv-spec', 'ps', 'p001.app', 'root.md'), "# app\n\n项目说明。\n")
-  File.write(gamma_task, "# work\n\n任务说明。\n\n" + %w[c d e].each_with_index.map { |c, i| "## [ ]#{c * 5}#{i + 1} #{c}\n\n#{c}的说明。\n" }.join("\n"))
+  File.write(gamma_task, "# work\n\n任务说明。\n\n" + %w[c d e].each_with_index.map { |c, i| "## [ ]#{c * 5}#{i + 1} #{c}\n\n#{c}的说明。\n\n### 需要验证如下\n#### #{c} case\n可用。\n" }.join("\n"))
   delta = File.join(top, 'svc', 'delta')
   FileUtils.mkdir_p(delta)
   File.write(File.join(delta, 'README.md'), "delta\n")

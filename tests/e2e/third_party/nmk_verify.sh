@@ -26,7 +26,7 @@
 #   its commit, `accept C 1` is refused, `accept C 2` lands the second version; the same commit
 #   delivered another way is a new round too;
 # - a landing `--cmd` that fails does not stop the change queued behind it;
-# - a step without cases goes to the M, lands on its `accept` and is checked off;
+# - a change whose step lost its cases since goes to the M, lands on its `accept` and is checked off;
 # - a check-off that could not go in (the spec branch locked) is tried again by itself;
 # - `amend` takes a pending round and a running `--cmd` with it, an accepted change refuses it;
 # - a trunk rewritten like `git pull --rebase` (and edited again) does not retract deliveries
@@ -51,7 +51,7 @@ steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' 
          'sq0017' => 'Rho', 'sr0018' => 'Sigma', 'st0019' => 'Tau', 'su0020' => 'Upsilon',
          'sv0021' => 'Phi', 'sw0022' => 'Chi', 'sx0023' => 'Psi', 'sy0024' => 'Omega', 'sz0025' => 'Digamma',
          'ta0026' => 'Stigma', 'tb0027' => 'Koppa', 'tc0028' => 'Sampi'}
-scene = NmkScene.new('verify', ms: %w[m1], steps: steps, bare: %w[sy0024])
+scene = NmkScene.new('verify', ms: %w[m1], steps: steps)
 check = scene.method(:check)
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
 # The change of each step, in the order started. Example: change.('sa0001') -> "c1".
@@ -68,6 +68,10 @@ begin
   scene.start
   scene.open('m1')
   steps.keys.each { |step| changes[step] = scene.json('m1', ['start', scene.node(step)])['change'] }
+  # The cases of one go once it is under way: a change open already is left alone.
+  task = "gsdv-spec/ps/#{NmkScene::PROJECT}/#{NmkScene::TASK}"
+  File.write(File.join(scene.workspace, task), scene.git('show', "main:#{task}").sub(/(## \[ \]sy0024 .*?\n\n)### 需要验证如下\n.*?\n\n/m, '\1') + "\n")
+  scene.git('commit', '-qm', 'no case', '--', task)
 
   # A. `--cmd` delivery: gate, auto-accept, land, check-off, Landed mail; result after it refused.
   scene.json('m1', ['declare', 'k1', change.('sa0001')])
@@ -206,7 +210,7 @@ begin
   check.(flight['state']['state'] == 'failed', 'and reads as failed', flight)
   puts 'ok land queue: a landing --cmd that fails does not stop the change behind it'
 
-  # 10. A step without cases: nothing verified it, so the M reads the diff; it is checked off.
+  # 10. A step whose cases are gone: nothing verified it, so the M reads the diff; it is checked off.
   bare = change.('sy0024')
   scene.json('m1', ['declare', 'k27', bare])
   scene.commit(tree.(bare), 'src/omega.txt', "omega\n")

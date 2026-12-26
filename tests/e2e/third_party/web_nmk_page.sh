@@ -64,6 +64,10 @@ TASK = <<~MD
   ## [ ]bbbbb2 未完成步骤
 
   未完成的说明。
+
+  ### 需要验证如下
+  #### 未完成 case
+  可用。
 MD
 # Main dialogues and N run on Claude; c-main with a session recorded before: every start must resume it.
 CMAIN_SESSION = '33333333-3333-4333-a333-333333333333'

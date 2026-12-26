@@ -191,6 +191,13 @@ fn read_cases(body: &str, before: usize) -> Result<Vec<CaseText<'_>>> {
     Ok(all)
 }
 
+/// Whether a step's `body` has no acceptance case yet; a malformed section is not that, it is
+/// refused where its cases are read ([`read_cases`]). Example: "导出。\n" -> true;
+/// "### 需要验证如下\n#### 导出 case\n" -> false.
+pub fn lacks_case(body: &str) -> bool {
+    read_cases(body, 0).is_ok_and(|cases| cases.is_empty())
+}
+
 /// Where a step's body is in its document, and how many lines come before it. Example:
 /// ("引言\n## [ ]a1b2c3 x\n正文\n", "a1b2c3") -> (the range of "正文\n", 2).
 fn step_place(doc: &str, step: &str) -> Result<(std::ops::Range<usize>, usize)> {

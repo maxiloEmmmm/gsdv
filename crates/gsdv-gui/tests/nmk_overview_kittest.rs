@@ -27,8 +27,8 @@ const EMPTY: egui::Pos2 = egui::pos2(900.0, 700.0);
 
 /// Steps: one per change, and Beta, then Gamma after it.
 const STEPS: &str = "## [ ]sa0001 Alpha\nAlpha.\n\n### 需要验证如下\n#### 重名 case {#c001}\n可用。\n\n\
-    ## [ ]sb0002 Beta\nBeta.\n\n## [ ]sc0003 Gamma\nGamma.\n\n## [ ]sd0004 Delta\nDelta.\n\n\
-    ## [ ]se0005 Epsilon\nEpsilon.\n\n## [x]sf0006 Zeta\nZeta.\n\n\
+    ## [ ]sb0002 Beta\nBeta.\n\n### 需要验证如下\n#### Beta case {#c002}\n可用。\n\n## [ ]sc0003 Gamma\nGamma.\n\n### 需要验证如下\n#### Gamma case {#c003}\n可用。\n\n## [ ]sd0004 Delta\nDelta.\n\n### 需要验证如下\n#### Delta case {#c004}\n可用。\n\n\
+    ## [ ]se0005 Epsilon\nEpsilon.\n\n### 需要验证如下\n#### Epsilon case {#c005}\n可用。\n\n## [x]sf0006 Zeta\nZeta.\n\n\
     ## References\n[1] ovws#sb0002\n[2] ovws#sc0003（前置：[1]）\n";
 
 /// The row title starting with `text` in the center. Example: "c1 Alpha" -> its rect.
@@ -180,7 +180,7 @@ fn nmk_overview_shows_the_past_what_waits_and_what_comes_next() {
             .iter()
             .any(|row| row["questions"] == serde_json::json!(["d1"]))
             .then_some(())?;
-        find(h, "(c-main)").or_else(|| find(h, "Main · N "))
+        find(h, "step · Alpha")
     });
     println!("PASS For you: the click of the 待确认 list");
 

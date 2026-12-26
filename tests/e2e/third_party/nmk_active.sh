@@ -2,7 +2,11 @@
 # A document is worked on once the user begins it (docs/nmk-workflow.md 「一份文档激活没有」), through
 # the real TUI, socket, ledger and loads with the fake provider v2:
 #   1. an inactive step: its M gets no mail, sees it in `docs` as 未激活, `start` is refused;
-#   2. `activate` on the task: one mail with the step; a step added later goes to the M at once;
+#   2. a step without an acceptance case cannot be begun: `activate` on it, and on a task with no other
+#      step, is refused and changes nothing; `activate` on a task: one mail with the steps that have
+#      one, the reply names the other, which stays inactive as "No acceptance case" (`start` refused, no
+#      mail) and goes to the M by itself once its case is written; a step added later goes to the M at
+#      once, one without a case does not;
 #   3. `deactivate`: the open change stops, its question is withdrawn, `ask`, `result` and `declare` are
 #      refused; `activate` on the one step goes on with it, the other stays inactive;
 #   4. the menu of the task's row begins and stops it; a 待确认 item given to its agent reads "in talk";
@@ -22,6 +26,7 @@ NmkV2Tui.run('active', LEDGER) do |t|
   t.add_files('gsdv-spec/ps/p001.shop/t001.task-export.md' => "# export\n\n导出。\n\n## [ ]aaaaa1 导出 CSV\n\n导出。\n\n### 需要验证如下\n#### 导出 case\n可用。\n")
   mail = ->(ledger = t.ledger) { ledger.fetch('mail', []).select { |row| row['m'] == 'm1' } }
   state = -> { JSON.parse(t.run('c-main', ['--json', 'changes'])['out'])['changes'].to_a.to_json }
+  t.add_files('gsdv-spec/ps/p001.shop/t002.task-draft.md' => "# draft\n\n草稿。\n\n## [ ]bbbbb1 只有想法\n\n想法。\n")
   t.start
   t.baseline
   t.open('c-main')
@@ -39,11 +44,24 @@ NmkV2Tui.run('active', LEDGER) do |t|
   t.check(docs.include?("#{step}「失败重试」 · 归 m1（继承自 workspace#p001） · 未激活"), 'm1 sees it', docs)
   row = t.run('m1', ['start', step])
   t.check(row['status'] == 1 && row['err'].include?("#{step} 未激活"), 'start is refused', row)
-  t.check(t.run('m1', ['todo'])['out'].include?('没开工 0') && t.run('c-main', ['todo'])['out'].include?('未激活 2'), 'no work of m1')
+  t.check(t.run('m1', ['todo'])['out'].include?('没开工 0') && t.run('c-main', ['todo'])['out'].include?('未激活 3'), 'no work of m1')
   puts 'ok inactive: no mail, m1 sees it, start refused'
 
+  # Without an acceptance case nothing begins.
+  said = t.ledger['doc_active']
+  plain = File.join(t.run_dir, 'plain.md')
+  File.write(plain, "先写说明。\n")
+  bare = t.run('c-main', ['spec', 'add-step', TASK, '--title', '还没想好', '--file', plain, '--why', 'E2E'])['out'][%r{#{TASK}/[0-9a-z]{6}}]
+  {bare => '「还没想好」', 'workspace#p001/t002' => '「只有想法」'}.each do |node, title|
+    row = t.run('c-main', ['activate', node])
+    t.check(row['status'] == 1 && row['err'].include?("#{title}还没有验收 case，不能激活；先写上再激活"), "activate #{node}", row)
+  end
+  sleep 1
+  t.check(t.ledger['doc_active'] == said && mail.().empty?, 'nothing changed', t.ledger['doc_active'])
+  puts 'ok no acceptance case: a step and a task with only such steps are not begun'
+
   row = t.run('c-main', ['activate', TASK])
-  t.check(row['status'].zero? && row['out'].include?('m1 收到 2 个 step'), 'activate', row)
+  t.check(row['status'].zero? && row['out'].include?('m1 收到 2 个 step') && row['out'].include?('「还没想好」还没有验收 case，先不开工'), 'activate', row)
   ledger = t.saved('the mail') { |l| mail.(l).size == 1 }
   t.check(ledger['doc_active'].except('shop') == {'workspace' => false, TASK => true} && mail.(ledger)[0]['text'].include?("用户说 #{TASK} 开始做"), 'what is kept', ledger['doc_active'])
   row = t.run('m1', ['start', step])
@@ -51,6 +69,25 @@ NmkV2Tui.run('active', LEDGER) do |t|
   row = add.('后来加的')
   later = row['out'][%r{#{TASK}/[0-9a-z]{6}}]
   t.check(row['out'].include?("文档变更 #{later} → m1"), 'a later step goes to m1 at once', row)
+  row = t.run('m1', ['start', bare])
+  t.check(row['status'] == 1 && row['err'].include?('还没有验收 case'), 'no start without a case', row)
+  t.check(t.run('c-main', ['docs'])['out'].include?("#{bare}「还没想好」 · 归 m1（继承自 workspace#p001） · 未激活（缺验收 case）"), 'docs say why')
+  t.check(mail.().none? { |one| one['text'].include?('还没想好') }, 'm1 is not told', mail.())
+  t.keys('F7')
+  t.tab('main', 'N')
+  t.unfold('export')
+  t.find_text(/还没想好 +No acceptance case/)
+  t.click_text(/▾ . export/)
+  t.find_text(/▸ . export/)
+  t.keys('F7')
+  written = File.join(t.run_dir, 'written.md')
+  File.write(written, "先写说明。\n\n### 需要验证如下\n#### 想好 case\n可用。\n")
+  row = t.run('c-main', ['spec', 'edit', bare, '--old-file', plain, '--new-file', written, '--why', 'E2E'])
+  t.check(row['status'].zero? && row['out'].include?("文档变更 #{bare} → m1"), 'its first case begins it', row)
+  t.saved('told now') { |l| mail.(l).any? { |one| one['text'].include?('还没想好') } }
+  File.write(plain, "又一个说明。\n")
+  row = t.run('c-main', ['spec', 'add-step', TASK, '--title', '又一个', '--file', plain, '--why', 'E2E'])
+  t.check(row['out'].include?('还没有验收 case：不会开工') && !row['out'].include?('→ m1'), 'one added without a case waits', row)
   puts 'ok activate on the task: one mail, what comes later too'
 
   row = t.run('m1', ['declare', 'k1', 'c1'])
