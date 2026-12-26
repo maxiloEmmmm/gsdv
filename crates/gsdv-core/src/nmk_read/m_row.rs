@@ -52,6 +52,21 @@ pub struct Flight {
     /// Open, and nobody works on it or holds it: no K declared, not waiting, not in gsdv's
     /// hands (verifying, accepting, landing).
     pub unclaimed: bool,
+    /// Its K is at it: it is developing and its M, whose process the K runs in, is in a turn. Set
+    /// only in an M's row ([`m_rows`]); of several such K gsdv cannot tell which one works.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub working: bool,
+}
+
+impl Flight {
+    /// Its K as an M's row shows it, e.g. "◐ k13" at work, "k13" otherwise, "" without a K.
+    pub fn k_text(&self) -> String {
+        match &self.k {
+            Some(k) if self.working => format!("◐ {k}"),
+            Some(k) => k.clone(),
+            None => String::new(),
+        }
+    }
 }
 
 /// One M with its open work and marks, e.g. m1 running idle, k13 on c34, c35 unclaimed.
@@ -133,6 +148,7 @@ pub fn flight(ledger: &Ledger, id: &str, change: &Change) -> Flight {
             .filter(|mail| mail.change.as_deref() == Some(id) && !mail.read_k)
             .count(),
         unclaimed,
+        working: false,
     }
 }
 
@@ -156,7 +172,14 @@ pub fn m_rows(
                 .changes
                 .iter()
                 .filter(|(_, change)| change.m == *id && change.is_open())
-                .map(|(change_id, change)| flight(ledger, change_id, change))
+                .map(|(change_id, change)| {
+                    let mut flight = flight(ledger, change_id, change);
+                    flight.working = live.running
+                        && live.activity.in_turn()
+                        && flight.k.is_some()
+                        && flight.state == ChangeState::Developing;
+                    flight
+                })
                 .collect();
             flights.sort_by_key(|flight| serial(&flight.change));
             let unread = ledger.unread_m(id);

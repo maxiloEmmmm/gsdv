@@ -8,6 +8,7 @@ use super::{AgentRole, Ledger, LedgerError, MAIN_NS, MailKind, main_agent_id};
 use super::{at_or_below, doc_parent, document_of, is_k_label, require_text};
 use crate::nmk_model::NmkRequirement;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Who asked, e.g. K {m: "m1", label: "k13"}; a Main and an N never ask here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,34 +183,90 @@ impl Ledger {
         }
     }
 
-    /// Who talks a question over with the user: the N of its step, else of the nearest document
-    /// above it, else a new N of its document; without a document, or with one that is not in the
-    /// loaded `docs` (None: not loaded yet), its NS's Main. Example: d155 on
-    /// step shop#p1/t1/a1 with n1 of shop#p1 and no N of the task -> Agent("n1"); no N at all ->
-    /// NewN("shop#p1/t1"); the lease item -> Agent("c-main").
+    /// Who talks a question over with the user. The items under one task go together: about one step
+    /// to that step's N, about several to the task's N, either created when there is none; what an N
+    /// of the task or above is talking over already stays with it ([`Ledger::task_talker`]). Any
+    /// other item goes to the nearest N at or above its document, else to a new N of it; one without
+    /// a document, or with one that is not in the loaded `docs` (None: not loaded yet), to its NS's
+    /// Main. Example: d8 on shop#p1/t1/a1 alone -> the N of a1; with d11 on shop#p1/t1/b2 -> both to
+    /// the N of shop#p1/t1; the lease item -> Agent("c-main").
     pub fn answerer(&self, question: &Question, docs: Option<&[NmkRequirement]>) -> Answerer {
         let Some(node) = self.question_node(question) else {
             return Answerer::Agent(main_agent_id(&question.ns));
         };
+        let listed = |id: &str| docs.is_none_or(|docs| docs.iter().any(|doc| doc.spec_id == id));
         let document = document_of(node);
-        let mut at = Some(node);
+        if document.contains('/') && listed(document) {
+            let (items, mut nodes) = self.task_items(document);
+            if let Some(talker) = self.task_talker(document, &items) {
+                return Answerer::Agent(talker.to_owned());
+            }
+            nodes.insert(node);
+            let target = if nodes.len() > 1 { document } else { node };
+            if nodes.len() > 1 || (target != document && listed(target)) {
+                return match self.n_of(target) {
+                    Some(n) => Answerer::Agent(n.to_owned()),
+                    None => Answerer::NewN(target.to_owned()),
+                };
+            }
+        }
+        let mut at = Some(document);
         while let Some(node) = at {
             if let Some(n) = self.n_of(node) {
                 return Answerer::Agent(n.to_owned());
             }
             at = doc_parent(node);
         }
-        if docs.is_some_and(|docs| !docs.iter().any(|doc| doc.spec_id == document)) {
+        if !listed(document) {
             return Answerer::Agent(main_agent_id(&question.ns));
         }
         Answerer::NewN(document.to_owned())
     }
 
+    /// The pending items about task `task` or a step of it, and the nodes they are about. Example:
+    /// d8 and d9 on a1, d11 on b2 -> ([d8, d9, d11], {a1, b2}).
+    fn task_items(&self, task: &str) -> (Vec<&str>, BTreeSet<&str>) {
+        self.questions
+            .iter()
+            .filter(|(_, question)| question.state == QState::Pending)
+            .filter_map(|(id, question)| Some((id.as_str(), self.question_node(question)?)))
+            .filter(|(_, node)| document_of(node) == task)
+            .unzip()
+    }
+
+    /// The N of `task`, or of a document above it, that is talking one of `items` over with the
+    /// user: the others join it, and none goes down to a step's N again. Example: d8 in talk at
+    /// the task's n1, d11 answered -> d8 stays with "n1".
+    fn task_talker(&self, task: &str, items: &[&str]) -> Option<&str> {
+        let mut agents = self.agents.iter();
+        let talks = agents.find(|(_, agent)| {
+            let above = agent.node.as_deref();
+            above.is_some_and(|node| at_or_below(task, node))
+                && items.iter().any(|item| agent.told.contains(*item))
+        });
+        talks.map(|(id, _)| id.as_str())
+    }
+
+    /// The agent item `id` is in talk with, e.g. "d8" given to n5 -> Some("n5").
+    pub fn talker(&self, id: &str) -> Option<&str> {
+        let mut agents = self.agents.iter();
+        let talks = agents.find(|(_, agent)| agent.told.contains(id));
+        talks.map(|(agent, _)| agent.as_str())
+    }
+
     /// Items `ids` were put before agent `id` in its present session: opening it again does not
-    /// bring them again. Example: ("n3", ["d1", "d2"]) -> told [d1, d2].
+    /// bring them again, and nobody else is talking them over any more. Example: ("n3", ["d1",
+    /// "d2"]), d1 given to n5 before -> n3 told [d1, d2], n5 nothing.
     pub fn note_told(&mut self, id: &str, ids: Vec<String>) {
-        if let Some(agent) = self.agents.get_mut(id) {
-            agent.told.extend(ids);
+        if !self.agents.contains_key(id) {
+            return;
+        }
+        for (other, agent) in &mut self.agents {
+            if other == id {
+                agent.told.extend(ids.iter().cloned());
+            } else {
+                agent.told.retain(|item| !ids.contains(item));
+            }
         }
     }
 

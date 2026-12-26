@@ -5,7 +5,8 @@
 //!   until the M runs `inbox`;
 //! - quiet: no `gsdv nmk` command from the M's process (its K's count) for [`quiet_after`] while
 //!   it has unfinished business -> [`crate::nmk_nudge::TODO_TEXT`], or 「看看 inbox」 when only
-//!   mail is left; also when an earlier nudge was lost (an Esc in the M).
+//!   mail is left; also when an earlier nudge was lost (an Esc in the M). A change with a question
+//!   the user has not answered is none of it: the answer wakes its K.
 //!
 //! A failed transport changes nothing: the next check sends by the same rules, [`mail_after`]
 //! after the failure at the earliest.
@@ -118,7 +119,10 @@ impl WorkspaceRuntime {
         }
         let view = slot.nmk.as_ref()?;
         let todo = ledger.changes.iter().any(|(change_id, change)| {
-            change.m == *id && crate::nmk_read::needs_m(ledger, change_id, change)
+            change.m == *id
+                && crate::nmk_read::needs_m(ledger, change_id, change)
+                // Asked and not answered yet: it waits for the user, registered or not.
+                && crate::nmk_read::asked(ledger, change_id, change).is_none()
         }) || !crate::nmk_read::todo(
             ledger,
             &view.requirements,

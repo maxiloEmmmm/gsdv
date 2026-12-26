@@ -399,10 +399,12 @@ fn notes<'a>(notes: impl Iterator<Item = &'a String>, width: u16) -> Vec<Line> {
 }
 
 /// An open change under its M, with how long it is in its state. Example: ("   c3",
-/// c3 developing by k13 for 12 min) -> "   c3 Developing k13    12 min ago".
-fn flight_line(lead: String, flight: &Flight, k: &str, language: AppLanguage) -> Line {
+/// c3 developing by k13 for 12 min) -> "   c3 Developing ◐ k13    12 min ago", without the ◐ while
+/// m1 is in no turn.
+fn flight_line(lead: String, flight: &Flight, language: AppLanguage) -> Line {
+    let text = format!("{lead} {} {}", flight.state.text(language), flight.k_text());
     Line::plain(
-        format!("{lead} {}{k}", flight.state.text(language)),
+        text.trim_end(),
         if flight.unclaimed { AMBER } else { FG },
         false,
     )
@@ -675,11 +677,9 @@ fn m_lines(model: &NmkView, ns: &NsView, width: u16, language: AppLanguage) -> V
         }
         lines.push(Line::plain(info, if marked { AMBER } else { DIM }, false));
         for flight in &m.flights {
-            let k = flight.k.as_deref().map(|k| format!(" {k}"));
             lines.push(flight_line(
                 format!("   {}", flight.change),
                 flight,
-                &k.unwrap_or_default(),
                 language,
             ));
         }

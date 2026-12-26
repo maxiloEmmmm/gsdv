@@ -248,9 +248,11 @@ fn notes<'a>(notes: impl Iterator<Item = &'a String>) -> impl Iterator<Item = Li
 }
 
 /// An open change under its M, with how long it is in its state. Example: ("   c3",
-/// c3 developing by k13 for 12 min) -> "   c3 Developing k13 · 12 min ago".
-fn flight_line(lead: &str, flight: &Flight, k: &str, language: AppLanguage) -> Line {
-    let mut text = format!("{lead} {}{k}", flight.state.text(language));
+/// c3 developing by k13 for 12 min) -> "   c3 Developing ◐ k13 · 12 min ago", without the
+/// ◐ while m1 is in no turn.
+fn flight_line(lead: &str, flight: &Flight, language: AppLanguage) -> Line {
+    let text = format!("{lead} {} {}", flight.state.text(language), flight.k_text());
+    let mut text = text.trim_end().to_owned();
     if flight.since.is_some() {
         text.push_str(" · ");
         text.push_str(&age(flight.since, language));
@@ -416,13 +418,8 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
             if marked { Tone::Warn } else { Tone::Muted },
         ));
         for flight in &m.flights {
-            let k = flight
-                .k
-                .as_deref()
-                .map(|k| format!(" {k}"))
-                .unwrap_or_default();
             let lead = format!("   {}", flight.change);
-            lines.push(flight_line(&lead, flight, &k, language));
+            lines.push(flight_line(&lead, flight, language));
         }
         if let Some(status) = model.statuses.get(&m.id) {
             lines.push(Line::Text(format!("   {status}"), Tone::Muted));

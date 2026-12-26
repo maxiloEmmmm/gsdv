@@ -181,17 +181,19 @@ end
 # M or its K for that long, and work of its own left; also after a nudge that was lost.
 # m1, m2: an open change without a K; m3: its change waits; m4: only unread mail, its nudge lost;
 # m5: read its document change, never ran `start`; m6: its step waits for m5's; m8: its K keeps
-# running commands.
+# running commands; m7: its K asked and stopped without `depend`.
 wait = {blocks: [{id: 7, action: 'work', reason: '等', since: 1, waits_for: [{question: 'd1'}]}]}
-agents = [1, 2, 3, 4, 5, 6, 8].to_h { |i| ["m#{i}", {ns: 'main', role: 'm', label: "m#{i}"}] }
+agents = (1..8).to_h { |i| ["m#{i}", {ns: 'main', role: 'm', label: "m#{i}"}] }
 ledger = {agents: agents,
           changes: {'c1' => work.call('m1'), 'c2' => work.call('m2'), 'c3' => work.call('m3', wait),
-                    'c8' => work.call('m8')},
+                    'c7' => work.call('m7'), 'c8' => work.call('m8')},
+          declarations: {'m7' => {'k1' => ['c7']}},
           mail: [{seq: 1, m: 'm4', kind: 'answer', text: 'd9 answered', at: 1},
                  {seq: 2, m: 'm5', kind: 'doc_change', text: 'aaaaa1 is new', at: 1}],
-          questions: {'d1' => {ns: 'main', asker: {role: 'm', id: 'm3'}, kind: {kind: 'ask'}, text: '?', at: 1, state: {state: 'pending'}}},
+          questions: {'d1' => {ns: 'main', asker: {role: 'm', id: 'm3'}, kind: {kind: 'ask'}, text: '?', at: 1, state: {state: 'pending'}},
+                      'd2' => {ns: 'main', asker: {role: 'k', m: 'm7', label: 'k1'}, kind: {kind: 'ask'}, change: 'c7', text: '??', at: 1, state: {state: 'pending'}}},
           branches: {repos: {'' => 'main'}}, doc_owner: {'workspace#p001/t001/aaaaa1' => 'm5', 'workspace#p001/t001/bbbbb2' => 'm6'},
-          serials: {change: 8, question: 1, m: 8, mail: 2}}
+          serials: {change: 8, question: 2, m: 8, mail: 2}}
 NmkV2Tui.run('quiet', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAIL_NUDGE_SECS' => '2', 'GSDV_NMK_QUIET_NUDGE_SECS' => '5') do |t|
   sent = ->(id, quiet) { t.events('nudge').select { |row| row['agent'] == id && row['quiet'] == quiet } }
   t.add_files('gsdv-spec/ps/p001.shop/t001.task-shop.md' => <<~MD)
@@ -212,12 +214,12 @@ NmkV2Tui.run('quiet', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
     [2] workspace#bbbbb2（前置：[1]）
   MD
   t.start
-  %w[m1 m2 m3 m4 m5 m8].each do |id|
+  %w[m1 m2 m3 m4 m5 m7 m8].each do |id|
     t.wait_for("#{id} started by gsdv", 60) { t.rows(id, '.inputs').any? { |row| row['via'] == 'argv' } }
   end
   t.open('m6')
   t.open('c-main')
-  %w[m3 m5 m6].each { |id| t.check(t.run(id, ['inbox'])['status'].zero?, "#{id} inbox") }
+  %w[m3 m5 m6 m7].each { |id| t.check(t.run(id, ['inbox'])['status'].zero?, "#{id} inbox") }
 
   # m8's K runs a command every 1.5 s for longer than the interval.
   before = sent.call('m8', true).size
@@ -242,7 +244,12 @@ NmkV2Tui.run('quiet', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '600', 'GSDV_NMK_MAI
   t.wait_for('m1 nudged once more', 20) { sent.call('m1', true).size >= 2 }
   gaps = %w[m1 m4 m5].to_h { |id| [id, sent.call(id, true).map { |row| row['at'] }.each_cons(2).map { |a, b| b - a }] }
   t.check(gaps.values.flatten.all? { |gap| gap >= 4900 }, 'at most one per interval', [gaps, t.events('nudge').reject { |row| row['ok'] }])
-  %w[m3 m6].each { |id| t.check(sent.call(id, true).empty?, "#{id} only waits: nothing", sent.call(id, true)) }
+  %w[m3 m6 m7].each { |id| t.check(sent.call(id, true).empty?, "#{id} only waits: nothing", sent.call(id, true)) }
+  before = sent.call('m7', false).size
+  t.check(t.run('c-main', ['answer', 'd2', '好'])['status'].zero?, 'd2 answered')
+  t.wait_for('m7 told to wake its K', 5) { sent.call('m7', false).size == before + 1 }
+  t.run('m7', ['inbox'])
+  t.wait_for('answered, c7 is work again', 20) { sent.call('m7', true).any? }
   t.check(t.events('spin').empty?, 'the nudges are input, not a spin', t.events('spin'))
 
   # The user pauses the workspace: no nudge of either kind until it is resumed.

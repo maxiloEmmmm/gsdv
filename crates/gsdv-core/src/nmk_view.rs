@@ -576,7 +576,7 @@ fn question_view(
         node_path: row.map(|row| row.path.clone()),
         node,
         text: question.text.clone(),
-        talking: ledger.agents.values().any(|agent| agent.told.contains(id)),
+        talking: ledger.talker(id).is_some(),
         at: question.at,
     }
 }

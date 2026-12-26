@@ -20,7 +20,7 @@ fn k13() -> Asker {
 }
 
 #[test]
-fn an_item_belongs_to_the_nearest_n_of_its_document_or_the_main_dialogue() {
+fn the_items_of_a_task_belong_to_the_n_of_their_one_step_or_of_the_task() {
     let mut ledger = setup();
     ledger.open_change("m1", "shop#p1/t1/a1", "做", 1).unwrap();
     let m1 = || Asker::M { id: "m1".into() };
@@ -32,16 +32,30 @@ fn an_item_belongs_to_the_nearest_n_of_its_document_or_the_main_dialogue() {
         .unwrap();
     let whose = |ledger: &Ledger, id: &str| ledger.answerer(&ledger.questions[id], None);
     let agent = |id: &str| Answerer::Agent(id.to_owned());
-    assert_eq!(whose(&ledger, &d1), Answerer::NewN("shop#p1/t1".into()));
+    assert_eq!(whose(&ledger, &d1), Answerer::NewN("shop#p1/t1/a1".into()));
     assert_eq!(whose(&ledger, &d2), agent("c-main"));
     // A document the load does not have any more: the main dialogue.
     let gone = ledger.answerer(&ledger.questions[&d1], Some(&[]));
     assert_eq!(gone, agent("c-main"));
 
-    let project = ledger.open_n_of("shop#p1", "shop", MAIN_NS).unwrap();
-    assert_eq!(whose(&ledger, &d1), agent(&project));
+    let step = ledger.open_n_of("shop#p1/t1/a1", "CSV", MAIN_NS).unwrap();
+    assert_eq!(whose(&ledger, &d1), agent(&step));
+    ledger.note_told(&step, vec![d1.clone()]);
+    // An item of another step: both go to the task's N, also the one in talk.
+    ledger.open_change("m1", "shop#p1/t1/b2", "做", 3).unwrap();
+    let d3 = ledger
+        .ask(QuestionDraft::ask(m1(), Some("c3"), "去重？"), 4)
+        .unwrap();
+    assert_eq!(whose(&ledger, &d1), Answerer::NewN("shop#p1/t1".into()));
     let task = ledger.open_n_of("shop#p1/t1", "导出", MAIN_NS).unwrap();
     assert_eq!(whose(&ledger, &d1), agent(&task));
+    assert_eq!(whose(&ledger, &d3), agent(&task));
+    ledger.note_told(&task, vec![d1.clone(), d3.clone()]);
+    assert_eq!(ledger.talker(&d1), Some(task.as_str()));
+    // One step left while in talk: it stays; the step's N may answer its own all the same.
+    ledger.answer(&task, &d3, "去重", 5).unwrap();
+    assert_eq!(whose(&ledger, &d1), agent(&task));
+    ledger.check_answerer(&step, &d1).unwrap();
     let other = ledger.open_n_of("shop#p1/t2", "导入", MAIN_NS).unwrap();
 
     let not_yours = |by: &str, id: &str| {
@@ -57,7 +71,6 @@ fn an_item_belongs_to_the_nearest_n_of_its_document_or_the_main_dialogue() {
     );
     assert_eq!(ledger.answer(&task, &d2, "x", 5), not_yours("c-main", &d2));
 
-    ledger.note_told(&task, vec![d1.clone()]);
     ledger.answer(&task, &d1, "CSV", 6).unwrap();
     assert!(ledger.agents[&task].told.is_empty());
     ledger.answer("c-main", &d2, "拆", 6).unwrap();

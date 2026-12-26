@@ -78,7 +78,7 @@
 - **主通道**：给 M 和 K 的每条回复末尾都有一行「未读 N 条（`gsdv nmk inbox`）」，K 的是 `gsdv nmk --as kNN inbox`（在 `cmd/mod.rs` 唯一的回复出口加上；`--json` 里是 `unread`）。N 和主对话的回复没有这一行。
 - **兜底通知**（`nmk_nudge.rs`、`workspace/nmk/nodes/nudge.rs`）只发给 M，不看它忙不忙：两种 CLI 都自己排队。每个 tick 检查一次（唯一的定时路径），M 的进程在跑、会话地址已知、NMK 没暂停时：
   - 有信写下 30 秒（`GSDV_NMK_MAIL_NUDGE_SECS`）还没读：发「看看 inbox：运行 `"${GSDV_BIN:-gsdv}" nmk inbox`」。变更上的 [验证失败]、gsdv 写的 [退回]、[冲突] 和 K 问题的 [答复] 不等这 30 秒，下一个 tick 就发：K 停着，只有 M 能叫醒它（`Ledger::tell_m` 按信的类别定）。M 自己 `return` 写的 [退回] 对它算已读，`return` 的回复里写明叫醒哪个 K。M 跑 `inbox` 之前只发一次。
-  - M 的进程（它自己和它的 K）30 分钟（`GSDV_NMK_QUIET_NUDGE_SECS`）没跑过 `gsdv nmk` 命令，还有事没做完：有该它做的 step 或变更时发 `nmk_nudge::TODO_TEXT`（跑 `todo`），只剩未读时发「看看 inbox」。送到后重新计时；之前那句被 Esc 掉了也由它补上。
+  - M 的进程（它自己和它的 K）30 分钟（`GSDV_NMK_QUIET_NUDGE_SECS`）没跑过 `gsdv nmk` 命令，还有事没做完：有该它做的 step 或变更时发 `nmk_nudge::TODO_TEXT`（跑 `todo`；变更上有用户还没答的问题就算在等用户，K 忘了 `depend` 也不催），只剩未读时发「看看 inbox」。送到后重新计时；之前那句被 Esc 掉了也由它补上。
   - 没做完是指有未读，有归它、没勾选、没有在途变更、前置已完成的 step，或有轮到 M 推进的在途变更（`nmk_read::needs_m`：不在等，也不在验证、自动验收、合入；等 M 读 diff 的算它的）。gsdv 不记、不判断单个 K。
 - Codex 用 `codex queue --thread <会话> --message=…`，Claude 写进它的 inbox socket；15 秒内没送到算失败。失败等于没发，30 秒后的检查按同样的规则再试。
 - journal `nudge`：`text` 是 `todo` / `inbox`，`quiet` 表示是不是因为安静太久。
@@ -247,8 +247,8 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
   - M、K：`ask "问题" [--option A]… [--recommend A] [--detail-file F] [--change C]`（说明文件最多 32 KiB）。
   - 主对话和 N 从不提：用户就在它们面前，在对话里问，同意了命令立即生效。旧台账里主对话提的（提议、确认停 M）读入时丢掉。
 - 每一项属于一个 NS：M、K 的问题在 M 的 NS；「指定 M」在文档所属的 NS。界面左下的待确认是全局列表，按 NS 分组。
-- **归谁谈**（`Ledger::answerer`）：它那个 step 的 N；没有就是上面最近的一个 N；都没有就是它的 task 将来的 N。说不上是哪份文档的，或文档已经不在规格里的，归它那个 NS 的主对话。
-- **打开就带入**（`workspace/nmk/pending.rs`）：用户点一项，打开的是负责它的 agent（文档还没有 N 就当场建）；直接打开那个 N 或主对话也一样。打开时，归它的、它这个会话还没收到过的各项写进一个文件（`say/<agent>-<第一项>-<最后一项>.md`：每项的全文、提交它的命令，后面是 `assets/nmk-rules/questions.md`），对话里粘贴一行「Read this first: …」。收到过哪些记在台账的 `Agent::told`，换新会话就清空。gsdv 自己拉起 agent 时不带。
+- **归谁谈**（`Ledger::answerer`）：同一个 task 下没答的项一起看。都在一个 step 上，归这个 step 的 N；涉及 task 下几个节点，整批归 task 的 N；没有就当场建。task（或更上面）的 N 已经在谈其中一项的，这一批都留在它那里，不退回 step 的 N。不同 task 的不合并。只挂在 task、project、仓库文档本身上的，归那份文档的 N，没有就是上面最近的一个。说不上是哪份文档的，或文档已经不在规格里的，归它那个 NS 的主对话。
+- **打开就带入**（`workspace/nmk/pending.rs`）：用户点一项，打开的是负责它的 agent（文档还没有 N 就当场建）；直接打开那个 N 或主对话也一样。打开时，归它的、它这个会话还没收到过的各项写进一个文件（`say/<agent>-<第一项>-<最后一项>.md`：每项的全文、提交它的命令，后面是 `assets/nmk-rules/questions.md`），对话里粘贴一行「Read this first: …」。收到过哪些记在台账的 `Agent::told`，换新会话就清空；一项同一时刻只记在一个 agent 上（`note_told`），转给 task 的 N 时原来那个就不再有，文件里写明它刚才在哪谈。gsdv 自己拉起 agent 时不带。
 - **问和收**：agent 按 gsdv-ask-me 在自己的问题 panel 里一轮一轮问；一项没有下一轮了就当场 `answer`，不等用户说 done；用户说先放着的不提交。
 - **答**：这个 NS 的主对话，或者那份文档（及上面各级文档）的 N 能答，别的被拒。
   - 普通问题：结论定下或改变了文档写的内容时，先改文档；然后 `answer D "结论"`，答复作为 [答复] 信进提问者的信箱（K 的挂在它的变更上）。提问之后这个变更的文档改过，gsdv 随答复把快照换成最新，信里写明以文档为准；M 的叫醒那一行不再要它 `declare`。

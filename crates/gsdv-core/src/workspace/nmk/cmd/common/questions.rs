@@ -18,11 +18,15 @@ pub(super) fn run(view: &View, ns: Option<&str>, mine: bool, all: bool) -> Handl
     let caller = view.caller;
     // An N's document may have items of an M of another NS.
     let ns = ns.filter(|_| !(mine && caller.role == AgentRole::N));
-    let is_mine = |question: &Question| match (&question.asker, &caller.k) {
+    let is_mine = |id: &str, question: &Question| match (&question.asker, &caller.k) {
         (Asker::K { m, label }, Some(k)) => *m == caller.agent && label == k,
         (_, Some(_)) => false,
-        // A main dialogue and an N ask nothing here: theirs are those they answer.
-        _ if caller.role != AgentRole::M => answerer(view, question) == caller.agent,
+        // A main dialogue and an N ask nothing here: theirs are those they answer, and those they
+        // talk over with the user still, whoever a new click would open.
+        _ if caller.role != AgentRole::M => {
+            answerer(view, question) == caller.agent
+                || view.ledger.talker(id) == Some(caller.agent.as_str())
+        }
         (Asker::M { id }, None) => *id == caller.agent,
         (Asker::K { m, .. }, None) => *m == caller.agent,
         (Asker::Gsdv, None) => false,
@@ -33,7 +37,7 @@ pub(super) fn run(view: &View, ns: Option<&str>, mine: bool, all: bool) -> Handl
         .iter()
         .filter(|(_, question)| ns.as_deref().is_none_or(|ns| question.ns == ns))
         .filter(|(_, question)| all || question.state == QState::Pending)
-        .filter(|(_, question)| !mine || is_mine(question))
+        .filter(|(id, question)| !mine || is_mine(id, question))
         .collect();
     let scope = match &ns {
         Some(ns) => format!("NS {}", view.ns_label(ns)),

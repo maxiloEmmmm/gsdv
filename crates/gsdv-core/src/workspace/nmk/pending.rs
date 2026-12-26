@@ -1,6 +1,6 @@
 //! 待确认 items go to the agent that talks them over with the user (docs/nmk-v2.md §6): the N of
-//! the document an item is about, or its NS's main dialogue
-//! ([`crate::nmk_ledger::Ledger::answerer`]). Opening that agent, by its own row or by a click on
+//! the step they are about, of the task when they are about several of its steps, or the NS's main
+//! dialogue ([`crate::nmk_ledger::Ledger::answerer`]). Opening that agent, by its own row or by a click on
 //! one of its items, gives it every item of its own that its session was not given yet, in one
 //! file named by one line. The one writer of a process's `telling` mark.
 use super::action::Origin;
@@ -13,8 +13,8 @@ use crate::nmk_model::NmkRequirement;
 const HOW: &str = include_str!("../../../../../assets/nmk-rules/questions.md");
 
 impl WorkspaceRuntime {
-    /// The agent a click on item `id` opens, its document's N created when there is none.
-    /// Example: d155 on shop#p1/t1/a1 without any N -> "n3", new; "d9" answered -> Err("d9 is no
+    /// The agent a click on item `id` opens, its N created when there is none. Example: d155
+    /// alone on shop#p1/t1/a1 without any N -> "n3" of a1, new; "d9" answered -> Err("d9 is no
     /// longer pending").
     pub(super) fn nmk_pending_agent(&mut self, index: usize, id: &str) -> Result<String, String> {
         let question = self
@@ -33,8 +33,9 @@ impl WorkspaceRuntime {
     }
 
     /// The user opened agent `id`, which runs: give it the pending items of its own that its
-    /// session was not given yet, oldest first. Example: n3 opened with d1 and d4 on its task ->
-    /// "Read this first: /…/say/n3-d1-d4.md" in its dialogue; opened again -> nothing.
+    /// session was not given yet, oldest first, also those a step's N was talking over. Example: n3
+    /// opened with d1 and d4 on two steps of its task -> "Read this first: /…/say/n3-d1-d4.md" in
+    /// its dialogue; opened again -> nothing.
     pub(super) fn nmk_bring_pending(&mut self, index: usize, id: &str, origin: Origin) {
         let path = self.slots[index].data.path.clone();
         let Ok((ledger, docs)) = self.nmk_ledger_and_loaded(index) else {
@@ -63,8 +64,16 @@ impl WorkspaceRuntime {
             .iter()
             .map(|(item, question)| self.nmk_pending_text(index, item, question))
             .collect();
+        let steps: std::collections::BTreeSet<_> = items
+            .iter()
+            .filter_map(|(_, question)| ledger.question_node(question))
+            .collect();
+        let several = match steps.len() {
+            0 | 1 => "",
+            _ => "它们是几个 step 的，合在一起由你谈，每项写着是哪份文档。",
+        };
         let text = format!(
-            "用户点开了你。待确认里有 {} 项归你和用户谈：\n\n{}\n\n{HOW}",
+            "用户点开了你。待确认里有 {} 项归你和用户谈。{several}\n\n{}\n\n{HOW}",
             blocks.len(),
             blocks.join("\n\n")
         );
@@ -173,6 +182,12 @@ impl WorkspaceRuntime {
             }
         }
         lines.push(about);
+        let ledger = self.nmk_ledger(index).ok();
+        if let Some(talker) = ledger.and_then(|ledger| ledger.talker(id)) {
+            lines.push(format!(
+                "这一项刚才在 {talker} 那里谈，现在归你：用户可能已经定了一部分，先读它的文档，定了的不再问。"
+            ));
+        }
         if !question.options.is_empty() {
             lines.push(format!("选项：{}", question.options.join(" / ")));
         }
