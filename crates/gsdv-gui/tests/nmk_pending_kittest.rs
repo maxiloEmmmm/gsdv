@@ -64,7 +64,7 @@ fn nmk_pending_click_opens_the_agent_with_its_items() {
     println!("PASS d1: the main dialogue runs, shows and has both");
 
     let d2_row = wait_for(&mut gui, "d2 row", 20, |h| {
-        last_row(h, "d2 m1 列名用中文还是英文？")
+        last_row(h, "d2 in talk m1 列名用中文还是英文？")
     });
     click(&mut gui, d2_row.center());
     settle(&mut gui, 60);
