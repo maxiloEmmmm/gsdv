@@ -85,10 +85,10 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.keys('F7')
   t.tab('search', 'N')
   # The repository's only project is one with it: the task stands right under it.
-  lines = ['index', '增量更新'].map { |title| t.find_text(/ #{title} +(Active +)?>_/)[1] }
+  lines = ['index', '增量更新'].map { |title| t.find_text(/ #{title} +(Active +)?([●○◐] )?>_/)[1] }
   t.check(lines[1] == lines[0] + 1 && !upper.().include?('core'), 'repository, then its task', t.screen)
   t.tab('main', 'N')
-  t.find_text(/ workspace +(Active +)?>_/)
+  t.find_text(/ workspace +(Active +)?([●○◐] )?>_/)
   t.check(!upper.().include?('增量更新'), 'NS Main does not list them', t.screen)
   puts 'ok repository, project, empty task: no 待确认; listed in the tab N of the NS that wrote them'
 
@@ -98,7 +98,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.keys('F7')
   sleep 1
   before = [t.ledger['agents'].keys, t.events('start').size, t.events('center').size]
-  t.click_text(/ 增量更新 +(Active +)?>_/, offset: 1)
+  t.click_text(/ 增量更新 +(Active +)?([●○◐] )?>_/, offset: 1)
   t.find_text('index / 增量更新')
   t.find_text('只写改动的部分。')
   sleep 1
@@ -134,16 +134,16 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.tab('search', 'N')
   # A task starts closed and says how many steps are in it; opening its N left it closed. The arrow
   # alone opens it, for good.
-  t.find_text(/▸ . 增量更新 +2 No M >_/)
+  t.find_text(/▸ 增量更新 +2 No M +([●○◐] )?>_/)
   t.check(!upper.().match?(/ (只写改动|记录水位) /), 'a task starts closed', t.screen)
-  t.check(upper.().include?('▾   index'), 'a repository starts open', t.screen)
+  t.check(upper.().include?('▾ index'), 'a repository starts open', t.screen)
   # Its steps stand under it, each with its own N.
   t.show('c-search')
   t.keys('F7')
   before = [t.ledger['agents'].keys, t.events('center').size]
   t.unfold('增量更新')
   t.check([t.ledger['agents'].keys, t.events('center').size] == before, 'the arrow only folds')
-  rows = [/ 增量更新 +No M >_/, / 只写改动 +No M/, / 记录水位 +No M/].map { |text| t.find_text(text)[1] }
+  rows = [/ 增量更新 +No M +([●○◐] )?>_/, / 只写改动 +No M/, / 记录水位 +No M/].map { |text| t.find_text(text)[1] }
   t.check(rows[1..].sort == [rows[0] + 1, rows[0] + 2], 'the steps under their task', t.screen)
   agents = t.ledger['agents'].keys
   t.click_text(/ 只写改动 +No M/, offset: 2)
@@ -161,8 +161,8 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   # a weaker one with a bar.
   ground = ->(word) { SgrCells.background(t.screen_inks.lines[t.find_text(/ #{word} +(\d+ )?No M/)[1] - 1], word) }
   t.check(ground.('只写改动') == [30, 58, 138] && ground.('增量更新') != [30, 58, 138], 'the row of the open agent', t.screen_inks)
-  t.click_text(/▾ . 增量更新/)
-  t.find_text(/▎ +▸ . 增量更新 +2 No M/)
+  t.click_text(/▾ 增量更新/)
+  t.find_text(/▎ +▸ 增量更新 +2 No M/)
   t.check(ground.('增量更新') == [20, 34, 66], 'its closed task', t.screen_inks)
   t.unfold('增量更新')
   t.wait_for('its role prompt') { File.size?(t.peer(own, '.json')) }
@@ -254,8 +254,8 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   x, y, = row_of.('只写改动')
   t.click(x + 2, y)
   t.find_text('只写改动的说明。')
-  t.click_text(/▾ . 增量更新/)
-  t.find_text(/▸ . 增量/)
+  t.click_text(/▾ 增量更新/)
+  t.find_text(/▸ 增量/)
   t.tab('search', 'M')
   t.find_text(/│ ?step · 只写改动 .*\(#{own}\)/)
   t.show('m2')
@@ -263,10 +263,10 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.check(t.screen.include?('只写改动的说明。'), 'an M has no document: the right side stays', t.screen)
   t.tab('search', 'N')
   t.find_text(/│ ?step · 只写改动 .*\(#{own}\)/)
-  t.find_text(/▾ . 增量更新/)
-  # (Its state leaves no room for the title beside the panel.)
-  marked = t.screen_inks.lines.select { |line| line.include?('Waiting for') && SgrCells.background(line, 'Waiting') == [30, 58, 138] }
-  t.check(marked.size == 1, 'its row is marked', t.screen_inks)
+  t.find_text(/▾ 增量更新/)
+  # (Its long state is cut beside the panel, not its title.)
+  marked = t.screen_inks.lines[t.find_text(/ 只写改动 +Wait\S*… +[●○◐?!] >_/)[1] - 1]
+  t.check(SgrCells.background(marked, '只写改动') == [30, 58, 138], 'its row is marked', t.screen_inks)
   t.check(t.screen.include?('只写改动的说明。'), 'its document', t.screen)
   t.tab('search', 'M')
   t.find_text(/│ ?M · indexer \(m2\)/)
@@ -294,7 +294,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   session = runs.last['thread']
   t.restart
   t.wait_for('open again as before', 60) { t.rows(n, '.sessions').size > runs.size }
-  t.find_text(/▾ . 增量更新 /)
+  t.find_text(/▾ 增量更新 /)
   t.find_text(/ 只写改动 /)
   t.check(t.rows(n, '.sessions').last.values_at('thread', 'resumed') == [session, true] && t.ledger['agents'].count { |_, a| a['node'] == task } == 1, 'the same N with its conversation', t.rows(n, '.sessions'))
   sleep 1
@@ -304,12 +304,12 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   # The `docs/` folder stands among the tasks: its mark under theirs, its name under their titles, a file one level deeper. `cells` are the columns of a pattern's text.
   cells = ->(pattern, part) { line = t.find_text(pattern)[2]; t.cells(line[0, line.index(part)]) }
   lined_up = lambda do |task, file, moment|
-    folder = cells.(/ ▸ +docs\//, 'docs/')
-    t.check(folder == cells.(/ #{task} .*>_/, task) && folder == cells.(/ ▸ +docs\//, '▸') + 4, "docs/ among the tasks, #{moment}", t.screen)
-    t.click_text(/▸ +docs\//)
-    t.check(cells.(/ #{file}/, file) == folder + 2 && cells.(/ ▾ +docs\//, 'docs/') == folder, "its file one level deeper, #{moment}", t.screen)
-    t.click_text(/▾ +docs\//)
-    t.find_text(/▸ +docs\//)
+    folder = cells.(/ ▸ docs\//, 'docs/')
+    t.check(folder == cells.(/ #{task} .*>_/, task) && folder == cells.(/ ▸ docs\//, '▸') + 2, "docs/ among the tasks, #{moment}", t.screen)
+    t.click_text(/▸ docs\//)
+    t.check(cells.(/ #{file}/, file) == folder + 2 && cells.(/ ▾ docs\//, 'docs/') == folder, "its file one level deeper, #{moment}", t.screen)
+    t.click_text(/▾ docs\//)
+    t.find_text(/▸ docs\//)
   end
   FileUtils.mkdir_p(File.join(repo, 'gsdv-spec', 'docs'))
   File.write(File.join(repo, 'gsdv-spec', 'docs', 'layout.md'), "# layout\n")
@@ -352,14 +352,14 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   own = "n#{value['serials']['n']}"
   value['agents'][own] = {ns: 'search', role: 'n', label: 'core', node: project}
   t.tab('search', 'N')
-  t.click_text(/▾ . index/)
+  t.click_text(/▾ index/)
   t.wait_for('the repository closed') { !upper.().match?(/ 增量更新 .*>_/) }
   sleep 2 # (`stop` kills gsdv; the store is written a moment after a change.)
   t.stop
   File.write(t.ledger_path, JSON.pretty_generate(value))
   t.start
   t.tab('search', 'N')
-  t.find_text(/▸ . index /)
+  t.find_text(/▸ index /)
   t.check(!upper.().match?(/ 增量更新 .*>_/), 'a closed repository stays closed over a restart', t.screen)
   t.unfold('index')
   t.check(at.('core')[1] == at.('index')[1] + 1 && indent.('core') == indent.('增量更新'), 'the row of the project\'s N', t.screen)
@@ -368,7 +368,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   json.('c-search', 'spec', 'add-project', 'index', '--name', 'tools', '--file', file.('tools.md', "# tools\n\n工具。\n"))
   t.keys('F7')
   t.tab('search', 'N')
-  t.find_text(/ tools +(Active +)?>_/)
+  t.find_text(/ tools +(Active +)?([●○◐] )?>_/)
   t.check(indent.('增量更新') == indent.('index') + 4 && indent.('core') == indent.('index') + 2, 'two projects: every level', t.screen)
   t.tab('search', 'Documents')
   t.click_text(/ index/, offset: 1)
@@ -463,15 +463,15 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   late = ledger['agents'].find { |_, a| a['node'] == 'workspace#p005/t001' }.first
   t.check(ledger['agents'][late]['ns'] == 'main', 'written by nobody here: the NS it was opened in', ledger['agents'][late])
   t.keys('F7')
-  t.find_text(/● ✓ legacy +>_/)
+  t.find_text(/✓ legacy +● >_/)
   # The glyph alone tells the state: green idle, grey not running.
   glyph = lambda do |pattern, mark|
     row = t.find_text(pattern)[1]
     SgrCells.word_inks(t.screen_inks.lines[row - 1], mark)[:word].first
   end
-  t.right_click(*t.find_text(/● x +Active +>_/)[0, 2])
+  t.right_click(*t.find_text(/ x +Active +● >_/)[0, 2])
   t.click_text(/ Stop\b/, offset: 1)
-  inks = [glyph.(/● ✓ legacy +>_/, '●'), glyph.(/○ x +Active +>_/, '○')]
+  inks = [glyph.(/✓ legacy +● >_/, '●'), glyph.(/ x +Active +○ >_/, '○')]
   t.check(inks == [[74, 222, 128], [151, 166, 184]], 'green while it runs, grey when parked', inks)
   # (An open document followed to its N.)
   t.click_text('[×]', offset: 1) if t.screen.include?('[Edit]')
@@ -507,7 +507,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
     .merge((10..31).to_h { |n| ["#{many}/t0#{n}.task-part#{n}.md", "# part#{n}\n\n第几份。\n"] }))
   t.keys('-l', "\e[I")
   t.tab('main', 'N')
-  %w[plan other side].each { |title| t.click_text(/▾ . #{title} /) }
+  %w[plan other side].each { |title| t.click_text(/▾ #{title} /) }
   lined_up.('part10', 'layout.md', 'in a long list')
   puts 'ok an older ledger: one item left of three levels, the settled and the pointless gone, no proposals'
   puts 'PASS nmk_doc_n'

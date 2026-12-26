@@ -156,7 +156,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         find_exact(h, "nsws", 0.0..660.0)?;
         // Its only project shows as one with the repository.
         assert!(find_exact(h, "app", 0.0..660.0).is_none());
-        find_exact(h, "1 No M >_", 0.0..1560.0)?;
+        find_exact(h, "1 No M", 0.0..1560.0)?;
         find_exact(h, "work", 0.0..660.0)
     });
     let before = nmk_events(&workspace, "start").len();
@@ -167,12 +167,13 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     settle(&mut gui, 20);
     assert!(read_nmk_ledger(&workspace)["agents"]["n2"].is_null());
     assert_eq!(nmk_events(&workspace, "start").len(), before);
-    // The `>_` ends the words at the right edge of the same row.
+    // The `>_` stands behind the words of the same row, with a place for its N's state between.
     let task = wait_for(&mut gui, "its row beside the panel", 20, |h| {
         find_exact(h, "work", 0.0..660.0)
     });
-    let words = find_exact(&gui, "1 No M >_", 0.0..1560.0).expect("the words of its row");
-    click(&mut gui, egui::pos2(words.right() - 6.0, task.center().y));
+    let words = find_exact(&gui, "1 No M", 0.0..1560.0).expect("the words of its row");
+    assert!((words.center().y - task.center().y).abs() < 4.0, "one row");
+    click(&mut gui, egui::pos2(words.right() + 34.0, task.center().y));
     wait_for(&mut gui, "the task's N in the ledger", 30, |_| {
         let agent = &read_nmk_ledger(&workspace)["agents"]["n2"];
         (agent["node"] == "nsws#pa01/ta01" && agent["label"] == "work").then_some(())
@@ -183,8 +184,9 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     let task = wait_for(&mut gui, "its row again", 20, |h| {
         find_exact(h, "work", 0.0..660.0)
     });
-    let words = find_exact(&gui, "1 No M >_", 0.0..1560.0).expect("the words of its row");
-    click(&mut gui, egui::pos2(words.right() - 6.0, task.center().y));
+    let words = find_exact(&gui, "1 No M", 0.0..1560.0).expect("the words of its row");
+    assert!((words.center().y - task.center().y).abs() < 4.0, "one row");
+    click(&mut gui, egui::pos2(words.right() + 34.0, task.center().y));
     settle(&mut gui, 20);
     let started = nmk_events(&workspace, "start");
     let started = started.iter().filter(|row| row["agent"] == "n2").count();

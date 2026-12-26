@@ -133,9 +133,9 @@ module NmkV2Nav
   # Open the closed row `title` of the shown tab N by its arrow. Example: unfold('导出') -> its steps
   # stand under it.
   def unfold(title)
-    x, y, = find_text(/▸ . #{Regexp.escape(title)}(?= )/)
+    x, y, = find_text(/▸ #{Regexp.escape(title)}(?= )/)
     click(x, y)
-    find_text(/▾ . #{Regexp.escape(title)}(?= )/)
+    find_text(/▾ #{Regexp.escape(title)}(?= )/)
   end
 
   # Click document `title` in tab N of NS `ns`, whose row shows: its N opens, created when it has none. Example:
@@ -144,7 +144,7 @@ module NmkV2Nav
     keys('F7')
     sleep 0.2
     tab(ns, 'N')
-    x, y, line = find_text(/[ ○●◐?!✓] #{Regexp.escape(title)} .*>_/)
+    x, y, line = find_text(/ #{Regexp.escape(title)} .*>_/)
     open = line.rindex('>_')
     click(cells(line[0, open]) + 1, y)
   end

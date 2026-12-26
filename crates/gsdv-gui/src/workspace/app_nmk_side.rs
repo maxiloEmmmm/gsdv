@@ -105,20 +105,18 @@ enum Line {
         key: String,
         /// Leading icon in the place of a leaf's caret.
         icon: egui_antd::OfficialIcon,
-        /// The icon's own color, e.g. green for an idle N; None: the text's.
-        icon_color: Option<egui::Color32>,
-        /// The caret has its own place before the icon, as in tab N.
-        caret_slot: bool,
+        /// The process whose state stands as an icon before its `>_`; None leaves that place empty.
+        agent: Option<Live>,
         /// It is closed and hides the open agent's row: a bar at its left edge says so.
         hides: bool,
         /// What a click beside the caret does, e.g. Doc("shop#p1/t1").
         hit: Hit,
         /// Highlighted: what the center shows.
         selected: bool,
-        /// Dimmed text at the right edge, e.g. "Active >_"; empty shows none.
+        /// Dimmed text at the right edge, e.g. "7 Developing"; empty shows none.
         trailing: String,
-        /// What a click on the `>_` in `trailing` does, e.g. Some(Agent("n3")) for the N of a
-        /// document; None: what the row does.
+        /// What a click on its `>_` does, e.g. Some(Agent("n3")) for the N of a document; None: it
+        /// has no `>_`.
         open: Option<Hit>,
     },
 }
@@ -314,9 +312,9 @@ fn flight_line(lead: &str, flight: &Flight, language: AppLanguage) -> Line {
 }
 
 /// The N tab ([`NmkView::n_lines`]): the box that shows the finished ones, each document with its
-/// caret, its N's state as a colored icon and `>_` at the right edge, the other N; a launch failure
-/// under its N. A closed row says what is under it. Example: ["Show finished (2)" (off), "shop"
-/// ">_", "导出" "7 Developing Active >_"].
+/// caret and title, at the right edge its N's state as a colored icon and `>_`, the other N; a
+/// launch failure under its N. A closed row says what is under it. Example: ["Show finished (2)"
+/// (off), "shop" ">_", "导出" "7 Developing Active" "● >_"].
 fn n_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage) -> Vec<Line> {
     let rows = model.n_lines(ns, folds, language);
     if rows.is_empty() {
@@ -334,8 +332,7 @@ fn n_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage
                 depth: row.depth,
                 fold: None,
                 icon: outlined(if ticked { "check-square" } else { "border" }),
-                icon_color: None,
-                caret_slot: false,
+                agent: None,
                 hides: false,
                 hit: Hit::Fold(row.key.clone()),
                 selected: false,
@@ -346,7 +343,7 @@ fn n_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage
             continue;
         }
         let running = row.n.as_ref().is_some_and(|n| n.live.running);
-        let live = row.live();
+        let agent = row.live();
         let below = row.below.clone().unwrap_or_default();
         let steps = match below.steps {
             0 => String::new(),
@@ -360,11 +357,6 @@ fn n_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage
             &below.progress("Δ"),
             row.state.as_deref().filter(|_| !row.no_m).unwrap_or(""),
             word(row.active && !row.no_m, "Active"),
-            if row.node || row.n.is_some() {
-                OPEN
-            } else {
-                ""
-            },
         ]
         .into_iter()
         .filter(|part| !part.is_empty())
@@ -382,15 +374,15 @@ fn n_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage
             },
             depth: row.depth,
             fold: row.fold,
-            icon: match live {
-                Some(live) => live_icon(live),
-                None if row.state.is_some() => outlined("unordered-list"),
-                None if row.folder => outlined("folder"),
+            // (A row that folds has its caret there.)
+            icon: match row.state {
+                Some(_) => outlined("unordered-list"),
                 None if row.file.is_some() => outlined("file-markdown"),
-                None => outlined("file-text"),
+                None if row.node => outlined("file-text"),
+                // An N by its name, without a document.
+                None => outlined("robot"),
             },
-            icon_color: live.map(live_color),
-            caret_slot: true,
+            agent,
             hides: row.shown == Some(Shown::Below),
             hit: match (&row.n, row.node) {
                 _ if row.file.is_some() => Hit::File(row.file.unwrap_or_default()),
@@ -500,8 +492,7 @@ fn doc_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLangua
             fold,
             key: doc.key.clone(),
             icon: outlined(icon),
-            icon_color: None,
-            caret_slot: false,
+            agent: None,
             hides: false,
             hit,
             selected: false,
@@ -537,8 +528,7 @@ fn doc_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLangua
             fold,
             key: row.node.clone(),
             icon: outlined(if row.reference { "link" } else { "file-text" }),
-            icon_color: None,
-            caret_slot: false,
+            agent: None,
             hides: false,
             hit: Hit::Doc(row.node.clone()),
             selected: false,
@@ -650,12 +640,12 @@ fn paint_lines(
                 Tone::Muted => Some(theme::muted()),
                 Tone::Warn => Some(theme::warning()),
             };
-            let font = egui_antd::ThemeMetrics::current(ui).font(egui_antd::Size::Small);
-            let mark = ui
-                .painter()
-                .layout_no_wrap(OPEN.to_owned(), font, theme::muted());
+            let end = |agent: &Option<Live>| egui_antd::TreeItemEnd {
+                text: OPEN,
+                icon: agent.map(|live| (live_icon(live), live_color(live))),
+            };
             // With what is around it: it is a small target.
-            let mark = mark.rect.width() + 12.0;
+            let mark = end(&None).width(ui) + 8.0;
             for line in lines {
                 let (response, row_hit) = match line {
                     Line::Head(text) => {
@@ -700,8 +690,7 @@ fn paint_lines(
                         fold,
                         key,
                         icon,
-                        icon_color,
-                        caret_slot,
+                        agent,
                         hides,
                         hit: row_hit,
                         selected,
@@ -715,10 +704,9 @@ fn paint_lines(
                             indent: Some(INDENT),
                             expanded: *fold,
                             icon: Some(*icon),
-                            icon_color: *icon_color,
-                            caret_slot: *caret_slot,
                             color: color(*tone),
                             trailing: (!trailing.is_empty()).then_some(trailing),
+                            end: open.is_some().then(|| end(agent)),
                             ..Default::default()
                         };
                         let response = egui_antd::tree_item(ui, text, options);

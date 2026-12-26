@@ -25,6 +25,8 @@ pub(super) const HEAD: (u8, u8, u8) = (147, 197, 253);
 pub(super) const SELECTED: (u8, u8, u8) = (30, 58, 138);
 /// Background of the row under the keyboard cursor.
 const CURSOR_BG: (u8, u8, u8) = (45, 55, 72);
+/// Cells of a title in tab N that the words at the right edge leave, e.g. "只写改动".
+const TITLE_KEEP: usize = 8;
 /// Background of a closed row that hides the open agent's, behind its [`HIDES`].
 const HIDES_BG: (u8, u8, u8) = (20, 34, 66);
 /// The title of the open agent's row.
@@ -149,15 +151,21 @@ struct Line {
     shown: Option<Shown>,
     /// Steps to do under a closed row, dimmed left of `mark`, e.g. "7".
     steps: String,
-    /// Dimmed text at the right edge, e.g. "12 min ago", "Active >_".
+    /// Dimmed text at the right edge, e.g. "12 min ago", a step's "Developing".
     age: String,
-    /// Amber text left of `age`, e.g. "No M"; the title may be cut, this is not.
+    /// Dimmed text right of `age`, the first to go when the title has no room, e.g. "Active".
+    note: &'static str,
+    /// Amber text left of `age`, the last to go when the title has no room, e.g. "No M".
     mark: &'static str,
     /// The agent whose menu opens from a `⋯` at the right edge, e.g. Some("m1").
     menu: Option<String>,
-    /// What a click on the `>_` in `age` does, when that is not what the line does, e.g.
-    /// Some(Agent("n3")) on a document's row.
+    /// What the `>_` at the right edge does, on a row of tab N, e.g. Some(Agent("n3")).
     open: Option<Hit>,
+    /// The process whose glyph stands before that `>_`; None leaves its cell empty.
+    agent: Option<Live>,
+    /// Cells from the start of the text that nothing at the right edge covers, e.g. 12 for a title
+    /// at cell 4 of which 8 always show.
+    keep: u16,
 }
 
 impl Line {
@@ -173,9 +181,12 @@ impl Line {
             shown: None,
             steps: String::new(),
             age: String::new(),
+            note: "",
             mark: "",
             menu: None,
             open: None,
+            agent: None,
+            keep: 0,
         }
     }
 
@@ -583,9 +594,9 @@ fn ns_tabs(
 }
 
 /// The N tab ([`NmkView::n_lines`]): the box that shows the finished ones, each document with its
-/// fold mark, its N's state as a colored glyph and `>_` at the right edge, the other N; a launch
-/// failure under its N. A closed row says what is under it. Example: ["[ ] Show finished (2)", "▾
-/// shop   >_", "  ▸ ● 导出   7 Developing Active >_ ⋯"].
+/// fold mark and title, at the right edge its N's state as a colored glyph and `>_`, the other N; a
+/// launch failure under its N. A closed row says what is under it. Example: ["[ ] Show finished
+/// (2)", "▾ shop   >_", "  ▸ 导出   7 Developing Active ● >_ ⋯"].
 fn n_lines(
     model: &NmkView,
     ns: &NsView,
@@ -604,16 +615,16 @@ fn n_lines(
             lines.push(Line::hit(text, DIM, Hit::Fold(row.key)));
             continue;
         }
-        // Every row has the columns of the fold mark, the state and the title.
+        // Every row has the columns of the fold mark and the title.
         let indent = 2 * row.depth;
         let caret = match row.fold {
             Some(true) => "▾",
             Some(false) => "▸",
             None => " ",
         };
-        let live = row.live();
-        let state = live.map_or(" ", glyph);
-        let text = format!("{:indent$}{caret} {state} {}", "", row.text);
+        let agent = row.live();
+        let title = termframe::text::display_width(&row.text).min(TITLE_KEEP);
+        let text = format!("{:indent$}{caret} {}", "", row.text);
         let hit = match (&row.n, row.file) {
             (_, Some(file)) => Hit::File(file),
             // Its text is the document; its agent opens by the `>_`.
@@ -631,7 +642,8 @@ fn n_lines(
             (false, false) => DIM,
         };
         let mut line = Line::hit(text, fg, hit);
-        line.live = live.map(|live| (indent as u16 + 2, live));
+        line.agent = agent;
+        line.keep = (indent + 2 + title) as u16;
         line.fold = row.fold.map(|open| (indent as u16, row.key.clone(), open));
         line.shown = row.shown;
         if row.no_m {
@@ -642,14 +654,11 @@ fn n_lines(
             line.steps = below.steps.to_string();
         }
         if row.node || row.n.is_some() {
-            let active = match row.active && !row.no_m {
-                true => i18n::text(language, "Active"),
-                false => "",
-            };
+            if row.active && !row.no_m {
+                line.note = i18n::text(language, "Active");
+            }
             let word = row.state.filter(|_| !row.no_m).unwrap_or_default();
-            // Without a `⋯` its place stays empty, so every `>_` is in one column.
-            let menu = if row.n.is_some() { "" } else { "   " };
-            line.age = [&below.progress("↻"), &word, active, &format!(">_{menu}")]
+            line.age = [below.progress("↻"), word]
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
@@ -854,6 +863,33 @@ fn scroll_to(scroll: &mut usize, at: usize, height: usize) {
     *scroll = (*scroll).clamp((at + 1).saturating_sub(height), at);
 }
 
+/// What of a row's words fits into `room` cells beside its title: the mark first, then its state,
+/// shortened when it is too long, the number of steps, the note. Example: 14 cells for "No M" and
+/// "Waiting for a K" -> ["", "Waitin…", "No M", ""], the order from the right edge.
+fn fit_words(line: &Line, room: u16) -> [String; 4] {
+    let mut room = usize::from(room);
+    let mut fit = |text: &str, least: usize| {
+        let width = termframe::text::display_width(text);
+        let taken = match text.is_empty() {
+            true => String::new(),
+            false if width < room => text.to_owned(),
+            // (A cell in front parts it from what is left of it.)
+            false if room > least => shorten(text, room - 1),
+            false => String::new(),
+        };
+        if !taken.is_empty() {
+            room -= termframe::text::display_width(&taken) + 1;
+        }
+        taken
+    };
+    let whole = usize::MAX;
+    let mark = fit(line.mark, whole);
+    let age = fit(&line.age, 4);
+    let steps = fit(&line.steps, whole);
+    let note = fit(line.note, whole);
+    [note, age, mark, steps]
+}
+
 /// Paint `lines` into `rect` from line `scroll` (clamped, and moved so the row to follow shows)
 /// and record their clicks. `cursor` is the row under the keyboard and the one to follow; its mark
 /// stands in the first column, as does the bar of a closed row that hides the open agent's; the
@@ -924,41 +960,42 @@ fn paint_lines(
         }
         // What stands at the right edge covers the end of a long text.
         let mut right = rect.right();
-        let mut edge = |text: &str, fg, frame: &mut [RenderLine]| {
+        let edge = |right: &mut u16, text: &str, fg, frame: &mut [RenderLine]| {
             let width = termframe::text::display_width(text) as u16;
-            if width == 0 || width >= right - rect.x {
+            if width == 0 || width >= *right - rect.x {
                 return None;
             }
-            right -= width;
-            let at = TuiRect::new(right, y, width, 1);
+            *right -= width;
+            let at = TuiRect::new(*right, y, width, 1);
             put(frame, at, text, fg, bg, false);
             Some(at)
         };
         if let Some(id) = &line.menu
-            && let Some(at) = edge(" ⋯ ", DIM, frame)
+            && let Some(at) = edge(&mut right, " ⋯ ", DIM, frame)
         {
             hits.push((at, Hit::Menu(id.clone())));
         }
-        if !line.age.is_empty() {
-            let text = format!(" {}", line.age);
-            let at = edge(&text, DIM, frame);
-            if let (Some(at), Some(cell), Some(open)) = (at, text.rfind(">_"), &line.open) {
-                let before = termframe::text::display_width(&text[..cell]) as u16;
-                // The cells beside it count too: it is a small target.
-                let mark = TuiRect::new(
-                    at.x + before - 1,
-                    y,
-                    4.min(at.right() + 1 - at.x - before),
-                    1,
-                );
+        if let Some(open) = &line.open {
+            if line.menu.is_none() {
+                // Its place stays empty, so every `>_` is in one column.
+                edge(&mut right, "   ", DIM, frame);
+            }
+            let text = format!(" {} >_", line.agent.map_or(" ", glyph));
+            if let Some(at) = edge(&mut right, &text, DIM, frame) {
+                if let Some(live) = line.agent {
+                    put_live(frame, (at.x + 1, y), live, bg, false);
+                }
+                // From the glyph to the cell behind it: it is a small target.
+                let mark = TuiRect::new(at.x + 1, y, at.width.min(rect.right() - at.x - 1), 1);
                 hits.push((mark, open.clone()));
             }
         }
-        if !line.mark.is_empty() {
-            edge(&format!(" {}", line.mark), AMBER, frame);
-        }
-        if !line.steps.is_empty() {
-            edge(&format!(" {}", line.steps), DIM, frame);
+        let room = right.saturating_sub(x + line.keep);
+        let words = fit_words(line, room);
+        for (text, fg) in words.iter().zip([DIM, DIM, AMBER, DIM]) {
+            if !text.is_empty() {
+                edge(&mut right, &format!(" {text}"), fg, frame);
+            }
         }
         if let Some((cell, node, _)) = &line.fold
             && x + *cell < rect.right()

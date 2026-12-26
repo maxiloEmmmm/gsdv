@@ -190,13 +190,13 @@ NmkV2Tui.run('prefs', {branches: {repos: {'' => 'main', 'web' => 'main'}}}) do |
   close.call
   # Tab N has the same folder, folded on its own.
   t.tab('main', 'N')
-  t.find_text(/▸ +docs\//)
+  t.find_text(/▸ docs\//)
   t.check(!t.screen.include?('list.md'), 'still closed here', t.screen)
-  t.click_text(/▸ +docs\//)
+  t.click_text(/▸ docs\//)
   t.click_text(/ ui\/list\.md/, offset: 2)
   t.find_text('列表怎么排。')
   close.call
-  t.click_text(/▾ +docs\//)
+  t.click_text(/▾ docs\//)
   t.wait_for('the folder closed') { !t.screen.include?('list.md') }
   t.tab('main', 'Documents')
   t.find_text(/ ui\/list\.md/)
