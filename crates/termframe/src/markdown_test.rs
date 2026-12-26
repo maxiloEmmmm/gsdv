@@ -8,7 +8,7 @@ fn texts(lines: &[MarkdownLine]) -> Vec<(&str, LineKind)> {
         .collect()
 }
 
-/// 表格按列对齐，表头加粗、下方有分隔线；放不下时截断最宽的列。
+/// 表格按列对齐，表头加粗、下方有分隔线；放不下时单元格折行、行间加分隔线，再窄就逐行列出 `表头: 值`。
 #[test]
 fn tables_render_as_aligned_columns() {
     let markdown = "| layer | hit rate | p95 |\n|---|---|---|\n| L1 memory | 82% | 0.2 ms |\n| origin | 3% | 140 ms |\n";
@@ -22,14 +22,36 @@ fn tables_render_as_aligned_columns() {
             ("origin    │ 3%       │ 140 ms", LineKind::Body),
         ]
     );
-    let narrow = markdown_lines(markdown, 20);
-    assert!(
-        narrow
-            .iter()
-            .all(|line| crate::text::display_width(&line.text) <= 20),
-        "{narrow:?}"
+    assert_eq!(
+        texts(&markdown_lines(markdown, 24)),
+        vec![
+            ("layer  │ hit    │ p95", LineKind::TableHeader),
+            ("       │ rate   │", LineKind::TableHeader),
+            ("───────┼────────┼───────", LineKind::Rule),
+            ("L1     │ 82%    │ 0.2 ms", LineKind::Body),
+            ("memory │        │", LineKind::Body),
+            ("───────┼────────┼───────", LineKind::Rule),
+            ("origin │ 3%     │ 140 ms", LineKind::Body),
+        ]
     );
-    assert!(narrow[2].text.contains('…'), "{narrow:?}");
+    let records = markdown_lines(markdown, 14);
+    let plain: Vec<String> = records
+        .iter()
+        .map(|line| line.text.replace([BOLD_START, BOLD_END], ""))
+        .collect();
+    assert_eq!(
+        plain,
+        [
+            "layer: L1",
+            "  memory",
+            "hit rate: 82%",
+            "p95: 0.2 ms",
+            "──────────────",
+            "layer: origin",
+            "hit rate: 3%",
+            "p95: 140 ms",
+        ]
+    );
 }
 
 /// 验证常见块元素的渲染结果与行类型。

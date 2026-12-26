@@ -22,6 +22,8 @@ pub mod markdown;
 pub mod pacing;
 pub mod session;
 pub mod style;
+#[cfg(feature = "markdown")]
+pub mod table;
 #[cfg(feature = "term")]
 pub mod term;
 pub mod text;

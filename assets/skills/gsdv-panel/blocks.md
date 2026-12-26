@@ -57,7 +57,7 @@ chart's spec `width` or 320 px, 320 px for diagrams, 320 px for passages unless 
 width. Either way the panel scrolls sideways when a block is wider than the screen. In a `row`,
 children with a `width` keep it and the rest share what remains by `weights`, none narrower than its
 content needs. `set` with `"width": null` removes it. `"autoFit": true` (G2's name) makes a block exactly
-as wide as its parent gives it, never wider: a table narrows its widest columns with an ellipsis, a row
+as wide as its parent gives it, never wider: a table wraps the text of its widest columns, a row
 shares its width among its children (a container passes `autoFit` to all of them), so a narrow panel
 does not scroll sideways; a declared `width` still wins.
 

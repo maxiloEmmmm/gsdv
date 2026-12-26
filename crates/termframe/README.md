@@ -26,6 +26,7 @@
 | `term` | `term` | alacritty grid → ANSI 行（`TermView`/`TermFrame`），`Palette` 注入配色 |
 | `embed` | `term`（Unix） | `EmbeddedTerminal`：启动 PTY、读取线程、查询回复、事件回调 |
 | `markdown` | `markdown` | Markdown → 带类型的行，`MarkdownCache`；解析选项、围栏块标识、事件修正与报告布局在 `markdoc` crate |
+| `table` | `markdown` | 表格列宽分配与单元格折行（窄列保持原宽，长列折成多行，不截断） |
 | `image` | `image` | 半块字符图片；kitty / iTerm2 / Sixel 图片协议编码、PNG 编码、按环境与能力选协议 |
 
 ## 最小示例

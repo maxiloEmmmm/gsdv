@@ -12,13 +12,16 @@ use crate::workspace::panel::host::{PanelAppEvent, PanelUiCommand};
 use crate::workspace::panel::model::{
     BlockBuffer, Panel, PanelBlock, StateTone, state_tone, status_label,
 };
-use crate::workspace::panel::protocol::{BlockKind, PanelLayout, StepState, Tone};
+use crate::workspace::panel::protocol::{BlockKind, PanelLayout, StepState, TableBlock, Tone};
 use crate::workspace::panel::sync::{
     DEFAULT_CHART_WINDOW, PanelChartInput, adopt_or_new, block_key, chart_row, hash_value,
     markdown_text, walk_blocks,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+
+#[path = "panel_table.rs"]
+mod table;
 
 /// 面板图表构建请求的 workbench key 前缀。
 pub(super) const PANEL_CHART_PREFIX: &str = "panel\u{1f}";
@@ -261,6 +264,34 @@ struct PanelMarkdown {
     alive: bool,
 }
 
+/// table 块排好的行（高度与绘制共用一份），内容版本或宽度变化时重排。
+struct PanelTable {
+    /// 排版时的块版本。
+    rev: u64,
+    /// 排版时的块宽。
+    width: u16,
+    /// 排好的行。
+    rows: Vec<PanelRow>,
+}
+
+/// 取得（必要时排版）table 块的行。示例：同一版本、同一宽度第二次调用 -> 直接返回缓存。
+fn table_rows<'a>(
+    view: &'a mut PanelView,
+    key: String,
+    rev: u64,
+    table: &TableBlock,
+    rows: &VecDeque<Vec<String>>,
+    width: u16,
+) -> &'a [PanelRow] {
+    let fresh = |cached: &PanelTable| cached.rev == rev && cached.width == width;
+    if !view.tables.get(&key).is_some_and(fresh) {
+        let rows = table::layout(&table.columns, rows, width);
+        view.tables
+            .insert(key.clone(), PanelTable { rev, width, rows });
+    }
+    &view.tables[&key].rows
+}
+
 /// 面板拖动。
 #[derive(Debug, Clone)]
 struct PanelDrag {
@@ -281,6 +312,8 @@ pub(super) struct PanelView {
     scrolled_to: HashMap<String, u64>,
     charts: HashMap<String, PanelChart>,
     markdown: HashMap<String, PanelMarkdown>,
+    /// table 块排好的行，内容变化时清空。
+    tables: HashMap<String, PanelTable>,
     pub hits: Vec<(TuiRect, PanelHit)>,
     drag: Option<PanelDrag>,
     /// 上一帧的摆放与前台面板 id。
@@ -387,6 +420,7 @@ impl PanelView {
         }
         self.seen = Some((workspace.to_string(), rev));
         dirty = true;
+        self.tables.clear();
         for chart in self.charts.values_mut() {
             chart.alive = false;
         }
@@ -839,7 +873,10 @@ fn measure(
         (BlockKind::Log(log), BlockBuffer::Log(lines)) => {
             (lines.len().min(log.lines).min(12) as u16).max(1)
         }
-        (BlockKind::Table(_), BlockBuffer::Table(rows)) => 2 + rows.len() as u16,
+        (BlockKind::Table(table), BlockBuffer::Table(rows)) => {
+            let rows = table_rows(view, key_of(block), block.rev, table, rows, width).len();
+            u16::try_from(rows).unwrap_or(u16::MAX)
+        }
         (BlockKind::Steps(steps), _) => (steps.items.len() as u16).max(1),
         (BlockKind::Image(image), _) => {
             let ready = block
@@ -923,41 +960,6 @@ fn child_widths(block: &PanelBlock, width: u16) -> Vec<(u16, u16)> {
         .collect()
 }
 
-/// 表格列宽压缩到 `budget` 列（水位线）：窄列（编号、状态）保持原宽，只截最宽的几列到同一上限，
-/// 取整余下的列给靠前的被截列。每列至少 1 列。
-///
-/// 适用场景：table 块比内容窄时。示例：`[4, 40, 6, 30]`、预算 40 -> `[4, 15, 6, 15]`；预算够时原样。
-fn fit_columns(widths: &[usize], budget: usize) -> Vec<usize> {
-    if widths.iter().sum::<usize>() <= budget {
-        return widths.to_vec();
-    }
-    let mut sorted = widths.to_vec();
-    sorted.sort_unstable();
-    // 从窄到宽放进预算：放不下的列（及更宽的）平分剩下的预算。
-    let mut remaining = budget;
-    let mut cap = 1;
-    for (index, width) in sorted.iter().enumerate() {
-        let left = sorted.len() - index;
-        if width * left > remaining {
-            cap = (remaining / left).max(1);
-            break;
-        }
-        remaining -= width;
-    }
-    let mut spare = budget.saturating_sub(widths.iter().map(|width| (*width).min(cap)).sum());
-    widths
-        .iter()
-        .map(|width| {
-            if *width <= cap {
-                return *width;
-            }
-            let extra = usize::from(spare > 0);
-            spare -= extra;
-            cap + extra
-        })
-        .collect()
-}
-
 /// 叶子块的行内容。
 fn leaf_rows(block: &PanelBlock, width: u16, height: u16, now: Instant) -> Vec<PanelRow> {
     let palette = tui_markdown_palette();
@@ -1034,60 +1036,6 @@ fn leaf_rows(block: &PanelBlock, width: u16, height: u16, now: Instant) -> Vec<P
                 .skip(skip)
                 .map(|line| PanelRow::Raw(Arc::from(sanitize_ansi(line, width, &base))))
                 .collect()
-        }
-        (BlockKind::Table(table), BlockBuffer::Table(rows)) => {
-            let columns = table
-                .columns
-                .len()
-                .max(rows.iter().map(Vec::len).max().unwrap_or(0));
-            if columns == 0 {
-                return vec![PanelRow::Styled(vec![(
-                    "(empty table)".into(),
-                    style(palette.muted, false),
-                )])];
-            }
-            // 列宽来自 model 缓存的内容宽度；块比内容窄（声明宽度或 `autoFit`）时从最宽的列截起。
-            let mut widths = (0..columns)
-                .map(|index| {
-                    block
-                        .measure
-                        .columns
-                        .get(index)
-                        .map_or(1, |width| usize::from(*width))
-                })
-                .collect::<Vec<_>>();
-            let total = widths.iter().sum::<usize>() + 2 * (columns - 1);
-            if total > usize::from(width) {
-                let budget = usize::from(width)
-                    .saturating_sub(2 * (columns - 1))
-                    .max(columns);
-                widths = fit_columns(&widths, budget);
-            }
-            let render = |cells: &[String], cell_style: termframe::Style| {
-                let mut segments = Vec::new();
-                for (index, cell_width) in widths.iter().enumerate() {
-                    let text = cells.get(index).map_or("", String::as_str);
-                    let text = termframe::text::pad_to_width(
-                        &clip_text(text, *cell_width as u16),
-                        *cell_width as u16,
-                    );
-                    segments.push((text, cell_style));
-                    if index + 1 < widths.len() {
-                        segments.push(("  ".to_string(), cell_style));
-                    }
-                }
-                PanelRow::Styled(segments)
-            };
-            let mut out = vec![render(&table.columns, style(palette.heading, true))];
-            out.push(PanelRow::Styled(vec![(
-                "─".repeat(usize::from(width)),
-                style(palette.rule, false),
-            )]));
-            out.extend(
-                rows.iter()
-                    .map(|row| render(row, style(palette.body, false))),
-            );
-            out
         }
         (BlockKind::Steps(steps), _) => steps
             .items
@@ -1309,6 +1257,18 @@ fn draw_block(
                         ctx.put_row(x, vy + index, width, row);
                     }
                 }
+            }
+        }
+        (BlockKind::Table(table), BlockBuffer::Table(rows)) => {
+            let rows = table_rows(view, key_of(block), block.rev, table, rows, width);
+            // 只画可见的行。
+            for (index, row) in rows
+                .iter()
+                .enumerate()
+                .take(visible_end - vy)
+                .skip(visible_start - vy)
+            {
+                ctx.put_row(x, vy + index, width, row);
             }
         }
         _ => {

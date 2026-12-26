@@ -527,98 +527,116 @@ impl Builder {
     }
 }
 
-/// 表格排版：列宽取单元格最大显示宽度，放不下时依次收窄最宽的列（单元格截断加 `…`）。
+/// 表格排版：列宽与折行归 [`crate::table`]，放不下的单元格折成多行，整行随最高的单元格增高，`│` 贯穿
+/// 每一行；有折行时表体各行之间加一条分隔线。连最小可读宽度都放不下时改成逐行的 `表头: 值`。
+///
+/// 示例：宽 20 的 `| id | text |` 表里一格 30 列文字 -> `"1  │ alpha beta"`、`"   │ gamma delta"`…
 fn table_lines(rows: &[Vec<String>], header_rows: usize, width: usize) -> Vec<MarkdownLine> {
+    // 分隔符 ` │ ` 占 3 列。
     const SEPARATOR: &str = " │ ";
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     if columns == 0 {
         return Vec::new();
     }
-    let mut widths = vec![1_usize; columns];
-    for row in rows {
-        for (index, cell) in row.iter().enumerate() {
-            widths[index] = widths[index].max(crate::text::display_width(cell));
-        }
-    }
-    // 分隔符 ` │ ` 占 3 列。
-    let budget = width.saturating_sub(3 * (columns - 1));
-    while widths.iter().sum::<usize>() > budget {
-        let (index, widest) = widths
-            .iter()
-            .copied()
-            .enumerate()
-            .max_by_key(|(_, width)| *width)
-            .expect("至少一列");
-        if widest <= 3 {
-            break;
-        }
-        widths[index] = widest - 1;
-    }
-    let render_row = |row: &[String]| {
-        let cells: Vec<String> = widths
-            .iter()
-            .enumerate()
-            .map(|(index, &cell_width)| {
-                fit_cell(row.get(index).map_or("", String::as_str), cell_width)
-            })
-            .collect();
-        cells.join(SEPARATOR).trim_end().to_string()
+    let cells: Vec<&[String]> = rows.iter().map(Vec::as_slice).collect();
+    let widths = width
+        .checked_sub(3 * (columns - 1))
+        .and_then(|budget| crate::table::column_widths(&cells, budget));
+    let Some(widths) = widths else {
+        return record_lines(rows, header_rows, width);
     };
+    // 每行每格折好的文字；一行的高度是最高的一格。
+    let wrapped: Vec<Vec<Vec<String>>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .zip(&widths)
+                .map(|(cell, &width)| crate::table::cell_lines(cell, width, 0))
+                .collect()
+        })
+        .collect();
+    let height = |row: &[Vec<String>]| row.iter().map(Vec::len).max().unwrap_or(1);
+    let tall = wrapped.iter().any(|row| height(row) > 1);
+    let rule = widths
+        .iter()
+        .map(|&width| "─".repeat(width))
+        .collect::<Vec<_>>()
+        .join("─┼─");
     let mut lines = Vec::with_capacity(rows.len() + 1);
-    for (index, row) in rows.iter().enumerate() {
+    for (index, row) in wrapped.iter().enumerate() {
         let kind = if index < header_rows {
             LineKind::TableHeader
         } else {
             LineKind::Body
         };
-        for text in carry_marks(wrap_display_text(&render_row(row), width as u16)) {
-            lines.push(MarkdownLine {
-                text,
-                kind,
-                ..MarkdownLine::default()
-            });
+        for at in 0..height(row) {
+            let mut text = String::with_capacity(width);
+            for (column, &cell_width) in widths.iter().enumerate() {
+                if column > 0 {
+                    text.push_str(SEPARATOR);
+                }
+                let line = row.get(column).and_then(|cell| cell.get(at));
+                let line = line.map_or("", String::as_str);
+                text.push_str(line);
+                let pad = cell_width.saturating_sub(crate::text::display_width(line));
+                text.extend(std::iter::repeat_n(' ', pad));
+            }
+            text.truncate(text.trim_end().len());
+            lines.push(table_line(text, kind));
         }
-        if index + 1 == header_rows {
-            let rule = widths
-                .iter()
-                .map(|&cell_width| "─".repeat(cell_width))
-                .collect::<Vec<_>>()
-                .join("─┼─");
-            lines.push(MarkdownLine {
-                text: wrap_display_text(&rule, width as u16)
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default(),
-                kind: LineKind::Rule,
-                ..MarkdownLine::default()
-            });
+        let between = tall && index >= header_rows && index + 1 < rows.len();
+        if index + 1 == header_rows || between {
+            lines.push(table_line(rule.clone(), LineKind::Rule));
         }
     }
     lines
 }
 
-/// 单元格补齐到 `width` 列；过长时截断并以 `…` 结尾。
-fn fit_cell(text: &str, width: usize) -> String {
-    let used = crate::text::display_width(text);
-    if used <= width {
-        return format!("{text}{}", " ".repeat(width - used));
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for ch in text.chars() {
-        let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + char_width + 1 > width {
-            break;
+/// 列太多、连最小可读宽度都放不下的表格：每行列成若干 `表头: 值`（续行缩进 2 列，空单元格不写），行间一条
+/// 分隔线；只有表头时每个表头一行。
+///
+/// 示例：表头 `a`、`b`，一行 `1`、`2` -> `"a: 1"`、`"b: 2"`（表头加粗）。
+fn record_lines(rows: &[Vec<String>], header_rows: usize, width: usize) -> Vec<MarkdownLine> {
+    let mut lines = Vec::new();
+    let mut push = |text: &str, kind| {
+        let wrapped = crate::table::cell_lines(text, width, 2);
+        lines.extend(wrapped.into_iter().map(|text| table_line(text, kind)));
+    };
+    let (headers, body) = rows.split_at(header_rows.min(rows.len()));
+    let names = headers.last().map_or(&[][..], Vec::as_slice);
+    if body.is_empty() {
+        for name in names {
+            push(name, LineKind::TableHeader);
         }
-        out.push(ch);
-        used += char_width;
     }
-    out.push('…');
-    used += 1;
-    // 截掉的结束标记补上，样式与点击不越出这一格。
-    let mut out: String = carry_marks(vec![out]).concat();
-    out.push_str(&" ".repeat(width.saturating_sub(used)));
-    out
+    for (index, row) in body.iter().enumerate() {
+        if index > 0 {
+            push(&"─".repeat(width), LineKind::Rule);
+        }
+        for (column, cell) in row.iter().enumerate().filter(|(_, cell)| !cell.is_empty()) {
+            match names.get(column).filter(|name| !name.is_empty()) {
+                Some(name) => {
+                    // 名字整段加粗，它自己的粗体标记去掉。
+                    let name = name.replace([BOLD_START, BOLD_END], "");
+                    push(
+                        &format!("{BOLD_START}{name}:{BOLD_END} {cell}"),
+                        LineKind::Body,
+                    );
+                }
+                None => push(cell, LineKind::Body),
+            }
+        }
+    }
+    lines
+}
+
+/// 表格的一行。示例：`("a │ b", LineKind::Body)` -> 没有布局片段的正文行。
+fn table_line(text: String, kind: LineKind) -> MarkdownLine {
+    MarkdownLine {
+        text,
+        kind,
+        ..MarkdownLine::default()
+    }
 }
 
 /// GFM 提示块类型的显示标签。示例：`BlockQuoteKind::Warning` -> `"Warning"`。
@@ -718,11 +736,12 @@ fn track_char(mark: markdoc::track::Mark) -> char {
     }
 }
 
-/// 折行后让跨行的修订段与可点引用在每一行各自成对：上一行没闭合的段在行尾闭合、下一行开头重开，
+/// 折行后让跨行的修订段、可点引用与粗体（比一行还长被硬断的）在每一行各自成对：上一行没闭合的段在行尾闭合、下一行开头重开，
 /// 每一行单独绘制也保持样式。示例：`["a\u{11}bc", "de\u{12}f"]` -> `["a\u{11}bc\u{12}",
 /// "\u{11}de\u{12}f"]`。
-fn carry_marks(lines: Vec<String>) -> Vec<String> {
+pub(crate) fn carry_marks(lines: Vec<String>) -> Vec<String> {
     let mut track: Option<(char, char)> = None;
+    let mut bold = false;
     // 没闭合的引用：它的起始标记连同下标。
     let mut link = String::new();
     lines
@@ -731,6 +750,7 @@ fn carry_marks(lines: Vec<String>) -> Vec<String> {
             let mut out = String::with_capacity(line.len() + 2);
             out.push_str(&link);
             out.extend(track.map(|(start, _)| start));
+            out.extend(bold.then_some(BOLD_START));
             for (at, ch) in line.char_indices() {
                 match ch {
                     INS_START => track = Some((INS_START, INS_END)),
@@ -738,10 +758,13 @@ fn carry_marks(lines: Vec<String>) -> Vec<String> {
                     INS_END | DEL_END => track = None,
                     LINK_START => link = line[at..].chars().take(1 + LINK_DIGITS).collect(),
                     LINK_END => link.clear(),
+                    BOLD_START => bold = true,
+                    BOLD_END => bold = false,
                     _ => {}
                 }
                 out.push(ch);
             }
+            out.extend(bold.then_some(BOLD_END));
             out.extend(track.map(|(_, end)| end));
             if !link.is_empty() {
                 out.push(LINK_END);
