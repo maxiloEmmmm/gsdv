@@ -35,7 +35,9 @@
 #           refused with 400; K IDs are not agents of the page (404).
 # panel     m1's Live Panel comes over the panel socket with its chart, G6 and Mermaid fences and its
 #           chart and image blocks as figures the page draws, each with its source; another agent sees
-#           none; the image route gives that image, to that agent, and no other file.
+#           none; the image route gives that image, to that agent, and no other file. A drawing board
+#           (```svg) comes as its normalized document, without the script, handler, javascript: link and
+#           outside picture its source has; its next version brings the way there from the one before.
 # session   n1 (stopped) says `agent_not_running` and viewing does not start it; the running m1
 #           starts with session_reset.
 # notes     n2 (Claude) held by a dialog is marked 没连上 in the snapshot's notes until it registers.
@@ -378,6 +380,38 @@ begin
     got = image.('m1', all.find { |block| block['kind'] == 'image' }['source'])
     t.check(got.code == '200' && got['content-type'] == 'image/png' && got.body.b == File.binread(picture), 'the image itself', got.code)
     t.check([image.('c-main', picture), image.('m1', '/etc/hosts'), image.('m1', File.join(t.workspace, 'AGENTS.md'))].all? { |reply| reply.code == '404' }, 'no other file, no other agent')
+
+    # The drawing board: nothing active reaches the page, and a new version brings its steps.
+    send = lambda do |blocks|
+      out, err, status = Open3.capture3({'HOME' => File.join(t.run_dir, 'home'), 'GSDV_HOOK_ENDPOINT' => scope.fetch('GSDV_HOOK_ENDPOINT'),
+                                         'GSDV_PANEL_SCOPE' => panel_scope},
+                                        File.join(t.run_dir, 'gsdv'), 'panel', 'send', '--id', 'report', {op: 'layout', title: 'Report', blocks: blocks}.to_json)
+      t.check(status.success?, 'panel send a board', "#{out} #{err}")
+    end
+    board = lambda do |x, after = nil|
+      send.([{type: 'md', text: <<~BOARD}])
+        ```svg
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60" onload="stolen()">
+          <script>stolen()</script>
+          <a href="javascript:stolen()"><rect width="20" height="20" fill="#c00" onclick="stolen()"/></a>
+          <image href="https://outside.example/spy.png" width="10" height="10"/>
+          <circle id="ball" cx="#{x}" cy="30" r="10" fill="#07c"><title>The ball</title></circle>
+        </svg>
+        ```
+      BOARD
+      t.wait_for("the board with the ball at #{x}") do
+        update = message(panels)
+        found = update['panels'].first&.fetch('blocks')&.find { |block| block['type'] == 'board' }
+        found if found && found['svg'] && found['version'] != after
+      end
+    end
+    first = board.(20)
+    t.check(first['svg'].include?('data-id="ball"') && first['svg'].include?('The ball') && first['change'].nil?, 'the board drawn', first)
+    t.check(!first['svg'].match?(/stolen|<script|onload|onclick|javascript:|outside\.example/), 'nothing active in it', first)
+    second = board.(180, first['version'])
+    ball = second.dig('change', 'steps')&.find { |step| step['frames'].first.drop(1) != step['frames'].last.drop(1) }
+    t.check(second.dig('change', 'from') == first['version'] && ball, 'the way of the ball', second)
+    puts "ok board: versions #{first['version']} -> #{second['version']}, #{ball['frames'].size} frames"
     other = socket("/api/nmk/agent/panel/ws?#{URI.encode_www_form(workspace_id: @id, agent: 'c-main')}")
     t.check(message(other)['panels'] == [], 'c-main sees no panel')
     puts "ok panel: #{kinds.join(', ')}"
@@ -426,7 +460,7 @@ begin
     index = fetch('/')
     scripts = index.scan(%r{src="(/assets/[^"]+\.js)"}).flatten
     bundle = scripts.map { |path| fetch(path) }.join
-    %w[/api/nmk/action nmk-page__ns-line nmk-page__note /api/nmk/overview/ws nmk-overview__now-lane /api/nmk/ws 确认恢复 这张图画不出来 resume_pause new_ns open_node].each do |part|
+    %w[/api/nmk/action nmk-page__ns-line nmk-page__note /api/nmk/overview/ws nmk-overview__now-lane /api/nmk/ws 确认恢复 这张图画不出来 没画出来 resume_pause new_ns open_node].each do |part|
       t.check(bundle.include?(part), "the bundle has #{part}", scripts)
     end
     puts "ok bundle: #{scripts.join(', ')}"

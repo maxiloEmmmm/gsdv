@@ -183,8 +183,8 @@ fn table_natural<'a>(current: u32, rows: impl Iterator<Item = &'a Vec<String>>) 
 /// Markdown 的固有宽度：段落与表格取 min(最长的一行, 下限)（都会折行），代码块取最长行，
 /// ```` ```chart ```` 取 spec `width`（没有时取图表下限），mermaid / g6 取图下限。
 /// 公式与 TUI 一致按占位 `[公式@gui]` 计宽：行内公式在行内，块公式独占一行（标题、单元格里按行内）；
-/// ```` ```tikz ```` 图块、```` ```typst ```` 块同理按独占一行的占位 `[TikZ@gui]` / `[Typst@gui]` 计宽
-/// （`markdoc::fence::gui_only_placeholder`）。
+/// ```` ```tikz ```` 图块、```` ```typst ```` 块、```` ```svg ```` 画板同理按独占一行的占位计宽
+/// （`markdoc::fence::GUI_ONLY`）。
 /// GUI 排好的公式宽度不回写：测量只归 model 一处（TUI / GUI 共用，排版结果是 GUI 的派生状态）；
 /// 行内公式在 GUI 里像单词一样折行，段落贡献本来就夹在 [`PROSE_MIN_PX`]；比块宽的块公式在块内横向滚动。
 ///
@@ -211,8 +211,8 @@ pub fn markdown_natural(text: &str) -> u32 {
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((info, source)) = code.take() {
-                    if let Some(placeholder) = markdoc::fence::gui_only_placeholder(&info) {
-                        prose = prose.max(display_width(placeholder));
+                    if markdoc::fence::is_gui_only(&info) {
+                        prose = prose.max(display_width(markdoc::fence::GUI_ONLY));
                     } else {
                         figures = figures.max(fence_natural(&info, &source));
                     }

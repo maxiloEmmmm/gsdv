@@ -2,8 +2,8 @@
 # Verifies that TUI Markdown preview uses the shared low-luminance dark palette, and that it
 # parses with the shared options: bold closes beside full-width CJK punctuation (no literal `**`),
 # footnotes keep their reference and definition, and smart punctuation keeps every word. Formulas
-# show a bold `[公式@gui]`, a ```tikz block a bold `[TikZ@gui]` line and a ```typst block a bold
-# `[Typst@gui]` line instead of their source.
+# show a bold `[公式@gui]`, a ```tikz, ```typst or ```svg block one bold `[View in the GUI]` line
+# instead of its source.
 # Example: bash tests/e2e/third_party/tui_markdown_colors.sh target/release/gsdv
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
@@ -77,6 +77,10 @@ printf '%s\n' \
   '' \
   '```typst' \
   '$ sum_(k=1)^n k = (n(n+1))/2 $ Typst source fixture' \
+  '```' \
+  '' \
+  '```svg' \
+  '<svg viewBox="0 0 90 20"><text y="15">Board source fixture</text></svg>' \
   '```' \
   '' \
   '[^n]: Footnote body fixture.' >"$workspace/README.md"
@@ -195,34 +199,21 @@ LC_ALL=C grep -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[公式@gui]' "$ra
   echo 'FAIL: [公式@gui] is not bold' >&2
   exit 1
 }
-# TikZ: a ```tikz block is one bold `[TikZ@gui]` line (markdoc::tikz), never its source.
-grep -x -- ' *\[TikZ@gui\] *' <<<"$(sed 's/^.*│//' <<<"$preview")" >/dev/null || {
+# TikZ, Typst and drawing boards: each block is one bold `[View in the GUI]` line, never its source.
+lines="$(grep -c -x -- ' *\[View in the GUI\] *' <<<"$(sed 's/^.*│//' <<<"$preview")" || true)"
+if [[ "$lines" != 3 ]]; then
   printf '%s\n' "$preview" >&2
-  echo 'FAIL: ```tikz block is not a [TikZ@gui] line of its own' >&2
-  exit 1
-}
-if grep -F -e 'tikzpicture' -e 'TikZ source fixture' -e '\draw' <<<"$preview" >/dev/null; then
-  printf '%s\n' "$preview" >&2
-  echo 'FAIL: TUI shows TikZ source' >&2
+  echo "FAIL: $lines lines [View in the GUI] for the tikz, typst and svg blocks, not 3" >&2
   exit 1
 fi
-LC_ALL=C grep -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[TikZ@gui]' "$raw_output" >/dev/null || {
-  echo 'FAIL: [TikZ@gui] is not bold' >&2
-  exit 1
-}
-# Typst: a ```typst block is one bold `[Typst@gui]` line (markdoc::typst), never its source.
-grep -x -- ' *\[Typst@gui\] *' <<<"$(sed 's/^.*│//' <<<"$preview")" >/dev/null || {
+if grep -F -e 'tikzpicture' -e 'TikZ source fixture' -e '\draw' -e 'Typst source fixture' -e 'sum_(k=1)' \
+  -e 'Board source fixture' -e 'viewBox' <<<"$preview" >/dev/null; then
   printf '%s\n' "$preview" >&2
-  echo 'FAIL: ```typst block is not a [Typst@gui] line of its own' >&2
-  exit 1
-}
-if grep -F -e 'Typst source fixture' -e 'sum_(k=1)' <<<"$preview" >/dev/null; then
-  printf '%s\n' "$preview" >&2
-  echo 'FAIL: TUI shows Typst source' >&2
+  echo 'FAIL: TUI shows the source of a figure of the GUI' >&2
   exit 1
 fi
-LC_ALL=C grep -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[Typst@gui]' "$raw_output" >/dev/null || {
-  echo 'FAIL: [Typst@gui] is not bold' >&2
+LC_ALL=C grep -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[View in the GUI]' "$raw_output" >/dev/null || {
+  echo 'FAIL: [View in the GUI] is not bold' >&2
   exit 1
 }
 

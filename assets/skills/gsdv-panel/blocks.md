@@ -63,14 +63,14 @@ still wins.
 
 | type | fields |
 |---|---|
-| `md` | `text` or `file` — any Markdown, including ```` ```chart ````, ```` ```mermaid ```` and ```` ```g6 ```` blocks (inline source; `file=` inside them is not resolved in panels; large diagrams are browsable, g6 graphs interactive). On the desktop also `$…$`, `$$…$$`, ```` ```tikz ````, ```` ```typst ```` |
+| `md` | `text` or `file` — any Markdown, including ```` ```chart ````, ```` ```mermaid ```` and ```` ```g6 ```` blocks (inline source; `file=` works in panels only for `svg`; large diagrams are browsable, g6 graphs interactive). On the desktop also ```` ```svg ```` drawings, `$…$`, `$$…$$`, ```` ```tikz ````, ```` ```typst ```` |
 | `chart` | `spec` (G2 spec, same as ```` ```chart ````), `data`, `window` (keep last N rows), `height` (rows, or px when > 40 = px / 16 rows; default 12 rows; the GUI draws a row as 24 pt) |
 | `progress` | `value` (0–1, or with `max`; `null` = indeterminate), `label` |
 | `stat` | `value`, `label`, `delta`, `tone`: good / bad / neutral |
 | `log` | `lines` (rows kept), `text` (initial) |
 | `table` | `columns`, `rows` (arrays or objects), `max_rows` |
 | `steps` | `items: [{"text", "state", "id"?}]`, state: todo / doing / done / failed / skipped |
-| `image` | `path` or `data` (base64 data URL), `height` — for pictures that already exist (a screenshot, a photo), on the desktop: a click shows them over the full window. In the terminal they are coarse colour blocks with unreadable text. Never draw a diagram as SVG / PNG for it: diagrams are native blocks (`g6`, `mermaid`, `chart`) |
+| `image` | `path` or `data` (base64 data URL), `height` — for pictures that already exist (a screenshot, a photo), on the desktop: a click shows them over the full window. In the terminal they are coarse colour blocks with unreadable text. Never make a picture file of a diagram or drawing for it: `g6`, `mermaid`, `chart` and `svg` are blocks of their own in `md` |
 | `row` / `col` | `children`, `weights` — row = side by side, col = stacked |
 | any | `width` — px; `autoFit` — true to fit the parent width; see above |
 

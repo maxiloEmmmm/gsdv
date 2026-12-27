@@ -44,6 +44,7 @@ impl GsdvGuiApp {
         // g6 图的颜色在解析时按主题定：重新解析打开的文档（mermaid 只在绘制时换色，复用布局缓存）。
         self.pending_markdown_reparse
             .extend(self.ctl.workspace.slots.iter().map(|slot| slot.id));
+        self.live_panel_view.theme_changed();
         self.spawn_theme_mode_save(mode);
         self.queue_frontend_event(AppEvent::Workspace(
             WorkspaceEvent::SyncTerminalEventRepaintFlags,

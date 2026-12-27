@@ -124,6 +124,18 @@ fn the_page_colour_is_used_where_the_source_asks_for_it() {
     assert_eq!(draw(&own), ([0, 0, 255], true));
     let plain = r#"<rect width="10" height="10" fill="red"/>"#;
     assert_eq!(draw(plain), ([255, 0, 0], false));
+    // What names no colour is black on paper, and the page's colour beside something that takes it.
+    let silent = r#"<rect width="10" height="10"/>"#;
+    assert_eq!(draw(silent), ([0, 0, 0], false));
+    let beside = r#"<path d="M0 0h1" stroke="currentColor"/>"#;
+    assert_eq!(draw(&format!("{beside}{silent}")), ([10, 200, 30], true));
+    // A root with a colour of its own is not for the page.
+    let source = format!(r##"<svg viewBox="0 0 10 10" color="#111">{rect}</svg>"##);
+    assert!(!Scene::parse(&source, &options).unwrap().follows_theme);
+    // In a mask black still hides.
+    let hidden = r##"<mask id="m"><rect width="10" height="10" fill="#fff"/><rect width="10" height="10"/></mask>
+        <rect width="10" height="10" fill="red" mask="url(#m)"/>"##;
+    assert_eq!(draw(&format!("{beside}{hidden}")), ([0, 0, 0], true));
 }
 
 #[test]

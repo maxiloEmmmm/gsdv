@@ -24,6 +24,9 @@ one that shows the panel: `(terminal)` or `(desktop)`. Figures, tables and text 
 The desktop can also show:
 
 - formulas, `$…$` in a line and `$$…$$` on their own, when the argument is mathematics;
+- ```` ```svg ````, a blank drawing board for whatever the other figures cannot show: a screen, a floor
+  plan, a device, a scene. Send the drawing again and its named parts move to their new places
+  (`../gsdv-chart/drawing.md`);
 - ```` ```tikz ````, for a drawing whose positions carry the meaning: geometry, a construction with
   exact coordinates, a commutative diagram;
 - ```` ```typst ````, for a passage that needs typesetting Markdown lacks: an aligned derivation, a
@@ -31,7 +34,7 @@ The desktop can also show:
 - `image`, for a screenshot or photo as evidence, with its text readable;
 - finer charts: many marks, small labels, several side by side.
 
-In the terminal a formula, `tikz` or `typst` block is only a placeholder and a picture is coarse colour
+In the terminal a formula, `svg`, `tikz` or `typst` block is only a placeholder and a picture is coarse colour
 blocks. There, show evidence as figures, tables and text, never as a screenshot. A document in a
 repository is read in both, so what it says must be complete without these blocks.
 

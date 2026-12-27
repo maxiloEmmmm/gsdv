@@ -22,6 +22,7 @@ pub fn text_with_arg(
 /// 返回简体中文静态文案。
 fn chinese_text(source: &'static str) -> &'static str {
     match source {
+        "[View in the GUI]" => "[gui中查看]",
         "interrupted" => "已中断",
         "done" => "完成",
         "failed" => "失败",
@@ -942,6 +943,7 @@ fn chinese_text(source: &'static str) -> &'static str {
 /// 返回日文静态文案。
 fn japanese_text(source: &'static str) -> &'static str {
     match source {
+        "[View in the GUI]" => "[GUIで表示]",
         "interrupted" => "中断",
         "done" => "完了",
         "failed" => "失敗",

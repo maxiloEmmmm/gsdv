@@ -1,4 +1,4 @@
-//! 排版纹理：排好的公式、TikZ 图与 Typst 块（[`RasterItem`]）按 [`RasterParams`]（缩放、物理像素比、字体 transfer
+//! 排版纹理：排好的公式、TikZ 图、Typst 块与画板（[`RasterItem`]）按 [`RasterParams`]（缩放、物理像素比、字体 transfer
 //! function）光栅成 egui 纹理，app 级唯一缓存 [`MathRasters`]（公式、图与 Typst 块、预览与 Live Panel 共用一份
 //! 64 MB 预算；它们的 id 出自同一个计数器 [`next_item_id`]，不会撞键）。
 //!
@@ -16,10 +16,12 @@
 //! - Typst 块：像素由 Typst 进程渲染（`typst_process::TypstProcess::render`，异步，不占 blocking 池等待），
 //!   每页一张 typst-render 的预乘 RGBA，[`upload_typst`] 叠放后每页一层纹理；同样按原作颜色、参数不含
 //!   transfer function。请求前 [`typst_too_large`] 按页尺寸检查像素上限。
+//! - 画板（```` ```svg ````，[`Board::rasterize`]）：每个图层一层纹理（线性采样：图层会移动、转动），颜色按原作。
 //! - 纹理按公式 / 图的 id 归属，公式或图被丢掉（`Weak` 失效）后它的纹理在下次存入时清掉。
 //! - 换参数（主题、缩放、像素比）后新纹理在途时，绘制路径沿用同一公式最近一次的纹理
 //!   （[`MathRasters::stale`]，按新旧缩放换算位置），不闪空白；从没有过纹理的公式才什么都不画。
 
+use crate::workspace::markdown_board::Board;
 use crate::workspace::math_paint::{Formula, FormulaSize};
 use crate::workspace::tikz_picture::Picture;
 use crate::workspace::typst_backend::Compiled;
@@ -53,7 +55,7 @@ pub(crate) fn next_item_id() -> u64 {
     NEXT_ITEM_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-/// 要光栅的东西：一条公式、一张 TikZ 图或一个 Typst 块。
+/// 要光栅的东西：一条公式、一张 TikZ 图、一个 Typst 块或一张画板。
 #[derive(Clone)]
 pub(crate) enum RasterItem {
     /// 公式（texpaint 覆盖率，正文颜色层可着色）。
@@ -62,6 +64,8 @@ pub(crate) enum RasterItem {
     Picture(Arc<Picture>),
     /// Typst 块（typst-render 的 tiny-skia 光栅，每页一层，颜色按原作）。
     Typst(Arc<TypstDoc>),
+    /// 画板（```` ```svg ````，svgboard 每个图层一层，颜色按原作）。
+    Board(Arc<Board>),
 }
 
 impl RasterItem {
@@ -71,6 +75,7 @@ impl RasterItem {
             RasterItem::Formula(formula) => Arc::downgrade(formula) as Weak<dyn Any + Send + Sync>,
             RasterItem::Picture(picture) => Arc::downgrade(picture) as Weak<dyn Any + Send + Sync>,
             RasterItem::Typst(doc) => Arc::downgrade(doc) as Weak<dyn Any + Send + Sync>,
+            RasterItem::Board(board) => Arc::downgrade(board) as Weak<dyn Any + Send + Sync>,
         }
     }
 
@@ -86,6 +91,10 @@ impl RasterItem {
         match self {
             RasterItem::Formula(formula) => rasterize(fonts, formula, params, ctx),
             RasterItem::Picture(picture) => rasterize_picture(fonts, picture, params, ctx),
+            RasterItem::Board(board) => {
+                catch_unwind(AssertUnwindSafe(|| board.rasterize(params, ctx)))
+                    .unwrap_or(Raster::Failed)
+            }
             RasterItem::Typst(_) => {
                 unreachable!("Typst blocks are rendered by the Typst process (apply_math_raster)")
             }
@@ -148,6 +157,8 @@ fn transfer_code(transfer: FontColorTransferFunction) -> u64 {
 
 /// 一层纹理（一个颜色段）。
 pub(crate) struct RasterLayer {
+    /// 它是第几层：画板的图层号（没有像素的图层不在列表里，所以有空缺）；其他按绘制顺序。
+    pub(crate) index: usize,
     /// egui 纹理（丢弃即释放）。
     pub(crate) texture: TextureHandle,
     /// 正文颜色层：绘制时用文字颜色着色；否则颜色已烘进纹理。
@@ -264,6 +275,11 @@ impl MathRasters {
     /// 这个键要不要请求光栅（既没有结果也不在途）。示例：刚请求过、结果未到 -> `false`。
     pub(crate) fn wants(&self, key: &RasterKey) -> bool {
         !self.entries.contains_key(key) && !self.in_flight.contains_key(key)
+    }
+
+    /// `item` 有没有光栅在途（不管什么参数）。示例：缩放画板时上一份还没到 -> `true`，先不再请求。
+    pub(crate) fn busy(&self, item: u64) -> bool {
+        self.in_flight.keys().any(|key| key.item == item)
     }
 
     /// handler：去掉已有或在途的请求（同一帧的重复也去掉），其余记为在途并返回，由调用方派到 blocking 池。
@@ -404,6 +420,7 @@ pub(crate) fn rasterize(
             .iter()
             .enumerate()
             .map(|(index, layer)| RasterLayer {
+                index,
                 texture: ctx.load_texture(
                     format!("texmath-{}-{index}", formula.id),
                     layer_image(layer, &alpha),
@@ -460,6 +477,7 @@ pub(crate) fn rasterize_picture(
             Vec::new()
         } else {
             vec![RasterLayer {
+                index: 0,
                 texture: ctx.load_texture(
                     format!("tikz-{}", picture.id),
                     ColorImage::from_rgba_premultiplied(size, &image.rgba),
@@ -518,6 +536,7 @@ pub(crate) fn upload_typst(
             .map(|(page, pixels)| {
                 let size = [pixels.size_px[0] as usize, pixels.size_px[1] as usize];
                 RasterLayer {
+                    index: page,
                     texture: ctx.load_texture(
                         format!("typst-{doc_id}-{page}"),
                         ColorImage::from_rgba_premultiplied(size, &pixels.rgba),

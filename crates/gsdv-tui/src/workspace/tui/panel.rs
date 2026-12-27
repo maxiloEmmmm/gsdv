@@ -338,6 +338,8 @@ pub(super) struct PanelView {
     pub focused_chart: Option<(String, u64)>,
     /// The panel shown is one figure over the whole screen.
     pub full: bool,
+    /// The interface's language, as last drawn.
+    language: AppLanguage,
     /// 指针所在的 md 块图（绘制前从 `ChartPointer` 复制，图块据此画键盘模式徽标）。
     pub hovered_chart: Option<(String, u64)>,
 }
@@ -844,13 +846,14 @@ fn measure(
     images: &local_image::LocalImageStore,
 ) -> u16 {
     let width = block_columns(block, width);
-    let full = view.full;
+    let (full, language) = (view.full, view.language);
     match (&block.kind, &block.buffer) {
         (BlockKind::Md(md), _) => {
             let key = key_of(block);
             let text = markdown_text(md, block);
             let entry = view.markdown.entry(key.clone()).or_default();
             entry.charts.full = full;
+            entry.charts.language = language;
             let mut hits = Vec::new();
             let renderer = TuiChartRenderer {
                 workbench: &key,
@@ -1140,9 +1143,10 @@ fn draw_block(
                 .as_ref()
                 .filter(|(hovered, _)| *hovered == key)
                 .map(|(_, id)| *id);
-            let full = view.full;
+            let (full, language) = (view.full, view.language);
             let entry = view.markdown.entry(key.clone()).or_default();
             entry.charts.full = full;
+            entry.charts.language = language;
             let screen_y = ctx.top + (visible_start - ctx.scroll) as u16;
             let mut scroll = visible_start - vy;
             let mut renderer = TuiChartRenderer {
@@ -1309,6 +1313,7 @@ pub(super) fn draw_panel(
     now: Instant,
 ) {
     view.hits.clear();
+    view.language = language;
     let Some(panel) = panels.visible() else {
         view.drawn = None;
         return;

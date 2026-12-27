@@ -611,7 +611,12 @@ fn markdown_blocks_parse_in_background_and_reparse_only_on_change() {
     let mut view = LivePanelView::default();
     let mut requests = Vec::new();
     view.sync(1, SCOPE, panels.visible(), &mut requests);
-    let [LivePanelRequest::ParseMarkdown { key, hash, text }] = requests.as_slice() else {
+    let [
+        LivePanelRequest::ParseMarkdown {
+            key, hash, text, ..
+        },
+    ] = requests.as_slice()
+    else {
         panic!("expected one parse request: {requests:?}");
     };
     assert_eq!(text, "# Plan");
@@ -706,7 +711,9 @@ fn every_block_type_renders_headless() {
     // 后台工作在测试里同步完成。
     for request in std::mem::take(&mut requests) {
         match request {
-            LivePanelRequest::ParseMarkdown { key, hash, text } => {
+            LivePanelRequest::ParseMarkdown {
+                key, hash, text, ..
+            } => {
                 view.apply(LivePanelViewEvent::MarkdownParsed {
                     key,
                     hash,

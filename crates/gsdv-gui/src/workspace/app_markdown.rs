@@ -149,7 +149,8 @@ impl GsdvGuiApp {
                                                             &mut view.markdown_charts,
                                                             theme_mode,
                                                         )
-                                                        .with_gpu(chart_gpu);
+                                                        .with_gpu(chart_gpu)
+                                                        .with_rasters(&app.math_rasters, ui.ctx());
                                                     let mut preview_ctx =
                                                         markdown_preview::PreviewRenderContext {
                                                             charts: Some(&mut chart_ctx),
@@ -209,9 +210,11 @@ impl GsdvGuiApp {
                                                             viewport.height(),
                                                         );
                                                     }
+                                                    math_requests =
+                                                        chart_ctx.take_raster_requests();
                                                     (chart_commands, chart_next_frame) =
                                                         chart_ctx.finish();
-                                                    math_requests = math.into_requests();
+                                                    math_requests.extend(math.into_requests());
                                                     math_requests.extend(tikz.into_requests());
                                                     math_requests.extend(typst.into_requests());
                                                 }

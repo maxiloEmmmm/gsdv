@@ -3,7 +3,8 @@
 //!
 //! 识别、尺寸、解析与预览完全相同（[`chart_block`]）：块内容第一行的文件行号、JSON 语法错误位置、
 //! termchart 的 spec 错误（带 JSON 路径与改法），按预览尺寸渲染后没有图元时给出警告。
-//! 有错误时退出码为 1，用法错误为 2。
+//! 有错误时退出码为 1，用法错误为 2。```` ```mermaid ````、```` ```g6 ```` 与画板 ```` ```svg ```` 块（和单个 `.svg` 文件）
+//! 一起检查。
 
 use super::chart_block;
 use std::io::Read;
@@ -157,8 +158,7 @@ pub fn check_source(source: &str, first_line: usize, columns: u16) -> Verdict {
     }
 }
 
-const USAGE: &str =
-    "usage: gsdv chart-check [--strict] [--render] [--width N] [--quiet] <file.md|spec.json|->...";
+const USAGE: &str = "usage: gsdv chart-check [--strict] [--render] [--width N] [--quiet] <file.md|spec.json|board.svg|->...";
 
 /// `gsdv chart-check` 入口：打印报告，返回退出码。
 pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
@@ -195,6 +195,33 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
     let code = report(&files, render, quiet, strict, columns, &mut out);
     print!("{out}");
     code
+}
+
+/// 检查画板：读 `file=` 与图片，按预览解析。画不出时 `Err(原因)`，否则返回不会显示的东西（警告）与尺寸；行号
+/// 换成文件里的行号（`file=` 的块是那个文件里的行号）。
+///
+/// 示例：第 10 行的块里第 2 行有 `<foreignObject>` -> `Ok(["line 12: <foreignObject> is not drawn …"], (200, 100))`。
+fn check_board(
+    block: &diagram::markdown::Block,
+    origin: Option<&termchart::source::Origin>,
+) -> Result<(Vec<String>, (f32, f32)), String> {
+    let place = crate::board::Place {
+        document: origin.cloned(),
+        workspace: None,
+    };
+    let before = match termchart::source::fence_attr(&block.info, "file") {
+        Some(_) => 0,
+        None => block.line,
+    };
+    let (source, _) = crate::board::source_of(&block.source, &block.info, &place);
+    let source = source.map_err(|error| error.message)?;
+    let read = crate::board::read(&source, &block.info, &place, [0; 3]);
+    let scene = read
+        .result
+        .map_err(|error| crate::board::at_file_line(&error.to_string(), before))?;
+    let notes = scene.notes.iter();
+    let notes = notes.map(|note| crate::board::at_file_line(note, before));
+    Ok((notes.collect(), (scene.width, scene.height)))
 }
 
 /// 检查文件并把报告写进 `out`，返回退出码。
@@ -261,8 +288,22 @@ fn report(
         } else {
             Vec::new()
         };
+        // 画板：Markdown 里的 ```svg 块，或单个 .svg 文件。
+        let boards = if markdown {
+            diagram::markdown::fenced_blocks(&text, "svg")
+        } else if file.ends_with(".svg") {
+            vec![diagram::markdown::Block {
+                line: 0,
+                source: text.clone(),
+                info: "svg".to_string(),
+            }]
+        } else {
+            Vec::new()
+        };
         let blocks = if markdown {
             chart_sources(&text)
+        } else if !boards.is_empty() {
+            Vec::new()
         } else if [".json5", ".js", ".mjs", ".cjs"]
             .iter()
             .any(|ext| file.ends_with(ext))
@@ -284,8 +325,36 @@ fn report(
                 source: text,
             }]
         };
-        if blocks.is_empty() && diagrams.is_empty() && !quiet {
-            let _ = writeln!(out, "- {file}: no ```chart, ```mermaid or ```g6 blocks");
+        if blocks.is_empty() && diagrams.is_empty() && boards.is_empty() && !quiet {
+            let _ = writeln!(
+                out,
+                "- {file}: no ```chart, ```mermaid, ```g6 or ```svg blocks"
+            );
+        }
+        for board in &boards {
+            checked += 1;
+            let label = match markdown {
+                true => format!("{file}:{} (svg)", board.line),
+                false => file.clone(),
+            };
+            match check_board(board, origin.as_ref()) {
+                Err(message) => {
+                    failed += 1;
+                    let _ = writeln!(out, "✗ {label}\n    {message}");
+                }
+                Ok((notes, (width, height))) if notes.is_empty() => {
+                    if !quiet {
+                        let _ = writeln!(out, "✓ {label}: {width}×{height}, seen in the GUI only");
+                    }
+                }
+                Ok((notes, _)) => {
+                    warned += 1;
+                    let _ = writeln!(out, "! {label}");
+                    for note in &notes {
+                        let _ = writeln!(out, "    {note}");
+                    }
+                }
+            }
         }
         for (lang, report) in &diagrams {
             checked += 1;

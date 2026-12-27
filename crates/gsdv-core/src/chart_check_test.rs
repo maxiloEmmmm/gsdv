@@ -255,3 +255,34 @@ fn report_checks_mermaid_blocks_errors_and_warnings() {
     assert!(out.contains(&format!("{path}:1 (mermaid)")), "{out}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 画板：好的打勾，画不出的部分是警告（`--strict` 算失败），坏的指出文件里的行号；`.svg` 文件同样检查。
+#[test]
+fn report_checks_drawing_boards_in_documents_and_files() {
+    let dir = std::env::temp_dir().join(format!("gsdv-chart-check-svg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (doc, file) = (dir.join("doc.md"), dir.join("plan.svg"));
+    let good = "<svg viewBox=\"0 0 9 9\"><rect width=\"9\" height=\"9\"/></svg>";
+    std::fs::write(&file, good).unwrap();
+    std::fs::write(
+        &doc,
+        format!(
+            "# t\n\n```svg\n{good}\n```\n\n```svg\n<svg viewBox=\"0 0 9 9\"><foreignObject/></svg>\n```\n\n```svg\n<svg viewBox=\"0 0 9 9\">\n<g></svg>\n```\n"
+        ),
+    )
+    .unwrap();
+    let (doc, file) = (doc.display().to_string(), file.display().to_string());
+    let check = |path: &String, strict| {
+        let mut out = String::new();
+        let paths = std::slice::from_ref(path);
+        (report(paths, false, strict, false, 60, &mut out), out)
+    };
+    let (code, out) = check(&doc, false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains(&format!("✓ {doc}:3")), "{out}");
+    assert!(out.contains(&format!("! {doc}:7")), "{out}");
+    assert!(out.contains(&format!("✗ {doc}:11")), "{out}");
+    assert!(out.contains("13"), "the line in the file: {out}");
+    assert_eq!(check(&file, true).0, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}

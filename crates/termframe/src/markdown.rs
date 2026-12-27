@@ -2,7 +2,7 @@
 //!
 //! 支持标题、段落、引用、代码块、有序/无序/任务列表、链接（地址写在后面；gsdv 自己打开的只显示文字、
 //! 可点，规则归 [`markdoc::refs`]）、行内代码、公式（粗体 `[公式@gui]` 占位）、
-//! TikZ 图块与 Typst 块（```` ```tikz ```` / ```` ```typst ````，独占一行粗体 `[TikZ@gui]` / `[Typst@gui]` 占位）、分隔线，
+//! 只在 GUI 里绘制的块（```` ```tikz ```` / ```` ```typst ```` / ```` ```svg ````，独占一行粗体占位 `[View in the GUI]`）、分隔线，
 //! 按显示宽度折行（宽字符不切半）。
 //!
 //! 自定义围栏块：实现 [`FencedBlockRenderer`] 可以接管指定语言的围栏代码块（例如 ```` ```chart ````），
@@ -136,6 +136,12 @@ pub trait FencedBlockRenderer {
     /// 接管该块时返回预留行数；`None` 表示按普通代码块渲染。
     fn measure(&self, info: &str, source: &str, id: u64, width: u16) -> Option<u16>;
 
+    /// 只在 GUI 里绘制的块（TikZ、Typst、画板）在这里的那一行字，按界面语言；文字变了 [`Self::layout_key`]
+    /// 也要变。示例：中文界面 -> `[gui中查看]`。
+    fn gui_only(&self) -> &str {
+        markdoc::fence::GUI_ONLY
+    }
+
     /// 影响 `measure` 结果的外部状态摘要（例如视口高度、块的显示模式），参与解析缓存键。
     fn layout_key(&self) -> u64 {
         0
@@ -262,10 +268,10 @@ fn flow_lines(
                     out.flush(kind);
                     in_code = false;
                     kind = LineKind::Body;
-                    // TikZ 图块、Typst 块：终端不绘制，独占一行粗体占位（规则归 markdoc::fence）。
-                    if let Some(placeholder) = markdoc::fence::gui_only_placeholder(&info) {
+                    // TikZ 图块、Typst 块、画板：终端不绘制，独占一行粗体占位（规则归 markdoc::fence）。
+                    if markdoc::fence::is_gui_only(&info) {
                         out.current.push_str(&" ".repeat(out.hang));
-                        push_bold(&mut out.current, placeholder);
+                        push_bold(&mut out.current, renderer.gui_only());
                         out.flush(kind);
                         continue;
                     }
@@ -774,7 +780,7 @@ pub(crate) fn carry_marks(lines: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// 在文字流里追加一段粗体文字（公式占位 [`MATH_PLACEHOLDER`]、GUI 图块占位 `[TikZ@gui]` / `[Typst@gui]`）。
+/// 在文字流里追加一段粗体文字（公式占位 [`MATH_PLACEHOLDER`]、GUI 图块占位 `[View in the GUI]`）。
 ///
 /// 示例：`("面积 ", "[公式@gui]")` -> `"面积 \u{2}[公式@gui]\u{3}"`（绘制为 `面积 ` + 粗体 `[公式@gui]`）。
 fn push_bold(current: &mut String, text: &str) {

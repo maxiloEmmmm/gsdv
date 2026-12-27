@@ -23,6 +23,7 @@ termframe = { path = "../termframe", features = ["widgets", "term", "markdown"] 
 # Only the event types that `termframe::input::encode_mouse` takes (same version and features as termframe).
 crossterm = "0.29"
 markdoc = { path = "../markdoc" }
+svgboard = { path = "../svgboard" }
 # Formula typesetting (LaTeX box trees) for `$…$` / `$$…$$` in the Markdown preview.
 texmath = { path = "../texmath" }
 # The TeX runtime (LaTeX sources, TFMs) embedded in the binary: the snapshot formulas start from.

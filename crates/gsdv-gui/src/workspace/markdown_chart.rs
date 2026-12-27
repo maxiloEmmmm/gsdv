@@ -25,7 +25,9 @@
 //!   期间继续画旧场景（大图 resize 时晚 1～2 帧）。
 
 use crate::workspace::chart_image::{self, ChartImages};
+use crate::workspace::markdown_board::BoardRasters;
 use crate::workspace::markdown_preview::{self, MarkdownBlock};
+use crate::workspace::math_raster::{MathRasters, RasterRequest};
 use crate::workspace::{chart_block, theme};
 use eframe::egui::{
     self, Color32, FontId, Frame, Label, Margin, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2,
@@ -437,6 +439,8 @@ pub(crate) enum MarkdownChartCommand {
     ReleaseGpu,
     /// mermaid / g6 块的新状态（拖动、滚动、缩放、焦点后的按键、g6 的选中 / 悬停；`DiagramViews::set`）。
     DiagramView(Box<crate::workspace::diagram_view::DiagramView>),
+    /// 画板的新视图（拖动、滚动、缩放；`BoardViews::set_browse`）。
+    BoardView(eguidiagram::view::Browse),
     /// g6 块交互后要重排（拖动结束、折叠 / 展开）：app 编号后派发后台，结果经 `AppEvent::DiagramRelaid` 回来。
     DiagramRelayout(Box<crate::workspace::diagram::RelayoutJob>),
     /// 图（chart / mermaid / g6 块）的键盘焦点变了（`true` = 点 `keys` 徽标后取得，`false` = 再点徽标 / Esc / 点别处后
@@ -493,6 +497,8 @@ pub(crate) struct MarkdownCharts {
     images: ChartImages,
     /// 同一文档里 ```` ```mermaid ```` / ```` ```g6 ```` 块的状态（与 chart 块共用同步、命令与 `file=` 观察）。
     diagrams: crate::workspace::diagram_view::DiagramViews,
+    /// 画板（```` ```svg ````）的浏览与过渡状态。
+    boards: crate::workspace::board_view::BoardViews,
 }
 
 impl std::fmt::Debug for MarkdownCharts {
@@ -509,7 +515,8 @@ impl MarkdownCharts {
     /// 标识不变的块保留结果与交互状态（不重新 prepare）；消失的块丢弃；同一位置的块原文被改动时
     /// 沿用旧图表与交互状态直到新结果到达。返回块集合是否变化。
     pub(crate) fn sync(&mut self, blocks: &[MarkdownBlock]) -> bool {
-        let diagrams_changed = self.diagrams.sync(blocks);
+        let boards_changed = self.boards.sync(blocks);
+        let diagrams_changed = self.diagrams.sync(blocks) || boards_changed;
         let mut sources = Vec::new();
         markdown_preview::collect_chart_blocks(blocks, &mut sources);
         let order: Vec<u64> = sources.iter().map(|block| block.id).collect();
@@ -531,7 +538,9 @@ impl MarkdownCharts {
 
     /// 块是否还在文档里。
     pub(crate) fn contains(&self, id: u64) -> bool {
-        self.blocks.entries.contains_key(&id) || self.diagrams.contains(id)
+        self.blocks.entries.contains_key(&id)
+            || self.diagrams.contains(id)
+            || self.boards.contains(id)
     }
 
     /// 换了一篇文档：丢掉图块的状态与绘制缓存（新文档的图不从上一篇的图过渡，g6 按首次显示播 enter）。
@@ -539,11 +548,12 @@ impl MarkdownCharts {
     /// 示例：`DocumentLoaded` 载入另一个文件 -> 调用一次，随后的 `sync` 把新块当作新块。
     pub(crate) fn forget_diagrams(&mut self) {
         self.diagrams.forget();
+        self.boards = Default::default();
     }
 
     /// 是否是图块（mermaid / g6：`file=` 改动时重新解析文档，而不是重建图表）。
     pub(crate) fn is_diagram(&self, id: u64) -> bool {
-        self.diagrams.contains(id)
+        self.diagrams.contains(id) || self.boards.contains(id)
     }
 
     /// g6 块的重排派发前编号（`DiagramRelayout` 命令处理里调用）；块已消失时返回 `None`。
@@ -661,6 +671,9 @@ impl MarkdownCharts {
             // 图块：缩放变了时块高度跟着变（浏览控件的高度随缩放）。
             return self.diagrams.set(id, *view);
         }
+        if let MarkdownChartCommand::BoardView(browse) = command {
+            return self.boards.set_browse(id, browse);
+        }
         let Some(entry) = self.blocks.entries.get_mut(&id) else {
             return false;
         };
@@ -681,6 +694,7 @@ impl MarkdownCharts {
                 false
             }
             MarkdownChartCommand::DiagramView(_)
+            | MarkdownChartCommand::BoardView(_)
             | MarkdownChartCommand::DiagramFocus(_)
             | MarkdownChartCommand::DiagramRelayout(_) => false,
         }
@@ -775,9 +789,38 @@ pub(crate) struct ChartRenderContext<'a> {
     /// The one figure of the full-screen view and the space it fills; None in a text, where a click
     /// opens that view.
     full: Option<Vec2>,
+    /// 画板的纹理（[`Self::with_rasters`]）；没有时画板不画。
+    rasters: Option<BoardRasters<'a>>,
 }
 
 impl<'a> ChartRenderContext<'a> {
+    /// 画板从 app 的纹理缓存取像素；缺的由 [`Self::take_raster_requests`] 交出。
+    pub(crate) fn with_rasters(mut self, cache: &'a MathRasters, ctx: &egui::Context) -> Self {
+        self.rasters = Some(BoardRasters::new(cache, ctx));
+        self
+    }
+
+    /// 画画板时用纹理；没有纹理缓存的宿主 -> `None`（什么都不画）。
+    pub(crate) fn with_board_rasters<T>(
+        &mut self,
+        draw: impl FnOnce(&mut BoardRasters<'a>) -> T,
+    ) -> Option<T> {
+        self.rasters.as_mut().map(draw)
+    }
+
+    /// 本 pass 画板缺的纹理（调用方投递成 `AppEvent::MathRaster`）；取一次。
+    pub(crate) fn take_raster_requests(&mut self) -> Vec<RasterRequest> {
+        self.rasters
+            .take()
+            .map(BoardRasters::into_requests)
+            .unwrap_or_default()
+    }
+
+    /// 画板的状态（浏览、过渡）。
+    pub(crate) fn boards_mut(&mut self) -> &mut crate::workspace::board_view::BoardViews {
+        &mut self.charts.boards
+    }
+
     /// Draw for the full-screen view of `size`, e.g. `.with_full(Some(vec2(1500, 900)))`.
     pub(crate) fn with_full(mut self, size: Option<Vec2>) -> Self {
         self.full = size;
@@ -801,6 +844,7 @@ impl<'a> ChartRenderContext<'a> {
             surface: None,
             diagram_focus: None,
             full: None,
+            rasters: None,
         }
     }
 

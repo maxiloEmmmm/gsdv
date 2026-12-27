@@ -12,6 +12,7 @@ use super::remote::{
     dispatch_remote_api_request_once, json_payload, query_payload, remote_error_response,
     remote_internal_error, run_remote_agent_session_socket, stream_changed_snapshots,
 };
+use super::remote_board::{BoardFeed, PageBoard};
 use super::terminal_host::TerminalRemoteKey;
 use crate::data::{AppLanguage, WorkspaceActivity};
 use crate::nmk_ledger::EnvironmentPause;
@@ -132,8 +133,9 @@ pub enum NmkApiPayload {
     Overview(Option<Arc<Overview>>),
     /// An action was carried out; for one that opened a document's N, that N, e.g. Some("n3").
     Done(Option<String>),
-    /// The agent's activity and panels with the state they were read at; None when unchanged.
-    Panels(Option<(PanelState, NmkPanels)>),
+    /// The agent's activity and panels with the state they were read at and the workspace they are in;
+    /// None when unchanged.
+    Panels(Option<(PanelState, PathBuf, NmkPanels)>),
     /// The image file is shown in a panel of the agent, so the page may have it.
     PanelImage(PathBuf),
 }
@@ -488,6 +490,21 @@ pub enum NmkPanelBlock {
         /// What it is drawn from: a chart's spec with its rows and a g6 fence as JSON, a mermaid
         /// fence's text, the path of an image file ("" while it is not there yet).
         source: String,
+    },
+    /// A drawing board as it is written. It never leaves gsdv: [`BoardFeed`] makes a [`Self::Board`]
+    /// of it, and it cannot be serialised.
+    #[serde(skip)]
+    Drawing {
+        /// The fence's info string, e.g. "svg".
+        info: String,
+        /// What is in the fence.
+        source: String,
+    },
+    /// A drawing board in the form the page shows.
+    Board {
+        /// The drawing and the way there from the version before.
+        #[serde(flatten)]
+        board: PageBoard,
     },
 }
 
@@ -911,7 +928,8 @@ async fn run_nmk_panel_socket(
     let mut interval = tokio::time::interval(NMK_PANEL_POLL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut since = None;
-    let mut last = String::new();
+    let mut last = None;
+    let mut boards = BoardFeed::default();
     loop {
         tokio::select! {
             _ = interval.tick() => {
@@ -922,17 +940,24 @@ async fn run_nmk_panel_socket(
                 else {
                     break;
                 };
-                let Some((state, panels)) = panels else {
+                let Some((state, workspace, panels)) = panels else {
                     continue;
                 };
                 since = Some(state);
-                let Ok(payload) = serde_json::to_string(&panels) else {
-                    break;
-                };
-                if payload == last {
+                if last.as_ref() == Some(&panels) {
                     continue;
                 }
-                last.clone_from(&payload);
+                last = Some(panels.clone());
+                // Drawings are parsed here, on a thread of their own.
+                let filled = crate::task::spawn_blocking(move || {
+                    let mut panels = panels;
+                    boards.fill(&mut panels, &workspace);
+                    (boards, serde_json::to_string(&panels))
+                });
+                let Ok((back, Ok(payload))) = filled.await else {
+                    break;
+                };
+                boards = back;
                 if socket.send(Message::Text(payload.into())).await.is_err() {
                     break;
                 }
@@ -1059,8 +1084,8 @@ fn push_panel_block(block: &PanelBlock, out: &mut Vec<NmkPanelBlock>) {
     }
 }
 
-/// Split Markdown at its chart, G6 and Mermaid fences: the text between them stays Markdown,
-/// each fence becomes a figure with its text.
+/// Split Markdown at its chart, G6, Mermaid and drawing fences: the text between them stays Markdown,
+/// each fence becomes a figure or a drawing with its text.
 ///
 /// Example: "# T\n\n```mermaid\ngraph LR\n```\n" -> [Md "# T\n\n", Figure mermaid "graph LR\n"].
 fn push_markdown(source: &str, out: &mut Vec<NmkPanelBlock>) {
@@ -1070,9 +1095,11 @@ fn push_markdown(source: &str, out: &mut Vec<NmkPanelBlock>) {
         let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = &event else {
             continue;
         };
-        let Some(kind) = figure_kind(info) else {
+        let board = markdoc::svg::is_svg_fence(info).then(|| info.to_string());
+        let kind = figure_kind(info);
+        if board.is_none() && kind.is_none() {
             continue;
-        };
+        }
         if range.start < start {
             continue;
         }
@@ -1084,9 +1111,12 @@ fn push_markdown(source: &str, out: &mut Vec<NmkPanelBlock>) {
                 _ => break,
             }
         }
-        out.push(NmkPanelBlock::Figure {
-            kind: kind.to_owned(),
-            source: body,
+        out.push(match board {
+            Some(info) => NmkPanelBlock::Drawing { info, source: body },
+            None => NmkPanelBlock::Figure {
+                kind: kind.unwrap_or_default().to_owned(),
+                source: body,
+            },
         });
         start = range.end;
     }

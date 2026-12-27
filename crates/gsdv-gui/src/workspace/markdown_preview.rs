@@ -102,6 +102,8 @@ pub(crate) enum MarkdownBlock {
     Chart(ChartBlock),
     /// ```` ```mermaid ```` 围栏块（见 `markdown_diagram`）。
     Diagram(crate::workspace::markdown_diagram::DiagramBlock),
+    /// 画板（```` ```svg ````，见 `markdown_board`）。
+    Board(crate::workspace::markdown_board::BoardBlock),
     /// 报告布局：`:::: row` / `::: col` / `::: box`（见 `markdoc::layout`）。
     Layout(layout::LayoutBlock),
     /// 块公式（`$$…$$`、```` ```math ````，见 `markdown_preview_math`）。
@@ -202,6 +204,7 @@ pub(crate) fn for_each_block<'a>(
             | MarkdownBlock::Image { .. }
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Diagram(_)
+            | MarkdownBlock::Board(_)
             | MarkdownBlock::Math(_)
             | MarkdownBlock::Tikz(_)
             | MarkdownBlock::Typst(_)
@@ -241,6 +244,7 @@ pub(crate) fn for_each_block_mut(
             | MarkdownBlock::Image { .. }
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Diagram(_)
+            | MarkdownBlock::Board(_)
             | MarkdownBlock::Math(_)
             | MarkdownBlock::Tikz(_)
             | MarkdownBlock::Typst(_)
@@ -679,6 +683,13 @@ fn end_tag(
                             ),
                         )
                     }
+                    Some(info) if markdoc::svg::is_svg_fence(&info) => {
+                        MarkdownBlock::Board(crate::workspace::markdown_board::BoardBlock::new(
+                            chart_occurrences.id(&info, &text),
+                            &info,
+                            text,
+                        ))
+                    }
                     language => MarkdownBlock::CodeBlock { language, text },
                 };
                 append_block(stack, block);
@@ -1018,6 +1029,15 @@ fn render_blocks_range(
                 Some(charts) => markdown_chart::render_chart_block(ui, chart, width, mode, charts),
                 None => render_code_block(ui, Some("chart"), &chart.source, width, mode),
             },
+            MarkdownBlock::Board(board) => {
+                crate::workspace::markdown_board::render_board(
+                    ui,
+                    board,
+                    width,
+                    mode,
+                    ctx.charts.as_deref_mut(),
+                );
+            }
             MarkdownBlock::Diagram(diagram) => {
                 ui.push_id(("markdown-diagram", diagram.id), |ui| {
                     crate::workspace::markdown_diagram::render_diagram_block(
@@ -1083,6 +1103,7 @@ fn block_spacing(block: &MarkdownBlock) -> f32 {
         MarkdownBlock::Image { .. }
         | MarkdownBlock::Chart(_)
         | MarkdownBlock::Diagram(_)
+        | MarkdownBlock::Board(_)
         | MarkdownBlock::Tikz(_)
         | MarkdownBlock::Typst(_)
         | MarkdownBlock::Layout(_) => 12.0,

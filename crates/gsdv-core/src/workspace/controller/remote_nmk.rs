@@ -311,7 +311,7 @@ impl WorkspaceController {
         }
         let panels = nmk_panels(self.panels.workspace(&path), &target.agent, activity);
         Ok(RemoteApiPayload::Nmk(NmkApiPayload::Panels(Some((
-            state, panels,
+            state, path, panels,
         )))))
     }
 

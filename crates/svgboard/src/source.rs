@@ -28,6 +28,18 @@ pub const MAX_SIDE: f32 = 16_384.0;
 
 /// The SVG namespace.
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
+/// Whether a link's address is code or a document of its own; a browser skips spaces and control
+/// characters in it. Example: " java\nscript:x()" -> true; "docs/a.md:12", "https://a.example" -> false.
+fn runs(link: &str) -> bool {
+    let plain = link
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace());
+    let plain = plain.collect::<String>().to_ascii_lowercase();
+    ["javascript:", "vbscript:", "data:"]
+        .iter()
+        .any(|scheme| plain.starts_with(scheme))
+}
+
 /// The namespace of `xlink:href`.
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 /// Start of the `id` of a group made here, e.g. "svgboard:7" -> the mark 7.
@@ -151,10 +163,20 @@ pub(crate) fn prepare(source: &str, options: &Options<'_>) -> Result<Prepared, E
     marker.references(root);
     let color = options.text_color.unwrap_or_default();
     let at = root.range().start + 1 + tag_length(&text[root.range().start + 1..]);
-    if root.attribute("color").is_none() {
+    // A board that gives itself its text colour was drawn for a background of its own: paper.
+    let own_color = root.attribute("color").is_some();
+    if !own_color {
         let [r, g, b] = color;
         let attribute = format!(" color=\"#{r:02x}{g:02x}{b:02x}\"");
         marker.inserts.push((at, attribute));
+    }
+    let styled = |node: Node<'_, '_>| node.is_text() && node.text().is_some_and(names_theme);
+    let follows_theme = !own_color
+        && document
+            .descendants()
+            .any(|node| styled(node) || node.attributes().any(|a| names_theme(a.value())));
+    if follows_theme {
+        marker.default_ink(root, at);
     }
     if let Some(side) = other_side(root) {
         marker.inserts.push((at, side));
@@ -180,10 +202,6 @@ pub(crate) fn prepare(source: &str, options: &Options<'_>) -> Result<Prepared, E
         done = *at;
     }
     marked.push_str(&text[done..]);
-    let styled = |node: Node<'_, '_>| node.is_text() && node.text().is_some_and(names_theme);
-    let follows_theme = document
-        .descendants()
-        .any(|node| styled(node) || node.attributes().any(|a| names_theme(a.value())));
     Ok(Prepared {
         text: loosened(&marked),
         marks,
@@ -237,6 +255,25 @@ struct Marker<'a, 'input> {
 }
 
 impl Marker<'_, '_> {
+    /// On the page's own background, what says no colour takes the page's text colour instead of black,
+    /// which nobody would see on a dark page. `at` is where the root's attributes begin. A mask still
+    /// starts from black, which hides. Example: `<text>A</text>` beside a `currentColor` line -> light on
+    /// dark.
+    fn default_ink(&mut self, root: Node<'_, '_>, at: usize) {
+        if root.attribute("fill").is_none() {
+            self.inserts.push((at, " fill=\"currentColor\"".to_owned()));
+        }
+        let masks = root
+            .descendants()
+            .filter(|node| node.has_tag_name((SVG_NS, "mask")) && node.attribute("fill").is_none());
+        for mask in masks {
+            let start = mask.range().start + 1;
+            let name = tag_length(&self.document.input_text()[start..]);
+            self.inserts
+                .push((start + name, " fill=\"#000\"".to_owned()));
+        }
+    }
+
     /// The line of a node in the source as it was given, from 1.
     fn line(&self, node: Node<'_, '_>) -> u32 {
         self.document.text_pos_at(node.range().start).row + self.above
@@ -358,7 +395,13 @@ impl Marker<'_, '_> {
                 }
             }
         }
-        let link = (name == "a").then(|| href(node)).flatten();
+        let mut link = (name == "a").then(|| href(node)).flatten();
+        if link.take_if(|link| runs(link)).is_some() {
+            let line = self.line(node);
+            self.notes.push(format!(
+                "line {line}: a link that runs something is left out"
+            ));
+        }
         let mark = Mark {
             id: node.attribute("id").map(str::to_owned),
             title: title_of(node),

@@ -89,3 +89,16 @@ fn block_set_renews_paired_blocks_and_drops_removed_ones() {
     assert!(set.sync(vec![(20, "b'"), (3, "c")], &[]));
     assert_eq!(set.entries.len(), 2);
 }
+
+#[test]
+fn figures_only_the_gui_draws_are_known_by_their_first_word() {
+    use crate::fence::is_gui_only;
+    use crate::svg::is_svg_fence;
+    for info in ["svg", "SVG file=plan.svg", "tikz", "typst"] {
+        assert!(is_gui_only(info), "{info}");
+    }
+    for info in ["", "svgx", "xml", "chart", "file=a.svg", "rust"] {
+        assert!(!is_gui_only(info), "{info}");
+    }
+    assert!(is_svg_fence("svg height=300") && !is_svg_fence("typst"));
+}

@@ -32,7 +32,8 @@ the pixels differ at 2x, up to 0.5 % at the edges of clips and emoji):
 - text in every installed font, Chinese and emoji within one line, bold, `text-anchor`,
   `letter-spacing`, `<tspan>`, `<textPath>`; it is drawn as outlines on both sides
 - style sheets with classes, ids, `>`, `:first-child` and variables; `currentColor` is the page's
-  text colour
+  text colour, and in a board that uses it also the colour of what names none; a root with a `color` of its own
+  is drawn for paper like a board without `currentColor`
 
 What an author sees different from a browser on the source itself:
 

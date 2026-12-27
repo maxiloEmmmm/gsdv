@@ -47,7 +47,7 @@ impl GsdvGuiApp {
         self.watch_document_diagrams(index);
     }
 
-    /// 登记 mermaid 块 `file=` 读过的文件（每次解析结果到达时替换；没有 `file=` 的块撤销登记）。
+    /// 登记 mermaid 块、画板 `file=` 与画板图片读过的文件（每次解析结果到达时替换；没有 `file=` 的块撤销登记）。
     ///
     /// 为什么每次都登记：`file=` 块的内容为空，文件改了块标识也不变，`sync` 看不出变化；版本戳只在
     /// 后台解析读文件时记下，重新解析后换成新戳，轮询才不会反复触发。
@@ -63,13 +63,19 @@ impl GsdvGuiApp {
             &view.markdown_preview_blocks,
             &mut diagrams,
         );
-        for block in diagrams {
+        let mut boards = Vec::new();
+        crate::workspace::markdown_board::collect_boards(
+            &view.markdown_preview_blocks,
+            &mut boards,
+        );
+        let deps = diagrams.iter().map(|block| (block.id, &block.deps));
+        for (id, deps) in deps.chain(boards.iter().map(|block| (block.id, &block.deps))) {
             self.chart_deps.track(
                 chart_deps::ChartDepOwner::Markdown {
                     workspace: workspace.path.clone(),
                 },
-                block.id,
-                block.deps.clone(),
+                id,
+                deps.clone(),
             );
         }
     }

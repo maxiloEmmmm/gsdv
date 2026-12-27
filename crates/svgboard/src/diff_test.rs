@@ -114,6 +114,35 @@ fn another_drawing_appears_over_the_old_one_without_a_gap() {
 }
 
 #[test]
+fn a_bar_that_grows_keeps_its_edge_and_words_are_not_stretched() {
+    let bar = change(
+        r#"<rect id="a" x="20" width="40" height="8"/>"#,
+        r#"<rect id="a" x="20" width="80" height="8"/>"#,
+    );
+    let [old, new] = [&bar.steps[0], &bar.steps[1]];
+    for at in [0.0, 0.3, 1.0] {
+        let (old, new) = (old.at(at).transform, new.at(at).transform);
+        let right = 60.0 + 40.0 * at;
+        for (edge, goal) in [
+            (old.apply(20.0, 0.0), 20.0),
+            (new.apply(20.0, 0.0), 20.0),
+            (old.apply(60.0, 0.0), right),
+            (new.apply(100.0, 0.0), right),
+        ] {
+            assert!((edge.0 - goal).abs() < 0.05, "{edge:?} {goal} at {at}");
+        }
+    }
+    let words = change(
+        r#"<text id="a" y="20">62%</text>"#,
+        r#"<text id="a" y="20">62% and more</text>"#,
+    );
+    for step in &words.steps {
+        let half = step.at(0.5).transform;
+        assert_eq!((half.a, half.d), (1.0, 1.0));
+    }
+}
+
+#[test]
 fn what_comes_and_goes_keeps_the_drawing_order() {
     let change = change(
         r#"<rect id="a" width="9" height="9"/><rect id="gone" width="8" height="8"/><rect id="b" width="7" height="7"/><rect id="top" width="6" height="6"/>"#,

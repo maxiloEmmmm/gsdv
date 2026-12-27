@@ -2516,6 +2516,20 @@ textarea {
   background: #fff;
 }
 
+.nmk-figure__notes {
+  padding: 4px 8px;
+  color: #8b929c;
+  font-size: 12px;
+}
+
+.nmk-figure__drawing--full .nmk-figure__notes {
+  display: none;
+}
+
+.nmk-figure__link {
+  cursor: pointer;
+}
+
 .nmk-figure__draw svg,
 .nmk-figure__draw img {
   display: block;

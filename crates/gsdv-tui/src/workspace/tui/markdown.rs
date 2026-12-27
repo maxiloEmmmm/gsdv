@@ -492,6 +492,7 @@ pub(super) fn draw_markdown_workbench(
     });
     match item.mode {
         MarkdownWorkbenchMode::Preview => {
+            item.charts.language = language;
             let mut charts = TuiChartRenderer {
                 workbench: key,
                 charts: &mut item.charts,

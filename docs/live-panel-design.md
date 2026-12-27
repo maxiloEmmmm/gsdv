@@ -269,7 +269,7 @@ watch 默认填自己的 id）。
 
 ### 8.6 图的全屏
 
-- 正文与面板里的图（chart、g6、mermaid；GUI 另有块公式、TikZ、Typst）单击就铺满整个窗口，Esc 或 × 回到原处；
+- 正文与面板里的图（chart、g6、mermaid；GUI 另有画板 ```` ```svg ````、块公式、TikZ、Typst）单击就铺满整个窗口，Esc 或 × 回到原处；
   按下后移动算拖动，不打开。`keys` 徽标和小地图上的单击照旧。
 - 正文里的单击只做这一件事：图例筛选、选中、折叠、复制源码都在全屏里点。悬停、拖动、滚轮两处相同。
 - 全屏是盖在最上面的一个面板（`Panel::full`），内容是只有这一个围栏块的 Markdown（`panel/figure.rs`，引用的文件
@@ -363,4 +363,15 @@ gsdv-panel，且面板只有一个 md 块（标题、```text ASCII 流程、表�
 - `/api/nmk/agent/panel/ws` 的 figure 块带 `kind` 和 `source`：chart 是并入数据行的 G2 spec，g6、mermaid 是围栏正文，image 是文件路径。图片经 `/api/nmk/agent/panel/image` 取，只给该 agent 打开着的 panel 里有的那个文件，且内容须是 png / jpeg / gif / webp。
 - `web/src/figures/`：`expression.js` 解释我们的表达式（解析后遍历，不执行 JavaScript）；`spec.js` 把 spec 换成 AntV G2 5 / G6 5 的选项（表达式变函数、ISO 日期、深色主题、`flow` / `breathe` / `ripple`、同两点间的多条边等差别都在这里）；`draw.js` 按需加载库并画。源码变了原地更新，标记移到新值。
 - `components/NmkFigure.jsx`：单击铺满整页（图可拖动、缩放），Esc 或 × 返回；拖动不算单击；画不出来时显示原因。
-- 不画的：`file=` 引用、公式、TikZ、Typst 仍显示源码。
+- 不画的：`file=` 引用（画板除外）、公式、TikZ、Typst 仍显示源码。
+
+## 画板 ```` ```svg ````
+
+LLM 用 SVG 随便画，每次给整份；没有单独的 panel 块类型，围栏在文档和 `md` 块里都能用，`file=` 相对文档（面板里相对工作区）。
+
+- **一份解析**：`crates/svgboard` 把源码读成 `Scene`（层、提示、链接、警告）。桌面画它的光栅，网页放它的规范化文档 `Scene::to_svg`，两边是同一张图；网页没有解析器，也拿不到源码。终端只有一行 `[gui中查看]`（英文界面 `[View in the GUI]`，TikZ、Typst 同样）。基准见 `crates/svgboard/README.md`。
+- **动**：同一位置来了新版本，`svgboard::diff` 按 `id` 给出每层的一步（移动、渐变换图、出现、消失），450 ms；走到一半又来新的，从当下的位置接着走（`svgboard::play`，网页 `figures/board.js` 是同样的规则）。形状变了大小，边对边伸缩；带字的层只移动、不拉伸。源码没变什么都不做。
+- **桌面**：`markdown_board.rs` 是一个文档（一个面板）的画板状态，`board_view.rs` 管时间、指针、平移缩放；各层在 blocking 池上光栅，纹理进 app 唯一的 `MathRasters`，由 GPU 按层合成，动画中不重新光栅。
+- **网页**：面板的 socket 发 `type: "board"` 块（`remote_board.rs`）：版本号、文档（同一连接只发一次）、与上一版之间的步骤。文档里没有脚本、事件属性、外部地址；会执行东西的链接（`javascript:` 等）在解析时就去掉。网页上只有网址可以点开。
+- **底色**：用了 `currentColor` 的画板直接画在页面上，没写颜色的部分取页面文字颜色；其余画在白纸上。
+- **错误**：桌面显示原因、行号和源码，网页显示原因和行号；画不出的部分（如 `<foreignObject>`）在图下小字说明。`chart-check` 同样检查 ```` ```svg ```` 块和 `.svg` 文件。

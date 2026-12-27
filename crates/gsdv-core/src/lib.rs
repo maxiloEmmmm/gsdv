@@ -2,6 +2,7 @@
 pub mod agent;
 pub mod agent_status_hook;
 pub mod ago;
+pub mod board;
 pub mod claude_provider;
 pub mod codex_config;
 pub mod data;

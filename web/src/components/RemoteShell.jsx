@@ -14,7 +14,7 @@ import { sessionEvents } from "../sessionEvents";
 import { withSessionMarkdown } from "../sessionMarkdown";
 import { renderSessionMermaid } from "../sessionMermaid";
 import NmkPage, { keptFolds } from "./NmkPage.jsx";
-import { renderNmkPanel, renderPanelTabs, shownPanel } from "./NmkPanels.jsx";
+import { keepBoards, renderNmkPanel, renderPanelTabs, shownPanel } from "./NmkPanels.jsx";
 
 /**
  * Max distance from the bottom (px) at which the session view keeps following.
@@ -1940,7 +1940,7 @@ export default defineComponent({
         }
         try {
           const payload = JSON.parse(event.data);
-          const next = Array.isArray(payload?.panels) ? payload.panels : [];
+          const next = keepBoards(tab.panels, Array.isArray(payload?.panels) ? payload.panels : []);
           tab.panelId = shownPanel(tab.panels, next, tab.panelId);
           tab.panels = next;
           tab.binding.agent.activity = payload?.activity;

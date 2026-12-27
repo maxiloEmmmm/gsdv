@@ -92,6 +92,7 @@ const messages = new Map([
   ["Panel", ["面板", "パネル"]],
   ["Close panel", ["关闭面板", "パネルを閉じる"]],
   ["Loading", ["加载中", "読み込み中"]],
+  ["Not drawn", ["没画出来", "描画されないもの"]],
   ["This figure cannot be drawn", ["这张图画不出来", "この図は描画できません"]],
   ["Close figure", ["关闭图", "図を閉じる"]],
   ["Main dialogue", ["主对话", "メイン対話"]],

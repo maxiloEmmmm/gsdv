@@ -44,7 +44,16 @@ pub struct FenceAttrs {
 /// 不认识的词与键忽略（例如 ```` ```chart json ````）。示例：`chart file="my charts/a.json"` ->
 /// `file = Some("my charts/a.json")`。
 pub fn fence_attrs(info: &str) -> FenceAttrs {
-    let mut attrs = FenceAttrs::default();
+    FenceAttrs {
+        file: fence_attr(info, "file"),
+    }
+}
+
+/// 围栏 info 里属性 `name` 的值（不分大小写，写了几次取最后一次；空的不算）。
+///
+/// 示例：`("svg file=a.svg base=\"my docs\"", "base")` -> `Some("my docs")`；`("svg", "base")` -> `None`。
+pub fn fence_attr(info: &str, name: &str) -> Option<String> {
+    let mut found = None;
     let rest = info.trim_start();
     let mut rest = rest.find(char::is_whitespace).map_or("", |at| &rest[at..]);
     loop {
@@ -75,11 +84,11 @@ pub fn fence_attrs(info: &str) -> FenceAttrs {
                 value
             }
         };
-        if key.eq_ignore_ascii_case("file") && !value.trim().is_empty() {
-            attrs.file = Some(value.trim().to_string());
+        if key.eq_ignore_ascii_case(name) && !value.trim().is_empty() {
+            found = Some(value.trim().to_string());
         }
     }
-    attrs
+    found
 }
 
 /// 块内容或围栏属性是否可能引用外部文件（`file=` 或 fetch 数据）。没有时 [`resolve`] 原样返回内容。
@@ -177,22 +186,34 @@ pub fn resolve(source: &str, attrs: &FenceAttrs, origin: Option<&Origin>) -> Res
 /// 示例：`resolve_text("d/x.mmd", Some(&origin), MAX_SPEC_BYTES, "diagram file")` -> 文件内容；
 /// `"https://x/a.mmd"` -> `Err("https://x/a.mmd: remote data is not supported …")`。
 pub fn resolve_text(file: &str, origin: Option<&Origin>, max: u64, what: &str) -> Resolution {
+    let (result, deps) = resolve_bytes(file, origin, max, what);
+    let result = result.and_then(|bytes| {
+        String::from_utf8(bytes).map_err(|_| format!("{}: {what} is not UTF-8 text", file.trim()))
+    });
+    Resolution { result, deps }
+}
+
+/// 同 [`resolve_text`]，内容不限于文字（画板 ```` ```svg ```` 里的图片）；返回内容与读过的文件。
+///
+/// 示例：`("d/a.png", Some(&origin), 20 MB, "picture")` -> 它的字节；`"../../etc/passwd"` -> `Err(… outside …)`。
+pub fn resolve_bytes(
+    file: &str,
+    origin: Option<&Origin>,
+    max: u64,
+    what: &str,
+) -> (Result<Vec<u8>, String>, Vec<Dep>) {
     let mut resolver = Resolver {
         origin,
         sandbox: None,
         deps: Vec::new(),
     };
-    let mut run = || -> Result<String, String> {
+    let mut run = || {
         let base = resolver.sandbox()?.base.clone();
         let path = resolver.locate(file, &base)?;
-        let bytes = read_bounded(&path, max, file.trim(), what)?;
-        String::from_utf8(bytes).map_err(|_| format!("{}: {what} is not UTF-8 text", file.trim()))
+        read_bounded(&path, max, file.trim(), what)
     };
     let result = run();
-    Resolution {
-        result,
-        deps: resolver.deps,
-    }
+    (result, resolver.deps)
 }
 
 /// 文本块（```` ```mermaid ````）的 `file=`：没有 `file=` 时返回 `None`（用块内源码）；有时读文件

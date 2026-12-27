@@ -1,3 +1,4 @@
+import { markRaw } from "vue";
 import NmkFigure from "./NmkFigure.jsx";
 import { renderSessionMarkdown } from "../sessionMarkdown";
 
@@ -59,9 +60,36 @@ function renderBlock(block, index, agent) {
       </pre>
     );
   }
+  if (block.type === "board") {
+    return <NmkFigure key={`${index}:board`} kind="board" source={block} />;
+  }
   return (
     <NmkFigure key={`${index}:${block.kind}`} kind={block.kind} source={figureSource(block, agent)} />
   );
+}
+
+/**
+ * `next` with the drawing boards the page has already: a board's document is sent once, later messages
+ * name only its version.
+ *
+ * Example: version 7 shown, [{ type: "board", version: 7, svg: null }] -> the block with its document.
+ */
+export function keepBoards(panels, next) {
+  const known = new Map();
+  for (const block of panels.flatMap((panel) => panel.blocks ?? [])) {
+    if (block.type === "board") {
+      known.set(block.version, block);
+    }
+  }
+  const keep = (block) => {
+    if (block.type !== "board") {
+      return block;
+    }
+    const old = known.get(block.version);
+    // A restarted gsdv counts from the beginning: a document it sends is the one that holds.
+    return old && !block.error && (!block.svg || block.svg === old.svg) ? old : markRaw(block);
+  };
+  return next.map((panel) => ({ ...panel, blocks: (panel.blocks ?? []).map(keep) }));
 }
 
 /**

@@ -122,18 +122,25 @@ pub(crate) fn layout_blocks(
     ctx: Option<&egui::Context>,
     origin: Option<&Origin>,
 ) {
-    layout_blocks_themed(blocks, ctx, origin, false);
+    let place = gsdv_core::board::Place {
+        document: origin.cloned(),
+        workspace: None,
+    };
+    layout_blocks_themed(blocks, ctx, &place, false);
 }
 
-/// 同 [`layout_blocks`]，`dark`：界面是深色（没写 `theme` 的 g6 图按 G6 暗色主题解析）。
+/// 同 [`layout_blocks`]，并读好画板（```` ```svg ````，[`crate::workspace::markdown_board::read_boards`]）；`dark`：
+/// 界面是深色（没写 `theme` 的 g6 图按 G6 暗色主题解析）。
 ///
 /// 示例：深色模式下一个 ```` ```g6 ```` 块 -> 黑底、浅色标签的几何。
 pub(crate) fn layout_blocks_themed(
     blocks: &mut [MarkdownBlock],
     ctx: Option<&egui::Context>,
-    origin: Option<&Origin>,
+    place: &gsdv_core::board::Place,
     dark: bool,
 ) {
+    crate::workspace::markdown_board::read_boards(blocks, place, dark);
+    let origin = place.document.as_ref();
     for_each_block_mut(blocks, &mut |block| {
         if let MarkdownBlock::Diagram(diagram) = block {
             let (layout, deps) = layout_one(diagram, ctx, origin, dark);
@@ -189,7 +196,7 @@ pub(crate) fn fit(natural: egui::Vec2, available: f32) -> (f32, egui::Vec2) {
 /// 动效推进与否。示例：`view_options(false).visible` -> `false`（流动停住、不约下一帧）。
 /// `full` is the space of the full-screen view, which the figure fills; only there the participants of
 /// a sequence diagram stay at the top, in a text or panel the figure moves as one picture.
-fn view_options(visible: bool, full: Option<egui::Vec2>) -> eguidiagram::view::Options {
+pub(crate) fn view_options(visible: bool, full: Option<egui::Vec2>) -> eguidiagram::view::Options {
     let base = eguidiagram::view::Options::default();
     eguidiagram::view::Options {
         visible,
@@ -342,7 +349,7 @@ fn render_browse(
 
 /// Fade the sides at which the figure goes on beyond its window. Example: a sequence diagram of 900
 /// points in a window of 480 -> its bottom; dragged to the end -> its top.
-fn fade_cut_sides(
+pub(crate) fn fade_cut_sides(
     ui: &Ui,
     rect: egui::Rect,
     browse: &eguidiagram::view::Browse,

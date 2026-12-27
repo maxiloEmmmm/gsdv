@@ -3,6 +3,7 @@
  * needs it.
  */
 import { renderMermaid } from "../sessionMermaid";
+import { drawBoard } from "./board";
 import { chartOptions, graphOptions } from "./spec";
 
 /** Height of a graph on the page before its shape is known, and the most it takes there. */
@@ -138,7 +139,7 @@ async function drawImage(element, source) {
   return { update: load, resize: () => {}, destroy: () => element.replaceChildren() };
 }
 
-const DRAW = { chart: drawChart, g6: drawGraph, mermaid: drawMermaid, image: drawImage };
+const DRAW = { chart: drawChart, g6: drawGraph, mermaid: drawMermaid, image: drawImage, board: drawBoard };
 
 /**
  * Draws a figure and returns how to give it another source, fit it to its element and drop it.

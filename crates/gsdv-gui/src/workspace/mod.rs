@@ -1,5 +1,6 @@
 mod app;
 pub(crate) use gsdv_core::chart_block;
+mod board_view;
 mod bold_fonts;
 mod chart_image;
 mod diagram;
@@ -15,6 +16,7 @@ mod i18n;
 mod live_panel;
 mod live_panel_math;
 mod local_image;
+mod markdown_board;
 mod markdown_chart;
 mod markdown_diagram;
 mod markdown_math;

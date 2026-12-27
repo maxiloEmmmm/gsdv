@@ -4,18 +4,18 @@ use crate::layout;
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use std::collections::{HashMap, HashSet};
 
-/// 只在 GUI 里绘制的围栏块（```` ```tikz ````、```` ```typst ````）在终端里代替整块的一行占位文字；
-/// 其他围栏 `None`。TUI 渲染与 Live Panel 宽度测量都按它决定，两处一致。
+/// 终端里代替一个只在 GUI 里绘制的围栏块的一行文字（粗体，独占一行）；宿主按界面语言翻译
+/// （中文 `[gui中查看]`），Live Panel 的宽度测量按这份最长的写法计宽。
+pub const GUI_ONLY: &str = "[View in the GUI]";
+
+/// 围栏块是不是只在 GUI 里绘制：```` ```tikz ````、```` ```typst ````、```` ```svg ````。TUI 渲染与 Live
+/// Panel 宽度测量都按它决定，两处一致。
 ///
-/// 示例：`"tikz"` -> `Some("[TikZ@gui]")`；`"typst"` -> `Some("[Typst@gui]")`；`"rust"` -> `None`。
-pub fn gui_only_placeholder(info: &str) -> Option<&'static str> {
-    if crate::tikz::is_tikz_fence(info) {
-        Some(crate::tikz::TIKZ_PLACEHOLDER)
-    } else if crate::typst::is_typst_fence(info) {
-        Some(crate::typst::TYPST_PLACEHOLDER)
-    } else {
-        None
-    }
+/// 示例：`"tikz"`、`"svg file=a.svg"` -> `true`；`"rust"` -> `false`。
+pub fn is_gui_only(info: &str) -> bool {
+    crate::tikz::is_tikz_fence(info)
+        || crate::typst::is_typst_fence(info)
+        || crate::svg::is_svg_fence(info)
 }
 
 /// 文档中的一个围栏代码块（未经渲染器筛选），用于宿主在后台预处理。

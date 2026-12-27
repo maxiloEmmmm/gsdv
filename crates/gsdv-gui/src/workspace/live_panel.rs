@@ -388,6 +388,8 @@ pub(crate) enum LivePanelRequest {
         key: String,
         hash: u64,
         text: String,
+        /// 文字里的画板从哪里找图片与 `file=`（盖在面板上的文档有自己的文件）。
+        place: gsdv_core::board::Place,
     },
 }
 
@@ -621,7 +623,12 @@ impl LivePanelRequest {
                     scene,
                 }
             }
-            LivePanelRequest::ParseMarkdown { key, hash, text } => {
+            LivePanelRequest::ParseMarkdown {
+                key,
+                hash,
+                text,
+                place,
+            } => {
                 let mut blocks = markdown_preview::parse(&text);
                 // 图块在后台布局（与文档预览同一个渲染器）；没写 `theme` 的 g6 图跟随面板的深浅。
                 let dark = vizshape::style::parse_color(background).is_some_and(|c| {
@@ -630,7 +637,7 @@ impl LivePanelRequest {
                 crate::workspace::markdown_diagram::layout_blocks_themed(
                     &mut blocks,
                     fonts,
-                    None,
+                    &place,
                     dark,
                 );
                 LivePanelViewEvent::MarkdownParsed { key, hash, blocks }
@@ -639,7 +646,34 @@ impl LivePanelRequest {
     }
 }
 
+/// Where a panel's text finds pictures and `file=`: a document beside its file, any other text in the
+/// workspace. Example: the panel of /w/docs/a.md -> beside it; "report" in /w -> /w.
+fn place_of(scope: &str, panel: &Panel) -> gsdv_core::board::Place {
+    let workspace = std::path::PathBuf::from(scope);
+    match &panel.document {
+        Some(document) => gsdv_core::board::Place {
+            document: Some(termchart::source::Origin {
+                file: document.path.clone(),
+                workspace: Some(workspace),
+            }),
+            workspace: None,
+        },
+        None => gsdv_core::board::Place {
+            document: None,
+            workspace: Some(workspace),
+        },
+    }
+}
+
 impl LivePanelView {
+    /// The theme changed: figures take their colours when the text is parsed, so parse it again.
+    pub(crate) fn theme_changed(&mut self) {
+        self.seen = None;
+        for text in self.markdown.values_mut() {
+            text.requested = false;
+        }
+    }
+
     /// 面板模型变化时同步派生状态（事件阶段调用，版本不变时直接返回）。
     ///
     /// 返回是否有可见变化；需要后台的工作放进 `requests`。
@@ -698,6 +732,7 @@ impl LivePanelView {
                                 key,
                                 hash,
                                 text: text.to_string(),
+                                place: place_of(scope, panel),
                             });
                         }
                     }
@@ -2061,7 +2096,8 @@ fn render_markdown(
         .with_gpu(chart_gpu)
         .with_surface(surface)
         .with_diagram_focus(focused)
-        .with_full(full);
+        .with_full(full)
+        .with_rasters(ctx.math_rasters, ui.ctx());
     // 公式状态是整个面板一份（块里的序号已按面板顺序编好）。
     let mut preview_ctx = markdown_preview::PreviewRenderContext {
         charts: Some(&mut chart_ctx),
@@ -2072,6 +2108,7 @@ fn render_markdown(
         full,
     };
     markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, &mut preview_ctx);
+    out.math_requests.extend(chart_ctx.take_raster_requests());
     let (commands, next_frame) = chart_ctx.finish();
     if let Some(math) = math {
         out.math_requests.extend(math.into_requests());

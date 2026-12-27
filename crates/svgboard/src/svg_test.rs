@@ -28,7 +28,7 @@ fn nothing_in_it_runs_or_leads_outside() {
     let scene = board(
         r##"<script>alert(1)</script><style>@import url(http://x/y.css); .a{fill:url(http://x/z)}</style>
         <foreignObject><img src="x" onerror="alert(2)"/></foreignObject><rect class="a" onclick="alert(3)" width="9" height="9"/>
-        <a href="javascript:alert(4)"><g id="a&quot; onload=&quot;x"><title>&lt;/title&gt;&lt;script&gt;alert(5)</title><rect width="9" height="9"/></g></a>
+        <a href=" java&#10;Script:alert(4)"><g id="a&quot; onload=&quot;x"><title>&lt;/title&gt;&lt;script&gt;alert(5)</title><rect width="9" height="9"/></g></a>
         <image href="http://x/y.png" width="9" height="9"/><text y="30">&lt;b onx=1&gt;</text>"##,
     );
     let svg = scene.to_svg("b1-");
@@ -45,9 +45,9 @@ fn nothing_in_it_runs_or_leads_outside() {
     ] {
         assert!(!svg.contains(word), "{word} in {svg}");
     }
-    // The link is only data: the page decides what it opens.
-    assert!(svg.contains(r#"data-link="javascript:alert(4)""#));
-    assert!(!svg.contains(" href=\"javascript"));
+    assert!(!svg.contains("javascript"));
+    let left_out = |note: &String| note.contains("a link that runs something is left out");
+    assert!(scene.notes.iter().any(left_out), "{:?}", scene.notes);
     assert!(svg.contains("<title>&lt;/title&gt;&lt;script&gt;alert(5)</title>"));
 }
 

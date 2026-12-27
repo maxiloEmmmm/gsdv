@@ -1,4 +1,5 @@
 import { defineComponent, onBeforeUnmount, onMounted, ref, shallowRef, Teleport, watch } from "vue";
+import { webAddress } from "../figures/board";
 import { drawFigure } from "../figures/draw";
 import { t } from "../i18n.js";
 
@@ -14,7 +15,7 @@ const FigureDrawing = defineComponent({
   name: "FigureDrawing",
   props: {
     kind: { type: String, required: true },
-    source: { type: String, required: true },
+    source: { type: [String, Object], required: true },
     full: { type: Boolean, default: false },
   },
   setup(props) {
@@ -76,7 +77,17 @@ const FigureDrawing = defineComponent({
 
     return () => (
       <div class={["nmk-figure__drawing", props.full && "nmk-figure__drawing--full"]}>
-        <div class="nmk-figure__draw" ref={element} hidden={Boolean(error.value)} />
+        <div
+          class="nmk-figure__draw"
+          ref={element}
+          hidden={Boolean(error.value)}
+          onClick={(event) => {
+            const address = webAddress(event.target);
+            if (address) {
+              window.open(address, "_blank", "noopener,noreferrer");
+            }
+          }}
+        />
         {error.value ? (
           <pre class="nmk-figure__error">
             {t("This figure cannot be drawn")}: {error.value}
@@ -88,8 +99,9 @@ const FigureDrawing = defineComponent({
 });
 
 /**
- * A figure of a Live Panel (chart, g6, mermaid, image). A click shows it over the whole page, where a
- * graph can be dragged and zoomed; Esc or × leads back. A drag is not a click.
+ * A figure of a Live Panel: chart, g6, mermaid, image, or a drawing board, whose `source` is the block.
+ * A click shows it over the whole page, where a graph can be dragged and zoomed; Esc or × leads back. A
+ * drag is not a click, and a click on a web link of a board opens that.
  *
  * Example: a chart block -> the chart in the panel; clicked -> the same chart as large as the page.
  */
@@ -97,7 +109,7 @@ export default defineComponent({
   name: "NmkFigure",
   props: {
     kind: { type: String, required: true },
-    source: { type: String, required: true },
+    source: { type: [String, Object], required: true },
   },
   setup(props) {
     const full = ref(false);
@@ -129,7 +141,7 @@ export default defineComponent({
         onPointerup={(event) => {
           const near = pressed && Math.hypot(event.clientX - pressed[0], event.clientY - pressed[1]) <= CLICK_SLOP;
           pressed = null;
-          if (near && props.source) {
+          if (near && props.source && !webAddress(event.target)) {
             full.value = true;
           }
         }}

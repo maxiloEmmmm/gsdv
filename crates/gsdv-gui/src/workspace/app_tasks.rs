@@ -107,6 +107,10 @@ impl GsdvGuiApp {
                 .find(|slot| slot.id == ws)
                 .and_then(|slot| slot.document.absolute_path.as_deref()),
         );
+        let place = gsdv_core::board::Place {
+            document: origin,
+            workspace: None,
+        };
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let result = gsdv_core::task::spawn_blocking(move || {
                 let source_hash = markdown_text_hash(&text);
@@ -116,7 +120,7 @@ impl GsdvGuiApp {
                 markdown_diagram::layout_blocks_themed(
                     &mut preview_blocks,
                     Some(&fonts),
-                    origin.as_ref(),
+                    &place,
                     dark,
                 );
                 (source_hash, outline_entries, preview_blocks)
@@ -144,7 +148,10 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let fonts = self.egui_ctx.clone();
         let dark = self.ctl.workspace.theme_mode == theme::ThemeMode::Dark;
-        let origin = self.ctl.markdown_origin(Some(&absolute));
+        let place = gsdv_core::board::Place {
+            document: self.ctl.markdown_origin(Some(&absolute)),
+            workspace: None,
+        };
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let result = match tokio::fs::read_to_string(&absolute).await {
                 Ok(text) => gsdv_core::task::spawn_blocking(move || {
@@ -152,7 +159,7 @@ impl GsdvGuiApp {
                     markdown_diagram::layout_blocks_themed(
                         &mut preview_blocks,
                         fonts.as_ref(),
-                        origin.as_ref(),
+                        &place,
                         dark,
                     );
                     LoadedDocument {

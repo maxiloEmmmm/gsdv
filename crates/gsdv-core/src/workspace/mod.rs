@@ -12,6 +12,7 @@ pub mod outline;
 pub mod palette;
 pub mod quick_entries;
 pub mod remote;
+pub mod remote_board;
 pub mod remote_nmk;
 pub mod terminal_host;
 pub mod terminal_sessions;

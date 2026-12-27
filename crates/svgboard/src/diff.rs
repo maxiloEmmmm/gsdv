@@ -47,6 +47,8 @@ pub struct Step {
     pub side: Side,
     /// Its number there: [`Scene::layers`], and `data-layer` of [`Scene::to_svg`].
     pub index: usize,
+    /// For a layer of the new version that was there before: its number in the old one.
+    pub before: Option<usize>,
     /// Applied to the layer as it stands in its version, at the start.
     pub from: Affine,
     /// The same at the end.
@@ -87,6 +89,21 @@ impl Transition {
 }
 
 impl Step {
+    /// A layer that stays as it is in its version.
+    pub(crate) fn still(kind: StepKind, side: Side, index: usize, layer: &Layer) -> Self {
+        Self {
+            kind,
+            side,
+            index,
+            before: None,
+            from: Affine::IDENTITY,
+            to: Affine::IDENTITY,
+            pivot: layer.bounds.center(),
+            opacity: (layer.opacity, layer.opacity),
+            fade: (0.0, 1.0),
+        }
+    }
+
     /// The layer when the change is `at` (0 to 1) of its way; easing is the host's. Example: a circle
     /// that goes 160 to the right, at 0.5 -> drawn 80 left of its new place.
     pub fn at(&self, at: f32) -> Frame {
@@ -145,7 +162,7 @@ pub fn diff(old: &Scene, new: &Scene) -> Transition {
             let layer = &old.layers[*index];
             steps.push(Step {
                 opacity: (layer.opacity, 0.0),
-                ..still(StepKind::Exit, Side::Old, *index, layer)
+                ..Step::still(StepKind::Exit, Side::Old, *index, layer)
             });
         }
     };
@@ -155,7 +172,7 @@ pub fn diff(old: &Scene, new: &Scene) -> Transition {
         match from {
             None => steps.push(Step {
                 opacity: (0.0, layer.opacity),
-                ..still(StepKind::Enter, Side::New, index, layer)
+                ..Step::still(StepKind::Enter, Side::New, index, layer)
             }),
             Some(from) => pair(&mut steps, (from, &old.layers[from]), (index, layer)),
         }
@@ -164,56 +181,65 @@ pub fn diff(old: &Scene, new: &Scene) -> Transition {
     Transition { steps }
 }
 
-/// A layer that stays as it is in its version.
-fn still(kind: StepKind, side: Side, index: usize, layer: &Layer) -> Step {
-    Step {
-        kind,
-        side,
-        index,
-        from: Affine::IDENTITY,
-        to: Affine::IDENTITY,
-        pivot: layer.bounds.center(),
-        opacity: (layer.opacity, layer.opacity),
-        fade: (0.0, 1.0),
-    }
-}
-
 /// The steps of a layer that is in both versions. Example: the same circle at another place -> Move;
 /// another colour -> Vanish and Appear.
 fn pair(steps: &mut Vec<Step>, (from, old): (usize, &Layer), (to, new): (usize, &Layer)) {
     let same = old.content.same(&new.content);
     let faded = (old.opacity - new.opacity).abs() > 1e-3;
     if same && !faded && old.transform.near(&new.transform) {
-        return steps.push(still(StepKind::Keep, Side::New, to, new));
+        return steps.push(Step {
+            before: Some(from),
+            ..Step::still(StepKind::Keep, Side::New, to, new)
+        });
     }
     if same && let Some(back) = new.transform.inverse() {
         return steps.push(Step {
+            before: Some(from),
             from: old.transform.mul(&back),
             opacity: (old.opacity, new.opacity),
-            ..still(StepKind::Move, Side::New, to, new)
+            ..Step::still(StepKind::Move, Side::New, to, new)
         });
     }
-    // Both go the way together; what stands outside any element with an `id` has no way.
-    let way = match new.id.is_empty() {
-        true => (0.0, 0.0),
-        false => way(&old.bounds, &new.bounds),
+    // Both go the way together, so that they cover each other; what stands outside any element with an
+    // `id` has no way.
+    let shape = old.text.is_empty() && new.text.is_empty();
+    let way = |from, to| match new.id.is_empty() {
+        true => Affine::IDENTITY,
+        false => onto(from, to, shape),
     };
     steps.push(Step {
-        to: Affine::translate(way.0, way.1),
+        to: way(&old.bounds, &new.bounds),
         opacity: (old.opacity, 0.0),
         fade: (0.5, 1.0),
-        ..still(StepKind::Vanish, Side::Old, from, old)
+        ..Step::still(StepKind::Vanish, Side::Old, from, old)
     });
     steps.push(Step {
-        from: Affine::translate(-way.0, -way.1),
+        before: Some(from),
+        from: way(&new.bounds, &old.bounds),
         opacity: (0.0, new.opacity),
         fade: (0.0, 0.5),
-        ..still(StepKind::Appear, Side::New, to, new)
+        ..Step::still(StepKind::Appear, Side::New, to, new)
     });
 }
 
-/// From the middle of one place to that of another.
-fn way(from: &Rect, to: &Rect) -> (f32, f32) {
+/// Farthest a shape is stretched on its way; beyond, its corners and strokes look wrong.
+const STRETCH: f32 = 8.0;
+
+/// From one place to another: middle to middle, and with `stretch` from edge to edge, so that a bar that
+/// grows does grow. Words are never stretched. Example: {0, 0, 10, 4} to {0, 0, 20, 4} -> twice as wide.
+fn onto(from: &Rect, to: &Rect, stretch: bool) -> Affine {
+    let size = |from: f32, to: f32| match stretch && from > 0.01 && to > 0.01 {
+        true if (1.0 / STRETCH..=STRETCH).contains(&(to / from)) => to / from,
+        _ => 1.0,
+    };
+    let (a, d) = (size(from.width, to.width), size(from.height, to.height));
     let ((x, y), (to_x, to_y)) = (from.center(), to.center());
-    (to_x - x, to_y - y)
+    Affine {
+        a,
+        b: 0.0,
+        c: 0.0,
+        d,
+        e: to_x - a * x,
+        f: to_y - d * y,
+    }
 }

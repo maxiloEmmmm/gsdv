@@ -13,6 +13,7 @@
 //! | [`scene`] | layers in drawing order |
 //! | [`content`] | whether two layers hold the same drawing, wherever it stands |
 //! | [`diff`](mod@diff) | the steps from one version to the next |
+//! | [`play`] | what of a board is drawn at a moment, also when a change comes while one is under way |
 //! | [`raster`] | pixels of a layer |
 //! | [`hit`] | what a point shows: a hint, a link |
 //! | [`svg`] | the normalized document for a browser |
@@ -37,21 +38,28 @@ pub mod diff;
 pub mod fonts;
 pub mod hit;
 pub mod images;
+pub mod play;
 pub mod raster;
 pub mod scene;
 pub mod source;
 pub mod svg;
 
+/// The XML reader, for hosts that look into [`Scene::to_svg`].
+pub use resvg::usvg::roxmltree as xml;
+
 pub use affine::{Affine, Rect};
 pub use diff::{Frame, Side, Step, StepKind, Transition, diff};
 pub use fonts::load_fonts;
 pub use hit::Hit;
+pub use play::{Play, Sprite};
 pub use raster::{Image, RasterError};
 pub use scene::{Layer, Scene};
 pub use source::{Error, Options};
 
 #[cfg(test)]
 mod diff_test;
+#[cfg(test)]
+mod play_test;
 #[cfg(test)]
 mod raster_test;
 #[cfg(test)]

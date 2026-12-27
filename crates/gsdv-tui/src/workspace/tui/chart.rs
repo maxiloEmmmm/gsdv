@@ -166,6 +166,8 @@ pub(super) struct ChartBlocks {
     pub diagrams: super::diagram::DiagramBlocks,
     /// The one figure of the full-screen view: it takes all rows and columns there are.
     pub full: bool,
+    /// Of the line in place of a figure that only the GUI draws; set where the text is drawn.
+    pub language: AppLanguage,
 }
 
 impl std::fmt::Debug for ChartBlocks {
@@ -1096,8 +1098,14 @@ impl FencedBlockRenderer for TuiChartRenderer<'_> {
         chart_block::is_chart_fence(info).then(|| self.content_rows(id, source, width))
     }
 
+    fn gui_only(&self) -> &str {
+        i18n::text(self.charts.language, markdoc::fence::GUI_ONLY)
+    }
+
     fn layout_key(&self) -> u64 {
-        (u64::from(self.viewport_rows) << 48) ^ self.charts.layout_generation
+        (u64::from(self.viewport_rows) << 48)
+            ^ ((self.charts.language as u64) << 40)
+            ^ self.charts.layout_generation
     }
 
     fn draw(&mut self, lines: &mut [RenderLine], block: &FencedBlock, area: TuiRect, skip: u16) {

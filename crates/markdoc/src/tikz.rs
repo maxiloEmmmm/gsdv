@@ -1,5 +1,5 @@
 //! ```` ```tikz ```` 围栏：TikZ 图块。GUI 用 TeX（texmath 的 TikZ 快照，`Mode::Text`）排版并绘制，
-//! TUI 显示粗体占位 [`TIKZ_PLACEHOLDER`]；哪些围栏算图块、交给 TeX 的源码是什么，都只在这里决定。
+//! TUI 显示粗体占位 [`crate::fence::GUI_ONLY`]；哪些围栏算图块、交给 TeX 的源码是什么，都只在这里决定。
 //!
 //! 规范规则（[`tikz_source`]）：块体自带图环境时原样排版——含 `\begin{tikzpicture}` 或
 //! `\begin{pgfpicture}`，或以 `\tikz` 命令开头（`\tikz \draw …;`）；否则块体是图的内容，
@@ -8,11 +8,6 @@
 //! （行尾换行在水平模式里是一个空格，会把图撑宽）。
 //!
 //! 图块不进文字流：块体是一份独立的 TeX 源码，不是 Markdown。
-
-/// 终端里代替每个 TikZ 图块的一行文字（粗体显示）；Live Panel 的宽度测量按它计宽。
-///
-/// 示例：```` ```tikz ```` 块 -> 终端显示一行 `[TikZ@gui]`。
-pub const TIKZ_PLACEHOLDER: &str = "[TikZ@gui]";
 
 /// 包装块体时加在前面的环境开头。
 const BEGIN: &str = "\\begin{tikzpicture}\n";
