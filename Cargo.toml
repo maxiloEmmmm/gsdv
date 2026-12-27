@@ -31,6 +31,7 @@ members = [
     # so plain `cargo build` / `cargo test` never compile Typst.
     "crates/gsdv-typst",
     "crates/typst-protocol",
+    "crates/svgboard",
 ]
 
 [workspace.dependencies]

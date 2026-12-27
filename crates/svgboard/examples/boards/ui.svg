@@ -1,0 +1,53 @@
+<svg viewBox="0 0 900 560" font-family="-apple-system, 'Segoe UI', Roboto, sans-serif">
+  <title>设置页草图</title>
+  <style>
+    :root { --primary: #2563eb; --line: #e5e7eb; --muted: #6b7280; }
+    .card { fill: #fff; stroke: var(--line); }
+    .label { font-size: 14px; fill: #111827; }
+    .hint { font-size: 12px; fill: var(--muted); }
+    .nav > text { font-size: 14px; }
+  </style>
+  <defs>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.12"/>
+    </filter>
+    <linearGradient id="hero" x1="0" x2="1"><stop offset="0" stop-color="#2563eb"/><stop offset="1" stop-color="#7c3aed"/></linearGradient>
+  </defs>
+  <rect width="900" height="560" fill="#f3f4f6"/>
+  <g id="window" filter="url(#shadow)">
+    <rect x="30" y="24" width="840" height="512" rx="14" class="card"/>
+    <path d="M30 38a14 14 0 0 1 14-14h812a14 14 0 0 1 14 14v26H30z" fill="#f9fafb"/>
+    <circle cx="52" cy="44" r="6" fill="#ff5f57"/><circle cx="72" cy="44" r="6" fill="#febc2e"/><circle cx="92" cy="44" r="6" fill="#28c840"/>
+    <line x1="30" y1="64" x2="870" y2="64" stroke="#e5e7eb"/>
+    <line x1="230" y1="64" x2="230" y2="536" stroke="#e5e7eb"/>
+  </g>
+  <g class="nav" id="nav">
+    <rect id="nav-active" x="42" y="118" width="176" height="36" rx="8" fill="#dbeafe"/>
+    <text x="60" y="100" fill="#6b7280">通用</text>
+    <text x="60" y="141" fill="#1d4ed8" font-weight="600">备份与同步</text>
+    <text x="60" y="184" fill="#374151">网络 Network</text>
+    <text x="60" y="227" fill="#374151">账号 &amp; 权限</text>
+  </g>
+  <g id="panel" transform="translate(262, 92)">
+    <rect width="580" height="84" rx="12" fill="url(#hero)"/>
+    <text x="24" y="38" fill="#fff" font-size="20" font-weight="700">备份正在运行 · 62%</text>
+    <rect x="24" y="54" width="532" height="8" rx="4" fill="#ffffff55"/>
+    <rect id="bar" x="24" y="54" width="330" height="8" rx="4" fill="#fff"/>
+    <g id="row1" transform="translate(0 112)">
+      <title>什么时候开始备份</title>
+      <text class="label" y="16">自动备份</text><text class="hint" y="38">停手 1 秒后开始，最长 10 秒</text>
+      <rect x="532" y="6" width="48" height="26" rx="13" fill="var(--primary)"/><circle cx="567" cy="19" r="10" fill="#fff"/>
+    </g>
+    <line y1="170" y2="170" x2="580" stroke="var(--line)"/>
+    <g id="row2" transform="translate(0 188)">
+      <text class="label" y="16">保留版本数</text><text class="hint" y="38">超过后删除最早的一份</text>
+      <rect x="470" y="0" width="110" height="36" rx="8" class="card"/><text x="486" y="23" class="label">30 份</text>
+      <path d="M556 15l5 6 5-6" fill="none" stroke="#6b7280" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <g id="save" transform="translate(460, 380)" cursor="pointer">
+      <rect width="120" height="40" rx="8" fill="var(--primary)"/>
+      <text x="60" y="20" fill="#fff" text-anchor="middle" dominant-baseline="middle" font-size="14" font-weight="600">保存</text>
+    </g>
+    <text x="430" y="405" text-anchor="end" class="label">取消</text>
+  </g>
+</svg>

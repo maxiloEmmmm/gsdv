@@ -1,0 +1,23 @@
+[package]
+name = "svgboard"
+version = "0.1.0"
+edition = "2024"
+description = "The drawing board: an SVG document as named layers, the steps between two versions of it, their pixels, and the normalized SVG a browser draws. No UI toolkit, no gsdv types."
+
+[features]
+default = []
+# `Transition` and what it holds can be sent to a web page.
+serde = ["dep:serde"]
+
+[dependencies]
+# The version egui-antd and eguichart already build. All its features are on: `text` (rustybuzz, bidi),
+# `system-fonts` (fontconfig on Linux) and `memmap-fonts` (fontdb), `raster-images` (GIF, JPEG, WebP).
+resvg = "0.45.1"
+# The version usvg reads image sizes with; checks an image's size before it is decoded.
+imagesize = "0.13"
+# Whether a font has a character; the version fontdb reads fonts with.
+ttf-parser = { version = "0.25.1", default-features = false }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+serde_json = "1"
