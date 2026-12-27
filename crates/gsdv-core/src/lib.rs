@@ -18,6 +18,7 @@ pub mod nmk_cli;
 pub mod nmk_doc_change;
 pub mod nmk_doc_diff;
 pub mod nmk_doc_text;
+pub mod nmk_docs_index;
 pub mod nmk_evidence;
 pub mod nmk_fact;
 pub mod nmk_git;

@@ -8,6 +8,35 @@ use std::path::{Path, PathBuf};
 /// The folder, in `gsdv-spec` for a repository and in `ps/<id>.<name>` for a project.
 pub const DOCS_DIR: &str = "docs";
 
+/// What a file under `gsdv-spec/` is, which decides who may write it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecFile {
+    /// A requirement document, or anything else gsdv keeps there (`.panels`): written on the spec
+    /// branch by the spec commands alone.
+    Document,
+    /// A file of a `docs/` folder, whatever its type: a K delivers it like code, an N commits it with
+    /// `spec docs`.
+    Docs,
+}
+
+/// Which kind of spec file a repository path is; None outside `gsdv-spec/`. The one place that
+/// tells them apart. Example: "gsdv-spec/docs/a.csv" and "gsdv-spec/ps/p001.shop/docs/ui/a.md" ->
+/// Docs; "gsdv-spec/ps/p001.shop/root.md" and "gsdv-spec/.panels/x.json" -> Document; "docs/a.md"
+/// -> None.
+pub fn spec_file(path: &str) -> Option<SpecFile> {
+    use crate::workflow::{GSDV_SPEC_DIR, WORKFLOW_PROJECTS_DIR};
+    let mut parts = path.split('/');
+    if parts.next() != Some(GSDV_SPEC_DIR) {
+        return None;
+    }
+    let rest: Vec<&str> = parts.collect();
+    Some(match rest.as_slice() {
+        [DOCS_DIR, _, ..] => SpecFile::Docs,
+        [WORKFLOW_PROJECTS_DIR, _, DOCS_DIR, _, ..] => SpecFile::Docs,
+        _ => SpecFile::Document,
+    })
+}
+
 /// One Markdown file of a `docs/` folder, e.g. {path: "app/gsdv-spec/docs/ui/list.md", name:
 /// "ui/list.md"}.
 #[derive(Debug, Clone, PartialEq, Eq)]

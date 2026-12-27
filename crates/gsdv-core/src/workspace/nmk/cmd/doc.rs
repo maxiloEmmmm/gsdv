@@ -1,5 +1,5 @@
 //! The document commands the main dialogue and N share: spec writes (`edit`, `add-step`,
-//! `add-task`, `add-project`, `init`, `drop`), `fact`, `branch`, `amend` and `cancel`. A spec
+//! `add-task`, `add-project`, `init`, `drop`, `docs`), `fact`, `branch`, `amend` and `cancel`. A spec
 //! write answers once the load that has its commit is in, and its changed nodes go to their M
 //! then (the work trigger).
 use super::{Caller, Later, refuse};
@@ -17,6 +17,7 @@ pub(super) fn owns(command: &Command) -> bool {
             | Command::SpecAddProject { .. }
             | Command::SpecInit { .. }
             | Command::SpecDrop { .. }
+            | Command::SpecDocs { .. }
             | Command::Fact { .. }
             | Command::Branch { .. }
             | Command::Amend { .. }
@@ -73,6 +74,7 @@ pub(super) fn handle(rt: &mut WorkspaceRuntime, caller: &Caller, command: Comman
         } => spec(repo, Edit::AddProject { name, body }, why),
         Command::SpecInit { repo, body, why } => spec(repo, Edit::Init { body }, why),
         Command::SpecDrop { node, why } => spec(node, Edit::Drop, why),
+        Command::SpecDocs { node, why } => spec(node, Edit::Docs, why),
         Command::Fact { text, scope } => {
             // The fact itself is the feed's reason, cut to a `--why`'s length.
             let why: String = format!("常设事实：{}", text.trim())

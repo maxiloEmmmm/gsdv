@@ -99,6 +99,12 @@
 - 每条都要 `--why`（一行，最多 120 字）。`## 测试环境` / `## 约定` 只能用 `fact` 写；新加的 `目标分支：` 行被拒（目标分支用 `branch` 设）。
 - 回复要等装上的加载已经有这次提交才发出（`spec_reply.rs`、`load_check.rs`），所以调用者的下一条命令找得到它刚写的节点。回复写明每个改动的节点去了哪：「文档变更 NODE → mX」（有在途变更时加「挂在 cN 上」），或「已进待确认 dN」。
 
+**`docs/` 里的材料**（`workspace/nmk/spec_docs.rs`、`nmk_docs_index.rs`）
+
+- 主对话和 N 直接写在用户的仓库目录里，写完 `spec docs NODE --why T`：把这个仓库或 project（给 task、step 时是它的 project）的 `docs/` 里没提交的新增、修改、删除做成规格分支上的一个提交，和 `spec edit` 同一条队列、同一种推进，不推送。只看这一个文件夹，用户别的改动和暂存不动；被 `.gitignore` 忽略的不提交。没有要提交的就回一句。
+- 检出就在规格分支上时，提交后这些文件不再是未提交的。检出在别的分支上时文件和那条分支都不动；规格分支上同一个文件后来也改过，就把两边合起来，同一处改得不一样时拒绝，写明是哪个文件。
+- 推进分支时，检出里没提交的 `docs/` 文件和新提交内容一样，不算挡路（K 交付的正是它）；不一样照常挡住，什么都不写。
+
 **用户在界面上编辑**（`workspace/nmk/doc_save.rs`、`nmk_doc_text.rs`）：TUI、GUI 的 NMK 视图里，树上任何一级打开的文档都能编辑，四级走同一条保存路径。
 
 - 保存把这个节点自己的正文（仓库、project 是整个文件，task 是第一个 step 之前，step 是标题下面的正文）换到规格分支头上，以用户身份提交（`spec(user): edit …`），别的节点一个字节不动；之后按直接提交发现和路由（编辑者记为 `git`）。
@@ -183,7 +189,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 - `--on 机器 --evidence 文件…`：证据复制进 `<nmk 目录>/evidence/<change>/…`（每条 case 最多 50 MiB）。变更合入或取消满 7 天后，它的 `evidence/<change>` 整个删掉（`nmk_evidence.rs`，引擎启动后和之后每小时在后台查一次）；在途变更的、台账里没有的、是符号链接的都不动。
 - `--note "说明"`：只靠读代码就能确认的 case。两种 case 不能用它（`nmk_note_guard.rs`）：这个变更之前用 `--on` 验过的；正文点名了对这个 step 生效的 `## 测试环境` 里某台测试机的。
 
-**先查分支再记下**：已提交、只有这个变更的提交、没有强制加入的忽略文件、能合入目标分支、没改 `gsdv-spec/`。不合格就拒收并写明原因，台账不动。
+**先查分支再记下**：已提交、只有这个变更的提交、没有强制加入的忽略文件、能合入目标分支、没改需求文档（`gsdv-spec/` 里 `docs/` 文件夹以外的都是；`docs/` 里的文件是 K 的交付物，和代码一样验收、合入，`workflow_docs::spec_file` 一处判断）。不合格就拒收并写明原因，台账不动。
 
 **`--cmd` 运行**
 
@@ -321,7 +327,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 |---|---|
 | 所有角色（只读；K 带 `--as`） | `rules`、`whoami`、`status [--ns NS \| --all]`、`todo [--ns NS \| --all]`、`changes [--ns NS] [--m M] [--n N] [--state open\|landed\|all]`、`change C`、`docs [NODE] [--ns NS] [--all]`、`questions [--ns NS] [--mine] [--all]`、`question D`、`log [C \| --agent ID] [-n N]`、`overview`、`history [--before N]` |
 | 主对话 | 用户同意后：`assign NODE M \| --new 名字`、`m new 名字`、`n new 名字`、`ns new 名字`（只有 `c-main`）、`bind N M`、`unbind N M`、`m stop M [--force]`、`m start M`；`withdraw D 原因`；以及下面 N 的命令 |
-| N（主对话同样能用） | `spec edit NODE --old-file F --new-file F --why T`、`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-step 仓库 --coord NODE --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`、`spec drop NODE --why T`、`fact TEXT --scope NODE`、`branch [仓库\|仓库#step [分支 [--from 基线] \| --unset]]`、`amend C --invalidates CASE… TEXT`、`cancel C 原因`；用户同意后 `assign NODE M \| --new 名字`（只给本 NS 里还没有 M 的节点）、`bind` / `unbind`（只绑自己） |
+| N（主对话同样能用） | `spec edit NODE --old-file F --new-file F --why T`、`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-step 仓库 --coord NODE --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`、`spec drop NODE --why T`、`spec docs NODE --why T`、`fact TEXT --scope NODE`、`branch [仓库\|仓库#step [分支 [--from 基线] \| --unset]]`、`amend C --invalidates CASE… TEXT`、`cancel C 原因`；用户同意后 `assign NODE M \| --new 名字`（只给本 NS 里还没有 M 的节点）、`bind` / `unbind`（只绑自己） |
 | M | `inbox`、`start STEP`、`declare kNN C… \| declare kNN --none`、`declarations`、`ask …`、`withdraw D 原因`、`accept C ROUND` / `return C ROUND 原因`、`block C 原因 --wait ID…`、`block C --hold land --wait ID…`、`continue C`、`halt 原因` |
 | K（都带 `--as kNN`） | `inbox`、`worktree [C \| --change C]`、`result TEXT (--case ID (--cmd CMD \| --on MACHINE --evidence FILE… \| --note TEXT))… [--change C]`、`depend [ID…] [--change C]`、`ask …`、`withdraw D 原因`、`halt 原因` |
 
@@ -352,7 +358,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 待确认点击流程 | `nmk_pending_flow.sh` |
 | 直接命令（`m\|n\|ns new`、`bind`、`assign`、`m stop --force`）、文档路由、普通 agent 交 step | `nmk_commands.sh` |
 | 一份文档的 N、从新仓库到开工不点待确认、「指定 M」那一项的来去、旧台账、只有一个 project 的仓库的显示 | `nmk_doc_n.sh` |
-| spec 写入、`fact`、`amend`、`spec drop`、直接提交删 step、锁残留 | `nmk_spec.sh`、`nmk_spec_sections.sh` |
+| spec 写入、`spec docs`、`fact`、`amend`、`spec drop`、直接提交删 step、锁残留 | `nmk_spec.sh`、`nmk_spec_sections.sh` |
 | `cancel` 与随变更移动的信、合入途中删 step | `nmk_cancel.sh` |
 | `block` / `continue`、合入被用户检出挡住、台账里没有交付的合入被拒 | `nmk_block_wait.sh` |
 | 每个变更一个 worktree | `nmk_worktree.sh` |

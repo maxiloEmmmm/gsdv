@@ -117,7 +117,7 @@ fn moved(repo: &Path, rewrite: &SpecRewrite) -> String {
 fn developing_note(repo: &Path, rewrite: &SpecRewrite, change: &str, branch: &str) -> String {
     let target = &rewrite.branch;
     format!(
-        "{}{change} 的分支 {branch} 可能切自改写前的历史：先在它的 worktree 里 `git merge {target}`（不要 rebase；冲突时 gsdv-spec/ 下的文件取 {target} 的版本），提交后再交付。文档快照照旧可读（gsdv 用自己的引用保住了快照提交）。",
+        "{}{change} 的分支 {branch} 可能切自改写前的历史：先在它的 worktree 里 `git merge {target}`（不要 rebase；需求文档（gsdv-spec/ 里 docs/ 以外的）冲突时取 {target} 的版本），提交后再交付。文档快照照旧可读（gsdv 用自己的引用保住了快照提交）。",
         moved(repo, rewrite)
     )
 }
@@ -127,7 +127,7 @@ fn developing_note(repo: &Path, rewrite: &SpecRewrite, change: &str, branch: &st
 fn delivered_note(repo: &Path, rewrite: &SpecRewrite, change: &str) -> String {
     let target = &rewrite.branch;
     format!(
-        "{}{change} 的交付照常进行（验证、验收、合入），不会撤回，你现在不需要做什么：gsdv-spec/ 下的冲突取 {target} 的版本，只有代码冲突才会退回给你（冲突信）。之后这个变更再交付前，先在它的 worktree 里 `git merge {target}`。",
+        "{}{change} 的交付照常进行（验证、验收、合入），不会撤回，你现在不需要做什么：需求文档的冲突取 {target} 的版本，只有代码和 docs/ 里的冲突才会退回给你（冲突信）。之后这个变更再交付前，先在它的 worktree 里 `git merge {target}`。",
         moved(repo, rewrite)
     )
 }

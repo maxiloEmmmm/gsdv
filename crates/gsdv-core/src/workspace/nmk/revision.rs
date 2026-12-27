@@ -8,14 +8,18 @@ use crate::nmk_doc_diff::{DocVersions, Revision, RevisionState, tracked};
 use crate::nmk_view::Center;
 
 /// Each file the commit of `row` wrote in `repo`, before (`commit^:path`, empty when the file
-/// is new or the commit is a root) and after (`commit:path`, empty when it was deleted); an
+/// is new or the commit is a root) and after (`commit:path`, empty when it was deleted); a file that
+/// is no text, e.g. a picture in `docs/`, counts as empty. An
 /// error only when the commit itself cannot be read. Example: a spec edit of one step -> [the
 /// task file's two versions]; a commit git no longer has -> Err("git show: …").
 async fn read_versions(repo: &Path, row: &NmkDocChange) -> Result<Vec<DocVersions>, String> {
     let show = |object: String| async move {
         crate::nmk_git::git_raw(repo, &["show", object.as_str()], &[])
             .await
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .map(|bytes| match bytes.contains(&0) {
+                true => String::new(),
+                false => String::from_utf8_lossy(&bytes).into_owned(),
+            })
     };
     let commit = &row.commit;
     crate::nmk_git::git_raw(

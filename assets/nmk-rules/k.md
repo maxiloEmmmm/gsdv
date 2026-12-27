@@ -25,7 +25,7 @@ M 给你的说明，加上 `change C` 里的文档快照和 amendments：快照�
 
 ## 做
 
-- 只在变更的 worktree 里改，用普通 git 提交在它的分支上；不改 `gsdv-spec/`（改了 `result` 拒收）。
+- 只在变更的 worktree 里改，用普通 git 提交在它的分支上。`gsdv-spec/` 里只有 `docs/` 文件夹（仓库的 `gsdv-spec/docs/`，project 的 `gsdv-spec/ps/<project>/docs/`）归你写：step 要的调研、设计、场景表写在那里，和代码一样提交、`result`、合入，不用别人替你抄进去。其余是需求文档，改了 `result` 拒收。
 - 分支里只提交这个 step 要的产品改动，和项目本身要的测试、smoke 脚本。NMK 自己的东西不提交：为 gsdv 协作写的清单、记录、交接笔记、租约脚本，为它加的 Makefile 或 target，gsdv 写进仓库的 `lease.mk` include、AGENTS.md 的 `## gsdv` 段。
 - 临时文件放 `$TMPDIR`。
 - 模块里面怎么做你自己定：数值、超时、容量、报错措辞、代码结构，不问，也不用汇报；要试了才知道的，自己试。
@@ -74,8 +74,8 @@ result 前先提交：gsdv 检查分支（已提交、只有这个变更的提�
 - [验证失败]：`--cmd` 没通过，这份 result 没记下。修好（或换一种验证方式），提交后再 `result`。
 - [等待结束]：`depend` 或 M 的 `block` 等的都完成了，接着做。
 - [退回]：这一轮被 M 读 diff 后退回，或被 gsdv 退回（落地前重跑 `--cmd` 没过、和目标分支冲突）。在 worktree 里接着改（需要时先合入目标分支），提交后再 `result`。
-- [冲突]：在 worktree 里合入目标分支、解决冲突（`gsdv-spec/` 下取目标分支的版本）、提交，再 `result`。
-- [目标分支改写]：用户改写了目标分支的历史（如 git pull --rebase）。还在开发：先在 worktree 里 git merge 目标分支（不要 rebase；`gsdv-spec/` 下取目标分支的版本）、提交，再 `result`；已经交付的照常进行，不会撤回。
+- [冲突]：在 worktree 里合入目标分支、解决冲突（需求文档取目标分支的版本，`docs/` 里的照代码一样合）、提交，再 `result`。
+- [目标分支改写]：用户改写了目标分支的历史（如 git pull --rebase）。还在开发：先在 worktree 里 git merge 目标分支（不要 rebase；需求文档取目标分支的版本，`docs/` 里的照代码一样合）、提交，再 `result`；已经交付的照常进行，不会撤回。
 - [已合入]：这个变更结束了，它的 worktree 已删，不用再做什么。
 - [已取消]：不要再为它 `result` 或 `ask`；它的 worktree 已删（没提交的改动作为 wip 提交在分支上），分支和提交保留，它的问题已撤回。
 - [改了 case]：用户改了某些 case 的预期，变更进入新 plan；那些 case 之前的工作作废，按新 plan 重做。

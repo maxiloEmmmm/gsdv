@@ -37,7 +37,7 @@ Behavior spec…
 - A step is one deliverable and has no child steps; its scenarios are its cases (see "One step, or several").
 - Generate new IDs randomly and retry until unique. Never change an existing ID or derive identity from a name.
 - Malformed checkboxes, invalid or duplicate IDs, several repo roots or mixed legacy/stable roots are invalid data: report them, do not parse around them. gsdv migrates legacy `root.md`, `ps/<name>`, `task-*.md` and `## [ ] title` lazily; never create legacy data.
-- Designs, contracts and notes that several documents need go into a `docs/` folder at their level: `$GSDV_SPEC/docs/**.md` for the repository, `$GSDV_SPEC/ps/<project_id>.<name>/docs/**.md` for a project. gsdv lists them under that level as they are on the disk, committed or not.
+- Designs, contracts and notes that several documents need go into a `docs/` folder at their level: `$GSDV_SPEC/docs/**.md` for the repository, `$GSDV_SPEC/ps/<project_id>.<name>/docs/**.md` for a project. gsdv lists them under that level as they are on the disk, committed or not. In an NMK workspace an N or the main conversation commits them with `gsdv nmk spec docs NODE --why TEXT` when a piece is finished, and a K delivers those its step asks for with its change; the user is not asked to commit them.
 - Refer to such a file with a Markdown link, `[List design](docs/ui/list.md)`, or by its path in the text or in `## References`: gsdv makes it clickable and shows the file over the document. The path is relative to the document's folder; `docs/…` is also looked up in the repository's `gsdv-spec`, and `repo/path` names another repository.
 
 ## Declarations and references

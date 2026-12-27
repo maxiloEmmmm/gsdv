@@ -53,6 +53,7 @@ mod settings;
 mod spec;
 mod spec_agent;
 mod spec_commit;
+mod spec_docs;
 mod spec_document;
 mod spec_event;
 mod spec_reply;

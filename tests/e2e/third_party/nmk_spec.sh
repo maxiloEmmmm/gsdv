@@ -4,6 +4,9 @@
 #   1. add-step commits on the spec branch and replies only once a load has it: the reply names
 #      where the new step went (n1's one M), and a `spec edit` of the new step by its bare ID
 #      right after finds it; a write without --why is refused;
+#      `spec docs` commits the new, changed and deleted files of the project's `docs/` folder and
+#      nothing else; on another branch it merges them onto the spec branch, or refuses a line both
+#      changed; a second run has nothing to commit;
 #   2. `fact` writes the line and mails it on the open change below its node; `amend` needs
 #      --invalidates, names unknown cases, and starts a new plan whose snapshot has an ID on
 #      every case, one written by hand meanwhile included (mail on the change);
@@ -96,7 +99,9 @@ NmkV2Tui.run('spec', LEDGER) do |t|
     exec '#{real_git}' "$@"
   SH
   File.chmod(0o755, File.join(t.bin, 'git'))
-  t.add_files('gsdv-spec/ps/p001.shop/root.md' => "# app\n\n项目说明。\n", TASK => SHOP, MISC => MISC_TEXT)
+  docs = 'gsdv-spec/ps/p001.shop/docs'
+  t.add_files('gsdv-spec/ps/p001.shop/root.md' => "# app\n\n项目说明。\n", TASK => SHOP, MISC => MISC_TEXT,
+              "#{docs}/old.md" => "one\n\ntwo\n\nthree\n", "#{docs}/gone.md" => "gone\n")
   files = File.join(t.run_dir, 'files')
   FileUtils.mkdir_p(files)
   # A fragment file for a spec write, e.g. fragment('body.md', "导出 Excel。") -> its path.
@@ -142,6 +147,49 @@ NmkV2Tui.run('spec', LEDGER) do |t|
   row = t.run('n1', ['spec', 'edit', step, '--old-file', old, '--new-file', new, '--no-why'])
   t.check(row['status'] == 1 && row['err'].include?('--why TEXT is required'), 'a spec write needs --why', row)
   puts 'ok add-step / edit: replies after the load, routed to n1\'s M, new step found at once'
+
+  # 1b. spec docs: the material of the project, uncommitted in the user's checkout, goes to main.
+  git = ->(*args) { IO.popen([t.git_env, 'git', '-C', t.workspace, *args], &:read) }
+  put = lambda do |path, text|
+    full = File.join(t.workspace, path)
+    FileUtils.mkdir_p(File.dirname(full))
+    File.binwrite(full, text)
+  end
+  put.call("#{docs}/界面/新 图.md", "# new\n")
+  put.call("#{docs}/p.bin", "a\0b")
+  put.call("#{docs}/old.md", "ONE\n\ntwo\n\nthree\n")
+  File.delete(File.join(t.workspace, docs, 'gone.md'))
+  put.call('gsdv-spec/docs/repo.md', "the repository's\n")
+  put.call('notes.txt', "mine\n")
+  put.call('staged.txt', "staged\n")
+  t.git('add', 'staged.txt')
+  commit_docs = ->(why) { t.run('n1', ['spec', 'docs', 'workspace#p001/t001', '--why', why]) }
+  row = commit_docs.call('调研写完')
+  t.check(row['status'].zero? && row['out'].include?("已提交 #{docs}/ 的 4 个文件") && !row['out'].include?('未激活'), 'spec docs of a task commits its project\'s folder', row)
+  wrote = git.call('-c', 'core.quotePath=false', 'show', '--format=%s', '--name-status', '--no-renames', 'main').lines.map(&:strip).reject(&:empty?)
+  t.check(wrote == ['spec(p001): docs', "D\t#{docs}/gone.md", "M\t#{docs}/old.md", "A\t#{docs}/p.bin", "A\t#{docs}/界面/新 图.md"], 'one commit with these files only', wrote)
+  left = git.call('status', '--porcelain').lines.map(&:chomp).sort
+  t.check(left == ['?? gsdv-spec/docs/', '?? notes.txt', 'A  staged.txt'], 'the rest is as it was, the files are committed', left)
+  row = commit_docs.call('再来一次')
+  t.check(row['status'].zero? && row['out'].include?("#{docs}/ 没有要提交的改动"), 'nothing left to commit', row)
+  # Another branch, from before that commit: old.md still starts with `one` there.
+  t.check(t.git('switch', '-q', '-c', 'side', 'main~1'), 'on another branch')
+  put.call("#{docs}/old.md", "one\n\ntwo\n\nTHREE\n")
+  put.call("#{docs}/side.md", "side\n")
+  side = git.call('rev-parse', 'side')
+  row = commit_docs.call('在别的分支上写的')
+  t.check(row['status'].zero? && row['out'].include?('2 个文件'), 'committed from another branch', row)
+  t.check(t.on_main("#{docs}/old.md") == "ONE\n\ntwo\n\nTHREE\n" && t.on_main("#{docs}/side.md") == "side\n", 'both changes of old.md are on main', t.on_main("#{docs}/old.md"))
+  t.check(git.call('rev-parse', 'side') == side && git.call('branch', '--show-current').strip == 'side' && File.read(File.join(t.workspace, docs, 'old.md')).start_with?('one'),
+          'the branch and its files stay')
+  row = commit_docs.call('没有新的')
+  t.check(row['status'].zero? && row['out'].include?('没有要提交的改动'), 'nothing new from there', row)
+  put.call("#{docs}/old.md", "eins\n\ntwo\n\nTHREE\n")
+  row = commit_docs.call('同一行')
+  t.check(row['status'] == 1 && row['err'].include?("#{docs}/old.md") && t.on_main("#{docs}/old.md").start_with?('ONE'), 'a line both changed is refused', row)
+  t.check(t.git('checkout', '-q', '--', docs) && File.delete(File.join(t.workspace, docs, 'side.md')) == 1 && t.git('switch', '-q', 'main') && t.git('rm', '-q', '--cached', 'staged.txt'), 'back on main')
+  %w[notes.txt staged.txt gsdv-spec/docs/repo.md].each { |path| File.delete(File.join(t.workspace, path)) }
+  puts 'ok spec docs: only that folder committed, clean afterwards; from another branch merged or refused'
 
   # 2. fact reaches the open change below its node; amend checks its cases.
   # m1 (started by its first mail) opens a change on a step.

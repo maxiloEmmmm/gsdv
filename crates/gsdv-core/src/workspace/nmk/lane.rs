@@ -166,9 +166,10 @@ fn awaiting<'a>(ledger: &'a mut Ledger, entry: &Integrated) -> Option<&'a mut De
 }
 
 /// Whether a `--cmd` case may read a changed path: anything but another step's document.
-/// Example: ("gsdv-spec/t002.md", own "gsdv-spec/t001.md") -> false.
+/// Example: ("gsdv-spec/t002.md", own "gsdv-spec/t001.md") -> false; "gsdv-spec/docs/a.md" -> true.
 fn check_relevant(path: &str, own_document: &str) -> bool {
-    !path.starts_with(nmk_branch::SPEC_PREFIX) || path == own_document
+    use crate::workflow_docs::{SpecFile, spec_file};
+    spec_file(path) != Some(SpecFile::Document) || path == own_document
 }
 
 /// The step document of `base` with the step checked off, as a commit on `base`; None when

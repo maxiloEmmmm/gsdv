@@ -3,6 +3,7 @@
 //! accepted change's branch is archived as a tag for 7 days once it is in its target branch.
 use super::nmk_git::{git, git_exit, git_input_exit};
 use super::nmk_trunk::{self, HEADS, Merged};
+use crate::workflow_docs::{SpecFile, spec_file};
 
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
@@ -13,8 +14,6 @@ pub const BRANCH_PREFIX: &str = "nmk/";
 pub const ARCHIVE_PREFIX: &str = "refs/tags/nmk/archive/";
 /// Subject of the commit gsdv makes of a K's unfinished work before its tree switches.
 pub const WIP_MESSAGE: &str = "wip (gsdv)";
-/// Requirement documents in a repository; a K's branch must not touch them (2.5).
-pub const SPEC_PREFIX: &str = "gsdv-spec/";
 /// How long an archive tag is kept, in seconds (D7: 7 days).
 pub const ARCHIVE_SECS: u64 = 7 * 24 * 60 * 60;
 
@@ -45,15 +44,20 @@ pub async fn wip(path: &Path) -> Result<()> {
 
 /// What a K is told about requirement documents among its conflict markers (design 21, O-69):
 /// the branch carries an older copy of them (e.g. cut before the user rewrote the trunk), and
-/// the target branch's version is the one. Empty when no marker is under `gsdv-spec/`.
-/// Example: ("main", ["gsdv-spec/ps/a.md", "src/a.rs"]) -> " For files under gsdv-spec/ take
-/// main's version (git checkout main -- <file>): documents change only through N."
+/// the target branch's version is the one. Files of a `docs/` folder are resolved like code. Empty
+/// when no marker is in a document.
+/// Example: ("main", ["gsdv-spec/ps/p/t.md", "src/a.rs"]) -> " For the documents among them
+/// (gsdv-spec/ outside docs/) take main's version (git checkout main -- <file>): they change only
+/// through N."; ("main", ["gsdv-spec/docs/a.md"]) -> "".
 pub fn spec_conflict_note(trunk: &str, markers: &[String]) -> String {
-    if !markers.iter().any(|file| file.starts_with(SPEC_PREFIX)) {
+    if !markers
+        .iter()
+        .any(|file| spec_file(file) == Some(SpecFile::Document))
+    {
         return String::new();
     }
     format!(
-        " For files under gsdv-spec/ take {trunk}'s version (git checkout {trunk} -- <file>): documents change only through N."
+        " For the documents among them (gsdv-spec/ outside docs/) take {trunk}'s version (git checkout {trunk} -- <file>): they change only through N."
     )
 }
 
@@ -92,7 +96,8 @@ pub enum Checked {
 /// the branch holds no commit of another in-flight branch, and adds no file `.gitignore`
 /// ignores; then it must merge into the trunk, else the trunk is merged into the tree.
 /// Whether the K changed requirement documents is judged by content (O-66): the candidate
-/// (trunk merged with the branch) must hold the trunk's `gsdv-spec/`. A list of the branch's
+/// (trunk merged with the branch) must hold the trunk's documents; files of a spec's `docs/`
+/// folders are the K's to deliver ([`spec_file`]). A list of the branch's
 /// own commits would misjudge a branch cut before the user rewrote the trunk: it still carries
 /// the old copies of N's spec commits, whose content the trunk has under new IDs.
 /// `others` are (change, branch) of every other in-flight branch, e.g. [("c85", "nmk/c85")].
@@ -170,12 +175,12 @@ pub async fn check_result(
     // Documents change only through N's spec commands, on the spec branch (2.5).
     let spec: Vec<String> = files
         .iter()
-        .filter(|file| file.starts_with(SPEC_PREFIX))
+        .filter(|file| spec_file(file) == Some(SpecFile::Document))
         .cloned()
         .collect();
     if !spec.is_empty() {
         return Ok(Checked::Refused(format!(
-            "merged into {trunk}, {branch} would change requirement documents, which only N's spec commands may change: {}. Take {trunk}'s version on your branch (git merge {trunk}, then git checkout {trunk} -- gsdv-spec, commit); what should change in them, `ask` the user",
+            "merged into {trunk}, {branch} would change requirement documents, which only N's spec commands may change: {}. Take {trunk}'s version of them on your branch (git merge {trunk}, then git checkout {trunk} -- <file>, or git rm one {trunk} does not have; commit); files in a docs/ folder of gsdv-spec are yours to deliver. What should change in the documents, `ask` the user",
             sample(&spec)
         )));
     }

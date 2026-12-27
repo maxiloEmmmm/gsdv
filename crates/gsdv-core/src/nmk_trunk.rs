@@ -6,7 +6,9 @@
 //! Everything here is plumbing (`merge-tree`, `commit-tree`, two-tree `read-tree`,
 //! `update-ref` with the old value), so the user's hooks and merge settings play no part and
 //! the user's own index keeps what they staged.
+use super::nmk_docs_index::{self, Adopted};
 use super::nmk_git::{command, git, git_exit, git_input, git_raw};
+use crate::workflow_docs::{SpecFile, spec_file};
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,7 +22,7 @@ pub const HEADS: &str = "refs/heads/";
 pub enum Merged {
     /// The merged tree, e.g. "4b825dc6…".
     Clean(String),
-    /// Merged once the conflicts, all under `gsdv-spec/`, took `ours`' requirement documents
+    /// Merged once the conflicts, all in requirement documents, took `ours`' documents
     /// (O-69): the tree and those documents, e.g. ("4b82…", ["gsdv-spec/ps/p/t.md"]).
     TrunkSpec(String, Vec<String>),
     /// Paths that conflict, e.g. ["src/a.rs"].
@@ -41,11 +43,12 @@ impl Merged {
 /// Merge `theirs` into `ours` in memory (`git merge-tree --write-tree`), e.g. trunk + nmk/c84.
 /// `ours` is always the trunk side (the target branch, plus deliveries merged before it) and
 /// `theirs` a K's branch. A K never owns requirement documents (2.5), so when every conflict is
-/// under `gsdv-spec/` the merge takes `ours`' `gsdv-spec/` and goes through (O-69: a branch cut
+/// in one the merge takes `ours`' documents and goes through (O-69: a branch cut
 /// before the user rewrote the trunk carries old copies of N's spec commits, which later spec
-/// writes conflict with). Any other conflict is reported as it is.
+/// writes conflict with). Any other conflict is reported as it is, one in a file of a `docs/`
+/// folder too: a K delivers those.
 /// Example: both edited src/a.rs differently -> Conflict(["src/a.rs"]); only the task document
-/// conflicts -> TrunkSpec(tree holding ours' gsdv-spec, ["gsdv-spec/ps/p/t.md"]).
+/// conflicts -> TrunkSpec(tree holding ours' documents, ["gsdv-spec/ps/p/t.md"]).
 pub async fn merge_tree(repo: &Path, ours: &str, theirs: &str) -> Result<Merged> {
     let args = [
         "merge-tree",
@@ -73,36 +76,56 @@ pub async fn merge_tree(repo: &Path, ours: &str, theirs: &str) -> Result<Merged>
     let mut files = files;
     files.sort();
     files.dedup();
-    let spec = format!("{}/", crate::workflow::GSDV_SPEC_DIR);
-    if files.iter().all(|file| file.starts_with(&spec)) {
-        let merged = with_spec_of(repo, &tree, ours).await?;
+    if files
+        .iter()
+        .all(|file| spec_file(file) == Some(SpecFile::Document))
+    {
+        let merged = with_documents_of(repo, &tree, ours).await?;
         return Ok(Merged::TrunkSpec(merged, files));
     }
     Ok(Merged::Conflict(files))
 }
 
-/// `tree` with its top-level `gsdv-spec` entry replaced by the one of commit `ours` (dropped
-/// when `ours` has none), written with `mktree`; every other entry of `tree` stays.
-/// Example: (merge-tree output with conflict markers in gsdv-spec/ps/a.md, main) -> a tree
-/// whose gsdv-spec/ is main's and whose src/ is the merge's.
-async fn with_spec_of(repo: &Path, tree: &str, ours: &str) -> Result<String> {
+/// `tree` with every requirement document as commit `ours` has it (gone when `ours` has none);
+/// code and files of `docs/` folders stay as `tree` has them.
+/// Example: (merge-tree output with conflict markers in gsdv-spec/ps/p/t.md, main) -> a tree
+/// whose documents are main's and whose src/ and gsdv-spec/docs/ are the merge's.
+async fn with_documents_of(repo: &Path, tree: &str, ours: &str) -> Result<String> {
     let spec = crate::workflow::GSDV_SPEC_DIR;
-    let listed = git_raw(repo, &["ls-tree", "-z", tree], &[]).await?;
-    // Each entry is `<mode> <type> <object>\t<name>`; every entry but gsdv-spec stays.
-    let kept = listed.split(|byte| *byte == 0).filter(|entry| {
-        !entry.is_empty()
-            && entry
-                .iter()
-                .position(|byte| *byte == b'\t')
-                .is_none_or(|tab| &entry[tab + 1..] != spec.as_bytes())
-    });
-    let documents = git_raw(repo, &["ls-tree", "-z", ours, "--", spec], &[]).await?;
+    let listed = git_raw(repo, &["ls-tree", "-r", "-z", ours, "--", spec], &[]).await?;
+    let own: std::collections::HashMap<&[u8], &[u8]> = listed
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| {
+            // Each entry is `<mode> <type> <object>\t<path>`, which `--index-info` reads too.
+            let tab = entry.iter().position(|byte| *byte == b'\t')?;
+            Some((&entry[tab + 1..], entry))
+        })
+        .collect();
     let mut input = Vec::new();
-    for entry in kept.chain(documents.split(|byte| *byte == 0).filter(|e| !e.is_empty())) {
-        input.extend_from_slice(entry);
+    for path in changed_paths(repo, &format!("{ours}^{{tree}}"), tree).await? {
+        if spec_file(&path) != Some(SpecFile::Document) {
+            continue;
+        }
+        match own.get(path.as_bytes()) {
+            Some(entry) => input.extend_from_slice(entry),
+            // Mode 0 removes the path; the object name only has to be as long as one.
+            None => {
+                input.extend_from_slice(format!("0 {}\t{path}", "0".repeat(tree.len())).as_bytes())
+            }
+        }
         input.push(0);
     }
-    git_input(repo, &["mktree", "-z"], &[], input).await
+    let index =
+        std::env::temp_dir().join(format!("gsdv-merge-{:032x}.index", rand::random::<u128>()));
+    let env = [("GIT_INDEX_FILE", index.as_path())];
+    let written = async {
+        git(repo, &["read-tree", tree], &env).await?;
+        git_input(repo, &["update-index", "-z", "--index-info"], &env, input).await?;
+        git(repo, &["write-tree"], &env).await
+    }
+    .await;
+    let _ = tokio::fs::remove_file(&index).await;
+    written
 }
 
 /// Branch the checkout is on, e.g. Some("main"); None for a detached HEAD.
@@ -232,7 +255,8 @@ pub async fn holders(repo: &Path, branch: &str) -> Result<Vec<PathBuf>> {
 /// the way `git merge --ff-only` would, a two-tree `read-tree -m -u old new` on that worktree's
 /// own index: only paths that differ are written, the user's other edits and staged changes
 /// stay, and an edited path in the way is refused (`Overlap` naming that worktree, nothing
-/// written anywhere). The holders are looked up again under the branch lock of the prepared
+/// written anywhere), except a file of a `docs/` folder that is as `new` has it already
+/// ([`nmk_docs_index`]). The holders are looked up again under the branch lock of the prepared
 /// transaction. gsdv's own K, trial and run worktrees never hold a target or spec branch (a K
 /// branch is a new `nmk/…` branch, trial and run trees are detached).
 /// Example: (svc/a on feature, main, 1b42a4e, 7c0d9e1) -> Done, only refs/heads/main moved;
@@ -289,12 +313,19 @@ pub async fn advance(repo: &Path, branch: &str, old: &str, new: &str) -> Result<
         // Checked out or released between the two looks: the next try takes the new set.
         return Ok(Advanced::Moved(old.to_owned()));
     }
-    let mut updated: Vec<&Path> = Vec::new();
+    let mut updated: Vec<(&Path, Adopted)> = Vec::new();
     for checkout in &first {
-        let tried = git_exit(checkout, &["read-tree", "-m", "-u", old, new], &[]).await;
+        let mut adopted = Adopted::default();
+        let tried = match nmk_docs_index::adopt(checkout, old, new).await {
+            Ok(own) => {
+                adopted = own;
+                git_exit(checkout, &["read-tree", "-m", "-u", old, new], &[]).await
+            }
+            Err(error) => Err(error),
+        };
         let refused = match tried {
             Ok((true, _, _)) => {
-                updated.push(checkout);
+                updated.push((checkout, adopted));
                 continue;
             }
             Ok((false, _, err)) => Ok(err),
@@ -303,7 +334,8 @@ pub async fn advance(repo: &Path, branch: &str, old: &str, new: &str) -> Result<
         // Abort the ref and put back the checkouts already moved: nothing is written.
         drop(input);
         transaction.wait().await?;
-        restore(&updated, branch, new, old).await?;
+        nmk_docs_index::put_back(checkout, adopted).await?;
+        restore(updated, branch, new, old).await?;
         let err = refused?;
         let paths = refused_paths(&err);
         if paths.is_empty() {
@@ -321,7 +353,7 @@ pub async fn advance(repo: &Path, branch: &str, old: &str, new: &str) -> Result<
     drop(input);
     let committed = transaction.wait_with_output().await?;
     if !committed.status.success() && branch_head(repo, branch).await?.as_deref() != Some(new) {
-        restore(&updated, branch, new, old).await?;
+        restore(updated, branch, new, old).await?;
         bail!(
             "git could not advance {branch}: {}",
             String::from_utf8_lossy(&committed.stderr).trim()
@@ -331,9 +363,17 @@ pub async fn advance(repo: &Path, branch: &str, old: &str, new: &str) -> Result<
 }
 
 /// Put checkouts that `advance` already moved from `new` back to `old` when the advance does
-/// not go through, e.g. ([/w/a], main, 7c0d9e1, 1b42a4e) -> /w/a's files at 1b42a4e again.
-async fn restore(checkouts: &[&Path], branch: &str, new: &str, old: &str) -> Result<()> {
-    for checkout in checkouts {
+/// not go through, e.g. ([/w/a], main, 7c0d9e1, 1b42a4e) -> /w/a's files at 1b42a4e again; docs
+/// files it had uncommitted before are so again and keep their content.
+async fn restore(
+    checkouts: Vec<(&Path, Adopted)>,
+    branch: &str,
+    new: &str,
+    old: &str,
+) -> Result<()> {
+    for (checkout, adopted) in checkouts {
+        // First: `read-tree` leaves an entry that is at `old` already, and its file, alone.
+        nmk_docs_index::put_back(checkout, adopted).await?;
         let (restored, _, rollback) =
             git_exit(checkout, &["read-tree", "-m", "-u", new, old], &[]).await?;
         if !restored {

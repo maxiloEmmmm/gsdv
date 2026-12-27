@@ -228,6 +228,13 @@ pub enum Command {
         /// `--why`.
         why: Option<String>,
     },
+    /// Main or N: commit the uncommitted files of a `docs/` folder in the user's checkout.
+    SpecDocs {
+        /// The repository or project whose folder it is; a task or step means its project.
+        node: String,
+        /// `--why`.
+        why: Option<String>,
+    },
     /// Main or N: cancel a change for good (branch kept).
     Cancel {
         /// The change.
@@ -452,6 +459,7 @@ impl Command {
             Self::SpecAddProject { .. } => "spec add-project",
             Self::SpecInit { .. } => "spec init",
             Self::SpecDrop { .. } => "spec drop",
+            Self::SpecDocs { .. } => "spec docs",
             Self::Cancel { .. } => "cancel",
             Self::Fact { .. } => "fact",
             Self::Branch { .. } => "branch",
@@ -546,6 +554,7 @@ N:
   spec add-project REPO --name N --file F --why T
   spec init REPO --file F --why T
   spec drop NODE --why T
+  spec docs NODE --why T                   commit the uncommitted docs/ files of a repository or project to its spec branch
   fact TEXT --scope NODE
   branch [REPO|REPO#STEP [BRANCH [--from BASE] | --unset]]
   amend C --invalidates CASE [--invalidates CASE]… TEXT

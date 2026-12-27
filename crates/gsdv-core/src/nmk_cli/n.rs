@@ -11,7 +11,7 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
     Some(match (*verb, rest) {
         ("spec", [what, rest @ ..]) => spec(what, rest),
         ("spec", []) => Err(anyhow!(
-            "expected `spec edit|add-step|add-task|add-project|init|drop …`"
+            "expected `spec edit|add-step|add-task|add-project|init|drop|docs …`"
         )),
         ("cancel", [change, reason]) => Ok(Command::Cancel {
             change: text(change),
@@ -33,7 +33,7 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
     })
 }
 
-/// `spec edit|add-step|add-task|add-project|init|drop …`; fragment files are read here.
+/// `spec edit|add-step|add-task|add-project|init|drop|docs …`; fragment files are read here.
 /// Example: ("edit", ["a1b2c3", "--old-file", "o", "--new-file", "n", "--why", "w"]) ->
 /// SpecEdit with both files' text.
 fn spec(what: &str, rest: &[&str]) -> Result<Command> {
@@ -98,7 +98,13 @@ fn spec(what: &str, rest: &[&str]) -> Result<Command> {
             node: text(node),
             why: text_of(&flags(rest, &["--why"])?, "--why"),
         },
-        _ => bail!("expected `spec edit|add-step|add-task|add-project|init|drop …` (see --help)"),
+        ("docs", [node, rest @ ..]) => Command::SpecDocs {
+            node: text(node),
+            why: text_of(&flags(rest, &["--why"])?, "--why"),
+        },
+        _ => bail!(
+            "expected `spec edit|add-step|add-task|add-project|init|drop|docs …` (see --help)"
+        ),
     })
 }
 

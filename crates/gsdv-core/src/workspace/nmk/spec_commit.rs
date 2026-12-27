@@ -132,8 +132,8 @@ async fn tree_paths(repo: &Path, commit: &str) -> anyhow::Result<BTreeSet<String
 }
 
 /// What an edit writes on top of one spec branch commit: checked, not written yet.
-enum Composed {
-    /// The new text equals the document: nothing to write.
+pub(super) enum Composed {
+    /// The new text equals the document (or `docs/` has nothing uncommitted): nothing to write.
     Unchanged {
         /// The edited node's ID.
         node: String,
@@ -168,6 +168,16 @@ enum Composed {
         kept: Vec<String>,
         /// Commit message.
         message: String,
+    },
+    /// A commit made already, on top of the spec branch: files of a `docs/` folder
+    /// ([`super::spec_docs`]).
+    Commit {
+        /// The commit, e.g. "3f2a…".
+        commit: String,
+        /// Repository-relative files it writes or removes.
+        touched: Vec<String>,
+        /// The ID of the repository or project whose folder it is.
+        node: String,
     },
 }
 
@@ -214,6 +224,9 @@ async fn spec_head(job: &Job) -> anyhow::Result<String> {
 /// makes. Example: a Replace whose old text is not in the document -> Err; AddTask -> Files
 /// with the new task file; Drop of a task -> Files removing it.
 async fn compose(job: &Job, old: &str) -> anyhow::Result<Composed> {
+    if matches!(job.edit, nmk_spec::Edit::Docs) {
+        return super::spec_docs::compose(job, old).await;
+    }
     let paths = tree_paths(&job.repo, old).await?;
     if job.edit.creates() {
         let parent = job.node.as_ref().map(|node| node.repo_document.as_path());
@@ -381,14 +394,38 @@ pub(super) static SPEC_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::cons
 /// Update one document (or write and remove files) on the repository's spec branch and return
 /// the reply: node, commit, repository, paths, growth, the created graph IDs. The repository
 /// directory may be on any branch. Example: add-step into shop#p1/t1 -> {"node": "a1b2c3",
-/// "spec_id": "shop#p1/t1/a1b2c3", "commit": "3f2a…", …}; nothing changed -> {"changed": false}.
+/// "spec_id": "shop#p1/t1/a1b2c3", "commit": "3f2a…", …}; nothing changed -> {"changed": false};
+/// files of a `docs/` folder -> `docs` names the folder.
 pub(super) async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
+    let docs = match job.edit {
+        nmk_spec::Edit::Docs => Some(super::spec_docs::folder(&job)?),
+        _ => None,
+    };
     let _writing = SPEC_WRITES.lock().await;
     for _ in 0..4 {
         let old = spec_head(&job).await?;
         let composed = compose(&job, &old).await?;
         let (new, node, unticked, touched, pairs, created, (replaced, kept)) = match composed {
-            Composed::Unchanged { node } => return Ok(json!({"node": node, "changed": false})),
+            Composed::Unchanged { node } => {
+                return Ok(json!({"node": node, "changed": false, "docs": docs}));
+            }
+            Composed::Commit {
+                commit,
+                touched,
+                node,
+            } => {
+                let mut pairs = Vec::new();
+                // The feed counts words: only of the texts among the files.
+                for path in touched.iter().filter(|path| path.ends_with(".md")) {
+                    let (before, after) = (
+                        blob(&job.repo, &old, path).await,
+                        blob(&job.repo, &commit, path).await,
+                    );
+                    pairs.push((before, after));
+                }
+                let fact = (None, Vec::new());
+                (commit, node, false, touched, pairs, Vec::new(), fact)
+            }
             Composed::Files {
                 files,
                 removed,
@@ -452,6 +489,9 @@ pub(super) async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
                     "repo": job.repo_name, "repo_rel": job.rel, "branch": job.branch,
                     "paths": touched, "growth": {"added": added, "steps": steps},
                 });
+                if let Some(docs) = &docs {
+                    reply["docs"] = json!(docs);
+                }
                 if let Some(spec_id) = created_spec_id(&job, &node) {
                     reply["spec_id"] = json!(spec_id);
                 }

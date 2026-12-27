@@ -7,6 +7,10 @@
 #   `worktree` afterwards are refused;
 # - a test-only delivery goes to M to read the diff: `return` (Returned mail to the K), a new
 #   round, `accept`, lands;
+# - files of a spec's `docs/` folder: a K changing a document or a kept panel is refused, one
+#   delivering new and changed docs files lands them by `--cmd` alone, also over the same files
+#   uncommitted in the user's checkout; other content there blocks the landing and stays; a document
+#   that conflicts takes main's version without losing the docs files;
 # - the land queue lands one change at a time; one cut from an older trunk runs its `--cmd`
 #   again before it lands, exactly once (no endless reruns);
 # - a gate recorded as running when gsdv stops runs again after the restart, also before the
@@ -50,8 +54,10 @@ steps = {'sa0001' => 'Alpha', 'sb0002' => 'Beta', 'sc0003' => 'Gamma', 'sd0004' 
          'sm0013' => 'Nu', 'sn0014' => 'Xi', 'so0015' => 'Omicron', 'sp0016' => 'Pi',
          'sq0017' => 'Rho', 'sr0018' => 'Sigma', 'st0019' => 'Tau', 'su0020' => 'Upsilon',
          'sv0021' => 'Phi', 'sw0022' => 'Chi', 'sx0023' => 'Psi', 'sy0024' => 'Omega', 'sz0025' => 'Digamma',
-         'ta0026' => 'Stigma', 'tb0027' => 'Koppa', 'tc0028' => 'Sampi'}
-scene = NmkScene.new('verify', ms: %w[m1], steps: steps)
+         'ta0026' => 'Stigma', 'tb0027' => 'Koppa', 'tc0028' => 'Sampi', 'td0029' => 'San',
+         'te0030' => 'Heta', 'tf0031' => 'Sho'}
+docs = "gsdv-spec/ps/#{NmkScene::PROJECT}/docs"
+scene = NmkScene.new('verify', ms: %w[m1], steps: steps, files: {"#{docs}/old.md" => "# old\n\nfirst\n"})
 check = scene.method(:check)
 tree = ->(change) { File.join(scene.nmk_dir, 'worktrees', change) }
 # The change of each step, in the order started. Example: change.('sa0001') -> "c1".
@@ -114,6 +120,59 @@ begin
   check.(scene.ledger.dig('changes', b, 'reviews').map { |r| r['status'].is_a?(Hash) ? r['status'].keys.first : r['status'] } == %w[returned accepted],
          'round 1 returned, round 2 accepted', scene.ledger.dig('changes', b, 'reviews'))
   puts 'ok diff review: a test-only round went to m1, returned with its reason to k2, the next round landed'
+
+  # G. Research delivered in `docs/`: documents refused, docs files land like code.
+  g = change.('td0029')
+  scene.json('m1', ['declare', 'k30', g])
+  root = "gsdv-spec/ps/#{NmkScene::PROJECT}/root.md"
+  scene.commit(tree.(g), "#{docs}/ui/new.md", "# new\n")
+  scene.commit(tree.(g), "#{docs}/old.md", "# old\n\nsecond\n")
+  scene.commit(tree.(g), "#{docs}/data.bin", "a\0b")
+  proof = ['--cmd', "test -f #{docs}/ui/new.md && grep -q second #{docs}/old.md"]
+  [root, task, 'gsdv-spec/.panels/x.json'].each do |path|
+    scene.commit(tree.(g), path, "x\n")
+    row = deliver.('k30', 'td0029', proof)
+    check.(row['status'] == 1 && row['err'].include?(path) && !row['err'].include?("#{docs}/"), "#{path} is no K's to change", row)
+    scene.git('reset', '-q', '--hard', 'HEAD~1', dir: tree.(g))
+  end
+  # The same new file lies uncommitted in the user's checkout, as when an N had written it there.
+  mine = File.join(scene.workspace, docs, 'ui', 'new.md')
+  FileUtils.mkdir_p(File.dirname(mine))
+  File.write(mine, "# new\n")
+  row = deliver.('k30', 'td0029', proof)
+  check.(row['status'].zero?, 'docs files are delivered', row)
+  landed.(g)
+  check.(rows.('auto_accept', g).size == 1 && rows.('manager_review', g).empty?, 'accepted by its --cmd alone', rows.('auto_accept', g))
+  check.(scene.git('show', "main:#{docs}/old.md").end_with?('second') && scene.git('ls-tree', '-r', '--name-only', 'main', docs).lines.size == 3, 'the three files are on main')
+  check.(File.read(mine) == "# new\n" && scene.git('status', '--porcelain', '--', 'gsdv-spec').empty?, 'the checkout has them, committed', scene.git('status', '--porcelain'))
+
+  # Other content in the user's checkout blocks the landing and is not touched.
+  h = change.('te0030')
+  scene.json('m1', ['declare', 'k31', h])
+  scene.commit(tree.(h), "#{docs}/clash.md", "from the K\n")
+  clash = File.join(scene.workspace, docs, 'clash.md')
+  File.write(clash, "from the user\n")
+  deliver.('k31', 'te0030', ['--cmd', "test -f #{docs}/clash.md"])
+  scene.wait_for("#{h} held") { scene.ledger['mail'].to_a.any? { |mail| mail['text'].include?("#{h} 已验收，但合不进去") && mail['text'].include?('clash.md') } }
+  check.(File.read(clash) == "from the user\n" && !scene.ledger.dig('changes', h, 'landed_at'), 'the user\'s file stays')
+  File.delete(clash)
+  scene.json('m1', ['continue', h])
+  landed.(h)
+  check.(File.read(clash) == "from the K\n", 'landed once it was out of the way')
+
+  # An old copy of a document conflicts with main: main's is taken, the docs file is kept.
+  i = change.('tf0031')
+  scene.json('m1', ['declare', 'k32', i])
+  line = 'Sho的说明。'
+  scene.commit(tree.(i), task, File.read(File.join(tree.(i), task)).sub(line, 'Sho的旧说明。'))
+  scene.commit(tree.(i), "#{docs}/kept.md", "kept\n")
+  File.write(File.join(scene.workspace, task), scene.git('show', "main:#{task}").sub(line, 'Sho的新说明。') + "\n")
+  scene.git('commit', '-qm', 'reworded', '--', task)
+  row = deliver.('k32', 'tf0031', ['--cmd', "test -f #{docs}/kept.md && grep -q 新说明 #{task}"])
+  check.(row['status'].zero?, 'delivered over a conflicting old document', row)
+  landed.(i)
+  check.(scene.git('show', "main:#{docs}/kept.md") == 'kept' && scene.git('show', "main:#{task}").include?('Sho的新说明。') && ticked.('tf0031'), 'the docs file landed, the document is main\'s')
+  puts 'ok docs/: documents refused, docs files land by --cmd over the same uncommitted ones, other content blocks, a document conflict keeps them'
 
   # C + H. Land queue: c4 cut from the old trunk reruns its --cmd once before it lands.
   c, d = change.('sc0003'), change.('sd0004')

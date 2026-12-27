@@ -23,7 +23,8 @@ pub(super) struct SpecMeta {
     /// What the feed row names: the node's title, the new node's name or title, or the
     /// repository of `init`, e.g. "导出按钮".
     pub label: String,
-    /// The node the edit is on, as a graph ID, e.g. Some("shop#p1/t1"); None for `init`.
+    /// The node the edit is on, as a graph ID, e.g. Some("shop#p1/t1"); None for `init` and `docs`,
+    /// which change no node.
     pub node: Option<String>,
     /// Open changes on a dropped node (or below it), cancelled once the drop committed.
     pub drops: Vec<String>,
@@ -106,6 +107,17 @@ impl WorkspaceRuntime {
             .ok_or_else(|| format!("{text} 没有对应的节点（仓库还没有规格？）"))
     }
 
+    /// The repository or project whose `docs/` folder a node's material is in: a task's and a step's
+    /// is their project's. Example: "shop#p1/t1" -> project shop#p1; "shop" -> shop.
+    fn nmk_docs_level(&self, index: usize, target: &str) -> Result<NmkRequirement, String> {
+        let node = self.nmk_spec_target(index, target)?;
+        let project = match (node.kind, node.spec_id.split_once('/')) {
+            (Kind::Task | Kind::Step, Some((project, _))) => project.to_owned(),
+            _ => return Ok(node),
+        };
+        self.nmk_spec_target(index, &project)
+    }
+
     /// Resolve a spec write into its background job and the drain's half: the node it is on,
     /// the repository and spec branch, the IDs a new node must avoid. A Main's or N's write
     /// needs its `--why` ([`crate::nmk_doc_change::check_why`]); a plain agent only adds steps.
@@ -139,6 +151,11 @@ impl WorkspaceRuntime {
             Edit::Drop => {
                 let (node, changes) = self.nmk_drop_target(index, target)?;
                 drops = changes;
+                let rel = node.repo.clone();
+                (Some(node), rel)
+            }
+            Edit::Docs => {
+                let node = self.nmk_docs_level(index, target)?;
                 let rel = node.repo.clone();
                 (Some(node), rel)
             }
@@ -204,6 +221,7 @@ impl WorkspaceRuntime {
             }
             (Edit::AddTask { name, .. } | Edit::AddProject { name, .. }, _) => name.clone(),
             (Edit::Init { .. }, _) => repo.name.clone(),
+            (Edit::Docs, Some(node)) => format!("{} docs/", node.label.trim()),
             (_, Some(node)) => node.label.clone(),
             (_, None) => target.to_owned(),
         };
@@ -216,7 +234,10 @@ impl WorkspaceRuntime {
             editor: editor.to_owned(),
             why,
             label,
-            node: node.as_ref().map(|node| node.spec_id.clone()),
+            node: node
+                .as_ref()
+                .filter(|_| !matches!(edit, Edit::Docs))
+                .map(|node| node.spec_id.clone()),
             drops,
             fact,
         };
@@ -362,10 +383,36 @@ fn routed_lines(value: &Value) -> Vec<String> {
 /// The reply of a spec write as text and JSON: what was written where and what became of
 /// it. Example: {"node": "a1b2c3", "spec_id": "shop#p1/t1/a1b2c3", "commit": "3f2a…",
 /// "branch": "main", "routed": [{"node": …, "m": "m1"}]} -> "已写入 shop#p1/t1/a1b2c3（main
-/// @3f2a1b0c）\n文档变更 → m1".
+/// @3f2a1b0c）\n文档变更 → m1"; {"docs": "gsdv-spec/docs", "paths": ["gsdv-spec/docs/a.md"], …} ->
+/// "已提交 gsdv-spec/docs/ 的 1 个文件（shop 的规格分支 main @3f2a1b0c）：a.md".
 pub(super) fn spec_out(value: &Value) -> super::cmd::Out {
     let mut lines = Vec::new();
-    if value["changed"] == false {
+    let commit: String = value["commit"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(8)
+        .collect();
+    if let Some(docs) = value["docs"].as_str() {
+        let folder = format!("{docs}/");
+        let files: Vec<String> = value["paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|path| path.as_str())
+            .map(|path| path.strip_prefix(&folder).unwrap_or(path).to_owned())
+            .collect();
+        lines.push(match value["changed"] == false {
+            true => format!("{folder} 没有要提交的改动"),
+            false => format!(
+                "已提交 {folder} 的 {} 个文件（{} 的规格分支 {} @{commit}）：{}",
+                files.len(),
+                value["repo"].as_str().unwrap_or_default(),
+                value["branch"].as_str().unwrap_or_default(),
+                crate::nmk_branch::sample(&files)
+            ),
+        });
+    } else if value["changed"] == false {
         lines.push(format!(
             "{} 没有变化：文档已经是这样，没有提交",
             value["node"].as_str().unwrap_or_default()
@@ -375,12 +422,6 @@ pub(super) fn spec_out(value: &Value) -> super::cmd::Out {
             .as_str()
             .or_else(|| value["node"].as_str())
             .unwrap_or_default();
-        let commit: String = value["commit"]
-            .as_str()
-            .unwrap_or_default()
-            .chars()
-            .take(8)
-            .collect();
         lines.push(format!(
             "已写入 {what}（{} 的规格分支 {} @{commit}）",
             value["repo"].as_str().unwrap_or_default(),

@@ -387,6 +387,9 @@ pub enum Edit {
     },
     /// Delete the node: a step from its task, a task file, a project directory.
     Drop,
+    /// Commit the uncommitted files of the node's `docs/` folder in the user's checkout (N or a main
+    /// dialogue); the documents stay as they are.
+    Docs,
     /// A step in a repository for a coordination node (N or a main dialogue): gsdv writes the root,
     /// project and task it needs; the task cites the coordination node in its References.
     Scaffold {
@@ -418,6 +421,7 @@ impl Edit {
             Self::AddProject { name, .. } | Self::AddTask { name, .. } => name,
             Self::Fact { line } => line,
             Self::Drop => "drop",
+            Self::Docs => "docs",
         };
         text.trim()
     }
@@ -772,6 +776,7 @@ pub fn create(
         | Edit::AddStep { .. }
         | Edit::Fact { .. }
         | Edit::Drop
+        | Edit::Docs
         | Edit::Scaffold { .. } => bail!("not a create edit"),
     }
 }
@@ -808,6 +813,7 @@ pub fn edit(
         | Edit::AddProject { .. }
         | Edit::AddTask { .. }
         | Edit::Drop
+        | Edit::Docs
         | Edit::Scaffold { .. } => {
             bail!("this edit writes files; it does not change one document")
         }
