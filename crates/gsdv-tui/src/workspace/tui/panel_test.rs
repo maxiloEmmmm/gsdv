@@ -59,6 +59,7 @@ fn render(panels: &WorkspacePanels, view: &mut PanelView, size: (u16, u16)) -> V
         false,
         &images,
         &mut hits,
+        AppLanguage::English,
         Instant::now(),
     );
     let _ = &mut frame;

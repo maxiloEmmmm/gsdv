@@ -9,6 +9,7 @@
 //!   在 pass 不会被丢弃时投递。
 
 use crate::workspace::chart_image::{self, ChartImages};
+use crate::workspace::data::AppLanguage;
 use crate::workspace::live_panel_math::{PanelMath, PanelMathWork, panel_doc};
 use crate::workspace::local_image::LocalImages;
 use crate::workspace::markdown_chart::{
@@ -32,7 +33,7 @@ use crate::workspace::reference_link;
 use crate::workspace::theme;
 use crate::workspace::tikz_picture::Picture;
 use crate::workspace::typst_doc::TypstDoc;
-use crate::workspace::{edge_fade, figure_click};
+use crate::workspace::{edge_fade, figure_click, i18n};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, Sense,
     Stroke, StrokeKind, Ui, UiBuilder, Vec2,
@@ -1405,6 +1406,8 @@ pub(crate) struct PanelRenderCtx<'a> {
     pub images: LocalImages<'a>,
     pub now: Instant,
     pub mode: theme::ThemeMode,
+    /// 界面语言。
+    pub language: AppLanguage,
     /// app 的公式与 TikZ 图纹理缓存（只读；缺的纹理经 [`PanelRenderOutput::math_requests`] 请求）。
     pub math_rasters: &'a MathRasters,
     /// Typst 组件还没就绪时块上方的提示（app 的 `typst_notice`）。
@@ -1491,7 +1494,8 @@ pub(crate) fn render_panel(
             let width = ui.available_width();
             ui.set_min_width(CANVAS.canvas_width(&panel.blocks, width));
             if panel.blocks.is_empty() {
-                ant::typography(ui, ant::TextKind::Secondary, "Waiting for content…");
+                let waiting = i18n::text(ctx.language, "Waiting for content…");
+                ant::typography(ui, ant::TextKind::Secondary, waiting);
             }
             // `scroll` 请求：它点名的顶层块画完后滚到视口顶端，直到它在内容里的位置稳定。
             let target = panel.scroll_to.as_ref().filter(|(seq, _)| {
@@ -1694,7 +1698,7 @@ fn render_header(
     // 右侧控件先画（right_to_left），剩余宽度给标签。
     tabs.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if icon_button(ui, "close", "Close panel").clicked() {
+        if icon_button(ui, "close", i18n::text(ctx.language, "Close panel")).clicked() {
             out.command(PanelUiCommand::Close(panel.id.clone()));
         }
         if panel.full {
@@ -1705,7 +1709,7 @@ fn render_header(
             });
             return;
         }
-        if icon_button(ui, "minus", "Hide panel (F3)").clicked() {
+        if icon_button(ui, "minus", i18n::text(ctx.language, "Hide panel (F3)")).clicked() {
             out.command(PanelUiCommand::Hide(panel.id.clone()));
         }
         let mut selected = match ctx.kind {
@@ -1721,7 +1725,7 @@ fn render_header(
         ]
         .map(|(icon, help)| ant::SegmentedItem {
             icon: ant::OfficialIcon::find(icon, ant::IconStyle::Outlined),
-            tooltip: Some(help),
+            tooltip: Some(i18n::text(ctx.language, help)),
             ..Default::default()
         });
         let response = ant::segmented_with(
@@ -1788,7 +1792,7 @@ fn render_header(
             }
         });
     });
-    let status = status_label(panel, ctx.now);
+    let status = status_label(panel, ctx.language, ctx.now);
     let buttons = panel.document.iter().flat_map(|one| &one.buttons);
     if status.is_empty()
         && panel.invalid_updates == 0
@@ -1937,7 +1941,9 @@ fn render_block(
             });
         }
         BlockKind::Md(_) => render_markdown(ui, view, &key, width, ctx, out),
-        BlockKind::Chart(spec) => render_chart(ui, view, &key, block.rev, spec, width, out),
+        BlockKind::Chart(spec) => {
+            render_chart(ui, view, &key, block.rev, spec, width, ctx.language, out)
+        }
         BlockKind::Progress(progress) => render_progress(
             ui,
             progress.fraction(),
@@ -1972,6 +1978,7 @@ fn render_block(
             image.height,
             width,
             ctx.images,
+            ctx.language,
         ),
     });
 }
@@ -2092,13 +2099,19 @@ fn render_chart(
     rev: u64,
     spec: &ChartBlock,
     width: f32,
+    language: AppLanguage,
     out: &mut PanelRenderOutput,
 ) {
     let height = chart_block_height(spec.height).clamp(120.0, 1800.0);
     let size = Vec2::new(width, height);
     let held = view.chart_focused(key);
     let Some(entry) = view.charts.get_mut(key) else {
-        placeholder(ui, size, "Preparing chart…", theme::muted());
+        placeholder(
+            ui,
+            size,
+            i18n::text(language, "Preparing chart…"),
+            theme::muted(),
+        );
         return;
     };
     if let Some(chart) = entry.chart.as_mut() {
@@ -2143,7 +2156,12 @@ fn render_chart(
     } else if let Some(error) = &entry.error {
         placeholder(ui, size, error, theme::danger());
     } else {
-        placeholder(ui, size, "Preparing chart…", theme::muted());
+        placeholder(
+            ui,
+            size,
+            i18n::text(language, "Preparing chart…"),
+            theme::muted(),
+        );
     }
 }
 
@@ -2491,6 +2509,7 @@ fn render_image(
     height: Option<u32>,
     width: f32,
     images: LocalImages<'_>,
+    language: AppLanguage,
 ) {
     let Some(path) = path else {
         ant::typography(ui, ant::TextKind::Secondary, "(no image)");
@@ -2506,7 +2525,12 @@ fn render_image(
             format!("{}: {error}", path.display()),
         );
     } else {
-        placeholder(ui, Vec2::new(width, 64.0), "Loading image…", theme::muted());
+        placeholder(
+            ui,
+            Vec2::new(width, 64.0),
+            i18n::text(language, "Loading image…"),
+            theme::muted(),
+        );
     }
 }
 

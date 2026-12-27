@@ -1406,9 +1406,9 @@ fn recent_markdown_outline_tree_sorts_by_edit_time() {
     assert!(matches!(&docs_children[1], OutlineNode::File { label, .. } if label == "a.md"));
 }
 
-/// 验证 F1 只在基础 outline 可见时投递最近编辑 modal 命令。
+/// F1 在哪里都投递切换视图；F5 只在基础 outline 可见时投递最近编辑 modal 命令。
 #[test]
-fn f1_recent_markdown_shortcut_requires_visible_outline() {
+fn f1_switches_the_view_and_f5_opens_recent_markdown_beside_a_visible_outline() {
     let workspace = test_workspace();
     let mut app = GsdvGuiApp::from(InitialGuiData {
         focus_filter_enabled: false,
@@ -1420,9 +1420,14 @@ fn f1_recent_markdown_shortcut_requires_visible_outline() {
         rail_collapsed: false,
     });
     let ctx = egui::Context::default();
-    ctx.input_mut(|input| {
-        *input = key_input(egui::Key::F1, egui::Modifiers::NONE);
-    });
+    for (key, hit) in [(egui::Key::F1, true), (egui::Key::F5, false)] {
+        ctx.input_mut(|input| *input = key_input(key, egui::Modifiers::NONE));
+        let request = app.input_runtime_request(&ctx, ctx.input(Clone::clone));
+        let events = process_input_runtime_request(request.unwrap());
+        let switches =
+            |event: &AppEvent| matches!(event, AppEvent::InputUiCommand(UiCommand::SwitchView));
+        assert_eq!(events.iter().any(switches), hit, "{key:?}");
+    }
 
     let request = app
         .input_runtime_request(&ctx, ctx.input(Clone::clone))

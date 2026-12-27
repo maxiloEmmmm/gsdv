@@ -347,12 +347,14 @@ pub(super) fn compact_workspace_rail_row(
     workspace: &WorkspaceViewData,
     active: bool,
     blocked: Option<&str>,
+    language: AppLanguage,
     repaint_controller: &repaint_gate::RepaintController,
 ) -> egui::Response {
     let initial = workspace_initial(&workspace.name);
     let response = ui.add(shell_tab_button(active, &initial).shape(egui_antd::ButtonShape::Circle));
     let activity = workspace_effective_activity(workspace);
     let (color, status) = activity_style(activity);
+    let status = i18n::text(language, status);
     let center = response.rect.right_bottom() - Vec2::splat(3.0);
     paint_activity_dot(
         ui,
@@ -380,10 +382,12 @@ pub(super) fn workspace_rail_row(
     workspace: &WorkspaceViewData,
     active: bool,
     blocked: Option<&str>,
+    language: AppLanguage,
     repaint_controller: &repaint_gate::RepaintController,
 ) -> egui::Response {
     let activity = workspace_effective_activity(workspace);
     let (color, status) = activity_style(activity);
+    let status = i18n::text(language, status);
     let response = egui_antd::tree_item(
         ui,
         Path::new(&workspace.name)
@@ -392,15 +396,19 @@ pub(super) fn workspace_rail_row(
             .unwrap_or(&workspace.name),
         egui_antd::TreeItemOptions {
             selected: active,
+            // Its place is the activity's dot, which stands before the name.
             icon: Some(shell_icon("folder")),
+            icon_color: Some(Color32::TRANSPARENT),
             // NMK 待确认 items after the name, e.g. "Question 2".
             trailing: blocked,
             color: None,
             ..Default::default()
         },
     );
-    // Overlay the activity at the folder edge to keep the whole row one click target.
-    let center = egui::pos2(response.rect.left() + 23.0, response.rect.bottom() - 5.0);
+    let center = egui::pos2(
+        response.rect.left() + 4.0 + 0.5 * response.rect.height(),
+        response.rect.center().y,
+    );
     paint_activity_dot(
         ui,
         &response,
@@ -411,6 +419,64 @@ pub(super) fn workspace_rail_row(
         repaint_controller,
     );
     egui_antd::tooltip(response, &format!("{}\n{}", workspace.name, status))
+}
+
+/// The switch to the workspace's other view: its name, how many items wait for the user there and, as
+/// a dot, its most pressing activity when that is worth a look. Example: ("N:M:K", busy, 2) ->
+/// "N:M:K  ?2" and moving bars; idle -> the name alone.
+pub(super) fn view_switch(
+    ui: &mut Ui,
+    (label, icon): (&str, &str),
+    (activity, asked): (WorkspaceActivity, usize),
+    compact: bool,
+    repaint_controller: &repaint_gate::RepaintController,
+) -> egui::Response {
+    let asks = (asked > 0).then(|| format!("?{asked}"));
+    let response = if compact {
+        rail_header_icon_button(ui, label, icon)
+    } else {
+        egui_antd::tree_item(
+            ui,
+            label,
+            egui_antd::TreeItemOptions {
+                icon: Some(shell_icon(icon)),
+                color: asks.is_some().then(theme::warning),
+                trailing: asks.as_deref(),
+                end: Some(egui_antd::TreeItemEnd {
+                    text: "",
+                    icon: None,
+                }),
+                ..Default::default()
+            },
+        )
+    };
+    // The count already says that the user is waited for.
+    let told = !compact && asks.is_some() && activity == WorkspaceActivity::Waiting;
+    let telling = matches!(
+        activity,
+        WorkspaceActivity::Waiting | WorkspaceActivity::Busy | WorkspaceActivity::Error
+    );
+    if (telling && !told) || (compact && asks.is_some()) {
+        let activity = match asks {
+            Some(_) if compact => WorkspaceActivity::Waiting,
+            _ => activity,
+        };
+        let (color, _) = activity_style(activity);
+        let center = match compact {
+            true => response.rect.right_bottom() - Vec2::splat(4.0),
+            false => response.rect.right_center() - Vec2::new(12.0, 0.0),
+        };
+        paint_activity_dot(
+            ui,
+            &response,
+            center,
+            color,
+            activity,
+            true,
+            repaint_controller,
+        );
+    }
+    response
 }
 
 /// Render a rail command in the icon and name columns of the workspace rows above it.

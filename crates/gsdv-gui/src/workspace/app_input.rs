@@ -158,7 +158,7 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
         }
         return InputRuntimeKeyboardAction::SuppressTerminalInput;
     }
-    let recent_markdown_shortcut = input.key_pressed(egui::Key::F1);
+    let recent_markdown_shortcut = input.key_pressed(egui::Key::F5);
 
     let recent_agent_helix_targets_shortcut =
         command_or_alt_shortcut_modifier(input.modifiers) && input.key_pressed(egui::Key::D);
@@ -243,6 +243,11 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
         // 防止回归：M/N/X/数字切换等快捷键抢走终端输入。
         return InputRuntimeKeyboardAction::None;
     }
+    if matches!(layer_kind, None | Some(LayerKind::LivePanel))
+        && let Some(command) = read_view_command(input, request)
+    {
+        return InputRuntimeKeyboardAction::Command(command);
+    }
     // Live Panel 是 workspace route 上的一层：modal 可见时接管键盘，否则只取 F3 / F4 / F6。
     if matches!(layer_kind, None | Some(LayerKind::LivePanel))
         && let Some(panel) = request.live_panel.as_ref()
@@ -289,6 +294,24 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
         return InputRuntimeKeyboardAction::Command(command);
     }
     input_runtime_workspace_route_action(request)
+}
+
+/// F1 (or F8) shows the other view, F7 leaves the open terminal or document; both work while an
+/// agent's terminal has the keyboard, as in the terminal version. Example: F7 on a plain agent,
+/// where there is nothing to leave -> None.
+fn read_view_command(input: &egui::InputState, request: &InputRuntimeRequest) -> Option<UiCommand> {
+    if !input.modifiers.is_none() {
+        return None;
+    }
+    if input.key_pressed(egui::Key::F1) || input.key_pressed(egui::Key::F8) {
+        return Some(UiCommand::SwitchView);
+    }
+    let covered = request.nmk_mode
+        || matches!(
+            request.center_mode,
+            CenterMode::Editor | CenterMode::Preview
+        );
+    (covered && input.key_pressed(egui::Key::F7)).then_some(UiCommand::Back)
 }
 
 /// 解析 workspace route 内部输入。

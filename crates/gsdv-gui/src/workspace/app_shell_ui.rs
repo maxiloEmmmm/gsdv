@@ -95,18 +95,18 @@ impl GsdvGuiApp {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    egui_antd::typography(
-                        ui,
-                        egui_antd::TextKind::Secondary,
-                        &truncate_middle(&workspace_name, 28),
-                    );
+                    let name = |ui: &mut Ui, full: &str, chars| {
+                        let short = truncate_middle(full, chars);
+                        let kind = egui_antd::TextKind::Secondary;
+                        let response = egui_antd::typography(ui, kind, &short);
+                        if short != full {
+                            egui_antd::tooltip(response, full);
+                        }
+                    };
+                    name(ui, &workspace_name, 28);
                     if !nmk {
                         separator_dot(ui);
-                        egui_antd::typography(
-                            ui,
-                            egui_antd::TextKind::Secondary,
-                            &truncate_middle(&file_label, 48),
-                        );
+                        name(ui, &file_label, 48);
                     }
                 });
             },
@@ -146,9 +146,12 @@ impl GsdvGuiApp {
             .show(ctx, |ui| {
                 ui.set_min_size(rect.size());
                 ui.set_max_size(rect.size());
-                bottom_bar_frame().show(ui, |ui| {
-                    ui.set_min_size(rect.size());
-                    ui.set_max_size(rect.size());
+                let frame = bottom_bar_frame();
+                // Its margins are part of the bar's width.
+                let inner = rect.size() - frame.total_margin().sum();
+                frame.show(ui, |ui| {
+                    ui.set_min_size(inner);
+                    ui.set_max_size(inner);
                     self.bottom_bar(ui);
                 });
             });
@@ -336,7 +339,8 @@ impl GsdvGuiApp {
         );
     }
 
-    /// Switch modes for the displayed workspace. Example: N:M:K -> relationship graph, Agents -> previous route.
+    /// The switch to the workspace's other view with what goes on there. Example: Agents shown, two
+    /// items pending -> "N:M:K  ?2"; a click shows the N:M:K view.
     fn workspace_mode_menu(&self, ui: &mut Ui, compact: bool) {
         let Some(workspace) = self.ctl.current_workspace() else {
             return;
@@ -346,18 +350,23 @@ impl GsdvGuiApp {
         } else {
             ("N:M:K", "apartment")
         };
-        let response = if compact {
-            rail_header_icon_button(ui, label, icon)
+        // What goes on over there: its most pressing activity and what waits for the user.
+        let (activity, asked) = if workspace.nmk_settings.mode.is_nmk() {
+            (workspace_effective_activity(workspace), 0)
         } else {
-            rail_nav_row(ui, icon, label)
+            let index = self.ctl.active_workspace();
+            self.ctl.workspace.nmk_brief(index)
         };
-        if response.clicked() {
-            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::Mode(
-                    workspace.path.clone(),
-                    workspace.nmk_settings.mode.toggled(),
-                ),
-            )));
+        let help = i18n::text(self.ctl.app_language, "Switch between Agents and N:M:K");
+        let response = view_switch(
+            ui,
+            (label, icon),
+            (activity, asked),
+            compact,
+            &self.repaint_controller,
+        );
+        if egui_antd::tooltip(response, &format!("{help} (F1)")).clicked() {
+            self.switch_workspace_view();
         }
     }
 
@@ -410,6 +419,7 @@ impl GsdvGuiApp {
                             workspace,
                             active,
                             blocked.as_deref(),
+                            self.ctl.app_language,
                             &self.repaint_controller,
                         )
                     } else {
@@ -418,6 +428,7 @@ impl GsdvGuiApp {
                             workspace,
                             active,
                             blocked.as_deref(),
+                            self.ctl.app_language,
                             &self.repaint_controller,
                         )
                     };

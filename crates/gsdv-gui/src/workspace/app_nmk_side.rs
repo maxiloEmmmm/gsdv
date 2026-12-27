@@ -416,8 +416,8 @@ fn outlined(name: &'static str) -> egui_antd::OfficialIcon {
     egui_antd::OfficialIcon::find(name, egui_antd::IconStyle::Outlined).expect("bundled Ant icon")
 }
 
-/// The M tab: each M with `>_`, its process, declared K, unread mail and marks, then its open
-/// changes. Example: ["m1 · alpha  >_ Running", "   K 1 · Unread 0 [Unclaimed work]",
+/// The M tab: each M with its process and `>_` at the right edge, declared K, unread mail and marks,
+/// then its open changes. Example: ["m1 · alpha   Running ● >_", "   K 1 · Unread 0 [Unclaimed work]",
 /// "   c3 Developing k13"].
 fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
     if ns.m.is_empty() {
@@ -435,17 +435,23 @@ fn m_lines(model: &NmkView, ns: &NsView, language: AppLanguage) -> Vec<Line> {
         } else {
             "Not running"
         };
-        lines.push(Line::Row {
-            text: format!("{} · {}  >_ {}", m.id, m.label, i18n::text(language, state)),
+        lines.push(Line::Node {
+            text: format!("{} · {}", m.id, m.label),
             tone: if m.live.running {
                 Tone::Normal
             } else {
                 Tone::Muted
             },
-            live: Some(m.live),
+            depth: 0,
+            fold: None,
+            key: m.id.clone(),
+            icon: outlined("robot"),
+            agent: Some(m.live),
+            hides: false,
             hit: Hit::Agent(m.id.clone()),
             selected: model.center.agent() == Some(m.id.as_str()),
-            age: String::new(),
+            trailing: i18n::text(language, state).to_owned(),
+            open: Some(Hit::Agent(m.id.clone())),
         });
         lines.extend(note_lines(ns, &m.id));
         let mut info = format!(

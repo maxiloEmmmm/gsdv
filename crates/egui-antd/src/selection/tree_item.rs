@@ -93,7 +93,8 @@ pub fn tree_item_with_title(
         let mut left = rect.left() + options.depth as f32 * indent;
         let mut right = rect.right();
         left += slots as f32 * height;
-        let mut title = painter.layout_no_wrap(label.to_owned(), metrics.font(Size::Middle), color);
+        let font = metrics.font(Size::Middle);
+        let mut title = painter.layout_no_wrap(label.to_owned(), font.clone(), color);
         let mut room = f32::INFINITY;
         if let Some(end) = &options.end {
             painter.text(
@@ -121,6 +122,13 @@ pub fn tree_item_with_title(
         }
         if right > left {
             let bounds = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
+            truncated.set(title.size().x > right - left);
+            if truncated.get() {
+                let mut job =
+                    egui::text::LayoutJob::simple_singleline(label.to_owned(), font, color);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(right - left);
+                title = painter.layout_job(job);
+            }
             let text_bounds =
                 Align2::LEFT_CENTER.anchor_size(pos2(left, rect.center().y), title.size());
             if enabled {
@@ -129,7 +137,6 @@ pub fn tree_item_with_title(
             painter
                 .with_clip_rect(bounds)
                 .galley(text_bounds.min, title, color);
-            truncated.set(text_bounds.right() > right);
         } else {
             truncated.set(!label.is_empty());
         }

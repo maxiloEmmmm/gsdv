@@ -8,6 +8,8 @@ use super::protocol::{
     AppendData, Block, BlockData, BlockKind, InsertAnchor, PanelEvent, PanelLayout, PanelOp,
     RunState, StepItem, display_text, split_block_object, table_row,
 };
+use crate::data::AppLanguage;
+use crate::i18n;
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -1899,26 +1901,26 @@ pub fn state_tone(panel: &Panel) -> StateTone {
     }
 }
 
-/// 面板标题栏状态文字：运行中 / 已结束 · 成功 / 失败 · 用时。
-pub fn status_label(panel: &Panel, now: Instant) -> String {
+/// 面板标题栏状态文字，按界面语言：运行中 / 已结束 · 成功 / 失败 · 用时。
+/// 示例：英文、失败、`exit 1` -> `failed · exit 1 · 4.2s`；中文 -> `失败 · exit 1 · 4.2s`。
+pub fn status_label(panel: &Panel, language: AppLanguage, now: Instant) -> String {
     if panel.lifecycle == Lifecycle::Static && panel.status.is_none() {
         // 单次命令打开的静态内容：没有运行状态，也不计时。
         return String::new();
     }
     let elapsed = format_elapsed(panel.elapsed(now));
+    let word = |word| i18n::text(language, word);
+    let with = |state, text: &Option<String>| match text {
+        Some(text) => format!("{} · {text}", word(state)),
+        None => word(state).to_string(),
+    };
     let state = match (&panel.status, panel.lifecycle) {
-        (_, Lifecycle::Interrupted) => "interrupted".to_string(),
-        (Some((RunState::Ok, text)), _) => match text {
-            Some(text) => format!("done · {text}"),
-            None => "done".to_string(),
-        },
-        (Some((RunState::Failed, text)), _) => match text {
-            Some(text) => format!("failed · {text}"),
-            None => "failed".to_string(),
-        },
+        (_, Lifecycle::Interrupted) => word("interrupted").to_string(),
+        (Some((RunState::Ok, text)), _) => with("done", text),
+        (Some((RunState::Failed, text)), _) => with("failed", text),
         (Some((RunState::Running, Some(text))), _) => text.clone(),
-        (_, Lifecycle::Ended) => "ended".to_string(),
-        _ => "running".to_string(),
+        (_, Lifecycle::Ended) => word("ended").to_string(),
+        _ => word("running").to_string(),
     };
     format!("{state} · {elapsed}")
 }

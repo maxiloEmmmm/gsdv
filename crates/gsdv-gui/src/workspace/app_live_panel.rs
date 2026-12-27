@@ -397,6 +397,7 @@ impl GsdvGuiApp {
             },
             now: Instant::now(),
             mode: theme::current_mode(),
+            language: self.ctl.app_language,
             math_rasters: &self.math_rasters,
             typst_notice: self.typst_notice.as_deref(),
             full: false,
@@ -542,6 +543,7 @@ impl GsdvGuiApp {
             },
             now: Instant::now(),
             mode: theme::current_mode(),
+            language: self.ctl.app_language,
             math_rasters: &self.math_rasters,
             typst_notice: self.typst_notice.as_deref(),
             full: panel.full,
@@ -664,7 +666,8 @@ impl GsdvGuiApp {
                         ..Default::default()
                     },
                 );
-                ant::tooltip(response, "Show live panel (F3)").clicked()
+                let help = i18n::text(self.ctl.app_language, "Show live panel (F3)");
+                ant::tooltip(response, help).clicked()
             })
             .inner;
         if clicked && !ui.ctx().will_discard() {

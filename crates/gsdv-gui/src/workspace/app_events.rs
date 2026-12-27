@@ -520,6 +520,7 @@ impl GsdvGuiApp {
                 // 文本归 core，编辑器与预览归 GUI；两者是 App 上不相交的字段。
                 let document = &mut self.ctl.workspace.slots[index].document;
                 let view = self.docs.entry(ws).or_default();
+                let left = document.absolute_path.clone();
                 let applied = match document.finish_load(
                     path,
                     absolute,
@@ -540,6 +541,14 @@ impl GsdvGuiApp {
                     } => {
                         // 不同文件的选区与撤销基线各自独立。
                         view.editor = Default::default();
+                        // 滚动位置也是：回到离开时的位置，第一次打开从头看起。
+                        if let Some(left) = left {
+                            let at = view.markdown_scroll_y;
+                            view.markdown_scroll_of.insert(left, at);
+                        }
+                        let opened = document.absolute_path.as_ref();
+                        let at = opened.and_then(|path| view.markdown_scroll_of.get(path));
+                        view.markdown_scroll_y = at.copied().unwrap_or(0.0);
                         // 新文档的图不从上一篇的同序号图过渡。
                         view.markdown_charts.forget_diagrams();
                         // 也不沿用上一篇同序号公式、图、Typst 块的旧结果。

@@ -180,7 +180,8 @@ fn nmk_overview_shows_the_past_what_waits_and_what_comes_next() {
             .iter()
             .any(|row| row["questions"] == serde_json::json!(["d1"]))
             .then_some(())?;
-        find(h, "step · Alpha")
+        // Nobody dispatched Alpha: the N of its task answers.
+        find(h, "task · work")
     });
     println!("PASS For you: the click of the 待确认 list");
 

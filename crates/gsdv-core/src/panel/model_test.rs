@@ -283,7 +283,14 @@ fn failed_status_brings_panel_to_front() {
         json!({"op": "status", "panel": "a", "state": "failed"}),
     );
     assert_eq!(panels.active_id(), Some("a"));
-    assert!(status_label(panels.active().unwrap(), Instant::now()).starts_with("failed"));
+    assert!(
+        status_label(
+            panels.active().unwrap(),
+            crate::data::AppLanguage::English,
+            Instant::now()
+        )
+        .starts_with("failed")
+    );
 }
 
 #[test]

@@ -608,10 +608,17 @@ fn app_reserved_terminal_key_event(
         TerminalInputShortcutScope::AgentSurface => {
             workspace_terminal_drawer_reserved_key(key, physical_key, modifiers)
                 || (command_or_alt && matches_physical_or_logical_key(key, physical_key, Key::K))
+                || view_reserved_key(key, modifiers)
                 || agent_slot_reserved_key(key, physical_key, modifiers)
                 || workspace_cycle_reserved_key(key, physical_key, modifiers)
         }
     }
+}
+
+/// Keys of the views around an agent's terminal, none of which a CLI uses: F1 / F8 switch, F7 leaves.
+/// Example: Shift+F1 -> false, it goes to the CLI.
+fn view_reserved_key(key: Key, modifiers: Modifiers) -> bool {
+    modifiers.is_none() && matches!(key, Key::F1 | Key::F7 | Key::F8)
 }
 
 /// Live Panel 快捷键：无 Cmd / Ctrl / Alt 的 F3、F4、F6（Shift+F6 反向切换）。

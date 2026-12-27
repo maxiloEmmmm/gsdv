@@ -1594,6 +1594,16 @@ fn help_dialog_content(ui: &mut Ui, active_area: &'static str, language: AppLang
                 active_area == "Workspace",
                 &[
                     HelpShortcut {
+                        keys: &["F1"],
+                        action: "Switch between Agents and N:M:K",
+                        area: "Workspace center",
+                    },
+                    HelpShortcut {
+                        keys: &["F7"],
+                        action: "Back from the open terminal or document",
+                        area: "Workspace center",
+                    },
+                    HelpShortcut {
                         keys: &["Ctrl+`"],
                         action: "Switch Busy workspace",
                         area: "Workspace rail",
@@ -1688,7 +1698,7 @@ fn help_dialog_content(ui: &mut Ui, active_area: &'static str, language: AppLang
                         area: "Center tabs",
                     },
                     HelpShortcut {
-                        keys: &["F1"],
+                        keys: &["F5"],
                         action: "Open recent Markdown outline",
                         area: "Outline panel",
                     },

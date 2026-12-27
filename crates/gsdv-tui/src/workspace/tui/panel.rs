@@ -1305,6 +1305,7 @@ pub(super) fn draw_panel(
     hovered_splitter: bool,
     images: &local_image::LocalImageStore,
     hit_regions: &mut Vec<HitRegion>,
+    language: AppLanguage,
     now: Instant,
 ) {
     view.hits.clear();
@@ -1449,7 +1450,7 @@ pub(super) fn draw_panel(
         PanelHit::Close(panel.id.clone()),
     ));
     // 状态行。
-    let status = status_label(panel, now);
+    let status = status_label(panel, language, now);
     let mut status_segments = vec![(status, style(state_color(panel, palette.muted), false))];
     if panel.invalid_updates > 0 {
         let error = panel.last_error.as_deref().unwrap_or("");
@@ -2137,6 +2138,7 @@ impl TuiState {
             false,
             &app.ctl.local_images,
             &mut self.hit_regions,
+            app.ctl.app_language,
             Instant::now(),
         );
     }

@@ -189,6 +189,57 @@ fn outline_and_workspace_switch_documents_and_reload_keeps_the_cursor() {
     wait_for(&mut gui, "typed text at the old cursor", 20, |h| {
         center_shows(h, &["Other 4444", "mark 555599"], &[])
     });
+
+    // 4. Every document keeps its own place: a long one is where it was left, another opens at its
+    // top. The typed text is saved first, so that nothing asks about it.
+    chord(&mut gui, Modifiers::COMMAND, Key::S);
+    let lines: Vec<String> = (0..300).map(|line| format!("line {line} end")).collect();
+    std::fs::write(alpha.join("README.md"), lines.join("\n\n")).unwrap();
+    let open = |gui: &mut Harness<'static, Gui>, name: &str| {
+        let row = find_exact(gui, name, SIDEBAR).expect("the file in the outline");
+        click(gui, row.center());
+    };
+    open(&mut gui, "README.md");
+    let top = wait_for(&mut gui, "the long document at its top", 20, |h| {
+        find_exact(h, "line 0 end", CENTER)
+    });
+    wheel(&mut gui, top.center(), 0.0, -900.0);
+    settle(&mut gui, 20);
+    let first = |h: &Harness<'static, Gui>| {
+        let rows = texts(h)
+            .into_iter()
+            .filter(|(row, _)| row.starts_with("line "));
+        rows.map(|(row, _)| row)
+            .next()
+            .expect("a line of the long document")
+    };
+    let left_at = first(&gui);
+    assert_ne!(left_at, "line 0 end");
+    open(&mut gui, "other.md");
+    wait_for(&mut gui, "the other one from its top", 20, |h| {
+        center_shows(h, &["Other 4444"], &["line "])
+    });
+    open(&mut gui, "README.md");
+    wait_for(&mut gui, "the long one where it was left", 20, |h| {
+        find(h, &left_at)
+    });
+    assert_eq!(first(&gui), left_at);
+
+    // 5. F7 leaves the document for the agent; F1 shows the N:M:K view and the Agents again.
+    key(&mut gui, Key::F7);
+    wait_for(&mut gui, "the agent", 20, |h| {
+        center_shows(h, &["ok"], &["line "])
+    });
+    key(&mut gui, Key::F1);
+    wait_for(&mut gui, "the N:M:K view", 60, |h| {
+        find_exact(h, "Agents", SIDEBAR)?;
+        find(h, "N:M:K")?;
+        find_exact(h, "other.md", SIDEBAR).is_none().then_some(())
+    });
+    key(&mut gui, Key::F1);
+    wait_for(&mut gui, "the Agents view", 20, |h| {
+        find_exact(h, "other.md", SIDEBAR)
+    });
     close(gui);
 }
 

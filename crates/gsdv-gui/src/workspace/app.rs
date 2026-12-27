@@ -36,6 +36,8 @@ struct DesktopDocument {
     markdown_typst: markdown_math::MarkdownMath<typst_doc::TypstDoc>,
     /// Shared scroll offset of the editor and preview.
     markdown_scroll_y: f32,
+    /// Where the documents shown before were left, by file, e.g. docs/a.md -> 480.
+    markdown_scroll_of: BTreeMap<PathBuf, f32>,
     /// Width used to compute the cached preview block positions.
     markdown_preview_metrics_width: f32,
     /// Preview y offset of each outline heading, for outline jumps.

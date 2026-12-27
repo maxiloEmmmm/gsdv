@@ -82,7 +82,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     let tab = find_exact(&gui, "M", 0.0..1560.0).expect("tab M");
     click(&mut gui, tab.center());
     wait_for(&mut gui, "tab M rows", 20, |h| {
-        find(h, "m1 · alpha  >_ Not running")
+        row_with(h, "m1 · alpha", "Not running")
     });
     assert!(
         find_exact(&gui, "Overview", 0.0..1560.0).is_none(),
@@ -268,15 +268,15 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     assert!(shown(&gui).iter().any(|text| text == "release"));
     println!("PASS 12 NS: two rows, the rest counted, the wheel, a click");
 
-    // 7. The menu.
+    // 7. The menu. With an agent's terminal open "Close" is there wherever the click is.
     let release = find_exact(&gui, "release", 0.0..660.0).expect("release");
-    let running: Vec<&str> = AGENT.into_iter().chain(OWN).collect();
+    let running: Vec<&str> = AGENT.into_iter().chain(OWN).chain(["Close"]).collect();
     entries(&mut gui, release.center(), &running);
-    let terminal: Vec<&str> = running.iter().copied().chain(["Close"]).collect();
-    entries(&mut gui, CENTER, &terminal);
+    entries(&mut gui, CENTER, &running);
     shot(&mut gui, "gui-12-terminal");
     let d1 = find(&gui, "先做哪个？").expect("d1");
-    entries(&mut gui, d1.center(), &OWN);
+    let own: Vec<&str> = OWN.into_iter().chain(["Close"]).collect();
+    entries(&mut gui, d1.center(), &own);
     for _ in 0..12 {
         wheel(&mut gui, release.center(), 0.0, 40.0);
     }
@@ -288,7 +288,8 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         find(h, "(c-main)")?;
         find(h, "n1 · ui")
     });
-    let parked: Vec<&str> = ["Start", "New session…"].into_iter().chain(OWN).collect();
+    let parked = ["Start", "New session…"].into_iter().chain(OWN);
+    let parked: Vec<&str> = parked.chain(["Close"]).collect();
     entries(&mut gui, n1.center(), &parked);
     nmk_menu(&mut gui, CENTER, "Overview");
     wait_for(&mut gui, "the overview", 20, |h| {

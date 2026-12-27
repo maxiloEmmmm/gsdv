@@ -22,6 +22,8 @@ impl GsdvGuiApp {
             UiCommand::MoveAgentFocus(direction) => {
                 self.move_agent_focus(self.ctl.active_workspace(), direction)
             }
+            UiCommand::SwitchView => self.switch_workspace_view(),
+            UiCommand::Back => self.leave_center(),
             UiCommand::OpenHelp => self.ctl.set_active_app_dialog(Some(AppDialog::Help)),
             UiCommand::SaveDocument => {
                 if self.nmk_doc_editing() {
@@ -68,6 +70,27 @@ impl GsdvGuiApp {
             UiCommand::SwitchActiveWorkspace => self.switch_active_workspace_forward(),
             UiCommand::SwitchInactiveWorkspace => self.switch_inactive_workspace_forward(),
             UiCommand::SelectAgentSlot(slot_index) => self.select_agent_slot_by_index(slot_index),
+        }
+    }
+
+    /// Show the other view of the active workspace. Example: F1 or the switch in the rail in Agents ->
+    /// N:M:K; again -> Agents with the page it was on.
+    pub(super) fn switch_workspace_view(&self) {
+        if let Some(workspace) = self.ctl.current_workspace() {
+            let mode = workspace.nmk_settings.mode.toggled();
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                RuntimeEvent::Mode(workspace.path.clone(), mode),
+            )));
+        }
+    }
+
+    /// Close what the center shows over the view, as F7 does in the terminal. Example: the N:M:K
+    /// view with n1 open -> the view alone; a document in the Agents view -> the agent.
+    fn leave_center(&mut self) {
+        if self.ctl.nmk_view_visible() {
+            self.nmk_hit(super::app_nmk_side::Hit::CloseCenter);
+        } else if self.ctl.router.current().center_mode() != CenterMode::Agent {
+            self.set_center_mode(CenterMode::Agent);
         }
     }
 

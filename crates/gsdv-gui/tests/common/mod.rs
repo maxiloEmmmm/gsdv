@@ -503,6 +503,16 @@ pub fn find_exact(
         .map(|(_, rect)| rect)
 }
 
+/// The rect of the text `name` when `word` stands at the right end of the same row. Example:
+/// ("m1 · alpha", "Running") on tab M -> where m1's name is.
+pub fn row_with(harness: &Harness<'_, Gui>, name: &str, word: &str) -> Option<Rect> {
+    let row = find(harness, name)?;
+    let mut rows = texts(harness).into_iter();
+    let same = |rect: &Rect| (rect.center().y - row.center().y).abs() < 4.0;
+    rows.any(|(text, rect)| text.trim() == word && same(&rect))
+        .then_some(row)
+}
+
 /// Press a key with modifiers (one frame). Example: `chord(&mut h, Modifiers::ALT, Key::E)`.
 pub fn chord(harness: &mut Harness<'static, Gui>, modifiers: Modifiers, key: Key) {
     harness.key_press_modifiers(modifiers, key);
@@ -588,7 +598,10 @@ pub fn shot(harness: &mut Harness<'static, Gui>, name: &str) {
 /// "Role settings") -> the settings dialog.
 pub fn nmk_menu(harness: &mut Harness<'static, Gui>, at: Pos2, entry: &str) {
     click_with(harness, at, PointerButton::Secondary);
-    // The entry stands right of or below the pointer, unless the menu had to move.
+    // The same words may stand on the page behind the menu ("Confirm resume" in the banner), so
+    // the menu has to be there before the nearest one is the entry.
+    wait_for(harness, "the menu", 20, |h| find(h, "Quick actions"));
+    settle(harness, 2);
     let item = wait_for(harness, entry, 20, |h| {
         let rows = texts(h)
             .into_iter()

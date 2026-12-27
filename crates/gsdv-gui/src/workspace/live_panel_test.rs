@@ -680,6 +680,7 @@ fn render_frame(
     let panel = panels.visible().unwrap();
     let mut output = ctx.run_ui(Default::default(), |ui| {
         let render_ctx = PanelRenderCtx {
+            language: AppLanguage::English,
             scope: SCOPE,
             kind: PlacementKind::Right,
             images,
@@ -989,6 +990,7 @@ fn large_table_renders_only_visible_rows() {
         let mut out = PanelRenderOutput::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
             let render_ctx = PanelRenderCtx {
+                language: AppLanguage::English,
                 scope: SCOPE,
                 kind: PlacementKind::Right,
                 images,

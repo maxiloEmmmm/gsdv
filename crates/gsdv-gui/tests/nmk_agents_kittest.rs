@@ -196,7 +196,7 @@ fn nmk_role_settings_and_agent_actions() {
     let tab = find_exact(&gui, "M", WINDOW).expect("tab M");
     click(&mut gui, tab.center());
     wait_for(&mut gui, "m1's row", 20, |h| {
-        find(h, "m1 · alpha  >_ Running")
+        row_with(h, "m1 · alpha", "Running")
     });
     wait_for(&mut gui, "m1 marked not connected", 30, |h| {
         find(h, "没连上")?;
@@ -218,11 +218,11 @@ fn nmk_role_settings_and_agent_actions() {
     }
     // Working and waiting are one turn; the failure ended it.
     assert_eq!((edges("busy"), edges("idle")), (before.0 + 1, before.1 + 1));
-    menu(&mut gui, "m1 · alpha  >_", "Stop");
+    menu(&mut gui, "m1 · alpha", "Stop");
     wait_for(&mut gui, "the question", 20, |h| find(h, "Stop m1?"));
     confirm(&mut gui);
     wait_for(&mut gui, "m1 stopped in the ledger and its row", 30, |h| {
-        find(h, "m1 · alpha  >_ Stopped")?;
+        row_with(h, "m1 · alpha", "Stopped")?;
         (read_nmk_ledger(&workspace)["agents"]["m1"]["stopped_by_main"] == true).then_some(())
     });
     println!("PASS stop: asked, marked, shown");

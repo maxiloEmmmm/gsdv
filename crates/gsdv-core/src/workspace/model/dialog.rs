@@ -275,6 +275,10 @@ pub enum UiCommand {
     CloseTopLayer,
     ToggleAppFullscreen,
     MoveAgentFocus(AgentFocusMove),
+    /// Show the workspace's other view: Agents <-> N:M:K.
+    SwitchView,
+    /// Leave the open terminal or document, e.g. n1's terminal -> the view without it.
+    Back,
     OpenHelp,
     SaveDocument,
     CopyWorkflowPath,
