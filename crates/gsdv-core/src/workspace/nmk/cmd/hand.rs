@@ -4,7 +4,7 @@
 //! its M, it is [`crate::nmk_ledger::Ledger::assign`] and one mail with the steps to do.
 use super::{Caller, Handled, Out, ledger_error, refuse};
 use crate::nmk_cli::AssignTo;
-use crate::nmk_ledger::{AgentRole, Pick};
+use crate::nmk_ledger::{AgentRole, Pick, Reach};
 use crate::workspace::nmk::WorkspaceRuntime;
 use serde_json::json;
 
@@ -53,6 +53,7 @@ pub(super) fn assign(
         return Err(refuse(format!("{m} belongs to NS {ns}")));
     }
     let settled = ledger.assign(&node, &m, at).map_err(ledger_error)?;
+    ledger.dispatch(&node, &caller.agent, Reach::All, at);
     let listed = hand_over(rt, caller, &node, &m, at)?;
     let idle = rt
         .nmk_ledger(caller.index)
@@ -91,7 +92,8 @@ fn hand_over(
 /// `activate NODE` / `deactivate NODE` (`on`), as the user said in the caller's conversation: the
 /// node of its NS and everything under it begins, or is left alone. Example: (n1, "shop#p1/t1",
 /// true) with m1 its M and two steps -> "shop#p1/t1 和它下面的开始做：m1 收到 2 个 step"; (…, false)
-/// with c1 open -> "… 先不做；c1 停手，分支和做到一半的东西都留着".
+/// with c1 open -> "… 先不做；c1 停手，分支和做到一半的东西都留着". What was begun before is dispatched by the caller
+/// now, without a mail.
 pub(super) fn activate(
     rt: &mut WorkspaceRuntime,
     caller: &Caller,
@@ -112,6 +114,9 @@ pub(super) fn activate(
         .nmk_set_active(caller.index, &node, on, Some(&caller.agent))
         .map_err(refuse)?;
     let mut text = match on {
+        true if done.again => {
+            format!("{node} 和它下面的本来就在做，不再发信给 M；它们之后提的待确认归你谈")
+        }
         true => format!("{node} 和它下面的开始做，以后加的也是"),
         false => format!("{node} 和它下面的先不做：文档还在，M 不会开工"),
     };

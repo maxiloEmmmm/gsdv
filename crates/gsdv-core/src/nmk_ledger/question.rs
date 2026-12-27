@@ -1,14 +1,13 @@
 //! Questions for the user (待确认) of those who are not in front of the user: gsdv, an M or a K.
 //! A Main and an N ask in their own conversation. Each item has one agent that talks it over with
-//! the user and answers it ([`Ledger::answerer`]): the N of the document it is about, or its NS's
-//! Main when it is about none.
+//! the user and answers it ([`Ledger::answerer`]): the one that dispatched the work, or its NS's
+//! Main when it is about no document.
 //! An answer or a withdrawal takes it off the pending list and mails the asker when it is an
 //! M or a K (a K's on its change).
 use super::{AgentRole, Ledger, LedgerError, MAIN_NS, MailKind, main_agent_id};
 use super::{at_or_below, doc_parent, document_of, is_k_label, require_text};
 use crate::nmk_model::NmkRequirement;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 /// Who asked, e.g. K {m: "m1", label: "k13"}; a Main and an N never ask here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +122,10 @@ pub struct Question {
     pub detail: Option<String>,
     /// Unix milliseconds when it was asked.
     pub at: u64,
+    /// Who had dispatched its document then ([`Ledger::dispatcher`]), e.g. Some("n9"): it stays that
+    /// agent's when another one dispatches the document later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatcher: Option<String>,
     /// Where it stands.
     pub state: QState,
 }
@@ -183,68 +186,41 @@ impl Ledger {
         }
     }
 
-    /// Who talks a question over with the user. The items under one task go together: about one step
-    /// to that step's N, about several to the task's N, either created when there is none; what an N
-    /// of the task or above is talking over already stays with it ([`Ledger::task_talker`]). Any
-    /// other item goes to the nearest N at or above its document, else to a new N of it; one without
-    /// a document, or with one that is not in the loaded `docs` (None: not loaded yet), to its NS's
-    /// Main. Example: d8 on shop#p1/t1/a1 alone -> the N of a1; with d11 on shop#p1/t1/b2 -> both to
-    /// the N of shop#p1/t1; the lease item -> Agent("c-main").
-    pub fn answerer(&self, question: &Question, docs: Option<&[NmkRequirement]>) -> Answerer {
+    /// Who talks question `id` over with the user: the agent that dispatched its document when it was
+    /// asked, so what is about one piece of work reaches the one that knows it; is none recorded or is
+    /// it gone, who dispatched it last ([`Ledger::dispatcher`]). Dispatched by no agent: the one it
+    /// is in talk with, else the nearest N there is, from the document (a step's task) upwards, then
+    /// the step's own, else a new N of the document. One without a document, or with one that is not
+    /// in the loaded `docs` (None: not loaded yet) and nobody left who knows it, goes to its NS's
+    /// Main. Example: d8 on shop#p1/t1/a1, the task dispatched by n9 of shop -> "n9", also when a1 has
+    /// n11, and still when n1 writes a1 later; begun in the menu, no N at all -> a new N of
+    /// shop#p1/t1; the lease item -> Agent("c-main").
+    pub fn answerer(
+        &self,
+        id: &str,
+        question: &Question,
+        docs: Option<&[NmkRequirement]>,
+    ) -> Answerer {
+        let main = || Answerer::Agent(main_agent_id(&question.ns));
         let Some(node) = self.question_node(question) else {
-            return Answerer::Agent(main_agent_id(&question.ns));
+            return main();
         };
-        let listed = |id: &str| docs.is_none_or(|docs| docs.iter().any(|doc| doc.spec_id == id));
         let document = document_of(node);
-        if document.contains('/') && listed(document) {
-            let (items, mut nodes) = self.task_items(document);
-            if let Some(talker) = self.task_talker(document, &items) {
-                return Answerer::Agent(talker.to_owned());
-            }
-            nodes.insert(node);
-            let target = if nodes.len() > 1 { document } else { node };
-            if nodes.len() > 1 || (target != document && listed(target)) {
-                return match self.n_of(target) {
-                    Some(n) => Answerer::Agent(n.to_owned()),
-                    None => Answerer::NewN(target.to_owned()),
-                };
-            }
+        let mut above = std::iter::successors(Some(document), |node| doc_parent(node));
+        let recorded = question.dispatcher.as_deref();
+        let known = recorded
+            .filter(|agent| self.still_there(agent, docs))
+            .or_else(|| self.dispatcher(node, docs))
+            .or_else(|| self.talker(id))
+            .or_else(|| above.find_map(|node| self.n_of(node)))
+            .or_else(|| self.n_of(node));
+        if let Some(agent) = known {
+            return Answerer::Agent(agent.to_owned());
         }
-        let mut at = Some(document);
-        while let Some(node) = at {
-            if let Some(n) = self.n_of(node) {
-                return Answerer::Agent(n.to_owned());
-            }
-            at = doc_parent(node);
+        match docs.is_none_or(|docs| docs.iter().any(|doc| doc.spec_id == document)) {
+            true => Answerer::NewN(document.to_owned()),
+            false => main(),
         }
-        if !listed(document) {
-            return Answerer::Agent(main_agent_id(&question.ns));
-        }
-        Answerer::NewN(document.to_owned())
-    }
-
-    /// The pending items about task `task` or a step of it, and the nodes they are about. Example:
-    /// d8 and d9 on a1, d11 on b2 -> ([d8, d9, d11], {a1, b2}).
-    fn task_items(&self, task: &str) -> (Vec<&str>, BTreeSet<&str>) {
-        self.questions
-            .iter()
-            .filter(|(_, question)| question.state == QState::Pending)
-            .filter_map(|(id, question)| Some((id.as_str(), self.question_node(question)?)))
-            .filter(|(_, node)| document_of(node) == task)
-            .unzip()
-    }
-
-    /// The N of `task`, or of a document above it, that is talking one of `items` over with the
-    /// user: the others join it, and none goes down to a step's N again. Example: d8 in talk at
-    /// the task's n1, d11 answered -> d8 stays with "n1".
-    fn task_talker(&self, task: &str, items: &[&str]) -> Option<&str> {
-        let mut agents = self.agents.iter();
-        let talks = agents.find(|(_, agent)| {
-            let above = agent.node.as_deref();
-            above.is_some_and(|node| at_or_below(task, node))
-                && items.iter().any(|item| agent.told.contains(*item))
-        });
-        talks.map(|(id, _)| id.as_str())
     }
 
     /// The agent item `id` is in talk with, e.g. "d8" given to n5 -> Some("n5").
@@ -321,6 +297,9 @@ impl Ledger {
     pub fn ask(&mut self, draft: QuestionDraft, at: u64) -> Result<String, LedgerError> {
         require_text(&draft.text)?;
         let ns = self.question_ns(&draft.asker, draft.change.as_deref())?;
+        let change = draft.change.as_deref().and_then(|id| self.changes.get(id));
+        let dispatcher = change.and_then(|change| self.dispatcher(&change.node, None));
+        let dispatcher = dispatcher.map(str::to_owned);
         self.serials.question += 1;
         let id = format!("d{}", self.serials.question);
         self.questions.insert(
@@ -335,6 +314,7 @@ impl Ledger {
                 recommend: draft.recommend,
                 detail: draft.detail,
                 at,
+                dispatcher,
                 state: QState::Pending,
             },
         );
@@ -395,8 +375,9 @@ impl Ledger {
         Ok(question)
     }
 
-    /// Check that agent `by` may settle `id` now: pending, and `by` is its NS's Main or the N of a
-    /// document it is about or below. Example: ("n3" of shop#p1/t1, d155 on shop#p1/t1/a1) -> Ok;
+    /// Check that agent `by` may settle `id` now: pending, and `by` is the one it belongs to
+    /// ([`Ledger::answerer`]), its NS's Main or the N of a document it is about or below. Example:
+    /// ("n3" of shop#p1/t1, d155 on shop#p1/t1/a1) -> Ok;
     /// ("n4" of shop#p1/t2, d155) and (c-search, d155 of main) -> Err(NotYours).
     pub(super) fn check_answerer(&self, by: &str, id: &str) -> Result<&Question, LedgerError> {
         let question = self.pending_question(id)?;
@@ -409,13 +390,14 @@ impl Ledger {
             (Some(document), Some(node)) => at_or_below(node, document),
             _ => false,
         };
-        if !own {
+        let whose = match self.answerer(id, question, None) {
+            Answerer::Agent(id) => id,
+            Answerer::NewN(_) => main_agent_id(&question.ns),
+        };
+        if !own && whose != by {
             return Err(LedgerError::NotYours {
                 question: id.to_owned(),
-                by: match self.answerer(question, None) {
-                    Answerer::Agent(id) => id,
-                    Answerer::NewN(_) => main_agent_id(&question.ns),
-                },
+                by: whose,
             });
         }
         Ok(question)

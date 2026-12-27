@@ -19,61 +19,107 @@ fn k13() -> Asker {
     }
 }
 
-#[test]
-fn the_items_of_a_task_belong_to_the_n_of_their_one_step_or_of_the_task() {
+/// `setup` with d1 on step a1 and d2 on step b2 of shop#p1/t1 and d3 about no document, m1's.
+fn asked() -> Ledger {
     let mut ledger = setup();
-    ledger.open_change("m1", "shop#p1/t1/a1", "做", 1).unwrap();
     let m1 = || Asker::M { id: "m1".into() };
-    let d1 = ledger
-        .ask(QuestionDraft::ask(m1(), Some("c2"), "CSV？"), 2)
-        .unwrap();
-    let d2 = ledger
-        .ask(QuestionDraft::ask(m1(), None, "拆吗？"), 3)
-        .unwrap();
-    let whose = |ledger: &Ledger, id: &str| ledger.answerer(&ledger.questions[id], None);
-    let agent = |id: &str| Answerer::Agent(id.to_owned());
-    assert_eq!(whose(&ledger, &d1), Answerer::NewN("shop#p1/t1/a1".into()));
-    assert_eq!(whose(&ledger, &d2), agent("c-main"));
-    // A document the load does not have any more: the main dialogue.
-    let gone = ledger.answerer(&ledger.questions[&d1], Some(&[]));
-    assert_eq!(gone, agent("c-main"));
+    ledger.open_change("m1", "shop#p1/t1/a1", "做", 1).unwrap();
+    ledger.open_change("m1", "shop#p1/t1/b2", "做", 1).unwrap();
+    for (change, text) in [
+        (Some("c2"), "CSV？"),
+        (Some("c3"), "去重？"),
+        (None, "拆吗？"),
+    ] {
+        let draft = QuestionDraft::ask(m1(), change, text);
+        ledger.ask(draft, 2).unwrap();
+    }
+    ledger
+}
 
+/// Who talks item `id` over, e.g. Agent("n1").
+fn whose(ledger: &Ledger, id: &str) -> Answerer {
+    ledger.answerer(id, &ledger.questions[id], None)
+}
+
+/// Agent `id` as an answerer.
+fn agent(id: &str) -> Answerer {
+    Answerer::Agent(id.to_owned())
+}
+
+#[test]
+fn an_item_goes_back_to_the_agent_that_dispatched_its_work_and_stays_with_it() {
+    let mut ledger = asked();
+    let shop = ledger.open_n_of("shop", "shop", MAIN_NS).unwrap();
     let step = ledger.open_n_of("shop#p1/t1/a1", "CSV", MAIN_NS).unwrap();
-    assert_eq!(whose(&ledger, &d1), agent(&step));
-    ledger.note_told(&step, vec![d1.clone()]);
-    // An item of another step: both go to the task's N, also the one in talk.
-    ledger.open_change("m1", "shop#p1/t1/b2", "做", 3).unwrap();
-    let d3 = ledger
-        .ask(QuestionDraft::ask(m1(), Some("c3"), "去重？"), 4)
-        .unwrap();
-    assert_eq!(whose(&ledger, &d1), Answerer::NewN("shop#p1/t1".into()));
-    let task = ledger.open_n_of("shop#p1/t1", "导出", MAIN_NS).unwrap();
-    assert_eq!(whose(&ledger, &d1), agent(&task));
-    assert_eq!(whose(&ledger, &d3), agent(&task));
-    ledger.note_told(&task, vec![d1.clone(), d3.clone()]);
-    assert_eq!(ledger.talker(&d1), Some(task.as_str()));
-    // One step left while in talk: it stays; the step's N may answer its own all the same.
-    ledger.answer(&task, &d3, "去重", 5).unwrap();
-    assert_eq!(whose(&ledger, &d1), agent(&task));
-    ledger.check_answerer(&step, &d1).unwrap();
     let other = ledger.open_n_of("shop#p1/t2", "导入", MAIN_NS).unwrap();
+    let ask = |ledger: &mut Ledger, change: &str| {
+        let m1 = Asker::M { id: "m1".into() };
+        let draft = QuestionDraft::ask(m1, Some(change), "？");
+        ledger.ask(draft, 9).unwrap()
+    };
+    // Asked before anybody dispatched it: who does now, not the N it is in talk with.
+    ledger.note_told(&step, vec!["d1".into()]);
+    ledger.dispatch("shop#p1/t1", &shop, Reach::All, 3);
+    assert_eq!(whose(&ledger, "d1"), agent(&shop));
+    assert_eq!(whose(&ledger, "d3"), agent("c-main"));
+    let (a, b) = (ask(&mut ledger, "c2"), ask(&mut ledger, "c3"));
+    // Another agent sends one step out again: what is asked about it from then on.
+    ledger.dispatch("shop#p1/t1/b2", &other, Reach::Own, 4);
+    let (a2, b2) = (ask(&mut ledger, "c2"), ask(&mut ledger, "c3"));
+    for id in [&a, &b, &a2] {
+        assert_eq!(whose(&ledger, id), agent(&shop), "{id}");
+    }
+    assert_eq!(whose(&ledger, &b2), agent(&other));
+    // The whole task.
+    ledger.dispatch("shop#p1/t1", &other, Reach::All, 5);
+    let a3 = ask(&mut ledger, "c2");
+    assert_eq!(whose(&ledger, &a3), agent(&other));
+    assert_eq!(whose(&ledger, &a), agent(&shop));
 
-    let not_yours = |by: &str, id: &str| {
+    // It may settle it, like the N of the documents; no other.
+    let refused = LedgerError::NotYours {
+        question: a.clone(),
+        by: shop.clone(),
+    };
+    assert_eq!(ledger.answer(&other, &a, "x", 6), Err(refused));
+    ledger.check_answerer(&step, &a).unwrap();
+    ledger.answer(&other, &b2, "去重", 6).unwrap();
+    // The one it was asked under is gone: who dispatched it last.
+    ledger.agents.remove(&shop);
+    assert_eq!(whose(&ledger, &a), agent(&other));
+}
+
+#[test]
+fn dispatched_by_nobody_the_items_go_to_the_nearest_n_above_or_a_new_one_of_the_task() {
+    let mut ledger = asked();
+    ledger.set_active("shop", true);
+    assert_eq!(whose(&ledger, "d1"), Answerer::NewN("shop#p1/t1".into()));
+    // A document the load does not have any more: the main dialogue.
+    let gone = ledger.answerer("d1", &ledger.questions["d1"], Some(&[]));
+    assert_eq!(gone, agent("c-main"));
+    let step = ledger.open_n_of("shop#p1/t1/a1", "CSV", MAIN_NS).unwrap();
+    assert_eq!(whose(&ledger, "d1"), agent(&step));
+    let shop = ledger.open_n_of("shop", "shop", MAIN_NS).unwrap();
+    assert_eq!(whose(&ledger, "d1"), agent(&shop));
+    assert_eq!(whose(&ledger, "d2"), agent(&shop));
+    // In talk it stays where it is.
+    ledger.note_told(&shop, vec!["d1".into()]);
+    let task = ledger.open_n_of("shop#p1/t1", "导出", MAIN_NS).unwrap();
+    assert_eq!(whose(&ledger, "d1"), agent(&shop));
+    assert_eq!(whose(&ledger, "d2"), agent(&task));
+
+    let other = ledger.open_n_of("shop#p1/t2", "导入", MAIN_NS).unwrap();
+    let refused = |by: &str| {
         Err(LedgerError::NotYours {
-            question: id.to_owned(),
+            question: "d1".to_owned(),
             by: by.to_owned(),
         })
     };
-    assert_eq!(ledger.answer(&other, &d1, "x", 5), not_yours(&task, &d1));
-    assert_eq!(
-        ledger.answer("c-search", &d1, "x", 5),
-        not_yours(&task, &d1)
-    );
-    assert_eq!(ledger.answer(&task, &d2, "x", 5), not_yours("c-main", &d2));
-
-    ledger.answer(&task, &d1, "CSV", 6).unwrap();
-    assert!(ledger.agents[&task].told.is_empty());
-    ledger.answer("c-main", &d2, "拆", 6).unwrap();
+    assert_eq!(ledger.answer(&other, "d1", "x", 5), refused(&shop));
+    ledger.answer(&task, "d1", "CSV", 6).unwrap();
+    assert!(ledger.agents[&shop].told.is_empty());
+    ledger.answer(&task, "d2", "去重", 6).unwrap();
+    ledger.answer("c-main", "d3", "拆", 6).unwrap();
     assert!(ledger.pending(None).is_empty());
 }
 

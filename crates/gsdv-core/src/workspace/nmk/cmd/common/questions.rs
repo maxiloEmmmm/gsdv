@@ -21,12 +21,8 @@ pub(super) fn run(view: &View, ns: Option<&str>, mine: bool, all: bool) -> Handl
     let is_mine = |id: &str, question: &Question| match (&question.asker, &caller.k) {
         (Asker::K { m, label }, Some(k)) => *m == caller.agent && label == k,
         (_, Some(_)) => false,
-        // A main dialogue and an N ask nothing here: theirs are those they answer, and those they
-        // talk over with the user still, whoever a new click would open.
-        _ if caller.role != AgentRole::M => {
-            answerer(view, question) == caller.agent
-                || view.ledger.talker(id) == Some(caller.agent.as_str())
-        }
+        // A main dialogue and an N ask nothing here: theirs are those they answer.
+        _ if caller.role != AgentRole::M => answerer(view, id, question) == caller.agent,
         (Asker::M { id }, None) => *id == caller.agent,
         (Asker::K { m, .. }, None) => *m == caller.agent,
         (Asker::Gsdv, None) => false,
@@ -59,7 +55,7 @@ pub(super) fn run(view: &View, ns: Option<&str>, mine: bool, all: bool) -> Handl
     }
     let listed: Vec<_> = picked
         .iter()
-        .map(|(id, question)| json!({"id": id, "answerer": answerer(view, question), "question": question}))
+        .map(|(id, question)| json!({"id": id, "answerer": answerer(view, id, question), "question": question}))
         .collect();
     Ok(Out {
         text,
@@ -83,7 +79,7 @@ pub(super) fn one(view: &View, id: &str) -> Handled {
     );
     text.push_str(&format!("\n提问 {}", question.asker.id()));
     if question.state == QState::Pending {
-        text.push_str(&format!(" · 归 {}", answerer(view, question)));
+        text.push_str(&format!(" · 归 {}", answerer(view, id, question)));
     }
     if let Some(change) = question.change.as_deref() {
         match view.ledger.changes.get(change) {
@@ -113,7 +109,7 @@ pub(super) fn one(view: &View, id: &str) -> Handled {
     }
     Ok(Out {
         text,
-        json: json!({"id": id, "answerer": answerer(view, question), "question": question}),
+        json: json!({"id": id, "answerer": answerer(view, id, question), "question": question}),
     })
 }
 
@@ -144,9 +140,9 @@ fn line(view: &View, id: &str, question: &Question) -> String {
 }
 
 /// Who answers a question, e.g. "n3"; an N there is not yet -> "shop#p1/t1 的 N（还没有）".
-fn answerer(view: &View, question: &Question) -> String {
+fn answerer(view: &View, id: &str, question: &Question) -> String {
     let docs = view.loaded.then_some(view.requirements);
-    match view.ledger.answerer(question, docs) {
+    match view.ledger.answerer(id, question, docs) {
         Answerer::Agent(id) => id,
         Answerer::NewN(document) => format!("{document} 的 N（还没有）"),
     }

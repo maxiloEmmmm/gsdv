@@ -11,6 +11,7 @@ mod carried;
 mod change;
 mod conversation;
 mod declaration;
+mod dispatch;
 mod doc_seen;
 mod error;
 mod file;
@@ -35,6 +36,7 @@ pub use carried::{
 pub use change::Change;
 pub use conversation::{Conversation, Recorded};
 pub use declaration::is_k_label;
+pub use dispatch::{Dispatch, Dispatched, Reach};
 use doc_seen::document_of;
 pub use doc_seen::{DocDiff, DocRead, DocSeen, DocsRead, at_or_below, doc_parent};
 pub use error::LedgerError;
@@ -73,6 +75,10 @@ pub struct Ledger {
     /// by `active.rs`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub doc_active: BTreeMap<String, bool>,
+    /// Which agent sent a spec node's work out last, e.g. "shop#p1/t1" -> {all: n9}: the questions
+    /// about it go back to that agent. Written by `dispatch.rs`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub dispatched: BTreeMap<String, Dispatched>,
     /// Changes by ID, e.g. "c34". Created by `change.rs` (`open_change`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub changes: BTreeMap<String, Change>,
@@ -143,6 +149,7 @@ impl Default for Ledger {
             bindings: BTreeSet::new(),
             doc_owner: BTreeMap::new(),
             doc_active: BTreeMap::new(),
+            dispatched: BTreeMap::new(),
             changes: BTreeMap::new(),
             declarations: BTreeMap::new(),
             worktrees: BTreeMap::new(),
@@ -184,6 +191,8 @@ mod agent_test;
 mod binding_test;
 #[cfg(test)]
 mod declaration_test;
+#[cfg(test)]
+mod dispatch_test;
 #[cfg(test)]
 mod mail_test;
 #[cfg(test)]

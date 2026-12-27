@@ -406,6 +406,8 @@ fn item(ask: WhichM, at: u64) -> Question {
         options: ask.options,
         detail: Some(ask.detail),
         at,
+        // It asks for an M: whoever sent the document out by now.
+        dispatcher: None,
         state: QState::Pending,
     }
 }

@@ -99,6 +99,13 @@ impl Ledger {
         false
     }
 
+    /// Whether `node` is begun with everything under it, so beginning it again starts nothing new.
+    /// Example: "shop#p1/t1" begun, a1 under it left alone -> false; a1 begun again -> true.
+    pub fn all_active(&self, node: &str) -> bool {
+        let mut said = self.doc_active.iter();
+        self.active(node) && said.all(|(id, on)| *on || !at_or_below(id, node))
+    }
+
     /// The user begins `node` and everything under it, or leaves it alone; what was said below it
     /// before no longer counts. Example: ("shop#p1/t1", true) with a1 left alone -> a1 too.
     pub fn set_active(&mut self, node: &str, on: bool) {

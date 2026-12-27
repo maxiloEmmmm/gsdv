@@ -1,6 +1,5 @@
-//! 待确认 items go to the agent that talks them over with the user (docs/nmk-v2.md §6): the N of
-//! the step they are about, of the task when they are about several of its steps, or the NS's main
-//! dialogue ([`crate::nmk_ledger::Ledger::answerer`]). Opening that agent, by its own row or by a click on
+//! 待确认 items go to the agent that talks them over with the user (docs/nmk-v2.md §6): the
+//! one that dispatched the work, else an N of its documents or the NS's main dialogue ([`crate::nmk_ledger::Ledger::answerer`]). Opening that agent, by its own row or by a click on
 //! one of its items, gives it every item of its own that its session was not given yet, in one
 //! file named by one line. The one writer of a process's `telling` mark.
 use super::action::Origin;
@@ -14,7 +13,8 @@ const HOW: &str = include_str!("../../../../../assets/nmk-rules/questions.md");
 
 impl WorkspaceRuntime {
     /// The agent a click on item `id` opens, its N created when there is none. Example: d155
-    /// alone on shop#p1/t1/a1 without any N -> "n3" of a1, new; "d9" answered -> Err("d9 is no
+    /// on shop#p1/t1/a1, dispatched by n9 -> "n9"; begun in the menu without any N -> "n3" of
+    /// shop#p1/t1, new; "d9" answered -> Err("d9 is no
     /// longer pending").
     pub(super) fn nmk_pending_agent(&mut self, index: usize, id: &str) -> Result<String, String> {
         let question = self
@@ -23,7 +23,7 @@ impl WorkspaceRuntime {
             .map_err(|error| error.to_string())?
             .clone();
         let (ledger, docs) = self.nmk_ledger_and_loaded(index)?;
-        match ledger.answerer(&question, docs) {
+        match ledger.answerer(id, &question, docs) {
             Answerer::Agent(id) => Ok(id),
             Answerer::NewN(_) if docs.is_none() => {
                 Err("gsdv is still reading the documents; click again in a moment".to_owned())
@@ -33,7 +33,7 @@ impl WorkspaceRuntime {
     }
 
     /// The user opened agent `id`, which runs: give it the pending items of its own that its
-    /// session was not given yet, oldest first, also those a step's N was talking over. Example: n3
+    /// session was not given yet, oldest first, also those another agent was talking over. Example: n3
     /// opened with d1 and d4 on two steps of its task -> "Read this first: /…/say/n3-d1-d4.md" in
     /// its dialogue; opened again -> nothing.
     pub(super) fn nmk_bring_pending(&mut self, index: usize, id: &str, origin: Origin) {
@@ -55,7 +55,7 @@ impl WorkspaceRuntime {
             .pending(None)
             .into_iter()
             .filter(|(item, _)| !agent.told.contains(*item) && !live.telling.contains(*item))
-            .filter(|(_, question)| ledger.answerer(question, docs) == mine)
+            .filter(|(item, question)| ledger.answerer(item, question, docs) == mine)
             .collect();
         if items.is_empty() {
             return;

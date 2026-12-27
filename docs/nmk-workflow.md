@@ -52,7 +52,7 @@
 
 - 位置：`<store 目录>/nmk/<工作区路径的 xxh3>/ledger.json`。store 目录是 `GSDV_STORE_PATH` 的父目录，默认 `~/.gsdv`。新台账只有 NS Main 和 `c-main`，v1 的 store 键既不读也不迁移。
 - 字段（`nmk_ledger/mod.rs`，每个字段只由注释里写明的模块写）：
-  - 组织：`ns`、`agents`（主对话、N、M，含会话、收到过的待确认和 `stopped_by_main`）、`bindings`（N–M）、`doc_owner`（节点 → M）。
+  - 组织：`ns`、`agents`（主对话、N、M，含会话、收到过的待确认和 `stopped_by_main`）、`bindings`（N–M）、`doc_owner`（节点 → M）、`dispatched`（节点 → 最近派它的 agent）。
   - 工作：`changes`、`declarations`（M → K → 变更）、`worktrees`、`questions`、`mail`。
   - 合入：`lanes`、`land_queue`、`branches`（目标分支）。
   - 文档：`doc_changes`（文档变更流）、`doc_seen`（每个节点上次读到的内容哈希）、`doc_repos`（见过的仓库和它的规格分支）。
@@ -247,8 +247,8 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
   - M、K：`ask "问题" [--option A]… [--recommend A] [--detail-file F] [--change C]`（说明文件最多 32 KiB）。
   - 主对话和 N 从不提：用户就在它们面前，在对话里问，同意了命令立即生效。旧台账里主对话提的（提议、确认停 M）读入时丢掉。
 - 每一项属于一个 NS：M、K 的问题在 M 的 NS；「指定 M」在文档所属的 NS。界面左下的待确认是全局列表，按 NS 分组。
-- **归谁谈**（`Ledger::answerer`）：同一个 task 下没答的项一起看。都在一个 step 上，归这个 step 的 N；涉及 task 下几个节点，整批归 task 的 N；没有就当场建。task（或更上面）的 N 已经在谈其中一项的，这一批都留在它那里，不退回 step 的 N。不同 task 的不合并。只挂在 task、project、仓库文档本身上的，归那份文档的 N，没有就是上面最近的一个。说不上是哪份文档的，或文档已经不在规格里的，归它那个 NS 的主对话。
-- **打开就带入**（`workspace/nmk/pending.rs`）：用户点一项，打开的是负责它的 agent（文档还没有 N 就当场建）；直接打开那个 N 或主对话也一样。打开时，归它的、它这个会话还没收到过的各项写进一个文件（`say/<agent>-<第一项>-<最后一项>.md`：每项的全文、提交它的命令，后面是 `assets/nmk-rules/questions.md`），对话里粘贴一行「Read this first: …」。收到过哪些记在台账的 `Agent::told`，换新会话就清空；一项同一时刻只记在一个 agent 上（`note_told`），转给 task 的 N 时原来那个就不再有，文件里写明它刚才在哪谈。gsdv 自己拉起 agent 时不带。
+- **归谁谈**（`Ledger::answerer`）：谁派的活，问题回到谁；后来别的 N 又派了，那之后的问题回到它。谁派的记在台账的 `dispatched`（节点 → 整个范围的一次、只算它自己的一次，各是 `by` 和 `at`），只由 `Ledger::dispatch`（`nmk_ledger/dispatch.rs`）写：N 或主对话的 `activate`、`assign` 算整个范围，它们写已经在做的文档算那一份自己（写 task 的说明不接走下面的 step）；用户在菜单里点、直接提交、gsdv 自己写的、`answer` 都不算。一个节点取自己的和上面整个范围的里最晚的一次。问题提出时记下当时派活的（`Question::dispatcher`），没答之前不变；旧台账里没记的用现在的。没有这个 agent 时（用户在菜单里点的「开始做」、旧台账、它或它的文档已经没了），依次是：正在谈这一项的，从 task 往上最近的、已经有的 N，这个 step 自己的 N，新建 task 的 N（挂在 project、仓库上的就是那份文档的 N）。说不上是哪份文档的，或文档已经不在规格里又没有 N 认识它的，归它那个 NS 的主对话。能提交答案的是它、这份文档或上面文档的 N，和那个 NS 的主对话。
+- **打开就带入**（`workspace/nmk/pending.rs`）：用户点一项，打开的是负责它的 agent（文档还没有 N 就当场建）；直接打开那个 N 或主对话也一样。打开时，归它的、它这个会话还没收到过的各项写进一个文件（`say/<agent>-<第一项>-<最后一项>.md`：每项的全文、提交它的命令，后面是 `assets/nmk-rules/questions.md`），对话里粘贴一行「Read this first: …」。收到过哪些记在台账的 `Agent::told`，换新会话就清空；一项同一时刻只记在一个 agent 上（`note_told`），转给另一个时原来那个就不再有，文件里写明它刚才在哪谈。gsdv 自己拉起 agent 时不带。
 - **问什么**（各角色的规则，gsdv 不检查）：架构由 task 的 N 在拆 step、开工前整份拿给用户，同意后写进 task 说明的 `## 架构`；M、K 的 `ask` 只用于架构或契约得改、范围外、别的仓库、新依赖、不能反悔、只有用户有的机器和权限、文档互相矛盾。业务行为和边界写成 case，模块里面怎么做由 K 定。
 - **问和收**：agent 先筛一遍：文档里有的、用户说过的直接 `answer`；剩下的按 gsdv-ask-me 在自己的问题 panel 里一轮一轮问；一项没有下一轮了就当场 `answer`，不等用户说 done；用户说先放着的不提交。
 - **答**：这个 NS 的主对话，或者那份文档（及上面各级文档）的 N 能答，别的被拒。

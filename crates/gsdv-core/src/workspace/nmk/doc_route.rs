@@ -8,7 +8,7 @@
 //! are cancelled first (a step deleted by a direct commit goes like `spec drop`).
 use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
-use crate::nmk_ledger::{DocRead, DocsRead, GIT_EDITOR, Idle, at_or_below};
+use crate::nmk_ledger::{DocRead, DocsRead, GIT_EDITOR, Idle, Reach, at_or_below};
 use crate::workflow_load::SpecSource;
 use serde_json::json;
 
@@ -217,6 +217,8 @@ impl WorkspaceRuntime {
             return None;
         }
         let routed = self.nmk_ledger_mut(index).and_then(|ledger| {
+            // The write sends the work out: its editor dispatches this document.
+            ledger.dispatch(node, &editor, Reach::Own, at);
             ledger
                 .route_doc_change(node, &editor, &text, at)
                 .map_err(|error| error.to_string())

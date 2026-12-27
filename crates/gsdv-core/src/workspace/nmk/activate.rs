@@ -5,13 +5,15 @@
 use super::*;
 use crate::data::WorkflowAgentTargetKind as Kind;
 use crate::nmk_journal::{self, NmkEvent};
-use crate::nmk_ledger::{MailKind, at_or_below};
+use crate::nmk_ledger::{MailKind, Reach, at_or_below};
 use serde_json::json;
 use std::collections::BTreeSet;
 
 /// What came of beginning a document or leaving it alone.
 #[derive(Debug, Default)]
 pub(super) struct Activated {
+    /// It was all begun before and its M has it: only who dispatched it is new.
+    pub again: bool,
     /// Each M that got a mail and how many steps it lists, e.g. [("m1", 2)].
     pub handed: Vec<(String, usize)>,
     /// What to ask the user now about steps without an M.
@@ -24,10 +26,12 @@ pub(super) struct Activated {
 
 impl WorkspaceRuntime {
     /// Begin `node` with everything under it, or leave it alone. `editor` is the agent the user
-    /// said it to: its one M takes a step nobody owns, and it asks about the rest; without one gsdv
-    /// asks in 待确认. Steps without an acceptance case stay idle; when that is all there is to do,
-    /// it is refused and nothing changes. Example: ("shop#p1/t1", true, "n1") owned by m1 with two steps to do -> one
-    /// mail to m1, {handed: [("m1", 2)]}; (…, false, …) with c1 open -> {halted: ["c1"]}.
+    /// said it to: it dispatches the work, its one M takes a step nobody owns, and it asks about the
+    /// rest; without one gsdv asks in 待确认. What was begun already with an M is only dispatched by
+    /// `editor` now: the M has the steps and gets no mail. Steps without an acceptance case stay
+    /// idle; when that is all there is to do, it is refused and nothing changes. Example:
+    /// ("shop#p1/t1", true, "n1") owned by m1 with two steps to do -> one mail to m1,
+    /// {handed: [("m1", 2)]}; (…, false, …) with c1 open -> {halted: ["c1"]}.
     pub(super) fn nmk_set_active(
         &mut self,
         index: usize,
@@ -43,7 +47,11 @@ impl WorkspaceRuntime {
             done.no_case = ledger.without_case(node, docs)?;
         }
         let ledger = self.nmk_ledger_mut(index)?;
+        done.again = on && ledger.all_active(node) && ledger.owner_of(node).is_some();
         ledger.set_active(node, on);
+        if let Some(by) = editor.filter(|_| on) {
+            ledger.dispatch(node, by, Reach::All, at);
+        }
         if on
             && ledger.owner_of(node).is_none()
             && let Some(m) = editor
@@ -69,7 +77,7 @@ impl WorkspaceRuntime {
                     .filter_map(|step| ledger.owner_of(&step.spec_id).map(str::to_owned))
                     .collect()
             };
-            for m in ms {
+            for m in ms.into_iter().filter(|_| !done.again) {
                 let lead = format!("用户说 {node} 开始做");
                 let listed = self.nmk_send_steps(index, node, &m, &lead, at)?;
                 if listed > 0 {
