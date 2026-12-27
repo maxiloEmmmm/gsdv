@@ -17,12 +17,8 @@ const PX_PER_COLUMN: u32 = super::canvas::PX_PER_COLUMN;
 pub const PROSE_MIN_PX: u32 = 320;
 /// 逐行内容（代码、日志、步骤）参与宽度的最长行（列）：更长的行在块内换行 / 裁剪。
 pub const LINE_MAX_COLUMNS: usize = 120;
-/// 表格单列参与宽度的上限（列）。
-pub const CELL_MAX_COLUMNS: usize = 60;
-/// table 块列间距（列；GUI 16pt）。
-pub const TABLE_GAP_COLUMNS: usize = 2;
-/// Markdown 表格列分隔符 ` │ ` 的列数。
-const MD_TABLE_GAP_COLUMNS: usize = 3;
+/// 表格列间距（列）：table 块两列空格，Markdown 表格 ` │ `，取较宽的。
+const TABLE_GAP_COLUMNS: usize = 3;
 /// 没声明 `width` 的图表的可读下限（px）。
 pub const CHART_MIN_PX: u32 = 320;
 /// mermaid / g6 图的可读下限（px）：大图在视口里平移浏览。
@@ -47,8 +43,6 @@ const PERCENT_COLUMNS: usize = 6;
 pub struct BlockMeasure {
     /// 最小可读宽度（spec px）；容器为 0，由 canvas 按子块推导。
     pub natural: u32,
-    /// table 块每列内容宽度（终端列，已夹到 [`CELL_MAX_COLUMNS`]）；其他块为空。
-    pub columns: Vec<u16>,
 }
 
 /// 列数换成 px。示例：`40` -> 320。
@@ -61,8 +55,7 @@ fn px(columns: usize) -> u32 {
 /// 完整测量一个块（不含子块）；md 只给 O(1) 的下限，整篇测量见 [`markdown_job`]。
 ///
 /// 适用场景：块创建、`set`。
-/// 示例：两列表格 `["name","latency"]`、行 `["a","3"]` -> natural (4+2+7)*8+32 = 136，columns `[4, 7]`；
-/// md `"hi"` -> 16。
+/// 示例：两列表格 `["name","latency"]`、行 `["a","3"]` -> natural (4+3+7)*8+32 = 144；md `"hi"` -> 16。
 pub fn measure(block: &PanelBlock) -> BlockMeasure {
     let natural = match &block.kind {
         // 后台结果回来之前的下限：按字节数估计，不超过段落下限。
@@ -90,13 +83,8 @@ pub fn measure(block: &PanelBlock) -> BlockMeasure {
         }
         BlockKind::Log(_) => log_natural(0, block_log_lines(block)),
         BlockKind::Table(table) => {
-            let mut columns = Vec::new();
-            widen_columns(&mut columns, std::iter::once(table.columns.as_slice()));
-            widen_columns(&mut columns, table_rows(block).map(Vec::as_slice));
-            return BlockMeasure {
-                natural: table_natural(&columns),
-                columns,
-            };
+            let rows = std::iter::once(&table.columns).chain(table_rows(block));
+            table_natural(0, rows)
         }
         BlockKind::Steps(steps) => steps
             .items
@@ -107,10 +95,7 @@ pub fn measure(block: &PanelBlock) -> BlockMeasure {
         BlockKind::Image(_) => IMAGE_MIN_PX,
         BlockKind::Row(_) | BlockKind::Col(_) => 0,
     };
-    BlockMeasure {
-        natural,
-        columns: Vec::new(),
-    }
+    BlockMeasure { natural }
 }
 
 /// md 块需要后台测量的文本：内联文本或已读到的文件内容；空文本、文件还没读到时为 `None`。
@@ -141,12 +126,9 @@ pub fn widen_after_append(block: &mut PanelBlock, appended: usize) {
             block.measure.natural = natural;
         }
         BlockKind::Table(_) => {
-            let mut columns = std::mem::take(&mut block.measure.columns);
             let rows = table_rows(block);
             let skip = rows.len().saturating_sub(appended);
-            widen_columns(&mut columns, rows.skip(skip).map(Vec::as_slice));
-            block.measure.natural = table_natural(&columns);
-            block.measure.columns = columns;
+            block.measure.natural = table_natural(block.measure.natural, rows.skip(skip));
         }
         BlockKind::Md(_) => {}
         _ => block.measure = measure(block),
@@ -187,35 +169,18 @@ fn log_natural<'a>(current: u32, lines: impl Iterator<Item = &'a String>) -> u32
     current.max(px(longest) + FRAME_PAD_PX).max(LOG_MIN_PX)
 }
 
-/// 用若干行加宽每列内容宽度（夹到单列上限）。示例：`[]` + `["ab","c"]` -> `[2, 1]`。
-fn widen_columns<'a>(columns: &mut Vec<u16>, rows: impl Iterator<Item = &'a [String]>) {
-    for row in rows {
-        if columns.len() < row.len() {
-            columns.resize(row.len(), 1);
-        }
-        for (column, cell) in columns.iter_mut().zip(row) {
-            let width = display_width(cell).clamp(1, CELL_MAX_COLUMNS) as u16;
-            *column = (*column).max(width);
-        }
-    }
-}
-
-/// table 块宽度：各列之和 + 列间距 + 卡片内边距；没有列时为 0。
+/// table 块宽度：最宽的一行加内边距，不超过段落下限：放不下时单元格折行，和段落一样不把画布撑宽。
 ///
-/// 示例：`[4, 7]` -> (11+2)*8+32 = 136。
-fn table_natural(columns: &[u16]) -> u32 {
-    if columns.is_empty() {
-        return 0;
-    }
-    let content = columns
-        .iter()
-        .map(|width| usize::from(*width))
-        .sum::<usize>()
-        + TABLE_GAP_COLUMNS * (columns.len() - 1);
-    px(content) + FRAME_PAD_PX
+/// 示例：已有 0、行 `["a", "3"]` -> (1+3+1)*8+32 = 72；一格 90 列 -> [`PROSE_MIN_PX`]。
+fn table_natural<'a>(current: u32, rows: impl Iterator<Item = &'a Vec<String>>) -> u32 {
+    let widest = rows.filter(|row| !row.is_empty()).map(|row| {
+        let text = row.iter().map(|cell| display_width(cell)).sum::<usize>();
+        px(text + TABLE_GAP_COLUMNS * (row.len() - 1)) + FRAME_PAD_PX
+    });
+    widest.max().unwrap_or(0).max(current).min(PROSE_MIN_PX)
 }
 
-/// Markdown 的固有宽度：段落取 min(最长段落, 下限)，代码块取最长行，表格取各列之和，
+/// Markdown 的固有宽度：段落与表格取 min(最长的一行, 下限)（都会折行），代码块取最长行，
 /// ```` ```chart ```` 取 spec `width`（没有时取图表下限），mermaid / g6 取图下限。
 /// 公式与 TUI 一致按占位 `[公式@gui]` 计宽：行内公式在行内，块公式独占一行（标题、单元格里按行内）；
 /// ```` ```tikz ```` 图块、```` ```typst ```` 块同理按独占一行的占位 `[TikZ@gui]` / `[Typst@gui]` 计宽
@@ -230,8 +195,8 @@ pub fn markdown_natural(text: &str) -> u32 {
     let mut inline = 0_usize;
     let mut figures = 0_u32;
     let mut code: Option<(String, String)> = None;
-    let mut table: Option<Vec<usize>> = None;
-    let mut cell: Option<(usize, usize)> = None;
+    // 在表格里：这一行已有的宽度（列）；单元格都会折行，按行计入段落。
+    let mut row: Option<usize> = None;
     // 在标题里：块公式按行内计宽（与 TUI 渲染一致）。
     let mut in_heading = false;
     let math = display_width(markdoc::math::MATH_PLACEHOLDER);
@@ -258,50 +223,26 @@ pub fn markdown_natural(text: &str) -> u32 {
                     source.push_str(&text);
                 }
             }
-            Event::Start(Tag::Table(_)) => table = Some(Vec::new()),
-            Event::End(TagEnd::Table) => {
-                if let Some(columns) = table.take().filter(|columns| !columns.is_empty()) {
-                    let width =
-                        columns.iter().sum::<usize>() + MD_TABLE_GAP_COLUMNS * (columns.len() - 1);
-                    figures = figures.max(px(width));
-                }
-            }
-            Event::End(TagEnd::TableHead | TagEnd::TableRow) => cell = None,
-            Event::Start(Tag::TableCell) => {
-                let index = cell.map_or(0, |(index, _)| index + 1);
-                cell = Some((index, 0));
+            Event::Start(Tag::TableHead | Tag::TableRow) => row = Some(0),
+            Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
+                prose = prose.max(row.take().unwrap_or(0));
             }
             Event::End(TagEnd::TableCell) => {
-                if let (Some((index, width)), Some(columns)) = (cell, table.as_mut()) {
-                    if columns.len() <= index {
-                        columns.resize(index + 1, 1);
-                    }
-                    columns[index] = columns[index].max(width.clamp(1, CELL_MAX_COLUMNS));
+                if let Some(width) = &mut row {
+                    *width += std::mem::take(&mut inline) + TABLE_GAP_COLUMNS;
                 }
             }
-            Event::Text(text) | Event::Code(text) => match cell.as_mut() {
-                Some((_, width)) => *width += display_width(&text),
-                None => inline += display_width(&text),
-            },
+            Event::Text(text) | Event::Code(text) => inline += display_width(&text),
             // 脚注引用按渲染出的 `[^label]` 计宽，脚注定义按行首前缀 `[^label]: ` 计宽。
-            Event::FootnoteReference(label) => match cell.as_mut() {
-                Some((_, width)) => *width += display_width(&label) + 3,
-                None => inline += display_width(&label) + 3,
-            },
+            Event::FootnoteReference(label) => inline += display_width(&label) + 3,
             Event::Start(Tag::FootnoteDefinition(label)) => inline += display_width(&label) + 5,
             Event::Start(Tag::Heading { .. }) => in_heading = true,
-            Event::InlineMath(_) => match cell.as_mut() {
-                Some((_, width)) => *width += math,
-                None => inline += math,
-            },
-            Event::DisplayMath(_) => match cell.as_mut() {
-                Some((_, width)) => *width += math,
-                None if in_heading => inline += math,
-                None => {
-                    prose = prose.max(inline).max(math);
-                    inline = 0;
-                }
-            },
+            Event::InlineMath(_) => inline += math,
+            Event::DisplayMath(_) if in_heading || row.is_some() => inline += math,
+            Event::DisplayMath(_) => {
+                prose = prose.max(inline).max(math);
+                inline = 0;
+            }
             Event::SoftBreak => inline += 1,
             Event::End(TagEnd::Heading(_)) => {
                 prose = prose.max(inline);

@@ -17,7 +17,7 @@ use std::ops::Range;
 use texmath::{MathError, Mode};
 
 /// 公式段：行内公式，或放在行内的块公式（标题、表格单元格里的 `$$…$$`）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct MathSpan {
     /// 文档内公式序号（[`number_math`]）。
     pub(crate) ordinal: usize,

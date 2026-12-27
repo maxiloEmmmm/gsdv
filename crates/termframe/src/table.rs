@@ -10,14 +10,17 @@ use unicode_width::UnicodeWidthChar;
 /// 最小可读列宽的上限，断不开的一段（长路径、哈希）比它长时在列内硬断：先试宽的，让较长的单词保持完整，
 /// 放不下再用窄的。
 const READABLE_COLUMNS: [usize; 2] = [16, 8];
+/// 处处能断的文字（中文）也至少留这么宽，不排成一列一个字；内容更短的列只要内容宽度。
+const TEXT_COLUMNS: usize = 6;
 
-/// 一列对宽度的要求（显示列数）。
-#[derive(Debug, Clone, Copy)]
-struct Need {
+/// 一列对宽度的要求：终端里是显示列数，桌面版是点，单位由调用方定，几列用同一个。
+/// 示例：编号列 `{natural: 2, minimum: 2}`；长句 `{natural: 90, minimum: 6}`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Need {
     /// 内容宽度：最长的单元格。
-    natural: usize,
-    /// 最小可读宽度：最长的断不开的一段，不超过 [`READABLE_COLUMNS`] 里正在试的上限。
-    minimum: usize,
+    pub natural: usize,
+    /// 最小可读宽度：最长的断不开的一段。
+    pub minimum: usize,
 }
 
 /// 把 `budget` 列（不含分隔符）分给表格各列；连最小可读宽度都放不下时返回 `None`。
@@ -41,9 +44,19 @@ pub fn column_widths(rows: &[&[String]], budget: usize) -> Option<Vec<usize>> {
             need.minimum = need.minimum.max(longest_piece(cell));
         }
     }
+    share_readable(needs, budget, 1.0)
+}
+
+/// 按各列要求分 `budget`，最小可读宽度先按 16 列、放不下再按 8 列封顶，文字列至少 6 列；`unit` 是一列合多少个单位（终端 1，
+/// 桌面版约 7.5 点）。还放不下时返回 `None`。
+///
+/// 适用场景：两个前端共用一套分宽规则。示例：`[{5, 5}, {200, 6}]`、预算 85、`unit` 1 -> `[5, 80]`；
+/// 同样两列、预算 12 -> `None`。
+pub fn share_readable(mut needs: Vec<Need>, budget: usize, unit: f32) -> Option<Vec<usize>> {
     READABLE_COLUMNS.iter().find_map(|&cap| {
         for need in &mut needs {
-            need.minimum = need.minimum.min(cap);
+            let text = need.natural.min((TEXT_COLUMNS as f32 * unit) as usize);
+            need.minimum = need.minimum.max(text).min((cap as f32 * unit) as usize);
         }
         share(&needs, budget)
     })

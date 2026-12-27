@@ -1,4 +1,4 @@
-//! A figure (chart, G6, Mermaid, TikZ, Typst, formula) on its own, for the full-screen view: one
+//! A figure (chart, G6, Mermaid, TikZ, Typst, formula, picture) on its own, for the full-screen view: one
 //! fenced Markdown block. The view is a covering panel, so every kind is drawn by the renderer that
 //! draws it in the text.
 use super::protocol::ChartBlock;
@@ -18,10 +18,22 @@ pub struct Figure {
     pub document: Option<PathBuf>,
 }
 
+/// The `info` of a picture; its `source` is the file.
+const IMAGE: &str = "image";
+
 /// Characters a code fence is made of; the figure's own never has as many in a row.
 const FENCE: &str = "``````";
 
 impl Figure {
+    /// A picture file on its own. Example: "/w/shot.png" -> {info: "image", source: "/w/shot.png"}.
+    pub fn of_image(path: &std::path::Path) -> Self {
+        Self {
+            info: IMAGE.into(),
+            source: path.display().to_string(),
+            document: None,
+        }
+    }
+
     /// A panel's chart block with the rows it holds now. Example: a streaming chart -> its picture.
     pub fn of_chart<'a>(chart: &ChartBlock, rows: impl Iterator<Item = &'a Value>) -> Self {
         let mut spec = chart.spec.clone();
@@ -49,6 +61,12 @@ impl Figure {
     /// disk. Example: "mermaid file=d/a.mmd" -> "``````mermaid\nflowchart …\n``````"; a file that is
     /// not there -> the block as it is, which shows the reason.
     pub fn markdown(&self, workspace: PathBuf) -> String {
+        if self.info == IMAGE {
+            // In `<…>` a path may have spaces and brackets; these three would end or change it.
+            let path = self.source.replace('\\', "\\\\");
+            let path = path.replace('<', "\\<").replace('>', "\\>");
+            return format!("![](<{path}>)\n");
+        }
         let origin = self.document.clone().map(|file| Origin {
             file,
             workspace: Some(workspace),

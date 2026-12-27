@@ -159,6 +159,7 @@ impl GsdvGuiApp {
                                                             typst_notice: app
                                                                 .typst_notice
                                                                 .as_deref(),
+                                                            full: None,
                                                         };
                                                     let needs_metrics = view
                                                         .markdown_preview_metrics

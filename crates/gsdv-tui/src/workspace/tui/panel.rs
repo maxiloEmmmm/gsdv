@@ -42,6 +42,7 @@ const CANVAS: CanvasMetrics = CanvasMetrics {
     units_per_px: 1.0 / crate::workspace::panel::canvas::PX_PER_COLUMN as f32,
     gap: COLUMN_GAP as f32,
     min_flex: 1.0,
+    text_max_px: u32::MAX,
 };
 /// 鼠标横向滚动一格移动的列数。
 const SCROLL_X_STEP: i32 = 8;

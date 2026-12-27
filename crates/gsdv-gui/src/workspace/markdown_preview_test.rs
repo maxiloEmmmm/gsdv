@@ -295,15 +295,6 @@ fn parse_pipe_table_preserves_header_width_and_alignment() {
 }
 
 #[test]
-fn table_column_widths_fill_available_width() {
-    let widths = table_column_widths(1000.0, 3);
-
-    assert_eq!(widths.len(), 3);
-    assert_eq!(widths.iter().sum::<f32>(), 1000.0);
-    assert!(widths.iter().all(|width| *width >= 72.0));
-}
-
-#[test]
 fn parse_markdown_turns_chart_fences_into_chart_blocks() {
     let blocks = parse_markdown(
         "```chart json\n{\"height\": 200}\n```\n\n```json\n{}\n```\n\n> ```chart\n> {}\n> ```\n",

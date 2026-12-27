@@ -57,7 +57,20 @@ pub fn runtime_font_definitions(
 
 /// 应用后台构建好的字体定义。
 pub fn apply_runtime_font_definitions(ctx: &egui::Context, fonts: FontDefinitions) {
+    let first = |family: FontFamily| fonts.families.get(&family).and_then(|chain| chain.first());
+    let synthetic = first(markdown_strong_font_family()) == first(markdown_body_font_family());
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(SYNTHETIC_STRONG), synthetic));
     ctx.set_fonts(fonts);
+}
+
+/// Where the context keeps whether strong text has no bold face.
+const SYNTHETIC_STRONG: &str = "synthetic-strong-text";
+
+/// Whether the system has no bold face with Chinese, so strong text is drawn in the regular one twice.
+/// Example: macOS with Hiragino Sans GB -> false; a Linux without any CJK bold -> true.
+pub fn strong_is_synthetic(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp(egui::Id::unique(SYNTHETIC_STRONG)))
+        .unwrap_or(false)
 }
 
 /// Registers app font families with selected primary and fallback fonts.
@@ -74,7 +87,7 @@ fn configure_fonts(
     editor_font_path: Option<&Path>,
     editor_fallback_font_path: Option<&Path>,
 ) {
-    ctx.set_fonts(build_font_definitions(
+    let fonts = build_font_definitions(
         ui_fallback_font_path,
         agent_family,
         agent_font_path,
@@ -85,7 +98,8 @@ fn configure_fonts(
         editor_family,
         editor_font_path,
         editor_fallback_font_path,
-    ));
+    );
+    apply_runtime_font_definitions(ctx, fonts);
 }
 
 /// 组装 egui 字体表；调用者决定在哪个线程读取字体文件。
@@ -140,15 +154,20 @@ fn build_font_definitions(
         &mut registered_system_fonts,
     );
     register_markdown_body_family(&mut fonts);
+    let bold = super::bold_fonts::installed();
     register_markdown_strong_family(
         &mut fonts,
         markdown_body_font_family(),
         markdown_strong_font_family(),
+        ("gsdv_bold_latin", bold.latin.as_ref()),
+        bold.chinese.as_ref(),
     );
     register_markdown_strong_family(
         &mut fonts,
         terminal_system_font_family(),
         markdown_strong_monospace_font_family(),
+        ("gsdv_bold_code", bold.code.as_ref()),
+        bold.chinese.as_ref(),
     );
 
     fonts
@@ -266,7 +285,7 @@ fn register_system_font(
 /// Maps a font file instead of reading it: only the pages egui touches take memory, and the
 /// system can drop them again. Example: a 56 MB STHeiti Light.ttc -> its bytes, no copy; a
 /// missing or empty file -> None.
-fn map_font_file(path: &Path) -> Option<egui::epaint::text::Blob> {
+pub(super) fn map_font_file(path: &Path) -> Option<egui::epaint::text::Blob> {
     let file = fs::File::open(path).ok()?;
     // SAFETY: the map is read-only; installed font files are replaced by a new file, not
     // rewritten or truncated in place.
@@ -314,14 +333,25 @@ fn register_markdown_body_family(fonts: &mut FontDefinitions) {
         .insert(markdown_body_font_family(), family_fonts);
 }
 
-/// Lets a strong family use the fonts of its regular one. Example: (body chain [Ubuntu, CJK],
-/// strong) -> strong: [Ubuntu, CJK].
+/// Builds a strong family: the bold faces first, the regular chain behind them for what they lack.
+/// Without a bold face that has Chinese the family is the regular one, so that no line is half bold.
+/// Example: (body chain [Ubuntu, CJK], bold SF and Hiragino W6) -> [SF, Hiragino W6, Ubuntu, CJK].
 fn register_markdown_strong_family(
     fonts: &mut FontDefinitions,
     regular_family: FontFamily,
     strong_family: FontFamily,
+    (letters_name, letters): (&str, Option<&Arc<FontData>>),
+    chinese: Option<&Arc<FontData>>,
 ) {
-    let family_fonts = base_family_fonts(fonts, regular_family);
+    let mut family_fonts = base_family_fonts(fonts, regular_family);
+    if let Some(chinese) = chinese {
+        let faces = letters.map(|letters| (letters_name, letters));
+        let faces = faces.into_iter().chain([("gsdv_bold_chinese", chinese)]);
+        for (at, (name, data)) in faces.enumerate() {
+            fonts.font_data.insert(name.to_owned(), data.clone());
+            family_fonts.insert(at, name.to_owned());
+        }
+    }
     fonts.families.insert(strong_family, family_fonts);
 }
 

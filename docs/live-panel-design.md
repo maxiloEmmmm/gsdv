@@ -146,8 +146,10 @@ watch 默认填自己的 id）。
 - `col`（显式纵向容器）可嵌套在 `row` 里。
 - 正文是双向延伸的画布：任何块可带 `width`（spec px，40–8192，与 chart 同一单位：TUI 8px = 1 列、
   16px = 1 行；GUI 宽 1px = 1pt、高 1px = 1.5pt）。没写 `width` 的块取父级宽度，但不窄于内容的固有宽度：
-  段落 min(最长段落, 320px)（可换行，不窄于 40 列）、代码块 / 日志按最长行（上限 120 列）、表格按各列内容
-  （单列上限 60 列）、chart 按 spec `width`（没有时 320px）、mermaid / g6 320px、stat / steps / progress 按文字。
+  段落、表格 min(最长的一行, 320px)（都会折行，不把画布撑宽）、代码块 / 日志按最长行（上限 120 列）、
+  chart 按 spec `width`（没有时 320px）、mermaid / g6 320px、stat / steps / progress 按文字。
+  GUI 里文字类块（md、table、log、steps）只要 240px（`CanvasMetrics::text_max_px`）：宽的代码、日志在块内自己横向
+  滚动，步骤文字折行，正文总按可见宽度折行；TUI 整块随画布滚动，按上面的固有宽度。
   固有宽度在内容变化时由 `gsdv-core/src/panel/measure.rs` 测好缓存在块上（log / table 追加只测新行；md 整篇解析
   派到后台，结果以 `PanelAppEvent::MarkdownMeasured` 写回，回来之前沿用上一次的宽度或按字节数估的下限），排版只读。
   `row` 的最小宽度 = 子块之和 + 间距；写了 `width` 的子块保留宽度，其余先保证各自的固有宽度，多出的宽度按
@@ -155,10 +157,14 @@ watch 默认填自己的 id）。
   GUI `ScrollArea::both`，TUI 先画到离屏行再按列贴出可见部分（Shift+滚轮 / 横向滚轮 / modal 里 ← →），
   角落显示 `↔ 起-止/总列`。几何规则在 `gsdv-core/src/panel/canvas.rs`，两端共用。
 - `autoFit: true`（G2 同名语义，块级，`set` 不带时保留）：块宽就是父级给的宽度，最小宽度只算 `min_flex`，
-  不再按固有宽度把画布撑宽；容器的 `autoFit` 建块 / `set` 时传给全部子块。内容在块内压缩：TUI 表格里编号 /
-  状态等窄列保持原宽，长列分剩下的宽度并折行（行高随之增加，不截断；列太多时逐行列成 `列名: 值`，规则归
-  `termframe::table`，与 Markdown 表格相同），GUI 表格在卡片内横向滚动；chart 与 md 本来就按块宽排。
-  写了 `width` 时以 `width` 为准。
+  不再按固有宽度把画布撑宽；容器的 `autoFit` 建块 / `set` 时传给全部子块。内容在块内压缩；chart 与 md 本来就
+  按块宽排。写了 `width` 时以 `width` 为准。
+- 表格（table 块与 Markdown 表格，两端同一套规则，不管有没有 `autoFit`）：编号 / 状态等窄列保持原宽，长列分剩下的
+  宽度并折行（行高随之增加，不截断），列太多时逐行列成 `列名: 值`。分宽归 `termframe::table`：TUI 按显示列数，
+  GUI 按实际字体的点数（`markdown_preview_table.rs`，每张表按宽度测一次，每帧只排看得见的单元格；高过 960pt 的
+  table 块在表头下自己滚动，停在最后一行）。
+- GUI 里被切掉的边（宽的代码、超出窗口的图、标签栏、比面板宽的块）渐隐，表示那边还有（`edge_fade.rs`）；图片按可用
+  宽度画到原大小为止、最高 720pt，点一下全屏看；粗体用系统里的粗体字（`bold_fonts.rs`），没有中文粗体时叠画加粗。
 
 ### 6.2 块类型
 

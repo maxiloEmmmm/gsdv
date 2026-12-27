@@ -8,6 +8,8 @@ use std::ops::Range;
 pub const PANEL: &str = "panel:";
 /// How a Markdown file ends.
 const DOCUMENT: &str = ".md";
+/// How a web address starts.
+const SCHEMES: [&str; 2] = ["https://", "http://"];
 /// Lengths of a UUID's groups.
 const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
 /// Characters of a UUID.
@@ -57,6 +59,67 @@ pub fn document_of(link: &str) -> Option<&str> {
 /// "https://example.com" -> false.
 pub fn opens(link: &str) -> bool {
     uuid_of(link).is_some() || document_of(link).is_some()
+}
+
+/// Whether the link is an address for the browser. Example: "https://example.com" -> true;
+/// "docs/x.md" -> false.
+pub fn is_web(link: &str) -> bool {
+    SCHEMES.iter().any(|scheme| {
+        let rest = link.strip_prefix(scheme);
+        rest.is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_alphanumeric()))
+    })
+}
+
+/// The web addresses written in running text. Example: "见 https://a.b/c（说明）。" -> the range of
+/// "https://a.b/c"; "(https://a.b)." -> without ")." .
+pub fn addresses(text: &str) -> Vec<Range<usize>> {
+    let mut found: Vec<Range<usize>> = Vec::new();
+    for (at, _) in text.match_indices("http") {
+        let rest = &text[at..];
+        if !is_web(rest) || found.last().is_some_and(|last| at < last.end) {
+            continue;
+        }
+        let end = rest
+            .find(|ch: char| !ch.is_ascii() || ch.is_ascii_whitespace() || "<>\"`|\\".contains(ch));
+        let mut address = &rest[..end.unwrap_or(rest.len())];
+        // What closes the sentence or the bracket around it is not part of it.
+        while let Some(last) = address.chars().last() {
+            let closes = last == ')' && address.matches(')').count() > address.matches('(').count();
+            if !closes && !".,;:!?'*_]}".contains(last) {
+                break;
+            }
+            address = &address[..address.len() - 1];
+        }
+        if is_web(address) {
+            found.push(at..at + address.len());
+        }
+    }
+    found
+}
+
+/// [`pieces`] with the web addresses in `text` as links too, for a front end that opens them.
+/// Example: "见 https://a.b" -> [("见 ", false), ("https://a.b", true)].
+pub fn pieces_with_web(text: &str) -> Vec<(Range<usize>, bool)> {
+    let mut out = Vec::new();
+    for (range, reference) in pieces(text) {
+        if reference {
+            out.push((range, true));
+            continue;
+        }
+        let mut at = range.start;
+        for address in addresses(&text[range.clone()]) {
+            let address = range.start + address.start..range.start + address.end;
+            if address.start > at {
+                out.push((at..address.start, false));
+            }
+            at = address.end;
+            out.push((address, true));
+        }
+        if at < range.end || (at == range.start && range.is_empty()) {
+            out.push((at..range.end, false));
+        }
+    }
+    out
 }
 
 /// `text` cut at the references written in it, each piece with whether it is one: panels, and

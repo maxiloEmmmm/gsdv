@@ -1,8 +1,10 @@
 mod app;
 pub(crate) use gsdv_core::chart_block;
+mod bold_fonts;
 mod chart_image;
 mod diagram;
 mod diagram_view;
+mod edge_fade;
 mod figure_block;
 mod figure_click;
 mod fonts;

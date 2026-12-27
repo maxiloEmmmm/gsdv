@@ -444,6 +444,14 @@ fn show_steps(
         };
         let content_width = budget.max(1.0);
         heading.budget = content_width;
+        if vertical && item.subtitle.is_none() && heading.title.size().x > content_width {
+            heading.title = ui.painter().layout(
+                item.title.to_owned(),
+                title_font.clone(),
+                theme.text,
+                content_width,
+            );
+        }
         if let Some(content) = item.content.filter(|text| !text.is_empty())
             && heading
                 .content
@@ -552,7 +560,10 @@ fn show_steps(
         let text_left = at.x + diameter + title_gap;
         let item_painter = painter.with_clip_rect(item_rect);
         item_painter.galley_with_override_text_color(
-            pos2(text_left, center.y - heading.title.size().y * 0.5),
+            pos2(
+                text_left,
+                center.y - (heading.title.size().y - heading.more_lines()) * 0.5,
+            ),
             heading.title.clone(),
             colors.title,
         );
@@ -568,7 +579,10 @@ fn show_steps(
         }
         if let Some(content) = &heading.content {
             item_painter.galley_with_override_text_color(
-                pos2(text_left, at.y + diameter + ring_padding),
+                pos2(
+                    text_left,
+                    at.y + diameter + ring_padding + heading.more_lines(),
+                ),
                 content.clone(),
                 colors.content,
             );
@@ -1452,11 +1466,20 @@ impl StepHeading {
         title.max(self.content.as_ref().map_or(0.0, |text| text.size().x))
     }
 
-    /// Measure description height with Ant Design line spacing. Example: one line occupies 22 points.
+    /// Height of the title's wrapped lines after the first, which stands beside the marker. Example:
+    /// one line -> 0; two -> one line height.
+    fn more_lines(&self) -> f32 {
+        let first = self.title.rows.first().map_or(0.0, |row| row.size.y);
+        self.title.size().y - first
+    }
+
+    /// Measure what stands below the title's first line, a description with Ant Design line spacing.
+    /// Example: one line of description occupies 22 points.
     fn content_height(&self) -> f32 {
-        self.content.as_ref().map_or(0.0, |content| {
+        let content = self.content.as_ref().map_or(0.0, |content| {
             (content.rows.len() as f32 * 22.0).max(content.size().y)
-        })
+        });
+        content + self.more_lines()
     }
 }
 

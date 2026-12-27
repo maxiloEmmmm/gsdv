@@ -21,20 +21,15 @@ impl WorkspaceController {
     }
     /// Whether the NMK view of the active workspace is on screen.
     ///
-    /// The desktop (no page) always shows it; the terminal only on its Agents page outside
-    /// spotlight. Example: TUI on Directory -> false.
+    /// It takes the place of the workspace's plain agents, outside spotlight; in the terminal only on
+    /// the Agents page. Example: a workspace in Agents mode, or the TUI on Directory -> false.
     pub fn nmk_view_visible(&self) -> bool {
         let route = self.router.current();
-        match route.page {
-            None => true,
-            Some(page) => {
-                page == Page::Agents
-                    && !route.spotlight
-                    && self
-                        .current_workspace()
-                        .is_some_and(|ws| ws.nmk_settings.mode.is_nmk())
-            }
-        }
+        route.page.is_none_or(|page| page == Page::Agents)
+            && !route.spotlight
+            && self
+                .current_workspace()
+                .is_some_and(|ws| ws.nmk_settings.mode.is_nmk())
     }
     /// Route to a workspace's last page, keeping the current layout and terminal page.
     ///

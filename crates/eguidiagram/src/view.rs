@@ -137,6 +137,31 @@ pub struct Browse {
     minimap_active_at: Option<f64>,
 }
 
+impl Browse {
+    /// The sides at which the picture goes on beyond the viewport as last shown. Example: an 800-point
+    /// high figure at the top of 480 -> [BOTTOM]; one that fits -> [].
+    pub fn cut_sides(&self) -> Vec<egui::Align2> {
+        let (Some(view), Some((content, viewport))) = (self.view, self.last) else {
+            return Vec::new();
+        };
+        let end = |at: f64, size: f64, content: f64| (at + size / view.scale) < content - 1.0;
+        let sides = [
+            (view.x > 1.0, egui::Align2::LEFT_CENTER),
+            (
+                end(view.x, viewport.0, content.0),
+                egui::Align2::RIGHT_CENTER,
+            ),
+            (view.y > 1.0, egui::Align2::CENTER_TOP),
+            (
+                end(view.y, viewport.1, content.1),
+                egui::Align2::CENTER_BOTTOM,
+            ),
+        ];
+        let cut = sides.into_iter().filter(|(cut, _)| *cut);
+        cut.map(|(_, side)| side).collect()
+    }
+}
+
 /// 这张图在这些选项下的帧几何（内容含留白）。
 ///
 /// 示例：图 1200×800、`pad 8`、视口 600×480、正文 16px、`readable_pt 10` ->

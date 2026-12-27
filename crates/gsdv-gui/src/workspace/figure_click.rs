@@ -13,6 +13,12 @@ pub(super) fn note(ctx: &Context, command: PanelUiCommand) {
     ctx.data_mut(|data| data.insert_temp(Id::unique(CLICKED), Some(clicked)));
 }
 
+/// Note a click on a picture. Example: "/w/a.png" -> ShowFigure of that file.
+pub(super) fn note_image(ctx: &Context, path: &std::path::Path) {
+    let figure = gsdv_core::panel::figure::Figure::of_image(path);
+    note(ctx, PanelUiCommand::ShowFigure(figure));
+}
+
 /// Note a click on a fenced block. Example: ("tikz", "\\draw …") -> ShowFigure.
 pub(super) fn note_fence(ctx: &Context, info: &str, source: &str) {
     note(

@@ -147,6 +147,7 @@ fn render_wake(
                 theme::ThemeMode::Light,
                 &mut markdown_preview::PreviewRenderContext {
                     charts: Some(&mut chart_ctx),
+                    full: None,
                     math: None,
                     tikz: None,
                     typst: None,

@@ -3,7 +3,9 @@ use crate::workspace::math_paint::MathPaint;
 use crate::workspace::reference_link;
 use crate::workspace::tikz_picture::Picture;
 use crate::workspace::typst_doc::TypstDoc;
-use crate::workspace::{chart_block, math_block, math_inline, theme, tikz_block, typst_block};
+use crate::workspace::{
+    chart_block, edge_fade, math_block, math_inline, theme, tikz_block, typst_block,
+};
 use crate::workspace::{local_image, local_image::LocalImageRef};
 use eframe::egui::{
     self, Align, Color32, FontId, Frame, Label, Margin, Pos2, Rect, RichText, Stroke, TextFormat,
@@ -11,7 +13,7 @@ use eframe::egui::{
 };
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct InlineStyle {
     strong: bool,
     emphasis: bool,
@@ -25,7 +27,7 @@ pub(crate) struct InlineStyle {
     deleted: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct InlineSpan {
     text: String,
     style: InlineStyle,
@@ -54,11 +56,17 @@ pub(crate) enum TableAlignment {
     Right,
 }
 
+/// A table, of a Markdown text or a panel's `table` block. Example: `| 功能 | 状态 |` with one row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MarkdownTable {
+    /// The side the text of each column stands at.
     alignments: Vec<TableAlignment>,
+    /// The header's cells.
     headers: Vec<Vec<InlineSpan>>,
+    /// The rows' cells.
     rows: Vec<Vec<Vec<InlineSpan>>>,
+    /// Hash of the cells: tells whether a measured layout is still theirs.
+    fingerprint: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +125,8 @@ pub(crate) struct PreviewRenderContext<'a, 'c> {
     pub(crate) typst: Option<&'a MathPaint<'c, TypstDoc>>,
     /// Typst 组件还没就绪时块上方的提示（下载进度、不可用原因，`ComponentStatus::notice`）。
     pub(crate) typst_notice: Option<&'a str>,
+    /// The space of the full-screen view when it shows one figure; None in a text.
+    pub(crate) full: Option<Vec2>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -589,6 +599,15 @@ fn start_tag(
             push_inline_style(inline_style, inline_style_stack, move |style| {
                 style.image = Some(url);
             });
+            // A picture without a description has no text event: this span stands for it.
+            append_span(
+                stack,
+                InlineSpan {
+                    text: String::new(),
+                    style: inline_style.clone(),
+                    math: None,
+                },
+            );
         }
         Tag::HtmlBlock
         | Tag::DefinitionList
@@ -680,11 +699,7 @@ fn end_tag(
             {
                 append_block(
                     stack,
-                    MarkdownBlock::Table(MarkdownTable {
-                        alignments,
-                        headers,
-                        rows,
-                    }),
+                    MarkdownBlock::Table(MarkdownTable::new(alignments, headers, rows)),
                 );
             }
         }
@@ -786,19 +801,37 @@ fn append_text(stack: &mut [BlockContext], text: &str, style: &InlineStyle) {
         return;
     }
 
-    // A reference written out is a link of its own; the text of a link belongs to that link.
+    for span in text_spans(text, style) {
+        append_span(stack, span);
+    }
+}
+
+/// `text` as spans of `style`. A reference or web address written out is a link of its own; the text
+/// of a link belongs to that link, code is only searched for references. Example: "见 docs/a.md" ->
+/// "见 " and the link "docs/a.md".
+fn text_spans(text: &str, style: &InlineStyle) -> Vec<InlineSpan> {
     let pieces = match style.link {
         Some(_) => vec![(0..text.len(), false)],
-        None => markdoc::refs::pieces(text),
+        None if style.code => markdoc::refs::pieces(text),
+        None => markdoc::refs::pieces_with_web(text),
     };
-    for (range, reference) in pieces {
+    let span = |(range, link): (std::ops::Range<usize>, bool)| {
         let text = text[range].to_string();
         let mut style = style.clone();
-        if reference {
+        if link {
             style.link = Some(text.clone());
         }
         let math = None;
-        append_span(stack, InlineSpan { text, style, math });
+        InlineSpan { text, style, math }
+    };
+    pieces.into_iter().map(span).collect()
+}
+
+/// Spans of a text that is not Markdown, e.g. a cell of a panel's table; "" -> none.
+fn plain_spans(text: &str) -> Vec<InlineSpan> {
+    match text {
+        "" => Vec::new(),
+        text => text_spans(text, &InlineStyle::default()),
     }
 }
 
@@ -924,10 +957,14 @@ fn render_blocks_range(
                 render_list(ui, list, width, mode, depth, heading_offsets, origin_y, ctx);
             }
             MarkdownBlock::CodeBlock { language, text } => {
-                render_code_block(ui, language.as_deref(), text, width, mode);
+                // Its sideways scroll position is its own, also beside a block with the same index
+                // in another list item.
+                ui.push_id((index, text), |ui| {
+                    render_code_block(ui, language.as_deref(), text, width, mode);
+                });
             }
             MarkdownBlock::Table(table) => {
-                render_table(ui, table, width, mode, ctx.math);
+                table::render_table(ui, table, width, mode, ctx.math);
             }
             MarkdownBlock::Quote(children) => {
                 render_quote(
@@ -958,8 +995,25 @@ fn render_blocks_range(
                 ui.separator();
             }
             MarkdownBlock::Image {
-                source, alt, image, ..
-            } => render_image(ui, source, alt, *image, width, mode),
+                source,
+                alt,
+                path,
+                image: Some(image),
+            } => {
+                show_image(
+                    ui,
+                    *image,
+                    path.as_deref().filter(|_| ctx.full.is_none()),
+                    ctx.full.unwrap_or(Vec2::new(width, IMAGE_HEIGHT)),
+                );
+                let caption = if alt.trim().is_empty() { source } else { alt };
+                if ctx.full.is_none() && !alt.trim().is_empty() {
+                    ui.label(RichText::new(caption).small().color(theme::muted_for(mode)));
+                }
+            }
+            MarkdownBlock::Image { source, alt, .. } => {
+                render_image_place(ui, source, alt, width, mode);
+            }
             MarkdownBlock::Chart(chart) => match ctx.charts.as_deref_mut() {
                 Some(charts) => markdown_chart::render_chart_block(ui, chart, width, mode, charts),
                 None => render_code_block(ui, Some("chart"), &chart.source, width, mode),
@@ -1038,29 +1092,34 @@ fn block_spacing(block: &MarkdownBlock) -> f32 {
     }
 }
 
-/// 绘制已加载图片，加载期间保持稳定占位高度。
-///
-/// 适用场景：GUI Markdown preview。示例：宽图 -> 等比缩到内容宽度。
-fn render_image(
+/// How high a picture may stand in a text; a click shows it larger.
+pub(crate) const IMAGE_HEIGHT: f32 = 720.0;
+
+/// Draw a picture as large as `room` lets it, at most its own size. With `opens` a click shows that
+/// file over the whole screen. Example: 1600x900 in 800x720 -> 800x450; 200x100 -> as it is.
+pub(crate) fn show_image(
     ui: &mut Ui,
-    source: &str,
-    alt: &str,
-    image: Option<LocalImageRef>,
-    width: f32,
-    mode: theme::ThemeMode,
+    image: LocalImageRef,
+    opens: Option<&std::path::Path>,
+    room: Vec2,
 ) {
-    if let Some(image) = image {
-        let original = Vec2::new(image.width as f32, image.height as f32);
-        let max_height = 640.0_f32.min(ui.available_height().max(160.0));
-        let scale = (width / original.x)
-            .min(max_height / original.y)
-            .clamp(0.01, 1.0);
-        ui.add(egui::Image::new((image.texture_id, original * scale)));
-        if !alt.trim().is_empty() {
-            ui.label(RichText::new(alt).small().color(theme::muted_for(mode)));
-        }
+    let own = Vec2::new(image.width as f32, image.height as f32);
+    let scale = (room.x / own.x).min(room.y / own.y).clamp(0.01, 1.0);
+    let picture = egui::Image::from_texture((image.texture_id, own * scale)).corner_radius(4);
+    let Some(path) = opens else {
+        ui.add(picture);
         return;
+    };
+    let response = ui.add(picture.sense(egui::Sense::click()));
+    let response = response.on_hover_cursor(egui::CursorIcon::ZoomIn);
+    if response.clicked() {
+        crate::workspace::figure_click::note_image(ui.ctx(), path);
     }
+}
+
+/// The place of a picture that is not loaded yet or cannot be. Example: a missing file -> its alt
+/// text in a frame.
+fn render_image_place(ui: &mut Ui, source: &str, alt: &str, width: f32, mode: theme::ThemeMode) {
     Frame::new()
         .fill(theme::bg_for(mode).gamma_multiply(1.15))
         .stroke(Stroke::new(1.0, theme::muted_for(mode).gamma_multiply(0.5)))
@@ -1216,269 +1275,6 @@ fn draw_list_marker(
     }
 }
 
-fn render_table(
-    ui: &mut Ui,
-    table: &MarkdownTable,
-    width: f32,
-    mode: theme::ThemeMode,
-    math: Option<&MathPaint<'_>>,
-) {
-    let columns = table_column_count(table);
-    if columns == 0 {
-        return;
-    }
-
-    let table_width = width.max(120.0);
-    let column_widths = table_column_widths(table_width, columns);
-    let padding = Vec2::new(10.0, 7.0);
-    let border = theme::muted_for(mode).gamma_multiply(0.45);
-    let header_fill = theme::bg_for(mode).gamma_multiply(1.35);
-
-    let header_height = table_row_height(
-        ui,
-        &table.headers,
-        &column_widths,
-        true,
-        padding,
-        mode,
-        math,
-    );
-    let body_heights = table
-        .rows
-        .iter()
-        .map(|row| table_row_height(ui, row, &column_widths, false, padding, mode, math))
-        .collect::<Vec<_>>();
-    let total_height = header_height + body_heights.iter().sum::<f32>();
-
-    let (outer_rect, _) =
-        ui.allocate_exact_size(Vec2::new(table_width, total_height), egui::Sense::hover());
-    let painter = ui.painter();
-
-    painter.rect(
-        outer_rect,
-        egui::CornerRadius::same(theme::RADIUS_SM),
-        Color32::TRANSPARENT,
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Outside,
-    );
-
-    let header_rect = Rect::from_min_max(
-        outer_rect.left_top(),
-        Pos2::new(outer_rect.right(), outer_rect.top() + header_height),
-    );
-    painter.rect_filled(
-        header_rect,
-        egui::CornerRadius::same(theme::RADIUS_SM),
-        header_fill,
-    );
-
-    let mut y = outer_rect.top();
-    render_table_row(
-        ui,
-        table,
-        &table.headers,
-        &column_widths,
-        Rect::from_min_max(
-            Pos2::new(outer_rect.left(), y),
-            Pos2::new(outer_rect.right(), y + header_height),
-        ),
-        true,
-        padding,
-        mode,
-        math,
-    );
-    y += header_height;
-
-    for (row, row_height) in table.rows.iter().zip(body_heights.iter().copied()) {
-        render_table_row(
-            ui,
-            table,
-            row,
-            &column_widths,
-            Rect::from_min_max(
-                Pos2::new(outer_rect.left(), y),
-                Pos2::new(outer_rect.right(), y + row_height),
-            ),
-            false,
-            padding,
-            mode,
-            math,
-        );
-        y += row_height;
-    }
-
-    let stroke = Stroke::new(1.0, border);
-    let mut x = outer_rect.left();
-    for width in column_widths.iter().take(columns.saturating_sub(1)) {
-        x += *width;
-        painter.line_segment(
-            [
-                Pos2::new(x, outer_rect.top()),
-                Pos2::new(x, outer_rect.bottom()),
-            ],
-            stroke,
-        );
-    }
-
-    let mut y = outer_rect.top() + header_height;
-    painter.line_segment(
-        [
-            Pos2::new(outer_rect.left(), y),
-            Pos2::new(outer_rect.right(), y),
-        ],
-        stroke,
-    );
-    for row_height in body_heights {
-        y += row_height;
-        painter.line_segment(
-            [
-                Pos2::new(outer_rect.left(), y),
-                Pos2::new(outer_rect.right(), y),
-            ],
-            stroke,
-        );
-    }
-}
-
-fn render_table_row(
-    ui: &Ui,
-    table: &MarkdownTable,
-    cells: &[Vec<InlineSpan>],
-    column_widths: &[f32],
-    row_rect: Rect,
-    header: bool,
-    padding: Vec2,
-    mode: theme::ThemeMode,
-    math: Option<&MathPaint<'_>>,
-) {
-    let mut x = row_rect.left();
-    for (index, column_width) in column_widths.iter().enumerate() {
-        let cell_rect = Rect::from_min_max(
-            Pos2::new(x, row_rect.top()),
-            Pos2::new(x + column_width, row_rect.bottom()),
-        );
-        render_table_cell(
-            ui,
-            cells.get(index).map(Vec::as_slice).unwrap_or(&[]),
-            cell_rect,
-            header,
-            table_alignment(table, index),
-            padding,
-            mode,
-            math,
-        );
-        x += column_width;
-    }
-}
-
-fn render_table_cell(
-    ui: &Ui,
-    spans: &[InlineSpan],
-    rect: Rect,
-    header: bool,
-    alignment: Align,
-    padding: Vec2,
-    mode: theme::ThemeMode,
-    math: Option<&MathPaint<'_>>,
-) {
-    let mut spans = spans.to_vec();
-    if header {
-        for span in &mut spans {
-            span.style.strong = true;
-        }
-    }
-
-    let content_rect = rect.shrink2(padding);
-    let (job, inline_math) = inline_layout_job(
-        &spans,
-        content_rect.width(),
-        14.0,
-        false,
-        alignment,
-        mode,
-        ui,
-        math,
-    );
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    let painter = ui.painter().with_clip_rect(rect);
-    let text_pos = Pos2::new(
-        content_rect.left(),
-        content_rect.center().y - galley.size().y * 0.5,
-    );
-    painter.galley(text_pos, galley.clone(), theme::text_for(mode));
-    if let Some(math) = math {
-        math_inline::paint_struts(ui, &painter, math, text_pos, &galley, &inline_math.struts);
-    }
-}
-
-fn table_column_count(table: &MarkdownTable) -> usize {
-    table.headers.len()
-}
-
-fn table_column_widths(width: f32, columns: usize) -> Vec<f32> {
-    if columns == 0 {
-        return Vec::new();
-    }
-
-    let base = (width / columns as f32).floor().max(72.0);
-    let mut widths = vec![base; columns];
-    let used = base * columns as f32;
-    if let Some(last) = widths.last_mut() {
-        *last += (width - used).max(0.0);
-    }
-    widths
-}
-
-fn table_row_height(
-    ui: &Ui,
-    cells: &[Vec<InlineSpan>],
-    column_widths: &[f32],
-    header: bool,
-    padding: Vec2,
-    mode: theme::ThemeMode,
-    math: Option<&MathPaint<'_>>,
-) -> f32 {
-    let content_height = column_widths
-        .iter()
-        .enumerate()
-        .map(|(index, column_width)| {
-            let mut spans = cells.get(index).cloned().unwrap_or_default();
-            if header {
-                for span in &mut spans {
-                    span.style.strong = true;
-                }
-            }
-            let inner_width = (*column_width - padding.x * 2.0).max(48.0);
-            let (job, _) = inline_layout_job(
-                &spans,
-                inner_width,
-                14.0,
-                false,
-                Align::LEFT,
-                mode,
-                ui,
-                math,
-            );
-            ui.fonts_mut(|fonts| fonts.layout_job(job)).size().y
-        })
-        .fold(0.0, f32::max);
-
-    (content_height + padding.y * 2.0).max(36.0)
-}
-
-fn table_alignment(table: &MarkdownTable, index: usize) -> Align {
-    match table
-        .alignments
-        .get(index)
-        .copied()
-        .unwrap_or(TableAlignment::None)
-    {
-        TableAlignment::None | TableAlignment::Left => Align::LEFT,
-        TableAlignment::Center => Align::Center,
-        TableAlignment::Right => Align::RIGHT,
-    }
-}
-
 fn table_alignment_from_pulldown(alignment: Alignment) -> TableAlignment {
     match alignment {
         Alignment::None => TableAlignment::None,
@@ -1509,7 +1305,9 @@ fn render_inline(
     let (mut job, inline_math) =
         inline_layout_job(spans, width, size, heading, alignment, mode, ui, math);
     let references = spans.iter().any(|span| reference(span).is_some());
-    if !has_typeset_math(spans, math) && !references {
+    let synthetic = (heading || spans.iter().any(|span| span.style.strong))
+        && theme::strong_is_synthetic(ui.ctx());
+    if !has_typeset_math(spans, math) && !references && !synthetic {
         ui.add(Label::new(job).wrap());
         return;
     }
@@ -1527,6 +1325,20 @@ fn render_inline(
         Align::Center => response.rect.center_top(),
         Align::RIGHT => response.rect.right_top(),
     };
+    if synthetic && ui.is_rect_visible(response.rect) {
+        let mut second = LayoutJob::clone(&galley.job);
+        for (section, span) in second.sections.iter_mut().zip(spans) {
+            let format = &mut section.format;
+            (format.underline, format.strikethrough) = (Stroke::NONE, Stroke::NONE);
+            format.background = Color32::TRANSPARENT;
+            if !(heading || span.style.strong) {
+                format.color = Color32::TRANSPARENT;
+            }
+        }
+        let second = ui.fonts_mut(|fonts| fonts.layout_job(second));
+        let at = origin + Vec2::new(SYNTHETIC_STEP, 0.0);
+        ui.painter().galley(at, second, Color32::TRANSPARENT);
+    }
     if references
         && let Some(pointer) = response.hover_pos()
         && let Some(link) = reference_at(spans, &galley, pointer - origin)
@@ -1548,11 +1360,14 @@ fn render_inline(
     }
 }
 
-/// The reference gsdv opens itself that a span is, if it is one. Example: a link to "docs/x.md" ->
-/// that; to "https://x" -> None.
+/// How far apart strong text is drawn twice where the system has no bold face, in points.
+const SYNTHETIC_STEP: f32 = 0.5;
+
+/// The link of a span that a click opens. Example: a link to "docs/x.md" or "https://a.b" -> that;
+/// to "#top" -> None.
 fn reference(span: &InlineSpan) -> Option<&str> {
     let link = span.style.link.as_deref()?;
-    markdoc::refs::opens(link).then_some(link)
+    reference_link::opens(link).then_some(link)
 }
 
 /// The reference under `at` (from the text's origin). Example: over "docs/x.md" -> that.
@@ -1788,6 +1603,11 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
+/// Columns of code kept on one line; a longer line wraps, as in the terminal.
+const CODE_COLUMNS: f32 = 120.0;
+
+/// Draw a code block: its lines stay whole, so drawings and trees keep their shape, and a block wider
+/// than `width` scrolls sideways by itself. Example: 100 columns in a narrow panel -> scrolls.
 pub(crate) fn render_code_block(
     ui: &mut Ui,
     language: Option<&str>,
@@ -1804,7 +1624,9 @@ pub(crate) fn render_code_block(
         .corner_radius(egui::CornerRadius::same(theme::RADIUS_SM))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
-            ui.set_width((width - 20.0).max(80.0));
+            // Its margins and border are part of the width.
+            let width = (width - 22.0).max(80.0);
+            ui.set_width(width);
             if let Some(language) = language.filter(|language| !language.is_empty()) {
                 ui.label(
                     RichText::new(language)
@@ -1814,15 +1636,33 @@ pub(crate) fn render_code_block(
                 );
                 ui.add_space(4.0);
             }
-            ui.add(
-                Label::new(
-                    RichText::new(text.trim_end_matches('\n'))
-                        .font(FontId::new(13.0, theme::markdown_monospace_font_family()))
-                        .size(13.0)
-                        .color(theme::text_for(mode)),
-                )
-                .wrap(),
-            );
+            let font = FontId::new(13.0, theme::markdown_monospace_font_family());
+            let column = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
+            let code = egui_antd::AntScrollArea::horizontal()
+                .auto_shrink([false, true])
+                .max_width(width)
+                .show(ui, |ui| {
+                    ui.set_max_width((column * CODE_COLUMNS).max(width));
+                    let text = RichText::new(text.trim_end_matches('\n'))
+                        .font(font)
+                        .color(theme::text_for(mode));
+                    ui.add(Label::new(text).wrap());
+                });
+            let offset = code.state.clamped_offset().x;
+            let seen = code.inner_rect;
+            let seen = seen.with_max_y(seen.top() + code.content_size.y);
+            let surface = ui.visuals().code.bg_color;
+            for (more, side) in [
+                (offset > 0.5, egui::Align2::LEFT_CENTER),
+                (
+                    offset + seen.width() < code.content_size.x - 0.5,
+                    egui::Align2::RIGHT_CENTER,
+                ),
+            ] {
+                if more {
+                    edge_fade::paint(ui.painter(), seen, side, surface);
+                }
+            }
         });
 }
 
@@ -1951,6 +1791,9 @@ pub(crate) use math::{
     MathBlock, MathSource, MathSpan, collect_math, error_note, number_math_from, too_large_note,
 };
 
+#[path = "markdown_preview_table.rs"]
+mod table;
+pub(crate) use table::render_live_table;
 #[path = "markdown_preview_tikz.rs"]
 mod tikz;
 pub(crate) use tikz::{TikzBlock, collect_tikz, number_tikz_from};

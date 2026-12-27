@@ -29,7 +29,7 @@ use crate::workspace::diagram::{
 use crate::workspace::diagram_view::{DiagramCache, DiagramView};
 use crate::workspace::markdown_chart::{ChartRenderContext, MarkdownChartCommand};
 use crate::workspace::markdown_preview::{MarkdownBlock, for_each_block, for_each_block_mut};
-use crate::workspace::{markdown_chart, theme};
+use crate::workspace::{edge_fade, markdown_chart, theme};
 use eframe::egui::{self, Sense, Ui, UiBuilder, vec2};
 use eguidiagram::graph_view::{GraphView, Plugins};
 use std::sync::Arc;
@@ -326,6 +326,9 @@ fn render_browse(
             (response, wake)
         }
     };
+    if charts.full().is_none() {
+        fade_cut_sides(ui, rect, &next.browse, style.palette.bg);
+    }
     // 动画的下一帧：只是重绘唤醒，由宿主交给 `request_repaint_after`。
     charts.wake_at(wake);
     if opens_full(&response, focus, &state, &next, charts) {
@@ -335,6 +338,20 @@ fn render_browse(
     }
     // 跟踪焦点的宿主（Live Panel）：egui 焦点与 app 记下的不一致时上报（与 chart 块同一处）。
     charts.track_focus(id, response.has_focus());
+}
+
+/// Fade the sides at which the figure goes on beyond its window. Example: a sequence diagram of 900
+/// points in a window of 480 -> its bottom; dragged to the end -> its top.
+fn fade_cut_sides(
+    ui: &Ui,
+    rect: egui::Rect,
+    browse: &eguidiagram::view::Browse,
+    surface: egui::Color32,
+) {
+    let painter = ui.painter_at(rect);
+    for side in browse.cut_sides() {
+        edge_fade::paint(&painter, rect, side, surface);
+    }
 }
 
 /// Whether this pass has a click that opens the figure over the screen: one in a text, not on the

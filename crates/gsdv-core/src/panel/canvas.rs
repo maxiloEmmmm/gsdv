@@ -28,6 +28,10 @@ pub struct CanvasMetrics {
     pub gap: f32,
     /// 任何块最少分到的宽度（前端单位）：没有内容的块也不缩成 0。
     pub min_flex: f32,
+    /// 文字类块（md、table、log、steps）最小宽度的上限（spec px）：前端把宽的代码、图、日志放在块内各自横向
+    /// 滚动、步骤文字折行时，块只要一行可读文字的宽度（GUI 240）；随画布一起滚动的前端不设限（TUI
+    /// `u32::MAX`）。
+    pub text_max_px: u32,
 }
 
 impl CanvasMetrics {
@@ -43,8 +47,8 @@ impl CanvasMetrics {
     /// 块不被压缩所需的最小宽度（前端单位）：声明宽度优先；`autoFit` 的块只要 `min_flex`（内容在块内压缩）；
     /// row 为子块之和加间距，col 为最宽的子块，叶子块为 model 缓存的固有宽度。
     ///
-    /// 适用场景：分配 row 与决定画布宽度。示例：TUI、row `[表格 480px, md 320px]`、间距 2 -> 102；
-    /// `autoFit` 的表格 -> `min_flex`。
+    /// 适用场景：分配 row 与决定画布宽度。示例：TUI、row `[日志 480px, md 320px]`、间距 2 -> 102；
+    /// `autoFit` 的日志 -> `min_flex`。
     pub fn min_width(&self, block: &PanelBlock) -> f32 {
         if let Some(width) = self.declared(block) {
             return width;
@@ -66,6 +70,10 @@ impl CanvasMetrics {
                 .iter()
                 .map(|child| self.min_width(child))
                 .fold(0.0, f32::max),
+            BlockKind::Md(_) | BlockKind::Table(_) | BlockKind::Log(_) | BlockKind::Steps(_) => {
+                let natural = block.measure.natural.min(self.text_max_px);
+                (natural as f32 * self.units_per_px).ceil()
+            }
             _ => (block.measure.natural as f32 * self.units_per_px).ceil(),
         };
         width.max(self.min_flex)
@@ -74,7 +82,7 @@ impl CanvasMetrics {
     /// 块实际使用的宽度：声明宽度优先；否则取父级给的宽度，但不窄于块的最小宽度
     /// （放不下时超出父级，画布横向延伸；`autoFit` 的块最小宽度只是 `min_flex`，不延伸）。
     ///
-    /// 适用场景：递归绘制每个块。示例：未声明、父级 400、表格最小 600 -> 600；同一表格带 `autoFit` -> 400。
+    /// 适用场景：递归绘制每个块。示例：未声明、父级 400、日志最小 600 -> 600；同一日志带 `autoFit` -> 400。
     pub fn block_width(&self, block: &PanelBlock, available: f32) -> f32 {
         self.declared(block)
             .unwrap_or_else(|| available.max(self.min_width(block)))

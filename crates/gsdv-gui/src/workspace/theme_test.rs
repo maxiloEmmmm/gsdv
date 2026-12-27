@@ -157,7 +157,8 @@ fn surface_system_font_inserts_selected_fallback_after_primary() {
     assert_eq!(family_fonts.get(1).map(String::as_str), Some("fallback"));
 }
 
-/// Markdown 正文族以比例 UI 字体打头（不是 editor 的等宽代码字体），粗体族同源。
+/// Markdown 正文族以比例 UI 字体打头（不是 editor 的等宽代码字体）；粗体族在系统有中文粗体时以粗体打头，
+/// 正文的字体垫在后面。
 #[test]
 fn markdown_body_family_leads_with_proportional_ui_font() {
     let fonts = build_font_definitions(
@@ -176,7 +177,11 @@ fn markdown_body_family_leads_with_proportional_ui_font() {
     let proportional = first(FontFamily::Proportional);
     assert!(proportional.is_some());
     assert_eq!(first(markdown_body_font_family()), proportional);
-    assert_eq!(first(markdown_strong_font_family()), proportional);
+    let strong = &fonts.families[&markdown_strong_font_family()];
+    let has_bold = crate::workspace::bold_fonts::installed().chinese.is_some();
+    assert_eq!(strong.first() != proportional.as_ref(), has_bold);
+    assert_eq!(has_bold, fonts.font_data.contains_key("gsdv_bold_chinese"));
+    assert!(strong.ends_with(&fonts.families[&markdown_body_font_family()]));
     assert_ne!(
         first(markdown_body_font_family()),
         first(editor_system_font_family())

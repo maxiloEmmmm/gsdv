@@ -9,7 +9,6 @@
 //!   在 pass 不会被丢弃时投递。
 
 use crate::workspace::chart_image::{self, ChartImages};
-use crate::workspace::figure_click;
 use crate::workspace::live_panel_math::{PanelMath, PanelMathWork, panel_doc};
 use crate::workspace::local_image::LocalImages;
 use crate::workspace::markdown_chart::{
@@ -33,6 +32,7 @@ use crate::workspace::reference_link;
 use crate::workspace::theme;
 use crate::workspace::tikz_picture::Picture;
 use crate::workspace::typst_doc::TypstDoc;
+use crate::workspace::{edge_fade, figure_click};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, Sense,
     Stroke, StrokeKind, Ui, UiBuilder, Vec2,
@@ -64,11 +64,15 @@ const SPLIT_RANGE: (f32, f32) = (0.15, 0.85);
 const DEFAULT_CHART_HEIGHT: f32 = 12.0 * 24.0;
 /// 块间距（8px 节奏）。
 const BLOCK_GAP: f32 = 8.0;
+/// Width below which text no longer wraps but the panel scrolls sideways: the narrowest panel still
+/// shows whole lines.
+const TEXT_WIDTH: u32 = 240;
 /// 画布度量：宽 1 spec px = 1pt（与 Markdown 图表的 `width` 相同），row 子块间距 8pt，块最少 40pt。
 pub(crate) const CANVAS: CanvasMetrics = CanvasMetrics {
     units_per_px: 1.0,
     gap: BLOCK_GAP,
     min_flex: 40.0,
+    text_max_px: TEXT_WIDTH,
 };
 /// 停靠面板内容区的内边距（左右、上下）。
 const DOCKED_INSET: Vec2 = Vec2::new(10.0, 6.0);
@@ -521,9 +525,12 @@ pub(crate) struct LivePanelView {
     seen: Option<(String, u64)>,
     charts: HashMap<String, PanelChart>,
     markdown: HashMap<String, PanelMarkdown>,
-    /// log 块排版缓存：(块版本, 深色主题, 排版)。
+    /// table 块的单元格（文字切成段，引用与网址成为链接）：(块版本, 表格)。
+    tables: HashMap<String, (u64, markdown_preview::MarkdownTable)>,
     /// log 块排版缓存：(块版本, 深色主题, ppp 位, 排版结果)。绘制只克隆 `Arc`，不克隆文本。
     logs: HashMap<String, (u64, bool, u32, Arc<egui::Galley>)>,
+    /// The panel whose tab the strip was last scrolled to.
+    tab_in_sight: Option<String>,
     /// 上一帧的前台面板与实际摆放（键盘 F4 / modal 判断用）。
     pub drawn: Option<(String, PlacementKind)>,
     /// 待执行的键盘滚动（面板 id、动作）：事件处理只记下，绘制时在面板的 ScrollArea 里执行一次。
@@ -658,6 +665,7 @@ impl LivePanelView {
         }
         let mut dirty = false;
         let mut live_logs = std::collections::HashSet::new();
+        let mut live_tables = std::collections::HashSet::new();
         let mut math_order: Vec<String> = Vec::new();
         if let Some(panel) = panel {
             // 先序遍历：md 块的先后就是公式文档里的先后。
@@ -695,6 +703,18 @@ impl LivePanelView {
                     (BlockKind::Log(_), _) => {
                         live_logs.insert(key);
                     }
+                    (BlockKind::Table(table), BlockBuffer::Table(rows)) => {
+                        live_tables.insert(key.clone());
+                        if self
+                            .tables
+                            .get(&key)
+                            .is_none_or(|(rev, _)| *rev != block.rev)
+                        {
+                            let cells =
+                                markdown_preview::MarkdownTable::plain(&table.columns, rows.iter());
+                            self.tables.insert(key, (block.rev, cells));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -702,6 +722,7 @@ impl LivePanelView {
         self.charts.retain(|_, chart| chart.alive);
         self.markdown.retain(|_, markdown| markdown.alive);
         self.logs.retain(|key, _| live_logs.contains(key));
+        self.tables.retain(|key, _| live_tables.contains(key));
         self.sync_math_document(panel.map(|panel| panel_doc(scope, &panel.id)), math_order);
         dirty
     }
@@ -1405,6 +1426,15 @@ pub(crate) fn state_color(panel: &Panel) -> Color32 {
     }
 }
 
+/// What a panel stands on: a docked one on the app's own background, a modal on its dialog's.
+/// Example: dark, docked right -> the colour of the terminal's side.
+fn panel_surface(ui: &Ui, kind: PlacementKind) -> Color32 {
+    match kind {
+        PlacementKind::Modal => ant::Theme::current(ui).surface,
+        PlacementKind::Right | PlacementKind::Bottom => theme::bg(),
+    }
+}
+
 /// 面板：标签栏 + 头部 + 内容（画布宽于视口时加左右边缘指示）。`rect` 是面板矩形。
 ///
 /// 示例：停靠 600pt 宽、画布 968pt、偏移 0 -> 正文 + 右缘渐隐与 `›` 钮。
@@ -1422,7 +1452,7 @@ pub(crate) fn render_panel(
         Vec2::ZERO
     } else {
         ui.painter_at(rect)
-            .rect_filled(rect, CornerRadius::ZERO, ant::Theme::current(ui).surface);
+            .rect_filled(rect, CornerRadius::ZERO, panel_surface(ui, ctx.kind));
         DOCKED_INSET
     };
     let mut child = ui.new_child(
@@ -1433,9 +1463,11 @@ pub(crate) fn render_panel(
     );
     child.set_clip_rect(rect);
     let ui = &mut child;
-    render_header(ui, panels, panel, ctx, out);
+    render_header(ui, view, panels, panel, ctx, out);
     ui.add_space(HEADER_GAP);
     let scroll = view.take_scroll(&panel.id);
+    // Where on the screen blocks reach past the visible width: only there does the edge fade.
+    let mut wide: Vec<egui::Rangef> = Vec::new();
     // 正文是双向延伸的画布：块不窄于最小宽度（内容固有宽度或声明的 `width`），超出视口时横向滚动查看。
     let output = ant::AntScrollArea::both()
         .id_salt(("live-panel-body", panel.id.as_str()))
@@ -1474,6 +1506,9 @@ pub(crate) fn render_panel(
                 }
                 let top = ui.cursor().top();
                 render_block(ui, view, panel, block, &index.to_string(), width, ctx, out);
+                if CANVAS.extent(block, width) > width + 0.5 {
+                    wide.push(egui::Rangef::new(top, ui.cursor().top()));
+                }
                 if let Some(link) = reference_link::take(ui.ctx()) {
                     let document = panel.document.as_ref().map(|one| one.path.clone());
                     out.command(PanelUiCommand::OpenReference { document, link });
@@ -1509,7 +1544,14 @@ pub(crate) fn render_panel(
         output.inner_rect.width(),
         output.content_size.x,
     );
-    paint_edge_indicators(ui, &panel.id, output.inner_rect, edges, out);
+    paint_edge_indicators(
+        ui,
+        ctx.kind,
+        &panel.id,
+        output.inner_rect,
+        (edges, &wide),
+        out,
+    );
     view.measured = Some((
         ctx.scope.to_string(),
         panel.id.clone(),
@@ -1517,8 +1559,6 @@ pub(crate) fn render_panel(
     ));
 }
 
-/// 边缘渐隐的宽度（pt）。
-const EDGE_FADE: f32 = 24.0;
 /// 边缘箭头圆钮的半径（pt）。
 const EDGE_CHIP_RADIUS: f32 = 12.0;
 /// 圆钮的点击区边长（pt，不小于 24）。
@@ -1534,38 +1574,46 @@ fn horizontal_edges(offset: f32, viewport: f32, content: f32) -> (bool, bool) {
     (offset > 0.5, offset + viewport < content - 0.5)
 }
 
-/// 正文左右边缘的"那边还有内容"指示：渐隐阴影 + 垂直居中的圆形箭头钮（悬停高亮）；点击投递
+/// The side `direction` points to. Example: 1 -> right.
+fn side(direction: i32) -> Align2 {
+    match direction {
+        1.. => Align2::RIGHT_CENTER,
+        _ => Align2::LEFT_CENTER,
+    }
+}
+
+/// 正文左右边缘的"那边还有内容"指示：放不下的块那一段渐隐，加一个圆形箭头钮（悬停高亮）；点击投递
 /// [`PanelScroll::Viewports`]，下一帧由 ScrollArea 翻一屏。只画和收集事件，不改滚动状态。
+/// `wide` 是这些块在屏幕上的纵向范围：放得下的块不被盖住。
 ///
-/// 适用场景：每帧画完正文之后。示例：`edges = (false, true)` -> 只有右缘阴影与 `›` 钮；
-/// 点它 -> `Scroll { panel, Viewports(1) }`。
+/// 适用场景：每帧画完正文之后。示例：`edges = (false, true)`、一个宽块在 200..400 -> 右缘 200..400 渐隐，
+/// 它中间是 `›` 钮；点它 -> `Scroll { panel, Viewports(1) }`。
 fn paint_edge_indicators(
     ui: &mut Ui,
+    kind: PlacementKind,
     panel: &str,
     rect: Rect,
-    (left, right): (bool, bool),
+    ((left, right), wide): ((bool, bool), &[egui::Rangef]),
     out: &mut PanelRenderOutput,
 ) {
-    let surface = ant::Theme::current(ui).surface;
+    let surface = panel_surface(ui, kind);
     let painter = ui.painter_at(rect);
+    let shown = |range: &egui::Rangef| {
+        let range = range.intersection(rect.y_range());
+        (range.span() > 0.0).then_some(range)
+    };
+    let wide: Vec<egui::Rangef> = wide.iter().filter_map(shown).collect();
+    let Some(first) = wide.first().copied() else {
+        return;
+    };
     for (more, direction) in [(left, -1_i32), (right, 1)] {
         if !more {
             continue;
         }
-        // 渐隐：边缘不透明的面板底色 -> 向内透明。
-        let (edge_x, inner_x) = if direction < 0 {
-            (rect.left(), rect.left() + EDGE_FADE)
-        } else {
-            (rect.right(), rect.right() - EDGE_FADE)
-        };
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(Pos2::new(edge_x, rect.top()), surface);
-        mesh.colored_vertex(Pos2::new(inner_x, rect.top()), Color32::TRANSPARENT);
-        mesh.colored_vertex(Pos2::new(inner_x, rect.bottom()), Color32::TRANSPARENT);
-        mesh.colored_vertex(Pos2::new(edge_x, rect.bottom()), surface);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        painter.add(egui::Shape::mesh(mesh));
+        for range in &wide {
+            let part = Rect::from_x_y_ranges(rect.x_range(), *range);
+            edge_fade::paint(&painter, part, side(direction), surface);
+        }
         // 圆钮：后注册，命中优先于正文里的控件。
         let offset = EDGE_CHIP_INSET + EDGE_CHIP_RADIUS;
         let center = Pos2::new(
@@ -1574,7 +1622,7 @@ fn paint_edge_indicators(
             } else {
                 rect.right() - offset
             },
-            rect.center().y,
+            first.center(),
         );
         let label = if direction < 0 {
             "Scroll panel left"
@@ -1595,16 +1643,7 @@ fn paint_edge_indicators(
             (theme::surface(), theme::border())
         };
         painter.circle(center, EDGE_CHIP_RADIUS, fill, Stroke::new(1.0, border));
-        // 箭头用线段画（不依赖字体里有没有 ‹ ›）。
-        let (dx, dy) = (2.5 * direction as f32, 4.5);
-        painter.line(
-            vec![
-                Pos2::new(center.x - dx, center.y - dy),
-                Pos2::new(center.x + dx, center.y),
-                Pos2::new(center.x - dx, center.y + dy),
-            ],
-            Stroke::new(1.6, theme::primary()),
-        );
+        edge_fade::chevron(&painter, center, direction > 0, theme::primary());
         if response.clicked() {
             out.events.push(LivePanelViewEvent::Scroll {
                 panel: panel.to_string(),
@@ -1639,6 +1678,7 @@ pub(crate) fn viewport_px(size: Vec2) -> PanelViewport {
 /// 头部：标签（或标题）+ 布局切换 / 收起 / 关闭；下一行状态文字与无效更新提示。
 fn render_header(
     ui: &mut Ui,
+    view: &mut LivePanelView,
     panels: &WorkspacePanels,
     panel: &Panel,
     ctx: &PanelRenderCtx<'_>,
@@ -1707,7 +1747,9 @@ fn render_header(
                 ant::table_cell_ellipsis(ui, &panel.title, width, true);
                 return;
             }
-            ant::AntScrollArea::horizontal()
+            // The open tab comes into sight when it changes; after that the strip is the user's.
+            let opened = view.tab_in_sight.as_deref() != Some(panel.id.as_str());
+            let strip = ant::AntScrollArea::horizontal()
                 .id_salt("live-panel-tabs")
                 .auto_shrink([false, true])
                 .show_scrollbars(false)
@@ -1716,12 +1758,34 @@ fn render_header(
                         ui.spacing_mut().item_spacing.x = 2.0;
                         for candidate in panels.tabs() {
                             let selected = candidate.id == panel.id;
-                            if tab(ui, candidate, selected).clicked() && !selected {
+                            let tab = tab(ui, candidate, selected);
+                            if selected && opened {
+                                tab.scroll_to_me(Some(Align::Center));
+                            }
+                            if tab.clicked() && !selected {
                                 out.command(PanelUiCommand::Select(candidate.id.clone()));
                             }
                         }
                     });
                 });
+            if !ui.ctx().will_discard() {
+                view.tab_in_sight = Some(panel.id.clone());
+            }
+            let rect = strip.inner_rect;
+            let offset = strip.state.clamped_offset().x;
+            let (left, right) = horizontal_edges(offset, rect.width(), strip.content_size.x);
+            for (more, direction, x) in [
+                (left, -1, rect.left() + 5.0),
+                (right, 1, rect.right() - 5.0),
+            ] {
+                if more {
+                    let painter = ui.painter_at(rect);
+                    let surface = panel_surface(ui, ctx.kind);
+                    edge_fade::paint(&painter, rect, side(direction), surface);
+                    let at = Pos2::new(x, rect.center().y);
+                    edge_fade::chevron(&painter, at, direction > 0, theme::primary());
+                }
+            }
         });
     });
     let status = status_label(panel, ctx.now);
@@ -1896,12 +1960,10 @@ fn render_block(
             };
             render_log(ui, view, &key, block.rev, lines, log.lines, width, ctx.mode);
         }
-        BlockKind::Table(table) => {
-            let rows = match &block.buffer {
-                BlockBuffer::Table(rows) => Some(rows),
-                _ => None,
-            };
-            render_table(ui, &table.columns, rows, &block.measure.columns, width);
+        BlockKind::Table(_) => {
+            if let Some((_, table)) = view.tables.get(&key) {
+                markdown_preview::render_live_table(ui, table, width, ctx.mode);
+            }
         }
         BlockKind::Steps(steps) => render_steps(ui, &steps.items, width),
         BlockKind::Image(image) => render_image(
@@ -1986,8 +2048,8 @@ fn render_markdown(
         ui.label(RichText::new("…").color(theme::muted()));
         return;
     };
-    // 面板底色与预览不同：mermaid 视口按面板底色铺底，没有色块边框。
-    let surface = ant::Theme::current(ui).surface;
+    // mermaid 视口按面板底色铺底，没有色块边框。
+    let surface = panel_surface(ui, ctx.kind);
     let mut chart_ctx = ChartRenderContext::new(charts, ctx.mode)
         .with_gpu(chart_gpu)
         .with_surface(surface)
@@ -2000,6 +2062,7 @@ fn render_markdown(
         tikz: tikz.as_ref(),
         typst: typst.as_ref(),
         typst_notice: ctx.typst_notice,
+        full,
     };
     markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, &mut preview_ctx);
     let (commands, next_frame) = chart_ctx.finish();
@@ -2222,8 +2285,8 @@ fn render_log(
                 if galley.is_empty() {
                     ant::typography(ui, ant::TextKind::Secondary, "(no output)");
                 } else {
-                    let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-                    ui.painter().galley(rect.min, galley, theme::text());
+                    // A label, so that lines can be selected and copied.
+                    ui.add(egui::Label::new(galley));
                 }
             });
     });
@@ -2388,107 +2451,6 @@ fn ansi_256(index: u8, dark: bool, default: Color32) -> Color32 {
     }
 }
 
-/// 绘制 table 块：列宽取 model 缓存的内容宽度，块比内容宽时按比例放宽填满。
-///
-/// 示例：内容列宽 `[4, 7]` 列、卡片内宽 300pt -> 两列约 `[103, 181]`pt（间距 16）。
-fn render_table(
-    ui: &mut Ui,
-    columns: &[String],
-    rows: Option<&std::collections::VecDeque<Vec<String>>>,
-    measured: &[u16],
-    width: f32,
-) {
-    card(ui, width, |ui, inner| {
-        let count = rows.map_or(0, |rows| rows.len());
-        if columns.is_empty() && count == 0 {
-            ant::typography(ui, ant::TextKind::Secondary, "(empty table)");
-            return;
-        }
-        // 列宽：内容宽度（8px 一列，与 TUI 同一份测量），多出的宽度按比例分给各列；
-        // 表头与行共用，滚动时不跳动。
-        let column_count = columns
-            .len()
-            .max(
-                rows.and_then(|rows| rows.iter().map(Vec::len).max())
-                    .unwrap_or(0),
-            )
-            .max(1);
-        let gap = 16.0;
-        let px_per_column = crate::workspace::panel::canvas::PX_PER_COLUMN as f32;
-        let mut column_widths = (0..column_count)
-            .map(|index| f32::from(measured.get(index).copied().unwrap_or(1)) * px_per_column)
-            .collect::<Vec<_>>();
-        let content = column_widths.iter().sum::<f32>();
-        let spare = inner - gap * (column_count - 1) as f32 - content;
-        if spare > 0.0 && content > 0.0 {
-            for column_width in &mut column_widths {
-                *column_width += spare * *column_width / content;
-            }
-        }
-        let row_width = column_widths.iter().sum::<f32>() + gap * (column_count - 1) as f32;
-        let row_height = ant::ThemeMetrics::current(ui).height(ant::Size::Small);
-        ant::AntScrollArea::horizontal()
-            .id_salt("live-panel-table")
-            .auto_shrink([false, true])
-            .max_width(inner)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
-                if !columns.is_empty() {
-                    ui.horizontal(|ui| {
-                        for (column, column_width) in columns.iter().zip(&column_widths) {
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(*column_width, row_height),
-                                Layout::left_to_right(Align::Center),
-                                |ui| {
-                                    ant::table_header_ellipsis(ui, column, *column_width);
-                                },
-                            );
-                        }
-                    });
-                }
-                let Some(rows) = rows else {
-                    return;
-                };
-                // 只布局可见行（最多 1000 行的缓冲不再每帧全部排版）。
-                ant::AntScrollArea::vertical()
-                    .id_salt("live-panel-table-rows")
-                    .max_height(row_height * TABLE_VISIBLE_ROWS)
-                    .auto_shrink([false, true])
-                    .stick_to_bottom(true)
-                    .show_rows(ui, row_height, rows.len(), |ui, range| {
-                        for index in range {
-                            let row = &rows[index];
-                            let (rect, _) = ui.allocate_exact_size(
-                                Vec2::new(row_width, row_height),
-                                Sense::hover(),
-                            );
-                            if index % 2 == 1 {
-                                ui.painter().rect_filled(rect, 0.0, theme::hover());
-                            }
-                            let mut child = ui.new_child(
-                                UiBuilder::new()
-                                    .max_rect(rect)
-                                    .layout(Layout::left_to_right(Align::Center)),
-                            );
-                            child.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
-                            for (text, column_width) in row.iter().zip(&column_widths) {
-                                child.allocate_ui_with_layout(
-                                    Vec2::new(*column_width, row_height),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ant::table_cell_ellipsis(ui, text, *column_width, true);
-                                    },
-                                );
-                            }
-                        }
-                    });
-            });
-    });
-}
-
-/// 表格滚动区可见的行数。
-const TABLE_VISIBLE_ROWS: f32 = 16.0;
-
 /// 沿纵轴绘制协议中的步骤。示例：Failed -> 错误步骤，Skipped -> 跳过图标。
 fn render_steps(ui: &mut Ui, items: &[crate::workspace::panel::protocol::StepItem], width: f32) {
     let steps = items
@@ -2535,13 +2497,8 @@ fn render_image(
         return;
     };
     if let Some(image) = images.image_ref(path) {
-        let natural = Vec2::new(image.width as f32, image.height as f32);
-        let max_height = block_height_px(height, 360.0);
-        let scale = (width / natural.x)
-            .min(max_height / natural.y)
-            .clamp(0.01, 1.0);
-        let size = natural * scale;
-        ui.add(egui::Image::from_texture((image.texture_id, size)).corner_radius(4));
+        let height = block_height_px(height, markdown_preview::IMAGE_HEIGHT);
+        markdown_preview::show_image(ui, image, Some(path), Vec2::new(width, height));
     } else if let Some(error) = images.error(path) {
         ant::typography(
             ui,
