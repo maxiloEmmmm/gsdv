@@ -2,7 +2,7 @@
 
 一个 gsdv 工作区（左侧栏打开的顶层目录）可以有多个 git 仓库，顶层也不必是仓库；单仓库工作区只是特例。本文写 NMK v2 怎么跨仓库：仓库发现、规格分支与检出、引用与前置、目标分支、车道和各类目录。现行协议见 [nmk-workflow.md](nmk-workflow.md)，设计见 [nmk-v2.md](nmk-v2.md)。代码位置相对 `crates/gsdv-core/src/`。
 
-贯穿示例：工作区 `/w/zettos`（不是 git 仓库），仓库 `core/zettos-build`、`svc/zettos-task`；协同 task `zettos-task#a1b2/c3d4` 引用 `zettos-build#c77e01` 和 `zettos-task#k3f9aa`。
+贯穿示例：工作区 `/w/shop`（不是 git 仓库），仓库 `core/shop-build`、`svc/shop-task`；协同 task `shop-task#a1b2/c3d4` 引用 `shop-build#c77e01` 和 `shop-task#k3f9aa`。
 
 ## 1. 仓库发现
 
@@ -35,9 +35,9 @@
 
 ```markdown
 ## References
-1. zettos-build#c77e01 — 构建产物写入 task 元数据
-2. zettos-task#k3f9aa — 任务端读取元数据（前置：[1]）
-[3] zettos-build/docs/artifact.md
+1. shop-build#c77e01 — 构建产物写入 task 元数据
+2. shop-task#k3f9aa — 任务端读取元数据（前置：[1]）
+[3] shop-build/docs/artifact.md
 [4] https://example.com/rfc
 ```
 
@@ -60,7 +60,7 @@
 - 入度 > 1（同一部分被两处引用，竞争）gsdv 不判断、不拦截，只在图里如实给出入度。
 - `gsdv spec graph [--format json|g6]`：只读，在 CLI 进程内计算（`spec_cli.rs`），所有 agent 都能用；`g6` 输出可直接放进 ```` ```g6 ```` 块或 Live Panel。改完引用看一次，消掉成环和竞争。
 
-**前置挡合入**（`workspace/nmk/lane.rs`）：车道轮到一个开发变更时先算等待集合：从它的 step 沿层级父边和引用入边向上，收集经过的每个节点的前置。还有没完成的前置，就挡住这次合入，原因写「前置未完成：zettos-build#c77e01（zettos-task#a1b2/c3d4 [1]）」，后面的变更照常合入。每次文档重新加载后再试一次。前置不挡开发；K 可以用 `depend`（不带 ID）等前置里的在途变更。
+**前置挡合入**（`workspace/nmk/lane.rs`）：车道轮到一个开发变更时先算等待集合：从它的 step 沿层级父边和引用入边向上，收集经过的每个节点的前置。还有没完成的前置，就挡住这次合入，原因写「前置未完成：shop-build#c77e01（shop-task#a1b2/c3d4 [1]）」，后面的变更照常合入。每次文档重新加载后再试一次。前置不挡开发；K 可以用 `depend`（不带 ID）等前置里的在途变更。
 
 **跨仓库的 step**：`spec add-step 仓库 --coord 协同节点 --title T --file F --why T`（主对话或 N）。gsdv 在那个仓库补齐缺的仓库根、以协同节点命名的 project 和 task（task 的 References 引用协同节点的文档），再把 step 加进这个 task（`workspace/nmk/scaffold.rs`、`nmk_spec.rs` 的 `scaffold`）。
 

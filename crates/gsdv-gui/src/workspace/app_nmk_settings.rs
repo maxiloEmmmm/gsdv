@@ -73,7 +73,7 @@ fn heading(ui: &mut Ui, language: AppLanguage) {
 
 /// Model, effort and provider of one role on one CLI, showing what an empty value inherits from
 /// `below`. Example: (M, Codex) all empty -> placeholder "gpt-6.2-astra", "Inherit (xhigh)",
-/// placeholder "frank".
+/// placeholder "acme".
 fn cli_row(
     ui: &mut Ui,
     (role, kind): (SettingRole, AgentKind),

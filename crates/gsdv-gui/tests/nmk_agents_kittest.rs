@@ -25,7 +25,7 @@ use egui::{Pos2, Rect};
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// n1's recorded Codex session, made on provider "frank".
+/// n1's recorded Codex session, made on provider "acme".
 const N1_SESSION: &str = "11111111-1111-4111-a111-111111111111";
 /// m1's recorded Codex session.
 const M1_SESSION: &str = "22222222-2222-4222-a222-222222222222";
@@ -46,7 +46,7 @@ fn nmk_role_settings_and_agent_actions() {
     let ledger = json!({
         "agents": {
             "n1": {"ns": "main", "role": "n", "label": "ui",
-                   "sessions": {"codex": N1_SESSION}, "session_providers": {"codex": "frank"}},
+                   "sessions": {"codex": N1_SESSION}, "session_providers": {"codex": "acme"}},
             "m1": {"ns": "main", "role": "m", "label": "alpha",
                    "sessions": {"codex": M1_SESSION}, "session_providers": {"codex": ""}}
         },
@@ -80,7 +80,7 @@ fn nmk_role_settings_and_agent_actions() {
             .collect()
     };
 
-    // 1. Both M have work and come back by themselves; n1 leaves its session on "frank".
+    // 1. Both M have work and come back by themselves; n1 leaves its session on "acme".
     for (id, session) in [("m1", M1_SESSION), ("m2", M2_SESSION)] {
         wait_for(&mut gui, "the M back in its session", 60, |_| {
             let rows = starts(id);
@@ -102,7 +102,7 @@ fn nmk_role_settings_and_agent_actions() {
     );
     let row = starts("n1").pop().expect("journal start n1");
     assert!(row["session"].is_null());
-    assert_eq!(row["handover"], "frank → 默认");
+    assert_eq!(row["handover"], "acme → 默认");
     let saved = &read_nmk_ledger(&workspace)["agents"]["n1"];
     assert_eq!(saved["sessions"]["codex"], N1_SESSION, "{saved}");
     println!("PASS n1: another provider, a new session told where to read the old one");

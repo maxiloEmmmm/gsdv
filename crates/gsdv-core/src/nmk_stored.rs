@@ -24,7 +24,7 @@ pub(super) struct StoredModels {
 }
 
 impl From<StoredModels> for NmkModels {
-    /// Example: older {provider: "frank", role_models: [..]} -> talk and m both on frank.
+    /// Example: older {provider: "acme", role_models: [..]} -> talk and m both on acme.
     fn from(stored: StoredModels) -> Self {
         let mut models = Self {
             talk: stored.talk,

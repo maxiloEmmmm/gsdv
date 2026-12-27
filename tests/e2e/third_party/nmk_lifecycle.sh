@@ -332,7 +332,7 @@ puts 'ok 没连上: an M and a Claude N held by a dialog are marked and cleared 
 
 # 10. The settings name another CLI than the recorded session's: the start hands m1 over, and does
 # so again until a new session registered; only then does it replace the recorded one.
-ledger = {agents: {'m1' => {ns: 'main', role: 'm', label: 'dev', sessions: {codex: M2_THREAD}, session_providers: {codex: 'frank'}}},
+ledger = {agents: {'m1' => {ns: 'main', role: 'm', label: 'dev', sessions: {codex: M2_THREAD}, session_providers: {codex: 'acme'}}},
           serials: {change: 1, m: 1}}.merge(one_change)
 NmkV2Tui.run('handover', ledger, roles: {m: 'claude'}) do |t|
   File.write(t.peer('m1', '.no-session'), '')

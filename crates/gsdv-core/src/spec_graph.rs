@@ -57,7 +57,7 @@ impl EdgeKind {
 /// 图里的一个 project / task / step。
 #[derive(Debug, Clone)]
 pub struct Node {
-    /// 引用写法的 ID，例：`zettos-task#a1b2/c3d4`；仓库重名时前缀为 `名@相对路径`。
+    /// 引用写法的 ID，例：`shop-task#a1b2/c3d4`；仓库重名时前缀为 `名@相对路径`。
     pub id: String,
     /// 类型。
     pub kind: NodeKind,
@@ -191,7 +191,7 @@ impl Graph {
     /// 由各仓库的规格树建图。
     ///
     /// 适用场景：CLI `spec graph`、controller 加载完树之后。`trees` 里不属于 `repos` 的树记进 `skipped`。
-    /// 例：两仓库，task `zettos-task#a1b2/c3d4` 的 References 列 `[1] zettos-build#c77e01` ->
+    /// 例：两仓库，task `shop-task#a1b2/c3d4` 的 References 列 `[1] shop-build#c77e01` ->
     /// 一条 `Ref` 边，`in_refs(c77e01) == 1`。
     pub fn build<'a>(trees: impl IntoIterator<Item = &'a WorkflowTree>, repos: &Repos) -> Self {
         let mut graph = Self::default();
@@ -249,7 +249,7 @@ impl Graph {
         graph
     }
 
-    /// 节点 ID -> 下标。例：`"zettos-task#a1b2/c3d4"` -> `Some(7)`。
+    /// 节点 ID -> 下标。例：`"shop-task#a1b2/c3d4"` -> `Some(7)`。
     pub fn find(&self, id: &str) -> Option<usize> {
         self.index.get(id).copied()
     }
@@ -276,8 +276,8 @@ impl Graph {
 
     /// 把 `仓库名#…` 解析成节点；歧义报错，不猜。
     ///
-    /// 例：`zettos-build#c77e01` -> `Ok(下标)`；仓库内两个 task 都有 `c77e01` -> `AmbiguousStep`；
-    /// 两个仓库都叫 `zettos-build` -> `Repo(Ambiguous)`。
+    /// 例：`shop-build#c77e01` -> `Ok(下标)`；仓库内两个 task 都有 `c77e01` -> `AmbiguousStep`；
+    /// 两个仓库都叫 `shop-build` -> `Repo(Ambiguous)`。
     pub fn resolve(&self, repos: &Repos, text: &str) -> Result<usize, RefError> {
         let Target::Part { repo, path } = spec_refs::classify(text) else {
             return Err(RefError::NotPart);
@@ -427,7 +427,7 @@ impl Graph {
 
     /// 加入一组 step（含子 step），解析各自的常设事实与 lint。
     ///
-    /// 例：`base = zettos-task#a1b2/c3d4`、step `k3f9aa` -> 节点 `zettos-task#a1b2/c3d4/k3f9aa`。
+    /// 例：`base = shop-task#a1b2/c3d4`、step `k3f9aa` -> 节点 `shop-task#a1b2/c3d4/k3f9aa`。
     fn push_steps(
         &mut self,
         base: &str,
@@ -531,7 +531,7 @@ struct Walk {
 
 /// 节点 ID 的仓库前缀：名字唯一时为名字，重名时为 `名@相对路径`（根仓库写 `.`）。
 ///
-/// 例：`zettos-build` 唯一 -> `zettos-build`；重名的 `old/zettos-build` -> `zettos-build@old/zettos-build`。
+/// 例：`shop-build` 唯一 -> `shop-build`；重名的 `old/shop-build` -> `shop-build@old/shop-build`。
 pub fn repo_prefix(repos: &Repos, name: &str, rel: &Path) -> String {
     if repos.collisions.contains_key(name) {
         let rel = if rel.as_os_str().is_empty() {

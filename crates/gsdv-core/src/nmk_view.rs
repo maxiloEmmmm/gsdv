@@ -200,7 +200,7 @@ impl NmkAction {
 }
 
 /// The NMK role settings as a form edits and saves them, e.g. {ns: {main: {m on Claude}},
-/// global: {talk and m on frank}}.
+/// global: {talk and m on acme}}.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NmkModelSettings {
     /// The settings of the workspace's NS, by NS ID; no entry inherits everything.

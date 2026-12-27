@@ -96,7 +96,7 @@ pub enum MergeStatus {
 }
 
 /// One merge lane: a target branch of one repository. Same lane runs one job at a time (one
-/// ref, one CAS); different lanes run in parallel. Example: (svc/zettos-task, release/3.2).
+/// ref, one CAS); different lanes run in parallel. Example: (svc/shop-task, release/3.2).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct LaneKey {
     /// Repository relative to the workspace ("" = the workspace's own repo), e.g. "svc/a".

@@ -8,7 +8,7 @@
 #   premature  submitted although the user had not settled it yet
 #   wrong      submitted with a conclusion that does not say what the user said (a pattern per item)
 #   document   a conclusion that changes the requirement is not in the document
-# Agents: Codex through tests/e2e/live/codex_frank.sh (nmk_live.rb); no Claude.
+# Agents: Codex through tests/e2e/live/codex_live.sh (nmk_live.rb); no Claude.
 # One run at a time, and none while the provider cools down: it then answers 503 with a Retry-After of
 # minutes, which Codex sits out without a word ("Waiting for startup"). Such a run ends as `failed
 # provider busy`, to be started again after that time.

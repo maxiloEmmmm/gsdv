@@ -48,14 +48,14 @@ pub struct NmkRequirement {
     /// the workspace, or absolute inside a gsdv spec checkout, e.g. `core/a/gsdv-spec/ps/…/t.md`.
     pub document: PathBuf,
     /// Repository of the node relative to the workspace ("" for the workspace's own repo),
-    /// e.g. `core/zettos-build`.
+    /// e.g. `core/shop-build`.
     #[serde(skip)]
     pub repo: PathBuf,
     /// The document relative to its repository root, as git sees it on the spec branch,
     /// e.g. `gsdv-spec/ps/a1b2.p/c3d4.t.md`.
     #[serde(skip)]
     pub repo_document: PathBuf,
-    /// Node ID in the reference graph, e.g. `zettos-task#a1b2/c3d4` (a repo node: `zettos-task`).
+    /// Node ID in the reference graph, e.g. `shop-task#a1b2/c3d4` (a repo node: `shop-task`).
     #[serde(skip)]
     pub spec_id: String,
     /// Original Workflow selection path, e.g. the first Step is [0] even after display sorting.

@@ -16,7 +16,7 @@ pub struct Conversation {
     pub session: String,
 }
 
-/// The conversation an agent's next launch starts from, e.g. {{Codex, "0199…"}, Some("frank")}.
+/// The conversation an agent's next launch starts from, e.g. {{Codex, "0199…"}, Some("acme")}.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recorded {
     /// Where it is.
@@ -28,7 +28,7 @@ pub struct Recorded {
 impl Recorded {
     /// Whether a launch on `cli` and `provider` resumes it: the one place that decides. Codex
     /// refuses to resume a thread on another provider; Claude is taken to resume on any settings
-    /// profile (not tested). Example: made on Codex / frank -> (Codex, "frank") true, (Codex,
+    /// profile (not tested). Example: made on Codex / acme -> (Codex, "acme") true, (Codex,
     /// "work") and (Claude, "") false; made on Claude / a -> (Claude, "b") true.
     pub fn resumes_on(&self, cli: AgentKind, provider: &str) -> bool {
         let same_provider = || self.provider.as_deref().is_none_or(|made| made == provider);
@@ -59,7 +59,7 @@ impl Ledger {
     /// Record the session an agent's CLI reported and the provider it runs on ("" = the CLI
     /// default). When the recorded one could not be resumed there, it is handed over: it becomes
     /// the former conversation, and so does that of every K that had one since the last
-    /// handover (the others keep their older one). Example: m1 {codex "a" on frank, k1 -> t1},
+    /// handover (the others keep their older one). Example: m1 {codex "a" on acme, k1 -> t1},
     /// then ("m1", Codex, "b", "work") -> former a, former k1 -> t1, recorded b; ("m1", Codex,
     /// "c", "work") (`/new` in the CLI) -> recorded c, former still a.
     pub fn record_session(

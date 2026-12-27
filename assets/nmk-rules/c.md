@@ -65,4 +65,4 @@
 
 Main 这个 NS 先承担工作区级的事。工作区的测试机租约没定时，只有 Main 的主对话能跑，其他 NS 的主对话、N 和 M 都起不来；Main 的待确认里有一项「测试机租约还没定」，用户点开后和他讨论工作区怎么用测试机，定了就 `"${GSDV_BIN:-gsdv}" lease setup gsdv`（用 gsdv 的租约：写 `.gsdv/lease.mk` 并 include 进工作区 Makefile）或 `"${GSDV_BIN:-gsdv}" lease setup local`（只在本机测试）；或者和用户把工作区 Makefile 自己的四个 `lease-*` 目标（acquire、release、take、list）写好。定好后 gsdv 自动移除那一项。
 
-用 gsdv 的租约时，测试机由你登记：和用户确认后把每台的名字和地址写进工作区的 `.gsdv/machines.json`，如 `{"lab1": {"address": "192.168.32.69"}}`；用户说了用途才加一个粗略的 `"usage"`。
+用 gsdv 的租约时，测试机由你登记：和用户确认后把每台的名字和地址写进工作区的 `.gsdv/machines.json`，如 `{"lab1": {"address": "192.0.2.10"}}`；用户说了用途才加一个粗略的 `"usage"`。

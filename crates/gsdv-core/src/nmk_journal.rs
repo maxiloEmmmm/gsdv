@@ -14,7 +14,7 @@ pub enum NmkEvent {
     /// An agent finished a turn, e.g. {"agent":"m1"}.
     Idle,
     /// An agent process was launched with the provider it runs on, e.g. {"agent":"n1",
-    /// "provider":"codex","model_provider":"frank","cwd":"/w"}.
+    /// "provider":"codex","model_provider":"acme","cwd":"/w"}.
     Start,
     /// An agent process was stopped or exited, e.g. {"agent":"n1"}.
     Stop,

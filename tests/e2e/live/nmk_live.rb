@@ -3,7 +3,7 @@
 # time, so whoever runs the check watches the models and speaks to them only as the user would.
 # The run lives in DIR: workspace/ (made by the caller, a git repository), store.json, nmk/…,
 # tmp/, bin/gsdv (a copy) and tmux.sock-name. Agents are the real CLIs: Codex through
-# tests/e2e/live/codex_frank.sh (CODEX_HOME = DIR/codex-home), Claude only inside
+# tests/e2e/live/codex_live.sh (CODEX_HOME = DIR/codex-home), Claude only inside
 # `claude_session.sh run` (its guard on PATH, its GSDV_STORE_PATH and workspace).
 # NMK_LIVE_M=claude makes the M a Claude. NMK_LIVE_GATEWAY=1 (L3 only) lets Claude use the caller's
 # ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN; without it both are stripped like every other
@@ -96,14 +96,15 @@ class NmkLive
   end
 
   # Write the store when missing and pin what every role launches with: gsdv's built-in Codex model
-  # goes before CODEX_HOME's config.toml, so frank's model (docs/nmk-v2.md §9) must be a role
+  # goes before CODEX_HOME's config.toml, so the provider's model (docs/nmk-v2.md §9) must be a role
   # default. NMK_LIVE_M=claude makes the M a Claude (L3). Example: pin_models -> a store whose N, M
-  # and main dialogue launch `--model gpt-6.2-sol`, effort high, provider frank.
+  # and main dialogue launch `--model gpt-6.2-sol`, effort high, the provider codex_live.sh wrote.
   def pin_models
     store = File.file?(@store) ? JSON.parse(File.read(@store)) : {'active' => 0, 'workspaces' => [{'path' => @workspace, 'agent_kind' => 'codex'}]}
     (store['runtime_settings'] ||= {})['remote_server_enabled'] = false
+    provider = File.read(File.join(@dir, 'codex-home', 'config.toml'))[/^model_provider = "(.+)"/, 1]
     role = {'codex' => {'model' => 'gpt-6.2-sol', 'effort' => 'high'}}
-    (store['nmk_defaults'] ||= {}).merge!('agent' => 'codex', 'provider' => 'frank', 'role_models' => [role, role, role])
+    (store['nmk_defaults'] ||= {}).merge!('agent' => 'codex', 'provider' => provider, 'role_models' => [role, role, role])
     settings = store['workspaces'].find { |row| row['path'] == @workspace }.then { |row| row['nmk_settings'] ||= {} }
     settings['mode'] = 'nmk'
     settings['models'] = {'roles' => [{}, {}, {'agent' => ENV.fetch('NMK_LIVE_M', 'codex')}]}
@@ -120,7 +121,7 @@ class NmkLive
     FileUtils.cp(source, binary)
     system('codesign', '--force', '--sign', '-', binary, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
     home = File.join(@dir, 'codex-home')
-    system(File.expand_path('codex_frank.sh', __dir__), 'env', home, out: File::NULL) || abort('codex_frank.sh failed')
+    system(File.expand_path('codex_live.sh', __dir__), 'env', home, out: File::NULL) || abort('codex_live.sh failed')
     hide_gateway(home) if gateway?
     # An isolated store skips installing gsdv's skills; a user's Codex has them.
     FileUtils.mkdir_p(File.join(home, 'skills'))

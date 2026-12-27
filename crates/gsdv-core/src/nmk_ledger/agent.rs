@@ -75,7 +75,7 @@ pub struct Agent {
     /// older ledger may hold one per CLI. Written by `conversation.rs`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sessions: BTreeMap<AgentKind, String>,
-    /// The provider that session runs on ("" = CLI default), e.g. Codex -> "frank". Written by
+    /// The provider that session runs on ("" = CLI default), e.g. Codex -> "acme". Written by
     /// `conversation.rs`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub session_providers: BTreeMap<AgentKind, String>,

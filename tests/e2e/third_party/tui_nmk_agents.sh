@@ -155,12 +155,12 @@ NmkV2Tui.run('tui-nmk-agents', LEDGER) do |t|
     args
   end
   asks = 'Save and restart m1 now? New session for m1: the conversation does not go on.'
-  args = switch.call(['Tab', 'Tab', 'Tab', 'frank'], asks, 3, '默认 → frank')
-  t.check(args.include?('model_provider="frank"') && !args.include?('resume'), 'on the new provider', args)
+  args = switch.call(['Tab', 'Tab', 'Tab', 'acme'], asks, 3, '默认 → acme')
+  t.check(args.include?('model_provider="acme"') && !args.include?('resume'), 'on the new provider', args)
   thread_b = last_session.call('m1')['thread']
   t.saved('A is the former conversation') do |l|
     m1 = l.dig('agents', 'm1')
-    m1['sessions'] == {'codex' => thread_b} && m1['session_providers'] == {'codex' => 'frank'} && m1['ks'].nil? &&
+    m1['sessions'] == {'codex' => thread_b} && m1['session_providers'] == {'codex' => 'acme'} && m1['ks'].nil? &&
       m1['former'] == {'cli' => 'codex', 'session' => thread_a} && m1['former_ks'].transform_values { |at| at['session'] } == {'k13' => k13_a, 'k14' => k14_a}
   end
   text, before = history.call('m1')
@@ -251,15 +251,15 @@ NmkV2Tui.run('tui-nmk-agents', LEDGER) do |t|
   t.wait_for('d1 pasted into c-main') { t.rows('c-main', '.inputs').any? { |row| row['text'].include?('这是待确认 d1') } }
   t.codex_record(talk['n1'], [t.said('user', '导出要不要带表头')])
   form.call('N')
-  t.keys('Tab', 'Tab', 'Tab', 'frank', 'Enter')
+  t.keys('Tab', 'Tab', 'Tab', 'acme', 'Enter')
   asked.call('Save and restart c-main, n1 now? New session for c-main, n1: the conversation does not go on.')
   t.keys('Enter')
   %w[c-main n1].each do |id|
     args = launched.call(id, 2)
-    t.check(!last_session.call(id)['resumed'] && args.include?('model_provider="frank"'), "#{id}: a new session on frank", args)
+    t.check(!last_session.call(id)['resumed'] && args.include?('model_provider="acme"'), "#{id}: a new session on acme", args)
     prompt = t.wait_for("#{id} first prompt") { t.rows(id, '.inputs').find { |row| row['via'] == 'argv' } }['text']
     t.check(prompt.start_with?('你换了供应商，这是新会话') && prompt.include?('nmk rules`') && prompt.include?('nmk history`') && prompt.end_with?('然后等用户。'), "#{id}: reads where it was", prompt)
-    t.saved("#{id} handed over") { |l| l.dig('agents', id, 'former', 'session') == talk[id] && l.dig('agents', id, 'session_providers', 'codex') == 'frank' }
+    t.saved("#{id} handed over") { |l| l.dig('agents', id, 'former', 'session') == talk[id] && l.dig('agents', id, 'session_providers', 'codex') == 'acme' }
   end
   t.check(history.call('n1').first.include?('收到：导出要不要带表头'), 'n1 reads where it was')
   row = t.run('c-main', ['answer', 'd1', '带表头'])

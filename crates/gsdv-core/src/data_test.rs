@@ -1095,7 +1095,7 @@ fn nmk_projection_settings_and_ledger_survive_reload() {
     let ledger = ws.nmk_ledger.edit().unwrap();
     let m = ledger.add_agent("main", AgentRole::M, "review").unwrap();
     ledger
-        .record_session(&m, AgentKind::Codex, "codex-thread", "frank")
+        .record_session(&m, AgentKind::Codex, "codex-thread", "acme")
         .unwrap();
     save_workspace_store(
         &loaded.workspaces,

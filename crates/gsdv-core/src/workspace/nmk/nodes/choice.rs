@@ -7,7 +7,7 @@ use crate::nmk_ledger::Recorded;
 use crate::nmk_model::{Effort, NmkModels, SettingRole};
 use crate::nmk_view::NmkModelSettings;
 
-/// What the settings give a role, e.g. M -> {Codex, "gpt-6.2-astra", XHigh, "frank"}.
+/// What the settings give a role, e.g. M -> {Codex, "gpt-6.2-astra", XHigh, "acme"}.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleChoice {
     /// The CLI, e.g. Codex.
@@ -16,13 +16,13 @@ pub struct RoleChoice {
     pub model: String,
     /// Its reasoning effort, e.g. XHigh.
     pub effort: Effort,
-    /// Its model provider ("" = the CLI default), e.g. "frank".
+    /// Its model provider ("" = the CLI default), e.g. "acme".
     pub provider: String,
 }
 
 impl RoleChoice {
-    /// One line for the settings views. Example: {Codex, "gpt-6.2-astra", XHigh, "frank"} ->
-    /// "codex · gpt-6.2-astra · xhigh · frank"; the CLI's own provider is left out.
+    /// One line for the settings views. Example: {Codex, "gpt-6.2-astra", XHigh, "acme"} ->
+    /// "codex · gpt-6.2-astra · xhigh · acme"; the CLI's own provider is left out.
     pub fn line(&self) -> String {
         let mut text = format!("{} · {} · {}", self.kind, self.model, self.effort);
         if !self.provider.is_empty() {
@@ -33,8 +33,8 @@ impl RoleChoice {
     }
 }
 
-/// What the next launch of one agent uses, e.g. m1: Codex on frank, resuming "0199…"; or Codex on
-/// work, starting over from the conversation it had on frank.
+/// What the next launch of one agent uses, e.g. m1: Codex on acme, resuming "0199…"; or Codex on
+/// work, starting over from the conversation it had on acme.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::workspace::nmk) struct LaunchChoice {
     /// What the settings say.
@@ -87,7 +87,7 @@ impl WorkspaceRuntime {
     }
 
     /// What a role gets from its NS's set `own` and the global one behind it. Example: own {m:
-    /// {}}, global {m: Codex on frank} -> {Codex, "gpt-6.2-astra", XHigh, "frank"}.
+    /// {}}, global {m: Codex on acme} -> {Codex, "gpt-6.2-astra", XHigh, "acme"}.
     fn nmk_role_choice_in(
         &self,
         ws: &WorkspaceViewData,
@@ -110,7 +110,7 @@ impl WorkspaceRuntime {
     }
 
     /// What a launch of agent `id` uses under `settings`; None for an unknown agent. Example: (0,
-    /// "n1", the saved ones) with a Codex session made on frank and still on frank -> {role: …,
+    /// "n1", the saved ones) with a Codex session made on acme and still on acme -> {role: …,
     /// session: Some("0199…")}.
     pub(super) fn nmk_launch_choice(
         &self,

@@ -187,10 +187,10 @@ pub async fn ensure_local(repo: &Path, branch: &str) -> Result<Local, TargetErro
     }
 }
 
-/// 用户要的新目标分支：本地没有时从基线 `base`（任意可解析的引用，如 `wycx/main`）以
+/// 用户要的新目标分支：本地没有时从基线 `base`（任意可解析的引用，如 `fork/main`）以
 /// create-only 建本地分支，不切换任何检出；已有就不动。不联网。
 ///
-/// 例：本地无 `feat/x`、有 `wycx/main` -> `Ok(Created)`；基线不存在 -> `Err(Git("基线 … 不存在"))`。
+/// 例：本地无 `feat/x`、有 `fork/main` -> `Ok(Created)`；基线不存在 -> `Err(Git("基线 … 不存在"))`。
 pub async fn create_from(repo: &Path, branch: &str, base: &str) -> Result<Local, TargetError> {
     let local = format!("{HEADS_PREFIX}{branch}");
     if commit_of(repo, &local).await?.is_some() {

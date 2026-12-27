@@ -51,23 +51,23 @@ fn task(project: &Path, id: &str, name: &str, content: &str) {
 }
 
 /// 贯穿示例：非 git 顶层，两个仓库，协同 task 引用两个仓库的 step，另一个 project 把整个 task 当部分。
-fn zettos() -> (PathBuf, Graph, Repos) {
-    let root = temp("graph-zettos");
-    let build = repo(&root, "core/zettos-build", "b001", "构建仓库\n");
+fn shop() -> (PathBuf, Graph, Repos) {
+    let root = temp("graph-shop");
+    let build = repo(&root, "core/shop-build", "b001", "构建仓库\n");
     let pb = project(&build, "pb01", "build", "");
     task(
         &pb,
         "tb01",
         "artifact",
-        "产物\n\n## [x]c77e01 写入元数据\n\n## [ ]d88e02 另一个\n### References\n[1] zettos-task#k3f9aa\n",
+        "产物\n\n## [x]c77e01 写入元数据\n\n## [ ]d88e02 另一个\n### References\n[1] shop-task#k3f9aa\n",
     );
-    let svc = repo(&root, "svc/zettos-task", "t001", "目标分支：develop\n");
+    let svc = repo(&root, "svc/shop-task", "t001", "目标分支：develop\n");
     let upload = project(&svc, "a1b2", "upload", "");
     task(
         &upload,
         "c3d4",
         "coord",
-        "意图：upload-retry\n协同 [1][2][3]\n\n## References\n[1] zettos-build#c77e01 — 产物\n[2] zettos-task#k3f9aa（前置：[1]）\n[3] ghost#a1b2c3\n",
+        "意图：upload-retry\n协同 [1][2][3]\n\n## References\n[1] shop-build#c77e01 — 产物\n[2] shop-task#k3f9aa（前置：[1]）\n[3] ghost#a1b2c3\n",
     );
     task(
         &upload,
@@ -79,7 +79,7 @@ fn zettos() -> (PathBuf, Graph, Repos) {
         &svc,
         "f7g8",
         "release",
-        "## References\n[1] zettos-build#pb01/tb01/d88e02\n[2] zettos-task#a1b2/e5f6（前置：[1]）\n",
+        "## References\n[1] shop-build#pb01/tb01/d88e02\n[2] shop-task#a1b2/e5f6（前置：[1]）\n",
     );
     let loaded = load(&root);
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
@@ -90,10 +90,10 @@ fn zettos() -> (PathBuf, Graph, Repos) {
 /// 节点、层级、引用、前置边与入度按引用写法建立；未解析条目单独列出。
 #[test]
 fn build_links_parts_across_repos() {
-    let (root, graph, _) = zettos();
-    let coord = graph.find("zettos-task#a1b2/c3d4").unwrap();
-    let c77 = graph.find("zettos-build#pb01/tb01/c77e01").unwrap();
-    let k3f = graph.find("zettos-task#a1b2/e5f6/k3f9aa").unwrap();
+    let (root, graph, _) = shop();
+    let coord = graph.find("shop-task#a1b2/c3d4").unwrap();
+    let c77 = graph.find("shop-build#pb01/tb01/c77e01").unwrap();
+    let k3f = graph.find("shop-task#a1b2/e5f6/k3f9aa").unwrap();
 
     assert_eq!(graph.nodes.len(), 9);
     assert_eq!(graph.parts(coord), [c77, k3f]);
@@ -116,11 +116,11 @@ fn build_links_parts_across_repos() {
     assert_eq!(
         graph.lints,
         [DocLint {
-            doc: "zettos-build#pb01/tb01/d88e02".into(),
+            doc: "shop-build#pb01/tb01/d88e02".into(),
             error: LintError::StepListsPart(1),
         }]
     );
-    let d88 = graph.find("zettos-build#pb01/tb01/d88e02").unwrap();
+    let d88 = graph.find("shop-build#pb01/tb01/d88e02").unwrap();
     assert!(graph.parts(d88).is_empty());
     let _ = fs::remove_dir_all(root);
 }
@@ -128,7 +128,7 @@ fn build_links_parts_across_repos() {
 /// resolve 接受短 step ID、全路径、task、project；未知仓库与不存在的节点报错。
 #[test]
 fn resolve_accepts_every_reference_shape() {
-    let (root, graph, repos) = zettos();
+    let (root, graph, repos) = shop();
     let id = |text: &str| {
         graph
             .resolve(&repos, text)
@@ -136,23 +136,20 @@ fn resolve_accepts_every_reference_shape() {
     };
 
     assert_eq!(
-        id("zettos-build#c77e01").unwrap(),
-        "zettos-build#pb01/tb01/c77e01"
+        id("shop-build#c77e01").unwrap(),
+        "shop-build#pb01/tb01/c77e01"
     );
     assert_eq!(
-        id("zettos-task#a1b2/e5f6/k3f9aa").unwrap(),
-        "zettos-task#a1b2/e5f6/k3f9aa"
+        id("shop-task#a1b2/e5f6/k3f9aa").unwrap(),
+        "shop-task#a1b2/e5f6/k3f9aa"
     );
+    assert_eq!(id("shop-task#a1b2/e5f6").unwrap(), "shop-task#a1b2/e5f6");
+    assert_eq!(id("shop-task#a1b2").unwrap(), "shop-task#a1b2");
     assert_eq!(
-        id("zettos-task#a1b2/e5f6").unwrap(),
-        "zettos-task#a1b2/e5f6"
+        id("shop-task#zzzz"),
+        Err(RefError::NoNode("shop-task#zzzz".into()))
     );
-    assert_eq!(id("zettos-task#a1b2").unwrap(), "zettos-task#a1b2");
-    assert_eq!(
-        id("zettos-task#zzzz"),
-        Err(RefError::NoNode("zettos-task#zzzz".into()))
-    );
-    assert_eq!(id("zettos-task/docs/x.md"), Err(RefError::NotPart));
+    assert_eq!(id("shop-task/docs/x.md"), Err(RefError::NotPart));
     assert!(matches!(id("nope#a1b2"), Err(RefError::Repo(_))));
     let _ = fs::remove_dir_all(root);
 }
@@ -160,16 +157,16 @@ fn resolve_accepts_every_reference_shape() {
 /// 递归完成与进度：协同 task 的部分一半勾选 -> 未完成、(1, 2)；勾上另一半 -> 完成。
 #[test]
 fn done_and_progress_follow_parts() {
-    let (root, mut graph, _) = zettos();
-    let coord = graph.find("zettos-task#a1b2/c3d4").unwrap();
-    let k3f = graph.find("zettos-task#a1b2/e5f6/k3f9aa").unwrap();
+    let (root, mut graph, _) = shop();
+    let coord = graph.find("shop-task#a1b2/c3d4").unwrap();
+    let k3f = graph.find("shop-task#a1b2/e5f6/k3f9aa").unwrap();
 
     assert!(!graph.done(coord));
     assert_eq!(graph.progress(coord), (1, 2));
     graph.nodes[k3f].checked = true;
     assert!(graph.done(coord));
     assert_eq!(graph.progress(coord), (2, 2));
-    let build = graph.find("zettos-build#pb01").unwrap();
+    let build = graph.find("shop-build#pb01").unwrap();
     assert!(!graph.done(build));
     graph.nodes.iter_mut().for_each(|node| node.checked = true);
     assert!(graph.done(build));
@@ -179,12 +176,12 @@ fn done_and_progress_follow_parts() {
 /// 等待集合：step 自己的前置，加上它所在 task 被当作部分时的前置。
 #[test]
 fn waits_inherit_through_parent_parts() {
-    let (root, graph, _) = zettos();
-    let k3f = graph.find("zettos-task#a1b2/e5f6/k3f9aa").unwrap();
-    let c77 = graph.find("zettos-build#pb01/tb01/c77e01").unwrap();
-    let d88 = graph.find("zettos-build#pb01/tb01/d88e02").unwrap();
-    let coord = graph.find("zettos-task#a1b2/c3d4").unwrap();
-    let release = graph.find("zettos-task#f7g8").unwrap();
+    let (root, graph, _) = shop();
+    let k3f = graph.find("shop-task#a1b2/e5f6/k3f9aa").unwrap();
+    let c77 = graph.find("shop-build#pb01/tb01/c77e01").unwrap();
+    let d88 = graph.find("shop-build#pb01/tb01/d88e02").unwrap();
+    let coord = graph.find("shop-task#a1b2/c3d4").unwrap();
+    let release = graph.find("shop-task#f7g8").unwrap();
 
     let mut waits = graph.waits(k3f);
     waits.sort_by_key(|wait| wait.from);

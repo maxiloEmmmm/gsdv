@@ -200,7 +200,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Format>, 
 
 /// 工作区根：`GSDV_WORKSPACE_DIR` 或当前目录，规范化为绝对路径（根仓库的名字取它的目录名）。
 ///
-/// 例：`GSDV_WORKSPACE_DIR=/w/zettos` -> `/w/zettos`。
+/// 例：`GSDV_WORKSPACE_DIR=/w/shop` -> `/w/shop`。
 fn workspace_root() -> Result<PathBuf, String> {
     let root = match std::env::var_os(WORKSPACE_ENV).filter(|value| !value.is_empty()) {
         Some(dir) => PathBuf::from(dir),
@@ -435,7 +435,7 @@ pub fn graph_json(loaded: &Loaded, graph: &Graph) -> Value {
 /// 图的 G6 options：仓库为 combo（combo-combined 布局），层级边浅灰，引用边蓝色带编号，前置边琥珀虚线；
 /// 入度 > 1 的节点红色，未解析条目为琥珀菱形占位节点，已完成节点绿色。
 ///
-/// 例：未解析的 `[3] ghost#a1b2c3` -> 占位节点 `?zettos-task#a1b2/c3d4[3]` 与一条虚线。
+/// 例：未解析的 `[3] ghost#a1b2c3` -> 占位节点 `?shop-task#a1b2/c3d4[3]` 与一条虚线。
 pub fn graph_g6(loaded: &Loaded, graph: &Graph) -> Value {
     let combo_of = |repo: &Path| {
         let rel = repo.display().to_string();

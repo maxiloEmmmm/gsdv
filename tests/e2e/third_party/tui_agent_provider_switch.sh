@@ -76,27 +76,27 @@ begin
   bin = File.join(@tmp, 'bin')
   FileUtils.mkdir_p([workspace, @log, File.dirname(store), home, bin], mode: 0o700)
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
-  # 旧会话：frank 上建的 Codex thread，rollout 在 ~/.codex/sessions 的日期目录里。
+  # 旧会话：acme 上建的 Codex thread，rollout 在 ~/.codex/sessions 的日期目录里。
   old = '01a25fb5-3c1d-7e2a-9b41-5d6e7f809a1b'
   rollout = File.join(home, '.codex', 'sessions', '2026', '12', '10', "rollout-2026-12-10T19-27-10-#{old}.jsonl")
   FileUtils.mkdir_p(File.dirname(rollout))
-  File.write(rollout, {type: 'session_meta', payload: {id: old, model_provider: 'frank'}}.to_json + "\n")
+  File.write(rollout, {type: 'session_meta', payload: {id: old, model_provider: 'acme'}}.to_json + "\n")
   # 用户自己的 developer_instructions：顶层一份，当前 profile（work）一份，后者生效。
   File.write(File.join(home, '.codex', 'config.toml'),
              "profile = \"work\"\ndeveloper_instructions = \"USER TOP RULES\"\n" \
              "[profiles.work]\ndeveloper_instructions = \"USER WORK RULES\"\n" \
-             "[model_providers.frank]\nname = \"frank\"\n[model_providers.next]\nname = \"next\"\n")
+             "[model_providers.acme]\nname = \"acme\"\n[model_providers.next]\nname = \"next\"\n")
   File.write(store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
-                     workspaces: [{path: workspace, agent_kind: 'codex', agent_model_provider: 'frank',
+                     workspaces: [{path: workspace, agent_kind: 'codex', agent_model_provider: 'acme',
                                    session_id: old}]}.to_json)
   env = ['env', '-i', "HOME=#{home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{@tmp}",
          "GSDV_STORE_PATH=#{store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color']
   command = Shellwords.join([*env, binary, 'tui', '--fps', '30'])
   tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', workspace, '-s', 'pv', "exec #{command}")
-  # 启动时按旧会话 resume，provider 仍是 frank。
+  # 启动时按旧会话 resume，provider 仍是 acme。
   first = until_true('the Agent did not start') { launches.first }
-  fail("first launch did not resume the frank thread: #{first}") unless first.include?('resume') && first.include?(old) &&
-                                                                        first.include?('model_provider="frank"')
+  fail("first launch did not resume the acme thread: #{first}") unless first.include?('resume') && first.include?(old) &&
+                                                                        first.include?('model_provider="acme"')
   # 续接旧会话时 gsdv 没有要加的：不传 developer_instructions，用户的配置原样生效。
   fail("the resumed launch overrides developer_instructions: #{first}") if first.any? { |arg| arg.start_with?('developer_instructions=') }
   # 右键 Agent -> Set model provider 子菜单；返回子菜单画面。
@@ -113,17 +113,17 @@ begin
     end.first
     opened || fail('provider submenu did not open')
   end
-  # 点子菜单里的一项（文字中间）。示例：pick_item(frame, '● frank')。
+  # 点子菜单里的一项（文字中间）。示例：pick_item(frame, '● acme')。
   pick_item = lambda do |frame, item|
     row = frame.lines.index { |line| line.include?(item) } || fail("submenu lacks #{item}: #{frame}")
     mouse(0, column(frame.lines[row], item) + item.length / 2 + 1, row + 1)
   end
   submenu = open_providers.call
   %w[None openai next].each { |item| fail("submenu lacks #{item}: #{submenu}") unless submenu.include?(item) }
-  # Other...：自由输入，表单里是当前的 frank。Esc 取消，不重启。
+  # Other...：自由输入，表单里是当前的 acme。Esc 取消，不重启。
   pick_item.(submenu, 'Other...')
   # Wait for the form's hint row (either hint) before asserting which one it is.
-  until_true('provider form') { text = screen; text.include?('Value') && text.include?('frank') }
+  until_true('provider form') { text = screen; text.include?('Value') && text.include?('acme') }
   tmux('send-keys', '-t', 'pv:0.0', 'Escape')
   until_true('provider form did not close') { !screen.include?('Value') }
   fail('cancelling the form restarted the Agent') if launches.size > 1
@@ -145,7 +145,7 @@ begin
   end
   fail("the old session id is still stored: #{saved['session_id']}") if saved['session_id'] == old
   puts "PASS O-50: the Codex provider submenu lists None, openai and the config.toml providers; Other... opens a free-text form, Esc cancels it without a restart"
-  puts "PASS O-38: the plain Codex Agent's provider changed from its menu (frank -> next) starts a new session told in developer_instructions (after the user's work-profile value) about the old thread #{old[0, 8]}… and its rollout; its first prompt is goon"
+  puts "PASS O-38: the plain Codex Agent's provider changed from its menu (acme -> next) starts a new session told in developer_instructions (after the user's work-profile value) about the old thread #{old[0, 8]}… and its rollout; its first prompt is goon"
 ensure
   unless @keep
     system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)

@@ -173,7 +173,7 @@ pub struct RoleSetting {
     /// Model and effort per CLI.
     #[serde(flatten)]
     pub models: RoleModels,
-    /// Codex provider, e.g. "frank".
+    /// Codex provider, e.g. "acme".
     #[serde(skip_serializing_if = "String::is_empty")]
     pub provider: String,
     /// Claude settings profile (`~/.gsdv/claudes/<name>.json`), e.g. "work".
@@ -182,7 +182,7 @@ pub struct RoleSetting {
 }
 
 impl RoleSetting {
-    /// The provider of one CLI, e.g. Codex -> "frank"; "" inherits.
+    /// The provider of one CLI, e.g. Codex -> "acme"; "" inherits.
     pub fn provider(&self, kind: AgentKind) -> &str {
         match kind {
             AgentKind::Codex => self.provider.trim(),
@@ -199,7 +199,7 @@ impl RoleSetting {
 }
 
 /// One set of settings: of an NS, or the global one behind all of them. Example: {talk: Codex on
-/// frank, m: Claude}.
+/// acme, m: Claude}.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "super::nmk_stored::StoredModels")]
 pub struct NmkModels {
@@ -262,7 +262,7 @@ impl NmkModels {
     }
 
     /// The provider of a role on a CLI: its own, the global one, else None (the workspace's).
-    /// Example: (M, Codex) with only the global "frank" -> Some("frank").
+    /// Example: (M, Codex) with only the global "acme" -> Some("acme").
     pub fn provider<'a>(
         &'a self,
         role: SettingRole,

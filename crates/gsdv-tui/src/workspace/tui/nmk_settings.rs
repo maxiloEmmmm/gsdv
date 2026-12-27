@@ -80,7 +80,7 @@ fn claude_profiles(app: &WorkspaceApp, saved: &str) -> Vec<String> {
 }
 
 /// The fields of one CLI under its heading: model, effort, provider. Example: Codex -> ["──
-/// Codex ──", Model "gpt-x", Effort < Inherit (xhigh) >, Provider "frank"].
+/// Codex ──", Model "gpt-x", Effort < Inherit (xhigh) >, Provider "acme"].
 fn cli_section(
     app: &WorkspaceApp,
     kind: AgentKind,

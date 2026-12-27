@@ -42,7 +42,7 @@ pub struct TerminalWorkspaceMetadata {
     /// Last known resumable Agent session id.
     pub session_id: Option<String>,
     /// Codex threads of other providers a new session may continue after its provider
-    /// changed, e.g. [the old frank thread] when the node moved to openai: the launch tells the
+    /// changed, e.g. [the old acme thread] when the node moved to openai: the launch tells the
     /// new session where the newest one's rollout is, so it reads it and carries on (no
     /// re-delivery). Empty for a resumed session.
     pub continue_sessions: Vec<String>,

@@ -78,7 +78,7 @@ pub enum Target {
     Url(String),
     /// 部分：仓库名 + 仓库内路径。
     Part {
-        /// 仓库名，例：`zettos-build`。
+        /// 仓库名，例：`shop-build`。
         repo: String,
         /// 仓库内路径。
         path: PartPath,
@@ -99,7 +99,7 @@ pub enum Target {
 }
 
 impl Target {
-    /// 是否是部分。例：`zettos-build#c77e01` -> true。
+    /// 是否是部分。例：`shop-build#c77e01` -> true。
     pub fn is_part(&self) -> bool {
         matches!(self, Self::Part { .. })
     }
@@ -110,7 +110,7 @@ impl Target {
 pub struct Entry {
     /// 编号 `n`。
     pub no: u32,
-    /// 原样的目标文本，例：`zettos-task#k3f9aa`。
+    /// 原样的目标文本，例：`shop-task#k3f9aa`。
     pub text: String,
     /// 目标分类。
     pub target: Target,
@@ -233,7 +233,7 @@ impl std::fmt::Display for LintError {
 /// `text` 按层级给：仓库 / project 是 root.md 全文；task 是 task 文件全文（只有首个 step 之前的引言算
 /// task 正文，References 取文件里最后一个 `## References`）；step 是该 step 的正文（不含标题行，遇到
 /// task 尾部的 `## References` 即结束）。声明行与 `[n]` 只在代码块外的正文里认。
-/// 例：`"意图：upload-retry\n见 [1]\n## References\n1. zettos-build#c77e01 — 产物"`, Task
+/// 例：`"意图：upload-retry\n见 [1]\n## References\n1. shop-build#c77e01 — 产物"`, Task
 /// -> decls `[意图=upload-retry]`、entries `[1 -> Part(StepId c77e01)]`、cited `[1]`。
 pub fn parse(text: &str, level: Level) -> Refs {
     let lines = text.lines().collect::<Vec<_>>();
@@ -302,7 +302,7 @@ pub fn parse(text: &str, level: Level) -> Refs {
 /// 检查解析结果。返回空表示通过。
 ///
 /// 检查：条目格式、编号连续、正文 `[n]` 都有条目、前置只在部分上且只指向部分、step / 仓库 root.md
-/// 不列部分、意图字符集合法（仓库 root.md 的意图是整个仓库的兜底）、声明不重复、不用相对 / 绝对路径。例：step 里 `[1] zettos-task#k3f9aa` -> `[StepListsPart(1)]`。
+/// 不列部分、意图字符集合法（仓库 root.md 的意图是整个仓库的兜底）、声明不重复、不用相对 / 绝对路径。例：step 里 `[1] shop-task#k3f9aa` -> `[StepListsPart(1)]`。
 pub fn lint(refs: &Refs, level: Level) -> Vec<LintError> {
     let mut errors = refs
         .malformed
@@ -495,7 +495,7 @@ fn collect_citations(line: &str, out: &mut Vec<u32>) {
 
 /// 解析一个条目行；格式不对返回 None。
 ///
-/// 例：`2. zettos-task#k3f9aa — 读取（前置：[1]，[3]）` -> no 2、目标 StepId、说明「读取」、前置 [1, 3]。
+/// 例：`2. shop-task#k3f9aa — 读取（前置：[1]，[3]）` -> no 2、目标 StepId、说明「读取」、前置 [1, 3]。
 fn parse_entry(line: &str, line_no: usize) -> Option<Entry> {
     let line = line.trim();
     // 标准的有序列表 `1. 目标`；旧文档里的 `[1] 目标` 照样读（Markdown 会把那样的几行并成一段）。

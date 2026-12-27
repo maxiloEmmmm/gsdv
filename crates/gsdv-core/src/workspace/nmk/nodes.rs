@@ -126,7 +126,7 @@ pub struct LiveNode {
     /// CLI of this process.
     pub(super) kind: AgentKind,
     /// Model provider this process was launched on ("" = the CLI default), recorded with the
-    /// session it registers, e.g. "frank".
+    /// session it registers, e.g. "acme".
     pub(super) provider: String,
     /// Model it was launched with, e.g. "gpt-6.2-astra".
     model: String,

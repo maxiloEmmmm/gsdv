@@ -68,7 +68,7 @@ Mail { seq, m, change, kind, text, at, read_m, read_k }
 
 ## 9 · 验证
 - 新 E2E（假 provider）：`nmk_ledger.sh`、`nmk_roles.sh`、`nmk_commands.sh`、`nmk_pending_flow.sh`、`nmk_mail_nudge.sh`、`nmk_worktree.sh`、`nmk_lifecycle.sh`、`nmk_verify.sh`、`nmk_spec.sh`、`nmk_gate.sh`、`nmk_restart.sh`、`nmk_antispin.sh`、`tui_nmk.sh` 等、kittest（nmk_ns、nmk_pending、nmk_overview_tree、nmk_entry、nmk_doc_track）、`web_nmk_page.sh`。
-- 实测：L1 Codex 作 N/主对话（frank）；L2 Codex 作 M（`--as` 归属、并发 20、queue 通知、标题 run-state）；L3 Claude 作 M（只用那一个会话：子 agent 继承环境、socket 通知、子 agent 事件不误标忙、恢复拉起 K、20 个并发）。
+- 实测：L1 Codex 作 N/主对话；L2 Codex 作 M（`--as` 归属、并发 20、queue 通知、标题 run-state）；L3 Claude 作 M（只用那一个会话：子 agent 继承环境、socket 通知、子 agent 事件不误标忙、恢复拉起 K、20 个并发）。
 - Claude 单会话 harness：`tests/e2e/live/claude_session.sh` + `tests/e2e/fixtures/claude_guard.sh`；状态放 `~/.cache/gsdv-work/nmk-live/`（session id、固定工作区 `ws/`、持久 store 与账本、`live.lock`）；guard shim 只放行 `--resume <该 id>`，拒绝 `--session-id`/`--continue`/`-c`/`--fork-session`/`-p`；每轮断言项目目录下只有那一个 `.jsonl`。
 - §10 回归清单逐条对应见原计划报告（1→pending_flow+L1；2→mail_nudge；3→verify restart-mid-gate；4→worktree foreign/blocked；5→spec drop/直接删；6→self_exe 单测+Linux E2E；7→restart；8→不适用；9→规则+verify 的 diff 用例（部分适用）；10→gate；11→spec kill-mid-commit；12→L1/L2；13→tui_nmk；14→规则；15→harness）。
 

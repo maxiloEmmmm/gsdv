@@ -27,7 +27,7 @@ pub struct AgentHostSlot {
     /// Whether the user stopped this Agent for the current app run.
     pub manually_stopped: bool,
     /// Codex thread the next spawn's new session continues after the user changed this
-    /// Agent's provider (O-38); taken by that spawn, e.g. the old frank thread.
+    /// Agent's provider (O-38); taken by that spawn, e.g. the old acme thread.
     pub continue_session: Option<String>,
     /// Id of the latest process launched for this slot, exported as `GSDV_AGENT_LAUNCH`; hook
     /// reports from any other process are dropped, e.g. "4242-7". None until the first launch.

@@ -8,7 +8,7 @@
 #              leaves processes by `nohup &`, by setsid + double fork, and by many quick setsid
 #              double forks. For each: parent, session, process group, tty, whether a snapshot of
 #              the agent's descendants taken every 100 ms saw it, whether the marker names it.
-#   codex      real Codex, provider frank (tests/e2e/live/codex_frank.sh), started with the flags
+#   codex      real Codex (tests/e2e/live/codex_live.sh), started with the flags
 #              gsdv gives an M: a command of the main thread, one of a sub-agent and a background
 #              terminal are descendants of the started process; their session, process group and
 #              CODEX_THREAD_ID; what is left of them after the commands ended.
@@ -27,7 +27,7 @@ require File.expand_path('tests/e2e/fixtures/e2e_cases.rb')
 
 E2eCases.declare({
   'leftovers' => 'no Codex: which of parent, session, group, tty, descendant snapshot and inherited marker still names a process its command left behind',
-  'codex' => 'real Codex (frank): commands of the main thread, a sub-agent and a background terminal descend from the started process; their session and group',
+  'codex' => 'real Codex: commands of the main thread, a sub-agent and a background terminal descend from the started process; their session and group',
 })
 
 # Stop with a reason. Example: fail('x') -> stderr "FAIL: x".
@@ -163,7 +163,7 @@ begin
 
   if E2eCases.run?('codex')
     home = File.join(tmp, 'codex-home')
-    system('sh', 'tests/e2e/live/codex_frank.sh', 'env', home, out: File::NULL) or fail('codex_frank.sh')
+    system('sh', 'tests/e2e/live/codex_live.sh', 'env', home, out: File::NULL) or fail('codex_live.sh')
     File.write(File.join(home, 'config.toml'), "check_for_update_on_startup = false\n" + File.read(File.join(home, 'config.toml')))
     work = File.join(tmp, 'work')
     FileUtils.mkdir_p(work)

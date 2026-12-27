@@ -30,11 +30,11 @@ const LINKED_WORKTREE_SEGMENT: &str = "/worktrees/";
 /// 工作区里的一个仓库。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repo {
-    /// 相对工作区根的路径；工作区根本身是仓库时为空，例：`core/zettos-build`。
+    /// 相对工作区根的路径；工作区根本身是仓库时为空，例：`core/shop-build`。
     pub rel: PathBuf,
-    /// 目录名，用于按名引用，例：`zettos-build`。
+    /// 目录名，用于按名引用，例：`shop-build`。
     pub name: String,
-    /// 绝对路径，例：`/w/zettos/core/zettos-build`。
+    /// 绝对路径，例：`/w/shop/core/shop-build`。
     pub path: PathBuf,
 }
 
@@ -78,7 +78,7 @@ impl std::fmt::Display for RepoLookupError {
 impl Repos {
     /// 按名字取唯一仓库。
     ///
-    /// 适用场景：解析 `仓库名#id` 与 `仓库名/路径`。例：`"zettos-build"` 有两个 -> `Ambiguous`。
+    /// 适用场景：解析 `仓库名#id` 与 `仓库名/路径`。例：`"shop-build"` 有两个 -> `Ambiguous`。
     pub fn by_name(&self, name: &str) -> Result<&Repo, RepoLookupError> {
         match self.by_name.get(name).map(Vec::as_slice) {
             None | Some([]) => Err(RepoLookupError::Unknown(name.to_owned())),
@@ -90,7 +90,7 @@ impl Repos {
         }
     }
 
-    /// 按相对路径取仓库。例：`"svc/zettos-task"` -> `Some(repo)`；`"svc"` -> `None`。
+    /// 按相对路径取仓库。例：`"svc/shop-task"` -> `Some(repo)`；`"svc"` -> `None`。
     pub fn by_rel(&self, rel: &Path) -> Option<&Repo> {
         self.list.iter().find(|repo| repo.rel == rel)
     }
@@ -99,7 +99,7 @@ impl Repos {
 /// gsdv 自管目录里代表一个仓库的目录名：`<名字>-<相对路径哈希前 8 位>`，重名仓库也不冲突（设计 2.5）。
 ///
 /// 适用场景：规格检出 `spec/<repo-key>`、试用树 `trial/<repo-key>/…`、`--cmd` 运行目录 `runs/<repo-key>/rN`。
-/// 例：`("zettos-task", "svc/zettos-task")` -> `zettos-task-1a2b3c4d`。
+/// 例：`("shop-task", "svc/shop-task")` -> `shop-task-1a2b3c4d`。
 pub fn repo_key(name: &str, rel: &Path) -> String {
     let hash = xxhash_rust::xxh3::xxh3_64(rel.as_os_str().as_encoded_bytes());
     format!("{name}-{:08x}", hash >> 32)
@@ -139,7 +139,7 @@ pub fn discover(root: &Path) -> Repos {
 
 /// 扫描 `root/rel` 的子目录，命中仓库就记下并停止深入。
 ///
-/// 适用场景：`discover` 的递归体。例：`rel=core` 下 `zettos-build/.git` -> 记 `core/zettos-build`。
+/// 适用场景：`discover` 的递归体。例：`rel=core` 下 `shop-build/.git` -> 记 `core/shop-build`。
 fn walk(root: &Path, rel: &Path, out: &mut Vec<Repo>) {
     let Ok(entries) = fs::read_dir(root.join(rel)) else {
         return;
@@ -183,7 +183,7 @@ fn is_linked_worktree(marker: &Path) -> bool {
 
 /// 由工作区根与相对路径构造仓库；根仓库的名字取工作区目录名。
 ///
-/// 例：`(/w/zettos, "svc/zettos-task")` -> `name = zettos-task`；`(/w/zettos, "")` -> `name = zettos`。
+/// 例：`(/w/shop, "svc/shop-task")` -> `name = shop-task`；`(/w/shop, "")` -> `name = shop`。
 fn repo_at(root: &Path, rel: &Path) -> Repo {
     let path = if rel.as_os_str().is_empty() {
         root.to_path_buf()

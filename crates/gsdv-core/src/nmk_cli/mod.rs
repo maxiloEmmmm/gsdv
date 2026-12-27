@@ -370,7 +370,7 @@ pub enum Command {
     },
     /// Plain agent (`gsdv spec add-step`), after the user's `ok`: add a step to a task.
     PlainAddStep {
-        /// The task, e.g. "zettos-task#a1b2/c3d4".
+        /// The task, e.g. "shop-task#a1b2/c3d4".
         task: String,
         /// Step title.
         title: String,
@@ -379,7 +379,7 @@ pub enum Command {
     },
     /// Plain agent (`gsdv spec submit`), after the user's `ok`: hand a step to an M.
     PlainSubmit {
-        /// The step, e.g. "zettos-task#k3f9aa".
+        /// The step, e.g. "shop-task#k3f9aa".
         step: String,
         /// What to develop.
         text: String,

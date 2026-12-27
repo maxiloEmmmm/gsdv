@@ -409,7 +409,7 @@ impl WorkspaceRuntime {
 
     /// Why a development change may not land yet: prerequisites (`前置`) of its step, or of a
     /// node above it, that are not done; None when it may land.
-    /// Example: c91 waits for zettos-build#c77e01 -> "前置未完成：zettos-build#…（… [1]）".
+    /// Example: c91 waits for shop-build#c77e01 -> "前置未完成：shop-build#…（… [1]）".
     fn nmk_prereq_reason(&self, index: usize, change_id: &str) -> Option<String> {
         let change = self.nmk_ledger(index).ok()?.changes.get(change_id)?;
         let node = self.nmk_spec_node(index, &change.node)?;
@@ -434,7 +434,7 @@ impl WorkspaceRuntime {
     }
 
     /// The documents were loaded again (a part may have been checked off): every landing held
-    /// for prerequisites is tried once more. Example: zettos-build#c77e01 checked -> c91 lands.
+    /// for prerequisites is tried once more. Example: shop-build#c77e01 checked -> c91 lands.
     pub(super) fn nmk_retry_prerequisites(&mut self, index: usize) {
         let Ok(ledger) = self.nmk_ledger(index) else {
             return;

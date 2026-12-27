@@ -49,7 +49,7 @@ pub struct WorkspaceController {
     /// Local Claude profile titles loaded before rendering. Example: `work.json` -> `work`.
     pub claude_provider_names: Vec<String>,
     /// Codex `[model_providers.<name>]` names of ~/.codex/config.toml loaded before rendering,
-    /// offered by the TUI provider menu next to the built-in `openai`. Example: ["frank"].
+    /// offered by the TUI provider menu next to the built-in `openai`. Example: ["acme"].
     pub codex_provider_names: Vec<String>,
     /// View seen by the last view-change file check: the route and a key of what is shown
     /// inside it (NMK selection, the frontend's own view); a different view queues a check.

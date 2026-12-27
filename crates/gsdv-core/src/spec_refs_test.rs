@@ -15,12 +15,12 @@ const TASK: &str = "\
 见 [1]。
 
 ### References
-[1] zettos-task/docs/meta.md
+[1] shop-task/docs/meta.md
 
 ## References
-[1] zettos-build#c77e01 — 构建产物写入 task 元数据
-[2] zettos-task#k3f9aa（前置：[1]）
-[3] zettos-build/docs/artifact.md — 说明（含括号）
+[1] shop-build#c77e01 — 构建产物写入 task 元数据
+[2] shop-task#k3f9aa（前置：[1]）
+[3] shop-build/docs/artifact.md — 说明（含括号）
 [4] https://example.com/rfc
 ";
 
@@ -35,12 +35,12 @@ fn parse_task_file_reads_intro_and_tail_references() {
     assert!(refs.malformed.is_empty());
     assert_eq!(refs.entries.len(), 4);
     let first = &refs.entries[0];
-    assert_eq!(first.text, "zettos-build#c77e01");
+    assert_eq!(first.text, "shop-build#c77e01");
     assert_eq!(first.note.as_deref(), Some("构建产物写入 task 元数据"));
     assert_eq!(
         first.target,
         Target::Part {
-            repo: "zettos-build".into(),
+            repo: "shop-build".into(),
             path: PartPath::StepId("c77e01".into())
         }
     );
@@ -55,14 +55,14 @@ fn parse_task_file_reads_intro_and_tail_references() {
 /// step 层：References 是 `### References`，遇到 task 尾部的 `## References` 结束。
 #[test]
 fn parse_step_stops_at_task_tail() {
-    let step = "目标分支：release/3.2\n见 [1]。\n\n### References\n[1] zettos-task/docs/meta.md\n\n## References\n[1] zettos-build#c77e01\n";
+    let step = "目标分支：release/3.2\n见 [1]。\n\n### References\n[1] shop-task/docs/meta.md\n\n## References\n[1] shop-build#c77e01\n";
 
     let refs = parse(step, Level::Step);
 
     // An older `目标分支：` line is no declaration (gsdv owns the target branch).
     assert!(refs.decls.is_empty());
     assert_eq!(refs.entries.len(), 1);
-    assert_eq!(refs.entries[0].text, "zettos-task/docs/meta.md");
+    assert_eq!(refs.entries[0].text, "shop-task/docs/meta.md");
     assert!(lint(&refs, Level::Step).is_empty());
 }
 
@@ -231,7 +231,7 @@ fn citations_skip_links_definitions_and_code() {
 /// 条目是有序列表；旧文档的 `[n]` 写法读出来一样。
 #[test]
 fn entries_are_an_ordered_list_and_the_old_form_still_reads() {
-    let body = "见 [1][2]。\n\n## References\n1. zettos-build#c77e01 — 产物\n2. zettos-task#k3f9aa（前置：[1]）\n";
+    let body = "见 [1][2]。\n\n## References\n1. shop-build#c77e01 — 产物\n2. shop-task#k3f9aa（前置：[1]）\n";
     let old = body.replace("\n1. ", "\n[1] ").replace("\n2. ", "\n[2] ");
 
     let refs = parse(body, Level::Task);

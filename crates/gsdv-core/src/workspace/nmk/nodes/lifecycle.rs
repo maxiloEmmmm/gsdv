@@ -31,7 +31,7 @@ pub enum StopM {
 /// The Resume mail of M `m`: its K with work (`with_work`, e.g. ["k13 → c34"]) and, when a new
 /// session replaces its conversation, what changed and how it and its K read the old ones; None
 /// when there is nothing to say. Example: ("m1", ["k13 → c34"], None) -> "m1 恢复了：…\nk13 →
-/// c34"; ("m1", [], Some("frank → work")) -> "m1 换了供应商（frank → work），…"; ("m1", [], None)
+/// c34"; ("m1", [], Some("acme → work")) -> "m1 换了供应商（acme → work），…"; ("m1", [], None)
 /// -> None.
 fn resume_text(m: &str, with_work: &[String], handover: Option<&str>) -> Option<String> {
     let ks = with_work.join("\n");

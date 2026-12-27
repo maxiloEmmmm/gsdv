@@ -38,8 +38,8 @@ with one case each, M / K flows), `nmk_v2_nav.rb` (NS tabs, tabs, `>_`, the righ
 - `sh tests/e2e/live/claude_session.sh selftest` — the harness, the guard and claude_keys.sh against `tests/e2e/fixtures/claude_stub.sh` in a throwaway state (never starts Claude): first launch pins the id, `--resume`/`-r`/`--resume=` pass, `--session-id`, `--continue`/`-c`, `--fork-session`, `-p`/`--print`, another id, a bare launch and flag clusters exit 97 without reaching claude, a second transcript or a lost id fails, a second run waits on the lock (75), `/clear` and kin refused
 - `tests/e2e/fixtures/claude_guard.sh` — the `claude` guard shim: only `--resume <stored id>` once an id exists (the first launch gets `--session-id` from the shim), refusals exit 97 and are logged in `guard.log`
 - `tests/e2e/live/claude_keys.sh [-L SOCKET] [--no-enter] TARGET TEXT` — types into a live Claude pane through tmux; refuses `/clear`, `/reset`, `/new`, `/resume`, `/continue`, `/branch`, `/fork` (exit 2)
-- `sh tests/e2e/live/codex_frank.sh env [DIR]` / `run -- CMD…` — isolated CODEX_HOME for live L1 / L2: only the `frank` provider table from `~/.codex/config.toml`, model gpt-6.2-sol, effort high, `service_tier = "fast"`, auth.json copied when frank needs it; prints no secrets, never writes `~/.codex`
-- `ruby tests/e2e/live/nmk_live.rb DIR up|down|screen|show ID|click TEXT|type TEXT|events|rounds` — drives gsdv's real TUI in DIR (its `workspace/` is made by the caller) for L1-L3 step by step, with real CLIs: every role pinned to frank / gpt-6.2-sol / high, gsdv's skills copied into the isolated CODEX_HOME; `NMK_LIVE_M=claude` inside `claude_session.sh run` for L3
+- `sh tests/e2e/live/codex_live.sh env [DIR]` / `run -- CMD…` — isolated CODEX_HOME for live L1 / L2: only one provider table from `~/.codex/config.toml` (`CODEX_LIVE_PROVIDER`, else its `model_provider`), model gpt-6.2-sol, effort high, `service_tier = "fast"`, auth.json copied when it needs it; prints no secrets, never writes `~/.codex`
+- `ruby tests/e2e/live/nmk_live.rb DIR up|down|screen|show ID|click TEXT|type TEXT|events|rounds` — drives gsdv's real TUI in DIR (its `workspace/` is made by the caller) for L1-L3 step by step, with real CLIs: every role pinned to that provider / gpt-6.2-sol / high, gsdv's skills copied into the isolated CODEX_HOME; `NMK_LIVE_M=claude` inside `claude_session.sh run` for L3
 
 ### nmk_antispin.sh — spin breaker (§11 「空转熔断」, pitfall 15)
 - `sh tests/e2e/third_party/nmk_antispin.sh` — (single case) 5 rounds of redispatching an amended change and 5 own turns with new commands are not marked; empty turns mark 疑似空转 (journal `spin`), the process keeps running, progress clears it
@@ -282,7 +282,7 @@ Explicit args still work: `sh tests/e2e/third_party/agent_busy_delivery.sh <code
 
 ### codex_process_tree.sh — where agent commands sit in the process table and what still finds a process that outlived its command (basis of `gsdv nmk` identity and of stopping an M, docs/nmk-v2.md §3)
 - `E2E_ONLY=leftovers sh tests/e2e/third_party/codex_process_tree.sh` — no Codex: which of parent, session, group, tty, descendant snapshot and inherited marker still names a process its command left behind
-- `E2E_ONLY=codex sh tests/e2e/third_party/codex_process_tree.sh` — real Codex (provider frank): commands of the main thread, a sub-agent and a background terminal descend from the started process, each in its own session
+- `E2E_ONLY=codex sh tests/e2e/third_party/codex_process_tree.sh` — real Codex: commands of the main thread, a sub-agent and a background terminal descend from the started process, each in its own session
 
 ### codex_trust.sh — real Codex's folder trust rules and the one-shot trust override gsdv gives NMK sessions (O-10); needs `codex` on PATH
 - `E2E_ONLY=untrusted-prompt sh tests/e2e/third_party/codex_trust.sh` — 1: a linked worktree of a never-trusted repository stops at "Trust this folder?", naming the main repository root

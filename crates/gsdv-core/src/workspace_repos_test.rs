@@ -64,19 +64,16 @@ fn rels(repos: &Repos) -> Vec<String> {
 #[test]
 fn discover_finds_nested_repos_under_plain_root() {
     let root = temp("repos-plain");
-    init(&root, "core/zettos-build");
-    init(&root, "svc/deep/er/zettos-task");
+    init(&root, "core/shop-build");
+    init(&root, "svc/deep/er/shop-task");
     // 仓库内的嵌套仓库不扫（只有根仓库例外）。
-    init(&root, "core/zettos-build/third/inner");
+    init(&root, "core/shop-build/third/inner");
 
     let repos = discover(&root);
 
-    assert_eq!(
-        rels(&repos),
-        ["core/zettos-build", "svc/deep/er/zettos-task"]
-    );
-    assert_eq!(repos.list[0].name, "zettos-build");
-    assert_eq!(repos.list[0].path, root.join("core/zettos-build"));
+    assert_eq!(rels(&repos), ["core/shop-build", "svc/deep/er/shop-task"]);
+    assert_eq!(repos.list[0].name, "shop-build");
+    assert_eq!(repos.list[0].path, root.join("core/shop-build"));
     assert!(repos.collisions.is_empty());
     let _ = fs::remove_dir_all(root);
 }
@@ -167,26 +164,26 @@ fn discover_counts_root_linked_worktree() {
 #[test]
 fn by_name_reports_ambiguous_and_unknown() {
     let root = temp("repos-collide");
-    init(&root, "core/zettos-build");
-    init(&root, "old/zettos-build");
-    init(&root, "svc/zettos-task");
+    init(&root, "core/shop-build");
+    init(&root, "old/shop-build");
+    init(&root, "svc/shop-task");
 
     let repos = discover(&root);
 
     assert_eq!(
-        repos.collisions.get("zettos-build").unwrap(),
+        repos.collisions.get("shop-build").unwrap(),
         &vec![
-            PathBuf::from("core/zettos-build"),
-            PathBuf::from("old/zettos-build")
+            PathBuf::from("core/shop-build"),
+            PathBuf::from("old/shop-build")
         ]
     );
     assert_eq!(
-        repos.by_name("zettos-task").unwrap().rel,
-        PathBuf::from("svc/zettos-task")
+        repos.by_name("shop-task").unwrap().rel,
+        PathBuf::from("svc/shop-task")
     );
-    let error = repos.by_name("zettos-build").unwrap_err();
+    let error = repos.by_name("shop-build").unwrap_err();
     assert!(matches!(error, RepoLookupError::Ambiguous(_, ref paths) if paths.len() == 2));
-    assert!(error.to_string().contains("old/zettos-build"));
+    assert!(error.to_string().contains("old/shop-build"));
     assert_eq!(
         repos.by_name("ghost").unwrap_err(),
         RepoLookupError::Unknown("ghost".into())

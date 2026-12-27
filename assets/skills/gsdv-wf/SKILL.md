@@ -52,9 +52,9 @@ References use paper style: cite `[n]` in the text and give entry n in an ordere
 
 ```markdown
 ## References
-1. zettos-build#c77e01 — artifact metadata
-2. zettos-task#k3f9aa — read the metadata (前置：[1])
-3. zettos-build/docs/artifact.md
+1. shop-build#c77e01 — artifact metadata
+2. shop-task#k3f9aa — read the metadata (前置：[1])
+3. shop-build/docs/artifact.md
 4. https://example.com/rfc
 ```
 

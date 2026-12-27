@@ -45,39 +45,31 @@ fn workspace() -> PathBuf {
     let root = temp("cli-graph");
     // 顶层旧 spec 不属于任何仓库，不加载。
     write(&root, "gsdv-spec/zzzz.root.md", "");
-    init(&root, "core/zettos-build");
-    write(&root, "core/zettos-build/gsdv-spec/b001.root.md", "");
+    init(&root, "core/shop-build");
+    write(&root, "core/shop-build/gsdv-spec/b001.root.md", "");
+    write(&root, "core/shop-build/gsdv-spec/ps/pb01.build/root.md", "");
     write(
         &root,
-        "core/zettos-build/gsdv-spec/ps/pb01.build/root.md",
-        "",
-    );
-    write(
-        &root,
-        "core/zettos-build/gsdv-spec/ps/pb01.build/tb01.task-artifact.md",
+        "core/shop-build/gsdv-spec/ps/pb01.build/tb01.task-artifact.md",
         "## [x]c77e01 写入元数据\n",
     );
-    init(&root, "svc/zettos-task");
-    write(&root, "svc/zettos-task/gsdv-spec/t001.root.md", "");
+    init(&root, "svc/shop-task");
+    write(&root, "svc/shop-task/gsdv-spec/t001.root.md", "");
+    write(&root, "svc/shop-task/gsdv-spec/ps/a1b2.upload/root.md", "");
     write(
         &root,
-        "svc/zettos-task/gsdv-spec/ps/a1b2.upload/root.md",
-        "",
+        "svc/shop-task/gsdv-spec/ps/a1b2.upload/c3d4.task-coord.md",
+        "协同\n\n## References\n[1] shop-build#c77e01\n[2] shop-task#k3f9aa（前置：[1]）\n[3] ghost#a1b2c3\n",
     );
     write(
         &root,
-        "svc/zettos-task/gsdv-spec/ps/a1b2.upload/c3d4.task-coord.md",
-        "协同\n\n## References\n[1] zettos-build#c77e01\n[2] zettos-task#k3f9aa（前置：[1]）\n[3] ghost#a1b2c3\n",
-    );
-    write(
-        &root,
-        "svc/zettos-task/gsdv-spec/ps/a1b2.upload/e5f6.task-reader.md",
+        "svc/shop-task/gsdv-spec/ps/a1b2.upload/e5f6.task-reader.md",
         "## [ ]k3f9aa 读取\n",
     );
     write(
         &root,
-        "svc/zettos-task/gsdv-spec/ps/f7g8.other/root.md",
-        "## References\n[1] zettos-build#c77e01\n",
+        "svc/shop-task/gsdv-spec/ps/f7g8.other/root.md",
+        "## References\n[1] shop-build#c77e01\n",
     );
     init(&root, "svc/no-spec");
     init(&root, "old/legacy");
@@ -112,12 +104,12 @@ fn load_works_without_top_level_repo_or_spec() {
         .iter()
         .map(|tree| tree.repo_path.display().to_string())
         .collect::<Vec<_>>();
-    assert_eq!(repos, ["core/zettos-build", "svc/zettos-task"]);
+    assert_eq!(repos, ["core/shop-build", "svc/shop-task"]);
     assert_eq!(loaded.errors.len(), 1);
     assert_eq!(loaded.errors[0].0, PathBuf::from("old/legacy"));
     // 不迁移：旧 root.md 原样，也没有生成 .gitignore。
     assert!(root.join("old/legacy/gsdv-spec/root.md").is_file());
-    assert!(!root.join("core/zettos-build/gsdv-spec/.gitignore").exists());
+    assert!(!root.join("core/shop-build/gsdv-spec/.gitignore").exists());
     let _ = fs::remove_dir_all(root);
 }
 
@@ -139,18 +131,18 @@ fn graph_json_reports_nodes_edges_and_problems() {
             .unwrap()
             .clone()
     };
-    let step = node("zettos-build#pb01/tb01/c77e01");
+    let step = node("shop-build#pb01/tb01/c77e01");
     assert_eq!(step["kind"], "step");
-    assert_eq!(step["repo"], "core/zettos-build");
+    assert_eq!(step["repo"], "core/shop-build");
     assert_eq!(step["done"], true);
     assert_eq!(step["in_refs"], 2);
-    assert_eq!(node("zettos-task#a1b2/c3d4")["steps"], json!([1, 2]));
+    assert_eq!(node("shop-task#a1b2/c3d4")["steps"], json!([1, 2]));
     let edges = value["edges"].as_array().unwrap();
     assert!(edges.contains(&json!({
-        "from": "zettos-build#pb01/tb01/c77e01",
-        "to": "zettos-task#a1b2/e5f6/k3f9aa",
+        "from": "shop-build#pb01/tb01/c77e01",
+        "to": "shop-task#a1b2/e5f6/k3f9aa",
         "kind": "before",
-        "doc": "zettos-task#a1b2/c3d4",
+        "doc": "shop-task#a1b2/c3d4",
         "no": 1,
     })));
     assert_eq!(value["problems"][0]["target"], "ghost#a1b2c3");
@@ -177,8 +169,8 @@ fn graph_g6_passes_strict_check_and_colors_contention() {
     let nodes = value["data"]["nodes"].as_array().unwrap();
     let fill =
         |id: &str| nodes.iter().find(|node| node["id"] == id).unwrap()["style"]["fill"].clone();
-    assert_eq!(fill("zettos-build#pb01/tb01/c77e01"), COLOR_CONTENDED);
-    assert_eq!(fill("?zettos-task#a1b2/c3d4[3]"), COLOR_UNRESOLVED);
-    assert_eq!(fill("zettos-task#a1b2/e5f6/k3f9aa"), COLOR_NODE);
+    assert_eq!(fill("shop-build#pb01/tb01/c77e01"), COLOR_CONTENDED);
+    assert_eq!(fill("?shop-task#a1b2/c3d4[3]"), COLOR_UNRESOLVED);
+    assert_eq!(fill("shop-task#a1b2/e5f6/k3f9aa"), COLOR_NODE);
     let _ = fs::remove_dir_all(root);
 }

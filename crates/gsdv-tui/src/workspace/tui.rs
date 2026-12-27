@@ -7044,8 +7044,8 @@ fn change_workspace_path_form(language: AppLanguage, index: usize) -> FormDialog
 /// Agent 的 provider 子菜单，当前选中项带 ●：Claude 是 None 加上 ~/.gsdv/claudes 里的 profile 名；
 /// Codex 是 None、内置 openai 与 ~/.codex/config.toml 的 model_providers，末尾「Other...」自由输入
 /// （O-50：与 GUI 的选择 + 输入一致）。
-/// 示例：Claude profiles ["work"]、当前 "work" -> ["None", "● work"]；Codex 配置 ["frank"]、当前
-/// "frank" -> ["None", "openai", "● frank", "Other..."]，选中后排队 SetAgentModelProvider。
+/// 示例：Claude profiles ["work"]、当前 "work" -> ["None", "● work"]；Codex 配置 ["acme"]、当前
+/// "acme" -> ["None", "openai", "● acme", "Other..."]，选中后排队 SetAgentModelProvider。
 fn provider_menu(app: &WorkspaceApp, target: &AgentTarget, kind: AgentKind) -> MenuItem {
     let selected = app
         .ctl
