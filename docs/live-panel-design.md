@@ -93,8 +93,8 @@ codex 的 `exec_command` 跑 login shell，会重建 PATH，gsdv 前置的 shim 
   时把结果交回通道；连接任务（后台）等通道最多 3 s，写回每个事件一行
   `{"i":N,"ok":true}` / `{"i":N,"ok":false,"error":"…","hint":"…"}`，最后 `{"done":true}`。UI 线程
   不做 IO、不等待。
-- 视口：done 行带目标面板（hello 的 `panel`）正文的可见尺寸 `"viewport":{"width":W,"height":H}`
-  （spec px，见 §6.1）；CLI 打印到 stdout：`panel ID viewport: WxH px`。尺寸由前端按当前窗口与摆放算好，
+- 视口：done 行带目标面板（hello 的 `panel`）正文的可见尺寸 `"viewport":{"width":W,"height":H,"surface":"terminal"|"desktop"}`
+  （spec px，见 §6.1）；CLI 打印到 stdout：`panel ID viewport: WxH px (terminal)` 或 `(desktop)`，agent 据此决定画什么。尺寸由前端按当前窗口与摆放算好，
   只在变化时以 `AppEvent::Panel(PanelAppEvent::Viewports)` 交给 `PanelHost`（不递增 rev、不触发重绘）：
   已有面板用自己的分栏（GUI 的可见面板用上一帧实测），还不存在的面板按它的 `layout` 取默认分栏的估计。
   `gsdv panel viewport --id ID` 不发事件、只取视口。

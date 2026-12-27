@@ -22,7 +22,7 @@ JSON
 shell-quoting trouble with long JSON.
 
 Inside gsdv each command prints the target panel's visible body size on stdout once gsdv has
-applied it: `panel plan viewport: 560x720 px` (8 px = 1 terminal column, 16 px = 1 row; 1 px = 1
+applied it: `panel plan viewport: 560x720 px (terminal)`, or `(desktop)` (8 px = 1 terminal column, 16 px = 1 row; 1 px = 1
 GUI point across). For a panel that is not open yet it is the size a new panel with that id would
 get.
 
@@ -52,25 +52,25 @@ Every event is a JSON object with `op`; optional `panel` (defaults to the watch/
 
 Blocks (`id` needed for anything you update later). Every block also accepts `width` (px, 40–8192):
 without it the block takes the width its parent gives it (the visible width at the top level) but
-not less than its content needs (table columns, the longest code or log line up to 120 columns, a
-chart's spec `width` or 320 px, 320 px for diagrams, 320 px for passages unless shorter); with it the block keeps that
+not less than its content needs (the longest code or log line up to 120 columns, a chart's spec
+`width` or 320 px, 320 px for diagrams, 320 px for passages and tables unless smaller); with it the block keeps that
 width. Either way the panel scrolls sideways when a block is wider than the screen. In a `row`,
 children with a `width` keep it and the rest share what remains by `weights`, none narrower than its
 content needs. `set` with `"width": null` removes it. `"autoFit": true` (G2's name) makes a block exactly
-as wide as its parent gives it, never wider: a table wraps the text of its widest columns, a row
-shares its width among its children (a container passes `autoFit` to all of them), so a narrow panel
-does not scroll sideways; a declared `width` still wins.
+as wide as its parent gives it, never wider: a row shares its width among its children (a container
+passes `autoFit` to all of them), so a narrow panel does not scroll sideways; a declared `width`
+still wins.
 
 | type | fields |
 |---|---|
-| `md` | `text` or `file` — any Markdown, including ```` ```chart ````, ```` ```mermaid ```` and ```` ```g6 ```` blocks (inline source; `file=` inside them is not resolved in panels; large diagrams are browsable, g6 graphs interactive) |
+| `md` | `text` or `file` — any Markdown, including ```` ```chart ````, ```` ```mermaid ```` and ```` ```g6 ```` blocks (inline source; `file=` inside them is not resolved in panels; large diagrams are browsable, g6 graphs interactive). On the desktop also `$…$`, `$$…$$`, ```` ```tikz ````, ```` ```typst ```` |
 | `chart` | `spec` (G2 spec, same as ```` ```chart ````), `data`, `window` (keep last N rows), `height` (rows, or px when > 40 = px / 16 rows; default 12 rows; the GUI draws a row as 24 pt) |
 | `progress` | `value` (0–1, or with `max`; `null` = indeterminate), `label` |
 | `stat` | `value`, `label`, `delta`, `tone`: good / bad / neutral |
 | `log` | `lines` (rows kept), `text` (initial) |
 | `table` | `columns`, `rows` (arrays or objects), `max_rows` |
 | `steps` | `items: [{"text", "state", "id"?}]`, state: todo / doing / done / failed / skipped |
-| `image` | `path` or `data` (base64 data URL), `height` — only for pictures that already exist (a screenshot, a photo). Never draw a diagram as SVG / PNG for it: a terminal shows pictures as coarse colour blocks with unreadable text. Diagrams are native blocks (`g6`, `mermaid`, `chart`) |
+| `image` | `path` or `data` (base64 data URL), `height` — for pictures that already exist (a screenshot, a photo), on the desktop: a click shows them over the full window. In the terminal they are coarse colour blocks with unreadable text. Never draw a diagram as SVG / PNG for it: diagrams are native blocks (`g6`, `mermaid`, `chart`) |
 | `row` / `col` | `children`, `weights` — row = side by side, col = stacked |
 | any | `width` — px; `autoFit` — true to fit the parent width; see above |
 
@@ -81,7 +81,7 @@ streamed rows replace `value`, the transforms stay.
 Chart specs follow the gsdv-chart skill (`../gsdv-chart/SKILL.md`, details in its `chart-authoring.md`).
 Streaming works best with a `line`/`area`/`interval` spec whose `encode` names fields you append.
 
-## What the user sees (TUI viewer controls)
+## What the user sees (terminal controls)
 
 Panels show beside the Agent view (or as a modal over any view); the fullscreen Terminal view
 hides split panels until the user returns to the Agent view. Click tabs to switch panels, `[⇥ right]` to change layout, `[×]` to close, drag the splitter to

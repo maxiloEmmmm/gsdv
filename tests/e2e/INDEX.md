@@ -187,8 +187,8 @@ with one case each, M / K flows), `nmk_v2_nav.rb` (NS tabs, tabs, `>_`, the righ
 - `E2E_ONLY=modal-report bash tests/e2e/third_party/tui_live_panel.sh` — 5: modal report: Esc hides it, F3 shows it, a later content update shows it again, x closes
 - `E2E_ONLY=interrupted-status bash tests/e2e/third_party/tui_live_panel.sh` — 6: killing `gsdv watch` marks the panel interrupted (amber warning, not red)
 - `E2E_ONLY=canvas-scroll bash tests/e2e/third_party/tui_live_panel.sh` — 7: two-way canvas: declared `width` extends it, `panel viewport` reports the visible size, `‹` / `›` edge indicators page on click, Shift+wheel / horizontal wheel / kitty Shift press scroll sideways
-- `E2E_ONLY=natural-widths bash tests/e2e/third_party/tui_live_panel.sh` — 8: blocks keep their natural widths in a narrow panel (table, 480 px chart, passage: nothing squeezed), a wider terminal shows the whole row
-- `E2E_ONLY=wide-single bash tests/e2e/third_party/tui_live_panel.sh` — 9: a single wide table and a long code line keep their width (scrolled, not wrapped)
+- `E2E_ONLY=natural-widths bash tests/e2e/third_party/tui_live_panel.sh` — 8: blocks keep their natural widths in a narrow panel (table, 480 px chart, passage: only text wraps), a wider terminal shows the whole row
+- `E2E_ONLY=wide-single bash tests/e2e/third_party/tui_live_panel.sh` — 9: a wide table wraps in its cells, a long code line keeps its width (scrolled, not wrapped)
 
 ### tui_markdown_editor.sh — the Dir view Markdown editor: cursor keys, Save clearing the unsaved state on every way out, keys following the view (each case its own TUI)
 - `E2E_ONLY=arrow-keys bash tests/e2e/third_party/tui_markdown_editor.sh` — UTF-8 Markdown editor cursor movement with all four arrow keys

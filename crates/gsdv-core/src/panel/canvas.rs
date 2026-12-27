@@ -179,13 +179,52 @@ impl CanvasMetrics {
     }
 }
 
-/// 面板正文的可见尺寸（spec px）。
+/// 显示面板的前端：能画什么由它决定（桌面有公式、图片、TikZ、Typst，终端没有）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelSurface {
+    /// `gsdv tui`。
+    Terminal,
+    /// 桌面窗口。
+    Desktop,
+}
+
+impl PanelSurface {
+    /// 回执和命令输出里的词。示例：`Desktop` -> `"desktop"`。
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Terminal => "terminal",
+            Self::Desktop => "desktop",
+        }
+    }
+
+    /// 从回执里的词解析；不认识的词返回 `None`。示例：`"terminal"` -> `Terminal`。
+    fn from_word(word: &str) -> Option<Self> {
+        [Self::Terminal, Self::Desktop]
+            .into_iter()
+            .find(|surface| surface.word() == word)
+    }
+}
+
+/// 面板正文的可见尺寸（spec px），和显示它的前端。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PanelViewport {
     /// 可见宽度（px）。
     pub width: u32,
     /// 可见高度（px）。
     pub height: u32,
+    /// 谁量的；旧版 gsdv 的回执里没有，为 `None`。
+    pub surface: Option<PanelSurface>,
+}
+
+/// 命令输出里的写法。示例：桌面 640 x 480 -> `640x480 px (desktop)`；不知道前端 -> `640x480 px`。
+impl std::fmt::Display for PanelViewport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{} px", self.width, self.height)?;
+        match self.surface {
+            Some(surface) => write!(f, " ({})", surface.word()),
+            None => Ok(()),
+        }
+    }
 }
 
 impl PanelViewport {
@@ -196,6 +235,7 @@ impl PanelViewport {
         Self {
             width: u32::from(columns) * PX_PER_COLUMN,
             height: u32::from(rows) * PX_PER_ROW,
+            surface: Some(PanelSurface::Terminal),
         }
     }
 
@@ -207,15 +247,20 @@ impl PanelViewport {
         Self {
             width: px(width),
             height: px(height / points_per_height_px.max(f32::EPSILON)),
+            surface: Some(PanelSurface::Desktop),
         }
     }
 
-    /// 回执里的 JSON。示例：`{"width":640,"height":480}`。
+    /// 回执里的 JSON。示例：`{"width":640,"height":480,"surface":"desktop"}`。
     pub fn to_value(self) -> Value {
-        json!({"width": self.width, "height": self.height})
+        let mut value = json!({"width": self.width, "height": self.height});
+        if let Some(surface) = self.surface {
+            value["surface"] = surface.word().into();
+        }
+        value
     }
 
-    /// 从回执 JSON 解析；缺字段返回 `None`。
+    /// 从回执 JSON 解析；缺宽或高返回 `None`，`surface` 可以没有。
     pub fn from_value(value: &Value) -> Option<Self> {
         let field = |key: &str| {
             value
@@ -226,6 +271,10 @@ impl PanelViewport {
         Some(Self {
             width: field("width")?,
             height: field("height")?,
+            surface: value
+                .get("surface")
+                .and_then(Value::as_str)
+                .and_then(PanelSurface::from_word),
         })
     }
 }

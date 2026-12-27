@@ -13,7 +13,7 @@ Choose the visual operation the reader needs to perform.
 
 When the point is a change itself (how one situation turns into another, a process running through states, the order in which parts come into play), a G2 chart can show it moving: the same marks morph to new rows, step through keyframes, or enter one after another. Diagrams move too. In a G6 or Mermaid figure, flowing edges show which way requests or traffic travel and which path they take, a pulse marks the node in trouble or the step in progress, and rewriting the block moves its nodes and edges to the new state (a link fails, a node joins). See `motion.md` for when motion helps the reader and when a still figure serves better.
 
-Match each encoding to a stated meaning. A directed edge can be a dependency in G6, a quantity in a G2 Sankey, or a message in a sequence. For interaction, name an element to inspect and what should change. Use the local JSON examples and schema when translating an AntV Playground idea into gsdv. JavaScript event handlers in web demos require a local declarative equivalent. For arranging figures, see `layout.md` for Markdown or the gsdv-panel skill for Live Panels.
+Match each encoding to a stated meaning. A directed edge can be a dependency in G6, a quantity in a G2 Sankey, or a message in a sequence. For interaction, name an element to inspect and what should change. Use the local JSON examples and schema when translating an AntV Playground idea into gsdv. JavaScript event handlers in web demos require a local declarative equivalent. The desktop also typesets formulas, ```` ```tikz ```` and ```` ```typst ```` and draws finer charts than a terminal; when each serves is under "Terminal or desktop" in the gsdv-panel skill. For arranging figures, see `layout.md` for Markdown or the gsdv-panel skill for Live Panels.
 
 A `chart` fence takes one G2-compatible JSON specification.
 
@@ -38,7 +38,7 @@ A `chart` fence takes one G2-compatible JSON specification.
    legend), `size`, `shape`, `series`, `key`.
 5. `transform` is an array: `[{"type": "stackY"}]`. `coordinate` and `scale.<channel>` are
    objects: `{"type": "theta"}`, `{"y": {"type": "log"}}`.
-6. A Markdown chart can specify `height` in spec pixels. In the TUI, 16 spec pixels correspond
+6. A Markdown chart can specify `height` in spec pixels. In the terminal, 16 spec pixels correspond
    to roughly one terminal row and 8 to one column. Omit the height to use the renderer’s default.
    A chart fills the width of the block it sits in; in a Live Panel, give that block a `width` in
    the same pixels when the figure needs a definite size (gsdv-panel).

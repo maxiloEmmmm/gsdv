@@ -80,7 +80,7 @@ pub struct AckReport {
 /// 编码回执：每个事件一行，最后 `done`（带视口时附在 done 行）。
 ///
 /// 适用场景：连接任务写回执。示例：一个成功事件 + 640x480 ->
-/// `{"i":0,"ok":true}` 与 `{"done":true,"viewport":{"width":640,"height":480}}`。
+/// `{"i":0,"ok":true}` 与 `{"done":true,"viewport":{"width":640,"height":480,…}}`。
 pub fn encode_acks(report: &AckReport) -> String {
     let mut out = String::new();
     for (index, ack) in report.acks.iter().enumerate() {

@@ -37,8 +37,8 @@ Hierarchy: data is one root object (`name`, `children`, leaf `value`), wrapped a
 ```
 
 `treemap`, `sunburst` and `pack` take the same data and `encode`. `treemap` reads well in a narrow
-panel with `"legend": false`; `sunburst` and `pack` show no labels at ~55 TUI columns, so prefer
-`partition` or `treemap` there.
+panel with `"legend": false`; `sunburst` and `pack` show no labels (on the desktop pointing at a part
+names it), so prefer `partition` or `treemap` when the names matter.
 
 Flow with volumes: data is an array of `{source, target, value}` links.
 

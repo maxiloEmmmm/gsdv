@@ -23,8 +23,8 @@ e2e_cases \
   modal-report '5: modal report: Esc hides, F3 shows, a content update shows it again, x closes' \
   interrupted-status '6: killing gsdv watch marks the panel interrupted in amber' \
   canvas-scroll '7: declared width extends the canvas, viewport reported, edge indicators page on click, Shift+wheel / horizontal wheel / kitty Shift scroll sideways' \
-  natural-widths '8: blocks keep natural widths in a narrow panel (nothing squeezed), a wider terminal shows the whole row' \
-  wide-single '9: a single wide table and a long code line keep their width (scrolled, not wrapped)'
+  natural-widths '8: blocks keep natural widths in a narrow panel (only the text in cells and passages wraps), a wider terminal shows the whole row' \
+  wide-single '9: a wide table wraps in its cells, a long code line keeps its width (scrolled, not wrapped)'
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
 binary="$(realpath "$binary")"
 capture_dir="${2:-}"
@@ -269,7 +269,7 @@ if e2e_case canvas-scroll; then
 # 7. Canvas: blocks with a declared `width` extend the panel to the right; the one-shot command
 # reports the visible viewport; Shift+wheel and the horizontal wheel scroll the canvas sideways.
 out="$(gsdv_client panel viewport --id wide)"
-grep -E '^panel wide viewport: [0-9]+x[0-9]+ px$' <<<"$out" >/dev/null || fail "viewport query: $out"
+grep -E '^panel wide viewport: [0-9]+x[0-9]+ px \(terminal\)$' <<<"$out" >/dev/null || fail "viewport query: $out"
 out="$(gsdv_client panel send --id wide - <<'JSON'
 {"op":"layout","title":"Wide canvas","layout":"right","blocks":[
  {"id":"lead","type":"md","text":"leadline fits the visible width"},
@@ -278,7 +278,7 @@ out="$(gsdv_client panel send --id wide - <<'JSON'
   {"id":"east","type":"md","width":320,"text":"eastword"}]}]}
 JSON
 )"
-viewport="$(sed -nE 's/^panel wide viewport: ([0-9]+)x([0-9]+) px$/\1 \2/p' <<<"$out")"
+viewport="$(sed -nE 's/^panel wide viewport: ([0-9]+)x([0-9]+) px \(terminal\)$/\1 \2/p' <<<"$out")"
 [[ -n "$viewport" ]] || fail "layout ack without viewport: $out"
 read -r view_w view_h <<<"$viewport"
 # Right split of the 160-column screen: about 0.42 of the agent area, in 8 px columns / 16 px rows.
@@ -367,7 +367,7 @@ snapshot 13-canvas-fit
 fi
 
 if e2e_case natural-widths; then
-# 8. Natural widths: blocks without `width` keep the width their content needs. A row of a table,
+# 8. Natural widths: blocks without `width` keep the width their content needs; only text wraps. A row of a table,
 # a 480 px chart and a passage is wider than the visible area: nothing is squeezed, the rest of the
 # row waits off-screen for Shift+wheel, and a wider terminal shows more of it at once.
 gsdv_client panel send --id natural - >/dev/null <<'JSON'
@@ -378,18 +378,19 @@ gsdv_client panel send --id natural - >/dev/null <<'JSON'
   {"id":"txt","type":"md","text":"Passage words stay readable beside the table and the figure, wrapping at forty columns instead of a few characters."}]}]}
 JSON
 wait_for 'Natural widths'
-# The longest cell is shown whole instead of being cut to fit the visible width.
-wait_for 'alpha-service-gateway-primary'
+# A table takes at most forty columns beside other blocks: its longest cell wraps, nothing is cut.
+wait_for 'alpha-service-gateway'
+wait_for '-primary '
 wait_for '↔ 1-'
-# Table 50 + chart 60 + passage 40 columns, plus gaps.
+# Table 40 + chart 60 + passage 40 columns, plus gaps.
 canvas_cols="$(capture | sed -nE 's/.*↔ [0-9]+-[0-9]+\/([0-9]+).*/\1/p' | head -n 1)"
-(( canvas_cols >= 150 )) || fail "natural row canvas is only $canvas_cols columns"
+(( canvas_cols >= 140 )) || fail "natural row canvas is only $canvas_cols columns"
 if capture | grep -F 'Passage words' >/dev/null; then fail "passage visible before scrolling"; fi
 snapshot 14-natural-left
 for _ in {1..14}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<69;150;20M'; done
 # The passage keeps about forty columns per line.
 wait_for 'Passage words stay readable beside'
-wait_gone 'alpha-service-gateway-primary'
+wait_gone 'alpha-service-gateway'
 snapshot 15-natural-right
 # A wider terminal fits the whole row: table and passage together, no sideways indicator.
 tmux -L "$socket_name" resize-window -t "$session_name" -x 420 -y 48
@@ -401,7 +402,7 @@ tmux -L "$socket_name" resize-window -t "$session_name" -x 160 -y 48
 fi
 
 if e2e_case wide-single; then
-# 9. A single wide table and a long code line keep their width too.
+# 9. A wide table wraps in its cells; a long code line keeps its width.
 gsdv_client panel send --id single - >/dev/null <<'JSON'
 {"op":"layout","title":"Single wide","layout":"right","blocks":[
  {"id":"cfg","type":"table","columns":["key","value","note"],"rows":[["listen_address","0.0.0.0:8443","public TLS endpoint terminated at the edge"],["pool_size","64","connections per worker"]]},

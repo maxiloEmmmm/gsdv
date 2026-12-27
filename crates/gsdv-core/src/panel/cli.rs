@@ -22,7 +22,8 @@ const USAGE: &str = "usage:
   gsdv panel viewport --id ID                (print the panel's visible size; changes nothing)
 
 Inside gsdv every command prints the target panel's visible size as
-`panel ID viewport: WxH px` (8 px = 1 terminal column, 16 px = 1 row).";
+`panel ID viewport: WxH px (terminal)` or `(desktop)`, the front end that shows it
+(8 px = 1 terminal column, 16 px = 1 row).";
 
 /// 解析出的单次操作：默认面板 id + 事件。
 #[derive(Debug, Clone, PartialEq)]
@@ -230,7 +231,7 @@ pub const EXIT_USAGE: i32 = 2;
 /// 把回执变成输出与退出码：视口写 stdout，错误写 stderr。`events` 用于在多事件时标出是哪一个。
 ///
 /// 适用场景：`gsdv panel` 收到回执后。示例：全部成功、视口 640x480 ->
-/// stdout `panel plan viewport: 640x480 px`，返回 0。
+/// stdout `panel plan viewport: 640x480 px (desktop)`，返回 0。
 pub fn report_outcome(
     outcome: &client::AckOutcome,
     panel: &str,
@@ -251,11 +252,7 @@ pub fn report_outcome(
         }
         client::AckOutcome::Acked { acks, viewport } => {
             if let Some(viewport) = viewport {
-                let _ = writeln!(
-                    stdout,
-                    "panel {panel} viewport: {}x{} px",
-                    viewport.width, viewport.height
-                );
+                let _ = writeln!(stdout, "panel {panel} viewport: {viewport}");
             }
             let mut code = 0;
             for (index, ack) in acks.iter().enumerate() {

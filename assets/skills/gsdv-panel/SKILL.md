@@ -14,23 +14,41 @@ whatever is in the panel stays out of the chat: no second drawing, no restated l
 in a sentence what the panel shows, plus anything the user has to answer or decide. Teaching a
 subject in depth is the gsdv-ELI5 skill; writing each figure is gsdv-chart.
 
-In the TUI a Markdown link prints its target after the text. To cite a source location, write
+In the terminal a Markdown link prints its target after the text. To cite a source location, write
 `path:line` as inline code instead of linking to an absolute path.
+
+## Terminal or desktop
+
+gsdv runs in a terminal and as a desktop window. The visible size every command prints ends with the
+one that shows the panel: `(terminal)` or `(desktop)`. Figures, tables and text read well in both.
+The desktop can also show:
+
+- formulas, `$…$` in a line and `$$…$$` on their own, when the argument is mathematics;
+- ```` ```tikz ````, for a drawing whose positions carry the meaning: geometry, a construction with
+  exact coordinates, a commutative diagram;
+- ```` ```typst ````, for a passage that needs typesetting Markdown lacks: an aligned derivation, a
+  formal table with merged cells. One self-contained document per block, no packages or files;
+- `image`, for a screenshot or photo as evidence, with its text readable;
+- finer charts: many marks, small labels, several side by side.
+
+In the terminal a formula, `tikz` or `typst` block is only a placeholder and a picture is coarse colour
+blocks. There, show evidence as figures, tables and text, never as a screenshot. A document in a
+repository is read in both, so what it says must be complete without these blocks.
 
 ## The canvas
 
 A panel body is a canvas that extends in both directions. It scrolls down as far as the content
 goes, and sideways when blocks are wider than the visible area (Shift+wheel or a horizontal wheel or
 trackpad; arrow keys in a modal). Blocks without a `width` take the visible width but never less
-than their content needs: a table its columns, a code block or log its longest line (up to 120
-columns), a chart its spec `width` (320 px without one), a diagram 320 px, a passage 320 px or its
-own length if shorter (longer text wraps, but not narrower than that). A `row` needs the sum of its children. What does not fit stays at full size beyond the
+than their content needs: a code block or log its longest line (up to 120 columns), a chart its spec
+`width` (320 px without one), a diagram 320 px, a passage or table 320 px or its own width if
+smaller (longer text wraps, also in the cells). A `row` needs the sum of its children. What does not fit stays at full size beyond the
 right edge instead of being squeezed. Any block, including a `row` or a child of a row, can declare
 `"width"` in px when its content needs a definite size; a declared width is kept as written.
 
 Sizes use the chart unit: 8 px is one terminal column and 16 px one terminal row (a chart
 `height: 320` is 20 rows); in the GUI 1 px is one point across. Every `gsdv panel` command inside
-gsdv prints the target panel's visible size on stdout, for example `panel bgp viewport: 560x720 px`.
+gsdv prints the target panel's visible size on stdout, for example `panel bgp viewport: 560x720 px (desktop)`.
 `gsdv panel viewport --id ID` asks without changing anything, also before the panel exists.
 
 The visible size describes one screen of a larger page. Use it as a guide where it matters: how
