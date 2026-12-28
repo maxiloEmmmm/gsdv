@@ -1,7 +1,11 @@
 //! The single entry for user input to NMK terminals: both frontends queue
-//! `RuntimeEvent::Input`; the agent holds it until its CLI reads keys itself
-//! ([`LiveNode::release_input`]).
+//! `RuntimeEvent::Input`; the agent's [`Dialogue`](super::dialogue::Dialogue) holds it until its CLI
+//! takes it.
 use super::*;
+use std::time::Duration;
+
+/// How often a dialogue with input on its way is looked at beside the agent's own reports.
+const LOOK: Duration = Duration::from_millis(100);
 
 /// User input addressed to one NMK agent's terminal.
 #[derive(Debug, Clone)]
@@ -10,7 +14,7 @@ pub enum NmkInput {
     Keys(Vec<u8>),
     /// Literal paste text, encoded later with the child's terminal mode.
     Paste(String),
-    /// A quick reply: paste the text, then submit it, e.g. "继续".
+    /// A quick reply: paste the text, then submit it, e.g. "继续"; "" is the submit key alone.
     Reply(String),
     /// gsdv's line naming the file with the agent's 待确认 items: pasted and submitted like a reply.
     Pending {
@@ -21,53 +25,10 @@ pub enum NmkInput {
     },
 }
 
-impl NmkInput {
-    /// Write the input to a live PTY. Example: Reply("ok") -> paste "ok" + Enter.
-    fn write(self, host: &mut WorkspaceTerminalHost) {
-        match self {
-            Self::Keys(bytes) => host.write_bytes(&bytes),
-            Self::Paste(text) => host.paste_text(&text),
-            Self::Reply(text) | Self::Pending { line: text, .. } => {
-                host.paste_text(&text);
-                host.submit_current_input();
-            }
-        }
-    }
-}
-
-impl LiveNode {
-    /// Hand held input to the terminal in arrival order once the CLI reads keys itself (it
-    /// left canonical mode); an exited process drops it. Example: "hi" + Enter typed while the
-    /// PTY opens -> both written once the CLI is up. Returns the 待确认 items it now has.
-    #[must_use]
-    pub(super) fn release_input(&mut self) -> Vec<String> {
-        let mut told = Vec::new();
-        let Some(host) = self.host.as_mut() else {
-            return told;
-        };
-        if host.has_exited() {
-            self.input.clear();
-            return told;
-        }
-        if self.input.is_empty() || !host.input_ready() {
-            return told;
-        }
-        for input in self.input.drain(..) {
-            if let NmkInput::Pending { ids, .. } = &input {
-                told.extend(ids.iter().cloned());
-            }
-            input.write(host);
-        }
-        // The user's input feeds the next turn: that turn is not a spin.
-        self.turns.input();
-        told
-    }
-}
-
 impl WorkspaceRuntime {
     /// Deliver user input in arrival order, e.g. a paste followed by Enter reaches the same
-    /// process. The agent holds the input until it takes it ([`LiveNode::release_input`]).
-    /// Example: "hi" while the CLI starts, then Enter -> both written once it reads keys.
+    /// process. Example: "hi" while the CLI starts, then Enter -> both written once it reads keys;
+    /// a quick reply -> typed once it is at its prompt.
     pub(in crate::workspace::nmk) fn nmk_input(
         &mut self,
         path: &Path,
@@ -93,9 +54,66 @@ impl WorkspaceRuntime {
         };
         // Typing counts as use: an N or main dialogue being typed into is not idle.
         live.active_at = std::time::Instant::now();
-        live.input.push(input);
-        let told = live.release_input();
-        self.nmk_note_told(path, id, told);
+        live.dialogue.push(input);
+        self.nmk_move_dialogue(path, id);
+    }
+
+    /// Move agent `id`'s input on and look again shortly while some is on its way. Example: a reply
+    /// to an N that resumes -> a look every 100 ms until its turn began; nothing held -> nothing.
+    pub(super) fn nmk_move_dialogue(&mut self, path: &Path, id: &str) {
+        let Some(live) = self
+            .nmk_view_mut(path)
+            .and_then(|view| view.live.get_mut(id))
+        else {
+            return;
+        };
+        let Some(host) = live.host.as_mut() else {
+            return;
+        };
+        let progress = live.dialogue.advance(host);
+        if progress.wrote {
+            // The input feeds the next turn: that turn is not a spin.
+            live.turns.input();
+        }
+        let look = !live.dialogue.idle() && !live.dialogue.looking;
+        live.dialogue.looking |= look;
+        let generation = live.generation;
+        self.nmk_note_told(path, id, progress.told);
+        if let Some(line) = progress.stuck {
+            self.push_toast(
+                format!(
+                    "{id}：发给它的「…{line}」没有开始一轮，可能还停在输入框里，打开它按 Enter"
+                ),
+                ToastLevel::Error,
+            );
+        }
+        if look {
+            let tx = self.app_event_tx.clone();
+            let (path, id) = (path.to_owned(), id.to_owned());
+            crate::task::spawn_on(&self.background_runtime, async move {
+                tokio::time::sleep(LOOK).await;
+                (tx)(RuntimeEvent::DialogueDue(path, id, generation));
+            });
+        }
+    }
+
+    /// A look [`nmk_move_dialogue`](Self::nmk_move_dialogue) asked for; one for an earlier process of
+    /// the agent does nothing. Example: (/w, "n9", g) -> its reply goes a step on.
+    pub(in crate::workspace::nmk) fn nmk_dialogue_due(
+        &mut self,
+        path: &Path,
+        id: &str,
+        generation: u128,
+    ) {
+        let Some(live) = self
+            .nmk_view_mut(path)
+            .and_then(|view| view.live.get_mut(id))
+            .filter(|live| live.generation == generation)
+        else {
+            return;
+        };
+        live.dialogue.looking = false;
+        self.nmk_move_dialogue(path, id);
     }
 
     /// Agent `id`'s dialogue was given these 待确认 items: its session has them from now on.

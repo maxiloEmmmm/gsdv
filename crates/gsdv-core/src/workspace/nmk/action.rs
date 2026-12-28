@@ -181,7 +181,10 @@ impl WorkspaceRuntime {
                 self.nmk_start(index, id)?;
                 self.nmk_tell_opened(index, id, &before);
             }
-            Origin::Web => self.nmk_ensure_running(index, id)?,
+            Origin::Web => {
+                self.launch_nmk_agent(index, id, Some(origin))?;
+                self.mark_render_dirty();
+            }
             Origin::Command => return self.nmk_ensure_running(index, id),
         }
         self.nmk_bring_pending(index, id, origin);

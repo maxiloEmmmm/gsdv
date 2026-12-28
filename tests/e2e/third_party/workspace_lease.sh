@@ -102,7 +102,7 @@ def waiting(t, file, files)
   t.check(t.pids('c-shop').empty?, 'the main dialogue of NS Shop started before the choice', t.pids('c-shop'))
   t.check(t.pids('m1').empty?, 'm1 started before the choice', t.pids('m1'))
   t.check(t.pids('n1').empty?, 'n1 started before the choice', t.pids('n1'))
-  t.check(t.rows('c-main', '.inputs').none? { |row| row['via'] != 'terminal' }, 'the main dialogue got input from gsdv', t.rows('c-main', '.inputs'))
+  t.check(t.rows('c-main', '.inputs').none? { |row| row['via'] != 'terminal' && !row['text'].include?('待确认里有 1 项') }, 'the main dialogue got more than its item', t.rows('c-main', '.inputs'))
   files.each { |name, text| t.check(file.(name) == text, "gsdv wrote #{name} before the choice", file.(name)) }
 end
 
@@ -140,7 +140,7 @@ if E2eCases.run?('discuss')
     t.restart
     sleep 3
     t.check(gate_item(t) == id, 'the same item after a restart')
-    t.click_text(/#{id} gsdv /)
+    t.click_text(/#{id} (in talk )?gsdv /)
     got = -> { t.rows('c-main', '.inputs').map { |row| row['text'] }.find { |text| text.include?("### #{id} ") } }
     text = t.wait_for('c-main got the gate item', 60) { got.() }
     ['gsdv lease setup local', 'gsdv lease setup gsdv', 'lease-acquire、lease-release、lease-take、lease-list', '不用 `answer`'].each do |part|

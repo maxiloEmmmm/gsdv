@@ -2415,6 +2415,23 @@ impl WorkspaceTerminalHost {
         true
     }
 
+    /// Whether the program takes a paste as one piece, which a CLI switches on for its prompt.
+    /// Example: Claude at its prompt -> true; one still loading -> false.
+    pub fn bracketed_paste(&self) -> bool {
+        self.terminal_mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    /// The text on the screen without white space, so a line the program wrapped is whole.
+    /// Example: "› Read this" / "  first" -> "›Readthisfirst".
+    pub fn visible_solid_text(&self) -> String {
+        let (lines, _) = terminal_visible_text_snapshot(&self.backend);
+        lines
+            .iter()
+            .flat_map(|line| line.chars())
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
     pub fn paste_text(&mut self, text: &str) {
         if text.is_empty() {
             return;

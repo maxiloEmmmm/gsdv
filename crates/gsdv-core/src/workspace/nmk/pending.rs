@@ -1,7 +1,8 @@
 //! 待确认 items go to the agent that talks them over with the user (docs/nmk-v2.md §6): the
 //! one that dispatched the work, else an N of its documents or the NS's main dialogue ([`crate::nmk_ledger::Ledger::answerer`]). Opening that agent, by its own row or by a click on
 //! one of its items, gives it every item of its own that its session was not given yet, in one
-//! file named by one line. The one writer of a process's `telling` mark.
+//! file named by one line: in the first prompt of a process that starts for it (`nodes.rs`), typed into
+//! one that runs (`nodes/dialogue.rs`). The one writer of a process's `telling` mark after its launch.
 use super::action::Origin;
 use super::*;
 use crate::nmk_journal::NmkEvent;
@@ -10,6 +11,33 @@ use crate::nmk_model::NmkRequirement;
 
 /// How an agent works through the items, below them in the file.
 const HOW: &str = include_str!("../../../../../assets/nmk-rules/questions.md");
+
+/// The 待确认 items one opening gives an agent, e.g. {ids: ["d1", "d4"], text: "用户点开了你。…"}.
+pub(super) struct Items {
+    /// Oldest first.
+    pub(super) ids: Vec<String>,
+    /// What the agent reads.
+    pub(super) text: String,
+}
+
+impl Items {
+    /// The name of their file for `agent`. Example: (n3, [d1, d2, d4]) -> "n3-d1-d4"; [d1] -> "n3-d1".
+    pub(super) fn file_name(&self, agent: &str) -> String {
+        match self.ids.as_slice() {
+            [first, .., last] => format!("{agent}-{first}-{last}"),
+            ids => format!("{agent}-{}", ids.concat()),
+        }
+    }
+
+    /// Journal that they go to `agent`. Example: (/w, "n3", Desktop) -> a `pending` row.
+    pub(super) fn record(&self, path: &Path, agent: &str, origin: Origin) {
+        crate::nmk_journal::record(
+            path,
+            NmkEvent::Pending,
+            serde_json::json!({"agent": agent, "questions": self.ids, "origin": origin.as_str()}),
+        );
+    }
+}
 
 impl WorkspaceRuntime {
     /// The agent a click on item `id` opens, its N created when there is none. Example: d155
@@ -32,33 +60,28 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// The user opened agent `id`, which runs: give it the pending items of its own that its
-    /// session was not given yet, oldest first, also those another agent was talking over. Example: n3
-    /// opened with d1 and d4 on two steps of its task -> "Read this first: /…/say/n3-d1-d4.md" in
-    /// its dialogue; opened again -> nothing.
-    pub(super) fn nmk_bring_pending(&mut self, index: usize, id: &str, origin: Origin) {
-        let path = self.slots[index].data.path.clone();
-        let Ok((ledger, docs)) = self.nmk_ledger_and_loaded(index) else {
-            return;
-        };
+    /// The pending items of agent `id`'s own that its session was not given yet, oldest first, also
+    /// those another agent was talking over; None without any. Example: n3 with d1 and d4 on two
+    /// steps of its task -> both; asked again while they are on their way -> None.
+    pub(super) fn nmk_items_to_bring(&self, index: usize, id: &str) -> Option<Items> {
+        let (ledger, docs) = self.nmk_ledger_and_loaded(index).ok()?;
         let mine = Answerer::Agent(id.to_owned());
-        let (Some(agent), Some(live)) = (
-            ledger.agents.get(id),
-            self.slots[index]
-                .nmk
-                .as_ref()
-                .and_then(|view| view.live.get(id)),
-        ) else {
-            return;
-        };
+        let agent = ledger.agents.get(id)?;
+        // One that ended has none on their way.
+        let live = self.slots[index]
+            .nmk
+            .as_ref()
+            .filter(|view| view.running(id))
+            .and_then(|view| view.live.get(id));
+        let telling = |item: &str| live.is_some_and(|live| live.telling.contains(item));
         let items: Vec<(&str, &Question)> = ledger
             .pending(None)
             .into_iter()
-            .filter(|(item, _)| !agent.told.contains(*item) && !live.telling.contains(*item))
+            .filter(|(item, _)| !agent.told.contains(*item) && !telling(item))
             .filter(|(item, question)| ledger.answerer(item, question, docs) == mine)
             .collect();
         if items.is_empty() {
-            return;
+            return None;
         }
         let blocks: Vec<String> = items
             .iter()
@@ -77,55 +100,54 @@ impl WorkspaceRuntime {
             blocks.len(),
             blocks.join("\n\n")
         );
-        let ids: Vec<String> = items.iter().map(|(item, _)| (*item).to_owned()).collect();
-        let kind = live.kind;
-        if let Some(live) = self
+        let ids = items.iter().map(|(item, _)| (*item).to_owned()).collect();
+        Some(Items { ids, text })
+    }
+
+    /// The user opened agent `id`, which runs: give it its items ([`Self::nmk_items_to_bring`]); one
+    /// that was started for this has them in its first prompt. Example: n3 with d1 and d4 ->
+    /// "Read this first: /…/say/n3-d1-d4.md" in its dialogue; opened again -> nothing.
+    pub(super) fn nmk_bring_pending(&mut self, index: usize, id: &str, origin: Origin) {
+        let path = self.slots[index].data.path.clone();
+        let Some(items) = self.nmk_items_to_bring(index, id) else {
+            return;
+        };
+        let Some(live) = self
             .nmk_view_mut(&path)
             .and_then(|view| view.live.get_mut(id))
-        {
-            live.telling.extend(ids.iter().cloned());
-        }
-        crate::nmk_journal::record(
-            &path,
-            NmkEvent::Pending,
-            serde_json::json!({"agent": id, "questions": ids, "origin": origin.as_str()}),
-        );
-        self.nmk_say_pending(&path, id, kind, ids, text);
+        else {
+            return;
+        };
+        live.telling.extend(items.ids.iter().cloned());
+        let kind = live.kind;
+        items.record(&path, id, origin);
+        self.nmk_say_pending(&path, id, kind, items);
     }
 
     /// Put the items' text in its file and then the line naming it into the dialogue. Example:
     /// (n3, [d1, d4]) -> "Read this first: /…/say/n3-d1-d4.md" + Enter.
-    fn nmk_say_pending(
-        &self,
-        path: &Path,
-        agent: &str,
-        kind: AgentKind,
-        ids: Vec<String>,
-        text: String,
-    ) {
+    fn nmk_say_pending(&self, path: &Path, agent: &str, kind: AgentKind, items: Items) {
         let Some(dir) = crate::nmk_worktree::workspace_dir(path) else {
             return;
         };
         let tx = self.app_event_tx.clone();
         let (path, agent) = (path.to_owned(), agent.to_owned());
         crate::task::spawn_on(&self.background_runtime, async move {
-            let mut name = format!("{agent}-{}", ids[0]);
-            if let [_, .., last] = ids.as_slice() {
-                name.push_str(&format!("-{last}"));
-            }
-            let line = crate::nmk_say::say(&dir, &name, &text).await;
+            let name = items.file_name(&agent);
+            let file = crate::nmk_say::write(&dir, &name, &items.text).await;
             (tx)(RuntimeEvent::PendingSaid(
                 path,
                 agent,
                 kind,
-                ids,
-                line.map_err(|error| error.to_string()),
+                items.ids,
+                file.map(|file| crate::nmk_say::line(&[file]))
+                    .map_err(|error| error.to_string()),
             ));
         });
     }
 
     /// The items' file is written: its line goes to the dialogue. Example: Ok -> pasted + Enter
-    /// once the CLI reads keys; a write error -> a toast, and the next opening tries again.
+    /// once the CLI is at its prompt; a write error -> a toast, and the next opening tries again.
     pub(super) fn nmk_pending_said(
         &mut self,
         path: &Path,

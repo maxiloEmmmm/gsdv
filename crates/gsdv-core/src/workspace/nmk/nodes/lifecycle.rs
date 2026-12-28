@@ -52,11 +52,11 @@ fn resume_text(m: &str, with_work: &[String], handover: Option<&str>) -> Option<
 }
 
 impl WorkspaceRuntime {
-    /// Make sure agent `id` runs without showing it, e.g. the main dialogue a 待确认 click
-    /// needs; a running one is left as it is. Example: (0, "c-main") parked -> resumed in its
+    /// Make sure agent `id` runs without showing it, e.g. the main dialogue the Web page sends
+    /// text to; a running one is left as it is. Example: (0, "c-main") parked -> resumed in its
     /// session; (0, "m1") stopped by its main dialogue -> started again.
     pub fn nmk_ensure_running(&mut self, index: usize, id: &str) -> Result<(), String> {
-        self.launch_nmk_agent(index, id)?;
+        self.launch_nmk_agent(index, id, None)?;
         self.mark_render_dirty();
         Ok(())
     }
@@ -240,7 +240,7 @@ impl WorkspaceRuntime {
                     live.role == AgentRole::N
                         && view.center.agent() != Some(id.as_str())
                         && !live.activity.in_turn()
-                        && live.input.is_empty()
+                        && live.dialogue.idle()
                         && live.host.as_ref().is_some_and(|host| !host.has_exited())
                         && live.active_at.elapsed() >= after
                 })
@@ -314,7 +314,7 @@ impl WorkspaceRuntime {
             self.nmk_stop_process(index, &id, "stopped by main");
         }
         for id in start {
-            if let Err(error) = self.launch_nmk_agent(index, &id) {
+            if let Err(error) = self.launch_nmk_agent(index, &id, None) {
                 log::warn!("NMK could not start {id}: {error}");
                 if let Some(view) = self.slots[index].nmk.as_mut() {
                     view.statuses.insert(id, error);

@@ -69,7 +69,7 @@ impl WorkspaceRuntime {
                 .forget_sessions(id)
                 .map_err(|error| error.to_string())?;
         }
-        self.launch_nmk_agent(index, id)?;
+        self.launch_nmk_agent(index, id, None)?;
         if shown {
             self.nmk_show(index, Center::Agent(id.to_owned()));
         }

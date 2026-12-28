@@ -94,7 +94,6 @@ impl WorkspaceRuntime {
         let Some(node) = view.live.get_mut(id).filter(|n| n.generation == generation) else {
             return;
         };
-        let told = node.release_input();
         let exited = node.host.as_ref().and_then(|host| {
             let status = host.exited_status_label()?;
             let shown = if node.session.is_some() {
@@ -105,7 +104,7 @@ impl WorkspaceRuntime {
             };
             Some((status, shown))
         });
-        self.nmk_note_told(path, id, told);
+        self.nmk_move_dialogue(path, id);
         let (Some((status, shown)), Some(view)) = (exited, self.nmk_view_mut(path)) else {
             return;
         };
@@ -143,6 +142,12 @@ impl WorkspaceRuntime {
         };
         let was_in_turn = std::mem::replace(&mut node.activity, activity).in_turn();
         let in_turn = activity.in_turn();
+        let told = match in_turn {
+            true => node.dialogue.turn_began(),
+            false => Vec::new(),
+        };
+        self.nmk_note_told(path, id, told);
+        self.nmk_move_dialogue(path, id);
         self.nmk_publish_awake();
         self.mark_render_dirty();
         if was_in_turn == in_turn {
@@ -199,6 +204,7 @@ impl WorkspaceRuntime {
         }
         node.session = Some(session.to_owned());
         node.unconnected = false;
+        let told = node.dialogue.took_launch();
         let (kind, provider) = (node.kind, node.provider.clone());
         // The Web session stream reads the conversation from this session's file.
         if let Some(host) = node.host.as_mut() {
@@ -212,6 +218,7 @@ impl WorkspaceRuntime {
         self.nmk_ledger_mut(index)?
             .record_session(id, kind, session, &provider)
             .map_err(|error| error.to_string())?;
+        self.nmk_note_told(&path, id, told);
         self.mark_render_dirty();
         Ok(())
     }

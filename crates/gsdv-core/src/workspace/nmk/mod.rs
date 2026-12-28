@@ -105,6 +105,8 @@ pub enum RuntimeEvent {
     Action(PathBuf, crate::nmk_view::NmkAction),
     /// User keys, paste or quick reply for an agent's terminal; the only input route to it.
     Input(PathBuf, String, AgentKind, NmkInput),
+    /// Look at an agent's input on its way again: (workspace, agent, process generation).
+    DialogueDue(PathBuf, String, u128),
     /// The file of an agent's 待确认 items is written: (/w, "n3", Codex, ["d1", "d4"], the line to
     /// send).
     PendingSaid(
@@ -345,6 +347,9 @@ impl WorkspaceRuntime {
             }
             RuntimeEvent::Action(path, action) => self.nmk_action(&path, action),
             RuntimeEvent::Input(path, id, kind, input) => self.nmk_input(&path, &id, kind, input),
+            RuntimeEvent::DialogueDue(path, id, generation) => {
+                self.nmk_dialogue_due(&path, &id, generation)
+            }
             RuntimeEvent::PendingSaid(path, agent, kind, ids, line) => {
                 self.nmk_pending_said(&path, &agent, kind, ids, line);
             }

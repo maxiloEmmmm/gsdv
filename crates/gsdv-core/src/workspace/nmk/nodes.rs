@@ -13,6 +13,7 @@ mod caller;
 mod center;
 mod choice;
 mod connect;
+mod dialogue;
 mod input;
 mod lifecycle;
 mod nudge;
@@ -119,8 +120,8 @@ pub struct WorkspaceNodes {
 pub struct LiveNode {
     /// Interactive terminal attached once the background launch finishes.
     host: Option<WorkspaceTerminalHost>,
-    /// User input the process does not take yet (PTY still opening, CLI still canonical).
-    input: Vec<NmkInput>,
+    /// What is typed into it and where that stands, e.g. a quick reply held while it resumes.
+    dialogue: dialogue::Dialogue,
     /// Discards delayed events from previous processes of the same agent.
     pub(super) generation: u128,
     /// CLI of this process.
@@ -156,8 +157,8 @@ pub struct LiveNode {
     launched: std::time::Instant,
     /// 没连上: its session did not register in time (`connect.rs`); cleared by the registration.
     pub(super) unconnected: bool,
-    /// The 待确认 items on their way into its dialogue, e.g. ["d1"]; once there they are the agent's
-    /// `told`. Written only by `pending.rs`.
+    /// The 待确认 items on their way into its dialogue or in the prompt it was launched with, e.g.
+    /// ["d1"]; once there they are the agent's `told`. Written at launch, then only by `pending.rs`.
     pub(super) telling: std::collections::BTreeSet<String>,
     /// What its role file says ([`role_prompt::text`]). Written at launch, then only by
     /// `role_file.rs`.
@@ -174,6 +175,35 @@ impl Drop for LiveNode {
     fn drop(&mut self) {
         self.launch.abort();
     }
+}
+
+/// The first user turn of a launch: one line naming the files of `parts` (name, text), which are
+/// written first; a part that cannot be written stands there itself: unreadable beats not said.
+/// Example: (dir, ("n3-start", "用户刚点开…"), ("n3-d1", "待确认里有 1 项…")) -> "Read this first:
+/// /…/say/n3-start.md and then /…/say/n3-d1.md"; no part -> None.
+async fn first_prompt_of(
+    dir: Option<&Path>,
+    start: Option<(String, String)>,
+    items: Option<(String, String)>,
+) -> Option<String> {
+    let (mut files, mut whole) = (Vec::new(), Vec::new());
+    for (name, text) in start.into_iter().chain(items) {
+        let written = match dir {
+            Some(dir) => crate::nmk_say::write(dir, &name, &text).await,
+            None => Err(std::io::Error::other("no NMK folder")),
+        };
+        match written {
+            Ok(file) => files.push(file),
+            Err(error) => {
+                log::warn!("Could not write the first prompt {name}: {error}");
+                whole.push(text);
+            }
+        }
+    }
+    if !files.is_empty() {
+        whole.push(crate::nmk_say::line(&files));
+    }
+    (!whole.is_empty()).then(|| whole.join("\n\n"))
 }
 
 impl WorkspaceNodes {
@@ -376,7 +406,7 @@ impl WorkspaceRuntime {
     /// terminal the visible one. Example: (0, "c-main") -> launched and selected; before the
     /// lease gate passed, (0, "n1") or (0, "c-shop") -> Err with the reason.
     pub fn nmk_start(&mut self, index: usize, id: &str) -> Result<(), String> {
-        self.launch_nmk_agent(index, id)?;
+        self.launch_nmk_agent(index, id, Some(super::action::Origin::Desktop))?;
         self.nmk_show(index, crate::nmk_view::Center::Agent(id.to_owned()));
         Ok(())
     }
@@ -440,8 +470,18 @@ impl WorkspaceRuntime {
     /// still ending (`ending`) as well as one a crash of the agent or of gsdv left behind, so two
     /// never share a session. While a check has to answer first it is refused (`start_wait.rs`
     /// keeps what asked for it).
-    /// Example: m1 with a saved Codex thread -> `codex resume <thread>` in the workspace root.
-    pub(super) fn launch_nmk_agent(&mut self, index: usize, id: &str) -> Result<(), String> {
+    ///
+    /// `opened` names the front end when the user opened it: the 待确认 items of its own go into its
+    /// first prompt, which a CLI takes once it is ready, while text typed into one still loading
+    /// its session is not submitted.
+    /// Example: m1 with a saved Codex thread -> `codex resume <thread>` in the workspace root; n9
+    /// opened with d63 -> `claude --resume <session> … "Read this first: /…/say/n9-d63.md"`.
+    pub(super) fn launch_nmk_agent(
+        &mut self,
+        index: usize,
+        id: &str,
+        opened: Option<super::action::Origin>,
+    ) -> Result<(), String> {
         if self.nmk_agent_running(index, id) {
             return Ok(());
         }
@@ -473,6 +513,7 @@ impl WorkspaceRuntime {
                 .map(|_| crate::nmk_nudge::NODE_TEXT),
             AgentRole::Main | AgentRole::N => None,
         };
+        let brought = opened.and_then(|origin| Some((self.nmk_items_to_bring(index, id)?, origin)));
         let slot = &self.slots[index];
         let ledger = self.nmk_ledger(index)?;
         let agent = ledger
@@ -548,6 +589,14 @@ impl WorkspaceRuntime {
         let journal = serde_json::json!({"agent": id, "provider": kind.to_string(),
             "model_provider": provider, "session": session, "handover": handover});
         let launch_env = env.clone();
+        let (items, telling) = match brought {
+            Some((items, origin)) => {
+                items.record(&path, id, origin);
+                let ids = items.ids.clone();
+                (Some(items), ids)
+            }
+            None => (None, Vec::new()),
+        };
         let leftovers = crate::nmk_procs::agent_prefix(&path, id);
         let say_dir = crate::nmk_worktree::workspace_dir(&path);
         let role_file = say_dir
@@ -584,17 +633,9 @@ impl WorkspaceRuntime {
                 },
                 None => whole,
             };
-            let first_prompt = match (first_prompt, &say_dir) {
-                (Some(text), Some(dir)) => {
-                    let line = crate::nmk_say::say(dir, &format!("{launch_id}-start"), text).await;
-                    // Unreadable beats not started.
-                    Some(line.unwrap_or_else(|error| {
-                        log::warn!("Could not write the first prompt of {launch_id}: {error}");
-                        text.to_owned()
-                    }))
-                }
-                (text, _) => text.map(str::to_owned),
-            };
+            let start = first_prompt.map(|text| (format!("{launch_id}-start"), text.to_owned()));
+            let items = items.map(|items| (items.file_name(&launch_id), items.text));
+            let first_prompt = first_prompt_of(say_dir.as_deref(), start, items).await;
             crate::nmk_journal::record(&launch_path, NmkEvent::Start, journal);
             // Detached on purpose: the launch reports back through TerminalSpawned.
             drop(crate::task::spawn_blocking_on(&handle.clone(), move || {
@@ -625,8 +666,8 @@ impl WorkspaceRuntime {
             }));
         });
         let mut turns = crate::nmk_turn_loop::TurnLoop::default();
-        // The first prompt (an M's nudge) is input that feeds its first turn.
-        if first_prompt.is_some() {
+        // The first prompt (an M's nudge, the items) is input that feeds its first turn.
+        if first_prompt.is_some() || !telling.is_empty() {
             turns.input();
         }
         let view = self.slots[index].nmk.get_or_insert_default();
@@ -635,7 +676,7 @@ impl WorkspaceRuntime {
             id.to_owned(),
             LiveNode {
                 host: None,
-                input: Vec::new(),
+                dialogue: dialogue::Dialogue::new(telling.clone()),
                 generation,
                 kind,
                 provider,
@@ -651,7 +692,7 @@ impl WorkspaceRuntime {
                 spinning: false,
                 launched: std::time::Instant::now(),
                 unconnected: false,
-                telling: Default::default(),
+                telling: telling.into_iter().collect(),
                 role_text,
                 active_at: std::time::Instant::now(),
                 launch,

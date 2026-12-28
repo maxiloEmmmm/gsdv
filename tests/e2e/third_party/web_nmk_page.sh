@@ -145,9 +145,10 @@ def snapshot
   get("/api/nmk?#{URI.encode_www_form(workspace_id: @id)}")
 end
 
-# Lines typed into agent `id`'s terminal that contain `text`. Example: typed(t, 'm1', 'hi') -> 1.
+# Lines typed into agent `id`'s terminal, or its first prompt, that contain `text`. Example:
+# typed(t, 'm1', 'hi') -> 1.
 def typed(t, id, text)
-  t.rows(id, '.inputs').count { |row| row['via'] == 'terminal' && row['text'].include?(text) }
+  t.rows(id, '.inputs').count { |row| %w[argv terminal].include?(row['via']) && row['text'].include?(text) }
 end
 
 begin
@@ -271,6 +272,8 @@ begin
     t.check(action(type: 'open_ns', ns: 'main') == 200, 'open_ns accepted')
     sleep 2
     t.check(t.pids('c-main').empty? && t.events('start').none? { |row| row['agent'] == 'c-main' }, 'open_ns starts nothing', t.events('start'))
+    # Claude resumes slowly: it reads keys 4 s before its prompt, and the text still gets submitted.
+    t.trigger('c-main', '.slow', '4')
     code, = post('/api/nmk/agent/input', {workspace_id: @id, agent: 'c-main', text: 'hello c-main'})
     t.check(code == 200, 'c-main input accepted', code)
     t.wait_for('c-main started', 60) { t.pids('c-main').any? }
@@ -289,6 +292,8 @@ begin
       update if update['type'] == 'session_reset'
     end
     t.wait_for('c-main typed line', 60) { typed(t, 'c-main', 'hello c-main').positive? }
+    t.check(t.rows('c-main', '.inputs').last['text'] == 'hello c-main', 'that line alone', t.rows('c-main', '.inputs').last)
+    File.delete(t.peer('c-main', '.slow'))
     sleep 1
     t.check(typed(t, 'c-main', 'hello c-main') == 1, 'one typed line in c-main', t.rows('c-main', '.inputs'))
     t.check(t.pids('c-main').size == 1 && t.rows('c-main', '.sessions').size == 1, 'no second c-main launch', t.rows('c-main', '.sessions'))

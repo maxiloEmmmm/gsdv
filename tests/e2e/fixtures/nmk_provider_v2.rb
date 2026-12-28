@@ -40,6 +40,11 @@
 #     .no-status  while it exists at launch, the CLI knows no OSC 7501: it never reports a state
 #     .hold      while it exists at launch the CLI is not ready: the terminal stays in canonical
 #                mode, so gsdv holds typed input
+#     .slow      seconds: at launch the CLI reads keys at once but is at its prompt only then, as one
+#                that resumes a long session: until then it asks nothing, reports nothing, has no
+#                bracketed paste and takes what arrives, Enter included, as text of its prompt; the
+#                prompt of its command line starts its turn only then
+#     .deaf      N: the next N Enters are lost, their text stays in the prompt
 # Folder-wide: <folder>/reject-queue fails every `codex queue`; <folder>/fail-start-<suffix>
 # (an error line) makes the agent whose id ends with -<suffix> print it and exit 1 at launch;
 # <folder>/dialog-<id> (its text) holds agent <id> at launch like a trust or login dialog: it shows
@@ -99,9 +104,9 @@ end
 def record_input(prefix, via, text)
   text = text.dup.force_encoding('UTF-8').scrub
   row = {via: via, text: text, at: Time.now.utc.iso8601(6)}
-  # gsdv's own words are one line naming a file; the agent reads it. `shown` is that line.
-  if (file = text.strip[/Read this first: (\S.*)\z/, 1])
-    said = File.read(file, encoding: 'UTF-8')
+  # gsdv's own words are one line naming a file or two; the agent reads them. `shown` is that line.
+  if (files = text.strip[/Read this first: (\S.*)\z/, 1])
+    said = files.split(' and then ').map { |file| File.read(file, encoding: 'UTF-8') }.join("\n\n")
     row.merge!(text: text.sub(/Read this first: .*\z/m) { said }, shown: text.strip)
   end
   append_row(prefix + '.inputs', row)
@@ -330,15 +335,18 @@ publish(prefix + '.json', scope.merge(facts).to_json)
 File.open(prefix + '.pids', 'a') { |file| file.puts Process.pid }
 append_row(prefix + '.sessions', {thread: thread, resumed: !resume_arg.nil?})
 puts "#{kind} native session #{id}"
+slow = File.exist?(prefix + '.slow') ? File.read(prefix + '.slow').to_f : nil
 # Bracketed paste on, as the real CLIs: a paste arrives whole and only Enter submits it.
-print "\e[?2004h"
+print "\e[?2004h" unless slow
 
 turns = Queue.new
-first_prompt = argv_prompt(ARGV)
-if first_prompt
+# Take the prompt of the command line, once at the prompt.
+take_first_prompt = lambda do
+  next unless (first_prompt = argv_prompt(ARGV))
   record_input(prefix, 'argv', first_prompt)
   turns << [:prompt, first_prompt]
 end
+take_first_prompt.call unless slow
 if server
   Thread.new do
     loop do
@@ -452,13 +460,27 @@ Thread.new do
 end
 
 # Bytes typed into this terminal. Character mode like the real CLIs: gsdv holds typed input until
-# the child leaves canonical mode. Enter submits a line; a bracketed paste may span lines.
+# the child leaves canonical mode. Enter submits a line; a bracketed paste may span lines, and an
+# Enter read together with its end is taken as part of it. The prompt shows what is typed.
 require 'io/console'
 line = String.new(encoding: Encoding::BINARY)
 pending = String.new(encoding: Encoding::BINARY)
 pasting = false
 sleep 0.05 while File.exist?(prefix + '.hold')
 STDIN.raw! if STDIN.tty?
+composer = claude ? '❯ ' : '› '
+if slow
+  open_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + slow
+  while (left = open_at - Process.clock_gettime(Process::CLOCK_MONOTONIC)).positive?
+    next unless STDIN.wait_readable(left)
+    early = STDIN.readpartial(4096)
+    File.open(prefix + '.stdin', 'ab') { |file| file.write(early) }
+    line << early.b
+  end
+  print "\e[?2004h"
+  take_first_prompt.call
+end
+print "#{composer}#{line.dup.force_encoding('UTF-8').scrub.tr("\r\n\e", ' ')}"
 if claude
   print "\e]7501;?\a" unless silent
 else
@@ -469,12 +491,15 @@ loop do
   report.call('idle') if !claude && state == 'done'
   File.open(prefix + '.stdin', 'ab') { |file| file.write(bytes) }
   pending << bytes.b
+  shown = String.new(encoding: Encoding::BINARY)
+  pasted = false
   until pending.empty?
     if pending.start_with?("\e[200~")
       pasting = true
       pending.slice!(0, 6)
     elsif pending.start_with?("\e[201~")
       pasting = false
+      pasted = true
       pending.slice!(0, 6)
     elsif pending.start_with?("\e]7501;")
       # The terminal's answer: it supports status reports.
@@ -488,16 +513,24 @@ loop do
       break # an escape cut by the read: wait for its rest
     else
       char = pending.slice!(0)
-      if !pasting && (char == "\r" || char == "\n")
+      if !pasting && !pasted && (char == "\r" || char == "\n")
+        deaf = File.exist?(prefix + '.deaf') ? File.read(prefix + '.deaf').to_i : 0
+        if deaf.positive?
+          publish(prefix + '.deaf', (deaf - 1).to_s)
+          next
+        end
+        shown << "\r\n#{composer}".b
         text = line.dup.force_encoding('UTF-8').scrub
         record_input(prefix, 'terminal', text)
         turns << [:line, text]
         line = String.new(encoding: Encoding::BINARY)
       else
         line << char
+        shown << char if char.ord >= 32 && char.ord != 127
       end
     end
   end
+  STDOUT.write(shown) unless shown.empty?
 rescue EOFError
   break
 end

@@ -15,7 +15,11 @@
 #   7. the repository's N activates a task: what is asked about its steps comes to it, item after item,
 #      also about the step with an N of its own, and no N appears; another N edits one step: what is
 #      asked about that step from then on is its, the rest and the earlier item stay; it activates the
-#      task again (no mail to the M): the new items of both steps are its.
+#      task again (no mail to the M): the new items of both steps are its;
+#   8. an N that is not running and resumes slowly (it reads keys seconds before its prompt): the click
+#      starts it with the items in its first prompt, nobody presses Enter; an item clicked while it is
+#      still starting is typed and submitted once it is at its prompt; of a running one that loses an
+#      Enter the line is submitted all the same, and when it stays there a toast says so.
 # Example: tests/e2e/third_party/nmk_pending_flow.sh [path/to/gsdv]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -45,7 +49,7 @@ NmkV2Tui.run('pending-flow', LEDGER) do |t|
   ask.('列名用中文还是英文？', '--change', changes[0])
   ask.('要不要再加一个 M？')
   t.saved('d1 d2 d3 pending') { |l| %w[d1 d2 d3].all? { |id| l.dig('questions', id, 'state', 'state') == 'pending' } }
-  given = ->(id) { t.rows(id, '.inputs').select { |row| row['via'] == 'terminal' && row['text'].include?('待确认里有') } }
+  given = ->(id) { t.rows(id, '.inputs').select { |row| %w[argv terminal].include?(row['via']) && row['text'].include?('待确认里有') } }
   answered = ->(id) { t.ledger.dig('questions', id, 'state', 'state') == 'answered' }
 
   # 1.
@@ -199,6 +203,48 @@ NmkV2Tui.run('pending-flow', LEDGER) do |t|
   end
   t.check(t.run(repository, ['answer', daily, '九点'])['status'].zero? && ns.() == count, 'the earlier one is still its', ns.())
   puts 'ok another N sends a step, then the task out again: what is asked from then on is its'
+
+  # 8.
+  asked = lambda do |text|
+    ask.(text, '--change', changes[4])
+    t.saved(text) { |l| l['questions'].any? { |_, one| one['text'] == text } }['questions'].find { |_, one| one['text'] == text }.first
+  end
+  cold = asked.('冷启动吗？')
+  t.trigger(n, '.slow', '6')
+  t.restart
+  sizes = given.(n).size
+  turns = t.events('busy').count { |event| event['agent'] == n }
+  t.keys('F7')
+  t.click_text(/#{cold} m1 /)
+  t.wait_for('it starts', 60) { t.pids(n).size.positive? && File.exist?(t.peer(n, '.json')) && t.alive?(t.pids(n).last) }
+  early = asked.('还在启动吗？')
+  t.keys('F7')
+  t.click_text(/#{early} m1 /)
+  t.check(given.(n).size == sizes, 'not at its prompt yet', given.(n).last)
+  first = t.wait_for('the first item', 60) { given.(n)[sizes] }
+  t.check(first['via'] == 'argv' && first['shown'].match?(%r{\ARead this first: /\S+/say/#{n}-#{cold}\.md\z}), 'in the prompt it was started with', first)
+  second = t.wait_for('the second item', 60) { given.(n)[sizes + 1] }
+  t.check(second['via'] == 'terminal' && second['shown'].match?(%r{\ARead this first: /\S+/say/#{n}-#{early}\.md\z}), 'typed alone and submitted', second)
+  t.saved('both told') { |l| [cold, early].all? { |id| l.dig('agents', n, 'told').include?(id) } }
+  t.wait_for('a turn for each', 30) { t.events('busy').count { |event| event['agent'] == n } >= turns + 2 }
+  t.wait_for('idle', 30) { !t.busy?(n) }
+  puts 'ok a slow start: the item it is started for is its first prompt, one clicked meanwhile follows by itself'
+
+  t.trigger(n, '.deaf', '1')
+  lost = asked.('丢了一次回车？')
+  t.click_text(/#{lost} m1 /)
+  t.wait_for('the item after a lost Enter', 30) { given.(n).size == sizes + 3 }
+  t.saved('it is told') { |l| l.dig('agents', n, 'told').include?(lost) }
+  t.wait_for('idle', 30) { !t.busy?(n) }
+  t.trigger(n, '.deaf', '9')
+  deaf = asked.('一直没有反应？')
+  t.click_text(/#{deaf} m1 /)
+  t.find_text(/#{n}：发给它的/)
+  t.check(given.(n).size == sizes + 3 && !t.ledger.dig('agents', n, 'told').include?(deaf), 'not told', given.(n).last)
+  t.trigger(n, '.deaf', '0')
+  t.keys('Enter')
+  t.wait_for('the user submits it', 30) { given.(n).size == sizes + 4 }
+  puts 'ok a lost Enter goes again; a line that starts no turn is named in a toast'
   puts 'PASS nmk_pending_flow'
 end
 RUBY
