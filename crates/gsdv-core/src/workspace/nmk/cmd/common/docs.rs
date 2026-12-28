@@ -1,7 +1,8 @@
 //! `docs [NODE] [--ns NS] [--all]`: the document tree ([`crate::nmk_tree`]), unfinished nodes
 //! unless `--all`, each with the M it belongs to (own assignment or inherited from the nearest
 //! assigned ancestor), its open changes and what is in flight under it. NODE shows its subtree;
-//! `--ns` keeps the nodes of that NS ([`Row::in_ns`]).
+//! `--ns` keeps the nodes of that NS ([`Row::of_ns`]). What the user took off tab N shows only with
+//! `--all`, marked, or when NODE is one of it.
 use super::super::{Handled, Out, refuse};
 use super::fmt;
 use super::view::View;
@@ -34,7 +35,9 @@ pub(super) fn run(view: &View, node: Option<&str>, ns: Option<&str>, all: bool) 
             false
         })
     };
-    let in_ns = |row: &Row| ns.as_deref().is_none_or(|ns| row.in_ns(ns));
+    let in_ns = |row: &Row| ns.as_deref().is_none_or(|ns| row.of_ns(ns));
+    let off = |row: &Row| row.unlisted_from(ns.as_deref().unwrap_or(&row.ns));
+    let hide = !all && root.is_none_or(|root| !off(&rows[root]));
     // M whose unclaimed changes are stalled (停摆), so their lines say so.
     let stalled: Vec<String> = view
         .m_rows(None)
@@ -42,7 +45,9 @@ pub(super) fn run(view: &View, node: Option<&str>, ns: Option<&str>, all: bool) 
         .filter(|row| row.stall)
         .map(|row| row.id)
         .collect();
-    let shown = visible(&rows, |row| (all || row.unfinished()) && in_ns(row));
+    let shown = visible(&rows, |row| {
+        (all || row.unfinished()) && in_ns(row) && !(hide && off(row))
+    });
     let mut text = format!(
         "文档 · {}{}",
         if all {
@@ -61,6 +66,9 @@ pub(super) fn run(view: &View, node: Option<&str>, ns: Option<&str>, all: bool) 
         }
         let indent = "  ".repeat(row.depth.saturating_sub(depth0));
         text.push_str(&format!("\n{indent}{}", line(row)));
+        if off(row) {
+            text.push_str(" · 已从 N 列表移除");
+        }
         for flight in &row.flights {
             text.push_str(&format!(
                 "\n{indent}  {}",
@@ -72,9 +80,20 @@ pub(super) fn run(view: &View, node: Option<&str>, ns: Option<&str>, all: bool) 
     if listed.is_empty() {
         text.push_str("\n（没有）");
     }
+    let lists = view.ledger.unlisted.iter();
+    let removed: Vec<&str> = lists
+        .filter(|(one, _)| root.is_none() && ns.as_ref().is_none_or(|ns| ns == *one))
+        .flat_map(|(_, tops)| tops.iter().map(String::as_str))
+        .collect();
+    if !removed.is_empty() {
+        text.push_str(&format!(
+            "\n已从 N 列表移除：{}（`relist` 放回）",
+            removed.join("、")
+        ));
+    }
     Ok(Out {
         text,
-        json: json!({"rows": listed}),
+        json: json!({"rows": listed, "removed": removed}),
     })
 }
 

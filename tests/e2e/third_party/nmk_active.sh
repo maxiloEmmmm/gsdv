@@ -10,7 +10,11 @@
 #   3. `deactivate`: the open change stops, its question is withdrawn, `ask`, `result` and `declare` are
 #      refused; `activate` on the one step goes on with it, the other stays inactive;
 #   4. the menu of the task's row begins and stops it; a 待确认 item given to its agent reads "in talk";
-#   5. the ledger of an older gsdv: nothing is active, the open change stops, its question goes, its M
+#   5. a row taken off tab N by its menu: its N stops, it stands under "Removed", the menu there puts it
+#      back and its N goes on in the same session; `unlist` / `relist` in a dialogue; refused with an open
+#      change or for a document that is not the N's; a direct commit leaves it off, `activate` brings it
+#      back;
+#   6. the ledger of an older gsdv: nothing is active, the open change stops, its question goes, its M
 #      is not started.
 # Example: tests/e2e/third_party/nmk_active.sh [path/to/gsdv]
 set -eu
@@ -137,6 +141,57 @@ NmkV2Tui.run('active', LEDGER) do |t|
   t.find_text(/d2 in talk m1:k1 第一件？/)
   t.find_text(/d3 in talk m1:k1 第二件？/)
   puts 'ok the menu of the row; both items in talk after one click'
+
+  # What the user no longer cares about.
+  draft = 'workspace#p001/t002'
+  menu = lambda do |pattern, entry|
+    x, y, = t.find_text(pattern)
+    t.right_click(x + 2, y)
+    t.click_text(entry)
+  end
+  menu.(/ export .*>_/, 'Remove from the N list')
+  t.find_text('还有在途变更 c1')
+  t.check(!t.ledger.key?('unlisted'), 'refused', t.ledger['unlisted'])
+  t.open_doc_n('main', 'draft')
+  n = t.saved('the N of draft') { |l| l['agents'].any? { |_, a| a['node'] == draft } }['agents'].find { |_, a| a['node'] == draft }.first
+  t.wait_for('its session') { t.ledger.dig('agents', n, 'sessions') }
+  session = t.ledger.dig('agents', n, 'sessions')
+  row = t.run(n, ['unlist', TASK])
+  t.check(row['status'] == 1 && row['err'].include?('不在你这份文档下面'), 'an N removes only its own', row)
+  t.keys('F7')
+  menu.(/ draft .*>_/, 'Remove from the N list')
+  t.saved('off the list') { |l| l['unlisted'] == {'main' => [draft]} }
+  t.wait_for('its N stopped') { t.events('stop').any? { |one| one['agent'] == n && one['reason'] == 'taken off the list' } }
+  t.find_text('▸ Removed (1)')
+  t.check(!t.screen.split('Pending (').first.match?(/ draft .*>_/), 'its row is gone', t.screen)
+  t.click_text(/▸ Removed \(1\)/)
+  menu.(/ Root \/ draft .*>_/, 'Put back in the list')
+  t.saved('back') { |l| !l.key?('unlisted') }
+  t.open_doc_n('main', 'draft')
+  t.wait_for('the N goes on') { t.events('start').count { |one| one['agent'] == n } == 2 }
+  t.check(t.ledger.dig('agents', n, 'sessions') == session, 'the same session', t.ledger.dig('agents', n))
+  t.keys('F7')
+  puts 'ok the menu takes a row off tab N and puts it back, its N in the same session'
+
+  row = t.run('c-main', ['unlist', draft, TASK])
+  t.check(row['status'].zero? && row['out'].include?("移除了 #{draft}「draft」") && row['out'].match?(/没移除 #{TASK}：.*c1：先说不做/), 'one of two', row)
+  t.check(t.run('c-main', ['unlist', TASK])['status'] == 1, 'all refused')
+  docs = t.run('c-main', ['docs'])['out']
+  t.check(!docs.match?(/^ *#{draft}/) && docs.include?("已从 N 列表移除：#{draft}"), 'docs', docs)
+  t.check(t.run('c-main', ['docs', '--all'])['out'].match?(/#{draft}「draft」.* · 已从 N 列表移除/), 'docs --all marks it')
+  t.check(!t.run('c-main', ['todo'])['out'].include?('只有想法'), 'todo')
+  t.check(t.run('c-main', ['relist', draft])['status'].zero?, 'relist')
+  t.saved('listed again') { |l| !l.key?('unlisted') }
+  t.run('c-main', ['unlist', draft])
+  t.saved('off again') { |l| l['unlisted'] == {'main' => [draft]} }
+  t.add_files('gsdv-spec/ps/p001.shop/t002.task-draft.md' => "# draft\n\n草稿。\n\n## [ ]bbbbb1 只有想法\n\n想法。\n\n### 需要验证如下\n#### 想法 case\n可用。\n")
+  t.keys('-l', "\e[I")
+  t.wait_for('the commit is seen') { !t.run('c-main', ['docs', '--all'])['out'].match?(/只有想法.*缺验收/) }
+  t.check(t.ledger['unlisted'] == {'main' => [draft]}, 'a direct commit leaves it off', t.ledger['unlisted'])
+  row = t.run('c-main', ['activate', draft])
+  t.check(row['status'].zero?, 'begun', row)
+  t.saved('it is back') { |l| !l.key?('unlisted') && l['doc_active'][draft] }
+  puts 'ok unlist, relist and what brings a row back'
 
   # (Unread mail would start m1.)
   t.run('m1', ['inbox'])

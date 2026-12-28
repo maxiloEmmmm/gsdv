@@ -137,7 +137,8 @@ impl Ledger {
     /// Example: baseline {s1: 1} and a load of the same repo with {s1: 2, s2: 5} -> {changed:
     /// [s1], added: [s2]}; a repository read for the first time, or from another branch that
     /// lacks s1 -> nothing of it; one recorded as bare on that branch before -> all its nodes
-    /// added. A document written for an agent notes that agent's NS while no M owns it.
+    /// added. A document written for an agent notes that agent's NS while no M owns it, and is listed
+    /// again.
     pub fn see_docs(&mut self, load: DocsRead) -> DocDiff {
         let DocsRead {
             read,
@@ -204,6 +205,7 @@ impl Ledger {
             {
                 seen.ns = ns;
             }
+            self.list_again(&node, false, None);
         }
         diff
     }

@@ -1,5 +1,5 @@
 //! Parsing of the main dialogue's own commands: `ns|n|m new`, bind, unbind, answer, assign,
-//! `activate|deactivate`, `m stop|start` (an N shares all but the first and last).
+//! `activate|deactivate`, `unlist|relist`, `m stop|start` (an N shares all but the first and last).
 use super::{AnswerBody, AssignTo, Command, NewWhat};
 use anyhow::{Result, anyhow};
 
@@ -53,6 +53,15 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
         ("activate" | "deactivate", _) => {
             Err(anyhow!("expected `{verb} NODE`, e.g. {verb} shop#p1/t1"))
         }
+        ("unlist" | "relist", items @ [_, ..]) if !items.iter().any(|one| one.starts_with('-')) => {
+            Ok(Command::Listing {
+                items: items.iter().map(|one| text(one)).collect(),
+                on: *verb == "relist",
+            })
+        }
+        ("unlist" | "relist", _) => Err(anyhow!(
+            "expected `{verb} NODE|N…`, e.g. {verb} shop shop#p1/t1 n4"
+        )),
         ("assign", [node, "--new", name]) => Ok(Command::Assign {
             node: text(node),
             to: AssignTo::New(text(name)),

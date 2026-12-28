@@ -33,7 +33,7 @@ impl GsdvGuiApp {
         };
         let language = self.ctl.app_language;
         let on = (agent.as_deref(), node.as_deref());
-        let tiles = super::app_quick_tiles::nmk_tiles(model, on, language);
+        let tiles = super::app_quick_tiles::nmk_tiles(model, on, &self.nmk.ns, language);
         self.quick_under = Under::Tiles(tiles);
     }
 }

@@ -83,7 +83,7 @@ impl WorkspaceRuntime {
     }
 
     /// The user came back to `tab` of NS `ns`: the agent last opened of it, for the front end to
-    /// open; None when nothing was, or it is gone or in the center already. An M that does not run
+    /// open; None when nothing was, or it is gone, off the list or in the center already. An M that does not run
     /// was stopped on purpose, so it stays so. The rows above the document of an N unfold, so that its
     /// row shows. Example: n5 opened, then m1 from tab M, now (…, "main", N) -> Some("n5"); (…,
     /// Documents) -> None.
@@ -95,7 +95,14 @@ impl WorkspaceRuntime {
             return None;
         }
         let shown = view.center.agent() == Some(id.as_str());
-        let node = self.nmk_ledger(index).ok()?.agents.get(&id)?.node.clone();
+        let ledger = self.nmk_ledger(index).ok()?;
+        let node = ledger.agents.get(&id)?.node.clone();
+        if ledger
+            .unlisted_by(node.as_deref().unwrap_or(&id), ns)
+            .is_some()
+        {
+            return None;
+        }
         if let Some(node) = node {
             self.nmk_unfold_above(index, &node);
         }

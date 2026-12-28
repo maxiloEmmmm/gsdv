@@ -700,7 +700,7 @@ impl NmkTui {
     /// Example: `⋯` of m1 -> [Restart, …, Overview, …] at the next [`Self::take_menu`].
     fn ask_menu(&mut self, on: (Option<&str>, Option<&str>), app: &WorkspaceApp) {
         if let Some(model) = &self.model {
-            self.asked = Some(nmk_menu::items(app, model, on));
+            self.asked = Some(nmk_menu::items(app, model, on, &self.side.ns));
         }
     }
 
@@ -746,7 +746,8 @@ impl NmkTui {
             let agent = under.clone().find_map(|(_, hit)| self.agent_of(hit));
             (agent, under.find_map(|(_, hit)| node_of(hit)))
         };
-        Some(nmk_menu::items(app, model, (agent.as_deref(), node)))
+        let on = (agent.as_deref(), node);
+        Some(nmk_menu::items(app, model, on, &self.side.ns))
     }
 
     /// Queue an action for the runtime. Example: OpenNs("main") -> RuntimeEvent::Action.

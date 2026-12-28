@@ -2,7 +2,8 @@
 //! talks about it, then the N of no document. Repositories and projects start open, tasks and
 //! `docs/` folders closed; what the user turned is in [`NmkFolds`]. A closed row says what is under
 //! it ([`Below`]). What is finished shows in its place only while the box on the first line is
-//! ticked.
+//! ticked. What the user took off stands under a folded line at the end ([`super::removed`]).
+use super::removed::{Removed, removed};
 use super::title::node_title;
 use super::{DocKind, NRow, NmkView, NsView};
 use crate::data::{AppLanguage, WorkspaceActivity};
@@ -28,6 +29,8 @@ pub struct NTab {
     all: Vec<bool>,
     /// Its N of no document, e.g. ["n1"]: created by name, or their document is gone.
     pub others: Vec<String>,
+    /// What the user took off it.
+    pub removed: Vec<Removed>,
 }
 
 /// What is under a closed row, e.g. a task with 7 steps to do, one developing: {steps: 7, state:
@@ -119,7 +122,7 @@ impl NLine {
 
 /// How the lines are folded.
 #[derive(Clone, Copy)]
-enum Folds<'a> {
+pub(super) enum Folds<'a> {
     /// As the user turned them: rows under a closed one are left out.
     Turned(&'a NmkFolds),
     /// Every line, each marked with how it starts, for a front end that folds by itself.
@@ -129,7 +132,7 @@ enum Folds<'a> {
 impl Folds<'_> {
     /// Whether the lines under row `key`, which starts `start`, are listed. Example: (All, a task) ->
     /// true.
-    fn lists(self, key: &str, start: bool) -> bool {
+    pub(super) fn lists(self, key: &str, start: bool) -> bool {
         match self {
             Self::Turned(folds) => folds.n_open(key, start),
             Self::All => true,
@@ -137,7 +140,7 @@ impl Folds<'_> {
     }
 
     /// The fold mark of that row. Example: (All, a task) -> false, closed.
-    fn mark(self, key: &str, start: bool) -> bool {
+    pub(super) fn mark(self, key: &str, start: bool) -> bool {
         match self {
             Self::Turned(folds) => folds.n_open(key, start),
             Self::All => start,
@@ -167,7 +170,9 @@ impl NTab {
     /// others: ["n1"]}.
     pub(super) fn of(tree: &[Row], ledger: &Ledger, ns: &str) -> Self {
         let listed = |finished: bool| {
-            let wanted = |row: &Row| !row.reference && (finished || row.unfinished());
+            let wanted = |row: &Row| {
+                !row.reference && (finished || row.unfinished()) && !row.unlisted_from(ns)
+            };
             // A step of the NS shows its task, whoever that belongs to.
             let mut shown = visible(tree, |row| wanted(row) && row.in_ns(ns));
             for (at, row) in tree.iter().enumerate() {
@@ -187,12 +192,18 @@ impl NTab {
             .filter(|(id, agent)| {
                 agent.role == AgentRole::N
                     && agent.ns == ns
+                    && ledger.unlisted_by(id, ns).is_none()
                     && !tree.iter().any(|row| row.n.as_ref() == Some(*id))
             })
             .map(|(id, _)| id.clone())
             .collect();
         others.sort_by_key(|id| crate::nmk_read::serial(id));
-        Self { open, all, others }
+        Self {
+            open,
+            all,
+            others,
+            removed: removed(tree, ledger, ns),
+        }
     }
 }
 
@@ -224,7 +235,8 @@ impl NmkView {
         self.n_lines_folded(ns, Folds::All, language)
     }
 
-    /// The lines with `folds`: the box, the documents with their `docs/` folders, the other N.
+    /// The lines with `folds`: the box, the documents with their `docs/` folders, the other N, what
+    /// was taken off.
     fn n_lines_folded(&self, ns: &NsView, folds: Folds<'_>, language: AppLanguage) -> Vec<NLine> {
         let tab = &ns.n_tab;
         let listed = match folds.lists(DONE_KEY, false) {
@@ -278,24 +290,27 @@ impl NmkView {
                 }
             }));
         }
-        let center = self.center.agent();
-        lines.extend(tab.others.iter().filter_map(|id| {
-            let n = self.n_row(id)?;
-            Some(NLine {
-                text: format!("{} · {}", n.id, n.label),
-                key: n.id.clone(),
-                n: Some(n.clone()),
-                title: format!("N · {}", n.label),
-                shown: (center == Some(id)).then_some(Shown::Here),
-                ..NLine::default()
-            })
-        }));
+        lines.extend(tab.others.iter().filter_map(|id| self.agent_line(id)));
+        lines.extend(self.removed_lines(tab, folds, language));
         lines
+    }
+
+    /// The line of N `id`, which has no document. Example: "n1" -> "n1 · ui"; gone -> None.
+    pub(super) fn agent_line(&self, id: &str) -> Option<NLine> {
+        let n = self.n_row(id)?;
+        Some(NLine {
+            text: format!("{} · {}", n.id, n.label),
+            key: n.id.clone(),
+            n: Some(n.clone()),
+            title: format!("N · {}", n.label),
+            shown: (self.center.agent() == Some(id)).then_some(Shown::Here),
+            ..NLine::default()
+        })
     }
 
     /// The line of the document or step at row `at` of the tree, folded as `fold` says. Example: a
     /// closed task with 7 steps to do -> {text: "导出", fold: Some(false), below: {steps: 7}}.
-    fn document_line(
+    pub(super) fn document_line(
         &self,
         tab: &NTab,
         at: usize,

@@ -133,7 +133,7 @@ fn docs_section(md: &mut String, view: &View) {
         return;
     }
     let rows = rows(view.requirements, view.ledger, view.graph);
-    let shown = visible(&rows, |row| row.unfinished());
+    let shown = visible(&rows, |row| row.unfinished() && row.in_ns(&row.ns));
     md.push_str("\n## 文档（未完成）\n\n");
     for (_, row) in rows.iter().enumerate().filter(|(at, _)| shown[*at]) {
         let owner = row.owner.as_ref().map_or("未指定 M".to_owned(), |owner| {

@@ -173,8 +173,10 @@ pub fn build(source: &OverviewSource<'_>) -> Overview {
     }
     let mut count: HashMap<&str, (usize, usize)> = HashMap::new();
     for step in source.requirements {
-        if step.kind == WorkflowAgentTargetKind::Step {
-            let (done, all) = count.entry(ledger.ns_of(&step.spec_id)).or_default();
+        let ns = ledger.ns_of(&step.spec_id);
+        let listed = ledger.unlisted_by(&step.spec_id, ns).is_none();
+        if step.kind == WorkflowAgentTargetKind::Step && listed {
+            let (done, all) = count.entry(ns).or_default();
             *done += usize::from(step.completed);
             *all += 1;
         }

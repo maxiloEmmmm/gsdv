@@ -1,8 +1,8 @@
 //! N's commands: the document commands ([`super::doc`]: spec writes, fact, branch, amend,
 //! cancel), and what the user agreed to in its conversation: an M for its documents
-//! ([`super::hand`]), its own bindings; and the 待确认 items of its document ([`super::answer`]). An
+//! ([`super::hand`]), rows off its list ([`super::listing`]), its own bindings; and the 待确认 items of its document ([`super::answer`]). An
 //! N never raises one.
-use super::{Caller, Handled, Later, answer, doc, hand, not_yours, refuse};
+use super::{Caller, Handled, Later, answer, doc, hand, listing, not_yours, refuse};
 use crate::nmk_cli::Command;
 use crate::workspace::nmk::WorkspaceRuntime;
 
@@ -20,6 +20,7 @@ pub(super) fn handle(
             Command::Answer { id, body } => answer::run(rt, caller, id, body, later),
             Command::Assign { node, to } => hand::assign(rt, caller, &node, to),
             Command::Activate { node, on } => hand::activate(rt, caller, &node, on),
+            Command::Listing { items, on } => listing::run(rt, caller, items, on),
             Command::Bind { n, m } => hand::bind(rt, caller, &n, &m, true),
             Command::Unbind { n, m } => hand::bind(rt, caller, &n, &m, false),
             other => Err(not_yours(&other, caller)),

@@ -1,7 +1,9 @@
 //! The main dialogue's commands: what the user agreed to in its conversation (`ns|n|m new`,
-//! `m stop|start`, and [`super::hand`]: assign, bind), answer ([`super::answer`]), withdraw, and
+//! `m stop|start`, [`super::hand`]: assign, bind, [`super::listing`]), answer ([`super::answer`]), withdraw, and
 //! the document commands it shares with N ([`super::doc`]).
-use super::{Caller, Handled, Later, Out, answer, doc, hand, ledger_error, not_yours, refuse};
+use super::{
+    Caller, Handled, Later, Out, answer, doc, hand, ledger_error, listing, not_yours, refuse,
+};
 use crate::nmk_cli::{Command, NewWhat};
 use crate::nmk_ledger::{AgentRole, MAIN_NS, main_agent_id};
 use crate::workspace::nmk::{StopM, WorkspaceRuntime};
@@ -34,6 +36,7 @@ pub(super) fn handle(
         Command::Withdraw { id, reason } => withdraw(rt, caller, &id, &reason),
         Command::Assign { node, to } => hand::assign(rt, caller, &node, to),
         Command::Activate { node, on } => hand::activate(rt, caller, &node, on),
+        Command::Listing { items, on } => listing::run(rt, caller, items, on),
         Command::MStop { m, force } => m_stop(rt, caller, &m, force),
         Command::MStart { m } => m_start(rt, caller, &m),
         other => Err(not_yours(&other, caller)),

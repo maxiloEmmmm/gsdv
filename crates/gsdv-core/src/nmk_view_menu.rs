@@ -1,5 +1,5 @@
 //! The menu of the NMK view, one for the TUI and the GUI: what can be done to the agent it opens
-//! on (begin or leave alone a document; restart, new session, stop of an agent), then to the workspace (overview, role settings, new NS,
+//! on (begin or leave alone a document, take it off tab N or put it back; restart, new session, stop of an agent), then to the workspace (overview, role settings, new NS,
 //! pause), each with the question a front end asks first.
 use super::{NmkAction, NmkView};
 use crate::data::AppLanguage;
@@ -41,7 +41,7 @@ pub struct MenuEntry {
 
 impl MenuEntry {
     /// An entry the runtime carries out at once. Example: act("Overview", OpenOverview).
-    fn act(label: &'static str, action: NmkAction) -> Self {
+    pub(super) fn act(label: &'static str, action: NmkAction) -> Self {
         Self {
             op: MenuOp::Act(action),
             label,
@@ -52,14 +52,15 @@ impl MenuEntry {
 
 impl NmkView {
     /// The menu opened on `agent`'s row or terminal and on the row of document `node` (None:
-    /// elsewhere in the view) in groups, a separator between them. Example: on an inactive task with
-    /// n3 -> [[开始做], [Restart, …], [Overview, …]]; on m1 -> [[Restart, New session…, Stop], [Overview, Role
+    /// elsewhere in the view) while NS `ns` shows, in groups, a separator between them. Example: on an
+    /// inactive task with n3 -> [[开始做, 从 N 列表移除], [Restart, …], [Overview, …]]; on m1 -> [[Restart, New session…, Stop], [Overview, Role
     /// settings, New NS, Pause workspace]]; elsewhere while paused -> [[Overview, Role settings,
     /// New NS, Confirm resume]].
     pub fn menu(
         &self,
         agent: Option<&str>,
         node: Option<&str>,
+        ns: &str,
         language: AppLanguage,
     ) -> Vec<Vec<MenuEntry>> {
         let tr = |source: &'static str| i18n::text(language, source);
@@ -97,6 +98,11 @@ impl NmkView {
                 on: !row.active,
             };
             document.push(MenuEntry::act(tr(label), action));
+        }
+        // An N opened from another NS is listed in its own.
+        let home = agent.and_then(|id| self.ns.iter().find(|ns| ns.n.iter().any(|n| n.id == id)));
+        if let Some(ns) = home.or_else(|| self.ns(ns)) {
+            document.extend(self.listing_entry(ns, (row, agent), language));
         }
         // The row of a document is also its N's.
         let agent = agent.or(row.and_then(|row| row.n.as_deref()));

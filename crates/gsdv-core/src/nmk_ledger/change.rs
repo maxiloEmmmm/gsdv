@@ -72,7 +72,7 @@ impl Change {
 }
 
 impl Ledger {
-    /// Open a change for an M and return its ID. Example: ("m1", "shop#p1/t1/a1b2c3",
+    /// Open a change for an M and return its ID; its step is listed again. Example: ("m1", "shop#p1/t1/a1b2c3",
     /// "导出按钮", at) -> "c1" on branch "nmk/main/c1".
     pub fn open_change(
         &mut self,
@@ -88,7 +88,7 @@ impl Ledger {
         let id = format!("c{}", self.serials.change);
         let change = Change {
             branch: format!("nmk/{ns}/{id}"),
-            ns,
+            ns: ns.clone(),
             m: m.to_owned(),
             node: node.to_owned(),
             text: text.to_owned(),
@@ -108,6 +108,7 @@ impl Ledger {
             tick_pending: false,
         };
         self.changes.insert(id.clone(), change);
+        self.list_again(node, false, Some(&ns));
         Ok(id)
     }
 }

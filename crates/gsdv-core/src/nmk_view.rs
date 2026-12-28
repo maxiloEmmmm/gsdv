@@ -25,6 +25,8 @@ mod menu;
 mod n_tab;
 #[path = "nmk_view_ns.rs"]
 mod ns_line;
+#[path = "nmk_view_removed.rs"]
+mod removed;
 #[path = "nmk_view_title.rs"]
 mod title;
 pub use docs::{DocKind, DocLine};
@@ -32,6 +34,7 @@ pub use menu::{AgentOp, MenuEntry, MenuOp};
 pub(crate) use n_tab::starts_open;
 pub use n_tab::{Below, DONE_KEY, NLine, NTab, Shown};
 pub use ns_line::NsLines;
+pub use removed::{REMOVED_KEY, Removed};
 pub use title::AgentTitle;
 
 /// Newest document changes the view keeps, e.g. 30.
@@ -104,6 +107,7 @@ impl NmkAction {
             Self::SaveDoc { .. }
             | Self::NewNs { .. }
             | Self::SetActive { .. }
+            | Self::SetListed { .. }
             | Self::Pause
             | Self::ResumePause
             | Self::SaveSettings(_) => false,
@@ -158,6 +162,16 @@ pub enum NmkAction {
         /// The spec node; what is under it goes along.
         node: String,
         /// Begin it; false leaves it alone.
+        on: bool,
+    },
+    /// 「从 N 列表移除」 / 「放回列表」 in the menu of a row of tab N, e.g. {ns: "main", key:
+    /// "shop#p1/t1", on: false}.
+    SetListed {
+        /// The NS whose tab it is.
+        ns: String,
+        /// The spec node, with what is under it, or the ID of an N without a document.
+        key: String,
+        /// List it again; false takes it off.
         on: bool,
     },
     /// Click on a 待确认 item: the flow of docs/nmk-v2.md §6, e.g. Pending("d155").
@@ -492,6 +506,10 @@ fn ns_view(source: &ViewSource<'_>, tree: &[Row], id: &str) -> NsView {
         .changes
         .iter()
         .filter(|(_, change)| change.ns == id && change.is_open())
+        // One stopped with a document taken off the lists goes with it.
+        .filter(|(_, change)| {
+            change.paused_at.is_none() || ledger.unlisted_by(&change.node, id).is_none()
+        })
         .map(|(change_id, change)| flight(ledger, change_id, change))
         .collect();
     in_flight.sort_by_key(|flight| serial(&flight.change));

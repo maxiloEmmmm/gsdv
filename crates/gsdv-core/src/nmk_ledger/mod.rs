@@ -21,6 +21,7 @@ mod question;
 mod round;
 mod routing;
 pub mod store;
+mod unlisted;
 mod wait;
 mod which_m;
 mod worktree;
@@ -79,6 +80,10 @@ pub struct Ledger {
     /// about it go back to that agent. Written by `dispatch.rs`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub dispatched: BTreeMap<String, Dispatched>,
+    /// What the user took off the lists of an NS, by NS: documents, with everything under them, and N
+    /// without one, e.g. {"main": ["n4", "shop#p1/t1"]}. Written by `unlisted.rs`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unlisted: BTreeMap<String, BTreeSet<String>>,
     /// Changes by ID, e.g. "c34". Created by `change.rs` (`open_change`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub changes: BTreeMap<String, Change>,
@@ -150,6 +155,7 @@ impl Default for Ledger {
             doc_owner: BTreeMap::new(),
             doc_active: BTreeMap::new(),
             dispatched: BTreeMap::new(),
+            unlisted: BTreeMap::new(),
             changes: BTreeMap::new(),
             declarations: BTreeMap::new(),
             worktrees: BTreeMap::new(),
@@ -201,3 +207,5 @@ mod ns_test;
 mod question_test;
 #[cfg(test)]
 mod store_test;
+#[cfg(test)]
+mod unlisted_test;

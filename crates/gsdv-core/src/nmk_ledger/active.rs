@@ -107,11 +107,15 @@ impl Ledger {
     }
 
     /// The user begins `node` and everything under it, or leaves it alone; what was said below it
-    /// before no longer counts. Example: ("shop#p1/t1", true) with a1 left alone -> a1 too.
+    /// before no longer counts. What begins is listed again. Example: ("shop#p1/t1", true) with a1
+    /// left alone -> a1 too.
     pub fn set_active(&mut self, node: &str, on: bool) {
         self.doc_active.retain(|id, _| !at_or_below(id, node));
         if self.active(node) != on {
             self.doc_active.insert(node.to_owned(), on);
+        }
+        if on {
+            self.list_again(node, true, None);
         }
     }
 

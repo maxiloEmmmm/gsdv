@@ -133,6 +133,19 @@ impl WorkspaceRuntime {
                 });
                 (node, result)
             }
+            NmkAction::SetListed { ns, key, on } => {
+                let result = self.nmk_set_listed(index, &ns, &key, on, None);
+                // The refusal names the row itself.
+                let name = result?;
+                let text = match on {
+                    false => {
+                        format!("「{name}」从 N 列表移除了，N 标签最下面的「已移除」里能放回来")
+                    }
+                    true => format!("「{name}」放回 N 列表了"),
+                };
+                self.push_toast(text, ToastLevel::Info);
+                return Ok(());
+            }
             NmkAction::Pause => ("NMK".to_owned(), self.nmk_pause(index)),
             NmkAction::ResumePause => ("NMK".to_owned(), self.nmk_resume_pause(index)),
             NmkAction::Agent { id, op, confirmed } => {

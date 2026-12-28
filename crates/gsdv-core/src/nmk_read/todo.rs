@@ -72,7 +72,8 @@ fn unfinished_prerequisites(graph: &Graph, node: &str) -> Vec<String> {
 }
 
 /// What is unfinished in `scope`. A step whose change landed and only owes its check-off is
-/// gsdv's to finish and not listed; steps without an M show in every scope but an M's. Example: M("m1") with a1 unstarted, b2 after a1, c7 developing by k3 ->
+/// gsdv's to finish and not listed; steps without an M show in every scope but an M's, those the user took off
+/// their NS's lists only in an M's. Example: M("m1") with a1 unstarted, b2 after a1, c7 developing by k3 ->
 /// {not_started: [a1], waiting: [b2 waits a1], working: [c7]}.
 pub fn todo(
     ledger: &Ledger,
@@ -100,6 +101,10 @@ pub fn todo(
             TodoScope::Ns(id) => ns == id,
             TodoScope::All => true,
         };
+        // An M's work stays its work, whatever the lists show.
+        let shown = shown
+            && (matches!(scope, TodoScope::M(_))
+                || ledger.unlisted_by(&step.spec_id, ns).is_none());
         if !shown {
             continue;
         }

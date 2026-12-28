@@ -288,7 +288,9 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         find(h, "(c-main)")?;
         find(h, "n1 · ui")
     });
-    let parked = ["Start", "New session…"].into_iter().chain(OWN);
+    let parked = ["Remove from the N list", "Start", "New session…"]
+        .into_iter()
+        .chain(OWN);
     let parked: Vec<&str> = parked.chain(["Close"]).collect();
     entries(&mut gui, n1.center(), &parked);
     nmk_menu(&mut gui, CENTER, "Overview");

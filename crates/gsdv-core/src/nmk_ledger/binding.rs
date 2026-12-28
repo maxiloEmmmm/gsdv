@@ -75,7 +75,7 @@ impl Ledger {
 
     /// Give a spec node and the nodes under it to an M, the one way a node gets its M: the pending
     /// "which M" items on them are answered with it, and which NS wrote the documents no longer
-    /// matters. Returns the items it answered. Example: ("shop#p1", "m2") with d7 pending on
+    /// matters. It is listed again. Returns the items it answered. Example: ("shop#p1", "m2") with d7 pending on
     /// shop#p1/t1 -> its steps' document changes go to m2, ["d7"].
     pub fn assign(&mut self, node: &str, m: &str, at: u64) -> Result<Vec<String>, LedgerError> {
         super::require_text(node)?;
@@ -97,6 +97,7 @@ impl Ledger {
             let answer = m.to_owned();
             self.close_question(id, QState::Answered { answer, at });
         }
+        self.list_again(node, true, None);
         Ok(answered)
     }
 

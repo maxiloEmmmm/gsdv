@@ -91,6 +91,10 @@ pub struct Row {
     pub owner: Option<Owner>,
     /// The NS it is listed in, e.g. "main" ([`Ledger::ns_of`]).
     pub ns: String,
+    /// The NS whose lists leave it out ([`Ledger::unlisted_in`]), e.g. ["main"]; a `↗` row goes with
+    /// the row it is under.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unlisted: Vec<String>,
     /// The N of this document, e.g. Some("n3"); None until someone opens it.
     pub n: Option<String>,
     /// Its own open changes, oldest first.
@@ -124,10 +128,20 @@ impl Row {
             && (matches!(self.level, Level::Task | Level::Step) || fold == Some(false))
     }
 
-    /// Whether it belongs to NS `ns`: it is listed there, or a change of that NS works on it.
+    /// Whether it belongs to NS `ns`: it is of it, or a change of that NS works on it.
     /// Example: an unowned task c-search wrote -> true for "search", false for "main".
-    pub fn in_ns(&self, ns: &str) -> bool {
+    pub fn of_ns(&self, ns: &str) -> bool {
         self.ns == ns || self.flights.iter().any(|flight| flight.ns == ns)
+    }
+
+    /// Whether the user took it, or a document above it, off the lists of NS `ns`.
+    pub fn unlisted_from(&self, ns: &str) -> bool {
+        self.unlisted.iter().any(|one| one == ns)
+    }
+
+    /// Whether NS `ns` lists it: it belongs there ([`Row::of_ns`]) and was not taken off.
+    pub fn in_ns(&self, ns: &str) -> bool {
+        self.of_ns(ns) && !self.unlisted_from(ns)
     }
 }
 
@@ -232,6 +246,7 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
         completed: level != Level::Repo && node.completed,
         owner,
         ns: ledger.ns_of(&node.spec_id).to_owned(),
+        unlisted: ledger.unlisted_in(&node.spec_id),
         n: ledger.n_of(&node.spec_id).map(str::to_owned),
         flights,
         in_flight_below: 0,
@@ -267,6 +282,7 @@ fn layout(
                  (at, targets): (usize, Vec<usize>)| {
         rows[at].branch = true;
         let depth = rows[at].depth + 1;
+        let unlisted = rows[at].unlisted.clone();
         for node in targets {
             references.push((rows.len(), node));
             rows.push(Row {
@@ -275,6 +291,7 @@ fn layout(
                 parent: Some(at),
                 target: None,
                 branch: false,
+                unlisted: unlisted.clone(),
                 ..own[node].clone()
             });
         }
