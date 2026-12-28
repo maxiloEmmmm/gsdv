@@ -285,13 +285,23 @@ impl NmkTui {
                 let menu = (i18n::text(language, "Actions"), Hit::Menu(id.clone()));
                 self.header(frame, header, &title, FG, Some(menu), language);
                 let workspace = self.workspace.clone();
+                // One that ended keeps its last screen under the line that starts it again.
+                let mut body = body;
+                let stopped = model.stopped_line(id, language);
+                if let Some(line) = stopped {
+                    pane_note(frame, body, line);
+                    let line = TuiRect::new(body.x, body.y, body.width, body.height.min(1));
+                    self.hits.push((line, Hit::Agent(id.clone())));
+                    let below = body.height.saturating_sub(2);
+                    body = TuiRect::new(body.x, body.y + 2, body.width, below);
+                }
                 let Some(host) = app.ctl.workspace.nmk_host_mut(&workspace, id) else {
                     self.pane.terminal = Default::default();
-                    let note = model.statuses.get(id).map_or(
-                        i18n::text(language, "Starting Agent terminal..."),
-                        String::as_str,
-                    );
-                    pane_note(frame, body, note);
+                    let status = model.statuses.get(id).map(String::as_str);
+                    let starting = i18n::text(language, "Starting Agent terminal...");
+                    if let Some(note) = status.or(stopped.is_none().then_some(starting)) {
+                        pane_note(frame, body, note);
+                    }
                     return None;
                 };
                 self.pane.rect = body;
@@ -426,6 +436,10 @@ impl NmkTui {
                 if press {
                     self.close(app);
                 }
+            } else if let Some(id) = self.stopped(app) {
+                if press && key.code == KeyCode::Enter {
+                    self.click(Hit::Agent(id), app);
+                }
             } else if self.pane.target.is_some() {
                 self.pane_key(key, app);
             } else if press && key.code == KeyCode::Tab {
@@ -483,6 +497,15 @@ impl NmkTui {
         }
     }
 
+    /// The main dialogue or N in the center when it does not run: Enter starts it, no other key does
+    /// anything. Example: c-main after a restart of gsdv -> Some("c-main").
+    fn stopped(&self, app: &WorkspaceApp) -> Option<String> {
+        let id = &self.pane.target.as_ref()?.0;
+        let model = self.model.as_ref()?;
+        model.stopped_line(id, app.ctl.app_language)?;
+        Some(id.clone())
+    }
+
     /// Paste into the open terminal when it has the keyboard. Example: a multiline answer to n1.
     pub(super) fn paste(&mut self, text: &str, app: &mut WorkspaceApp) {
         self.sync(app);
@@ -492,6 +515,9 @@ impl NmkTui {
         let Some((id, kind)) = self.pane.target.clone() else {
             return;
         };
+        if self.stopped(app).is_some() {
+            return;
+        }
         self.pane.terminal.live();
         app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
             RuntimeEvent::Input(

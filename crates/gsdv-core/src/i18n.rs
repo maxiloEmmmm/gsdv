@@ -119,6 +119,8 @@ fn chinese_text(source: &'static str) -> &'static str {
         "No M yet" => "还没有 M",
         "Nothing pending" => "没有待确认",
         "Click an NS to open its main dialogue" => "点击 NS 打开它的主对话",
+        "The main dialogue isn't running: Enter starts it" => "主对话没在运行，按 Enter 启动",
+        "It isn't running: Enter starts it" => "没在运行，按 Enter 启动",
         "Right click for overview, role settings, new NS and pause" => {
             "右键打开菜单：概览、角色设置、新建 NS、暂停"
         }
@@ -1043,6 +1045,10 @@ fn japanese_text(source: &'static str) -> &'static str {
         "No M yet" => "M はまだありません",
         "Nothing pending" => "確認待ちはありません",
         "Click an NS to open its main dialogue" => "NS をクリックしてメイン対話を開く",
+        "The main dialogue isn't running: Enter starts it" => {
+            "メイン対話は動いていません。Enter で起動します"
+        }
+        "It isn't running: Enter starts it" => "動いていません。Enter で起動します",
         "Right click for overview, role settings, new NS and pause" => {
             "右クリックでメニュー：概要、ロール設定、NS を作成、一時停止"
         }

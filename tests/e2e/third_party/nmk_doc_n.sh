@@ -293,6 +293,12 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   runs = t.rows(n, '.sessions')
   session = runs.last['thread']
   t.restart
+  # It shows as before; the user starts it.
+  t.find_text(/│ ?task · 增量更新 \(#{n}\)/)
+  t.find_text(NmkV2Nav::STOPPED)
+  sleep 1
+  t.check(t.rows(n, '.sessions').size == runs.size, 'a restart starts no N', t.rows(n, '.sessions'))
+  t.keys('Enter')
   t.wait_for('open again as before', 60) { t.rows(n, '.sessions').size > runs.size }
   t.find_text(/▾ 增量更新 /)
   t.find_text(/ 只写改动 /)

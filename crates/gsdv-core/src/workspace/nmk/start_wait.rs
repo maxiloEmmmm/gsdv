@@ -16,7 +16,7 @@ pub type Answer = Box<dyn FnOnce(Result<(), String>) + Send>;
 /// Told to the Web page whose waiting click a later one replaced.
 const REPLACED: &str = "a later click replaced this one";
 
-/// One start that waits, e.g. {agent: "c-shop", action: OpenNs("shop"), origin: Desktop}.
+/// One start that waits, e.g. {agent: "c-shop", action: OpenAgent("c-shop"), origin: Desktop}.
 pub(super) struct HeldStart {
     /// The agent it starts, e.g. "c-shop"; "" for an item whose agent is not known yet.
     agent: String,
@@ -76,8 +76,8 @@ impl WorkspaceRuntime {
     }
 
     /// Apply `action`, or keep it while the agent it starts waits for a check; `answer` takes the
-    /// outcome, without one a refusal becomes a toast. Example: OpenNs("shop"), then
-    /// OpenNs("ops") before the lease check answered -> it passes, c-ops opens, c-shop does not.
+    /// outcome, without one a refusal becomes a toast. Example: OpenAgent("c-shop"), then
+    /// OpenAgent("c-ops") before the lease check answered -> it passes, c-ops opens, c-shop does not.
     pub(super) fn nmk_act(
         &mut self,
         path: &Path,
@@ -238,11 +238,10 @@ impl WorkspaceRuntime {
     }
 
     /// The agent `action` would start that waits for a check; None when the action can go on.
-    /// Example: OpenNs("shop") before the lease check -> Some("c-shop"); c-shop runs
+    /// Example: OpenAgent("c-shop") before the lease check -> Some("c-shop"); c-shop runs
     /// already -> None; a restart ends the process first, so it waits also for a running m1.
     fn nmk_agent_waited_for(&self, index: usize, action: &NmkAction) -> Option<String> {
         let (agent, replaces) = match action {
-            NmkAction::OpenNs(ns) => (main_agent_id(ns), false),
             NmkAction::OpenAgent(id) => (id.clone(), false),
             NmkAction::Agent {
                 id,

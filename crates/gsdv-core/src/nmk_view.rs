@@ -119,7 +119,8 @@ impl NmkAction {
 /// on a 待确认 item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NmkAction {
-    /// Click on an NS tab: open its main dialogue, e.g. OpenNs("main") -> c-main.
+    /// Click on an NS tab: show its main dialogue, which only the user starts ([`Self::OpenAgent`]),
+    /// e.g. OpenNs("main") -> c-main.
     OpenNs(String),
     /// `>_` of an N or M: open its terminal, e.g. OpenAgent("n1").
     OpenAgent(String),

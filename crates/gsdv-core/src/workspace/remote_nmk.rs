@@ -157,7 +157,8 @@ pub struct NmkWebAction {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NmkWebActionKind {
-    /// Click on an NS tab, e.g. {"type":"open_ns","ns":"main"} -> its main dialogue runs.
+    /// Click on the main dialogue of an NS, e.g. {"type":"open_ns","ns":"main"} -> it may be shown; a
+    /// message to it starts it.
     OpenNs {
         /// NS ID, e.g. "main".
         ns: String,

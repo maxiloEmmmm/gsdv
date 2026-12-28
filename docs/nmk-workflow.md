@@ -268,7 +268,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 
 ## 生命周期
 
-- **主对话** 第一次用时启动（点 NS，或点待确认），之后一直运行，不因空闲停掉；gsdv 重启后下次用时 resume。
+- **主对话** 只由用户启动，之后一直运行，不因空闲停掉。点 NS（`NmkAction::OpenNs`）和 gsdv 重启后恢复中间区（`nmk_restore_center`，N 也一样；M 照旧恢复）只显示不启动（`nmk_look_at`），中间写着 `NmkView::stopped_line` 那一行；Enter、点那一行、右键「启动」、点归它的待确认、Web 上发消息才启动并 resume。新建 NS 时启动它的主对话。
 - **N** 用时才跑：N 标签里点行尾的 `>_` 打开。不在中间显示、空闲超过 20 分钟（`GSDV_NMK_PARK_AFTER_SECS`）就停掉进程；会话保留，下次打开时 resume（`nodes/lifecycle.rs`）。
 - **M** 由台账决定，每次台账变化后对一次（`nmk_reconcile`）：
   - 没被停、没有进程、有在途变更或未读信：启动（gsdv 重启后、新 M 收到第一封信时）。
@@ -282,7 +282,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 - **用户对单个 agent**（`workspace/nmk/agent_op.rs`、`nmk_view_menu.rs`；TUI 和 GUI，Web 页没有）：在它那一行（NS 的 tab 是主对话）或打开的终端上右键；TUI 还可以点行尾的 `⋯`、终端标题的「操作」，或在列表里按 `m`。
   - 重启：停掉进程，等它和它的后代都没了，再用记下的会话启动；没在跑的就是启动。
   - 新会话：先确认；忘掉这个 agent 记下的会话、上一段对话和 K 的线程，再启动。
-  - 停止：主对话和 N 下次用时再启动；M 记 `stopped_by_main`，不会自动拉起。
+  - 停止：主对话和 N 等用户再启动；M 记 `stopped_by_main`，不会自动拉起。
   - 在跑的 M 有在途变更时，三种都先确认（它的 K 一起停）；M 重启或开新会话后照样收到 [恢复] 信。
 - **停进程**（`nmk_procs.rs`）：结束 PTY 子进程，再按 `GSDV_NMK_PROC` 扫进程表，找出它的全部后代（`nohup`、`setsid`、双重 fork 的也在内；它们失去父进程后只剩这个继承来的标记可认）：先 SIGTERM，最多等 3 秒，对还在的 SIGKILL。M 停了，K 跟着停。
 - **只标记、不提醒**（`nmk_read/m_row.rs`、`nmk_read/marks.rs`；`status`、`changes`、`overview` 和界面的 M 行都显示，「没连上」也标在 N 和主对话上）：

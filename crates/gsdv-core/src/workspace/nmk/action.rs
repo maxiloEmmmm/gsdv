@@ -1,5 +1,5 @@
-//! What a front end asks of the NMK view ([`NmkAction`]), applied in the drain: open an NS's
-//! main dialogue or an agent, show or close a document, the revision of a document change or the
+//! What a front end asks of the NMK view ([`NmkAction`]), applied in the drain: show an NS's
+//! main dialogue, open an agent, show or close a document, the revision of a document change or the
 //! overview, run
 //! a 待确认 click, pause and resume the workspace, restart or stop one
 //! agent, save the role settings, create an NS. The desktop's
@@ -37,7 +37,7 @@ impl Origin {
 
 impl WorkspaceRuntime {
     /// Apply one desktop action to the workspace at `path`; a refusal becomes a toast.
-    /// Example: (/w, OpenNs("main")) -> c-main starts (or keeps running) and shows;
+    /// Example: (/w, OpenNs("main")) -> c-main shows, running or not;
     /// (/w, OpenAgent("n1")) while the lease is not settled -> a toast with the reason.
     pub(super) fn nmk_action(&mut self, path: &Path, action: NmkAction) {
         self.nmk_act(path, action, Origin::Desktop, None);
@@ -46,7 +46,7 @@ impl WorkspaceRuntime {
     /// Apply one action of the Web page to the workspace at `path` right in the drain, then
     /// bring the M processes in line as [`WorkspaceRuntime::handle`] does; the desktop's center
     /// stays as it is. `answer` takes the outcome, later when the click waits
-    /// for a check. Example: (/w, OpenNs("main")) -> Ok, c-main runs, the desktop still shows
+    /// for a check. Example: (/w, OpenNs("main")) -> Ok, nothing starts, the desktop still shows
     /// n1; (/w, Pending("d9")) answered already -> Err("d9: d9 is no longer pending").
     pub fn nmk_web_action(&mut self, path: &Path, action: NmkAction, answer: Answer) {
         self.nmk_act(path, action, Origin::Web, Some(answer));
@@ -54,7 +54,7 @@ impl WorkspaceRuntime {
     }
 
     /// The one place an action runs; Err carries the refusal as "<what>: <reason>".
-    /// Example: (/w, OpenNs("main"), Web) -> c-main runs, nothing shown; (/w, NewNs{"a b"},
+    /// Example: (/w, OpenNs("main"), Web) -> nothing starts, nothing shown; (/w, NewNs{"a b"},
     /// Desktop) -> Err("a b: invalid NS ID …"); a document action from the Web -> Err.
     pub(super) fn nmk_apply(
         &mut self,
@@ -69,7 +69,11 @@ impl WorkspaceRuntime {
         let (what, result) = match action {
             NmkAction::OpenNs(ns) => {
                 let main = main_agent_id(&ns);
-                let result = self.nmk_open(index, &main, origin);
+                // Looking at an NS starts nothing: its line in the center does.
+                let result = match self.nmk_agent_running(index, &main) {
+                    true => self.nmk_open(index, &main, origin),
+                    false => self.nmk_look_at(index, &main, origin),
+                };
                 (main, result)
             }
             NmkAction::OpenAgent(id) => {
@@ -119,6 +123,11 @@ impl WorkspaceRuntime {
                         .add_ns(id.trim(), label.trim())
                         .map_err(|e| e.to_string())
                 });
+                if result.is_ok() {
+                    // The user made it to talk in it.
+                    let main = NmkAction::OpenAgent(main_agent_id(id.trim()));
+                    self.nmk_act(path, main, origin, None);
+                }
                 (id, result)
             }
             NmkAction::SetActive { node, on } => {
@@ -170,19 +179,48 @@ impl WorkspaceRuntime {
             Origin::Desktop => {
                 let before = self.slots[index].data.nmk_settings.place.center.clone();
                 self.nmk_start(index, id)?;
-                if before.agent() != Some(id) {
-                    let agent = self.nmk_ledger(index)?.agents.get(id);
-                    (self.present)(Presentation::AgentOpened {
-                        path: self.slots[index].data.path.clone(),
-                        agent: id.to_owned(),
-                        node: agent.and_then(|agent| agent.node.clone()),
-                    });
-                }
+                self.nmk_tell_opened(index, id, &before);
             }
             Origin::Web => self.nmk_ensure_running(index, id)?,
             Origin::Command => return self.nmk_ensure_running(index, id),
         }
         self.nmk_bring_pending(index, id, origin);
         Ok(())
+    }
+
+    /// Show agent `id` on the desktop without starting it; the Web page has a page of its own for it.
+    /// Example: (0, "c-shop", Desktop) not running -> its title and how to start it in the center; an
+    /// unknown agent -> Err.
+    pub(super) fn nmk_look_at(
+        &mut self,
+        index: usize,
+        id: &str,
+        origin: Origin,
+    ) -> Result<(), String> {
+        if !self.nmk_ledger(index)?.agents.contains_key(id) {
+            return Err(format!("no agent {id} in this workspace's ledger"));
+        }
+        if origin == Origin::Desktop {
+            let before = self.slots[index].data.nmk_settings.place.center.clone();
+            self.nmk_show(index, Center::Agent(id.to_owned()));
+            self.nmk_tell_opened(index, id, &before);
+        }
+        Ok(())
+    }
+
+    /// Agent `id` took the place of `before` in the center: what shows beside it follows. Example:
+    /// n1 opened over c-main -> its document at the right; c-main shown again after a restart -> no
+    /// change.
+    fn nmk_tell_opened(&self, index: usize, id: &str, before: &Center) {
+        if before.agent() == Some(id) {
+            return;
+        }
+        let agent = self.nmk_ledger(index).ok();
+        let agent = agent.and_then(|ledger| ledger.agents.get(id));
+        (self.present)(Presentation::AgentOpened {
+            path: self.slots[index].data.path.clone(),
+            agent: id.to_owned(),
+            node: agent.and_then(|agent| agent.node.clone()),
+        });
     }
 }

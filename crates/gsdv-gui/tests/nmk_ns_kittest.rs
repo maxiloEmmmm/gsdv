@@ -4,8 +4,9 @@
 //!      lists m1;
 //!   2. the workspace pause shows its banner; 「Confirm resume」 clears it (ledger + journal);
 //!   3. 「New NS」 of the menu creates an NS in the ledger with its main dialogue;
-//!   4. clicking that NS before gsdv's lease check answered starts nothing yet; once it passes,
-//!      its main dialogue starts and shows in the center without another click;
+//!   4. before gsdv's lease check answered that starts nothing yet; once it passes, its main dialogue
+//!      starts and shows in the center; clicking another NS shows its main dialogue without starting
+//!      it, Enter there starts it;
 //!   5. tab N lists the documents too: a click on the task creates its N (ledger `node`), starts it
 //!      and shows it; its icon then turns green, and another click opens the same N; the task has a
 //!      step nobody owns, so its row is marked No M;
@@ -124,11 +125,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     });
     println!("PASS New NS: billing created with c-billing");
 
-    // 4. Clicking the new NS starts its main dialogue and shows it, here once the check is back.
-    let row = wait_for(&mut gui, "billing row", 30, |h| {
-        find_exact(h, "billing", 0.0..1560.0)
-    });
-    click(&mut gui, row.center());
+    // 4. The new NS starts its main dialogue and shows it, here once the check is back.
     settle(&mut gui, 30);
     assert!(nmk_events(&workspace, "start").is_empty(), "started early");
     assert!(find(&gui, "try again").is_none(), "the click was refused");
@@ -142,6 +139,10 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
             .any(|row| row["agent"] == "c-billing")
             .then_some(())
     });
+    let row = wait_for(&mut gui, "billing row", 30, |h| {
+        find_exact(h, "billing", 0.0..1560.0)
+    });
+    click(&mut gui, row.center());
     wait_for(&mut gui, "billing's tab M", 20, |h| find(h, "No M yet"));
     println!("PASS open NS: c-billing started and shown");
 
@@ -266,6 +267,20 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     click(&mut gui, last.center());
     wait_for(&mut gui, "its main dialogue", 60, |h| find(h, "(c-s10)"));
     assert!(shown(&gui).iter().any(|text| text == "release"));
+    // It only shows; Enter starts it, no other key. (The journal is the first app's in this process.)
+    let line = "The main dialogue isn't running: Enter starts it";
+    wait_for(&mut gui, "how to start it", 20, |h| find(h, line));
+    type_text(&mut gui, "x");
+    settle(&mut gui, 20);
+    assert!(
+        find(&gui, line).is_some(),
+        "a click on an NS starts nothing"
+    );
+    key(&mut gui, Key::Enter);
+    wait_for(&mut gui, "Enter starts it", 60, |h| {
+        find(h, "native session c-s10")?;
+        find(h, line).is_none().then_some(())
+    });
     println!("PASS 12 NS: two rows, the rest counted, the wheel, a click");
 
     // 7. The menu. With an agent's terminal open "Close" is there wherever the click is.
@@ -340,7 +355,12 @@ fn entries(gui: &mut egui_kittest::Harness<'static, Gui>, at: Pos2, want: &[&str
         find_exact(h, "Role settings", 0.0..1560.0)
     });
     settle(gui, 3);
-    let known = [&AGENT[..], &OWN[..], &["Start", "Confirm resume", "Close"]].concat();
+    let known = [
+        &AGENT[..],
+        &OWN[..],
+        &["Remove from the N list", "Start", "Confirm resume", "Close"],
+    ]
+    .concat();
     let mut rows: Vec<_> = texts(gui)
         .into_iter()
         .filter(|row| known.contains(&row.0.trim()) && !before.contains(row))

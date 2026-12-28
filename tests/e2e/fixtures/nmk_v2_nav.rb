@@ -7,6 +7,9 @@
 #   t.show('n1')            # tab N of n1's NS, then its `>_`
 #   t.click_text(/d1 m1/)   # a pending row
 module NmkV2Nav
+  # The line over a main dialogue or N that does not run.
+  STOPPED = /isn't running: Enter starts it|按 Enter 启动/
+
   # Display cells of a string (East Asian wide characters take two). Example: cells('中a') -> 3.
   def cells(text)
     text.each_char.sum do |char|
@@ -117,13 +120,14 @@ module NmkV2Nav
     highlighted.filter_map { |text| text[/\A[ ›][◐●○?!] (.+?) *\z/, 1] }.first
   end
 
-  # Click NS `ns`'s tab: its tabs show and its main dialogue opens. Example: open_ns('main').
+  # Click NS `ns`'s tab: its tabs show, and its main dialogue in the center, running or not. Example:
+  # open_ns('main').
   def open_ns(ns)
     click(*ns_at(ns))
   end
 
   # Show the tabs of NS `ns` and pick tab `tab` ('N', 'M' or 'Documents'); the NS is clicked
-  # (opening its main dialogue) only when another NS shows. Example: tab('main', 'M').
+  # (showing its main dialogue) only when another NS shows. Example: tab('main', 'M').
   def tab(ns, tab)
     open_ns(ns) unless shown_ns == ns_label(ns)
     click_text(/(?<=^|│)[ ›]#{tab} +│/, offset: 1)
@@ -150,8 +154,8 @@ module NmkV2Nav
   end
 
   # Make agent `id` the one in the center: an NS's main dialogue by its NS tab, an N or M by its
-  # tab row's `>_`, a document's N by its document's row. Example: show('m1') -> tab M, then `>_` of
-  # m1.
+  # tab row's `>_`, a document's N by its document's row. One that does not run is started. Example:
+  # show('m1') -> tab M, then `>_` of m1; show('c-main') -> its NS tab, then Enter if it is stopped.
   def show(id)
     keys('F7')
     sleep 0.2
@@ -159,6 +163,8 @@ module NmkV2Nav
     ns = agent['ns'] || id.delete_prefix('c-')
     if id.start_with?('c-')
       open_ns(ns)
+      wait_for("#{id} in the center", 10) { screen.include?("(#{id})") }
+      keys('Enter') if screen.match?(STOPPED)
       return
     end
     return open_doc_n(ns, agent['label']) if agent['node']

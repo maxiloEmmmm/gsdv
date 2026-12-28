@@ -4,8 +4,33 @@ use super::*;
 use gsdv_core::workspace::nmk::NmkInput;
 
 impl GsdvGuiApp {
-    /// Render only the open agent's PTY. Example: reopening m1 shows its own process.
-    pub(super) fn nmk_terminal_surface(&mut self, ui: &mut Ui, path: &Path, id: &str) {
+    /// The line over an agent that does not run; true when the user starts it, by a click there or
+    /// by Enter while the center has the keyboard. Example: c-main after a restart of gsdv, Enter ->
+    /// true.
+    pub(super) fn nmk_stopped_line(&mut self, ui: &mut Ui, line: &str) -> bool {
+        let keys = self.center_surface_accepts_keyboard_input()
+            && !self.nmk.keys.held
+            && !egui::Popup::is_any_open(ui.ctx());
+        let entered = keys
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let mut clicked = false;
+        ui.vertical_centered(|ui| {
+            ui.add_space(12.0);
+            clicked = ui.add(egui_antd::Button::new(line)).clicked();
+            ui.add_space(12.0);
+        });
+        entered || clicked
+    }
+
+    /// Render only the open agent's PTY; `running`: whether it has a process. Example: reopening m1
+    /// shows its own process.
+    pub(super) fn nmk_terminal_surface(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        id: &str,
+        running: bool,
+    ) {
         let language = self.ctl.app_language;
         let theme = self.ctl.workspace.theme_mode;
         let font = terminal_font_size_for_kind(&self.font_settings, TerminalSurfaceKind::Agent);
@@ -43,11 +68,15 @@ impl GsdvGuiApp {
             self.queue_nmk_input(path, id, kind, NmkInput::Keys(bytes));
         }
         if output.is_none() {
-            let status = self
-                .ctl
-                .workspace
-                .nmk_terminal_status(path, id)
-                .unwrap_or_else(|| i18n::text(language, "Starting Agent terminal..."));
+            let status =
+                self.ctl
+                    .workspace
+                    .nmk_terminal_status(path, id)
+                    .unwrap_or(match running {
+                        true => i18n::text(language, "Starting Agent terminal..."),
+                        // The line above says it.
+                        false => "",
+                    });
             ui.centered_and_justified(|ui| {
                 egui_antd::typography(ui, egui_antd::TextKind::Secondary, status)
             });

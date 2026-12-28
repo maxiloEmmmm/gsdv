@@ -4,7 +4,8 @@
 # the K that still have open changes, and the nudge as its first prompt (scenario 18, three
 # starts); an M without work, or one its main dialogue stopped, does not; an N
 # stops when unshown and idle for GSDV_NMK_PARK_AFTER_SECS and resumes into the same session, a
-# main dialogue keeps running and resumes its session after a gsdv restart (also after a nested `codex exec` reported another session, scenario 35); `m stop`
+# main dialogue keeps running; after a gsdv restart it shows without running, also when its NS is
+# clicked again, other keys do nothing and Enter resumes its session (also after a nested `codex exec` reported another session, scenario 35); `m stop`
 # without open changes stops the M at once with every process it started, mail does not start
 # it again; with open changes it is refused until the user agreed (`--force`); `m start` brings it back to its inbox;
 # Codex launch flags per role. What an M that was killed, or a gsdv that was killed, left running
@@ -26,6 +27,7 @@ changes = (1..5).to_h { |i| ["c#{i}", change.call('m2', i)] }
 (6..7).each { |i| changes["c#{i}"] = change.call('m2', i).merge(landed_at: 2) }
 changes['c8'] = change.call('m3', 8)
 ledger = {
+  ns: {'shop' => {label: 'Shop'}},
   agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'},
            'm1' => {ns: 'main', role: 'm', label: 'idle'},
            'm2' => {ns: 'main', role: 'm', label: 'busy', sessions: {codex: M2_THREAD}, session_providers: {codex: ''}},
@@ -195,7 +197,7 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   puts 'ok a killed M: what it left running ends before it starts again'
 
   # 6. Two more gsdv starts: m2 back each time with a new Resume mail; m1 (open change from the
-  # its `start`) back too, and the main dialogue the center showed; m3 and N stay down.
+  # its `start`) back too; m3, N and the main dialogue the center shows stay down.
   [2, 3].each do |start|
     m1_before = t.pids('m1').size
     # The second start follows a killed gsdv: nothing of it cleaned up after itself.
@@ -209,9 +211,24 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
     fresh = start == 2 ? runners.call : []
     sleep 4
     t.check(left.none? { |pid| t.alive?(pid) } && fresh.all? { |pid| t.alive?(pid) }, 'only the leftovers of the old m1 are ended', [left, fresh])
-    t.check(t.pids('n1').size == 2 && t.pids('c-main').size == start, 'N stays down; the main dialogue in the center is back')
+    t.find_text('(c-main)')
+    t.find_text(NmkV2Nav::STOPPED)
+    t.keys('-l', 'hello')
+    if start == 3
+      # Looking at an NS and back starts nothing either.
+      %w[shop main].each do |ns|
+        t.open_ns(ns)
+        t.find_text("(c-#{ns})")
+        t.find_text(NmkV2Nav::STOPPED)
+      end
+    end
+    sleep 1
+    t.check(t.pids('n1').size == 2 && t.pids('c-main').size == 1 && t.pids('c-shop').empty?, 'N and main dialogues stay down', t.events('start').last(4))
     puts "ok start #{start}: m2 and m1 back, Resume names only K with work, m3 stays down"
   end
+  t.keys('Enter')
+  t.wait_for('Enter starts it') { t.pids('c-main').size == 2 && File.readlines(t.peer('c-main', '.sessions')).size == 2 }
+  t.check(t.rows('c-main', '.inputs').none? { |row| row['text'].include?('hello') }, 'the other keys went nowhere', t.rows('c-main', '.inputs'))
   session = JSON.parse(File.readlines(t.peer('c-main', '.sessions')).last)
   t.check(session['resumed'] && session['thread'] == c_thread, 'c-main resumed its own session after the restart', session)
 

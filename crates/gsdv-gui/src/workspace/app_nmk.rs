@@ -329,11 +329,18 @@ impl GsdvGuiApp {
                 // terminal is up.
                 let replies = self.ctl.runtime_settings.agent_quick_replies.clone();
                 let enabled = self.ctl.workspace.nmk_host(path, id).is_some();
+                let stopped = model.stopped_line(id, language);
+                if let Some(line) = stopped
+                    && self.nmk_stopped_line(ui, line)
+                {
+                    *hit = Some(Hit::Agent(id.clone()));
+                }
+                let enabled = enabled && stopped.is_none();
                 let ((), reply) = super::app_terminal_ui::with_agent_quick_reply_row(
                     ui,
                     &replies,
                     enabled,
-                    |ui| self.nmk_terminal_surface(ui, path, id),
+                    |ui| self.nmk_terminal_surface(ui, path, id, stopped.is_none()),
                 );
                 if let Some(reply) = reply {
                     let kind = self.nmk_kind(id);

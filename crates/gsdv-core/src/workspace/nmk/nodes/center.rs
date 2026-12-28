@@ -178,9 +178,9 @@ impl WorkspaceRuntime {
         self.mark_workspace_store_dirty();
     }
 
-    /// Open what the center showed when gsdv last ran, as a click on it would: an agent resumes
-    /// its conversation. Example: stored Agent("c-shop") -> c-shop runs and shows; an agent the
-    /// ledger no longer has, or a revision -> the center stays empty.
+    /// Show what the center showed when gsdv last ran: an M resumes its work, a main dialogue or N
+    /// waits for the user to start it. Example: stored Agent("c-shop") -> its title and how to start
+    /// it; an agent the ledger no longer has, or a revision -> the center stays empty.
     pub(in crate::workspace::nmk) fn nmk_restore_center(&mut self, index: usize) {
         let shown = self.slots[index]
             .nmk
@@ -190,16 +190,22 @@ impl WorkspaceRuntime {
             return;
         }
         let action = match self.slots[index].data.nmk_settings.place.center.clone() {
-            Center::Agent(id)
-                if self
-                    .nmk_ledger(index)
-                    .is_ok_and(|ledger| ledger.agents.contains_key(&id)) =>
-            {
-                NmkAction::OpenAgent(id)
+            Center::Agent(id) => {
+                let agents = self.nmk_ledger(index).ok().map(|ledger| &ledger.agents);
+                match agents
+                    .and_then(|agents| agents.get(&id))
+                    .map(|one| one.role)
+                {
+                    None => return,
+                    Some(AgentRole::M) => NmkAction::OpenAgent(id),
+                    Some(AgentRole::Main | AgentRole::N) => {
+                        return self.nmk_show(index, Center::Agent(id));
+                    }
+                }
             }
             Center::Doc(node) => NmkAction::OpenDoc(node),
             Center::Overview => NmkAction::OpenOverview,
-            Center::Agent(_) | Center::Revision(_) | Center::Empty => return,
+            Center::Revision(_) | Center::Empty => return,
         };
         let path = self.slots[index].data.path.clone();
         self.nmk_action(&path, action);

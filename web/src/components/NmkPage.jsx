@@ -261,10 +261,10 @@ export default defineComponent({
     }
 
     /**
-     * Click on the main dialogue of an NS: start it (the desktop keeps what it shows), then open
-     * its page here; a refusal stays on this page.
+     * Click on the main dialogue of an NS: open its page here (the desktop keeps what it shows); it
+     * starts with the first message. A refusal stays on this page.
      *
-     * Example: Main -> c-main runs, the "Main dialogue (c-main)" page opens.
+     * Example: Main -> the "Main dialogue (c-main)" page opens.
      */
     async function openMain(ns) {
       if (await act({ type: "open_ns", ns: ns.id })) {

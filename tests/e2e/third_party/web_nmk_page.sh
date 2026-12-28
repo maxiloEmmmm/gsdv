@@ -20,18 +20,18 @@
 #           closing prompt exactly once (a second click sends nothing); the journal's pending
 #           rows say web, and the desktop's center stays as it was (no `center`
 #           journal row, c-shop not on screen).
-# open_ns   POST open_ns main starts c-main (Claude) by resuming its recorded session
-#           (`--resume <id>`, one launch, no new session); the desktop's center still unchanged;
-#           c-main's session socket streams (the page's conversation), and text from the page
-#           reaches c-main once without another launch. A desktop click then journals `center`.
+# open_ns   POST open_ns main starts nothing; text from the page of c-main (Claude) starts it by resuming
+#           its recorded session (`--resume <id>`, one launch, no new session) and reaches it once; the
+#           desktop's center still unchanged; its session socket streams (the page's conversation). A
+#           desktop click then journals `center`.
 # open_node POST open_node of a task without an N creates its N (n3), starts it with its first prompt
 #           and names it in the reply; again the same N; a step gets its own.
 # refused   Refused actions come back with the runtime's reason: an unknown item, an unknown NS,
 #           an invalid NS ID (409 `nmk_action_refused`).
-# waits     After a restart, before gsdv's lease check answered: open_ns shop gets no answer until the
-#           check passes, then c-shop runs; not settled -> 409 with the reason.
+# waits     After a restart, before gsdv's lease check answered: open_node of the task gets no answer until
+#           the check passes, then n3 runs; not settled -> 409 with the reason.
 # halt      m1 `halt` shows the pause in the snapshot; resume_pause (确认恢复) lifts it.
-# new_ns    POST new_ns billing creates the NS with its main dialogue c-billing; an empty ID is
+# new_ns    POST new_ns billing creates the NS and starts its main dialogue c-billing; an empty ID is
 #           refused with 400; K IDs are not agents of the page (404).
 # panel     m1's Live Panel comes over the panel socket with its chart, G6 and Mermaid fences and its
 #           chart and image blocks as figures the page draws, each with its source; another agent sees
@@ -266,8 +266,13 @@ begin
     t.check(!t.screen.include?('native session c-shop'), 'c-shop not in the desktop center', t.screen)
     puts 'ok click: c-shop started and got d2 once; the desktop center unchanged'
 
-    # open_ns: a click on an NS starts its main dialogue, resuming its recorded Claude session.
+    # open_ns: looking at a main dialogue starts nothing; the first text from its page does, resuming
+    # its recorded Claude session.
     t.check(action(type: 'open_ns', ns: 'main') == 200, 'open_ns accepted')
+    sleep 2
+    t.check(t.pids('c-main').empty? && t.events('start').none? { |row| row['agent'] == 'c-main' }, 'open_ns starts nothing', t.events('start'))
+    code, = post('/api/nmk/agent/input', {workspace_id: @id, agent: 'c-main', text: 'hello c-main'})
+    t.check(code == 200, 'c-main input accepted', code)
     t.wait_for('c-main started', 60) { t.pids('c-main').any? }
     t.wait_for('c-main runs in the snapshot') { snapshot['ns'][0]['main_live']['running'] }
     started = t.wait_for('c-main session row') { t.rows('c-main', '.sessions').last }
@@ -277,14 +282,12 @@ begin
     t.check((argv & %w[-p --print --continue -c --fork-session --session-id]).empty?, 'no fresh or forked session flags', argv)
     t.check(t.events('center').size == centers, 'the desktop center unchanged by open_ns', t.events('center'))
     t.check(!t.screen.include?('native session c-main'), 'c-main not in the desktop center', t.screen)
-    # The main dialogue's page: its session stream, then text from the page.
+    # The main dialogue's page: its session stream.
     conversation = socket("/api/nmk/agent/session/ws?#{URI.encode_www_form(workspace_id: @id, agent: 'c-main')}")
     streamed = t.wait_for('session_reset of c-main') do
       update = message(conversation)
       update if update['type'] == 'session_reset'
     end
-    code, = post('/api/nmk/agent/input', {workspace_id: @id, agent: 'c-main', text: 'hello c-main'})
-    t.check(code == 200, 'c-main input accepted', code)
     t.wait_for('c-main typed line', 60) { typed(t, 'c-main', 'hello c-main').positive? }
     sleep 1
     t.check(typed(t, 'c-main', 'hello c-main') == 1, 'one typed line in c-main', t.rows('c-main', '.inputs'))
@@ -295,7 +298,7 @@ begin
     t.show('c-main')
     t.wait_for('journal: desktop center c-main') { t.events('center').last&.dig('agent') == 'c-main' }
     t.wait_for('c-main on the desktop screen') { t.screen.include?('native session c-main') }
-    puts "ok open_ns: c-main resumed #{CMAIN_SESSION} (#{streamed['type']}, page input once); desktop center only by the desktop"
+    puts "ok open_ns: nothing started; by its first text c-main resumed #{CMAIN_SESSION} (#{streamed['type']}, page input once); desktop center only by the desktop"
 
     # open_node: a click on a document of tab N creates its N and starts it; the reply names it.
     post_node = ->(node) { post('/api/nmk/action', {workspace_id: @id, action: {type: 'open_node', ns: 'main', node: node}}) }
@@ -469,18 +472,18 @@ begin
     [["## gsdv\n\n#{LeaseGate::LINE}\n", 200, nil], ['', 409, 'lease is not settled yet']].each do |text, status, reason|
       t.stop
       LeaseGate.hold(t.workspace)
-      before = t.pids('c-shop').size
+      before = t.pids('n3').size
       t.start
       t.wait_for('the page serves the NMK view') { snapshot&.dig('ns') }
-      asked = Thread.new { refusal(type: 'open_ns', ns: 'shop') }
-      t.check(asked.join(2).nil? && t.pids('c-shop').size == before, 'open_ns waits for the check')
+      asked = Thread.new { refusal(type: 'open_node', ns: 'main', node: 'workspace#p002/t001') }
+      t.check(asked.join(2).nil? && t.pids('n3').size == before, 'open_node waits for the check')
       LeaseGate.answer(t.workspace, text)
       code, message = asked.value
-      t.check(code == status && message.to_s.include?(reason.to_s), "open_ns once the check answered: #{status}", [code, message])
-      started = -> { t.pids('c-shop').size - before }
-      status == 200 ? t.wait_for('c-shop started') { started.call == 1 } : t.check(started.call.zero?, 'c-shop not started')
+      t.check(code == status && message.to_s.include?(reason.to_s), "open_node once the check answered: #{status}", [code, message])
+      started = -> { t.pids('n3').size - before }
+      status == 200 ? t.wait_for('n3 started') { started.call == 1 } : t.check(started.call.zero?, 'n3 not started')
     end
-    puts 'ok waits: open_ns before the lease check: 200 and c-shop once it passed, 409 when not settled'
+    puts 'ok waits: open_node before the lease check: 200 and n3 once it passed, 409 when not settled'
     puts 'PASS web_nmk_page'
   end
 ensure
