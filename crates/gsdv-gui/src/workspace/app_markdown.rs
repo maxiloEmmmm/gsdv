@@ -101,6 +101,7 @@ impl GsdvGuiApp {
                                 } else {
                                     let preview_width = (ui.available_width() - 4.0).max(80.0);
                                     let preview_height = ui.available_height().max(120.0);
+                                    let page = egui::vec2(preview_width, preview_height);
                                     let theme_mode = app.ctl.workspace.theme_mode;
                                     let document_index = app.ctl.active_workspace();
                                     let mut chart_commands = Vec::new();
@@ -148,6 +149,7 @@ impl GsdvGuiApp {
                                                         markdown_chart::ChartRenderContext::new(
                                                             &mut view.markdown_charts,
                                                             theme_mode,
+                                                            FigureSpace::Page(preview_height),
                                                         )
                                                         .with_gpu(chart_gpu)
                                                         .with_rasters(&app.math_rasters, ui.ctx());
@@ -172,9 +174,10 @@ impl GsdvGuiApp {
                                                                     .len()
                                                         })
                                                         || (view
-                                                            .markdown_preview_metrics_width
-                                                            - preview_width)
+                                                            .markdown_preview_metrics_page
+                                                            - page)
                                                             .abs()
+                                                            .max_elem()
                                                             > 0.5;
                                                     if needs_metrics {
                                                         let metrics =
@@ -194,8 +197,7 @@ impl GsdvGuiApp {
                                                             );
                                                         view.markdown_preview_metrics =
                                                             Some(metrics);
-                                                        view.markdown_preview_metrics_width =
-                                                            preview_width;
+                                                        view.markdown_preview_metrics_page = page;
                                                     } else if let Some(metrics) =
                                                         view.markdown_preview_metrics.as_ref()
                                                     {

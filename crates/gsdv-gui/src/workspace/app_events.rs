@@ -420,7 +420,7 @@ impl GsdvGuiApp {
                     let view = self.docs.entry(ws).or_default();
                     view.markdown_preview_blocks = preview_blocks;
                     view.markdown_preview_metrics = None;
-                    view.markdown_preview_metrics_width = 0.0;
+                    view.markdown_preview_metrics_page = egui::Vec2::ZERO;
                     view.markdown_preview_heading_offsets.clear();
                     view.markdown_preview_max_scroll_y = 0.0;
                 }
@@ -566,7 +566,7 @@ impl GsdvGuiApp {
                 if applied {
                     view.markdown_preview_blocks = preview_blocks;
                     view.markdown_preview_metrics = None;
-                    view.markdown_preview_metrics_width = 0.0;
+                    view.markdown_preview_metrics_page = egui::Vec2::ZERO;
                     view.markdown_preview_heading_offsets.clear();
                     view.markdown_preview_max_scroll_y = 0.0;
                     view.markdown_editor_max_scroll_y = 0.0;

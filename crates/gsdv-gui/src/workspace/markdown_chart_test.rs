@@ -185,7 +185,8 @@ fn render_once(
     let mut commands = Vec::new();
     let mut output = ctx.run_ui(Default::default(), |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
-            let mut chart_ctx = ChartRenderContext::new(charts, theme::ThemeMode::Light);
+            let mut chart_ctx =
+                ChartRenderContext::new(charts, theme::ThemeMode::Light, FigureSpace::Page(600.0));
             metrics = markdown_preview::render_blocks_with_metrics(
                 ui,
                 blocks,
@@ -373,8 +374,11 @@ fn wheel_over_chart(spec: &str, modifiers: egui::Modifiers) -> (f32, Vec<Markdow
                     .id_salt("chart-scroll-test")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let mut chart_ctx =
-                            ChartRenderContext::new(&mut charts, theme::ThemeMode::Light);
+                        let mut chart_ctx = ChartRenderContext::new(
+                            &mut charts,
+                            theme::ThemeMode::Light,
+                            FigureSpace::Page(600.0),
+                        );
                         let metrics = markdown_preview::render_blocks_with_metrics(
                             ui,
                             &blocks,

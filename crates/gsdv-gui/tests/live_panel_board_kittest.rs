@@ -31,6 +31,8 @@ fn ball(x: u32) -> String {
 /// - A board that draws with `currentColor` stands on the page itself, light on dark, and turns dark on
 ///   light when the theme changes.
 /// - A broken one shows the message with its line, and the source.
+/// - One higher than three quarters of the panel is looked at in a window; in a taller window of the app it
+///   is there whole.
 #[test]
 fn a_board_in_a_panel_is_drawn_moves_and_says_what_is_wrong() {
     let sandbox = Sandbox::new("panelboard");
@@ -153,6 +155,20 @@ fn a_board_in_a_panel_is_drawn_moves_and_says_what_is_wrong() {
     });
     assert!(find(&gui, "viewBox").is_some(), "the source below it");
     shot(&mut gui, "board_6_error");
+
+    // 7. A high one follows the height of the panel.
+    let high = "```svg\n<svg viewBox=\"0 0 300 700\"><title>High</title>\
+                <rect x=\"10\" y=\"10\" width=\"280\" height=\"680\" fill=\"#1d4ed8\"/></svg>\n```\n";
+    let high = json!({"op": "layout", "title": "Boards", "layout": "right", "blocks": [
+        {"id": "high", "type": "md", "text": high}]});
+    send(&mut gui, &sandbox, high);
+    for (window, wanted) in [(700.0, 400.0..520.0), (1400.0, 700.0..760.0)] {
+        gui.set_size(egui::vec2(1600.0, window));
+        wait_for(&mut gui, "the high board at its height", 20, |h| {
+            let height = h.query_by_label("Drawing: High")?.rect().height();
+            wanted.contains(&height).then_some(())
+        });
+    }
     close(gui);
 }
 

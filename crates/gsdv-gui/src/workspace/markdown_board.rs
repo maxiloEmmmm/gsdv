@@ -415,7 +415,7 @@ impl Content for Drawing<'_, '_> {
         let ppp = painter.pixels_per_point();
         if !board.scene.follows_theme {
             let size = vec2(board.scene.width, board.scene.height) * tf.scale;
-            let pad = view_options(true, None).pad * tf.scale;
+            let pad = eguidiagram::view::Options::default().pad * tf.scale;
             painter.rect_filled(
                 Rect::from_min_size(tf.origin, size).expand(pad),
                 egui::CornerRadius::same(theme::RADIUS_SM),
@@ -454,7 +454,8 @@ impl Content for Drawing<'_, '_> {
     }
 }
 
-/// Draw a board of a text. Its height depends only on the drawing, where it is looked at and the width.
+/// Draw a board of a text. Its height depends only on the drawing, where it is looked at, the width and
+/// the height on the screen ([`FigureSpace`](crate::workspace::markdown_diagram::FigureSpace)).
 /// Without the state of a text (`charts`) it is shown as its source.
 pub(crate) fn render_board(
     ui: &mut Ui,
@@ -515,7 +516,7 @@ fn browse(
     let style = charts.diagram_style(mode);
     let before = charts.boards_mut().browse(id);
     let shown_now = AnimVisibility::of(ui.input(|input| input.focused)).visible();
-    let options = view_options(shown_now, charts.full());
+    let options = view_options(shown_now, charts.space());
     let height = eguidiagram::view::height(frame, &style, &before, &options, width);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     if !ui.is_rect_visible(rect) {

@@ -139,7 +139,8 @@ fn render_wake(
             if let Some(clip) = clip {
                 ui.set_clip_rect(clip);
             }
-            let mut chart_ctx = ChartRenderContext::new(charts, theme::ThemeMode::Light);
+            let mut chart_ctx =
+                ChartRenderContext::new(charts, theme::ThemeMode::Light, FigureSpace::Page(600.0));
             markdown_preview::render_blocks_with_metrics(
                 ui,
                 blocks,
@@ -263,6 +264,44 @@ fn edited_mermaid_transitions_without_a_gpu() {
 
 #[test]
 fn participants_stay_at_the_top_only_over_the_full_screen() {
-    assert!(!view_options(true, None).frozen_header);
-    assert!(view_options(true, Some(egui::vec2(800.0, 600.0))).frozen_header);
+    assert!(!view_options(true, FigureSpace::Page(600.0)).frozen_header);
+    assert!(view_options(true, FigureSpace::Full(egui::vec2(800.0, 600.0))).frozen_header);
+}
+
+/// The height a figure takes, with the space after it, in a text of which `visible` is on the screen at
+/// a time.
+fn height_on(ctx: &egui::Context, blocks: &[MarkdownBlock], visible: f32) -> f32 {
+    let mut charts = markdown_chart::MarkdownCharts::default();
+    charts.sync(blocks);
+    let mut height = 0.0;
+    run(ctx, |ui| {
+        let space = FigureSpace::Page(visible);
+        let mut charts = ChartRenderContext::new(&mut charts, theme::ThemeMode::Light, space);
+        let mut render = markdown_preview::PreviewRenderContext {
+            charts: Some(&mut charts),
+            ..Default::default()
+        };
+        let mode = theme::ThemeMode::Light;
+        let metrics =
+            markdown_preview::render_blocks_with_metrics(ui, blocks, 600.0, mode, &mut render);
+        height = metrics.block_bottoms[0] - metrics.block_tops[0];
+    });
+    height
+}
+
+/// A tall page shows a long chart (and a board) whole, a low one in a window of three quarters of what
+/// is visible; one that is over by less than a line is drawn whole.
+#[test]
+fn a_figures_window_follows_the_visible_height() {
+    let ctx = ctx_with_fonts();
+    let chart = "```mermaid\nflowchart TB\n  A --> B --> C --> D --> E --> F --> G --> H\n```\n";
+    let mut blocks = markdown_preview::parse(chart);
+    layout_blocks(&mut blocks, Some(&ctx), None);
+    let whole = height_on(&ctx, &blocks, 4000.0);
+    assert!(whole > 600.0, "{whole}");
+    assert_eq!(height_on(&ctx, &blocks, whole / 0.75 + 1.0), whole);
+    assert_eq!(height_on(&ctx, &blocks, (whole - 20.0) / 0.75), whole);
+    let after = height_on(&ctx, &blocks, 100.0) - 160.0;
+    assert!((0.0..16.0).contains(&after), "the least window: {after}");
+    assert_eq!(height_on(&ctx, &blocks, 600.0), 450.0 + after);
 }

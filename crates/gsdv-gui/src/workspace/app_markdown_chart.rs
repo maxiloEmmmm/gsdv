@@ -543,7 +543,7 @@ impl GsdvGuiApp {
 /// Example: a chart grew from 200 to 320 px -> metrics cleared, re-measured next frame.
 pub(super) fn invalidate_preview_metrics(view: &mut DesktopDocument) {
     view.markdown_preview_metrics = None;
-    view.markdown_preview_metrics_width = 0.0;
+    view.markdown_preview_metrics_page = egui::Vec2::ZERO;
 }
 
 /// 场景构建耗时诊断（`GSDV_CHART_TIMINGS=1` 时打到 stderr，测"打开文档到看见图"用）。

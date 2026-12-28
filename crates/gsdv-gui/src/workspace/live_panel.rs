@@ -15,6 +15,7 @@ use crate::workspace::local_image::LocalImages;
 use crate::workspace::markdown_chart::{
     ChartRenderContext, MarkdownChartCommand, MarkdownCharts, PreparedChart,
 };
+use crate::workspace::markdown_diagram::FigureSpace;
 use crate::workspace::markdown_preview::{self, MarkdownBlock};
 use crate::workspace::math_paint::MathPaint;
 use crate::workspace::math_raster::{MathRasters, RasterRequest};
@@ -543,6 +544,9 @@ pub(crate) struct LivePanelView {
     scrolled_to: HashMap<String, ScrollTo>,
     /// 上一帧实测的正文视口（作用域、面板 id、points）：回执视口优先用它。
     pub measured: Option<(String, String, Vec2)>,
+    /// How much of the panel being drawn is on the screen at a time (pt), set before its blocks are:
+    /// the windows of its figures follow it.
+    page_height: f32,
     /// 图表 GPU 后端（`AppEvent::ChartGpuReady` 设置；`None` = CPU 路径）。
     pub chart_gpu: Option<eguichart::gpu::ChartGpu>,
     /// 持有键盘焦点的图（块 key，md 块里的图块标识；`None` = 整个 chart 块）：只经 `DiagramFocus` 命令、
@@ -1506,6 +1510,7 @@ pub(crate) fn render_panel(
     let scroll = view.take_scroll(&panel.id);
     // Where on the screen blocks reach past the visible width: only there does the edge fade.
     let mut wide: Vec<egui::Rangef> = Vec::new();
+    view.page_height = ui.available_height();
     // 正文是双向延伸的画布：块不窄于最小宽度（内容固有宽度或声明的 `width`），超出视口时横向滚动查看。
     let output = ant::AntScrollArea::both()
         .id_salt(("live-panel-body", panel.id.as_str()))
@@ -2092,11 +2097,11 @@ fn render_markdown(
     };
     // mermaid 视口按面板底色铺底，没有色块边框。
     let surface = panel_surface(ui, ctx.kind);
-    let mut chart_ctx = ChartRenderContext::new(charts, ctx.mode)
+    let space = full.map_or(FigureSpace::Page(view.page_height), FigureSpace::Full);
+    let mut chart_ctx = ChartRenderContext::new(charts, ctx.mode, space)
         .with_gpu(chart_gpu)
         .with_surface(surface)
         .with_diagram_focus(focused)
-        .with_full(full)
         .with_rasters(ctx.math_rasters, ui.ctx());
     // 公式状态是整个面板一份（块里的序号已按面板顺序编好）。
     let mut preview_ctx = markdown_preview::PreviewRenderContext {

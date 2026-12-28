@@ -26,6 +26,7 @@
 
 use crate::workspace::chart_image::{self, ChartImages};
 use crate::workspace::markdown_board::BoardRasters;
+use crate::workspace::markdown_diagram::FigureSpace;
 use crate::workspace::markdown_preview::{self, MarkdownBlock};
 use crate::workspace::math_raster::{MathRasters, RasterRequest};
 use crate::workspace::{chart_block, theme};
@@ -786,9 +787,8 @@ pub(crate) struct ChartRenderContext<'a> {
     /// 图（chart / mermaid / g6 块）的键盘焦点跟踪：`None` = 不跟踪（文档预览）；`Some(f)` = 跟踪，`f` 是这组块里
     /// 当前持有焦点的块（Live Panel：焦点持有期间 Agent 终端让出键盘）。
     diagram_focus: Option<Option<u64>>,
-    /// The one figure of the full-screen view and the space it fills; None in a text, where a click
-    /// opens that view.
-    full: Option<Vec2>,
+    /// The room figures are drawn in: a text, where a click opens one over the screen, or that view.
+    space: FigureSpace,
     /// 画板的纹理（[`Self::with_rasters`]）；没有时画板不画。
     rasters: Option<BoardRasters<'a>>,
 }
@@ -821,19 +821,23 @@ impl<'a> ChartRenderContext<'a> {
         &mut self.charts.boards
     }
 
-    /// Draw for the full-screen view of `size`, e.g. `.with_full(Some(vec2(1500, 900)))`.
-    pub(crate) fn with_full(mut self, size: Option<Vec2>) -> Self {
-        self.full = size;
-        self
+    /// The room figures are drawn in, e.g. Page(800.0).
+    pub(crate) fn space(&self) -> FigureSpace {
+        self.space
     }
 
-    /// The space of the full-screen view; None in a text.
+    /// The size of the full-screen view; None in a text.
     pub(crate) fn full(&self) -> Option<Vec2> {
-        self.full
+        self.space.full()
     }
 
-    /// 为一次预览绘制创建上下文。
-    pub(crate) fn new(charts: &'a mut MarkdownCharts, mode: theme::ThemeMode) -> Self {
+    /// 为一次预览绘制创建上下文；测量与绘制用同一个 `space`。示例：看得见 800pt 的预览 ->
+    /// `new(charts, mode, FigureSpace::Page(800.0))`。
+    pub(crate) fn new(
+        charts: &'a mut MarkdownCharts,
+        mode: theme::ThemeMode,
+        space: FigureSpace,
+    ) -> Self {
         Self {
             charts,
             background: Arc::from(background_hex(theme::bg_for(mode))),
@@ -843,7 +847,7 @@ impl<'a> ChartRenderContext<'a> {
             pass: None,
             surface: None,
             diagram_focus: None,
-            full: None,
+            space,
             rasters: None,
         }
     }
@@ -1022,7 +1026,8 @@ fn render_body(
         }
         ChartBody::Pending => {
             let size = ctx
-                .full
+                .space
+                .full()
                 .unwrap_or_else(|| chart_body_size(block_size, width));
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             if ui.is_rect_visible(rect) {
@@ -1036,7 +1041,8 @@ fn render_body(
         }
         ChartBody::Ready(chart) => {
             let size = ctx
-                .full
+                .space
+                .full()
                 .unwrap_or_else(|| chart_body_size(block_size, width));
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             // 只画可见的图表：测量整篇文档时不做图表布局与绘制。视口附近的图在后台预建场景
@@ -1060,7 +1066,7 @@ fn render_body(
     let Some(output) = output else {
         return;
     };
-    if output.clicked && ctx.full.is_none() {
+    if output.clicked && ctx.space.full().is_none() {
         crate::workspace::figure_click::note_fence(ui.ctx(), &block.info, &block.source);
     } else if !output.actions.is_empty() {
         ctx.push(block.id, MarkdownChartCommand::Apply(output.actions));

@@ -62,6 +62,9 @@ pub struct Options {
     pub readable_pt: f32,
     /// 视口最大高度（px）；图更高时纵向浏览。
     pub max_height: f32,
+    /// A figure at most this much (px) over `max_height` is drawn whole: a window for so little is only
+    /// in the way. Example: 24 with a `max_height` of 480 -> one of 500 takes 500, one of 510 takes 480.
+    pub slack: f32,
     /// Full screen: the viewport is `max_height` high and starts with the whole figure in it.
     pub whole: bool,
     /// 图四周的留白（内容单位）。
@@ -101,6 +104,7 @@ impl Default for Options {
         Options {
             readable_pt: 10.0,
             max_height: 480.0,
+            slack: 0.0,
             whole: false,
             pad: 8.0,
             min_scale: 0.1,
@@ -889,7 +893,8 @@ pub fn show_with(
     response
 }
 
-/// [`show`] 在 `width` 宽时占的高度（px）：`min(图高 × 缩放 + 横条边槽, max_height)`，至少 24。
+/// [`show`] 在 `width` 宽时占的高度（px）：`min(图高 × 缩放 + 横条边槽, max_height)`（只超出 `slack` 以内时
+/// 画全），至少 24。
 /// 只读状态、不处理输入，宿主可以在不画的时候（例如测量整篇文档、图在视口外）用它占位，结果与
 /// [`show`] 分配的高度相同。
 ///
@@ -927,8 +932,12 @@ fn layout_height(
         return (opts.max_height, guess(opts.max_height));
     }
     let natural = (probe.content.1 * scale) as f32;
-    let h0 = natural.min(opts.max_height).max(24.0);
-    let height = (natural + guess(h0).1).min(opts.max_height).max(24.0);
+    let window = |need: f32| match need <= opts.max_height + opts.slack {
+        true => need.max(24.0),
+        false => opts.max_height.max(24.0),
+    };
+    let h0 = window(natural);
+    let height = window(natural + guess(h0).1);
     (height, guess(height))
 }
 

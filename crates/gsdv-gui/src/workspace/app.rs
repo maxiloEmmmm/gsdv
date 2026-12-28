@@ -38,8 +38,9 @@ struct DesktopDocument {
     markdown_scroll_y: f32,
     /// Where the documents shown before were left, by file, e.g. docs/a.md -> 480.
     markdown_scroll_of: BTreeMap<PathBuf, f32>,
-    /// Width used to compute the cached preview block positions.
-    markdown_preview_metrics_width: f32,
+    /// The visible page (width, height) the cached preview block positions were measured for: text
+    /// follows its width, a figure's window its height.
+    markdown_preview_metrics_page: egui::Vec2,
     /// Preview y offset of each outline heading, for outline jumps.
     markdown_preview_heading_offsets: Vec<f32>,
     /// Largest preview scroll offset at the current layout.
@@ -58,7 +59,7 @@ use crate::workspace::fonts::SystemFontEntry;
 use crate::workspace::i18n;
 use crate::workspace::local_image;
 use crate::workspace::markdown_chart;
-use crate::workspace::markdown_diagram;
+use crate::workspace::markdown_diagram::{self, FigureSpace};
 use crate::workspace::markdown_math;
 use crate::workspace::markdown_preview;
 use crate::workspace::math_raster;

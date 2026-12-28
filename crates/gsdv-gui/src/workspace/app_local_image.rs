@@ -86,7 +86,7 @@ impl GsdvGuiApp {
             },
         );
         view.markdown_preview_metrics = None;
-        view.markdown_preview_metrics_width = 0.0;
+        view.markdown_preview_metrics_page = egui::Vec2::ZERO;
     }
 
     /// 绘制 GUI 顶层图片画廊。

@@ -192,18 +192,57 @@ pub(crate) fn fit(natural: egui::Vec2, available: f32) -> (f32, egui::Vec2) {
     (scale, natural * scale)
 }
 
-/// 浏览选项：库默认值（10pt 可读下限、最高 480pt、小地图），图四周不留额外边框；`visible` 决定循环
-/// 动效推进与否。示例：`view_options(false).visible` -> `false`（流动停住、不约下一帧）。
-/// `full` is the space of the full-screen view, which the figure fills; only there the participants of
-/// a sequence diagram stay at the top, in a text or panel the figure moves as one picture.
-pub(crate) fn view_options(visible: bool, full: Option<egui::Vec2>) -> eguidiagram::view::Options {
-    let base = eguidiagram::view::Options::default();
+/// The room figures are drawn in, the one place their window's height comes from (as `FigureWindow`
+/// in the terminal).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum FigureSpace {
+    /// A text or panel of which this height (pt) is on the screen at a time, e.g. Page(1000.0).
+    Page(f32),
+    /// The one figure of the full-screen view, which fills this size, e.g. Full(1500×900).
+    Full(egui::Vec2),
+}
+
+impl FigureSpace {
+    /// The part of the visible height a figure takes at most: the rest shows that it stands in a page,
+    /// which can still be scrolled beside it.
+    const SHARE: f32 = 0.75;
+    /// The least height (pt) of a window, however low the page is.
+    const LEAST: f32 = 160.0;
+    /// A figure this much (pt) higher than its window, about a line of text, is drawn whole.
+    const SLACK: f32 = 24.0;
+
+    /// The size of the full-screen view; None in a text. Example: Page(800.0) -> None.
+    pub(crate) fn full(self) -> Option<egui::Vec2> {
+        match self {
+            Self::Page(_) => None,
+            Self::Full(size) => Some(size),
+        }
+    }
+
+    /// How high a figure may be, and how much more is still drawn whole. Example: Page(1000.0) ->
+    /// (750.0, 24.0); Page(100.0) -> (160.0, 24.0); Full(1500×900) -> (900.0, 0.0).
+    fn heights(self) -> (f32, f32) {
+        match self {
+            Self::Page(visible) => ((visible * Self::SHARE).max(Self::LEAST), Self::SLACK),
+            Self::Full(size) => (size.y, 0.0),
+        }
+    }
+}
+
+/// 浏览选项：库默认值（10pt 可读下限、小地图），图四周不留额外边框，最高多少由 `space` 决定；`visible`
+/// 决定循环动效推进与否。示例：`view_options(false, …).visible` -> `false`（流动停住、不约下一帧）。
+/// Only over the full screen the participants of a sequence diagram stay at the top; in a text or panel
+/// the figure moves as one picture.
+pub(crate) fn view_options(visible: bool, space: FigureSpace) -> eguidiagram::view::Options {
+    let full = space.full().is_some();
+    let (max_height, slack) = space.heights();
     eguidiagram::view::Options {
         visible,
-        whole: full.is_some(),
-        frozen_header: full.is_some(),
-        max_height: full.map_or(base.max_height, |size| size.y),
-        ..base
+        whole: full,
+        frozen_header: full,
+        max_height,
+        slack,
+        ..Default::default()
     }
 }
 
@@ -233,7 +272,7 @@ impl AnimVisibility {
     }
 }
 
-/// 绘制一个图块。高度只由布局结果、浏览状态与宽度决定（测量与虚拟化绘制一致）。
+/// 绘制一个图块。高度只由布局结果、浏览状态、宽度与看得见的高度（[`FigureSpace`]）决定（测量与虚拟化绘制一致）。
 ///
 /// 有 `charts`（文档预览、Live Panel）时用浏览控件；状态变化收集成 `DiagramView` 命令，由宿主作为
 /// `AppEvent` 应用（egui multipass 可能对同一帧调用多次，这里不改 app 状态）。
@@ -293,7 +332,7 @@ fn render_browse(
             .graph
             .as_ref()
             .and_then(|m| m.interaction.plugins.minimap),
-        ..view_options(true, charts.full())
+        ..view_options(true, charts.space())
     };
     let height = eguidiagram::view::height(&layout.geom, &style, &state.browse, &opts, width);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -315,7 +354,7 @@ fn render_browse(
         gpu,
         key,
         shown,
-        full: charts.full(),
+        space: charts.space(),
     };
     let focus = markdown_chart::response_focus(ui);
     let (response, wake) = match &layout.graph {
@@ -386,8 +425,8 @@ struct Paint<'a> {
     key: crate::workspace::diagram_view::StyleKey,
     /// 动画是否推进。
     shown: AnimVisibility,
-    /// The space of the full-screen view; None in a text.
-    full: Option<egui::Vec2>,
+    /// The room the figure is drawn in.
+    space: FigureSpace,
 }
 
 /// mermaid：GPU 浏览（有设备时，场景在后台编译，好之前这一帧 CPU），否则 CPU 浏览。两条路径都从块的绘制缓存
@@ -401,7 +440,7 @@ fn show_mermaid(
     charts: &mut ChartRenderContext<'_>,
 ) -> (egui::Response, Option<std::time::Instant>) {
     let visible = paint.shown.visible();
-    let opts = view_options(visible, paint.full);
+    let opts = view_options(visible, paint.space);
     let views = charts.diagrams_mut();
     let Some(gpu) = paint.gpu.clone() else {
         if !matches!(views.cache_mut(id), Some(DiagramCache::Cpu(..))) {
@@ -498,7 +537,7 @@ fn show_g6(
         &layout.geom,
         paint.style,
         gv,
-        &view_options(paint.shown.visible(), paint.full),
+        &view_options(paint.shown.visible(), paint.space),
     );
     next.browse = gv.browse;
     next.graph = gv.state.clone();
