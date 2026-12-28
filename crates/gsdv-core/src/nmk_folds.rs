@@ -45,13 +45,12 @@ impl NmkFolds {
     }
 
     /// Forget the rows of nodes that are gone; `exists` knows a spec ID. Example: "shop#p1/t1" and
-    /// "shop docs", only shop left -> {"shop docs"}; the box and 「已移除」 stay.
+    /// "shop docs", only shop left -> {"shop docs"}; the box stays.
     pub fn keep(&mut self, exists: impl Fn(&str) -> bool) {
         let kept = |key: &String| {
             // A `docs/` folder's key is its document's and " docs"; no spec ID has a space.
             let node = key.split(' ').next().unwrap_or(key);
-            let own = [crate::nmk_view::DONE_KEY, crate::nmk_view::REMOVED_KEY];
-            own.contains(&key.as_str()) || exists(node)
+            key == crate::nmk_view::DONE_KEY || exists(node)
         };
         self.n.retain(kept);
         self.documents.retain(kept);

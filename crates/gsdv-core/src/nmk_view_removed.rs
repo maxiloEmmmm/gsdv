@@ -1,16 +1,12 @@
 //! What the user took off tab N of an NS ([`crate::nmk_ledger::Ledger::unlist`]) as the views show it:
-//! one folded line at the end of the tab, the removed rows under it, and the entry of a row's menu
-//! that takes it off or puts it back. A front end that folds the tab by itself (the web page) has no
-//! menu on its rows, so it gets none of this.
+//! nothing, until the box 「显示已完成和已移除」 is ticked; then its rows at the end of the tab. Also the
+//! entry of a row's menu that takes it off or puts it back.
 use super::n_tab::{Folds, NLine, NTab};
 use super::{MenuEntry, NmkAction, NmkView, NsView};
 use crate::data::AppLanguage;
 use crate::i18n;
 use crate::nmk_ledger::{AgentRole, Ledger};
 use crate::nmk_tree::{Row, visible};
-
-/// Fold key of the line 「已移除」, closed at first; no spec ID has a space.
-pub const REMOVED_KEY: &str = "removed rows";
 
 /// One row the user took off a tab N; what went along under it is not listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,29 +40,16 @@ pub(super) fn removed(tree: &[Row], ledger: &Ledger, ns: &str) -> Vec<Removed> {
 }
 
 impl NmkView {
-    /// The line 「已移除（n）」 of `tab` and, open, the rows under it; nothing when nothing was taken
-    /// off or for a front end that folds by itself. Example: shop taken off, opened -> ["Removed
-    /// (1)", "shop" at depth 1].
+    /// The rows the user took off `tab`, as the end of the tab shows them while its box is ticked:
+    /// marked 「已移除」, nothing folds under them. Example: shop#p1/t1 taken off -> ["shop / 导出"
+    /// (Removed)].
     pub(super) fn removed_lines(
         &self,
         tab: &NTab,
         folds: Folds<'_>,
         language: AppLanguage,
     ) -> Vec<NLine> {
-        if tab.removed.is_empty() || matches!(folds, Folds::All) {
-            return Vec::new();
-        }
-        let count = tab.removed.len().to_string();
-        let mut lines = vec![NLine {
-            text: i18n::text_with_arg(language, "Removed ({count})", "{count}", count),
-            key: REMOVED_KEY.to_owned(),
-            fold: Some(folds.mark(REMOVED_KEY, false)),
-            ..NLine::default()
-        }];
-        if !folds.lists(REMOVED_KEY, false) {
-            return lines;
-        }
-        lines.extend(tab.removed.iter().filter_map(|one| {
+        let lines = tab.removed.iter().filter_map(|one| {
             let line = match one {
                 Removed::Document(at) => NLine {
                     // Out of its place, so its path names it.
@@ -76,12 +59,17 @@ impl NmkView {
                 Removed::Agent(id) => self.agent_line(id)?,
             };
             Some(NLine {
-                depth: 1,
+                depth: 0,
                 done: false,
+                removed: true,
+                active: false,
+                no_m: false,
+                no_m_below: false,
+                state: Some(i18n::text(language, "Removed").to_owned()),
                 ..line
             })
-        }));
-        lines
+        });
+        lines.collect()
     }
 
     /// The entry that takes a row off tab N of `ns` or puts it back: that of `row`, else of N `agent`

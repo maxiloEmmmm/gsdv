@@ -2,7 +2,7 @@
 //! talks about it, then the N of no document. Repositories and projects start open, tasks and
 //! `docs/` folders closed; what the user turned is in [`NmkFolds`]. A closed row says what is under
 //! it ([`Below`]). What is finished shows in its place only while the box on the first line is
-//! ticked. What the user took off stands under a folded line at the end ([`super::removed`]).
+//! ticked, and so does, at the end, what the user took off ([`super::removed`]).
 use super::removed::{Removed, removed};
 use super::title::node_title;
 use super::{DocKind, NRow, NmkView, NsView};
@@ -16,7 +16,8 @@ use crate::nmk_tree::{Level, Row, visible};
 use serde::Serialize;
 use std::path::PathBuf;
 
-/// Key of the box 「显示已完成」, off at first; no spec ID has a space.
+/// Key of the box 「显示已完成」 (「显示已完成和已移除」 when rows were taken off), off at first; no spec
+/// ID has a space.
 pub const DONE_KEY: &str = "done documents";
 
 /// What tab N lists, picked once per view model.
@@ -91,8 +92,11 @@ pub struct NLine {
     pub n: Option<NRow>,
     /// The user began this document (never on a step, whose state says it).
     pub active: bool,
-    /// It shows only while the box is ticked.
+    /// It is finished: it shows only while the box is ticked.
     pub done: bool,
+    /// The user took it off the list: it shows only while the box is ticked, too.
+    #[serde(skip)]
+    pub removed: bool,
     /// Whether the box is ticked, on the box's own line.
     pub check: Option<bool>,
     /// It is a `docs/` folder.
@@ -100,7 +104,7 @@ pub struct NLine {
     /// The file of a `docs/` folder it stands for (joinable with the workspace path).
     pub file: Option<PathBuf>,
     /// Set on a step's line: where its open change is, in words, e.g. "Developing"; "Inactive" before
-    /// the user began it, "" before a change is opened.
+    /// the user began it, "" before a change is opened; "Removed" on any row taken off.
     pub state: Option<String>,
     /// What is under it, on a closed row; in [`NmkView::n_lines_all`] on each that folds.
     pub below: Option<Below>,
@@ -224,7 +228,8 @@ impl NmkView {
     /// The lines of `ns`'s tab N as the user folded it. Example: one task to do, one finished,
     /// nothing turned -> ["显示已完成（1）" (off), "shop" (open), "导出订单" depth 1 (open), "导出"
     /// depth 2 (closed, 1 step below)]; the task turned -> also its step "导出 CSV" depth 3;
-    /// [`DONE_KEY`] turned -> also "✓ 退款" depth 2.
+    /// [`DONE_KEY`] turned -> also "✓ 退款" depth 2, and "shop / 旧版" (removed) last if it was taken
+    /// off.
     pub fn n_lines(&self, ns: &NsView, folds: &NmkFolds, language: AppLanguage) -> Vec<NLine> {
         self.n_lines_folded(ns, Folds::Turned(folds), language)
     }
@@ -235,8 +240,9 @@ impl NmkView {
         self.n_lines_folded(ns, Folds::All, language)
     }
 
-    /// The lines with `folds`: the box, the documents with their `docs/` folders, the other N, what
-    /// was taken off.
+    /// The lines with `folds`: the box, the documents with their `docs/` folders, the other N, with
+    /// the box ticked what was taken off. A front end that folds by itself (the web page) has no menu
+    /// on its rows to put one back, so it gets none of those.
     fn n_lines_folded(&self, ns: &NsView, folds: Folds<'_>, language: AppLanguage) -> Vec<NLine> {
         let tab = &ns.n_tab;
         let listed = match folds.lists(DONE_KEY, false) {
@@ -246,10 +252,18 @@ impl NmkView {
         let mut lines = Vec::new();
         let count = |listed: &[bool]| listed.iter().filter(|shown| **shown).count();
         let finished = count(&tab.all) - count(&tab.open);
-        if finished > 0 {
-            let finished = finished.to_string();
+        let removed = match folds {
+            Folds::Turned(_) => tab.removed.len(),
+            Folds::All => 0,
+        };
+        let hidden = finished + removed;
+        if hidden > 0 {
+            let label = match removed {
+                0 => "Show finished ({count})",
+                _ => "Show finished and removed ({count})",
+            };
             lines.push(NLine {
-                text: i18n::text_with_arg(language, "Show finished ({count})", "{count}", finished),
+                text: i18n::text_with_arg(language, label, "{count}", hidden.to_string()),
                 key: DONE_KEY.to_owned(),
                 check: Some(folds.mark(DONE_KEY, false)),
                 ..NLine::default()
@@ -291,7 +305,9 @@ impl NmkView {
             }));
         }
         lines.extend(tab.others.iter().filter_map(|id| self.agent_line(id)));
-        lines.extend(self.removed_lines(tab, folds, language));
+        if removed > 0 && folds.lists(DONE_KEY, false) {
+            lines.extend(self.removed_lines(tab, folds, language));
+        }
         lines
     }
 

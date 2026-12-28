@@ -311,7 +311,7 @@ fn flight_line(lead: &str, flight: &Flight, language: AppLanguage) -> Line {
     Line::Text(text, tone)
 }
 
-/// The N tab ([`NmkView::n_lines`]): the box that shows the finished ones, each document with its
+/// The N tab ([`NmkView::n_lines`]): the box that shows the finished and removed ones, each document with its
 /// caret and title, at the right edge its N's state as a colored icon and `>_`, the other N; a
 /// launch failure under its N. A closed row says what is under it. Example: ["Show finished (2)"
 /// (off), "shop" ">_", "导出" "7 Developing Active" "● >_"].
@@ -368,6 +368,7 @@ fn n_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage
             tone: match row.n {
                 _ if row.no_m => Tone::Warn,
                 _ if selected => Tone::Normal,
+                _ if row.removed => Tone::Muted,
                 Some(_) if !running => Tone::Muted,
                 None if !row.node || row.state.is_some() => Tone::Muted,
                 _ => Tone::Normal,
@@ -376,11 +377,11 @@ fn n_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage
             fold: row.fold,
             // (A row that folds has its caret there.)
             icon: match row.state {
-                Some(_) => outlined("unordered-list"),
-                None if row.file.is_some() => outlined("file-markdown"),
-                None if row.node => outlined("file-text"),
+                Some(_) if !row.removed => outlined("unordered-list"),
+                _ if row.file.is_some() => outlined("file-markdown"),
+                _ if row.node => outlined("file-text"),
                 // An N by its name, without a document.
-                None => outlined("robot"),
+                _ => outlined("robot"),
             },
             agent,
             hides: row.shown == Some(Shown::Below),

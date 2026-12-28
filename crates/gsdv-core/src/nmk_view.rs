@@ -34,7 +34,7 @@ pub use menu::{AgentOp, MenuEntry, MenuOp};
 pub(crate) use n_tab::starts_open;
 pub use n_tab::{Below, DONE_KEY, NLine, NTab, Shown};
 pub use ns_line::NsLines;
-pub use removed::{REMOVED_KEY, Removed};
+pub use removed::Removed;
 pub use title::AgentTitle;
 
 /// Newest document changes the view keeps, e.g. 30.

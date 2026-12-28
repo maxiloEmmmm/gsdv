@@ -593,7 +593,7 @@ fn ns_tabs(
     below
 }
 
-/// The N tab ([`NmkView::n_lines`]): the box that shows the finished ones, each document with its
+/// The N tab ([`NmkView::n_lines`]): the box that shows the finished and removed ones, each document with its
 /// fold mark and title, at the right edge its N's state as a colored glyph and `>_`, the other N; a
 /// launch failure under its N. A closed row says what is under it. Example: ["[ ] Show finished
 /// (2)", "▾ shop   >_", "  ▸ 导出   7 Developing Active ● >_ ⋯"].
@@ -635,7 +635,8 @@ fn n_lines(
         };
         let running = row.n.as_ref().is_some_and(|n| n.live.running);
         // A step nobody opened stays behind the documents.
-        let bright = running || (row.node && row.n.is_none() && row.state.is_none());
+        let bright =
+            !row.removed && (running || row.node && row.n.is_none() && row.state.is_none());
         let fg = match (row.no_m, bright) {
             (true, _) => AMBER,
             (false, true) => FG,

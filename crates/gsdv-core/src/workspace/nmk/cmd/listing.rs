@@ -38,7 +38,7 @@ pub(super) fn run(
             .collect();
         lines.push(match on {
             false => format!(
-                "从 N 列表移除了 {}：仓库、文档、对话都没动，`relist` 或 N 标签最下面的「已移除」里能放回来",
+                "从 N 列表移除了 {}：仓库、文档、对话都没动，`relist` 能放回来，用户也可以勾上 N 标签的「显示已完成和已移除」自己放回",
                 names.join("、")
             ),
             true => format!("放回 N 列表了：{}", names.join("、")),

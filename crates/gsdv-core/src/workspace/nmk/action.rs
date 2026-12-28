@@ -148,7 +148,7 @@ impl WorkspaceRuntime {
                 let name = result?;
                 let text = match on {
                     false => {
-                        format!("「{name}」从 N 列表移除了，N 标签最下面的「已移除」里能放回来")
+                        format!("「{name}」从 N 列表移除了；勾上「显示已完成和已移除」能放回来")
                     }
                     true => format!("「{name}」放回 N 列表了"),
                 };

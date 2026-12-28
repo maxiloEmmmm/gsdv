@@ -10,7 +10,7 @@
 #   3. `deactivate`: the open change stops, its question is withdrawn, `ask`, `result` and `declare` are
 #      refused; `activate` on the one step goes on with it, the other stays inactive;
 #   4. the menu of the task's row begins and stops it; a 待确认 item given to its agent reads "in talk";
-#   5. a row taken off tab N by its menu: its N stops, it stands under "Removed", the menu there puts it
+#   5. a row taken off tab N by its menu: its N stops, only the ticked box shows it, the menu there puts it
 #      back and its N goes on in the same session; `unlist` / `relist` in a dialogue; refused with an open
 #      change or for a document that is not the N's; a direct commit leaves it off, `activate` brings it
 #      back;
@@ -162,10 +162,10 @@ NmkV2Tui.run('active', LEDGER) do |t|
   menu.(/ draft .*>_/, 'Remove from the N list')
   t.saved('off the list') { |l| l['unlisted'] == {'main' => [draft]} }
   t.wait_for('its N stopped') { t.events('stop').any? { |one| one['agent'] == n && one['reason'] == 'taken off the list' } }
-  t.find_text('▸ Removed (1)')
+  t.find_text('[ ] Show finished and removed (1)')
   t.check(!t.screen.split('Pending (').first.match?(/ draft .*>_/), 'its row is gone', t.screen)
-  t.click_text(/▸ Removed \(1\)/)
-  menu.(/ Root \/ draft .*>_/, 'Put back in the list')
+  t.click_text('[ ] Show finished and removed', offset: 1)
+  menu.(/ Root \/ draft .*Removed.*>_/, 'Put back in the list')
   t.saved('back') { |l| !l.key?('unlisted') }
   t.open_doc_n('main', 'draft')
   t.wait_for('the N goes on') { t.events('start').count { |one| one['agent'] == n } == 2 }
