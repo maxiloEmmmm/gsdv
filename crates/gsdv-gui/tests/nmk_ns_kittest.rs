@@ -217,7 +217,9 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     assert!(find(&gui, "Root / work").is_some(), "its document stays");
     let row = find_exact(&gui, "Main", 0.0..660.0).expect("Main row");
     click(&mut gui, row.center());
-    wait_for(&mut gui, "Main's main dialogue", 60, |h| find(h, "(c-main)"));
+    wait_for(&mut gui, "Main's main dialogue", 60, |h| {
+        find(h, "(c-main)")
+    });
     println!("PASS back to an NS: its agent; a second click: its main dialogue");
     close(gui);
 
