@@ -85,17 +85,18 @@ impl NmkView {
 }
 
 impl NmkView {
-    /// What the center says of a main dialogue or N it shows that does not run: nothing starts one but
-    /// the user. None while it runs, and for an M, which gsdv starts itself. Example: c-main after a
-    /// restart of gsdv -> "The main dialogue isn't running: Enter starts it".
+    /// What the center says of an agent it shows that does not run; None while it runs. Example:
+    /// c-main after a restart of gsdv -> "The main dialogue isn't running: Enter starts it"; n1 or m1
+    /// -> "It isn't running: Enter starts it".
     pub fn stopped_line(&self, id: &str, language: AppLanguage) -> Option<&'static str> {
         let source = self.ns.iter().find_map(|ns| {
             if ns.main == id {
                 let line = "The main dialogue isn't running: Enter starts it";
                 return Some((ns.main_live, line));
             }
-            let n = ns.n.iter().find(|n| n.id == id)?;
-            Some((n.live, "It isn't running: Enter starts it"))
+            let n = ns.n.iter().find(|n| n.id == id).map(|n| n.live);
+            let live = n.or_else(|| ns.m.iter().find(|m| m.id == id).map(|m| m.live))?;
+            Some((live, "It isn't running: Enter starts it"))
         });
         let (live, line) = source?;
         (!live.running).then(|| i18n::text(language, line))

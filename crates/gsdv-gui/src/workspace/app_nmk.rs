@@ -235,6 +235,12 @@ impl GsdvGuiApp {
             self.ctl.workspace.nmk_remember_side_width(&path, points);
         }
         self.nmk_menu(ui, (&view, center_rect), &model, &mut hit);
+        // By a key: the left part keeps the keyboard.
+        if self.nmk.ns != before.0 {
+            self.nmk.keys.held = true;
+            let action = self.nmk_come_to_ns(&path);
+            self.nmk_act(&path, action);
+        }
         if let Some(hit) = hit {
             self.nmk_click(&path, &model, hit);
         }
@@ -243,8 +249,23 @@ impl GsdvGuiApp {
             self.nmk.revealed = None;
             let (ns, tab) = (&self.nmk.ns, self.nmk.tab);
             if let Some(id) = self.ctl.workspace.nmk_come_back(&path, ns, tab) {
-                self.nmk_act(&path, NmkAction::OpenAgent(id));
+                self.nmk_act(&path, NmkAction::ReturnTo(id));
             }
+        }
+    }
+
+    /// The user switched to the NS that shows now: what the center had of it last is to show again,
+    /// with its tab, else its main dialogue. Example: n5 opened in Main, a look at Shop, Main ->
+    /// ReturnTo("n5"), tab N.
+    fn nmk_come_to_ns(&mut self, path: &Path) -> NmkAction {
+        let ns = self.nmk.ns.clone();
+        match self.ctl.workspace.nmk_back_to_ns(path, &ns) {
+            Some((id, tab)) => {
+                self.nmk.tab = tab;
+                self.nmk.revealed = None;
+                NmkAction::ReturnTo(id)
+            }
+            None => NmkAction::OpenNs(ns),
         }
     }
 
@@ -379,9 +400,10 @@ impl GsdvGuiApp {
     fn nmk_click(&mut self, path: &Path, model: &NmkView, hit: Hit) {
         self.nmk.keys_after(&hit);
         let action = match hit {
+            Hit::Ns(ns) if ns == self.nmk.ns => NmkAction::OpenNs(ns),
             Hit::Ns(ns) => {
-                self.nmk.ns = ns.clone();
-                NmkAction::OpenNs(ns)
+                self.nmk.ns = ns;
+                self.nmk_come_to_ns(path)
             }
             // The menu took it.
             Hit::Menu(_) | Hit::DocMenu(_) => return,

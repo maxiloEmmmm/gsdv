@@ -4,7 +4,9 @@
 # the K that still have open changes, and the nudge as its first prompt (scenario 18, three
 # starts); an M without work, or one its main dialogue stopped, does not; an N
 # stops when unshown and idle for GSDV_NMK_PARK_AFTER_SECS and resumes into the same session, a
-# main dialogue keeps running; after a gsdv restart it shows without running, also when its NS is
+# main dialogue keeps running; switching the NS shows the agent the center had of it last, resumed when
+# it was parked, one never opened its main dialogue without starting it, a click on the shown NS its
+# main dialogue; after a gsdv restart it shows without running, also when its NS is
 # clicked again, other keys do nothing and Enter resumes its session (also after a nested `codex exec` reported another session, scenario 35); `m stop`
 # without open changes stops the M at once with every process it started, mail does not start
 # it again; with open changes it is refused until the user agreed (`--force`); `m start` brings it back to its inbox;
@@ -29,6 +31,7 @@ changes['c8'] = change.call('m3', 8)
 ledger = {
   ns: {'shop' => {label: 'Shop'}},
   agents: {'n1' => {ns: 'main', role: 'n', label: 'ui'},
+           'n2' => {ns: 'shop', role: 'n', label: 'cart'},
            'm1' => {ns: 'main', role: 'm', label: 'idle'},
            'm2' => {ns: 'main', role: 'm', label: 'busy', sessions: {codex: M2_THREAD}, session_providers: {codex: ''}},
            'm3' => {ns: 'main', role: 'm', label: 'stopped', stopped_by_main: true}},
@@ -37,7 +40,7 @@ ledger = {
   declarations: {'m2' => {'k1' => ['c1'], 'k2' => ['c2'], 'k3' => ['c3'], 'k4' => ['c4'], 'k5' => ['c5', 'c7'],
                           'k6' => ['c6'], 'k7' => ['c7']}},
   branches: {repos: {'' => 'main'}},
-  serials: {change: 8, n: 1, m: 3}
+  serials: {change: 8, n: 2, m: 3}
 }
 RESUME_LINES = ['k1 → c1', 'k2 → c2', 'k3 → c3', 'k4 → c4', 'k5 → c5']
 
@@ -135,6 +138,30 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   end
   puts 'ok park: the unshown idle N stops and resumes its session, the main dialogue keeps running'
 
+  # 3a. Switching the NS: shop, never opened, shows its main dialogue; main shows n1 again, which was
+  # parked meanwhile; main clicked once more shows its main dialogue.
+  t.show('n1')
+  t.find_text('(n1)')
+  t.click_ns('shop')
+  t.find_text('(c-shop)')
+  t.find_text(NmkV2Nav::STOPPED)
+  t.open('n2')
+  t.find_text('(n2)')
+  t.wait_for('n1 parked again', 20) { !t.alive?(t.pids('n1').last) }
+  n1_starts = t.pids('n1').size
+  t.click_ns('main')
+  t.find_text('(n1)')
+  t.wait_for('n1 resumed') { t.pids('n1').size == n1_starts + 1 }
+  t.click_ns('main')
+  t.find_text('(c-main)')
+  t.click_ns('shop')
+  t.find_text('(n2)')
+  t.click_ns('main')
+  t.find_text('(c-main)')
+  t.check(t.pids('c-shop').empty? && t.alive?(c_pid), 'switching starts no main dialogue', t.events('start').last(4))
+  starts = %w[n1 n2 c-main].to_h { |id| [id, t.pids(id).size] }
+  puts 'ok NS switch: the agent open there last shows again, the parked one resumed; a second click: the main dialogue'
+
   # 4. m stop without open changes: m1 and the runner it left behind end at once.
   t.open('m1')
   t.check(t.run('m1', ['inbox'])['status'].zero?, 'm1 inbox')
@@ -215,7 +242,10 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
     t.find_text(NmkV2Nav::STOPPED)
     t.keys('-l', 'hello')
     if start == 3
-      # Looking at an NS and back starts nothing either.
+      # Looking at an NS and back starts nothing either, also at the N that was open there.
+      t.click_ns('shop')
+      t.find_text('(n2)')
+      t.find_text(NmkV2Nav::STOPPED)
       %w[shop main].each do |ns|
         t.open_ns(ns)
         t.find_text("(c-#{ns})")
@@ -223,11 +253,11 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
       end
     end
     sleep 1
-    t.check(t.pids('n1').size == 2 && t.pids('c-main').size == 1 && t.pids('c-shop').empty?, 'N and main dialogues stay down', t.events('start').last(4))
+    t.check(starts.all? { |id, count| t.pids(id).size == count } && t.pids('c-shop').empty?, 'N and main dialogues stay down', t.events('start').last(4))
     puts "ok start #{start}: m2 and m1 back, Resume names only K with work, m3 stays down"
   end
   t.keys('Enter')
-  t.wait_for('Enter starts it') { t.pids('c-main').size == 2 && File.readlines(t.peer('c-main', '.sessions')).size == 2 }
+  t.wait_for('Enter starts it') { t.pids('c-main').size == starts['c-main'] + 1 && File.readlines(t.peer('c-main', '.sessions')).size == 2 }
   t.check(t.rows('c-main', '.inputs').none? { |row| row['text'].include?('hello') }, 'the other keys went nowhere', t.rows('c-main', '.inputs'))
   session = JSON.parse(File.readlines(t.peer('c-main', '.sessions')).last)
   t.check(session['resumed'] && session['thread'] == c_thread, 'c-main resumed its own session after the restart', session)

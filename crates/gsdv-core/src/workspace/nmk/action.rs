@@ -80,6 +80,13 @@ impl WorkspaceRuntime {
                 let result = self.nmk_open(index, &id, origin);
                 (id, result)
             }
+            NmkAction::ReturnTo(id) => {
+                let result = match self.nmk_comes_back_running(index, &id) {
+                    true => self.nmk_open(index, &id, origin),
+                    false => self.nmk_look_at(index, &id, origin),
+                };
+                (id, result)
+            }
             NmkAction::OpenDoc(node) if desktop => {
                 self.nmk_show(index, Center::Doc(node));
                 return Ok(());

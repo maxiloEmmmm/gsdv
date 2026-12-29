@@ -96,7 +96,7 @@ impl Side {
     }
 
     /// Left / Right on the cursor's part; the result is the row to fold or unfold. Example: Right
-    /// on NS Main -> the tabs of the next NS show (its main dialogue opens with Enter); Right on a
+    /// on NS Main -> the tabs of the next NS show (the caller shows its agent); Right on a
     /// closed task -> Some("shop#p1/t1"); Left on a row with nothing left to fold -> the tab column;
     /// Right there -> the first row.
     pub(super) fn sideways(&mut self, right: bool, all: &[NsView]) -> Option<String> {

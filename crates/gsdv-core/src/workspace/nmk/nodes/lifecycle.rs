@@ -7,6 +7,9 @@
 use super::*;
 use crate::workspace::nmk::identity::IdentityGate;
 
+/// Why gsdv ends an N the user left; only such a one resumes when they come back to it.
+const PARKED: &str = "parked";
+
 /// Idle time before an unshown N stops, e.g. `GSDV_NMK_PARK_AFTER_SECS=2` ->
 /// 2 s; 20 minutes by default.
 fn park_after() -> std::time::Duration {
@@ -206,6 +209,10 @@ impl WorkspaceRuntime {
             return;
         };
         view.statuses.remove(id);
+        match reason == PARKED {
+            true => view.parked.insert(id.to_owned()),
+            false => view.parked.remove(id),
+        };
         // Every generation: a next launch waits for this, so nothing newer runs, and a process
         // left by a restart that was itself stopped goes too.
         let prefix = crate::nmk_procs::agent_prefix(&path, id);
@@ -247,7 +254,7 @@ impl WorkspaceRuntime {
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in idle {
-                self.nmk_stop_process(index, &id, "parked");
+                self.nmk_stop_process(index, &id, PARKED);
             }
         }
     }

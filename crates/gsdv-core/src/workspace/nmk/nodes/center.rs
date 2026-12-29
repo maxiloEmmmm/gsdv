@@ -24,14 +24,10 @@ impl WorkspaceRuntime {
     /// keeps running unshown, its document is in the center; journal `center` {"doc":"shop#p1"}.
     pub(in crate::workspace::nmk) fn nmk_show(&mut self, index: usize, center: Center) {
         let path = self.slots[index].data.path.clone();
-        let tab = center.agent().and_then(|id| {
-            let agent = self.nmk_ledger(index).ok()?.agents.get(id)?;
-            Some((agent.ns.clone(), tab_of(agent.role)?))
-        });
-        let view = self.slots[index].nmk.get_or_insert_default();
-        if let (Some(tab), Some(id)) = (tab, center.agent()) {
-            view.tab_agents.insert(tab, id.to_owned());
+        if let Some(id) = center.agent() {
+            self.nmk_note_opened(index, id);
         }
+        let view = self.slots[index].nmk.get_or_insert_default();
         let previous = std::mem::replace(&mut view.center, center);
         match (previous.agent(), view.center.document()) {
             (Some(agent), true) => view.behind = Some(agent.to_owned()),
@@ -82,21 +78,39 @@ impl WorkspaceRuntime {
         self.nmk_show(index, behind.map_or(Center::Empty, Center::Agent));
     }
 
-    /// The user came back to `tab` of NS `ns`: the agent last opened of it, for the front end to
-    /// open; None when nothing was, or it is gone, off the list or in the center already. An M that does not run
-    /// was stopped on purpose, so it stays so. The rows above the document of an N unfold, so that its
-    /// row shows. Example: n5 opened, then m1 from tab M, now (…, "main", N) -> Some("n5"); (…,
-    /// Documents) -> None.
-    pub fn nmk_come_back(&mut self, path: &Path, ns: &str, tab: NsTab) -> Option<String> {
-        let index = self.slot_index_by_path(path)?;
-        let view = self.slots[index].nmk.as_ref()?;
-        let id = view.tab_agents.get(&(ns.to_owned(), tab))?.clone();
-        if tab == NsTab::M && !view.running(&id) {
-            return None;
-        }
-        let shown = view.center.agent() == Some(id.as_str());
+    /// Agent `id` shows in the center: the latest of its NS, in place of the one of its role before.
+    /// Example: {"main": ["m1", "n1"]} and n5 -> ["n5", "m1"].
+    fn nmk_note_opened(&mut self, index: usize, id: &str) {
+        let Ok(ledger) = self.nmk_ledger(index) else {
+            return;
+        };
+        let Some(agent) = ledger.agents.get(id) else {
+            return;
+        };
+        let role = |id: &str| ledger.agents.get(id).map(|agent| agent.role);
+        let before = self.slots[index]
+            .data
+            .nmk_settings
+            .place
+            .opened
+            .get(&agent.ns);
+        let others = before.into_iter().flatten().filter(|one| {
+            let other = role(one);
+            other.is_some() && other != Some(agent.role)
+        });
+        let opened = std::iter::once(id.to_owned()).chain(others.cloned());
+        let (ns, opened) = (agent.ns.clone(), opened.collect());
+        let place = &mut self.slots[index].data.nmk_settings.place;
+        place.opened.insert(ns, opened);
+    }
+
+    /// Agent `id` as NS `ns` has it now, with its tab: None when it is gone, belongs elsewhere or was
+    /// taken off the list, and for a main dialogue, which has no tab. The rows above the document of
+    /// an N unfold, so that its row shows. Example: ("main", "n5") -> Some(("n5", N)).
+    fn nmk_opened_tab(&mut self, index: usize, ns: &str, id: String) -> Option<(String, NsTab)> {
         let ledger = self.nmk_ledger(index).ok()?;
-        let node = ledger.agents.get(&id)?.node.clone();
+        let agent = ledger.agents.get(&id).filter(|agent| agent.ns == ns)?;
+        let (tab, node) = (tab_of(agent.role)?, agent.node.clone());
         if ledger
             .unlisted_by(node.as_deref().unwrap_or(&id), ns)
             .is_some()
@@ -106,7 +120,46 @@ impl WorkspaceRuntime {
         if let Some(node) = node {
             self.nmk_unfold_above(index, &node);
         }
+        Some((id, tab))
+    }
+
+    /// The user came back to `tab` of NS `ns`: the agent last opened of it, for the front end to
+    /// return to; None when nothing was, or it is gone, off the list or in the center already. An M
+    /// that does not run was stopped on purpose, so it stays so. Example: n5 opened, then m1 from tab
+    /// M, now (…, "main", N) -> Some("n5"); (…, Documents) -> None.
+    pub fn nmk_come_back(&mut self, path: &Path, ns: &str, tab: NsTab) -> Option<String> {
+        let index = self.slot_index_by_path(path)?;
+        let agents = &self.nmk_ledger(index).ok()?.agents;
+        let opened = self.slots[index].data.nmk_settings.place.opened.get(ns)?;
+        let of_tab = |id: &&String| agents.get(*id).and_then(|one| tab_of(one.role)) == Some(tab);
+        let id = opened.iter().find(of_tab)?.clone();
+        let view = self.slots[index].nmk.as_ref()?;
+        if tab == NsTab::M && !view.running(&id) {
+            return None;
+        }
+        let shown = view.center.agent() == Some(id.as_str());
+        let (id, _) = self.nmk_opened_tab(index, ns, id)?;
         (!shown).then_some(id)
+    }
+
+    /// The user switched to NS `ns`: the N or M the center showed last of it and its tab, for the
+    /// front end to return to; None when that is its main dialogue, nothing yet, or gone. Example: n5
+    /// opened in main, then a look at shop, now (…, "main") -> Some(("n5", N)).
+    pub fn nmk_back_to_ns(&mut self, path: &Path, ns: &str) -> Option<(String, NsTab)> {
+        let index = self.slot_index_by_path(path)?;
+        let opened = self.slots[index].data.nmk_settings.place.opened.get(ns)?;
+        let id = opened.first()?.clone();
+        self.nmk_opened_tab(index, ns, id)
+    }
+
+    /// Whether agent `id` runs when the user comes back to it: it does already, or gsdv ended it only
+    /// because they had left it. Example: n1 parked -> true; n1 stopped by the user, or not started
+    /// since gsdv was -> false.
+    pub(in crate::workspace::nmk) fn nmk_comes_back_running(&self, index: usize, id: &str) -> bool {
+        let Some(view) = self.slots[index].nmk.as_ref() else {
+            return false;
+        };
+        view.running(id) || (view.parked.contains(id) && !view.live.contains_key(id))
     }
 
     /// Open every closed row of tab N above document `node` and remember it. Example: step

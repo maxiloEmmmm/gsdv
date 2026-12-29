@@ -467,13 +467,20 @@ impl NmkTui {
                 }
             }
             KeyCode::Left | KeyCode::Right => {
+                let ns = self.side.ns.clone();
                 let fold = self.side.sideways(key.code == KeyCode::Right, &model.ns);
                 if let Some(node) = fold {
                     self.click(Hit::Fold(node), app);
+                } else if self.side.ns != ns {
+                    self.come_to_ns(app);
                 }
             }
             KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End => {
+                let ns = self.side.ns.clone();
                 self.side.page(key.code, &model.ns);
+                if self.side.ns != ns {
+                    self.come_to_ns(app);
+                }
             }
             KeyCode::Char('m') if key.modifiers.is_empty() => {
                 let cursor = self.side.cursor.clone();
@@ -497,7 +504,7 @@ impl NmkTui {
         }
     }
 
-    /// The main dialogue or N in the center when it does not run: Enter starts it, no other key does
+    /// The agent in the center when it does not run: Enter starts it, no other key does
     /// anything. Example: c-main after a restart of gsdv -> Some("c-main").
     fn stopped(&self, app: &WorkspaceApp) -> Option<String> {
         let id = &self.pane.target.as_ref()?.0;
@@ -646,8 +653,12 @@ impl NmkTui {
     fn click(&mut self, hit: Hit, app: &mut WorkspaceApp) {
         match hit {
             Hit::Ns(ns) => {
+                let shown = ns == self.side.ns;
                 self.side.show_ns(&ns);
-                self.act(NmkAction::OpenNs(ns), app);
+                match shown {
+                    true => self.act(NmkAction::OpenNs(ns), app),
+                    false => self.come_to_ns(app),
+                }
                 self.focus = Focus::Center;
             }
             Hit::MoreNs(down) => {
@@ -718,8 +729,22 @@ impl NmkTui {
         let (ns, tab) = (&self.side.ns, self.side.tab);
         let agent = app.ctl.workspace.nmk_come_back(&self.workspace, ns, tab);
         if let Some(id) = agent {
-            self.act(NmkAction::OpenAgent(id), app);
+            self.act(NmkAction::ReturnTo(id), app);
         }
+    }
+
+    /// The user switched to the NS that shows now: what the center had of it last shows again, with
+    /// its tab, else its main dialogue. Example: n5 opened in Main, a look at Shop, Main -> n5.
+    fn come_to_ns(&mut self, app: &mut WorkspaceApp) {
+        let ns = self.side.ns.clone();
+        let action = match app.ctl.workspace.nmk_back_to_ns(&self.workspace, &ns) {
+            Some((id, tab)) => {
+                self.side.show_tab(tab);
+                NmkAction::ReturnTo(id)
+            }
+            None => NmkAction::OpenNs(ns),
+        };
+        self.act(action, app);
     }
 
     /// Ask for the quick actions panel with the entries of `agent` (None: the view's own alone).

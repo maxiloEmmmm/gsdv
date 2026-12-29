@@ -97,6 +97,7 @@ impl NmkAction {
         match self {
             Self::OpenNs(_)
             | Self::OpenAgent(_)
+            | Self::ReturnTo(_)
             | Self::OpenNode { .. }
             | Self::OpenDoc(_)
             | Self::OpenRevision(_)
@@ -119,11 +120,14 @@ impl NmkAction {
 /// on a 待确认 item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NmkAction {
-    /// Click on an NS tab: show its main dialogue, which only the user starts ([`Self::OpenAgent`]),
-    /// e.g. OpenNs("main") -> c-main.
+    /// Click on the tab of the NS that shows already, or on one nothing was opened of yet: show its
+    /// main dialogue, which only the user starts ([`Self::OpenAgent`]), e.g. OpenNs("main") -> c-main.
     OpenNs(String),
     /// `>_` of an N or M: open its terminal, e.g. OpenAgent("n1").
     OpenAgent(String),
+    /// The user came back to the NS or tab where this N or M was open last: it shows again, resumed
+    /// when gsdv parked it meanwhile, else not started, e.g. ReturnTo("n1").
+    ReturnTo(String),
     /// A document of tab N without an N yet: create its N and open it, e.g. {ns: "main", node:
     /// "shop#p1/t1"} -> "n3" runs and shows.
     OpenNode {
@@ -204,6 +208,7 @@ impl NmkAction {
             Self::OpenDoc(node) => node != shown,
             Self::OpenNs(_)
             | Self::OpenAgent(_)
+            | Self::ReturnTo(_)
             | Self::OpenNode { .. }
             | Self::OpenRevision(_)
             | Self::OpenOverview

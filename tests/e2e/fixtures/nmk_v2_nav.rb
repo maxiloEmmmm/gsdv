@@ -7,7 +7,7 @@
 #   t.show('n1')            # tab N of n1's NS, then its `>_`
 #   t.click_text(/d1 m1/)   # a pending row
 module NmkV2Nav
-  # The line over a main dialogue or N that does not run.
+  # The line over an agent that does not run.
   STOPPED = /isn't running: Enter starts it|按 Enter 启动/
 
   # Display cells of a string (East Asian wide characters take two). Example: cells('中a') -> 3.
@@ -120,16 +120,25 @@ module NmkV2Nav
     highlighted.filter_map { |text| text[/\A[ ›][◐●○?!] (.+?) *\z/, 1] }.first
   end
 
-  # Click NS `ns`'s tab: its tabs show, and its main dialogue in the center, running or not. Example:
-  # open_ns('main').
-  def open_ns(ns)
+  # Click NS `ns`'s tab: its tabs show, and in the center the agent it had there last; its main
+  # dialogue when it is the shown NS already. Example: click_ns('main').
+  def click_ns(ns)
     click(*ns_at(ns))
   end
 
-  # Show the tabs of NS `ns` and pick tab `tab` ('N', 'M' or 'Documents'); the NS is clicked
-  # (showing its main dialogue) only when another NS shows. Example: tab('main', 'M').
+  # Show the main dialogue of NS `ns`, running or not: its tab, once more when another agent of it was
+  # open last. Example: open_ns('main') -> "(c-main)".
+  def open_ns(ns)
+    click_ns(ns) unless shown_ns == ns_label(ns)
+    wait_for("NS #{ns} shows") { shown_ns == ns_label(ns) }
+    sleep 0.3
+    click_ns(ns)
+  end
+
+  # Show the tabs of NS `ns` and pick tab `tab` ('N', 'M' or 'Documents'); the NS is clicked only when
+  # another one shows. Example: tab('main', 'M').
   def tab(ns, tab)
-    open_ns(ns) unless shown_ns == ns_label(ns)
+    click_ns(ns) unless shown_ns == ns_label(ns)
     click_text(/(?<=^|│)[ ›]#{tab} +│/, offset: 1)
     wait_for("tab #{tab} of #{ns}") { shown_ns == ns_label(ns) && highlighted.any? { |text| text.match?(/\A[ ›]#{tab} +\z/) } }
   end

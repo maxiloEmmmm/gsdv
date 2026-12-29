@@ -205,6 +205,20 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     wait_for(&mut gui, "n2 in the center again", 60, |h| find(h, "(n2)"));
     assert!(find(&gui, "Root / work").is_some(), "its document stays");
     println!("PASS back to tab N: its agent and document again");
+
+    // Another NS and Main again: n2 there too; Main clicked once more: its main dialogue.
+    let row = find_exact(&gui, "billing", 0.0..660.0).expect("billing row");
+    click(&mut gui, row.center());
+    wait_for(&mut gui, "billing's agent", 60, |h| find(h, "(c-billing)"));
+    let row = find_exact(&gui, "Main", 0.0..660.0).expect("Main row");
+    click(&mut gui, row.center());
+    wait_for(&mut gui, "n2 of Main again", 60, |h| find(h, "(n2)"));
+    find_exact(&gui, "work", 0.0..660.0).expect("tab N with its row");
+    assert!(find(&gui, "Root / work").is_some(), "its document stays");
+    let row = find_exact(&gui, "Main", 0.0..660.0).expect("Main row");
+    click(&mut gui, row.center());
+    wait_for(&mut gui, "Main's main dialogue", 60, |h| find(h, "(c-main)"));
+    println!("PASS back to an NS: its agent; a second click: its main dialogue");
     close(gui);
 
     // 6. Twelve NS. The names in sight and how many the arrows say are not.

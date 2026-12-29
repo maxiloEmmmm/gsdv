@@ -8,7 +8,7 @@
 #      N (the title over it names level and document, not the NS; its row, or the closed one above, is
 #      marked), bound to no document but that one, which starts with one prompt and a role prompt naming
 #      the document and its file; the N adds two steps: its reply tells it to ask the user, still no
-#      待确认; both stand under the task, which starts closed with their number, opens by its arrow and stays as left over a restart, the text of a row shows only the document and starts nothing, its `>_` (or `o`) opens only its N, told its step; what already shows beside the center follows the opened agent: document for document, panel for panel; coming back to tab N or M shows the agent last opened of it; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
+#      待确认; both stand under the task, which starts closed with their number, opens by its arrow and stays as left over a restart, the text of a row shows only the document and starts nothing, its `>_` (or `o`) opens only its N, told its step; what already shows beside the center follows the opened agent: document for document, panel for panel; coming back to tab N or M, or to the NS, shows the agent last opened of it; `assign TASK --new NAME` by that N creates the M, which gets one mail with both steps
 #      and starts them; the N opened again is the same with its conversation, bound to that M;
 #      then the display of one project: the repository's row opens an N that is told of its project,
 #      its document and the project's lead to each other, paths and the 文档 tab leave the project
@@ -140,6 +140,7 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   # Its steps stand under it, each with its own N.
   t.show('c-search')
   t.keys('F7')
+  t.wait_for('the center closed') { !t.screen.include?('(c-search)') && !t.events('center').last.key?('agent') }
   before = [t.ledger['agents'].keys, t.events('center').size]
   t.unfold('增量更新')
   t.check([t.ledger['agents'].keys, t.events('center').size] == before, 'the arrow only folds')
@@ -289,6 +290,26 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   puts 'ok back to a tab: its agent, row and document again; [Agent] on a document opens its N'
   t.open_doc_n('search', '增量更新')
   t.wait_for('it is in the center') { t.events('center').last['agent'] == n }
+  # Another NS and back: its N, its tab, its document beside it; the NS clicked again: its main dialogue.
+  x, y, = row_of.('增量更新')
+  t.click(x + 2, y)
+  t.find_text('只写改动的部分。')
+  t.show('c-main')
+  t.tab('main', 'N')
+  x, y, = row_of.('workspace')
+  t.click(x + 2, y)
+  t.wait_for('another document beside it') { !t.screen.include?('只写改动的部分。') }
+  t.tab('main', 'M')
+  t.click_ns('search')
+  t.find_text(/│ ?task · 增量更新 \(#{n}\)/)
+  t.find_text('只写改动的部分。')
+  row_of.('增量更新')
+  t.click_ns('search')
+  t.find_text('(c-search)')
+  t.click_text('[×]', offset: 1)
+  puts 'ok back to an NS: its N, tab and document again; a second click shows its main dialogue'
+  t.open_doc_n('search', '增量更新')
+  t.wait_for('it is in the center again') { t.events('center').last['agent'] == n }
   sleep 2 # (`restart` kills gsdv; the store is written a moment after a change.)
   runs = t.rows(n, '.sessions')
   session = runs.last['thread']
@@ -297,7 +318,13 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.find_text(/│ ?task · 增量更新 \(#{n}\)/)
   t.find_text(NmkV2Nav::STOPPED)
   sleep 1
-  t.check(t.rows(n, '.sessions').size == runs.size, 'a restart starts no N', t.rows(n, '.sessions'))
+  t.click_ns('main')
+  t.wait_for('main shows') { t.shown_ns == 'Main' }
+  t.click_ns('search')
+  t.find_text(/│ ?task · 增量更新 \(#{n}\)/)
+  t.find_text(NmkV2Nav::STOPPED)
+  sleep 1
+  t.check(t.rows(n, '.sessions').size == runs.size, 'a restart starts no N, nor does a look at it', t.rows(n, '.sessions'))
   t.keys('Enter')
   t.wait_for('open again as before', 60) { t.rows(n, '.sessions').size > runs.size }
   t.find_text(/▾ 增量更新 /)
