@@ -18,11 +18,13 @@
 | M | `m1`、`m2`… | 独立进程 | 开变更、派 K、读 diff 验收；唯一有信箱的角色 |
 | K | `k` 加数字，由 M 起名，如 `k13` | M 的 subagent，跑在 M 的进程里 | 开发与验证；gsdv 只记 M 的声明 |
 
-- **NS**（`nmk_ledger/ns.rs`）：ID 只用小写字母、数字和 `-`（要进分支名）。默认 NS `main`（标签 Main）总在。新 NS 由界面右键菜单的「新建 NS」（Web 上「+ NS」）或 Main 的主对话 `ns new 名字` 建，建时带上它的主对话。
-- **一份文档属于哪个 NS**（`Ledger::ns_of`，`nmk_ledger/routing.rs`，唯一的规则：N 标签、文档标签、概览、`docs --ns`、`todo`、「指定 M」那一项都用它）：归它的 M 所在的 NS（归属向下继承，见「文档变更交给归属的 M」）；还没有 M 的，归最后写它的主对话或 N 的 NS，没有就看上一级文档的；都没有列在 Main。只有没有 M 的文档才记「哪个 NS 写的」（`DocSeen::ns`，spec 命令的提交加载进来时写），一有 M 就删掉，同一件事不存两份。step 是它 task 文档的一部分，不单独记。
+- **NS**（`nmk_ledger/ns.rs`）：ID 只用小写字母、数字和 `-`（要进分支名）。新台账从 `main`（名字 Main）开始，之后它和别的没有区别；至少留一个。`Ns::order` 是创建的先后（旧台账读入时补上：main 在前，其余按 ID），tab 按它排，工作区级的事（租约闸门、没人认领的文档的「指定 M」）归现有的里最早的（`Ledger::oldest_ns`）。新 NS 由界面右键菜单的「新建 NS」（Web 上「+ NS」）或任何主对话 `ns new 名字` 建，建时带上它的主对话；ID 被占时加序号。
+- **名字**（`nmk_ledger/name.rs`，唯一的写入者）：`ns rename 本NS 名字`、`m rename M 名字`、`n rename N 名字` 和界面右键的「重命名」走同一个 `nmk_rename`（`workspace/nmk/ns.rs`）。去掉首尾空白，非空，最多 40 个字，NS 之间不重名（不分大小写）。只改显示：ID、分支、会话、文件、进程都不动。主对话的名字就是它 NS 的（`Ledger::label_of`），不另存；一份文档的 N 跟着文档的标题，不能单独改。`--ns` 和 `ns …` 接受 ID 或名字，ID 优先。
+- **移除 NS**（`nmk_ledger/removed_ns.rs`）：界面右键（问一次）和 `ns remove NS`（别的 NS 的主对话）。挡住的原因由 `Ledger::keeps_ns` 一处算：最后一个；没停手的在途变更；正在验证、合入或待勾选；别的 NS 的变更在等它的；没答的待确认；它的文档里开始了没做完的 step。移除把这个 NS、它的 agent、停手的变更和它们的 worktree 移进 `removed_ns` 一条记录，所以各处的列表、计数、提醒、查找不用知道有「移除」这回事；`doc_owner`、已结的变更和待确认、信、绑定留在原处，指着不在的 M 的归属不算数。只因为它最早而在它那里的待确认（租约、没人认领的「指定 M」）转给下一个最早的。`ns new` 同名或同 ID 时整条放回。事件 `ns`。
+- **一份文档属于哪个 NS**（`Ledger::ns_of`，`nmk_ledger/routing.rs`，唯一的规则：N 标签、文档标签、概览、`docs --ns`、`todo`、「指定 M」那一项都用它）：归它的 M 所在的 NS（归属向下继承，见「文档变更交给归属的 M」）；还没有 M 的，归最后写它的主对话或 N 的 NS，没有就看上一级文档的；都没有就是没人认领：只有一个 NS 时算它的（移除了的 NS 留下的除外），有几个时 `ns_of` 是 None，N 标签只在框勾上时列出，`docs` 要 `--all`，不进 `todo` 和计数。认领只有一处（`Ledger::claim`）：agent 写它、`activate` 它，用户在某个 NS 打开它的 N 或把它放回列表。只有没有 M 的文档才记它（`DocSeen::ns`），一有 M 就删掉，同一件事不存两份。step 是它 task 文档的一部分，不单独记。
 - **一份文档激活没有**（`Ledger::active`，`nmk_ledger/active.rs`，唯一的规则）：`doc_active` 只存用户说过的（节点 → 开始 / 先不做），一个节点取自己或最近上级的那句，都没有就是未激活；对一级说了，下面原来说过的作废。只由主对话、N 的 `activate` / `deactivate NODE` 和界面右键的「开始做」「先不做」写（`workspace/nmk/activate.rs`），普通 agent 的 `spec submit` 也算开始。未激活的：文档变更不发信，`start`、`declare`、`ask`、`result` 被拒，不进 `todo` 的待办、不标「没有 M」，不合入；`docs` 照样列出并标「未激活」。已有的变更由 `follow_active` 在每次台账变化后核对：文档未激活就停手（状态「未激活」，它没答的待确认收回，M 在跑时给一封 [停手] 信），激活了就接着做；旧台账没有这个字段，升级后走的是同一条路。**能不能开工**另有一条规则（`Ledger::idle`，激活、`start`、发 step 的信、文档变更的信、「指定 M」、`todo`、界面都问它）：激活了，而且 step 有验收 case（`NmkRequirement::lacks_case`，加载时用读 case 的那个解析器算；写坏的验证段不算缺，照旧在读 case 的地方报错）。`activate`、`spec submit` 的范围里没做完的 step 全都缺 case 时被拒（`Ledger::without_case`）；一部分缺时回复里列出来，它们不发信、标「缺验收 case」，写上第一条 case 的那次文档变更照常交给 M。已有在途变更的 step 不受影响，勾选了的不算。
 - **从列表移除**（`Ledger::unlist`，`nmk_ledger/unlisted.rs`，唯一的写入者）：`unlisted` 是 NS → 被移除的节点（或没有文档的 N 的 ID），连同下面的都不列。只算移除它的那个 NS：它后来归了别的 NS，就在那边照常列出。界面的菜单和 `unlist` / `relist NODE|N…`（主对话对自己的 NS，N 对自己的文档和它下面）走同一个 `nmk_set_listed`（`workspace/nmk/listing.rs`），顺便停掉它的 N（正在回话的调用者除外）。被拒的情况：没停手的在途变更、没答的待确认、激活了没勾选的 step。激活、指派、agent 写它的文档、开变更时 `Ledger::list_again` 让它回来。各处按 `Row::in_ns` 过滤；M 自己的 `todo` 不受影响。事件 `listed`。
-- **N、M 与绑定**：主对话 `m new 名字`、`n new 名字`、`bind N M`、`unbind N M`，用户在对话里同意后执行，立即生效，不进待确认。N 只能绑自己，也能 `assign NODE --new 名字` 给自己的文档新建 M。
+- **N、M 与绑定**：主对话 `m new 名字`、`n new 名字`、`m rename M 名字`、`bind N M`、`unbind N M`，用户在对话里同意后执行，立即生效，不进待确认。N 只能绑自己，也能 `assign NODE --new 名字` 给自己的文档新建 M。
 - **一份文档的 N**（`Agent::node`，`workspace/nmk/node_n.rs`）：仓库、project、task、step 各有自己的 N，最多一个；用户在 N 标签里点那一行的 `>_` 时当场创建，不提议、不进待确认，之后打开的还是它（会话续用）。建在文档所属的 NS，文档还不属于任何 NS 时建在点它的那个 NS；名字是文档标题，文档改名时跟着改；绑着文档的 M（从归属算，不另存绑定）。角色文件写明是哪份文档（级别、ID、标题、文件路径）和它上面要先读的文档（`nmk_model::above`，从上到下）。它的第一个会话自己先跑一轮：读规则、读文档，用一句话说现在到哪，等用户（`nmk_nudge::NODE_TEXT`）；恢复会话时没有这一轮。step 的正文在 task 文件里，两边的 N 都能写，`spec edit` 找不到原文时重读再改。
 - **启动**（`workspace/nmk/nodes.rs`）：先结束这个 agent 上一代留下的进程（崩溃或 gsdv 重启留下的，按 `GSDV_NMK_PROC` 找）；CLI、模型、effort 和 provider 来自「角色设置」（见下）；记下的会话在同一个 CLI、同一个供应商上就 resume，否则开新会话并交接（见「换供应商」；`nodes/choice.rs`）。启动时只给一行（Codex 的 developer instructions，接在用户自己的后面；Claude 的附加 system prompt，所以每次恢复、对话压缩之后都在）：它是谁，和「Read this first: `<nmk 目录>/prompts/<agent>.md`」（`nodes/role_prompt.rs`）。其余都在这个角色文件里：N 负责哪份文档、它上面要先读哪些，M 的 K 怎么写命令，「每次启动后先跑一次 `gsdv nmk rules`」。角色文件只由 `nodes/role_file.rs` 写：每次启动时，和 agent 在跑、内容变了时（文档改名、移动、上面的文档变了）；内容一样不写。它跟着 agent 留着，不清理（台账不删 agent）；`prompts/` 里别的文件是 v1 留下的，不动。规则由命令给，所以恢复的会话读到的也是当前规则。所有 agent 的 cwd 都是工作区根，`TMPDIR` 是 `<nmk 目录>/tmp/<agent>`（K 和它的 M 共用）。
 - **角色设置**（`nmk_agent_config.rs`，存储格式和旧格式的转换在 `nmk_stored.rs`；唯一写入口 `workspace/nmk/settings.rs`）：每个 NS 一份，所有工作区共用的「全局默认」一份。一份里分两种角色：主对话和 N 共用一个（对用户来说都是陪他聊的 agent），M 一个；各有 CLI，以及 Codex、Claude 各自的模型、effort、供应商（Claude 的是配置名）。取值顺序：这个 NS → 全局默认 → 内置（模型、effort）或工作区（CLI、供应商）。K 没有设置，它跑在 M 里；单个 agent 也没有。界面右键菜单的「角色设置」打开：TUI 是每个 NS 一个子菜单加表单，GUI 是每个 NS 一个 tab；Codex 和 Claude 各占一块。
@@ -51,9 +53,9 @@
 
 ## 台账
 
-- 位置：`<store 目录>/nmk/<工作区路径的 xxh3>/ledger.json`。store 目录是 `GSDV_STORE_PATH` 的父目录，默认 `~/.gsdv`。新台账只有 NS Main 和 `c-main`，v1 的 store 键既不读也不迁移。
+- 位置：`<store 目录>/nmk/<工作区路径的 xxh3>/ledger.json`。store 目录是 `GSDV_STORE_PATH` 的父目录，默认 `~/.gsdv`。新台账只有 NS `main` 和 `c-main`，v1 的 store 键既不读也不迁移。
 - 字段（`nmk_ledger/mod.rs`，每个字段只由注释里写明的模块写）：
-  - 组织：`ns`、`agents`（主对话、N、M，含会话、收到过的待确认和 `stopped_by_main`）、`bindings`（N–M）、`doc_owner`（节点 → M）、`dispatched`（节点 → 最近派它的 agent）、`unlisted`（NS → 从它的列表移除的）。
+  - 组织：`ns`、`removed_ns`（移除了的 NS，连同它的 agent、停手的变更和 worktree）、`agents`（主对话、N、M，含会话、收到过的待确认和 `stopped_by_main`）、`bindings`（N–M）、`doc_owner`（节点 → M）、`dispatched`（节点 → 最近派它的 agent）、`unlisted`（NS → 从它的列表移除的）。
   - 工作：`changes`、`declarations`（M → K → 变更）、`worktrees`、`questions`、`mail`。
   - 合入：`lanes`、`land_queue`、`branches`（目标分支）。
   - 文档：`doc_changes`（文档变更流）、`doc_seen`（每个节点上次读到的内容哈希）、`doc_repos`（见过的仓库和它的规格分支）。
@@ -250,7 +252,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 ## 待确认
 
 - 提问者（`nmk_ledger/question.rs`）：
-  - gsdv：「指定 M」（没人在聊的改动留下的没有 M 的 step）；测试机租约没定时的工作区前提（只在 Main，最多一项，见「测试环境」）；
+  - gsdv：「指定 M」（没人在聊的改动留下的没有 M 的 step）；测试机租约没定时的工作区前提（只在最早建的 NS，最多一项，见「测试环境」）；
   - M、K：`ask "问题" [--option A]… [--recommend A] [--detail-file F] [--change C]`（说明文件最多 32 KiB）。
   - 主对话和 N 从不提：用户就在它们面前，在对话里问，同意了命令立即生效。旧台账里主对话提的（提议、确认停 M）读入时丢掉。
 - 每一项属于一个 NS：M、K 的问题在 M 的 NS；「指定 M」在文档所属的 NS。界面左下的待确认是全局列表，按 NS 分组。
@@ -312,10 +314,10 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 
 测试机的用法按工作区定，记在工作区 `AGENTS.md` 的 `## gsdv` 段，写成一行「测试机租约：…」（`workspace_env.rs` 是 gsdv 写工作区根目录的唯一一处）。
 
-- **租约闸门**：每次规格加载后、`gsdv lease setup` 后在后台检查；这次检查有结果之前，点开 NS、N、M 或待确认先留着（每个界面只留最后一次点击），有结果后照做或拒绝，Web 页的请求也等到那时才答（`workspace/nmk/start_wait.rs`，M 等 git 身份的检查同样）。闸门没过时，Main 的主对话每结束一轮也查一次（它可能刚写好 `Makefile` 的目标）。
+- **租约闸门**：每次规格加载后、`gsdv lease setup` 后在后台检查；这次检查有结果之前，点开 NS、N、M 或待确认先留着（每个界面只留最后一次点击），有结果后照做或拒绝，Web 页的请求也等到那时才答（`workspace/nmk/start_wait.rs`，M 等 git 身份的检查同样）。闸门没过时，最早建的 NS 的主对话每结束一轮也查一次（它可能刚写好 `Makefile` 的目标）。
   - 已有「测试机租约：」一行：通过（选了 gsdv 的那一套时，顺带保持 `.gsdv/lease.mk` 是最新的）。
   - 工作区 `Makefile` 自己有 `lease-acquire`、`lease-release`、`lease-take`、`lease-list` 四个目标：记「测试机租约：工作区 Makefile（自带）」并通过。
-  - 都没有：闸门不开。只有 Main 的主对话能跑，其他 NS 的主对话、N 和 M 都不启动；Main 的待确认里出现一项「测试机租约还没定」（重启后还是同一项，通过后 gsdv 自动移除），点它打开 Main 的主对话。Main 的主对话和用户讨论后运行 `gsdv lease setup gsdv`（写 `.gsdv/lease.mk`，在 `Makefile` 末尾 include 它）或 `gsdv lease setup local`（只在本机测试），或者和用户把四个目标写进 `Makefile`。
+  - 都没有：闸门不开。只有最早建的 NS 的主对话能跑，其他 NS 的主对话、N 和 M 都不启动；它的待确认里出现一项「测试机租约还没定」（重启后还是同一项，通过后 gsdv 自动移除），点它打开它的主对话。主对话和用户讨论后运行 `gsdv lease setup gsdv`（写 `.gsdv/lease.mk`，在 `Makefile` 末尾 include 它）或 `gsdv lease setup local`（只在本机测试），或者和用户把四个目标写进 `Makefile`。
 - **gsdv 的租约**（`lease.rs`、`lease_cli.rs`）：
   - 机器登记在 `<工作区>/.gsdv/machines.json`；租约是「机器 + 资源」，资源模式为 shared / exclusive，`*` 表示整台机器。
   - 租约存在 `.gsdv/leases.json`，永不过期，也没有排队。
@@ -329,7 +331,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 谁 | 命令 |
 |---|---|
 | 所有角色（只读；K 带 `--as`） | `rules`、`whoami`、`status [--ns NS \| --all]`、`todo [--ns NS \| --all]`、`changes [--ns NS] [--m M] [--n N] [--state open\|landed\|all]`、`change C`、`docs [NODE] [--ns NS] [--all]`、`questions [--ns NS] [--mine] [--all]`、`question D`、`log [C \| --agent ID] [-n N]`、`overview`、`history [--before N]` |
-| 主对话 | 用户同意后：`assign NODE M \| --new 名字`、`m new 名字`、`n new 名字`、`ns new 名字`（只有 `c-main`）、`bind N M`、`unbind N M`、`m stop M [--force]`、`m start M`；`withdraw D 原因`；以及下面 N 的命令 |
+| 主对话 | 用户同意后：`assign NODE M \| --new 名字`、`m new 名字`、`n new 名字`、`ns new 名字`、`ns rename 本NS 名字`、`m rename M 名字`、`n rename N 名字`、`ns remove NS`（别的 NS）、`bind N M`、`unbind N M`、`m stop M [--force]`、`m start M`；`withdraw D 原因`；以及下面 N 的命令 |
 | N（主对话同样能用） | `spec edit NODE --old-file F --new-file F --why T`、`spec add-step 仓库#pppp/tttt --title T --file F --why T`、`spec add-step 仓库 --coord NODE --title T --file F --why T`、`spec add-task 仓库#pppp --name N --file F --why T`、`spec add-project 仓库 --name N --file F --why T`、`spec init 仓库 --file F --why T`、`spec drop NODE --why T`、`spec docs NODE --why T`、`fact TEXT --scope NODE`、`branch [仓库\|仓库#step [分支 [--from 基线] \| --unset]]`、`amend C --invalidates CASE… TEXT`、`cancel C 原因`；用户同意后 `assign NODE M \| --new 名字`（只给本 NS 里还没有 M 的节点）、`bind` / `unbind`（只绑自己） |
 | M | `inbox`、`start STEP`、`declare kNN C… \| declare kNN --none`、`declarations`、`ask …`、`withdraw D 原因`、`accept C ROUND` / `return C ROUND 原因`、`block C 原因 --wait ID…`、`block C --hold land --wait ID…`、`continue C`、`halt 原因` |
 | K（都带 `--as kNN`） | `inbox`、`worktree [C \| --change C]`、`result TEXT (--case ID (--cmd CMD \| --on MACHINE --evidence FILE… \| --note TEXT))… [--change C]`、`depend [ID…] [--change C]`、`ask …`、`withdraw D 原因`、`halt 原因` |
@@ -342,7 +344,7 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 ## 存储、日志与 git
 
 - `<nmk 目录>` = `<store 目录>/nmk/<工作区路径的 xxh3>/`，里面有：`ledger.json`、`events.jsonl`、`worktrees/<change>`、`tmp/<agent>`、`spec/<repo-key>`（规格检出）、`say/<名字>.md`（gsdv 自动发进对话的内容，对话里只有一行 `Read this first: 路径`；7 天没写过的由 gsdv 自己删，`nmk_say.rs`）、`trial/<repo-key>/<分支键>`（试用树）、`runs/<repo-key>/r…`（`--cmd` 运行目录）、`evidence/<change>/…`。
-- `events.jsonl`（`nmk_journal.rs`）：一行一个事件，`at` 是 Unix 毫秒，`time` 是带 UTC 偏移的本地时间（与 `gsdv.log` 一致），超出大小后轮转；`log` 命令从尾部倒着读。事件名：`busy`、`idle`、`start`、`stop`、`not_ready`、`session`、`cmd`、`worktree_prepare`、`worktree_ready`、`worktree_failed`、`verify`、`merge`、`integration`、`land`、`trunk_advance`、`merge_failed`、`review`、`auto_accept`、`manager_review`、`verdict`、`block`、`unblock`、`continue`、`halt`、`resume`、`pending`、`center`、`nudge`、`spin`、`evidence_swept`、`mail`（移出台账的信，全文）、`open` / `close`（gsdv 开始、结束管理这个工作区）、`phase`（变更或 M 的标记进入概览的另一段：`of`、`phase`、`why`；结束时 `phase` 为 null）。
+- `events.jsonl`（`nmk_journal.rs`）：一行一个事件，`at` 是 Unix 毫秒，`time` 是带 UTC 偏移的本地时间（与 `gsdv.log` 一致），超出大小后轮转；`log` 命令从尾部倒着读。事件名：`busy`、`idle`、`start`、`stop`、`not_ready`、`session`、`cmd`、`worktree_prepare`、`worktree_ready`、`worktree_failed`、`verify`、`merge`、`integration`、`land`、`trunk_advance`、`merge_failed`、`review`、`auto_accept`、`manager_review`、`verdict`、`block`、`unblock`、`continue`、`halt`、`resume`、`pending`、`center`、`nudge`、`spin`、`evidence_swept`、`mail`（移出台账的信，全文）、`ns`（NS 的新建、移除、回来，NS 和 agent 改名）、`open` / `close`（gsdv 开始、结束管理这个工作区）、`phase`（变更或 M 的标记进入概览的另一段：`of`、`phase`、`why`；结束时 `phase` 为 null）。
 - **字节精确**（`nmk_git.rs`）：gsdv 的每条 git 命令都不读全局和系统配置（`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_NOSYSTEM`），用 `-c` 覆盖仓库配置里会改字节或执行代码的键，属性从空树读（`GIT_ATTR_SOURCE`），去掉继承的 `GIT_*` 变量。保留用户的仓库文件系统事实，以及全局配置里的 `core.excludesFile`、`safe.directory`、`user.name` / `user.email`（gsdv 以用户身份提交）。K 在自己的 worktree 里跑的 git 仍用用户的配置。
 
 ## 哪个 E2E 覆盖什么
@@ -354,12 +356,12 @@ K 用 `result TEXT --case ID 证明 … [--change C]` 交付，step 的每条 ca
 | 台账位置、写盘失败暂停、`whoami`、`--as`、未读行 | `nmk_ledger.sh` |
 | K 在 M 里的身份与拒绝、`gsdv lease --as` | `nmk_roles.sh` |
 | 兜底通知（30 秒未读、要叫醒 K 的信马上发、30 分钟安静、忙时也发、失败重试、Claude socket 与会话登记、上报的状态） | `nmk_mail_nudge.sh` |
-| 进程生命周期、[恢复] 信、停放、`m stop` / `m start`、Codex 参数、Agents 视图下自动恢复、git 身份、没连上 | `nmk_lifecycle.sh` |
+| 进程生命周期、[恢复] 信、停放、`m stop` / `m start`、Codex 参数、Agents 视图下自动恢复、git 身份、没连上，右键改名和移除 NS | `nmk_lifecycle.sh` |
 | 停摆、有在途变更没人做、疑似空转、M 被杀后不重启 | `nmk_stall.sh`、`nmk_antispin.sh` |
 | 一个 M 下 25 个变更、20 个 K 并行 | `nmk_capacity.sh` |
 | 读命令与限流、目标分支落后远端 | `nmk_reads.sh` |
 | 待确认点击流程 | `nmk_pending_flow.sh` |
-| 直接命令（`m\|n\|ns new`、`bind`、`assign`、`m stop --force`）、文档路由、普通 agent 交 step | `nmk_commands.sh` |
+| 直接命令（`m\|n\|ns new`、`rename`、`ns remove`、`bind`、`assign`、`m stop --force`）、文档路由、没人认领的文档、普通 agent 交 step | `nmk_commands.sh` |
 | 一份文档的 N、从新仓库到开工不点待确认、「指定 M」那一项的来去、旧台账、只有一个 project 的仓库的显示 | `nmk_doc_n.sh` |
 | spec 写入、`spec docs`、`fact`、`amend`、`spec drop`、直接提交删 step、锁残留 | `nmk_spec.sh`、`nmk_spec_sections.sh` |
 | `cancel` 与随变更移动的信、合入途中删 step | `nmk_cancel.sh` |

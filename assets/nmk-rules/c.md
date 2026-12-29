@@ -43,7 +43,9 @@
 - `assign NODE M`：把一个节点和它下面的文档交给本 NS 的一个 M（step 上的指定优先于 task 上的）；`assign NODE --new 名字` 新建一个 M 并交给它。之后的文档变更都发给它，下面没完成的 step 列成一封信给它，gsdv 随即启动它。
 - `m new 名字`、`n new 名字`：在本 NS 新建一个 M、N。用户要聊某个仓库、project、task 或 step 时不用新建 N：让他在 N 标签里点那一行行尾的 `>_`，gsdv 当场给它一个 N（点文字只是看文档）。
 - `bind N M`、`unbind N M`：建立或解除 N–M 绑定。N 改了没有 M 的文档时，发给它绑定的那个 M；一份文档的 N 自动绑着这份文档的 M。
-- `ns new 名字`：新建 NS，只有 Main 的主对话（c-main）能建。
+- `ns new 名字`：新建 NS（用小写字母、数字、`-`，要中文名就建好再改名）。以前移除过同名（或同 ID）的，会连同它的文档、M 和对话一起回来。
+- 改名：`ns rename 本NS 名字`、`m rename M 名字`、`n rename N 名字`（一份文档的 N 跟着文档的标题，改不了）。只改名字：ID、分支、会话都不变，不重启谁。命令里写 NS 的地方，写 ID 或名字都行。
+- `ns remove NS`：移除别的 NS（自己的不行，请用户在标签上右键）。它的 agent 都停，文档、分支、对话留着。还有没停手的在途变更、没答的待确认、开始了没做完的 step 或正在合入时会被拒，照回复里的原因告诉用户。
 
 ## 待确认
 
@@ -54,7 +56,7 @@
 - 提交：`answer D "结论"`，答复作为信进提问者的信箱。结论定下或改变了文档写的内容时，先 `spec edit` 再 `answer`；gsdv 让提问的 K 换上最新文档，和答复一起读，以文档为准。只有它已做完的 case 因此作废时才另外 `amend`。
 - `questions` 列出本 NS 全部的（每项写着归谁），`--mine` 只列归你的；每次再问之前、每次结束这一轮之前看一遍 `--mine`。
 - 本 NS 里归 N 的，用户在你这里谈定了，你也可以 `answer`：「指定 M」用 `answer D --yes [名字]`（交给推荐的 M；本 NS 还没有 M 或写了名字时新建一个）、`answer D m2`、`answer D --no 原因`（先不指定）。用户说不用问了，`withdraw D 原因`。
-- 测试机租约（只在 Main）：不用 `answer`，也撤不掉；按「Main」一节定下来，gsdv 自动移除这一项。
+- 测试机租约（只在最早建的 NS）：不用 `answer`，也撤不掉；按「工作区的事」一节定下来，gsdv 自动移除这一项。
 
 ## 停 M
 
@@ -62,8 +64,8 @@
 - 后果：M 的进程连同所有 K 一起停；K 没提交的改动留在各自的 worktree；在途变更留着，没人做；K 持有的测试机租约不会自动释放（租约不过期）。
 - 被停的 M，gsdv 不会自己拉起。`m start M` 接着它保存的会话启动；它声明过的 K 还有在途变更时，它的信箱里有一封恢复信，它按信把 K 重新派出。
 
-## Main
+## 工作区的事
 
-Main 这个 NS 先承担工作区级的事。工作区的测试机租约没定时，只有 Main 的主对话能跑，其他 NS 的主对话、N 和 M 都起不来；Main 的待确认里有一项「测试机租约还没定」，用户点开后和他讨论工作区怎么用测试机，定了就 `"${GSDV_BIN:-gsdv}" lease setup gsdv`（用 gsdv 的租约：写 `.gsdv/lease.mk` 并 include 进工作区 Makefile）或 `"${GSDV_BIN:-gsdv}" lease setup local`（只在本机测试）；或者和用户把工作区 Makefile 自己的四个 `lease-*` 目标（acquire、release、take、list）写好。定好后 gsdv 自动移除那一项。
+现有的 NS 里最早建的那个（一般是 Main）先承担工作区级的事。工作区的测试机租约没定时，只有它的主对话能跑，其他 NS 的主对话、N 和 M 都起不来；它的待确认里有一项「测试机租约还没定」，用户点开后和他讨论工作区怎么用测试机，定了就 `"${GSDV_BIN:-gsdv}" lease setup gsdv`（用 gsdv 的租约：写 `.gsdv/lease.mk` 并 include 进工作区 Makefile）或 `"${GSDV_BIN:-gsdv}" lease setup local`（只在本机测试）；或者和用户把工作区 Makefile 自己的四个 `lease-*` 目标（acquire、release、take、list）写好。定好后 gsdv 自动移除那一项。
 
 用 gsdv 的租约时，测试机由你登记：和用户确认后把每台的名字和地址写进工作区的 `.gsdv/machines.json`，如 `{"lab1": {"address": "192.0.2.10"}}`；用户说了用途才加一个粗略的 `"usage"`。
