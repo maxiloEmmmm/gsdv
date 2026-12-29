@@ -77,6 +77,8 @@ fn nmk_icon(op: &MenuOp, label: &str, language: AppLanguage) -> &'static str {
     match op {
         MenuOp::Settings => "sliders",
         MenuOp::NewNs => "plus-square",
+        MenuOp::Rename { .. } => "edit",
+        MenuOp::Act(NmkAction::RemoveNs(_)) => "delete",
         MenuOp::Act(NmkAction::OpenOverview) => "bar-chart",
         MenuOp::Act(NmkAction::SetActive { on: true, .. }) => "play-circle",
         MenuOp::Act(NmkAction::SetActive { .. }) => "pause-circle",

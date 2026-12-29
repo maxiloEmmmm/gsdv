@@ -4,9 +4,9 @@ use super::*;
 /// worktree, question, mail.
 fn busy_ledger() -> Ledger {
     let mut ledger = Ledger::default();
-    ledger.add_ns("search", "Search").unwrap();
-    let n = ledger.add_agent(MAIN_NS, AgentRole::N, "ui").unwrap();
-    let m = ledger.add_agent(MAIN_NS, AgentRole::M, "pay").unwrap();
+    ledger.add_ns("search", "Search", 0).unwrap();
+    let n = ledger.add_agent(FIRST_NS, AgentRole::N, "ui").unwrap();
+    let m = ledger.add_agent(FIRST_NS, AgentRole::M, "pay").unwrap();
     ledger.bind(&n, &m).unwrap();
     ledger.assign("shop#p1", &m, 1).unwrap();
     let change = ledger.open_change(&m, "shop#p1/t1/s1", "做", 1).unwrap();
@@ -55,7 +55,7 @@ fn save_then_load_restores_and_missing_file_is_an_empty_ledger() {
     let path = dir.join("ws").join(store::FILE);
 
     let empty = store::load(&path).unwrap();
-    assert_eq!(empty.ns.keys().collect::<Vec<_>>(), [MAIN_NS]);
+    assert_eq!(empty.ns.keys().collect::<Vec<_>>(), [FIRST_NS]);
 
     let ledger = busy_ledger();
     store::save(&path, &ledger).unwrap();

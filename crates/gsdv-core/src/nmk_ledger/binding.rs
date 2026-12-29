@@ -110,11 +110,14 @@ impl Ledger {
 
     /// Where a node's owner is assigned: (assigned node, M), the node's own assignment or its
     /// nearest assigned ancestor's ([`Ledger::owner_of`]). Example: {"shop#p1": m2} and
-    /// "shop#p1/t1" -> Some(("shop#p1", "m2")); nothing assigned above it -> None.
+    /// "shop#p1/t1" -> Some(("shop#p1", "m2")); nothing assigned above it -> None. An M that went
+    /// with its NS owns nothing until that comes back.
     pub fn owner_entry(&self, node: &str) -> Option<(&str, &str)> {
         let mut key = node;
         loop {
-            if let Some((assigned, m)) = self.doc_owner.get_key_value(key) {
+            if let Some((assigned, m)) = self.doc_owner.get_key_value(key)
+                && self.agents.contains_key(m)
+            {
                 return Some((assigned, m));
             }
             key = &key[..key.rfind('/').or_else(|| key.rfind('#'))?];

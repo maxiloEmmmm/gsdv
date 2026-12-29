@@ -85,6 +85,7 @@ impl GsdvGuiApp {
             AppDialog::Settings => Vec2::new(620.0, 600.0),
             AppDialog::About => Vec2::new(560.0, 460.0),
             AppDialog::NewNs { .. } => Vec2::new(460.0, 280.0),
+            AppDialog::NmkRename { .. } => Vec2::new(460.0, 200.0),
             AppDialog::NmkSettings { .. } => Vec2::new(880.0, 720.0),
             AppDialog::NmkConfirm { .. } => Vec2::new(520.0, 260.0),
             AppDialog::NmkUnsaved { .. } => Vec2::new(500.0, 200.0),
@@ -1067,6 +1068,31 @@ impl GsdvGuiApp {
                         next_dialog = Some(AppDialog::NewNs { workspace, id, label });
                     }
                 }
+                AppDialog::NmkRename { workspace, of, mut name } => {
+                    // 「改名」: the name gets the keyboard; Enter takes it.
+                    let (gsdv_core::nmk_view::Named::Ns(id) | gsdv_core::nmk_view::Named::Agent(id)) = &of;
+                    let label = format!("{} · {id}", i18n::text(language, "New name"));
+                    typography(ui, TextKind::Secondary, &label);
+                    let field = ui.add(egui_antd::Input::new(&mut name).width(f32::INFINITY));
+                    keep_focus(&field);
+                    let mut rename =
+                        field.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    ui.add_space(10.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary_action(ui, i18n::text(language, "Rename")).clicked() {
+                            rename = true;
+                        }
+                        if secondary_action(ui, i18n::text(language, "Cancel")).clicked() {
+                            next_dialog = None;
+                        }
+                    });
+                    if rename {
+                        command = Some(DialogCommand::Nmk(workspace, NmkAction::Rename { of, name }));
+                        next_dialog = None;
+                    } else if next_dialog.is_some() {
+                        next_dialog = Some(AppDialog::NmkRename { workspace, of, name });
+                    }
+                }
                 AppDialog::NmkSettings { workspace, mut settings, mut ns } => {
                     match self.nmk_settings_form(ui, &workspace, &mut settings, &mut ns) {
                         Some(app_nmk_settings::Outcome::Close) => next_dialog = None,
@@ -1406,6 +1432,7 @@ fn app_dialog_title(dialog: &AppDialog, language: AppLanguage) -> &str {
         AppDialog::Settings => "Settings",
         AppDialog::About => "About gsdv",
         AppDialog::NewNs { .. } => "New NS",
+        AppDialog::NmkRename { .. } => "Rename",
         AppDialog::NmkSettings { .. } => "Role settings",
         AppDialog::NmkConfirm { .. } => "Confirm",
         AppDialog::NmkUnsaved { .. } | AppDialog::UnsavedQuit => "Unsaved Changes",

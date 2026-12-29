@@ -65,7 +65,9 @@ pub struct Agent {
     pub ns: String,
     /// Its role, e.g. M.
     pub role: AgentRole,
-    /// User-visible name, e.g. "ui-entry"; that of a document's N is the document's title.
+    /// User-visible name, e.g. "ui-entry"; that of a document's N is the document's title. Empty for
+    /// a Main conversation, which is called as its NS: read it through [`Ledger::label_of`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
     /// The document an N talks about (repository, project or task), at most one N each, e.g.
     /// Some("shop#p1/t1"); None for one created by name, and for other roles.
@@ -147,10 +149,15 @@ impl Ledger {
         role: AgentRole,
         label: &str,
     ) -> Result<String, LedgerError> {
+        let label = super::name::clean(label)?;
+        self.new_agent(ns, role, &label)
+    }
+
+    /// The N or M itself, whatever its label: a document's title may be longer than a name.
+    fn new_agent(&mut self, ns: &str, role: AgentRole, label: &str) -> Result<String, LedgerError> {
         if !self.ns.contains_key(ns) {
             return Err(LedgerError::UnknownNs(ns.to_owned()));
         }
-        super::require_text(label)?;
         let id = match role {
             AgentRole::Main => return Err(LedgerError::MainAgentFixed(super::main_agent_id(ns))),
             AgentRole::N => {
@@ -175,14 +182,17 @@ impl Ledger {
     }
 
     /// The N of a document, created when it has none: in the document's NS, else (it belongs to
-    /// none yet) in `ns`, where the user opened it. Example: ("shop#p1/t1", "导出", "search")
-    /// written by c-main -> "n3" of NS main; again, from any NS -> "n3".
+    /// none yet) in `ns`, where the user opened it and which claims it with that. Example:
+    /// ("shop#p1/t1", "导出", "search") written by c-main -> "n3" of NS main; again, from any NS ->
+    /// "n3"; claimed by nobody -> "n3" of search, the document search's.
     pub fn open_n_of(&mut self, node: &str, title: &str, ns: &str) -> Result<String, LedgerError> {
         if let Some(id) = self.n_of(node) {
             return Ok(id.to_owned());
         }
         let ns = self.ns_home(node).unwrap_or(ns).to_owned();
-        let id = self.add_agent(&ns, AgentRole::N, title)?;
+        super::require_text(title)?;
+        let id = self.new_agent(&ns, AgentRole::N, title)?;
+        self.claim(node, &ns);
         if let Some(agent) = self.agents.get_mut(&id) {
             agent.node = Some(node.to_owned());
         }

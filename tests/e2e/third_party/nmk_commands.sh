@@ -3,8 +3,11 @@
 # through the real TUI, socket and loads, with the fake provider v2 (docs/nmk-v2.md §1, §6, §11;
 # docs/nmk-v2-pitfalls.md K, R, 33, 36):
 #   1. the main dialogue creates an M, an N and an NS and binds N and M by direct commands, nothing
-#      in 待确认; another NS's main dialogue creates no NS; an N binds only itself and creates
-#      nothing but the M of `assign --new`; `propose` is no command any more;
+#      in 待确认; so does another NS's; an N binds only itself and creates nothing but the M of
+#      `assign --new`; `propose` is no command any more; an NS and an M get other names, their IDs
+#      stay, and a name stands for its NS; an NS is removed by another one's main dialogue and comes
+#      back by its name; one with an open change is not removed; a document no NS claimed is in
+#      `docs --all` alone until an agent of an NS writes it;
 #   2. assign and document routing: a step inherits its task's M, a step-level assign overrides
 #      it; steps without an M: the write's reply tells the main dialogue or N what to ask, no item;
 #      an N bound to one M sends a step there and it stays that M's; `assign` mails the M one list of
@@ -117,7 +120,7 @@ NmkV2Tui.run('commands', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   t.check(ledger['bindings'].include?({'n' => 'n1', 'm' => 'm1'}) && ledger['bindings'].none? { |b| b['n'] == 'n3' }, 'bindings', ledger['bindings'])
   t.check(ledger.fetch('questions', {}).empty?, 'nothing in 待确认', ledger['questions'])
   t.open('c-search')
-  no.('c-search', %w[ns new other], "NS Main's main dialogue")
+  ok.('c-search', %w[ns new other], '新建了 NS other，主对话 c-other')
   no.('c-search', %w[bind n1 m1], 'belongs to NS main')
   t.open('n1')
   no.('n1', %w[m new x], 'not a command of n1')
@@ -126,6 +129,38 @@ NmkV2Tui.run('commands', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   ok.('n1', %w[bind n1 m2], 'n1 绑定到 m2')
   ok.('n1', %w[unbind n1 m2], '绑定解除了')
   puts 'ok direct commands: m / n / ns new, bind, unbind take effect at once; each role its own'
+
+  # Names: only what is shown changes.
+  ok.('c-main', ['ns', 'rename', 'Main', ' Shop '], 'NS main 改名为「Shop」，ID 还是 main')
+  ok.('c-search', %w[ns rename search 找], 'NS search 改名为「找」')
+  no.('c-search', %w[ns rename main x], 'its own main dialogue (c-main)')
+  no.('c-search', %w[ns rename search shop], 'already exists')
+  ok.('c-main', %w[m rename m3 delta], 'm3 改名为「delta」')
+  no.('c-search', %w[m rename m3 x], 'not an M of NS search')
+  no.('n1', %w[m rename m3 x], 'not a command of n1')
+  row = t.run('c-main', ['status', '--ns', '找'])
+  t.check(row['out'].include?('NS 找（search）'), 'a name stands for its NS', row)
+  ledger = t.saved('the names') { |l| l.dig('agents', 'm3', 'label') == 'delta' }
+  t.check(ledger['ns'].values_at('main', 'search').map { |ns| ns['label'] } == %w[Shop 找] &&
+          !ledger['agents']['c-main'].key?('label'), 'one copy of each name', ledger['ns'])
+  t.wait_for('the names on the tabs', 20) { t.screen_text.include?('Shop') && t.screen_text.include?('找') }
+
+  # Removing an NS and bringing it back.
+  no.('c-search', %w[ns remove search], '你自己的 NS')
+  ok.('c-search', %w[ns remove other], 'NS「other」移除了')
+  ledger = t.saved('other is gone') { |l| l.dig('removed_ns', 'other') }
+  t.check(!ledger['ns'].key?('other') && !ledger['agents'].key?('c-other'), 'out of the ledger\'s maps', ledger['ns'])
+  t.check(!t.run('c-main', ['status', '--all'])['out'].include?('other'), 'nobody lists it')
+  ok.('c-main', %w[ns new other], 'NS other 之前移除过')
+  ok.('c-main', %w[ns remove other], 'NS「other」移除了')
+  puts 'ok names and removal: IDs stay, a name stands for its NS, a removed NS comes back by its name'
+
+  # With two NS a document nobody claimed is in no list but `docs --all`.
+  row = t.run('c-main', ['docs'])
+  t.check(!row['out'].include?('misc'), 'docs without it', row)
+  row = t.run('c-main', ['docs', '--all'])
+  t.check(row['out'][/^.*「misc」.*$/].to_s.include?('没人认领'), 'docs --all says so', row)
+  t.check(!t.run('c-main', ['todo', '--all'])['out'].include?('ccccc3'), 'nor in todo')
 
   # 2. assign and document routing.
   row = t.run('c-main', ['assign', 'workspace#p001/t001', 'm1'])
@@ -149,7 +184,7 @@ NmkV2Tui.run('commands', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   row = edit.call('n2', 'bbbbb2', '退款流程。', '退款流程，含部分退款。')
   t.check(row['status'].zero? && row['out'].include?('文档变更 workspace#p001/t001/bbbbb2 → m2'), 'a step-level assign overrides', row)
   row = edit.call('c-main', 'ccccc3', '记录日志。', '记录访问日志。')
-  t.check(row['status'].zero? && row['out'].include?('misc 有 3 个 step 还没有 M。现在就问用户：交给 m1「alpha」、m2「beta」、m3「gamma」 中的哪个，还是新建一个 M？') &&
+  t.check(row['status'].zero? && row['out'].include?('misc 有 3 个 step 还没有 M。现在就问用户：交给 m1「alpha」、m2「beta」、m3「delta」 中的哪个，还是新建一个 M？') &&
           row['out'].include?('`assign workspace#p001/t002 <M 的 ID>` 或 `assign workspace#p001/t002 --new 名字`'), 'the reply tells it what to ask', row)
   row = edit.call('n1', 'ddddd4', '统计。', '统计 PV。')
   t.check(row['status'].zero? && row['out'].include?('文档变更 workspace#p001/t002/ddddd4 → m1'), 'an N bound to one M sends there', row)
@@ -162,6 +197,7 @@ NmkV2Tui.run('commands', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   t.check(mail.any? { |m| m['m'] == 'm1' && m['text'].start_with?('n2 changed workspace#p001/t001/aaaaa1') }, 'm1 mailed', mail)
   t.check(mail.any? { |m| m['m'] == 'm2' && m['text'].start_with?('n2 changed workspace#p001/t001/bbbbb2') }, 'm2 mailed', mail)
   t.check(t.run('c-main', ['todo'])['out'].include?('没有 M 2'), 'todo lists them')
+  t.check(t.run('c-search', ['docs', '--all'])['out'][/^.*「misc」.*$/].to_s !~ /没人认领/, 'written by c-main, misc is its NS\'s')
   t.check(t.run('n2', ['assign', 'workspace#p001/t001', 'm2'])['err'].include?('already belongs to m1'), 'an N hands over only what has no M')
   row = t.run('n2', ['assign', 'workspace#p001/t002/ccccc3', 'm2'])
   t.check(row['status'].zero? && row['out'].include?('归 m2') && row['out'].include?('1 个没完成的 step 已发信给它'), 'n2 hands its step over', row)
@@ -179,6 +215,7 @@ NmkV2Tui.run('commands', LEDGER, 'NMK_FIXTURE_PLAIN_TURNS' => '1') do |t|
   t.check(row['status'].zero? && row['out'].include?('m2 已停'), 'an idle M stops at once', row)
   ledger = t.saved('m2 stopped') { |l| l.dig('agents', 'm2', 'stopped_by_main') }
   t.check(!ledger['agents']['m1']['stopped_by_main'] && ledger.fetch('questions', {}).empty?, 'm1 untouched, nothing in 待确认', ledger['agents']['m1'])
+  no.('c-search', %w[ns remove Shop], '还有在途变更 c1')
   pid = t.pids('m1').last
   row = t.run('c-main', ['m', 'stop', 'm1', '--force'])
   t.check(row['status'].zero? && row['out'].include?('m1 已停'), 'the user agreed', row)

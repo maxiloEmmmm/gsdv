@@ -9,7 +9,10 @@
 //!      it, Enter there starts it;
 //!   5. tab N lists the documents too: a click on the task creates its N (ledger `node`), starts it
 //!      and shows it; its icon then turns green, and another click opens the same N; the task has a
-//!      step nobody owns, so its row is marked No M;
+//!      step nobody owns, so its row is marked No M. With two NS nobody claimed the documents: they
+//!      show behind the box, marked Unclaimed, until that click makes them Main's;
+//!      then names and removal by a right click: a new name on an NS tab and on m1's row, an NS
+//!      removed after the question, its main dialogue stopped, the center on the other NS;
 //!   6. with 12 NS two rows of tabs show, the chosen NS always one of them, the rest counted and
 //!      reached with the wheel; one found that way opens; the counts stand under the names;
 //!   7. the menu: on empty center, the overview and a pending row the workspace's actions; on an NS,
@@ -46,6 +49,8 @@ const NAMES: [&str; 11] = [
 const OWN: [&str; 4] = ["Overview", "Role settings", "New NS", "Pause workspace"];
 /// The menu's entries for a running agent.
 const AGENT: [&str; 3] = ["Restart", "New session…", "Stop"];
+/// The menu's entries for an NS, on its tab and its main dialogue.
+const NS: [&str; 2] = ["Rename NS…", "Remove NS"];
 
 /// NS tabs, pause, New NS, opening an NS, many NS, the menu.
 ///
@@ -153,13 +158,19 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     wait_for(&mut gui, "Main shown", 20, |h| find(h, "m1 · alpha"));
     let tab = find_exact(&gui, "N", 0.0..1560.0).expect("tab N");
     click(&mut gui, tab.center());
+    // Two NS, and nobody claimed them.
+    let shut = wait_for(&mut gui, "the box", 20, |h| {
+        find_exact(h, "Show finished and unclaimed (3)", 0.0..660.0)
+    });
+    assert!(find_exact(&gui, "work", 0.0..660.0).is_none());
+    click(&mut gui, shut.center());
     let task = wait_for(&mut gui, "the documents in tab N", 20, |h| {
         find_exact(h, "nsws", 0.0..660.0)?;
         // Its only project shows as one with the repository.
         assert!(find_exact(h, "app", 0.0..660.0).is_none());
-        find_exact(h, "1 No M", 0.0..1560.0)?;
-        find_exact(h, "work", 0.0..660.0)
+        row_with(h, "work", "Unclaimed")
     });
+    shot(&mut gui, "gui-unclaimed");
     let before = nmk_events(&workspace, "start").len();
     click(&mut gui, task.center());
     wait_for(&mut gui, "the document in a panel", 20, |h| {
@@ -172,8 +183,10 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     let task = wait_for(&mut gui, "its row beside the panel", 20, |h| {
         find_exact(h, "work", 0.0..660.0)
     });
-    let words = find_exact(&gui, "1 No M", 0.0..1560.0).expect("the words of its row");
-    assert!((words.center().y - task.center().y).abs() < 4.0, "one row");
+    let mut words = texts(&gui).into_iter().filter(|(text, rect)| {
+        text.trim() == "Unclaimed" && (rect.center().y - task.center().y).abs() < 4.0
+    });
+    let words = words.next().expect("the word of its row").1;
     click(&mut gui, egui::pos2(words.right() + 34.0, task.center().y));
     wait_for(&mut gui, "the task's N in the ledger", 30, |_| {
         let agent = &read_nmk_ledger(&workspace)["agents"]["n2"];
@@ -183,6 +196,8 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         find(h, "(n2)")
     });
     let task = wait_for(&mut gui, "its row again", 20, |h| {
+        find_exact(h, "1 No M", 0.0..1560.0)?;
+        assert!(find(h, "Unclaimed").is_none(), "Main's now");
         find_exact(h, "work", 0.0..660.0)
     });
     let words = find_exact(&gui, "1 No M", 0.0..1560.0).expect("the words of its row");
@@ -221,6 +236,58 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         find(h, "(c-main)")
     });
     println!("PASS back to an NS: its agent; a second click: its main dialogue");
+
+    // Another name for billing and for m1: the dialog starts with the old one.
+    let rename = |gui: &mut egui_kittest::Harness<'static, Gui>, at: Pos2, entry: &str, name| {
+        nmk_menu(gui, at, entry);
+        wait_for(gui, "the rename dialog", 20, |h| find(h, "New name · "));
+        settle(gui, 3);
+        shot(gui, "gui-rename");
+        for _ in 0..12 {
+            key(gui, Key::Backspace);
+        }
+        type_text(gui, name);
+        key(gui, Key::Enter);
+    };
+    let row = find_exact(&gui, "billing", 0.0..660.0).expect("billing's tab");
+    rename(&mut gui, row.center(), "Rename NS…", "Invoices");
+    let row = wait_for(&mut gui, "the new name on the tab", 20, |h| {
+        find_exact(h, "Invoices", 0.0..660.0)
+    });
+    let tab = find_exact(&gui, "M", 0.0..1560.0).expect("tab M");
+    click(&mut gui, tab.center());
+    let m = wait_for(&mut gui, "m1's row", 20, |h| find(h, "m1 · alpha"));
+    rename(&mut gui, m.center(), "Rename…", "engine");
+    wait_for(&mut gui, "the new names saved", 30, |h| {
+        find(h, "m1 · engine")?;
+        let saved = read_nmk_ledger(&workspace);
+        (saved["ns"]["billing"]["label"] == "Invoices"
+            && saved["agents"]["m1"]["label"] == "engine")
+            .then_some(())
+    });
+
+    // Invoices goes, with c-billing, which shows; the question names what stops.
+    click(&mut gui, row.center());
+    wait_for(&mut gui, "its agent", 60, |h| find(h, "(c-billing)"));
+    nmk_menu(&mut gui, row.center(), "Remove NS");
+    wait_for(&mut gui, "the question", 20, |h| {
+        find(h, "Remove NS Invoices? This stops c-billing")
+    });
+    shot(&mut gui, "gui-remove-ns");
+    confirm(&mut gui);
+    wait_for(&mut gui, "Main in its place", 30, |h| {
+        find(h, "(c-main)")?;
+        assert!(find_exact(h, "Main", 0.0..660.0).is_some());
+        let saved = read_nmk_ledger(&workspace);
+        let gone = find_exact(h, "Invoices", 0.0..660.0).is_none();
+        (gone && saved["removed_ns"]["billing"]["agents"]["c-billing"].is_object()).then_some(())
+    });
+    let stops = nmk_events(&workspace, "stop");
+    assert!(stops.iter().any(|row| row["agent"] == "c-billing"));
+    let tab = find_exact(&gui, "N", 0.0..1560.0).expect("tab N");
+    click(&mut gui, tab.center());
+    wait_for(&mut gui, "tab N of Main", 20, |h| find(h, "n1 · ui"));
+    println!("PASS names and removal: nothing but the name changes; the NS goes once confirmed");
     close(gui);
 
     // 6. Twelve NS. The names in sight and how many the arrows say are not.
@@ -301,7 +368,12 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
 
     // 7. The menu. With an agent's terminal open "Close" is there wherever the click is.
     let release = find_exact(&gui, "release", 0.0..660.0).expect("release");
-    let running: Vec<&str> = AGENT.into_iter().chain(OWN).chain(["Close"]).collect();
+    let running: Vec<&str> = AGENT
+        .into_iter()
+        .chain(NS)
+        .chain(OWN)
+        .chain(["Close"])
+        .collect();
     entries(&mut gui, release.center(), &running);
     entries(&mut gui, CENTER, &running);
     shot(&mut gui, "gui-12-terminal");
@@ -319,7 +391,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         find(h, "(c-main)")?;
         find(h, "n1 · ui")
     });
-    let parked = ["Remove from the N list", "Start", "New session…"]
+    let parked = ["Remove from the N list", "Start", "New session…", "Rename…"]
         .into_iter()
         .chain(OWN);
     let parked: Vec<&str> = parked.chain(["Close"]).collect();
@@ -335,13 +407,7 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
         find(h, "Pause this workspace?")
     });
     shot(&mut gui, "gui-12-pause-asked");
-    // The dialog's title says Confirm too; its button stands lowest.
-    let rows = texts(&gui).into_iter();
-    let confirm = rows
-        .filter(|(text, _)| text.trim() == "Confirm")
-        .max_by(|a, b| a.1.top().total_cmp(&b.1.top()))
-        .expect("the Confirm button");
-    click(&mut gui, confirm.1.center());
+    confirm(&mut gui);
     wait_for(&mut gui, "paused by the user", 30, |h| {
         find(h, "NMK paused by you")?;
         (read_nmk_ledger(&workspace)["environment_pause"]["reported_by"] == "user").then_some(())
@@ -362,6 +428,17 @@ fn nmk_ns_tabs_pause_new_ns_open_and_menu() {
     close(gui);
 }
 
+/// Click the Confirm button of the open question. Example: "Pause this workspace?" -> paused.
+fn confirm(gui: &mut egui_kittest::Harness<'static, Gui>) {
+    // The dialog's title says Confirm too; its button stands lowest.
+    let rows = texts(gui).into_iter();
+    let button = rows
+        .filter(|(text, _)| text.trim() == "Confirm")
+        .max_by(|a, b| a.1.top().total_cmp(&b.1.top()))
+        .expect("the Confirm button");
+    click(gui, button.1.center());
+}
+
 /// Open the menu at `at`, check that it holds exactly `want` in order, and close it. Example: (an
 /// NS, [Restart, …, Pause workspace]).
 fn entries(gui: &mut egui_kittest::Harness<'static, Gui>, at: Pos2, want: &[&str]) {
@@ -373,8 +450,15 @@ fn entries(gui: &mut egui_kittest::Harness<'static, Gui>, at: Pos2, want: &[&str
     settle(gui, 3);
     let known = [
         &AGENT[..],
+        &NS[..],
         &OWN[..],
-        &["Remove from the N list", "Start", "Confirm resume", "Close"],
+        &[
+            "Remove from the N list",
+            "Start",
+            "Rename…",
+            "Confirm resume",
+            "Close",
+        ],
     ]
     .concat();
     let mut rows: Vec<_> = texts(gui)

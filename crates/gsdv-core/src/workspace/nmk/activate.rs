@@ -50,6 +50,10 @@ impl WorkspaceRuntime {
         done.again = on && ledger.all_active(node) && ledger.owner_of(node).is_some();
         ledger.set_active(node, on);
         if let Some(by) = editor.filter(|_| on) {
+            // Sent out by an agent of it, a document nobody had is its NS's.
+            if let Some(ns) = ledger.agents.get(by).map(|agent| agent.ns.clone()) {
+                ledger.claim(node, &ns);
+            }
             ledger.dispatch(node, by, Reach::All, at);
         }
         if on

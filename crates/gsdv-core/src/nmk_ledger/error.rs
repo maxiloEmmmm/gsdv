@@ -11,6 +11,13 @@ pub enum LedgerError {
     UnknownNs(String),
     /// An NS with this ID already exists.
     NsExists(String),
+    /// A removed NS is called so, and can come back, e.g. "Main".
+    NsRemoved(String),
+    /// Too long for a name (more than this many characters), or not one line.
+    BadName(usize),
+    /// Its name is not its own: that of a Main conversation is its NS's, that of a document's N the
+    /// document's title, e.g. "n3".
+    NamedAfter(String),
     /// Not a valid NS ID (lowercase ASCII letters, digits and '-'), e.g. "Bad Name".
     BadNsId(String),
     /// No agent with this ID, e.g. "m9".
@@ -102,6 +109,15 @@ impl std::fmt::Display for LedgerError {
             Self::EmptyText => write!(f, "a nonempty text is required"),
             Self::UnknownNs(ns) => write!(f, "no NS {ns}"),
             Self::NsExists(ns) => write!(f, "NS {ns} already exists"),
+            Self::NsRemoved(name) => write!(
+                f,
+                "a removed NS is called {name}: `ns new` with that name brings it back"
+            ),
+            Self::BadName(most) => write!(f, "a name is one line of at most {most} characters"),
+            Self::NamedAfter(id) => write!(
+                f,
+                "{id} has no name of its own: a main dialogue is called as its NS (`ns rename`), the N of a document as the document"
+            ),
             Self::BadNsId(ns) => {
                 write!(f, "bad NS ID {ns:?}: use lowercase letters, digits and '-'")
             }

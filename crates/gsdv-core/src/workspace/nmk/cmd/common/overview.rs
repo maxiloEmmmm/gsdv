@@ -25,7 +25,7 @@ pub(super) fn run(view: &View) -> Handled {
             pause.reason, pause.reported_by
         ));
     }
-    for ns in view.ledger.ns.keys() {
+    for ns in view.ledger.ns_ids() {
         ns_section(&mut md, view, ns);
     }
     docs_section(&mut md, view);
@@ -133,7 +133,9 @@ fn docs_section(md: &mut String, view: &View) {
         return;
     }
     let rows = rows(view.requirements, view.ledger, view.graph);
-    let shown = visible(&rows, |row| row.unfinished() && row.in_ns(&row.ns));
+    let shown = visible(&rows, |row| {
+        row.unfinished() && row.ns.as_ref().is_some_and(|ns| row.in_ns(ns))
+    });
     md.push_str("\n## 文档（未完成）\n\n");
     for (_, row) in rows.iter().enumerate().filter(|(at, _)| shown[*at]) {
         let owner = row.owner.as_ref().map_or("未指定 M".to_owned(), |owner| {

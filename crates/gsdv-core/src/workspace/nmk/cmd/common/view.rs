@@ -62,46 +62,36 @@ impl<'a> View<'a> {
     }
 
     /// The NS a `--ns` names, by ID or name (case-insensitive); None for the caller's.
-    /// Example: Some("Main") -> Ok("main"); Some("x") -> Err("no NS \"x\"; NS: main (Main)").
+    /// Example: Some("Main") -> Ok("main"); Some("x") -> Err("no NS x; NS: main (Main)").
     pub fn ns(&self, named: Option<&str>) -> Result<String, String> {
         let Some(named) = named else {
             return Ok(self.caller.ns.clone());
         };
-        if self.ledger.ns.contains_key(named) {
-            return Ok(named.to_owned());
-        }
         self.ledger
-            .ns
-            .iter()
-            .find(|(_, ns)| ns.label.eq_ignore_ascii_case(named))
-            .map(|(id, _)| id.clone())
-            .ok_or_else(|| format!("no NS {named:?}; NS: {}", self.ns_list()))
+            .find_ns(named)
+            .map(str::to_owned)
+            .map_err(|error| format!("{error}; NS: {}", self.ns_list()))
     }
 
     /// Every NS as "id (name)", e.g. "main (Main), search (Search)".
     pub fn ns_list(&self) -> String {
-        self.ledger
-            .ns
-            .iter()
-            .map(|(id, ns)| format!("{id} ({})", ns.label))
+        let ids = self.ledger.ns_ids().into_iter();
+        ids.map(|id| format!("{id} ({})", self.ledger.ns_label(id)))
             .collect::<Vec<_>>()
             .join(", ")
     }
 
     /// An NS's name, e.g. "main" -> "Main"; an unknown ID as is.
     pub fn ns_label(&self, ns: &str) -> String {
-        self.ledger
-            .ns
-            .get(ns)
-            .map_or_else(|| ns.to_owned(), |ns| ns.label.clone())
+        self.ledger.ns_label(ns).to_owned()
     }
 
     /// An agent's name, e.g. "m1" -> "billing"; "" when unknown.
     pub fn label(&self, id: &str) -> &str {
-        self.ledger
-            .agents
-            .get(id)
-            .map_or("", |agent| agent.label.as_str())
+        match self.ledger.agents.get_key_value(id) {
+            Some((id, _)) => self.ledger.label_of(id),
+            None => "",
+        }
     }
 
     /// Check an agent ID of a role, e.g. ("m9", M) -> Err("no M \"m9\"; M: m1, m2").

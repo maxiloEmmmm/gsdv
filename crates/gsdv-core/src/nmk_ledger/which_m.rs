@@ -22,7 +22,7 @@ const LISTED: usize = 20;
 pub struct WhichM {
     /// The repository, project or task.
     pub node: String,
-    /// The NS it belongs to ([`Ledger::ns_of`]).
+    /// The NS it belongs to ([`Ledger::ns_of`]); the oldest when nobody claimed it.
     ns: String,
     /// The node's title.
     title: String,
@@ -177,7 +177,7 @@ impl Ledger {
         if steps.is_empty() {
             return None;
         }
-        let ns = self.ns_of(node);
+        let ns = self.ns_of(node).unwrap_or(self.oldest_ns());
         let mut options: Vec<String> = self
             .agents
             .iter()
@@ -187,7 +187,7 @@ impl Ledger {
         options.sort_by_key(|id| super::serial_of(id));
         let names = options
             .iter()
-            .map(|m| format!("{m}「{}」", self.agents[m].label))
+            .map(|m| format!("{m}「{}」", self.label_of(m)))
             .collect();
         let mut lines: Vec<String> = steps
             .iter()

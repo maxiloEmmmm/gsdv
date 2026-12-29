@@ -3,10 +3,10 @@ use super::*;
 /// m1 with c1 declared to k13; NS "search" with m2.
 fn setup() -> Ledger {
     let mut ledger = Ledger::default();
-    ledger.add_agent(MAIN_NS, AgentRole::M, "pay").unwrap();
+    ledger.add_agent(FIRST_NS, AgentRole::M, "pay").unwrap();
     ledger.open_change("m1", "s1", "做", 1).unwrap();
     ledger.declare("m1", "k13", &["c1"]).unwrap();
-    ledger.add_ns("search", "Search").unwrap();
+    ledger.add_ns("search", "Search", 0).unwrap();
     ledger.add_agent("search", AgentRole::M, "index").unwrap();
     ledger
 }
@@ -49,9 +49,9 @@ fn agent(id: &str) -> Answerer {
 #[test]
 fn an_item_goes_back_to_the_agent_that_dispatched_its_work_and_stays_with_it() {
     let mut ledger = asked();
-    let shop = ledger.open_n_of("shop", "shop", MAIN_NS).unwrap();
-    let step = ledger.open_n_of("shop#p1/t1/a1", "CSV", MAIN_NS).unwrap();
-    let other = ledger.open_n_of("shop#p1/t2", "导入", MAIN_NS).unwrap();
+    let shop = ledger.open_n_of("shop", "shop", FIRST_NS).unwrap();
+    let step = ledger.open_n_of("shop#p1/t1/a1", "CSV", FIRST_NS).unwrap();
+    let other = ledger.open_n_of("shop#p1/t2", "导入", FIRST_NS).unwrap();
     let ask = |ledger: &mut Ledger, change: &str| {
         let m1 = Asker::M { id: "m1".into() };
         let draft = QuestionDraft::ask(m1, Some(change), "？");
@@ -97,18 +97,18 @@ fn dispatched_by_nobody_the_items_go_to_the_nearest_n_above_or_a_new_one_of_the_
     // A document the load does not have any more: the main dialogue.
     let gone = ledger.answerer("d1", &ledger.questions["d1"], Some(&[]));
     assert_eq!(gone, agent("c-main"));
-    let step = ledger.open_n_of("shop#p1/t1/a1", "CSV", MAIN_NS).unwrap();
+    let step = ledger.open_n_of("shop#p1/t1/a1", "CSV", FIRST_NS).unwrap();
     assert_eq!(whose(&ledger, "d1"), agent(&step));
-    let shop = ledger.open_n_of("shop", "shop", MAIN_NS).unwrap();
+    let shop = ledger.open_n_of("shop", "shop", FIRST_NS).unwrap();
     assert_eq!(whose(&ledger, "d1"), agent(&shop));
     assert_eq!(whose(&ledger, "d2"), agent(&shop));
     // In talk it stays where it is.
     ledger.note_told(&shop, vec!["d1".into()]);
-    let task = ledger.open_n_of("shop#p1/t1", "导出", MAIN_NS).unwrap();
+    let task = ledger.open_n_of("shop#p1/t1", "导出", FIRST_NS).unwrap();
     assert_eq!(whose(&ledger, "d1"), agent(&shop));
     assert_eq!(whose(&ledger, "d2"), agent(&task));
 
-    let other = ledger.open_n_of("shop#p1/t2", "导入", MAIN_NS).unwrap();
+    let other = ledger.open_n_of("shop#p1/t2", "导入", FIRST_NS).unwrap();
     let refused = |by: &str| {
         Err(LedgerError::NotYours {
             question: "d1".to_owned(),
@@ -163,7 +163,7 @@ fn the_gate_item_is_raised_once_and_only_gsdv_closes_it() {
     let mut ledger = setup();
     let d1 = ledger.raise_gate(2).unwrap();
     assert_eq!(ledger.raise_gate(3).unwrap(), d1);
-    assert_eq!(ledger.questions[&d1].ns, MAIN_NS);
+    assert_eq!(ledger.questions[&d1].ns, FIRST_NS);
     let open = Err(LedgerError::GateOpen(d1.clone()));
     assert_eq!(ledger.answer("c-main", &d1, "lab1", 4), open);
     assert_eq!(ledger.withdraw(&d1, "c-main", "不管了", 4), open);

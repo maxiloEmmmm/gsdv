@@ -6,9 +6,7 @@
 //! reference graph), never by reading specs. Folds, tabs and scrolling are the front end's.
 use crate::nmk_doc_change::NmkDocChange;
 use crate::nmk_doc_diff::Revision;
-use crate::nmk_ledger::{
-    AgentRole, EnvironmentPause, Ledger, MAIN_NS, QKind, Question, main_agent_id,
-};
+use crate::nmk_ledger::{AgentRole, EnvironmentPause, Ledger, QKind, Question, main_agent_id};
 use crate::nmk_model::{NmkModels, NmkRequirement};
 use crate::nmk_read::{Flight, Live, MRow, Marks, flight, m_rows, serial, unconnected_note};
 use crate::nmk_tree::{self, Row};
@@ -107,6 +105,8 @@ impl NmkAction {
             | Self::Agent { .. } => true,
             Self::SaveDoc { .. }
             | Self::NewNs { .. }
+            | Self::Rename { .. }
+            | Self::RemoveNs(_)
             | Self::SetActive { .. }
             | Self::SetListed { .. }
             | Self::Pause
@@ -162,6 +162,16 @@ pub enum NmkAction {
         /// Its name, e.g. "Search".
         label: String,
     },
+    /// 「改名」 in the menu of an NS tab, an M or an N without a document, e.g. {of: Agent("m1"),
+    /// name: "billing"}.
+    Rename {
+        /// What gets the name.
+        of: Named,
+        /// The name.
+        name: String,
+    },
+    /// 「移除 NS」 in the menu of its tab, asked about first, e.g. RemoveNs("main").
+    RemoveNs(String),
     /// 「开始做」 / 「先不做」 in the menu of a document or step, e.g. {node: "shop#p1/t1", on: true}.
     SetActive {
         /// The spec node; what is under it goes along.
@@ -219,6 +229,15 @@ impl NmkAction {
     }
 }
 
+/// What has a name the user gives, by ID, e.g. Ns("main"), Agent("m1").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Named {
+    /// An NS, and with it its main dialogue.
+    Ns(String),
+    /// An M, or an N without a document.
+    Agent(String),
+}
+
 /// The NMK role settings as a form edits and saves them, e.g. {ns: {main: {m on Claude}},
 /// global: {talk and m on acme}}.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -247,6 +266,9 @@ pub struct NRow {
     pub id: String,
     /// Its name, e.g. "ui".
     pub label: String,
+    /// The document it is named after, e.g. Some("shop#p1/t1").
+    #[serde(skip)]
+    pub node: Option<String>,
     /// Its process: its state is the color of the glyph, e.g. grey ○ when not running.
     pub live: Live,
 }
@@ -309,6 +331,8 @@ pub struct NsView {
     pub spin: bool,
     /// Pending "which M" questions (Route), e.g. 1.
     pub route: usize,
+    /// What stands in the way of removing it ([`Ledger::keeps_ns`]); None: it can go.
+    pub kept: Option<String>,
     /// What the user has to see to per agent (its main dialogue, N, M), in the words of
     /// `status`: no git identity, 没连上, a target branch behind its remote; agents with none
     /// are left out. Example: {"m1": ["没有 git 身份：…"]}.
@@ -318,7 +342,7 @@ pub struct NsView {
 /// The whole NMK view of one workspace.
 #[derive(Debug, Clone)]
 pub struct NmkView {
-    /// The NS: Main first, then the others by ID.
+    /// The NS in the order they were created.
     pub ns: Vec<NsView>,
     /// The cross-repository document tree (every row; each NS picks its rows), a repository and its
     /// only project merged.
@@ -464,9 +488,8 @@ pub fn build(source: &ViewSource<'_>) -> NmkView {
     let ledger = source.ledger;
     let mut tree = nmk_tree::rows(source.requirements, ledger, source.graph);
     nmk_tree::merge_lone_projects(&mut tree, source.requirements);
-    let mut ids: Vec<&String> = ledger.ns.keys().collect();
-    ids.sort_by_key(|id| (id.as_str() != MAIN_NS, id.as_str()));
-    let ns = ids
+    let ns = ledger
+        .ns_ids()
         .into_iter()
         .map(|id| ns_view(source, &tree, id))
         .collect();
@@ -491,10 +514,7 @@ pub fn build(source: &ViewSource<'_>) -> NmkView {
 fn ns_view(source: &ViewSource<'_>, tree: &[Row], id: &str) -> NsView {
     let ledger = source.ledger;
     let live = |agent: &str| source.live.get(agent).copied().unwrap_or_default();
-    let label = ledger
-        .ns
-        .get(id)
-        .map_or_else(String::new, |ns| ns.label.clone());
+    let label = ledger.ns_label(id).to_owned();
     let main = main_agent_id(id);
     let mut n: Vec<NRow> = ledger
         .agents
@@ -503,6 +523,7 @@ fn ns_view(source: &ViewSource<'_>, tree: &[Row], id: &str) -> NsView {
         .map(|(agent_id, agent)| NRow {
             id: agent_id.clone(),
             label: agent.label.clone(),
+            node: agent.node.clone(),
             live: live(agent_id),
         })
         .collect();
@@ -552,6 +573,7 @@ fn ns_view(source: &ViewSource<'_>, tree: &[Row], id: &str) -> NsView {
         stall: m.iter().any(|row| row.stall),
         spin: m.iter().any(|row| row.live.spinning),
         route,
+        kept: ledger.keeps_ns(id, source.requirements),
         pending,
         in_flight,
         n_tab: NTab::of(tree, ledger, id),

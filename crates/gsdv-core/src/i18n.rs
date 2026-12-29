@@ -101,6 +101,15 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Mark as merged" => "标为已合并",
         "Overview" => "概览",
         "New NS" => "新建 NS",
+        "Rename NS…" => "重命名 NS…",
+        "Rename…" => "重命名…",
+        "Remove NS" => "移除 NS",
+        "Remove NS {name}? Its documents, branches and conversations stay; a new NS of the same name brings all of it back." => {
+            "移除 NS「{name}」？它的文档、分支和对话都留着；新建同名的 NS 就全回来。"
+        }
+        "Remove NS {name}? This stops {agents}. Its documents, branches and conversations stay; a new NS of the same name brings all of it back." => {
+            "移除 NS「{name}」？{agents} 会停下。它的文档、分支和对话都留着；新建同名的 NS 就全回来。"
+        }
         "NS ID (a-z, 0-9, -)" => "NS ID（a-z、0-9、-）",
         "Pending ({count})" => "待确认（{count}）",
         "Documents" => "文档",
@@ -113,7 +122,12 @@ fn chinese_text(source: &'static str) -> &'static str {
         "No N yet" => "还没有 N",
         "Show finished ({count})" => "显示已完成（{count}）",
         "Show finished and removed ({count})" => "显示已完成和已移除（{count}）",
+        "Show finished and unclaimed ({count})" => "显示已完成和没人认领的（{count}）",
+        "Show finished, removed and unclaimed ({count})" => {
+            "显示已完成、已移除和没人认领的（{count}）"
+        }
         "Removed" => "已移除",
+        "Unclaimed" => "没人认领",
         "Remove from the N list" => "从 N 列表移除",
         "Put back in the list" => "放回列表",
         "No M" => "没有 M",
@@ -1028,6 +1042,15 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Mark as merged" => "マージ済みにする",
         "Overview" => "概要",
         "New NS" => "NS を作成",
+        "Rename NS…" => "NS の名前を変更…",
+        "Rename…" => "名前を変更…",
+        "Remove NS" => "NS を外す",
+        "Remove NS {name}? Its documents, branches and conversations stay; a new NS of the same name brings all of it back." => {
+            "NS「{name}」を外しますか？ドキュメント・ブランチ・会話は残り、同じ名前の NS を作ると元に戻ります。"
+        }
+        "Remove NS {name}? This stops {agents}. Its documents, branches and conversations stay; a new NS of the same name brings all of it back." => {
+            "NS「{name}」を外しますか？{agents} が止まります。ドキュメント・ブランチ・会話は残り、同じ名前の NS を作ると元に戻ります。"
+        }
         "NS ID (a-z, 0-9, -)" => "NS ID（a-z、0-9、-）",
         "Pending ({count})" => "確認待ち（{count}）",
         "Documents" => "ドキュメント",
@@ -1040,7 +1063,12 @@ fn japanese_text(source: &'static str) -> &'static str {
         "No N yet" => "N はまだありません",
         "Show finished ({count})" => "完了も表示（{count}）",
         "Show finished and removed ({count})" => "完了と外した行も表示（{count}）",
+        "Show finished and unclaimed ({count})" => "完了と担当なしも表示（{count}）",
+        "Show finished, removed and unclaimed ({count})" => {
+            "完了・外した行・担当なしも表示（{count}）"
+        }
         "Removed" => "外した行",
+        "Unclaimed" => "担当なし",
         "Remove from the N list" => "N の一覧から外す",
         "Put back in the list" => "一覧に戻す",
         "No M" => "M なし",

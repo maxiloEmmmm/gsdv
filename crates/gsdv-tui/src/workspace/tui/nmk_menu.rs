@@ -2,7 +2,7 @@
 //! in the lists, an agent's `⋯` and 「操作」 over its open terminal open that panel. The entries are
 //! core's ([`NmkView::menu`]); here each gets what the TUI does for it.
 use super::*;
-use gsdv_core::nmk_view::{MenuOp, NmkView};
+use gsdv_core::nmk_view::{MenuOp, Named, NmkView};
 
 /// The entries for `agent`'s row or terminal and for the row of document `node` (None: elsewhere) while NS `ns` shows.
 /// Example: m1 with c34 open ->
@@ -36,6 +36,15 @@ pub(super) fn items(
                 label: entry.label.to_owned(),
                 action: Some(MenuAction::Form(new_ns_form(workspace.clone(), language))),
             },
+            (MenuOp::Rename { of, name }, _) => MenuItem {
+                label: entry.label.to_owned(),
+                action: Some(MenuAction::Form(rename_form(
+                    workspace.clone(),
+                    of,
+                    name,
+                    language,
+                ))),
+            },
         });
     }
     items
@@ -58,6 +67,22 @@ fn new_ns_form(workspace: PathBuf, language: AppLanguage) -> FormDialog {
         ],
         active: 0,
         submit: FormSubmit::NewNs(workspace),
+        error: None,
+    }
+}
+
+/// The 「改名」 form of an NS, an M or an N, with the name it has. Example: (m1, "alpha") -> "billing"
+/// typed -> m1 is called so.
+fn rename_form(workspace: PathBuf, of: Named, name: String, language: AppLanguage) -> FormDialog {
+    let (Named::Ns(id) | Named::Agent(id)) = &of;
+    FormDialog {
+        title: format!("{} · {id}", i18n::text(language, "Rename")),
+        fields: vec![FormField::Text {
+            label: i18n::text(language, "New name").to_owned(),
+            value: name,
+        }],
+        active: 0,
+        submit: FormSubmit::NmkRename(workspace, of),
         error: None,
     }
 }

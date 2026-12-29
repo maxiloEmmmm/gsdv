@@ -3,7 +3,7 @@ use super::*;
 /// m1 with changes c1, c2; k13 declared on c1; c2 undeclared.
 fn setup() -> Ledger {
     let mut ledger = Ledger::default();
-    ledger.add_agent(MAIN_NS, AgentRole::M, "pay").unwrap();
+    ledger.add_agent(FIRST_NS, AgentRole::M, "pay").unwrap();
     for node in ["s1", "s2"] {
         ledger.open_change("m1", node, "做", 1).unwrap();
     }
@@ -102,7 +102,7 @@ fn mail_of_undeclared_change_is_full_text_for_m() {
 #[test]
 fn mail_is_only_for_an_m_and_its_own_changes() {
     let mut ledger = setup();
-    let n = ledger.add_agent(MAIN_NS, AgentRole::N, "ui").unwrap();
+    let n = ledger.add_agent(FIRST_NS, AgentRole::N, "ui").unwrap();
     assert_eq!(
         ledger.append_mail(&n, None, MailKind::Resume, "x", 1),
         Err(LedgerError::WrongRole {
@@ -110,7 +110,7 @@ fn mail_is_only_for_an_m_and_its_own_changes() {
             want: AgentRole::M
         })
     );
-    ledger.add_agent(MAIN_NS, AgentRole::M, "ship").unwrap();
+    ledger.add_agent(FIRST_NS, AgentRole::M, "ship").unwrap();
     assert_eq!(
         ledger.append_mail("m2", Some("c1"), MailKind::Resume, "x", 1),
         Err(LedgerError::ChangeOfOtherM {

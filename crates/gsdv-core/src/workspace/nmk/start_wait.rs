@@ -5,7 +5,7 @@
 use super::action::Origin;
 use super::identity::IdentityGate;
 use super::*;
-use crate::nmk_ledger::{AgentRole, MAIN_NS, main_agent_id};
+use crate::nmk_ledger::{AgentRole, main_agent_id};
 use crate::nmk_view::{AgentOp, NmkAction};
 use crate::workspace::nmk_entry::EngineStage;
 use crate::workspace_env::Gate;
@@ -58,15 +58,15 @@ impl WorkspaceRuntime {
         let Some(view) = self.slots[index].nmk.as_ref() else {
             return false;
         };
-        let role = self
-            .nmk_ledger(index)
-            .ok()
-            .and_then(|ledger| Some(ledger.agents.get(id)?.role));
+        let Ok(ledger) = self.nmk_ledger(index) else {
+            return false;
+        };
+        let role = ledger.agents.get(id).map(|agent| agent.role);
         let Some(role) = role.filter(|_| view.engine() == EngineStage::Ready) else {
             return false;
         };
         match view.lease_gate {
-            Gate::Unchecked => id != main_agent_id(MAIN_NS),
+            Gate::Unchecked => id != main_agent_id(ledger.oldest_ns()),
             Gate::Discussing => false,
             Gate::Passed => {
                 role == AgentRole::M
@@ -223,6 +223,14 @@ impl WorkspaceRuntime {
                 answer(Err(why.to_owned()));
             }
         }
+    }
+
+    /// Agents `ids` are gone with their NS: their starts that wait are over. Example: m1 clicked
+    /// before the lease check, its NS removed -> the click's sender gets a refusal.
+    pub(super) fn nmk_drop_starts_of(&mut self, index: usize, ids: &[String]) {
+        self.nmk_drop_held(index, "its NS was removed", |held| {
+            ids.contains(&held.agent)
+        });
     }
 
     /// Keep one start; an M's repositories are asked for now.

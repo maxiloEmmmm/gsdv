@@ -9,9 +9,9 @@ const T2: &str = "shop#p1/t2";
 /// shop > p1 > [t1 > a1 (to do), t2]; m1 and n1 ("ui", no document) in Main; NS "search" with m2.
 fn setup() -> (Ledger, Vec<NmkRequirement>) {
     let mut ledger = Ledger::default();
-    ledger.add_agent(MAIN_NS, AgentRole::M, "alpha").unwrap();
-    ledger.add_agent(MAIN_NS, AgentRole::N, "ui").unwrap();
-    ledger.add_ns("search", "Search").unwrap();
+    ledger.add_agent(FIRST_NS, AgentRole::M, "alpha").unwrap();
+    ledger.add_agent(FIRST_NS, AgentRole::N, "ui").unwrap();
+    ledger.add_ns("search", "Search", 0).unwrap();
     ledger.add_agent("search", AgentRole::M, "beta").unwrap();
     let node = |id: &str, kind| NmkRequirement {
         id: id.to_owned(),
@@ -38,54 +38,61 @@ fn setup() -> (Ledger, Vec<NmkRequirement>) {
         node(A1, Kind::Step),
         node(T2, Kind::Task),
     ];
+    // Main wrote the repository's document, so everything of it is Main's.
+    let seen = DocSeen {
+        repo: PathBuf::new(),
+        digest: 0,
+        ns: Some(FIRST_NS.to_owned()),
+    };
+    ledger.doc_seen.insert("shop".to_owned(), seen);
     (ledger, docs)
 }
 
 #[test]
 fn a_removed_document_goes_with_everything_under_it_from_its_ns_alone() {
     let (mut ledger, docs) = setup();
-    ledger.unlist(TASK, MAIN_NS, &docs).unwrap();
-    assert_eq!(ledger.unlisted_by(A1, MAIN_NS), Some(TASK));
-    assert_eq!(ledger.unlisted_by("shop#p1/t1/new", MAIN_NS), Some(TASK));
-    assert_eq!(ledger.unlisted_by(T2, MAIN_NS), None);
+    ledger.unlist(TASK, FIRST_NS, &docs).unwrap();
+    assert_eq!(ledger.unlisted_by(A1, FIRST_NS), Some(TASK));
+    assert_eq!(ledger.unlisted_by("shop#p1/t1/new", FIRST_NS), Some(TASK));
+    assert_eq!(ledger.unlisted_by(T2, FIRST_NS), None);
     assert_eq!(ledger.unlisted_by(A1, "search"), None);
     assert!(
         ledger
-            .unlist(A1, MAIN_NS, &docs)
+            .unlist(A1, FIRST_NS, &docs)
             .unwrap_err()
             .contains(TASK)
     );
     // The document above takes it in; back means all of it.
-    ledger.unlist("shop", MAIN_NS, &docs).unwrap();
-    assert_eq!(ledger.unlisted[MAIN_NS].len(), 1);
-    assert!(ledger.relist(TASK, MAIN_NS).unwrap_err().contains("shop"));
-    ledger.relist("shop", MAIN_NS).unwrap();
+    ledger.unlist("shop", FIRST_NS, &docs).unwrap();
+    assert_eq!(ledger.unlisted[FIRST_NS].len(), 1);
+    assert!(ledger.relist(TASK, FIRST_NS).unwrap_err().contains("shop"));
+    ledger.relist("shop", FIRST_NS).unwrap();
     assert!(ledger.unlisted.is_empty());
-    assert!(ledger.relist("shop", MAIN_NS).is_err());
+    assert!(ledger.relist("shop", FIRST_NS).is_err());
 }
 
 #[test]
 fn work_under_way_is_not_removed_and_the_reason_is_named() {
     let (mut ledger, docs) = setup();
     ledger.set_active(TASK, true);
-    let why = ledger.unlist("shop", MAIN_NS, &docs).unwrap_err();
+    let why = ledger.unlist("shop", FIRST_NS, &docs).unwrap_err();
     assert!(why.contains("1 个开始了、没做完的 step"), "{why}");
     let change = ledger.open_change("m1", A1, "导出", 1).unwrap();
-    let why = ledger.unlist(TASK, MAIN_NS, &docs).unwrap_err();
+    let why = ledger.unlist(TASK, FIRST_NS, &docs).unwrap_err();
     assert!(why.contains(&change), "{why}");
-    ledger.unlist(T2, MAIN_NS, &docs).unwrap();
+    ledger.unlist(T2, FIRST_NS, &docs).unwrap();
     // "Not now" stops the change; then it can go, the change stays as it is.
     ledger.set_active(TASK, false);
     ledger.follow_active(&[], 2);
-    ledger.unlist(TASK, MAIN_NS, &docs).unwrap();
+    ledger.unlist(TASK, FIRST_NS, &docs).unwrap();
     assert!(ledger.changes[&change].is_open());
     // What is no row of an N list.
-    assert!(ledger.unlist("c-main", MAIN_NS, &docs).is_err());
-    assert!(ledger.unlist("m1", MAIN_NS, &docs).is_err());
+    assert!(ledger.unlist("c-main", FIRST_NS, &docs).is_err());
+    assert!(ledger.unlist("m1", FIRST_NS, &docs).is_err());
     assert!(ledger.unlist("n1", "search", &docs).is_err());
     assert!(ledger.unlist(T2, "search", &docs).is_err());
-    ledger.unlist("n1", MAIN_NS, &docs).unwrap();
-    assert_eq!(ledger.unlisted_by("n1", MAIN_NS), Some("n1"));
+    ledger.unlist("n1", FIRST_NS, &docs).unwrap();
+    assert_eq!(ledger.unlisted_by("n1", FIRST_NS), Some("n1"));
 }
 
 #[test]
@@ -98,7 +105,7 @@ fn a_question_that_waits_keeps_its_row() {
     let draft = QuestionDraft::ask(asker, Some(&change), "哪一种？");
     let id = ledger.ask(draft, 2).unwrap();
     ledger.changes.get_mut(&change).unwrap().paused_at = Some(3);
-    let why = ledger.unlist(TASK, MAIN_NS, &docs).unwrap_err();
+    let why = ledger.unlist(TASK, FIRST_NS, &docs).unwrap_err();
     assert!(why.contains(&id), "{why}");
 }
 
@@ -107,7 +114,7 @@ fn work_that_goes_out_brings_it_back() {
     let (ledger, docs) = setup();
     let gone = |key: &str| {
         let mut ledger = ledger.clone();
-        ledger.unlist(key, MAIN_NS, &docs).unwrap();
+        ledger.unlist(key, FIRST_NS, &docs).unwrap();
         ledger
     };
     let mut one = gone("shop");
@@ -128,7 +135,7 @@ fn work_that_goes_out_brings_it_back() {
     let mut one = gone("shop");
     one.assign(T2, "m2", 1).unwrap();
     one.open_change("m2", "shop#p1/t2/b2", "导入", 1).unwrap();
-    assert_eq!(one.unlisted_by(TASK, MAIN_NS), Some("shop"));
+    assert_eq!(one.unlisted_by(TASK, FIRST_NS), Some("shop"));
     assert_eq!(one.unlisted_by(T2, "search"), None);
 }
 
@@ -152,9 +159,9 @@ fn a_write_of_an_agent_brings_it_back_and_a_direct_commit_does_not() {
         ..DocsRead::default()
     };
     ledger.see_docs(load(1, None));
-    ledger.unlist(TASK, MAIN_NS, &docs).unwrap();
+    ledger.unlist(TASK, FIRST_NS, &docs).unwrap();
     ledger.see_docs(load(2, None));
     assert!(!ledger.unlisted.is_empty(), "a direct commit");
-    ledger.see_docs(load(3, Some(MAIN_NS)));
+    ledger.see_docs(load(3, Some(FIRST_NS)));
     assert!(ledger.unlisted.is_empty(), "written by an agent");
 }

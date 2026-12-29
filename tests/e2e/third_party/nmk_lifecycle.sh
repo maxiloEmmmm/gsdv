@@ -6,7 +6,9 @@
 # stops when unshown and idle for GSDV_NMK_PARK_AFTER_SECS and resumes into the same session, a
 # main dialogue keeps running; switching the NS shows the agent the center had of it last, resumed when
 # it was parked, one never opened its main dialogue without starting it, a click on the shown NS its
-# main dialogue; after a gsdv restart it shows without running, also when its NS is
+# main dialogue; an NS and an M renamed by a right click keep their processes, an NS removed that way
+# (asked first; refused at once with the reason while it has open changes) stops its own and the
+# center shows the other NS, and created again by its name it is back with its sessions; after a gsdv restart it shows without running, also when its NS is
 # clicked again, other keys do nothing and Enter resumes its session (also after a nested `codex exec` reported another session, scenario 35); `m stop`
 # without open changes stops the M at once with every process it started, mail does not start
 # it again; with open changes it is refused until the user agreed (`--force`); `m start` brings it back to its inbox;
@@ -159,8 +161,55 @@ NmkV2Tui.run('lifecycle', ledger, 'GSDV_NMK_PARK_AFTER_SECS' => '3') do |t|
   t.click_ns('main')
   t.find_text('(c-main)')
   t.check(t.pids('c-shop').empty? && t.alive?(c_pid), 'switching starts no main dialogue', t.events('start').last(4))
-  starts = %w[n1 n2 c-main].to_h { |id| [id, t.pids(id).size] }
   puts 'ok NS switch: the agent open there last shows again, the parked one resumed; a second click: the main dialogue'
+
+  # 3b. Names by a right click: only the name changes, whoever runs goes on.
+  runs = -> { %w[c-main c-shop n1 n2 m1 m2].to_h { |id| [id, t.pids(id).size] } }
+  before = runs.call
+  rename = lambda do |entry, name, &row|
+    t.right_click(*row.call)
+    t.click_text(/ #{entry}…/, offset: 1)
+    t.find_text('New name')
+    12.times { t.keys('BSpace') }
+    t.keys('-l', name)
+    t.keys('Enter')
+  end
+  t.keys('F7')
+  rename.call('Rename NS', 'Store') { t.ns_at('shop') }
+  t.saved('the NS called Store') { |l| l.dig('ns', 'shop', 'label') == 'Store' }
+  t.find_text(/[●○] Store /)
+  t.tab('main', 'M')
+  rename.call('Rename', 'quiet') { t.find_text(' m1 · idle')[0, 2] }
+  t.saved('m1 called quiet') { |l| l.dig('agents', 'm1', 'label') == 'quiet' }
+  t.find_text(' m1 · quiet')
+  t.check(runs.call == before, 'nothing restarted', runs.call)
+  # 3c. Main has open changes: refused with the reason, nothing asked. Store goes once confirmed.
+  t.right_click(*t.ns_at('main'))
+  t.click_text(/ Remove NS/, offset: 1)
+  t.find_text('还有在途变更')
+  t.check(!t.screen.include?('[Confirm]') && t.ledger['ns'].key?('main'), 'refused at once', t.screen)
+  t.open('n2')
+  n2_pid = t.pids('n2').last
+  t.check(t.run('n2', ['whoami'])['out'].include?('NS「Store」'), 'n2 reads the new name')
+  n2_thread = t.rows('n2', '.sessions').last['thread']
+  t.saved('its session recorded') { |l| l.dig('agents', 'n2', 'sessions', 'codex') == n2_thread }
+  t.keys('F7')
+  t.right_click(*t.ns_at('shop'))
+  t.click_text(/ Remove NS/, offset: 1)
+  t.find_text('Remove NS Store? This stops n2')
+  t.click_text('[Confirm]', offset: 1)
+  ledger = t.saved('Store is removed') { |l| l.dig('removed_ns', 'shop') }
+  t.check(!ledger['ns'].key?('shop') && (ledger['agents'].keys & %w[c-shop n2]).empty?, 'out of the lists', ledger['agents'].keys)
+  t.wait_for('n2 ended') { !t.alive?(n2_pid) }
+  t.find_text('(c-main)')
+  t.wait_for('its tab is gone') { !t.screen.match?(/[●○] Store /) }
+  row = t.run('c-main', %w[ns new Store])
+  t.check(row['status'].zero? && row['out'].include?('NS shop 之前移除过'), 'back by its name', row)
+  t.open('n2')
+  t.check(t.rows('n2', '.sessions').last.values_at('thread', 'resumed') == [n2_thread, true], 'n2 resumes its session', t.rows('n2', '.sessions'))
+  t.show('c-main')
+  starts = %w[n1 n2 c-main].to_h { |id| [id, t.pids(id).size] }
+  puts 'ok names and removal by a right click: nothing restarts; an NS goes when nothing is under way and comes back whole'
 
   # 4. m stop without open changes: m1 and the runner it left behind end at once.
   t.open('m1')

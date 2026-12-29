@@ -78,6 +78,9 @@ pub enum NmkEvent {
     /// A row was taken off tab N of an NS or put back, e.g. {"ns":"main","node":"shop#p1/t1",
     /// "listed":false,"by":"user"} (by: "user" for the menu, else the agent that was told).
     Listed,
+    /// An NS was created, removed or brought back, or it or an agent got another name, e.g.
+    /// {"renamed":"m1","name":"billing","by":"c-main"}, {"removed":"main","agents":["c-main"],…}.
+    Ns,
     /// The user opened an agent with 待确认 items its session did not have, and it was given them,
     /// e.g. {"agent":"n3","questions":["d1","d4"],"origin":"web"} (origin desktop or web).
     Pending,
@@ -140,6 +143,7 @@ impl NmkEvent {
             Self::Resume => "resume",
             Self::Active => "active",
             Self::Listed => "listed",
+            Self::Ns => "ns",
             Self::Pending => "pending",
             Self::Center => "center",
             Self::Nudge => "nudge",

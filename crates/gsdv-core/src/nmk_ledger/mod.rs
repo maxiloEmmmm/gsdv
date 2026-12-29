@@ -16,8 +16,10 @@ mod doc_seen;
 mod error;
 mod file;
 mod mail;
+mod name;
 mod ns;
 mod question;
+mod removed_ns;
 mod round;
 mod routing;
 pub mod store;
@@ -43,8 +45,9 @@ pub use doc_seen::{DocDiff, DocRead, DocSeen, DocsRead, at_or_below, doc_parent}
 pub use error::LedgerError;
 pub use file::{LedgerFile, LedgerWrite};
 pub use mail::{MInbox, Mail, MailKind, Wake};
-pub use ns::{MAIN_NS, MAIN_NS_LABEL, Ns, main_agent_id};
+pub use ns::{FIRST_NS, NewNs, Ns, main_agent_id};
 pub use question::{Answerer, Asker, QKind, QState, Question, QuestionDraft};
+pub use removed_ns::RemovedNs;
 pub use routing::{DocRoute, GIT_EDITOR};
 pub use which_m::{Given, Pick, RouteChange, WhichM};
 pub use worktree::Worktree;
@@ -58,10 +61,14 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ledger {
-    /// NS by ID, e.g. "main" -> Main. Written by `ns.rs`.
+    /// NS by ID, e.g. "main" -> Main. Written by `ns.rs` (names by `name.rs`).
     pub ns: BTreeMap<String, Ns>,
+    /// NS the user removed, with everything that lived in them. Written by `removed_ns.rs`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub removed_ns: BTreeMap<String, RemovedNs>,
     /// Main conversations, N and M by ID, e.g. "c-main", "n1", "m2". Written by `agent.rs`
-    /// (a Main conversation also by `ns.rs`, with its NS; their sessions by `conversation.rs`).
+    /// (a Main conversation also by `ns.rs`, with its NS; names by `name.rs`, their sessions by
+    /// `conversation.rs`).
     pub agents: BTreeMap<String, Agent>,
     /// N–M bindings, e.g. {n1 -> m1}: an unassigned node an N edits defaults to its one M.
     /// Written by `binding.rs`.
@@ -150,6 +157,7 @@ impl Default for Ledger {
     fn default() -> Self {
         let mut ledger = Self {
             ns: BTreeMap::new(),
+            removed_ns: BTreeMap::new(),
             agents: BTreeMap::new(),
             bindings: BTreeSet::new(),
             doc_owner: BTreeMap::new(),
@@ -170,7 +178,7 @@ impl Default for Ledger {
             environment_pause: None,
             serials: Serials::default(),
         };
-        ledger.ensure_main();
+        ledger.ensure_ns();
         ledger
     }
 }

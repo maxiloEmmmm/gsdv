@@ -429,6 +429,11 @@ impl GsdvGuiApp {
                             ns: Some(self.nmk.ns.clone()),
                         }
                     }
+                    (MenuOp::Rename { of, name }, _) => AppDialog::NmkRename {
+                        workspace: path.to_owned(),
+                        of,
+                        name,
+                    },
                     (MenuOp::NewNs, _) => AppDialog::NewNs {
                         workspace: path.to_owned(),
                         id: String::new(),

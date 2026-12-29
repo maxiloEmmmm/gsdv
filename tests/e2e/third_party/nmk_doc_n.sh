@@ -3,7 +3,9 @@
 # nobody is talking (docs/nmk-v2.md §1, §6, §7), through the real TUI, socket, ledger and loads with
 # the fake provider v2:
 #   1. story: Search's main dialogue writes a new repository's root, a project and an empty task:
-#      no 待确认, tab N of Search lists them (NS Main does not), the only project of a repository as one
+#      no 待确认, tab N of Search lists them (NS Main does not); the repository nobody claimed is in
+#      neither list, only behind the box, dim and marked Unclaimed, and its N opened from Main makes it
+#      Main's; the only project of a repository as one
 #      row with it; the `>_` of the task creates its
 #      N (the title over it names level and document, not the NS; its row, or the closed one above, is
 #      marked), bound to no document but that one, which starts with one prompt and a role prompt naming
@@ -88,9 +90,26 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   lines = ['index', '增量更新'].map { |title| t.find_text(/ #{title} +(Active +)?([●○◐] )?>_/)[1] }
   t.check(lines[1] == lines[0] + 1 && !upper.().include?('core'), 'repository, then its task', t.screen)
   t.tab('main', 'N')
-  t.find_text(/ workspace +(Active +)?([●○◐] )?>_/)
+  t.find_text(/\[ \] Show finished and unclaimed \(1\)/)
   t.check(!upper.().include?('增量更新'), 'NS Main does not list them', t.screen)
   puts 'ok repository, project, empty task: no 待确认; listed in the tab N of the NS that wrote them'
+
+  # The repository there was before: nobody's, for both NS, until one opens its N.
+  t.check(!upper.().match?(/ workspace /), 'nobody claimed it: not listed', t.screen)
+  t.click_text(/\[ \] Show finished and unclaimed/, offset: 1)
+  y = t.find_text(/ workspace +Unclaimed +>_/)[1]
+  t.check(SgrCells.word_inks(t.screen_inks.lines[y - 1], 'workspace')[:word].first == [151, 166, 184], 'dim', t.screen_inks.lines[y - 1])
+  t.tab('search', 'N')
+  t.find_text(/\[✓\] Show finished and unclaimed \(1\)/)
+  t.find_text(/ workspace +Unclaimed +>_/)
+  t.open_doc_n('main', 'workspace')
+  t.saved('it is Main\'s') { |l| l.dig('doc_seen', 'workspace', 'ns') == 'main' }
+  t.keys('F7')
+  t.find_text(/ workspace +(Active +)?● >_/)
+  t.check(!upper.().include?('Show finished'), 'nothing is behind the box any more', t.screen)
+  t.tab('search', 'N')
+  t.check(!upper.().match?(/ workspace /), 'nor does Search see it', t.screen)
+  puts 'ok a document nobody claimed: behind the box of every NS, marked; its N opened makes it that NS\'s'
 
   # Its text shows the document and nothing else: no agent, no process, the center stays.
   t.tab('search', 'N')
@@ -411,8 +430,8 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   puts 'ok one project: one row with its repository, both documents in reach, its own N kept; two: every level'
 
   # 2. Nobody talks: one item, for the topmost document.
-  # The N a click on an item of `node` opens, nil before it.
-  talker = ->(node) { t.ledger['agents'].find { |_, agent| agent['node'] == node }&.first || 'none' }
+  # The N a click on item `id` gave it to (that of the repository, the nearest there is), 'none' before it.
+  talker = ->(id) { t.ledger['agents'].find { |_, agent| agent['told'].to_a.include?(id) }&.first || 'none' }
   plan = 'gsdv-spec/ps/p003.plan'
   steps = ->(title, *ids) { "# #{title}\n\n#{title}。\n\n" + ids.map { |id| "## [ ]#{id} #{id}\n\n#{id}。\n\n### 需要验证如下\n#### #{id} case\n可用。\n" }.join("\n") }
   ledger = direct.('one item for the project', {"#{plan}/root.md" => "# plan\n\n计划。\n", "#{plan}/t001.task-a.md" => steps.('a', 'aaaaa1', 'aaaaa2'),
@@ -426,8 +445,8 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.check(asked.(ledger).keys == [id], 'a change below adds nothing', asked.(ledger))
   t.keys('F7')
   t.click_text(/#{id} gsdv /)
-  t.wait_for('the item pasted', 60) { t.rows(talker.('workspace#p003'), '.inputs').any? { |input| input['text'].include?("### #{id} plan 有 4 个 step") } }
-  text = t.rows(talker.('workspace#p003'), '.inputs').last['text']
+  t.wait_for('the item pasted', 60) { t.rows(talker.(id), '.inputs').any? { |input| input['text'].include?("### #{id} plan 有 4 个 step") } }
+  text = t.rows(talker.(id), '.inputs').last['text']
   t.check(text.include?("交给 m1 用 `gsdv nmk answer #{id} --yes`") && text.include?("`gsdv nmk answer #{id} --no <原因>`"), 'how to settle it', text)
   t.open('c-main')
   t.check(t.run('c-main', ['status'])['out'].include?("⚠ 待指定 M：workspace#p003 没有 M → 待确认 #{id}"), 'status shows it')
@@ -484,6 +503,8 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
   t.keys('F7')
   t.tab('main', 'N')
   box = /\[ \] Show finished \(\d+\)/
+  # (Ticked since the story's first documents.)
+  t.click_text('[✓] Show finished', offset: 1)
   t.find_text(box)
   t.check(['old', 'legacy', 'ddddd1', 'xxxxx1'].none? { |title| upper.().match?(/ #{title} /) }, 'what is finished does not show', t.screen)
   t.click_text(box, offset: 1)
@@ -502,6 +523,8 @@ NmkV2Tui.run('doc-n', LEDGER) do |t|
     row = t.find_text(pattern)[1]
     SgrCells.word_inks(t.screen_inks.lines[row - 1], mark)[:word].first
   end
+  t.open_doc_n('main', 'x')
+  t.keys('F7')
   t.right_click(*t.find_text(/ x +Active +● >_/)[0, 2])
   t.click_text(/ Stop\b/, offset: 1)
   inks = [glyph.(/✓ legacy +● >_/, '●'), glyph.(/ x +Active +○ >_/, '○')]

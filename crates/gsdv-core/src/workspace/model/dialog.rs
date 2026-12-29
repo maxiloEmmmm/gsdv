@@ -196,6 +196,15 @@ pub enum AppDialog {
         /// Its name; empty takes the ID, e.g. "Search".
         label: String,
     },
+    /// 「改名」 of the NMK view: the new name being typed, e.g. {/w, Agent("m1"), "billing"}.
+    NmkRename {
+        /// The NMK workspace, e.g. "/w".
+        workspace: PathBuf,
+        /// What gets the name.
+        of: crate::nmk_view::Named,
+        /// The name, the present one at first.
+        name: String,
+    },
     /// The NMK role settings being edited.
     NmkSettings {
         /// The NMK workspace, e.g. "/w".

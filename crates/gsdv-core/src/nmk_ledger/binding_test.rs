@@ -3,10 +3,10 @@ use super::*;
 /// Main NS with n1, m1, m2 and NS "search" with m3; no bindings.
 fn setup() -> Ledger {
     let mut ledger = Ledger::default();
-    ledger.add_agent(MAIN_NS, AgentRole::N, "ui").unwrap();
-    ledger.add_agent(MAIN_NS, AgentRole::M, "pay").unwrap();
-    ledger.add_agent(MAIN_NS, AgentRole::M, "ship").unwrap();
-    ledger.add_ns("search", "Search").unwrap();
+    ledger.add_agent(FIRST_NS, AgentRole::N, "ui").unwrap();
+    ledger.add_agent(FIRST_NS, AgentRole::M, "pay").unwrap();
+    ledger.add_agent(FIRST_NS, AgentRole::M, "ship").unwrap();
+    ledger.add_ns("search", "Search", 0).unwrap();
     ledger.add_agent("search", AgentRole::M, "index").unwrap();
     ledger
 }

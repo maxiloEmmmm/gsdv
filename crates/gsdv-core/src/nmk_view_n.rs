@@ -1,8 +1,8 @@
 //! Tab N of an NS: its documents to do (repositories, projects, tasks, steps), each with the N that
 //! talks about it, then the N of no document. Repositories and projects start open, tasks and
 //! `docs/` folders closed; what the user turned is in [`NmkFolds`]. A closed row says what is under
-//! it ([`Below`]). What is finished shows in its place only while the box on the first line is
-//! ticked, and so does, at the end, what the user took off ([`super::removed`]).
+//! it ([`Below`]). What is finished, and what no NS claimed, shows in its place only while the box on
+//! the first line is ticked, and so does, at the end, what the user took off ([`super::removed`]).
 use super::removed::{Removed, removed};
 use super::title::node_title;
 use super::{DocKind, NRow, NmkView, NsView};
@@ -16,8 +16,8 @@ use crate::nmk_tree::{Level, Row, visible};
 use serde::Serialize;
 use std::path::PathBuf;
 
-/// Key of the box 「显示已完成」 (「显示已完成和已移除」 when rows were taken off), off at first; no spec
-/// ID has a space.
+/// Key of the box 「显示已完成」 (its label names removed and unclaimed rows when there are any), off at
+/// first; no spec ID has a space.
 pub const DONE_KEY: &str = "done documents";
 
 /// What tab N lists, picked once per view model.
@@ -26,7 +26,7 @@ pub struct NTab {
     /// Which rows of [`NmkView::tree`] it lists with the box off: the NS's unfinished documents,
     /// the documents above them, and their steps to do.
     open: Vec<bool>,
-    /// The same with the box on: the finished ones too.
+    /// The same with the box on: the finished ones and those no NS claimed too.
     all: Vec<bool>,
     /// Its N of no document, e.g. ["n1"]: created by name, or their document is gone.
     pub others: Vec<String>,
@@ -84,6 +84,8 @@ pub struct NLine {
     pub key: String,
     /// It stands for a document: a click opens the document's N.
     pub node: bool,
+    /// That document is a step.
+    pub step: bool,
     /// It is marked 「没有 M」 ([`Row::marks_no_m`]).
     pub no_m: bool,
     /// Steps without an M are on or under it: folded, it is marked too.
@@ -92,7 +94,7 @@ pub struct NLine {
     pub n: Option<NRow>,
     /// The user began this document (never on a step, whose state says it).
     pub active: bool,
-    /// It is finished: it shows only while the box is ticked.
+    /// It is finished, or no NS claimed it: it shows only while the box is ticked.
     pub done: bool,
     /// The user took it off the list: it shows only while the box is ticked, too.
     #[serde(skip)]
@@ -104,7 +106,8 @@ pub struct NLine {
     /// The file of a `docs/` folder it stands for (joinable with the workspace path).
     pub file: Option<PathBuf>,
     /// Set on a step's line: where its open change is, in words, e.g. "Developing"; "Inactive" before
-    /// the user began it, "" before a change is opened; "Removed" on any row taken off.
+    /// the user began it, "" before a change is opened. On any row: "Removed" when it was taken off,
+    /// "Unclaimed" when no NS has it.
     pub state: Option<String>,
     /// What is under it, on a closed row; in [`NmkView::n_lines_all`] on each that folds.
     pub below: Option<Below>,
@@ -178,7 +181,8 @@ impl NTab {
                 !row.reference && (finished || row.unfinished()) && !row.unlisted_from(ns)
             };
             // A step of the NS shows its task, whoever that belongs to.
-            let mut shown = visible(tree, |row| wanted(row) && row.in_ns(ns));
+            let here = |row: &Row| row.in_ns(ns) || finished && row.unclaimed();
+            let mut shown = visible(tree, |row| wanted(row) && here(row));
             for (at, row) in tree.iter().enumerate() {
                 shown[at] = match row.level {
                     // Its task stands before it.
@@ -258,9 +262,17 @@ impl NmkView {
         };
         let hidden = finished + removed;
         if hidden > 0 {
-            let label = match removed {
-                0 => "Show finished ({count})",
-                _ => "Show finished and removed ({count})",
+            let mut shut = self
+                .tree
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| !tab.open[*at]);
+            let unclaimed = shut.any(|(at, row)| tab.all[at] && row.unclaimed());
+            let label = match (removed > 0, unclaimed) {
+                (false, false) => "Show finished ({count})",
+                (true, false) => "Show finished and removed ({count})",
+                (false, true) => "Show finished and unclaimed ({count})",
+                (true, true) => "Show finished, removed and unclaimed ({count})",
             };
             lines.push(NLine {
                 text: i18n::text_with_arg(language, label, "{count}", hidden.to_string()),
@@ -335,8 +347,11 @@ impl NmkView {
     ) -> NLine {
         let row = &self.tree[at];
         let done = !tab.open[at];
-        let state = (row.level == Level::Step).then(|| match row.flights.last() {
+        let unclaimed = done && row.unclaimed();
+        let step = row.level == Level::Step;
+        let state = (step || unclaimed).then(|| match row.flights.last() {
             Some(flight) => flight.state.text(language),
+            None if unclaimed => i18n::text(language, "Unclaimed").to_owned(),
             None if done || row.active => String::new(),
             None if row.no_case => i18n::text(language, "No acceptance case").to_owned(),
             None => i18n::text(language, "Inactive").to_owned(),
@@ -357,7 +372,7 @@ impl NmkView {
             .then_some(Shown::Below),
         };
         NLine {
-            text: match done {
+            text: match done && !row.unfinished() {
                 true => format!("✓ {}", row.title),
                 false => row.title.clone(),
             },
@@ -366,9 +381,10 @@ impl NmkView {
             key: row.node.clone(),
             active: state.is_none() && row.active && !done,
             node: true,
+            step,
             state,
-            no_m: row.marks_no_m(fold),
-            no_m_below: row.without_m > 0,
+            no_m: row.marks_no_m(fold) && !unclaimed,
+            no_m_below: row.without_m > 0 && !unclaimed,
             n,
             done,
             below,

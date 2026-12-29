@@ -376,10 +376,10 @@ fn n_lines(model: &NmkView, ns: &NsView, folds: &NmkFolds, language: AppLanguage
             depth: row.depth,
             fold: row.fold,
             // (A row that folds has its caret there.)
-            icon: match row.state {
-                Some(_) if !row.removed => outlined("unordered-list"),
-                _ if row.file.is_some() => outlined("file-markdown"),
-                _ if row.node => outlined("file-text"),
+            icon: match (row.step, row.file.is_some(), row.node) {
+                (true, ..) => outlined("unordered-list"),
+                (_, true, _) => outlined("file-markdown"),
+                (_, _, true) => outlined("file-text"),
                 // An N by its name, without a document.
                 _ => outlined("robot"),
             },

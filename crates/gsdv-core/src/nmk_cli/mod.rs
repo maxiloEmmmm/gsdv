@@ -117,6 +117,20 @@ pub enum Command {
         /// Its name; an NS's is its ID too, e.g. "search".
         name: String,
     },
+    /// Main: call its NS, an M or an N without a document something else, e.g. `m rename m1 billing`.
+    Rename {
+        /// What.
+        what: NewWhat,
+        /// Its ID, an NS's also its name, e.g. "m1".
+        id: String,
+        /// Its new name.
+        name: String,
+    },
+    /// Main: remove another NS, by ID or name, e.g. `ns remove search`.
+    NsRemove {
+        /// The NS.
+        ns: String,
+    },
     /// Main, an N for itself: bind an N to an M, e.g. `bind n1 m2`.
     Bind {
         /// The N, e.g. "n1".
@@ -395,7 +409,7 @@ pub enum Command {
     },
 }
 
-/// What `new` creates.
+/// What `new` creates and `rename` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NewWhat {
@@ -452,6 +466,12 @@ impl Command {
                 NewWhat::N => "n new",
                 NewWhat::M => "m new",
             },
+            Self::Rename { what, .. } => match what {
+                NewWhat::Ns => "ns rename",
+                NewWhat::N => "n rename",
+                NewWhat::M => "m rename",
+            },
+            Self::NsRemove { .. } => "ns remove",
             Self::Bind { .. } => "bind",
             Self::Unbind { .. } => "unbind",
             Self::Answer { .. } => "answer",
@@ -546,7 +566,10 @@ Main dialogue (c), each once the user said yes in your conversation:
   assign NODE M | assign NODE --new NAME   hand a document node to an M, or to a new one
   activate NODE | deactivate NODE          begin it and what is under it, or leave it alone
   unlist NODE|N… | relist NODE|N…          off the lists of your NS, or back; files stay as they are
-  m new NAME | n new NAME | ns new NAME    create an M or N in your NS; an NS (c-main only)
+  m new NAME | n new NAME | ns new NAME    create an M or N in your NS; an NS, or a removed one of that name back
+  m rename M NAME | n rename N NAME | ns rename NS NAME
+                                           only the name, of your NS and what is in it; IDs stay
+  ns remove NS                             another NS, by ID or name; its documents and conversations stay
   bind N M | unbind N M
   m stop M [--force] | m start M           --force: also with open changes
 Main dialogue (c), N: a question of yours (`questions --mine`), once settled with the user:

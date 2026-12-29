@@ -186,10 +186,8 @@ fn whoami(rt: &WorkspaceRuntime, caller: &Caller) -> Handled {
         .agents
         .get(&caller.agent)
         .ok_or_else(|| refuse(format!("{} is not in the ledger", caller.agent)))?;
-    let ns = ledger
-        .ns
-        .get(&caller.ns)
-        .map_or_else(|| caller.ns.clone(), |ns| ns.label.clone());
+    let ns = ledger.ns_label(&caller.ns);
+    let label = ledger.label_of(&caller.agent);
     let (role, who) = match (&caller.k, agent.role) {
         (Some(k), _) => (
             "k",
@@ -208,7 +206,7 @@ fn whoami(rt: &WorkspaceRuntime, caller: &Caller) -> Handled {
                 "你是 {}：{}「{}」，属于 NS「{ns}」（角色 {}）",
                 caller.agent,
                 role.title(),
-                agent.label,
+                label,
                 role.as_str()
             ),
         ),
@@ -226,7 +224,7 @@ fn whoami(rt: &WorkspaceRuntime, caller: &Caller) -> Handled {
             "k": caller.k,
             "name": caller.name(),
             "role": role,
-            "label": agent.label,
+            "label": label,
             "ns": caller.ns,
             "ns_label": ns,
             "workspace": workspace,

@@ -5,7 +5,7 @@ use super::identity::IdentityGate;
 use super::*;
 use crate::data::WorkspaceActivity;
 use crate::nmk_journal::NmkEvent;
-use crate::nmk_ledger::{AgentRole, MAIN_NS, main_agent_id};
+use crate::nmk_ledger::{AgentRole, main_agent_id};
 use crate::nmk_model::{NmkRequirement, WorkspaceMode};
 use crate::workspace::nmk_entry::{EngineStage, EngineWaiter};
 use crate::workspace_env::Gate;
@@ -301,7 +301,7 @@ impl WorkspaceRuntime {
                 crate::nmk_journal::record(path, NmkEvent::Open, serde_json::json!({}));
                 // The runtime reads specs from its checkouts from now on.
                 (self.present)(Presentation::Refresh(path.to_owned()));
-                // NMK runs on this workspace: its ledger (NS Main) is on disk from now on.
+                // NMK runs on this workspace: its ledger is on disk from now on.
                 self.slots[index].data.nmk_ledger.ensure_on_disk();
                 self.mark_workspace_store_dirty();
             }
@@ -443,13 +443,17 @@ impl WorkspaceRuntime {
         if self.nmk_start_waits(index, id) {
             return Err("gsdv is still checking the workspace's test-machine lease and git identity: try again in a moment".into());
         }
-        // Until the workspace's test-machine choice is made only NS Main's main dialogue runs.
+        // Until the workspace's test-machine choice is made only the oldest NS's main dialogue runs.
+        let oldest = self.nmk_ledger(index)?.oldest_ns();
         let passed = slot
             .nmk
             .as_ref()
             .is_some_and(|view| view.lease_gate.passed());
-        if !passed && id != main_agent_id(MAIN_NS) {
-            return Err("the workspace's test-machine lease is not settled yet: click its item in NS Main's pending list and settle it with Main's main dialogue first".into());
+        if !passed && id != main_agent_id(oldest) {
+            let ns = self.nmk_ledger(index)?.ns_label(oldest);
+            return Err(format!(
+                "the workspace's test-machine lease is not settled yet: click its item in NS {ns}'s pending list and settle it with {ns}'s main dialogue first"
+            ));
         }
         if self.terminal_wake.is_none() {
             return Err("Terminal context is not attached".into());
@@ -520,10 +524,7 @@ impl WorkspaceRuntime {
             .get(id)
             .ok_or_else(|| format!("no agent {id} in this workspace's ledger"))?;
         let ws = &slot.data;
-        let ns_label = ledger
-            .ns
-            .get(&agent.ns)
-            .map_or_else(|| agent.ns.clone(), |ns| ns.label.clone());
+        let (label, ns_label) = (ledger.label_of(id), ledger.ns_label(&agent.ns));
         let session = choice.session;
         let RoleChoice {
             kind,
@@ -531,11 +532,11 @@ impl WorkspaceRuntime {
             effort,
             provider,
         } = choice.role;
-        let who = role_prompt::who(id, role, &agent.label, &ns_label);
+        let who = role_prompt::who(id, role, label, ns_label);
         let role_text = self.nmk_role_text(index, id).unwrap_or_default();
         let path = ws.path.clone();
         let mut metadata = TerminalWorkspaceMetadata::from_workspace(ws);
-        metadata.name = format!("{} · {}", ns_label, agent.label);
+        metadata.name = format!("{ns_label} · {label}");
         metadata.agent_id = id.to_owned();
         metadata.agent_kind = kind;
         metadata.session_id = session.clone();

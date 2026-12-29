@@ -7,8 +7,8 @@ const B2: &str = "shop#p1/t1/b2";
 /// n1 of shop, n2 of shop#p1/t2.
 fn setup() -> Ledger {
     let mut ledger = Ledger::default();
-    ledger.open_n_of("shop", "shop", MAIN_NS).unwrap();
-    ledger.open_n_of("shop#p1/t2", "导入", MAIN_NS).unwrap();
+    ledger.open_n_of("shop", "shop", FIRST_NS).unwrap();
+    ledger.open_n_of("shop#p1/t2", "导入", FIRST_NS).unwrap();
     ledger
 }
 

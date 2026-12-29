@@ -33,6 +33,7 @@ mod load_check;
 mod mail_archive;
 mod node_n;
 mod nodes;
+mod ns;
 mod overview;
 mod panel_save;
 pub use panel_save::PanelTarget;

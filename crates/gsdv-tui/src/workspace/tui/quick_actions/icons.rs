@@ -104,6 +104,7 @@ fn for_action(action: &TuiAppAction) -> Icon {
             NmkAction::OpenOverview => OVERVIEW,
             NmkAction::Pause => PAUSE,
             NmkAction::ResumePause => START,
+            NmkAction::RemoveNs(_) => STOP,
             _ => COMMAND,
         },
         TuiAppAction::StopAgent { .. } => STOP,

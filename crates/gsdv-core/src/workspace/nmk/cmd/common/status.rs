@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 /// Run `status`. Example: c-main, no flags -> "工作区 /w\nNS Main（main）· 主对话 c-main 在跑 · …".
 pub(super) fn run(view: &View, ns: Option<&str>, all: bool) -> Handled {
     let shown: Vec<String> = if all {
-        view.ledger.ns.keys().cloned().collect()
+        {
+            let ids = view.ledger.ns_ids().into_iter();
+            ids.map(str::to_owned).collect()
+        }
     } else {
         vec![view.ns(ns).map_err(refuse)?]
     };

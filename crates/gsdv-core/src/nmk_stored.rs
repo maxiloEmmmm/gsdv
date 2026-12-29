@@ -2,7 +2,7 @@
 //! user had set. Written is only the present form.
 use super::nmk_agent_config::{NmkModels, RoleModels, RoleSetting};
 use super::{AgentKind, NmkPlace, NmkSettings, WorkspaceMode};
-use crate::nmk_ledger::MAIN_NS;
+use crate::nmk_ledger::FIRST_NS;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -86,7 +86,7 @@ impl From<StoredSettings> for NmkSettings {
             }
         }
         if ns.is_empty() && models != NmkModels::default() {
-            ns.insert(MAIN_NS.to_owned(), models);
+            ns.insert(FIRST_NS.to_owned(), models);
         }
         Self {
             mode: stored.mode,

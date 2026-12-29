@@ -24,7 +24,7 @@ impl WorkspaceRuntime {
         let document = docs.iter().find(|doc| doc.spec_id == key);
         let name = match (document, ledger.agents.get(key)) {
             (Some(doc), _) => doc.title().to_owned(),
-            (None, Some(agent)) => format!("{key} · {}", agent.label),
+            (None, Some(_)) => format!("{key} · {}", ledger.label_of(key)),
             (None, None) => key.to_owned(),
         };
         let done = match on {

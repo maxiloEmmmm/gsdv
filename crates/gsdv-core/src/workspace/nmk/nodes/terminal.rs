@@ -167,7 +167,7 @@ impl WorkspaceRuntime {
         crate::nmk_journal::record(path, event, serde_json::json!({"agent": id}));
         self.nmk_spin_edge(index, id, in_turn);
         if !in_turn {
-            // Until the lease gate passes only Main's main dialogue runs: its turn may have
+            // Until the lease gate passes only the oldest NS's main dialogue runs: its turn may have
             // written the workspace's own lease targets, which no load would look at.
             let gated = self.slots[index]
                 .nmk

@@ -1,8 +1,8 @@
 //! `docs [NODE] [--ns NS] [--all]`: the document tree ([`crate::nmk_tree`]), unfinished nodes
 //! unless `--all`, each with the M it belongs to (own assignment or inherited from the nearest
 //! assigned ancestor), its open changes and what is in flight under it. NODE shows its subtree;
-//! `--ns` keeps the nodes of that NS ([`Row::of_ns`]). What the user took off tab N shows only with
-//! `--all`, marked, or when NODE is one of it.
+//! `--ns` keeps the nodes of that NS ([`Row::of_ns`]). What the user took off tab N and what no NS
+//! claimed show only with `--all`, marked, or when NODE is one of them.
 use super::super::{Handled, Out, refuse};
 use super::fmt;
 use super::view::View;
@@ -36,8 +36,12 @@ pub(super) fn run(view: &View, node: Option<&str>, ns: Option<&str>, all: bool) 
         })
     };
     let in_ns = |row: &Row| ns.as_deref().is_none_or(|ns| row.of_ns(ns));
-    let off = |row: &Row| row.unlisted_from(ns.as_deref().unwrap_or(&row.ns));
-    let hide = !all && root.is_none_or(|root| !off(&rows[root]));
+    let off = |row: &Row| {
+        let list = ns.as_deref().or(row.ns.as_deref());
+        list.map_or(!row.unlisted.is_empty(), |ns| row.unlisted_from(ns))
+    };
+    let hidden = |row: &Row| off(row) || row.ns.is_none() && row.flights.is_empty();
+    let hide = !all && root.is_none_or(|root| !hidden(&rows[root]));
     // M whose unclaimed changes are stalled (停摆), so their lines say so.
     let stalled: Vec<String> = view
         .m_rows(None)
@@ -46,7 +50,7 @@ pub(super) fn run(view: &View, node: Option<&str>, ns: Option<&str>, all: bool) 
         .map(|row| row.id)
         .collect();
     let shown = visible(&rows, |row| {
-        (all || row.unfinished()) && in_ns(row) && !(hide && off(row))
+        (all || row.unfinished()) && in_ns(row) && !(hide && hidden(row))
     });
     let mut text = format!(
         "文档 · {}{}",
@@ -68,6 +72,8 @@ pub(super) fn run(view: &View, node: Option<&str>, ns: Option<&str>, all: bool) 
         text.push_str(&format!("\n{indent}{}", line(row)));
         if off(row) {
             text.push_str(" · 已从 N 列表移除");
+        } else if row.ns.is_none() {
+            text.push_str(" · 没人认领");
         }
         for flight in &row.flights {
             text.push_str(&format!(

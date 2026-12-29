@@ -5,7 +5,7 @@
 //! zoom, pan and the place of a time are [`window`]'s.
 use crate::data::{AppLanguage, WorkflowAgentTargetKind};
 use crate::nmk_history::{History, Span};
-use crate::nmk_ledger::{Asker, Change, Ledger, MAIN_NS, QKind, QState};
+use crate::nmk_ledger::{Asker, Change, Ledger, QKind, QState};
 use crate::nmk_model::NmkRequirement;
 use crate::nmk_read::{Live, Phase, Stage, TodoScope, TodoStep, Why, asked, todo};
 use crate::spec_graph::Graph;
@@ -173,7 +173,9 @@ pub fn build(source: &OverviewSource<'_>) -> Overview {
     }
     let mut count: HashMap<&str, (usize, usize)> = HashMap::new();
     for step in source.requirements {
-        let ns = ledger.ns_of(&step.spec_id);
+        let Some(ns) = ledger.ns_of(&step.spec_id) else {
+            continue;
+        };
         let listed = ledger.unlisted_by(&step.spec_id, ns).is_none();
         if step.kind == WorkflowAgentTargetKind::Step && listed {
             let (done, all) = count.entry(ns).or_default();
@@ -181,19 +183,18 @@ pub fn build(source: &OverviewSource<'_>) -> Overview {
             *all += 1;
         }
     }
-    let mut ids: Vec<&String> = ledger.ns.keys().collect();
-    ids.sort_by_key(|id| (id.as_str() != MAIN_NS, id.as_str()));
-    let ns = ids
+    let ns = ledger
+        .ns_ids()
         .into_iter()
         .map(|id| {
-            let mut rows = rows.remove(id.as_str()).unwrap_or_default();
+            let mut rows = rows.remove(id).unwrap_or_default();
             // Stable: steps keep the documents' order within a column.
             rows.sort_by_key(order);
-            let (done, steps) = count.get(id.as_str()).copied().unwrap_or_default();
+            let (done, steps) = count.get(id).copied().unwrap_or_default();
             let of = |group| rows.iter().filter(|row| row.group == group).count();
             NsOverview {
-                id: id.clone(),
-                label: ledger.ns[id].label.clone(),
+                id: id.to_owned(),
+                label: ledger.ns_label(id).to_owned(),
                 you: of(Group::You),
                 stuck: of(Group::Stuck),
                 done,

@@ -89,8 +89,8 @@ pub struct Row {
     pub completed: bool,
     /// The M its document changes go to; None when nothing above it is assigned.
     pub owner: Option<Owner>,
-    /// The NS it is listed in, e.g. "main" ([`Ledger::ns_of`]).
-    pub ns: String,
+    /// The NS it is listed in, e.g. Some("main") ([`Ledger::ns_of`]); None for one nobody claimed.
+    pub ns: Option<String>,
     /// The NS whose lists leave it out ([`Ledger::unlisted_in`]), e.g. ["main"]; a `↗` row goes with
     /// the row it is under.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -131,7 +131,12 @@ impl Row {
     /// Whether it belongs to NS `ns`: it is of it, or a change of that NS works on it.
     /// Example: an unowned task c-search wrote -> true for "search", false for "main".
     pub fn of_ns(&self, ns: &str) -> bool {
-        self.ns == ns || self.flights.iter().any(|flight| flight.ns == ns)
+        self.ns.as_deref() == Some(ns) || self.flights.iter().any(|flight| flight.ns == ns)
+    }
+
+    /// Whether no NS has it: nobody claimed it, and the user took it off no list.
+    pub fn unclaimed(&self) -> bool {
+        self.ns.is_none() && self.unlisted.is_empty()
     }
 
     /// Whether the user took it, or a document above it, off the lists of NS `ns`.
@@ -245,7 +250,7 @@ fn own_row(node: &NmkRequirement, depth: usize, ledger: &Ledger) -> Row {
         no_case: idle == Some(Idle::NoCase),
         completed: level != Level::Repo && node.completed,
         owner,
-        ns: ledger.ns_of(&node.spec_id).to_owned(),
+        ns: ledger.ns_of(&node.spec_id).map(str::to_owned),
         unlisted: ledger.unlisted_in(&node.spec_id),
         n: ledger.n_of(&node.spec_id).map(str::to_owned),
         flights,

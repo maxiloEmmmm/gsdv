@@ -31,8 +31,7 @@ pub(super) fn assign(
                 "{node} already belongs to {m}: only the main dialogue hands it to another M"
             )));
         }
-        let ns = ledger.ns_of(&node);
-        if ns != caller.ns {
+        if let Some(ns) = ledger.ns_home(&node).filter(|ns| *ns != caller.ns) {
             return Err(refuse(format!(
                 "{node} belongs to NS {ns}: its main dialogue hands it over"
             )));
@@ -44,7 +43,7 @@ pub(super) fn assign(
             let m = ledger
                 .add_agent(&caller.ns, AgentRole::M, &name)
                 .map_err(ledger_error)?;
-            let text = format!("新建了 {m}「{name}」。");
+            let text = format!("新建了 {m}「{}」。", ledger.label_of(&m));
             (m, text)
         }
     };
@@ -158,7 +157,7 @@ pub(super) fn answer(
     let given = ledger
         .answer_which_m(&caller.agent, id, pick, docs, at)
         .map_err(ledger_error)?;
-    let label = ledger.agents[&given.m].label.clone();
+    let label = ledger.label_of(&given.m).to_owned();
     let listed = hand_over(rt, caller, &given.node, &given.m, at)?;
     let (node, m) = (&given.node, &given.m);
     let mut text = match given.created {

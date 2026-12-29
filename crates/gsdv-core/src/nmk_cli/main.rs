@@ -1,4 +1,4 @@
-//! Parsing of the main dialogue's own commands: `ns|n|m new`, bind, unbind, answer, assign,
+//! Parsing of the main dialogue's own commands: `ns|n|m new|rename`, `ns remove`, bind, unbind, answer, assign,
 //! `activate|deactivate`, `unlist|relist`, `m stop|start` (an N shares all but the first and last).
 use super::{AnswerBody, AssignTo, Command, NewWhat};
 use anyhow::{Result, anyhow};
@@ -9,18 +9,27 @@ use anyhow::{Result, anyhow};
 pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
     let (verb, rest) = args.split_first()?;
     let text = |word: &str| word.to_owned();
-    let new = |what| match rest {
+    // `new` and `rename` of an NS, N or M; `usage` lists what else the verb takes.
+    let named = |what, usage: &str| match rest {
         ["new", name] => Ok(Command::New {
             what,
             name: text(name),
         }),
-        _ => Err(anyhow!("expected `{verb} new NAME`")),
+        ["rename", id, name] => Ok(Command::Rename {
+            what,
+            id: text(id),
+            name: text(name),
+        }),
+        _ => Err(anyhow!("expected {usage}")),
     };
     Some(match (*verb, rest) {
         ("answer", _) => answer(rest),
-        ("ns", _) => new(NewWhat::Ns),
-        ("n", _) => new(NewWhat::N),
-        ("m", ["new", ..]) => new(NewWhat::M),
+        ("ns", ["remove", ns]) => Ok(Command::NsRemove { ns: text(ns) }),
+        ("ns", _) => named(
+            NewWhat::Ns,
+            "`ns new NAME`, `ns rename NS NAME` or `ns remove NS`",
+        ),
+        ("n", _) => named(NewWhat::N, "`n new NAME` or `n rename N NAME`"),
         ("m", ["stop", m]) => Ok(Command::MStop {
             m: text(m),
             force: false,
@@ -30,9 +39,10 @@ pub(super) fn parse(args: &[&str]) -> Option<Result<Command>> {
             force: true,
         }),
         ("m", ["start", m]) => Ok(Command::MStart { m: text(m) }),
-        ("m", _) => Err(anyhow!(
-            "expected `m new NAME`, `m stop M [--force]` or `m start M`"
-        )),
+        ("m", _) => named(
+            NewWhat::M,
+            "`m new NAME`, `m rename M NAME`, `m stop M [--force]` or `m start M`",
+        ),
         ("bind", [n, m]) => Ok(Command::Bind {
             n: text(n),
             m: text(m),

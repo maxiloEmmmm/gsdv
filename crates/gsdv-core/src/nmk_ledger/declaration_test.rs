@@ -3,8 +3,8 @@ use super::*;
 /// m1 with open changes c1, c2, c3 and m2 with c4.
 fn setup() -> Ledger {
     let mut ledger = Ledger::default();
-    ledger.add_agent(MAIN_NS, AgentRole::M, "pay").unwrap();
-    ledger.add_agent(MAIN_NS, AgentRole::M, "ship").unwrap();
+    ledger.add_agent(FIRST_NS, AgentRole::M, "pay").unwrap();
+    ledger.add_agent(FIRST_NS, AgentRole::M, "ship").unwrap();
     for (m, node) in [("m1", "s1"), ("m1", "s2"), ("m1", "s3"), ("m2", "s4")] {
         ledger.open_change(m, node, "做", 1).unwrap();
     }

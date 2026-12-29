@@ -18,13 +18,13 @@ pub enum Removed {
 }
 
 /// What NS `ns` lost from its tab, documents first, in their order. A document that belongs to
-/// another NS by now is that one's. Example: shop#p1/t1 and n4 taken off -> [Document(2),
-/// Agent("n4")].
+/// another NS by now is that one's; one that is nobody's stays here. Example: shop#p1/t1 and n4
+/// taken off -> [Document(2), Agent("n4")].
 pub(super) fn removed(tree: &[Row], ledger: &Ledger, ns: &str) -> Vec<Removed> {
     let Some(tops) = ledger.unlisted.get(ns) else {
         return Vec::new();
     };
-    let here = visible(tree, |row| row.of_ns(ns));
+    let here = visible(tree, |row| row.of_ns(ns) || row.ns.is_none());
     let documents = tree
         .iter()
         .enumerate()
@@ -87,7 +87,8 @@ impl NmkView {
                 let top = tops.any(
                     |one| matches!(one, Removed::Document(at) if self.tree[*at].node == row.node),
                 );
-                if row.unlisted_from(&ns.id) && !top {
+                // (Nor is there a list to take one off that nobody claimed.)
+                if !top && (row.unlisted_from(&ns.id) || row.ns.is_none()) {
                     return None;
                 }
                 (&row.node, top)

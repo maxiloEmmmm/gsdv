@@ -4,7 +4,7 @@
 //! Main when it is about no document.
 //! An answer or a withdrawal takes it off the pending list and mails the asker when it is an
 //! M or a K (a K's on its change).
-use super::{AgentRole, Ledger, LedgerError, MAIN_NS, MailKind, main_agent_id};
+use super::{AgentRole, Ledger, LedgerError, MailKind, main_agent_id};
 use super::{at_or_below, doc_parent, document_of, is_k_label, require_text};
 use crate::nmk_model::NmkRequirement;
 use serde::{Deserialize, Serialize};
@@ -55,8 +55,8 @@ impl Asker {
 pub enum QKind {
     /// A plain question answered in text.
     Ask,
-    /// The workspace precondition: the test-machine lease is not settled. In NS Main, at most
-    /// one; settling the lease closes it, not an answer.
+    /// The workspace precondition: the test-machine lease is not settled. In the oldest NS, at
+    /// most one; settling the lease closes it, not an answer.
     Gate,
     /// Steps no M owns: the answer gives the document and what is under it to an M. gsdv keeps
     /// its text current and takes it back when its reason goes (`which_m.rs`).
@@ -255,7 +255,7 @@ impl Ledger {
 
     /// The NS a question lands in, after checking the asker and its change. Example: K m1/k13
     /// on c34 (declared to k13) -> m1's NS; a K without a change -> Err(AskerNeedsChange);
-    /// gsdv -> the change's NS, else "main".
+    /// gsdv -> the change's NS, else the oldest.
     fn question_ns(&self, asker: &Asker, change: Option<&str>) -> Result<String, LedgerError> {
         if let Some(id) = change {
             let owner = &self
@@ -273,7 +273,7 @@ impl Ledger {
         match asker {
             Asker::Gsdv => Ok(change
                 .and_then(|id| self.changes.get(id))
-                .map_or_else(|| MAIN_NS.to_owned(), |c| c.ns.clone())),
+                .map_or_else(|| self.oldest_ns().to_owned(), |c| c.ns.clone())),
             Asker::M { id } => Ok(self.agent_as(id, AgentRole::M)?.ns.clone()),
             Asker::K { m, label } => {
                 if !is_k_label(label) {
@@ -342,7 +342,7 @@ impl Ledger {
             .map(|(id, _)| id.as_str())
     }
 
-    /// Raise the workspace's gate item in NS Main, once: a pending one is returned as it is.
+    /// Raise the workspace's gate item in the oldest NS, once: a pending one is returned as it is.
     /// Example: lease not settled -> "d3"; again, also after a restart -> "d3".
     pub fn raise_gate(&mut self, at: u64) -> Result<String, LedgerError> {
         if let Some(id) = self.pending_gate() {
@@ -355,7 +355,7 @@ impl Ledger {
         );
         draft.kind = QKind::Gate;
         draft.detail = Some(
-            "定下来之前只有 Main 的主对话能用，其他 NS 的主对话、N 和 M 都不启动。\n\
+            "定下来之前只有这个 NS 的主对话能用，其他 NS 的主对话、所有 N 和 M 都不启动。\n\
              可以只在本机测试；或用 gsdv 的租约（机器登记在 .gsdv/machines.json）；\
              或用工作区 Makefile 自己的租约目标。定好后 gsdv 自动移除这一项。"
                 .to_owned(),

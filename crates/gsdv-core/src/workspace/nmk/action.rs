@@ -2,14 +2,14 @@
 //! main dialogue, open an agent, show or close a document, the revision of a document change or the
 //! overview, run
 //! a 待确认 click, pause and resume the workspace, restart or stop one
-//! agent, save the role settings, create an NS. The desktop's
+//! agent, save the role settings, create, rename or remove an NS. The desktop's
 //! actions own its center (a refusal becomes a toast); the Web page's actions
 //! run the same shared steps (start, the items given once) without touching them and get the
 //! refusal back.
 use super::start_wait::Answer;
 use super::*;
 use crate::nmk_ledger::main_agent_id;
-use crate::nmk_view::{Center, NmkAction};
+use crate::nmk_view::{Center, Named, NmkAction};
 
 /// Who sent an action: the desktop shows its result in the center; the Web page keeps its own
 /// page in the browser, so its actions never write the desktop's center.
@@ -120,22 +120,25 @@ impl WorkspaceRuntime {
                 return Err("only the desktop shows documents".to_owned());
             }
             NmkAction::NewNs { id, label } => {
-                let label = if label.trim().is_empty() {
-                    id.clone()
-                } else {
-                    label
-                };
-                let result = self.nmk_ledger_mut(index).and_then(|ledger| {
-                    ledger
-                        .add_ns(id.trim(), label.trim())
-                        .map_err(|e| e.to_string())
-                });
-                if result.is_ok() {
+                let result = self.nmk_new_ns(index, (&id, &label), "user").map(|new| {
                     // The user made it to talk in it.
-                    let main = NmkAction::OpenAgent(main_agent_id(id.trim()));
+                    let main = NmkAction::OpenAgent(main_agent_id(&new.id));
                     self.nmk_act(path, main, origin, None);
-                }
+                });
                 (id, result)
+            }
+            NmkAction::Rename { of, name } => {
+                let result = self.nmk_rename(index, &of, &name, "user").map(drop);
+                let (Named::Ns(id) | Named::Agent(id)) = of;
+                (id, result)
+            }
+            NmkAction::RemoveNs(ns) => {
+                // The refusal names the NS itself.
+                let name = self.nmk_remove_ns(index, &ns, "user")?;
+                let text =
+                    format!("NS「{name}」移除了，文档、分支和对话都还在；新建同名的 NS 就回来");
+                self.push_toast(text, ToastLevel::Info);
+                return Ok(());
             }
             NmkAction::SetActive { node, on } => {
                 let result = self.nmk_set_active(index, &node, on, None).map(|done| {

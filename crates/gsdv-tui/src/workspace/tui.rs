@@ -2061,6 +2061,8 @@ enum FormSubmit {
     },
     /// 「新建 NS」 of the NMK view of this workspace: ID and name -> a new NS.
     NewNs(PathBuf),
+    /// 「改名」 in the NMK view of this workspace: what gets the name typed.
+    NmkRename(PathBuf, gsdv_core::nmk_view::Named),
     /// The NMK role settings of this workspace: one scope's fields -> saved settings.
     NmkSettings(PathBuf, nmk_settings::Scope),
     /// 新增 Workflow Step。
@@ -7526,6 +7528,13 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
             gsdv_core::nmk_view::NmkAction::NewNs {
                 id: form_text(form, 0),
                 label: form_text(form, 1),
+            },
+        )),
+        FormSubmit::NmkRename(workspace, of) => Ok(TuiAppAction::Nmk(
+            workspace.clone(),
+            gsdv_core::nmk_view::NmkAction::Rename {
+                of: of.clone(),
+                name: form_text(form, 0),
             },
         )),
         FormSubmit::NmkSettings(workspace, scope) => {

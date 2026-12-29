@@ -17,7 +17,7 @@ pub fn path(workspace: &Path) -> Option<PathBuf> {
 /// they are dropped when a ledger is read.
 const DROPPED_KINDS: [&str; 2] = ["proposal", "confirm_stop_m"];
 
-/// Parse a ledger and make sure Main is there. Example: "{}" -> an empty ledger with NS "main"; one
+/// Parse a ledger and bring its NS in shape. Example: "{}" -> an empty ledger with NS "main"; one
 /// with a pending proposal d3 -> without d3.
 pub fn parse(text: &str) -> serde_json::Result<Ledger> {
     let mut json: serde_json::Value = serde_json::from_str(text)?;
@@ -31,11 +31,12 @@ pub fn parse(text: &str) -> serde_json::Result<Ledger> {
         });
     }
     let mut ledger: Ledger = serde_json::from_value(json)?;
-    ledger.ensure_main();
+    ledger.ensure_ns();
+    ledger.claim_for_ns();
     Ok(ledger)
 }
 
-/// Read a ledger file; a missing one is an empty ledger with Main. Example: no file ->
+/// Read a ledger file; a missing one is an empty ledger with one NS. Example: no file ->
 /// Ok(Ledger::default()); broken JSON -> Err(InvalidData), so a bad file is never overwritten
 /// by an empty ledger without the caller deciding.
 pub fn load(path: &Path) -> io::Result<Ledger> {

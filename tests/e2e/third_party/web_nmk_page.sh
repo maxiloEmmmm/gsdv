@@ -32,7 +32,8 @@
 #           the check passes, then n3 runs; not settled -> 409 with the reason.
 # halt      m1 `halt` shows the pause in the snapshot; resume_pause (确认恢复) lifts it.
 # new_ns    POST new_ns billing creates the NS and starts its main dialogue c-billing; an empty ID is
-#           refused with 400; K IDs are not agents of the page (404).
+#           refused with 400; K IDs are not agents of the page (404). An NS and an M renamed by the main
+#           dialogue show their new names, a removed NS is gone from the page.
 # panel     m1's Live Panel comes over the panel socket with its chart, G6 and Mermaid fences and its
 #           chart and image blocks as figures the page draws, each with its source; another agent sees
 #           none; the image route gives that image, to that agent, and no other file. A drawing board
@@ -181,8 +182,10 @@ begin
     t.check(page['ns'].map { |ns| ns['id'] } == %w[main shop], 'NS Main, Shop', page['ns'])
     t.check(main['main'] == 'c-main' && shop['main'] == 'c-shop' && shop['label'] == 'Shop', 'main dialogues', page['ns'])
     n_lines = ->(ns) { ns['n'].reject { |line| line['done'] || !line['check'].nil? }.map { |line| [line['text'], line['depth'], line['node'], line['n']&.fetch('id') || line['state']] } }
-    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['未完成步骤', 3, true, ''], ['shop', 1, true, nil], ['n1 · ui', 0, false, 'n1']],
+    t.check(n_lines.(main) == [['workspace', 0, true, nil], ['app', 1, true, nil], ['work', 2, true, nil], ['未完成步骤', 3, true, ''], ['n1 · ui', 0, false, 'n1']],
             'tab N: every document of Main, the step to do under its task, then n1', main['n'])
+    unclaimed = [main, shop].map { |ns| ns['n'].find { |line| line['text'] == 'shop' }&.values_at('done', 'state') }
+    t.check(unclaimed == [[true, 'Unclaimed']] * 2, 'the project nobody claimed is behind the box of both NS', unclaimed)
     finished = main['n'].select { |line| line['done'] }.map { |line| line['text'] }
     t.check(finished.include?('✓ 已完成步骤') && main['n'][0].values_at('key', 'check') == ['done documents', false], 'the box first; the finished ones are marked', main['n'])
     starts = main['n'].select { |line| line['node'] && !line['done'] }.map { |line| line.values_at('text', 'fold', 'title') }
@@ -347,6 +350,16 @@ begin
     code, = post('/api/nmk/agent/input', {workspace_id: @id, agent: 'k13', text: 'hi'})
     t.check(code == 404, 'a K is not an agent of the page', code)
     puts 'ok new_ns: billing with c-billing; empty ID 400; K 404'
+
+    # Names and a removal said to the main dialogue show on the page.
+    [%w[ns rename main Store], %w[m rename m1 engine], %w[ns remove Billing]].each do |argv|
+      row = t.run('c-main', argv)
+      t.check(row['status'].zero?, argv.join(' '), row)
+    end
+    named = t.wait_for('the page follows') { (ns = snapshot['ns']).map { |one| one['label'] } == %w[Store Shop] && ns }
+    t.check(named[0].values_at('id', 'main') == %w[main c-main] && named[0]['m'][0].values_at('id', 'label') == %w[m1 engine], 'IDs stay', named[0])
+    t.check(refusal(type: 'open_ns', ns: 'billing').first == 409, 'the removed NS opens no more')
+    puts 'ok names and removal: the page shows the new names and no removed NS'
 
     # panel: m1's Live Panel with the sources of its figures.
     scope = JSON.parse(File.read(t.peer('m1', '.json')))

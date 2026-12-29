@@ -199,11 +199,11 @@ impl Ledger {
         }
         for (node, ns) in written {
             let document = document_of(&node);
-            if ns.is_some()
-                && self.owner_of(document).is_none()
-                && let Some(seen) = self.doc_seen.get_mut(document)
-            {
-                seen.ns = ns;
+            if let Some(ns) = ns.filter(|_| self.owner_of(document).is_none()) {
+                self.claim(document, &ns);
+                if let Some(seen) = self.doc_seen.get_mut(document) {
+                    seen.ns = Some(ns);
+                }
             }
             self.list_again(&node, false, None);
         }
